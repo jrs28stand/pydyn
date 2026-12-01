@@ -1261,10 +1261,19 @@ class _FunctionsMixin:
         if not names or len(names) != len(args):
             raise Unsupported("load with computed arguments", "file")
         fname = names[0]
-        if any(n.startswith("-") for n in names) or ".." in fname or fname.startswith("/"):
+        if any(n.startswith("-") for n in names) or (".." in fname and not fname.startswith("../")) or fname.startswith("/"):
             raise Unsupported("load with options or a path", "file")
         base = self.model.json_dir.parents[2]
-        path = next((p for p in (base / fname, base / (fname + ".mat")) if p.is_file()), None)
+        if fname.startswith("../"):
+            # a file of a neighbouring folder: only one pydyn.dynare() wrote there (read-only; same record as delete)
+            cands = [self._sibling_written_path(f, "load") for f in (fname, fname + ".mat")]
+            cands = [c for c in cands if c]
+            path = next((p for b, p in cands if self._written_by_pydyn(b, p)[0]), None)
+            if path is None:
+                raise Unsupported(f"load: {fname} is not a file of the .mod file's folder or one that pydyn.dynare() wrote in a "
+                                  "neighbouring folder (reads outside the .mod folder are refused)", "file")
+        else:
+            path = next((p for p in (base / fname, base / (fname + ".mat")) if p.is_file()), None)
         if path is None:
             raise MatlabError(f"load: unable to find file {fname}")
         try:

@@ -143,6 +143,23 @@ class BackwardMixin:
             raise Unsupported(f"{what}: {name!r} leaves the .mod file's folder", "file")
         return base, path
 
+    def _sibling_written_path(self, name, what):
+        """``../<sibling folder>/file``: a file of a neighbouring test folder (the suite's var-expectations/4 reads and deletes
+        ../3/weights.mat that /3 saved).  Only a plain relative path of exactly that form, and only for a file pydyn.dynare() wrote
+        there (SHA-256 record of that folder), which the caller checks with ``_written_by_pydyn``; returns (folder, path) or None."""
+        import os
+        if not isinstance(name, str) or any(c in name for c in "*?[]\\\0") or name.startswith("/"):
+            return None
+        parts = name.split("/")
+        if len(parts) < 3 or parts[0] != ".." or ".." in parts[1:] or "" in parts or parts[1] == ".":
+            return None
+        mod = self.model.json_dir.parents[2]
+        folder = mod.parent / parts[1]
+        path = folder.joinpath(*parts[2:])
+        if not (folder.is_dir() and os.path.realpath(path).startswith(os.path.realpath(folder) + os.sep)):
+            return None
+        return folder, path
+
     def _written_by_pydyn(self, base, path):
         """True if the file exists, is a plain file and its SHA-256 is in the record of this run or of a sibling model of the folder
         (the rule of ``save``); returns (ok, rec_path, rec, key)."""
@@ -168,7 +185,8 @@ class BackwardMixin:
         if nargout or len(args) != 1 or not isinstance(args[0], str):
             raise Unsupported("delete with computed arguments or outputs", "file")
         fname = args[0]
-        base, path = self._folder_path(fname, "delete")
+        sib = self._sibling_written_path(fname, "delete")
+        base, path = sib if sib else self._folder_path(fname, "delete")
         if not path.exists():
             self.warnings.append(f"delete: no such file or directory: {fname}")
             return []
