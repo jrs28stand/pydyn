@@ -15,6 +15,7 @@ from __future__ import annotations
 import numpy as np
 
 from . import kalman
+from . import obc_options as _op
 from . import occbin_filter as _of
 from .estimation import Estimation, EstimationError, _Rejected
 from .occbin import OBC_SELECTIONS, Occbin, OccbinError, canonical_obc
@@ -94,7 +95,8 @@ class OccbinEstimation(Estimation):
     obc_horizon_max = None              # opt-in: retry a trial point that fails with horizon_too_short with the horizon doubled, up to this
     last_failure = None                 # news solver: dict(period, primary, counts, horizon, advice) of the last failed filter run, else None
 
-    def __init__(self, model, data=None, occbin=None, obc_method=None, obc_horizon=None, obc_selection=None, **options):
+    def __init__(self, model, data=None, occbin=None, obc_method=None, obc_horizon=None, obc_selection=None,
+                 obc_formulation=None, obc_horizon_max=None, **options):
         if not getattr(model, "occbin_constraints", None):
             raise ValueError("the model has no occbin_constraints block: use pydyn.Estimation")
         native = _native_obc_options(model)          # options_.occbin.obc_* lines of the .mod file
@@ -107,6 +109,16 @@ class OccbinEstimation(Estimation):
         self.obc_method = method
         self.obc_horizon = native.get("obc_horizon", 40) if obc_horizon is None else obc_horizon
         self.obc_selection = selection
+        form = native.get("obc_formulation", "auto") if obc_formulation is None else obc_formulation
+        self.obc_formulation = _op.parse_string(form, "obc_formulation", ("auto", "lcp", "regime", "hybrid"))
+        hmax = native.get("obc_horizon_max") if obc_horizon_max is None else _op.parse_horizon_max(obc_horizon_max)
+        if hmax is not None and hmax < self._obc_horizon:
+            raise ValueError(f"obc_horizon_max={hmax} is below obc_horizon={self._obc_horizon}")
+        self.obc_horizon_max = hmax
+        # the inversion filter is the order-1 news solver: order 2 and cubature are options of the simulation (Occbin.simulate)
+        if native.get("obc_order", 1) != 1 or native.get("obc_cubature", False):
+            raise ValueError("options_.occbin.obc_order = 2 / obc_cubature = true are simulation options (Occbin.simulate, occbin_solver): "
+                             "the inversion filter of OccbinEstimation is the order-1 news solver; remove them from a file that estimates")
         # Estimation's data, prior and parameter handling is reused; the likelihood and smoother are
         # replaced below (handles_occbin tells Estimation not to refuse the model).
         super().__init__(model, data, **options)
@@ -275,6 +287,7 @@ class OccbinEstimation(Estimation):
         return res.LIK
 
 
+ESTIMATION_NATIVE = _op.ESTIMATION_FIELDS + ("obc_order", "obc_cubature")
 _PKF_NEWS_MSG = ("obc_method='news' is implemented for the inversion filter only (occbin_setup(likelihood_inversion_filter)); "
                  "the piecewise Kalman filter needs OccBin's regime matrices. Use obc_method='occbin' or the inversion filter.")
 
@@ -302,15 +315,9 @@ def _check_obc_horizon(v):
 
 
 def _native_obc_options(model) -> dict:
-    """``options_.occbin.obc_method / obc_horizon / obc_selection`` lines of the .mod file (as ``Occbin.mod_options``)."""
-    mo = getattr(model, "matlab_options", None) or {}
-    occ = mo.get("occbin", {}) if hasattr(mo, "get") else {}
-    out = {}
-    if hasattr(occ, "get"):
-        for k in ("obc_method", "obc_horizon", "obc_selection"):
-            if occ.get(k) is not None:
-                out[k] = occ[k] if k == "obc_horizon" else str(occ[k])
-    return out
+    """``options_.occbin.obc_*`` lines of the .mod file that estimation reads: obc_method, obc_horizon, obc_selection, obc_formulation,
+    obc_horizon_max (and obc_order / obc_cubature, which it refuses); see ``pydyn.obc_options``."""
+    return _op.native_options(model, ESTIMATION_NATIVE)
 
 
 def _ispd(A):

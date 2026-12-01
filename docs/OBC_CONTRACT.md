@@ -148,6 +148,7 @@ Non-default values enumerate single-spell solutions in binding periods only; if 
 
 - In the mod file, on its own line before `occbin_setup`: `options_.occbin.obc_method = 'minnorm';` Also `options_.occbin.obc_horizon = 40;`.
 - On the live workspace: keyword `obc_method` (and `obc_horizon`) on the OccBin simulate and IRF functions in each port.
+- Higher order and cubature *(pydyn, added 2026-12-01, as in JDyn)*: `obc_formulation`, `obc_order`, `obc_cubature`, `obc_periods_of_uncertainty`, `obc_qmc_level`, `obc_cubature_regions`, `obc_cubature_milp_time_limit`, `obc_cubature_failure_tolerance`, `obc_cubature_undecided_*`, `obc_m_diagnostic`, `obc_check_ahead` as native lines and as `simulate` keywords; `obc_horizon_max` (estimation only) as a native line. See docs/OBC_CUBATURE_FAILURES.md.
 - Unknown method names are an error.
 - `options_.occbin.obc_selection = 'occbin';` and the keyword `obc_selection`, in the same places *(added 2026-11-24)*.
 - Estimation *(added 2026-11-24)*: the same options select the solver inside the inversion filter. The piecewise Kalman filter with a news method is refused until it is implemented.

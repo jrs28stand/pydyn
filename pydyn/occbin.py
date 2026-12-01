@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from . import obc_options as _op
 from .expr import NAMESPACE, Translator, tokenize
 from .perturbation import first_order
 from .steady import steady_state
@@ -347,13 +348,86 @@ class Occbin:
                 bi[a:b, j] = bool(regime[ir])
         return bi
 
+    # ---------------------------------------------------------------- order 2 / cubature (obc_method='news')
+    def _simulate_ho(self, shocks, periods, check_ahead_periods, max_check_ahead_periods, init, exo_pos, obc_horizon, obc_selection,
+                     obc_formulation, obc_order, obc_cubature, pou, qmc_level, regions, check_ahead, mdiag, milp, ftol, utol, umin,
+                     uptol, urun) -> OccbinResult:
+        """``Occbin.simulate(obc_method='news', obc_order=2 / obc_cubature=True)``: ``HigherOrderNews`` (see ``simulate``)."""
+        from .obc_ho import HigherOrderNews, RUN_START
+        name = "obc_horizon"
+        order, cubature = _op.parse_order(obc_order), _op.parse_flag(obc_cubature, "obc_cubature")
+        if obc_formulation == "hybrid":
+            raise ValueError("obc_formulation='hybrid' is not available with obc_order=2 or obc_cubature: use 'auto', 'lcp' or 'regime'")
+        if obc_selection != "occbin":
+            raise ValueError(f"obc_selection={obc_selection!r} is not implemented with obc_order=2 or obc_cubature (only 'occbin')")
+        horizon = _op.parse_int(obc_horizon, name)
+        ca = _op.parse_int(check_ahead, "obc_check_ahead", 0) if check_ahead is not None else \
+            (int(check_ahead_periods) if check_ahead_periods != 200 else 40)
+        ca = int(min(ca, max_check_ahead_periods if max_check_ahead_periods is not None else np.inf, 400))
+        opts = dict(
+            periods_of_uncertainty=_op.parse_int(pou, "obc_periods_of_uncertainty"), qmc_level=_op.parse_int(qmc_level, "obc_qmc_level", 0),
+            regions=_op.parse_regions(regions), m_diagnostic=_op.parse_mdiag(mdiag),
+            cubature_milp_time_limit=_op.parse_nothing_or(lambda a: _op.parse_float(a, "obc_cubature_milp_time_limit"), milp,
+                                                          "obc_cubature_milp_time_limit"),
+            cubature_failure_tolerance=_op.parse_float(ftol, "obc_cubature_failure_tolerance", 0.0, 1.0, open_hi=True),
+            cubature_undecided_tolerance=_op.parse_float(utol, "obc_cubature_undecided_tolerance", 0.0, 1.0, open_hi=True),
+            cubature_undecided_min_points=_op.parse_int(umin, "obc_cubature_undecided_min_points", 0),
+            cubature_undecided_period_tolerance=_op.parse_nothing_or(
+                lambda a: _op.parse_float(a, "obc_cubature_undecided_period_tolerance", 0.0, 1.0, open_hi=True), uptol,
+                "obc_cubature_undecided_period_tolerance"),
+            cubature_undecided_run_start=RUN_START if urun is None else _op.parse_int(urun, "obc_cubature_undecided_run_start", 0))
+        if opts["cubature_failure_tolerance"] > 0 and not cubature:
+            raise ValueError("obc_cubature_failure_tolerance > 0 needs obc_cubature=True")
+        n, n_exo, m = self.n, self.n_exo, self.model
+        shocks_in = np.atleast_2d(np.asarray(shocks, float))
+        exo_idx = tuple(range(n_exo)) if exo_pos is None else \
+            tuple(m._ix[p] if isinstance(p, str) else int(p) for p in np.atleast_1d(np.asarray(exo_pos, dtype=object)))
+        if shocks_in.shape[1] != len(exo_idx):
+            raise ValueError(f"shocks have {shocks_in.shape[1]} columns but exo_pos selects {len(exo_idx)} shocks")
+        S = shocks_in.shape[0]
+        n_periods = max(int(periods), S)
+        sh = np.zeros((n_periods, n_exo))                    # every period is solved: periods after the shocks are zero realisations
+        sh[:S, list(exo_idx)] = shocks_in
+        key = (horizon, ca, order, cubature, obc_formulation, tuple(sorted((k, str(v)) for k, v in opts.items())))
+        cache = self.__dict__.setdefault("_news_ho", {})
+        if key not in cache:
+            cache[key] = HigherOrderNews(m, order=order, horizon=horizon, check_ahead=ca, params=self.params, cubature=cubature,
+                                         obc_formulation=obc_formulation, **opts)
+        h = cache[key]
+        h.stats.update({k: 0 for k in h.stats})
+        y0 = None if init is None or np.size(init) == 0 else np.asarray(init, float).ravel() + self.ys   # init: deviations; h wants levels
+        r = h.simulate(sh, init=y0)
+        T = h.T
+        nw = len(h.rb.cols) if hasattr(h, "rb") else h.n_c
+        block_con = [jj for jj, _ in h.rb.cols] if hasattr(h, "rb") else list(range(h.n_c))
+        history = []
+        for t in range(n_periods):
+            w = r["wedges"][t]
+            tol = 1e-9 * max(1.0, float(np.abs(w).max())) if w.any() else 0.0
+            flags = np.zeros((self.k, T), np.int64)
+            for b in range(nw):
+                flags[block_con[b]] |= (w[b * T:(b + 1) * T] > tol).astype(np.int64)
+            history.append([self.map_regime(flags[c]) if flags[c].any() else ([0], [1]) for c in range(self.k)])
+        linear = r["without_bound"]
+        res = OccbinResult(piecewise=r["with_bound"], linear=linear, shocks=shocks_in, regime_history=history, ys=self.ys, exo_pos=exo_idx)
+        res.news = dict(method="news", order=order, cubature=cubature, formulation=getattr(h, "formulation", "lcp"), solver="ho",
+                        horizon=T, selection="occbin", wedges=r["wedges"], relevant=r["relevant"], dropped=r["dropped"],
+                        dropped_a=r["dropped_a"], dropped_b=r["dropped_b"], dropped_c=r["dropped_c"], run_relevant=r["run_relevant"],
+                        run_dropped_bc=r["run_dropped_bc"], run_share=r["run_share"], cubature_points=h.stats.get("cubature_points", 0),
+                        relevant_points=h.stats.get("relevant_points", 0), check_ahead=ca, regions=opts["regions"])
+        return res
+
     # ---------------------------------------------------------------- simulation
     def simulate(self, shocks, periods=100, check_ahead_periods=200, maxit=30, init=None,
                  curb_retrench=False, *, periodic_solution=False, periodic_solution_threshold=1,
                  periodic_solution_strict=True, init_regime=None, init_binding_indicator=None,
                  max_check_ahead_periods=np.inf, reset_check_ahead_periods_in_new_period=False,
                  reset_regime_in_new_period=False, exo_pos=None, algo_truncation=1,
-                 obc_method="occbin", obc_horizon=40, obc_selection="occbin", obc_formulation="auto") -> OccbinResult:
+                 obc_method="occbin", obc_horizon=40, obc_selection="occbin", obc_formulation="auto",
+                 obc_order=1, obc_cubature=False, obc_periods_of_uncertainty=16, obc_qmc_level=11, obc_cubature_regions="all",
+                 obc_check_ahead=None, obc_m_diagnostic="s", obc_cubature_milp_time_limit=None, obc_cubature_failure_tolerance=0.0,
+                 obc_cubature_undecided_tolerance=0.005, obc_cubature_undecided_min_points=3,
+                 obc_cubature_undecided_period_tolerance=None, obc_cubature_undecided_run_start=None) -> OccbinResult:
         """Piecewise-linear simulation under a sequence of unanticipated shocks (Dynare's
         ``occbin.solver`` with the ``simul`` options, defaults as in ``set_default_options.m``).
 
@@ -385,10 +459,25 @@ class Occbin:
         sequence passes OccBin's test in levels over the whole anticipated path, else ``RegimeOBC`` for that period; one-pair models only).
         It matters for constraints flagged ``approx`` (the condition and the linearised equation differ by a small term): there the LCP
         and OccBin can pick different regimes at a knife-edge period (docs/OBC_ESTIMATION.md, 'Approx-class constraints').
+
+        Higher order (``obc_method='news'`` only): ``obc_order=2`` and / or ``obc_cubature=True`` simulate with
+        ``pydyn.obc_ho.HigherOrderNews`` (``HigherOrderRegime`` for the regime formulation; ``obc_formulation='hybrid'`` is refused), DynareOBC's
+        loop: every one of the ``periods`` periods is solved (a period after the last shock is a zero realisation, not a continuation),
+        ``piecewise`` is the simulation with the bound, ``linear`` the pruned simulation without it, ``regime_history`` marks the periods with
+        positive wedges, and ``res.news`` carries ``wedges`` and per period ``relevant``, ``dropped``, ``dropped_a/b/c`` (cubature points), the running
+        totals and ``cubature_points`` / ``relevant_points`` of the run.  ``obc_periods_of_uncertainty``, ``obc_qmc_level``, ``obc_cubature_regions``
+        (``'all'`` or k), ``obc_cubature_milp_time_limit``, ``obc_cubature_failure_tolerance`` and the ``obc_cubature_undecided_*`` options are those of
+        ``HigherOrderNews`` (docs/OBC_CUBATURE_FAILURES.md) and have an effect with ``obc_cubature=True`` only; ``obc_m_diagnostic`` (``'s'``, ``'full'``,
+        ``False``) is the LCP's M-matrix test.  ``obc_check_ahead`` is the number of periods checked beyond the horizon (default: an explicit
+        ``check_ahead_periods``, else 40).  The same options are the native mod-file lines ``options_.occbin.obc_order = 2;`` etc. (``mod_options``).
+        Refused: ``obc_order=3``, a higher-order option with ``obc_method='occbin'``, ``obc_selection`` other than ``'occbin'``, OccBin's regime options
+        (as for order 1), ``obc_cubature_failure_tolerance > 0`` without cubature, and invalid values.
         """
         obc_method, obc_selection = canonical_obc(obc_method, obc_selection)
         if obc_selection not in OBC_SELECTIONS:
             raise ValueError(f"unknown obc_selection {obc_selection!r}: use one of {', '.join(map(repr, OBC_SELECTIONS))}")
+        if obc_method == "occbin" and (_op.parse_order(obc_order) != 1 or _op.parse_flag(obc_cubature, "obc_cubature")):
+            raise ValueError("obc_order=2 and obc_cubature need obc_method='news'")
         if obc_method == "occbin" and obc_selection != "occbin":
             raise ValueError(f"obc_selection={obc_selection!r} needs obc_method='news': OccBin's own solver returns "
                              "the solution that its guess-and-verify iteration reaches")
@@ -403,6 +492,17 @@ class Occbin:
             from .obc import HybridOBC
             if obc_formulation not in ("auto", "lcp", "regime", "hybrid"):
                 raise ValueError(f"unknown obc_formulation {obc_formulation!r}: use 'auto', 'lcp', 'regime' or 'hybrid'")
+            _op.parse_regions(obc_cubature_regions)                      # validated whether or not cubature is on
+            if (_op.parse_float(obc_cubature_failure_tolerance, "obc_cubature_failure_tolerance", 0.0, 1.0, open_hi=True) > 0
+                    and not _op.parse_flag(obc_cubature, "obc_cubature")):
+                raise ValueError("obc_cubature_failure_tolerance > 0 needs obc_cubature=True")
+            if _op.parse_order(obc_order) != 1 or _op.parse_flag(obc_cubature, "obc_cubature"):
+                return self._simulate_ho(shocks, periods, check_ahead_periods, max_check_ahead_periods, init, exo_pos, obc_horizon,
+                                         obc_selection, obc_formulation, obc_order, obc_cubature, obc_periods_of_uncertainty,
+                                         obc_qmc_level, obc_cubature_regions, obc_check_ahead, obc_m_diagnostic,
+                                         obc_cubature_milp_time_limit, obc_cubature_failure_tolerance,
+                                         obc_cubature_undecided_tolerance, obc_cubature_undecided_min_points,
+                                         obc_cubature_undecided_period_tolerance, obc_cubature_undecided_run_start)
             key = (int(obc_horizon), int(min(check_ahead_periods, 400))) + (() if obc_formulation == "auto" else (obc_formulation,))
             cache = self.__dict__.setdefault("_news", {})
             if key not in cache:
@@ -625,17 +725,10 @@ class Occbin:
             if key in o:
                 v = o[key]
                 out[kw] = (str(v).lower() == "true") if typ is bool and isinstance(v, str) else typ(v)
-        # options_.occbin.obc_method = '...'; obc_horizon = n; obc_selection = '...'; (native lines of the .mod file:
-        # the preprocessor rejects unknown options of occbin_setup / occbin_solver)
-        mo = getattr(self.model, "matlab_options", None) or {}
-        occ = mo.get("occbin", {}) if hasattr(mo, "get") else {}
-        if hasattr(occ, "get"):
-            if occ.get("obc_method") is not None:
-                out["obc_method"] = str(occ["obc_method"])
-            if occ.get("obc_horizon") is not None:
-                out["obc_horizon"] = int(np.ravel(occ["obc_horizon"])[0])
-            if occ.get("obc_selection") is not None:
-                out["obc_selection"] = str(occ["obc_selection"])
+        # options_.occbin.obc_* = ...; (native lines of the .mod file: the preprocessor rejects unknown options of
+        # occbin_setup / occbin_solver): obc_method, obc_horizon, obc_selection, obc_formulation, obc_order, obc_cubature, ...
+        # (pydyn.obc_options.SIMULATION_FIELDS); invalid values are errors
+        out.update(_op.native_options(self.model))
         return out
 
     def run(self, **overrides) -> OccbinResult:
