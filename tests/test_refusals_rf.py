@@ -259,3 +259,28 @@ def test_data_script_beyond_the_mini_evaluator_runs_in_the_interpreter(tmp_path)
     assert d["a"].tolist() == [1, 2, 3, 4] and d["k"][0] == 20 and np.isnan(d["k"][1:]).all()
     assert d["b"].tolist() == [2, 4, 6, 8]
     assert "m" not in d                  # a matrix is not a series
+
+
+def test_xlsx_data_files_follow_load_xls_file_data(tmp_path):
+    """Shapes as Octave's io-package xlsread gives them for Dynare's load_xls_file_data: header row = names (no dates), a
+    range with a first column of dates and a header cell = dates + names, a single-column range = one named variable."""
+    openpyxl = pytest.importorskip("openpyxl")
+    from pydyn.xlsread import read_xlsx
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Tabelle1"
+    ws.append([None, "log_nn", "hh"])
+    for i in range(6):
+        ws.append([f"1950Q{i % 4 + 1}" if i < 4 else f"1951Q{i - 3}", 0.1 * i, 1.0 + i])
+    ws2 = wb.create_sheet("plain")
+    ws2.append(["dy", "dx"])
+    ws2.append([1.0, 2.0])
+    ws2.append([3.0, 4.0])
+    f = tmp_path / "d.xlsx"
+    wb.save(f)
+    names, data, init = read_xlsx(f, "Tabelle1", "a1:c7")
+    assert names == ["log_nn", "hh"] and data.shape == (6, 2) and str(init) == "1950Q1"
+    names, data, init = read_xlsx(f, "Tabelle1", "b1:b7")
+    assert names == ["log_nn"] and data.shape == (6, 1) and init is None
+    names, data, init = read_xlsx(f, 2, None)
+    assert names == ["dy", "dx"] and data.tolist() == [[1.0, 2.0], [3.0, 4.0]] and init is None

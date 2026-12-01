@@ -198,7 +198,7 @@ def _parse_csv(path):
     return {n: np.array(c) for n, c in zip(names, cols) if n}
 
 
-def load_data(source, varobs, base_dir=None) -> np.ndarray:
+def load_data(source, varobs, base_dir=None, xls_sheet=None, xls_range=None) -> np.ndarray:
     """Return the observations as a ``(T, len(varobs))`` array, columns ordered like ``varobs``.
 
     ``source`` is an array (columns already in ``varobs`` order), a dict of series, or the path
@@ -219,7 +219,7 @@ def load_data(source, varobs, base_dir=None) -> np.ndarray:
         cands = [p] if p.is_absolute() else [Path(base_dir) / p if base_dir else p, p]
         found = None
         for c in cands:
-            for suffix in ("", ".m", ".mat", ".csv"):
+            for suffix in ("", ".m", ".mat", ".csv", ".xlsx"):
                 q = Path(str(c) + suffix)
                 if q.is_file():
                     found = q
@@ -233,6 +233,13 @@ def load_data(source, varobs, base_dir=None) -> np.ndarray:
             series = _parse_m_file(found)
         elif ext == ".csv":
             series = _parse_csv(found)
+        elif ext == ".xlsx":
+            from .xlsread import read_xlsx, XlsError
+            try:
+                names, mat, _ = read_xlsx(found, xls_sheet, xls_range)
+            except XlsError as exc:
+                raise SmootherError(f"data file {found.name}: {exc}") from None
+            series = {n: mat[:, i] for i, n in enumerate(names)}
         elif ext == ".mat":
             from scipy.io import loadmat
             series = {k: np.asarray(v, float).ravel() for k, v in loadmat(found).items()
@@ -1167,7 +1174,11 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
         src = opts["datafile"]
     if src is None:
         raise SmootherError("no data: pass data=... or a datafile option")
-    loaded = load_data(src, varobs, base_dir=Path(model.json_dir).parents[2] if hasattr(model, "json_dir") else None)
+    xls = {}
+    for kind in ("estimation", "calib_smoother"):
+        xls.update({k: v for k, v in getattr(model, "options", {}).get(kind, {}).items() if k in ("xls_sheet", "xls_range")})
+    loaded = load_data(src, varobs, base_dir=Path(model.json_dir).parents[2] if hasattr(model, "json_dir") else None,
+                       xls_sheet=xls.get("xls_sheet"), xls_range=xls.get("xls_range"))
     raw = loaded
     if loglinear and not opts["logdata"]:
         with np.errstate(invalid="ignore", divide="ignore"):

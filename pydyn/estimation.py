@@ -527,7 +527,7 @@ def _read_csv(path) -> dict:
     return out
 
 
-def load_data(source, varobs, base_dir=None) -> np.ndarray:
+def load_data(source, varobs, base_dir=None, xls_sheet=None, xls_range=None) -> np.ndarray:
     """Return a (periods, len(varobs)) array with the observed variables in ``varobs`` order.
 
     ``source`` may be a dict ``{name: series}``, an array whose columns follow ``varobs``, or the
@@ -539,15 +539,22 @@ def load_data(source, varobs, base_dir=None) -> np.ndarray:
         p = Path(source)
         if not p.is_absolute() and base_dir is not None:
             p = Path(base_dir) / p
-        if p.suffix.lower() not in (".m", ".mat", ".csv"):
-            found = [q for q in (p.with_name(p.name + ext) for ext in (".m", ".mat", ".csv")) if q.exists()]
+        if p.suffix.lower() not in (".m", ".mat", ".csv", ".xlsx", ".xls"):
+            found = [q for q in (p.with_name(p.name + ext) for ext in (".m", ".mat", ".csv", ".xls", ".xlsx")) if q.exists()]
             if len(found) != 1:
                 raise EstimationError(f"data file {p}: {'no' if not found else 'more than one'} "
-                                      "file with extension .m, .mat or .csv")
+                                      "file with extension .m, .mat, .csv, .xls or .xlsx")
             p = found[0]
         if not p.exists():
             raise EstimationError(f"data file {p} not found")
-        if p.suffix.lower() == ".m":
+        if p.suffix.lower() in (".xlsx", ".xls"):
+            from .xlsread import read_xlsx, XlsError
+            try:
+                names, mat, _ = read_xlsx(p, xls_sheet, xls_range)
+            except XlsError as exc:
+                raise EstimationError(f"data file {p.name}: {exc}") from None
+            table = {n: mat[:, i] for i, n in enumerate(names)}
+        elif p.suffix.lower() == ".m":
             table = read_m_data(p)
         elif p.suffix.lower() == ".mat":
             from scipy.io import loadmat
@@ -1754,7 +1761,8 @@ class Estimation:
             o, data = self.options, o["datafile"]
         else:
             self.first_date = None
-        raw = load_data(data, self.varobs, base)
+        xo = {**self.model.options.get("estimation", {}), **{k: v for k, v in o.items() if k.startswith("xls_")}}
+        raw = load_data(data, self.varobs, base, xls_sheet=xo.get("xls_sheet"), xls_range=xo.get("xls_range"))
         if o["loglinear"] and not o["logdata"]:
             with np.errstate(all="ignore"):
                 raw = np.log(raw)
