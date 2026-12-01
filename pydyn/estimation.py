@@ -2698,6 +2698,21 @@ class Estimation:
                 niter += k_it
                 ok = ok and flag > 0
                 msgs.append(f"solvopt (Dynare's, ported): {msg_} ({k_it} iterations, {nf_ + ng_} evaluations)")
+            elif callable(step):
+                # dynare_minimize_objective.m, the ``otherwise`` branch: [x, fval, exitflag, output] = feval(minimizer, objective,
+                # start). ``step(objective, x0)`` is a Python callable (or the interpreted user function the results layer
+                # wraps); ``objective(x)`` returns ``(value, code, penalty)`` as :meth:`objective`; the result is
+                # ``(x, fval, exitflag, output)`` with ``output`` a dict (``iterations``, ``funcCount``, ``message``)
+                def counted_user(v):
+                    nfev[0] += 1
+                    return self.objective(v)
+                xs, fs, flag, out_ = step(counted_user, np.array(x, float))
+                x = np.asarray(xs, float).ravel()
+                if x.size != self.n:
+                    raise EstimationError(f"the user minimiser returned {x.size} parameters, the problem has {self.n}")
+                niter += int((out_ or {}).get("iterations") or 0)
+                ok = ok and bool(flag is None or flag > 0 or flag == 0)
+                msgs.append(f"user minimiser: {(out_ or {}).get('message') or ''} (exit flag {flag})")
             elif isinstance(step, str):
                 res = optimize.minimize(f, x, method=step, tol=tol, options={"maxiter": maxiter})
                 if f(res.x) < fx:
