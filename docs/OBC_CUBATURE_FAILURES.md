@@ -16,7 +16,7 @@ There are three different reasons, and they mean different things.
 
 | kind | name in the output | what it means | economic reading |
 |---|---|---|---|
-| (a) | `a`, *proven no solution* | A mathematical test (a linear programme) shows that no solution exists at all for this path, whatever regimes you try within the horizon. | The model has states, which agents give weight to through the shocks they expect, from which **no equilibrium exists**. This is a property of the model or its calibration (typically an expectations trap: no way to meet the constraint and the equations together). |
+| (a) | `a`, *proven no solution* | A proof shows that no solution exists at all for this path, whatever regimes you try within the horizon. For the regime formulation only a linear-programme proof counts. For the fast (LCP) method an integer search that finishes without finding a solution also counts, because for that class the search is complete. | The model has states, which agents give weight to through the shocks they expect, from which **no equilibrium exists**. This is a property of the model or its calibration (typically an expectations trap: no way to meet the constraint and the equations together). |
 | (b) | `b`, *horizon too short* | The bound would still be binding when the news horizon (`horizon`, default 40 periods) ends, so the problem has not been solved for long enough. | A numerical limit: a longer horizon may fix it (this is not guaranteed). |
 | (c) | `c`, *undecided* | The solver did not find a solution and could not prove there is none: the integer search ran out of its time limit (`cubature_milp_time_limit`), or it found a pattern of binding periods that fails the model's own binding test. | Typically a knife-edge path in the far tail, where the answer depends on rounding-sized differences. Not evidence of anything about the model. |
 
@@ -99,9 +99,22 @@ consider (large combinations of future shocks) lead to a state in which the boun
 agents' expectations. The package therefore stops. What to do: check the calibration (is the shock variance realistic? is the model's behaviour at the bound sensible?), use smaller shocks, or use the first or second order
 solution without cubature, which does not look at these tail states.
 
+## How this differs from DynareOBC
+
+In short: a proven failure stops the run, as in DynareOBC. The other two kinds are handled differently, because DynareOBC's defaults rarely meet them.
+
+| | DynareOBC | Here |
+|---|---|---|
+| Proven no solution | Error | Error (same) |
+| Horizon too short | Warning inside cubature; the run continues | Dropped within the limits, counted, warned; error above the limits |
+| Undecided | Rare with its defaults: it solves only at one average path per period (one region) and its integer search has no time limit. If it happens: error | Dropped within the limits, counted, warned; error above the limits |
+| Escape hatch | `IgnoreBoundFailures`: the whole period's answer is replaced by the previous period's | Raise the limits. Only the failed points are dropped; the rest of the period's answer is kept |
+
+We meet undecided points because cubature here averages over every relevant path by default, including tail paths, where DynareOBC's default of one region solves only at their average (and so prices almost no risk of the bound). The limits are being revised (December 2026): a tight limit over the whole run (provisionally 0.5% of relevant points) and a looser one per period (provisionally 2%, never fewer than 3 points), so that a single tail spike does not stop a long simulation while the total that drives bias stays small. The reasoning, and every other difference from DynareOBC, is in docs/OBC_DYNAREOBC_DIFFERENCES.md.
+
 ## The existence diagnostic works one way
 The package can show that no solution exists (kind (a)). It cannot show that one *does* exist: a point of kind (c) or a path the solver happens to solve is not evidence that the model has an equilibrium at the neighbouring states.
 The same holds for the up-front matrix diagnostic (`m_diagnostic`): it can warn that some paths may have no solution, but passing it does not guarantee that none fail.
 
 ## Related
-The rule is implemented in `HigherOrderNews` (fast method) and `HigherOrderRegime` (regime formulation) identically; technical description in docs/OBC_REGIME_HO.md and docs/OBC_HO_PERF.md; the choice between the two formulations in docs/OBC_ESTIMATION.md.
+How and why this package differs from the original DynareOBC: docs/OBC_DYNAREOBC_DIFFERENCES.md. The rule is implemented in `HigherOrderNews` (fast method) and `HigherOrderRegime` (regime formulation) identically; technical description in docs/OBC_REGIME_HO.md and docs/OBC_HO_PERF.md; the choice between the two formulations in docs/OBC_ESTIMATION.md.
