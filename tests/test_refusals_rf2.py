@@ -64,3 +64,51 @@ def test_smc_posterior_analyses_are_refused(tmp_path):
                                     "posterior_sampler_options=('steps',4,'particles',200), nograph);\n")
     with pytest.raises(Exception, match="SMC sampler"):
         run(tmp_path / "s.mod")
+
+
+TWO = """var y1 y2; varexo e1 e2;
+parameters r1 r2 c;
+r1 = 0.7; r2 = 0.4; c = 0.3;
+model;
+y1 = r1*y1(-1) + c*y2(-1) + e1;
+y2 = r2*y2(-1) + e2;
+end;
+shocks; var e1; stderr 0.5; var e2; stderr 0.3; end;
+varobs y1 y2;
+"""
+
+
+def test_filter_decomposition(tmp_path):
+    """filter_decomposition: oo_.FilteredVariablesShockDecomposition (steps, variables, shocks, T + steps) of the multivariate
+    and the univariate smoother agree (calib_smoother, two shocks, two observables)."""
+    rng = np.random.default_rng(1)
+    (tmp_path / "d.m").write_text("y1 = [" + "; ".join(f"{v:.8f}" for v in rng.standard_normal(40)) + "];\n"
+                                  "y2 = [" + "; ".join(f"{v:.8f}" for v in rng.standard_normal(40)) + "];\n")
+    outs = {}
+    for algo in (0, 2):
+        (tmp_path / f"s{algo}.mod").write_text(TWO + f"calib_smoother(datafile='d.m', filtered_vars, filter_step_ahead=[1,3], "
+                                               f"filter_decomposition, kalman_algo={algo});\n")
+        outs[algo] = np.asarray(run(tmp_path / f"s{algo}.mod").oo_["FilteredVariablesShockDecomposition"], float)
+    a, b = outs[0], outs[2]
+    assert a.shape == (2, 2, 2, 43)
+    np.testing.assert_allclose(a, b, rtol=1e-8, atol=1e-10)
+    assert np.all(a[:, :, :, 0] == 0) and np.any(a[:, :, :, 5] != 0)
+
+
+def test_selected_variables_only_with_filter_covariance_and_decomposition(tmp_path):
+    """selected_variables_only no longer refuses filter_covariance: the k-step variances and the decomposition of the listed
+    variable are those of the full run."""
+    rng = np.random.default_rng(2)
+    (tmp_path / "d.m").write_text("y1 = [" + "; ".join(f"{v:.8f}" for v in rng.standard_normal(40)) + "];\n"
+                                  "y2 = [" + "; ".join(f"{v:.8f}" for v in rng.standard_normal(40)) + "];\n")
+    est = ("estimated_params; r1, 0.7, uniform_pdf,,, 0, 1; end;\n"
+           "estimation(datafile='d.m', mode_compute=0, mh_replic=0, smoother, filtered_vars, filter_step_ahead=[1,3], filter_covariance, "
+           "filter_decomposition{} nograph) {};\n")
+    (tmp_path / "full.mod").write_text(TWO + est.format(",", "y2"))
+    (tmp_path / "sel.mod").write_text(TWO + est.format(", selected_variables_only,", "y2"))
+    full, sel = run(tmp_path / "full.mod").oo_, run(tmp_path / "sel.mod").oo_
+    fv, sv = np.asarray(full["FilteredVariablesKStepAheadVariances"]), np.asarray(sel["FilteredVariablesKStepAheadVariances"])
+    assert sv.shape == (2, 1, 1, 43)
+    np.testing.assert_allclose(sv[:, 0, 0, :], fv[:, 1, 1, :], rtol=1e-10, atol=1e-14)
+    fd, sd = np.asarray(full["FilteredVariablesShockDecomposition"]), np.asarray(sel["FilteredVariablesShockDecomposition"])
+    np.testing.assert_allclose(sd[:, 0], fd[:, 1], rtol=1e-10, atol=1e-14)

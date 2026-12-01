@@ -86,9 +86,18 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     fk[:, p, :] = sub
                 self.set_oo("FilteredVariablesKStepAhead", R.mat(fk))
                 if fv is not None:
+                    if sel is not None:         # PK(steps, saved, saved, :) permuted in both variable dimensions like aK
+                        sub = fv[:, dec, :, :][:, :, dec, :]
+                        fv = np.empty_like(sub)
+                        fv[:, p[:, None], p[None, :], :] = sub
                     self.set_oo("FilteredVariablesKStepAheadVariances", R.mat(fv))
-            if self.opt_flag("filter_decomposition"):
-                self.refuse("oo_", ["FilteredVariablesShockDecomposition"], "filter_decomposition is not computed by pydyn")
+            if self.opt_flag("filter_decomposition") and res.FilteredVariablesShockDecomposition is not None:
+                fd = res.FilteredVariablesShockDecomposition        # (steps, n_endo, shocks, T + max step), declaration order
+                if sel is not None:                                  # the saved variables, permuted like aK
+                    sub = fd[:, dec, :, :]
+                    fd = np.empty_like(sub)
+                    fd[:, p, :, :] = sub
+                self.set_oo("FilteredVariablesShockDecomposition", R.mat(fd))
         s = R.rstruct("oo_.SmoothedShocks")
         for v in m.exo_names:
             s[v] = R.col(res.SmoothedShocks[v])
@@ -112,9 +121,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                                                                  or self.opt("filter_step_ahead")):
             raise R.ResultsError("estimation: selected_variables_only with the posterior smoother or filtered variables "
                                  "(the saved-variable subset of the posterior draws) is not supported by pydyn.dynare()")
-        if self.opt_flag("filter_covariance") or self.opt_flag("smoothed_state_uncertainty"):
-            raise R.ResultsError("estimation: selected_variables_only with filter_covariance or smoothed_state_uncertainty "
-                                 "is not supported by pydyn.dynare() (the covariance arrays of the restricted state space)")
+        if self.opt_flag("smoothed_state_uncertainty"):
+            raise R.ResultsError("estimation: selected_variables_only with smoothed_state_uncertainty is not supported by "
+                                 "pydyn.dynare() (the covariance arrays of the restricted state space)")
 
     def _selected_variables(self):
         """options_.selected_variables_only (dynare_estimation_init.m): the variables of the estimation / calib_smoother

@@ -64,7 +64,7 @@ _DEFAULTS = dict(
     datafile=None, first_obs=1, nobs=None, prefilter=0, loglinear=False, logdata=False,
     presample=0, diffuse_filter=False, lik_init=1, kalman_algo=0, kalman_tol=1e-10,
     diffuse_kalman_tol=1e-6, qz_criterium=None, filtered_vars=False, filter_step_ahead=None,
-    filter_covariance=False, smoothed_state_uncertainty=False, parameter_set="calibration",
+    filter_covariance=False, smoothed_state_uncertainty=False, parameter_set="calibration", filter_decomposition=False,
     varobs=None, replicate_dynare_bugs=False, Harvey_scale_factor=10.0, heteroskedastic_filter=False,
     use_univariate_smoother_if_singularity_is_detected=False, noprint=False,
 )
@@ -281,6 +281,7 @@ class SmootherResult:
     loglinear: bool
     FilteredVariablesKStepAhead: np.ndarray | None = None
     FilteredVariablesKStepAheadVariances: np.ndarray | None = None
+    FilteredVariablesShockDecomposition: np.ndarray | None = None      # (steps, n_endo, n_exo [+ n_obs], T + max step)
     filter_step_ahead: list = field(default_factory=list)
     Variance: np.ndarray | None = None
     State_uncertainty: np.ndarray | None = None
@@ -441,8 +442,16 @@ def _stationary_variance(T, R, Q, qz_criterium):
 
 
 # --------------------------------------------------------------------------------- multivariate smoother
+def _decomp_inverse(ZQQ):
+    """``inv(Z*QQ*Z')`` of the filter decomposition: Octave's inv of a singular matrix gives Inf (with a warning)."""
+    try:
+        return np.linalg.inv(ZQQ)
+    except np.linalg.LinAlgError:
+        return np.full(ZQQ.shape, np.inf)
+
+
 def _smoother_multivariate(T, Z, R, Q, H, Pinf1, Pstar1, Y, di_list, nk, kalman_tol, dk_tol,
-                           want_V, want_PK, compat, a_pred=None, a_zero=None):
+                           want_V, want_PK, compat, a_pred=None, a_zero=None, want_decomp=False):
     """Port of ``missing_DiffuseKalmanSmootherH1_Z``. ``Y`` is (n_obs, T). Returns Dynare's error
     code (an int) when its routine reports a singular forecast-error variance: 420 (``F_inf``
     rank-deficient) or 421 (``F_star``) in the diffuse phase, 422 (``F``) in a stationary period;
@@ -680,13 +689,26 @@ def _smoother_multivariate(T, Z, R, Q, H, Pinf1, Pstar1, Y, di_list, nk, kalman_
             x = Pinf_init @ (Tt @ N1[0] @ T) @ Pstar_init
             V0 = (Pstar_init - Pstar_init @ (Tt @ N[0] @ T) @ Pstar_init - x.T - x
                   - Pinf_init @ (Tt @ N2[0] @ T) @ Pinf_init)
+    decomp = None
+    if want_decomp:         # filter_decomposition (missing_DiffuseKalmanSmootherH1_Z.m): effect of the shocks on the filtered values
+        decomp = np.zeros((nk, mm, Q.shape[0], smpl + nk))
+        ZRQinv = _decomp_inverse(Z @ QQ @ Z.T)
+        for t in range(max(d, 1) - 1, smpl):
+            di = di_list[t]
+            Zd = Z[di]
+            eta = QRt_at(t) @ Zd.T @ iF[t][np.ix_(di, di)] @ v[t, di]
+            AAA = P[t] @ Zd.T @ ZRQinv[np.ix_(di, di)] @ ((Zd @ R) * eta[None, :])
+            decomp[0, :, :, t + 1] = AAA
+            for h in range(1, nk):
+                AAA = T @ AAA
+                decomp[h, :, :, t + 1 + h] = AAA
     return dict(alphahat=alphahat, etahat=etahat, updated=atilde, P=P, aK=aK, PK=PK, V=V, V0=V0,
-                d=d, alphahat0=alphahat0)
+                d=d, alphahat0=alphahat0, decomp=decomp)
 
 
 # --------------------------------------------------------------------------------- univariate smoother
 def _smoother_univariate(T, Z, R, Q, Hd, Pinf1, Pstar1, Y, di_list, nk, kalman_tol, dk_tol,
-                         want_V, want_PK, compat=False, a_pred=None, a_zero=None):
+                         want_V, want_PK, compat=False, a_pred=None, a_zero=None, want_decomp=False):
     if np.ndim(Q) == 3:
         raise NotImplementedError("heteroskedastic_filter: only the multivariate smoother is implemented "
                                   "(the univariate smoother, kalman_algo 2 or 4 or after a singularity, is not)")
@@ -852,12 +874,27 @@ def _smoother_univariate(T, Z, R, Q, Hd, Pinf1, Pstar1, Y, di_list, nk, kalman_t
     if d == smpl and diffuse:
         warnings.warn("the diffuse filter never left the diffuse phase: the data do not identify "
                       "the initial conditions of the non-stationary variables")
+    decomp = None
+    if want_decomp:         # filter_decomposition (missing_DiffuseKalmanSmootherH3_Z.m)
+        decomp = np.zeros((nk, mm, Q.shape[0], smpl + nk))
+        ZRQinv = _decomp_inverse(Z @ QQ @ Z.T)
+        for t in range(max(d, 1) - 1, smpl):
+            ri_d = np.zeros(mm)
+            for i in di_list[t][::-1]:
+                if Fi[t, i] > kalman_tol:
+                    ri_d = Z[i] / Fi[t, i] * v[t, i] + ri_d - (Ki[t, :, i] @ ri_d) / Fi[t, i] * Z[i]
+            eta = QRt @ ri_d
+            AAA = P1[t] @ Z.T @ ZRQinv @ Z @ R
+            Ttok = np.eye(mm)
+            for h in range(nk):
+                decomp[h, :, :, t + 1 + h] = (Ttok @ AAA) * eta[None, :]
+                Ttok = T @ Ttok
     return dict(alphahat=alphahat, etahat=etahat, updated=a, P=P1, aK=aK, PK=PK, V=V, V0=V0,
-                d=d, alphahat0=alphahat0)
+                d=d, alphahat0=alphahat0, decomp=decomp)
 
 
 def _smoother_univariate_augmented(T, Z, R, Q, H, Pinf, Pstar, Y, di_list, nk, ktol, dtol, want_V, want_PK, compat,
-                                   a_pred, a_zero, kalman_algo, recompute_P=None):
+                                   a_pred, a_zero, kalman_algo, recompute_P=None, want_decomp=False):
     """The univariate smoother with correlated measurement errors: DsgeSmoother.m augments the state vector by the
     measurement errors (Durbin and Koopman 2012, section 6.4.3: T = blkdiag(T, 0), R = blkdiag(R, I), Q = blkdiag(Q, H),
     Z = [Z I], H = 0, Pstar = blkdiag(Pstar, H), Pinf = blkdiag(Pinf, 0)), runs the smoother and drops the added states."""
@@ -887,7 +924,7 @@ def _smoother_univariate_augmented(T, Z, R, Q, H, Pinf, Pstar, Y, di_list, nk, k
         # DsgeSmoother.m: "recompute Schur state space transformation with expanded state space"
         Pst, Pin = recompute_P(Ta, Ra, Qa)
     out = _smoother_univariate(Ta, Za, Ra, Qa, np.zeros(pp), Pin, Pst, Y, di_list, nk, ktol, dtol, want_V, want_PK, compat,
-                               None, None)
+                               None, None, want_decomp)
     k = slice(0, mm)
     out = dict(out)
     out["alphahat"] = out["alphahat"][:, k]
@@ -902,6 +939,8 @@ def _smoother_univariate_augmented(T, Z, R, Q, H, Pinf, Pstar, Y, di_list, nk, k
     if out["V0"] is not None:
         out["V0"] = out["V0"][k, k]
     out["alphahat0"] = out["alphahat0"][k]
+    if out.get("decomp") is not None:       # DsgeSmoother.m: decomp(:,k,:,:): the shocks of the measurement errors stay
+        out["decomp"] = out["decomp"][:, k, :, :]
     return out
 
 
@@ -1246,6 +1285,7 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
         a_zero = a_pred if compat else a_init
     nk = max(opts["filter_step_ahead"]) if opts["filter_step_ahead"] else 1
     want_V, want_PK = bool(opts["smoothed_state_uncertainty"]), bool(opts["filter_covariance"])
+    want_decomp = bool(opts.get("filter_decomposition", False))
     ktol, dtol = float(opts["kalman_tol"]), float(opts["diffuse_kalman_tol"])
 
     Qs = Q
@@ -1260,7 +1300,7 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
     out = None
     if kalman_algo in (1, 3):
         out = _smoother_multivariate(G, Z, Hs, Qs, Hme, Pinf, Pstar, Yd, di_list, nk, ktol, dtol,
-                                     want_V, want_PK, compat, a_pred, a_zero)
+                                     want_V, want_PK, compat, a_pred, a_zero, want_decomp)
         if isinstance(out, int):
             # DsgeSmoother.m: a singular F in a stationary period (stochastic singularity, 422) stops
             # with an error (print_info) unless use_univariate_smoother_if_singularity_is_detected (or
@@ -1288,10 +1328,10 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
                 Pst2[np.ix_(ov2, ov2)], Pin2[np.ix_(ov2, ov2)] = Pst_dr, Pin_dr
                 return Pst2, Pin2
             out = _smoother_univariate_augmented(G, Z, Hs, Qs, Hme, Pinf, Pstar, Yd, di_list, nk, ktol, dtol,
-                                                 want_V, want_PK, compat, a_pred, a_zero, kalman_algo, recompute_P)
+                                                 want_V, want_PK, compat, a_pred, a_zero, kalman_algo, recompute_P, want_decomp)
         else:
             out = _smoother_univariate(G, Z, Hs, Qs, np.diag(Hme).copy(), Pinf, Pstar, Yd, di_list, nk,
-                                       ktol, dtol, want_V, want_PK, compat, a_pred, a_zero)
+                                       ktol, dtol, want_V, want_PK, compat, a_pred, a_zero, want_decomp)
     alphahat, updated, aK = out["alphahat"], out["updated"], out["aK"]
     eps = Yd.T - alphahat[:, mf]                      # NaN where the observation is missing
 
@@ -1304,7 +1344,7 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
     step[mf] = trend_coeff
     sv, uv = alphahat + const + full_trend, updated + const + full_trend
     fv = aK[0, :, 1:smpl + 1].T + const + full_trend + step
-    kstep = kvar = None
+    kstep = kvar = kdec = None
     fsa = opts["filter_step_ahead"]
     if fsa:
         idx = np.array(fsa) - 1
@@ -1315,6 +1355,8 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
             kstep[j, mf, k:hi] = aK[k - 1][mf, k:hi] + obs_const[:, None] + (trend + k * trend_coeff).T
         if want_PK:
             kvar = out["PK"][idx]
+        if want_decomp and out.get("decomp") is not None:
+            kdec = out["decomp"][idx]
     res = SmootherResult(
         endo_names=names, exo_names=list(model.exo_names), varobs=varobs,
         SmoothedVariables={v: sv[:, i] for i, v in enumerate(names)},
@@ -1327,6 +1369,7 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
         Init_State_Vector=out["alphahat0"] + ys,      # Dynare adds the level steady state, also with loglinear
         SteadyState=ys, loglinear=loglinear,
         FilteredVariablesKStepAhead=kstep, FilteredVariablesKStepAheadVariances=kvar,
+        FilteredVariablesShockDecomposition=kdec,
         filter_step_ahead=list(fsa),
         Variance=np.moveaxis(out["P"], 0, -1) if want_PK else None,
         State_uncertainty=np.moveaxis(out["V"], 0, -1) if want_V else None,
