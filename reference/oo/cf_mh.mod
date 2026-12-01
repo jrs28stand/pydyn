@@ -91,7 +91,7 @@ end;
 options_.solve_tolf = 1e-12;
 
 
-estimation(order=1,datafile=fsdat_simul,nobs=150,first_obs=3,loglinear,mode_compute=4,mh_replic=40,mh_nblocks=1,mh_jscale=0.8,mh_drop=0.3,silent_optimizer,nograph,mh_conf_sig=0.8) gp_obs c;
+estimation(order=1,datafile=fsdat_simul,nobs=150,first_obs=3,loglinear,mode_compute=4,mh_replic=100,mh_nblocks=1,mh_jscale=0.8,mh_drop=0.3,silent_optimizer,nograph,mh_conf_sig=0.8) gp_obs c;
 
 conditional_forecast_paths;
 var gy_obs;

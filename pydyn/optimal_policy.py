@@ -1413,8 +1413,17 @@ def osr(model, param_names=None, opt_algo=None, order=None, bounds=None, maxit=N
         return SimpleNamespace(fval=d["f"], x=np.asarray(d["x"], float), iterations=d["iterations"],
                                func_count=d["fcount"], retcode=d["retcode"], message=d["message"])
     H0 = oo.get("InitialInverseHessian")
-    grad = prob.gradient if analytic else None
-    res = csminwel(prob, x0, H0=None if H0 is None else np.asarray(H0, float), grad=grad,
+    an4 = None
+    if analytic:
+        def an4(x):
+            # osr.objective with analytic_derivation returns [loss, info, ..., gradient]; csminwel1.m (grad = 1) takes the
+            # gradient from another evaluation of the objective (counted in fcount)
+            f, info = prob(x)
+            if info[0]:
+                return f, info[0], info[3], np.full(len(x), np.nan)
+            return f, 0, 0.0, prob.gradient(x)[0]
+    res = csminwel(prob, x0, H0=None if H0 is None else np.asarray(H0, float), analytic=an4,
+                   replicate_dynare_bugs=bool(getattr(model, "_replicate_dynare_bugs", False)),
                    crit=float(oo.get("TolFun", 1e-7)), nit=int(oo.get("MaxIter", 1000)),
                    method=int(oo.get("NumgradAlgorithm", 2)), epsilon=float(oo.get("NumgradEpsilon", 1e-6)))
     model.params[prob.i_params] = res.x

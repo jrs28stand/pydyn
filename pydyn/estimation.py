@@ -91,6 +91,7 @@ import numpy as np
 from scipy import linalg, optimize
 
 from . import kalman
+from . import refblas as _rb
 from . import _parallel
 from .model import ModelError
 from .perturbation import BlanchardKahnError, dr_ordering, first_order, solve_linear_re
@@ -664,22 +665,22 @@ def _csminit(pfun, x0, f0, g0, badg, H0, log):
     lam = 1.0
     xhat, fhat = x0, f0
     g = g0
-    gnorm = np.linalg.norm(g)
+    gnorm = _rb.norm2(g)
     retcode = None
     if gnorm < 1e-12 and not badg:
         return fhat, xhat, fcount, 1
-    dx = -H0 @ g
-    dxnorm = np.linalg.norm(dx)
+    dx = -_rb.gemv_n(H0, g)
+    dxnorm = _rb.norm2(dx)
     if dxnorm > 1e12:
         log("Near-singular H problem.")
         dx = dx * FCHANGE / dxnorm
-    dfhat = dx @ g0
+    dfhat = _rb.ddot(dx, g0)
     if not badg:
         a = -dfhat / (gnorm * dxnorm)
         if a < ANGLE:
             dx = dx - (ANGLE * dxnorm / gnorm + dfhat / (gnorm * gnorm)) * g
-            dfhat = dx @ g
-            dxnorm = np.linalg.norm(dx)
+            dfhat = _rb.ddot(dx, g)
+            dxnorm = _rb.norm2(dx)
             log(f"Correct for low angle: {a:g}")
     log(f"Predicted improvement: {-dfhat / 2:18.9f}")
     done = False
@@ -740,10 +741,10 @@ def _csminit(pfun, x0, f0, g0, badg, H0, log):
 
 def _bfgsi(H0, dg, dx, log):
     """BFGS update of the inverse Hessian (``bfgsi1.m``)."""
-    Hdg = H0 @ dg
-    dgdx = dg @ dx
+    Hdg = _rb.gemv_n(H0, dg)
+    dgdx = _rb.ddot(dg, dx)
     if abs(dgdx) > 1e-12:
-        return H0 + (1 + (dg @ Hdg) / dgdx) * np.outer(dx, dx) / dgdx - (np.outer(dx, Hdg) + np.outer(Hdg, dx)) / dgdx
+        return H0 + (1 + _rb.ddot(dg, Hdg) / dgdx) * np.outer(dx, dx) / dgdx - (np.outer(dx, Hdg) + np.outer(Hdg, dx)) / dgdx
     log("bfgs update failed.")
     return H0
 
@@ -852,10 +853,10 @@ def csminwel(fcn, x0, H0=None, crit=1e-7, nit=1000, method=2, epsilon=1e-6, rand
                         wall2 = badg2
                     if wall2:
                         log("Cliff again.  Try traversing")
-                        if np.linalg.norm(x2 - x1) < 1e-13:
+                        if _rb.norm2(x2 - x1) < 1e-13:
                             f3, x3, badg3, retcode3 = f, x, True, 101
                         else:
-                            gcliff = ((f2 - f1) / (np.linalg.norm(x2 - x1) ** 2)) * (x2 - x1)
+                            gcliff = ((f2 - f1) / (_rb.norm2(x2 - x1) ** 2)) * (x2 - x1)
                             f3, x3, fc, retcode3 = _csminit(pfun, x, f, gcliff, False, np.eye(nx), log)
                             fcount += fc
                             if retcode3 in (2, 4):
@@ -2418,6 +2419,9 @@ class Estimation:
                         nfev[0] += 1
                         fv, code, pen, gr, _ = self.objective_score(v)
                         return fv, code, pen, gr
+                if rand is None and rng is not None and hasattr(rng, "u"):
+                    # csminwel1.m: Hcliff = H + diag(diag(H).*rand(nx,1)), drawn from the run's Octave stream
+                    rand = lambda n_: rng.rand((n_, 1)).ravel()                                        # noqa: E731
                 res = csminwel(counted, x, H0=H0, crit=float(opt.get("TolFun", 1e-7)), nit=int(opt.get("MaxIter", 1000)),
                                method=int(opt.get("NumgradAlgorithm", o["gradient_method"])),
                                epsilon=float(opt.get("NumgradEpsilon", o["gradient_epsilon"])), rand=rand,

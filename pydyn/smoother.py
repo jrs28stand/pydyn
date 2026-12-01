@@ -1213,6 +1213,7 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
             raise SmootherError("options diffuse_filter, lik_init and/or kalman_algo have contradictory settings")
         lik_init = 3
     qz = opts["qz_criterium"]
+    algo4_asked = False
     if lik_init == 1:
         qz = 1 - 1e-6 if qz is None else qz
         kalman_algo = 2 if kalman_algo == 2 else 1
@@ -1222,6 +1223,7 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
         Pstar, Pinf = float(opts["Harvey_scale_factor"]) * np.eye(n), None
     elif lik_init == 3:
         qz = 1 + 1e-6 if qz is None else qz
+        algo4_asked = kalman_algo == 4                 # DsgeSmoother expands the state vector at this point (see recompute_P below)
         kalman_algo = 4 if kalman_algo == 4 else 3
         # Dynare's DsgeSmoother calls compute_Pinf_Pstar with T, R and the observed positions in decision-rule order; the routine
         # (which zeroes the diffuse directions that no observation loads on, with an indexing that depends on the ordering) does
@@ -1283,7 +1285,12 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
                 ov2 = np.concatenate([ov0, np.arange(n, N)])
                 pos2 = np.empty(N, int)
                 pos2[ov2] = np.arange(N)
-                Pst_dr, Pin_dr = compute_Pinf_Pstar(pos2[mf], Ta[np.ix_(ov2, ov2)], Ra[ov2], Qa, qz)
+                # kalman_algo=4 asked for: the first block of DsgeSmoother.m expands the system and calls compute_Pinf_Pstar with
+                # my_mf = find(any(Z)) of the expanded Z = [Z I], i.e. the observed states and the measurement-error states
+                # (the indexing of that routine depends on this set); after a switch from kalman_algo=3 (singular F) the
+                # second block recomputes it with the original mf
+                mf2 = np.where(np.any(np.hstack([Z, np.eye(Z.shape[0])]), axis=0))[0] if algo4_asked else mf
+                Pst_dr, Pin_dr = compute_Pinf_Pstar(pos2[mf2], Ta[np.ix_(ov2, ov2)], Ra[ov2], Qa, qz)
                 Pst2, Pin2 = np.zeros((N, N)), np.zeros((N, N))
                 Pst2[np.ix_(ov2, ov2)], Pin2[np.ix_(ov2, ov2)] = Pst_dr, Pin_dr
                 return Pst2, Pin2

@@ -284,12 +284,14 @@ def test_osr_csminwel_minimum(tmp_path):
     assert res.objective_function == pytest.approx(r["osr_f"], rel=1e-13)
 
 
-@pytest.mark.parametrize("case,rel", [("pol_osr", 2e-6), ("pol_osr_cov", 1e-10), ("pol_osr_ns", 0.02)])
+@pytest.mark.parametrize("case,rel", [("pol_osr", 1e-5), ("pol_osr_cov", 1e-10), ("pol_osr_ns", 0.02)])
 def test_osr_csminwel_stops_near_dynare(case, rel, tmp_path):
     """With Dynare's default TolFun=1e-7 csminwel stops in a flat region, as soon as an iteration improves
     the loss by less than that; with paths separated by rounding differences, the stopping points differ.
     On the 15-parameter problem pydyn stops 1% above Dynare's loss (Dynare iterates 164 times, pydyn 44:
-    the first iterations agree to 1e-8)."""
+    the first iterations agree to 1e-8).  pol_osr: with csminwel's dot products in the order of the reference BLAS
+    (docs/WRONGS_NOTES.md, third round) the stop is 4e-6 above Dynare's loss (it was 1e-6 with OpenBLAS order: either
+    is the noise of a loss that is flat to 1e-6 there, a rounding-level change of the objective moves it as much)."""
     r = ref(case)
     m = load(tmp_path, case)
     res = op.osr(m)

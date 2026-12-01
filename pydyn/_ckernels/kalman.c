@@ -174,29 +174,24 @@ static void sym_tril(bint n, double *P)                  /* P = np.tril(P) + np.
 }
 
 /* kalman.py _forecast_error_inverse without rescale: 1 = (det, iF) set; 3 = the correlation-matrix
- * branch is needed (the caller reruns in Python). work: 2 k^2, piv: k. */
+ * branch is needed (the caller reruns in Python). k = 1: 1/f; k >= 2: rcond, det and inv of Octave
+ * (octave_la.c, the three functions applied to one variable F: shared matrix type). F is row-major. */
+int pydyn_ola_inv_det_rcond(int n, const double *F, int want_inv, int shared_type, double *rc_out, double *det_out, double *iF);
+
 static int forecast_error_inverse(bint k, const double *F, double tol, double *det, double *iF, double *work,
                                   bint *piv)
 {
+    (void)work; (void)piv;
     if (k == 1) {
         double f = F[0];
         if (f != 0 && isfinite(f)) { *det = f; iF[0] = 1.0 / f; return 1; }
-    } else if (k == 2) {
-        double a = F[0], b = F[1], c = F[2], d = F[3];
-        double dt = a * d - b * c;
-        if (dt != 0 && isfinite(dt)) {
-            double s1 = fabs(a) + fabs(c), s2 = fabs(b) + fabs(d);
-            double n1 = (s2 > s1) ? s2 : s1;            /* Python's max() keeps the first on ties */
-            if (dt * dt / (n1 * n1) >= tol * fabs(dt)) {
-                *det = dt;
-                iF[0] = d / dt; iF[1] = -b / dt; iF[2] = -c / dt; iF[3] = a / dt;
-                return 1;
-            }
-        }
-    } else {
-        if (all_finite(k * k, F) && np_inv(k, F, iF, work, piv) && all_finite(k * k, iF)) {
-            double rc = 1.0 / (norm1(k, F) * norm1(k, iF));
-            if (rc >= tol) { *det = np_det(k, F, work, piv); return 1; }
+    } else if (k <= 32 && all_finite(k * k, F)) {
+        double Fc[32 * 32], X[32 * 32], rc, dt;
+        for (bint i = 0; i < k; i++) for (bint j = 0; j < k; j++) Fc[i + j * k] = F[i * k + j];
+        if (pydyn_ola_inv_det_rcond((int)k, Fc, 1, 1, &rc, &dt, X) && rc >= tol) {
+            *det = dt;
+            for (bint i = 0; i < k; i++) for (bint j = 0; j < k; j++) iF[i * k + j] = X[i + j * k];
+            return 1;
         }
     }
     return 3;
