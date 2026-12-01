@@ -1,0 +1,76 @@
+# This file is part of pydyn. Copyright (C) 2026; GPL-3.0-or-later (see LICENSE).
+"""Small dense kernels that sum in the order of the reference BLAS (netlib ``dgemv``, ``dgemm``, ``ddot``) and of Octave's
+vector ``norm``, without fused multiply-adds: Octave 8.4 on Linux links the reference BLAS/LAPACK 3.12 (``version -blas``),
+so algorithms whose path depends on the exact bits of their iterates (Dynare's CMA-ES, whose population is sampled through
+``BD * randn``) follow Octave only if their sums are formed in the same order.  numpy's ``@`` (OpenBLAS: blocked, FMA) does
+not.  Only for the small matrices of optimisers; not a general replacement for ``@``."""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+__all__ = ["seqsum", "ddot", "gemv_n", "gemv_t", "gemm", "norm2", "mean_cols"]
+
+
+def seqsum(x):
+    """Sum of a 1-D array from the first element to the last (Octave's ``sum``, the reference BLAS loops)."""
+    x = np.asarray(x, float).ravel()
+    return float(np.cumsum(x)[-1]) if x.size else 0.0
+
+
+def ddot(x, y):
+    return seqsum(np.asarray(x, float) * np.asarray(y, float))
+
+
+def gemv_n(A, x):
+    """``A * x`` (reference ``dgemv('N')``: the columns of A, scaled by x(j), are added one after the other)."""
+    A = np.asarray(A, float)
+    x = np.asarray(x, float).ravel()
+    y = np.zeros(A.shape[0])
+    for j in range(A.shape[1]):
+        y = y + x[j] * A[:, j]
+    return y
+
+
+def gemv_t(A, x):
+    """``A' * x`` (reference ``dgemv('T')``: one sequential dot product per column)."""
+    A = np.asarray(A, float)
+    x = np.asarray(x, float).ravel()
+    return np.array([seqsum(A[:, j] * x) for j in range(A.shape[1])])
+
+
+def gemm(A, B):
+    """``A * B`` (reference ``dgemm('N','N')``: sequential over the inner index)."""
+    A = np.asarray(A, float)
+    B = np.asarray(B, float)
+    C = np.zeros((A.shape[0], B.shape[1]))
+    for l in range(A.shape[1]):
+        C = C + A[:, l:l + 1] * B[l:l + 1, :]
+    return C
+
+
+def norm2(x):
+    """Octave's ``norm (x)`` of a vector: the scaled sum of squares of its ``norm_accumulator_2``."""
+    scl = 0.0
+    s = 0.0
+    for v in np.asarray(x, float).ravel():
+        t = abs(v)
+        if scl == t:
+            s += 1.0
+        elif scl < t:
+            s *= (scl / t) ** 2
+            s += 1.0
+            scl = t
+        elif t != 0:
+            s += (t / scl) ** 2
+    return scl * math.sqrt(s)
+
+
+def mean_cols(M):
+    """``mean (M, 2)``: the row sums formed from the first column to the last, divided by the number of columns."""
+    M = np.asarray(M, float)
+    s = M[:, 0].copy()
+    for j in range(1, M.shape[1]):
+        s = s + M[:, j]
+    return s / M.shape[1]
