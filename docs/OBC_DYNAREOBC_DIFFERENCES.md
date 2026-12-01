@@ -243,6 +243,8 @@ This comparison covers only what DynareOBC itself can express (exact complementa
 | Non-default `obc_selection` at order 2 | Untested | Refused |
 | Sobol points | SciPy's generator | Dynare's generator (identical to DynareOBC) |
 | Results containers | Python dictionaries | Julia named tuples |
+| OccBin-only options (`init_regime`, `curb_retrench`, ...) with `obc_order = 2` or cubature | Refused, as at order 1 | Warned and ignored |
+| `obc_order = 2` / `obc_cubature` native lines in a file that is estimated | Refused by `OccbinEstimation` (the inversion filter is order 1) | Ignored by estimation |
 
 ## Further reading
 
