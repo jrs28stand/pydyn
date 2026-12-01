@@ -105,7 +105,7 @@ def lib():
     L.pydyn_set_blas(*[ctypes.cast(getattr(B, s), _vp) for s in _BLAS])
     f = L.pydyn_kalman_filter
     f.restype = _i
-    f.argtypes = [_i, _i, _i, _dp, _dp, _dp, _dp, _dp, _dp, _lp, _vp, _i, _d, _d, _dp, _dp, _lp, _ip]
+    f.argtypes = [_i, _i, _i, _dp, _dp, _dp, _dp, _dp, _dp, _lp, _vp, _i, _d, _d, _dp, _dp, _lp, _ip, _vp, _i]
     f = L.pydyn_smoother_fwd
     f.restype = _i
     f.argtypes = [_i] * 6 + [_dp] * 5 + [_u8, _d] + [_dp] * 6 + [_vp, _vp, _ip]
@@ -118,9 +118,9 @@ def lib():
     f = L.pydyn_bk_filter
     f.restype = None
     f.argtypes = [_i, _i, _i, _dp, _dp, _dp]
-    f = L.pydyn_simulate1
+    f = L.pydyn_simulate
     f.restype = None
-    f.argtypes = [_i] * 5 + [_dp, _dp, _lp, _lp, _dp, _dp, _dp, _dp, _dp]
+    f.argtypes = [_i] * 7 + [_dp] * 3 + [_lp] * 3 + [_vp, ctypes.c_int64, ctypes.c_int64] * 5 + [_dp, _dp, _dp]
     _lib = L
     return _lib
 
@@ -147,13 +147,17 @@ def _ptr(x):
     return None if x is None else _p(x, x.dtype)
 
 
-def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol, data_index=None, no_more_missing=0):
+def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol, data_index=None, no_more_missing=0, steady_from=0):
     """The recursion of ``kalman.kalman_filter`` (constant QQ, no rescaling). Returns ``(status, det, q,
     k, t_steady)``: per period the forecast-error determinant, ``v @ iF @ v`` and the number of observed
     series; status 0 ok, 2 singular until the end of the sample, 3 rerun in Python."""
     pp, smpl = Y.shape
     n = T.shape[0]
     c = np.ascontiguousarray
+    qpath = None
+    if np.ndim(QQ) == 3:                       # (n, n, smpl + 1) path: time-first copy for the kernel
+        qpath = c(np.moveaxis(np.asarray(QQ, float)[:, :, :smpl + 1], 2, 0), float)
+        QQ = qpath[0]
     arrs = [c(Y, float), c(a, float), c(P, float), c(T, float), c(QQ, float),
             c(np.broadcast_to(np.asarray(H, float), (pp, pp))), c(z, np.int64)]
     obs = None if data_index is None else _obs_mask(data_index, smpl, pp)
@@ -161,7 +165,7 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol, data_index=None
     ts = ctypes.c_int(smpl)
     status = lib().pydyn_kalman_filter(pp, smpl, n, *[_ptr(x) for x in arrs], _ptr(obs), int(no_more_missing),
                                        float(kalman_tol), float(riccati_tol), _p(det), _p(q), _p(kk, np.int64),
-                                       ctypes.byref(ts))
+                                       ctypes.byref(ts), _ptr(qpath), int(steady_from))
     return status, det, q, kk, ts.value
 
 
@@ -198,17 +202,39 @@ def smoother_backward(Z, di_list, iF, v, L, a, P, QRt, d, r, N, alphahat, etahat
                              *[_p(x) for x in (iF, v, L, a, P, QRt, r)], _ptr(N), _p(alphahat), _p(etahat), _ptr(V))
 
 
-def simulate1(ys, ov, sv, ghx, ghu, shocks, y0):
-    """First-order recursion of ``simulate.simulate_batch``: ``shocks`` (R, T, n_exo), ``y0`` (R, n)."""
+def _view(a):
+    """(pointer, row stride, column stride) of a 2-D float64 array as numpy sees it, or None if a stride is not a
+    positive multiple of the item size (the caller then uses the Python code)."""
+    if a.dtype != np.float64 or a.ndim != 2:
+        return None
+    s0, s1 = a.strides
+    if a.size and (s0 <= 0 or s1 <= 0 or s0 % 8 or s1 % 8):
+        return None
+    if a.size and min(a.shape) > 1 and 8 not in (s0, s1):
+        return None             # neither rows nor columns contiguous: numpy copies such operands before calling BLAS
+    return a.__array_interface__["data"][0], s0 // 8 if a.shape[0] > 0 else 1, s1 // 8 if a.shape[1] > 0 else 1
+
+
+def simulate(order, pruning, ys, ov, sv, ipred, mats, shocks, y0):
+    """The recursion of ``simulate.simulate_batch`` at order 1 or 2: ``mats`` are the views numpy multiplies by
+    (ghx.T, ghu.T and at order 2 ghxx.T, ghuu.T, ghxu.T and ghs2); ``shocks`` (R, T, n_exo), ``y0`` (R, n). Returns
+    None when an array has a layout the kernel does not take."""
     R, T, ne = shocks.shape
-    n, nx = ghx.shape
+    gx, gu = mats[0], mats[1]
+    n, nx = gx.shape[1], gx.shape[0]
+    views = [_view(m) for m in mats[:5]] if order == 2 else [_view(gx), _view(gu)] + [(0, 1, 1)] * 3
+    if any(v is None for v in views):
+        return None
     c = lambda x: np.ascontiguousarray(x, dtype=float)
-    ov, sv = np.ascontiguousarray(ov, np.int64), np.ascontiguousarray(sv, np.int64)
+    ov, sv, ipred = (np.ascontiguousarray(i, np.int64) for i in (ov, sv, ipred))
+    ys_ov, ys_sv = c(ys[ov]), c(ys[sv])
+    cst = c(ys_ov + 0.5 * mats[5]) if order == 2 else ys_ov
+    shocks = c(shocks)
+    x0 = c(y0[:, sv] - ys[sv])
     out = np.empty((R, T, n))
-    ins = [c(ys[ov]), c(ys[sv])]
-    mats = [c(ghx), c(np.reshape(ghu, (n, ne))), c(shocks), c(y0[:, sv] - ys[sv])]
-    lib().pydyn_simulate1(R, T, n, nx, ne, _p(ins[0]), _p(ins[1]), _p(ov, np.int64), _p(sv, np.int64),
-                          *[_p(x) for x in mats], _p(out))
+    flat = [v for view in views for v in view]
+    lib().pydyn_simulate(int(order), int(bool(pruning)), R, T, n, nx, ne, _p(ys_ov), _p(ys_sv), _p(cst),
+                         _p(ov, np.int64), _p(sv, np.int64), _p(ipred, np.int64), *flat, _p(shocks), _p(x0), _p(out))
     return out
 
 

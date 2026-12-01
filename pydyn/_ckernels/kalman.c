@@ -208,11 +208,13 @@ static int forecast_error_inverse(bint k, const double *F, double tol, double *d
  * Per period: det (the determinant whose log enters the likelihood), q (v @ iF @ v), kk (number of
  * observed series, 0 if none). *t_steady: the period at which the filter switched to the steady-state
  * gain; q is then filled for the remaining periods.
+ * QQpath: (smpl+1) x n x n covariance path (heteroskedastic_filter) or NULL; steady_from: first period at which the
+ * switch to the steady-state gain may happen (0 with a constant QQ; smpl to never switch).
  * Returns 0, 2 (singular until the end of the sample) or 3 (needs the Python code). */
 int pydyn_kalman_filter(int pp, int smpl, int n, const double *Y, const double *a0, const double *P0,
-                        const double *T, const double *QQ, const double *H, const int64_t *z,
+                        const double *T, const double *QQ0, const double *H, const int64_t *z,
                         const unsigned char *obs, int no_more_missing, double kalman_tol, double riccati_tol,
-                        double *det, double *q, int64_t *kk, int *t_steady)
+                        double *det, double *q, int64_t *kk, int *t_steady, const double *QQpath, int steady_from)
 {
     bint N = n, nn = N * N, pq = pp > 0 ? pp : 1;
     double *buf = (double *)malloc(sizeof(double) * (5 * pq * pq + 4 * N * pq + 4 * nn + 3 * N + 3 * pq + 4));
@@ -232,6 +234,8 @@ int pydyn_kalman_filter(int pp, int smpl, int n, const double *Y, const double *
     *t_steady = smpl;
 
     while (notsteady && t < smpl) {
+        /* heteroskedastic_filter: period t uses QQpath[t + 1] ((smpl + 1) x n x n) */
+        const double *QQ = QQpath ? QQpath + (size_t)(t + 1) * nn : QQ0;
         if (obs) {
             k = 0;
             for (bint i = 0; i < pp; i++) if (obs[(bint)t * pp + i]) { di[k] = i; zt[k] = z[i]; k++; }
@@ -263,7 +267,7 @@ int pydyn_kalman_filter(int pp, int smpl, int n, const double *Y, const double *
         MV(N, k, K, v, t1);                            /* a = T @ (a + K @ v) */
         for (bint i = 0; i < N; i++) t1[i] = a[i] + t1[i];
         MV(N, N, T, t1, a);
-        if (!obs || t >= no_more_missing) {            /* notsteady = max |K - oldK| > riccati_tol */
+        if ((!obs || t >= no_more_missing) && t >= steady_from) {   /* notsteady = max |K - oldK| > riccati_tol */
             double mx = -INFINITY; int anynan = 0;
             for (bint i = 0; i < N * k; i++) {
                 double d = first_check ? fabs(K[i] - INFINITY) : fabs(K[i] - oldK[i]);
@@ -439,26 +443,72 @@ void pydyn_smoother_bwd(int mm_, int pp_, int ne_, int smpl, int d, int want_V, 
 }
 
 /* ---------------------------------------------------------------------------------------------
- * First-order simulation (simulate.py simulate_batch, order 1), for R paths at once:
+ * Simulation from perturbation rules (simulate.py simulate_batch), orders 1 and 2, R paths at once. The rule matrices
+ * are passed as the views numpy multiplies by (ghx.T etc.: pointer and strides in elements, any layout), so every
+ * product is numpy's. Order 1:
  *   out[:, t, ov] = ys[ov] + (x @ ghx.T + shocks[:, t] @ ghu.T);  x = out[:, t, sv] - ys[sv]
- * shocks: R x T x nexo; x0: R x nx (initial state deviations); ghx: n x nx; ghu: n x nexo;
- * out: R x T x n (every element written). */
-void pydyn_simulate1(int R_, int T_, int n_, int nx_, int nexo_, const double *ys_ov, const double *ys_sv,
-                     const int64_t *ov, const int64_t *sv, const double *ghx, const double *ghu,
-                     const double *shocks, const double *x0, double *out)
+ * Order 2 (cst = ys[ov] + 0.5 * ghs2):
+ *   quad = 0.5 * (kr(xq, xq) @ ghxx.T) + 0.5 * (kr(u, u) @ ghuu.T) + kr(xq, u) @ ghxu.T   (xq = x1 if pruning else x)
+ *   out[:, t, ov] = cst + x @ ghx.T + u @ ghu.T + quad;  pruning: x1 = (x1 @ ghx.T + u @ ghu.T)[:, ipred]
+ * shocks: R x T x ne (C-contiguous); x0: R x nx; out: R x T x n. */
+typedef struct { const double *p; bint s0, s1; } view;
+
+static void kr(bint R, bint na, const double *a, bint sa, bint nb, const double *b, bint sb, double *out)
+{   /* row-wise Kronecker product: out[r, i*nb + j] = a[r, i] * b[r, j] */
+    for (bint r = 0; r < R; r++)
+        for (bint i = 0; i < na; i++)
+            for (bint j = 0; j < nb; j++) out[(r * na + i) * nb + j] = a[r * sa + i] * b[r * sb + j];
+}
+
+void pydyn_simulate(int order, int pruning, int R_, int T_, int n_, int nx_, int ne_, const double *ys_ov,
+                    const double *ys_sv, const double *cst, const int64_t *ov, const int64_t *sv, const int64_t *ipred,
+                    const double *gx, int64_t gx0, int64_t gx1, const double *gu, int64_t gu0, int64_t gu1,
+                    const double *gxx, int64_t gxx0, int64_t gxx1, const double *guu, int64_t guu0, int64_t guu1,
+                    const double *gxu, int64_t gxu0, int64_t gxu1, const double *shocks, const double *x0, double *out)
 {
-    bint R = R_, T = T_, n = n_, nx = nx_, ne = nexo_;
-    double *buf = (double *)malloc(sizeof(double) * (R * nx + 3 * R * n + 1));
-    double *x = buf, *X1 = x + R * nx, *U1 = X1 + R * n, *S = U1 + R * n;
+    bint R = R_, T = T_, n = n_, nx = nx_, ne = ne_;
+    bint big = R * (nx * nx + ne * ne + nx * ne + 1);
+    double *buf = (double *)malloc(sizeof(double) * (2 * R * nx + 7 * R * n + big + 1));
+    double *x = buf, *x1 = x + R * nx, *X = x1 + R * nx, *U = X + R * n, *Q1 = U + R * n, *Q2 = Q1 + R * n;
+    double *Q3 = Q2 + R * n, *X1 = Q3 + R * n, *S = X1 + R * n, *K = S + R * n;
     memcpy(x, x0, sizeof(double) * R * nx);
+    memcpy(x1, x0, sizeof(double) * R * nx);
     for (bint t = 0; t < T; t++) {
-        np_matmul(R, nx, n, x, nx, 1, ghx, 1, nx, X1);
-        np_matmul(R, ne, n, shocks + t * ne, T * ne, 1, ghu, 1, ne, U1);
-        for (bint i = 0; i < R * n; i++) S[i] = X1[i] + U1[i];
+        const double *u = shocks + t * ne;                     /* rows: stride T*ne */
+        bint su = T * ne;
+        np_matmul(R, nx, n, x, nx, 1, gx, gx0, gx1, X);
+        np_matmul(R, ne, n, u, su, 1, gu, gu0, gu1, U);
+        if (order == 1) {
+            for (bint i = 0; i < R * n; i++) S[i] = X[i] + U[i];
+            for (bint r = 0; r < R; r++) {
+                double *o = out + (r * T + t) * n;
+                for (bint j = 0; j < n; j++) o[ov[j]] = ys_ov[j] + S[r * n + j];
+            }
+        } else {
+            const double *xq = pruning ? x1 : x;
+            kr(R, nx, xq, nx, nx, xq, nx, K);
+            np_matmul(R, nx * nx, n, K, nx * nx, 1, gxx, gxx0, gxx1, Q1);
+            kr(R, ne, u, su, ne, u, su, K);
+            np_matmul(R, ne * ne, n, K, ne * ne, 1, guu, guu0, guu1, Q2);
+            kr(R, nx, xq, nx, ne, u, su, K);
+            np_matmul(R, nx * ne, n, K, nx * ne, 1, gxu, gxu0, gxu1, Q3);
+            for (bint r = 0; r < R; r++) {
+                double *o = out + (r * T + t) * n;
+                for (bint j = 0; j < n; j++) {
+                    bint i = r * n + j;
+                    double quad = (0.5 * Q1[i] + 0.5 * Q2[i]) + Q3[i];
+                    o[ov[j]] = ((cst[j] + X[i]) + U[i]) + quad;
+                }
+            }
+            if (pruning) {
+                np_matmul(R, nx, n, x1, nx, 1, gx, gx0, gx1, X1);
+                for (bint r = 0; r < R; r++)
+                    for (bint i = 0; i < nx; i++) x1[r * nx + i] = X1[r * n + ipred[i]] + U[r * n + ipred[i]];
+            }
+        }
         for (bint r = 0; r < R; r++) {
-            double *o = out + (r * T + t) * n;
-            for (bint j = 0; j < n; j++) o[ov[j]] = ys_ov[j] + S[r * n + j];
-            for (bint j = 0; j < nx; j++) x[r * nx + j] = o[sv[j]] - ys_sv[j];
+            const double *o = out + (r * T + t) * n;
+            for (bint i = 0; i < nx; i++) x[r * nx + i] = o[sv[i]] - ys_sv[i];
         }
     }
     free(buf);
@@ -496,4 +546,11 @@ void pydyn_conditional_lik(int pp_, int n_, int smpl_, int pre, const double *Yt
         }
     }
     free(buf);
+}
+
+/* For the tests: numpy's A @ B through np_matmul (strides in elements). */
+void pydyn_test_matmul(int64_t m, int64_t n, int64_t p, const double *A, int64_t am, int64_t an, const double *B,
+                       int64_t bn, int64_t bp, double *C)
+{
+    np_matmul(m, n, p, A, am, an, B, bn, bp, C);
 }

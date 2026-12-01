@@ -55,6 +55,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy import linalg
 
+from . import _parallel
 from .octave_rng import NumpyRandom, OctaveRandom, dynare_chain_seeds
 
 __all__ = ["SamplerResult", "SMCResult", "sampler_options", "read_key_value_string", "sample", "slice_iteration",
@@ -1142,8 +1143,12 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
     acc = np.empty((nblocks, replic), float if method == TARB else bool)
     neval = np.empty((nblocks, replic))
     prior_flags = [bool(opts.get("use_prior_draws", False))] * nblocks
-    for j in range(nblocks):
+
+    def run_chain(j):
+        # one chain: its own random source, its own outputs (so chains can run in parallel processes)
         r = chain_rand[j]
+        dj, lj = np.empty((replic, est.n)), np.empty(replic)
+        aj, nj = np.empty(replic, acc.dtype), np.empty(replic)
         x, lp = starts[j].copy(), float(lp0[j])
 
         def pdraw(r=r):
@@ -1190,7 +1195,19 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
                 if a:
                     x, lp = par, lpp
                 ne = 1.0
-            draws[j, t], logpo[j, t], acc[j, t], neval[j, t] = x, lp, a, ne
+            dj[t], lj[t], aj[t], nj[t] = x, lp, a, ne
+        return dj, lj, aj, nj, r, prior_flags[j]
+
+    # chains in parallel processes when possible: each returns its generator, whose final state is copied back (the
+    # last one continues Dynare's global stream), so the results are those of running the chains one after the other
+    workers = est._parallel_workers(nblocks, replic) if hasattr(est, "_parallel_workers") else 1
+    if method == SLICE or not all(type(r) in (OctaveRandom, NumpyRandom) for r in chain_rand[:nblocks]):
+        workers = 1      # the slice sampler's prior draws share one generator across chains; caller-supplied sources
+    results = _parallel.map_forked(run_chain, range(nblocks), workers)
+    for j, (dj, lj, aj, nj, rj, pf) in enumerate(results):
+        draws[j], logpo[j], acc[j], neval[j], prior_flags[j] = dj, lj, aj, nj, pf
+        if rj is not chain_rand[j]:
+            chain_rand[j].__dict__.update(rj.__dict__)
     cls = _result_cls()
     x_init = starts
     if previous is not None:

@@ -82,6 +82,7 @@ from __future__ import annotations
 
 import csv
 import re
+from collections import OrderedDict
 import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -90,6 +91,7 @@ import numpy as np
 from scipy import linalg, optimize
 
 from . import kalman
+from . import _parallel
 from .model import ModelError
 from .perturbation import BlanchardKahnError, dr_ordering, solve_linear_re
 from .priors import Prior, PriorError
@@ -422,13 +424,25 @@ class _MFile:
             raise EstimationError(f"data file: inconsistent matrix dimensions ({exc})") from None
 
 
+_M_DATA_CACHE = OrderedDict()      # parsed .m data files: the posterior smoother reloads the data for every draw
+
+
 def read_m_data(path) -> dict:
     """Read a MATLAB ``.m`` data file of the kind used with Dynare's ``datafile`` option: a script
     that defines one vector per observed variable, possibly through simple expressions.
-    Returns ``{name: 1-D array}`` for every vector the script defines."""
-    values = _MFile(Path(path).read_text()).run()
-    return {k: np.asarray(v, float).ravel(order="F") for k, v in values.items()
-            if v.ndim == 2 and min(v.shape) == 1}
+    Returns ``{name: 1-D array}`` for every vector the script defines. The result of the last few files is kept,
+    keyed on the file's contents (a changed file is read again)."""
+    text = Path(path).read_text()
+    hit = _M_DATA_CACHE.get(text)
+    if hit is None:
+        values = _MFile(text).run()
+        hit = {k: np.asarray(v, float).ravel(order="F") for k, v in values.items() if v.ndim == 2 and min(v.shape) == 1}
+        _M_DATA_CACHE[text] = hit
+        if len(_M_DATA_CACHE) > 4:
+            _M_DATA_CACHE.popitem(last=False)
+    else:
+        _M_DATA_CACHE.move_to_end(text)
+    return {k: v.copy() for k, v in hit.items()}
 
 
 def _read_csv(path) -> dict:
@@ -912,6 +926,74 @@ def metropolis_hastings(log_post, x0, logpost0, chol_upper, lb, ub, innovations,
     return draws, logpo, acc
 
 
+# ====================================================================== reuse of the steady state and solution
+_SOLVE_CACHE_SIZE = 32
+#: MATLAB names that make a steady-state .m file (or the helpers beside it) depend on more than the parameters
+_SS_IMPURE = re.compile(r"\b(rand|randn|randi|randperm|randg|rng|set_dynare_seed|persistent|evalin|assignin|tic|toc|"
+                        r"clock|now|cputime|datestr|fopen|fread|fgetl|fscanf|textscan|load|save|input|keyboard|"
+                        r"exist|isfile|dir)\b")
+
+
+def _steady_state_reuse_plan(model):
+    """What the exact reuse in ``Estimation.solve`` may rely on: None (no reuse), or ``(deps, written)``.
+
+    The steady state is a deterministic function of the parameters (pydyn solves from the fixed initval guess; its
+    random restarts use a freshly seeded generator), so the whole solution can be reused when the model parameters are
+    unchanged (``deps`` None), except when the steady state comes from code pydyn cannot vouch for (a Python
+    ``steady_state_fn`` or model functions, or a .m file using random numbers, persistent variables or files). The
+    steady state alone can be reused when only parameters it does not read changed: ``deps`` are those read by the
+    static model (residuals, Jacobian, auxiliary variables, the residual check) and by a ``steady_state_model`` block
+    calling only built-in functions; ``written`` the parameters the block assigns. With a .m file, external functions
+    or Ramsey models ``deps`` is None."""
+    from . import steady as _st, optimal_policy
+    if _st.WARM_START or model.steady_state_fn is not None or getattr(model, "functions", None):
+        return None
+    pure_file = True
+    ss_file = None
+    if model.steady_state_model is None:
+        ss_file = getattr(model, "steady_state_file", None)
+    if ss_file is not None:
+        try:
+            texts = [ss_file.read_text(errors="replace")] + [f.read_text(errors="replace") for f in
+                                                             ss_file.parent.glob("*.m") if f != ss_file]
+        except OSError:
+            return None
+        pure_file = not any(_SS_IMPURE.search(re.sub(r"%[^\n]*", "", t)) for t in texts)
+        if not pure_file:
+            return None
+    deps = None
+    written = np.zeros(0, int)
+    if ss_file is None and not optimal_policy.is_ramsey(model) and not getattr(model, "_ext_names", None):
+        src = model.source
+        read = set()
+        for mt in re.finditer(r"^def (static_\w+)\(.*?(?=^def |\Z)", src, re.M | re.S):
+            read |= {int(k) for k in re.findall(r"params\[(\d+)\]", mt.group(0))}
+        ok = True
+        wr = set()
+        if model.steady_state_model is not None:
+            known = set(_st.NAMESPACE) | set(model.endo_names) | set(model.exo_names) | set(model.param_names)
+            for lhs, rhs in model.steady_state_model:
+                names = [lhs] if isinstance(lhs, str) else list(lhs)
+                for name in re.findall(r"[A-Za-z_]\w*", str(rhs)):
+                    if name in model._ip:
+                        read.add(model._ip[name])
+                    elif name not in known:
+                        ok = False                       # a helper function: it may read any parameter
+                for name in names:
+                    known.add(name)
+                    if name in model._ip:
+                        wr.add(model._ip[name])
+        if ok:
+            deps = np.array(sorted(read), int)
+            written = np.array(sorted(wr), int)
+    return deps, written
+
+
+def _mh_chain(job):
+    log_post, x0, lp0, chol_prop, lb, ub, eps, u, uniform_stream = job
+    return metropolis_hastings(log_post, x0, lp0, chol_prop, lb, ub, eps, u, uniform_stream=uniform_stream)
+
+
 # ====================================================================== the estimation object
 _DEFAULTS = dict(
     datafile=None, first_obs=1, nobs=None, loglinear=False, logdata=False, prefilter=0, presample=0,
@@ -1064,6 +1146,20 @@ class Estimation:
         if not getattr(type(self), "handles_occbin", False):
             _opt.refuse_occbin(model, "Estimation")
         self.model = model
+        #: pydyn extension (no Dynare counterpart): reuse the steady state and first-order solution when the parameters
+        #: they depend on have not changed (exact: same result as recomputing). False recomputes at every evaluation,
+        #: as Dynare does. Default from pydyn.dynare(..., steady_state_reuse=...), else True.
+        self.steady_state_reuse = bool(options.pop("steady_state_reuse", getattr(model, "_steady_state_reuse", True)))
+        self.solve_cache_stats = {"solution": 0, "steady_state": 0, "computed": 0}
+        #: pydyn extension (default False, as Dynare): with heteroskedastic_filter, allow the Kalman filter's switch to the
+        #: steady-state gain once the shock variances stay constant to the end of the sample (approximate, like the switch
+        #: with constant variances: the likelihood moves by the riccati_tol approximation).
+        self.heteroskedastic_steady_state_gain = bool(options.pop("heteroskedastic_steady_state_gain",
+                                                                  getattr(model, "_heteroskedastic_steady_state_gain", False)))
+        #: pydyn extension: processes for independent MCMC chains (None: automatic, on Linux; 1: one after the other).
+        #: The draws are the same either way.
+        self.parallel_workers = options.pop("parallel_workers", getattr(model, "_parallel_workers", None))
+        self._solve_cache, self._ss_cache, self._reuse_plan_ = OrderedDict(), OrderedDict(), False
         opts = dict(_DEFAULTS)
         raw = dict(model.options.get("estimation", {}))
         raw.update(options)
@@ -1426,7 +1522,43 @@ class Estimation:
         order (in logs when ``loglinear`` is set) and the parameter vector actually used. Raises
         ``SteadyStateError`` or ``BlanchardKahnError``."""
         m = self.model
-        ys, params = steady_state(m, self.model_params(theta))
+        p_in = self.model_params(theta)
+        plan = self._reuse_plan()
+        if plan is not None:
+            ctx = self._ss_context()
+            k1 = (ctx, p_in.tobytes())
+            hit = self._solve_cache.get(k1)
+            if hit is not None:                          # only shock / measurement-error parameters moved
+                self._solve_cache.move_to_end(k1)
+                self.solve_cache_stats["solution"] += 1
+                return tuple(a.copy(order="K") for a in hit)
+            deps, written = plan
+            k2 = None if deps is None else (ctx, p_in[deps].tobytes())
+            hit2 = None if k2 is None else self._ss_cache.get(k2)
+            if hit2 is not None:                         # the steady state cannot have changed
+                self._ss_cache.move_to_end(k2)
+                self.solve_cache_stats["steady_state"] += 1
+                ys = hit2[0].copy(order="K")
+                params = p_in.copy(order="K")
+                params[written] = hit2[1][written]
+            else:
+                self.solve_cache_stats["computed"] += 1
+                ys, params = steady_state(m, p_in)
+                if k2 is not None:
+                    self._ss_cache[k2] = (np.array(ys, float, order="K"), np.array(params, float, order="K"))
+                    if len(self._ss_cache) > _SOLVE_CACHE_SIZE:
+                        self._ss_cache.popitem(last=False)
+            out = self._solve_from_steady_state(ys, params)
+            self._solve_cache[k1] = tuple(a.copy(order="K") for a in out)   # same memory layout
+            if len(self._solve_cache) > _SOLVE_CACHE_SIZE:
+                self._solve_cache.popitem(last=False)
+            return out
+        ys, params = steady_state(m, p_in)
+        return self._solve_from_steady_state(ys, params)
+
+    def _solve_from_steady_state(self, ys, params):
+        m = self.model
+        ys = np.asarray(ys, float)
         params = np.array(params, float)
         finite = np.isfinite(params)
         if "dsge_prior_weight" in m._ip:                    # dsge_var=Inf: an infinite weight is legitimate
@@ -1453,6 +1585,30 @@ class Estimation:
             G = G * scale[None, :] / scale[:, None]
             H = H / scale[:, None]
         return ys, G, H, params
+
+    def _parallel_workers(self, nchains, replic):
+        """Processes for independent chains: ``parallel_workers`` (pydyn extension; None = automatic: as many as chains
+        and cores when the run is long enough to repay starting them, 1 = everything in this process)."""
+        w = self.parallel_workers
+        if w is None:
+            w = nchains if nchains * replic >= 2000 else 1
+        return max(1, min(int(w), nchains, _parallel.cpu_count()))
+
+    def _ss_context(self):
+        """Everything besides the parameters that the steady state reads during an estimation (constant in practice;
+        part of the cache key so that a change can never be missed)."""
+        m = self.model
+        return (tuple(sorted((k, float(np.asarray(v, float).ravel()[0]) if np.size(v) == 1 else repr(v))
+                             for k, v in m.initval.items())),
+                m.exo_steady().tobytes(), getattr(m, "_dynare_solve_algo", None))
+
+    def _reuse_plan(self):
+        """None when nothing may be reused; else ``(deps, written)``: the indices of the parameters the steady state
+        depends on (None: all, so only the whole solution can be reused) and those it writes."""
+        if self._reuse_plan_ is not False:
+            return self._reuse_plan_
+        self._reuse_plan_ = plan = _steady_state_reuse_plan(self.model) if self.steady_state_reuse else None
+        return plan
 
     def state_space(self, theta):
         """Matrices of the filter at ``theta``: dict with ``T``, ``R``, ``Q``, ``H``, the index
@@ -1680,6 +1836,7 @@ class Estimation:
         elif algo in (1, 3):
             out = kalman.kalman_filter(Y[:, dp:], a, P, T, QQ, Hm, z, diffuse_periods=dp, data_index=di,
                                        no_more_missing=nmm, return_lik=True,
+                                       steady_tail=self.heteroskedastic_steady_state_gain,
                                        rescale=bool(o["rescale_prediction_error_covariance"]), **kw)
             LIK, lik = out
             if np.isinf(LIK):
@@ -2385,13 +2542,17 @@ class Estimation:
         draws = np.empty((nblocks, replic, self.n))
         logpo = np.empty((nblocks, replic))
         acc = np.empty((nblocks, replic), bool)
-        for j in range(nblocks):
-            eps = rngs[j].standard_normal((replic, self.n)) if innovations is None else np.asarray(innovations)[j]
-            u = rngs[j].random(replic) if uniforms is None else np.asarray(uniforms)[j]
-            # proposals are checked against the bounds of the mode search (self.lb/ub: prior support and
-            # estimated_params bounds), the kernel against the prior support: posterior_sampler_iteration.m
-            draws[j], logpo[j], acc[j] = metropolis_hastings(log_post, starts[j], lp0[j], chol_prop,
-                                                             self.lb, self.ub, eps, u, uniform_stream=uniform_stream)
+        # each chain has its own random numbers (its own generator, or given), so the chains are independent: with
+        # several of them they run in parallel processes, with the same draws as one after the other
+        eps_all = [rngs[j].standard_normal((replic, self.n)) if innovations is None else np.asarray(innovations)[j]
+                   for j in range(nblocks)]
+        u_all = [rngs[j].random(replic) if uniforms is None else np.asarray(uniforms)[j] for j in range(nblocks)]
+        # proposals are checked against the bounds of the mode search (self.lb/ub: prior support and
+        # estimated_params bounds), the kernel against the prior support: posterior_sampler_iteration.m
+        jobs = [(log_post, starts[j], lp0[j], chol_prop, self.lb, self.ub, eps_all[j], u_all[j], uniform_stream)
+                for j in range(nblocks)]
+        for j, res in enumerate(_parallel.map_forked(_mh_chain, jobs, self._parallel_workers(nblocks, replic))):
+            draws[j], logpo[j], acc[j] = res
         x_init = starts
         if previous is not None:
             draws = np.concatenate([previous.draws, draws], axis=1)

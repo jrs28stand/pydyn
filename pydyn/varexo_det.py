@@ -145,6 +145,11 @@ def decision_rules(model, dr, length=None):
     return dr
 
 
+def _kron1(a, b):
+    """``np.kron`` of two vectors (the same products a[i] * b[j], without np.kron's general-purpose overhead)."""
+    return np.multiply.outer(a, b).ravel()
+
+
 def simulate(model, dr, ex, ex_det, y0=None, order=None):
     """``simult_varexo_det.m`` (the path, without confidence bands): ``ex`` (horizon, n_exo) stochastic
     shocks, ``ex_det`` (horizon + 1, n_exo_det) values (levels) of the varexo_det variables, the first
@@ -176,17 +181,17 @@ def simulate(model, dr, ex, ex_det, y0=None, order=None):
         tempu = ex[i - 1]
         y = yss + dr["ghx"] @ tempx + dr["ghu"] @ tempu
         if order == 2:
-            y = y + np.ravel(dr["ghs2"]) / 2 + 0.5 * (dr["ghxx"] @ np.kron(tempx, tempx)
-                                                      + dr["ghuu"] @ np.kron(tempu, tempu)) \
-                + dr["ghxu"] @ np.kron(tempx, tempu)
+            y = y + np.ravel(dr["ghs2"]) / 2 + 0.5 * (dr["ghxx"] @ _kron1(tempx, tempx)
+                                                      + dr["ghuu"] @ _kron1(tempu, tempu)) \
+                + dr["ghxu"] @ _kron1(tempx, tempu)
         # Dynare (1-based): j = 1 .. min(maximum_lag + exo_det_length + 1 - i, exo_det_length), ex_det(i+j-1)
         for j in range(min(L + 1 - i, L)):
             tempud = ex_det[i + j] - xdss
             y = y + dr["ghud"][j] @ tempud
             if order == 2:
-                y = y + dr["ghxud"][j] @ np.kron(tempx, tempud) + dr["ghuud"][j] @ np.kron(tempu, tempud) \
-                    + 0.5 * dr["ghudud"][(j, j)] @ np.kron(tempud, tempud)
+                y = y + dr["ghxud"][j] @ _kron1(tempx, tempud) + dr["ghuud"][j] @ _kron1(tempu, tempud) \
+                    + 0.5 * dr["ghudud"][(j, j)] @ _kron1(tempud, tempud)
                 for k in range(j):
-                    y = y + dr["ghudud"][(k, j)] @ np.kron(ex_det[i + k] - xdss, tempud)
+                    y = y + dr["ghudud"][(k, j)] @ _kron1(ex_det[i + k] - xdss, tempud)
         Y[i][ov] = y
     return Y

@@ -119,15 +119,34 @@ def test_missing_observations_kalman_filter_matches_python():
         assert L2 == L1 or (np.isnan(L1) and np.isnan(L2))
 
 
-def test_first_order_simulation_matches_python():
+@pytest.mark.parametrize("layout", ["C", "F", "slice"])
+def test_simulation_kernel_matches_python(layout):
+    """Orders 1 and 2 (with and without pruning), one or several paths, decision rules stored in C order, Fortran
+    order or as non-contiguous views (those run the Python code): the kernel multiplies by the same views numpy does,
+    bit for bit."""
     rng = np.random.default_rng(5)
-    for trial in range(60):
-        n = int(rng.integers(1, 9)); nx = int(rng.integers(0, n + 1)); ne = int(rng.integers(1, 4))
-        R = int(rng.integers(1, 4)); T = int(rng.integers(2, 60))
-        dr = dict(order=1, ys=rng.normal(size=n), order_var=rng.permutation(n), state_var=np.sort(rng.choice(n, nx, replace=False)),
-                  ghx=0.4 * rng.normal(size=(n, nx)), ghu=rng.normal(size=(n, ne)))
-        sh = rng.normal(size=(R, T, ne)); y0 = dr["ys"] + 0.1 * rng.normal(size=(R, n))
-        np.testing.assert_array_equal(sim.simulate_batch(dr, sh, y0=y0), _python(sim.simulate_batch, dr, sh, y0=y0))
+
+    def store(a):
+        if layout == "F":
+            return np.asfortranarray(a)
+        if layout == "slice":
+            big = np.zeros((a.shape[0], 2 * a.shape[1] + 1))
+            big[:, ::2][:, :a.shape[1]] = a
+            return big[:, ::2][:, :a.shape[1]]
+        return np.ascontiguousarray(a)
+    for trial in range(40):
+        n = int(rng.integers(1, 8)); nx = int(rng.integers(0, n + 1)); ne = int(rng.integers(1, 4))
+        R = int(rng.integers(1, 4)); T = int(rng.integers(2, 50))
+        dr = dict(order=2, ys=rng.normal(size=n), order_var=rng.permutation(n), state_var=np.sort(rng.choice(n, nx, replace=False)),
+                  ghx=store(0.4 * rng.normal(size=(n, nx))), ghu=store(rng.normal(size=(n, ne))),
+                  ghxx=store(0.05 * rng.normal(size=(n, nx * nx))), ghxu=store(0.05 * rng.normal(size=(n, nx * ne))),
+                  ghuu=store(0.05 * rng.normal(size=(n, ne * ne))), ghs2=rng.normal(size=(n, 1)))
+        sh = 0.3 * rng.normal(size=(R, T, ne)); y0 = dr["ys"] + 0.1 * rng.normal(size=(R, n))
+        for order in (1, 2):
+            for pruning in (False, True):
+                a = sim.simulate_batch(dr, sh, order=order, pruning=pruning, y0=y0)
+                b = _python(sim.simulate_batch, dr, sh, order=order, pruning=pruning, y0=y0)
+                np.testing.assert_array_equal(a, b)
 
 
 def test_baxter_king_filter_matches_python():
@@ -186,3 +205,36 @@ def test_conditional_likelihood_matches_python():
         else:
             assert r1[0] == r0[0]
             np.testing.assert_array_equal(r1[1], r0[1])
+
+
+@pytest.mark.parametrize("steady_tail", [False, True])
+def test_heteroskedastic_kalman_filter_matches_python(steady_tail):
+    """A (n, n, smpl + 1) covariance path: Dynare never switches to the steady-state gain; with ``steady_tail`` the
+    switch is allowed once the path stays constant. Kernel and Python agree bit for bit either way."""
+    rng = np.random.default_rng(9 + steady_tail)
+    switched = 0
+    for trial in range(80):
+        n = int(rng.integers(2, 9)); pp = int(rng.integers(1, min(n, 4) + 1)); smpl = int(rng.integers(2, 150))
+        T = _stable(rng, n); Rm = rng.normal(size=(n, pp + 1)); base = Rm @ Rm.T
+        QQ = np.repeat(base[:, :, None], smpl + 1, axis=2)
+        for t in rng.choice(smpl + 1, size=int(rng.integers(0, 4)), replace=False):
+            QQ[:, :, t] *= rng.uniform(0.2, 3.0)                 # a few periods with other variances
+        z = np.sort(rng.choice(n, pp, replace=False)); H = np.diag(rng.uniform(0.01, 0.1, pp))
+        P = np.eye(n); a = np.zeros(n); Y = rng.normal(size=(pp, smpl))
+        di = None
+        if trial % 3 == 0:
+            nan = rng.random((smpl, pp)) < 0.2
+            nan[smpl // 2:] = False
+            di = [np.flatnonzero(~nan[t]) for t in range(smpl)]
+        kw = dict(return_lik=True, steady_tail=steady_tail, data_index=di,
+                  no_more_missing=0 if di is None else smpl // 2)
+        L1, l1 = _python(kalman.kalman_filter, Y, a, P, T, QQ, H, z, **kw)
+        L2, l2 = kalman.kalman_filter(Y, a, P, T, QQ, H, z, **kw)
+        np.testing.assert_array_equal(l2, l1)
+        assert L2 == L1
+        if steady_tail:
+            L0 = kalman.kalman_filter(Y, a, P, T, QQ, H, z, return_lik=False, data_index=di,
+                                      no_more_missing=kw["no_more_missing"])
+            switched += L0 != L2
+            assert abs(L0 - L2) < 1e-4 * max(1.0, abs(L0))       # the steady-state approximation only
+    assert not steady_tail or switched > 0
