@@ -270,3 +270,16 @@ stoch_simul(order=1, irf=0, nograph, nodisplay);
     (tmp_path / "b.mod").write_text(base % "corr x, y = 0.3;")
     ra, rb = run(tmp_path / "a.mod"), run(tmp_path / "b.mod")
     np.testing.assert_allclose(np.asarray(ra.oo_.var), np.asarray(rb.oo_.var), rtol=1e-12)
+
+
+def test_dr_full_rank_of_backward_models(tmp_path):
+    """stochastic_solvers.m sets oo_.dr.full_rank = 1 in the simplified code of backward models (order 1) and
+    dyn_first_order_solver.m does not set it for a model with leads at stoch_simul."""
+    back = "var x; varexo e; parameters a; a = 0.5; model; x = a*x(-1) + e; end; shocks; var e = 1; end; stoch_simul(order=1, irf=0, nograph);\n"
+    fwd = ("var x; varexo e; parameters a; a = 0.5; model; x = a*x(+1) + e; end; shocks; var e = 1; end; "
+           "stoch_simul(order=1, irf=0, nograph);\n")
+    (tmp_path / "b.mod").write_text(back)
+    (tmp_path / "f.mod").write_text(fwd)
+    rb, rf = run(tmp_path / "b.mod"), run(tmp_path / "f.mod")
+    assert float(np.asarray(rb.oo_.dr.full_rank)) == 1.0
+    assert not hasattr(rf.oo_.dr, "full_rank")
