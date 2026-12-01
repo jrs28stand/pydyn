@@ -22,81 +22,96 @@ def _as_dr(dr):
     return dr.as_dr() if hasattr(dr, "as_dr") else dr
 
 
+def _kr(a, b):
+    """Row-wise Kronecker product of two (R, p) and (R, q) arrays: row r is ``kron(a[r], b[r])``."""
+    return (a[:, :, None] * b[:, None, :]).reshape(a.shape[0], -1)
+
+
 def simulate(dr, shocks, order=None, pruning=None, y0=None) -> np.ndarray:
     """Simulate levels for a (T, n_exo) shock array; returns (T, n_endo) in declaration order.
 
     ``y0`` is the initial level vector (default: steady state). At order 2 with ``pruning`` this is
     the Kim et al. (2008) scheme; at order 3 with ``pruning`` the Andreasen et al. (2018) scheme.
     """
+    shocks = np.atleast_2d(np.asarray(shocks, float))
+    return simulate_batch(dr, shocks[None], order=order, pruning=pruning, y0=y0)[0]
+
+
+def simulate_batch(dr, shocks, order=None, pruning=None, y0=None) -> np.ndarray:
+    """``simulate`` for R independent shock paths at once: ``shocks`` is (R, T, n_exo) and ``y0``
+    a level vector or an (R, n_endo) array; returns (R, T, n_endo). The time recursion is the same
+    as ``simulate``; the replications share each step's matrix products."""
     dr = _as_dr(dr)
     order = dr.get("order", 1) if order is None else order
     pruning = bool(dr.get("pruning", False)) if pruning is None else bool(pruning)   # as the rule was solved
     if order > dr.get("order", 1):
         raise ValueError(f"decision rule only available up to order {dr.get('order', 1)}")
-    ys, ov, sv = dr["ys"], dr["order_var"], dr["state_var"]
-    shocks = np.atleast_2d(np.asarray(shocks, float))
-    T, n = shocks.shape[0], len(ys)
-    y0 = ys.copy() if y0 is None else np.asarray(y0, float)
-    out = np.empty((T, n))
-    ghx, ghu = dr["ghx"], dr["ghu"]
-    kron = np.kron
+    ys, ov, sv = dr["ys"], np.asarray(dr["order_var"]), np.asarray(dr["state_var"])
+    shocks = np.asarray(shocks, float)
+    R, T = shocks.shape[0], shocks.shape[1]
+    n = len(ys)
+    y0 = np.broadcast_to(ys if y0 is None else np.asarray(y0, float), (R, n))
+    out = np.empty((R, T, n))
+    ghxT, ghuT = dr["ghx"].T, dr["ghu"].T
+    ys_ov, ys_sv = ys[ov], ys[sv]
+    pos = {v: i for i, v in enumerate(ov)}
+    ipred = np.array([pos[v] for v in sv], int)       # rows of the states in DR order
 
     if order == 1:
-        x = y0[sv] - ys[sv]
+        from . import _ckernel
+        if _ckernel.lib() is not None and T > 1:     # compiled recursion, bit for bit with the loop below
+            return _ckernel.simulate1(ys, ov, sv, dr["ghx"], dr["ghu"], shocks, y0)
+        x = y0[:, sv] - ys_sv
         for t in range(T):
-            yh = ghx @ x + ghu @ shocks[t]
-            out[t, ov] = ys[ov] + yh
-            x = out[t, sv] - ys[sv]
+            out[:, t, ov] = ys_ov + (x @ ghxT + shocks[:, t] @ ghuT)
+            x = out[:, t, sv] - ys_sv
         return out
 
-    ghxx, ghxu, ghuu, ghs2 = dr["ghxx"], dr["ghxu"], dr["ghuu"], dr["ghs2"].ravel()
+    ghxxT, ghxuT, ghuuT = dr["ghxx"].T, dr["ghxu"].T, dr["ghuu"].T
+    ghs2 = dr["ghs2"].ravel()
     if order == 2:
-        const = ys[ov] + 0.5 * ghs2
-        x = y0[sv] - ys[sv]          # state used in the full recursion
-        x1 = x.copy()                # first-order state (pruning)
+        const = ys_ov + 0.5 * ghs2
+        x = y0[:, sv] - ys_sv            # state used in the full recursion
+        x1 = x.copy()                    # first-order state (pruning)
         for t in range(T):
-            u = shocks[t]
+            u = shocks[:, t]
             xq = x1 if pruning else x
-            quad = 0.5 * ghxx @ kron(xq, xq) + 0.5 * ghuu @ kron(u, u) + ghxu @ kron(xq, u)
-            out[t, ov] = const + ghx @ x + ghu @ u + quad
+            quad = 0.5 * (_kr(xq, xq) @ ghxxT) + 0.5 * (_kr(u, u) @ ghuuT) + _kr(xq, u) @ ghxuT
+            out[:, t, ov] = const + x @ ghxT + u @ ghuT + quad
             if pruning:
-                y1 = np.empty(n)
-                y1[ov] = ghx @ x1 + ghu @ u
-                x1 = y1[sv]
-            x = out[t, sv] - ys[sv]
+                x1 = (x1 @ ghxT + u @ ghuT)[:, ipred]
+            x = out[:, t, sv] - ys_sv
         return out
 
     if order != 3:
         raise NotImplementedError("simulation above third order")
-    ghxxx, ghxxu, ghxuu, ghuuu = dr["ghxxx"], dr["ghxxu"], dr["ghxuu"], dr["ghuuu"]
-    ghxss, ghuss = dr["ghxss"], dr["ghuss"]
-    pos = {v: i for i, v in enumerate(ov)}
-    ipred = np.array([pos[v] for v in sv])           # rows of the states in DR order
+    ghxxxT, ghxxuT, ghxuuT, ghuuuT = dr["ghxxx"].T, dr["ghxxu"].T, dr["ghxuu"].T, dr["ghuuu"].T
+    ghxssT, ghussT = dr["ghxss"].T, dr["ghuss"].T
     if pruning:
-        x1 = y0[sv] - ys[sv]
+        x1 = y0[:, sv] - ys_sv
         x2 = np.zeros_like(x1)
         x3 = np.zeros_like(x1)
         for t in range(T):
-            u = shocks[t]
-            yu = kron(x1, u)
-            y3 = ghx @ x3 + ghxx @ kron(x1, x2) + ghxu @ kron(x2, u) + (
-                ghxxx @ kron(kron(x1, x1), x1) + ghuuu @ kron(kron(u, u), u)
-                + 3 * (ghxxu @ kron(x1, yu) + ghxuu @ kron(yu, u) + ghxss @ x1 + ghuss @ u)) / 6
-            y2 = ghx @ x2 + 0.5 * (ghxx @ kron(x1, x1) + ghuu @ kron(u, u) + 2 * ghxu @ yu + ghs2)
-            y1 = ghx @ x1 + ghu @ u
-            out[t, ov] = ys[ov] + y1 + y2 + y3
-            x1, x2, x3 = y1[ipred], y2[ipred], y3[ipred]
+            u = shocks[:, t]
+            yu = _kr(x1, u)
+            y3 = x3 @ ghxT + _kr(x1, x2) @ ghxxT + _kr(x2, u) @ ghxuT + (
+                _kr(_kr(x1, x1), x1) @ ghxxxT + _kr(_kr(u, u), u) @ ghuuuT
+                + 3 * (_kr(x1, yu) @ ghxxuT + _kr(yu, u) @ ghxuuT + x1 @ ghxssT + u @ ghussT)) / 6
+            y2 = x2 @ ghxT + 0.5 * (_kr(x1, x1) @ ghxxT + _kr(u, u) @ ghuuT + 2 * (yu @ ghxuT) + ghs2)
+            y1 = x1 @ ghxT + u @ ghuT
+            out[:, t, ov] = ys_ov + y1 + y2 + y3
+            x1, x2, x3 = y1[:, ipred], y2[:, ipred], y3[:, ipred]
         return out
-    x = y0[sv] - ys[sv]
+    x = y0[:, sv] - ys_sv
     for t in range(T):
-        u = shocks[t]
-        xu = kron(x, u)
-        yh = (ghx @ x + ghu @ u
-              + 0.5 * (ghxx @ kron(x, x) + 2 * ghxu @ xu + ghuu @ kron(u, u) + ghs2)
-              + (ghxxx @ kron(kron(x, x), x) + ghuuu @ kron(kron(u, u), u)
-                 + 3 * (ghxxu @ kron(x, xu) + ghxuu @ kron(xu, u) + ghxss @ x + ghuss @ u)) / 6)
-        out[t, ov] = ys[ov] + yh
-        x = yh[ipred]
+        u = shocks[:, t]
+        xu = _kr(x, u)
+        yh = (x @ ghxT + u @ ghuT
+              + 0.5 * (_kr(x, x) @ ghxxT + 2 * (xu @ ghxuT) + _kr(u, u) @ ghuuT + ghs2)
+              + (_kr(_kr(x, x), x) @ ghxxxT + _kr(_kr(u, u), u) @ ghuuuT
+                 + 3 * (_kr(x, xu) @ ghxxuT + _kr(xu, u) @ ghxuuT + x @ ghxssT + u @ ghussT)) / 6)
+        out[:, t, ov] = ys_ov + yh
+        x = yh[:, ipred]
     return out
 
 
@@ -131,13 +146,10 @@ def irf(dr, impulse, Sigma_e=None, periods=40, order=None, pruning=None, drop=10
         replic = draws.shape[2]
         if draws.shape[0] != periods + drop:
             raise ValueError("draws must have periods + drop rows")
-    acc = np.zeros((periods, len(dr["ys"])))
-    for j in range(replic):
-        ex1 = np.zeros((periods + drop, n_exo))
-        ex1[:, active] = draws[:, :, j] @ chol_u
-        ex2 = ex1.copy()
-        ex2[drop] += impulse
-        y1 = simulate(dr, ex1, order=order, pruning=pruning)
-        y2 = simulate(dr, ex2, order=order, pruning=pruning)
-        acc += y2[drop:] - y1[drop:]
+    ex1 = np.zeros((replic, periods + drop, n_exo))
+    ex1[:, :, active] = np.moveaxis(draws, 2, 0) @ chol_u
+    ex2 = ex1.copy()
+    ex2[:, drop] += impulse
+    y = simulate_batch(dr, np.concatenate([ex1, ex2]), order=order, pruning=pruning)
+    acc = (y[replic:, drop:] - y[:replic, drop:]).sum(axis=0)
     return acc / replic

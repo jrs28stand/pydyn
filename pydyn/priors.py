@@ -19,7 +19,9 @@ Dynare 7.2; the log density follows ``priordens.m`` and the ``lpdf*.m`` files.
 from __future__ import annotations
 
 import numpy as np
-from scipy import optimize, stats
+from scipy import optimize
+
+from ._lazy import stats
 from scipy.special import betaln, gammaln
 
 SHAPE_NAMES = {0: "none", 1: "beta", 2: "gamma", 3: "normal", 4: "inv_gamma1", 5: "uniform",

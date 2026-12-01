@@ -1721,13 +1721,17 @@ class Estimation:
         sign, logabs = np.linalg.slogdet(A)
         if sign == 0 or not np.isfinite(logabs):
             raise _Rejected("R(Z,:) is singular (info 50)", 50)
-        iQc = np.linalg.cholesky(np.linalg.inv(Q)).T                       # chol(inv(Q)), upper
+        Lq = np.linalg.cholesky(np.linalg.inv(Q))
+        iQc = Lq.T                                                          # chol(inv(Q)), upper
         const = -0.5 * rr * np.log(2 * np.pi) - logabs + np.sum(np.log(np.diag(iQc)))
         Ytild = np.linalg.solve(A, Y)
         Ttild = np.linalg.solve(A, T[z, :])
         S = np.zeros(T.shape[0])
         llik = np.zeros(Y.shape[1])
-        for t in range(Y.shape[1]):
+        from . import _ckernel
+        if _ckernel.lib() is not None:               # compiled loop, bit for bit with the one below
+            llik = _ckernel.conditional_lik(Ytild, Ttild, T, R, Lq, const, pre)
+        for t in (range(Y.shape[1]) if _ckernel.lib() is None else ()):
             eps = Ytild[:, t] - Ttild @ S
             S = T @ S + R @ eps
             if t >= pre:
