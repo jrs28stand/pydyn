@@ -82,6 +82,7 @@ from __future__ import annotations
 
 import csv
 import re
+from collections import OrderedDict
 import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -912,6 +913,69 @@ def metropolis_hastings(log_post, x0, logpost0, chol_upper, lb, ub, innovations,
     return draws, logpo, acc
 
 
+# ====================================================================== reuse of the steady state and solution
+_SOLVE_CACHE_SIZE = 32
+#: MATLAB names that make a steady-state .m file (or the helpers beside it) depend on more than the parameters
+_SS_IMPURE = re.compile(r"\b(rand|randn|randi|randperm|randg|rng|set_dynare_seed|persistent|evalin|assignin|tic|toc|"
+                        r"clock|now|cputime|datestr|fopen|fread|fgetl|fscanf|textscan|load|save|input|keyboard|"
+                        r"exist|isfile|dir)\b")
+
+
+def _steady_state_reuse_plan(model):
+    """What the exact reuse in ``Estimation.solve`` may rely on: None (no reuse), or ``(deps, written)``.
+
+    The steady state is a deterministic function of the parameters (pydyn solves from the fixed initval guess; its
+    random restarts use a freshly seeded generator), so the whole solution can be reused when the model parameters are
+    unchanged (``deps`` None), except when the steady state comes from code pydyn cannot vouch for (a Python
+    ``steady_state_fn`` or model functions, or a .m file using random numbers, persistent variables or files). The
+    steady state alone can be reused when only parameters it does not read changed: ``deps`` are those read by the
+    static model (residuals, Jacobian, auxiliary variables, the residual check) and by a ``steady_state_model`` block
+    calling only built-in functions; ``written`` the parameters the block assigns. With a .m file, external functions
+    or Ramsey models ``deps`` is None."""
+    from . import steady as _st, optimal_policy
+    if _st.WARM_START or model.steady_state_fn is not None or getattr(model, "functions", None):
+        return None
+    pure_file = True
+    ss_file = None
+    if model.steady_state_model is None:
+        ss_file = getattr(model, "steady_state_file", None)
+    if ss_file is not None:
+        try:
+            texts = [ss_file.read_text(errors="replace")] + [f.read_text(errors="replace") for f in
+                                                             ss_file.parent.glob("*.m") if f != ss_file]
+        except OSError:
+            return None
+        pure_file = not any(_SS_IMPURE.search(re.sub(r"%[^\n]*", "", t)) for t in texts)
+        if not pure_file:
+            return None
+    deps = None
+    written = np.zeros(0, int)
+    if ss_file is None and not optimal_policy.is_ramsey(model) and not getattr(model, "_ext_names", None):
+        src = model.source
+        read = set()
+        for mt in re.finditer(r"^def (static_\w+)\(.*?(?=^def |\Z)", src, re.M | re.S):
+            read |= {int(k) for k in re.findall(r"params\[(\d+)\]", mt.group(0))}
+        ok = True
+        wr = set()
+        if model.steady_state_model is not None:
+            known = set(_st.NAMESPACE) | set(model.endo_names) | set(model.exo_names) | set(model.param_names)
+            for lhs, rhs in model.steady_state_model:
+                names = [lhs] if isinstance(lhs, str) else list(lhs)
+                for name in re.findall(r"[A-Za-z_]\w*", str(rhs)):
+                    if name in model._ip:
+                        read.add(model._ip[name])
+                    elif name not in known:
+                        ok = False                       # a helper function: it may read any parameter
+                for name in names:
+                    known.add(name)
+                    if name in model._ip:
+                        wr.add(model._ip[name])
+        if ok:
+            deps = np.array(sorted(read), int)
+            written = np.array(sorted(wr), int)
+    return deps, written
+
+
 # ====================================================================== the estimation object
 _DEFAULTS = dict(
     datafile=None, first_obs=1, nobs=None, loglinear=False, logdata=False, prefilter=0, presample=0,
@@ -1064,6 +1128,12 @@ class Estimation:
         if not getattr(type(self), "handles_occbin", False):
             _opt.refuse_occbin(model, "Estimation")
         self.model = model
+        #: pydyn extension (no Dynare counterpart): reuse the steady state and first-order solution when the parameters
+        #: they depend on have not changed (exact: same result as recomputing). False recomputes at every evaluation,
+        #: as Dynare does. Default from pydyn.dynare(..., steady_state_reuse=...), else True.
+        self.steady_state_reuse = bool(options.pop("steady_state_reuse", getattr(model, "_steady_state_reuse", True)))
+        self.solve_cache_stats = {"solution": 0, "steady_state": 0, "computed": 0}
+        self._solve_cache, self._ss_cache, self._reuse_plan_ = OrderedDict(), OrderedDict(), False
         opts = dict(_DEFAULTS)
         raw = dict(model.options.get("estimation", {}))
         raw.update(options)
@@ -1426,7 +1496,43 @@ class Estimation:
         order (in logs when ``loglinear`` is set) and the parameter vector actually used. Raises
         ``SteadyStateError`` or ``BlanchardKahnError``."""
         m = self.model
-        ys, params = steady_state(m, self.model_params(theta))
+        p_in = self.model_params(theta)
+        plan = self._reuse_plan()
+        if plan is not None:
+            ctx = self._ss_context()
+            k1 = (ctx, p_in.tobytes())
+            hit = self._solve_cache.get(k1)
+            if hit is not None:                          # only shock / measurement-error parameters moved
+                self._solve_cache.move_to_end(k1)
+                self.solve_cache_stats["solution"] += 1
+                return tuple(a.copy(order="K") for a in hit)
+            deps, written = plan
+            k2 = None if deps is None else (ctx, p_in[deps].tobytes())
+            hit2 = None if k2 is None else self._ss_cache.get(k2)
+            if hit2 is not None:                         # the steady state cannot have changed
+                self._ss_cache.move_to_end(k2)
+                self.solve_cache_stats["steady_state"] += 1
+                ys = hit2[0].copy(order="K")
+                params = p_in.copy(order="K")
+                params[written] = hit2[1][written]
+            else:
+                self.solve_cache_stats["computed"] += 1
+                ys, params = steady_state(m, p_in)
+                if k2 is not None:
+                    self._ss_cache[k2] = (np.array(ys, float, order="K"), np.array(params, float, order="K"))
+                    if len(self._ss_cache) > _SOLVE_CACHE_SIZE:
+                        self._ss_cache.popitem(last=False)
+            out = self._solve_from_steady_state(ys, params)
+            self._solve_cache[k1] = tuple(a.copy(order="K") for a in out)   # same memory layout
+            if len(self._solve_cache) > _SOLVE_CACHE_SIZE:
+                self._solve_cache.popitem(last=False)
+            return out
+        ys, params = steady_state(m, p_in)
+        return self._solve_from_steady_state(ys, params)
+
+    def _solve_from_steady_state(self, ys, params):
+        m = self.model
+        ys = np.asarray(ys, float)
         params = np.array(params, float)
         finite = np.isfinite(params)
         if "dsge_prior_weight" in m._ip:                    # dsge_var=Inf: an infinite weight is legitimate
@@ -1453,6 +1559,22 @@ class Estimation:
             G = G * scale[None, :] / scale[:, None]
             H = H / scale[:, None]
         return ys, G, H, params
+
+    def _ss_context(self):
+        """Everything besides the parameters that the steady state reads during an estimation (constant in practice;
+        part of the cache key so that a change can never be missed)."""
+        m = self.model
+        return (tuple(sorted((k, float(np.asarray(v, float).ravel()[0]) if np.size(v) == 1 else repr(v))
+                             for k, v in m.initval.items())),
+                m.exo_steady().tobytes(), getattr(m, "_dynare_solve_algo", None))
+
+    def _reuse_plan(self):
+        """None when nothing may be reused; else ``(deps, written)``: the indices of the parameters the steady state
+        depends on (None: all, so only the whole solution can be reused) and those it writes."""
+        if self._reuse_plan_ is not False:
+            return self._reuse_plan_
+        self._reuse_plan_ = plan = _steady_state_reuse_plan(self.model) if self.steady_state_reuse else None
+        return plan
 
     def state_space(self, theta):
         """Matrices of the filter at ``theta``: dict with ``T``, ``R``, ``Q``, ``H``, the index

@@ -22,6 +22,8 @@ singular. Ported from ``kalman_filter.m``, ``kalman_filter_ss.m``,
 """
 from __future__ import annotations
 
+from collections import OrderedDict
+
 import numpy as np
 from scipy import linalg
 from . import _ckernel
@@ -55,9 +57,22 @@ def _rcond(F):
     return _inv_rcond(F)[1]
 
 
+_SCHUR_CACHE = OrderedDict()           # exact reuse: the same matrix (bit for bit) gives the same decomposition
+
+
 def _schur_unit_first(a, threshold):
-    """Real Schur form with the eigenvalues of modulus above ``threshold`` ordered first."""
+    """Real Schur form with the eigenvalues of modulus above ``threshold`` ordered first. The last few results are
+    kept: during estimation the transition matrix is unchanged when only shock variances move."""
+    a = np.asarray(a, float)
+    key = (a.shape, a.tobytes(), float(threshold))
+    hit = _SCHUR_CACHE.get(key)
+    if hit is not None:
+        _SCHUR_CACHE.move_to_end(key)
+        return hit[0].copy(order="K"), hit[1].copy(order="K"), hit[2]
     T, U, k = linalg.schur(a, output="real", sort=lambda re, im: np.hypot(re, im) > threshold)
+    _SCHUR_CACHE[key] = (U.copy(order="K"), T.copy(order="K"), int(k))  # keep the memory layout: it decides numpy's BLAS calls
+    if len(_SCHUR_CACHE) > 8:
+        _SCHUR_CACHE.popitem(last=False)
     return U, T, int(k)
 
 
