@@ -200,7 +200,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                res = smooth(m)
+                res = smooth(m, smoother_redux=bool(self.opt_flag("smoother_redux")))
         except (SmootherError, NotImplementedError) as exc:
             raise R.ResultsError(f"calib_smoother: {exc}") from None
         # with an estimated_params block Dynare smooths at its initial values (dynare_estimation_init)
@@ -234,7 +234,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                res = smooth(m)
+                res = smooth(m, smoother_redux=bool(self.opt_flag("smoother_redux")))
         except (SmootherError, NotImplementedError) as exc:
             raise R.ResultsError(f"estimation: smoother: {exc}") from None
         m.params[:] = np.asarray(res.params, float)
@@ -249,7 +249,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
 
     def _refuse_unfaithful_smoother(self):
         R = _R()
-        for key in ("smoother_redux", "occbin.smoother.status"):
+        for key in ("occbin.smoother.status",):
             if self.opt_flag(key):
                 raise R.ResultsError(f"the smoother option {key} is not supported by pydyn.dynare()")
 
@@ -474,7 +474,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 try:
                     with warnings.catch_warnings():
                         warnings.simplefilter("ignore")
-                        res = smooth(m, estimation=est, theta=theta)
+                        res = smooth(m, estimation=est, theta=theta, smoother_redux=bool(self.opt_flag("smoother_redux")))
                 except (SmootherError, NotImplementedError) as exc:
                     raise R.ResultsError(f"estimation: smoother: {exc}") from None
                 self._store_smoother(res, bool(self.opt_flag("filtered_vars")) or bool(self.opt("filter_step_ahead")))
@@ -640,7 +640,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 for b in range(B):
-                    smoothers.append(smooth(m, estimation=est, theta=params[b]))
+                    smoothers.append(smooth(m, estimation=est, theta=params[b], smoother_redux=bool(self.opt_flag("smoother_redux"))))
         except (SmootherError, NotImplementedError, ValueError) as exc:
             raise R.ResultsError(f"estimation: posterior smoother: {exc}") from None
         endo, exo, obs = list(m.endo_names), list(m.exo_names), list(m.varobs)
@@ -1071,6 +1071,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         for key, val in ((st or {}).get("options") or {}).items():
             if key in _SMOOTHER_OPTIONS and key not in ("datafile", "parameter_set", "varobs", "noprint"):
                 kw[key] = R.py_value(R.option_value(val))
+        kw["smoother_redux"] = bool(self.opt_flag("smoother_redux"))
         sets = ("calibration", "posterior_mean", "posterior_median", "posterior_mode", "mle_mode") if allow_sets else ("calibration",)
         if ps not in sets:
             raise R.ResultsError(f"{kind}: parameter_set={ps} is not supported by pydyn.dynare() (only "
