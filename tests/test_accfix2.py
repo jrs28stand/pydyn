@@ -272,3 +272,25 @@ def test_elapsed_time_may_only_be_displayed():
     # so does any numeric use of it
     with pytest.raises(M.Unsupported):
         _run_m("tic; a = toc; y = zeros(2,2) + a; w = abs(y);")
+
+
+def test_simulated_moments_with_correlated_measurement_errors_as_disp_moments():
+    """disp_moments.m draws the measurement errors with chol(M_.H(i_ME, i_ME)), correlations included
+    (estimation/fs2000_calibrated_covariance: `var gy_obs, gp_obs = 0.00005;` then stoch_simul(periods=1000)).
+    Before: refused ('theoretical moments with correlated measurement errors')."""
+    import os
+    import sys
+    import tempfile
+    from pathlib import Path
+    import pytest
+    name = "estimation/fs2000_calibrated_covariance"
+    ref = Path(os.environ.get("PYDYN_ACCEPT_REF", "/home/claude/accept_ref"))
+    if not (ref / f"{name}.mat").exists():
+        pytest.skip("no Dynare reference for " + name)
+    if not os.environ.get("DYNARE_PREPROCESSOR"):
+        pytest.skip("Dynare 7.2 preprocessor not set")
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+    import accept_sweep as s
+    with tempfile.TemporaryDirectory() as out:
+        res = s.run_tests([name], out=out, ref=ref, timeout=600)
+    assert res[name]["verdict"] in ("match", "partial"), res[name]["detail"]
