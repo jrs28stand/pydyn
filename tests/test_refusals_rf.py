@@ -334,3 +334,18 @@ occbin.plot_regimes(1, M_, options_);
     g.write_text(AR + "occbin.make_chart('t', 'l', 'f', 'y', nosuchfunction(3));\n")
     with pytest.raises(Exception):
         run(g)
+
+
+def test_cell_array_comma_separated_list_as_call_arguments(tmp_path):
+    """f(c{:}) passes the elements of the cell as separate arguments (Octave): max(c{:}) with c = {3, 5}, and a cs-list of 2
+    elements from a column of the cell."""
+    f = tmp_path / "cs.mod"
+    f.write_text(AR + """
+c = {3, 5};
+if max(c{:}) ~= 5, error('cs1'); end
+d = {1, 2; 3, 4};
+if max(d{:, 2}) ~= 4, error('cs2'); end
+x = [1 2 3];
+if numel(x) ~= 3, error('cs3'); end
+""")
+    run(f)

@@ -5258,9 +5258,30 @@ class Interpreter:
         for a in argnodes:
             if type(a) is ColonAll:
                 args.append(":")
+            elif type(a) is Index and a.brace:
+                vals = self._cs_list(a, sc)         # f(c{:}): a cell's elements are separate arguments
+                if vals is None:
+                    args.append(self.ev(a, sc))
+                else:
+                    args.extend(vals)
             else:
                 args.append(self.ev(a, sc))
         return self.call(name, args, nargout, sc)
+
+    def _cs_list(self, a, sc):
+        """The elements ``c{...}`` of a cell array as a comma-separated list, or None when the base is not a cell array."""
+        v = self.ev(a.base, sc)
+        if hasattr(v, "snapshot"):
+            v = v.snapshot()
+        if not isinstance(v, Cell):
+            return None
+        try:
+            return list(index(v, self.index_args(v, a.args, sc)).items)
+        except PY_ERRORS as exc:
+            err = _matlab_error(exc, "index")
+            if err is None:
+                raise
+            raise err from exc
 
     def call(self, name, args, nargout, sc):
         f = sc.funcs.get(name)

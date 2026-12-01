@@ -404,7 +404,16 @@ class LiveInterp(Interpreter):
 
     def call_node(self, name, argnodes, nargout, sc):
         if self._live(name, sc) is not None:
-            args = [":" if type(a) is _ml.ColonAll else self.ev(a, sc) for a in argnodes]
+            args = []
+            for a in argnodes:
+                if type(a) is _ml.ColonAll:
+                    args.append(":")
+                    continue
+                cs = self._cs_list(a, sc) if type(a) is _ml.Index and a.brace else None
+                if cs is None:
+                    args.append(self.ev(a, sc))
+                else:
+                    args.extend(cs)
             return self.call(name, args, nargout, sc)
         if name in self.res.noops and name not in sc.funcs and name not in self.dir_files():
             for a in argnodes:                         # arguments are evaluated: they may fail or have effects
