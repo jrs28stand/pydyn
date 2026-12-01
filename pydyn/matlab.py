@@ -4270,6 +4270,8 @@ def _exist(I, a, nout):
         return _F(0)
     if kind not in (None, "file", "dir", "var"):
         raise Unsupported(f"exist(name, '{kind}') depends on the MATLAB installation", "environment")
+    if kind in (None, "file") and name in getattr(I, "reference_mfiles", ()):
+        return _F(2)                    # an m-file of the reference Octave installation (results mode)
     known_fn = name in BUILTINS or name in LAZY or name in I.dir_files()
     if kind in (None, "file", "dir") and I.dir is not None and not name.endswith(".m"):
         has_ext = "/" in name or "." in name

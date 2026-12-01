@@ -339,6 +339,11 @@ class LiveInterp(Interpreter):
     isoctave = True
     #: graphics calls run (pydyn/mlgfx.py): the figures show results that exist here
     graphics_enabled = True
+    #: m-file functions of the reference Octave 8.4 installation (core ``scripts/optimization`` and the optim package, which
+    #: REFERENCE_OCTAVE_PACKAGES lists) that pydyn implements and Dynare's tests look for with ``exist(name[, 'file'])``
+    #: (answer 2); the Dynare optimiser m-files are on the path of a Dynare run
+    reference_mfiles = frozenset({"fminunc", "fminsearch", "fmincon", "csminwel1", "newrat", "cmaes", "simpsa", "solvopt",
+                                  "simulated_annealing", "simplex_optimization_routine"})
 
     def __init__(self, directory, host, res):
         super().__init__(directory, host)

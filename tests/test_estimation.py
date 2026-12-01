@@ -730,10 +730,10 @@ def test_mode_compute_choices(post, tmp_path):
     assert perm.hessian is None
     with pytest.raises(estimation.EstimationError, match="no such"):
         est.mode(mode_compute=0, mode_file=tmp_path / "missing")
-    # scipy stand-ins: one warning each, same optimum
+    # Octave's fmincon (optim package, active-set sqp), ported (no warning): started near the mode
     e = post("post_nk", 0, mode_compute=1)
-    with pytest.warns(pydyn.options.UnsupportedOptionWarning, match="fmincon.*not a port"):
-        sqp = e.mode(compute_hessian=False)
+    sqp = e.mode(x0=r["xparam1"] + 0.05 * np.sqrt(np.diag(r["Vmode"])), compute_hessian=False)
+    assert "fmincon" in sqp.message and "ported" in sqp.message
     assert abs(sqp.log_posterior - r["logpost"]) < 1e-3
     e = post("post_nk", 0, mode_compute=3)                      # Octave's fminunc, ported (no warning): started near the mode
     bfgs = e.mode(x0=r["xparam1"] + 0.05 * np.sqrt(np.diag(r["Vmode"])), compute_hessian=False)
@@ -756,9 +756,19 @@ def test_mode_compute_choices(post, tmp_path):
     assert "CMA-ES" in cm.message and np.isfinite(cm.log_posterior)
     assert not np.array_equal(rng9.get_state()[1], OctaveRandom(0).get_state()[1])      # the normal stream was advanced
     assert np.array_equal(rng9.get_state()[0], OctaveRandom(0).get_state()[0])          # the uniform one was not
-    for code in (6, 10):                                                        # 2: simulated annealing, ported; 5: tests/test_newrat.py
+    for code in (6, 11):                                                        # 2: simulated annealing, ported; 5: tests/test_newrat.py
         with pytest.raises(NotImplementedError, match=f"mode_compute={code}"):
             post("post_nk", 0, mode_compute=code).mode()
+    # mode_compute=10 (simpsa) draws from the uniform stream, 101 (solvopt) from none; the analytic score is not computed: refused
+    rng10 = OctaveRandom(0)
+    sp = post("post_nk", 0, mode_compute=10, optim="'MaxIter',3").mode(x0=r["xparam1"], compute_hessian=False, rng=rng10)
+    assert "simpsa" in sp.message and np.isfinite(sp.log_posterior)
+    assert not np.array_equal(rng10.get_state()[0], OctaveRandom(0).get_state()[0])
+    sv = post("post_nk", 0, mode_compute=101, optim="'MaxIter',3").mode(x0=r["xparam1"], compute_hessian=False)
+    assert "solvopt" in sv.message and np.isfinite(sv.log_posterior)
+    for code in (1, 3, 101):
+        with pytest.raises(NotImplementedError, match=f"mode_compute={code} with analytic_derivation"):
+            post("post_nk", 0, mode_compute=code, analytic_derivation=True).mode()
     assert estimation._parse_optim("''MaxIter'',20,''TolFun'',1e-5,''InitialInverseHessian'',''1e-3*eye(12)''") == \
         {"MaxIter": 20, "TolFun": 1e-5, "InitialInverseHessian": "1e-3*eye(12)"}
     e = post("post_nk", 0, mode_compute=4, optim="'MaxIter',2,'InitialInverseHessian','1e-3*eye(12)'")

@@ -200,11 +200,12 @@ file pydyn did not write; `savefig`/`hgsave`/`export_fig` are refused; without m
 `xlim`/`ylim`/`axis` with an output and `get` answer where the value follows from the record (set limits, `axis tight`, the data), and are refused
 where Octave's value comes from its toolkit's auto-scaling. What pydyn cannot render faithfully (`contour`, `surf`, `errorbar`, unknown properties,
 `latex` text ...) still runs, but `print`/`saveas`/`figures()` of a figure that contains it are refused with the reason (`docs/GRAPHICS_NOTES.md`).
-Also: `mode_compute=2` (Dynare's `simulated_annealing`), `3` (Octave's `fminunc`), `7` (Octave's `fminsearch`), `8` (Dynare's
-simplex) and `9` (CMA-ES, drawing from the Octave-compatible normal stream exactly as Dynare's `cmaes.m`), and `osr` with
-`opt_algo` 3, 7, 8 and 9 (ports; `opt_algo=1`, and estimation `mode_compute=1`, stay scipy SLSQP stand-ins that warn, see
-`docs/OPTIMISERS_NOTES.md`); `bayesian_irf`, `moments_varendo`, `discretionary_policy`, `oo_.convergence`,
-`mode_check` data, `save_params_and_steady_state` (byte-identical file) and `initial_estimation_checks`. Not done: `mode_compute=10` (simpsa), `101` (solvopt), `load_mh_file`, `mh_recover`, `trace_plot` statements.
+Also: `mode_compute=1` (the optim package's `fmincon` as Octave runs it: `sqp`/`qp` with the active-set solver, or `lm_feasible`), `2` (Dynare's `simulated_annealing`), `3` (Octave's `fminunc`), `7` (Octave's `fminsearch`), `8` (Dynare's
+simplex), `9` (CMA-ES, drawing from the Octave-compatible normal stream exactly as Dynare's `cmaes.m`), `10` (Dynare's `simpsa`, drawing the
+Octave uniform stream in Octave's order) and `101` (`solvopt`/`apprgrdn`), and `osr` with `opt_algo` 1, 3, 7, 8 and 9 (ports, see
+`docs/OPTIMISERS_NOTES.md`; `mode_compute=1` or `101` together with the estimation `analytic_derivation` is refused, because pydyn does not compute the analytic
+score of the likelihood); `bayesian_irf`, `moments_varendo`, `discretionary_policy`, `oo_.convergence`,
+`mode_check` data, `save_params_and_steady_state` (byte-identical file) and `initial_estimation_checks`. Not done: `mode_compute` 6, 11-13 and 102, `load_mh_file`, `mh_recover`, `trace_plot` statements.
 Validation: `tests/test_results.py` against `reference/oo/*.mat` (Dynare 7.2 under Octave 8.4).
 
 ### Dynare bugs pydyn corrects
@@ -224,6 +225,10 @@ Where Dynare 7.2 has a known bug, pydyn gives the corrected result by default; `
   `replicate_dynare_bugs=True` it does, with the mex's flow.
 - `plot` of a `dseries`: `@dseries/plot.m` labels the integer x ticks with the first k dates whatever their positions (ticks at 4, 8, 12
   read 2000Q1, 2000Q2, 2000Q3). pydyn labels tick v with observation v.
+- `simpsa` (`mode_compute=10`): after a multiple contraction (all vertices `P(2:end,:)` moved) Dynare recomputes the costs of the first
+  NDIM vertices only (`for k = 2:NDIM`, a loop one short), so the last vertex keeps the cost of the point it had before it moved and the
+  next acceptance tests use a value that does not belong to it. pydyn recomputes all of them; `replicate_dynare_bugs=True` keeps Dynare's
+  loop (the run then agrees with Dynare's to the last bit on a test function: 842 evaluations, the same end point).
 
 Other Dynare behaviour that pydyn reproduces on purpose, without a switch, is listed with the module that does it (e.g.
 `pydyn/posterior_moments.py`).

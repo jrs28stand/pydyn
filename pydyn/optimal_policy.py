@@ -1226,14 +1226,14 @@ def _osr_equivalent(prob, opt_algo, x0, bounds, oo, analytic, rng=None, silent=F
     """``opt_algo`` 1, 3, 7, 8, 9 of dynare_minimize_objective for OSR (the values ``mode_compute`` has in estimation):
     3 is Octave's fminunc (:mod:`pydyn.fminunc`), 7 Octave's fminsearch (:mod:`pydyn.fminsearch`), 8 Dynare's simplex
     (:mod:`pydyn.simplex`) and 9 Dynare's CMA-ES (:mod:`pydyn.cmaes`, drawing from ``rng``, the Octave stream of the run),
-    all ported; 1 (fmincon) is still a scipy equivalent of the same class, not a port, and a warning says so; 2 (simulated
-    annealing) and the other values are refused."""
+    all ported, and 1 (the optim package's fmincon, :mod:`pydyn.fmincon`); 2 (simulated annealing) and the other values are
+    refused."""
     from scipy import optimize
     from types import SimpleNamespace
     model = prob.model
     if opt_algo not in (1, 3, 7, 8, 9):
         raise NotImplementedError(f"osr with opt_algo={opt_algo}: pydyn has opt_algo 3 (fminunc), 4 (csminwel), 7 (fminsearch), "
-                                  "8 (simplex) and 9 (CMA-ES), all ported, and a scipy equivalent of 1 (fmincon)")
+                                  "8 (simplex), 9 (CMA-ES) and 1 (fmincon), all ported")
     n = len(x0)
     nfev = [0]
 
@@ -1242,6 +1242,8 @@ def _osr_equivalent(prob, opt_algo, x0, bounds, oo, analytic, rng=None, silent=F
         return float(prob(np.asarray(x, float))[0])
     lb = np.full(n, -np.inf) if bounds is None else np.asarray(bounds, float)[:, 0]
     ub = np.full(n, np.inf) if bounds is None else np.asarray(bounds, float)[:, 1]
+    if opt_algo == 1:
+        return _osr_fmincon(prob, x0, lb, ub, oo, analytic, f)
     if opt_algo == 3:
         return _osr_fminunc(prob, x0, oo, analytic, f, nfev)
     if opt_algo == 8:
@@ -1266,35 +1268,28 @@ def _osr_equivalent(prob, opt_algo, x0, bounds, oo, analytic, rng=None, silent=F
                                          max_iter=nm["MaxIter"])
         return SimpleNamespace(x=np.asarray(xs, float), fval=float(fs), retcode=int(flag), iterations=out_["iterations"],
                                func_count=out_["funcCount"], message=out_["message"].strip())
-    warnings.warn("osr opt_algo=1: Dynare under Octave uses the optim package's fmincon; pydyn uses scipy's SLSQP, an "
-                  "equivalent method and not a port: the path and possibly the local optimum differ")
-    central = str(oo.get("FiniteDifferenceType", "forward")).lower() == "central"
-    jac = None
-    if analytic and not prob.use_planner:
-        def jac(x):
+    raise AssertionError("unreachable")
+
+
+def _osr_fmincon(prob, x0, lb, ub, oo, analytic, f):
+    """``osr(opt_algo=1)``: the optim package's fmincon as Octave runs it (:mod:`pydyn.fmincon`): the options
+    ``optimset('display','iter','MaxFunEvals',100000,'TolFun',1e-8,'TolX',1e-6,'Algorithm','active-set')`` (Octave's sqp), or with
+    ``analytic_derivation`` ``optimset('GradObj','on','TolX',1e-7)`` (fmincon's default lm_feasible, the analytic gradient of
+    the loss), each updated with ``optim``."""
+    from types import SimpleNamespace
+    from .fmincon import fmincon, dynare_fmincon_options
+    fopt = dynare_fmincon_options(oo, analytic, "opt_algo=1")
+    grad = None
+    if analytic:
+        if prob.use_planner:
+            raise OSRError("OSR: analytic_derivation is only available at order=1 with optim_weights.")
+
+        def grad(x):
             g, bad = prob.gradient(np.asarray(x, float))
-            return g if not bad else optimize.approx_fprime(np.asarray(x, float), f, 1e-7)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        width = np.where(np.isfinite(ub - lb), ub - lb, 1.0)
-        bnd = [(lo + 1e-10 * w if np.isfinite(lo) else None, hi - 1e-10 * w if np.isfinite(hi) else None)
-               for lo, hi, w in zip(lb, ub, width)]
-        res = optimize.minimize(f, x0, jac=jac if jac else ("3-point" if central else None), method="SLSQP", bounds=bnd,
-                                options={"maxiter": int(opts.get("MaxIter", 400)), "ftol": float(opts.get("TolFun", 1e-8)),
-                                         "eps": 1e-7})
-    x = np.asarray(res.x, float)
-    if bounds is not None:        # active set: a coordinate next to its bound goes to the bound if that is no worse
-        for i in range(n):
-            for b in (lb[i], ub[i]):
-                if np.isfinite(b) and abs(x[i] - b) <= 1e-3 * max(abs(b), 1.0) and x[i] != b:
-                    y = x.copy()
-                    y[i] = b
-                    if f(y) <= f(x):
-                        x = y
-    if f(x) > f(x0):                                # never worse than the start
-        x = np.asarray(x0, float)
-    return SimpleNamespace(x=x, fval=f(x), retcode=1 if bool(res.success) else 0, iterations=int(getattr(res, "nit", 0) or 0),
-                           func_count=nfev[0], message=str(res.message))
+            return np.full(len(x), np.nan) if bad else g
+    xs, fs, flag, outp = fmincon(f, x0, lb, ub, fopt, grad=grad)
+    return SimpleNamespace(x=np.asarray(xs, float), fval=float(fs), retcode=flag, iterations=outp.niter,
+                           func_count=getattr(outp, "nobjf", 0), message="")
 
 
 def _osr_fminunc(prob, x0, oo, analytic, f, nfev):
