@@ -444,3 +444,9 @@ steady;
     ys = np.asarray(res.oo_.steady_state).ravel()
     assert ys[0] == pytest.approx(2 * ys[2], abs=1e-9)
     assert ys[2] == pytest.approx(2 * (1 - ys[1]), abs=1e-9)
+
+
+def test_generate_trace_plots_is_a_graphics_no_op(tmp_path):
+    f = tmp_path / "gt.mod"
+    f.write_text(AR + "generate_trace_plots(1:2);\n")
+    run(f)
