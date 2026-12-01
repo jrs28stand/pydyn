@@ -62,7 +62,7 @@ BASE_C = {"bf": 0.5, "borrcon_d": 0.1, "borrcon": 0.1, "sw": 0.2}
 def is_lcp(ob):
     from pydyn.obc import constraint_objects
     try:
-        return all(c.cls == "complementarity" for c in constraint_objects(ob))
+        return all(c.cls == "complementarity" and c.approx == 0.0 for c in constraint_objects(ob))   # approx class: regime formulation, signed wedges (Dec 2026 fix)
     except Exception:                                          # noqa: BLE001
         return False
 

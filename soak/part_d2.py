@@ -118,7 +118,12 @@ def task_D(i, st, anom):
         rec["err"] = key
         count(st, f"D2|{name}|{cname}|{key}")
         if isinstance(exc, CubatureFailure):
-            check_failure_payload(exc, anom, where)
+            if getattr(exc, "scope", "period") == "run":
+                # whole-run failures count points over all periods so far (n_relevant > n_points by design): check what applies
+                if sum(exc.counts.values()) != exc.n_failed or not exc.advice or exc.n_failed <= 0:
+                    anom("cubature_run_failure_payload_inconsistent", **where, counts=exc.counts, n_failed=exc.n_failed)
+            else:
+                check_failure_payload(exc, anom, where)
             rec["fail"] = dict(period=getattr(exc, "period", None), scope=getattr(exc, "scope", None), n_failed=exc.n_failed,
                                relevant=exc.n_relevant, counts=exc.counts, status=getattr(exc, "status", None))
             count(st, f"D2|{name}|{cname}|raise_scope_{getattr(exc, 'scope', None)}")

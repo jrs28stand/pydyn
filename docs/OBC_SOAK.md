@@ -27,6 +27,7 @@ soak/chunk.sh            # ~8 minutes: all four parts in rotation, resumes from 
 python3 soak/report.py   # regenerate docs/OBC_SOAK.md; then git add -A soak docs; commit; git push origin obc-soak:wip/obc-soak
 python3 soak/run.py A --replay 141     # re-run one task (any part) by index, nothing is written; anomalies are printed
 ```
+**December 2026 re-run** (`SOAK_TAG=dec`, branch `obc-catchup`): `soak/chunk_dec.sh [parts] [budget]` (about 8 minutes, resumes from `soak/state_dec/*.json`, appends to `soak/results_dec/*.jsonl`); `python3 soak/compare_dec.py` prints the tables of the section "Re-run, December 2026". It ran 1.35 h and is finished (next indices: A 608, B 67, C 131, D 2027); more chunks only add tasks. Part D of the re-run is `soak/part_d2.py`.
 Design: task i of a part is a pure function of (part, i) (`rng_for`), the state is only the next index (+ the MCMC chain, with generator state, in `state/B.json`),
 so a stop loses at most one task.  Parts: A = log-posterior sweeps (`i%3`: nkm, nkms, bf; `(i//3)%4`: prior draw, perturbation of x0/stored vectors at scales 0.01-2,
 25-point line sweep -0.1..1.1, near-bound), configurations occbin/news always, +minnorm (i%4==0), +shortest/longest (i%6==0, not bf), +horizons 20/60 (i%5==0), +MILP 1 s
@@ -317,3 +318,94 @@ Part D: runs per model and configuration (ok / error types):
 - B: median 216, max 1409
 - C: median 226, max 1412
 - D: median 395, max 1415
+
+
+## Re-run, December 2026
+
+Branch `obc-catchup` (from `wip/obc` 6c285af plus the native-options work). The soak of November ran before (i) `obc_formulation='auto'` sent approximate-class models to the regime
+formulation in simulation and estimation, and (ii) higher order and cubature existed for every constraint class with the split failure rule. The driver is the same (`soak/run.py`,
+`soak/part_a.py`, `soak/part_cd.py`), selected by `SOAK_TAG=dec` (results in `soak/results_dec/`, state in `soak/state_dec/`, chunks by `soak/chunk_dec.sh`, new part D in
+`soak/part_d2.py`, tables by `python3 soak/compare_dec.py`). Tasks are pure functions of (part, index), so task i of parts A and C is the same vector or simulation as in the first soak and the
+two runs are compared index by index. Total run time 1.35 h (A 0.34, B 0.37, C 0.33, D 0.31); library code unchanged.
+
+### Coverage
+| part | tasks | what |
+|---|---|---|
+| A | 608 | log-posterior evaluations, same indices 0-607 as the first soak: bf 1,402, nkm 1,427, nkms 1,427 occbin/news vector pairs (all configurations as before; news = regime formulation for nkm and nkms) |
+| B | 67 | adaptive-Metropolis chain of news (regime) draws on NKM: 8,398 evaluated draws (2 chains, one finished; 239 replays of accepted proposals under occbin), 11 csminwel mode searches (4 hit the 90 s limit, 1 start not finite). Only NKM, as in the first soak's chains. |
+| C | 131 | order-1 simulation occbin vs news (new default), 1,160,000 periods in all: zlb 225,000; zlb2 157,000; nkm 212,000; bf 128,000; borrcon_d 261,000; borrcon 198,000; sw 90,000; nkm_est 139,000 |
+| D | 2,027 | `HigherOrderNews` order 2, no cubature and cubature at the defaults, 169 runs per model and configuration (12/20/30 periods, parameter scale 0/0.02/0.1, shock scale 0.5-4 x base): nk, NKM (`occest_nkm.mod`), zlb2, constructed approximate model (`zlbm_1e-2` of `soak/approx`), bf (`output=second`), Smets-Wouters (`obc_sw_zlb.mod`) |
+
+### Part A: the knife-edge differences on NKM are gone, bf is unchanged
+Both news and OccBin finite on the same vector, difference of the log posterior (first soak and re-run, same 608 tasks):
+
+Re-run (default `auto`):
+
+| model | vector pairs | both finite | differ >1e-8 | >0.12 | >0.4 | max | news fails, occbin finite | occbin fails, news finite |
+|---|---|---|---|---|---|---|---|---|
+| bf | 1402 | 1183 | 3 | 2 | 1 | 1 | 3 | 0 |
+| nkm | 1427 | 1264 | 5 | 0 | 0 | 2.83e-08 | 1 | 0 |
+| nkms | 1427 | 1353 | 4 | 1 | 1 | 0.407 | 0 | 0 |
+
+First soak, same tasks:
+
+| model | vector pairs | both finite | differ >1e-8 | >0.12 | >0.4 | max | news fails, occbin finite | occbin fails, news finite |
+|---|---|---|---|---|---|---|---|---|
+| bf | 1402 | 1183 | 3 | 2 | 1 | 1 | 3 | 0 |
+| nkm | 1427 | 1263 | 37 | 14 | 1 | 0.461 | 1 | 4 |
+| nkms | 1427 | 1353 | 17 | 4 | 1 | 0.404 | 0 | 1 |
+
+NKM: 37 pairs differing by more than 1e-8 (14 above 0.12, max 0.46 in these tasks; 1.54 in the whole first soak) became 5, all below 2.9e-8 (rounding at vectors with |lp| of 1e5 to 1e6). The 4 vectors where OccBin failed and news had a value are gone (news now fails
+where OccBin fails: tasks 30, 193, 285, 390, 417 had a finite news value and now give 304, as OccBin does). nkms: 17 became 4; the remaining ones are rounding at |lp| between 3e10 and 2e12 (the 0.407 of task 94 is 2e-13
+relative). bf: identical to the first soak (3 differences, 3 news failures where OccBin has a value). The news value of single-vector tasks equals the first soak's to 1e-8 in 297 tasks and differs in 9; the status changes in 6 (the 304 cases above and 3 others). At the news posterior modes of nkm and nkms
+the log posterior equals OccBin's to 1e-13 (the first soak had a 0.23 difference at an nkms mode). MCMC replays under occbin: 239, no disagreement.
+Cost: a news evaluation on NKM takes about 0.06 s in the chain (0.033 s in the first soak): the regime formulation is slower (part C: news simulation time 482 s against 422 s on the same 131 tasks, +14%).
+
+### Part C: order-1 simulation under the new default
+Path differences occbin against news above 1e-6 relative (counted per 1000-period segment), same 131 tasks:
+nkm 0 (first soak 5; maximum relative difference 1.8e-12, was 5.2e-5), nkm_est 0 (was 1; 8e-13), bf 2 (unchanged: multiplicity), sw 1 (unchanged), the exact-class models (zlb, zlb2, borrcon, borrcon_d) unchanged to 1e-14.
+The failures of the two methods coincide on NKM: every segment in which news fails with `horizon_too_short` is a segment in which OccBin fails with error 311 (10 of 10 on nkm, 96 of 96 on nkm_est). One segment each of nkm and nkm_est now fails under both methods
+(OccBin periodic 310; news `not_converged`) where the first soak's news solved the OccBin-cycling segment: the regime formulation reproduces OccBin's failures, as designed.
+
+### Part D: higher order, per model (default formulation `auto`, defaults of the failure rule)
+| model | config | class | runs | completed | timeouts | raised: scope/status (counts a/b/c at the raise) | runs with drops | dropped (b+c) share of relevant, pooled | worst run share | worst period share | median s/period |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| approx | cub_default | HigherOrderRegime | 169 | 169 | 0 | - | 138 | 0.0007 (1328/1799139) | 0.0045 | 0.0500 | 0.013 |
+| approx | order2 | HigherOrderRegime | 169 | 169 | 0 | - | 0 | 0.0000 (0/0) | 0.0000 | 0.0000 | 0.000 |
+| bf | cub_default | HigherOrderRegime | 169 | 106 | 0 | run/not_converged x52, period/not_converged x11 (a=0, b=0, c=6910; first periods [7, 8, 10, 11, 12, 13]) | 106 | 0.0039 (18374/4716328) | 0.0050 | 0.0194 | 0.064 |
+| bf | order2 | HigherOrderRegime | 169 | 165 | 0 |  other: {'expected:OBCError:no_solution': 4} | 0 | 0.0000 (0/0) | 0.0000 | 0.0000 | 0.000 |
+| nk | cub_default | HigherOrderNews | 169 | 169 | 0 | - | 0 | 0.0000 (0/9661021) | 0.0000 | 0.0000 | 0.028 |
+| nk | order2 | HigherOrderNews | 169 | 169 | 0 | - | 0 | 0.0000 (0/0) | 0.0000 | 0.0000 | 0.000 |
+| nkm_est | cub_default | HigherOrderRegime | 169 | 114 | 0 | period/horizon_too_short x32 (a=0, b=2495, c=54; first periods [1, 12]) other: {'expected:SteadyStateError:': 21, 'expected:BlanchardKahnError:': 2} | 78 | 0.0003 (528/1853901) | 0.0023 | 0.0526 | 0.020 |
+| nkm_est | order2 | HigherOrderRegime | 169 | 128 | 0 |  other: {'expected:OBCError:horizon_too_short': 27, 'expected:SteadyStateError:': 14} | 0 | 0.0000 (0/0) | 0.0000 | 0.0000 | 0.000 |
+| sw | cub_default | HigherOrderRegime | 168 | 0 | 0 | period/horizon_too_short x68, period/no_solution x79, period/not_converged x21 (a=79, b=203, c=4356; first periods [1]) | 0 | 0.0000 (0/0) | 0.0000 | 0.0000 | 0.009 |
+| sw | order2 | HigherOrderRegime | 169 | 159 | 0 |  other: {'expected:OBCError:not_converged': 6, 'expected:OBCError:no_solution': 4} | 0 | 0.0000 (0/0) | 0.0000 | 0.0000 | 0.000 |
+| zlb2 | cub_default | HigherOrderNews | 169 | 169 | 0 | - | 0 | 0.0000 (0/11171983) | 0.0000 | 0.0000 | 0.115 |
+| zlb2 | order2 | HigherOrderNews | 169 | 169 | 0 | - | 0 | 0.0000 (0/0) | 0.0000 | 0.0000 | 0.000 |
+
+Reading the table (a run "raised" when `CubatureFailure` or `OBCError` stopped it; the counts a/b/c are the classes of the failed points at the raise, summed over raises):
+- nk, zlb2, approx: complete in every run, at both configurations. nk and zlb2 never drop a point; the approximate model drops 0.07% of its relevant points pooled (worst run 0.45%, worst period 5.0%), with a warning, as designed.
+- bf: 63 of 169 cubature runs raise (52 at whole-run scope, 11 at period scope), all with undecided points (class c) and none proven; 106 complete, dropping 0.39% of the relevant points pooled (worst run 0.50%, at the 0.5% limit). So bf raises at the defaults, but not in every run: it is a run-level raise (the share
+  of dropped points over the run exceeds 0.5%), with period-level raises in 11 runs. Order 2 without cubature raises `no_solution` in 4 of 169 runs.
+- NKM (`occest_nkm`): without cubature 27 of 169 runs raise `horizon_too_short` (at order 2; a further 14 draws fail in the steady state: parameter perturbation); with cubature 32 raise `horizon_too_short` (class b points: 2,495 in the raised periods), the others drop 0.03% pooled.
+  This is not "complete": NKM at parameter scale 0.1 and shocks up to 4 sd needs a longer horizon at 40 periods, as part C shows at order 1 (news fails exactly where OccBin fails).
+- Smets-Wouters: order 2 completes in 159 of 169 runs (6 `not_converged`, 4 `no_solution`); with cubature every one of the 168 runs raises in period 1, 79 with proven no solution (class a), 68 with `horizon_too_short` and 21 undecided at the first failing
+  period. The expectation "raises on proven failures" is confirmed for 47% of the runs; in the others the first period fails on class b or c points before a proven one is reached (the status names the dominant class of the period).
+
+### Anomalies of the re-run
+| kind | part | count | severity | reproducer | judgement |
+|---|---|---|---|---|---|
+| `slow_failure` (news, nkm_est, `not_converged`, 30 s) | C | 1 | perf, consequence of the new default | soak/repro/nkm_est_regime_30s_limit.py (task 127) | NEW kind: the regime formulation on an approximate-class model reaches RegimeOBC's 30 s integer-programme limit in a segment where OccBin cycles; the first soak met this only on sw. Not a bug; costs 30 s per failing period |
+| `wedge_negative_or_nonfinite` | C | 14 | driver bug, fixed | soak/part_cd.py (`is_lcp`), task 106 | false positive: nkm is approximate class, its regime-formulation wedges are signed (min -4e-5, max 0.6); `is_lcp` now requires `approx == 0`. The 14 are all nkm/news; not repeated after the fix |
+| `cubature_failure_payload_inconsistent:counts_exceed_points` | D | 20 | driver bug, fixed | soak/part_d2.py, task 22 (bf) | false positive: a whole-run (scope `run`) `CubatureFailure` counts points over all periods so far (n_relevant > n_points by design); the check now applies to period scope only and checks the counts and advice for run scope |
+| `variant_fails_where_news_ok:news-longest` | A | 14 | cosmetic | as in the first soak | unchanged kind |
+| `finite_vs_inf:occbin_finite_news_code304` | A | 4 | known | soak/repro/finite_vs_inf_news_304.py | unchanged (the opposite kind, news finite and OccBin failing, 18 in the first soak, is gone on NKM) |
+| `slow_failure` | A 1, C 10 | 11 | perf | soak/results_dec/anomalies.jsonl | news failures on sw and bf (RegimeOBC 30 s limit, as in the first soak) and one OccBin failure on nkm |
+| `path_disagree:bf` 3, `path_disagree:sw` 1, `one_method_fails ... sw` 2 | C | 6 | multiplicity, as before | soak/repro/bf_path_disagree.py | unchanged |
+| `mode_search_unfinished_90s` | B | 4 | cosmetic | soak/repro/mode_search_slow.py | csminwel on NKM, as before |
+| `memory_jump` | A 2, D 4 | 6 | cosmetic | | 100-300 MB: the bounded memo (A) and the cubature point arrays (D); peak RSS 450 MB |
+
+No new library bug was found. Gone since the first soak: `lp_disagree_large:nkm` / `nkms` (54 and 9 logged events), `finite_vs_inf:news_finite_occbin_code304` (18), `path_disagree:nkm` / `nkm_est` (248 segments), the nkms mode discrepancy.
+Deviations from what was expected: bf does not raise in every run (part D), NKM does not complete in every run (horizon), and SW raises on proven failures in under half of the runs. None of these is a defect of the rule; the
+first two are consequences of the horizon (NKM) and of the whole-run limit at 0.5% (bf, whose pooled share of 0.39% is just under it).
+Not covered: part B ran on NKM only and for about 22 minutes (8,398 draws against 51,000 in the first soak); part A covered 608 of 2,791 tasks of the first soak; part C 131 of 533; no bf or sw MCMC.

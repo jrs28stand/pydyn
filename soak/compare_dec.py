@@ -76,3 +76,53 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+def part_d():
+    import statistics
+    D = rows("results_dec/D.jsonl")
+    g = defaultdict(list)
+    for r in D:
+        g[(r["model"], r["cfg"])].append(r)
+    print("\nPart D, runs:", len(D))
+    print("| model | config | class | runs | completed | timeouts | raised: scope/status (counts a/b/c at the raise) | runs with drops | dropped (b+c) share of relevant, pooled | worst run share | worst period share | median s/period |")
+    print("|---|---|---|---|---|---|---|---|---|---|---|---|")
+    for (mo, cf), rs in sorted(g.items()):
+        ok = [r for r in rs if r.get("ok")]
+        rais = Counter()
+        cnt = Counter()
+        firstp = []
+        for r in rs:
+            if r.get("fail"):
+                f = r["fail"]
+                rais[f"{f['scope']}/{f['status']}"] += 1
+                for k, v in f["counts"].items():
+                    cnt[k] += v
+                firstp.append(f["period"])
+        rel = sum(r["relevant"] for r in ok)
+        bc = sum(r["db"] + r["dc"] for r in ok)
+        da = sum(r["da"] for r in ok)
+        wd = [r for r in ok if r["db"] + r["dc"] > 0]
+        tm = [r["t_sim"] / r["periods"] for r in rs if "t_sim" in r and r["periods"]]
+        cls = Counter(r.get("cls", "?") for r in rs).most_common(1)[0][0]
+        other = Counter(r.get("err", "") for r in rs if r.get("err") and not r.get("fail"))
+        rtxt = ", ".join(f"{k} x{v}" for k, v in rais.items()) + (f" (a={cnt['a']}, b={cnt['b']}, c={cnt['c']}; first periods {sorted(set(firstp))[:6]})" if rais else "")
+        if other:
+            rtxt += " other: " + str(dict(other))
+        print(f"| {mo} | {cf} | {cls} | {len(rs)} | {len(ok)} | {sum(1 for r in rs if r.get('timeout'))} | {rtxt or '-'} | {len(wd)} | {bc/max(rel,1):.4f} ({bc}/{rel}) | {max([r['share_bc'] for r in ok], default=0):.4f} | {max([r['max_period_share'] for r in ok], default=0):.4f} | {statistics.median(tm) if tm else 0:.3f} |")
+
+
+def part_b():
+    B = rows("results_dec/B.jsonl")
+    mc = [r for r in B if r["kind"] == "mcmc"]
+    mo = [r for r in B if r["kind"] == "mode"]
+    chains = Counter(r["chain"] for r in mc)
+    print("\nPart B: mcmc segments", len(mc), "chains", dict(chains), "mode searches", len(mo))
+    print("modes:", [(round(r["lp"], 2), round(r.get("occbin_at_mode", float('nan')), 2) if isinstance(r.get("occbin_at_mode"), float) else r.get("occbin_at_mode")) for r in mo])
+    st = json.load(open(R / "state_dec/B.json"))
+    print({k: v for k, v in st["counts"].items()}, st["kinds"], "chain state", {k: v for k, v in st.get("chain", {}).items() if k in ("na", "replay", "visits", "k")})
+
+
+if __name__ == "__main__":
+    part_d()
+    part_b()
