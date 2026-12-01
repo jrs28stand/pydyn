@@ -194,3 +194,35 @@ def test_var_expectation_evaluate(tmp_path):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         pydyn.dynare(str(tmp_path / "example1.mod"))
+
+
+def test_shock_decomposition_backward(tmp_path):
+    """shock_decomposition_backward: the contributions of all the shocks of a linear backward model add up to the simulation
+    (linearity), group labels work, and an unknown group is an error."""
+    mod = """var x y; varexo ex ey;
+parameters a b;
+a = 0.5; b = 0.3;
+model;
+x = a*x(-1) + ex;
+y = b*y(-1) + 0.2*x(-1) + ey;
+end;
+shocks; var ex = 1; var ey = 1; end;
+shock_groups; gx = ex; gy = ey; end;
+init = zeros(2, 4);
+ic = dseries(init, dates('2000Q1'), {'x', 'y', 'ex', 'ey'});
+ts = simul_backward_model(ic, 30);
+d1 = shock_decomposition_backward(ts, ic, {'ex', 'ey'});
+d2 = shock_decomposition_backward(ts, ic, {'gx', 'gy'});
+yy = ts.y.data(3:end);
+"""
+    (tmp_path / "m.mod").write_text(mod)
+    r = run(tmp_path / "m.mod")
+    ws = r.vars
+    d1, d2, yy = np.asarray(ws["d1"]), np.asarray(ws["d2"]), np.asarray(ws["yy"]).ravel()
+    assert d1.shape == (2, 2, 30)
+    assert np.abs(d1[1, 0] + d1[1, 1] - yy).max() < 1e-12
+    assert np.abs(d1 - d2).max() < 1e-12
+    assert np.all(d1[0, 1] == 0.0) and np.abs(d1[0, 0]).max() > 0
+    with pytest.raises(pydyn.ResultsError, match="Unknown shock group"):
+        (tmp_path / "m2.mod").write_text(mod.replace("{'gx', 'gy'}", "{'gx', 'zz'}"))
+        run(tmp_path / "m2.mod")
