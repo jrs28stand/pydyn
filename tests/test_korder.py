@@ -83,3 +83,20 @@ def test_unused_nan_parameter(tmp_path):
     params[0] = np.nan                       # a parameter the model uses: its derivatives are NaN
     with pytest.raises(pydyn.korder.KOrderError, match="derivatives"):
         k_order(m, order=2, ys=res["ys"], params=params)
+
+
+def test_identical_inputs_give_identical_rules(tmp_path):
+    """The library's rounding depends on its buffers' alignment (the same inputs gave ghxx differing by 1e-15); identical
+    inputs return the first result, as Dynare's deterministic solvers do (stochastic_simulations/example2_simul_replic tests
+    isequal() of two stoch_simul calls), in the same memory layout (the simulation kernels' rounding depends on it)."""
+    mod = CASES[0][0]
+    shutil.copy(mod, tmp_path)
+    m = pydyn.Model(pydyn.run_preprocessor(tmp_path / mod.name))
+    first = k_order(m, order=2)
+    for _ in range(6):
+        again = k_order(m, order=2)
+        for name in ("ghx", "ghu", "ghxx", "ghxu", "ghuu", "ghs2"):
+            assert np.array_equal(first[name], again[name])
+            assert first[name].flags["F_CONTIGUOUS"] == again[name].flags["F_CONTIGUOUS"]
+    again["ghxx"][0, 0] += 1.0                      # a caller's change does not reach the next result
+    assert np.array_equal(first["ghxx"], k_order(m, order=2)["ghxx"])

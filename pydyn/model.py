@@ -86,6 +86,15 @@ class Model:
             used = set(re.findall(r"[A-Za-z_]\w*", ssm.read_text()))
             self.matlab_functions = matlab.helper_functions(json_dir.parents[2], used, set(self.functions) | set(NAMESPACE))
             self.functions.update(self.matlab_functions)
+            # package functions (+pkg/+sub/fn.m next to the .mod file) called as pkg.sub.fn(...): registered under a mangled name
+            self.package_names = {}
+            for dotted in sorted(set(re.findall(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+(?=\s*\()", ssm.read_text()))):
+                parts = dotted.split(".")
+                f = json_dir.parents[2].joinpath(*[f"+{q}" for q in parts[:-1]], parts[-1] + ".m")
+                if f.is_file():
+                    mangled = "__".join(parts)
+                    self.package_names[dotted] = mangled
+                    self.matlab_functions[mangled] = self.functions[mangled] = matlab.MatlabFunction(f)
         text = (json_dir / "modfile.json").read_text()
         try:
             mf = json.loads(text)

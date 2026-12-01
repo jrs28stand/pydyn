@@ -13,6 +13,7 @@ passed in; no MATLAB or Octave is involved.
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import os
 import threading
 from pathlib import Path
@@ -30,6 +31,12 @@ DYNARE_NAMES = {"gy": "ghx", "gu": "ghu", "gyy": "ghxx", "gyu": "ghxu", "guu": "
 _lib = None
 _lock = threading.Lock()      # the C++ library keeps process-wide state
 _pid = None
+#: The last solutions by the bytes of their inputs.  The library's results are not reproducible bit for bit
+#: (the linear algebra it calls depends on the alignment of its buffers: the same inputs give ghxx that differ by 1e-15),
+#: while Dynare's solvers are deterministic: the same call twice gives identical rules (a .mod file can test
+#: isequal(oo_.var, ...) of two stoch_simul calls).  Identical inputs therefore return the first result.
+_CACHE: dict = {}
+_CACHE_MAX = 8
 
 
 class KOrderError(Exception):
@@ -131,6 +138,39 @@ def k_order(model, order=None, ys=None, params=None, pruning=None, threads=1, li
     sigma = np.asfortranarray(Sigma_e, dtype=float)
     dr = np.ascontiguousarray(order_var, dtype=np.int32)
 
+    key = hashlib.blake2b(b"".join(a.tobytes() for a in (ys, sigma, params, dr, nnz, rows, cols, vals)) +
+                          repr((order, cnt, model.n_exo, qz, bool(pruning))).encode(), digest_size=20).digest()
+    with _lock:
+        cached = _CACHE.get(key)
+    if cached is not None:
+        res = {k: (v.copy(order="K") if isinstance(v, np.ndarray) else v) for k, v in cached.items()}
+        res["ys"], res["params"] = ys, params.copy()
+    else:
+        res = _solve_raw(lib, model, order, cnt, ys, sigma, params, dr, nnz, rows, cols, vals, qz, pruning, threads,
+                         order_var, state_var)
+        with _lock:
+            if len(_CACHE) >= _CACHE_MAX:
+                _CACHE.pop(next(iter(_CACHE)))
+            _CACHE[key] = {k: (v.copy(order="K") if isinstance(v, np.ndarray) else v) for k, v in res.items()}
+    if loglinear:                                    # order 1 only (checked above)
+        from .perturbation import log_mask
+        mask = log_mask(model)
+        d = np.where(mask, ys, 1.0)
+        if np.any(ys[mask] <= 0):
+            raise KOrderError("The loglinearization of the model cannot be performed, because the "
+                              "steady state is not strictly positive")
+        res["ghx"] = res["ghx"] * d[state_var][None, :] / d[order_var][:, None]
+        res["ghu"] = res["ghu"] / d[order_var][:, None]
+        res["steady_state"] = ys.copy()
+        res["ys"] = np.where(mask, np.log(d), ys)
+        res["loglinear"] = True
+        for i in range(order + 1):                   # the folded tensors are in levels
+            res.pop(f"g_{i}", None)
+    return res
+
+
+def _solve_raw(lib, model, order, cnt, ys, sigma, params, dr, nnz, rows, cols, vals, qz, pruning, threads, order_var, state_var):
+    """One call of the C++ solver: the result dict before the loglinear transformation."""
     dp, ip = ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_int)
     as_d = lambda a: a.ctypes.data_as(dp)  # noqa: E731
     as_i = lambda a: a.ctypes.data_as(ip)  # noqa: E731
@@ -162,20 +202,6 @@ def k_order(model, order=None, ys=None, params=None, pruning=None, threads=1, li
             res[f"g_{i}"] = get(f"g_{i}")
             if pruning:
                 res[f"pruning_g_{i}"] = get(f"pruning_g_{i}")
-        if loglinear:                                    # order 1 only (checked above)
-            from .perturbation import log_mask
-            mask = log_mask(model)
-            d = np.where(mask, ys, 1.0)
-            if np.any(ys[mask] <= 0):
-                raise KOrderError("The loglinearization of the model cannot be performed, because the "
-                                  "steady state is not strictly positive")
-            res["ghx"] = res["ghx"] * d[state_var][None, :] / d[order_var][:, None]
-            res["ghu"] = res["ghu"] / d[order_var][:, None]
-            res["steady_state"] = ys.copy()
-            res["ys"] = np.where(mask, np.log(d), ys)
-            res["loglinear"] = True
-            for i in range(order + 1):                   # the folded tensors are in levels
-                res.pop(f"g_{i}", None)
         return res
     finally:
         lib.pydyn_korder_free(h)

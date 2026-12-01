@@ -518,7 +518,8 @@ class CommandsMixin:
                 mom = theoretical_moments(m, dr, names, **kw)
             else:
                 y = np.asarray(farr(self.oo_["endo_simul"]), float).T
-                mom = simulated_moments(y, ivar=ivar, shocks=shocks_used, dr=dr, model=m, y0=getattr(self, "_sim_y0", None), **kw)
+                mom = simulated_moments(y, ivar=ivar, shocks=shocks_used, dr=dr, model=m, y0=getattr(self, "_sim_y0", None),
+                                        rng=self.rng, **kw)
         oo = self.oo_
         theoretical = periods == 0
         self.set_oo("mean", R.col(mom.mean))

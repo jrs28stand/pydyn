@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import os
+import re
 
 import numpy as np
 from scipy import optimize, sparse
@@ -55,6 +56,13 @@ def _local(name):
     return name + "_" if name in ("_Y_", "_X_", "_P_", "_ssm") or name in NAMESPACE else name
 
 
+def _pkg(model, rhs):
+    """The right-hand side with package function calls (``pkg.sub.fn(``) under the names they are registered with."""
+    for dotted, mangled in (getattr(model, "package_names", None) or {}).items():
+        rhs = re.sub(r"(?<![\w.])" + re.escape(dotted) + r"(?=\s*\()", mangled, rhs)
+    return rhs
+
+
 def _compiled_block(model):
     """The steady_state_model block as one function ``f(y, x, params)`` working in place, bound
     to Python-float and to numpy functions (see expr.FAST_NAMESPACE)."""
@@ -76,7 +84,7 @@ def _compiled_block(model):
         else:
             target = safe_name(lhs)
             assigned.add(target)
-        lines.append(f"    {target} = {tr(rhs)}")
+        lines.append(f"    {target} = {tr(_pkg(model, rhs))}")
     code = compile("\n".join(lines) + "\n", f"<pydyn steady_state_model:{model.json_dir}>", "exec")
     fns = []
     for base in (FAST_NAMESPACE, NAMESPACE):
@@ -137,7 +145,7 @@ def _from_steady_state_model_interpreted(model, params, x, y):
         try:
             if isinstance(lhs, (list, tuple)):          # [a, b] = f(...)
                 with matlab.nargout(len(lhs)):
-                    vals = eval(tr(rhs), ns)  # noqa: S307 - model expression
+                    vals = eval(tr(_pkg(model, rhs)), ns)  # noqa: S307 - model expression
                 if not isinstance(vals, (list, tuple)) or len(vals) < len(lhs):
                     raise SteadyStateError(f"steady_state_model: {rhs[:60]} does not return {len(lhs)} values")
                 for name, val in zip(lhs, vals):
@@ -145,7 +153,7 @@ def _from_steady_state_model_interpreted(model, params, x, y):
                 continue
             if not isinstance(lhs, str) or not lhs.isidentifier():
                 raise NotImplementedError(f"multiple-output steady-state assignment: {lhs}")
-            val = eval(tr(rhs), ns)  # noqa: S307 - model expression
+            val = eval(tr(_pkg(model, rhs)), ns)  # noqa: S307 - model expression
         except matlab.Unsupported as exc:
             raise SteadyStateError(f"steady_state_model: a MATLAB function called in {rhs[:60]!r} cannot be "
                                    f"interpreted ({exc}); pass a Python function in Model(..., functions=...)") from None

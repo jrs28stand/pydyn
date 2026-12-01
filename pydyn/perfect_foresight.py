@@ -1857,6 +1857,7 @@ class _Sim:
         if self.endo.shape != (rows, m.n_endo) or self.exo.shape != (rows, m.n_exo):
             raise ValueError(f"endo and exo must have {rows} rows (maximum_lag + periods + maximum_lead)")
         base_ss, base_x = (self.ss, self.xss) if self.ss0 is None else (self.ss0, self.xss0)
+        base_x = np.zeros(m.n_exo) if base_x is None else base_x          # a model without varexo
         endobase, exobase = np.tile(base_ss, (rows, 1)), np.tile(base_x, (rows, 1))
         if o["simul.endval_steady"]:
             if lead == 0:

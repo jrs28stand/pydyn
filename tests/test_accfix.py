@@ -129,3 +129,151 @@ def test_options_written_by_matlab_lines_that_nothing_acts_on_are_reported(tmp_p
         pydyn.Model(pydyn.run_preprocessor(f))
     msg = " ".join(str(w.message) for w in rec if issubclass(w.category, UnsupportedOptionWarning))
     assert "nograph" not in msg and "TolFun" not in msg and "dynatol" not in msg      # cosmetic, or acted on
+
+
+ME_SIM = """var y, c, k, a, h, b; varexo e, u; parameters beta, rho, alpha, delta, theta, psi, tau, phi;
+alpha = 0.36; rho = 0.95; tau = 0.025; beta = 0.99; delta = 0.025; psi = 0; theta = 2.95; phi = 0.1;
+model;
+c*theta*h^(1+psi)=(1-alpha)*y;
+k = beta*(((exp(b)*c)/(exp(b(+1))*c(+1)))*(exp(b(+1))*alpha*y(+1)+(1-delta)*k));
+y = exp(a)*(k(-1)^alpha)*(h^(1-alpha));
+k = exp(b)*(y-c)+(1-delta)*k(-1);
+a = rho*a(-1)+tau*b(-1) + e;
+b = tau*a(-1)+rho*b(-1) + u;
+end;
+initval; y = 1.08068253095672; c = 0.80359242014163; h = 0.29175631001732; k = 5; a = 0; b = 0; e = 0; u = 0; end;
+shocks; var e; stderr 0.009; var u; stderr 0.009; var y; stderr 0.01; var a; stderr 0.009; end;
+varobs a y;
+"""
+
+
+def test_simulated_moments_with_measurement_errors(tmp_path):
+    """disp_moments.m with measurement errors on observed variables of the list: randn(n_ME, periods) is drawn after the
+    simulation (the next simulation of the file starts after it) and oo_.variance_decomposition_ME is filled.  Dynare 7.2 under
+    Octave 8.4, the same text (order 1, then order 2 as the second stoch_simul of the file)."""
+    f = tmp_path / "me_sim.mod"
+    f.write_text(ME_SIM + "stoch_simul(order=1,irf=0,periods=3000,noprint) a y k;\n")
+    r = pydyn.dynare(str(f))
+    vd = np.asarray(r.oo_["variance_decomposition"], float)
+    vdme = np.asarray(r.oo_["variance_decomposition_ME"], float)
+    np.testing.assert_allclose(vdme.ravel(), [87.050823096036, 10.0560805066107, 7.98875484584592, 75.1612480207702,
+                                              31.1501278416821, 1.67397340594286], rtol=1e-9)
+    np.testing.assert_allclose(vd.ravel(), [94.5257616386291, 10.9195827814066, 76.3023035724366, 31.6230314621628,
+                                            62.4701195294786, 52.0539294201036], rtol=1e-9)
+    f.write_text(ME_SIM + "stoch_simul(order=1,irf=0,periods=3000,noprint) a y k;\nstoch_simul(order=2,irf=0,periods=3000,noprint) y k a;\n")
+    r = pydyn.dynare(str(f))
+    vdme = np.asarray(r.oo_["variance_decomposition_ME"], float)
+    np.testing.assert_allclose(vdme.ravel(), [51.8464939634107, 45.2830996668458, 1.35331655849757, 71.1299172652833,
+                                              18.2955295054646, 7.42590466902194], rtol=1e-9)
+
+
+def test_filter_initial_state_enters_the_likelihood(tmp_path):
+    """dsge_likelihood.m starts the Kalman filter from a = set_Kalman_starting_values(...) (filter_initial_state), prediction T*a.
+    Log posterior at two parameter vectors of kalman_initial_state/fs2000_kalman_initial.mod (loglinear, k(0) from the
+    steady-state formula, P(0) = 2.5258, m(0) = mst), Dynare 7.2 under Octave 8.4 (mode_compute=0): 1205.989045381738 at its own
+    mode (oo_.posterior.optimization.log_density) and -5410.802 at another one (printed to 3 decimals)."""
+    import os
+    from pathlib import Path
+    from pydyn.estimation import Estimation
+    src = Path(os.environ.get("DYNARE_SRC", "/home/claude/dl/src72")) / "tests"
+    if not (src / "kalman_initial_state" / "fs2000_common.inc").exists():
+        pytest.skip("Dynare's tests folder is not available")
+    import shutil
+    (tmp_path / "kalman_initial_state").mkdir()
+    (tmp_path / "fs2000").mkdir()
+    shutil.copy(src / "fs2000" / "fsdat_simul.m", tmp_path / "fs2000")
+    shutil.copy(src / "kalman_initial_state" / "fs2000_common.inc", tmp_path / "kalman_initial_state")
+    text = (src / "kalman_initial_state" / "fs2000_kalman_initial.mod").read_text()
+    head = text[:text.index("estimation(")]
+    names = ["stderr e_a", "stderr e_m", "alp", "bet", "gam", "mst", "rho", "psi", "del"]
+    pts = [([0.01427503, 0.00723694, 0.32855638, 0.9914478, 0.00353689, 1.01256269, 0.2924944, 0.8135466, 0.01844963], 1205.989045381738, 1e-4),
+           ([0.01575958, 0.00707857, 0.36019985, 0.99214939, 0.00355889, 1.01261552, 0.31362433, 0.66715684, 0.00787738], -5410.802, 1e-6)]
+    for k, (x, lp, rtol) in enumerate(pts):
+        init = "estimated_params_init;\n" + "".join(f"{n},{v!r};\n" for n, v in zip(names, x)) + "end;\n"
+        f = tmp_path / "kalman_initial_state" / f"p{k}.mod"
+        f.write_text(head + init + "estimation(order=1,datafile='../fs2000/fsdat_simul',nobs=192,loglinear,mode_compute=0,nograph);\n")
+        r = pydyn.dynare(str(f))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            est = Estimation(r.model)
+            assert est.log_posterior(est.x0) == pytest.approx(lp, rel=rtol)
+
+
+def test_perfect_foresight_without_varexo(tmp_path):
+    """deterministic_simulations/Solow_no_varexo.mod: a model without exogenous variables (the steady state of the exogenous
+    variables is None in the solver, the scenario multiplied it).  Octave-checked in the acceptance sweep (verdict match)."""
+    f = tmp_path / "solow.mod"
+    f.write_text("""var c k y invest; predetermined_variables k;
+parameters s alpha delta n g;
+s=0.2; alpha=0.3; delta=0.1; n=0.01; g=0.02;
+model;
+(1+n+g+n*g)*k(+1)=(1-delta)*k+invest;
+invest+c=y;
+c=(1-s)*y;
+y=k^alpha;
+end;
+initval;
+k=0.9*((delta+n+g+n*g)/s)^(1/(alpha-1)); y=k^alpha; c=(1-s)*y; invest=y-c;
+end;
+endval;
+k=((delta+n+g+n*g)/s)^(1/(alpha-1)); y=k^alpha; c=(1-s)*y; invest=y-c;
+end;
+steady;
+perfect_foresight_setup(periods=200);
+perfect_foresight_solver(solve_algo=4);
+""")
+    r = pydyn.dynare(str(f))
+    ik = list(r.model.endo_names).index("k")
+    k = np.asarray(r.oo_["endo_simul"], float)[ik]
+    kss = ((0.1 + 0.01 + 0.02 + 0.01 * 0.02) / 0.2) ** (1 / (0.3 - 1))
+    assert abs(k[-1] - kss) < 1e-3 and abs(k[0] - 0.9 * kss) < 1e-9      # predetermined k: the path ends one step before the terminal value
+
+
+def test_estimated_params_init_corr_in_the_other_order(tmp_path):
+    """estimation/fs2000_initialize_from_calib.mod initialises `corr e_m, e_a` of an estimated `corr e_a, e_m`: a correlation is
+    symmetric (Dynare runs the file)."""
+    import os
+    import shutil
+    from pathlib import Path
+    from pydyn.estimation import Estimation
+    src = Path(os.environ.get("DYNARE_SRC", "/home/claude/dl/src72")) / "tests" / "estimation"
+    if not (src / "fs2000_initialize_from_calib.mod").exists():
+        pytest.skip("Dynare's tests folder is not available")
+    text = (src / "fs2000_initialize_from_calib.mod").read_text()
+    head = text[:text.index("estimation(")]
+    shutil.copy(src / "fsdat_simul.m", tmp_path) if (src / "fsdat_simul.m").exists() else shutil.copy(src.parent / "fs2000" / "fsdat_simul.m", tmp_path)
+    f = tmp_path / "m.mod"
+    f.write_text(head + "estimation(order=1,datafile=fsdat_simul,nobs=192,mode_compute=0,nograph);\n")
+    r = pydyn.dynare(str(f))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        est = Estimation(r.model)
+    assert est.x0[est.names.index("corr e_a, e_m")] == pytest.approx(0.1)
+
+
+def test_steady_state_model_calls_a_package_function(tmp_path):
+    """decision_rules/first_order/walsh.mod: `y_k = matlab.namespace.y_k(alpha, beta, delta)` in steady_state_model calls the
+    function +matlab/+namespace/y_k.m next to the .mod file."""
+    pk = tmp_path / "+matlab" / "+namespace"
+    pk.mkdir(parents=True)
+    (pk / "y_k.m").write_text("function r = y_k(alpha, beta, delta)\n  r = beta*alpha/delta;\nend\n")
+    f = tmp_path / "m.mod"
+    f.write_text("""var y k; varexo e; parameters alpha beta delta;
+alpha = 0.33; beta = 0.99; delta = 0.025;
+model;
+y = k(-1)^alpha * exp(e);
+k = beta*alpha*y + (1-delta)*k(-1);
+end;
+steady_state_model;
+  yk = matlab.namespace.y_k(alpha, beta, delta);
+  k = yk^(1/(1-alpha));
+  y = k^alpha;
+end;
+shocks; var e; stderr 0.01; end;
+steady;
+""")
+    r = pydyn.dynare(str(f))
+    ys = np.asarray(r.oo_["steady_state"], float).ravel()
+    yk = 0.99 * 0.33 / 0.025
+    k = yk ** (1 / (1 - 0.33))
+    np.testing.assert_allclose(ys, [k ** 0.33, k], rtol=1e-12)
