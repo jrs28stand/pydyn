@@ -62,8 +62,8 @@ def test_simulation_identical_to_frozen_code(name):
     assert n_bind > 0
 
 
-def _frozen_class(model, params):
-    return OB.clone(Occbin(model, params))
+def _frozen_class(model, params, **kw):
+    return OB.clone(Occbin(model, params, **kw))
 
 
 @pytest.mark.parametrize("case,ks,inversion", [("nkm", [0, 1], True), ("nkm", [0, 1], False),
