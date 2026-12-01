@@ -278,10 +278,14 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if self.opt_flag("particle.status") and not particle:
             raise R.ResultsError("estimation: options_.particle.status with order=1 selects Dynare's nonlinear likelihood "
                                  "at a first-order approximation, which pydyn does not implement")
-        for key in ("load_mh_file", "mh_recover",
-                    "mh_posterior_mode_estimation", "estimate_initial_states_endogenous_prior"):
+        for key in ("load_mh_file", "mh_recover", "estimate_initial_states_endogenous_prior"):
             if self.opt_flag(key):
                 raise R.ResultsError(f"estimation option {key} is not supported by pydyn.dynare()")
+        mh_prior_start = self.opt_flag("mh_posterior_mode_estimation")
+        if mh_prior_start and not (particle and mh_replic == 0):
+            raise R.ResultsError("estimation option mh_posterior_mode_estimation is only supported with a particle filter "
+                                 "(order >= 2) and mh_replic=0, where Dynare starts from the prior mode and runs no chain; "
+                                 "with mh_replic > 0 it takes the posterior mode from the chain")
         self._refuse_unfaithful_smoother()
         if not m.estimated_entries():
             return self._estimation_without_parameters(st)
@@ -302,6 +306,16 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 mode = None
                 if mc_ is None:
                     mc_ = 5                                   # Dynare's default
+                if mh_prior_start:
+                    # dynare_estimation_1.m: no optimiser, no smoother; xparam1 is the prior mode (the prior mean where it is
+                    # undefined or outside the bounds); with mh_replic=0 no chain runs and set_all_parameters(xparam1) ends it
+                    from .samplers import prior_mode
+                    theta = prior_mode(est.prior)
+                    k = np.isnan(theta)
+                    theta[k] = est.prior.p1[k]
+                    out_ = (theta < est.lb) | (theta > est.ub)
+                    theta[out_] = est.prior.p1[out_]
+                    mc_, mode_file = 0, None
                 if int(mc_) != 0 or mode_file:
                     mode = est.mode(mode_compute=int(mc_), rng=self.rng)
                     theta = mode.x
@@ -319,6 +333,13 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if mode is None and self.opt_flag("mode_check.status"):
             raise R.ResultsError("estimation: mode_check without a computed mode (mode_compute=0 and no mode_file) is not "
                                  "supported by pydyn.dynare()")
+        if mh_prior_start:                               # oo_.posterior.optimization.* stay empty
+            post = R.rstruct("oo_.posterior")
+            opt = R.rstruct("oo_.posterior.optimization")
+            for k_ in ("mode", "Variance", "log_density"):
+                opt[k_] = np.zeros((0, 0))
+            post["optimization"] = opt
+            self.set_oo("posterior", post)
         if mode is not None:
             self._set_mode(est, mode, mode.x, no_density=bool(mode_file))
             if self.opt_flag("mode_check.status"):
@@ -333,26 +354,36 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     theta = self._set_posterior(est, mc, mode)
             except (EstimationError, NotImplementedError, ValueError) as exc:
                 raise R.ResultsError(f"estimation: {exc}") from None
-        cal = est.calibration(theta, correlation_me=True)
-        m.params[:] = np.asarray(cal["params"], float)
-        m.Sigma_e = np.asarray(cal["Sigma_e"], float)
-        if est._groups["cx"]:                          # set_all_parameters.m stores the estimated correlations
-            C = np.array(est._corr0, float)
-            o = len(est._groups["vx"]) + len(est._groups["vn"])
-            for i, (_, (k1, k2), _) in enumerate(est._groups["cx"]):
-                C[k1, k2] = C[k2, k1] = np.asarray(theta, float)[o + i]
-            m.Correlation_matrix = C
-        Hc = cal.get("H")
-        if Hc is not None and (est._groups["vn"] or est._groups["cn"]) and m.varobs:
-            # the estimated measurement-error covariances become the model's (calibrated covariances are kept)
-            m.set_me_H(np.asarray(Hc, float), m.varobs, np.asarray(cal["Correlation_matrix_ME"], float))
-        self.push()
-        if Hc is not None and np.any(np.asarray(Hc, float) != 0):
-            self.set_M("H", R.mat(np.atleast_2d(np.asarray(Hc, float))))
-            if est._groups["vn"] or est._groups["cn"]:        # set_all_parameters stores M_.Correlation_matrix_ME then
-                self.set_M("Correlation_matrix_ME", R.mat(np.atleast_2d(np.asarray(cal["Correlation_matrix_ME"], float))))
+        theta_final = theta
+        if mh_prior_start:
+            theta = est.x0          # oo_.dr and oo_.steady_state stay those of the initial values (no solve at the prior mode)
+
+        def _apply_theta(theta):
+            cal = est.calibration(theta, correlation_me=True)
+            m.params[:] = np.asarray(cal["params"], float)
+            m.Sigma_e = np.asarray(cal["Sigma_e"], float)
+            if est._groups["cx"]:                          # set_all_parameters.m stores the estimated correlations
+                C = np.array(est._corr0, float)
+                o = len(est._groups["vx"]) + len(est._groups["vn"])
+                for i, (_, (k1, k2), _) in enumerate(est._groups["cx"]):
+                    C[k1, k2] = C[k2, k1] = np.asarray(theta, float)[o + i]
+                m.Correlation_matrix = C
+            Hc = cal.get("H")
+            if Hc is not None and (est._groups["vn"] or est._groups["cn"]) and m.varobs:
+                # the estimated measurement-error covariances become the model's (calibrated covariances are kept)
+                m.set_me_H(np.asarray(Hc, float), m.varobs, np.asarray(cal["Correlation_matrix_ME"], float))
+            self.push()
+            if Hc is not None and np.any(np.asarray(Hc, float) != 0):
+                self.set_M("H", R.mat(np.atleast_2d(np.asarray(Hc, float))))
+                if est._groups["vn"] or est._groups["cn"]:        # set_all_parameters stores M_.Correlation_matrix_ME then
+                    self.set_M("Correlation_matrix_ME", R.mat(np.atleast_2d(np.asarray(cal["Correlation_matrix_ME"], float))))
+
+        _apply_theta(theta)
         self._solve_dr_at_current()
         self._steady_at_init(est, est.load_mode(mode_file)[0] if mode_file else None)
+        if mh_prior_start:              # set_all_parameters(xparam1) at the prior mode: M_ changes, oo_.dr does not
+            _apply_theta(theta_final)
+            theta = theta_final
         if mc is not None:
             self._mcmc_diagnostics(est, mc)
             self._set_metropolis(est, mc)

@@ -284,3 +284,39 @@ def test_xlsx_data_files_follow_load_xls_file_data(tmp_path):
     assert names == ["log_nn"] and data.shape == (6, 1) and init is None
     names, data, init = read_xlsx(f, 2, None)
     assert names == ["dy", "dx"] and data.tolist() == [[1.0, 2.0], [3.0, 4.0]] and init is None
+
+
+def test_mh_posterior_mode_estimation_with_a_particle_filter_starts_at_the_prior_mode(tmp_path):
+    """estimation(order=2, filter_algorithm=sis, mh_replic=0, mode_compute=0, mh_posterior_mode_estimation): dynare_estimation_1.m
+    runs no optimiser, smoother or chain, leaves oo_.posterior.optimization.* empty and sets M_.params to the prior mode (the
+    prior mean for uniform priors); oo_.dr stays that of the initial values.  With mh_replic > 0 the option is refused."""
+    f = tmp_path / "pm.mod"
+    f.write_text("""var y z; varexo e;
+parameters rho phi;
+rho = 0.5; phi = 0.1;
+model;
+y = rho*y(-1) + phi*y(-1)^2 + e;
+z = y + 0.1*y^2;
+end;
+shocks; var e; stderr 0.1; end;
+steady;
+varobs z;
+estimated_params;
+rho, uniform_pdf,,, 0.1, 0.9;
+phi, uniform_pdf,,, 0.0, 0.2;
+stderr e, uniform_pdf,,, 0.01, 0.3;
+stderr z, uniform_pdf,,, 0.001, 0.1;
+end;
+estimated_params_init; rho, 0.3; phi, 0.05; stderr e, 0.1; stderr z, 0.01; end;
+estimation(order=2, nograph, filter_algorithm=sis, number_of_particles=50, datafile=pm_data, mh_replic=0, mode_compute=0, mh_posterior_mode_estimation);
+""")
+    (tmp_path / "pm_data.m").write_text("z = [0.1; -0.05; 0.2; 0.0; -0.1; 0.15; 0.05; -0.02; 0.08; 0.1];\n")
+    res = run(f)
+    p = np.asarray(res.M_["params"]).ravel()
+    assert abs(p[0] - 0.5) < 1e-12 and abs(p[1] - 0.1) < 1e-12          # means of the uniform priors: (0.1+0.9)/2, (0+0.2)/2
+    opt = res.oo_["posterior"]["optimization"]
+    assert np.asarray(opt["mode"]).size == 0 and np.asarray(opt["Variance"]).size == 0
+    g = tmp_path / "pm2.mod"
+    g.write_text(f.read_text().replace("mh_replic=0", "mh_replic=100"))
+    with pytest.raises(Exception, match="mh_posterior_mode_estimation"):
+        run(g)
