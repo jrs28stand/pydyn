@@ -478,12 +478,18 @@ def _options_forecast(model, name="forecast"):
     return None if v is None else int(_scalar(v))
 
 
-def _smoothed_pieces(res):
+def _smoothed_pieces(res, model=None):
     """What ``forecasts.run(..., 'smoother')`` and ``prior_posterior_statistics_core`` read from the smoother:
     constants, trends and the observed variables of a ``SmootherResult``."""
     names = list(res.endo_names)
     n = len(names)
-    ys_c = np.log(np.asarray(res.SteadyState, float)) if res.loglinear else np.asarray(res.SteadyState, float)
+    ys_c = np.asarray(res.SteadyState, float)
+    if res.loglinear:
+        if model is not None:       # the auxiliary variables of exogenous leads and lags stay in levels (log_variable)
+            from .perturbation import log_mask
+            ys_c = np.where(log_mask(model), np.log(np.where(log_mask(model), ys_c, 1.0)), ys_c)
+        else:
+            ys_c = np.log(ys_c)
     mf = np.asarray(res.obs_index, int)
     return names, n, ys_c, mf
 
@@ -526,7 +532,7 @@ def forecast_at(model, estimation=None, theta=None, *, parameter_set=None, mode=
     horizon = int(horizon)
     if conf_sig is None:
         conf_sig = float(_scalar(_last_option(model, "forecasts.conf_sig", ("estimation", "forecast"), _DYNARE_CONF_SIG)))
-    names, n, ys_c, mf = _smoothed_pieces(res)
+    names, n, ys_c, mf = _smoothed_pieces(res, model)
     ml = _maxlag(model)
     if ml == 0:
         raise NotImplementedError("forecast: models without lagged endogenous variables are not supported")
@@ -678,7 +684,7 @@ def posterior_forecast(estimation, params=None, mc=None, *, horizon=None, var_li
     for b in range(B):
         res = smoothers[b] if smoothers is not None else _sm.smooth(model, estimation=estimation, theta=params[b],
                                                                    **smoother_options)
-        names, n_, ys_c, mf = _smoothed_pieces(res)
+        names, n_, ys_c, mf = _smoothed_pieces(res, model)
         G, Hr = np.asarray(res.G, float), np.asarray(res.H, float)
         Sigma = np.asarray(res.Sigma_e, float)
         Hme = np.asarray(res.me_cov, float) if res.me_cov is not None else np.zeros((len(obs_names),) * 2)

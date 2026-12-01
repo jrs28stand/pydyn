@@ -11,6 +11,8 @@
 """``simul_backward_model`` and friends on the live workspace of :mod:`pydyn.results`."""
 from __future__ import annotations
 
+import re
+
 import numpy as np
 
 from . import backward as _bw
@@ -287,26 +289,119 @@ class BackwardMixin:
             return []
         return [_F(1), "directory exists" if existed else "", "mkdir" if existed else ""][:nargout]
 
-    def dseries_read(self, fname):
-        """``dseries('file.mat')``: a MAT-file of the .mod file's folder written by ``save`` (INIT__, NAMES__, DATA__)."""
+    def materialise_series(self, st):
+        """``data(series=ts, ...)``: the dseries object of the MATLAB workspace is written to a MAT-file of pydyn's own output
+        folder (``<name>/pydyn_series_<ts>.mat``: one vector per variable plus INIT__ and FREQ__, the layout of a dseries data
+        file) and the statement becomes ``data(file=...)``, so that the estimation, smoother and posterior code read it as any
+        data file.  The file is replaced only if pydyn wrote it (the record of ``save``)."""
+        import hashlib
+        from scipy.io import savemat
+        import json
+        opts = st["options"]              # changed in place: pydyn.dates reads the statement from model.statements
+        name = opts.pop("series")
+        name = name[0] if isinstance(name, (list, tuple)) and len(name) == 1 else name
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_]\w*", name) or "file" in opts:
+            raise _R().ResultsError(f"{text}: series must be the name of a dseries variable, and cannot be given with file")
+        v = self.vars.get(name)
+        if type(v) is _ml.Tainted:
+            raise _R().ResultsError(f"{text}: the dseries {name} could not be computed by pydyn: {v.why}")
+        if not isinstance(v, _ds.DSeries):
+            raise _R().ResultsError(f"{text}: {name} is not a dseries object of the workspace")
+        data = {n: v.data[:, i].reshape(-1, 1) for i, n in enumerate(v.names)}
+        if len(data) != len(v.names):
+            raise _R().ResultsError(f"{text}: the dseries {name} has repeated variable names")
+        data["INIT__"] = str(v.init)
+        data["FREQ__"] = float(v.init.freq)
+        base = self.model.json_dir.parents[2]
+        folder = self.model.json_dir.parents[1]
+        path = folder / f"pydyn_series_{name}.mat"
+        rec_path = folder / "pydyn_written_files.json"
+        key = f"{folder.name}/{path.name}"
+        try:
+            rec = json.loads(rec_path.read_text()) if rec_path.is_file() else {}
+        except (OSError, json.JSONDecodeError):
+            rec = {}
+        if path.exists() and not (path.is_file() and not path.is_symlink()
+                                  and rec.get(key) == hashlib.sha256(path.read_bytes()).hexdigest()):
+            raise _R().ResultsError(f"{text}: {path.name} exists and was not written by pydyn.dynare(); it is not overwritten")
+        folder.mkdir(parents=True, exist_ok=True)
+        savemat(str(path), data, do_compression=False, oned_as="column")
+        rec[key] = hashlib.sha256(path.read_bytes()).hexdigest()
+        rec_path.write_text(json.dumps(rec, indent=0))
+        opts["file"] = path.relative_to(base).as_posix()
+        return st
+
+    def dseries_read(self, fname, init=None):
+        """``dseries('file.mat')`` (a MAT-file of the .mod file's folder written by ``save``: INIT__, NAMES__, DATA__) and
+        ``dseries('file.m')`` (a script of vectors; relative path, as for ``estimation(datafile=...)``): load_data.m.  ``init``
+        is the first date forced by ``dseries(file, date)``."""
         from scipy.io import loadmat
-        from .matlab import Cell
-        if ".." in fname or fname.startswith("/") or "/" in fname:
+        from .dates import Date
+        if fname.startswith("/") or "\\" in fname or "\0" in fname:
+            raise Unsupported("dseries('file') with an absolute path", "file")
+        if fname.endswith(".m"):
+            return self._dseries_read_m(fname, init)
+        if ".." in fname or "/" in fname:
             raise Unsupported("dseries('file') with a path", "file")
         if not fname.endswith(".mat"):
-            raise Unsupported(f"dseries('{fname}'): only MAT-files ('.mat') can be read", "file")
+            raise Unsupported(f"dseries('{fname}'): only MAT-files ('.mat') and scripts ('.m') can be read", "file")
         path = self.model.json_dir.parents[2] / fname
         if not path.is_file():
             raise MatlabError(f"dseries: file {fname} does not exist!")
         try:
             d = loadmat(str(path), squeeze_me=False, chars_as_strings=True, struct_as_record=True)
-            init = str(d["INIT__"].ravel()[0]) if d["INIT__"].dtype.kind in "US" else str(d["INIT__"])
+            init0 = str(d["INIT__"].ravel()[0]) if d["INIT__"].dtype.kind in "US" else str(d["INIT__"])
             names = [str(x.ravel()[0]) if isinstance(x, np.ndarray) else str(x) for x in d["NAMES__"].ravel()]
             data = np.asarray(d["DATA__"], float)
         except Exception as exc:  # noqa: BLE001
             raise Unsupported(f"dseries('{fname}'): the file is not a MAT-file written by dseries.save ({exc})", "file") from None
+        return _ds.DSeries(data, names, init if init is not None else Date.parse(init0))
+
+    def _dseries_read_m(self, fname, init):
+        """load_m_file_data.m for a script that only assigns numeric vectors (pydyn's data-file evaluator): the variables are
+        the columns in the alphabetical order of Octave's ``who``; the script's INIT__/NAMES__/FREQ__/TEX__/OPS__/TAGS__
+        (character data) are refused.  No variable may be a matrix (load_mat_file_data: 'All the variables must be vectors')."""
         from .dates import Date
-        return _ds.DSeries(data, names, Date.parse(init))
+        from .estimation import _MFile, EstimationError
+        parts = fname.split("/")
+        if "" in parts or any(c in fname for c in "*?[]"):
+            raise Unsupported(f"dseries: {fname!r} is not a plain relative path", "file")
+        path = (self.model.json_dir.parents[2] / fname)
+        if not path.is_file():
+            raise MatlabError(f"dseries: file {fname} does not exist!")
+        text = path.read_text()
+        fixed = {}
+        for key, pat in (("INIT__", r"""^[ \t]*INIT__[ \t]*=[ \t]*'([^'\n]*)'[ \t]*;?[ \t]*(?:[%#][^\n]*)?$"""),
+                         ("FREQ__", r"^[ \t]*FREQ__[ \t]*=[ \t]*(\d+)[ \t]*;?[ \t]*(?:[%#][^\n]*)?$")):
+            mt = re.search(pat, text, re.M)
+            if mt:
+                fixed[key] = mt.group(1)
+                text = text[:mt.start()] + text[mt.end():]
+        try:
+            values = _MFile(text).run()
+        except EstimationError as exc:
+            raise Unsupported(f"dseries('{fname}'): {exc}", "file") from None
+        for k in values:
+            if k.endswith("__"):
+                raise Unsupported(f"dseries('{fname}'): the script sets {k}", "file")
+            v = values[k]
+            if v.ndim != 2 or min(v.shape) != 1:
+                raise MatlabError("load_mat_file:: All the variables must be vectors (%s is not a vector)!" % k)
+        file_init = None
+        if "INIT__" in fixed:
+            from .dates import DateError
+            try:
+                file_init = Date.parse(fixed["INIT__"])
+            except DateError:
+                raise MatlabError("load_mat_file_data: INIT__ cannot be interpreted as a date.") from None
+        if "FREQ__" in fixed and (file_init if file_init is not None else Date(1, 1)).freq != int(fixed["FREQ__"]):
+            raise MatlabError("load_mat_file_data: INIT__ and FREQ__ are not consistent!")
+        names = sorted(values)
+        lens = {values[k].size for k in names}
+        if len(lens) > 1:
+            raise MatlabError("load_mat_file:: All the vectors (variables) in file must have the same number of rows (observations)!")
+        data = np.column_stack([np.asarray(values[k], float).ravel(order="F") for k in names]) if names else np.zeros((0, 0))
+        return _ds.DSeries(data, names, init if init is not None else (file_init if file_init is not None else Date(1, 1)))
 
     def _functions_backward(self):
         _ds.HOST = self

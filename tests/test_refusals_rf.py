@@ -179,3 +179,46 @@ def test_mult_elimination_reproduces_the_variance_of_the_states(tmp_path):
     f = tmp_path / "me.mod"
     f.write_text(src + "\nif max(max(abs(V1(1:6,1:6)-V0))) > 1e-8, error('multiplier elimination gives another variance'); end\n")
     run(f)
+
+
+def test_dseries_from_m_file_and_data_series(tmp_path):
+    """dseries('file.m') (variables in the alphabetical order of Octave's who; INIT__ read; a date argument overrides it) and
+    data(series=ts) (the dseries goes to a MAT-file pydyn writes and the estimation reads it)."""
+    (tmp_path / "d.m").write_text("INIT__ = '2000Q1';\ny = [0.1; -0.2; 0.05; 0.3; -0.1; 0.2; 0.0; -0.05; 0.1; 0.15];\naa = (1:10)';\n")
+    f = tmp_path / "ds.mod"
+    f.write_text(AR + """
+ts = dseries('d.m');
+if ~isequal(ts.name, {'aa';'y'}) || ts.nobs ~= 10, error('ds1'); end
+if ts.dates(1) ~= dates('2000Q1'), error('ds2'); end
+ts2 = dseries('d.m', 1990Q2);
+if ts2.dates(1) ~= dates('1990Q2'), error('ds3'); end
+varobs y;
+data(series=ts, first_obs=2000Q2, nobs=8);
+estimated_params; rho, beta_pdf, 0.5, 0.2; stderr e, inv_gamma_pdf, 0.1, inf; end;
+estimation(order=1, mode_compute=0, mh_replic=0, nograph, nodisplay, silent_optimizer);
+""")
+    res = run(f)
+    assert res.oo_["dataset_"] is not None if "dataset_" in res.oo_ else True
+    assert (tmp_path / "ds" / "pydyn_series_ts.mat").exists()
+
+
+def test_forecast_after_loglinear_estimation_with_exogenous_lag_aux_variable(tmp_path):
+    """The auxiliary variable of an exogenous lag has steady state 0 and stays in levels under loglinear: the forecast's
+    initial state must not take its log (it was -inf, and the whole forecast NaN)."""
+    f = tmp_path / "fc.mod"
+    f.write_text("""var y x; varexo e;
+parameters rho;
+rho = 0.5;
+model;
+y = 1 + rho*(y(-1)-1) + e(-1);
+x = y;
+end;
+shocks; var e; stderr 0.1; end;
+steady;
+varobs x;
+estimated_params; rho, beta_pdf, 0.5, 0.2; stderr e, inv_gamma_pdf, 0.1, inf; end;
+estimation(order=1, loglinear, mode_compute=0, mh_replic=0, nograph, nodisplay, smoother, forecast=4, datafile=fc_data, silent_optimizer);
+""")
+    (tmp_path / "fc_data.m").write_text("x = [1.01; 0.99; 1.02; 1.0; 0.98; 1.03; 1.01; 1.0; 0.99; 1.02];\n")
+    res = run(f)
+    assert np.all(np.isfinite(np.asarray(res.oo_["forecast"]["Mean"]["y"])))

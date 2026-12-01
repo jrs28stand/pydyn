@@ -520,7 +520,16 @@ def make(args):
     if isinstance(a0, str):
         if HOST is None:
             _unsupported("dseries('file') (reading a file)")
-        return HOST.dseries_read(a0)
+        init = None
+        if len(args) == 2:                 # dseries(file, first date): the date overrides the file's
+            b = args[1]
+            if isinstance(b, str) or (getattr(b, "obj_kind", None) == "dates" and b.ndat == 1):
+                init = as_date(b)
+            else:
+                _unsupported("dseries(file, x) with a second argument other than a date")
+        elif len(args) > 2:
+            _unsupported("dseries(file, ...) with more than two arguments")
+        return HOST.dseries_read(a0, init)
     if isinstance(a0, DSeries):
         return a0.copy()
     from .matlab import Struct as _St

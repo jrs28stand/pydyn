@@ -862,6 +862,8 @@ class _Core(CommandsMixin):
         st = m.statements[k]
         kind = st["statementName"]
         self.last_k = k
+        if kind == "estimation_data" and "series" in (st.get("options") or {}):
+            self.materialise_series(st)
         why = _opt_policy.check_statement(kind, st.get("options"))
         if why:                                         # an option pydyn does not act on is never silently dropped
             raise ResultsError(f"<{kind}>: {why}")

@@ -235,7 +235,8 @@ def load_data(source, varobs, base_dir=None) -> np.ndarray:
             series = _parse_csv(found)
         elif ext == ".mat":
             from scipy.io import loadmat
-            series = {k: np.asarray(v, float).ravel() for k, v in loadmat(found).items() if not k.startswith("__")}
+            series = {k: np.asarray(v, float).ravel() for k, v in loadmat(found).items()
+                      if not k.startswith("__") and np.asarray(v).dtype.kind in "fiub"}      # INIT__ (a string) is not a series
         else:
             raise SmootherError(f"unsupported data file type {found.suffix!r} (use .m, .csv or .mat)")
     missing = [v for v in varobs if v not in series]
