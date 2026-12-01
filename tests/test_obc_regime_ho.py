@@ -24,7 +24,10 @@ from pydyn.simulate import simulate
 
 ROOT = Path(__file__).resolve().parent.parent
 REF = Path(os.environ.get("PYDYN_REF", str(ROOT / "reference")))
-EXAMPLES = Path(os.environ.get("PYDYN_EXAMPLES", "/home/claude/ref/dynare-7.2/examples")).parent / "tests"
+sys.path.insert(0, str(ROOT / "bench"))
+from obc_bench import dynare_tests_dir  # noqa: E402
+
+EXAMPLES = dynare_tests_dir()
 SRC = {"nkm": REF / "occest_nkm.mod", "zlb": REF / "obc_zlb.mod", "zlb2": REF / "obc_zlb2.mod", "nk": REF / "dynareobc_octave/nk_occ.mod",
        "borrcon": REF / "occ_borrcon.mod", "sw": REF / "obc_sw_zlb.mod", "bf": EXAMPLES / "estimation/slice/bf.mod"}
 # (shock scale relative to the model's sd, horizon) chosen so that the constraint binds in a good share of 150 periods

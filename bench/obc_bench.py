@@ -67,7 +67,12 @@ MODELS = {
 def dynare_tests_dir():
     if os.environ.get("PYDYN_DYNARE_TESTS"):
         return Path(os.environ["PYDYN_DYNARE_TESTS"])
-    return Path(os.environ.get("PYDYN_EXAMPLES", "/home/claude/ref/dynare-7.2/examples")).parent / "tests"
+    if os.environ.get("PYDYN_EXAMPLES"):
+        return Path(os.environ["PYDYN_EXAMPLES"]).parent / "tests"
+    for cand in ("/home/claude/ref/dynare-7.2/tests", "/home/claude/dl/src72/tests"):   # the Dynare 7.2 sources of either machine
+        if Path(cand).is_dir():
+            return Path(cand)
+    return Path("/home/claude/ref/dynare-7.2/tests")
 
 
 def load_model(name):
