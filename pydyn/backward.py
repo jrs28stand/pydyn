@@ -20,9 +20,9 @@ The functions here work on numpy arrays.  The statement-level glue (dseries in a
 ``oo_.exo_simul``) lives in :mod:`pydyn.results_bwd`.
 
 ``options_.solve_algo`` 12 and 14 in Dynare solve the equations block by block with the preprocessor's block
-decomposition (``setup_time_recursive_block_simul``); pydyn solves the same equations with its port of
-``dynare_solve`` (algorithm 14: the block trust-region; algorithm 12: Newton's method, then scipy's hybrid method), so the
-paths agree with Dynare's up to the solver tolerance, not iterate by iterate.
+decomposition (``setup_time_recursive_block_simul``): the recursive variables are evaluated, only the feedback variables of
+the simultaneous blocks are solved (``dynare_solve``: algorithm 12 is ``solve1``, algorithm 14 the block trust region).
+pydyn does the same (:mod:`pydyn.blocks`).
 """
 from __future__ import annotations
 
@@ -167,11 +167,8 @@ def simulate(model, endo0, exo0, T, innovations, params, ss, o, linear=False, rn
     o = dict(o)
     algo = _dynare_solve_options(model, o)
     if algo in (12, 14):
-        # Dynare solves the blocks of the preprocessor's decomposition: the recursive blocks are evaluated, so no
-        # random restart of the initial guess (whose entries may be NaN for the auxiliary variables) takes place
-        o["solve_algo"], o["_rng"] = 14, None
-    else:
-        o["solve_algo"], o["_rng"] = algo, rng
+        return _simulate_blocks(model, endo, exo, n0, T, params, ss, o, algo, rng, log)
+    o["solve_algo"], o["_rng"] = algo, rng
     nan = np.full(n, np.nan)
     for it in range(n0, n0 + T):
         y_ = endo[:, it - 1]
@@ -187,42 +184,41 @@ def simulate(model, endo0, exo0, T, innovations, params, ss, o, linear=False, rn
             if log:
                 log(f"Newton failed on iteration i = {it - n0 + 1}: {msg}")
             return BackwardResult(endo[:, :it], exo, True, msg, it - n0 + 1)
-        if algo in (12, 14):
-            z = _polish_recursive(model, y_, z, exo[it], params, ss)
         endo[:, it] = z
     return BackwardResult(endo, exo)
 
 
-def _polish_recursive(model, y_, z, x, params, ss, steps=4):
-    """``solve_algo`` 12 and 14 of ``simul_backward_model``: Dynare *evaluates* the recursive blocks of the preprocessor's block
-    decomposition (``Simulation_Type`` 1: exact up to rounding) and only solves the simultaneous ones with ``dynare_solve``
-    (stopping at ``dynatol.f``).  pydyn's ``dynare_solve`` solves the whole system and stops each Newton iteration as soon as the
-    residual is below ``dynatol.f`` (a recursive equation such as ``log(y) = ...`` was left at a residual of up to 1e-5, 2.9e-14 in
-    Dynare: ``solve_algo_12_14/simul_backward_*``).  A few full Newton steps from there reproduce the evaluated blocks (quadratic
-    convergence) and leave a linear simultaneous block exact, as Dynare's one-step solution does; a step that does not reduce the
-    residual is not taken."""
+def _simulate_blocks(model, endo, exo, n0, T, params, ss, o, algo, rng, log):
+    """``simul_nonlinear_model.m`` with ``solve_algo`` 12 or 14: in every period the blocks of the preprocessor's decomposition
+    in turn (:mod:`pydyn.blocks`): the recursive variables are evaluated, the feedback variables of a simultaneous block are
+    solved with ``dynare_solve``; a failing block stops the simulation as in Dynare."""
+    from . import blocks as _blk
+    from .steady import DynareSolveError
     n = model.n_endo
-    z = np.array(z, float)
-
-    def res(v):
-        with np.errstate(all="ignore"):
-            return model.dynamic_resid(np.concatenate([y_, v, np.full(n, np.nan)]), x, params, ss)
-    r = res(z)
-    for _ in range(steps):
-        if not np.all(np.isfinite(r)) or np.max(np.abs(r)) < 1e-15:
-            break
+    try:
+        bm = _blk.block_model(model)
+    except _blk.BlockError as exc:
+        raise BackwardError(str(exc)) from None
+    o["solve_algo"] = algo
+    solve = _blk.solver(o, rng)
+    for it in range(n0, n0 + T):
+        y_ = endo[:, it - 1]
+        y_dynamic = np.concatenate([y_, y_, np.full(n, np.nan)])
+        failed = []
         try:
             with np.errstate(all="ignore"):
-                J = model.dynamic_jac(np.concatenate([y_, z, np.full(n, np.nan)]), x, params, ss)[:, n:2 * n]
-                dz = np.linalg.solve(J, r)
-        except np.linalg.LinAlgError:
-            break
-        zn = z - dz
-        rn = res(zn)
-        if not np.all(np.isfinite(rn)) or np.max(np.abs(rn)) >= np.max(np.abs(r)):
-            break
-        z, r = zn, rn
-    return z
+                y_dynamic, failed = bm.run_period(y_dynamic, exo[it], params, ss, 1, solve, stop_on_failure=True)
+        except (FloatingPointError, np.linalg.LinAlgError, ValueError, DynareSolveError, _blk.BlockError) as exc:
+            msg = str(exc)
+            failed = [-1]
+        else:
+            msg = f"Nonlinear solver routine failed in block {failed[0] if failed else 0} and period {it - n0 + 1}."
+        if failed:
+            if log:
+                log(f"Newton failed on iteration i = {it - n0 + 1}: {msg}")
+            return BackwardResult(endo[:, :it], exo, True, msg, it - n0 + 1)
+        endo[:, it] = y_dynamic[n:2 * n]
+    return BackwardResult(endo, exo)
 
 
 def _simulate_linear(model, endo, exo, n0, T, params, ss):

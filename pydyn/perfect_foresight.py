@@ -1366,8 +1366,51 @@ def _solve_period(model, guess, fixed_lag, fixed_lead, x, params, ss, o):
     return (sol.x if ok else np.array(guess, float)), ok
 
 
+def _sim1_recursive_blocks(model, endo, exo, periods, params, ss, o):
+    """sim1_purely_backward.m, sim1_purely_forward.m and sim1_purely_static.m with ``solve_algo`` 12 or 14: per period the
+    blocks of the preprocessor's time-recursive decomposition (:mod:`pydyn.blocks`), the recursive variables evaluated and
+    the feedback variables of the simultaneous blocks solved with ``dynare_solve``. A failing solver clears ``success``
+    (backward and static models go on, as Dynare does; the forward one too)."""
+    from . import blocks as _blk
+    n, lag = model.n_endo, model.info["maximum_lag"]
+    endo = endo.copy()
+    nan = _nan(n)
+    try:
+        bm = _blk.block_model(model)
+    except _blk.BlockError as exc:
+        raise ValueError(str(exc)) from None
+    solve = _blk.solver(o, o.get("_rng"))
+    backward = model.info["maximum_endo_lag"] > 0
+    forward = model.info["maximum_endo_lead"] > 0
+    success = True
+    with np.errstate(all="ignore"):
+        if backward:
+            for it in range(lag, lag + periods):
+                y = endo[it - 1]
+                yd, failed = bm.run_period(np.concatenate([y, y, nan]), exo[it], params, ss, 1, solve)
+                success = success and not failed
+                endo[it] = yd[n:2 * n]
+        elif forward:
+            for it in range(lag + periods - 1, lag - 1, -1):
+                yf = endo[it + 1]
+                yd, failed = bm.run_period(np.concatenate([nan, yf, yf]), exo[it], params, ss, 2, solve)
+                success = success and not failed
+                endo[it] = yd[n:2 * n]
+        else:
+            y = endo[0]
+            for it in range(periods):
+                yd, failed = bm.run_period(np.concatenate([nan, y, nan]), exo[it], params, ss, 1, solve)
+                success = success and not failed
+                y = yd[n:2 * n]
+                endo[it] = y
+    return endo, success
+
+
 def _sim1_recursive(model, endo, exo, periods, params, ss, o):
     """sim1_purely_backward.m, sim1_purely_forward.m, sim1_purely_static.m."""
+    algo = o.get("solve_algo")
+    if algo is not None and int(algo) in (12, 14):
+        return _sim1_recursive_blocks(model, endo, exo, periods, params, ss, o)
     n, lag = model.n_endo, model.info["maximum_lag"]
     endo = endo.copy()
     nan = _nan(n)
@@ -1738,7 +1781,7 @@ class _Sim:
         if not (has_lag and has_lead):
             self.solver = "period by period"
             y, success = _sim1_recursive(m, endo, exo, periods, self.params, ss, o)
-            return y, success, _maxerror(m, problem, y, exo, periods), 0, exo
+            return y, success, _maxerror(m, problem, y, exo, periods), None, exo      # iter = [] (not an iterative solver)
         if linear:
             self.solver = "linear"
             nocheck = bool(m.options.get("steady", {}).get("steadystate.nocheck", False))
@@ -1810,7 +1853,7 @@ class _Sim:
         o, lag, lead = self.o, self.lag, self.lead
         completed, step, counter, iteration = 0.0, min(o["simul.homotopy_initial_step_size"], max_share), 0, 0
         endo, exo, ss, xss = endoorig.copy(), exoorig.copy(), self.ss, self.xss
-        maxerror, solver_iter = np.nan, 0
+        maxerror, solver_iter = np.nan, None
         sim = slice(lag, lag + periods)
         while step > o["simul.homotopy_min_step_size"]:
             iteration += 1
@@ -1830,7 +1873,7 @@ class _Sim:
                         exo[sim] = exobase[sim]
                 endo, success, maxerror, solver_iter, exo = self.core(endo, exo, ss, xss, periods, cp)
             else:
-                maxerror = np.nan
+                maxerror, solver_iter = np.nan, None
             if o["no_homotopy"] or (iteration == 1 and success and new_share == 1):
                 if success:
                     completed = new_share

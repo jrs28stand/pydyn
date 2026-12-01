@@ -3,7 +3,7 @@
 % Each case's oo_, M_, options_ and the MATLAB variables of the .mod file are saved to <case>.mat.
 % nd_oo and nd_oo2 plot shock decompositions: without a graphics toolkit, stubs of the plotting functions are put
 % first in the path (they draw nothing; get returns a screen size).
-zz_cases = {'bwd_nl', 'bwd_lin', 'bwd_aux', 'bwd_aux14', 'bwd_irf', 'bwd_fc', 'ep_back', 'ep_rbc', 'ep_sep'};
+zz_cases = {'bwd_pf_back', 'bwd_pf_fwd', 'bwd_pf_stat', 'bwd_nl', 'bwd_lin', 'bwd_aux', 'bwd_aux14', 'bwd_irf', 'bwd_fc', 'ep_back', 'ep_rbc', 'ep_sep'};
 if exist('zz_only', 'var'), zz_cases = zz_only; end
 zz_here = pwd;
 if isempty(available_graphics_toolkits())
