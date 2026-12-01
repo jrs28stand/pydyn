@@ -1,0 +1,177 @@
+# This file is part of pydyn.
+#
+# This program is free software: you can redistribute it and/or modify it under the terms of the
+# GNU General Public License as published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version. It is distributed WITHOUT ANY WARRANTY; see the
+# GNU General Public License (file LICENSE) for details.
+"""Optional compiled inner loops (``pydyn/_ckernels/*.c``), loaded with ctypes.
+
+The kernels reproduce the Python code they replace bit for bit: they evaluate every matrix product
+with the BLAS and LAPACK functions of numpy's own OpenBLAS, the way numpy evaluates the Python
+expression (see the header of ``_ckernels/kalman.c``). They are used only when that library can be
+found (numpy wheels on Linux); elsewhere pydyn runs the pure-Python code.
+
+The library is built on first use with the system C compiler (``cc``, or ``$CC``) into a per-user
+cache (``$PYDYN_CACHE``, default ``~/.cache/pydyn``), under a name that hashes the sources;
+``tools/build_ckernels.sh`` builds it ahead of time. ``PYDYN_CKERNEL=0`` forces the Python code;
+``PYDYN_CKERNEL=1`` makes an unavailable kernel an error (used by the tests).
+"""
+from __future__ import annotations
+
+import ctypes
+import glob
+import hashlib
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+import numpy as np
+
+_DIR = Path(__file__).resolve().parent / "_ckernels"
+_SOURCES = ["kalman.c"]
+_FLAGS = ["-O2", "-ffp-contract=off", "-std=c99", "-shared", "-fPIC"]
+_lib = None
+_tried = False
+
+_dp = np.ctypeslib.ndpointer(dtype=np.float64, flags="C_CONTIGUOUS")
+_lp = np.ctypeslib.ndpointer(dtype=np.int64, flags="C_CONTIGUOUS")
+_u8 = np.ctypeslib.ndpointer(dtype=np.uint8, flags="C_CONTIGUOUS")
+_ip = ctypes.POINTER(ctypes.c_int)
+_i, _d, _vp = ctypes.c_int, ctypes.c_double, ctypes.c_void_p
+
+#: symbols of numpy's OpenBLAS (scipy-openblas64, ILP64) in the order pydyn_set_blas takes them
+_BLAS = ["scipy_cblas_dgemm64_", "scipy_cblas_dgemv64_", "scipy_cblas_ddot64_", "scipy_dgetrf_64_", "scipy_dgesv_64_"]
+
+
+def library_path() -> Path:
+    """Where the library for the current sources lives (it may not be built yet)."""
+    h = hashlib.sha1(" ".join(_FLAGS).encode())
+    for src in _SOURCES:
+        h.update((_DIR / src).read_bytes())
+    cache = Path(os.environ.get("PYDYN_CACHE") or Path.home() / ".cache" / "pydyn")
+    return cache / f"libpydyn_kernels-{h.hexdigest()[:16]}.so"
+
+
+def build(quiet: bool = True) -> Path:
+    """Compile the kernels into the cache (atomic replace, so concurrent builds are safe)."""
+    cc = os.environ.get("CC") or shutil.which("cc") or shutil.which("gcc")
+    if not cc:
+        raise RuntimeError("no C compiler found (set CC)")
+    target = library_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(suffix=".so", dir=target.parent)
+    os.close(fd)
+    try:
+        cmd = [cc, *_FLAGS, "-o", tmp, *[str(_DIR / s) for s in _SOURCES], "-lm"]
+        subprocess.run(cmd, check=True, capture_output=quiet)
+        os.replace(tmp, target)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    return target
+
+
+def _numpy_blas():
+    """ctypes handle of the OpenBLAS numpy's matmul and linalg call (already loaded in the process)."""
+    libs = Path(np.__file__).resolve().parent.parent / "numpy.libs"
+    for path in sorted(glob.glob(str(libs / "libscipy_openblas64_*.so*"))):
+        L = ctypes.CDLL(path)
+        if all(hasattr(L, s) for s in _BLAS):
+            return L
+    raise OSError("numpy's OpenBLAS (scipy-openblas64) not found")
+
+
+def lib():
+    """The loaded kernel library, or None (pure-Python fallback)."""
+    global _lib, _tried
+    if _tried:
+        return _lib
+    _tried = True
+    mode = os.environ.get("PYDYN_CKERNEL", "")
+    if mode == "0":
+        return None
+    try:
+        B = _numpy_blas()
+        path = library_path()
+        if not path.exists():
+            build()
+        L = ctypes.CDLL(str(path))
+    except Exception:
+        if mode == "1":
+            raise
+        return None
+    L.pydyn_set_blas.restype = None
+    L.pydyn_set_blas.argtypes = [_vp] * 5
+    L.pydyn_set_blas(*[ctypes.cast(getattr(B, s), _vp) for s in _BLAS])
+    f = L.pydyn_kalman_filter
+    f.restype = _i
+    f.argtypes = [_i, _i, _i, _dp, _dp, _dp, _dp, _dp, _dp, _lp, _vp, _i, _d, _d, _dp, _dp, _lp, _ip]
+    f = L.pydyn_smoother_fwd
+    f.restype = _i
+    f.argtypes = [_i] * 6 + [_dp] * 5 + [_u8, _d] + [_dp] * 6 + [_vp, _vp, _ip]
+    f = L.pydyn_smoother_bwd
+    f.restype = None
+    f.argtypes = [_i] * 6 + [_dp, _u8] + [_dp] * 6 + [_dp, _vp, _dp, _dp, _vp]
+    _lib = L
+    return _lib
+
+
+def _obs_mask(index_lists, smpl, pp):
+    obs = np.zeros((smpl, pp), np.uint8)
+    for t, d in enumerate(index_lists[:smpl]):
+        obs[t, d] = 1
+    return obs
+
+
+def _ptr(x):
+    return None if x is None else x.ctypes.data
+
+
+def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol, data_index=None, no_more_missing=0):
+    """The recursion of ``kalman.kalman_filter`` (constant QQ, no rescaling). Returns ``(status, det, q,
+    k, t_steady)``: per period the forecast-error determinant, ``v @ iF @ v`` and the number of observed
+    series; status 0 ok, 2 singular until the end of the sample, 3 rerun in Python."""
+    pp, smpl = Y.shape
+    n = T.shape[0]
+    c = lambda x: np.ascontiguousarray(x, dtype=float)
+    H = np.broadcast_to(np.asarray(H, float), (pp, pp))
+    obs = None if data_index is None else _obs_mask(data_index, smpl, pp)
+    det, q, kk = np.zeros(smpl), np.zeros(smpl), np.zeros(smpl, np.int64)
+    ts = ctypes.c_int(smpl)
+    status = lib().pydyn_kalman_filter(pp, smpl, n, c(Y), c(a), c(P), c(T), c(QQ), c(H),
+                                       np.ascontiguousarray(z, np.int64), _ptr(obs), int(no_more_missing),
+                                       float(kalman_tol), float(riccati_tol), det, q, kk, ctypes.byref(ts))
+    return status, det, q, kk, ts.value
+
+
+def _check(*arrs):
+    for x in arrs:
+        if x is not None and (x.dtype != np.float64 or not x.flags.c_contiguous):
+            raise ValueError("kernel arrays must be C-contiguous float64")
+
+
+def smoother_forward(T, Z, QQ, H, Y, di_list, kalman_tol, d, nk, a, P, atilde, v, iF, L, aK, PK):
+    """Stationary forward pass of ``smoother._smoother_multivariate`` for periods ``d``.., writing into
+    its arrays. ``Y`` is (pp, smpl). Returns (status, failing period): status 0 or 422."""
+    _check(a, P, atilde, v, iF, L, aK, PK)
+    pp, smpl = Y.shape
+    mm = T.shape[0]
+    c = lambda x: np.ascontiguousarray(x, dtype=float)
+    tf = ctypes.c_int(-1)
+    st = lib().pydyn_smoother_fwd(mm, pp, smpl, int(d), int(nk), int(PK is not None), c(T), c(Z), c(QQ),
+                                  c(np.broadcast_to(H, (pp, pp))), c(np.nan_to_num(Y.T)), _obs_mask(di_list, smpl, pp),
+                                  float(kalman_tol), a, P, atilde, v, iF, L, _ptr(aK), _ptr(PK), ctypes.byref(tf))
+    return st, tf.value
+
+
+def smoother_backward(Z, di_list, iF, v, L, a, P, QRt, d, r, N, alphahat, etahat, V):
+    """Backward pass of ``smoother._smoother_multivariate`` for periods ``smpl - 1`` down to ``d``."""
+    _check(iF, v, L, a, P, r, N, alphahat, etahat, V)
+    smpl, pp = v.shape
+    mm = L.shape[1]
+    c = lambda x: np.ascontiguousarray(x, dtype=float)
+    QRt = c(QRt)
+    lib().pydyn_smoother_bwd(mm, pp, QRt.shape[0], smpl, int(d), int(N is not None), c(Z), _obs_mask(di_list, smpl, pp),
+                             iF, v, L, a, P, QRt, r, _ptr(N), alphahat, etahat, _ptr(V))

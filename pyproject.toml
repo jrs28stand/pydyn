@@ -32,7 +32,7 @@ Repository = "https://github.com/jrs28stand/pydyn"
 packages = ["pydyn"]
 
 [tool.setuptools.package-data]
-pydyn = ["data/*.json"]
+pydyn = ["data/*.json", "_ckernels/*.c"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

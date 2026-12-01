@@ -53,7 +53,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import numpy as np
-from scipy import stats
+from ._lazy import stats
 
 __all__ = ["kept_draws", "pooled_draws", "posterior_moments", "posterior_statistics", "PosteriorStatistics",
            "kernel_density_estimate", "optimal_bandwidth", "mh_mode", "modified_harmonic_mean", "MarginalDensity",

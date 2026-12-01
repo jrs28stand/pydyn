@@ -1,0 +1,119 @@
+"""The compiled kernels (pydyn/_ckernels) against the pure-Python code they replace: bit for bit."""
+import numpy as np
+import pytest
+from scipy import linalg
+
+import importlib
+
+from pydyn import _ckernel, kalman, smoother
+
+sim = importlib.import_module("pydyn.simulate")      # the module (pydyn.simulate is also the function)
+
+pytestmark = pytest.mark.skipif(_ckernel.lib() is None, reason="no C compiler: compiled kernels unavailable")
+
+
+def _python(fun, *args, **kw):
+    lib = _ckernel._lib
+    _ckernel._lib = None
+    try:
+        return fun(*args, **kw)
+    finally:
+        _ckernel._lib = lib
+
+
+def _stable(rng, n):
+    A = rng.normal(size=(n, n))
+    return A * (0.9 / max(abs(np.linalg.eigvals(A))))
+
+
+def test_kalman_filter_matches_python():
+    rng = np.random.default_rng(1)
+    for trial in range(200):
+        n = int(rng.integers(2, 12)); pp = int(rng.integers(1, min(n, 6) + 1)); smpl = int(rng.integers(1, 120))
+        T = _stable(rng, n); Rm = rng.normal(size=(n, max(pp, 2))); QQ = Rm @ Rm.T
+        z = np.sort(rng.choice(n, pp, replace=False))
+        H = np.diag(rng.uniform(0, 0.1, pp)) if trial % 3 else np.zeros((pp, pp))
+        P = np.eye(n) * rng.uniform(0.5, 3) if trial % 7 else np.zeros((n, n))     # singular F at t=0 if H=0
+        a = 0.1 * rng.normal(size=n); Y = rng.normal(size=(pp, smpl))
+        kw = dict(presample=int(rng.integers(0, 3)), return_lik=True, riccati_tol=[1e-6, 1e-12, 0.0][trial % 3])
+        L1, l1 = _python(kalman.kalman_filter, Y, a, P, T, QQ, H, z, **kw)
+        L2, l2 = kalman.kalman_filter(Y, a, P, T, QQ, H, z, **kw)
+        np.testing.assert_array_equal(l2, l1)
+        assert L2 == L1 or (np.isnan(L1) and np.isnan(L2))
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_smoother_matches_python(missing):
+    rng = np.random.default_rng(2 + missing)
+    for trial in range(60):
+        mm = int(rng.integers(2, 9)); pp = int(rng.integers(1, min(mm, 4) + 1)); smpl = int(rng.integers(3, 80))
+        ne = int(rng.integers(1, 4))                  # fewer shocks than observables: singular cases too
+        T = _stable(rng, mm)
+        Z = np.zeros((pp, mm)); Z[np.arange(pp), rng.choice(mm, pp, replace=False)] = 1
+        R = rng.normal(size=(mm, ne)); Q = np.diag(rng.uniform(0.5, 2, ne))
+        H = np.diag(rng.uniform(0, 0.1, pp)) if trial % 2 else np.zeros((pp, pp))
+        Y = rng.normal(size=(pp, smpl))
+        if missing:
+            Y[rng.random(Y.shape) < 0.2] = np.nan
+        di = [np.where(~np.isnan(Y[:, t]))[0] for t in range(smpl)]
+        Pst = linalg.solve_discrete_lyapunov(T, R @ Q @ R.T)
+        args = (T, Z, R, Q, H, None, Pst, Y, di, int(rng.integers(1, 4)), 1e-10, 1e-6, bool(trial % 2), trial % 4 < 2, True)
+        o1 = _python(smoother._smoother_multivariate, *args)
+        o2 = smoother._smoother_multivariate(*args)
+        if isinstance(o1, int):
+            assert o1 == o2
+            continue
+        for k, x in o1.items():
+            if x is None:
+                assert o2[k] is None
+            else:
+                np.testing.assert_array_equal(o2[k], x, err_msg=k)
+
+
+def test_batched_simulation_matches_loop():
+    """simulate_batch over R paths equals R calls of simulate; irf (batched) equals the per-replication loop."""
+    rng = np.random.default_rng(3)
+    n, nx, nu = 7, 3, 2
+    for order in (1, 2, 3):
+        dr = dict(order=order, ys=rng.normal(size=n), order_var=rng.permutation(n), state_var=np.sort(rng.choice(n, nx, replace=False)),
+                  ghx=0.3 * rng.normal(size=(n, nx)), ghu=rng.normal(size=(n, nu)), ghxx=0.1 * rng.normal(size=(n, nx * nx)),
+                  ghxu=0.1 * rng.normal(size=(n, nx * nu)), ghuu=0.1 * rng.normal(size=(n, nu * nu)), ghs2=rng.normal(size=(n, 1)),
+                  ghxxx=0.01 * rng.normal(size=(n, nx ** 3)), ghxxu=0.01 * rng.normal(size=(n, nx * nx * nu)),
+                  ghxuu=0.01 * rng.normal(size=(n, nx * nu * nu)), ghuuu=0.01 * rng.normal(size=(n, nu ** 3)),
+                  ghxss=0.1 * rng.normal(size=(n, nx)), ghuss=0.1 * rng.normal(size=(n, nu)))
+        for pruning in (False, True):
+            sh = 0.05 * rng.normal(size=(4, 30, nu))
+            yb = sim.simulate_batch(dr, sh, order=order, pruning=pruning)
+            for r in range(4):
+                np.testing.assert_allclose(yb[r], sim.simulate(dr, sh[r], order=order, pruning=pruning), rtol=1e-13, atol=1e-14)
+                y = sim.simulate(dr, sh[r], order=order, pruning=pruning)
+                # reference: the explicit np.kron recursion at order 2 without pruning
+                if order == 2 and not pruning:
+                    ys, ov, sv = dr["ys"], dr["order_var"], dr["state_var"]
+                    x = np.zeros(nx); ref = np.empty((30, n))
+                    for t in range(30):
+                        u = sh[r, t]
+                        ref[t, ov] = (ys[ov] + 0.5 * dr["ghs2"].ravel() + dr["ghx"] @ x + dr["ghu"] @ u
+                                      + 0.5 * dr["ghxx"] @ np.kron(x, x) + 0.5 * dr["ghuu"] @ np.kron(u, u) + dr["ghxu"] @ np.kron(x, u))
+                        x = ref[t, sv] - ys[sv]
+                    np.testing.assert_allclose(y, ref, rtol=1e-12, atol=1e-13)
+
+
+def test_missing_observations_kalman_filter_matches_python():
+    rng = np.random.default_rng(4)
+    for trial in range(150):
+        n = int(rng.integers(2, 10)); pp = int(rng.integers(1, min(n, 5) + 1)); smpl = int(rng.integers(2, 100))
+        T = _stable(rng, n); Rm = rng.normal(size=(n, pp + 1)); QQ = Rm @ Rm.T
+        z = np.sort(rng.choice(n, pp, replace=False))
+        H = np.diag(rng.uniform(0, 0.1, pp)) if trial % 3 else np.zeros((pp, pp))
+        P = np.eye(n) * rng.uniform(0.5, 3); a = 0.1 * rng.normal(size=n); Y = rng.normal(size=(pp, smpl))
+        nan = rng.random((smpl, pp)) < 0.25
+        nan[int(rng.integers(0, smpl)):] = False
+        di = [np.flatnonzero(~nan[t]) for t in range(smpl)]
+        rows = np.flatnonzero(nan.any(axis=1))
+        nmm = int(rows[-1]) + 1 if len(rows) else 0
+        kw = dict(data_index=di, no_more_missing=nmm, return_lik=True, riccati_tol=[1e-6, 1e-12, 0.0][trial % 3])
+        L1, l1 = _python(kalman.kalman_filter, Y, a, P, T, QQ, H, z, **kw)
+        L2, l2 = kalman.kalman_filter(Y, a, P, T, QQ, H, z, **kw)
+        np.testing.assert_array_equal(l2, l1)
+        assert L2 == L1 or (np.isnan(L1) and np.isnan(L2))

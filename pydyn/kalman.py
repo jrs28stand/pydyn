@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import numpy as np
 from scipy import linalg
+from . import _ckernel
 
 LOG2PI = np.log(2 * np.pi)
 
@@ -241,9 +242,26 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol=1e-10, riccati_tol=1e-6, pres
     """
     pp, smpl = Y.shape
     z = np.asarray(z, int)
+    qvec = np.ndim(QQ) == 3
+    if not qvec and not rescale and _ckernel.lib() is not None:
+        # compiled recursion, bit for bit with the loop below; the logs are numpy's, taken here
+        status, det, q, kk, ts = _ckernel.kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol,
+                                                        data_index, no_more_missing)
+        if status == 2:
+            raise FloatingPointError("the variance of the forecast error remains singular until the end of the sample")
+        if status == 0:
+            lik = np.zeros(smpl)
+            on = np.flatnonzero(kk[:ts])
+            with np.errstate(invalid="ignore", divide="ignore"):
+                lik[on] = np.log(det[on]) + q[on] + kk[on] * LOG2PI
+                lik[:ts] *= 0.5
+                if ts < smpl:
+                    lik[ts:] = 0.5 * (q[ts:] + np.log(det[ts - 1]) + pp * LOG2PI)
+            start = presample - diffuse_periods if presample > diffuse_periods else 0
+            LIK = float(np.sum(lik[start:]))
+            return (LIK, lik) if return_lik else LIK
     Tt = T.T
     lik = np.zeros(smpl)
-    qvec = np.ndim(QQ) == 3
     QQv = QQ
     notsteady, F_singular = True, True
     oldK = np.inf

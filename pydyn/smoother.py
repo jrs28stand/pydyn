@@ -46,6 +46,7 @@ import numpy as np
 from scipy import linalg
 
 from .model import ModelError
+from . import _ckernel
 
 __all__ = ["smooth", "shock_decomposition", "initial_condition_decomposition", "group_shocks",
            "check", "load_data", "SmootherResult", "ShockDecomposition", "SmootherError",
@@ -544,6 +545,14 @@ def _smoother_multivariate(T, Z, R, Q, H, Pinf1, Pstar1, Y, di_list, nk, kalman_
         new_rank = _rank(Z @ Pinf[t] @ Z.T, dk_tol)
     d = t
     P[d] = Pstar[d]
+    fast = not qvec and _ckernel.lib() is not None
+    if fast and t < smpl:
+        # compiled stationary phase, bit for bit with the loop below
+        st, _ = _ckernel.smoother_forward(T, Z, QQ, H, Y, di_list, kalman_tol, d, nk, a, P, atilde, v, iF, L,
+                                          aK, PK if want_PK else None)
+        if st:
+            return st
+        t = smpl
 
     while t < smpl:
         P[t] = np.tril(P[t]) + np.tril(P[t], -1).T
@@ -590,7 +599,9 @@ def _smoother_multivariate(T, Z, R, Q, H, Pinf1, Pstar1, Y, di_list, nk, kalman_
     N = np.zeros((smpl + 1, mm, mm)) if want_V else None
     V = np.zeros((smpl, mm, mm)) if want_V else None
     V0 = None
-    for t in range(smpl - 1, d - 1, -1):
+    if fast and d < smpl:
+        _ckernel.smoother_backward(Z, di_list, iF, v, L, a, P, QRt, d, r, N, alphahat, etahat, V)
+    for t in (range(smpl - 1, d - 1, -1) if not fast else ()):
         di = di_list[t]
         if len(di) == 0:
             r[t] = L[t].T @ r[t + 1]
