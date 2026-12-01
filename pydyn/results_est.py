@@ -286,7 +286,18 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             if self.opt_flag(key):
                 raise R.ResultsError(f"estimation option {key} is not supported by pydyn.dynare()")
         mh_prior_start = self.opt_flag("mh_posterior_mode_estimation")
-        if mh_prior_start and not (particle and mh_replic == 0):
+        # check_posterior_sampler_options.m (first call, dynare_estimation_init.m): the slice sampler without
+        # slice_initialize_with_mode sets mh_posterior_mode_estimation=true, mode_compute=0 and cova_compute=0 for the mode stage
+        # (no optimiser, no Hessian, the prior mode as xparam1) and resets the flag before the chains, so that the posterior
+        # analysis runs; the posterior mode is then the draw with the highest kernel (marginal_density.m, fill_mh_mode.m)
+        slice_prior = False
+        if mh_replic > 0 and self.opt("posterior_sampler_options.posterior_sampling_method", None) == "slice":
+            from .samplers import read_key_value_string
+            kv = dict(read_key_value_string(self.opt("posterior_sampler_options.sampling_opt", "") or ""))
+            slice_prior = not kv.get("slice_initialize_with_mode", 0)
+        if slice_prior:
+            mh_prior_start = True
+        if mh_prior_start and not slice_prior and not (particle and mh_replic == 0):
             raise R.ResultsError("estimation option mh_posterior_mode_estimation is only supported with a particle filter "
                                  "(order >= 2) and mh_replic=0, where Dynare starts from the prior mode and runs no chain; "
                                  "with mh_replic > 0 it takes the posterior mode from the chain")
@@ -358,13 +369,15 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             if self.opt_flag("mode_check.status"):
                 self._mode_check(est, mode.x)
         # dynare_estimation_1.m returns right after the smoother when mode_compute=0 and there is no mode file: no MCMC
-        early = mode is None
+        early = mode is None and not slice_prior
         if mh_replic > 0 and not early and est.prior.is_bayesian:       # dynare_estimation_1.m: any(pshape>0) && mh_replic
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
                     mc = self._run_chains(est, mode)
                     theta = self._set_posterior(est, mc, mode)
+                    if slice_prior:
+                        self._set_mh_mode(est, mc)
             except (EstimationError, NotImplementedError, ValueError) as exc:
                 raise R.ResultsError(f"estimation: {exc}") from None
         theta_final = theta
@@ -1442,6 +1455,27 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         md["ModifiedHarmonicMean"] = _F(mhm)
         self.set_oo("MarginalDensity", md)
         return np.asarray(stats.mean, float)
+
+    def _set_mh_mode(self, est, mc):
+        """``marginal_density.m`` after a slice chain without a mode: ``oo_.posterior_mode`` is the draw with the highest kernel
+        value (``compute_mh_covariance_matrix.m``: file after file, chain after chain, the first maximum of a file; files start at
+        the one holding the first kept draw), ``oo_.posterior_std_at_mode`` is NaN (``fill_mh_mode.m``)."""
+        R = _R()
+        d = np.asarray(mc.draws, float)
+        lp = np.asarray(mc.log_posterior, float)
+        nb, T, npar = d.shape
+        drop = float(self.opt("mh_drop", 0.5))
+        max_runs = int(np.ceil(float(self.opt("MaxNumberOfBytes", 1e8)) / (npar + 2) / 8))
+        first_file = int(np.floor(drop * T) // max_runs)             # 0-based file holding the first kept draw
+        best, mode = -np.inf, np.full(npar, np.nan)
+        for b in range(nb):
+            for j in range(first_file, int(np.ceil(T / max_runs))):
+                seg = lp[b, j * max_runs:min((j + 1) * max_runs, T)]
+                k = int(np.argmax(seg))
+                if seg[k] > best:
+                    best, mode = seg[k], d[b, j * max_runs + k]
+        self.set_oo("posterior_mode", self._param_tree(est, mode, "oo_.posterior_mode"))
+        self.set_oo("posterior_std_at_mode", self._param_tree(est, np.full(npar, np.nan), "oo_.posterior_std_at_mode"))
 
     def _set_metropolis(self, est, mc):
         """oo_.posterior.metropolis.{mean, Variance} as GetPosteriorMeanVariance.m computes them: chain after chain and
