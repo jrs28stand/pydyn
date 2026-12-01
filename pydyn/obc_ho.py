@@ -375,6 +375,68 @@ class HigherOrderNews:
             out[k] = tot + o
         return out
 
+    def long_run_gaps(self, y1=None, y2=None, o_pre=None):
+        """Where each constraint stands at three reference points, from OccBin's own bind test in levels: the deterministic steady state, the
+        risky mean (the fixed point of the order-2 expected path; equal to the steady state at order 1) and the end of the expected path (period N)
+        from the given state (default: the steady state).  A list, one entry per constraint, of dict(name, steady_state, risky_mean, path_end), each
+        value (binds, gap) with ``gap`` the signed distance between the two sides of the bind condition (negative when it binds)."""
+        ob, n = self.ob, self.n
+        z0 = np.zeros(n)
+        y1 = z0 if y1 is None else y1
+        y2 = z0 if y2 is None else y2
+        o_pre = z0 if o_pre is None else o_pre
+        risky = z0
+        if self.order == 2:
+            try:
+                m2s = np.linalg.solve(np.eye(len(self.ist)) - self.ghx[self.ist], self.c2[self.ist])
+                risky = np.empty(n)
+                risky[self.ov] = self.ghx @ m2s + self.c2
+                if not np.all(np.isfinite(risky)):
+                    risky = z0
+            except np.linalg.LinAlgError:
+                risky = z0
+        end = self.expected_path(y1, y2, o_pre)[-1]
+        out = []
+        for j, name in enumerate(ob.names):
+            row = dict(name=name)
+            for key, dev in (("steady_state", z0), ("risky_mean", risky), ("path_end", end)):
+                ib, eb, _ir, _er = ob._cons[j]((ob.ys + dev)[None, :], ob.params, ob.ys)
+                binds, dist = bool(np.asarray(ib).ravel()[0]), float(np.asarray(eb).ravel()[0])
+                row[key] = (binds, -dist if binds else dist)
+            out.append(row)
+        return out
+
+    def annotate_horizon(self, err, y1=None, y2=None, o_pre=None):
+        """For a ``horizon_too_short`` failure: if the bound binds at the end of the unperturbed expected path and at the risky mean or steady state, no finite horizon can contain
+        the spell (the economy sits at the bound in the long run), so say so, with the gaps at the steady state, the risky mean and the path end
+        (``err.long_run``), and what to check.  Does nothing for other failures or when the path leaves the bound."""
+        if getattr(err, "status", None) != "horizon_too_short" or getattr(err, "long_run", None) is not None:
+            return
+        try:
+            rows = self.long_run_gaps(y1, y2, o_pre)
+        except Exception:                                                                              # noqa: BLE001  (a diagnostic must never mask the error)
+            return
+        err.long_run = rows
+        stuck = [r for r in rows if r["path_end"][0] and (r["risky_mean"][0] or r["steady_state"][0])]      # a spell still running at the end of a short path is not the long run
+        if not stuck:
+            return
+        parts = []
+        for r in stuck:
+            parts.append(f"'{r['name']}': gap {r['path_end'][1]:.3g} at the end of the expected path (period {self.N}), "
+                         f"{r['risky_mean'][1]:.3g} at the {'order-2 risky mean' if self.order == 2 else 'steady state'}, "
+                         f"{r['steady_state'][1]:.3g} at the deterministic steady state")
+        note = (" Long-run check: the bound still binds at the end of the expected path (" + "; ".join(parts) + "; negative = binding, units of the bound's two sides). "
+                "The economy appears to sit at the bound in the long run, which no finite horizon can contain; a longer horizon is unlikely to help. "
+                + ("At order 2 the risky mean differs from the steady state by the second-order constant, so a bound within that distance of the steady state binds "
+                   "in the long run although it does not at order 1. " if self.order == 2 and not any(r["steady_state"][0] for r in stuck)
+                   else "The bound binds at the deterministic steady state already, so this is not an effect of the approximation order. " if any(r["steady_state"][0] for r in stuck)
+                   else "")
+                + "Check the steady state and the parameters against the bound (the reference regime must hold in the steady state), "
+                "or the risky steady state if the bound is close.")
+        err.args = ((err.args[0] if err.args else "") + note,) + tuple(err.args[1:])
+        if hasattr(err, "advice") and isinstance(err.advice, list):
+            err.advice.append(note.strip())
+
     def gap_path(self, path, prev_total, shock):
         """q: the gap along an expected path (N periods)."""
         N = self.N
@@ -789,6 +851,7 @@ class HigherOrderNews:
                 y = self.news_shocks(q)
             except OBCError as err:
                 err.period = t + 1
+                self.annotate_horizon(err, y1, y2, o_pre)
                 if getattr(err, "partial", None) is None:
                     err.partial = self._results(with_b, without_b, wedges, dropped, relevant, dcls, upto=t)
                 raise

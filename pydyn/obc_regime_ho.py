@@ -297,6 +297,7 @@ class HigherOrderRegime(HigherOrderNews):
                     z, w, info = self.solve_inputs(a, Ycv, A, selection=selection)
             except OBCError as err:
                 err.period = t + 1
+                self.annotate_horizon(err, y1, y2, o_pre)
                 if getattr(err, "partial", None) is None:
                     err.partial = self._results(with_b, without_b, wedges, dropped, relevant, dcls, upto=t, regimes=regimes[:t], solver=used[:t])
                 raise
