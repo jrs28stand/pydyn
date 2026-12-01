@@ -153,6 +153,11 @@ control flow around parameter assignments (`if`, `for`, `switch`, ...) behaves a
   `ModelError` naming the line. It is deliberately strict: refusing is preferred to guessing.
 - MATLAB text is parsed and evaluated by the interpreter itself and never passed to Python's
   `eval`/`exec`; file access is limited to reading `.m` and `.mat` files next to the `.mod` file.
+- Comma-separated lists from cell arrays are expanded in call arguments (`save('f.mat', options_.varobs{:})`,
+  `max(c{:, 2})`); `fataltest`, `diff`, `cov`, `setdiff`, `union`, `sample_hp_filter`,
+  `sample_autocovariance`, `dynare_resolve`, `compute_Pinf_Pstar`, `mult_elimination`,
+  `evaluate_planner_objective`, `simult_` at orders 2 and 3, `k_order_simul`, `fopen`/`fprintf(fid, ...)`/`fclose` (text
+  files for writing, same sandbox rule as `save`) and `dseries('x.m')` follow Octave 8.4 (checked with `octave-cli`).
 
 On 212 files from Dynare's own test suite that contain MATLAB code and that Dynare runs under
 Octave: 180 load with a calibration identical to Dynare's (one more to solver tolerance), 31 are
@@ -243,7 +248,8 @@ Where Dynare 7.2 has a known bug, pydyn gives the corrected result by default; `
   filters, and it does not produce the complex `Variance`/`std` values Dynare reports when the Hessian is not positive definite beyond its `inv_hessian_complex` branch.
 
 Other Dynare behaviour that pydyn reproduces on purpose, without a switch, is listed with the module that does it (e.g.
-`pydyn/posterior_moments.py`).
+`pydyn/posterior_moments.py`). One more: the pruned theoretical moments of `stoch_simul` assign into `oo_.gamma_y` cell by cell
+(`disp_th_moments_pruned_state_space.m`), so cells a previous `stoch_simul` left beyond the ones they set survive (`pydyn/results_oo.py`).
 
 ## Dynare's shipped examples
 
@@ -377,8 +383,10 @@ Time for one `set_param` + steady state + first-order solve (CPU, one thread): a
   dates in `initval_file`/`histval_file`/`learnt_in`/controlled paths, LaTeX output
   (`write_latex_*` warns), `varexo_det` in perfect foresight.
 - Optimal policy: `osr` has Dynare's default minimiser only (csminwel, `opt_algo=4`); the other
-  optimisers (and therefore `osr_params_bounds`, which need a constrained one), `analytic_derivation`,
-  welfare beyond order 2 (Dynare's `k_order_welfare` MEX) and `mult_elimination` are refused.
+  optimisers (and therefore `osr_params_bounds`, which need a constrained one), `analytic_derivation`
+  and welfare beyond order 2 (Dynare's `k_order_welfare` MEX) are refused. Estimation under
+  `discretionary_policy` uses the rules of `discretionary_policy_1` (as `compute_decision_rules.m`);
+  `identification` then resets `analytic_derivation_mode` to -1 as Dynare does.
 - Linear estimation and the smoother refuse models with `occbin_constraints`; use
   `pydyn.OccbinEstimation` and `pydyn.occbin_filter.occbin_smoother`. Not implemented for OccBin:
   particle filters, the diffuse filter, OccBin forecasts; missing data in the OccBin filters is
@@ -391,8 +399,11 @@ Time for one `set_param` + steady state + first-order solve (CPU, one thread): a
   forked child process after the parent used the library raises an error: use the `spawn` start
   method for multiprocessing.
 - The 7.2 preprocessor writes invalid JSON for some statements. The loader repairs `matched_irfs`
-  and `estimated_params_bounds`; files using `shock_paths`, `model_comparison` or `colormap=`
-  still fail to load.
+  and `estimated_params_bounds`; files using `model_comparison` or `colormap=` still fail to load.
+  `shock_paths` blocks with `exogenize`/`endogenize` run as the controlled-paths block; the
+  expression form (`values self.x(-1) + 0.01`, `prev.x`, `learnt_in(...)`) is refused.
+- The JSON of `homotopy_setup(from_initval_to_endval)` does not record the option, so that form
+  is refused rather than guessed.
 
 ## Independent review
 
