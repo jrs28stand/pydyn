@@ -650,6 +650,15 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if dens:
             out["density"] = R.rstruct(f"oo_.{tag}.density")
         for v, c in zip(names, columns):
+            if not dens:                              # all periods at once, bit for bit with the per-period calls
+                b = _post.posterior_moments_batch(draws[:, :, c], mh_conf_sig)
+                out["Mean"][v] = R.col(b["mean"])
+                out["Median"][v] = R.col(b["median"])
+                out["Var"][v] = R.col(b["variance"])
+                out["deciles"][v] = R.mat(np.ascontiguousarray(b["deciles"].T))
+                out["HPDinf"][v] = R.col(b["hpd"][:, 0])
+                out["HPDsup"][v] = R.col(b["hpd"][:, 1])
+                continue
             mom = [_post.posterior_moments(draws[:, t, c], mh_conf_sig, density=dens, kernel_options=ko) for t in range(T)]
             out["Mean"][v] = R.col([x["mean"] for x in mom])
             out["Median"][v] = R.col([x["median"] for x in mom])

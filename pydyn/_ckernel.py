@@ -114,14 +114,24 @@ def lib():
     f = L.pydyn_smoother_bwd
     f.restype = None
     f.argtypes = [_i] * 6 + [_dp, _u8] + [_dp] * 6 + [_dp, _vp, _dp, _dp, _vp]
+    f = L.pydyn_bk_filter
+    f.restype = None
+    f.argtypes = [_i, _i, _i, _dp, _dp, _dp]
+    f = L.pydyn_simulate1
+    f.restype = None
+    f.argtypes = [_i] * 5 + [_dp, _dp, _lp, _lp, _dp, _dp, _dp, _dp, _dp]
     _lib = L
     return _lib
 
 
 def _obs_mask(index_lists, smpl, pp):
+    """(smpl, pp) uint8 mask, 1 where series i is in index_lists[t]."""
     obs = np.zeros((smpl, pp), np.uint8)
-    for t, d in enumerate(index_lists[:smpl]):
-        obs[t, d] = 1
+    lists = [np.asarray(d, np.int64).ravel() for d in index_lists[:smpl]]
+    if lists:
+        lens = np.fromiter((len(d) for d in lists), np.int64, len(lists))
+        if lens.sum():
+            obs[np.repeat(np.arange(len(lists)), lens), np.concatenate(lists)] = 1
     return obs
 
 
@@ -175,3 +185,24 @@ def smoother_backward(Z, di_list, iF, v, L, a, P, QRt, d, r, N, alphahat, etahat
     QRt = c(QRt)
     lib().pydyn_smoother_bwd(mm, pp, QRt.shape[0], smpl, int(d), int(N is not None), c(Z), _obs_mask(di_list, smpl, pp),
                              iF, v, L, a, P, QRt, r, _ptr(N), alphahat, etahat, _ptr(V))
+
+
+def simulate1(ys, ov, sv, ghx, ghu, shocks, y0):
+    """First-order recursion of ``simulate.simulate_batch``: ``shocks`` (R, T, n_exo), ``y0`` (R, n)."""
+    R, T, ne = shocks.shape
+    n, nx = ghx.shape
+    c = lambda x: np.ascontiguousarray(x, dtype=float)
+    ov, sv = np.ascontiguousarray(ov, np.int64), np.ascontiguousarray(sv, np.int64)
+    out = np.empty((R, T, n))
+    x0 = c(y0[:, sv] - ys[sv])
+    lib().pydyn_simulate1(R, T, n, nx, ne, c(ys[ov]), c(ys[sv]), ov, sv, c(ghx), c(np.reshape(ghu, (n, ne))),
+                          c(shocks), x0, out)
+    return out
+
+
+def bk_filter(w, y2, K):
+    """The loop of ``moments.baxter_king_filter`` (``y2``: T x nv)."""
+    T, nv = y2.shape
+    out = np.empty((T - 2 * K, nv))
+    lib().pydyn_bk_filter(T, nv, K, np.ascontiguousarray(w, float), np.ascontiguousarray(y2, float), out)
+    return out

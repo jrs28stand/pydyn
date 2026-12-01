@@ -225,6 +225,9 @@ def baxter_king_filter(y, high_frequency=6, low_frequency=32, K=12):
     w = w + (target - (w[0] + 2 * w[1:].sum())) / (2 * K + 1)
     w = np.concatenate([w[:0:-1], w])
     T = y2.shape[0]
+    from . import _ckernel
+    if _ckernel.lib() is not None and T > 2 * K:      # compiled loop, bit for bit with the one below
+        return _ckernel.bk_filter(w, y2, K).reshape((T - 2 * K,) + y.shape[1:])
     out = np.empty((T - 2 * K, y2.shape[1]))
     for t in range(K, T - K):
         out[t - K] = w @ y2[t - K:t + K + 1]

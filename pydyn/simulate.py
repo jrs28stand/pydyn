@@ -58,6 +58,9 @@ def simulate_batch(dr, shocks, order=None, pruning=None, y0=None) -> np.ndarray:
     ipred = np.array([pos[v] for v in sv], int)       # rows of the states in DR order
 
     if order == 1:
+        from . import _ckernel
+        if _ckernel.lib() is not None and T > 1:     # compiled recursion, bit for bit with the loop below
+            return _ckernel.simulate1(ys, ov, sv, dr["ghx"], dr["ghu"], shocks, y0)
         x = y0[:, sv] - ys_sv
         for t in range(T):
             out[:, t, ov] = ys_ov + (x @ ghxT + shocks[:, t] @ ghuT)

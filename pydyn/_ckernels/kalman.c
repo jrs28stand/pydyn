@@ -437,3 +437,38 @@ void pydyn_smoother_bwd(int mm_, int pp_, int ne_, int smpl, int d, int want_V, 
     }
     free(buf); free(di);
 }
+
+/* ---------------------------------------------------------------------------------------------
+ * First-order simulation (simulate.py simulate_batch, order 1), for R paths at once:
+ *   out[:, t, ov] = ys[ov] + (x @ ghx.T + shocks[:, t] @ ghu.T);  x = out[:, t, sv] - ys[sv]
+ * shocks: R x T x nexo; x0: R x nx (initial state deviations); ghx: n x nx; ghu: n x nexo;
+ * out: R x T x n (every element written). */
+void pydyn_simulate1(int R_, int T_, int n_, int nx_, int nexo_, const double *ys_ov, const double *ys_sv,
+                     const int64_t *ov, const int64_t *sv, const double *ghx, const double *ghu,
+                     const double *shocks, const double *x0, double *out)
+{
+    bint R = R_, T = T_, n = n_, nx = nx_, ne = nexo_;
+    double *buf = (double *)malloc(sizeof(double) * (R * nx + 3 * R * n + 1));
+    double *x = buf, *X1 = x + R * nx, *U1 = X1 + R * n, *S = U1 + R * n;
+    memcpy(x, x0, sizeof(double) * R * nx);
+    for (bint t = 0; t < T; t++) {
+        np_matmul(R, nx, n, x, nx, 1, ghx, 1, nx, X1);
+        np_matmul(R, ne, n, shocks + t * ne, T * ne, 1, ghu, 1, ne, U1);
+        for (bint i = 0; i < R * n; i++) S[i] = X1[i] + U1[i];
+        for (bint r = 0; r < R; r++) {
+            double *o = out + (r * T + t) * n;
+            for (bint j = 0; j < n; j++) o[ov[j]] = ys_ov[j] + S[r * n + j];
+            for (bint j = 0; j < nx; j++) x[r * nx + j] = o[sv[j]] - ys_sv[j];
+        }
+    }
+    free(buf);
+}
+
+/* moments.py baxter_king_filter: out[t - K] = w @ y[t - K:t + K + 1] for t = K .. T-K-1; y: T x nv,
+ * w: 2K+1, out: (T - 2K) x nv. */
+void pydyn_bk_filter(int T_, int nv_, int K_, const double *w, const double *y, double *out)
+{
+    bint T = T_, nv = nv_, K = K_, L = 2 * K + 1;
+    for (bint t = K; t < T - K; t++)
+        np_matmul(1, L, nv, w, 0, 1, y + (t - K) * nv, nv, 1, out + (t - K) * nv);
+}

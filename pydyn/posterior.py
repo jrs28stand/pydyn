@@ -262,6 +262,30 @@ def posterior_moments(draws, mh_conf_sig=0.9, density=False, kernel_options=None
     return out
 
 
+def posterior_moments_batch(draws, mh_conf_sig=0.9) -> dict:
+    """``posterior_moments`` (without density) of every column of ``draws`` (draws x series) at once; returns arrays
+    ``mean``, ``median``, ``variance`` (series), ``hpd`` (series x 2) and ``deciles`` (series x 9), bit for bit equal to
+    the per-series results (each series is sorted and reduced along a contiguous axis, as a 1-D array is)."""
+    xs = np.sort(np.ascontiguousarray(np.asarray(draws, float).T), axis=1)        # (series, draws), rows contiguous
+    m, n = xs.shape
+    out = {"mean": np.mean(xs, axis=1), "median": np.median(xs, axis=1),
+           "variance": np.var(xs, axis=1, ddof=1) if n > 1 else np.full(m, np.nan)}
+    hpd_draws = _iround((1 - mh_conf_sig) * n)
+    if hpd_draws > 2:
+        ii = np.arange(hpd_draws)
+        kk = xs[:, n - hpd_draws - 1 + ii] - xs[:, ii]
+        idx = np.argmin(kk, axis=1)
+        r = np.arange(m)
+        out["hpd"] = np.column_stack([xs[r, idx], xs[r, idx] + kk[r, idx]])
+    else:
+        out["hpd"] = np.full((m, 2), np.nan)
+    if n > 9:
+        out["deciles"] = xs[:, np.array([_iround(q * n) for q in (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)]) - 1]
+    else:
+        out["deciles"] = np.full((m, 9), np.nan)
+    return out
+
+
 _PRIOR_NAMES = {0: "", 1: "beta", 2: "gamm", 3: "norm", 4: "invg", 5: "unif", 6: "invg2", 8: "weibl"}
 
 

@@ -117,3 +117,47 @@ def test_missing_observations_kalman_filter_matches_python():
         L2, l2 = kalman.kalman_filter(Y, a, P, T, QQ, H, z, **kw)
         np.testing.assert_array_equal(l2, l1)
         assert L2 == L1 or (np.isnan(L1) and np.isnan(L2))
+
+
+def test_first_order_simulation_matches_python():
+    rng = np.random.default_rng(5)
+    for trial in range(60):
+        n = int(rng.integers(1, 9)); nx = int(rng.integers(0, n + 1)); ne = int(rng.integers(1, 4))
+        R = int(rng.integers(1, 4)); T = int(rng.integers(2, 60))
+        dr = dict(order=1, ys=rng.normal(size=n), order_var=rng.permutation(n), state_var=np.sort(rng.choice(n, nx, replace=False)),
+                  ghx=0.4 * rng.normal(size=(n, nx)), ghu=rng.normal(size=(n, ne)))
+        sh = rng.normal(size=(R, T, ne)); y0 = dr["ys"] + 0.1 * rng.normal(size=(R, n))
+        np.testing.assert_array_equal(sim.simulate_batch(dr, sh, y0=y0), _python(sim.simulate_batch, dr, sh, y0=y0))
+
+
+def test_baxter_king_filter_matches_python():
+    from pydyn import moments
+    rng = np.random.default_rng(6)
+    for nv in (1, 2, 5):
+        y = rng.normal(size=(300, nv)).cumsum(axis=0)
+        np.testing.assert_array_equal(moments.baxter_king_filter(y), _python(moments.baxter_king_filter, y))
+    y = rng.normal(size=200)
+    np.testing.assert_array_equal(moments.baxter_king_filter(y, 4, 20, 8), _python(moments.baxter_king_filter, y, 4, 20, 8))
+
+
+def test_posterior_moments_batch_matches_per_series():
+    import warnings
+    from pydyn import posterior as P
+    rng = np.random.default_rng(7)
+    for trial in range(120):
+        n = int(rng.integers(1, 500)); T = int(rng.integers(1, 12))
+        X = rng.normal(size=(n, T)) * rng.uniform(0.1, 1e3) + rng.normal() * 1e2
+        if trial % 10 == 0:
+            X[:, 0] = 3.0
+        if trial % 13 == 0 and n > 3:
+            X[rng.integers(0, n), -1] = np.nan
+        sig = [0.9, 0.8, 0.95][trial % 3]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            B = P.posterior_moments_batch(X, sig)
+            for t in range(T):
+                o = P.posterior_moments(X[:, t], sig)
+                for k in ("mean", "median", "variance"):
+                    np.testing.assert_array_equal(B[k][t], o[k])
+                np.testing.assert_array_equal(B["hpd"][t], o["hpd"])
+                np.testing.assert_array_equal(B["deciles"][t], o["deciles"])
