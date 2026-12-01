@@ -376,7 +376,7 @@ Time for one `set_param` + steady state + first-order solve (CPU, one thread): a
 - MATLAB inside `.mod` files: complex numbers, struct arrays, N-d cell and char arrays, classes other than
   Dynare's `dseries` and `dates`, random-number functions other than `rand`/`randn`/`randi`/`randperm` (and any random numbers in
   steady-state files or helpers the solvers call), and file-system functions other than `load` and the
-  sandboxed `save` are not supported; see the section above. N-d numeric and logical arrays follow
+  sandboxed `save`, `fopen`/`fprintf`/`fclose` (writing), `delete`, `copyfile` are not supported; see the section above. N-d numeric and logical arrays follow
   MATLAB/Octave (indexing, growth, deletion, `end`, reductions along dimensions, `permute`, `reshape`,
   `cat`, `repmat`, implicit expansion); functions that handle matrices only refuse them.
 - Not handled: heterogeneous-agent models,
