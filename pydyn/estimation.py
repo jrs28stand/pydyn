@@ -687,7 +687,8 @@ _CSMINWEL_MESSAGES = {0: "normal step", 1: "zero gradient", 2: "back and forth o
                       -1: "Bad initial parameter."}
 
 
-def csminwel(fcn, x0, H0=None, crit=1e-7, nit=1000, method=2, epsilon=1e-6, rand=None, verbose=False, grad=None):
+def csminwel(fcn, x0, H0=None, crit=1e-7, nit=1000, method=2, epsilon=1e-6, rand=None, verbose=False, grad=None,
+             analytic=None, replicate_dynare_bugs=False):
     """Christopher Sims's quasi-Newton minimiser with BFGS updates of the inverse Hessian, as shipped
     with Dynare 7.2 (``csminwel1.m``, Dynare's ``mode_compute=4``), with numerical gradients.
 
@@ -700,6 +701,13 @@ def csminwel(fcn, x0, H0=None, crit=1e-7, nit=1000, method=2, epsilon=1e-6, rand
     where the objective returns its gradient). When the line search hits a "cliff" the search direction is perturbed with
     uniform random numbers: ``rand(n)`` supplies them (default: a numpy generator seeded with 0, so
     results are reproducible; Dynare uses MATLAB's stream).
+
+    ``analytic(x) -> (value, code, penalty, gradient)`` is Dynare's ``grad=1`` mode of ``csminwel1.m`` (``mode_compute=4`` with
+    ``analytic_derivation``): the first gradient is the one returned with the value at ``x0``, and every later gradient costs
+    one more evaluation of the objective (counted in ``fcount``) whose gradient output is used, flagged bad where the
+    evaluation fails.  Dynare 7.2 takes the gradients it needs at ``x2``, ``x3`` and ``xh`` from an evaluation at ``x1``
+    (a mistake: the gradient is then that of another point); pydyn evaluates at the right point unless
+    ``replicate_dynare_bugs``.
 
     Returns a dict: ``f``, ``x``, ``g`` (gradient), ``H`` (inverse Hessian approximation),
     ``iterations``, ``fcount`` (function evaluations as counted by Dynare), ``retcode``, ``message``.
@@ -717,19 +725,28 @@ def csminwel(fcn, x0, H0=None, crit=1e-7, nit=1000, method=2, epsilon=1e-6, rand
         fval, code, pen = fcn(x)
         return state["penalty"] + pen if code else fval
 
-    def numgrad(f, x):
+    def numgrad(f, x, xe=None):
+        if analytic is not None:                   # csminwel1.m with grad=1: another evaluation of the objective
+            _, code_, _, g_ = analytic(np.asarray(x if xe is None else xe, float))
+            return np.asarray(g_, float).ravel(), bool(code_), 1
         if grad is not None:                       # analytic gradient (Dynare's grad flag): no function evaluations
             g_, badg_ = grad(np.asarray(x, float))
             return np.asarray(g_, float).ravel(), bool(badg_), 0
         return _csm_numgrad(pfun, f, x, method, epsilon)
 
     out = {"f": None, "x": None, "g": None, "H": None, "iterations": 0, "fcount": 0, "retcode": None, "message": ""}
-    f0, code0, _ = fcn(x0)
+    if analytic is not None:
+        f0, code0, _, g0 = analytic(x0)
+    else:
+        f0, code0, _ = fcn(x0)
     fcount = 1
     if code0:
         out.update(retcode=-1, message=_CSMINWEL_MESSAGES[-1], fcount=fcount)
         return out
-    g, badg, fc = numgrad(f0, x0)
+    if analytic is not None:
+        g, badg, fc = np.asarray(g0, float).ravel(), False, 0       # the gradient comes with the first evaluation
+    else:
+        g, badg, fc = numgrad(f0, x0)
     fcount += fc
     x, f = x0, f0
     gh = None
@@ -761,7 +778,7 @@ def csminwel(fcn, x0, H0=None, crit=1e-7, nit=1000, method=2, epsilon=1e-6, rand
                     if retcode2 in (2, 4):
                         wall2, badg2 = True, True
                     else:
-                        g2, badg2, fc = numgrad(f2, x2)
+                        g2, badg2, fc = numgrad(f2, x2, x1 if replicate_dynare_bugs else None)
                         fcount += fc
                         wall2 = badg2
                     if wall2:
@@ -775,7 +792,7 @@ def csminwel(fcn, x0, H0=None, crit=1e-7, nit=1000, method=2, epsilon=1e-6, rand
                             if retcode3 in (2, 4):
                                 badg3 = True
                             else:
-                                g3, badg3, fc = numgrad(f3, x3)
+                                g3, badg3, fc = numgrad(f3, x3, x1 if replicate_dynare_bugs else None)
                                 fcount += fc
                     else:
                         f3, x3, badg3, retcode3 = f, x, True, 101
@@ -799,7 +816,7 @@ def csminwel(fcn, x0, H0=None, crit=1e-7, nit=1000, method=2, epsilon=1e-6, rand
             retcodeh = (retcode1, retcode2, retcode3)[ih]
             badgh = True
             if gh is None:                        # recompute the gradient (only if none was ever accepted)
-                gh, badgh, fc = numgrad(fh, xh)
+                gh, badgh, fc = numgrad(fh, xh, x1 if replicate_dynare_bugs else None)
                 fcount += fc
         stuck = abs(fh - f) < crit
         if (not badg) and (not badgh) and (not stuck):
@@ -1162,8 +1179,8 @@ class Estimation:
         raw = dict(model.options.get("estimation", {}))
         raw.update(options)
         self.ignored_options = []
-        #: the ``analytic_derivation`` option (the likelihood's analytic score is not computed by pydyn; ``mode_compute`` 1, 3
-        #: and 101 refuse it, because Dynare then runs the optimiser on that gradient, with another path and end point)
+        #: the ``analytic_derivation`` option (pydyn.analytic_derivation: the analytic score of the likelihood, used by
+        #: ``mode_compute`` 1, 3, 4, 5 and 101 as Dynare does)
         av = raw.get("analytic_derivation", False)
         self.analytic_derivation = bool(av[0] if isinstance(av, (list, tuple)) and len(av) == 1 else av)
         tune_status = bool(raw.pop("mh_tune_jscale.status", False))
@@ -1177,7 +1194,7 @@ class Estimation:
                 raise NotImplementedError(f"recursive estimation ({k} given as a vector) is not supported")
             if k in opts:
                 opts[k] = v
-            else:
+            elif k != "analytic_derivation":                  # honoured through self.analytic_derivation
                 self.ignored_options.append(k)
         if opts["mh_tune_jscale"] is True or (tune_status and opts["mh_tune_jscale"] is None):
             opts["mh_tune_jscale"] = 0.33                     # Dynare's default target acceptance rate
@@ -1238,6 +1255,12 @@ class Estimation:
         self._setup_data(data)
         self.last_info, self.last_code, self.last_penalty = "", 0, 0.0
         self.last_filter = ""
+        if self.analytic_derivation:
+            from . import analytic_derivation as _ad
+            if type(self).__name__ != "Estimation" and not isinstance(self, _ad.SUPPORTED_CLASSES):
+                raise NotImplementedError(f"analytic_derivation with {type(self).__name__}: only the linear Gaussian "
+                                          "state-space likelihood has an analytic score")
+            _ad.check_options(self)
         if opts["prefilter"]:
             try:
                 centred = self.check_prefilter()
@@ -2055,6 +2078,89 @@ class Estimation:
             return -lp, 0, 0.0
         return np.inf, (self.last_code or 45), (self.last_penalty if self.last_code else 0.1)
 
+    def objective_score(self, theta, hessian=""):
+        """``dsge_likelihood`` with ``analytic_derivation`` (pydyn.analytic_derivation): ``(fval, code, penalty, gradient,
+        hess)``.  ``fval``, ``code`` and ``penalty`` are those of :meth:`objective`; ``gradient`` is the analytic gradient of
+        ``fval`` (a 1-d array; where the objective is not defined Dynare's placeholder: NaN after a bound or definiteness
+        failure, ones after a failure of the steady state or of the solution); ``hess`` is the outer product of the
+        per-period scores with ``hessian='opg'`` (``analytic_Hessian``; newrat), else None."""
+        from . import analytic_derivation as _ad
+        theta = np.asarray(theta, float)
+        fval, code, pen = self.objective(theta)
+        if code:
+            solve_codes = (3, 4, 5, 6, 19, 20, 21, 23, 26, 81, 84, 85, 86, 401, 402, 403, 411, 412, 413)
+            g = np.ones(self.n) if code in solve_codes else np.full(self.n, np.nan)
+            return fval, code, pen, g, None
+        try:
+            key = (theta.tobytes(), hessian == "opg")
+            hit = getattr(self, "_ad_last", None)
+            if hit is not None and hit[0] == key:
+                g, h = hit[1]
+            else:
+                with np.errstate(all="ignore"):
+                    g, h = _ad.score(self, theta, want_opg=(hessian == "opg"))
+                self._ad_last = (key, (g, h))
+        except (FloatingPointError, np.linalg.LinAlgError):
+            return np.inf, 45, 0.1, np.full(self.n, np.nan), None
+        return fval, 0, 0.0, np.array(g, float), (None if h is None else np.array(h, float))
+
+    def analytic_hessian(self, theta, rel_step=1e-3, scale=0.005, order=4):
+        """Hessian of minus the log posterior kernel at ``theta`` from the analytic score (the use of Dynare's
+        ``analytic_Hessian='full'`` after the optimiser, for ``cova_compute``).  Dynare 7.2 differentiates its filters a second
+        time; pydyn has no second derivatives of the solution, so each column is the derivative of the analytic score by
+        Richardson-extrapolated central differences (error of order ``rel_step ** 4``, the step shrunk where the score
+        is not defined at a displaced point), then symmetrised."""
+        theta = np.asarray(theta, float)
+        n = self.n
+        Hm = np.full((n, n), np.nan)
+
+        def sc(v):
+            f, code, _, g, _ = self.objective_score(v)
+            return g if (code == 0 and np.all(np.isfinite(g))) else None
+        for i in range(n):
+            h0 = rel_step * max(abs(theta[i]), 1e-2)
+            # the objective varies on the scale of the parameter's standard error, which may be far smaller than its
+            # value (a beta-distributed parameter near one): take the step from a first estimate of the curvature
+            hp = 0.1 * h0
+            g1, g2 = sc(theta + hp * np.eye(n)[i]), sc(theta - hp * np.eye(n)[i])
+            if g1 is not None and g2 is not None:
+                curv = (g1[i] - g2[i]) / (2 * hp)
+                if np.isfinite(curv) and curv > 0:
+                    h0 = min(h0, scale / np.sqrt(curv))
+            col = None
+            for _ in range(6):
+                pts = []
+                mult = (1, -1, 2, -2) if order == 4 else (1, -1, 2, -2, 3, -3)
+                for m_ in mult:
+                    v = theta.copy()
+                    v[i] += m_ * h0
+                    pts.append(sc(v))
+                if all(q is not None for q in pts):
+                    if order == 4:
+                        col = (8 * (pts[0] - pts[1]) - (pts[2] - pts[3])) / (12 * h0)
+                    else:
+                        col = (45 * (pts[0] - pts[1]) - 9 * (pts[2] - pts[3]) + (pts[4] - pts[5])) / (60 * h0)
+                    break
+                h0 /= 4
+            if col is None:                         # one-sided at a boundary
+                g0 = sc(theta)
+                h0 = rel_step * max(abs(theta[i]), 1e-2)
+                for _ in range(6):
+                    for sgn in (1, -1):
+                        v1, v2 = theta.copy(), theta.copy()
+                        v1[i] += sgn * h0
+                        v2[i] += sgn * 2 * h0
+                        p1, p2 = sc(v1), sc(v2)
+                        if g0 is not None and p1 is not None and p2 is not None:
+                            col = sgn * (-3 * g0 + 4 * p1 - p2) / (2 * h0)
+                            break
+                    if col is not None:
+                        break
+                    h0 /= 4
+            if col is not None:
+                Hm[:, i] = col
+        return (Hm + Hm.T) / 2
+
     # ------------------------------------------------------------------ mode, Hessian, Laplace
     def hessian(self, theta, gstep=None):
         """Hessian of minus the log posterior at ``theta`` (Dynare's ``hessian.m``)."""
@@ -2115,14 +2221,13 @@ class Estimation:
             Ports of Dynare's ``simpsa.m`` (:mod:`pydyn.simpsa`; uniforms from Octave's stream in the order and shape ``simpsa``
             asks for them; ``replicate_dynare_bugs`` reproduces its stale simplex value after a multiple contraction, see the
             README) and ``solvopt.m`` with ``apprgrdn.m`` (:mod:`pydyn.solvopt`, unconstrained like Dynare's call; with
-            ``analytic_derivation`` Dynare passes the analytic score, which pydyn does not compute: refused).
+            ``analytic_derivation`` the analytic score is the gradient, as in Dynare).
         ``1``
             the optim package's ``fmincon`` as Octave runs it (:mod:`pydyn.fmincon`, a port: ``Algorithm='active-set'`` is
             Octave's ``sqp`` with its active-set QP solver and central finite differences ``__dfdp__``). ``optim`` keys:
             ``MaxIter``, ``TolFun``, ``TolX``, ``MaxFunEvals``, ``FinDiffType``, ``FinDiffRelStep``, ``TypicalX``,
             ``Algorithm`` (``'lm_feasible'`` selects the other backend), ``Display``; others are refused. With
-            ``analytic_derivation`` Dynare runs ``lm_feasible`` on the analytic score of the likelihood, which pydyn does not
-            compute: refused. The old scipy stand-in is gone (``mode_compute='scipy'`` is pydyn's own routine).
+            ``analytic_derivation`` Dynare runs ``lm_feasible`` on the analytic score of the likelihood (:mod:`pydyn.analytic_derivation`). The old scipy stand-in is gone (``mode_compute='scipy'`` is pydyn's own routine).
         ``0``
             No optimisation. With ``mode_file`` the mode (and Hessian, if stored) are read from an
             ``.npz`` file written by :meth:`save_mode` or from a Dynare ``_mode.mat`` file; the
@@ -2233,10 +2338,17 @@ class Estimation:
                 def counted(v):
                     nfev[0] += 1
                     return self.objective(v)
+                an4 = None
+                if self.analytic_derivation:
+                    def an4(v):                    # penalty_objective_function with five outputs: value, flag, gradient
+                        nfev[0] += 1
+                        fv, code, pen, gr, _ = self.objective_score(v)
+                        return fv, code, pen, gr
                 res = csminwel(counted, x, H0=H0, crit=float(opt.get("TolFun", 1e-7)), nit=int(opt.get("MaxIter", 1000)),
                                method=int(opt.get("NumgradAlgorithm", o["gradient_method"])),
                                epsilon=float(opt.get("NumgradEpsilon", o["gradient_epsilon"])), rand=rand,
-                               verbose=verbose)
+                               verbose=verbose, analytic=an4,
+                               replicate_dynare_bugs=bool(getattr(self.model, "_replicate_dynare_bugs", False)))
                 if res["retcode"] == -1:
                     raise EstimationError(f"csminwel: bad initial parameter ({self.last_info})")
                 x = res["x"]
@@ -2297,15 +2409,16 @@ class Estimation:
                 msgs.append(f"simulated annealing (ported): {msg_} ({n_tot} draws, {n_acc} accepted, {n_oob} out of bounds)")
             elif step == 3:                       # fminunc as Octave runs it (pydyn.fminunc, ported)
                 from .fminunc import fminunc as _fminunc, dynare_fminunc_options
-                if self.analytic_derivation:
-                    raise NotImplementedError("mode_compute=3 with analytic_derivation: Dynare then runs fminunc with GradObj='on' "
-                                              "on the analytic score of the likelihood (another path and end point, e.g. 180 "
-                                              "iterations instead of 44 on fs2000), which pydyn does not compute")
-                kw = dynare_fminunc_options(opt, False, "mode_compute=3")
-                kw.pop("grad_obj")
+                an_ = bool(self.analytic_derivation)
+                kw = dynare_fminunc_options(opt, an_, "mode_compute=3")
+                if not an_:
+                    kw.pop("grad_obj")
 
                 def fu(v):
                     nfev[0] += 1
+                    if an_:                        # analytic_gradient_wrapper: [fval, grad]
+                        fv, _, _, gr, _ = self.objective_score(v)
+                        return fv, gr
                     return self.objective(v)[0]
                 xs, fs, flag, out_ = _fminunc(fu, x, **kw)
                 x = xs
@@ -2343,15 +2456,15 @@ class Estimation:
                             f"{info_['funcCount']} evaluations)")
             elif step == 1:                       # fmincon of the optim package as Octave runs it (pydyn.fmincon, ported)
                 from .fmincon import fmincon as _fmincon, dynare_fmincon_options
-                if self.analytic_derivation:
-                    raise NotImplementedError("mode_compute=1 with analytic_derivation: Dynare then runs fmincon's lm_feasible "
-                                              "with the analytic score of the likelihood, which pydyn does not compute")
-                fopt = dynare_fmincon_options(opt, False, "mode_compute=1")
+                fopt = dynare_fmincon_options(opt, bool(self.analytic_derivation), "mode_compute=1")
 
                 def fm1(v):
                     nfev[0] += 1
                     return self.objective(v)[0]
-                xs, fs, flag, out_ = _fmincon(fm1, x, self.lb, self.ub, fopt)
+
+                def gm1(v):
+                    return self.objective_score(v)[3]
+                xs, fs, flag, out_ = _fmincon(fm1, x, self.lb, self.ub, fopt, grad=gm1 if self.analytic_derivation else None)
                 x = xs
                 niter += out_.niter
                 ok = ok and flag > 0
@@ -2376,9 +2489,6 @@ class Estimation:
                             f"{info_['nFUN_EVALS']} evaluations)")
             elif step == 101:                     # solvopt (Dynare's solvopt.m, ported)
                 from .solvopt import solvopt as _solvopt, SOLVEOPT_DEFAULTS
-                if self.analytic_derivation:
-                    raise NotImplementedError("mode_compute=101 with analytic_derivation: Dynare then uses the analytic score "
-                                              "of the likelihood as the gradient, which pydyn does not compute")
                 so_ = dict(SOLVEOPT_DEFAULTS)
                 for k_, v_ in opt.items():
                     if k_ in ("TolX", "TolFun", "MaxIter", "verbosity", "SpaceDilation", "LBGradientStep"):
@@ -2390,8 +2500,11 @@ class Estimation:
 
                 def sv(v):
                     nfev[0] += 1
+                    if self.analytic_derivation:   # analytic_gradient_wrapper: [fval, grad]
+                        fv, _, _, gr, _ = self.objective_score(v)
+                        return fv, gr
                     return self.objective(v)[0]
-                xs, fs, flag, nf_, ng_, k_it, msg_ = _solvopt(x, sv, False, so_)
+                xs, fs, flag, nf_, ng_, k_it, msg_ = _solvopt(x, sv, bool(self.analytic_derivation), so_)
                 x = np.asarray(xs, float)
                 niter += k_it
                 ok = ok and flag > 0
@@ -2430,7 +2543,9 @@ class Estimation:
         infinity."""
         penalized = self.options["use_penalized_objective_for_hessian"] if penalized is None else penalized
         with np.errstate(invalid="ignore"):
-            if penalized:
+            if self.analytic_derivation:
+                mode.hessian = self.analytic_hessian(mode.x)        # dynare_estimation_1.m: analytic_Hessian = 'full'
+            elif penalized:
                 base = -mode.log_posterior
 
                 def fun(x):
@@ -2446,6 +2561,16 @@ class Estimation:
             mode.inv_hessian = self.inverse_hessian(mode.hessian)
             if self.prior.is_bayesian:
                 mode.laplace = self.laplace(mode.x, mode.inv_hessian)
+        elif self.analytic_derivation and np.all(np.isfinite(mode.hessian)):
+            # dynare_estimation_1.m computes the inverse in complex arithmetic when a diagonal element is negative
+            # (hsd = sqrt(diag(hh)) is then imaginary): kept apart, for oo_.posterior.optimization.Variance and the standard
+            # deviations (some of them imaginary); the real inverse Hessian stays None (no sampler can use it)
+            hh = np.asarray(mode.hessian, float)
+            hsd = np.sqrt(np.diag(hh).astype(complex))
+            S = np.outer(hsd, hsd.conj())
+            with np.errstate(all="ignore"):
+                invc = np.linalg.inv(hh / S) / S
+            mode.inv_hessian_complex = invc
         return mode
 
     def dynare_names(self):

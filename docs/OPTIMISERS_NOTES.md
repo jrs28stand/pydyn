@@ -15,7 +15,7 @@
 | 9 | `cmaes.m` v3.56 | scipy differential evolution stand-in | `pydyn/cmaes.py`, draws `randn(N,1)` per offspring from `Results.rng` (the Octave-compatible normal stream), exactly as `cmaes.m` |
 | 10 | `simpsa.m` | refused | `pydyn/simpsa.py`, port of Dynare's `simpsa.m`/`simpsaset`/`simpsaget`, uniforms from the Octave stream in Octave's order and shape |
 | 11, 12, 13 | `lsqnonlin`, `cmaes` variants, `fminsearch` least-squares forms | refused | refused |
-| 101 | `solvopt.m`, `apprgrdn.m` | refused | `pydyn/solvopt.py` (unconstrained, as Dynare calls it); with `analytic_derivation` refused |
+| 101 | `solvopt.m`, `apprgrdn.m` | refused | `pydyn/solvopt.py` (unconstrained, as Dynare calls it); with `analytic_derivation`: analytic score as gradient |
 | 102 | `simulated annealing` + fminsearch | refused | refused |
 | `osr` `opt_algo=1` | `fmincon` | scipy SLSQP stand-in | `pydyn/fmincon.py` (active-set `sqp`, or `lm_feasible` with the analytic gradient) |
 | `osr` `opt_algo=3` | `fminunc` | stand-in | `pydyn/fminunc.py` |
@@ -66,8 +66,7 @@ warning). `CMAESResume=1` is refused (it needs files).
   routine, not a Dynare algorithm) is the only scipy path of the estimation.
 * `simpsa` corrects Dynare's stale last-vertex cost after a multiple contraction; `replicate_dynare_bugs=True` reproduces it
   (README, "Dynare bugs pydyn corrects").
-* Estimation `analytic_derivation` is not implemented (pydyn has no analytic score of the likelihood): `mode_compute=1` and `101`
-  refuse it with a message, the other modes keep ignoring it with a warning as before.
+* Estimation `analytic_derivation` is implemented (modes 1, 3, 4, 5, 101; docs/ANALYTIC_DERIVATION_NOTES.md).
 * Nothing is written or displayed by CMA-ES (Dynare's `cmaes` writes `variablescmaes.mat`, outcmaes files only when asked, and
   those options are refused).
 
@@ -99,23 +98,18 @@ warning). `CMAESResume=1` is refused (it needs files).
   trace of 842 evaluations, the end point and the exit flag (1) are bitwise those of Dynare's `simpsa.m` under Octave 8.4.
 * `solvopt`: 829 evaluations (numerical gradient) and the barrier-function runs with numerical and analytic gradients are bitwise
   those of Octave.
-* `optimizers/fs2000_10` and `fs2000_101` do not match for a reason in the reference run: the reference objective is not a function
-  of the parameters alone. In the traced reference run (the same `simpsa.m` with a log line in `CALCULATE_COST`) the 7th evaluation,
-  `x = (0.035449, 0.008862, 0.356, 0.129, 0.51127472136860852, 0.01)`, returns 143179.74 inside the run (and again on every
-  re-evaluation in that process), while the same point evaluated alone by Dynare/Octave gives -1120.1250353 (the value pydyn
-  returns). In the `solvopt` run the two evaluations at `del = 0.01 -/+ 2e-10` return 44932.6 and 157281.9 against -987.54 alone.
-  The Octave run also prints `matrix singular to machine precision, rcond = 7e-19` from `dyn_first_order_solver` (the
-  `ghu = -A_\fu` solve) at such points. pydyn's evaluations at the same points agree with Octave's stand-alone values; the
-  traces visit the same points: with `replicate_dynare_bugs` the points of the first 632 `simpsa` evaluations are identical to the
-  last bit (the objective differs by 1e-11 at ordinary points, by up to 1e-2 where a standard deviation is 1e7, and by the
-  values above at the singular ones); the first different point follows evaluation 629, where Octave returns 19862.29 and pydyn
-  -1080.39 for `psi = 0.9369`. Octave's end point (log density 1207.17, 4003 iterations) is worse than pydyn's (1210.66, 4003
-  iterations without the bug; 1208.22 and 3349 iterations with it). In the `solvopt` run (`mode_compute=101`, nine parameters)
-  pydyn ends with exit flag -11 after 1728 evaluations at a mode that agrees with Octave's to 7e-6 relative (Octave: normal
-  termination, 88 iterations, 341 evaluations). No port of the optimiser can follow the reference's objective there.
+* `optimizers/fs2000_10` (simpsa) and `fs2000_101` (solvopt): CORRECTION of an earlier claim that the reference objective was
+  erratic at singular points (143179.74 at the 7th evaluation, 44932.6 / 157281.9 in the solvopt run, 'matrix singular' messages).
+  That was an artifact of the Octave harness runs, which were made without `DYNARE_BUILD_DIR` (Dynare then ran with wrong
+  compiled helpers and returned garbage). With the build directory set the reference objective is a function of the parameters
+  alone and pydyn's evaluations agree with Octave's at the same points to rounding (about 10 ulp). The first divergence of the
+  simpsa path is at evaluation 677, where the explicit 2x2 determinant `a*d-b*c` in `kalman._forecast_error_inverse` gave NaN
+  while Octave's `det` (LAPACK getrf, partial pivoting) gives a finite value (log likelihood 1685.70). A getrf-style 2x2
+  determinant in the Python filter moves this path but not to a match, and the C kernel (`_ckernels/kalman.c`, bit-identical to the
+  Python filter by test) would need the same change, so it is left as it was. The remaining differences are path chaos from the rounding of the likelihood (simpsa) and end-point differences
+  of the same size as the optimiser tolerance (solvopt with analytic score: `partial`, mode differs by 5e-8 relative).
 
 ## Not done
 
-`mode_compute` 6, 11-13 and 102; `osr` with `opt_algo=101`; the analytic score of the likelihood (estimation
-`analytic_derivation`), which would unlock `optimizers/fs2000_1`/`_3`/`_101` second estimations and the `analytic_derivatives` files.
+`mode_compute` 6, 11-13 and 102; `osr` with `opt_algo=101`; (estimation `analytic_derivation` is now implemented: docs/ANALYTIC_DERIVATION_NOTES.md).
 `exist('fminunc','file')` and friends answer 2 through `LiveInterp.reference_mfiles` (`pydyn/results.py`, `pydyn/matlab.py`).

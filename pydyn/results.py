@@ -1350,7 +1350,7 @@ class Results(_Core, _FunctionsMixin, EstimationMixin, BackwardMixin, ExtendedPa
 
 def dynare(mod_file, *, shocks=None, seed=None, preprocessor=None, functions=None, steady_state_fn=None,
            run=True, nograph=True, nosave=False, steady_state_reuse=True, parallel_workers=None,
-           heteroskedastic_steady_state_gain=False, replicate_dynare_bugs=False) -> Results:
+           heteroskedastic_steady_state_gain=False, replicate_dynare_bugs=False, order2_solver=None) -> Results:
     """Run a .mod file as Dynare does and return its workspace (:class:`Results`: ``M_``, ``options_``, ``oo_``).
 
     ``mod_file`` is a path (the preprocessor runs on it, as ``pydyn.run_preprocessor`` does) or the folder of
@@ -1372,6 +1372,13 @@ def dynare(mod_file, *, shocks=None, seed=None, preprocessor=None, functions=Non
     ``replicate_dynare_bugs`` (pydyn extension, default false): where pydyn corrects a known bug of Dynare 7.2, reproduce
     Dynare's output instead (the list is in README, "Dynare bugs pydyn corrects"): the smoother's ``kalman_algo=3`` diffuse
     recursion and ``filter_initial_state`` period 0, and the date labels of ``plot`` of a ``dseries``.
+    ``order2_solver`` (pydyn extension, ``'korder'`` or ``'dynare'``; default ``'dynare'``, ``pydyn.second_order.DYNARE_DEFAULT_ORDER2_SOLVER``): the
+    algorithm for order-2 decision rules when the .mod file does not set ``k_order_solver``. ``'dynare'`` is what Dynare 7.2 does
+    by default: ``dyn_first_order_solver.m`` and ``dyn_second_order_solver.m`` (pydyn's first-order solver, then Dynare's own C++
+    ``gensylv`` and Kronecker kernels; it also fills ``oo_.dr.fuu``); ``'korder'`` is Dynare's C++ k-order library (the algorithm
+    of ``k_order_solver``, faster on large models). With ``k_order_solver`` in the .mod file (and at order 3) the k-order library is
+    used whatever this says, and ``dr=cycle_reduction`` / ``dr=logarithmic_reduction`` always take the ``'dynare'`` path at order 2
+    (the library cannot start from a reduction-based first-order solution), as in Dynare.
 
     Raises :class:`ResultsError` where Dynare would stop with an error (``error()`` in a MATLAB line, a failed
     solution) and where pydyn cannot run a statement or MATLAB line faithfully."""
@@ -1388,6 +1395,8 @@ def dynare(mod_file, *, shocks=None, seed=None, preprocessor=None, functions=Non
     model._parallel_workers = parallel_workers
     model._heteroskedastic_steady_state_gain = bool(heteroskedastic_steady_state_gain)
     model._replicate_dynare_bugs = bool(replicate_dynare_bugs)
+    from .second_order import DYNARE_DEFAULT_ORDER2_SOLVER, resolve_order2_solver
+    model.order2_solver = resolve_order2_solver(model, order2_solver if order2_solver is not None else DYNARE_DEFAULT_ORDER2_SOLVER)
     res = Results(model, mod_path, shocks=shocks, seed=seed, nograph=nograph)
     res.nosave = nosave
     return res.run() if run else res

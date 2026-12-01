@@ -24,7 +24,8 @@ preprocessor (C++) on a `.mod` file, reads the JSON it writes, and does the nume
 | Perfect foresight: controlled paths, `initval_file`/`histval_file`/`datafile` (CSV, .mat, .m), vector shock values, `robust_lin_solve`; MATLAB code reading or writing `oo_.steady_state` | done, validated (47 of Dynare's 66 deterministic tests agree to 2e-14; the rest differ for documented reasons) |
 | OccBin options: periodic solutions, regime guesses, check-ahead and reset settings, Dynare's error codes, Dynare-style IRFs (`irf_occbin`) | done, validated |
 | `loglinear` in `stoch_simul` (rules, IRFs, simulation and moments in logs; order 1 only, as in Dynare) | done, validated |
-| `dr=cycle_reduction` / `dr=logarithmic_reduction` in `stoch_simul` (`dr_cycle_reduction_tol`/`_maxiter`, `dr_logarithmic_reduction_tol`/`_maxiter`; ports of Dynare's `cycle_reduction.mex` and `logarithmic_reduction.mex`, same recursion, stopping rules and error codes 401-403, 411-413; order 1 only: order 2 is refused, `k_order_solver` is an error as in Dynare) | done, validated (`decision_rules/first_order/walsh`, `fs2000_cr`, the unit-test problems of `cyclereduction.m` / `logarithmicreduction.m`) |
+| `dr=cycle_reduction` / `dr=logarithmic_reduction` in `stoch_simul` (`dr_cycle_reduction_tol`/`_maxiter`, `dr_logarithmic_reduction_tol`/`_maxiter`; ports of Dynare's `cycle_reduction.mex` and `logarithmic_reduction.mex`, same recursion, stopping rules and error codes 401-403, 411-413; orders 1 and 2: at order 2 the reduction replaces the QZ of Dynare's MATLAB second-order path, see the next row; `k_order_solver` is an error as in Dynare) | done, validated (`decision_rules/first_order/walsh`, `fs2000_cr`, the unit-test problems of `cyclereduction.m` / `logarithmicreduction.m`) |
+| Order-2 decision rules by Dynare's default algorithm (`dyn_first_order_solver.m` + `dyn_second_order_solver.m`: pydyn's first-order solution, then Dynare's own `gensylv` and Kronecker kernels from the C++ library; stores `oo_.dr.fuu`), selectable with `pydyn.dynare(order2_solver='dynare')`; the other algorithm is the C++ k-order library (`'korder'`, what `k_order_solver` runs) | done, validated against Octave (`tests/test_second_order.py`: the second-order step reproduces Dynare's bits when given Dynare's first-order rules; `docs/SECOND_ORDER_NOTES.md`) |
 | Moments: theoretical (incl. HP/band-pass filtered, pruned order 2 and pruned order 3), simulated, variance decompositions | done, validated |
 | Kalman smoother, shock decomposition, initial-condition decomposition (stationary and diffuse, missing data, observation trends) | done, validated |
 | Smoother and decompositions at the posterior mode/mean/median, ML mode, prior mean/mode or any parameter vector | done, validated at Dynare's own vectors |
@@ -203,8 +204,9 @@ where Octave's value comes from its toolkit's auto-scaling. What pydyn cannot re
 Also: `mode_compute=1` (the optim package's `fmincon` as Octave runs it: `sqp`/`qp` with the active-set solver, or `lm_feasible`), `2` (Dynare's `simulated_annealing`), `3` (Octave's `fminunc`), `7` (Octave's `fminsearch`), `8` (Dynare's
 simplex), `9` (CMA-ES, drawing from the Octave-compatible normal stream exactly as Dynare's `cmaes.m`), `10` (Dynare's `simpsa`, drawing the
 Octave uniform stream in Octave's order) and `101` (`solvopt`/`apprgrdn`), and `osr` with `opt_algo` 1, 3, 7, 8 and 9 (ports, see
-`docs/OPTIMISERS_NOTES.md`; `mode_compute=1` or `101` together with the estimation `analytic_derivation` is refused, because pydyn does not compute the analytic
-score of the likelihood); `bayesian_irf`, `moments_varendo`, `discretionary_policy`, `oo_.convergence`,
+`docs/OPTIMISERS_NOTES.md`); the estimation option `analytic_derivation` (order 1: analytic score of the likelihood by the multivariate, univariate and
+correlated-measurement-error derivative Kalman filters, prior derivatives, and Dynare's use of it by `mode_compute` 1, 3, 4, 5 and 101, with the
+OPG and the full Hessian; `docs/ANALYTIC_DERIVATION_NOTES.md`); `bayesian_irf`, `moments_varendo`, `discretionary_policy`, `oo_.convergence`,
 `mode_check` data, `save_params_and_steady_state` (byte-identical file) and `initial_estimation_checks`. Not done: `mode_compute` 6, 11-13 and 102, `load_mh_file`, `mh_recover`, `trace_plot` statements.
 Validation: `tests/test_results.py` against `reference/oo/*.mat` (Dynare 7.2 under Octave 8.4).
 
@@ -229,6 +231,16 @@ Where Dynare 7.2 has a known bug, pydyn gives the corrected result by default; `
   NDIM vertices only (`for k = 2:NDIM`, a loop one short), so the last vertex keeps the cost of the point it had before it moved and the
   next acceptance tests use a value that does not belong to it. pydyn recomputes all of them; `replicate_dynare_bugs=True` keeps Dynare's
   loop (the run then agrees with Dynare's to the last bit on a test function: 842 evaluations, the same end point).
+- `analytic_derivation` (estimation, `docs/ANALYTIC_DERIVATION_NOTES.md`). pydyn corrects, and `replicate_dynare_bugs=True` reproduces:
+  (1) `csminwel` with an analytic gradient re-evaluates the gradient at `x1` instead of the point it just tried (`x2`, `x3`, `xh`);
+  (2) the steady-state part of the derivative Kalman filters accumulates the score of the presample periods;
+  (3) `lik_init=2` with `Harvey_scale_factor=0` drops the derivative of the initial covariance (`DP`);
+  (4) the score with respect to the standard deviation of a measurement error whose covariance is calibrated (not estimated) is wrong;
+  (5) the derivative with respect to a shock standard deviation ignores that calibrated shock covariances stay constant when correlations are estimated;
+  (6) the univariate filter drops the derivative with respect to a measurement-error correlation that is exactly 0;
+  (7) the 'full' Hessian is wrong with calibrated measurement-error covariances and in the univariate correlated-measurement-error case.
+  Two deviations are not Dynare bugs: pydyn forms the full Hessian by Richardson differences of the analytic score instead of the second-derivative
+  filters, and it does not produce the complex `Variance`/`std` values Dynare reports when the Hessian is not positive definite beyond its `inv_hessian_complex` branch.
 
 Other Dynare behaviour that pydyn reproduces on purpose, without a switch, is listed with the module that does it (e.g.
 `pydyn/posterior_moments.py`).
@@ -279,6 +291,17 @@ Metropolis-Hastings estimations, 10-50x on long Kalman smoothers and simulations
 - `korder/korder_capi.cc`: replaces the MEX gateway. Dynare's gateway calls back into MATLAB for
   the model derivatives; this one receives them precomputed from Python.
 
+The same library also holds the three kernels of Dynare's default second-order solver
+(`dyn_second_order_solver.m`), used by `pydyn/second_order.py`: `gensylv` (the library's
+`GeneralSylvester`, called as `mex/sources/gensylv/gensylv.cc` does), `sparse_hessian_times_B_kronecker_C`
+(Dynare's `mex/sources/kronecker/sparse_hessian_times_B_kronecker_C.cc`, compiled into the library as it
+is, which needs five more stubs in `korder/stub/mex.h`) and `A_times_B_kronecker_C` (the Fortran mex
+re-written in C++ with the same loops and the same `DGEMM` calls), plus small wrappers of the BLAS/LAPACK
+calls behind Octave's `*` and `\` (so that the rest of the m-file gives the same bits). `build.sh` links the
+system `-lblas -llapack` as before; for bit-for-bit agreement with Octave these must be the libraries Octave
+uses (Debian/Ubuntu: the reference BLAS/LAPACK alternatives). A library built before this change lacks the
+new functions: rebuild it with `korder/build.sh` (`pydyn.second_order` says so).
+
 `pydyn.k_order(model, order=2)` returns `ghx`, `ghu`, `ghxx`, `ghxu`, `ghuu`, `ghs2` (and the
 third-order arrays) laid out as in `oo_.dr`. Third order needs third derivatives in the JSON:
 set `order=3` in the `.mod` file or run the preprocessor with `output=third`.
@@ -303,6 +326,18 @@ path = pydyn.simulate(dr2, shocks, pruning=True)
 girf = pydyn.irf(dr2, impulse, m.Sigma_e, periods=40, pruning=True, replic=50, drop=100)
 ```
 
+### Order-2 algorithm
+
+Dynare 7.2 solves order 2 in two ways: with `k_order_solver` (set in the `.mod` file, or by the preprocessor at
+order 3) the C++ k-order library; by default `dyn_first_order_solver.m` (QZ, or cycle/logarithmic reduction) and
+`dyn_second_order_solver.m`, which also stores `oo_.dr.fuu`. pydyn offers both: `pydyn.dynare(..., order2_solver='korder' | 'dynare')`
+chooses for the `.mod` files that do not set `k_order_solver` (default `pydyn.second_order.DEFAULT_ORDER2_SOLVER`); a file
+that sets it keeps the library, and `dr=cycle_reduction` / `dr=logarithmic_reduction` at order 2 always take the
+Dynare path (the library cannot start from a reduction-based first-order solution). In Python:
+`pydyn.second_order.second_order(model)` (the Dynare path), `pydyn.k_order(model, order=2)` (the library), and
+`pydyn.second_order.order2_rules(model, solver=None)` which picks by `model.order2_solver`. Measurements and the
+reasons for the default: `docs/SECOND_ORDER_NOTES.md`.
+
 ## Options from the .mod file
 
 Loading a model does not run its commands; the Python functions do the work and take their
@@ -319,7 +354,7 @@ act on are reported once in an `UnsupportedOptionWarning`; a few that would chan
 - The first-order solver is a port of Dynare's reduced algorithm (static variables removed by QR, QZ
   on the dynamic block). `PYDYN_FIRST_ORDER=full` selects the original full-size solver.
   `stoch_simul(dr=cycle_reduction)` / `dr=logarithmic_reduction` replace the QZ step by `pydyn/reduction.py` (as `dyn_first_order_solver.m`
-  does: no eigenvalues, no Blanchard-Kahn check). The default path is untouched.
+  does: no eigenvalues, no Blanchard-Kahn check); at order 2 the second-order step then runs on Dynare's MATLAB path (`pydyn/second_order.py`). Without them the default path is untouched.
 - Generated model functions run on Python floats and fall back to numpy where plain floats would
   raise or turn complex, so results are numpy's in every case (`PYDYN_CODEGEN=numpy` disables this).
 - A `steady_state_model` block is compiled once per model (`PYDYN_SS_COMPILE=0` disables this).

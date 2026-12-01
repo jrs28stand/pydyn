@@ -294,3 +294,27 @@ def test_simulated_moments_with_correlated_measurement_errors_as_disp_moments():
     with tempfile.TemporaryDirectory() as out:
         res = s.run_tests([name], out=out, ref=ref, timeout=600)
     assert res[name]["verdict"] in ("match", "partial"), res[name]["detail"]
+
+
+def test_isequaln_treats_nan_as_equal():
+    """Octave's isequaln: isequal with NaN == NaN (kalman_skewed/skew_in_estimated_params checks estim_params_.skew_exo with it)."""
+    import pydyn.matlab as M
+    I = M.Interpreter(None)
+    body, funcs = M.parse("a = [1 NaN; 3 4]; r1 = isequal(a, a); r2 = isequaln(a, a); r3 = isequaln(a, [1 NaN 3 4]); "
+                          "s.x = NaN; t.x = NaN; r4 = isequaln(s, t); r5 = isequaln(1, 1, 2); r6 = isequaln({NaN, 'a'}, {NaN, 'a'});")
+    I.base.funcs = funcs
+    I.exec_block(body, I.base)
+    assert [bool(I.base.vars[k]) for k in ("r1", "r2", "r3", "r4", "r5", "r6")] == [False, True, False, True, False, True]
+
+
+def test_skew_entries_in_estimated_params_are_refused_not_read_as_stderr():
+    """`skew eta_a, ...;` in estimated_params has "type": "skewness" in the preprocessor's JSON; pydyn's entry keys would
+    otherwise read it as `stderr eta_a`."""
+    import pytest
+    from pydyn.model import Model
+    m = Model.__new__(Model)
+    m._est_entries = []
+    with pytest.raises(NotImplementedError, match="skew_exo"):
+        m._est_add({"params": [{"var": "eta_a", "type": "skewness", "init_val": "NaN", "lower_bound": "(-Inf)",
+                                "upper_bound": "Inf", "prior_distribution": 3, "mean": "1", "std": "0.10", "p3": "NaN",
+                                "p4": "NaN", "jscale": "NaN"}]})

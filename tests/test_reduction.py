@@ -123,8 +123,14 @@ def test_options_persist_and_cycle_reduction_wins(tmp_path):
 
 
 def test_reduction_refusals_and_errors(tmp_path):
-    with pytest.raises(ResultsError, match="only order=1 is supported"):
-        _drs(tmp_path, "dr=cycle_reduction,order=2")
+    # order 2 runs on Dynare's MATLAB path (dyn_first_order_solver.m with the reduction, then dyn_second_order_solver.m):
+    # tests/test_second_order.py checks the numbers against Octave
+    for kind in ("cycle", "logarithmic"):
+        dr = _drs(tmp_path, f"dr={kind}_reduction,order=2").vars["dr_end"]
+        assert {"ghxx", "ghxu", "ghuu", "ghs2", "fuu"} <= set(dr.keys()) and "eigval" not in dr
+        np.testing.assert_allclose(np.asarray(dr["ghx"], float), np.asarray(_drs(tmp_path, "dr=default,order=2").vars["dr_end"]["ghx"], float), atol=1e-8)
+    with pytest.raises(ResultsError, match="not compatible with k_order_solver"):
+        _drs(tmp_path, "dr=cycle_reduction,order=3")
     with pytest.raises(ResultsError, match="not compatible with k_order_solver"):
         _drs(tmp_path, "dr=logarithmic_reduction,k_order_solver")
 

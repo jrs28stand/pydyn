@@ -63,7 +63,7 @@ These still stop `pydyn.dynare()` (each raises `ResultsError` naming the item):
   - `oo_.pfwee.controlled_paths_by_period`
   - `oo_.deterministic_simulation.sim1/sim2`
   - `oo_.dr.g_0`–`g_3` and `pruning` at order 3
-  - `oo_.dr.fuu`
+  - `oo_.dr.fuu` with `k_order_solver` (Dynare's k-order solver does not store it; the default order-2 path does, and pydyn fills it)
 - **Unfilled fields:** `oo_.initval_series` and `oo_.time`.
 - **Statements still refused:**
   - `load_mh_file`/`mh_recover`
