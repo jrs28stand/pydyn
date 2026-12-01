@@ -88,3 +88,18 @@ def test_qvec_follows_dynare_rules():
     np.testing.assert_allclose(Qv[:, :, 1], [[1.0, 1.0], [1.0, 36.0]])
     Qd = heteroskedastic.qvec(np.diag([4.0, 9.0]), Qvalue, Qscale)
     np.testing.assert_allclose(Qd[:, :, 1], np.diag([1.0, 36.0]))
+
+
+@pytest.mark.parametrize("v", VARIANTS)
+def test_steady_state_gain_option(load, v):
+    """pydyn extension heteroskedastic_steady_state_gain (off by default, as Dynare): the filter may switch to the
+    steady-state gain once the variances stay constant; the likelihood moves only by that approximation."""
+    m, r = load(v), ref(v)
+    dyn = estimation.Estimation(m)
+    fast = estimation.Estimation(m, heteroskedastic_steady_state_gain=True)
+    assert not dyn.heteroskedastic_steady_state_gain and fast.heteroskedastic_steady_state_gain
+    for k in range(r["X"].shape[1]):
+        if r["info"][k] != 0:
+            continue
+        a, b = dyn.log_likelihood(r["X"][:, k]), fast.log_likelihood(r["X"][:, k])
+        np.testing.assert_allclose(b, a, rtol=1e-6)

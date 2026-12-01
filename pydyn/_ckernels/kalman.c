@@ -208,11 +208,13 @@ static int forecast_error_inverse(bint k, const double *F, double tol, double *d
  * Per period: det (the determinant whose log enters the likelihood), q (v @ iF @ v), kk (number of
  * observed series, 0 if none). *t_steady: the period at which the filter switched to the steady-state
  * gain; q is then filled for the remaining periods.
+ * QQpath: (smpl+1) x n x n covariance path (heteroskedastic_filter) or NULL; steady_from: first period at which the
+ * switch to the steady-state gain may happen (0 with a constant QQ; smpl to never switch).
  * Returns 0, 2 (singular until the end of the sample) or 3 (needs the Python code). */
 int pydyn_kalman_filter(int pp, int smpl, int n, const double *Y, const double *a0, const double *P0,
-                        const double *T, const double *QQ, const double *H, const int64_t *z,
+                        const double *T, const double *QQ0, const double *H, const int64_t *z,
                         const unsigned char *obs, int no_more_missing, double kalman_tol, double riccati_tol,
-                        double *det, double *q, int64_t *kk, int *t_steady)
+                        double *det, double *q, int64_t *kk, int *t_steady, const double *QQpath, int steady_from)
 {
     bint N = n, nn = N * N, pq = pp > 0 ? pp : 1;
     double *buf = (double *)malloc(sizeof(double) * (5 * pq * pq + 4 * N * pq + 4 * nn + 3 * N + 3 * pq + 4));
@@ -232,6 +234,8 @@ int pydyn_kalman_filter(int pp, int smpl, int n, const double *Y, const double *
     *t_steady = smpl;
 
     while (notsteady && t < smpl) {
+        /* heteroskedastic_filter: period t uses QQpath[t + 1] ((smpl + 1) x n x n) */
+        const double *QQ = QQpath ? QQpath + (size_t)(t + 1) * nn : QQ0;
         if (obs) {
             k = 0;
             for (bint i = 0; i < pp; i++) if (obs[(bint)t * pp + i]) { di[k] = i; zt[k] = z[i]; k++; }
@@ -263,7 +267,7 @@ int pydyn_kalman_filter(int pp, int smpl, int n, const double *Y, const double *
         MV(N, k, K, v, t1);                            /* a = T @ (a + K @ v) */
         for (bint i = 0; i < N; i++) t1[i] = a[i] + t1[i];
         MV(N, N, T, t1, a);
-        if (!obs || t >= no_more_missing) {            /* notsteady = max |K - oldK| > riccati_tol */
+        if ((!obs || t >= no_more_missing) && t >= steady_from) {   /* notsteady = max |K - oldK| > riccati_tol */
             double mx = -INFINITY; int anynan = 0;
             for (bint i = 0; i < N * k; i++) {
                 double d = first_check ? fabs(K[i] - INFINITY) : fabs(K[i] - oldK[i]);

@@ -105,7 +105,7 @@ def lib():
     L.pydyn_set_blas(*[ctypes.cast(getattr(B, s), _vp) for s in _BLAS])
     f = L.pydyn_kalman_filter
     f.restype = _i
-    f.argtypes = [_i, _i, _i, _dp, _dp, _dp, _dp, _dp, _dp, _lp, _vp, _i, _d, _d, _dp, _dp, _lp, _ip]
+    f.argtypes = [_i, _i, _i, _dp, _dp, _dp, _dp, _dp, _dp, _lp, _vp, _i, _d, _d, _dp, _dp, _lp, _ip, _vp, _i]
     f = L.pydyn_smoother_fwd
     f.restype = _i
     f.argtypes = [_i] * 6 + [_dp] * 5 + [_u8, _d] + [_dp] * 6 + [_vp, _vp, _ip]
@@ -147,13 +147,17 @@ def _ptr(x):
     return None if x is None else _p(x, x.dtype)
 
 
-def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol, data_index=None, no_more_missing=0):
+def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol, data_index=None, no_more_missing=0, steady_from=0):
     """The recursion of ``kalman.kalman_filter`` (constant QQ, no rescaling). Returns ``(status, det, q,
     k, t_steady)``: per period the forecast-error determinant, ``v @ iF @ v`` and the number of observed
     series; status 0 ok, 2 singular until the end of the sample, 3 rerun in Python."""
     pp, smpl = Y.shape
     n = T.shape[0]
     c = np.ascontiguousarray
+    qpath = None
+    if np.ndim(QQ) == 3:                       # (n, n, smpl + 1) path: time-first copy for the kernel
+        qpath = c(np.moveaxis(np.asarray(QQ, float)[:, :, :smpl + 1], 2, 0), float)
+        QQ = qpath[0]
     arrs = [c(Y, float), c(a, float), c(P, float), c(T, float), c(QQ, float),
             c(np.broadcast_to(np.asarray(H, float), (pp, pp))), c(z, np.int64)]
     obs = None if data_index is None else _obs_mask(data_index, smpl, pp)
@@ -161,7 +165,7 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol, data_index=None
     ts = ctypes.c_int(smpl)
     status = lib().pydyn_kalman_filter(pp, smpl, n, *[_ptr(x) for x in arrs], _ptr(obs), int(no_more_missing),
                                        float(kalman_tol), float(riccati_tol), _p(det), _p(q), _p(kk, np.int64),
-                                       ctypes.byref(ts))
+                                       ctypes.byref(ts), _ptr(qpath), int(steady_from))
     return status, det, q, kk, ts.value
 
 

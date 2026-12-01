@@ -1151,6 +1151,11 @@ class Estimation:
         #: as Dynare does. Default from pydyn.dynare(..., steady_state_reuse=...), else True.
         self.steady_state_reuse = bool(options.pop("steady_state_reuse", getattr(model, "_steady_state_reuse", True)))
         self.solve_cache_stats = {"solution": 0, "steady_state": 0, "computed": 0}
+        #: pydyn extension (default False, as Dynare): with heteroskedastic_filter, allow the Kalman filter's switch to the
+        #: steady-state gain once the shock variances stay constant to the end of the sample (approximate, like the switch
+        #: with constant variances: the likelihood moves by the riccati_tol approximation).
+        self.heteroskedastic_steady_state_gain = bool(options.pop("heteroskedastic_steady_state_gain",
+                                                                  getattr(model, "_heteroskedastic_steady_state_gain", False)))
         #: pydyn extension: processes for independent MCMC chains (None: automatic, on Linux; 1: one after the other).
         #: The draws are the same either way.
         self.parallel_workers = options.pop("parallel_workers", getattr(model, "_parallel_workers", None))
@@ -1831,6 +1836,7 @@ class Estimation:
         elif algo in (1, 3):
             out = kalman.kalman_filter(Y[:, dp:], a, P, T, QQ, Hm, z, diffuse_periods=dp, data_index=di,
                                        no_more_missing=nmm, return_lik=True,
+                                       steady_tail=self.heteroskedastic_steady_state_gain,
                                        rescale=bool(o["rescale_prediction_error_covariance"]), **kw)
             LIK, lik = out
             if np.isinf(LIK):

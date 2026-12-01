@@ -186,3 +186,36 @@ def test_conditional_likelihood_matches_python():
         else:
             assert r1[0] == r0[0]
             np.testing.assert_array_equal(r1[1], r0[1])
+
+
+@pytest.mark.parametrize("steady_tail", [False, True])
+def test_heteroskedastic_kalman_filter_matches_python(steady_tail):
+    """A (n, n, smpl + 1) covariance path: Dynare never switches to the steady-state gain; with ``steady_tail`` the
+    switch is allowed once the path stays constant. Kernel and Python agree bit for bit either way."""
+    rng = np.random.default_rng(9 + steady_tail)
+    switched = 0
+    for trial in range(80):
+        n = int(rng.integers(2, 9)); pp = int(rng.integers(1, min(n, 4) + 1)); smpl = int(rng.integers(2, 150))
+        T = _stable(rng, n); Rm = rng.normal(size=(n, pp + 1)); base = Rm @ Rm.T
+        QQ = np.repeat(base[:, :, None], smpl + 1, axis=2)
+        for t in rng.choice(smpl + 1, size=int(rng.integers(0, 4)), replace=False):
+            QQ[:, :, t] *= rng.uniform(0.2, 3.0)                 # a few periods with other variances
+        z = np.sort(rng.choice(n, pp, replace=False)); H = np.diag(rng.uniform(0.01, 0.1, pp))
+        P = np.eye(n); a = np.zeros(n); Y = rng.normal(size=(pp, smpl))
+        di = None
+        if trial % 3 == 0:
+            nan = rng.random((smpl, pp)) < 0.2
+            nan[smpl // 2:] = False
+            di = [np.flatnonzero(~nan[t]) for t in range(smpl)]
+        kw = dict(return_lik=True, steady_tail=steady_tail, data_index=di,
+                  no_more_missing=0 if di is None else smpl // 2)
+        L1, l1 = _python(kalman.kalman_filter, Y, a, P, T, QQ, H, z, **kw)
+        L2, l2 = kalman.kalman_filter(Y, a, P, T, QQ, H, z, **kw)
+        np.testing.assert_array_equal(l2, l1)
+        assert L2 == L1
+        if steady_tail:
+            L0 = kalman.kalman_filter(Y, a, P, T, QQ, H, z, return_lik=False, data_index=di,
+                                      no_more_missing=kw["no_more_missing"])
+            switched += L0 != L2
+            assert abs(L0 - L2) < 1e-4 * max(1.0, abs(L0))       # the steady-state approximation only
+    assert not steady_tail or switched > 0

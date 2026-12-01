@@ -240,9 +240,18 @@ def _forecast_error_inverse(F, kalman_tol, rescale):
     return np.log(np.linalg.det(F / ss)) + 2 * np.sum(np.log(sig)), iFs / ss
 
 
+def _constant_tail(QQv, smpl):
+    """First period t from which the covariance path QQv[:, :, u + 1] (u >= t) no longer changes."""
+    last = QQv[:, :, smpl]
+    t0 = smpl - 1
+    while t0 - 1 >= 0 and np.array_equal(QQv[:, :, t0], last):
+        t0 -= 1
+    return max(t0, 0)
+
+
 def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol=1e-10, riccati_tol=1e-6, presample=0,
                   rescale=False, diffuse_periods=0, data_index=None, no_more_missing=0,
-                  return_lik=False):
+                  return_lik=False, steady_tail=False):
     """Standard Kalman filter with a switch to the steady-state gain (``kalman_filter.m`` and
     ``missing_observations_kalman_filter.m``).
 
@@ -253,15 +262,18 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol=1e-10, riccati_tol=1e-6, pres
     0-based first period from which no observation is missing.
     Returns minus the log likelihood summed after the presample (``inf`` if singular).
     ``QQ`` may be a (n, n, periods + 1) array (``heteroskedastic_filter``): period ``t`` (0-based) then
-    uses ``QQ[:, :, t + 1]`` and the filter never switches to the steady-state gain, as in Dynare.
+    uses ``QQ[:, :, t + 1]`` and the filter never switches to the steady-state gain, as in Dynare, unless
+    ``steady_tail`` (pydyn extension): the switch is then allowed from the period after which the path stays constant
+    to the end of the sample (it changes the likelihood by the steady-state approximation, as for a constant QQ).
     """
     pp, smpl = Y.shape
     z = np.asarray(z, int)
     qvec = np.ndim(QQ) == 3
-    if not qvec and not rescale and _ckernel.lib() is not None:
+    steady_from = _constant_tail(QQ, smpl) if (qvec and steady_tail) else (smpl if qvec else 0)
+    if not rescale and _ckernel.lib() is not None:
         # compiled recursion, bit for bit with the loop below; the logs are numpy's, taken here
         status, det, q, kk, ts = _ckernel.kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol,
-                                                        data_index, no_more_missing)
+                                                        data_index, no_more_missing, steady_from)
         if status == 2:
             raise FloatingPointError("the variance of the forecast error remains singular until the end of the sample")
         if status == 0:
@@ -312,7 +324,7 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol=1e-10, riccati_tol=1e-6, pres
         K = P[:, zt] @ iF
         P = T @ (P - K @ P[zt, :]) @ Tt + QQ
         a = T @ (a + K @ v)
-        if (not missing or t >= no_more_missing) and not qvec:
+        if (not missing or t >= no_more_missing) and t >= steady_from:
             notsteady = np.max(np.abs(K.ravel() - oldK)) > riccati_tol
             oldK = K.ravel()
         t += 1
