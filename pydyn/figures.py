@@ -46,6 +46,16 @@ def pltorg(number):
 class FiguresMixin:
     """Methods of :class:`pydyn.results.Results` that draw Dynare's figures (every one returns at once under ``nograph``)."""
 
+    # ------------------------------------------------------------------ figures of the .mod file's own MATLAB code
+    def figures(self):
+        """The figures that MATLAB graphics calls in the .mod file (``figure``, ``plot``, ``subplot``, ``bar`` ...) created, as
+        ``{figure handle: matplotlib.figure.Figure}`` (handles are Octave's: 1, 2, ...).  The figures are built on request from the
+        record of the calls (nothing is drawn while the file runs); matplotlib must be installed (``pip install pydyn[plot]``).  A
+        figure that contains a call pydyn cannot render faithfully raises ``Unsupported`` naming it.  These are not Dynare's own
+        figures (IRFs, priors ...), which ``nograph=False`` writes under ``<name>/graphs/``."""
+        from . import mlgfx
+        return mlgfx.render_all(self.I)
+
     # ------------------------------------------------------------------ plumbing
     def fig_on(self):
         return not self.opt_flag("nograph")

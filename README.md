@@ -190,10 +190,34 @@ Figures: with `nograph` unset, `pydyn.dynare()` writes IRF, forecast, conditiona
 mode-check, classical-smoother, posterior-distribution, posterior-IRF, Brooks-Gelman, OccBin and `rplot` figures under `<fname>/graphs/`
 with Dynare's names (eps/pdf via matplotlib, imported lazily with the Agg backend; `graph_format`, `nograph` and `nodisplay` are honoured;
 a file pydyn did not write is never overwritten). Validated against Dynare's own plotting calls (arrays, titles, layout, names), not images.
+Graphics calls in the .mod file's own MATLAB code (`figure`, `subplot`, `plot`, `bar`, `hist`, `area`, `stairs`, `fill`, `scatter`, `title`,
+`legend`, `hold`, `axis`, `xlim`, `set`/`get`, `plot` of a `dseries` as Dynare's `@dseries/plot.m` ...) are *recorded* with Octave 8.4's semantics
+(line-spec decoding, `hold`, colour order, legend rules; handles are Octave's) and draw nothing while the file runs; matplotlib is imported only when
+a figure is asked for: `print -depsc name`, `print('-dpng', 'name')`, `saveas(h, 'name.pdf')` (png, jpeg, svg, pdf, eps, epsc, ps, psc) write an image,
+and `ws.figures()` returns `{handle: matplotlib Figure}`. Images are written only inside the .mod file's folder (subfolders allowed) and never over a
+file pydyn did not write; `savefig`/`hgsave`/`export_fig` are refused; without matplotlib `print`/`saveas` are refused with a message saying so.
+`xlim`/`ylim`/`axis` with an output and `get` answer where the value follows from the record (set limits, `axis tight`, the data), and are refused
+where Octave's value comes from its toolkit's auto-scaling. What pydyn cannot render faithfully (`contour`, `surf`, `errorbar`, unknown properties,
+`latex` text ...) still runs, but `print`/`saveas`/`figures()` of a figure that contains it are refused with the reason (`docs/GRAPHICS_NOTES.md`).
 Also: `mode_compute=7` (Octave's `fminsearch`), `bayesian_irf`, `moments_varendo`, `discretionary_policy`, `oo_.convergence`,
 `mode_check` data, `save_params_and_steady_state` (byte-identical file) and `initial_estimation_checks`. Not done: `mode_compute=9`
 (CMA-ES; GPL-3.0-or-later, so portable, but not yet ported), `load_mh_file`, `mh_recover`, `trace_plot` statements.
 Validation: `tests/test_results.py` against `reference/oo/*.mat` (Dynare 7.2 under Octave 8.4).
+
+### Dynare bugs pydyn corrects
+
+Where Dynare 7.2 has a known bug, pydyn gives the corrected result by default; `pydyn.dynare(..., replicate_dynare_bugs=True)`
+(or `replicate_dynare_bugs=True` to `pydyn.smoother.smooth`) reproduces Dynare's output instead. The list:
+
+- Multivariate diffuse smoother (`kalman_algo=3`) when a period in the diffuse phase has no observation or a zero `F_inf`: Dynare drops
+  terms of the backward recursion, so its output breaks the transition equation and differs from its own univariate smoother. pydyn uses
+  the textbook recursion (equal to Dynare's `kalman_algo=4`).
+- `filter_initial_state`: Dynare centres the smoothed period-0 state on `T a` instead of the prescribed `a` (later periods unaffected).
+- `plot` of a `dseries`: `@dseries/plot.m` labels the integer x ticks with the first k dates whatever their positions (ticks at 4, 8, 12
+  read 2000Q1, 2000Q2, 2000Q3). pydyn labels tick v with observation v.
+
+Other Dynare behaviour that pydyn reproduces on purpose, without a switch, is listed with the module that does it (e.g.
+`pydyn/posterior_moments.py`).
 
 ## Dynare's shipped examples
 
