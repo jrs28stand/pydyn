@@ -112,7 +112,12 @@ def refuse_occbin(model, what: str) -> None:
 #: ``options_.<path> = value;`` lines of the .mod file are stored in ``model.matlab_options`` (with the position of each
 #: write in ``model.matlab_options_log``). These dotted paths are the ones pydyn acts on, with the function that does;
 #: any other non-cosmetic field written by MATLAB code gets an UnsupportedOptionWarning when the file is loaded.
+from .obc_options import ALL_FIELDS as _OBC_FIELDS      # noqa: E402  (numpy only)
+
 HONOURED_MATLAB_OPTIONS = {
+    # OBC methods behind the OccBin commands (pydyn/occbin.py, occbin_estimation.py read these native lines)
+    **{f"occbin.{f}": ("occbin_estimation" if f == "obc_horizon_max" else "occbin")
+       for f in _OBC_FIELDS},
     "stack_solve_algo": "perfect_foresight", "solve_algo": "perfect_foresight", "dynatol.f": "perfect_foresight",
     "dynatol.x": "perfect_foresight", "simul.maxit": "perfect_foresight", "lmmcp.TolFun": "perfect_foresight",
     "solve_tolf": "steady_state", "solve_tolx": "steady_state",

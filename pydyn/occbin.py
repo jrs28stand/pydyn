@@ -13,13 +13,31 @@ reference-regime rule, simulate, check the constraints, and update the guess unt
 """
 from __future__ import annotations
 
+import operator
 from dataclasses import dataclass, field
 
 import numpy as np
 
+from . import obc_options as _op
 from .expr import NAMESPACE, Translator, tokenize
 from .perturbation import first_order
 from .steady import steady_state
+
+
+OBC_METHODS = ("occbin", "news")
+OBC_SELECTIONS = ("occbin", "shortest", "longest", "min_wedge")
+
+
+def canonical_obc(obc_method, obc_selection="occbin"):
+    """``(method, selection)`` with the JDyn alias resolved: ``obc_method='minnorm'`` is ``'news'`` with
+    ``obc_selection='min_wedge'`` (the smallest sum of squared wedges).  ``minnorm`` with another explicit selection
+    (``'occbin'``, the default, counts as not given) is an error."""
+    if obc_method == "minnorm":
+        if obc_selection not in ("occbin", "min_wedge"):
+            raise ValueError(f"obc_method='minnorm' is 'news' with obc_selection='min_wedge'; it cannot be combined "
+                             f"with obc_selection={obc_selection!r}")
+        return "news", "min_wedge"
+    return obc_method, obc_selection
 
 
 class OccbinError(Exception):
@@ -124,6 +142,19 @@ class Occbin:
 
     # ---------------------------------------------------------------- constraints
     def _compile_constraints(self):
+        """Compile the bind / relax conditions and their errors.  Everything here depends on the text of the
+        ``occbin_constraints`` block only (the closures take the parameters and the steady state as arguments), so
+        the closures are built once per model and shared by all Occbin instances (an estimation builds one
+        instance per parameter vector)."""
+        m = self.model
+        key = tuple((c["bind"], c.get("relax") or None, c.get("error_bind") or None, c.get("error_relax") or None)
+                    for c in m.occbin_constraints)
+        cache = m.__dict__.setdefault("_occbin_cons_cache", {})
+        if key not in cache:
+            cache[key] = self._build_constraints()
+        self._cons = cache[key]
+
+    def _build_constraints(self):
         m = self.model
 
         def resolve(name, shift):
@@ -137,31 +168,55 @@ class Occbin:
 
         tr = Translator(resolve, steady=lambda v: f"ss[{m._ie[v]}]", shiftable=set(m._ie))
         ns = dict(NAMESPACE)
+        ops = {"<": operator.lt, ">": operator.gt, "<=": operator.le, ">=": operator.ge}
 
         def fn(src):
             return eval("lambda z, params, ss: " + tr(src), ns)  # noqa: S307 - model expression
 
-        def absdiff(expr):
-            """abs(lhs - rhs) of a comparison, Dynare's default constraint error."""
+        def pair(expr):
+            """(indicator, abs(lhs - rhs)) of a condition from one evaluation of its two sides; Dynare's default
+            constraint error is abs(lhs - rhs)."""
             parts = _split_comparison(expr)
             if parts is None:
                 f = fn(expr)
-                return lambda z, params, ss: np.asarray(f(z, params, ss), float)
-            return fn(f"abs(({parts[0]}) - ({parts[2]}))")
 
-        self._cons = []
+                def ev(z, params, ss):
+                    v = np.asarray(f(z, params, ss), float)
+                    return v != 0, v
+                return ev
+            lhs, op, rhs = fn(parts[0]), ops[parts[1]], fn(parts[2])
+
+            def ev(z, params, ss):
+                a, b = lhs(z, params, ss), rhs(z, params, ss)
+                return np.asarray(op(a, b), float) != 0, np.abs(a - b)
+            return ev
+
+        def value(src):
+            f = fn(src)
+            return lambda z, params, ss: np.asarray(f(z, params, ss), float)
+
+        cons = []
         for c in m.occbin_constraints:
             bind, relax = c["bind"], c.get("relax") or None
             eb_src, er_src = c.get("error_bind") or None, c.get("error_relax") or None
             # the defaults of ComputingTasks.cc (OccbinConstraintsStatement::writeOutput)
-            ebind = fn(eb_src) if eb_src else absdiff(bind)
-            if er_src:
-                erelax = fn(er_src)
-            elif relax:
-                erelax = absdiff(relax)
-            else:
-                erelax = absdiff(bind)       # equals ebind unless error_bind was given
-            self._cons.append((fn(bind), ebind, fn(relax) if relax else None, erelax))
+            pb = pair(bind)
+            pr = pair(relax) if relax else None
+            fb = value(eb_src) if eb_src else None
+            fr = value(er_src) if er_src else None
+
+            def ev(z, params, ss, pb=pb, pr=pr, fb=fb, fr=fr):
+                ind_b, e_b = pb(z, params, ss)
+                if fb is not None:
+                    e_b = fb(z, params, ss)
+                ind_r, e_r = (None, None) if pr is None else pr(z, params, ss)
+                if fr is not None:
+                    e_r = fr(z, params, ss)
+                elif pr is None:
+                    e_r = pb(z, params, ss)[1] if fb is not None else e_b      # abs(bind sides), not the error_bind
+                return ind_b, e_b, ind_r, e_r
+            cons.append(ev)
+        return tuple(cons)
 
     def check(self, z_levels):
         """Return boolean arrays (binding, relax) and error arrays, each of shape (T, k).
@@ -169,15 +224,16 @@ class Occbin:
         The errors are Dynare's ``err.binding_constraint_j`` / ``err.relax_constraint_j``: the
         ``error_bind`` / ``error_relax`` expressions of the ``occbin_constraints`` block if given,
         otherwise the absolute difference between the two sides of the bind / relax condition."""
-        T = z_levels.shape[0]
-        binding, relax = np.zeros((T, self.k), bool), np.zeros((T, self.k), bool)
-        eb, er = np.zeros((T, self.k)), np.zeros((T, self.k))
-        args = (z_levels, self.params, self.ys)
-        for j, (bind, ebind, rel, erel) in enumerate(self._cons):
-            binding[:, j] = np.broadcast_to(np.asarray(bind(*args), float) != 0, (T,))
-            eb[:, j] = np.broadcast_to(np.asarray(ebind(*args), float), (T,))
-            relax[:, j] = ~binding[:, j] if rel is None else np.broadcast_to(np.asarray(rel(*args), float) != 0, (T,))
-            er[:, j] = np.broadcast_to(np.asarray(erel(*args), float), (T,))
+        T, k = z_levels.shape[0], self.k
+        binding, relax = np.empty((T, k), bool), np.empty((T, k), bool)
+        eb, er = np.empty((T, k)), np.empty((T, k))
+        params, ys = self.params, self.ys
+        for j, ev in enumerate(self._cons):
+            ib, e_b, ir, e_r = ev(z_levels, params, ys)
+            binding[:, j] = ib
+            eb[:, j] = e_b
+            relax[:, j] = ~binding[:, j] if ir is None else ir
+            er[:, j] = e_r
         return binding, relax, eb, er
 
     # ---------------------------------------------------------------- path for a given guess
@@ -188,40 +244,85 @@ class Occbin:
         return int(ch[-1]) + 2 if len(ch) else 1
 
     def tmax(self, indicator) -> int:
-        """Dynare's ``Tmax = max(regime_start(end)) - 1``: last period of the last binding regime."""
-        return max(self.last_regime_start(indicator[:, j]) for j in range(self.k)) - 1
+        """Dynare's ``Tmax = max(regime_start(end)) - 1``: last period of the last binding regime, i.e. the last
+        row at which any column changes, plus one (0 when nothing changes)."""
+        rows = np.flatnonzero((indicator[1:] != indicator[:-1]).any(axis=1))
+        return int(rows[-1]) + 1 if len(rows) else 0
+
+    # Budget (bytes) of the memoised rules per Occbin object.  The memo is only a cache: when the budget is reached no further rule is
+    # stored and the rest of the recursion is computed as before (bit for bit the same values).  Ordinary runs need at most ~2,600 nodes
+    # (about 15 MB; NKM estimation); 384 MiB is ~27 times that and bounds the pathological case (232,740 nodes, 1.3 GB, at extreme
+    # parameter vectors).  Set to 0 to switch the memo off.
+    rule_memo_bytes = 384 * 2 ** 20
 
     def rules(self, indicator: np.ndarray, Tmax: int | None = None):
-        """Time-varying rules y_t = T_t y_{t-1} + R_t u_t + C_t for t = 1..Tmax (list of tuples)."""
+        """Time-varying rules y_t = T_t y_{t-1} + R_t u_t + C_t for t = 1..Tmax (list of tuples).
+
+        The rule of period i depends on the regimes of periods i..Tmax only, so rules are memoised in a trie keyed
+        from the end of the guess (node: parent node and regime code of the period).  Every rule is computed once
+        per Occbin instance, by the recursion step below, and the memoised values are the ones a fresh recursion
+        produces bit for bit.  The arrays are shared between calls: do not modify them."""
         if Tmax is None:
             Tmax = self.tmax(indicator)
-        n, out = self.n, [None] * Tmax
-        T_next, C_next = self.P, np.zeros(n)
+        if Tmax == 0:
+            return []
+        k = self.k
+        if "_rule_trie" not in self.__dict__:
+            self._rule_trie = {}                      # (parent node, regime code) -> node
+            self._rule_node = [(self.P, None, np.zeros(self.n))]   # node -> rule; node 0 is the reference rule
+            self._rule_weights = 1 << np.arange(k)
+            self._rule_bytes = 0                      # bytes held by the memoised rules (nodes beyond node 0)
+        trie, nodes = self._rule_trie, self._rule_node
+        codes = (indicator[:Tmax] @ self._rule_weights).tolist()
+        # Dynare takes the regime of the last binding period from the guess for two constraints (10, 11, else 01)
+        # and as "binding" for one constraint
+        codes[-1] = 1 if k == 1 else (codes[-1] or 2)
+        out = [None] * Tmax
+        node = 0
         for i in range(Tmax - 1, -1, -1):
-            reg = tuple(bool(b) for b in indicator[i])
-            if i == Tmax - 1:
-                # Dynare takes the regime of the last binding period from the guess for two
-                # constraints (10, 11, else 01) and as "binding" for one constraint
-                reg = (True,) if self.k == 1 else (reg if any(reg) else (False, True))
-            C, B, A, J, D = self.regime_matrices(reg)
-            sol = -np.linalg.solve(B + A @ T_next, np.column_stack([C, J, A @ C_next + D]))
-            T_next, R, C_next = sol[:, :n], sol[:, n:n + self.n_exo], sol[:, -1]
-            out[i] = (T_next, R, C_next)
+            child = trie.get((node, codes[i])) if node is not None else None
+            if child is None:
+                T_next, _, C_next = nodes[node] if node is not None else rule
+                reg = tuple(bool(codes[i] >> j & 1) for j in range(k))
+                C, B, A, J, D = self.regime_matrices(reg)
+                n = self.n
+                sol = -np.linalg.solve(B + A @ T_next, np.column_stack([C, J, A @ C_next + D]))
+                rule = (np.ascontiguousarray(sol[:, :n]), np.ascontiguousarray(sol[:, n:n + self.n_exo]), sol[:, -1].copy())
+                if node is not None and self._rule_bytes + sum(a.nbytes for a in rule) <= self.rule_memo_bytes:
+                    nodes.append(rule)
+                    self._rule_bytes += sum(a.nbytes for a in rule)
+                    child = trie[(node, codes[i])] = len(nodes) - 1
+                else:                                  # budget reached: compute as the code before the memo did, store nothing
+                    node, out[i] = None, rule
+                    continue
+            node = child
+            out[i] = nodes[node]
         return out
 
     def path(self, indicator: np.ndarray, init: np.ndarray, shock: np.ndarray, Tmax: int | None = None):
         """Deviations from steady state for len(indicator) periods given a regime guess."""
         rules = self.rules(indicator, Tmax)
-        N = indicator.shape[0]
+        N, nr = indicator.shape[0], len(rules)
         z = np.empty((N, self.n))
-        y = init
-        for t in range(N):
-            if t < len(rules):
-                T, R, C = rules[t]
-                y = T @ y + C + (R @ shock if t == 0 else 0.0)
-            else:
-                y = self.P @ y + (self.Q @ shock if t == 0 else 0.0)
-            z[t] = y
+        if N == 0:
+            return z, rules
+        P, dot = self.P, np.dot
+        if nr:
+            T, R, C = rules[0]
+            row = dot(T, init)
+            row += C
+            row += dot(R, shock)
+        else:
+            row = dot(P, init)
+            row += dot(self.Q, shock)
+        z[0] = row
+        for t in range(1, min(nr, N)):
+            T, _R, C = rules[t]
+            row = z[t]
+            dot(T, z[t - 1], out=row)
+            row += C
+        for t in range(max(nr, 1), N):               # beyond the last rule: the reference rule, allocation free
+            dot(P, z[t - 1], out=z[t])
         return z, rules
 
     @staticmethod
@@ -247,12 +348,86 @@ class Occbin:
                 bi[a:b, j] = bool(regime[ir])
         return bi
 
+    # ---------------------------------------------------------------- order 2 / cubature (obc_method='news')
+    def _simulate_ho(self, shocks, periods, check_ahead_periods, max_check_ahead_periods, init, exo_pos, obc_horizon, obc_selection,
+                     obc_formulation, obc_order, obc_cubature, pou, qmc_level, regions, check_ahead, mdiag, milp, ftol, utol, umin,
+                     uptol, urun) -> OccbinResult:
+        """``Occbin.simulate(obc_method='news', obc_order=2 / obc_cubature=True)``: ``HigherOrderNews`` (see ``simulate``)."""
+        from .obc_ho import HigherOrderNews, RUN_START
+        name = "obc_horizon"
+        order, cubature = _op.parse_order(obc_order), _op.parse_flag(obc_cubature, "obc_cubature")
+        if obc_formulation == "hybrid":
+            raise ValueError("obc_formulation='hybrid' is not available with obc_order=2 or obc_cubature: use 'auto', 'lcp' or 'regime'")
+        if obc_selection != "occbin":
+            raise ValueError(f"obc_selection={obc_selection!r} is not implemented with obc_order=2 or obc_cubature (only 'occbin')")
+        horizon = _op.parse_int(obc_horizon, name)
+        ca = _op.parse_int(check_ahead, "obc_check_ahead", 0) if check_ahead is not None else \
+            (int(check_ahead_periods) if check_ahead_periods != 200 else 40)
+        ca = int(min(ca, max_check_ahead_periods if max_check_ahead_periods is not None else np.inf, 400))
+        opts = dict(
+            periods_of_uncertainty=_op.parse_int(pou, "obc_periods_of_uncertainty"), qmc_level=_op.parse_int(qmc_level, "obc_qmc_level", 0),
+            regions=_op.parse_regions(regions), m_diagnostic=_op.parse_mdiag(mdiag),
+            cubature_milp_time_limit=_op.parse_nothing_or(lambda a: _op.parse_float(a, "obc_cubature_milp_time_limit"), milp,
+                                                          "obc_cubature_milp_time_limit"),
+            cubature_failure_tolerance=_op.parse_float(ftol, "obc_cubature_failure_tolerance", 0.0, 1.0, open_hi=True),
+            cubature_undecided_tolerance=_op.parse_float(utol, "obc_cubature_undecided_tolerance", 0.0, 1.0, open_hi=True),
+            cubature_undecided_min_points=_op.parse_int(umin, "obc_cubature_undecided_min_points", 0),
+            cubature_undecided_period_tolerance=_op.parse_nothing_or(
+                lambda a: _op.parse_float(a, "obc_cubature_undecided_period_tolerance", 0.0, 1.0, open_hi=True), uptol,
+                "obc_cubature_undecided_period_tolerance"),
+            cubature_undecided_run_start=RUN_START if urun is None else _op.parse_int(urun, "obc_cubature_undecided_run_start", 0))
+        if opts["cubature_failure_tolerance"] > 0 and not cubature:
+            raise ValueError("obc_cubature_failure_tolerance > 0 needs obc_cubature=True")
+        n, n_exo, m = self.n, self.n_exo, self.model
+        shocks_in = np.atleast_2d(np.asarray(shocks, float))
+        exo_idx = tuple(range(n_exo)) if exo_pos is None else \
+            tuple(m._ix[p] if isinstance(p, str) else int(p) for p in np.atleast_1d(np.asarray(exo_pos, dtype=object)))
+        if shocks_in.shape[1] != len(exo_idx):
+            raise ValueError(f"shocks have {shocks_in.shape[1]} columns but exo_pos selects {len(exo_idx)} shocks")
+        S = shocks_in.shape[0]
+        n_periods = max(int(periods), S)
+        sh = np.zeros((n_periods, n_exo))                    # every period is solved: periods after the shocks are zero realisations
+        sh[:S, list(exo_idx)] = shocks_in
+        key = (horizon, ca, order, cubature, obc_formulation, tuple(sorted((k, str(v)) for k, v in opts.items())))
+        cache = self.__dict__.setdefault("_news_ho", {})
+        if key not in cache:
+            cache[key] = HigherOrderNews(m, order=order, horizon=horizon, check_ahead=ca, params=self.params, cubature=cubature,
+                                         obc_formulation=obc_formulation, **opts)
+        h = cache[key]
+        h.stats.update({k: 0 for k in h.stats})
+        y0 = None if init is None or np.size(init) == 0 else np.asarray(init, float).ravel() + self.ys   # init: deviations; h wants levels
+        r = h.simulate(sh, init=y0)
+        T = h.T
+        nw = len(h.rb.cols) if hasattr(h, "rb") else h.n_c
+        block_con = [jj for jj, _ in h.rb.cols] if hasattr(h, "rb") else list(range(h.n_c))
+        history = []
+        for t in range(n_periods):
+            w = r["wedges"][t]
+            tol = 1e-9 * max(1.0, float(np.abs(w).max())) if w.any() else 0.0
+            flags = np.zeros((self.k, T), np.int64)
+            for b in range(nw):
+                flags[block_con[b]] |= (w[b * T:(b + 1) * T] > tol).astype(np.int64)
+            history.append([self.map_regime(flags[c]) if flags[c].any() else ([0], [1]) for c in range(self.k)])
+        linear = r["without_bound"]
+        res = OccbinResult(piecewise=r["with_bound"], linear=linear, shocks=shocks_in, regime_history=history, ys=self.ys, exo_pos=exo_idx)
+        res.news = dict(method="news", order=order, cubature=cubature, formulation=getattr(h, "formulation", "lcp"), solver="ho",
+                        horizon=T, selection="occbin", wedges=r["wedges"], relevant=r["relevant"], dropped=r["dropped"],
+                        dropped_a=r["dropped_a"], dropped_b=r["dropped_b"], dropped_c=r["dropped_c"], run_relevant=r["run_relevant"],
+                        run_dropped_bc=r["run_dropped_bc"], run_share=r["run_share"], cubature_points=h.stats.get("cubature_points", 0),
+                        relevant_points=h.stats.get("relevant_points", 0), check_ahead=ca, regions=opts["regions"])
+        return res
+
     # ---------------------------------------------------------------- simulation
     def simulate(self, shocks, periods=100, check_ahead_periods=200, maxit=30, init=None,
                  curb_retrench=False, *, periodic_solution=False, periodic_solution_threshold=1,
                  periodic_solution_strict=True, init_regime=None, init_binding_indicator=None,
                  max_check_ahead_periods=np.inf, reset_check_ahead_periods_in_new_period=False,
-                 reset_regime_in_new_period=False, exo_pos=None, algo_truncation=1) -> OccbinResult:
+                 reset_regime_in_new_period=False, exo_pos=None, algo_truncation=1,
+                 obc_method="occbin", obc_horizon=40, obc_selection="occbin", obc_formulation="auto",
+                 obc_order=1, obc_cubature=False, obc_periods_of_uncertainty=16, obc_qmc_level=11, obc_cubature_regions="all",
+                 obc_check_ahead=None, obc_m_diagnostic="s", obc_cubature_milp_time_limit=None, obc_cubature_failure_tolerance=0.0,
+                 obc_cubature_undecided_tolerance=0.005, obc_cubature_undecided_min_points=3,
+                 obc_cubature_undecided_period_tolerance=None, obc_cubature_undecided_run_start=None) -> OccbinResult:
         """Piecewise-linear simulation under a sequence of unanticipated shocks (Dynare's
         ``occbin.solver`` with the ``simul`` options, defaults as in ``set_default_options.m``).
 
@@ -267,7 +442,79 @@ class Occbin:
         0/1 array: the initial guess for the first shock period.
 
         Failures raise OccbinError whose ``error_flag`` is Dynare's (310-313); see OccbinError.
+
+        ``obc_method`` selects the solution method: ``'occbin'`` (default, everything above) or ``'news'`` (``'minnorm'``, JDyn's name, is ``'news'`` with ``obc_selection='min_wedge'``)
+        (news shocks: a linear complementarity problem, ``pydyn.obc.NewsOBC``, when every constraint is one
+        complementary pair, otherwise the general regime formulation ``pydyn.obc.RegimeOBC``; ``obc_horizon``
+        is the number of periods in which wedges may be non-zero and ``check_ahead_periods`` the further
+        periods checked, capped at 400).  ``obc_selection`` (with ``'news'`` only): which solution to return when a
+        state has several (a one-constraint model): ``'occbin'`` (default: the one the guess-and-verify / active-set
+        iteration reaches), ``'shortest'``, ``'longest'`` (fewest, most binding periods among the single-spell
+        solutions) or ``'min_wedge'`` (smallest sum of squared wedges); see ``NewsOBC.simulate``.  The OccBin-specific options (regime guesses, periodic solutions, ``maxit``,
+        ``curb_retrench``) do not apply to ``'news'`` and are refused if set.
+
+        ``obc_formulation`` (with ``'news'`` only): ``'auto'`` (default: the LCP when every constraint is one exactly complementary pair,
+        otherwise, including pairs that are only approximately complementary, the regime formulation), ``'lcp'`` (refused unless every constraint is one complementary pair), ``'regime'``
+        (``RegimeOBC``: regime sequences accepted by OccBin's own test in levels; any model), ``'hybrid'`` (the LCP, kept only if its regime
+        sequence passes OccBin's test in levels over the whole anticipated path, else ``RegimeOBC`` for that period; one-pair models only).
+        It matters for constraints flagged ``approx`` (the condition and the linearised equation differ by a small term): there the LCP
+        and OccBin can pick different regimes at a knife-edge period (docs/OBC_ESTIMATION.md, 'Approx-class constraints').
+
+        Higher order (``obc_method='news'`` only): ``obc_order=2`` and / or ``obc_cubature=True`` simulate with
+        ``pydyn.obc_ho.HigherOrderNews`` (``HigherOrderRegime`` for the regime formulation; ``obc_formulation='hybrid'`` is refused), DynareOBC's
+        loop: every one of the ``periods`` periods is solved (a period after the last shock is a zero realisation, not a continuation),
+        ``piecewise`` is the simulation with the bound, ``linear`` the pruned simulation without it, ``regime_history`` marks the periods with
+        positive wedges, and ``res.news`` carries ``wedges`` and per period ``relevant``, ``dropped``, ``dropped_a/b/c`` (cubature points), the running
+        totals and ``cubature_points`` / ``relevant_points`` of the run.  ``obc_periods_of_uncertainty``, ``obc_qmc_level``, ``obc_cubature_regions``
+        (``'all'`` or k), ``obc_cubature_milp_time_limit``, ``obc_cubature_failure_tolerance`` and the ``obc_cubature_undecided_*`` options are those of
+        ``HigherOrderNews`` (docs/OBC_CUBATURE_FAILURES.md) and have an effect with ``obc_cubature=True`` only; ``obc_m_diagnostic`` (``'s'``, ``'full'``,
+        ``False``) is the LCP's M-matrix test.  ``obc_check_ahead`` is the number of periods checked beyond the horizon (default: an explicit
+        ``check_ahead_periods``, else 40).  The same options are the native mod-file lines ``options_.occbin.obc_order = 2;`` etc. (``mod_options``).
+        Refused: ``obc_order=3``, a higher-order option with ``obc_method='occbin'``, ``obc_selection`` other than ``'occbin'``, OccBin's regime options
+        (as for order 1), ``obc_cubature_failure_tolerance > 0`` without cubature, and invalid values.
         """
+        obc_method, obc_selection = canonical_obc(obc_method, obc_selection)
+        if obc_selection not in OBC_SELECTIONS:
+            raise ValueError(f"unknown obc_selection {obc_selection!r}: use one of {', '.join(map(repr, OBC_SELECTIONS))}")
+        if obc_method == "occbin" and (_op.parse_order(obc_order) != 1 or _op.parse_flag(obc_cubature, "obc_cubature")):
+            raise ValueError("obc_order=2 and obc_cubature need obc_method='news'")
+        if obc_method == "occbin" and obc_selection != "occbin":
+            raise ValueError(f"obc_selection={obc_selection!r} needs obc_method='news': OccBin's own solver returns "
+                             "the solution that its guess-and-verify iteration reaches")
+        if obc_method != "occbin":
+            if obc_method != "news":
+                raise ValueError(f"unknown obc_method {obc_method!r}: use 'occbin' or 'news'")
+            if (init_regime is not None or init_binding_indicator is not None or periodic_solution
+                    or curb_retrench or reset_regime_in_new_period):
+                raise ValueError("init_regime, init_binding_indicator, periodic_solution, curb_retrench and "
+                                 "reset_regime_in_new_period are OccBin options and do not apply to obc_method='news'")
+            from .obc import NewsOBC, RegimeOBC, constraint_objects
+            from .obc import HybridOBC
+            if obc_formulation not in ("auto", "lcp", "regime", "hybrid"):
+                raise ValueError(f"unknown obc_formulation {obc_formulation!r}: use 'auto', 'lcp', 'regime' or 'hybrid'")
+            _op.parse_regions(obc_cubature_regions)                      # validated whether or not cubature is on
+            if (_op.parse_float(obc_cubature_failure_tolerance, "obc_cubature_failure_tolerance", 0.0, 1.0, open_hi=True) > 0
+                    and not _op.parse_flag(obc_cubature, "obc_cubature")):
+                raise ValueError("obc_cubature_failure_tolerance > 0 needs obc_cubature=True")
+            if _op.parse_order(obc_order) != 1 or _op.parse_flag(obc_cubature, "obc_cubature"):
+                return self._simulate_ho(shocks, periods, check_ahead_periods, max_check_ahead_periods, init, exo_pos, obc_horizon,
+                                         obc_selection, obc_formulation, obc_order, obc_cubature, obc_periods_of_uncertainty,
+                                         obc_qmc_level, obc_cubature_regions, obc_check_ahead, obc_m_diagnostic,
+                                         obc_cubature_milp_time_limit, obc_cubature_failure_tolerance,
+                                         obc_cubature_undecided_tolerance, obc_cubature_undecided_min_points,
+                                         obc_cubature_undecided_period_tolerance, obc_cubature_undecided_run_start)
+            key = (int(obc_horizon), int(min(check_ahead_periods, 400))) + (() if obc_formulation == "auto" else (obc_formulation,))
+            cache = self.__dict__.setdefault("_news", {})
+            if key not in cache:
+                # one complementary pair per constraint: Holden's LCP; otherwise the general regime formulation
+                cos = constraint_objects(self)
+                lcp = all(c.cls == "complementarity" for c in cos)
+                exact = lcp and all(c.approx == 0.0 for c in cos)      # 'auto': approximate pairs go to the regime formulation
+                if obc_formulation in ("lcp", "hybrid") and not lcp:
+                    raise ValueError(f"obc_formulation={obc_formulation!r} needs every constraint to be one complementary pair; use 'auto' or 'regime'")
+                cls = {"auto": NewsOBC if exact else RegimeOBC, "lcp": NewsOBC, "regime": RegimeOBC, "hybrid": HybridOBC}[obc_formulation]
+                cache[key] = cls(self, horizon=key[0], check_ahead=key[1])
+            return cache[key].simulate(shocks, periods=periods, init=init, exo_pos=exo_pos, selection=obc_selection)
         k, n, n_exo, m = self.k, self.n, self.n_exo, self.model
         shocks_in = np.atleast_2d(np.asarray(shocks, float))
         if exo_pos is None:
@@ -478,6 +725,10 @@ class Occbin:
             if key in o:
                 v = o[key]
                 out[kw] = (str(v).lower() == "true") if typ is bool and isinstance(v, str) else typ(v)
+        # options_.occbin.obc_* = ...; (native lines of the .mod file: the preprocessor rejects unknown options of
+        # occbin_setup / occbin_solver): obc_method, obc_horizon, obc_selection, obc_formulation, obc_order, obc_cubature, ...
+        # (pydyn.obc_options.SIMULATION_FIELDS); invalid values are errors
+        out.update(_op.native_options(self.model))
         return out
 
     def run(self, **overrides) -> OccbinResult:

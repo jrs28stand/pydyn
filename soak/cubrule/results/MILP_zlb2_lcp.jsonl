@@ -1,0 +1,3 @@
+{"model": "zlb2", "lcp": true, "level": 11, "limit": 0.0, "ms_per_period": 125.59, "relevant": 106927, "a": 0, "b": 204, "c": 0, "batch_fail": 204, "search_solved": null}
+{"model": "zlb2", "lcp": true, "level": 11, "limit": 0.02, "ms_per_period": 128.33, "relevant": 106927, "a": 0, "b": 204, "c": 0, "batch_fail": 204, "search_solved": null}
+{"model": "zlb2", "lcp": true, "level": 11, "limit": 0.1, "ms_per_period": 126.22, "relevant": 106927, "a": 0, "b": 204, "c": 0, "batch_fail": 204, "search_solved": null}

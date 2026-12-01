@@ -1,0 +1,2 @@
+{"model": "bf", "lcp": false, "level": 11, "T": 12, "ms_skip": 96.3, "ms_01": 1398.8, "dropped_skip": 139, "dropped_01": 138, "by_class_skip": [0, 0, 139], "by_class_01": [0, 0, 138], "max_path_diff": 1.2155091932031237e-05, "cubature_effect": 0.04003662730917833}
+{"model": "sw", "lcp": false, "level": 9, "T": 4, "ms_skip": 1609.3, "ms_01": 1960.6, "dropped_skip": 1476, "dropped_01": 1470, "by_class_skip": [1304, 144, 28], "by_class_01": [1305, 144, 21], "max_path_diff": 0.10215365408463839, "cubature_effect": 2.6075227913755623}
