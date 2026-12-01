@@ -35,10 +35,9 @@ X/YLimitMethod), figure (Name, Position, Color), legend (Location, Box, Visible,
 `plot` of a `dseries` follows `@dseries/plot.m`: one variable = `plot(o.data, args...)`; several = all columns (extra arguments are not
 interpreted, with a warning appended to the results' `warnings` list); then `axis tight` and integer x ticks whose labels are the first dates
 (`strings(o.dates(1:k))`). Two dseries: aligned on the union of the samples, second against first; both must have the same number of
-variables and observations (Dynare's error messages). **Dynare quirk, reproduced on purpose:** the labels are the *first k dates*
-whatever the tick positions are, so with ticks at 5, 10, 15 the labels are dates 1, 2, 3. The tick positions are matplotlib's integer
-ticks (Octave's come from its toolkit). If the coordinator prefers correct labels, it is a one-line change in `mlgfx_render._draw_axes`
-(`xdates`).
+variables and observations (Dynare's error messages). **Dynare bug, corrected:** `@dseries/plot.m` labels the ticks with the *first k dates* whatever their positions (ticks at 5, 10, 15
+read dates 1, 2, 3). pydyn labels tick v with observation v; `pydyn.dynare(..., replicate_dynare_bugs=True)` reproduces Dynare's labels
+(README, "Dynare bugs pydyn corrects"). The tick positions are matplotlib's integer ticks (Octave's come from its toolkit).
 
 ## What is refused, and where
 
@@ -99,7 +98,7 @@ the three forecast lines. No Dynare test file uses `print`/`saveas`/`savefig`.
 
 * Octave has no graphics toolkit here, so nothing graphical could be compared with Octave's output; the semantics rest on the `.m` sources
   of Octave 8.4 and the data checks in the tests, not on images. Line widths are drawn twice as wide in points as Octave's units (0.5 default).
-* Tick positions and automatic limits are matplotlib's. The dseries tick-label quirk above.
+* Tick positions and automatic limits are matplotlib's.
 * `subplot` spacing is matplotlib's constrained layout, not Octave's margins; `axes('Position', ...)` and `subplot(..., 'Position')` are refused.
 * Not done: `plotyy`, `yyaxis`, 3-D plots, `contour`, `errorbar`, images (`imagesc`), `findobj`/`findall`, `text` with a vector of positions,
   `axes(...)` creation with properties, `colorbar`/`annotation`, `gtext`, UI objects.

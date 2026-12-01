@@ -933,7 +933,11 @@ def _plot_dseries(I, g, ax, a, nout, who):
         hs = _plot_args(g, ax, [o.data], who)
     r = g.rec[ax]
     r["limmethod"] = "tight"                                           # axis tight
-    r["xdates"] = [str(d) for d in o.dates_list()]                     # integer ticks labelled with the first dates (Dynare's code)
+    r["xdates"] = [str(d) for d in o.dates_list()]                     # integer ticks labelled with dates
+    # Dynare's @dseries/plot.m labels the ticks with the first k dates whatever their positions (a bug); pydyn labels tick v
+    # with observation v unless pydyn.dynare(..., replicate_dynare_bugs=True)
+    res = getattr(I, "res", None)
+    r["xdates_dynare_bug"] = bool(getattr(getattr(res, "model", None), "_replicate_dynare_bugs", False))
     r["decorated"] = True
     return _ret_handles(hs, nout)
 

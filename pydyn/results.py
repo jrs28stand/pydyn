@@ -1319,7 +1319,7 @@ class Results(_Core, _FunctionsMixin, EstimationMixin, BackwardMixin, ExtendedPa
 
 def dynare(mod_file, *, shocks=None, seed=None, preprocessor=None, functions=None, steady_state_fn=None,
            run=True, nograph=True, nosave=False, steady_state_reuse=True, parallel_workers=None,
-           heteroskedastic_steady_state_gain=False) -> Results:
+           heteroskedastic_steady_state_gain=False, replicate_dynare_bugs=False) -> Results:
     """Run a .mod file as Dynare does and return its workspace (:class:`Results`: ``M_``, ``options_``, ``oo_``).
 
     ``mod_file`` is a path (the preprocessor runs on it, as ``pydyn.run_preprocessor`` does) or the folder of
@@ -1338,6 +1338,9 @@ def dynare(mod_file, *, shocks=None, seed=None, preprocessor=None, functions=Non
     ``heteroskedastic_steady_state_gain`` (pydyn extension, default false as in Dynare): with ``heteroskedastic_filter``,
     let the Kalman filter switch to its steady-state gain once the shock variances stay constant to the end of the
     sample; faster, and the likelihood moves by the ``riccati_tol`` approximation.
+    ``replicate_dynare_bugs`` (pydyn extension, default false): where pydyn corrects a known bug of Dynare 7.2, reproduce
+    Dynare's output instead (the list is in README, "Dynare bugs pydyn corrects"): the smoother's ``kalman_algo=3`` diffuse
+    recursion and ``filter_initial_state`` period 0, and the date labels of ``plot`` of a ``dseries``.
 
     Raises :class:`ResultsError` where Dynare would stop with an error (``error()`` in a MATLAB line, a failed
     solution) and where pydyn cannot run a statement or MATLAB line faithfully."""
@@ -1353,6 +1356,7 @@ def dynare(mod_file, *, shocks=None, seed=None, preprocessor=None, functions=Non
     model._steady_state_reuse = bool(steady_state_reuse)
     model._parallel_workers = parallel_workers
     model._heteroskedastic_steady_state_gain = bool(heteroskedastic_steady_state_gain)
+    model._replicate_dynare_bugs = bool(replicate_dynare_bugs)
     res = Results(model, mod_path, shocks=shocks, seed=seed, nograph=nograph)
     res.nosave = nosave
     return res.run() if run else res

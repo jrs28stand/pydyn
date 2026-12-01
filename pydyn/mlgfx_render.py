@@ -241,7 +241,11 @@ def _draw_axes(g, h, r, ax, col, Polygon, MaxNLocator, mono):
         lo, hi = ax.get_xlim()
         t = [v for v in MaxNLocator(integer=True).tick_values(lo, hi) if lo <= v <= hi and v == int(v)]
         ax.set_xticks(t)
-        ax.set_xticklabels(r["xdates"][:len(t)])
+        d = r["xdates"]
+        if r.get("xdates_dynare_bug"):                 # @dseries/plot.m: the first len(t) dates, whatever the tick positions
+            ax.set_xticklabels(d[:len(t)])
+        else:                                          # tick v is observation v (1-based)
+            ax.set_xticklabels([d[int(v) - 1] if 1 <= v <= len(d) else "" for v in t])
     if r["grid"]:
         ax.grid(True)
         if r["minorgrid"]:

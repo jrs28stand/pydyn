@@ -204,6 +204,21 @@ Also: `mode_compute=7` (Octave's `fminsearch`), `bayesian_irf`, `moments_varendo
 (CMA-ES; GPL-3.0-or-later, so portable, but not yet ported), `load_mh_file`, `mh_recover`, `trace_plot` statements.
 Validation: `tests/test_results.py` against `reference/oo/*.mat` (Dynare 7.2 under Octave 8.4).
 
+### Dynare bugs pydyn corrects
+
+Where Dynare 7.2 has a known bug, pydyn gives the corrected result by default; `pydyn.dynare(..., replicate_dynare_bugs=True)`
+(or `replicate_dynare_bugs=True` to `pydyn.smoother.smooth`) reproduces Dynare's output instead. The list:
+
+- Multivariate diffuse smoother (`kalman_algo=3`) when a period in the diffuse phase has no observation or a zero `F_inf`: Dynare drops
+  terms of the backward recursion, so its output breaks the transition equation and differs from its own univariate smoother. pydyn uses
+  the textbook recursion (equal to Dynare's `kalman_algo=4`).
+- `filter_initial_state`: Dynare centres the smoothed period-0 state on `T a` instead of the prescribed `a` (later periods unaffected).
+- `plot` of a `dseries`: `@dseries/plot.m` labels the integer x ticks with the first k dates whatever their positions (ticks at 4, 8, 12
+  read 2000Q1, 2000Q2, 2000Q3). pydyn labels tick v with observation v.
+
+Other Dynare behaviour that pydyn reproduces on purpose, without a switch, is listed with the module that does it (e.g.
+`pydyn/posterior_moments.py`).
+
 ## Dynare's shipped examples
 
 `tests/test_examples.py` loads Dynare 7.2's example `.mod` files unedited and compares with Dynare's

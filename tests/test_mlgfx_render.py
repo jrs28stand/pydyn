@@ -256,6 +256,34 @@ def test_dseries_plot_single_and_dates():
     assert len(F[2].axes[0].lines) == 2 and np.allclose(xy(F[2].axes[0].lines[1])[1], [2, 4, 7])
 
 
+def test_dseries_tick_labels_follow_positions_unless_replicating_dynare_bug():
+    """@dseries/plot.m labels the integer ticks with the first k dates whatever their positions (a Dynare bug); pydyn labels
+    tick v with observation v, and reproduces Dynare's labels under pydyn.dynare(..., replicate_dynare_bugs=True)."""
+    I, F = figs("a = dseries((1:40)', dates('2000Q1'), 'x'); figure; plot(a);")
+    ax = F[1].axes[0]
+    ticks = [int(v) for v in ax.get_xticks()]
+    assert ticks[0] > 1                                                       # spaced ticks, so the two rules differ
+    q = lambda v: f"{2000 + (v - 1) // 4}Q{(v - 1) % 4 + 1}"                  # noqa: E731 - observation v of 2000Q1..
+    assert [t.get_text() for t in ax.get_xticklabels()] == [q(v) for v in ticks]
+    for r in I._gstate.rec.values():
+        if isinstance(r, dict) and r.get("xdates"):
+            r["xdates_dynare_bug"] = True
+    ax = mlgfx.render_all(I)[1].axes[0]
+    assert [t.get_text() for t in ax.get_xticklabels()] == [q(v) for v in range(1, len(ticks) + 1)]
+
+
+def test_replicate_dynare_bugs_reaches_the_smoother_default():
+    from pydyn import smoother
+
+    class _M:
+        statements = []
+    m = _M()
+    assert smoother._resolve_options(m, {})["replicate_dynare_bugs"] is False
+    m._replicate_dynare_bugs = True
+    assert smoother._resolve_options(m, {})["replicate_dynare_bugs"] is True
+    assert smoother._resolve_options(m, {"replicate_dynare_bugs": False})["replicate_dynare_bugs"] is False
+
+
 def test_dseries_plot_with_line_spec_and_two_series():
     I, F = figs("a = dseries([1 2 3]', dates('2000Q1'), 'x'); c = dseries([4 5 7]', dates('2000Q2'), 'y'); figure; plot(a, 'r--'); figure; plot(a, c, 'o');")
     l = F[1].axes[0].lines[0]

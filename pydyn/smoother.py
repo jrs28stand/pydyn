@@ -117,6 +117,8 @@ def _resolve_options(model, user, extra_statements=()):
     opts = dict(_DEFAULTS)
     from_file = _statement_options(model, _STATEMENTS + tuple(extra_statements))
     opts.update({k: v for k, v in from_file.items() if k in _DEFAULTS})
+    # pydyn.dynare(..., replicate_dynare_bugs=True) sets the default for every smoother call of the run
+    opts["replicate_dynare_bugs"] = bool(getattr(model, "_replicate_dynare_bugs", False))
     # options_.noprint is set by the noprint/print options of any statement (stoch_simul, ...), and
     # decides whether a stochastic singularity stops the smoother (print_info)
     for st in getattr(model, "statements", []):
