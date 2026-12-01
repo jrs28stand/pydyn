@@ -1081,6 +1081,7 @@ class _FunctionsMixin:
             "perfect_foresight_solver": self.fn_command("perfect_foresight_solver"),
             "occbin_solver": self.fn_command("occbin_solver"),
             "isfield": self.fn_isfield,
+            "csminwel1": self.fn_csminwel1, "__pydyn_objective__": self.fn___pydyn_objective__,
             "occbin_unpack_simulations": self.fn_unpack_simulations,
             "occbin_forecast": self.fn_occbin_forecast,
             "resol": self.fn_resol,

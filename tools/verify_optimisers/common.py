@@ -52,4 +52,9 @@ def prepare_scratch(test, scratch):
         for f in (SRC / "tests" / d).iterdir():
             if f.is_file():
                 shutil.copy(f, scratch / "tests" / d / f.name)
+    par = Path(test).parent.parent                      # data files of the parent folder (datafile='../fsdat_simul')
+    if str(par) != ".":
+        for f in (SRC / "tests" / par).iterdir():
+            if f.is_file() and f.suffix in (".m", ".mat", ".csv", ".xls", ".xlsx", ".inc"):
+                shutil.copy(f, scratch / "tests" / par / f.name)
     return scratch / "tests" / (test + ".mod")

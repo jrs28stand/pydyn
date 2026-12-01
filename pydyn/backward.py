@@ -187,8 +187,42 @@ def simulate(model, endo0, exo0, T, innovations, params, ss, o, linear=False, rn
             if log:
                 log(f"Newton failed on iteration i = {it - n0 + 1}: {msg}")
             return BackwardResult(endo[:, :it], exo, True, msg, it - n0 + 1)
+        if algo in (12, 14):
+            z = _polish_recursive(model, y_, z, exo[it], params, ss)
         endo[:, it] = z
     return BackwardResult(endo, exo)
+
+
+def _polish_recursive(model, y_, z, x, params, ss, steps=4):
+    """``solve_algo`` 12 and 14 of ``simul_backward_model``: Dynare *evaluates* the recursive blocks of the preprocessor's block
+    decomposition (``Simulation_Type`` 1: exact up to rounding) and only solves the simultaneous ones with ``dynare_solve``
+    (stopping at ``dynatol.f``).  pydyn's ``dynare_solve`` solves the whole system and stops each Newton iteration as soon as the
+    residual is below ``dynatol.f`` (a recursive equation such as ``log(y) = ...`` was left at a residual of up to 1e-5, 2.9e-14 in
+    Dynare: ``solve_algo_12_14/simul_backward_*``).  A few full Newton steps from there reproduce the evaluated blocks (quadratic
+    convergence) and leave a linear simultaneous block exact, as Dynare's one-step solution does; a step that does not reduce the
+    residual is not taken."""
+    n = model.n_endo
+    z = np.array(z, float)
+
+    def res(v):
+        with np.errstate(all="ignore"):
+            return model.dynamic_resid(np.concatenate([y_, v, np.full(n, np.nan)]), x, params, ss)
+    r = res(z)
+    for _ in range(steps):
+        if not np.all(np.isfinite(r)) or np.max(np.abs(r)) < 1e-15:
+            break
+        try:
+            with np.errstate(all="ignore"):
+                J = model.dynamic_jac(np.concatenate([y_, z, np.full(n, np.nan)]), x, params, ss)[:, n:2 * n]
+                dz = np.linalg.solve(J, r)
+        except np.linalg.LinAlgError:
+            break
+        zn = z - dz
+        rn = res(zn)
+        if not np.all(np.isfinite(rn)) or np.max(np.abs(rn)) >= np.max(np.abs(r)):
+            break
+        z, r = zn, rn
+    return z
 
 
 def _simulate_linear(model, endo, exo, n0, T, params, ss):

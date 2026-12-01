@@ -225,3 +225,14 @@ def test_exist_answers_for_the_reference_octave_mfiles():
         assert float(M._exist(I, [name, "file"], 1)) == 2
     # a name that is not an m-file of the reference installation keeps the interpreter's own answer
     assert "simulannealbnd" not in LiveInterp.reference_mfiles
+
+
+def test_matrix_expression_of_initial_inverse_hessian():
+    """optim=('InitialInverseHessian','eye(9)*.0001'): dynare_minimize_objective.m evals the string (fs2000_4_with_optim)."""
+    from pydyn.estimation import eval_matrix_expression as ev, EstimationError
+    np.testing.assert_array_equal(ev("eye(9)*.0001"), 1e-4 * np.eye(9))
+    np.testing.assert_array_equal(ev("1e-3*eye(2)+[0 1;1 0]"), np.array([[1e-3, 1], [1, 1e-3]]))
+    np.testing.assert_array_equal(ev("diag([1 2 3])./2"), np.diag([.5, 1, 1.5]))
+    np.testing.assert_array_equal(ev("-ones(2,2)'*2"), -2 * np.ones((2, 2)))
+    with pytest.raises(EstimationError, match="evaluates only"):
+        ev("system('x')")

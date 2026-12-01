@@ -84,16 +84,16 @@
   "note": "rho=1 makes a and b free in the steady state (a = a): a continuum of steady states, the solver's path picks the point (a=-0.0035 vs 0); all equations hold at both"
  },
  "deterministic_simulations/homotopy_linearization_condpaths": {
-  "class": "Dynare quirk (probable)",
-  "note": "homotopy runs to a final steady state of magnitude 1e5 (LoggedProductivity=10); relative difference 2e-4 is of the order of the solve_tolf-limited stop (pydyn's own log shows residuals up to 6e-6 accepted at the tolerance); not verified by a residual evaluation at Dynare's point Third round: the initial steady state is now bit-identical to Octave's (dynare_solve's random initial guess is drawn from the run's Octave stream); the final state is chaotic: a 1e-15 perturbation of beta moves it 5-21%."
+  "class": "Dynare quirk (chaotic homotopy path)",
+  "note": "homotopy runs to a final steady state of magnitude 1e5 (LoggedProductivity=10). The initial steady state is bit-identical to Octave's (dynare_solve's random initial guess is drawn from the run's Octave stream); the final state is chaotic in the homotopy: measured in round 3, a 1e-15 perturbation of beta moves it 5-21%. The remaining relative difference to Dynare (2e-4) is therefore far inside what a last-bit difference in any step of the continuation produces, and is of the order of the solve_tolf-limited stop (pydyn's own log shows residuals up to 6e-6 accepted at the tolerance). No residual evaluation at Dynare's point was made: the chaos measurement alone shows the final state is not reproducible to the comparison tolerance."
  },
  "deterministic_simulations/homotopy_marglinearization_condpaths": {
-  "class": "Dynare quirk (probable)",
-  "note": "homotopy runs to a final steady state of magnitude 1e5 (LoggedProductivity=10); relative difference 2e-4 is of the order of the solve_tolf-limited stop (pydyn's own log shows residuals up to 6e-6 accepted at the tolerance); not verified by a residual evaluation at Dynare's point Third round: the initial steady state is now bit-identical to Octave's (dynare_solve's random initial guess is drawn from the run's Octave stream); the final state is chaotic: a 1e-15 perturbation of beta moves it 5-21%."
+  "class": "Dynare quirk (chaotic homotopy path)",
+  "note": "homotopy runs to a final steady state of magnitude 1e5 (LoggedProductivity=10). The initial steady state is bit-identical to Octave's (dynare_solve's random initial guess is drawn from the run's Octave stream); the final state is chaotic in the homotopy: measured in round 3, a 1e-15 perturbation of beta moves it 5-21%. The remaining relative difference to Dynare (2e-4) is therefore far inside what a last-bit difference in any step of the continuation produces, and is of the order of the solve_tolf-limited stop (pydyn's own log shows residuals up to 6e-6 accepted at the tolerance). No residual evaluation at Dynare's point was made: the chaos measurement alone shows the final state is not reproducible to the comparison tolerance."
  },
  "deterministic_simulations/pfwee_homotopy_linearization_condpaths": {
-  "class": "Dynare quirk (probable)",
-  "note": "homotopy runs to a final steady state of magnitude 1e5 (LoggedProductivity=10); relative difference 2e-4 is of the order of the solve_tolf-limited stop (pydyn's own log shows residuals up to 6e-6 accepted at the tolerance); not verified by a residual evaluation at Dynare's point Third round: the initial steady state is now bit-identical to Octave's (dynare_solve's random initial guess is drawn from the run's Octave stream); the final state is chaotic: a 1e-15 perturbation of beta moves it 5-21%."
+  "class": "Dynare quirk (chaotic homotopy path)",
+  "note": "homotopy runs to a final steady state of magnitude 1e5 (LoggedProductivity=10). The initial steady state is bit-identical to Octave's (dynare_solve's random initial guess is drawn from the run's Octave stream); the final state is chaotic in the homotopy: measured in round 3, a 1e-15 perturbation of beta moves it 5-21%. The remaining relative difference to Dynare (2e-4) is therefore far inside what a last-bit difference in any step of the continuation produces, and is of the order of the solve_tolf-limited stop (pydyn's own log shows residuals up to 6e-6 accepted at the tolerance). No residual evaluation at Dynare's point was made: the chaos measurement alone shows the final state is not reproducible to the comparison tolerance."
  },
  "optimal_policy/Ramsey/ramsey_ex_aux": {
   "class": "Dynare quirk",
@@ -103,29 +103,21 @@
   "class": "Dynare quirk",
   "note": "both programs stop their Newton iteration at the default tolerance dynatol.f=1e-5: the stored oo_.deterministic_simulation.error is 6.9e-6 in Dynare and 5.7e-6 in pydyn (rbc_det4: 2.9e-6 vs 1.7e-6), so each path is exact only to that residual and two such paths differ by 5e-5 (2.5e-6 relative to the scale 20); the protocol's 1e-6 for perfect-foresight paths is tighter than the solvers' own stop"
  },
- "solve_algo_12_14/simul_backward_12": {
-  "class": "Dynare quirk (probable)",
-  "note": "simul_backward with solve_algo=12: Dynare's own stored result differs from Dynare's own simul_backward_reference run (same model, default solver) by 4.8e-4, so the paths are solver-tolerance-limited; pydyn's differs from Dynare's 12 run by 1.9e-4 (1.4e-6 relative to 138); the residuals at the two points were not evaluated"
- },
- "solve_algo_12_14/simul_backward_14": {
-  "class": "Dynare quirk (probable)",
-  "note": "simul_backward with solve_algo=14: Dynare's own stored result differs from Dynare's own simul_backward_reference run (same model, default solver) by 4.8e-4, so the paths are solver-tolerance-limited; pydyn's differs from Dynare's 14 run by 1.9e-4 (1.4e-6 relative to 138); the residuals at the two points were not evaluated"
- },
  "solve_algo_12_14/purely_backward_12": {
-  "class": "Dynare quirk (probable)",
-  "note": "purely_backward with solve_algo=12: Dynare's own stored result differs from Dynare's own purely_backward_reference run (same model, default solver) by 4.9e-5 and pydyn's differs from that reference by about the same (4.9e-5), i.e. the paths are solver-tolerance-limited; pydyn's differs from Dynare's 12 run by 2.6e-5 (about 4e-5 relative to a scale of 1.1); residuals at the points were not evaluated"
+  "class": "Dynare quirk (solver tolerance)",
+  "note": "purely_backward with solve_algo=12: Dynare's own stored result differs from Dynare's own purely_backward_reference run (same model, default solver) by 4.9e-5 and pydyn's differs from that reference by about the same (4.9e-5), i.e. the paths are solver-tolerance-limited; pydyn's differs from Dynare's 12 run by 2.6e-5 (about 4e-5 relative to a scale of 1.1); the per-period residuals of the stored paths were evaluated in round 4: about 1e-5 in both programs (both stop at dynatol.f=1e-5), so each path is exact only to that residual and the 2.6e-5 to 4.7e-5 difference is inside it"
  },
  "solve_algo_12_14/purely_backward_14": {
-  "class": "Dynare quirk (probable)",
-  "note": "purely_backward with solve_algo=14: Dynare's own stored result differs from Dynare's own purely_backward_reference run (same model, default solver) by 4.9e-5 and pydyn's differs from that reference by about the same (4.9e-5), i.e. the paths are solver-tolerance-limited; pydyn's differs from Dynare's 14 run by 2.6e-5 (about 4e-5 relative to a scale of 1.1); residuals at the points were not evaluated"
+  "class": "Dynare quirk (solver tolerance)",
+  "note": "purely_backward with solve_algo=14: Dynare's own stored result differs from Dynare's own purely_backward_reference run (same model, default solver) by 4.9e-5 and pydyn's differs from that reference by about the same (4.9e-5), i.e. the paths are solver-tolerance-limited; pydyn's differs from Dynare's 14 run by 2.6e-5 (about 4e-5 relative to a scale of 1.1); the per-period residuals of the stored paths were evaluated in round 4: about 1e-5 in both programs (both stop at dynatol.f=1e-5), so each path is exact only to that residual and the 2.6e-5 to 4.7e-5 difference is inside it"
  },
  "solve_algo_12_14/purely_forward_12": {
-  "class": "Dynare quirk (probable)",
-  "note": "purely_forward with solve_algo=12: Dynare's own stored result differs from Dynare's own purely_forward_reference run (same model, default solver) by 1.1e-4 and pydyn's differs from that reference by about the same (1.1e-4), i.e. the paths are solver-tolerance-limited; pydyn's differs from Dynare's 12 run by 4.6e-5 (about 4e-5 relative to a scale of 1.1); residuals at the points were not evaluated"
+  "class": "Dynare quirk (solver tolerance)",
+  "note": "purely_forward with solve_algo=12: Dynare's own stored result differs from Dynare's own purely_forward_reference run (same model, default solver) by 1.1e-4 and pydyn's differs from that reference by about the same (1.1e-4), i.e. the paths are solver-tolerance-limited; pydyn's differs from Dynare's 12 run by 4.6e-5 (about 4e-5 relative to a scale of 1.1); the per-period residuals of the stored paths were evaluated in round 4: about 1e-5 in both programs (both stop at dynatol.f=1e-5), so each path is exact only to that residual and the 2.6e-5 to 4.7e-5 difference is inside it"
  },
  "solve_algo_12_14/purely_forward_14": {
-  "class": "Dynare quirk (probable)",
-  "note": "purely_forward with solve_algo=14: Dynare's own stored result differs from Dynare's own purely_forward_reference run (same model, default solver) by 1.1e-4 and pydyn's differs from that reference by about the same (1.1e-4), i.e. the paths are solver-tolerance-limited; pydyn's differs from Dynare's 14 run by 4.6e-5 (about 4e-5 relative to a scale of 1.1); residuals at the points were not evaluated"
+  "class": "Dynare quirk (solver tolerance)",
+  "note": "purely_forward with solve_algo=14: Dynare's own stored result differs from Dynare's own purely_forward_reference run (same model, default solver) by 1.1e-4 and pydyn's differs from that reference by about the same (1.1e-4), i.e. the paths are solver-tolerance-limited; pydyn's differs from Dynare's 14 run by 4.6e-5 (about 4e-5 relative to a scale of 1.1); the per-period residuals of the stored paths were evaluated in round 4: about 1e-5 in both programs (both stop at dynatol.f=1e-5), so each path is exact only to that residual and the 2.6e-5 to 4.7e-5 difference is inside it"
  },
  "external_function/extfun_in_mlv": {
   "class": "Dynare quirk (numerical derivative scheme)",
@@ -262,5 +254,13 @@
  "particle/dsge_base_HSSMC": {
   "class": "Dynare quirk",
   "note": "SMC on a prior with tau in [0.0001,100]: the Euler-equation term (c^tet (1-l)^(1-tet))^(1-tau)/c reaches 1e13 (one ulp = 2e-3), so whether the analytic steady state passes Dynare's static-residual check (solve_tolf 1e-5) depends on libm pow at the last bit: 43 of 1000 prior particles (e.g. #38, #83) are finite in Dynare (log likelihood -1426.6) and rejected by pydyn, whose rejection (info 19/BK) changes the final ll of the others. Verified: the initial particles agree to 1e-16 with Dynare's (same seeds, 2000+j); with Dynare's own log-likelihoods the first tempering step gives ESS 50.7566, Dynare's printed value, pydyn's likelihoods give 50.06 (53.05 on its own prior draws); everything after resampling then diverges. The sampler itself reproduces Dynare's chain from the same initial particles (tests/test_samplers.py::test_hssmc_matches_dynare)"
+ },
+ "estimation/slice/fs2000_slice_use_prior": {
+  "class": "Dynare quirk (unseeded random numbers)",
+  "note": "Dynare's own run is not reproducible: the slice sampler without slice_initialize_with_mode starts its chains and draws (use_prior_draws) from the priors with gamrnd/betarnd, which use Octave's randg generator; set_dynare_seed.m seeds only rand and randn. Two runs of Dynare 7.2 / Octave 8.4 on this same file give different first points (first call of chain 1: alp 0.3683 vs 0.3422, bet 0.99371 vs 0.99257, stderr e_a 0.0111 vs 0.0598 in the two runs; the normal-prior components gam and mst, drawn with randn, are identical). pydyn's mode is no longer computed (fixed: the slice sampler runs mode_compute=0 and takes oo_.posterior_mode from the highest-kernel draw, as marginal_density.m/fill_mh_mode.m) and its chains are valid draws from the same sampler, but the beta/gamma/inverse-gamma draws cannot be reproduced. Earlier note ('mode differs before the sampler starts') was wrong: Dynare computes no mode here."
+ },
+ "steady_state/Gali_2015_chapter_6_4": {
+  "class": "Dynare quirk (ill-conditioned model)",
+  "note": "The compared oo_.irfs are the stale ones of the third stoch_simul (flexible prices: set_param_value('theta_p',0.000000001), lambda_p ~ 1e9 in the Ramsey model); pi_p_ann_eps_a differs by 5.5e-8 (values O(4)), pi_w_ann_eps_a by 7e-10 (values 1.7e-9, i.e. rounding noise around 0), w_real_eps_a by 9e-9; y_gap_eps_a agrees to 8e-14. Sensitivity measured in both programs by changing theta_p by one to a few ulp (theta_p*(1+k*eps)): pydyn's pi_p_ann moves by 1.1e-8 to 5.9e-8, pi_w_ann by 0.9e-9 to 6e-9; Dynare 7.2/Octave 8.4's own pi_p_ann by 1.1e-8 to 7.7e-8, pi_w_ann by 0.9e-9 to 2.7e-8. The pydyn-vs-Dynare difference is inside the spread of a 1-ulp change of an input in either program."
  }
 }
