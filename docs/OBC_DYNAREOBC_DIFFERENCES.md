@@ -182,7 +182,7 @@ Unchanged: cubature off by default; `PeriodsOfUncertainty`=16; `CubaturePruningC
 | Feature | Status | Note |
 |---|---|---|
 | Piecewise Kalman filter and smoother with `obc_method='news'` | Refused | These come from Dynare's OccBin, not from DynareOBC. They work with `obc_method='occbin'`; a `news` version is planned. |
-| Non-default equilibrium selection with two constraints, or at order 2 | Refused (JDyn) or untested (pydyn) | DynareOBC's own search options apply to its single rule; here only OccBin's choice is supported in these cases. |
+| Non-default equilibrium selection with two constraints, or at order 2 | Refused (at order 2 in both ports; with two constraints, both) | DynareOBC's own search options apply to its single rule; here only OccBin's choice is supported in these cases. |
 
 ## 7. Features here that DynareOBC does not have
 
@@ -245,7 +245,7 @@ This comparison covers only what DynareOBC itself can express (exact complementa
 |---|---|---|
 | `obc_formulation='hybrid'` | Available, not recommended | Refused |
 | `minnorm` | Alias for `news` with `min_wedge` selection | Alias in estimation; its own minimum-norm method in simulation |
-| Non-default `obc_selection` at order 2 | Untested | Refused |
+| Non-default `obc_selection` at order 2 | Refused (from 2026-12-01) | Refused |
 | Sobol points | SciPy's generator | Dynare's generator (identical to DynareOBC) |
 | Results containers | Python dictionaries | Julia named tuples |
 | OccBin-only options (`init_regime`, `curb_retrench`, ...) with `obc_order = 2` or cubature | Refused, as at order 1 | Warned and ignored |
