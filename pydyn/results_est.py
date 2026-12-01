@@ -329,6 +329,15 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             raise R.ResultsError(f"estimation: {exc}") from None
         if not self.opt_flag("dsge_var"):                # dynare_estimation_init: options_.nobs = dataset_.nobs
             self.set_options("nobs", _F(float(est.nobs)))
+        if est.options["heteroskedastic_filter"]:        # dynare_estimation_init.m: M_.heteroskedastic_shocks.Qvalue, .Qscale
+            from . import heteroskedastic
+            try:
+                qv, qs = heteroskedastic.q_arrays(est.model, est.nobs, int(est.options["first_obs"]),
+                                                  getattr(est, "first_date", None))
+            except ValueError as exc:
+                raise R.ResultsError(f"estimation: {exc}") from None
+            self.set_M("heteroskedastic_shocks.Qvalue", R.mat(qv))
+            self.set_M("heteroskedastic_shocks.Qscale", R.mat(qs))
         self._set_likelihood_at_initial_parameters(est, mode_file)
         self._set_prior(est)
         if self.opt_flag("plot_priors") and np.any(np.asarray(est.prior.shape) > 0):

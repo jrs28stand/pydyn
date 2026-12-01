@@ -494,3 +494,25 @@ identification(no_identification_strength, no_identification_moments, no_identif
     sol = pydyn.first_order(m)
     np.testing.assert_allclose(np.asarray(dr["ghx"]), sol.ghx, atol=1e-6)
     np.testing.assert_allclose(np.asarray(dr["ghu"]), sol.ghu, atol=1e-6)
+
+
+def test_estimation_sets_M_heteroskedastic_shocks_arrays(tmp_path):
+    """dynare_estimation_init: Qvalue and Qscale (n_exo by nobs+1), periods shifted by first_obs, values and scales squared."""
+    data = np.random.default_rng(4).standard_normal(20) * 0.2
+    (tmp_path / "hd.m").write_text("y = [" + "; ".join(repr(float(v)) for v in data) + "];\n")
+    f = tmp_path / "hs.mod"
+    f.write_text("""var y; varexo e;
+parameters rho; rho = 0.5;
+model; y = rho*y(-1) + e; end;
+shocks; var e; stderr 0.1; end;
+varobs y;
+estimated_params; rho, beta_pdf, 0.5, 0.2; end;
+heteroskedastic_shocks;
+  var e; periods 8:9; values 0.3;
+end;
+estimation(order=1, datafile=hd, first_obs=4, nobs=10, mode_compute=0, nograph, nodisplay, heteroskedastic_filter);
+Q = M_.heteroskedastic_shocks.Qvalue;
+if size(Q,2) ~= 11 || any(~isnan(Q(1,[1:4 7:11]))) || abs(Q(1,5)-0.09) > 1e-14 || abs(Q(1,6)-0.09) > 1e-14, error('Qvalue'); end
+if any(~isnan(M_.heteroskedastic_shocks.Qscale(:))), error('Qscale'); end
+""")
+    run(f)
