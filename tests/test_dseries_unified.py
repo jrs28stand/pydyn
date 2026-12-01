@@ -65,3 +65,15 @@ def test_dseries_refusals():
         M.run("a = dseries([1;2;3], dates('2000Q1'), 'x'); a{'y'}(dates('2005Q1')) = 1;")
     with pytest.raises(M.Unsupported):
         M.run("a = dseries([1;2;3], dates('2000Q1'), 'x'); a{'y'} = [];")
+
+
+def test_dseries_log_exp_diff_and_integer_index():
+    """log (negative values NaN), exp, diff (first period NaN) and a(-1) / a(1) as lag / lead (dseries/log_, exp_, diff_, subsref)."""
+    w = M.run("a = dseries([1;2;4;-1], dates('2000Q1'), 'x'); l = a.log(); e = a.exp(); d = a.diff(); b = a(-1); f = a(1); "
+              "c = a(-1).log().diff();")
+    assert np.allclose(w["l"].data[:3, 0], np.log([1, 2, 4])) and np.isnan(w["l"].data[3, 0])
+    assert np.allclose(w["e"].data[:, 0], np.exp([1, 2, 4, -1]))
+    assert np.isnan(w["d"].data[0, 0]) and np.allclose(w["d"].data[1:, 0], [1, 2, -5])
+    assert np.isnan(w["b"].data[0, 0]) and np.allclose(w["b"].data[1:, 0], [1, 2, 4])
+    assert np.isnan(w["f"].data[3, 0]) and np.allclose(w["f"].data[:3, 0], [2, 4, -1])
+    assert np.isnan(w["c"].data[:2, 0]).all() and np.isclose(w["c"].data[2, 0], np.log(2) - np.log(1))

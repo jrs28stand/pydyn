@@ -181,3 +181,16 @@ def test_dsge_var_bayesian_irf(tmp_path):
     assert np.asarray(irf.bvardsge.Mean.x_e).size == 8
     assert np.asarray(irf.bvardsge.Mean.z_u).size == 8
     assert np.asarray(irf.dsge.Mean.x_e).size == 8
+
+
+VAREXP_EVAL = "\nvar foo z x y;\nvarexo e_x e_y e_z;\nparameters a b c d e f beta ;\n\na =  .9;\nb = -.2;\nc =  .3;\nf =  .8;\nd =  .5;\ne =  .4;\n\nbeta = 1/(1+.02);\n\n// Define a VAR model from a subset of equations in the model block.\nvar_model(model_name = toto, eqtags = [ 'X' 'Y' 'Z' ]);\n\n// Define a VAR_EXPECTATION_MODEL\nvar_expectation_model(model_name = varexp, expression = diff(log(x)), auxiliary_model_name = toto, horizon = 1, discount = beta)  ;\n\nmodel;\n[ name = 'X' ]\ndiff(log(x)) = a*diff(log(x(-1))) + b*diff(log(x(-2))) + c*diff(z(-2)) + e_x;\n[ name = 'Z' ]\ndiff(z) = f*diff(z(-1)) + e_z;\n[ name = 'Y' ]\nlog(y) = d*log(y(-2)) + e*diff(z(-1)) + e_y;\n\nfoo = var_expectation(varexp);\nend;\n\n// Initialize the VAR expectation model, will build the companion matrix of the VAR.\nvar_expectation.initialize('varexp')\n\n// Update VAR_EXPECTATION reduced form parameters\nvar_expectation.update('varexp');\n\n// Print expanded VAR_EXPECTATION expression in a file (to be included in substitution.mod).\nvar_expectation.print('varexp');\n\nshocks;\n  var e_x = .01;\n  var e_y = .01;\n  var e_z = .01;\nend;\n\nverbatim;\n  initialconditions =zeros(3,4);\n  initialconditions(3,1) = .1; % foo(-1)\n  initialconditions(:,2) = .2; % y(-1)\n  initialconditions(3,3) = .3; % z(-1)\n  initialconditions(2,3) = .4; % z(-2)\n  initialconditions(3,4) = .5; % x(-1)\n  initialconditions(2,4) = .6; % x(-2)\n  initialconditions(1,4) = .7; % x(-3)\n  initialconditions = ...\n  dseries(initialconditions, dates('2000Q1'), {'foo', 'y','z', 'x'});\n  \n  ts = simul_backward_model(initialconditions, 15);\n  foo = ts.foo.data;\n  % Evaluate the (VAR) expectation term\n  ts{'toto'} = example1.var_expectations.varexp.evaluate(ts);\n  % Check tthat the evaluation is correct.\n  range = dates('2000Q4'):dates('2004Q2');\n  if max(abs(ts(range).foo.data-ts(range).toto.data))>1e-5\n     error('Expectation term evaluations do not match!')\n  end\nend;"
+
+
+def test_var_expectation_evaluate(tmp_path):
+    """var_expectation.print then <model>.var_expectations.<name>.evaluate(dseries): the expectation term of the backward
+    simulation equals the model's own `foo` (the .mod file checks it and stops with an error otherwise)."""
+    (tmp_path / "example1.mod").write_text(VAREXP_EVAL)
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        pydyn.dynare(str(tmp_path / "example1.mod"))
