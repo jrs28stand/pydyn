@@ -112,3 +112,36 @@ def test_selected_variables_only_with_filter_covariance_and_decomposition(tmp_pa
     np.testing.assert_allclose(sv[:, 0, 0, :], fv[:, 1, 1, :], rtol=1e-10, atol=1e-14)
     fd, sd = np.asarray(full["FilteredVariablesShockDecomposition"]), np.asarray(sel["FilteredVariablesShockDecomposition"])
     np.testing.assert_allclose(sd[:, 0], fd[:, 1], rtol=1e-10, atol=1e-14)
+
+
+RBC_PF = """var c k a; varexo e;
+parameters beta delta alpha rho;
+beta = 0.96; delta = 0.1; alpha = 0.35; rho = 0.9;
+model;
+c^(-2) = beta*c(+1)^(-2)*(alpha*exp(a(+1))*k^(alpha-1) + 1 - delta);
+k = exp(a)*k(-1)^alpha + (1-delta)*k(-1) - c;
+a = rho*a(-1) + e;
+end;
+steady_state_model;
+a = 0;
+k = ((1/beta - 1 + delta)/alpha)^(1/(alpha-1));
+c = k^alpha - delta*k;
+end;
+initval; e = 0; end;
+steady;
+endval; e = 0; end;
+shocks; var e; periods 1; values 0.05; end;
+perfect_foresight_setup(periods=60);
+perfect_foresight_solver;
+r = perfect_foresight_problem(reshape(oo_.endo_simul(:, 2:end-1),[],1), oo_.endo_simul(:, 1), oo_.endo_simul(:, end), oo_.exo_simul, M_.params, oo_.steady_state, options_.periods, M_, options_);
+r_wrong = perfect_foresight_problem(reshape(oo_.endo_simul(:, 2:end-1),[],1)*1.01, oo_.endo_simul(:, 1), oo_.endo_simul(:, end), oo_.exo_simul, M_.params, oo_.steady_state, options_.periods, M_, options_);
+"""
+
+
+def test_perfect_foresight_problem_function(tmp_path):
+    """The stacked residual function the .mod code can call (lmmcp/sw_newton): zero at the solution, not elsewhere."""
+    (tmp_path / "p.mod").write_text(RBC_PF)
+    res = run(tmp_path / "p.mod")
+    r, rw = np.asarray(res.vars["r"], float), np.asarray(res.vars["r_wrong"], float)
+    assert r.shape == (180, 1) and np.max(np.abs(r)) < 1e-5
+    assert np.max(np.abs(rw)) > 1e-3

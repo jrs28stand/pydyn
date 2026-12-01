@@ -1540,6 +1540,31 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self.set_oo("posterior", post)
 
     # ------------------------------------------------------------------ functional forms
+    def fn_perfect_foresight_problem(self, args, nargout):
+        """``res = perfect_foresight_problem(y, y0, yT, exogenousvariables, params, steadystate, periods, M_, options_)``: the
+        residuals of the stacked perfect-foresight problem (Dynare's mex of that name; the model is the one being run, whose
+        dynamic equations it evaluates with the given parameters and steady state). The Jacobian output is not provided."""
+        from .perfect_foresight import _Stacked
+        R = _R()
+        if len(args) != 9:
+            raise Unsupported("perfect_foresight_problem(y, y0, yT, exogenousvariables, params, steadystate, periods, M_, "
+                              "options_) needs its nine arguments", "results")
+        if nargout > 1:
+            raise Unsupported("perfect_foresight_problem: the Jacobian output is not provided by pydyn", "results")
+        y, y0, yT, X, params, ss, periods = (np.asarray(farr(a), float) for a in args[:7])
+        m = self.model
+        lag, lead = int(m.info["maximum_lag"]), int(m.info["maximum_lead"])
+        if lag > 1 or lead > 1:
+            raise Unsupported("perfect_foresight_problem: models with more than one lag or lead", "results")
+        n, T = m.n_endo, int(periods.ravel()[0])
+        y, y0, yT = y.ravel(order="F"), y0.ravel(), yT.ravel()
+        X = np.atleast_2d(X)
+        if y.size != n * T or y0.size != n or yT.size != n or X.shape[0] < T + lag + lead:
+            raise Unsupported("perfect_foresight_problem: the sizes of y, y0, yT or the exogenous variables do not match the "
+                              "model and periods", "results")
+        res, _ = _Stacked(m, params.ravel(), ss.ravel())(y.reshape(T, n), y0, yT, X[lag:lag + T], jac=False)
+        return [R.col(res)]
+
     def fn_mult_elimination(self, args, nargout):
         """``dr = mult_elimination(varlist, M_, options_, oo_)`` (optimal_policy/mult_elimination.m): the decision rule of the
         Ramsey problem with the Lagrange multipliers eliminated, added to oo_.dr as M1..M4 (a table of them is displayed by

@@ -1095,6 +1095,7 @@ class _FunctionsMixin:
             "dynare_resolve": self.fn_dynare_resolve,
             "compute_Pinf_Pstar": self.fn_compute_Pinf_Pstar,
             "mult_elimination": self.fn_mult_elimination,
+            "perfect_foresight_problem": self.fn_perfect_foresight_problem,
             "evaluate_planner_objective": self.fn_evaluate_planner_objective,
             **self._functions_backward(),
             **self._functions_var(),
