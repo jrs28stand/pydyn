@@ -8387,3 +8387,27 @@ def _gfx_lazy(name, fallback):
 for _n in tuple(PLOT_FUNCS) + _mlgfx.COMMANDS:
     if _n in BUILTINS:
         LAZY[_n] = _gfx_lazy(_n, LAZY.get(_n) or _plot)
+
+
+@bi("diff")
+def _diff(I, a, nout):
+    """diff(x[, order[, dim]]) of a real numeric array (Octave's data.cc); the corner where the order reaches the length of the
+    dimension (Octave then moves on to the next dimension) is refused."""
+    _nargs(a, 1, 3, "diff")
+    if len(a) >= 2 and isinstance(a[1], str) or any(isinstance(v, str) for v in a):
+        raise Unsupported("diff of a char array or with an option")
+    x = farrn(a[0])
+    k = 1
+    if len(a) >= 2 and not (isinstance(a[1], np.ndarray) and a[1].size == 0):
+        k = scalar(a[1])
+        if k != int(k) or k < 0:
+            raise MatlabError("diff: order K must be a scalar non-negative integer")
+        k = int(k)
+    if x.size == 0:
+        return ret(x)
+    ax = _dim_arg(x, a, 2)
+    if ax is None:
+        raise Unsupported("diff along a singleton dimension")
+    if x.shape[ax] <= k:
+        raise Unsupported("diff of an order that reaches the length of the dimension")
+    return ret(np.diff(x, n=k, axis=ax))

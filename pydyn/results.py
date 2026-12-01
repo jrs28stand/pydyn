@@ -1032,6 +1032,8 @@ class _FunctionsMixin:
             "make_y_": self.fn_make_paths("y"),
             "evaluate_steady_state": self.fn_evaluate_steady_state,
             "save": self.fn_save,
+            "fataltest": self.fn_fataltest,
+            "evaluate_planner_objective": self.fn_evaluate_planner_objective,
             **self._functions_backward(),
             **self._functions_var(),
             **self._functions_nx(),
@@ -1079,6 +1081,36 @@ class _FunctionsMixin:
                     self.I.globals[k] = v
             return [out]
         return run
+
+    def fn_fataltest(self, args, nargout):
+        """tests/utils/fataltest.m (Dynare's test helper): ``fataltest(a, b, n)`` errors when max(max(abs(a-b))) > 1e-5."""
+        if nargout or len(args) != 3:
+            raise MatlabError("Invalid call to fataltest")
+        a, b = farr(args[0]), farr(args[1])
+        if a.shape != b.shape and a.size != 1 and b.size != 1:
+            raise MatlabError("operator -: nonconformant arguments")
+        d = np.abs(a - b)
+        # max(max(.)) of an empty difference is [] and [] > 1e-5 is false; NaN never exceeds
+        if d.size and np.nanmax(np.where(np.isnan(d), -np.inf, d)) > 1e-5:
+            raise MatlabError("Test error in test " + str(int(round(float(farr(args[2]).ravel()[0])))))
+        return []
+
+    def fn_evaluate_planner_objective(self, args, nargout):
+        """``planner_objective_value = evaluate_planner_objective(M_, options_, oo_)``: the value of the statement of that name,
+        returned instead of stored in oo_ (only for the live structs)."""
+        if len(args) != 3 or not all(isinstance(a, Struct) for a in args):
+            raise Unsupported("evaluate_planner_objective(M_, options_, oo_) needs the three structs")
+        if args[0] is not self.M_ or args[1] is not self.options_ or args[2] is not self.oo_:
+            raise Unsupported("evaluate_planner_objective with an M_, options_ or oo_ other than the live ones")
+        had = "planner_objective_value" in self.oo_
+        old = self.oo_.get("planner_objective_value")
+        self.run_command({"statementName": "evaluate_planner_objective", "options": {}})
+        out = self.oo_["planner_objective_value"]
+        if had:
+            self.set_oo("planner_objective_value", old)
+        else:
+            del self.oo_["planner_objective_value"]
+        return [out]
 
     def fn_evaluate_steady_state(self, args, nargout):
         """[ys, params, info] = evaluate_steady_state(ys_init, exo_ss, M_, options_, steadystate_check_flag)"""
