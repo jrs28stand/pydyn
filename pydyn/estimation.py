@@ -1175,6 +1175,116 @@ def _parse_optim(spec) -> dict:
     return out
 
 
+def eval_matrix_expression(text, what="eval"):
+    """The small subset of MATLAB that ``eval(options_list{i,2})`` needs for ``optim=('InitialInverseHessian','eye(9)*.0001')``:
+    numbers, ``eye/zeros/ones/diag``, matrix literals, ``+ - * / .* ./ .^ ^`` and the transpose ``'``. Other names (workspace
+    variables, functions) are refused: pydyn does not evaluate arbitrary text of an option string."""
+    toks = re.findall(r"\d+\.?\d*(?:[eE][-+]?\d+)?|\.\d+(?:[eE][-+]?\d+)?|\.[*/^]|[A-Za-z_]\w*|[-+*/^()\[\],;']|\S", text)
+    pos = [0]
+
+    def peek():
+        return toks[pos[0]] if pos[0] < len(toks) else None
+
+    def take(t=None):
+        v = peek()
+        if v is None or (t is not None and v != t):
+            raise EstimationError(f"optim: cannot evaluate {text!r} ({what})")
+        pos[0] += 1
+        return v
+
+    def expr():
+        a = term()
+        while peek() in ("+", "-"):
+            op = take()
+            b = term()
+            a = a + b if op == "+" else a - b
+        return a
+
+    def term():
+        a = unary()
+        while peek() in ("*", "/", ".*", "./"):
+            op = take()
+            b = unary()
+            if op == "*":
+                a = a * b if np.ndim(a) == 0 or np.ndim(b) == 0 else a @ b
+            elif op == "/":
+                a = a / b if np.ndim(b) == 0 else np.linalg.solve(np.atleast_2d(b).T, np.atleast_2d(a).T).T
+            elif op == ".*":
+                a = a * b
+            else:
+                a = a / b
+        return a
+
+    def unary():
+        if peek() in ("+", "-"):
+            op = take()
+            v = unary()
+            return v if op == "+" else -v
+        return power()
+
+    def power():
+        a = atom()
+        while peek() in ("^", ".^", "'"):
+            op = take()
+            if op == "'":
+                a = np.atleast_2d(a).T
+                continue
+            b = unary()
+            a = np.linalg.matrix_power(a, int(b)) if op == "^" and np.ndim(a) == 2 else np.power(a, b)
+        return a
+
+    def args():
+        out = []
+        take("(")
+        if peek() != ")":
+            out.append(expr())
+            while peek() == ",":
+                take()
+                out.append(expr())
+        take(")")
+        return out
+
+    def atom():
+        t = peek()
+        if t is None:
+            raise EstimationError(f"optim: cannot evaluate {text!r} ({what})")
+        if t == "(":
+            take()
+            v = expr()
+            take(")")
+            return v
+        if t == "[":
+            take()
+            rows, row = [], []
+            while peek() != "]":
+                if peek() == ";":
+                    take(); rows.append(row); row = []
+                elif peek() == ",":
+                    take()
+                else:
+                    row.append(np.atleast_2d(expr()))
+            take("]")
+            if row:
+                rows.append(row)
+            return np.block([r for r in rows if r]) if rows else np.zeros((0, 0))
+        if re.fullmatch(r"\d+\.?\d*(?:[eE][-+]?\d+)?|\.\d+(?:[eE][-+]?\d+)?", t):
+            take()
+            return float(t)
+        if t in ("eye", "zeros", "ones", "diag"):
+            take()
+            a = args()
+            if t == "diag":
+                v = np.asarray(a[0], float)
+                return np.diag(v.ravel()) if min(v.shape or (1,)) == 1 else np.diag(np.diag(v))
+            shape = (int(a[0]), int(a[0]) if len(a) == 1 else int(a[1]))
+            return np.eye(*shape) if t == "eye" else (np.zeros(shape) if t == "zeros" else np.ones(shape))
+        raise EstimationError(f"optim: {text!r}: pydyn evaluates only numbers, eye, zeros, ones, diag and matrix literals ({t!r} is not one)")
+    v = expr()
+    if peek() is not None:
+        raise EstimationError(f"optim: cannot evaluate {text!r} ({what})")
+    return np.asarray(v, float)
+
+
 class _Rejected(Exception):
     """Raised inside an evaluation when the parameter vector cannot be used. ``code`` and ``penalty``
     are Dynare's ``info(1)`` and ``info(4)`` of ``dsge_likelihood.m`` (the penalty is what csminwel
@@ -2270,7 +2380,8 @@ class Estimation:
             :func:`csminwel`, a port of Dynare's ``csminwel1.m``. It follows Dynare's iterates
             (see :func:`csminwel` for how closely). ``optim`` options: ``MaxIter``, ``TolFun``,
             ``NumgradAlgorithm``, ``NumgradEpsilon``, ``InitialInverseHessian`` (a matrix, or a
-            string of the form ``'c*eye(n)'``), ``verbosity``; ``SaveFiles`` has no effect.
+            string that Dynare ``eval``s: numbers, ``eye``/``zeros``/``ones``/``diag``, matrix literals, arithmetic; see
+            :func:`eval_matrix_expression`), ``verbosity``; ``SaveFiles`` has no effect.
             Dynare's own default is ``mode_compute=5`` (newrat, ported, see below); csminwel stays
             pydyn's default (a one-time warning says so) because it is a Dynare algorithm validated
             evaluation by evaluation against Dynare, and because on the two reference models it
@@ -2399,10 +2510,10 @@ class Estimation:
             elif step == 4:
                 H0 = opt.get("InitialInverseHessian")
                 if isinstance(H0, str):
-                    mt = re.fullmatch(r"\s*([-+0-9.eE]+)\s*\*\s*eye\(\s*(\d+)\s*\)\s*", H0)
-                    if not mt or int(mt.group(2)) != self.n:
-                        raise NotImplementedError(f"optim: InitialInverseHessian={H0!r} must be a matrix or 'c*eye({self.n})'")
-                    H0 = float(mt.group(1)) * np.eye(self.n)
+                    H0 = eval_matrix_expression(H0, "H0 = eval(options_list{i,2}) of dynare_minimize_objective.m")
+                if H0 is not None and np.shape(np.atleast_2d(H0)) != (self.n, self.n):
+                    raise EstimationError(f"optim: InitialInverseHessian has size {np.shape(np.atleast_2d(H0))}, the problem has "
+                                          f"{self.n} parameters")
                 unknown = set(opt) - {"MaxIter", "InitialInverseHessian", "TolFun", "NumgradAlgorithm", "NumgradEpsilon",
                                       "verbosity", "SaveFiles"}
                 if unknown:

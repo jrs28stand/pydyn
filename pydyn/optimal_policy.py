@@ -1413,6 +1413,9 @@ def osr(model, param_names=None, opt_algo=None, order=None, bounds=None, maxit=N
         return SimpleNamespace(fval=d["f"], x=np.asarray(d["x"], float), iterations=d["iterations"],
                                func_count=d["fcount"], retcode=d["retcode"], message=d["message"])
     H0 = oo.get("InitialInverseHessian")
+    if isinstance(H0, str):                                    # dynare_minimize_objective.m: H0 = eval(options_list{i,2})
+        from .estimation import eval_matrix_expression
+        H0 = eval_matrix_expression(H0)
     an4 = None
     if analytic:
         def an4(x):
