@@ -695,7 +695,8 @@ def run_mode(est, x0, opt, counter=None, verbose=False):
     ``TolGstep``/``TolGstepRel`` (step-size tolerances of the numerical gradient; default: ``TolFun``), ``robust``,
     the bounds of the mode search and the prior standard deviations. ``Hessian`` (``newrat.hess``): 1 (default; the
     Hessian at the mode is then computed by ``hessian.m`` as for the other optimisers); 0 and 2 (the outer product of
-    gradients with univariate filters) are not ported. ``verbosity`` and ``SaveFiles`` have no effect."""
+    gradients with the univariate filter, ``mr_hessian.m`` after the optimisation, see :func:`newrat_hessian`) are applied by
+    :meth:`Estimation.mode <pydyn.estimation.Estimation.mode>`; the optimisation itself is the same. ``verbosity`` and ``SaveFiles`` have no effect."""
     import warnings
     unknown = set(opt) - {"MaxIter", "Hessian", "robust", "TolFun", "TolGstep", "TolGstepRel", "verbosity", "SaveFiles"}
     if unknown:
@@ -705,8 +706,8 @@ def run_mode(est, x0, opt, counter=None, verbose=False):
         if "Hessian" in opt and opt["Hessian"] != 0:
             from .estimation import EstimationError
             raise EstimationError("newrat: analytic_derivation is incompatible with numerical Hessian. Using analytic Hessian")
-    elif int(opt.get("Hessian", 1)) != 1:
-        raise NotImplementedError("newrat: Hessian=0 or 2 (outer-product Hessian from univariate filters) is not ported")
+    elif int(opt.get("Hessian", 1)) not in (0, 1, 2):
+        raise NotImplementedError(f"newrat: Hessian={opt.get('Hessian')} is not defined (0, 1 or 2)")
     crit = float(opt.get("TolFun", 1e-5 if not analytic else getattr(est, "_newrat_f_analytic", 1e-7)))
     gstep_crit = float(opt.get("TolGstep", np.nan))
     gstep_rel = float(opt.get("TolGstepRel", np.nan))
@@ -725,10 +726,39 @@ def run_mode(est, x0, opt, counter=None, verbose=False):
             from .estimation import EstimationError
             raise EstimationError(f"newrat: bad initial parameter ({est.last_info})")
         return res
+    res_flag = 0 if analytic else int(opt.get("Hessian", 1))
     res = newrat(fcn, x0, np.column_stack([est.lb, est.ub]), ftol0=crit, nit=int(opt.get("MaxIter", 1000)), flagg=0,
                  hess_info=hess_info, prior_std=est.prior.p2, gradient_epsilon=float(o["gradient_epsilon"]),
                  verbose=verbose)
     if res["exitflag"] == -2:
         from .estimation import EstimationError
         raise EstimationError(f"newrat: bad initial parameter ({est.last_info})")
+    res["newratflag"] = res_flag
     return res
+
+
+def newrat_hessian(est, res, fval, verbose=False):
+    """The Hessian ``dynare_estimation_1.m`` takes after ``mode_compute=5`` with ``optim=('Hessian',0 or 2)`` (and
+    ``dsge_likelihood``): the outer product of gradients of ``mr_hessian.m`` with the univariate filter (``kalman_algo=2``, or 4 with
+    ``lik_init=3``) so that every period contributes; ``Hessian=2`` ('mixed') has the diagonal from second differences. With
+    ``Hessian=0`` and a run that already used ``kalman_algo`` 2 or 4 the outer-product Hessian of the optimiser is kept. Returns the
+    (n, n) Hessian of minus the log posterior at ``res['x']``."""
+    n = est.n
+    flag = int(res["newratflag"])
+    o = est.options
+    algo0 = o["kalman_algo"]
+    if algo0 not in (2, 4):
+        o["kalman_algo"] = 4 if o["lik_init"] == 3 else 2
+    elif flag == 0:
+        return np.asarray(res["hh"], float).reshape(n, n)
+    try:
+        fcn = estimation_objective(est)
+        crit = 1e-5                                  # options_.newrat.tolerance.f
+        out = mr_hessian(res["x"], fcn, fval, int(flag > 0), crit, res["hess_info"], np.column_stack([est.lb, est.ub]),
+                         est.prior.p2)
+    finally:
+        o["kalman_algo"] = algo0
+    dum = out[0]
+    if dum is None:
+        raise RuntimeError("newrat: the objective gives no per-period contributions for the outer product Hessian")
+    return np.asarray(dum, float).reshape(n, n, order="F")

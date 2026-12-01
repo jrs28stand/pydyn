@@ -2077,7 +2077,8 @@ class Estimation:
             if correlated and P.shape[0] == mm:      # augment the state of the stationary (or large-variance) start
                 P, a = aug_P(P, Hm), aug_a(a)
             LIK, lik = kalman.univariate_kalman_filter(Y[:, dp:], a, P, Tu, QQu, Hd, Zm, diffuse_periods=dp,
-                                                       data_index=di, no_more_missing=nmm, return_lik=True, **kw)
+                                                       data_index=di, no_more_missing=nmm, return_lik=True,
+                                                       lik_matrix=(dp == 0), **kw)
         self.last_filter = {1: "multivariate", 2: "univariate", 3: "multivariate (diffuse)",
                             4: "univariate (diffuse)"}[algo]
         if np.isinf(LIK):
@@ -2086,6 +2087,10 @@ class Estimation:
         if np.isnan(LIK) or np.iscomplexobj(LIK):
             raise _Rejected("the likelihood is NaN or complex (info 45/46)", 45)
         if return_lik:
+            if np.ndim(lik) == 2:
+                # dsge_likelihood.m: the univariate filter's lik has one column per observed variable and DLIK = lik(start:end,:)(:),
+                # so that the outer product of gradients (newrat, Hessian=0/2) has a density per observation
+                return LIK, np.asarray(lik, float)[pre:].ravel(order="F")
             return LIK, np.concatenate([dlik, lik])[pre:]
         return LIK
 
@@ -2727,6 +2732,12 @@ class Estimation:
                          success=ok, message="; ".join(msgs), nfev=nfev[0])
         if loaded_hessian is not None:
             out.hessian = loaded_hessian
+            self._finish_hessian(out)
+        elif compute_hessian and steps[-1] == 5 and not self.analytic_derivation and getattr(self, "last_newrat", None) \
+                and self.last_newrat.get("newratflag", 1) != 1:
+            # dynare_estimation_1.m: newrat with Hessian=0 or 2 keeps the outer product of gradients of the optimiser
+            from . import newrat as _newrat
+            out.hessian = _newrat.newrat_hessian(self, self.last_newrat, -out.log_posterior)
             self._finish_hessian(out)
         elif compute_hessian:
             self.add_hessian(out)
