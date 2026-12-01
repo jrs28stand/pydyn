@@ -571,3 +571,37 @@ def test_homotopy_fallbacks_record_the_raw_simulations(tmp_path):
             for k in range(1, nsim + 1))
         (d / f"{name}.mod").write_text(text + "\n" + checks)
         run(d / f"{name}.mod")
+
+
+def test_fopen_fprintf_fclose_write_a_text_file_in_the_mod_folder(tmp_path):
+    """fopen(name,'w'), fprintf(fid, fmt, ...) with Octave's format recycling, fclose; a file pydyn did not write is not
+    overwritten, reading and other folders are refused."""
+    f = tmp_path / "fw.mod"
+    f.write_text(AR + """
+v = [1.5 2 3];
+fh = fopen('out.txt', 'w');
+fprintf(fh, 'a = [');
+fprintf(fh, '%f ', v);
+fprintf(fh, '];\\n');
+fprintf('screen only %d\\n', 3);
+fclose(fh);
+fh = fopen('out.txt', 'a');
+fprintf(fh, 'end\\n');
+fclose(fh);
+""")
+    run(f)
+    assert (tmp_path / "out.txt").read_text() == "a = [1.500000 2.000000 3.000000 ];\nend\n"
+    (tmp_path / "foreign.txt").write_text("mine")
+    g = tmp_path / "fw2.mod"
+    g.write_text(AR + "fh = fopen('foreign.txt', 'w');\n")
+    with pytest.raises(Exception, match="not overwritten"):
+        run(g)
+    assert (tmp_path / "foreign.txt").read_text() == "mine"
+    h = tmp_path / "fw3.mod"
+    h.write_text(AR + "fh = fopen('out.txt', 'r');\n")
+    with pytest.raises(Exception, match="only 'w' and 'a'"):
+        run(h)
+    k = tmp_path / "fw4.mod"
+    k.write_text(AR + "fh = fopen('../x.txt', 'w');\n")
+    with pytest.raises(Exception, match="plain relative path"):
+        run(k)

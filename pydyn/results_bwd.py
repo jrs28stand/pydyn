@@ -202,6 +202,83 @@ class BackwardMixin:
             return []
         raise Unsupported(f"delete: {fname} was not written by pydyn.dynare(), or was changed since; it is not deleted", "file")
 
+    # -------------------------------------------------------------------------------- text files: fopen / fprintf / fclose
+    def _open_files(self):
+        if not hasattr(self, "_fh"):
+            self._fh = {}
+        return self._fh
+
+    def fn_fopen(self, args, nargout):
+        """``fid = fopen(name, 'w'|'a')``: a text file of the .mod file's folder for writing (sandbox: the rule of ``save``: an
+        existing file is truncated or extended only if pydyn.dynare() wrote it and nobody changed it since).  Reading files
+        (mode 'r', the default) is refused: ``load``/``dseries`` read data."""
+        if not 1 <= len(args) <= 2 or not all(isinstance(a, str) for a in args) or nargout > 2:
+            raise Unsupported("fopen with computed arguments, an architecture or outputs other than the file id", "file")
+        mode = args[1] if len(args) == 2 else "r"
+        if mode.replace("t", "") not in ("w", "a"):
+            raise Unsupported(f"fopen mode {mode!r}: only 'w' and 'a' are available (the .mod file's folder is not read by fopen)", "file")
+        base, path = self._folder_path(args[0], "fopen")
+        if not path.parent.is_dir():
+            return [_F(-1), "No such file or directory"][:max(nargout, 1)]
+        if path.exists():
+            ok, _, _, _ = self._written_by_pydyn(base, path)
+            if not ok:
+                raise Unsupported(f"fopen: {args[0]} exists and was not written by pydyn.dynare(); it is not overwritten", "file")
+        fh = self._open_files()
+        fid = 3
+        while fid in fh:
+            fid += 1
+        text = "" if mode.startswith("w") or not path.exists() else path.read_text()
+        fh[fid] = {"path": path, "text": text}
+        path.write_text(text)
+        self.gfx.ledger.record(path)
+        return [_F(float(fid)), ""][:max(nargout, 1)]
+
+    def _flush_file(self, ent):
+        ent["path"].write_text(ent["text"])
+        self.gfx.ledger.record(ent["path"])
+
+    def fn_fprintf(self, args, nargout):
+        """``fprintf(fid, fmt, ...)`` to a file opened by fopen; to the screen (fid 1, 2 or no fid) it prints nothing."""
+        import numbers
+        fh = self._open_files()
+        a = list(args)
+        fid = None
+        if a and not isinstance(a[0], str) and np.size(a[0]) == 1 and isinstance(np.asarray(a[0]).dtype.type(0), numbers.Number):
+            fid, a = int(float(np.asarray(a[0]).ravel()[0])), a[1:]
+        if fid is None or fid in (1, 2):                # the screen: nothing is printed (the arguments are evaluated)
+            if nargout:
+                raise Unsupported("fprintf: the number of bytes printed to the screen is not available (pydyn prints nothing)", "display")
+            return []
+        if not a:
+            raise MatlabError("Invalid call to fprintf")
+        text = _ml.BUILTINS["sprintf"](self.I, a, 1)
+        text = str(text[0] if isinstance(text, list) else text)
+        if fid not in fh:
+            raise MatlabError("fprintf: invalid stream number = %d" % fid)
+        fh[fid]["text"] += text
+        self._flush_file(fh[fid])
+        return [_F(float(len(text)))] if nargout else []
+
+    def fn_fclose(self, args, nargout):
+        fh = self._open_files()
+        if len(args) != 1:
+            raise Unsupported("fclose with a number of arguments other than one", "file")
+        a = args[0]
+        if isinstance(a, str):
+            if a != "all":
+                raise MatlabError("fclose: invalid stream specified")
+            fh.clear()
+        else:
+            fid = int(float(np.asarray(a).ravel()[0]))
+            if fid in (0, 1, 2):
+                pass
+            elif fid not in fh:
+                raise MatlabError("fclose: invalid stream number = %d" % fid)
+            else:
+                del fh[fid]
+        return [_F(0.0)] if nargout else []
+
     def fn_copyfile(self, args, nargout):
         """``copyfile(src, dst)``: one plain file of the .mod file's folder to a file (or into a folder) of the same folder.  An existing
         destination is overwritten only if pydyn.dynare() wrote it and nobody changed it since (the rule of ``save``)."""
@@ -422,6 +499,7 @@ class BackwardMixin:
                 "backward_model_irf": self.fn_backward_model_irf,
                 "backward_model_forecast": self.fn_backward_model_forecast,
                 "set_historical_values": self.fn_set_historical_values,
+                "fopen": self.fn_fopen, "fprintf": self.fn_fprintf, "fclose": self.fn_fclose,
                 "delete": self.fn_delete, "copyfile": self.fn_copyfile, "mkdir": self.fn_mkdir, "datatomfile": self.fn_datatomfile,
                 "save": self.fn_save_or_dseries}
 
