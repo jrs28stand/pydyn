@@ -84,6 +84,11 @@ def _stats(x, mh_conf_sig, density=True, kernel_options=None) -> dict:
     out["deciles"] = np.full((ns, 9), np.nan)
     if density:
         out["density"] = np.full((ns, ng, 2), np.nan)
+    if not density and ns:                          # all series at once, bit for bit with the loop below
+        b = _post.posterior_moments_batch(flat, mh_conf_sig)
+        out.update(mean=b["mean"], median=b["median"], variance=b["variance"], hpd_inf=b["hpd"][:, 0].copy(),
+                   hpd_sup=b["hpd"][:, 1].copy(), deciles=b["deciles"])
+        return {k: v.reshape(tail + v.shape[1:]) for k, v in out.items()}
     for j in range(ns):
         r = _post.posterior_moments(flat[:, j], mh_conf_sig, density=density, kernel_options=kernel_options)
         out["mean"][j], out["median"][j], out["variance"][j] = r["mean"], r["median"], r["variance"]

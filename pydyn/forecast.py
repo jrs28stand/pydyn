@@ -36,7 +36,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import numpy as np
-from scipy import stats
+from ._lazy import stats
 
 from . import options as _opt
 from .octave_rng import NumpyRandom

@@ -219,9 +219,10 @@ def test_forecast_qmc_bands(nkm_forecast):
     np.testing.assert_allclose(fc.yf, f["B_yf"], atol=1e-11)
 
 
-def test_dynare_forecast_with_shared_stream():
+def test_dynare_forecast_with_shared_stream(tmp_path):
     d = ref("occ_forecast_fc1")
-    r = pydyn.dynare(REF / "occ_forecast_fc1.mod")
+    shutil.copy(REF / "occ_forecast_fc1.mod", tmp_path)            # run on a copy: Dynare's Output/ goes to tmp_path
+    r = pydyn.dynare(tmp_path / "occ_forecast_fc1.mod")
     v = r.vars
     names = r.model.endo_names
     o = loadmat(REF / "occ_forecast_fc1.mat", squeeze_me=True, struct_as_record=False)
