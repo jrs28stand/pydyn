@@ -251,6 +251,11 @@ if only the gap and the states are needed.
 relevant points (never fewer than 3 points) with a warning and counts, and `cubature_milp_time_limit` is 0.1 s. `cubature_undecided_tolerance=0` restores the strict behaviour described here. The rest of this section
 (defaults `regions="all"`, `qmc_level=11`, the M diagnostic, the classification of failed points) is unchanged.
 
+**Superseded again (1 Dec):** the 0.5%-per-period rule is replaced by two limits on classes (b) and (c): a whole-run limit `cubature_undecided_tolerance` = 0.5% of all relevant points of the simulation (tested once the run has `cubature_undecided_run_start` = 20,000 relevant points, and at the end;
+never fewer than 3 points) and a per-period limit `cubature_undecided_period_tolerance` = 2% (default: the larger of 2% and four times the whole-run limit; floor 3 points). Either tolerance 0 is strict. A `CubatureFailure` of either scope carries the completed periods in `.partial`; `simulate` returns running totals
+(`run_relevant`, `run_dropped_bc`, `run_share`). In `_classify`, `cubature_milp_time_limit` <= 0 skips the integer search after the two LP checks (class (c) at once); the default is `None`: 0 for the regime formulation (it settled at most one of 139 failing points on bf and none elsewhere, and dominated the cost: NKM 38 -> 20.5 ms
+per period, bf 1,419 -> 94 ms), 0.1 s for this LCP formulation (its search is complete and can prove class (a); it is rarely reached). Evidence and exact semantics: docs/OBC_REGIME_HO.md sections 9 and 10; user page docs/OBC_CUBATURE_FAILURES.md.
+
 Specification for `HigherOrderNews` with `cubature=True` (decisions of the project owner; implemented in pydyn/obc_ho.py; tests in tests/test_obc_ho.py).
 
 ### Defaults
