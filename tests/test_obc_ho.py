@@ -303,7 +303,7 @@ def test_cubature_defaults(nkm):
     m, _ = nkm
     h = HigherOrderNews(m, order=2, cubature=True)
     assert h.regions == "all" and h.qmc_level == 11 and h.xi.shape[1] == 2 ** 12 - 1
-    assert h.failure_tolerance == 0.0 and h.milp_time_limit == 0.1
+    assert h.failure_tolerance == 0.0 and h.milp_time_limit == 0.0
     assert HigherOrderNews(m, order=2).cubature is False
 
 
@@ -401,3 +401,20 @@ def test_milp_time_limit_gives_undecided_class(borrcon):
     with pytest.raises(CubatureFailure) as ei:
         h.news_shocks(q)
     assert ei.value.counts["c"] >= 1 and ei.value.status == "not_converged"
+
+
+def test_milp_time_limit_zero_skips_the_integer_search(borrcon):
+    """Default ``cubature_milp_time_limit=0``: a point the active set and the LP checks leave open is class (c) at once, without an integer programme."""
+    m, S = borrcon
+    h = HigherOrderNews(m, order=2, horizon=32, check_ahead=32, cubature=True, qmc_level=5, m_diagnostic=False)
+    assert h.milp_time_limit == 0.0
+    q = _qs(m, S[:3], 32)[0]
+    idx = h._relevant_points(q)
+    pr = q[:, None] + h.R @ h.xi[:, idx]
+    p = next(pr[:, j] for j in range(idx.size) if solve_active_set(h.news.Mo, pr[:, j], h.nws) is None)
+    assert h._classify(p) == (None, "b")                                      # the LP proof is unchanged
+    h._lp_gap = lambda p, rows: 0.0                                           # pretend the LP is feasible: the integer search would run
+    n0 = h.stats.get("milp", 0)
+    assert h._classify(p) == (None, "c") and h.stats.get("milp", 0) == n0     # skipped
+    h.milp_time_limit = 10.0
+    assert h._classify(p) == (None, "b") and h.stats.get("milp", 0) > n0      # a positive limit restores the integer search

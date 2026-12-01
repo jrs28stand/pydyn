@@ -385,7 +385,7 @@ def test_undecided_tolerance_zero_is_the_strict_rule():
         HigherOrderRegime(m, order=2, horizon=hz, check_ahead=hz, cubature=True, qmc_level=11, cubature_undecided_tolerance=0).simulate(S)
     e = ei.value
     assert e.counts["c"] >= 1 and e.status == "not_converged" and e.undecided_tolerance == 0 and e.period >= 1
-    assert "OBC_CUBATURE_FAILURES.md" in str(e) and any("larger `cubature_milp_time_limit`" in a for a in e.advice)
+    assert "OBC_CUBATURE_FAILURES.md" in str(e) and any("`cubature_milp_time_limit`" in a for a in e.advice)
     # where nothing fails the two settings are the same simulation
     m2, S2 = model("nk"), shocks("nk", T=60)
     kw = dict(order=2, horizon=32, check_ahead=32, cubature=True, qmc_level=7)
@@ -432,7 +432,7 @@ def test_default_time_limit_and_class_a_raise_on_sw():
     from pydyn.obc_ho import CubatureFailure
     m = model("sw")
     h = HigherOrderRegime(m, order=2, horizon=32, check_ahead=32, cubature=True, qmc_level=5)
-    assert h.milp_time_limit == 0.1 and h.undecided_tolerance == 0.005 and h.failure_tolerance == 0.0
+    assert h.milp_time_limit == 0.0 and h.undecided_tolerance == 0.005 and h.failure_tolerance == 0.0
     with pytest.raises(CubatureFailure) as ei:
         h.simulate(shocks("sw", T=10))
     assert ei.value.counts["a"] >= 1 and ei.value.status == "no_solution" and "no equilibrium" in str(ei.value)
