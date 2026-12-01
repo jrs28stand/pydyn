@@ -14,11 +14,14 @@
    Replaces the MEX gateway mex/sources/k_order_perturbation/k_order_perturbation.cc:
    model derivatives are passed in precomputed instead of being obtained by calling MATLAB. */
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <memory>
 #include <string>
 #include <vector>
 
+#include "dynblas.h"
+#include "GeneralSylvester.hh"
 #include "approximation.hh"
 #include "dynamic_abstract_class.hh"
 #include "dynare_exception.hh"
@@ -28,6 +31,36 @@
 #include "SylvException.hh"
 #include "thread_pool.hh"
 #include "tl_exception.hh"
+
+extern "C"
+{
+  // LAPACK routines that dynlapack.h does not declare (the system's reference LAPACK, as Octave's)
+  void dpotrs_(const char* uplo, const int* n, const int* nrhs, const double* a, const int* lda,
+               double* b, const int* ldb, int* info);
+  void dpocon_(const char* uplo, const int* n, const double* a, const int* lda, const double* anorm,
+               double* rcond, double* work, int* iwork, int* info);
+  void dtrcon_(const char* norm, const char* uplo, const char* diag, const int* n, const double* a,
+               const int* lda, double* rcond, double* work, int* iwork, int* info);
+  void dtrtrs_(const char* uplo, const char* trans, const char* diag, const int* n, const int* nrhs,
+               const double* a, const int* lda, double* b, const int* ldb, int* info);
+  void dpotrf_(const char* uplo, const int* n, double* a, const int* lda, int* info);
+  void dgetrf_(const int* m, const int* n, double* a, const int* lda, int* ipiv, int* info);
+  void dgetrs_(const char* trans, const int* n, const int* nrhs, const double* a, const int* lda,
+               const int* ipiv, double* b, const int* ldb, int* info);
+  void dgecon_(const char* norm, const int* n, const double* a, const int* lda, const double* anorm,
+               double* rcond, double* work, int* iwork, int* info);
+}
+
+/* Dynare's mex/sources/kronecker/sparse_hessian_times_B_kronecker_C.cc is compiled into the library by build.sh
+   (the two kernels below are its own code, not a copy); its mexFunction is never called. */
+void sparse_hessian_times_B_kronecker_B(const mwIndex* isparseA, const mwIndex* jsparseA,
+                                        const double* vsparseA, const double* B, double* D,
+                                        size_t mA, size_t nA, size_t mB, size_t nB,
+                                        int number_of_threads);
+void sparse_hessian_times_B_kronecker_C(const mwIndex* isparseA, const mwIndex* jsparseA,
+                                        const double* vsparseA, const double* B, const double* C,
+                                        double* D, size_t mA, size_t nA, size_t mB, size_t nB,
+                                        size_t mC, size_t nC, int number_of_threads);
 
 namespace
 {
@@ -244,5 +277,222 @@ extern "C"
   pydyn_korder_free(void* h)
   {
     delete static_cast<Result*>(h);
+  }
+
+  /* ---- second-order solver of Dynare's MATLAB path (dyn_second_order_solver.m): the three MEX kernels ---- */
+
+  /* gensylv.mex, one output: solves A X + B X (C (x) ... (x) C) = D (GeneralSylvester, mex/sources/gensylv/gensylv.cc).
+     A is n x n, B n x (n - zero_cols), C is m x m, D and X n x m^order, all column-major. X receives the solution.
+     Returns 0, or 1 with a message in err (errlen bytes). */
+  int
+  pydyn_gensylv(int order, int n, int m, int zero_cols, const double* A, const double* B,
+                const double* C, const double* D, double* X, char* err, int errlen)
+  {
+    try
+      {
+        int ncols {1};
+        for (int i {0}; i < order; i++)
+          ncols *= m;
+        const int nb {n - zero_cols};
+        ConstVector Avec {A, n * n}, Bvec {B, n * nb}, Cvec {C, m * m}, Dvec {D, n * ncols};
+        Vector Xvec {X, n * ncols};
+        Xvec = Dvec;                                  // gensylv.cc: copy D to X, solve in place
+        GeneralSylvester s(order, n, m, zero_cols, Avec, Bvec, Cvec, Xvec, false);
+        s.solve();
+        return 0;
+      }
+    catch (const SylvException& e)
+      {
+        std::snprintf(err, errlen, "%s", e.getMessage().c_str());
+      }
+    catch (const std::exception& e)
+      {
+        std::snprintf(err, errlen, "%s", e.what());
+      }
+    catch (...)
+      {
+        std::snprintf(err, errlen, "unknown C++ exception");
+      }
+    return 1;
+  }
+
+  /* A_times_B_kronecker_C.mex (Fortran, mex/sources/kronecker/A_times_B_kronecker_C.f08), the same loops and the same
+     DGEMM calls: D = A (B (x) C), or A (B (x) B) if C is null. D (mA x nB*nC) must be zero on entry. */
+  void
+  pydyn_A_times_B_kronecker_C(const double* A, int mA, int nA, const double* B, int mB, int nB,
+                              const double* C, int mC, int nC, double* D)
+  {
+    (void) nA;
+    if (!C)
+      {
+        C = B;
+        mC = mB;
+        nC = nB;
+      }
+    const double one {1.};
+    int kd {0};
+    for (int j {0}; j < nB; j++)
+      {
+        int ka {0};
+        for (int i {0}; i < mB; i++)
+          {
+            // D(:,kd:kd+nC-1) += B(i,j)·A(:,ka:ka+mC-1)·C
+            const double alpha {B[i + static_cast<size_t>(j) * mB]};
+            dgemm("N", "N", &mA, &nC, &mC, &alpha, A + static_cast<size_t>(ka) * mA, &mA, C, &mC,
+                  &one, D + static_cast<size_t>(kd) * mA, &mA);
+            ka += mC;
+          }
+        kd += nC;
+      }
+  }
+
+  /* sparse_hessian_times_B_kronecker_C.mex: D = A (B (x) C) (A the sparse Hessian in CSC form, ir/jc as mxGetIr/mxGetJc),
+     or A (B (x) B) if C is null; D (mA x nB*nC, or nB*nB) must be zero on entry. */
+  void
+  pydyn_sparse_hessian_times_B_kronecker_C(const unsigned long* ir, const unsigned long* jc,
+                                           const double* v, int mA, int nA, const double* B, int mB,
+                                           int nB, const double* C, int mC, int nC, double* D,
+                                           int threads)
+  {
+    static_assert(sizeof(mwIndex) == sizeof(unsigned long));
+    if (C)
+      sparse_hessian_times_B_kronecker_C(reinterpret_cast<const mwIndex*>(ir),
+                                         reinterpret_cast<const mwIndex*>(jc), v, B, C, D, mA, nA,
+                                         mB, nB, mC, nC, threads);
+    else
+      sparse_hessian_times_B_kronecker_B(reinterpret_cast<const mwIndex*>(ir),
+                                         reinterpret_cast<const mwIndex*>(jc), v, B, D, mA, nA, mB,
+                                         nB, threads);
+  }
+
+  /* ---- Octave 8.4's own dense linear algebra, as dyn_second_order_solver.m runs it (same BLAS/LAPACK calls) ---- */
+
+  /* C = A*B for full matrices: liboctave's xgemm (dMatrix.cc): DDOT, DGEMV or DGEMM according to the shapes. */
+  void
+  pydyn_oct_mtimes(const double* A, int ar, int ac, const double* B, int br, int bc, double* C)
+  {
+    (void) br;
+    if (ar == 0 || ac == 0 || bc == 0)
+      {
+        std::fill_n(C, static_cast<size_t>(ar) * bc, 0.);
+        return;
+      }
+    const double zero {0.}, one {1.};
+    const int inc {1};
+    if (bc == 1)
+      {
+        if (ar == 1)
+          C[0] = ddot(&ac, A, &inc, B, &inc);
+        else
+          dgemv("N", &ar, &ac, &one, A, &ar, B, &inc, &zero, C, &inc);
+      }
+    else if (ar == 1)
+      dgemv("T", &br, &bc, &one, B, &br, A, &inc, &zero, C, &inc);
+    else
+      dgemm("N", "N", &ar, &bc, &ac, &one, A, &ar, B, &br, &zero, C, &ar);
+  }
+
+  /* R = S*D for a sparse S (given here as a full nr x nc array of which the zeros are skipped) and a full D (nc x dc):
+     liboctave's SPARSE_FULL_MUL (Sparse-op-defs.h), the same additions in the same order. */
+  void
+  pydyn_oct_sparse_mtimes(const double* S, int nr, int nc, const double* D, int dc, double* R)
+  {
+    std::fill_n(R, static_cast<size_t>(nr) * dc, 0.);
+    for (int i {0}; i < dc; i++)
+      for (int j {0}; j < nc; j++)
+        {
+          const double tmpval {D[j + static_cast<size_t>(i) * nc]};
+          for (int k {0}; k < nr; k++)
+            {
+              const double sv {S[k + static_cast<size_t>(j) * nr]};
+              if (sv != 0.)
+                R[k + static_cast<size_t>(i) * nr] += tmpval * sv;
+            }
+        }
+  }
+
+  /* X = A\B for a full square A as Octave's operator does (Matrix::solve, dMatrix.cc): the matrix type probe
+     (MatrixType.cc), then dtrtrs for triangular, dpotrf/dpotrs for symmetric positive definite and dgetrf/dgetrs for
+     the rest, each after its condition estimate.  Returns 0, or 1 if Octave would warn that the matrix is singular and
+     fall back on its least-squares solver (X is then not set); rcond receives the estimate (0 if unknown). */
+  int
+  pydyn_oct_solve(int n, const double* A, int nrhs, const double* B, double* X, double* rcond_out)
+  {
+    const size_t nn {static_cast<size_t>(n) * n};
+    *rcond_out = 0.;
+    // matrix_real_probe
+    bool upper {true}, lower {true}, hermitian {true};
+    std::vector<double> diag(n);
+    for (int j {0}; j < n; j++)
+      {
+        const double d {A[j + static_cast<size_t>(j) * n]};
+        upper = upper && (d != 0.);
+        lower = lower && (d != 0.);
+        hermitian = hermitian && (d > 0.);
+        diag[j] = d;
+      }
+    for (int j {0}; j < n && (upper || lower || hermitian); j++)
+      for (int i {0}; i < j; i++)
+        {
+          const double aij {A[i + static_cast<size_t>(j) * n]}, aji {A[j + static_cast<size_t>(i) * n]};
+          lower = lower && (aij == 0.);
+          upper = upper && (aji == 0.);
+          hermitian = hermitian && (aij == aji && aij * aij < diag[i] * diag[j]);
+        }
+    // 1-norm of A (norm1: the largest column sum of absolute values)
+    double anorm {0.};
+    for (int j {0}; j < n; j++)
+      {
+        double acc {0.};
+        for (int i {0}; i < n; i++)
+          acc += std::abs(A[i + static_cast<size_t>(j) * n]);
+        if (std::isnan(acc))
+          {
+            anorm = acc;
+            break;
+          }
+        anorm = std::max(anorm, acc);
+      }
+    std::vector<double> work(4 * static_cast<size_t>(std::max(n, 1)));
+    std::vector<int> iwork(std::max(n, 1));
+    int info {0};
+    double rcon {0.};
+    auto singular = [&](double r) { return (r + 1.0 == 1.0) || std::isnan(r); };
+    std::copy_n(B, static_cast<size_t>(n) * nrhs, X);
+    if (upper || lower)
+      {
+        const char* uplo {upper ? "U" : "L"};
+        dtrcon_("1", uplo, "N", &n, A, &n, &rcon, work.data(), iwork.data(), &info);
+        *rcond_out = rcon;
+        if (info != 0 || singular(rcon))
+          return 1;
+        dtrtrs_(uplo, "N", "N", &n, &nrhs, A, &n, X, &n, &info);
+        return info != 0;
+      }
+    std::vector<double> a(A, A + nn);
+    if (hermitian)
+      {
+        dpotrf_("L", &n, a.data(), &n, &info);
+        if (info == 0)
+          {
+            dpocon_("L", &n, a.data(), &n, &anorm, &rcon, work.data(), iwork.data(), &info);
+            *rcond_out = rcon;
+            if (info != 0 || singular(rcon))
+              return 1;
+            dpotrs_("L", &n, &nrhs, a.data(), &n, X, &n, &info);
+            return info != 0;
+          }
+        std::copy_n(A, nn, a.begin());              // not positive definite: LU
+      }
+    std::vector<int> ipiv(std::max(n, 1));
+    dgetrf_(&n, &n, a.data(), &n, ipiv.data(), &info);
+    if (info != 0)
+      return 1;
+    dgecon_("1", &n, a.data(), &n, &anorm, &rcon, work.data(), iwork.data(), &info);
+    *rcond_out = rcon;
+    if (info != 0 || singular(rcon))
+      return 1;
+    dgetrs_("N", &n, &nrhs, a.data(), &n, ipiv.data(), X, &n, &info);
+    return info != 0;
   }
 }

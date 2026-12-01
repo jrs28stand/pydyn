@@ -18,6 +18,7 @@ sandbox refuses to overwrite or delete files it did not write, so pre-copying th
 files of an entry see what pydyn wrote for the earlier ones.  Only when an earlier file of the entry did not complete in pydyn
 (status not ok, so its outputs do not exist) are the Octave-written artifacts of THAT earlier file copied in, and only the files that
 are not already present in the scratch folder, so that a later file has the inputs the Dynare run would have produced.
+The environment variable PYDYN_ACCEPT_ORDER2_SOLVER (``korder`` or ``dynare``) sets pydyn.dynare()'s ``order2_solver`` (default: pydyn's).
 ``--ref-artifacts`` restores the old behaviour (copy the file's own artifacts first; for diagnosis only).
 
 Per test id it writes ``<out>/<id>.mat`` (oo_, M_, options_ as pydyn's results layer holds them,
@@ -180,7 +181,8 @@ def run_mod(mod, scratch, out, timeout):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             t = time.time()
-            res = pydyn.dynare(path, replicate_dynare_bugs=bool(os.environ.get("PYDYN_ACCEPT_REPLICATE_BUGS")))
+            res = pydyn.dynare(path, replicate_dynare_bugs=bool(os.environ.get("PYDYN_ACCEPT_REPLICATE_BUGS")),
+                                order2_solver=os.environ.get("PYDYN_ACCEPT_ORDER2_SOLVER") or None)
             info["first_s"] = round(time.time() - t, 3)
             refused = write_mat(res, mat)
             info["refused_fields"] = refused
@@ -189,7 +191,8 @@ def run_mod(mod, scratch, out, timeout):
                 # scratch folder, and that says nothing about the first run, whose results are already written
                 t = time.time()
                 try:
-                    pydyn.dynare(path, replicate_dynare_bugs=bool(os.environ.get("PYDYN_ACCEPT_REPLICATE_BUGS")))
+                    pydyn.dynare(path, replicate_dynare_bugs=bool(os.environ.get("PYDYN_ACCEPT_REPLICATE_BUGS")),
+                                order2_solver=os.environ.get("PYDYN_ACCEPT_ORDER2_SOLVER") or None)
                     info["second_s"] = round(time.time() - t, 3)
                 except TimeoutError:
                     raise

@@ -85,7 +85,8 @@ def test_forecast_at_order_2_runs_and_replays_the_stream(tmp_path):
         (d / "fc.mod").write_text(MOD_FC)
         os.chdir(d)
         try:
-            pydyn.dynare(str(d / "fc.mod"))
+            # a purely backward model: Dynare's default second-order solver refuses it, the k-order library solves it
+            pydyn.dynare(str(d / "fc.mod"), order2_solver="korder")
         finally:
             os.chdir(cwd)
         out.append(loadmat(d / "fc.mat"))

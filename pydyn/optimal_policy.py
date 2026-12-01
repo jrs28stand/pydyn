@@ -639,7 +639,11 @@ def evaluate_planner_objective(model, dr=None, order=None, u=None, histval=None,
             dr = first_order(model, loglinear=False).as_dr()
         else:
             from .korder import k_order
-            dr = k_order(model, order=order, loglinear=False)
+            if order == 2:
+                from .second_order import order2_rules
+                dr = order2_rules(model, loglinear=False)
+            else:
+                dr = k_order(model, order=order, loglinear=False)
     if params is None:
         params = dr["params"] if dr.get("params") is not None else model.params
     params = np.asarray(params, float)
@@ -1086,7 +1090,11 @@ def _resol(model, params, order):
                     dr = first_order(model, ys=ys, params=p, loglinear=False).as_dr()
                     dr["params"] = p
                 else:
-                    dr = k_order(model, order=order, ys=ys, params=p, loglinear=False)
+                    if order == 2:
+                        from .second_order import order2_rules
+                        dr = order2_rules(model, ys=ys, params=p, loglinear=False)
+                    else:
+                        dr = k_order(model, order=order, ys=ys, params=p, loglinear=False)
     except BlanchardKahnError as e:
         return None, list(getattr(e, "info", (3, np.nan)))
     except OptimalPolicyError as e:

@@ -289,8 +289,9 @@ class NonlinearEstimation(Estimation):
         if not np.all(np.isfinite(params)):
             raise _Rejected("parameters are NaN or Inf after the steady-state computation", 20)
         try:
-            dr = k_order(m, order=2, ys=np.asarray(ys, float), params=params, pruning=False, loglinear=False,
-                         qz_criterium=self.options["qz_criterium"], Sigma_e=Q)
+            from .second_order import order2_rules
+            dr = order2_rules(m, ys=np.asarray(ys, float), params=params, pruning=False, loglinear=False,
+                              qz_criterium=self.options["qz_criterium"], Sigma_e=Q)
         except KOrderError as exc:
             code, pen = self._bk_penalty(theta)
             raise _Rejected(f"solution: {exc}", code, pen) from None

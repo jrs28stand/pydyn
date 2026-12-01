@@ -260,7 +260,11 @@ def _decision_rules(model, order, pruning, sol=None, dr=None):
         d["pruning"] = pruning
         return d, sol
     from . import korder
-    d = korder.k_order(model, order=order, pruning=pruning)
+    if order == 2:
+        from .second_order import order2_rules
+        d = order2_rules(model, pruning=pruning)
+    else:
+        d = korder.k_order(model, order=order, pruning=pruning)
     return d, sol
 
 

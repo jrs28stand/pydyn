@@ -349,6 +349,9 @@ def solve(m, order=1):
         from .perturbation import first_order
         return first_order(m).as_dr()
     from .korder import k_order
+    if order == 2:
+        from .second_order import order2_rules
+        return order2_rules(m)
     return k_order(m, order=order)
 
 

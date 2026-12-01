@@ -40,6 +40,12 @@ inline size_t mxGetNumberOfElements(const mxArray*) { pydyn_no_mex("mxGetNumberO
 inline bool mxIsDouble(const mxArray*) { pydyn_no_mex("mxIsDouble"); }
 inline bool mxIsComplex(const mxArray*) { pydyn_no_mex("mxIsComplex"); }
 inline bool mxIsSparse(const mxArray*) { pydyn_no_mex("mxIsSparse"); }
+// used by Dynare's mex/sources/kronecker/sparse_hessian_times_B_kronecker_C.cc, which build.sh compiles for its two kernels
+inline const mwIndex* mxGetIr(const mxArray*) { pydyn_no_mex("mxGetIr"); }
+inline const mwIndex* mxGetJc(const mxArray*) { pydyn_no_mex("mxGetJc"); }
+inline bool mxIsScalar(const mxArray*) { pydyn_no_mex("mxIsScalar"); }
+inline bool mxIsNumeric(const mxArray*) { pydyn_no_mex("mxIsNumeric"); }
+inline double mxGetScalar(const mxArray*) { pydyn_no_mex("mxGetScalar"); }
 inline mxArray* mxCreateDoubleScalar(double) { pydyn_no_mex("mxCreateDoubleScalar"); }
 inline mxArray* mxCreateDoubleMatrix(mwSize, mwSize, mxComplexity) { pydyn_no_mex("mxCreateDoubleMatrix"); }
 inline mxArray* mxCreateNumericMatrix(mwSize, mwSize, mxClassID, mxComplexity) { pydyn_no_mex("mxCreateNumericMatrix"); }

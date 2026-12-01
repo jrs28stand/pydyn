@@ -196,19 +196,16 @@ class CommandsMixin:
         """``dr=cycle_reduction`` / ``dr=logarithmic_reduction`` (options_.dr_cycle_reduction, options_.dr_logarithmic_reduction,
         their ``_tol`` and ``_maxiter``) as :func:`pydyn.perturbation.solve_linear_re` takes them, or None for QZ.  As in
         dyn_first_order_solver.m the cycle reduction wins if both flags are set (the flags persist from one stoch_simul to the
-        next), and ``aim_solver`` is tried first (stochastic_solvers.m)."""
+        next), and ``aim_solver`` is tried first (stochastic_solvers.m).  At order 2 the reduction replaces the QZ of the first-order
+        part of ``dyn_second_order_solver.m``'s solution (:mod:`pydyn.second_order`); the k-order library cannot take it (an error with
+        ``k_order_solver``, as in Dynare)."""
         R = _R()
         cr, lr = self.opt_flag("dr_cycle_reduction"), self.opt_flag("dr_logarithmic_reduction")
         if not (cr or lr) or (order == 1 and self.opt_flag("aim_solver")) or self.opt_flag("discretionary_policy"):
             return None
         kind = "cycle" if cr else "logarithmic"
-        if self.opt_flag("k_order_solver"):                          # k_order_pert.m
+        if self.opt_flag("k_order_solver") or order >= 3:             # k_order_pert.m (the preprocessor sets k_order_solver for order > 2)
             raise R.ResultsError(f"stoch_simul: Option dr={kind}_reduction is not compatible with k_order_solver")
-        if order >= 2:
-            raise R.ResultsError(
-                f"stoch_simul: dr={kind}_reduction at order {order}: pydyn solves the first-order part of its second-order "
-                "solution with QZ (Dynare, without k_order_solver, applies the reduction there and then runs "
-                "dyn_second_order_solver); only order=1 is supported")
         base = f"dr_{kind}_reduction"
         tol, maxiter = self.opt(base + "_tol"), self.opt(base + "_maxiter")
         spec = {"kind": kind, "tol": float(np.ravel(tol)[0]), "maxiter": float(np.ravel(maxiter)[0])}
@@ -217,10 +214,21 @@ class CommandsMixin:
         spec["check"] = bool(kind == "cycle" and getattr(self.model, "_replicate_dynare_bugs", False))
         return spec
 
+    def _dynare_second_order(self, order, reduction):
+        """True if the order-2 solution comes from Dynare's MATLAB solver (dyn_second_order_solver.m) rather than the C++ k-order
+        library: never with ``k_order_solver`` (set in the .mod file, or by the preprocessor for order > 2); always with
+        ``dr=cycle_reduction``/``logarithmic_reduction`` (the library takes no reduction-based first-order solution); otherwise
+        as ``pydyn.dynare(order2_solver=...)`` says."""
+        from .second_order import resolve_order2_solver
+        if order != 2 or self.opt_flag("k_order_solver"):
+            return False
+        return reduction is not None or resolve_order2_solver(self.model) == "dynare"
+
     def stoch_simul_run(self, var_list):
         R = _R()
         self._undo_logged_steady()
         from .korder import KOrderError, k_order
+        from .second_order import second_order
         from .steady import SteadyStateError
         from .moments import theoretical_moments, stoch_simul_moments, solve as _solve
         from .perturbation import first_order
@@ -271,10 +279,15 @@ class CommandsMixin:
                     dr = dres.dr
                     sol = type("DiscSol", (), {"params": np.asarray(dr["params"], float)})
                 else:
-                    sol = first_order(m, qz_criterium=qz, loglinear=loglinear, reduction=self._reduction_spec(order))
+                    reduction = self._reduction_spec(order)
+                    sol = first_order(m, qz_criterium=qz, loglinear=loglinear, reduction=reduction)
                     dr = sol.as_dr()
                 if order >= 2 and not disc:
-                    dr = k_order(m, order=order, pruning=pruning)
+                    if self._dynare_second_order(order, reduction):
+                        # stochastic_solvers.m without k_order_solver: dyn_first_order_solver.m + dyn_second_order_solver.m
+                        dr = second_order(m, sol=sol, pruning=pruning, loglinear=loglinear)
+                    else:
+                        dr = k_order(m, order=order, pruning=pruning)
                     dr["order"] = order
             except (BlanchardKahnError, SteadyStateError) as exc:
                 if self.opt_flag("noprint"):      # stoch_simul.m: print_info(info, options_.noprint) is silent and stoch_simul returns
@@ -487,7 +500,7 @@ class CommandsMixin:
             for k in ("ghxx", "ghuu", "ghxu", "ghs2"):
                 D[k] = R.mat(np.asarray(dr[k], float))
         if order == 2 and not self.opt_flag("k_order_solver"):
-            D["fuu"] = R.col(self._dr_fuu(dr, sol))
+            D["fuu"] = R.mat(np.asarray(dr["fuu"], float)) if "fuu" in dr else R.col(self._dr_fuu(dr, sol))
         if order >= 3:
             for k in ("ghxxx", "ghxxu", "ghxuu", "ghuuu", "ghxss", "ghuss"):
                 D[k] = R.mat(np.asarray(dr[k], float))
@@ -497,7 +510,27 @@ class CommandsMixin:
         if order >= 3:
             self.refuse("oo_.dr", ["g_0", "g_1", "g_2", "g_3", "pruning"],
                         "k_order_perturbation's derivative tensors and pruned state space")
+        if m.n_exo_det and not self.opt_flag("k_order_solver") and order <= 2 and not loglin:
+            D.update(self._exo_det_rules(dr, order))
         return D
+
+    def _exo_det_rules(self, dr, order):
+        """The "exogenous deterministic variables" part of stochastic_solvers.m (``pydyn.varexo_det``): ``oo_.dr.exo_det_length``,
+        ``ghud`` and, at order 2, ``ghxud``, ``ghudud`` and ``ghuud`` (cell arrays, as Dynare stores them; its ``ghuud`` is a row)."""
+        R = _R()
+        from . import varexo_det as xd
+        try:
+            x = xd.decision_rules(self.model, dict(dr))
+        except ValueError as exc:                  # var_exo_det not implemented for purely forward/backward models
+            raise R.ResultsError(f"stoch_simul: {exc}") from None
+        L = int(x["exo_det_length"])
+        out = {"exo_det_length": _F(L), "ghud": Cell([R.mat(a) for a in x["ghud"]], (L, 1))}
+        if order == 2 and L > 0:
+            out["ghxud"] = Cell([R.mat(a) for a in x["ghxud"]], (L, 1))
+            out["ghudud"] = Cell([R.mat(x["ghudud"][(j, i)]) if (j, i) in x["ghudud"] else np.zeros((0, 0))
+                                  for i in range(L) for j in range(L)], (L, L))
+            out["ghuud"] = Cell([R.mat(a) for a in x["ghuud"]], (1, L))
+        return out
 
     def _dr_fuu(self, dr, sol):
         """oo_.dr.fuu (dyn_second_order_solver.m): the forward-looking terms of the second-order shock effect before the
