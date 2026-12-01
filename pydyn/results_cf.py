@@ -209,6 +209,68 @@ class ConditionalForecastMixin:
         self.fig_conditional_forecast(cf, names, None if per is None else int(_num(per)))
 
     # ------------------------------------------------------------------ simult_
+    def _simult_higher(self, M, o, y0, dr, ex, iorder):
+        """simult_.m at order 2 (with or without pruning) and order 3 with pruning: the recursions of that file, on the rule's
+        matrices as the dr struct holds them (rows in decision-rule order)."""
+        if bool(_num(o.get("loglinear", 0))) and not bool(_num(o.get("logged_steady_state", 0))):
+            raise Unsupported("simult_ at order 2 or 3 with loglinear", "function")
+        pruning = bool(_num(o.get("pruning", 0)))
+        ex = np.atleast_2d(np.asarray(farr(ex), float))
+        y0 = np.asarray(farr(y0), float).reshape(-1, 1)
+        ys = np.asarray(farr(dr["ys"]), float).reshape(-1)
+        ov = np.asarray(farr(dr["order_var"]), float).ravel().astype(int) - 1
+        nst, nsp, ml = int(_num(M["nstatic"])), int(_num(M["nspred"])), int(_num(M["maximum_lag"]))
+        nexo = int(_num(M["exo_nbr"]))
+
+        def mat(name):
+            return np.asarray(farr(dr[name]), float).reshape(len(ov), -1, order="F") if name in dr else None
+        ghx, ghu = mat("ghx"), mat("ghu")
+        ghxx, ghxu, ghuu = mat("ghxx"), mat("ghxu"), mat("ghuu")
+        ghs2 = np.asarray(farr(dr["ghs2"]), float).reshape(-1)
+        k2 = ov[nst:nst + nsp]
+        iters = ex.shape[0]
+        y = np.zeros((y0.shape[0], iters + ml))
+        y[:, 0] = y0[:, 0]
+
+        def kr(A, *Bs):
+            v = Bs[0].reshape(-1, 1)
+            for B in Bs[1:]:
+                v = np.kron(v, B.reshape(-1, 1))
+            return A @ v
+        if iorder == 2:
+            const = (ys[ov] + .5 * ghs2).reshape(-1, 1)
+            y1 = y0[:, 0].copy()
+            for i in range(1, iters + ml):
+                u = ex[i - 1].reshape(-1, 1)
+                if pruning:
+                    yh1 = (y1[k2] - ys[k2]).reshape(-1, 1)
+                    yh2 = (y[k2, i - 1] - ys[k2]).reshape(-1, 1)
+                else:
+                    yh1 = yh2 = (y[k2, i - 1] - ys[k2]).reshape(-1, 1)
+                y[ov, i] = (const + ghx @ yh2 + ghu @ u + kr(.5 * ghxx, yh1, yh1) + kr(.5 * ghuu, u, u)
+                            + kr(ghxu, yh1, u)).ravel()
+                if pruning:
+                    y1[ov] = (ys[ov].reshape(-1, 1) + ghx @ yh1 + ghu @ u).ravel()
+            return y
+        ghxxx, ghxxu, ghxuu, ghuuu = mat("ghxxx"), mat("ghxxu"), mat("ghxuu"), mat("ghuuu")
+        ghxss, ghuss = mat("ghxss"), mat("ghuss")
+        yh1 = (y0[k2, 0] - ys[k2]).reshape(-1, 1)
+        yh2 = np.zeros((nsp, 1))
+        yh3 = np.zeros((nsp, 1))
+        ghs2c = ghs2.reshape(-1, 1)
+        for i in range(1, iters + ml):
+            u = ex[i - 1].reshape(-1, 1)
+            gyy, guu, gyu = kr(ghxx, yh1, yh1), kr(ghuu, u, u), kr(ghxu, yh1, u)
+            gyy12, gy2u = kr(ghxx, yh1, yh2), kr(ghxu, yh2, u)
+            gyyy, guuu = kr(ghxxx, yh1, yh1, yh1), kr(ghuuu, u, u, u)
+            gyyu, gyuu = kr(ghxxu, yh1, yh1, u), kr(ghxuu, yh1, u, u)
+            yh3 = ghx @ yh3 + gyy12 + gy2u + (gyyy + guuu + 3 * (gyyu + gyuu + ghxss @ yh1 + ghuss @ u)) / 6
+            yh2 = ghx @ yh2 + .5 * (gyy + guu + 2 * gyu + ghs2c)
+            yh1 = ghx @ yh1 + ghu @ u
+            y[ov, i] = (ys[ov].reshape(-1, 1) + yh1 + yh2 + yh3).ravel()
+            yh1, yh2, yh3 = yh1[nst:nst + nsp], yh2[nst:nst + nsp], yh3[nst:nst + nsp]
+        return y
+
     def fn_simult_(self, args, nargout):
         """``y_ = simult_(M_, options_, y0, dr, ex_, iorder)`` (matlab/stochastic_solver/simult_.m): first order only."""
         R = _R()
@@ -216,8 +278,11 @@ class ConditionalForecastMixin:
             raise Unsupported("simult_(M_, options_, y0, dr, ex_, iorder) needs the structs M_, options_ and dr", "function")
         M, o, dr = args[0], args[1], args[3]
         iorder = int(_num(args[5]))
+        if iorder in (2, 3) and (iorder == 2 or bool(_num(o.get("pruning", 0)))):
+            return [R.mat(self._simult_higher(M, o, args[2], args[3], args[4], iorder))]
         if iorder != 1:
-            raise Unsupported("simult_ at an order other than 1", "function")
+            raise Unsupported("simult_ at an order other than 1 (orders above 3 and order 3 without pruning go through the "
+                              "k_order_simul mex-file, which pydyn does not run)", "function")
         loglin = bool(_num(o.get("loglinear", 0))) and not bool(_num(o.get("logged_steady_state", 0)))
         ex = np.atleast_2d(np.asarray(farr(args[4]), float))
         y0 = np.asarray(farr(args[2]), float)

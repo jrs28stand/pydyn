@@ -44,3 +44,57 @@ def test_load_and_delete_of_a_file_pydyn_wrote_in_a_neighbouring_folder(tmp_path
     (tmp_path / "b" / "r3.mod").write_text(AR + "S = load('../../x.mat');\n")
     with pytest.raises(Exception, match="load with options or a path|neighbouring"):
         run(tmp_path / "b" / "r3.mod")
+
+
+NL = """var c k a; varexo e;
+parameters beta delta alpha rho;
+beta = 0.96; delta = 0.1; alpha = 0.35; rho = 0.9;
+model;
+c^(-2) = beta*c(+1)^(-2)*(alpha*exp(a(+1))*k^(alpha-1) + 1 - delta);
+k = exp(a)*k(-1)^alpha + (1-delta)*k(-1) - c;
+a = rho*a(-1) + e;
+end;
+steady_state_model;
+a = 0;
+k = ((1/beta - 1 + delta)/alpha)^(1/(alpha-1));
+c = k^alpha - delta*k;
+end;
+shocks; var e; stderr 0.05; end;
+steady;
+"""
+
+
+def test_fataltest_and_diff(tmp_path):
+    """tests/utils/fataltest.m (error above 1e-5) and diff on vectors and matrices (values from Octave 8.4)."""
+    f = tmp_path / "ft.mod"
+    f.write_text(AR + """
+fataltest([1 2; 3 4], [1 2; 3 4] + 1e-7, 1);
+d = diff([1 4 9 16]);   if any(d ~= [3 5 7]), error('d'); end
+d = diff([1 4 9 16]'); if any(d ~= [3;5;7]), error('d2'); end
+d = diff([1 2;4 8;9 1]); if any(any(d ~= [3 6;5 -7])), error('d3'); end
+d = diff([1 2;4 8;9 1], 2); if any(any(d ~= [2 -13])), error('d4'); end
+d = diff([1 3;2 5], 1, 2); if any(d ~= [2;3]), error('d5'); end
+""")
+    run(f)
+    f.write_text(AR + "fataltest([1 2], [1 2.1], 7);\n")
+    with pytest.raises(Exception, match="Test error in test 7"):
+        run(f)
+
+
+def test_simult_at_orders_2_and_3_matches_the_pydyn_simulation(tmp_path):
+    """simult_.m at order 2 (pruned and not) and order 3 with pruning, on the rule of oo_.dr, against pydyn.simulate."""
+    import shutil
+    ex = np.random.default_rng(3).standard_normal((30, 1)) * 0.05
+    for order, pruning in ((2, True), (2, False), (3, True)):
+        d = tmp_path / f"o{order}{int(pruning)}"
+        d.mkdir()
+        f = d / "m.mod"
+        f.write_text(NL + f"stoch_simul(order={order}, {'pruning,' if pruning else ''} irf=0, periods=0, nograph, nomoments);\n"
+                     f"EX = [{'; '.join(repr(float(x)) for x in ex[:, 0])}];\n"
+                     f"Y = simult_(M_, options_, oo_.dr.ys, oo_.dr, EX, {order});\n")
+        res = run(f)
+        Y = np.asarray(res.vars["Y"])
+        m = pydyn.Model(pydyn.run_preprocessor(f))
+        dr = pydyn.k_order(m, order=order)
+        ref = pydyn.simulate(dr, ex, order=order, pruning=pruning)
+        np.testing.assert_allclose(Y[:, 1:].T[:, :ref.shape[1]], ref, rtol=1e-9, atol=1e-10)
