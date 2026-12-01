@@ -118,9 +118,9 @@ def lib():
     f = L.pydyn_bk_filter
     f.restype = None
     f.argtypes = [_i, _i, _i, _dp, _dp, _dp]
-    f = L.pydyn_simulate1
+    f = L.pydyn_simulate
     f.restype = None
-    f.argtypes = [_i] * 5 + [_dp, _dp, _lp, _lp, _dp, _dp, _dp, _dp, _dp]
+    f.argtypes = [_i] * 7 + [_dp] * 3 + [_lp] * 3 + [_vp, ctypes.c_int64, ctypes.c_int64] * 5 + [_dp, _dp, _dp]
     _lib = L
     return _lib
 
@@ -202,17 +202,39 @@ def smoother_backward(Z, di_list, iF, v, L, a, P, QRt, d, r, N, alphahat, etahat
                              *[_p(x) for x in (iF, v, L, a, P, QRt, r)], _ptr(N), _p(alphahat), _p(etahat), _ptr(V))
 
 
-def simulate1(ys, ov, sv, ghx, ghu, shocks, y0):
-    """First-order recursion of ``simulate.simulate_batch``: ``shocks`` (R, T, n_exo), ``y0`` (R, n)."""
+def _view(a):
+    """(pointer, row stride, column stride) of a 2-D float64 array as numpy sees it, or None if a stride is not a
+    positive multiple of the item size (the caller then uses the Python code)."""
+    if a.dtype != np.float64 or a.ndim != 2:
+        return None
+    s0, s1 = a.strides
+    if a.size and (s0 <= 0 or s1 <= 0 or s0 % 8 or s1 % 8):
+        return None
+    if a.size and min(a.shape) > 1 and 8 not in (s0, s1):
+        return None             # neither rows nor columns contiguous: numpy copies such operands before calling BLAS
+    return a.__array_interface__["data"][0], s0 // 8 if a.shape[0] > 0 else 1, s1 // 8 if a.shape[1] > 0 else 1
+
+
+def simulate(order, pruning, ys, ov, sv, ipred, mats, shocks, y0):
+    """The recursion of ``simulate.simulate_batch`` at order 1 or 2: ``mats`` are the views numpy multiplies by
+    (ghx.T, ghu.T and at order 2 ghxx.T, ghuu.T, ghxu.T and ghs2); ``shocks`` (R, T, n_exo), ``y0`` (R, n). Returns
+    None when an array has a layout the kernel does not take."""
     R, T, ne = shocks.shape
-    n, nx = ghx.shape
+    gx, gu = mats[0], mats[1]
+    n, nx = gx.shape[1], gx.shape[0]
+    views = [_view(m) for m in mats[:5]] if order == 2 else [_view(gx), _view(gu)] + [(0, 1, 1)] * 3
+    if any(v is None for v in views):
+        return None
     c = lambda x: np.ascontiguousarray(x, dtype=float)
-    ov, sv = np.ascontiguousarray(ov, np.int64), np.ascontiguousarray(sv, np.int64)
+    ov, sv, ipred = (np.ascontiguousarray(i, np.int64) for i in (ov, sv, ipred))
+    ys_ov, ys_sv = c(ys[ov]), c(ys[sv])
+    cst = c(ys_ov + 0.5 * mats[5]) if order == 2 else ys_ov
+    shocks = c(shocks)
+    x0 = c(y0[:, sv] - ys[sv])
     out = np.empty((R, T, n))
-    ins = [c(ys[ov]), c(ys[sv])]
-    mats = [c(ghx), c(np.reshape(ghu, (n, ne))), c(shocks), c(y0[:, sv] - ys[sv])]
-    lib().pydyn_simulate1(R, T, n, nx, ne, _p(ins[0]), _p(ins[1]), _p(ov, np.int64), _p(sv, np.int64),
-                          *[_p(x) for x in mats], _p(out))
+    flat = [v for view in views for v in view]
+    lib().pydyn_simulate(int(order), int(bool(pruning)), R, T, n, nx, ne, _p(ys_ov), _p(ys_sv), _p(cst),
+                         _p(ov, np.int64), _p(sv, np.int64), _p(ipred, np.int64), *flat, _p(shocks), _p(x0), _p(out))
     return out
 
 

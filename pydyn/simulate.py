@@ -57,21 +57,26 @@ def simulate_batch(dr, shocks, order=None, pruning=None, y0=None) -> np.ndarray:
     pos = {v: i for i, v in enumerate(ov)}
     ipred = np.array([pos[v] for v in sv], int)       # rows of the states in DR order
 
+    from . import _ckernel
+    if order in (1, 2) and T > 1 and _ckernel.lib() is not None:     # compiled recursion, bit for bit with the loops below
+        mats = [ghxT, ghuT] if order == 1 else [ghxT, ghuT, dr["ghxx"].T, dr["ghuu"].T, dr["ghxu"].T,
+                                                 dr["ghs2"].ravel()]
+        out_c = _ckernel.simulate(order, pruning, ys, ov, sv, ipred, mats, shocks, y0)
+        if out_c is not None:
+            return out_c
+
     if order == 1:
-        from . import _ckernel
-        if _ckernel.lib() is not None and T > 1:     # compiled recursion, bit for bit with the loop below
-            return _ckernel.simulate1(ys, ov, sv, dr["ghx"], dr["ghu"], shocks, y0)
-        x = y0[:, sv] - ys_sv
+        x = np.ascontiguousarray(y0[:, sv] - ys_sv)
         for t in range(T):
             out[:, t, ov] = ys_ov + (x @ ghxT + shocks[:, t] @ ghuT)
-            x = out[:, t, sv] - ys_sv
+            x = np.ascontiguousarray(out[:, t, sv] - ys_sv)      # C order: fixes numpy's BLAS calls (the kernel's)
         return out
 
     ghxxT, ghxuT, ghuuT = dr["ghxx"].T, dr["ghxu"].T, dr["ghuu"].T
     ghs2 = dr["ghs2"].ravel()
     if order == 2:
         const = ys_ov + 0.5 * ghs2
-        x = y0[:, sv] - ys_sv            # state used in the full recursion
+        x = np.ascontiguousarray(y0[:, sv] - ys_sv)   # state used in the full recursion
         x1 = x.copy()                    # first-order state (pruning)
         for t in range(T):
             u = shocks[:, t]
@@ -79,8 +84,8 @@ def simulate_batch(dr, shocks, order=None, pruning=None, y0=None) -> np.ndarray:
             quad = 0.5 * (_kr(xq, xq) @ ghxxT) + 0.5 * (_kr(u, u) @ ghuuT) + _kr(xq, u) @ ghxuT
             out[:, t, ov] = const + x @ ghxT + u @ ghuT + quad
             if pruning:
-                x1 = (x1 @ ghxT + u @ ghuT)[:, ipred]
-            x = out[:, t, sv] - ys_sv
+                x1 = np.ascontiguousarray((x1 @ ghxT + u @ ghuT)[:, ipred])
+            x = np.ascontiguousarray(out[:, t, sv] - ys_sv)      # C order: fixes numpy's BLAS calls (the kernel's)
         return out
 
     if order != 3:
@@ -102,7 +107,7 @@ def simulate_batch(dr, shocks, order=None, pruning=None, y0=None) -> np.ndarray:
             out[:, t, ov] = ys_ov + y1 + y2 + y3
             x1, x2, x3 = y1[:, ipred], y2[:, ipred], y3[:, ipred]
         return out
-    x = y0[:, sv] - ys_sv
+    x = np.ascontiguousarray(y0[:, sv] - ys_sv)
     for t in range(T):
         u = shocks[:, t]
         xu = _kr(x, u)
