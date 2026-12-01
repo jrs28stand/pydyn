@@ -605,3 +605,20 @@ fclose(fh);
     k.write_text(AR + "fh = fopen('../x.txt', 'w');\n")
     with pytest.raises(Exception, match="plain relative path"):
         run(k)
+
+
+def test_pruned_moments_assign_into_the_gamma_y_cell_a_previous_stoch_simul_left(tmp_path):
+    """disp_th_moments_pruned_state_space.m sets oo_.gamma_y{1} and {i+1} one by one: cells it does not set keep the old
+    values of a previous (not pruned) stoch_simul (the 8 cells of the reference of stochastic_simulations/fs2000_k_order_simul)."""
+    f = tmp_path / "gy.mod"
+    f.write_text(NL + """
+stoch_simul(order=2, irf=0, nograph, noprint);
+n1 = numel(oo_.gamma_y);
+v1 = oo_.gamma_y{1};
+stoch_simul(order=2, pruning, irf=0, nograph, noprint);
+n2 = numel(oo_.gamma_y);
+v2 = oo_.gamma_y{1};
+""")
+    res = run(f)
+    assert float(res.vars["n1"]) == 8 and float(res.vars["n2"]) == 8
+    assert np.max(np.abs(np.asarray(res.vars["v1"]) - np.asarray(res.vars["v2"]))) > 0

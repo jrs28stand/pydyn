@@ -602,6 +602,19 @@ class CommandsMixin:
                 items[nar + 1] = R.mat(np.ones((m.n_endo, 1)))
             # th_autocovariances gives a column; the pruned state-space moments (order >= 2, pruning) a row
             shape = (1, len(items)) if (pruning and order >= 2) else (len(items), 1)
+            prior = self.oo_.get("gamma_y") if hasattr(self.oo_, "get") else None
+            if pruning and order >= 2 and isinstance(prior, Cell) and prior.items and 1 in prior.shape:
+                # disp_th_moments_pruned_state_space.m assigns oo_.gamma_y{1}, oo_.gamma_y{i+1} (and {ar+2}) one by one into the
+                # cell array a previous stoch_simul left: cells beyond those it sets keep their old values and the old shape
+                merged = list(prior.items)
+                for k, it in enumerate(items):
+                    if k < len(merged):
+                        merged[k] = it
+                    else:
+                        merged.append(it)
+                items = merged
+                shape = prior.shape if len(merged) == len(prior.items) else \
+                    ((1, len(merged)) if prior.shape[0] == 1 else (len(merged), 1))
             self.set_oo("gamma_y", Cell(items, shape))
         if mom.autocorr and (not theoretical or mom.stationary.any()):
             self.set_oo("autocorr", Cell([R.mat(a) for a in mom.autocorr], (1, len(mom.autocorr))))
