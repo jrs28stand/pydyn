@@ -4,7 +4,7 @@
 reference/me_cov/*.mod are fs2000 runs with a calibrated measurement-error correlation (gy_obs, gp_obs: 0.5) and
 standard deviations on both observables; res_*.mat hold what Octave saved (likelihood, M_.H, M_.Correlation_matrix_ME,
 smoothed/filtered/updated series).  The three Kalman variants (kalman_algo 1: multivariate, 2: univariate, 3: diffuse
-multivariate), lik_init=2 and calib_smoother are compared; the diffuse univariate smoother (kalman_algo=4) is refused.
+multivariate), lik_init=2 and calib_smoother are compared; the diffuse univariate smoother (kalman_algo=4) runs (see tests/test_accfix2.py).
 Differences are rounding (observed 2.5e-12 absolute on a likelihood of 7e2)."""
 import shutil
 import warnings
@@ -42,6 +42,5 @@ def test_measurement_error_covariance_matches_octave(tmp_path, name, ref):
         assert abs(got[2] - 0.5 * 0.05 * 0.03) < 1e-18
 
 
-def test_diffuse_univariate_smoother_with_correlated_errors_is_refused(tmp_path):
-    with pytest.raises(pydyn.ResultsError, match="kalman_algo=4"):
-        _run(tmp_path, "me_alg4")
+def test_diffuse_univariate_smoother_with_correlated_errors_runs(tmp_path):
+    _run(tmp_path, "me_alg4")      # kalman_algo=4 expands the state and recomputes Pinf/Pstar (tests/test_accfix2.py has the Dynare numbers)

@@ -45,7 +45,10 @@ Three lines plus one test in `tests/test_mlgfx.py`. Drop it if the graphics agen
 
 ## Not done / open
 
-* **decision_rules/first_order/walsh**: package function call in `steady_state_model` (`matlab.namespace.y_k(...)`) is now supported
+* **decision_rules/first_order/walsh** (updated): the clock refusal is lifted (`toc` output is a display-only value: displayed, compared, or
+  steering display-only branches; any numeric use refuses). The file now stops at `stoch_simul(dr=cycle_reduction, dr_cycle_reduction_tol=...)`:
+  pydyn solves with QZ, and the last case (tol = 200) makes Dynare's stored solution differ from QZ, so it stays refused until
+  cycle_reduction.m is ported. Earlier note: package function call in `steady_state_model` (`matlab.namespace.y_k(...)`) is now supported
   (`model.package_names`, `steady._pkg`; test added), but the file then reaches `tic/toc` and prints/compares timings (`if e1<e2`),
   refused by the clock policy. Not comparable by design.
 * **kalman_initial_state/fs2000_kalman_initial_2_lag**: `filter_initial_state` on a lagged variable (m(-1), m(0) of a `m(-2)` model) still
@@ -54,6 +57,25 @@ Three lines plus one test in `tests/test_mlgfx.py`. Drop it if the graphics agen
   `estim_params_` struct the .mod inspects; not started.
 * Items 5-10: see the classification above (not fixed by porting the optimisers).
 * Because `accept_known` leaves the verdict `wrong`, the ACCEPTANCE.md "wrong" counts will not drop for the classified files.
+
+## Second round (work_wr2)
+
+* **estimation/fs2000_estimated_params_remove**: refused -> partial. `estimated_params` blocks are concatenated (repeat is an error,
+  `overwrite` honoured from the macro-expanded text because the preprocessor JSON lacks it), `estimated_params_remove` and
+  `estim_params_` are implemented. Remaining difference: optimiser end point (mode differs 2.3e-4).
+* **kalman_filter_smoother/fs2000_smoother_only, _ns**: refused -> match (estimation without estimated_params block; diffuse_filter sets
+  steadystate.nocheck as Dynare's preprocessor does).
+* **kalman_filter_smoother/algo2, algo4, algoH2**: refused -> wrong; they read the mode file of algo1/3/H1, so the optimiser end point
+  difference (5e-5) propagates. Classified in accept_known. kalman_algo=4 with correlated measurement errors now re-derives Pinf/Pstar on the augmented system.
+* **kalman_initial_state/fs2000_kalman_initial_2_lag**: refused -> partial (`filter_initial_state` on a lagged variable maps onto AUX_ENDO_LAG).
+* **kalman_initial_state/fs2000_(ns_)smoother_only_initial_state**: refused -> wrong, entirely the corrected period-0 bug (match with
+  replicate_dynare_bugs=True).
+* **kalman/likelihood_from_dynare/fs2000(ns)_(un)corr_ME(_missing)**: refused -> wrong (7 files) / partial (fs2000_uncorr_ME_missing:
+  FilteredVariablesShockDecomposition not produced). ML end points on a flat likelihood; evidence in accept_known (Dynare under Octave with
+  perturbed start moves alp 0.093 -> 0.0968/0.0330/0.0351). Likelihood at Dynare's mode reproduced to 1e-12.
+* **estimation/heteroskedastic_shocks/fs2000_het**: still refused (univariate smoother with heteroskedastic_filter not implemented).
+* **analytic_derivatives/fs2000_analytic_derivation(_diag_H)**: past the mode file and optim-package branch; refuse at mode_compute=101 (optimiser).
+* **kalman/lyapunov/fs2000_lyap**: refuses at `lyapunov_fp`; **moments/fs2000_post_moments**: needs the posterior_draws file pydyn does not write.
 
 ## Other changes
 

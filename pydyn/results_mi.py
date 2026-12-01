@@ -78,6 +78,47 @@ class BayesTopt(DynareObject):
         return name in self.FIELDS
 
 
+class EstimParams(DynareObject):
+    """``estim_params_``: the matrices the estimated_params statements executed so far build (var_exo, var_endo, corrx, corrn,
+    param_vals in the driver's layout); the other uses are refused."""
+    FIELDS = ("var_exo", "var_endo", "corrx", "corrn", "param_vals", "skew_exo")
+
+    def __init__(self, res):
+        super().__init__("estim_params_", "pydyn builds only the fields " + ", ".join(self.FIELDS))
+        self.res = res
+
+    def get_field(self, name):
+        if name not in self.FIELDS:
+            self._refuse(f".{name}")
+        R = _R()
+        m = self.res.model
+        rows = {k: [] for k in self.FIELDS}
+        ne = len(m.endo_names)
+        for e in m.estimated_entries():
+            vals = [m._value(e[k]) if isinstance(e[k], str) else float(e[k]) for k in
+                    ("init_val", "lower_bound", "upper_bound")]
+            tail = [float(e["prior_distribution"])] + [m._value(e[k]) for k in ("mean", "std", "p3", "p4", "jscale")]
+            if "param" in e:
+                rows["param_vals"].append([m._ip[e["param"]] + 1] + vals + tail)
+            elif "var" in e:
+                v = e["var"]
+                if v in m._ix:
+                    rows["var_exo"].append([m._ix[v] + 1] + vals + tail)
+                else:
+                    rows["var_endo"].append([m._ie[v] + 1] + vals + tail)
+            else:
+                a, b = e["var1"], e["var2"]
+                if a in m._ix:
+                    rows["corrx"].append([m._ix[a] + 1, m._ix[b] + 1] + vals + tail)
+                else:
+                    rows["corrn"].append([m._ie[a] + 1, m._ie[b] + 1] + vals + tail)
+        width = {"corrx": 11, "corrn": 11}
+        return R.mat(np.array(rows[name], float).reshape(len(rows[name]), width.get(name, 10)))
+
+    def has_field(self, name):
+        return name in self.FIELDS
+
+
 class MiMixin:
     def load_partitions(self):
         """``M_.exo_partitions``, ``endo_partitions``, ``param_partitions`` (the attributes of the declarations, written by the
@@ -96,7 +137,7 @@ class MiMixin:
 
     def _mi_install(self):
         """The Dynare globals estim_params_ and bayestopt_ that the estimation drivers declare."""
-        self.I.globals["estim_params_"] = DynareObject("estim_params_", _WHY_ESTIM)
+        self.I.globals["estim_params_"] = EstimParams(self)
         self.I.globals["bayestopt_"] = BayesTopt(self)
         self.I.base.global_names |= {"estim_params_", "bayestopt_"}
         m = self.model

@@ -352,11 +352,20 @@ def solve(m, order=1):
     return k_order(m, order=order)
 
 
+def _measurement_error_H(m):
+    """``(M_.H, varobs_id)``: the full calibrated measurement-error covariance in ``varobs`` order (correlations
+    included; for ``disp_moments``' draw) and the observed indices."""
+    varobs = list(getattr(m, "varobs", []) or [])
+    if not varobs or not hasattr(m, "me_H"):
+        return np.zeros((0, 0)), np.zeros(0, int)
+    return m.me_H(varobs), np.array([list(m.endo_names).index(v) for v in varobs], int)
+
+
 def _measurement_errors(m):
     """``(H_diag, varobs_id)``: measurement-error variances in ``varobs`` order, observed indices."""
     varobs = list(getattr(m, "varobs", []) or [])
     me = getattr(m, "measurement_errors", {}) or {}
-    if getattr(m, "me_cov", None):
+    if any(x != 0 for x in (getattr(m, "me_cov", None) or {}).values()):
         raise NotImplementedError("theoretical moments with correlated measurement errors are not implemented")
     H = np.array([float(me.get(v, 0.0)) for v in varobs])
     vid = np.array([list(m.endo_names).index(v) for v in varobs], int)
@@ -1140,18 +1149,24 @@ def simulated_moments(y, var_names=None, *, ivar=None, drop=None, shocks=None, d
     # measurement errors on the observed variables of the list (disp_moments.m: the draw comes before everything else)
     me = None
     if model is not None:
-        Hd, vid = _measurement_errors(model)
-        if np.any(Hd != 0):
+        H, vid = _measurement_error_H(model)
+        if np.any(H != 0):                                                    # ~all(M_.H == 0)
             obs_pos, isub, iobs = _intersect_stable(ivar, vid)
             if len(obs_pos) > 0:
-                iME = np.nonzero(Hd != 0)[0]
+                iME = np.nonzero(np.diag(H) != 0)[0]                         # ME with a non-zero variance
                 nper = int(o["periods"]) if o.get("periods") else y.shape[0]
                 if nper != y.shape[0]:
                     raise NotImplementedError("simulated moments with measurement errors for a simulation that has fewer "
                                               "rows than periods (Dynare's dimensions do not conform)")
+                from scipy import linalg as _sla
+                try:
+                    chol_S = _sla.cholesky(H[np.ix_(iME, iME)], lower=False)  # chol(M_.H(i_ME, i_ME)): upper, as Octave
+                except _sla.LinAlgError:
+                    raise ValueError("chol: input matrix must be positive definite (the measurement-error covariance "
+                                     "M_.H of the observed variables)") from None
                 z = _randn(rng, (len(iME), nper))
-                shock_mat = np.zeros((nper, len(Hd)))
-                shock_mat[:, iME] = z.T * np.sqrt(Hd[iME])[None, :]      # chol of the diagonal H
+                shock_mat = np.zeros((nper, H.shape[0]))
+                shock_mat[:, iME] = z.T @ chol_S
                 y_ME = ys[:, isub] + shock_mat[drop:][:, iobs]
                 y_ME = get_filtered_time_series(y_ME, y_ME.mean(axis=0), o)
                 y_ME_only = shock_mat[drop:][:, iobs]

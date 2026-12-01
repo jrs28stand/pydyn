@@ -212,7 +212,7 @@ Where Dynare 7.2 has a known bug, pydyn gives the corrected result by default; `
 - Multivariate diffuse smoother (`kalman_algo=3`) when a period in the diffuse phase has no observation or a zero `F_inf`: Dynare drops
   terms of the backward recursion, so its output breaks the transition equation and differs from its own univariate smoother. pydyn uses
   the textbook recursion (equal to Dynare's `kalman_algo=4`).
-- `filter_initial_state`: Dynare centres the smoothed period-0 state on `T a` instead of the prescribed `a` (later periods unaffected).
+- `filter_initial_state`: Dynare centres the smoothed period-0 state on `T a` instead of the prescribed `a` (later periods unaffected); the same holds in the diffuse phase, where Dynare applies `T` once more to the prescribed state.
 - `plot` of a `dseries`: `@dseries/plot.m` labels the integer x ticks with the first k dates whatever their positions (ticks at 4, 8, 12
   read 2000Q1, 2000Q2, 2000Q3). pydyn labels tick v with observation v.
 

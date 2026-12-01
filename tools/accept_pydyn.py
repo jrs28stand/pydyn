@@ -180,7 +180,7 @@ def run_mod(mod, scratch, out, timeout):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             t = time.time()
-            res = pydyn.dynare(path)
+            res = pydyn.dynare(path, replicate_dynare_bugs=bool(os.environ.get("PYDYN_ACCEPT_REPLICATE_BUGS")))
             info["first_s"] = round(time.time() - t, 3)
             refused = write_mat(res, mat)
             info["refused_fields"] = refused
@@ -189,7 +189,7 @@ def run_mod(mod, scratch, out, timeout):
                 # scratch folder, and that says nothing about the first run, whose results are already written
                 t = time.time()
                 try:
-                    pydyn.dynare(path)
+                    pydyn.dynare(path, replicate_dynare_bugs=bool(os.environ.get("PYDYN_ACCEPT_REPLICATE_BUGS")))
                     info["second_s"] = round(time.time() - t, 3)
                 except TimeoutError:
                     raise
