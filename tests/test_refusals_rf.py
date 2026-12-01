@@ -111,3 +111,37 @@ if info ~= 0 || abs(A(1,1) - 0.5) > 1e-12 || abs(B(1) - 1) > 1e-12 || ys ~= 0, e
 if abs(Pstar(1,1) - 0.01/(1-0.25)) > 1e-12 || Pinf(1,1) ~= 0, error('Pstar'); end
 """)
     run(f)
+
+
+def test_sample_hp_filter_matches_octave(tmp_path):
+    """sample_hp_filter.m: trend of (1:8)'.^2 + sin(1:8)' with s = 10, values from Octave 8.4."""
+    f = tmp_path / "hp.mod"
+    f.write_text(AR + """
+zz = ((1:8).^2 + sin(1:8))';
+[junk, c] = sample_hp_filter(zz, 10);
+t = zz - c;
+ref = [-2.33529948705492 4.01747121751688 10.787918969275 18.4829034363365 27.4446043906971 37.6912310111881 48.9006396101046 60.5536218488031]';
+if max(abs(t - ref)) > 1e-10, error('hp'); end
+[t2, c2] = sample_hp_filter([zz zz], 10);
+if max(max(abs(t2 - [ref ref]))) > 1e-10, error('hp2'); end
+""")
+    run(f)
+
+
+def test_cov_and_sample_autocovariance_match_octave(tmp_path):
+    """Octave 8.4: cov([1 2;3 5;4 9]) = [2.3333 5.1667;5.1667 12.3333], cov(x,1) divides by N, cov of a vector is its variance."""
+    f = tmp_path / "cv.mod"
+    f.write_text(AR + """
+x = [1 2;3 5;4 9];
+c = cov(x);
+if max(max(abs(c - [7/3 31/6; 31/6 37/3]))) > 1e-14, error('cov'); end
+c = cov(x, 1);
+if max(max(abs(c - [14/9 31/9; 31/9 74/9]))) > 1e-14, error('cov1'); end
+if abs(cov([1;2;4]) - 7/3) > 1e-14 || abs(cov([1 2 4]) - 7/3) > 1e-14, error('covv'); end
+d = [1 4 2 8 5 7 3]';
+[ac, ar] = sample_autocovariance(d, 2);
+m = mean(d); e = d - m; n = length(d) - 2;
+ref = [sum(e(3:7).*e(3:7)); sum(e(3:7).*e(2:6)); sum(e(3:7).*e(1:5))]/n;
+if max(abs(ac - ref)) > 1e-14 || abs(ar(2) - ref(2)/ref(1)) > 1e-14, error('acov'); end
+""")
+    run(f)

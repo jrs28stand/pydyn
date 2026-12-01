@@ -8411,3 +8411,65 @@ def _diff(I, a, nout):
     if x.shape[ax] <= k:
         raise Unsupported("diff of an order that reaches the length of the dimension")
     return ret(np.diff(x, n=k, axis=ax))
+
+
+@bi("sample_hp_filter")
+def _sample_hp_filter(I, a, nout):
+    """[hptrend, hpcycle] = sample_hp_filter(y[, s]): Dynare's sample_hp_filter.m (Hodrick-Prescott trend by solving the
+    pentadiagonal system with the boundary rows of that file), columnwise for a matrix y."""
+    from scipy import sparse
+    from scipy.sparse.linalg import splu
+    _nargs(a, 1, 2, "sample_hp_filter")
+    y = farrn(a[0])
+    if y.ndim != 2 or y.shape[0] < 4:
+        raise MatlabError("sample_hp_filter: y must be a matrix with at least 4 rows")
+    T = y.shape[0]
+    s = 1600.0 if len(a) < 2 or (isinstance(a[1], np.ndarray) and a[1].size == 0) else scalar(a[1], "s")
+    D = sparse.diags([np.full(T - 2, s), np.full(T - 1, -4.0 * s), np.full(T, 1.0 + 6.0 * s), np.full(T - 1, -4.0 * s),
+                      np.full(T - 2, s)], [-2, -1, 0, 1, 2], format="lil")
+    D[0, 0] = 1.0 + s
+    D[T - 1, T - 1] = D[0, 0]
+    D[0, 1] = -2.0 * s
+    D[1, 0] = D[0, 1]
+    D[T - 2, T - 1] = D[0, 1]
+    D[T - 1, T - 2] = D[0, 1]
+    D[1, 1] = 1.0 + 5.0 * s
+    D[T - 2, T - 2] = D[1, 1]
+    trend = splu(D.tocsc()).solve(y)
+    return [ret(trend), ret(y - trend)][:max(nout, 1)]
+
+
+@bi("cov")
+def _cov(I, a, nout):
+    """cov(x) and cov(x, opt) of one numeric vector or matrix (Octave 8: rows are observations, a vector is one variable,
+    opt 0 divides by N-1 and opt 1 by N); the two-array forms are refused."""
+    _nargs(a, 1, 2, "cov")
+    opt = 0
+    if len(a) == 2:
+        o = farrn(a[1])
+        if o.size != 1 or float(o.ravel()[0]) not in (0.0, 1.0):
+            raise Unsupported("cov of two arrays (cov(x, y))")
+        opt = int(o.ravel()[0])
+    x = farrn(a[0])
+    if x.ndim != 2 or x.size == 0:
+        raise Unsupported("cov of an empty or N-d array")
+    if x.shape[0] == 1:
+        x = x.T
+    n = x.shape[0]
+    d = x - x.mean(axis=0)
+    c = d.T @ d / (n - 1 if (n > 1 and opt == 0) else n)
+    return ret(np.atleast_2d(c))
+
+
+@bi("sample_autocovariance")
+def _sample_autocovariance(I, a, nout):
+    """[autocov, autocor] = sample_autocovariance(data, q) (Dynare's sample_autocovariance.m)."""
+    _nargs(a, 2, 2, "sample_autocovariance")
+    x = farrn(a[0]).ravel(order="F")
+    q = as_index_int(a[1], "q")
+    d = x - x.mean()
+    size = d.size - q
+    if q < 0 or size < 1:
+        raise MatlabError("sample_autocovariance: q must be smaller than the number of observations")
+    ac = np.array([np.dot(d[q:], d[q - k:d.size - k]) for k in range(q + 1)]).reshape(-1, 1) / size
+    return [ret(ac), ret(ac / ac[0, 0])][:max(nout, 1)]
