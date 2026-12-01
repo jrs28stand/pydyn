@@ -222,3 +222,28 @@ estimation(order=1, loglinear, mode_compute=0, mh_replic=0, nograph, nodisplay, 
     (tmp_path / "fc_data.m").write_text("x = [1.01; 0.99; 1.02; 1.0; 0.98; 1.03; 1.01; 1.0; 0.99; 1.02];\n")
     res = run(f)
     assert np.all(np.isfinite(np.asarray(res.oo_["forecast"]["Mean"]["y"])))
+
+
+def test_dseries_m_file_names_and_set_time_and_implicit_loop(tmp_path):
+    """NAMES__/TEX__/FREQ__ lines of a dseries script, ds{'g@p,y@_obs'} (implicit loop: gp_obs, gy_obs in that order), and
+    set_time: a data file with its own initial date not later than set_time is accepted, a later one is an error (makedataset.m)."""
+    (tmp_path / "d.m").write_text("FREQ__ = 4;\nINIT__ = '1950Q1';\nNAMES__ = {'gy_obs'; 'gp_obs'};\nTEX__ = {'a'; 'b'};\n"
+                                  "gy_obs = [1;2;3;4;5];\ngp_obs = [6;7;8;9;10];\nzz = [0;0;0;0;0];\n")
+    f = tmp_path / "nm.mod"
+    f.write_text(AR + """
+ts = dseries('d.m');
+if ~isequal(ts.name, {'gy_obs';'gp_obs'}), error('names'); end
+s = ts{'g@p,y@_obs'};
+if ~isequal(s.name, {'gp_obs';'gy_obs'}) || s.data(1,1) ~= 6, error('loop'); end
+""")
+    run(f)
+    (tmp_path / "d2.m").write_text("INIT__ = '2000Q1';\nFREQ__ = 4;\ny = [1;2;3;4;5;6;7;8;9;10];\n")
+    g = tmp_path / "st.mod"
+    g.write_text(AR.replace("steady;\n", "") + "steady;\nvarobs y;\nset_time(2000Q3);\ndata(file=d2);\n"
+                 "estimated_params; rho, beta_pdf, 0.5, 0.2; stderr e, inv_gamma_pdf, 0.1, inf; end;\n"
+                 "estimation(order=1, mode_compute=0, mh_replic=0, nograph, nodisplay, silent_optimizer);\n")
+    run(g)
+    h = tmp_path / "st2.mod"
+    h.write_text(g.read_text().replace("set_time(2000Q3)", "set_time(1999Q1)"))
+    with pytest.raises(Exception, match="set_time command is not consistent"):
+        run(h)

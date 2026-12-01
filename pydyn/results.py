@@ -905,6 +905,8 @@ class _Core(CommandsMixin):
                                f"({m.unhandled_statements[-1]})")
         if kind not in _NO_OPTIONS_KINDS:
             self.write_options(st.get("options"))
+        if kind == "set_time":
+            self.set_options("initial_period", str(_dates.Date.parse(st["period"])))
         if kind in ("initval", "endval", "load_params_and_steady_state", "homotopy") or \
                 (kind == "steady" and st.get("options", {}).get("homotopy_mode")):
             self.push_steady()

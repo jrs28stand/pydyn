@@ -362,21 +362,17 @@ class BackwardMixin:
         the columns in the alphabetical order of Octave's ``who``; the script's INIT__/NAMES__/FREQ__/TEX__/OPS__/TAGS__
         (character data) are refused.  No variable may be a matrix (load_mat_file_data: 'All the variables must be vectors')."""
         from .dates import Date
-        from .estimation import _MFile, EstimationError
+        from .estimation import _MFile, EstimationError, split_m_metadata
         parts = fname.split("/")
         if "" in parts or any(c in fname for c in "*?[]"):
             raise Unsupported(f"dseries: {fname!r} is not a plain relative path", "file")
         path = (self.model.json_dir.parents[2] / fname)
         if not path.is_file():
             raise MatlabError(f"dseries: file {fname} does not exist!")
-        text = path.read_text()
-        fixed = {}
-        for key, pat in (("INIT__", r"""^[ \t]*INIT__[ \t]*=[ \t]*'([^'\n]*)'[ \t]*;?[ \t]*(?:[%#][^\n]*)?$"""),
-                         ("FREQ__", r"^[ \t]*FREQ__[ \t]*=[ \t]*(\d+)[ \t]*;?[ \t]*(?:[%#][^\n]*)?$")):
-            mt = re.search(pat, text, re.M)
-            if mt:
-                fixed[key] = mt.group(1)
-                text = text[:mt.start()] + text[mt.end():]
+        try:
+            text, fixed = split_m_metadata(path.read_text())
+        except EstimationError as exc:
+            raise Unsupported(f"dseries('{fname}'): {exc}", "file") from None
         try:
             values = _MFile(text).run()
         except EstimationError as exc:
@@ -384,10 +380,13 @@ class BackwardMixin:
         for k in values:
             if k.endswith("__"):
                 raise Unsupported(f"dseries('{fname}'): the script sets {k}", "file")
+        for k in ([k for k in fixed["NAMES__"] if k in values] if "NAMES__" in fixed else values):
             v = values[k]
             if v.ndim != 2 or min(v.shape) != 1:
                 raise MatlabError("load_mat_file:: All the variables must be vectors (%s is not a vector)!" % k)
         file_init = None
+        if "FREQ__" in fixed:
+            fixed["FREQ__"] = str(fixed["FREQ__"])
         if "INIT__" in fixed:
             from .dates import DateError
             try:
@@ -397,6 +396,11 @@ class BackwardMixin:
         if "FREQ__" in fixed and (file_init if file_init is not None else Date(1, 1)).freq != int(fixed["FREQ__"]):
             raise MatlabError("load_mat_file_data: INIT__ and FREQ__ are not consistent!")
         names = sorted(values)
+        if "NAMES__" in fixed:              # load_mat_file_data: the variables are those of NAMES__, in that order
+            names = fixed["NAMES__"]
+            absent = [k for k in names if k not in values]
+            if absent:
+                raise MatlabError(f"load_mat_file_data: NAMES__ lists {absent[0]}, which the file does not define")
         lens = {values[k].size for k in names}
         if len(lens) > 1:
             raise MatlabError("load_mat_file:: All the vectors (variables) in file must have the same number of rows (observations)!")

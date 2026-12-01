@@ -427,6 +427,35 @@ class _MFile:
 _M_DATA_CACHE = OrderedDict()      # parsed .m data files: the posterior smoother reloads the data for every draw
 
 
+_META_LINE = re.compile(r"^[ \t]*(INIT__|FREQ__|NAMES__|TEX__)[ \t]*=[ \t]*(.*?)[ \t]*;?[ \t]*(?:[%#][^\n]*)?$", re.M)
+
+
+def split_m_metadata(text):
+    """A dseries data script (``.m``) names its first date, frequency, variable names and TeX names in single-line statements
+    (``INIT__ = '1950Q1';``, ``FREQ__ = 4;``, ``NAMES__ = {'a'; 'b'};``, ``TEX__ = {...};``): returns the script without them and
+    ``{"INIT__": str, "FREQ__": int, "NAMES__": [str], "TEX__": [str]}`` of those present.  A form it cannot read is refused."""
+    meta = {}
+
+    def take(mt):
+        key, val = mt.group(1), mt.group(2)
+        if key == "INIT__":
+            q = re.fullmatch(r"'([^'\n]*)'", val)
+            if not q:
+                raise EstimationError("data file: INIT__ must be a quoted date on one line")
+            meta[key] = q.group(1)
+        elif key == "FREQ__":
+            if not re.fullmatch(r"\d+", val):
+                raise EstimationError("data file: FREQ__ must be an integer")
+            meta[key] = int(val)
+        else:
+            q = re.fullmatch(r"\{\s*((?:'[^'\n]*'\s*[;,]?\s*)*)\}", val)
+            if not q:
+                raise EstimationError(f"data file: {key} must be a cell array of quoted strings on one line")
+            meta[key] = re.findall(r"'([^'\n]*)'", q.group(1))
+        return ""
+    return _META_LINE.sub(take, text), meta
+
+
 def read_m_data(path) -> dict:
     """Read a MATLAB ``.m`` data file of the kind used with Dynare's ``datafile`` option: a script
     that defines one vector per observed variable, possibly through simple expressions.
@@ -435,7 +464,7 @@ def read_m_data(path) -> dict:
     text = Path(path).read_text()
     hit = _M_DATA_CACHE.get(text)
     if hit is None:
-        values = _MFile(text).run()
+        values = _MFile(split_m_metadata(text)[0]).run()
         hit = {k: np.asarray(v, float).ravel(order="F") for k, v in values.items() if v.ndim == 2 and min(v.shape) == 1}
         _M_DATA_CACHE[text] = hit
         if len(_M_DATA_CACHE) > 4:

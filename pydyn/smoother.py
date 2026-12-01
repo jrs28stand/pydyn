@@ -1161,6 +1161,10 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
 
     # ---- data (Dynare's makedataset)
     src = data if data is not None else opts["datafile"]
+    if src is None and any(st.get("statementName") == "estimation_data" for st in getattr(model, "statements", [])):
+        from .dates import apply_data_command      # the data command (data(file=...), data(series=...)) names the file
+        apply_data_command(model, opts, Path(model.json_dir).parents[2] if hasattr(model, "json_dir") else None)
+        src = opts["datafile"]
     if src is None:
         raise SmootherError("no data: pass data=... or a datafile option")
     loaded = load_data(src, varobs, base_dir=Path(model.json_dir).parents[2] if hasattr(model, "json_dir") else None)

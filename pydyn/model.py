@@ -718,6 +718,8 @@ class Model:
             pass                                   # read by pydyn.heteroskedastic (heteroskedastic_filter)
         elif kind == "estimation_data":
             self.options[kind] = st.get("options", {})          # the data command: read by pydyn.dates / Estimation
+        elif kind == "set_time":
+            self.options[kind] = {"period": st.get("period")}   # options_.initial_period: read by pydyn.dates
         elif kind in ("write_latex_dynamic_model", "write_latex_static_model",
                       "write_latex_original_model", "write_latex_steady_state_model",
                       "collect_latex_files", "write_latex_definitions", "write_latex_parameter_table",
