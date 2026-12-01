@@ -250,3 +250,23 @@ def test_univariate_smoother_heteroskedastic_matches_multivariate():
     b = S._smoother_univariate(T, Z, R, Q, Hd, None, Pstar, Y, di, nk, 1e-10, 1e-10, True, True, False)
     for k in ("alphahat", "etahat", "updated", "aK", "V", "PK"):
         np.testing.assert_allclose(b[k], a[k], rtol=1e-8, atol=1e-10, err_msg=k)
+
+
+def test_theoretical_moments_with_correlated_measurement_errors(tmp_path):
+    """stoch_simul with a correlated measurement-error block: the theoretical moments use diag(M_.H) only (disp_th_moments,
+    conditional_variance_decomposition), so they equal those of the same model without the correlation."""
+    base = """var x y; varexo e u;
+parameters a;
+a = 0.5;
+model;
+x = a*x(-1) + e;
+y = 0.3*x(-1) + u;
+end;
+shocks; var e = 0.01; var u = 0.01; var x; stderr 0.1; var y; stderr 0.2; %s end;
+varobs x y;
+stoch_simul(order=1, irf=0, nograph, nodisplay);
+"""
+    (tmp_path / "a.mod").write_text(base % "")
+    (tmp_path / "b.mod").write_text(base % "corr x, y = 0.3;")
+    ra, rb = run(tmp_path / "a.mod"), run(tmp_path / "b.mod")
+    np.testing.assert_allclose(np.asarray(ra.oo_.var), np.asarray(rb.oo_.var), rtol=1e-12)

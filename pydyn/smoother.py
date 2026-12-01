@@ -905,7 +905,7 @@ def _smoother_univariate(T, Z, R, Q, Hd, Pinf1, Pstar1, Y, di_list, nk, kalman_t
 
 
 def _smoother_univariate_augmented(T, Z, R, Q, H, Pinf, Pstar, Y, di_list, nk, ktol, dtol, want_V, want_PK, compat,
-                                   a_pred, a_zero, kalman_algo, recompute_P=None, want_decomp=False):
+                                   a_pred, a_zero, kalman_algo, recompute_P=None, want_decomp=False, Q_static=None):
     """The univariate smoother with correlated measurement errors: DsgeSmoother.m augments the state vector by the
     measurement errors (Durbin and Koopman 2012, section 6.4.3: T = blkdiag(T, 0), R = blkdiag(R, I), Q = blkdiag(Q, H),
     Z = [Z I], H = 0, Pstar = blkdiag(Pstar, H), Pinf = blkdiag(Pinf, 0)), runs the smoother and drops the added states."""
@@ -915,7 +915,7 @@ def _smoother_univariate_augmented(T, Z, R, Q, H, Pinf, Pstar, Y, di_list, nk, k
     if a_pred is not None or a_zero is not None:
         raise NotImplementedError("filter_initial_state with the univariate smoother and correlated measurement errors")
     het = np.ndim(Q) == 3
-    if het and kalman_algo == 4:
+    if het and kalman_algo == 4 and Q_static is None:
         raise NotImplementedError("the diffuse univariate smoother (kalman_algo=4) with correlated measurement errors and "
                                   "heteroskedastic_filter")
     mm, pp, nsh = T.shape[0], H.shape[0], Q.shape[0]
@@ -942,7 +942,13 @@ def _smoother_univariate_augmented(T, Z, R, Q, H, Pinf, Pstar, Y, di_list, nk, k
         Pin[:mm, :mm] = Pinf
     if kalman_algo == 4:
         # DsgeSmoother.m: "recompute Schur state space transformation with expanded state space"
-        Pst, Pin = recompute_P(Ta, Ra, Qa)
+        if het:                    # DsgeSmoother.m expands the calibrated Sigma_e, the time-varying Q is built afterwards
+            Q2 = np.zeros((nsh + pp, nsh + pp))
+            Q2[:nsh, :nsh] = Q_static
+            Q2[nsh:, nsh:] = H
+            Pst, Pin = recompute_P(Ta, Ra, Q2)
+        else:
+            Pst, Pin = recompute_P(Ta, Ra, Qa)
     out = _smoother_univariate(Ta, Za, Ra, Qa, np.zeros(pp), Pin, Pst, Y, di_list, nk, ktol, dtol, want_V, want_PK, compat,
                                None, None, want_decomp)
     k = slice(0, mm)
@@ -1348,7 +1354,8 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
                 Pst2[np.ix_(ov2, ov2)], Pin2[np.ix_(ov2, ov2)] = Pst_dr, Pin_dr
                 return Pst2, Pin2
             out = _smoother_univariate_augmented(G, Z, Hs, Qs, Hme, Pinf, Pstar, Yd, di_list, nk, ktol, dtol,
-                                                 want_V, want_PK, compat, a_pred, a_zero, kalman_algo, recompute_P, want_decomp)
+                                                 want_V, want_PK, compat, a_pred, a_zero, kalman_algo, recompute_P, want_decomp,
+                                                 Q_static=Q)
         else:
             out = _smoother_univariate(G, Z, Hs, Qs, np.diag(Hme).copy(), Pinf, Pstar, Yd, di_list, nk,
                                        ktol, dtol, want_V, want_PK, compat, a_pred, a_zero, want_decomp)
