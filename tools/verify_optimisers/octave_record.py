@@ -32,7 +32,9 @@ if isfield(oo_, 'osr')
 else
     fprintf(fid, '%%.17g\\n', oo_.posterior.optimization.mode(:));
     fprintf(fid, 'log_density %%.17g\\n', oo_.posterior.optimization.log_density);
-    fprintf(fid, 'funcCount %%d\\n', oo_.posterior.optimization.optimization_info.funcCount);
+    if isfield(oo_.posterior.optimization, 'optimization_info') && isfield(oo_.posterior.optimization.optimization_info, 'funcCount')
+        fprintf(fid, 'funcCount %%d\\n', oo_.posterior.optimization.optimization_info.funcCount);
+    end
 end
 fclose(fid);
 exit(0);
@@ -96,6 +98,10 @@ def main():
         for f in (SRC / "tests" / d).iterdir():
             if f.is_file():
                 shutil.copy(f, scratch / "tests" / d / f.name)
+    par = scratch / "tests" / sub.parent               # data files of the parent folder (datafile='../fsdat_simul')
+    for f in (SRC / "tests" / sub.parent).iterdir() if str(sub.parent) != "." else []:
+        if f.is_file() and f.suffix in (".m", ".mat", ".csv", ".xls", ".xlsx", ".inc"):
+            shutil.copy(f, par / f.name)
     mod = Path(a.test).name
     instrument(cwd, mod)
     for sh in a.shadow:
