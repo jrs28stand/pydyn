@@ -423,8 +423,11 @@ def _numerical(model, y0, x, params, tol, maxit, solve_algo=None, tolx=None):
         def fun(y):
             return model.static_resid(y, x, params), model.static_jac(y, x, params)
         ys, err, restarted = dynare_solve(fun, y0, tol, _EPS ** (2 / 3) if tolx is None else float(tolx),
-                                          50 if maxit is None else int(maxit), int(solve_algo))
-        if restarted:
+                                          50 if maxit is None else int(maxit), int(solve_algo),
+                                          stream=getattr(model, "_dynare_stream", None))
+        if restarted and getattr(model, "_dynare_stream", None) is not None:
+            pass                                          # the draws are Dynare's (the run's Octave stream)
+        elif restarted:
             _warn_once(model, "steady state: the residuals or the Jacobian are not finite at the initial guess, so the "
                               "search restarted from random guesses, as Dynare's dynare_solve does; pydyn's random draws "
                               f"(seed {RESTART_SEED}) differ from Dynare's, so with several steady states the one found "
