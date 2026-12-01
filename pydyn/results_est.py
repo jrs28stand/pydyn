@@ -293,6 +293,17 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self._refuse_unfaithful_smoother()
         if not m.estimated_entries():
             return self._estimation_without_parameters(st)
+        smc = self.opt("posterior_sampler_options.posterior_sampling_method", None) in ("hssmc", "dsmh")
+        if smc and self.opt("mode_file", None):
+            raise R.ResultsError("estimation: mode_file with an SMC sampler is not supported by pydyn.dynare()")
+        if smc:
+            for key in ("bayesian_irf", "moments_varendo", "smoother", "filtered_vars", "dsge_var"):
+                if self.opt_flag(key):
+                    raise R.ResultsError(f"estimation: {key} with an SMC sampler (hssmc, dsmh) is not supported by pydyn.dynare() "
+                                         "(the posterior analyses of the particles)")
+            if self.opt("filter_step_ahead", None) or int(self.opt("forecast", 0) or 0) > 0:
+                raise R.ResultsError("estimation: filter_step_ahead / forecast with an SMC sampler (hssmc, dsmh) is not "
+                                     "supported by pydyn.dynare()")
         old_dr = self.oo_.get("dr")                  # what a preceding check / stoch_simul left
         try:
             with warnings.catch_warnings():
@@ -320,6 +331,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     out_ = (theta < est.lb) | (theta > est.ub)
                     theta[out_] = est.prior.p1[out_]
                     mc_, mode_file = 0, None
+                if smc:
+                    # dynare_estimation_1.m: issmc -> options_.mode_compute = 0 (no optimiser), mh_replic = 0, load_mh_file = false
+                    mc_ = 0
                 if int(mc_) != 0 or mode_file:
                     mode = est.mode(mode_compute=int(mc_), rng=self.rng)
                     theta = mode.x
@@ -358,8 +372,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             if self.opt_flag("mode_check.status"):
                 self._mode_check(est, mode.x)
         # dynare_estimation_1.m returns right after the smoother when mode_compute=0 and there is no mode file: no MCMC
-        early = mode is None
-        if mh_replic > 0 and not early and est.prior.is_bayesian:       # dynare_estimation_1.m: any(pshape>0) && mh_replic
+        early = mode is None and not smc
+        if (mh_replic > 0 or smc) and not early and est.prior.is_bayesian:       # dynare_estimation_1.m: any(pshape>0) && mh_replic
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
@@ -397,10 +411,12 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if mh_prior_start:              # set_all_parameters(xparam1) at the prior mode: M_ changes, oo_.dr does not
             _apply_theta(theta_final)
             theta = theta_final
-        if mc is not None:
+        if mc is not None and not smc:
             self._mcmc_diagnostics(est, mc)
             self._set_metropolis(est, mc)
             self.fig_prior_posterior(est)
+        elif mc is not None:
+            self._set_metropolis_smc(mc)
         if mc is not None:
             self._posterior_analysis(est, mc, st_vars, st)
         if particle:
@@ -665,6 +681,12 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         """After the chains (dynare_estimation_1.m): set_number_of_subdraws, then PosteriorIRF and compute_moments_varendo,
         each drawing its sub-sample from the shared stream before the smoother and forecasts do."""
         R = _R()
+        if hasattr(mc, "log_marginal_density"):         # SMC: set_number_of_subdraws.m counts the particles; the analyses are refused
+            sub = self.opt("sub_draws", None)
+            n = mc.particles.shape[0]
+            self.set_options("sub_draws", np.float64(min(float(self.opt("posterior_max_subsample_draws", 1200)), n)
+                                                     if sub is None else int(sub)))
+            return
         B, too_many = self._number_of_subdraws(mc)
         if B == 0:
             return
@@ -1417,7 +1439,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         marginal density. Returns the posterior mean vector."""
         from .posterior import posterior_statistics, modified_harmonic_mean
         R = _R()
-        stats = posterior_statistics(mc, est, drop=est.options.get("mh_drop"))
+        smc = hasattr(mc, "log_marginal_density")
+        if smc:         # GetAllPosteriorDraws.m: all the particles (no burn-in), as one chain
+            mc_smc, mc = mc, mc.as_mcmc()
+        stats = posterior_statistics(mc, est, drop=0.0 if smc else est.options.get("mh_drop"))
         self._posterior_stats = stats
         for field, vals in (("posterior_mean", stats.mean), ("posterior_hpdinf", stats.hpd_inf),
                             ("posterior_hpdsup", stats.hpd_sup), ("posterior_median", stats.median),
@@ -1435,6 +1460,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if isinstance(md, Struct):
             new.update(md)
         md = new
+        if smc:         # dynare_estimation_1.m: oo_.MarginalDensity.hssmc / .dsmh; marginal_density.m is not called
+            md[mc_smc.method] = _F(float(mc_smc.log_marginal_density))
+            self.set_oo("MarginalDensity", md)
+            return np.asarray(stats.mean, float)
         try:
             mhm = float(modified_harmonic_mean(mc, drop=est.options.get("mh_drop")).value)
         except np.linalg.LinAlgError:
@@ -1442,6 +1471,25 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         md["ModifiedHarmonicMean"] = _F(mhm)
         self.set_oo("MarginalDensity", md)
         return np.asarray(stats.mean, float)
+
+    def _set_metropolis_smc(self, mc):
+        """oo_.posterior.metropolis.{mean, Variance} of an SMC sampler (GetPosteriorMeanVariance.m): the mean and the
+        covariance of the final particles, both divided by their number."""
+        R = _R()
+        P = np.asarray(mc.particles, float).T
+        n = P.shape[1]
+        mean = P.sum(axis=1) / n
+        dm = P - mean[:, None]
+        post = self.oo_.get("posterior")
+        met = R.rstruct("oo_.posterior.metropolis")
+        met["mean"] = R.col(mean)
+        met["Variance"] = R.mat(dm @ dm.T / n)
+        new = R.rstruct("oo_.posterior")
+        if isinstance(post, Struct):
+            new.update(post)
+        post = new
+        post["metropolis"] = met
+        self.set_oo("posterior", post)
 
     def _set_metropolis(self, est, mc):
         """oo_.posterior.metropolis.{mean, Variance} as GetPosteriorMeanVariance.m computes them: chain after chain and
