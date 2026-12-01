@@ -98,3 +98,16 @@ def test_simult_at_orders_2_and_3_matches_the_pydyn_simulation(tmp_path):
         dr = pydyn.k_order(m, order=order)
         ref = pydyn.simulate(dr, ex, order=order, pruning=pruning)
         np.testing.assert_allclose(Y[:, 1:].T[:, :ref.shape[1]], ref, rtol=1e-9, atol=1e-10)
+
+
+def test_dynare_resolve_and_compute_Pinf_Pstar_functions(tmp_path):
+    """[A,B,ys,info,dr,params] = dynare_resolve(...) (6-argument form) and [Pstar,Pinf] = compute_Pinf_Pstar(mf,T,R,Q,qz)."""
+    f = tmp_path / "dr.mod"
+    f.write_text(AR + """
+stoch_simul(order=1, irf=0, nograph, nomoments);
+[A,B,ys,info,dr,params] = dynare_resolve(M_,options_,oo_.dr,oo_.steady_state,oo_.exo_steady_state,oo_.exo_det_steady_state);
+if info ~= 0 || abs(A(1,1) - 0.5) > 1e-12 || abs(B(1) - 1) > 1e-12 || ys ~= 0, error('resolve'); end
+[Pstar, Pinf] = compute_Pinf_Pstar(1, A, B, M_.Sigma_e, 1+1e-6);
+if abs(Pstar(1,1) - 0.01/(1-0.25)) > 1e-12 || Pinf(1,1) ~= 0, error('Pstar'); end
+""")
+    run(f)

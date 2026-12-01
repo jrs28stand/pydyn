@@ -14,7 +14,7 @@ import warnings
 
 import numpy as np
 
-from .matlab import Cell, Struct, Tainted, Unsupported, farr, _F
+from .matlab import Cell, MatlabError, Struct, Tainted, Unsupported, farr, _F
 from .results_post import PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMixin, ModeCheckMixin, FileOutputMixin, EstimationChecksMixin
 
 
@@ -1439,7 +1439,41 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self.set_oo("posterior", post)
 
     # ------------------------------------------------------------------ functional forms
-    def fn_resol(self, args, nargout):
+    def fn_compute_Pinf_Pstar(self, args, nargout):
+        """[Pstar, Pinf] = compute_Pinf_Pstar(mf, T, R, Q, qz_criterium[, restrict_columns]) (estimation/compute_Pinf_Pstar.m)."""
+        from . import kalman
+        R = _R()
+        if len(args) not in (5, 6):
+            raise MatlabError("Invalid call to compute_Pinf_Pstar")
+        mf = np.asarray(farr(args[0]), float).ravel().astype(int) - 1
+        rc = None if len(args) == 5 else np.asarray(farr(args[5]), float).ravel().astype(int) - 1
+        Pstar, Pinf = kalman.compute_Pinf_Pstar(mf, np.asarray(farr(args[1]), float), np.asarray(farr(args[2]), float),
+                                                np.asarray(farr(args[3]), float), float(farr(args[4]).ravel()[0]), rc)
+        return [R.mat(Pstar), R.mat(Pinf)][:max(nargout, 1)]
+
+    def fn_dynare_resolve(self, args, nargout):
+        """[A, B, ys, info, dr, params] = dynare_resolve(M_, options_, dr, ys, exo_ss, exo_det_ss) (the 6-argument form):
+        compute_decision_rules (resol: the first-order part; a rule asked at a higher order comes back without the higher-order
+        fields, which a later read of them refuses) and kalman_transition_matrix(dr, 1:endo_nbr, [nstatic+(1:nspred),
+        endo_nbr+(1:size(ghx,2)-nspred)])."""
+        R = _R()
+        if len(args) != 6 or not all(isinstance(a, Struct) for a in args[:3]):
+            raise Unsupported("dynare_resolve: only the form dynare_resolve(M_, options_, dr, ys, exo_ss, exo_det_ss) is supported",
+                              "results")
+        dr, info, params = self.fn_resol(
+            [_F(0.0), args[0], args[1], args[2], args[3], args[4], args[5]], 3, first_order_only=True)
+        if float(farr(info).ravel()[0]) > 0:
+            e = np.zeros((0, 0))
+            return [e, e, e, info, dr, params][:max(nargout, 1)]
+        M = args[0]
+        n, nst, nsp = int(R.py_value(M["endo_nbr"])), int(R.py_value(M["nstatic"])), int(R.py_value(M["nspred"]))
+        ghx, ghu = np.asarray(farr(dr["ghx"]), float), np.asarray(farr(dr["ghu"]), float)
+        ic = np.array(list(range(nst, nst + nsp)) + list(range(n, n + ghx.shape[1] - nsp)), int)
+        A = np.zeros((n, n))
+        A[:, ic] = ghx
+        return [R.mat(A), R.mat(ghu), R.col(np.asarray(farr(dr["ys"]), float).ravel(order="F")), info, dr, params][:max(nargout, 1)]
+
+    def fn_resol(self, args, nargout, first_order_only=False):
         """[dr, info, params] = resol(check_flag, M_, options_, dr, ys, exo_steady_state, exo_det_steady_state):
         first-order rules at the parameters of the M_ passed (higher orders are refused)."""
         from .perturbation import first_order, BlanchardKahnError
@@ -1449,7 +1483,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             raise Unsupported("resol: unsupported argument list", "results")
         Mst, ost = args[1], args[2]
         order = int(R.py_value(R.struct_get(ost, "order")) or 1)
-        if order != 1:
+        if order != 1 and not first_order_only:
             raise Unsupported(f"resol at order {order} is not supported (only order 1)", "results")
         m = self.model
         saved = m.params.copy()

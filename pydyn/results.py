@@ -1033,6 +1033,8 @@ class _FunctionsMixin:
             "evaluate_steady_state": self.fn_evaluate_steady_state,
             "save": self.fn_save,
             "fataltest": self.fn_fataltest,
+            "dynare_resolve": self.fn_dynare_resolve,
+            "compute_Pinf_Pstar": self.fn_compute_Pinf_Pstar,
             "evaluate_planner_objective": self.fn_evaluate_planner_objective,
             **self._functions_backward(),
             **self._functions_var(),

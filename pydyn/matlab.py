@@ -4078,7 +4078,7 @@ def _deal(I, a, nout):
 # ---------------------------------------------------------------------- display, errors, misc
 @lazy("disp", "display", "fprintf", "printf", "fdisp", "dprintf", "skipline", "warning", "more", "beep", "fflush",
       "tic", "format", "clc", "diary", "echo", "commandwindow", "dbstop", "profile",
-      "close", "hold", "drawnow", "pause", "fclose", "print_info")
+      "close", "hold", "drawnow", "pause", "fclose", "print_info", "dyntable")
 def _noop(I, argnodes, sc, nout):
     # nothing is displayed, but the arguments are evaluated: they may call functions with side
     # effects (disp(f(x))) or fail, exactly as in MATLAB
