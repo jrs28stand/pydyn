@@ -189,7 +189,14 @@ end;
 def test_diffuse_univariate_smoother_with_correlated_measurement_errors(tmp_path):
     """kalman_algo=4 with correlated measurement errors recomputes Pinf and Pstar for the expanded state vector.  The .mod files stop
     with an error unless the smoothed variables, shocks and measurement errors of the multivariate (kalman_algo=3) and the
-    univariate diffuse smoother agree to 1e-8 (SmoothedVariables 5e-6) and the log likelihoods to 1e-6 (Dynare 7.2 runs them)."""
+    univariate diffuse smoother agree to 1e-8 (SmoothedVariables 5e-6) and the log likelihoods to 1e-6 (Dynare 7.2 runs them).
+
+    The mode of the corr_ME file wanders in a flat likelihood (it depends on the last bits of the optimiser), and at one of the
+    modes the univariate smoother lost its diffuse directions: for kalman_algo=4 DsgeSmoother.m calls compute_Pinf_Pstar with
+    my_mf = find(any([Z I])), the observed states and the measurement-error states, not only the observed ones; with the
+    smaller set the zeroing of the diffuse directions (an indexing that depends on the ordering) removed both (Pinf = 0, no
+    diffuse period, smoothed measurement errors 0.2 away from the multivariate smoother and from Dynare/Octave at the same
+    parameters, which agree to 1e-9)."""
     d = tmp_path
     for n in ("fs2000ns_model.inc", "fs2000ns_estimation_check.inc"):
         shutil.copy(SRC / "kalman" / "likelihood_from_dynare" / n, d)
