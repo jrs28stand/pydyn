@@ -96,6 +96,39 @@ Result of the pass (`tools/accept_pydyn.py` then `tools/accept_compare.py`, scop
 
 The tables of the earlier pass below keep their original text; the section above is the current status of every file that was refused when this pass started.
 
+## Pass rf2: second pass over the 63 files still refused
+
+Run with `tools/accept_pydyn.py --jobs 1` then `tools/accept_compare.py`; before-verdicts from `/home/claude/sweep_rfm`. Folders touched by shared changes (kalman, kalman_filter_smoother, observation_trends_and_prefiltering, moments, particle, pac, model-inversion, var-expectations, backward models, ecb, shock_decomposition, lmmcp, estimation/hssmc, estimation/heteroskedastic_shocks, dsge-var) were rerun: no file got worse (the ecb contribution-plots files stay excluded through a wider `expect`).
+
+### Fixed
+
+| cause | files | before -> after | what was done |
+|---|---|---|---|
+| SMC samplers (hssmc, dsmh) through `pydyn.dynare` | `estimation/hssmc/dsge_base_hssmc`, `particle/dsge_base_HSSMC` | refused -> wrong (known) | posterior statistics from the particles, `oo_.MarginalDensity.hssmc`; analyses that need MH draws are refused with a message. `wrong` is a Dynare quirk (`accept_known.json`): libm last-bit sensitivity of the steady-state residual check flips 43 of 1000 prior particles. |
+| DSGE-VAR `bayesian_irf` | `dsge-var/dsgevar_forward_calibrated_lambda`, `dsge-var/dsgevar_forward_estimated_lambda` | refused -> partial | `oo_.PosteriorIRF.bvardsge` (inverse-Wishart / matrix-normal draws in Dynare's order, qr2 rotation). Partial only through the optimiser end point. |
+| `oo_.FilteredVariablesShockDecomposition`, `selected_variables_only` with `filter_covariance` | `observation_trends_and_prefiltering/ML/Trend_no_prefilter_selected_var`, `kalman_filter_smoother/check_variable_dimensions/fs2000_ML` | refused -> partial, refused -> wrong (known quirk, stored steady state) | `filter_decomposition` in the multivariate and univariate smoothers. |
+| `perfect_foresight_problem` | `lmmcp/sw_newton` | refused -> match | stacked residual callable. |
+| `<model>.var_expectations.<name>.evaluate`, dseries `log/exp/diff`, `ds(-k)` | `var-expectations/10/example1`, `var-expectations/12/example1` | refused -> match | evaluated from the terms stored at `var_expectation.print`. |
+| `shock_decomposition_backward` | `shock_decomposition/shock_decomp_backward` | refused -> match | port of `backward_model.shock_decomposition.m`. |
+| univariate smoother with `heteroskedastic_filter`; theoretical moments with correlated measurement errors | `estimation/heteroskedastic_shocks/fs2000_het`, `fs2000_het_corr` | refused -> wrong (known) | time-varying Q in the univariate (and augmented, kalman_algo 2/4) smoother; moments use diag(M_.H) as Dynare. `wrong` = newrat end point (1e-4 mode difference, as the partial siblings). |
+| `oo_.dr.full_rank` of backward models | (field) | | set to 1 as `stochastic_solvers.m`. |
+
+### Still refused (reason, estimate)
+
+| cause | files | estimate |
+|---|---|---|
+| lyapunov_fp | `kalman/lyapunov/fs2000_lyap` | left refused on purpose: Dynare's method 3 keeps a persistent warm start (maxit 300, tol 1e-10), so the result depends on call history; not reproducible faithfully. |
+| smoother_redux | `kalman_filter_smoother/fs2000_smoother_redux`, `trend_cycle_smoother_redux`, `occbin/filter/NKM_calib_smoother` | M-L. Tried running the full smoother: `trend_cycle` then differs only in a field now fixed, but `fs2000` differs in `Smoother.Variance` (8.9e-2) and `Init_State` (up to 1e-2): needs the reduced state space and Dynare's static-variable reconstruction. |
+| nonlinear_filter_initialization=2, particle.pruning | `particle/first_spec`, `local_state_space_iteration_k_test`, `first_spec_MCMC` | M-L: the 5000-period simulation draws from the global randn stream whose state depends on every earlier draw and filter evaluation. |
+| estimate_initial_states_endogenous_prior | `estimation/slice/fs2000_estimate_initial_states` | L (changes dsge_likelihood). |
+| the `prior` command | `gsa/ls2003prior` | M. |
+| extended path (Stroud, sparse tree, hybrid, extended_path_mc) | 5 `ep/` files | M each, not started. |
+| identification posterior_mode | `optimal_policy/Ramsey/Ramsey_Example_estimation` | blocked by the pdflatex decision as well; no file flips. |
+| mode_compute=@fn, newrat Hessian 0/2, InitialInverseHessian | `optimizers/*` | optimiser owner. |
+| L items, untouched | order > 3, OccBin estimation/smoother, struct arrays, pruned_state_space, model_inversion with leads, order-3 particle, MH_recover/metropolis | as in Pass rf. |
+
+Decisions needed (unchanged): `system('pdflatex')` in the identification files, `homotopy_setup(from_initval_to_endval)` flag, sandbox widening.
+
 ## F: fix list, sorted by files unblocked per effort
 
 Effort weights for the sort: S 0.5, S-M 1, M 2, M-L 3, L 5 days.
