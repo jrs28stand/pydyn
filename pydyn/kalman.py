@@ -27,6 +27,7 @@ from collections import OrderedDict
 import numpy as np
 from scipy import linalg
 from . import _ckernel
+from . import octave_la as _ola
 
 LOG2PI = np.log(2 * np.pi)
 
@@ -211,33 +212,31 @@ def compute_Pinf_Pstar(mf, T, R, Q, qz_criterium=1 + 1e-6, restrict_columns=None
 
 def _forecast_error_inverse(F, kalman_tol, rescale):
     """Conditioning tests of kalman_filter.m. Returns (log det F, inverse of F), or None when F
-    is treated as singular. ``rescale`` forces the computations on the correlation matrix."""
+    is treated as singular. ``rescale`` forces the computations on the correlation matrix.
+
+    ``rcond``, ``det`` and ``inv`` are those of Octave 8.4 (:mod:`pydyn.octave_la`: LU or Cholesky factorisations of the
+    reference LAPACK, in their operation order), applied to the one variable ``F`` as ``kalman_filter.m`` does.  The compiled
+    kernel (``_ckernels/octave_la.c``) gives the same bits."""
     n = F.shape[0]
     if not rescale:
         if n == 1:
             f = F[0, 0]
             if f != 0 and np.isfinite(f):         # rcond of a non-zero scalar is one
                 return np.log(f), np.array([[1.0 / f]])
-        elif n == 2:
-            a, b, c, d = F[0, 0], F[0, 1], F[1, 0], F[1, 1]
-            det = a * d - b * c
-            if det != 0 and np.isfinite(det):
-                n1 = max(abs(a) + abs(c), abs(b) + abs(d))
-                if det * det / (n1 * n1) >= kalman_tol * abs(det):     # rcond = |det| / ||F||_1^2
-                    return np.log(det), np.array([[d, -b], [-c, a]]) / det
-        else:
-            iF, rc = _inv_rcond(F)
-            if rc >= kalman_tol:
-                return np.log(np.linalg.det(F)), iF
+        elif n <= _ola.KMAX and np.all(np.isfinite(F)):
+            rc, det, iF = _ola.inv_det_rcond(F, True, True)
+            if iF is not None and rc >= kalman_tol:
+                return np.log(det), iF
     d = np.diag(F)
     if np.any(d < kalman_tol) or not np.all(np.isfinite(d)):
         return None
     sig = np.sqrt(d)
     ss = np.outer(sig, sig)
-    iFs, rc = _inv_rcond(F / ss)
-    if rc < kalman_tol:
+    Fs = F / ss
+    rc, det, iFs = _ola.inv_det_rcond(Fs, True, False)
+    if iFs is None or not rc >= kalman_tol:
         return None
-    return np.log(np.linalg.det(F / ss)) + 2 * np.sum(np.log(sig)), iFs / ss
+    return np.log(det) + 2 * np.sum(np.log(sig)), iFs / ss
 
 
 def _constant_tail(QQv, smpl):
