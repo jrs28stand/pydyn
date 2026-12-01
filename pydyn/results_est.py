@@ -203,6 +203,39 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self.fig_classical_smoother(res, 0 if est_ is None else self._estimated_me_count(est_))
         self.set_oo("gui", R.struct_set(self.oo_["gui"], "ran_calib_smoother", np.bool_(True)))
 
+    def _estimation_without_parameters(self, st):
+        """``estimation`` without an estimated_params block (dynare_estimation_init.m: empty estim_params_): the smoother at the
+        calibrated model, which the statement needs (``Estimation: the 'estimated_params' block is mandatory (unless you are
+        running a smoother)``).  Maximisation and sampling have nothing to act on."""
+        from .smoother import smooth, SmootherError
+        R = _R()
+        if not self.opt_flag("smoother"):
+            raise R.ResultsError("Estimation: the 'estimated_params' block is mandatory (unless you are running a smoother)",
+                                 matlab_message="Estimation: the 'estimated_params' block is mandatory (unless you are running a smoother)")
+        mc = self.opt("mode_compute", None)
+        if (mc is not None and int(np.max(np.atleast_1d(mc))) != 0) or self.opt("mode_file", None):
+            # (mh_replic is of no consequence: the sampler needs priors, dynare_estimation_1.m: any(pshape > 0) && mh_replic)
+            raise R.ResultsError("estimation without an estimated_params block: only the smoother at the calibrated parameters "
+                                 "(mode_compute=0, no mode_file) is supported")
+        if int(self.opt("forecast", 0) or 0) > 0:
+            raise R.ResultsError("estimation without an estimated_params block: forecast is not supported")
+        m = self.model
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                res = smooth(m)
+        except (SmootherError, NotImplementedError) as exc:
+            raise R.ResultsError(f"estimation: smoother: {exc}") from None
+        m.params[:] = np.asarray(res.params, float)
+        if res.Sigma_e is not None:
+            m.Sigma_e = np.asarray(res.Sigma_e, float)
+        self.push()
+        self._solve_dr_at_current()
+        self._set_prior_if_any()
+        self._store_smoother(res, bool(self.opt_flag("filtered_vars")))
+        self.fig_classical_smoother(res, 0)
+        self.set_oo("gui", R.struct_set(self.oo_["gui"], "ran_estimation", np.bool_(True)))
+
     def _refuse_unfaithful_smoother(self):
         R = _R()
         for key in ("smoother_redux", "occbin.smoother.status"):
@@ -224,6 +257,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         from .smoother import smooth, SmootherError
         R = _R()
         self._refresh_options(st)
+        if str((st.get("options") or {}).get("diffuse_filter")).lower() == "true":
+            # the preprocessor (EstimationStatement::writeOutput, #400): no check of the steady state in diffuse filter mode;
+            # the option stays set in options_ for the statements that follow
+            self._refresh_options({"options": {"steadystate.nocheck": True}})
         self._undo_logged_steady()                  # dynare_estimation.m: a steady state logged by stoch_simul(loglinear) is undone
         self._init_filter_options()
         self.pull()
@@ -246,6 +283,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             if self.opt_flag(key):
                 raise R.ResultsError(f"estimation option {key} is not supported by pydyn.dynare()")
         self._refuse_unfaithful_smoother()
+        if not m.estimated_entries():
+            return self._estimation_without_parameters(st)
         old_dr = self.oo_.get("dr")                  # what a preceding check / stoch_simul left
         try:
             with warnings.catch_warnings():
@@ -266,6 +305,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 if int(mc_) != 0 or mode_file:
                     mode = est.mode(mode_compute=int(mc_))
                     theta = mode.x
+                    if int(mc_) != 0:                    # dynare_estimation_1.m saves <fname>/Output/<fname>_mode.mat
+                        self._save_mode_file(est, mode)
         except (EstimationError, NotImplementedError) as exc:
             raise R.ResultsError(f"estimation: {exc}") from None
         if not self.opt_flag("dsge_var"):                # dynare_estimation_init: options_.nobs = dataset_.nobs
@@ -354,6 +395,22 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     self._forecast_at_mode(res, st_vars, h_fc)
         self.set_oo("gui", R.struct_set(self.oo_["gui"], "ran_estimation", np.bool_(True)))
         self._est_ctx = {"est": est, "mode": mode, "mc": mc, "theta": theta}      # what conditional_forecast's parameter sets read
+
+    def _save_mode_file(self, est, mode):
+        """``save([M_.dname '/Output/' M_.fname '_mode.mat'], 'xparam1', 'hh', 'parameter_names', 'fval')`` (``hh`` with
+        cova_compute or mode_compute 5 and 6): the file the later ``mode_file=`` of the same or another .mod file reads."""
+        R = _R()
+        data = {"xparam1": R._to_mat_file(R.col(np.asarray(mode.x, float)), "xparam1"),
+                "parameter_names": R._to_mat_file(R.cellstr(est.dynare_names()), "parameter_names"),
+                "fval": float(-mode.log_posterior)}
+        if mode.hessian is not None and (est.options.get("cova_compute", True) or int(est.options["mode_compute"] or 0) in (5, 6)):
+            data["hh"] = np.asarray(mode.hessian, float)
+        name = f"{self.model.json_dir.parents[1].name}_mode.mat"
+        if not self._write_output_mat(name, data):
+            # Dynare would overwrite it; pydyn never overwrites a file it did not write, so a later mode_file= of this
+            # name reads the old file, not this estimation's mode: say so
+            self.warnings.append(f"estimation: Output/{name} exists and was not written by pydyn.dynare() (or was changed "
+                                 "since); it was not overwritten, so a later mode_file= reads the old file, not this mode")
 
     # ------------------------------------------------------------------ forecasts after estimation
     def _estimation_var_list(self, st):
@@ -719,7 +776,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         """oo_.prior and oo_.steady_state of calib_smoother with an estimated_params block."""
         from .estimation import Estimation
         m = self.model
-        if not any(st.get("statementName") == "estimated_params" for st in m.statements):
+        if not m.estimated_entries():
             R = _R()                            # Dynare leaves empty prior fields (estimated_params is absent)
             s = R.rstruct("oo_.prior")
             for k in ("mean", "mode", "variance"):

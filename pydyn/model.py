@@ -152,6 +152,9 @@ class Model:
 
         self.varobs = list(mf.get("varobs", []))
         self.statements = mf.get("statements", [])
+        self._est_entries = []                # estim_params_ as the estimated_params statements executed so far build it
+        self._est_executed = False
+        self._mark_estimated_params_overwrite()
         self._deriv_keys = [k for k in mf if k.startswith("dynamic_g") and k.endswith("_sparse_indices")]
         self.unhandled_statements: list[str] = []
 
@@ -505,9 +508,95 @@ class Model:
             pass
         return self._matlab.eval_value(s, local)
 
+    def _mark_estimated_params_overwrite(self):
+        """The preprocessor's JSON does not say that an ``estimated_params(overwrite)`` block replaces what the earlier
+        blocks declared: with several blocks, read the option from the macro-expanded .mod text (statement order)."""
+        sts = [st for st in self.statements if st.get("statementName") == "estimated_params"]
+        if len(sts) < 2:
+            return
+        try:
+            from .epilogue import macro_expanded_text
+            jd = self.json_dir
+            text = macro_expanded_text(jd.parents[2] / f"{jd.parents[1].name}.mod")
+        except Exception:                                       # no .mod text: later blocks add to the earlier ones
+            return
+        text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
+        text = re.sub(r"(//|%)[^\n]*", " ", text)
+        flags = [bool(re.search(r"\boverwrite\b", o or "")) for o in
+                 re.findall(r"(?<![\w.])estimated_params\s*(?:\(([^)]*)\))?\s*;", text)]
+        if len(flags) == len(sts):
+            for st, f in zip(sts, flags):
+                st["overwrite"] = f
+
+    @staticmethod
+    def _est_key(e):
+        if "param" in e:
+            return ("param", e["param"])
+        if "var" in e:
+            return ("var", e["var"])
+        return ("corr", frozenset((e["var1"], e["var2"])))
+
+    @staticmethod
+    def _est_label(e, key):
+        if key[0] == "param":
+            return f"Parameter {e['param']}"
+        if key[0] == "var":
+            return f"The standard deviation of {e['var']}"
+        return f"The correlation between {e['var1']} and {e['var2']}"
+
+    def _est_add(self, st):
+        """``estimated_params`` (the driver's estim_params_ concatenation, with its errors for a repeated entry)."""
+        if st.get("overwrite"):
+            self._est_entries = []
+        for e in st.get("params", []):
+            key = self._est_key(e)
+            if any(self._est_key(o) == key for o in self._est_entries):
+                what = self._est_label(e, key)
+                raise ModelError(f"{what} has been specified twice in two concatenated 'estimated_params' blocks. "
+                                 "Depending on your intention, you may want to use the 'overwrite' option or an "
+                                 "'estimated_params_remove' block.")
+            self._est_entries.append(e)
+        self._est_executed = True
+
+    def _est_remove(self, st):
+        """``estimated_params_remove``: the entries must be estimated (the driver stops otherwise)."""
+        for e in st.get("params", []):
+            key = self._est_key(e)
+            if not any(self._est_key(o) == key for o in self._est_entries):
+                if key[0] == "param":
+                    msg = f"estimated_params_remove: the parameter {e['param']} is not estimated."
+                elif key[0] == "var":
+                    msg = f"estimated_params_remove: the standard deviation of {e['var']} is not estimated."
+                else:
+                    msg = f"estimated_params_remove: the correlation between {e['var1']} and {e['var2']} is not estimated."
+                raise ModelError(msg)
+            self._est_entries = [o for o in self._est_entries if self._est_key(o) != key]
+        self._est_executed = True
+
+    def estimated_entries(self):
+        """The entries of the estimated_params blocks as they stand after the statements executed so far (a model
+        whose statements were not executed one by one: all blocks of the file in order)."""
+        if self._est_executed:
+            return list(self._est_entries)
+        saved, flag = self._est_entries, self._est_executed
+        self._est_entries = []
+        try:
+            for st in self.statements:
+                if st.get("statementName") == "estimated_params":
+                    self._est_add(st)
+                elif st.get("statementName") == "estimated_params_remove":
+                    self._est_remove(st)
+            return list(self._est_entries)
+        finally:
+            self._est_entries, self._est_executed = saved, flag
+
     def _exec_statement(self, st):
         """One Dynare statement of the .mod file."""
         kind = st["statementName"]
+        if kind == "estimated_params":
+            self._est_add(st)
+        elif kind == "estimated_params_remove":
+            self._est_remove(st)
         if kind == "param_init":
             self.params[self._ip[st["name"]]] = self._value(st["value"])
         elif kind == "initval" or (kind == "endval" and "learnt_in" not in st):
@@ -618,6 +707,8 @@ class Model:
             pass                                   # read by pydyn.forecast.run_forecasts
         elif kind in ("native", "verbatim"):
             pass                                   # run by pydyn.matlab.ModSession
+        elif kind == "estimated_params_remove":
+            pass                                   # applied above (_est_remove)
         elif kind == "heteroskedastic_shocks":
             pass                                   # read by pydyn.heteroskedastic (heteroskedastic_filter)
         elif kind == "estimation_data":

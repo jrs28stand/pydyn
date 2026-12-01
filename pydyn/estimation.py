@@ -1253,17 +1253,13 @@ class Estimation:
 
     def _setup_parameters(self):
         m = self.model
-        blocks = [st for st in m.statements if st.get("statementName") == "estimated_params"]
         for st in m.statements:
-            if st.get("statementName") in ("estimated_params_bounds", "estimated_params_remove", "prior",
-                                           "std_prior", "corr_prior"):
+            if st.get("statementName") in ("estimated_params_bounds", "prior", "std_prior", "corr_prior"):
                 raise NotImplementedError(f"{st['statementName']} blocks are not supported")
-        if not blocks:
+        # estim_params_ as the estimated_params / estimated_params_remove statements executed so far leave it
+        entries = m.estimated_entries()
+        if not entries and not any(st.get("statementName") == "estimated_params" for st in m.statements):
             raise EstimationError("the model has no estimated_params block")
-        if len(blocks) > 1:
-            # the JSON output does not say whether a later block has the 'overwrite' option
-            raise NotImplementedError("several estimated_params blocks are not supported")
-        entries = list(blocks[0].get("params", []))
         if not entries:
             raise EstimationError("the estimated_params block is empty")
         groups = {"vx": [], "vn": [], "cx": [], "cn": [], "p": []}
@@ -2366,6 +2362,21 @@ class Estimation:
                 mode.laplace = self.laplace(mode.x, mode.inv_hessian)
         return mode
 
+    def dynare_names(self):
+        """``bayestopt_.name`` (get_the_name.m): ``SE_<shock>``, ``SE_EOBS_<variable>``, ``CC_<a>_<b>``, ``CC_EOBS_<a>_<b>``
+        and the parameter names."""
+        m, out = self.model, []
+        for name in self.names:
+            if name.startswith("stderr "):
+                v = name[7:]
+                out.append(f"SE_{v}" if v in m.exo_names else f"SE_EOBS_{v}")
+            elif name.startswith("corr "):
+                a, b = [x.strip() for x in name[5:].split(",")]
+                out.append(f"CC_{a}_{b}" if a in m.exo_names else f"CC_EOBS_{a}_{b}")
+            else:
+                out.append(name)
+        return out
+
     def save_mode(self, path, mode: ModeResult):
         """Write a mode to an ``.npz`` file that ``mode(mode_compute=0, mode_file=path)`` reads back:
         arrays ``xparam1``, ``hh`` (Hessian of minus the log posterior; absent if not computed),
@@ -2400,10 +2411,13 @@ class Estimation:
         names = [str(v).strip() for v in np.atleast_1d(data["parameter_names"])] if "parameter_names" in data else None
         if x.size != self.n:
             raise EstimationError(f"mode_file {found}: {x.size} parameters in the file, {self.n} are estimated")
-        if names is not None and names != self.names:
-            if sorted(names) != sorted(self.names):
+        mine = self.names
+        if names is not None and names != mine and sorted(names) == sorted(self.dynare_names()):
+            mine = self.dynare_names()                      # Dynare's names (bayestopt_.name: SE_e_a, CC_e_a_e_m, ...)
+        if names is not None and names != mine:
+            if sorted(names) != sorted(mine):
                 raise EstimationError(f"mode_file {found}: the parameter names do not match the estimated parameters")
-            k = [names.index(v) for v in self.names]
+            k = [names.index(v) for v in mine]
             x = x[k]
             hh = None if hh is None else hh[np.ix_(k, k)]
         return x, hh

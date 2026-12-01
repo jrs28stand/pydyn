@@ -214,5 +214,53 @@
  "optimal_policy/OSR/OSR_planner_objective": {
   "class": "Dynare quirk (random stream consumed by the optimiser)",
   "note": "Only oo_.irfs differ (up to 1.7e-6 absolute, 4e-5 relative); the OSR result is identical (alpha = 200 at its bound, objective_function 51.15717879864776 on both sides, M_.params and dr equal to 1e-8).  The irfs are the order-2 Monte Carlo IRFs of the stoch_simul that osr runs at the end, which draw randn from the stream that Dynare's osr(opt_algo=9) has already advanced by running cmaes.m (its populations are randn draws); pydyn's opt_algo=9 is a scipy stand-in that does not consume the Octave stream, so the IRF draws differ.  Direct evidence that the IRF machinery itself agrees: the same .mod with osr(opt_algo=4, optim=('MaxIter',0)) (no random draws in the optimiser; alpha ends at 1.75604 in both) gives Dynare R_ann_epsilon(1) = -0.00718231794792499, (10) = -0.00278470512630742, pi_ann_epsilon(5) = -0.00269426111767598 under Octave 8.4 and pydyn -0.007182317947924975, -0.0027847051263074356, -0.002694261117675985"
+ },
+ "kalman/likelihood_from_dynare/fs2000ns_uncorr_ME": {
+  "class": "Dynare quirk (optimiser end point)",
+  "note": "optimiser end point: ML (mode_compute=4/csminwel) on a flat likelihood. pydyn reproduces Dynare's log likelihood at Dynare's mode (-589.2534278919992 vs -589.2534278920 for fs2000ns_uncorr_ME). Evidence: Dynare itself, run under Octave with the starting value of alp perturbed by 1e-7..1e-5, ends at alp = 0.0968, 0.0330 and 0.0351 (unperturbed 0.093), so the end point is not a stable quantity"
+ },
+ "kalman/likelihood_from_dynare/fs2000ns_uncorr_ME_missing": {
+  "class": "Dynare quirk (optimiser end point)",
+  "note": "optimiser end point: ML (mode_compute=4/csminwel) on a flat likelihood. pydyn reproduces Dynare's log likelihood at Dynare's mode (-589.2534278919992 vs -589.2534278920 for fs2000ns_uncorr_ME). Evidence: Dynare itself, run under Octave with the starting value of alp perturbed by 1e-7..1e-5, ends at alp = 0.0968, 0.0330 and 0.0351 (unperturbed 0.093), so the end point is not a stable quantity"
+ },
+ "kalman/likelihood_from_dynare/fs2000ns_corr_ME": {
+  "class": "Dynare quirk (optimiser end point)",
+  "note": "optimiser end point: ML (mode_compute=4/csminwel) on a flat likelihood. pydyn reproduces Dynare's log likelihood at Dynare's mode (-589.2534278919992 vs -589.2534278920 for fs2000ns_uncorr_ME). Evidence: Dynare itself, run under Octave with the starting value of alp perturbed by 1e-7..1e-5, ends at alp = 0.0968, 0.0330 and 0.0351 (unperturbed 0.093), so the end point is not a stable quantity"
+ },
+ "kalman/likelihood_from_dynare/fs2000ns_corr_ME_missing": {
+  "class": "Dynare quirk (optimiser end point)",
+  "note": "optimiser end point: ML (mode_compute=4/csminwel) on a flat likelihood. pydyn reproduces Dynare's log likelihood at Dynare's mode (-589.2534278919992 vs -589.2534278920 for fs2000ns_uncorr_ME). Evidence: Dynare itself, run under Octave with the starting value of alp perturbed by 1e-7..1e-5, ends at alp = 0.0968, 0.0330 and 0.0351 (unperturbed 0.093), so the end point is not a stable quantity"
+ },
+ "kalman/likelihood_from_dynare/fs2000_corr_ME": {
+  "class": "Dynare quirk (optimiser end point)",
+  "note": "optimiser end point: ML (mode_compute=4/csminwel) on a flat likelihood. pydyn reproduces Dynare's log likelihood at Dynare's mode (-589.2534278919992 vs -589.2534278920 for fs2000ns_uncorr_ME). Evidence: Dynare itself, run under Octave with the starting value of alp perturbed by 1e-7..1e-5, ends at alp = 0.0968, 0.0330 and 0.0351 (unperturbed 0.093), so the end point is not a stable quantity"
+ },
+ "kalman/likelihood_from_dynare/fs2000_corr_ME_missing": {
+  "class": "Dynare quirk (optimiser end point)",
+  "note": "optimiser end point: ML (mode_compute=4/csminwel) on a flat likelihood. pydyn reproduces Dynare's log likelihood at Dynare's mode (-589.2534278919992 vs -589.2534278920 for fs2000ns_uncorr_ME). Evidence: Dynare itself, run under Octave with the starting value of alp perturbed by 1e-7..1e-5, ends at alp = 0.0968, 0.0330 and 0.0351 (unperturbed 0.093), so the end point is not a stable quantity"
+ },
+ "kalman/likelihood_from_dynare/fs2000_uncorr_ME": {
+  "class": "Dynare quirk (optimiser end point)",
+  "note": "optimiser end point: ML (mode_compute=4/csminwel) on a flat likelihood. pydyn reproduces Dynare's log likelihood at Dynare's mode (-589.2534278919992 vs -589.2534278920 for fs2000ns_uncorr_ME). Evidence: Dynare itself, run under Octave with the starting value of alp perturbed by 1e-7..1e-5, ends at alp = 0.0968, 0.0330 and 0.0351 (unperturbed 0.093), so the end point is not a stable quantity"
+ },
+ "kalman_filter_smoother/algo2": {
+  "class": "Dynare quirk (optimiser end point, propagated by the chain)",
+  "note": "optimiser end point propagated by the chain: the file reads mode_file written by the previous file of the chain, whose mode differs from Dynare's by about 5e-5 (optimiser end point, see the previous file); everything downstream is evaluated at that mode"
+ },
+ "kalman_filter_smoother/algo4": {
+  "class": "Dynare quirk (optimiser end point, propagated by the chain)",
+  "note": "optimiser end point propagated by the chain: the file reads mode_file written by the previous file of the chain, whose mode differs from Dynare's by about 5e-5 (optimiser end point, see the previous file); everything downstream is evaluated at that mode"
+ },
+ "kalman_filter_smoother/algoH2": {
+  "class": "Dynare quirk (optimiser end point, propagated by the chain)",
+  "note": "optimiser end point propagated by the chain: the file reads mode_file written by the previous file of the chain, whose mode differs from Dynare's by about 5e-5 (optimiser end point, see the previous file); everything downstream is evaluated at that mode"
+ },
+ "kalman_initial_state/fs2000_smoother_only_initial_state": {
+  "class": "Dynare bug corrected",
+  "note": "corrected Dynare bug (README, Dynare bugs pydyn corrects): the period-0 state of filter_initial_state is centred on T*a in the diffuse phase. With replicate_dynare_bugs=True the file matches exactly (run with PYDYN_ACCEPT_REPLICATE_BUGS=1)"
+ },
+ "kalman_initial_state/fs2000_ns_smoother_only_initial_state": {
+  "class": "Dynare bug corrected",
+  "note": "corrected Dynare bug (README, Dynare bugs pydyn corrects): the period-0 state of filter_initial_state is centred on T*a in the diffuse phase. With replicate_dynare_bugs=True the file matches exactly (run with PYDYN_ACCEPT_REPLICATE_BUGS=1)"
  }
 }

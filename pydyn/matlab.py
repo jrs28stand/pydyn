@@ -203,6 +203,19 @@ class Tainted:
         self.why = why
 
 
+class Clock(Tainted):
+    """Value of toc: wall-clock time, which a reproducible run cannot know.  It may be compared and
+    combined arithmetically, but the result can only steer display-only code: an `if` on it is executed
+    only when every branch just displays (see Interpreter.exec), and any other use is refused."""
+    __slots__ = ()
+
+    def __init__(self):
+        super().__init__("an elapsed time (toc) is not reproducible; it may only be displayed")
+
+    def ml_binop(self, op, other, left):
+        return Clock()
+
+
 class _Colon:
     def __repr__(self):
         return ":"
@@ -232,7 +245,7 @@ def arrn(v):
     if isinstance(v, str):
         raise Unsupported("arithmetic or numeric use of a char array")
     if isinstance(v, Tainted):
-        raise Unsupported(f"value depends on a statement that was not executed: {v.why}", "tainted")
+        raise Unsupported(f"value depends on a statement that was not executed: {v.why}", "clock" if isinstance(v, Clock) else "tainted")
     if isinstance(v, _Obj):
         raise Unsupported(f"this operation on a {v.obj_kind} object", "function")
     raise MatlabError(f"a {_class(v)} was used where a number is required")
@@ -4056,7 +4069,11 @@ def _noop(I, argnodes, sc, nout):
     # effects (disp(f(x))) or fail, exactly as in MATLAB
     for a in argnodes:
         if type(a) not in (Str, Num, ColonAll):
-            I.ev_multi(a, sc, 1)
+            try:
+                I.ev_multi(a, sc, 1)
+            except Unsupported as e:
+                if getattr(e, "kind", None) != "clock":      # an elapsed time may be displayed: nothing is shown here
+                    raise
     if nout > 0:
         raise Unsupported("output of a display or timing function", "display")
     return []
@@ -4146,7 +4163,16 @@ def _rmpath(I, a, nout):
     return []
 
 
-@bi("toc", "clock", "now", "date", "datestr", "cputime", "etime", "datetime", "version", "ver", "computer",
+@bi("toc")
+def _toc(I, a, nout):
+    if nout == 0:
+        return []
+    if nout == 1:
+        return [Clock()]
+    raise Unsupported("the value depends on the MATLAB installation or the clock", "environment")
+
+
+@bi("clock", "now", "date", "datestr", "cputime", "etime", "datetime", "version", "ver", "computer",
     "ispc", "isunix", "ismac", "matlab_ver_less_than", "octave_ver_less_than", "user_has_matlab_license",
     "user_has_octave_package", "matlabroot", "OCTAVE_VERSION", "dynare_version", "feature", "gcp", "maxNumCompThreads")
 def _env(I, a, nout):
@@ -4995,6 +5021,19 @@ class Interpreter:
         return self._BIN[op](a, b)
 
     @staticmethod
+    def _display_only(block):
+        for st in block or []:
+            if type(st) is ExprStmt:
+                e = st.e
+                head = e.base.name if type(e) is Index and type(e.base) is Id else (e.name if type(e) is Id else None)
+                if head in ("disp", "display", "fprintf", "printf", "warning", "skipline", "dprintf", "fdisp"):
+                    continue
+            elif type(st) is Command and st.name in _SILENT:
+                continue
+            return False
+        return True
+
+    @staticmethod
     def _sc_bool(v):
         if isinstance(v, str):
             raise MatlabError("operands of && and || must be logical scalars")
@@ -5342,7 +5381,13 @@ class Interpreter:
             return self.exec_simple(s, sc)
         if t is If:
             for cond, body in s.clauses:
-                if truth(self.ev(cond, sc)):
+                cv = self.ev(cond, sc)
+                if isinstance(cv, Clock):
+                    blocks = [b for _, b in s.clauses] + [s.orelse]
+                    if not all(self._display_only(b) for b in blocks):
+                        raise Unsupported("a branch on an elapsed time (toc) may only contain display statements", "environment")
+                    return None            # display-only branches: nothing observable is lost in a silent run
+                if truth(cv):
                     return self.exec_block(body, sc)
             return self.exec_block(s.orelse, sc)
         if t is For:

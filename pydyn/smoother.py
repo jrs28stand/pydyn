@@ -442,7 +442,7 @@ def _smoother_multivariate(T, Z, R, Q, H, Pinf1, Pstar1, Y, di_list, nk, kalman_
 
     ``compat=True`` reproduces three defects of Dynare 7.2 in the diffuse phase (see ``smooth``).
     ``a_pred`` is the state forecast for period 1 and ``a_zero`` the mean of the period-0 state
-    (both zero by default; set by ``filter_initial_state``, stationary initialisations only).
+    (both zero by default; set by ``filter_initial_state``; the diffuse phase applies T once more to a_pred, as Dynare does).
     """
     mm = T.shape[0]
     pp, smpl = Y.shape
@@ -849,11 +849,11 @@ def _smoother_univariate(T, Z, R, Q, Hd, Pinf1, Pstar1, Y, di_list, nk, kalman_t
 
 
 def _smoother_univariate_augmented(T, Z, R, Q, H, Pinf, Pstar, Y, di_list, nk, ktol, dtol, want_V, want_PK, compat,
-                                   a_pred, a_zero, kalman_algo):
+                                   a_pred, a_zero, kalman_algo, recompute_P=None):
     """The univariate smoother with correlated measurement errors: DsgeSmoother.m augments the state vector by the
     measurement errors (Durbin and Koopman 2012, section 6.4.3: T = blkdiag(T, 0), R = blkdiag(R, I), Q = blkdiag(Q, H),
     Z = [Z I], H = 0, Pstar = blkdiag(Pstar, H), Pinf = blkdiag(Pinf, 0)), runs the smoother and drops the added states."""
-    if kalman_algo == 4:
+    if kalman_algo == 4 and recompute_P is None:
         raise NotImplementedError("the diffuse univariate smoother (kalman_algo=4) with correlated measurement errors: "
                                   "Dynare recomputes the Schur decomposition for the augmented system")
     if a_pred is not None or a_zero is not None:
@@ -875,6 +875,9 @@ def _smoother_univariate_augmented(T, Z, R, Q, H, Pinf, Pstar, Y, di_list, nk, k
     if Pinf is not None:
         Pin = np.zeros((mm + pp, mm + pp))
         Pin[:mm, :mm] = Pinf
+    if kalman_algo == 4:
+        # DsgeSmoother.m: "recompute Schur state space transformation with expanded state space"
+        Pst, Pin = recompute_P(Ta, Ra, Qa)
     out = _smoother_univariate(Ta, Za, Ra, Qa, np.zeros(pp), Pin, Pst, Y, di_list, nk, ktol, dtol, want_V, want_PK, compat,
                                None, None)
     k = slice(0, mm)
@@ -1020,9 +1023,18 @@ def _initial_state(model, names, state_var, ys, params, loglinear):
     states = set(int(k) for k in state_var)
     for st in blocks:
         for d in st.get("states", []):
-            if int(d.get("lag", 0)) != 0:
-                raise NotImplementedError("filter_initial_state on a lagged variable is not supported")
-            i = names.index(d["var"])
+            lag = int(d.get("lag", 0))
+            if lag != 0:
+                # the preprocessor stores a lagged variable under its auxiliary variable (M_.filter_initial_state{aux, ...}): the
+                # endogenous-lag auxiliary variable of this variable and lag, a state of the augmented model
+                j = names.index(d["var"]) + 1
+                aux = [a for a in model.raw.get("aux_vars", []) if a.get("type") == 1 and int(a.get("orig_index", -1)) == j
+                       and int(a.get("orig_lead_lag", 0)) == lag]
+                if not aux:
+                    raise NotImplementedError(f"filter_initial_state: {d['var']}({lag}) has no auxiliary variable")
+                i = int(aux[0]["endo_index"]) - 1
+            else:
+                i = names.index(d["var"])
             if i not in states:
                 continue
             val = float(model.eval_expr(str(d["value"]).rstrip(";"), {"params": params}))
@@ -1214,9 +1226,6 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
     a_init = _initial_state(model, names, sol.state_var, ys, params, loglinear)
     a_pred = a_zero = None
     if a_init is not None and np.any(a_init):
-        if lik_init == 3:
-            raise NotImplementedError("filter_initial_state with the diffuse filter is not supported (Dynare 7.2 "
-                                      "applies the transition matrix twice to the prescribed state there)")
         a_pred = G @ a_init
         a_zero = a_pred if compat else a_init
     nk = max(opts["filter_step_ahead"]) if opts["filter_step_ahead"] else 1
@@ -1249,8 +1258,21 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
             kalman_algo += 1                        # Dynare: switch to the univariate filter
     if out is None:
         if not np.all(np.abs(Hme - np.diag(np.diag(Hme))) < 1e-14):
+            def recompute_P(Ta, Ra, Qa):
+                # compute_Pinf_Pstar(mf, ST, R1, Q, qz_criterium) on the expanded system, in decision-rule order (the measurement
+                # errors, appended last, are static states)
+                N = Ta.shape[0]
+                ov0 = np.asarray(getattr(sol, "order_var", np.arange(n)), int)
+                ov0 = ov0 if ov0.size == n else np.arange(n)
+                ov2 = np.concatenate([ov0, np.arange(n, N)])
+                pos2 = np.empty(N, int)
+                pos2[ov2] = np.arange(N)
+                Pst_dr, Pin_dr = compute_Pinf_Pstar(pos2[mf], Ta[np.ix_(ov2, ov2)], Ra[ov2], Qa, qz)
+                Pst2, Pin2 = np.zeros((N, N)), np.zeros((N, N))
+                Pst2[np.ix_(ov2, ov2)], Pin2[np.ix_(ov2, ov2)] = Pst_dr, Pin_dr
+                return Pst2, Pin2
             out = _smoother_univariate_augmented(G, Z, Hs, Qs, Hme, Pinf, Pstar, Yd, di_list, nk, ktol, dtol,
-                                                 want_V, want_PK, compat, a_pred, a_zero, kalman_algo)
+                                                 want_V, want_PK, compat, a_pred, a_zero, kalman_algo, recompute_P)
         else:
             out = _smoother_univariate(G, Z, Hs, Qs, np.diag(Hme).copy(), Pinf, Pstar, Yd, di_list, nk,
                                        ktol, dtol, want_V, want_PK, compat, a_pred, a_zero)

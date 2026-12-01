@@ -1019,6 +1019,7 @@ class _FunctionsMixin:
             # dynare() reproduces Dynare run under Octave (Octave's random streams, the reference outputs of the tests):
             # the Octave branch of `if isoctave` is the one whose tolerances Dynare's own tests were tuned to there
             "isoctave": lambda args, nargout: [np.bool_(True)],
+            "user_has_octave_package": self.fn_user_has_octave_package,
             "make_ex_": self.fn_make_paths("ex"),
             "make_y_": self.fn_make_paths("y"),
             "evaluate_steady_state": self.fn_evaluate_steady_state,
@@ -1214,6 +1215,28 @@ class _FunctionsMixin:
         rec_path.parent.mkdir(parents=True, exist_ok=True)
         rec_path.write_text(json.dumps(rec, indent=0))
         return []
+
+    #: the Octave packages of the reference runs (Octave 8.4 where the references of the acceptance tests were produced:
+    #: ``pkg list``).  ``dynare()`` reproduces Dynare run under Octave (isoctave is true), so Dynare's
+    #: ``user_has_octave_package(name[, min_version])`` answers for that installation.
+    REFERENCE_OCTAVE_PACKAGES = {"control": "4.0.1", "io": "2.6.4", "optim": "1.6.2", "statistics": "1.6.3",
+                                 "struct": "1.0.18"}
+
+    def fn_user_has_octave_package(self, args, nargout):
+        """user_has_octave_package.m: ``pkg describe`` of the package and ``compare_versions(version, min_version, '<')``."""
+        if not 1 <= len(args) <= 2 or not all(isinstance(a, str) for a in args):
+            raise Unsupported("user_has_octave_package: the package name and the minimal version must be char arrays")
+        have = self.REFERENCE_OCTAVE_PACKAGES.get(args[0])
+        if have is None:
+            return [np.bool_(False)]
+        if len(args) == 2:
+            def parts(v):
+                return [int(x) for x in re.findall(r"\d+", v)]
+            a, b = parts(have), parts(args[1])
+            n = max(len(a), len(b))
+            if a + [0] * (n - len(a)) < b + [0] * (n - len(b)):
+                return [np.bool_(False)]
+        return [np.bool_(True)]
 
     def fn_isfield(self, args, nargout):
         if len(args) == 2 and isinstance(args[0], Struct) and isinstance(args[1], str) and args[1] not in args[0]:

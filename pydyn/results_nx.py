@@ -104,6 +104,34 @@ class NextMixin(PacEstimateMixin, ForecastDecompMixin):
         rec[key] = hashlib.sha256(path.read_bytes()).hexdigest()
         rec_path.write_text(json.dumps(rec, indent=0))
 
+    def _write_output_mat(self, name, data):
+        """A MAT-file Dynare's commands write under ``<name>/Output/`` (e.g. ``<name>_mode.mat``), with the sandbox rule of
+        ``_save_results``: an existing file is replaced only if pydyn.dynare() wrote it and nobody changed it since.  Returns
+        whether the file was written (``nosave`` does not stop it: Dynare's mode file is an input of later commands)."""
+        import hashlib
+        import json
+        from scipy.io import savemat
+        base = self.model.json_dir.parents[1]
+        path = base / "Output" / name
+        rec_path = base / self._WRITTEN
+        try:
+            rec = json.loads(rec_path.read_text()) if rec_path.is_file() else {}
+        except (OSError, json.JSONDecodeError):
+            rec = {}
+        key = f"{base.name}/Output/{path.name}"
+        if path.exists():
+            if not (path.is_file() and not path.is_symlink() and rec.get(key) == hashlib.sha256(path.read_bytes()).hexdigest()):
+                return False
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            savemat(str(path), data, do_compression=False, oned_as="column", long_field_names=True)
+        except (OSError, ValueError, TypeError, NotImplementedError):
+            path.unlink(missing_ok=True)
+            return False
+        rec[key] = hashlib.sha256(path.read_bytes()).hexdigest()
+        rec_path.write_text(json.dumps(rec, indent=0))
+        return True
+
     def fn_collect_latex_files(self, args, nargout):
         """``collect_latex_files`` written as a function call in a .mod file: like the statement, pydyn writes no LaTeX."""
         from .options import warn_once
