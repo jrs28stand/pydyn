@@ -190,6 +190,15 @@ Figures: with `nograph` unset, `pydyn.dynare()` writes IRF, forecast, conditiona
 mode-check, classical-smoother, posterior-distribution, posterior-IRF, Brooks-Gelman, OccBin and `rplot` figures under `<fname>/graphs/`
 with Dynare's names (eps/pdf via matplotlib, imported lazily with the Agg backend; `graph_format`, `nograph` and `nodisplay` are honoured;
 a file pydyn did not write is never overwritten). Validated against Dynare's own plotting calls (arrays, titles, layout, names), not images.
+Graphics calls in the .mod file's own MATLAB code (`figure`, `subplot`, `plot`, `bar`, `hist`, `area`, `stairs`, `fill`, `scatter`, `title`,
+`legend`, `hold`, `axis`, `xlim`, `set`/`get`, `plot` of a `dseries` as Dynare's `@dseries/plot.m` ...) are *recorded* with Octave 8.4's semantics
+(line-spec decoding, `hold`, colour order, legend rules; handles are Octave's) and draw nothing while the file runs; matplotlib is imported only when
+a figure is asked for: `print -depsc name`, `print('-dpng', 'name')`, `saveas(h, 'name.pdf')` (png, jpeg, svg, pdf, eps, epsc, ps, psc) write an image,
+and `ws.figures()` returns `{handle: matplotlib Figure}`. Images are written only inside the .mod file's folder (subfolders allowed) and never over a
+file pydyn did not write; `savefig`/`hgsave`/`export_fig` are refused; without matplotlib `print`/`saveas` are refused with a message saying so.
+`xlim`/`ylim`/`axis` with an output and `get` answer where the value follows from the record (set limits, `axis tight`, the data), and are refused
+where Octave's value comes from its toolkit's auto-scaling. What pydyn cannot render faithfully (`contour`, `surf`, `errorbar`, unknown properties,
+`latex` text ...) still runs, but `print`/`saveas`/`figures()` of a figure that contains it are refused with the reason (`docs/GRAPHICS_NOTES.md`).
 Also: `mode_compute=7` (Octave's `fminsearch`), `bayesian_irf`, `moments_varendo`, `discretionary_policy`, `oo_.convergence`,
 `mode_check` data, `save_params_and_steady_state` (byte-identical file) and `initial_estimation_checks`. Not done: `mode_compute=9`
 (CMA-ES; GPL-3.0-or-later, so portable, but not yet ported), `load_mh_file`, `mh_recover`, `trace_plot` statements.
