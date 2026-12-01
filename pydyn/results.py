@@ -1318,7 +1318,7 @@ class Results(_Core, _FunctionsMixin, EstimationMixin, BackwardMixin, ExtendedPa
 
 
 def dynare(mod_file, *, shocks=None, seed=None, preprocessor=None, functions=None, steady_state_fn=None,
-           run=True, nograph=True, nosave=False, steady_state_reuse=True) -> Results:
+           run=True, nograph=True, nosave=False, steady_state_reuse=True, parallel_workers=None) -> Results:
     """Run a .mod file as Dynare does and return its workspace (:class:`Results`: ``M_``, ``options_``, ``oo_``).
 
     ``mod_file`` is a path (the preprocessor runs on it, as ``pydyn.run_preprocessor`` does) or the folder of
@@ -1332,7 +1332,8 @@ def dynare(mod_file, *, shocks=None, seed=None, preprocessor=None, functions=Non
     ``steady_state_reuse`` (pydyn extension, default true): during estimation, reuse the steady state and the first-order
     solution when the parameters they depend on have not changed (when only shock or measurement-error variances move,
     as in finite-difference gradients and Hessians). The results are identical to recomputing; ``False`` recomputes at
-    every evaluation, as Dynare does.
+    every evaluation, as Dynare does. ``parallel_workers`` (pydyn extension): processes for the independent
+    MCMC chains (default: automatic, on Linux; 1 runs them one after the other); the draws are the same.
 
     Raises :class:`ResultsError` where Dynare would stop with an error (``error()`` in a MATLAB line, a failed
     solution) and where pydyn cannot run a statement or MATLAB line faithfully."""
@@ -1346,6 +1347,7 @@ def dynare(mod_file, *, shocks=None, seed=None, preprocessor=None, functions=Non
         mod_path = p
     model = Model(json_dir, functions=functions, steady_state_fn=steady_state_fn, run_statements=False)
     model._steady_state_reuse = bool(steady_state_reuse)
+    model._parallel_workers = parallel_workers
     res = Results(model, mod_path, shocks=shocks, seed=seed, nograph=nograph)
     res.nosave = nosave
     return res.run() if run else res

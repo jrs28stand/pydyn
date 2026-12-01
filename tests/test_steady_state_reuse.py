@@ -82,3 +82,40 @@ def test_steady_state_file_with_random_numbers_is_not_reused(tmp_path):
                                    "check = 0; ys = zeros(size(ys)); params = M_.params; % rand in a comment\nend\n")
     plan = estimation._steady_state_reuse_plan(m)
     assert plan is not None and plan[0] is None            # whole-solution reuse only
+
+
+def test_parallel_workers_identical(tmp_path):
+    """Independent chains in forked processes give the draws of running them one after the other (RWMH, and the
+    samplers module with Octave's generators, whose final state must also carry over)."""
+    from pydyn import _parallel, samplers
+    if not _parallel.available() or _parallel.cpu_count() < 2:
+        pytest.skip("no fork-based parallelism here")
+    m = _model(tmp_path, "post_nk.mod", "est_nk_data.m", ("-DPOST=0",))
+    est = estimation.Estimation(m)
+    mode = est.mode(mode_compute=4)
+    out = {}
+    for w in (1, 2):
+        est.parallel_workers = w
+        out[w] = est.sample(replic=300, nblocks=2, mode=mode, seed=3)
+    for k in ("draws", "log_posterior", "accepted"):
+        np.testing.assert_array_equal(getattr(out[1], k), getattr(out[2], k))
+    for method in (samplers.RWMH, samplers.IMH):
+        res = {}
+        for w in (1, 2):
+            est.parallel_workers = w
+            res[w] = samplers.sample(est, method, replic=200, nblocks=2, mode=mode, seed=4, rng="octave")
+        np.testing.assert_array_equal(res[1].draws, res[2].draws)
+        np.testing.assert_array_equal(res[1].log_posterior, res[2].log_posterior)
+        assert res[1].final_rng.__dict__.keys() == res[2].final_rng.__dict__.keys()
+        a, b = res[1].final_rng.rand(), res[2].final_rng.rand()
+        assert a == b                                            # the stream continues identically
+
+
+def test_m_data_cache_follows_file_contents(tmp_path):
+    f = tmp_path / "d.m"
+    f.write_text("y = [1; 2; 3];\nz = [4; 5; 6];\n")
+    a = estimation.read_m_data(f)
+    a["y"][0] = 99.0                                            # callers get copies
+    np.testing.assert_array_equal(estimation.read_m_data(f)["y"], [1, 2, 3])
+    f.write_text("y = [7; 8; 9];\nz = [4; 5; 6];\n")
+    np.testing.assert_array_equal(estimation.read_m_data(f)["y"], [7, 8, 9])

@@ -91,6 +91,7 @@ import numpy as np
 from scipy import linalg, optimize
 
 from . import kalman
+from . import _parallel
 from .model import ModelError
 from .perturbation import BlanchardKahnError, dr_ordering, solve_linear_re
 from .priors import Prior, PriorError
@@ -423,13 +424,25 @@ class _MFile:
             raise EstimationError(f"data file: inconsistent matrix dimensions ({exc})") from None
 
 
+_M_DATA_CACHE = OrderedDict()      # parsed .m data files: the posterior smoother reloads the data for every draw
+
+
 def read_m_data(path) -> dict:
     """Read a MATLAB ``.m`` data file of the kind used with Dynare's ``datafile`` option: a script
     that defines one vector per observed variable, possibly through simple expressions.
-    Returns ``{name: 1-D array}`` for every vector the script defines."""
-    values = _MFile(Path(path).read_text()).run()
-    return {k: np.asarray(v, float).ravel(order="F") for k, v in values.items()
-            if v.ndim == 2 and min(v.shape) == 1}
+    Returns ``{name: 1-D array}`` for every vector the script defines. The result of the last few files is kept,
+    keyed on the file's contents (a changed file is read again)."""
+    text = Path(path).read_text()
+    hit = _M_DATA_CACHE.get(text)
+    if hit is None:
+        values = _MFile(text).run()
+        hit = {k: np.asarray(v, float).ravel(order="F") for k, v in values.items() if v.ndim == 2 and min(v.shape) == 1}
+        _M_DATA_CACHE[text] = hit
+        if len(_M_DATA_CACHE) > 4:
+            _M_DATA_CACHE.popitem(last=False)
+    else:
+        _M_DATA_CACHE.move_to_end(text)
+    return {k: v.copy() for k, v in hit.items()}
 
 
 def _read_csv(path) -> dict:
@@ -976,6 +989,11 @@ def _steady_state_reuse_plan(model):
     return deps, written
 
 
+def _mh_chain(job):
+    log_post, x0, lp0, chol_prop, lb, ub, eps, u, uniform_stream = job
+    return metropolis_hastings(log_post, x0, lp0, chol_prop, lb, ub, eps, u, uniform_stream=uniform_stream)
+
+
 # ====================================================================== the estimation object
 _DEFAULTS = dict(
     datafile=None, first_obs=1, nobs=None, loglinear=False, logdata=False, prefilter=0, presample=0,
@@ -1133,6 +1151,9 @@ class Estimation:
         #: as Dynare does. Default from pydyn.dynare(..., steady_state_reuse=...), else True.
         self.steady_state_reuse = bool(options.pop("steady_state_reuse", getattr(model, "_steady_state_reuse", True)))
         self.solve_cache_stats = {"solution": 0, "steady_state": 0, "computed": 0}
+        #: pydyn extension: processes for independent MCMC chains (None: automatic, on Linux; 1: one after the other).
+        #: The draws are the same either way.
+        self.parallel_workers = options.pop("parallel_workers", getattr(model, "_parallel_workers", None))
         self._solve_cache, self._ss_cache, self._reuse_plan_ = OrderedDict(), OrderedDict(), False
         opts = dict(_DEFAULTS)
         raw = dict(model.options.get("estimation", {}))
@@ -1559,6 +1580,14 @@ class Estimation:
             G = G * scale[None, :] / scale[:, None]
             H = H / scale[:, None]
         return ys, G, H, params
+
+    def _parallel_workers(self, nchains, replic):
+        """Processes for independent chains: ``parallel_workers`` (pydyn extension; None = automatic: as many as chains
+        and cores when the run is long enough to repay starting them, 1 = everything in this process)."""
+        w = self.parallel_workers
+        if w is None:
+            w = nchains if nchains * replic >= 2000 else 1
+        return max(1, min(int(w), nchains, _parallel.cpu_count()))
 
     def _ss_context(self):
         """Everything besides the parameters that the steady state reads during an estimation (constant in practice;
@@ -2507,13 +2536,17 @@ class Estimation:
         draws = np.empty((nblocks, replic, self.n))
         logpo = np.empty((nblocks, replic))
         acc = np.empty((nblocks, replic), bool)
-        for j in range(nblocks):
-            eps = rngs[j].standard_normal((replic, self.n)) if innovations is None else np.asarray(innovations)[j]
-            u = rngs[j].random(replic) if uniforms is None else np.asarray(uniforms)[j]
-            # proposals are checked against the bounds of the mode search (self.lb/ub: prior support and
-            # estimated_params bounds), the kernel against the prior support: posterior_sampler_iteration.m
-            draws[j], logpo[j], acc[j] = metropolis_hastings(log_post, starts[j], lp0[j], chol_prop,
-                                                             self.lb, self.ub, eps, u, uniform_stream=uniform_stream)
+        # each chain has its own random numbers (its own generator, or given), so the chains are independent: with
+        # several of them they run in parallel processes, with the same draws as one after the other
+        eps_all = [rngs[j].standard_normal((replic, self.n)) if innovations is None else np.asarray(innovations)[j]
+                   for j in range(nblocks)]
+        u_all = [rngs[j].random(replic) if uniforms is None else np.asarray(uniforms)[j] for j in range(nblocks)]
+        # proposals are checked against the bounds of the mode search (self.lb/ub: prior support and
+        # estimated_params bounds), the kernel against the prior support: posterior_sampler_iteration.m
+        jobs = [(log_post, starts[j], lp0[j], chol_prop, self.lb, self.ub, eps_all[j], u_all[j], uniform_stream)
+                for j in range(nblocks)]
+        for j, res in enumerate(_parallel.map_forked(_mh_chain, jobs, self._parallel_workers(nblocks, replic))):
+            draws[j], logpo[j], acc[j] = res
         x_init = starts
         if previous is not None:
             draws = np.concatenate([previous.draws, draws], axis=1)
