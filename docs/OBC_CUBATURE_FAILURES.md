@@ -22,6 +22,15 @@ There are three different reasons, and they mean different things.
 
 Only (a) is *established*. (b) and (c) mean "the solver gave up", not "there is no solution".
 
+### Why can a point be "undecided"? (Why isn't it decided?)
+For each relevant path the solver tries, from cheap to expensive:
+
+1. **Guess and verify** (fast, like OccBin's own iteration): guess which periods bind, solve, check. This settles nearly every point. If it fails (it cycles between guesses or runs out of iterations), that says nothing either way.
+2. **A relaxed problem** (a linear programme): keep the model's equations and the bound, but drop the requirement that the bound's wedge is non-zero only in binding periods. If even this looser problem has no solution, the real one cannot have one either: kind (a). If it fails only because of the periods beyond the horizon: kind (b). If it does have a solution, the question stays open, because the relaxation is a necessary condition, not a sufficient one.
+3. **An exhaustive search over patterns of binding periods** (an integer programme), with a time limit. With a 40-period horizon there are far too many patterns to try one by one, so this can be slow. For the fast (LCP) method the search is complete, so finishing without a solution is a proof. For the regime formulation it works with linearised conditions while OccBin's test is in levels, so on approximately complementary models it can return a pattern that fails OccBin's test, and its "no solution" is not a proof. In tests it settled almost no point and dominated the run time, so inside cubature it is skipped for the regime formulation (`cubature_milp_time_limit=0`); set a positive limit to run it.
+
+A point is **undecided** when none of these settles it. Deciding whether a solution exists is a combinatorial problem, and the only cheap proof is the relaxation failing. In practice the undecided points look like knife-edge paths in the tail, where the fast answer misses OccBin's test by a rounding-sized margin and no other pattern passes: a 5-second search settled none of them on NKM. The best reading is "probably no solution of the kind OccBin would accept, but not proven", which is why they are dropped within limits and not treated as proof of a problem with the model.
+
 ### Why (c) appears for some models and not for others
 For a constraint that the package classifies as *exactly complementary* (for example a plain lower bound on a rate that replaces the rule), the fast method (the "LCP", Holden's formulation) is used. It always returns an answer
 when one exists, and (c) hardly arises. For an *approximate* constraint (the two versions of the equation differ by a term that the bound condition does not contain, as in the NKM model of the Dynare test suite), or one that switches
