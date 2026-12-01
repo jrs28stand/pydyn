@@ -11,6 +11,8 @@
 """``simul_backward_model`` and friends on the live workspace of :mod:`pydyn.results`."""
 from __future__ import annotations
 
+import re
+
 import numpy as np
 
 from . import backward as _bw
@@ -143,6 +145,23 @@ class BackwardMixin:
             raise Unsupported(f"{what}: {name!r} leaves the .mod file's folder", "file")
         return base, path
 
+    def _sibling_written_path(self, name, what):
+        """``../<sibling folder>/file``: a file of a neighbouring test folder (the suite's var-expectations/4 reads and deletes
+        ../3/weights.mat that /3 saved).  Only a plain relative path of exactly that form, and only for a file pydyn.dynare() wrote
+        there (SHA-256 record of that folder), which the caller checks with ``_written_by_pydyn``; returns (folder, path) or None."""
+        import os
+        if not isinstance(name, str) or any(c in name for c in "*?[]\\\0") or name.startswith("/"):
+            return None
+        parts = name.split("/")
+        if len(parts) < 3 or parts[0] != ".." or ".." in parts[1:] or "" in parts or parts[1] == ".":
+            return None
+        mod = self.model.json_dir.parents[2]
+        folder = mod.parent / parts[1]
+        path = folder.joinpath(*parts[2:])
+        if not (folder.is_dir() and os.path.realpath(path).startswith(os.path.realpath(folder) + os.sep)):
+            return None
+        return folder, path
+
     def _written_by_pydyn(self, base, path):
         """True if the file exists, is a plain file and its SHA-256 is in the record of this run or of a sibling model of the folder
         (the rule of ``save``); returns (ok, rec_path, rec, key)."""
@@ -168,7 +187,8 @@ class BackwardMixin:
         if nargout or len(args) != 1 or not isinstance(args[0], str):
             raise Unsupported("delete with computed arguments or outputs", "file")
         fname = args[0]
-        base, path = self._folder_path(fname, "delete")
+        sib = self._sibling_written_path(fname, "delete")
+        base, path = sib if sib else self._folder_path(fname, "delete")
         if not path.exists():
             self.warnings.append(f"delete: no such file or directory: {fname}")
             return []
@@ -181,6 +201,83 @@ class BackwardMixin:
             rec_path.write_text(json.dumps(rec, indent=0))
             return []
         raise Unsupported(f"delete: {fname} was not written by pydyn.dynare(), or was changed since; it is not deleted", "file")
+
+    # -------------------------------------------------------------------------------- text files: fopen / fprintf / fclose
+    def _open_files(self):
+        if not hasattr(self, "_fh"):
+            self._fh = {}
+        return self._fh
+
+    def fn_fopen(self, args, nargout):
+        """``fid = fopen(name, 'w'|'a')``: a text file of the .mod file's folder for writing (sandbox: the rule of ``save``: an
+        existing file is truncated or extended only if pydyn.dynare() wrote it and nobody changed it since).  Reading files
+        (mode 'r', the default) is refused: ``load``/``dseries`` read data."""
+        if not 1 <= len(args) <= 2 or not all(isinstance(a, str) for a in args) or nargout > 2:
+            raise Unsupported("fopen with computed arguments, an architecture or outputs other than the file id", "file")
+        mode = args[1] if len(args) == 2 else "r"
+        if mode.replace("t", "") not in ("w", "a"):
+            raise Unsupported(f"fopen mode {mode!r}: only 'w' and 'a' are available (the .mod file's folder is not read by fopen)", "file")
+        base, path = self._folder_path(args[0], "fopen")
+        if not path.parent.is_dir():
+            return [_F(-1), "No such file or directory"][:max(nargout, 1)]
+        if path.exists():
+            ok, _, _, _ = self._written_by_pydyn(base, path)
+            if not ok:
+                raise Unsupported(f"fopen: {args[0]} exists and was not written by pydyn.dynare(); it is not overwritten", "file")
+        fh = self._open_files()
+        fid = 3
+        while fid in fh:
+            fid += 1
+        text = "" if mode.startswith("w") or not path.exists() else path.read_text()
+        fh[fid] = {"path": path, "text": text}
+        path.write_text(text)
+        self.gfx.ledger.record(path)
+        return [_F(float(fid)), ""][:max(nargout, 1)]
+
+    def _flush_file(self, ent):
+        ent["path"].write_text(ent["text"])
+        self.gfx.ledger.record(ent["path"])
+
+    def fn_fprintf(self, args, nargout):
+        """``fprintf(fid, fmt, ...)`` to a file opened by fopen; to the screen (fid 1, 2 or no fid) it prints nothing."""
+        import numbers
+        fh = self._open_files()
+        a = list(args)
+        fid = None
+        if a and not isinstance(a[0], str) and np.size(a[0]) == 1 and isinstance(np.asarray(a[0]).dtype.type(0), numbers.Number):
+            fid, a = int(float(np.asarray(a[0]).ravel()[0])), a[1:]
+        if fid is None or fid in (1, 2):                # the screen: nothing is printed (the arguments are evaluated)
+            if nargout:
+                raise Unsupported("fprintf: the number of bytes printed to the screen is not available (pydyn prints nothing)", "display")
+            return []
+        if not a:
+            raise MatlabError("Invalid call to fprintf")
+        text = _ml.BUILTINS["sprintf"](self.I, a, 1)
+        text = str(text[0] if isinstance(text, list) else text)
+        if fid not in fh:
+            raise MatlabError("fprintf: invalid stream number = %d" % fid)
+        fh[fid]["text"] += text
+        self._flush_file(fh[fid])
+        return [_F(float(len(text)))] if nargout else []
+
+    def fn_fclose(self, args, nargout):
+        fh = self._open_files()
+        if len(args) != 1:
+            raise Unsupported("fclose with a number of arguments other than one", "file")
+        a = args[0]
+        if isinstance(a, str):
+            if a != "all":
+                raise MatlabError("fclose: invalid stream specified")
+            fh.clear()
+        else:
+            fid = int(float(np.asarray(a).ravel()[0]))
+            if fid in (0, 1, 2):
+                pass
+            elif fid not in fh:
+                raise MatlabError("fclose: invalid stream number = %d" % fid)
+            else:
+                del fh[fid]
+        return [_F(0.0)] if nargout else []
 
     def fn_copyfile(self, args, nargout):
         """``copyfile(src, dst)``: one plain file of the .mod file's folder to a file (or into a folder) of the same folder.  An existing
@@ -269,26 +366,123 @@ class BackwardMixin:
             return []
         return [_F(1), "directory exists" if existed else "", "mkdir" if existed else ""][:nargout]
 
-    def dseries_read(self, fname):
-        """``dseries('file.mat')``: a MAT-file of the .mod file's folder written by ``save`` (INIT__, NAMES__, DATA__)."""
+    def materialise_series(self, st):
+        """``data(series=ts, ...)``: the dseries object of the MATLAB workspace is written to a MAT-file of pydyn's own output
+        folder (``<name>/pydyn_series_<ts>.mat``: one vector per variable plus INIT__ and FREQ__, the layout of a dseries data
+        file) and the statement becomes ``data(file=...)``, so that the estimation, smoother and posterior code read it as any
+        data file.  The file is replaced only if pydyn wrote it (the record of ``save``)."""
+        import hashlib
+        from scipy.io import savemat
+        import json
+        opts = st["options"]              # changed in place: pydyn.dates reads the statement from model.statements
+        name = opts.pop("series")
+        name = name[0] if isinstance(name, (list, tuple)) and len(name) == 1 else name
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_]\w*", name) or "file" in opts:
+            raise _R().ResultsError(f"{text}: series must be the name of a dseries variable, and cannot be given with file")
+        v = self.vars.get(name)
+        if type(v) is _ml.Tainted:
+            raise _R().ResultsError(f"{text}: the dseries {name} could not be computed by pydyn: {v.why}")
+        if not isinstance(v, _ds.DSeries):
+            raise _R().ResultsError(f"{text}: {name} is not a dseries object of the workspace")
+        data = {n: v.data[:, i].reshape(-1, 1) for i, n in enumerate(v.names)}
+        if len(data) != len(v.names):
+            raise _R().ResultsError(f"{text}: the dseries {name} has repeated variable names")
+        data["INIT__"] = str(v.init)
+        data["FREQ__"] = float(v.init.freq)
+        base = self.model.json_dir.parents[2]
+        folder = self.model.json_dir.parents[1]
+        path = folder / f"pydyn_series_{name}.mat"
+        rec_path = folder / "pydyn_written_files.json"
+        key = f"{folder.name}/{path.name}"
+        try:
+            rec = json.loads(rec_path.read_text()) if rec_path.is_file() else {}
+        except (OSError, json.JSONDecodeError):
+            rec = {}
+        if path.exists() and not (path.is_file() and not path.is_symlink()
+                                  and rec.get(key) == hashlib.sha256(path.read_bytes()).hexdigest()):
+            raise _R().ResultsError(f"{text}: {path.name} exists and was not written by pydyn.dynare(); it is not overwritten")
+        folder.mkdir(parents=True, exist_ok=True)
+        savemat(str(path), data, do_compression=False, oned_as="column")
+        rec[key] = hashlib.sha256(path.read_bytes()).hexdigest()
+        rec_path.write_text(json.dumps(rec, indent=0))
+        opts["file"] = path.relative_to(base).as_posix()
+        return st
+
+    def dseries_read(self, fname, init=None):
+        """``dseries('file.mat')`` (a MAT-file of the .mod file's folder written by ``save``: INIT__, NAMES__, DATA__) and
+        ``dseries('file.m')`` (a script of vectors; relative path, as for ``estimation(datafile=...)``): load_data.m.  ``init``
+        is the first date forced by ``dseries(file, date)``."""
         from scipy.io import loadmat
-        from .matlab import Cell
-        if ".." in fname or fname.startswith("/") or "/" in fname:
+        from .dates import Date
+        if fname.startswith("/") or "\\" in fname or "\0" in fname:
+            raise Unsupported("dseries('file') with an absolute path", "file")
+        if fname.endswith(".m"):
+            return self._dseries_read_m(fname, init)
+        if ".." in fname or "/" in fname:
             raise Unsupported("dseries('file') with a path", "file")
         if not fname.endswith(".mat"):
-            raise Unsupported(f"dseries('{fname}'): only MAT-files ('.mat') can be read", "file")
+            raise Unsupported(f"dseries('{fname}'): only MAT-files ('.mat') and scripts ('.m') can be read", "file")
         path = self.model.json_dir.parents[2] / fname
         if not path.is_file():
             raise MatlabError(f"dseries: file {fname} does not exist!")
         try:
             d = loadmat(str(path), squeeze_me=False, chars_as_strings=True, struct_as_record=True)
-            init = str(d["INIT__"].ravel()[0]) if d["INIT__"].dtype.kind in "US" else str(d["INIT__"])
+            init0 = str(d["INIT__"].ravel()[0]) if d["INIT__"].dtype.kind in "US" else str(d["INIT__"])
             names = [str(x.ravel()[0]) if isinstance(x, np.ndarray) else str(x) for x in d["NAMES__"].ravel()]
             data = np.asarray(d["DATA__"], float)
         except Exception as exc:  # noqa: BLE001
             raise Unsupported(f"dseries('{fname}'): the file is not a MAT-file written by dseries.save ({exc})", "file") from None
+        return _ds.DSeries(data, names, init if init is not None else Date.parse(init0))
+
+    def _dseries_read_m(self, fname, init):
+        """load_m_file_data.m for a script that only assigns numeric vectors (pydyn's data-file evaluator): the variables are
+        the columns in the alphabetical order of Octave's ``who``; the script's INIT__/NAMES__/FREQ__/TEX__/OPS__/TAGS__
+        (character data) are refused.  No variable may be a matrix (load_mat_file_data: 'All the variables must be vectors')."""
         from .dates import Date
-        return _ds.DSeries(data, names, Date.parse(init))
+        from .estimation import _MFile, EstimationError, split_m_metadata
+        parts = fname.split("/")
+        if "" in parts or any(c in fname for c in "*?[]"):
+            raise Unsupported(f"dseries: {fname!r} is not a plain relative path", "file")
+        path = (self.model.json_dir.parents[2] / fname)
+        if not path.is_file():
+            raise MatlabError(f"dseries: file {fname} does not exist!")
+        try:
+            text, fixed = split_m_metadata(path.read_text())
+        except EstimationError as exc:
+            raise Unsupported(f"dseries('{fname}'): {exc}", "file") from None
+        try:
+            values = _MFile(text).run()
+        except EstimationError as exc:
+            raise Unsupported(f"dseries('{fname}'): {exc}", "file") from None
+        for k in values:
+            if k.endswith("__"):
+                raise Unsupported(f"dseries('{fname}'): the script sets {k}", "file")
+        for k in ([k for k in fixed["NAMES__"] if k in values] if "NAMES__" in fixed else values):
+            v = values[k]
+            if v.ndim != 2 or min(v.shape) != 1:
+                raise MatlabError("load_mat_file:: All the variables must be vectors (%s is not a vector)!" % k)
+        file_init = None
+        if "FREQ__" in fixed:
+            fixed["FREQ__"] = str(fixed["FREQ__"])
+        if "INIT__" in fixed:
+            from .dates import DateError
+            try:
+                file_init = Date.parse(fixed["INIT__"])
+            except DateError:
+                raise MatlabError("load_mat_file_data: INIT__ cannot be interpreted as a date.") from None
+        if "FREQ__" in fixed and (file_init if file_init is not None else Date(1, 1)).freq != int(fixed["FREQ__"]):
+            raise MatlabError("load_mat_file_data: INIT__ and FREQ__ are not consistent!")
+        names = sorted(values)
+        if "NAMES__" in fixed:              # load_mat_file_data: the variables are those of NAMES__, in that order
+            names = fixed["NAMES__"]
+            absent = [k for k in names if k not in values]
+            if absent:
+                raise MatlabError(f"load_mat_file_data: NAMES__ lists {absent[0]}, which the file does not define")
+        lens = {values[k].size for k in names}
+        if len(lens) > 1:
+            raise MatlabError("load_mat_file:: All the vectors (variables) in file must have the same number of rows (observations)!")
+        data = np.column_stack([np.asarray(values[k], float).ravel(order="F") for k in names]) if names else np.zeros((0, 0))
+        return _ds.DSeries(data, names, init if init is not None else (file_init if file_init is not None else Date(1, 1)))
 
     def _functions_backward(self):
         _ds.HOST = self
@@ -305,6 +499,7 @@ class BackwardMixin:
                 "backward_model_irf": self.fn_backward_model_irf,
                 "backward_model_forecast": self.fn_backward_model_forecast,
                 "set_historical_values": self.fn_set_historical_values,
+                "fopen": self.fn_fopen, "fprintf": self.fn_fprintf, "fclose": self.fn_fclose,
                 "delete": self.fn_delete, "copyfile": self.fn_copyfile, "mkdir": self.fn_mkdir, "datatomfile": self.fn_datatomfile,
                 "save": self.fn_save_or_dseries}
 

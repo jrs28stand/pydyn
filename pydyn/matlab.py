@@ -4076,9 +4076,25 @@ def _deal(I, a, nout):
 
 
 # ---------------------------------------------------------------------- display, errors, misc
+@lazy("occbin_plot_regimes")
+def _occbin_plot_regimes(I, argnodes, sc, nout):
+    """occbin.plot_regimes(regime_history, M_, options_): a figure, which pydyn does not draw.  The arguments are evaluated; a
+    result field that pydyn does not fill (the regime history is a struct array) is not an error here, since nothing is drawn."""
+    for a in argnodes:
+        if type(a) not in (Str, Num, ColonAll):
+            try:
+                I.ev_multi(a, sc, 1)
+            except Unsupported as e:
+                if getattr(e, "kind", None) not in ("clock", "results"):
+                    raise
+    if nout > 0:
+        raise Unsupported("output of a graphics function", "display")
+    return []
+
+
 @lazy("disp", "display", "fprintf", "printf", "fdisp", "dprintf", "skipline", "warning", "more", "beep", "fflush",
       "tic", "format", "clc", "diary", "echo", "commandwindow", "dbstop", "profile",
-      "close", "hold", "drawnow", "pause", "fclose", "print_info")
+      "close", "hold", "drawnow", "pause", "fclose", "print_info", "dyntable", "occbin_make_chart", "generate_trace_plots")
 def _noop(I, argnodes, sc, nout):
     # nothing is displayed, but the arguments are evaluated: they may call functions with side
     # effects (disp(f(x))) or fail, exactly as in MATLAB
@@ -5242,9 +5258,30 @@ class Interpreter:
         for a in argnodes:
             if type(a) is ColonAll:
                 args.append(":")
+            elif type(a) is Index and a.brace:
+                vals = self._cs_list(a, sc)         # f(c{:}): a cell's elements are separate arguments
+                if vals is None:
+                    args.append(self.ev(a, sc))
+                else:
+                    args.extend(vals)
             else:
                 args.append(self.ev(a, sc))
         return self.call(name, args, nargout, sc)
+
+    def _cs_list(self, a, sc):
+        """The elements ``c{...}`` of a cell array as a comma-separated list, or None when the base is not a cell array."""
+        v = self.ev(a.base, sc)
+        if hasattr(v, "snapshot"):
+            v = v.snapshot()
+        if not isinstance(v, Cell):
+            return None
+        try:
+            return list(index(v, self.index_args(v, a.args, sc)).items)
+        except PY_ERRORS as exc:
+            err = _matlab_error(exc, "index")
+            if err is None:
+                raise
+            raise err from exc
 
     def call(self, name, args, nargout, sc):
         f = sc.funcs.get(name)
@@ -7129,7 +7166,12 @@ class SteadyStateFile:
         ys0 = np.array([model.initval.get(v, 0.0) for v in model.endo_names], float).reshape(-1, 1)
         # Dynare 7 calls [ys, params, info] = f(ys, exo, M_, options_): a file declaring fewer inputs or
         # outputs fails there with MATLAB's "called with too many inputs/outputs", and so it does here
-        args = [ret(ys0), ret(np.asarray(exo, float).reshape(-1, 1)), M_, host.options.snapshot()]
+        opts = host.options.snapshot()
+        from .optimal_policy import _instrument_names       # options_.instruments of ramsey_model(instruments=(...))
+        ins = _instrument_names(model)
+        if ins:
+            opts["instruments"] = Cell([str(n) for n in ins], (len(ins), 1))
+        args = [ret(ys0), ret(np.asarray(exo, float).reshape(-1, 1)), M_, opts]
         ys, new, check = I.call_user(main, self._unit.funcs, args, 3)
         if truth(check):
             raise SteadyStateError(f"{self.path.name} signalled failure (check = {float(scalar(check)):g})")
@@ -8387,3 +8429,144 @@ def _gfx_lazy(name, fallback):
 for _n in tuple(PLOT_FUNCS) + _mlgfx.COMMANDS:
     if _n in BUILTINS:
         LAZY[_n] = _gfx_lazy(_n, LAZY.get(_n) or _plot)
+
+
+@bi("diff")
+def _diff(I, a, nout):
+    """diff(x[, order[, dim]]) of a real numeric array (Octave's data.cc); the corner where the order reaches the length of the
+    dimension (Octave then moves on to the next dimension) is refused."""
+    _nargs(a, 1, 3, "diff")
+    if len(a) >= 2 and isinstance(a[1], str) or any(isinstance(v, str) for v in a):
+        raise Unsupported("diff of a char array or with an option")
+    x = farrn(a[0])
+    k = 1
+    if len(a) >= 2 and not (isinstance(a[1], np.ndarray) and a[1].size == 0):
+        k = scalar(a[1])
+        if k != int(k) or k < 0:
+            raise MatlabError("diff: order K must be a scalar non-negative integer")
+        k = int(k)
+    if x.size == 0:
+        return ret(x)
+    ax = _dim_arg(x, a, 2)
+    if ax is None:
+        raise Unsupported("diff along a singleton dimension")
+    if x.shape[ax] <= k:
+        raise Unsupported("diff of an order that reaches the length of the dimension")
+    return ret(np.diff(x, n=k, axis=ax))
+
+
+@bi("sample_hp_filter")
+def _sample_hp_filter(I, a, nout):
+    """[hptrend, hpcycle] = sample_hp_filter(y[, s]): Dynare's sample_hp_filter.m (Hodrick-Prescott trend by solving the
+    pentadiagonal system with the boundary rows of that file), columnwise for a matrix y."""
+    from scipy import sparse
+    from scipy.sparse.linalg import splu
+    _nargs(a, 1, 2, "sample_hp_filter")
+    y = farrn(a[0])
+    if y.ndim != 2 or y.shape[0] < 4:
+        raise MatlabError("sample_hp_filter: y must be a matrix with at least 4 rows")
+    T = y.shape[0]
+    s = 1600.0 if len(a) < 2 or (isinstance(a[1], np.ndarray) and a[1].size == 0) else scalar(a[1], "s")
+    D = sparse.diags([np.full(T - 2, s), np.full(T - 1, -4.0 * s), np.full(T, 1.0 + 6.0 * s), np.full(T - 1, -4.0 * s),
+                      np.full(T - 2, s)], [-2, -1, 0, 1, 2], format="lil")
+    D[0, 0] = 1.0 + s
+    D[T - 1, T - 1] = D[0, 0]
+    D[0, 1] = -2.0 * s
+    D[1, 0] = D[0, 1]
+    D[T - 2, T - 1] = D[0, 1]
+    D[T - 1, T - 2] = D[0, 1]
+    D[1, 1] = 1.0 + 5.0 * s
+    D[T - 2, T - 2] = D[1, 1]
+    trend = splu(D.tocsc()).solve(y)
+    return [ret(trend), ret(y - trend)][:max(nout, 1)]
+
+
+@bi("cov")
+def _cov(I, a, nout):
+    """cov(x) and cov(x, opt) of one numeric vector or matrix (Octave 8: rows are observations, a vector is one variable,
+    opt 0 divides by N-1 and opt 1 by N); the two-array forms are refused."""
+    _nargs(a, 1, 2, "cov")
+    opt = 0
+    if len(a) == 2:
+        o = farrn(a[1])
+        if o.size != 1 or float(o.ravel()[0]) not in (0.0, 1.0):
+            raise Unsupported("cov of two arrays (cov(x, y))")
+        opt = int(o.ravel()[0])
+    x = farrn(a[0])
+    if x.ndim != 2 or x.size == 0:
+        raise Unsupported("cov of an empty or N-d array")
+    if x.shape[0] == 1:
+        x = x.T
+    n = x.shape[0]
+    d = x - x.mean(axis=0)
+    c = d.T @ d / (n - 1 if (n > 1 and opt == 0) else n)
+    return ret(np.atleast_2d(c))
+
+
+@bi("sample_autocovariance")
+def _sample_autocovariance(I, a, nout):
+    """[autocov, autocor] = sample_autocovariance(data, q) (Dynare's sample_autocovariance.m)."""
+    _nargs(a, 2, 2, "sample_autocovariance")
+    x = farrn(a[0]).ravel(order="F")
+    q = as_index_int(a[1], "q")
+    d = x - x.mean()
+    size = d.size - q
+    if q < 0 or size < 1:
+        raise MatlabError("sample_autocovariance: q must be smaller than the number of observations")
+    ac = np.array([np.dot(d[q:], d[q - k:d.size - k]) for k in range(q + 1)]).reshape(-1, 1) / size
+    return [ret(ac), ret(ac / ac[0, 0])][:max(nout, 1)]
+
+
+def _setop_pack(kind, vals, row, empty_shape=None):
+    if kind == "cell":
+        return Cell(vals, (1, len(vals)) if row else (len(vals), 1)) if vals or row else Cell([], (0, 1))
+    v = np.array(vals, float)
+    return ret(v.reshape(1, -1) if row else v.reshape(-1, 1))
+
+
+def _setop_two(name, a):
+    if len(a) not in (2,) or any(isinstance(x, str) and not isinstance(x, Cell) for x in a[2:]):
+        raise Unsupported(f"{name} with options or other than two arguments", "function")
+    ka, xa, ra, ea = _setop_items(a[0], name)
+    kb, xb, rb, eb = _setop_items(a[1], name)
+    if ka == "char" or kb == "char" or (ka != kb and not (ea or eb)):
+        raise Unsupported(f"{name} of char arrays or of values of different kinds", "function")
+    if ea and eb or (ka != kb):
+        raise Unsupported(f"{name} with an empty argument of another kind", "function")
+    return ka, xa, ra, ea, xb, rb, eb, a
+
+
+def _is_row(v):
+    if isinstance(v, Cell):
+        return len(v.shape) == 2 and v.shape[0] == 1
+    x = arrn(v)
+    return x.ndim == 2 and x.shape[0] == 1
+
+
+@bi("setdiff")
+def _setdiff(I, a, nout):
+    """Octave 8.4 setdiff(a, b) of numbers or cellstr: the sorted unique elements of a that are not in b (row if a is a
+    row vector, else column); one output."""
+    if nout > 1:
+        raise Unsupported("setdiff with an index output", "function")
+    kind, xa, ra, ea, xb, rb, eb, _ = _setop_two("setdiff", a)
+    if ea:
+        return a[0] if isinstance(a[0], Cell) else np.zeros((0, 0))
+    bs = set(xb)
+    out = sorted({v for v in xa if v == v} - bs) if kind == "num" else sorted(set(xa) - bs)
+    if kind == "num" and any(v != v for v in xa):
+        raise Unsupported("setdiff with NaN", "function")
+    row = _is_row(a[0])
+    return _setop_pack(kind, out, row)
+
+
+@bi("union")
+def _union(I, a, nout):
+    """Octave 8.4 union(a, b) of numbers or cellstr: the sorted unique elements of both (row if both are row vectors)."""
+    if nout > 1:
+        raise Unsupported("union with index outputs", "function")
+    kind, xa, ra, ea, xb, rb, eb, _ = _setop_two("union", a)
+    if kind == "num" and any(v != v for v in xa + xb):
+        raise Unsupported("union with NaN", "function")
+    out = sorted(set(xa) | set(xb))
+    return _setop_pack(kind, out, _is_row(a[0]) and _is_row(a[1]))

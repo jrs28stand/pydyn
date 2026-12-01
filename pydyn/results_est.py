@@ -14,7 +14,7 @@ import warnings
 
 import numpy as np
 
-from .matlab import Cell, Struct, Tainted, Unsupported, farr, _F
+from .matlab import Cell, MatlabError, Struct, Tainted, Unsupported, farr, _F
 from .results_post import PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMixin, ModeCheckMixin, FileOutputMixin, EstimationChecksMixin
 
 
@@ -247,6 +247,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         from .perturbation import first_order
         R = _R()
         self.compute_steady(command=False)
+        if self.opt_flag("discretionary_policy"):         # compute_decision_rules.m
+            self.set_oo("dr", self._discretionary_dr(self._discretionary_solution(self._qz())))
+            self._set_restrict_fields()
+            return
         sol = first_order(self.model, qz_criterium=self._qz(), loglinear=self.opt_flag("loglinear"))
         self.set_oo("dr", self._make_dr(sol, sol.as_dr(), 1, self._qz()))
         self._set_restrict_fields()
@@ -278,10 +282,14 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if self.opt_flag("particle.status") and not particle:
             raise R.ResultsError("estimation: options_.particle.status with order=1 selects Dynare's nonlinear likelihood "
                                  "at a first-order approximation, which pydyn does not implement")
-        for key in ("load_mh_file", "mh_recover",
-                    "mh_posterior_mode_estimation", "estimate_initial_states_endogenous_prior"):
+        for key in ("load_mh_file", "mh_recover", "estimate_initial_states_endogenous_prior"):
             if self.opt_flag(key):
                 raise R.ResultsError(f"estimation option {key} is not supported by pydyn.dynare()")
+        mh_prior_start = self.opt_flag("mh_posterior_mode_estimation")
+        if mh_prior_start and not (particle and mh_replic == 0):
+            raise R.ResultsError("estimation option mh_posterior_mode_estimation is only supported with a particle filter "
+                                 "(order >= 2) and mh_replic=0, where Dynare starts from the prior mode and runs no chain; "
+                                 "with mh_replic > 0 it takes the posterior mode from the chain")
         self._refuse_unfaithful_smoother()
         if not m.estimated_entries():
             return self._estimation_without_parameters(st)
@@ -302,6 +310,16 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 mode = None
                 if mc_ is None:
                     mc_ = 5                                   # Dynare's default
+                if mh_prior_start:
+                    # dynare_estimation_1.m: no optimiser, no smoother; xparam1 is the prior mode (the prior mean where it is
+                    # undefined or outside the bounds); with mh_replic=0 no chain runs and set_all_parameters(xparam1) ends it
+                    from .samplers import prior_mode
+                    theta = prior_mode(est.prior)
+                    k = np.isnan(theta)
+                    theta[k] = est.prior.p1[k]
+                    out_ = (theta < est.lb) | (theta > est.ub)
+                    theta[out_] = est.prior.p1[out_]
+                    mc_, mode_file = 0, None
                 if int(mc_) != 0 or mode_file:
                     mode = est.mode(mode_compute=int(mc_), rng=self.rng)
                     theta = mode.x
@@ -311,6 +329,15 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             raise R.ResultsError(f"estimation: {exc}") from None
         if not self.opt_flag("dsge_var"):                # dynare_estimation_init: options_.nobs = dataset_.nobs
             self.set_options("nobs", _F(float(est.nobs)))
+        if est.options["heteroskedastic_filter"]:        # dynare_estimation_init.m: M_.heteroskedastic_shocks.Qvalue, .Qscale
+            from . import heteroskedastic
+            try:
+                qv, qs = heteroskedastic.q_arrays(est.model, est.nobs, int(est.options["first_obs"]),
+                                                  getattr(est, "first_date", None))
+            except ValueError as exc:
+                raise R.ResultsError(f"estimation: {exc}") from None
+            self.set_M("heteroskedastic_shocks.Qvalue", R.mat(qv))
+            self.set_M("heteroskedastic_shocks.Qscale", R.mat(qs))
         self._set_likelihood_at_initial_parameters(est, mode_file)
         self._set_prior(est)
         if self.opt_flag("plot_priors") and np.any(np.asarray(est.prior.shape) > 0):
@@ -319,6 +346,13 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if mode is None and self.opt_flag("mode_check.status"):
             raise R.ResultsError("estimation: mode_check without a computed mode (mode_compute=0 and no mode_file) is not "
                                  "supported by pydyn.dynare()")
+        if mh_prior_start:                               # oo_.posterior.optimization.* stay empty
+            post = R.rstruct("oo_.posterior")
+            opt = R.rstruct("oo_.posterior.optimization")
+            for k_ in ("mode", "Variance", "log_density"):
+                opt[k_] = np.zeros((0, 0))
+            post["optimization"] = opt
+            self.set_oo("posterior", post)
         if mode is not None:
             self._set_mode(est, mode, mode.x, no_density=bool(mode_file))
             if self.opt_flag("mode_check.status"):
@@ -333,26 +367,36 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     theta = self._set_posterior(est, mc, mode)
             except (EstimationError, NotImplementedError, ValueError) as exc:
                 raise R.ResultsError(f"estimation: {exc}") from None
-        cal = est.calibration(theta, correlation_me=True)
-        m.params[:] = np.asarray(cal["params"], float)
-        m.Sigma_e = np.asarray(cal["Sigma_e"], float)
-        if est._groups["cx"]:                          # set_all_parameters.m stores the estimated correlations
-            C = np.array(est._corr0, float)
-            o = len(est._groups["vx"]) + len(est._groups["vn"])
-            for i, (_, (k1, k2), _) in enumerate(est._groups["cx"]):
-                C[k1, k2] = C[k2, k1] = np.asarray(theta, float)[o + i]
-            m.Correlation_matrix = C
-        Hc = cal.get("H")
-        if Hc is not None and (est._groups["vn"] or est._groups["cn"]) and m.varobs:
-            # the estimated measurement-error covariances become the model's (calibrated covariances are kept)
-            m.set_me_H(np.asarray(Hc, float), m.varobs, np.asarray(cal["Correlation_matrix_ME"], float))
-        self.push()
-        if Hc is not None and np.any(np.asarray(Hc, float) != 0):
-            self.set_M("H", R.mat(np.atleast_2d(np.asarray(Hc, float))))
-            if est._groups["vn"] or est._groups["cn"]:        # set_all_parameters stores M_.Correlation_matrix_ME then
-                self.set_M("Correlation_matrix_ME", R.mat(np.atleast_2d(np.asarray(cal["Correlation_matrix_ME"], float))))
+        theta_final = theta
+        if mh_prior_start:
+            theta = est.x0          # oo_.dr and oo_.steady_state stay those of the initial values (no solve at the prior mode)
+
+        def _apply_theta(theta):
+            cal = est.calibration(theta, correlation_me=True)
+            m.params[:] = np.asarray(cal["params"], float)
+            m.Sigma_e = np.asarray(cal["Sigma_e"], float)
+            if est._groups["cx"]:                          # set_all_parameters.m stores the estimated correlations
+                C = np.array(est._corr0, float)
+                o = len(est._groups["vx"]) + len(est._groups["vn"])
+                for i, (_, (k1, k2), _) in enumerate(est._groups["cx"]):
+                    C[k1, k2] = C[k2, k1] = np.asarray(theta, float)[o + i]
+                m.Correlation_matrix = C
+            Hc = cal.get("H")
+            if Hc is not None and (est._groups["vn"] or est._groups["cn"]) and m.varobs:
+                # the estimated measurement-error covariances become the model's (calibrated covariances are kept)
+                m.set_me_H(np.asarray(Hc, float), m.varobs, np.asarray(cal["Correlation_matrix_ME"], float))
+            self.push()
+            if Hc is not None and np.any(np.asarray(Hc, float) != 0):
+                self.set_M("H", R.mat(np.atleast_2d(np.asarray(Hc, float))))
+                if est._groups["vn"] or est._groups["cn"]:        # set_all_parameters stores M_.Correlation_matrix_ME then
+                    self.set_M("Correlation_matrix_ME", R.mat(np.atleast_2d(np.asarray(cal["Correlation_matrix_ME"], float))))
+
+        _apply_theta(theta)
         self._solve_dr_at_current()
         self._steady_at_init(est, est.load_mode(mode_file)[0] if mode_file else None)
+        if mh_prior_start:              # set_all_parameters(xparam1) at the prior mode: M_ changes, oo_.dr does not
+            _apply_theta(theta_final)
+            theta = theta_final
         if mc is not None:
             self._mcmc_diagnostics(est, mc)
             self._set_metropolis(est, mc)
@@ -1439,7 +1483,82 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self.set_oo("posterior", post)
 
     # ------------------------------------------------------------------ functional forms
-    def fn_resol(self, args, nargout):
+    def fn_mult_elimination(self, args, nargout):
+        """``dr = mult_elimination(varlist, M_, options_, oo_)`` (optimal_policy/mult_elimination.m): the decision rule of the
+        Ramsey problem with the Lagrange multipliers eliminated, added to oo_.dr as M1..M4 (a table of them is displayed by
+        Dynare, which pydyn does not print)."""
+        from scipy import linalg as sla
+        R = _R()
+        if len(args) != 4 or not all(isinstance(a, Struct) for a in args[1:]):
+            raise Unsupported("mult_elimination(varlist, M_, options_, oo_) needs a variable list and the three structs", "results")
+        _, M, o, oo = args
+        dr = oo["dr"].clone() if isinstance(oo["dr"], Struct) else oo["dr"]
+        nst, nsp = int(R.py_value(M["nstatic"])), int(R.py_value(M["nspred"]))
+        ov = np.asarray(farr(dr["order_var"]), float).ravel().astype(int) - 1
+        names = [str(x) for x in M["endo_names"].items] if isinstance(M["endo_names"], Cell) else None
+        if names is None:
+            raise Unsupported("mult_elimination: M_.endo_names is not a cell array", "results")
+        sp = ov[nst:nst + nsp]
+        il = np.array([i for i, k in enumerate(sp) if names[k].startswith("MULT_")], int)
+        nil = np.array([i for i in range(nsp) if i not in set(il)], int)
+        m_nbr, nm_nbr = len(il), len(nil)
+        ghx, ghu = np.asarray(farr(dr["ghx"]), float), np.asarray(farr(dr["ghu"]), float)
+        rows = np.arange(nst, nst + nsp)
+        AA1, AA2 = ghx[:, nil], ghx[:, il]
+        A1, A2, B = ghx[np.ix_(rows, nil)], ghx[np.ix_(rows, il)], ghu[rows, :]
+        A11, A21, A12, A22 = A1[nil, :], A1[il, :], A2[nil, :], A2[il, :]
+        B1, B2 = B[nil, :], B[il, :]
+        Q1, R1 = sla.qr(np.vstack([A12, A22]), mode="full")
+        n1 = int(np.sum(np.abs(np.diag(R1)) > 1e-8))
+        Q1_12, Q1_22 = Q1[:nm_nbr, n1:], Q1[nm_nbr:nm_nbr + m_nbr, n1:]
+        Q2, R2, perm = sla.qr(Q1_22.T, mode="full", pivoting=True)
+        E2 = np.zeros((m_nbr, m_nbr))
+        E2[perm, np.arange(len(perm))] = 1.0
+        n2 = int(np.sum(np.abs(np.diag(R2)) > 1e-8))
+        R2_1 = np.linalg.inv(R2[:n2, :n2])
+        Qn = Q2[:, :n2].T
+        QQ = np.hstack([Q1_12.T, Q1_22.T])
+        M1 = AA1 - AA2 @ E2 @ np.vstack([R2_1 @ Qn @ Q1_12.T, np.zeros((m_nbr - n2, nm_nbr))])
+        M2 = AA2 @ E2 @ np.vstack([R2_1 @ Qn @ QQ @ np.vstack([A11, A21]), np.zeros((m_nbr - n2, len(nil)))])
+        M4 = AA2 @ E2 @ np.vstack([R2_1 @ Qn @ QQ @ np.vstack([B1, B2]), np.zeros((m_nbr - n2, B.shape[1]))])
+        dr["M1"], dr["M2"], dr["M3"], dr["M4"] = R.mat(M1), R.mat(M2), R.mat(ghu), R.mat(M4)
+        return [dr]
+
+    def fn_compute_Pinf_Pstar(self, args, nargout):
+        """[Pstar, Pinf] = compute_Pinf_Pstar(mf, T, R, Q, qz_criterium[, restrict_columns]) (estimation/compute_Pinf_Pstar.m)."""
+        from . import kalman
+        R = _R()
+        if len(args) not in (5, 6):
+            raise MatlabError("Invalid call to compute_Pinf_Pstar")
+        mf = np.asarray(farr(args[0]), float).ravel().astype(int) - 1
+        rc = None if len(args) == 5 else np.asarray(farr(args[5]), float).ravel().astype(int) - 1
+        Pstar, Pinf = kalman.compute_Pinf_Pstar(mf, np.asarray(farr(args[1]), float), np.asarray(farr(args[2]), float),
+                                                np.asarray(farr(args[3]), float), float(farr(args[4]).ravel()[0]), rc)
+        return [R.mat(Pstar), R.mat(Pinf)][:max(nargout, 1)]
+
+    def fn_dynare_resolve(self, args, nargout):
+        """[A, B, ys, info, dr, params] = dynare_resolve(M_, options_, dr, ys, exo_ss, exo_det_ss) (the 6-argument form):
+        compute_decision_rules (resol: the first-order part; a rule asked at a higher order comes back without the higher-order
+        fields, which a later read of them refuses) and kalman_transition_matrix(dr, 1:endo_nbr, [nstatic+(1:nspred),
+        endo_nbr+(1:size(ghx,2)-nspred)])."""
+        R = _R()
+        if len(args) != 6 or not all(isinstance(a, Struct) for a in args[:3]):
+            raise Unsupported("dynare_resolve: only the form dynare_resolve(M_, options_, dr, ys, exo_ss, exo_det_ss) is supported",
+                              "results")
+        dr, info, params = self.fn_resol(
+            [_F(0.0), args[0], args[1], args[2], args[3], args[4], args[5]], 3, first_order_only=True)
+        if float(farr(info).ravel()[0]) > 0:
+            e = np.zeros((0, 0))
+            return [e, e, e, info, dr, params][:max(nargout, 1)]
+        M = args[0]
+        n, nst, nsp = int(R.py_value(M["endo_nbr"])), int(R.py_value(M["nstatic"])), int(R.py_value(M["nspred"]))
+        ghx, ghu = np.asarray(farr(dr["ghx"]), float), np.asarray(farr(dr["ghu"]), float)
+        ic = np.array(list(range(nst, nst + nsp)) + list(range(n, n + ghx.shape[1] - nsp)), int)
+        A = np.zeros((n, n))
+        A[:, ic] = ghx
+        return [R.mat(A), R.mat(ghu), R.col(np.asarray(farr(dr["ys"]), float).ravel(order="F")), info, dr, params][:max(nargout, 1)]
+
+    def fn_resol(self, args, nargout, first_order_only=False):
         """[dr, info, params] = resol(check_flag, M_, options_, dr, ys, exo_steady_state, exo_det_steady_state):
         first-order rules at the parameters of the M_ passed (higher orders are refused)."""
         from .perturbation import first_order, BlanchardKahnError
@@ -1449,7 +1568,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             raise Unsupported("resol: unsupported argument list", "results")
         Mst, ost = args[1], args[2]
         order = int(R.py_value(R.struct_get(ost, "order")) or 1)
-        if order != 1:
+        if order != 1 and not first_order_only:
             raise Unsupported(f"resol at order {order} is not supported (only order 1)", "results")
         m = self.model
         saved = m.params.copy()

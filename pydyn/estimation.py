@@ -93,7 +93,7 @@ from scipy import linalg, optimize
 from . import kalman
 from . import _parallel
 from .model import ModelError
-from .perturbation import BlanchardKahnError, dr_ordering, solve_linear_re
+from .perturbation import BlanchardKahnError, dr_ordering, first_order, solve_linear_re
 from .priors import Prior, PriorError
 from .steady import SteadyStateError, steady_state
 
@@ -427,6 +427,57 @@ class _MFile:
 _M_DATA_CACHE = OrderedDict()      # parsed .m data files: the posterior smoother reloads the data for every draw
 
 
+_META_LINE = re.compile(r"^[ \t]*(INIT__|FREQ__|NAMES__|TEX__)[ \t]*=[ \t]*(.*?)[ \t]*;?[ \t]*(?:[%#][^\n]*)?$", re.M)
+
+
+def split_m_metadata(text):
+    """A dseries data script (``.m``) names its first date, frequency, variable names and TeX names in single-line statements
+    (``INIT__ = '1950Q1';``, ``FREQ__ = 4;``, ``NAMES__ = {'a'; 'b'};``, ``TEX__ = {...};``): returns the script without them and
+    ``{"INIT__": str, "FREQ__": int, "NAMES__": [str], "TEX__": [str]}`` of those present.  A form it cannot read is refused."""
+    meta = {}
+
+    def take(mt):
+        key, val = mt.group(1), mt.group(2)
+        if key == "INIT__":
+            q = re.fullmatch(r"'([^'\n]*)'", val)
+            if not q:
+                raise EstimationError("data file: INIT__ must be a quoted date on one line")
+            meta[key] = q.group(1)
+        elif key == "FREQ__":
+            if not re.fullmatch(r"\d+", val):
+                raise EstimationError("data file: FREQ__ must be an integer")
+            meta[key] = int(val)
+        else:
+            q = re.fullmatch(r"\{\s*((?:'[^'\n]*'\s*[;,]?\s*)*)\}", val)
+            if not q:
+                raise EstimationError(f"data file: {key} must be a cell array of quoted strings on one line")
+            meta[key] = re.findall(r"'([^'\n]*)'", q.group(1))
+        return ""
+    return _META_LINE.sub(take, text), meta
+
+
+def _run_data_script(path, text):
+    """Run a data script with pydyn's MATLAB interpreter (no model, no Dynare functions): returns the numeric variables it leaves."""
+    from . import matlab as ml
+    I = ml.Interpreter(path.parent, None)
+    I.steps = 0
+    try:
+        body, funcs = ml.parse(split_m_metadata(text)[0])
+        sc = I.base
+        sc.funcs = dict(funcs)
+        I.exec_block(body, sc)
+    except ml.Unsupported as exc:
+        raise EstimationError(f"data file: {exc}") from None
+    except ml.MatlabError as exc:
+        raise EstimationError(f"data file: MATLAB error: {exc}") from None
+    out = {}
+    for k, v in sc.vars.items():
+        if isinstance(v, (np.ndarray, float, int, np.floating, np.bool_)) and not isinstance(v, bool):
+            a = np.asarray(v, float)
+            out[k] = a if a.ndim == 2 else a.reshape(1, -1)
+    return out
+
+
 def read_m_data(path) -> dict:
     """Read a MATLAB ``.m`` data file of the kind used with Dynare's ``datafile`` option: a script
     that defines one vector per observed variable, possibly through simple expressions.
@@ -435,11 +486,22 @@ def read_m_data(path) -> dict:
     text = Path(path).read_text()
     hit = _M_DATA_CACHE.get(text)
     if hit is None:
-        values = _MFile(text).run()
+        cacheable = True
+        try:
+            values = _MFile(split_m_metadata(text)[0]).run()
+        except EstimationError as first:
+            # beyond matrix literals and simple expressions (a call of another script, nan(...), indexed assignment, reshape ...):
+            # the interpreter, with no model, so that nothing but plain MATLAB runs (scripts of the data file's own folder only)
+            cacheable = False                     # the result depends on other files too
+            try:
+                values = _run_data_script(Path(path), text)
+            except EstimationError as exc:
+                raise EstimationError(f"{first} (and the interpreter cannot run the file: {exc})") from None
         hit = {k: np.asarray(v, float).ravel(order="F") for k, v in values.items() if v.ndim == 2 and min(v.shape) == 1}
-        _M_DATA_CACHE[text] = hit
-        if len(_M_DATA_CACHE) > 4:
-            _M_DATA_CACHE.popitem(last=False)
+        if cacheable:
+            _M_DATA_CACHE[text] = hit
+            if len(_M_DATA_CACHE) > 4:
+                _M_DATA_CACHE.popitem(last=False)
     else:
         _M_DATA_CACHE.move_to_end(text)
     return {k: v.copy() for k, v in hit.items()}
@@ -465,7 +527,7 @@ def _read_csv(path) -> dict:
     return out
 
 
-def load_data(source, varobs, base_dir=None) -> np.ndarray:
+def load_data(source, varobs, base_dir=None, xls_sheet=None, xls_range=None) -> np.ndarray:
     """Return a (periods, len(varobs)) array with the observed variables in ``varobs`` order.
 
     ``source`` may be a dict ``{name: series}``, an array whose columns follow ``varobs``, or the
@@ -477,15 +539,22 @@ def load_data(source, varobs, base_dir=None) -> np.ndarray:
         p = Path(source)
         if not p.is_absolute() and base_dir is not None:
             p = Path(base_dir) / p
-        if p.suffix.lower() not in (".m", ".mat", ".csv"):
-            found = [q for q in (p.with_name(p.name + ext) for ext in (".m", ".mat", ".csv")) if q.exists()]
+        if p.suffix.lower() not in (".m", ".mat", ".csv", ".xlsx", ".xls"):
+            found = [q for q in (p.with_name(p.name + ext) for ext in (".m", ".mat", ".csv", ".xls", ".xlsx")) if q.exists()]
             if len(found) != 1:
                 raise EstimationError(f"data file {p}: {'no' if not found else 'more than one'} "
-                                      "file with extension .m, .mat or .csv")
+                                      "file with extension .m, .mat, .csv, .xls or .xlsx")
             p = found[0]
         if not p.exists():
             raise EstimationError(f"data file {p} not found")
-        if p.suffix.lower() == ".m":
+        if p.suffix.lower() in (".xlsx", ".xls"):
+            from .xlsread import read_xlsx, XlsError
+            try:
+                names, mat, _ = read_xlsx(p, xls_sheet, xls_range)
+            except XlsError as exc:
+                raise EstimationError(f"data file {p.name}: {exc}") from None
+            table = {n: mat[:, i] for i, n in enumerate(names)}
+        elif p.suffix.lower() == ".m":
             table = read_m_data(p)
         elif p.suffix.lower() == ".mat":
             from scipy.io import loadmat
@@ -1591,6 +1660,10 @@ class Estimation:
         if not np.all(finite):
             raise SteadyStateError("parameters are NaN or Inf after the steady-state computation")
         n = m.n_endo
+        from . import optimal_policy
+        if optimal_policy.is_discretionary(m):            # compute_decision_rules.m: discretionary_policy_1
+            sol = first_order(m, params=params)
+            return sol.steady_state, sol.G, sol.H, sol.params
         J = m.dynamic_jac(np.tile(ys, 3), m.exo_steady(), params, ys)
         if not np.all(np.isfinite(J)):
             raise BlanchardKahnError("the Jacobian of the dynamic model contains NaN or Inf")
@@ -1692,7 +1765,8 @@ class Estimation:
             o, data = self.options, o["datafile"]
         else:
             self.first_date = None
-        raw = load_data(data, self.varobs, base)
+        xo = {**self.model.options.get("estimation", {}), **{k: v for k, v in o.items() if k.startswith("xls_")}}
+        raw = load_data(data, self.varobs, base, xls_sheet=xo.get("xls_sheet"), xls_range=xo.get("xls_range"))
         if o["loglinear"] and not o["logdata"]:
             with np.errstate(all="ignore"):
                 raw = np.log(raw)

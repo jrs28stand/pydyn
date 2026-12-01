@@ -620,7 +620,8 @@ def posterior_smoother_statistics(est, mc=None, params=None, var_list=None, sub_
         # expressions (Dynare runs the file)
         from . import estimation as _est
         base = est.model.json_dir.parents[2] if hasattr(est.model, "json_dir") else None
-        data = _est.load_data(est.options["datafile"], est.varobs, base)
+        data = _est.load_data(est.options["datafile"], est.varobs, base, xls_sheet=est.options.get("xls_sheet"),
+                              xls_range=est.options.get("xls_range"))
     srt = sorted(set(fsa))            # pydyn.smoother sorts the list, Dynare keeps the user's order
     stores, first = [], None
     for k, th in enumerate(theta):

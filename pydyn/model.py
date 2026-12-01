@@ -152,6 +152,13 @@ class Model:
 
         self.varobs = list(mf.get("varobs", []))
         self.statements = mf.get("statements", [])
+        for _st in self.statements:
+            # shock_paths { exogenize ...; endogenize ... } is the controlled-paths block (Dynare 7.2 stores it in
+            # M_.perfect_foresight_controlled_paths with the block's learnt_in); the exo_paths expressions are not ported
+            if _st.get("statementName") == "shock_paths" and _st.get("controlled_paths") and not _st.get("exo_paths") \
+                    and not _st.get("overwrite"):
+                _st["statementName"] = "perfect_foresight_controlled_paths"
+                _st["paths"] = _st["controlled_paths"]
         self._est_entries = []                # estim_params_ as the estimated_params statements executed so far build it
         self._est_executed = False
         self._mark_estimated_params_overwrite()
@@ -718,6 +725,8 @@ class Model:
             pass                                   # read by pydyn.heteroskedastic (heteroskedastic_filter)
         elif kind == "estimation_data":
             self.options[kind] = st.get("options", {})          # the data command: read by pydyn.dates / Estimation
+        elif kind == "set_time":
+            self.options[kind] = {"period": st.get("period")}   # options_.initial_period: read by pydyn.dates
         elif kind in ("write_latex_dynamic_model", "write_latex_static_model",
                       "write_latex_original_model", "write_latex_steady_state_model",
                       "collect_latex_files", "write_latex_definitions", "write_latex_parameter_table",

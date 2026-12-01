@@ -404,7 +404,16 @@ class LiveInterp(Interpreter):
 
     def call_node(self, name, argnodes, nargout, sc):
         if self._live(name, sc) is not None:
-            args = [":" if type(a) is _ml.ColonAll else self.ev(a, sc) for a in argnodes]
+            args = []
+            for a in argnodes:
+                if type(a) is _ml.ColonAll:
+                    args.append(":")
+                    continue
+                cs = self._cs_list(a, sc) if type(a) is _ml.Index and a.brace else None
+                if cs is None:
+                    args.append(self.ev(a, sc))
+                else:
+                    args.extend(cs)
             return self.call(name, args, nargout, sc)
         if name in self.res.noops and name not in sc.funcs and name not in self.dir_files():
             for a in argnodes:                         # arguments are evaluated: they may fail or have effects
@@ -785,6 +794,8 @@ class _Core(CommandsMixin):
             lines = [(_ml.native_dates(st["string"]) if st["statementName"] == "native" else st["string"])
                      .replace("occbin.unpack_simulations", "occbin_unpack_simulations")
                      .replace("occbin.forecast(", "occbin_forecast(")
+                     .replace("occbin.make_chart(", "occbin_make_chart(")
+                     .replace("occbin.plot_regimes(", "occbin_plot_regimes(")
                      .replace("identification.get_minimal_state_representation(", "identification_get_minimal_state_representation(")
                      if st["statementName"] in ("native", "verbatim") else ("dyn", k)
                      for k, st in enumerate(sts)]
@@ -862,6 +873,8 @@ class _Core(CommandsMixin):
         st = m.statements[k]
         kind = st["statementName"]
         self.last_k = k
+        if kind == "estimation_data" and "series" in (st.get("options") or {}):
+            self.materialise_series(st)
         why = _opt_policy.check_statement(kind, st.get("options"))
         if why:                                         # an option pydyn does not act on is never silently dropped
             raise ResultsError(f"<{kind}>: {why}")
@@ -897,15 +910,21 @@ class _Core(CommandsMixin):
             self.set_oo("initial_steady_state", self.oo_["steady_state"])
             if m.n_exo:
                 self.set_oo("initial_exo_steady_state", self.oo_["exo_steady_state"])
+        if kind in ("initval_file", "histval_file") and "series" in (st.get("options") or {}):
+            self._bind_series_option(st, kind)
         m._exec_statement(st)
         if len(m.unhandled_statements) > n0:
             raise ResultsError(f"the Dynare statement <{kind}> is not supported by pydyn.dynare() "
                                f"({m.unhandled_statements[-1]})")
         if kind not in _NO_OPTIONS_KINDS:
             self.write_options(st.get("options"))
+        if kind == "set_time":
+            self.set_options("initial_period", str(_dates.Date.parse(st["period"])))
         if kind in ("initval", "endval", "load_params_and_steady_state", "homotopy") or \
                 (kind == "steady" and st.get("options", {}).get("homotopy_mode")):
             self.push_steady()
+        if kind == "initval_file" and "_series" in st:
+            self._set_initval_series(st)
         if kind == "histval" and "learnt_in" not in st:
             self._histval_to_M(st)
         if kind == "param_init":
@@ -914,6 +933,46 @@ class _Core(CommandsMixin):
             names = list(st.get("varobs", m.varobs))
             self.set_options("varobs", cellstr(names))
             self.set_options("varobs_id", row([m._ie[v] + 1 for v in names]))
+
+
+    def _bind_series_option(self, st, kind):
+        """histvalf_initvalf.m: ``series = evalin('base', options.series)``. The dseries of the .mod file's workspace goes into
+        the statement (``_series``: a dict of columns), and options given as dates become observation numbers of that dseries."""
+        from . import dseries as _ds
+        opts = dict(st["options"])
+        ds = self.vars.get(opts["series"]) if hasattr(self.vars, "get") else None
+        if not isinstance(ds, _ds.DSeries):
+            raise ResultsError(f"{kind}: the series option names '{opts['series']}', which is not a dseries of the workspace")
+        for key in ("datafile", "filename"):
+            if key in opts:
+                raise ResultsError(f"{kind.upper().replace('_FILE', '')}_FILE: you can't use option {key.upper()} and option "
+                                   "SERIES at the same time")
+        for key in ("first_obs", "last_obs", "first_simulation_period", "last_simulation_period"):
+            v = opts.get(key)
+            if isinstance(v, str):
+                mt = re.fullmatch(r"\s*dates\(\s*'([^']*)'\s*\)\s*", v)
+                if mt is None:
+                    raise ResultsError(f"{kind}: option {key} = {v!r} is not a number or a date")
+                d = _dates.Date.parse(mt.group(1))
+                if d.freq != ds.init.freq:
+                    raise ResultsError(f"{kind}: {key} is a date of another frequency than the series")
+                opts[key] = int(d - ds.init) + 1
+        st["options"] = opts
+        st["_series"] = {n: np.array(ds.data[:, k], float) for k, n in enumerate(ds.names)}
+        st["_series_init"] = ds.init
+
+    def _set_initval_series(self, st):
+        """``oo_.initval_series``: the series of initval_file restricted to the observations used, with the auxiliary variables."""
+        from . import dseries as _ds
+        import importlib
+        pf = importlib.import_module(__package__ + ".perfect_foresight")       # the package attribute is the function
+        try:
+            sub, _p, first = pf._histvalf_initvalf(self.model, "INITVAL", st["options"], st["_series"])
+        except (ValueError, NotImplementedError) as exc:
+            raise ResultsError(f"initval_file: {exc}") from None
+        names = list(sub)
+        self.set_oo("initval_series", _ds.DSeries(np.column_stack([sub[n] for n in names]), names,
+                                                  st["_series_init"] + (first - 1)))
 
 
 _MISSING = object()
@@ -1032,6 +1091,11 @@ class _FunctionsMixin:
             "make_y_": self.fn_make_paths("y"),
             "evaluate_steady_state": self.fn_evaluate_steady_state,
             "save": self.fn_save,
+            "fataltest": self.fn_fataltest,
+            "dynare_resolve": self.fn_dynare_resolve,
+            "compute_Pinf_Pstar": self.fn_compute_Pinf_Pstar,
+            "mult_elimination": self.fn_mult_elimination,
+            "evaluate_planner_objective": self.fn_evaluate_planner_objective,
             **self._functions_backward(),
             **self._functions_var(),
             **self._functions_nx(),
@@ -1079,6 +1143,36 @@ class _FunctionsMixin:
                     self.I.globals[k] = v
             return [out]
         return run
+
+    def fn_fataltest(self, args, nargout):
+        """tests/utils/fataltest.m (Dynare's test helper): ``fataltest(a, b, n)`` errors when max(max(abs(a-b))) > 1e-5."""
+        if nargout or len(args) != 3:
+            raise MatlabError("Invalid call to fataltest")
+        a, b = farr(args[0]), farr(args[1])
+        if a.shape != b.shape and a.size != 1 and b.size != 1:
+            raise MatlabError("operator -: nonconformant arguments")
+        d = np.abs(a - b)
+        # max(max(.)) of an empty difference is [] and [] > 1e-5 is false; NaN never exceeds
+        if d.size and np.nanmax(np.where(np.isnan(d), -np.inf, d)) > 1e-5:
+            raise MatlabError("Test error in test " + str(int(round(float(farr(args[2]).ravel()[0])))))
+        return []
+
+    def fn_evaluate_planner_objective(self, args, nargout):
+        """``planner_objective_value = evaluate_planner_objective(M_, options_, oo_)``: the value of the statement of that name,
+        returned instead of stored in oo_ (only for the live structs)."""
+        if len(args) != 3 or not all(isinstance(a, Struct) for a in args):
+            raise Unsupported("evaluate_planner_objective(M_, options_, oo_) needs the three structs")
+        if args[0] is not self.M_ or args[1] is not self.options_ or args[2] is not self.oo_:
+            raise Unsupported("evaluate_planner_objective with an M_, options_ or oo_ other than the live ones")
+        had = "planner_objective_value" in self.oo_
+        old = self.oo_.get("planner_objective_value")
+        self.run_command({"statementName": "evaluate_planner_objective", "options": {}})
+        out = self.oo_["planner_objective_value"]
+        if had:
+            self.set_oo("planner_objective_value", old)
+        else:
+            del self.oo_["planner_objective_value"]
+        return [out]
 
     def fn_evaluate_steady_state(self, args, nargout):
         """[ys, params, info] = evaluate_steady_state(ys_init, exo_ss, M_, options_, steadystate_check_flag)"""
@@ -1261,10 +1355,19 @@ class _FunctionsMixin:
         if not names or len(names) != len(args):
             raise Unsupported("load with computed arguments", "file")
         fname = names[0]
-        if any(n.startswith("-") for n in names) or ".." in fname or fname.startswith("/"):
+        if any(n.startswith("-") for n in names) or (".." in fname and not fname.startswith("../")) or fname.startswith("/"):
             raise Unsupported("load with options or a path", "file")
         base = self.model.json_dir.parents[2]
-        path = next((p for p in (base / fname, base / (fname + ".mat")) if p.is_file()), None)
+        if fname.startswith("../"):
+            # a file of a neighbouring folder: only one pydyn.dynare() wrote there (read-only; same record as delete)
+            cands = [self._sibling_written_path(f, "load") for f in (fname, fname + ".mat")]
+            cands = [c for c in cands if c]
+            path = next((p for b, p in cands if self._written_by_pydyn(b, p)[0]), None)
+            if path is None:
+                raise Unsupported(f"load: {fname} is not a file of the .mod file's folder or one that pydyn.dynare() wrote in a "
+                                  "neighbouring folder (reads outside the .mod folder are refused)", "file")
+        else:
+            path = next((p for p in (base / fname, base / (fname + ".mat")) if p.is_file()), None)
         if path is None:
             raise MatlabError(f"load: unable to find file {fname}")
         try:

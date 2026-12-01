@@ -358,6 +358,24 @@ def first_order(model, ys=None, params=None, qz_criterium=None, loglinear=None, 
         if key in _opt.stoch_options(model) and reduction is None:
             _opt.warn_once(model, f"the .mod file sets {key}: pydyn always uses its QZ-based solver")
 
+    from . import optimal_policy as _op
+    if reduction is None and _op.is_discretionary(model):
+        # compute_decision_rules.m: options_.discretionary_policy replaces the solver by discretionary_policy_1
+        # (the model has fewer equations than variables: the instruments are the unmatched ones)
+        try:
+            dp = _op.discretionary_policy(model, params=model.params if params is None else params, welfare=False,
+                                          qz_criterium=qz_criterium)
+        except _op.OptimalPolicyError as exc:
+            raise BlanchardKahnError(f"discretionary_policy: {exc}") from None
+        nn = model.n_endo
+        mask_ = np.ones(nn, bool)
+        mask_[dp.dr["state_var"]] = False
+        Gd = dp.H.copy()
+        Gd[:, mask_] = 0.0
+        levels = np.asarray(dp.dr["ys"], float)
+        return FirstOrderSolution(ys=levels, G=Gd, H=dp.G.copy(), order_var=np.asarray(dp.dr["order_var"], int),
+                                  state_var=np.asarray(dp.dr["state_var"], int), eigenvalues=np.zeros(0), jacobian=None,
+                                  params=np.array(dp.dr["params"], float), loglinear=False, steady_state=levels)
     if ys is None:
         ys, params = steady_state(model, params)
     params = model.params if params is None else params

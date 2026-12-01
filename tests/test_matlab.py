@@ -184,7 +184,7 @@ def test_unknown_condition_without_calibration_is_skipped_with_one_warning(tmp_p
 @pytest.mark.parametrize("line,match", [
     ("M_.params(1) = oo_.dr.ghx(1);", "assigns to M_"),
     ("set_param_value('rho', some_unknown_function(1));", "set_param_value"),
-    ("M_.Sigma_e = cov(randn(10, 1));", "assigns to M_"),
+    ("M_.Sigma_e = some_unknown_function(randn(10, 1));", "assigns to M_"),
     ("M_.H = 1;", "assigns to M_"),
     ("oo_.steady_state(1) = oo_.dr.ys(1);\nsteady;", "oo_.steady_state"),   # computable writes are followed (see below)
     ("eval(some_unknown_function(1));", "eval"),
