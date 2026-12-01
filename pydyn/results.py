@@ -41,6 +41,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import option_policy as _opt_policy
 from . import dates as _dates
 from . import matlab as _ml
 from .matlab import (Cell, Interpreter, MatlabError, Struct, Tainted, Unsupported, arr, farr, ret, _F, _HOST_GLOBALS)
@@ -52,6 +53,8 @@ from .results_ep import ExtendedPathMixin
 from .results_var import VarModelMixin
 from .results_cf import ConditionalForecastMixin
 from .results_nx import NextMixin
+from .results_ident import IdentificationMixin
+from .results_mi import MiMixin
 from .gfx import Gfx as _Gfx
 from .figures import FiguresMixin
 
@@ -334,6 +337,8 @@ class LiveInterp(Interpreter):
 
     #: the results mode reproduces Dynare under Octave (reference runs, Octave's random generators): isoctave is true
     isoctave = True
+    #: graphics calls run (pydyn/mlgfx.py): the figures show results that exist here
+    graphics_enabled = True
 
     def __init__(self, directory, host, res):
         super().__init__(directory, host)
@@ -366,6 +371,9 @@ class LiveInterp(Interpreter):
         super().setvar(sc, name, value)
 
     def getfield(self, v, name):
+        tag = getattr(v, "_dyn", None)
+        if tag == "M_" and name in _PARTITION_FIELDS and name not in v:
+            v = self.res.load_partitions()                     # the driver's M_.*_partitions (pydyn/results_mi.py)
         if isinstance(v, Struct) and name not in v:
             tag = getattr(v, "_dyn", None)
             if tag is not None:
@@ -505,7 +513,7 @@ _NO_OPTIONS_KINDS = {"param_init", "initval", "endval", "histval", "shocks", "ms
                      "estimated_params_init", "estimated_params_bounds", "varobs"}
 #: options of ``steady`` (and ``check``, which takes them) that the steady-state code reads
 STEADY_KEYS = {"solve_algo", "solve_tolf", "solve_tolx", "steadystate.nocheck", "steady.maxit", "homotopy_mode",
-               "homotopy_steps", "homotopy_force_continue", "homotopy_from_initval_to_endval", "qz_criterium"}
+               "homotopy_steps", "homotopy_force_continue", "homotopy_from_initval_to_endval", "qz_criterium", "qz_zero_threshold"}
 #: options_ fields whose pydyn readers have another default than Dynare: always passed on
 _ALWAYS_OPTIONS = ("order",)
 
@@ -551,6 +559,7 @@ class _Core(CommandsMixin):
         self.I.globals["oo_"] = tag_tree(self._initial_oo(), "oo_")
         self._flat = flatten(self.options_)
         self.functions = self._build_functions()
+        self._mi_install()
         self.noops = _NOOP_NAMES
         self._last_ss = None
         self._stmt_keys = {}
@@ -662,6 +671,7 @@ class _Core(CommandsMixin):
             raise
         self._pull_steady()
         self._pull_options()
+        m._dynare_solve_algo = int(self.opt("solve_algo", 4))
 
     def _pull_steady(self):
         """oo_.steady_state / oo_.exo_steady_state into the model's initval (guess) and its record of oo_."""
@@ -770,6 +780,7 @@ class _Core(CommandsMixin):
             lines = [(_ml.native_dates(st["string"]) if st["statementName"] == "native" else st["string"])
                      .replace("occbin.unpack_simulations", "occbin_unpack_simulations")
                      .replace("occbin.forecast(", "occbin_forecast(")
+                     .replace("identification.get_minimal_state_representation(", "identification_get_minimal_state_representation(")
                      if st["statementName"] in ("native", "verbatim") else ("dyn", k)
                      for k, st in enumerate(sts)]
             try:
@@ -846,7 +857,12 @@ class _Core(CommandsMixin):
         st = m.statements[k]
         kind = st["statementName"]
         self.last_k = k
+        why = _opt_policy.check_statement(kind, st.get("options"))
+        if why:                                         # an option pydyn does not act on is never silently dropped
+            raise ResultsError(f"<{kind}>: {why}")
         self.pull()
+        if kind in _VAR_LIST_STATEMENTS:                # the driver's ``var_list_ = {...};`` before the call
+            self.vars["var_list_"] = cellstr([str(x) for x in (st.get("symbol_list") or [])])
         try:
             if kind in IGNORED:
                 pass
@@ -889,12 +905,17 @@ class _Core(CommandsMixin):
         if kind == "varobs":
             names = list(st.get("varobs", m.varobs))
             self.set_options("varobs", cellstr(names))
-            self.set_options("varobs_id", col([m._ie[v] + 1 for v in names]))
+            self.set_options("varobs_id", row([m._ie[v] + 1 for v in names]))
 
 
 _MISSING = object()
-_NOOP_NAMES = set(_ml.PLOT_FUNCS) | {"hold", "drawnow", "pause", "close", "clf", "figure", "fclose", "dyn_figure", "search"}
-_NOOP_NAMES -= {"set", "get", "line", "text", "fill", "area", "bar", "hist", "histogram", "contour", "print", "type"}
+_PARTITION_FIELDS = ("exo_partitions", "endo_partitions", "param_partitions", "observed_exo_names")
+#: statements before which Dynare 7.2's driver sets ``var_list_`` (ComputingTasks.cc: symbol_list.writeOutput("var_list_"))
+_VAR_LIST_STATEMENTS = {"stoch_simul", "forecast", "ramsey_policy", "discretionary_policy", "occbin_graph", "estimation", "rplot", "osr",
+                        "dynasave", "dynatype", "ms_irf", "shock_decomposition", "realtime_shock_decomposition",
+                        "plot_shock_decomposition", "initial_condition_decomposition", "squeeze_shock_decomposition",
+                        "plot_conditional_forecast", "calib_smoother", "heterogeneity_simulate"}
+_NOOP_NAMES = (set(_ml.PLOT_FUNCS) | {"fclose", "dyn_figure", "search"}) - set(_ml.BUILTINS)    # graphics built-ins: pydyn/mlgfx.py
 
 
 def _tree(flat):
@@ -1005,6 +1026,8 @@ class _FunctionsMixin:
             **self._functions_backward(),
             **self._functions_var(),
             **self._functions_nx(),
+            **self._functions_ident(),
+            **self._functions_mi(),
         }
 
     def fn_command(self, kind):
@@ -1098,15 +1121,25 @@ class _FunctionsMixin:
             for k, v in zip(("M_", "options_", "oo_"), args[:3]):
                 self.set_global(k, v)
             try:
-                self.run_command({"statementName": "stoch_simul", "options": {}, "symbol_list": var_list})
+                try:
+                    self.run_command({"statementName": "stoch_simul", "options": {}, "symbol_list": var_list})
+                except ResultsError as exc:
+                    if exc.matlab_message is None:
+                        raise
+                    raise MatlabError(exc.matlab_message) from None       # an error of Dynare's own: try/catch sees it
                 out = [_F(0.0), self.oo_, self.options_, self.M_]
             finally:
                 for k, v in saved.items():
                     self.I.globals[k] = v
             return out[:max(nargout, 1)]
-        for a in args:
-            var_list += _names(a)
-        self.run_command({"statementName": "stoch_simul", "options": {}, "symbol_list": var_list})
+        if args:                                          # Dynare 7.2: stoch_simul(M_, options_, oo_, var_list); M_ and the rest are
+            raise MatlabError("'options_' undefined")      # arguments of the function, so a shorter call fails
+        try:
+            self.run_command({"statementName": "stoch_simul", "options": {}, "symbol_list": var_list})
+        except ResultsError as exc:
+            if exc.matlab_message is None:
+                raise
+            raise MatlabError(exc.matlab_message) from None
         return []
 
     def fn_seed(self, args, nargout):
@@ -1240,7 +1273,7 @@ class _FunctionsMixin:
 
 
 class Results(_Core, _FunctionsMixin, EstimationMixin, BackwardMixin, ExtendedPathMixin, VarModelMixin, ConditionalForecastMixin, FiguresMixin,
-              NextMixin):
+              NextMixin, IdentificationMixin, MiMixin):
     """The workspace of a .mod file run by :func:`dynare` (see the module docstring).
 
     Dynare's commands are methods acting on the live workspace: keyword arguments are written into

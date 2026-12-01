@@ -41,6 +41,11 @@ def _pfmod():
     return importlib.import_module(__package__ + ".perfect_foresight")      # the package attribute is the function
 
 
+def _hessian_eq_zero(model):
+    from .optimal_policy import _hessian_eq_zero as f
+    return f(model)
+
+
 class CommandsMixin:
     """Methods of :class:`pydyn.results.Results` that run Dynare's commands."""
 
@@ -90,7 +95,7 @@ class CommandsMixin:
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                ys, p = steady_state(m, params=m.params.copy(), exo=xs, solve_algo=int(algo) if command else None)
+                ys, p = steady_state(m, params=m.params.copy(), exo=xs, solve_algo=int(algo))     # Dynare's evaluate_steady_state also runs the solver for resol/estimation (not pydyn's polishing search)
         except SteadyStateError as exc:
             raise R.ResultsError(f"steady: {exc}") from None
         m.params[:] = p
@@ -198,7 +203,7 @@ class CommandsMixin:
             raise R.ResultsError("stoch_simul: does not support having no varexo in the model. As a workaround you "
                                  "could define a dummy exogenous variable.")
         replic = 1 if order == 1 else int(self.opt("replic", 50))
-        if order != 1 and m.max_deriv_order < 2:
+        if order != 1 and (m.max_deriv_order < 2 or _hessian_eq_zero(m)):       # M_.hessian_eq_zero (stoch_simul.m)
             warnings.warn("stoch_simul: using order = 1 because Hessian is equal to zero")
             order = 1
             replic = 1
@@ -241,7 +246,7 @@ class CommandsMixin:
             except (BlanchardKahnError, SteadyStateError) as exc:
                 if self.opt_flag("noprint"):      # stoch_simul.m: print_info(info, options_.noprint) is silent and stoch_simul returns
                     return
-                raise R.ResultsError(f"stoch_simul: {exc}") from None
+                raise R.ResultsError(f"stoch_simul: {exc}", matlab_message=str(exc)) from None
             except KOrderError as exc:
                 raise R.ResultsError(f"stoch_simul: {exc}") from None
         if loglinear and order > 1:
@@ -261,7 +266,11 @@ class CommandsMixin:
                 warnings.warn("STOCH_SIMUL error: The horizon of simulation is shorter than the number of observations "
                               "to be dropped. Either increase periods or decrease drop.")
                 return
-            shocks_used = self._draw_shocks(periods)
+            replic_sim = int(self.opt("simul_replic", 1))
+            if replic_sim > 1 and self.shocks.get(self._n_simul + 1) is not None:
+                raise R.ResultsError("stoch_simul: simul_replic > 1 with shocks given to pydyn.dynare()")
+            draws = self._draw_shocks(periods, replic_sim)
+            shocks_used = draws[0]
             y0 = ys
             hv = self.M_.get("endo_histval")
             if isinstance(hv, np.ndarray) and hv.size:
@@ -269,11 +278,19 @@ class CommandsMixin:
                 if loglinear:                       # stoch_simul.m: y0 = log_variable(1:endo_nbr, M_.endo_histval, M_)
                     from .forecast import _histval_state
                     y0 = _histval_state(m, y0)
-            y = simulate(dr, shocks_used, order=order, pruning=pruning, y0=y0)
+            ys_all = []
+            for sh in draws:                       # simult.m: one simulation per replication, the first one is oo_.endo_simul
+                y = simulate(dr, sh, order=order, pruning=pruning, y0=y0)
+                if int(info["maximum_lag"]) == 0:  # simult_ gives iter + maximum_lag columns, simult drops the first: one fewer here
+                    y = y[1:]                      # no states: simult_ gives ghu*ex_' for all iter periods, the first is dropped
+                ys_all.append(y)
+            y = ys_all[0]
+            shocks_used = draws[-1]                # oo_.exo_simul is the last replication's draw (simult.m overwrites it each time)
             self.set_oo("exo_simul", R.mat(shocks_used))
-            if int(info["maximum_lag"]) == 0:      # simult_ gives iter + maximum_lag columns, simult drops the first: one fewer here
-                y = y[1:]                          # no states: simult_ gives ghu*ex_' for all iter periods, the first is dropped
+            if int(info["maximum_lag"]) == 0:
                 shocks_used = shocks_used[1:]      # the moments' one-shock simulations then have the same length (exo_simul keeps all)
+            if replic_sim > 1:
+                self._write_simul_file(ys_all)
             self._sim_y0 = y0               # disp_moments.m starts its one-shock simulations (variance decomposition) from the same y0
             self.set_oo("endo_simul", R.mat(y.T))
         # --- moments
@@ -283,9 +300,67 @@ class CommandsMixin:
         irf = int(self.opt("irf", 40))
         if irf > 0:
             self._irfs(dr, names, ivar, irf, order, pruning, replic, Sigma)
+        if self.opt_flag("SpectralDensity.trigger"):
+            self._spectral_density(names, ivar, order)
         self.set_oo("gui.ran_stoch_simul", np.bool_(True))
 
-    def _draw_shocks(self, periods):
+    def _spectral_density(self, names, ivar, order):
+        """UnivariateSpectralDensity.m: oo_.SpectralDensity.freqs (ngrid x 1) and .density (nvar x ngrid), the spectral density of
+        the selected variables (HP- or band-pass filtered when hp_filter / bandpass_filter is set) on the grid
+        0:pi/(ngrid-1):pi, ngrid = filtered_theoretical_moments_grid.  Order > 1: Dynare prints a message and returns."""
+        R = _R()
+        if order > 1:
+            return
+        if self.opt("one_sided_hp_filter", 0):
+            raise R.ResultsError("stoch_simul: UnivariateSpectralDensity:: spectral density estimate not available with one-sided "
+                                 "HP filter (Dynare stops with this error)")
+        m = self.model
+        dr = self.oo_["dr"]
+        ghx, ghu = np.asarray(farr(dr["ghx"]), float), np.asarray(farr(dr["ghu"]), float)
+        order_var = np.asarray(farr(dr["order_var"]), int).ravel() - 1
+        iv = np.empty(len(order_var), int)
+        iv[order_var] = np.arange(len(order_var))
+        _, _, cnt = dr_ordering(m.lead_lag_incidence)
+        nst, nsp = cnt["nstatic"], cnt["npred"] + cnt["nboth"]
+        ikx = nst + np.arange(nsp)
+        A, ghu1 = ghx[ikx, :], ghu[ikx, :]
+        if nsp and np.max(np.abs(np.linalg.eigvals(A))) >= 1 - 1e-12:
+            raise R.ResultsError("stoch_simul: SpectralDensity.trigger for a model with unit roots (Dynare restricts the "
+                                 "variables with lyapunov_symm's unstable subspace) is not supported")
+        iky = iv[np.asarray(ivar, int)]
+        aa, bb = ghx[iky, :], ghu[iky, :]
+        ngrid = int(self.opt("filtered_theoretical_moments_grid", 512))
+        freqs = np.arange(ngrid) * (np.pi / (ngrid - 1)) if ngrid > 1 else np.zeros(1)     # Octave's range 0:pi/(ngrid-1):pi
+        if ngrid > 1:
+            freqs[-1] = np.pi
+        if self.opt_flag("bandpass.indicator"):
+            lo, hi = self.opt("bandpass.passband", [6, 32])[1], max(2, self.opt("bandpass.passband", [6, 32])[0])
+            gain = ((freqs >= 2 * np.pi / lo) & (freqs <= 2 * np.pi / hi)).astype(float)
+        elif self.opt("hp_filter", 0):
+            lam = float(self.opt("hp_filter", 0))
+            gain = 4 * lam * (1 - np.cos(freqs)) ** 2 / (1 + 4 * lam * (1 - np.cos(freqs)) ** 2)
+        else:
+            gain = np.ones(ngrid)
+        Sigma = np.array(m.Sigma_e, float)
+        IA, IE = np.eye(A.shape[0]), np.eye(m.n_exo)
+        nv = len(iky)
+        f = np.zeros((nv, ngrid))
+        for ig, w in enumerate(freqs):
+            tpos, tneg = np.exp(1j * w), np.exp(-1j * w)
+            left = np.vstack([np.linalg.solve(IA - A * tneg, ghu1), IE]) if nsp else IE
+            right = np.hstack([ghu1.T @ np.linalg.inv(IA - A.T * tpos), IE]) if nsp else IE
+            fo = (1 / (2 * np.pi)) * (left @ Sigma @ right)
+            L = np.hstack([aa * tneg, bb]) if nsp else bb
+            Rr = np.vstack([aa.T * tpos, bb.T]) if nsp else bb.T
+            g = L @ fo @ Rr
+            f[:, ig] = np.real(np.diag(gain[ig] ** 2 * g))
+        out = R.rstruct("oo_.SpectralDensity")
+        out["freqs"] = R.col(freqs)
+        out["density"] = R.mat(f)
+        self.set_oo("SpectralDensity", out)
+
+    def _draw_shocks(self, periods, replic=1):
+        """The shocks of the simulation(s) of one stoch_simul: a list of ``replic`` arrays (simult.m draws them one after the other)."""
         R = _R()
         m = self.model
         self._n_simul += 1
@@ -294,17 +369,34 @@ class CommandsMixin:
             g = np.asarray(given, float)
             if g.shape != (periods, m.n_exo):
                 raise R.ResultsError(f"the shocks given for stoch_simul number {self._n_simul} must be {periods}x{m.n_exo}")
-            return g
+            return [g]
         Sigma = np.array(m.Sigma_e, float)
         active = np.nonzero(np.diag(Sigma) != 0)[0]
-        shocks = np.zeros((periods, m.n_exo))
-        if len(active):
-            chol = np.linalg.cholesky(Sigma[np.ix_(active, active)]).T            # chol(): upper factor
-            z = self.rng.randn((len(active), periods))                           # randn(nxs, periods)'
-            shocks[:, active] = z.T @ chol
-        return shocks
+        out = []
+        for _ in range(replic):
+            shocks = np.zeros((periods, m.n_exo))
+            if len(active):
+                chol = np.linalg.cholesky(Sigma[np.ix_(active, active)]).T            # chol(): upper factor
+                z = self.rng.randn((len(active), periods))                           # randn(nxs, periods)'
+                shocks[:, active] = z.T @ chol
+            out.append(shocks)
+        return out
 
-    def _make_dr(self, sol, dr, order, qz):
+    def _write_simul_file(self, ys_all):
+        """simult.m with simul_replic > 1: <name>/Output/<name>_simul holds each replication's endo_simul (without the initial
+        value) as raw float64, column-major (fwrite).  Not overwritten unless pydyn.dynare() wrote it."""
+        base = self.model.json_dir.parents[1]
+        path = base / "Output" / f"{base.name}_simul"
+        led = self.gfx.ledger
+        if not led.may_write(path):
+            raise _R().ResultsError(f"stoch_simul: {path.name} exists and was not written by pydyn.dynare(); it is not overwritten")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "wb") as fh:
+            for y in ys_all:
+                fh.write(np.ascontiguousarray(np.asarray(y, "<f8").T).tobytes(order="F"))
+        led.record(path)
+
+    def _make_dr(self, sol, dr, order, qz, ys=None):
         R = _R()
         m = self.model
         n = m.n_endo
@@ -315,17 +407,28 @@ class CommandsMixin:
         eig = self._eigval(sol.eigenvalues)
         ghx = np.asarray(dr["ghx"], float)
         nst, nsp = cnt["nstatic"], cnt["npred"] + cnt["nboth"]
+        if order == 1 and self.opt_flag("aim_solver"):
+            # AIM_first_order_solver.m: dr.eigval = eig(kalman_transition_matrix(dr, nstatic+(1:nspred), 1:nspred)),
+            # i.e. the nspred eigenvalues of the predetermined-variables transition matrix in LAPACK order,
+            # not the QZ spectrum (which also holds the explosive roots of the forward-looking variables).
+            eig_aim = np.linalg.eigvals(ghx[nst:nst + nsp, :nsp])
+        else:
+            eig_aim = None
         D = R.rstruct("oo_.dr")
         D["inv_order_var"] = R.row(inv + 1)
         D["order_var"] = R.col(order_var + 1)
         ys_dr = np.asarray(dr["ys"], float)
         loglin = self.opt_flag("loglinear")
         if loglin:                  # dr1.m: ys stays in levels and gx, Gy are the derivatives before the log transformation
-            ys_dr = np.asarray(farr(self.oo_["steady_state"]), float).ravel(order="F")
+            # resol passes the steady state it has just evaluated (at the parameters of its M_ argument)
+            ys_dr = (np.asarray(ys, float).ravel(order="F") if ys is not None
+                     else np.asarray(farr(self.oo_["steady_state"]), float).ravel(order="F"))
         D["ys"] = R.col(ys_dr)
         D["ghx"] = R.mat(ghx)
         D["ghu"] = R.mat(np.asarray(dr["ghu"], float))
-        if order < 3:                       # Dynare's third-order dr (k_order_perturbation) has none of these
+        if eig_aim is not None:             # AIM_first_order_solver.m fills dr.ghx, dr.ghu and dr.eigval only
+            D["eigval"] = R.col(eig_aim, True)
+        elif order < 3:                     # Dynare's third-order dr (k_order_perturbation) has none of these
             D["state_var"] = R.row(np.asarray(sol.state_var, int) + 1)
             D["eigval"] = R.col(eig, True)
             sdim = int(np.sum(np.abs(eig) < qz))
@@ -346,16 +449,47 @@ class CommandsMixin:
         if order >= 2:
             for k in ("ghxx", "ghuu", "ghxu", "ghs2"):
                 D[k] = R.mat(np.asarray(dr[k], float))
+        if order == 2 and not self.opt_flag("k_order_solver"):
+            D["fuu"] = R.col(self._dr_fuu(dr, sol))
         if order >= 3:
             for k in ("ghxxx", "ghxxu", "ghxuu", "ghuuu", "ghxss", "ghuss"):
                 D[k] = R.mat(np.asarray(dr[k], float))
         self.refused = {k: v for k, v in self.refused.items() if k[0] != "oo_.dr"}
-        if order == 2:
-            self.refuse("oo_.dr", ["fuu"], "second-order auxiliary matrix of dr2.m")
+        if order == 2 and self.opt_flag("k_order_solver"):
+            self.refuse("oo_.dr", ["fuu"], "only dyn_second_order_solver.m stores it (k_order_solver=true runs the C++ solver)")
         if order >= 3:
             self.refuse("oo_.dr", ["g_0", "g_1", "g_2", "g_3", "pruning"],
                         "k_order_perturbation's derivative tensors and pruned state space")
         return D
+
+    def _dr_fuu(self, dr, sol):
+        """oo_.dr.fuu (dyn_second_order_solver.m): the forward-looking terms of the second-order shock effect before the
+        mean correction, (g1(:,ilead) ghuu(klead,:) + g2(:,ilead,ilead) (ghu(klead,:) x ghu(klead,:))) vec(Sigma_e), by equation."""
+        m = self.model
+        n = m.n_endo
+        order_var, _, cnt = dr_ordering(m.lead_lag_incidence)
+        order_var = np.asarray(order_var, int)
+        ys = np.asarray(dr["ys"], float)
+        params = np.asarray(sol.params, float)
+        x = m.exo_steady()
+        klead = np.arange(cnt["nstatic"] + cnt["npred"], n)
+        ilead = 2 * n + order_var[klead]
+        g1 = m.dynamic_jac(np.tile(ys, 3), x, params, ys)
+        rows, cols, vals = m.dynamic_sparse_derivs(2, np.tile(ys, 3), x, params, ys)
+        nl = len(klead)
+        pos = {int(c): i for i, c in enumerate(ilead)}
+        Hl = np.zeros((n, nl, nl))
+        for r, (c1, c2), v in zip(rows, cols, vals):
+            i, j = pos.get(int(c1)), pos.get(int(c2))
+            if i is None or j is None:
+                continue
+            Hl[r, i, j] += v
+            if int(c1) != int(c2):
+                Hl[r, j, i] += v
+        Bu = np.asarray(dr["ghu"], float)[klead, :]
+        Sig = np.asarray(m.Sigma_e, float)
+        ghuu = np.asarray(dr["ghuu"], float)[klead, :]
+        return g1[:, ilead] @ (ghuu @ Sig.ravel(order="F")) + np.einsum("eij,ia,jb,ab->e", Hl, Bu, Bu, Sig)
 
     # ------------------------------------------------------------------ moments
     def _moments(self, dr, names, ivar, order, pruning, shocks_used):
@@ -430,7 +564,9 @@ class CommandsMixin:
         cs = get_lower_cholesky_covariance(Sigma, float(self.opt("add_tiny_number_to_cholesky", 1e-14)))
         shocks = self.opt("irf_shocks")
         if shocks:
-            sel = [m._ix[s] for s in (shocks if isinstance(shocks, list) else [shocks])]
+            # getIrfShocksIndx.m: unique() sorts the indices and drops repeats, so the IRFs (and the random draws of order >= 2)
+            # follow the declaration order of the shocks, not the order listed in irf_shocks
+            sel = sorted({m._ix[s] for s in (shocks if isinstance(shocks, list) else [shocks])})
         else:
             sel = list(range(m.n_exo))
         relative = self.opt_flag("relative_irf")
@@ -759,24 +895,34 @@ class CommandsMixin:
         else:
             self.set_oo("endo_simul", R.mat(endo.T))
 
-    def evaluate_steady_state(self, ys_init, exo_ss):
+    def evaluate_steady_state(self, ys_init, exo_ss, check=True):
         """evaluate_steady_state.m (no steady-state file): the static model solved from ``ys_init`` at the exogenous
         steady state ``exo_ss``, with options_.solve_algo, options_.steady.maxit and options_.solve_tolf (the check flag of the
         fifth argument only matters to steady-state files, which pydyn.dynare() does not combine with this call)."""
-        from .steady import DYNARE_SOLVE_ALGO, DYNARE_TOLF, SteadyStateError, steady_state
         R = _R()
+        from .steady import SteadyStateError
+        try:
+            return self._evaluate_ss(ys_init, exo_ss, check)
+        except SteadyStateError as exc:
+            raise R.ResultsError(f"evaluate_steady_state: {exc}") from None
+
+    def _evaluate_ss(self, ys_init, exo_ss, check=True):
+        from .steady import DYNARE_SOLVE_ALGO, DYNARE_TOLF, steady_state
         m = self.model
         algo = self.opt("solve_algo", DYNARE_SOLVE_ALGO)
         tol = self.opt("solve_tolf", None)
-        try:
-            with warnings.catch_warnings(), np.errstate(all="ignore"):
-                warnings.simplefilter("ignore")
-                ys, p = steady_state(m, m.params.copy(), guess=np.asarray(ys_init, float).ravel(),
-                                     exo=np.asarray(exo_ss, float).ravel(), tol=DYNARE_TOLF if tol is None else float(tol),
-                                     check=True, solve_algo=int(algo), maxit=int(self.opt("steady.maxit", 50)))
-        except SteadyStateError as exc:
-            raise R.ResultsError(f"evaluate_steady_state: {exc}") from None
-        return ys, p
+        with warnings.catch_warnings(), np.errstate(all="ignore"):
+            warnings.simplefilter("ignore")
+            return steady_state(m, m.params.copy(), guess=np.asarray(ys_init, float).ravel(),
+                                exo=np.asarray(exo_ss, float).ravel(), tol=DYNARE_TOLF if tol is None else float(tol),
+                                check=bool(check), solve_algo=int(algo), maxit=int(self.opt("steady.maxit", 50)))
+
+    def _ss_start(self):
+        """The live oo_.steady_state (levels), else the initval values: ys_init of evaluate_steady_state."""
+        m = self.model
+        if "steady_state" in self.oo_ and np.asarray(farr(self.oo_["steady_state"])).size == m.n_endo:
+            return self.oo_steady_levels()
+        return np.array([m._oo.get(v, 0.0) for v in m.endo_names], float)
 
     def _set_simulated_time_series(self, first_date):
         """``[oo_, Simulated_time_series] = perfect_foresight_solver(...)``: construct_simulation_dseries.m (a dseries of
