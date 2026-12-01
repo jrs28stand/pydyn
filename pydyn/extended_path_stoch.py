@@ -1,22 +1,24 @@
 # This file is part of pydyn.
 #
 # It is a Python port of parts of Dynare 7.2 (Copyright (C) 2013-2026 Dynare Team, https://www.dynare.org), modified in
-# 2026: matlab/ep/solve_stochastic_perfect_foresight_model_0.m, ep_problem_0.m, setup_integration_nodes.m,
-# gauss_hermite_weights_and_nodes.m, cartesian_product_of_sets.m, get_block_world_nbr.m.
+# 2026: matlab/ep/solve_stochastic_perfect_foresight_model_0.m, solve_stochastic_perfect_foresight_model_1.m, ep_problem_0.m,
+# ep_problem_1.m, setup_integration_nodes.m, cubature_with_gaussian_weight.m, gauss_hermite_weights_and_nodes.m,
+# cartesian_product_of_sets.m, get_block_world_nbr.m.
 #
 # This program is free software: you can redistribute it and/or modify it under the terms of the
 # GNU General Public License as published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version. It is distributed WITHOUT ANY WARRANTY; see the
 # GNU General Public License (file LICENSE) for details.
-"""The stochastic extended path with the full tree of future innovations (``options_.ep.stochastic.algo = 0``) and the
-integration rules ``Tensor-Gaussian-Quadrature`` and ``Unscented``.
+"""The stochastic extended path with the full tree of future innovations (``options_.ep.stochastic.algo = 0``) or the sparse tree
+(``algo = 1``, ``ep_problem_1.m``), the integration rules ``Tensor-Gaussian-Quadrature``, ``Unscented`` and ``Stroud-Cubature-3/5``
+(``cubature_with_gaussian_weight.m``) and the hybrid correction of the last integrated period (``hybrid_order`` 2 and 3).
 
 For ``order = k`` the shocks of the ``k`` first periods ahead are integrated over a tree of ``nnodes`` branches per period; later
 periods are perfect foresight with the shocks at their mean.  The stacked system is the one of ``ep_problem_0.m``, assembled here
 with the same index bookkeeping (the unknowns are the endogenous variables of the nodes of the tree in the order Dynare uses), and
 solved with the trust region of ``dynare_solve`` (``solve_algo = 9``).
 
-Not implemented (refused by the caller): the sparse tree (``algo = 1``), ``hybrid`` corrections, the Stroud cubatures, models whose
+Not implemented (refused by the caller): ``hybrid_order`` above 3 (it needs the order-4 perturbation solution), models whose
 maximum lag or lead differs from one.
 """
 from __future__ import annotations
@@ -60,15 +62,57 @@ def integration_nodes(algorithm, nodes_per_shock, Omega):
         nodes = np.vstack([np.zeros((1, n)), -C, C])
         weights = np.concatenate([[k / (n + k)], np.full(2 * n, 1.0 / (2 * (n + k)))])
         return nodes, weights
-    raise SEPError(f"the integration algorithm '{algorithm}' is not implemented (implemented: Tensor-Gaussian-Quadrature, Unscented)")
+    if algorithm == "Stroud-Cubature-3":
+        nodes0, weights0 = stroud_cubature(n, 3)
+        return (Omega.T @ nodes0).T, weights0 / weights0.sum()
+    if algorithm == "Stroud-Cubature-5":
+        if n == 1:
+            # setup_integration_nodes.m: not defined for a single shock, Gaussian quadrature with 3 nodes
+            nodes0, weights0 = gauss_hermite(3)
+            return nodes0[:, None] @ Omega, weights0
+        nodes0, weights0 = stroud_cubature(n, 5)
+        return (Omega.T @ nodes0).T, weights0 / weights0.sum()
+    raise SEPError(f"Stochastic extended path:: Unknown integration algorithm {algorithm}!")
+
+
+def stroud_cubature(d, n):
+    """cubature_with_gaussian_weight.m (method 'Stroud'): ``(nodes (d x m), weights (m,))`` of the cubature of order ``n`` (3 or 5)."""
+    if n == 3:
+        return np.sqrt(d) * np.hstack([np.eye(d), -np.eye(d)]), np.full(2 * d, 1.0 / (2 * d))
+    if n != 5:
+        raise SEPError(f"cubature_with_gaussian_weight:: Cubature (Stroud tables) is not yet implemented with n = {n}!")
+    r, s = np.sqrt(d + 2), np.sqrt((d + 2) / 2)
+    m = 2 * d ** 2 + 1
+    A, B, C = 2 / (n + 2), (4 - d) / (2 * (n + 2) ** 2), 1 / (n + 2) ** 2
+    nodes, weights = np.zeros((d, m)), np.zeros(m)
+    weights[0] = A
+    skip = 1
+    nodes[:, skip:skip + d] = r * np.eye(d)
+    weights[skip:skip + d] = B
+    skip += d
+    nodes[:, skip:skip + d] = -r * np.eye(d)
+    weights[skip:skip + d] = B
+    skip += d
+    for i in range(d - 1):
+        for j in range(i + 1, d):
+            e = np.zeros((d, 4))
+            ei, ej = np.zeros(d), np.zeros(d)
+            ei[i], ej[j] = 1.0, 1.0
+            e[:, 0], e[:, 1] = ei + ej, ei - ej
+            e[:, 2], e[:, 3] = -e[:, 1], -e[:, 0]
+            nodes[:, skip:skip + 4] = s * e
+            weights[skip:skip + 4] = C
+            skip += 4
+    return nodes, weights
 
 
 class Tree:
     """The state of ``pfm`` for ``algo = 0``: ``setup_stochastic_perfect_foresight_model_solver.m`` and the first call of
     ``solve_stochastic_perfect_foresight_model_0.m``."""
 
-    def __init__(self, model, params, ss, Sigma_e, order, periods, nodes, weights):
+    def __init__(self, model, params, ss, Sigma_e, order, periods, nodes, weights, hybrid=None):
         n = model.n_endo
+        self.hybrid = None if hybrid is None else np.asarray(hybrid, float)
         if int(model.info["maximum_lag"]) != 1 or int(model.info["maximum_lead"]) != 1:
             raise SEPError("the stochastic extended path is implemented for models with maximum lag and lead equal to one")
         lli = np.asarray(model.lead_lag_incidence) > 0                       # n x 3 (lag, current, lead)
@@ -163,7 +207,10 @@ class Tree:
                     innovation[i, self.pos] = nodes[(j - 1) % nn]
                 if i <= order:
                     for k in range(1, nn + 1):
-                        z = np.concatenate([Y[i_cols_p, i_w_p], Y[i_cols_s, j - 1], Y[i_cols_f, (j - 1) * nn + k - 1]])
+                        zf = Y[i_cols_f, (j - 1) * nn + k - 1]
+                        if self.hybrid is not None and i == order:
+                            zf = zf + self.hybrid
+                        z = np.concatenate([Y[i_cols_p, i_w_p], Y[i_cols_s, j - 1], zf])
                         d1, jac = evaluate(z, innovation[i])
                         if i == 1:
                             cols = np.concatenate([i_cols_As - n, i_cols_Af])
@@ -245,6 +292,165 @@ class Tree:
         return bool(err), out, ynew
 
 
+class Tree1(Tree):
+    """The state of ``pfm`` for ``algo = 1`` (the sparse tree of ``solve_stochastic_perfect_foresight_model_1.m``): after the first
+    period only one world per node of the first ``order`` periods, instead of ``nnodes ** order`` worlds."""
+
+    def __init__(self, model, params, ss, Sigma_e, order, periods, nodes, weights, hybrid=None):
+        n = model.n_endo
+        self.hybrid = None if hybrid is None else np.asarray(hybrid, float)
+        if int(model.info["maximum_lag"]) != 1 or int(model.info["maximum_lead"]) != 1:
+            raise SEPError("the stochastic extended path is implemented for models with maximum lag and lead equal to one")
+        lli = np.asarray(model.lead_lag_incidence) > 0
+        if not lli[:, 1].all():
+            raise SEPError("a variable does not appear at the current period in the dynamic model")
+        self.model, self.params, self.ss = model, params, np.asarray(ss, float)
+        self.n, self.order, self.periods = n, int(order), int(periods)
+        self.pos = np.flatnonzero(np.diag(Sigma_e) > 0)
+        k = np.flatnonzero(np.abs(nodes).sum(axis=1) < 1e-12)
+        if k.size == 0:
+            raise SEPError("there is no nodes equal to zero")
+        k = int(k[0])
+        perm = [k] + [i for i in range(len(weights)) if i != k]
+        self.nodes, self.weights = nodes[perm], weights[perm]
+        N = self.nnodes = len(self.weights)
+        o, P = self.order, self.periods
+        if P <= o:
+            raise SEPError("ep.periods must exceed the order of the stochastic extended path")
+        # get_block_world_nbr.m, algo 1
+        W = self.world_nbr = 1 + (N - 1) * o
+        self.block_nbr = o + (N - 1) * (o - 1) * o // 2 + (P - o) * W
+        flat = np.flatnonzero(lli.ravel(order="F"))
+        nyp, nyf = int(lli[:, 0].sum()), int(lli[:, 2].sum())
+        self.nyp, self.nyf = nyp, nyf
+        self.i_cols_j = flat
+        self.i_cols_1 = np.flatnonzero(lli[:, 1:3].ravel(order="F")) + n
+        self.i_cols_T = np.flatnonzero(lli[:, 0:2].ravel(order="F"))
+        self.i_cols_Ap0 = flat[:nyp]
+        self.i_cols_As0 = flat[nyp:nyp + n]
+        self.i_cols_Af0 = flat[nyp + n:nyp + n + nyf] - n
+        self.dimension = dim = n * self.block_nbr
+        if dim > 2_000_000:
+            raise SEPError(f"the tree of future innovations has {dim} unknowns: too large for pydyn")
+        self.icA = np.concatenate([np.flatnonzero(lli[:, 0]), np.flatnonzero(lli[:, 1]) + W * n,
+                                   np.flatnonzero(lli[:, 2]) + 2 * W * n])
+        upd_r = np.zeros(dim, dtype=np.int64)
+        upd_y = np.zeros(dim, dtype=np.int64)
+        upd_r[:n] = np.arange(n)
+        upd_y[:n] = n + np.arange(n)
+        i1, i2, n1, n2 = n, 2 * n, n, 2 * n
+        for i in range(2, P + 1):
+            kk = np.arange(n1, n2)
+            for j in range(1, 1 + (N - 1) * min(i - 1, o) + 1):
+                upd_r[i1:i2] = kk + (j - 1) * n * P
+                upd_y[i1:i2] = kk + n + (j - 1) * n * (P + 2)
+                i1 = i2
+                i2 += n
+            n1 = n2
+            n2 += n
+        self.i_upd_r, self.i_upd_y = upd_r, upd_y
+
+    # ep_problem_1.m
+    def problem(self, y, endo_simul, x):
+        m, n, order, P, N, W = self.model, self.n, self.order, self.periods, self.nnodes, self.world_nbr
+        params, ss, nodes, weights = self.params, self.ss, self.nodes, self.weights
+        hyb = self.hybrid
+        Y = np.zeros((n * (P + 2), W), order="F")
+        Y[:n, 0] = np.asarray(endo_simul, float)[0]
+        Y[-n:, :] = ss[:, None]
+        Yf = Y.reshape(-1, order="F")
+        Yf[self.i_upd_y] = y
+        Y = Yf.reshape(Y.shape, order="F")
+        n3 = 3 * n
+        pos = self.pos
+        i_cols_1, i_cols_j, i_cols_T, icA = self.i_cols_1, self.i_cols_j, self.i_cols_T, self.icA
+        Ap0, Af0 = self.i_cols_Ap0, self.i_cols_Af0
+        res = np.zeros((n, P, W), order="F")
+        a1r, a1c, a1v = [], [], []
+
+        def evaluate(z, xi):
+            d1 = np.asarray(m.dynamic_resid(z, xi, params, ss), float)
+            jac = np.asarray(m.dynamic_jac(z, xi, params, ss), float)[:, :n3]
+            return d1, jac
+
+        def put(rows_, cols_, block):
+            ir, ic = np.nonzero(block)
+            a1r.append(rows_[ir])
+            a1c.append(cols_[ic])
+            a1v.append(block[ir, ic])
+
+        i_rows = np.arange(n)
+        i_cols_p, i_cols_s, i_cols_f = np.arange(n), n + np.arange(n), 2 * n + np.arange(n)
+        i_cols_As = self.i_cols_As0.copy()
+        offset_r0 = 0
+        for i in range(1, order + 2):
+            for j in range(1, 1 + (N - 1) * (i - 1) + 1):
+                innovation = x.copy()
+                if i <= order and j == 1:
+                    # first world, integrating the future shocks
+                    for k in range(1, N + 1):
+                        if i >= 2:
+                            i_cols_Ap = Ap0 + n * (i - 2 + (N - 1) * (i - 2) * (i - 3) // 2)
+                        if k == 1:
+                            i_cols_Af = Af0 + n * (i - 1 + (N - 1) * i * (i - 1) // 2)
+                        else:
+                            i_cols_Af = Af0 + n * (i - 1 + (N - 1) * i * (i - 1) // 2 + (i - 1) * (N - 1) + k - 1)
+                        if i > 1:
+                            innovation[i, pos] = nodes[k - 1]
+                        k1 = 1 if k == 1 else (N - 1) * (i - 1) + k
+                        zf = Y[i_cols_f, k1 - 1]
+                        if hyb is not None and (k > 1 or i == order):
+                            zf = zf + hyb
+                        z = np.concatenate([Y[i_cols_p, 0], Y[i_cols_s, 0], zf])
+                        d1, jac = evaluate(z, innovation[i])
+                        if i == 1:
+                            put(i_rows, np.concatenate([i_cols_As - n, i_cols_Af]), weights[k - 1] * jac[:, i_cols_1])
+                        else:
+                            put(i_rows, np.concatenate([i_cols_Ap, i_cols_As, i_cols_Af]), weights[k - 1] * jac[:, i_cols_j])
+                        res[:, i - 1, 0] += weights[k - 1] * d1
+                elif j > 1 + (N - 1) * (i - 2):
+                    # new world: previous state of world 1, hit by the shocks of the nodes
+                    i_cols_Ap = Ap0 + n * (i - 2 + (N - 1) * (i - 2) * (i - 3) // 2)
+                    i_cols_Af = Af0 + n * (i + (N - 1) * i * (i - 1) // 2 + j - 2)
+                    k = j - (N - 1) * (i - 2)
+                    innovation[i, pos] = nodes[k - 1]
+                    z = np.concatenate([Y[i_cols_p, 0], Y[i_cols_s, j - 1], Y[i_cols_f, j - 1]])
+                    d1, jac = evaluate(z, innovation[i])
+                    put(i_rows, np.concatenate([i_cols_Ap, i_cols_As, i_cols_Af]), jac[:, i_cols_j])
+                    res[:, i - 1, j - 1] = d1
+                else:
+                    # existing worlds other than the first
+                    i_cols_Ap = Ap0 + n * (i - 2 + (N - 1) * (i - 2) * (i - 3) // 2 + j - 1)
+                    i_cols_Af = Af0 + n * (i + (N - 1) * i * (i - 1) // 2 + j - 2)
+                    z = np.concatenate([Y[i_cols_p, j - 1], Y[i_cols_s, j - 1], Y[i_cols_f, j - 1]])
+                    d1, jac = evaluate(z, innovation[i])
+                    put(i_rows, np.concatenate([i_cols_Ap, i_cols_As, i_cols_Af]), jac[:, i_cols_j])
+                    res[:, i - 1, j - 1] = d1
+                i_rows = i_rows + n
+                if i > 1:
+                    i_cols_As = i_cols_As + n
+                offset_r0 += n
+            i_cols_p, i_cols_s, i_cols_f = i_cols_p + n, i_cols_s + n, i_cols_f + n
+        for j in range(1, W + 1):
+            i_rows_y = np.arange(n3) + (order + 1) * n
+            offset_c = n * (order + (N - 1) * (order - 1) * order // 2 + j - 1)
+            offset_r = offset_r0 + (j - 1) * n
+            for i in range(order + 2, P + 1):
+                d1, jac = evaluate(Y[i_rows_y, j - 1], x[i])
+                sub = jac[:, i_cols_T] if i == P else jac[:, i_cols_j]
+                ir, ic = np.nonzero(sub.T)[::-1]
+                a1r.append(offset_r + ir)
+                a1c.append(offset_c + icA[ic])
+                a1v.append(sub[ir, ic])
+                res[:, i - 1, j - 1] = d1
+                i_rows_y = i_rows_y + n
+                offset_c += W * n
+                offset_r += W * n
+        dim = self.dimension
+        A = sparse.coo_matrix((np.concatenate(a1v), (np.concatenate(a1r), np.concatenate(a1c))), shape=(dim, dim)).tocsc()
+        return res.reshape(-1, order="F")[self.i_upd_r], A
+
+
 def run(model, params, ss, xss, Sigma_e, ep, samplesize, y0, shocks, o, log=None):
     """The loop of ``extended_path.m`` for ``order > 0`` with the full tree.  ``ep``: the dict of ``options_.ep`` (``periods``,
     ``order``, ``IntegrationAlgorithm``, ``nodes``).  Homotopy is off (extended_path_initialization.m)."""
@@ -256,7 +462,8 @@ def run(model, params, ss, xss, Sigma_e, ep, samplesize, y0, shocks, o, log=None
         raise SEPError("the stochastic extended path needs at least one shock with a positive variance")
     Omega = np.linalg.cholesky(np.asarray(Sigma_e, float)[np.ix_(pos, pos)]).T
     nodes, weights = integration_nodes(ep["IntegrationAlgorithm"], ep["nodes"], Omega)
-    tree = Tree(model, params, ss, Sigma_e, ep["order"], periods, nodes, weights)
+    cls = Tree1 if int(ep.get("algo", 0)) == 1 else Tree
+    tree = cls(model, params, ss, Sigma_e, ep["order"], periods, nodes, weights, hybrid=ep.get("h_correction"))
     rows = lag + periods + lead
     exo_full = np.tile(np.asarray(xss, float)[None, :], (rows, 1))
     path = np.full((samplesize + lag, n), np.nan)
