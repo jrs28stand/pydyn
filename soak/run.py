@@ -18,6 +18,9 @@ def get_task(part):
         import part_a
         return part_a.task_A if part == "A" else part_a.task_B
     import part_cd
+    if part == "D" and lib.TAG == "dec":
+        import part_d2
+        return part_d2.task_D
     return part_cd.task_C if part == "C" else part_cd.task_D
 
 

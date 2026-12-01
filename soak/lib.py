@@ -25,7 +25,10 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 SOAK = ROOT / "soak"
-RES, STATE = SOAK / "results", SOAK / "state"
+TAG = os.environ.get("SOAK_TAG", "")      # "dec": the December 2026 re-run writes to soak/results_dec, soak/state_dec
+RES, STATE = SOAK / ("results" + ("_" + TAG if TAG else "")), SOAK / ("state" + ("_" + TAG if TAG else ""))
+RES.mkdir(exist_ok=True)
+STATE.mkdir(exist_ok=True)
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "bench"))
 SEED = 20261124
