@@ -130,8 +130,23 @@ def _norm(c):
     return c
 
 
-def diff(res, ref_path, tol=1e-8, ignore_names=False, ignore_kinds=()):
-    """List of differences between the figures of ``res`` and Dynare's (empty when they agree)."""
+def _merge_ulp_grid(c):
+    """A plotted grid (x vector, y with one row per x) with the points that lie within 1e-12 of the previous one dropped.
+    mode_check.m builds its grid as union(z1, z2), z1 ending at the mode and z2 starting at it: whether the end of z1
+    (base + n*inc) is the mode to the last bit, or one ulp short, decides between 21 and 22 points, so it depends on the
+    last bit of the mode, which no two optimisers share."""
+    if c[0] != "plot" or len(c) < 3 or not isinstance(c[1], np.ndarray) or c[1].ndim != 1 or c[1].size < 3:
+        return c
+    x = c[1]
+    if not isinstance(c[2], np.ndarray) or c[2].shape[0] != x.size:
+        return c
+    keep = np.r_[True, np.abs(np.diff(x)) > 1e-12 * np.maximum(1.0, np.abs(x[1:]))]
+    return (c[0], x[keep], c[2][keep]) + tuple(c[3:])
+
+
+def diff(res, ref_path, tol=1e-8, ignore_names=False, ignore_kinds=(), merge_ulp_grid=False):
+    """List of differences between the figures of ``res`` and Dynare's (empty when they agree).  ``merge_ulp_grid``: grids
+    that differ by a point one ulp from its neighbour (the mode-check grid) are compared without that point."""
     ref, saved = load_ref(ref_path)
     me = mine(res)
     out = []
@@ -151,6 +166,8 @@ def diff(res, ref_path, tol=1e-8, ignore_names=False, ignore_kinds=()):
             out.append(f"figure {k}: saved by pydyn only ({m['saved']})")
         rc = [_norm(c) for c in r["calls"] if c[0] not in ignore_kinds]
         mc = [_norm(c) for c in m["calls"] if c[0] not in ignore_kinds]
+        if merge_ulp_grid:
+            rc, mc = [_merge_ulp_grid(c) for c in rc], [_merge_ulp_grid(c) for c in mc]
         if len(rc) != len(mc):
             out.append(f"figure {k}: {len(rc)} calls (Dynare) vs {len(mc)}")
             continue

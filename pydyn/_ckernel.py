@@ -30,7 +30,7 @@ from pathlib import Path
 import numpy as np
 
 _DIR = Path(__file__).resolve().parent / "_ckernels"
-_SOURCES = ["kalman.c"]
+_SOURCES = ["kalman.c", "octave_la.c"]
 _FLAGS = ["-O2", "-ffp-contract=off", "-std=c99", "-shared", "-fPIC"]
 _lib = None
 _tried = False

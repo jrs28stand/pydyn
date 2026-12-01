@@ -35,7 +35,9 @@ def _run(case, tmp_path, **kw):
 @pytest.mark.parametrize("case", sorted(CASES))
 def test_figures_match_dynare(case, tmp_path):
     res = _run(case, tmp_path)
-    assert figcompare.diff(res, REF / f"{case}_fig.mat", CASES[case]) == []
+    # fig_est1: mode_check.m's grid is union(z1, z2) with z1 ending at the mode; one ulp decides whether the two copies of the
+    # mode are one point or two (21 or 22 points), which the last bit of the mode decides: copies one ulp apart are merged
+    assert figcompare.diff(res, REF / f"{case}_fig.mat", CASES[case], merge_ulp_grid=(case == "fig_est1")) == []
 
 
 @needs_pp

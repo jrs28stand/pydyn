@@ -54,6 +54,10 @@ def instrument(cwd, mod):
     key = "f=feval(fcn,x,varargin{:});"
     assert s.count(key) == 1
     (cwd / "simulated_annealing.m").write_text(s.replace(key, "chk_dump_state('sa');\n" + key))
+    sp = (m / "optimization/simpsa.m").read_text()
+    key = "YBEST = CALCULATE_COST(FUN,PBEST,LB,UB,varargin{:});"
+    assert sp.count(key) == 1
+    (cwd / "simpsa.m").write_text(sp.replace(key, "chk_dump_state('simpsa');\n" + key))
     if "OSR" in str(cwd):                                   # osr: shadow osr.objective, and mark every start of an optimiser
         (cwd / "+osr").mkdir(exist_ok=True)
         o = (m / "+osr/objective.m").read_text()
@@ -79,6 +83,7 @@ def main():
     ap.add_argument("test"); ap.add_argument("out")
     ap.add_argument("--noise", default="", help="relative amplitude of pseudo-random noise added to the objective")
     ap.add_argument("--seed", default="0")
+    ap.add_argument("--shadow", action="append", default=[], help="extra .m file copied next to the .mod file (shadows Dynare's routine of the same name)")
     ap.add_argument("--eval-points", default="", help="binary file of points to evaluate (see octave/dsge_likelihood.m), evaluated with the arguments of the first optimiser call; the run then stops")
     a = ap.parse_args()
     out = Path(a.out).resolve(); out.mkdir(parents=True, exist_ok=True)
@@ -93,6 +98,8 @@ def main():
                 shutil.copy(f, scratch / "tests" / d / f.name)
     mod = Path(a.test).name
     instrument(cwd, mod)
+    for sh in a.shadow:
+        shutil.copy(sh, cwd)
     log = out / "log.bin"
     log.unlink(missing_ok=True)
     sys.path.insert(0, str(HERE.parent))
