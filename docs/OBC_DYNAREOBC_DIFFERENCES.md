@@ -38,7 +38,7 @@ The most important ones, each explained below:
 7. **Cubature points that cannot be solved are handled by a split rule** (proven failures stop the run as in DynareOBC; others are dropped within tight limits), not by an error or by `IgnoreBoundFailures`.
 8. **Estimation uses Dynare's own estimation command and OccBin's inversion filter**, not DynareOBC's experimental filter.
 9. **IRFs follow OccBin's definition**, not DynareOBC's averaged IRFs, and no moments are computed from the constrained simulation.
-10. **Missing**: order 3, accuracy options (risky-steady-state linearisation, second-order conditional covariance), Carathéodory–Tchakaloff cubature and higher-order Sobol points, k-means regions, `Global`, model-local-variable simulation, switching steady states (`OtherMODFile`), some matrix tests, and DynareOBC's estimation and smoothing.
+10. **Missing**: order 3, more than two constraints, accuracy options (risky-steady-state linearisation, second-order conditional covariance), Carathéodory–Tchakaloff cubature and higher-order Sobol points, k-means regions, averaged IRFs and simulated moments, `Global`, model-local-variable simulation, switching steady states (`OtherMODFile`), some matrix tests, alternative equilibrium selection with two constraints or at order 2, and DynareOBC's estimation (including estimation at order 2 or with cubature). The piecewise Kalman filter and smoothing under `news` are not available either, but DynareOBC never had them (section 6).
 
 ## 3. Differences in implementation
 
@@ -156,7 +156,7 @@ Unchanged: cubature off by default; `PeriodsOfUncertainty`=16; `CubaturePruningC
 |---|---|---|
 | `Global`, `Resume` | Missing | Labelled experimental by its author. |
 | `Estimation` and its options (`DataFile`, `Prior`, `MaximisationFunctions`, `FixedParameters`, `FilterCubatureDegree`, `StdDevThreshold`, `NoSkewLikelihood`, `NoTLikelihood`, `DynamicNu`, `StationaryDist*`, `SkipStandardErrors`) | Different: Dynare's `estimation` with the OccBin inversion filter (section 3) | DynareOBC's filter is not ported. |
-| `Smoothing` | Missing (also disabled in DynareOBC itself); OccBin's smoother is available with `obc_method='occbin'` | |
+| `Smoothing` | Not in the original either: disabled in DynareOBC's current release. OccBin's smoother is available with `obc_method='occbin'` | |
 
 ## 6. Missing features
 
@@ -174,15 +174,16 @@ Unchanged: cubature off by default; `PeriodsOfUncertainty`=16; `CubaturePruningC
 | Switching to another steady state (`OtherMODFile`) | Not built | |
 | P0, semi-monotone and grid feasibility tests | Not built | S- and P-matrix tests are available. |
 | `Global` | Not ported | Experimental in DynareOBC. |
-| DynareOBC's estimation and smoothing | Not ported | Replaced by Dynare's estimation with OccBin's inversion filter. |
-| Estimation with cubature or at order 2 | Not built | The one-period solution is no longer piecewise linear in the shock; research-grade. |
+| DynareOBC's estimation | Not ported | Replaced by Dynare's estimation with OccBin's inversion filter. |
+| Estimation with cubature or at order 2 | Not built | DynareOBC's experimental estimation does this (its filter simulates the model at order 1 or 2, with cubature if switched on). Here the one-period solution would no longer be piecewise linear in the shock, which the inversion filter relies on; research-grade. |
+| Alternative equilibrium selection with two constraints, or at order 2 | Refused (JDyn) or untested (pydyn) | DynareOBC's search options (`ReverseSearch`, `FullHorizon`, `SkipFirstSolutions`, `Omega`) apply with any number of constraints and at any order. Here only OccBin's choice is supported in those cases. |
 
 **Not available here, but not in DynareOBC either** (listed so the scope is clear):
 
 | Feature | Status | Note |
 |---|---|---|
 | Piecewise Kalman filter and smoother with `obc_method='news'` | Refused | These come from Dynare's OccBin, not from DynareOBC. They work with `obc_method='occbin'`; a `news` version is planned. |
-| Non-default equilibrium selection with two constraints, or at order 2 | Refused (JDyn) or untested (pydyn) | DynareOBC's own search options apply to its single rule; here only OccBin's choice is supported in these cases. |
+| Smoothing with the constraint | Not ported | DynareOBC lists `Smoothing` but it is disabled in its current release. OccBin's smoother works with `obc_method='occbin'`. |
 
 ## 7. Features here that DynareOBC does not have
 
