@@ -910,6 +910,8 @@ class _Core(CommandsMixin):
             self.set_oo("initial_steady_state", self.oo_["steady_state"])
             if m.n_exo:
                 self.set_oo("initial_exo_steady_state", self.oo_["exo_steady_state"])
+        if kind in ("initval_file", "histval_file") and "series" in (st.get("options") or {}):
+            self._bind_series_option(st, kind)
         m._exec_statement(st)
         if len(m.unhandled_statements) > n0:
             raise ResultsError(f"the Dynare statement <{kind}> is not supported by pydyn.dynare() "
@@ -921,6 +923,8 @@ class _Core(CommandsMixin):
         if kind in ("initval", "endval", "load_params_and_steady_state", "homotopy") or \
                 (kind == "steady" and st.get("options", {}).get("homotopy_mode")):
             self.push_steady()
+        if kind == "initval_file" and "_series" in st:
+            self._set_initval_series(st)
         if kind == "histval" and "learnt_in" not in st:
             self._histval_to_M(st)
         if kind == "param_init":
@@ -929,6 +933,46 @@ class _Core(CommandsMixin):
             names = list(st.get("varobs", m.varobs))
             self.set_options("varobs", cellstr(names))
             self.set_options("varobs_id", row([m._ie[v] + 1 for v in names]))
+
+
+    def _bind_series_option(self, st, kind):
+        """histvalf_initvalf.m: ``series = evalin('base', options.series)``. The dseries of the .mod file's workspace goes into
+        the statement (``_series``: a dict of columns), and options given as dates become observation numbers of that dseries."""
+        from . import dseries as _ds
+        opts = dict(st["options"])
+        ds = self.vars.get(opts["series"]) if hasattr(self.vars, "get") else None
+        if not isinstance(ds, _ds.DSeries):
+            raise ResultsError(f"{kind}: the series option names '{opts['series']}', which is not a dseries of the workspace")
+        for key in ("datafile", "filename"):
+            if key in opts:
+                raise ResultsError(f"{kind.upper().replace('_FILE', '')}_FILE: you can't use option {key.upper()} and option "
+                                   "SERIES at the same time")
+        for key in ("first_obs", "last_obs", "first_simulation_period", "last_simulation_period"):
+            v = opts.get(key)
+            if isinstance(v, str):
+                mt = re.fullmatch(r"\s*dates\(\s*'([^']*)'\s*\)\s*", v)
+                if mt is None:
+                    raise ResultsError(f"{kind}: option {key} = {v!r} is not a number or a date")
+                d = _dates.Date.parse(mt.group(1))
+                if d.freq != ds.init.freq:
+                    raise ResultsError(f"{kind}: {key} is a date of another frequency than the series")
+                opts[key] = int(d - ds.init) + 1
+        st["options"] = opts
+        st["_series"] = {n: np.array(ds.data[:, k], float) for k, n in enumerate(ds.names)}
+        st["_series_init"] = ds.init
+
+    def _set_initval_series(self, st):
+        """``oo_.initval_series``: the series of initval_file restricted to the observations used, with the auxiliary variables."""
+        from . import dseries as _ds
+        import importlib
+        pf = importlib.import_module(__package__ + ".perfect_foresight")       # the package attribute is the function
+        try:
+            sub, _p, first = pf._histvalf_initvalf(self.model, "INITVAL", st["options"], st["_series"])
+        except (ValueError, NotImplementedError) as exc:
+            raise ResultsError(f"initval_file: {exc}") from None
+        names = list(sub)
+        self.set_oo("initval_series", _ds.DSeries(np.column_stack([sub[n] for n in names]), names,
+                                                  st["_series_init"] + (first - 1)))
 
 
 _MISSING = object()

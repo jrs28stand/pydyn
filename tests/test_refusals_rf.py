@@ -516,3 +516,40 @@ if size(Q,2) ~= 11 || any(~isnan(Q(1,[1:4 7:11]))) || abs(Q(1,5)-0.09) > 1e-14 |
 if any(~isnan(M_.heteroskedastic_shocks.Qscale(:))), error('Qscale'); end
 """)
     run(f)
+
+
+RAMST = """var c k;
+varexo x;
+parameters alph gam delt bet aa;
+alph=0.5; gam=0.5; delt=0.02; bet=0.05; aa=0.5;
+model;
+c + k - aa*x*k(-1)^alph - (1-delt)*k(-1);
+c^(-gam) - (1+bet)^(-1)*(aa*alph*x(+1)*k^(alph-1) + 1 - delt)*c(+1)^(-gam);
+end;
+kstar = ((delt+bet)/(1.0*aa*alph))^(1/(alph-1));
+cstar = aa*kstar^alph-delt*kstar;
+initval; x = 1; k = kstar; c = cstar; end;
+steady;
+"""
+
+
+def test_initval_file_with_a_workspace_dseries_fills_oo_initval_series(tmp_path):
+    """initval_file(series=ds, first_obs=<date>, ...): the dseries of the workspace is read, dates become observation numbers,
+    oo_.initval_series holds the used observations, and Simulated_time_series is merged with it."""
+    f = tmp_path / "iv.mod"
+    f.write_text(RAMST + """
+d1 = repmat([kstar, cstar, 1], 60, 1);
+d1(3, 3) = 1.1;
+ds = dseries(d1, '2000Y', {'k', 'c', 'x'});
+initval_file(series = ds, first_obs = 2001Y, last_obs = 2040Y);
+if oo_.initval_series.dates(1) ~= dates('2001Y'), error('first date'); end
+if oo_.initval_series.nobs ~= 40, error('nobs'); end
+if abs(oo_.initval_series{'x'}.data(2) - 1.1) > 1e-14, error('value'); end
+perfect_foresight_setup(periods = 30);
+perfect_foresight_solver;
+if ~oo_.deterministic_simulation.status, error('failed'); end
+% construct_simulation_dseries: from initval_series.dates(1) + maximum_lag - 1 - maximum_lag = 2000Y, merged with the 2001Y-2040Y data
+if Simulated_time_series.nobs ~= 41, error('merged length'); end
+if Simulated_time_series.dates(1) ~= dates('2000Y'), error('merged start'); end
+""")
+    run(f)

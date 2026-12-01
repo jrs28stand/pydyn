@@ -529,9 +529,9 @@ def _replay(model, params=None, steady=None, extra_learnt_shocks=(), extra_learn
                     val = known[k] if k < len(known) else _number(model, v["value"])
                     ws.det_shocks.append((ix[d["var"]], p1, p2, val, typ))
         elif kind == "initval_file":
-            ws.initval_series, ws.initval_periods = histvalf_initvalf(model, "INITVAL", st.get("options", {}))
+            ws.initval_series, ws.initval_periods = histvalf_initvalf(model, "INITVAL", st.get("options", {}), st.get("_series"))
         elif kind == "histval_file":
-            _histvalf(model, ws, st.get("options", {}))
+            _histvalf(model, ws, st.get("options", {}), st.get("_series"))
         elif kind == "perfect_foresight_controlled_paths":
             stored = stored_values.get(id(st), {})
             lin = _period(st.get("learnt_in", 1), "learnt_in")
@@ -720,6 +720,11 @@ def _given(options, key):
 
 
 def histvalf_initvalf(model, caller, options, series=None):
+    s, p, _ = _histvalf_initvalf(model, caller, options, series)
+    return s, p
+
+
+def _histvalf_initvalf(model, caller, options, series=None):
     """matlab/histvalf_initvalf.m: the series of an initval_file / histval_file statement (or of
     perfect_foresight_setup(datafile=...)), with the auxiliary variables, restricted to
     first_obs..last_obs; returns ``(series, p)``, ``p`` being the number of simulation periods it
@@ -729,7 +734,8 @@ def histvalf_initvalf(model, caller, options, series=None):
     if series is None:
         if "series" in options:
             raise NotImplementedError(f"{caller.lower()}_file(series=...) reads a dseries object of the MATLAB workspace, "
-                                      "which pydyn does not have: pass the data as a Python dict instead")
+                                      "which pydyn does not have: pass the data as a Python dict instead (pydyn.dynare() "
+                                      "binds the dseries of the .mod file's workspace itself)")
         datafile = options.get("datafile") or options.get("filename")
         if not datafile:
             raise ValueError(f"{caller.lower()}_file: no datafile")
@@ -809,7 +815,7 @@ def histvalf_initvalf(model, caller, options, series=None):
         p = (last - F) - (first + L) + 1
     if not 1 <= first <= last <= nobs0:
         raise ValueError(f"{caller}_FILE: observations {first} to {last} are outside the data (1 to {nobs0})")
-    return {k: v[first - 1:last] for k, v in series.items()}, p
+    return {k: v[first - 1:last] for k, v in series.items()}, p, first
 
 
 def _histvalf(model, ws, options, series=None):
