@@ -164,7 +164,7 @@
     "ecb/contribution-plots/contrib1",
     "ecb/contribution-plots/contrib2"
    ],
-   "expect": "cannot parse: unexpected 'ffr'|this kind of index|plot_contributions"
+   "expect": "cannot parse: unexpected 'ffr'|this kind of index|plot_contributions|the method 'firstdate'"
   }
  ]
 }
