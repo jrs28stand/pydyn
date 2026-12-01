@@ -45,8 +45,8 @@ automatic switch to the univariate filter when the forecast-error covariance is 
 Priors: beta, gamma, normal, inverse gamma 1 and 2, uniform, Weibull; none at all means maximum
 likelihood.
 
-Mode (``Estimation.mode``): ``mode_compute`` 4 (csminwel, ported), 5 (newrat, ported), 7 (Octave fminsearch, ported), 1, 3, 8, 9 (scipy equivalents),
-0 with ``mode_file``; ``optim``, ``additional_optimizer_steps``, ``cova_compute``,
+Mode (``Estimation.mode``): ``mode_compute`` 1 (fmincon of the optim package), 2 (simulated annealing), 3 (fminunc), 4 (csminwel), 5 (newrat), 7 (fminsearch), 8 (simplex),
+9 (CMA-ES), 10 (simpsa) and 101 (solvopt), all ported from Dynare/Octave, 0 with ``mode_file``; ``optim``, ``additional_optimizer_steps``, ``cova_compute``,
 ``use_penalized_objective_for_hessian``. When the ``.mod`` file gives no ``mode_compute`` (Dynare's
 default is 5, newrat) csminwel is used: see ``mode`` for the reasons.
 
@@ -1058,7 +1058,7 @@ _HONOURED_BY = {
                                 "smoother", "filtered_vars", "filter_step_ahead"],
 }
 #: mode_compute values: ported algorithm, scipy stand-in, or not available
-_MODE_COMPUTE_EQUIVALENTS = {1: ("SLSQP", "fmincon")}
+_MODE_COMPUTE_EQUIVALENTS = {}
 
 
 def _parse_optim(spec) -> dict:
@@ -1162,6 +1162,10 @@ class Estimation:
         raw = dict(model.options.get("estimation", {}))
         raw.update(options)
         self.ignored_options = []
+        #: the ``analytic_derivation`` option (the likelihood's analytic score is not computed by pydyn; ``mode_compute`` 1, 3
+        #: and 101 refuse it, because Dynare then runs the optimiser on that gradient, with another path and end point)
+        av = raw.get("analytic_derivation", False)
+        self.analytic_derivation = bool(av[0] if isinstance(av, (list, tuple)) and len(av) == 1 else av)
         tune_status = bool(raw.pop("mh_tune_jscale.status", False))
         for k, v in raw.items():
             k = _ALIASES.get(k, k)
@@ -2105,9 +2109,18 @@ class Estimation:
             generator, ``rng``, the run's, so the stream afterwards is Octave's). ``optim`` keys as Dynare reads them for
             each (``MaxIter``, ``MaxFunEvals``, ``TolFun``, ``TolX``, ... see the modules). Bounds are Dynare's: a point
             outside them has the objective ``Inf``, whatever the optimiser.
+        ``10``, ``101``
+            Ports of Dynare's ``simpsa.m`` (:mod:`pydyn.simpsa`; uniforms from Octave's stream in the order and shape ``simpsa``
+            asks for them; ``replicate_dynare_bugs`` reproduces its stale simplex value after a multiple contraction, see the
+            README) and ``solvopt.m`` with ``apprgrdn.m`` (:mod:`pydyn.solvopt`, unconstrained like Dynare's call; with
+            ``analytic_derivation`` Dynare passes the analytic score, which pydyn does not compute: refused).
         ``1``
-            still a scipy stand-in (SLSQP with the bounds) for the optim package's ``fmincon``, *not a port*: same class of
-            algorithm, different iterates, and a warning says so once.
+            the optim package's ``fmincon`` as Octave runs it (:mod:`pydyn.fmincon`, a port: ``Algorithm='active-set'`` is
+            Octave's ``sqp`` with its active-set QP solver and central finite differences ``__dfdp__``). ``optim`` keys:
+            ``MaxIter``, ``TolFun``, ``TolX``, ``MaxFunEvals``, ``FinDiffType``, ``FinDiffRelStep``, ``TypicalX``,
+            ``Algorithm`` (``'lm_feasible'`` selects the other backend), ``Display``; others are refused. With
+            ``analytic_derivation`` Dynare runs ``lm_feasible`` on the analytic score of the likelihood, which pydyn does not
+            compute: refused. The old scipy stand-in is gone (``mode_compute='scipy'`` is pydyn's own routine).
         ``0``
             No optimisation. With ``mode_file`` the mode (and Hessian, if stored) are read from an
             ``.npz`` file written by :meth:`save_mode` or from a Dynare ``_mode.mat`` file; the
@@ -2282,6 +2295,10 @@ class Estimation:
                 msgs.append(f"simulated annealing (ported): {msg_} ({n_tot} draws, {n_acc} accepted, {n_oob} out of bounds)")
             elif step == 3:                       # fminunc as Octave runs it (pydyn.fminunc, ported)
                 from .fminunc import fminunc as _fminunc, dynare_fminunc_options
+                if self.analytic_derivation:
+                    raise NotImplementedError("mode_compute=3 with analytic_derivation: Dynare then runs fminunc with GradObj='on' "
+                                              "on the analytic score of the likelihood (another path and end point, e.g. 180 "
+                                              "iterations instead of 44 on fs2000), which pydyn does not compute")
                 kw = dynare_fminunc_options(opt, False, "mode_compute=3")
                 kw.pop("grad_obj")
 
@@ -2322,22 +2339,61 @@ class Estimation:
                 ok = ok and flag > 0
                 msgs.append(f"CMA-ES (Dynare's cmaes.m, ported): {info_['message']} ({info_['iterations']} iterations, "
                             f"{info_['funcCount']} evaluations)")
-            elif step == 1:
-                name, matlab = _MODE_COMPUTE_EQUIVALENTS[step]
-                _opt.warn_once(self.model, f"mode_compute={step}: Dynare uses {matlab}; pydyn uses scipy's {name}, "
-                               "an equivalent method and not a port: the path and possibly the local optimum differ")
-                sopt = {"maxiter": int(opt.get("MaxIter", maxiter))}
-                width = np.where(np.isfinite(self.ub - self.lb), self.ub - self.lb, 1.0)
-                kw = {"bounds": [(lo + 1e-10 * w if np.isfinite(lo) else None, hi - 1e-10 * w if np.isfinite(hi) else None)
-                                 for lo, hi, w in zip(self.lb, self.ub, width)]}
-                sopt.update(ftol=float(opt.get("TolFun", 1e-8)), eps=1e-7)
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore")
-                    res = optimize.minimize(f, x, method=name, options=sopt, **kw)
-                if f(res.x) < fx:
-                    x = np.array(res.x)
-                ok = ok and bool(res.success)
-                msgs.append(f"{name}: {res.message}")
+            elif step == 1:                       # fmincon of the optim package as Octave runs it (pydyn.fmincon, ported)
+                from .fmincon import fmincon as _fmincon, dynare_fmincon_options
+                if self.analytic_derivation:
+                    raise NotImplementedError("mode_compute=1 with analytic_derivation: Dynare then runs fmincon's lm_feasible "
+                                              "with the analytic score of the likelihood, which pydyn does not compute")
+                fopt = dynare_fmincon_options(opt, False, "mode_compute=1")
+
+                def fm1(v):
+                    nfev[0] += 1
+                    return self.objective(v)[0]
+                xs, fs, flag, out_ = _fmincon(fm1, x, self.lb, self.ub, fopt)
+                x = xs
+                niter += out_.niter
+                ok = ok and flag > 0
+                msgs.append(f"fmincon (optim package, Octave's sqp, ported): exit flag {flag:g} ({out_.niter} iterations, "
+                            f"{out_.nobjf} evaluations)")
+            elif step == 10:                      # simpsa (Dynare's simpsa.m, ported) on Octave's uniform stream
+                from .simpsa import simpsa as _simpsa, simpsa_options
+                rng_ = self._octave_stream(rng, 10)
+                huge = float(o["huge_number"])
+                lo_ = np.where(np.isinf(self.lb), -huge, self.lb)
+                hi_ = np.where(np.isinf(self.ub), huge, self.ub)
+
+                def sp(v):
+                    nfev[0] += 1
+                    return self.objective(v)[0]
+                xs, fs, flag, info_ = _simpsa(sp, x, lo_, hi_, simpsa_options(opt), rng_,
+                                              replicate_dynare_bugs=bool(getattr(self.model, "_replicate_dynare_bugs", False)))
+                x = np.asarray(xs, float)
+                niter += info_["nITERATIONS"]
+                ok = ok and flag > 0
+                msgs.append(f"simpsa (Dynare's, ported): {info_['MESSAGE']} ({info_['nITERATIONS']} iterations, "
+                            f"{info_['nFUN_EVALS']} evaluations)")
+            elif step == 101:                     # solvopt (Dynare's solvopt.m, ported)
+                from .solvopt import solvopt as _solvopt, SOLVEOPT_DEFAULTS
+                if self.analytic_derivation:
+                    raise NotImplementedError("mode_compute=101 with analytic_derivation: Dynare then uses the analytic score "
+                                              "of the likelihood as the gradient, which pydyn does not compute")
+                so_ = dict(SOLVEOPT_DEFAULTS)
+                for k_, v_ in opt.items():
+                    if k_ in ("TolX", "TolFun", "MaxIter", "verbosity", "SpaceDilation", "LBGradientStep"):
+                        so_[k_] = v_ if isinstance(v_, (int, float)) else float(np.asarray(v_).ravel()[0])
+                    else:
+                        warnings.warn(f"solveopt: Unknown option ({k_})!")        # Dynare's own warning
+                if self.model.options.get("silent_optimizer") or o.get("silent_optimizer"):
+                    so_["verbosity"] = -1
+
+                def sv(v):
+                    nfev[0] += 1
+                    return self.objective(v)[0]
+                xs, fs, flag, nf_, ng_, k_it, msg_ = _solvopt(x, sv, False, so_)
+                x = np.asarray(xs, float)
+                niter += k_it
+                ok = ok and flag > 0
+                msgs.append(f"solvopt (Dynare's, ported): {msg_} ({k_it} iterations, {nf_ + ng_} evaluations)")
             elif isinstance(step, str):
                 res = optimize.minimize(f, x, method=step, tol=tol, options={"maxiter": maxiter})
                 if f(res.x) < fx:
@@ -2347,7 +2403,7 @@ class Estimation:
             else:
                 raise NotImplementedError(
                     f"mode_compute={step} is not implemented: use 2, 3, 4 (csminwel), 5 (newrat), 7, 8, 9 (all ported from "
-                    "Dynare/Octave), 1 (a scipy equivalent of fmincon), 0 with mode_file, or method='scipy'")
+                    "Dynare/Octave), 1 (fmincon, ported), 10 (simpsa), 101 (solvopt), 0 with mode_file, or method='scipy'")
         out = ModeResult(x=np.array(x), names=list(self.names), log_posterior=self.log_posterior(x),
                          success=ok, message="; ".join(msgs), nfev=nfev[0])
         if loaded_hessian is not None:

@@ -339,6 +339,11 @@ class LiveInterp(Interpreter):
     isoctave = True
     #: graphics calls run (pydyn/mlgfx.py): the figures show results that exist here
     graphics_enabled = True
+    #: m-file functions of the reference Octave 8.4 installation (core ``scripts/optimization`` and the optim package, which
+    #: REFERENCE_OCTAVE_PACKAGES lists) that pydyn implements and Dynare's tests look for with ``exist(name[, 'file'])``
+    #: (answer 2); the Dynare optimiser m-files are on the path of a Dynare run
+    reference_mfiles = frozenset({"fminunc", "fminsearch", "fmincon", "csminwel1", "newrat", "cmaes", "simpsa", "solvopt",
+                                  "simulated_annealing", "simplex_optimization_routine"})
 
     def __init__(self, directory, host, res):
         super().__init__(directory, host)
@@ -859,6 +864,9 @@ class _Core(CommandsMixin):
         self.last_k = k
         why = _opt_policy.check_statement(kind, st.get("options"))
         if why:                                         # an option pydyn does not act on is never silently dropped
+            raise ResultsError(f"<{kind}>: {why}")
+        why = _opt_policy.persisted_reduction_refusal(kind, lambda name: self._opt_scalar(name))
+        if why:
             raise ResultsError(f"<{kind}>: {why}")
         self.pull()
         if kind in _VAR_LIST_STATEMENTS:                # the driver's ``var_list_ = {...};`` before the call

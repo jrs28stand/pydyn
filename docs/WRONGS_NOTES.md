@@ -45,12 +45,9 @@ Three lines plus one test in `tests/test_mlgfx.py`. Drop it if the graphics agen
 
 ## Not done / open
 
-* **decision_rules/first_order/walsh** (updated): the clock refusal is lifted (`toc` output is a display-only value: displayed, compared, or
-  steering display-only branches; any numeric use refuses). The file now stops at `stoch_simul(dr=cycle_reduction, dr_cycle_reduction_tol=...)`:
-  pydyn solves with QZ, and the last case (tol = 200) makes Dynare's stored solution differ from QZ, so it stays refused until
-  cycle_reduction.m is ported. Earlier note: package function call in `steady_state_model` (`matlab.namespace.y_k(...)`) is now supported
-  (`model.package_names`, `steady._pkg`; test added), but the file then reaches `tic/toc` and prints/compares timings (`if e1<e2`),
-  refused by the clock policy. Not comparable by design.
+* **decision_rules/first_order/walsh**: runs and matches. The clock refusal was lifted earlier (`toc` is a display-only value), and `dr=cycle_reduction`
+  with `dr_cycle_reduction_tol` up to 200 is now solved by `pydyn/reduction.py`, a port of Dynare's `cycle_reduction.mex` (the loosest
+  tolerance gives Dynare's coarse rules, which differ from QZ's). `decision_rules/first_order/fs2000_cr` (not in Dynare's test list) agrees with Octave to 1.4e-14.
 * **kalman_initial_state/fs2000_kalman_initial_2_lag**: `filter_initial_state` on a lagged variable (m(-1), m(0) of a `m(-2)` model) still
   refused; needs Dynare's mapping of lagged initial values onto the auxiliary state variables.
 * **estimation/fs2000_estimated_params_remove**: needs `estimated_params_remove`, a second `estimated_params` block (append) and the
