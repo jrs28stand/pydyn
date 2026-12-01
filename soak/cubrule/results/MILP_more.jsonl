@@ -1,0 +1,9 @@
+{"model": "zlbm_1e-2", "lcp": false, "level": 11, "limit": 0.0, "ms_per_period": 11.05, "relevant": 20521, "a": 0, "b": 0, "c": 10, "batch_fail": 10, "search_solved": null}
+{"model": "zlbm_1e-2", "lcp": false, "level": 11, "limit": 0.1, "ms_per_period": 15.07, "relevant": 20521, "a": 0, "b": 0, "c": 10, "batch_fail": 10, "search_solved": null}
+{"model": "zlb2m_1e-2", "lcp": false, "level": 11, "limit": 0.0, "ms_per_period": 44.1, "relevant": 70490, "a": 0, "b": 0, "c": 49, "batch_fail": 49, "search_solved": null}
+{"model": "zlb2m_1e-2", "lcp": false, "level": 11, "limit": 0.1, "ms_per_period": 137.77, "relevant": 70490, "a": 0, "b": 0, "c": 49, "batch_fail": 49, "search_solved": null}
+{"model": "zlb2m_5e-2", "lcp": false, "level": 11, "limit": 0.0, "ms_per_period": 181.03, "relevant": 76427, "a": 0, "b": 0, "c": 11723, "batch_fail": 11723, "search_solved": null}
+{"model": "nkocc_5e-3", "lcp": false, "level": 11, "limit": 0.0, "ms_per_period": 49.16, "relevant": 87161, "a": 0, "b": 0, "c": 47, "batch_fail": 47, "search_solved": null}
+{"model": "nkocc_5e-3", "lcp": false, "level": 11, "limit": 0.1, "ms_per_period": 66.16, "relevant": 87161, "a": 0, "b": 0, "c": 47, "batch_fail": 47, "search_solved": null}
+{"model": "borrcon", "lcp": false, "level": 11, "limit": 0.0, "ms_per_period": 1458.39, "relevant": 81889, "a": 0, "b": 4458, "c": 0, "batch_fail": 4458, "search_solved": null}
+{"model": "borrcon", "lcp": false, "level": 11, "limit": 0.1, "ms_per_period": 1411.88, "relevant": 81889, "a": 0, "b": 4458, "c": 0, "batch_fail": 4458, "search_solved": null}

@@ -1,0 +1,556 @@
+/* This file is part of pydyn.
+ *
+ * Compiled inner loops of pydyn.kalman.kalman_filter and of the stationary phase of
+ * pydyn.smoother._smoother_multivariate, ports of matlab/kalman/likelihood/kalman_filter.m,
+ * missing_observations_kalman_filter.m and missing_DiffuseKalmanSmootherH1_Z.m from Dynare 7.2
+ * (Copyright (C) 2004-2026 Dynare Team, https://www.dynare.org), modified in 2026.
+ *
+ * This program is free software: you can redistribute it and/or modify it under the terms of the
+ * GNU General Public License as published by the Free Software Foundation, either version 3 of the
+ * License, or (at your option) any later version. It is distributed WITHOUT ANY WARRANTY; see the
+ * GNU General Public License (file LICENSE) for details.
+ *
+ * BIT FOR BIT WITH THE PYTHON CODE. Every matrix product is evaluated the way numpy's matmul
+ * evaluates the corresponding Python expression: same dispatch (dot / plain loop / gemv / gemm),
+ * same CBLAS arguments, with the BLAS and LAPACK functions of numpy's own OpenBLAS (pointers set by
+ * pydyn_set_blas). inv and det follow numpy.linalg (gesv against the identity; getrf, then
+ * sign * exp(sum log|u_ii|)). Logarithms that numpy would take are left to Python (numpy's log is
+ * not glibc's), so the filter returns determinants. Compiled with -ffp-contract=off (no fused
+ * multiply-adds). Cases the Python code handles on its correlation-matrix branch are reported back
+ * (status 3) and rerun in Python. tests/test_ckernels.py checks exact equality.
+ */
+#include <math.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef int64_t bint;                                   /* ILP64 OpenBLAS of numpy */
+enum { RowMajor = 101, ColMajor = 102, NoTrans = 111, Trans = 112 };
+typedef void (*gemm_t)(int, int, int, bint, bint, bint, double, const double *, bint, const double *, bint,
+                       double, double *, bint);
+typedef void (*gemv_t)(int, int, bint, bint, double, const double *, bint, const double *, bint, double,
+                       double *, bint);
+typedef double (*dot_t)(bint, const double *, bint, const double *, bint);
+typedef void (*getrf_t)(bint *, bint *, double *, bint *, bint *, bint *);
+typedef void (*gesv_t)(bint *, bint *, double *, bint *, bint *, double *, bint *, bint *);
+
+static gemm_t c_gemm;
+static gemv_t c_gemv;
+static dot_t c_dot;
+static getrf_t f_getrf;
+static gesv_t f_gesv;
+
+void pydyn_set_blas(void *gemm, void *gemv, void *dot, void *getrf, void *gesv)
+{
+    c_gemm = (gemm_t)gemm; c_gemv = (gemv_t)gemv; c_dot = (dot_t)dot;
+    f_getrf = (getrf_t)getrf; f_gesv = (gesv_t)gesv;
+}
+
+/* numpy's is_blasable2d with strides in elements */
+static int blasable(bint s1, bint s2, bint d2)
+{
+    return s2 == 1 && s1 >= d2 && s1 > 0;
+}
+
+/* numpy's DOUBLE_dot */
+static double np_dot(bint n, const double *x, bint sx, const double *y, bint sy)
+{
+    if (sx > 0 && sy > 0) return 0.0 + c_dot(n, x, sx, y, sy);
+    double s = 0.0;
+    for (bint i = 0; i < n; i++) s += x[i * sx] * y[i * sy];
+    return s;
+}
+
+/* numpy's gemv helper: y = A x for A (m x n) with strides (s1m, s1n) */
+static void np_gemv(const double *A, bint s1m, bint s1n, const double *x, bint sx, double *y, bint sy,
+                    bint m, bint n)
+{
+    int order; bint lda;
+    if (blasable(s1m, s1n, n)) { order = ColMajor; lda = s1m; }
+    else { order = RowMajor; lda = s1n; }
+    c_gemv(order, Trans, n, m, 1.0, A, lda, x, sx, 0.0, y, sy);
+}
+
+/* C (m x p, C-contiguous) = A (m x n, strides am, an) @ B (n x p, strides bn, bp), as numpy's matmul.
+ * A 1-D left operand is m = 1 with am = 0; a 1-D right operand is p = 1 with bp = 0. */
+static void np_matmul(bint m, bint n, bint p, const double *A, bint am, bint an, const double *B, bint bn,
+                      bint bp, double *C)
+{
+    bint om = p, op = 1;
+    if (m == 0 || n == 0 || p == 0) goto noblas;
+    int i1c = blasable(am, an, n), i1f = blasable(an, am, m);
+    int i2c = blasable(bn, bp, p), i2f = blasable(bp, bn, n);
+    int i1b = i1c || i1f, i2b = i2c || i2f;
+    if (m == 1 || n == 1 || p == 1) {
+        if (m == 1 && p == 1) { C[0] = np_dot(n, A, an, B, bn); return; }
+        if (n == 1 && (p == 1 || m == 1)) goto noblas;
+        if (m == 1 && i2b && blasable(an, 1, 1)) {              /* vector @ matrix */
+            np_gemv(B, bp, bn, A, an, C, op, p, n);
+            return;
+        }
+        if (p == 1 && i1b && blasable(bn, 1, 1)) {              /* matrix @ vector */
+            np_gemv(A, am, an, B, bn, C, om, m, n);
+            return;
+        }
+        goto noblas;
+    }
+    if (i1b && i2b) {
+        int t1 = i1c ? NoTrans : Trans, t2 = i2c ? NoTrans : Trans;
+        bint lda = i1c ? am : an, ldb = i2c ? bn : bp;
+        if (A == B && m == p && am == bp && an == bn && t1 != t2) abort();     /* numpy would use syrk */
+        c_gemm(RowMajor, t1, t2, m, p, n, 1.0, A, lda, B, ldb, 0.0, C, om);
+        return;
+    }
+noblas:
+    for (bint i = 0; i < m; i++)
+        for (bint j = 0; j < p; j++) {
+            double s = 0.0;
+            for (bint k = 0; k < n; k++) s += A[i * am + k * an] * B[k * bn + j * bp];
+            C[i * om + j * op] = s;
+        }
+}
+
+/* Shorthands for C-contiguous operands: */
+#define MM(m, n, p, A, B, C) np_matmul(m, n, p, A, n, 1, B, p, 1, C)       /* A @ B */
+#define MMT(m, n, p, A, B, C) np_matmul(m, n, p, A, n, 1, B, 1, n, C)      /* A @ B.T, B stored p x n */
+#define MTM(m, n, p, A, B, C) np_matmul(m, n, p, A, 1, m, B, p, 1, C)      /* A.T @ B, A stored n x m */
+#define MV(m, n, A, x, C) np_matmul(m, n, 1, A, n, 1, x, 1, 0, C)          /* A @ x */
+#define MTV(m, n, A, x, C) np_matmul(m, n, 1, A, 1, m, x, 1, 0, C)         /* A.T @ x, A stored n x m */
+#define VM(n, p, x, B, C) np_matmul(1, n, p, x, 0, 1, B, p, 1, C)          /* x @ B */
+
+/* numpy.linalg.inv: gesv of the column-major copy against the identity. 0 if singular. work: 2 k^2 */
+static int np_inv(bint k, const double *F, double *iF, double *work, bint *piv)
+{
+    double *a = work, *b = work + k * k;
+    for (bint i = 0; i < k; i++)
+        for (bint j = 0; j < k; j++) { a[j * k + i] = F[i * k + j]; b[j * k + i] = (i == j) ? 1.0 : 0.0; }
+    bint n = k, nrhs = k, lda = k, ldb = k, info = 0;
+    f_gesv(&n, &nrhs, a, &lda, piv, b, &ldb, &info);
+    if (info != 0) return 0;
+    for (bint i = 0; i < k; i++) for (bint j = 0; j < k; j++) iF[i * k + j] = b[j * k + i];
+    return 1;
+}
+
+/* numpy.linalg.det. work: k^2 */
+static double np_det(bint k, const double *F, double *work, bint *piv)
+{
+    for (bint i = 0; i < k; i++) for (bint j = 0; j < k; j++) work[j * k + i] = F[i * k + j];
+    bint n = k, lda = k, info = 0;
+    f_getrf(&n, &n, work, &lda, piv, &info);
+    if (info > 0) return 0.0;
+    double sign = 1.0, logdet = 0.0;
+    for (bint i = 0; i < k; i++) if (piv[i] != i + 1) sign = -sign;
+    for (bint i = 0; i < k; i++) {
+        double d = work[i * k + i];
+        if (d < 0) { sign = -sign; d = -d; }
+        logdet += log(d);
+    }
+    return sign * exp(logdet);
+}
+
+/* np.abs(A).sum(axis=0).max() (also numpy.linalg.norm(A, 1)) */
+static double norm1(bint k, const double *A)
+{
+    double r = 0.0;
+    for (bint j = 0; j < k; j++) {
+        double s = fabs(A[j]);
+        for (bint i = 1; i < k; i++) s += fabs(A[i * k + j]);
+        if (isnan(s)) return s;
+        if (j == 0 || s > r) r = s;
+    }
+    return r;
+}
+
+static int all_finite(bint len, const double *x)
+{
+    for (bint i = 0; i < len; i++) if (!isfinite(x[i])) return 0;
+    return 1;
+}
+
+static void sym_tril(bint n, double *P)                  /* P = np.tril(P) + np.tril(P, -1).T */
+{
+    for (bint i = 0; i < n; i++)
+        for (bint j = 0; j < n; j++) P[i * n + j] = (j > i) ? 0.0 + P[j * n + i] : P[i * n + j] + 0.0;
+}
+
+/* kalman.py _forecast_error_inverse without rescale: 1 = (det, iF) set; 3 = the correlation-matrix
+ * branch is needed (the caller reruns in Python). work: 2 k^2, piv: k. */
+static int forecast_error_inverse(bint k, const double *F, double tol, double *det, double *iF, double *work,
+                                  bint *piv)
+{
+    if (k == 1) {
+        double f = F[0];
+        if (f != 0 && isfinite(f)) { *det = f; iF[0] = 1.0 / f; return 1; }
+    } else if (k == 2) {
+        double a = F[0], b = F[1], c = F[2], d = F[3];
+        double dt = a * d - b * c;
+        if (dt != 0 && isfinite(dt)) {
+            double s1 = fabs(a) + fabs(c), s2 = fabs(b) + fabs(d);
+            double n1 = (s2 > s1) ? s2 : s1;            /* Python's max() keeps the first on ties */
+            if (dt * dt / (n1 * n1) >= tol * fabs(dt)) {
+                *det = dt;
+                iF[0] = d / dt; iF[1] = -b / dt; iF[2] = -c / dt; iF[3] = a / dt;
+                return 1;
+            }
+        }
+    } else {
+        if (all_finite(k * k, F) && np_inv(k, F, iF, work, piv) && all_finite(k * k, iF)) {
+            double rc = 1.0 / (norm1(k, F) * norm1(k, iF));
+            if (rc >= tol) { *det = np_det(k, F, work, piv); return 1; }
+        }
+    }
+    return 3;
+}
+
+/* Kalman filter recursion (kalman.py kalman_filter without rescale, constant QQ).
+ *   Y: pp x smpl; a0: n; P0: n x n (copied); T, QQ: n x n; H: pp x pp; z: pp state indices;
+ *   obs: smpl x pp (1 if observed) or NULL; no_more_missing as in Python.
+ * Per period: det (the determinant whose log enters the likelihood), q (v @ iF @ v), kk (number of
+ * observed series, 0 if none). *t_steady: the period at which the filter switched to the steady-state
+ * gain; q is then filled for the remaining periods.
+ * QQpath: (smpl+1) x n x n covariance path (heteroskedastic_filter) or NULL; steady_from: first period at which the
+ * switch to the steady-state gain may happen (0 with a constant QQ; smpl to never switch).
+ * Returns 0, 2 (singular until the end of the sample) or 3 (needs the Python code). */
+int pydyn_kalman_filter(int pp, int smpl, int n, const double *Y, const double *a0, const double *P0,
+                        const double *T, const double *QQ0, const double *H, const int64_t *z,
+                        const unsigned char *obs, int no_more_missing, double kalman_tol, double riccati_tol,
+                        double *det, double *q, int64_t *kk, int *t_steady, const double *QQpath, int steady_from)
+{
+    bint N = n, nn = N * N, pq = pp > 0 ? pp : 1;
+    double *buf = (double *)malloc(sizeof(double) * (5 * pq * pq + 4 * N * pq + 4 * nn + 3 * N + 3 * pq + 4));
+    double *a = buf, *P = a + N, *F = P + nn, *iF = F + pq * pq, *work = iF + pq * pq;  /* work: 3 pq^2 */
+    double *K = work + 3 * pq * pq, *oldK = K + N * pq, *Pzc = oldK + N * pq, *Pzr = Pzc + N * pq;
+    double *W = Pzr + N * pq, *M = W + nn, *v = M + nn, *w = v + pq, *t1 = w + pq, *t2 = t1 + N;
+    bint *piv = (bint *)malloc(sizeof(bint) * pq);
+    int64_t *di = (int64_t *)malloc(sizeof(int64_t) * 2 * pq), *zt = di + pq;
+    int notsteady = 1, F_singular = 1, t = 0, status = 0, first_check = 1;
+    bint k = pp;
+    (void)t2;
+    memcpy(a, a0, sizeof(double) * N);
+    memcpy(P, P0, sizeof(double) * nn);
+    for (int s = 0; s < smpl; s++) { det[s] = 0.0; q[s] = 0.0; kk[s] = 0; }
+    for (bint i = 0; i < pp; i++) { di[i] = i; zt[i] = z[i]; }
+    if (obs) sym_tril(N, P);
+    *t_steady = smpl;
+
+    while (notsteady && t < smpl) {
+        /* heteroskedastic_filter: period t uses QQpath[t + 1] ((smpl + 1) x n x n) */
+        const double *QQ = QQpath ? QQpath + (size_t)(t + 1) * nn : QQ0;
+        if (obs) {
+            k = 0;
+            for (bint i = 0; i < pp; i++) if (obs[(bint)t * pp + i]) { di[k] = i; zt[k] = z[i]; k++; }
+            if (k == 0) {                              /* a = T @ a ; P = T @ P @ Tt + QQ */
+                MV(N, N, T, a, t1); memcpy(a, t1, sizeof(double) * N);
+                MM(N, N, N, T, P, M);
+                MMT(N, N, N, M, T, W);
+                for (bint i = 0; i < nn; i++) P[i] = W[i] + QQ[i];
+                t++;
+                continue;
+            }
+        }
+        for (bint i = 0; i < k; i++) v[i] = Y[di[i] * smpl + t] - a[zt[i]];
+        for (bint i = 0; i < k; i++)
+            for (bint j = 0; j < k; j++) F[i * k + j] = P[zt[i] * N + zt[j]] + H[di[i] * pp + di[j]];
+        if (forecast_error_inverse(k, F, kalman_tol, &det[t], iF, work, piv) != 1) { status = 3; goto done; }
+        F_singular = 0;
+        VM(k, k, v, iF, w);                            /* v @ iF @ v */
+        q[t] = np_dot(k, w, 1, v, 1);
+        kk[t] = k;
+        for (bint i = 0; i < N; i++) for (bint j = 0; j < k; j++) Pzc[i * k + j] = P[i * N + zt[j]];   /* P[:, zt] */
+        for (bint i = 0; i < k; i++) memcpy(Pzr + i * N, P + zt[i] * N, sizeof(double) * N);           /* P[zt, :] */
+        MM(N, k, k, Pzc, iF, K);                       /* K = P[:, zt] @ iF */
+        MM(N, k, N, K, Pzr, W);                        /* P = T @ (P - K @ P[zt, :]) @ Tt + QQ */
+        for (bint i = 0; i < nn; i++) W[i] = P[i] - W[i];
+        MM(N, N, N, T, W, M);
+        MMT(N, N, N, M, T, W);
+        for (bint i = 0; i < nn; i++) P[i] = W[i] + QQ[i];
+        MV(N, k, K, v, t1);                            /* a = T @ (a + K @ v) */
+        for (bint i = 0; i < N; i++) t1[i] = a[i] + t1[i];
+        MV(N, N, T, t1, a);
+        if ((!obs || t >= no_more_missing) && t >= steady_from) {   /* notsteady = max |K - oldK| > riccati_tol */
+            double mx = -INFINITY; int anynan = 0;
+            for (bint i = 0; i < N * k; i++) {
+                double d = first_check ? fabs(K[i] - INFINITY) : fabs(K[i] - oldK[i]);
+                if (isnan(d)) anynan = 1; else if (d > mx) mx = d;
+            }
+            notsteady = !anynan && mx > riccati_tol;
+            memcpy(oldK, K, sizeof(double) * N * k);
+            first_check = 0;
+        }
+        t++;
+    }
+    if (F_singular) { status = 2; goto done; }
+    *t_steady = t;
+    for (int s = t; s < smpl; s++) {                   /* steady-state filter */
+        for (bint i = 0; i < pp; i++) v[i] = Y[i * smpl + s] - a[z[i]];
+        VM(pp, pp, v, iF, w);
+        q[s] = np_dot(pp, w, 1, v, 1);
+        MV(N, pp, K, v, t1);
+        for (bint i = 0; i < N; i++) t1[i] = a[i] + t1[i];
+        MV(N, N, T, t1, a);
+    }
+done:
+    free(buf); free(piv); free(di);
+    return status;
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Stationary phase of smoother.py _smoother_multivariate (missing_DiffuseKalmanSmootherH1_Z.m), constant Q.
+ * Time-first stacked arrays, as in Python: a (smpl+1 x mm), P (smpl+1 x mm x mm), atilde (smpl x mm),
+ * v (smpl x pp), iF (smpl x pp x pp), L (smpl x mm x mm), aK (nk x mm x smpl+nk),
+ * PK (nk x mm x mm x smpl+nk, if want_PK). Y and obs are smpl x pp.
+ * Returns 0, or 422 when the forecast-error variance is singular (*t_fail: the period). */
+int pydyn_smoother_fwd(int mm_, int pp_, int smpl, int d, int nk, int want_PK, const double *T, const double *Z,
+                       const double *QQ, const double *H, const double *Y, const unsigned char *obs, double kalman_tol,
+                       double *a, double *P, double *atilde, double *v, double *iF, double *L, double *aK, double *PK,
+                       int *t_fail)
+{
+    bint mm = mm_, pp = pp_, nn = mm * mm, pq = pp > 0 ? pp : 1, S = smpl + nk;
+    double *buf = (double *)malloc(sizeof(double) * (8 * pq * pq + 6 * mm * pq + 4 * nn + 2 * mm + 3 * pq + 4));
+    double *F = buf, *Fs = F + pq * pq, *ss = Fs + pq * pq, *iFs = ss + pq * pq, *iFt = iFs + pq * pq;
+    double *work = iFt + pq * pq;                                       /* 3 pq^2 */
+    double *ZZ = work + 3 * pq * pq, *X = ZZ + mm * pq, *Y1 = X + mm * pq, *PZI = Y1 + mm * pq;
+    double *Y2 = PZI + mm * pq, *M = Y2 + mm * pq, *W = M + nn, *Pfb = W + nn, *Y3 = Pfb + nn;
+    double *tm = Y3 + nn, *tk = tm + mm, *vt = tk + pq, *sig = vt + pq;
+    (void)work;
+    bint *piv = (bint *)malloc(sizeof(bint) * pq);
+    int64_t *di = (int64_t *)malloc(sizeof(int64_t) * pq);
+    int status = 0;
+    for (int t = d; t < smpl; t++) {
+        double *Pt = P + t * nn, *Pn = P + (bint)(t + 1) * nn, *Lt = L + t * nn;
+        double *at = a + (bint)t * mm, *an = a + (bint)(t + 1) * mm, *att = atilde + (bint)t * mm;
+        sym_tril(mm, Pt);
+        bint k = 0;
+        for (bint i = 0; i < pp; i++) if (obs[(bint)t * pp + i]) di[k++] = i;
+        if (k == 0) {
+            memcpy(att, at, sizeof(double) * mm);
+            memcpy(Lt, T, sizeof(double) * nn);
+            MM(mm, mm, mm, T, Pt, M);
+            MMT(mm, mm, mm, M, T, W);
+            for (bint i = 0; i < nn; i++) Pn[i] = W[i] + QQ[i];
+        } else {
+            for (bint r = 0; r < k; r++) memcpy(ZZ + r * mm, Z + di[r] * mm, sizeof(double) * mm);
+            MV(k, mm, ZZ, at, tk);                                       /* vt = Y[di, t] - ZZ @ a[t] */
+            for (bint r = 0; r < k; r++) { vt[r] = Y[(bint)t * pp + di[r]] - tk[r]; v[(bint)t * pp + di[r]] = vt[r]; }
+            MM(k, mm, mm, ZZ, Pt, X);                                    /* F = ZZ @ P[t] @ ZZ.T + H[di, di] */
+            MMT(k, mm, k, X, ZZ, F);
+            for (bint r = 0; r < k; r++) for (bint c = 0; c < k; c++) F[r * k + c] = F[r * k + c] + H[di[r] * pp + di[c]];
+            for (bint r = 0; r < k; r++) if (F[r * k + r] < kalman_tol) { status = 422; *t_fail = t; goto done; }
+            for (bint r = 0; r < k; r++) sig[r] = sqrt(F[r * k + r]);
+            for (bint r = 0; r < k; r++) for (bint c = 0; c < k; c++) ss[r * k + c] = sig[r] * sig[c];
+            for (bint i = 0; i < k * k; i++) Fs[i] = F[i] / ss[i];
+            /* smoother.py _rcond(F / ss) */
+            double rc = 0.0;
+            if (all_finite(k * k, Fs)) {
+                double n1 = norm1(k, Fs);
+                if (n1 != 0.0 && np_inv(k, Fs, iFs, work, piv) && all_finite(k * k, iFs))
+                    rc = 1.0 / (n1 * norm1(k, iFs));
+            }
+            if (rc < kalman_tol || isnan(rc)) { status = 422; *t_fail = t; goto done; }
+            np_inv(k, Fs, iFt, work, piv);                               /* iFt = inv(F / ss) / ss */
+            for (bint i = 0; i < k * k; i++) iFt[i] = iFt[i] / ss[i];
+            for (bint r = 0; r < k; r++) for (bint c = 0; c < k; c++) iF[(bint)t * pp * pp + di[r] * pp + di[c]] = iFt[r * k + c];
+            MMT(mm, mm, k, Pt, ZZ, Y1);                                  /* PZI = P[t] @ ZZ.T @ iFt */
+            MM(mm, k, k, Y1, iFt, PZI);
+            MV(mm, k, PZI, vt, tm);                                      /* atilde[t] = a[t] + PZI @ vt */
+            for (bint i = 0; i < mm; i++) att[i] = at[i] + tm[i];
+            MM(mm, mm, k, T, PZI, Y2);                                   /* L[t] = T - T @ PZI @ ZZ */
+            MM(mm, k, mm, Y2, ZZ, Y3);
+            for (bint i = 0; i < nn; i++) Lt[i] = T[i] - Y3[i];
+            MM(mm, mm, mm, T, Pt, M);                                    /* P[t+1] = T @ P[t] @ L[t].T + QQ */
+            MMT(mm, mm, mm, M, Lt, W);
+            for (bint i = 0; i < nn; i++) Pn[i] = W[i] + QQ[i];
+        }
+        MV(mm, mm, T, att, an);                                          /* a[t+1] = T @ atilde[t] */
+        for (bint i = 0; i < mm; i++) aK[i * S + t + 1] = an[i];         /* aK[0, :, t+1] = a[t+1] */
+        const double *Pf = Pn;
+        for (int j = 0; j < nk; j++) {
+            if (want_PK) {
+                if (j > 0) {                                             /* Pf = T @ Pf @ Tt + QQ */
+                    MM(mm, mm, mm, T, Pf, M);
+                    MMT(mm, mm, mm, M, T, W);
+                    for (bint i = 0; i < nn; i++) Pfb[i] = W[i] + QQ[i];
+                    Pf = Pfb;
+                }
+                for (bint i = 0; i < nn; i++) PK[((bint)j * nn + i) * S + t + 1 + j] = Pf[i];
+            }
+            if (j > 0) {                                                 /* aK[j, :, t+1+j] = T @ aK[j-1, :, t+j] */
+                np_matmul(mm, mm, 1, T, mm, 1, aK + (bint)(j - 1) * mm * S + t + j, S, 0, tm);
+                for (bint i = 0; i < mm; i++) aK[((bint)j * mm + i) * S + t + 1 + j] = tm[i];
+            }
+        }
+    }
+done:
+    free(buf); free(piv); free(di);
+    return status;
+}
+
+/* Backward pass of _smoother_multivariate for t = smpl-1 .. d (r[smpl], N[smpl] given): r, N (if want_V),
+ * alphahat, etahat (QRt: ne x mm) and V (if want_V). */
+void pydyn_smoother_bwd(int mm_, int pp_, int ne_, int smpl, int d, int want_V, const double *Z,
+                        const unsigned char *obs, const double *iF, const double *v, const double *L, const double *a,
+                        const double *P, const double *QRt, double *r, double *N, double *alphahat, double *etahat,
+                        double *V)
+{
+    bint mm = mm_, pp = pp_, ne = ne_, nn = mm * mm, pq = pp > 0 ? pp : 1;
+    double *buf = (double *)malloc(sizeof(double) * (pq * pq + 2 * mm * pq + 3 * nn + 3 * mm + pq + 4));
+    double *iFt = buf, *ZZ = iFt + pq * pq, *X1 = ZZ + mm * pq, *Z1 = X1 + mm * pq;
+    double *X = Z1 + nn, *Z2 = X + nn, *y1 = Z2 + nn, *y2 = y1 + mm, *y3 = y2 + mm, *vd = y3 + mm;
+    int64_t *di = (int64_t *)malloc(sizeof(int64_t) * pq);
+    for (int t = smpl - 1; t >= d; t--) {
+        const double *Lt = L + t * nn, *Pt = P + t * nn, *at = a + (bint)t * mm;
+        const double *rn = r + (bint)(t + 1) * mm;
+        double *rt = r + (bint)t * mm;
+        double *Nt = want_V ? N + t * nn : NULL;
+        const double *Nn = want_V ? N + (bint)(t + 1) * nn : NULL;
+        bint k = 0;
+        for (bint i = 0; i < pp; i++) if (obs[(bint)t * pp + i]) di[k++] = i;
+        if (k == 0) {
+            MTV(mm, mm, Lt, rn, y2);                                    /* r[t] = L[t].T @ r[t+1] */
+            memcpy(rt, y2, sizeof(double) * mm);
+            if (want_V) {                                               /* N[t] = L[t].T @ N[t+1] @ L[t] */
+                MTM(mm, mm, mm, Lt, Nn, X);
+                MM(mm, mm, mm, X, Lt, Z2);
+                memcpy(Nt, Z2, sizeof(double) * nn);
+            }
+        } else {
+            for (bint i = 0; i < k; i++) memcpy(ZZ + i * mm, Z + di[i] * mm, sizeof(double) * mm);
+            for (bint i = 0; i < k; i++) {
+                vd[i] = v[(bint)t * pp + di[i]];
+                for (bint j = 0; j < k; j++) iFt[i * k + j] = iF[(bint)t * pp * pp + di[i] * pp + di[j]];
+            }
+            MTM(mm, k, k, ZZ, iFt, X1);                                 /* r[t] = ZZ.T @ iFt @ v + L.T @ r[t+1] */
+            MV(mm, k, X1, vd, y1);
+            MTV(mm, mm, Lt, rn, y2);
+            for (bint i = 0; i < mm; i++) rt[i] = y1[i] + y2[i];
+            if (want_V) {                                               /* N[t] = ZZ.T @ iFt @ ZZ + L.T @ N[t+1] @ L */
+                MM(mm, k, mm, X1, ZZ, Z1);
+                MTM(mm, mm, mm, Lt, Nn, X);
+                MM(mm, mm, mm, X, Lt, Z2);
+                for (bint i = 0; i < nn; i++) Nt[i] = Z1[i] + Z2[i];
+            }
+        }
+        MV(mm, mm, Pt, rt, y3);                                         /* alphahat[t] = a[t] + P[t] @ r[t] */
+        for (bint i = 0; i < mm; i++) alphahat[(bint)t * mm + i] = at[i] + y3[i];
+        MV(ne, mm, QRt, rt, etahat + (bint)t * ne);                     /* etahat[t] = QRt @ r[t] */
+        if (want_V) {                                                   /* V[t] = P[t] - P[t] @ N[t] @ P[t] */
+            MM(mm, mm, mm, Pt, Nt, X);
+            MM(mm, mm, mm, X, Pt, Z2);
+            for (bint i = 0; i < nn; i++) V[t * nn + i] = Pt[i] - Z2[i];
+        }
+    }
+    free(buf); free(di);
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Simulation from perturbation rules (simulate.py simulate_batch), orders 1 and 2, R paths at once. The rule matrices
+ * are passed as the views numpy multiplies by (ghx.T etc.: pointer and strides in elements, any layout), so every
+ * product is numpy's. Order 1:
+ *   out[:, t, ov] = ys[ov] + (x @ ghx.T + shocks[:, t] @ ghu.T);  x = out[:, t, sv] - ys[sv]
+ * Order 2 (cst = ys[ov] + 0.5 * ghs2):
+ *   quad = 0.5 * (kr(xq, xq) @ ghxx.T) + 0.5 * (kr(u, u) @ ghuu.T) + kr(xq, u) @ ghxu.T   (xq = x1 if pruning else x)
+ *   out[:, t, ov] = cst + x @ ghx.T + u @ ghu.T + quad;  pruning: x1 = (x1 @ ghx.T + u @ ghu.T)[:, ipred]
+ * shocks: R x T x ne (C-contiguous); x0: R x nx; out: R x T x n. */
+typedef struct { const double *p; bint s0, s1; } view;
+
+static void kr(bint R, bint na, const double *a, bint sa, bint nb, const double *b, bint sb, double *out)
+{   /* row-wise Kronecker product: out[r, i*nb + j] = a[r, i] * b[r, j] */
+    for (bint r = 0; r < R; r++)
+        for (bint i = 0; i < na; i++)
+            for (bint j = 0; j < nb; j++) out[(r * na + i) * nb + j] = a[r * sa + i] * b[r * sb + j];
+}
+
+void pydyn_simulate(int order, int pruning, int R_, int T_, int n_, int nx_, int ne_, const double *ys_ov,
+                    const double *ys_sv, const double *cst, const int64_t *ov, const int64_t *sv, const int64_t *ipred,
+                    const double *gx, int64_t gx0, int64_t gx1, const double *gu, int64_t gu0, int64_t gu1,
+                    const double *gxx, int64_t gxx0, int64_t gxx1, const double *guu, int64_t guu0, int64_t guu1,
+                    const double *gxu, int64_t gxu0, int64_t gxu1, const double *shocks, const double *x0, double *out)
+{
+    bint R = R_, T = T_, n = n_, nx = nx_, ne = ne_;
+    bint big = R * (nx * nx + ne * ne + nx * ne + 1);
+    double *buf = (double *)malloc(sizeof(double) * (2 * R * nx + 7 * R * n + big + 1));
+    double *x = buf, *x1 = x + R * nx, *X = x1 + R * nx, *U = X + R * n, *Q1 = U + R * n, *Q2 = Q1 + R * n;
+    double *Q3 = Q2 + R * n, *X1 = Q3 + R * n, *S = X1 + R * n, *K = S + R * n;
+    memcpy(x, x0, sizeof(double) * R * nx);
+    memcpy(x1, x0, sizeof(double) * R * nx);
+    for (bint t = 0; t < T; t++) {
+        const double *u = shocks + t * ne;                     /* rows: stride T*ne */
+        bint su = T * ne;
+        np_matmul(R, nx, n, x, nx, 1, gx, gx0, gx1, X);
+        np_matmul(R, ne, n, u, su, 1, gu, gu0, gu1, U);
+        if (order == 1) {
+            for (bint i = 0; i < R * n; i++) S[i] = X[i] + U[i];
+            for (bint r = 0; r < R; r++) {
+                double *o = out + (r * T + t) * n;
+                for (bint j = 0; j < n; j++) o[ov[j]] = ys_ov[j] + S[r * n + j];
+            }
+        } else {
+            const double *xq = pruning ? x1 : x;
+            kr(R, nx, xq, nx, nx, xq, nx, K);
+            np_matmul(R, nx * nx, n, K, nx * nx, 1, gxx, gxx0, gxx1, Q1);
+            kr(R, ne, u, su, ne, u, su, K);
+            np_matmul(R, ne * ne, n, K, ne * ne, 1, guu, guu0, guu1, Q2);
+            kr(R, nx, xq, nx, ne, u, su, K);
+            np_matmul(R, nx * ne, n, K, nx * ne, 1, gxu, gxu0, gxu1, Q3);
+            for (bint r = 0; r < R; r++) {
+                double *o = out + (r * T + t) * n;
+                for (bint j = 0; j < n; j++) {
+                    bint i = r * n + j;
+                    double quad = (0.5 * Q1[i] + 0.5 * Q2[i]) + Q3[i];
+                    o[ov[j]] = ((cst[j] + X[i]) + U[i]) + quad;
+                }
+            }
+            if (pruning) {
+                np_matmul(R, nx, n, x1, nx, 1, gx, gx0, gx1, X1);
+                for (bint r = 0; r < R; r++)
+                    for (bint i = 0; i < nx; i++) x1[r * nx + i] = X1[r * n + ipred[i]] + U[r * n + ipred[i]];
+            }
+        }
+        for (bint r = 0; r < R; r++) {
+            const double *o = out + (r * T + t) * n;
+            for (bint i = 0; i < nx; i++) x[r * nx + i] = o[sv[i]] - ys_sv[i];
+        }
+    }
+    free(buf);
+}
+
+/* moments.py baxter_king_filter: out[t - K] = w @ y[t - K:t + K + 1] for t = K .. T-K-1; y: T x nv,
+ * w: 2K+1, out: (T - 2K) x nv. */
+void pydyn_bk_filter(int T_, int nv_, int K_, const double *w, const double *y, double *out)
+{
+    bint T = T_, nv = nv_, K = K_, L = 2 * K + 1;
+    for (bint t = K; t < T - K; t++)
+        np_matmul(1, L, nv, w, 0, 1, y + (t - K) * nv, nv, 1, out + (t - K) * nv);
+}
+
+/* estimation.py _conditional_minus_loglik (dsge_conditional_likelihood_1.m), the loop over periods:
+ *   eps = Ytild[:, t] - Ttild @ S;  S = T @ S + R @ eps;  if t >= pre: u = iQc @ eps; llik[t] = cst - 0.5 * (u @ u)
+ * Ytild: pp x smpl; Ttild: pp x n; T: n x n; R: n x pp; Lq: rr x rr C-contiguous with iQc = Lq.T (rr = pp);
+ * llik: smpl (written for t >= pre, left as given otherwise). */
+void pydyn_conditional_lik(int pp_, int n_, int smpl_, int pre, const double *Ytild, const double *Ttild,
+                           const double *T, const double *R, const double *Lq, double cst, double *llik)
+{
+    bint pp = pp_, n = n_, smpl = smpl_;
+    double *buf = (double *)malloc(sizeof(double) * (3 * n + 3 * pp + 2));
+    double *S = buf, *tS = S + n, *Re = tS + n, *tp = Re + n, *eps = tp + pp, *u = eps + pp;
+    for (bint i = 0; i < n; i++) S[i] = 0.0;
+    for (bint t = 0; t < smpl; t++) {
+        MV(pp, n, Ttild, S, tp);
+        for (bint i = 0; i < pp; i++) eps[i] = Ytild[i * smpl + t] - tp[i];
+        MV(n, n, T, S, tS);
+        MV(n, pp, R, eps, Re);
+        for (bint i = 0; i < n; i++) S[i] = tS[i] + Re[i];
+        if (t >= pre) {
+            MTV(pp, pp, Lq, eps, u);
+            llik[t] = cst - 0.5 * np_dot(pp, u, 1, u, 1);
+        }
+    }
+    free(buf);
+}
+
+/* For the tests: numpy's A @ B through np_matmul (strides in elements). */
+void pydyn_test_matmul(int64_t m, int64_t n, int64_t p, const double *A, int64_t am, int64_t an, const double *B,
+                       int64_t bn, int64_t bp, double *C)
+{
+    np_matmul(m, n, p, A, am, an, B, bn, bp, C);
+}
