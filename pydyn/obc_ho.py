@@ -110,7 +110,7 @@ class CubatureFailure(OBCError):
             advice.append((f"(c) undecided: the integer programme did not settle the point in {limit:g} s, or found a regime sequence that fails OccBin's test; "
                            if limit > 0 else
                            "(c) undecided: the active-set search and the linear-programme checks left the point open and the integer search is off "
-                           "(`cubature_milp_time_limit=0`, the default), or no regime sequence passes OccBin's test; ")
+                           "(`cubature_milp_time_limit=0`, the default of the regime formulation), or no regime sequence passes OccBin's test; ")
                           + "try a (larger) `cubature_milp_time_limit`, e.g. 0.1 (this cannot make a point worse; it is much slower and on the models measured settles almost none)")
         advice.append("`cubature_undecided_period_tolerance` is the share of a period's relevant points that may be (b) or (c) and dropped (`cubature_undecided_tolerance` "
                       "is the share over the whole run); "
@@ -118,7 +118,7 @@ class CubatureFailure(OBCError):
         msg = (f"cubature: {'at least ' if lower_bound else ''}{n_failed} of {n_relevant} relevant perturbed points "
                f"({n_points} in total) have no usable solution: a={a} b={b} c={c}"
                + (f"; cubature_failure_tolerance={tolerance:g}" if tolerance else "")
-               + (f"; period limit cubature_undecided_period_tolerance={undecided_tolerance:g}" if undecided_tolerance else "; strict (an undecided tolerance is 0)") + ". " + " ".join(advice))
+               + (f"; period limit cubature_undecided_period_tolerance={undecided_tolerance:g}" if undecided_tolerance else "; strict (an undecided tolerance is 0)") + ". " + ". ".join(advice) + ".")
         super().__init__(msg, status)
         self.n_failed, self.lower_bound, self.n_relevant, self.n_points = n_failed, lower_bound, n_relevant, n_points
         self.counts, self.n_active_set_failed, self.tolerance, self.advice = dict(counts), n_active_set_failed, tolerance, advice
@@ -171,7 +171,7 @@ class HigherOrderNews:
 
     def __init__(self, model, order=2, horizon=40, check_ahead=40, params=None, Sigma_e=None,
                  cubature=False, periods_of_uncertainty=16, qmc_level=11, regions="all", taper=True, seed=0, pruning_cutoff=0.01,
-                 max_cubature_dimension=128, cubature_milp_time_limit=0.0, cubature_failure_tolerance=0.0, m_diagnostic="s",
+                 max_cubature_dimension=128, cubature_milp_time_limit=None, cubature_failure_tolerance=0.0, m_diagnostic="s",
                  obc_formulation="auto", cubature_undecided_tolerance=0.005, cubature_undecided_min_points=3,
                  cubature_undecided_period_tolerance=None, cubature_undecided_run_start=RUN_START):
         """Defaults when ``cubature`` is on: the full quasi-Monte Carlo average (``regions="all"``) over 2^(qmc_level+1) - 1 = 4,095
@@ -179,8 +179,9 @@ class HigherOrderNews:
         ``regions=k`` remain options.
 
         Failed cubature points (a perturbed path with no usable solution) are of three kinds: (a) PROVEN no solution, (b) the news horizon is too
-        short, (c) undecided (the active-set search and the linear-programme checks left the point open and the integer programme was not run -- the default,
-        ``cubature_milp_time_limit=0`` -- or hit ``cubature_milp_time_limit`` seconds, or found no usable sequence).  A period
+        short, (c) undecided (the active-set search and the linear-programme checks left the point open and the integer programme was not run
+        (``cubature_milp_time_limit=0``; the default of the regime formulation), or hit ``cubature_milp_time_limit`` seconds (default of this LCP class: 0.1; the
+        integer search of this class is complete, so a finished search without a solution is a proof, class (a)), or found no usable sequence).  A period
         is acceptable iff  n_a <= cubature_failure_tolerance * n_rel  and
         n_a + n_b + n_c <= max(cubature_failure_tolerance * n_rel, u),  with n_rel the number of relevant points of the period and
         u = max(cubature_undecided_period_tolerance * n_rel, cubature_undecided_min_points) (``cubature_undecided_period_tolerance``: default
@@ -228,7 +229,7 @@ class HigherOrderNews:
         self.pruning_cutoff, self.max_cubature_dimension = pruning_cutoff, int(max_cubature_dimension)
         self.pou, self.qmc_level, self.regions, self.taper, self.seed = (int(periods_of_uncertainty), int(qmc_level),
                                                                          regions, bool(taper), seed)
-        self.milp_time_limit = float(cubature_milp_time_limit)
+        self.milp_time_limit = 0.1 if cubature_milp_time_limit is None else float(cubature_milp_time_limit)    # LCP formulation: 0.1 s (its integer search is complete and can prove (a))
         self.failure_tolerance = float(cubature_failure_tolerance)
         if not 0.0 <= self.failure_tolerance < 1.0:
             raise ValueError("cubature_failure_tolerance must be in [0, 1)")
@@ -484,7 +485,7 @@ class HigherOrderNews:
         diagnosis NewsOBC reports as 'horizon_too_short'. It does NOT establish that a longer horizon has a solution (that needs
         M and the gap path for a longer horizon, which are not built for perturbed points), nor, in the LP case, that the
         complementarity conditions can be met on the first n_s rows (LP feasibility is necessary, not sufficient).
-        cls 'c': undecided: the LP checks leave the point open and ``cubature_milp_time_limit`` is 0 (default: no integer search), or the MILP hit its time limit (shared by all MILP calls for this point).
+        cls 'c': undecided: the LP checks leave the point open and ``cubature_milp_time_limit`` is 0 (no integer search; default of the regime formulation), or the MILP hit its time limit (shared by all MILP calls for this point).
         The LP is tried first (about 1-2 ms); the MILP is reached only for points whose LP is feasible."""
         nb, T, n_s = self.news, self.T, self.nws
         N = nb.Mo.shape[0]
@@ -496,7 +497,7 @@ class HigherOrderNews:
         s_full = self._lp_gap(p, slice(0, N)) if s_head is not None else None
         if s_full is not None and s_full > tol:
             return None, "b"
-        if self.milp_time_limit <= 0:                                # default: the integer search is skipped, the point is undecided
+        if self.milp_time_limit <= 0:                                # limit 0: the integer search is skipped, the point is undecided
             return None, "c"
         hz = sorted({max(1, T // 4), max(1, T // 2), T})
         t_end = time.perf_counter() + self.milp_time_limit

@@ -18,7 +18,7 @@ There are three different reasons, and they mean different things.
 |---|---|---|---|
 | (a) | `a`, *proven no solution* | A proof shows that no solution exists at all for this path, whatever regimes you try within the horizon. For the regime formulation only a linear-programme proof counts. For the fast (LCP) method an integer search that finishes without finding a solution also counts, because for that class the search is complete. | The model has states, which agents give weight to through the shocks they expect, from which **no equilibrium exists**. This is a property of the model or its calibration (typically an expectations trap: no way to meet the constraint and the equations together). |
 | (b) | `b`, *horizon too short* | The bound would still be binding when the news horizon (`horizon`, default 40 periods) ends, so the problem has not been solved for long enough. | A numerical limit: a longer horizon may fix it (this is not guaranteed). |
-| (c) | `c`, *undecided* | The solver did not find a solution and could not prove there is none: the integer search ran out of its time limit (`cubature_milp_time_limit`), or it found a pattern of binding periods that fails the model's own binding test. | Typically a knife-edge path in the far tail, where the answer depends on rounding-sized differences. Not evidence of anything about the model. |
+| (c) | `c`, *undecided* | The solver did not find a solution and could not prove there is none: the integer search was not run (the default for the regime formulation, `cubature_milp_time_limit=0`: it settled almost no point in the measurements, and it dominated the run time), or ran out of its time limit, or found a pattern of binding periods that fails the model's own binding test. | Typically a knife-edge path in the far tail, where the answer depends on rounding-sized differences. Not evidence of anything about the model. |
 
 Only (a) is *established*. (b) and (c) mean "the solver gave up", not "there is no solution".
 
@@ -30,42 +30,70 @@ says so, evaluated on the path in levels. That is the same solution OccBin would
 number for them, one that OccBin would not accept. (The differences between the two formulations on approximate-class models are discussed in docs/OBC_ESTIMATION.md.)
 
 ## What happens by default
+Two limits apply to the points of kind (b) and (c), a **whole-run** limit that is tight and a **per-period** limit that is looser:
+
 | situation | default | why |
 |---|---|---|
 | a point of kind (a) in a period | **error** (`CubatureFailure`), at once | A proven absence of equilibrium is information about the model. Averaging over the remaining paths would hide it and give a number that looks like an answer. |
-| points of kind (b) or (c) in a period | **dropped**, if there are at most 0.5% of that period's relevant points, and in any case up to 3 points; **error** above that | They are not proven to have no solution; they are numerical tail points. A few of them should not stop a long simulation. |
+| points of kind (b) or (c) in one period | **dropped**, if there are at most 2% of that period's relevant points, and in any case up to 3 points; **error** above that (`scope="period"`) | They are not proven to have no solution; they are numerical tail points. One bad period (a spike in the tail) should not stop a long simulation, but a period in which a large part of the points fail is not a usable average. |
+| points of kind (b) or (c) in the whole simulation | the share of all relevant points of the run that were dropped must stay **at most 0.5%** (and in any case up to 3 points); **error** above that (`scope="run"`) | The total is what biases averages and moments of a simulation. The error is raised after the period in which the share first exceeds the limit, but only once the run has 20,000 relevant points (a few periods for most models, 45 to 60 for NKM), so that the first periods, with few points, cannot trip it; and in any case at the end of every simulation. |
 | the dropped points | the average is taken over the remaining points (the sum of the answers divided by all points minus the dropped ones) | |
 | after the simulation | **one warning** with the totals | So that you notice. |
+| an error in the middle of a run | the periods completed so far are **not lost**: `error.partial` holds the results (the same dictionary `simulate` returns) of the periods before the failing period (for an error of the whole-run limit: up to and including the period in which it was exceeded) | A long run that fails in period 900 still gives its first 899 periods. |
 
-The floor of 3 points exists because a period can have only a few hundred relevant points: 0.5% of 279 is 1.4, so two failures in one period (0.7%) would otherwise stop the run although the failures are rare overall.
-Measured on the NKM model with 100 periods (level 11): 26 of 70,412 relevant points (0.04%) fail, spread over 20 periods, never more than 3 in a period.
+Either tolerance set to 0 makes the rule strict again (any failed point is an error at once); the per-period limit follows the whole-run limit by default (2%, or four times the whole-run limit if that is larger), so relaxing the whole-run limit relaxes both.
+
+The floor of 3 points exists because a period can have only a few hundred relevant points (NKM has a median of about 180): 2% of 40 is 0.8, so one failure in such a period (2.5%) would otherwise stop a run although the failures are rare overall.
+Measured on the NKM model, 5,000 periods at the estimated shock size (level 11): 0.041% of 3.2 million relevant points fail, in 1,032 periods, never more than 3 in a period when the period has more than 40 relevant points; no period exceeds the per-period limit and the whole-run share never exceeds 0.061% from the first 3,000 relevant points on.
+
+Measured over long runs (level 11, 4,095 points, order 2; shocks at the estimated or calibrated size and at twice that; (b)+(c) points as a share of relevant points; "periods above" = periods that would have exceeded a per-period limit of 0.5% / 1% / 2% / 3% with the floor of 3 points):
+
+| model (formulation) | periods; shocks | whole-run share (a / b / c) | per-period share: median / 95th / 99th pct / max | periods above 0.5% / 1% / 2% / 3% | running whole-run share |
+|---|---|---|---|---|---|
+| NKM (regime) | 5,000; 1x | 0 / 0 / 0.041% | 0 / 0.52% / 1.2% / 5.6% | 1 / 0 / 0 / 0 | 0.03% to 0.05% after 50 periods, never above 0.061% once 3,000 relevant points are in |
+| NKM | 5,000; 2x | 0 / 0 / 0.025% | 0 / 0.25% / 1.4% / 6.3% | 1 / 0 / 0 / 0 | never above 0.073% once 1,000 relevant points are in |
+| constructed two-constraint approximate model `zlb2m` (regime) | 3,000; 1x | 0 / 0 / 0.004% | 0 / 0 / 0.13% / 0.31% | 0 / 0 / 0 / 0 | 0.004% to 0.011% after 20,000 relevant points |
+| the same | 3,000; 2x | 0 / 0 / 0.006% | 0 / 0 / 0.18% / 0.43% | 0 / 0 / 0 / 0 | 0.000% to 0.007% after 20,000 relevant points |
+| exact two-constraint `obc_zlb2` (fast method) | 4,000; 1x | 0 / 0.21% / 0 | 0.20% / 0.34% / 0.49% / 1.2% | 37 / 1 / 0 / 0 | 0.17% to 0.22% |
+| the same | 4,000; 2x | 0 / 0.33% / 0 | 0.20% / 0.78% / 1.7% / 6.8% | 418 / 113 / 34 / 8 | 0.19% to 0.38%; within 0.1 points of its final value after 30 periods |
+| `bf` (regime, multi-equation) | 1,500; 1x | 0 / 0 / 0.50% | 0.44% / 0.76% / 1.1% / 63% | 560 / 20 / 7 / 2 | 0.32% to 1.4% after 20,000 relevant points (one period in which 63% of the points fail raises the running share to 1.4%) |
+| the same | 1,000; 2x | 0 / 0 / 0.57% | 0.37% / 0.72% / 1.2% / 78% | 269 / 13 / 7 / 6 | 0.27% to 0.60% after 20,000 relevant points |
+
+Reading: ordinary approximate-class models (NKM and the constructed models) use 1% to 10% of the 0.5% whole-run limit and never trip the per-period limit. A per-period limit of 0.5% would have stopped `obc_zlb2` (37 of 4,000 periods) although
+its total is 0.2%; with 2% it does not. `bf` is the one model of these that does not run through at the defaults: it fails in one period in which most points fail (that is a failing period, not a spike), and its total of
+0.5% to 0.6% sits at the limit.
 
 ## Reading the warning and the results
-Example (NKM, default settings, 100 periods, level 11):
+Example (NKM, default settings, 300 periods, level 11):
 
-    cubature: 26 of 70412 relevant perturbed points (0.037%) were dropped in 20 of 100 periods (by class: a=0 proven no solution,
-    b=0 horizon too short, c=26 undecided; largest share in one period 1.00%; allowed: 0.5% of a period's relevant points, never fewer than 3).
-    Classes (b) and (c) are tail points that the solver could not settle: they are NOT proven to have no solution. The remaining points are
-    reweighted by 1/(points - dropped), which biases the average slightly towards benign states. To reduce them: a longer `horizon` for (b);
-    a larger `cubature_milp_time_limit` for (c). `cubature_undecided_tolerance=0` makes any failed point an error. See docs/OBC_CUBATURE_FAILURES.md.
+    cubature: 71 of 142985 relevant perturbed points (0.050%) were dropped in 57 of 300 periods (by class: a=0 proven no solution,
+    b=0 horizon too short, c=71 undecided). Whole run: (b)+(c) share 0.050% against the limit 0.5%; largest share in one period 2.44% against
+    the limit 2% of the period's relevant points (never fewer than 3 points). Classes (b) and (c) are tail points that the solver could not
+    settle: they are NOT proven to have no solution. The remaining points are reweighted by 1/(points - dropped), which biases the average
+    slightly towards benign states. To reduce them: a longer `horizon` for (b); a positive `cubature_milp_time_limit` for (c).
+    `cubature_undecided_tolerance=0` makes any failed point an error. See docs/OBC_CUBATURE_FAILURES.md.
 
-"largest share in one period 1.00%" is one point out of 100 relevant points in a period with few relevant points: allowed by the floor of 3. Read the totals: a total share below about 0.1% is the normal level for approximate-class models;
-a share of several tenths of a per cent in every period (the `bf` test model shows 0.4%) means the model sits closer to the edge and you may want to raise the tolerance consciously or inspect it.
+"largest share in one period 2.44%" is one point out of 41 relevant points in a period with few relevant points: allowed by the floor of 3. Read the whole-run share: below about 0.1% is the normal level for approximate-class models (NKM 0.04%, a two-constraint approximate model 0.004%);
+the exact two-constraint test model `zlb2` has 0.2% to 0.3% (all kind (b), a few points in every period); the `bf` test model sits at 0.5% to 0.6% (see the table below) and, at the default limits, will stop a long run: relax the tolerances consciously or inspect the model.
 
-`simulate` returns, per period: `relevant` (number of relevant points), `dropped` (total dropped), and `dropped_a`, `dropped_b`, `dropped_c` (by kind); the solver object keeps totals in
+`simulate` returns, per period: `relevant` (number of relevant points), `dropped` (total dropped), and `dropped_a`, `dropped_b`, `dropped_c` (by kind), and the running totals `run_relevant` (relevant points so far), `run_dropped_bc` ((b)+(c) points dropped so far) and `run_share` (their ratio, the quantity the whole-run limit tests); the solver object keeps totals in
 `stats["relevant_points"]`, `stats["dropped_points"]`, `stats["dropped_periods"]`, `stats["class_a"]`, `stats["class_b"]`, `stats["class_c"]`.
 
 ## The consequences of dropping points
 Dropped points are tail points: paths with large shocks in which the bound would have bound hard. Removing them and renormalising gives slightly *too little* weight to bad states, so the average is biased a little towards benign
 states (the wedge you get is slightly too small). How large is the effect? Measured (regime formulation, simulation of 100 / 60 periods, level 11, all in the units of the model's variables, maximum over periods and variables):
 
-| model | dropped points | effect of the cubature itself | noise from the choice of points (sign patterns of the quasi-random points; standard deviation / range) | difference if dropped points counted as zero instead of renormalising | difference to the fast LCP method | difference with a 5 s time limit (settles more points) |
+| model (shock size) | dropped points | effect of the cubature itself | noise from the choice of points (sign patterns of the quasi-random points; standard deviation / range) | difference if dropped points counted as zero instead of renormalising (as share of the cubature effect / of the noise standard deviation) | difference to the fast LCP method | difference with the former 0.1 s integer-search limit |
 |---|---|---|---|---|---|---|
-| NKM | 26 of 70,412 (0.04%) | 0.098 | 0.0022 / 0.0073 | 1.9e-5 | 2.1e-4 | 1.8e-15 (no point is settled) |
-| constructed approximate model (`nkocc`, mismatch 0.5%) | 47 of 87,161 (0.05%) | 0.030 | 0.00043 / 0.0013 | 2.2e-5 | 2.6e-4 | 0 |
+| NKM (estimated) | 26 of 70,412 (0.037%) | 0.098 | 0.0022 / 0.0073 | 1.9e-5 (0.019% / 0.9%) | 2.1e-4 | 1.8e-15 (no point is settled) |
+| NKM (twice the shocks) | 45 of 164,605 (0.027%) | 0.313 | 0.0020 / 0.0068 | 2.0e-4 (0.064% / 9.8%) | 1.5e-4 | 3.6e-15 |
+| constructed two-constraint approximate model (`zlb2m`, mismatch 0.1%; estimated) | 7 of 94,938 (0.007%) | 0.0036 | 2.6e-5 / 8.0e-5 | 6.3e-7 (0.017% / 2.4%) | 1.5e-6 | 0 |
+| the same, twice the shocks | 7 of 142,129 (0.005%) | 0.0063 | 2.6e-5 / 8.1e-5 | 1.7e-6 (0.027% / 6.5%) | 1.3e-6 | 0 |
+| constructed approximate model (`nkocc`, mismatch 0.5%; earlier measurement, 5 s limit) | 47 of 87,161 (0.05%) | 0.030 | 0.00043 / 0.0013 | 2.2e-5 | 2.6e-4 | 0 |
 
-So the effect of dropping is about a hundredth of the noise of the integration itself and about a thousandth to a ten-thousandth of the cubature effect. If failures were 5% instead of 0.05% the bias would be roughly 100 times larger
-(the effect is proportional to the share dropped); that is why the tolerance exists.
+At the shares measured (at most 0.04%) the effect of dropping is 0.02% to 0.06% of the cubature effect and 1% to 10% of the integration noise. The effect is proportional to the share dropped (assumed; the linear scaling was not tested by
+forcing more failures). At the whole-run limit of 0.5% it would then be about 0.3% to 3% of the cubature effect and about 0.1 to 7 times the noise standard deviation in these four cases. That is why 0.5% is the tight end of what a default
+should allow: above it the bias is no longer small against the integration noise.
 
 **Raising instead.** With `cubature_undecided_tolerance=0` the simulation stops at the first period with a failed point (on NKM at level 11, period 4). Nothing is biased, but long simulations of approximate-class models are not possible
 (on NKM 20 of 100 periods have at least one failing point). Use it to find out where the failures are, not for production runs.
@@ -73,20 +101,22 @@ So the effect of dropping is about a hundredth of the noise of the integration i
 ## Changing the settings
 | setting | default | effect | when you would change it |
 |---|---|---|---|
-| `cubature_undecided_tolerance` | 0.005 | Share of a period's relevant points of kind (b) or (c) that may be dropped (floor `cubature_undecided_min_points`=3). 0 = any failed point is an error. | 0 for a strict check or to find the failing periods; 0.01 to 0.02 for models with a regularly larger share (the `bf` model had up to 0.96% in a period, 0.4% overall in a 15-period test). |
-| `cubature_undecided_min_points` | 3 | Floor on the number of dropped points per period. | Rarely. |
-| `cubature_failure_tolerance` | 0.0 | Share of relevant points of **any** kind that may be dropped, including kind (a). With a positive value a period is acceptable if the (a) points are at most this share *and* all failed points are at most the larger of this share and the undecided allowance. | Only to drop proven-no-solution points *knowingly*, for example to see how widespread they are. Risky: the answer you get is an average over the part of the state space in which an equilibrium exists. |
+| `cubature_undecided_tolerance` | 0.005 | **Whole run**: share of all relevant points of the simulation of kind (b) or (c) that may be dropped (never fewer than `cubature_undecided_min_points`=3 points). Tested after every period once the run has `cubature_undecided_run_start` relevant points, and at the end of every simulation. 0 = any failed point is an error. | 0 for a strict check or to find the failing periods; 0.01 for a model that sits at 0.5% to 1% (the `bf` test model: 0.50% to 0.57% over 1,000 to 1,500 periods) once you have looked at where the points fail. |
+| `cubature_undecided_period_tolerance` | 0.02 (None: the larger of 0.02 and four times the whole-run tolerance) | **Per period**: share of one period's relevant points of kind (b) or (c) that may be dropped (floor `cubature_undecided_min_points`=3). 0 = any failed point is an error. | When a single period (not the total) stops the run: a few periods of a long run have 2% to 5% failing (`zlb2` at twice the estimated shocks: 34 of 4,000 periods above 2%). A period in which most points fail (`bf`: 63% in one period of 1,500; 78% at twice the shocks) should not be waved through. |
+| `cubature_undecided_run_start` | 20000 | Relevant points the run must have accumulated before the running share is tested; shorter runs are tested once, at the end. | Rarely; raise it if you want the test to wait for more evidence. |
+| `cubature_undecided_min_points` | 3 | Floor on the number of dropped points, per period and for the whole run. | Rarely. |
+| `cubature_failure_tolerance` | 0.0 | Share of relevant points of **any** kind that may be dropped, including kind (a). With a positive value a period is acceptable if the (a) points are at most this share *and* all failed points are at most the larger of this share and the per-period undecided allowance; the whole-run limit is likewise at least this share. | Only to drop proven-no-solution points *knowingly*, for example to see how widespread they are. Risky: the answer you get is an average over the part of the state space in which an equilibrium exists. |
 | `horizon` (and `check_ahead`) | 40 | Longer horizon removes kind (b) points; costs time. | When the warning shows b > 0 (the `borrcon` test model shows only kind (b): 1654 of 30,689 relevant points at horizon 40, level 9, whatever the time limit). |
-| `cubature_milp_time_limit` | 0.1 s per point | Time the integer search may spend on one point. A longer limit can only move points from (c) to *solved*, (a) or (b); it never makes a point worse. | Measured with limits from 0.02 s to 1 s on NKM, a constructed model, `borrcon` and `bf` (level 9): the classification is the same from 0.05 s on; a longer limit settled one point of 75 on `bf` and none elsewhere, and made `bf` six times slower (281 to 1736 ms per period at level 9) and the two-constraint model five-fold. Raise it if you want to be sure; it costs time, not accuracy. (On NKM and the constructed model a 5 s limit also left every dropped point unsettled.) |
+| `cubature_milp_time_limit` | 0 (regime formulation: the integer search is skipped; a point that the active-set search and the linear-programme checks leave open is kind (c) at once); 0.1 s per point for the fast (LCP) method | Time the integer search may spend on one point; 0 = skip. A longer limit can only move points from (c) to *solved*, (a) or (b); it never makes a point worse. | Measured at level 11 on NKM, several constructed approximate models, `bf`, the exact models `nk`, `zlb2` and `borrcon`: the classification at 0 is the same as at 0.1 s everywhere except `bf`, where one point of 40,928 relevant (139 failing) is solved at 0.1 s (changing the path by 1.2e-5), and `borrcon` (fast method) where 2 of 4,458 move from (b) to (c). Skipping makes NKM 1.9 times faster (38 to 20 ms per period), `bf` 15 times (1,419 to 94 ms) and the two-constraint approximate model with mismatch 1% three times (138 to 44 ms). A short positive limit (0.02 s) is not a substitute: on `borrcon` it turned one point into class (a), which raises. Set 0.1 (or more) if you want the integer search to be tried. |
 | `qmc_level` | 11 | Number of points, 2^(level+1) - 1. Fewer points: faster, noisier. | Level 9 for exploration. |
 
 ## Worked example 1: NKM (Dynare's `occest_nkm.mod`), approximate class
 Run the default: you get the warning above and the run completes. Run with `cubature_undecided_tolerance=0`:
 
-    CubatureFailure: cubature: at least 2 of 279 relevant perturbed points (4095 in total) have no usable solution: a=0 b=0 c=2; cubature_undecided_tolerance=0 ...
-    (c) undecided: the integer programme did not settle the point in 0.1 s, or found a regime sequence that fails OccBin's test; try a larger `cubature_milp_time_limit` ...
+    CubatureFailure: cubature: 1 of 406 relevant perturbed points (4095 in total) have no usable solution: a=0 b=0 c=1; strict (an undecided tolerance is 0).
+    (c) undecided: the active-set search and the linear-programme checks left the point open and the integer search is off (`cubature_milp_time_limit=0`, the default of the regime formulation), or no regime sequence passes OccBin's test; ...
 
-Interpretation: two paths out of 279 relevant ones in that period could not be settled. They are not proven to have no solution; with a longer time limit the answer for them does not change (5 s: still undecided), so they
+Interpretation: one path out of 406 relevant ones in that period (period 4) could not be settled. They are not proven to have no solution; with a longer time limit the answer for them does not change (5 s: still undecided), so they
 are knife-edge paths that OccBin's own iteration does not settle either. Dropping them changes the simulated path by about 2e-5, far below the integration noise.
 
 ## Worked example 2: Smets-Wouters model with a lower bound (the repository's `sw` test model), multi-equation
@@ -110,7 +140,7 @@ In short: a proven failure stops the run, as in DynareOBC. The other two kinds a
 | Undecided | Rare with its defaults: it solves only at one average path per period (one region) and its integer search has no time limit. If it happens: error | Dropped within the limits, counted, warned; error above the limits |
 | Escape hatch | `IgnoreBoundFailures`: the whole period's answer is replaced by the previous period's | Raise the limits. Only the failed points are dropped; the rest of the period's answer is kept |
 
-We meet undecided points because cubature here averages over every relevant path by default, including tail paths, where DynareOBC's default of one region solves only at their average (and so prices almost no risk of the bound). The limits are being revised (December 2026): a tight limit over the whole run (provisionally 0.5% of relevant points) and a looser one per period (provisionally 2%, never fewer than 3 points), so that a single tail spike does not stop a long simulation while the total that drives bias stays small. The reasoning, and every other difference from DynareOBC, is in docs/OBC_DYNAREOBC_DIFFERENCES.md.
+We meet undecided points because cubature here averages over every relevant path by default, including tail paths, where DynareOBC's default of one region solves only at their average (and so prices almost no risk of the bound). The limits (December 2026) are a tight limit over the whole run (0.5% of relevant points) and a looser one per period (2%, never fewer than 3 points), so that a single tail spike does not stop a long simulation while the total that drives bias stays small. The integer search is off by default in the regime formulation. The reasoning, and every other difference from DynareOBC, is in docs/OBC_DYNAREOBC_DIFFERENCES.md.
 
 ## The existence diagnostic works one way
 The package can show that no solution exists (kind (a)). It cannot show that one *does* exist: a point of kind (c) or a path the solver happens to solve is not evidence that the model has an equilibrium at the neighbouring states.

@@ -29,7 +29,7 @@ class HigherOrderRegime(HigherOrderNews):
 
     def __init__(self, model, order=2, horizon=40, check_ahead=40, params=None, Sigma_e=None,
                  cubature=False, periods_of_uncertainty=16, qmc_level=11, regions="all", taper=True, seed=0, pruning_cutoff=0.01,
-                 max_cubature_dimension=128, cubature_milp_time_limit=0.0, cubature_failure_tolerance=0.0, m_diagnostic=False,
+                 max_cubature_dimension=128, cubature_milp_time_limit=None, cubature_failure_tolerance=0.0, m_diagnostic=False,
                  obc_formulation="regime", milp_time_limit=None, cubature_undecided_tolerance=0.005, cubature_undecided_min_points=3,
                  cubature_undecided_period_tolerance=None, cubature_undecided_run_start=RUN_START):
         from .korder import k_order
@@ -65,7 +65,7 @@ class HigherOrderRegime(HigherOrderNews):
         self.pruning_cutoff, self.max_cubature_dimension = pruning_cutoff, int(max_cubature_dimension)
         self.pou, self.qmc_level, self.regions, self.taper, self.seed = (int(periods_of_uncertainty), int(qmc_level), regions,
                                                                          bool(taper), seed)
-        self.milp_time_limit = float(cubature_milp_time_limit)
+        self.milp_time_limit = 0.0 if cubature_milp_time_limit is None else float(cubature_milp_time_limit)   # default: no integer search inside cubature
         self.failure_tolerance = float(cubature_failure_tolerance)
         if not 0.0 <= self.failure_tolerance < 1.0:
             raise ValueError("cubature_failure_tolerance must be in [0, 1)")

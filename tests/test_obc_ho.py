@@ -303,7 +303,7 @@ def test_cubature_defaults(nkm):
     m, _ = nkm
     h = HigherOrderNews(m, order=2, cubature=True)
     assert h.regions == "all" and h.qmc_level == 11 and h.xi.shape[1] == 2 ** 12 - 1
-    assert h.failure_tolerance == 0.0 and h.milp_time_limit == 0.0
+    assert h.failure_tolerance == 0.0 and h.milp_time_limit == 0.1
     assert HigherOrderNews(m, order=2).cubature is False
 
 
@@ -406,7 +406,7 @@ def test_milp_time_limit_gives_undecided_class(borrcon):
 def test_milp_time_limit_zero_skips_the_integer_search(borrcon):
     """Default ``cubature_milp_time_limit=0``: a point the active set and the LP checks leave open is class (c) at once, without an integer programme."""
     m, S = borrcon
-    h = HigherOrderNews(m, order=2, horizon=32, check_ahead=32, cubature=True, qmc_level=5, m_diagnostic=False)
+    h = HigherOrderNews(m, order=2, horizon=32, check_ahead=32, cubature=True, qmc_level=5, m_diagnostic=False, cubature_milp_time_limit=0)
     assert h.milp_time_limit == 0.0
     q = _qs(m, S[:3], 32)[0]
     idx = h._relevant_points(q)
