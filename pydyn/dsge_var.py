@@ -46,10 +46,11 @@ def sample_moments(data, nlag):
     return Y.T @ Y, Y.T @ X, X.T @ X
 
 
-def minus_loglik(T, R, Q, mf, constant, lam, nobs, nlag, moments, qz_criterium, complex_threshold=1e-15):
+def minus_loglik(T, R, Q, mf, constant, lam, nobs, nlag, moments, qz_criterium, complex_threshold=1e-15, extras=None):
     """Minus the DSGE-VAR log likelihood (``dsge_var_likelihood.m`` without the prior). Returns
     ``(lik, code, penalty)``: ``code`` is Dynare's info(1) when the likelihood is not defined
-    (51: weight below (k + n) / T, 52 or 53: a covariance matrix is not positive definite), else 0."""
+    (51: weight below (k + n) / T, 52 or 53: a covariance matrix is not positive definite), else 0.
+    ``extras`` (a dict) receives dsge_var_likelihood.m's ``PHI_tilde``, ``SIGMA_u_tilde`` and ``iXX`` outputs."""
     from .kalman import lyapunov_symm
     mYY, mYX, mXX = moments
     n = len(mf)
@@ -88,6 +89,8 @@ def minus_loglik(T, R, Q, mf, constant, lam, nobs, nlag, moments, qz_criterium, 
         if not ok:
             return np.inf, 52, pen
         S = S / (TT * (1 + lam))
+        if extras is not None:
+            extras.update(PHI_tilde=t2 @ t1.T, SIGMA_u_tilde=S, iXX=t2)
         j = np.arange(1, n + 1)
         prodlng1 = np.sum(gammaln(0.5 * ((1 + lam) * TT - k + 1 - j)))
         prodlng2 = np.sum(gammaln(0.5 * (lam * TT - k + 1 - j)))
@@ -105,6 +108,8 @@ def minus_loglik(T, R, Q, mf, constant, lam, nobs, nlag, moments, qz_criterium, 
         lik = TT * (np.log(np.linalg.det(SIGMA_u_star)) + n * np.log(2 * np.pi)
                     + np.trace(iS @ (mYY - (mYX @ PHI_star).T - mYX @ PHI_star + PHI_star.T @ mXX @ PHI_star) / TT))
         lik = 0.5 * lik
+        if extras is not None:
+            extras.update(PHI_tilde=PHI_star, SIGMA_u_tilde=SIGMA_u_star, iXX=iGXX)
     if np.isinf(lik):
         return np.inf, 50, 0.1
     if np.isnan(lik):

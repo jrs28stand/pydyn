@@ -53,11 +53,9 @@ class PosteriorAnalysisMixin:
         """PosteriorIRF('posterior', ...): oo_.PosteriorIRF.dsge.{Mean, Median, Var, deciles, HPDinf, HPDsup}.<variable>_<shock>."""
         from .posterior import irf_at, moments_along_draws, irf_shocks as _irf_shocks, _iround
         R = _R()
-        if self.opt_flag("dsge_var"):
-            raise R.ResultsError("estimation: bayesian_irf with dsge_var (the DSGE-VAR IRFs draw inverse-Wishart numbers) "
-                                 "is not supported by pydyn.dynare()")
-        if int(self.opt("order", 1) or 1) != 1:
-            raise R.ResultsError("estimation: bayesian_irf at order > 1 is not supported by pydyn.dynare()")
+        dvar = self.opt_flag("dsge_var")
+        if int(self.opt("order", 1) or 1) != 1 and not self.model.linear:
+            raise R.ResultsError(f"estimation: bayesian_irf at order > 1 is not supported by pydyn.dynare() (order={self.opt('order')!r})")
         self._post_sampler_ok(mc, "bayesian_irf")
         m = self.model
         periods = int(self.opt("irf", 0) or 0) or 40
@@ -83,6 +81,8 @@ class PosteriorAnalysisMixin:
                     stock[k] = irf_at(est, theta, periods, relative, shocks, variables)
         except Exception as exc:
             raise R.ResultsError(f"estimation: PosteriorIRF :: Dynare is unable to solve the model ({exc}) with sample posterior") from None
+        if dvar:
+            stock_v = self._dsge_var_irf_draws(est, params, periods, len(variables))
         mom = moments_along_draws(stock[:, :, :, shocks], mcs)
         stats = {k: R.rstruct(f"oo_.PosteriorIRF.dsge.{k}") for k in ("Mean", "Median", "Var", "deciles", "HPDinf", "HPDsup")}
         for a, i in enumerate(shocks):
@@ -98,8 +98,92 @@ class PosteriorAnalysisMixin:
         dsge.update(stats)
         top = R.rstruct("oo_.PosteriorIRF")
         top["dsge"] = dsge
+        if dvar:                                  # PosteriorIRF.m: oo_.PosteriorIRF.bvardsge, named by the first nvar observables
+            momv = moments_along_draws(stock_v[:, :, :len(variables), :][:, :, :, shocks], mcs)
+            vstats = {k: R.rstruct(f"oo_.PosteriorIRF.bvardsge.{k}") for k in ("Mean", "Median", "Var", "deciles", "HPDinf", "HPDsup")}
+            for a, i in enumerate(shocks):
+                for j, v in enumerate(variables):
+                    name = f"{v}_{m.exo_names[i]}"
+                    vstats["Mean"][name] = R.col(momv["mean"][:, j, a])
+                    vstats["Median"][name] = R.col(momv["median"][:, j, a])
+                    vstats["Var"][name] = R.col(momv["variance"][:, j, a])
+                    vstats["deciles"][name] = R.mat(momv["deciles"][:, :, j, a].T)
+                    vstats["HPDinf"][name] = R.col(momv["hpd_inf"][:, j, a])
+                    vstats["HPDsup"][name] = R.col(momv["hpd_sup"][:, j, a])
+            bv = R.rstruct("oo_.PosteriorIRF.bvardsge")
+            bv.update(vstats)
+            top["bvardsge"] = bv
         self.set_oo("PosteriorIRF", top)
         self.fig_posterior_irf(mom, shocks, variables, periods)
+
+    def _dsge_var_irf_draws(self, est, params, periods, nvar):
+        """The DSGE-VAR half of PosteriorIRF_core1.m: per posterior draw an inverse-Wishart draw of the VAR's covariance matrix
+        and a matrix-normal draw of its coefficients (until the companion matrix is stationary), rotated by the DSGE's impact
+        matrix; returns (draws, periods, observables, shocks) from the shared random stream, in Dynare's order."""
+        R = _R()
+        m = self.model
+        nl = int(self.opt("dsge_varlag", 4))
+        nvobs, nexo = len(m.varobs), len(m.exo_names)
+        nlv = nl * nvobs
+        npe = nlv + 1                                         # the VAR always has a constant
+        comp0 = np.diag(np.ones(nvobs * (nl - 1)), -nvobs)
+        out = np.zeros((len(params), periods, nvobs, nexo))
+        obs_decl = np.array([m._ie[v] for v in m.varobs], int)
+        rng = self.rng
+        for k, theta in enumerate(params):
+            try:
+                est._dsge_var_minus_loglik(np.asarray(theta, float))
+            except Exception as exc:
+                raise R.ResultsError(f"estimation: PosteriorIRF :: the DSGE-VAR likelihood is not defined at a posterior draw "
+                                     f"({exc})") from None
+            d = est.last_dsge_var
+            PHI, SIGu, iXX, w = d["PHI_tilde"], d["SIGMA_u_tilde"], d["iXX"], d["weight"]
+            if not np.isfinite(w):
+                raise R.ResultsError("estimation: bayesian_irf with an infinite dsge_prior_weight is not supported by pydyn.dynare()")
+            nobs = d["nobs"]
+            dpw = int(np.floor(nobs * (1 + w)))
+            sinv = np.linalg.cholesky(np.linalg.inv(SIGu * nobs * (w + 1)))   # lower factor; Dynare's chol() is the upper one
+            comp = comp0.copy()
+            explosive = True
+            while explosive:
+                # rand_inverse_wishart(nvobs, dpw - npe, chol(inv(SIGMAu*nobs*(w+1))))
+                X = rng.randn((dpw - npe, nvobs)) @ sinv.T
+                _, S, Vt = np.linalg.svd(X, full_matrices=False)
+                V = Vt.T
+                G = (V * (1.0 / S ** 2)[None, :]) @ V.T
+                # rand_matrix_normal(npe, nvobs, PHI, chol(SIGMAu_draw)', chol(iXX)')
+                Lg, Lx = np.linalg.cholesky(G), np.linalg.cholesky(iXX)
+                B2 = np.kron(Lg, Lx) @ rng.randn(npe * nvobs)
+                PHI_d = B2.reshape((npe, nvobs), order="F") + PHI
+                comp[:nvobs, :] = PHI_d[:nlv, :].T
+                explosive = bool(np.any(np.abs(np.linalg.eigvals(comp)) > 1.000000001))
+            if np.any(d["Q"] < 0):
+                raise R.ResultsError("estimation: bayesian_irf with dsge_var and negative shock covariances is not supported "
+                                     "by pydyn.dynare() (Dynare takes the elementwise square root of Sigma_e)")
+            Atheta = d["Hs"] @ np.sqrt(d["Q"])                    # ghu*sqrt(M_.Sigma_e), sqrt elementwise
+            A0 = Atheta[obs_decl, :]
+            Qm, Rm = np.linalg.qr(A0.T, mode="complete")
+            neg = np.flatnonzero(np.diag(Rm) < 0)
+            Qm[:, neg] = -Qm[:, neg]                              # qr2.m
+            SIGtrOM = np.linalg.cholesky(G) @ Qm.T
+            P = np.eye(nlv)
+            irfs = np.zeros((periods, nvobs * nexo))
+            irfs[0] = (P[:nvobs, :nvobs] @ SIGtrOM).ravel(order="F")
+            for t in range(1, periods):
+                P = comp @ P
+                irfs[t] = (P[:nvobs, :nvobs] @ SIGtrOM).ravel(order="F")
+            tmp = np.zeros((periods, nvobs))
+            last = nvobs
+            for j in range(nvobs * nexo):
+                if irfs[:, j].max() - irfs[:, j].min() > 1e-10:
+                    if j >= tmp.shape[1]:
+                        tmp = np.hstack([tmp, np.zeros((periods, j + 1 - tmp.shape[1]))])
+                    tmp[:, j] = irfs[:, j]
+            if tmp.shape[1] != nvobs * nexo:
+                raise R.ResultsError("estimation: PosteriorIRF :: the DSGE-VAR responses of the last shock are constant (Dynare "
+                                     "stops with a reshape error here)")
+            out[k] = tmp.reshape((periods, nvobs, nexo), order="F")
+        return out
 
     # ------------------------------------------------------------------ moments_varendo
     def _moments_varendo(self, est, mc, var_list, B):

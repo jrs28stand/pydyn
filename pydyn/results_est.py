@@ -86,9 +86,18 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     fk[:, p, :] = sub
                 self.set_oo("FilteredVariablesKStepAhead", R.mat(fk))
                 if fv is not None:
+                    if sel is not None:         # PK(steps, saved, saved, :) permuted in both variable dimensions like aK
+                        sub = fv[:, dec, :, :][:, :, dec, :]
+                        fv = np.empty_like(sub)
+                        fv[:, p[:, None], p[None, :], :] = sub
                     self.set_oo("FilteredVariablesKStepAheadVariances", R.mat(fv))
-            if self.opt_flag("filter_decomposition"):
-                self.refuse("oo_", ["FilteredVariablesShockDecomposition"], "filter_decomposition is not computed by pydyn")
+            if self.opt_flag("filter_decomposition") and res.FilteredVariablesShockDecomposition is not None:
+                fd = res.FilteredVariablesShockDecomposition        # (steps, n_endo, shocks, T + max step), declaration order
+                if sel is not None:                                  # the saved variables, permuted like aK
+                    sub = fd[:, dec, :, :]
+                    fd = np.empty_like(sub)
+                    fd[:, p, :, :] = sub
+                self.set_oo("FilteredVariablesShockDecomposition", R.mat(fd))
         s = R.rstruct("oo_.SmoothedShocks")
         for v in m.exo_names:
             s[v] = R.col(res.SmoothedShocks[v])
@@ -112,9 +121,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                                                                  or self.opt("filter_step_ahead")):
             raise R.ResultsError("estimation: selected_variables_only with the posterior smoother or filtered variables "
                                  "(the saved-variable subset of the posterior draws) is not supported by pydyn.dynare()")
-        if self.opt_flag("filter_covariance") or self.opt_flag("smoothed_state_uncertainty"):
-            raise R.ResultsError("estimation: selected_variables_only with filter_covariance or smoothed_state_uncertainty "
-                                 "is not supported by pydyn.dynare() (the covariance arrays of the restricted state space)")
+        if self.opt_flag("smoothed_state_uncertainty"):
+            raise R.ResultsError("estimation: selected_variables_only with smoothed_state_uncertainty is not supported by "
+                                 "pydyn.dynare() (the covariance arrays of the restricted state space)")
 
     def _selected_variables(self):
         """options_.selected_variables_only (dynare_estimation_init.m): the variables of the estimation / calib_smoother
@@ -293,6 +302,17 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self._refuse_unfaithful_smoother()
         if not m.estimated_entries():
             return self._estimation_without_parameters(st)
+        smc = self.opt("posterior_sampler_options.posterior_sampling_method", None) in ("hssmc", "dsmh")
+        if smc and self.opt("mode_file", None):
+            raise R.ResultsError("estimation: mode_file with an SMC sampler is not supported by pydyn.dynare()")
+        if smc:
+            for key in ("bayesian_irf", "moments_varendo", "smoother", "filtered_vars", "dsge_var"):
+                if self.opt_flag(key):
+                    raise R.ResultsError(f"estimation: {key} with an SMC sampler (hssmc, dsmh) is not supported by pydyn.dynare() "
+                                         "(the posterior analyses of the particles)")
+            if self.opt("filter_step_ahead", None) or int(self.opt("forecast", 0) or 0) > 0:
+                raise R.ResultsError("estimation: filter_step_ahead / forecast with an SMC sampler (hssmc, dsmh) is not "
+                                     "supported by pydyn.dynare()")
         old_dr = self.oo_.get("dr")                  # what a preceding check / stoch_simul left
         try:
             with warnings.catch_warnings():
@@ -320,6 +340,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     out_ = (theta < est.lb) | (theta > est.ub)
                     theta[out_] = est.prior.p1[out_]
                     mc_, mode_file = 0, None
+                if smc:
+                    # dynare_estimation_1.m: issmc -> options_.mode_compute = 0 (no optimiser), mh_replic = 0, load_mh_file = false
+                    mc_ = 0
                 if int(mc_) != 0 or mode_file:
                     mode = est.mode(mode_compute=int(mc_), rng=self.rng)
                     theta = mode.x
@@ -358,8 +381,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             if self.opt_flag("mode_check.status"):
                 self._mode_check(est, mode.x)
         # dynare_estimation_1.m returns right after the smoother when mode_compute=0 and there is no mode file: no MCMC
-        early = mode is None
-        if mh_replic > 0 and not early and est.prior.is_bayesian:       # dynare_estimation_1.m: any(pshape>0) && mh_replic
+        early = mode is None and not smc
+        if (mh_replic > 0 or smc) and not early and est.prior.is_bayesian:       # dynare_estimation_1.m: any(pshape>0) && mh_replic
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
@@ -397,10 +420,12 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if mh_prior_start:              # set_all_parameters(xparam1) at the prior mode: M_ changes, oo_.dr does not
             _apply_theta(theta_final)
             theta = theta_final
-        if mc is not None:
+        if mc is not None and not smc:
             self._mcmc_diagnostics(est, mc)
             self._set_metropolis(est, mc)
             self.fig_prior_posterior(est)
+        elif mc is not None:
+            self._set_metropolis_smc(mc)
         if mc is not None:
             self._posterior_analysis(est, mc, st_vars, st)
         if particle:
@@ -665,6 +690,12 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         """After the chains (dynare_estimation_1.m): set_number_of_subdraws, then PosteriorIRF and compute_moments_varendo,
         each drawing its sub-sample from the shared stream before the smoother and forecasts do."""
         R = _R()
+        if hasattr(mc, "log_marginal_density"):         # SMC: set_number_of_subdraws.m counts the particles; the analyses are refused
+            sub = self.opt("sub_draws", None)
+            n = mc.particles.shape[0]
+            self.set_options("sub_draws", np.float64(min(float(self.opt("posterior_max_subsample_draws", 1200)), n)
+                                                     if sub is None else int(sub)))
+            return
         B, too_many = self._number_of_subdraws(mc)
         if B == 0:
             return
@@ -1417,7 +1448,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         marginal density. Returns the posterior mean vector."""
         from .posterior import posterior_statistics, modified_harmonic_mean
         R = _R()
-        stats = posterior_statistics(mc, est, drop=est.options.get("mh_drop"))
+        smc = hasattr(mc, "log_marginal_density")
+        if smc:         # GetAllPosteriorDraws.m: all the particles (no burn-in), as one chain
+            mc_smc, mc = mc, mc.as_mcmc()
+        stats = posterior_statistics(mc, est, drop=0.0 if smc else est.options.get("mh_drop"))
         self._posterior_stats = stats
         for field, vals in (("posterior_mean", stats.mean), ("posterior_hpdinf", stats.hpd_inf),
                             ("posterior_hpdsup", stats.hpd_sup), ("posterior_median", stats.median),
@@ -1435,6 +1469,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if isinstance(md, Struct):
             new.update(md)
         md = new
+        if smc:         # dynare_estimation_1.m: oo_.MarginalDensity.hssmc / .dsmh; marginal_density.m is not called
+            md[mc_smc.method] = _F(float(mc_smc.log_marginal_density))
+            self.set_oo("MarginalDensity", md)
+            return np.asarray(stats.mean, float)
         try:
             mhm = float(modified_harmonic_mean(mc, drop=est.options.get("mh_drop")).value)
         except np.linalg.LinAlgError:
@@ -1442,6 +1480,25 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         md["ModifiedHarmonicMean"] = _F(mhm)
         self.set_oo("MarginalDensity", md)
         return np.asarray(stats.mean, float)
+
+    def _set_metropolis_smc(self, mc):
+        """oo_.posterior.metropolis.{mean, Variance} of an SMC sampler (GetPosteriorMeanVariance.m): the mean and the
+        covariance of the final particles, both divided by their number."""
+        R = _R()
+        P = np.asarray(mc.particles, float).T
+        n = P.shape[1]
+        mean = P.sum(axis=1) / n
+        dm = P - mean[:, None]
+        post = self.oo_.get("posterior")
+        met = R.rstruct("oo_.posterior.metropolis")
+        met["mean"] = R.col(mean)
+        met["Variance"] = R.mat(dm @ dm.T / n)
+        new = R.rstruct("oo_.posterior")
+        if isinstance(post, Struct):
+            new.update(post)
+        post = new
+        post["metropolis"] = met
+        self.set_oo("posterior", post)
 
     def _set_metropolis(self, est, mc):
         """oo_.posterior.metropolis.{mean, Variance} as GetPosteriorMeanVariance.m computes them: chain after chain and
@@ -1483,6 +1540,31 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self.set_oo("posterior", post)
 
     # ------------------------------------------------------------------ functional forms
+    def fn_perfect_foresight_problem(self, args, nargout):
+        """``res = perfect_foresight_problem(y, y0, yT, exogenousvariables, params, steadystate, periods, M_, options_)``: the
+        residuals of the stacked perfect-foresight problem (Dynare's mex of that name; the model is the one being run, whose
+        dynamic equations it evaluates with the given parameters and steady state). The Jacobian output is not provided."""
+        from .perfect_foresight import _Stacked
+        R = _R()
+        if len(args) != 9:
+            raise Unsupported("perfect_foresight_problem(y, y0, yT, exogenousvariables, params, steadystate, periods, M_, "
+                              "options_) needs its nine arguments", "results")
+        if nargout > 1:
+            raise Unsupported("perfect_foresight_problem: the Jacobian output is not provided by pydyn", "results")
+        y, y0, yT, X, params, ss, periods = (np.asarray(farr(a), float) for a in args[:7])
+        m = self.model
+        lag, lead = int(m.info["maximum_lag"]), int(m.info["maximum_lead"])
+        if lag > 1 or lead > 1:
+            raise Unsupported("perfect_foresight_problem: models with more than one lag or lead", "results")
+        n, T = m.n_endo, int(periods.ravel()[0])
+        y, y0, yT = y.ravel(order="F"), y0.ravel(), yT.ravel()
+        X = np.atleast_2d(X)
+        if y.size != n * T or y0.size != n or yT.size != n or X.shape[0] < T + lag + lead:
+            raise Unsupported("perfect_foresight_problem: the sizes of y, y0, yT or the exogenous variables do not match the "
+                              "model and periods", "results")
+        res, _ = _Stacked(m, params.ravel(), ss.ravel())(y.reshape(T, n), y0, yT, X[lag:lag + T], jac=False)
+        return [R.col(res)]
+
     def fn_mult_elimination(self, args, nargout):
         """``dr = mult_elimination(varlist, M_, options_, oo_)`` (optimal_policy/mult_elimination.m): the decision rule of the
         Ramsey problem with the Lagrange multipliers eliminated, added to oo_.dr as M1..M4 (a table of them is displayed by

@@ -599,7 +599,7 @@ def test_unhonoured_options_are_reported(workdir):
         return out, " | ".join(str(x.message) for x in w if issubclass(x.category, UnsupportedOptionWarning))
 
     res, msg = caught(lambda: smoother.smooth(m))
-    assert "filter_decomposition" in msg
+    assert "filter_decomposition" not in msg            # honoured since pass rf2
     dec, msg = caught(lambda: smoother.shock_decomposition(m, res))
     assert "with_epilogue" in msg and "shock_decomposition options" in msg and "init_state" not in msg
     icd, msg = caught(lambda: smoother.initial_condition_decomposition(m, res))

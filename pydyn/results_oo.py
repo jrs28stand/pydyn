@@ -484,6 +484,8 @@ class CommandsMixin:
                 sdim = int(np.sum(np.abs(eig) < qz))
                 D["sdim"] = _F(sdim)
                 D["edim"] = _F(len(eig) - sdim)
+            if order == 1 and not m.info["maximum_endo_lead"]:         # stochastic_solvers.m: the simplified code of backward models
+                D["full_rank"] = _F(1)
             gx, Gy = ghx[nst + cnt["npred"]:, :], ghx[nst:nst + nsp, :]
             if loglin:
                 yo = ys_dr[order_var].copy()

@@ -40,12 +40,12 @@
   "note": "Dynare's stored oo_.steady_state is not a steady state of the model at the final parameters (estimation/optimizer ended away from where the stored steady state was computed, or initval never solved); its rules, moments, IRFs and likelihood come from that point, so they are not reproducible from the parameters. pydyn's own steady state solves the static model to rounding"
  },
  "estimation/heteroskedastic_shocks/fs2000_het": {
-  "class": "Dynare quirk",
-  "note": "Dynare's stored oo_.steady_state is not a steady state of the model at the final parameters (estimation/optimizer ended away from where the stored steady state was computed, or initval never solved); its rules, moments, IRFs and likelihood come from that point, so they are not reproducible from the parameters. pydyn's own steady state solves the static model to rounding"
+  "class": "Dynare quirk (optimiser end point)",
+  "note": "mode_compute=5 (newrat) ends at a point 1.0e-4 relative from Dynare's (max abs difference of the mode 1.03e-4), the same difference as the sibling files fs2000_het_dates and fs2000_het_sample_restriction, which are partial because their oo_ still holds the log posterior (1209.30655 vs 1209.30656, equal to 4e-6). The last estimation of this file reruns with mode_file and mode_compute=0, so oo_.posterior.optimization.log_density is empty in both programs and the comparison cannot classify the end point; every difference listed (dr.*, steady state, forecast) is the 1e-4 mode difference carried through. The heteroskedastic smoother, filtered and k-step values themselves agree where evaluated at the same parameters (tests/test_refusals_rf2.py::test_univariate_smoother_heteroskedastic_matches_multivariate)"
  },
  "estimation/heteroskedastic_shocks/fs2000_het_corr": {
-  "class": "Dynare quirk",
-  "note": "Dynare's stored oo_.steady_state is not a steady state of the model at the final parameters (estimation/optimizer ended away from where the stored steady state was computed, or initval never solved); its rules, moments, IRFs and likelihood come from that point, so they are not reproducible from the parameters. pydyn's own steady state solves the static model to rounding"
+  "class": "Dynare quirk (optimiser end point)",
+  "note": "mode_compute=5 (newrat) ends 1.4e-4 (max abs) from Dynare's mode, as in the sibling files; the likelihood at the mode is -1209.38670271 (pydyn) vs -1209.38671124 (Dynare), the Laplace marginal density 1166.27051 vs 1166.27016. The final estimation of the file reruns with mode_file and mode_compute=0 (oo_.posterior.optimization.log_density is empty in both), so the comparison cannot classify the end point automatically; the dr.*, steady state and forecast differences are the mode difference carried through. The heteroskedastic univariate smoother with correlated measurement errors (kalman_algo 2 and 4) is checked by tests/test_refusals_rf2.py::test_univariate_smoother_heteroskedastic_matches_multivariate and by the file's own consistency checks among the four filters (the .mod stops with an error if they disagree)"
  },
  "estimation/method_of_moments/RBC/RBC_MoM_prefilter": {
   "class": "Dynare quirk",
@@ -254,5 +254,13 @@
  "optimizers/fs2000_10": {
   "class": "Dynare quirk (optimiser path)",
   "note": "simpsa is ported and follows Dynare's simpsa.m bit for bit on a test function (842 evaluations; unit test). CORRECTION: an earlier version of this note claimed the reference objective was erratic at singular points (143179.74 at evaluation 7); that was an artifact of Octave harness runs without DYNARE_BUILD_DIR (garbage numbers). With the right build directory the objective is a function of the parameters alone. The first divergence from the traced Octave run is at evaluation 677, where the explicit 2x2 determinant of the forecast error variance gave NaN in pydyn and 1685.70 in Octave; a getrf-style determinant moves the path but does not give a match (not adopted: the C kernel is bit-identical to the Python filter by test), and simpsa's random walk diverges from rounding differences of F (about 10 ulp)"
+ },
+ "estimation/hssmc/dsge_base_hssmc": {
+  "class": "Dynare quirk",
+  "note": "SMC on a prior with tau in [0.0001,100]: the Euler-equation term (c^tet (1-l)^(1-tet))^(1-tau)/c reaches 1e13 (one ulp = 2e-3), so whether the analytic steady state passes Dynare's static-residual check (solve_tolf 1e-5) depends on libm pow at the last bit: 43 of 1000 prior particles (e.g. #38, #83) are finite in Dynare (log likelihood -1426.6) and rejected by pydyn, whose rejection (info 19/BK) changes the final ll of the others. Verified: the initial particles agree to 1e-16 with Dynare's (same seeds, 2000+j); with Dynare's own log-likelihoods the first tempering step gives ESS 50.7566, Dynare's printed value, pydyn's likelihoods give 50.06 (53.05 on its own prior draws); everything after resampling then diverges. The sampler itself reproduces Dynare's chain from the same initial particles (tests/test_samplers.py::test_hssmc_matches_dynare)"
+ },
+ "particle/dsge_base_HSSMC": {
+  "class": "Dynare quirk",
+  "note": "SMC on a prior with tau in [0.0001,100]: the Euler-equation term (c^tet (1-l)^(1-tet))^(1-tau)/c reaches 1e13 (one ulp = 2e-3), so whether the analytic steady state passes Dynare's static-residual check (solve_tolf 1e-5) depends on libm pow at the last bit: 43 of 1000 prior particles (e.g. #38, #83) are finite in Dynare (log likelihood -1426.6) and rejected by pydyn, whose rejection (info 19/BK) changes the final ll of the others. Verified: the initial particles agree to 1e-16 with Dynare's (same seeds, 2000+j); with Dynare's own log-likelihoods the first tempering step gives ESS 50.7566, Dynare's printed value, pydyn's likelihoods give 50.06 (53.05 on its own prior draws); everything after resampling then diverges. The sampler itself reproduces Dynare's chain from the same initial particles (tests/test_samplers.py::test_hssmc_matches_dynare)"
  }
 }
