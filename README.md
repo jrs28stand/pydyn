@@ -211,12 +211,25 @@ Python 3.11 or newer, numpy 2.0+, scipy 1.13+ (matplotlib 3.8+ optional, for fig
 ```sh
 pip install .                                  # or: pip install -e .
 korder/build.sh /path/to/dynare-7.2           # optional: orders 2-3 (Dynare's C++ library)
+tools/build_ckernels.sh                        # optional: the compiled kernels (otherwise built on first use)
 export DYNARE_PREPROCESSOR=/path/to/dynare-preprocessor
 ```
 
 The Dynare 7.2 preprocessor binary is required (pydyn reads its JSON output). The k-order library
 is looked up next to the installed package, at `$PYDYN_KORDER_LIB`, or in the source tree's
 `korder/`.
+
+## Compiled kernels (optional, automatic)
+
+The Kalman filter and smoother recursions, first-order simulation and the Baxter-King filter have C
+versions in `pydyn/_ckernels/kalman.c`. They are built on first use with the system C compiler into
+`~/.cache/pydyn` (`$PYDYN_CACHE`), or ahead of time by `tools/build_ckernels.sh`, and give the same
+results as the Python code **bit for bit**: every matrix product goes through numpy's own OpenBLAS with
+the arguments numpy's `@` would use, `inv`/`det` follow `numpy.linalg`, and logarithms are left to numpy
+(`tests/test_ckernels.py` checks exact equality). Without a C compiler, or with a numpy that does not
+ship OpenBLAS (macOS Accelerate builds, conda MKL), pydyn runs the Python code. `PYDYN_CKERNEL=0` forces
+the Python code, `PYDYN_CKERNEL=1` makes a missing kernel an error. Typical gains: 5-10x on
+Metropolis-Hastings estimations, 10-50x on long Kalman smoothers and simulations.
 
 ## The C++ k-order library
 

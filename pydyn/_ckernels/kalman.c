@@ -472,3 +472,28 @@ void pydyn_bk_filter(int T_, int nv_, int K_, const double *w, const double *y, 
     for (bint t = K; t < T - K; t++)
         np_matmul(1, L, nv, w, 0, 1, y + (t - K) * nv, nv, 1, out + (t - K) * nv);
 }
+
+/* estimation.py _conditional_minus_loglik (dsge_conditional_likelihood_1.m), the loop over periods:
+ *   eps = Ytild[:, t] - Ttild @ S;  S = T @ S + R @ eps;  if t >= pre: u = iQc @ eps; llik[t] = cst - 0.5 * (u @ u)
+ * Ytild: pp x smpl; Ttild: pp x n; T: n x n; R: n x pp; Lq: rr x rr C-contiguous with iQc = Lq.T (rr = pp);
+ * llik: smpl (written for t >= pre, left as given otherwise). */
+void pydyn_conditional_lik(int pp_, int n_, int smpl_, int pre, const double *Ytild, const double *Ttild,
+                           const double *T, const double *R, const double *Lq, double cst, double *llik)
+{
+    bint pp = pp_, n = n_, smpl = smpl_;
+    double *buf = (double *)malloc(sizeof(double) * (3 * n + 3 * pp + 2));
+    double *S = buf, *tS = S + n, *Re = tS + n, *tp = Re + n, *eps = tp + pp, *u = eps + pp;
+    for (bint i = 0; i < n; i++) S[i] = 0.0;
+    for (bint t = 0; t < smpl; t++) {
+        MV(pp, n, Ttild, S, tp);
+        for (bint i = 0; i < pp; i++) eps[i] = Ytild[i * smpl + t] - tp[i];
+        MV(n, n, T, S, tS);
+        MV(n, pp, R, eps, Re);
+        for (bint i = 0; i < n; i++) S[i] = tS[i] + Re[i];
+        if (t >= pre) {
+            MTV(pp, pp, Lq, eps, u);
+            llik[t] = cst - 0.5 * np_dot(pp, u, 1, u, 1);
+        }
+    }
+    free(buf);
+}

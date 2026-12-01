@@ -112,6 +112,9 @@ def lib():
     f = L.pydyn_smoother_bwd
     f.restype = None
     f.argtypes = [_i] * 6 + [_dp, _u8] + [_dp] * 6 + [_dp, _vp, _dp, _dp, _vp]
+    f = L.pydyn_conditional_lik
+    f.restype = None
+    f.argtypes = [_i] * 4 + [_dp] * 5 + [_d, _dp]
     f = L.pydyn_bk_filter
     f.restype = None
     f.argtypes = [_i, _i, _i, _dp, _dp, _dp]
@@ -216,3 +219,14 @@ def bk_filter(w, y2, K):
     w, y2 = np.ascontiguousarray(w, float), np.ascontiguousarray(y2, float)
     lib().pydyn_bk_filter(T, nv, K, _p(w), _p(y2), _p(out))
     return out
+
+
+def conditional_lik(Ytild, Ttild, T, R, Lq, cst, pre):
+    """The loop of ``Estimation._conditional_minus_loglik`` (``Lq``: the lower Cholesky factor whose transpose is iQc)."""
+    pp, smpl = Ytild.shape
+    n = T.shape[0]
+    c = lambda x: np.ascontiguousarray(x, dtype=float)
+    arrs = [c(Ytild), c(Ttild), c(T), c(R), c(Lq)]
+    llik = np.zeros(smpl)
+    lib().pydyn_conditional_lik(pp, n, smpl, int(pre), *[_p(x) for x in arrs], float(cst), _p(llik))
+    return llik

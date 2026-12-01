@@ -161,3 +161,28 @@ def test_posterior_moments_batch_matches_per_series():
                     np.testing.assert_array_equal(B[k][t], o[k])
                 np.testing.assert_array_equal(B["hpd"][t], o["hpd"])
                 np.testing.assert_array_equal(B["deciles"][t], o["deciles"])
+
+
+def test_conditional_likelihood_matches_python():
+    from pydyn import estimation
+    rng = np.random.default_rng(8)
+    E = estimation.Estimation.__new__(estimation.Estimation)
+    E._groups = {"cn": [], "cx": []}
+    E.missing = False
+
+    def run(*args):
+        try:
+            return E._conditional_minus_loglik(*args, return_lik=True)
+        except estimation._Rejected as exc:
+            return str(exc)
+    for trial in range(200):
+        n = int(rng.integers(2, 10)); pp = int(rng.integers(1, min(n, 4) + 1)); smpl = int(rng.integers(1, 150))
+        T = _stable(rng, n); R = rng.normal(size=(n, pp)); z = np.sort(rng.choice(n, pp, replace=False))
+        A = rng.normal(size=(pp, pp)); Q = A @ A.T + 0.1 * np.eye(pp)
+        args = (T, R, Q, np.zeros((pp, pp)), z, rng.normal(size=(pp, smpl)), int(rng.integers(0, 4)))
+        r1, r0 = run(*args), _python(run, *args)
+        if isinstance(r0, str):
+            assert r1 == r0
+        else:
+            assert r1[0] == r0[0]
+            np.testing.assert_array_equal(r1[1], r0[1])
