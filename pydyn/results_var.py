@@ -107,7 +107,7 @@ class VarModelMixin:
              f"{self.name}.pac_target_coefficients": self._gen_function("pac_target_coefficients"),
              **{f"{self.name}.{fn}": self._gen_function(fn, lazy=True) for fn in _sub.MODEL_FUNCTIONS},
              "get_ar_ec_matrices": self.fn_get_ar_ec_matrices,
-             "simult_": self.fn_simult_,
+             "simult_": self.fn_simult_, "k_order_simul": self.fn_k_order_simul,
              "get_companion_matrix_legacy": self.fn_get_companion_matrix_legacy}
         return F
 

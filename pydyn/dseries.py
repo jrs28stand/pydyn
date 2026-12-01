@@ -228,8 +228,24 @@ class DSeries:
     def extract(self, patterns):
         cols = []
         for p in patterns:
+            if "@" in p and not any(ch in p for ch in "[]~"):
+                # build_list_of_variables_with_loops.m, one implicit loop: prefix@a,b,c@suffix
+                at = [i for i, ch in enumerate(p) if ch == "@"]
+                if len(at) % 2:
+                    _fail("dseries::extract: (Implicit loops) The number of @ symbols must be even!")
+                if len(at) != 2:
+                    _unsupported("several implicit loops in the names of ds{...}")
+                expr = p[at[0] + 1:at[1]]
+                if "," not in expr:
+                    _fail("dseries::loops: (Implicit loops) Wrong syntax!")
+                for tok in expr.split(","):
+                    cand = p[:at[0]] + tok + p[at[1] + 1:]
+                    if cand not in self.names:
+                        _fail(f"dseries::loops: (Implicit loops) Variable '{cand}' does not exist in dseries object!")
+                    cols.append(self.names.index(cand))
+                continue
             if any(ch in p for ch in "@[]~"):
-                _unsupported("implicit loops, regular expressions and wildcards in the names of ds{...}")
+                _unsupported("regular expressions, wildcards and several implicit loops in the names of ds{...}")
             if p not in self.names:
                 _fail(f"dseries::extract: Variable {p} is unknown in dseries object!")
             cols.append(self.names.index(p))
@@ -520,7 +536,16 @@ def make(args):
     if isinstance(a0, str):
         if HOST is None:
             _unsupported("dseries('file') (reading a file)")
-        return HOST.dseries_read(a0)
+        init = None
+        if len(args) == 2:                 # dseries(file, first date): the date overrides the file's
+            b = args[1]
+            if isinstance(b, str) or (getattr(b, "obj_kind", None) == "dates" and b.ndat == 1):
+                init = as_date(b)
+            else:
+                _unsupported("dseries(file, x) with a second argument other than a date")
+        elif len(args) > 2:
+            _unsupported("dseries(file, ...) with more than two arguments")
+        return HOST.dseries_read(a0, init)
     if isinstance(a0, DSeries):
         return a0.copy()
     from .matlab import Struct as _St

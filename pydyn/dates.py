@@ -194,14 +194,14 @@ def _resolve(path, base_dir=None):
     p = Path(str(path).strip("'\""))
     if not p.is_absolute() and base_dir is not None:
         p = Path(base_dir) / p
-    if p.suffix.lower() not in (".m", ".mat", ".csv"):
-        found = [q for q in (p.with_name(p.name + e) for e in (".m", ".mat", ".csv")) if q.exists()]
+    if p.suffix.lower() not in (".m", ".mat", ".csv", ".xlsx", ".xls"):
+        found = [q for q in (p.with_name(p.name + e) for e in (".m", ".mat", ".csv", ".xls", ".xlsx")) if q.exists()]
         if len(found) == 1:
             p = found[0]
     return p
 
 
-def data_start_date(path, base_dir=None):
+def data_start_date(path, base_dir=None, xls=(None, None)):
     """Date of the first observation of a data file, or None: the first column of a .csv file (as dseries
     writes it), or ``INIT__`` in a .m / .mat file."""
     p = _resolve(path, base_dir)
@@ -215,6 +215,12 @@ def data_start_date(path, base_dir=None):
         if len(rows) > 1 and rows[1] and Date.is_date(rows[1][0].strip()):
             return Date.parse(rows[1][0].strip())
         return None
+    if ext in (".xlsx", ".xls"):
+        from .xlsread import read_xlsx, XlsError
+        try:
+            return read_xlsx(p, *xls)[2]
+        except XlsError:
+            return None
     if ext == ".m":
         m = re.search(r"""^\s*INIT__\s*=\s*['"]([^'"]+)['"]""", p.read_text(errors="replace"), re.M)
         return Date.parse(m.group(1)) if m else None
@@ -242,6 +248,25 @@ def _dseries_default_start(path, base_dir=None):
     return None
 
 
+def _set_time_date(model):
+    """The date of the ``set_time`` statement (options_.initial_period), or None."""
+    st = getattr(model, "options", {}).get("set_time")
+    return Date.parse(st["period"]) if st and st.get("period") else None
+
+
+def _initial_period_of_dataset(model, file_start, file_default, what="the database"):
+    """makedataset.m's treatment of options_.initial_period: a data file without its own initial date (INIT__/FREQ__ or a column
+    of dates) starts at the date of ``set_time``; a file with its own date must not start after it."""
+    sp = _set_time_date(model)
+    if sp is None:
+        return file_start
+    if file_start is None and file_default is not None:         # the file's initial period is the default (1Y)
+        return sp
+    if file_start is not None and sp < file_start:
+        raise DateError(f"makedataset: The date as defined by the set_time command is not consistent with the initial period in {what}!")
+    return file_start
+
+
 def apply_data_command(model, opts, base_dir=None):
     """The ``data`` command (``estimation_data`` statement; Dynare's options_.dataset): ``file``,
     ``first_obs`` / ``last_obs`` (dates, or observation numbers), ``nobs``. Rewrites ``datafile``,
@@ -249,7 +274,10 @@ def apply_data_command(model, opts, base_dir=None):
     Returns the date of the first observation used (None if the file has no dates)."""
     st = [s for s in model.statements if s.get("statementName") == "estimation_data"]
     if not st:
-        start = data_start_date(opts["datafile"], base_dir) if opts.get("datafile") else None
+        xls = (opts.get("xls_sheet"), opts.get("xls_range"))
+        start = data_start_date(opts["datafile"], base_dir, xls) if opts.get("datafile") else None
+        if opts.get("datafile"):
+            start = _initial_period_of_dataset(model, start, _dseries_default_start(opts["datafile"], base_dir))
         if start is not None:
             return start + (int(opts["first_obs"]) - 1)
         return None
@@ -263,7 +291,9 @@ def apply_data_command(model, opts, base_dir=None):
         raise ValueError("data command without a file")
     opts["datafile"] = d["file"]
     start = data_start_date(d["file"], base_dir)
-    dstart = start if start is not None else _dseries_default_start(d["file"], base_dir)
+    default = _dseries_default_start(d["file"], base_dir)
+    start = _initial_period_of_dataset(model, start, default)
+    dstart = start if start is not None else default
 
     def index(v, what):
         v = v[0] if isinstance(v, (list, tuple)) and len(v) == 1 else v

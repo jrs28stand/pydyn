@@ -602,6 +602,19 @@ class CommandsMixin:
                 items[nar + 1] = R.mat(np.ones((m.n_endo, 1)))
             # th_autocovariances gives a column; the pruned state-space moments (order >= 2, pruning) a row
             shape = (1, len(items)) if (pruning and order >= 2) else (len(items), 1)
+            prior = self.oo_.get("gamma_y") if hasattr(self.oo_, "get") else None
+            if pruning and order >= 2 and isinstance(prior, Cell) and prior.items and 1 in prior.shape:
+                # disp_th_moments_pruned_state_space.m assigns oo_.gamma_y{1}, oo_.gamma_y{i+1} (and {ar+2}) one by one into the
+                # cell array a previous stoch_simul left: cells beyond those it sets keep their old values and the old shape
+                merged = list(prior.items)
+                for k, it in enumerate(items):
+                    if k < len(merged):
+                        merged[k] = it
+                    else:
+                        merged.append(it)
+                items = merged
+                shape = prior.shape if len(merged) == len(prior.items) else \
+                    ((1, len(merged)) if prior.shape[0] == 1 else (len(merged), 1))
             self.set_oo("gamma_y", Cell(items, shape))
         if mom.autocorr and (not theoretical or mom.stationary.any()):
             self.set_oo("autocorr", Cell([R.mat(a) for a in mom.autocorr], (1, len(mom.autocorr))))
@@ -940,14 +953,25 @@ class CommandsMixin:
 
     @staticmethod
     def _homotopy_fallback_fields(ds, out):
-        """perfect_foresight_solver.m records the raw simulations of a linearization fallback in
-        oo_.deterministic_simulation.sim1/sim2 (pydyn does not keep their steady states: refused on reading)."""
+        """perfect_foresight_solver.m records the raw simulations of a marginal linearization in
+        oo_.deterministic_simulation.sim1/sim2 (endo_simul, exo_simul, steady_state, exo_steady_state, homotopy_completion_share)."""
+        R = _R()
         if out.get("linearization"):
             ds["homotopy_linearization"] = np.bool_(True)
-        if out.get("sim1") is not None:
-            ds["sim1"] = _ml.Tainted("the raw simulations of a homotopy fallback (sim1) are not stored by pydyn")
-        if out.get("sim2") is not None:
-            ds["sim2"] = _ml.Tainted("the raw simulations of a marginal linearization (sim2) are not stored by pydyn")
+        for key in ("sim1", "sim2"):
+            raw = out.get(key)
+            if raw is None:
+                continue
+            if raw.get("ss") is None:
+                ds[key] = _ml.Tainted(f"the raw simulations of a homotopy fallback ({key}) are not stored by pydyn")
+                continue
+            sub = R.rstruct(f"oo_.deterministic_simulation.{key}")
+            sub["endo_simul"] = R.mat(np.asarray(raw["endo"], float).T)
+            sub["exo_simul"] = R.mat(np.asarray(raw["exo"], float))
+            sub["steady_state"] = R.col(np.asarray(raw["ss"], float))
+            sub["exo_steady_state"] = R.col(np.asarray(raw["xss"], float))
+            sub["homotopy_completion_share"] = _F(float(raw["share"]))
+            ds[key] = sub
 
     def make_paths(self, which):
         """make_ex_.m / make_y_.m on the live oo_: oo_.exo_simul (with the shocks block's temporary shocks) or
@@ -998,20 +1022,46 @@ class CommandsMixin:
     def _set_simulated_time_series(self, first_date):
         """``[oo_, Simulated_time_series] = perfect_foresight_solver(...)``: construct_simulation_dseries.m (a dseries of
         the original endogenous variables and the exogenous variables from first_simulation_period - maximum_lag; the
-        default first period is 1Y).  Not merged with oo_.initval_series, which pydyn.dynare() does not fill."""
+        default first period is 1Y, or, after initval_file, ``oo_.initval_series.dates(1)`` + orig_maximum_lag - 1, and the
+        result is then merged with oo_.initval_series, whose values fill the dates before and after the simulation)."""
         m = self.model
-        ds = None
-        if self.oo_.get("initval_series") is not None and not (
-                isinstance(self.oo_["initval_series"], np.ndarray) and self.oo_["initval_series"].size == 0):
-            self.I.base.vars["Simulated_time_series"] = _ml.Tainted("merged with oo_.initval_series, which pydyn does not fill")
+        init_series = self.oo_.get("initval_series")
+        if init_series is not None and not isinstance(init_series, _ds.DSeries) and not (
+                isinstance(init_series, np.ndarray) and init_series.size == 0):
+            self.I.base.vars["Simulated_time_series"] = _ml.Tainted("oo_.initval_series is not a dseries of pydyn")
             return
+        if isinstance(init_series, np.ndarray):
+            init_series = None
         from .dates import Date
-        first = first_date if first_date is not None else Date(1, 1)
+        if first_date is not None:
+            first = first_date
+        elif init_series is not None:
+            first = init_series.init + (int(m.info.get("orig_maximum_lag", 1)) - 1)
+        else:
+            first = Date(1, 1)
         nor = len(m.orig_endo_names)
         E = np.asarray(farr(self.oo_["endo_simul"]), float)
         X = np.asarray(farr(self.oo_["exo_simul"]), float) if m.n_exo else np.zeros((E.shape[1], 0))
         init = first - m.info["maximum_lag"]
-        ds = _ds.DSeries(np.hstack([E[:nor].T, X]), list(m.orig_endo_names) + list(m.exo_names), init)
+        names = list(m.orig_endo_names) + list(m.exo_names)
+        ds = _ds.DSeries(np.hstack([E[:nor].T, X]), names, init)
+        if init_series is not None:                       # merge(oo_.initval_series{names{:}}, ts)
+            missing = [n for n in names if n not in init_series.names]
+            if missing:
+                raise _R().ResultsError(f"construct_simulation_dseries: oo_.initval_series has no variable {missing[0]}")
+            lo = min(init_series.init, ds.init)
+            hi = max(init_series.init + (init_series.nobs - 1), ds.init + (ds.nobs - 1))
+            n_q = int(hi - lo) + 1
+            order = sorted(names)                           # unique() sorts the names
+            q = np.full((n_q, len(order)), np.nan)
+            for c, n in enumerate(order):
+                k_o, k_p = init_series.names.index(n), names.index(n)
+                o0 = int(init_series.init - lo)
+                q[o0:o0 + init_series.nobs, c] = init_series.data[:, k_o]
+                p0 = int(ds.init - lo)
+                seg = ds.data[:, k_p]                        # the simulation takes precedence where it is not NaN
+                q[p0:p0 + ds.nobs, c] = np.where(np.isnan(seg), q[p0:p0 + ds.nobs, c], seg)
+            ds = _ds.DSeries(q, order, lo)
         self.I.base.vars["Simulated_time_series"] = ds
 
     def _pf_recomputed(self, o, live):

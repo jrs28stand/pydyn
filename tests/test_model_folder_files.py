@@ -55,5 +55,5 @@ def test_paths_outside_the_model_folder_and_shell_functions_are_refused(tmp_path
 
 
 def test_refusal_names_the_function(tmp_path):
-    with pytest.raises(ResultsError, match=r"fopen: file-system, shell or interactive functions are not available"):
-        pydyn.dynare(_mod(tmp_path, "fid = fopen('x.txt', 'w');\n"))
+    with pytest.raises(ResultsError, match=r"dlmread: file-system, shell or interactive functions are not available"):
+        pydyn.dynare(_mod(tmp_path, "x = dlmread('x.txt');\n"))
