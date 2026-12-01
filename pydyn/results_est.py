@@ -1439,6 +1439,47 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self.set_oo("posterior", post)
 
     # ------------------------------------------------------------------ functional forms
+    def fn_mult_elimination(self, args, nargout):
+        """``dr = mult_elimination(varlist, M_, options_, oo_)`` (optimal_policy/mult_elimination.m): the decision rule of the
+        Ramsey problem with the Lagrange multipliers eliminated, added to oo_.dr as M1..M4 (a table of them is displayed by
+        Dynare, which pydyn does not print)."""
+        from scipy import linalg as sla
+        R = _R()
+        if len(args) != 4 or not all(isinstance(a, Struct) for a in args[1:]):
+            raise Unsupported("mult_elimination(varlist, M_, options_, oo_) needs a variable list and the three structs", "results")
+        _, M, o, oo = args
+        dr = oo["dr"].clone() if isinstance(oo["dr"], Struct) else oo["dr"]
+        nst, nsp = int(R.py_value(M["nstatic"])), int(R.py_value(M["nspred"]))
+        ov = np.asarray(farr(dr["order_var"]), float).ravel().astype(int) - 1
+        names = [str(x) for x in M["endo_names"].items] if isinstance(M["endo_names"], Cell) else None
+        if names is None:
+            raise Unsupported("mult_elimination: M_.endo_names is not a cell array", "results")
+        sp = ov[nst:nst + nsp]
+        il = np.array([i for i, k in enumerate(sp) if names[k].startswith("MULT_")], int)
+        nil = np.array([i for i in range(nsp) if i not in set(il)], int)
+        m_nbr, nm_nbr = len(il), len(nil)
+        ghx, ghu = np.asarray(farr(dr["ghx"]), float), np.asarray(farr(dr["ghu"]), float)
+        rows = np.arange(nst, nst + nsp)
+        AA1, AA2 = ghx[:, nil], ghx[:, il]
+        A1, A2, B = ghx[np.ix_(rows, nil)], ghx[np.ix_(rows, il)], ghu[rows, :]
+        A11, A21, A12, A22 = A1[nil, :], A1[il, :], A2[nil, :], A2[il, :]
+        B1, B2 = B[nil, :], B[il, :]
+        Q1, R1 = sla.qr(np.vstack([A12, A22]), mode="full")
+        n1 = int(np.sum(np.abs(np.diag(R1)) > 1e-8))
+        Q1_12, Q1_22 = Q1[:nm_nbr, n1:], Q1[nm_nbr:nm_nbr + m_nbr, n1:]
+        Q2, R2, perm = sla.qr(Q1_22.T, mode="full", pivoting=True)
+        E2 = np.zeros((m_nbr, m_nbr))
+        E2[perm, np.arange(len(perm))] = 1.0
+        n2 = int(np.sum(np.abs(np.diag(R2)) > 1e-8))
+        R2_1 = np.linalg.inv(R2[:n2, :n2])
+        Qn = Q2[:, :n2].T
+        QQ = np.hstack([Q1_12.T, Q1_22.T])
+        M1 = AA1 - AA2 @ E2 @ np.vstack([R2_1 @ Qn @ Q1_12.T, np.zeros((m_nbr - n2, nm_nbr))])
+        M2 = AA2 @ E2 @ np.vstack([R2_1 @ Qn @ QQ @ np.vstack([A11, A21]), np.zeros((m_nbr - n2, len(nil)))])
+        M4 = AA2 @ E2 @ np.vstack([R2_1 @ Qn @ QQ @ np.vstack([B1, B2]), np.zeros((m_nbr - n2, B.shape[1]))])
+        dr["M1"], dr["M2"], dr["M3"], dr["M4"] = R.mat(M1), R.mat(M2), R.mat(ghu), R.mat(M4)
+        return [dr]
+
     def fn_compute_Pinf_Pstar(self, args, nargout):
         """[Pstar, Pinf] = compute_Pinf_Pstar(mf, T, R, Q, qz_criterium[, restrict_columns]) (estimation/compute_Pinf_Pstar.m)."""
         from . import kalman

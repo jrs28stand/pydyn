@@ -8473,3 +8473,58 @@ def _sample_autocovariance(I, a, nout):
         raise MatlabError("sample_autocovariance: q must be smaller than the number of observations")
     ac = np.array([np.dot(d[q:], d[q - k:d.size - k]) for k in range(q + 1)]).reshape(-1, 1) / size
     return [ret(ac), ret(ac / ac[0, 0])][:max(nout, 1)]
+
+
+def _setop_pack(kind, vals, row, empty_shape=None):
+    if kind == "cell":
+        return Cell(vals, (1, len(vals)) if row else (len(vals), 1)) if vals or row else Cell([], (0, 1))
+    v = np.array(vals, float)
+    return ret(v.reshape(1, -1) if row else v.reshape(-1, 1))
+
+
+def _setop_two(name, a):
+    if len(a) not in (2,) or any(isinstance(x, str) and not isinstance(x, Cell) for x in a[2:]):
+        raise Unsupported(f"{name} with options or other than two arguments", "function")
+    ka, xa, ra, ea = _setop_items(a[0], name)
+    kb, xb, rb, eb = _setop_items(a[1], name)
+    if ka == "char" or kb == "char" or (ka != kb and not (ea or eb)):
+        raise Unsupported(f"{name} of char arrays or of values of different kinds", "function")
+    if ea and eb or (ka != kb):
+        raise Unsupported(f"{name} with an empty argument of another kind", "function")
+    return ka, xa, ra, ea, xb, rb, eb, a
+
+
+def _is_row(v):
+    if isinstance(v, Cell):
+        return len(v.shape) == 2 and v.shape[0] == 1
+    x = arrn(v)
+    return x.ndim == 2 and x.shape[0] == 1
+
+
+@bi("setdiff")
+def _setdiff(I, a, nout):
+    """Octave 8.4 setdiff(a, b) of numbers or cellstr: the sorted unique elements of a that are not in b (row if a is a
+    row vector, else column); one output."""
+    if nout > 1:
+        raise Unsupported("setdiff with an index output", "function")
+    kind, xa, ra, ea, xb, rb, eb, _ = _setop_two("setdiff", a)
+    if ea:
+        return a[0] if isinstance(a[0], Cell) else np.zeros((0, 0))
+    bs = set(xb)
+    out = sorted({v for v in xa if v == v} - bs) if kind == "num" else sorted(set(xa) - bs)
+    if kind == "num" and any(v != v for v in xa):
+        raise Unsupported("setdiff with NaN", "function")
+    row = _is_row(a[0])
+    return _setop_pack(kind, out, row)
+
+
+@bi("union")
+def _union(I, a, nout):
+    """Octave 8.4 union(a, b) of numbers or cellstr: the sorted unique elements of both (row if both are row vectors)."""
+    if nout > 1:
+        raise Unsupported("union with index outputs", "function")
+    kind, xa, ra, ea, xb, rb, eb, _ = _setop_two("union", a)
+    if kind == "num" and any(v != v for v in xa + xb):
+        raise Unsupported("union with NaN", "function")
+    out = sorted(set(xa) | set(xb))
+    return _setop_pack(kind, out, _is_row(a[0]) and _is_row(a[1]))

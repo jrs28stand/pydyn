@@ -1,4 +1,5 @@
 """Fixes of the refused acceptance files (docs/REFUSALS.md, pass 'rf')."""
+import os
 import warnings
 from pathlib import Path
 
@@ -144,4 +145,37 @@ m = mean(d); e = d - m; n = length(d) - 2;
 ref = [sum(e(3:7).*e(3:7)); sum(e(3:7).*e(2:6)); sum(e(3:7).*e(1:5))]/n;
 if max(abs(ac - ref)) > 1e-14 || abs(ar(2) - ref(2)/ref(1)) > 1e-14, error('acov'); end
 """)
+    run(f)
+
+
+def test_setdiff_and_union_orientation_as_octave(tmp_path):
+    """Octave 8.4: setdiff(1:5,[2 3]) is the row [1 4 5]; for a column it is a column; union of a row and a column is a column."""
+    f = tmp_path / "sd.mod"
+    f.write_text(AR + """
+a = setdiff(1:5, [2 3]);
+if ~isequal(a, [1 4 5]), error('sd1'); end
+b = setdiff([5;4;3;2;1], [2 3]);
+if ~isequal(b, [1;4;5]), error('sd2'); end
+c = union(1:3, [7;1]);
+if ~isequal(c, [1;2;3;7]), error('un'); end
+d = setdiff({'b','a','c'}, {'a'});
+if ~isequal(d, {'b','c'}), error('sdc'); end
+ee = setdiff(1:3, 1:3);
+if size(ee,1) ~= 1 || size(ee,2) ~= 0, error('sde'); end
+""")
+    run(f)
+
+
+SUITE = Path(os.environ.get("DYNARE_SRC", "/home/claude/dl/src72")) / "tests"
+needs_suite = pytest.mark.skipif(not (SUITE / "optimal_policy" / "mult_elimination_test.mod").exists(),
+                                 reason="Dynare's tests folder is not available")
+
+
+@needs_suite
+def test_mult_elimination_reproduces_the_variance_of_the_states(tmp_path):
+    """Dynare's own test (optimal_policy/mult_elimination_test.mod) prints 'Test OK' when the variance of the states from the
+    multiplier-free rule equals oo_.var; here a mismatch is an error."""
+    src = (SUITE / "optimal_policy" / "mult_elimination_test.mod").read_text()
+    f = tmp_path / "me.mod"
+    f.write_text(src + "\nif max(max(abs(V1(1:6,1:6)-V0))) > 1e-8, error('multiplier elimination gives another variance'); end\n")
     run(f)
