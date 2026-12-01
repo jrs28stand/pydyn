@@ -108,6 +108,8 @@ def particle_options(raw: dict) -> tuple[nlf.ParticleOptions, dict]:
                 po.resampling_threshold = float(v)
             elif sub == "initialization":
                 po.initialization = int(v)
+            elif sub == "pruning":
+                po.pruning = bool(v)
             elif sub == "particle_filter_options":
                 pfo = v
             elif sub == "status":
@@ -178,10 +180,7 @@ def _check(po):
             raise EstimationError(f"unknown {name} {getattr(po, name)}")
     if po.cpf_weights not in ("amisanotristani", "murrayjonesparslow"):
         raise EstimationError(f"unknown cpf_weights {po.cpf_weights}")
-    if po.initialization == 2:
-        raise NotImplementedError("nonlinear_filter_initialization=2 (ergodic variance from a 5000-period "
-                                  "simulation) is not implemented")
-    if po.initialization not in (1, 3):
+    if po.initialization not in (1, 2, 3):
         raise EstimationError("Unknown initialization option!")
     if po.pruning and po.filter_algorithm in ("gf", "nlkf", "cpf"):
         name = {"gf": "gaussian_filter", "nlkf": "nonlinear_kalman_filter", "cpf": "conditional_particle_filter"}
@@ -273,6 +272,7 @@ class NonlinearEstimation(Estimation):
             nlf.warn_mex_pruning(m.n_exo, len(state_dr))
         self.last_filter = f"nonlinear ({po.filter_algorithm})"
         self.last_result = None
+        self.global_rng = None            # the run's Octave generator pair (OctaveRandom); initialization=2 draws from it
 
     # ------------------------------------------------------------------ reduced form
     def reduced_form(self, theta) -> nlf.ReducedForm:
@@ -313,11 +313,70 @@ class NonlinearEstimation(Estimation):
             V = kalman.lyapunov_symm(A, B @ Q @ B.T, self.options["qz_criterium"],
                                      self.options["lyapunov_complex_threshold"])
             rf.StateVectorVariance = V[np.ix_(mf0, mf0)]
+        elif po.initialization == 2:
+            # a 5000-period simulation (simult.m) from the global stream; the covariance of periods 2001:5000
+            rf.StateVectorVariance = self._simulated_state_variance(rf, Q)
         else:
             rf.StateVectorVariance = po.initial_state_prior_std * np.eye(len(mf0))
         if not _ispd(rf.StateVectorVariance) or not np.all(np.isfinite(rf.StateVectorVariance)):
             raise _Rejected("the initial state covariance matrix is not positive definite (info 201)", 201)
         return rf
+
+    def _start_state_steady(self, rf):
+        """The state variables' steady state at the initial values of the estimated parameters (what Dynare's
+        ``oo_.steady_state`` holds during the estimation)."""
+        if getattr(self, "_ys_start", None) is None:
+            try:
+                ys0, _ = steady_state(self.model, self.model_params(self.x0))
+            except SteadyStateError as exc:
+                raise _Rejected(f"steady state at the initial values: {exc}", 20) from None
+            self._ys_start = np.asarray(ys0, float)[self._order_var[self._k2]][self._mf0]
+        return self._ys_start
+
+    def _simulated_state_variance(self, rf, Q):
+        """``non_linear_dsge_likelihood.m``, ``nonlinear_filter_initialization=2``: ``simult`` over 5000 periods at order 2
+        (pruned if ``particle.pruning``), shocks ``randn(nxs, 5000)' * chol(Sigma_e)`` drawn from the global stream
+        (row-wise, column-major fill), ``cov`` of the state variables over periods 2001:5000. The recursion of simult_.m
+        for the state variables only (they do not depend on the other variables), on the restricted reduced form.
+        The simulation starts at the steady state passed to the likelihood (``endo_steady_state``: that of the initial
+        values of the estimated parameters, not of ``theta``), as Dynare."""
+        from .octave_rng import OctaveRandom
+        if self.global_rng is None:
+            self.global_rng = OctaveRandom(0)
+        pruning = bool(self.particle.pruning)
+        mf0 = rf.mf0
+        nexo = Q.shape[0]
+        periods = 5000
+        iv = [i for i in range(nexo) if Q[i, i] != 0]
+        ex = np.zeros((periods, nexo))
+        if iv:
+            L = np.linalg.cholesky(Q[np.ix_(iv, iv)]).T          # chol returns the upper factor
+            ex[:, iv] = self.global_rng.randn((len(iv), periods)).T @ L
+        ghx, ghu = rf.ghx, rf.ghu[mf0]
+        ghxx, ghuu, ghxu = rf.ghxx[mf0], rf.ghuu[mf0], rf.ghxu[mf0]
+        ghx = ghx[mf0]
+        yss = rf.state_variables_steady_state
+        const = rf.constant[mf0]
+        ns = len(mf0)
+        y0 = self._start_state_steady(rf)
+        y = np.zeros((ns, periods + 1))
+        y[:, 0] = y0
+        y1 = y0.copy()
+        for i in range(1, periods + 1):
+            u = ex[i - 1]
+            if pruning:
+                yh1 = y1 - yss
+                yh2 = y[:, i - 1] - yss
+            else:
+                yh1 = yh2 = y[:, i - 1] - yss
+            y[:, i] = (const + ghx @ yh2 + ghu @ u + 0.5 * ghxx @ np.kron(yh1, yh1)
+                       + 0.5 * ghuu @ np.kron(u, u) + ghxu @ np.kron(yh1, u))
+            if pruning:
+                y1 = yss + ghx @ yh1 + ghu @ u
+        ysim = y[:, 2001:5001]
+        if np.any(np.isnan(ysim)) or (np.any(np.isinf(ysim)) and not pruning):
+            raise _Rejected("the simulated initial state contains NaN or Inf (info 202)", 202)
+        return np.atleast_2d(np.cov(ysim))
 
     # ------------------------------------------------------------------ likelihood
     def new_stream(self):

@@ -333,6 +333,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 if particle:
                     from .nonlinear_estimation import NonlinearEstimation
                     est = NonlinearEstimation(m)
+                    est.global_rng = self.rng             # nonlinear_filter_initialization=2 draws from the run's stream
                 else:
                     est = Estimation(m)
                 self._refuse_selected_variables(est, mh_replic)
@@ -397,8 +398,27 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self._set_mode(est, mode, mode.x, no_density=bool(mode_file))
             if self.opt_flag("mode_check.status"):
                 self._mode_check(est, mode.x)
+        elif particle and not smc and not mh_prior_start:
+            # dynare_estimation_1.m with a nonlinear filter and mode_compute=0: the smoother branch is for order 1 only, so the
+            # function goes on; the mode is the starting value, without density or Hessian (cova_compute must be off)
+            if est.options.get("cova_compute", True):
+                raise R.ResultsError("estimation: nonlinear filter with mode_compute=0 and cova_compute: Dynare computes "
+                                     "the Hessian of the starting values there; not supported by pydyn.dynare()")
+            ml = bool(np.all(np.asarray(est.prior.shape) == 0))
+            post = R.rstruct("oo_.posterior")
+            opt = R.rstruct("oo_.posterior.optimization")
+            opt["mode"] = R.col(theta)
+            opt["Variance"] = np.zeros((0, 0))
+            opt["log_density"] = np.zeros((0, 0))
+            post["optimization"] = opt
+            self.set_oo("posterior", post)
+            self.set_oo("mle_mode" if ml else "posterior_mode", self._param_tree(est, theta, "oo_." + ("mle_mode" if ml else "posterior_mode")))
+            nm = "mle_std_at_mode" if ml else "posterior_std_at_mode"
+            tree = self._param_tree(est, np.full(len(est.names), np.nan), "oo_." + nm)
+            self.set_oo(nm, tree)
         # dynare_estimation_1.m returns right after the smoother when mode_compute=0 and there is no mode file: no MCMC
-        early = mode is None and not smc and not slice_prior
+        # (order 1 only; the nonlinear filters go on)
+        early = mode is None and not smc and not slice_prior and not particle
         if (mh_replic > 0 or smc) and not early and est.prior.is_bayesian:       # dynare_estimation_1.m: any(pshape>0) && mh_replic
             try:
                 with warnings.catch_warnings():

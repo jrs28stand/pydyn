@@ -301,7 +301,13 @@ class CommandsMixin:
             raise R.ResultsError("stoch_simul: loglinear is only available at order 1")
         m.params[:] = sol.params
         self.push()
-        self.set_oo("dr", self._discretionary_dr(dres) if disc else self._make_dr(sol, dr, order, qz))
+        old_dr = self.oo_.get("dr")
+        new_dr = self._discretionary_dr(dres) if disc else self._make_dr(sol, dr, order, qz)
+        if not disc and isinstance(old_dr, Struct) and isinstance(new_dr, Struct):
+            for k_ in ("restrict_var_list", "restrict_columns", "obs_var"):     # resol.m preserves these fields of dr_in
+                if k_ in old_dr and k_ not in new_dr:
+                    new_dr[k_] = old_dr[k_]
+        self.set_oo("dr", new_dr)
         if loglinear and not disc:
             self._log_steady()
         # --- simulation

@@ -228,6 +228,32 @@ def test_likelihood_against_dynare(model, lik_ref, name):
     assert compared >= (1 if name in GF_MC_RESAMPLED else (0 if np.all(info != 0) else 3))
 
 
+@pytest.mark.parametrize("name, pruning", [("sis_init2", False), ("sis_init2_pruning", True)])
+def test_initialization_2(model, name, pruning):
+    """nonlinear_filter_initialization=2: the 5000-period simulation from the global stream (randn('state', 0)),
+    covariance of periods 2001:5000, as Dynare (reference/nl_rbc_init2.mat, r_nonlinear_filters.m NL_PART=init2)."""
+    from pydyn.octave_rng import OctaveRandom
+    r = ref("nl_rbc_init2")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        est = NonlinearEstimation(model, filter_algorithm="sis", number_of_particles=1000,
+                                  nonlinear_filter_initialization=2, particle_pruning=pruning)
+    est.global_rng = OctaveRandom(0)
+    x = np.asarray(r["x"], float)
+    rf = est.reduced_form(x)
+    P0 = np.atleast_2d(np.asarray(r[name + "_P0"], float))
+    np.testing.assert_allclose(rf.StateVectorVariance, P0, rtol=1e-8, atol=0)
+    est.global_rng = OctaveRandom(0)
+    LIK, lik, _ = est.run_filter(x)
+    L = np.asarray(r[name + "_lik"], float)
+    scale = np.nansum(np.abs(L))
+    assert LIK - est.log_prior(x) == pytest.approx(float(r[name + "_fval"]), abs=1e-8 * scale)
+    # the stream was advanced by the simulation draws: nx * 5000 normals
+    ref_stream = OctaveRandom(0)
+    ref_stream.randn((1, 5000))
+    assert np.array_equal(est.global_rng.n.get_state(), ref_stream.n.get_state())
+
+
 def test_seeds_reproduced(model):
     """Dynare with the filter seed set to 1..30 (sis and apf, 1000 particles): pydyn with the same seed."""
     s = ref("nl_rbc_seeds")
@@ -337,7 +363,6 @@ def test_particle_options_parsing():
     ({"order": 3}, NotImplementedError),
     ({"loglinear": True}, NotImplementedError),
     ({"filter_algorithm": "gmf"}, NotImplementedError),
-    ({"nonlinear_filter_initialization": 2}, NotImplementedError),
     ({"resampling_method": "residual"}, NotImplementedError),
     ({"filter_algorithm": "cpf", "pruning": True}, NotImplementedError),
     ({"filter_algorithm": "gf", "particle_pruning": True}, NotImplementedError),
