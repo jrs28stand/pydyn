@@ -320,3 +320,17 @@ estimation(order=2, nograph, filter_algorithm=sis, number_of_particles=50, dataf
     g.write_text(f.read_text().replace("mh_replic=0", "mh_replic=100"))
     with pytest.raises(Exception, match="mh_posterior_mode_estimation"):
         run(g)
+
+
+def test_occbin_chart_calls_are_graphics_no_ops(tmp_path):
+    """occbin.make_chart(...) and occbin.plot_regimes(...) draw figures, which pydyn does not; their arguments are evaluated."""
+    f = tmp_path / "oc.mod"
+    f.write_text(AR + """
+occbin.make_chart('t', 'l', 'f', 'y', cat(3, [1 2], [3 4]));
+occbin.plot_regimes(1, M_, options_);
+""")
+    run(f)
+    g = tmp_path / "oc2.mod"
+    g.write_text(AR + "occbin.make_chart('t', 'l', 'f', 'y', nosuchfunction(3));\n")
+    with pytest.raises(Exception):
+        run(g)

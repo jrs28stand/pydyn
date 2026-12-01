@@ -4076,9 +4076,25 @@ def _deal(I, a, nout):
 
 
 # ---------------------------------------------------------------------- display, errors, misc
+@lazy("occbin_plot_regimes")
+def _occbin_plot_regimes(I, argnodes, sc, nout):
+    """occbin.plot_regimes(regime_history, M_, options_): a figure, which pydyn does not draw.  The arguments are evaluated; a
+    result field that pydyn does not fill (the regime history is a struct array) is not an error here, since nothing is drawn."""
+    for a in argnodes:
+        if type(a) not in (Str, Num, ColonAll):
+            try:
+                I.ev_multi(a, sc, 1)
+            except Unsupported as e:
+                if getattr(e, "kind", None) not in ("clock", "results"):
+                    raise
+    if nout > 0:
+        raise Unsupported("output of a graphics function", "display")
+    return []
+
+
 @lazy("disp", "display", "fprintf", "printf", "fdisp", "dprintf", "skipline", "warning", "more", "beep", "fflush",
       "tic", "format", "clc", "diary", "echo", "commandwindow", "dbstop", "profile",
-      "close", "hold", "drawnow", "pause", "fclose", "print_info", "dyntable")
+      "close", "hold", "drawnow", "pause", "fclose", "print_info", "dyntable", "occbin_make_chart")
 def _noop(I, argnodes, sc, nout):
     # nothing is displayed, but the arguments are evaluated: they may call functions with side
     # effects (disp(f(x))) or fail, exactly as in MATLAB

@@ -785,6 +785,8 @@ class _Core(CommandsMixin):
             lines = [(_ml.native_dates(st["string"]) if st["statementName"] == "native" else st["string"])
                      .replace("occbin.unpack_simulations", "occbin_unpack_simulations")
                      .replace("occbin.forecast(", "occbin_forecast(")
+                     .replace("occbin.make_chart(", "occbin_make_chart(")
+                     .replace("occbin.plot_regimes(", "occbin_plot_regimes(")
                      .replace("identification.get_minimal_state_representation(", "identification_get_minimal_state_representation(")
                      if st["statementName"] in ("native", "verbatim") else ("dyn", k)
                      for k, st in enumerate(sts)]
