@@ -59,7 +59,7 @@ The most important ones, each explained below:
 | Cubature when switched on | One region; 65,535 points (`QuasiMonteCarloLevel`=15) | **Full average over every relevant point** (one solve per point); 4,095 points (level 11). One region and several regions remain options | With one region agents price almost no risk of the bound: today's answer is unchanged whenever the bound binds today, and otherwise the mean of the paths on which the bound binds is usually a path on which it does not. On Dynare's NKM example the full average lowered the mean shadow rate by 0.16 standard deviations and one region by almost nothing. 4,095 points was enough for the result to settle there. |
 | Cubature points that cannot be solved | The period fails with an error; with `IgnoreBoundFailures` the whole period's answer is replaced by the previous period's | Split rule by what is known about the point (section 8) | DynareOBC's default rarely meets such points; the full average does. |
 | Existence and uniqueness diagnostics | A quick check for non-positive principal minors by default; optional P-matrix tests (`PTest`, `AltPTest`), P0 and semi-monotone tests (`FullTest`), a feasibility test on a grid (`FeasibilityTestGridSize`) | An S-matrix test (linear programme) and a P-matrix test (exact up to 16 rows, sufficient conditions above) on M, reported as diagnostics; with cubature an up-front warning if M is not an S-matrix (LCP formulation only) | Same purpose. Both are one-way: they can show that some paths have no solution, never that all have one. The P0 and semi-monotone tests and the grid feasibility test are not implemented. |
-| Estimation | Its own experimental filter (cubature with an extended skew-t approximation), data from a spreadsheet, maximum likelihood or a user prior function, its own optimisers | Dynare's `estimation` command and priors, OccBin's inversion filter with the news or regime solver inside it; mode finding and MCMC as in Dynare | Matches what Dynare users already estimate with. The likelihood equals OccBin's (to 1e-11 on Dynare's NKM and `bf` examples), about 15 times faster on NKM in JDyn. The piecewise Kalman filter and the smoother are refused under `news`. |
+| Estimation | Its own experimental filter (cubature with an extended skew-t approximation), data from a spreadsheet, maximum likelihood or a user prior function, its own optimisers | Dynare's `estimation` command and priors, OccBin's inversion filter with the news or regime solver inside it; mode finding and MCMC as in Dynare | Matches what Dynare users already estimate with. The likelihood equals OccBin's (to 1e-11 on Dynare's NKM and `bf` examples), about 15 times faster on NKM in JDyn. Dynare's OccBin also offers a piecewise Kalman filter and smoother (DynareOBC has neither); these are refused under `news` for now. |
 | Impulse responses | Mean expected IRFs computed by cubature around the risky steady state, or by Monte Carlo (`SlowIRFs`), or median IRFs (`MedianIRFs`); `IRFsAroundZero`, `ShockScale` | OccBin's definition (`irf_occbin`): the difference between a path with one shock and the baseline path, with OccBin's shock size and sign options | Follows the OccBin interface. Averaged or median IRFs can be built by simulating shock sequences. |
 | Simulated moments | Computed from the simulation (`NoMoments`, `NoCorr`, `CalculateTheoreticalVariance`) | Not computed; the simulated paths are returned | Follows OccBin, which also returns paths only. |
 | Shocks and initial state for simulation | `ShockSequenceFile`, `InitialStateFile` | Passed directly to the simulation function, or through OccBin's shocks block | Same capability. |
@@ -176,8 +176,13 @@ Unchanged: cubature off by default; `PeriodsOfUncertainty`=16; `CubaturePruningC
 | `Global` | Not ported | Experimental in DynareOBC. |
 | DynareOBC's estimation and smoothing | Not ported | Replaced by Dynare's estimation with OccBin's inversion filter. |
 | Estimation with cubature or at order 2 | Not built | The one-period solution is no longer piecewise linear in the shock; research-grade. |
-| Piecewise Kalman filter and smoother under `news` | Refused | Planned; OccBin's are available with `obc_method='occbin'`. |
-| Selection rules with two constraints, or at order 2 | Refused (JDyn) or untested (pydyn) | Only OccBin's choice is supported there. |
+
+**Not available here, but not in DynareOBC either** (listed so the scope is clear):
+
+| Feature | Status | Note |
+|---|---|---|
+| Piecewise Kalman filter and smoother with `obc_method='news'` | Refused | These come from Dynare's OccBin, not from DynareOBC. They work with `obc_method='occbin'`; a `news` version is planned. |
+| Non-default equilibrium selection with two constraints, or at order 2 | Refused (JDyn) or untested (pydyn) | DynareOBC's own search options apply to its single rule; here only OccBin's choice is supported in these cases. |
 
 ## 7. Features here that DynareOBC does not have
 
