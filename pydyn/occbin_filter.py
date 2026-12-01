@@ -375,9 +375,10 @@ class InversionFilterResult:
     regime_history: list             # per period: regime
     error_code: int = 0
     error_period: int = 0
+    failure_info: dict | None = None     # news solver: why the failing period failed (obc_filter.NewsFilterSolver.failure_info)
 
 
-def inversion_filter(ob: Occbin, data, obs_idx, err_index, options=None) -> InversionFilterResult:
+def inversion_filter(ob: Occbin, data, obs_idx, err_index, options=None, solver=None) -> InversionFilterResult:
     """IVF_core.m: shocks that reproduce ``data`` (T x n_obs, levels, NaN = missing) period by
     period through the piecewise-linear solution. ``obs_idx``: declaration indices of the observed
     variables; ``err_index``: exogenous indices of the shocks mapped to them (Dynare's
@@ -391,7 +392,7 @@ def inversion_filter(ob: Occbin, data, obs_idx, err_index, options=None) -> Inve
     err_index = np.asarray(err_index, int)
     n = ob.n
     sim = _sim_kwargs(o, "likelihood")
-    solver = _Solver(ob)
+    solver = _Solver(ob) if solver is None else solver      # e.g. pydyn.obc_filter.NewsFilterSolver(ob)
     tolf, maxit_solve = float(o["solver.solve_tolf"]), int(o["solver.maxit"])
     resids = np.zeros((T, nobs))
     stateval = np.zeros((T, n))
@@ -421,6 +422,8 @@ def inversion_filter(ob: Occbin, data, obs_idx, err_index, options=None) -> Inve
         inan = ~np.isnan(data[t])
         cur = data[t, inan]
         oi, ep = obs_idx[inan], err_index[inan]
+        if hasattr(solver, "begin_period"):
+            solver.begin_period(t + 1)
         match = make_match(cur, oi, ep, init.copy())
         x0 = np.zeros(int(inan.sum()))
         f0, g0 = match(x0)[:2]
@@ -429,11 +432,11 @@ def inversion_filter(ob: Occbin, data, obs_idx, err_index, options=None) -> Inve
         else:
             x, rc = csolve(lambda e: match(e)[0], x0, lambda e: match(e)[:2], tolf, maxit_solve)
         if rc != 0:
-            return InversionFilterResult(errs, resids, Emat, stateval, regimes, 304, t + 1)
+            return InversionFilterResult(errs, resids, Emat, stateval, regimes, 304, t + 1, getattr(solver, "failure_info", lambda: None)())
         errs[t, inan] = x
         r_, _, state, E, res = match(x)
         if res is None:
-            return InversionFilterResult(errs, resids, Emat, stateval, regimes, 304, t + 1)
+            return InversionFilterResult(errs, resids, Emat, stateval, regimes, 304, t + 1, getattr(solver, "failure_info", lambda: None)())
         resids[t, inan] = r_
         stateval[t] = state
         Emat[t][:, inan] = E
