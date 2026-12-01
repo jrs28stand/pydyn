@@ -456,6 +456,28 @@ def split_m_metadata(text):
     return _META_LINE.sub(take, text), meta
 
 
+def _run_data_script(path, text):
+    """Run a data script with pydyn's MATLAB interpreter (no model, no Dynare functions): returns the numeric variables it leaves."""
+    from . import matlab as ml
+    I = ml.Interpreter(path.parent, None)
+    I.steps = 0
+    try:
+        body, funcs = ml.parse(split_m_metadata(text)[0])
+        sc = I.base
+        sc.funcs = dict(funcs)
+        I.exec_block(body, sc)
+    except ml.Unsupported as exc:
+        raise EstimationError(f"data file: {exc}") from None
+    except ml.MatlabError as exc:
+        raise EstimationError(f"data file: MATLAB error: {exc}") from None
+    out = {}
+    for k, v in sc.vars.items():
+        if isinstance(v, (np.ndarray, float, int, np.floating, np.bool_)) and not isinstance(v, bool):
+            a = np.asarray(v, float)
+            out[k] = a if a.ndim == 2 else a.reshape(1, -1)
+    return out
+
+
 def read_m_data(path) -> dict:
     """Read a MATLAB ``.m`` data file of the kind used with Dynare's ``datafile`` option: a script
     that defines one vector per observed variable, possibly through simple expressions.
@@ -464,11 +486,22 @@ def read_m_data(path) -> dict:
     text = Path(path).read_text()
     hit = _M_DATA_CACHE.get(text)
     if hit is None:
-        values = _MFile(split_m_metadata(text)[0]).run()
+        cacheable = True
+        try:
+            values = _MFile(split_m_metadata(text)[0]).run()
+        except EstimationError as first:
+            # beyond matrix literals and simple expressions (a call of another script, nan(...), indexed assignment, reshape ...):
+            # the interpreter, with no model, so that nothing but plain MATLAB runs (scripts of the data file's own folder only)
+            cacheable = False                     # the result depends on other files too
+            try:
+                values = _run_data_script(Path(path), text)
+            except EstimationError as exc:
+                raise EstimationError(f"{first} (and the interpreter cannot run the file: {exc})") from None
         hit = {k: np.asarray(v, float).ravel(order="F") for k, v in values.items() if v.ndim == 2 and min(v.shape) == 1}
-        _M_DATA_CACHE[text] = hit
-        if len(_M_DATA_CACHE) > 4:
-            _M_DATA_CACHE.popitem(last=False)
+        if cacheable:
+            _M_DATA_CACHE[text] = hit
+            if len(_M_DATA_CACHE) > 4:
+                _M_DATA_CACHE.popitem(last=False)
     else:
         _M_DATA_CACHE.move_to_end(text)
     return {k: v.copy() for k, v in hit.items()}

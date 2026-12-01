@@ -247,3 +247,15 @@ if ~isequal(s.name, {'gp_obs';'gy_obs'}) || s.data(1,1) ~= 6, error('loop'); end
     h.write_text(g.read_text().replace("set_time(2000Q3)", "set_time(1999Q1)"))
     with pytest.raises(Exception, match="set_time command is not consistent"):
         run(h)
+
+
+def test_data_script_beyond_the_mini_evaluator_runs_in_the_interpreter(tmp_path):
+    """A data script that calls a sibling script, uses nan(), indexed assignment and reshape (fsdat_mat.m, data_ca1.m) is run by
+    the interpreter; the vectors it leaves are the data."""
+    from pydyn.estimation import read_m_data
+    (tmp_path / "base.m").write_text("a = [1; 2; 3; 4];\n")
+    (tmp_path / "wrap.m").write_text("base;\nk = nan(size(a));\nk(1) = 20;\nm = reshape(1:8, 2, 4)';\nb = m(:, 2);\n")
+    d = read_m_data(tmp_path / "wrap.m")
+    assert d["a"].tolist() == [1, 2, 3, 4] and d["k"][0] == 20 and np.isnan(d["k"][1:]).all()
+    assert d["b"].tolist() == [2, 4, 6, 8]
+    assert "m" not in d                  # a matrix is not a series
