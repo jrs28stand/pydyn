@@ -554,6 +554,141 @@ def newrat(fcn, x, bounds, ftol0=1e-5, nit=1000, flagg=0, hess_info=None, prior_
     return out
 
 
+def newrat_analytic(fcn, an, x, bounds, ftol0=1e-5, nit=1000, hess_info=None, gradient_epsilon=1e-6, verbose=False):
+    """``newrat.m`` with ``analytic_derivation`` (``mode_compute=5``): the gradient and the Hessian (the outer product of the
+    per-period analytic scores, ``analytic_Hessian='opg'``) come with the objective, ``an(x) -> (value, code, penalty,
+    gradient, hessian)`` (``dsge_likelihood`` with five outputs); ``fcn`` is the value-only objective of :func:`newrat`.  No
+    numerical Hessian is computed (``newratflag = 0``).  Returns the dict of :func:`newrat`."""
+    from .estimation import _bfgsi, EstimationError             # noqa: F401
+    log = print if verbose else (lambda *_: None)
+    x = np.array(x, float)
+    nx = x.size
+    bounds = np.asarray(bounds, float)
+    hess_info = default_hess_info(nx, gradient_epsilon) if hess_info is None else dict(hess_info)
+    penalty = 1e8
+    fcount = 0
+    icount = 0
+    xparam1 = x.copy()
+    htol_base = max(1e-7, hess_info["htol"])
+    flagit = 0
+    ftol = ftol0
+    gtol = 1e-3
+    htol0 = htol_base
+
+    def pen_an(xx, pen_):
+        f_, code_, p_, g_, h_ = an(xx)
+        if code_:
+            return pen_ + p_, False, g_, h_
+        return f_, True, g_, h_
+
+    out = dict(x=x, f=None, hh=None, gg=None, igg=None, hess_info=hess_info, iterations=0, fcount=0)
+    fval0, ok, gg, hh = pen_an(x, penalty)
+    fcount += 1
+    if not ok:
+        out.update(igg=np.full((nx, nx), np.nan), exitflag=-2, message="Bad initial parameter.", f=fval0, fcount=fcount)
+        return out
+    fval0 = [fval0]
+    gg = np.asarray(gg, float).ravel()
+    hhg = hh
+    igg = _inv(hh)
+    H = igg
+    g = [gg.copy()]
+    xs = [x.copy()]
+    check = 0
+    igrad = 1
+    inx = np.eye(nx)
+    jit = 0
+    ig = np.ones(nx, int)
+    ggx = np.zeros(nx)
+    message = ""
+    exitflag = -3
+    while np.linalg.norm(gg) > gtol and check == 0 and jit < nit:
+        jit += 1
+        icount += 1
+        penalty = fval0[icount - 1]
+        log(f"Iteration {icount}")
+        fval, x0, fc, _ = _csminit(fcn, xparam1, penalty, fval0[icount - 1], gg, H, log)
+        fcount += fc
+        if igrad:
+            fval1, x01, fc, _ = _csminit(fcn, x0, penalty, fval, gg, inx, log)
+            fcount += fc
+            if (fval - fval1) > 1:
+                log("Gradient step!!")
+            else:
+                igrad = 0
+            fval, x0 = fval1, x01
+        ig_pos = np.flatnonzero(ig)
+        if ig_pos.size < nx:
+            ggx = ggx * 0
+            ggx[ig_pos] = gg[ig_pos]
+            iggx = np.eye(nx)
+            iggx[np.ix_(ig_pos, ig_pos)] = _inv(hh[np.ix_(ig_pos, ig_pos)])
+            _, x0, fc, _ = _csminit(fcn, x0, penalty, fval, ggx, iggx, log)
+            fcount += fc
+        x0 = np.asarray(x0, float)
+        if not np.array_equal(x0, _check_bounds(x0, bounds, _EPS)):
+            x0 = _check_bounds(x0, bounds, _EPS)
+            fvala, ok, _ = _pen(fcn, x0, penalty)
+            fcount += 1
+            if ok:
+                penalty = fvala
+            else:
+                log("last step exited with bad status!")
+        fvala, x0, ig, fc = mr_gstep(None, x0, bounds, fcn, penalty, htol0, gradient_epsilon, hess_info["robust"], log)
+        fcount += fc
+        if not np.array_equal(x0, _check_bounds(x0, bounds, _EPS)):
+            x0 = _check_bounds(x0, bounds, _EPS)
+            fvala, ok, _ = _pen(fcn, x0, penalty)
+            fcount += 1
+            if ok:
+                penalty = fvala
+            else:
+                log("last step exited with bad status!")
+        fval = fvala
+        if (fval0[icount - 1] - fval) < ftol and flagit == 0:
+            ihh = np.diag(1 / np.diag(hhg))
+            fval2, x0, fc, _ = _csminit(fcn, x0, penalty, fval, gg, ihh, log)
+            fcount += fc
+            x0 = _check_bounds(x0, bounds, _EPS)
+            fval = fval2
+        if (fval0[icount - 1] - fval) < ftol and flagit == 0:
+            ihh0 = inx * 1e-4
+            fval3, x0, fc, _ = _csminit(fcn, x0, penalty, fval, gg, ihh0, log)
+            fcount += fc
+            x0 = _check_bounds(x0, bounds, _EPS)
+            fval = fval3
+        xparam1 = np.array(x0, float)
+        xs.append(xparam1.copy())
+        fval0.append(fval)
+        stop = (fval0[icount - 1] - fval) < ftol
+        if stop:
+            message = "No further improvement is possible!"
+            log(message)
+            check = 1
+        # in both branches Dynare evaluates the score and the Hessian at the new point
+        _, okn, gg, hh = pen_an(xparam1, penalty)
+        fcount += 1
+        if not okn or hh is None:
+            raise EstimationError("newrat with analytic_derivation: the objective is not defined at the new point "
+                                  "(Dynare stops with an error on the empty Hessian)")
+        gg = np.asarray(gg, float).ravel()
+        hhg = hh
+        H = _inv(hh)
+        g.append(gg.copy())
+    if jit == nit:
+        message = (message + " " if message else "") + "Maximum number of iterations reached."
+        exitflag = 0
+    if np.linalg.norm(gg) <= gtol:
+        message = (message + " " if message else "") + f"Estimation ended: Gradient norm < {gtol:g}"
+        exitflag = -1
+    if check == 1:
+        message = (message + " " if message else "") + "Estimation successful."
+        exitflag = 1
+    out.update(x=xparam1, f=float(fval), hh=hh, gg=np.array(gg), igg=H, hess_info=hess_info, iterations=jit,
+               fcount=fcount, exitflag=exitflag, message=message, fvals=np.array(fval0))
+    return out
+
+
 def run_mode(est, x0, opt, counter=None, verbose=False):
     """``mode_compute=5`` for :meth:`Estimation.mode <pydyn.estimation.Estimation.mode>`, as
     ``dynare_minimize_objective.m`` calls newrat: tolerance ``TolFun`` (default 1e-5), ``MaxIter`` (1000),
@@ -565,15 +700,31 @@ def run_mode(est, x0, opt, counter=None, verbose=False):
     unknown = set(opt) - {"MaxIter", "Hessian", "robust", "TolFun", "TolGstep", "TolGstepRel", "verbosity", "SaveFiles"}
     if unknown:
         warnings.warn(f"newrat: Unknown option ({', '.join(sorted(unknown))})!")
-    if int(opt.get("Hessian", 1)) != 1:
+    analytic = bool(getattr(est, "analytic_derivation", False))
+    if analytic:
+        if "Hessian" in opt and opt["Hessian"] != 0:
+            from .estimation import EstimationError
+            raise EstimationError("newrat: analytic_derivation is incompatible with numerical Hessian. Using analytic Hessian")
+    elif int(opt.get("Hessian", 1)) != 1:
         raise NotImplementedError("newrat: Hessian=0 or 2 (outer-product Hessian from univariate filters) is not ported")
-    crit = float(opt.get("TolFun", 1e-5))
+    crit = float(opt.get("TolFun", 1e-5 if not analytic else getattr(est, "_newrat_f_analytic", 1e-7)))
     gstep_crit = float(opt.get("TolGstep", np.nan))
     gstep_rel = float(opt.get("TolGstepRel", np.nan))
     o = est.options
     hess_info = dict(gstep=o["gstep"], htol=crit if np.isnan(gstep_crit) else gstep_crit, htol_rel=gstep_rel,
                      h1=float(o["gradient_epsilon"]) * np.ones(est.n), robust=bool(opt.get("robust", False)))
     fcn = estimation_objective(est, counter=counter)
+    if analytic:
+        def an(v):
+            if counter is not None:
+                counter[0] += 1
+            return est.objective_score(v, hessian="opg")
+        res = newrat_analytic(fcn, an, x0, np.column_stack([est.lb, est.ub]), ftol0=crit, nit=int(opt.get("MaxIter", 1000)),
+                              hess_info=hess_info, gradient_epsilon=float(o["gradient_epsilon"]), verbose=verbose)
+        if res["exitflag"] == -2:
+            from .estimation import EstimationError
+            raise EstimationError(f"newrat: bad initial parameter ({est.last_info})")
+        return res
     res = newrat(fcn, x0, np.column_stack([est.lb, est.ub]), ftol0=crit, nit=int(opt.get("MaxIter", 1000)), flagg=0,
                  hess_info=hess_info, prior_std=est.prior.p2, gradient_epsilon=float(o["gradient_epsilon"]),
                  verbose=verbose)

@@ -203,8 +203,9 @@ where Octave's value comes from its toolkit's auto-scaling. What pydyn cannot re
 Also: `mode_compute=1` (the optim package's `fmincon` as Octave runs it: `sqp`/`qp` with the active-set solver, or `lm_feasible`), `2` (Dynare's `simulated_annealing`), `3` (Octave's `fminunc`), `7` (Octave's `fminsearch`), `8` (Dynare's
 simplex), `9` (CMA-ES, drawing from the Octave-compatible normal stream exactly as Dynare's `cmaes.m`), `10` (Dynare's `simpsa`, drawing the
 Octave uniform stream in Octave's order) and `101` (`solvopt`/`apprgrdn`), and `osr` with `opt_algo` 1, 3, 7, 8 and 9 (ports, see
-`docs/OPTIMISERS_NOTES.md`; `mode_compute=1` or `101` together with the estimation `analytic_derivation` is refused, because pydyn does not compute the analytic
-score of the likelihood); `bayesian_irf`, `moments_varendo`, `discretionary_policy`, `oo_.convergence`,
+`docs/OPTIMISERS_NOTES.md`); the estimation option `analytic_derivation` (order 1: analytic score of the likelihood by the multivariate, univariate and
+correlated-measurement-error derivative Kalman filters, prior derivatives, and Dynare's use of it by `mode_compute` 1, 3, 4, 5 and 101, with the
+OPG and the full Hessian; `docs/ANALYTIC_DERIVATION_NOTES.md`); `bayesian_irf`, `moments_varendo`, `discretionary_policy`, `oo_.convergence`,
 `mode_check` data, `save_params_and_steady_state` (byte-identical file) and `initial_estimation_checks`. Not done: `mode_compute` 6, 11-13 and 102, `load_mh_file`, `mh_recover`, `trace_plot` statements.
 Validation: `tests/test_results.py` against `reference/oo/*.mat` (Dynare 7.2 under Octave 8.4).
 
@@ -229,6 +230,16 @@ Where Dynare 7.2 has a known bug, pydyn gives the corrected result by default; `
   NDIM vertices only (`for k = 2:NDIM`, a loop one short), so the last vertex keeps the cost of the point it had before it moved and the
   next acceptance tests use a value that does not belong to it. pydyn recomputes all of them; `replicate_dynare_bugs=True` keeps Dynare's
   loop (the run then agrees with Dynare's to the last bit on a test function: 842 evaluations, the same end point).
+- `analytic_derivation` (estimation, `docs/ANALYTIC_DERIVATION_NOTES.md`). pydyn corrects, and `replicate_dynare_bugs=True` reproduces:
+  (1) `csminwel` with an analytic gradient re-evaluates the gradient at `x1` instead of the point it just tried (`x2`, `x3`, `xh`);
+  (2) the steady-state part of the derivative Kalman filters accumulates the score of the presample periods;
+  (3) `lik_init=2` with `Harvey_scale_factor=0` drops the derivative of the initial covariance (`DP`);
+  (4) the score with respect to the standard deviation of a measurement error whose covariance is calibrated (not estimated) is wrong;
+  (5) the derivative with respect to a shock standard deviation ignores that calibrated shock covariances stay constant when correlations are estimated;
+  (6) the univariate filter drops the derivative with respect to a measurement-error correlation that is exactly 0;
+  (7) the 'full' Hessian is wrong with calibrated measurement-error covariances and in the univariate correlated-measurement-error case.
+  Two deviations are not Dynare bugs: pydyn forms the full Hessian by Richardson differences of the analytic score instead of the second-derivative
+  filters, and it does not produce the complex `Variance`/`std` values Dynare reports when the Hessian is not positive definite beyond its `inv_hessian_complex` branch.
 
 Other Dynare behaviour that pydyn reproduces on purpose, without a switch, is listed with the module that does it (e.g.
 `pydyn/posterior_moments.py`).

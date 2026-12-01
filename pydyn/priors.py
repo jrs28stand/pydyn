@@ -289,6 +289,40 @@ class Prior:
         """Joint log prior density, as ``priordens.m`` (0 for a model without priors)."""
         return float(np.sum(self.logpdf_each(x)))
 
+    def dlogpdf(self, x):
+        """Derivative of the joint log prior density with respect to each element (``dlprior`` of ``priordens.m``, with the
+        derivative formulas of ``lpdfgbeta``, ``lpdfgam``, ``lpdfnorm``, ``lpdfig1``, ``lpdfig2`` and ``lpdfgweibull``);
+        zero for the uniform prior and without prior.  Outside the support the derivative is not defined (``-inf`` density):
+        the entry is then ``-inf`` as Dynare's ``Dldens`` (which starts from the log density)."""
+        x = np.asarray(x, float)
+        out = np.zeros(len(self))
+        for i, sh in enumerate(self.shape):
+            xi, p3, p4, p6, p7 = x[i], self.p3[i], self.p4[i], self.p6[i], self.p7[i]
+            if sh == 1:
+                out[i] = ((p6 - 1) / (xi - p3) - (p7 - 1) / (p4 - xi)) if (xi - p3 > 0 and xi - p4 < 0) else -np.inf
+            elif sh == 2:
+                u = xi - p3
+                out[i] = ((p6 - 1) / u - 1.0 / p7) if u > 0 else -np.inf
+            elif sh == 3:
+                out[i] = -(1.0 / p7) * ((xi - p6) / p7)
+            elif sh == 4:
+                u = xi - p3
+                out[i] = (-(p7 + 1) / u + p6 / u ** 3) if u > 0 else -np.inf
+            elif sh == 6:
+                u = xi - p3
+                out[i] = (-0.5 * (p7 + 2) / u + 0.5 * p6 / u ** 2) if u > 0 else -np.inf
+            elif sh == 8:
+                if not xi - p3 >= 0:
+                    out[i] = -np.inf
+                elif abs(p6 - 1) < 1e-12 and xi - p3 < 1e-12:
+                    out[i] = np.nan                       # lpdfgweibull.m leaves Dldens at NaN for these points
+                else:
+                    x0 = xi - p3
+                    x1 = x0 / p7
+                    x2 = x1 ** p6
+                    out[i] = (p6 - 1) / x0 - p6 * x2 / x1 / p7
+        return out
+
     def bounds(self, prior_trunc=0.0):
         """Support of each prior (``prior_bounds.m``); with ``prior_trunc`` > 0 the quantiles
         ``prior_trunc`` and ``1 - prior_trunc``."""

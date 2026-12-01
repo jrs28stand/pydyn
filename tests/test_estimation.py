@@ -759,16 +759,16 @@ def test_mode_compute_choices(post, tmp_path):
     for code in (6, 11):                                                        # 2: simulated annealing, ported; 5: tests/test_newrat.py
         with pytest.raises(NotImplementedError, match=f"mode_compute={code}"):
             post("post_nk", 0, mode_compute=code).mode()
-    # mode_compute=10 (simpsa) draws from the uniform stream, 101 (solvopt) from none; the analytic score is not computed: refused
+    # mode_compute=10 (simpsa) draws from the uniform stream, 101 (solvopt) from none
     rng10 = OctaveRandom(0)
     sp = post("post_nk", 0, mode_compute=10, optim="'MaxIter',3").mode(x0=r["xparam1"], compute_hessian=False, rng=rng10)
     assert "simpsa" in sp.message and np.isfinite(sp.log_posterior)
     assert not np.array_equal(rng10.get_state()[0], OctaveRandom(0).get_state()[0])
     sv = post("post_nk", 0, mode_compute=101, optim="'MaxIter',3").mode(x0=r["xparam1"], compute_hessian=False)
     assert "solvopt" in sv.message and np.isfinite(sv.log_posterior)
-    for code in (1, 3, 101):
-        with pytest.raises(NotImplementedError, match=f"mode_compute={code} with analytic_derivation"):
-            post("post_nk", 0, mode_compute=code, analytic_derivation=True).mode()
+    # analytic_derivation is honoured (tests/test_analytic_derivation.py); here it must not be reported as ignored
+    ea = post("post_nk", 0, mode_compute=4, analytic_derivation=True)
+    assert ea.analytic_derivation and "analytic_derivation" not in ea.unsupported_options
     assert estimation._parse_optim("''MaxIter'',20,''TolFun'',1e-5,''InitialInverseHessian'',''1e-3*eye(12)''") == \
         {"MaxIter": 20, "TolFun": 1e-5, "InitialInverseHessian": "1e-3*eye(12)"}
     e = post("post_nk", 0, mode_compute=4, optim="'MaxIter',2,'InitialInverseHessian','1e-3*eye(12)'")
@@ -805,7 +805,7 @@ def test_calibration_and_option_report(post):
         e2 = estimation.Estimation(est.model, forecast=8, analytic_derivation=True, mh_recover=True,
                                    load_mh_file=True, nodiagnostic=True)
     msg = str(rec[0].message)
-    for name in ("forecast", "analytic_derivation", "mh_recover", "load_mh_file"):
+    for name in ("forecast", "mh_recover", "load_mh_file"):      # analytic_derivation is acted on now
         assert name in msg and name in e2.unsupported_options
     assert "nodiagnostic" not in msg and "mode_file" not in msg and "sub_draws" not in msg
     # aliases of the JSON names

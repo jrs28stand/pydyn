@@ -864,13 +864,35 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         post = R.rstruct("oo_.posterior")
         opt = R.rstruct("oo_.posterior.optimization")
         opt["mode"] = R.col(theta)
-        opt["Variance"] = R.mat(mode.inv_hessian) if mode.inv_hessian is not None else np.zeros((0, 0))
+        invc = getattr(mode, "inv_hessian_complex", None)
+        if mode.inv_hessian is not None:
+            opt["Variance"] = R.mat(mode.inv_hessian)
+        elif invc is not None:                           # indefinite Hessian: Dynare's complex inverse
+            opt["Variance"] = Tainted("the inverse Hessian is complex (the Hessian at the mode is not positive definite)")
+        else:
+            opt["Variance"] = np.zeros((0, 0))
         opt["log_density"] = np.zeros((0, 0)) if no_density else _F(float(mode.log_posterior))   # no fval from a mode file
         post["optimization"] = opt
         self.set_oo("posterior", post)
         self.refuse("oo_.posterior.optimization", ["optimization_info"], "optimizer run time and counters")
         which = "mle_mode" if ml else "posterior_mode"
         self.set_oo(which, self._param_tree(est, mode.x, "oo_." + which))
+        if mode.inv_hessian is None and invc is not None:
+            std_name = "mle_std_at_mode" if ml else "posterior_std_at_mode"
+            tree = self._param_tree(est, np.zeros(len(est.names)), "oo_." + std_name)
+            with np.errstate(all="ignore"):
+                sd = np.sqrt(np.diag(invc))
+            for name, v in zip(est.names, sd):
+                if abs(v.imag) > 0 or not np.isfinite(v.real):
+                    self._put_param(tree, name, Tainted("complex standard deviation: the inverse Hessian is not "
+                                                        "positive definite at the mode"))
+                else:
+                    self._put_param(tree, name, _F(float(v.real)))
+            self.set_oo(std_name, tree)
+            if not ml:
+                md = R.rstruct("oo_.MarginalDensity")
+                md["LaplaceApproximation"] = _F(float("nan"))
+                self.set_oo("MarginalDensity", md)
         if mode.inv_hessian is not None:
             std_name = "mle_std_at_mode" if ml else "posterior_std_at_mode"
             tree = self._param_tree(est, mode.std, "oo_." + std_name)
