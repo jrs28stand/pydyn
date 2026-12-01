@@ -2054,8 +2054,10 @@ class Estimation:
         const = ys[self._obs_decl]
         if o["loglinear"]:
             const = np.log(const)
+        extras = {}
         lik, code, pen = dsge_var.minus_loglik(G[np.ix_(r, r)], Hs[r, :], Q, self._mf, const, lam, TT, nlag,
-                                               self._dvar_moments, o["qz_criterium"], o["lyapunov_complex_threshold"])
+                                               self._dvar_moments, o["qz_criterium"], o["lyapunov_complex_threshold"], extras)
+        self.last_dsge_var = dict(extras, Hs=Hs, Q=Q, weight=lam, nobs=TT, nlag=nlag)       # what PosteriorIRF's DSGE-VAR draws use
         if code:
             raise _Rejected(f"DSGE-VAR likelihood not defined (info {code})", code, pen)
         self.last_filter = "DSGE-VAR"

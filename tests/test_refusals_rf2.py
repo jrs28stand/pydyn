@@ -145,3 +145,39 @@ def test_perfect_foresight_problem_function(tmp_path):
     r, rw = np.asarray(res.vars["r"], float), np.asarray(res.vars["r_wrong"], float)
     assert r.shape == (180, 1) and np.max(np.abs(r)) < 1e-5
     assert np.max(np.abs(rw)) > 1e-3
+
+
+TWO_VAR = """var x z; varexo e u;
+parameters a b;
+a = 0.5; b = 0.4;
+model(linear);
+x = a*x(-1) + e;
+z = b*z(-1) + 0.3*x + u;
+end;
+shocks; var e; stderr 0.1; var u; stderr 0.1; end;
+varobs x z;
+estimated_params;
+a, beta_pdf, 0.5, 0.2;
+b, beta_pdf, 0.4, 0.2;
+end;
+"""
+
+
+def test_dsge_var_bayesian_irf(tmp_path):
+    """bayesian_irf with dsge_var: oo_.PosteriorIRF.bvardsge next to .dsge, one series per variable and shock."""
+    rng = np.random.default_rng(5)
+    n = 80
+    x = np.zeros(n); z = np.zeros(n)
+    for t in range(1, n):
+        x[t] = 0.5 * x[t - 1] + 0.1 * rng.standard_normal()
+        z[t] = 0.4 * z[t - 1] + 0.3 * x[t] + 0.1 * rng.standard_normal()
+    (tmp_path / "d.m").write_text("x = [" + "; ".join(f"{v:.8f}" for v in x) + "];\nz = [" + "; ".join(f"{v:.8f}" for v in z) + "];\n")
+    (tmp_path / "m.mod").write_text(TWO_VAR + "estimation(datafile=d, first_obs=3, dsge_var=1, dsge_varlag=1, mode_compute=4, silent_optimizer, "
+                                    "mh_replic=200, mh_nblocks=1, mh_jscale=0.5, bayesian_irf, irf=8, nograph, nodisplay);\n")
+    r = run(tmp_path / "m.mod")
+    irf = r.oo_.PosteriorIRF
+    for k in ("Mean", "Median", "Var", "deciles", "HPDinf", "HPDsup"):
+        assert hasattr(irf.bvardsge, k)
+    assert np.asarray(irf.bvardsge.Mean.x_e).size == 8
+    assert np.asarray(irf.bvardsge.Mean.z_u).size == 8
+    assert np.asarray(irf.dsge.Mean.x_e).size == 8
