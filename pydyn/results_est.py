@@ -303,7 +303,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 if mc_ is None:
                     mc_ = 5                                   # Dynare's default
                 if int(mc_) != 0 or mode_file:
-                    mode = est.mode(mode_compute=int(mc_))
+                    mode = est.mode(mode_compute=int(mc_), rng=self.rng)
                     theta = mode.x
                     if int(mc_) != 0:                    # dynare_estimation_1.m saves <fname>/Output/<fname>_mode.mat
                         self._save_mode_file(est, mode)
@@ -1329,7 +1329,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                res = osr(m, order=int(self.opt("order", 1)) if st.get("options", {}).get("order") is not None else None)
+                res = osr(m, order=int(self.opt("order", 1)) if st.get("options", {}).get("order") is not None else None,
+                          rng=self.rng)
         except (OptimalPolicyError, NotImplementedError, ValueError) as exc:
             raise R.ResultsError(f"osr: {exc}") from None
         self.push()

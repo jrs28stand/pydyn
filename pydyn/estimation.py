@@ -1058,9 +1058,7 @@ _HONOURED_BY = {
                                 "smoother", "filtered_vars", "filter_step_ahead"],
 }
 #: mode_compute values: ported algorithm, scipy stand-in, or not available
-_MODE_COMPUTE_EQUIVALENTS = {1: ("SLSQP", "fmincon"), 3: ("BFGS", "fminunc"),
-                             8: ("Nelder-Mead", "Dynare's simplex routine"),
-                             9: ("differential_evolution", "CMA-ES (cmaes.m)")}
+_MODE_COMPUTE_EQUIVALENTS = {1: ("SLSQP", "fmincon")}
 
 
 def _parse_optim(spec) -> dict:
@@ -2073,7 +2071,7 @@ class Estimation:
 
     def mode(self, x0=None, method=None, compute_hessian=None, tol=1e-9, maxiter=5000, polish=False,
              mode_compute=None, mode_file=None, optim=None, additional_optimizer_steps=None, rand=None,
-             verbose=False):
+             verbose=False, rng=None):
         """Posterior mode (maximum-likelihood estimate without priors), its Hessian and the Laplace
         approximation, starting from ``x0`` (default: the initial values of the ``estimated_params``
         block, else the prior means).
@@ -2099,15 +2097,17 @@ class Estimation:
             earlier versions), not a Dynare algorithm; it keeps every iterate inside the bounds of
             the ``estimated_params`` block. ``polish=True`` adds restarts of a simplex search. The
             old name ``"auto"`` is accepted.
-        ``1``, ``3``, ``7``, ``8``, ``9``
-            scipy stand-ins for MATLAB's ``fmincon`` (SLSQP with the bounds), ``fminunc`` (BFGS),
-            ``fminsearch`` and Dynare's simplex routine (both Nelder-Mead), and Dynare's CMA-ES
-            (``differential_evolution``, another population-based global search, followed by
-            L-BFGS-B; it needs a box: infinite bounds are replaced by the start plus or minus ten
-            prior standard deviations, or ten times the start's magnitude). These are *equivalents,
-            not ports*: same class of algorithm, different iterates, and a warning says so once.
-            ``optim`` options ``MaxIter``, ``MaxFunEvals``, ``TolFun``, ``TolX`` are passed on
-            (for 9: ``MaxIter`` generations; ``seed`` from ``rand`` if it is an integer, else 0).
+        ``2``, ``3``, ``7``, ``8``, ``9``
+            Ports: ``2`` Dynare's simulated annealing (:mod:`pydyn.simulated_annealing`, uniforms from Octave's stream),
+            ``3`` Octave's ``fminunc`` (:mod:`pydyn.fminunc`, its finite-difference gradient and trust-region BFGS), ``7``
+            Octave's ``fminsearch`` (:mod:`pydyn.fminsearch`), ``8`` Dynare's simplex routine (:mod:`pydyn.simplex`) and
+            ``9`` Dynare's CMA-ES (:mod:`pydyn.cmaes`; its populations are ``randn`` draws on the normal stream of Octave's
+            generator, ``rng``, the run's, so the stream afterwards is Octave's). ``optim`` keys as Dynare reads them for
+            each (``MaxIter``, ``MaxFunEvals``, ``TolFun``, ``TolX``, ... see the modules). Bounds are Dynare's: a point
+            outside them has the objective ``Inf``, whatever the optimiser.
+        ``1``
+            still a scipy stand-in (SLSQP with the bounds) for the optim package's ``fmincon``, *not a port*: same class of
+            algorithm, different iterates, and a warning says so once.
         ``0``
             No optimisation. With ``mode_file`` the mode (and Hessian, if stored) are read from an
             ``.npz`` file written by :meth:`save_mode` or from a Dynare ``_mode.mat`` file; the
@@ -2259,40 +2259,81 @@ class Estimation:
                 ok = ok and flag >= 0
                 msgs.append(f"fminsearch (Octave's Nelder-Mead, ported): {out_['message'].strip()} "
                             f"({out_['iterations']} iterations, {out_['funcCount']} evaluations)")
-            elif step in _MODE_COMPUTE_EQUIVALENTS:
+            elif step == 2:                       # simulated annealing (Dynare's simulated_annealing.m, ported)
+                from .simulated_annealing import simulated_annealing, SAOPT
+                rng_ = self._octave_stream(rng, 2)
+                so_ = dict(SAOPT)
+                for k_, v_ in opt.items():
+                    if k_ in so_:
+                        so_[k_] = float(np.asarray(v_).ravel()[0]) if not isinstance(v_, str) else float(v_)
+                    else:
+                        warnings.warn(f"solveopt: Unknown option ({k_})!")        # Dynare's own (misnamed) warning
+                huge = float(o["huge_number"])
+                lo_ = np.where(np.isinf(self.lb), -huge, self.lb)
+                hi_ = np.where(np.isinf(self.ub), huge, self.ub)
+
+                def sa_fun(v):
+                    nfev[0] += 1
+                    return self.objective(v)[0]
+                xo, fo, flag, n_acc, n_tot, n_oob, *_, msg_ = simulated_annealing(sa_fun, x, so_, lo_, hi_, rng_)
+                x = np.asarray(xo, float)
+                niter += int(n_tot)
+                ok = ok and flag == 0
+                msgs.append(f"simulated annealing (ported): {msg_} ({n_tot} draws, {n_acc} accepted, {n_oob} out of bounds)")
+            elif step == 3:                       # fminunc as Octave runs it (pydyn.fminunc, ported)
+                from .fminunc import fminunc as _fminunc, dynare_fminunc_options
+                kw = dynare_fminunc_options(opt, False, "mode_compute=3")
+                kw.pop("grad_obj")
+
+                def fu(v):
+                    nfev[0] += 1
+                    return self.objective(v)[0]
+                xs, fs, flag, out_ = _fminunc(fu, x, **kw)
+                x = xs
+                niter += out_["iterations"]
+                ok = ok and flag > 0
+                msgs.append(f"fminunc (Octave's trust-region BFGS, ported): exit flag {flag} ({out_['iterations']} iterations, "
+                            f"{out_['funcCount']} evaluations)")
+            elif step == 8:                       # Dynare's simplex (pydyn.simplex, ported)
+                from .simplex import simplex_optimization_routine, simplex_options
+
+                def sx(v):
+                    nfev[0] += 1
+                    fval, code, _ = self.objective(v)
+                    return fval, code == 0
+                n0 = nfev[0] - 1                           # without the evaluation that checks the start point above
+                res = simplex_optimization_routine(sx, x, simplex_options(opt))
+                nfev[0] = n0 + res.func_count                  # the routine's own count (funcCount of Dynare's output)
+                x = res.x
+                niter += res.iterations
+                ok = ok and res.exitflag == 1
+                msgs.append(f"simplex (Dynare's, ported): {res.message} ({res.iterations} iterations, {res.func_count} evaluations)")
+            elif step == 9:                       # CMA-ES (pydyn.cmaes, ported) on Octave's normal stream
+                from .cmaes import cmaes_minimize
+                rng_ = self._octave_stream(rng, 9)
+
+                def cm(v):
+                    nfev[0] += 1
+                    return self.objective(v)[0]
+                xs, fs, flag, info_ = cmaes_minimize(cm, x, np.column_stack([self.lb, self.ub]), opt, rng_,
+                                                     silent=False)
+                x = xs
+                niter += info_["iterations"]
+                ok = ok and flag > 0
+                msgs.append(f"CMA-ES (Dynare's cmaes.m, ported): {info_['message']} ({info_['iterations']} iterations, "
+                            f"{info_['funcCount']} evaluations)")
+            elif step == 1:
                 name, matlab = _MODE_COMPUTE_EQUIVALENTS[step]
                 _opt.warn_once(self.model, f"mode_compute={step}: Dynare uses {matlab}; pydyn uses scipy's {name}, "
                                "an equivalent method and not a port: the path and possibly the local optimum differ")
-                if step == 9:
-                    res = self._evolutionary_mode(f, x, opt, rand)
-                    if f(res.x) < fx:
-                        x = np.array(res.x)
-                    ok = ok and bool(res.success)
-                    msgs.append(f"differential_evolution: {res.message}")
-                    continue
-                sopt = {"maxiter": int(opt.get("MaxIter", 6000 if step in (7, 8) else maxiter))}
-                kw = {}
-                if step == 1:
-                    width = np.where(np.isfinite(self.ub - self.lb), self.ub - self.lb, 1.0)
-                    kw["bounds"] = [(lo + 1e-10 * w if np.isfinite(lo) else None, hi - 1e-10 * w if np.isfinite(hi) else None)
-                                    for lo, hi, w in zip(self.lb, self.ub, width)]
-                    sopt.update(ftol=float(opt.get("TolFun", 1e-8)), eps=1e-7)
-                elif step == 3:
-                    sopt.update(gtol=float(opt.get("TolFun", 1e-8)) * 10, eps=1e-7)
-                else:
-                    sopt.update(xatol=float(opt.get("TolX", 1e-6)), fatol=float(opt.get("TolFun", 1e-8)),
-                                maxfev=int(opt.get("MaxFunEvals", 1000000)), adaptive=(step == 8))
+                sopt = {"maxiter": int(opt.get("MaxIter", maxiter))}
+                width = np.where(np.isfinite(self.ub - self.lb), self.ub - self.lb, 1.0)
+                kw = {"bounds": [(lo + 1e-10 * w if np.isfinite(lo) else None, hi - 1e-10 * w if np.isfinite(hi) else None)
+                                 for lo, hi, w in zip(self.lb, self.ub, width)]}
+                sopt.update(ftol=float(opt.get("TolFun", 1e-8)), eps=1e-7)
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
                     res = optimize.minimize(f, x, method=name, options=sopt, **kw)
-                    if step == 8:                 # Dynare's routine restarts the simplex; do so until no gain
-                        for _ in range(5):
-                            res2 = optimize.minimize(f, res.x, method=name, options=sopt)
-                            gain = res.fun - res2.fun
-                            if res2.fun < res.fun:
-                                res = res2
-                            if gain < float(opt.get("TolFun", 1e-8)):
-                                break
                 if f(res.x) < fx:
                     x = np.array(res.x)
                 ok = ok and bool(res.success)
@@ -2305,8 +2346,8 @@ class Estimation:
                 msgs.append(str(res.message))
             else:
                 raise NotImplementedError(
-                    f"mode_compute={step} is not implemented: use 4 (csminwel, ported from Dynare), 1, 3, 7, 8 or 9 "
-                    "(scipy equivalents), 0 with mode_file, or method='scipy'")
+                    f"mode_compute={step} is not implemented: use 2, 3, 4 (csminwel), 5 (newrat), 7, 8, 9 (all ported from "
+                    "Dynare/Octave), 1 (a scipy equivalent of fmincon), 0 with mode_file, or method='scipy'")
         out = ModeResult(x=np.array(x), names=list(self.names), log_posterior=self.log_posterior(x),
                          success=ok, message="; ".join(msgs), nfev=nfev[0])
         if loaded_hessian is not None:
@@ -2316,26 +2357,13 @@ class Estimation:
             self.add_hessian(out)
         return out
 
-    def _evolutionary_mode(self, f, x, opt, seed):
-        """Stand-in for mode_compute=9 (Dynare's CMA-ES): scipy's differential evolution on a box, then
-        L-BFGS-B. Finite bounds are those of the estimated_params block and the priors; an infinite bound
-        becomes the start plus or minus ten prior standard deviations (ten times max(|start|, 1) without
-        a finite prior standard deviation). The start is put in the initial population."""
-        p2 = np.asarray(self.prior.p2, float) if self.prior.is_bayesian else np.full(self.n, np.nan)
-        half = np.where(np.isfinite(p2) & (p2 > 0), 10 * p2, 10 * np.maximum(np.abs(x), 1.0))
-        lo = np.where(np.isfinite(self.lb), self.lb, x - half)
-        hi = np.where(np.isfinite(self.ub), self.ub, x + half)
-        width = hi - lo
-        lo, hi = lo + 1e-10 * width, hi - 1e-10 * width
-        rng = np.random.default_rng(int(seed) if isinstance(seed, (int, np.integer)) else 0)
-        popsize = 15
-        init = lo + (hi - lo) * rng.random((popsize * self.n, self.n))
-        init[0] = np.clip(x, lo, hi)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            return optimize.differential_evolution(
-                f, list(zip(lo, hi)), maxiter=int(opt.get("MaxIter", 1000)), tol=float(opt.get("TolFun", 1e-8)),
-                init=init, polish=True, seed=rng, updating="immediate")
+    def _octave_stream(self, rng, mode_compute):
+        """The Octave random stream the stochastic optimisers (``mode_compute`` 2 and 9) draw from: the run's (``rng``), else a
+        fresh one with Dynare's default seed."""
+        if rng is not None and hasattr(rng, "n"):
+            return rng
+        from .octave_rng import OctaveRandom
+        return OctaveRandom(0)
 
     def add_hessian(self, mode: ModeResult, penalized=None):
         """Compute the Hessian, its inverse and the Laplace approximation at ``mode.x``.
