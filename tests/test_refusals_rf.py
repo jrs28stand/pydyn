@@ -408,3 +408,39 @@ def test_k_order_simul_matches_simult_and_is_consistent_when_iterated(tmp_path):
         np.testing.assert_allclose(Z, Y, rtol=1e-10, atol=1e-12)
         if not pruning:
             np.testing.assert_allclose(Z, W, rtol=1e-9, atol=1e-11)
+
+
+def test_steady_state_file_of_a_ramsey_model_reads_options_instruments(tmp_path):
+    """A _steadystate.m that reads the instrument from options_.instruments (cell column) and ys, as the nk_ramsey example does."""
+    (tmp_path / "rs_steadystate.m").write_text("""function [ys,params,check] = rs_steadystate(ys,exo,M_,options_)
+check = 0;
+for ii = 1:size(options_.instruments,1)
+  eval([options_.instruments{ii} ' = ys(strmatch(options_.instruments{ii},M_.endo_names,''exact'')) ;']);
+end
+a = M_.params(1);
+x = 2*(a - R);
+pi = 2*x;
+params = M_.params;
+for ii = 1:M_.orig_endo_nbr
+  eval(['ys(' int2str(ii) ') = ' M_.endo_names{ii} ';']);
+end
+""")
+    f = tmp_path / "rs.mod"
+    f.write_text("""var pi R x;
+parameters a;
+a = 1;
+model;
+pi = 0.9*pi(+1) + 0.2*x;
+x = a - R + 0.5*x(-1);
+end;
+initval;
+pi = 0; R = 0.5; x = 0;
+end;
+planner_objective -(pi^2 + x^2);
+ramsey_model(instruments=(R), planner_discount=0.99);
+steady;
+""")
+    res = run(f)
+    ys = np.asarray(res.oo_.steady_state).ravel()
+    assert ys[0] == pytest.approx(2 * ys[2], abs=1e-9)
+    assert ys[2] == pytest.approx(2 * (1 - ys[1]), abs=1e-9)

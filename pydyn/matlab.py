@@ -7166,7 +7166,12 @@ class SteadyStateFile:
         ys0 = np.array([model.initval.get(v, 0.0) for v in model.endo_names], float).reshape(-1, 1)
         # Dynare 7 calls [ys, params, info] = f(ys, exo, M_, options_): a file declaring fewer inputs or
         # outputs fails there with MATLAB's "called with too many inputs/outputs", and so it does here
-        args = [ret(ys0), ret(np.asarray(exo, float).reshape(-1, 1)), M_, host.options.snapshot()]
+        opts = host.options.snapshot()
+        from .optimal_policy import _instrument_names       # options_.instruments of ramsey_model(instruments=(...))
+        ins = _instrument_names(model)
+        if ins:
+            opts["instruments"] = Cell([str(n) for n in ins], (len(ins), 1))
+        args = [ret(ys0), ret(np.asarray(exo, float).reshape(-1, 1)), M_, opts]
         ys, new, check = I.call_user(main, self._unit.funcs, args, 3)
         if truth(check):
             raise SteadyStateError(f"{self.path.name} signalled failure (check = {float(scalar(check)):g})")
