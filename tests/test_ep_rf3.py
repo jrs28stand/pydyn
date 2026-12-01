@@ -15,7 +15,7 @@ from pydyn.extended_path_stoch import integration_nodes, stroud_cubature
 import test_results as T
 
 REF = Path(__file__).resolve().parent.parent / "reference" / "oo"
-CASES = ["ep_sep2", "ep_sep3", "smoother_redux_fs"]
+CASES = ["ep_sep2", "ep_sep3", "smoother_redux_fs", "prior_cmd"]
 TOL = {}
 
 
@@ -112,4 +112,24 @@ def test_smoother_redux_options_that_change_other_fields_are_refused(tmp_path):
     shutil.copy(REF / "fsdat_simul.m", tmp_path / "fsdat_simul.m")
     (tmp_path / "t.mod").write_text(src[:i] + "calib_smoother(datafile=fsdat_simul, filter_decomposition, smoother_redux) m P c e W R k d n l y dA;\n")
     with pytest.raises(ResultsError, match="filter_decomposition"):
+        pydyn.dynare(tmp_path / "t.mod")
+
+
+def test_prior_command_says_what_it_does_not_produce(runs):
+    w = " ".join(runs["prior_cmd"].warnings)
+    assert "prior simulate" in w and "prior optimize" in w and "not produced" in w
+
+
+def test_prior_without_estimated_params_only_warns(tmp_path):
+    src = (REF / "prior_cmd.mod").read_text()
+    i, j = src.index("estimated_params;"), src.index("end;", src.index("estimated_params;")) + 5
+    (tmp_path / "t.mod").write_text(src[:i] + src[j:])
+    r = pydyn.dynare(tmp_path / "t.mod")
+    assert any("No prior detected" in w for w in r.warnings)
+
+
+def test_prior_with_an_unknown_argument_is_an_error(tmp_path):
+    src = (REF / "prior_cmd.mod").read_text()
+    (tmp_path / "t.mod").write_text(src[:src.index("prior plot")] + "prior frobnicate;\n")
+    with pytest.raises(ResultsError, match="Unexpected arguments"):
         pydyn.dynare(tmp_path / "t.mod")
