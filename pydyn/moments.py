@@ -1117,7 +1117,7 @@ def get_filtered_time_series(y, mean, o):
 
 
 def simulated_moments(y, var_names=None, *, ivar=None, drop=None, shocks=None, dr=None, model=None,
-                      y0=None, **options) -> Moments:
+                      y0=None, rng=None, **options) -> Moments:
     """Moments of a simulated path as ``disp_moments.m``.
 
     ``y`` has shape (T, n): either the full path as returned by ``pydyn.simulate`` (then pass ``ivar``, the
@@ -1137,6 +1137,26 @@ def simulated_moments(y, var_names=None, *, ivar=None, drop=None, shocks=None, d
         [model.endo_names[i] for i in ivar] if model is not None else [f"v{i}" for i in ivar])
     ys = y[drop:][:, ivar]
     nvar = len(ivar)
+    # measurement errors on the observed variables of the list (disp_moments.m: the draw comes before everything else)
+    me = None
+    if model is not None:
+        Hd, vid = _measurement_errors(model)
+        if np.any(Hd != 0):
+            obs_pos, isub, iobs = _intersect_stable(ivar, vid)
+            if len(obs_pos) > 0:
+                iME = np.nonzero(Hd != 0)[0]
+                nper = int(o["periods"]) if o.get("periods") else y.shape[0]
+                if nper != y.shape[0]:
+                    raise NotImplementedError("simulated moments with measurement errors for a simulation that has fewer "
+                                              "rows than periods (Dynare's dimensions do not conform)")
+                z = _randn(rng, (len(iME), nper))
+                shock_mat = np.zeros((nper, len(Hd)))
+                shock_mat[:, iME] = z.T * np.sqrt(Hd[iME])[None, :]      # chol of the diagonal H
+                y_ME = ys[:, isub] + shock_mat[drop:][:, iobs]
+                y_ME = get_filtered_time_series(y_ME, y_ME.mean(axis=0), o)
+                y_ME_only = shock_mat[drop:][:, iobs]
+                y_ME_only_f = get_filtered_time_series(y_ME_only, y_ME_only.mean(axis=0), o)
+                me = (obs_pos, isub, np.mean(y_ME * y_ME, axis=0), y_ME_only_f)
     m_ = ys.mean(axis=0)
     yf = get_filtered_time_series(ys, m_, o)
     s2 = np.mean(yf * yf, axis=0)
@@ -1178,11 +1198,37 @@ def simulated_moments(y, var_names=None, *, ivar=None, drop=None, shocks=None, d
     if not o["nodecomposition"] and shocks is not None:
         res.variance_decomposition = simulated_variance_decomposition(
             model, dr, shocks, ivar, drop, o, s2, zero, y0=y0)
+        if me is not None and len(model.exo_names) > 1:
+            obs_pos, isub, s2_ME, y_ME_only_f = me
+            vd = res.variance_decomposition
+            vdme = vd[isub, :] * (s2[isub] / s2_ME)[:, None]
+            with np.errstate(all="ignore"):
+                vdme = np.column_stack([vdme, np.var(y_ME_only_f, axis=0, ddof=1) / s2_ME * 100.0])
+            # the index sets below mix endogenous indices and positions in the list, as disp_moments.m does (1-based)
+            zero_ME = {int(i) + 1 for i in isub[np.abs(np.sqrt(s2_ME)) < 1e-10]}
+            zero_v = {int(i) + 1 for i in zero}
+            obs1 = [int(v) + 1 for v in obs_pos]
+            both = [v in (zero_ME & zero_v) for v in obs1]
+            only_v = [v in (zero_v - zero_ME) for v in obs1]
+            vdme[np.array(both, bool), :] = np.nan
+            vdme[np.array(only_v, bool), :-1] = 0.0
+            vdme[np.array(only_v, bool), -1] = 1.0
+            res.variance_decomposition_me = vdme
+            res.me_var_names = [model.endo_names[i] for i in obs_pos]
     return res
 
 
 class _NoModel:
     options: dict = {}
+
+
+def _randn(rng, shape):
+    """``randn(shape)``: an Octave-compatible stream (``randn((n, m))``) or a numpy Generator."""
+    if rng is None:
+        rng = np.random.default_rng()
+    if hasattr(rng, "standard_normal"):
+        return rng.standard_normal(shape)
+    return rng.randn(shape)
 
 
 def simulated_variance_decomposition(m, dr, shocks, ivar, drop, o, s2, zero_idx, y0=None):
@@ -1236,7 +1282,7 @@ def stoch_simul_moments(m, var_list=None, dr=None, *, shocks=None, rng=None, H=N
         shocks[:, iv] = rng.standard_normal((periods, len(iv))) @ np.linalg.cholesky(Sigma[np.ix_(iv, iv)]).T
     y = simulate(dr, shocks, order=order, pruning=bool(o["pruning"]))
     keys = {k: v for k, v in options.items() if k in _DEFAULTS or k in ("bandpass_filter", "steps")}
-    return simulated_moments(y, ivar=ivar, shocks=shocks, dr=dr, model=m, **keys)
+    return simulated_moments(y, ivar=ivar, shocks=shocks, dr=dr, model=m, rng=rng, **keys)
 
 
 # ------------------------------------------------------------------------------------ text output

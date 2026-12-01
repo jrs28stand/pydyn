@@ -1380,6 +1380,8 @@ class Estimation:
                     name = f"stderr {e['var']}"
                 else:
                     name = f"corr {e['var1']}, {e['var2']}"
+                    if name not in self.names and f"corr {e['var2']}, {e['var1']}" in self.names:
+                        name = f"corr {e['var2']}, {e['var1']}"          # a correlation is symmetric
                 if name not in self.names:
                     raise EstimationError(f"estimated_params_init: {name} is not estimated")
                 init[self.names.index(name)] = self._num(e["init_val"])
@@ -1700,6 +1702,19 @@ class Estimation:
         ss = self.state_space(self.x0 if theta is None else theta)
         return bool(np.all(np.abs(ss["constant"]) < 1e-9))
 
+    def _filter_initial_state(self, ys, params):
+        """The deviation (declaration order, zero elsewhere) of the period-0 state set by a ``filter_initial_state`` block
+        (set_Kalman_starting_values.m), or None without a block."""
+        if not hasattr(self, "_fis_blocks"):
+            from .smoother import _statements
+            self._fis_blocks = bool(_statements(self.model, "filter_initial_state"))
+        if not self._fis_blocks:
+            return None
+        from .smoother import _initial_state
+        from .perturbation import dr_ordering
+        _, state_var, _ = dr_ordering(self.model.lead_lag_incidence)
+        return _initial_state(self.model, list(self.model.endo_names), state_var, ys, params, bool(self.options["loglinear"]))
+
     # ------------------------------------------------------------------ likelihood
     def _minus_loglik(self, theta, return_lik=False):
         """Minus the log likelihood; raises _Rejected with Dynare's reason when it is not defined."""
@@ -1742,6 +1757,11 @@ class Estimation:
         QQf = self._heteroskedastic_QQ(R, Q)          # QQ, or its (mm, mm, nobs + 1) path
         mm = T.shape[0]
         a = np.zeros(mm)
+        a0 = self._filter_initial_state(ys, params)
+        if a0 is not None:
+            if o["lik_init"] == 3:
+                raise NotImplementedError("filter_initial_state with the diffuse filter (lik_init=3) is not supported")
+            a = T @ a0[r]                      # dsge_likelihood.m: a = set_Kalman_starting_values(a, ...); a_0_given_tm1 = T*a
         pre = int(o["presample"])
         kw = dict(kalman_tol=o["kalman_tol"], riccati_tol=o["riccati_tol"], presample=pre)
         dkw = dict(kalman_tol=o["kalman_tol"], diffuse_kalman_tol=o["diffuse_kalman_tol"], presample=pre,
