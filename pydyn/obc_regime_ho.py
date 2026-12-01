@@ -18,7 +18,7 @@ import warnings
 import numpy as np
 
 from .obc import OBCError, RegimeOBC, _functional_rows, _solve_checked, check_selection, constraint_objects
-from .obc_ho import CubatureFailure, HigherOrderNews, cubature_limits, cubature_warning
+from .obc_ho import RUN_START, CubatureFailure, HigherOrderNews, cubature_limits, cubature_warning, resolve_period_tolerance
 from .occbin import Occbin
 
 __all__ = ["HigherOrderRegime"]
@@ -30,7 +30,8 @@ class HigherOrderRegime(HigherOrderNews):
     def __init__(self, model, order=2, horizon=40, check_ahead=40, params=None, Sigma_e=None,
                  cubature=False, periods_of_uncertainty=16, qmc_level=11, regions="all", taper=True, seed=0, pruning_cutoff=0.01,
                  max_cubature_dimension=128, cubature_milp_time_limit=0.0, cubature_failure_tolerance=0.0, m_diagnostic=False,
-                 obc_formulation="regime", milp_time_limit=None, cubature_undecided_tolerance=0.005, cubature_undecided_min_points=3):
+                 obc_formulation="regime", milp_time_limit=None, cubature_undecided_tolerance=0.005, cubature_undecided_min_points=3,
+                 cubature_undecided_period_tolerance=None, cubature_undecided_run_start=RUN_START):
         from .korder import k_order
         self.model = model
         self.order = int(order)
@@ -68,10 +69,14 @@ class HigherOrderRegime(HigherOrderNews):
         self.failure_tolerance = float(cubature_failure_tolerance)
         if not 0.0 <= self.failure_tolerance < 1.0:
             raise ValueError("cubature_failure_tolerance must be in [0, 1)")
-        self.undecided_tolerance = float(cubature_undecided_tolerance)
+        self.undecided_tolerance = float(cubature_undecided_tolerance)                      # whole run
         self.undecided_min_points = int(cubature_undecided_min_points)
+        self.undecided_run_start = int(cubature_undecided_run_start)
         if not 0.0 <= self.undecided_tolerance < 1.0:
             raise ValueError("cubature_undecided_tolerance must be in [0, 1)")
+        self.undecided_period_tolerance = resolve_period_tolerance(self.undecided_tolerance, cubature_undecided_period_tolerance)
+        if not 0.0 <= self.undecided_period_tolerance < 1.0:
+            raise ValueError("cubature_undecided_period_tolerance must be in [0, 1)")
         self._dropped_cls = dict(a=0, b=0, c=0)
         self.m_diag = None
         if self.cubature:
@@ -292,6 +297,8 @@ class HigherOrderRegime(HigherOrderNews):
                     z, w, info = self.solve_inputs(a, Ycv, A, selection=selection)
             except OBCError as err:
                 err.period = t + 1
+                if getattr(err, "partial", None) is None:
+                    err.partial = self._results(with_b, without_b, wedges, dropped, relevant, dcls, upto=t, regimes=regimes[:t], solver=used[:t])
                 raise
             if self.trace is not None:
                 self.trace.append(dict(y1=y1.copy(), y2=y2.copy(), o_pre=o_pre.copy(), prev=prev_total.copy(), u=u.copy(), z=z, w=w.copy()))
@@ -307,12 +314,14 @@ class HigherOrderRegime(HigherOrderNews):
             dropped[t], relevant[t] = self._dropped_last, self._relevant_last
             for k_ in "abc":
                 dcls[k_][t] = self._dropped_cls[k_]
-        if dropped.any():
-            self._periods_with_drops = int((dropped > 0).sum())
-            share = dropped / np.maximum(relevant, 1)
-            warnings.warn(cubature_warning(self, {k_: int(v.sum()) for k_, v in dcls.items()}, relevant.sum(), float(share.max()), S),
-                          UserWarning, stacklevel=2)
-        return dict(with_bound=with_b, without_bound=without_b, wedges=wedges, dropped=dropped, relevant=relevant, dropped_a=dcls["a"], dropped_b=dcls["b"], dropped_c=dcls["c"], regimes=regimes, solver=used)
+            try:
+                self._run_check(t, S, relevant, dcls)
+            except CubatureFailure as err:
+                err.period = t + 1
+                err.partial = self._results(with_b, without_b, wedges, dropped, relevant, dcls, upto=t + 1, regimes=regimes[:t + 1], solver=used[:t + 1])
+                raise
+        self._warn_drops(dropped, relevant, dcls, S)
+        return self._results(with_b, without_b, wedges, dropped, relevant, dcls, regimes=regimes, solver=used)
 
     # ------------------------------------------------------------------------------------------------ cubature
     def _news_order(self):
@@ -512,7 +521,7 @@ class HigherOrderRegime(HigherOrderNews):
         nrel, tol = rel.size, self.failure_tolerance
         counts = dict(a=0, b=0, c=0)
         nfail = 0
-        a_lim, limit_fail = cubature_limits(nrel, tol, self.undecided_tolerance, self.undecided_min_points)
+        a_lim, limit_fail = cubature_limits(nrel, tol, self.undecided_period_tolerance, self.undecided_min_points)
         acc = np.zeros(self.nws)
         unexamined = 0
         old_limit = rb.milp_time_limit
@@ -578,7 +587,7 @@ class HigherOrderRegime(HigherOrderNews):
         if counts["a"] > a_lim or nfail > limit_fail:
             self.stats["no_solution"] = self.stats.get("no_solution", 0) + 1
             status = "no_solution" if counts["a"] else ("horizon_too_short" if counts["b"] else "not_converged")
-            raise CubatureFailure(status, nfail, unexamined > 0, nrel, npts, counts, None, tol, self.milp_time_limit, self.undecided_tolerance)
+            raise CubatureFailure(status, nfail, unexamined > 0, nrel, npts, counts, None, tol, self.milp_time_limit, self.undecided_period_tolerance)
         if nfail:
             self._dropped_cls = dict(counts)
             for k_, v_ in counts.items():

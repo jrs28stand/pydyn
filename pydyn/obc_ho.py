@@ -44,6 +44,17 @@ _SOBOL_CACHE: dict = {}                                          # (dim, level) 
 
 
 PAGE = "docs/OBC_CUBATURE_FAILURES.md"
+RUN_START = 20000                                                # relevant points a run must have accumulated before its running share can raise
+
+
+def resolve_period_tolerance(run_tolerance, period_tolerance):
+    """Per-period limit of the undecided share: as given; by default max(2%, 4 x the whole-run limit) so that relaxing the whole-run limit relaxes both;
+    0 whenever the whole-run limit is 0 (strict)."""
+    if run_tolerance <= 0:
+        return 0.0
+    if period_tolerance is None:
+        return min(0.99, max(0.02, 4.0 * run_tolerance))
+    return float(period_tolerance)
 
 
 def cubature_limits(nrel, failure_tolerance, undecided_tolerance, min_points=3):
@@ -62,11 +73,13 @@ def cubature_warning(owner, dropped_cls, relevant, share_max, S):
     tot = sum(dropped_cls.values())
     nper = int(owner._periods_with_drops)
     a, b, c = dropped_cls["a"], dropped_cls["b"], dropped_cls["c"]
+    run_share = (b + c) / max(1, relevant)
     return (f"cubature: {tot} of {int(relevant)} relevant perturbed points ({100 * tot / max(1, relevant):.3f}%) were dropped in {nper} of {S} periods "
-            f"(by class: a={a} proven no solution, b={b} horizon too short, c={c} undecided; largest share in one period {100 * share_max:.2f}%; "
-            f"allowed: {100 * owner.undecided_tolerance:g}% of a period's relevant points, never fewer than {owner.undecided_min_points}). "
+            f"(by class: a={a} proven no solution, b={b} horizon too short, c={c} undecided). Whole run: (b)+(c) share {100 * run_share:.3f}% "
+            f"against the limit {100 * owner.undecided_tolerance:g}%; largest share in one period {100 * share_max:.2f}% against the limit "
+            f"{100 * owner.undecided_period_tolerance:g}% of the period's relevant points (never fewer than {owner.undecided_min_points} points). "
             "Classes (b) and (c) are tail points that the solver could not settle: they are NOT proven to have no solution. The remaining points are reweighted "
-            "by 1/(points - dropped), which biases the average slightly towards benign states. To reduce them: a longer `horizon` for (b); a larger "
+            "by 1/(points - dropped), which biases the average slightly towards benign states. To reduce them: a longer `horizon` for (b); a positive "
             "`cubature_milp_time_limit` for (c). `cubature_undecided_tolerance=0` makes any failed point an error. "
             f"See {PAGE}.")
 
@@ -78,7 +91,11 @@ class CubatureFailure(OBCError):
     Attributes: ``period`` (1-based, set by ``simulate``), ``n_failed`` (points failed, in units of cubature points: a failed region counts all its
     points), ``lower_bound`` (True when the search stopped as soon as the outcome was decided, so the counts are lower bounds), ``n_relevant``,
     ``n_points``, ``counts`` = {'a','b','c'}: (a) proven no solution, (b) horizon too short, (c) undecided (see ``HigherOrderNews._classify``),
-    ``n_active_set_failed``, ``tolerance`` (``cubature_failure_tolerance``), ``undecided_tolerance``, ``advice``.  User guide: docs/OBC_CUBATURE_FAILURES.md."""
+    ``n_active_set_failed``, ``tolerance`` (``cubature_failure_tolerance``), ``undecided_tolerance``, ``advice``.  ``scope`` is ``"period"`` (the period's own
+    limit was exceeded; the counts are that period's) or ``"run"`` (the whole-run limit was exceeded at the end of period ``period``; the counts are
+    cumulative over the run: ``n_relevant`` all relevant points so far).  ``partial`` (set by ``simulate``): the results of the periods completed before the
+    failure -- the same dict as ``simulate`` returns, cut to those periods (for ``scope == "run"`` including the period ``period`` itself, whose average is complete) --
+    so that a long run's work is not lost; None when raised outside ``simulate``.  User guide: docs/OBC_CUBATURE_FAILURES.md."""
 
     def __init__(self, status, n_failed, lower_bound, n_relevant, n_points, counts, n_active_set_failed, tolerance, limit, undecided_tolerance=0.0):
         a, b, c = counts["a"], counts["b"], counts["c"]
@@ -95,16 +112,36 @@ class CubatureFailure(OBCError):
                            "(c) undecided: the active-set search and the linear-programme checks left the point open and the integer search is off "
                            "(`cubature_milp_time_limit=0`, the default), or no regime sequence passes OccBin's test; ")
                           + "try a (larger) `cubature_milp_time_limit`, e.g. 0.1 (this cannot make a point worse; it is much slower and on the models measured settles almost none)")
-        advice.append("`cubature_undecided_tolerance` is the share of relevant points in a period that may be (b) or (c) and dropped; "
+        advice.append("`cubature_undecided_period_tolerance` is the share of a period's relevant points that may be (b) or (c) and dropped (`cubature_undecided_tolerance` "
+                      "is the share over the whole run); "
                       f"see {PAGE}")
         msg = (f"cubature: {'at least ' if lower_bound else ''}{n_failed} of {n_relevant} relevant perturbed points "
                f"({n_points} in total) have no usable solution: a={a} b={b} c={c}"
                + (f"; cubature_failure_tolerance={tolerance:g}" if tolerance else "")
-               + (f"; cubature_undecided_tolerance={undecided_tolerance:g}" if undecided_tolerance else "") + ". " + " ".join(advice))
+               + (f"; period limit cubature_undecided_period_tolerance={undecided_tolerance:g}" if undecided_tolerance else "; strict (an undecided tolerance is 0)") + ". " + " ".join(advice))
         super().__init__(msg, status)
         self.n_failed, self.lower_bound, self.n_relevant, self.n_points = n_failed, lower_bound, n_relevant, n_points
         self.counts, self.n_active_set_failed, self.tolerance, self.advice = dict(counts), n_active_set_failed, tolerance, advice
         self.undecided_tolerance = undecided_tolerance
+        self.scope, self.partial = "period", None
+
+    @classmethod
+    def whole_run(cls, n_bc, counts, cum_relevant, limit, share_limit, period_t, owner):
+        """The failure of the whole-run limit: ``n_bc`` points of kind (b) or (c) among ``cum_relevant`` relevant points so far."""
+        self = cls.__new__(cls)
+        a, b, c = counts["a"], counts["b"], counts["c"]
+        msg = (f"cubature: after period {period_t} the (b)+(c) points dropped in the run are {n_bc} of {cum_relevant} relevant perturbed points "
+               f"({100 * n_bc / max(1, cum_relevant):.3f}%), more than the whole-run limit {100 * share_limit:g}% (`cubature_undecided_tolerance`; "
+               f"at most {limit:.1f} points, never fewer than {owner.undecided_min_points}): a={a} b={b} c={c}. These points are not proven to have no solution, "
+               "but so many of them would bias the average of the whole run. The results of the completed periods are in the exception's `partial`. "
+               "Options: a longer `horizon` for (b); a positive `cubature_milp_time_limit` for (c); a larger `cubature_undecided_tolerance` if you accept the "
+               f"share knowingly (the per-period limit follows it by default). See {PAGE}.")
+        OBCError.__init__(self, msg, "not_converged")
+        self.n_failed, self.lower_bound, self.n_relevant, self.n_points = n_bc, False, cum_relevant, owner.xi.shape[1] if hasattr(owner, "xi") else 0
+        self.counts, self.n_active_set_failed, self.tolerance, self.advice = dict(counts), None, owner.failure_tolerance, [msg]
+        self.undecided_tolerance = owner.undecided_tolerance
+        self.scope, self.partial = "run", None
+        return self
 
 
 class HigherOrderNews:
@@ -135,7 +172,8 @@ class HigherOrderNews:
     def __init__(self, model, order=2, horizon=40, check_ahead=40, params=None, Sigma_e=None,
                  cubature=False, periods_of_uncertainty=16, qmc_level=11, regions="all", taper=True, seed=0, pruning_cutoff=0.01,
                  max_cubature_dimension=128, cubature_milp_time_limit=0.0, cubature_failure_tolerance=0.0, m_diagnostic="s",
-                 obc_formulation="auto", cubature_undecided_tolerance=0.005, cubature_undecided_min_points=3):
+                 obc_formulation="auto", cubature_undecided_tolerance=0.005, cubature_undecided_min_points=3,
+                 cubature_undecided_period_tolerance=None, cubature_undecided_run_start=RUN_START):
         """Defaults when ``cubature`` is on: the full quasi-Monte Carlo average (``regions="all"``) over 2^(qmc_level+1) - 1 = 4,095
         points (``qmc_level=11``); ``regions=1`` (DynareOBC's default; its single mean point does not price tail risk) and
         ``regions=k`` remain options.
@@ -145,8 +183,12 @@ class HigherOrderNews:
         ``cubature_milp_time_limit=0`` -- or hit ``cubature_milp_time_limit`` seconds, or found no usable sequence).  A period
         is acceptable iff  n_a <= cubature_failure_tolerance * n_rel  and
         n_a + n_b + n_c <= max(cubature_failure_tolerance * n_rel, u),  with n_rel the number of relevant points of the period and
-        u = max(cubature_undecided_tolerance * n_rel, cubature_undecided_min_points) when ``cubature_undecided_tolerance`` > 0 (default 0.005;
-        ``cubature_undecided_min_points`` = 3: a period with few relevant points is not an error because of a few tail points), u = 0 otherwise.  Defaults: ``cubature_failure_tolerance=0``,
+        u = max(cubature_undecided_period_tolerance * n_rel, cubature_undecided_min_points) (``cubature_undecided_period_tolerance``: default
+        max(2%, 4 x ``cubature_undecided_tolerance``); ``cubature_undecided_min_points`` = 3: a period with few relevant points is not an error because of a few
+        tail points); u = 0 when either undecided tolerance is 0.  In addition the share of (b)+(c) points over ALL relevant points of the run must stay within
+        ``cubature_undecided_tolerance`` (default 0.005; never fewer than ``cubature_undecided_min_points`` points): tested after every period once the run has
+        ``cubature_undecided_run_start`` relevant points, and at the end of every simulation; on failure ``CubatureFailure`` (``scope == "run"``) carries the
+        completed periods in ``.partial``.  Defaults: ``cubature_failure_tolerance=0``,
         so any class-(a) point raises ``CubatureFailure``; (b) and (c) points are dropped within u, the average is renormalised by 1/(P - F), the
         counts are returned per period (``dropped_a/b/c``) and one warning per simulation gives the totals.  ``cubature_undecided_tolerance=0``
         restores the strict rule (any failed point raises).  A larger ``cubature_failure_tolerance`` covers all three kinds.  The search stops as soon
@@ -190,10 +232,14 @@ class HigherOrderNews:
         self.failure_tolerance = float(cubature_failure_tolerance)
         if not 0.0 <= self.failure_tolerance < 1.0:
             raise ValueError("cubature_failure_tolerance must be in [0, 1)")
-        self.undecided_tolerance = float(cubature_undecided_tolerance)
+        self.undecided_tolerance = float(cubature_undecided_tolerance)                      # whole run
         if not 0.0 <= self.undecided_tolerance < 1.0:
             raise ValueError("cubature_undecided_tolerance must be in [0, 1)")
+        self.undecided_period_tolerance = resolve_period_tolerance(self.undecided_tolerance, cubature_undecided_period_tolerance)
+        if not 0.0 <= self.undecided_period_tolerance < 1.0:
+            raise ValueError("cubature_undecided_period_tolerance must be in [0, 1)")
         self.undecided_min_points = int(cubature_undecided_min_points)
+        self.undecided_run_start = int(cubature_undecided_run_start)
         self.m_diag = None
         if self.cubature:
             self.R = self.conditional_root()
@@ -548,8 +594,8 @@ class HigherOrderNews:
         (sum over solved relevant units of size * y) / (P - F): non-relevant points contribute y = 0, failed points are removed from
         the sample. F = 0 gives the plain average sum / P. Failed points are classified (a) proven no solution, (b) horizon too short, (c) undecided;
         the period is acceptable iff  n_a <= cubature_failure_tolerance * n_rel  and
-        n_a + n_b + n_c <= max(cubature_failure_tolerance * n_rel, u),  u = max(cubature_undecided_tolerance * n_rel, cubature_undecided_min_points) if that tolerance is
-        positive, else 0 (``cubature_limits``); otherwise ``CubatureFailure`` is raised, as soon as the outcome is decided (its ``lower_bound`` says
+        n_a + n_b + n_c <= max(cubature_failure_tolerance * n_rel, u),  u = max(cubature_undecided_period_tolerance * n_rel, cubature_undecided_min_points) if that tolerance is
+        positive (and the whole-run tolerance too), else 0 (``cubature_limits``); otherwise ``CubatureFailure`` is raised, as soon as the outcome is decided (its ``lower_bound`` says
         whether the counts are then incomplete). See docs/OBC_CUBATURE_FAILURES.md."""
         self._dropped_last = self._relevant_last = 0
         self._dropped_cls = dict(a=0, b=0, c=0)
@@ -566,7 +612,7 @@ class HigherOrderNews:
         counts = dict(a=0, b=0, c=0)
         nfail = 0                                                    # failed points so far (region: all its points)
         n_as = None                                                  # active-set failures among all units, when known
-        a_lim, limit_fail = cubature_limits(nrel, tol, self.undecided_tolerance, self.undecided_min_points)
+        a_lim, limit_fail = cubature_limits(nrel, tol, self.undecided_period_tolerance, self.undecided_min_points)
         acc = np.zeros(self.nws)
 
         def failed(cls, size):
@@ -607,7 +653,7 @@ class HigherOrderNews:
         if counts["a"] > a_lim or nfail > limit_fail:
             self.stats["no_solution"] = self.stats.get("no_solution", 0) + 1
             status = "no_solution" if counts["a"] else ("horizon_too_short" if counts["b"] else "not_converged")
-            raise CubatureFailure(status, nfail, unexamined > 0, nrel, npts, counts, n_as, tol, self.milp_time_limit, self.undecided_tolerance)
+            raise CubatureFailure(status, nfail, unexamined > 0, nrel, npts, counts, n_as, tol, self.milp_time_limit, self.undecided_period_tolerance)
         if nfail:
             self._dropped_last = nfail
             self._dropped_cls = dict(counts)
@@ -616,6 +662,44 @@ class HigherOrderNews:
             for k_, v_ in counts.items():
                 self.stats["class_" + k_] = self.stats.get("class_" + k_, 0) + v_
         return acc / (npts - nfail)
+
+    # ----------------------------------------------------------------------------------------- whole-run rule
+    def _run_limit(self, cum_relevant):
+        """Largest number of (b)+(c) points the run may have dropped when it has ``cum_relevant`` relevant points:
+        max(``cubature_failure_tolerance`` * cum_relevant, ``cubature_undecided_tolerance`` * cum_relevant, min points); the last two terms are replaced by 0 when
+        ``cubature_undecided_tolerance`` is 0 (strict), so that ``cubature_failure_tolerance`` (any kind, knowingly) keeps its meaning."""
+        u = max(self.undecided_tolerance * cum_relevant, float(self.undecided_min_points)) if self.undecided_tolerance > 0 else 0.0
+        return max(self.failure_tolerance * cum_relevant, u)
+
+    def _run_check(self, t, S, relevant, dcls):
+        """The whole-run rule after period t (0-based) of S: raise ``CubatureFailure`` (``scope == "run"``) if the (b)+(c) points dropped so far exceed
+        ``_run_limit`` and either the run has at least ``cubature_undecided_run_start`` relevant points (so that periods with few relevant points cannot trip it
+        early) or this is the last period."""
+        cum = int(relevant[:t + 1].sum())
+        if cum == 0 or not (cum >= self.undecided_run_start or t == S - 1):
+            return
+        counts = {k_: int(v[:t + 1].sum()) for k_, v in dcls.items()}
+        n_bc = counts["b"] + counts["c"]
+        lim = self._run_limit(cum)
+        if n_bc > lim:
+            raise CubatureFailure.whole_run(n_bc, counts, cum, lim, self.undecided_tolerance, t + 1, self)
+
+    def _results(self, with_b, without_b, wedges, dropped, relevant, dcls, upto=None, **extra):
+        """The dict ``simulate`` returns (cut to the first ``upto`` periods): the paths, per-period counts (``relevant``, ``dropped``, ``dropped_a/b/c``) and
+        the running totals over the run (``run_relevant``, ``run_dropped_bc`` = (b)+(c) points dropped so far, ``run_share`` = their share of the relevant points so far)."""
+        k = slice(None) if upto is None else slice(0, upto)
+        rel, bc = relevant[k], dcls["b"][k] + dcls["c"][k]
+        cr, cb = np.cumsum(rel), np.cumsum(bc)
+        return dict(with_bound=with_b[k], without_bound=without_b[k], wedges=wedges[k], dropped=dropped[k], relevant=rel,
+                    dropped_a=dcls["a"][k], dropped_b=dcls["b"][k], dropped_c=dcls["c"][k],
+                    run_relevant=cr, run_dropped_bc=cb, run_share=cb / np.maximum(cr, 1), **extra)
+
+    def _warn_drops(self, dropped, relevant, dcls, S):
+        if dropped.any():
+            self._periods_with_drops = int((dropped > 0).sum())
+            share = dropped / np.maximum(relevant, 1)
+            warnings.warn(cubature_warning(self, {k_: int(v.sum()) for k_, v in dcls.items()}, relevant.sum(), float(share.max()), S),
+                          UserWarning, stacklevel=3)
 
     def _split_regions(self, pr, k):
         """DynareOBC's region rule (PerformCubature.m, CubatureClusteringEffort = 0): describe each relevant path
@@ -673,7 +757,8 @@ class HigherOrderNews:
         """Simulate under unanticipated shocks. Returns a dict with levels (T, n) in declaration order:
         ``with_bound``, ``without_bound`` (the pruned simulation), the news shocks per period (``wedges``), and per period the
         number of relevant cubature points (``relevant``) and of failed points dropped (``dropped`` in total; ``dropped_a``, ``dropped_b``, ``dropped_c`` by class),
-        under the rule of ``cubature_limits``; one warning states the totals."""
+        and the running totals (``run_relevant``, ``run_dropped_bc``, ``run_share``), under the per-period rule of ``cubature_limits`` and the whole-run rule
+        (``_run_check``); one warning states the totals.  A ``CubatureFailure`` carries the completed periods in ``.partial``."""
         ob, n = self.ob, self.n
         shocks = np.atleast_2d(np.asarray(shocks, float))
         S = shocks.shape[0]
@@ -703,6 +788,8 @@ class HigherOrderNews:
                 y = self.news_shocks(q)
             except OBCError as err:
                 err.period = t + 1
+                if getattr(err, "partial", None) is None:
+                    err.partial = self._results(with_b, without_b, wedges, dropped, relevant, dcls, upto=t)
                 raise
             o = o_pre + self.news._V0 @ y
             base = np.empty(n)
@@ -714,10 +801,11 @@ class HigherOrderNews:
             dropped[t], relevant[t] = self._dropped_last, self._relevant_last
             for k_ in "abc":
                 dcls[k_][t] = self._dropped_cls[k_]
-        if dropped.any():
-            self._periods_with_drops = int((dropped > 0).sum())
-            share = dropped / np.maximum(relevant, 1)
-            warnings.warn(cubature_warning(self, {k_: int(v.sum()) for k_, v in dcls.items()}, relevant.sum(), float(share.max()), S),
-                          UserWarning, stacklevel=2)
-        return dict(with_bound=with_b, without_bound=without_b, wedges=wedges, dropped=dropped, relevant=relevant,
-                    dropped_a=dcls["a"], dropped_b=dcls["b"], dropped_c=dcls["c"])
+            try:
+                self._run_check(t, S, relevant, dcls)
+            except CubatureFailure as err:
+                err.period = t + 1
+                err.partial = self._results(with_b, without_b, wedges, dropped, relevant, dcls, upto=t + 1)
+                raise
+        self._warn_drops(dropped, relevant, dcls, S)
+        return self._results(with_b, without_b, wedges, dropped, relevant, dcls)
