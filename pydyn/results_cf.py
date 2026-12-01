@@ -254,6 +254,16 @@ class ConditionalForecastMixin:
             return y
         ghxxx, ghxxu, ghxuu, ghuuu = mat("ghxxx"), mat("ghxxu"), mat("ghxuu"), mat("ghuuu")
         ghxss, ghuss = mat("ghxss"), mat("ghuss")
+        if not pruning:                   # the k_order_simul mex-file: the full third-order polynomial of the previous state
+            ghs2c = ghs2.reshape(-1, 1)
+            for i in range(1, iters + ml):
+                u = ex[i - 1].reshape(-1, 1)
+                yh = (y[k2, i - 1] - ys[k2]).reshape(-1, 1)
+                y[ov, i] = (ys[ov].reshape(-1, 1) + ghx @ yh + ghu @ u + .5 * (kr(ghxx, yh, yh) + kr(ghuu, u, u)
+                            + 2 * kr(ghxu, yh, u) + ghs2c)
+                            + (kr(ghxxx, yh, yh, yh) + kr(ghuuu, u, u, u)
+                               + 3 * (kr(ghxxu, yh, yh, u) + kr(ghxuu, yh, u, u) + ghxss @ yh + ghuss @ u)) / 6).ravel()
+            return y
         yh1 = (y0[k2, 0] - ys[k2]).reshape(-1, 1)
         yh2 = np.zeros((nsp, 1))
         yh3 = np.zeros((nsp, 1))
@@ -271,6 +281,30 @@ class ConditionalForecastMixin:
             yh1, yh2, yh3 = yh1[nst:nst + nsp], yh2[nst:nst + nsp], yh3[nst:nst + nsp]
         return y
 
+    def fn_k_order_simul(self, args, nargout):
+        """``y = k_order_simul(order, nstatic, npred, nboth, nfwrd, exo_nbr, y_start, shocks, ys, dr, pruning)`` (the mex-file of
+        Dynare's k-order code): rows in decision-rule order, ``y_start`` and ``ys`` in that order, ``shocks`` is exo_nbr by T; the
+        result has the initial column and one column per shock. Orders 2 and 3."""
+        R = _R()
+        if len(args) != 11 or not isinstance(args[9], Struct):
+            raise Unsupported("k_order_simul(order, nstatic, npred, nboth, nfwrd, exo_nbr, y_start, shocks, ys, dr, pruning)",
+                              "function")
+        order = int(_num(args[0]))
+        if order not in (2, 3):
+            raise Unsupported(f"k_order_simul at order {order}: only orders 2 and 3 are available", "function")
+        nst, npd, nbo = (int(_num(args[i])) for i in (1, 2, 3))
+        dr = args[9]
+        ov = np.asarray(farr(dr["order_var"]), float).ravel().astype(int) - 1
+        y0 = np.empty(len(ov))
+        y0[ov] = np.asarray(farr(args[6]), float).ravel()
+        if not np.allclose(np.asarray(farr(args[8]), float).ravel(), np.asarray(farr(dr["ys"]), float).ravel()[ov]):
+            raise Unsupported("k_order_simul with a steady state argument other than dr.ys(dr.order_var)", "function")
+        M = Struct({"nstatic": float(nst), "nspred": float(npd + nbo), "maximum_lag": 1.0, "exo_nbr": float(_num(args[5]))})
+        o = Struct({"pruning": float(bool(_num(args[10]))), "loglinear": 0.0})
+        shocks = np.atleast_2d(np.asarray(farr(args[7]), float))
+        y = self._simult_higher(M, o, y0, dr, shocks.T, order)
+        return [R.mat(y[ov, :])]
+
     def fn_simult_(self, args, nargout):
         """``y_ = simult_(M_, options_, y0, dr, ex_, iorder)`` (matlab/stochastic_solver/simult_.m): first order only."""
         R = _R()
@@ -278,11 +312,11 @@ class ConditionalForecastMixin:
             raise Unsupported("simult_(M_, options_, y0, dr, ex_, iorder) needs the structs M_, options_ and dr", "function")
         M, o, dr = args[0], args[1], args[3]
         iorder = int(_num(args[5]))
-        if iorder in (2, 3) and (iorder == 2 or bool(_num(o.get("pruning", 0)))):
+        if iorder in (2, 3):
             return [R.mat(self._simult_higher(M, o, args[2], args[3], args[4], iorder))]
         if iorder != 1:
-            raise Unsupported("simult_ at an order other than 1 (orders above 3 and order 3 without pruning go through the "
-                              "k_order_simul mex-file, which pydyn does not run)", "function")
+            raise Unsupported("simult_ at an order above 3 (it goes through the k_order_simul mex-file, which pydyn runs for "
+                              "orders 2 and 3 only)", "function")
         loglin = bool(_num(o.get("loglinear", 0))) and not bool(_num(o.get("logged_steady_state", 0)))
         ex = np.atleast_2d(np.asarray(farr(args[4]), float))
         y0 = np.asarray(farr(args[2]), float)

@@ -380,3 +380,31 @@ assert(all(oo_.endo_simul(1,5:6) == 1.7))
 assert(isequal(find(oo_.exo_simul ~= 1), [3; 5; 6]))
 """)
     run(f)
+
+
+def test_k_order_simul_matches_simult_and_is_consistent_when_iterated(tmp_path):
+    """k_order_simul (the mex of the k-order code) at orders 2 and 3, with and without pruning: equals simult_ where simult_
+    runs, and one call over all shocks equals the sequence of one-shock calls."""
+    ex = np.random.default_rng(5).standard_normal((6, 1)) * 0.05
+    exs = "; ".join(repr(float(x)) for x in ex[:, 0])
+    for order, pruning in ((2, 0), (2, 1), (3, 1), (3, 0)):
+        d = tmp_path / f"k{order}{pruning}"
+        d.mkdir()
+        f = d / "m.mod"
+        f.write_text(NL + f"stoch_simul(order={order}, k_order_solver, {'pruning,' if pruning else ''} irf=0, periods=0, nograph, nomoments);\n"
+                     f"EX = [{exs}];\n"
+                     "Y = simult_(M_, options_, oo_.dr.ys, oo_.dr, EX, options_.order);\n"
+                     "Z = k_order_simul(options_.order, M_.nstatic, M_.npred, M_.nboth, M_.nfwrd, M_.exo_nbr, "
+                     "oo_.dr.ys(oo_.dr.order_var), EX', oo_.dr.ys(oo_.dr.order_var), oo_.dr, options_.pruning);\n"
+                     "Z(oo_.dr.order_var,:) = Z;\n"
+                     "W = NaN(M_.endo_nbr, size(EX,1)+1); W(:,1) = oo_.dr.ys;\n"
+                     "for it = 1:size(EX,1)\n"
+                     "  T = k_order_simul(options_.order, M_.nstatic, M_.npred, M_.nboth, M_.nfwrd, M_.exo_nbr, "
+                     "W(oo_.dr.order_var,it), EX(it,:)', oo_.dr.ys(oo_.dr.order_var), oo_.dr, options_.pruning);\n"
+                     "  T(oo_.dr.order_var,:) = T; W(:,it+1) = T(:,2);\n"
+                     "end\n")
+        res = run(f)
+        Y, Z, W = (np.asarray(res.vars[k]) for k in "YZW")
+        np.testing.assert_allclose(Z, Y, rtol=1e-10, atol=1e-12)
+        if not pruning:
+            np.testing.assert_allclose(Z, W, rtol=1e-9, atol=1e-11)
