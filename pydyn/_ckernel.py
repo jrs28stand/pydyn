@@ -35,9 +35,7 @@ _FLAGS = ["-O2", "-ffp-contract=off", "-std=c99", "-shared", "-fPIC"]
 _lib = None
 _tried = False
 
-_dp = np.ctypeslib.ndpointer(dtype=np.float64, flags="C_CONTIGUOUS")
-_lp = np.ctypeslib.ndpointer(dtype=np.int64, flags="C_CONTIGUOUS")
-_u8 = np.ctypeslib.ndpointer(dtype=np.uint8, flags="C_CONTIGUOUS")
+_dp = _lp = _u8 = ctypes.c_void_p      # arrays are passed as raw data pointers (see _p): checked by the callers here
 _ip = ctypes.POINTER(ctypes.c_int)
 _i, _d, _vp = ctypes.c_int, ctypes.c_double, ctypes.c_void_p
 
@@ -135,8 +133,15 @@ def _obs_mask(index_lists, smpl, pp):
     return obs
 
 
+def _p(x, dtype=np.float64):
+    """Data pointer of ``x`` as a C-contiguous array of ``dtype`` (the array must stay alive during the call:
+    the callers keep a reference)."""
+    assert x.dtype == dtype and x.flags.c_contiguous
+    return x.__array_interface__["data"][0]
+
+
 def _ptr(x):
-    return None if x is None else x.ctypes.data
+    return None if x is None else _p(x, x.dtype)
 
 
 def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol, data_index=None, no_more_missing=0):
@@ -145,14 +150,15 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol, data_index=None
     series; status 0 ok, 2 singular until the end of the sample, 3 rerun in Python."""
     pp, smpl = Y.shape
     n = T.shape[0]
-    c = lambda x: np.ascontiguousarray(x, dtype=float)
-    H = np.broadcast_to(np.asarray(H, float), (pp, pp))
+    c = np.ascontiguousarray
+    arrs = [c(Y, float), c(a, float), c(P, float), c(T, float), c(QQ, float),
+            c(np.broadcast_to(np.asarray(H, float), (pp, pp))), c(z, np.int64)]
     obs = None if data_index is None else _obs_mask(data_index, smpl, pp)
     det, q, kk = np.zeros(smpl), np.zeros(smpl), np.zeros(smpl, np.int64)
     ts = ctypes.c_int(smpl)
-    status = lib().pydyn_kalman_filter(pp, smpl, n, c(Y), c(a), c(P), c(T), c(QQ), c(H),
-                                       np.ascontiguousarray(z, np.int64), _ptr(obs), int(no_more_missing),
-                                       float(kalman_tol), float(riccati_tol), det, q, kk, ctypes.byref(ts))
+    status = lib().pydyn_kalman_filter(pp, smpl, n, *[_ptr(x) for x in arrs], _ptr(obs), int(no_more_missing),
+                                       float(kalman_tol), float(riccati_tol), _p(det), _p(q), _p(kk, np.int64),
+                                       ctypes.byref(ts))
     return status, det, q, kk, ts.value
 
 
@@ -169,10 +175,12 @@ def smoother_forward(T, Z, QQ, H, Y, di_list, kalman_tol, d, nk, a, P, atilde, v
     pp, smpl = Y.shape
     mm = T.shape[0]
     c = lambda x: np.ascontiguousarray(x, dtype=float)
+    ins = [c(T), c(Z), c(QQ), c(np.broadcast_to(H, (pp, pp))), c(np.nan_to_num(Y.T))]
+    obs = _obs_mask(di_list, smpl, pp)
     tf = ctypes.c_int(-1)
-    st = lib().pydyn_smoother_fwd(mm, pp, smpl, int(d), int(nk), int(PK is not None), c(T), c(Z), c(QQ),
-                                  c(np.broadcast_to(H, (pp, pp))), c(np.nan_to_num(Y.T)), _obs_mask(di_list, smpl, pp),
-                                  float(kalman_tol), a, P, atilde, v, iF, L, _ptr(aK), _ptr(PK), ctypes.byref(tf))
+    st = lib().pydyn_smoother_fwd(mm, pp, smpl, int(d), int(nk), int(PK is not None), *[_p(x) for x in ins],
+                                  _p(obs, np.uint8), float(kalman_tol), *[_p(x) for x in (a, P, atilde, v, iF, L)],
+                                  _ptr(aK), _ptr(PK), ctypes.byref(tf))
     return st, tf.value
 
 
@@ -181,10 +189,10 @@ def smoother_backward(Z, di_list, iF, v, L, a, P, QRt, d, r, N, alphahat, etahat
     _check(iF, v, L, a, P, r, N, alphahat, etahat, V)
     smpl, pp = v.shape
     mm = L.shape[1]
-    c = lambda x: np.ascontiguousarray(x, dtype=float)
-    QRt = c(QRt)
-    lib().pydyn_smoother_bwd(mm, pp, QRt.shape[0], smpl, int(d), int(N is not None), c(Z), _obs_mask(di_list, smpl, pp),
-                             iF, v, L, a, P, QRt, r, _ptr(N), alphahat, etahat, _ptr(V))
+    Zc, QRt = np.ascontiguousarray(Z, float), np.ascontiguousarray(QRt, float)
+    obs = _obs_mask(di_list, smpl, pp)
+    lib().pydyn_smoother_bwd(mm, pp, QRt.shape[0], smpl, int(d), int(N is not None), _p(Zc), _p(obs, np.uint8),
+                             *[_p(x) for x in (iF, v, L, a, P, QRt, r)], _ptr(N), _p(alphahat), _p(etahat), _ptr(V))
 
 
 def simulate1(ys, ov, sv, ghx, ghu, shocks, y0):
@@ -194,9 +202,10 @@ def simulate1(ys, ov, sv, ghx, ghu, shocks, y0):
     c = lambda x: np.ascontiguousarray(x, dtype=float)
     ov, sv = np.ascontiguousarray(ov, np.int64), np.ascontiguousarray(sv, np.int64)
     out = np.empty((R, T, n))
-    x0 = c(y0[:, sv] - ys[sv])
-    lib().pydyn_simulate1(R, T, n, nx, ne, c(ys[ov]), c(ys[sv]), ov, sv, c(ghx), c(np.reshape(ghu, (n, ne))),
-                          c(shocks), x0, out)
+    ins = [c(ys[ov]), c(ys[sv])]
+    mats = [c(ghx), c(np.reshape(ghu, (n, ne))), c(shocks), c(y0[:, sv] - ys[sv])]
+    lib().pydyn_simulate1(R, T, n, nx, ne, _p(ins[0]), _p(ins[1]), _p(ov, np.int64), _p(sv, np.int64),
+                          *[_p(x) for x in mats], _p(out))
     return out
 
 
@@ -204,5 +213,6 @@ def bk_filter(w, y2, K):
     """The loop of ``moments.baxter_king_filter`` (``y2``: T x nv)."""
     T, nv = y2.shape
     out = np.empty((T - 2 * K, nv))
-    lib().pydyn_bk_filter(T, nv, K, np.ascontiguousarray(w, float), np.ascontiguousarray(y2, float), out)
+    w, y2 = np.ascontiguousarray(w, float), np.ascontiguousarray(y2, float)
+    lib().pydyn_bk_filter(T, nv, K, _p(w), _p(y2), _p(out))
     return out
