@@ -73,8 +73,8 @@ def test_smoother_matches_dynare(load, v):
     assert np.max(np.abs(plain.shocks - r["shocks"])) > 0.1
     with pytest.raises(NotImplementedError, match="heteroskedastic"):
         est.smoother(est.x0)
-    with pytest.raises(NotImplementedError, match="multivariate smoother"):
-        smoother.smooth(m, estimation=est, theta=est.x0, kalman_algo=2)
+    uni = smoother.smooth(m, estimation=est, theta=est.x0, kalman_algo=2)      # the univariate smoother honours it too
+    np.testing.assert_allclose(uni.shocks, r["shocks"], rtol=1e-7, atol=1e-9)
 
 
 def test_qvec_follows_dynare_rules():

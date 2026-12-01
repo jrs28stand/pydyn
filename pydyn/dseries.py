@@ -223,7 +223,11 @@ class DSeries:
                 cols = np.flatnonzero(m)
                 return DSeries(self.data[:, cols], [self.names[j] for j in cols], self.init)
             _fail("dseries::subsref: length of the vector of logicals must match the number of variables or periods.")
-        _unsupported("this kind of index (lead/lag by an integer, a file name, a matrix)")
+        if np.ndim(a) <= 2 and np.size(a) == 1 and not isinstance(a, (str, bool, np.bool_)) \
+                and np.asarray(a).dtype.kind in "fiu" and float(np.asarray(a).ravel()[0]) == int(np.asarray(a).ravel()[0]):
+            k = int(np.asarray(a).ravel()[0])               # subsref.m: an integer is a backward (<0) or forward (>0) operator
+            return self if k == 0 else (_lead(self, float(k)) if k > 0 else _lag(self, float(-k)))
+        _unsupported("this kind of index (a file name, a matrix)")
 
     def extract(self, patterns):
         cols = []
@@ -506,7 +510,29 @@ def _lead(ds, p=1.0):
     return _shift(ds, p, -1)
 
 
-_NATIVE = {"lag": _lag, "lead": _lead}
+def _log(ds):
+    """dseries/log_.m: negative values become NaN."""
+    d = ds.data.copy()
+    d[d < 0] = np.nan
+    with np.errstate(all="ignore"):
+        return DSeries(np.log(d), ds.names, ds.init)
+
+
+def _exp(ds):
+    with np.errstate(all="ignore"):
+        return DSeries(np.exp(ds.data), ds.names, ds.init)
+
+
+def _diff(ds):
+    """dseries/diff_.m: the first period is NaN, the sample is kept."""
+    d = ds.data.copy()
+    if d.shape[0]:
+        d[1:] = ds.data[1:] - ds.data[:-1]
+        d[0] = np.nan
+    return DSeries(d, ds.names, ds.init)
+
+
+_NATIVE = {"lag": _lag, "lead": _lead, "log": _log, "exp": _exp, "diff": _diff}
 
 
 class _Method:

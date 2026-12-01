@@ -65,6 +65,115 @@ class BackwardMixin:
         self.set_global("oo_", oo)
         return [sim, np.bool_(flag)][:max(nargout, 1)]
 
+    def _dynamic_set_auxiliary_series(self, ds):
+        """``<model>.dynamic_set_auxiliary_series(ds, M_.params)`` (written by the preprocessor only when the model has auxiliary
+        variables): the series of the auxiliary variables, from the equations in the JSON of the preprocessor."""
+        import json
+        from . import pac_estimate as _pe
+        m = self.model
+        endo = list(m.endo_names)
+        auxn = {endo[a["endo_index"] - 1] for a in m.raw.get("aux_vars", []) if a.get("type") != 6}
+        if not auxn:
+            return ds
+        try:
+            jm = json.loads((m.json_dir / "modfile.json").read_text())["model"]
+        except (OSError, KeyError, json.JSONDecodeError) as exc:
+            raise Unsupported(f"the JSON output of the preprocessor is not available ({exc})", "file") from None
+        if isinstance(jm, dict):
+            jm = [jm]
+        eqs = [(e["lhs"], e["rhs"]) for e in jm if not e.get("tags") and e["lhs"] in auxn]
+        try:
+            return _pe.set_auxiliary_series(ds, eqs, list(m.param_names), self._params())
+        except _pe.PacEstimateError as exc:
+            raise MatlabError(str(exc)) from None
+
+    def fn_shock_decomposition_backward(self, args, nargout):
+        """``decomposition = shock_decomposition_backward(simulations, initialconditions, shocklist[, endograph[, use_shock_groups]])``
+        (backward_model.shock_decomposition.m): the contribution of each shock (or group of shocks) to the endogenous variables
+        of a simulation of a backward model, as a n_endo x n_shocks x n_periods array; shocks are removed one at a time, from
+        the last of the list to the first, and the simulation is rerun with the remaining ones."""
+        from . import smoother as _sm
+        if not 3 <= len(args) <= 5:
+            raise MatlabError("Invalid call to shock_decomposition_backward")
+        sims, init, shocklist = args[0], args[1], args[2]
+        endograph = args[3] if len(args) > 3 else Cell([], (0, 0))
+        use_groups = args[4] if len(args) > 4 else "default"
+        if not (isinstance(sims, _ds.DSeries) and isinstance(init, _ds.DSeries)):
+            raise MatlabError("shock_decomposition_backward: the first two arguments must be dseries objects")
+        if not isinstance(shocklist, Cell) or not all(isinstance(x, str) for x in shocklist.items):
+            raise MatlabError("shock_decomposition_backward: the shock list must be a cell array of names")
+        if isinstance(endograph, np.ndarray) and endograph.size == 0:
+            endograph = Cell([], (0, 0))
+        if not isinstance(endograph, Cell) or not all(isinstance(x, str) for x in endograph.items):
+            raise MatlabError("shock_decomposition_backward: the variables of the graphs must be a cell array of names")
+        if not isinstance(use_groups, str):
+            raise MatlabError("shock_decomposition_backward: use_shock_groups must be a string")
+        m = self.model
+        exo, endo = list(m.exo_names), list(m.endo_names)
+        shocks = list(shocklist.items)
+        nper = sims.nobs - init.nobs
+        simfirst = sims.init + init.nobs
+        innov = sims.extract(exo)
+        keep = [k for k in range(innov.nobs) if innov.init + k >= simfirst]
+        innov = _ds.DSeries(innov.data[keep, :], exo, innov.init + keep[0]) if keep else innov
+        dec = np.full((len(endo), len(shocks), nper), np.nan)
+        sims = self._dynamic_set_auxiliary_series(sims)
+        for i in range(len(shocks) - 1, -1, -1):
+            if shocks[i] in exo:
+                zero = [shocks[i]]
+            else:
+                try:
+                    groups = _sm.shock_groups(m, use_groups)
+                except _sm.SmootherError:
+                    raise MatlabError("Unknown shock_groups block: " + use_groups) from None
+                if shocks[i] not in groups:
+                    raise MatlabError("Unknown shock group: " + shocks[i])
+                zero = groups[shocks[i]]
+            innov = innov.copy()
+            for z in zero:
+                innov.data[:, innov.names.index(z)] = 0.0
+            new, oo, _ = self._simul_backward(init, _F(nper), innov, name="simul_backward_model", need_dseries_innovations=True)
+            self.set_global("oo_", oo)
+            new = self._dynamic_set_auxiliary_series(new)
+            a, b = sims.extract(endo), new.extract(endo)
+            dec[:, i, :] = (a.data[init.nobs:, :] - b.data[init.nobs:, :]).T
+            sims = new
+        self._shock_decomp_backward_graphs(list(endograph.items), shocks, dec, simfirst)
+        return [_R().mat(dec)]
+
+    def _shock_decomp_backward_graphs(self, endograph, shocks, dec, simfirst):
+        """The stacked bar figures and the TeX loader of backward_model.shock_decomposition.m (unless nograph)."""
+        m = self.model
+        fmt = self.opt("plot_shock_decomp.graph_format", self.opt("graph_format", "eps"))
+        fmts = [fmt] if isinstance(fmt, str) else [str(f) for f in (fmt.items if isinstance(fmt, Cell) else fmt)]
+        tex = self.opt_flag("TeX") and "eps" in fmts
+        if self.opt_flag("nograph"):
+            return
+        g = self.gfx
+        lines = []
+        if tex:
+            import datetime
+            lines += ["% TeX eps-loader file generated by Dynare's backward_model.shock_decomposition.m.\n",
+                      "% " + datetime.datetime.now().strftime("%d-%b-%Y %H:%M:%S") + "\n", " \n"]
+        x = np.array([simfirst.time + k for k in range(dec.shape[2])], float)
+        gdir = f"{self.name}/graphs"
+        for v in endograph:
+            g.figure("Shock decomposition for " + v)
+            j = list(m.endo_names).index(v) if v in m.endo_names else None
+            if j is None:
+                raise MatlabError(f"shock_decomposition_backward: unknown variable {v}")
+            g.bar(x, dec[j, :, :].T)
+            g.legend(shocks)
+            g.saveas(f"{gdir}/{self.name}_shock_decomp_backward_{v}", fmts)
+            if tex:
+                lines += ["\\begin{figure}[H]\n", "\\centering \n",
+                          f"\\includegraphics[width=0.8\\textwidth]{{{self.name}/graphs/{self.name}_shock_decomp_backward_{v}}}\n",
+                          f"\\label{{Fig:shock_decomp_backward:{v}}}\n",
+                          f"\\caption{{Shock decomposition of backward model: {v}.}}\n", "\\end{figure}\n", " \n"]
+        if tex:
+            lines += [" \n", "% End of TeX file.\n"]
+            g.write_text(f"{gdir}/{self.name}_shock_decomp_backward.tex", "".join(lines))
+
     def fn_simul_backward_nonlinear_model(self, args, nargout):
         return self._explicit(args, nargout, "simul_backward_nonlinear_model", linear=False)
 
@@ -491,6 +600,7 @@ class BackwardMixin:
                 "copy": lambda args, nargout: (args[0].copy() if len(args) == 1 and isinstance(args[0], _ds.DSeries)
                                                else _ds._fail("copy: only a dseries can be copied")),
                 "simul_backward_model": self.fn_simul_backward_model,
+                "shock_decomposition_backward": self.fn_shock_decomposition_backward,
                 "simul_backward_nonlinear_model": self.fn_simul_backward_nonlinear_model,
                 "simul_backward_linear_model": self.fn_simul_backward_linear_model,
                 "simul_static_model": self.fn_simul_static_model,

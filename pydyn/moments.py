@@ -368,8 +368,8 @@ def _measurement_errors(m):
     """``(H_diag, varobs_id)``: measurement-error variances in ``varobs`` order, observed indices."""
     varobs = list(getattr(m, "varobs", []) or [])
     me = getattr(m, "measurement_errors", {}) or {}
-    if any(x != 0 for x in (getattr(m, "me_cov", None) or {}).values()):
-        raise NotImplementedError("theoretical moments with correlated measurement errors are not implemented")
+    # Dynare's theoretical moments (disp_th_moments, conditional_variance_decomposition, compute_moments_varendo) only use
+    # diag(M_.H): the correlations of the measurement errors do not enter
     H = np.array([float(me.get(v, 0.0)) for v in varobs])
     vid = np.array([list(m.endo_names).index(v) for v in varobs], int)
     return H, vid
