@@ -546,6 +546,11 @@ class Model:
 
     def _est_add(self, st):
         """``estimated_params`` (the driver's estim_params_ concatenation, with its errors for a repeated entry)."""
+        for e in st.get("params", []):
+            if e.get("type") == "skewness":      # `skew <shock>, ...;`: estim_params_.skew_exo (the skewed Kalman filter)
+                raise NotImplementedError(
+                    f"estimated_params: skew {e.get('var')} (estim_params_.skew_exo, the skewness of a shock estimated with the "
+                    "skewed Kalman filter) is not supported; pydyn would otherwise read it as a standard deviation")
         if st.get("overwrite"):
             self._est_entries = []
         for e in st.get("params", []):

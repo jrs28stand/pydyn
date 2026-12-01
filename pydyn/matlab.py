@@ -3146,8 +3146,18 @@ def _tological(I, a, nout):
 
 @bi("isequal")
 def _isequal(I, a, nout):
+    return _isequal_core(a, "isequal", False)
+
+
+@bi("isequaln")
+def _isequaln(I, a, nout):
+    """isequal with NaN equal to NaN (Octave's isequaln)."""
+    return _isequal_core(a, "isequaln", True)
+
+
+def _isequal_core(a, who, nan_equal):
     if len(a) < 2:
-        raise MatlabError("isequal: at least two arguments")
+        raise MatlabError(f"{who}: at least two arguments")
 
     def same(x, y):
         if isinstance(x, Tainted) or isinstance(y, Tainted):
@@ -3155,15 +3165,20 @@ def _isequal(I, a, nout):
         if isinstance(x, str) or isinstance(y, str):
             if isinstance(x, str) and isinstance(y, str):
                 return x == y
-            return False if (isinstance(x, (Cell, Struct)) or isinstance(y, (Cell, Struct))) else _unsup("isequal of char and numeric")
+            return False if (isinstance(x, (Cell, Struct)) or isinstance(y, (Cell, Struct))) else _unsup(f"{who} of char and numeric")
         if isinstance(x, Cell) or isinstance(y, Cell):
             return isinstance(x, Cell) and isinstance(y, Cell) and x.shape == y.shape and all(same(p, q) for p, q in zip(x.items, y.items))
         if isinstance(x, Struct) or isinstance(y, Struct):
             return isinstance(x, Struct) and isinstance(y, Struct) and set(x) == set(y) and all(same(x[k], y[k]) for k in x)
         if not (is_num(x) and is_num(y)):
-            raise Unsupported("isequal on this kind of value")
+            raise Unsupported(f"{who} on this kind of value")
         p, q = arrn(x), arrn(y)
-        return p.shape == q.shape and bool(np.all(p == q))
+        if p.shape != q.shape:
+            return False
+        eq = p == q
+        if nan_equal:
+            eq = eq | (np.isnan(p) & np.isnan(q))
+        return bool(np.all(eq))
     return np.bool_(all(same(a[0], y) for y in a[1:]))
 
 
