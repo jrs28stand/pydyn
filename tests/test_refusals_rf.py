@@ -349,3 +349,34 @@ x = [1 2 3];
 if numel(x) ~= 3, error('cs3'); end
 """)
     run(f)
+
+
+def test_shock_paths_with_exogenize_is_the_controlled_paths_block(tmp_path):
+    """shock_paths { exogenize c; periods ..; values ..; endogenize x; } fixes c in those periods and solves for x."""
+    f = tmp_path / "sp.mod"
+    f.write_text("""var c k; varexo x;
+parameters alph gam delt bet aa;
+alph=0.5; gam=0.5; delt=0.02; bet=0.05; aa=0.5;
+model;
+c + k - aa*x*k(-1)^alph - (1-delt)*k(-1);
+c^(-gam) - (1+bet)^(-1)*(aa*alph*x(+1)*k^(alph-1) + 1 - delt)*c(+1)^(-gam);
+end;
+initval;
+x = 1;
+k = ((delt+bet)/(1.0*aa*alph))^(1/(alph-1));
+c = aa*k^alph-delt*k;
+end;
+steady;
+shock_paths;
+  exogenize c;
+  periods 2019Y, 4:5;
+  values 1.6, 1.7;
+  endogenize x;
+end;
+perfect_foresight_setup(periods=50, first_simulation_period = 2018Y);
+perfect_foresight_solver;
+assert(oo_.endo_simul(1,3) == 1.6)
+assert(all(oo_.endo_simul(1,5:6) == 1.7))
+assert(isequal(find(oo_.exo_simul ~= 1), [3; 5; 6]))
+""")
+    run(f)
