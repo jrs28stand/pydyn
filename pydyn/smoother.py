@@ -709,12 +709,15 @@ def _smoother_multivariate(T, Z, R, Q, H, Pinf1, Pstar1, Y, di_list, nk, kalman_
 # --------------------------------------------------------------------------------- univariate smoother
 def _smoother_univariate(T, Z, R, Q, Hd, Pinf1, Pstar1, Y, di_list, nk, kalman_tol, dk_tol,
                          want_V, want_PK, compat=False, a_pred=None, a_zero=None, want_decomp=False):
-    if np.ndim(Q) == 3:
-        raise NotImplementedError("heteroskedastic_filter: only the multivariate smoother is implemented "
-                                  "(the univariate smoother, kalman_algo 2 or 4 or after a singularity, is not)")
     """Port of ``missing_DiffuseKalmanSmootherH3_Z`` (no OccBin). ``Hd`` is the diagonal of the
     measurement-error covariance. ``compat=True`` keeps a defect of Dynare 7.2 in the smoothed
-    state uncertainty of the diffuse phase (see ``smooth``)."""
+    state uncertainty of the diffuse phase (see ``smooth``).  ``Q`` may be (n_exo, n_exo, smpl + 1) (heteroskedastic_filter):
+    period t then predicts with ``Q[:, :, t + 1]`` and ``etahat`` uses ``Q[:, :, t]``."""
+    Qvec = None
+    if np.ndim(Q) == 3:
+        if want_decomp:
+            raise NotImplementedError("filter_decomposition with heteroskedastic_filter")
+        Qvec, Q = Q, Q[:, :, 0]
     mm = T.shape[0]
     pp, smpl = Y.shape
     Tt = T.T
@@ -772,6 +775,8 @@ def _smoother_univariate(T, Z, R, Q, Hd, Pinf1, Pstar1, Y, di_list, nk, kalman_t
         aK[0, :, t + 1] = a1[t + 1]
         for j in range(1, nk):
             aK[j, :, t + 1 + j] = T @ aK[j - 1, :, t + j]
+        if Qvec is not None:
+            QQ = R @ Qvec[:, :, t + 1] @ R.T
         Pstar[t + 1] = T @ Ps @ Tt + QQ
         Pinf[t + 1] = T @ Pi @ Tt
         t += 1
@@ -793,6 +798,8 @@ def _smoother_univariate(T, Z, R, Q, Hd, Pinf1, Pstar1, Y, di_list, nk, kalman_t
                 Pt = Pt - np.outer(Ki[t, :, i], Ki[t, :, i]) / Fi[t, i]
                 Pt = (Pt + Pt.T) / 2
         a1[t + 1] = T @ a[t]
+        if Qvec is not None:
+            QQ = R @ Qvec[:, :, t + 1] @ R.T
         P[t + 1] = T @ Pt @ Tt + QQ
         P[t + 1] = (P[t + 1] + P[t + 1].T) / 2
         Pf = P[t + 1]
@@ -823,6 +830,8 @@ def _smoother_univariate(T, Z, R, Q, Hd, Pinf1, Pstar1, Y, di_list, nk, kalman_t
                 if want_V:
                     Ni = np.outer(Zi, Zi) / Fi[t, i] + Li.T @ Ni @ Li
         alphahat[t] = a1[t] + P1[t] @ ri
+        if Qvec is not None:
+            QRt = Qvec[:, :, t] @ R.T
         etahat[t] = QRt @ ri
         ri = Tt @ ri
         if want_V:
@@ -860,6 +869,8 @@ def _smoother_univariate(T, Z, R, Q, Hd, Pinf1, Pstar1, Y, di_list, nk, kalman_t
                             N1 = N1 @ Li                # Dynare keeps N_1 fixed here
             Ps, Pi = Pstar_pred[t], Pinf_pred[t]
             alphahat[t] = a1[t] + Ps @ r0 + Pi @ r1
+            if Qvec is not None:
+                QRt = Qvec[:, :, t] @ R.T
             etahat[t] = QRt @ r0
             if want_V:
                 x = Pi @ N1 @ Ps
@@ -903,6 +914,10 @@ def _smoother_univariate_augmented(T, Z, R, Q, H, Pinf, Pstar, Y, di_list, nk, k
                                   "Dynare recomputes the Schur decomposition for the augmented system")
     if a_pred is not None or a_zero is not None:
         raise NotImplementedError("filter_initial_state with the univariate smoother and correlated measurement errors")
+    het = np.ndim(Q) == 3
+    if het and kalman_algo == 4:
+        raise NotImplementedError("the diffuse univariate smoother (kalman_algo=4) with correlated measurement errors and "
+                                  "heteroskedastic_filter")
     mm, pp, nsh = T.shape[0], H.shape[0], Q.shape[0]
     Ta = np.zeros((mm + pp, mm + pp))
     Ta[:mm, :mm] = T
@@ -910,9 +925,14 @@ def _smoother_univariate_augmented(T, Z, R, Q, H, Pinf, Pstar, Y, di_list, nk, k
     Ra = np.zeros((mm + pp, nsh + pp))
     Ra[:mm, :nsh] = R
     Ra[mm:, nsh:] = np.eye(pp)
-    Qa = np.zeros((nsh + pp, nsh + pp))
-    Qa[:nsh, :nsh] = Q
-    Qa[nsh:, nsh:] = H
+    if het:                                   # DsgeSmoother.m: Q(:,:,k) = blkdiag(Qvec(:,:,k), H) for every period
+        Qa = np.zeros((nsh + pp, nsh + pp, Q.shape[2]))
+        Qa[:nsh, :nsh, :] = Q
+        Qa[nsh:, nsh:, :] = H[:, :, None]
+    else:
+        Qa = np.zeros((nsh + pp, nsh + pp))
+        Qa[:nsh, :nsh] = Q
+        Qa[nsh:, nsh:] = H
     Pst = np.zeros((mm + pp, mm + pp))
     Pst[:mm, :mm] = Pstar
     Pst[mm:, mm:] = H

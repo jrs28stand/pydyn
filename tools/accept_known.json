@@ -44,8 +44,8 @@
   "note": "Dynare's stored oo_.steady_state is not a steady state of the model at the final parameters (estimation/optimizer ended away from where the stored steady state was computed, or initval never solved); its rules, moments, IRFs and likelihood come from that point, so they are not reproducible from the parameters. pydyn's own steady state solves the static model to rounding"
  },
  "estimation/heteroskedastic_shocks/fs2000_het": {
-  "class": "Dynare quirk",
-  "note": "Dynare's stored oo_.steady_state is not a steady state of the model at the final parameters (estimation/optimizer ended away from where the stored steady state was computed, or initval never solved); its rules, moments, IRFs and likelihood come from that point, so they are not reproducible from the parameters. pydyn's own steady state solves the static model to rounding"
+  "class": "Dynare quirk (optimiser end point)",
+  "note": "mode_compute=5 (newrat) ends at a point 1.0e-4 relative from Dynare's (max abs difference of the mode 1.03e-4), the same difference as the sibling files fs2000_het_dates and fs2000_het_sample_restriction, which are partial because their oo_ still holds the log posterior (1209.30655 vs 1209.30656, equal to 4e-6). The last estimation of this file reruns with mode_file and mode_compute=0, so oo_.posterior.optimization.log_density is empty in both programs and the comparison cannot classify the end point; every difference listed (dr.*, steady state, forecast) is the 1e-4 mode difference carried through. The heteroskedastic smoother, filtered and k-step values themselves agree where evaluated at the same parameters (tests/test_refusals_rf2.py::test_univariate_smoother_heteroskedastic_matches_multivariate)"
  },
  "estimation/heteroskedastic_shocks/fs2000_het_corr": {
   "class": "Dynare quirk",

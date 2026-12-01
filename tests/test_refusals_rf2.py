@@ -226,3 +226,27 @@ yy = ts.y.data(3:end);
     with pytest.raises(pydyn.ResultsError, match="Unknown shock group"):
         (tmp_path / "m2.mod").write_text(mod.replace("{'gx', 'gy'}", "{'gx', 'zz'}"))
         run(tmp_path / "m2.mod")
+
+
+def test_univariate_smoother_heteroskedastic_matches_multivariate():
+    """The univariate smoother with a time-varying Q (heteroskedastic_filter) gives the multivariate smoother's states, shocks,
+    updated states and filtered k-step-ahead values when the measurement errors are diagonal (the two filters are
+    algebraically equal), including in a diffuse start."""
+    from pydyn import smoother as S
+    rng = np.random.default_rng(11)
+    m, p, nsh, smpl, nk = 3, 2, 2, 25, 3
+    T = np.array([[0.7, 0.1, 0.0], [0.0, 0.5, 0.2], [0.0, 0.0, 0.3]])
+    R = rng.standard_normal((m, nsh))
+    Z = np.zeros((p, m)); Z[0, 0] = 1.0; Z[1, 1] = 1.0
+    Q = np.empty((nsh, nsh, smpl + 1))
+    for t in range(smpl + 1):
+        Q[:, :, t] = np.diag(0.2 + rng.random(nsh))
+    Hd = np.array([0.05, 0.02])
+    Y = rng.standard_normal((p, smpl))
+    from scipy.linalg import solve_discrete_lyapunov as lyap
+    Pstar = lyap(T, R @ Q[:, :, 0] @ R.T)
+    di = [list(range(p)) for _ in range(smpl)]
+    a = S._smoother_multivariate(T, Z, R, Q, np.diag(Hd), None, Pstar, Y, di, nk, 1e-10, 1e-10, True, True, False)
+    b = S._smoother_univariate(T, Z, R, Q, Hd, None, Pstar, Y, di, nk, 1e-10, 1e-10, True, True, False)
+    for k in ("alphahat", "etahat", "updated", "aK", "V", "PK"):
+        np.testing.assert_allclose(b[k], a[k], rtol=1e-8, atol=1e-10, err_msg=k)
