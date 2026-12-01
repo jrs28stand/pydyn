@@ -2345,6 +2345,9 @@ class Estimation:
                         nfev[0] += 1
                         fv, code, pen, gr, _ = self.objective_score(v)
                         return fv, code, pen, gr
+                if rand is None and rng is not None and hasattr(rng, "u"):
+                    # csminwel1.m: Hcliff = H + diag(diag(H).*rand(nx,1)), drawn from the run's Octave stream
+                    rand = lambda n_: rng.rand((n_, 1)).ravel()                                        # noqa: E731
                 res = csminwel(counted, x, H0=H0, crit=float(opt.get("TolFun", 1e-7)), nit=int(opt.get("MaxIter", 1000)),
                                method=int(opt.get("NumgradAlgorithm", o["gradient_method"])),
                                epsilon=float(opt.get("NumgradEpsilon", o["gradient_epsilon"])), rand=rand,
