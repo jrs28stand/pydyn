@@ -93,7 +93,7 @@ from scipy import linalg, optimize
 from . import kalman
 from . import _parallel
 from .model import ModelError
-from .perturbation import BlanchardKahnError, dr_ordering, solve_linear_re
+from .perturbation import BlanchardKahnError, dr_ordering, first_order, solve_linear_re
 from .priors import Prior, PriorError
 from .steady import SteadyStateError, steady_state
 
@@ -1660,6 +1660,10 @@ class Estimation:
         if not np.all(finite):
             raise SteadyStateError("parameters are NaN or Inf after the steady-state computation")
         n = m.n_endo
+        from . import optimal_policy
+        if optimal_policy.is_discretionary(m):            # compute_decision_rules.m: discretionary_policy_1
+            sol = first_order(m, params=params)
+            return sol.steady_state, sol.G, sol.H, sol.params
         J = m.dynamic_jac(np.tile(ys, 3), m.exo_steady(), params, ys)
         if not np.all(np.isfinite(J)):
             raise BlanchardKahnError("the Jacobian of the dynamic model contains NaN or Inf")

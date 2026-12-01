@@ -450,3 +450,47 @@ def test_generate_trace_plots_is_a_graphics_no_op(tmp_path):
     f = tmp_path / "gt.mod"
     f.write_text(AR + "generate_trace_plots(1:2);\n")
     run(f)
+
+
+DENNIS = """var y i pi pi_c q;
+varexo g u e;
+parameters omega kappa sigma beta alpha;
+alpha = 0.4; beta = 0.99; sigma = 1; omega = 0.9; kappa = 0.3;
+model(linear);
+y = y(+1) -(omega/sigma)*(i-pi(+1))+g;
+pi =  beta*pi(+1)+kappa*y+u;
+pi_c = pi+(alpha/(1-alpha))*(q-q(-1));
+q = q(+1)-(1-alpha)*(i-pi(+1))+(1-alpha)*e;
+end;
+shocks; var g; stderr 1; var u; stderr 1; var e; stderr 1; end;
+planner_objective pi_c^2 + y^2;
+discretionary_policy(instruments=(i),irf=0,planner_discount=beta);
+"""
+
+
+def test_estimation_under_discretionary_policy(tmp_path):
+    """The estimation's rules under discretionary_policy are those of discretionary_policy_1 (compute_decision_rules.m): the
+    likelihood at the prior mean is that of the simulated state space; identification resets analytic_derivation_mode to -1."""
+    rng = np.random.default_rng(2)
+    data = rng.standard_normal((60, 3))
+    (tmp_path / "dd.m").write_text("y = [" + "; ".join(repr(float(v)) for v in data[:, 0]) + "];\n"
+                                   "i = [" + "; ".join(repr(float(v)) for v in data[:, 1]) + "];\n"
+                                   "pi = [" + "; ".join(repr(float(v)) for v in data[:, 2]) + "];\n")
+    f = tmp_path / "de.mod"
+    f.write_text(DENNIS.replace("kappa = 0.3", "kappa = 0.2") + """
+varobs y i pi;
+estimated_params;
+omega, normal_pdf, 0.9, 0.1;
+kappa, normal_pdf, 0.2, 0.1;
+end;
+options_.plot_priors = 0;
+estimation(order=1, datafile=dd, mode_compute=0, nograph, nodisplay, smoother, silent_optimizer);
+if max(abs(oo_.dr.ghu(:))) == 0, error('no rule'); end
+identification(no_identification_strength, no_identification_moments, no_identification_spectrum);
+""")
+    res = run(f)
+    dr = res.oo_.dr
+    m = pydyn.Model(pydyn.run_preprocessor(f))
+    sol = pydyn.first_order(m)
+    np.testing.assert_allclose(np.asarray(dr["ghx"]), sol.ghx, atol=1e-6)
+    np.testing.assert_allclose(np.asarray(dr["ghu"]), sol.ghu, atol=1e-6)

@@ -247,6 +247,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         from .perturbation import first_order
         R = _R()
         self.compute_steady(command=False)
+        if self.opt_flag("discretionary_policy"):         # compute_decision_rules.m
+            self.set_oo("dr", self._discretionary_dr(self._discretionary_solution(self._qz())))
+            self._set_restrict_fields()
+            return
         sol = first_order(self.model, qz_criterium=self._qz(), loglinear=self.opt_flag("loglinear"))
         self.set_oo("dr", self._make_dr(sol, sol.as_dr(), 1, self._qz()))
         self._set_restrict_fields()

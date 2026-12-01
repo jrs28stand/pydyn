@@ -966,6 +966,12 @@ class Identification:
         self.opts = identification_options(self.raw, self.totparam_nbr, self.prior_exist)
         self._pers = {}
         self._set_derivation_mode(default_mode_set="analytic_derivation_mode" in self.raw)
+        from . import optimal_policy as _op
+        if (_op.is_discretionary(model) or _op.is_ramsey(model)) and self.opts["analytic_derivation_mode"] != -1:
+            # +identification/run.m
+            self.opts["analytic_derivation_mode"] = -1
+            self.messages_init = list(getattr(self, "messages_init", [])) + [
+                "identification.run: discretionary_policy and ramsey_policy require analytic_derivation_mode=-1. Resetting the option."]
         if self.prior_exist and not self.est.prior.is_bayesian:
             self.opts["prior_mc"] = 1                 # only bounds in estimated_params: one single point
         if self.opts["order"] != 1:
