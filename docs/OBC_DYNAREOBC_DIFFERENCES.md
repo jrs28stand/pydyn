@@ -176,7 +176,7 @@ Unchanged: cubature off by default; `PeriodsOfUncertainty`=16; `CubaturePruningC
 | `Global` | Not ported | Experimental in DynareOBC. |
 | DynareOBC's estimation | Not ported | Replaced by Dynare's estimation with OccBin's inversion filter. |
 | Estimation with cubature or at order 2 | Not built | DynareOBC's experimental estimation does this (its filter simulates the model at order 1 or 2, with cubature if switched on). Here the one-period solution would no longer be piecewise linear in the shock, which the inversion filter relies on; research-grade. |
-| Alternative equilibrium selection with two constraints, or at order 2 | Refused (at order 2 in both ports; with two constraints, both) | DynareOBC's search options (`ReverseSearch`, `FullHorizon`, `SkipFirstSolutions`, `Omega`) apply with any number of constraints and at any order. Here only OccBin's choice is supported in those cases. |
+| Alternative equilibrium selection with two constraints, or at order 2 | Refused in both ports | DynareOBC's search options (`ReverseSearch`, `FullHorizon`, `SkipFirstSolutions`, `Omega`) apply with any number of constraints and at any order. Here only OccBin's choice is supported in those cases. |
 
 **Not available here, but not in DynareOBC either** (listed so the scope is clear):
 
@@ -246,7 +246,6 @@ This comparison covers only what DynareOBC itself can express (exact complementa
 |---|---|---|
 | `obc_formulation='hybrid'` | Available, not recommended | Refused |
 | `minnorm` | Alias for `news` with `min_wedge` selection | Alias in estimation; its own minimum-norm method in simulation |
-| Non-default `obc_selection` at order 2 | Refused (from 2026-12-01) | Refused |
 | Sobol points | SciPy's generator | Dynare's generator (identical to DynareOBC) |
 | Results containers | Python dictionaries | Julia named tuples |
 | OccBin-only options (`init_regime`, `curb_retrench`, ...) with `obc_order = 2` or cubature | Refused, as at order 1 | Warned and ignored |
