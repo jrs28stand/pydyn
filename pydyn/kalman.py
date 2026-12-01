@@ -32,6 +32,12 @@ from . import octave_la as _ola
 LOG2PI = np.log(2 * np.pi)
 
 
+def _seqsum(x):
+    """Octave's ``sum`` of a vector: left to right (numpy's pairwise summation rounds differently, by a few ulp of the total)."""
+    x = np.asarray(x, float).ravel()
+    return float(np.cumsum(x)[-1]) if x.size else 0.0
+
+
 def _norm1(A):
     return np.abs(A).sum(axis=0).max()
 
@@ -284,7 +290,7 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol=1e-10, riccati_tol=1e-6, pres
                 if ts < smpl:
                     lik[ts:] = 0.5 * (q[ts:] + np.log(det[ts - 1]) + pp * LOG2PI)
             start = presample - diffuse_periods if presample > diffuse_periods else 0
-            LIK = float(np.sum(lik[start:]))
+            LIK = _seqsum(lik[start:])
             return (LIK, lik) if return_lik else LIK
     Tt = T.T
     lik = np.zeros(smpl)
@@ -337,7 +343,7 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol=1e-10, riccati_tol=1e-6, pres
             a = T @ (a + K @ v)
         lik[t:] = 0.5 * (lik[t:] + log_dF + pp * LOG2PI)
     start = presample - diffuse_periods if presample > diffuse_periods else 0
-    LIK = float(np.sum(lik[start:]))
+    LIK = _seqsum(lik[start:])
     return (LIK, lik) if return_lik else LIK
 
 
@@ -369,7 +375,7 @@ def kalman_filter_fast(Y, a, P, T, H, z, kalman_tol=1e-10, presample=0, diffuse_
         Kg = K @ iF
         W = T @ W - Kg @ W[z, :]
     lik = 0.5 * (lik + pp * LOG2PI)
-    LIK = float(np.sum(lik[presample - diffuse_periods:])) if presample > diffuse_periods else float(np.sum(lik))
+    LIK = _seqsum(lik[presample - diffuse_periods:]) if presample > diffuse_periods else _seqsum(lik)
     return LIK, lik
 
 
@@ -506,7 +512,7 @@ def univariate_kalman_filter(Y, a, P, T, QQ, Hdiag, Z, kalman_tol=1e-10, riccati
             a = T @ a
     lik *= 0.5
     start = presample - diffuse_periods if presample > diffuse_periods else 0
-    LIK = float(np.sum(lik[start:]))
+    LIK = _seqsum(lik[start:])
     return (LIK, lik.sum(axis=1)) if return_lik else LIK
 
 

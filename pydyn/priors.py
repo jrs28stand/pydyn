@@ -287,7 +287,17 @@ class Prior:
 
     def logpdf(self, x):
         """Joint log prior density, as ``priordens.m`` (0 for a model without priors)."""
-        return float(np.sum(self.logpdf_each(x)))
+        each = self.logpdf_each(x)
+        # priordens.m adds the densities group by group (beta, gamma, normal, inverse gamma 1, uniform, inverse gamma 2, Weibull),
+        # each group summed left to right; the order decides the last bits of the total
+        total = 0.0
+        for sh in (1, 2, 3, 4, 5, 6, 8):
+            grp = each[self.shape == sh]
+            if grp.size:
+                total = total + float(np.cumsum(grp)[-1])
+                if np.isinf(total):
+                    return total
+        return total
 
     def dlogpdf(self, x):
         """Derivative of the joint log prior density with respect to each element (``dlprior`` of ``priordens.m``, with the
