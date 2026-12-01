@@ -450,7 +450,7 @@ def kalman_filter_d(Y, a, Pinf, Pstar, T, QQ, H, z, kalman_tol=1e-10, diffuse_ka
 
 
 def univariate_kalman_filter(Y, a, P, T, QQ, Hdiag, Z, kalman_tol=1e-10, riccati_tol=1e-6, presample=0,
-                             diffuse_periods=0, data_index=None, no_more_missing=0, return_lik=False):
+                             diffuse_periods=0, data_index=None, no_more_missing=0, return_lik=False, lik_matrix=False):
     """Univariate (sequential) Kalman filter, ``univariate_kalman_filter.m`` and
     ``univariate_kalman_filter_ss.m``. ``Z`` is the (n_obs, n_states) measurement matrix and
     ``Hdiag`` the vector of measurement-error variances (the errors must be uncorrelated).
@@ -513,7 +513,9 @@ def univariate_kalman_filter(Y, a, P, T, QQ, Hdiag, Z, kalman_tol=1e-10, riccati
     lik *= 0.5
     start = presample - diffuse_periods if presample > diffuse_periods else 0
     LIK = _seqsum(lik[start:])
-    return (LIK, lik.sum(axis=1)) if return_lik else LIK
+    if return_lik:
+        return LIK, (lik if lik_matrix else lik.sum(axis=1))      # lik_matrix: one column per observed variable, as Dynare's lik
+    return LIK
 
 
 def univariate_kalman_filter_d(Y, a, Pinf, Pstar, T, QQ, Hdiag, Z, kalman_tol=1e-10,

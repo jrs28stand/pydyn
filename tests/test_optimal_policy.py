@@ -338,3 +338,19 @@ def test_evaluate_planner_objective_options_json(tmp_path):
         dr = pydyn.k_order(m, order=3)
     with pytest.raises(NotImplementedError, match="k_order_welfare"):
         op.evaluate_planner_objective(m, dr, order=3)
+
+
+def test_osr_csminwel_cliff_draws_from_the_octave_stream(tmp_path, monkeypatch):
+    """csminwel1.m's Hcliff = H + diag(diag(H).*rand(nx,1)) draws from the global Octave stream in osr as in estimation:
+    the callable osr passes is rand(n,1) of the run's stream (so later simulations continue it)."""
+    import pydyn.estimation as pe
+    from pydyn.octave_rng import OctaveRandom
+    got = {}
+    orig = pe.csminwel
+
+    def spy(fcn, x0, **kw):
+        got["u"] = kw["rand"](3)                      # the first draws of the run's stream
+        return orig(fcn, x0, **kw)
+    monkeypatch.setattr(pe, "csminwel", spy)
+    op.osr(load(tmp_path, "pol_osr"), rng=OctaveRandom(0))
+    np.testing.assert_array_equal(got["u"], OctaveRandom(0).rand((3, 1)).ravel())

@@ -40,6 +40,11 @@ end
 fid = fopen(getenv('CHK_LOG'), 'a');
 fwrite(fid, [numel(x); x; double(varargout{1})], 'double');
 fclose(fid);
+if numel(varargout) >= 4 && isnumeric(varargout{4}) && numel(varargout{4}) > numel(x) && ~isempty(getenv('CHK_LIK'))   % per-period contributions (newrat's outer product gradient)
+    fid = fopen([getenv('CHK_LOG') '.lik'], 'a');
+    fwrite(fid, [numel(x); x; numel(varargout{4}); double(varargout{4}(:))], 'double');
+    fclose(fid);
+end
 if numel(varargout) >= 4 && isnumeric(varargout{4}) && numel(varargout{4}) == numel(x)    % analytic_derivation: the score of the call
     fid = fopen([getenv('CHK_LOG') '.grad'], 'a');
     fwrite(fid, [numel(x); x; double(varargout{4}(:))], 'double');

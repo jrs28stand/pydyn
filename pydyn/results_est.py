@@ -10,10 +10,12 @@
 """``estimation`` (mode, smoother) and ``calib_smoother`` on the live workspace of :mod:`pydyn.results`."""
 from __future__ import annotations
 
+import re
 import warnings
 
 import numpy as np
 
+from . import matlab as _ml
 from .matlab import Cell, MatlabError, Struct, Tainted, Unsupported, farr, _F
 from .results_post import PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMixin, ModeCheckMixin, FileOutputMixin, EstimationChecksMixin
 
@@ -295,7 +297,18 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             if self.opt_flag(key):
                 raise R.ResultsError(f"estimation option {key} is not supported by pydyn.dynare()")
         mh_prior_start = self.opt_flag("mh_posterior_mode_estimation")
-        if mh_prior_start and not (particle and mh_replic == 0):
+        # check_posterior_sampler_options.m (first call, dynare_estimation_init.m): the slice sampler without
+        # slice_initialize_with_mode sets mh_posterior_mode_estimation=true, mode_compute=0 and cova_compute=0 for the mode stage
+        # (no optimiser, no Hessian, the prior mode as xparam1) and resets the flag before the chains, so that the posterior
+        # analysis runs; the posterior mode is then the draw with the highest kernel (marginal_density.m, fill_mh_mode.m)
+        slice_prior = False
+        if mh_replic > 0 and self.opt("posterior_sampler_options.posterior_sampling_method", None) == "slice":
+            from .samplers import read_key_value_string
+            kv = dict(read_key_value_string(self.opt("posterior_sampler_options.sampling_opt", "") or ""))
+            slice_prior = not kv.get("slice_initialize_with_mode", 0)
+        if slice_prior:
+            mh_prior_start = True
+        if mh_prior_start and not slice_prior and not (particle and mh_replic == 0):
             raise R.ResultsError("estimation option mh_posterior_mode_estimation is only supported with a particle filter "
                                  "(order >= 2) and mh_replic=0, where Dynare starts from the prior mode and runs no chain; "
                                  "with mh_replic > 0 it takes the posterior mode from the chain")
@@ -343,7 +356,11 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 if smc:
                     # dynare_estimation_1.m: issmc -> options_.mode_compute = 0 (no optimiser), mh_replic = 0, load_mh_file = false
                     mc_ = 0
-                if int(mc_) != 0 or mode_file:
+                if isinstance(mc_, str) and not mc_.strip().lstrip("-").isdigit():
+                    # mode_compute=<name of a function>: dynare_minimize_objective.m calls feval(name, objective, start_value)
+                    mode = est.mode(mode_compute=self._user_minimizer(est, mc_), rng=self.rng)
+                    theta = mode.x
+                elif int(mc_) != 0 or mode_file:
                     mode = est.mode(mode_compute=int(mc_), rng=self.rng)
                     theta = mode.x
                     if int(mc_) != 0:                    # dynare_estimation_1.m saves <fname>/Output/<fname>_mode.mat
@@ -381,13 +398,15 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             if self.opt_flag("mode_check.status"):
                 self._mode_check(est, mode.x)
         # dynare_estimation_1.m returns right after the smoother when mode_compute=0 and there is no mode file: no MCMC
-        early = mode is None and not smc
+        early = mode is None and not smc and not slice_prior
         if (mh_replic > 0 or smc) and not early and est.prior.is_bayesian:       # dynare_estimation_1.m: any(pshape>0) && mh_replic
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
                     mc = self._run_chains(est, mode)
                     theta = self._set_posterior(est, mc, mode)
+                    if slice_prior:
+                        self._set_mh_mode(est, mc)
             except (EstimationError, NotImplementedError, ValueError) as exc:
                 raise R.ResultsError(f"estimation: {exc}") from None
         theta_final = theta
@@ -1499,6 +1518,101 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         post = new
         post["metropolis"] = met
         self.set_oo("posterior", post)
+
+    # ------------------------------------------------------------------ mode_compute = a user function
+    _OBJ = "__pydyn_objective__"
+
+    def _user_minimizer(self, est, name):
+        """``mode_compute=name``: ``dynare_minimize_objective.m`` (``otherwise`` branch) needs ``exist(name,'file')`` and calls
+        ``[x, fval, exitflag, output] = feval(name, objective_function, start_par_value)``. The function is an interpreted m-file of
+        the .mod folder (the sandbox runs no native code); the objective is a handle that gives ``[fval, info, exit_flag]`` as
+        ``dsge_likelihood`` does, and ``csminwel1`` (Dynare's m-file) is available to it (:meth:`fn_csminwel1`)."""
+        R = _R()
+        I = self.I
+        sc = I.scope_stack[-1]
+        if not re.fullmatch(r"[A-Za-z_]\w*", name) or not (name in sc.funcs or name in I.dir_files()):
+            raise R.ResultsError("No minimizer with the provided name detected.", matlab_message="No minimizer with the provided name detected.")
+
+        def run(objective, x0):
+            self._user_est = (est, objective)
+            h = _ml.Handle(I, name=self._OBJ, files=sc.funcs)
+            try:
+                r = I.call(name, [h, np.asarray(x0, float).reshape(-1, 1)], 4, sc)
+            finally:
+                self._user_est = None
+            if len(r) < 3:
+                raise R.ResultsError(f"{name}: the minimiser must return [x, fval, exitflag, output]")
+            out = r[3] if len(r) > 3 else {}
+            info = {}
+            if isinstance(out, dict):
+                for k in ("iterations", "funcCount", "message"):
+                    if k in out:
+                        v = out[k]
+                        info[k] = v if isinstance(v, str) else (float(np.ravel(v)[0]) if np.size(v) else None)
+            return np.asarray(r[0], float).ravel(), float(np.ravel(r[1])[0]), float(np.ravel(r[2])[0]), info
+        return run
+
+    def fn___pydyn_objective__(self, args, nargout):
+        """The objective handle given to a user minimiser: ``[fval, info, exit_flag] = objective(x)`` (info(1) the error code,
+        info(4) the penalty, as ``dsge_likelihood.m``)."""
+        est, objective = self._user_est
+        fv, code, pen = objective(np.asarray(args[0], float).ravel())[:3]
+        info = np.zeros((1, 4)); info[0, 0] = code; info[0, 3] = pen if code else 0.0
+        return [_F(float(fv) if not code else np.inf), info, _F(0.0 if code else 1.0)]
+
+    def fn_csminwel1(self, args, nargout):
+        """``[fh,xh,gh,H,itct,fcount,retcodeh,message] = csminwel1(fcn,x0,H0,grad,crit,nit,method,epsilon,Verbose,Save_files,
+        varargin)``: Dynare's csminwel (pydyn.estimation.csminwel) on the objective handle, with the Octave stream of the run for
+        the Cliff branch. Extra arguments (the data and structures dsge_likelihood takes) play no role here."""
+        from .estimation import csminwel
+        R = _R()
+        if len(args) < 10:
+            raise R.ResultsError("csminwel1: called with too few inputs")
+        fcn, x0, H0, grad, crit, nit, method, epsilon = args[:8]
+        I = self.I
+        if not isinstance(fcn, _ml.Handle):
+            raise R.ResultsError("csminwel1: pydyn takes a function handle as the objective")
+        if np.size(grad):
+            raise R.ResultsError("csminwel1: an analytic gradient (grad=1) is only available through estimation(mode_compute=4, "
+                                 "analytic_derivation)")
+        if fcn.name == self._OBJ and getattr(self, "_user_est", None):
+            objective = self._user_est[1]
+            fun = lambda x: tuple(objective(x))[:3]                                    # noqa: E731
+        else:
+            def fun(x):
+                r = I.call_handle(fcn, [np.asarray(x, float).reshape(-1, 1)], 3)
+                info = np.ravel(np.asarray(r[1], float))
+                return float(np.ravel(r[0])[0]), int(info[0]), float(info[3]) if info.size > 3 else 0.0
+        x0 = np.asarray(x0, float).ravel()
+        H = np.asarray(H0, float) if np.size(H0) else None
+        rng = self.rng
+        res = csminwel(fun, x0, H0=H, crit=float(np.ravel(crit)[0]), nit=int(np.ravel(nit)[0]), method=int(np.ravel(method)[0]),
+                       epsilon=float(np.ravel(epsilon)[0]), rand=lambda n_: rng.rand((n_, 1)).ravel(),
+                       replicate_dynare_bugs=bool(getattr(self.model, "_replicate_dynare_bugs", False)))
+        return [_F(float(res["f"])), np.asarray(res["x"], float).reshape(-1, 1), np.asarray(res["g"], float).reshape(-1, 1),
+                np.asarray(res["H"], float), _F(float(res["iterations"])), _F(float(res["fcount"])), _F(float(res["retcode"])),
+                res["message"]]
+
+    def _set_mh_mode(self, est, mc):
+        """``marginal_density.m`` after a slice chain without a mode: ``oo_.posterior_mode`` is the draw with the highest kernel
+        value (``compute_mh_covariance_matrix.m``: file after file, chain after chain, the first maximum of a file; files start at
+        the one holding the first kept draw), ``oo_.posterior_std_at_mode`` is NaN (``fill_mh_mode.m``)."""
+        R = _R()
+        d = np.asarray(mc.draws, float)
+        lp = np.asarray(mc.log_posterior, float)
+        nb, T, npar = d.shape
+        drop = float(self.opt("mh_drop", 0.5))
+        max_runs = int(np.ceil(float(self.opt("MaxNumberOfBytes", 1e8)) / (npar + 2) / 8))
+        first_file = int(np.floor(drop * T) // max_runs)             # 0-based file holding the first kept draw
+        best, mode = -np.inf, np.full(npar, np.nan)
+        for b in range(nb):
+            for j in range(first_file, int(np.ceil(T / max_runs))):
+                seg = lp[b, j * max_runs:min((j + 1) * max_runs, T)]
+                k = int(np.argmax(seg))
+                if seg[k] > best:
+                    best, mode = seg[k], d[b, j * max_runs + k]
+        self.set_oo("posterior_mode", self._param_tree(est, mode, "oo_.posterior_mode"))
+        self.set_oo("posterior_std_at_mode", self._param_tree(est, np.full(npar, np.nan), "oo_.posterior_std_at_mode"))
 
     def _set_metropolis(self, est, mc):
         """oo_.posterior.metropolis.{mean, Variance} as GetPosteriorMeanVariance.m computes them: chain after chain and

@@ -1413,6 +1413,9 @@ def osr(model, param_names=None, opt_algo=None, order=None, bounds=None, maxit=N
         return SimpleNamespace(fval=d["f"], x=np.asarray(d["x"], float), iterations=d["iterations"],
                                func_count=d["fcount"], retcode=d["retcode"], message=d["message"])
     H0 = oo.get("InitialInverseHessian")
+    if isinstance(H0, str):                                    # dynare_minimize_objective.m: H0 = eval(options_list{i,2})
+        from .estimation import eval_matrix_expression
+        H0 = eval_matrix_expression(H0)
     an4 = None
     if analytic:
         def an4(x):
@@ -1422,7 +1425,12 @@ def osr(model, param_names=None, opt_algo=None, order=None, bounds=None, maxit=N
             if info[0]:
                 return f, info[0], info[3], np.full(len(x), np.nan)
             return f, 0, 0.0, prob.gradient(x)[0]
-    res = csminwel(prob, x0, H0=None if H0 is None else np.asarray(H0, float), analytic=an4,
+    rand = None
+    if rng is not None and hasattr(rng, "u"):
+        # csminwel1.m: Hcliff = H + diag(diag(H).*rand(nx,1)) draws from the global Octave stream, the one the run's later
+        # simulations (stoch_simul at the optimum) continue
+        rand = lambda n_: rng.rand((n_, 1)).ravel()                                        # noqa: E731
+    res = csminwel(prob, x0, H0=None if H0 is None else np.asarray(H0, float), analytic=an4, rand=rand,
                    replicate_dynare_bugs=bool(getattr(model, "_replicate_dynare_bugs", False)),
                    crit=float(oo.get("TolFun", 1e-7)), nit=int(oo.get("MaxIter", 1000)),
                    method=int(oo.get("NumgradAlgorithm", 2)), epsilon=float(oo.get("NumgradEpsilon", 1e-6)))

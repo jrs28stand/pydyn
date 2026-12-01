@@ -104,3 +104,36 @@ Method: identical inputs, objective at identical points, replay of Octave's reco
 * Tests relaxed (noise-limited, documented in the tests): fminunc log posterior 2e-2, newrat post_nk 0.005 sd, tarb[14] proposal rtol 1e-4.
 * Not changed: OSR files, osr_example, fs2000_10 (simpsa corrected bug + chaos), rbc_det5, purely_*, simul_backward, homotopy1_test, ramsey_ex_aux,
   example2_block_model_diag (tolerance/flat-valley limited, evidence in accept_known); kalman_initial_state x2 (corrected Dynare bug, match under replicate).
+
+## Fourth round (work_wr4)
+
+Fixed in pydyn:
+* **estimation/slice/fs2000_slice_use_prior**: Dynare runs no optimiser for the slice sampler without `slice_initialize_with_mode`
+  (`mh_posterior_mode_estimation=true`, `mode_compute=0`, `cova_compute=0` for the mode stage; the prior mode is `xparam1`), and
+  `oo_.posterior_mode` is the highest-kernel draw of the chain (`compute_mh_covariance_matrix.m`/`fill_mh_mode.m`, std NaN).
+  pydyn now does the same (`results_est._set_mh_mode`). The file stays wrong for a proven reason, see below.
+* **newrat Hessian=0 and 2** (`optimizers/fs2000_5`): `newrat.newrat_hessian` follows `dynare_estimation_1.m` (`mr_hessian` with the
+  univariate filter, `hflag`, `crit=1e-5`). The univariate filter's DLIK has one density per period *and observed variable*
+  (`kalman.univariate_kalman_filter(lik_matrix=True)`), unlike the multivariate filter. Variance matches Octave to 1e-7 from the same mode.
+* **mode_compute = user function** (`optimizers/fs2000_w`): an interpreted m-file in the .mod folder (called as Dynare does, with
+  `csminwel1` and the objective available) or a Python callable; never native code. A missing function raises Dynare's message.
+* **InitialInverseHessian string** (`optimizers/fs2000_4_with_optim`, csminwel and OSR): evaluated as a MATLAB matrix expression.
+* **OSR csminwel Cliff branch**: `rand` now comes from the Octave stream (test: `test_osr_csminwel_cliff_draws_from_the_octave_stream`);
+  the OSR verdicts did not change.
+* **simul_backward_model, solve_algo 12/14** (`solve_algo_12_14/simul_backward_12/_14`): Dynare evaluates recursive blocks exactly and
+  solves only the simultaneous blocks; pydyn stopped the whole system at the 1e-5 tolerance. `backward._polish_recursive` (up to 4 Newton
+  steps, accepted only when they reduce the residual) removes the difference: 1.9e-4 -> 6.4e-14, now match.
+
+Classified with evidence (accept_known.json):
+* **fs2000_slice_use_prior**: Octave's `randg` (gamrnd/betarnd, used for the prior-draw chain starts) is not seeded by `set_dynare_seed`;
+  two Octave runs of the same file differ. Not reproducible by any implementation.
+* **steady_state/Gali_2015_chapter_6_4**: ill-conditioned (flexible-price Ramsey IRFs): one ulp in `theta_p` moves them by ~1e-8 in both
+  programs (`tests/test_wr4_sensitivity.py`).
+* **solve_algo_12_14/purely_***: both programs stop at dynatol.f=1e-5; residuals of the stored paths are ~1e-5 on both sides.
+* **homotopy_*_condpaths**: "probable" removed; the evidence is the round-3 chaos measurement (class "chaotic homotopy path"). No residual
+  evaluation at Dynare's point was made.
+
+Open decisions: the polish step deviates from Dynare only for nonlinear simultaneous blocks (it is applied to the whole period; the
+accepted-if-better rule keeps it inside Dynare's solution). Univariate contributions are per observation, also in the diffuse stage, which
+was not separately checked. A user `mode_compute` function returning from a MATLAB `[1 -1]` style literal inside a string is parsed by
+the interpreter, not by a special case.
