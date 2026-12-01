@@ -20,7 +20,7 @@ from . import dseries as _ds
 from . import matlab as _ml
 from .matlab import Cell, MatlabError, Struct, Unsupported, farr, _F
 from .model import ModelError
-from .perturbation import BlanchardKahnError, dr_ordering
+from .perturbation import BlanchardKahnError, SolverOptionError, dr_ordering
 
 
 def cp_used(cp):
@@ -57,6 +57,14 @@ class CommandsMixin:
         if v is None or (isinstance(v, np.ndarray) and v.size == 0):
             return default
         return R.py_value(v)
+
+    def _opt_scalar(self, name):
+        """options_.<name> as a float (or the flag as a bool: 0/1 is a float too), None if unset."""
+        v = self.opt(name)
+        if v is None:
+            return None
+        v = np.ravel(v)
+        return float(v[0]) if v.size else None
 
     def opt_raw(self, name):
         return _R().struct_get(self.options_, name)
@@ -184,6 +192,31 @@ class CommandsMixin:
         self._ss_logged = True
         self.set_options("logged_steady_state", _F(1.0))
 
+    def _reduction_spec(self, order):
+        """``dr=cycle_reduction`` / ``dr=logarithmic_reduction`` (options_.dr_cycle_reduction, options_.dr_logarithmic_reduction,
+        their ``_tol`` and ``_maxiter``) as :func:`pydyn.perturbation.solve_linear_re` takes them, or None for QZ.  As in
+        dyn_first_order_solver.m the cycle reduction wins if both flags are set (the flags persist from one stoch_simul to the
+        next), and ``aim_solver`` is tried first (stochastic_solvers.m)."""
+        R = _R()
+        cr, lr = self.opt_flag("dr_cycle_reduction"), self.opt_flag("dr_logarithmic_reduction")
+        if not (cr or lr) or (order == 1 and self.opt_flag("aim_solver")) or self.opt_flag("discretionary_policy"):
+            return None
+        kind = "cycle" if cr else "logarithmic"
+        if self.opt_flag("k_order_solver"):                          # k_order_pert.m
+            raise R.ResultsError(f"stoch_simul: Option dr={kind}_reduction is not compatible with k_order_solver")
+        if order >= 2:
+            raise R.ResultsError(
+                f"stoch_simul: dr={kind}_reduction at order {order}: pydyn solves the first-order part of its second-order "
+                "solution with QZ (Dynare, without k_order_solver, applies the reduction there and then runs "
+                "dyn_second_order_solver); only order=1 is supported")
+        base = f"dr_{kind}_reduction"
+        tol, maxiter = self.opt(base + "_tol"), self.opt(base + "_maxiter")
+        spec = {"kind": kind, "tol": float(np.ravel(tol)[0]), "maxiter": float(np.ravel(maxiter)[0])}
+        # Dynare 7.2's mex cycle_reduction checks the residual whenever it is given max_it (its fifth argument doubles as the
+        # "check" object), which dyn_first_order_solver.m always does: reproduced only under replicate_dynare_bugs
+        spec["check"] = bool(kind == "cycle" and getattr(self.model, "_replicate_dynare_bugs", False))
+        return spec
+
     def stoch_simul_run(self, var_list):
         R = _R()
         self._undo_logged_steady()
@@ -238,7 +271,7 @@ class CommandsMixin:
                     dr = dres.dr
                     sol = type("DiscSol", (), {"params": np.asarray(dr["params"], float)})
                 else:
-                    sol = first_order(m, qz_criterium=qz, loglinear=loglinear)
+                    sol = first_order(m, qz_criterium=qz, loglinear=loglinear, reduction=self._reduction_spec(order))
                     dr = sol.as_dr()
                 if order >= 2 and not disc:
                     dr = k_order(m, order=order, pruning=pruning)
@@ -248,6 +281,8 @@ class CommandsMixin:
                     return
                 raise R.ResultsError(f"stoch_simul: {exc}", matlab_message=str(exc)) from None
             except KOrderError as exc:
+                raise R.ResultsError(f"stoch_simul: {exc}") from None
+            except SolverOptionError as exc:                     # an error() of Dynare's solver, whatever noprint says
                 raise R.ResultsError(f"stoch_simul: {exc}") from None
         if loglinear and order > 1:
             raise R.ResultsError("stoch_simul: loglinear is only available at order 1")
@@ -404,7 +439,8 @@ class CommandsMixin:
         inv = np.empty(n, int)
         inv[order_var] = np.arange(n)
         _, _, cnt = dr_ordering(m.lead_lag_incidence)
-        eig = self._eigval(sol.eigenvalues)
+        reduced = sol.eigenvalues is None           # solved by cycle/logarithmic reduction: Dynare computes no eigenvalues
+        eig = None if reduced else self._eigval(sol.eigenvalues)
         ghx = np.asarray(dr["ghx"], float)
         nst, nsp = cnt["nstatic"], cnt["npred"] + cnt["nboth"]
         if order == 1 and self.opt_flag("aim_solver"):
@@ -430,10 +466,11 @@ class CommandsMixin:
             D["eigval"] = R.col(eig_aim, True)
         elif order < 3:                     # Dynare's third-order dr (k_order_perturbation) has none of these
             D["state_var"] = R.row(np.asarray(sol.state_var, int) + 1)
-            D["eigval"] = R.col(eig, True)
-            sdim = int(np.sum(np.abs(eig) < qz))
-            D["sdim"] = _F(sdim)
-            D["edim"] = _F(len(eig) - sdim)
+            if not reduced:
+                D["eigval"] = R.col(eig, True)
+                sdim = int(np.sum(np.abs(eig) < qz))
+                D["sdim"] = _F(sdim)
+                D["edim"] = _F(len(eig) - sdim)
             gx, Gy = ghx[nst + cnt["npred"]:, :], ghx[nst:nst + nsp, :]
             if loglin:
                 yo = ys_dr[order_var].copy()

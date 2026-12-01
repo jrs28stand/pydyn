@@ -860,6 +860,9 @@ class _Core(CommandsMixin):
         why = _opt_policy.check_statement(kind, st.get("options"))
         if why:                                         # an option pydyn does not act on is never silently dropped
             raise ResultsError(f"<{kind}>: {why}")
+        why = _opt_policy.persisted_reduction_refusal(kind, lambda name: self._opt_scalar(name))
+        if why:
+            raise ResultsError(f"<{kind}>: {why}")
         self.pull()
         if kind in _VAR_LIST_STATEMENTS:                # the driver's ``var_list_ = {...};`` before the call
             self.vars["var_list_"] = cellstr([str(x) for x in (st.get("symbol_list") or [])])

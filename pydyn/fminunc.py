@@ -9,11 +9,44 @@ against runs Dynare under Octave 8.4).  MATLAB's own ``fminunc`` is closed sourc
 from __future__ import annotations
 
 import numpy as np
-from scipy.linalg import solve_triangular
+
+from .refblas import ddot as _dot, gemv_n as _gemv_n, gemv_t as _gemv_t, norm2 as _norm
 
 __all__ = ["fminunc", "cholupdate", "fdjac", "dynare_fminunc_options"]
 
 _EPS = np.finfo(float).eps
+
+
+def _utsolve(A, b):
+    """``A \\ b`` for upper-triangular ``A`` as Octave does it (reference ``dtrtrs`` -> ``dtrsm('L','U','N','N')``)."""
+    b = np.array(b, float).ravel()
+    for k in range(A.shape[0] - 1, -1, -1):
+        if b[k] != 0.0:
+            b[k] = b[k] / A[k, k]
+            b[:k] = b[:k] - b[k] * A[:k, k]
+    return b
+
+
+def _ltsolve(A, b):
+    """``A \\ b`` for lower-triangular ``A`` (reference ``dtrsm('L','L','N','N')``)."""
+    b = np.array(b, float).ravel()
+    n = A.shape[0]
+    for k in range(n):
+        if b[k] != 0.0:
+            b[k] = b[k] / A[k, k]
+            b[k + 1:] = b[k + 1:] - b[k] * A[k + 1:, k]
+    return b
+
+
+def _utsolve_t(A, b):
+    """``A' \\ b`` for upper-triangular ``A`` (reference ``dtrsv('U','T','N')``, qrupdate's first step of a downdate)."""
+    b = np.array(b, float).ravel()
+    for j in range(A.shape[0]):
+        t = b[j]
+        for i in range(j):
+            t = t - A[i, j] * b[i]
+        b[j] = t / A[j, j]
+    return b
 
 
 def _givens(f, g):
@@ -44,25 +77,26 @@ def cholupdate(R, x, sign="+"):
     # downdate (qrupdate dch1dn): solve R' p = x, then rotate
     if np.any(np.diag(R) == 0):
         return R, 2
-    p = solve_triangular(R, x, trans="T", lower=False)
-    rho = np.linalg.norm(p)
+    p = _utsolve_t(R, x)
+    from .lapack_ref import _dnrm2
+    rho = _dnrm2(p)
     if rho >= 1.0:
         return R, 1
-    rho = np.sqrt((1.0 - rho) * (1.0 + rho))
+    rho = np.sqrt(1.0 - rho * rho)
     w = np.zeros(n)
     c = np.zeros(n)
     s = np.zeros(n)
     for i in range(n - 1, -1, -1):
         c[i], s[i], rho = _givens(rho, p[i])
-    # apply the rotations, from the last to the first, to the rows of [R; 0]
-    for i in range(n - 1, -1, -1):
-        # row i of R (columns i..n-1) against the work row w
-        Ri = R[i, i:].copy()
-        wi = w[i:].copy()
-        R[i, i:] = c[i] * Ri - s[i] * wi
-        w[i:] = c[i] * wi + s[i] * Ri
+    # apply the stored rotations column by column (qrupdate dch1dn)
+    for i in range(n):
+        ri = 0.0
+        for j in range(i, -1, -1):
+            t = c[j] * ri + s[j] * R[j, i]
+            R[j, i] = c[j] * R[j, i] - s[j] * ri
+            ri = t
         if R[i, i] < 0:
-            R[i, i:] = -R[i, i:]
+            R[:i + 1, i] = -R[:i + 1, i]
     return R, 0
 
 
@@ -95,18 +129,18 @@ def fdjac(fcn, x, fvec, typicalx, cdif, err=0.0):
 
 def _doglegm(r, g, d, delta):
     """``__doglegm__``: the double-dogleg trust-region step."""
-    b = solve_triangular(r, g, trans="T", lower=False)
-    x = solve_triangular(r, b, lower=False)
-    xn = np.linalg.norm(d * x)
+    b = _ltsolve(np.ascontiguousarray(r.T), g)               # r' \ g: Octave sees a lower-triangular matrix
+    x = _utsolve(r, b)
+    xn = _norm(d * x)
     if xn > delta:
         s = g / d
-        sn = np.linalg.norm(s)
+        sn = _norm(s)
         if sn > 0:
             s = (s / sn) / d
-            tn = np.linalg.norm(r @ s)
+            tn = _norm(_gemv_n(r, s))
             snm = (sn / tn) / tn
             if snm < delta:
-                bn = np.linalg.norm(b)
+                bn = _norm(b)
                 dxn = delta / xn
                 snmd = snm / delta
                 t = (bn / sn) * (bn / xn) * snmd
@@ -122,12 +156,13 @@ def _doglegm(r, g, d, delta):
 
 
 def fminunc(fcn, x0, *, grad_obj=False, fin_diff_type="forward", max_iter=400, max_fun_evals=None, tol_fun=1e-6,
-            tol_x=1e-6, typical_x=None, auto_scaling=False):
+            tol_x=1e-6, typical_x=None, auto_scaling=False, trace=None):
     """Octave's ``fminunc`` (options ``GradObj``, ``FinDiffType``, ``MaxIter``, ``MaxFunEvals``, ``TolFun``, ``TolX``,
     ``TypicalX``, ``AutoScaling``; Octave's own defaults for those not given: ``MaxIter`` 400, ``MaxFunEvals``
     ``100 * n``, ``TolFun`` and ``TolX`` as the arguments here).  ``fcn(x)`` returns the value, or ``(value, gradient)`` when
     ``grad_obj`` (then it is only called with the gradient requested).  Returns ``(x, fval, info, output)`` with
-    ``output`` a dict of ``iterations``, ``successful`` and ``funcCount``."""
+    ``output`` a dict of ``iterations``, ``successful`` and ``funcCount``.  ``trace(niter, delta, grad, hesr, s)``, if given,
+    is called after every trust-region step is computed (verification hook, tools/verify_optimisers)."""
     x = np.array(x0, float).ravel()
     n = x.size
     cdif = str(fin_diff_type).lower() == "central"
@@ -167,12 +202,12 @@ def fminunc(fcn, x0, *, grad_obj=False, fin_diff_type="forward", max_iter=400, m
             hesr = np.eye(n)
         else:
             y = grad - grad0
-            sBs = float(w @ w)
-            Bs = hesr.T @ w
-            sy = float(y @ s)
+            sBs = _dot(w, w)
+            Bs = _gemv_t(hesr, w)
+            sy = _dot(y, s)
             theta = 0.8 / max(1 - sy / sBs, 0.8)
             r = theta * y + (1 - theta) * Bs
-            hesr, _ = cholupdate(hesr, r / np.sqrt(s @ r), "+")
+            hesr, _ = cholupdate(hesr, r / np.sqrt(_dot(s, r)), "+")
             hesr, err = cholupdate(hesr, Bs / np.sqrt(sBs), "-")
             if err:
                 hesr = np.eye(n)
@@ -180,16 +215,18 @@ def fminunc(fcn, x0, *, grad_obj=False, fin_diff_type="forward", max_iter=400, m
             d2f = np.linalg.norm(hesr, axis=0)
             dg = d2f if niter == 1 else np.maximum(0.1 * dg, d2f)
         if niter == 1:
-            xn = np.linalg.norm(dg * x)
+            xn = _norm(dg * x)
             delta = factor * max(xn, 1.0)
-        if np.linalg.norm(grad) <= tolf * n * xn:
+        if _norm(grad) <= tolf * n * xn:
             info = 1
             break
         suc = False
         decfac = 0.5
         while not suc and niter <= max_iter and nfev < maxfev and not info:
             s = -_doglegm(hesr, grad, dg, delta)
-            sn = np.linalg.norm(dg * s)
+            if trace is not None:
+                trace(niter, delta, grad, hesr, s)
+            sn = _norm(dg * s)
             if niter == 1:
                 delta = min(delta, sn)
             fval1 = f_only(x + s)
@@ -198,8 +235,8 @@ def fminunc(fcn, x0, *, grad_obj=False, fin_diff_type="forward", max_iter=400, m
                 actred = (fval - fval1) / (abs(fval1) + abs(fval))
             else:
                 actred = -1.0
-            w = hesr @ s
-            t = 0.5 * float(w @ w) + float(grad @ s)
+            w = _gemv_n(hesr, s)
+            t = 0.5 * _dot(w, w) + _dot(grad, s)
             if t < 0:
                 prered = -t / (abs(fval) + abs(fval + t))
                 ratio = actred / prered
@@ -221,7 +258,7 @@ def fminunc(fcn, x0, *, grad_obj=False, fin_diff_type="forward", max_iter=400, m
                     delta = max(delta, 1.4142 * sn)
             if ratio >= 1e-4:
                 x = x + s
-                xn = np.linalg.norm(dg * x)
+                xn = _norm(dg * x)
                 fval = fval1
                 nsuciter += 1
                 suc = True

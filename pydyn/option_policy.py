@@ -507,6 +507,38 @@ for _spec in SPECS.values():                 # these were classified harmless as
             _spec["refused"] = _spec["refused"] | {_k}
 
 
+for _k in ("dr_cycle_reduction", "dr_cycle_reduction_tol", "dr_cycle_reduction_maxiter", "dr_logarithmic_reduction",
+           "dr_logarithmic_reduction_tol", "dr_logarithmic_reduction_maxiter"):
+    # stoch_simul solves with Dynare's cycle / logarithmic reduction (pydyn.reduction); the other statements still use QZ,
+    # which is the same solution at the default tolerance or tighter (VALUE_OK above)
+    _spec = SPECS["stoch_simul"]
+    for _c in ("harmless", "refused"):
+        _spec[_c] = _spec[_c] - {_k}
+    _spec["honoured"] = _spec["honoured"] | {_k}
+
+
+#: statements that solve the model with whatever ``options_.dr_*_reduction*`` an earlier ``stoch_simul`` left behind
+_SOLVING_WITH_QZ = ("estimation", "osr", "ramsey_policy", "discretionary_policy")
+
+
+def persisted_reduction_refusal(statement, get):
+    """Message (or None) when options_ still holds ``dr=cycle_reduction``/``logarithmic_reduction`` settings of an earlier
+    statement that make Dynare's solution of this ``statement`` differ from pydyn's QZ one (looser tolerance or fewer iterations
+    than Dynare's defaults).  ``get(name)`` reads options_."""
+    if statement not in _SOLVING_WITH_QZ:
+        return None
+    for kind in ("cycle", "logarithmic"):
+        if not get(f"dr_{kind}_reduction"):
+            continue
+        for key in (f"dr_{kind}_reduction_tol", f"dr_{kind}_reduction_maxiter"):
+            v = get(key)
+            if v is not None and not VALUE_OK[key](v):
+                return (f"options_.{key} = {v} (left by an earlier stoch_simul with dr={kind}_reduction) is looser than Dynare's "
+                        f"default and Dynare's {statement} would solve with it; pydyn solves with QZ here and refuses rather than "
+                        "differ")
+    return None
+
+
 def _reason(key):
     for prefix, why in REFUSAL_REASONS:
         if key.startswith(prefix):

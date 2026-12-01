@@ -57,3 +57,40 @@ def test_cmaes_reproducible_and_converges():
     r2 = cmaes_minimize(f, np.zeros(3), b, {}, OctaveRandom(7))
     assert np.array_equal(r1[0], r2[0])
     assert np.allclose(r1[0], [1, -2, 0.5], atol=1e-3)
+
+
+def test_cholupdate_matches_qrupdate_arithmetic():
+    """pydyn.fminunc.cholupdate equals libqrupdate's dch1up / dch1dn bit for bit (the arithmetic Octave's cholupdate runs):
+    the downdate takes rho = sqrt(1 - rho*rho) and applies the rotations column by column."""
+    import ctypes
+    import ctypes.util
+    import numpy as np
+    from pydyn.fminunc import cholupdate
+    name = ctypes.util.find_library("qrupdate")
+    if name is None:
+        pytest.skip("libqrupdate not installed")
+    lib = ctypes.CDLL(name)
+    P = lambda a: a.ctypes.data_as(ctypes.c_void_p)
+
+    def ref(R, x, sign):
+        n = R.shape[0]
+        R = np.asfortranarray(R.copy()); u = x.copy(); w = np.zeros(n)
+        nn = ctypes.c_int(n)
+        if sign == "+":
+            lib.dch1up_(ctypes.byref(nn), P(R), ctypes.byref(nn), P(u), P(w))
+            return R, 0
+        info = ctypes.c_int(0)
+        lib.dch1dn_(ctypes.byref(nn), P(R), ctypes.byref(nn), P(u), P(w), ctypes.byref(info))
+        return R, info.value
+
+    rng = np.random.default_rng(1)
+    for t in range(150):
+        A = rng.standard_normal((4, 4))
+        R = np.triu(np.linalg.cholesky(A @ A.T + 4 * np.eye(4)).T)
+        x = rng.standard_normal(4) * (0.3 if t % 2 else 1.0)
+        for sign in "+-":
+            a, ea = cholupdate(R, x, sign)
+            b, eb = ref(np.triu(R), x, sign)
+            assert ea == eb
+            if ea == 0:
+                assert np.array_equal(a, np.triu(b))

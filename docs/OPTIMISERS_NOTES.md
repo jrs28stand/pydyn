@@ -62,7 +62,7 @@ warning). `CMAESResume=1` is refused (it needs files).
   differs from Octave's by 7 to 22 ulps (the QZ factorisation differs at ulp level), so end points cannot match to 1e-8 unless
   the objective is bit-identical. The csminwel OSR files show identical diffs at commit 43eda69 (before PRs #23/#24), so they
   were not regressed by those PRs; the files that depended on a stand-in were refused before.
-* `osr_obj_corr_algo_3` leaves a residual of 3.3e-8 absolute for this reason.
+* `osr_obj_corr_algo_3` leaves a residual of 3.3e-8 absolute for this reason.  Verification of this and of `optimizers/fs2000_9` and `fs2000_2` (replay of Octave's values bit exact, objective ulp statistics, noise sensitivity): `docs/OPTIMISERS_VERIFICATION.md`.
 
 ## Not done
 

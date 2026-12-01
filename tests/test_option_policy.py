@@ -59,7 +59,8 @@ def refused_simul_replic(monkeypatch):
 def test_classify(refused_simul_replic):
     assert P.classify("stoch_simul", "order") == "honoured"
     assert P.classify("stoch_simul", "nograph") == "harmless"
-    assert P.classify("stoch_simul", "dr_cycle_reduction") == "harmless"
+    assert P.classify("stoch_simul", "dr_cycle_reduction") == "honoured"           # pydyn.reduction
+    assert P.classify("estimation", "dr_cycle_reduction") == "harmless"
     assert P.classify("stoch_simul", "simul_replic") == "refused"
     assert P.classify("stoch_simul", "an_option_of_a_later_dynare") == "refused"      # unknown options are refused
     assert P.classify("plot_shock_decomposition", "plot_shock_decomp.colormap") == "harmless"
@@ -101,12 +102,14 @@ def test_realtime_shock_decomposition_options_are_honoured():
 
 
 def test_algorithm_tolerances_are_harmless_only_at_dynares_default_or_tighter():
-    """decision_rules/first_order/walsh: cycle reduction at dr_cycle_reduction_tol=1e-1 differs from QZ (Dynare's stored rules are loose)."""
+    """decision_rules/first_order/walsh: cycle reduction at dr_cycle_reduction_tol=200 differs from QZ (Dynare's stored rules are loose).
+    stoch_simul runs the reductions themselves (tests/test_reduction.py); the statements that still solve with QZ refuse looser values."""
     ok = {"dr_cycle_reduction": "true", "dr_cycle_reduction_tol": "1e-7", "dr_cycle_reduction_maxiter": 300,
           "dr_logarithmic_reduction": "true", "dr_logarithmic_reduction_tol": "1e-12"}
-    assert not P.refused_options("stoch_simul", ok)
+    assert not P.refused_options("estimation", ok)
     for k, v in {"dr_cycle_reduction_tol": "1e-6", "dr_cycle_reduction_maxiter": 50, "dr_logarithmic_reduction_tol": "1e-8"}.items():
-        assert [x[0] for x in P.refused_options("stoch_simul", {k: v})] == [k]
+        assert [x[0] for x in P.refused_options("estimation", {k: v})] == [k]
+        assert not P.refused_options("stoch_simul", {k: v})
     assert not P.refused_options("estimation", {"lyapunov_db": "true"})
     assert not P.refused_options("estimation", {"lyapunov_srs": "true"})
     assert P.refused_options("estimation", {"lyapunov_fp": "true"})          # 1.6e-8 off at the default tolerance

@@ -197,7 +197,7 @@
  },
  "optimal_policy/OSR/osr_obj_corr_algo_3": {
   "class": "Dynare quirk (optimiser end point)",
-  "note": "osr(opt_algo=3) is now a port of Octave's fminunc (pydyn/fminunc.py). Forward finite differences amplify ulp-level objective differences by ~1e8 (pydyn's OSR loss differs from Octave's by 7-22 ulps because the QZ-based first-order solution differs at ulp level), leaving an end-point residual of 3.3e-8 absolute; see docs/OPTIMISERS_NOTES.md. Earlier note: osr(opt_algo=3) (pydyn: a scipy stand-in, not a port; the stored oo_.osr.objective_function of Dynare agrees with these evaluations to 1e-15) from the 6-digit rounded optimum written in the .mod file, where the loss is flat to 1e-11.  The loss is identical in both programs: pydyn's loss at Dynare's end point (1.355329546, 1.396640445, 16.66669954, 9.13199011) is 0.2518548231425854, at pydyn's own end point (1.355330158, 1.396644535, 16.666666173, 9.131992596) it is 0.25185482313439284, i.e. pydyn's is lower by 8.2e-12.  The rule coefficients differ by 1e-5 along a valley flat to 1e-11 (the same situation as osr_obj_corr_algo_4, whose csminwel is ported), and dr, moments follow (ghx 1e-5)"
+  "note": "See docs/OPTIMISERS_VERIFICATION.md: pydyn's fminunc replays Octave's 240 objective values bit for bit (path, trace and end point identical); the residual is objective noise of up to 38 ulp (5.6e-15 relative) amplified by the forward differences (about 1e8). osr(opt_algo=3) is now a port of Octave's fminunc (pydyn/fminunc.py). Forward finite differences amplify ulp-level objective differences by ~1e8 (pydyn's OSR loss differs from Octave's by 7-22 ulps because the QZ-based first-order solution differs at ulp level), leaving an end-point residual of 3.3e-8 absolute; see docs/OPTIMISERS_NOTES.md. Earlier note: osr(opt_algo=3) (pydyn: a scipy stand-in, not a port; the stored oo_.osr.objective_function of Dynare agrees with these evaluations to 1e-15) from the 6-digit rounded optimum written in the .mod file, where the loss is flat to 1e-11.  The loss is identical in both programs: pydyn's loss at Dynare's end point (1.355329546, 1.396640445, 16.66669954, 9.13199011) is 0.2518548231425854, at pydyn's own end point (1.355330158, 1.396644535, 16.666666173, 9.131992596) it is 0.25185482313439284, i.e. pydyn's is lower by 8.2e-12.  The rule coefficients differ by 1e-5 along a valley flat to 1e-11 (the same situation as osr_obj_corr_algo_4, whose csminwel is ported), and dr, moments follow (ghx 1e-5)"
  },
  "kalman/likelihood_from_dynare/fs2000ns_uncorr_ME": {
   "class": "Dynare quirk (optimiser end point)",
@@ -246,5 +246,13 @@
  "kalman_initial_state/fs2000_ns_smoother_only_initial_state": {
   "class": "Dynare bug corrected",
   "note": "corrected Dynare bug (README, Dynare bugs pydyn corrects): the period-0 state of filter_initial_state is centred on T*a in the diffuse phase. With replicate_dynare_bugs=True the file matches exactly (run with PYDYN_ACCEPT_REPLICATE_BUGS=1)"
+ },
+ "optimizers/fs2000_9": {
+  "class": "Dynare quirk (optimiser end point)",
+  "note": "Verified numerical noise (docs/OPTIMISERS_VERIFICATION.md): same random stream, CMA-ES replay of Octave's 1820 objective values is bit identical to Octave's path and end point; objective differs at identical points by rms 6.8e-15 relative (about 24 ulp) near the optimum; the same noise moves Octave's own end point by 2e-7..3e-6 relative, as much as pydyn's 7e-7"
+ },
+ "optimizers/fs2000_2": {
+  "class": "Dynare quirk (optimiser end point)",
+  "note": "Verified numerical noise (docs/OPTIMISERS_VERIFICATION.md): same random stream, simulated-annealing replay of Octave's 13201 objective values is bit identical to Octave's path and end point; objective differs at identical points by rms 6.7e-15 relative (about 29 ulp) near the optimum; the same noise moves Octave's own end point by 4e-7..3.5e-6 relative, as much as pydyn's 5e-7"
  }
 }
