@@ -735,10 +735,10 @@ def test_mode_compute_choices(post, tmp_path):
     with pytest.warns(pydyn.options.UnsupportedOptionWarning, match="fmincon.*not a port"):
         sqp = e.mode(compute_hessian=False)
     assert abs(sqp.log_posterior - r["logpost"]) < 1e-3
-    e = post("post_nk", 0, mode_compute=3)                      # unbounded, like fminunc: started near the mode
-    with pytest.warns(pydyn.options.UnsupportedOptionWarning, match="fminunc.*not a port"):
-        bfgs = e.mode(x0=r["xparam1"] + 0.05 * np.sqrt(np.diag(r["Vmode"])), compute_hessian=False)
-    assert abs(bfgs.log_posterior - r["logpost"]) < 1e-3
+    e = post("post_nk", 0, mode_compute=3)                      # Octave's fminunc, ported (no warning): started near the mode
+    bfgs = e.mode(x0=r["xparam1"] + 0.05 * np.sqrt(np.diag(r["Vmode"])), compute_hessian=False)
+    assert "fminunc" in bfgs.message and "ported" in bfgs.message
+    assert abs(bfgs.log_posterior - r["logpost"]) < 5e-3                     # Octave's own stopping rules (TolFun 1e-8 relative)
     e = post("post_nk", 0, mode_compute=7, optim="'MaxIter',120,'TolFun',1e-6")
     simplex = e.mode(x0=r["xparam1"] + 0.05 * np.sqrt(np.diag(r["Vmode"])), compute_hessian=False)   # ported: no warning
     assert simplex.log_posterior > e.log_posterior(r["xparam1"] + 0.05 * np.sqrt(np.diag(r["Vmode"])))
@@ -748,12 +748,15 @@ def test_mode_compute_choices(post, tmp_path):
     one = post("post_nk", 0, mode_compute=4, optim=("MaxIter", 3)).mode(compute_hessian=False)
     assert two.log_posterior > one.log_posterior and two.message.count("csminwel") == 2
     assert two.hessian is None and two.inv_hessian is None      # cova_compute=0
-    # mode_compute=9 (CMA-ES in Dynare): differential evolution on a box, then L-BFGS-B
+    # mode_compute=9 (Dynare's CMA-ES, ported): draws from the Octave stream it is given
+    from pydyn.octave_rng import OctaveRandom
     e = post("post_nk", 0, mode_compute=9, optim="'MaxIter',3")
-    with pytest.warns(pydyn.options.UnsupportedOptionWarning, match="CMA-ES.*not a port"):
-        de = e.mode(x0=r["xparam1"], compute_hessian=False, rand=3)
-    assert "differential_evolution" in de.message and abs(de.log_posterior - r["logpost"]) < 1e-4
-    for code in (2, 6, 10):                                                     # 5: tests/test_newrat.py
+    rng9 = OctaveRandom(0)
+    cm = e.mode(x0=r["xparam1"], compute_hessian=False, rng=rng9)
+    assert "CMA-ES" in cm.message and np.isfinite(cm.log_posterior)
+    assert not np.array_equal(rng9.get_state()[1], OctaveRandom(0).get_state()[1])      # the normal stream was advanced
+    assert np.array_equal(rng9.get_state()[0], OctaveRandom(0).get_state()[0])          # the uniform one was not
+    for code in (6, 10):                                                        # 2: simulated annealing, ported; 5: tests/test_newrat.py
         with pytest.raises(NotImplementedError, match=f"mode_compute={code}"):
             post("post_nk", 0, mode_compute=code).mode()
     assert estimation._parse_optim("''MaxIter'',20,''TolFun'',1e-5,''InitialInverseHessian'',''1e-3*eye(12)''") == \

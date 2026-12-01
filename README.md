@@ -199,9 +199,11 @@ file pydyn did not write; `savefig`/`hgsave`/`export_fig` are refused; without m
 `xlim`/`ylim`/`axis` with an output and `get` answer where the value follows from the record (set limits, `axis tight`, the data), and are refused
 where Octave's value comes from its toolkit's auto-scaling. What pydyn cannot render faithfully (`contour`, `surf`, `errorbar`, unknown properties,
 `latex` text ...) still runs, but `print`/`saveas`/`figures()` of a figure that contains it are refused with the reason (`docs/GRAPHICS_NOTES.md`).
-Also: `mode_compute=7` (Octave's `fminsearch`), `bayesian_irf`, `moments_varendo`, `discretionary_policy`, `oo_.convergence`,
-`mode_check` data, `save_params_and_steady_state` (byte-identical file) and `initial_estimation_checks`. Not done: `mode_compute=9`
-(CMA-ES; GPL-3.0-or-later, so portable, but not yet ported), `load_mh_file`, `mh_recover`, `trace_plot` statements.
+Also: `mode_compute=2` (Dynare's `simulated_annealing`), `3` (Octave's `fminunc`), `7` (Octave's `fminsearch`), `8` (Dynare's
+simplex) and `9` (CMA-ES, drawing from the Octave-compatible normal stream exactly as Dynare's `cmaes.m`), and `osr` with
+`opt_algo` 3, 7, 8 and 9 (ports; `opt_algo=1`, and estimation `mode_compute=1`, stay scipy SLSQP stand-ins that warn, see
+`docs/OPTIMISERS_NOTES.md`); `bayesian_irf`, `moments_varendo`, `discretionary_policy`, `oo_.convergence`,
+`mode_check` data, `save_params_and_steady_state` (byte-identical file) and `initial_estimation_checks`. Not done: `mode_compute=10` (simpsa), `101` (solvopt), `load_mh_file`, `mh_recover`, `trace_plot` statements.
 Validation: `tests/test_results.py` against `reference/oo/*.mat` (Dynare 7.2 under Octave 8.4).
 
 ### Dynare bugs pydyn corrects

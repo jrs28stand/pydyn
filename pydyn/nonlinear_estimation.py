@@ -357,48 +357,5 @@ class NonlinearEstimation(Estimation):
             return LIK, np.asarray(lik)[int(self.options["presample"]):]
         return LIK
 
-    # ------------------------------------------------------------------ posterior mode
-    def mode(self, x0=None, method=None, compute_hessian=None, mode_compute=None, optim=None,
-             additional_optimizer_steps=None, **kw):
-        """As :meth:`pydyn.estimation.Estimation.mode`, except that ``mode_compute=8`` (the optimiser
-        Dynare's tests use with particle filters) runs a port of Dynare's own simplex routine
-        (:func:`pydyn.simplex.simplex_optimization_routine`) instead of a scipy stand-in; ``optim``
-        keys MaxIter, TolFun, TolX, MaxFunEvals, MaxFunEvalFactor, InitialSimplexSize apply to it."""
-        from .estimation import ModeResult, _parse_optim
-        from .simplex import simplex_optimization_routine, simplex_options
-        o = self.options
-        first = method if method is not None else (mode_compute if mode_compute is not None else o["mode_compute"])
-        extra = additional_optimizer_steps if additional_optimizer_steps is not None else o["additional_optimizer_steps"]
-        steps = [first] + (list(np.atleast_1d(extra)) if extra is not None and np.size(extra) else [])
-        is8 = [isinstance(st, (int, float, np.integer, np.floating)) and int(st) == 8 for st in steps]
-        if not any(is8):
-            return super().mode(x0=x0, method=method, compute_hessian=compute_hessian, mode_compute=mode_compute,
-                                optim=optim, additional_optimizer_steps=additional_optimizer_steps, **kw)
-        if compute_hessian is None:
-            compute_hessian = bool(o["cova_compute"])
-        opt = _parse_optim(optim if optim is not None else o["optim"])
-        x = np.array(self.x0 if x0 is None else x0, float)
-        nfev, msgs, ok = 0, [], True
-
-        def fun(v):
-            val = -self.log_posterior(v)
-            return val, bool(np.isfinite(val))
-        for st, eight in zip(steps, is8):
-            if eight:
-                res = simplex_optimization_routine(fun, x, simplex_options(opt))
-                x, nfev = res.x, nfev + res.func_count
-                ok = ok and res.exitflag == 1
-                msgs.append(f"simplex (mode_compute=8): {res.message}")
-            else:
-                r = super().mode(x0=x, mode_compute=st, compute_hessian=False, optim=optim,
-                                 additional_optimizer_steps=(), **kw)
-                x, nfev, ok = r.x, nfev + r.nfev, ok and r.success
-                msgs.append(r.message)
-        out = ModeResult(x=np.array(x), names=list(self.names), log_posterior=self.log_posterior(x),
-                         success=ok, message="; ".join(msgs), nfev=nfev)
-        if compute_hessian:
-            self.add_hessian(out)
-        return out
-
     def smoother(self, theta, *args, **kwargs):
         raise NotImplementedError("Dynare has no smoother for nonlinear filters (order > 1)")

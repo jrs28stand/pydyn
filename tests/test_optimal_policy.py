@@ -299,14 +299,14 @@ def test_osr_csminwel_stops_near_dynare(case, rel, tmp_path):
 
 @pytest.mark.parametrize("algo", [1, 3, 7, 8, 9])
 def test_osr_other_optimisers(algo, tmp_path):
-    """opt_algo 1, 3, 8 and 9 are scipy equivalents (a warning says so), 7 is the ported fminsearch: on the corr problem
-    each ends at the loss csminwel finds, to 1e-4 relative (the loss is flat there)."""
+    """opt_algo 1 is a scipy equivalent of fmincon (a warning says so); 3 (fminunc), 7 (fminsearch), 8 (simplex) and 9 (CMA-ES)
+    are ported: on the corr problem each ends at the loss csminwel finds, to 1e-4 relative (the loss is flat there)."""
     r = ref("pol_osr_corr")
     m = load(tmp_path, "pol_osr_corr")
     with warnings.catch_warnings(record=True) as w:
         warnings.simplefilter("always")
         res = op.osr(m, opt_algo=algo, bounds=np.array([[-50.0, 50.0]] * 4) if algo == 9 else None)
-    assert (algo == 7) or any("not a port" in str(x.message) for x in w)
+    assert (algo != 1) == (not any("not a port" in str(x.message) for x in w))
     assert res.objective_function <= res.initial_objective
     assert res.objective_function == pytest.approx(r["osr_f"], rel=1e-4)
 
