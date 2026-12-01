@@ -553,3 +553,21 @@ if Simulated_time_series.nobs ~= 41, error('merged length'); end
 if Simulated_time_series.dates(1) ~= dates('2000Y'), error('merged start'); end
 """)
     run(f)
+
+
+def test_homotopy_fallbacks_record_the_raw_simulations(tmp_path):
+    """oo_.deterministic_simulation.sim1 (linearization fallback) and sim1 + sim2 (marginal linearization): endo_simul,
+    exo_simul, steady_state, exo_steady_state and homotopy_completion_share."""
+    ref = Path(__file__).resolve().parent.parent / "reference"
+    for name, nsim in (("pf_homotopy_lin", 1), ("pf_homotopy_marg", 2)):
+        d = tmp_path / name
+        d.mkdir()
+        text = (ref / f"{name}.mod").read_text()
+        checks = "".join(
+            f"s = oo_.deterministic_simulation.sim{k};\n"
+            "if abs(s.homotopy_completion_share - 0.8) > 1e-12 && %d == 1, error('share'); end\n"
+            "if size(s.endo_simul, 1) ~= M_.endo_nbr || size(s.exo_simul, 2) ~= M_.exo_nbr, error('shape'); end\n"
+            "if numel(s.steady_state) ~= M_.endo_nbr || numel(s.exo_steady_state) ~= M_.exo_nbr, error('ss'); end\n" % k
+            for k in range(1, nsim + 1))
+        (d / f"{name}.mod").write_text(text + "\n" + checks)
+        run(d / f"{name}.mod")

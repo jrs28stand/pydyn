@@ -1901,6 +1901,7 @@ class _Sim:
             if controlled:
                 out["exo"] = exo
         elif o["simul.homotopy_linearization_fallback"] and completed > 0:
+            out["sim1"] = dict(endo=endo, exo=exo, share=completed, ss=ss, xss=xss)
             out["endo"] = endobase + (endo - endobase) / completed
             if recompute:
                 out["ss"] = out["endo"][-1].copy()
@@ -1909,7 +1910,7 @@ class _Sim:
             maxerror = _maxerror(m, self.problem(out["ss"]), out["endo"], out["exo"], periods)
             out.update(status=True, linearization=True)
         elif marg > 0 and completed > marg:
-            out["sim1"] = dict(endo=endo, exo=exo, share=completed)
+            out["sim1"] = dict(endo=endo, exo=exo, share=completed, ss=ss, xss=xss)
             if prev is None:
                 shareorig, endoorig, exoorig = 1.0, self.endo, self.exo
             else:
@@ -1925,7 +1926,7 @@ class _Sim:
                     extra_share, shareorig, endoorig, exoorig, endobase, exobase, recompute, periods)
                 ok = share2 == extra_share
             if ok:
-                out["sim2"] = dict(endo=e_endo, exo=e_exo, share=extra_share)
+                out["sim2"] = dict(endo=e_endo, exo=e_exo, share=extra_share, ss=e_ss, xss=e_xss)
                 out["endo"] = endo + (endo - e_endo) * (1 - completed) / marg
                 if recompute:
                     out["ss"] = out["endo"][-1].copy()
@@ -2060,7 +2061,7 @@ def _solve_pfwee(model, ws, periods, o, verbose, stacked, datafile, setup=None):
         exo[lag:lag + known] = shocks[:, p:, p].T
         exo[lag + known:] = xss
         prev = None
-        if info_period > 1 and share0 is not None and share0 < 1 and marg > 0:
+        if info_period > 1 and share0 is not None and share0 < 1 and marg > 0 and "sim1" in out and "sim2" in out:
             prev = {k: dict(endo=out[k]["endo"][increment:], exo=out[k]["exo"][increment:], share=out[k]["share"])
                     for k in ("sim1", "sim2")}
         cp = None

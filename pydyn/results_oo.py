@@ -940,14 +940,25 @@ class CommandsMixin:
 
     @staticmethod
     def _homotopy_fallback_fields(ds, out):
-        """perfect_foresight_solver.m records the raw simulations of a linearization fallback in
-        oo_.deterministic_simulation.sim1/sim2 (pydyn does not keep their steady states: refused on reading)."""
+        """perfect_foresight_solver.m records the raw simulations of a marginal linearization in
+        oo_.deterministic_simulation.sim1/sim2 (endo_simul, exo_simul, steady_state, exo_steady_state, homotopy_completion_share)."""
+        R = _R()
         if out.get("linearization"):
             ds["homotopy_linearization"] = np.bool_(True)
-        if out.get("sim1") is not None:
-            ds["sim1"] = _ml.Tainted("the raw simulations of a homotopy fallback (sim1) are not stored by pydyn")
-        if out.get("sim2") is not None:
-            ds["sim2"] = _ml.Tainted("the raw simulations of a marginal linearization (sim2) are not stored by pydyn")
+        for key in ("sim1", "sim2"):
+            raw = out.get(key)
+            if raw is None:
+                continue
+            if raw.get("ss") is None:
+                ds[key] = _ml.Tainted(f"the raw simulations of a homotopy fallback ({key}) are not stored by pydyn")
+                continue
+            sub = R.rstruct(f"oo_.deterministic_simulation.{key}")
+            sub["endo_simul"] = R.mat(np.asarray(raw["endo"], float).T)
+            sub["exo_simul"] = R.mat(np.asarray(raw["exo"], float))
+            sub["steady_state"] = R.col(np.asarray(raw["ss"], float))
+            sub["exo_steady_state"] = R.col(np.asarray(raw["xss"], float))
+            sub["homotopy_completion_share"] = _F(float(raw["share"]))
+            ds[key] = sub
 
     def make_paths(self, which):
         """make_ex_.m / make_y_.m on the live oo_: oo_.exo_simul (with the shocks block's temporary shocks) or
