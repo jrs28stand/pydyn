@@ -1090,10 +1090,13 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         what survives of an evaluation in the global stream is the ``nonlinear_filter_initialization=2`` simulation's
         ``randn(nxs, 5000)``: the code after the estimation (a ``stoch_simul`` with periods) continues behind it.
         Failures of the evaluation are left to the optimiser / the later calls."""
+        self._particle_init_fval = None
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                est.run_filter(np.asarray(est.x0, float))
+                # the objective (minus the log posterior kernel), as initial_estimation_checks.m keeps it in fval: one
+                # evaluation only (a second one would draw a second nonlinear_filter_initialization=2 simulation)
+                self._particle_init_fval = float(est.objective(np.asarray(est.x0, float))[0])
         except Exception:                           # noqa: BLE001 - _Rejected etc.: pydyn goes on
             pass
 
@@ -1103,6 +1106,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if not self.opt_flag("debug"):
             return
         R = _R()
+        if not mode_file and getattr(self, "_particle_init_fval", None) is not None:
+            self.set_oo("likelihood_at_initial_parameters", _F(self._particle_init_fval))
+            self._particle_init_fval = None
+            return
         try:
             theta0 = est.x0 if not mode_file else est.load_mode(mode_file)[0]
             with warnings.catch_warnings():

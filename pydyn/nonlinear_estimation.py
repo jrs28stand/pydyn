@@ -193,6 +193,18 @@ def _check(po):
         raise NotImplementedError("auxiliary_particle_filter: resampling_method=smooth is not supported (Dynare 7.2)")
 
 
+def _chol_ok(V):
+    """``[~, flag] = chol(V); flag == 0`` (non_linear_dsge_likelihood.m, info 201): Octave's chol (reference dpotrf) in
+    Octave mode, numpy's otherwise."""
+    from . import reflapack as _rl
+    V = np.atleast_2d(np.asarray(V, float))
+    if V.size == 0:
+        return True
+    if _rl.exact():
+        return _rl.chol(V)[1] == 0
+    return _ispd(V)
+
+
 def _octave_cov(x):
     """``cov(x')`` of the rows of ``x`` (variables) in Octave's order of operations, as ``_ckernels/kalman.c``'s
     ``pydyn_simult2_cov``: sequential sums for the means and the cross products, then the division by ``n - 1``."""
@@ -332,15 +344,20 @@ class NonlinearEstimation(Estimation):
             A = np.zeros((len(k2), len(k2)))
             A[:, mf0] = g["ghx"]
             B = g["ghu"]
-            V = kalman.lyapunov_symm(A, B @ Q @ B.T, self.options["qz_criterium"],
-                                     self.options["lyapunov_complex_threshold"])
+            from . import reflapack as _rl
+            if _rl.exact():                      # B*Q*B' and lyapunov_symm.m with Octave's operators
+                V = kalman.lyapunov_symm_octave(A, _rl.mtimes(_rl.mtimes(B, Q), B, tb=True), self.options["qz_criterium"],
+                                                self.options["lyapunov_complex_threshold"])
+            else:
+                V = kalman.lyapunov_symm(A, B @ Q @ B.T, self.options["qz_criterium"],
+                                         self.options["lyapunov_complex_threshold"])
             rf.StateVectorVariance = V[np.ix_(mf0, mf0)]
         elif po.initialization == 2:
             # a 5000-period simulation (simult.m) from the global stream; the covariance of periods 2001:5000
             rf.StateVectorVariance = self._simulated_state_variance(rf, Q, dr)
         else:
             rf.StateVectorVariance = po.initial_state_prior_std * np.eye(len(mf0))
-        if not _ispd(rf.StateVectorVariance) or not np.all(np.isfinite(rf.StateVectorVariance)):
+        if not np.all(np.isfinite(rf.StateVectorVariance)) or not _chol_ok(rf.StateVectorVariance):
             raise _Rejected("the initial state covariance matrix is not positive definite (info 201)", 201)
         return rf
 
