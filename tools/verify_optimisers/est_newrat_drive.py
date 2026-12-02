@@ -48,6 +48,7 @@ def main():
     a = ap.parse_args()
     recs, L = read_log(Path(a.octdir))
     grp = recs[a.skip:a.skip + a.ncalls]
+    import os as _os; _os.environ.setdefault("PYDYN_OCTAVE_EXACT", "1")  # comparisons with Octave run in Octave mode (pydyn's default is off)
     import pydyn.newrat as pn
     o_nr = pn.newrat
     st = dict(k=0, first=None, calls=0, mism=0, bad_lik=0)

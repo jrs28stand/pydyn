@@ -40,6 +40,7 @@ def main():
     name = Path(a.test).name
     octdir = Path(a.octave_log or OUT / name)
     outdir = Path(a.out or OUT / name); outdir.mkdir(parents=True, exist_ok=True)
+    import os as _os; _os.environ.setdefault("PYDYN_OCTAVE_EXACT", "1")  # comparisons with Octave run in Octave mode (pydyn's default is off)
     import pydyn.simpsa as ps
     _, _, allrecs = read_octave_log_flat(octdir / "log.bin")
     calls = allrecs[1:]      # call 0 = Octave's evaluation before the optimiser; simpsa's calls follow, then the Hessian and the rest (not read)

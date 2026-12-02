@@ -30,6 +30,10 @@ Dynare's names and shapes; fields the layer declines to fill are listed in the j
      (if that repeat fails, e.g. a file that deletes its own input, the first result stands and "second_run_error" says why)}
 
 Tests whose Dynare reference run failed are not run (nothing to compare) unless ``--all``.  Compare with tools/accept_compare.py.
+
+The runs are made in Octave mode (``PYDYN_OCTAVE_EXACT=1``: Octave 8.4's arithmetic, since the references are Octave runs),
+unlike pydyn's default; ``--numpy-path`` runs them on the default numpy/OpenBLAS path.  Each json records the mode actually
+used: ``"octave_exact": true|false`` (false also when the reference BLAS/LAPACK are not available).
 """
 from __future__ import annotations
 
@@ -169,7 +173,8 @@ def run_mod(mod, scratch, out, timeout):
     rel = relid(mod)
     mat, js = Path(out) / (rel + ".mat"), Path(out) / (rel + ".json")
     mat.parent.mkdir(parents=True, exist_ok=True)
-    info = {"status": "ok", "message": "", "rng": "octave", "load_s": _LOAD_S}
+    from pydyn import reflapack
+    info = {"status": "ok", "message": "", "rng": "octave", "load_s": _LOAD_S, "octave_exact": bool(reflapack.exact())}
     path = scratch / "tests" / mod
 
     def alarm(*_):
@@ -244,7 +249,9 @@ def main(argv=None):
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--all", action="store_true", help="also run tests whose Dynare reference run failed")
     ap.add_argument("--ref-artifacts", action="store_true", help="legacy: pre-copy each file's own Dynare outputs (diagnosis only)")
+    ap.add_argument("--numpy-path", action="store_true", help="run on pydyn's default numpy/OpenBLAS path instead of Octave mode")
     a = ap.parse_args(argv)
+    os.environ["PYDYN_OCTAVE_EXACT"] = "0" if a.numpy_path else "1"          # inherited by the (spawned) workers
     out, ref = Path(a.out), Path(a.ref)
     out.mkdir(parents=True, exist_ok=True)
     entries = sorted(load_manifest(SRC), key=lambda e: cost(e, SRC))
@@ -286,7 +293,8 @@ def main(argv=None):
             for e, ms in left:
                 for m in ms:
                     (out / (relid(m) + ".json")).parent.mkdir(parents=True, exist_ok=True)
-                    (out / (relid(m) + ".json")).write_text(json.dumps({"status": "error", "message": "worker process crashed", "rng": "octave"}))
+                    (out / (relid(m) + ".json")).write_text(json.dumps({"status": "error", "message": "worker process crashed", "rng": "octave",
+                                                                                   "octave_exact": not a.numpy_path}))
     print("DONE", flush=True)
 
 

@@ -36,7 +36,7 @@ import warnings
 
 import numpy as np
 
-__all__ = ["available", "exact", "EXACT", "log", "exp", "lgamma", "tgamma", "chol", "inv", "mtimes", "mldivide", "rcond", "qr_q", "schur", "ordschur", "ordeig", "mjdgges", "matrix_type",
+__all__ = ["available", "exact", "EXACT", "set_exact", "octave_exact", "log", "exp", "lgamma", "tgamma", "chol", "inv", "mtimes", "mldivide", "rcond", "qr_q", "schur", "ordschur", "ordeig", "mjdgges", "matrix_type",
            "norm1", "OctaveSingularWarning"]
 
 _c_int, _c_double, _c_size = ctypes.c_int, ctypes.c_double, ctypes.c_size_t
@@ -114,14 +114,43 @@ def available():
     return bool(_load())
 
 
-#: Octave-exact likelihood path (first-order solution, ``R*Q*R'``, ``lyapunov_symm``) when the libraries are available.
-#: ``PYDYN_OCTAVE_EXACT=0`` selects the numpy/scipy path.
-EXACT = os.environ.get("PYDYN_OCTAVE_EXACT", "1") != "0"
+#: Octave mode (Octave-exact arithmetic: first-order solution, products, solves, ``lyapunov_symm``, elementary functions, ...)
+#: when the libraries are available.  OFF by default: the default is the numpy/OpenBLAS path (faster; agrees with Octave to
+#: rounding per call).  ``PYDYN_OCTAVE_EXACT=1`` turns it on for the process, ``set_exact`` / ``octave_exact()`` /
+#: ``pydyn.dynare(..., octave_exact=True)`` from Python.  It is the testing device for bit-for-bit comparisons with Dynare 7.2
+#: under Octave 8.4 (tools/accept_pydyn.py turns it on); see the README, "Two arithmetic modes".
+EXACT = os.environ.get("PYDYN_OCTAVE_EXACT", "0").strip().lower() not in ("", "0", "false", "no", "off")
 
 
 def exact():
     """Whether callers should take their Octave-exact path (``EXACT`` and the libraries are available)."""
     return EXACT and available()
+
+
+def set_exact(on):
+    """Turn Octave mode on or off for the process; returns the previous setting. Warns when turned on without the libraries."""
+    global EXACT
+    prev, EXACT = EXACT, bool(on)
+    if EXACT and not available():
+        warnings.warn("Octave mode requested but the reference BLAS/LAPACK are not available: the numpy path is used",
+                      RuntimeWarning, stacklevel=2)
+    return prev
+
+
+class octave_exact:
+    """Context manager (and decorator-free helper): ``with reflapack.octave_exact(): ...`` runs the block in Octave mode
+    (``octave_exact(False)``: on the numpy path) and restores the previous setting."""
+
+    def __init__(self, on=True):
+        self.on = bool(on)
+
+    def __enter__(self):
+        self.prev = set_exact(self.on)
+        return self
+
+    def __exit__(self, *exc):
+        set_exact(self.prev)
+        return False
 
 
 def _self_test():
