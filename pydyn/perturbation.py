@@ -50,8 +50,10 @@ def loglinearize(ys, G, H, mask):
         raise LoglinearError("The loglinearization of the model cannot be performed, because the steady "
                              f"state is not strictly positive (variables at positions {bad.tolist()})")
     d = np.where(mask, ys, 1.0)
-    log_ys = np.where(mask, np.log(np.where(mask, ys, 1.0)), ys)
-    return log_ys, G * d[None, :] / d[:, None], H / d[:, None]
+    from .reflapack import log as _clog
+    log_ys = np.where(mask, _clog(np.where(mask, ys, 1.0)), ys)
+    inv = 1.0 / d                       # stochastic_solvers.m: (1./ys(i)) .* ghx .* ys(j)', (1./ys(i)) .* ghu
+    return log_ys, (inv[:, None] * G) * d[None, :], inv[:, None] * H
 
 
 @dataclass
@@ -135,6 +137,10 @@ def solve_linear_re(fm, f0, fp, fu, qz_criterium=QZ_CRITERIUM, lead_lag_incidenc
     conditions are not checked, as in Dynare. A failure of the iteration raises :class:`BlanchardKahnError` with
     ``info = (code, value)`` (Dynare's info 401-403, 411-413)."""
     method = SOLVER if method is None else method
+    if method == "reduced" and reduction is None and lead_lag_incidence is not None:
+        from . import reflapack as _rl
+        if _rl.exact():                 # dyn_first_order_solver.m with Octave's operators (pydyn.reflapack), bit for bit
+            return solve_first_order_octave(fm, f0, fp, fu, lead_lag_incidence, qz_criterium, qz_zero_threshold)
     if reduction is not None:
         if method == "full":
             raise SolverOptionError("the cycle/logarithmic reduction solver needs the reduced solver (PYDYN_FIRST_ORDER=full)")

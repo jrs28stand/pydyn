@@ -177,6 +177,12 @@ def left_divide(A, B):
     (triangular), ``dpotrf``/``dpotrs`` (symmetric positive definite) or ``dgetrf``/``dgetrs``, with the system LAPACK; a
     matrix whose reciprocal condition estimate is negligible gets Octave's warning and its minimum-norm least-squares
     solution (``dgelsd``)."""
+    from . import reflapack as _rl
+    if _rl.exact():                     # Octave's Matrix::solve: the LU solution also when rcond is negligible (with a warning)
+        import warnings as _w
+        with _w.catch_warnings():
+            _w.simplefilter("ignore", _rl.OctaveSingularWarning)
+            return _rl.mldivide(np.asarray(A, float), np.asarray(B, float))
     lib = _lib()
     A, B = _f(A), _f(B)
     n = A.shape[0]
