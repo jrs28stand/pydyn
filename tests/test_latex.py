@@ -23,5 +23,6 @@ def test_latex_commands_warn(tmp_path):
         assert sum(kind in s and "writes no file in the plain pydyn.Model API" in s for s in msgs) == 1
     # write_latex_definitions reaches pydyn as a MATLAB function call: reported with the MATLAB code not run
     assert any("write_latex_definitions" in str(w.message) or "not executed" in str(w.message) for w in rec)
-    assert not list(tmp_path.glob("**/*.tex"))
+    # no .tex of the user: the model files the preprocessor wrote stay in its json folder (pydyn.dynare() copies them to <name>/latex)
+    assert not [p for p in tmp_path.glob("**/*.tex") if "pydyn_latex" not in p.parts]
     assert "write_latex_dynamic_model" not in m.unhandled_statements
