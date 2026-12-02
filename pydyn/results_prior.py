@@ -346,6 +346,8 @@ class PriorMixin:
                                        ar=int(self.opt("ar", 5)))
         if not self.opt_flag("noprint"):
             print("\n" + _mom.format_moments(mom))
+        names = list(self.model.orig_endo_names)
+        self.tex_moments(mom, names, [self.model._ie[v] for v in names], order=1)      # disp_th_moments(oo__.dr, [], ...) with TeX
         return mom
 
     def _prior_distribution(self, est, want_moments, want_irfs):

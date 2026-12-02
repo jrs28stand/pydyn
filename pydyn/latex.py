@@ -199,7 +199,7 @@ class LatexMixin:
                                  cellofchararraymaxlength(exo_tex) + 2, 10, 6)
 
     # ------------------------------------------------------------------ disp_th_moments.m, disp_moments.m
-    def tex_moments(self, mom, names, ivar):
+    def tex_moments(self, mom, names, ivar, order=None):
         """The TeX tables of the moments (``th_*`` for theoretical moments, ``sim_*`` for simulated ones, the pruned
         state-space variants)."""
         if not self._tex_on():
@@ -216,7 +216,7 @@ class LatexMixin:
             self._tex_pruned_moments(mom, ivar, endo_tex)
             return
         stationary = np.nonzero(mom.stationary)[0]
-        order2 = int(self.opt("order", 2)) == 2
+        order2 = (int(self.opt("order", 2)) if order is None else order) == 2
         approx = "APPROXIMATED " if order2 else ""
         z = np.column_stack([mom.mean, mom.std, mom.variance])
         if len(stationary) > 0:
