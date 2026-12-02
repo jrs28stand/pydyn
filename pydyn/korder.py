@@ -67,8 +67,119 @@ def load_library(path: str | os.PathLike | None = None):
     lib.pydyn_korder_dims.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ip, ip]
     lib.pydyn_korder_copy.argtypes = [ctypes.c_void_p, ctypes.c_char_p, dp]
     lib.pydyn_korder_free.argtypes = [ctypes.c_void_p]
+    if hasattr(lib, "pydyn_korder_welfare"):
+        lib.pydyn_korder_welfare.restype = ctypes.c_void_p
+        lib.pydyn_korder_welfare.argtypes = ([ctypes.c_int] * 7 + [dp, dp, dp, ip, ip, ip, ip, dp, ctypes.c_double,
+                                             ctypes.c_int, ctypes.c_int, ctypes.c_double, ctypes.c_double, ip, ip, dp,
+                                             ctypes.c_int])
+    if hasattr(lib, "pydyn_mex_call"):
+        vp = ctypes.c_void_p
+        lib.pydyn_mx_reset.argtypes = []
+        lib.pydyn_mx_double.restype = vp
+        lib.pydyn_mx_double.argtypes = [ctypes.c_int, ctypes.c_int, dp]
+        lib.pydyn_mx_logical.restype = vp
+        lib.pydyn_mx_logical.argtypes = [ctypes.c_int]
+        lib.pydyn_mx_struct.restype = vp
+        lib.pydyn_mx_struct.argtypes = []
+        lib.pydyn_mx_struct_set.argtypes = [vp, ctypes.c_char_p, vp]
+        lib.pydyn_mx_info.restype = ctypes.c_int
+        lib.pydyn_mx_info.argtypes = [vp, ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(ctypes.c_size_t)]
+        lib.pydyn_mx_data.restype = dp
+        lib.pydyn_mx_data.argtypes = [vp]
+        lib.pydyn_mx_nfields.restype = ctypes.c_int
+        lib.pydyn_mx_nfields.argtypes = [vp]
+        lib.pydyn_mx_fieldname.restype = ctypes.c_char_p
+        lib.pydyn_mx_fieldname.argtypes = [vp, ctypes.c_int]
+        lib.pydyn_mx_fieldvalue.restype = vp
+        lib.pydyn_mx_fieldvalue.argtypes = [vp, ctypes.c_int]
+        lib.pydyn_mx_printed.restype = ctypes.c_char_p
+        lib.pydyn_mx_printed.argtypes = []
+        lib.pydyn_mex_call.restype = ctypes.c_int
+        lib.pydyn_mex_call.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.POINTER(vp), ctypes.c_int,
+                                       ctypes.POINTER(vp), ctypes.c_char_p, ctypes.c_int]
     _lib = lib
     return lib
+
+
+class MexError(KOrderError):
+    """An error raised by one of Dynare's Fortran MEX files (its own message)."""
+
+
+#: Dynare's Fortran MEX files compiled into the library (korder/build.sh, korder/mex_capi.cc)
+MEX_FILES = ("k_order_simul", "k_order_mean", "folded_to_unfolded_dr", "local_state_space_iteration_k",
+             "local_state_space_iteration_3")
+
+
+def have_mex(name=None) -> bool:
+    """True if the compiled library holds Dynare's Fortran MEX files (``name``: one of :data:`MEX_FILES`)."""
+    try:
+        lib = load_library()
+    except (FileNotFoundError, OSError):
+        return False
+    return hasattr(lib, "pydyn_mex_call") and (name is None or name in MEX_FILES)
+
+
+def mex_call(name, nlhs, *args):
+    """Call Dynare 7.2's MEX file ``name`` (one of :data:`MEX_FILES`, compiled from Dynare's own Fortran sources) as
+    MATLAB would: ``args`` are numpy arrays (double matrices; 1-d arrays are columns), Python/numpy booleans (logical
+    scalars), numbers (double scalars) or dicts (1x1 structs, recursively). Returns the list of the ``nlhs`` outputs:
+    double matrices as 2-d arrays (column-major copies), structs as dicts. Raises :class:`MexError` with the MEX
+    file's own message when it calls ``mexErrMsgTxt``; anything it prints with ``mexPrintf`` is printed."""
+    lib = load_library()
+    if not hasattr(lib, "pydyn_mex_call"):
+        raise KOrderError("the k-order library was built without Dynare's Fortran MEX files; rebuild it with "
+                          "korder/build.sh (it needs gfortran)")
+    vp = ctypes.c_void_p
+    dp = ctypes.POINTER(ctypes.c_double)
+
+    def to_mx(a):
+        if isinstance(a, dict):
+            st = lib.pydyn_mx_struct()
+            for k, v in a.items():
+                lib.pydyn_mx_struct_set(st, str(k).encode(), to_mx(v))
+            return st
+        if isinstance(a, (bool, np.bool_)):
+            return lib.pydyn_mx_logical(int(bool(a)))
+        arr = np.asarray(a, dtype=float)
+        if arr.ndim == 0:
+            arr = arr.reshape(1, 1)
+        elif arr.ndim == 1:
+            arr = arr.reshape(-1, 1)
+        elif arr.ndim > 2:
+            raise ValueError("mex_call: N-d arrays are not supported")
+        arr = np.asfortranarray(arr)
+        return lib.pydyn_mx_double(arr.shape[0], arr.shape[1], arr.ctypes.data_as(dp) if arr.size else None)
+
+    def from_mx(p):
+        m, n = ctypes.c_size_t(), ctypes.c_size_t()
+        cls = lib.pydyn_mx_info(p, ctypes.byref(m), ctypes.byref(n))
+        if cls == 2:
+            return {lib.pydyn_mx_fieldname(p, i).decode(): from_mx(lib.pydyn_mx_fieldvalue(p, i))
+                    for i in range(lib.pydyn_mx_nfields(p))}
+        if cls != 6:
+            raise KOrderError(f"mex_call: unexpected output class {cls} from {name}")
+        size = m.value * n.value
+        if size == 0:
+            return np.zeros((m.value, n.value))
+        data = np.ctypeslib.as_array(lib.pydyn_mx_data(p), shape=(size,))
+        return data.copy().reshape((m.value, n.value), order="F")
+
+    err = ctypes.create_string_buffer(2048)
+    with _lock:
+        lib.pydyn_mx_reset()
+        try:
+            prhs = (vp * max(len(args), 1))(*[to_mx(a) for a in args])
+            plhs = (vp * max(nlhs, 1))()
+            rc = lib.pydyn_mex_call(name.encode(), int(nlhs), plhs, len(args), prhs, err, len(err))
+            printed = lib.pydyn_mx_printed().decode(errors="replace")
+            out = None if rc else [None if plhs[i] is None else from_mx(plhs[i]) for i in range(nlhs)]
+        finally:
+            lib.pydyn_mx_reset()
+    if printed:
+        print(printed, end="")
+    if rc:
+        raise MexError(err.value.decode(errors="replace"))
+    return out
 
 
 def k_order(model, order=None, ys=None, params=None, pruning=None, threads=1, library=None,
