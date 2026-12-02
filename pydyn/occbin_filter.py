@@ -141,7 +141,7 @@ def _key(name: str) -> str:
     raise KeyError(f"unknown OccBin option {name!r}")
 
 
-def occbin_options(model, overrides=None, what="OccBin filtering") -> dict:
+def occbin_options(model, overrides=None, what="OccBin filtering", statements=None) -> dict:
     """OccBin filter/smoother/likelihood options as Dynare 7.2 has them after the .mod file's
     ``occbin_setup`` statements: ``set_default_options.m`` defaults, then, for each ``occbin_setup``
     in order, the options that ``occbin.setup`` copies (cumulatively; a later statement does not
@@ -151,7 +151,8 @@ def occbin_options(model, overrides=None, what="OccBin filtering") -> dict:
     are always honoured."""
     o = dict(DEFAULTS)
     dropped = set()
-    for st in getattr(model, "statements", []):
+    stmts = getattr(model, "statements", []) if statements is None else statements   # ``statements``: those run so far
+    for st in stmts:
         if st.get("statementName") != "occbin_setup":
             continue
         for k, v in st.get("options", {}).items():
@@ -160,7 +161,7 @@ def occbin_options(model, overrides=None, what="OccBin filtering") -> dict:
             elif not k.startswith("simul."):
                 dropped.add(k)
     # occbin_solver writes options_.occbin.simul.* directly
-    for st in getattr(model, "statements", []):
+    for st in stmts:
         if st.get("statementName") == "occbin_solver":
             for k, v in st.get("options", {}).items():
                 if k.startswith("simul."):
@@ -1224,6 +1225,7 @@ class OccbinSmootherResult:
     realtime_regime_history: list    # oo_.occbin.smoother.realtime_regime_history
     linear_smoothed: np.ndarray = None   # oo_.occbin.linear_smoother (deviations, declaration order)
     linear_shocks: np.ndarray = None
+    linear_updated: np.ndarray = None    # oo_.occbin.linear_smoother.UpdatedVariables - steady state
     error_flag: int = 0              # oo_.occbin.smoother.error_flag
     warning_flag: int = 0            # oo_.occbin.smoother.warning_flag
     iterations: int = 1
@@ -1235,6 +1237,8 @@ class OccbinSmootherResult:
     RR: np.ndarray = None
     CC: np.ndarray = None
     converged: bool = True
+    dr: dict = field(default_factory=dict)   # the arrays of Dynare's oo_.occbin.{linear_,}smoother in decision-rule order (alphahat, etahat,
+                                             # ahat, aK, alphahat0, T0, R0, TT, RR, CC; "lin_*" for the linear smoother)
 
 
 def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None, lik_init=1, qz_criterium=1 - 1e-6,
@@ -1432,8 +1436,12 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
     res = OccbinSmootherResult(
         smoothed=to_decl(alphahat).T, shocks=etahat.T, updated=to_decl(ahat).T, filtered=to_decl(aK[:, 1:T + 1]).T,
         smoothed0=to_decl(alphahat0), regime_history=final_regimes, realtime_regime_history=realtime_regimes,
-        linear_smoothed=to_decl(lin_alpha).T, linear_shocks=lin_eta.T, error_flag=error_flag,
+        linear_smoothed=to_decl(lin_alpha).T, linear_shocks=lin_eta.T, linear_updated=to_decl(la).T, error_flag=error_flag,
         warning_flag=warning_flag, iterations=it, regime_history_iter=regime_history0, ys=ys, converged=converged)
+    res.dr = dict(alphahat=alphahat, etahat=etahat, alphahat0=alphahat0, ahat=ahat, aK=aK, T0=T0, R0=R0,
+                  lin_alphahat=lin_alpha, lin_etahat=lin_eta, lin_alphahat0=lin_alpha0, lin_ahat=la, lin_aK=la1,
+                  TT=None if TT is None else np.asarray(TT), RR=None if RR is None else np.asarray(RR),
+                  CC=None if CC is None else np.asarray(CC), order_var=order_var)
     if out is not None:
         res.piecewise = out.piecewise[:-1]
         res.linear = out.linear[:-1]

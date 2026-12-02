@@ -208,6 +208,7 @@ class StructGrid(Tainted):
     pydyn computes and writes to MAT-files as a struct array.  The interpreter does not index struct arrays, so
     it is a ``Tainted`` value for MATLAB code that reads it (refused, never answered wrongly)."""
     __slots__ = ("shape", "elems")
+    unsupported_kind = "results"       # a result field that pydyn holds but its interpreter cannot index
 
     def __init__(self, shape, elems, why="a struct array: pydyn's interpreter does not index struct arrays"):
         super().__init__(why)
@@ -267,7 +268,7 @@ def arrn(v):
     if isinstance(v, str):
         raise Unsupported("arithmetic or numeric use of a char array")
     if isinstance(v, Tainted):
-        raise Unsupported(f"value depends on a statement that was not executed: {v.why}", "clock" if isinstance(v, Clock) else "tainted")
+        raise Unsupported(f"value depends on a statement that was not executed: {v.why}", "clock" if isinstance(v, Clock) else getattr(v, "unsupported_kind", "tainted"))
     if isinstance(v, _Obj):
         raise Unsupported(f"this operation on a {v.obj_kind} object", "function")
     raise MatlabError(f"a {_class(v)} was used where a number is required")

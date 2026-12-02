@@ -193,10 +193,11 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self._mh_eff = None
         m = self.model
         self._refuse_unfaithful_smoother()
+        occ = self._occbin_run_options("calib_smoother")
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                res = smooth(m, smoother_redux=bool(self.opt_flag("smoother_redux")))
+                res = smooth(m, smoother_redux=bool(self.opt_flag("smoother_redux")), **({} if occ is None else {"occbin": occ}))
         except (SmootherError, NotImplementedError) as exc:
             raise R.ResultsError(f"calib_smoother: {exc}") from None
         # with an estimated_params block Dynare smooths at its initial values (dynare_estimation_init)
@@ -207,6 +208,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self._solve_dr_at_current()
         est_ = self._set_prior_if_any()
         self._store_smoother(res, bool(self.opt_flag("filtered_vars")))
+        self._store_occbin_smoother(res)
         self.fig_classical_smoother(res, 0 if est_ is None else self._estimated_me_count(est_))
         self.set_oo("gui", R.struct_set(self.oo_["gui"], "ran_calib_smoother", np.bool_(True)))
 
@@ -242,6 +244,125 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self._store_smoother(res, bool(self.opt_flag("filtered_vars")))
         self.fig_classical_smoother(res, 0)
         self.set_oo("gui", R.struct_set(self.oo_["gui"], "ran_estimation", np.bool_(True)))
+
+    # ------------------------------------------------------------------ OccBin smoother (occbin.DSGE_smoother)
+    def _occbin_run_options(self, what):
+        """The OccBin options of an estimation / calib_smoother run (``occbin_setup`` and ``occbin_solver`` statements run so far,
+        and ``options_.occbin.*`` lines of the .mod file), or None for a model without occbin_constraints.  As
+        dynare_estimation_init.m, the content of the earlier shocks(surprise) blocks is deleted."""
+        from . import occbin_filter as _of
+        m = self.model
+        if not getattr(m, "occbin_constraints", None):
+            return None
+        over = {}
+        for k in _of.DEFAULTS:
+            v = self.opt(f"occbin.{k}", None)
+            if v is not None and not k.endswith("status"):
+                over[k] = v
+        stm = list(getattr(self, "_occ_stmts", []))
+        o = _of.occbin_options(m, over, what=what, statements=stm)
+        if m.options.get("shock_paths"):
+            m.options["shock_paths"] = [st for st in m.options["shock_paths"] if not st.get("surprise")]
+        return o
+
+    def _occbin_regime_grid(self, regimes, name, k):
+        """A regime history (``(regime, regimestart)`` per constraint and period) as Dynare's struct array
+        ``struct('regime', .., 'regimestart', ..)`` (``regime1``, ``regimestart1``, ... with two constraints)."""
+        elems = []
+        for rh in regimes:
+            d = Struct()
+            for j in range(k):
+                reg, start = rh[j]
+                suf = "" if k == 1 else str(j + 1)
+                d["regime" + suf] = np.array([[bool(x) for x in reg]], dtype=bool)
+                d["regimestart" + suf] = np.array([[float(x) for x in start]], float)
+            elems.append(d)
+        return _ml.StructGrid((1, len(elems)), elems, f"{name} is a struct array")
+
+    def _store_occbin_smoother(self, res):
+        """oo_.occbin.smoother and oo_.occbin.linear_smoother (DSGE_smoother.m) after the smoother ran."""
+        sm = getattr(res, "occbin", None)
+        if sm is None:
+            return
+        R = _R()
+        m = self.model
+        ob = res.occbin_model
+        k = ob.k
+        sset = R.struct_set
+        self._store_smoother(res, False)
+        s = self.oo_["Smoother"]
+        self.set_oo("Smoother", sset(s, "occbin", np.bool_(True)))
+        occ = self.oo_.get("occbin")
+        occ = R.rstruct("oo_.occbin") if not isinstance(occ, Struct) else occ
+        d = sm.dr
+        n, T = len(m.endo_names), sm.smoothed.shape[0]
+        ov = np.asarray(d["order_var"], int)
+
+        def cols(vals, order=None):        # (T, n_endo) -> Struct of columns
+            out = R.rstruct("x")
+            for i, v in enumerate(m.endo_names):
+                out[v] = R.col(vals[:, i])
+            return out
+        ys = np.asarray(sm.ys, float)
+        lin = R.rstruct("oo_.occbin.linear_smoother")
+        c0 = np.tile(ys, (T, 1))
+        c0[:, res.obs_index] = res.obs_constant
+        lin["SmoothedVariables"] = cols(sm.linear_smoothed + c0, None)
+        lin["UpdatedVariables"] = cols(sm.linear_updated + c0, None)
+        lsh = R.rstruct("x")
+        for i, v in enumerate(m.exo_names):
+            lsh[v] = R.col(sm.linear_shocks[:, i])
+        lin["SmoothedShocks"] = lsh
+        lin["alphahat"] = R.mat(d["lin_alphahat"])
+        lin["etahat"] = R.mat(d["lin_etahat"])
+        lin["epsilonhat"] = R.mat(self._occbin_epsilon(res, d["lin_alphahat"]))
+        lin["ahat"] = R.mat(d["lin_ahat"])
+        lin["SteadyState"] = R.col(ys)
+        lin["trend_coeff"] = R.col(np.zeros(len(res.obs_index)))
+        lin["aK"] = R.mat(d["lin_aK"])
+        lin["T0"] = R.mat(d["T0"])
+        lin["R0"] = R.mat(d["R0"])
+        lin["decomp"] = R.empty()
+        lin["alphahat0"] = R.col(d["lin_alphahat0"])
+        lin["state_uncertainty0"] = R.empty()
+        occ["linear_smoother"] = lin
+        sm_ = R.rstruct("oo_.occbin.smoother")
+        sm_["regime_history"] = self._occbin_regime_grid(sm.regime_history, "oo_.occbin.smoother.regime_history", k)
+        sm_["realtime_regime_history"] = self._occbin_regime_grid(sm.realtime_regime_history,
+                                                                  "oo_.occbin.smoother.realtime_regime_history", k)
+        sm_["error_flag"] = _F(float(sm.error_flag))
+        sm_["warning_flag"] = _F(float(sm.warning_flag))
+        if sm.error_flag == 0:
+            for fld, src, dst in (("SmoothedVariables", res.SmoothedVariables, m.endo_names),
+                                  ("UpdatedVariables", res.UpdatedVariables, m.endo_names),
+                                  ("SmoothedShocks", res.SmoothedShocks, m.exo_names)):
+                st_ = R.rstruct("x")
+                for v in dst:
+                    st_[v] = R.col(src[v])
+                sm_[fld] = st_
+            sm_["alphahat"] = R.mat(d["alphahat"])
+            sm_["etahat"] = R.mat(d["etahat"])
+            sm_["epsilonhat"] = R.mat(self._occbin_epsilon(res, d["alphahat"]))
+            sm_["ahat"] = R.mat(d["ahat"])
+            sm_["SteadyState"] = R.col(ys)
+            sm_["trend_coeff"] = R.col(np.zeros(len(res.obs_index)))
+            sm_["aK"] = R.mat(d["aK"])
+            if d["TT"] is not None:
+                sm_["T0"] = R.mat(np.moveaxis(d["TT"], 0, -1))
+                sm_["R0"] = R.mat(np.moveaxis(d["RR"], 0, -1))
+                sm_["C0"] = R.mat(np.moveaxis(d["CC"], 0, -1))
+            sim = R.rstruct("oo_.occbin.smoother.simul")
+            if sm.piecewise is not None:
+                sim["piecewise"] = R.mat(sm.piecewise)
+                sim["linear"] = R.mat(sm.linear)
+            sm_["simul"] = sim
+        occ["smoother"] = sm_
+        self.set_oo("occbin", occ)
+
+    @staticmethod
+    def _occbin_epsilon(res, alphahat_dr):
+        """epsilonhat: the measurement errors of the smoothed observables, (pp, T)."""
+        return np.asarray(res.measurement_errors, float).T
 
     def _refuse_unfaithful_smoother(self):
         R = _R()
@@ -1319,12 +1440,14 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
     # ------------------------------------------------------------------ OccBin
     def st_occbin_setup(self, st):
         m = self.model
+        self._occ_stmts = list(getattr(self, "_occ_stmts", [])) + [st]
         m.options["occbin_setup"] = {**m.options.get("occbin_setup", {}), **(st.get("options") or {})}
 
     def st_occbin_solver(self, st):
         from .occbin import Occbin, OccbinError
         R = _R()
         m = self.model
+        self._occ_stmts = list(getattr(self, "_occ_stmts", [])) + [st]
         m._exec_statement(st)                       # records the statement's options (read by Occbin.mod_options)
         self.pull()
         if self.opt_flag("loglinear"):
@@ -1351,11 +1474,15 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         sim["piecewise"] = R.mat(res.piecewise)
         sim["linear"] = R.mat(res.linear)
         sim["error_flag"] = _F(float(res.error_flag))
-        occ = R.rstruct("oo_.occbin")
-        occ["simul"] = sim
+        prev = self.oo_.get("occbin")        # the other fields (unpacked simulations, smoother results) stay
+        occ = prev if isinstance(prev, Struct) else R.rstruct("oo_.occbin")
+        occ = R.struct_set(occ, "simul", sim)
         self.set_oo("occbin", occ)
         self.set_oo("dr", self._make_dr(ob.ref, ob.ref.as_dr(), 1, self._qz()))    # the reference regime's rules
-        self.refuse("oo_.occbin.simul", ["regime_history"], "a struct array")
+        self.unrefuse("oo_.occbin.simul", ["regime_history"])
+        sim = R.struct_set(self.oo_["occbin"]["simul"], "regime_history",
+                           self._occbin_regime_grid(res.regime_history, "oo_.occbin.simul.regime_history", ob.k))
+        self.set_oo("occbin", R.struct_set(self.oo_["occbin"], "simul", sim))
         self._occbin_shocks = np.asarray(res.shocks, float)
 
     def st_rplot(self, st):
