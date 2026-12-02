@@ -426,6 +426,12 @@ also pass on the numpy path.
   the sum of the nine parameters of the one kept draw) and `.Variance`, are Dynare's GetPosteriorMeanVariance bug (already
   corrected by pydyn, README "Dynare bugs pydyn corrects"). `replicate_dynare_bugs` now also keeps the mean scalar (Dynare starts
   from the scalar 0); with it the whole file matches. accept_known: Dynare bug corrected.
+* moments/fs2000_post_moments: `dr.ys`, `dr.gx`, `dr.Gy` after the file's loop `M_ = set_parameters_locally(M_, draw);
+  stoch_simul(M_, options_, oo_, var_list_)` (loglinear). Dynare's `resol` puts into `dr.ys` the steady state evaluated at the
+  current `M_.params` (levels, logged for display by stoch_simul); pydyn's stoch_simul took `oo_.steady_state` for the loglinear
+  `dr.ys`, which stoch_simul does not update (still the calibrated one), and scaled `gx`, `Gy` with it. Fixed (`dr.ys` from the
+  solution's own steady state): the file is partial with every compared field matching (only PriorTheoreticalMoments is not
+  produced, as before).
 
 ### Default mode and tests (Jacob's decision, 11:43)
 

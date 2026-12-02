@@ -312,7 +312,10 @@ class CommandsMixin:
         m.params[:] = sol.params
         self.push()
         old_dr = self.oo_.get("dr")
-        new_dr = self._discretionary_dr(dres) if disc else self._make_dr(sol, dr, order, qz)
+        # resol.m: dr.ys is the steady state evaluated at the current M_.params (in levels with loglinear, dr1.m), not oo_.steady_state
+        # (which stoch_simul leaves alone: a stoch_simul(M_, options_, oo_, var_list_) after set_parameters_locally differs)
+        new_dr = self._discretionary_dr(dres) if disc else self._make_dr(
+            sol, dr, order, qz, ys=getattr(sol, "steady_state", None) if loglinear and order == 1 else None)
         if not disc and isinstance(old_dr, Struct) and isinstance(new_dr, Struct):
             for k_ in ("restrict_var_list", "restrict_columns", "obs_var"):     # resol.m preserves these fields of dr_in
                 if k_ in old_dr and k_ not in new_dr:
