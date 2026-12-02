@@ -4,12 +4,15 @@
 # matlab/kalman_transition_matrix.m of Dynare 7.2 (Copyright (C) Dynare Team, GPL-3.0-or-later),
 # modified in 2026.
 # Released under the GNU General Public License, version 3 or later; see LICENSE. No warranty.
-"""Estimation of second-order approximated models with Dynare's nonlinear filters.
+"""Estimation of second- and higher-order approximated models with Dynare's nonlinear filters.
 
 :class:`NonlinearEstimation` is :class:`pydyn.estimation.Estimation` (data, priors, bounds,
 parameter mapping, posterior mode, Hessian, Metropolis-Hastings) with the likelihood of
-``non_linear_dsge_likelihood.m``: the model is solved at order 2 (Dynare's k-order solver), reduced
-to the state and observed variables, and one of the filters of :mod:`pydyn.nonlinear_filters` is run:
+``non_linear_dsge_likelihood.m``: the model is solved at ``order`` (2: the order-2 algorithm in force; 3 and above:
+Dynare's k-order solver), reduced to the state and observed variables, and one of the filters of
+:mod:`pydyn.nonlinear_filters` is run (the transition: ``local_state_space_iteration_2`` at order 2, Dynare's
+``local_state_space_iteration_3`` MEX file at order 3, pruned or not, and ``local_state_space_iteration_k`` above 3,
+where Dynare 7.2 passes zero shocks of the wrong size: see ``nonlinear_filters.iterate_law_of_motion``):
 
 * ``sis`` (default): sequential importance (bootstrap) particle filter;
 * ``apf``: auxiliary particle filter;
@@ -32,7 +35,7 @@ Metropolis-Hastings sampler of :class:`~pydyn.estimation.Estimation` work unchan
 (default) draws Octave's numbers for seed 0, so the likelihood equals Dynare's under Octave;
 ``rng='numpy'`` uses numpy's generator; ``particle_seed`` changes the seed of either.
 
-Refused (``NotImplementedError``): ``order=3`` and above, OccBin constraints, ``loglinear`` (Dynare
+Refused (``NotImplementedError``): ``particle.pruning`` above order 3 (an error in Dynare), OccBin constraints, ``loglinear`` (Dynare
 refuses it too), ``dsge_var``, ``heteroskedastic_filter`` and ``endogenous_prior`` (which Dynare's
 nonlinear likelihood ignores or bypasses), ``prefilter``, ``observation_trends`` and missing observations (Dynare's nonlinear
 filters do not handle them), ``filter_algorithm=gmf`` with ``distribution_approximation=montecarlo``,
@@ -190,9 +193,23 @@ def _check(po):
         raise NotImplementedError("auxiliary_particle_filter: resampling_method=smooth is not supported (Dynare 7.2)")
 
 
+def _octave_cov(x):
+    """``cov(x')`` of the rows of ``x`` (variables) in Octave's order of operations, as ``_ckernels/kalman.c``'s
+    ``pydyn_simult2_cov``: sequential sums for the means and the cross products, then the division by ``n - 1``."""
+    x = np.asarray(x, float)
+    ns, cnt = x.shape
+    mu = np.cumsum(x, axis=1)[:, -1] / cnt
+    xc = x - mu[:, None]
+    cov = np.empty((ns, ns))
+    for j in range(ns):
+        for i in range(j + 1):
+            cov[i, j] = cov[j, i] = np.cumsum(xc[i] * xc[j])[-1]
+    return cov / (cnt - 1)
+
+
 class NonlinearEstimation(Estimation):
-    """Estimation of a second-order approximated model with a nonlinear filter (``estimation(order=2,
-    ...)`` in Dynare). Parameters are those of :class:`pydyn.estimation.Estimation`, the particle
+    """Estimation of a second- or higher-order approximated model with a nonlinear filter (``estimation(order=k,
+    ...)``, ``k >= 2``, in Dynare). Parameters are those of :class:`pydyn.estimation.Estimation`, the particle
     options (see the module docstring), ``rng`` ('octave', 'numpy', a stream factory or stream) and
     ``particle_seed`` (default 0, Dynare's)."""
 
@@ -206,9 +223,15 @@ class NonlinearEstimation(Estimation):
         order = int(order[0] if isinstance(order, (list, tuple)) else order)
         if order == 1:
             raise EstimationError("order=1: use pydyn.Estimation (Kalman filter); nonlinear filters need order >= 2")
-        if order != 2:
-            raise NotImplementedError(f"estimation at order {order}: only order 2 is implemented")
+        if order < 1:
+            raise EstimationError("the order of the Taylor approximation cannot be 0")
+        if order > model.max_deriv_order:
+            raise EstimationError(f"estimation at order {order}: the preprocessor output only has derivatives up to order "
+                                  f"{model.max_deriv_order}")
         po, rest = particle_options(raw)
+        if order > 3 and po.pruning:
+            # dynare_estimation_init.m (before initial_estimation_checks.m says the same)
+            raise EstimationError("Higher order nonlinear filters are not compatible with pruning option.")
         self.model_pruning = bool(rest.pop("pruning", False))      # options_.pruning
         if po.filter_algorithm == "cpf" and self.model_pruning:
             raise NotImplementedError("filter_algorithm=cpf with the pruning option: Dynare 7.2 stops with an error "
@@ -239,7 +262,8 @@ class NonlinearEstimation(Estimation):
                 model.options.pop("estimation", None)
             else:
                 model.options["estimation"] = saved
-        self.options["order"] = 2
+        self.options["order"] = order
+        self.order = order
         self.particle = po
         self.rng, self.particle_seed = rng, particle_seed
         if self._trend_expr is not None:
@@ -287,22 +311,20 @@ class NonlinearEstimation(Estimation):
         params = np.array(params, float)
         if not np.all(np.isfinite(params)):
             raise _Rejected("parameters are NaN or Inf after the steady-state computation", 20)
-        try:
-            from .second_order import order2_rules
-            dr = order2_rules(m, solver="korder" if self.k_order_solver else None, ys=np.asarray(ys, float), params=params,
-                              pruning=False, loglinear=False,
-                              qz_criterium=self.options["qz_criterium"], Sigma_e=Q)
-        except KOrderError as exc:
-            code, pen = self._bk_penalty(theta)
-            raise _Rejected(f"solution: {exc}", code, pen) from None
+        dr = self._rules(theta, ys, params, Q)
         k2, mf0 = self._k2, self._mf0
-        g = {k: np.asarray(dr[k], float)[k2] for k in ("ghx", "ghu", "ghxx", "ghuu", "ghxu")}
+        order = self.order
+        names = ("ghx", "ghu", "ghxx", "ghuu", "ghxu") + (("ghxxx", "ghuuu", "ghxxu", "ghxuu", "ghxss", "ghuss")
+                                                         if order == 3 else ())
+        g = {k: np.asarray(dr[k], float)[k2] for k in names}
         if not all(np.all(np.isfinite(v)) for v in g.values()):
             raise _Rejected("the decision rule contains NaN or Inf", 6)
         ghs2 = np.asarray(dr["ghs2"], float).ravel()[k2]
         yss = np.asarray(ys, float)[self._order_var[k2]]
         rf = nlf.ReducedForm(**g, ghs2=ghs2, steadystate=yss, constant=yss + 0.5 * ghs2,
-                             state_variables_steady_state=yss[mf0], mf0=mf0, mf1=self._mf1, Q=Q, H=Hm)
+                             state_variables_steady_state=yss[mf0], mf0=mf0, mf1=self._mf1, Q=Q, H=Hm, order=order)
+        if order > 3:
+            self._k_order_reduced_form(rf, dr)
         po = self.particle
         rf.StateVectorMean = rf.constant[mf0].copy()
         if po.initialization == 1:
@@ -315,12 +337,48 @@ class NonlinearEstimation(Estimation):
             rf.StateVectorVariance = V[np.ix_(mf0, mf0)]
         elif po.initialization == 2:
             # a 5000-period simulation (simult.m) from the global stream; the covariance of periods 2001:5000
-            rf.StateVectorVariance = self._simulated_state_variance(rf, Q)
+            rf.StateVectorVariance = self._simulated_state_variance(rf, Q, dr)
         else:
             rf.StateVectorVariance = po.initial_state_prior_std * np.eye(len(mf0))
         if not _ispd(rf.StateVectorVariance) or not np.all(np.isfinite(rf.StateVectorVariance)):
             raise _Rejected("the initial state covariance matrix is not positive definite (info 201)", 201)
         return rf
+
+    def _rules(self, theta, ys, params, Q):
+        """``compute_decision_rules`` at ``theta``: order 2 by the order-2 algorithm in force, order 3 and above by the k-order
+        solver (the preprocessor sets ``k_order_solver`` for ``order >= 3``); raises ``_Rejected``."""
+        try:
+            if self.order == 2:
+                from .second_order import order2_rules
+                return order2_rules(self.model, solver="korder" if self.k_order_solver else None, ys=np.asarray(ys, float),
+                                    params=params, pruning=False, loglinear=False,
+                                    qz_criterium=self.options["qz_criterium"], Sigma_e=Q)
+            return k_order(self.model, order=self.order, ys=np.asarray(ys, float), params=params,
+                           pruning=self.model_pruning, loglinear=False, qz_criterium=self.options["qz_criterium"], Sigma_e=Q)
+        except KOrderError as exc:
+            code, pen = self._bk_penalty(theta)
+            raise _Rejected(f"solution: {exc}", code, pen) from None
+
+    def _k_order_reduced_form(self, rf, dr):
+        """non_linear_dsge_likelihood.m, ``options_.order > 3``: ``ReducedForm.use_k_order_solver``, ``dr`` and
+        ``udr = folded_to_unfolded_dr(dr, M_, options_)`` for local_state_space_iteration_k."""
+        cnt = dr["_counts"]
+        n = self.model.n_endo
+        kM = {"nstatic": float(cnt["nstatic"]), "npred": float(cnt["npred"]), "nboth": float(cnt["nboth"]),
+              "nfwrd": float(cnt["nfwrd"]), "exo_nbr": float(self.model.n_exo)}
+        kopt = {"order": float(self.order), "threads": {"local_state_space_iteration_k": 1.0}}
+        kdr = {"order_var": (np.asarray(dr["order_var"], float) + 1).reshape(-1, 1),
+               "ys": np.asarray(dr["ys"], float).reshape(-1, 1),
+               "restrict_var_list": (np.asarray(self._k2, float) + 1).reshape(-1, 1)}
+        for i in range(self.order + 1):
+            kdr[f"g_{i}"] = np.asarray(dr[f"g_{i}"], float).reshape(n, -1, order="F")
+        try:
+            udr = nlf._mex("folded_to_unfolded_dr", 1, kdr, kM, kopt)[0]
+        except nlf.NonlinearFilterError as exc:
+            raise _Rejected(str(exc), 9) from None
+        rf.use_k_order_solver = True
+        rf.k_dr, rf.k_udr, rf.k_M, rf.k_options = kdr, udr, kM, kopt
+        rf.replicate_bugs = bool(getattr(self.model, "_replicate_dynare_bugs", False))
 
     def full_order2_rules(self, theta):
         """The second-order decision rule of all variables (``resol`` at ``theta``, for the posterior IRFs) and the shock
@@ -336,13 +394,7 @@ class NonlinearEstimation(Estimation):
         params = np.array(params, float)
         if not np.all(np.isfinite(params)):
             raise _Rejected("parameters are NaN or Inf after the steady-state computation", 20)
-        try:
-            dr = order2_rules(m, solver="korder" if self.k_order_solver else None, ys=np.asarray(ys, float), params=params,
-                              pruning=False, loglinear=False,
-                              qz_criterium=self.options["qz_criterium"], Sigma_e=Q)
-        except KOrderError as exc:
-            code, pen = self._bk_penalty(theta)
-            raise _Rejected(f"solution: {exc}", code, pen) from None
+        dr = self._rules(theta, ys, params, Q)
         return dr, Q
 
     def _start_state_steady(self, rf):
@@ -356,7 +408,17 @@ class NonlinearEstimation(Estimation):
             self._ys_start = np.asarray(ys0, float)[self._order_var[self._k2]][self._mf0]
         return self._ys_start
 
-    def _simulated_state_variance(self, rf, Q):
+    def _start_steady_full(self):
+        """``endo_steady_state`` of the likelihood (the steady state at the initial values of the estimated parameters)."""
+        if getattr(self, "_ys_start_full", None) is None:
+            try:
+                ys0, _ = steady_state(self.model, self.model_params(self.x0))
+            except SteadyStateError as exc:
+                raise _Rejected(f"steady state at the initial values: {exc}", 20) from None
+            self._ys_start_full = np.asarray(ys0, float)
+        return self._ys_start_full
+
+    def _simulated_state_variance(self, rf, Q, dr=None):
         """``non_linear_dsge_likelihood.m``, ``nonlinear_filter_initialization=2``: ``simult`` over 5000 periods at order 2
         (pruned if ``particle.pruning``), shocks ``randn(nxs, 5000)' * chol(Sigma_e)`` drawn from the global stream
         (row-wise, column-major fill), ``cov`` of the state variables over periods 2001:5000. The recursion of simult_.m
@@ -383,6 +445,15 @@ class NonlinearEstimation(Estimation):
             else:
                 L = np.linalg.cholesky(Q[np.ix_(iv, iv)]).T          # chol returns the upper factor
                 ex[:, iv] = self.global_rng.randn((len(iv), periods)).T @ L
+        if self.order >= 3:
+            # simult(endo_steady_state, dr, M_, options_) with periods = 5000: simult_.m on the full rule (k_order_simul at
+            # order 3 without pruning and above 3, the pruned third-order recursion otherwise)
+            from .simulate import simulate
+            y = simulate(dr, ex, order=self.order, pruning=pruning, y0=self._start_steady_full())
+            ysim = y[2000:5000][:, self._order_var[self._k2][mf0]].T
+            if np.any(np.isnan(ysim)) or (np.any(np.isinf(ysim)) and not pruning):
+                raise _Rejected("the simulated initial state contains NaN or Inf (info 202)", 202)
+            return np.atleast_2d(_octave_cov(ysim) if octave else np.cov(ysim))
         if octave:
             from . import _ckernel
             out = _ckernel.simult2_cov(rf.ghx[mf0], rf.ghu[mf0], rf.ghxx[mf0], rf.ghuu[mf0], rf.ghxu[mf0],
