@@ -27,8 +27,35 @@ generators:
   `Recording.finished()` tells whether every recorded call was used.
 
 The replay stream is generic: another unseeded Octave generator is one more shadowing `.m` file (copy `randg.m`, change the name)
-and one more function in `pydyn/replay.py` that asks the recording for its next call.  It is not wired into the slice sampler or
-the particle filters (their draws use pydyn's own generators; see the README for what is and is not reproducible there).
+and one more function in `pydyn/replay.py` that asks the recording for its next call.
+
+## Where pydyn draws through the stream
+
+Every place where Dynare calls `gamrnd`, `betarnd`, `wblrnd` (that is `randg`/`rande`) goes through `pydyn.prior_sampler.draw`
+(a port of `@dprior/draw.m`) while a recording is active, and through numpy's generator otherwise (`samplers.prior_draw`
+decides).  That covers `prior_function`/`posterior_function` draws, the slice sampler's chain starts and `use_prior_draws`
+draws, the initial particles of SMC/HSSMC/DSMH, the Monte Carlo of `identification` (`Identification.prior_draw`), the `prior`
+command's sampler and `prior_posterior_statistics('prior', ...)`.  The order and number of calls are the ones of `draw.m`
+(uniform, Gaussian, gamma, beta, inverse gamma 1, inverse gamma 2, Weibull; a redraw only for the elements outside the truncated
+support), so a recording is used up exactly when Dynare's run is.
+
+## Acceptance references with recordings
+
+`/home/claude/accept_ref` was made without recording.  The tests whose Dynare run draws from those priors were run again with
+`PYDYN_ACCEPT_RECORD_DIR=/home/claude/accept_ref_replay` (and `PYDYN_ACCEPT_TEX_DIR=/home/claude/accept_ref_replay/_tex`) and
+live in the **override folder** `/home/claude/accept_ref_replay` (same layout as `accept_ref`: `<test>.json/.mat/.log`,
+`<test>.replay.txt`, `_tex/<test>/...`).  `tools/accept_ref_overrides.json` lists the test ids; for those `accept_compare.py`
+reads the reference (and the .tex files) from the override folder and `accept_pydyn.py` replays `<test>.replay.txt` (set
+`PYDYN_ACCEPT_REPLAY_DIR` to use another folder for all tests, `PYDYN_ACCEPT_REF_REPLAY` to move the override folder).  The
+override only applies to a test whose reference exists there.  `accept_known.json` entries of the type "unseeded random numbers"
+for these files were removed.  A test that runs in several manifest entries (estimation/fs2000 is in three) is run once per
+entry and the last recording is kept: the runs of one test draw the same numbers only if the recording is the one of the run
+whose `.mat` is kept, which is the case because every run rewrites both.
+
+How a chain that replays the draws compares: the accepted points are the same, but the log posterior differs in the last digits
+(different BLAS summation), so the posterior mean differs by 1e-10 relative and what is computed at it (decision rules, smoothers)
+by up to 1e-7.  `Walker.posterior_mean_error` in `accept_compare.py` measures that difference on `oo_.posterior_mean.parameters`
+(only when it is between 1e-11 and 1e-6) and lets the fields computed at the posterior mean differ by 50 times it.
 
 ## What is compared
 
@@ -41,8 +68,8 @@ them, `<fname>_endogenous_variables_prior_draws.mat` (first and second order mom
 
 ## Limits
 
-* The existing acceptance reference (`/home/claude/accept_ref`) was generated without recording: for the Dynare test files that
-  draw from the priors (`moments/fs2000_post_moments`, `gsa/ls2003prior`, `estimation/fs2000_init_from_previous`) the fields that
-  depend on the draws stay uncomparable until the reference is regenerated with `PYDYN_ACCEPT_RECORD_DIR`.
 * A recording is tied to the order of the calls.  A change in how many draws pydyn makes (for instance a different number of
   redraws outside the truncated support) shows as a `ReplayError`, not as a silently different sample.
+* Replay is a tool of the reference comparison.  A user's `pydyn.dynare()` run draws gamma, beta, inverse gamma and Weibull priors
+  from numpy's generator, because Octave's `randg` is not seeded by Dynare and no number can be reproduced; set
+  `PYDYN_REPLAY_FILE` to follow a recording made with `tools/replay_octave`.

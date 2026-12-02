@@ -901,6 +901,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             npar = mc.draws.shape[2]
             params = self._dynare_subsample(mc, B, npar)
         sm = R.rstruct("oo_.Smoother")
+        if prior_params is not None and isinstance(self.oo_.get("Smoother"), Struct):
+            sm.update(self.oo_["Smoother"])          # prior_posterior_statistics.m only sets oo_.Smoother.loglinear
         sm["loglinear"] = np.bool_(self.opt_flag("loglinear"))
         self.set_oo("Smoother", sm)
         mcs = float(self.opt("mh_conf_sig", 0.9))
@@ -1099,6 +1101,22 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         R = _R()
         tag = name if parent is None else f"{parent}.{name}"
         s = self._pm3_struct(tag, draws, names, columns, mh_conf_sig)
+        # pm3.m assigns oo_.<name>.Mean.<variable> ... one variable at a time: what an earlier run (or the classical smoother's
+        # oo_.Smoother.Trend.<variable>) left in oo_.<name> for other variables, or other fields, stays
+        old = self.oo_.get(name) if parent is None else (self.oo_[parent].get(name) if isinstance(self.oo_.get(parent), Struct) else None)
+        if isinstance(old, Struct):
+            merged = R.rstruct(f"oo_.{tag}")
+            merged.update(old)
+            for k, sub in s.items():
+                prev = old.get(k)
+                if isinstance(prev, Struct) and isinstance(sub, Struct):
+                    both = R.rstruct(f"oo_.{tag}.{k}")
+                    both.update(prev)
+                    both.update(sub)
+                    merged[k] = both
+                else:
+                    merged[k] = sub
+            s = merged
         if parent is None:
             self.set_oo(name, s)
         else:

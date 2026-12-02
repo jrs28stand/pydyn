@@ -440,6 +440,11 @@ class Walker:
         a, b = sget(self.ref_oo, "posterior.optimization.log_density"), sget(self.port_oo, "posterior.optimization.log_density")
         ma, mb = sget(self.ref_oo, "posterior.optimization.mode"), sget(self.port_oo, "posterior.optimization.mode")
         try:
+            if not np.size(a) and not np.size(b):
+                # a later estimation statement with mode_compute=0 leaves log_density empty: the Laplace approximation of
+                # the marginal density, computed at the mode, tells the objective is the same there
+                a = sget(self.ref_oo, "MarginalDensity.LaplaceApproximation")
+                b = sget(self.port_oo, "MarginalDensity.LaplaceApproximation")
             a, b = float(np.ravel(a)[0]), float(np.ravel(b)[0])
             ma, mb = to_float(ma).ravel(), to_float(mb).ravel()
         except (TypeError, ValueError, IndexError):
