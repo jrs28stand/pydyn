@@ -164,3 +164,21 @@ def test_replay_mismatch_is_an_error(tmp_path):
         with replay.using(short):
             pydyn.dynare(tmp_path / "prior_t2.mod")
 
+
+
+def test_mh_initialize_from_previous_mcmc(tmp_path, monkeypatch):
+    """Two chained runs (mhi_a, then mhi_b with ``mh_initialize_from_previous_mcmc`` and one extra parameter):
+    the log, the initial values (new parameters drawn around the mode) and the chain agree with Dynare 7.2."""
+    src = REF / "mhi"
+    for f in ("mhi_a.mod", "mhi_b.mod", "fsdat_simul.m", "mode_in.mat", "mode_in_a.mat"):
+        shutil.copy(src / f, tmp_path / f)
+    monkeypatch.chdir(tmp_path)     # the directory of the previous run is relative to the working directory
+    pydyn.dynare(tmp_path / "mhi_a.mod")
+    pydyn.dynare(tmp_path / "mhi_b.mod")
+    md = tmp_path / "mhi_b" / "metropolis"
+    strip = lambda p: [x for x in Path(p).read_text().splitlines() if not re.match(r"^%.*20\d\d", x)]
+    assert strip(md / "metropolis.log") == strip(src / "octave_metropolis.log")
+    a = loadmat(md / "mhi_b_mh1_blck1.mat")
+    b = loadmat(src / "octave_mh1_blck1.mat")
+    np.testing.assert_allclose(a["x2"], b["x2"], rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(a["logpo2"], b["logpo2"], rtol=1e-10, atol=1e-8)

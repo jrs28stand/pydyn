@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import fnmatch
 import math
+import os
 import time
 from pathlib import Path
 
@@ -440,9 +441,86 @@ def _finish(store, rec):
     store.update_last_history(rec)
 
 
+def _previous_mcmc(sess, store, est, nblck):
+    """posterior_sampler_initialization.m, ``mh_initialize_from_previous_mcmc``: the last parameters of an earlier MCMC (its
+    ``metropolis`` folder, or the record file named) placed on the parameters both runs estimate (matched by name through the
+    earlier run's ``prior/definition.mat``, or the file named), the parameters that are new (or whose earlier value lies outside
+    the present bounds) marked for a draw around the mode, and the generator states the chains continue from.  Returns a dict."""
+    from scipy.io import loadmat
+    R = _R()
+    disp = "Estimation::mcmc"
+    d0 = sess.opt("mh_initialize_from_previous_mcmc.directory", "") or ""
+    rec0 = sess.opt("mh_initialize_from_previous_mcmc.record", "") or ""
+    pri0 = sess.opt("mh_initialize_from_previous_mcmc.prior", "") or ""
+    base = Path(store.base)
+
+    def at(p):
+        p = Path(str(p).replace("\\", "/"))
+        return p if p.is_absolute() else Path.cwd() / p
+    prev = MHStore(sess)
+    if rec0:
+        f = at(rec0)
+        if not f.is_file():
+            raise MHError(f"{disp}: Path to record file is not found!")
+        record = prev.load(f, ["record"])["record"]
+        metro = f.parent
+        folder = metro.parent
+        model0 = folder.name
+        prev.dir, prev.model = metro, model0
+    else:
+        folder = at(d0)
+        metro = folder / "metropolis"
+        model0 = folder.name
+        prev.dir, prev.model = metro, model0
+        record = prev.load_last_record()
+    conc = record.get("MCMCConcludedSuccessfully", np.array([[np.nan]]))
+    if not _isnan(conc) and not _int(conc):
+        raise MHError(f"{disp}: You are trying to load an MCMC that did not finish successfully. Please use 'mh_recover'!")
+    print(f"{disp}: Initializing from past Metropolis-Hastings simulations...")
+    metro_str = os.path.dirname(rec0.replace("\\", "/")) if rec0 else f"{d0.replace(chr(92), '/')}/metropolis"
+    print(f"{disp}: Past MH path {metro_str}")
+    print(f"{disp}: Past model name {model0}")
+    past = _int(record["Nblck"])
+    if past != nblck:
+        print(f"{disp}: The specified number of blocks doesn't match with the previous number of blocks!")
+        print(f"{disp}: You declared {nblck} blocks, but the previous number of blocks was {past}.")
+        print(f"{disp}: I will run the Metropolis-Hastings with {past} block.")
+        nblck = past
+    if pri0:
+        f = at(pri0)
+        if not f.is_file():
+            raise MHError(f"{disp}: Path to prior file is not found!")
+    else:
+        f = folder / "prior" / "definition.mat"
+    try:
+        old = loadmat(str(f), squeeze_me=False, chars_as_strings=True, struct_as_record=True)["bayestopt_"]
+    except Exception as exc:                                                      # noqa: BLE001
+        raise MHError(f"{disp}: cannot read the prior definition of the earlier run ({f.name}: {exc})") from None
+    names0 = [str(np.ravel(x)[0]) if isinstance(x, np.ndarray) else str(x) for x in np.ravel(old["name"][0, 0], order="F")]
+    npar = est.n
+    new = np.array([n not in names0 for n in est.names], bool)
+    ix2 = np.zeros((nblck, npar))
+    last = np.atleast_2d(np.asarray(record["LastParameters"], float))
+    for i, n in enumerate(est.names):
+        if n in names0:
+            ix2[:, i] = last[:, names0.index(n)]
+    for j in range(nblck):
+        if not (np.all(ix2[j] >= est.lb) and np.all(ix2[j] <= est.ub)):
+            new = new | (ix2[j] < est.lb) | (ix2[j] > est.ub)
+    seeds = record["LastSeeds"]
+    seeds = [seeds] if isinstance(seeds, dict) else list(seeds)
+    return {"nblck": nblck, "ix2": ix2, "new": new, "states": _states_of({"LastSeeds": seeds}, "LastSeeds"), "seeds": seeds,
+            "path": metro_str, "model": model0}
+
+
 def _new_session(sess, store, est, mode, seed, kw, replic, nblck, MAX_nruns, method):
     """A new Metropolis-Hastings: the old files are deleted, the chains run and their files are written."""
     npar = est.n
+    prev = None
+    if sess.opt_flag("mh_initialize_from_previous_mcmc.status"):
+        prev = _previous_mcmc(sess, store, est, nblck)           # read before the old files are deleted
+        nblck = prev["nblck"]
+        kw = dict(kw, init_prev={"ix2": prev["ix2"], "new": prev["new"]}, states=prev["states"])
     _delete_old(store)
     segs = segments(replic, MAX_nruns, 1, 1)
     bounds = [int(c) for c in np.cumsum([s[2] for s in segs])]
@@ -450,8 +528,12 @@ def _new_session(sess, store, est, mode, seed, kw, replic, nblck, MAX_nruns, met
     nb = mc.draws.shape[0]
     x0, lp0 = np.asarray(mc.x0, float).reshape(nb, npar), np.asarray(mc.initial_log_posterior, float)
     rec = _record_core(est, mc.proposal_chol, mc.jscale_vector, method, nb, replic, MAX_nruns, x0, lp0, mc.init_states)
-    log = _log_session_header(nb, replic, 1) + "  Initial values of the parameters:\n"
-    if nb > 1:
+    log = _log_session_header(nb, replic, 1)
+    if prev is not None:
+        log += ("  Loading initial values from previous MH\n" f"  Past MH path: {prev['path']}\n"
+                f"  Past model name: {prev['model']}\n \n")
+    log += "  Initial values of the parameters:\n"
+    if nb > 1 or prev is not None:
         for j in range(nb):
             log += f"    Blck {j + 1}:\n" + "".join(f"      params:{i + 1}: {_num2str(x0[j, i])}\n" for i in range(npar))
             log += f"      logpo2: {_num2str(lp0[j])}\n"
