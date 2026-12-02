@@ -35,7 +35,7 @@ Metropolis-Hastings sampler of :class:`~pydyn.estimation.Estimation` work unchan
 Refused (``NotImplementedError``): ``order=3`` and above, OccBin constraints, ``loglinear`` (Dynare
 refuses it too), ``dsge_var``, ``heteroskedastic_filter`` and ``endogenous_prior`` (which Dynare's
 nonlinear likelihood ignores or bypasses), ``prefilter``, ``observation_trends`` and missing observations (Dynare's nonlinear
-filters do not handle them), ``nonlinear_filter_initialization=2``, ``filter_algorithm=gmf``,
+filters do not handle them), ``filter_algorithm=gmf`` with ``distribution_approximation=montecarlo``,
 ``resampling_method`` residual/multinomial (Dynare stops: "Unknown sampling method!"), and the
 combinations of options with which Dynare's code stops with an error.
 """
@@ -167,8 +167,6 @@ def particle_options(raw: dict) -> tuple[nlf.ParticleOptions, dict]:
 
 def _check(po):
     if po.filter_algorithm not in nlf.FILTERS:
-        if po.filter_algorithm == "gmf":
-            raise NotImplementedError("filter_algorithm=gmf (Gaussian mixture filter) is not implemented")
         raise EstimationError(f"Estimation: Unknown filter {po.filter_algorithm}")
     if po.resampling not in ("systematic", "none", "generic"):
         raise EstimationError(f"unknown resampling option {po.resampling}")

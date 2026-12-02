@@ -365,7 +365,7 @@ def test_particle_options_parsing():
 @pytest.mark.parametrize("opts, exc", [
     ({"order": 3}, NotImplementedError),
     ({"loglinear": True}, NotImplementedError),
-    ({"filter_algorithm": "gmf"}, NotImplementedError),
+    ({"filter_algorithm": "gmf", "distribution_approximation": "montecarlo"}, None),
     ({"resampling_method": "residual"}, NotImplementedError),
     ({"filter_algorithm": "cpf", "pruning": True}, NotImplementedError),
     ({"filter_algorithm": "gf", "particle_pruning": True}, NotImplementedError),

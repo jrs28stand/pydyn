@@ -34,7 +34,9 @@ class PrunedStateSpaceMixin:
     def _functions_pruned(self):
         return {"pruned_SS.pruned_state_space_system": self.fn_pruned_state_space_system,
                 "local_state_space_iteration_2": self.fn_local_state_space_iteration_2,
-                "local_state_space_iteration_3": self.fn_local_state_space_iteration_3}
+                "local_state_space_iteration_3": self.fn_local_state_space_iteration_3,
+                "local_state_space_iteration_k": self.fn_local_state_space_iteration_k,
+                "folded_to_unfolded_dr": self.fn_folded_to_unfolded_dr}
 
     # --------------------------------------------------------------------- pruned_state_space_system
     def fn_pruned_state_space_system(self, args, nargout):
@@ -213,3 +215,112 @@ class PrunedStateSpaceMixin:
               + 0.5 * ghxx @ (kr(y1, y2) + kr(y2, y1)))
         y3o = l1 + l2 + l3 - 2 * ss[:, None]
         return [R.mat(y3o), R.mat(np.vstack([l1, l2, l3]))]
+
+
+    # --------------------------------------------------------------------- order k
+    @staticmethod
+    def _int_field(S, name, who):
+        if not isinstance(S, Struct) or name not in S:
+            raise MatlabError(f"{who}: cannot find `{name}'")
+        return int(round(_num(S[name])))
+
+    def fn_folded_to_unfolded_dr(self, args, nargout):
+        """``udr = folded_to_unfolded_dr(dr, M_, options_)`` (mex/sources/folded_to_unfolded_dr): the folded tensors ``dr.g_0`` ...
+        ``dr.g_order`` of the k-order solver as unfolded ones (``g_d`` has ``nvar^d`` columns, each equal to its folded column;
+        the index of the folded column is the rank of the sorted multi-index among the non-decreasing ones, in lexicographic
+        order; the first index of an unfolded column is the slowest)."""
+        R = _R()
+        if len(args) != 3 or nargout > 1:
+            raise MatlabError("folded_to_unfolded_dr: Must have exactly 3 inputs and 1 output")
+        dr, M_, opt = args
+        for a, nm in ((dr, "1st argument (dr)"), (M_, "2nd argument (M)"), (opt, "3rd argument (options)")):
+            if not isinstance(a, Struct):
+                raise MatlabError(f"folded_to_unfolded_dr: {nm} should be a struct")
+        nst, npr, nbo, nfw = (self._int_field(M_, k, "folded_to_unfolded_dr") for k in ("nstatic", "npred", "nboth", "nfwrd"))
+        endo_nbr = nst + npr + nbo + nfw
+        nvar = npr + nbo + self._int_field(M_, "exo_nbr", "folded_to_unfolded_dr")
+        order = self._int_field(opt, "order", "folded_to_unfolded_dr")
+        g = []
+        for d in range(order + 1):
+            if f"g_{d}" not in dr or not isinstance(dr[f"g_{d}"], np.ndarray):
+                raise MatlabError(f"folded_to_unfolded_dr: g_{d} is not allocated in dr")
+            g.append(np.asarray(farr(dr[f"g_{d}"]), float))
+        out = Struct()
+        out["g_0"] = R.mat(g[0].reshape(endo_nbr, 1, order="F"))
+        out["g_1"] = R.mat(g[1].reshape(endo_nbr, nvar, order="F"))
+        for d in range(2, order + 1):
+            out[f"g_{d}"] = R.mat(g[d].reshape(endo_nbr, -1, order="F")[:, _folded_columns(nvar, d)])
+        return [out]
+
+    def fn_local_state_space_iteration_k(self, args, nargout):
+        """``ynext = local_state_space_iteration_k(yhat, epsilon, dr, M_, options_, udr)`` (mex/sources/local_state_space_iterations/
+        local_state_space_iteration_k.f08): the restricted variables, in decision-rule order, of the order-k polynomial ``udr``
+        (unfolded Taylor coefficients) at ``[yhat; epsilon]``, plus ``dr.ys`` reordered, by Horner's rule."""
+        R = _R()
+        if len(args) != 6 or nargout > 1:
+            raise MatlabError("local_state_space_iteration_k: Must have exactly 5 inputs and 1 output")
+        yhat, eps, dr, M_, opt, udr = args
+        for a, nm in ((dr, "3rd argument (dr)"), (M_, "4th argument (M)"), (opt, "5th argument (options)"),
+                      (udr, "6th argument (udr)")):
+            if not isinstance(a, Struct):
+                raise MatlabError(f"local_state_space_iteration_k: {nm} should be a struct")
+        who = "local_state_space_iteration_k"
+        nst, npr, nbo, nfw = (self._int_field(M_, k, who) for k in ("nstatic", "npred", "nboth", "nfwrd"))
+        endo_nbr, nys = nst + npr + nbo + nfw, npr + nbo
+        exo_nbr = self._int_field(M_, "exo_nbr", who)
+        order = self._int_field(opt, "order", who)
+        nvar = nys + exo_nbr
+        yh = np.asarray(farr(yhat), float)
+        e = np.asarray(farr(eps), float)
+        if yh.ndim < 2:
+            yh = yh.reshape(-1, 1)
+        if e.ndim < 2:
+            e = e.reshape(-1, 1)
+        if e.shape[1] != yh.shape[1]:
+            raise MatlabError("local_state_space_iteration_k: epsilon and yhat don't have the same number of columns")
+        if yh.shape[0] != nys:
+            raise MatlabError("local_state_space_iteration_k: yhat should be a double precision matrix with npred+nboth rows")
+        if e.shape[0] != exo_nbr:
+            raise MatlabError("local_state_space_iteration_k: epsilon should be a double precision matrix with exo_nbr rows")
+        order_var = np.asarray(farr(dr["order_var"]), float).ravel().astype(int) - 1
+        ys = np.asarray(farr(dr["ys"]), float).ravel()
+        if order_var.size != endo_nbr or ys.size != endo_nbr:
+            raise MatlabError("local_state_space_iteration_k: Fields dr.order_var and dr.ys should be real dense vectors with endo_nbr elements")
+        ys_reordered = ys[order_var]
+        rvl = np.asarray(farr(dr["restrict_var_list"]), float).ravel().astype(int) - 1
+        threads = opt.get("threads") if isinstance(opt, Struct) else None
+        if not isinstance(threads, Struct) or "local_state_space_iteration_k" not in threads:
+            raise MatlabError("local_state_space_iteration_k: Cannot find `threads' in options_")
+        g = []
+        for d in range(order + 1):
+            if f"g_{d}" not in udr:
+                raise MatlabError(f"local_state_space_iteration_k: g_{d} is not allocated in dr")
+            g.append(np.asarray(farr(udr[f"g_{d}"]), float))
+        z = np.vstack([yh, e])                                      # nvar x nparticles
+        cur = _horner(g, z, endo_nbr, nvar, order)
+        out = cur[rvl, :] + ys_reordered[rvl][:, None]
+        return [R.mat(out)]
+
+
+def _folded_columns(n, d):
+    """For each of the ``n**d`` unfolded columns (first index slowest) the 0-based column of the folded tensor: the rank of the
+    sorted index among the non-decreasing ``d``-tuples of ``1..n`` in lexicographic order."""
+    from itertools import combinations_with_replacement
+    rank = {t: k for k, t in enumerate(combinations_with_replacement(range(n), d))}
+    idx = np.indices((n,) * d).reshape(d, -1).T                     # row-major: first index slowest
+    return np.array([rank[tuple(sorted(r))] for r in idx.tolist()], dtype=int)
+
+
+def _horner(g, z, ny, nvar, order):
+    """libkordersim's ``eval`` for every column of ``z``: Horner evaluation of the polynomial with the unfolded coefficients
+    ``g[0..order]`` (``g[d]`` has ``nvar**d`` columns, first index slowest); returns ``ny x nparticles``."""
+    n = z.shape[1]
+    if order == 1:
+        h1 = np.repeat(g[1][:, :, None], n, axis=2)                 # ny x nvar x n
+    else:
+        h = np.einsum("ikj,jn->ikn", g[order].reshape(ny, nvar ** (order - 1), nvar), z)      # contract the last index
+        for d in range(order - 1, 1, -1):
+            h = h + g[d][:, :, None]
+            h = np.einsum("ikjn,jn->ikn", h.reshape(ny, nvar ** (d - 1), nvar, n), z)
+        h1 = h + g[1][:, :, None]
+    return np.einsum("ijn,jn->in", h1, z) + g[0].reshape(ny, 1)

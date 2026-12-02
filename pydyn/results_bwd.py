@@ -1121,8 +1121,8 @@ class BackwardMixin:
     # ------------------------------------------------------------------------------ model inversion
     def fn_model_inversion(self, args, nargout):
         """``[endogenousvariables, exogenousvariables] = model_inversion(constraints, exogenousvariables, initialconditions,
-        M_, options_, oo_)``: the models without leads (backward_model.inversion, static_model_inversion).  A model with
-        leads (a perfect-foresight problem with controlled paths per period) is refused."""
+        M_, options_, oo_)``: the models without leads (backward_model.inversion, static_model_inversion), and a model with
+        leads as a perfect-foresight problem with controlled paths for each informational period."""
         if len(args) != 6:
             raise MatlabError("model_inversion: This routine require six input arguments!")
         constraints, exogenous, init = args[0], args[1], args[2]
@@ -1135,9 +1135,6 @@ class BackwardMixin:
         if not isinstance(args[3], Struct):
             raise MatlabError("model_inversion: Last input argument must be structures (M_)!")
         m = self.model
-        if m.info["maximum_lead"]:
-            raise Unsupported("model_inversion of a model with leads (a perfect-foresight problem with controlled paths for "
-                              "each informational period)", "function")
         if m.n_exo_det:
             raise Unsupported("model_inversion: models with varexo_det", "function")
         crange = constraints.dates_list()
@@ -1145,6 +1142,7 @@ class BackwardMixin:
         free = [nm for j, nm in enumerate(instruments.names) if np.all(np.isnan(instruments.data[:, j]))]
         if len(free) != constraints.vobs:
             raise MatlabError("The number of instruments must be equal to the number of constrained variables!")
+        observed_flag = exogenous.vobs > constraints.vobs
         self.pull()
         self._pf_options()
         pf = _pfmod()
@@ -1155,6 +1153,7 @@ class BackwardMixin:
         exo_all = exogenous.extract(list(m.exo_names))                  # exogenousvariables{exo_names{:}}
         static = not m.info["maximum_lag"]
         y_init = None
+        endo0 = exo0 = None
         if not static:
             if _empty(init):
                 raise MatlabError("model_inversion: initial conditions are needed for a model with lags")
@@ -1174,6 +1173,10 @@ class BackwardMixin:
                 for a in aux:
                     if m.endo_names[a["endo_index"] - 1] not in init.names:
                         endo0[a["endo_index"] - 1] = filled[a["endo_index"] - 1]
+        if m.info["maximum_lead"]:
+            return self._model_inversion_forward(constraints, exo_all, init, endo0, free, observed_flag, live, params, o,
+                                                 crange)[:max(nargout, 1)]
+        if not static:
             k = (crange[0] - 1) - init.init
             if k < 0 or k >= init.nobs:
                 raise MatlabError("dseries::subsref: Indices are out of bounds!")
@@ -1190,3 +1193,74 @@ class BackwardMixin:
         endo = _ds.DSeries(Y.T, list(m.endo_names), first)
         exo = _ds.DSeries(X, list(m.exo_names), first)
         return [endo, exo][:max(nargout, 1)]
+
+    def _model_inversion_forward(self, constraints, exo_all, init, endo0, free, observed_flag, live, params, o, crange):
+        """model_inversion.m for a model with leads: for each period of the constraints, a perfect-foresight problem over the
+        remaining periods plus 25 extra ones in which only the first period has controlled paths (the constrained endogenous
+        variables are exogenized, the free innovations endogenized); the solution of one problem is the starting point of
+        the next.  Returns ``[endogenousvariables, exogenousvariables]``."""
+        pf = _pfmod()
+        m = self.model
+        n, nx = m.n_endo, m.n_exo
+        lag, lead = m.info["maximum_lag"], m.info["maximum_lead"]
+        ndat = len(crange)
+        extra_periods = 25
+        total = ndat + extra_periods
+        ss, xss = live["ss"], live["xss"]
+        endo_simul = np.tile(ss, (lag + total + lead, 1))
+        exo_simul = np.tile(xss, (lag + total + lead, 1))
+        if _empty(init) and lag:
+            raise MatlabError("model_inversion: initial conditions are needed for a model with lags")
+        if not _empty(init):
+            first_init = crange[0] - lag
+            k0 = first_init - init.init
+            if k0 < 0 or k0 + ndat + lag > init.nobs:
+                raise MatlabError("dseries::subsref: Indices are out of bounds!")
+            nob = ndat + lag
+            for j, nm in enumerate(init.names):
+                col = init.data[k0:k0 + nob, j]
+                if nm in m.endo_names:
+                    endo_simul[:nob, m.endo_names.index(nm)] = col
+                elif nm in m.exo_names and lag > 0:
+                    exo_simul[:lag, m.exo_names.index(nm)] = col[:lag]
+        # the endogenous variables the auxiliary variables stand for are in initialconditions after checkdatabase
+        if endo0 is not None:
+            k0 = (crange[0] - lag) - init.init
+            for i in range(n):
+                if m.endo_names[i] not in init.names and not np.all(np.isnan(endo0[i, k0:k0 + ndat + lag])):
+                    endo_simul[:ndat + lag, i] = endo0[i, k0:k0 + ndat + lag]
+        o = dict(o)
+        o["stack_solve_algo"] = 0
+        o["linear_approximation"] = False
+        o["endogenous_terminal_period"] = False
+        o["lmmcp.status"] = False
+        iy = [m.endo_names.index(nm) for nm in constraints.names]
+        ix = [m.exo_names.index(nm) for nm in free]
+        observed = [j for j, nm in enumerate(m.exo_names) if nm not in free] if observed_flag else []
+        for p in range(1, ndat + 1):
+            periods = total - p + 1
+            if observed:
+                row = crange[p - 1] - exo_all.init
+                for j in observed:
+                    exo_simul[p - 1 + lag, j] = exo_all.data[row, j]
+            cp = [dict(exogenize_id=[], endogenize_id=[], values=[], learnt_in=[]) for _ in range(periods)]
+            for i in range(constraints.vobs):
+                cp[0]["exogenize_id"].append(iy[i])
+                cp[0]["endogenize_id"].append(ix[i])
+                cp[0]["values"].append(float(constraints.data[p - 1, i]))
+                cp[0]["learnt_in"].append(1)
+            endo_tmp, exo_tmp = endo_simul[p - 1:].copy(), exo_simul[p - 1:].copy()
+            sim = pf._Sim(m, params, endo_tmp, exo_tmp, ss, xss, None, None, o, False, None, cp)
+            try:
+                endo_tmp, success, _, _, exo_tmp = sim.core(endo_tmp, exo_tmp, ss, xss, periods, cp)
+            except (ValueError, pf.PerfectForesightError) as exc:
+                raise MatlabError(str(exc)) from None
+            if not success:
+                raise MatlabError(f"model_inversion: inversion failure in period {p}")
+            endo_simul[p - 1:] = endo_tmp
+            exo_simul[p - 1:] = exo_tmp
+        nrow = ndat + lag
+        start = crange[0] - lag
+        endo = _ds.DSeries(endo_simul[:nrow], list(m.endo_names), start)
+        exo = _ds.DSeries(exo_simul[:nrow], list(m.exo_names), start)
+        return [endo, exo]

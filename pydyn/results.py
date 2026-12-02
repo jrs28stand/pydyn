@@ -485,7 +485,12 @@ def mat_value(v):
             for n in v.dtype.names:
                 s[n] = mat_value(v[n].ravel()[0] if v[n].size == 1 else v[n])
             return s
-        return Tainted("a struct array read from a MAT-file (pydyn has no struct arrays)")
+        if v.ndim != 2:
+            return Tainted("an N-dimensional struct array read from a MAT-file")
+        names = list(v.dtype.names)
+        cols = {n: v[n].ravel(order="F") for n in names}
+        elems = [Struct((n, mat_value(cols[n][k])) for n in names) for k in range(v.size)]
+        return _ml.struct_array(v.shape, elems, names)
     if isinstance(v, np.ndarray) and v.dtype == object:
         if v.ndim > 2:
             return Tainted("an N-dimensional cell array read from a MAT-file")

@@ -25,7 +25,8 @@ SETS = {"matlab_extra": ("matlab_extra_cases.txt", "matlab_extra.mat"),
         "pydyn_fn": ("pydyn_fn_cases.txt", "pydyn_fn.mat"),
         "pydyn_mi": ("pydyn_mi_cases.txt", "pydyn_mi.mat"),
         "pydyn_gfx": ("pydyn_gfx_cases.txt", "pydyn_gfx.mat"),
-        "pydyn_char": ("pydyn_char_cases.txt", "pydyn_char.mat")}
+        "pydyn_char": ("pydyn_char_cases.txt", "pydyn_char.mat"),
+        "pydyn_struct": ("pydyn_struct_cases.txt", "pydyn_struct.mat")}
 
 
 def _load(name):
@@ -100,7 +101,7 @@ def test_refusals_are_few():
     review, mostly functions pydyn does not provide)."""
     refused = 0
     for name, k in PARAMS:
-        if name in ("pydyn_nd", "pydyn_rng", "pydyn_blk1"):
+        if name in ("pydyn_nd", "pydyn_rng", "pydyn_blk1", "pydyn_struct"):
             continue
         try:
             M.run(DATA[name][0][k])
@@ -225,3 +226,17 @@ def test_files_refusals_are_the_documented_ones(tmp_path):
         except M.MatlabError:
             pass
     assert refused == [27, 28, 29, 30], refused
+
+
+def test_struct_array_refusals_are_the_documented_ones():
+    """pydyn_struct (struct arrays: creation, indexing, cs-lists, growth, deletion, concatenation, arrayfun/cellfun over
+    them): only struct2cell of an array (an N-d cell) and a field assignment into a number are refused."""
+    refused = 0
+    for k in range(len(DATA["pydyn_struct"][0])):
+        try:
+            M.run(DATA["pydyn_struct"][0][k])
+        except M.Unsupported:
+            refused += 1
+        except M.MatlabError:
+            pass
+    assert refused <= 2

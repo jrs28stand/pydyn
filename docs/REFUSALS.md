@@ -551,3 +551,22 @@ Run with `tools/accept_pydyn.py --out /home/claude/sweep_obc --jobs 1 --force --
 - `smoother_redux` with a diffuse phase, `filter_decomposition`, `heteroskedastic_filter` or correlated measurement errors and static variables outside the restricted state space stays an error.
 
 Decisions needed: (1) `fs2000`'s prior statistics (replay recording as in rf5, or leave); (2) `deltaM` is stored as a row here and as a column in Dynare (pre-existing); (3) `load_results_after_load_mh` recomputes and restores; (4) the v7.3 reader's limits.
+
+## Pass rf7b: struct arrays, model_inversion with leads, singleton elimination, k-order particle helpers, gmf
+
+| Item | Files (before -> after) | What was done |
+|---|---|---|
+| 1. Struct arrays in the interpreter | `smoother2histval/fs2000_simul` refused -> match; `M_.aux_vars` now a 1xn struct array (field order of the preprocessor) | `StructArray` (2-D, column-major) with indexing, assignment, deletion, concatenation, cs-lists (`[s.a]`, `{s.a}`, `[s.a] = deal(...)`), `struct` with cell arguments, `fieldnames`, `isfield`, `rmfield`, `orderfields`, `cell2struct`, `numfields`, `repmat`, `isequal`, `arrayfun`; MAT-file struct arrays read as such. 137 Octave snippets (`reference/matlab_octave_cases/pydyn_struct_cases.txt`): 2 refused (documented), 0 differ. Tests: `tests/test_matlab_octave_cases.py`, `tests/test_struct_arrays_rf7.py`. |
+| 3. `model_inversion` with leads | `model-inversion/nk-1/invert`, `nk-2/invert` refused -> match | A perfect-foresight problem with controlled paths per informational period (first period controlled, 25 extra periods, observed exogenous variables as surprises). Test: `tests/test_model_inversion_leads_rf7.py` (nk-2 against Octave, 1e-9). |
+| 4. `rbc_det_stack_solve_algo_7_exo_lag/_exo_lead` | both refused -> match | Cause: rounding of the sparse solve (SuperLU vs UMFPACK, which removes singletons before ordering). Row singletons are now eliminated first (`_solve_peeled`), so the two formulations of a model agree bitwise. Affects every stacked perfect-foresight solve at the rounding level. Test: `tests/test_pf_singletons_rf7.py`. |
+| 6. k-order particle helpers | `particle/local_state_space_iteration_k_test` refused -> match; `particle/first_spec` partial -> match | `tic` with an output, `folded_to_unfolded_dr`, `local_state_space_iteration_k`, `oo_.dr.g_0..g_k`. Logic bug found by the Octave-mode triage: `initial_estimation_checks` evaluates the likelihood at the initial values for `order>1`, and `non_linear_dsge_likelihood` restores the generator state after the filter, so the `nonlinear_filter_initialization=2` simulation's `randn(nxs,5000)` is what a later `stoch_simul` continues behind. Test: `tests/test_particle_k_rf7.py`. |
+| 7. `filter_algorithm=gmf` | `particle/dsge_base_gmf` refused -> match | Gaussian mixture filter with unscented or cubature proposals and distribution approximations (likelihoods of the three estimations of the file equal Dynare's to 1e-9). `distribution_approximation=montecarlo` (importance sampling and EM fit) is refused. Test: `tests/test_gmf_rf7.py`. |
+
+### Not done
+
+- Item 2, `estimation/slice/fs2000_estimate_initial_states`: needs the whole initial-state estimation (`M_.endo_initial_state`, `init` parameters, the endogenous prior in `dsge_likelihood`, `set_init_state`, `get_init_state_prior`, `draw_init_state_from_smoother`, slice-sampler support in `samplers.py`, which was off limits) and ends in an MCMC chain. Stays refused.
+- Item 5, `options_.ep.stochastic.hybrid_order = 4` (`ep/hybrid/rs`): needs a fourth-order perturbation (`dr.g_0` of order 4; `model.dynamic_sparse_derivs` and the k-order wrapper stop at order 3). Not a modest extension. Stays refused.
+- Item 7, order-3 particle estimation (`dsge_base_Liu_West`, `local_state_space_iteration_3_test`): moved by the coordinator to the higher-order workstream.
+- `particle/first_spec_MCMC` stays partial (`PosteriorIRF` has no value from the port), unchanged.
+
+Decisions needed: (1) `x = s.a` for a struct array takes the first element as Octave does; other single-value uses of a cs-list raise; (2) `submodels.StructArray` (`M_.pac` components) is still a tainted value; (3) the `_solve_peeled` change in perfect-foresight solves.
