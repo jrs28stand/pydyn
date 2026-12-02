@@ -446,3 +446,12 @@ with 9 distinct points among 28 kept draws ModifiedHarmonicMean is NaN, as margi
 on the default path), everything else. Note: some round-6 changes are not mode-gated (evaluation order of `Sigma_e`/`H`,
 `pow` for `stderr^2`, `data - (constant + trend)`, the prefilter mean, Octave's `var` for one draw): they cost nothing and
 apply on both paths.
+
+### Acceptance after round 7 (Octave mode, as accept_pydyn now runs by default)
+
+Rerun: the dates, smoother2histval and moments folders and every file using `loglinear` (92 tests; the loglinear folder again
+as whole entries, since example4_loglinear reads the file example4_exp writes). Full compare against /home/claude/sweep_mhm:
+match 491, partial 69, wrong 41 (round 6: 490 / 68 / 43; before round 6: 447 / 108 / 46); 49 files better. Worse than
+before round 6, each traced: the 3 prior_function_results files (Octave's randg, unseeded; left for the record-and-replay of
+#43), optimizers/fs2000_3 and kalman_filter_smoother/algoH1 (round 6, accept_known) and
+smoother2histval/fs2000_smooth_stoch_simul (Dynare bug corrected; matches with replicate_dynare_bugs).
