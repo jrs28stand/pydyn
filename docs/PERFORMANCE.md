@@ -1,0 +1,123 @@
+# Performance work (December 2026)
+
+Record of the speed work merged in PRs #25 and #26: what changed, why the results are unchanged, what it bought, and what is left. Measurements are from a 2-core container (numpy 2.5.3 with OpenBLAS 0.3.34, scipy 1.18.1, Python 3.13).
+
+## Headline numbers
+
+| Measure | Before | After PR #25 | After PR #26 |
+|---|---|---|---|
+| Acceptance sweep, compute time (472 files timed throughout) | 1,730 s | 391 s | 380 s |
+| Acceptance sweep, compute time (494 files incl. newly unblocked) | — | 718 s | 495 s |
+| Median file in the sweep | 0.148 s | 0.102 s | 0.10 s |
+| `import pydyn` | 0.61 s | 0.43 s | 0.43 s |
+| Test suite (`pytest tests`) | ~13 min | 8.7 min | 9.8 min (17 more tests, heavier ones) |
+
+**Slowest files before and after:**
+
+| File | Before | After |
+|---|---|---|
+| observation_trends MCMC (3 files) | 170–184 s each | 8–9 s |
+| `conditional_variance_decomposition/example1` | 141 s* | 7 s |
+| `estimation/TaRB/fs2000_tarb` | 101 s | 17–19 s |
+| `forecast/forecast_test_AR1_varexo_det_order_2` | 98 s* | 38 s |
+| `filter_step_ahead/fs2000_filter_step_ahead_bayesian` | 65 s | 10 s |
+| `estimation/conditional-likelihood/1/fs2000_estimation_exact` | 55 s | 8 s |
+| `smoother2histval/fs2000_smooth` | 50 s | 12 s |
+| `fs2000/fs2000_missing_data` | 46 s | 6 s |
+| `moments/example1_bp_test` | 42 s | 8 s |
+| `arima/mod1c`, `mod1a` | 32 s | 2 s |
+| `estimation/conditional-likelihood/1/fs2000_estimation_conditional` | 23 s | 5 s |
+| `fs2000/fs2000a` (MCMC) | 29 s | 5 s |
+
+\* First timed in the sweep after PR #25: before PRs #23/#24 these files were refused.
+
+Acceptance verdicts are identical before and after both PRs (all 846 test ids, details included).
+
+## Principle: bit for bit, or behind an option
+
+Every Dynare-default result is unchanged **bit for bit**: the compiled code reproduces the Python code exactly, and the algorithmic shortcuts that are on by default are exact. The one shortcut that changes results (`heteroskedastic_steady_state_gain`) is opt-in.
+
+This is a stronger requirement than "accurate to 1e-12", for a reason found the hard way. The first compiled Kalman filter was a plain C loop accurate to 1e-12. It broke three Octave comparisons the Python code passed:
+- a newrat optimiser end point (0.0021 posterior s.d. against the test's 0.002 limit, reached by another path);
+- a 40-draw Metropolis–Hastings run whose proposal comes from a finite-difference Hessian (modified harmonic mean off by 0.5);
+- a figure built on that run.
+
+numpy and Octave both evaluate the products with BLAS `gemm`/`gemv`, so their rounding noise is largely the same. Finite-difference Hessians, optimiser paths and short MCMC chains amplify noise that is not shared. Independent rounding, even at 1e-12, is enough to move them.
+
+## How the kernels stay exact
+
+`pydyn/_ckernels/kalman.c`, loaded with ctypes by `pydyn/_ckernel.py`:
+
+- **Same BLAS, same calls.** Every matrix product calls the CBLAS functions of numpy's own OpenBLAS (`scipy_cblas_dgemm64_` etc., found in `numpy.libs`). `np_matmul` in the C file reproduces numpy's matmul dispatch:
+  - `dot` for a scalar output;
+  - a plain loop for degenerate inner dimensions;
+  - `gemv` for matrix × vector, with numpy's order and transpose flags;
+  - `gemm` otherwise.
+
+  `pydyn_test_matmul` exposes it so the tests can check it against `@`.
+- **`inv` and `det` as in `numpy.linalg`.**
+  - `inv`: `dgesv` of the column-major copy against the identity.
+  - `det`: `dgetrf`, then `sign * exp(Σ log|u_ii|)`, with glibc's `log`/`exp`.
+- **Logs taken by numpy.** numpy's `log` differs from glibc's in about 1 case in 6,000, so the filter returns determinants and Python takes the logs.
+- **No fused multiply-adds:** the library is built with `-ffp-contract=off`.
+- **Memory layout counts.** numpy chooses its BLAS call from the operand's layout (C or Fortran order, transposed views). The kernels take decision-rule matrices as the views numpy multiplies by (pointer and strides). The reference code fixes the layout of its temporaries; for example, `simulate_batch` keeps its state vectors C-contiguous, because fancy indexing returned Fortran order with several paths. Caches copy with `copy(order="K")`.
+- **Rare branches stay in Python.** Branches such as the forecast-error covariance's correlation-matrix fallback are reported back (status 3) and rerun in Python.
+- **Verified exactly.** `tests/test_ckernels.py` asserts exact equality (`assert_array_equal`), including near-singular and stochastically singular systems, missing data, variance paths, and C, Fortran and strided layouts.
+
+**Build and fallback.**
+- The library is built on first use with the system C compiler into `~/.cache/pydyn` (or `$PYDYN_CACHE`), under a name that hashes the source and flags. `tools/build_ckernels.sh` builds it ahead of time.
+- Without a compiler, or with a numpy that doesn't ship OpenBLAS (macOS Accelerate builds, conda MKL), pydyn runs the Python code, which gives the same results.
+- `PYDYN_CKERNEL=0` forces Python; `PYDYN_CKERNEL=1` makes a missing kernel an error.
+
+## What changed
+
+### PR #25: compiled kernels and batching
+
+| Change | Where | Effect |
+|---|---|---|
+| Kalman filter recursion, incl. missing observations and the steady-state gain switch | `kalman.kalman_filter` | 6–35× per likelihood (n = 6–40 states) |
+| Stationary phase of the multivariate smoother (forward and backward, aK/PK/V) | `smoother._smoother_multivariate` | 10–45× |
+| Order-1 simulation | `simulate.simulate_batch` | 1e6 periods: 30 s → 0.5 s |
+| Baxter–King filter loop | `moments.baxter_king_filter` | 7 s → ~0 on 1e6 periods |
+| Conditional-likelihood loop | `Estimation._conditional_minus_loglik` | 20 s → 6 s per file |
+| Batched generalised IRFs: replications share each step's products, no `np.kron` | `simulate.irf` | ~100× at orders 2–3 |
+| pm3 posterior moments for all periods and variables at once (`posterior_moments_batch`; rows sorted and reduced along a contiguous axis, so the pairwise sums equal the 1-D ones) | `results_est._pm3_struct`, `posterior_moments._stats` | 270,000 calls → a few vectorised ones |
+| `scipy.stats` imported lazily | `_lazy.py` | 0.3 s off `import pydyn` |
+
+### PR #26: algorithmic changes
+
+- **`steady_state_reuse`** (estimation; pydyn extension; default on; exact).
+  - **Why it is exact.** The steady state is a pure function of the parameters: pydyn solves it from the fixed initval guess, and its random restarts use a freshly seeded generator.
+  - **What is reused.** When only shock or measurement-error standard deviations and correlations move (they are not model parameters), the steady state and the first-order solution are reused. When only parameters the steady state doesn't read move, the steady state alone is reused. "Reads" means the static model (including the residual check and auxiliary variables) and a `steady_state_model` block calling only built-ins.
+  - **When it is off.** The steady-state-only reuse is off with a `.m` steady-state file, external functions and Ramsey models. All reuse is off with `.m` files using random numbers, persistent variables or file I/O, and with Python `steady_state_fn` or model functions.
+  - **Schur cache.** The last few Schur decompositions are cached, keyed on the exact bytes of the matrix.
+  - **Switching it off.** `steady_state_reuse=False` on `Estimation` or `pydyn.dynare()` recomputes at every evaluation, as Dynare does.
+  - **Gain.** About 10–25% on mode finding with the Hessian. Most of it comes from finite-difference steps on variance parameters. In linearised models, parameters such as Taylor-rule coefficients still appear in the static equations, so the steady-state-only reuse rarely triggers.
+- **`parallel_workers`** (pydyn extension; exact).
+  - Independent MCMC chains (RWMH, independent MH, TaRB) run in forked processes on Linux, in both `Estimation.sample` and `samplers.sample`.
+  - Each chain's random numbers are its own. The final generator states are copied back, so Dynare's stream continues identically after the chains.
+  - Slice sampling stays sequential, because its prior draws share one generator across chains.
+  - 1.9× with 2 chains on 2 cores. `parallel_workers=1` or `PYDYN_PARALLEL=0` runs everything in one process.
+- **Heteroskedastic filter.** The kernel takes the (smpl+1, n, n) variance path: about 4× faster per likelihood, exact. The opt-in **`heteroskedastic_steady_state_gain`** (default off, as Dynare) allows the switch to the steady-state gain once the variances stay constant to the end of the sample. The likelihood moves only by the `riccati_tol` approximation (under 1e-6 relative on the test models). It gains little on short samples.
+- **Order-2 simulation compiled** (with pruning).
+- **`.m` data files cached** by content. The posterior smoother re-parsed the data file for every draw: 29 of 45 s in `filter_step_ahead_bayesian`.
+- **`varexo_det` forecasts:** `np.kron` of two vectors replaced by the identical outer product.
+- **Missing observations:** nothing to do. The filter already works on the observed subset each period, as Dynare's does.
+
+## What did not work, or was not done
+
+- **Parallelising the posterior smoother over draws:** its 1,000 results are 290 MB to send back between processes, which costs about as much as the parallelism saves. Workers would need to return only the stacked arrays.
+- **Replacing `scipy.linalg.solve`** in the backward-model trust region (`pac/trend-component-4`, 23 s). scipy 1.18 detects the matrix's structure before choosing a LAPACK routine, so an exact replacement must reproduce that detection first.
+- **OccBin regime memoisation:** left to the OBC workstream.
+
+## Where time goes now
+
+- **Estimation:** about 1 ms per likelihood evaluation on fs2000/NK-sized models, spread over:
+  - the model solve (QZ), about 0.3 ms;
+  - the Lyapunov back-substitution, about 0.23 ms;
+  - the diffuse filter and `compute_Pinf_Pstar`;
+  - the compiled filter itself, about 0.1–0.2 ms.
+
+  A compiled Lyapunov step would be the next exact gain, roughly 1.3×.
+- **Long `varexo_det` forecasts:** the per-period Python loop (38 s in one test).
+- **Small models:** about 0.1 s per `pydyn.dynare()` run plus 0.43 s for `import pydyn`. The Dynare preprocessor takes 10–20 ms.

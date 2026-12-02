@@ -1,0 +1,76 @@
+# Dynare's Metropolis files: what pydyn writes, what it reads
+
+`pydyn.dynare()` writes the files of Dynare 7.2's `posterior_sampler.m` / `posterior_sampler_core.m` under `<fname>/metropolis/`
+(next to the .mod file), reads them for `load_mh_file` and `mh_recover`, and writes the `_posterior_draws` files of
+`posterior_analysis.m`.  Every file is compared with Dynare 7.2 under Octave 8.4 in `tests/test_mh_files.py` (data in
+`tests/data/mh_files/octave`, written by the same `mhf.mod` run in Octave): the variables, their order, their shapes and the
+values (draws to 1e-9, log posteriors to 1e-8, generator states exactly).  Code: `pydyn/mh_files.py`; the sampler hooks are in
+`pydyn/samplers.py` (`states`, `resume`, `snapshots`), the calls in `pydyn/results_est.py` and `pydyn/results_post.py`.
+
+## What is written
+
+| File | Variables | Written when |
+|---|---|---|
+| `<fname>_mh<k>_blck<b>.mat` | `x2` (draws x parameters), `logpo2`, `LastSeeds` (struct `file<k>` with `Unifor`, `Normal`, `global_stream` per file of the session, accumulated), `accepted_draws_this_chain`, `accepted_draws_this_file`, `feval_this_chain`, `feval_this_file` | every MCMC run, in files of `MAX_nruns = ceil(MaxNumberOfBytes / (npar + 2) / 8)` draws (default `MaxNumberOfBytes = 1e8`) |
+| `<fname>_mh_history_<n>.mat` | `record` (`Sampler`, `Nblck`, `MhDraws`, `MAX_nruns`, `AcceptanceRatio`, `FunctionEvalPerIteration`, `InitialSeeds`, `InitialParameters`, `InitialLogPost`, `LastParameters`, `LastLogPost`, `LastFileNumber`, `LastLineNumber`, `MCMCConcludedSuccessfully`, `ProposalScaleVec`, `ProposalCovariance`, `LastSeeds`, later `KeepedDraws`, `InefficiencyFactorsPerBlock`), `version = 2` | one file per session (a fresh run, each `load_mh_file` run, a recovery that writes a new one) |
+| `metropolis.log` | the text log | with the history file |
+| `<fname>_posterior_draws<k>.mat` | `pdraws` (column 1: the draw; column 2: its `dr`, when the decision rules of all the draws fit in `MaximumNumberOfMegaBytes`), `estim_params_` | `moments_varendo` (the draws `compute_moments_varendo` takes), in files of 100 MB |
+
+The generator states are those of Octave's `rand('state')` / `randn('state')` (625 numbers each), so the draws of a run continued from
+the files are those Dynare's own continuation gives.
+
+## What is read
+
+* `load_mh_file`: the last history file and the chain files of an earlier run, pydyn's own or Dynare's.  The chains continue from
+  `record.LastParameters`, `LastLogPost`, the proposal (`ProposalCovariance`, `ProposalScaleVec`) and `LastSeeds`; the continuation
+  fills the last file of a chain (`LastLineNumber < MAX_nruns`) before it starts a new one, adds a row to `MhDraws`, writes a new
+  history file with `InitialSeeds = LastSeeds` and appends to `metropolis.log`.  The posterior statistics are those of all the
+  draws.  `load_results_after_load_mh` stays refused.
+* `mh_recover`: `posterior_sampler_initialization.m`'s recovery: finds the chains that stopped, restores the generator states
+  (`LastSeeds` of the last file that exists) and writes what is missing.
+* The `_posterior_draws` file and the interpreter function `set_parameters_locally(M_, xparam1)` (returns a copy of `M_` with the
+  estimated parameters, shock standard deviations and correlations replaced; skewness, initial endogenous states and calibrated
+  covariances of the shocks are refused) which the test files use on its `pdraws{i,1}`.
+
+## Sandbox
+
+Files are written only inside the .mod folder and recorded in pydyn's SHA-256 record (`<fname>/pydyn_written_files.json`).  A file
+that pydyn did not write (Dynare's own, or one copied from another run) is never overwritten or deleted: a fresh run that finds
+Dynare's `mh1_blck1.mat` refuses (`not written by pydyn.dynare()`), and `load_mh_file` / `mh_recover` over Dynare's files can read them but
+cannot continue a *partly filled* last file of Dynare (it would have to be rewritten); a full last file, or files pydyn wrote, work.
+The Octave-written MH files that the test suite's .mod files `copyfile` are not read from the neighbouring Octave run: the
+acceptance runs start without them.
+
+## Differences from Dynare
+
+Dynare bugs, corrected by default and reproduced with `replicate_dynare_bugs=True` (README, "Dynare bugs pydyn corrects"):
+
+* `record.FunctionEvalPerIteration` of the chains `mh_recover` completes or finds complete: Dynare stores the acceptance ratio.
+* `oo_.posterior.metropolis.mean` and `.Variance` (`GetPosteriorMeanVariance.m`) when a file's kept part is one draw (`sum(x2)'` of a
+  row vector is a scalar added to every element).
+* The `_posterior_draws` files with more than one file: `pdraws(i,1)` for `pdraws(linee,1)`.  With the decision rules saved
+  Dynare stops there (`xparam1(1): out of bound 0`); `replicate_dynare_bugs=True` stops as well.
+
+Other differences:
+
+* `FunctionEvalPerIteration` of TaRB is 1 (`neval = 1` per iteration in Dynare; the block optimisations' evaluations are not counted).
+* A `save -append` of Octave writes `record` twice into a history file (the one of `update_last_mh_history_file`); pydyn writes it once.
+* `mh_recover` of chains whose temporary files (`<fname>_mh_tmp_blck<b>.mat`, `save_tmp_file`) exist, `mh_recover` with
+  `use_mh_covariance_matrix`, and complete chains that follow a stopped one (Dynare itself fails there) are refused.
+* The `_Posterior2ndOrderMoments*.mat`, `_PosteriorCorrelations*.mat`, `_PosteriorVarianceDecomposition*.mat` ... files of
+  `moments_varendo` are not written (pydyn computes the moments in memory).
+* `compute_moments_varendo('prior', ...)` is run as `prior_analysis` does: pydyn draws from the prior (`prior_sampler`, files in
+  `<fname>/prior/draws/`, `<fname>/prior/definition.mat`) and fills `oo_.PriorTheoreticalMoments` (`docs/REPLAY.md` for the
+  random numbers of the gamma, beta, inverse gamma and Weibull priors).  Order 1 only.
+* `mh_initialize_from_previous_mcmc` is supported: pydyn reads the earlier run's record (`LastParameters`, `LastSeeds`) and its
+  `prior/definition.mat`, matches parameters by name, draws the new ones around the mode and starts the chain from there.
+  Test: `tests/test_prior_rf5.py::test_mh_initialize_from_previous_mcmc` (log, `x2`, `logpo2` against Dynare 7.2).  Dynare itself
+  crashes when the previous run has two or more chains; pydyn does not reproduce that crash.
+
+## Acceptance
+
+Where the files are compared with Dynare's, the MCMC output of `estimation/MH_recover/*` is the output of a chain started from the mode
+that csminwel (the default `mode_compute`) ends at, and pydyn's end point differs from Octave's by about 1e-3 in one parameter; the
+verdicts and the evidence are in `docs/ACCEPTANCE.md` and `tools/accept_known.json`.  With Octave's mode file the
+four files agree with Octave on every field the comparison reads (`oo_.convergence` is a struct array the acceptance writer does
+not store), except TaRB, whose block optimisations are not reproduced step for step (README, GAPS).
