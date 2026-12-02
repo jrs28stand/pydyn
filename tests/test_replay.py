@@ -165,3 +165,33 @@ def test_reference_override_list(tmp_path, monkeypatch):
     assert ov.ref_dir_for("estimation/fs2000", "/ref") == tmp_path
     assert ov.replay_file_for("estimation/fs2000") == tmp_path / "estimation" / "fs2000.replay.txt"
     assert ov.ref_dir_for("estimation/fs2000_mixed_ML_xfail", "/ref") == Path("/ref")      # not on the list
+
+
+@pytest.mark.skipif(not __import__("pathlib").Path("/home/claude/dl/src72/build-octave/preprocessor/src/dynare-preprocessor").exists(),
+                    reason="Dynare 7.2 preprocessor not available")
+def test_prior_posterior_statistics_prior_matches_octave(tmp_path):
+    """``oo_ = prior_posterior_statistics('prior', dataset_, ...)`` after an ``estimation`` (fs2000, 60 observations, 6 prior
+    draws): with the recording of Octave's randg calls the draws, and so the posterior moments of the smoothed variables, shocks
+    and constants over them, are Dynare's (tests/data/replay_pps: reference run of Dynare 7.2 under Octave 8.4)."""
+    import os
+    import shutil
+    from pathlib import Path
+    from scipy.io import loadmat
+    import pydyn
+    os.environ.setdefault("DYNARE_PREPROCESSOR", "/home/claude/dl/src72/build-octave/preprocessor/src/dynare-preprocessor")
+    os.environ.setdefault("PYDYN_OCTAVE_EXACT", "1")
+    data = Path(__file__).resolve().parent / "data" / "replay_pps"
+    for f in ("pps.mod", "fsdat_simul.m"):
+        shutil.copy(data / f, tmp_path)
+    with replay.using(data / "pps.replay.txt") as rec:
+        res = pydyn.dynare(tmp_path / "pps.mod")
+        assert rec.finished()
+    ref = loadmat(data / "ref.mat", squeeze_me=True)
+    oo = res.oo_
+    got = {"Constant_Mean_y": oo["Constant"]["Mean"]["y"], "Constant_Mean_m": oo["Constant"]["Mean"]["m"],
+           "Sm_Mean_y": oo["SmoothedVariables"]["Mean"]["y"], "Sm_Mean_m": oo["SmoothedVariables"]["Mean"]["m"],
+           "Sm_Var_y": oo["SmoothedVariables"]["Var"]["y"], "Sh_Mean_e_a": oo["SmoothedShocks"]["Mean"]["e_a"],
+           "Sh_HPDinf_e_m": oo["SmoothedShocks"]["HPDinf"]["e_m"], "Upd_Mean_y": oo["UpdatedVariables"]["Mean"]["y"],
+           "Sm_Init_Mean_y": oo["Smoother"]["Init_State"]["Mean"]["y"]}
+    for k, v in got.items():
+        np.testing.assert_allclose(np.ravel(v), np.ravel(ref[k]), rtol=1e-7, atol=1e-10, err_msg=k)

@@ -545,9 +545,48 @@ Run with `tools/accept_pydyn.py --out /home/claude/sweep_obc --jobs 1 --force --
 
 ### Still refused or not comparable
 
-- `estimation/fs2000`: stops at `prior_posterior_statistics('prior', dataset_, ...)`; Dynare's prior draws use Octave's unseeded `randg`.
+- `estimation/fs2000`: stopped at `prior_posterior_statistics('prior', dataset_, ...)` in this pass (see Pass rf7a, where it is done).
 - OccBin smoother options not ported (refused with a message): `filtered_vars`/`filter_step_ahead`, `filter_covariance`, `observation_trends`, `heteroskedastic_filter`, the diffuse filter.
 - `occbin/filter/NKM` and `occbin/ppf/swpkfppf`: Dynare itself timed out in the reference run.
 - `smoother_redux` with a diffuse phase, `filter_decomposition`, `heteroskedastic_filter` or correlated measurement errors and static variables outside the restricted state space stays an error.
 
 Decisions needed: (1) `fs2000`'s prior statistics (replay recording as in rf5, or leave); (2) `deltaM` is stored as a row here and as a column in Dynare (pre-existing); (3) `load_results_after_load_mh` recomputes and restores; (4) the v7.3 reader's limits.
+
+
+## Pass rf7a: LaTeX output, replay of randg/rande in the acceptance references, estimation/fs2000
+
+Run with `tools/accept_pydyn.py --out /home/claude/sweep_tex --jobs 1 --only identification/ estimation/ moments/ gsa/ particle/ examples/ TeX/ prior optimal_policy/`
+and `tools/accept_compare.py --scope tools/accept_scope_pydyn.json`; before-verdicts from `/home/claude/sweep_fidm/_verdicts.json`.  Of the 160 files compared,
+147 are unchanged, 13 better, none worse (a sequencing glitch of the first sweep run made `optimal_policy/nk_ramsey_expectation_a` refuse
+once; rerun alone and in the sweep folder it is `match`).
+
+### Fixed
+
+| item | files | before -> after | what was done |
+|---|---|---|---|
+| LaTeX files of the model (`write_latex_original/static/dynamic/steady_state_model`) | `optimal_policy/Ramsey/Ramsey_Example_estimation` and the 17 files with `write_latex_*` in `accept_ref_tex` | warns, no file -> files equal to Dynare's | the preprocessor itself writes them (second run in a scratch folder on the macro-expanded source); `docs/LATEX.md` |
+| TeX tables: `stoch_simul`/moments/IRF loader, estimation modes, identification collinearity, parameter/definition/prior tables, `collect_latex_files`, plot_priors loader, trace-plot loaders, `prior moments` | as2007, fs2000_corr, Ramsey_Example_estimation, gsa/ls2003prior, estimation/slice/fs2000_slice_use_prior, 12 more | not written -> equal to Octave's | `pydyn/latex.py`; `.tex` comparer `tools/accept_tex.py` in the acceptance |
+| `system('pdflatex ...')` | Dynare tests that compile the binder | refused -> run (only on a `.tex` pydyn wrote, `-no-shell-escape`, cwd the .mod folder) | `pydyn.latex.system_call`; any other `system()` stays refused |
+| replay of `randg`/`rande` in every prior draw | see Pass table below | wrong -> match | `samplers.prior_draw` goes through `prior_sampler.draw` while a recording is active; `tools/accept_ref_overrides.json` |
+| `estimation/fs2000` | | refused -> partial (optimiser end point 1e-7) | the complex number was `oo_.dr.eigval` in the decision-rule size of `select_posterior_draws` (`size_of_the_reduced_form_model.m` counts a complex number once); then `prior_posterior_statistics('prior', ...)` as a function call (prior draws through the replay, smoother and pm3 statistics over them, `oo_` structs of earlier runs are extended as pm3 does) |
+| `mh_initialize_from_previous_mcmc` relative paths | `estimation/fs2000_init_from_previous` | dynare-failed in the old reference (run apart from fs2000) -> match | relative paths are relative to the .mod folder; the reference is made in the same invocation as fs2000 |
+| classical smoother after the slice sampler's prior start | `estimation/slice/fs2000_slice_use_prior` | wrong -> match | `oo_.dr` is the one DsgeSmoother solves at the posterior mean; `oo_.convergence.*` struct arrays are saved; `raftery_lewis.parameter_names` is always set (mcmc_diagnostics.m) |
+
+### Replay references (`/home/claude/accept_ref_replay`, 20 MB; `/home/claude/accept_ref_tex`, 3.9 MB)
+
+| file | before | after |
+|---|---|---|
+| `estimation/system_prior_restriction/Gali_2015`, `examples/estimation/gali_2015`, `prior_posterior_function/fs2000_prior_posterior_function`, `moments/fs2000_post_moments` | wrong (unseeded draws) | match |
+| `estimation/slice/fs2000_slice_use_prior` | wrong | match |
+| `gsa/ls2003prior` | match (draws not compared) | match (with the tex files) |
+| `estimation/fs2000` | refused | partial: only the optimiser end point of the first estimation (csminwel, 1e-7 in the mode) |
+| `estimation/fs2000_init_from_previous` | dynare-failed | match |
+| `identification/as2007/as2007`, `identification/correlated_errors/fs2000_corr` | refused (no tex) | match, including the collinearity tables of the HIGHEST/SMALLEST condition number draws |
+| `particle/dsge_base_HSSMC`, `estimation/hssmc/dsge_base_hssmc` | wrong (quirk) | unchanged: no `randg` call at all (uniform/normal priors); the libm `pow` quirk of `accept_known.json` stays |
+
+### Still not done
+
+- `write_latex_*` of the statements of `occbin`, `forecast`, `gsa` and `mom` (their tables), the `_Posterior_Mean_<k>.tex` tables of `GetPosteriorParametersStatistics`
+  and the loaders of the convergence, forecast and shock decomposition graphics: the `TeX` option of those commands still writes no file; `TeX/fs2000_corr_ME`
+  (Dynare itself timed out in the reference run) is not compared.
+- `convergence` tables of `mcmc_diagnostics` with `TeX` (Geweke, Raftery-Lewis, inefficiency factors).

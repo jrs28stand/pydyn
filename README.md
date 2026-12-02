@@ -422,8 +422,10 @@ Time for one `set_param` + steady state + first-order solve (CPU, one thread): a
   MATLAB/Octave (indexing, growth, deletion, `end`, reductions along dimensions, `permute`, `reshape`,
   `cat`, `repmat`, implicit expansion); functions that handle matrices only refuse them.
 - Not handled: heterogeneous-agent models,
-  dates in `initval_file`/`histval_file`/`learnt_in`/controlled paths, LaTeX output
-  (`write_latex_*` warns), `varexo_det` in perfect foresight.
+  dates in `initval_file`/`histval_file`/`learnt_in`/controlled paths, `varexo_det` in perfect foresight.
+- LaTeX output (`pydyn.dynare()`): the files of `write_latex_*` (from the Dynare preprocessor itself), the tables of the `TeX`
+  option, `collect_latex_files`, `write_latex_prior_table`, the eps-loaders of the graphics pydyn draws, and
+  `system('pdflatex ...')` on a file pydyn wrote (`-no-shell-escape`); every other `system()` call is refused.  `docs/LATEX.md`.
 - Optimal policy: `osr` has Dynare's default minimiser only (csminwel, `opt_algo=4`); the other
   optimisers (and therefore `osr_params_bounds`, which need a constrained one), `analytic_derivation`
   and welfare beyond order 2 (Dynare's `k_order_welfare` MEX) are refused. Estimation under
@@ -491,8 +493,10 @@ their upstream terms. This project is not affiliated with the Dynare Team.
 - `solve_algo=2`; `homotopy_setup(from_initval_to_endval)` (read from the `savemacro=` source of the same preprocessor run).
 - Complex standard deviations in `oo_`.
 - Test notes: `pydyn.replay` (`randg`, `rande` with Dynare's call shape; `replay.using(file)` or `PYDYN_REPLAY_FILE`) replays an Octave
-  recording made by `tools/replay_octave/`; it errors on exhaustion or mismatch and is off by default.  It is not wired into the
-  slice sampler or the particle code.  See `docs/REPLAY.md`.
+  recording made by `tools/replay_octave/`; it errors on exhaustion or mismatch and is off by default.  While a recording is active
+  every prior draw (prior_function, slice sampler, SMC particles, identification, `prior_posterior_statistics('prior')`) goes
+  through it; the acceptance references of the tests that draw from gamma/beta/inverse gamma/Weibull priors were regenerated with
+  recording (`tools/accept_ref_overrides.json`).  See `docs/REPLAY.md`.
 
 ## Added in pass rf6
 
