@@ -415,7 +415,9 @@ Time for one `set_param` + steady state + first-order solve (CPU, one thread): a
 
 ## Known limits
 
-- MATLAB inside `.mod` files: complex numbers, struct arrays, N-d cell and char arrays, classes other than
+- Struct arrays (2-D) work in `.mod` MATLAB code (indexing, cs-lists, `struct` with cells, `arrayfun`, `M_.aux_vars`); `model_inversion` handles models with leads; `oo_.dr.g_0..g_k`, `folded_to_unfolded_dr` and `local_state_space_iteration_k` exist (rf7b). Stacked perfect-foresight solves eliminate row singletons first, as UMFPACK does.
+
+- MATLAB inside `.mod` files: complex numbers, N-d cell and char arrays, classes other than
   Dynare's `dseries` and `dates`, random-number functions other than `rand`/`randn`/`randi`/`randperm` (and any random numbers in
   steady-state files or helpers the solvers call), and file-system functions other than `load` and the
   sandboxed `save`, `fopen`/`fprintf`/`fclose` (writing), `delete`, `copyfile` are not supported; see the section above. N-d numeric and logical arrays follow
