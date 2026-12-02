@@ -546,6 +546,7 @@ def univariate_kalman_filter(Y, a, P, T, QQ, Hdiag, Z, kalman_tol=1e-10, riccati
     pp, smpl = Y.shape
     mm = T.shape[0]
     Tt = T.T
+    mm_ = _mm_octave if _rl.exact() else _mm_numpy       # T*a, T*P*T': Octave's products in Octave mode
     lik = np.zeros((smpl, pp))
     K = np.full((mm, pp), np.nan)
     oldK = np.inf
@@ -568,14 +569,14 @@ def univariate_kalman_filter(Y, a, P, T, QQ, Hdiag, Z, kalman_tol=1e-10, riccati
                 Ki = PZ / Fi
                 if t >= no_more_missing:
                     K[:, i] = Ki
-                lik[t, i] = np.log(Fi) + err * err / Fi + LOG2PI
+                lik[t, i] = _clog(Fi) + err * err / Fi + LOG2PI
                 a = a + Ki * err
                 P = P - np.outer(PZ, Ki)
                 P = (P + P.T) / 2
             elif Fi < 0:
                 return (np.nan, lik) if return_lik else np.nan
-        a = T @ a
-        P = T @ P @ Tt + QQ
+        a = mm_(T, a)
+        P = mm_(mm_(T, P), Tt) + QQ
         if t >= no_more_missing and not qvec:
             diff = np.abs(K.ravel() - oldK)
             notsteady = bool(np.nanmax(diff) > riccati_tol) if not np.all(np.isnan(diff)) else False
@@ -593,13 +594,14 @@ def univariate_kalman_filter(Y, a, P, T, QQ, Hdiag, Z, kalman_tol=1e-10, riccati
                     Ki = PPZ / Fi
                     a = a + Ki * err
                     PP = PP - np.outer(PPZ, Ki)
-                    lik[s, i] = np.log(Fi) + err * err / Fi + LOG2PI
+                    lik[s, i] = _clog(Fi) + err * err / Fi + LOG2PI
                 elif Fi < 0:
                     return (np.nan, lik) if return_lik else np.nan
-            a = T @ a
+            a = mm_(T, a)
     lik *= 0.5
     start = presample - diffuse_periods if presample > diffuse_periods else 0
-    LIK = _seqsum(lik[start:])
+    # sum(sum(lik)): the column sums (periods in order), then their sum (variables in order)
+    LIK = _seqsum(np.cumsum(lik[start:], axis=0)[-1]) if smpl > start else 0.0
     if return_lik:
         return LIK, (lik if lik_matrix else lik.sum(axis=1))      # lik_matrix: one column per observed variable, as Dynare's lik
     return LIK
