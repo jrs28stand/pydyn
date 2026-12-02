@@ -36,7 +36,7 @@ import warnings
 
 import numpy as np
 
-__all__ = ["available", "exact", "EXACT", "log", "exp", "lgamma", "mtimes", "mldivide", "rcond", "qr_q", "schur", "ordschur", "ordeig", "mjdgges", "matrix_type",
+__all__ = ["available", "exact", "EXACT", "log", "exp", "lgamma", "tgamma", "chol", "inv", "mtimes", "mldivide", "rcond", "qr_q", "schur", "ordschur", "ordeig", "mjdgges", "matrix_type",
            "norm1", "OctaveSingularWarning"]
 
 _c_int, _c_double, _c_size = ctypes.c_int, ctypes.c_double, ctypes.c_size_t
@@ -471,6 +471,46 @@ def mldivide(A, B, trans=False, typ=None):
     lap.dgetrs_(_ch("T" if trans else "N"), _i(n), _i(nrhs), _ptr(LU), _i(max(1, n)), _iptr(ipiv), _ptr(X), _i(max(1, n)),
                 ctypes.byref(inf2), _ONE)
     return X.ravel() if vec else X
+
+
+def chol(A):
+    """``[R, p] = chol (A)`` of a real symmetric matrix (``dpotrf`` 'U' on the upper triangle, as Octave's ``chol``):
+    ``(R, p)`` with ``p = 0`` on success (``R`` then upper triangular), else LAPACK's ``info``."""
+    lap = _LIBS[1]
+    A = np.asarray(A, float)
+    n = A.shape[0]
+    R = np.array(np.triu(A), order="F")
+    info = _c_int(0)
+    lap.dpotrf_(_ch("U"), _i(n), _ptr(R), _i(max(1, n)), ctypes.byref(info), _ONE)
+    p = info.value
+    if p:
+        k = p - 1
+        return np.array(np.triu(R[:k, :k])), p
+    return np.triu(R), 0
+
+
+def inv(A):
+    """Octave's ``inv (A)`` (matrix-type probe; ``dtrtri`` for a triangular matrix, the upper Cholesky factor and
+    ``dpotri`` for a symmetric one with positive diagonal, ``dgetrf``/``dgetri`` otherwise: :mod:`pydyn.octave_la`, ports
+    of those routines in their operation order).  A singular matrix gives a matrix of Inf, as Octave."""
+    from . import octave_la as _ola
+    A = np.asarray(A, float)
+    if A.size == 1:
+        return np.array([[1.0 / float(A.ravel()[0])]]) if A.ndim == 2 else 1.0 / A
+    if not np.all(np.isfinite(A)):
+        return np.full(A.shape, np.nan)
+    iA = _ola.inv(A)
+    return np.full(A.shape, np.inf) if iA is None else iA
+
+
+def tgamma(x):
+    """Octave's ``gamma`` of a real scalar (the C library's ``tgamma``)."""
+    lgamma(1.0)                                    # loads the library
+    if _LIBM:
+        _LIBM.tgamma.restype = _c_double
+        _LIBM.tgamma.argtypes = [_c_double]
+        return float(_LIBM.tgamma(float(x)))
+    return math.gamma(float(x))
 
 
 def rcond(A, typ=None):

@@ -2393,6 +2393,10 @@ class Estimation:
         """Inverse computed after scaling to unit diagonal, as in ``dynare_estimation_1.m``."""
         hsd = np.sqrt(np.diag(hh))
         s = np.outer(hsd, hsd)
+        if _rl.exact():                               # inv(hh./(hsd*hsd'))./(hsd*hsd') with Octave's inv
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                return _rl.inv(hh / s) / s
         return np.linalg.inv(hh / s) / s
 
     def laplace(self, theta, inv_hessian) -> float:
