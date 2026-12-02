@@ -129,6 +129,35 @@ Run with `tools/accept_pydyn.py --jobs 1` then `tools/accept_compare.py`; before
 
 Decisions needed (unchanged): `system('pdflatex')` in the identification files, `homotopy_setup(from_initval_to_endval)` flag, sandbox widening.
 
+## Pass rf3: third pass over the 48 files still refused
+
+Run with `tools/accept_pydyn.py --jobs 1` then `tools/accept_compare.py`; before-verdicts from `/home/claude/sweep_wr4m`. Folders touched by shared changes (ep, gsa/ls2003prior, kalman_filter_smoother, particle, kalman, estimation, dsge-var, moments, shock_decomposition, observation_trends_and_prefiltering; 183 files) were rerun: no file got worse.
+
+### Fixed
+
+| cause | files | before -> after | what was done |
+|---|---|---|---|
+| Stochastic extended path: sparse tree (`algo=1`), Stroud-Cubature-3 and -5, `hybrid=2`, `extended_path_mc` | `ep/integration/burnside`, `ep/rbc_mc`, `ep/zeroshocks/rs`, `ep/zeroshocks/rstrue` | refused -> match (4 files) | ports of `ep_problem_1.m`, `setup_integration_nodes.m` (Stroud rules, Gauss-Hermite fallback for one shock), the hybrid correction `0.5*ghs2` on the lead block (state-space `oo_.dr` fields as `extended_path.m` leaves them) and `extended_path_mc.m` (order 0). Tests: `tests/test_ep_rf3.py` against Octave (`reference/oo/ep_sep2`, `ep_sep3`). |
+| `smoother_redux` | `kalman_filter_smoother/fs2000_smoother_redux`, `trend_cycle_smoother_redux` | refused -> match | `DsgeSmoother`'s restricted state space: static variables rebuilt as `C a + D e`, lagged static variables without covariances, zero `Init_State` for static variables. Refused with `filter_decomposition` and diffuse periods (Dynare's diffuse code carries zeros there). |
+| the `prior` command | `gsa/ls2003prior` | refused -> match | oo_/M_ as Dynare leaves them after `prior ...` (state-space fields of `oo_.dr`, `oo_.prior`, `options_.varlist`). The displays and files of the sub-commands (`plot`, `table`, `simulate`, `optimize`) are not produced; a warning says which. |
+| `nonlinear_filter_initialization=2`, `particle.pruning` | `particle/first_spec` | refused -> partial (only `dr.g_0..g_3`, the folded tensors pydyn never builds) | `non_linear_dsge_likelihood.m`: 5000-period `simult` (pruned or not) from the run's Octave stream in Dynare's draw order, `cov` of periods 2001:5000, started at the steady state of the initial parameter values (what Dynare passes as `endo_steady_state`: a transient of 0.9965^t survives to 1e-5 in the variance). Reference `reference/nl_rbc_init2.mat`: variance 1e-10, likelihood 1e-9. `estimation` with a nonlinear filter and `mode_compute=0` goes on after the mode as Dynare does (`oo_.posterior.optimization`, `posterior_mode`, `posterior_std_at_mode`). `stoch_simul` keeps `restrict_var_list`, `restrict_columns`, `obs_var` of the previous `oo_.dr` (`resol.m`). |
+
+### Still refused (reason, estimate)
+
+| cause | files | estimate |
+|---|---|---|
+| hybrid stochastic extended path with `hybrid=4` | `ep/hybrid/rs` | L: needs the order-4 perturbation (`ghs2`, `ghs4` of k_order at order 4); pydyn's k-order library stops at 3. |
+| order > 3 perturbation | `ep/burnside`, `decision_rules/k_order/burnside_k_order`, `optimal_policy/neo_growth_k_order` | L, as before. |
+| `bayesian_irf`, `moments_varendo` at order 2 | `particle/first_spec_MCMC` | M: the particle-filter MCMC itself runs, the posterior IRFs need the second-order IRF code at each draw (and Dynare's draw order for the simulations; the likelihood's 5000-period simulation shares the chain's stream). |
+| `tic`/`toc` and the mex functions `local_state_space_iteration_2/k`, `folded_to_unfolded_dr` | `particle/local_state_space_iteration_k_test` | M: the timing output is non-deterministic (refused on purpose by the sandbox rule), the functions themselves are small. Needs `first_spec` run first (reads `my_data.mat`). |
+| `pruned_SS.pruned_state_space_system` | `stochastic_simulations/pruning/*` (3 files, `fs2000_pruning` also needs `local_state_space_iteration_2/3`) | M-L. |
+| `shock_paths` statement | `deterministic_simulations/ramst_shock_paths_pfwee` | M: `self.`, `prev.`, `learnt_in(...)` expressions in the preprocessor output. |
+| `smoother_redux` with OccBin | `occbin/filter/NKM_calib_smoother` | L (OccBin owner). |
+| `prior_posterior_function` | 3 files | M-L. |
+| the remaining causes of Pass rf2 | | unchanged. |
+
+Decisions needed (unchanged): `system('pdflatex')` in the identification files, `homotopy_setup(from_initval_to_endval)` flag, sandbox widening. New: should the `prior` command's `plot`/`table`/`simulate`/`optimize` sub-commands, which have no oo_ effect, stay as a warning, or should they refuse the file?
+
 ## F: fix list, sorted by files unblocked per effort
 
 Effort weights for the sort: S 0.5, S-M 1, M 2, M-L 3, L 5 days.
