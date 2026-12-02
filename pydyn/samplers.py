@@ -1166,6 +1166,14 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
             raise SamplerError("load: the independent sampler needs the mode (proposal centre): pass mode=...")
         xmode = np.asarray(previous.proposal_center, float)
     W1 = opts.get("initial_step_size", 0.8) * (sub - slb) if method == SLICE else None
+    # a likelihood that draws from Dynare's global stream (pydyn.nonlinear_estimation, nonlinear_filter_initialization=2)
+    # draws, during the sampler, from the generator that is Dynare's global stream at that moment (rng='octave')
+    _global0 = getattr(est, "global_rng", None) if hasattr(est, "global_rng") else None
+    _swap = hasattr(est, "global_rng") and rng == "octave" and random is None
+
+    def _use_global(gen_):
+        if _swap and gen_ is not None:
+            est.global_rng = gen_
     # starting points
     starts, lp0 = np.empty((nblocks, est.n)), np.empty(nblocks)
     if resume is not None:
@@ -1186,6 +1194,10 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
     else:
         factor = o["mh_init_scale_factor"] if init_scale_factor is None else init_scale_factor
         fixed = o["mh_init_scale"] if init_scale_factor is None else None
+        # posterior_sampler_initialization.m resets Dynare's global stream to the seed (init_rand) and evaluates the
+        # candidates with it: a likelihood that draws from the global stream (nonlinear_filter_initialization=2) takes
+        # its numbers between the candidates'
+        _use_global(init_rand)
         for j in range(nblocks):
             validate, init_iter, trial = False, 0, 1
             while not validate and trial <= 10:
@@ -1226,6 +1238,7 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
     def run_chain(j):
         # one chain: its own random source, its own outputs (so chains can run in parallel processes)
         r = chain_rand[j]
+        _use_global(r)                             # posterior_sampler_core.m: the chain's generator is the global stream
         snap = {}
         dj, lj = np.empty((replic, est.n)), np.empty(replic)
         aj, nj = np.empty(replic, acc.dtype), np.empty(replic)
@@ -1285,7 +1298,11 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
     workers = est._parallel_workers(nblocks, replic) if hasattr(est, "_parallel_workers") else 1
     if method == SLICE or not all(type(r) in (OctaveRandom, NumpyRandom) for r in chain_rand[:nblocks]):
         workers = 1      # the slice sampler's prior draws share one generator across chains; caller-supplied sources
-    results = _parallel.map_forked(run_chain, range(nblocks), workers)
+    try:
+        results = _parallel.map_forked(run_chain, range(nblocks), workers)
+    finally:
+        if _swap:
+            est.global_rng = _global0                  # the caller copies the last chain's state into it (final_rng)
     rng_snapshots = []
     for j, (dj, lj, aj, nj, rj, pf, sj) in enumerate(results):
         draws[j], logpo[j], acc[j], neval[j], prior_flags[j] = dj, lj, aj, nj, pf
