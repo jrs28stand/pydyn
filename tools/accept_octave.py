@@ -40,7 +40,7 @@ RUN_M = """warning('off', 'Octave:shadowed-function');
 addpath('%(src)s/matlab');
 addpath('%(src)s/tests/utils');
 addpath('%(tools)s');
-addpath('%(stubs)s');
+addpath('%(stubs)s');%(replay_path)s
 for p__ = {'control','datatypes','io','optim','statistics'}, try, pkg('load', p__{1}); catch, end, end
 more off
 cd('%(cwd)s');
@@ -84,10 +84,20 @@ def run_one(entry, mod, scratch, src, out, timeout, stubs, force=False):
     mat = Path(out) / (rel + ".mat")
     script = scratch / f"accept_run_{Path(mod).stem}.m"
     args = "".join(f", '{a}'" for a in entry.get("dynare_args", []))
-    script.write_text(RUN_M % dict(src=src, tools=TOOLS, stubs=stubs, cwd=cwd, mod=Path(mod).name, args=args, out=mat))
+    # PYDYN_ACCEPT_RECORD_DIR: record the numbers of Octave's unseeded randg and rande (pydyn.replay, docs/REPLAY.md) in
+    # <dir>/<test>.replay.txt, so that pydyn can follow this run
+    rec_dir = os.environ.get("PYDYN_ACCEPT_RECORD_DIR")
+    replay_path = f"\naddpath('{TOOLS / 'replay_octave'}');" if rec_dir else ""
+    script.write_text(RUN_M % dict(src=src, tools=TOOLS, stubs=stubs, cwd=cwd, mod=Path(mod).name, args=args, out=mat,
+                                   replay_path=replay_path))
     if mat.exists():
         mat.unlink()
     env = {**os.environ, "GLIBC_TUNABLES": "glibc.rtld.execstack=2", "source_root": str(src), **entry.get("env", {})}
+    if rec_dir:
+        rec_file = Path(rec_dir) / (rel + ".replay.txt")
+        rec_file.parent.mkdir(parents=True, exist_ok=True)
+        rec_file.unlink(missing_ok=True)
+        env["PYDYN_REPLAY_RECORD"] = str(rec_file)
     before = snapshot(cwd)
     t = time.time()
     status, log = "ok", ""

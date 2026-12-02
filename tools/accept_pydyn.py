@@ -164,6 +164,19 @@ def copy_ref_artifacts(ref, mod, scratch, overwrite=True):
                 shutil.copy(f, t)
 
 
+def _replay_for(rel):
+    """With PYDYN_ACCEPT_REPLAY_DIR, pydyn replays the numbers Octave's unseeded randg and rande returned for this test
+    (``<dir>/<test>.replay.txt``, recorded with PYDYN_ACCEPT_RECORD_DIR by tools/accept_octave.py; docs/REPLAY.md); a test without a
+    recording runs on numpy's generators as before."""
+    import contextlib
+    d = os.environ.get("PYDYN_ACCEPT_REPLAY_DIR")
+    f = Path(d) / (rel + ".replay.txt") if d else None
+    if f is None or not f.is_file():
+        return contextlib.nullcontext()
+    from pydyn import replay
+    return replay.using(f)
+
+
 def run_mod(mod, scratch, out, timeout):
     import pydyn
     rel = relid(mod)
@@ -181,8 +194,9 @@ def run_mod(mod, scratch, out, timeout):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             t = time.time()
-            res = pydyn.dynare(path, replicate_dynare_bugs=bool(os.environ.get("PYDYN_ACCEPT_REPLICATE_BUGS")),
-                                order2_solver=os.environ.get("PYDYN_ACCEPT_ORDER2_SOLVER") or None)
+            with _replay_for(rel):
+                res = pydyn.dynare(path, replicate_dynare_bugs=bool(os.environ.get("PYDYN_ACCEPT_REPLICATE_BUGS")),
+                                    order2_solver=os.environ.get("PYDYN_ACCEPT_ORDER2_SOLVER") or None)
             info["first_s"] = round(time.time() - t, 3)
             refused = write_mat(res, mat)
             info["refused_fields"] = refused
@@ -191,8 +205,9 @@ def run_mod(mod, scratch, out, timeout):
                 # scratch folder, and that says nothing about the first run, whose results are already written
                 t = time.time()
                 try:
-                    pydyn.dynare(path, replicate_dynare_bugs=bool(os.environ.get("PYDYN_ACCEPT_REPLICATE_BUGS")),
-                                order2_solver=os.environ.get("PYDYN_ACCEPT_ORDER2_SOLVER") or None)
+                    with _replay_for(rel):
+                        pydyn.dynare(path, replicate_dynare_bugs=bool(os.environ.get("PYDYN_ACCEPT_REPLICATE_BUGS")),
+                                    order2_solver=os.environ.get("PYDYN_ACCEPT_ORDER2_SOLVER") or None)
                     info["second_s"] = round(time.time() - t, 3)
                 except TimeoutError:
                     raise

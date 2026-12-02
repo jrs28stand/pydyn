@@ -939,6 +939,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         h["second"] = R.col(p.p7)
         s["hyperparameters"] = h
         self.set_oo("prior", s)
+        self._write_prior_definition(est)
 
     def _param_tree(self, est, values, tag):
         """posterior_mode-like struct: parameters, shocks_std, measurement_errors_std, shocks_corr, ..."""
