@@ -63,7 +63,7 @@ nothing and pydyn does the same; **parked** = left refused by decision; **gap** 
 | 26 | Identification (`+identification`) | orders 1-3 | refused above 1 | **parked** (decision) |
 | 27 | Method of moments (`+mom`): GMM orders 1-3 (pruning forced), SMM any order | `method_of_moments` | not implemented at any order | **gap** (the command is not ported; not an order question) |
 | 28 | `get_mean` | order > 2: error | not ported (any order) | unchanged |
-| 29 | `simult_varexo_det.m` | order > 2: error | refused at 3 | as Dynare |
+| 29 | `simult_varexo_det.m`; `varexo_det` with the k-order solver | order > 2: error; `k_order_perturbation` cannot evaluate a model with `varexo_det` (**Dynare bug**, below) | refused at 3 | as Dynare for the forecasts; the rule is computed (bug fixed, `replicate_dynare_bugs` reproduces it) |
 | 30 | `model_diagnostics.m` | order >= 2: evaluates `dynamic_g2` | — | unchanged |
 | 31 | Shock decompositions, conditional forecasts, smoother | first-order objects only | — | unchanged |
 | 32 | `endogenous_prior_restrictions.m`, `cli/prior.m` | order 1 | — | unchanged |
@@ -83,6 +83,13 @@ Fixed in pydyn and reproduced under `replicate_dynare_bugs`:
 - `objective_m.cc` (k_order_welfare) asserts that the index of every planner-objective derivative, mapped to the decision-rule
   order, is sorted: with several variables in the objective whose decision-rule order differs from their declaration order,
   Octave aborts; pydyn sorts the (symmetric) index.
+
+- `k_order_perturbation` with `varexo_det` (order 3 and above, or `k_order_solver`): the MEX file evaluates the dynamic model
+  with the `exo_nbr` stochastic exogenous values only, so the M-file stops at the first deterministic exogenous variable
+  ("x(2): out of bound 1"), which `k_order_pert.m` turns into info 9: `stoch_simul` then computes nothing (silently with
+  `noprint`). pydyn solves the model with the deterministic exogenous variables at their steady state (the decision rule of the
+  stochastic part; Dynare's simulations at these orders ignore `varexo_det` anyway); `replicate_dynare_bugs` stops with the
+  error. Forecasts with `varexo_det` above order 2 are Dynare's error in both.
 
 Not bugs, but easy to trip over (pydyn does as Dynare):
 

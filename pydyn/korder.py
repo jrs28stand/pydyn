@@ -246,6 +246,13 @@ def k_order(model, order=None, ys=None, params=None, pruning=None, threads=1, li
     # Dynare's k_order_perturbation MEX (order 3, or the k_order_solver option) refuses any non-finite
     # parameter; at orders 1 and 2 Dynare's MATLAB solvers only check the derivatives (below), so a
     # parameter left uninitialised (NaN) that the model does not use does not stop them
+    if model.n_exo_det and (order >= 3 or so.get("k_order_solver")) and getattr(model, "_replicate_dynare_bugs", False):
+        # Dynare 7.2's k_order_perturbation evaluates the dynamic model with exo_nbr exogenous values only, so the model's
+        # varexo_det columns are out of bound (the M-file: an index error; k_order_pert.m turns it into info 9, "k_order_pert
+        # was unable to compute the solution"). pydyn evaluates them at their steady state.
+        nx = model.n_exo
+        raise KOrderError(f"x({nx + 1}): out of bound {nx} (dimensions are 1x{nx}): k_order_pert was unable to compute the "
+                          "solution (Dynare 7.2: varexo_det with the k-order solver)")
     if (order >= 3 or so.get("k_order_solver")) and not np.all(np.isfinite(params)):
         bad = [n for n, v in zip(model.param_names, params) if not np.isfinite(v)]
         raise KOrderError(f"M_.params contains NaN or Inf ({', '.join(bad)}): Dynare's k_order_perturbation, used at "
