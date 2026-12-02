@@ -410,7 +410,7 @@ def sequential_importance_particle_filter(rf: ReducedForm, Y, start, opts: Parti
             dfac = np.max(lnw)
             wtilde = weights * _rl.exp(lnw - dfac)
             sw = float(np.cumsum(wtilde)[-1])
-            lik[t] = math.log(sw) + dfac
+            lik[t] = (math.log(sw) if sw > 0 else float(np.log(sw))) + dfac      # log(0) = -Inf as Octave's
             weights = wtilde / sw
         else:
             lnw = -0.5 * (const_lik + np.sum(PE * _solve(H, PE), axis=0))
