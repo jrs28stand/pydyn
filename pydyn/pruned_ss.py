@@ -53,8 +53,10 @@ class PrunedStateSpaceMixin:
         nlags = int(round(_num(nlags))) if np.size(farr(nlags)) else 0
         useautocorr = bool(_num(useautocorr))
         order = int(round(_num(opt["order"])))
-        if order not in (1, 2, 3):
-            raise Unsupported("pruned_state_space_system at order above 3", "function")
+        if order < 1:
+            raise MatlabError("pruned_state_space_system: options_.order must be at least 1")
+        # above order 3 the .m file runs its order-3 branches (`if order > 2`) on ghx ... ghuss: the order-3 pruned state space
+        order = min(order, 3)
         d = {}
         for k in ("ghx", "ghu", "ghxx", "ghxu", "ghuu", "ghs2", "ghxxx", "ghxxu", "ghxuu", "ghuuu", "ghxss", "ghuss", "ys"):
             if k in dr and np.size(farr(dr[k])) > 0:
