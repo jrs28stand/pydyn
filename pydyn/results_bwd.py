@@ -606,6 +606,7 @@ class BackwardMixin:
                 "simul_static_model": self.fn_simul_static_model,
                 "model_inversion": self.fn_model_inversion,
                 "extended_path": self.fn_extended_path,
+                "extended_path_mc": self.fn_extended_path_mc,
                 "backward_model_irf": self.fn_backward_model_irf,
                 "backward_model_forecast": self.fn_backward_model_forecast,
                 "set_historical_values": self.fn_set_historical_values,

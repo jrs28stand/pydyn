@@ -80,13 +80,6 @@ def _run(tmp_path, body_after_model, name="t"):
     return pydyn.dynare(tmp_path / f"{name}.mod")
 
 
-def test_sparse_tree_and_hybrid_are_refused(tmp_path):
-    with pytest.raises(ResultsError, match="sparse tree"):
-        _run(tmp_path, "extended_path(periods=2, order=1, tree=sparse, solver_periods=20);\n")
-    with pytest.raises(ResultsError, match="hybrid"):
-        _run(tmp_path, "extended_path(periods=2, order=1, hybrid, solver_periods=20);\n")
-
-
 def test_stochastic_path_on_a_backward_model_is_an_error(tmp_path):
     src = (REF / "ep_back.mod").read_text().replace(
         "extended_path(order=0, periods=40);",

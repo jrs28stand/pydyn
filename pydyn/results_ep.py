@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import importlib
+import warnings
 
 import numpy as np
 
@@ -79,6 +80,73 @@ class ExtendedPathMixin:
         m = self.model
         n, nx = m.n_endo, m.n_exo
         info = m.info
+        c = self._ep_prepare(initial, samplesize, "extended_path")
+        sample, order, o, ss, xss, y0 = c["sample"], c["order"], c["o"], c["ss"], c["xss"], c["y0"]
+        ep_periods, algo, hybrid_order, o_ = c["ep_periods"], c["algo"], c["hybrid_order"], c["o_"]
+        sim = c["sim"]
+        # --- the shocks
+        dist = o_("ep.innovation_distribution", "gaussian")
+        if self.opt("ep.set_dynare_seed_to_default", 1):
+            self.rng.u, self.rng.n = _ml._mt_stream(_F(0)), _ml._mt_stream(_F(0))
+        if _empty(exogenous):
+            if dist != "gaussian":
+                raise Unsupported(f"extended_path: options_.ep.innovation_distribution = '{dist}'", "function")
+            try:
+                shocks = _ep.draw_shocks(self.rng, m.Sigma_e, sample)
+            except np.linalg.LinAlgError:
+                raise MatlabError("chol: the covariance matrix of the structural innovations is not positive definite") from None
+        else:
+            if dist == "gaussian" and np.any(np.asarray(xss) != 0):
+                raise MatlabError("extended_path: a Gaussian innovation_distribution is incompatible with non-mean 0 exogenous variables.")
+            shocks = np.asarray(farr(exogenous), float)
+            if shocks.shape[1] != nx or shocks.shape[0] < sample:
+                raise MatlabError("extended_path: the exogenous variables must have one column per exogenous variable and at least "
+                                  "as many rows as the sample size")
+        first = c["first"]
+        h_correction = c["h_correction"]
+        try:
+            with np.errstate(all="ignore"):
+                if order > 0:
+                    res = _sep.run(m, m.params.copy(), ss, xss, m.Sigma_e, {
+                        "periods": ep_periods, "order": order, "nodes": int(o_("ep.stochastic.quadrature.nodes", 5)),
+                        "IntegrationAlgorithm": o_("ep.stochastic.IntegrationAlgorithm", "Tensor-Gaussian-Quadrature"),
+                        "algo": algo, "h_correction": h_correction},
+                        sample, y0, shocks, o, log=self.warnings.append)
+                else:
+                    res = _ep.run(m, sim, {"periods": ep_periods}, sample, y0, shocks, ss, xss,
+                                  no_homotopy=bool(self.opt_flag("no_homotopy")), log=self.warnings.append)
+        except (_ep.EPError, _sep.SEPError, NotImplementedError, ValueError) as exc:
+            raise Unsupported(f"extended_path: {exc}", "function") from None
+        lag = int(info["maximum_lag"])
+        oo = self.oo_.clone()
+        ep = oo.get("extended_path")
+        ep = ep.clone() if isinstance(ep, Struct) else Struct()
+        ep["status"] = np.bool_(bool(res.status))
+        oo["extended_path"] = ep
+        if hybrid_order > 1:
+            # extended_path_initialization.m: oo_.dr = set_state_space(oo_.dr, M_)
+            from .perturbation import dr_ordering
+            order_var, _sv, _cnt = dr_ordering(m.lead_lag_incidence)
+            inv = np.empty(n, int)
+            inv[order_var] = np.arange(n)
+            old = oo.get("dr")
+            dr = old.clone() if isinstance(old, Struct) else Struct()
+            dr["order_var"] = R.col(order_var + 1)
+            dr["inv_order_var"] = R.row(inv + 1)
+            oo["dr"] = dr
+        oo["endo_simul"] = R.mat(res.endo.T)
+        oo["exo_simul"] = R.mat(res.exo)
+        ts = _ds.DSeries(res.endo, list(m.endo_names), first)
+        return ts, oo
+
+    def _ep_prepare(self, initial, samplesize, name):
+        """The checks and the set-up that ``extended_path.m`` and ``extended_path_mc.m`` (through ``extended_path_initialization.m``)
+        share, up to the random draws."""
+        R = _R()
+        pf = _pfmod()
+        m = self.model
+        n, nx = m.n_endo, m.n_exo
+        info = m.info
         if m.n_exo_det:
             raise MatlabError("Extended path does not support varexo_det.")
         sample = _ml.scalar(samplesize, "extended_path: samplesize")
@@ -98,12 +166,11 @@ class ExtendedPathMixin:
             raise Unsupported("extended_path for a model with maximum_lag > 1", "function")
         if self.opt_flag("ep.use_first_order_solution_as_initial_guess"):
             raise Unsupported("options_.ep.use_first_order_solution_as_initial_guess", "function")
-        if int(o_("ep.stochastic.hybrid_order", 0)):
-            raise Unsupported("options_.ep.stochastic.hybrid_order (hybrid stochastic extended path)", "function")
+        hybrid_order = int(o_("ep.stochastic.hybrid_order", 0))
+        algo = int(o_("ep.stochastic.algo", 0))
         if order > 0:
-            if int(o_("ep.stochastic.algo", 0)) != 0:
-                raise Unsupported("the sparse tree of the stochastic extended path (options_.ep.stochastic.algo = 1; only the "
-                                  "full tree, algo = 0, is implemented)", "function")
+            if algo not in (0, 1):
+                raise MatlabError("get_block_world_nbr: This case is not supposed to happen. Please contact the developers.")
             if self.opt_flag("lmmcp.status") or int(o_("ep.solve_algo", 9)) != 9 or int(o_("ep.stack_solve_algo", 7)) != 7:
                 raise Unsupported("the stochastic extended path with ep.solve_algo other than 9 (trust region)", "function")
         cpb = self.M_.get("perfect_foresight_controlled_paths")
@@ -139,24 +206,6 @@ class ExtendedPathMixin:
             raise Unsupported("extended_path with ep.solve_algo = 11 (the PATH solver)", "function")
         if o["solve_algo"] == 10:
             o["lmmcp.status"] = True
-        # --- the shocks
-        dist = o_("ep.innovation_distribution", "gaussian")
-        if self.opt("ep.set_dynare_seed_to_default", 1):
-            self.rng.u, self.rng.n = _ml._mt_stream(_F(0)), _ml._mt_stream(_F(0))
-        if _empty(exogenous):
-            if dist != "gaussian":
-                raise Unsupported(f"extended_path: options_.ep.innovation_distribution = '{dist}'", "function")
-            try:
-                shocks = _ep.draw_shocks(self.rng, m.Sigma_e, sample)
-            except np.linalg.LinAlgError:
-                raise MatlabError("chol: the covariance matrix of the structural innovations is not positive definite") from None
-        else:
-            if dist == "gaussian" and np.any(np.asarray(xss) != 0):
-                raise MatlabError("extended_path: a Gaussian innovation_distribution is incompatible with non-mean 0 exogenous variables.")
-            shocks = np.asarray(farr(exogenous), float)
-            if shocks.shape[1] != nx or shocks.shape[0] < sample:
-                raise MatlabError("extended_path: the exogenous variables must have one column per exogenous variable and at least "
-                                  "as many rows as the sample size")
         ip = o_("initial_period", None)
         if ip is None or (isinstance(ip, float) and np.isnan(ip)):
             first = _Date(1, 1)
@@ -164,26 +213,135 @@ class ExtendedPathMixin:
             first = _Date.parse(ip)
         else:
             raise MatlabError("extended_path: option initial_period be a date.")
+        h_correction = None
+        if hybrid_order:
+            h_correction = self._hybrid_correction(hybrid_order)
         sim = pf._Sim(m, m.params.copy(), np.zeros((0, n)), np.zeros((0, nx)), ss, xss, None, None, o, False, None, None)
+        return dict(sample=sample, order=order, o=o, ss=ss, xss=xss, y0=y0, ep_periods=ep_periods, algo=algo,
+                    hybrid_order=hybrid_order, o_=o_, sim=sim, first=first, h_correction=h_correction)
+
+    # ------------------------------------------------------------------------------ the hybrid correction
+    def _hybrid_correction(self, hybrid_order):
+        """``pfm.h_correction`` of ``extended_path_initialization.m`` and ``solve_stochastic_perfect_foresight_model_{0,1}.m``: with
+        ``hybrid_order = 2`` half the constant of the second-order decision rule (``0.5*ghs2``), in declaration order;
+        ``hybrid_order = 1`` adds nothing (Dynare warns).  The preprocessor only accepts even values; 4 and above need the
+        perturbation solution of that order (``g_0``), which pydyn's k-order library (order 3 at most) cannot give."""
+        if hybrid_order == 1:
+            self.warnings.append("extended_path:: hybrid=1 is equivalent to hybrid=0 (option value must be an integer greater "
+                                 "than 1 to be effective).")
+            return np.zeros(self.model.n_endo)
+        if hybrid_order < 0:
+            raise MatlabError("extended_path: options_.ep.stochastic.hybrid_order must be non-negative")
+        if hybrid_order > 2:
+            raise Unsupported(f"options_.ep.stochastic.hybrid_order = {hybrid_order} (the correction needs the perturbation solution of "
+                              "that order; pydyn's k-order library stops at order 3)", "function")
+        from .korder import KOrderError
+        from .second_order import order2_rules
+        from .perturbation import BlanchardKahnError
+        m = self.model
+        live = self._sim_live()
         try:
-            with np.errstate(all="ignore"):
-                if order > 0:
-                    res = _sep.run(m, m.params.copy(), ss, xss, m.Sigma_e, {
-                        "periods": ep_periods, "order": order, "nodes": int(o_("ep.stochastic.quadrature.nodes", 5)),
-                        "IntegrationAlgorithm": o_("ep.stochastic.IntegrationAlgorithm", "Tensor-Gaussian-Quadrature")},
-                        sample, y0, shocks, o, log=self.warnings.append)
-                else:
-                    res = _ep.run(m, sim, {"periods": ep_periods}, sample, y0, shocks, ss, xss,
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                dr = order2_rules(m, ys=np.asarray(live["ss"], float), params=m.params.copy(), Sigma_e=np.asarray(m.Sigma_e, float))
+        except (KOrderError, BlanchardKahnError) as exc:
+            raise MatlabError(f"extended_path: the second-order decision rule (hybrid correction) cannot be computed: {exc}") from None
+        h = np.zeros(m.n_endo)
+        h[np.asarray(dr["order_var"], int)] = 0.5 * np.asarray(dr["ghs2"], float).ravel()
+        return h
+
+    # ------------------------------------------------------------------------------ extended_path_mc
+    def fn_extended_path_mc(self, args, nargout):
+        """``Simulations = extended_path_mc(initialconditions, samplesize, replic, exogenousvariables, options_, M_, oo_)``: ``replic``
+        extended-path simulations (order 0) with shocks drawn one replication after the other."""
+        if len(args) != 7:
+            raise MatlabError("Invalid call to extended_path_mc")
+        if not all(isinstance(a, Struct) for a in args[4:7]):
+            raise MatlabError("extended_path_mc: the last three arguments must be options_, M_ and oo_")
+        saved = {k: self.I.globals[k] for k in ("M_", "options_", "oo_")}
+        try:
+            for k, v in zip(("options_", "M_", "oo_"), args[4:7]):
+                self.set_global(k, v)
+            self.pull()
+            out = self._extended_path_mc(args[0], args[1], args[2], args[3])
+        finally:
+            for k, v in saved.items():
+                self.I.globals[k] = v
+        return [out][:max(nargout, 1)]
+
+    def _extended_path_mc(self, initial, samplesize, replic, exogenous):
+        pf = _pfmod()
+        _ds.HOST = self
+        m = self.model
+        n, nx = m.n_endo, m.n_exo
+        c = self._ep_prepare(initial, samplesize, "extended_path_mc")
+        sample, order, o, ss, xss, y0 = c["sample"], c["order"], c["o"], c["ss"], c["xss"], c["y0"]
+        o_ = c["o_"]
+        if order > 0:
+            raise Unsupported("extended_path_mc with a stochastic extended path (options_.ep.stochastic.order > 0: Dynare's own "
+                              "function does not set up the tree there)", "function")
+        R = int(_ml.scalar(replic, "extended_path_mc: replic"))
+        init = np.asarray(farr(initial), float) if not _empty(initial) else y0.reshape(-1, 1)
+        if init.ndim == 2 and init.shape[1] == 1:
+            init = np.tile(init, (1, R))
+        elif init.shape[1] != R:
+            raise MatlabError("extended_path_mc: Wrong size. Number of columns in first argument should match the value of the third argument!")
+        if init.shape[0] != n:
+            raise MatlabError("extended_path: the initial conditions must be a vector with one value per endogenous variable")
+        if _empty(exogenous):
+            exo3 = None
+        else:
+            exo3 = np.asarray(farr(exogenous), float)
+            if exo3.ndim < 3 or exo3.shape[2] != R:
+                raise MatlabError("extended_path_mc: Wrong dimensions. Fourth argument must be a 3D array with as many pages as the value "
+                                  "of the third argument!")
+        dist = o_("ep.innovation_distribution", "gaussian")
+        pos = np.flatnonzero(np.diag(np.asarray(m.Sigma_e, float)) > 0)
+        k_eff = pos.size
+        if self.opt("ep.set_dynare_seed_to_default", 1):
+            self.rng.u, self.rng.n = _ml._mt_stream(_F(0)), _ml._mt_stream(_F(0))
+        data = np.full((n, sample + 1, R), np.nan)
+        vexo = np.full((k_eff, sample + 1, R), np.nan)
+        info = np.full(R, np.nan)
+        for i in range(R):
+            if exo3 is None:
+                if dist != "gaussian":
+                    raise Unsupported(f"extended_path_mc: options_.ep.innovation_distribution = '{dist}'", "function")
+                try:
+                    shocks = _ep.draw_shocks(self.rng, m.Sigma_e, sample)
+                except np.linalg.LinAlgError:
+                    raise MatlabError("chol: the covariance matrix of the structural innovations is not positive definite") from None
+            else:
+                if dist == "gaussian" and np.any(np.asarray(xss) != 0):
+                    raise MatlabError("extended_path: a Gaussian innovation_distribution is incompatible with non-mean 0 exogenous variables.")
+                shocks = exo3[:, :, i]
+                if shocks.shape[1] != nx or shocks.shape[0] < sample:
+                    raise MatlabError("extended_path_mc: the exogenous variables must have one column per exogenous variable and "
+                                      "at least as many rows as the sample size")
+            if k_eff != nx:
+                raise MatlabError("extended_path_mc: =: nonconformant arguments (the innovations of the periods are stored in "
+                                  "a vector with one row per shock with a positive variance)")
+            try:
+                with np.errstate(all="ignore"):
+                    res = _ep.run(m, c["sim"], {"periods": c["ep_periods"]}, sample, init[:, i], shocks, ss, xss,
                                   no_homotopy=bool(self.opt_flag("no_homotopy")), log=self.warnings.append)
-        except (_ep.EPError, _sep.SEPError, NotImplementedError, ValueError) as exc:
-            raise Unsupported(f"extended_path: {exc}", "function") from None
-        lag = int(info["maximum_lag"])
-        oo = self.oo_.clone()
-        ep = oo.get("extended_path")
-        ep = ep.clone() if isinstance(ep, Struct) else Struct()
-        ep["status"] = np.bool_(bool(res.status))
-        oo["extended_path"] = ep
-        oo["endo_simul"] = R.mat(res.endo.T)
-        oo["exo_simul"] = R.mat(res.exo)
-        ts = _ds.DSeries(res.endo, list(m.endo_names), first)
-        return ts, oo
+            except (_ep.EPError, NotImplementedError, ValueError) as exc:
+                raise Unsupported(f"extended_path_mc: {exc}", "function") from None
+            path = res.endo                                    # (lag + sample) x n, NaN from the period that failed
+            data[:, :, i] = path.T
+            vexo[:, 0, i] = 0.0
+            if res.status:
+                filled = sample
+            else:
+                bad = np.flatnonzero(~np.isfinite(path).all(axis=1))
+                filled = int(bad[0]) if bad.size else sample   # periods 2 .. failing period are stored
+            vexo[:, 1:filled + 1, i] = shocks[:filled][:, pos].T
+            info[i] = 1.0 if res.status else 0.0
+            if not res.status:
+                self.warnings.append(f"extended_path_mc: No convergence of the (stochastic) perfect foresight solver (in period "
+                                     f"{filled + 1}, iteration {i + 1})!")
+        out = Struct()
+        out["innovations"] = vexo
+        out["data"] = data
+        out["info"] = info.reshape(-1, 1)
+        return out
