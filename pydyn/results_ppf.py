@@ -1,0 +1,232 @@
+# This file is part of pydyn.
+#
+# It follows matlab/estimation/execute_prior_posterior_function.m, matlab/set_all_parameters.m and matlab/@dprior/draws.m
+# of Dynare 7.2 (Copyright (C) 2013-2025 Dynare Team, GPL-3.0-or-later), modified in 2026.
+#
+# This program is free software: you can redistribute it and/or modify it under the terms of the
+# GNU General Public License as published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version. It is distributed WITHOUT ANY WARRANTY; see the
+# GNU General Public License (file LICENSE) for details.
+"""``prior_function(function=...)`` and ``posterior_function(function=..., sampling_draws=...)`` of :func:`pydyn.dynare`.
+
+Dynare calls the user's m-file ``function output_cell = f(xparam1, M_, options_, oo_, estim_params_, bayestopt_, dataset_,
+dataset_info)`` on draws of the prior (``@dprior/draws.m``: one ``draw.m`` per draw) or of the posterior
+(``get_posterior_subsample.m``: random draws from the Metropolis-Hastings chains, from the shared uniform stream), after a
+``set_all_parameters`` of the draw on a local copy of ``M_``, and stores the rows of the returned cells in
+``oo_.prior_function_results`` / ``oo_.posterior_function_results`` (draws x columns).  ``M_``, ``options_`` and the
+other globals are not changed.  The m-file is run by pydyn's MATLAB interpreter: ``set_all_parameters(xparam1, estim_params_,
+M_)`` and ``evaluate_steady_state`` with that local ``M_`` are provided.
+
+Prior draws of the gamma, beta, inverse gamma and Weibull priors come from a numpy generator: Octave's ``gamrnd`` and
+``betarnd`` use ``randg``, which Dynare does not seed (the same limit as everywhere else in pydyn, see
+:mod:`pydyn.samplers`); uniform and normal priors replay Octave's streams."""
+from __future__ import annotations
+
+import numpy as np
+
+from .matlab import Cell, Struct, Unsupported, farr, _F
+
+
+def _R():
+    from . import results
+    return results
+
+
+class PriorPosteriorFunctionMixin:
+    # ------------------------------------------------------------------------------------------ the statements
+    def st_prior_posterior_function(self, st):
+        R = _R()
+        kind = st.get("type")
+        opts = dict(st.get("options") or {})
+        allowed = {"function", "sampling_draws"} if kind == "posterior" else {"function"}
+        extra = sorted(set(opts) - allowed)
+        if extra:
+            raise R.ResultsError(f"{kind}_function: pydyn does not act on the option(s) {', '.join(extra)}")
+        fname = opts.get("function")
+        if not isinstance(fname, str):
+            raise R.ResultsError(f"{kind}_function: the function option is missing")
+        self.write_options(opts)                       # the driver's options_.function and options_.sampling_draws
+        if kind not in ("prior", "posterior"):
+            raise R.ResultsError(f"EXECUTE_POSTERIOR_FUNCTION: Unknown type! ({kind})")
+        self._execute_prior_posterior_function(fname, kind)
+
+    def _execute_prior_posterior_function(self, posterior_function_name, kind):
+        """oo_ = execute_prior_posterior_function(name, M_, options_, oo_, estim_params_, bayestopt_, dataset_, dataset_info, type)"""
+        import os
+        R = _R()
+        base, ext = os.path.splitext(posterior_function_name)
+        ext = ext or ".m"
+        if ext != ".m":
+            raise R.ResultsError("The Posterior Function is not an m-file.")
+        if base not in self.I.dir_files():
+            raise R.ResultsError(f"The Posterior Function {base}{ext} was not found. Check the spelling.")
+        n_draws = int(float(self.opt("sampling_draws", 500)))
+        M_, options_, oo_ = self.M_, self.options_, self.oo_
+        g = self.I.globals
+        if kind == "posterior":
+            mc, est = self._ppf_chains()
+            B, too_many = self._ppf_subdraws(mc, n_draws)
+            if too_many:
+                raise R.ResultsError("EXECUTE_POSTERIOR_FUNCTION: The draws could not be initialized")
+            n_draws = B
+            parameter_mat = self._dynare_subsample(mc, n_draws, mc.draws.shape[2], exact_random=True).T
+            options_ = R.struct_set(options_, "sub_draws", np.float64(n_draws))      # local to the function in Dynare
+        else:
+            est = self._ppf_estimation()
+            if est is None:
+                raise R.ResultsError("EXECUTE_POSTERIOR_FUNCTION: The prior distributions are not properly set up.")
+            if (self.model.json_dir.parents[1].parent / f"{self.model.json_dir.parents[1].name}_prior_restrictions.m").is_file():
+                self.warnings.append("prior_function currently does not support endogenous prior restrictions. They will be "
+                                     "ignored. Consider using a posterior_function with nobs=1.")
+            parameter_mat = self._ppf_prior_draws(est, n_draws)
+        if parameter_mat.shape[0] != len(est.names):
+            raise R.ResultsError("EXECUTE_POSTERIOR_FUNCTION: the draws do not have one row per estimated parameter")
+        args = [None, M_, options_, oo_, g["estim_params_"], g["bayestopt_"], self._dynare_object("dataset_"),
+                self._dynare_object("dataset_info")]
+        sc = self.I.base
+        fn = lambda x, Mx: self.I.call(base, [R.col(x), Mx] + args[2:], 1, sc)       # noqa: E731
+        try:
+            first = fn(parameter_mat[:, 0], M_) if n_draws else None
+        except Exception:
+            self.warnings.append("EXECUTE_POSTERIOR_FUNCTION: Execution of prior/posterior function led to an error. "
+                                 "Execution cancelled.")
+            raise
+        if first is None:
+            ncol, rows = 0, []
+        else:
+            junk = first[0]
+            if not isinstance(junk, Cell):
+                raise R.ResultsError("EXECUTE_POSTERIOR_FUNCTION: the function must return a cell array")
+            ncol = junk.shape[1]
+            rows = []
+        M_loc = M_
+        for i in range(n_draws):
+            M_loc = self._set_all_parameters(parameter_mat[:, i], est, M_loc)
+            out = fn(parameter_mat[:, i], M_loc)[0]
+            if not isinstance(out, Cell) or out.shape[0] != 1 or out.shape[1] > ncol:
+                raise R.ResultsError("EXECUTE_POSTERIOR_FUNCTION: the function returned a cell array of another shape")
+            rows.append(list(out.items) + [np.zeros((0, 0))] * (ncol - out.shape[1]))
+        # a cell of n_draws x ncol, column-major
+        items = [rows[i][j] for j in range(ncol) for i in range(n_draws)]
+        self.set_oo(f"{kind}_function_results", Cell(items, (n_draws, ncol)))
+        self.pull()                                     # the live model again (the function may have run the steady state)
+
+    def _dynare_object(self, name):
+        from .results_mi import DynareObject
+        return DynareObject(name, "pydyn does not build Dynare's " + name + " for user functions of the prior/posterior "
+                                  "function; it can only be passed on")
+
+    def _ppf_chains(self):
+        R = _R()
+        ctx = getattr(self, "_est_ctx", None)
+        mc = ctx.get("mc") if ctx else None
+        if mc is None:
+            raise R.ResultsError("posterior_function: no Metropolis-Hastings chains: the posterior draws are those of the "
+                                 "last estimation with mh_replic > 0 (Dynare reads them from the files of the "
+                                 "metropolis folder)")
+        if hasattr(mc, "log_marginal_density") or not hasattr(mc, "draws"):
+            raise R.ResultsError("posterior_function with an SMC sampler is not supported by pydyn.dynare()")
+        if getattr(mc, "final_rng", None) is None:
+            raise R.ResultsError("posterior_function draws random numbers from the state the posterior sampler leaves; "
+                                 "pydyn reproduces it only for the Metropolis-Hastings-type samplers")
+        return mc, ctx["est"]
+
+    def _ppf_subdraws(self, mc, n_draws):
+        """set_number_of_subdraws.m with options_.sub_draws = n_draws: ``(sub_draws, error_flag)``."""
+        nb, total = mc.draws.shape[0], mc.draws.shape[1]
+        per_chain = total - int(np.floor(float(self.opt("mh_drop", 0.5)) * total))
+        return n_draws, n_draws > per_chain * nb * nb
+
+    def _ppf_estimation(self):
+        """The estimated parameters' priors (``set_prior`` when bayestopt_ is empty): the last estimation's, else built from
+        the estimated_params block."""
+        ctx = getattr(self, "_est_ctx", None)
+        if ctx and ctx.get("est") is not None:
+            return ctx["est"]
+        from .estimation import Estimation
+        import warnings
+        if not self.model.estimated_entries():
+            return None
+        self.pull()
+        self._estimation_order({}, "estimation")          # dynare_estimation_init: estimation works at order 1
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            # only the priors and the estimated parameters' layout are used: a placeholder sample stands in for the data
+            # that the (later) estimation statement reads
+            dummy = {v: np.ones(10) for v in self.model.varobs}
+            try:
+                return Estimation(self.model, data=dummy)
+            except Exception as exc:               # noqa: BLE001 - the model cannot be set up for estimation
+                raise _R().ResultsError(f"prior_function: the estimated parameters cannot be set up ({exc})") from None
+
+    def _ppf_prior_draws(self, est, n):
+        """``dprior(bayestopt_, options_.prior_trunc).draws(n)`` (Octave: one ``draw`` per draw), n columns."""
+        from .samplers import prior_draw
+        pr = est.prior
+        lb, ub = pr.bounds(float(self.opt("prior_trunc", 0) or 0))
+        gen = np.random.default_rng(0)
+        cols = [prior_draw(pr, lb, ub, self.rng, gen) for _ in range(n)]
+        return np.column_stack(cols) if cols else np.zeros((len(pr), 0))
+
+    # ------------------------------------------------------------------------------------------ set_all_parameters
+    def _set_all_parameters(self, xparam1, est, M_):
+        """``M_ = set_all_parameters(xparam1, estim_params_, M_)`` on a copy of the struct (``set_all_parameters.m``)."""
+        R = _R()
+        g = est._groups
+        x = np.asarray(xparam1, float).ravel()
+        if x.size != len(est.names):
+            raise Unsupported("set_all_parameters: xparam1 does not have one element per estimated parameter", "function")
+        nvx, nvn, ncx, ncn = len(g["vx"]), len(g["vn"]), len(g["cx"]), len(g["cn"])
+        out = M_.clone()
+        if nvx or ncx:
+            Sigma_e = np.array(farr(M_["Sigma_e"]), float)
+            Corr = np.array(farr(M_["Correlation_matrix"]), float)
+        H = np.array(farr(M_["H"]), float)
+        CME = np.array(farr(M_["Correlation_matrix_ME"]), float)
+        if (nvn or ncn) and (H.ndim < 2 or H.shape[0] != len(est.varobs)):
+            nobs = len(est.varobs)       # M_.H is the scalar 0 without measurement errors: H(k,k) = ... grows it
+            H = np.zeros((nobs, nobs)) if H.size == 1 and float(H.ravel()[0]) == 0 else H
+            if CME.size == 1:
+                CME = np.eye(nobs) * float(CME.ravel()[0]) if float(CME.ravel()[0]) == 1 else CME
+        for i, (_, k, _) in enumerate(g["vx"]):
+            Sigma_e[k, k] = x[i] ** 2
+        o = nvx
+        for i, (_, k, _) in enumerate(g["vn"]):
+            H[k, k] = x[o + i] ** 2
+        o += nvn
+        for i, (_, (k1, k2), _) in enumerate(g["cx"]):
+            Corr[k1, k2] = Corr[k2, k1] = x[o + i]
+        o += ncx
+        for i, (_, (k1, k2), _) in enumerate(g["cn"]):
+            CME[k1, k2] = CME[k2, k1] = x[o + i]
+        o += ncn
+        if g["p"]:
+            p = np.array(farr(M_["params"]), float).ravel(order="F")
+            for i, (_, k, _) in enumerate(g["p"]):
+                p[k] = x[o + i]
+            out["params"] = R.col(p)
+        if nvx or ncx:
+            sd = np.sqrt(np.diag(Sigma_e))
+            Q = np.diag(sd) @ Corr @ np.diag(sd)
+            for k1, k2 in est._calibrated_cov:
+                Q[k1, k2] = Q[k2, k1] = est._Sigma_e0[k1, k2]
+            out["Sigma_e"] = R.mat(Q)
+            out["Correlation_matrix"] = R.mat(Corr)
+        if nvn or ncn:
+            sd = np.sqrt(np.diag(H))
+            Hm = np.diag(sd) @ CME @ np.diag(sd)
+            for k1, k2 in est._calibrated_cov_ME:
+                Hm[k1, k2] = Hm[k2, k1] = est._H0[k1, k2]
+            out["H"] = R.mat(Hm)
+            out["Correlation_matrix_ME"] = R.mat(CME)
+        return out
+
+    def fn_set_all_parameters(self, args, nargout):
+        """``M_ = set_all_parameters(xparam1, estim_params_, M_)`` for the estimated parameters of the model."""
+        from .results_mi import EstimParams
+        if len(args) != 3 or not isinstance(args[2], Struct) or not isinstance(args[1], EstimParams):
+            raise Unsupported("set_all_parameters(xparam1, estim_params_, M_) needs the model's estim_params_ and an M_", "function")
+        est = self._ppf_estimation()
+        if est is None:
+            raise Unsupported("set_all_parameters: no estimated parameters", "function")
+        return [self._set_all_parameters(farr(args[0]), est, args[2])]

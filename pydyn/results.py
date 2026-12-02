@@ -55,6 +55,7 @@ from .results_cf import ConditionalForecastMixin
 from .results_nx import NextMixin
 from .results_ident import IdentificationMixin
 from .results_mi import MiMixin
+from .results_ppf import PriorPosteriorFunctionMixin
 from .gfx import Gfx as _Gfx
 from .figures import FiguresMixin
 
@@ -1092,6 +1093,7 @@ class _FunctionsMixin:
             "make_ex_": self.fn_make_paths("ex"),
             "make_y_": self.fn_make_paths("y"),
             "evaluate_steady_state": self.fn_evaluate_steady_state,
+            "set_all_parameters": self.fn_set_all_parameters,
             "save": self.fn_save,
             "fataltest": self.fn_fataltest,
             "dynare_resolve": self.fn_dynare_resolve,
@@ -1181,11 +1183,21 @@ class _FunctionsMixin:
         """[ys, params, info] = evaluate_steady_state(ys_init, exo_ss, M_, options_, steadystate_check_flag)"""
         if len(args) not in (4, 5) or not isinstance(args[2], Struct) or not isinstance(args[3], Struct):
             raise Unsupported("evaluate_steady_state(ys_init, exo_ss, M_, options_[, check_flag]) needs four or five arguments")
-        if args[2] is not self.M_ or args[3] is not self.options_:
-            # the structs are the live ones in every file of the test suite; other values would need a model rebuilt from them
-            raise Unsupported("evaluate_steady_state with an M_ or options_ other than the live ones")
-        self.pull()
-        ys, p = self.evaluate_steady_state(farr(args[0]), farr(args[1]))
+        foreign = args[2] is not self.M_ or args[3] is not self.options_
+        saved = {k: self.I.globals[k] for k in ("M_", "options_")}
+        try:
+            if foreign:
+                # a local copy of the structs (the prior/posterior function after set_all_parameters): the model takes its
+                # calibration from them for this call, and goes back to the live one afterwards
+                for k, v in zip(("M_", "options_"), args[2:4]):
+                    self.set_global(k, v)
+            self.pull()
+            ys, p = self.evaluate_steady_state(farr(args[0]), farr(args[1]))
+        finally:
+            if foreign:
+                for k, v in saved.items():
+                    self.I.globals[k] = v
+                self.pull()
         return [col(ys), col(p), _F(0.0)][:max(nargout, 1)]
 
     def run_command(self, st):
@@ -1410,7 +1422,7 @@ class _FunctionsMixin:
 
 
 class Results(_Core, _FunctionsMixin, EstimationMixin, BackwardMixin, ExtendedPathMixin, VarModelMixin, ConditionalForecastMixin, FiguresMixin,
-              NextMixin, IdentificationMixin, MiMixin):
+              NextMixin, IdentificationMixin, MiMixin, PriorPosteriorFunctionMixin):
     """The workspace of a .mod file run by :func:`dynare` (see the module docstring).
 
     Dynare's commands are methods acting on the live workspace: keyword arguments are written into
