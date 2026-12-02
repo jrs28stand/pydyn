@@ -58,3 +58,43 @@ def test_unknown_function_refused(tmp_path):
     (tmp_path / "bad.mod").write_text(txt)
     with pytest.raises(ResultsError, match="was not found"):
         pydyn.dynare(tmp_path / "bad.mod")
+
+
+def _post_mean(oo):
+    pm = oo["posterior_mean"]
+    return np.array([float(np.ravel(pm["parameters"][k])[0]) for k in pm["parameters"]] +
+                    [float(np.ravel(pm["shocks_std"][k])[0]) for k in pm["shocks_std"]])
+
+
+def test_prior_restrictions_file_against_octave(tmp_path):
+    """``<fname>_prior_restrictions.m`` (dsge_likelihood.m subtracts its value from the objective): the Metropolis-Hastings
+    chains, which accept or reject on the posterior kernel with the system prior, agree with Dynare's (same chains, same
+    random numbers)."""
+    r = _run(tmp_path, "ppf_restr")
+    ref = loadmat(REF / "ppf_restr.mat", squeeze_me=True, struct_as_record=False)["oo_"]
+    pm = ref.posterior_mean
+    want = np.array([getattr(pm.parameters, f) for f in pm.parameters._fieldnames] +
+                    [getattr(pm.shocks_std, f) for f in pm.shocks_std._fieldnames])
+    np.testing.assert_allclose(_post_mean(r.oo_), want, rtol=1e-8)
+    # and the file matters: without it the chains are other ones
+    (tmp_path / "ppf_norestr.mod").write_text((REF / "ppf_restr.mod").read_text().replace("ppf_restr_mode", "ppf_norestr_mode"))
+    shutil.copy(REF / "ppf_restr_mode.mat", tmp_path / "ppf_norestr_mode.mat")
+    r0 = pydyn.dynare(tmp_path / "ppf_norestr.mod")
+    assert not np.allclose(_post_mean(r0.oo_), want, rtol=1e-4)
+
+
+def test_kernel_density_functions_against_octave(tmp_path):
+    """mh_optimal_bandwidth and kernel_density_estimate called from the .mod file, on draws that are not sorted and have
+    repeats (the repeated-draw correction of Dynare reads them in the given order); numbers from Dynare 7.2 under Octave 8.4."""
+    (tmp_path / "kd.mod").write_text("""var y; varexo e; model; y = 0.5*y(-1)+e; end; shocks; var e; stderr 0.01; end;
+x = [0.3 0.3 0.5 0.1 0.1 0.1 0.9 0.4 0.4 0.7 0.2 0.8 0.8 0.6 0.35 0.65 0.15 0.55 0.45 0.25]';
+h0 = mh_optimal_bandwidth(x, length(x), 0, 'gaussian');
+h1 = mh_optimal_bandwidth(x, length(x), -1, 'gaussian');
+[a,f] = kernel_density_estimate(x, 16, length(x), h0, 'gaussian');
+""")
+    r = pydyn.dynare(tmp_path / "kd.mod")
+    assert float(r.vars["h0"]) == pytest.approx(0.20536411634921559, rel=1e-13)
+    assert float(r.vars["h1"]) == pytest.approx(0.27600321290717522, rel=1e-13)
+    f = np.ravel(r.vars["f"])
+    assert f[[0, 5, 15]] == pytest.approx([0.18353041228873238, 1.0672142284348518, 0.16075686278623802], rel=1e-12)
+    assert np.ravel(r.vars["a"])[[0, 15]] == pytest.approx([-1 / 6, 7 / 6], rel=1e-14)

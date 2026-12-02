@@ -65,6 +65,11 @@ def estimation_objective(est, bounds=None, counter=None):
                 fval -= float(est._endogenous_prior(theta))
             except Exception as exc:              # noqa: BLE001 - as any other failure of the objective
                 return np.inf, getattr(exc, "code", 45) or 45, getattr(exc, "penalty", 0.1), None
+        if getattr(est, "prior_restrictions", None) is not None:      # dsge_likelihood: <fname>_prior_restrictions.m, in fval
+            try:
+                fval -= float(est.prior_restrictions(theta))
+            except Exception as exc:              # noqa: BLE001 - as any other failure of the objective
+                return np.inf, getattr(exc, "code", 45) or 45, getattr(exc, "penalty", 0.1), None
         if nonlinear:                             # non_linear_dsge_likelihood.m returns DLIK = []
             return fval, 0, 0.0, None
         return fval, 0, 0.0, np.concatenate([[-lp], np.asarray(lik, float).ravel()])

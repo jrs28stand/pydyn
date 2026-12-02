@@ -1106,6 +1106,7 @@ class _FunctionsMixin:
             **self._functions_nx(),
             **self._functions_ident(),
             **self._functions_mi(),
+            **self._functions_ppf(),
         }
 
     def fn_command(self, kind):

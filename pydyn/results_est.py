@@ -337,6 +337,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 else:
                     est = Estimation(m)
                 self._refuse_selected_variables(est, mh_replic)
+                self._attach_prior_restrictions(est)
                 self._initial_estimation_checks(est)
                 mc_ = est.options["mode_compute"]
                 mode_file = est.options["mode_file"]

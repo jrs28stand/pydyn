@@ -2224,6 +2224,10 @@ class Estimation:
         with np.errstate(all="ignore"):
             return self.prior.logpdf(theta)
 
+    #: ``<fname>_prior_restrictions.m`` (dynare_estimation_init.m, dsge_likelihood.m): a callable ``theta -> log prior value``
+    #: that the live results layer (pydyn.dynare) sets when the file exists; added to the log prior
+    prior_restrictions = None
+
     def log_posterior(self, theta, bounds=None) -> float:
         """Log posterior kernel, minus the value of Dynare's ``dsge_likelihood``: ``-inf`` outside
         the bounds, when the model cannot be solved, or when the prior density is zero.
@@ -2254,6 +2258,8 @@ class Estimation:
             return -np.inf
         if self.options["endogenous_prior"]:
             lp = lp + self._endogenous_prior(theta)
+        if self.prior_restrictions is not None:
+            lp = lp + float(self.prior_restrictions(theta))      # dsge_likelihood.m: fval = fval - tmp
         return ll + lp
 
     def _endogenous_prior(self, theta):

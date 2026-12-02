@@ -230,3 +230,88 @@ class PriorPosteriorFunctionMixin:
         if est is None:
             raise Unsupported("set_all_parameters: no estimated parameters", "function")
         return [self._set_all_parameters(farr(args[0]), est, args[2])]
+
+    # ------------------------------------------------------------------------------------------ kernel density helpers
+    def _functions_ppf(self):
+        return {"mh_optimal_bandwidth": self.fn_mh_optimal_bandwidth, "kernel_density_estimate": self.fn_kernel_density_estimate}
+
+    @staticmethod
+    def _kernel_name(v, who):
+        from .matlab import MatlabError
+        if not isinstance(v, str):
+            raise MatlabError(f"{who}: the kernel function must be a string")
+        return v
+
+    def fn_mh_optimal_bandwidth(self, args, nargout):
+        """``optimal_bandwidth = mh_optimal_bandwidth(data, number_of_draws, bandwidth, kernel_function)`` (a scalar bandwidth)."""
+        from . import posterior as P
+        from .matlab import MatlabError
+        if len(args) != 4:
+            raise MatlabError("Invalid call to mh_optimal_bandwidth")
+        data = np.asarray(farr(args[0]), float)
+        n = int(round(float(farr(args[1]).ravel()[0])))
+        bw = float(farr(args[2]).ravel()[0])
+        kern = self._kernel_name(args[3], "mh_optimal_bandwidth")
+        if n != data.size:
+            raise Unsupported("mh_optimal_bandwidth with a number of draws other than the number of data", "function")
+        if kern.lower() not in P._KERNELS:
+            raise MatlabError("This kernel function is not yet implemented in Dynare!")
+        if bw not in (0.0, -1.0):
+            raise Unsupported("mh_optimal_bandwidth with bandwidth other than 0 and -1 (-2 fails in Dynare 7.2 itself)", "function")
+        corr = P.repeated_draws_correction_unsorted(data.ravel(order="F"))
+        try:
+            return [_F(P.optimal_bandwidth(data.ravel(order="F"), int(bw), kern, correction=corr))]
+        except ValueError as exc:
+            raise MatlabError(f"mh_optimal_bandwidth: {exc}") from None
+
+    def fn_kernel_density_estimate(self, args, nargout):
+        """``[abscissa, f] = kernel_density_estimate(data, number_of_grid_points, number_of_draws, bandwidth, kernel_function)``"""
+        from . import posterior as P
+        from .matlab import MatlabError
+        R = _R()
+        if len(args) != 5:
+            raise MatlabError("Invalid call to kernel_density_estimate")
+        data = np.asarray(farr(args[0]), float)
+        if min(data.shape) > 1:
+            raise MatlabError("kernel_density_estimate:: data must be a one dimensional array.")
+        ng = float(farr(args[1]).ravel()[0])
+        n = int(round(float(farr(args[2]).ravel()[0])))
+        h = float(farr(args[3]).ravel()[0])
+        kern = self._kernel_name(args[4], "kernel_density_estimate")
+        if abs(np.log2(ng) - round(np.log2(ng))) > 1e-12:
+            raise MatlabError("kernel_density_estimate:: The number of grid points must be a power of 2.")
+        if n != data.size:
+            raise Unsupported("kernel_density_estimate with a number of draws other than the number of data", "function")
+        if kern.lower() not in P._KERNELS:
+            raise MatlabError("kernel_density_estimate: undefined kernel function")
+        x, f = P.kernel_density_estimate(data.ravel(order="F"), h, int(ng), kern)
+        return [R.col(x), R.col(f)][:max(nargout, 1)]
+
+    # ------------------------------------------------------------------------------------------ <fname>_prior_restrictions.m
+    def _attach_prior_restrictions(self, est):
+        """dynare_estimation_init.m: when ``<fname>_prior_restrictions.m`` exists, ``options_.prior_restrictions.status = 1`` and
+        ``dsge_likelihood`` (and ``dsge_conditional_likelihood_1``) subtract ``feval(routine, M_, dr, endo_steady_state,
+        exo_steady_state, exo_det_steady_state, options_, dataset_, dataset_info)`` from the objective.  The routine is an
+        interpreted m-file of the .mod folder.  ``non_linear_dsge_likelihood`` and ``dsge_var_likelihood`` do not call it
+        (Dynare ignores the file there), so the objective of those estimations is left as it is."""
+        R = _R()
+        name = f"{self.name}_prior_restrictions"
+        if name not in self.I.dir_files() or type(est).__name__ != "Estimation" or self.opt_flag("dsge_var"):
+            return
+        I = self.I
+        sc = I.base
+        dataset = self._dynare_object("dataset_")
+        info = self._dynare_object("dataset_info")
+
+        def routine(theta):
+            ss = est.state_space(theta)
+            M_ = self._set_all_parameters(theta, est, self.M_)
+            M_ = R.struct_set(M_, "params", R.col(np.asarray(ss["params"], float)))        # M_.params of dynare_resolve
+            oo = self.oo_
+            out = I.call(name, [M_, oo.get("dr", np.zeros((0, 0))), oo["steady_state"], oo["exo_steady_state"],
+                                oo.get("exo_det_steady_state", np.zeros((0, 0))), self.options_, dataset, info], 1, sc)
+            if not out:
+                raise R.ResultsError(f"{name}: the routine returned no value")
+            return float(np.ravel(farr(out[0]))[0])
+        est.prior_restrictions = routine
+        self.set_options("prior_restrictions.status", _F(1.0))
