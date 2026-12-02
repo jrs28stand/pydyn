@@ -362,3 +362,40 @@ not from pydyn's arithmetic; not traced further.
 The fminunc test compares the fminunc optimum (from x0 shifted by 0.05 sd) with Dynare's csminwel mode of another run: a
 different optimiser, so its tolerance is a stopping-rule tolerance, not a fidelity measure.
 
+
+
+## Round 7: closing items before the merge (work_fid)
+
+### The three OBC baseline tests
+
+`tests/test_obc_ho.py::test_matches_stored_baseline`, `::test_regions_match_stored_baseline`: in Octave mode the nk cubature
+paths moved (cub9 1.9e-5, cubD 3.4e-6, regions cases up to 4.3e-3); every other stored path agrees with the numpy path to 2e-15.
+Not a regime decision.  First divergence: OccBin's first-order rule P, Q of `reference/dynareobc_octave/nk_occ.mod` (2.0e-15 and
+4.3e-18).  Octave mode equals Dynare 7.2's `resol(0, ...)` with `order = 1` (what `occbin.solver` calls) bit for bit; the numpy
+path does not.  It reaches the conditional covariance of the cubature (`HigherOrderNews.conditional_root`; 1.2e-19 on entries
+of 5.6e-5), and `np.linalg.eigh` of it returns 2 of the 12 kept eigenvectors (the two smallest eigenvalues, well separated)
+with the opposite sign (columns equal up to sign to 5e-15).  An eigenvector's sign is arbitrary: over 300 random one-ulp
+perturbations of the covariance each of the 12 signs flips in 38-52% of the trials.  The Sobol set is not symmetric coordinate
+by coordinate, so the sign moves the cubature average.  Proof that nothing else differs: Octave mode with only those two
+columns negated reproduces the old (numpy-path) baselines to 5.6e-16 in all 10 nk cubature cases.  No reference decides the
+sign: DynareOBC's root (`ref_o2cub.mat`, Octave's `schur(.,'complex')`) has other signs than both modes on 8 of 12 columns,
+and Octave's `schur` on pydyn's covariance (equal to DynareOBC's to 3e-19) gives the same signs in both modes, different from
+DynareOBC's.  Baselines regenerated in Octave mode (`bench/obc_ho_bench.py baseline OUT [--regions] --impl after`); on the
+numpy path the nk cubature keys are not compared (note in the test).  A fixed sign rule (largest entry of each column
+positive) makes the two modes agree to 3e-14 everywhere, but it changes the calibrated scenarios of 10 other cubature tests
+(`test_obc_cubature_rule.py`, `test_obc_regime_ho.py`, the two-constraint test: e.g. zlb2 at level 7 then has no failing
+point), so it was not made; it is an option for the OBC code.
+
+`tests/test_obc_horizon_cause.py::test_horizon_max_gives_occbin_value` compared the news value at an extreme NKM vector with
+pydyn's own OccBin-method value on the numpy path (-210551.277947312, tolerance 1e-6).  Dynare 7.2's OccBin inversion filter
+under Octave (`occbin.IVF_posterior`, the code of `reference/r_occbin_estimation.m` at that vector; info 0, 66 s) gives
+-210551.27794666117.  pydyn's OccBin method: Octave mode -210551.2779466544 (6.8e-9 from Dynare), numpy path
+-210551.277947312 (6.5e-7).  News (horizon 80 and the regime formulation at 160, same value): Octave mode
+-210551.27794606285 (6.0e-7), numpy path -210551.27794770614 (1.0e-6).  At this vector the value is only defined to about
+1e-6: changing one parameter by one ulp (parameters 1, 4, 7, 9) moves the news value from Dynare's by -3.3e-7 .. +1.5e-6 and
+the OccBin value by -4.2e-7 .. +3.0e-7.  The test now compares with Dynare's value, tolerance 2e-6 (1e-11 relative, from the
+measured one-ulp spread).
+
+Every OBC/OccBin test (`tests/test_obc*.py`, `tests/test_occbin*.py`, including the comparisons with DynareOBC under Octave
+and with Dynare 7.2's OccBin, and the slow `test_posterior_mode_matches_dynare`) passes in Octave mode; the three tests above
+also pass on the numpy path.

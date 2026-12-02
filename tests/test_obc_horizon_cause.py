@@ -18,10 +18,15 @@ from pydyn.occbin import Occbin
 from pydyn.occbin_estimation import OccbinEstimation
 
 REF = Path(os.environ.get("PYDYN_REF", str(Path(__file__).resolve().parent.parent / "reference")))
-# an extreme NKM vector: OccBin's inversion filter gives -210551.277947312 (10 s); news at horizon 40 fails (code 304), horizon 80 gives the same value
+# an extreme NKM vector: OccBin's inversion filter gives a finite value; news at horizon 40 fails (code 304), horizon 80 gives the same value
 TH = np.array([114.66637644899114, 1.0892489266590764, 0.19766855658573093, 0.6874612608464392, 0.6985799052891387,
                0.46604253593794787, 0.005397842157745668, 0.0016956255944929521, 0.0021002683787342213])
-OCCBIN_LP = -210551.277947312
+# Dynare 7.2's OccBin inversion filter (occbin.IVF_posterior under Octave 8.4, info 0, 66 s; script of reference/r_occbin_estimation.m
+# at TH). pydyn's obc_method='occbin' gives it to 7e-9 in Octave mode (6.5e-7 on the numpy path, whose first-order rule differs from
+# Dynare's by 2e-15). The value is only defined to about 1e-6 in double precision: a one-ulp change of one parameter moves the news value
+# by up to 8.8e-7 and the OccBin value by up to 4.2e-7 (lp - Dynare over TH and four one-ulp neighbours: news -3.3e-7 .. +1.5e-6, OccBin
+# -4.2e-7 .. +3.0e-7), hence the tolerance. (Before: -210551.277947312, pydyn's OccBin value on the numpy path.)
+OCCBIN_LP = -210551.27794666117
 
 
 def _model(tmp, name):
@@ -65,7 +70,7 @@ def test_horizon_max_gives_occbin_value(nkm_est):
             e.obc_formulation, e.obc_horizon_max = form, hmax
             lp = e.log_posterior(TH)
             assert e.last_code == 0 and e.last_failure is None
-            assert lp == pytest.approx(OCCBIN_LP, abs=1e-6)
+            assert lp == pytest.approx(OCCBIN_LP, abs=2e-6)
             s = e.last_news_solver
             assert s.retries >= s.retried_ok > 0 and sum(s.causes.values()) == 0 and set(s._big) == big
         e.obc_formulation, e.obc_horizon_max = "auto", 80

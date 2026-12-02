@@ -117,9 +117,25 @@ def test_cubature_makes_agents_react_before_the_bound(nkm):
 
 
 # ---------------------------------------------------------------------------------------- performance work
+# How the two stored baselines were regenerated (Octave mode, the default: ``bench/obc_ho_bench.py baseline OUT [--regions] --impl after``).
+# They used to hold the paths of the numpy path (PYDYN_OCTAVE_EXACT=0). In Octave mode the nk cubature paths moved (up to 2e-5 for cub9,
+# 4e-3 for the regions cases); everything else stayed within 2e-15. Cause, traced: the only difference between the modes is OccBin's
+# first-order rule P, Q of nk_occ.mod (2e-15; Octave mode equals Dynare 7.2's resol(order=1) bit for bit, the numpy path does not).
+# It reaches the conditional covariance R R' (1e-19 on entries of 6e-5), and np.linalg.eigh(R R') then returns 2 of the 12 kept
+# eigenvectors (the two smallest) with the opposite sign: an eigenvector's sign is arbitrary, and a one-ulp random perturbation of that
+# covariance flips each of the 12 signs about half the time (300 trials). The Sobol set is not symmetric coordinate by coordinate, so
+# the sign moves the cubature average. Proof that nothing else differs: Octave mode with just those two columns negated reproduces the
+# old baselines to 5.6e-16 in all 10 nk cubature cases. No reference settles the sign: DynareOBC's root (reference/dynareobc_octave,
+# Octave's schur) agrees with neither mode's signs, and Octave's schur on pydyn's covariance (equal to DynareOBC's to 3e-19) gives yet
+# other signs. On the numpy path the nk cubature cases are therefore not compared.
+def _sign_dependent(k):
+    from pydyn import reflapack
+    return not reflapack.exact() and k.startswith("nk_") and ("_cub" in k or "_L" in k)
+
+
 def test_matches_stored_baseline():
-    """Paths equal those of the unperturbed prototype (commit f173780) stored in tests/data/obc_ho_baseline.npz
-    (made by ``bench/obc_ho_bench.py baseline`` with the unmodified code): nk and nkm, orders 1 and 2, cubature at
+    """Paths equal those stored in tests/data/obc_ho_baseline.npz (made by ``bench/obc_ho_bench.py baseline``; first from the
+    unperturbed prototype, commit f173780; regenerated in Octave mode, see the note above): nk and nkm, orders 1 and 2, cubature at
     qmc_level 9 and the default."""
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "bench"))
@@ -128,6 +144,8 @@ def test_matches_stored_baseline():
     new = b.paths("after")
     assert set(new) == set(base.files)
     for k in base.files:
+        if _sign_dependent(k):
+            continue
         np.testing.assert_allclose(new[k], base[k], rtol=0, atol=1e-13, err_msg=k)
 
 
@@ -148,7 +166,8 @@ def test_precomputed_gap_equals_expected_path(nkm):
 
 def test_regions_match_stored_baseline():
     """regions='all' and regions=k (levels 9; both models) against paths of the code before the batch solver
-    (tests/data/obc_ho_regions_baseline.npz, ``bench/obc_ho_bench.py baseline --regions``)."""
+    (tests/data/obc_ho_regions_baseline.npz, ``bench/obc_ho_bench.py baseline --regions``; regenerated in Octave mode, see the note
+    above test_matches_stored_baseline)."""
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "bench"))
     import obc_ho_bench as b
@@ -156,6 +175,8 @@ def test_regions_match_stored_baseline():
     new = b.rpaths("after", prefix="L9")
     assert new and all(k in base.files for k in new)
     for k in new:
+        if _sign_dependent(k):
+            continue
         np.testing.assert_allclose(new[k], base[k], rtol=0, atol=1e-12, err_msg=k)
     assert any("rall" in k for k in new)
 
