@@ -123,7 +123,7 @@ def test_newrat_on_dsge_likelihood_matches_dynare(tmp_path, mod, n_same):
     if mod == "post_nk":
         assert abs(r["f"] - R["fh"]) < 1e-5
         sd = np.sqrt(np.diag(np.linalg.inv(loadmat(REF / f"{mod}_mode.mat", squeeze_me=True)["hh"])))
-        assert np.max(np.abs(r["x"] - R["xh"]) / sd) < 0.005  # 0.0027 sd since the objective rounds as Octave's (noise-limited)
+        assert np.max(np.abs(r["x"] - R["xh"]) / sd) < 0.002
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             mode = est.mode(mode_compute=5)                    # through Estimation.mode
