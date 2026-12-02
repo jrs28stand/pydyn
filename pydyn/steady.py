@@ -1214,12 +1214,13 @@ class DynareSolveError(ArithmeticError):
     handles it, otherwise the run stops."""
 
 
-def _lnsrch1(func, xold, fold, g, p, stpmax, tolx):
-    """matlab/optimization/lnsrch1.m with ``j1 = j2 = 1:n``: returns ``(x, f, fvec, check)``. As in Dynare, after a failed
-    search ``x`` is the last trial point, not ``xold``."""
+def _lnsrch1(func, xold, fold, g, p, stpmax, tolx, j1=None, j2=None):
+    """matlab/optimization/lnsrch1.m (``j1``, ``j2``: the equations and unknowns of the block, 0-based; default all): returns
+    ``(x, f, fvec, check)``. As in Dynare, after a failed search ``x`` is the last trial point, not ``xold``."""
     alf, alam = 1e-4, np.float64(1.0)
     x = np.array(xold, float)
-    nn = len(xold)
+    j2 = np.arange(len(xold)) if j2 is None else np.asarray(j2, int)
+    nn = len(j2)
     p = np.array(p, float)
     summ = np.sqrt(p @ p)
     if not np.isfinite(summ):
@@ -1228,7 +1229,7 @@ def _lnsrch1(func, xold, fold, g, p, stpmax, tolx):
     if summ > stpmax:
         p = p * stpmax / summ
     slope = g @ p
-    test = np.max(np.abs(p) / np.maximum(np.abs(xold), 1.0)) if nn else 0.0
+    test = np.max(np.abs(p) / np.maximum(np.abs(xold[j2]), 1.0)) if nn else 0.0
     alamin = tolx / test if test != 0 else np.inf
     if alamin > 0.1:
         alamin = 0.1
@@ -1238,8 +1239,10 @@ def _lnsrch1(func, xold, fold, g, p, stpmax, tolx):
         if alam < alamin:
             return x, f, fvec, 1
         x = np.array(xold, float)
-        x = xold + alam * p
+        x[j2] = xold[j2] + alam * p
         fvec = np.asarray(func(x)[0], float)
+        if j1 is not None:
+            fvec = fvec[j1]
         f = 0.5 * (fvec @ fvec)
         if np.any(np.isnan(fvec)):
             alam = alam / 2
@@ -1267,16 +1270,19 @@ def _lnsrch1(func, xold, fold, g, p, stpmax, tolx):
             alam = max(tmplam, 0.1 * alam) if not np.isnan(tmplam) else 0.1 * alam      # Octave's max ignores NaN
 
 
-def _solve1(fun, x, tolf, tolx, maxit):
-    """matlab/optimization/solve1.m (``solve_algo`` 1, 2 and 12) with the analytic Jacobian and ``j1 = j2 = 1:n``: Newton's
+def _solve1(fun, x, tolf, tolx, maxit, j1=None, j2=None):
+    """matlab/optimization/solve1.m (``solve_algo`` 1, 2 and 12) with the analytic Jacobian (``j1``, ``j2``: the equations and
+    unknowns of the block, 0-based; default all): Newton's
     method with the line search of lnsrch1 (a Levenberg-Marquardt direction when the Jacobian is nearly singular).
     ``fun(x)`` returns the residuals and the Jacobian. Returns ``(x, errorflag, errorcode)``. The reciprocal condition number
     of the Jacobian is the exact 1-norm one (Octave: ``rcond`` for a full, ``1/condest`` for a sparse matrix, estimates of it;
     only the comparison with sqrt(eps) uses it)."""
     x = np.array(x, float)
-    nn = len(x)
+    j1 = np.arange(len(x)) if j1 is None else np.asarray(j1, int)
+    j2 = np.arange(len(x)) if j2 is None else np.asarray(j2, int)
+    nn = len(j1)
     stpmx = 100.0
-    fvec = np.asarray(fun(x)[0], float)
+    fvec = np.asarray(fun(x)[0], float)[j1]
     if not np.all(np.isfinite(fvec)):
         return x, True, 0
     f = 0.5 * (fvec @ fvec)
@@ -1286,7 +1292,7 @@ def _solve1(fun, x, tolf, tolx, maxit):
     errorflag = False
     for _ in range(int(maxit)):
         fvec, fjac = fun(x)
-        fvec, fjac = np.asarray(fvec, float), np.asarray(fjac, float)
+        fvec, fjac = np.asarray(fvec, float)[j1], np.asarray(fjac, float)[np.ix_(j1, j2)]
         g = fjac.T @ fvec
         with np.errstate(all="ignore"):
             try:
@@ -1308,13 +1314,13 @@ def _solve1(fun, x, tolf, tolx, maxit):
                 except np.linalg.LinAlgError:
                     p = np.full(nn, np.inf)
         xold, fold = x, f
-        x, f, fvec, lnsearchflag = _lnsrch1(fun, xold, fold, g, p, stpmax, tolx)
+        x, f, fvec, lnsearchflag = _lnsrch1(fun, xold, fold, g, p, stpmax, tolx, j1, j2)
         if lnsearchflag:
             errorflag = True
             den = max(f, 0.5 * nn)
-            scale = max(np.max(np.abs(x)) if nn else 0.0, 1.0)          # max([abs(x') ones(1,nn)]) is a scalar
+            scale = max(np.max(np.abs(x[j2])) if nn else 0.0, 1.0)          # max([abs(x(j2)') ones(1,nn)]) is a scalar
             if np.max(np.abs(g) * scale) / den < tolx:
-                if np.max(np.abs(x - xold) / scale) < tolx:
+                if np.max(np.abs(x[j2] - xold[j2]) / scale) < tolx:
                     return x, True, 3
             else:
                 return x, True, 4
@@ -1359,7 +1365,10 @@ def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=
         if solve_algo in (1, 12):                    # solve1.m on the whole system
             x, err, _ = _solve1(fun, x, tolf, tolx, maxit)
             return x, err, restarted
-        if solve_algo == 4:
+        if solve_algo in (2, 4):
+            # solve_algo=2 is solve_algo=4 with solve1.m (Newton with a line search) in place of trust_region.m
+            solver = ((lambda f_, x_, j1_, j2_: _solve1(f_, x_, tolf, tolx, maxit, j1_, j2_)) if solve_algo == 2 else
+                      (lambda f_, x_, j1_, j2_: _trust_region(f_, x_, j1_, j2_, tolf, tolx, maxit, factor)))
             # [j1, j2, r, s] = dmperm(fjac), blocks from the last to the first. As in dynare_solve.m
             # the indices j = r(i):r(i+1)-1 select the rows j1(j) AND the columns j2(j), although
             # the columns of block i are j2(s(i):s(i+1)-1): when the Jacobian is structurally
@@ -1377,7 +1386,7 @@ def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=
                         err = False
                         continue
                 if blockcolumns >= blocklength:
-                    x, err, _ = _trust_region(fun, x, j1[j], j2[j], tolf, tolx, maxit, factor)
+                    x, err, _ = solver(fun, x, j1[j], j2[j])
                 else:                                                # "non-square block" error
                     err = True
                 if err:
@@ -1385,7 +1394,7 @@ def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=
             fvec = fun(x)[0]
             if not np.max(np.abs(fvec)) > tolf:
                 return x, False, restarted
-            x, err, _ = _trust_region(fun, x, allidx, allidx, tolf, tolx, maxit, factor)
+            x, err, _ = solver(fun, x, allidx, allidx)
             return x, err, restarted
         if solve_algo in (13, 14):
             blocks = _dm_blocks(fjac) if solve_algo == 13 else None
@@ -1412,4 +1421,4 @@ def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=
 
 
 #: values of solve_algo that pydyn runs as Dynare does
-PORTED_SOLVE_ALGOS = (4, 9, 13, 14)
+PORTED_SOLVE_ALGOS = (2, 4, 9, 13, 14)

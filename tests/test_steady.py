@@ -100,13 +100,12 @@ def test_solve_algo_runs_dynare_trust_region(tmp_path):
 
 def test_other_solve_algo_values(tmp_path):
     """solve_algo values pydyn has not ported: its own search, silently when Newton's method from the
-    same guess reaches the same root (Dynare's solve_algo=2 stops at 28.348417798, the same root
-    within its tolerance), with a warning otherwise."""
+    same guess reaches the same root, with a warning otherwise.  (solve_algo=2 was ported in pass rf5: it runs Dynare's
+    solve1.m and stops where Dynare does, k = 28.348417798, with the residual of 1.9e-8 that Dynare accepts.)"""
     m = build(tmp_path, RBC % "initval; k = 20; c = 1.5; y = 2.5; end;\nsteady(solve_algo=2);")
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
+    with pytest.warns(UserWarning, match="steady state accepted with max"):
         ys, _ = pydyn.steady_state(m)
-    np.testing.assert_allclose(ys[2], 28.348417798467448, rtol=1e-6)
+    np.testing.assert_allclose(ys[2], 28.348417798467448, rtol=1e-10)
     # Newton from a guess far away does not converge: the root cannot be confirmed
     m2 = build(tmp_path, RBC % "initval; k = 900; c = 0.1; y = 0.1; end;\nsteady(solve_algo=3);", "m2")
     with pytest.warns(UserWarning, match="solve_algo=3"):
