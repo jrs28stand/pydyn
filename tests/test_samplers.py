@@ -46,7 +46,8 @@ def load(tmp_path_factory):
     made = {}
 
     def _load(case, **options):
-        key = (case, tuple(sorted(options.items())))
+        from pydyn import reflapack
+        key = (case, tuple(sorted(options.items())), reflapack.exact())      # no cached solution shared between the two modes
         if key not in made:
             mod = MOD[case]
             sub = work / f"case{case}_{len(made)}"
@@ -288,7 +289,8 @@ def test_multimodal_slice_matches_dynare(load):
 
 
 # ------------------------------------------------------------------ TaRB
-@pytest.mark.parametrize("case", [13, 14])
+@pytest.mark.octave_exact          # the restored #36 tolerances hold with Octave's arithmetic only (default path, CASE 14: proposals
+@pytest.mark.parametrize("case", [13, 14])          # 3.3e-5 apart and 2 of 16 blocks with Octave's evaluation count)
 def test_tarb_blocks_match_dynare(load, case):
     """Every TaRB block of Dynare's run (CASE 13: smp_nk, 4 iterations, 15 blocks; CASE 14: smp_schorfheide with a
     Student proposal and new_block_probability 0.5) replayed from Dynare's state: the current draw and the states of

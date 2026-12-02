@@ -90,6 +90,35 @@ Run: `PYDYN_REQUIRE_KORDER=1 DYNARE_PREPROCESSOR=/path/to/dynare-preprocessor py
 library has not been built; the test header says which applies)
 (set `PYDYN_EXAMPLES` to Dynare's `examples` folder).
 
+## Two arithmetic modes
+
+pydyn computes on one of two paths. The results are the same up to rounding; they differ in which rounding.
+
+- **Default: the numpy path** (`PYDYN_OCTAVE_EXACT` unset or `0`). Linear algebra by numpy/scipy (OpenBLAS: blocked kernels
+  with fused multiply-adds), numpy's vectorised `log`/`exp`, scipy's special functions. Faster; this is what users run.
+- **Octave mode** (`PYDYN_OCTAVE_EXACT=1`, `pydyn.dynare(..., octave_exact=True)`, `pydyn.reflapack.set_exact(True)` or
+  `with pydyn.reflapack.octave_exact(): ...`). Octave 8.4's arithmetic, operation for operation: the netlib reference
+  BLAS/LAPACK that Octave links (loaded by `pydyn/reflapack.py`; refused if the system library is OpenBLAS/MKL/BLIS/ATLAS),
+  Octave's operator dispatch (`mtimes`, `mldivide`'s matrix-type probe, `inv`, `chol`, `schur`, ...), the C library's
+  `log`/`exp`/`lgamma`/`tgamma`, and Dynare's m-code evaluation order (`dyn_first_order_solver.m`, `lyapunov_symm.m`, the
+  Kalman filters, newrat, TaRB, ...). It is the testing device for bit-for-bit comparison with Dynare 7.2 under Octave 8.4:
+  `tools/accept_pydyn.py` runs in it by default (each result's json records `"octave_exact"`; `--numpy-path` turns it off)
+  and the tests marked `octave_exact` switch it on. Without the reference libraries the numpy path is used (with a warning
+  when Octave mode was requested). MATLAB itself (MKL) would differ from Octave in the same way the default path does.
+
+Size of the differences on the default path, against Octave 8.4 (measured on the objective calls Octave's own newrat run makes,
+`reference/nr_post_nk.mat`, `nr_post_schorfheide.mat`): one log-posterior evaluation agrees to a relative 3e-16 (median;
+post_nk, max 2e-14) and 4e-14 (post_schorfheide; up to 4e-3 at extreme line-search trial points such as a shock standard
+deviation of 533, where the filter is ill-conditioned); in Octave mode all 822 values are bit-for-bit Octave's. Optimisers
+and samplers amplify these differences: finite-difference gradients and Hessians, line searches and accept/reject decisions
+turn last-bit differences into different iterates, so an optimiser's end point typically differs from Octave's by 1e-7 to
+1e-3 relative (median 7e-5 over the 67 acceptance files where it was measured; each end point is as good a mode within the
+optimiser's tolerance), and a Metropolis-Hastings chain follows another path after the first decision that falls the
+other way (posterior statistics then agree only to Monte Carlo error). In Octave mode the runs of the traced files
+(newrat on post_nk: 1324 calls, TaRB, MH_recover, particle filters) are Octave's call for call. Speed: Octave mode costs
+about 20-35% per likelihood evaluation (fs2000 1.09 -> 1.38 ms, post_nk 0.98 -> 1.32 ms, post_schorfheide 1.11 -> 1.33 ms;
+docs/WRONGS_NOTES.md, round 6) and 10-35% on whole estimation files.
+
 ## Working after the model is loaded
 
 The model is loaded once; everything afterwards is ordinary Python, so an external loop needs no

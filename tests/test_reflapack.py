@@ -20,7 +20,7 @@ from pydyn.priors import weibull_specification
 from pydyn import _ckernel
 
 DATA = Path(__file__).parent / "data"
-pytestmark = pytest.mark.skipif(not rl.available(), reason="no reference BLAS/LAPACK (Octave's) on this system")
+pytestmark = [pytest.mark.skipif(not rl.available(), reason="no reference BLAS/LAPACK (Octave's) on this system"), pytest.mark.octave_exact]
 
 
 @pytest.fixture(scope="module")

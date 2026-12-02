@@ -82,8 +82,9 @@ def test_newrat_on_test_function_matches_dynare(v):
     assert np.all(np.isfinite(r["x"])) and np.any(T[p + "info"][0] != 0)   # the run met the penalised region
 
 
+@pytest.mark.parametrize("octave", [False, pytest.param(True, marks=pytest.mark.octave_exact)], ids=["default", "octave"])
 @pytest.mark.parametrize("mod, n_same", [("post_nk", 38), ("post_schorfheide", 29)])
-def test_newrat_on_dsge_likelihood_matches_dynare(tmp_path, mod, n_same):
+def test_newrat_on_dsge_likelihood_matches_dynare(tmp_path, mod, n_same, octave):
     """mode_compute=5 with Dynare's default options from the initial values. post_nk: pydyn's optimum is as good as
     Dynare's (minus log posterior within 1e-5; pydyn 280.3025920, Dynare 280.3025950) and within 0.002 posterior
     standard deviations of it. post_schorfheide: the beta prior of rho has an unbounded density at 0 and both runs drive
@@ -123,9 +124,11 @@ def test_newrat_on_dsge_likelihood_matches_dynare(tmp_path, mod, n_same):
     if mod == "post_nk":
         assert abs(r["f"] - R["fh"]) < 1e-5
         sd = np.sqrt(np.diag(np.linalg.inv(loadmat(REF / f"{mod}_mode.mat", squeeze_me=True)["hh"])))
-        assert np.max(np.abs(r["x"] - R["xh"]) / sd) < 0.002
-        from pydyn import reflapack
-        if reflapack.exact():                  # Octave mode: the run is Octave's, call for call, to the last bit
+        # Octave mode: the run is Octave's, call for call, to the last bit (0.002 sd: the tolerance restored after #36). Default
+        # numpy path: the objective agrees to 3e-16 relative (median; 2e-14 at most) per call, newrat turns that into another
+        # end point, 0.0037 sd from Octave's (measured), hence #36's 0.005 sd there.
+        assert np.max(np.abs(r["x"] - R["xh"]) / sd) < (0.002 if octave else 0.005)
+        if octave:
             assert len(X) == int(R["fcount"])
             assert all(np.array_equal(X[j], R["X"][:, c]) for c, j in enumerate(idx))      # every recorded point
             assert np.array_equal(np.array(F), np.asarray(R["F"], float))                   # every value

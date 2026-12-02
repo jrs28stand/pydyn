@@ -227,8 +227,8 @@ elementwise), `mldivide` (`Matrix::solve`: Octave's matrix-type probe; `dtrtrs`;
 `dgecon`; least squares (`dgelsd`) only after an exact zero pivot: checked in Octave, a merely near-singular matrix keeps
 the LU solution), `rcond`, `inv`, `chol`, `qr` (full Q), `schur` (`dgeesx`, `lwork = 8n`), `ordschur` (`dtrsen`), `ordeig`
 (the m-file, complex divisions as libgcc's `__divdc3`), Dynare's `mjdgges`, and elementwise `log`/`exp`/`lgamma`/`tgamma`
-of the C library.  `reflapack.exact()` is true when the libraries are available and `PYDYN_OCTAVE_EXACT` is not `0`
-(default: on).  Without the libraries every caller keeps its previous numpy/scipy path.  Ported on top of it:
+of the C library.  `reflapack.exact()` is true when the libraries are available and Octave mode is on (`PYDYN_OCTAVE_EXACT=1`; the
+default was on during this round and is OFF since round 7, Jacob's decision: see "The two modes" below).  Without the libraries every caller keeps its previous numpy/scipy path.  Ported on top of it:
 * `perturbation.solve_first_order_octave`: `dyn_first_order_solver.m` statement for statement (all first-order callers
   through `solve_linear_re` when a lead/lag incidence is given; the cycle/logarithmic reductions keep their path);
 * `kalman.lyapunov_symm_octave` (compiled back substitution `pydyn_lyap_loop` in `_ckernels/octave_la.c`, calling the
@@ -328,8 +328,22 @@ One objective call (dsge_likelihood): fs2000 1.09 -> 1.38 ms (+27%), post_nk 0.9
 3.0 ms).  Whole files (one core free, the other running the sweep): estimation/MH_recover/fs2000_recover 11.2-12.8 s ->
 12.3-12.4 s, optimizers/fs2000_5 13-14.7 s -> 17.5-18.7 s, estimation/fs2000_initialize_from_calib 9.0-9.4 s -> 10.7-11.0 s.
 The remaining cost is the Python-level ctypes calls of dyn_first_order_solver (about 25 per solution); a compiled solver
-would remove most of it.  The switch is `PYDYN_OCTAVE_EXACT` (default on; `0` restores the numpy/scipy path, which is also
-used when the reference BLAS/LAPACK cannot be loaded).
+would remove most of it.  The switch is `PYDYN_OCTAVE_EXACT` (default off since round 7; `1` turns Octave mode on; the numpy/scipy path is
+also used when the reference BLAS/LAPACK cannot be loaded).
+
+### The two modes (decided after this round)
+
+Default: the numpy/OpenBLAS path, for users (faster, "essentially identical"; MATLAB with MKL would differ from Octave in the
+same way). Octave mode: the testing device for bit-for-bit comparisons with Dynare 7.2 under Octave 8.4; on with
+`PYDYN_OCTAVE_EXACT=1`, `pydyn.dynare(..., octave_exact=True)`, `pydyn.reflapack.set_exact(True)` or the context manager
+`pydyn.reflapack.octave_exact()`. `tools/accept_pydyn.py` runs in Octave mode unless `--numpy-path`, and records
+`"octave_exact"` in every result json. Tests that assert Octave exactness carry `@pytest.mark.octave_exact`
+(tests/conftest.py switches the mode on for them, module-wide when it is the module's mark). Typical differences of the
+default path against Octave (Octave's own newrat calls on post_nk and post_schorfheide, 822 objective values): per call 3e-16
+and 4e-14 relative (medians; max 2e-14 on post_nk, 4e-3 at an extreme line-search point of post_schorfheide with a shock
+standard deviation of 533); after an optimiser, end points 1e-7 to 1e-3 relative (median 7e-5 over 67 acceptance files);
+after an MCMC, different chains (agreement to Monte Carlo error). Octave mode: all 822 values bit-equal. README, "Two
+arithmetic modes".
 
 ### Tests
 
@@ -377,14 +391,17 @@ of 5.6e-5), and `np.linalg.eigh` of it returns 2 of the 12 kept eigenvectors (th
 with the opposite sign (columns equal up to sign to 5e-15).  An eigenvector's sign is arbitrary: over 300 random one-ulp
 perturbations of the covariance each of the 12 signs flips in 38-52% of the trials.  The Sobol set is not symmetric coordinate
 by coordinate, so the sign moves the cubature average.  Proof that nothing else differs: Octave mode with only those two
-columns negated reproduces the old (numpy-path) baselines to 5.6e-16 in all 10 nk cubature cases.  No reference decides the
+columns negated reproduces the stored (numpy-path) baselines to 5.6e-16 in all 10 nk cubature cases.  No reference decides the
 sign: DynareOBC's root (`ref_o2cub.mat`, Octave's `schur(.,'complex')`) has other signs than both modes on 8 of 12 columns,
 and Octave's `schur` on pydyn's covariance (equal to DynareOBC's to 3e-19) gives the same signs in both modes, different from
-DynareOBC's.  Baselines regenerated in Octave mode (`bench/obc_ho_bench.py baseline OUT [--regions] --impl after`); on the
-numpy path the nk cubature keys are not compared (note in the test).  A fixed sign rule (largest entry of each column
-positive) makes the two modes agree to 3e-14 everywhere, but it changes the calibrated scenarios of 10 other cubature tests
-(`test_obc_cubature_rule.py`, `test_obc_regime_ho.py`, the two-constraint test: e.g. zlb2 at level 7 then has no failing
-point), so it was not made; it is an option for the OBC code.
+DynareOBC's.  With the default back to the numpy path (Jacob's decision, below) the stored baselines are kept as they were and
+pass; the proof is the new Octave-mode test `test_obc_ho.py::test_octave_mode_moves_only_two_root_signs` (P differs in the
+last bits only, the roots are equal up to column signs to 1e-15, exactly two columns flipped, and with the default path's
+signs the Octave-mode paths of cub9 and L9r2 equal the stored baselines to 1e-13).  A fixed sign rule (largest entry of each
+column positive) would make the two modes agree to 3e-14 everywhere, but it changes the calibrated scenarios of 10 other
+cubature tests (`test_obc_cubature_rule.py`, `test_obc_regime_ho.py`, the two-constraint test: e.g. zlb2 at level 7 then has
+no failing point), so it was not made; it is an option for the OBC code (results would then no longer depend on the LAPACK
+build's eigenvector signs).
 
 `tests/test_obc_horizon_cause.py::test_horizon_max_gives_occbin_value` compared the news value at an extreme NKM vector with
 pydyn's own OccBin-method value on the numpy path (-210551.277947312, tolerance 1e-6).  Dynare 7.2's OccBin inversion filter
@@ -399,3 +416,27 @@ measured one-ulp spread).
 Every OBC/OccBin test (`tests/test_obc*.py`, `tests/test_occbin*.py`, including the comparisons with DynareOBC under Octave
 and with Dynare 7.2's OccBin, and the slow `test_posterior_mode_matches_dynare`) passes in Octave mode; the three tests above
 also pass on the numpy path.
+
+### Three partial -> wrong files of round 6, traced
+
+* dates/dseries_interact (and the variances of smoother2histval/fs2000_smooth_stoch_simul): `mh_replic=2` leaves one kept
+  draw. Dynare's `posterior_moments.m`/`pm3.m` call Octave's `var`, which returns 0 for one observation (NaN only for a NaN/Inf
+  one); pydyn returned NaN (N - 1 = 0). Fixed (`posterior._octave_var`): the file now matches.
+* smoother2histval/fs2000_smooth_stoch_simul: the remaining fields, `posterior.metropolis.mean` (Octave: a scalar, 3.40905 =
+  the sum of the nine parameters of the one kept draw) and `.Variance`, are Dynare's GetPosteriorMeanVariance bug (already
+  corrected by pydyn, README "Dynare bugs pydyn corrects"). `replicate_dynare_bugs` now also keeps the mean scalar (Dynare starts
+  from the scalar 0); with it the whole file matches. accept_known: Dynare bug corrected.
+
+### Default mode and tests (Jacob's decision, 11:43)
+
+`PYDYN_OCTAVE_EXACT` defaults to off (section "The two modes" of round 6, README "Two arithmetic modes"). Tests in Octave mode
+(`@pytest.mark.octave_exact`, tests/conftest.py): tests/test_reflapack.py (module), `test_newrat_on_dsge_likelihood_matches_dynare`
+`[*-octave]` (call for call, 0.002 sd), `test_samplers.py::test_tarb_blocks_match_dynare` (restored rtol 2e-5 and 25% of the
+blocks: on the default path CASE 14 has proposals 3.3e-5 apart and 2 of 16 blocks with Octave's evaluation count, below even
+#36's 15%), `test_results.py` case cf_mh (40 draws; on the default path the chain decides other accepts after a few draws, and
+with 9 distinct points among 28 kept draws ModifiedHarmonicMean is NaN, as marginal_density.m's chol/catch gives), and the new
+`test_obc_ho.py::test_octave_mode_moves_only_two_root_signs`. On the default path: `test_newrat_on_dsge_likelihood_matches_dynare`
+`[*-default]` with #36's 0.005 sd (measured 0.0037), the fminunc 5e-3 and fig_est1 (no ulp merge) restored tolerances (both hold
+on the default path), everything else. Note: some round-6 changes are not mode-gated (evaluation order of `Sigma_e`/`H`,
+`pow` for `stderr^2`, `data - (constant + trend)`, the prefilter mean, Octave's `var` for one draw): they cost nothing and
+apply on both paths.

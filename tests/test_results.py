@@ -141,6 +141,13 @@ def _diff(ref, ours, path, out, tol):
         out.append((path, f"value, max abs {np.nanmax(d[bad]):.3g}"))
 
 
+# cf_mh: 40 Metropolis draws (the restored #36 setting) agree with Octave's only with Octave's arithmetic (pydyn.reflapack): on
+# the default numpy path the chain takes other accept/reject decisions after a few draws (in that run 9 distinct points among
+# the 28 kept draws, a rank-8 covariance, so ModifiedHarmonicMean is NaN, as marginal_density.m's chol/catch gives for such draws).
+from pydyn import reflapack as _rl  # noqa: E402
+OCTAVE_CASES = {"cf_mh"}
+
+
 @pytest.fixture(scope="module")
 def runs(tmp_path_factory):
     d = tmp_path_factory.mktemp("oo")
@@ -152,13 +159,15 @@ def runs(tmp_path_factory):
             shutil.copy(REF.parent / "est_nk_data.m", d / "est_nk_data.m")
         for aux in REF.glob(f"{c}_*.mat"):                          # a mode file, a jumping covariance
             shutil.copy(aux, d / aux.name)
-        out[c] = pydyn.dynare(d / f"{c}.mod")
+        out[c] = pydyn.dynare(d / f"{c}.mod", octave_exact=True if c in OCTAVE_CASES and _rl.available() else None)
     return out
 
 
 @pytest.mark.parametrize("case", CASES)
 @pytest.mark.parametrize("var", ["oo_", "M_"])
 def test_against_octave(runs, case, var):
+    if case in OCTAVE_CASES and not _rl.available():
+        pytest.skip("Octave mode needed (reference BLAS/LAPACK not available)")
     ref = loadmat(REF / f"{case}.mat", struct_as_record=True)[var]
     out = []
     # simulated paths agree to the steady-state tolerance (Dynare stops its Newton iterations at 1e-5)
