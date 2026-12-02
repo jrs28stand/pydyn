@@ -1664,7 +1664,14 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
     def st_evaluate_planner_objective(self, st):
         from .optimal_policy import evaluate_planner_objective, OptimalPolicyError
         R = _R()
+        if st.get("options"):
+            self._refresh_options(st)          # options_.ramsey.periods / drop are written before the call, and stay
         self.pull()
+        # get_initial_state reads M_.endo_histval as it stands when the statement runs (not the file's last histval block)
+        hv = self.M_.get("endo_histval")
+        hv = np.asarray(farr(hv), float) if isinstance(hv, np.ndarray) and hv.size else np.zeros(0)
+        if hv.ndim == 2 and hv.shape[1] > 1:
+            hv = hv[:, -1]
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
@@ -1680,7 +1687,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     dr = self._k_order_dr_for_welfare(order)
                     kw = dict(dr=dr, rng=self.rng, periods=int(self.opt("ramsey.periods", 10000)),
                               drop=int(self.opt("ramsey.drop", 1000)), pruning=self.opt_flag("pruning"))
-                pv = evaluate_planner_objective(self.model, order=order, u=u0, **kw)
+                pv = evaluate_planner_objective(self.model, order=order, u=u0, histval=hv.ravel(), **kw)
         except (OptimalPolicyError, NotImplementedError, ValueError) as exc:
             raise R.ResultsError(f"evaluate_planner_objective: {exc}") from None
         out = R.rstruct("oo_.planner_objective_value")

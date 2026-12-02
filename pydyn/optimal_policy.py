@@ -567,6 +567,8 @@ def _initial_state(model, ys, dr, nstatic, nspred, histval=None, u=None):
     y_ss = np.array(ys, float)
     y_0 = np.zeros(model.n_endo)
     hv = _histval_vector(model, mult) if histval is None else np.asarray(histval, float)
+    if hv is not None and hv.size == 0:          # an empty M_.endo_histval: no histval
+        hv = None
     if hv is not None:
         y_ss[non_mult] = hv[non_mult]
         y_0[non_mult] = hv[non_mult]
@@ -612,7 +614,8 @@ def evaluate_planner_objective(model, dr=None, order=None, u=None, histval=None,
     default a fresh Octave stream in its initial state). ``u`` is the shock vector of the first period of the conditional welfare: Dynare takes
     ``oo_.exo_simul(1,:)``, which is the first *simulated* shock when ``stoch_simul`` ran with
     ``periods > 0``, else the exogenous steady state (the default here), or the deterministic shocks of
-    period 1. ``histval`` (default: the .mod file's last ``histval`` block) sets the initial state.
+    period 1. ``histval`` (default: the .mod file's last ``histval`` block; an empty array: none) sets the initial
+    state.
 
     Unconditional welfare is ``E[U]/(1-beta)``; conditional welfare starts from the deterministic
     steady state (or ``histval``), under Ramsey policy with the multipliers at their steady state and
