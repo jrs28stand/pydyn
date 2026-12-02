@@ -752,7 +752,7 @@ class _Core(CommandsMixin):
     def push(self):
         """The model's calibration into M_ (after a statement that may have changed it)."""
         m = self.model
-        self.set_M("params", col(m.params))
+        self.set_M("params", col(m.params) if len(m.params) else np.full((0, 1), np.nan))      # NaN(0, 1) of the driver
         S = mat(m.Sigma_e)
         self.set_M("Sigma_e", S)
         self.set_M("Correlation_matrix", mat(m.Correlation_matrix))

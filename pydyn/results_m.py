@@ -49,7 +49,7 @@ def build_M(model, mod_name: str) -> Struct:
     M["fname"] = mod_name
     M["dynare_version"] = "7.2"
     M["dname"] = mod_name
-    M["params"] = col(np.full(len(model.param_names), np.nan))
+    M["params"] = col(np.full(len(model.param_names), np.nan)) if model.param_names else np.full((0, 1), np.nan)      # driver: NaN(0, 1)
     M["endo_histval"] = empty()
     M["exo_histval"] = empty()
     M["Correlation_matrix"] = mat(np.eye(nx)) if nx else empty()
