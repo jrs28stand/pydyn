@@ -11,15 +11,15 @@
 # GNU General Public License (file LICENSE) for details.
 """The stochastic extended path with the full tree of future innovations (``options_.ep.stochastic.algo = 0``) or the sparse tree
 (``algo = 1``, ``ep_problem_1.m``), the integration rules ``Tensor-Gaussian-Quadrature``, ``Unscented`` and ``Stroud-Cubature-3/5``
-(``cubature_with_gaussian_weight.m``) and the hybrid correction of the last integrated period (``hybrid_order`` 2 and 3).
+(``cubature_with_gaussian_weight.m``) and the hybrid correction of the last integrated period (``hybrid_order``: ``0.5*ghs2`` of the
+order-2 rule, ``g_0`` of the k-order rule above 2).
 
 For ``order = k`` the shocks of the ``k`` first periods ahead are integrated over a tree of ``nnodes`` branches per period; later
 periods are perfect foresight with the shocks at their mean.  The stacked system is the one of ``ep_problem_0.m``, assembled here
 with the same index bookkeeping (the unknowns are the endogenous variables of the nodes of the tree in the order Dynare uses), and
 solved with the trust region of ``dynare_solve`` (``solve_algo = 9``).
 
-Not implemented (refused by the caller): ``hybrid_order`` above 3 (it needs the order-4 perturbation solution), models whose
-maximum lag or lead differs from one.
+Not implemented (refused by the caller): models whose maximum lag or lead differs from one.
 """
 from __future__ import annotations
 
