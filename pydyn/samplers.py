@@ -434,6 +434,9 @@ def prior_draw(prior, lb, ub, r, gen=None) -> np.ndarray:
     """One draw from the priors truncated to [lb, ub] (``@dprior/draw.m``): uniform priors from ``r.rand``, normal
     priors from ``r.randn`` (Dynare's numbers with an :class:`~pydyn.octave_rng.OctaveRandom`), the others from the numpy
     generator ``gen`` (Octave's ``randg``/``rande`` are not seeded by Dynare, so these cannot be reproduced)."""
+    from . import prior_sampler, replay
+    if replay.current() is not None:              # a recording is active: randg/rande are replayed (docs/REPLAY.md)
+        return prior_sampler.draw(prior, lb, ub, r)
     gen = gen if gen is not None else np.random.default_rng()
     sh = prior.shape
     p = np.full(len(prior), np.nan)

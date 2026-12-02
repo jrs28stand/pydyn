@@ -203,25 +203,9 @@
   "class": "Dynare quirk",
   "note": "SMC on a prior with tau in [0.0001,100]: the Euler-equation term (c^tet (1-l)^(1-tet))^(1-tau)/c reaches 1e13 (one ulp = 2e-3), so whether the analytic steady state passes Dynare's static-residual check (solve_tolf 1e-5) depends on libm pow at the last bit: 43 of 1000 prior particles (e.g. #38, #83) are finite in Dynare (log likelihood -1426.6) and rejected by pydyn, whose rejection (info 19/BK) changes the final ll of the others. Verified: the initial particles agree to 1e-16 with Dynare's (same seeds, 2000+j); with Dynare's own log-likelihoods the first tempering step gives ESS 50.7566, Dynare's printed value, pydyn's likelihoods give 50.06 (53.05 on its own prior draws); everything after resampling then diverges. The sampler itself reproduces Dynare's chain from the same initial particles (tests/test_samplers.py::test_hssmc_matches_dynare)"
  },
- "estimation/slice/fs2000_slice_use_prior": {
-  "class": "Dynare quirk (unseeded random numbers)",
-  "note": "Dynare's own run is not reproducible: the slice sampler without slice_initialize_with_mode starts its chains and draws (use_prior_draws) from the priors with gamrnd/betarnd, which use Octave's randg generator; set_dynare_seed.m seeds only rand and randn. Two runs of Dynare 7.2 / Octave 8.4 on this same file give different first points (first call of chain 1: alp 0.3683 vs 0.3422, bet 0.99371 vs 0.99257, stderr e_a 0.0111 vs 0.0598 in the two runs; the normal-prior components gam and mst, drawn with randn, are identical). pydyn's mode is no longer computed (fixed: the slice sampler runs mode_compute=0 and takes oo_.posterior_mode from the highest-kernel draw, as marginal_density.m/fill_mh_mode.m) and its chains are valid draws from the same sampler, but the beta/gamma/inverse-gamma draws cannot be reproduced. Earlier note ('mode differs before the sampler starts') was wrong: Dynare computes no mode here."
- },
  "estimation/MH_recover/fs2000_recover_2": {
   "class": "Dynare bug corrected",
   "note": "Round 6: the newrat run of the first estimation is Octave's to the last bit (2159 calls) and every Metropolis draw agrees. The only wrong fields, posterior.metropolis.mean/Variance, are Dynare's GetPosteriorMeanVariance bug (a one-draw last file adds sum(x2)' of a row vector to every element; README, Dynare bugs pydyn corrects). With replicate_dynare_bugs=True (PYDYN_ACCEPT_REPLICATE_BUGS=1) the file is partial with no wrong field (only oo_.convergence, a struct array the acceptance writer does not store)."
- },
- "estimation/system_prior_restriction/Gali_2015": {
-  "class": "Dynare quirk (unseeded random numbers)",
-  "note": "Only prior_function_results differs: the function is applied to prior draws, which prior_draw.m takes with gamrnd/betarnd, i.e. Octave's randg generator, which set_dynare_seed does not seed (same mechanism and evidence as estimation/slice/fs2000_slice_use_prior: two Octave runs give different draws). Everything else of the file, mode included, matches since round 6; before, the row was 'skipped' because the optimiser end point differed."
- },
- "examples/estimation/gali_2015": {
-  "class": "Dynare quirk (unseeded random numbers)",
-  "note": "Only prior_function_results differs: the function is applied to prior draws, which prior_draw.m takes with gamrnd/betarnd, i.e. Octave's randg generator, which set_dynare_seed does not seed (same mechanism and evidence as estimation/slice/fs2000_slice_use_prior: two Octave runs give different draws). Everything else of the file, mode included, matches since round 6; before, the row was 'skipped' because the optimiser end point differed."
- },
- "prior_posterior_function/fs2000_prior_posterior_function": {
-  "class": "Dynare quirk (unseeded random numbers)",
-  "note": "Only prior_function_results differs: the function is applied to prior draws, which prior_draw.m takes with gamrnd/betarnd, i.e. Octave's randg generator, which set_dynare_seed does not seed (same mechanism and evidence as estimation/slice/fs2000_slice_use_prior: two Octave runs give different draws). Everything else of the file, mode included, matches since round 6; before, the row was 'skipped' because the optimiser end point differed."
  },
  "optimizers/fs2000_3": {
   "class": "pydyn: not yet Octave-exact (analytic score)",
@@ -234,9 +218,5 @@
  "smoother2histval/fs2000_smooth_stoch_simul": {
   "class": "Dynare bug corrected",
   "note": "Round 7: mh_replic=2, mh_drop 0.5: one kept draw. The only wrong fields, posterior.metropolis.mean (Dynare: a scalar, the sum of the 9 parameters of the draw) and posterior.metropolis.Variance, are Dynare's GetPosteriorMeanVariance bug (a one-draw file part adds sum(x2)' of a row vector, starting from the scalar mean 0; README, Dynare bugs pydyn corrects). With replicate_dynare_bugs=True (PYDYN_ACCEPT_REPLICATE_BUGS=1) the whole file matches. (Its posterior variances of one draw, NaN before, are 0 as Octave's var gives since round 7.)"
- },
- "moments/fs2000_post_moments": {
-  "class": "Dynare quirk (unseeded randg)",
-  "note": "Only oo_.PriorTheoreticalMoments differs (every other compared field matches since the loglinear dr.ys fix of fidelity round 7). Those moments are computed over prior draws, and fs2000's beta and gamma priors are drawn with gamrnd/betarnd, i.e. Octave's randg, which set_dynare_seed does not seed: Octave's own run cannot be repeated. The reference was generated without the randg recording of docs/REPLAY.md; regenerating it with PYDYN_ACCEPT_RECORD_DIR makes the field comparable (planned)."
  }
 }

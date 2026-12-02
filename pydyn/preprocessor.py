@@ -87,6 +87,32 @@ def shocks_surprise_flags(expanded: str) -> list[bool]:
     return flags
 
 
+#: the statements for which Dynare's preprocessor writes ``<name>/latex/*.tex`` itself
+_LATEX_MODEL_STATEMENT = re.compile(r"(?<![\w.])write_latex_(?:dynamic|static|original|steady_state)_model\b")
+LATEX_DIR = "pydyn_latex"
+
+
+def latex_model_files(exe, expanded: str, stem: str, mod_dir: Path, extra_args=()) -> dict:
+    """The ``<name>/latex/*.tex`` files Dynare's preprocessor writes for ``write_latex_*_model`` statements.  The preprocessor
+    writes them in its full run (not with ``onlyjson``): run it once more, in a scratch folder next to the .mod file, on the
+    macro-expanded source, and keep the .tex files ({file name: text}); the scratch folder is removed.  Empty if the file has no
+    such statement (or the second run fails)."""
+    if not _LATEX_MODEL_STATEMENT.search(_blank_comments_and_strings(expanded)):
+        return {}
+    import shutil
+    import tempfile
+    scratch = Path(tempfile.mkdtemp(prefix=".pydyn_latex_", dir=mod_dir))
+    try:
+        (scratch / f"{stem}.mod").write_text(expanded)
+        res = subprocess.run([exe, f"{stem}.mod", "language=matlab", *extra_args], cwd=scratch, capture_output=True, text=True)
+        out = scratch / stem / "latex"
+        if res.returncode != 0 or not out.is_dir():
+            return {}
+        return {p.name: p.read_text() for p in sorted(out.glob("*.tex"))}
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
 def find_preprocessor(explicit: str | None = None) -> str:
     for cand in (explicit, os.environ.get("DYNARE_PREPROCESSOR"), shutil.which("dynare-preprocessor")):
         if cand and Path(cand).exists():
@@ -119,4 +145,12 @@ def run_preprocessor(mod_file: str | os.PathLike, preprocessor: str | None = Non
     facts = {"homotopy_setup": homotopy_setup_flags(expanded) if expanded is not None else None,
              "shocks_surprise": shocks_surprise_flags(expanded) if expanded is not None else None}
     (out / MACRO_FACTS_FILE).write_text(json.dumps(facts))
+    tex = latex_model_files(exe, expanded, mod_file.stem, mod_file.parent, extra_args) if expanded is not None else {}
+    lat = out / LATEX_DIR
+    if lat.is_dir():
+        shutil.rmtree(lat, ignore_errors=True)
+    if tex:
+        lat.mkdir()
+        for k, v in tex.items():
+            (lat / k).write_text(v)
     return out

@@ -1010,6 +1010,8 @@ class Identification:
         self.indvobs = inv[[model._ie[v] for v in self.varobs]]
         self.nstatic, self.nspred = cnt["nstatic"], cnt["npred"] + cnt["nboth"]
         self.opts = identification_options(self.raw, self.totparam_nbr, self.prior_exist)
+        self.tex_sink = None          # set by pydyn.dynare() when options_.TeX is on: called as tex_sink(ident, pars, cosnJ)
+        self.tittxt = ""              # options_ident.tittxt: the title text of the analysis at hand
         self._pers = {}
         self._set_derivation_mode(default_mode_set="analytic_derivation_mode" in self.raw)
         from . import optimal_policy as _op
@@ -1024,6 +1026,22 @@ class Identification:
             raise NotImplementedError("identification: orders 2 and 3 are not ported (order=1 only)")
         if self.opts["analytic_derivation_mode"] not in (0, 1, -1, -2):
             raise NotImplementedError("identification: analytic_derivation_mode must be 0, 1, -1 or -2")
+
+    def tex_names(self):
+        """``options_ident.name_tex`` (run.m, get_the_name.m): the TeX names of the parameters studied."""
+        raw = self.model.raw
+        exo_tex = [d.get("texName", d["name"]) for d in raw.get("exogenous", [])]
+        par_tex = [d.get("texName", d["name"]) for d in raw.get("parameters", [])]
+        if not self.prior_exist:
+            return [f"$ SE_{{{t}}} $" for t in exo_tex] + [f"$ {t} $" for t in par_tex]
+        out = []
+        for k in self.indpstderr:
+            out.append(f"$ \\sigma_{{{exo_tex[k]}}} $")
+        for a, b in self.indpcorr:
+            out.append(f"$ \\rho_{{{exo_tex[a]},{exo_tex[b]}}} $")
+        for k in self.indpmodel:
+            out.append(f"$ {par_tex[k]} $")
+        return out
 
     def _set_derivation_mode(self, default_mode_set):
         """dynare_estimation_init.m: where the steady-state file changes parameter values (or leaves some NaN) at the
@@ -1367,6 +1385,8 @@ class Identification:
                 # no normalisation: the OLS in bruteforce is very sensitive to norm_dMOMENTS
                 ide_moments["pars"], ide_moments["cosndMOMENTS"] = bruteforce(dMOMENTS[ind_dMOMENTS, :],
                                                                               o["max_dim_cova_group"], tol_deriv)
+                if self.tex_sink is not None:                      # bruteforce.m's TeX tables (options_.TeX)
+                    self.tex_sink(self, ide_moments["pars"], ide_moments["cosndMOMENTS"])
             S, V = _svd_SV(dMOMENTS[ind_dMOMENTS, :], tot)
             ide_moments["S"], ide_moments["V"] = S, V
         if not o["no_identification_minimal"] and not err["identification_minimal"]:
@@ -1666,11 +1686,13 @@ class Identification:
         theta, label = self.point()
         messages = []
         res = None
+        self.tittxt = label
         try:
             res = self.analysis(theta, init=True)
         except IdentificationStop as exc:
             messages.append(f"The model does not solve for {label}: {exc}")
             if self.prior_exist and self.est.prior.is_bayesian:
+                self.tittxt = "Random_prior_params"
                 for _ in range(50):
                     theta = self.prior_draw()
                     try:
@@ -1871,6 +1893,7 @@ class Identification:
                     self.opts = opts_rerun
                     try:
                         for tag, j in (("max", jmax), ("min", jmin)):
+                            self.tittxt = f"Draw with {'HIGHEST' if tag == 'max' else 'SMALLEST'} condition number"
                             r = self.analysis(pdraws[j, :], init=True)
                             out["extra"].update({f"ide_hess_{tag}": r["ide_hess"], f"ide_moments_{tag}": r["ide_moments"],
                                                  f"ide_spectrum_{tag}": r["ide_spectrum"],

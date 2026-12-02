@@ -456,7 +456,7 @@ def _previous_mcmc(sess, store, est, nblck):
 
     def at(p):
         p = Path(str(p).replace("\\", "/"))
-        return p if p.is_absolute() else Path.cwd() / p
+        return p if p.is_absolute() else base / p        # Dynare runs in the .mod folder: relative paths are relative to it
     prev = MHStore(sess)
     if rec0:
         f = at(rec0)
@@ -927,8 +927,18 @@ def farr_(x):
     return _R().farr(x)
 
 
+def _dr_numel(v):
+    """``prod(size(v))`` of ``size_of_the_reduced_form_model.m``: the number of elements, whatever their class (oo_.dr.eigval
+    is complex when the model has complex eigenvalues; a complex number counts once)."""
+    if isinstance(v, str):
+        return len(v)
+    if isinstance(v, np.ndarray):
+        return int(np.prod(v.shape)) if v.ndim >= 2 else int(v.size)
+    return int(np.prod(np.shape(farr_(v))))
+
+
 def _dr_megabytes(dr):
-    return 8.0 * sum(int(np.prod(np.shape(farr_(v)))) if not isinstance(v, str) else len(v) for v in dr.values()) / 1048576.0
+    return 8.0 * sum(_dr_numel(v) for v in dr.values()) / 1048576.0
 
 
 #: select_posterior_draws.m: ``MAX_mega_bytes = 100``, the size of a ``_posterior_draws<k>.mat`` file

@@ -35,7 +35,9 @@ class NextMixin(PacEstimateMixin, ForecastDecompMixin):
                 "send_endogenous_variables_to_workspace": self.fn_send_endo,
                 "send_exogenous_variables_to_workspace": self.fn_send_exo,
                 "send_irfs_to_workspace": self.fn_send_irfs,
-                "collect_latex_files": self.fn_collect_latex_files, "system": self.fn_system}
+                "collect_latex_files": self.fn_collect_latex_files,
+                "write_latex_prior_table": self.fn_write_latex_prior_table,
+                "generate_trace_plots": self.fn_generate_trace_plots, "system": self.fn_system}
 
     # ------------------------------------------------------------------ <fname>/Output/<fname>_results.mat
     def _save_results(self):
@@ -142,18 +144,23 @@ class NextMixin(PacEstimateMixin, ForecastDecompMixin):
         rec_path.write_text(json.dumps(rec, indent=0))
         return True
 
+    def fn_write_latex_prior_table(self, args, nargout):
+        """``write_latex_prior_table`` written as a function call in a .mod file (matlab/latex/write_latex_prior_table.m)."""
+        if args or nargout:
+            raise MatlabError("write_latex_prior_table: invalid call")
+        self.pull()
+        self.st_write_latex_prior_table({})
+
     def fn_collect_latex_files(self, args, nargout):
-        """``collect_latex_files`` written as a function call in a .mod file: like the statement, pydyn writes no LaTeX."""
-        from .options import warn_once
+        """``collect_latex_files`` written as a function call in a .mod file."""
         if args or nargout:
             raise MatlabError("collect_latex_files: invalid call")
-        warn_once(self.model, "collect_latex_files: LaTeX output is not implemented in pydyn; the call writes no file "
-                              "(the model, parameters and priors are available as Python objects)", stacklevel=2)
+        self.collect_latex_files()
         return []
 
     def fn_system(self, args, nargout):
-        raise Unsupported("system: pydyn.dynare() does not run external programs (such as pdflatex on the TeX binder, "
-                          "which pydyn does not write)", "function")
+        from .latex import system_call
+        return system_call(self, args, nargout)
 
     # ------------------------------------------------------------------ forecasts.run
     def fn_forecasts_run(self, args, nargout):
