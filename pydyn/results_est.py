@@ -464,6 +464,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self.fig_prior_posterior(est)
         elif mc is not None:
             self._set_metropolis_smc(mc)
+        if mc is not None and not smc and load_mh and self.opt_flag("load_results_after_load_mh"):
+            self._load_results_after_load_mh()
         if mc is not None:
             self._posterior_analysis(est, mc, st_vars, st)
         if particle:
@@ -502,6 +504,36 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     self._forecast_at_mode(res, st_vars, h_fc)
         self.set_oo("gui", R.struct_set(self.oo_["gui"], "ran_estimation", np.bool_(True)))
         self._est_ctx = {"est": est, "mode": mode, "mc": mc, "theta": theta}      # what conditional_forecast's parameter sets read
+
+    def _load_results_after_load_mh(self):
+        """``options_.load_results_after_load_mh`` with ``load_mh_file`` (dynare_estimation_1.m): the fields set by
+        mcmc_diagnostics, marginal_density, GetPosteriorParametersStatistics, PlotPosteriorDistributions and
+        GetPosteriorMeanVariance are taken from ``<fname>/Output/<fname>_results.mat`` (the ``oo_`` saved by an earlier
+        run) instead of what the loaded draws give.  pydyn has recomputed them from the loaded draws by now; they are
+        replaced, so ``oo_`` ends as Dynare's does (the file is read like Dynare's ``load(..., 'oo_')``)."""
+        from scipy.io import loadmat
+        R = _R()
+        base = self.model.json_dir.parents[1]
+        path = base / "Output" / f"{base.name}_results.mat"
+        try:
+            old = R.mat_value(loadmat(str(path), squeeze_me=False, chars_as_strings=True, struct_as_record=True)["oo_"])
+        except (OSError, KeyError, ValueError) as exc:
+            raise R.ResultsError(f"estimation: load_results_after_load_mh: cannot read oo_ from {path.name} ({exc})") from None
+        if not isinstance(old, Struct):
+            raise R.ResultsError(f"estimation: load_results_after_load_mh: oo_ of {path.name} is not a struct")
+        if "convergence" in old:
+            self.set_oo("convergence", old["convergence"])
+        for f in ("posterior_mode", "posterior_std_at_mode", "posterior_mean", "posterior_hpdinf", "posterior_hpdsup",
+                  "posterior_median", "posterior_variance", "posterior_std", "posterior_deciles", "posterior_density",
+                  "prior_density"):
+            if f in old:
+                self.set_oo(f, old[f])
+        md = old.get("MarginalDensity")
+        if isinstance(md, Struct) and "ModifiedHarmonicMean" in md:
+            self.set_oo("MarginalDensity.ModifiedHarmonicMean", md["ModifiedHarmonicMean"])
+        po = old.get("posterior")
+        if isinstance(po, Struct) and "metropolis" in po:
+            self.set_oo("posterior.metropolis", po["metropolis"])
 
     def _save_mode_file(self, est, mode):
         """``save([M_.dname '/Output/' M_.fname '_mode.mat'], 'xparam1', 'hh', 'parameter_names', 'fval')`` (``hh`` with
