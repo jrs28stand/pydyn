@@ -165,6 +165,14 @@
     "ecb/contribution-plots/contrib2"
    ],
    "expect": "cannot parse: unexpected 'ffr'|this kind of index|plot_contributions|the method 'firstdate'"
+  },
+  {
+   "feature": "online (Liu-West) sampler",
+   "reason": "Dynare's online particle estimation (posterior_sampling_method='online', Liu & West 2001): niche and fragile as an estimator; not ported by decision (Jacob, 2 Dec 2026)",
+   "ids": [
+    "particle/dsge_base_Liu_West"
+   ],
+   "expect": "online"
   }
  ]
 }

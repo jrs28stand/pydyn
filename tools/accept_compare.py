@@ -541,6 +541,8 @@ class Walker:
             if (rtol > cls_tol or atol > ATOL) and not self.base_pass(p, gv, rv, cls_tol):
                 if "end-point" in label:        # explained by the optimiser's tolerance, but not verified: skipped, not a match
                     return (p, "skipped", f"evaluated at a different optimiser end point (same log posterior to 1e-2; mode differs by {self.r_mode:.1e} relative); differs by {mx:.1e}, within the allowance (rtol {rtol:.0e})")
+                if "replayed-chain" in label:   # Jacob, 2 Dec: inherited from a posterior mean that differs: partial at best
+                    return (p, "skipped", f"computed at a posterior mean that differs by {self.r_pmean:.1e} relative (replayed chain); differs by {mx:.1e}, within the inherited allowance (rtol {rtol:.0e}): explained, not verified")
                 self.relaxed.append({"field": p, "class": label, "rtol": rtol, "atol": atol, "max_abs_diff": mx})
             elif cls_tol > TOL["det"] and not self.base_pass(p, gv, rv, TOL["det"]):
                 self.relaxed.append({"field": p, "class": label, "rtol": cls_tol, "atol": ATOL, "max_abs_diff": mx})
