@@ -657,6 +657,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self._partial_dr(old_dr)
             self.set_oo("gui", R.struct_set(self.oo_["gui"], "ran_estimation", np.bool_(True)))
             self._est_ctx = {"est": est, "mode": mode, "mc": mc, "theta": theta}
+            self._install_dataset_objects()
             return
         posterior_stats = mc is not None and (self.opt_flag("smoother") or bool(self.opt("filter_step_ahead"))
                                               or self.opt_flag("filtered_vars") or h_fc > 0)
@@ -693,6 +694,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     self._forecast_at_mode(res, st_vars, h_fc)
         self.set_oo("gui", R.struct_set(self.oo_["gui"], "ran_estimation", np.bool_(True)))
         self._est_ctx = {"est": est, "mode": mode, "mc": mc, "theta": theta}      # what conditional_forecast's parameter sets read
+        self._install_dataset_objects()
 
     def _load_results_after_load_mh(self):
         """``options_.load_results_after_load_mh`` with ``load_mh_file`` (dynare_estimation_1.m): the fields set by
@@ -851,7 +853,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         chain, absolute = chain[order], absolute[order]
         return np.array(mc.draws[chain - 1, absolute - 1, :], float)
 
-    def _posterior_statistics(self, est, mc, var_list, horizon):
+    def _posterior_statistics(self, est, mc, var_list, horizon, prior_params=None):
         """prior_posterior_statistics('posterior', ...): the smoother (and the forecasts) at the sub-draws and the posterior
         moments of the results (pm3.m): oo_.SmoothedVariables, UpdatedVariables, SmoothedShocks, SmoothedMeasurementErrors,
         Constant, Smoother.{TrendCoeff, Init_State, Trend}, FilteredVariables and the k-step ahead ones, and
@@ -859,31 +861,45 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         from .forecast import posterior_forecast
         from .smoother import smooth, SmootherError
         R = _R()
-        nb, total = mc.draws.shape[0], mc.draws.shape[1]
-        drop = float(self.opt("mh_drop", 0.5))
-        per_chain = total - int(np.floor(drop * total))
-        sub = self.opt("sub_draws", None)
-        B = int(min(float(self.opt("posterior_max_subsample_draws", 1200)), np.ceil(per_chain * nb))) if sub is None else int(sub)
-        self.set_options("sub_draws", np.float64(B))                 # set_number_of_subdraws.m
-        if B == 0:
-            return
-        if B > per_chain * nb * nb:
-            raise R.ResultsError("estimation: I cannot compute the posterior statistics! (sub_draws is greater than "
-                                 "the number of available draws in the MCMC)")
-        for key in ("smoothed_state_uncertainty", "filter_covariance"):
-            if self.opt_flag(key):
-                raise R.ResultsError(f"estimation: the posterior distribution of the {key} is not implemented in "
-                                     "pydyn.dynare() (smoothed_state_uncertainty draws random numbers; the covariances "
-                                     "are not stored)")
-        if getattr(mc, "final_rng", None) is None:
-            raise R.ResultsError("estimation: the posterior statistics draw random numbers from the state the posterior "
-                                 "sampler leaves; pydyn reproduces it only for the Metropolis-Hastings-type samplers")
+        if prior_params is not None:
+            # prior_posterior_statistics('prior', ...): B = options_.prior_draws draws of the priors (the caller drew them)
+            B = int(prior_params.shape[0])
+            if B == 0:
+                return
+            for key in ("smoothed_state_uncertainty", "filter_covariance"):
+                if self.opt_flag(key):
+                    raise R.ResultsError(f"prior_posterior_statistics: the distribution of the {key} is not implemented in "
+                                         "pydyn.dynare() (smoothed_state_uncertainty draws random numbers; the covariances "
+                                         "are not stored)")
+        else:
+            nb, total = mc.draws.shape[0], mc.draws.shape[1]
+            drop = float(self.opt("mh_drop", 0.5))
+            per_chain = total - int(np.floor(drop * total))
+            sub = self.opt("sub_draws", None)
+            B = int(min(float(self.opt("posterior_max_subsample_draws", 1200)), np.ceil(per_chain * nb))) if sub is None else int(sub)
+            self.set_options("sub_draws", np.float64(B))                 # set_number_of_subdraws.m
+            if B == 0:
+                return
+            if B > per_chain * nb * nb:
+                raise R.ResultsError("estimation: I cannot compute the posterior statistics! (sub_draws is greater than "
+                                     "the number of available draws in the MCMC)")
+            for key in ("smoothed_state_uncertainty", "filter_covariance"):
+                if self.opt_flag(key):
+                    raise R.ResultsError(f"estimation: the posterior distribution of the {key} is not implemented in "
+                                         "pydyn.dynare() (smoothed_state_uncertainty draws random numbers; the covariances "
+                                         "are not stored)")
+            if getattr(mc, "final_rng", None) is None:
+                raise R.ResultsError("estimation: the posterior statistics draw random numbers from the state the posterior "
+                                     "sampler leaves; pydyn reproduces it only for the Metropolis-Hastings-type samplers")
         fsa = self.opt("filter_step_ahead", None)
         fsa = [] if fsa is None else (fsa if isinstance(fsa, list) else [fsa])
         fsa = [int(k) for k in fsa if k]
         m = self.model
-        npar = mc.draws.shape[2]
-        params = self._dynare_subsample(mc, B, npar)
+        if prior_params is not None:
+            npar, params = prior_params.shape[1], np.array(prior_params, float)
+        else:
+            npar = mc.draws.shape[2]
+            params = self._dynare_subsample(mc, B, npar)
         sm = R.rstruct("oo_.Smoother")
         sm["loglinear"] = np.bool_(self.opt_flag("loglinear"))
         self.set_oo("Smoother", sm)

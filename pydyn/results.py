@@ -1100,6 +1100,7 @@ class _FunctionsMixin:
             "make_y_": self.fn_make_paths("y"),
             "evaluate_steady_state": self.fn_evaluate_steady_state,
             "set_all_parameters": self.fn_set_all_parameters,
+            "prior_posterior_statistics": self.fn_prior_posterior_statistics,
             "save": self.fn_save,
             "fataltest": self.fn_fataltest,
             "dynare_resolve": self.fn_dynare_resolve,

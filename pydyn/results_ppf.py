@@ -221,6 +221,56 @@ class PriorPosteriorFunctionMixin:
             out["Correlation_matrix_ME"] = R.mat(CME)
         return out
 
+    def _install_dataset_objects(self):
+        """``dataset_`` and ``dataset_info``, the globals dynare_estimation_init leaves in the workspace: opaque objects that can
+        be passed to the Dynare routines pydyn provides (``prior_posterior_statistics``)."""
+        for n in ("dataset_", "dataset_info"):
+            self.I.globals[n] = self._dynare_object(n)
+        self.I.base.global_names |= {"dataset_", "dataset_info"}
+
+    def fn_prior_posterior_statistics(self, args, nargout):
+        """``oo_ = prior_posterior_statistics('prior', dataset_, dataset_info, M_, oo_, options_, estim_params_, bayestopt_)``
+        (matlab/estimation/prior_posterior_statistics.m and _core.m): ``options_.prior_draws`` draws of the priors (``Prior.draw()``
+        redrawn until the posterior kernel is finite), the smoother (and forecasts) at each, and the distributions of the results
+        (pm3.m) in oo_.SmoothedVariables, ...  The draws use ``randg``/``rande`` through :mod:`pydyn.replay`.  Only the type
+        'prior' is provided (``posterior`` is what ``estimation`` runs, ``gsa`` belongs to the sensitivity analysis)."""
+        from .results_mi import DynareObject, EstimParams
+        R = _R()
+        if len(args) not in (8, 9) or args[0] != "prior":
+            raise Unsupported("prior_posterior_statistics: only prior_posterior_statistics('prior', dataset_, dataset_info, M_, "
+                              "oo_, options_, estim_params_, bayestopt_) is provided", "function")
+        if not (isinstance(args[1], DynareObject) and isinstance(args[2], DynareObject) and args[3] is self.M_
+                and args[4] is self.oo_ and args[5] is self.options_ and isinstance(args[6], EstimParams)):
+            raise Unsupported("prior_posterior_statistics: the arguments must be the live dataset_, dataset_info, M_, oo_, options_, "
+                              "estim_params_ and bayestopt_ of an estimation", "function")
+        ctx = getattr(self, "_est_ctx", None)
+        if not ctx:
+            raise R.ResultsError("prior_posterior_statistics: no estimation has been run (dataset_ is not defined)")
+        est = ctx["est"]
+        B = int(float(self.opt("prior_draws", 500)))
+        pr = est.prior
+        lb, ub = pr.bounds(float(self.opt("prior_trunc", 0) or 0))
+        from .samplers import prior_draw
+        gen = np.random.default_rng(0)
+        draws = []
+        for _ in range(B):
+            for it in range(1, 1000):                      # iter<1000 in prior_posterior_statistics_core.m
+                deep = prior_draw(pr, lb, ub, self.rng, gen)
+                if np.isfinite(est.log_posterior(deep)):
+                    break
+            else:
+                print("\nprior_posterior_statistics: unable to get a valid draw in 1000 tries. Giving up.")
+            draws.append(deep)
+        m = self.model
+        saved = (m.params.copy(), np.array(m.Sigma_e, float).copy())
+        try:
+            self._posterior_statistics(est, None, ctx_var_list(self, est), float(self.opt("forecast", 0) or 0),
+                                       prior_params=np.array(draws).reshape(B, len(pr)))
+        finally:
+            m.params[:], m.Sigma_e = saved[0], saved[1]
+            self.push()
+        return [self.oo_]
+
     def fn_set_all_parameters(self, args, nargout):
         """``M_ = set_all_parameters(xparam1, estim_params_, M_)`` for the estimated parameters of the model."""
         from .results_mi import EstimParams
@@ -315,3 +365,14 @@ class PriorPosteriorFunctionMixin:
             return float(np.ravel(farr(out[0]))[0])
         est.prior_restrictions = routine
         self.set_options("prior_restrictions.status", _F(1.0))
+
+
+def ctx_var_list(sess, est):
+    """``options_.varlist``, or the sorted original endogenous variables (prior_posterior_statistics.m)."""
+    vl = sess.opt("varlist", None)
+    if isinstance(vl, (list, tuple)) and len(vl):
+        return [str(v) for v in vl]
+    if hasattr(vl, "items") and len(getattr(vl, "items", [])):
+        return [str(v) for v in vl.items]
+    m = sess.model
+    return sorted(m.endo_names[:getattr(m, "orig_endo_nbr", len(m.endo_names))])
