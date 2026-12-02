@@ -11,6 +11,7 @@
  * GNU General Public License (file LICENSE) for details.
  */
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define OLA_KMAX 32
@@ -483,4 +484,169 @@ int pydyn_ola_inv_det_rcond(int n, const double *F, int want_inv, int shared_typ
     }
     *rc_out = rc; *det_out = det;
     return want_inv && rc != 0.0;
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * The back substitution of lyapunov_symm.m (Dynare 7.2, method 0) on the stationary block: T (n x n, real Schur form)
+ * and B = U2'*b*U2, both column-major; x (n x n) receives the solution before the final U2*x*U2'.  Every product is
+ * Octave's (xgemm: a 1 x 1 operand is a scalar, elementwise; otherwise ddot/dgemv sums from 0 in index order) and every
+ * q \ rhs is Octave's Matrix::solve: matrix-type probe, dtrtrs (triangular), dpotrf/dpotrs 'L' (symmetric with positive
+ * diagonal, LU when it fails), dgetrf/dgetrs.  The LAPACK routines are those of the reference library Octave links
+ * (pointers set by pydyn_lyap_set_lapack).  Returns 0, or 1 when the solve needs Octave's least-squares fallback
+ * (an exact zero pivot): the caller then reruns the loop in Python.  Translation of matlab/matrix_solver/lyapunov_symm.m,
+ * Copyright (C) 2006-2026 Dynare Team, GPL-3.0-or-later. */
+typedef void (*trtrs_t)(const char *, const char *, const char *, const int *, const int *, const double *, const int *,
+                        double *, const int *, int *, size_t, size_t, size_t);
+typedef void (*getrf_r)(const int *, const int *, double *, const int *, int *, int *);
+typedef void (*getrs_r)(const char *, const int *, const int *, const double *, const int *, const int *, double *,
+                        const int *, int *, size_t);
+typedef void (*potrf_r)(const char *, const int *, double *, const int *, int *, size_t);
+typedef void (*potrs_r)(const char *, const int *, const int *, const double *, const int *, double *, const int *, int *,
+                        size_t);
+static trtrs_t r_trtrs; static getrf_r r_getrf; static getrs_r r_getrs; static potrf_r r_potrf; static potrs_r r_potrs;
+
+void pydyn_lyap_set_lapack(void *trtrs, void *getrf, void *getrs, void *potrf, void *potrs)
+{
+    r_trtrs = (trtrs_t)trtrs; r_getrf = (getrf_r)getrf; r_getrs = (getrs_r)getrs; r_potrf = (potrf_r)potrf;
+    r_potrs = (potrs_r)potrs;
+}
+
+/* Octave's q \ b for a square column-major q (m x m, overwritten) and one right-hand side b (overwritten by x). */
+static int oct_solve1(int m, double *q, double *b, double *w, int *piv)
+{
+    int upper = 1, lower = 1, herm = 1, one = 1, info = 0;
+    for (int j = 0; j < m; j++) {
+        double d = q[j + (size_t)j * m];
+        upper = upper && d != 0; lower = lower && d != 0; herm = herm && d > 0;
+    }
+    for (int j = 0; j < m && (upper || lower || herm); j++)
+        for (int i = 0; i < j; i++) {
+            double aij = q[i + (size_t)j * m], aji = q[j + (size_t)i * m];
+            lower = lower && aij == 0; upper = upper && aji == 0;
+            herm = herm && aij == aji && aij * aij < q[i + (size_t)i * m] * q[j + (size_t)j * m];
+        }
+    if (upper || lower) {
+        r_trtrs(upper ? "U" : "L", "N", "N", &m, &one, q, &m, b, &m, &info, 1, 1, 1);
+        return 0;
+    }
+    if (herm) {
+        memcpy(w, q, sizeof(double) * (size_t)m * m);
+        r_potrf("L", &m, w, &m, &info, 1);
+        if (info == 0) { r_potrs("L", &m, &one, w, &m, b, &m, &info, 1); return 0; }
+    }
+    r_getrf(&m, &m, q, &m, piv, &info);
+    if (info != 0) return 1;
+    r_getrs("N", &m, &one, q, &m, piv, b, &m, &info, 1);
+    return 0;
+}
+
+/* y (rows r0..r0+nr-1 of the result) = M * v where M is nr x nc (column-major with leading dimension ld, origin M) and v
+ * has nc elements, as Octave's xgemm: nc == 1 and a 1 x 1 v is a scalar product (elementwise); else sums from 0. */
+static void oct_mv(int nr, int nc, const double *M, int ld, const double *v, int vinc, double *y)
+{
+    if (nc == 1) { for (int r = 0; r < nr; r++) y[r] = M[r] * v[0]; return; }
+    for (int r = 0; r < nr; r++) y[r] = 0.0;
+    for (int c = 0; c < nc; c++) {
+        double t = v[(size_t)c * vinc];
+        for (int r = 0; r < nr; r++) y[r] = y[r] + t * M[r + (size_t)c * ld];
+    }
+}
+
+int pydyn_lyap_loop(int n, const double *T, const double *B, double *x, double cthr)
+{
+#define TT(i, j) T[(i) + (size_t)(j) * n]
+#define BB(i, j) B[(i) + (size_t)(j) * n]
+#define XX(i, j) x[(i) + (size_t)(j) * n]
+    size_t m2 = (size_t)2 * n;
+    double *v1 = (double *)malloc(sizeof(double) * (6 * m2 + 2 * m2 * m2 + 4));
+    double *v2 = v1 + m2, *v3 = v2 + m2, *rhs = v3 + m2, *wrow = rhs + m2, *c1 = wrow + m2, *q = c1 + m2,
+           *w = q + m2 * m2;
+    int *piv = (int *)malloc(sizeof(int) * (m2 + 1));
+    int status = 0;
+    for (size_t k = 0; k < (size_t)n * n; k++) x[k] = 0.0;
+    int i = n;                                       /* 1-based, as the m-file */
+    while (i >= 2) {
+        if (fabs(TT(i - 1, i - 2)) < cthr) {
+            if (i == n) { for (int r = 0; r < i; r++) rhs[r] = 0.0; }
+            else {
+                int k = n - i;
+                /* v1 = x(:, i+1:end) * T(i, i+1:end)' (n x 1) */
+                oct_mv(n, k, &XX(0, i), n, &TT(i - 1, i), n, v1);
+                /* v2 = T(1:i, :) * v1 */
+                oct_mv(i, n, T, n, v1, 1, v2);
+                /* v3 = (T(i,i) * T(1:i, i+1:end)) * x(i+1:end, i) */
+                for (int c = 0; c < k; c++) for (int r = 0; r < i; r++) w[r + (size_t)c * i] = TT(i - 1, i - 1) * TT(r, i + c);
+                oct_mv(i, k, w, i, &XX(i, i - 1), 1, v3);
+                for (int r = 0; r < i; r++) rhs[r] = v2[r] + v3[r];
+            }
+            for (int r = 0; r < i; r++) rhs[r] = BB(r, i - 1) + rhs[r];
+            for (int c = 0; c < i; c++) for (int r = 0; r < i; r++)
+                q[r + (size_t)c * i] = (r == c ? 1.0 : 0.0) - TT(r, c) * TT(i - 1, i - 1);
+            if (oct_solve1(i, q, rhs, w, piv)) { status = 1; goto done; }
+            for (int r = 0; r < i; r++) XX(r, i - 1) = rhs[r];
+            for (int c = 0; c < i - 1; c++) XX(i - 1, c) = XX(c, i - 1);
+            i -= 1;
+        } else {
+            if (i == n) { for (int r = 0; r < i; r++) { rhs[r] = 0.0; c1[r] = 0.0; } }
+            else {
+                int k = n - i;
+                /* c = T(1:i,:)*(x(:,i+1:end)*T(i,i+1:end)') + T(i,i)*T(1:i,i+1:end)*x(i+1:end,i)
+                       + T(i,i-1)*T(1:i,i+1:end)*x(i+1:end,i-1) */
+                oct_mv(n, k, &XX(0, i), n, &TT(i - 1, i), n, v1);
+                oct_mv(i, n, T, n, v1, 1, v2);
+                for (int c = 0; c < k; c++) for (int r = 0; r < i; r++) w[r + (size_t)c * i] = TT(i - 1, i - 1) * TT(r, i + c);
+                oct_mv(i, k, w, i, &XX(i, i - 1), 1, v3);
+                for (int r = 0; r < i; r++) rhs[r] = v2[r] + v3[r];
+                for (int c = 0; c < k; c++) for (int r = 0; r < i; r++) w[r + (size_t)c * i] = TT(i - 1, i - 2) * TT(r, i + c);
+                oct_mv(i, k, w, i, &XX(i, i - 2), 1, v3);
+                for (int r = 0; r < i; r++) rhs[r] = rhs[r] + v3[r];
+                /* c1 = T(1:i,:)*(x(:,i+1:end)*T(i-1,i+1:end)') + T(i-1,i-1)*T(1:i,i+1:end)*x(i+1:end,i-1)
+                        + T(i-1,i)*T(1:i,i+1:end)*x(i+1:end,i) */
+                oct_mv(n, k, &XX(0, i), n, &TT(i - 2, i), n, v1);
+                oct_mv(i, n, T, n, v1, 1, v2);
+                for (int c = 0; c < k; c++) for (int r = 0; r < i; r++) w[r + (size_t)c * i] = TT(i - 2, i - 2) * TT(r, i + c);
+                oct_mv(i, k, w, i, &XX(i, i - 2), 1, v3);
+                for (int r = 0; r < i; r++) c1[r] = v2[r] + v3[r];
+                for (int c = 0; c < k; c++) for (int r = 0; r < i; r++) w[r + (size_t)c * i] = TT(i - 2, i - 1) * TT(r, i + c);
+                oct_mv(i, k, w, i, &XX(i, i - 1), 1, v3);
+                for (int r = 0; r < i; r++) c1[r] = c1[r] + v3[r];
+            }
+            int m = 2 * i;
+            for (int r = 0; r < i; r++) { wrow[r] = BB(r, i - 1) + rhs[r]; wrow[i + r] = BB(r, i - 2) + c1[r]; }
+            for (int c = 0; c < i; c++) for (int r = 0; r < i; r++) {
+                double t = TT(r, c);
+                q[r + (size_t)c * m] = (r == c ? 1.0 : 0.0) - t * TT(i - 1, i - 1);
+                q[r + (size_t)(c + i) * m] = (-t) * TT(i - 1, i - 2);
+                q[(r + i) + (size_t)c * m] = (-t) * TT(i - 2, i - 1);
+                q[(r + i) + (size_t)(c + i) * m] = (r == c ? 1.0 : 0.0) - t * TT(i - 2, i - 2);
+            }
+            if (oct_solve1(m, q, wrow, w, piv)) { status = 1; goto done; }
+            for (int r = 0; r < i; r++) { XX(r, i - 1) = wrow[r]; XX(r, i - 2) = wrow[i + r]; }
+            for (int c = 0; c < i - 1; c++) XX(i - 1, c) = XX(c, i - 1);
+            for (int c = 0; c < i - 2; c++) XX(i - 2, c) = XX(c, i - 2);
+            i -= 2;
+        }
+    }
+    if (i == 1) {
+        /* c = T(1,:)*(x(:,2:end)*T(1,2:end)') + T(1,1)*T(1,2:end)*x(2:end,1) */
+        double c;
+        if (n == 1) c = 0.0;
+        else {
+            int k = n - 1;
+            oct_mv(n, k, &XX(0, 1), n, &TT(0, 1), n, v1);
+            double s = 0.0;                          /* T(1,:) * v1: ddot (n >= 2) */
+            for (int r = 0; r < n; r++) s = s + TT(0, r) * v1[r];
+            double s2;
+            if (k == 1) s2 = (TT(0, 0) * TT(0, 1)) * XX(1, 0);
+            else { s2 = 0.0; for (int r = 0; r < k; r++) s2 = s2 + (TT(0, 0) * TT(0, 1 + r)) * XX(1 + r, 0); }
+            c = s + s2;
+        }
+        XX(0, 0) = (BB(0, 0) + c) / (1 - TT(0, 0) * TT(0, 0));
+    }
+done:
+    free(v1); free(piv);
+    return status;
+#undef TT
+#undef BB
+#undef XX
 }

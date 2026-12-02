@@ -507,6 +507,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     from .nonlinear_estimation import NonlinearEstimation
                     est = NonlinearEstimation(m)
                     est.global_rng = self.rng             # nonlinear_filter_initialization=2 draws from the run's stream
+                    est.k_order_solver = self.opt_flag("k_order_solver")   # e.g. left by an earlier stoch_simul(order=3)
                 elif getattr(m, "occbin_constraints", None):
                     from .occbin_estimation import OccbinEstimation
                     est = OccbinEstimation(m, occbin=self._occbin_run_options("estimation"))
@@ -1867,7 +1868,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         nb, T, npar = d.shape
         drop = float(self.opt("mh_drop", 0.5))
         max_runs = int(np.ceil(float(self.opt("MaxNumberOfBytes", 1e8)) / (npar + 2) / 8))
-        mean, var, kept_n = np.zeros(npar), np.zeros((npar, npar)), 0
+        rep = bool(getattr(self.model, "_replicate_dynare_bugs", False))
+        # Dynare starts from the scalar mean 0: with replicate_dynare_bugs the mean stays a scalar while every kept file part is one draw
+        mean, var, kept_n = (0.0 if rep else np.zeros(npar)), np.zeros((npar, npar)), 0
         thr = drop * T
         for i in range(nb):
             seen = 0
@@ -1882,7 +1885,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 k = x2.shape[0]
                 # GetPosteriorMeanVariance.m: ``sum(x2)'`` of a file whose kept part is one draw is the sum over the parameters (a
                 # scalar), which Dynare adds to every element of the mean; replicate_dynare_bugs keeps it
-                one = k == 1 and bool(getattr(self.model, "_replicate_dynare_bugs", False))
+                one = k == 1 and rep
                 mean = (kept_n * mean + (x2.sum() if one else x2.sum(axis=0))) / (kept_n + k)
                 dm = x2 - mean
                 var = (kept_n * var + dm.T @ dm) / (kept_n + k)

@@ -71,14 +71,18 @@ def instrument(cwd, mod):
         key = "switch minimizer_algorithm"
         assert d.count(key) == 1
         (cwd / "dynare_minimize_objective.m").write_text(d.replace(key, "chk_dump_state('opt');\n" + key))
-        if os.environ.get("CHK_FMINUNC_TRACE"):             # a copy of Octave's fminunc that writes its internal state each iteration
-            f = Path("/usr/share/octave/8.4.0/m/optimization/fminunc.m").read_text()
-            k2 = "      s = - __doglegm__ (hesr, grad, dg, delta);"
-            assert f.count(k2) == 1
-            f = f.replace(k2, k2 + "\n      fid_ = fopen([getenv('CHK_LOG') '.fminunc'], 'a'); fprintf(fid_, '%d | %.17g | %.17g ' , niter, delta, norm(grad)); fprintf(fid_, '| %.17g ', hesr(:)); fprintf(fid_, '| %.17g ', grad); fprintf(fid_, '| %.17g ', s); fprintf(fid_, '\\n'); fclose(fid_);")
-            (cwd / "fminunc.m").write_text(f)
-            (cwd / "private").mkdir(exist_ok=True)
-            shutil.copy("/usr/share/octave/8.4.0/m/optimization/private/__fdjac__.m", cwd / "private/__fdjac__.m")
+
+def _fminunc_trace(cwd):
+    """CHK_FMINUNC_TRACE=1: a copy of Octave's fminunc that writes its internal state each iteration (any test)."""
+    if os.environ.get("CHK_FMINUNC_TRACE"):             # a copy of Octave's fminunc that writes its internal state each iteration
+        f = Path("/usr/share/octave/8.4.0/m/optimization/fminunc.m").read_text()
+        k2 = "      s = - __doglegm__ (hesr, grad, dg, delta);"
+        assert f.count(k2) == 1
+        f = f.replace(k2, k2 + "\n      fid_ = fopen([getenv('CHK_LOG') '.fminunc'], 'a'); fprintf(fid_, '%d | %.17g | %.17g ' , niter, delta, norm(grad)); fprintf(fid_, '| %.17g ', hesr(:)); fprintf(fid_, '| %.17g ', grad); fprintf(fid_, '| %.17g ', s); fprintf(fid_, '\\n'); fclose(fid_);")
+        (cwd / "fminunc.m").write_text(f)
+        (cwd / "private").mkdir(exist_ok=True)
+        shutil.copy("/usr/share/octave/8.4.0/m/optimization/private/__fdjac__.m", cwd / "private/__fdjac__.m")
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -104,6 +108,7 @@ def main():
             shutil.copy(f, par / f.name)
     mod = Path(a.test).name
     instrument(cwd, mod)
+    _fminunc_trace(cwd)
     for sh in a.shadow:
         shutil.copy(sh, cwd)
     log = out / "log.bin"

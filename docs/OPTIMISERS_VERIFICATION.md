@@ -1,5 +1,15 @@
 # Optimiser end points: verification that the remaining differences are numerical noise
 
+> **Round 6 (docs/WRONGS_NOTES.md, "Round 6: proofs and end points") supersedes the conclusions below for the estimation
+> likelihood.**  The premise of this note, that pydyn's and Octave's objectives agree only to rounding because "the
+> BLAS/LAPACK operation order differs", is removed in Octave mode (`pydyn.reflapack`, on by default when the reference
+> BLAS/LAPACK is present): the first-order solution, `R*Q*R'`, lyapunov_symm, the Kalman filters, the prior densities and the
+> data transformations now give Octave's bits, and so do newrat, mr_hessian, csminit, fminunc's `norm(.., "columns")`, TaRB
+> and the chain starts.  Measured: optimizers/fs2000_9 (CMA-ES) and optimizers/fs2000_2 (simulated annealing) now
+> **match** (they were "proven noise"); optimal_policy/OSR/osr_obj_corr_algo_3 now matches; the newrat runs of
+> estimation/MH_recover/* and of reference/post_nk make Octave's calls to the last bit.  The noise demonstrations below
+> remain valid descriptions of the numpy/OpenBLAS path (`PYDYN_OCTAVE_EXACT=0`), not of the default.
+
 Files: `optimizers/fs2000_9` (CMA-ES, `mode_compute=9`), `optimizers/fs2000_2` (simulated annealing, `mode_compute=2`),
 `optimal_policy/OSR/osr_obj_corr_algo_3` (`osr`, `opt_algo=3`, Octave's `fminunc`).  Reference: Dynare 7.2 under Octave 8.4.
 Scripts: `tools/verify_optimisers/` (this file explains how to run them).  Output of every run is kept outside the

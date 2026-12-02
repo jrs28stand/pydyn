@@ -56,6 +56,7 @@ import numpy as np
 from scipy import linalg
 
 from . import _parallel
+from . import reflapack as _rl
 from .octave_rng import NumpyRandom, OctaveRandom, dynare_chain_seeds
 
 __all__ = ["SamplerResult", "SMCResult", "sampler_options", "read_key_value_string", "sample", "slice_iteration",
@@ -231,17 +232,29 @@ def sampler_options(method, spec=None, est=None, nblocks=None, warn=True) -> dic
 
 
 # ====================================================================== proposals (matlab/distributions)
+def _rowmat(z, M):
+    """``z * M`` for a row vector ``z``: Octave's ``dgemv`` (reference BLAS order) when ``reflapack.exact()``."""
+    if _rl.exact():
+        return _rl.mtimes(np.asarray(z, float).reshape(1, -1), np.asarray(M, float)).ravel()
+    return z @ M
+
+
+def _exact_log(v):
+    v = float(v)
+    return math.log(v) if v > 0 else float(np.log(v))
+
+
 def rand_multivariate_normal(r, mean, chol_upper):
     """``rand_multivariate_normal.m``: ``mean + randn(1, n) * chol_upper``."""
     n = chol_upper.shape[0]
-    return np.asarray(mean, float) + np.atleast_1d(r.randn(n)) @ chol_upper
+    return np.asarray(mean, float) + _rowmat(np.atleast_1d(r.randn(n)), chol_upper)
 
 
 def rand_multivariate_student(r, mean, chol_upper, df):
     """``rand_multivariate_student.m`` with one draw: ``mean + (randn(1, dim) * chol) * sqrt(df / sum(randn(1, df).^2))``
     (the normals of the scale drawn after those of the direction)."""
     dim = len(mean)
-    z = np.atleast_1d(r.randn(dim)) @ chol_upper
+    z = _rowmat(np.atleast_1d(r.randn(dim)), chol_upper)
     df_i = int(df)
     if df_i != df:
         raise SamplerError("rand_multivariate_student: student_degrees_of_freedom must be an integer (randn(1, df))")
@@ -252,6 +265,14 @@ def rand_multivariate_student(r, mean, chol_upper, df):
 def multivariate_normal_pdf(x, mean, chol_upper, n):
     """``multivariate_normal_pdf.m`` (density, not log; it underflows to 0 where Dynare's does)."""
     d = np.asarray(x, float) - np.asarray(mean, float)
+    if _rl.exact():                          # Octave: R \ (transpose(R) \ transpose(X - Mean)), then the row product
+        R = np.asarray(chol_upper, float)
+        v = _rl.mldivide(R, _rl.mldivide(np.array(R.T), d.reshape(-1, 1)))
+        q = float(_rl.mtimes(d.reshape(1, -1), v)[0, 0])
+        pr = 1.0
+        for e in np.diag(R):
+            pr = pr * float(e)
+        return math.pow(2 * math.pi, -0.5 * n) * math.pow(pr, -1) * math.exp(-0.5 * q)
     v = linalg.solve_triangular(chol_upper, linalg.solve_triangular(chol_upper.T, d, lower=True), lower=False)
     return (2 * np.pi) ** (-0.5 * n) * np.prod(np.diag(chol_upper)) ** (-1) * math.exp(-0.5 * float(d @ v))
 
@@ -262,6 +283,17 @@ def multivariate_student_pdf(x, mean, chol_upper, df):
         raise SamplerError("Degrees of freedom 'df' must be positive")
     d = np.atleast_1d(np.asarray(x, float) - np.asarray(mean, float))
     nn = d.size
+    if _rl.exact():                          # Octave: gamma (tgamma), (X - Mean) / R (dtrtrs), sum of squares in order
+        t1 = _rl.tgamma(0.5 * (nn + df)) / (_rl.tgamma(0.5 * df) * math.pow(df * math.pi, 0.5 * nn))
+        pr = 1.0
+        for e in np.diag(chol_upper):
+            pr = pr * float(e)
+        t2 = t1 / pr
+        q = _rl.mldivide(np.asarray(chol_upper, float), d.reshape(-1, 1), trans=True, typ="upper").ravel()
+        ss = 0.0
+        for e in q:
+            ss = ss + e * e
+        return t2 / math.pow(1 + ss / df, 0.5 * (nn + df))
     t1 = math.gamma(0.5 * (nn + df)) / (math.gamma(0.5 * df) * (df * np.pi) ** (0.5 * nn))
     t2 = t1 / np.prod(np.diag(chol_upper))
     q = linalg.solve_triangular(chol_upper.T, d, lower=True)          # (X - Mean) / chol, row vector
@@ -681,20 +713,31 @@ def tarb_block(est, current, last_posterior, idx, lb, ub, mlb, mub, jscale, opts
         return -est.log_posterior(wrapper(v), bounds=(mlb, mub))
     with np.errstate(all="ignore"):
         hmat = np.reshape(hessian(fneg, xopt, est.options["gstep"]), (nx, nx))
+    exact = _rl.exact()
     if np.any(~np.isfinite(hmat)):
         ih = np.eye(nx) * 1e-4
     else:
-        try:
-            ih = np.linalg.inv(hmat)
-        except np.linalg.LinAlgError:
-            ih = np.full((nx, nx), np.inf)
+        if exact:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                ih = _rl.inv(hmat)
+        else:
+            try:
+                ih = np.linalg.inv(hmat)
+            except np.linalg.LinAlgError:
+                ih = np.full((nx, nx), np.inf)
         if np.any(~np.isfinite(ih)):
             ih = np.eye(nx) * 1e-4
-    try:
-        cu = np.linalg.cholesky(ih).T
-    except np.linalg.LinAlgError:
-        cu = chol_SE(ih)[0]
-    cu = cu @ np.diag(jscale[idx])
+    if exact:
+        cu, neg = _rl.chol(ih)
+        if neg:
+            cu = chol_SE(ih)[0]
+    else:
+        try:
+            cu = np.linalg.cholesky(ih).T
+        except np.linalg.LinAlgError:
+            cu = chol_SE(ih)[0]
+    cu = cu * np.asarray(jscale[idx], float)[None, :]                 # R * diag(jscale): column scaling
     if opts["proposal_distribution"] == "rand_multivariate_normal":
         n = nx
         prop = rand_multivariate_normal(r, xopt, cu)
@@ -716,7 +759,7 @@ def tarb_block(est, current, last_posterior, idx, lb, ub, mlb, mub, jscale, opts
             fwd = multivariate_student_pdf(prop, xopt, cu, n)
             bwd = multivariate_student_pdf(start, xopt, cu, n)
         with np.errstate(divide="ignore", invalid="ignore"):
-            accprob = logpost - last_posterior + np.log(bwd) - np.log(fwd)       # (6) of Chib and Ramamurthy
+            accprob = logpost - last_posterior + _exact_log(bwd) - _exact_log(fwd)   # (6) of Chib and Ramamurthy
         u = r.rand()
         rec.update(accprob=float(accprob), u=u)
         if math.log(u) < accprob:
@@ -1116,12 +1159,25 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
         if d is None and method != TARB:
             raise SamplerError("load: the stored chains carry no proposal density")
     elif V is not None:
-        d = np.linalg.cholesky(V).T
+        if _rl.exact():                           # posterior_sampler_initialization.m: d = chol(vv)
+            d, neg = _rl.chol(V)
+            if neg:
+                raise np.linalg.LinAlgError("chol: input matrix must be positive definite")
+        else:
+            d = np.linalg.cholesky(V).T
     if method == IMH and previous is not None and mode is None:
         if getattr(previous, "proposal_center", None) is None:
             raise SamplerError("load: the independent sampler needs the mode (proposal centre): pass mode=...")
         xmode = np.asarray(previous.proposal_center, float)
     W1 = opts.get("initial_step_size", 0.8) * (sub - slb) if method == SLICE else None
+    # a likelihood that draws from Dynare's global stream (pydyn.nonlinear_estimation, nonlinear_filter_initialization=2)
+    # draws, during the sampler, from the generator that is Dynare's global stream at that moment (rng='octave')
+    _global0 = getattr(est, "global_rng", None) if hasattr(est, "global_rng") else None
+    _swap = hasattr(est, "global_rng") and rng == "octave" and random is None
+
+    def _use_global(gen_):
+        if _swap and gen_ is not None:
+            est.global_rng = gen_
     # starting points
     starts, lp0 = np.empty((nblocks, est.n)), np.empty(nblocks)
     if resume is not None:
@@ -1142,14 +1198,18 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
     else:
         factor = o["mh_init_scale_factor"] if init_scale_factor is None else init_scale_factor
         fixed = o["mh_init_scale"] if init_scale_factor is None else None
+        # posterior_sampler_initialization.m resets Dynare's global stream to the seed (init_rand) and evaluates the
+        # candidates with it: a likelihood that draws from the global stream (nonlinear_filter_initialization=2) takes
+        # its numbers between the candidates'
+        _use_global(init_rand)
         for j in range(nblocks):
             validate, init_iter, trial = False, 0, 1
             while not validate and trial <= 10:
                 if d is None:
                     cand = prior_draw(est.prior, mlb, mub, init_rand, gen)
                 else:
-                    scale = fixed if fixed is not None else factor * base
-                    cand = rand_multivariate_normal(init_rand, xmode, d * scale)
+                    # d * mh_init_scale, or d * mh_init_scale_factor * mh_jscale (left to right)
+                    cand = rand_multivariate_normal(init_rand, xmode, d * fixed if fixed is not None else (d * factor) * base)
                 if np.all(cand >= mlb) and np.all(cand <= mub):
                     if init_prev is not None:            # ix2(j,new_estimated_parameters) = candidate(new_estimated_parameters)
                         full = np.array(init_prev["ix2"], float).reshape(nblocks, est.n)[j].copy()
@@ -1187,6 +1247,7 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
     def run_chain(j):
         # one chain: its own random source, its own outputs (so chains can run in parallel processes)
         r = chain_rand[j]
+        _use_global(r)                             # posterior_sampler_core.m: the chain's generator is the global stream
         snap = {}
         dj, lj = np.empty((replic, est.n)), np.empty(replic)
         aj, nj = np.empty(replic, acc.dtype), np.empty(replic)
@@ -1246,7 +1307,11 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
     workers = est._parallel_workers(nblocks, replic) if hasattr(est, "_parallel_workers") else 1
     if method == SLICE or not all(type(r) in (OctaveRandom, NumpyRandom) for r in chain_rand[:nblocks]):
         workers = 1      # the slice sampler's prior draws share one generator across chains; caller-supplied sources
-    results = _parallel.map_forked(run_chain, range(nblocks), workers)
+    try:
+        results = _parallel.map_forked(run_chain, range(nblocks), workers)
+    finally:
+        if _swap:
+            est.global_rng = _global0                  # the caller copies the last chain's state into it (final_rng)
     rng_snapshots = []
     for j, (dj, lj, aj, nj, rj, pf, sj) in enumerate(results):
         draws[j], logpo[j], acc[j], neval[j], prior_flags[j] = dj, lj, aj, nj, pf

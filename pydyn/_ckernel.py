@@ -103,6 +103,16 @@ def lib():
     L.pydyn_set_blas.restype = None
     L.pydyn_set_blas.argtypes = [_vp] * 5
     L.pydyn_set_blas(*[ctypes.cast(getattr(B, s), _vp) for s in _BLAS])
+    L.pydyn_simult2_cov.restype = None
+    L.pydyn_simult2_cov.argtypes = [_i] * 4 + [_vp] * 9 + [_i, _i, _vp, _vp]
+    L.pydyn_lssi2.restype = None
+    L.pydyn_lssi2.argtypes = [_i] * 4 + [_vp] * 12
+    L.pydyn_lyap_loop.restype = _i
+    L.pydyn_lyap_loop.argtypes = [_i, _vp, _vp, _vp, _d]
+    L.pydyn_lyap_set_lapack.restype = None
+    L.pydyn_lyap_set_lapack.argtypes = [_vp] * 5
+    L.pydyn_set_ref_matmul.restype = None
+    L.pydyn_set_ref_matmul.argtypes = [_i]
     f = L.pydyn_kalman_filter
     f.restype = _i
     f.argtypes = [_i, _i, _i, _dp, _dp, _dp, _dp, _dp, _dp, _lp, _vp, _i, _d, _d, _dp, _dp, _lp, _ip, _vp, _i]
@@ -147,10 +157,12 @@ def _ptr(x):
     return None if x is None else _p(x, x.dtype)
 
 
-def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol, data_index=None, no_more_missing=0, steady_from=0):
+def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol, data_index=None, no_more_missing=0, steady_from=0,
+                  octave=False):
     """The recursion of ``kalman.kalman_filter`` (constant QQ, no rescaling). Returns ``(status, det, q,
     k, t_steady)``: per period the forecast-error determinant, ``v @ iF @ v`` and the number of observed
-    series; status 0 ok, 2 singular until the end of the sample, 3 rerun in Python."""
+    series; status 0 ok, 2 singular until the end of the sample, 3 rerun in Python.  ``octave``: products in the order
+    of the reference BLAS (Octave's), as ``reflapack.mtimes``."""
     pp, smpl = Y.shape
     n = T.shape[0]
     c = np.ascontiguousarray
@@ -163,9 +175,14 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol, data_index=None
     obs = None if data_index is None else _obs_mask(data_index, smpl, pp)
     det, q, kk = np.zeros(smpl), np.zeros(smpl), np.zeros(smpl, np.int64)
     ts = ctypes.c_int(smpl)
-    status = lib().pydyn_kalman_filter(pp, smpl, n, *[_ptr(x) for x in arrs], _ptr(obs), int(no_more_missing),
+    L = lib()
+    L.pydyn_set_ref_matmul(1 if octave else 0)
+    try:
+        status = L.pydyn_kalman_filter(pp, smpl, n, *[_ptr(x) for x in arrs], _ptr(obs), int(no_more_missing),
                                        float(kalman_tol), float(riccati_tol), _p(det), _p(q), _p(kk, np.int64),
                                        ctypes.byref(ts), _ptr(qpath), int(steady_from))
+    finally:
+        L.pydyn_set_ref_matmul(0)
     return status, det, q, kk, ts.value
 
 
@@ -256,3 +273,77 @@ def conditional_lik(Ytild, Ttild, T, R, Lq, cst, pre):
     llik = np.zeros(smpl)
     lib().pydyn_conditional_lik(pp, n, smpl, int(pre), *[_p(x) for x in arrs], float(cst), _p(llik))
     return llik
+
+
+_lyap_ready = [False]
+
+
+def lyap_loop(T, B, cthr):
+    """The back substitution of ``lyapunov_symm.m`` in Octave's arithmetic (``_ckernels/octave_la.c``): ``x`` (n x n), or
+    None when the kernel or the reference LAPACK is not available or Octave's least-squares fallback is needed."""
+    L = lib()
+    if L is None:
+        return None
+    from . import reflapack as _rl
+    if not _rl.available():
+        return None
+    if not _lyap_ready[0]:
+        lap = _rl._LIBS[1]
+        L.pydyn_lyap_set_lapack(*[ctypes.cast(getattr(lap, s_), _vp) for s_ in
+                                  ("dtrtrs_", "dgetrf_", "dgetrs_", "dpotrf_", "dpotrs_")])
+        _lyap_ready[0] = True
+    n = T.shape[0]
+    Tf = np.asfortranarray(T, dtype=float)
+    Bf = np.asfortranarray(B, dtype=float)
+    X = np.zeros((n, n), order="F")
+    st = L.pydyn_lyap_loop(n, Tf.ctypes.data, Bf.ctypes.data, X.ctypes.data, float(cthr))
+    return None if st else X
+
+
+def lssi2(yhat, epsilon, ghx, ghu, constant, ghxx, ghuu, ghxu, yhat_=None, ss=None):
+    """Dynare's local_state_space_iteration_2 MEX, loop for loop (``_ckernels/kalman.c``): ``y`` or ``(y, y_)``; None
+    without the compiled kernels."""
+    L = lib()
+    if L is None:
+        return None
+    F = lambda a: np.asfortranarray(np.asarray(a, float))           # noqa: E731
+    yhat, epsilon, ghx, ghu, ghxx, ghuu, ghxu = (F(a) for a in (yhat, epsilon, ghx, ghu, ghxx, ghuu, ghxu))
+    constant = np.ascontiguousarray(np.asarray(constant, float).ravel())
+    m, n = ghx.shape
+    q, s = epsilon.shape
+    if yhat.shape != (n, s) or ghu.shape != (m, q) or ghxx.shape != (m, n * n) or ghuu.shape != (m, q * q) \
+            or ghxu.shape != (m, n * q):
+        return None
+    y = np.empty((m, s), order="F")
+    if yhat_ is None:
+        L.pydyn_lssi2(m, n, q, s, yhat.ctypes.data, None, epsilon.ctypes.data, ghx.ctypes.data, ghu.ctypes.data,
+                      constant.ctypes.data, ghxx.ctypes.data, ghuu.ctypes.data, ghxu.ctypes.data, None, y.ctypes.data, None)
+        return y
+    yhat_ = F(yhat_)
+    ss = np.ascontiguousarray(np.asarray(ss, float).ravel())
+    y_ = np.empty((m, s), order="F")
+    L.pydyn_lssi2(m, n, q, s, yhat.ctypes.data, yhat_.ctypes.data, epsilon.ctypes.data, ghx.ctypes.data, ghu.ctypes.data,
+                  constant.ctypes.data, ghxx.ctypes.data, ghuu.ctypes.data, ghxu.ctypes.data, ss.ctypes.data, y.ctypes.data,
+                  y_.ctypes.data)
+    return y, y_
+
+
+def simult2_cov(ghx, ghu, ghxx, ghuu, ghxu, cst, ys, y0, ex, pruning, first, last):
+    """simult_.m at order 2 for the state variables and cov of the path's columns first..last (0-based, column 0 = y0),
+    in Octave's arithmetic (``_ckernels/kalman.c``): ``(cov, path)``, or None without the kernels."""
+    L = lib()
+    if L is None:
+        return None
+    F = lambda a: np.asfortranarray(np.asarray(a, float))           # noqa: E731
+    ghx, ghu, ex = F(ghx), F(ghu), F(ex)
+    hxx, huu, ghxu = F(0.5 * np.asarray(ghxx, float)), F(0.5 * np.asarray(ghuu, float)), F(ghxu)
+    C = lambda a: np.ascontiguousarray(np.asarray(a, float).ravel())   # noqa: E731
+    cst, ys, y0 = C(cst), C(ys), C(y0)
+    ns, q = ghu.shape
+    periods = ex.shape[0]
+    cov = np.empty((ns, ns), order="F")
+    path = np.empty((ns, periods + 1), order="F")
+    L.pydyn_simult2_cov(ns, q, periods, int(bool(pruning)), ghx.ctypes.data, ghu.ctypes.data, hxx.ctypes.data,
+                        huu.ctypes.data, ghxu.ctypes.data, cst.ctypes.data, ys.ctypes.data, y0.ctypes.data, ex.ctypes.data,
+                        int(first), int(last), cov.ctypes.data, path.ctypes.data)
+    return cov, path

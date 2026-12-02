@@ -50,6 +50,7 @@ def main():
                 j += 1
             if j < len(recs):
                 G[j - a.skip] = gg.copy(); j += 1
+    import os as _os; _os.environ.setdefault("PYDYN_OCTAVE_EXACT", "1")  # comparisons with Octave run in Octave mode (pydyn's default is off)
     import pydyn.estimation as pe
     o_cw = pe.csminwel
     st = dict(k=0, first=None, calls=0, mism=0, out=None)

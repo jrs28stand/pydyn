@@ -46,7 +46,8 @@ def load(tmp_path_factory):
     made = {}
 
     def _load(case, **options):
-        key = (case, tuple(sorted(options.items())))
+        from pydyn import reflapack
+        key = (case, tuple(sorted(options.items())), reflapack.exact())      # no cached solution shared between the two modes
         if key not in made:
             mod = MOD[case]
             sub = work / f"case{case}_{len(made)}"
@@ -288,7 +289,8 @@ def test_multimodal_slice_matches_dynare(load):
 
 
 # ------------------------------------------------------------------ TaRB
-@pytest.mark.parametrize("case", [13, 14])
+@pytest.mark.octave_exact          # the restored #36 tolerances hold with Octave's arithmetic only (default path, CASE 14: proposals
+@pytest.mark.parametrize("case", [13, 14])          # 3.3e-5 apart and 2 of 16 blocks with Octave's evaluation count)
 def test_tarb_blocks_match_dynare(load, case):
     """Every TaRB block of Dynare's run (CASE 13: smp_nk, 4 iterations, 15 blocks; CASE 14: smp_schorfheide with a
     Student proposal and new_block_probability 0.5) replayed from Dynare's state: the current draw and the states of
@@ -319,7 +321,7 @@ def test_tarb_blocks_match_dynare(load, case):
                                                    opt)
         xo = np.atleast_1d(g("xopt"))
         np.testing.assert_allclose(rec["xopt"], xo, rtol=5e-5)
-        np.testing.assert_allclose(rec["proposal"], np.atleast_1d(g("prop")), rtol=1e-4, atol=1e-9)  # 3e-5 at most since the filter rounds as Octave's
+        np.testing.assert_allclose(rec["proposal"], np.atleast_1d(g("prop")), rtol=2e-5, atol=1e-9)
         if rec["fcount"] != int(g("fc")):
             continue                                       # csminwel's paths differ: uniforms may be used differently
         agree += 1
@@ -333,7 +335,7 @@ def test_tarb_blocks_match_dynare(load, case):
     # measured: 12 to 13 of 15 blocks (CASE 13), 3 to 4 of 16 (CASE 14).  Whether csminwel uses as many evaluations as Dynare's in a
     # block hangs on likelihood values that agree to 1e-9 only, so one block more or less flips with the last bits of the
     # Kalman filter (the forecast error inverse now follows Octave's LAPACK, which moved CASE 14 from 4 to 3 blocks)
-    assert agree >= 0.15 * nb
+    assert agree >= 0.25 * nb
 
 
 def test_tarb_first_iteration_and_starting_points_match_dynare(load):

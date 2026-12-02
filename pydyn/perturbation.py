@@ -50,8 +50,10 @@ def loglinearize(ys, G, H, mask):
         raise LoglinearError("The loglinearization of the model cannot be performed, because the steady "
                              f"state is not strictly positive (variables at positions {bad.tolist()})")
     d = np.where(mask, ys, 1.0)
-    log_ys = np.where(mask, np.log(np.where(mask, ys, 1.0)), ys)
-    return log_ys, G * d[None, :] / d[:, None], H / d[:, None]
+    from .reflapack import log as _clog
+    log_ys = np.where(mask, _clog(np.where(mask, ys, 1.0)), ys)
+    inv = 1.0 / d                       # stochastic_solvers.m: (1./ys(i)) .* ghx .* ys(j)', (1./ys(i)) .* ghu
+    return log_ys, (inv[:, None] * G) * d[None, :], inv[:, None] * H
 
 
 @dataclass
@@ -135,6 +137,10 @@ def solve_linear_re(fm, f0, fp, fu, qz_criterium=QZ_CRITERIUM, lead_lag_incidenc
     conditions are not checked, as in Dynare. A failure of the iteration raises :class:`BlanchardKahnError` with
     ``info = (code, value)`` (Dynare's info 401-403, 411-413)."""
     method = SOLVER if method is None else method
+    if method == "reduced" and reduction is None and lead_lag_incidence is not None:
+        from . import reflapack as _rl
+        if _rl.exact():                 # dyn_first_order_solver.m with Octave's operators (pydyn.reflapack), bit for bit
+            return solve_first_order_octave(fm, f0, fp, fu, lead_lag_incidence, qz_criterium, qz_zero_threshold)
     if reduction is not None:
         if method == "full":
             raise SolverOptionError("the cycle/logarithmic reduction solver needs the reduced solver (PYDYN_FIRST_ORDER=full)")
@@ -284,6 +290,175 @@ def _solve_reduced(fm, f0, fp, fu, lag, lead, qz_criterium=QZ_CRITERIUM, qz_zero
     G, H = np.zeros((n, n)), np.empty((n, k))
     G[ov_sv] = ghx
     H[ov] = -np.linalg.solve(A_, FU) if k else np.zeros((n, 0))
+    return G, H, eig
+
+
+_OCT_STRUCT: dict = {}
+
+
+def _octave_structure(lli, k):
+    """The index sets of dyn_first_order_solver.m (its persistent variables), per lead/lag structure."""
+    key = (lli.tobytes(), lli.shape, k)
+    st = _OCT_STRUCT.get(key)
+    if st is not None:
+        return st
+    n = lli.shape[0]
+    lag, cur, lead = lli[:, 0] > 0, lli[:, 1] > 0, lli[:, 2] > 0
+    idx = np.arange(n)
+    static, pred, both, fwrd = idx[~lag & ~lead], idx[lag & ~lead], idx[lag & lead], idx[~lag & lead]
+    ov = np.concatenate([static, pred, both, fwrd])
+    ns, npred, nboth, nfwrd = len(static), len(pred), len(both), len(fwrd)
+    nspred, nsfwrd, ndyn = npred + nboth, nboth + nfwrd, n - ns
+    nd = npred + nfwrd + 2 * nboth
+    cur_ov = cur[ov]
+    cols_b = np.flatnonzero(cur_ov)                     # positions (order_var order) of the variables present at t
+    n_current = len(cols_b)
+    index_s = nspred + np.arange(ns)
+    npred0 = int(np.count_nonzero(cur[pred]))
+    index_0m = nspred + ns + np.arange(npred0)
+    nfwrd0 = int(np.count_nonzero(cur[np.sort(np.concatenate([both, fwrd]))]))
+    index_0p = nspred + ns + npred0 + np.arange(nfwrd0)
+    index_m = np.arange(nspred)
+    index_p = nspred + n_current + np.arange(nsfwrd)
+    index_c = nspred + np.arange(n_current)
+    row_indx = ns + np.arange(ndyn)
+    index_d = np.concatenate([index_0m, index_p])
+    index_d1 = np.concatenate([np.flatnonzero(cur_ov[ns:ns + npred]), nspred + np.arange(nsfwrd)])
+    index_d2 = npred + np.arange(nboth)
+    index_e = np.concatenate([index_m, index_0p])
+    index_e1 = np.concatenate([np.arange(nspred), nspred + np.flatnonzero(cur_ov[ns + npred:ns + npred + nsfwrd])])
+    index_e2 = nspred + np.arange(nboth)
+    innov = nspred + n_current + nsfwrd + np.arange(k)
+    st = dict(ov=ov, ns=ns, npred=npred, nboth=nboth, nfwrd=nfwrd, nspred=nspred, nsfwrd=nsfwrd, ndyn=ndyn, nd=nd,
+              cols_b=cols_b, n_current=n_current, index_s=index_s, index_m=index_m, index_p=index_p, index_c=index_c,
+              innov=innov, jcols=(ov[ns:ns + nspred], ov[cols_b], ov[ns + npred:]),
+              D1=np.ix_(np.arange(ndyn), index_d1), D1src=np.ix_(row_indx, index_d),
+              D2=np.ix_(ndyn + np.arange(nboth), index_d2),
+              E1=np.ix_(np.arange(ndyn), index_e1), E1src=np.ix_(row_indx, index_e),
+              E2=np.ix_(ndyn + np.arange(nboth), index_e2),
+              G=np.ix_(ov, ov[ns:ns + nspred]))
+    if len(_OCT_STRUCT) > 64:
+        _OCT_STRUCT.clear()
+    _OCT_STRUCT[key] = st
+    return st
+
+
+def solve_first_order_octave(fm, f0, fp, fu, lead_lag_incidence, qz_criterium=QZ_CRITERIUM, qz_zero_threshold=None):
+    """``dyn_first_order_solver.m`` (QZ branch) of Dynare 7.2 statement for statement, with Octave's own operators
+    (:mod:`pydyn.reflapack`: reference BLAS/LAPACK, Octave's ``qr``, ``mjdgges``, ``linsolve``, ``\\``), so that ``ghx``
+    and ``ghu`` are those of Dynare under Octave bit for bit.  Same inputs and outputs as :func:`solve_linear_re`;
+    ``lead_lag_incidence`` is required (Dynare's index sets come from it, not from the non-zero pattern)."""
+    from . import reflapack as rl
+    lli = np.asarray(lead_lag_incidence)
+    n, k = f0.shape[0], fu.shape[1]
+    S = _octave_structure(lli, k)
+    ov, ns, npred, nboth, nfwrd = S["ov"], S["ns"], S["npred"], S["nboth"], S["nfwrd"]
+    nspred, nsfwrd, ndyn, nd = S["nspred"], S["nsfwrd"], S["ndyn"], S["nd"]
+    cols_b, index_s, index_m, index_p, index_c, innov = (S["cols_b"], S["index_s"], S["index_m"], S["index_p"],
+                                                         S["index_c"], S["innov"])
+    if not np.any(lli[:, 2] > 0):
+        # stochastic_solvers.m, purely backward model at order 1: ghx = -b \ g1(:, states), ghu = -b \ g1(:, shocks) with
+        # b the current columns (order_var order); the eigenvalues of the transition matrix for the stability test
+        b = f0[:, ov[cols_b]]
+        Gs = rl.mldivide(-b, fm[:, ov[ns:ns + nspred]]) if nspred else np.zeros((n, 0))
+        Hs = rl.mldivide(-b, fu) if k else np.zeros((n, 0))
+        G, H = np.zeros((n, n)), np.zeros((n, k))
+        G[S["G"]] = Gs
+        H[ov] = Hs
+        A = Gs[ns:ns + nspred, :] if nspred else np.zeros((0, 0))
+        eig = np.linalg.eigvals(A) if A.size else np.zeros(0)
+        if not np.any(np.imag(eig)):
+            eig = np.real(eig)
+        edim = int(np.count_nonzero(np.abs(eig) > qz_criterium))
+        if edim:
+            temp = np.sort(np.abs(eig))[nd - edim:nd] - 1 - qz_criterium
+            err = BlanchardKahnError(f"Blanchard-Kahn conditions not satisfied: {edim} explosive roots in a purely "
+                                     "backward model")
+            err.info = (3, float(temp @ temp))
+            raise err
+        return G, H, eig
+    # jacobia = g1(:, reorder_jacobian_columns): lagged states, current (order_var order), led jumpers, shocks
+    c1, c2, c3 = S["jcols"]
+    jac = np.hstack([fm[:, c1], f0[:, c2], fp[:, c3], fu])
+    if not np.all(np.isfinite(jac)):
+        raise BlanchardKahnError("the Jacobian of the dynamic model contains NaN or Inf")
+    if ns > 0:
+        Q = rl.qr_q(jac[:, index_s])
+        aa = rl.mtimes(Q, jac, ta=True)
+    else:
+        Q = None
+        aa = jac
+    A = aa[:, index_m]
+    B = np.zeros((n, n))
+    B[:, cols_b] = aa[:, index_c]
+    C = aa[:, index_p]
+    D = np.zeros((nd, nd))
+    E = np.zeros((nd, nd))
+    D[S["D1"]] = aa[S["D1src"]]
+    D[S["D2"]] = np.eye(nboth)
+    E[S["E1"]] = -aa[S["E1src"]]
+    E[S["E2"]] = np.eye(nboth)
+    if nd:
+        ss, tt, w, sdim, eig, info1 = rl.mjdgges(E, D, qz_criterium,
+                                                  QZ_ZERO_THRESHOLD if qz_zero_threshold is None else float(qz_zero_threshold))
+        if info1:
+            if info1 == -30:
+                raise BlanchardKahnError("one of the generalised eigenvalues is close to 0/0 "
+                                         "(the model has a singularity: Dynare's error 7)")
+            err = BlanchardKahnError(f"generalised Schur decomposition failed (LAPACK dgges info={info1})")
+            err.info = (2, info1)
+            raise err
+    else:
+        ss = tt = w = np.zeros((0, 0))
+        sdim, eig = 0, np.zeros(0, complex)
+    if not np.any(np.imag(eig)):
+        eig = np.real(eig)
+    nba = nd - sdim
+    if nba != nsfwrd:
+        kind = "indeterminacy" if nba < nsfwrd else "no stable solution"
+        err = BlanchardKahnError(
+            f"Blanchard-Kahn conditions not satisfied ({kind}): {nba} unstable roots for {nsfwrd} forward-looking variables")
+        with np.errstate(all="ignore"):
+            temp = np.sort(np.abs(eig))
+        temp = (temp[nd - nba:nd - nsfwrd] if nba > nsfwrd else temp[nd - nsfwrd:nd - nba]) - 1 - qz_criterium
+        err.info = (3 if nba > nsfwrd else 4, float(rl.mtimes(temp.reshape(1, -1), temp.reshape(-1, 1))[0, 0])
+                    if temp.size else 0.0)
+        raise err
+    st, ex = np.arange(nspred), nspred + np.arange(nd - nspred)
+    Z = np.array(w.T)
+    Z11, Z21, Z22 = Z[np.ix_(st, st)], Z[np.ix_(ex, st)], Z[np.ix_(ex, ex)]
+    if nsfwrd:
+        minus_gx = rl.mldivide(Z22, Z21)
+        rc = rl.rcond(Z22)
+        if rc < 1e-9:
+            err = BlanchardKahnError("rank condition not satisfied")
+            err.info = (5, float(-np.log(rc)) if rc > 0 else np.inf)
+            raise err
+        gx = -minus_gx
+    else:
+        gx = np.zeros((0, nspred))
+    if nspred:
+        hx1 = rl.mldivide(tt[np.ix_(st, st)], Z11, trans=True, typ="upper").T
+        hx2 = rl.mldivide(Z11, np.array(ss[np.ix_(st, st)].T)).T
+        hx = rl.mtimes(hx1, hx2)
+    else:
+        hx = np.zeros((0, 0))
+    ghx = np.vstack([hx, gx[nboth:]])
+    if ns > 0:
+        temp = rl.mtimes(rl.mtimes(-C[:ns], gx), hx)
+        b10, b11 = B[:ns, :ns], B[:ns, ns:]
+        temp = temp - A[:ns]
+        temp = rl.mldivide(b10, temp - rl.mtimes(b11, ghx))
+        ghx = np.vstack([temp, ghx])
+    A_ = np.hstack([B[:, :ns], rl.mtimes(C, gx) + B[:, ns:ns + nspred], B[:, ns + nspred:]])
+    if k:
+        fu_ = rl.mtimes(Q, jac[:, innov], ta=True) if ns > 0 else jac[:, innov]
+        ghu = rl.mldivide(-A_, fu_)
+    else:
+        ghu = np.zeros((n, 0))
+    G, H = np.zeros((n, n)), np.zeros((n, k))
+    G[S["G"]] = ghx
+    H[ov] = ghu
     return G, H, eig
 
 

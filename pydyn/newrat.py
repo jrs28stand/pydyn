@@ -83,6 +83,17 @@ def default_hess_info(n, gradient_epsilon=1e-6, gstep=(1e-2, 1.0), tol_gstep=np.
                 h1=gradient_epsilon * np.ones(n), robust=robust)
 
 
+def _exact():
+    from . import reflapack as _rl
+    return _rl.exact()
+
+
+def _norm(v):
+    """Octave's ``norm`` of a vector (scaled sum of squares, ``refblas.norm2``)."""
+    from .refblas import norm2
+    return norm2(v)
+
+
 def _octave_spd(A):
     return A.shape[0] == A.shape[1] and np.array_equal(A, A.T) and np.all(np.diag(A) > 0)
 
@@ -107,8 +118,15 @@ def _factor(A):
 def _mldivide(A, B):
     """MATLAB's ``A \\ B`` as Octave computes it: Cholesky (``dpotrf``/``dpotrs``) for a symmetric matrix with a positive
     diagonal when it is positive definite, LU otherwise; a matrix singular to machine precision gets a warning and the
-    minimum-norm least-squares solution (``dgelsd``), as Octave's ``mldivide`` does."""
+    minimum-norm least-squares solution (``dgelsd``), as Octave's ``mldivide`` does.  With the reference LAPACK
+    (``reflapack.exact()``) Octave's own routines and matrix-type probe are used, bit for bit."""
     from scipy.linalg import lapack
+    from . import reflapack as _rl
+    if _rl.exact():
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", _rl.OctaveSingularWarning)
+            return _rl.mldivide(A, B)
     A = np.asarray(A, float)
     B = np.asarray(B, float)
     (kind, fac), singular = _factor(A)
@@ -127,9 +145,14 @@ def _inv(A):
     """Octave's ``inv``: through the Cholesky factor (``dpotri``) for a symmetric positive definite matrix, LU otherwise;
     a matrix singular to machine precision gives a matrix of Inf (with a warning), as in Octave."""
     from scipy.linalg import lapack
+    from . import reflapack as _rl
     A = np.asarray(A, float)
     if A.size == 0:
         return A.copy()
+    if _rl.exact() and A.shape[0] < 64 and np.all(np.isfinite(A)):   # Octave's inv (pydyn.octave_la: reference LAPACK order)
+        from . import octave_la as _ola
+        iA = _ola.inv(A)
+        return np.full(A.shape, np.inf) if iA is None else iA
     (kind, fac), singular = _factor(A)
     if singular:
         import warnings
@@ -296,10 +319,16 @@ def mr_hessian(x, fcn, penalty, hflag, htol0, hess_info, bounds, prior_std):
                     hm[i * n + i] = max(_EPS, gg[i] ** 2)
             hessian_mat = hm
         gga = ggh * (2 * h1)[None, :]
-        hh_mat = gga.T @ gga
-        hh_mat0 = ggh.T @ ggh
         A = np.diag(2 * h1)
-        ihh = A.T @ _mldivide(hh_mat, A)
+        if _exact():                      # gga'*gga and ggh'*ggh (dsyrk), A'*(hh_mat\A): Octave's operators
+            from . import reflapack as _rl
+            hh_mat = _rl.mtimes(gga, gga, ta=True, same=True)
+            hh_mat0 = _rl.mtimes(ggh, ggh, ta=True, same=True)
+            ihh = _rl.mtimes(A, _mldivide(hh_mat, A), ta=True)
+        else:
+            hh_mat = gga.T @ gga
+            hh_mat0 = ggh.T @ ggh
+            ihh = A.T @ _mldivide(hh_mat, A)
         if hflag > 0 and np.min(np.linalg.eigvals(hessian_mat.reshape(n, n, order="F")).real) > 0:
             hh = hessian_mat.reshape(n, n, order="F")
             hh0 = A @ hh @ A.T
@@ -463,7 +492,7 @@ def newrat(fcn, x, bounds, ftol0=1e-5, nit=1000, flagg=0, hess_info=None, prior_
     ggx = np.zeros(nx)
     message = ""
     exitflag = -3
-    while np.linalg.norm(gg) > gtol and check == 0 and jit < nit:
+    while _norm(gg) > gtol and check == 0 and jit < nit:
         jit += 1
         icount += 1
         penalty = fval0[icount - 1]
@@ -534,7 +563,7 @@ def newrat(fcn, x, bounds, ftol0=1e-5, nit=1000, flagg=0, hess_info=None, prior_
             gs.append(np.array(gg))
         else:
             htol = htol_base
-            if np.linalg.norm(xs[icount - 1] - xparam1) > 1e-12:
+            if _norm(xs[icount - 1] - xparam1) > 1e-12:
                 dum, gg, htol0, igg, hhg, h1, hess_info, fc = mr_hessian(xparam1, fcn, penalty, flagit, htol,
                                                                          hess_info, bounds, prior_std)
                 fcount += fc
@@ -554,7 +583,7 @@ def newrat(fcn, x, bounds, ftol0=1e-5, nit=1000, flagg=0, hess_info=None, prior_
     if jit == nit:
         message = (message + " " if message else "") + "Maximum number of iterations reached."
         exitflag = 0
-    if np.linalg.norm(gg) <= gtol:
+    if _norm(gg) <= gtol:
         message = (message + " " if message else "") + f"Estimation ended: Gradient norm < {gtol:g}"
         exitflag = -1
     if check == 1:
@@ -613,7 +642,7 @@ def newrat_analytic(fcn, an, x, bounds, ftol0=1e-5, nit=1000, hess_info=None, gr
     ggx = np.zeros(nx)
     message = ""
     exitflag = -3
-    while np.linalg.norm(gg) > gtol and check == 0 and jit < nit:
+    while _norm(gg) > gtol and check == 0 and jit < nit:
         jit += 1
         icount += 1
         penalty = fval0[icount - 1]
@@ -689,7 +718,7 @@ def newrat_analytic(fcn, an, x, bounds, ftol0=1e-5, nit=1000, hess_info=None, gr
     if jit == nit:
         message = (message + " " if message else "") + "Maximum number of iterations reached."
         exitflag = 0
-    if np.linalg.norm(gg) <= gtol:
+    if _norm(gg) <= gtol:
         message = (message + " " if message else "") + f"Estimation ended: Gradient norm < {gtol:g}"
         exitflag = -1
     if check == 1:

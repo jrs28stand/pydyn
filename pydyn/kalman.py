@@ -22,14 +22,23 @@ singular. Ported from ``kalman_filter.m``, ``kalman_filter_ss.m``,
 """
 from __future__ import annotations
 
+import math
 from collections import OrderedDict
 
 import numpy as np
 from scipy import linalg
 from . import _ckernel
 from . import octave_la as _ola
+from . import reflapack as _rl
 
-LOG2PI = np.log(2 * np.pi)
+LOG2PI = math.log(2 * math.pi)
+
+
+def _clog(x):
+    """``log`` of a real scalar as Octave takes it (the C library's; numpy's vectorised log differs in the last bit for some
+    arguments).  Non-positive arguments keep numpy's result (NaN / -Inf), which the callers reject."""
+    x = float(x)
+    return math.log(x) if x > 0 else float(np.log(x))
 
 
 def _seqsum(x):
@@ -195,6 +204,68 @@ def lyapunov_solver(owner, T, R, Q, o):
     return lyapunov_symm(T, R @ Q @ R.T, o["qz_criterium"], o["lyapunov_complex_threshold"])
 
 
+def lyapunov_symm_octave(a, b, qz_criterium=1 - 1e-6, complex_threshold=1e-15):
+    """``lyapunov_symm.m`` of Dynare 7.2 (method 0) statement for statement with Octave's operators
+    (:mod:`pydyn.reflapack`: ``schur``, ``ordeig``, ``ordschur``, reference BLAS products, ``\\``), so that the result is
+    Octave's bit for bit.  Same arguments and result as :func:`lyapunov_symm`."""
+    from . import reflapack as rl
+    mt, ml = rl.mtimes, rl.mldivide
+    a = np.asarray(a, float)
+    b = np.asarray(b, float)
+    if a.shape[0] == 1:
+        return b / (1 - a * a)
+    U, T = rl.schur(a)
+    e1 = np.abs(rl.ordeig(T)) > 2 - qz_criterium
+    k = int(np.sum(e1))
+    n = len(e1) - k
+    if k > 0:
+        U, T = rl.ordschur(U, T, e1)
+        T = T[k:, k:]
+    U2 = np.array(U[:, k:])
+    B = mt(mt(U2, b, ta=True), U2)
+    xc = _ckernel.lyap_loop(np.asarray(T[:n, :n] if T.shape[0] != n else T, float), B, complex_threshold)
+    if xc is not None:                      # the compiled loop (same operations)
+        return mt(mt(U2, xc), U2, tb=True)
+    x = np.zeros((n, n))
+    i = n                                   # 1-based as in the m-file
+    while i >= 2:
+        r = slice(0, i)
+        if abs(T[i - 1, i - 2]) < complex_threshold:
+            if i == n:
+                c = np.zeros((n, 1))
+            else:
+                c = (mt(T[r, :], mt(x[:, i:], T[i - 1:i, i:], tb=True))
+                     + mt(T[i - 1, i - 1] * T[r, i:], x[i:, i - 1:i]))
+            q = np.eye(i) - T[r, r] * T[i - 1, i - 1]
+            x[r, i - 1] = ml(q, B[r, i - 1:i] + c).ravel()
+            x[i - 1, :i - 1] = x[:i - 1, i - 1]
+            i -= 1
+        else:
+            if i == n:
+                c = np.zeros((n, 1))
+                c1 = np.zeros((n, 1))
+            else:
+                c = (mt(T[r, :], mt(x[:, i:], T[i - 1:i, i:], tb=True))
+                     + mt(T[i - 1, i - 1] * T[r, i:], x[i:, i - 1:i])
+                     + mt(T[i - 1, i - 2] * T[r, i:], x[i:, i - 2:i - 1]))
+                c1 = (mt(T[r, :], mt(x[:, i:], T[i - 2:i - 1, i:], tb=True))
+                      + mt(T[i - 2, i - 2] * T[r, i:], x[i:, i - 2:i - 1])
+                      + mt(T[i - 2, i - 1] * T[r, i:], x[i:, i - 1:i]))
+            Tr = T[r, r]
+            q = np.block([[np.eye(i) - Tr * T[i - 1, i - 1], (-Tr) * T[i - 1, i - 2]],
+                          [(-Tr) * T[i - 2, i - 1], np.eye(i) - Tr * T[i - 2, i - 2]]])
+            z = ml(q, np.vstack([B[r, i - 1:i] + c, B[r, i - 2:i - 1] + c1])).ravel()
+            x[r, i - 1] = z[:i]
+            x[r, i - 2] = z[i:]
+            x[i - 1, :i - 1] = x[:i - 1, i - 1]
+            x[i - 2, :i - 2] = x[:i - 2, i - 2]
+            i -= 2
+    if i == 1:
+        c = mt(T[0:1, :], mt(x[:, 1:], T[0:1, 1:], tb=True)) + mt(T[0, 0] * T[0:1, 1:], x[1:, 0:1])
+        x[0, 0] = (B[0, 0] + float(np.asarray(c).ravel()[0])) / (1 - T[0, 0] * T[0, 0])
+    return mt(mt(U2, x), U2, tb=True)
+
+
 def compute_Pinf_Pstar(mf, T, R, Q, qz_criterium=1 + 1e-6, restrict_columns=None):
     """Initial covariance matrices of the diffuse filter (``compute_Pinf_Pstar.m``).
 
@@ -278,11 +349,11 @@ def _forecast_error_inverse(F, kalman_tol, rescale):
         if n == 1:
             f = F[0, 0]
             if f != 0 and np.isfinite(f):         # rcond of a non-zero scalar is one
-                return np.log(f), np.array([[1.0 / f]])
+                return _clog(f), np.array([[1.0 / f]])
         elif n <= _ola.KMAX and np.all(np.isfinite(F)):
             rc, det, iF = _ola.inv_det_rcond(F, True, True)
             if iF is not None and rc >= kalman_tol:
-                return np.log(det), iF
+                return _clog(det), iF
     d = np.diag(F)
     if np.any(d < kalman_tol) or not np.all(np.isfinite(d)):
         return None
@@ -302,6 +373,23 @@ def _constant_tail(QQv, smpl):
     while t0 - 1 >= 0 and np.array_equal(QQv[:, :, t0], last):
         t0 -= 1
     return max(t0, 0)
+
+
+def _mm_numpy(A, B):
+    return A @ B
+
+
+def _mm_octave(A, B):
+    """``A @ B`` with numpy's 1-D conventions, computed as Octave's ``*`` (reference BLAS order)."""
+    A, B = np.asarray(A, float), np.asarray(B, float)
+    r = _rl.mtimes(A.reshape(1, -1) if A.ndim == 1 else A, B.reshape(-1, 1) if B.ndim == 1 else B)
+    if A.ndim == 1 and B.ndim == 1:
+        return float(r[0, 0])
+    if A.ndim == 1:
+        return r.ravel()
+    if B.ndim == 1:
+        return r.ravel()
+    return r
 
 
 def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol=1e-10, riccati_tol=1e-6, presample=0,
@@ -325,24 +413,26 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol=1e-10, riccati_tol=1e-6, pres
     z = np.asarray(z, int)
     qvec = np.ndim(QQ) == 3
     steady_from = _constant_tail(QQ, smpl) if (qvec and steady_tail) else (smpl if qvec else 0)
+    octave = _rl.exact()                          # products in the reference BLAS order (Octave's)
     if not rescale and _ckernel.lib() is not None:
-        # compiled recursion, bit for bit with the loop below; the logs are numpy's, taken here
+        # compiled recursion, bit for bit with the loop below; the logs (the C library's, as Octave) are taken here
         status, det, q, kk, ts = _ckernel.kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol,
-                                                        data_index, no_more_missing, steady_from)
+                                                        data_index, no_more_missing, steady_from, octave=octave)
         if status == 2:
             raise FloatingPointError("the variance of the forecast error remains singular until the end of the sample")
         if status == 0:
             lik = np.zeros(smpl)
             on = np.flatnonzero(kk[:ts])
             with np.errstate(invalid="ignore", divide="ignore"):
-                lik[on] = np.log(det[on]) + q[on] + kk[on] * LOG2PI
+                lik[on] = _rl.log(det[on]) + q[on] + kk[on] * LOG2PI
                 lik[:ts] *= 0.5
                 if ts < smpl:
-                    lik[ts:] = 0.5 * (q[ts:] + np.log(det[ts - 1]) + pp * LOG2PI)
+                    lik[ts:] = 0.5 * (q[ts:] + _clog(det[ts - 1]) + pp * LOG2PI)
             start = presample - diffuse_periods if presample > diffuse_periods else 0
             LIK = _seqsum(lik[start:])
             return (LIK, lik) if return_lik else LIK
     Tt = T.T
+    mm = _mm_octave if octave else _mm_numpy
     lik = np.zeros(smpl)
     QQv = QQ
     notsteady, F_singular = True, True
@@ -359,8 +449,8 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol=1e-10, riccati_tol=1e-6, pres
         if missing:
             d = data_index[t]
             if len(d) == 0:
-                a = T @ a
-                P = T @ P @ Tt + QQ
+                a = mm(T, a)
+                P = mm(mm(T, P), Tt) + QQ
                 t += 1
                 continue
             zt = z[d]
@@ -375,10 +465,10 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol=1e-10, riccati_tol=1e-6, pres
             return (np.inf, lik) if return_lik else np.inf
         F_singular = False
         log_dF, iF = res
-        lik[t] = log_dF + v @ iF @ v + len(zt) * LOG2PI
-        K = P[:, zt] @ iF
-        P = T @ (P - K @ P[zt, :]) @ Tt + QQ
-        a = T @ (a + K @ v)
+        lik[t] = log_dF + mm(mm(v, iF), v) + len(zt) * LOG2PI
+        K = mm(P[:, zt], iF)
+        P = mm(mm(T, P - mm(K, P[zt, :])), Tt) + QQ
+        a = mm(T, a + mm(K, v))
         if (not missing or t >= no_more_missing) and t >= steady_from:
             notsteady = np.max(np.abs(K.ravel() - oldK)) > riccati_tol
             oldK = K.ravel()
@@ -389,8 +479,8 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol=1e-10, riccati_tol=1e-6, pres
     if t < smpl:                                  # steady-state filter for the remaining periods
         for s in range(t, smpl):
             v = Y[:, s] - a[z]
-            lik[s] = v @ iF @ v
-            a = T @ (a + K @ v)
+            lik[s] = mm(mm(v, iF), v)
+            a = mm(T, a + mm(K, v))
         lik[t:] = 0.5 * (lik[t:] + log_dF + pp * LOG2PI)
     start = presample - diffuse_periods if presample > diffuse_periods else 0
     LIK = _seqsum(lik[start:])
@@ -509,6 +599,7 @@ def univariate_kalman_filter(Y, a, P, T, QQ, Hdiag, Z, kalman_tol=1e-10, riccati
     pp, smpl = Y.shape
     mm = T.shape[0]
     Tt = T.T
+    mm_ = _mm_octave if _rl.exact() else _mm_numpy       # T*a, T*P*T': Octave's products in Octave mode
     lik = np.zeros((smpl, pp))
     K = np.full((mm, pp), np.nan)
     oldK = np.inf
@@ -531,14 +622,14 @@ def univariate_kalman_filter(Y, a, P, T, QQ, Hdiag, Z, kalman_tol=1e-10, riccati
                 Ki = PZ / Fi
                 if t >= no_more_missing:
                     K[:, i] = Ki
-                lik[t, i] = np.log(Fi) + err * err / Fi + LOG2PI
+                lik[t, i] = _clog(Fi) + err * err / Fi + LOG2PI
                 a = a + Ki * err
                 P = P - np.outer(PZ, Ki)
                 P = (P + P.T) / 2
             elif Fi < 0:
                 return (np.nan, lik) if return_lik else np.nan
-        a = T @ a
-        P = T @ P @ Tt + QQ
+        a = mm_(T, a)
+        P = mm_(mm_(T, P), Tt) + QQ
         if t >= no_more_missing and not qvec:
             diff = np.abs(K.ravel() - oldK)
             notsteady = bool(np.nanmax(diff) > riccati_tol) if not np.all(np.isnan(diff)) else False
@@ -556,13 +647,14 @@ def univariate_kalman_filter(Y, a, P, T, QQ, Hdiag, Z, kalman_tol=1e-10, riccati
                     Ki = PPZ / Fi
                     a = a + Ki * err
                     PP = PP - np.outer(PPZ, Ki)
-                    lik[s, i] = np.log(Fi) + err * err / Fi + LOG2PI
+                    lik[s, i] = _clog(Fi) + err * err / Fi + LOG2PI
                 elif Fi < 0:
                     return (np.nan, lik) if return_lik else np.nan
-            a = T @ a
+            a = mm_(T, a)
     lik *= 0.5
     start = presample - diffuse_periods if presample > diffuse_periods else 0
-    LIK = _seqsum(lik[start:])
+    # sum(sum(lik)): the column sums (periods in order), then their sum (variables in order)
+    LIK = _seqsum(np.cumsum(lik[start:], axis=0)[-1]) if smpl > start else 0.0
     if return_lik:
         return LIK, (lik if lik_matrix else lik.sum(axis=1))      # lik_matrix: one column per observed variable, as Dynare's lik
     return LIK

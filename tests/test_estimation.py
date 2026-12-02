@@ -738,7 +738,7 @@ def test_mode_compute_choices(post, tmp_path):
     e = post("post_nk", 0, mode_compute=3)                      # Octave's fminunc, ported (no warning): started near the mode
     bfgs = e.mode(x0=r["xparam1"] + 0.05 * np.sqrt(np.diag(r["Vmode"])), compute_hessian=False)
     assert "fminunc" in bfgs.message and "ported" in bfgs.message
-    assert abs(bfgs.log_posterior - r["logpost"]) < 2e-2                     # Octave's own stopping rules (TolFun 1e-8 relative); 9e-3 since the filter and prior sum round as Octave's (noise-limited stop)
+    assert abs(bfgs.log_posterior - r["logpost"]) < 5e-3                     # Octave's own stopping rules (TolFun 1e-8 relative)
     e = post("post_nk", 0, mode_compute=7, optim="'MaxIter',120,'TolFun',1e-6")
     simplex = e.mode(x0=r["xparam1"] + 0.05 * np.sqrt(np.diag(r["Vmode"])), compute_hessian=False)   # ported: no warning
     assert simplex.log_posterior > e.log_posterior(r["xparam1"] + 0.05 * np.sqrt(np.diag(r["Vmode"])))
