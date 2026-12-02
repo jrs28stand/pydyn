@@ -303,6 +303,9 @@ def test_local_state_space_iteration_2_kronecker():
     m, n, q, N = 4, 3, 2, 5
     ghx, ghu = rng.normal(size=(m, n)), rng.normal(size=(m, q))
     ghxx, ghuu, ghxu = rng.normal(size=(m, n * n)), rng.normal(size=(m, q * q)), rng.normal(size=(m, n * q))
+    # Dynare's MEX sums the quadratic forms over i <= j only: ghxx and ghuu are symmetric in the Kronecker sense, as Dynare's
+    sym = lambda A, k: ((A.reshape(m, k, k) + A.reshape(m, k, k).transpose(0, 2, 1)) / 2).reshape(m, k * k)   # noqa: E731
+    ghxx, ghuu = sym(ghxx, n), sym(ghuu, q)
     c, yhat, eps, yp, ss = rng.normal(size=m), rng.normal(size=(n, N)), rng.normal(size=(q, N)), \
         rng.normal(size=(n, N)), rng.normal(size=m)
     y, y_ = nlf.local_state_space_iteration_2(yhat, eps, ghx, ghu, c, ghxx, ghuu, ghxu, yp, ss)

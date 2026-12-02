@@ -1499,7 +1499,8 @@ class Results(_Core, _FunctionsMixin, EstimationMixin, BackwardMixin, ExtendedPa
 
 def dynare(mod_file, *, shocks=None, seed=None, preprocessor=None, functions=None, steady_state_fn=None,
            run=True, nograph=True, nosave=False, steady_state_reuse=True, parallel_workers=None,
-           heteroskedastic_steady_state_gain=False, replicate_dynare_bugs=False, order2_solver=None) -> Results:
+           heteroskedastic_steady_state_gain=False, replicate_dynare_bugs=False, order2_solver=None,
+           octave_exact=None) -> Results:
     """Run a .mod file as Dynare does and return its workspace (:class:`Results`: ``M_``, ``options_``, ``oo_``).
 
     ``mod_file`` is a path (the preprocessor runs on it, as ``pydyn.run_preprocessor`` does) or the folder of
@@ -1529,6 +1530,11 @@ def dynare(mod_file, *, shocks=None, seed=None, preprocessor=None, functions=Non
     used whatever this says, and ``dr=cycle_reduction`` / ``dr=logarithmic_reduction`` always take the ``'dynare'`` path at order 2
     (the library cannot start from a reduction-based first-order solution), as in Dynare.
 
+    ``octave_exact`` (pydyn extension; default ``None``: the process setting, off unless ``PYDYN_OCTAVE_EXACT=1``): ``True`` runs
+    the file in Octave mode (Octave 8.4's arithmetic: reference BLAS/LAPACK, Octave's operator dispatch, the C library's
+    elementary functions; needs the reference libraries, see ``pydyn.reflapack``), ``False`` on the default numpy/OpenBLAS
+    path. It applies to the run made here (``run=True``); otherwise use ``pydyn.reflapack.set_exact``. README, "Two arithmetic modes".
+
     Raises :class:`ResultsError` where Dynare would stop with an error (``error()`` in a MATLAB line, a failed
     solution) and where pydyn cannot run a statement or MATLAB line faithfully."""
     from .preprocessor import run_preprocessor
@@ -1548,4 +1554,10 @@ def dynare(mod_file, *, shocks=None, seed=None, preprocessor=None, functions=Non
     model.order2_solver = resolve_order2_solver(model, order2_solver if order2_solver is not None else DYNARE_DEFAULT_ORDER2_SOLVER)
     res = Results(model, mod_path, shocks=shocks, seed=seed, nograph=nograph)
     res.nosave = nosave
-    return res.run() if run else res
+    if not run:
+        return res
+    if octave_exact is None:
+        return res.run()
+    from . import reflapack
+    with reflapack.octave_exact(octave_exact):
+        return res.run()

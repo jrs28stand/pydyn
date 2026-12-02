@@ -36,3 +36,45 @@ def pytest_sessionstart(session):
     if os.environ.get("PYDYN_REQUIRE_KORDER", "0") == "1" and not _korder_available():
         raise SystemExit("PYDYN_REQUIRE_KORDER=1 but korder/libpydyn_korder.so is not built "
                          "(run korder/build.sh <dynare source>)")
+
+
+# ------------------------------------------------------------------------------------------------ Octave mode
+# pydyn's default is the numpy/OpenBLAS path (PYDYN_OCTAVE_EXACT off). Tests that assert agreement with Octave 8.4 to the last
+# bit (or tolerances that only hold with Octave's arithmetic) carry ``@pytest.mark.octave_exact`` (on the test, or as the module's
+# ``pytestmark``): they run in Octave mode (pydyn.reflapack.octave_exact) and are skipped when the reference BLAS/LAPACK are missing.
+# A module-level mark switches the mode before the module's fixtures are built.
+import pytest  # noqa: E402
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "octave_exact: run in Octave mode (Octave 8.4's arithmetic, pydyn.reflapack); "
+                                       "skipped without the reference BLAS/LAPACK")
+
+
+def _octave_mode(request, node):
+    if node.get_closest_marker("octave_exact") is None:
+        return None
+    from pydyn import reflapack
+    if not reflapack.available():
+        pytest.skip("Octave mode: the reference BLAS/LAPACK (pydyn.reflapack) are not available")
+    return reflapack.octave_exact(True)
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _octave_mode_module(request):
+    ctx = _octave_mode(request, request.node)
+    if ctx is None:
+        yield
+        return
+    with ctx:
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _octave_mode_function(request):
+    ctx = _octave_mode(request, request.node)
+    if ctx is None:
+        yield
+        return
+    with ctx:
+        yield

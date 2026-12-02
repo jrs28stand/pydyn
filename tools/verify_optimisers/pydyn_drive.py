@@ -37,6 +37,7 @@ def main():
     name = Path(a.test).name
     octdir = Path(a.octave_log or OUT / name)
     outdir = Path(a.out or OUT / name); outdir.mkdir(parents=True, exist_ok=True)
+    import os as _os; _os.environ.setdefault("PYDYN_OCTAVE_EXACT", "1")  # comparisons with Octave run in Octave mode (pydyn's default is off)
     import pydyn.cmaes as pc
     import pydyn.simulated_annealing as ps
     import pydyn.fminunc as pf

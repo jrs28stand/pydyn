@@ -273,6 +273,7 @@ class NonlinearEstimation(Estimation):
         self.last_filter = f"nonlinear ({po.filter_algorithm})"
         self.last_result = None
         self.global_rng = None            # the run's Octave generator pair (OctaveRandom); initialization=2 draws from it
+        self.k_order_solver = False       # options_.k_order_solver when the likelihood runs (resol: k_order_pert at order 2)
 
     # ------------------------------------------------------------------ reduced form
     def reduced_form(self, theta) -> nlf.ReducedForm:
@@ -290,7 +291,8 @@ class NonlinearEstimation(Estimation):
             raise _Rejected("parameters are NaN or Inf after the steady-state computation", 20)
         try:
             from .second_order import order2_rules
-            dr = order2_rules(m, ys=np.asarray(ys, float), params=params, pruning=False, loglinear=False,
+            dr = order2_rules(m, solver="korder" if self.k_order_solver else None, ys=np.asarray(ys, float), params=params,
+                              pruning=False, loglinear=False,
                               qz_criterium=self.options["qz_criterium"], Sigma_e=Q)
         except KOrderError as exc:
             code, pen = self._bk_penalty(theta)
@@ -337,7 +339,8 @@ class NonlinearEstimation(Estimation):
         if not np.all(np.isfinite(params)):
             raise _Rejected("parameters are NaN or Inf after the steady-state computation", 20)
         try:
-            dr = order2_rules(m, ys=np.asarray(ys, float), params=params, pruning=False, loglinear=False,
+            dr = order2_rules(m, solver="korder" if self.k_order_solver else None, ys=np.asarray(ys, float), params=params,
+                              pruning=False, loglinear=False,
                               qz_criterium=self.options["qz_criterium"], Sigma_e=Q)
         except KOrderError as exc:
             code, pen = self._bk_penalty(theta)
@@ -371,9 +374,28 @@ class NonlinearEstimation(Estimation):
         periods = 5000
         iv = [i for i in range(nexo) if Q[i, i] != 0]
         ex = np.zeros((periods, nexo))
+        from . import reflapack as _rl
+        octave = _rl.exact()
         if iv:
-            L = np.linalg.cholesky(Q[np.ix_(iv, iv)]).T          # chol returns the upper factor
-            ex[:, iv] = self.global_rng.randn((len(iv), periods)).T @ L
+            if octave:                                            # chol(Sigma_e) (dpotrf), transpose(randn(nxs, periods))*chol_S
+                L, p_ = _rl.chol(Q[np.ix_(iv, iv)])
+                if p_:
+                    raise _Rejected("chol: the covariance matrix of the shocks is not positive definite", 45)
+                ex[:, iv] = _rl.mtimes(self.global_rng.randn((len(iv), periods)).T, L)
+            else:
+                L = np.linalg.cholesky(Q[np.ix_(iv, iv)]).T          # chol returns the upper factor
+                ex[:, iv] = self.global_rng.randn((len(iv), periods)).T @ L
+        if octave:
+            from . import _ckernel
+            out = _ckernel.simult2_cov(rf.ghx[mf0], rf.ghu[mf0], rf.ghxx[mf0], rf.ghuu[mf0], rf.ghxu[mf0],
+                                       rf.constant[mf0], rf.state_variables_steady_state, self._start_state_steady(rf), ex,
+                                       pruning, 2001, 5000)
+            if out is not None:
+                cov, path = out
+                ysim = path[:, 2001:5001]
+                if np.any(np.isnan(ysim)) or (np.any(np.isinf(ysim)) and not pruning):
+                    raise _Rejected("the simulated initial state contains NaN or Inf (info 202)", 202)
+                return cov
         ghx, ghu = rf.ghx, rf.ghu[mf0]
         ghxx, ghuu, ghxu = rf.ghxx[mf0], rf.ghuu[mf0], rf.ghxu[mf0]
         ghx = ghx[mf0]

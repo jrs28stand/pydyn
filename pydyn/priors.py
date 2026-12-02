@@ -18,11 +18,15 @@ Dynare 7.2; the log density follows ``priordens.m`` and the ``lpdf*.m`` files.
 """
 from __future__ import annotations
 
+import math
+
 import numpy as np
 from scipy import optimize
 
 from ._lazy import stats
 from scipy.special import betaln, gammaln
+
+from . import reflapack as _rl
 
 SHAPE_NAMES = {0: "none", 1: "beta", 2: "gamma", 3: "normal", 4: "inv_gamma1", 5: "uniform",
                6: "inv_gamma2", 8: "weibull"}
@@ -114,23 +118,226 @@ def inverse_gamma_specification(mu, sigma2, lb=0.0, type=1):
     return s, nu
 
 
+def _sign(v):
+    return 0.0 if v == 0 else (math.copysign(1.0, v) if v == v else v)
+
+
+def octave_fminbnd(fcn, a, b, tolx=1e-4, maxiter=500, maxfev=500):
+    """Octave 8.4's ``fminbnd.m`` (golden section and parabolic interpolation, default options), statement for statement:
+    returns ``(x, fval, info)``.  (Octave's fminbnd.m is GPL-3.0-or-later, Copyright (C) 2008-2023 The Octave Project
+    Developers.)"""
+    info = niter = nfev = 0
+    c = 0.5 * (3 - math.sqrt(5))
+    v = a + c * (b - a)
+    w = x = v
+    e = 0.0
+    d = 0.0
+    fv = fw = fval = fcn(x)
+    nfev += 1
+    sqrteps = np.finfo(float).eps
+    while niter < maxiter and nfev < maxfev:
+        xm = 0.5 * (a + b)
+        tol = 2 * sqrteps * abs(x) + tolx / 3
+        if abs(x - xm) <= (2 * tol - 0.5 * (b - a)):
+            info = 1
+            break
+        if abs(e) > tol:
+            dogs = False
+            r = (x - w) * (fval - fv)
+            q = (x - v) * (fval - fw)
+            p = (x - v) * q - (x - w) * r
+            q = 2 * (q - r)
+            p *= -_sign(q)
+            q = abs(q)
+            r = e
+            e = d
+            if abs(p) < abs(0.5 * q * r) and p > q * (a - x) and p < q * (b - x):
+                d = p / q
+                u = x + d
+                if min(u - a, b - u) < 2 * tol:
+                    d = tol * (_sign(xm - x) + (xm == x))
+            else:
+                dogs = True
+        else:
+            dogs = True
+        if dogs:
+            e = (a - x) if x >= xm else (b - x)
+            d = c * e
+        u = x + max(abs(d), tol) * (_sign(d) + (d == 0))
+        fu = fcn(u)
+        niter += 1
+        nfev += 1
+        if fu < fval:
+            if u < x:
+                b = x
+            else:
+                a = x
+            v, fv = w, fw
+            w, fw = x, fval
+            x, fval = u, fu
+        else:
+            if u < x:
+                a = u
+            else:
+                b = u
+            if fu <= fw or w == x:
+                v, fv = w, fw
+                w, fw = u, fu
+            elif fu <= fv or v == x or v == w:
+                v, fv = u, fu
+    return x, fval, info
+
+
+def octave_fzero(fcn, x0, tolx=np.finfo(float).eps, maxiter=np.inf, maxfev=np.inf):
+    """Octave 8.4's ``fzero.m`` (Alefeld, Potra and Shi's algorithm 4.2, as Octave writes it) from one starting point,
+    default options, statement for statement: returns ``(x, fval, info)``.  (GPL-3.0-or-later, Copyright (C) 2008-2023
+    The Octave Project Developers.)"""
+    mu = 0.5
+    info = niter = 0
+    a = float(x0)
+    fa = fcn(a)
+    nfev = 1
+    aa = (0.1 if a == 0 else _sign(a) * 0.1) if abs(a) < .001 else a
+    b = fb = np.nan
+    for srch in (-.01, +.025, -.05, +.10, -.25, +.50, -1, +2.5, -5, +10, -50, +100, -500, +1000):
+        b = aa + aa * srch
+        fb = fcn(b)
+        nfev += 1
+        if _sign(fa) * _sign(fb) <= 0:
+            break
+    if b < a:
+        a, b, fa, fb = b, a, fb, fa
+    if not (_sign(fa) * _sign(fb) <= 0):
+        raise PriorError("fzero: not a valid initial bracketing")
+    slope0 = (fb - fa) / (b - a)
+    if fa == 0:
+        b, fb = a, fa
+    elif fb == 0:
+        a, fa = b, fb
+    itype = 1
+    if abs(fa) < abs(fb):
+        u, fu = a, fa
+    else:
+        u, fu = b, fb
+    macheps = np.finfo(float).eps
+    d = e = u
+    fd = fe = fu
+    mba = mu * (b - a)
+    x = fval = np.nan
+    c = np.nan
+    while niter < maxiter and nfev < maxfev:
+        if itype == 1:
+            if b - a <= 2 * (2 * abs(u) * macheps + tolx):
+                x, fval = u, fu
+                info = 1
+                break
+            if abs(fa) <= 1e3 * abs(fb) and abs(fb) <= 1e3 * abs(fa):
+                c = u - (a - b) / (fa - fb) * fu
+            else:
+                c = 0.5 * (a + b)
+            d, fd = u, fu
+            itype = 5
+        elif itype in (2, 3):
+            ll = len(set([fa, fb, fd, fe]))
+            if ll == 4:
+                q11 = (d - e) * fd / (fe - fd)
+                q21 = (b - d) * fb / (fd - fb)
+                q31 = (a - b) * fa / (fb - fa)
+                d21 = (b - d) * fd / (fd - fb)
+                d31 = (a - b) * fb / (fb - fa)
+                q22 = (d21 - q11) * fb / (fe - fb)
+                q32 = (d31 - q21) * fa / (fd - fa)
+                d32 = (d31 - q21) * fd / (fd - fa)
+                q33 = (d32 - q22) * fa / (fe - fa)
+                c = a + q31 + q32 + q33
+            if ll < 4 or _sign(c - a) * _sign(c - b) > 0:
+                a0 = fa
+                a1 = (fb - fa) / (b - a)
+                a2 = ((fd - fb) / (d - b) - a1) / (d - a)
+                c = a - a0 / a1
+                if a2 != 0:
+                    c = a - a0 / a1
+                    for _ in range(itype):
+                        pc = a0 + (a1 + a2 * (c - b)) * (c - a)
+                        pdc = a1 + a2 * (2 * c - a - b)
+                        if pdc == 0:
+                            c = a - a0 / a1
+                            break
+                        c -= pc / pdc
+            itype += 1
+        elif itype == 4:
+            c = u - 2 * (b - a) / (fb - fa) * fu
+            if abs(c - u) > 0.5 * (b - a):
+                c = 0.5 * (b + a)
+            itype = 5
+        elif itype == 5:
+            c = 0.5 * (b + a)
+            itype = 2
+        delta = 2 * 0.7 * (2 * abs(u) * macheps + tolx)
+        if (b - a) <= 2 * delta:
+            c = (a + b) / 2
+        else:
+            c = max(a + delta, min(b - delta, c))
+        x = c
+        fval = fc = fcn(c)
+        niter += 1
+        nfev += 1
+        if _sign(fc - fa) * _sign(fc - fb) >= 0:
+            fe = fc
+        else:
+            e, fe = d, fd
+        if _sign(fa) * _sign(fc) < 0:
+            d, fd = b, fb
+            b, fb = c, fc
+        elif _sign(fb) * _sign(fc) < 0:
+            d, fd = a, fa
+            a, fa = c, fc
+        elif fc == 0:
+            a = b = c
+            fa = fb = fc
+            info = 1
+            break
+        else:
+            raise PriorError("fzero: zero point is not bracketed")
+        if abs(fa) < abs(fb):
+            u, fu = a, fa
+        else:
+            u, fu = b, fb
+        if b - a <= 2 * (2 * abs(u) * macheps + tolx):
+            info = 1
+            break
+        if itype == 5 and (b - a) <= mba:
+            itype = 2
+        if itype == 2:
+            mba = mu * (b - a)
+    if info == 1:
+        if (b - a) != 0 and abs((fb - fa) / (b - a) / slope0) > max(1e6, 0.5 / (macheps + tolx)):
+            info = -5
+    return x, fval, info
+
+
 def weibull_specification(mu, sigma2, lb=0.0):
-    """(shape, scale) of a Weibull distribution shifted by lb."""
+    """(shape, scale) of a Weibull distribution shifted by lb: ``weibull_specification.m`` (``fminbnd`` of the squared
+    moment equation on [1e-9, 100], then ``fzero`` from there; Octave's routines, ported, with Octave's ``gammaln``,
+    ``log`` and ``gamma``), so that the hyper-parameters are Dynare's to the last bit."""
     if mu < lb:
         raise PriorError(f"Weibull prior: mean {mu} below the lower bound {lb}")
     if np.isinf(sigma2):
         raise PriorError("Weibull prior: the variance has to be finite")
     mu = mu - lb
-    target = np.log1p(sigma2 / (mu * mu))
+    mu2 = mu * mu
 
     def eqn(k):
-        return gammaln(1 + 2 / k) - 2 * gammaln(1 + 1 / k) - target
+        return _gammaln(1 + 2. / k) - 2 * _gammaln(1 + 1. / k) - _log(1 + sigma2 / mu2)
 
-    lo, hi = 1e-2, 1e2
-    while eqn(hi) > 0 and hi < 1e8:
-        hi *= 10
-    shape = optimize.brentq(eqn, lo, hi, xtol=1e-15, rtol=4 * np.finfo(float).eps, maxiter=500)
-    scale = mu / np.exp(gammaln(1 + 1 / shape))
+    def eqn2(k):
+        v = eqn(k)
+        return v * v
+    kstar = octave_fminbnd(eqn2, 1e-9, 100)[0]
+    shape, _, exitflag = octave_fzero(eqn, kstar)
+    if exitflag < 1:
+        return np.nan, np.nan
+    scale = mu / _rl.tgamma(1 + 1 / shape)
     return shape, scale
 
 
@@ -146,32 +353,47 @@ def uniform_specification(m, s, p3, p4):
 
 
 # ------------------------------------------------------------------ log densities (lpdf*.m)
+# Scalars, with Octave's elementary functions: the C library's log and lgamma (Octave's log and gammaln), and Octave's betaln.m
+# (gammaln(a) + gammaln(b) - gammaln(a + b)); numpy's log and scipy's gammaln/betaln differ from them in the last bits.
+def _log(x):
+    x = float(x)
+    return math.log(x) if x > 0 else float(np.log(x))
+
+
+def _gammaln(a):
+    return _rl.lgamma(a)
+
+
+def _betaln(a, b):
+    return _gammaln(a) + _gammaln(b) - _gammaln(a + b)
+
+
 def lpdf_beta(x, a, b, aa=0.0, bb=1.0):
     if not (x - aa > 0 and x - bb < 0):
         return -np.inf
-    return -betaln(a, b) + (a - 1) * np.log(x - aa) + (b - 1) * np.log(bb - x) - (a + b - 1) * np.log(bb - aa)
+    return -_betaln(a, b) + (a - 1) * _log(x - aa) + (b - 1) * _log(bb - x) - (a + b - 1) * _log(bb - aa)
 
 
 def lpdf_gamma(x, a, b):
     if not x > 0:
         return -np.inf
-    return -gammaln(a) - a * np.log(b) + (a - 1) * np.log(x) - x / b
+    return -_gammaln(a) - a * _log(b) + (a - 1) * _log(x) - x / b
 
 
 def lpdf_normal(x, a, b):
-    return -np.log(b) - 0.5 * np.log(2 * np.pi) - 0.5 * ((x - a) / b) * ((x - a) / b)
+    return -_log(b) - 0.5 * _log(2 * math.pi) - 0.5 * ((x - a) / b) * ((x - a) / b)
 
 
 def lpdf_ig1(x, s, nu):
     if not x > 0:
         return -np.inf
-    return np.log(2) - gammaln(0.5 * nu) - 0.5 * nu * (np.log(2) - np.log(s)) - (nu + 1) * np.log(x) - 0.5 * s / (x * x)
+    return _log(2) - _gammaln(0.5 * nu) - 0.5 * nu * (_log(2) - _log(s)) - (nu + 1) * _log(x) - 0.5 * s / (x * x)
 
 
 def lpdf_ig2(x, s, nu):
     if not x > 0:
         return -np.inf
-    return -gammaln(0.5 * nu) - (0.5 * nu) * (np.log(2) - np.log(s)) - 0.5 * (nu + 2) * np.log(x) - 0.5 * s / x
+    return -_gammaln(0.5 * nu) - (0.5 * nu) * (_log(2) - _log(s)) - 0.5 * (nu + 2) * _log(x) - 0.5 * s / x
 
 
 def lpdf_weibull(x, a, b, c=0.0):
@@ -183,7 +405,7 @@ def lpdf_weibull(x, a, b, c=0.0):
         return 1.0
     x0 = x - c
     with np.errstate(divide="ignore"):
-        return np.log(a) - a * np.log(b) + (a - 1) * np.log(x0) - (x0 / b) ** a
+        return _log(a) - a * _log(b) + (a - 1) * _log(x0) - (x0 / b) ** a
 
 
 # ------------------------------------------------------------------ a set of independent priors

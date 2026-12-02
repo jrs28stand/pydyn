@@ -120,12 +120,14 @@ def test_cubature_makes_agents_react_before_the_bound(nkm):
 def test_matches_stored_baseline():
     """Paths equal those of the unperturbed prototype (commit f173780) stored in tests/data/obc_ho_baseline.npz
     (made by ``bench/obc_ho_bench.py baseline`` with the unmodified code): nk and nkm, orders 1 and 2, cubature at
-    qmc_level 9 and the default."""
+    qmc_level 9 and the default. Default (numpy) path; Octave mode: test_octave_mode_moves_only_two_root_signs."""
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "bench"))
     import obc_ho_bench as b
     base = np.load(Path(__file__).resolve().parent / "data" / "obc_ho_baseline.npz")
-    new = b.paths("after")
+    from pydyn import reflapack
+    with reflapack.octave_exact(False):        # default-path baselines (Octave mode flips two root signs: see the Octave-mode test)
+        new = b.paths("after")
     assert set(new) == set(base.files)
     for k in base.files:
         np.testing.assert_allclose(new[k], base[k], rtol=0, atol=1e-13, err_msg=k)
@@ -153,11 +155,51 @@ def test_regions_match_stored_baseline():
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "bench"))
     import obc_ho_bench as b
     base = np.load(Path(__file__).resolve().parent / "data" / "obc_ho_regions_baseline.npz")
-    new = b.rpaths("after", prefix="L9")
+    from pydyn import reflapack
+    with reflapack.octave_exact(False):        # default-path baselines, as test_matches_stored_baseline
+        new = b.rpaths("after", prefix="L9")
     assert new and all(k in base.files for k in new)
     for k in new:
         np.testing.assert_allclose(new[k], base[k], rtol=0, atol=1e-12, err_msg=k)
     assert any("rall" in k for k in new)
+
+
+@pytest.mark.octave_exact
+def test_octave_mode_moves_only_two_root_signs():
+    """In Octave mode (pydyn.reflapack) the nk cubature paths differ from the stored (default-path) baselines by up to 2e-5 (cub9)
+    and 4e-3 (regions cases). Traced: the only difference between the modes is OccBin's first-order rule P, Q of nk_occ.mod (2e-15;
+    Octave mode equals Dynare 7.2's resol(order=1) bit for bit, the default path does not). It reaches the conditional covariance
+    R R' (1e-19 on entries of 6e-5), and np.linalg.eigh(R R') returns 2 of the 12 kept eigenvectors (the two smallest eigenvalues,
+    well separated) with the opposite sign. An eigenvector's sign is arbitrary: over 300 random one-ulp perturbations of that
+    covariance each of the 12 signs flips in 38-52% of the trials. The Sobol set is not symmetric coordinate by coordinate, so the
+    sign moves the cubature average. No reference settles the sign: DynareOBC's root (reference/dynareobc_octave, Octave's schur)
+    has other signs than both modes on 8 of 12 columns. This test is the proof that nothing else is at play: with the default
+    path's column signs, Octave mode reproduces the stored baselines (5.6e-16 when measured, all 10 nk cubature cases)."""
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "bench"))
+    import obc_ho_bench as b
+    from pydyn import reflapack
+    base = np.load(Path(__file__).resolve().parent / "data" / "obc_ho_baseline.npz")
+    rbase = np.load(Path(__file__).resolve().parent / "data" / "obc_ho_regions_baseline.npz")
+    m, S, hz = b.load("nk")
+    cls = b.impl_class("after")
+    with reflapack.octave_exact(False):
+        R_default = b.build(cls, m, hz, "cub9").R
+        P_default = b.build(cls, m, hz, "o1").ob.P
+    flipped = 0
+    for case in ("cub9", "L9r2"):
+        h = b.build(cls, m, hz, case)
+        assert 0 < np.abs(h.ob.P - P_default).max() < 1e-14                       # the first divergence: OccBin's P (last bits)
+        sg = np.sign((h.R * R_default).sum(axis=0))
+        np.testing.assert_allclose(h.R * sg, R_default, rtol=0, atol=1e-15)    # the roots are equal up to column signs
+        flipped = int((sg < 0).sum())
+        h.R = h.R * sg
+        nper = b.RCASES[case][1] if case in b.RCASES else len(S)
+        r = h.simulate(S[:nper])
+        ref = base if case in b.CASES else rbase
+        for k in ("with_bound", "wedges"):
+            np.testing.assert_allclose(r[k], ref[f"nk_{case}_{k}"], rtol=0, atol=1e-13, err_msg=f"{case} {k}")
+    assert flipped == 2
 
 
 def test_batch_active_set_equals_scalar():

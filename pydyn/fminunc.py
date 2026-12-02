@@ -212,7 +212,7 @@ def fminunc(fcn, x0, *, grad_obj=False, fin_diff_type="forward", max_iter=400, m
             if err:
                 hesr = np.eye(n)
         if autoscale:
-            d2f = np.linalg.norm(hesr, axis=0)
+            d2f = np.array([_norm(hesr[:, j]) for j in range(hesr.shape[1])])   # norm (hesr, "columns"): Octave's accumulator
             dg = d2f if niter == 1 else np.maximum(0.1 * dg, d2f)
         if niter == 1:
             xn = _norm(dg * x)

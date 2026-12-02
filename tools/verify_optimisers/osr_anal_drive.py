@@ -37,6 +37,7 @@ def main():
         n = int(gr[i]); G.append((gr[i + 1:i + 1 + n].copy(), gr[i + 1 + n:i + 1 + 2 * n].copy())); i += 1 + 2 * n
     G = G[len(G) - len(grp):]
     assert all(np.array_equal(g[0], c[0]) for g, c in zip(G, grp)), "gradient file does not line up with the group"
+    import os as _os; _os.environ.setdefault("PYDYN_OCTAVE_EXACT", "1")  # comparisons with Octave run in Octave mode (pydyn's default is off)
     import pydyn.estimation as pe
     o_cw = pe.csminwel
     state = dict(k=0, mism=0, first=None, n=0, out=None, ev=None)

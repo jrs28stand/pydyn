@@ -81,6 +81,7 @@ endogenous priors, prior restrictions,
 from __future__ import annotations
 
 import csv
+import math
 import re
 from collections import OrderedDict
 import warnings
@@ -92,9 +93,10 @@ from scipy import linalg, optimize
 
 from . import kalman
 from . import refblas as _rb
+from . import reflapack as _rl
 from . import _parallel
 from .model import ModelError
-from .perturbation import BlanchardKahnError, dr_ordering, first_order, solve_linear_re
+from .perturbation import BlanchardKahnError, dr_ordering, first_order, solve_first_order_octave, solve_linear_re
 from .priors import Prior, PriorError
 from .steady import SteadyStateError, steady_state
 
@@ -1638,10 +1640,10 @@ class Estimation:
         H, CH = self._H0.copy(), self._corrME0.copy()
         o = 0
         for i, (_, k, _) in enumerate(g["vx"]):
-            Q[k, k] = theta[o + i] ** 2
+            Q[k, k] = math.pow(float(theta[o + i]), 2.0)           # xparam1(i)^2: the C library's pow, as Octave
         o += len(g["vx"])
         for i, (_, k, _) in enumerate(g["vn"]):
-            H[k, k] = theta[o + i] ** 2
+            H[k, k] = math.pow(float(theta[o + i]), 2.0)
         o += len(g["vn"])
         for i, (_, (k1, k2), _) in enumerate(g["cx"]):
             C[k1, k2] = C[k2, k1] = theta[o + i]
@@ -1650,12 +1652,12 @@ class Estimation:
             CH[k1, k2] = CH[k2, k1] = theta[o + i]
         if g["vx"] or g["cx"]:
             sd = np.sqrt(np.diag(Q))
-            Q = C * np.outer(sd, sd)
+            Q = (sd[:, None] * C) * sd[None, :]                    # diag(sd) * Correlation_matrix * diag(sd)
             for k1, k2 in self._calibrated_cov:                # estim_params_.calibrated_covariances
                 Q[k1, k2] = Q[k2, k1] = self._Sigma_e0[k1, k2]
         if g["vn"] or g["cn"]:
             sd = np.sqrt(np.diag(H))
-            H = CH * np.outer(sd, sd)
+            H = (sd[:, None] * CH) * sd[None, :]
             for k1, k2 in self._calibrated_cov_ME:             # estim_params_.calibrated_covariances_ME
                 H[k1, k2] = H[k2, k1] = self._H0[k1, k2]
         return Q, H, CH
@@ -1791,9 +1793,14 @@ class Estimation:
         if not np.all(np.isfinite(J)):
             raise BlanchardKahnError("the Jacobian of the dynamic model contains NaN or Inf")
         try:
-            G, H, _ = solve_linear_re(J[:, :n], J[:, n:2 * n], J[:, 2 * n:3 * n], J[:, 3 * n:],
-                                      qz_criterium=self.options["qz_criterium"],
-                                      qz_zero_threshold=self.options["qz_zero_threshold"])
+            if _rl.exact():                               # dyn_first_order_solver.m with Octave's operators, bit for bit
+                G, H, _ = solve_first_order_octave(J[:, :n], J[:, n:2 * n], J[:, 2 * n:3 * n], J[:, 3 * n:],
+                                                   m.lead_lag_incidence, qz_criterium=self.options["qz_criterium"],
+                                                   qz_zero_threshold=self.options["qz_zero_threshold"])
+            else:
+                G, H, _ = solve_linear_re(J[:, :n], J[:, n:2 * n], J[:, 2 * n:3 * n], J[:, 3 * n:],
+                                          qz_criterium=self.options["qz_criterium"],
+                                          qz_zero_threshold=self.options["qz_zero_threshold"])
         except (np.linalg.LinAlgError, ValueError) as exc:
             raise BlanchardKahnError(f"first-order solution failed: {exc}") from None
         mask = np.ones(n, bool)
@@ -1802,9 +1809,12 @@ class Estimation:
         if self.options["loglinear"]:
             if np.any(ys[self._loggable] < 1e-16):
                 raise SteadyStateError("loglinear: the steady state of some variables is not strictly positive")
+            # stochastic_solvers.m: ghx = (1./ys(i)) .* ghx .* ys(j)', ghu = (1./ys(i)) .* ghu (in this order; the lagged/led
+            # exogenous auxiliaries keep their level, scale 1)
             scale = np.where(self._loggable, ys, 1.0)
-            G = G * scale[None, :] / scale[:, None]
-            H = H / scale[:, None]
+            inv = 1.0 / scale
+            G = (inv[:, None] * G) * scale[None, :]
+            H = inv[:, None] * H
         return ys, G, H, params
 
     def _parallel_workers(self, nchains, replic):
@@ -1841,7 +1851,7 @@ class Estimation:
         r = self._restrict
         const = ys[self._obs_decl]
         if self.options["loglinear"]:
-            const = np.log(const)
+            const = _rl.log(const)
         return {"T": G[np.ix_(r, r)], "R": Hs[r, :], "Q": Q, "H": Hm, "z": self._mf, "constant": const,
                 "ys": ys, "params": params, "G": G, "Hfull": Hs,
                 "state_names": [self.model.endo_names[i] for i in r]}
@@ -1867,9 +1877,17 @@ class Estimation:
                           for e in self._trend_expr])
         first = int(self.options["first_obs"])
         add = np.outer(coeff, np.arange(first, first + nobs))
-        if self.options["prefilter"]:
-            add = add - add.mean(axis=1, keepdims=True)
+        if self.options["prefilter"]:                 # bsxfun(@minus, trend_addition, mean(trend_addition, 2))
+            add = add - (np.cumsum(add, axis=1)[:, -1:] / nobs if nobs else 0.0)
         return add
+
+    def _observed(self, const, params):
+        """``Y = transpose(dataset_.data) - trend`` of ``dsge_likelihood.m`` with ``trend = repmat(constant, 1, nobs) +
+        trend_addition`` (the constant and the trend added first, then subtracted from the data, as Dynare rounds)."""
+        trend = self._trend(params, self.nobs)
+        if trend is None:
+            return self.data.T - np.asarray(const, float)[:, None]
+        return self.data.T - (np.asarray(const, float)[:, None] + trend)
 
     def _setup_data(self, data):
         o = self.options
@@ -1892,7 +1910,7 @@ class Estimation:
         raw = load_data(data, self.varobs, base, xls_sheet=xo.get("xls_sheet"), xls_range=xo.get("xls_range"))
         if o["loglinear"] and not o["logdata"]:
             with np.errstate(all="ignore"):
-                raw = np.log(raw)
+                raw = _rl.log(raw)                     # elementwise C-library log, as Octave
         first = int(o["first_obs"])
         nobs = raw.shape[0] - first + 1 if o["nobs"] is None else int(o["nobs"])
         if first < 1 or nobs < 1 or first - 1 + nobs > raw.shape[0]:
@@ -1966,15 +1984,13 @@ class Estimation:
             raise _Rejected("the decision rule contains NaN or Inf", 6)
         const = ys[self._obs_decl]
         if o["loglinear"]:
-            const = np.log(const)
-        Y = self.data.T - const[:, None]
-        trend = self._trend(params, self.nobs)
-        if trend is not None:
-            Y = Y - trend
+            const = _rl.log(const)
+        Y = self._observed(const, params)
         if o["conditional_likelihood"]:
             return self._conditional_minus_loglik(T, R, Q, Hm, z, Y, pre=int(o["presample"]), return_lik=return_lik)
-        QQ = R @ Q @ R.T
-        QQf = self._heteroskedastic_QQ(R, Q)          # QQ, or its (mm, mm, nobs + 1) path
+        exact = _rl.exact()
+        QQ = _rl.mtimes(_rl.mtimes(R, Q), R.T) if exact else R @ Q @ R.T      # kalman_filter.m: R*Q*transpose(R)
+        QQf = self._heteroskedastic_QQ(R, Q, QQ)          # QQ, or its (mm, mm, nobs + 1) path
         mm = T.shape[0]
         a = np.zeros(mm)
         a0 = self._filter_initial_state(ys, params)
@@ -2030,9 +2046,13 @@ class Estimation:
 
         if o["lik_init"] == 1:
             algo = 2 if algo == 2 else 1
-            P = (kalman.lyapunov_symm_fp(self.model, T, QQ, o["lyapunov_fixed_point_tol"], o["qz_criterium"],
-                                         o["lyapunov_complex_threshold"]) if o["lyapunov_fp"]
-                 else kalman.lyapunov_symm(T, QQ, o["qz_criterium"], o["lyapunov_complex_threshold"]))
+            if o["lyapunov_fp"]:
+                P = kalman.lyapunov_symm_fp(self.model, T, QQ, o["lyapunov_fixed_point_tol"], o["qz_criterium"],
+                                            o["lyapunov_complex_threshold"],
+                                            schur=kalman.lyapunov_symm_octave if exact else None)
+            else:
+                P = (kalman.lyapunov_symm_octave if exact else kalman.lyapunov_symm)(T, QQ, o["qz_criterium"],
+                                                                                    o["lyapunov_complex_threshold"])
         elif o["lik_init"] == 2:
             algo = 2 if algo == 2 else 1
             P = o["Harvey_scale_factor"] * np.eye(mm)
@@ -2195,7 +2215,7 @@ class Estimation:
         r = self._restrict
         const = ys[self._obs_decl]
         if o["loglinear"]:
-            const = np.log(const)
+            const = _rl.log(const)
         extras = {}
         lik, code, pen = dsge_var.minus_loglik(G[np.ix_(r, r)], Hs[r, :], Q, self._mf, const, lam, TT, nlag,
                                                self._dvar_moments, o["qz_criterium"], o["lyapunov_complex_threshold"], extras)
@@ -2205,10 +2225,11 @@ class Estimation:
         self.last_filter = "DSGE-VAR"
         return lik
 
-    def _heteroskedastic_QQ(self, R, Q):
-        """``R Q R'`` or, with the heteroskedastic_filter option, its path over the sample (pydyn.heteroskedastic)."""
+    def _heteroskedastic_QQ(self, R, Q, QQ=None):
+        """``R Q R'`` (``QQ`` when given) or, with the heteroskedastic_filter option, its path over the sample
+        (pydyn.heteroskedastic)."""
         if not self.options["heteroskedastic_filter"]:
-            return R @ Q @ R.T
+            return R @ Q @ R.T if QQ is None else QQ
         from . import heteroskedastic
         key = (self.nobs, int(self.options["first_obs"]), getattr(self, "first_date", None))
         if getattr(self, "_het_key", None) != key:
@@ -2286,11 +2307,9 @@ class Estimation:
         if self.options["lyapunov_fp"]:
             raise EstimationError("lyapunov=fixed_point with endogenous_prior is not supported: Dynare reuses the Pstar of the "
                                   "likelihood evaluation, and a second fixed-point solve would change its warm start")
-        Pstar = kalman.lyapunov_symm(T, R @ Q @ R.T, self.options["qz_criterium"], self.options["lyapunov_complex_threshold"])
-        Y = self.data.T - ss["constant"][:, None]
-        trend = self._trend(ss["params"], self.nobs)
-        if trend is not None:
-            Y = Y - trend
+        Pstar = kalman.lyapunov_symm(T, R @ Q @ R.T, self.options["qz_criterium"],
+                                     self.options["lyapunov_complex_threshold"])
+        Y = self._observed(ss["constant"], ss["params"])
         return lnpriormom(Y[:, self._no_more_missing:], Pstar, ss["z"], ss["H"])
 
     def objective(self, theta, bounds=None):
@@ -2397,6 +2416,10 @@ class Estimation:
         """Inverse computed after scaling to unit diagonal, as in ``dynare_estimation_1.m``."""
         hsd = np.sqrt(np.diag(hh))
         s = np.outer(hsd, hsd)
+        if _rl.exact():                               # inv(hh./(hsd*hsd'))./(hsd*hsd') with Octave's inv
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                return _rl.inv(hh / s) / s
         return np.linalg.inv(hh / s) / s
 
     def laplace(self, theta, inv_hessian) -> float:
@@ -3116,10 +3139,7 @@ class Estimation:
         m = self.model
         ss = self.state_space(theta)
         G, Hs, Q = ss["G"], ss["Hfull"], ss["Q"]
-        Y = self.data.T - ss["constant"][:, None]
-        trend = self._trend(ss["params"], self.nobs)
-        if trend is not None:
-            Y = Y - trend
+        Y = self._observed(ss["constant"], ss["params"])
         P = kalman.lyapunov_solver(self.model, G, Hs, Q, self.options)
         res = kalman.kalman_smoother(Y, np.zeros(m.n_endo), P, G, Hs, Q, ss["H"], self._obs_decl,
                                      data_index=self._data_index)

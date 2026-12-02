@@ -239,10 +239,24 @@ def kernel_density_estimate(data, bandwidth, number_of_grid_points=2 ** 9, kerne
 
 
 # ====================================================================== posterior statistics
+def _octave_var(x, axis=0):
+    """Octave's ``var(x)`` along ``axis`` (normalised by N - 1): with one draw 0 (NaN where the draw is NaN or Inf), with none NaN.
+    Dynare's posterior_moments.m and pm3.m take the variance of whatever draws are kept, so mh_replic=2 with the default
+    mh_drop gives one draw and Dynare reports variance 0, not NaN."""
+    x = np.asarray(x, float)
+    n = x.shape[axis]
+    if n > 1:
+        return x.var(axis=axis, ddof=1)
+    shape = x.shape[:axis] + x.shape[axis + 1:]
+    if n == 0:
+        return np.full(shape, np.nan)
+    return np.where(np.isfinite(np.take(x, 0, axis=axis)), 0.0, np.nan).reshape(shape)
+
+
 def posterior_moments(draws, mh_conf_sig=0.9, density=False, kernel_options=None) -> dict:
     """Moments of one series of draws as computed by Dynare (``posterior_moments.m``).
 
-    Returns ``mean``, ``median``, ``variance`` (N - 1), ``hpd`` (lower, upper: the shortest interval
+    Returns ``mean``, ``median``, ``variance`` (N - 1; 0 for one draw, as Octave's var), ``hpd`` (lower, upper: the shortest interval
     by Dynare's rule, NaN with too few draws), ``deciles`` (9) and, when ``density`` is true,
     ``density`` (grid points x 2: abscissa, kernel density estimate; NaN if the variance is below
     1e-12). ``kernel_options``: dict with ``gridpoints`` (512), ``bandwidth`` (0) and
@@ -250,7 +264,7 @@ def posterior_moments(draws, mh_conf_sig=0.9, density=False, kernel_options=None
     xx = np.sort(np.asarray(draws, float).ravel())
     n = xx.size
     out = {"mean": float(np.mean(xx)), "median": float(np.median(xx)),
-           "variance": float(np.var(xx, ddof=1)) if n > 1 else np.nan}
+           "variance": float(_octave_var(xx))}
     hpd_draws = _iround((1 - mh_conf_sig) * n)
     if hpd_draws > 2:
         # kk(ii) = xx(jj) - xx(ii), jj = n - hpd_draws + ii - 1 (1-based)
@@ -283,7 +297,7 @@ def posterior_moments_batch(draws, mh_conf_sig=0.9) -> dict:
     xs = np.sort(np.ascontiguousarray(np.asarray(draws, float).T), axis=1)        # (series, draws), rows contiguous
     m, n = xs.shape
     out = {"mean": np.mean(xs, axis=1), "median": np.median(xs, axis=1),
-           "variance": np.var(xs, axis=1, ddof=1) if n > 1 else np.full(m, np.nan)}
+           "variance": _octave_var(xs, axis=1)}
     hpd_draws = _iround((1 - mh_conf_sig) * n)
     if hpd_draws > 2:
         ii = np.arange(hpd_draws)
@@ -1034,7 +1048,7 @@ def moments_along_draws(x, mh_conf_sig=0.9) -> dict:
     xx = np.sort(np.asarray(x, float), axis=0)
     n = xx.shape[0]
     out = {"mean": xx.mean(axis=0), "median": np.median(xx, axis=0),
-           "variance": xx.var(axis=0, ddof=1) if n > 1 else np.full(xx.shape[1:], np.nan)}
+           "variance": _octave_var(xx, axis=0)}
     h = _iround((1 - mh_conf_sig) * n)
     if h > 2:
         kk = xx[n - h - 1:n - 1] - xx[:h]

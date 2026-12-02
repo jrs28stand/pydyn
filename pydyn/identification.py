@@ -1507,7 +1507,13 @@ class Identification:
         DT = DTf[np.ix_(iv, iv)]
         DOm = d["dOm"][np.ix_(iv, iv)]
         DYss = np.hstack([np.zeros((len(iv), self.nsc)), d["dYss"][iv, :]])
-        Pstar = _lyap(T, R @ Sigma @ R.T)
+        from . import reflapack as _rl
+        if _rl.exact():                   # dsge_likelihood.m: lyapunov_solver -> lyapunov_symm(T, R*Q*R'), Octave's arithmetic
+            from .kalman import lyapunov_symm_octave
+            Pstar = lyapunov_symm_octave(T, _rl.mtimes(_rl.mtimes(R, Sigma), R.T), float(o.get("qz_criterium", 1 + 1e-6)),
+                                         float(o.get("lyapunov_complex_threshold", 1e-15)))
+        else:
+            Pstar = _lyap(T, R @ Sigma @ R.T)
         Yss_obs = sol["ys"][[m._ie[v] for v in self.varobs]]
         Y = data.T - Yss_obs[:, None]
         try:

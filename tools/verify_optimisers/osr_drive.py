@@ -37,6 +37,7 @@ def main():
     name = Path(a.test).name
     d = OUT / name
     groups = octave_groups(d / "log.bin")
+    import os as _os; _os.environ.setdefault("PYDYN_OCTAVE_EXACT", "1")  # comparisons with Octave run in Octave mode (pydyn's default is off)
     import pydyn.estimation as pe
     import pydyn.fminunc as pf
     runs = []                                           # per optimiser run: dict(x=[], f=[], end=, kind=)

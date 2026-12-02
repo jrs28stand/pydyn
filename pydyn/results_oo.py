@@ -152,6 +152,16 @@ class CommandsMixin:
 
     # ------------------------------------------------------------------ stoch_simul
     def st_stoch_simul(self, st):
+        # the preprocessor's StochSimulStatement::writeOutput: "options_.k_order_solver = true;" before the options when the
+        # statement sets k_order_solver or order >= 3 (#844); the flag stays for the later commands (an estimation at order 2
+        # then solves with k_order_pert as well)
+        so = st.get("options") or {}
+        try:
+            o3 = int(float(np.ravel(so.get("order", 0))[0])) >= 3
+        except (TypeError, ValueError):
+            o3 = False
+        if o3 or str(so.get("k_order_solver", "")).lower() in ("true", "1"):
+            self.set_options("k_order_solver", np.bool_(True))
         self._refresh_options(st)
         self.pull()
         self.stoch_simul_run(list(st.get("symbol_list") or []))
@@ -302,7 +312,10 @@ class CommandsMixin:
         m.params[:] = sol.params
         self.push()
         old_dr = self.oo_.get("dr")
-        new_dr = self._discretionary_dr(dres) if disc else self._make_dr(sol, dr, order, qz)
+        # resol.m: dr.ys is the steady state evaluated at the current M_.params (in levels with loglinear, dr1.m), not oo_.steady_state
+        # (which stoch_simul leaves alone: a stoch_simul(M_, options_, oo_, var_list_) after set_parameters_locally differs)
+        new_dr = self._discretionary_dr(dres) if disc else self._make_dr(
+            sol, dr, order, qz, ys=getattr(sol, "steady_state", None) if loglinear and order == 1 else None)
         if not disc and isinstance(old_dr, Struct) and isinstance(new_dr, Struct):
             for k_ in ("restrict_var_list", "restrict_columns", "obs_var"):     # resol.m preserves these fields of dr_in
                 if k_ in old_dr and k_ not in new_dr:
