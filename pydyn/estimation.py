@@ -81,6 +81,7 @@ endogenous priors, prior restrictions,
 from __future__ import annotations
 
 import csv
+import math
 import re
 from collections import OrderedDict
 import warnings
@@ -1627,10 +1628,10 @@ class Estimation:
         H, CH = self._H0.copy(), self._corrME0.copy()
         o = 0
         for i, (_, k, _) in enumerate(g["vx"]):
-            Q[k, k] = theta[o + i] ** 2
+            Q[k, k] = math.pow(float(theta[o + i]), 2.0)           # xparam1(i)^2: the C library's pow, as Octave
         o += len(g["vx"])
         for i, (_, k, _) in enumerate(g["vn"]):
-            H[k, k] = theta[o + i] ** 2
+            H[k, k] = math.pow(float(theta[o + i]), 2.0)
         o += len(g["vn"])
         for i, (_, (k1, k2), _) in enumerate(g["cx"]):
             C[k1, k2] = C[k2, k1] = theta[o + i]
@@ -1639,12 +1640,12 @@ class Estimation:
             CH[k1, k2] = CH[k2, k1] = theta[o + i]
         if g["vx"] or g["cx"]:
             sd = np.sqrt(np.diag(Q))
-            Q = C * np.outer(sd, sd)
+            Q = (sd[:, None] * C) * sd[None, :]                    # diag(sd) * Correlation_matrix * diag(sd)
             for k1, k2 in self._calibrated_cov:                # estim_params_.calibrated_covariances
                 Q[k1, k2] = Q[k2, k1] = self._Sigma_e0[k1, k2]
         if g["vn"] or g["cn"]:
             sd = np.sqrt(np.diag(H))
-            H = CH * np.outer(sd, sd)
+            H = (sd[:, None] * CH) * sd[None, :]
             for k1, k2 in self._calibrated_cov_ME:             # estim_params_.calibrated_covariances_ME
                 H[k1, k2] = H[k2, k1] = self._H0[k1, k2]
         return Q, H, CH
