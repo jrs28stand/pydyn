@@ -468,6 +468,8 @@ def _to_mat_file(v, name):
         return out
     if isinstance(v, Struct) and not hasattr(v, "get_field"):
         return {k: _to_mat_file(x, name) for k, x in v.items()}
+    if hasattr(v, "as_mat_array"):               # a computed struct array (pydyn.matlab.StructGrid)
+        return v.as_mat_array(lambda x: _to_mat_file(x, name))
     if isinstance(v, Tainted):
         raise Unsupported(f"save: '{name}' is unknown ({v.why})", "tainted")
     if hasattr(v, "as_mat_struct"):              # a dseries is written as a struct (data, name, init, freq): read back as a struct

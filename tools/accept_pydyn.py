@@ -99,6 +99,8 @@ def to_mat(x, path, refused, depth=0):
             if c is not None and str(k).isidentifier() and not str(k).startswith("_") and len(str(k)) <= 62:
                 out[str(k)] = c
         return out
+    if hasattr(x, "as_mat_array"):                      # pydyn.matlab.StructGrid: a struct array
+        return x.as_mat_array(lambda v: to_mat(v, path, refused, depth + 1))
     if hasattr(x, "items") and hasattr(x, "shape") and not isinstance(x, np.ndarray):          # pydyn.matlab.Cell (column-major)
         n = len(x.items)
         arr = np.empty(n, dtype=object)

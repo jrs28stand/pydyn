@@ -203,6 +203,28 @@ class Tainted:
         self.why = why
 
 
+class StructGrid(Tainted):
+    """A MATLAB struct array of shape ``shape`` (column-major ``elems``, each a :class:`Struct` of the same fields) that
+    pydyn computes and writes to MAT-files as a struct array.  The interpreter does not index struct arrays, so
+    it is a ``Tainted`` value for MATLAB code that reads it (refused, never answered wrongly)."""
+    __slots__ = ("shape", "elems")
+
+    def __init__(self, shape, elems, why="a struct array: pydyn's interpreter does not index struct arrays"):
+        super().__init__(why)
+        self.shape = tuple(shape)
+        self.elems = list(elems)
+
+    def as_mat_array(self, convert):
+        """numpy structured array (dtype object fields) as scipy.io.savemat writes a struct array; ``convert`` maps a field value."""
+        names = list(self.elems[0].keys()) if self.elems else []
+        out = np.empty(self.shape, dtype=[(n, object) for n in names])
+        for k, e in enumerate(self.elems):
+            idx = np.unravel_index(k, self.shape, order="F")
+            for n in names:
+                out[idx][n] = convert(e[n])
+        return out
+
+
 class Clock(Tainted):
     """Value of toc: wall-clock time, which a reproducible run cannot know.  It may be compared and
     combined arithmetically, but the result can only steer display-only code: an `if` on it is executed
