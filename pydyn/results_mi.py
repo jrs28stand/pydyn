@@ -193,7 +193,71 @@ class MiMixin:
         return {f"{self.name}.epilogue_dynamic": self.fn_epilogue_dynamic,
                 "dynare_estimation_init": self.fn_dynare_estimation_init,
                 "initial_estimation_checks": self.fn_initial_estimation_checks,
-                "prior": self.fn_prior}
+                "prior": self.fn_prior,
+                "set_parameters_locally": self.fn_set_parameters_locally,
+                "compute_moments_varendo": self.fn_compute_moments_varendo}
+
+    def fn_compute_moments_varendo(self, args, nargout):
+        """``oo_ = compute_moments_varendo('prior', options_, M_, oo_, estim_params_[, var_list_])``: Dynare removes
+        ``oo_.PriorTheoreticalMoments`` and rebuilds it from the draws of ``prior_sampler`` (``<fname>/prior/draws``), which pydyn does
+        not produce: the field stays out of ``oo_`` and is declared refused.  The posterior moments are those of the ``estimation``
+        command (``moments_varendo``)."""
+        R = _R()
+        if not args or not isinstance(args[0], str) or args[0].lower() not in ("prior", "posterior"):
+            raise MatlabError("compute_moments_varendo:: Unknown type!")
+        if args[0].lower() != "prior" or len(args) not in (5, 6) or not all(isinstance(a, Struct) for a in args[1:4]):
+            raise Unsupported("compute_moments_varendo other than ('prior', options_, M_, oo_, estim_params_[, var_list_])")
+        oo = args[3]
+        if "PriorTheoreticalMoments" in oo:
+            oo = oo.clone()
+            del oo["PriorTheoreticalMoments"]
+        self.refuse("oo_", ["PriorTheoreticalMoments"], "the prior moments need prior_sampler's draws (<fname>/prior/draws), "
+                    "which pydyn.dynare() does not produce")
+        return [oo][:max(nargout, 1)]
+
+    def fn_set_parameters_locally(self, args, nargout):
+        """``M_ = set_parameters_locally(M_, xparam1)``: a copy of ``M_`` whose Sigma_e, Correlation_matrix and params are those of the
+        estimated-parameter vector (ordered as dynare_estimation_init orders it); the live model is left alone."""
+        R = _R()
+        if len(args) != 2 or not isinstance(args[0], Struct):
+            raise Unsupported("set_parameters_locally(M_, xparam1) with a struct M_ and a vector")
+        if nargout > 1:
+            raise MatlabError("set_parameters_locally: function called with too many outputs")
+        M = args[0]
+        ep = self.I.globals.get("estim_params_")
+        if not isinstance(ep, EstimParams):
+            raise Unsupported("set_parameters_locally: estim_params_ is not the one dynare_estimation_init declares")
+        x = np.asarray(R.farr(args[1]), float).ravel(order="F")
+        f = {k: np.asarray(R.farr(ep.get_field(k)), float) for k in EstimParams.FIELDS}
+        nvx, nvn, ncx, ncn, nsx, npar = (f[k].shape[0] for k in ("var_exo", "var_endo", "corrx", "corrn", "skew_exo", "param_vals"))
+        if nsx:
+            raise Unsupported("set_parameters_locally with estimated skewness (M_.Skew_e, M_.csn)")
+        if x.size != nvx + nvn + ncx + ncn + nsx + npar:
+            raise MatlabError("Index exceeds the number of array elements")
+        Sigma = np.array(R.farr(M["Sigma_e"]), float)
+        Corr = np.array(R.farr(M["Correlation_matrix"]), float)
+        pairs = {(int(r[0]) - 1, int(r[1]) - 1) for r in f["corrx"]} | {(int(r[1]) - 1, int(r[0]) - 1) for r in f["corrx"]}
+        for i, j in zip(*np.nonzero(~np.eye(Sigma.shape[0], dtype=bool) & (Sigma != 0))):
+            if (i, j) not in pairs:
+                raise Unsupported("set_parameters_locally with calibrated covariances of the shocks")
+        for i in range(nvx):
+            k = int(f["var_exo"][i, 0]) - 1
+            Sigma[k, k] = x[i] ** 2
+        o = nvx + nvn
+        for i in range(ncx):
+            k1, k2 = int(f["corrx"][i, 0]) - 1, int(f["corrx"][i, 1]) - 1
+            Corr[k1, k2] = x[i + o]
+            Corr[k2, k1] = Corr[k1, k2]
+        o = nvx + nvn + ncx + ncn + nsx
+        params = np.array(R.farr(M["params"]), float).ravel(order="F")
+        if npar:
+            params[(f["param_vals"][:, 0] - 1).astype(int)] = x[o:]
+        sd = np.diag(np.sqrt(np.diag(Sigma)))
+        out = R.struct_set(M, "Sigma_e", R.mat(sd @ Corr @ sd))
+        out = R.struct_set(out, "Correlation_matrix", R.mat(Corr))
+        shape = np.asarray(R.farr(M["params"])).shape
+        out = R.struct_set(out, "params", R.col(params) if shape[1:] == (1,) or shape[0] != 1 else R.row(params))
+        return [out]
 
     def fn_dynare_estimation_init(self, args, nargout):
         """``[dataset_, dataset_info, xparam1, hh, M_, options_, oo_, estim_params_, bayestopt_, bounds] =

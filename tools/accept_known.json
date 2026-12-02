@@ -250,5 +250,21 @@
  "particle/first_spec_MCMC": {
   "class": "Dynare quirk",
   "note": "PROBABLE, not exactly proven: order-2 particle estimation with nonlinear_filter_initialization=2 draws a 5000-period simulation from the global Octave stream at every likelihood evaluation, so the likelihood depends on the stream position. The first MH draw matches Octave to 9 digits, but logpo there differs by 7.8e-4 and the block-2 start differs; the particle likelihood varies by about 7e-4 across neighbouring stream offsets, enough to change every accept/reject decision downstream. No stream offset tried reproduced Octave's 1027.82673118 exactly, so the cause is not proven"
+ },
+ "estimation/MH_recover/fs2000_recover": {
+  "class": "Dynare quirk (optimiser end point)",
+  "note": "The first estimation runs csminwel (default mode_compute) and pydyn's end point differs from Octave's (rho by 8.7e-4), so every MCMC-derived field differs; the last estimation reruns with mode_file, so oo_.posterior.optimization.log_density is empty in both programs and the comparison cannot classify the end point. Evidence: with Octave's own mode file (mode_compute=0 in the first estimation, replicate_dynare_bugs=True) the file reproduces Octave: every metropolis file equals Octave's to 1e-9 (draws), generator states exactly, and the comparison gives match/partial with no wrong field (match)."
+ },
+ "estimation/MH_recover/fs2000_recover_3": {
+  "class": "Dynare quirk (optimiser end point)",
+  "note": "The first estimation runs csminwel (default mode_compute) and pydyn's end point differs from Octave's (rho by 8.7e-4), so every MCMC-derived field differs; the last estimation reruns with mode_file, so oo_.posterior.optimization.log_density is empty in both programs and the comparison cannot classify the end point. Evidence: with Octave's own mode file (mode_compute=0 in the first estimation, replicate_dynare_bugs=True) the file reproduces Octave: every metropolis file equals Octave's to 1e-9 (draws), generator states exactly, and the comparison gives match/partial with no wrong field (match)."
+ },
+ "estimation/MH_recover/fs2000_recover_2": {
+  "class": "Dynare quirk (optimiser end point)",
+  "note": "The first estimation runs csminwel (default mode_compute) and pydyn's end point differs from Octave's (rho by 8.7e-4), so every MCMC-derived field differs; the last estimation reruns with mode_file, so oo_.posterior.optimization.log_density is empty in both programs and the comparison cannot classify the end point. Evidence: with Octave's own mode file (mode_compute=0 in the first estimation, replicate_dynare_bugs=True) the file reproduces Octave: every metropolis file equals Octave's to 1e-9 (draws), generator states exactly, and the comparison gives match/partial with no wrong field (partial: oo_.convergence is a struct array the acceptance writer does not store). Octave's oo_.posterior.metropolis.mean differs from the mean of its own files by Dynare's GetPosteriorMeanVariance bug (a one-draw last file; README), reproduced under replicate_dynare_bugs."
+ },
+ "estimation/MH_recover/fs2000_recover_tarb": {
+  "class": "Dynare quirk (optimiser path)",
+  "note": "Same mode-file situation as fs2000_recover (csminwel end point; the last estimation reruns with mode_file). With Octave's mode file the TaRB chain still differs: blocks 1 and 2 of the first iteration agree with Octave to 1e-8 (block optimum, proposal, acceptance), but the 5-parameter block's inner csminwel ends elsewhere from an identical start (start values agree to 1e-16): pydyn's objective there is -1211.155 against -1209.488 at Octave's end point (pydyn's is the better one), so the chains part from the first draw. Not replayed call by call; docs/GAPS.md lists whole-chain TaRB validation as open. FunctionEvalPerIteration of TaRB is 1 as in Dynare."
  }
 }

@@ -238,6 +238,7 @@ class PosteriorAnalysisMixin:
         steps = self.opt("conditional_variance_decomposition", None)
         steps = [] if steps is None else [int(s) for s in np.atleast_1d(steps)]
         params = self._dynare_subsample(mc, B, mc.draws.shape[2], exact_random=True)
+        self._write_posterior_draws(est, params)
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
@@ -251,6 +252,39 @@ class PosteriorAnalysisMixin:
             raise R.ResultsError(f"estimation: moments_varendo: {exc}") from None
         self.set_oo("PosteriorTheoreticalMoments", R.struct_set(R.rstruct("oo_.PosteriorTheoreticalMoments"), "dsge",
                                                                  self._moments_struct(res)))
+
+    def _posterior_draw_rules(self, est, params):
+        """The decision rules ``compute_decision_rules`` gives at every draw (column 2 of ``pdraws``): Dynare's ``oo_.dr`` fields
+        at the parameters of the draw, as pydyn builds ``oo_.dr`` (the live model, ``oo_`` and ``M_`` are left as they are)."""
+        from .perturbation import first_order
+        from .steady import steady_state
+        R = _R()
+        m = self.model
+        dr0 = self.oo_.get("dr")
+        qz = self._qz()
+        out = []
+        for theta in params:
+            cal = est.calibration(np.asarray(theta, float))
+            ys, p = steady_state(m, cal["params"])
+            sol = first_order(m, ys=ys, params=p, qz_criterium=qz, loglinear=self.opt_flag("loglinear"))
+            dr = self._make_dr(sol, sol.as_dr(), 1, qz, ys=np.asarray(ys, float))
+            if isinstance(dr0, Struct):               # compute_decision_rules updates the fields of the dr it is given in place
+                for k in dr:
+                    dr0 = R.struct_set(dr0, k, dr[k])
+                dr = dr0
+            # dynare_estimation_init's set_state_space creates inv_order_var, order_var, restrict_var_list and restrict_columns
+            # before the solution fills ys, ghx ...: the order of the fields of a dr that no earlier command created
+            head = [k for k in ("inv_order_var", "order_var", "restrict_var_list", "restrict_columns") if k in dr]
+            dr = {**{k: dr[k] for k in head}, **{k: v for k, v in dr.items() if k not in head}}
+            out.append(dr)
+        return out
+
+    def _write_posterior_draws(self, est, params):
+        """posterior_analysis.m / select_posterior_draws: ``<fname>/metropolis/<fname>_posterior_draws<k>.mat`` (``pdraws``: one row
+        per draw, the parameters and, when the decision rules of all the draws fit in ``MaximumNumberOfMegaBytes``, their decision
+        rules; ``estim_params_``), which later commands (get_posterior_covariance, the .mod files' own loops) read."""
+        from . import mh_files
+        mh_files.write_posterior_draws(self, est, params, self._posterior_draw_rules)
 
     def _moments_struct(self, res):
         R = _R()
@@ -327,6 +361,10 @@ class ConvergenceMixin:
         if self.opt_flag("nodiagnostic") or method in ("hssmc", "dsmh", "online", "dime_mcmc", "dime"):
             return
         nb, T, npar = mc.draws.shape
+        if hasattr(mc, "method") and not hasattr(mc, "particles"):
+            # record.InefficiencyFactorsPerBlock of the last <fname>_mh_history_<n>.mat (before the 2000-draws test)
+            from . import mh_files
+            mh_files.store_inefficiency_factors(self, est, _post.inefficiency_factors(mc, float(self.opt("mh_drop", 0.5))))
         if method != "slice" and T <= 2000:
             return                                   # "MCMC convergence diagnostics are not computed ..."
         names = [_dynare_parameter_name(est, n) for n in est.names]

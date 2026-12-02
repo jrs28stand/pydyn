@@ -825,8 +825,9 @@ class SMCResult:
 
 
 # ====================================================================== random sources
-def _sources(rng, random, seed, nblocks, previous_draws=0):
-    """(per-chain sources, source for the starting points, numpy generator for prior draws)."""
+def _sources(rng, random, seed, nblocks, previous_draws=0, states=None):
+    """(per-chain sources, source for the starting points, numpy generator for prior draws).  ``states``: Octave generator
+    states ``[(state_u, state_n), ...]`` (625-element vectors, Dynare's ``record.LastSeeds``) the chains continue from."""
     if random is not None:
         chains = list(random)
         if len(chains) < nblocks:
@@ -834,10 +835,15 @@ def _sources(rng, random, seed, nblocks, previous_draws=0):
         init = chains[nblocks] if len(chains) > nblocks else None
         gen = np.random.default_rng(seed if seed is not None else 0)
         return chains[:nblocks], init, gen
+    if rng == "octave" and states is not None:
+        if len(states) < nblocks:
+            raise SamplerError(f"states: {nblocks} generator states needed (one per chain)")
+        return ([OctaveRandom(0, state_u=u, state_n=n) for u, n in states[:nblocks]], OctaveRandom(seed),
+                np.random.default_rng(seed))
     if rng == "octave":
         if previous_draws:
-            raise SamplerError("rng='octave' cannot continue chains (Dynare restarts from the generator states it "
-                               "stored); use the default generators")
+            raise SamplerError("rng='octave' cannot continue chains without the generator states Dynare stored "
+                               "(states=...); use the default generators")
         seeds = dynare_chain_seeds(seed, nblocks)
         return [OctaveRandom(s) for s in seeds], OctaveRandom(seed), np.random.default_rng(seed)
     if rng not in (None, "numpy"):
@@ -911,7 +917,7 @@ def rotation_from_covariance(V):
 
 
 _EXTRA_KW = {"method", "rng", "random", "sampler_options", "rotation", "optimizer", "verbose", "sampler_bounds",
-             "kernel_bounds"}
+             "kernel_bounds", "states", "resume", "snapshots"}
 
 
 def dispatch(est, kw) -> bool:
@@ -943,7 +949,8 @@ def _has_key(spec, key):
 def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, jscale=None, seed=0, x0=None, drop=None,
            init_scale_factor=None, jumping_covariance=None, load=None, save=None, rng=None, random=None,
            sampler_options=None, rotation=None, optimizer=None, verbose=False, innovations=None, uniforms=None,
-           init_innovations=None, tune_jscale=None, sampler_bounds=None, kernel_bounds=None):
+           init_innovations=None, tune_jscale=None, sampler_bounds=None, kernel_bounds=None, states=None, resume=None,
+           snapshots=None):
     """Run ``method`` (default: the ``posterior_sampling_method`` option) for an :class:`~pydyn.estimation.Estimation`.
 
     Arguments as :meth:`Estimation.sample <pydyn.estimation.Estimation.sample>`; in addition:
@@ -966,6 +973,17 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
         bounds come from the inverse CDFs of Octave's statistics package evaluated at ``1 - prior_trunc``, which differ
         from scipy's by up to about 1e-8 (relative); passing Dynare's bounds removes that source of difference when
         replaying Dynare's chains.
+
+    ``states``
+        with ``rng='octave'`` and ``load``/``resume``: the generator states ``[(uniform, normal), ...]`` (625-element Octave
+        state vectors) the chains continue from (Dynare's ``record.LastSeeds``; the draws then equal Dynare's).
+    ``resume``
+        chains continued from stored points without their earlier draws (``mh_recover``): a dict with ``starts``
+        (chains x parameters), ``lp`` (their log posterior), ``d`` (upper Cholesky factor of the proposal covariance, or
+        None) and ``js`` (the scale of every parameter); ``load`` is the version that also returns the earlier draws.
+    ``snapshots``
+        per chain, the numbers of draws after which the state of the Octave generators is recorded (``rng='octave'``):
+        the result's ``rng_snapshots[j][count]`` (Dynare stores the state at the end of every MH file).
 
     Starting points (``posterior_sampler_initialization.m``): with one chain the mode (the prior mode for the slice
     sampler unless ``slice_initialize_with_mode``); with several, draws around the mode as for the random-walk sampler
@@ -1018,8 +1036,13 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
         nblocks = previous.draws.shape[0]
         if replic == 0:
             return previous
+    if resume is not None:
+        nblocks = len(resume["starts"])
     nblocks = int(o["mh_nblck"] if nblocks is None else nblocks)
-    chain_rand, init_rand, gen = _sources(rng, random, seed, nblocks, 0 if previous is None else previous.draws.shape[1])
+    cont = previous is not None or resume is not None       # chains continued from stored points
+    chain_rand, init_rand, gen = _sources(rng, random, seed, nblocks, 0 if previous is None else previous.draws.shape[1],
+                                          states)
+    init_states = [r.get_state() for r in chain_rand] if all(hasattr(r, "get_state") for r in chain_rand) else None
     # jscale (set_prior.m, dynare_estimation_init.m) and scale_file
     js, base = est.jscale(jscale)
     if method in (RWMH, TARB) and _has_key(spec, "scale_file"):
@@ -1041,11 +1064,11 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
             opts["mode"] = _load_modes(opts["mode_files"], est)
             opts["rotated"], opts["WR"] = 1, None
         multimodal = bool(opts.get("mode"))
-        with_mode = bool(opts["slice_initialize_with_mode"]) and previous is None   # reset to 0 by load_mh_file
+        with_mode = bool(opts["slice_initialize_with_mode"]) and not cont   # reset to 0 by load_mh_file
         if with_mode and mode is None and cov is None:
             raise SamplerError('check_posterior_sampler_options:: The option "slice_initialize_with_mode" is inconsistent '
                                "with mode_compute=0 or empty mode_file.")
-        if not with_mode and previous is None:
+        if not with_mode and not cont:
             # dynare_estimation_1.m with mh_posterior_mode_estimation: start at the prior mode (the prior mean for
             # uniform priors and where the mode is outside the bounds); invhess is the diagonal of the prior variances
             prior_start = True
@@ -1072,17 +1095,22 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
                                    "computed (use slice_initialize_with_mode)")
             else:
                 V1, WR = rotation_from_covariance(V)
-        if not opts["rotated"] and not with_mode and previous is None:
+        if not opts["rotated"] and not with_mode and not cont:
             V = None                              # invhess = []: several chains start from prior draws
     elif previous is not None and use_mh_cov:
         V = _mh_covariance(previous, drop)[1]
-    elif method in (RWMH, IMH, TARB) and previous is None:
+    elif method in (RWMH, IMH, TARB) and not cont:
         V = mode_covariance()                     # TaRB: only for the starting points of several chains
     d = None
-    if previous is not None and method in (RWMH, IMH) and not use_mh_cov:
-        if previous.proposal_chol is None:
+    if cont and method in (RWMH, IMH, TARB) and not use_mh_cov:
+        # set_proposal_density_to_previous_value.m: the stored proposal covariance and scales
+        if resume is not None:
+            d, js = resume["d"], np.asarray(resume["js"], float)
+            base = float(np.mean(js))
+        else:
+            d, js, base = previous.proposal_chol, np.asarray(previous.jscale_vector, float), previous.jscale
+        if d is None and method != TARB:
             raise SamplerError("load: the stored chains carry no proposal density")
-        d, js, base = previous.proposal_chol, np.asarray(previous.jscale_vector, float), previous.jscale
     elif V is not None:
         d = np.linalg.cholesky(V).T
     if method == IMH and previous is not None and mode is None:
@@ -1092,7 +1120,9 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
     W1 = opts.get("initial_step_size", 0.8) * (sub - slb) if method == SLICE else None
     # starting points
     starts, lp0 = np.empty((nblocks, est.n)), np.empty(nblocks)
-    if previous is not None:
+    if resume is not None:
+        starts, lp0 = np.array(resume["starts"], float).reshape(nblocks, est.n), np.array(resume["lp"], float).reshape(nblocks)
+    elif previous is not None:
         starts, lp0 = previous.draws[:, -1, :].copy(), previous.log_posterior[:, -1].copy()
     elif x0 is not None:
         x0 = np.asarray(x0, float).reshape(nblocks, est.n)
@@ -1143,10 +1173,12 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
     acc = np.empty((nblocks, replic), float if method == TARB else bool)
     neval = np.empty((nblocks, replic))
     prior_flags = [bool(opts.get("use_prior_draws", False))] * nblocks
+    want = [set(int(c) for c in w) for w in snapshots] if snapshots is not None else [set()] * nblocks
 
     def run_chain(j):
         # one chain: its own random source, its own outputs (so chains can run in parallel processes)
         r = chain_rand[j]
+        snap = {}
         dj, lj = np.empty((replic, est.n)), np.empty(replic)
         aj, nj = np.empty(replic, acc.dtype), np.empty(replic)
         x, lp = starts[j].copy(), float(lp0[j])
@@ -1196,7 +1228,9 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
                     x, lp = par, lpp
                 ne = 1.0
             dj[t], lj[t], aj[t], nj[t] = x, lp, a, ne
-        return dj, lj, aj, nj, r, prior_flags[j]
+            if t + 1 in want[j]:
+                snap[t + 1] = r.get_state()
+        return dj, lj, aj, nj, r, prior_flags[j], snap
 
     # chains in parallel processes when possible: each returns its generator, whose final state is copied back (the
     # last one continues Dynare's global stream), so the results are those of running the chains one after the other
@@ -1204,8 +1238,10 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
     if method == SLICE or not all(type(r) in (OctaveRandom, NumpyRandom) for r in chain_rand[:nblocks]):
         workers = 1      # the slice sampler's prior draws share one generator across chains; caller-supplied sources
     results = _parallel.map_forked(run_chain, range(nblocks), workers)
-    for j, (dj, lj, aj, nj, rj, pf) in enumerate(results):
+    rng_snapshots = []
+    for j, (dj, lj, aj, nj, rj, pf, sj) in enumerate(results):
         draws[j], logpo[j], acc[j], neval[j], prior_flags[j] = dj, lj, aj, nj, pf
+        rng_snapshots.append(sj)
         if rj is not chain_rand[j]:
             chain_rand[j].__dict__.update(rj.__dict__)
     cls = _result_cls()
@@ -1225,6 +1261,13 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
     # the generators of the last chain: under rng='octave' they are Dynare's global streams when the chains are done
     # (posterior_sampler.m runs the chains one after the other, each loading its own generator state)
     out.final_rng = chain_rand[-1] if (rng == "octave" and random is None and nblocks) else None
+    # what Dynare's record keeps: the starting points and their log posterior, the generator states at the start, at the
+    # requested draw counts and at the end of every chain (rng='octave')
+    out.initial_log_posterior = np.array(lp0, float)
+    octave = rng == "octave" and random is None
+    out.init_states = init_states if octave else None
+    out.rng_snapshots = rng_snapshots if octave else None
+    out.final_states = [r.get_state() for r in chain_rand] if octave else None
     if save is not None:
         _post.save_chains(save, out)
     return out

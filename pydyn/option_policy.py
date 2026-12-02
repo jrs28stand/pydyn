@@ -445,8 +445,9 @@ REFUSAL_REASONS = (
                        "(shocks skewness, set_shock_skew_value, skew in estimated_params), none of which pydyn.dynare() has"),
     ("irf_opt.", "generalised impulse responses (EM / analytical GIRF) are not implemented"),
     ("mh_initialize_from_previous_mcmc.", "the chains would start from the last parameters recorded in the metropolis/<name>_mh_history_*.mat "
-                                          "files of an earlier run, and pydyn does not write or read Dynare's MH history files "
-                                          "(load_mh_file and mh_recover are refused for the same reason)"),
+                                          "files of an earlier run, matched by parameter name through that run's prior/definition.mat "
+                                          "(bayestopt_), which pydyn does not write (the history files it does: load_mh_file and "
+                                          "mh_recover are implemented)"),
     ("shock_decomp.", "this realtime shock decomposition option is not implemented"),
 )
 
