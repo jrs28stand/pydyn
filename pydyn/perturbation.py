@@ -293,14 +293,16 @@ def _solve_reduced(fm, f0, fp, fu, lag, lead, qz_criterium=QZ_CRITERIUM, qz_zero
     return G, H, eig
 
 
-def solve_first_order_octave(fm, f0, fp, fu, lead_lag_incidence, qz_criterium=QZ_CRITERIUM, qz_zero_threshold=None):
-    """``dyn_first_order_solver.m`` (QZ branch) of Dynare 7.2 statement for statement, with Octave's own operators
-    (:mod:`pydyn.reflapack`: reference BLAS/LAPACK, Octave's ``qr``, ``mjdgges``, ``linsolve``, ``\\``), so that ``ghx``
-    and ``ghu`` are those of Dynare under Octave bit for bit.  Same inputs and outputs as :func:`solve_linear_re`;
-    ``lead_lag_incidence`` is required (Dynare's index sets come from it, not from the non-zero pattern)."""
-    from . import reflapack as rl
-    lli = np.asarray(lead_lag_incidence)
-    n, k = f0.shape[0], fu.shape[1]
+_OCT_STRUCT: dict = {}
+
+
+def _octave_structure(lli, k):
+    """The index sets of dyn_first_order_solver.m (its persistent variables), per lead/lag structure."""
+    key = (lli.tobytes(), lli.shape, k)
+    st = _OCT_STRUCT.get(key)
+    if st is not None:
+        return st
+    n = lli.shape[0]
     lag, cur, lead = lli[:, 0] > 0, lli[:, 1] > 0, lli[:, 2] > 0
     idx = np.arange(n)
     static, pred, both, fwrd = idx[~lag & ~lead], idx[lag & ~lead], idx[lag & lead], idx[~lag & lead]
@@ -311,10 +313,6 @@ def solve_first_order_octave(fm, f0, fp, fu, lead_lag_incidence, qz_criterium=QZ
     cur_ov = cur[ov]
     cols_b = np.flatnonzero(cur_ov)                     # positions (order_var order) of the variables present at t
     n_current = len(cols_b)
-    # jacobia = g1(:, reorder_jacobian_columns): lagged states, current (order_var order), led jumpers, shocks
-    jac = np.hstack([fm[:, ov[ns:ns + nspred]], f0[:, ov[cols_b]], fp[:, ov[ns + npred:]], fu])
-    if not np.all(np.isfinite(jac)):
-        raise BlanchardKahnError("the Jacobian of the dynamic model contains NaN or Inf")
     index_s = nspred + np.arange(ns)
     npred0 = int(np.count_nonzero(cur[pred]))
     index_0m = nspred + ns + np.arange(npred0)
@@ -331,6 +329,38 @@ def solve_first_order_octave(fm, f0, fp, fu, lead_lag_incidence, qz_criterium=QZ
     index_e1 = np.concatenate([np.arange(nspred), nspred + np.flatnonzero(cur_ov[ns + npred:ns + npred + nsfwrd])])
     index_e2 = nspred + np.arange(nboth)
     innov = nspred + n_current + nsfwrd + np.arange(k)
+    st = dict(ov=ov, ns=ns, npred=npred, nboth=nboth, nfwrd=nfwrd, nspred=nspred, nsfwrd=nsfwrd, ndyn=ndyn, nd=nd,
+              cols_b=cols_b, n_current=n_current, index_s=index_s, index_m=index_m, index_p=index_p, index_c=index_c,
+              innov=innov, jcols=(ov[ns:ns + nspred], ov[cols_b], ov[ns + npred:]),
+              D1=np.ix_(np.arange(ndyn), index_d1), D1src=np.ix_(row_indx, index_d),
+              D2=np.ix_(ndyn + np.arange(nboth), index_d2),
+              E1=np.ix_(np.arange(ndyn), index_e1), E1src=np.ix_(row_indx, index_e),
+              E2=np.ix_(ndyn + np.arange(nboth), index_e2),
+              G=np.ix_(ov, ov[ns:ns + nspred]))
+    if len(_OCT_STRUCT) > 64:
+        _OCT_STRUCT.clear()
+    _OCT_STRUCT[key] = st
+    return st
+
+
+def solve_first_order_octave(fm, f0, fp, fu, lead_lag_incidence, qz_criterium=QZ_CRITERIUM, qz_zero_threshold=None):
+    """``dyn_first_order_solver.m`` (QZ branch) of Dynare 7.2 statement for statement, with Octave's own operators
+    (:mod:`pydyn.reflapack`: reference BLAS/LAPACK, Octave's ``qr``, ``mjdgges``, ``linsolve``, ``\\``), so that ``ghx``
+    and ``ghu`` are those of Dynare under Octave bit for bit.  Same inputs and outputs as :func:`solve_linear_re`;
+    ``lead_lag_incidence`` is required (Dynare's index sets come from it, not from the non-zero pattern)."""
+    from . import reflapack as rl
+    lli = np.asarray(lead_lag_incidence)
+    n, k = f0.shape[0], fu.shape[1]
+    S = _octave_structure(lli, k)
+    ov, ns, npred, nboth, nfwrd = S["ov"], S["ns"], S["npred"], S["nboth"], S["nfwrd"]
+    nspred, nsfwrd, ndyn, nd = S["nspred"], S["nsfwrd"], S["ndyn"], S["nd"]
+    cols_b, index_s, index_m, index_p, index_c, innov = (S["cols_b"], S["index_s"], S["index_m"], S["index_p"],
+                                                         S["index_c"], S["innov"])
+    # jacobia = g1(:, reorder_jacobian_columns): lagged states, current (order_var order), led jumpers, shocks
+    c1, c2, c3 = S["jcols"]
+    jac = np.hstack([fm[:, c1], f0[:, c2], fp[:, c3], fu])
+    if not np.all(np.isfinite(jac)):
+        raise BlanchardKahnError("the Jacobian of the dynamic model contains NaN or Inf")
     if ns > 0:
         Q = rl.qr_q(jac[:, index_s])
         aa = rl.mtimes(Q, jac, ta=True)
@@ -343,10 +373,10 @@ def solve_first_order_octave(fm, f0, fp, fu, lead_lag_incidence, qz_criterium=QZ
     C = aa[:, index_p]
     D = np.zeros((nd, nd))
     E = np.zeros((nd, nd))
-    D[np.ix_(np.arange(ndyn), index_d1)] = aa[np.ix_(row_indx, index_d)]
-    D[np.ix_(ndyn + np.arange(nboth), index_d2)] = np.eye(nboth)
-    E[np.ix_(np.arange(ndyn), index_e1)] = -aa[np.ix_(row_indx, index_e)]
-    E[np.ix_(ndyn + np.arange(nboth), index_e2)] = np.eye(nboth)
+    D[S["D1"]] = aa[S["D1src"]]
+    D[S["D2"]] = np.eye(nboth)
+    E[S["E1"]] = -aa[S["E1src"]]
+    E[S["E2"]] = np.eye(nboth)
     if nd:
         ss, tt, w, sdim, eig, info1 = rl.mjdgges(E, D, qz_criterium,
                                                   QZ_ZERO_THRESHOLD if qz_zero_threshold is None else float(qz_zero_threshold))
@@ -406,7 +436,7 @@ def solve_first_order_octave(fm, f0, fp, fu, lead_lag_incidence, qz_criterium=QZ
     else:
         ghu = np.zeros((n, 0))
     G, H = np.zeros((n, n)), np.zeros((n, k))
-    G[np.ix_(ov, ov[ns:ns + nspred])] = ghx
+    G[S["G"]] = ghx
     H[ov] = ghu
     return G, H, eig
 

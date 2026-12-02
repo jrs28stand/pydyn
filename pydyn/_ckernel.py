@@ -103,6 +103,10 @@ def lib():
     L.pydyn_set_blas.restype = None
     L.pydyn_set_blas.argtypes = [_vp] * 5
     L.pydyn_set_blas(*[ctypes.cast(getattr(B, s), _vp) for s in _BLAS])
+    L.pydyn_lyap_loop.restype = _i
+    L.pydyn_lyap_loop.argtypes = [_i, _vp, _vp, _vp, _d]
+    L.pydyn_lyap_set_lapack.restype = None
+    L.pydyn_lyap_set_lapack.argtypes = [_vp] * 5
     L.pydyn_set_ref_matmul.restype = None
     L.pydyn_set_ref_matmul.argtypes = [_i]
     f = L.pydyn_kalman_filter
@@ -265,3 +269,28 @@ def conditional_lik(Ytild, Ttild, T, R, Lq, cst, pre):
     llik = np.zeros(smpl)
     lib().pydyn_conditional_lik(pp, n, smpl, int(pre), *[_p(x) for x in arrs], float(cst), _p(llik))
     return llik
+
+
+_lyap_ready = [False]
+
+
+def lyap_loop(T, B, cthr):
+    """The back substitution of ``lyapunov_symm.m`` in Octave's arithmetic (``_ckernels/octave_la.c``): ``x`` (n x n), or
+    None when the kernel or the reference LAPACK is not available or Octave's least-squares fallback is needed."""
+    L = lib()
+    if L is None:
+        return None
+    from . import reflapack as _rl
+    if not _rl.available():
+        return None
+    if not _lyap_ready[0]:
+        lap = _rl._LIBS[1]
+        L.pydyn_lyap_set_lapack(*[ctypes.cast(getattr(lap, s_), _vp) for s_ in
+                                  ("dtrtrs_", "dgetrf_", "dgetrs_", "dpotrf_", "dpotrs_")])
+        _lyap_ready[0] = True
+    n = T.shape[0]
+    Tf = np.asfortranarray(T, dtype=float)
+    Bf = np.asfortranarray(B, dtype=float)
+    X = np.zeros((n, n), order="F")
+    st = L.pydyn_lyap_loop(n, Tf.ctypes.data, Bf.ctypes.data, X.ctypes.data, float(cthr))
+    return None if st else X

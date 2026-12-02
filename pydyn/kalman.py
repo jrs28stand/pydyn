@@ -173,6 +173,9 @@ def lyapunov_symm_octave(a, b, qz_criterium=1 - 1e-6, complex_threshold=1e-15):
         T = T[k:, k:]
     U2 = np.array(U[:, k:])
     B = mt(mt(U2, b, ta=True), U2)
+    xc = _ckernel.lyap_loop(np.asarray(T[:n, :n] if T.shape[0] != n else T, float), B, complex_threshold)
+    if xc is not None:                      # the compiled loop (same operations)
+        return mt(mt(U2, xc), U2, tb=True)
     x = np.zeros((n, n))
     i = n                                   # 1-based as in the m-file
     while i >= 2:

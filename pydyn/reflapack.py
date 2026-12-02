@@ -139,24 +139,46 @@ def _f(a):
     return np.array(a, dtype=float, order="F", copy=True)
 
 
+_VP = ctypes.c_void_p
+
+
 def _ptr(a):
-    return a.ctypes.data_as(_dp)
+    return _VP(a.__array_interface__["data"][0])
 
 
-def _iptr(a):
-    return a.ctypes.data_as(_ip)
+_iptr = _ptr
+
+_ICACHE: dict = {}
+_DCACHE: dict = {}
+_CCACHE: dict = {}
 
 
 def _i(v):
-    return ctypes.byref(_c_int(int(v)))
+    """A pointer to an input integer (cached: the routines never write their input arguments)."""
+    v = int(v)
+    r = _ICACHE.get(v)
+    if r is None:
+        r = ctypes.byref(_c_int(v))
+        if len(_ICACHE) < 4096:
+            _ICACHE[v] = r
+    return r
 
 
 def _d(v):
-    return ctypes.byref(_c_double(float(v)))
+    v = float(v)
+    r = _DCACHE.get(v)
+    if r is None:
+        r = ctypes.byref(_c_double(v))
+        if len(_DCACHE) < 64:
+            _DCACHE[v] = r
+    return r
 
 
 def _ch(c):
-    return ctypes.c_char_p(c.encode())
+    r = _CCACHE.get(c)
+    if r is None:
+        r = _CCACHE[c] = ctypes.c_char_p(c.encode())
+    return r
 
 
 _ONE = _c_size(1)
@@ -287,26 +309,31 @@ def mtimes(A, B, ta=False, tb=False, same=False):
     return _dgemm("T" if ta else "N", "T" if tb else "N", A, B)
 
 
+_TRI: dict = {}
+
+
 def matrix_type(A):
     """Octave's ``matrix_real_probe``: 'upper', 'lower', 'hermitian', 'full' (square) or 'rectangular'."""
     A = np.asarray(A, float)
     nr, nc = A.shape
     if nr != nc:
         return "rectangular"
-    d = np.diag(A)
-    upper = lower = bool(np.all(d != 0))
-    herm = bool(np.all(d > 0))
-    if upper or lower or herm:
+    idx = _TRI.get(nc)
+    if idx is None:
         iu = np.triu_indices(nc, 1)
-        aij, aji = A[iu], A[(iu[1], iu[0])]
-        lower = lower and bool(np.all(aij == 0))
-        upper = upper and bool(np.all(aji == 0))
-        herm = herm and bool(np.all((aij == aji) & (aij * aij < d[iu[0]] * d[iu[1]])))
-    if upper:
-        return "upper"
-    if lower:
-        return "lower"
-    if herm:
+        idx = _TRI[nc] = (iu, (iu[1], iu[0]))
+    d = A.diagonal()
+    nz = bool((d != 0).all())
+    herm = bool((d > 0).all())
+    if not (nz or herm):
+        return "full"
+    aij, aji = A[idx[0]], A[idx[1]]
+    if nz:
+        if not aji.any():
+            return "upper"
+        if not aij.any():
+            return "lower"
+    if herm and bool(((aij == aji) & (aij * aij < d[idx[0][0]] * d[idx[0][1]])).all()):
         return "hermitian"
     return "full"
 
