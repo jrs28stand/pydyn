@@ -215,7 +215,7 @@ Octave uniform stream in Octave's order) and `101` (`solvopt`/`apprgrdn`), and `
 `docs/OPTIMISERS_NOTES.md`); the estimation option `analytic_derivation` (order 1: analytic score of the likelihood by the multivariate, univariate and
 correlated-measurement-error derivative Kalman filters, prior derivatives, and Dynare's use of it by `mode_compute` 1, 3, 4, 5 and 101, with the
 OPG and the full Hessian; `docs/ANALYTIC_DERIVATION_NOTES.md`); `bayesian_irf`, `moments_varendo`, `discretionary_policy`, `oo_.convergence`,
-`mode_check` data, `save_params_and_steady_state` (byte-identical file) and `initial_estimation_checks`. Not done: `mode_compute` 6, 11-13 and 102, `load_mh_file`, `mh_recover`, `trace_plot` statements.
+`mode_check` data, `save_params_and_steady_state` (byte-identical file) and `initial_estimation_checks`. Dynare's Metropolis files (`<fname>/metropolis/*_mh*_blck*.mat`, `*_mh_history_*.mat`, `metropolis.log`, `*_posterior_draws*.mat`), `load_mh_file` and `mh_recover` (`docs/MH_FILES.md`). Not done: `mode_compute` 6, 11-13 and 102, `mh_initialize_from_previous_mcmc`, `load_results_after_load_mh`, `trace_plot` statements.
 Validation: `tests/test_results.py` against `reference/oo/*.mat` (Dynare 7.2 under Octave 8.4).
 
 ### Dynare bugs pydyn corrects
