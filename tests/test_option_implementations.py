@@ -165,8 +165,8 @@ def test_particle_options_with_first_order_status_and_unsupported_filters_are_re
     for f in ("pf_sample.m", "pf_base.inc"):
         shutil.copy(ref / f, tmp_path)
     (tmp_path / "t.mod").write_text('@#include "pf_base.inc"\n\nestimation(order=2,nograph,filter_algorithm=gmf,number_of_particles=300,'
-                                    "mh_replic=0,mode_compute=0);\n")
-    with pytest.raises(Exception, match="gmf"):
+                                    "mh_replic=0,mode_compute=0,cova_compute=0,distribution_approximation=montecarlo);\n")
+    with pytest.raises(Exception, match="montecarlo"):
         pydyn.dynare(tmp_path / "t.mod", nosave=True)
 
 

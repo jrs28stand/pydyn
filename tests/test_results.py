@@ -192,9 +192,9 @@ def test_matlab_variables(runs, case):
 
 
 def test_refused_field_is_refused_not_wrong(tmp_path):
-    """oo_.dr.g_0 is filled by Dynare at order 3 and not by pydyn: reading it is a refusal, never a wrong value."""
-    (tmp_path / "e.mod").write_text((REF / "rbc_oo_o3.mod").read_text() + "\nzz = oo_.dr.g_0;\n")
-    with pytest.raises(ResultsError, match="g_0"):
+    """oo_.dr.pruning is filled by Dynare at order 3 and not by pydyn: reading it is a refusal, never a wrong value."""
+    (tmp_path / "e.mod").write_text((REF / "rbc_oo_o3.mod").read_text() + "\nzz = oo_.dr.pruning;\n")
+    with pytest.raises(ResultsError, match="pruning"):
         pydyn.dynare(tmp_path / "e.mod")
 
 
