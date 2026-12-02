@@ -561,7 +561,7 @@ class PriorMixin:
         ws = set(words)
         dist = "moments(distribution)" in ws or "irfs(distribution)" in ws
         if "plot" in ws:
-            self.fig_priors(est)
+            self.fig_priors(est, always=True)
         if "table" in ws:
             self._prior_print_table(est)
         if "simulate" in ws:

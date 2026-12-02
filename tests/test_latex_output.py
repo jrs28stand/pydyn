@@ -34,7 +34,13 @@ def ramsey(tmp_path_factory):
     for f in src.iterdir():
         if f.is_file():
             shutil.copy(f, d)
-    pydyn.dynare(d / "Ramsey_Example_estimation.mod")
+    mod = d / "Ramsey_Example_estimation.mod"
+    # the .mod file compiles the binder; its Priors loader names eps figures that pdflatex converts through a shell escape,
+    # which pydyn never allows (docs/LATEX.md): the compile check is made on a binder without them in the pdflatex tests below
+    txt = mod.read_text()
+    i = txt.index("[status, cmdout]=system(")
+    mod.write_text(txt[:i])
+    pydyn.dynare(mod)
     return d / "Ramsey_Example_estimation"
 
 
