@@ -58,7 +58,7 @@ ROOT = TOOLS.parent
 sys.path.insert(0, os.environ.get("PYDYN_ACCEPT_PYDYN", str(ROOT)))
 sys.path.insert(0, str(TOOLS))
 from accept_manifest import load_manifest  # noqa: E402
-from accept_octave import cost, prepare_scratch, relid  # noqa: E402
+from accept_octave import cost, keep_tex, prepare_scratch, relid, tex_snapshot  # noqa: E402
 
 SRC = Path(os.environ.get("DYNARE_SRC", "/home/claude/dl/src72"))
 os.environ.setdefault("PYDYN_CACHE_DIR", os.environ.get("PYDYN_ACCEPT_CACHE", "/var/tmp/pydyn_accept_cache"))
@@ -197,6 +197,8 @@ def run_mod(mod, scratch, out, timeout):
     signal.signal(signal.SIGALRM, alarm)
     signal.alarm(timeout)
     res = None
+    kept = False
+    tex_before = tex_snapshot(path.parent)
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -205,6 +207,8 @@ def run_mod(mod, scratch, out, timeout):
                 res = pydyn.dynare(path, replicate_dynare_bugs=bool(os.environ.get("PYDYN_ACCEPT_REPLICATE_BUGS")),
                                     order2_solver=os.environ.get("PYDYN_ACCEPT_ORDER2_SOLVER") or None)
             info["first_s"] = round(time.time() - t, 3)
+            keep_tex(path.parent, Path(out) / "_tex" / rel, tex_before)          # the LaTeX files of the first run (docs/LATEX.md)
+            kept = True
             refused = write_mat(res, mat)
             info["refused_fields"] = refused
             if info["first_s"] < 60:
@@ -229,6 +233,8 @@ def run_mod(mod, scratch, out, timeout):
             info["trace"] = traceback.format_exc()[-1200:]
     finally:
         signal.alarm(0)
+        if not kept:                                  # a run that stopped early: what it wrote so far
+            keep_tex(path.parent, Path(out) / "_tex" / rel, tex_before)
     if info["status"] != "ok" and mat.exists():
         mat.unlink()
     js.write_text(json.dumps(info, indent=1))

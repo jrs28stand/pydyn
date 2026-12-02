@@ -573,7 +573,7 @@ def read_log(ref_dir, tid):
         return ""
 
 
-def compare_one(tid, port_dir, ref_dir, include_heterogeneity=False, scope=()):
+def compare_one(tid, port_dir, ref_dir, include_heterogeneity=False, scope=(), ref_tex=None):
     ref_json = json.loads((ref_dir / f"{tid}.json").read_text())
     out = {"file": tid, "rows": [], "notes": [], "dynare_status": ref_json["status"], "relaxed": []}
     het = ("heterogeneity" in tid.split("/"))
@@ -625,9 +625,12 @@ def compare_one(tid, port_dir, ref_dir, include_heterogeneity=False, scope=()):
     ctx = RefContext(ref_oo, ref_opts, read_log(ref_dir, tid))
     w = Walker(ref_oo, port_oo, pinfo.get("refused_fields", {}), pinfo.get("rng") == "octave", ctx)
     out["rows"], out["relaxed"] = w.rows, w.relaxed
+    if ref_tex:                                  # the .tex files (docs/LATEX.md): one row per file Dynare wrote
+        from accept_tex import compare_tex
+        out["rows"] = w.rows + compare_tex(tid, port_dir, ref_tex, ctx)
     out["context"] = {k: getattr(ctx, k) for k in ("pf", "sim_paths", "sim_moments", "high_order", "mcmc", "noisy_objective", "ss_numeric")}
     out["steady_state_rel_diff"] = w.e_ss if np.isfinite(w.e_ss) else None
-    out["verdict"], out["detail"] = verdict(w.rows)
+    out["verdict"], out["detail"] = verdict(out["rows"])
     if ent is not None:
         out["scope_flag"] = ("now-runs", ent["feature"], f"listed for '{ent['feature']}' but the port runs it (verdict {out['verdict']}): remove the scope entry")
     return out
@@ -788,6 +791,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("port_dir")
     ap.add_argument("--ref", default="/home/claude/accept_ref")
+    ap.add_argument("--ref-tex", default="/home/claude/accept_ref_tex",
+                    help="references of the .tex files (tools/accept_tex.py): tests that have a folder <dir>/_tex/<id> also compare them")
     ap.add_argument("--known", default=str(Path(__file__).with_name("accept_known.json")))
     ap.add_argument("--report")
     ap.add_argument("--only", nargs="*")
@@ -804,7 +809,7 @@ def main(argv=None):
         if a.only and not any(o in tid for o in a.only):
             continue
         try:
-            r = compare_one(tid, port, ref, a.include_heterogeneity, scope)
+            r = compare_one(tid, port, ref, a.include_heterogeneity, scope, a.ref_tex)
         except Exception as e:  # noqa: BLE001  (a comparator failure is never the port's error)
             r = {"file": tid, "rows": [], "relaxed": [], "verdict": "compare-error", "detail": f"{type(e).__name__}: {str(e)[:200]}"}
         results.append(r)
