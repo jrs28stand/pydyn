@@ -293,11 +293,55 @@ generator inside each chain).
 * The remaining difference, proven: (a) with Octave's ReducedForm and Octave's data fed into pydyn's filter (Octave mode),
   pydyn gives Octave's likelihood bit for bit (calls 2 and 4: -1452.0298200058237, -1450.8695904016827); (b) pydyn's own
   StateVectorVariance (simult_ at order 2 + cov, now ported with Octave's operation order) is bit-identical to Octave's;
-  (c) what is left is the **data**: the file generates `my_data_MCMC.mat` with `stoch_simul(order=3, periods=200)`, and
+  (c) what was left after these fixes is the **data**: the file generates `my_data_MCMC.mat` with `stoch_simul(order=3, periods=200)`, and
   pydyn's order-3 simulation differs from Octave's in 145 of the 400 data points by at most 6.9e-18.  Dynare simulates
   order 3 (k_order_solver, no pruning) with the `k_order_simul` MEX (the k-order library's DecisionRule::simulate, Horner
   evaluation of the folded tensors); pydyn uses its own row-wise formula.  Closing this needs the library's simulation
-  exposed in `korder_capi.cc` (not done in this round).
+  exposed in `korder_capi.cc` (not done in this round).  The filter itself is now Octave's: `local_state_space_iteration_2`
+  as the MEX's loops (compiled, `pydyn_lssi2`; the MEX sums the quadratic forms over i <= j, i.e. assumes Dynare's symmetric
+  ghxx/ghuu), and `sequential_importance_particle_filter.m` with Octave's chol, products, `H\PE`, the C library's exp/log,
+  sums in order and `neff` by ddot; the 5000-period simulation and its `cov` are compiled in Octave's order
+  (`pydyn_simult2_cov`).  Verdict: wrong -> partial (no wrong field; dr.g_* and PosteriorIRF of this file are not produced).
+
+### Acceptance (full sweep, 746 tests, against /home/claude/sweep_mhm)
+
+before: match 447, partial 108, wrong 46; after: match 490, partial 68, wrong 43 (refused, xfail, dynare-failed unchanged).
+48 files better (among them estimation/MH_recover/fs2000_recover, _3, _tarb, optimizers/fs2000_2, _5, _7, _9, _w,
+_4_with_optim, OSR osr_obj_corr_algo_3, heteroskedastic fs2000_het, Gali_2015_chapter_6_4 -> match; particle/first_spec_MCMC,
+kalman/likelihood_from_dynare fs2000_corr_ME(_missing), fs2000_uncorr_ME, test_compute_Pinf_Pstar wrong -> partial; 29
+partial -> match).  8 files went from partial to wrong; in 6 of them the mode now equals Octave's and the comparison, which
+used to *skip* every field "evaluated at a different optimiser end point", now compares fields that were never shown to agree:
+* prior_function_results of estimation/system_prior_restriction/Gali_2015, examples/estimation/gali_2015 and
+  prior_posterior_function/fs2000_prior_posterior_function: prior draws by gamrnd/betarnd (Octave's randg, not seeded by
+  Dynare): not reproducible (accept_known);
+* dates/dseries_interact, smoother2histval/fs2000_smooth_stoch_simul (posterior variances finite against NaN, Octave's
+  `posterior.metropolis.mean` a scalar) and moments/fs2000_post_moments (the final `dr` after the posterior moments): not
+  traced this round (replicate_dynare_bugs does not change them);
+* optimizers/fs2000_3 and kalman_filter_smoother/algoH1: the end point itself now differs more; first divergences found
+  (fminunc with pydyn's analytic score, 1e-14 relative at the first iteration of the second estimation; newrat at call 153
+  of a near-singular region with the objective bit-exact), see accept_known.
+
+### Speed (Octave mode against PYDYN_OCTAVE_EXACT=0)
+
+One objective call (dsge_likelihood): fs2000 1.09 -> 1.38 ms (+27%), post_nk 0.98 -> 1.32 ms (+35%), post_schorfheide
+1.11 -> 1.33 ms (+20%), after compiling the lyapunov back substitution and caching the solver's index sets (first version:
+3.0 ms).  Whole files (one core free, the other running the sweep): estimation/MH_recover/fs2000_recover 11.2-12.8 s ->
+12.3-12.4 s, optimizers/fs2000_5 13-14.7 s -> 17.5-18.7 s, estimation/fs2000_initialize_from_calib 9.0-9.4 s -> 10.7-11.0 s.
+The remaining cost is the Python-level ctypes calls of dyn_first_order_solver (about 25 per solution); a compiled solver
+would remove most of it.  The switch is `PYDYN_OCTAVE_EXACT` (default on; `0` restores the numpy/scipy path, which is also
+used when the reference BLAS/LAPACK cannot be loaded).
+
+### Tests
+
+Full suite: 4065 passed, 8 skipped, 3 failed: tests/test_obc_ho.py::test_matches_stored_baseline,
+::test_regions_match_stored_baseline and tests/test_obc_horizon_cause.py::test_horizon_max_gives_occbin_value.  They compare
+with numbers pydyn itself stored on the numpy path (not with Dynare) and pass with PYDYN_OCTAVE_EXACT=0; in Octave mode 12
+of 1500 path values move by up to 2e-5 (a regime decision) and one value by 6e-12 relative.  OBC code and tests are outside
+this round's remit: regenerating those baselines (or running OBC on the numpy path) is a decision for the OBC workstream.
+New: tests/test_reflapack.py (Octave 8.4 fixtures `tests/data/reflapack_octave.mat`, generator
+`tools/verify_optimisers/octave/gen_reflapack_fixture.m`; `tests/data/fs2000_octave_likelihood.mat`, one dsge_likelihood call
+stage by stage).
+
 
 ### Item 4: the tolerances relaxed in #36
 

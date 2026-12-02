@@ -1,8 +1,4 @@
 {
- "kalman_filter_smoother/test_compute_Pinf_Pstar": {
-  "class": "Dynare quirk",
-  "note": "T has a 6-fold defective unit-root block; Schur vectors of a repeated-eigenvalue subspace are not unique, so a 7e-16 difference in T changes the rank of Pinf (3 vs 4/5). Given Dynare's own T, R, Q pydyn's compute_Pinf_Pstar reproduces Dynare's Pinf exactly"
- },
  "AIM/fs2000x10L9_L": {
   "class": "Dynare quirk",
   "note": "eigenvalues of nilpotent Jordan blocks are rounding noise (1e22..1e48 vs 73..140); counts of stable and moduli in [0.1,10] agree"
@@ -34,14 +30,6 @@
  "kalman_filter_smoother/compare_results_simulation/fs2000_ML_loglinear": {
   "class": "Dynare quirk (optimiser end point)",
   "note": "ML estimation without priors on a nearly degenerate likelihood (psi -> 1), newrat's path is chaotic.  pydyn ends at log likelihood 1192.77 (rho -0.562, psi 0.99999907), Dynare's reference run at 1204.12 (rho 0.737).  Direct evidence from Dynare 7.2 under Octave 8.4 on the same .mod (silent_optimizer dropped, datafile path adapted), changing only the starting value of alp (0.356): 0.355 -> 1203.7211; 0.3559999 -> 1204.3524; 0.3560001 -> 1203.9963; 0.3561 -> 1203.8466; 0.3565 -> 1204.2898; 0.357 -> 1193.5637 (alp 0.694, rho -0.401, psi 0.99998911: pydyn's basin).  Dynare's own end point jumps between 1204 and 1193.6 for a start 1e-3 away and its 1204 end points differ among themselves by 0.6 with parameters (alp .627 to .729) differing by 10%; oo_.dr and the smoothed variables at the mode are not reproducible"
- },
- "estimation/heteroskedastic_shocks/fs2000_het_sample_restriction": {
-  "class": "Dynare quirk",
-  "note": "Dynare's stored oo_.steady_state is not a steady state of the model at the final parameters (estimation/optimizer ended away from where the stored steady state was computed, or initval never solved); its rules, moments, IRFs and likelihood come from that point, so they are not reproducible from the parameters. pydyn's own steady state solves the static model to rounding"
- },
- "estimation/heteroskedastic_shocks/fs2000_het": {
-  "class": "Dynare quirk (optimiser end point)",
-  "note": "mode_compute=5 (newrat) ends at a point 1.0e-4 relative from Dynare's (max abs difference of the mode 1.03e-4), the same difference as the sibling files fs2000_het_dates and fs2000_het_sample_restriction, which are partial because their oo_ still holds the log posterior (1209.30655 vs 1209.30656, equal to 4e-6). The last estimation of this file reruns with mode_file and mode_compute=0, so oo_.posterior.optimization.log_density is empty in both programs and the comparison cannot classify the end point; every difference listed (dr.*, steady state, forecast) is the 1e-4 mode difference carried through. The heteroskedastic smoother, filtered and k-step values themselves agree where evaluated at the same parameters (tests/test_refusals_rf2.py::test_univariate_smoother_heteroskedastic_matches_multivariate)"
  },
  "estimation/heteroskedastic_shocks/fs2000_het_corr": {
   "class": "Dynare quirk (optimiser end point)",
@@ -167,10 +155,6 @@
   "class": "Dynare quirk (optimiser path)",
   "note": "The last osr call is opt_algo=1 with analytic_derivation: fmincon's lm_feasible on the analytic gradient (a port, pydyn/fmincon.py; it agrees with Octave to about 1e-14 in the parameters when both start from the same point, and stops after its default 20 iterations), so the end point is set by its start, the end point of the preceding osr call (opt_algo=4, csminwel, analytic gradient) on a flat valley.  After that second call alone (the .mod file without the third osr) Octave has (0.458931, 1.675905, 16.655389, 3.686571) and pydyn (0.449832, 1.686085, 16.659640, 3.589766): the loss is 0.4267819 on Octave's side; csminwel's stopping point on the flat valley differs (a pre-existing difference of the csminwel port, not of fmincon).  The rule coefficients then differ along the valley (gamma_inf 3.72 vs 3.98 at the end), so dr, moments and IRFs follow"
  },
- "optimal_policy/OSR/osr_obj_corr_algo_3": {
-  "class": "Dynare quirk (optimiser end point)",
-  "note": "See docs/OPTIMISERS_VERIFICATION.md: pydyn's fminunc replays Octave's 240 objective values bit for bit (path, trace and end point identical); the residual is objective noise of up to 38 ulp (5.6e-15 relative) amplified by the forward differences (about 1e8). osr(opt_algo=3) is now a port of Octave's fminunc (pydyn/fminunc.py). Forward finite differences amplify ulp-level objective differences by ~1e8 (pydyn's OSR loss differs from Octave's by 7-22 ulps because the QZ-based first-order solution differs at ulp level), leaving an end-point residual of 3.3e-8 absolute; see docs/OPTIMISERS_NOTES.md. Earlier note: osr(opt_algo=3) (pydyn: a scipy stand-in, not a port; the stored oo_.osr.objective_function of Dynare agrees with these evaluations to 1e-15) from the 6-digit rounded optimum written in the .mod file, where the loss is flat to 1e-11.  The loss is identical in both programs: pydyn's loss at Dynare's end point (1.355329546, 1.396640445, 16.66669954, 9.13199011) is 0.2518548231425854, at pydyn's own end point (1.355330158, 1.396644535, 16.666666173, 9.131992596) it is 0.25185482313439284, i.e. pydyn's is lower by 8.2e-12.  The rule coefficients differ by 1e-5 along a valley flat to 1e-11 (the same situation as osr_obj_corr_algo_4, whose csminwel is ported), and dr, moments follow (ghx 1e-5)"
- },
  "kalman/likelihood_from_dynare/fs2000ns_uncorr_ME": {
   "class": "Dynare quirk (optimiser end point)",
   "note": "optimiser end point: ML (mode_compute=4/csminwel) on a flat likelihood. pydyn reproduces Dynare's log likelihood at Dynare's mode (-589.2534278919992 vs -589.2534278920 for fs2000ns_uncorr_ME). Evidence: Dynare itself, run under Octave with the starting value of alp perturbed by 1e-7..1e-5, ends at alp = 0.0968, 0.0330 and 0.0351 (unperturbed 0.093), so the end point is not a stable quantity Third round: the Kalman recursion and LIK are bit-identical to Octave at identical inputs (forecast-error inverse/det/rcond follow Octave's Cholesky/LU choice; sequential sums); csminwel replayed against Octave's recorded evaluations of fs2000ns_uncorr_ME (299 calls) and fs2000_uncorr_ME (671 calls) is call-for-call identical; the end-point difference is objective noise (14-119 ulp from T 3.7e-15 and Lyapunov P0 1.5e-13) amplified by the 1e-6 numerical gradient to ~1e-7 in x. Proven noise."
@@ -184,18 +168,6 @@
   "note": "optimiser end point: ML (mode_compute=4/csminwel) on a flat likelihood. pydyn reproduces Dynare's log likelihood at Dynare's mode (-589.2534278919992 vs -589.2534278920 for fs2000ns_uncorr_ME). Evidence: Dynare itself, run under Octave with the starting value of alp perturbed by 1e-7..1e-5, ends at alp = 0.0968, 0.0330 and 0.0351 (unperturbed 0.093), so the end point is not a stable quantity Third round: the Kalman recursion and LIK are bit-identical to Octave at identical inputs (forecast-error inverse/det/rcond follow Octave's Cholesky/LU choice; sequential sums); csminwel replayed against Octave's recorded evaluations of fs2000ns_uncorr_ME (299 calls) and fs2000_uncorr_ME (671 calls) is call-for-call identical; the end-point difference is objective noise (14-119 ulp from T 3.7e-15 and Lyapunov P0 1.5e-13) amplified by the 1e-6 numerical gradient to ~1e-7 in x. Proven noise."
  },
  "kalman/likelihood_from_dynare/fs2000ns_corr_ME_missing": {
-  "class": "Dynare quirk (optimiser end point)",
-  "note": "optimiser end point: ML (mode_compute=4/csminwel) on a flat likelihood. pydyn reproduces Dynare's log likelihood at Dynare's mode (-589.2534278919992 vs -589.2534278920 for fs2000ns_uncorr_ME). Evidence: Dynare itself, run under Octave with the starting value of alp perturbed by 1e-7..1e-5, ends at alp = 0.0968, 0.0330 and 0.0351 (unperturbed 0.093), so the end point is not a stable quantity Third round: the Kalman recursion and LIK are bit-identical to Octave at identical inputs (forecast-error inverse/det/rcond follow Octave's Cholesky/LU choice; sequential sums); csminwel replayed against Octave's recorded evaluations of fs2000ns_uncorr_ME (299 calls) and fs2000_uncorr_ME (671 calls) is call-for-call identical; the end-point difference is objective noise (14-119 ulp from T 3.7e-15 and Lyapunov P0 1.5e-13) amplified by the 1e-6 numerical gradient to ~1e-7 in x. Proven noise."
- },
- "kalman/likelihood_from_dynare/fs2000_corr_ME": {
-  "class": "Dynare quirk (optimiser end point)",
-  "note": "optimiser end point: ML (mode_compute=4/csminwel) on a flat likelihood. pydyn reproduces Dynare's log likelihood at Dynare's mode (-589.2534278919992 vs -589.2534278920 for fs2000ns_uncorr_ME). Evidence: Dynare itself, run under Octave with the starting value of alp perturbed by 1e-7..1e-5, ends at alp = 0.0968, 0.0330 and 0.0351 (unperturbed 0.093), so the end point is not a stable quantity Third round: the Kalman recursion and LIK are bit-identical to Octave at identical inputs (forecast-error inverse/det/rcond follow Octave's Cholesky/LU choice; sequential sums); csminwel replayed against Octave's recorded evaluations of fs2000ns_uncorr_ME (299 calls) and fs2000_uncorr_ME (671 calls) is call-for-call identical; the end-point difference is objective noise (14-119 ulp from T 3.7e-15 and Lyapunov P0 1.5e-13) amplified by the 1e-6 numerical gradient to ~1e-7 in x. Proven noise."
- },
- "kalman/likelihood_from_dynare/fs2000_corr_ME_missing": {
-  "class": "Dynare quirk (optimiser end point)",
-  "note": "optimiser end point: ML (mode_compute=4/csminwel) on a flat likelihood. pydyn reproduces Dynare's log likelihood at Dynare's mode (-589.2534278919992 vs -589.2534278920 for fs2000ns_uncorr_ME). Evidence: Dynare itself, run under Octave with the starting value of alp perturbed by 1e-7..1e-5, ends at alp = 0.0968, 0.0330 and 0.0351 (unperturbed 0.093), so the end point is not a stable quantity Third round: the Kalman recursion and LIK are bit-identical to Octave at identical inputs (forecast-error inverse/det/rcond follow Octave's Cholesky/LU choice; sequential sums); csminwel replayed against Octave's recorded evaluations of fs2000ns_uncorr_ME (299 calls) and fs2000_uncorr_ME (671 calls) is call-for-call identical; the end-point difference is objective noise (14-119 ulp from T 3.7e-15 and Lyapunov P0 1.5e-13) amplified by the 1e-6 numerical gradient to ~1e-7 in x. Proven noise."
- },
- "kalman/likelihood_from_dynare/fs2000_uncorr_ME": {
   "class": "Dynare quirk (optimiser end point)",
   "note": "optimiser end point: ML (mode_compute=4/csminwel) on a flat likelihood. pydyn reproduces Dynare's log likelihood at Dynare's mode (-589.2534278919992 vs -589.2534278920 for fs2000ns_uncorr_ME). Evidence: Dynare itself, run under Octave with the starting value of alp perturbed by 1e-7..1e-5, ends at alp = 0.0968, 0.0330 and 0.0351 (unperturbed 0.093), so the end point is not a stable quantity Third round: the Kalman recursion and LIK are bit-identical to Octave at identical inputs (forecast-error inverse/det/rcond follow Octave's Cholesky/LU choice; sequential sums); csminwel replayed against Octave's recorded evaluations of fs2000ns_uncorr_ME (299 calls) and fs2000_uncorr_ME (671 calls) is call-for-call identical; the end-point difference is objective noise (14-119 ulp from T 3.7e-15 and Lyapunov P0 1.5e-13) amplified by the 1e-6 numerical gradient to ~1e-7 in x. Proven noise."
  },
@@ -219,14 +191,6 @@
   "class": "Dynare bug corrected",
   "note": "corrected Dynare bug (README, Dynare bugs pydyn corrects): the period-0 state of filter_initial_state is centred on T*a in the diffuse phase. With replicate_dynare_bugs=True the file matches exactly (run with PYDYN_ACCEPT_REPLICATE_BUGS=1)"
  },
- "optimizers/fs2000_9": {
-  "class": "Dynare quirk (optimiser end point)",
-  "note": "Verified numerical noise (docs/OPTIMISERS_VERIFICATION.md): same random stream, CMA-ES replay of Octave's 1820 objective values is bit identical to Octave's path and end point; objective differs at identical points by rms 6.8e-15 relative (about 24 ulp) near the optimum; the same noise moves Octave's own end point by 2e-7..3e-6 relative, as much as pydyn's 7e-7"
- },
- "optimizers/fs2000_2": {
-  "class": "Dynare quirk (optimiser end point)",
-  "note": "Verified numerical noise (docs/OPTIMISERS_VERIFICATION.md): same random stream, simulated-annealing replay of Octave's 13201 objective values is bit identical to Octave's path and end point; objective differs at identical points by rms 6.7e-15 relative (about 29 ulp) near the optimum; the same noise moves Octave's own end point by 4e-7..3.5e-6 relative, as much as pydyn's 5e-7"
- },
  "optimizers/fs2000_10": {
   "class": "Dynare quirk (optimiser path)",
   "note": "simpsa is ported and follows Dynare's simpsa.m bit for bit on a test function (842 evaluations; unit test). CORRECTION: an earlier version of this note claimed the reference objective was erratic at singular points (143179.74 at evaluation 7); that was an artifact of Octave harness runs without DYNARE_BUILD_DIR (garbage numbers). With the right build directory the objective is a function of the parameters alone. The first divergence from the traced Octave run is at evaluation 677, where the explicit 2x2 determinant of the forecast error variance gave NaN in pydyn and 1685.70 in Octave; a getrf-style determinant moves the path but does not give a match (not adopted: the C kernel is bit-identical to the Python filter by test), and simpsa's random walk diverges from rounding differences of F (about 10 ulp)"
@@ -243,28 +207,28 @@
   "class": "Dynare quirk (unseeded random numbers)",
   "note": "Dynare's own run is not reproducible: the slice sampler without slice_initialize_with_mode starts its chains and draws (use_prior_draws) from the priors with gamrnd/betarnd, which use Octave's randg generator; set_dynare_seed.m seeds only rand and randn. Two runs of Dynare 7.2 / Octave 8.4 on this same file give different first points (first call of chain 1: alp 0.3683 vs 0.3422, bet 0.99371 vs 0.99257, stderr e_a 0.0111 vs 0.0598 in the two runs; the normal-prior components gam and mst, drawn with randn, are identical). pydyn's mode is no longer computed (fixed: the slice sampler runs mode_compute=0 and takes oo_.posterior_mode from the highest-kernel draw, as marginal_density.m/fill_mh_mode.m) and its chains are valid draws from the same sampler, but the beta/gamma/inverse-gamma draws cannot be reproduced. Earlier note ('mode differs before the sampler starts') was wrong: Dynare computes no mode here."
  },
- "steady_state/Gali_2015_chapter_6_4": {
-  "class": "Dynare quirk (ill-conditioned model)",
-  "note": "The compared oo_.irfs are the stale ones of the third stoch_simul (flexible prices: set_param_value('theta_p',0.000000001), lambda_p ~ 1e9 in the Ramsey model); pi_p_ann_eps_a differs by 5.5e-8 (values O(4)), pi_w_ann_eps_a by 7e-10 (values 1.7e-9, i.e. rounding noise around 0), w_real_eps_a by 9e-9; y_gap_eps_a agrees to 8e-14. Sensitivity measured in both programs by changing theta_p by one to a few ulp (theta_p*(1+k*eps)): pydyn's pi_p_ann moves by 1.1e-8 to 5.9e-8, pi_w_ann by 0.9e-9 to 6e-9; Dynare 7.2/Octave 8.4's own pi_p_ann by 1.1e-8 to 7.7e-8, pi_w_ann by 0.9e-9 to 2.7e-8. The pydyn-vs-Dynare difference is inside the spread of a 1-ulp change of an input in either program."
- },
- "particle/first_spec_MCMC": {
-  "class": "Dynare quirk",
-  "note": "PROBABLE, not exactly proven: order-2 particle estimation with nonlinear_filter_initialization=2 draws a 5000-period simulation from the global Octave stream at every likelihood evaluation, so the likelihood depends on the stream position. The first MH draw matches Octave to 9 digits, but logpo there differs by 7.8e-4 and the block-2 start differs; the particle likelihood varies by about 7e-4 across neighbouring stream offsets, enough to change every accept/reject decision downstream. No stream offset tried reproduced Octave's 1027.82673118 exactly, so the cause is not proven"
- },
- "estimation/MH_recover/fs2000_recover": {
-  "class": "Dynare quirk (optimiser end point)",
-  "note": "The first estimation runs csminwel (default mode_compute) and pydyn's end point differs from Octave's (rho by 8.7e-4), so every MCMC-derived field differs; the last estimation reruns with mode_file, so oo_.posterior.optimization.log_density is empty in both programs and the comparison cannot classify the end point. Evidence: with Octave's own mode file (mode_compute=0 in the first estimation, replicate_dynare_bugs=True) the file reproduces Octave: every metropolis file equals Octave's to 1e-9 (draws), generator states exactly, and the comparison gives match/partial with no wrong field (match)."
- },
- "estimation/MH_recover/fs2000_recover_3": {
-  "class": "Dynare quirk (optimiser end point)",
-  "note": "The first estimation runs csminwel (default mode_compute) and pydyn's end point differs from Octave's (rho by 8.7e-4), so every MCMC-derived field differs; the last estimation reruns with mode_file, so oo_.posterior.optimization.log_density is empty in both programs and the comparison cannot classify the end point. Evidence: with Octave's own mode file (mode_compute=0 in the first estimation, replicate_dynare_bugs=True) the file reproduces Octave: every metropolis file equals Octave's to 1e-9 (draws), generator states exactly, and the comparison gives match/partial with no wrong field (match)."
- },
  "estimation/MH_recover/fs2000_recover_2": {
-  "class": "Dynare quirk (optimiser end point)",
-  "note": "The first estimation runs csminwel (default mode_compute) and pydyn's end point differs from Octave's (rho by 8.7e-4), so every MCMC-derived field differs; the last estimation reruns with mode_file, so oo_.posterior.optimization.log_density is empty in both programs and the comparison cannot classify the end point. Evidence: with Octave's own mode file (mode_compute=0 in the first estimation, replicate_dynare_bugs=True) the file reproduces Octave: every metropolis file equals Octave's to 1e-9 (draws), generator states exactly, and the comparison gives match/partial with no wrong field (partial: oo_.convergence is a struct array the acceptance writer does not store). Octave's oo_.posterior.metropolis.mean differs from the mean of its own files by Dynare's GetPosteriorMeanVariance bug (a one-draw last file; README), reproduced under replicate_dynare_bugs."
+  "class": "Dynare bug corrected",
+  "note": "Round 6: the newrat run of the first estimation is Octave's to the last bit (2159 calls) and every Metropolis draw agrees. The only wrong fields, posterior.metropolis.mean/Variance, are Dynare's GetPosteriorMeanVariance bug (a one-draw last file adds sum(x2)' of a row vector to every element; README, Dynare bugs pydyn corrects). With replicate_dynare_bugs=True (PYDYN_ACCEPT_REPLICATE_BUGS=1) the file is partial with no wrong field (only oo_.convergence, a struct array the acceptance writer does not store)."
  },
- "estimation/MH_recover/fs2000_recover_tarb": {
-  "class": "Dynare quirk (optimiser path)",
-  "note": "Same mode-file situation as fs2000_recover (csminwel end point; the last estimation reruns with mode_file). With Octave's mode file the TaRB chain still differs: blocks 1 and 2 of the first iteration agree with Octave to 1e-8 (block optimum, proposal, acceptance), but the 5-parameter block's inner csminwel ends elsewhere from an identical start (start values agree to 1e-16): pydyn's objective there is -1211.155 against -1209.488 at Octave's end point (pydyn's is the better one), so the chains part from the first draw. Not replayed call by call; docs/GAPS.md lists whole-chain TaRB validation as open. FunctionEvalPerIteration of TaRB is 1 as in Dynare."
+ "estimation/system_prior_restriction/Gali_2015": {
+  "class": "Dynare quirk (unseeded random numbers)",
+  "note": "Only prior_function_results differs: the function is applied to prior draws, which prior_draw.m takes with gamrnd/betarnd, i.e. Octave's randg generator, which set_dynare_seed does not seed (same mechanism and evidence as estimation/slice/fs2000_slice_use_prior: two Octave runs give different draws). Everything else of the file, mode included, matches since round 6; before, the row was 'skipped' because the optimiser end point differed."
+ },
+ "examples/estimation/gali_2015": {
+  "class": "Dynare quirk (unseeded random numbers)",
+  "note": "Only prior_function_results differs: the function is applied to prior draws, which prior_draw.m takes with gamrnd/betarnd, i.e. Octave's randg generator, which set_dynare_seed does not seed (same mechanism and evidence as estimation/slice/fs2000_slice_use_prior: two Octave runs give different draws). Everything else of the file, mode included, matches since round 6; before, the row was 'skipped' because the optimiser end point differed."
+ },
+ "prior_posterior_function/fs2000_prior_posterior_function": {
+  "class": "Dynare quirk (unseeded random numbers)",
+  "note": "Only prior_function_results differs: the function is applied to prior draws, which prior_draw.m takes with gamrnd/betarnd, i.e. Octave's randg generator, which set_dynare_seed does not seed (same mechanism and evidence as estimation/slice/fs2000_slice_use_prior: two Octave runs give different draws). Everything else of the file, mode included, matches since round 6; before, the row was 'skipped' because the optimiser end point differed."
+ },
+ "optimizers/fs2000_3": {
+  "class": "pydyn: not yet Octave-exact (analytic score)",
+  "note": "Round 6: the first estimation (fminunc, numerical gradient) makes Octave's calls to the last bit (445 calls, 43 iterations with the same trust radius, gradient norm and Cholesky factor). The second estimation uses analytic_derivation: at its first iteration pydyn's analytic gradient differs from Octave's by 3.5e-10 on a norm of 3.8e4 (1e-14 relative): pydyn.analytic_derivation is not an operation-for-operation port of Dynare's analytic score, and fminunc's path then parts. Not noise in the sense of an unavoidable difference: it would need the score computed in Octave's order. Before round 6 the file was partial because the comparison skipped the fields of a different end point."
+ },
+ "kalman_filter_smoother/algoH1": {
+  "class": "pydyn: optimiser path not yet traced",
+  "note": "Round 6: with Octave's data_algo.mat (generated by gen_data.mod) in both programs the objective is Octave's bit for bit (purely backward model: stochastic_solvers.m's backward branch now ported) and newrat makes Octave's first 152 calls; the replay of Octave's values diverges at call 153 too, so the remaining cause is in newrat's arithmetic, in a region where the inverse Hessian is near singular (condition 4e17 at the first line search, trial points of order 1e9). Not traced further this round. Before, the file was partial (fields of a different end point skipped); its end point now differs more (log density by 0.41)."
  }
 }
