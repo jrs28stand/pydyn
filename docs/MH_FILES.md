@@ -59,10 +59,13 @@ Other differences:
   `use_mh_covariance_matrix`, and complete chains that follow a stopped one (Dynare itself fails there) are refused.
 * The `_Posterior2ndOrderMoments*.mat`, `_PosteriorCorrelations*.mat`, `_PosteriorVarianceDecomposition*.mat` ... files of
   `moments_varendo` are not written (pydyn computes the moments in memory).
-* `compute_moments_varendo('prior', ...)` called from a .mod file is accepted; `oo_.PriorTheoreticalMoments` is not produced (it needs
-  `prior_sampler`'s `<fname>/prior/draws` files) and reading it stops the run with the reason.
-* `mh_initialize_from_previous_mcmc` stays refused: it also reads the earlier run's `<fname>/prior/definition.mat`, which pydyn
-  does not write (and the only test file that uses it, `estimation/fs2000_init_from_previous`, fails in Dynare 7.2 itself).
+* `compute_moments_varendo('prior', ...)` is run as `prior_analysis` does: pydyn draws from the prior (`prior_sampler`, files in
+  `<fname>/prior/draws/`, `<fname>/prior/definition.mat`) and fills `oo_.PriorTheoreticalMoments` (`docs/REPLAY.md` for the
+  random numbers of the gamma, beta, inverse gamma and Weibull priors).  Order 1 only.
+* `mh_initialize_from_previous_mcmc` is supported: pydyn reads the earlier run's record (`LastParameters`, `LastSeeds`) and its
+  `prior/definition.mat`, matches parameters by name, draws the new ones around the mode and starts the chain from there.
+  Test: `tests/test_prior_rf5.py::test_mh_initialize_from_previous_mcmc` (log, `x2`, `logpo2` against Dynare 7.2).  Dynare itself
+  crashes when the previous run has two or more chains; pydyn does not reproduce that crash.
 
 ## Acceptance
 

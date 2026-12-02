@@ -917,7 +917,7 @@ def rotation_from_covariance(V):
 
 
 _EXTRA_KW = {"method", "rng", "random", "sampler_options", "rotation", "optimizer", "verbose", "sampler_bounds",
-             "kernel_bounds", "states", "resume", "snapshots"}
+             "kernel_bounds", "states", "resume", "snapshots", "init_prev"}
 
 
 def dispatch(est, kw) -> bool:
@@ -950,7 +950,7 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
            init_scale_factor=None, jumping_covariance=None, load=None, save=None, rng=None, random=None,
            sampler_options=None, rotation=None, optimizer=None, verbose=False, innovations=None, uniforms=None,
            init_innovations=None, tune_jscale=None, sampler_bounds=None, kernel_bounds=None, states=None, resume=None,
-           snapshots=None):
+           snapshots=None, init_prev=None):
     """Run ``method`` (default: the ``posterior_sampling_method`` option) for an :class:`~pydyn.estimation.Estimation`.
 
     Arguments as :meth:`Estimation.sample <pydyn.estimation.Estimation.sample>`; in addition:
@@ -984,6 +984,10 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
     ``snapshots``
         per chain, the numbers of draws after which the state of the Octave generators is recorded (``rng='octave'``):
         the result's ``rng_snapshots[j][count]`` (Dynare stores the state at the end of every MH file).
+    ``init_prev``
+        ``mh_initialize_from_previous_mcmc``: a dict with ``ix2`` (chains x parameters, the last parameters of the earlier MCMC
+        placed on the parameters both runs estimate) and ``new`` (a boolean per parameter: those that start from a draw around
+        the mode, as in the several-chains search of ``posterior_sampler_initialization.m``, which a single chain also uses here).
 
     Starting points (``posterior_sampler_initialization.m``): with one chain the mode (the prior mode for the slice
     sampler unless ``slice_initialize_with_mode``); with several, draws around the mode as for the random-walk sampler
@@ -1130,7 +1134,7 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
             starts[j], lp0[j] = x0[j], logpost(x0[j])
             if not np.isfinite(lp0[j]):
                 raise SamplerError(f"chain {j}: the log posterior is not finite at the starting point")
-    elif nblocks == 1:
+    elif nblocks == 1 and init_prev is None:
         if not (np.all(xmode >= mlb) and np.all(xmode <= mub)):
             raise SamplerError("Initialization failed: the " + ("prior" if prior_start else "posterior")
                                + " mode lies outside the prior bounds")
@@ -1147,6 +1151,11 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
                     scale = fixed if fixed is not None else factor * base
                     cand = rand_multivariate_normal(init_rand, xmode, d * scale)
                 if np.all(cand >= mlb) and np.all(cand <= mub):
+                    if init_prev is not None:            # ix2(j,new_estimated_parameters) = candidate(new_estimated_parameters)
+                        full = np.array(init_prev["ix2"], float).reshape(nblocks, est.n)[j].copy()
+                        new = np.asarray(init_prev["new"], bool)
+                        full[new] = cand[new]
+                        cand = full
                     lp = logpost(cand)
                     if np.isfinite(lp):
                         starts[j], lp0[j], validate = cand, lp, True

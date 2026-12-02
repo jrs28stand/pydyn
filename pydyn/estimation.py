@@ -1081,12 +1081,22 @@ def _mh_chain(job):
     return metropolis_hastings(log_post, x0, lp0, chol_prop, lb, ub, eps, u, uniform_stream=uniform_stream)
 
 
+def _as_flag(v):
+    """A flag as the preprocessor's JSON or options_ holds it (``'true'``, 1, ``[1]``)."""
+    if isinstance(v, (list, tuple)):
+        v = v[0] if v else False
+    if isinstance(v, str):
+        return v.strip().lower() in ("true", "1")
+    return bool(v)
+
+
 # ====================================================================== the estimation object
 _DEFAULTS = dict(
     datafile=None, first_obs=1, nobs=None, loglinear=False, logdata=False, prefilter=0, presample=0,
     lik_init=1, diffuse_filter=False, kalman_algo=0, fast_kalman_filter=False, conditional_likelihood=False, kalman_tol=1e-10, diffuse_kalman_tol=1e-6,
     riccati_tol=1e-6, qz_criterium=None, qz_zero_threshold=None, prior_trunc=0.0, Harvey_scale_factor=10.0,
-    lyapunov_complex_threshold=1e-15, rescale_prediction_error_covariance=False,
+    lyapunov_complex_threshold=1e-15, rescale_prediction_error_covariance=False, lyapunov_fp=False,
+    lyapunov_fixed_point_tol=1e-10,
     gstep=(1e-2, 1.0), order=1, use_univariate_filters_if_singularity_is_detected=True,
     # posterior mode (Estimation.mode); mode_compute=None means "not given in the .mod file"
     mode_compute=None, mode_file=None, optim=None, additional_optimizer_steps=(), cova_compute=True,
@@ -1382,6 +1392,8 @@ class Estimation:
             opts["mh_tune_jscale"] = None
         if opts["mh_tune_jscale"] is not None and opts["mh_jscale"] is not None:
             raise EstimationError("the mh_tune_jscale and mh_jscale options are incompatible")
+        opts["lyapunov_fp"] = _as_flag(opts["lyapunov_fp"])
+        opts["lyapunov_fixed_point_tol"] = float(opts["lyapunov_fixed_point_tol"])
         self.options = opts
         #: variables listed after the estimation command (used for posterior IRFs)
         self.var_list = next((list(st.get("symbol_list", [])) for st in model.statements
@@ -2018,7 +2030,9 @@ class Estimation:
 
         if o["lik_init"] == 1:
             algo = 2 if algo == 2 else 1
-            P = kalman.lyapunov_symm(T, QQ, o["qz_criterium"], o["lyapunov_complex_threshold"])
+            P = (kalman.lyapunov_symm_fp(self.model, T, QQ, o["lyapunov_fixed_point_tol"], o["qz_criterium"],
+                                         o["lyapunov_complex_threshold"]) if o["lyapunov_fp"]
+                 else kalman.lyapunov_symm(T, QQ, o["qz_criterium"], o["lyapunov_complex_threshold"]))
         elif o["lik_init"] == 2:
             algo = 2 if algo == 2 else 1
             P = o["Harvey_scale_factor"] * np.eye(mm)
@@ -2269,8 +2283,10 @@ class Estimation:
             raise EstimationError("Endogenous prior not supported with non-stationary models")
         ss = self.state_space(theta)
         T, R, Q = ss["T"], ss["R"], ss["Q"]
-        Pstar = kalman.lyapunov_symm(T, R @ Q @ R.T, self.options["qz_criterium"],
-                                     self.options["lyapunov_complex_threshold"])
+        if self.options["lyapunov_fp"]:
+            raise EstimationError("lyapunov=fixed_point with endogenous_prior is not supported: Dynare reuses the Pstar of the "
+                                  "likelihood evaluation, and a second fixed-point solve would change its warm start")
+        Pstar = kalman.lyapunov_symm(T, R @ Q @ R.T, self.options["qz_criterium"], self.options["lyapunov_complex_threshold"])
         Y = self.data.T - ss["constant"][:, None]
         trend = self._trend(ss["params"], self.nobs)
         if trend is not None:
@@ -3104,8 +3120,7 @@ class Estimation:
         trend = self._trend(ss["params"], self.nobs)
         if trend is not None:
             Y = Y - trend
-        P = kalman.lyapunov_symm(G, Hs @ Q @ Hs.T, self.options["qz_criterium"],
-                                 self.options["lyapunov_complex_threshold"])
+        P = kalman.lyapunov_solver(self.model, G, Hs, Q, self.options)
         res = kalman.kalman_smoother(Y, np.zeros(m.n_endo), P, G, Hs, Q, ss["H"], self._obs_decl,
                                      data_index=self._data_index)
         level = np.where(self._loggable, np.log(np.abs(ss["ys"]) + (ss["ys"] == 0)), ss["ys"]) \

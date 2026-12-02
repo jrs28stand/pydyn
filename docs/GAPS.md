@@ -66,7 +66,7 @@ These still stop `pydyn.dynare()` (each raises `ResultsError` naming the item):
   - `oo_.dr.fuu` with `k_order_solver` (Dynare's k-order solver does not store it; the default order-2 path does, and pydyn fills it)
 - **Unfilled fields:** `oo_.initval_series` and `oo_.time`.
 - **Statements still refused:**
-  - `mh_initialize_from_previous_mcmc`, `load_results_after_load_mh` (`load_mh_file`/`mh_recover` are done: `docs/MH_FILES.md`)
+  - `load_results_after_load_mh` (`load_mh_file`/`mh_recover` are done: `docs/MH_FILES.md`)
   - `shock_paths`
   - `with_epilogue`
   - `filter_decomposition`

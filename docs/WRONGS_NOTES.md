@@ -72,7 +72,7 @@ Three lines plus one test in `tests/test_mlgfx.py`. Drop it if the graphics agen
   perturbed start moves alp 0.093 -> 0.0968/0.0330/0.0351). Likelihood at Dynare's mode reproduced to 1e-12.
 * **estimation/heteroskedastic_shocks/fs2000_het**: still refused (univariate smoother with heteroskedastic_filter not implemented).
 * **analytic_derivatives/fs2000_analytic_derivation(_diag_H)**: past the mode file and optim-package branch; refuse at mode_compute=101 (optimiser).
-* **kalman/lyapunov/fs2000_lyap**: refuses at `lyapunov_fp`; **moments/fs2000_post_moments**: now runs (partial): pydyn writes the posterior_draws file (`docs/MH_FILES.md`); its last statement, `compute_moments_varendo('prior', ...)`, leaves `oo_.PriorTheoreticalMoments` refused.
+* **kalman/lyapunov/fs2000_lyap**: refuses at `lyapunov_fp`; **moments/fs2000_post_moments**: now runs (partial): pydyn writes the posterior_draws file (`docs/MH_FILES.md`); its last statement, `compute_moments_varendo('prior', ...)`, now fills `oo_.PriorTheoreticalMoments` (Pass rf5); the reference was generated without recording `randg`, so those fields are not comparable (`docs/REPLAY.md`).
 
 ## Other changes
 

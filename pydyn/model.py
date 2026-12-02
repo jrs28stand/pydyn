@@ -123,6 +123,7 @@ class Model:
             mf = json.loads(text)
         self._cache = CACHE if cache is None else bool(cache)
         self.raw = mf
+        self._read_macro_facts(json_dir, mf)
 
         self.endo_names = [d["name"] for d in mf["endogenous"]]
         self.exo_names = [d["name"] for d in mf["exogenous"]]
@@ -602,6 +603,26 @@ class Model:
         finally:
             self._est_entries, self._est_executed = saved, flag
 
+    @staticmethod
+    def _read_macro_facts(json_dir, mf):
+        """Facts of the macro-expanded source that the 7.2 JSON drops (pydyn.preprocessor writes them next to modfile.json):
+        ``homotopy_setup(from_initval_to_endval)`` is put on the ``homotopy`` statements as ``from_initval_to_endval`` (None where
+        the source was not available or its homotopy_setup blocks cannot be matched with the JSON's)."""
+        homs = [st for st in mf.get("statements", []) if st.get("statementName") == "homotopy"]
+        if not homs:
+            return
+        flags = None
+        f = Path(json_dir) / "pydyn_macro_facts.json"
+        if f.is_file():
+            try:
+                flags = json.loads(f.read_text()).get("homotopy_setup")
+            except ValueError:
+                flags = None
+        if flags is None or len(flags) != len(homs):
+            flags = [None] * len(homs)
+        for st, flag in zip(homs, flags):
+            st["from_initval_to_endval"] = flag
+
     def _exec_statement(self, st):
         """One Dynare statement of the .mod file."""
         kind = st["statementName"]
@@ -638,15 +659,26 @@ class Model:
             self._shocks(st)
         elif kind == "occbin_constraints":
             self.occbin_constraints = st["constraints"]
-        elif kind == "homotopy" and st.get("values") and all(
+        elif kind == "homotopy" and st.get("from_initval_to_endval") is None and "from_initval_to_endval" in st:
+            self.unhandled_statements.append("homotopy_setup: whether it has the from_initval_to_endval option could not be read from the "
+                                             "macro-expanded source (Dynare 7.2's JSON drops it)")
+        elif kind == "homotopy" and (st.get("values") or st.get("from_initval_to_endval")) and all(
                 d["name"] in self._ip or d["name"] in self._ix for d in st["values"]):
-            self._homotopy = st["values"]          # applied by the next steady(homotopy_mode=...)
+            # applied by the next steady(homotopy_mode=...).  from_initval_to_endval (steady.m): every exogenous variable the block
+            # does not list moves from its initval value to its endval value; pydyn's steady state at the endval values (the
+            # exogenous values after the endval block) is where that homotopy ends, so only the endval block is required
+            self._homotopy = st["values"]
+            self._homotopy_endval = bool(st.get("from_initval_to_endval"))
         elif kind in ("steady", "check", "occbin_setup", "occbin_graph", "rplot"):
             if kind in ACCUMULATED_OPTIONS:
                 self._accumulate_options(kind, st.get("options", {}))
             else:
                 self.options.setdefault(kind, st.get("options", {}))
-            if kind == "steady" and st.get("options", {}).get("homotopy_mode") and getattr(self, "_homotopy", None):
+            if kind == "steady" and st.get("options", {}).get("homotopy_mode") and getattr(self, "_homotopy_endval", False) \
+                    and not self._endval_seen:
+                raise ModelError("HOMOTOPY_SETUP: the from_initval_to_endval option cannot be used without an endval block")
+            if kind == "steady" and st.get("options", {}).get("homotopy_mode") and (getattr(self, "_homotopy", None)
+                                                                                    or getattr(self, "_homotopy_endval", False)):
                 # Dynare's steady moves these parameters and exogenous variables to their final values
                 # (it stops with an error if the homotopy fails); later statements see the final values
                 for d in self._homotopy:
