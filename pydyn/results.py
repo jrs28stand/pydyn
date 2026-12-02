@@ -1412,6 +1412,12 @@ class _FunctionsMixin:
             raise MatlabError(f"load: unable to find file {fname}")
         try:
             data = loadmat(str(path), squeeze_me=False, chars_as_strings=True, struct_as_record=True)
+        except NotImplementedError as exc:        # MATLAB v7.3 (HDF5): the numeric variables, read without h5py
+            from .mat73 import read_mat73
+            try:
+                data = read_mat73(path)
+            except Exception:  # noqa: BLE001
+                raise Unsupported(f"load: {path.name} is not a MAT-file that can be read ({exc})", "file") from None
         except Exception as exc:  # noqa: BLE001
             raise Unsupported(f"load: {path.name} is not a MAT-file that can be read ({exc})", "file") from None
         wanted = [k for k in data if not k.startswith("__") and k != "pydyn_omitted" and (len(names) == 1 or k in names[1:])]
