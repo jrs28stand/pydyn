@@ -46,6 +46,7 @@ from . import dates as _dates
 from . import matlab as _ml
 from .matlab import (Cell, Interpreter, MatlabError, Struct, Tainted, Unsupported, arr, farr, ret, _F, _HOST_GLOBALS)
 from .model import Model, ModelError
+from .perturbation import dr_ordering
 from .results_oo import CommandsMixin
 from .results_est import EstimationMixin
 from .results_bwd import BackwardMixin
@@ -579,6 +580,8 @@ class _Core(CommandsMixin):
         opts["nograph"] = np.bool_(bool(nograph))
         if model.linear:
             opts["linear"] = np.bool_(True)
+        from .optimal_policy import is_ramsey
+        opts["ramsey_policy"] = np.bool_(is_ramsey(model))      # ModFile.cc: options_.ramsey_policy = ramsey_model_present
         self.I.globals["M_"] = tag_tree(build_M(model, self.name), "M_")
         self.I.globals["options_"] = tag_tree(opts, "options_")
         self.I.globals["oo_"] = tag_tree(self._initial_oo(), "oo_")
@@ -1113,6 +1116,7 @@ class _FunctionsMixin:
             "mult_elimination": self.fn_mult_elimination,
             "perfect_foresight_problem": self.fn_perfect_foresight_problem,
             "evaluate_planner_objective": self.fn_evaluate_planner_objective,
+            "k_order_welfare": self.fn_k_order_welfare,
             **self._functions_backward(),
             **self._functions_var(),
             **self._functions_nx(),
@@ -1192,6 +1196,40 @@ class _FunctionsMixin:
         else:
             del self.oo_["planner_objective_value"]
         return [out]
+
+    def fn_k_order_welfare(self, args, nargout):
+        """``W = k_order_welfare(dr, M_, options_)``: Dynare's MEX file (mex/sources/k_order_welfare, compiled into the k-order
+        library): the k-order rule at ``options_.order`` from ``dr.ys``, ``dr.order_var``, ``M_.params`` and ``M_.Sigma_e``,
+        then the folded derivatives ``W_0 ... W_k`` of the conditional welfare. Only for the live model (the derivatives of
+        its dynamic model and planner objective)."""
+        from . import korder
+        if nargout > 1 or len(args) != 3:
+            raise MatlabError("Must have exactly 3 input arguments and 1 output argument")
+        dr, M, o = args
+        if not all(isinstance(a, Struct) for a in args):
+            raise MatlabError("k_order_welfare: dr, M_ and options_ must be structs")
+        if M is not self.M_:
+            raise Unsupported("k_order_welfare with an M_ other than the live one", "function")
+        rp = o.get("ramsey_policy")
+        if rp is None or np.size(rp) != 1 or np.asarray(rp).dtype != bool:
+            raise MatlabError("options_.ramsey_policy should be a logical scalar")
+        if not bool(np.asarray(rp).ravel()[0]):
+            raise MatlabError("The considered model must be a Ramsey-typed model !")
+        order = int(round(float(np.asarray(farr(o["order"])).ravel()[0])))
+        m = self.model
+        ov = np.asarray(farr(dr["order_var"]), float).ravel().astype(int) - 1
+        if not np.array_equal(ov, np.asarray(dr_ordering(m.lead_lag_incidence)[0], int)):
+            raise Unsupported("k_order_welfare with a dr.order_var other than the model's", "function")
+        try:
+            W = korder.k_order_welfare(m, order=order, ys=np.asarray(farr(dr["ys"]), float).ravel(),
+                                       params=np.asarray(farr(M["params"]), float).ravel(),
+                                       pruning=bool(np.asarray(farr(o.get("pruning", 0))).ravel()[0]),
+                                       qz_criterium=(float(np.asarray(farr(o["qz_criterium"])).ravel()[0])
+                                                     if np.size(farr(o.get("qz_criterium", np.zeros((0, 0))))) else None),
+                                       Sigma_e=np.asarray(farr(M["Sigma_e"]), float))
+        except korder.KOrderError as exc:
+            raise MatlabError(f"k_order_welfare: {exc}") from None
+        return [Struct({k: mat(v) for k, v in W.items()})]
 
     def fn_evaluate_steady_state(self, args, nargout):
         """[ys, params, info] = evaluate_steady_state(ys_init, exo_ss, M_, options_, steadystate_check_flag)"""

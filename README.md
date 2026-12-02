@@ -15,8 +15,8 @@ preprocessor (C++) on a `.mod` file, reads the JSON it writes, and does the nume
 | First-order solution (`ghx`, `ghu`, IRFs, simulation) | done, validated |
 | OccBin piecewise-linear simulation, one or two constraints, `curb_retrench` | done, validated |
 | OccBin impulse responses (`Occbin.irf`) | done, validated |
-| Orders 2 and 3 through Dynare's C++ k-order library | done, validated |
-| Simulation and IRFs at orders 2 and 3, with and without pruning | done, validated |
+| Any order (2 and above) through Dynare's C++ k-order library (`oo_.dr.g_0..g_k`, `dr.pruning`; derivatives of every order the preprocessor writes) | done, validated (orders 3-7 against Octave and Burnside's analytical solution: `tests/test_higher_order.py`, `docs/HIGHER_ORDER.md`) |
+| Simulation, GIRFs, simulated moments and forecasts at any order, with and without pruning (orders 1, 2 and pruned 3: Dynare's MATLAB recursions; unpruned 3 and above: Dynare's Fortran `k_order_simul`, compiled into the k-order library) | done, validated (bit for bit on the higher-order references) |
 | Model-local (`#`) and auxiliary variables (leads/lags beyond one, on endogenous and exogenous) | done, validated |
 | Perfect foresight: `initval`/`endval`/`histval` with or without `steady`, `shocks`, `mshocks`, homotopy, `linear_approximation`, `endogenous_terminal_period`, purely backward/forward/static and linear models | done, validated |
 | Perfect foresight with complementarity conditions (`lmmcp`, `[mcp=...]` tags and the perpendicular syntax; port of Dynare's LMMCP solver) | done, validated (lower bound binding 11 periods; two-sided bound) |
@@ -32,19 +32,19 @@ preprocessor (C++) on a `.mod` file, reads the JSON it writes, and does the nume
 | Shock groups, `init2shocks`, real-time decomposition, squeeze; decomposition figures (bars, detail panels, year-on-year, flip, steady state) | done, validated incl. the plotted bars against Dynare's drawing calls |
 | Estimation at first order: Kalman likelihood (stationary, diffuse, missing data, univariate), Dynare's priors, posterior mode, Laplace approximation, random-walk Metropolis-Hastings (proposals outside `estimated_params` bounds rejected, as Dynare's code does despite its manual) | done, validated |
 | Posterior samplers beyond RWMH (`pydyn.samplers`): slice (univariate, rotated, multimodal), TaRB, independent MH, RWMH/independent MH with Student proposals, SMC (`hssmc`, `dsmh`), `posterior_sampler_options`; through `pydyn.dynare` SMC runs without a mode search and gives posterior statistics from the particles; DSGE-VAR `bayesian_irf`; `filter_decomposition`; `shock_decomposition_backward`; `perfect_foresight_problem`; `var_expectation` `evaluate` | done, validated: replay of Dynare's chains from its seeds (exact for slice, independent MH, Student RWMH; SMC 3e-10 from Dynare's initial particles; TaRB block by block, whole-chain statistics inconclusive) |
-| Estimation at order 2 (`NonlinearEstimation`): Dynare's nonlinear filters `sis`, `apf`, `cpf`, `gf` (unscented/cubature/Monte Carlo), `nlkf` and `gmf` (sigma-point approximations of the distribution; Monte Carlo refused), with pruning and the resampling options; common random numbers per evaluation; `mode_compute=8` (Dynare's simplex, ported); RWMH through the existing sampler | done, validated (likelihood 1e-9 to 1e-11 given identical draws, via a bit-exact port of Octave's random number generator; simplex path identical); `nonlinear_filter_initialization=2` (5000-period simulation from the run's Octave stream, pruned or not) validated against Dynare to 1e-10; `gmf` likelihoods validated against Dynare to 1e-9; order 3 refused; the likelihood at the initial values is evaluated by the checks as Dynare does, so the global random stream continues behind its `nonlinear_filter_initialization=2` draws |
-| Stochastic extended path (`extended_path`): dense and sparse (`algo=1`) tree, Tensor-Gaussian-Quadrature / Unscented / Stroud-Cubature-3 / Stroud-Cubature-5 rules, `hybrid=2` correction, `extended_path_mc` (order 0) | done, validated against Dynare 7.2 (oo_, M_); `hybrid>=4` (order-4 perturbation) and orders above 3 refused |
+| Estimation at order 2 and above (`NonlinearEstimation`): Dynare's nonlinear filters `sis`, `apf`, `cpf`, `gf` (unscented/cubature/Monte Carlo), `nlkf` and `gmf` (sigma-point approximations of the distribution; Monte Carlo refused), with pruning and the resampling options; common random numbers per evaluation; `mode_compute=8` (Dynare's simplex, ported); RWMH through the existing sampler | done, validated (likelihood 1e-9 to 1e-11 given identical draws, via a bit-exact port of Octave's random number generator; simplex path identical); `nonlinear_filter_initialization=2` (5000-period simulation from the run's Octave stream, pruned or not) validated against Dynare to 1e-10; `gmf` likelihoods validated against Dynare to 1e-9; order 3 through Dynare's `local_state_space_iteration_3` (pruned or not: sis, apf, gf, nlkf validated bit for bit in Octave mode) and above 3 through `local_state_space_iteration_k` (Dynare 7.2's call is broken there: see `docs/HIGHER_ORDER.md`); the online (Liu-West) sampler is not ported; the likelihood at the initial values is evaluated by the checks as Dynare does, so the global random stream continues behind its `nonlinear_filter_initialization=2` draws |
+| Stochastic extended path (`extended_path`): dense and sparse (`algo=1`) tree, Tensor-Gaussian-Quadrature / Unscented / Stroud-Cubature-3 / Stroud-Cubature-5 rules, `hybrid=2` correction and `hybrid > 2` (`g_0` of the k-order rule of that order), `extended_path_mc` (order 0) | done, validated against Dynare 7.2 (oo_, M_; `ep/burnside`, `ep/hybrid/rs`) |
 | `smoother_redux` (reduced-state-space smoother: static variables rebuilt from the state, no covariances for lagged static variables) | done, validated; refused with `filter_decomposition`, diffuse periods and OccBin |
 | The `prior` command (state-space fields of `oo_.dr`, `oo_.prior`, `options_.varlist`) | oo_ and M_ validated; the sub-commands' displays and files are reported as not produced |
 | Posterior analysis (`pydyn.posterior`, `pydyn.posterior_plots`): posterior statistics and HPD intervals, modified harmonic mean, model comparison, convergence diagnostics (inefficiency factors, Geweke, Brooks-Gelman, Raftery-Lewis), jscale tuning, jumping covariances, posterior IRFs, mode_check, prior and posterior densities; csminwel ported (default optimiser when the .mod file gives no `mode_compute`); newrat (`mode_compute=5`, Dynare's default) ported with `Hessian=0`, `1` and `2`; `mode_compute` may be a user function (interpreted m-file in the .mod folder or a Python callable), `InitialInverseHessian` may be a matrix expression; the slice sampler without `slice_initialize_with_mode` runs no optimiser and takes `posterior_mode` from the chain, as Dynare | done, validated (sampler reproduces Dynare's chains exactly given Dynare's random numbers) |
 | Posterior (and prior) distributions of endogenous statistics (`pydyn.posterior_moments`, `Estimation.posterior_moments` / `.posterior_smoother`): `moments_varendo` (covariances, correlations, autocorrelations, variance decompositions incl. conditional and measurement-error variants), smoothed/updated/filtered variables, shocks and measurement errors, `filter_step_ahead` | done, validated with Dynare's own sub-draws (1e-12 to 1e-15) |
 | OccBin likelihood (piecewise Kalman filter, inversion filter), OccBin smoother and shock decomposition, estimation (`OccbinEstimation`: mode, Laplace, MH) | done, validated on Dynare's OccBin filter tests |
 | External functions in the model block (Python callables or `.m` files via the interpreter; Dynare's numerical derivatives when none are supplied) | done, validated on Dynare's tests/external_function |
-| `varexo_det` in stochastic models (decision-rule terms at orders 1-2, `simult_varexo_det` simulation) | done, validated (perfect foresight and order 3 refused) |
+| `varexo_det` in stochastic models (decision-rule terms at orders 1-2, `simult_varexo_det` simulation) | done, validated (perfect foresight refused; at order 3 and above, where Dynare 7.2's k-order solver cannot evaluate the model, pydyn computes the stochastic rule and refuses the forecasts as Dynare: `docs/HIGHER_ORDER.md`) |
 | Estimation extras: `heteroskedastic_shocks`/`heteroskedastic_filter` (likelihood and multivariate smoother), `endogenous_prior`, DSGE-VAR (`dsge_var`, `dsge_varlag`, estimated weight) | done, validated |
 | Dynare dates (yearly to daily, Dynare's arithmetic): dated shocks and `first/last_simulation_period` in perfect foresight, the `data(file=, first_obs=1992Q3, ...)` command in estimation | done, validated (no dseries) |
 | `epilogue` block (`pydyn.epilogue`, applied to simulated or smoothed paths on request, as in Dynare) | done, validated |
-| Optimal policy (`pydyn.optimal_policy`): Ramsey (`ramsey_model`, old `ramsey_policy`, `planner_objective`, `planner_discount`, `instruments`, `ramsey_constraints` with perfect foresight), its steady state as `dyn_ramsey_static.m` (with or without a steady-state block/file conditional on the instruments), `evaluate_planner_objective` at orders 1 and 2 (Ramsey, discretion, simple rules, perfect foresight), `discretionary_policy`, `osr` with `optim_weights` or a planner objective (csminwel) | done, validated on Dynare's tests/optimal_policy, tests/discretionary_policy and examples/optimal_policy (see below) |
+| Optimal policy (`pydyn.optimal_policy`): Ramsey (`ramsey_model`, old `ramsey_policy`, `planner_objective`, `planner_discount`, `instruments`, `ramsey_constraints` with perfect foresight), its steady state as `dyn_ramsey_static.m` (with or without a steady-state block/file conditional on the instruments), `evaluate_planner_objective` at orders 1 and 2 (Ramsey, discretion, simple rules, perfect foresight) and above 2 (Ramsey: Dynare's `k_order_welfare` and `k_order_mean`), `k_order_welfare` from .mod files, `discretionary_policy`, `osr` with `optim_weights` or a planner objective (csminwel) | done, validated on Dynare's tests/optimal_policy, tests/discretionary_policy and examples/optimal_policy (see below) |
 
 ## Validation
 
@@ -308,7 +308,7 @@ Python 3.11 or newer, numpy 2.0+, scipy 1.13+ (matplotlib 3.8+ optional, for fig
 
 ```sh
 pip install .                                  # or: pip install -e .
-korder/build.sh /path/to/dynare-7.2           # optional: orders 2-3 (Dynare's C++ library)
+korder/build.sh /path/to/dynare-7.2           # optional: orders 2 and above (Dynare's C++ and Fortran k-order code; g++, gfortran)
 tools/build_ckernels.sh                        # optional: the compiled kernels (otherwise built on first use)
 export DYNARE_PREPROCESSOR=/path/to/dynare-preprocessor
 ```
@@ -350,9 +350,16 @@ system `-lblas -llapack` as before; for bit-for-bit agreement with Octave these 
 uses (Debian/Ubuntu: the reference BLAS/LAPACK alternatives). A library built before this change lacks the
 new functions: rebuild it with `korder/build.sh` (`pydyn.second_order` says so).
 
-`pydyn.k_order(model, order=2)` returns `ghx`, `ghu`, `ghxx`, `ghxu`, `ghuu`, `ghs2` (and the
-third-order arrays) laid out as in `oo_.dr`. Third order needs third derivatives in the JSON:
-set `order=3` in the `.mod` file or run the preprocessor with `output=third`.
+`pydyn.k_order(model, order=k)` returns `ghx`, `ghu`, `ghxx`, `ghxu`, `ghuu`, `ghs2` (and the
+third-order arrays) laid out as in `oo_.dr`, and the folded tensors `g_0 ... g_k` (`pruning_g_*` with pruning). Order k needs
+the derivatives of order k in the JSON: the preprocessor writes them up to the highest order the `.mod` file asks for
+(`stoch_simul(order=k)`, `estimation(order=k)`, `extended_path(hybrid=k)`, ...).
+
+The library also holds Dynare's Fortran simulation code (`mex/sources/libkordersim`) and five of its Fortran MEX files,
+compiled unchanged except for their entry point (`k_order_simul`, `k_order_mean`, `folded_to_unfolded_dr`,
+`local_state_space_iteration_k`, `local_state_space_iteration_3`; `korder/mex_capi.cc` implements the part of the MEX API they
+use, `pydyn.korder.mex_call` calls them as MATLAB would), and the welfare classes of `k_order_welfare`
+(`korder/objective_precomputed.cc` hands them the planner objective's derivatives). `build.sh` needs `gfortran` for them.
 
 ## Use
 
@@ -429,8 +436,7 @@ Time for one `set_param` + steady state + first-order solve (CPU, one thread): a
   option, `collect_latex_files`, `write_latex_prior_table`, the eps-loaders of the graphics pydyn draws, and
   `system('pdflatex ...')` on a file pydyn wrote (`-no-shell-escape`); every other `system()` call is refused.  `docs/LATEX.md`.
 - Optimal policy: `osr` has Dynare's default minimiser only (csminwel, `opt_algo=4`); the other
-  optimisers (and therefore `osr_params_bounds`, which need a constrained one), `analytic_derivation`
-  and welfare beyond order 2 (Dynare's `k_order_welfare` MEX) are refused. Estimation under
+  optimisers (and therefore `osr_params_bounds`, which need a constrained one) and `analytic_derivation` are refused. Estimation under
   `discretionary_policy` uses the rules of `discretionary_policy_1` (as `compute_decision_rules.m`);
   `identification` then resets `analytic_derivation_mode` to -1 as Dynare does.
 - Linear estimation and the smoother refuse models with `occbin_constraints`; use
@@ -512,3 +518,16 @@ their upstream terms. This project is not affiliated with the Dynare Team.
 - `identification` with unit roots (diffuse filter), `bayestopt_` in full, `save` with `-append`, `load_results_after_load_mh`, and
   `oo_.pfwee.controlled_paths_by_period` as a periods x periods struct array.
 
+## Added in the higher-order pass
+
+- Every perturbation order (`docs/HIGHER_ORDER.md`: the audit of Dynare 7.2's order >= 3 features, what pydyn does for each,
+  the Dynare bugs met): derivatives of any order, `stoch_simul` (rules, `dr.pruning`, simulations, GIRFs, simulated moments,
+  `simul_replic`), forecasts, `evaluate_planner_objective` and `k_order_welfare` above order 2, `extended_path(hybrid > 2)`,
+  particle filters and estimation at order 3 and above, posterior GIRFs / `moments_varendo` at the estimation's order.
+- Dynare's Fortran MEX files `k_order_simul`, `k_order_mean`, `folded_to_unfolded_dr`, `local_state_space_iteration_k` and
+  `local_state_space_iteration_3` run compiled from Dynare's sources (the earlier Python ports stay as fallbacks).
+- Fixed along the way (all orders): `evaluate_planner_objective` now writes its options (`ramsey.periods`, `ramsey.drop`) into
+  `options_` and reads `M_.endo_histval` as it stands; the particle checks evaluate the likelihood once (a second evaluation
+  drew a second `nonlinear_filter_initialization=2` simulation); `options_.ramsey_policy` is set as the preprocessor sets it.
+- Known gaps: the online (Liu-West) sampler (`particle/dsge_base_Liu_West`), `method_of_moments`, identification above
+  order 1 (parked).

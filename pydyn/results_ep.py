@@ -222,32 +222,43 @@ class ExtendedPathMixin:
 
     # ------------------------------------------------------------------------------ the hybrid correction
     def _hybrid_correction(self, hybrid_order):
-        """``pfm.h_correction`` of ``extended_path_initialization.m`` and ``solve_stochastic_perfect_foresight_model_{0,1}.m``: with
-        ``hybrid_order = 2`` half the constant of the second-order decision rule (``0.5*ghs2``), in declaration order;
-        ``hybrid_order = 1`` adds nothing (Dynare warns).  The preprocessor only accepts even values; 4 and above need the
-        perturbation solution of that order (``g_0``), which pydyn's k-order library (order 3 at most) cannot give."""
+        """``pfm.h_correction`` of ``extended_path_initialization.m`` and ``solve_stochastic_perfect_foresight_model_{0,1}.m``: the
+        rule of order ``hybrid_order`` (``resol`` with ``options.order = hybrid_order``), then with ``hybrid_order = 2`` half its
+        constant (``0.5*ghs2``) and above 2 its constant ``g_0`` (k-order solver), in declaration order; ``hybrid_order = 1``
+        adds nothing (Dynare warns).  The order-2 rule comes from the k-order library once ``options_.k_order_solver`` is set
+        (the preprocessor sets it for any ``extended_path(hybrid > 2)`` statement, for the rest of the file), else from
+        Dynare's MATLAB second-order solver."""
         if hybrid_order == 1:
             self.warnings.append("extended_path:: hybrid=1 is equivalent to hybrid=0 (option value must be an integer greater "
                                  "than 1 to be effective).")
             return np.zeros(self.model.n_endo)
         if hybrid_order < 0:
             raise MatlabError("extended_path: options_.ep.stochastic.hybrid_order must be non-negative")
-        if hybrid_order > 2:
-            raise Unsupported(f"options_.ep.stochastic.hybrid_order = {hybrid_order} (the correction needs the perturbation solution of "
-                              "that order; pydyn's k-order library stops at order 3)", "function")
-        from .korder import KOrderError
+        from .korder import KOrderError, k_order
         from .second_order import order2_rules
         from .perturbation import BlanchardKahnError
         m = self.model
         live = self._sim_live()
+        kos = self.opt_flag("k_order_solver")
+        if hybrid_order > 2 and not kos:
+            raise MatlabError("You need to set k_order_solver for order>2")                 # stochastic_solvers.m
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                dr = order2_rules(m, ys=np.asarray(live["ss"], float), params=m.params.copy(), Sigma_e=np.asarray(m.Sigma_e, float))
+                kw = dict(ys=np.asarray(live["ss"], float), params=m.params.copy(), Sigma_e=np.asarray(m.Sigma_e, float))
+                if hybrid_order == 2:
+                    dr = order2_rules(m, solver="korder" if kos else None, **kw)
+                else:
+                    dr = k_order(m, order=hybrid_order, pruning=self.opt_flag("pruning"), **kw)
         except (KOrderError, BlanchardKahnError) as exc:
-            raise MatlabError(f"extended_path: the second-order decision rule (hybrid correction) cannot be computed: {exc}") from None
+            raise MatlabError(f"extended_path: the decision rule of order {hybrid_order} (hybrid correction) cannot be computed: "
+                              f"{exc}") from None
         h = np.zeros(m.n_endo)
-        h[np.asarray(dr["order_var"], int)] = 0.5 * np.asarray(dr["ghs2"], float).ravel()
+        ov = np.asarray(dr["order_var"], int)
+        if hybrid_order == 2:
+            h[ov] = 0.5 * np.asarray(dr["ghs2"], float).ravel()
+        else:
+            h[ov] = np.asarray(dr["g_0"], float).ravel()
         return h
 
     # ------------------------------------------------------------------------------ extended_path_mc

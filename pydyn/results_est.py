@@ -488,6 +488,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self._refuse_unfaithful_smoother()
         if not m.estimated_entries():
             return self._estimation_without_parameters(st)
+        if self.opt("posterior_sampler_options.posterior_sampling_method", None) == "online":
+            raise R.ResultsError("estimation: posterior_sampling_method='online' (the Liu & West filter of "
+                                 "online_auxiliary_filter.m) is not implemented by pydyn.dynare()")
         smc = self.opt("posterior_sampler_options.posterior_sampling_method", None) in ("hssmc", "dsmh")
         if smc and self.opt("mode_file", None):
             raise R.ResultsError("estimation: mode_file with an SMC sampler is not supported by pydyn.dynare()")
@@ -1132,10 +1135,13 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         what survives of an evaluation in the global stream is the ``nonlinear_filter_initialization=2`` simulation's
         ``randn(nxs, 5000)``: the code after the estimation (a ``stoch_simul`` with periods) continues behind it.
         Failures of the evaluation are left to the optimiser / the later calls."""
+        self._particle_init_fval = None
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                est.run_filter(np.asarray(est.x0, float))
+                # the objective (minus the log posterior kernel), as initial_estimation_checks.m keeps it in fval: one
+                # evaluation only (a second one would draw a second nonlinear_filter_initialization=2 simulation)
+                self._particle_init_fval = float(est.objective(np.asarray(est.x0, float))[0])
         except Exception:                           # noqa: BLE001 - _Rejected etc.: pydyn goes on
             pass
 
@@ -1145,6 +1151,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if not self.opt_flag("debug"):
             return
         R = _R()
+        if not mode_file and getattr(self, "_particle_init_fval", None) is not None:
+            self.set_oo("likelihood_at_initial_parameters", _F(self._particle_init_fval))
+            self._particle_init_fval = None
+            return
         try:
             theta0 = est.x0 if not mode_file else est.load_mode(mode_file)[0]
             with warnings.catch_warnings():
@@ -1707,7 +1717,14 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
     def st_evaluate_planner_objective(self, st):
         from .optimal_policy import evaluate_planner_objective, OptimalPolicyError
         R = _R()
+        if st.get("options"):
+            self._refresh_options(st)          # options_.ramsey.periods / drop are written before the call, and stay
         self.pull()
+        # get_initial_state reads M_.endo_histval as it stands when the statement runs (not the file's last histval block)
+        hv = self.M_.get("endo_histval")
+        hv = np.asarray(farr(hv), float) if isinstance(hv, np.ndarray) and hv.size else np.zeros(0)
+        if hv.ndim == 2 and hv.shape[1] > 1:
+            hv = hv[:, -1]
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
@@ -1716,7 +1733,14 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 if not self.model.det_shocks and isinstance(es, np.ndarray) and es.size:
                     # get_initial_state: u = oo_.exo_simul(1,:)' (the first simulated shock of stoch_simul with periods > 0)
                     u0 = np.asarray(farr(es), float)[0]
-                pv = evaluate_planner_objective(self.model, order=int(self.opt("order", 2)), u=u0)
+                order = int(self.opt("order", 2))
+                kw = {}
+                if order > 2:
+                    # options_.ramsey.periods / drop and the run's random stream (k_order_mean's simulation)
+                    dr = self._k_order_dr_for_welfare(order)
+                    kw = dict(dr=dr, rng=self.rng, periods=int(self.opt("ramsey.periods", 10000)),
+                              drop=int(self.opt("ramsey.drop", 1000)), pruning=self.opt_flag("pruning"))
+                pv = evaluate_planner_objective(self.model, order=order, u=u0, histval=hv.ravel(), **kw)
         except (OptimalPolicyError, NotImplementedError, ValueError) as exc:
             raise R.ResultsError(f"evaluate_planner_objective: {exc}") from None
         out = R.rstruct("oo_.planner_objective_value")
@@ -1729,6 +1753,24 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             out["conditional"] = _F(float(pv.conditional))
         out["unconditional"] = _F(float(pv.unconditional))
         self.set_oo("planner_objective_value", out)
+
+    def _k_order_dr_for_welfare(self, order):
+        """oo_.dr as evaluate_planner_objective reads it at order > 2: the rule of the last stoch_simul (ys, order_var, the folded
+        tensors g_0 ... g_k), as a dict."""
+        R = _R()
+        D = self.oo_.get("dr")
+        if not isinstance(D, Struct) or "ys" not in D:
+            raise R.ResultsError("evaluate_planner_objective requires decision rules to have previously been computed (e.g. by "
+                                 "stoch_simul or discretionary_policy)")
+        out = {"ys": np.asarray(farr(D["ys"]), float).ravel(),
+               "order_var": np.asarray(farr(D["order_var"]), float).ravel().astype(int) - 1,
+               "ghx": np.asarray(farr(D["ghx"]), float), "ghu": np.asarray(farr(D["ghu"]), float), "order": order}
+        for i in range(order + 1):
+            if f"g_{i}" not in D:
+                raise R.ResultsError(f"evaluate_planner_objective: oo_.dr.g_{i} is missing (k_order_welfare and k_order_mean "
+                                     "need the k-order rule of the same order)")
+            out[f"g_{i}"] = np.asarray(farr(D[f"g_{i}"]), float)
+        return out
 
     def st_ramsey_policy(self, st):
         """ramsey_policy = ramsey_model + stoch_simul + evaluate_planner_objective (the options are stoch_simul's)."""

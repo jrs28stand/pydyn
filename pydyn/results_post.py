@@ -68,8 +68,8 @@ class PosteriorAnalysisMixin:
             if SS[i, i] > 5e-7:
                 impulse = SS[:, i] / SS[i, i] / 100 if relative else SS[:, i]
                 draws = np.stack([self.rng.randn((periods + drop, len(active))) for _ in range(replic)], axis=2)
-                y = _irf(dr, impulse, Sigma_e=Q, periods=periods, order=2, pruning=pruning, drop=drop, replic=replic,
-                         draws=draws)[:, idx]
+                y = _irf(dr, impulse, Sigma_e=Q, periods=periods, order=getattr(est, "order", 2), pruning=pruning, drop=drop,
+                         replic=replic, draws=draws)[:, idx]
                 keep = (y.max(axis=0) - y.min(axis=0)) > 1e-12
                 out[:, keep, i] = y[:, keep]
         return out
@@ -81,9 +81,9 @@ class PosteriorAnalysisMixin:
         dvar = self.opt_flag("dsge_var")
         order = int(self.opt("order", 1) or 1)
         gir = order != 1 and not self.model.linear
-        if gir and not (order == 2 and hasattr(est, "full_order2_rules")):
+        if gir and not hasattr(est, "full_order2_rules"):
             raise R.ResultsError(f"estimation: bayesian_irf at order > 1 is supported by pydyn.dynare() only for the nonlinear "
-                                 f"(particle) estimation at order 2 (order={self.opt('order')!r})")
+                                 f"(particle) estimation (order={self.opt('order')!r})")
         if gir and self.opt_flag("dsge_var"):
             raise R.ResultsError("estimation: bayesian_irf with dsge_var at order > 1 is not supported by pydyn.dynare()")
         self._post_sampler_ok(mc, "bayesian_irf")
@@ -229,9 +229,9 @@ class PosteriorAnalysisMixin:
             if not self.opt_flag("pruning"):
                 print("Estimation::compute_moments_varendo: theoretical moments at order>1 require pruning. Skipping computations.")
                 return
-            if order != 2 or not hasattr(est, "full_order2_rules"):
+            if not hasattr(est, "full_order2_rules"):
                 raise R.ResultsError("estimation: moments_varendo at order > 1 is supported by pydyn.dynare() only for the "
-                                     "nonlinear (particle) estimation at order 2")
+                                     "nonlinear (particle) estimation")
         self._post_sampler_ok(mc, "moments_varendo")
         if self.opt_flag("one_sided_hp_filter"):
             return                                     # compute_moments_varendo skips the computations

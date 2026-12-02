@@ -32,7 +32,18 @@ HOIST = os.environ.get("PYDYN_HOIST", "1") != "0"
 #: keep compiled model functions on disk (see Model); PYDYN_CACHE=0 turns it off
 CACHE = os.environ.get("PYDYN_CACHE", "1") != "0"
 #: part of the cache key: bump the number when the generated code changes
-_CACHE_TAG = b"pydyn-codegen-1:" + importlib.util.MAGIC_NUMBER
+_CACHE_TAG = b"pydyn-codegen-2:" + importlib.util.MAGIC_NUMBER
+
+
+def _deriv_fn(order):
+    """Name of the generated function of the order-``order`` derivatives (``jac``, ``hess``, ``third``, then ``d4``, ``d5`` ...)."""
+    return {1: "jac", 2: "hess", 3: "third"}.get(order, f"d{order}")
+
+
+def _json_deriv_key(order):
+    """Key of the order-``order`` derivatives in the preprocessor's JSON (ModelTree.hh: ``hessian``, ``third_derivative``,
+    ``4th_derivative``, ...)."""
+    return {1: "jacobian", 2: "hessian", 3: "third_derivative"}.get(order, f"{order}th_derivative")
 
 
 _CACHE_MAX_FILES = 200
@@ -283,14 +294,19 @@ class Model:
         lines += function("jac", body, [tr(e["val"]) for e in jac["entries"]])
         meta[f"{name}_jac"] = (tuple(jac["dims"]), np.array([e["indices"][0] - 1 for e in jac["entries"]], dtype=np.intp),
                                np.array([e["indices"][1] - 1 for e in jac["entries"]], dtype=np.intp))
-        for fn, key, ttkey, order in (("hess", "hessian", "temporary_terms_hessian", 2),
-                                      ("third", "third_derivative", "temporary_terms_third_derivative", 3)):
+        # orders 2, 3 always (empty when absent), then every higher order the preprocessor wrote (it computes the derivatives up
+        # to the highest order the .mod file asks for: stoch_simul(order=k), extended_path(hybrid=k), ...; ModelTree.hh)
+        order = 2
+        while order <= 3 or _json_deriv_key(order) in block:
+            fn, key = _deriv_fn(order), _json_deriv_key(order)
+            ttkey = "temporary_terms_" + key
+            order += 1
             body = body + temps(ttkey)
             entries = block.get(key, {}).get("entries", [])
             lines += function(fn, body, [tr(e["val"]) for e in entries])
             meta[f"{name}_{fn}"] = (np.array([e["indices"][0] - 1 for e in entries], dtype=np.int32),
                                     np.array([[i - 1 for i in e["indices"][1:]] for e in entries],
-                                             dtype=np.int32).reshape(len(entries), order))
+                                             dtype=np.int32).reshape(len(entries), order - 1))
         return "\n".join(lines), meta
 
     def _compile(self):
@@ -354,7 +370,7 @@ class Model:
             nx = 3 * self.n_endo + self.n_exo
             full = {"dynamic_jac": (self.jac_dims, self.jac_rows, self.jac_cols)}
             keep = {"dynamic_jac": self.jac_cols < nx}
-            for fn in ("dynamic_hess", "dynamic_third"):
+            for fn in (f"dynamic_{_deriv_fn(o)}" for o in range(2, self._n_deriv_orders(meta) + 1)):
                 rows, cols = meta[fn]
                 full[fn] = (rows, cols)
                 keep[fn] = np.all(cols < nx, axis=1) if len(rows) else np.zeros(0, bool)
@@ -364,9 +380,19 @@ class Model:
             self.jac_rows, self.jac_cols = self.jac_rows[k], self.jac_cols[k]
         self._jac_entries = list(zip(self.jac_rows.tolist(), self.jac_cols.tolist()))
         # highest derivative order the preprocessor computed (a linear model has an empty Hessian)
-        self.max_deriv_order = 1 + sum(f"dynamic_g{o}_sparse_indices" in self._deriv_keys for o in (2, 3))
+        self.max_deriv_order = 1
+        while f"dynamic_g{self.max_deriv_order + 1}_sparse_indices" in self._deriv_keys:
+            self.max_deriv_order += 1
         if self.jac_dims[1] != 3 * self.n_endo + self.n_exo:
             raise NotImplementedError(f"unexpected dynamic Jacobian layout {self.jac_dims}")
+
+    @staticmethod
+    def _n_deriv_orders(meta, name="dynamic"):
+        """Highest derivative order generated for ``name`` (at least 3: orders 2 and 3 always exist, possibly empty)."""
+        o = 3
+        while f"{name}_{_deriv_fn(o + 1)}" in meta:
+            o += 1
+        return o
 
     def _exec(self, code):
         """Bind the generated functions twice: with Python floats (fast) and with numpy scalars."""
@@ -1037,7 +1063,7 @@ class Model:
     def dynamic_full_derivs(self, order, yy, x=None, params=None, ss=None):
         """``(rows, cols, vals)`` of the order-``order`` derivatives including the varexo_det columns
         (columns ordered [y(-1), y, y(+1), exogenous, deterministic exogenous], 0-based)."""
-        fn = {1: "dynamic_jac", 2: "dynamic_hess", 3: "dynamic_third"}[order]
+        fn = f"dynamic_{_deriv_fn(order)}"
         vals = self._values(fn, yy, x, params, ss)
         if order == 1:
             _, rows, cols = self._meta["dynamic_jac"]
@@ -1054,9 +1080,10 @@ class Model:
         if order == 1:
             return (self.jac_rows.astype(np.int32), self.jac_cols.astype(np.int32)[:, None],
                     self.dynamic_jac_values(yy, x, params, ss))
-        fn = {2: "dynamic_hess", 3: "dynamic_third"}.get(order)
-        if fn is None:
-            raise NotImplementedError("derivatives above third order")
+        fn = f"dynamic_{_deriv_fn(order)}"
+        if order < 2 or fn not in self._meta:
+            raise NotImplementedError(f"the preprocessor output has no derivatives of order {order} (it computes them up to "
+                                      "the highest order the .mod file asks for)")
         rows, cols = self._meta[fn]
         vals = self._values(fn, yy, x, params, ss)
         if self._det_view is not None:

@@ -116,6 +116,34 @@ class ReducedForm:
     H: np.ndarray
     StateVectorMean: np.ndarray = None
     StateVectorVariance: np.ndarray = None
+    # order 3 (local_state_space_iteration_3) and above (local_state_space_iteration_k), non_linear_dsge_likelihood.m
+    order: int = 2
+    ghxxx: np.ndarray = None
+    ghuuu: np.ndarray = None
+    ghxxu: np.ndarray = None
+    ghxuu: np.ndarray = None
+    ghxss: np.ndarray = None
+    ghuss: np.ndarray = None
+    use_k_order_solver: bool = False
+    k_dr: dict = None              # the fields of dr local_state_space_iteration_k reads (order_var, ys, restrict_var_list)
+    k_udr: dict = None             # folded_to_unfolded_dr(dr, M_, options_)
+    k_M: dict = None               # nstatic, npred, nboth, nfwrd, exo_nbr
+    k_options: dict = None         # order, threads.local_state_space_iteration_k
+    replicate_bugs: bool = False   # replicate_dynare_bugs: iterate_law_of_motion's shocks at order > 3
+
+    def pruned_state_rows(self):
+        """``mf0_`` of the particle filters: the rows of the pruned output that hold the state variables (order 3: the three
+        blocks of local_state_space_iteration_3's pruned state, each with the rows of ``ghx``)."""
+        if self.order == 3:
+            m = self.ghx.shape[0]
+            return np.concatenate([self.mf0, self.mf0 + m, self.mf0 + 2 * m])
+        return self.mf0
+
+    def pruned_initial(self, StateVectors):
+        """``StateVectors_`` of the particle filters at the start (order 3: ``repmat(StateVectors, 3, 1)``)."""
+        if self.order == 3:
+            return np.tile(StateVectors, (3, 1))
+        return StateVectors.copy()
 
 
 # ====================================================================== state space
@@ -141,12 +169,43 @@ def local_state_space_iteration_2(yhat, epsilon, ghx, ghu, constant, ghxx, ghuu,
     return y, ghx @ yhat_ + ghu @ epsilon + ss[:, None]
 
 
+def _mex(name, nlhs, *args):
+    from . import korder
+    try:
+        return korder.mex_call(name, nlhs, *args)
+    except korder.MexError as exc:
+        raise NonlinearFilterError(f"{name}: {exc}") from None
+
+
 def iterate_law_of_motion(StateVectors, epsilon, rf: ReducedForm, pruning=False, StateVectors_=None):
-    """Particles at t+1 (all restricted variables, levels); with ``pruning`` also the pruned states."""
+    """Particles at t+1 (all restricted variables, levels); with ``pruning`` also the pruned states.
+
+    ``iterate_law_of_motion.m``: order 2 local_state_space_iteration_2, order 3 Dynare's local_state_space_iteration_3 MEX
+    file (pruned: on the three-block state), above 3 (``use_k_order_solver``) local_state_space_iteration_k. Dynare 7.2
+    passes ``zeros(exo_nbr, 1)`` as the shocks there, so that the MEX file stops ("epsilon and yhat don't have the same
+    number of columns") with more than one particle and ignores the shocks with one: pydyn passes the shocks
+    (``replicate_dynare_bugs`` reproduces Dynare's call)."""
     ssv = rf.state_variables_steady_state[:, None]
     yhat = StateVectors - ssv
     if yhat.shape[1] == 1 and epsilon.shape[1] > 1:
         yhat = np.repeat(yhat, epsilon.shape[1], axis=1)
+    if rf.use_k_order_solver:
+        eps = np.zeros((epsilon.shape[0], 1)) if rf.replicate_bugs else epsilon
+        x = _mex("local_state_space_iteration_k", 1, yhat, eps, rf.k_dr, rf.k_M, rf.k_options, rf.k_udr)[0]
+        return x, None
+    if rf.order == 3:
+        args = (rf.ghx, rf.ghu, rf.ghxx, rf.ghuu, rf.ghxu, rf.ghs2.reshape(-1, 1), rf.ghxxx, rf.ghuuu, rf.ghxxu,
+                rf.ghxuu, rf.ghxss, rf.ghuss, rf.steadystate.reshape(-1, 1), 1.0)
+        if pruning:
+            if StateVectors_ is None:
+                raise NonlinearFilterError("iterate_law_of_motion: with pruning, the components of the augmented "
+                                           "pruned state space are an required input")
+            yhat_ = StateVectors_ - np.tile(ssv, (3, 1))
+            if yhat_.shape[1] == 1 and epsilon.shape[1] > 1:
+                yhat_ = np.repeat(yhat_, epsilon.shape[1], axis=1)
+            x, x_ = _mex("local_state_space_iteration_3", 2, yhat_, epsilon, *args, True)
+            return x, x_
+        return _mex("local_state_space_iteration_3", 1, yhat, epsilon, *args, False)[0], None
     if pruning:
         if StateVectors_ is None:
             raise NonlinearFilterError("iterate_law_of_motion: with pruning, the components of the augmented "
@@ -402,7 +461,8 @@ def sequential_importance_particle_filter(rf: ReducedForm, Y, start, opts: Parti
     weights = np.ones(N) / N
     StateVectors = mm(S0, rng.randn(S0.shape[1], N)) + rf.StateVectorMean[:, None]
     pruning = bool(opts.pruning)
-    StateVectors_ = StateVectors.copy() if pruning else None
+    StateVectors_ = rf.pruned_initial(StateVectors) if pruning else None
+    mf0_ = rf.pruned_state_rows()
     for t in range(T):
         eps = mm(Qc, rng.randn(q, N))
         tmp, tmp_ = iterate_law_of_motion(StateVectors, eps, rf, pruning, StateVectors_)
@@ -422,7 +482,7 @@ def sequential_importance_particle_filter(rf: ReducedForm, Y, start, opts: Parti
             weights = wtilde / np.sum(wtilde)
         if opts.must_resample(weights, T):
             if pruning:
-                temp = resample(np.hstack([tmp[mf0, :].T, tmp_[mf0, :].T]), weights, opts, rng)
+                temp = resample(np.hstack([tmp[mf0, :].T, tmp_[mf0_, :].T]), weights, opts, rng)
                 StateVectors, StateVectors_ = temp[:, :n].T, temp[:, n:].T
             else:
                 StateVectors = resample(tmp[mf0, :].T, weights, opts, rng).T
@@ -430,7 +490,7 @@ def sequential_importance_particle_filter(rf: ReducedForm, Y, start, opts: Parti
         elif opts.resampling == "none":
             StateVectors = tmp[mf0, :]
             if pruning:
-                StateVectors_ = tmp_[mf0, :]
+                StateVectors_ = tmp_[mf0_, :]
     if octave:
         return -float(np.cumsum(lik[start - 1:])[-1]) if T >= start else -0.0, lik
     return -np.sum(lik[start - 1:]), lik
@@ -471,7 +531,11 @@ def auxiliary_particle_filter(rf: ReducedForm, Y, start, opts: ParticleOptions, 
     weights = np.ones(N) / N
     StateVectors = S0 @ rng.randn(S0.shape[1], N) + rf.StateVectorMean[:, None]
     pruning = bool(opts.pruning)
-    StateVectors_ = StateVectors.copy() if pruning else None
+    if pruning and rf.order == 3 and rf.replicate_bugs:
+        # auxiliary_particle_filter.m: mf0_(mask2) = mf0_(mask2)+size(ghx,1), with no variable ghx in the function
+        raise NonlinearFilterError("'ghx' undefined (Dynare 7.2's auxiliary_particle_filter.m at order 3 with pruning)")
+    StateVectors_ = rf.pruned_initial(StateVectors) if pruning else None
+    mf0_ = rf.pruned_state_rows()
     ddl = 3.0
     cst = np.exp(gammaln((ddl + 1) / 2) - gammaln(ddl / 2))
     for t in range(T):
@@ -486,7 +550,7 @@ def auxiliary_particle_filter(rf: ReducedForm, Y, start, opts: ParticleOptions, 
         tmp, tmp_ = iterate_law_of_motion(StateVectors[:, indx], eps, rf, pruning,
                                           StateVectors_[:, indx] if pruning else None)
         if pruning:
-            StateVectors_ = tmp_[mf0, :]
+            StateVectors_ = tmp_[mf0_, :]
         StateVectors = tmp[mf0, :]
         PE = Y[:, t:t + 1] - tmp[mf1, :]
         with np.errstate(over="ignore"):

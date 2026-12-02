@@ -96,9 +96,15 @@ def test_stroud_3_has_no_zero_node(tmp_path):
                          "extended_path(periods=2, solver_periods=15, order=1);\n")
 
 
-def test_hybrid_above_two_is_refused(tmp_path):
-    with pytest.raises(ResultsError, match="hybrid_order = 4"):
+def test_hybrid_above_two_runs_and_sets_k_order_solver(tmp_path):
+    # higher-order pass: hybrid=4 adds g_0 of the order-4 rule (values against Octave: ep/burnside, ep/hybrid/rs in the
+    # acceptance sweep); the preprocessor's options_.k_order_solver = true stays set for the rest of the file
+    # the model leaves the parameter sigma_e unset (NaN): Dynare's k_order_perturbation refuses it, so hybrid=4 fails there
+    with pytest.raises(ResultsError, match="NaN"):
         _model(tmp_path, "extended_path(periods=2, solver_periods=15, order=1, hybrid=4);\n")
+    r = _model(tmp_path, "sigma_e = 0.01;\nextended_path(periods=2, solver_periods=15, order=1, hybrid=4);\n")
+    assert bool(np.ravel(r.oo_["extended_path"]["status"])[0])
+    assert bool(np.ravel(r.options_["k_order_solver"])[0])
 
 
 def test_extended_path_mc_needs_an_order_zero_path(tmp_path):

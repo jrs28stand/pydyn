@@ -284,11 +284,11 @@ SPECS = {
         refused=frozenset(),
     ),
     'evaluate_planner_objective': dict(
-        honoured=frozenset(),
-        harmless=frozenset(),
-        refused=frozenset({
+        honoured=frozenset({
             'ramsey.drop', 'ramsey.periods'
         }),
+        harmless=frozenset(),
+        refused=frozenset(),
     ),
     'osr': dict(
         honoured=frozenset({
