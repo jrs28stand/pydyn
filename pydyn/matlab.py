@@ -203,27 +203,195 @@ class Tainted:
         self.why = why
 
 
-class StructGrid(Tainted):
-    """A MATLAB struct array of shape ``shape`` (column-major ``elems``, each a :class:`Struct` of the same fields) that
-    pydyn computes and writes to MAT-files as a struct array.  The interpreter does not index struct arrays, so
-    it is a ``Tainted`` value for MATLAB code that reads it (refused, never answered wrongly)."""
-    __slots__ = ("shape", "elems")
-    unsupported_kind = "results"       # a result field that pydyn holds but its interpreter cannot index
+class StructArray:
+    """A MATLAB struct array (Octave 8.4 semantics): ``shape`` (two dimensions, column-major ``elems``), each element a
+    :class:`Struct` with exactly the keys of ``fields`` in that order.  A value with exactly one element is a plain
+    :class:`Struct` (``struct_array`` makes that normalisation); this class holds every other count, including the
+    0x0 array of ``struct('a', {})``, whose fields are only known from ``fields``.  Values are never modified in place."""
+    __slots__ = ("shape", "elems", "fields")
 
-    def __init__(self, shape, elems, why="a struct array: pydyn's interpreter does not index struct arrays"):
-        super().__init__(why)
+    def __init__(self, shape, elems, fields=None, why=None):
         self.shape = tuple(shape)
         self.elems = list(elems)
+        self.fields = list(fields) if fields is not None else (list(self.elems[0].keys()) if self.elems else [])
+
+    def ml_shape(self):
+        return self.shape
+
+    def has_field(self, name):
+        return name in self.fields
+
+    def field_names(self):
+        return list(self.fields)
+
+    def snapshot(self):
+        return self
 
     def as_mat_array(self, convert):
         """numpy structured array (dtype object fields) as scipy.io.savemat writes a struct array; ``convert`` maps a field value."""
-        names = list(self.elems[0].keys()) if self.elems else []
+        names = list(self.fields)
         out = np.empty(self.shape, dtype=[(n, object) for n in names])
         for k, e in enumerate(self.elems):
             idx = np.unravel_index(k, self.shape, order="F")
             for n in names:
                 out[idx][n] = convert(e[n])
         return out
+
+
+StructGrid = StructArray          # the name used by the results layer
+
+
+def struct_array(shape, elems, fields):
+    """The MATLAB value of a struct array: a scalar :class:`Struct` when it has one element (in the order of ``fields``)."""
+    shape = tuple(shape)
+    if len(elems) == 1 and shape == (1, 1):
+        e = elems[0]
+        return e if list(e.keys()) == list(fields) else Struct((f, e[f]) for f in fields)
+    return StructArray(shape, elems, fields)
+
+
+def sa_parts(v):
+    """``(shape, elems, fields)`` of a scalar struct or a struct array, else None."""
+    if type(v) is StructArray:
+        return v.shape, v.elems, v.fields
+    if type(v) is Struct:
+        return (1, 1), [v], list(v.keys())
+    return None
+
+
+def _empty_struct(fields):
+    return Struct((f, np.zeros((0, 0))) for f in fields)
+
+
+def _sa_positions(shape):
+    n = shape[0] * shape[1]
+    return np.arange(1, n + 1, dtype=float).reshape(shape, order="F") if n else np.zeros(shape)
+
+
+def sa_index(v, args):
+    """``v(args)`` of a struct array or scalar struct (Octave's index rules, as for cell arrays)."""
+    shape, elems, fields = sa_parts(v)
+    if len(args) == 0:
+        return v
+    sub = _index_arr(_sa_positions(shape), args, keep=True)
+    if sub.ndim > 2:
+        raise Unsupported("struct arrays with more than two dimensions")
+    return struct_array(sub.shape, [elems[int(i) - 1] for i in sub.ravel(order="F")], fields)
+
+
+def sa_field_list(v, name):
+    """The comma-separated list ``v.name`` of a struct array (a list of values)."""
+    shape, elems, fields = sa_parts(v)
+    if name not in fields:
+        if not elems:
+            raise MatlabError(f"invalid use of a N_-D array in a cs-list or an undefined field '{name}'")
+        raise MatlabError(f"invalid use of undefined value")
+    return [e[name] for e in elems]
+
+
+def _sa_union(parts, fields0=()):
+    """Field list of several struct values (Octave requires the same field set: raises otherwise) in the order of the first."""
+    base = None
+    for shape, elems, fields in parts:
+        if base is None:
+            base = list(fields)
+        elif set(fields) != set(base):
+            raise MatlabError("concatenation of structs requires same field names")
+    return base or []
+
+
+def sa_cat(vals, d):
+    """``[a, b]`` (d = 1) or ``[a; b]`` (d = 0) of scalar structs and struct arrays (0x0 operands, e.g. ``[]``, are skipped)."""
+    parts = []
+    for v in vals:
+        p = sa_parts(v)
+        if p is None:
+            if isinstance(v, np.ndarray) and v.size == 0:
+                continue
+            raise MatlabError("concatenation operator not implemented for 'struct' by 'matrix' operations")
+        parts.append(p)
+    if not parts:
+        return np.zeros((0, 0))
+    nonempty = [p for p in parts if 0 not in p[0]]
+    if nonempty:
+        fields = _sa_union([p for p in parts])
+    else:
+        fields = list(parts[0][2])
+        for p in parts[1:]:
+            if set(p[2]) != set(fields):
+                raise MatlabError("concatenation of structs requires same field names")
+    if not nonempty:
+        return struct_array(parts[0][0], [], fields) if parts[0][0] == (1, 1) else StructArray(parts[0][0], [], fields)
+    o = 1 - d
+    if len({p[0][o] for p in nonempty}) > 1:
+        raise MatlabError(f"{'vertical' if d == 0 else 'horizontal'} dimensions mismatch ({_dimstr(nonempty[0][0])} vs {_dimstr(nonempty[1][0])})")
+    grids = []
+    for shape, elems, f in nonempty:
+        g = np.empty(shape, dtype=object)
+        for k, e in enumerate(elems):
+            g[np.unravel_index(k, shape, order="F")] = Struct((n, e[n]) for n in fields)
+        grids.append(g)
+    g = np.concatenate(grids, axis=d) if len(grids) > 1 else grids[0]
+    return struct_array(g.shape, [g[np.unravel_index(k, g.shape, order="F")] for k in range(g.size)], fields)
+
+
+def sa_assign_index(v, args, rhs):
+    """``v(args) = rhs`` where ``v`` is a struct array, a scalar struct, undefined or an empty matrix and ``rhs`` a struct value, or
+    ``rhs`` is ``[]`` (deletion)."""
+    p = sa_parts(v) if v is not None and not (isinstance(v, np.ndarray) and v.size == 0) else None
+    shape, elems, fields = p if p is not None else ((0, 0), [], None)
+    A = _sa_positions(shape)
+    if isinstance(rhs, np.ndarray) and rhs.shape == (0, 0):       # deletion
+        B = _delete(A, args)
+        return struct_array(B.shape, [elems[int(i) - 1] for i in B.ravel(order="F")], fields or [])
+    rp = sa_parts(rhs)
+    if rp is None:
+        raise MatlabError("invalid assignment to struct array element")
+    rshape, relems, rfields = rp
+    if fields is None or (not elems and not fields):
+        fields = list(rfields)
+    elif set(fields) != set(rfields):
+        raise MatlabError("incompatible fields in struct assignment")
+    n = len(elems)
+    pool = list(elems) + [Struct((f, e[f]) for f in fields) for e in relems]
+    R = np.arange(n + 1, n + len(relems) + 1, dtype=float).reshape(rshape, order="F") if relems else np.zeros(rshape)
+    if len(relems) == 1:
+        R = _F(n + 1)
+    B = assign_index(A, args, R)
+    B = arrn(B)
+    out = [pool[int(i) - 1] if i else _empty_struct(fields) for i in B.ravel(order="F")]
+    return struct_array(B.shape, out, fields)
+
+
+def sa_assign_field_elem(v, args, name_chain, finish):
+    """Support of ``v(args).f... = value``: ``finish(elem)`` maps the (possibly new, all-empty) element to its new version.
+    ``v`` may be undefined, an empty matrix, a scalar struct or a struct array; ``args`` must select exactly one element."""
+    p = sa_parts(v) if v is not None and not (isinstance(v, np.ndarray) and v.size == 0) else None
+    if v is not None and p is None and not (isinstance(v, np.ndarray) and v.size == 0):
+        raise MatlabError("scalar cannot be indexed with .; matrix cannot be indexed with .")
+    shape, elems, fields = p if p is not None else ((0, 0), [], [])
+    n = len(elems)
+    A = _sa_positions(shape)
+    B = arrn(assign_index(A, args, _F(n + 1)))
+    marks = np.flatnonzero(B.ravel(order="F") == n + 1)
+    if marks.size != 1:
+        if marks.size == 0 and n == 0:
+            raise Unsupported("assignment of a field of an empty selection of a struct array")
+        raise MatlabError("invalid number of output arguments for expression X(idx).name = rhs")
+    k = int(marks[0])
+    i, j = np.unravel_index(k, B.shape, order="F")
+    old_id = int(A[i, j]) if i < shape[0] and j < shape[1] else 0
+    cur = elems[old_id - 1] if old_id else _empty_struct(fields)
+    new = finish(cur)
+    if not isinstance(new, Struct):
+        raise MatlabError("invalid use of a N_-D array in a struct array assignment")
+    pos = B.ravel(order="F").astype(int)
+    out = []
+    allf = list(fields) + [f for f in new if f not in fields]
+    for q, ident in enumerate(pos):
+        e = new if q == k else (elems[ident - 1] if ident else _empty_struct(fields))
+        out.append(Struct((f, e[f] if f in e else np.zeros((0, 0))) for f in allf))
+    return struct_array(B.shape, out, allf)
 
 
 class Clock(Tainted):
@@ -342,7 +510,7 @@ def _class(v):
         return "cell"
     if isinstance(v, _Obj) or getattr(v, "obj_kind", None) == "dseries":
         return v.obj_kind
-    if isinstance(v, Struct) or hasattr(v, "get_field"):
+    if isinstance(v, (Struct, StructArray)) or hasattr(v, "get_field"):
         return "struct"
     if isinstance(v, Handle):
         return "function_handle"
@@ -555,6 +723,9 @@ def transpose(a):
         return _mlchar.mk(_mlchar.codes(a).T)
     if isinstance(a, Cell):
         return Cell(a.items, (a.shape[1], a.shape[0])) if 1 in a.shape or not a.items else _unsup("transpose of a cell matrix")
+    if type(a) is StructArray:
+        pos = _sa_positions(a.shape).T
+        return struct_array(pos.shape, [a.elems[int(i) - 1] for i in pos.ravel(order="F")], a.fields)
     return a
 
 
@@ -732,6 +903,8 @@ def _concat(vals, d):
     if any(getattr(v, "obj_kind", None) == "char matrix" for v in vals) or \
             (d == 0 and sum(isinstance(v, str) and v != "" for v in vals) > 1):
         return _mlchar.cat_chars(vals, d)                      # char matrices (pydyn/mlchar.py)
+    if any(type(v) in (Struct, StructArray) for v in vals):
+        return sa_cat(vals, d)
     for v in vals:
         if isinstance(v, Tainted):
             arr(v)
@@ -758,6 +931,8 @@ def _concat(vals, d):
 
 
 def hcat(vals):
+    if not vals:
+        return np.zeros((0, 0))
     if len(vals) == 1 and not isinstance(vals[0], Tainted):
         return vals[0]
     if any(hasattr(v, "ml_hcat") for v in vals):             # objects (dseries) concatenate themselves
@@ -863,6 +1038,8 @@ def index(v, args):
         if sub.shape[0] > 1 or sub.ndim > 2:
             raise Unsupported("char matrices")
         return "".join(chr(int(c)) for c in sub.ravel())
+    if type(v) is StructArray or (type(v) is Struct and not all(type(x) in _SCALT and x == 1 for x in args)):
+        return sa_index(v, args)
     if isinstance(v, (Struct, Handle)) or hasattr(v, "get_field"):
         if all(type(x) in _SCALT and x == 1 for x in args):
             return v
@@ -1092,6 +1269,15 @@ def assign_index(v, args, rhs):
                 return ret(a)
     if isinstance(v, Tainted):
         arr(v)
+    vs, rs = type(v) in (Struct, StructArray), type(rhs) in (Struct, StructArray)
+    if vs or rs:
+        if (vs and (rs or (isinstance(rhs, np.ndarray) and rhs.shape == (0, 0)))) or \
+                (rs and (v is None or (isinstance(v, np.ndarray) and v.size == 0))):
+            return sa_assign_index(v, args, rhs)
+        if vs and not rs and (is_num(rhs) or isinstance(rhs, (str, Cell))):
+            raise MatlabError("invalid assignment to struct array element")
+        if rs and is_num(v):
+            raise MatlabError("invalid assignment of a struct to a non-struct array element")
     if isinstance(v, Cell) or isinstance(rhs, Cell):
         if isinstance(rhs, Cell) and (v is None or isinstance(v, Cell)) and len(args) == 1 and len(rhs.items) == 1:
             return assign_brace(v, args, rhs.items[0])
@@ -1620,7 +1806,7 @@ FuncHandle = _node("FuncHandle", "name")
 BadExpr = _node("BadExpr", "text why")
 
 ExprStmt = _node("ExprStmt", "e text")
-Assign = _node("Assign", "targets rhs text")
+Assign = _node("Assign", "targets rhs text brk")
 If = _node("If", "clauses orelse text")
 For = _node("For", "var e body text")
 While = _node("While", "cond body text")
@@ -2258,12 +2444,12 @@ class Parser:
                 finally:
                     self.in_mat.pop()
                 self.i += 2
-                return Assign(targets, self.expr(), None)
+                return Assign(targets, self.expr(), None, True)
         e = self.expr()
         if self.is_op("="):
             self._check_lvalue(e)
             self.i += 1
-            return Assign([e], self.expr(), None)
+            return Assign([e], self.expr(), None, False)
         return ExprStmt(e, None)
 
     def _check_lvalue(self, e):
@@ -3228,6 +3414,10 @@ def _isequal_core(a, who, nan_equal):
             return False if (isinstance(x, (Cell, Struct)) or isinstance(y, (Cell, Struct))) else _unsup(f"{who} of char and numeric")
         if isinstance(x, Cell) or isinstance(y, Cell):
             return isinstance(x, Cell) and isinstance(y, Cell) and x.shape == y.shape and all(same(p, q) for p, q in zip(x.items, y.items))
+        if type(x) is StructArray or type(y) is StructArray:
+            px, py = sa_parts(x), sa_parts(y)
+            return px is not None and py is not None and px[0] == py[0] and set(px[2]) == set(py[2]) and \
+                all(same(p[k], q[k]) for p, q in zip(px[1], py[1]) for k in px[2])
         if isinstance(x, Struct) or isinstance(y, Struct):
             return isinstance(x, Struct) and isinstance(y, Struct) and set(x) == set(y) and all(same(x[k], y[k]) for k in x)
         if not (is_num(x) and is_num(y)):
@@ -3271,6 +3461,12 @@ def _repmat(I, a, nout):
         return a[0] * reps[1]
     if isinstance(a[0], Cell):
         raise Unsupported("repmat of a cell array")
+    if type(a[0]) in (Struct, StructArray):
+        if len(reps) > 2:
+            raise Unsupported("repmat of a struct with more than two dimensions")
+        shape, elems, fields = sa_parts(a[0])
+        pos = np.tile(_sa_positions(shape), reps)
+        return struct_array(pos.shape, [elems[int(i) - 1] for i in pos.ravel(order="F")], fields)
     x = arrn(a[0])
     n = max(x.ndim, len(reps))
     reps, xs = _padn(reps, n), _padn(x.shape, n)
@@ -4050,12 +4246,32 @@ def _cell(I, a, nout):
 def _struct(I, a, nout):
     if len(a) % 2:
         raise MatlabError("struct: arguments must be field/value pairs")
-    s = Struct()
-    for k, v in zip(a[::2], a[1::2]):
-        if isinstance(v, Cell):
-            raise Unsupported("struct arrays")
-        s[_str(k, "struct")] = v
-    return s
+    if len(a) == 1 and type(a[0]) in (Struct, StructArray):
+        return a[0]
+    names = [_str(k, "struct") for k in a[::2]]
+    vals = list(a[1::2])
+    shape = None
+    for v in vals:
+        if isinstance(v, Cell) and v.shape != (1, 1):
+            if shape is None:
+                shape = tuple(v.shape)
+            elif shape != tuple(v.shape):
+                raise MatlabError("struct: dimensions of parameter 2 do not match those of parameter %d" % (2 * (vals.index(v)) + 2))
+    if shape is None:
+        s = Struct()
+        for k, v in zip(names, vals):
+            s[k] = v.items[0] if isinstance(v, Cell) else v
+        return s
+    if len(shape) != 2:
+        raise Unsupported("struct arrays with more than two dimensions")
+    n = shape[0] * shape[1]
+    elems = []
+    for q in range(n):
+        e = Struct()
+        for k, v in zip(names, vals):
+            e[k] = (v.items[q] if v.shape != (1, 1) else v.items[0]) if isinstance(v, Cell) else v
+        elems.append(e)
+    return struct_array(shape, elems, list(dict.fromkeys(names)))
 
 
 @bi("fieldnames")
@@ -4064,6 +4280,8 @@ def _fieldnames(I, a, nout):
         names = a[0].field_names()
     elif isinstance(a[0], Struct):
         names = list(a[0])
+    elif type(a[0]) is StructArray:
+        names = list(a[0].fields)
     else:
         raise MatlabError("fieldnames: a struct is required")
     return Cell(names, (len(names), 1))
@@ -4092,6 +4310,8 @@ def _isfield(I, a, nout):
     def one(name):
         if hasattr(s, "has_field"):
             return s.has_field(name)
+        if type(s) is StructArray:
+            return isinstance(name, str) and name in s.fields
         return isinstance(s, Struct) and isinstance(name, str) and name in s
     if isinstance(f, Cell):
         return ret(np.array([one(x) for x in f.items], bool).reshape(f.shape, order="F"))
@@ -4100,6 +4320,13 @@ def _isfield(I, a, nout):
 
 @bi("rmfield")
 def _rmfield(I, a, nout):
+    if type(a[0]) is StructArray:
+        sh, elems, fields = a[0].shape, a[0].elems, list(a[0].fields)
+        for name in (a[1].items if isinstance(a[1], Cell) else [a[1]]):
+            if name not in fields:
+                raise MatlabError(f"rmfield: structure does not contain remove field {name}")
+            fields.remove(name)
+        return StructArray(sh, [Struct((f, e[f]) for f in fields) for e in elems], fields)
     if not isinstance(a[0], Struct):
         raise Unsupported("rmfield on this value")
     s = a[0].clone()
@@ -4704,6 +4931,10 @@ def _map_fun(I, a, nout, who):
                 items, sh = list(x.ravel(order="F")), x.shape
             elif isinstance(x, _SCAL):
                 items, sh = [x], (1, 1)
+            elif type(x) is StructArray:
+                items, sh = [Struct(e) for e in x.elems], x.shape
+            elif type(x) is Struct:
+                items, sh = [x], (1, 1)
             else:
                 raise Unsupported(f"arrayfun over a {type(x).__name__}", "function")
         if shape is None:
@@ -4732,6 +4963,10 @@ def _map_fun(I, a, nout, who):
             continue
         if len(vals) != n:
             return []                                       # a function without output values
+        if vals and all(type(v) is Struct for v in vals):          # Octave collects scalar structs into a struct array
+            res.append(struct_array(shape, [Struct(v) for v in vals], list(vals[0].keys())) if len(vals) != 1
+                       else vals[0])
+            continue
         flat = []
         for v in vals:
             if isinstance(v, np.ndarray) and v.size == 1:
@@ -5148,13 +5383,36 @@ class Interpreter:
             for e in row:
                 if isinstance(e, Str) and e.dq:
                     raise Unsupported("string objects (double quotes) in a concatenation")
-            rows.append(hcat([self.ev(e, sc) for e in row]))
+            vals = []
+            for e in row:
+                te = type(e)
+                if te is Field or (te is Index and e.brace):
+                    it = self._cs_items(e, sc)
+                    if it is None:
+                        vals.append(self.ev(e, sc))
+                    else:
+                        vals.extend(it)
+                else:
+                    vals.append(self.ev(e, sc))
+            rows.append(hcat(vals))
         return vcat(rows) if len(rows) != 1 else rows[0]
 
     def _celllit(self, n, sc):
         if not n.rows:
             return Cell([], (0, 0))
-        rows = [[self.ev(e, sc) for e in row] for row in n.rows]
+        rows = []
+        for row in n.rows:
+            vals = []
+            for e in row:
+                te = type(e)
+                it = self._cs_items(e, sc) if (te is Field or (te is Index and e.brace)) else None
+                if it is None:
+                    vals.append(self.ev(e, sc))
+                else:
+                    vals.extend(it)
+            rows.append(vals)
+        if len(rows) == 1 and not rows[0]:
+            return Cell([], (0, 0))
         w = len(rows[0])
         if any(len(r) != w for r in rows):
             raise MatlabError("cell array rows must have the same length")
@@ -5260,6 +5518,11 @@ class Interpreter:
             raise err from exc
 
     def getfield(self, v, name):
+        if type(v) is StructArray:
+            vals = sa_field_list(v, name)
+            if len(vals) != 1:
+                raise MatlabError("some elements undefined in argument list")
+            return vals[0]
         if hasattr(v, "get_field"):
             return v.get_field(name)
         if isinstance(v, Struct):
@@ -5272,7 +5535,8 @@ class Interpreter:
             arr(v)
         raise Unsupported(f"field access '.{name}' on a {_class(v)} value (objects and packages are not supported)", "function")
 
-    def _field(self, n, sc):
+    def _field_base(self, n, sc):
+        """(value of the base of ``base.name``, the field name)."""
         b = n.base
         if type(b) is Id:
             v = self.getvar(sc, b.name)
@@ -5287,7 +5551,24 @@ class Interpreter:
         name = n.name if n.name is not None else self.ev(n.dyn, sc)
         if not isinstance(name, str):
             raise MatlabError("dynamic field name must be a char array")
+        return v, name
+
+    def _field(self, n, sc):
+        v, name = self._field_base(n, sc)
         return self.getfield(v, name)
+
+    def _cs_items(self, e, sc):
+        """The values of ``c{...}`` (a cell array) or ``s.f`` / ``s(idx).f`` (a struct array) as a comma-separated list, a one-element
+        list for ``x.f`` of anything else; None when ``e`` is neither (the caller evaluates it) or ``c`` is not a cell array."""
+        t = type(e)
+        if t is Field:
+            v, name = self._field_base(e, sc)
+            if type(v) is StructArray:
+                return sa_field_list(v, name)
+            return [self.getfield(v, name)]
+        if t is Index and e.brace:
+            return self._cs_list(e, sc)
+        return None
 
     _ev = {}
 
@@ -5308,6 +5589,10 @@ class Interpreter:
                     return self.call_handle(v, [self.ev(a, sc) for a in n.args], nargout)
         elif t is Id and self.getvar(sc, n.name) is _MISSING and n.name not in ("nargin", "nargout"):
             return self.call(n.name, [], nargout, sc)
+        elif t is Field or (t is Index and n.brace):
+            it = self._cs_items(n, sc)
+            if it is not None:
+                return it
         return [self.ev(n, sc)]
 
     # ---- calls
@@ -5318,8 +5603,8 @@ class Interpreter:
         for a in argnodes:
             if type(a) is ColonAll:
                 args.append(":")
-            elif type(a) is Index and a.brace:
-                vals = self._cs_list(a, sc)         # f(c{:}): a cell's elements are separate arguments
+            elif (type(a) is Index and a.brace) or type(a) is Field:
+                vals = self._cs_items(a, sc)        # f(c{:}), f(s.a): a cell's elements are separate arguments
                 if vals is None:
                     args.append(self.ev(a, sc))
                 else:
@@ -5564,6 +5849,10 @@ class Interpreter:
             return [Cell([x], (1, 1)) for x in v.items] if v.shape[0] <= 1 else _unsup("for over a cell matrix")
         if isinstance(v, str):
             return list(v)
+        if type(v) is StructArray:
+            return [sa_index(v, [COLON, _F(j + 1)]) for j in range(v.shape[1])]
+        if type(v) is Struct:
+            return [v]
         a = arrn(v)
         if a.ndim > 2:
             a = a.reshape((a.shape[0], -1), order="F")
@@ -5594,6 +5883,8 @@ class Interpreter:
         t = type(s)
         if t is Assign:
             tg = s.targets
+            if s.brk:
+                tg = self._expand_cs_targets(tg, sc)
             if len(tg) == 1:
                 rhs = s.rhs
                 if type(rhs) is Matrix and not rhs.rows and type(tg[0]) is Index and not tg[0].brace:
@@ -5630,6 +5921,25 @@ class Interpreter:
         if t is Unparsed:
             raise Unsupported(f"cannot parse: {s.why}", "syntax")
         raise Unsupported(f"statement {t.__name__}")
+
+    def _expand_cs_targets(self, tg, sc):
+        """``[s.a] = ...`` / ``[s(idx).a] = ...`` of a struct array: one target ``s(k).a`` per element."""
+        out = []
+        for x in tg:
+            if type(x) is Field:
+                b = x.base
+                root = b if type(b) is Id else (b.base if type(b) is Index and not b.brace and type(b.base) is Id else None)
+                if root is not None:
+                    cur = self.getvar(sc, root.name)
+                    if type(cur) is StructArray:
+                        pos = _sa_positions(cur.shape)
+                        if b is not root:
+                            pos = _index_arr(pos, self.index_args(cur, b.args, sc), keep=True)
+                        for q in pos.ravel(order="F"):
+                            out.append(Field(Index(root, [Num(_F(q))], False), x.name, x.dyn))
+                        continue
+            out.append(x)
+        return out
 
     def command(self, s, sc):
         name, args = s.name, s.args.split()
@@ -5741,7 +6051,10 @@ class Interpreter:
             return assign_index(cur, args, value)
         if (cur is None or isinstance(cur, Struct)) and all(type(x) in _SCALT and x == 1 for x in args):
             return self._assign_chain(cur, chain, i + 1, value, sc)
-        raise Unsupported("struct arrays")
+        if type(chain[i + 1]) is Field and (cur is None or type(cur) in (Struct, StructArray)
+                                            or (isinstance(cur, np.ndarray) and cur.size == 0)):
+            return sa_assign_field_elem(cur, args, None, lambda el: self._assign_chain(el, chain, i + 1, value, sc))
+        raise Unsupported("indexed assignment into a value that is not a struct array")
 
 
 Interpreter._ev = {Num: Interpreter._num, Str: Interpreter._strn, Id: Interpreter._id, End: Interpreter._end,
@@ -8371,9 +8684,70 @@ def _struct2cell(I, a, nout):
         vals = [s.get_field(n) for n in names]
     elif isinstance(s, Struct):
         names, vals = list(s), list(s.values())
+    elif type(s) is StructArray:
+        raise Unsupported("struct2cell of a struct array (an N-d cell array)", "function")
     else:
         raise MatlabError("struct2cell: argument must be of type structure")
     return Cell(vals, (len(vals), 1))
+
+
+@bi("cell2struct")
+def _cell2struct(I, a, nout):
+    """Octave's cell2struct(c, fields, dim) for a 2-D cell."""
+    if len(a) < 2 or len(a) > 3:
+        raise MatlabError("Invalid call to cell2struct")
+    c, f = a[0], a[1]
+    dim = 1 if len(a) == 2 else as_index_int(a[2], "cell2struct: DIM")
+    if not isinstance(c, Cell):
+        raise MatlabError("cell2struct: argument CELL must be of type cell array")
+    if isinstance(f, str):
+        fn = [f]
+    elif isinstance(f, Cell) and all(isinstance(x, str) for x in f.items):
+        fn = list(f.items)
+    else:
+        raise Unsupported("cell2struct with field names that are not a cellstr or a char row", "function")
+    if dim not in (1, 2):
+        raise Unsupported("cell2struct along a dimension above 2", "function")
+    if len(c.shape) != 2:
+        raise Unsupported("cell2struct of an N-d cell", "function")
+    nr, nc = c.shape
+    if (nr, nc)[dim - 1] != len(fn):
+        raise MatlabError("cell2struct: number of FIELDS does not match dimension")
+    if len(set(fn)) != len(fn):
+        raise Unsupported("cell2struct with repeated field names", "function")
+    other = (nc if dim == 1 else nr)
+    shape = (other, 1)
+    elems = []
+    for q in range(other):
+        e = Struct()
+        for k, name in enumerate(fn):
+            e[name] = c.items[k + q * nr] if dim == 1 else c.items[q + k * nr]
+        elems.append(e)
+    return struct_array(shape, elems, fn)
+
+
+@bi("orderfields")
+def _orderfields(I, a, nout):
+    if len(a) != 1:
+        raise Unsupported("orderfields with a second argument", "function")
+    s = a[0]
+    if type(s) is Struct:
+        return Struct((k, s[k]) for k in sorted(s))
+    if type(s) is StructArray:
+        fields = sorted(s.fields)
+        return StructArray(s.shape, [Struct((f, e[f]) for f in fields) for e in s.elems], fields)
+    raise MatlabError("orderfields: argument must be a structure")
+
+
+@bi("numfields")
+def _numfields(I, a, nout):
+    _nargs(a, 1, 1, "numfields")
+    s = a[0]
+    if type(s) is Struct:
+        return _F(len(s))
+    if type(s) is StructArray:
+        return _F(len(s.fields))
+    return _F(0)
 
 
 @bi("cell2mat")

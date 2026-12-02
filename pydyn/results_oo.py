@@ -904,7 +904,7 @@ class CommandsMixin:
                                     endogenize_id=row(d["endogenize_id"] if d else [], True),
                                     values=row(d["values"] if d else []),
                                     learnt_in=row(d["learnt_in"] if d else [])))
-        return _ml.StructGrid((T, T), elems, "oo_.pfwee.controlled_paths_by_period is a struct array")
+        return _ml.StructGrid((T, T), elems)
 
     def pfwee_setup(self):
         R = _R()

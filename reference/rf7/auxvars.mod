@@ -1,0 +1,17 @@
+var y c k x z;
+varexo e;
+parameters bet;
+bet = 0.95;
+model;
+y = c + k(+1) - 0.9*k(-2);
+c(+2) = bet*c(+1) + 0.1*y;
+k = 0.8*k(-1) + e;
+x = log(y(-1)) + 0.1*x(-1);
+z = diff(x) + 0.5*z(-1);
+end;
+initval;
+y = 1; c = 1; k = 1; x = 0; z = 0; e = 0;
+end;
+shocks;
+var e; stderr 0.01;
+end;

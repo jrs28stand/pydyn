@@ -18,7 +18,7 @@ from pydyn.results_m import known_missing
 from pydyn.matlab import Cell, Struct, Tainted, Unsupported
 from pydyn.dseries import DSeries
 from pydyn.submodels import StructArray as SubStructArray
-from pydyn.results_post import StructArray
+from pydyn.matlab import StructArray as CoreStructArray
 
 REF = Path(__file__).resolve().parent.parent / "reference" / "oo"
 CASES = ["rbc_oo", "rbc_oo_o2", "rbc_oo_o3", "rbc_oo_pf", "rbc_oo_loop", "rbc_oo_pfloop",
@@ -45,7 +45,7 @@ TOL = {"est_mode4": 1e-3, "est_nm7": 1e-5, "est_ml": 5e-2, "osr1": 5e-3, "est_mh
        "osr_ad_oo": 1e-6}
 
 # Fields that are wall-clock time or a dseries object, or that pydyn refuses (see the test below).
-SKIP = {"oo_.time", "oo_.initval_series", "M_.aux_vars"}
+SKIP = {"oo_.time", "oo_.initval_series"}
 REFUSED = {"oo_.dr.fuu", "oo_.dr.g_0", "oo_.dr.g_1", "oo_.dr.g_2", "oo_.dr.g_3", "oo_.dr.pruning",
            "oo_.dr.restrict_var_list", "oo_.dr.restrict_columns",
            "oo_.posterior.optimization.optimization_info", "oo_.occbin.simul.regime_history",
@@ -58,11 +58,11 @@ REFUSED = {"oo_.dr.fuu", "oo_.dr.g_0", "oo_.dr.g_1", "oo_.dr.g_2", "oo_.dr.g_3",
 def _diff(ref, ours, path, out, tol):
     if path in SKIP:
         return
-    if isinstance(ours, StructArray):                  # a struct array (oo_.convergence.geweke): element by element
-        if not (isinstance(ref, np.ndarray) and ref.dtype.names) or ref.size != len(ours.items):
+    if isinstance(ours, CoreStructArray):               # a struct array (oo_.convergence.geweke): element by element
+        if not (isinstance(ref, np.ndarray) and ref.dtype.names) or ref.size != len(ours.elems):
             out.append((path, "struct array size"))
             return
-        for k, item in enumerate(ours.items):
+        for k, item in enumerate(ours.elems):
             _diff(ref.ravel(order="F")[k:k + 1], item, f"{path}({k + 1})", out, tol)
         return
     if isinstance(ours, SubStructArray):                 # M_.pac.*.growth_linear_comb, ...: a struct array

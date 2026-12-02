@@ -1,0 +1,273 @@
+s = struct('a', {1,2,3}); r = size(s);
+%%
+s = struct('a', {1,2,3}); r = [s.a];
+%%
+s = struct('a', {1,2,3}, 'b', 'x'); r = [numel(s), double(s(2).b)];
+%%
+s = struct('a', {}); r = size(s);
+%%
+s = struct('a', {}); r = [isempty(s), isfield(s, 'a'), numel(s)];
+%%
+s = struct('a', {}); r = [s.a];
+%%
+s = struct('a', {{1,2}}); r = size(s);
+%%
+s = struct('a', {1,2}, 'b', {3,4,5}); r = 1;
+%%
+s = struct('a', {1,2}, 'b', {3}); r = [s.b];
+%%
+s = struct('a', {1,2}, 'b', 7); r = [s.b];
+%%
+clear s; s(3).a = 5; r = size(s);
+%%
+clear s; s(3).a = 5; r = [isempty(s(1).a), isempty(s(2).a), s(3).a];
+%%
+clear s; s(2).x = 1; s(2).y = 2; r = [size(s), isempty(s(1).x), isfield(s,'y')];
+%%
+s = struct('a',1); s(2).a = 2; r = [s.a];
+%%
+s = struct('a',1); s(2).b = 2; r = [numel(s), isempty(s(1).b), isempty(s(2).a), isfield(s, 'b')];
+%%
+s = struct('a',{1,2,3}); t = s(2:3); r = [t.a];
+%%
+s = struct('a',{1,2,3}); t = s([true false true]); r = [t.a];
+%%
+s = struct('a',{1,2,3}); r = s(end).a;
+%%
+s = struct('a',{1,2,3}); s(end+1).a = 9; r = [s.a];
+%%
+s = struct('a',{1,2,3}); s(2) = []; r = [s.a];
+%%
+s = struct('a',{1,2,3}); s([1 3]) = []; r = [s.a];
+%%
+s = struct('a',{1,2,3}); s(2) = struct('a', 20); r = [s.a];
+%%
+s = struct('a',{1,2,3}); s(5) = struct('a', 20); r = [numel(s) isempty(s(4).a) s(5).a];
+%%
+s = struct('a',{1,2,3}); s(2) = struct('b', 20); r = 1;
+%%
+s = struct('a',{1,2,3}); r = cellfun(@(x) x*2, {s.a});
+%%
+s = struct('a',{1,2,3}); r = arrayfun(@(x) x.a*2, s);
+%%
+s = struct('a',{1,2,3}); r = [s(2:3).a];
+%%
+s = struct('a',{1,2,3}); c = {s.a}; r = size(c);
+%%
+s = struct('a',{1,2,3}); x = s.a; r = 1;
+%%
+s = struct('a',{1,2,3}); r = max([s.a]);
+%%
+s = struct('a',{[1 2],[3 4 5]}); r = [s.a];
+%%
+s = struct('a',{[1 2],[3 4 5]}); r = s(2).a(3);
+%%
+s = struct('a',{[1 2],[3 4 5]}); s(2).a(2) = 40; r = s(2).a;
+%%
+s = struct('a',{1,2}); s(2).a(3) = 7; r = s(2).a;
+%%
+s = struct('a',{1,2}); r = isfield(s, 'a') + 2*isfield(s,'b');
+%%
+s = struct('a',{1,2}); r = numel(fieldnames(s));
+%%
+s = struct('a',{1,2}); r = [isstruct(s), isstruct(s(1)), isstruct(5)];
+%%
+s = struct('a',{1,2,3}); r = [isrow(s), iscolumn(s), isvector(s), isscalar(s), ndims(s), length(s)];
+%%
+s = struct('a',{1;2;3}); r = size(s);
+%%
+s = struct('a',{1,2;3,4}); r = [s(2,1).a s(1,2).a s(2).a s(3).a];
+%%
+s = struct('a',{1,2;3,4}); s(3,1).a = 5; r = size(s);
+%%
+s = struct('a',{1,2;3,4}); r = size(s(:,1));
+%%
+s = struct('a',{1,2;3,4}); r = [s(:).a];
+%%
+s = struct('a',{1,2;3,4}); r = [s(2,:).a];
+%%
+s = struct('a', {1,2,3}); r = 0; for e = s, r = r + e.a; end
+%%
+s = struct('a', {1,2,3}); r = numel(s(1));
+%%
+s = struct('a',{1,2,3}); t = [s(1), s(3)]; r = [t.a];
+%%
+s = struct('a',1); t = struct('a',2); u = [s t]; r = [u.a];
+%%
+s = struct('a',1); t = struct('a',2); u = [s; t]; r = size(u);
+%%
+s = struct('a',1); t = struct('b',2); u = [s t]; r = 1;
+%%
+s = struct('a',1,'b',2); t = struct('b',3,'a',4); u = [s t]; r = [u.a u.b];
+%%
+u = [struct('a',{}), struct('a',1)]; r = numel(u);
+%%
+s = struct('a',{1,2,3}); r = isequal(s, s);
+%%
+s = struct('a',{1,2,3}); t = s; t(2).a = 5; r = [isequal(s,t) s(2).a t(2).a];
+%%
+s = struct('a',{1,2}); c = struct2cell(s); r = size(c);
+%%
+c = {1,2;3,4}; s = cell2struct(c, {'a','b'}, 1); r = size(s);
+%%
+c = {1,2;3,4}; s = cell2struct(c, {'a','b'}, 2); r = [size(s) s(2).a s(2).b];
+%%
+s = struct('a',{1,2,3}); s = rmfield(s,'a'); r = [size(s) numel(fieldnames(s))];
+%%
+s = struct(); r = size(s);
+%%
+x = struct('a',{1,2}); x(2).a = []; r = isempty(x(2).a);
+%%
+s = repmat(struct('a',1), 1, 3); r = size(s);
+%%
+s = repmat(struct('a',1), 1, 3); s(2).a = 5; r = [s.a];
+%%
+s = struct('a',{1,2,3}); [s.a] = deal(0); r = [s.a];
+%%
+s = struct('a',{1,2,3}); [s(1:2).a] = deal(7, 8); r = [s.a];
+%%
+clear s; s(1).n = 'x'; s(2).n = 'yy'; r = double([s.n]);
+%%
+clear s; s(1).n = 'x'; s(2).n = 'yy'; c = {s.n}; r = double(c{2});
+%%
+s = struct('a',{1,2,3}); s(2).a = 'q'; r = double(s(2).a);
+%%
+s = struct('c', {{1,2}}); r = numel(s.c);
+%%
+s = struct('a',{1,2,3}); r = numel(find([s.a] > 1));
+%%
+s = struct('a',{1,2,3}); idx = find([s.a] == 2); r = s(idx).a;
+%%
+clear s; s(1).type = 0; s(2).type = 1; s(2).oi = 13; s(2).ol = -1; r = find([s.type]==1 & cellfun(@(x) isequal(x,13), {s.oi}) & cellfun(@(x) isequal(x,-1), {s.ol}));
+%%
+clear s; s(1).type = 0; s(2).type = 1; s(2).oi = 13; r = [numel(fieldnames(s)), size(s)];
+%%
+s = struct('a',{1,2,3}); r = s(logical([0 1 0])).a;
+%%
+clear s; s(2).a.b = 3; r = [isempty(s(1).a), s(2).a.b];
+%%
+clear s; s.a(2).b = 5; r = size(s.a);
+%%
+clear s; s.a(2).b = 5; s.a(1).b = 4; r = [s.a.b];
+%%
+s = struct('a',{1,2,3}); r = numel(s(:));
+%%
+s = struct('a',{1,2,3}); t = s'; r = size(t);
+%%
+s = struct('a',{1,2,3}); t = s(:); r = size(t);
+%%
+s = struct('a', {}); s(1).a = 3; r = [numel(s) s.a];
+%%
+s = []; s(1).a = 3; r = s.a;
+%%
+s = []; s(2).a = 3; r = size(s);
+%%
+x = 5; x(2).a = 3; r = 1;
+%%
+s = struct('a',{1,2,3}); r = isempty(s(2:1));
+%%
+s = struct('a',{1,2,3}); t = s(2:1); r = size(t);
+%%
+s = struct('a',{1,2,3}); r = [s(2:1).a]; r = size(r);
+%%
+s = struct('a',{1,2,3}); r = s(4).a;
+%%
+s = struct('a',{1,2,3}); r = s(0).a;
+%%
+s = struct('a',{1,2,3}); r = s(1.5).a;
+%%
+s = struct('a',{1,2,3}); r = s(2).b;
+%%
+s = struct('a',{1,2,3}); s(2:3).a = 5; r = 1;
+%%
+s = struct('a',{1,2,3}); r = s(1,2).a;
+%%
+s = struct('a',{1,2,3}); r = s(1,2,1).a;
+%%
+s = struct('a',{1,2,3}); r = [s.a] * 2; r = r + numel(s);
+%%
+s = struct('a',{1,2,3}); t = s; t(2).a = 10; r = [s(2).a, t(2).a];
+%%
+s = struct('a',{1,2,3}); f = @(q) q(2).a; r = f(s);
+%%
+s = struct('a',{1,2,3}); r = numel(struct2cell(s(1)));
+%%
+s = struct('a',{1,2,3}); r = [isfield(s, {'a','b'}), 5];
+%%
+s = struct('a',{1,2,3}, 'b', {4,5,6}); t = orderfields(s); r = [t(3).a t(3).b];
+%%
+c = {1,2,3}; r = [c{:}];
+%%
+c = {1,2,3}; r = size({c{:}, 4});
+%%
+c = {[1 2],[3]}; r = [c{:}; c{:}] ;
+%%
+c = {1,2,3}; r = numel({c{:}});
+%%
+c = {}; r = size([c{:}]);
+%%
+c = {1,2,3}; r = size([c{2:3}]);
+%%
+c = {1,2,3}; x = {c{2:3}}; r = size(x);
+%%
+s = struct('a',{1,2,3}); r = [s([1 3]).a];
+%%
+s = struct('a',{1,2,3}); r = sum([s.a]) + prod([s(2:3).a]);
+%%
+s = struct('a',{{1,2},{3}}); r = numel([s.a]);
+%%
+s = struct('a',{'p','qq'}); r = cellfun(@numel, {s.a});
+%%
+s = struct('a',{'p','qq'}); r = cellfun('length', {s.a});
+%%
+s = struct('a',{'p','qq'}); r = numel(arrayfun(@(x) x, s));
+%%
+s = struct('a',{1,2,3}); r = arrayfun(@(x) x.a, s(2:3));
+%%
+s = struct('a',{1,2,3}); t = arrayfun(@(x) struct('b', x.a*2), s); r = [t.b];
+%%
+s = struct('a',{1,2,3}); r = size(arrayfun(@(x) {x.a}, s, 'UniformOutput', false));
+%%
+s = struct('a',{1,2,3}); r = [numel(s), size(s,1), size(s,2), size(s,3)];
+%%
+s = struct('a',{1,2,3}); r = columns(s) + rows(s);
+%%
+s = struct('a',{1,2,3}); s(2).a = []; r = numel([s.a]);
+%%
+s = struct('a',{1,2,3}); t = struct('a',{4,5}); u = [s, t]; r = [u.a];
+%%
+s = struct('a',{1,2,3}); t = struct('a',{4,5}); u = [s; t]; r = 1;
+%%
+s = struct('a',{1,2,3}); r = isempty(s);
+%%
+s = struct('a',{1,2,3}); r = [s.a](2);
+%%
+s(2) = struct('a', 1); r = size(s);
+%%
+clear s; s(2) = struct('a', 1); r = [size(s) isempty(s(1).a)];
+%%
+clear s; s(3) = struct('a', 1, 'b', 2); r = [size(s) isempty(s(1).b) s(3).b];
+%%
+clear s; s(1,3).q = 1; r = size(s);
+%%
+clear s; s(2,2).q = 1; r = size(s);
+%%
+s = struct('a',{1,2,3}); s(2).c.d = 4; r = [isempty(s(1).c) s(2).c.d];
+%%
+s = struct('a',{1,2,3}); r = [s.a](end);
+%%
+s = struct('a',{1,2,3}); q = numel(s); s(q+1) = s(1); r = [s.a];
+%%
+s = struct('a',{1,2,3}); s(2) = s(3); r = [s.a];
+%%
+s = struct('a',{1,2,3}); s(1:2) = s(2:3); r = [s.a];
+%%
+s = struct('a',{1,2,3}); s(1:2) = struct('a', 9); r = [s.a];
+%%
+s = struct('a',{1,2,3}); s(:) = []; r = size(s);
+%%
+s = struct('a',{1,2,3}); s(logical([1 0 1])) = []; r = [s.a];
+%%
+s = struct('a',{1,2,3}); r = class(s);
+%%
+s = struct('a',{1,2,3}); r = [ischar(s) iscell(s) isnumeric(s) isa(s,'struct') isreal(5)];

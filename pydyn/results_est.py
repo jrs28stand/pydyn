@@ -293,7 +293,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 d["regime" + suf] = np.array([[bool(x) for x in reg]], dtype=bool)
                 d["regimestart" + suf] = np.array([[float(x) for x in start]], float)
             elems.append(d)
-        return _ml.StructGrid((1, len(elems)), elems, f"{name} is a struct array")
+        return _ml.StructGrid((1, len(elems)), elems)
 
     def _store_smoother_results(self, res, nk_filtered, calib=False):
         """store_smoother_results.m, and for the OccBin smoother what dynare_estimation_1.m (estimation) or evaluate_smoother.m
