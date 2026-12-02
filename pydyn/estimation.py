@@ -1864,9 +1864,17 @@ class Estimation:
                           for e in self._trend_expr])
         first = int(self.options["first_obs"])
         add = np.outer(coeff, np.arange(first, first + nobs))
-        if self.options["prefilter"]:
-            add = add - add.mean(axis=1, keepdims=True)
+        if self.options["prefilter"]:                 # bsxfun(@minus, trend_addition, mean(trend_addition, 2))
+            add = add - (np.cumsum(add, axis=1)[:, -1:] / nobs if nobs else 0.0)
         return add
+
+    def _observed(self, const, params):
+        """``Y = transpose(dataset_.data) - trend`` of ``dsge_likelihood.m`` with ``trend = repmat(constant, 1, nobs) +
+        trend_addition`` (the constant and the trend added first, then subtracted from the data, as Dynare rounds)."""
+        trend = self._trend(params, self.nobs)
+        if trend is None:
+            return self.data.T - np.asarray(const, float)[:, None]
+        return self.data.T - (np.asarray(const, float)[:, None] + trend)
 
     def _setup_data(self, data):
         o = self.options
@@ -1964,10 +1972,7 @@ class Estimation:
         const = ys[self._obs_decl]
         if o["loglinear"]:
             const = _rl.log(const)
-        Y = self.data.T - const[:, None]
-        trend = self._trend(params, self.nobs)
-        if trend is not None:
-            Y = Y - trend
+        Y = self._observed(const, params)
         if o["conditional_likelihood"]:
             return self._conditional_minus_loglik(T, R, Q, Hm, z, Y, pre=int(o["presample"]), return_lik=return_lik)
         exact = _rl.exact()
@@ -2283,10 +2288,7 @@ class Estimation:
         T, R, Q = ss["T"], ss["R"], ss["Q"]
         Pstar = kalman.lyapunov_symm(T, R @ Q @ R.T, self.options["qz_criterium"],
                                      self.options["lyapunov_complex_threshold"])
-        Y = self.data.T - ss["constant"][:, None]
-        trend = self._trend(ss["params"], self.nobs)
-        if trend is not None:
-            Y = Y - trend
+        Y = self._observed(ss["constant"], ss["params"])
         return lnpriormom(Y[:, self._no_more_missing:], Pstar, ss["z"], ss["H"])
 
     def objective(self, theta, bounds=None):
@@ -3116,10 +3118,7 @@ class Estimation:
         m = self.model
         ss = self.state_space(theta)
         G, Hs, Q = ss["G"], ss["Hfull"], ss["Q"]
-        Y = self.data.T - ss["constant"][:, None]
-        trend = self._trend(ss["params"], self.nobs)
-        if trend is not None:
-            Y = Y - trend
+        Y = self._observed(ss["constant"], ss["params"])
         P = kalman.lyapunov_symm(G, Hs @ Q @ Hs.T, self.options["qz_criterium"],
                                  self.options["lyapunov_complex_threshold"])
         res = kalman.kalman_smoother(Y, np.zeros(m.n_endo), P, G, Hs, Q, ss["H"], self._obs_decl,
