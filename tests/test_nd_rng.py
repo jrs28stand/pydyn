@@ -50,7 +50,7 @@ def test_random_numbers_are_refused_where_dynare_draws_at_each_call(tmp_path):
     with pytest.raises(M.Unsupported, match="global stream"):
         fn(1.0)
     with pytest.raises(M.Unsupported):
-        M.run("rand('seed', 3);")
+        M.run("rand('seed', 'reset');")
     with pytest.raises(M.Unsupported):
         M.run("x = gamrnd(1, 1);")
 

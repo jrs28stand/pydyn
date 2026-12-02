@@ -2548,6 +2548,20 @@ def _rand_dims(name, a):
     return _dims(a, name, nd=True)
 
 
+def _draw(R, attr, n, name="rand"):
+    """n uniforms (attr 'u') or normals ('n') from the generators Octave currently uses: the old RANLIB ones
+    after rand('seed', s) (single precision; refused when this distribution's generator was never seeded,
+    which Octave leaves to the clock), else the Mersenne Twister."""
+    if R.old:
+        R.rl.setcgn(1 if attr == "u" else 2)
+        if not R.rl.seeded():
+            raise Unsupported(f"{name} with Octave's old generators before this distribution's generator was "
+                              "seeded (Octave seeds it from the clock)", "random")
+        return R.rl.uniforms(n) if attr == "u" else R.rl.normals(n)
+    st = getattr(R, attr)
+    return st.uniforms(n) if attr == "u" else st.normals(n)
+
+
 def _randfun(name, attr):
     def f(I, a, nout):
         R = I.get_rng()
@@ -2559,16 +2573,35 @@ def _randfun(name, attr):
                 if len(a) > 2:
                     raise MatlabError(f"{name}: wrong number of arguments")
                 setattr(R, attr, _mt_stream(a[1]))
+                R.old = False                      # oct-rand.cc do_state: back to the Mersenne Twister
                 return []
             if key == "seed":
-                raise Unsupported(f"{name}('seed'): Octave's old generator is not reproduced", "random")
+                # rand::seed: the old RANLIB generators (oct-rand.cc do_seed); setting the seed switches ALL
+                # distributions to them until a 'state' call, querying it does not.  The generator of this
+                # distribution is the current one (setcgn) and holds the seed.
+                R.rl.setcgn(1 if attr == "u" else 2)
+                if len(a) == 1:
+                    if not R.rl.seeded():
+                        raise Unsupported(f"{name}('seed') before the old generator was seeded: Octave seeds it from "
+                                          "the clock", "random")
+                    return ret(np.array([[R.rl.getsd_double()]]))
+                if len(a) > 2:
+                    raise MatlabError(f"{name}: wrong number of arguments")
+                x = a[1]
+                if isinstance(x, str) and x == "reset":
+                    raise Unsupported(f"{name}('seed', 'reset'): Octave seeds the old generators from the clock",
+                                      "random")
+                if not (is_num(x) and _class(x) == "double" and arrn(x).size == 1 and np.isreal(arrn(x)).all()):
+                    raise MatlabError(f"{name}: seed must be a real scalar")
+                R.old = True
+                R.rl.seed_from_double(float(arrn(x).ravel()[0]))
+                return []
             raise MatlabError(f"{name}: unrecognized string argument")
         dims = _rand_dims(name, a)
         n = int(np.prod(dims, dtype=np.int64))
         if n == 0:
             return np.zeros(dims)
-        st = getattr(R, attr)
-        v = st.uniforms(n) if attr == "u" else st.normals(n)
+        v = _draw(R, attr, n, name)
         return ret(v.reshape(dims, order="F"))
     BUILTINS[name] = f
 
@@ -2627,10 +2660,10 @@ def _randi(I, a, nout):
     rng_ = (imax - imin) + 1
     K = math.floor((fm + 1) / rng_)
     p = (K * rng_) / (fm + 1)
-    st = I.get_rng().u
+    R_ = I.get_rng()
     while True:
         M = math.ceil(N / p + 10 * math.sqrt(N / p - N))
-        r_prim = np.floor(st.uniforms(M) * (fm + 1)) if M > 0 else np.zeros(0)
+        r_prim = np.floor(_draw(R_, "u", M, "randi") * (fm + 1)) if M > 0 else np.zeros(0)
         r_prim = r_prim[r_prim < K * rng_]
         if r_prim.size >= N:
             break
@@ -2654,6 +2687,8 @@ def _randperm(I, a, nout):
         raise Unsupported(f"array with more than {MAX_ELEMENTS} elements")
     if m == 0:
         return np.zeros((1, 0))
+    if I.get_rng().old:
+        raise Unsupported("randperm after rand('seed', ...) (Octave's old generators)", "random")
     p = I.get_rng().randperm(n, m)
     return ret((np.asarray(p, float) + 1.0).reshape(1, -1))
 
@@ -2691,6 +2726,7 @@ def dynare_seed(I, a):
     I.rng_unknown = None                 # both generators get a known state
     R = I.get_rng()
     R.u, R.n = _mt_stream(_F(seed)), _mt_stream(_F(seed))
+    R.old = False
     return seed
 
 
@@ -2751,6 +2787,7 @@ def _rng_fn(I, a, nout):
     I.rng_unknown = None                 # both generators get a known state
     R = I.get_rng()
     R.u, R.n = u, n
+    R.old = False
     return cur if nout > 0 else []
 
 
