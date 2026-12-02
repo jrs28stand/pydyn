@@ -488,6 +488,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self._refuse_unfaithful_smoother()
         if not m.estimated_entries():
             return self._estimation_without_parameters(st)
+        if self.opt("posterior_sampler_options.posterior_sampling_method", None) == "online":
+            raise R.ResultsError("estimation: posterior_sampling_method='online' (the Liu & West filter of "
+                                 "online_auxiliary_filter.m) is not implemented by pydyn.dynare()")
         smc = self.opt("posterior_sampler_options.posterior_sampling_method", None) in ("hssmc", "dsmh")
         if smc and self.opt("mode_file", None):
             raise R.ResultsError("estimation: mode_file with an SMC sampler is not supported by pydyn.dynare()")
