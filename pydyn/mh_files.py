@@ -905,7 +905,8 @@ def write_posterior_draws(sess, est, params, make_rules):
         if info == 2:
             if linee - 1 >= cell.shape[0]:
                 cell = np.vstack([cell, blank(linee - cell.shape[0])])
-            cell[linee - 1, 1] = {k: R._to_mat_file(v, "dr") for k, v in rules[i].items()}
+            cell[linee - 1, 1] = {k: (v.copy() if isinstance(v, np.ndarray) and v.dtype.kind == "c" else R._to_mat_file(v, "dr"))
+                                    for k, v in rules[i].items()}
         if (fnum < nfiles and linee == per_file) or (fnum <= nfiles and i == size - 1):
             linee = 0
             store.save(store.dir / f"{store.model}_posterior_draws{fnum}.mat", {"pdraws": cell, "estim_params_": ep})
