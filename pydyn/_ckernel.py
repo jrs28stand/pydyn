@@ -103,6 +103,10 @@ def lib():
     L.pydyn_set_blas.restype = None
     L.pydyn_set_blas.argtypes = [_vp] * 5
     L.pydyn_set_blas(*[ctypes.cast(getattr(B, s), _vp) for s in _BLAS])
+    L.pydyn_simult2_cov.restype = None
+    L.pydyn_simult2_cov.argtypes = [_i] * 4 + [_vp] * 9 + [_i, _i, _vp, _vp]
+    L.pydyn_lssi2.restype = None
+    L.pydyn_lssi2.argtypes = [_i] * 4 + [_vp] * 12
     L.pydyn_lyap_loop.restype = _i
     L.pydyn_lyap_loop.argtypes = [_i, _vp, _vp, _vp, _d]
     L.pydyn_lyap_set_lapack.restype = None
@@ -294,3 +298,52 @@ def lyap_loop(T, B, cthr):
     X = np.zeros((n, n), order="F")
     st = L.pydyn_lyap_loop(n, Tf.ctypes.data, Bf.ctypes.data, X.ctypes.data, float(cthr))
     return None if st else X
+
+
+def lssi2(yhat, epsilon, ghx, ghu, constant, ghxx, ghuu, ghxu, yhat_=None, ss=None):
+    """Dynare's local_state_space_iteration_2 MEX, loop for loop (``_ckernels/kalman.c``): ``y`` or ``(y, y_)``; None
+    without the compiled kernels."""
+    L = lib()
+    if L is None:
+        return None
+    F = lambda a: np.asfortranarray(np.asarray(a, float))           # noqa: E731
+    yhat, epsilon, ghx, ghu, ghxx, ghuu, ghxu = (F(a) for a in (yhat, epsilon, ghx, ghu, ghxx, ghuu, ghxu))
+    constant = np.ascontiguousarray(np.asarray(constant, float).ravel())
+    m, n = ghx.shape
+    q, s = epsilon.shape
+    if yhat.shape != (n, s) or ghu.shape != (m, q) or ghxx.shape != (m, n * n) or ghuu.shape != (m, q * q) \
+            or ghxu.shape != (m, n * q):
+        return None
+    y = np.empty((m, s), order="F")
+    if yhat_ is None:
+        L.pydyn_lssi2(m, n, q, s, yhat.ctypes.data, None, epsilon.ctypes.data, ghx.ctypes.data, ghu.ctypes.data,
+                      constant.ctypes.data, ghxx.ctypes.data, ghuu.ctypes.data, ghxu.ctypes.data, None, y.ctypes.data, None)
+        return y
+    yhat_ = F(yhat_)
+    ss = np.ascontiguousarray(np.asarray(ss, float).ravel())
+    y_ = np.empty((m, s), order="F")
+    L.pydyn_lssi2(m, n, q, s, yhat.ctypes.data, yhat_.ctypes.data, epsilon.ctypes.data, ghx.ctypes.data, ghu.ctypes.data,
+                  constant.ctypes.data, ghxx.ctypes.data, ghuu.ctypes.data, ghxu.ctypes.data, ss.ctypes.data, y.ctypes.data,
+                  y_.ctypes.data)
+    return y, y_
+
+
+def simult2_cov(ghx, ghu, ghxx, ghuu, ghxu, cst, ys, y0, ex, pruning, first, last):
+    """simult_.m at order 2 for the state variables and cov of the path's columns first..last (0-based, column 0 = y0),
+    in Octave's arithmetic (``_ckernels/kalman.c``): ``(cov, path)``, or None without the kernels."""
+    L = lib()
+    if L is None:
+        return None
+    F = lambda a: np.asfortranarray(np.asarray(a, float))           # noqa: E731
+    ghx, ghu, ex = F(ghx), F(ghu), F(ex)
+    hxx, huu, ghxu = F(0.5 * np.asarray(ghxx, float)), F(0.5 * np.asarray(ghuu, float)), F(ghxu)
+    C = lambda a: np.ascontiguousarray(np.asarray(a, float).ravel())   # noqa: E731
+    cst, ys, y0 = C(cst), C(ys), C(y0)
+    ns, q = ghu.shape
+    periods = ex.shape[0]
+    cov = np.empty((ns, ns), order="F")
+    path = np.empty((ns, periods + 1), order="F")
+    L.pydyn_simult2_cov(ns, q, periods, int(bool(pruning)), ghx.ctypes.data, ghu.ctypes.data, hxx.ctypes.data,
+                        huu.ctypes.data, ghxu.ctypes.data, cst.ctypes.data, ys.ctypes.data, y0.ctypes.data, ex.ctypes.data,
+                        int(first), int(last), cov.ctypes.data, path.ctypes.data)
+    return cov, path

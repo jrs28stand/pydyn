@@ -560,3 +560,138 @@ void pydyn_test_matmul(int64_t m, int64_t n, int64_t p, const double *A, int64_t
 {
     np_matmul(m, n, p, A, am, an, B, bn, bp, C);
 }
+
+/* ---------------------------------------------------------------------------------------------
+ * Dynare's local_state_space_iteration_2 MEX (mex/sources/local_state_space_iterations/local_state_space_iteration_2.cc,
+ * Copyright (C) 2010-2025 Dynare Team, GPL-3.0-or-later), loops of the build without USE_BLAS_AT_FIRST_ORDER, in the same
+ * order: y = constant + ghx yhat + ghu eps + 1/2 ghxx (yh1 (x) yh1) + 1/2 ghuu (eps (x) eps) + ghxu (yh1 (x) eps), the
+ * quadratic forms over the upper triangle (i <= j) only; with yhat1 (pruning) also y1 = ss + ghx yhat1 + ghu eps
+ * (the first q columns of ghx and ghu interleaved, as the MEX does).  All arrays column-major: yhat2, yhat1 n x s,
+ * eps q x s, ghx m x n, ghu m x q, ghxx m x n^2, ghuu m x q^2, ghxu m x nq, y2 and y1 m x s.  yhat1 = NULL: no pruning
+ * (the quadratic terms use yhat2). */
+void pydyn_lssi2(int m, int n, int q, int s, const double *yhat2, const double *yhat1, const double *eps,
+                 const double *ghx, const double *ghu, const double *constant, const double *ghxx, const double *ghuu,
+                 const double *ghxu, const double *ss, double *y2, double *y1)
+{
+    int nn = n * (n + 1) / 2, qq = q * (q + 1) / 2;
+    int *ii = (int *)malloc(sizeof(int) * 3 * (nn + qq + 2)), *jj = ii + 3 * (nn + 1);
+    for (int i = 0, index = 0, jndex = 0; i < n; i++) {
+        jndex += i;
+        for (int j = i; j < n; j++, index++, jndex++) { ii[3 * index] = i; ii[3 * index + 1] = j; ii[3 * index + 2] = jndex * m; }
+    }
+    for (int i = 0, index = 0, jndex = 0; i < q; i++) {
+        jndex += i;
+        for (int j = i; j < q; j++, index++, jndex++) { jj[3 * index] = i; jj[3 * index + 1] = j; jj[3 * index + 2] = jndex * m; }
+    }
+    const double *yq = yhat1 ? yhat1 : yhat2;
+    for (int particle = 0; particle < s; particle++) {
+        int p_ = particle * m, p__ = particle * n, p___ = particle * q;
+        for (int k = 0; k < m; k++) y2[p_ + k] = constant[k];
+        if (yhat1) for (int k = 0; k < m; k++) y1[p_ + k] = ss[k];
+        for (int variable = 0; variable < m; variable++) {
+            int v_ = variable + p_;
+            for (int column = 0, column_ = 0; column < n; column++, column_ += m)
+                y2[v_] += ghx[variable + column_] * yhat2[column + p__];
+            for (int column = 0, column_ = 0; column < q; column++, column_ += m)
+                y2[v_] += ghu[variable + column_] * eps[column + p___];
+            for (int i = 0; i < nn; i++) {
+                int i1 = p__ + ii[3 * i], i2 = p__ + ii[3 * i + 1];
+                if (i1 == i2) y2[v_] += .5 * ghxx[variable + ii[3 * i + 2]] * yq[i1] * yq[i1];
+                else y2[v_] += ghxx[variable + ii[3 * i + 2]] * yq[i1] * yq[i2];
+            }
+            for (int j = 0; j < qq; j++) {
+                int j1 = p___ + jj[3 * j], j2 = p___ + jj[3 * j + 1];
+                if (j1 == j2) y2[v_] += .5 * ghuu[variable + jj[3 * j + 2]] * eps[j1] * eps[j1];
+                else y2[v_] += ghuu[variable + jj[3 * j + 2]] * eps[j1] * eps[j2];
+            }
+            for (int v = p__, i = 0; v < p__ + n; v++)
+                for (int e = p___; e < p___ + q; e++, i += m)
+                    y2[v_] += ghxu[variable + i] * eps[e] * yq[v];
+            if (yhat1) {
+                for (int column = 0, column_ = 0; column < q; column++, column_ += m) {
+                    int i1 = variable + column_, i2 = column + p__, i3 = column + p___;
+                    y1[v_] += ghx[i1] * yhat1[i2];
+                    y1[v_] += ghu[i1] * eps[i3];
+                }
+                for (int column = q, column_ = q * m; column < n; column++, column_ += m)
+                    y1[v_] += ghx[variable + column_] * yhat1[column + p__];
+            }
+        }
+    }
+    free(ii);
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * simult_.m at order 2 (Dynare 7.2; pruned or not) for the state variables only (their rows do not depend on the other
+ * variables), with Octave's operators: ghx*yhat and ghu*eps as dgemv (sums from 0 in column order), the three
+ * A_times_B_kronecker_C terms as that MEX computes them (one dgemm per element of B, alpha = B(i), beta = 1: for i, for
+ * l, D += (B(i)*C(l))*A(:, i*mC + l)), the sum constant + ghx*yhat2 + ghu*eps + abc1 + abc2 + abc3 left to right; then
+ * cov of the periods first..last (0-based columns of the path, column 0 = y0): center by mean (column sums in order
+ * divided by the count), x'*x (dsyrk: sums from 0 in order) divided by count - 1.  Column-major inputs: ghx ns x ns,
+ * ghu ns x q, hghxx ns x ns^2 (already .5*ghxx), hghuu ns x q^2 (.5*ghuu), ghxu ns x ns*q, ex periods x q (the shocks
+ * of simult.m), ys/cst/y0 ns.  Output: cov ns x ns (column-major) and the path y (ns x (periods+1)) for the NaN/Inf
+ * checks. */
+static void akc(int m, int nb, int nc, const double *A, const double *B, const double *C, double *D)
+{
+    for (int r = 0; r < m; r++) D[r] = 0.0;
+    for (int i = 0; i < nb; i++) {
+        double alpha = B[i];
+        if (alpha == 0.0) continue;                 /* dgemm's quick return (alpha = 0, beta = 1) */
+        for (int l = 0; l < nc; l++) {
+            double temp = alpha * C[l];
+            const double *a = A + (size_t)(i * nc + l) * m;
+            for (int r = 0; r < m; r++) D[r] = D[r] + temp * a[r];
+        }
+    }
+}
+
+void pydyn_simult2_cov(int ns, int q, int periods, int pruning, const double *ghx, const double *ghu,
+                       const double *hghxx, const double *hghuu, const double *ghxu, const double *cst,
+                       const double *ys, const double *y0, const double *ex, int first, int last, double *cov,
+                       double *y)
+{
+    double *y1 = (double *)malloc(sizeof(double) * (7 * (size_t)ns + 2 * (size_t)q + 4));
+    double *yh1 = y1 + ns, *yh2 = yh1 + ns, *a1 = yh2 + ns, *a2 = a1 + ns, *a3 = a2 + ns, *t = a3 + ns, *e = t + ns;
+    for (int k = 0; k < ns; k++) { y[k] = y0[k]; y1[k] = y0[k]; }
+    for (int i = 1; i <= periods; i++) {
+        const double *yp = y + (size_t)(i - 1) * ns;
+        double *yc = y + (size_t)i * ns;
+        for (int k = 0; k < q; k++) e[k] = ex[(i - 1) + (size_t)k * periods];
+        for (int k = 0; k < ns; k++) { yh2[k] = yp[k] - ys[k]; yh1[k] = pruning ? y1[k] - ys[k] : yh2[k]; }
+        akc(ns, ns, ns, hghxx, yh1, yh1, a1);
+        akc(ns, q, q, hghuu, e, e, a2);
+        akc(ns, ns, q, ghxu, yh1, e, a3);
+        for (int r = 0; r < ns; r++) {
+            double gx = 0.0, gu = 0.0;
+            for (int c = 0; c < ns; c++) gx = gx + yh2[c] * ghx[r + (size_t)c * ns];
+            for (int c = 0; c < q; c++) gu = gu + e[c] * ghu[r + (size_t)c * ns];
+            yc[r] = ((((cst[r] + gx) + gu) + a1[r]) + a2[r]) + a3[r];
+        }
+        if (pruning)
+            for (int r = 0; r < ns; r++) {
+                double gx = 0.0, gu = 0.0;
+                for (int c = 0; c < ns; c++) gx = gx + yh1[c] * ghx[r + (size_t)c * ns];
+                for (int c = 0; c < q; c++) gu = gu + e[c] * ghu[r + (size_t)c * ns];
+                t[r] = (ys[r] + gx) + gu;
+            }
+        if (pruning) for (int r = 0; r < ns; r++) y1[r] = t[r];
+    }
+    /* cov(y(:, first:last)') */
+    int cnt = last - first + 1;
+    double *mu = (double *)malloc(sizeof(double) * (size_t)ns), *xc = (double *)malloc(sizeof(double) * (size_t)ns * cnt);
+    for (int r = 0; r < ns; r++) {
+        double s = 0.0;
+        for (int c = first; c <= last; c++) s = s + y[r + (size_t)c * ns];
+        mu[r] = s / cnt;
+        for (int c = first; c <= last; c++) xc[(c - first) + (size_t)r * cnt] = y[r + (size_t)c * ns] - mu[r];
+    }
+    for (int j = 0; j < ns; j++)
+        for (int i = 0; i <= j; i++) {
+            double s = 0.0;
+            for (int l = 0; l < cnt; l++) s = s + xc[l + (size_t)i * cnt] * xc[l + (size_t)j * cnt];
+            cov[i + (size_t)j * ns] = s;
+        }
+    for (int j = 0; j < ns; j++) for (int i = j + 1; i < ns; i++) cov[i + (size_t)j * ns] = cov[j + (size_t)i * ns];
+    for (size_t k = 0; k < (size_t)ns * ns; k++) cov[k] = cov[k] / (cnt - 1);
+    free(y1); free(mu); free(xc);
+}

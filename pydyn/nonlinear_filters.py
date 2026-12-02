@@ -43,6 +43,8 @@ from __future__ import annotations
 import warnings
 from dataclasses import dataclass
 
+import math
+
 import numpy as np
 from scipy import linalg
 from scipy.special import gammaln
@@ -123,6 +125,12 @@ def _kron_cols(a, b):
 def local_state_space_iteration_2(yhat, epsilon, ghx, ghu, constant, ghxx, ghuu, ghxu, yhat_=None, ss=None):
     """Second-order transition (Dynare's local_state_space_iteration_2): with ``yhat_`` and ``ss`` the
     pruned version, returning ``(y, y_)`` where ``y_`` is the first-order (pruned) state plus ``ss``."""
+    from . import reflapack as _rl
+    if _rl.exact() and (yhat_ is None or ghx.shape[1] >= epsilon.shape[0]):
+        from . import _ckernel
+        out = _ckernel.lssi2(yhat, epsilon, ghx, ghu, constant, ghxx, ghuu, ghxu, yhat_, ss)
+        if out is not None:                      # the MEX's loops, in its order (Octave mode)
+            return out
     yq = yhat if yhat_ is None else yhat_
     y = (constant[:, None] + ghx @ yhat + ghu @ epsilon + 0.5 * (ghxx @ _kron_cols(yq, yq))
          + 0.5 * (ghuu @ _kron_cols(epsilon, epsilon)) + ghxu @ _kron_cols(yq, epsilon))
@@ -178,6 +186,12 @@ def _chol_upper(X):
     X = np.atleast_2d(np.asarray(X, float))
     if not np.all(np.isfinite(X)):
         raise np.linalg.LinAlgError("not finite")
+    from . import reflapack as _rl
+    if _rl.exact():                               # Octave's chol (reference dpotrf 'U')
+        R, p_ = _rl.chol(X)
+        if p_:
+            raise np.linalg.LinAlgError("not positive definite")
+        return R
     return linalg.cholesky(X, lower=False, check_finite=False)
 
 
@@ -248,7 +262,9 @@ def probability2(mu, S, X):
 
 
 def neff(w):
-    return 1.0 / np.dot(w, w)
+    """``neff.m``: 1/dot(w, w) (the reference ddot: the squares summed in order)."""
+    from .refblas import ddot
+    return 1.0 / ddot(w, w)
 
 
 def _rcond(H):
@@ -371,23 +387,37 @@ def sequential_importance_particle_filter(rf: ReducedForm, Y, start, opts: Parti
     lik = np.full(T, np.nan)
     if _rcond(H) < 1e-12:
         return np.nan, lik
+    from . import reflapack as _rl
+    octave = _rl.exact()                          # Octave's operators (reference BLAS/LAPACK, C-library exp/log, sums in order)
     with np.errstate(divide="ignore"):
-        const_lik = np.log(2 * np.pi) * p + np.log(np.linalg.det(H))
+        if octave:
+            const_lik = math.log(2 * math.pi) * p + float(_rl.log(np.array([_octave_det(H)]))[0])
+        else:
+            const_lik = np.log(2 * np.pi) * p + np.log(np.linalg.det(H))
     S0 = _lower_chol(rf.StateVectorVariance, "the initial state variance")
     Qc = _lower_chol(rf.Q, "Q")
+    mm = _rl.mtimes if octave else (lambda a, b: a @ b)
     weights = np.ones(N) / N
-    StateVectors = S0 @ rng.randn(S0.shape[1], N) + rf.StateVectorMean[:, None]
+    StateVectors = mm(S0, rng.randn(S0.shape[1], N)) + rf.StateVectorMean[:, None]
     pruning = bool(opts.pruning)
     StateVectors_ = StateVectors.copy() if pruning else None
     for t in range(T):
-        eps = Qc @ rng.randn(q, N)
+        eps = mm(Qc, rng.randn(q, N))
         tmp, tmp_ = iterate_law_of_motion(StateVectors, eps, rf, pruning, StateVectors_)
         PE = Y[:, t:t + 1] - tmp[mf1, :]
-        lnw = -0.5 * (const_lik + np.sum(PE * _solve(H, PE), axis=0))
-        dfac = np.max(lnw)
-        wtilde = weights * np.exp(lnw - dfac)
-        lik[t] = np.log(np.sum(wtilde)) + dfac
-        weights = wtilde / np.sum(wtilde)
+        if octave:
+            lnw = -0.5 * (const_lik + np.cumsum(PE * _rl.mldivide(H, PE), axis=0)[-1])
+            dfac = np.max(lnw)
+            wtilde = weights * _rl.exp(lnw - dfac)
+            sw = float(np.cumsum(wtilde)[-1])
+            lik[t] = math.log(sw) + dfac
+            weights = wtilde / sw
+        else:
+            lnw = -0.5 * (const_lik + np.sum(PE * _solve(H, PE), axis=0))
+            dfac = np.max(lnw)
+            wtilde = weights * np.exp(lnw - dfac)
+            lik[t] = np.log(np.sum(wtilde)) + dfac
+            weights = wtilde / np.sum(wtilde)
         if opts.must_resample(weights, T):
             if pruning:
                 temp = resample(np.hstack([tmp[mf0, :].T, tmp_[mf0, :].T]), weights, opts, rng)
@@ -399,7 +429,18 @@ def sequential_importance_particle_filter(rf: ReducedForm, Y, start, opts: Parti
             StateVectors = tmp[mf0, :]
             if pruning:
                 StateVectors_ = tmp_[mf0, :]
+    if octave:
+        return -float(np.cumsum(lik[start - 1:])[-1]) if T >= start else -0.0, lik
     return -np.sum(lik[start - 1:]), lik
+
+
+def _octave_det(H):
+    """Octave's det of a (small) matrix (pydyn.octave_la)."""
+    from . import octave_la as _ola
+    H = np.atleast_2d(np.asarray(H, float))
+    if H.shape == (1, 1):
+        return float(H[0, 0])
+    return float(_ola.det(H))
 
 
 def _solve(H, B):
