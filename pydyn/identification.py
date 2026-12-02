@@ -923,8 +923,9 @@ class Identification:
     model parameters), the solution and the Jacobians at a point (:meth:`analysis`) and the statement itself
     (:meth:`run_point`)."""
 
-    def __init__(self, model, raw_options, estimation=None, rng=None, no_priors=False):
+    def __init__(self, model, raw_options, estimation=None, rng=None, no_priors=False, posterior_getter=None):
         self.rng = rng
+        self.posterior_getter = posterior_getter           # get_posterior_parameters(type, est) of the running .mod file
         from .estimation import Estimation
         self.model = model
         self.raw = dict(raw_options or {})
@@ -1034,7 +1035,12 @@ class Identification:
             return self.calibration(), "calibration"
         if ps == "prior_mean":
             return np.array(e.prior.p1, float), "prior_mean"
-        raise NotImplementedError(f"identification: parameter_set={ps} is not ported (calibration and prior_mean are)")
+        if ps in ("posterior_mode", "posterior_mean", "posterior_median"):
+            if self.posterior_getter is None:
+                raise NotImplementedError(f"identification: parameter_set={ps} needs the results of an estimation in the .mod file")
+            return np.array(self.posterior_getter(ps[10:], e), float), ps
+        raise NotImplementedError(f"identification: parameter_set={ps} is not ported (calibration, prior_mean and the "
+                                  "posterior mode, mean and median are)")
 
     # ---------------------------------------------------------------------------------------- solution
     def solve(self, theta):

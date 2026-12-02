@@ -322,6 +322,28 @@ class NonlinearEstimation(Estimation):
             raise _Rejected("the initial state covariance matrix is not positive definite (info 201)", 201)
         return rf
 
+    def full_order2_rules(self, theta):
+        """The second-order decision rule of all variables (``resol`` at ``theta``, for the posterior IRFs) and the shock
+        covariance matrix: ``(dr, Q)``; raises ``_Rejected`` as :meth:`reduced_form` does."""
+        from .second_order import order2_rules
+        theta = np.asarray(theta, float)
+        Q, _ = self.covariances(theta)
+        m = self.model
+        try:
+            ys, params = steady_state(m, self.model_params(theta))
+        except SteadyStateError as exc:
+            raise _Rejected(f"steady state: {exc}", 20) from None
+        params = np.array(params, float)
+        if not np.all(np.isfinite(params)):
+            raise _Rejected("parameters are NaN or Inf after the steady-state computation", 20)
+        try:
+            dr = order2_rules(m, ys=np.asarray(ys, float), params=params, pruning=False, loglinear=False,
+                              qz_criterium=self.options["qz_criterium"], Sigma_e=Q)
+        except KOrderError as exc:
+            code, pen = self._bk_penalty(theta)
+            raise _Rejected(f"solution: {exc}", code, pen) from None
+        return dr, Q
+
     def _start_state_steady(self, rf):
         """The state variables' steady state at the initial values of the estimated parameters (what Dynare's
         ``oo_.steady_state`` holds during the estimation)."""

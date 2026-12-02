@@ -23,7 +23,7 @@ import warnings
 
 import numpy as np
 
-from .matlab import Struct
+from .matlab import Struct, farr
 
 _COLUMN_FIELDS = {"DYNAMIC", "REDUCEDFORM", "MOMENTS", "S", "Mco"}
 
@@ -136,7 +136,8 @@ class IdentificationMixin:
                     else:
                         raise R.ResultsError("identification: estim_params_ was assigned in the .mod file; only [] is "
                                              "supported")
-                ident = Identification(self.model, opts, rng=self.rng, no_priors=no_priors)
+                ident = Identification(self.model, opts, rng=self.rng, no_priors=no_priors,
+                                       posterior_getter=self._get_posterior_parameters)
                 out = ident.run()
         except (NotImplementedError, ValueError, np.linalg.LinAlgError) as exc:
             raise R.ResultsError(f"identification: {exc}") from None
@@ -154,6 +155,19 @@ class IdentificationMixin:
         self._write_identification_mat(f"{name}_{label}_identif.mat", variables)
         for k, f in enumerate(out["sto"], 1):
             self._write_identification_mat(f"{name}_identif_{k}.mat", f)
+
+    def _get_posterior_parameters(self, kind, est):
+        """``get_posterior_parameters(kind, M_, estim_params_, oo_, options_)``: the estimated parameters in the order of
+        ``est.names`` from ``oo_.posterior_<kind>`` (an estimation must have run in the .mod file)."""
+        tree = self.oo_.get(f"posterior_{kind}")
+        if not isinstance(tree, Struct):
+            raise NotImplementedError("get_posterior_parameters: unable to load posterior parameters. Did you run "
+                                      "estimation before?")
+        try:
+            return [float(np.asarray(farr(self._get_param(tree, n))).ravel()[0]) for n in est.names]
+        except (KeyError, TypeError):
+            raise NotImplementedError("get_posterior_parameters: the estimation results do not hold the estimated "
+                                      "parameters of the identification statement") from None
 
     def _delete_identification_files(self, pattern):
         """``delete([IdentifDirectoryName '/' fname '_identif_*.mat'])``, only for files pydyn itself wrote."""

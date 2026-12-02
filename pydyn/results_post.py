@@ -49,13 +49,43 @@ class PosteriorAnalysisMixin:
                                  "pydyn reproduces it only for the Metropolis-Hastings-type samplers")
 
     # ------------------------------------------------------------------ bayesian_irf
+    def _girf_at(self, est, theta, periods, relative, shocks, variables):
+        """PosteriorIRF_core1.m at order > 1 for one draw: ``irf.m`` (generalised IRFs: the average over ``replic`` shock paths
+        of the difference of two simulations, with the paths drawn from the run's random stream, ``randn(long+drop, nxs)`` per
+        replication) for every shock of ``shocks`` with a standard deviation above 5e-7, as ``(periods, variables, shocks)``."""
+        from .moments import get_lower_cholesky_covariance
+        from .simulate import irf as _irf
+        m = self.model
+        dr, Q = est.full_order2_rules(theta)
+        SS = get_lower_cholesky_covariance(Q, float(self.opt("add_tiny_number_to_cholesky", 1e-14)))
+        idx = [m.endo_names.index(v) for v in variables]
+        drop = int(self.opt("drop", 100))
+        replic = int(self.opt("replic", 50))
+        pruning = self.opt_flag("pruning")
+        active = np.nonzero(np.diag(Q) != 0)[0]
+        out = np.zeros((int(periods), len(idx), len(m.exo_names)))
+        for i in shocks:
+            if SS[i, i] > 5e-7:
+                impulse = SS[:, i] / SS[i, i] / 100 if relative else SS[:, i]
+                draws = np.stack([self.rng.randn((periods + drop, len(active))) for _ in range(replic)], axis=2)
+                y = _irf(dr, impulse, Sigma_e=Q, periods=periods, order=2, pruning=pruning, drop=drop, replic=replic,
+                         draws=draws)[:, idx]
+                keep = (y.max(axis=0) - y.min(axis=0)) > 1e-12
+                out[:, keep, i] = y[:, keep]
+        return out
+
     def _bayesian_irf(self, est, mc, st_vars_given, B):
         """PosteriorIRF('posterior', ...): oo_.PosteriorIRF.dsge.{Mean, Median, Var, deciles, HPDinf, HPDsup}.<variable>_<shock>."""
         from .posterior import irf_at, moments_along_draws, irf_shocks as _irf_shocks, _iround
         R = _R()
         dvar = self.opt_flag("dsge_var")
-        if int(self.opt("order", 1) or 1) != 1 and not self.model.linear:
-            raise R.ResultsError(f"estimation: bayesian_irf at order > 1 is not supported by pydyn.dynare() (order={self.opt('order')!r})")
+        order = int(self.opt("order", 1) or 1)
+        gir = order != 1 and not self.model.linear
+        if gir and not (order == 2 and hasattr(est, "full_order2_rules")):
+            raise R.ResultsError(f"estimation: bayesian_irf at order > 1 is supported by pydyn.dynare() only for the nonlinear "
+                                 f"(particle) estimation at order 2 (order={self.opt('order')!r})")
+        if gir and self.opt_flag("dsge_var"):
+            raise R.ResultsError("estimation: bayesian_irf with dsge_var at order > 1 is not supported by pydyn.dynare()")
         self._post_sampler_ok(mc, "bayesian_irf")
         m = self.model
         periods = int(self.opt("irf", 0) or 0) or 40
@@ -78,7 +108,10 @@ class PosteriorAnalysisMixin:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 for k, theta in enumerate(params):
-                    stock[k] = irf_at(est, theta, periods, relative, shocks, variables)
+                    if gir:
+                        stock[k] = self._girf_at(est, theta, periods, relative, shocks, variables)
+                    else:
+                        stock[k] = irf_at(est, theta, periods, relative, shocks, variables)
         except Exception as exc:
             raise R.ResultsError(f"estimation: PosteriorIRF :: Dynare is unable to solve the model ({exc}) with sample posterior") from None
         if dvar:
@@ -191,8 +224,14 @@ class PosteriorAnalysisMixin:
         posterior_analysis call, and shared by all the moments)."""
         from .posterior_moments import posterior_theoretical_moments
         R = _R()
-        if int(self.opt("order", 1) or 1) != 1:
-            raise R.ResultsError("estimation: moments_varendo at order > 1 is not supported by pydyn.dynare()")
+        order = int(self.opt("order", 1) or 1)
+        if order != 1:
+            if not self.opt_flag("pruning"):
+                print("Estimation::compute_moments_varendo: theoretical moments at order>1 require pruning. Skipping computations.")
+                return
+            if order != 2 or not hasattr(est, "full_order2_rules"):
+                raise R.ResultsError("estimation: moments_varendo at order > 1 is supported by pydyn.dynare() only for the "
+                                     "nonlinear (particle) estimation at order 2")
         self._post_sampler_ok(mc, "moments_varendo")
         if self.opt_flag("one_sided_hp_filter"):
             return                                     # compute_moments_varendo skips the computations
@@ -203,8 +242,8 @@ class PosteriorAnalysisMixin:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 res = posterior_theoretical_moments(
-                    est, params=params, var_list=list(var_list) if getattr(self, "_est_syms", None) else [], ar=int(self.opt("ar", 5)), steps=steps,
-                    nodecomposition=self.opt_flag("nodecomposition"),
+                    est, params=params, var_list=list(var_list) if getattr(self, "_est_syms", None) else [], ar=int(self.opt("ar", 5)), steps=steps if order == 1 else [],
+                    nodecomposition=self.opt_flag("nodecomposition") or order != 1,
                     contemporaneous_correlation=self.opt_flag("contemporaneous_correlation"),
                     mh_conf_sig=float(self.opt("mh_conf_sig", 0.9)),
                     density=self.opt_flag("estimation.moments_posterior_density.indicator"))     # the *_mc_analysis files use the default kernel
