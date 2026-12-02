@@ -1,0 +1,629 @@
+# This file is part of pydyn.
+#
+# This program is free software: you can redistribute it and/or modify it under the terms of the
+# GNU General Public License as published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version. It is distributed WITHOUT ANY WARRANTY; see the
+# GNU General Public License (file LICENSE) for details.
+"""Octave's dense linear algebra, operation for operation: the reference BLAS/LAPACK that Octave 8.4 links, called with
+the arguments Octave passes.
+
+Octave on Linux links the system's ``libblas.so.3`` / ``liblapack.so.3``; with the netlib reference implementation (Debian's
+``libblas3``/``liblapack3`` 3.12, the configuration of the Dynare 7.2 / Octave 8.4 reference runs) every matrix product is a
+sequential sum without fused multiply-adds and every factorisation is the reference Fortran.  numpy and scipy use OpenBLAS
+(blocked kernels with FMA, own ``getrf``/``potrf``), whose results differ from Octave's in the last bits; an optimiser driven
+by finite differences turns such differences into different iterates.  This module loads the same two libraries with
+ctypes and reproduces the m-code operators Dynare's likelihood uses:
+
+* ``mtimes(A, B, ta, tb)``: Octave's ``xgemm`` (``dgemv``/``ddot`` for vector results, ``dgemm`` otherwise; scalar operands
+  elementwise);
+* ``mldivide(A, B, trans, typ)``: ``A \\ B`` (``Matrix::solve``): Octave's matrix-type probe (upper / lower triangular,
+  symmetric with positive diagonal, full); ``dtrtrs``; lower Cholesky ``dpotrf``/``dpotrs`` with the LU fallback;
+  ``dgetrf``/``dgecon``/``dgetrs``; ``dgelsd`` (Octave's ``lssolve``) when the LU factorisation finds an exact zero pivot;
+* ``rcond``, ``qr_q`` (full ``Q`` of ``[Q, R] = qr (A)``: ``dgeqrf`` + ``dorgqr``), ``schur`` (``dgeesx``, ``lwork = 8 n``),
+  ``ordschur`` (``dtrsen``), ``ordeig`` (the m-file), ``mjdgges`` (Dynare's MEX: ``dgges`` with its selection function).
+
+``available()`` says whether the libraries were found and are the reference implementation (a library exporting OpenBLAS,
+MKL, BLIS or ATLAS entry points is refused, and a 17 x 17 ``dgemm`` must equal the sequential sum bit for bit).
+``PYDYN_REFLAPACK=0`` disables the module; ``PYDYN_REFLAPACK=<libblas path>:<liblapack path>`` names the libraries.
+Callers keep their numpy/scipy path when the module is not available (results then agree with Octave to rounding only).
+"""
+from __future__ import annotations
+
+import ctypes
+import math
+import os
+import warnings
+
+import numpy as np
+
+__all__ = ["available", "exact", "EXACT", "log", "exp", "lgamma", "mtimes", "mldivide", "rcond", "qr_q", "schur", "ordschur", "ordeig", "mjdgges", "matrix_type",
+           "norm1", "OctaveSingularWarning"]
+
+_c_int, _c_double, _c_size = ctypes.c_int, ctypes.c_double, ctypes.c_size_t
+_P = ctypes.POINTER
+_dp = _P(_c_double)
+_ip = _P(_c_int)
+
+_LIBS = None            # (blas, lapack) or False
+
+
+class OctaveSingularWarning(UserWarning):
+    """Octave's "warning: matrix singular to machine precision" (``warn_singular_matrix``)."""
+
+
+def _candidates(name):
+    out = []
+    for d in ("/usr/lib/x86_64-linux-gnu/%s" % name, "/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib",
+              "/usr/lib/aarch64-linux-gnu/%s" % name, "/usr/lib/aarch64-linux-gnu"):
+        p = os.path.join(d, "lib%s.so.3" % name)
+        if os.path.exists(p):
+            out.append(p)
+    return out
+
+
+def _is_reference(lib):
+    for sym in ("openblas_get_config", "openblas_set_num_threads", "MKL_Get_Version", "mkl_get_version", "bli_init",
+                "bli_info_get_version_str", "ATL_xerbla", "FLA_Init", "flexiblas_avail"):
+        if hasattr(lib, sym):
+            return False
+    return True
+
+
+def _load():
+    global _LIBS
+    if _LIBS is not None:
+        return _LIBS
+    _LIBS = False
+    env = os.environ.get("PYDYN_REFLAPACK", "")
+    if env == "0":
+        return _LIBS
+    try:
+        if ":" in env:
+            bpaths, lpaths = [env.split(":")[0]], [env.split(":")[1]]
+        else:
+            bpaths, lpaths = _candidates("blas"), _candidates("lapack")
+        blas = lapack = None
+        for p in bpaths:
+            try:
+                b = ctypes.CDLL(p)
+            except OSError:
+                continue
+            if _is_reference(b) and hasattr(b, "dgemm_"):
+                blas = b
+                break
+        for p in lpaths:
+            try:
+                q = ctypes.CDLL(p)
+            except OSError:
+                continue
+            if _is_reference(q) and hasattr(q, "dgges_"):
+                lapack = q
+                break
+        if blas is None or lapack is None:
+            return _LIBS
+        _LIBS = (blas, lapack)
+        if not _self_test():
+            _LIBS = False
+    except Exception:  # noqa: BLE001 - any loading problem: the module is not available
+        _LIBS = False
+    return _LIBS
+
+
+def available():
+    """True when the reference BLAS/LAPACK were loaded (see the module docstring)."""
+    return bool(_load())
+
+
+#: Octave-exact likelihood path (first-order solution, ``R*Q*R'``, ``lyapunov_symm``) when the libraries are available.
+#: ``PYDYN_OCTAVE_EXACT=0`` selects the numpy/scipy path.
+EXACT = os.environ.get("PYDYN_OCTAVE_EXACT", "1") != "0"
+
+
+def exact():
+    """Whether callers should take their Octave-exact path (``EXACT`` and the libraries are available)."""
+    return EXACT and available()
+
+
+def _self_test():
+    from .refblas import gemm as _seq_gemm
+    rs = np.random.RandomState(12345)
+    A, B = rs.standard_normal((17, 17)), rs.standard_normal((17, 17))
+    C = _dgemm("N", "N", A, B)
+    return np.array_equal(C, _seq_gemm(A, B))
+
+
+# ------------------------------------------------------------------------------------------ raw calls
+
+def _f(a):
+    """A Fortran-ordered float64 copy (the routines overwrite their arguments)."""
+    return np.array(a, dtype=float, order="F", copy=True)
+
+
+def _ptr(a):
+    return a.ctypes.data_as(_dp)
+
+
+def _iptr(a):
+    return a.ctypes.data_as(_ip)
+
+
+def _i(v):
+    return ctypes.byref(_c_int(int(v)))
+
+
+def _d(v):
+    return ctypes.byref(_c_double(float(v)))
+
+
+def _ch(c):
+    return ctypes.c_char_p(c.encode())
+
+
+_ONE = _c_size(1)
+
+
+def _dgemm(ta, tb, A, B):
+    blas = _LIBS[0]
+    A = np.asarray(A, float, order="F")
+    B = np.asarray(B, float, order="F")
+    m = A.shape[1] if ta == "T" else A.shape[0]
+    k = A.shape[0] if ta == "T" else A.shape[1]
+    n = B.shape[0] if tb == "T" else B.shape[1]
+    C = np.zeros((m, n), order="F")
+    blas.dgemm_(_ch(ta), _ch(tb), _i(m), _i(n), _i(k), _d(1.0), _ptr(A), _i(max(1, A.shape[0])), _ptr(B),
+                _i(max(1, B.shape[0])), _d(0.0), _ptr(C), _i(max(1, m)), _ONE, _ONE)
+    return C
+
+
+def _dgemv(t, A, x):
+    blas = _LIBS[0]
+    A = np.asarray(A, float, order="F")
+    x = np.ascontiguousarray(np.asarray(x, float).ravel())
+    m, n = A.shape
+    y = np.zeros(n if t == "T" else m)
+    blas.dgemv_(_ch(t), _i(m), _i(n), _d(1.0), _ptr(A), _i(max(1, m)), _ptr(x), _i(1), _d(0.0), _ptr(y), _i(1), _ONE)
+    return y
+
+
+def _ddot(x, y):
+    blas = _LIBS[0]
+    blas.ddot_.restype = _c_double
+    x = np.ascontiguousarray(np.asarray(x, float).ravel())
+    y = np.ascontiguousarray(np.asarray(y, float).ravel())
+    return float(blas.ddot_(_i(x.size), _ptr(x), _i(1), _ptr(y), _i(1)))
+
+
+def _dsyrk_upper(t, A):
+    """``A*A'`` (t = 'N') or ``A'*A`` (t = 'T') with the upper triangle from dsyrk, mirrored (xgemm)."""
+    blas = _LIBS[0]
+    A = np.asarray(A, float, order="F")
+    n = A.shape[0] if t == "N" else A.shape[1]
+    k = A.shape[1] if t == "N" else A.shape[0]
+    C = np.zeros((n, n), order="F")
+    blas.dsyrk_(_ch("U"), _ch(t), _i(n), _i(k), _d(1.0), _ptr(A), _i(max(1, A.shape[0])), _d(0.0), _ptr(C), _i(max(1, n)),
+                _ONE, _ONE)
+    iu = np.triu_indices(n, 1)
+    C[(iu[1], iu[0])] = C[iu]
+    return C
+
+
+# ------------------------------------------------------------------------------------------ Octave operators
+
+def log(x):
+    """Octave's elementwise ``log`` of a real array (the C library's ``log`` of every element; numpy's vectorised ``log``
+    differs from it in the last bit for about 0.5% of the arguments).  Non-positive arguments give NaN / -Inf here
+    (callers check the domain), not Octave's complex result."""
+    x = np.asarray(x, float)
+    with np.errstate(all="ignore"):
+        out = np.empty_like(x)
+        flat, of = x.ravel(), out.reshape(-1)
+        for i, v in enumerate(flat.tolist()):
+            of[i] = math.log(v) if v > 0 else (-math.inf if v == 0 else math.nan)
+    return out
+
+
+_LIBM = None
+
+
+def lgamma(x):
+    """Octave's ``gammaln`` of a real scalar (``std::lgamma``, i.e. the C library's ``lgamma``; scipy's ``gammaln`` and
+    Python's ``math.lgamma`` are other implementations).  Falls back to ``math.lgamma`` without a loadable libm."""
+    global _LIBM
+    if _LIBM is None:
+        try:
+            import ctypes.util
+            L = ctypes.CDLL(ctypes.util.find_library("m") or "libm.so.6")
+            L.lgamma.restype = _c_double
+            L.lgamma.argtypes = [_c_double]
+            _LIBM = L
+        except OSError:
+            _LIBM = False
+    x = float(x)
+    if _LIBM:
+        return float(_LIBM.lgamma(x))
+    return math.lgamma(x)
+
+
+def exp(x):
+    """Octave's elementwise ``exp`` (the C library's; numpy's differs in the last bit for about 5% of the arguments)."""
+    x = np.asarray(x, float)
+    out = np.empty_like(x)
+    of = out.reshape(-1)
+    for i, v in enumerate(x.ravel().tolist()):
+        try:
+            of[i] = math.exp(v)
+        except OverflowError:
+            of[i] = math.inf
+    return out
+
+
+def mtimes(A, B, ta=False, tb=False, same=False):
+    """Octave's ``A * B`` (``ta``/``tb``: the operand is transposed, i.e. ``A' * B`` ...).  ``same`` marks the case where
+    both operands are the same variable (``X * X'``), which Octave computes with ``dsyrk``."""
+    A = np.asarray(A, float)
+    B = np.asarray(B, float)
+    if A.ndim < 2:
+        A = A.reshape(1, -1) if A.ndim == 1 else A.reshape(1, 1)
+    if B.ndim < 2:
+        B = B.reshape(-1, 1) if B.ndim == 1 else B.reshape(1, 1)
+    if A.size == 1 or B.size == 1:                      # scalar operand: elementwise
+        Ae = A.T if ta else A
+        Be = B.T if tb else B
+        return Ae * Be
+    a_nr, a_nc = (A.shape[1], A.shape[0]) if ta else A.shape
+    b_nr, b_nc = (B.shape[1], B.shape[0]) if tb else B.shape
+    if a_nc != b_nr:
+        raise ValueError(f"operator *: nonconformant arguments (op1 is {a_nr}x{a_nc}, op2 is {b_nr}x{b_nc})")
+    if a_nr == 0 or a_nc == 0 or b_nc == 0:
+        return np.zeros((a_nr, b_nc))
+    if same and a_nr == b_nc and ta != tb:
+        return _dsyrk_upper("T" if ta else "N", A)
+    if b_nc == 1:
+        if a_nr == 1:
+            return np.array([[_ddot(A, B)]])
+        return _dgemv("T" if ta else "N", A, B).reshape(-1, 1)
+    if a_nr == 1:
+        return _dgemv("N" if tb else "T", B, A).reshape(1, -1)
+    return _dgemm("T" if ta else "N", "T" if tb else "N", A, B)
+
+
+def matrix_type(A):
+    """Octave's ``matrix_real_probe``: 'upper', 'lower', 'hermitian', 'full' (square) or 'rectangular'."""
+    A = np.asarray(A, float)
+    nr, nc = A.shape
+    if nr != nc:
+        return "rectangular"
+    d = np.diag(A)
+    upper = lower = bool(np.all(d != 0))
+    herm = bool(np.all(d > 0))
+    if upper or lower or herm:
+        iu = np.triu_indices(nc, 1)
+        aij, aji = A[iu], A[(iu[1], iu[0])]
+        lower = lower and bool(np.all(aij == 0))
+        upper = upper and bool(np.all(aji == 0))
+        herm = herm and bool(np.all((aij == aji) & (aij * aij < d[iu[0]] * d[iu[1]])))
+    if upper:
+        return "upper"
+    if lower:
+        return "lower"
+    if herm:
+        return "hermitian"
+    return "full"
+
+
+def norm1(A):
+    """Octave's ``norm1`` (largest column sum of absolute values; the column sums from the first row to the last)."""
+    A = np.abs(np.asarray(A, float))
+    if A.size == 0:
+        return 0.0
+    s = np.cumsum(A, axis=0)[-1]
+    an = 0.0
+    for v in s:
+        if not np.isfinite(v):
+            return float(v)
+        an = max(an, float(v))
+    return an
+
+
+def _warn_singular(rc=None):
+    warnings.warn("matrix singular to machine precision" + ("" if rc is None else f", rcond = {rc:g}"),
+                  OctaveSingularWarning, stacklevel=3)
+
+
+def _getrf(A):
+    lap = _LIBS[1]
+    LU = _f(A)
+    n = LU.shape[0]
+    ipiv = np.zeros(n, dtype=np.int32)
+    info = _c_int(0)
+    lap.dgetrf_(_i(n), _i(n), _ptr(LU), _i(max(1, n)), _iptr(ipiv), ctypes.byref(info))
+    return LU, ipiv, info.value
+
+
+def _gecon(LU, anorm):
+    lap = _LIBS[1]
+    n = LU.shape[0]
+    rc = _c_double(0.0)
+    work = np.zeros(4 * n)
+    iwork = np.zeros(n, dtype=np.int32)
+    info = _c_int(0)
+    lap.dgecon_(_ch("1"), _i(n), _ptr(LU), _i(max(1, n)), _d(anorm), ctypes.byref(rc), _ptr(work), _iptr(iwork),
+                ctypes.byref(info), _ONE)
+    return rc.value
+
+
+def _potrf_lower(A):
+    lap = _LIBS[1]
+    L = _f(A)
+    n = L.shape[0]
+    info = _c_int(0)
+    lap.dpotrf_(_ch("L"), _i(n), _ptr(L), _i(max(1, n)), ctypes.byref(info), _ONE)
+    return L, info.value
+
+
+def _pocon_lower(L, anorm):
+    lap = _LIBS[1]
+    n = L.shape[0]
+    rc = _c_double(0.0)
+    work = np.zeros(3 * n)
+    iwork = np.zeros(n, dtype=np.int32)
+    info = _c_int(0)
+    lap.dpocon_(_ch("L"), _i(n), _ptr(L), _i(max(1, n)), _d(anorm), ctypes.byref(rc), _ptr(work), _iptr(iwork),
+                ctypes.byref(info), _ONE)
+    return rc.value
+
+
+def _trcon(A, uplo):
+    lap = _LIBS[1]
+    A = np.asarray(A, float, order="F")
+    n = A.shape[0]
+    rc = _c_double(0.0)
+    work = np.zeros(3 * n)
+    iwork = np.zeros(n, dtype=np.int32)
+    info = _c_int(0)
+    lap.dtrcon_(_ch("1"), _ch(uplo), _ch("N"), _i(n), _ptr(A), _i(max(1, n)), ctypes.byref(rc), _ptr(work), _iptr(iwork),
+                ctypes.byref(info), _ONE, _ONE, _ONE)
+    return rc.value
+
+
+def _lssolve(A, B):
+    """Octave's ``Matrix::lssolve`` (``dgelsd``, ``rcond = -1``, workspace from the query, as Octave sizes it)."""
+    lap = _LIBS[1]
+    A = _f(A)
+    m, n = A.shape
+    nrhs = B.shape[1]
+    ldb = max(1, m, n)
+    Bw = np.zeros((ldb, nrhs), order="F")
+    Bw[:m] = B
+    minmn = min(m, n)
+    s = np.zeros(max(1, minmn))
+    rank = _c_int(0)
+    info = _c_int(0)
+    # dgelsd workspace query (Octave: smlsiz from ilaenv, nlvl, liwork)
+    smlsiz = 25
+    nlvl = max(0, int(np.log2(minmn / (smlsiz + 1.0))) + 1) if minmn > 0 else 0
+    liwork = max(1, 3 * minmn * nlvl + 11 * minmn)
+    iwork = np.zeros(liwork, dtype=np.int32)
+    wq = np.zeros(1)
+    lap.dgelsd_(_i(m), _i(n), _i(nrhs), _ptr(A), _i(max(1, m)), _ptr(Bw), _i(ldb), _ptr(s), _d(-1.0), ctypes.byref(rank),
+                _ptr(wq), _i(-1), _iptr(iwork), ctypes.byref(info))
+    lwork = max(1, int(wq[0]))
+    work = np.zeros(lwork)
+    A2 = _f(A)
+    lap.dgelsd_(_i(m), _i(n), _i(nrhs), _ptr(A2), _i(max(1, m)), _ptr(Bw), _i(ldb), _ptr(s), _d(-1.0), ctypes.byref(rank),
+                _ptr(work), _i(lwork), _iptr(iwork), ctypes.byref(info))
+    return np.array(Bw[:n], order="F")
+
+
+def mldivide(A, B, trans=False, typ=None):
+    """Octave's ``A \\ B`` (``A' \\ B`` with ``trans``); ``typ`` forces the matrix type (``matrix_type (A, 'upper')``)."""
+    A = np.asarray(A, float)
+    B = np.asarray(B, float)
+    vec = B.ndim == 1
+    if vec:
+        B = B.reshape(-1, 1)
+    if A.ndim < 2:
+        A = A.reshape(1, 1)
+    if A.size == 1:                                     # scalar \ matrix: elementwise division
+        x = B / A.ravel()[0]
+        return x.ravel() if vec else x
+    n = A.shape[0]
+    if A.shape[0] != A.shape[1]:
+        x = _lssolve(A.T if trans else A, B)
+        return x.ravel() if vec else x
+    if B.shape[0] != n:
+        raise ValueError("operator \\: nonconformant arguments")
+    lap = _LIBS[1]
+    t = typ or matrix_type(A)
+    nrhs = B.shape[1]
+    if t in ("upper", "lower"):
+        uplo = "U" if t == "upper" else "L"
+        Af = np.asarray(A, float, order="F")
+        X = _f(B)
+        info = _c_int(0)
+        lap.dtrtrs_(_ch(uplo), _ch("T" if trans else "N"), _ch("N"), _i(n), _i(nrhs), _ptr(Af), _i(max(1, n)), _ptr(X),
+                    _i(max(1, n)), ctypes.byref(info), _ONE, _ONE, _ONE)
+        rc = _trcon(Af, uplo)
+        if rc + 1.0 == 1.0 or np.isnan(rc):
+            _warn_singular(rc)
+        return X.ravel() if vec else X
+    anorm = norm1(A)
+    if t == "hermitian":
+        L, info = _potrf_lower(A)
+        if info == 0:
+            rc = _pocon_lower(L, anorm)
+            if rc + 1.0 == 1.0 or np.isnan(rc):
+                _warn_singular(rc)
+            X = _f(B)
+            inf2 = _c_int(0)
+            lap.dpotrs_(_ch("L"), _i(n), _i(nrhs), _ptr(L), _i(max(1, n)), _ptr(X), _i(max(1, n)), ctypes.byref(inf2), _ONE)
+            return X.ravel() if vec else X
+    LU, ipiv, info = _getrf(A)
+    if info != 0:
+        _warn_singular()
+        x = _lssolve(A.T if trans else A, B)
+        return x.ravel() if vec else x
+    rc = _gecon(LU, anorm)
+    if rc + 1.0 == 1.0 or np.isnan(rc):
+        _warn_singular(rc)
+    X = _f(B)
+    inf2 = _c_int(0)
+    lap.dgetrs_(_ch("T" if trans else "N"), _i(n), _i(nrhs), _ptr(LU), _i(max(1, n)), _iptr(ipiv), _ptr(X), _i(max(1, n)),
+                ctypes.byref(inf2), _ONE)
+    return X.ravel() if vec else X
+
+
+def rcond(A, typ=None):
+    """Octave's ``rcond (A)`` (lower Cholesky for a symmetric matrix with positive diagonal, else LU; dtrcon for a triangular
+    one).  0 for an exactly singular matrix."""
+    A = np.asarray(A, float)
+    if A.size == 1:
+        v = float(A.ravel()[0])
+        return 0.0 if v == 0 else (1.0 if np.isfinite(v) else 0.0)
+    t = typ or matrix_type(A)
+    if t in ("upper", "lower"):
+        return _trcon(A, "U" if t == "upper" else "L")
+    anorm = norm1(A)
+    if t == "hermitian":
+        L, info = _potrf_lower(A)
+        if info == 0:
+            return _pocon_lower(L, anorm)
+    LU, ipiv, info = _getrf(A)
+    if info != 0:
+        return 0.0
+    return _gecon(LU, anorm)
+
+
+def qr_q(A):
+    """``[Q, ~] = qr (A)`` (full ``Q``) of a real matrix: ``dgeqrf`` and ``dorgqr`` with Octave's workspace queries."""
+    lap = _LIBS[1]
+    A = np.asarray(A, float)
+    m, n = A.shape
+    af = np.zeros((m, max(m, n)), order="F")
+    af[:, :n] = A
+    if m > n:
+        af = af[:, :m].copy(order="F")
+    else:
+        af = af[:, :n].copy(order="F")
+    minmn = min(m, n)
+    tau = np.zeros(max(1, minmn))
+    info = _c_int(0)
+    if m > 0:
+        wq = np.zeros(1)
+        lap.dgeqrf_(_i(m), _i(n), _ptr(af), _i(m), _ptr(tau), _ptr(wq), _i(-1), ctypes.byref(info))
+        lwork = max(1, int(wq[0]))
+        work = np.zeros(lwork)
+        lap.dgeqrf_(_i(m), _i(n), _ptr(af), _i(m), _ptr(tau), _ptr(work), _i(lwork), ctypes.byref(info))
+    if m >= n:
+        q = af                                           # m x m
+    else:
+        q = np.array(af[:, :m], order="F")
+    k = q.shape[1]
+    if m > 0:
+        wq = np.zeros(1)
+        lap.dorgqr_(_i(m), _i(k), _i(minmn), _ptr(q), _i(m), _ptr(tau), _ptr(wq), _i(-1), ctypes.byref(info))
+        lwork = max(1, int(wq[0]))
+        work = np.zeros(lwork)
+        lap.dorgqr_(_i(m), _i(k), _i(minmn), _ptr(q), _i(m), _ptr(tau), _ptr(work), _i(lwork), ctypes.byref(info))
+    return q
+
+
+def schur(A):
+    """``[U, S] = schur (A)`` of a real square matrix (``dgeesx``, jobvs 'V', no ordering, ``lwork = 8 n``)."""
+    lap = _LIBS[1]
+    S = _f(A)
+    n = S.shape[0]
+    U = np.zeros((n, n), order="F")
+    wr, wi = np.zeros(n), np.zeros(n)
+    lwork = max(1, 8 * n)
+    work = np.zeros(lwork)
+    iwork = np.zeros(1, dtype=np.int32)
+    bwork = np.zeros(max(1, n), dtype=np.int32)
+    sdim, info = _c_int(0), _c_int(0)
+    rce, rcv = _c_double(0.0), _c_double(0.0)
+    lap.dgeesx_(_ch("V"), _ch("N"), None, _ch("N"), _i(n), _ptr(S), _i(max(1, n)), ctypes.byref(sdim), _ptr(wr), _ptr(wi),
+                _ptr(U), _i(max(1, n)), ctypes.byref(rce), ctypes.byref(rcv), _ptr(work), _i(lwork), _iptr(iwork), _i(1),
+                _iptr(bwork), ctypes.byref(info), _ONE, _ONE, _ONE)
+    if info.value != 0:
+        raise np.linalg.LinAlgError(f"schur: dgeesx failed (info {info.value})")
+    return U, S
+
+
+def ordschur(U, S, select):
+    """``[UR, SR] = ordschur (U, S, select)`` (``dtrsen`` with job 'N', compq 'V')."""
+    lap = _LIBS[1]
+    U = _f(U)
+    S = _f(S)
+    n = S.shape[0]
+    sel = np.ascontiguousarray(np.asarray(select, bool).ravel().astype(np.int32))
+    wr, wi = np.zeros(n), np.zeros(n)
+    work = np.zeros(max(1, n))
+    iwork = np.zeros(max(1, n), dtype=np.int32)
+    m, info = _c_int(0), _c_int(0)
+    s_, sep = _c_double(0.0), _c_double(0.0)
+    lap.dtrsen_(_ch("N"), _ch("V"), _iptr(sel), _i(n), _ptr(S), _i(max(1, n)), _ptr(U), _i(max(1, n)), _ptr(wr), _ptr(wi),
+                ctypes.byref(m), ctypes.byref(s_), ctypes.byref(sep), _ptr(work), _i(max(1, n)), _iptr(iwork),
+                _i(max(1, n)), ctypes.byref(info), _ONE, _ONE)
+    if info.value != 0:
+        raise np.linalg.LinAlgError(f"ordschur: dtrsen failed (info {info.value})")
+    return U, S
+
+
+def ordeig(A):
+    """Octave 8.4's ``ordeig (A)`` of a real quasi-triangular matrix (B = I), as the m-file computes it."""
+    A = np.asarray(A, float)
+    n = A.shape[0]
+    lam = np.zeros(n, dtype=complex)
+    i = 0
+    while i < n:
+        if i == n - 1 or A[i + 1, i] == 0:
+            lam[i] = A[i, i] / 1.0
+        else:
+            a = 1.0 * 1.0
+            b = -(A[i, i] * 1.0 + A[i + 1, i + 1] * 1.0)
+            c = A[i, i] * A[i + 1, i + 1] - (A[i, i + 1] - 0.0) * (A[i + 1, i] - 0.0)
+            disc = b * b - 4 * a * c
+            sq = np.sqrt(complex(disc)) if disc < 0 else complex(np.sqrt(disc))
+            if b > 0:
+                lam[i] = 2 * c / (-b - sq)
+                i += 1
+                lam[i] = (-b - sq) / 2 / a
+            else:
+                lam[i] = (-b + sq) / 2 / a
+                i += 1
+                lam[i] = 2 * c / (-b + sq)
+        i += 1
+    return lam
+
+
+_SELCTG = ctypes.CFUNCTYPE(_c_int, _dp, _dp, _dp)
+
+
+def mjdgges(E, D, qz_criterium=1 + 1e-6, zhreshold=1e-6):
+    """Dynare's ``[ss, tt, w, sdim, eigval, info] = mjdgges (E, D, qz_criterium, qz_zero_threshold)``."""
+    lap = _LIBS[1]
+    S = _f(E)
+    T = _f(D)
+    n = S.shape[0]
+    crit = float(qz_criterium)
+
+    def sel(ar, ai, b):
+        r, i, bb = ar[0], ai[0], b[0]
+        return int(r * r + i * i < (crit * crit) * (bb * bb))
+    cb = _SELCTG(sel)
+    ar, ai, be = np.zeros(n), np.zeros(n), np.zeros(n)
+    vsl = np.zeros((1, 1), order="F")
+    Z = np.zeros((n, n), order="F")
+    lwork = 16 * n + 16
+    work = np.zeros(lwork)
+    bwork = np.zeros(max(1, n), dtype=np.int32)
+    sdim, info = _c_int(0), _c_int(0)
+    lap.dgges_(_ch("N"), _ch("V"), _ch("S"), cb, _i(n), _ptr(S), _i(max(1, n)), _ptr(T), _i(max(1, n)), ctypes.byref(sdim),
+               _ptr(ar), _ptr(ai), _ptr(be), _ptr(vsl), _i(max(1, n)), _ptr(Z), _i(max(1, n)), _ptr(work), _i(lwork),
+               _iptr(bwork), ctypes.byref(info), _ONE, _ONE, _ONE)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        gev = np.where((ai == 0) & (be == 0), ar / be + 0j, (ar + 1j * ai) / be)
+    inf = info.value
+    if inf == 0 and np.any((np.abs(ar) <= zhreshold) & (np.abs(be) <= zhreshold)):
+        inf = -30
+    return S, T, Z, int(sdim.value), gev, inf

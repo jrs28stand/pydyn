@@ -16,7 +16,8 @@
  * pydyn_set_blas). inv and det follow numpy.linalg (gesv against the identity; getrf, then
  * sign * exp(sum log|u_ii|)). Logarithms that numpy would take are left to Python (numpy's log is
  * not glibc's), so the filter returns determinants. Compiled with -ffp-contract=off (no fused
- * multiply-adds). Cases the Python code handles on its correlation-matrix branch are reported back
+ * multiply-adds). In Octave mode (pydyn_set_ref_matmul) every product is instead the sequential sum of the reference
+ * BLAS Octave links, as the Python code computes it with pydyn.reflapack.mtimes. Cases the Python code handles on its correlation-matrix branch are reported back
  * (status 3) and rerun in Python. tests/test_ckernels.py checks exact equality.
  */
 #include <math.h>
@@ -46,6 +47,16 @@ void pydyn_set_blas(void *gemm, void *gemv, void *dot, void *getrf, void *gesv)
     f_getrf = (getrf_t)getrf; f_gesv = (gesv_t)gesv;
 }
 
+/* Octave mode (pydyn.reflapack.exact()): every product is the sequential sum of the reference BLAS that Octave links
+ * (dgemm/dgemv/ddot of netlib: c_ij = ((0 + a_i1 b_1j) + a_i2 b_2j) + ..., no FMA), instead of numpy's dispatch to
+ * OpenBLAS.  Set by the caller around one call. */
+static int ref_mm = 0;
+
+void pydyn_set_ref_matmul(int on)
+{
+    ref_mm = on;
+}
+
 /* numpy's is_blasable2d with strides in elements */
 static int blasable(bint s1, bint s2, bint d2)
 {
@@ -55,7 +66,7 @@ static int blasable(bint s1, bint s2, bint d2)
 /* numpy's DOUBLE_dot */
 static double np_dot(bint n, const double *x, bint sx, const double *y, bint sy)
 {
-    if (sx > 0 && sy > 0) return 0.0 + c_dot(n, x, sx, y, sy);
+    if (sx > 0 && sy > 0 && !ref_mm) return 0.0 + c_dot(n, x, sx, y, sy);
     double s = 0.0;
     for (bint i = 0; i < n; i++) s += x[i * sx] * y[i * sy];
     return s;
@@ -77,7 +88,7 @@ static void np_matmul(bint m, bint n, bint p, const double *A, bint am, bint an,
                       bint bp, double *C)
 {
     bint om = p, op = 1;
-    if (m == 0 || n == 0 || p == 0) goto noblas;
+    if (m == 0 || n == 0 || p == 0 || ref_mm) goto noblas;
     int i1c = blasable(am, an, n), i1f = blasable(an, am, m);
     int i2c = blasable(bn, bp, p), i2f = blasable(bp, bn, n);
     int i1b = i1c || i1f, i2b = i2c || i2f;

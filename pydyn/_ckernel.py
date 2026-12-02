@@ -103,6 +103,8 @@ def lib():
     L.pydyn_set_blas.restype = None
     L.pydyn_set_blas.argtypes = [_vp] * 5
     L.pydyn_set_blas(*[ctypes.cast(getattr(B, s), _vp) for s in _BLAS])
+    L.pydyn_set_ref_matmul.restype = None
+    L.pydyn_set_ref_matmul.argtypes = [_i]
     f = L.pydyn_kalman_filter
     f.restype = _i
     f.argtypes = [_i, _i, _i, _dp, _dp, _dp, _dp, _dp, _dp, _lp, _vp, _i, _d, _d, _dp, _dp, _lp, _ip, _vp, _i]
@@ -147,10 +149,12 @@ def _ptr(x):
     return None if x is None else _p(x, x.dtype)
 
 
-def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol, data_index=None, no_more_missing=0, steady_from=0):
+def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol, data_index=None, no_more_missing=0, steady_from=0,
+                  octave=False):
     """The recursion of ``kalman.kalman_filter`` (constant QQ, no rescaling). Returns ``(status, det, q,
     k, t_steady)``: per period the forecast-error determinant, ``v @ iF @ v`` and the number of observed
-    series; status 0 ok, 2 singular until the end of the sample, 3 rerun in Python."""
+    series; status 0 ok, 2 singular until the end of the sample, 3 rerun in Python.  ``octave``: products in the order
+    of the reference BLAS (Octave's), as ``reflapack.mtimes``."""
     pp, smpl = Y.shape
     n = T.shape[0]
     c = np.ascontiguousarray
@@ -163,9 +167,14 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol, data_index=None
     obs = None if data_index is None else _obs_mask(data_index, smpl, pp)
     det, q, kk = np.zeros(smpl), np.zeros(smpl), np.zeros(smpl, np.int64)
     ts = ctypes.c_int(smpl)
-    status = lib().pydyn_kalman_filter(pp, smpl, n, *[_ptr(x) for x in arrs], _ptr(obs), int(no_more_missing),
+    L = lib()
+    L.pydyn_set_ref_matmul(1 if octave else 0)
+    try:
+        status = L.pydyn_kalman_filter(pp, smpl, n, *[_ptr(x) for x in arrs], _ptr(obs), int(no_more_missing),
                                        float(kalman_tol), float(riccati_tol), _p(det), _p(q), _p(kk, np.int64),
                                        ctypes.byref(ts), _ptr(qpath), int(steady_from))
+    finally:
+        L.pydyn_set_ref_matmul(0)
     return status, det, q, kk, ts.value
 
 
