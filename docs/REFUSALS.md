@@ -500,3 +500,28 @@ Follow-up (work copy /home/claude/work_det, not yet regenerated into the counts 
 - `kalman_filter_smoother/compare_results_simulation/{fs2000, fs2000_loglinear, fs2000_ML, fs2000_ML_loglinear}`: two pydyn bugs found and fixed. (1) The smoother read the `.m` data file with a plain-number reader and ignored the `gy_obs = log(gy_obs)` lines at the end of `fsdat_simul_logged.m`, so the smoothed observed variables were levels instead of logs. (2) `resol` under `loglinear` returned `dr.ys` equal to the live `oo_.steady_state` instead of the steady state at the parameters of the `M_` it was given. The files now run; `fs2000` and `fs2000_loglinear` are partial (MCMC end point, as for other MH files) and the two ML files are documented in `tools/accept_known.json` as optimiser end point differences (the ML likelihood is nearly degenerate, psi -> 1: a 1e-7 change of the starting alp moves newrat's end point from alp=0.683, rho=-0.40 to alp=0.707, rho=0.735; Dynare's is 0.726, 0.730).
 - `forecast/example1_varexo_det`, `forecast/forecast_test_AR1_varexo_det_order_2`: the refusal at order > 1 was not needed. `pydyn.forecast` already replays Dynare's draw order; the results layer now passes its Octave stream to it. Both files run and every `oo_.forecast` field matches the Octave reference; the verdict is partial only because of `dr.exo_det_length`, `dr.ghud`, `dr.ghxud` (F item: fields of the varexo_det decision rule).
 - `stochastic_simulations/example2long` (still refused): the mod compares `ghxx` of two equivalent models to 1e-12 absolute. pydyn gives a difference of 1.6e-12 (ghx 3.6e-14, ghxx values up to 43, so about 4e-14 relative) against Octave's 1.4e-14, and Octave's own `use_dll` path gives 3.3e-13. Each pydyn dr matches the Octave dr of the same model to 3e-13 (example1long) and 1.9e-12 (example2long). This is rounding noise in a threshold tuned to Octave's linear algebra, not a wrong result. `example2long_use_dll` passes in pydyn.
+
+## Pass rf5: the six items (prior, prior_sampler, solve_algo=2, lyapunov_fp, homotopy_setup, complex standard deviations)
+
+Run with `tools/accept_pydyn.py --out /home/claude/sweep_port --force` on `estimation/`, `kalman`, `steady_state`, `observation_trends_and_prefiltering`, `moments`, `gsa`, `block_bytecode` and `prior` (221 files), compared with `tools/accept_compare.py --scope tools/accept_scope_pydyn.json`; before-verdicts from `/home/claude/sweep_mhm/_verdicts.json`. No file got worse.
+
+### Fixed
+
+| item | files | before -> after | what was done |
+|---|---|---|---|
+| `lyapunov_fp` | `kalman/lyapunov/fs2000_lyap` | refused -> partial | fixed-point solver with Dynare's persistent warm start; the 12-call sequence of the file is replayed exactly. Test: `tests/test_lyapunov_fp_rf5.py`. |
+| `homotopy_setup(from_initval_to_endval)` | `steady_state/homotopy/homotopy_from_initval_to_endval` | refused -> match | the flag is read from the macro-expanded source of the same preprocessor run (`savemacro=`, no second run, about 0.3 ms). Test: `tests/test_homotopy_endval_rf5.py`. |
+| complex standard deviations in `oo_`, complex-aware comparer | `observation_trends_and_prefiltering/{MCMC,ML}/*` (12 files) | partial -> match | stored as complex numbers; `accept_compare.py` compares real and imaginary parts. Test: `tests/test_complex_std_rf5.py`. |
+| `solve_algo=2` | no file changed verdict | | `dynare_solve` with `solve1`/`lnsrch1` on the Dulmage-Mendelsohn blocks. The `block` and `bytecode` options are not distinguished (known limit). |
+| `prior` command, `prior_sampler`, `prior/definition.mat`, `compute_moments_varendo('prior')` | `moments/fs2000_post_moments` (still partial, prior moments now produced), `gsa/ls2003prior` (match, `prior` runs) | | the gamma, beta, inverse gamma and Weibull draws call Octave's unseeded `randg`/`rande`; tests replay an Octave recording (`docs/REPLAY.md`). Tests: `tests/test_prior_rf5.py`, `tests/test_replay.py`. |
+| `mh_initialize_from_previous_mcmc` | `estimation/fs2000_init_from_previous` (Dynare fails in the reference run, so not comparable) | | falls out of the `definition.mat` writer; tested against Dynare in a small pair of runs (`reference/prior/mhi`). |
+
+### Still refused or not comparable
+
+- The existing acceptance reference was generated without recording `randg`, so the prior-moment fields of `moments/fs2000_post_moments`, `gsa/ls2003prior` and `estimation/fs2000_init_from_previous` cannot be compared.
+- `prior optimize` ends at newrat's end point with a numerical Hessian; not bit-identical to Dynare's.
+- Dynare 7.2 crashes in `prior irfs(distribution)` with auxiliary variables, and in `mh_initialize_from_previous_mcmc` when the previous run had two or more chains; pydyn does the sensible thing (`replicate_dynare_bugs` raises the first).
+- With `drsave=0` Dynare's `prior_analysis` is broken; pydyn takes the parameters from the draws files.
+- Info codes of the prior draws are approximations in two cases (NaN Jacobian; exit code 19 of a steady-state file is not told from the others).
+
+Decisions needed: (1) the comparer's absolute tolerance of 1e-10 swallows imaginary parts below it; (2) whether the acceptance reference of the prior files should be regenerated with the Octave recording hook (`tools/replay_octave`); (3) `solve_algo=2` with `block`/`bytecode` is run as the non-block algorithm.

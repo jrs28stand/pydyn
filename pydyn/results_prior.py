@@ -245,11 +245,25 @@ class PriorMixin:
         self.pull()
         self._estimation_order(st, "estimation")
         try:
+            def _num(name, default):
+                v = np.asarray(self.opt(name, default), float).ravel()
+                v = v[np.isfinite(v)]
+                return int(v.max()) if v.size else default
+            rows = max(2, _num("first_obs", 1) - 1 + _num("nobs", 0))
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 # the priors do not depend on the data (``prior`` runs without a datafile): a placeholder sample builds the object
-                est = Estimation(m, data=np.zeros((2, len(m.varobs)))) if m.varobs else Estimation(m)
-        except (EstimationError, NotImplementedError) as exc:
+                est = Estimation(m, data=np.zeros((rows, len(m.varobs)))) if m.varobs else Estimation(m)
+        except EstimationError as exc:
+            if "qz_criterium is too large" not in str(exc):
+                raise R.ResultsError(f"{command}: {exc}") from None
+            # these commands do not run dynare_estimation_init: its check of qz_criterium does not apply, the value is used as set
+            qz = self.opt("qz_criterium")
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                est = Estimation(m, data=np.zeros((rows, len(m.varobs))), qz_criterium=None) if m.varobs else Estimation(m, qz_criterium=None)
+            est.options["qz_criterium"] = float(qz)
+        except NotImplementedError as exc:
             raise R.ResultsError(f"{command}: {exc}") from None
         return est
 

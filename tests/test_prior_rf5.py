@@ -182,3 +182,13 @@ def test_mh_initialize_from_previous_mcmc(tmp_path, monkeypatch):
     b = loadmat(src / "octave_mh1_blck1.mat")
     np.testing.assert_allclose(a["x2"], b["x2"], rtol=1e-10, atol=1e-12)
     np.testing.assert_allclose(a["logpo2"], b["logpo2"], rtol=1e-10, atol=1e-8)
+
+
+def test_explicit_variable_list_wins_over_consider_option():
+    """The prior and posterior analyses draw for ``options_.varlist``; a ``consider_all_endogenous`` option must not clash with it."""
+    from types import SimpleNamespace
+    from pydyn.posterior_moments import moment_variable_list
+    m = SimpleNamespace(endo_names=["a", "b", "c"], orig_endo_names=["a", "b", "c"])
+    est = SimpleNamespace(model=m, var_list=[], varobs=["a"], options={"endo_vars_for_moment_computations_in_estimation": "all_endogenous_variables"})
+    assert moment_variable_list(est, ["b", "a"]) == ["b", "a"]
+    assert moment_variable_list(est) == ["a", "b", "c"]

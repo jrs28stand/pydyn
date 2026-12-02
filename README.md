@@ -215,7 +215,7 @@ Octave uniform stream in Octave's order) and `101` (`solvopt`/`apprgrdn`), and `
 `docs/OPTIMISERS_NOTES.md`); the estimation option `analytic_derivation` (order 1: analytic score of the likelihood by the multivariate, univariate and
 correlated-measurement-error derivative Kalman filters, prior derivatives, and Dynare's use of it by `mode_compute` 1, 3, 4, 5 and 101, with the
 OPG and the full Hessian; `docs/ANALYTIC_DERIVATION_NOTES.md`); `bayesian_irf`, `moments_varendo`, `discretionary_policy`, `oo_.convergence`,
-`mode_check` data, `save_params_and_steady_state` (byte-identical file) and `initial_estimation_checks`. Dynare's Metropolis files (`<fname>/metropolis/*_mh*_blck*.mat`, `*_mh_history_*.mat`, `metropolis.log`, `*_posterior_draws*.mat`), `load_mh_file` and `mh_recover` (`docs/MH_FILES.md`). Not done: `mode_compute` 6, 11-13 and 102, `mh_initialize_from_previous_mcmc`, `load_results_after_load_mh`, `trace_plot` statements.
+`mode_check` data, `save_params_and_steady_state` (byte-identical file) and `initial_estimation_checks`. Dynare's Metropolis files (`<fname>/metropolis/*_mh*_blck*.mat`, `*_mh_history_*.mat`, `metropolis.log`, `*_posterior_draws*.mat`), `load_mh_file` and `mh_recover` (`docs/MH_FILES.md`). Not done: `mode_compute` 6, 11-13 and 102, `load_results_after_load_mh`, `trace_plot` statements.
 Validation: `tests/test_results.py` against `reference/oo/*.mat` (Dynare 7.2 under Octave 8.4).
 
 ### Dynare bugs pydyn corrects
@@ -417,8 +417,16 @@ Time for one `set_param` + steady state + first-order solve (CPU, one thread): a
   expression form (`values self.x(-1) + 0.01`, `prev.x`, `learnt_in(...)`) runs through
   `perfect_foresight_with_expectation_errors_setup` by calling the `shock_paths_N.m` functions
   the preprocessor writes (the JSON for that form is lossy).
-- The JSON of `homotopy_setup(from_initval_to_endval)` does not record the option, so that form
-  is refused rather than guessed.
+- `solve_algo=2` runs Dynare's `dynare_solve` with `solve1` on the Dulmage-Mendelsohn blocks of the static model; the `block`
+  and `bytecode` options are not distinguished from it (pydyn solves the same blocks in Python), so a `block` model's
+  intermediate iterations are not Dynare's.
+- Complex standard deviations at the mode are stored as complex numbers in `oo_`; the acceptance comparer compares real and
+  imaginary parts (absolute tolerance 1e-10, which swallows imaginary parts below it).
+- `prior optimize` uses newrat with a numerical Hessian, so its end point is not bit-identical to Dynare's.
+- Dynare 7.2 crashes in `prior irfs(distribution)` with auxiliary variables and in `mh_initialize_from_previous_mcmc` after a
+  multi-chain run; pydyn runs both (`replicate_dynare_bugs` raises the Dynare error for the first).
+- Dynare's unseeded `randg`/`rande` (gamma, beta, inverse gamma, Weibull prior draws) cannot be repeated: tests replay a recording
+  made under Octave (`docs/REPLAY.md`, `PYDYN_REPLAY_FILE`; a test-only switch, never the default).
 
 ## Independent review
 
@@ -444,3 +452,15 @@ their upstream terms. This project is not affiliated with the Dynare Team.
   `identification` with `parameter_set=posterior_mode/mean/median`.
 - Known gap: order-2 particle MCMC chains (`particle/first_spec_MCMC`) do not reproduce Octave's
   chain, because each likelihood evaluation draws from the global stream (see `tools/accept_known.json`).
+
+## Added in pass rf5
+
+- `prior` command (`table`, `moments`, `simulate`, `optimize`, `plot`, `moments(distribution)`, `irfs(distribution)`),
+  `prior_sampler` (draws files and `prior/definition.mat`), `compute_moments_varendo('prior', ...)` filling
+  `oo_.PriorTheoreticalMoments`, and `mh_initialize_from_previous_mcmc`.
+- `lyapunov_fp` (fixed point with Dynare's persistent warm start, shared by the estimation, smoother and planner objective).
+- `solve_algo=2`; `homotopy_setup(from_initval_to_endval)` (read from the `savemacro=` source of the same preprocessor run).
+- Complex standard deviations in `oo_`.
+- Test notes: `pydyn.replay` (`randg`, `rande` with Dynare's call shape; `replay.using(file)` or `PYDYN_REPLAY_FILE`) replays an Octave
+  recording made by `tools/replay_octave/`; it errors on exhaustion or mismatch and is off by default.  It is not wired into the
+  slice sampler or the particle code.  See `docs/REPLAY.md`.

@@ -403,13 +403,10 @@ One row per file and class; `rtol used` is the largest tolerance applied in that
 - 1 files: not produced: oo_.mle_std_at_mode
 - 1 files: estimation option estimate_initial_states_endogenous_prior is not supported by pydyn.dynare()
 - 1 files: identification: identification: the diffuse filter (unit roots) is not supported
-- 1 files: <estimation>: pydyn does not act on lyapunov_fp (pydyn does not implement it); the estimation statement is refused rather than run without i
-- 1 files: not produced: oo_.PriorTheoreticalMoments
 - 1 files: cannot run the .mod file (after the statement <write_latex_steady_state_model> number N): system: pydyn.dynare() does not run external progr
 - 1 files: estimation: filter_algorithm=gmf (Gaussian mixture filter) is not implemented
 - 1 files: cannot run the .mod file (after the statement <stoch_simul> number N): output of a display or timing function
 - 1 files: cannot run the .mod file (after the statement <perfect_foresight_solver> number N): value depends on a statement that was not executed: M_.a
-- 1 files: the Dynare statement <homotopy> is not supported by pydyn.dynare() (homotopy)
 
 ## Timing (seconds, per test file; heterogeneous-agent tests excluded)
 

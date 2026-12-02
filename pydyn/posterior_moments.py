@@ -139,6 +139,8 @@ def moment_variable_list(est, var_list=None, consider=None) -> list:
     flag = consider if consider is not None else est.options.get("endo_vars_for_moment_computations_in_estimation")
     if isinstance(flag, bool) or flag in ("", None):
         flag = None
+    if var_list is not None and consider is None:
+        flag = None                 # an explicit list (the draws of the prior or posterior analysis were made for it) wins
     if given and flag:
         raise ValueError("You cannot use the consider_all_endogenous, consider_all_endogenous_and_auxiliary or "
                          "consider_all_observed options when listing variables after the estimation command")

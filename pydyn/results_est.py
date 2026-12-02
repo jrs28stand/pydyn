@@ -281,6 +281,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         h_fc = int(self.opt("forecast", 0) or 0)
         st_vars = self._estimation_var_list(st)
         self._sel_vars = list(st_vars)
+        self.set_options("varlist", R.cellstr([str(x) for x in st_vars]))      # dynare_estimation.m: options_.varlist = var_list
         self._est_syms = [str(x) for x in (st.get("symbol_list") or [])]      # what the .mod file listed (not the default list)
         self.vars["var_list_"] = R.cellstr([str(x) for x in (st.get("symbol_list") or [])])      # the driver's var_list_
         ord_ = (st.get("options") or {}).get("order")
