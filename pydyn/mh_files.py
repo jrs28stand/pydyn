@@ -795,3 +795,93 @@ def store_inefficiency_factors(sess, est, ifac):
     record = store.load_last_record()
     record["InefficiencyFactorsPerBlock"] = np.asarray(ifac, float)
     store.update_last_history(record)
+
+
+# ===================================================================================== posterior_draws files
+def _estim_params_struct(sess):
+    """``estim_params_`` as ``dynare_estimation_init`` / ``set_prior`` / ``get_matrix_entries_for_psd_check`` leave it."""
+    R = _R()
+    ep = sess.I.globals["estim_params_"]
+    m = sess.model
+    f = {k: np.asarray(R.farr(ep.get_field(k)), float) for k in ("var_exo", "var_endo", "corrx", "corrn", "param_vals", "skew_exo")}
+    nvx, nvn, ncx, ncn, nsx, npar = (f[k].shape[0] for k in ("var_exo", "var_endo", "corrx", "corrn", "skew_exo", "param_vals"))
+    obs = [m._ie[v] for v in m.varobs]
+    corr = np.array([obs.index(int(r) - 1) + 1 for r in f["var_endo"][:, 0]], float).reshape(-1, 1) if nvn else None
+    sig = np.diag(np.atleast_2d(np.asarray(farr_(sess.M_["Sigma_e"]), float)))
+    nz_s = set(np.flatnonzero(sig != 0) + 1) | {int(r) for r in f["var_exo"][:, 0]}
+    H = np.asarray(farr_(sess.M_["H"]), float)
+    nz_h = ({int(i) + 1 for i in np.flatnonzero(np.any(np.atleast_2d(H) != 0, axis=0))} if H.size > 1 else set())
+    if corr is not None:
+        nz_h |= {int(x) for x in corr.ravel()}
+    full = not np.isnan(np.asarray(m.params, float)[(f["param_vals"][:, 0] - 1).astype(int)]).any() if npar else True
+    out = {k: f[k] for k in ("var_exo", "var_endo", "corrx", "corrn", "param_vals", "skew_exo")}
+    out.update(nendoinit=np.array([[0.0]]), endo_init_vals=np.zeros((0, 10)),
+               nvx=_mat(nvx), nvn=_mat(nvn), ncx=_mat(ncx), ncn=_mat(ncn), nsx=_mat(nsx), np=_mat(npar),
+               full_calibration_detected=_mat(1.0 if full else 0.0),
+               H_entries_to_check_for_positive_definiteness=_col(sorted(nz_h)) if nz_h else np.zeros((1, 0)),
+               Sigma_e_entries_to_check_for_positive_definiteness=_col(sorted(nz_s)))
+    if corr is not None:
+        out["nvn_observable_correspondence"] = corr
+    return out
+
+
+def farr_(x):
+    return _R().farr(x)
+
+
+def _dr_megabytes(dr):
+    return 8.0 * sum(int(np.prod(np.shape(farr_(v)))) if not isinstance(v, str) else len(v) for v in dr.values()) / 1048576.0
+
+
+def write_posterior_draws(sess, est, params, make_rules):
+    """posterior_analysis.m's ``select_posterior_draws``: ``<fname>_posterior_draws<k>.mat`` in the metropolis folder (``pdraws``,
+    one row per draw: the parameters and, if the decision rules of all the draws fit in ``MaximumNumberOfMegaBytes``, the
+    decision rules; ``estim_params_``), the old ones deleted first.  ``make_rules(est, params)`` gives the decision rules of
+    every draw.  Dynare's ``pdraws(i,1)`` (instead of ``pdraws(linee,1)``) overwrites rows of the first file when a second file
+    is needed: pydyn writes the draws in their places, as the function says (Dynare's own behaviour under
+    ``replicate_dynare_bugs``)."""
+    R = _R()
+    store = MHStore(sess)
+    params = np.atleast_2d(np.asarray(params, float))
+    size = params.shape[0]
+    max_mb = sess._opt_scalar("MaximumNumberOfMegaBytes")
+    max_mb = 111.0 if max_mb is None else max_mb
+    dr0 = sess.oo_.get("dr")
+    drsize = _dr_megabytes(dr0) if dr0 is not None else 0.0
+    if drsize * size > max_mb:
+        drsize = 0.0
+    info = 2 if drsize > 0 else 1
+    ep = _estim_params_struct(sess)
+    npar = int(sum(ep[k][0, 0] for k in ("nvx", "nvn", "ncx", "ncn", "np")))
+    drawsize = drsize + npar * 8 / 1048576
+    nfiles = int(math.ceil(size * drawsize / 100.0))
+    per_file = int(math.floor(100.0 / drawsize))
+    for p in store.glob("_posterior_draws*.mat"):
+        store.delete(p)
+    rules = make_rules(est, params) if info == 2 else None
+    replicate = bool(getattr(sess.model, "_replicate_dynare_bugs", False))
+    last = size - (nfiles - 1) * per_file
+    fnum, linee = 1, 0
+
+    def blank(n):
+        c = np.empty((n, info), dtype=object)
+        for ij in np.ndindex(c.shape):
+            c[ij] = np.zeros((0, 0))
+        return c
+
+    cell = blank(per_file if fnum < nfiles else last)
+    for i in range(size):
+        linee += 1
+        row = i if replicate else linee - 1
+        if row >= cell.shape[0]:                    # Octave grows a cell array that is assigned beyond its size
+            cell = np.vstack([cell, blank(row + 1 - cell.shape[0])])
+        cell[row, 0] = params[i].reshape(1, -1)
+        if info == 2:
+            if linee - 1 >= cell.shape[0]:
+                cell = np.vstack([cell, blank(linee - cell.shape[0])])
+            cell[linee - 1, 1] = {k: R._to_mat_file(v, "dr") for k, v in rules[i].items()}
+        if (fnum < nfiles and linee == per_file) or (fnum <= nfiles and i == size - 1):
+            linee = 0
+            store.save(store.dir / f"{store.model}_posterior_draws{fnum}.mat", {"pdraws": cell, "estim_params_": ep})
+            fnum += 1
+            cell = blank(per_file if fnum < nfiles else last)
