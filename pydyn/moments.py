@@ -624,7 +624,7 @@ def _th_autocovariances(R, Sigma, ivar, o, nodecomposition):
     return gamma, stationary
 
 
-def _pruned_order2(R, Sigma, ivar, o):
+def _pruned_order2(R, Sigma, ivar, o, out=None):
     """Order-2 pruned-state-space moments (``pruned_state_space_system.m`` with order 2).
 
     Returns ``(E_y, Var_y, Corr_y, Corr_yi)`` for the variables ``ivar``."""
@@ -706,11 +706,19 @@ def _pruned_order2(R, Sigma, ivar, o):
         tmp = A @ Var_z @ C.T + B @ Varinov @ D.T
         Ai = np.eye(nz)
         Corr_yi = []
+        Var_yi = []
         for _ in range(nar):
+            Var_yi.append(C @ Ai @ tmp)
             Corr_yi.append((C @ Ai @ tmp) / sy)
             Ai = Ai @ A
     E_z = np.concatenate([np.zeros(x), E_xs, _vecF(E_xfxf)])
     E_y = Yss[indy] + C @ E_z + d
+    if out is not None:
+        c = np.zeros(nz)
+        c[id2] = c2
+        c[id3] = hu_hu @ vS
+        out.update(A=A, B=B, c=c, C=C, D=D, d=d, Varinov=Varinov, Var_y=Var_y, Var_yi=Var_yi, Corr_y=Corr_y,
+                   E_y=E_y)
     return E_y, Var_y, Corr_y, Corr_yi
 
 
@@ -744,7 +752,7 @@ def _resF(a, r, c):
     return np.reshape(a, (r, c), order="F")
 
 
-def _pruned_order3(R, Sigma, ivar, o):
+def _pruned_order3(R, Sigma, ivar, o, out=None):
     """Order-3 pruned-state-space moments (``pruned_state_space_system.m`` with order 3, no derivatives).
 
     Returns ``(E_y, Var_y, Corr_y, Corr_yi)`` for the variables ``ivar``. Literal port: vec/reshape are
@@ -969,6 +977,7 @@ def _pruned_order3(R, Sigma, ivar, o):
     sd = np.sqrt(np.diag(Var_y))
     sy = np.outer(sd, sd)
     Corr_yi = []
+    Var_yi_l = []
     with np.errstate(all="ignore"):
         Corr_y = Var_y / sy
         tmp = A @ E_inovzlag1.T @ D.T + B @ Varinov @ D.T
@@ -981,10 +990,17 @@ def _pruned_order3(R, Sigma, ivar, o):
             hxi = hx @ hxi
             E_inovzlagi = inovzlag(hxi)
             Var_yi = C @ Var_zi @ C.T + C @ Ai @ tmp + D @ E_inovzlagi @ C.T
+            Var_yi_l.append(Var_yi)
             Corr_yi.append(Var_yi / sy)
             Ai = Ai @ A
     E_z = np.concatenate([np.zeros(x), E_xs, vE_xfxf, np.zeros(x), np.zeros(x * x), np.zeros(x ** 3)])
     E_y = Yss[indy] + C @ E_z + d
+    if out is not None:
+        c = np.zeros(nz)
+        c[i2] = c_xs
+        c[i3] = hu_hu @ vE_uu
+        out.update(A=A, B=B, c=c, C=C, D=D, d=d, Varinov=Varinov, Var_y=Var_y, Var_yi=Var_yi_l, Corr_y=Corr_y,
+                   E_y=E_y)
     return E_y, Var_y, Corr_y, Corr_yi
 
 
