@@ -680,6 +680,14 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 except (SmootherError, NotImplementedError) as exc:
                     raise R.ResultsError(f"estimation: smoother: {exc}") from None
                 self._store_smoother_results(res, bool(self.opt_flag("filtered_vars")) or bool(self.opt("filter_step_ahead")))
+                if mh_prior_start and mc is not None:
+                    # the classical smoother runs at xparam1 = the posterior mean (dynare_estimation_1.m) and DsgeSmoother returns
+                    # the decision rules solved there as oo_.dr (oo_.steady_state is not touched); until now dr was the one at
+                    # the initial values of the slice sampler's prior start
+                    keep_ss = self.oo_.get("steady_state")
+                    self._solve_dr_at_current()
+                    if keep_ss is not None:
+                        self.set_oo("steady_state", keep_ss)
                 self.fig_classical_smoother(res, self._estimated_me_count(est))
                 if h_fc > 0 and mc is None:
                     self._forecast_at_mode(res, st_vars, h_fc)

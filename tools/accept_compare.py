@@ -415,6 +415,7 @@ class Walker:
         self.e_ss, self.d_ss = self.steady_state_error()
         self.ss_relaxed = bool(ctx.ss_numeric and TOL["det"] < self.e_ss <= TOL["ss"])
         self.endpoint, self.d_mode, self.r_mode = self.same_optimum()
+        self.r_pmean = self.posterior_mean_error()
         self.walk(ref_oo, port_oo, "")
 
     def steady_state_error(self):
@@ -448,6 +449,21 @@ class Walker:
         d = float(np.max(np.abs(ma - mb)))
         r = d / max(float(np.max(np.abs(ma))), 1e-300)
         return bool(r > TOL["det"]), d, r
+
+    def posterior_mean_error(self):
+        """A chain that replays the reference's random numbers (docs/REPLAY.md) visits the same points up to the rounding of the
+        log posterior (accepted/rejected alike), so oo_.posterior_mean differs from the reference by a few 1e-10 relative; what
+        is computed at it (dr, smoothers, IRFs) inherits K_INHERIT times that.  Returns the largest relative difference of
+        oo_.posterior_mean.parameters when it is nonzero and below 1e-6, else 0 (a larger difference is a different chain)."""
+        a, b = sget(self.ref_oo, "posterior_mean.parameters"), sget(self.port_oo, "posterior_mean.parameters")
+        try:
+            r = 0.0
+            for f in fields_of(a):
+                x, y = float(np.ravel(getattr(a, f))[0]), float(np.ravel(getattr(b, f))[0])
+                r = max(r, abs(x - y) / max(abs(x), 1e-300))
+        except (TypeError, ValueError, IndexError, AttributeError):
+            return 0.0
+        return r if TOL["det"] / 1000 < r < 1e-6 else 0.0
 
     def is_refused(self, p):
         return any(p == r or p.startswith(r + ".") or r.startswith(p + ".") for r in self.refused)
@@ -490,6 +506,10 @@ class Walker:
             r = min(K_INHERIT * self.r_mode, END_POINT_CAP)          # capped: a bound near 1 would excuse anything
             if r > rtol:
                 rtol, atol, label = r, ATOL + min(K_INHERIT * self.d_mode, END_POINT_CAP), f"{cls}+optimiser-end-point-inherited"
+        if self.r_pmean and self.ctx.mcmc and not under(p, MODE_PREFIXES) and p not in STRUCTURAL:
+            r = K_INHERIT * self.r_pmean
+            if r > rtol:
+                rtol, atol, label = r, ATOL + r, f"{cls}+replayed-chain-inherited"
         if self.endpoint and under(p, MODE_VALUE_PREFIXES):
             atol, label = ATOL + self.d_mode * (1 + 1e-6), "optimiser-end-point"
         if self.endpoint and p == "posterior.optimization.log_density":
