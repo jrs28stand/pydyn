@@ -1673,7 +1673,14 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 if not self.model.det_shocks and isinstance(es, np.ndarray) and es.size:
                     # get_initial_state: u = oo_.exo_simul(1,:)' (the first simulated shock of stoch_simul with periods > 0)
                     u0 = np.asarray(farr(es), float)[0]
-                pv = evaluate_planner_objective(self.model, order=int(self.opt("order", 2)), u=u0)
+                order = int(self.opt("order", 2))
+                kw = {}
+                if order > 2:
+                    # options_.ramsey.periods / drop and the run's random stream (k_order_mean's simulation)
+                    dr = self._k_order_dr_for_welfare(order)
+                    kw = dict(dr=dr, rng=self.rng, periods=int(self.opt("ramsey.periods", 10000)),
+                              drop=int(self.opt("ramsey.drop", 1000)), pruning=self.opt_flag("pruning"))
+                pv = evaluate_planner_objective(self.model, order=order, u=u0, **kw)
         except (OptimalPolicyError, NotImplementedError, ValueError) as exc:
             raise R.ResultsError(f"evaluate_planner_objective: {exc}") from None
         out = R.rstruct("oo_.planner_objective_value")
@@ -1686,6 +1693,24 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             out["conditional"] = _F(float(pv.conditional))
         out["unconditional"] = _F(float(pv.unconditional))
         self.set_oo("planner_objective_value", out)
+
+    def _k_order_dr_for_welfare(self, order):
+        """oo_.dr as evaluate_planner_objective reads it at order > 2: the rule of the last stoch_simul (ys, order_var, the folded
+        tensors g_0 ... g_k), as a dict."""
+        R = _R()
+        D = self.oo_.get("dr")
+        if not isinstance(D, Struct) or "ys" not in D:
+            raise R.ResultsError("evaluate_planner_objective requires decision rules to have previously been computed (e.g. by "
+                                 "stoch_simul or discretionary_policy)")
+        out = {"ys": np.asarray(farr(D["ys"]), float).ravel(),
+               "order_var": np.asarray(farr(D["order_var"]), float).ravel().astype(int) - 1,
+               "ghx": np.asarray(farr(D["ghx"]), float), "ghu": np.asarray(farr(D["ghu"]), float), "order": order}
+        for i in range(order + 1):
+            if f"g_{i}" not in D:
+                raise R.ResultsError(f"evaluate_planner_objective: oo_.dr.g_{i} is missing (k_order_welfare and k_order_mean "
+                                     "need the k-order rule of the same order)")
+            out[f"g_{i}"] = np.asarray(farr(D[f"g_{i}"]), float)
+        return out
 
     def st_ramsey_policy(self, st):
         """ramsey_policy = ramsey_model + stoch_simul + evaluate_planner_objective (the options are stoch_simul's)."""

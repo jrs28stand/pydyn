@@ -301,6 +301,89 @@ def k_order(model, order=None, ys=None, params=None, pruning=None, threads=1, li
     return res
 
 
+def k_order_welfare(model, order=None, ys=None, params=None, pruning=None, qz_criterium=None, Sigma_e=None,
+                    threads=1, replicate_bugs=None) -> dict:
+    """Dynare's ``k_order_welfare`` MEX file (mex/sources/k_order_welfare): the k-order rule, then the derivatives of the
+    conditional welfare of a Ramsey model, ``{'W_0': ..., 'W_order': ...}`` (folded tensors, one row, as the MEX file
+    returns them), from the planner objective's derivatives (``planner_objective``) and the planner discount factor
+    (the ``optimal_policy_discount_factor`` parameter). ``replicate_bugs``: reproduce Dynare 7.2's assertion failure
+    when the planner objective depends on several variables whose decision-rule order is not their declaration order
+    (``objective_m.cc`` asserts that the mapped index is sorted; MATLAB/Octave aborts)."""
+    from . import options as _opt
+    from .optimal_policy import planner_objective, planner_discount, is_ramsey
+    if not is_ramsey(model):
+        raise KOrderError("The considered model must be a Ramsey-typed model !")
+    so = _opt.stoch_options(model)
+    if order is None:
+        order = int(so.get("order", 2))
+    if order < 1:
+        raise KOrderError("options_.order must be at least 1")
+    if pruning is None:
+        pruning = bool(so.get("pruning", False))
+    if replicate_bugs is None:
+        replicate_bugs = bool(getattr(model, "_replicate_dynare_bugs", False))
+    qz = _opt.qz_criterium(model, qz_criterium)
+    if order > model.max_deriv_order:
+        raise KOrderError(f"the preprocessor output only has derivatives up to order {model.max_deriv_order}")
+    lib = load_library()
+    if not hasattr(lib, "pydyn_korder_welfare"):
+        raise KOrderError("the k-order library was built without k_order_welfare; rebuild it with korder/build.sh")
+    if ys is None:
+        ys, params = steady_state(model, params)
+    params = np.ascontiguousarray(model.params if params is None else params, dtype=float)
+    ys = np.ascontiguousarray(ys, dtype=float)
+    if not np.all(np.isfinite(params)):
+        raise KOrderError("M_.params contains NaN or Inf")
+    Sigma_e = np.asfortranarray(model.Sigma_e if Sigma_e is None else Sigma_e, dtype=float)
+    if not np.all(np.isfinite(Sigma_e)):
+        raise KOrderError("M_.Sigma_e contains NaN or Inf")
+    if not np.all(np.isfinite(ys)):
+        raise KOrderError("dr.ys contains NaN or Inf")
+    beta = planner_discount(model, params)
+    order_var, _, cnt = dr_ordering(model.lead_lag_incidence)
+    yy, x0 = np.tile(ys, 3), model.exo_steady()
+    nnz, rows, cols, vals = [], [], [], []
+    for o in range(1, order + 1):
+        r, c, v = model.dynamic_sparse_derivs(o, yy, x0, params, ys)
+        nnz.append(len(r)); rows.append(r); cols.append(c.ravel()); vals.append(v)
+    po = planner_objective(model)
+    onnz, ocols, ovals = [], [], []
+    for o in range(1, order + 1):
+        c, v = po.sparse_derivatives(o, ys, params)
+        if o == 1:                    # objective_g1 is a MATLAB sparse matrix: explicit zeros are not stored
+            keep = v != 0
+            c, v = c[keep], v[keep]
+        onnz.append(len(v)); ocols.append(c.ravel()); ovals.append(v)
+    U = po.value(ys, params)
+    as_i = lambda a: np.ascontiguousarray(np.concatenate(a) if a else np.zeros(0), dtype=np.int32)  # noqa: E731
+    as_d = lambda a: np.ascontiguousarray(np.concatenate(a) if a else np.zeros(0), dtype=float)  # noqa: E731
+    nnz_a, rows_a, cols_a, vals_a = np.array(nnz, np.int32), as_i(rows), as_i(cols), as_d(vals)
+    onnz_a, ocols_a, ovals_a = np.array(onnz, np.int32), as_i(ocols), as_d(ovals)
+    dr = np.ascontiguousarray(order_var, dtype=np.int32)
+    dp, ip = ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_int)
+    D = lambda a: a.ctypes.data_as(dp)  # noqa: E731
+    I = lambda a: a.ctypes.data_as(ip)  # noqa: E731, E741
+    with _lock:
+        h = lib.pydyn_korder_welfare(order, cnt["nstatic"], cnt["npred"], cnt["nboth"], cnt["nfwrd"], model.n_exo,
+                                     len(params), D(ys), D(Sigma_e), D(params), I(dr), I(nnz_a), I(rows_a), I(cols_a),
+                                     D(vals_a), qz, int(bool(pruning)), int(threads), float(beta), float(U),
+                                     I(onnz_a), I(ocols_a), D(ovals_a), int(not replicate_bugs))
+    try:
+        err = lib.pydyn_korder_error(h).decode()
+        if err:
+            raise KOrderError(err)
+        out = {}
+        for i in range(order + 1):
+            nr, nc = ctypes.c_int(), ctypes.c_int()
+            lib.pydyn_korder_dims(h, f"W_{i}".encode(), ctypes.byref(nr), ctypes.byref(nc))
+            a = np.empty(nr.value * nc.value)
+            lib.pydyn_korder_copy(h, f"W_{i}".encode(), D(a))
+            out[f"W_{i}"] = a.reshape((nr.value, nc.value), order="F")
+        return out
+    finally:
+        lib.pydyn_korder_free(h)
+
+
 def _solve_raw(lib, model, order, cnt, ys, sigma, params, dr, nnz, rows, cols, vals, qz, pruning, threads, order_var, state_var):
     """One call of the C++ solver: the result dict before the loglinear transformation."""
     dp, ip = ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_int)
