@@ -481,6 +481,21 @@ class PlannerObjective:
         np.add.at(g, cols, self._call("objective_jac", y, params))
         return g
 
+    def sparse_derivatives(self, order, y, params=None):
+        """``(cols, vals)`` of the order-``order`` derivatives as the preprocessor writes them (``objective_g<order>``):
+        ``cols`` (nnz x order) declaration-order indices of the endogenous variables (sorted within an entry), one entry
+        per non-zero symmetric element."""
+        from .model import _deriv_fn
+        fn = f"objective_{_deriv_fn(order)}"
+        if fn not in self._meta:
+            raise OptimalPolicyError(f"the preprocessor wrote no derivatives of order {order} of the planner objective")
+        vals = self._call(fn, y, params)
+        if order == 1:
+            _, _, cols = self._meta[fn]
+            return np.asarray(cols, np.int32).reshape(-1, 1), vals
+        _, cols = self._meta[fn]
+        return np.asarray(cols, np.int32), vals
+
     def hessian(self, y, params=None) -> np.ndarray:
         """Full symmetric Hessian (build_two_dim_hessian)."""
         rows, cols = self._meta["objective_hess"]
@@ -552,6 +567,8 @@ def _initial_state(model, ys, dr, nstatic, nspred, histval=None, u=None):
     y_ss = np.array(ys, float)
     y_0 = np.zeros(model.n_endo)
     hv = _histval_vector(model, mult) if histval is None else np.asarray(histval, float)
+    if hv is not None and hv.size == 0:          # an empty M_.endo_histval: no histval
+        hv = None
     if hv is not None:
         y_ss[non_mult] = hv[non_mult]
         y_0[non_mult] = hv[non_mult]
@@ -584,16 +601,21 @@ def _initial_state(model, ys, dr, nstatic, nspred, histval=None, u=None):
 
 
 def evaluate_planner_objective(model, dr=None, order=None, u=None, histval=None, ramsey=None, discretionary=None,
-                               params=None, Sigma_e=None, print_results=False) -> PlannerObjectiveValue:
+                               params=None, Sigma_e=None, print_results=False, rng=None, periods=None, drop=None,
+                               pruning=None) -> PlannerObjectiveValue:
     """Welfare (``evaluate_planner_objective``) from a decision rule.
 
     ``dr``: rules in Dynare's layout (``first_order(m).as_dr()``, ``k_order(m)``, or
     :func:`discretionary_policy`'s result); computed at ``order`` (default: the .mod file's stoch_simul
-    order, else 2) when omitted. Orders 1 and 2 are available (Dynare needs its ``k_order_welfare``
-    MEX beyond). ``u`` is the shock vector of the first period of the conditional welfare: Dynare takes
+    order, else 2) when omitted. Above order 2 (Ramsey models only, as Dynare) the welfare comes from Dynare's
+    ``k_order_welfare`` and ``k_order_mean`` MEX files: the unconditional welfare is the mean of a simulation of
+    ``periods`` (``ramsey.periods``, 10000) periods after ``drop`` (``ramsey.drop``, 1000), with shocks
+    ``chol(Sigma_e)*randn(nxs, periods)`` drawn from ``rng`` (an :class:`pydyn.octave_rng.OctaveRandom`-like object;
+    default a fresh Octave stream in its initial state). ``u`` is the shock vector of the first period of the conditional welfare: Dynare takes
     ``oo_.exo_simul(1,:)``, which is the first *simulated* shock when ``stoch_simul`` ran with
     ``periods > 0``, else the exogenous steady state (the default here), or the deterministic shocks of
-    period 1. ``histval`` (default: the .mod file's last ``histval`` block) sets the initial state.
+    period 1. ``histval`` (default: the .mod file's last ``histval`` block; an empty array: none) sets the initial
+    state.
 
     Unconditional welfare is ``E[U]/(1-beta)``; conditional welfare starts from the deterministic
     steady state (or ``histval``), under Ramsey policy with the multipliers at their steady state and
@@ -724,8 +746,8 @@ def evaluate_planner_objective(model, dr=None, order=None, u=None, histval=None,
                                   + 0.5 * (Wss + _akc(Wyy, yh, yh) + _akc(Wuu, uu, uu)))[0])
         W_SS, W_0 = W(yss), W(y0)
     else:
-        raise NotImplementedError("evaluate_planner_objective beyond order 2 needs Dynare's k_order_welfare "
-                                  "(a MEX file pydyn does not have)")
+        W_0, W_SS, EW = _welfare_k_order(model, dr, order, params, Sigma, beta, po, nstatic, nspred, cnt, histval, u,
+                                         rng, periods, drop, pruning, ramsey)
     if ramsey:
         out = PlannerObjectiveValue(EW, {"zero_initial_multiplier": W_0, "steady_initial_multiplier": W_SS},
                                     zero_initial_multiplier=W_0, steady_initial_multiplier=W_SS)
@@ -734,6 +756,61 @@ def evaluate_planner_objective(model, dr=None, order=None, u=None, histval=None,
     if print_results:
         print(format_planner_objective(out, ramsey, discretionary))
     return out
+
+
+def _welfare_k_order(model, dr, order, params, Sigma, beta, po, nstatic, nspred, cnt, histval, u, rng, periods, drop,
+                     pruning, ramsey):
+    """evaluate_planner_objective.m, ``options_.order > 2 && ~options_.discretionary_policy``: returns (W_0, W_SS, EW)."""
+    from . import korder, reflapack
+    from .octave_rng import OctaveRandom
+    so = _opt.stoch_options(model)
+    if pruning is None:
+        pruning = bool(so.get("pruning", False))
+    if not ramsey:
+        raise OptimalPolicyError("The considered model must be a Ramsey-typed model !")     # k_order_welfare.cc
+    if not all(f"g_{i}" in dr for i in range(order + 1)):
+        raise OptimalPolicyError(f"evaluate_planner_objective at order {order} needs the folded tensors g_0 ... g_{order} "
+                                 "of the k-order solver")
+    ys = np.asarray(dr["ys"], float)
+    try:
+        W = korder.k_order_welfare(model, order=order, ys=ys, params=params, pruning=pruning, Sigma_e=Sigma)
+    except korder.KOrderError as exc:
+        raise OptimalPolicyError(f"k_order_welfare: {exc}") from None
+    n = model.n_endo
+    g = {f"g_{i}": np.vstack([np.asarray(dr[f"g_{i}"], float).reshape(n, -1, order="F"), W[f"W_{i}"]])
+         for i in range(order + 1)}
+    ov = np.asarray(dr["order_var"], int)
+    U = po.value(ys, params)
+    ysteady = np.concatenate([ys[ov], [U / (1 - beta)]])
+    periods = int(so.get("ramsey.periods", 10000) if periods is None else periods)
+    drop = int(so.get("ramsey.drop", 1000) if drop is None else drop)
+    active = np.nonzero(np.diag(Sigma) != 0)[0]
+    nxs = len(active)
+    exo = np.zeros((model.n_exo, periods))
+    if Sigma.size:
+        S = Sigma[np.ix_(active, active)]
+        chol_S = (reflapack.chol(S)[0] if reflapack.exact() else np.linalg.cholesky(S).T) if nxs else np.zeros((0, 0))
+        rng = OctaveRandom() if rng is None else rng
+        z = np.asarray(rng.randn((nxs, periods)), float).reshape(nxs, periods)
+        exo[active] = reflapack.mtimes(chol_S, z) if reflapack.exact() and nxs else chol_S @ z
+    yhat_start = np.zeros(n + 1)
+    head = [float(order), float(cnt["nstatic"]), float(cnt["npred"]), float(cnt["nboth"]), float(cnt["nfwrd"] + 1),
+            float(model.n_exo), 1.0]
+    try:
+        moment = korder.mex_call("k_order_mean", 1, *head, float(drop), yhat_start, exo, ysteady, g)[0]
+        EW = float(moment[-1, 0])
+        yhat_L_SS, yhat_L_0, u = _initial_state(model, ys, dr, nstatic, nspred, histval, u)
+        yhat_start[nstatic:nstatic + nspred] = yhat_L_SS
+        sim = korder.mex_call("k_order_mean", 2, *head, 0.0, yhat_start, u.reshape(-1, 1), ysteady, g)[1]
+        W_SS = float(sim[-1, 0])
+        W_0 = W_SS
+        if ramsey:
+            yhat_start[nstatic:nstatic + nspred] = yhat_L_0
+            sim = korder.mex_call("k_order_mean", 2, *head, 0.0, yhat_start, u.reshape(-1, 1), ysteady, g)[1]
+            W_0 = float(sim[-1, 0])
+    except korder.KOrderError as exc:
+        raise OptimalPolicyError(f"k_order_mean: {exc}") from None
+    return W_0, W_SS, EW
 
 
 def evaluate_planner_objective_perfect_foresight(model, pf, params=None) -> PlannerObjectiveValue:

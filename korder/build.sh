@@ -1,13 +1,42 @@
 #!/bin/sh
 # Build Dynare's k-order perturbation library as a standalone shared library (no MATLAB/Octave).
-# Usage: korder/build.sh /path/to/dynare-7.2   (needs g++ >= 13, BLAS and LAPACK)
+# Usage: korder/build.sh /path/to/dynare-7.2   (needs g++ >= 13, gfortran >= 13, BLAS and LAPACK)
+#
+# The library holds, unchanged from Dynare 7.2's sources:
+#  - the C++ k-order library (mex/sources/libkorder) behind korder_capi.cc (k_order_perturbation's gateway) and the
+#    welfare classes of mex/sources/k_order_welfare (k_order_welfare's gateway is korder_capi.cc too; objective_m.cc
+#    is replaced by objective_precomputed.cc);
+#  - the Fortran simulation library (mex/sources/libkordersim) and the Fortran MEX files k_order_simul, k_order_mean,
+#    folded_to_unfolded_dr, local_state_space_iteration_k and local_state_space_iteration_3, compiled with Dynare's
+#    own flags (meson: -std=f2018 -O3) and their entry point renamed from mexFunction to pydyn_mex_<name>; mex_capi.cc
+#    provides the part of the MEX API they use.
+# Everything is written under this directory (obj/, libpydyn_korder.so).
 set -e
 DYNARE=${1:?path to the Dynare 7.2 source tree}
 HERE=$(cd "$(dirname "$0")" && pwd)
-S=$DYNARE/mex/sources; L=$S/libkorder
-FLAGS="-std=gnu++20 -O2 -fPIC -fopenmp -DOCTAVE_MEX_FILE -DPACKAGE_VERSION=\"7.2\" -I$HERE/stub -I$S -I$L -I$L/kord -I$L/sylv -I$L/tl -I$L/utils"
-mkdir -p "$HERE/obj"
-ls $L/kord/*.cc $L/sylv/*.cc $L/tl/*.cc $L/utils/*.cc $L/k_ord_dynare.cc $S/kronecker/sparse_hessian_times_B_kronecker_C.cc "$HERE/korder_capi.cc" \
-  | xargs -P "$(nproc)" -I{} sh -c "g++ $FLAGS -c {} -o $HERE/obj/\$(basename {} .cc).o"
-g++ -shared -fopenmp "$HERE"/obj/*.o -o "$HERE/libpydyn_korder.so" -llapack -lblas -lpthread
+S=$DYNARE/mex/sources; L=$S/libkorder; W=$S/k_order_welfare
+FLAGS="-std=gnu++20 -O2 -fPIC -fopenmp -DOCTAVE_MEX_FILE -DPACKAGE_VERSION=\"7.2\" -I$HERE/stub -I$S -I$L -I$L/kord -I$L/sylv -I$L/tl -I$L/utils -I$W"
+FFLAGS="-std=f2018 -O3 -fPIC -fexceptions -DOCTAVE_MEX_FILE -DMX_HAS_INTERLEAVED_COMPLEX=1 -DSIZEOF_PTHREAD_T=8"
+OBJ="$HERE/obj"
+mkdir -p "$OBJ/fortran"
+ls $L/kord/*.cc $L/sylv/*.cc $L/tl/*.cc $L/utils/*.cc $L/k_ord_dynare.cc $S/kronecker/sparse_hessian_times_B_kronecker_C.cc \
+   $W/approximation_welfare.cc $W/k_ord_objective.cc \
+   "$HERE/korder_capi.cc" "$HERE/objective_precomputed.cc" "$HERE/mex_capi.cc" \
+  | xargs -P "$(nproc)" -I{} sh -c "g++ $FLAGS -c {} -o $OBJ/\$(basename {} .cc).o"
+# Fortran: modules first, in dependency order (one directory for the .mod files)
+F="$OBJ/fortran"
+for f in $S/matlab_mex.F08 $S/blas.F08 $S/pthread.F08 $S/libkordersim/pascal.f08 $S/libkordersim/sort.f08 \
+         $S/libkordersim/partitions.f08 $S/libkordersim/tensors.f08 $S/libkordersim/struct.f08 \
+         $S/libkordersim/simulation.f08; do
+  gfortran $FFLAGS -J"$F" -I"$F" -c "$f" -o "$F/$(basename "$f").o"
+done
+for m in k_order_simul/mexFunction.f08:k_order_simul k_order_mean/mexFunction.f08:k_order_mean \
+         folded_to_unfolded_dr/mexFunction.f08:folded_to_unfolded_dr \
+         local_state_space_iterations/local_state_space_iteration_k.f08:local_state_space_iteration_k \
+         local_state_space_iterations/local_state_space_iteration_3.f08:local_state_space_iteration_3; do
+  src=${m%%:*}; name=${m##*:}
+  sed "s/name='mexFunction'/name='pydyn_mex_$name'/" "$S/$src" > "$F/$name.f08"
+  gfortran $FFLAGS -J"$F" -I"$F" -c "$F/$name.f08" -o "$F/$name.o"
+done
+g++ -shared -fopenmp "$OBJ"/*.o "$F"/*.o -o "$HERE/libpydyn_korder.so" -lgfortran -llapack -lblas -lpthread
 echo "built $HERE/libpydyn_korder.so"

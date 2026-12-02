@@ -46,7 +46,7 @@ TOL = {"est_mode4": 1e-3, "est_nm7": 1e-5, "est_ml": 5e-2, "osr1": 5e-3, "est_mh
 
 # Fields that are wall-clock time or a dseries object, or that pydyn refuses (see the test below).
 SKIP = {"oo_.time", "oo_.initval_series"}
-REFUSED = {"oo_.dr.fuu", "oo_.dr.g_0", "oo_.dr.g_1", "oo_.dr.g_2", "oo_.dr.g_3", "oo_.dr.pruning",
+REFUSED = {"oo_.dr.fuu", "oo_.dr.g_0", "oo_.dr.g_1", "oo_.dr.g_2", "oo_.dr.g_3",
            "oo_.dr.restrict_var_list", "oo_.dr.restrict_columns",
            "oo_.posterior.optimization.optimization_info", "oo_.occbin.simul.regime_history",
            "oo_.osr.optimization_info",
@@ -191,11 +191,12 @@ def test_matlab_variables(runs, case):
     assert not out, out
 
 
-def test_refused_field_is_refused_not_wrong(tmp_path):
-    """oo_.dr.pruning is filled by Dynare at order 3 and not by pydyn: reading it is a refusal, never a wrong value."""
+def test_dr_pruning_is_filled_at_order_3(tmp_path):
+    """oo_.dr.pruning (k_order_pert.m with pruning: the unfolded tensors g_0 ... g_3 of the pruned rule) is filled since the
+    higher-order pass (it was refused); its values are compared with Octave's in test_against_octave (rbc_oo_o3)."""
     (tmp_path / "e.mod").write_text((REF / "rbc_oo_o3.mod").read_text() + "\nzz = oo_.dr.pruning;\n")
-    with pytest.raises(ResultsError, match="pruning"):
-        pydyn.dynare(tmp_path / "e.mod")
+    r = pydyn.dynare(tmp_path / "e.mod")
+    assert sorted(r.oo_["dr"]["pruning"]) == ["g_0", "g_1", "g_2", "g_3"]
 
 
 def test_unknown_field_is_an_error(tmp_path):

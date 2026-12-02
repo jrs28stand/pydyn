@@ -327,7 +327,8 @@ def test_osr_refusals(tmp_path):
 
 def test_evaluate_planner_objective_options_json(tmp_path):
     """Dynare 7.2's preprocessor writes evaluate_planner_objective(options) as invalid JSON (the
-    options before the statement): Model repairs it. Welfare beyond order 2 is refused."""
+    options before the statement): Model repairs it. Welfare beyond order 2 runs Dynare's k_order_welfare and
+    k_order_mean (values against Octave: tests/test_higher_order.py)."""
     text = (REF / "pol_neo_ramsey.mod").read_text().replace(
         "evaluate_planner_objective;", "evaluate_planner_objective(periods=10000,drop=1000);")
     (tmp_path / "pol_neo_ramsey.mod").write_text(text)
@@ -336,8 +337,8 @@ def test_evaluate_planner_objective_options_json(tmp_path):
         m = pydyn.Model(pydyn.run_preprocessor(tmp_path / "pol_neo_ramsey.mod", extra_args=("-DORDER=3",)))
         assert m.options["evaluate_planner_objective"] == {"ramsey.drop": 1000, "ramsey.periods": 10000}
         dr = pydyn.k_order(m, order=3)
-    with pytest.raises(NotImplementedError, match="k_order_welfare"):
-        op.evaluate_planner_objective(m, dr, order=3)
+    pv = op.evaluate_planner_objective(m, dr, order=3, periods=200, drop=20)
+    assert np.isfinite(pv.unconditional) and np.isfinite(pv.zero_initial_multiplier)
 
 
 def test_osr_csminwel_cliff_draws_from_the_octave_stream(tmp_path, monkeypatch):

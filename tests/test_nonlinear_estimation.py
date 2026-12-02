@@ -39,7 +39,7 @@ from scipy.io import loadmat
 
 import pydyn
 from pydyn import nonlinear_filters as nlf
-from pydyn.estimation import _Rejected
+from pydyn.estimation import EstimationError, _Rejected
 from pydyn.nonlinear_estimation import NonlinearEstimation, particle_options
 from pydyn.random_streams import NumpyRandomStream, OctaveRandomStream, ReplayStream
 
@@ -363,7 +363,7 @@ def test_particle_options_parsing():
 
 
 @pytest.mark.parametrize("opts, exc", [
-    ({"order": 3}, NotImplementedError),
+    ({"order": 4, "particle_pruning": True}, EstimationError),     # dynare_estimation_init.m (and no order-4 derivatives)
     ({"loglinear": True}, NotImplementedError),
     ({"filter_algorithm": "gmf", "distribution_approximation": "montecarlo"}, None),
     ({"resampling_method": "residual"}, NotImplementedError),
