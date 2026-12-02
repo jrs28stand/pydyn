@@ -245,7 +245,7 @@ def load_data(source, varobs, base_dir=None, xls_sheet=None, xls_range=None) -> 
                 raise SmootherError(f"data file {found.name}: {exc}") from None
             series = {n: mat[:, i] for i, n in enumerate(names)}
         elif ext == ".mat":
-            from scipy.io import loadmat
+            from .mat73 import loadmat_any as loadmat
             series = {k: np.asarray(v, float).ravel() for k, v in loadmat(found).items()
                       if not k.startswith("__") and np.asarray(v).dtype.kind in "fiub"}      # INIT__ (a string) is not a series
         else:
@@ -319,6 +319,7 @@ class SmootherResult:
     first_obs: int = 1
     occbin: object = None                              # pydyn.occbin_filter.OccbinSmootherResult when the OccBin smoother ran
     occbin_model: object = None
+    occbin_ivf: bool = False                           # ... the inversion filter's (no Init_State, updated variables NaN)
 
     @property
     def nobs(self):
@@ -1280,7 +1281,7 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
 
     if occ is not None:
         return _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys, params, loglinear, obs_const,
-                              trend, trend_coeff, with_trend, sol, loaded, first, pset, theta)
+                              trend, trend_coeff, with_trend, sol, loaded, first, pset, theta, estimation)
 
     # ---- state space
     Z = np.zeros((pp, n))
@@ -1441,7 +1442,7 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
 
 
 def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys, params, loglinear, obs_const, trend,
-                   trend_coeff, with_trend, sol, loaded, first, pset, theta):
+                   trend_coeff, with_trend, sol, loaded, first, pset, theta, estimation):
     """The OccBin smoother (``occbin.DSGE_smoother`` as dynare_estimation_1.m calls it), as a :class:`SmootherResult`; the
     :class:`pydyn.occbin_filter.OccbinSmootherResult` is ``res.occbin``.  ``occ``: the OccBin options (``occbin_filter.occbin_options``)."""
     from . import occbin_filter as _of
@@ -1465,8 +1466,10 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
         why = "the diffuse filter (lik_init=3)"
     if why:
         raise SmootherError(f"the OccBin smoother with {why} is not supported by pydyn" if not loglinear else why)
-    if bool(occ.get("smoother.inversion_filter")):
-        raise SmootherError("smoother_inversion_filter: use pydyn.occbin_estimation.OccbinEstimation(...).smoother(theta)")
+    ivf = bool(occ.get("smoother.inversion_filter"))
+    if ivf and estimation is None:
+        raise SmootherError("smoother_inversion_filter needs the estimation (pass estimation=OccbinEstimation(...) and theta=): "
+                            "the inversion filter maps the observables to shocks as estimation does")
     lik_init = int(opts["lik_init"])
     qz = opts["qz_criterium"]
     qz = 1 - 1e-6 if qz is None else qz
@@ -1475,6 +1478,34 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
     except OccbinError as exc:
         raise SmootherError(str(exc)) from None
     Y = Yd
+    if ivf:
+        # dynare_estimation_1.m: occbin.IVF_posterior gives the smoothed states and innovations; the updated variables are NaN, the
+        # system starts at the steady state, and there are no Init_State fields (store_smoother_results is called with 12 arguments)
+        try:
+            sm = estimation.occbin_smoother(np.asarray(theta, float), inversion_filter=True)
+        except (OccbinError, NotImplementedError) as exc:
+            raise SmootherError(str(exc)) from None
+        n = len(names)
+        smpl = Yd.shape[1]
+        const = np.tile(ys, (smpl, 1))
+        const[:, mf] = obs_const
+        sv = sm.smoothed + const
+        nan = np.full((smpl, n), np.nan)
+        res = SmootherResult(
+            endo_names=names, exo_names=list(model.exo_names), varobs=varobs,
+            SmoothedVariables={v: sv[:, i] for i, v in enumerate(names)},
+            UpdatedVariables={v: nan[:, i] for i, v in enumerate(names)},
+            FilteredVariables={}, SmoothedShocks={v: sm.shocks[:, i] for i, v in enumerate(model.exo_names)},
+            SmoothedMeasurementErrors={}, Constant={v: const[:, i] for i, v in enumerate(names)},
+            Init_State={}, Init_State_Vector=None, SteadyState=ys, loglinear=False,
+            smoothed=sm.smoothed, updated=nan, init_state=sm.smoothed0, shocks=sm.shocks,
+            measurement_errors=np.zeros((smpl, len(mf))), data=Yd.T, obs_constant=obs_const, me_variance=np.diag(Hme).copy(),
+            G=ob.P, H=ob.Q, obs_index=mf, kalman_algo=1, diffuse_periods=0, options=opts,
+            Trend={v: np.zeros(smpl) for v in names}, TrendCoeffs=np.zeros(n), parameter_set=pset,
+            theta=None if theta is None else np.array(theta, float), params=np.asarray(params, float), Sigma_e=Q, me_cov=Hme,
+            solution=sol, raw=loaded, first_obs=first)
+        res.occbin, res.occbin_model, res.occbin_ivf = sm, ob, True
+        return res
     try:
         sm = _of.occbin_smoother(ob, Y, Q, Hme, np.asarray(mf, int), occ, di_list, lik_init=lik_init, qz_criterium=qz,
                                  Harvey_scale_factor=float(opts["Harvey_scale_factor"]), kalman_tol=float(opts["kalman_tol"]))

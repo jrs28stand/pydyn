@@ -56,8 +56,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         for v in m.endo_names:
             if v in res.Init_State and (sel is None or v in sel[0]):
                 init[v] = _F(float(res.Init_State[v]))
-        sm["Init_State"] = init
-        sm["Init_State_Vector"] = R.col(res.Init_State_Vector)
+        if res.Init_State_Vector is not None:
+            sm["Init_State"] = init
+        if res.Init_State_Vector is not None:          # the inversion filter's smoother has no initial state
+            sm["Init_State_Vector"] = R.col(res.Init_State_Vector)
         if res.Variance is not None:                   # options_.filter_covariance (n_endo x n_endo x T+1)
             sm["Variance"] = R.mat(res.Variance)
         if res.State_uncertainty is not None:          # options_.smoothed_state_uncertainty
@@ -207,8 +209,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self.push()
         self._solve_dr_at_current()
         est_ = self._set_prior_if_any()
-        self._store_smoother(res, bool(self.opt_flag("filtered_vars")))
-        self._store_occbin_smoother(res)
+        self._store_smoother_results(res, bool(self.opt_flag("filtered_vars")))
         self.fig_classical_smoother(res, 0 if est_ is None else self._estimated_me_count(est_))
         self.set_oo("gui", R.struct_set(self.oo_["gui"], "ran_calib_smoother", np.bool_(True)))
 
@@ -229,10 +230,11 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if int(self.opt("forecast", 0) or 0) > 0:
             raise R.ResultsError("estimation without an estimated_params block: forecast is not supported")
         m = self.model
+        occ = self._occbin_run_options("estimation")
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                res = smooth(m, smoother_redux=bool(self.opt_flag("smoother_redux")))
+                res = smooth(m, smoother_redux=bool(self.opt_flag("smoother_redux")), **({} if occ is None else {"occbin": occ}))
         except (SmootherError, NotImplementedError) as exc:
             raise R.ResultsError(f"estimation: smoother: {exc}") from None
         m.params[:] = np.asarray(res.params, float)
@@ -241,7 +243,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self.push()
         self._solve_dr_at_current()
         self._set_prior_if_any()
-        self._store_smoother(res, bool(self.opt_flag("filtered_vars")))
+        self._store_smoother_results(res, bool(self.opt_flag("filtered_vars")))
         self.fig_classical_smoother(res, 0)
         self.set_oo("gui", R.struct_set(self.oo_["gui"], "ran_estimation", np.bool_(True)))
 
@@ -279,6 +281,14 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             elems.append(d)
         return _ml.StructGrid((1, len(elems)), elems, f"{name} is a struct array")
 
+    def _store_smoother_results(self, res, nk_filtered):
+        """store_smoother_results.m, and for the OccBin smoother the fields of occbin.DSGE_smoother / the inversion filter's regimes."""
+        if getattr(res, "occbin_ivf", False) and res.occbin.error_flag in (303, 304, 306):
+            self.warnings.append("IVF: smoother did not succeed. No results will be written to oo_.")
+            return
+        self._store_smoother(res, nk_filtered)
+        self._store_occbin_smoother(res)
+
     def _store_occbin_smoother(self, res):
         """oo_.occbin.smoother and oo_.occbin.linear_smoother (DSGE_smoother.m) after the smoother ran."""
         sm = getattr(res, "occbin", None)
@@ -289,11 +299,17 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         ob = res.occbin_model
         k = ob.k
         sset = R.struct_set
-        self._store_smoother(res, False)
         s = self.oo_["Smoother"]
         self.set_oo("Smoother", sset(s, "occbin", np.bool_(True)))
         occ = self.oo_.get("occbin")
         occ = R.rstruct("oo_.occbin") if not isinstance(occ, Struct) else occ
+        if res.occbin_ivf:       # oo_.occbin.smoother.regime_history only; the other fields stay what an earlier run left
+            prev = occ.get("smoother")
+            prev = prev if isinstance(prev, Struct) else R.rstruct("oo_.occbin.smoother")
+            prev = sset(prev, "regime_history", self._occbin_regime_grid(sm.regime_history,
+                                                                         "oo_.occbin.smoother.regime_history", k))
+            self.set_oo("occbin", sset(occ, "smoother", prev))
+            return
         d = sm.dr
         n, T = len(m.endo_names), sm.smoothed.shape[0]
         ov = np.asarray(d["order_var"], int)
@@ -452,6 +468,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     from .nonlinear_estimation import NonlinearEstimation
                     est = NonlinearEstimation(m)
                     est.global_rng = self.rng             # nonlinear_filter_initialization=2 draws from the run's stream
+                elif getattr(m, "occbin_constraints", None):
+                    from .occbin_estimation import OccbinEstimation
+                    est = OccbinEstimation(m, occbin=self._occbin_run_options("estimation"))
                 else:
                     est = Estimation(m)
                 self._refuse_selected_variables(est, mh_replic)
@@ -616,10 +635,11 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 try:
                     with warnings.catch_warnings():
                         warnings.simplefilter("ignore")
-                        res = smooth(m, estimation=est, theta=theta, smoother_redux=bool(self.opt_flag("smoother_redux")))
+                        res = smooth(m, estimation=est, theta=theta, smoother_redux=bool(self.opt_flag("smoother_redux")),
+                                     **({"occbin": est.occbin_options} if getattr(m, "occbin_constraints", None) else {}))
                 except (SmootherError, NotImplementedError) as exc:
                     raise R.ResultsError(f"estimation: smoother: {exc}") from None
-                self._store_smoother(res, bool(self.opt_flag("filtered_vars")) or bool(self.opt("filter_step_ahead")))
+                self._store_smoother_results(res, bool(self.opt_flag("filtered_vars")) or bool(self.opt("filter_step_ahead")))
                 self.fig_classical_smoother(res, self._estimated_me_count(est))
                 if h_fc > 0 and mc is None:
                     self._forecast_at_mode(res, st_vars, h_fc)

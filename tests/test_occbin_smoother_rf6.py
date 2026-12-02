@@ -45,3 +45,55 @@ def test_dynrbc_runs_the_occbin_smoother_and_matches_octave(tmp_path):
     np.testing.assert_allclose(np.ravel(lin["SmoothedShocks"]["erra"]), ref["linear_erra"], rtol=1e-8, atol=1e-10)
     np.testing.assert_allclose(np.ravel(lin["SmoothedVariables"]["c"]), ref["linear_c"], rtol=1e-9, atol=1e-11)
     assert bool(oo["Smoother"]["occbin"])
+
+
+def _nkm(tmp_path, mod):
+    for f in ("NKM_common.inc", "NKM_mh_mode_saved.mat", "dataobsfile.mat", mod):
+        shutil.copy(REF / f, tmp_path / f)
+    return pydyn.dynare(tmp_path / mod)
+
+
+def _bind(rh):
+    return np.array([int(np.any(np.asarray(e["regime"]))) for e in rh.elems])
+
+
+def test_estimation_with_a_mode_file_runs_the_piecewise_kalman_smoother(tmp_path):
+    """NKM_non_restrict_state_space: estimation(mode_file, mode_compute=0, smoother) of a model with an occbin constraint; the data file is
+    a MATLAB v7.3 (HDF5) file, which scipy cannot read."""
+    ref = loadmat(REF / "nkm_octave.mat", squeeze_me=True)
+    oo = _nkm(tmp_path, "NKM_non_restrict_state_space.mod").oo_
+    for k in ("epsg", "epsi", "epss"):
+        np.testing.assert_allclose(np.ravel(oo["SmoothedShocks"][k]), ref[f"nr_shock_{k}"], rtol=1e-6, atol=1e-8)
+    np.testing.assert_allclose(np.ravel(oo["SmoothedVariables"]["inom"]), ref["nr_inom"], rtol=1e-9, atol=1e-10)
+    np.testing.assert_allclose(np.ravel(oo["UpdatedVariables"]["inom"]), ref["nr_upd_inom"], rtol=1e-9, atol=1e-10)
+    np.testing.assert_allclose(np.ravel(oo["occbin"]["linear_smoother"]["SmoothedShocks"]["epsg"]), ref["nr_lin_epsg"], rtol=1e-6, atol=1e-8)
+    sm = oo["occbin"]["smoother"]
+    assert float(sm["warning_flag"]) == ref["nr_warn"]
+    assert len(sm["regime_history"].elems) == ref["nr_rh_len"] and len(sm["realtime_regime_history"].elems) == ref["nr_rt_len"]
+    np.testing.assert_array_equal(_bind(sm["regime_history"]), ref["nr_rh_bind"])
+
+
+def test_inversion_filter_smoother_after_the_piecewise_one(tmp_path):
+    """NKM_0_std_shocks: a second estimation with likelihood and smoother inversion filters; its smoothed shocks replace the first's, the
+    updated variables are NaN, and only oo_.occbin.smoother.regime_history is replaced (120 entries against the 121 of the real-time one)."""
+    ref = loadmat(REF / "nkm_octave.mat", squeeze_me=True)
+    oo = _nkm(tmp_path, "NKM_0_std_shocks.mod").oo_
+    for k in ("epsg", "epsi", "epss"):
+        np.testing.assert_allclose(np.ravel(oo["SmoothedShocks"][k]), ref[f"std_shock_{k}"], rtol=1e-6, atol=1e-8)
+    np.testing.assert_allclose(np.ravel(oo["SmoothedVariables"]["inom"]), ref["std_inom"], rtol=1e-9, atol=1e-10)
+    assert np.all(np.isnan(np.ravel(oo["UpdatedVariables"]["inom"])))
+    sm = oo["occbin"]["smoother"]
+    assert len(sm["regime_history"].elems) == ref["std_rh_len"] == 120 and len(sm["realtime_regime_history"].elems) == ref["std_rt_len"] == 121
+    np.testing.assert_array_equal(_bind(sm["regime_history"]), ref["std_rh_bind"])
+    assert "Init_State_Vector" not in oo["Smoother"]
+
+
+def test_mat73_reader_matches_octave():
+    from pydyn.mat73 import read_mat73, loadmat_any
+    d = read_mat73(REF / "dataobsfile.mat")
+    ln = [np.array(x.split(), float) for x in (REF / "dataobsfile_octave.txt").read_text().splitlines()]
+    for a, k in zip(ln, ("inom", "inom0", "pi", "yg")):
+        assert d[k].shape == (120, 1)
+        np.testing.assert_array_equal(d[k].ravel(), a)                      # bit for bit, as Octave's load gives them
+    assert set(loadmat_any(REF / "dataobsfile.mat", squeeze_me=True)) == {"inom", "inom0", "pi", "yg"}
+    assert loadmat_any(REF / "NKM_mh_mode_saved.mat")["xparam1"].shape[0] == 9      # a v5 file still goes through scipy
