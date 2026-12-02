@@ -234,5 +234,9 @@
  "smoother2histval/fs2000_smooth_stoch_simul": {
   "class": "Dynare bug corrected",
   "note": "Round 7: mh_replic=2, mh_drop 0.5: one kept draw. The only wrong fields, posterior.metropolis.mean (Dynare: a scalar, the sum of the 9 parameters of the draw) and posterior.metropolis.Variance, are Dynare's GetPosteriorMeanVariance bug (a one-draw file part adds sum(x2)' of a row vector, starting from the scalar mean 0; README, Dynare bugs pydyn corrects). With replicate_dynare_bugs=True (PYDYN_ACCEPT_REPLICATE_BUGS=1) the whole file matches. (Its posterior variances of one draw, NaN before, are 0 as Octave's var gives since round 7.)"
+ },
+ "moments/fs2000_post_moments": {
+  "class": "Dynare quirk (unseeded randg)",
+  "note": "Only oo_.PriorTheoreticalMoments differs (every other compared field matches since the loglinear dr.ys fix of fidelity round 7). Those moments are computed over prior draws, and fs2000's beta and gamma priors are drawn with gamrnd/betarnd, i.e. Octave's randg, which set_dynare_seed does not seed: Octave's own run cannot be repeated. The reference was generated without the randg recording of docs/REPLAY.md; regenerating it with PYDYN_ACCEPT_RECORD_DIR makes the field comparable (planned)."
  }
 }
