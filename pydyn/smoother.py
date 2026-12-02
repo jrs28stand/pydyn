@@ -1454,12 +1454,8 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
         why = "observation_trends"
     elif opts["filter_step_ahead"] or opts["filtered_vars"]:
         why = "filtered_vars / filter_step_ahead"
-    elif opts["smoothed_state_uncertainty"]:
-        why = "smoothed_state_uncertainty"
     elif opts["filter_covariance"]:
         why = "filter_covariance"
-    elif opts["smoother_redux"]:
-        why = "smoother_redux"
     elif opts["heteroskedastic_filter"]:
         why = "heteroskedastic_filter"
     elif opts["diffuse_filter"] or int(opts["lik_init"]) not in (1, 2) or int(opts["kalman_algo"]) in (3, 4):
@@ -1467,9 +1463,6 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
     if why:
         raise SmootherError(f"the OccBin smoother with {why} is not supported by pydyn" if not loglinear else why)
     ivf = bool(occ.get("smoother.inversion_filter"))
-    if ivf and estimation is None:
-        raise SmootherError("smoother_inversion_filter needs the estimation (pass estimation=OccbinEstimation(...) and theta=): "
-                            "the inversion filter maps the observables to shocks as estimation does")
     lik_init = int(opts["lik_init"])
     qz = opts["qz_criterium"]
     qz = 1 - 1e-6 if qz is None else qz
@@ -1482,7 +1475,22 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
         # dynare_estimation_1.m: occbin.IVF_posterior gives the smoothed states and innovations; the updated variables are NaN, the
         # system starts at the steady state, and there are no Init_State fields (store_smoother_results is called with 12 arguments)
         try:
-            sm = estimation.occbin_smoother(np.asarray(theta, float), inversion_filter=True)
+            if estimation is not None:
+                sm = estimation.occbin_smoother(np.asarray(theta, float), inversion_filter=True)
+            else:                      # calib_smoother: the calibrated model (dynare_estimation_init.m checks first)
+                mapping = occ.get("likelihood.IVF_shock_observable_mapping")
+                zero_var = np.flatnonzero(np.diag(np.asarray(Q, float)) == 0)
+                if mapping is None or np.size(mapping) == 0:
+                    mapping = np.flatnonzero(np.diag(np.asarray(Q, float)) != 0)
+                else:
+                    mapping = np.asarray(mapping, int).ravel() - 1
+                    if np.any(np.isin(mapping, zero_var)):
+                        raise SmootherError("IVF-filter: an observable is mapped to a zero variance shock.")
+                if np.any(np.asarray(Hme) != 0):
+                    raise SmootherError("IVF-filter: Measurement errors are not allowed with the inversion filter.")
+                data_lev = Yd.T + obs_const[None, :]
+                ivf_res = _of.inversion_filter(ob, data_lev, np.asarray(mf, int), mapping, occ)
+                sm = _of.inversion_filter_smoother(ivf_res, ob.ys, mapping, ob.n_exo)
         except (OccbinError, NotImplementedError) as exc:
             raise SmootherError(str(exc)) from None
         n = len(names)
@@ -1508,9 +1516,45 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
         return res
     try:
         sm = _of.occbin_smoother(ob, Y, Q, Hme, np.asarray(mf, int), occ, di_list, lik_init=lik_init, qz_criterium=qz,
-                                 Harvey_scale_factor=float(opts["Harvey_scale_factor"]), kalman_tol=float(opts["kalman_tol"]))
+                                 Harvey_scale_factor=float(opts["Harvey_scale_factor"]), kalman_tol=float(opts["kalman_tol"]),
+                                 want_V=bool(opts["smoothed_state_uncertainty"]))
     except (OccbinError, NotImplementedError) as exc:
         raise SmootherError(str(exc)) from None
+    if opts["smoothed_state_uncertainty"] and sm.dr.get("V") is not None:
+        from .perturbation import dr_ordering
+        ov, _sv, cnt = dr_ordering(model.lead_lag_incidence)
+        if opts["smoother_redux"]:
+            # DsgeSmoother.m: with smoother_redux the uncertainty is that of the restricted state space (observed and predetermined
+            # variables, dr.restrict_var_list) embedded in zeros
+            inv = np.empty(len(names), int)
+            inv[ov] = np.arange(len(names))
+            keep = np.zeros(len(names), bool)
+            keep[np.union1d(inv[np.asarray(mf, int)], np.arange(cnt["nstatic"], cnt["nstatic"] + cnt["npred"] + cnt["nboth"]))] = True
+            msk = keep[:, None] & keep[None, :]
+            for k in ("V", "V0", "lin_V"):
+                sm.dr[k] = sm.dr[k] * msk
+            # the linear smoother (status false) is DsgeSmoother's reconstruction: full-state matrices, alphahat0 zero for the
+            # static variables, no rows or columns only for those depending on the lagged state beyond the restricted one
+            T0 = np.asarray(sm.dr["T0"], float)
+            iv = np.flatnonzero(keep)
+            static = np.flatnonzero(~keep)
+            if static.size:
+                C = T0[np.ix_(static, iv)] @ _octave_pinv(T0[np.ix_(iv, iv)])
+                ilag = np.any(np.abs(C @ T0[np.ix_(iv, iv)] - T0[np.ix_(static, iv)]).T > 1e-12, axis=0)
+                a0 = np.array(sm.dr["lin_alphahat0"], float)
+                a0[static] = 0.0
+                sm.dr["lin_alphahat0"] = a0
+                v0 = np.array(sm.dr["lin_V0"], float)
+                lag = static[ilag]
+                v0[lag, :] = 0.0
+                v0[:, lag] = 0.0
+                sm.dr["lin_V0"] = v0
+        Vd = np.zeros((len(names), len(names), Yd.shape[1]))
+        Vd[np.ix_(ov, ov)] = np.moveaxis(sm.dr["V"], 0, -1)
+        V0d = np.zeros((len(names), len(names)))
+        V0d[np.ix_(ov, ov)] = sm.dr["V0"]
+    else:
+        Vd = V0d = None
     n = len(names)
     smpl = Yd.shape[1]
     const = np.tile(ys, (smpl, 1))
@@ -1528,6 +1572,7 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
         Constant={v: const[:, i] for i, v in enumerate(names)},
         Init_State={v: sm.smoothed0[i] + ys[i] for i, v in enumerate(names)},
         Init_State_Vector=sm.smoothed0 + ys, SteadyState=ys, loglinear=False,
+        State_uncertainty=Vd, Init_State_uncertainty=V0d,
         smoothed=sm.smoothed, updated=sm.updated, init_state=sm.smoothed0, shocks=sm.shocks, measurement_errors=eps,
         data=Yd.T, obs_constant=obs_const, me_variance=np.diag(Hme).copy(), G=ob.P, H=ob.Q, obs_index=mf,
         kalman_algo=1, diffuse_periods=0, options=opts,

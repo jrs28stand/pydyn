@@ -1155,22 +1155,35 @@ def piecewise_kalman_filter(ctx: _PKFContext, Y, a, P, data_index=None, presampl
 
 
 # ====================================================================== OccBin smoother
-def _univariate_backward(ctx, a1, P1, v, Fi, Ki, TT, RR, data_index, ainit, Pinit):
+def _univariate_backward(ctx, a1, P1, v, Fi, Ki, TT, RR, data_index, ainit, Pinit, want_V=False):
     """Backward pass of missing_DiffuseKalmanSmootherH3_Z.m (non-diffuse part) with time-varying
-    ``TT``/``RR`` (0-based: ``TT[t]`` is the transition into period t + 1)."""
+    ``TT``/``RR`` (0-based: ``TT[t]`` is the transition into period t + 1).  With ``want_V`` it also returns the smoothed state
+    uncertainty ``V[t] = P1[t] - P1[t] N[t] P1[t]`` (T, mm, mm) and that of period 0 (``state_uncertainty_flag``)."""
     Z, Q, tol = ctx.Z, ctx.Q, ctx.kalman_tol
     mm, T = a1.shape[0], len(data_index)
     alphahat = np.zeros((mm, T))
     etahat = np.zeros((ctx.nexo, T))
     ri = np.zeros(mm)
+    if want_V:
+        Ni = np.zeros((mm, mm))
+        V = np.zeros((T, mm, mm))
+        eye = np.eye(mm)
     for t in range(T - 1, -1, -1):
         for i in np.asarray(data_index[t], int)[::-1]:
             if Fi[i, t] > tol:
+                if want_V:
+                    Li = eye - np.outer(Ki[t][:, i], Z[i]) / Fi[i, t]
+                    Ni = np.outer(Z[i], Z[i]) / Fi[i, t] + Li.T @ Ni @ Li
                 ri = Z[i] * v[i, t] / Fi[i, t] + ri - Z[i] * (Ki[t][:, i] @ ri) / Fi[i, t]
         alphahat[:, t] = a1[:, t] + P1[t] @ ri
         etahat[:, t] = Q @ RR[t].T @ ri
         ri = TT[t].T @ ri
+        if want_V:
+            V[t] = P1[t] - P1[t] @ Ni @ P1[t]
+            Ni = TT[t].T @ Ni @ TT[t]
     alphahat0 = ainit + Pinit @ ri
+    if want_V:
+        return alphahat, etahat, alphahat0, V, Pinit - Pinit @ Ni @ Pinit
     return alphahat, etahat, alphahat0
 
 
@@ -1242,7 +1255,7 @@ class OccbinSmootherResult:
 
 
 def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None, lik_init=1, qz_criterium=1 - 1e-6,
-                    Harvey_scale_factor=10.0, kalman_tol=1e-10) -> OccbinSmootherResult:
+                    Harvey_scale_factor=10.0, kalman_tol=1e-10, want_V=False) -> OccbinSmootherResult:
     """OccBin smoother: Dynare's ``occbin.DSGE_smoother`` (with the default ``smoother_redux = false``:
     all endogenous variables are filter states). ``Y`` (pp x T) observations minus their steady
     state, ``Q`` covariance of the shocks, ``H`` of the measurement errors, ``obs_idx`` declaration
@@ -1295,19 +1308,26 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
     RRl = np.repeat(R0[None], T + 2, axis=0)
     CCl = np.zeros((T + 2, n))
     la, la1, lP1, lv, lFi, lKi = _tv_forward(ctx, Y, a_init, P_init, data_index, TTl, RRl, CCl)
-    lin_alpha, lin_eta, lin_alpha0 = _univariate_backward(ctx, la1, lP1, lv, lFi, lKi, TTl, RRl, data_index,
-                                                          a_init, P_init)
+    lin_alpha, lin_eta, lin_alpha0, *lin_V = _univariate_backward(ctx, la1, lP1, lv, lFi, lKi, TTl, RRl, data_index,
+                                                                  a_init, P_init, want_V)
+    V = V0 = None
+    if want_V:
+        lin_V, lin_V0 = lin_V
     # --- 2. real-time smoother
     rt = _pkf_forward(ctx, Y, a_init, P_init, data_index, univariate=True, check_inf=False,
                       first_period_occbin_update=fpou_s)
     rt_ok = rt.error_code == 0
     if rt_ok:
-        alphahat, etahat, alphahat0 = _univariate_backward(ctx, rt.a1, rt.P1, rt.v, rt.Fi, rt.Ki, rt.TT, rt.RR,
-                                                           data_index, rt.ainit, rt.Pinit)
+        alphahat, etahat, alphahat0, *vv = _univariate_backward(ctx, rt.a1, rt.P1, rt.v, rt.Fi, rt.Ki, rt.TT, rt.RR,
+                                                                data_index, rt.ainit, rt.Pinit, want_V)
+        if want_V:
+            V, V0 = vv
         regime_history = list(rt.regimes[:T + 1])
         ahat, aK = rt.a0, rt.aK
     else:
         alphahat, etahat, alphahat0 = lin_alpha, lin_eta, lin_alpha0
+        if want_V:
+            V, V0 = lin_V, lin_V0
         regime_history = [base] * (T + 1)
         ahat, aK = la, la1
     realtime_regimes = list(regime_history)
@@ -1343,7 +1363,7 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
     regime_history = new_regimes
     is_changed = regime_history0[0] != regime_history
     rt_converged = not (is_changed or error_flag)
-    sto = dict(alphahat=alphahat, etahat=etahat, alphahat0=alphahat0, regime_history=list(regime_history))
+    sto = dict(alphahat=alphahat, etahat=etahat, alphahat0=alphahat0, regime_history=list(regime_history), V=V, V0=V0)
     sto_TT = (TT, RR, CC)
     cond_converged = False
     if not rt_converged and not (lik_init == 2 and Harvey_scale_factor == 0) and TT is not None:
@@ -1374,6 +1394,9 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
                 cond_converged = True
                 TT, RR, CC = matrices(outc)
                 alphahat, etahat, alphahat0 = c_alpha, c_eta, c_alpha0
+                if want_V:           # DsgeSmoother again with the conditional smoother's regime matrices and the original initial state
+                    pa = _tv_forward(ctx, Y, a_init, P_init, data_index, TT, RR, CC)
+                    V, V0 = _univariate_backward(ctx, pa[1], pa[2], pa[3], pa[4], pa[5], TT, RR, data_index, a_init, P_init, True)[3:]
                 regime_history = c_regimes
     maxiter = int(o["smoother.max_number_of_iterations"])
     it, is_periodic = 1, False
@@ -1388,8 +1411,10 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
             TT, RR, CC = cur_TT
         it += 1
         a_, a1_, P1_, v_, Fi_, Ki_ = _tv_forward(ctx, Y, a_init, P_init, data_index, TT, RR, CC)
-        alphahat, etahat, alphahat0 = _univariate_backward(ctx, a1_, P1_, v_, Fi_, Ki_, TT, RR, data_index,
-                                                           a_init, P_init)
+        alphahat, etahat, alphahat0, *vv = _univariate_backward(ctx, a1_, P1_, v_, Fi_, Ki_, TT, RR, data_index,
+                                                                a_init, P_init, want_V)
+        if want_V:
+            V, V0 = vv
         regime_history0.append(list(regime_history))
         sto_TT = (TT, RR, CC)
         flag, out2 = simulate(etahat, alphahat0)
@@ -1428,6 +1453,7 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
     if rt_ok and not cond_converged and not rt_converged and not converged:
         warning_flag, error_flag = 322, 0
         alphahat, etahat, alphahat0 = sto["alphahat"], sto["etahat"], sto["alphahat0"]
+        V, V0 = sto["V"], sto["V0"]
         final_regimes = realtime_regimes
         is_changed = False
     if is_changed and is_periodic:
@@ -1440,6 +1466,7 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
         warning_flag=warning_flag, iterations=it, regime_history_iter=regime_history0, ys=ys, converged=converged)
     res.dr = dict(alphahat=alphahat, etahat=etahat, alphahat0=alphahat0, ahat=ahat, aK=aK, T0=T0, R0=R0,
                   lin_alphahat=lin_alpha, lin_etahat=lin_eta, lin_alphahat0=lin_alpha0, lin_ahat=la, lin_aK=la1,
+                  V=V, V0=V0, lin_V=lin_V if want_V else None, lin_V0=lin_V0 if want_V else None,
                   TT=None if TT is None else np.asarray(TT), RR=None if RR is None else np.asarray(RR),
                   CC=None if CC is None else np.asarray(CC), order_var=order_var)
     if out is not None:

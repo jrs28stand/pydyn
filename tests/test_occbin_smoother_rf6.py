@@ -97,3 +97,20 @@ def test_mat73_reader_matches_octave():
         np.testing.assert_array_equal(d[k].ravel(), a)                      # bit for bit, as Octave's load gives them
     assert set(loadmat_any(REF / "dataobsfile.mat", squeeze_me=True)) == {"inom", "inom0", "pi", "yg"}
     assert loadmat_any(REF / "NKM_mh_mode_saved.mat")["xparam1"].shape[0] == 9      # a v5 file still goes through scipy
+
+
+def test_calib_smoother_with_inversion_filter_and_smoother_redux_matches_octave(tmp_path):
+    """NKM_calib_smoother (evaluate_smoother.m): the linear smoother under smoother_redux has alphahat0 zero for the static variables and
+    a dense full-state period-0 uncertainty; the inversion filter does not replace regime_history (it keeps the first call's 111
+    entries) and sets error_flag."""
+    ref = loadmat(REF / "nkm_calib_octave.mat", squeeze_me=True)
+    for f in ("NKM_common.inc", "NKM_mh_mode_saved.mat", "dataobsfile.mat", "NKM_calib_smoother.mod"):
+        shutil.copy(REF / f, tmp_path / f)
+    oo = pydyn.dynare(tmp_path / "NKM_calib_smoother.mod").oo_
+    lin = oo["occbin"]["linear_smoother"]
+    np.testing.assert_allclose(np.ravel(lin["alphahat0"]), ref["lin_alphahat0"], rtol=1e-8, atol=1e-10)
+    np.testing.assert_allclose(np.asarray(lin["state_uncertainty0"]), ref["lin_V0"], rtol=1e-6, atol=1e-10)
+    np.testing.assert_allclose(np.ravel(oo["SmoothedVariables"]["inom"]), ref["sm_inom"], rtol=1e-9, atol=1e-10)
+    sm = oo["occbin"]["smoother"]
+    assert len(sm["regime_history"].elems) == ref["rh_len"] == 111
+    assert float(sm["error_flag"]) == ref["err"]

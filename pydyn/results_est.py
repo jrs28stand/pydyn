@@ -25,6 +25,10 @@ def _R():
     return results
 
 
+def R_empty():
+    return np.zeros((0, 0))
+
+
 class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMixin, ModeCheckMixin, FileOutputMixin, EstimationChecksMixin):
     # ------------------------------------------------------------------ smoother results
     def _store_smoother(self, res, nk_filtered):
@@ -209,7 +213,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self.push()
         self._solve_dr_at_current()
         est_ = self._set_prior_if_any()
-        self._store_smoother_results(res, bool(self.opt_flag("filtered_vars")))
+        self._store_smoother_results(res, bool(self.opt_flag("filtered_vars")), calib=True)
         self.fig_classical_smoother(res, 0 if est_ is None else self._estimated_me_count(est_))
         self.set_oo("gui", R.struct_set(self.oo_["gui"], "ran_calib_smoother", np.bool_(True)))
 
@@ -265,6 +269,16 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         o = _of.occbin_options(m, over, what=what, statements=stm)
         if m.options.get("shock_paths"):
             m.options["shock_paths"] = [st for st in m.options["shock_paths"] if not st.get("surprise")]
+        if o.get("smoother.inversion_filter"):
+            # dynare_estimation_init.m: the inversion filter supports neither filter_step_ahead / filtered_vars, nor filter_covariance,
+            # nor smoothed_state_uncertainty: they are switched off (in options_ too)
+            if self.opt("nk", None) not in (None, []) or self.opt("filter_step_ahead", None):
+                self.set_options("nk", R_empty())
+                self.set_options("filter_step_ahead", R_empty())
+                self.set_options("filtered_vars", _F(0.0))
+            for key in ("filter_covariance", "smoothed_state_uncertainty"):
+                if self.opt_flag(key):
+                    self.set_options(key, np.bool_(False))
         return o
 
     def _occbin_regime_grid(self, regimes, name, k):
@@ -281,10 +295,35 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             elems.append(d)
         return _ml.StructGrid((1, len(elems)), elems, f"{name} is a struct array")
 
-    def _store_smoother_results(self, res, nk_filtered):
-        """store_smoother_results.m, and for the OccBin smoother the fields of occbin.DSGE_smoother / the inversion filter's regimes."""
-        if getattr(res, "occbin_ivf", False) and res.occbin.error_flag in (303, 304, 306):
-            self.warnings.append("IVF: smoother did not succeed. No results will be written to oo_.")
+    def _store_smoother_results(self, res, nk_filtered, calib=False):
+        """store_smoother_results.m, and for the OccBin smoother what dynare_estimation_1.m (estimation) or evaluate_smoother.m
+        (calib_smoother) write besides: occbin.DSGE_smoother's fields, the inversion filter's regime history (estimation only) or
+        error flag (calib_smoother only).  Nothing is stored where the smoother did not succeed."""
+        sm = getattr(res, "occbin", None)
+        if sm is None:
+            return self._store_smoother(res, nk_filtered)
+        R = _R()
+        if res.occbin_ivf:
+            failed = sm.error_flag in (303, 304, 306)
+            if calib:                                  # evaluate_smoother.m: error_flag is set, regime_history is not assigned
+                occ = self.oo_.get("occbin")
+                occ = occ if isinstance(occ, Struct) else R.rstruct("oo_.occbin")
+                prev = occ.get("smoother")
+                prev = prev if isinstance(prev, Struct) else R.rstruct("oo_.occbin.smoother")
+                prev = R.struct_set(prev, "error_flag", _F(1.0 if failed else 0.0))
+                self.set_oo("occbin", R.struct_set(occ, "smoother", prev))
+            if failed:
+                self.warnings.append("IVF: smoother did not succeed. No results will be written to oo_.")
+                return
+            self._store_smoother(res, nk_filtered)
+            if not calib:                              # dynare_estimation_1.m assigns oo_.occbin.smoother.regime_history
+                self._store_occbin_smoother(res)
+            else:                                      # store_smoother_results.m: oo_.Smoother.occbin = options_.occbin.smoother.status
+                self.set_oo("Smoother", R.struct_set(self.oo_["Smoother"], "occbin", np.bool_(True)))
+            return
+        if sm.error_flag != 0:
+            self.warnings.append("OccBin: smoother did not succeed. No results will be written to oo_.")
+            self._store_occbin_smoother(res)           # DSGE_smoother has set its own fields by then
             return
         self._store_smoother(res, nk_filtered)
         self._store_occbin_smoother(res)
@@ -340,7 +379,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         lin["R0"] = R.mat(d["R0"])
         lin["decomp"] = R.empty()
         lin["alphahat0"] = R.col(d["lin_alphahat0"])
-        lin["state_uncertainty0"] = R.empty()
+        lin["state_uncertainty0"] = R.mat(d["lin_V0"]) if d.get("lin_V0") is not None else R.empty()
         occ["linear_smoother"] = lin
         sm_ = R.rstruct("oo_.occbin.smoother")
         sm_["regime_history"] = self._occbin_regime_grid(sm.regime_history, "oo_.occbin.smoother.regime_history", k)
