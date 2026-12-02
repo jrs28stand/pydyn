@@ -109,4 +109,17 @@ computed in Octave's order of operations by pydyn at any order (<= 2e-12 relativ
 
 ## Speed
 
-(filled in below)
+Measured on this machine (2 shared cores; the second set while the full test suite ran on the other core, so about twice
+the unloaded time). One thread for the k-order library (`threads=1`, as Dynare's default `options_.threads.k_order_perturbation`
+on two cores).
+
+- Preprocessor: derivatives to order 7 cost nothing noticeable (`ho_rbc` at order 7: 0.013 s, 50 kB of JSON; `ep/hybrid/rs`
+  at order 4, 23 variables: 0.04 s, 275 kB). Code generation of the extra derivative functions is included in the model load
+  (0.04 s for `ho_rbc`).
+- Solution (`pydyn.k_order`, Dynare's C++ library): `ho_rbc` (9 variables, 4 states, 2 shocks) order 3 0.02 s, order 5 1.3 s,
+  order 7 275 s (loaded); Burnside order 7: 9 s (5.5 s with 2 threads).
+- Simulation (`k_order_simul`, Fortran): `ho_rbc` 1000 periods: order 3 0.05 s, order 5 0.9 s, order 7 85 s (the unfolded
+  order-7 tensor has 6^7 = 280k columns per variable; Dynare runs the same code).
+- Whole files, pydyn (Octave mode, run time after the load) vs Octave 8.4: `decision_rules/k_order/burnside_k_order` 4.4 s vs
+  10.4 s; `optimal_policy/neo_growth_k_order` 1.6 s vs 6.5 s; `optimal_policy/neo_growth_ramsey_k_order` 10.6 s vs 42 s;
+  `ep/burnside` 58 s vs 739 s; `ep/hybrid/rs` 183 s vs 227 s; `particle/local_state_space_iteration_3_test` 13 s vs 16 s.
