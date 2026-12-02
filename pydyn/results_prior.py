@@ -518,14 +518,20 @@ class PriorMixin:
                                  "prior draws are processed for)")
         steps = self.opt("conditional_variance_decomposition", None)
         steps = [] if steps is None else [int(s) for s in np.atleast_1d(steps)]
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            pm = prior_theoretical_moments(
-                est, params=ok, var_list=list(V), ar=int(self.opt("ar", 5)), steps=steps,
-                nodecomposition=self.opt_flag("nodecomposition"),
-                contemporaneous_correlation=self.opt_flag("contemporaneous_correlation"),
-                mh_conf_sig=float(self.opt("mh_conf_sig", 0.9)),
-                density=self.opt_flag("estimation.moments_posterior_density.indicator"))
+        key = "endo_vars_for_moment_computations_in_estimation"
+        flag = est.options.get(key)
+        est.options[key] = None             # the list is options_.varlist (set by the estimation command), not a consider_* choice
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                pm = prior_theoretical_moments(
+                    est, params=ok, var_list=list(V), ar=int(self.opt("ar", 5)), steps=steps,
+                    nodecomposition=self.opt_flag("nodecomposition"),
+                    contemporaneous_correlation=self.opt_flag("contemporaneous_correlation"),
+                    mh_conf_sig=float(self.opt("mh_conf_sig", 0.9)),
+                    density=self.opt_flag("estimation.moments_posterior_density.indicator"))
+        finally:
+            est.options[key] = flag
         return self._moments_struct(_ListView(pm, list(var_list)))
 
     def _prior_varlist(self):
