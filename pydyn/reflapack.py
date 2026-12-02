@@ -636,8 +636,21 @@ def ordschur(U, S, select):
     return U, S
 
 
+def _cdiv(a, b, c, d):
+    """``(a + ib) / (c + id)`` as libgcc's ``__divdc3`` (Smith's algorithm; the rescaling branches for extreme magnitudes
+    are not reproduced), the complex division of Octave's C++ code."""
+    if abs(c) < abs(d):
+        ratio = c / d
+        denom = (c * ratio) + d
+        return complex(((a * ratio) + b) / denom, ((b * ratio) - a) / denom)
+    ratio = d / c
+    denom = (d * ratio) + c
+    return complex(((b * ratio) + a) / denom, (b - (a * ratio)) / denom)
+
+
 def ordeig(A):
-    """Octave 8.4's ``ordeig (A)`` of a real quasi-triangular matrix (B = I), as the m-file computes it."""
+    """Octave 8.4's ``ordeig (A)`` of a real quasi-triangular matrix (B = I), as the m-file computes it (``sqrt`` of a
+    negative number is ``0 + i sqrt(-x)``; complex divisions as the C++ library's)."""
     A = np.asarray(A, float)
     n = A.shape[0]
     lam = np.zeros(n, dtype=complex)
@@ -649,16 +662,21 @@ def ordeig(A):
             a = 1.0 * 1.0
             b = -(A[i, i] * 1.0 + A[i + 1, i + 1] * 1.0)
             c = A[i, i] * A[i + 1, i + 1] - (A[i, i + 1] - 0.0) * (A[i + 1, i] - 0.0)
-            disc = b * b - 4 * a * c
-            sq = np.sqrt(complex(disc)) if disc < 0 else complex(np.sqrt(disc))
-            if b > 0:
-                lam[i] = 2 * c / (-b - sq)
-                i += 1
-                lam[i] = (-b - sq) / 2 / a
+            disc = math.pow(b, 2) - 4 * a * c
+            if disc < 0:
+                sq = (0.0, math.sqrt(-disc))
             else:
-                lam[i] = (-b + sq) / 2 / a
+                sq = (math.sqrt(disc), 0.0)
+            if b > 0:
+                den = (-b - sq[0], -sq[1])
+                lam[i] = _cdiv(2 * c, 0.0, den[0], den[1]) if den[1] != 0 else 2 * c / den[0]
                 i += 1
-                lam[i] = 2 * c / (-b + sq)
+                lam[i] = complex(den[0] / 2 / a, den[1] / 2 / a)
+            else:
+                num = (-b + sq[0], sq[1])
+                lam[i] = complex(num[0] / 2 / a, num[1] / 2 / a)
+                i += 1
+                lam[i] = _cdiv(2 * c, 0.0, num[0], num[1]) if num[1] != 0 else 2 * c / num[0]
         i += 1
     return lam
 
