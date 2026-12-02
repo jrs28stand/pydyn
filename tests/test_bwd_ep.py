@@ -15,11 +15,13 @@ from pydyn.extended_path_stoch import gauss_hermite, integration_nodes
 import test_results as T
 
 REF = Path(__file__).resolve().parent.parent / "reference" / "oo"
-CASES = ["bwd_nl", "bwd_lin", "bwd_aux", "bwd_aux14", "bwd_irf", "bwd_fc", "ep_back", "ep_rbc", "ep_sep"]
-#: bwd_aux14 solves with solve_algo 14 and 12: Dynare evaluates the recursive blocks exactly and pydyn does as well since
-#: backward._polish_recursive (before it stopped at the residual tolerance 1e-5 and differed by 4e-5 from Dynare; 1e-4 was the
-#: tolerance then; solve_algo_12_14/simul_backward_*: 1.9e-4 before, 6e-14 after).
-TOL = {"bwd_aux14": 1e-6}
+CASES = ["bwd_nl", "bwd_lin", "bwd_aux", "bwd_aux14", "bwd_irf", "bwd_fc", "ep_back", "ep_rbc", "ep_sep",
+         "bwd_pf_back", "bwd_pf_fwd", "bwd_pf_stat"]
+#: bwd_aux14 and the bwd_pf_* cases solve with solve_algo 14 and 12 as Dynare does: the recursive blocks of the preprocessor's
+#: block decomposition are evaluated and only the feedback variables of the simultaneous blocks are solved (pydyn.blocks). They agree
+#: with Octave to 1e-12 (1e-6 for a long while: a polish by whole-system Newton steps after a solver that stopped at the residual
+#: tolerance 1e-5, 1.9e-4 before the polish; the perfect-foresight cases differed by 2.6e-5 to 4.7e-5 from Dynare).
+TOL = {"bwd_aux14": 1e-12, "bwd_pf_back": 1e-12, "bwd_pf_fwd": 1e-12, "bwd_pf_stat": 1e-12}
 
 
 @pytest.fixture(scope="module")

@@ -519,12 +519,16 @@ def univariate_kalman_filter(Y, a, P, T, QQ, Hdiag, Z, kalman_tol=1e-10, riccati
 
 
 def univariate_kalman_filter_d(Y, a, Pinf, Pstar, T, QQ, Hdiag, Z, kalman_tol=1e-10,
-                               diffuse_kalman_tol=1e-6, presample=0, data_index=None):
+                               diffuse_kalman_tol=1e-6, presample=0, data_index=None, lik_matrix=False):
     """Diffuse stage of the univariate filter (``univariate_kalman_filter_d.m``).
-    Returns ``(dLIK, dlik, a, Pstar)`` like :func:`kalman_filter_d`."""
+    Returns ``(dLIK, dlik, a, Pstar)`` like :func:`kalman_filter_d`: ``dlik`` has one density per diffuse period (the sum over
+    the observed variables). With ``lik_matrix`` it is Dynare's second output, ``llik``: one column per *variable* (the density
+    of observation ``Y[i, t]`` is in column ``i``, where the univariate filter after the diffuse stage puts the j-th observed
+    variable of a period in column j), halved, ``s`` rows."""
     pp, smpl = Y.shape
     Tt = T.T
     dlik = np.zeros(smpl)
+    llik = np.zeros((smpl, pp))
     full = np.arange(pp)
 
     def rank(M):
@@ -552,9 +556,11 @@ def univariate_kalman_filter_d(Y, a, Pinf, Pstar, T, QQ, Hdiag, Z, kalman_tol=1e
                 Pstar = (Pstar + np.outer(Kinf, Kinf_Finf) * (Fstar / Finf) - np.outer(Kstar, Kinf_Finf)
                          - np.outer(Kinf_Finf, Kstar))
                 Pinf = Pinf - np.outer(Kinf, Kinf_Finf)
-                dlik[t] += np.log(Finf) + LOG2PI
+                llik[t, di] = np.log(Finf) + LOG2PI
+                dlik[t] += llik[t, di]
             elif Fstar > kalman_tol:
-                dlik[t] += np.log(Fstar) + err * err / Fstar + LOG2PI
+                llik[t, di] = np.log(Fstar) + err * err / Fstar + LOG2PI
+                dlik[t] += llik[t, di]
                 a = a + Kstar * (err / Fstar)
                 Pstar = Pstar - np.outer(Kstar, Kstar) / Fstar
             elif Fstar < 0 or Finf < 0:
@@ -568,7 +574,7 @@ def univariate_kalman_filter_d(Y, a, Pinf, Pstar, T, QQ, Hdiag, Z, kalman_tol=1e
     if t >= smpl:
         return np.nan, dlik, a, Pstar
     dlik = 0.5 * dlik[:s]
-    return float(np.sum(dlik[presample:])), dlik, a, Pstar
+    return float(np.sum(dlik[presample:])), (0.5 * llik[:s] if lik_matrix else dlik), a, Pstar
 
 
 def kalman_smoother(Y, a, P, T, R, Q, H, z, data_index=None):

@@ -53,3 +53,33 @@ def test_univariate_filter_gives_a_density_per_observation(tmp_path):
         est.options["kalman_algo"] = 0
     assert lik.size == n_obs
     assert float(np.sum(lik)) == pytest.approx(LIK, rel=1e-13)
+
+
+REF = Path(__file__).resolve().parent.parent / "reference" / "oo"
+
+
+def test_diffuse_univariate_filter_density_per_observation(tmp_path):
+    """The diffuse stage of the univariate filter (lik_init=3, kalman_algo=4) also gives one density per observed variable and
+    period: DLIK = [-lnprior; [dlik; lik](start:end,:)(:)] of dsge_likelihood.m, with dlik the s x pp matrix of
+    univariate_kalman_filter_d.m (column = variable number) followed by the univariate filter's lik (column = position among the
+    observed variables of the period). Reference: Dynare 7.2 under Octave 8.4 (reference/oo/r_dlik.m) on a random walk observed
+    with two missing observations, so that the diffuse stage lasts two periods and has a period with a single observation.
+    Before: one density per period (40 instead of 80 values)."""
+    from scipy.io import loadmat
+    for f in ("diffdlik.mod", "diffdata.m"):
+        (tmp_path / f).write_text((REF / f).read_text())
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = pydyn.dynare(tmp_path / "diffdlik.mod")
+    est = r._est_ctx["est"]
+    ref = loadmat(REF / "diffdlik_ref.mat")
+    assert est.options["kalman_algo"] == 4 and est.options["lik_init"] == 3
+    LIK, lik = est._minus_loglik(ref["x0"].ravel(), return_lik=True, per_observation=True)
+    dlik = ref["DLIK"].ravel()[1:]
+    assert lik.shape == dlik.shape == (80,)
+    np.testing.assert_allclose(lik, dlik, rtol=0, atol=1e-13)
+    assert float(np.sum(lik)) == pytest.approx(LIK, rel=1e-13)
+    # without per_observation the contributions are the sums over the observed variables of each period (unchanged)
+    LIK2, lik2 = est._minus_loglik(ref["x0"].ravel(), return_lik=True)
+    assert LIK2 == LIK and lik2.shape == (40,)
+    np.testing.assert_allclose(lik2, lik.reshape(40, 2, order="F").sum(axis=1), rtol=1e-13)

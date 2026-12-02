@@ -3,7 +3,7 @@
 # The numerical solvers below (dynare_solve, _trust_region, _trust_region_f08, _dogleg, the random
 # restarts) are a Python port of parts of Dynare 7.2 (Copyright (C) 2001-2026 Dynare Team,
 # https://www.dynare.org), modified in 2026: matlab/optimization/dynare_solve.m,
-# matlab/optimization/trust_region.m, mex/sources/block_trust_region/{trust_region.f08,mexFunction.f08,
+# matlab/optimization/trust_region.m, matlab/optimization/solve1.m and lnsrch1.m, mex/sources/block_trust_region/{trust_region.f08,mexFunction.f08,
 # dulmage_mendelsohn.f08}, all GPL-3.0-or-later.
 #
 # This program is free software: you can redistribute it and/or modify it under the terms of the
@@ -1209,8 +1209,122 @@ def dmperm(S):
     return np.array(p), np.array(q), np.array(r[:nb2 + 1]), np.array(s[:nb2 + 1])
 
 
+class DynareSolveError(ArithmeticError):
+    """An error that Dynare's solvers raise with ``error()`` (not an ``errorflag`` return): the caller's ``try``/``catch`` (if any)
+    handles it, otherwise the run stops."""
+
+
+def _lnsrch1(func, xold, fold, g, p, stpmax, tolx):
+    """matlab/optimization/lnsrch1.m with ``j1 = j2 = 1:n``: returns ``(x, f, fvec, check)``. As in Dynare, after a failed
+    search ``x`` is the last trial point, not ``xold``."""
+    alf, alam = 1e-4, np.float64(1.0)
+    x = np.array(xold, float)
+    nn = len(xold)
+    p = np.array(p, float)
+    summ = np.sqrt(p @ p)
+    if not np.isfinite(summ):
+        raise DynareSolveError("Some element of Newton direction isn't finite. Jacobian maybe singular or there is a problem "
+                               "with initial values")
+    if summ > stpmax:
+        p = p * stpmax / summ
+    slope = g @ p
+    test = np.max(np.abs(p) / np.maximum(np.abs(xold), 1.0)) if nn else 0.0
+    alamin = tolx / test if test != 0 else np.inf
+    if alamin > 0.1:
+        alamin = 0.1
+    alam2 = f2 = fold2 = np.nan
+    f, fvec = fold, None
+    while True:
+        if alam < alamin:
+            return x, f, fvec, 1
+        x = np.array(xold, float)
+        x = xold + alam * p
+        fvec = np.asarray(func(x)[0], float)
+        f = 0.5 * (fvec @ fvec)
+        if np.any(np.isnan(fvec)):
+            alam = alam / 2
+            alam2, f2, fold2 = alam, f, fold
+        else:
+            if f <= fold + alf * alam * slope:
+                return x, f, fvec, 0
+            if alam == 1:
+                tmplam = -slope / (2 * (f - fold - slope))
+            else:
+                rhs1 = f - fold - alam * slope
+                rhs2 = f2 - fold2 - alam2 * slope
+                a = (rhs1 / (alam ** 2) - rhs2 / (alam2 ** 2)) / (alam - alam2)
+                b = (-alam2 * rhs1 / (alam ** 2) + alam * rhs2 / (alam2 ** 2)) / (alam - alam2)
+                if a == 0:
+                    tmplam = -slope / (2 * b)
+                else:
+                    disc = (b ** 2) - 3 * a * slope
+                    if disc < 0:
+                        raise DynareSolveError("Roundoff problem in nlsearch")
+                    tmplam = (-b + np.sqrt(disc)) / (3 * a)
+                if tmplam > 0.5 * alam:
+                    tmplam = 0.5 * alam
+            alam2, f2, fold2 = alam, f, fold
+            alam = max(tmplam, 0.1 * alam) if not np.isnan(tmplam) else 0.1 * alam      # Octave's max ignores NaN
+
+
+def _solve1(fun, x, tolf, tolx, maxit):
+    """matlab/optimization/solve1.m (``solve_algo`` 1, 2 and 12) with the analytic Jacobian and ``j1 = j2 = 1:n``: Newton's
+    method with the line search of lnsrch1 (a Levenberg-Marquardt direction when the Jacobian is nearly singular).
+    ``fun(x)`` returns the residuals and the Jacobian. Returns ``(x, errorflag, errorcode)``. The reciprocal condition number
+    of the Jacobian is the exact 1-norm one (Octave: ``rcond`` for a full, ``1/condest`` for a sparse matrix, estimates of it;
+    only the comparison with sqrt(eps) uses it)."""
+    x = np.array(x, float)
+    nn = len(x)
+    stpmx = 100.0
+    fvec = np.asarray(fun(x)[0], float)
+    if not np.all(np.isfinite(fvec)):
+        return x, True, 0
+    f = 0.5 * (fvec @ fvec)
+    if np.max(np.abs(fvec), initial=0.0) < tolf * tolf:
+        return x, False, -1
+    stpmax = stpmx * max(np.sqrt(x @ x), nn)
+    errorflag = False
+    for _ in range(int(maxit)):
+        fvec, fjac = fun(x)
+        fvec, fjac = np.asarray(fvec, float), np.asarray(fjac, float)
+        g = fjac.T @ fvec
+        with np.errstate(all="ignore"):
+            try:
+                cond = np.linalg.cond(fjac, 1)
+            except np.linalg.LinAlgError:
+                cond = np.inf
+            rcond_fjac = 1.0 / cond if np.isfinite(cond) and cond > 0 else 0.0
+        if rcond_fjac < np.sqrt(_EPS):
+            fjac2 = fjac.T @ fjac
+            temp = np.max(np.sum(np.abs(fjac2), axis=0))
+            if temp > 0:
+                p = -np.linalg.solve(fjac2 + np.sqrt(nn * _EPS) * temp * np.eye(nn), fjac.T @ fvec)
+            else:
+                return x, True, 5
+        else:
+            with np.errstate(all="ignore"):
+                try:
+                    p = -np.linalg.solve(fjac, fvec)
+                except np.linalg.LinAlgError:
+                    p = np.full(nn, np.inf)
+        xold, fold = x, f
+        x, f, fvec, lnsearchflag = _lnsrch1(fun, xold, fold, g, p, stpmax, tolx)
+        if lnsearchflag:
+            errorflag = True
+            den = max(f, 0.5 * nn)
+            scale = max(np.max(np.abs(x)) if nn else 0.0, 1.0)          # max([abs(x') ones(1,nn)]) is a scalar
+            if np.max(np.abs(g) * scale) / den < tolx:
+                if np.max(np.abs(x - xold) / scale) < tolx:
+                    return x, True, 3
+            else:
+                return x, True, 4
+        elif np.max(np.abs(fvec), initial=0.0) < tolf:
+            return x, errorflag, 1
+    return x, True, 2
+
+
 def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=True, stream=None):
-    """matlab/optimization/dynare_solve.m for ``solve_algo`` 4 (Dulmage-Mendelsohn blocks, then the
+    """matlab/optimization/dynare_solve.m for ``solve_algo`` 1 and 12 (solve1.m: Newton with a line search), 4 (Dulmage-Mendelsohn blocks, then the
     whole system, with trust_region.m), 9 (trust_region.m on the whole system), 13 and 14 (the
     block_trust_region MEX, with and without the block decomposition). ``fun(x)`` returns the
     residuals and the dense Jacobian. Returns ``(x, errorflag, restarted)``.
@@ -1241,6 +1355,9 @@ def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=
     with np.errstate(all="ignore"):
         if solve_algo == 9:
             x, err, _ = _trust_region(fun, x, allidx, allidx, tolf, tolx, maxit, factor)
+            return x, err, restarted
+        if solve_algo in (1, 12):                    # solve1.m on the whole system
+            x, err, _ = _solve1(fun, x, tolf, tolx, maxit)
             return x, err, restarted
         if solve_algo == 4:
             # [j1, j2, r, s] = dmperm(fjac), blocks from the last to the first. As in dynare_solve.m

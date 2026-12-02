@@ -2037,9 +2037,12 @@ class Estimation:
             if singular or algo == 4:
                 Zm, Hd = Zmat()
                 Tu, QQu = aug_sys(T, QQf)
+                # dsge_likelihood.m: the density of each observation of the diffuse stage goes to DLIK (llik, one column per
+                # variable) when the univariate filter follows; when a multivariate filter follows (a singular diffuse stage
+                # with kalman_algo 3) only sum(dlik, 2) is used
                 dLIK, dlik, a, P = kalman.univariate_kalman_filter_d(
                     Y, np.zeros(mm + (pp_ if correlated else 0)), aug_P(Pinf, np.zeros((pp_, pp_))), aug_P(Pstar, Hm),
-                    Tu, QQu, Hd, Zm, **dkw)
+                    Tu, QQu, Hd, Zm, lik_matrix=per_observation, **dkw)
             if np.isnan(dLIK):
                 raise _Rejected("the diffuse filter did not leave the diffuse stage, or a variance is negative (info 45)", 45)
             dp = len(dlik)
@@ -2078,7 +2081,7 @@ class Estimation:
                 P, a = aug_P(P, Hm), aug_a(a)
             LIK, lik = kalman.univariate_kalman_filter(Y[:, dp:], a, P, Tu, QQu, Hd, Zm, diffuse_periods=dp,
                                                        data_index=di, no_more_missing=nmm, return_lik=True,
-                                                       lik_matrix=(dp == 0 and per_observation), **kw)
+                                                       lik_matrix=per_observation, **kw)
         self.last_filter = {1: "multivariate", 2: "univariate", 3: "multivariate (diffuse)",
                             4: "univariate (diffuse)"}[algo]
         if np.isinf(LIK):
@@ -2089,9 +2092,18 @@ class Estimation:
         if return_lik:
             if np.ndim(lik) == 2:
                 # dsge_likelihood.m: the univariate filter's lik has one column per observed variable and DLIK = lik(start:end,:)(:),
-                # so that the outer product of gradients (newrat, Hessian=0/2) has a density per observation
-                return LIK, np.asarray(lik, float)[pre:].ravel(order="F")
-            return LIK, np.concatenate([dlik, lik])[pre:]
+                # so that the outer product of gradients (newrat, Hessian=0/2) has a density per observation; after the diffuse
+                # stage of the univariate filter lik = [dlik; lik] with dlik the s x pp matrix of univariate_kalman_filter_d
+                lik = np.asarray(lik, float)
+                if dp > 0:
+                    dlik = np.asarray(dlik, float)
+                    if dlik.ndim != 2:               # a multivariate diffuse stage, then the univariate filter: Octave's error
+                        if lik.shape[1] != 1:
+                            raise EstimationError(f"vertical dimensions mismatch ({dlik.shape[0]}x1 vs {lik.shape[0]}x{lik.shape[1]})")
+                        dlik = dlik.reshape(-1, 1)
+                    lik = np.vstack([dlik, lik])
+                return LIK, lik[pre:].ravel(order="F")
+            return LIK, np.concatenate([np.sum(dlik, axis=1) if np.ndim(dlik) == 2 else dlik, lik])[pre:]
         return LIK
 
     def _conditional_minus_loglik(self, T, R, Q, Hm, z, Y, pre, return_lik=False):
