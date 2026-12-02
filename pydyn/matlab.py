@@ -4379,8 +4379,16 @@ def _occbin_plot_regimes(I, argnodes, sc, nout):
     return []
 
 
+@lazy("tic")
+def _tic(I, argnodes, sc, nout):
+    """``t = tic`` is a timer id (the value of the clock): like toc, an elapsed time that a reproducible run cannot know."""
+    if argnodes:
+        raise MatlabError("Invalid call to tic")
+    return [Clock()] if nout > 0 else []
+
+
 @lazy("disp", "display", "fprintf", "printf", "fdisp", "dprintf", "skipline", "warning", "more", "beep", "fflush",
-      "tic", "format", "clc", "diary", "echo", "commandwindow", "dbstop", "profile",
+      "format", "clc", "diary", "echo", "commandwindow", "dbstop", "profile",
       "close", "hold", "drawnow", "pause", "fclose", "print_info", "dyntable", "occbin_make_chart", "generate_trace_plots")
 def _noop(I, argnodes, sc, nout):
     # nothing is displayed, but the arguments are evaluated: they may call functions with side

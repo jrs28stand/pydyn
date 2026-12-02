@@ -516,6 +516,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 self._refuse_selected_variables(est, mh_replic)
                 self._attach_prior_restrictions(est)
                 self._initial_estimation_checks(est)
+                if particle and not smc and str(est.options["mode_compute"]) != "11":
+                    self._particle_check_likelihood(est)
                 mc_ = est.options["mode_compute"]
                 mode_file = est.options["mode_file"]
                 theta = est.x0
@@ -1081,6 +1083,19 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self.set_oo(parent, R.struct_set(self.oo_[parent], name, s))
         if parent is None or name == "Trend":
             self.fig_pm3(name, s, names)
+
+    def _particle_check_likelihood(self, est):
+        """initial_estimation_checks.m evaluates the likelihood at the initial values (order > 1, mode_compute ~= 11).
+        ``non_linear_dsge_likelihood.m`` saves Octave's generator state before the filter and restores it afterwards, so
+        what survives of an evaluation in the global stream is the ``nonlinear_filter_initialization=2`` simulation's
+        ``randn(nxs, 5000)``: the code after the estimation (a ``stoch_simul`` with periods) continues behind it.
+        Failures of the evaluation are left to the optimiser / the later calls."""
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                est.run_filter(np.asarray(est.x0, float))
+        except Exception:                           # noqa: BLE001 - _Rejected etc.: pydyn goes on
+            pass
 
     def _set_likelihood_at_initial_parameters(self, est, mode_file):
         """initial_estimation_checks.m: with options_.debug, oo_.likelihood_at_initial_parameters is the objective
