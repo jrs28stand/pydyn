@@ -511,33 +511,12 @@ def _akc(A, B, C):
 
 
 def lyapunov_symm_fixed_point(model, a, b, tol=1e-10, qz_criterium=1 + 1e-6, complex_threshold=1e-15):
-    """lyapunov_symm.m with method=3 (fixed point iterations, as evaluate_planner_objective calls it).
-    MATLAB keeps the last solution in a persistent variable and starts the next call (of the same
-    size) from it with at most 300 iterations (2000 for the first call); pydyn keeps it per model.
-    When the iterations do not converge, Dynare switches to the Schur method for the rest of the session."""
+    """lyapunov_symm.m with method=3 (fixed point iterations, as evaluate_planner_objective calls it); the persistent state
+    is shared with the other callers of method 3 (``pydyn.kalman.lyapunov_symm_fp``)."""
+    from .kalman import lyapunov_symm_fp
     from .moments import lyapunov_symm
-    state = model.__dict__.setdefault("_lyap_fp", {"X": None, "method": 3})
-    if state["method"] == 3:
-        X = state["X"]
-        if X is None or len(X) != len(b):
-            X, max_it = b.copy(), 2000
-        else:
-            max_it = 300
-        it, evol = 0, 100.0
-        at = a.T
-        while evol > tol and it < max_it:
-            X_old = X
-            X = a @ X @ at + b
-            evol = float(np.max(np.sum(np.abs(X - X_old), axis=0)))
-            it += 1
-        state["X"] = X
-        if it >= max_it:
-            print(f"lyapunov_symm:: convergence not achieved in solution of Lyapunov equation after {it} "
-                  "iterations, switching method from 3 to 0")
-            state["method"] = 0
-        else:
-            return X
-    return lyapunov_symm(a, b, qz_criterium, complex_threshold)[0]
+    return lyapunov_symm_fp(model, a, b, tol, qz_criterium, complex_threshold,
+                            schur=lambda *args: lyapunov_symm(*args)[0])
 
 
 @dataclass

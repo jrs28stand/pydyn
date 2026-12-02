@@ -112,8 +112,8 @@ def test_algorithm_tolerances_are_harmless_only_at_dynares_default_or_tighter():
         assert not P.refused_options("stoch_simul", {k: v})
     assert not P.refused_options("estimation", {"lyapunov_db": "true"})
     assert not P.refused_options("estimation", {"lyapunov_srs": "true"})
-    assert P.refused_options("estimation", {"lyapunov_fp": "true"})          # 1.6e-8 off at the default tolerance
-    assert P.refused_options("estimation", {"lyapunov_fixed_point_tol": "1e-10"})
+    assert not P.refused_options("estimation", {"lyapunov_fp": "true"})      # honoured since pass rf5 (persistent warm start)
+    assert not P.refused_options("estimation", {"lyapunov_fixed_point_tol": "1e-10"})
 
 
 def test_shock_decomposition_smoother_options_reach_the_smoother(tmp_path):

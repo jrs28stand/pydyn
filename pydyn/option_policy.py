@@ -493,9 +493,10 @@ VALUE_OK = {
     "dr_logarithmic_reduction_tol": _at_most(1e-12), "dr_logarithmic_reduction_maxiter": _at_least(100),
 }
 #: lyapunov=fixed_point at its default tolerance (1e-10) differs from the doubling algorithm by 1.6e-8 relative in the smoothed
-#: variables (Octave, tests above 1e-8), so the fixed-point method and its tolerance are refused; doubling and square_root_solver
-#: agree with pydyn to 6e-13 (est_conv model, lik_init default) and stay harmless.
-_ALWAYS_REFUSED = ("lyapunov_fp", "lyapunov_fixed_point_tol")
+#: variables (Octave, tests above 1e-8): it was refused until pass rf5, which ports it with its persistent warm start
+#: (pydyn.kalman.lyapunov_symm_fp; moved to honoured below).  doubling and square_root_solver agree with pydyn to 6e-13
+#: (est_conv model, lik_init default) and stay harmless.
+_ALWAYS_REFUSED = ()
 for _spec in SPECS.values():
     for _k in _ALWAYS_REFUSED:
         if _k in _spec["harmless"]:
@@ -607,6 +608,10 @@ def _promote(statement, keys):
     spec["honoured"] = spec["honoured"] | ks
 
 
+for _k in ("lyapunov_fp", "lyapunov_fixed_point_tol"):      # pydyn.kalman.lyapunov_symm_fp: Dynare's persistent warm start
+    _spec = SPECS["estimation"]
+    _spec["harmless"] = _spec["harmless"] - {_k}
+    _spec["honoured"] = _spec["honoured"] | {_k}
 _promote("estimation", ["selected_variables_only", "fast_kalman_filter", "conditional_likelihood.status"])
 #: the options of the nonlinear filters (pydyn.nonlinear_estimation acts on them or refuses the value with its reason)
 _promote("estimation", sorted(k for k in SPECS["estimation"]["refused"] if k.startswith("particle.")))

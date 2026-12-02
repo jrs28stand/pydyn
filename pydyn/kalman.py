@@ -145,6 +145,56 @@ def lyapunov_symm(a, b, qz_criterium=1 - 1e-6, complex_threshold=1e-15):
     return U2 @ x @ U2.T
 
 
+def lyapunov_symm_fp(owner, a, b, tol=1e-10, qz_criterium=1 - 1e-6, complex_threshold=1e-15, debug=False, schur=None):
+    """``lyapunov_symm.m`` with ``method=3`` (fixed-point iterations ``X = a X a' + b``), with Dynare's persistent state.
+
+    Dynare keeps ``X`` and ``method1`` in persistent variables of the function: the first call (or one with a matrix of another
+    size) starts from ``X = b`` with at most 2000 iterations, every later call starts from the ``X`` the previous call left and
+    is allowed 300; when the iterations do not converge the function prints a message, sets ``method1 = 0`` and from then on
+    every ``method=3`` call is solved by the Schur method.  Dynare clears the persistent variables when a run starts
+    (``clear_persistent_variables``), and all callers of method 3 (``lyapunov_solver``, ``evaluate_planner_objective``) share them;
+    here they live in ``owner.__dict__['_lyap_fp']`` (``owner`` is the Model, one per run).  ``schur`` is the Schur solver of
+    the fallback (default ``lyapunov_symm`` of this module).
+    """
+    state = owner.__dict__.setdefault("_lyap_fp", {"X": None, "method": 3})
+    a = np.asarray(a, float)
+    b = np.asarray(b, float)
+    if state["method"] == 3:
+        X = state["X"]
+        if X is None or max(X.shape) != max(b.shape):          # isempty(X) || length(X)~=length(b)
+            X, max_it = b.copy(), 2000
+        else:
+            max_it = 300
+        it, evol = 0, 100.0
+        at = a.T
+        while evol > tol and it < max_it:
+            X_old = X
+            X = a @ X @ at + b
+            evol = float(np.max(np.sum(np.abs(X - X_old), axis=0)))
+            it += 1
+        state["X"] = X
+        state["last"] = (it, max_it, evol)
+        if debug:
+            print(f"lyapunov_symm:: lyapunov fixed_point iterations={it} norm={evol:g}")
+        if it >= max_it:
+            print(f"lyapunov_symm:: convergence not achieved in solution of Lyapunov equation after {it} "
+                  "iterations, switching method from 3 to 0")
+            state["method"] = 0
+        else:
+            return X
+    return (schur or lyapunov_symm)(a, b, qz_criterium, complex_threshold)
+
+
+def lyapunov_solver(owner, T, R, Q, o):
+    """``lyapunov_solver.m`` (matrix_solver) for the ``lyapunov_fp`` flag: fixed point with Dynare's persistent state, else the
+    Schur method (``lyapunov_db`` and ``lyapunov_srs`` give the same solution; see ``option_policy``).  ``o`` holds the
+    estimation options (``lyapunov_fp``, ``lyapunov_fixed_point_tol``, ``qz_criterium``, ``lyapunov_complex_threshold``)."""
+    if o.get("lyapunov_fp"):
+        return lyapunov_symm_fp(owner, T, R @ Q @ R.T, o.get("lyapunov_fixed_point_tol", 1e-10), o["qz_criterium"],
+                                o["lyapunov_complex_threshold"])
+    return lyapunov_symm(T, R @ Q @ R.T, o["qz_criterium"], o["lyapunov_complex_threshold"])
+
+
 def compute_Pinf_Pstar(mf, T, R, Q, qz_criterium=1 + 1e-6, restrict_columns=None):
     """Initial covariance matrices of the diffuse filter (``compute_Pinf_Pstar.m``).
 
