@@ -456,7 +456,7 @@ def _previous_mcmc(sess, store, est, nblck):
 
     def at(p):
         p = Path(str(p).replace("\\", "/"))
-        return p if p.is_absolute() else Path.cwd() / p
+        return p if p.is_absolute() else base / p        # Dynare runs in the .mod folder: relative paths are relative to it
     prev = MHStore(sess)
     if rec0:
         f = at(rec0)
