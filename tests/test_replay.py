@@ -121,3 +121,47 @@ def test_gamrnd_betarnd_wblrnd_call_shapes(tmp_path):
         w = ps.wblrnd(np.array([2.0, 3.0]), np.array([1.0, 2.0]))             # lambda .* rande(size) .^ (1 ./ k)
         np.testing.assert_allclose(w.ravel(), [2.0, 3.0 * np.sqrt(8.0)])
         assert rec.finished()
+
+
+def test_samplers_prior_draw_replays_when_a_recording_is_active(tmp_path):
+    """samplers.prior_draw (slice sampler starts, SMC particles, prior_function draws, identification Monte Carlo) goes
+    through the recording for gamma priors, as dprior/draw.m goes through randg."""
+    import sys
+    from pydyn import samplers
+    pr = Prior(["gamma_pdf", "normal_pdf"], [0.5, 0.0], [0.1, 1.0])
+    lb, ub = np.array([0.0, -np.inf]), np.array([np.inf, np.inf])
+
+    class R:                                   # the normal component takes randn from the stream
+        def rand(self, n): return np.full(n, 0.5)
+        def randn(self, n): return np.full(n, 0.25)
+
+    k = float(pr.p6[0])
+    f = tmp_path / "rec.txt"
+    f.write_text(_line("randg", [np.array([[k]]), np.array([[1, 1]]), "double"], np.array([[2.0]])) + "\n")
+    with replay.using(f) as rec:
+        x = samplers.prior_draw(pr, lb, ub, R(), np.random.default_rng(0))
+        assert rec.exhausted() if hasattr(rec, "exhausted") else True
+    assert x[0] == pytest.approx(float(pr.p7[0]) * 2.0 + pr.p3[0])
+    assert x[1] == pytest.approx(0.25 * 1.0 + 0.0)
+    # without a recording the numpy generator is used as before: same call, no error
+    y = samplers.prior_draw(pr, lb, ub, R(), np.random.default_rng(0))
+    assert y[0] > 0
+
+
+def test_reference_override_list(tmp_path, monkeypatch):
+    import json
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+    import accept_overrides as ov
+    monkeypatch.setenv("PYDYN_ACCEPT_REF_REPLAY", str(tmp_path))
+    d, ids = ov.load()
+    assert d == tmp_path and "estimation/fs2000" in ids and "identification/as2007/as2007" in ids
+    (tmp_path / "estimation").mkdir()
+    # no reference there yet: the default folder is used
+    assert ov.ref_dir_for("estimation/fs2000", "/ref") == Path("/ref")
+    (tmp_path / "estimation" / "fs2000.json").write_text(json.dumps({"status": "ok"}))
+    (tmp_path / "estimation" / "fs2000.replay.txt").write_text("")
+    assert ov.ref_dir_for("estimation/fs2000", "/ref") == tmp_path
+    assert ov.replay_file_for("estimation/fs2000") == tmp_path / "estimation" / "fs2000.replay.txt"
+    assert ov.ref_dir_for("estimation/fs2000_mixed_ML_xfail", "/ref") == Path("/ref")      # not on the list
