@@ -323,6 +323,7 @@ class CommandsMixin:
         self.set_oo("dr", new_dr)
         if loglinear and not disc:
             self._log_steady()
+        self.tex_model_summary()                    # stoch_simul.m: the TeX tables of the shocks' covariance (options_.TeX)
         # --- simulation
         Sigma = np.array(m.Sigma_e, float)
         ys = np.asarray(dr["ys"], float)
@@ -613,6 +614,7 @@ class CommandsMixin:
                                         rng=self.rng, **kw)
         oo = self.oo_
         theoretical = periods == 0
+        self.tex_moments(mom, names, ivar)           # disp_th_moments.m / disp_moments.m: the TeX tables (options_.TeX)
         self.set_oo("mean", R.col(mom.mean))
         self.set_oo("var", R.mat(mom.var))
         if theoretical:
@@ -682,6 +684,7 @@ class CommandsMixin:
             irfs.update(old)
         nx = m.n_exo
         active = np.nonzero(np.diag(Sigma) != 0)[0]
+        self.tex_irf_open()                          # stoch_simul.m: <name>/graphs/<name>_IRF.tex, the eps-loader (options_.TeX)
         for i in sel:
             if not cs[i, i] > 5e-7:
                 continue
@@ -700,6 +703,8 @@ class CommandsMixin:
                 if np.max(np.abs(y[j, :])) >= thr:
                     rows.append((name, y[j, :]))
             self.fig_irf(m.exo_names[i], rows)
+            self.tex_irf_shock(m.exo_names[i], len(rows), relative)
+        self.tex_irf_close()
         self.set_oo("irfs", irfs)
 
     # ------------------------------------------------------------------ perfect foresight

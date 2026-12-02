@@ -57,6 +57,7 @@ from .results_ident import IdentificationMixin
 from .results_mi import MiMixin
 from .results_prior import PriorMixin
 from .results_ppf import PriorPosteriorFunctionMixin
+from .latex import LatexMixin
 from .pruned_ss import PrunedStateSpaceMixin
 from .results_sp import ShockPathsMixin
 from .gfx import Gfx as _Gfx
@@ -524,8 +525,7 @@ DECLARATIONS = {"param_init", "initval", "endval", "histval", "shocks", "mshocks
                 "set_time", "shock_groups", "init2shocks", "filter_initial_state"}
 #: statements that print or write files only: skipped
 IGNORED = {"write_latex_dynamic_model", "write_latex_static_model", "write_latex_original_model",
-           "write_latex_steady_state_model", "collect_latex_files", "write_latex_definitions",
-           "write_latex_parameter_table", "write_latex_prior_table", "model_info", "resid", "model_diagnostics",
+           "write_latex_steady_state_model", "model_info", "resid", "model_diagnostics",
            "dsample", "dynatype", "dynasave",
            "occbin_write_regimes_xls", "squeeze_shock_decomposition"}
 #: statements whose options Dynare's driver writes into options_ (the rest declare)
@@ -797,6 +797,7 @@ class _Core(CommandsMixin):
     def run(self):
         m = self.model
         sts = m.statements
+        self.install_preprocessor_latex()              # the .tex files Dynare's preprocessor writes while it preprocesses
         if any(st["statementName"] in ("native", "verbatim") for st in sts):
             lines = [(_ml.native_dates(st["string"]) if st["statementName"] == "native" else st["string"])
                      .replace("occbin.unpack_simulations", "occbin_unpack_simulations")
@@ -1453,7 +1454,8 @@ class _FunctionsMixin:
 
 
 class Results(_Core, _FunctionsMixin, EstimationMixin, BackwardMixin, ExtendedPathMixin, VarModelMixin, ConditionalForecastMixin, FiguresMixin,
-              NextMixin, IdentificationMixin, MiMixin, PriorMixin, PriorPosteriorFunctionMixin, PrunedStateSpaceMixin, ShockPathsMixin):
+              NextMixin, IdentificationMixin, MiMixin, PriorMixin, PriorPosteriorFunctionMixin, PrunedStateSpaceMixin, ShockPathsMixin,
+              LatexMixin):
     """The workspace of a .mod file run by :func:`dynare` (see the module docstring).
 
     Dynare's commands are methods acting on the live workspace: keyword arguments are written into

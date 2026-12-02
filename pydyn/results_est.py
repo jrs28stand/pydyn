@@ -1237,6 +1237,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     md = R.rstruct("oo_.MarginalDensity")
                     md["LaplaceApproximation"] = _F(float(mode.laplace))
                     self.set_oo("MarginalDensity", md)
+        self.tex_estimation_results(est, mode)           # display_estimation_results_table.m: the TeX tables (options_.TeX)
 
     # ------------------------------------------------------------------ forecast (after stoch_simul)
     def st_forecast(self, st):

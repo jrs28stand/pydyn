@@ -143,17 +143,15 @@ class NextMixin(PacEstimateMixin, ForecastDecompMixin):
         return True
 
     def fn_collect_latex_files(self, args, nargout):
-        """``collect_latex_files`` written as a function call in a .mod file: like the statement, pydyn writes no LaTeX."""
-        from .options import warn_once
+        """``collect_latex_files`` written as a function call in a .mod file."""
         if args or nargout:
             raise MatlabError("collect_latex_files: invalid call")
-        warn_once(self.model, "collect_latex_files: LaTeX output is not implemented in pydyn; the call writes no file "
-                              "(the model, parameters and priors are available as Python objects)", stacklevel=2)
+        self.collect_latex_files()
         return []
 
     def fn_system(self, args, nargout):
-        raise Unsupported("system: pydyn.dynare() does not run external programs (such as pdflatex on the TeX binder, "
-                          "which pydyn does not write)", "function")
+        from .latex import system_call
+        return system_call(self, args, nargout)
 
     # ------------------------------------------------------------------ forecasts.run
     def fn_forecasts_run(self, args, nargout):

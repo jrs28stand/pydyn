@@ -138,6 +138,10 @@ class IdentificationMixin:
                                              "supported")
                 ident = Identification(self.model, opts, rng=self.rng, no_priors=no_priors,
                                        posterior_getter=self._get_posterior_parameters)
+                # run.m: options_.TeX = options_ident.TeX where the statement gives it (tex); else the global option stays
+                tex = bool(opts["tex"]) if "tex" in opts else (bool(opts["TeX"]) if "TeX" in opts else self._tex_on())
+                if tex:
+                    ident.tex_sink = self.tex_bruteforce
                 out = ident.run()
         except (NotImplementedError, ValueError, np.linalg.LinAlgError) as exc:
             raise R.ResultsError(f"identification: {exc}") from None
