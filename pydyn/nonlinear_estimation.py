@@ -335,6 +335,7 @@ class NonlinearEstimation(Estimation):
         yss = np.asarray(ys, float)[self._order_var[k2]]
         rf = nlf.ReducedForm(**g, ghs2=ghs2, steadystate=yss, constant=yss + 0.5 * ghs2,
                              state_variables_steady_state=yss[mf0], mf0=mf0, mf1=self._mf1, Q=Q, H=Hm, order=order)
+        rf.replicate_bugs = bool(getattr(self.model, "_replicate_dynare_bugs", False))
         if order > 3:
             self._k_order_reduced_form(rf, dr)
         po = self.particle
@@ -395,7 +396,6 @@ class NonlinearEstimation(Estimation):
             raise _Rejected(str(exc), 9) from None
         rf.use_k_order_solver = True
         rf.k_dr, rf.k_udr, rf.k_M, rf.k_options = kdr, udr, kM, kopt
-        rf.replicate_bugs = bool(getattr(self.model, "_replicate_dynare_bugs", False))
 
     def full_order2_rules(self, theta):
         """The second-order decision rule of all variables (``resol`` at ``theta``, for the posterior IRFs) and the shock
