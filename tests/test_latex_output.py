@@ -108,3 +108,12 @@ def test_pdflatex_on_the_binder_runs_with_no_shell_escape(tmp_path):
     import json
     rec = json.dumps(json.loads((tmp_path / "pl" / "pydyn_written_files.json").read_text()))
     assert "pl_TeX_binder.pdf" in rec and "pl_TeX_binder.log" in rec       # the outputs of pdflatex are in the SHA-256 record
+
+
+@needs_dynare
+def test_prior_table_matches_octave(tmp_path):
+    """write_latex_prior_table (a function call in the .mod file): beta, gamma-family, uniform, Weibull and Gaussian priors,
+    a correlation, prior_trunc ~= 0; the file is identical to the one Dynare writes under Octave (date line apart)."""
+    shutil.copy(DATA / "pt1.mod", tmp_path)
+    pydyn.dynare(tmp_path / "pt1.mod")
+    _same(tmp_path / "pt1" / "latex" / "pt1_priors_table.tex", DATA / "pt1_priors_table.tex")

@@ -35,7 +35,8 @@ class NextMixin(PacEstimateMixin, ForecastDecompMixin):
                 "send_endogenous_variables_to_workspace": self.fn_send_endo,
                 "send_exogenous_variables_to_workspace": self.fn_send_exo,
                 "send_irfs_to_workspace": self.fn_send_irfs,
-                "collect_latex_files": self.fn_collect_latex_files, "system": self.fn_system}
+                "collect_latex_files": self.fn_collect_latex_files,
+                "write_latex_prior_table": self.fn_write_latex_prior_table, "system": self.fn_system}
 
     # ------------------------------------------------------------------ <fname>/Output/<fname>_results.mat
     def _save_results(self):
@@ -141,6 +142,13 @@ class NextMixin(PacEstimateMixin, ForecastDecompMixin):
         rec[key] = hashlib.sha256(path.read_bytes()).hexdigest()
         rec_path.write_text(json.dumps(rec, indent=0))
         return True
+
+    def fn_write_latex_prior_table(self, args, nargout):
+        """``write_latex_prior_table`` written as a function call in a .mod file (matlab/latex/write_latex_prior_table.m)."""
+        if args or nargout:
+            raise MatlabError("write_latex_prior_table: invalid call")
+        self.pull()
+        self.st_write_latex_prior_table({})
 
     def fn_collect_latex_files(self, args, nargout):
         """``collect_latex_files`` written as a function call in a .mod file."""
