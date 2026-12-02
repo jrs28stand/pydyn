@@ -993,7 +993,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if mode.inv_hessian is not None:
             opt["Variance"] = R.mat(mode.inv_hessian)
         elif invc is not None:                           # indefinite Hessian: Dynare's complex inverse
-            opt["Variance"] = Tainted("the inverse Hessian is complex (the Hessian at the mode is not positive definite)")
+            opt["Variance"] = np.asarray(invc, complex)
         else:
             opt["Variance"] = np.zeros((0, 0))
         opt["log_density"] = np.zeros((0, 0)) if no_density else _F(float(mode.log_posterior))   # no fval from a mode file
@@ -1002,35 +1002,26 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self.refuse("oo_.posterior.optimization", ["optimization_info"], "optimizer run time and counters")
         which = "mle_mode" if ml else "posterior_mode"
         self.set_oo(which, self._param_tree(est, mode.x, "oo_." + which))
-        if mode.inv_hessian is None and invc is not None:
+        inv = mode.inv_hessian if mode.inv_hessian is not None else invc
+        if inv is not None:
+            # display_estimation_results_table.m stores stdh = sqrt(diag(invhess)): MATLAB's sqrt of a negative variance (or of a
+            # complex one) is complex, and the field then holds a complex scalar (a real one where the imaginary part is zero)
             std_name = "mle_std_at_mode" if ml else "posterior_std_at_mode"
             tree = self._param_tree(est, np.zeros(len(est.names)), "oo_." + std_name)
             with np.errstate(all="ignore"):
-                sd = np.sqrt(np.diag(invc))
+                sd = np.sqrt(np.diag(np.asarray(inv)).astype(complex))
             for name, v in zip(est.names, sd):
-                if abs(v.imag) > 0 or not np.isfinite(v.real):
-                    self._put_param(tree, name, Tainted("complex standard deviation: the inverse Hessian is not "
-                                                        "positive definite at the mode"))
-                else:
-                    self._put_param(tree, name, _F(float(v.real)))
+                self._put_param(tree, name, _F(float(v.real)) if v.imag == 0 else np.complex128(v))
             self.set_oo(std_name, tree)
             if not ml:
-                md = R.rstruct("oo_.MarginalDensity")
-                md["LaplaceApproximation"] = _F(float("nan"))
-                self.set_oo("MarginalDensity", md)
-        if mode.inv_hessian is not None:
-            std_name = "mle_std_at_mode" if ml else "posterior_std_at_mode"
-            tree = self._param_tree(est, mode.std, "oo_." + std_name)
-            var = np.diag(mode.inv_hessian)
-            for name, v in zip(est.names, var):          # MATLAB's sqrt of a negative variance is complex
-                if v < 0:
-                    self._put_param(tree, name, Tainted("complex standard deviation: the inverse Hessian is not "
-                                                        "positive definite at the mode"))
-            self.set_oo(std_name, tree)
-            if not ml and np.isfinite(mode.laplace):
-                md = R.rstruct("oo_.MarginalDensity")
-                md["LaplaceApproximation"] = _F(float(mode.laplace))
-                self.set_oo("MarginalDensity", md)
+                if mode.inv_hessian is None:
+                    md = R.rstruct("oo_.MarginalDensity")
+                    md["LaplaceApproximation"] = _F(float("nan"))
+                    self.set_oo("MarginalDensity", md)
+                else:                                    # NaN where the inverse Hessian is not positive definite (ispd)
+                    md = R.rstruct("oo_.MarginalDensity")
+                    md["LaplaceApproximation"] = _F(float(mode.laplace))
+                    self.set_oo("MarginalDensity", md)
 
     # ------------------------------------------------------------------ forecast (after stoch_simul)
     def st_forecast(self, st):
