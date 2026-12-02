@@ -4389,7 +4389,7 @@ def _tic(I, argnodes, sc, nout):
 
 @lazy("disp", "display", "fprintf", "printf", "fdisp", "dprintf", "skipline", "warning", "more", "beep", "fflush",
       "format", "clc", "diary", "echo", "commandwindow", "dbstop", "profile",
-      "close", "hold", "drawnow", "pause", "fclose", "print_info", "dyntable", "occbin_make_chart", "generate_trace_plots")
+      "close", "hold", "drawnow", "pause", "fclose", "print_info", "dyntable", "occbin_make_chart")
 def _noop(I, argnodes, sc, nout):
     # nothing is displayed, but the arguments are evaluated: they may call functions with side
     # effects (disp(f(x))) or fail, exactly as in MATLAB

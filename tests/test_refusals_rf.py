@@ -446,10 +446,13 @@ steady;
     assert ys[2] == pytest.approx(2 * (1 - ys[1]), abs=1e-9)
 
 
-def test_generate_trace_plots_is_a_graphics_no_op(tmp_path):
+def test_generate_trace_plots_needs_the_draws_of_an_estimation(tmp_path):
+    """generate_trace_plots reads the posterior draws (and writes the TeX loaders, docs/LATEX.md): with no estimation it is
+    refused, not skipped (Dynare stops on the missing metropolis folder)."""
     f = tmp_path / "gt.mod"
     f.write_text(AR + "generate_trace_plots(1:2);\n")
-    run(f)
+    with pytest.raises(Exception, match="generate_trace_plots"):
+        run(f)
 
 
 DENNIS = """var y i pi pi_c q;

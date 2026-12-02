@@ -415,6 +415,7 @@ class Walker:
         self.e_ss, self.d_ss = self.steady_state_error()
         self.ss_relaxed = bool(ctx.ss_numeric and TOL["det"] < self.e_ss <= TOL["ss"])
         self.endpoint, self.d_mode, self.r_mode = self.same_optimum()
+        self.r_pmean = self.posterior_mean_error()
         self.walk(ref_oo, port_oo, "")
 
     def steady_state_error(self):
@@ -439,6 +440,11 @@ class Walker:
         a, b = sget(self.ref_oo, "posterior.optimization.log_density"), sget(self.port_oo, "posterior.optimization.log_density")
         ma, mb = sget(self.ref_oo, "posterior.optimization.mode"), sget(self.port_oo, "posterior.optimization.mode")
         try:
+            if not np.size(a) and not np.size(b):
+                # a later estimation statement with mode_compute=0 leaves log_density empty: the Laplace approximation of
+                # the marginal density, computed at the mode, tells the objective is the same there
+                a = sget(self.ref_oo, "MarginalDensity.LaplaceApproximation")
+                b = sget(self.port_oo, "MarginalDensity.LaplaceApproximation")
             a, b = float(np.ravel(a)[0]), float(np.ravel(b)[0])
             ma, mb = to_float(ma).ravel(), to_float(mb).ravel()
         except (TypeError, ValueError, IndexError):
@@ -448,6 +454,21 @@ class Walker:
         d = float(np.max(np.abs(ma - mb)))
         r = d / max(float(np.max(np.abs(ma))), 1e-300)
         return bool(r > TOL["det"]), d, r
+
+    def posterior_mean_error(self):
+        """A chain that replays the reference's random numbers (docs/REPLAY.md) visits the same points up to the rounding of the
+        log posterior (accepted/rejected alike), so oo_.posterior_mean differs from the reference by a few 1e-10 relative; what
+        is computed at it (dr, smoothers, IRFs) inherits K_INHERIT times that.  Returns the largest relative difference of
+        oo_.posterior_mean.parameters when it is nonzero and below 1e-6, else 0 (a larger difference is a different chain)."""
+        a, b = sget(self.ref_oo, "posterior_mean.parameters"), sget(self.port_oo, "posterior_mean.parameters")
+        try:
+            r = 0.0
+            for f in fields_of(a):
+                x, y = float(np.ravel(getattr(a, f))[0]), float(np.ravel(getattr(b, f))[0])
+                r = max(r, abs(x - y) / max(abs(x), 1e-300))
+        except (TypeError, ValueError, IndexError, AttributeError):
+            return 0.0
+        return r if TOL["det"] / 1000 < r < 1e-6 else 0.0
 
     def is_refused(self, p):
         return any(p == r or p.startswith(r + ".") or r.startswith(p + ".") for r in self.refused)
@@ -490,6 +511,10 @@ class Walker:
             r = min(K_INHERIT * self.r_mode, END_POINT_CAP)          # capped: a bound near 1 would excuse anything
             if r > rtol:
                 rtol, atol, label = r, ATOL + min(K_INHERIT * self.d_mode, END_POINT_CAP), f"{cls}+optimiser-end-point-inherited"
+        if self.r_pmean and self.ctx.mcmc and not under(p, MODE_PREFIXES) and p not in STRUCTURAL:
+            r = K_INHERIT * self.r_pmean
+            if r > rtol:
+                rtol, atol, label = r, ATOL + r, f"{cls}+replayed-chain-inherited"
         if self.endpoint and under(p, MODE_VALUE_PREFIXES):
             atol, label = ATOL + self.d_mode * (1 + 1e-6), "optimiser-end-point"
         if self.endpoint and p == "posterior.optimization.log_density":
@@ -516,6 +541,8 @@ class Walker:
             if (rtol > cls_tol or atol > ATOL) and not self.base_pass(p, gv, rv, cls_tol):
                 if "end-point" in label:        # explained by the optimiser's tolerance, but not verified: skipped, not a match
                     return (p, "skipped", f"evaluated at a different optimiser end point (same log posterior to 1e-2; mode differs by {self.r_mode:.1e} relative); differs by {mx:.1e}, within the allowance (rtol {rtol:.0e})")
+                if "replayed-chain" in label:   # Jacob, 2 Dec: inherited from a posterior mean that differs: partial at best
+                    return (p, "skipped", f"computed at a posterior mean that differs by {self.r_pmean:.1e} relative (replayed chain); differs by {mx:.1e}, within the inherited allowance (rtol {rtol:.0e}): explained, not verified")
                 self.relaxed.append({"field": p, "class": label, "rtol": rtol, "atol": atol, "max_abs_diff": mx})
             elif cls_tol > TOL["det"] and not self.base_pass(p, gv, rv, TOL["det"]):
                 self.relaxed.append({"field": p, "class": label, "rtol": cls_tol, "atol": ATOL, "max_abs_diff": mx})
@@ -573,7 +600,11 @@ def read_log(ref_dir, tid):
         return ""
 
 
-def compare_one(tid, port_dir, ref_dir, include_heterogeneity=False, scope=()):
+def compare_one(tid, port_dir, ref_dir, include_heterogeneity=False, scope=(), ref_tex=None):
+    from accept_overrides import ref_dir_for
+    over = ref_dir_for(tid, ref_dir)             # tests with a record-and-replay reference (tools/accept_ref_overrides.json)
+    if Path(over) != Path(ref_dir):
+        ref_dir, ref_tex = Path(over), Path(over)
     ref_json = json.loads((ref_dir / f"{tid}.json").read_text())
     out = {"file": tid, "rows": [], "notes": [], "dynare_status": ref_json["status"], "relaxed": []}
     het = ("heterogeneity" in tid.split("/"))
@@ -625,9 +656,12 @@ def compare_one(tid, port_dir, ref_dir, include_heterogeneity=False, scope=()):
     ctx = RefContext(ref_oo, ref_opts, read_log(ref_dir, tid))
     w = Walker(ref_oo, port_oo, pinfo.get("refused_fields", {}), pinfo.get("rng") == "octave", ctx)
     out["rows"], out["relaxed"] = w.rows, w.relaxed
+    if ref_tex:                                  # the .tex files (docs/LATEX.md): one row per file Dynare wrote
+        from accept_tex import compare_tex
+        out["rows"] = w.rows + compare_tex(tid, port_dir, ref_tex, ctx)
     out["context"] = {k: getattr(ctx, k) for k in ("pf", "sim_paths", "sim_moments", "high_order", "mcmc", "noisy_objective", "ss_numeric")}
     out["steady_state_rel_diff"] = w.e_ss if np.isfinite(w.e_ss) else None
-    out["verdict"], out["detail"] = verdict(w.rows)
+    out["verdict"], out["detail"] = verdict(out["rows"])
     if ent is not None:
         out["scope_flag"] = ("now-runs", ent["feature"], f"listed for '{ent['feature']}' but the port runs it (verdict {out['verdict']}): remove the scope entry")
     return out
@@ -788,6 +822,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("port_dir")
     ap.add_argument("--ref", default="/home/claude/accept_ref")
+    ap.add_argument("--ref-tex", default="/home/claude/accept_ref_tex",
+                    help="references of the .tex files (tools/accept_tex.py): tests that have a folder <dir>/_tex/<id> also compare them")
     ap.add_argument("--known", default=str(Path(__file__).with_name("accept_known.json")))
     ap.add_argument("--report")
     ap.add_argument("--only", nargs="*")
@@ -804,7 +840,7 @@ def main(argv=None):
         if a.only and not any(o in tid for o in a.only):
             continue
         try:
-            r = compare_one(tid, port, ref, a.include_heterogeneity, scope)
+            r = compare_one(tid, port, ref, a.include_heterogeneity, scope, a.ref_tex)
         except Exception as e:  # noqa: BLE001  (a comparator failure is never the port's error)
             r = {"file": tid, "rows": [], "relaxed": [], "verdict": "compare-error", "detail": f"{type(e).__name__}: {str(e)[:200]}"}
         results.append(r)

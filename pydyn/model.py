@@ -788,8 +788,8 @@ class Model:
                       "write_latex_prior_table"):
             # no .tex file is written: say so once instead of ignoring the statement silently
             from .options import warn_once
-            warn_once(self, f"{kind}: LaTeX output is not implemented in pydyn; the statement writes no file "
-                            "(the model, parameters and priors are available as Python objects)", stacklevel=2)
+            warn_once(self, f"{kind}: writes no file in the plain pydyn.Model API (pydyn.dynare() writes Dynare's LaTeX files, docs/LATEX.md)",
+                      stacklevel=2)
         else:
             self.unhandled_statements.append(kind)
 

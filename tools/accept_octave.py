@@ -99,6 +99,7 @@ def run_one(entry, mod, scratch, src, out, timeout, stubs, force=False):
         rec_file.unlink(missing_ok=True)
         env["PYDYN_REPLAY_RECORD"] = str(rec_file)
     before = snapshot(cwd)
+    tex_before = tex_snapshot(cwd)
     t = time.time()
     status, log = "ok", ""
     try:
@@ -116,6 +117,11 @@ def run_one(entry, mod, scratch, src, out, timeout, stubs, force=False):
             if rp != f.name:
                 (keep / rp).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(f, keep / rp)
+    # PYDYN_ACCEPT_TEX_DIR: also keep every .tex file the run wrote (the preprocessor's <name>/latex/*.tex, the tables of the TeX options,
+    # the eps-loaders, <name>_TeX_binder.tex ...) with its path relative to the .mod folder, in <dir>/<test>/ (docs/LATEX.md)
+    tex_dir = os.environ.get("PYDYN_ACCEPT_TEX_DIR")
+    if tex_dir:
+        keep_tex(cwd, Path(tex_dir) / rel, tex_before)
     msg = ""
     for ln in log.splitlines():
         if ln.startswith("ACCEPT_ERROR_MSG:"):
@@ -134,6 +140,24 @@ def run_one(entry, mod, scratch, src, out, timeout, stubs, force=False):
                                "dynare_args": entry.get("dynare_args", [])}))
     script.unlink(missing_ok=True)
     print(f"{time.strftime('%H:%M:%S')} {status:13s} {time.time() - t:7.1f}s {mod}  {msg[:100]}", flush=True)
+
+
+def tex_snapshot(cwd):
+    """{path relative to ``cwd``: mtime} of the .tex files below ``cwd`` (not in the generated '+name' packages)."""
+    cwd = Path(cwd)
+    return {str(f.relative_to(cwd)): f.stat().st_mtime_ns for f in cwd.rglob("*.tex")
+            if f.is_file() and not any(p.startswith("+") or p == "json" for p in f.relative_to(cwd).parts)}
+
+
+def keep_tex(cwd, dest, before):
+    """Copy the .tex files below ``cwd`` that are new or changed since the snapshot ``before`` to ``dest``, same relative paths."""
+    cwd = Path(cwd)
+    if dest.exists():
+        shutil.rmtree(dest)
+    for rp, mt in sorted(tex_snapshot(cwd).items()):
+        if before.get(rp) != mt:
+            (dest / rp).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(cwd / rp, dest / rp)
 
 
 SUBDIR_SUFFIXES = {".inc", ".m", ".mod", ".csv", ".txt", ".json"}
