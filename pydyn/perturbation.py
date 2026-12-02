@@ -356,6 +356,27 @@ def solve_first_order_octave(fm, f0, fp, fu, lead_lag_incidence, qz_criterium=QZ
     nspred, nsfwrd, ndyn, nd = S["nspred"], S["nsfwrd"], S["ndyn"], S["nd"]
     cols_b, index_s, index_m, index_p, index_c, innov = (S["cols_b"], S["index_s"], S["index_m"], S["index_p"],
                                                          S["index_c"], S["innov"])
+    if not np.any(lli[:, 2] > 0):
+        # stochastic_solvers.m, purely backward model at order 1: ghx = -b \ g1(:, states), ghu = -b \ g1(:, shocks) with
+        # b the current columns (order_var order); the eigenvalues of the transition matrix for the stability test
+        b = f0[:, ov[cols_b]]
+        Gs = rl.mldivide(-b, fm[:, ov[ns:ns + nspred]]) if nspred else np.zeros((n, 0))
+        Hs = rl.mldivide(-b, fu) if k else np.zeros((n, 0))
+        G, H = np.zeros((n, n)), np.zeros((n, k))
+        G[S["G"]] = Gs
+        H[ov] = Hs
+        A = Gs[ns:ns + nspred, :] if nspred else np.zeros((0, 0))
+        eig = np.linalg.eigvals(A) if A.size else np.zeros(0)
+        if not np.any(np.imag(eig)):
+            eig = np.real(eig)
+        edim = int(np.count_nonzero(np.abs(eig) > qz_criterium))
+        if edim:
+            temp = np.sort(np.abs(eig))[nd - edim:nd] - 1 - qz_criterium
+            err = BlanchardKahnError(f"Blanchard-Kahn conditions not satisfied: {edim} explosive roots in a purely "
+                                     "backward model")
+            err.info = (3, float(temp @ temp))
+            raise err
+        return G, H, eig
     # jacobia = g1(:, reorder_jacobian_columns): lagged states, current (order_var order), led jumpers, shocks
     c1, c2, c3 = S["jcols"]
     jac = np.hstack([fm[:, c1], f0[:, c2], fp[:, c3], fu])
