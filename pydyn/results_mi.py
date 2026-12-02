@@ -60,22 +60,35 @@ _MISSING = {
 
 
 class BayesTopt(DynareObject):
-    """``bayestopt_`` for the fields that describe the restricted state space (set by dynare_estimation_init): the others are
-    refused."""
-    FIELDS = ("mf0", "mf1", "mf2", "mfys", "smoother_var_list", "smoother_mf", "smoother_restrict_columns",
-              "smoother_saved_var_list")
+    """``bayestopt_`` as ``set_prior.m`` and ``dynare_estimation_init.m`` build it from the estimated_params block and the
+    varobs declaration: the prior (``pshape``, ``p1``..``p7``, ``jscale``, ``name``), ``with_trend`` and the restricted state
+    space (``mf0``, ``mf1``, ``mf2``, ``mfys``, ``smoother_*``; ``mf`` once a smoother has run).  Fields are computed when read;
+    an assignment to a field or any other field is refused."""
+    PRIOR_FIELDS = ("pshape", "p1", "p2", "p3", "p4", "p5", "p6", "p7", "jscale", "name")
+    STATE_FIELDS = ("mf0", "mf1", "mf2", "mfys", "smoother_var_list", "smoother_saved_var_list", "smoother_restrict_columns",
+                    "smoother_mf")
+    FIELDS = PRIOR_FIELDS + ("with_trend",) + STATE_FIELDS + ("mf",)
 
     def __init__(self, res):
-        super().__init__("bayestopt_", "pydyn builds only the fields " + ", ".join(self.FIELDS))
+        super().__init__("bayestopt_", "pydyn builds the fields " + ", ".join(self.FIELDS))
         self.res = res
 
     def get_field(self, name):
         if name not in self.FIELDS:
             self._refuse(f".{name}")
-        return self.res._mi_bayestopt(name)
+        if name in self.STATE_FIELDS or name == "mf":
+            return self.res._mi_bayestopt(name)
+        if not self.has_field(name):
+            raise Unsupported(f"bayestopt_.{name}: the field does not exist at this point of the run", "results")
+        return self.res._mi_bayestopt_prior(name)
 
     def has_field(self, name):
+        if name == "mf":                                  # set by the smoother (dynare_estimation_1.m)
+            return self.res._mi_smoother_ran()
         return name in self.FIELDS
+
+    def field_names(self):
+        return [f for f in self.FIELDS if self.has_field(f)]
 
 
 class EstimParams(DynareObject):
@@ -178,8 +191,35 @@ class MiMixin:
         vals = {"mf0": np.searchsorted(k2, state_dr) + 1, "mf1": np.searchsorted(k2, obs_dr) + 1, "mf2": obs_dr + 1,
                 "mfys": obs_decl + 1, "smoother_var_list": svl + 1, "smoother_mf": np.searchsorted(svl, obs_dr) + 1,
                 "smoother_restrict_columns": np.searchsorted(svl, state_dr) + 1,
-                "smoother_saved_var_list": np.searchsorted(svl, k3) + 1}
+                "smoother_saved_var_list": np.searchsorted(svl, k3) + 1, "mf": obs_dr + 1}
         return R.col(np.asarray(vals[name], float))
+
+    def _mi_smoother_ran(self):
+        oo = self.oo_
+        return any(k in oo for k in ("SmoothedVariables", "SmoothedShocks", "UpdatedVariables"))
+
+    def _mi_bayestopt_prior(self, name):
+        """The prior fields of ``bayestopt_`` (``set_prior.m``, ``dynare_estimation_init.m``): one entry per estimated parameter,
+        shocks' standard deviations first (see :class:`pydyn.estimation.Estimation`)."""
+        R = _R()
+        m = self.model
+        if name == "with_trend":
+            has = any(st.get("statementName") == "observation_trends" for st in m.statements)
+            return np.float64(1.0) if has else np.float64(0.0)
+        if not m.estimated_entries():                     # dynare_estimation_init: all empty without estimated_params
+            return R.empty()
+        est = self._prior_estimation("bayestopt_")
+        p = est.prior
+        if name == "name":
+            return R.cellstr(est.names)
+        if name == "p5":
+            from .smoother import prior_mode
+            return R.col(np.asarray(prior_mode(p), float))
+        if name == "jscale":
+            js, _base = est.jscale()                      # NaN -> options_.mh_jscale (default 2.38/sqrt(n))
+            return R.col(js)
+        arr = {"pshape": p.shape, "p1": p.p1, "p2": p.p2, "p3": p.p3, "p4": p.p4, "p6": p.p6, "p7": p.p7}[name]
+        return R.col(np.asarray(arr, float))
 
     def _missing(self, name, why):
         def refuse(args, nargout):

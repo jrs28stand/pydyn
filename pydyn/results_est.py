@@ -25,6 +25,10 @@ def _R():
     return results
 
 
+def R_empty():
+    return np.zeros((0, 0))
+
+
 class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMixin, ModeCheckMixin, FileOutputMixin, EstimationChecksMixin):
     # ------------------------------------------------------------------ smoother results
     def _store_smoother(self, res, nk_filtered):
@@ -56,8 +60,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         for v in m.endo_names:
             if v in res.Init_State and (sel is None or v in sel[0]):
                 init[v] = _F(float(res.Init_State[v]))
-        sm["Init_State"] = init
-        sm["Init_State_Vector"] = R.col(res.Init_State_Vector)
+        if res.Init_State_Vector is not None:
+            sm["Init_State"] = init
+        if res.Init_State_Vector is not None:          # the inversion filter's smoother has no initial state
+            sm["Init_State_Vector"] = R.col(res.Init_State_Vector)
         if res.Variance is not None:                   # options_.filter_covariance (n_endo x n_endo x T+1)
             sm["Variance"] = R.mat(res.Variance)
         if res.State_uncertainty is not None:          # options_.smoothed_state_uncertainty
@@ -193,10 +199,11 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self._mh_eff = None
         m = self.model
         self._refuse_unfaithful_smoother()
+        occ = self._occbin_run_options("calib_smoother")
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                res = smooth(m, smoother_redux=bool(self.opt_flag("smoother_redux")))
+                res = smooth(m, smoother_redux=bool(self.opt_flag("smoother_redux")), **({} if occ is None else {"occbin": occ}))
         except (SmootherError, NotImplementedError) as exc:
             raise R.ResultsError(f"calib_smoother: {exc}") from None
         # with an estimated_params block Dynare smooths at its initial values (dynare_estimation_init)
@@ -206,7 +213,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self.push()
         self._solve_dr_at_current()
         est_ = self._set_prior_if_any()
-        self._store_smoother(res, bool(self.opt_flag("filtered_vars")))
+        self._store_smoother_results(res, bool(self.opt_flag("filtered_vars")), calib=True)
         self.fig_classical_smoother(res, 0 if est_ is None else self._estimated_me_count(est_))
         self.set_oo("gui", R.struct_set(self.oo_["gui"], "ran_calib_smoother", np.bool_(True)))
 
@@ -227,10 +234,11 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if int(self.opt("forecast", 0) or 0) > 0:
             raise R.ResultsError("estimation without an estimated_params block: forecast is not supported")
         m = self.model
+        occ = self._occbin_run_options("estimation")
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                res = smooth(m, smoother_redux=bool(self.opt_flag("smoother_redux")))
+                res = smooth(m, smoother_redux=bool(self.opt_flag("smoother_redux")), **({} if occ is None else {"occbin": occ}))
         except (SmootherError, NotImplementedError) as exc:
             raise R.ResultsError(f"estimation: smoother: {exc}") from None
         m.params[:] = np.asarray(res.params, float)
@@ -239,9 +247,177 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self.push()
         self._solve_dr_at_current()
         self._set_prior_if_any()
-        self._store_smoother(res, bool(self.opt_flag("filtered_vars")))
+        self._store_smoother_results(res, bool(self.opt_flag("filtered_vars")))
         self.fig_classical_smoother(res, 0)
         self.set_oo("gui", R.struct_set(self.oo_["gui"], "ran_estimation", np.bool_(True)))
+
+    # ------------------------------------------------------------------ OccBin smoother (occbin.DSGE_smoother)
+    def _occbin_run_options(self, what):
+        """The OccBin options of an estimation / calib_smoother run (``occbin_setup`` and ``occbin_solver`` statements run so far,
+        and ``options_.occbin.*`` lines of the .mod file), or None for a model without occbin_constraints.  As
+        dynare_estimation_init.m, the content of the earlier shocks(surprise) blocks is deleted."""
+        from . import occbin_filter as _of
+        m = self.model
+        if not getattr(m, "occbin_constraints", None):
+            return None
+        over = {}
+        for k in _of.DEFAULTS:
+            v = self.opt(f"occbin.{k}", None)
+            if v is not None and not k.endswith("status"):
+                over[k] = v
+        stm = list(getattr(self, "_occ_stmts", []))
+        o = _of.occbin_options(m, over, what=what, statements=stm)
+        if m.options.get("shock_paths"):
+            m.options["shock_paths"] = [st for st in m.options["shock_paths"] if not st.get("surprise")]
+        if o.get("smoother.inversion_filter"):
+            # dynare_estimation_init.m: the inversion filter supports neither filter_step_ahead / filtered_vars, nor filter_covariance,
+            # nor smoothed_state_uncertainty: they are switched off (in options_ too)
+            if self.opt("nk", None) not in (None, []) or self.opt("filter_step_ahead", None):
+                self.set_options("nk", R_empty())
+                self.set_options("filter_step_ahead", R_empty())
+                self.set_options("filtered_vars", _F(0.0))
+            for key in ("filter_covariance", "smoothed_state_uncertainty"):
+                if self.opt_flag(key):
+                    self.set_options(key, np.bool_(False))
+        return o
+
+    def _occbin_regime_grid(self, regimes, name, k):
+        """A regime history (``(regime, regimestart)`` per constraint and period) as Dynare's struct array
+        ``struct('regime', .., 'regimestart', ..)`` (``regime1``, ``regimestart1``, ... with two constraints)."""
+        elems = []
+        for rh in regimes:
+            d = Struct()
+            for j in range(k):
+                reg, start = rh[j]
+                suf = "" if k == 1 else str(j + 1)
+                d["regime" + suf] = np.array([[bool(x) for x in reg]], dtype=bool)
+                d["regimestart" + suf] = np.array([[float(x) for x in start]], float)
+            elems.append(d)
+        return _ml.StructGrid((1, len(elems)), elems, f"{name} is a struct array")
+
+    def _store_smoother_results(self, res, nk_filtered, calib=False):
+        """store_smoother_results.m, and for the OccBin smoother what dynare_estimation_1.m (estimation) or evaluate_smoother.m
+        (calib_smoother) write besides: occbin.DSGE_smoother's fields, the inversion filter's regime history (estimation only) or
+        error flag (calib_smoother only).  Nothing is stored where the smoother did not succeed."""
+        sm = getattr(res, "occbin", None)
+        if sm is None:
+            return self._store_smoother(res, nk_filtered)
+        R = _R()
+        if res.occbin_ivf:
+            failed = sm.error_flag in (303, 304, 306)
+            if calib:                                  # evaluate_smoother.m: error_flag is set, regime_history is not assigned
+                occ = self.oo_.get("occbin")
+                occ = occ if isinstance(occ, Struct) else R.rstruct("oo_.occbin")
+                prev = occ.get("smoother")
+                prev = prev if isinstance(prev, Struct) else R.rstruct("oo_.occbin.smoother")
+                prev = R.struct_set(prev, "error_flag", _F(1.0 if failed else 0.0))
+                self.set_oo("occbin", R.struct_set(occ, "smoother", prev))
+            if failed:
+                self.warnings.append("IVF: smoother did not succeed. No results will be written to oo_.")
+                return
+            self._store_smoother(res, nk_filtered)
+            if not calib:                              # dynare_estimation_1.m assigns oo_.occbin.smoother.regime_history
+                self._store_occbin_smoother(res)
+            else:                                      # store_smoother_results.m: oo_.Smoother.occbin = options_.occbin.smoother.status
+                self.set_oo("Smoother", R.struct_set(self.oo_["Smoother"], "occbin", np.bool_(True)))
+            return
+        if sm.error_flag != 0:
+            self.warnings.append("OccBin: smoother did not succeed. No results will be written to oo_.")
+            self._store_occbin_smoother(res)           # DSGE_smoother has set its own fields by then
+            return
+        self._store_smoother(res, nk_filtered)
+        self._store_occbin_smoother(res)
+
+    def _store_occbin_smoother(self, res):
+        """oo_.occbin.smoother and oo_.occbin.linear_smoother (DSGE_smoother.m) after the smoother ran."""
+        sm = getattr(res, "occbin", None)
+        if sm is None:
+            return
+        R = _R()
+        m = self.model
+        ob = res.occbin_model
+        k = ob.k
+        sset = R.struct_set
+        s = self.oo_["Smoother"]
+        self.set_oo("Smoother", sset(s, "occbin", np.bool_(True)))
+        occ = self.oo_.get("occbin")
+        occ = R.rstruct("oo_.occbin") if not isinstance(occ, Struct) else occ
+        if res.occbin_ivf:       # oo_.occbin.smoother.regime_history only; the other fields stay what an earlier run left
+            prev = occ.get("smoother")
+            prev = prev if isinstance(prev, Struct) else R.rstruct("oo_.occbin.smoother")
+            prev = sset(prev, "regime_history", self._occbin_regime_grid(sm.regime_history,
+                                                                         "oo_.occbin.smoother.regime_history", k))
+            self.set_oo("occbin", sset(occ, "smoother", prev))
+            return
+        d = sm.dr
+        n, T = len(m.endo_names), sm.smoothed.shape[0]
+        ov = np.asarray(d["order_var"], int)
+
+        def cols(vals, order=None):        # (T, n_endo) -> Struct of columns
+            out = R.rstruct("x")
+            for i, v in enumerate(m.endo_names):
+                out[v] = R.col(vals[:, i])
+            return out
+        ys = np.asarray(sm.ys, float)
+        lin = R.rstruct("oo_.occbin.linear_smoother")
+        c0 = np.tile(ys, (T, 1))
+        c0[:, res.obs_index] = res.obs_constant
+        lin["SmoothedVariables"] = cols(sm.linear_smoothed + c0, None)
+        lin["UpdatedVariables"] = cols(sm.linear_updated + c0, None)
+        lsh = R.rstruct("x")
+        for i, v in enumerate(m.exo_names):
+            lsh[v] = R.col(sm.linear_shocks[:, i])
+        lin["SmoothedShocks"] = lsh
+        lin["alphahat"] = R.mat(d["lin_alphahat"])
+        lin["etahat"] = R.mat(d["lin_etahat"])
+        lin["epsilonhat"] = R.mat(self._occbin_epsilon(res, d["lin_alphahat"]))
+        lin["ahat"] = R.mat(d["lin_ahat"])
+        lin["SteadyState"] = R.col(ys)
+        lin["trend_coeff"] = R.col(np.zeros(len(res.obs_index)))
+        lin["aK"] = R.mat(d["lin_aK"])
+        lin["T0"] = R.mat(d["T0"])
+        lin["R0"] = R.mat(d["R0"])
+        lin["decomp"] = R.empty()
+        lin["alphahat0"] = R.col(d["lin_alphahat0"])
+        lin["state_uncertainty0"] = R.mat(d["lin_V0"]) if d.get("lin_V0") is not None else R.empty()
+        occ["linear_smoother"] = lin
+        sm_ = R.rstruct("oo_.occbin.smoother")
+        sm_["regime_history"] = self._occbin_regime_grid(sm.regime_history, "oo_.occbin.smoother.regime_history", k)
+        sm_["realtime_regime_history"] = self._occbin_regime_grid(sm.realtime_regime_history,
+                                                                  "oo_.occbin.smoother.realtime_regime_history", k)
+        sm_["error_flag"] = _F(float(sm.error_flag))
+        sm_["warning_flag"] = _F(float(sm.warning_flag))
+        if sm.error_flag == 0:
+            for fld, src, dst in (("SmoothedVariables", res.SmoothedVariables, m.endo_names),
+                                  ("UpdatedVariables", res.UpdatedVariables, m.endo_names),
+                                  ("SmoothedShocks", res.SmoothedShocks, m.exo_names)):
+                st_ = R.rstruct("x")
+                for v in dst:
+                    st_[v] = R.col(src[v])
+                sm_[fld] = st_
+            sm_["alphahat"] = R.mat(d["alphahat"])
+            sm_["etahat"] = R.mat(d["etahat"])
+            sm_["epsilonhat"] = R.mat(self._occbin_epsilon(res, d["alphahat"]))
+            sm_["ahat"] = R.mat(d["ahat"])
+            sm_["SteadyState"] = R.col(ys)
+            sm_["trend_coeff"] = R.col(np.zeros(len(res.obs_index)))
+            sm_["aK"] = R.mat(d["aK"])
+            if d["TT"] is not None:
+                sm_["T0"] = R.mat(np.moveaxis(d["TT"], 0, -1))
+                sm_["R0"] = R.mat(np.moveaxis(d["RR"], 0, -1))
+                sm_["C0"] = R.mat(np.moveaxis(d["CC"], 0, -1))
+            sim = R.rstruct("oo_.occbin.smoother.simul")
+            if sm.piecewise is not None:
+                sim["piecewise"] = R.mat(sm.piecewise)
+                sim["linear"] = R.mat(sm.linear)
+            sm_["simul"] = sim
+        occ["smoother"] = sm_
+        self.set_oo("occbin", occ)
+
+    @staticmethod
+    def _occbin_epsilon(res, alphahat_dr):
+        """epsilonhat: the measurement errors of the smoothed observables, (pp, T)."""
+        return np.asarray(res.measurement_errors, float).T
 
     def _refuse_unfaithful_smoother(self):
         R = _R()
@@ -331,6 +507,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     from .nonlinear_estimation import NonlinearEstimation
                     est = NonlinearEstimation(m)
                     est.global_rng = self.rng             # nonlinear_filter_initialization=2 draws from the run's stream
+                elif getattr(m, "occbin_constraints", None):
+                    from .occbin_estimation import OccbinEstimation
+                    est = OccbinEstimation(m, occbin=self._occbin_run_options("estimation"))
                 else:
                     est = Estimation(m)
                 self._refuse_selected_variables(est, mh_replic)
@@ -464,6 +643,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self.fig_prior_posterior(est)
         elif mc is not None:
             self._set_metropolis_smc(mc)
+        if mc is not None and not smc and load_mh and self.opt_flag("load_results_after_load_mh"):
+            self._load_results_after_load_mh()
         if mc is not None:
             self._posterior_analysis(est, mc, st_vars, st)
         if particle:
@@ -493,15 +674,46 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 try:
                     with warnings.catch_warnings():
                         warnings.simplefilter("ignore")
-                        res = smooth(m, estimation=est, theta=theta, smoother_redux=bool(self.opt_flag("smoother_redux")))
+                        res = smooth(m, estimation=est, theta=theta, smoother_redux=bool(self.opt_flag("smoother_redux")),
+                                     **({"occbin": est.occbin_options} if getattr(m, "occbin_constraints", None) else {}))
                 except (SmootherError, NotImplementedError) as exc:
                     raise R.ResultsError(f"estimation: smoother: {exc}") from None
-                self._store_smoother(res, bool(self.opt_flag("filtered_vars")) or bool(self.opt("filter_step_ahead")))
+                self._store_smoother_results(res, bool(self.opt_flag("filtered_vars")) or bool(self.opt("filter_step_ahead")))
                 self.fig_classical_smoother(res, self._estimated_me_count(est))
                 if h_fc > 0 and mc is None:
                     self._forecast_at_mode(res, st_vars, h_fc)
         self.set_oo("gui", R.struct_set(self.oo_["gui"], "ran_estimation", np.bool_(True)))
         self._est_ctx = {"est": est, "mode": mode, "mc": mc, "theta": theta}      # what conditional_forecast's parameter sets read
+
+    def _load_results_after_load_mh(self):
+        """``options_.load_results_after_load_mh`` with ``load_mh_file`` (dynare_estimation_1.m): the fields set by
+        mcmc_diagnostics, marginal_density, GetPosteriorParametersStatistics, PlotPosteriorDistributions and
+        GetPosteriorMeanVariance are taken from ``<fname>/Output/<fname>_results.mat`` (the ``oo_`` saved by an earlier
+        run) instead of what the loaded draws give.  pydyn has recomputed them from the loaded draws by now; they are
+        replaced, so ``oo_`` ends as Dynare's does (the file is read like Dynare's ``load(..., 'oo_')``)."""
+        from scipy.io import loadmat
+        R = _R()
+        base = self.model.json_dir.parents[1]
+        path = base / "Output" / f"{base.name}_results.mat"
+        try:
+            old = R.mat_value(loadmat(str(path), squeeze_me=False, chars_as_strings=True, struct_as_record=True)["oo_"])
+        except (OSError, KeyError, ValueError) as exc:
+            raise R.ResultsError(f"estimation: load_results_after_load_mh: cannot read oo_ from {path.name} ({exc})") from None
+        if not isinstance(old, Struct):
+            raise R.ResultsError(f"estimation: load_results_after_load_mh: oo_ of {path.name} is not a struct")
+        if "convergence" in old:
+            self.set_oo("convergence", old["convergence"])
+        for f in ("posterior_mode", "posterior_std_at_mode", "posterior_mean", "posterior_hpdinf", "posterior_hpdsup",
+                  "posterior_median", "posterior_variance", "posterior_std", "posterior_deciles", "posterior_density",
+                  "prior_density"):
+            if f in old:
+                self.set_oo(f, old[f])
+        md = old.get("MarginalDensity")
+        if isinstance(md, Struct) and "ModifiedHarmonicMean" in md:
+            self.set_oo("MarginalDensity.ModifiedHarmonicMean", md["ModifiedHarmonicMean"])
+        po = old.get("posterior")
+        if isinstance(po, Struct) and "metropolis" in po:
+            self.set_oo("posterior.metropolis", po["metropolis"])
 
     def _save_mode_file(self, est, mode):
         """``save([M_.dname '/Output/' M_.fname '_mode.mat'], 'xparam1', 'hh', 'parameter_names', 'fval')`` (``hh`` with
@@ -1287,12 +1499,14 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
     # ------------------------------------------------------------------ OccBin
     def st_occbin_setup(self, st):
         m = self.model
+        self._occ_stmts = list(getattr(self, "_occ_stmts", [])) + [st]
         m.options["occbin_setup"] = {**m.options.get("occbin_setup", {}), **(st.get("options") or {})}
 
     def st_occbin_solver(self, st):
         from .occbin import Occbin, OccbinError
         R = _R()
         m = self.model
+        self._occ_stmts = list(getattr(self, "_occ_stmts", [])) + [st]
         m._exec_statement(st)                       # records the statement's options (read by Occbin.mod_options)
         self.pull()
         if self.opt_flag("loglinear"):
@@ -1319,11 +1533,15 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         sim["piecewise"] = R.mat(res.piecewise)
         sim["linear"] = R.mat(res.linear)
         sim["error_flag"] = _F(float(res.error_flag))
-        occ = R.rstruct("oo_.occbin")
-        occ["simul"] = sim
+        prev = self.oo_.get("occbin")        # the other fields (unpacked simulations, smoother results) stay
+        occ = prev if isinstance(prev, Struct) else R.rstruct("oo_.occbin")
+        occ = R.struct_set(occ, "simul", sim)
         self.set_oo("occbin", occ)
         self.set_oo("dr", self._make_dr(ob.ref, ob.ref.as_dr(), 1, self._qz()))    # the reference regime's rules
-        self.refuse("oo_.occbin.simul", ["regime_history"], "a struct array")
+        self.unrefuse("oo_.occbin.simul", ["regime_history"])
+        sim = R.struct_set(self.oo_["occbin"]["simul"], "regime_history",
+                           self._occbin_regime_grid(res.regime_history, "oo_.occbin.simul.regime_history", ob.k))
+        self.set_oo("occbin", R.struct_set(self.oo_["occbin"], "simul", sim))
         self._occbin_shocks = np.asarray(res.shocks, float)
 
     def st_rplot(self, st):

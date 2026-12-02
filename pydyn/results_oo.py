@@ -871,6 +871,28 @@ class CommandsMixin:
             raise R.ResultsError(f"{what}: {exc}") from None
         return pf, ws, o, int(o["periods"]), first_date
 
+    @staticmethod
+    def _pfwee_controlled_grid(cps, T):
+        """oo_.pfwee.controlled_paths_by_period: ``struct('exogenize_id', cell(T, T), 'endogenize_id', ..., 'values', ...,
+        'learnt_in', ...)``; column q is ``controlled_paths_by_period(M_, options_, q)`` (rows: real time).  A field that was
+        never appended to stays ``[]`` (0x0); otherwise it is a row vector (1-based ids)."""
+        R = _R()
+
+        def row(vals, one_based=False):
+            if not vals:
+                return R.empty()
+            return R.row(np.asarray(vals, float) + (1.0 if one_based else 0.0))
+        elems = []
+        for q in range(T):                       # column-major: real time varies fastest
+            col = cps[q]
+            for p in range(T):
+                d = col[p] if col is not None else None
+                elems.append(Struct(exogenize_id=row(d["exogenize_id"] if d else [], True),
+                                    endogenize_id=row(d["endogenize_id"] if d else [], True),
+                                    values=row(d["values"] if d else []),
+                                    learnt_in=row(d["learnt_in"] if d else [])))
+        return _ml.StructGrid((T, T), elems, "oo_.pfwee.controlled_paths_by_period is a struct array")
+
     def pfwee_setup(self):
         R = _R()
         m = self.model
@@ -889,14 +911,14 @@ class CommandsMixin:
             ws.det_shocks = []                              # the setup command builds the paths without the shocks
             endo, x = pf._make_paths(m, ws, T)
             ws.det_shocks = saved
-            for q in range(1, T + 1):                    # controlled_paths_by_period(M_, options_, p): the checks
-                pf.controlled_paths_by_period(m, ws, T, q)
+            cps = [pf.controlled_paths_by_period(m, ws, T, q)        # controlled_paths_by_period(M_, options_, p): the checks
+                   for q in range(1, T + 1)]
         except (pf.PerfectForesightError, ValueError, OSError) as exc:
             raise R.ResultsError(f"perfect_foresight_with_expectation_errors_setup: {exc}") from None
         info = Struct()
         info["terminal_info"] = R.mat(terminal)
         info["shocks_info"] = shocks if shocks.ndim == 3 and m.n_exo != 1 or shocks.size == 0 else shocks.reshape(shocks.shape)
-        info["controlled_paths_by_period"] = Tainted_cp()
+        info["controlled_paths_by_period"] = self._pfwee_controlled_grid(cps, T)
         self.set_oo("pfwee", info)
         self.set_oo("endo_simul", R.mat(endo.T))
         self.set_oo("exo_simul", R.mat(x))

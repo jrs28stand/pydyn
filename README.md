@@ -464,3 +464,16 @@ their upstream terms. This project is not affiliated with the Dynare Team.
 - Test notes: `pydyn.replay` (`randg`, `rande` with Dynare's call shape; `replay.using(file)` or `PYDYN_REPLAY_FILE`) replays an Octave
   recording made by `tools/replay_octave/`; it errors on exhaustion or mismatch and is off by default.  It is not wired into the
   slice sampler or the particle code.  See `docs/REPLAY.md`.
+
+## Added in pass rf6
+
+- OccBin smoothers: `calib_smoother` and `estimation(...)` of models with `occbin_constraints` run `occbin.DSGE_smoother` (linear and
+  piecewise Kalman smoothers, conditional smoother) or the inversion filter (`occbin_setup(smoother_inversion_filter)`), filling
+  `oo_.occbin.smoother`, `oo_.occbin.linear_smoother` and `oo_.Smoother.occbin`; regime histories are struct arrays.  Refused with a message:
+  `filtered_vars`/`filter_step_ahead`, `filter_covariance`, `observation_trends`, `heteroskedastic_filter` and the diffuse filter.
+- `shocks(surprise, overwrite)`: the `overwrite` flag is read from the macro-expanded source (the 7.2 JSON drops it).
+- `rand('seed', x)`, `randn('seed', x)` and the other `'seed'` forms select Octave's old RANLIB generators, bit for bit; `'state'` and `'twister'` go back.
+- MATLAB v7.3 (HDF5) files are read without h5py (`pydyn.mat73`; contiguous numeric datasets only).
+- `identification` with unit roots (diffuse filter), `bayestopt_` in full, `save` with `-append`, `load_results_after_load_mh`, and
+  `oo_.pfwee.controlled_paths_by_period` as a periods x periods struct array.
+

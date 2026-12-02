@@ -17,7 +17,7 @@ import pydyn
 REF = Path(__file__).resolve().parent.parent / "reference" / "ident"
 CASES = ["BrockMirman", "fl1", "cgg_criteria_differ", "as2007_QT", "forward_looking_varobs_x", "au5", "au6", "kim2",
          "fs2000_corr_pt",
-         "as2007_kron_m1", "as2007_kron_p1", "as2007_negF"]
+         "as2007_kron_m1", "as2007_kron_p1", "as2007_negF", "ident_unit_root"]
 # (file name stem) -> paths whose values depend on a basis chosen arbitrarily by an SVD of a rank-deficient problem
 BASIS_PATHS = {"fs2000_corr_pt": ("ide_minimal_point.dMINIMAL", "ide_minimal_point.norm_dMINIMAL")}
 # kim2: the Hessian is singular to 1e-17 and Octave's A\\B then returns an LU solution of rounding noise
