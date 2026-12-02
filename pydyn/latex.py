@@ -400,6 +400,65 @@ class LatexMixin:
         f.fprintf(r'\\end{center}\n')
         f.close()
 
+    def fn_generate_trace_plots(self, args, nargout):
+        """``generate_trace_plots(chain_number)``: the trace plots are figures (not drawn by pydyn.dynare()); with ``options_.TeX``
+        Dynare also writes one loader per plot, ``<name>/graphs/<name>_TracePlot_<plot>.tex`` (matlab/estimation/trace_plot.m)."""
+        from .matlab import MatlabError, Unsupported
+        if len(args) != 1 or nargout:
+            raise MatlabError("generate_trace_plots: invalid call")
+        chains = [int(v) for v in np.ravel(farr(args[0]))]
+        ctx = getattr(self, "_est_ctx", None)
+        mc = ctx.get("mc") if ctx else None
+        if mc is None or hasattr(mc, "log_marginal_density"):
+            raise Unsupported("generate_trace_plots: needs the draws of a Metropolis-Hastings-type sampler of the last estimation "
+                              "(pydyn does not read them from files, nor does it handle the SMC samplers here)", "function")
+        if max(chains) > mc.draws.shape[0]:
+            raise MatlabError("generate_trace_plots:: chain number is bigger than existing number of chains")
+        if not self.opt_flag("TeX"):
+            return []                                  # only the figures: not drawn
+        est = ctx["est"]
+        m = self.model
+        exo, endo, par = (self._tex_cells(k) for k in ("exo_names_tex", "endo_names_tex", "param_names_tex"))
+        nb = mc.draws.shape[0]
+        suffix_name = "_".join(str(c) for c in chains)
+        suffix_tex = ", ".join(str(c) for c in chains)
+
+        def write(plot, caption):
+            if len(chains) == 1:
+                plot = f"{plot}_blck_{chains[0]}"
+                if nb > 1:
+                    caption += f" (block number {chains[0]})."
+            else:
+                plot = f"{plot}_blck_{suffix_name}"
+                caption += f" (blocks {suffix_tex})."
+            f = self.tex_open(f"{self.name}/graphs/{self.name}_TracePlot_{plot}.tex")
+            f.write("\\begin{figure}[H]\n\\centering\n")
+            f.write(f"  \\includegraphics[width=0.8\\textwidth]{{{self.name}/graphs/TracePlot_{plot}}}\\\\\n")
+            f.write(f"    \\caption{{{caption}}}\n\\end{{figure}}\n")
+            f.close()
+
+        write("Posterior", "Trace plot for the posterior density")
+        names = list(est.names)
+        stderr_x = [n[7:].strip() for n in names if n.startswith("stderr ") and n[7:].strip() in m.exo_names]
+        stderr_n = [n[7:].strip() for n in names if n.startswith("stderr ") and n[7:].strip() not in m.exo_names]
+        corr = [tuple(x.strip() for x in n[5:].split(",")) for n in names if n.startswith("corr ")]
+        corr_x = [c for c in corr if c[0] in m.exo_names]
+        corr_n = [c for c in corr if c[0] not in m.exo_names]
+        for n in names:
+            if not (n.startswith("stderr ") or n.startswith("corr ")):
+                write(n, f"Trace plot for parameter ${par[m.param_names.index(n)]}$")
+        for v in stderr_x:
+            write(f"SE_{v}", f"Trace plot for the standard deviation of structural shock ${exo[m.exo_names.index(v)]}$")
+        for v in stderr_n:
+            write(f"SE_EOBS_{v}", f"Trace plot for the standard deviation of measurement error ${endo[m.endo_names.index(v)]}$")
+        for a, b in corr_n:
+            write(f"CC_EOBS_{a}_{b}", "Trace plot for the correlation between measurement errors "
+                  f"${endo[m.endo_names.index(a)]}$ and ${endo[m.endo_names.index(b)]}$")
+        for a, b in corr_x:
+            write(f"CC_{a}_{b}", "Trace plot for the correlation between structural shocks "
+                  f"${exo[m.exo_names.index(a)]}$ and ${exo[m.exo_names.index(b)]}$")
+        return []
+
     def _tex_names_of_estimated(self, est):
         """``get_the_name(i, 1, ...)``: the TeX names of the estimated parameters, in the order of ``est.names``."""
         exo, endo, par = (self._tex_cells(k) for k in ("exo_names_tex", "endo_names_tex", "param_names_tex"))

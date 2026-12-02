@@ -338,6 +338,15 @@ class StructArray(Tainted):
         super().__init__(why)
         self.items = list(items)
 
+    def as_mat_array(self, convert):
+        """The 1 x n struct array scipy.io.savemat writes (oo_.convergence.geweke(chain) ...); ``convert`` maps a field value."""
+        names = list(self.items[0].keys()) if self.items else []
+        out = np.empty((1, len(self.items)), dtype=[(n, object) for n in names])
+        for k, e in enumerate(self.items):
+            for n in names:
+                out[0, k][n] = convert(e[n])
+        return out
+
 
 def _dynare_parameter_name(est, name):
     """get_the_name.m: the name a parameter has in the convergence diagnostics."""
@@ -352,6 +361,12 @@ def _dynare_parameter_name(est, name):
 
 
 class ConvergenceMixin:
+    @staticmethod
+    def _rl_names_only(names):
+        e = _R().rstruct("oo_.convergence.raftery_lewis")
+        e["parameter_names"] = _R().cellstr(names)
+        return e
+
     def _mcmc_diagnostics(self, est, mc):
         """mcmc_diagnostics.m: oo_.convergence.geweke(chain).<parameter> and, with raftery_lewis_diagnostics,
         oo_.convergence.raftery_lewis(chain) (stored only for chains of more than 2000 draws, as in Dynare)."""
@@ -400,6 +415,10 @@ class ConvergenceMixin:
                 e["parameter_names"] = R.cellstr(names)
                 ritems.append(e)
             conv["raftery_lewis"] = StructArray(ritems, "oo_.convergence.raftery_lewis is a struct array")
+        if "raftery_lewis" not in conv:
+            # mcmc_diagnostics.m sets oo_.convergence.raftery_lewis(block).parameter_names whatever the indicator says
+            conv["raftery_lewis"] = StructArray([self._rl_names_only(names) for _ in range(nb)],
+                                                "oo_.convergence.raftery_lewis is a struct array")
         self.set_oo("convergence", conv)
         if nb > 1:
             self.fig_brooks_gelman(est, mc, names)

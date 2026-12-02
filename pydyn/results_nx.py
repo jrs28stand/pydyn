@@ -36,7 +36,8 @@ class NextMixin(PacEstimateMixin, ForecastDecompMixin):
                 "send_exogenous_variables_to_workspace": self.fn_send_exo,
                 "send_irfs_to_workspace": self.fn_send_irfs,
                 "collect_latex_files": self.fn_collect_latex_files,
-                "write_latex_prior_table": self.fn_write_latex_prior_table, "system": self.fn_system}
+                "write_latex_prior_table": self.fn_write_latex_prior_table,
+                "generate_trace_plots": self.fn_generate_trace_plots, "system": self.fn_system}
 
     # ------------------------------------------------------------------ <fname>/Output/<fname>_results.mat
     def _save_results(self):

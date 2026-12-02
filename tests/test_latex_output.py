@@ -117,3 +117,12 @@ def test_prior_table_matches_octave(tmp_path):
     shutil.copy(DATA / "pt1.mod", tmp_path)
     pydyn.dynare(tmp_path / "pt1.mod")
     _same(tmp_path / "pt1" / "latex" / "pt1_priors_table.tex", DATA / "pt1_priors_table.tex")
+
+
+def test_dr_size_counts_complex_eigenvalues_once():
+    """size_of_the_reduced_form_model.m is 8 * sum(prod(size(field))) / 2^20: oo_.dr.eigval is complex for fs2000 at some draws
+    and used to make estimation/fs2000 refuse ('the result is a complex number'); a complex number is one element."""
+    import numpy as np
+    from pydyn import mh_files
+    dr = {"eigval": np.array([[0.5 + 0.1j], [0.5 - 0.1j], [0.2 + 0j]]), "ys": np.ones((4, 1)), "name": "abc"}
+    assert mh_files._dr_megabytes(dr) == 8.0 * (3 + 4 + 3) / 1048576.0
