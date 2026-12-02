@@ -215,7 +215,7 @@ Octave uniform stream in Octave's order) and `101` (`solvopt`/`apprgrdn`), and `
 `docs/OPTIMISERS_NOTES.md`); the estimation option `analytic_derivation` (order 1: analytic score of the likelihood by the multivariate, univariate and
 correlated-measurement-error derivative Kalman filters, prior derivatives, and Dynare's use of it by `mode_compute` 1, 3, 4, 5 and 101, with the
 OPG and the full Hessian; `docs/ANALYTIC_DERIVATION_NOTES.md`); `bayesian_irf`, `moments_varendo`, `discretionary_policy`, `oo_.convergence`,
-`mode_check` data, `save_params_and_steady_state` (byte-identical file) and `initial_estimation_checks`. Not done: `mode_compute` 6, 11-13 and 102, `load_mh_file`, `mh_recover`, `trace_plot` statements.
+`mode_check` data, `save_params_and_steady_state` (byte-identical file) and `initial_estimation_checks`. Dynare's Metropolis files (`<fname>/metropolis/*_mh*_blck*.mat`, `*_mh_history_*.mat`, `metropolis.log`, `*_posterior_draws*.mat`), `load_mh_file` and `mh_recover` (`docs/MH_FILES.md`). Not done: `mode_compute` 6, 11-13 and 102, `mh_initialize_from_previous_mcmc`, `load_results_after_load_mh`, `trace_plot` statements.
 Validation: `tests/test_results.py` against `reference/oo/*.mat` (Dynare 7.2 under Octave 8.4).
 
 ### Dynare bugs pydyn corrects
@@ -249,6 +249,16 @@ Where Dynare 7.2 has a known bug, pydyn gives the corrected result by default; `
   (7) the 'full' Hessian is wrong with calibrated measurement-error covariances and in the univariate correlated-measurement-error case.
   Two deviations are not Dynare bugs: pydyn forms the full Hessian by Richardson differences of the analytic score instead of the second-derivative
   filters, and it does not produce the complex `Variance`/`std` values Dynare reports when the Hessian is not positive definite beyond its `inv_hessian_complex` branch.
+
+- `GetPosteriorMeanVariance.m` (`oo_.posterior.metropolis.mean` and `.Variance`): a Metropolis file whose kept part is a single draw
+  (the last file of a run with `mh_replic = k * MAX_nruns + 1`, e.g. after `mh_recover`) makes `sum(x2)'` the sum over the parameters,
+  a scalar added to every element of the mean (and the variance recursion then uses that mean). pydyn gives the mean of the kept draws;
+  `replicate_dynare_bugs=True` reproduces Dynare's value.
+- `recover` of an interrupted chain (`mh_recover`): Dynare stores `record.FunctionEvalPerIteration` as the acceptance ratio of the
+  recovered chains instead of the number of function evaluations per iteration. pydyn writes the latter; `replicate_dynare_bugs=True` the former.
+- `select_posterior_draws` (the `_posterior_draws<k>.mat` files): with more than one file Dynare writes `pdraws(i,1)` (the draw's number in
+  the whole sample) where it means `pdraws(linee,1)`, which grows the cell array of the second file and leaves the draws of the
+  first rows empty. pydyn writes each draw in its row; `replicate_dynare_bugs=True` reproduces it.
 
 Other Dynare behaviour that pydyn reproduces on purpose, without a switch, is listed with the module that does it (e.g.
 `pydyn/posterior_moments.py`). One more: the pruned theoretical moments of `stoch_simul` assign into `oo_.gamma_y` cell by cell

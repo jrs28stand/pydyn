@@ -289,7 +289,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if self.opt_flag("particle.status") and not particle:
             raise R.ResultsError("estimation: options_.particle.status with order=1 selects Dynare's nonlinear likelihood "
                                  "at a first-order approximation, which pydyn does not implement")
-        for key in ("load_mh_file", "mh_recover", "estimate_initial_states_endogenous_prior"):
+        for key in ("estimate_initial_states_endogenous_prior",):
             if self.opt_flag(key):
                 raise R.ResultsError(f"estimation option {key} is not supported by pydyn.dynare()")
         mh_prior_start = self.opt_flag("mh_posterior_mode_estimation")
@@ -416,7 +416,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         # dynare_estimation_1.m returns right after the smoother when mode_compute=0 and there is no mode file: no MCMC
         # (order 1 only; the nonlinear filters go on)
         early = mode is None and not smc and not slice_prior and not particle
-        if (mh_replic > 0 or smc) and not early and est.prior.is_bayesian:       # dynare_estimation_1.m: any(pshape>0) && mh_replic
+        load_mh = bool(self.opt_flag("load_mh_file")) and not smc
+        if (mh_replic > 0 or smc or load_mh) and not early and est.prior.is_bayesian:    # any(pshape>0) && (mh_replic || load_mh_file)
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
@@ -581,12 +582,25 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if not (seed == np.floor(seed) and 0 <= seed < 2 ** 32 - 1):
             raise R.ResultsError(f"estimation: the seed {seed} of the random generators is not an integer in [0, 2^32 - 1)")
         from . import posterior as _post
+        from . import samplers
         kw = {}
         kind = est.options.get("mcmc_jumping_covariance")
         if isinstance(kind, str) and kind not in ("hessian", "prior_variance", "identity_matrix"):
             # set_mcmc_jumping_covariance.m: the matrix of the user's file is a Hessian (Dynare inverts it)
             kw["cov"] = _post.jumping_covariance(est, kind, as_dynare=True)
-        mc = est.sample(mode=mode, rng="octave", seed=int(seed), **kw)
+        smc = est.options["posterior_sampling_method"] in ("hssmc", "dsmh")
+        if smc:
+            mc = est.sample(mode=mode, rng="octave", seed=int(seed), **kw)
+        else:
+            # posterior_sampler.m: the chains and their files <fname>/metropolis/ (pydyn.mh_files), then CutSample.m
+            from . import mh_files
+            replic = int(np.max(np.atleast_1d(est.options["mh_replic"] or 0)))
+            sm = est.options["posterior_sampler_options"]
+            use_mh_cov = bool(samplers.sampler_options(est.options["posterior_sampling_method"], sm, est, warn=False)
+                              .get("use_mh_covariance_matrix", 0))
+            mc = mh_files.run_session(self, est, mode, seed, kw, replic, int(est.options["mh_nblck"]),
+                                      bool(self.opt_flag("load_mh_file")), bool(self.opt_flag("mh_recover")), use_mh_cov)
+            mh_files.cut_sample(self, est, float(est.options["mh_drop"]))
         fr = getattr(mc, "final_rng", None)
         if fr is not None:
             self.rng.u, self.rng.n = fr.u, fr.n
@@ -1655,7 +1669,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 if seen < thr:
                     x2 = x2[int(np.ceil(thr - seen + 1)) - 1:]
                 k = x2.shape[0]
-                mean = (kept_n * mean + x2.sum(axis=0)) / (kept_n + k)
+                # GetPosteriorMeanVariance.m: ``sum(x2)'`` of a file whose kept part is one draw is the sum over the parameters (a
+                # scalar), which Dynare adds to every element of the mean; replicate_dynare_bugs keeps it
+                one = k == 1 and bool(getattr(self.model, "_replicate_dynare_bugs", False))
+                mean = (kept_n * mean + (x2.sum() if one else x2.sum(axis=0))) / (kept_n + k)
                 dm = x2 - mean
                 var = (kept_n * var + dm.T @ dm) / (kept_n + k)
                 seen += nf
