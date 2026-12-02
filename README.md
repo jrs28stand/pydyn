@@ -250,6 +250,16 @@ Where Dynare 7.2 has a known bug, pydyn gives the corrected result by default; `
   Two deviations are not Dynare bugs: pydyn forms the full Hessian by Richardson differences of the analytic score instead of the second-derivative
   filters, and it does not produce the complex `Variance`/`std` values Dynare reports when the Hessian is not positive definite beyond its `inv_hessian_complex` branch.
 
+- `GetPosteriorMeanVariance.m` (`oo_.posterior.metropolis.mean` and `.Variance`): a Metropolis file whose kept part is a single draw
+  (the last file of a run with `mh_replic = k * MAX_nruns + 1`, e.g. after `mh_recover`) makes `sum(x2)'` the sum over the parameters,
+  a scalar added to every element of the mean (and the variance recursion then uses that mean). pydyn gives the mean of the kept draws;
+  `replicate_dynare_bugs=True` reproduces Dynare's value.
+- `recover` of an interrupted chain (`mh_recover`): Dynare stores `record.FunctionEvalPerIteration` as the acceptance ratio of the
+  recovered chains instead of the number of function evaluations per iteration. pydyn writes the latter; `replicate_dynare_bugs=True` the former.
+- `select_posterior_draws` (the `_posterior_draws<k>.mat` files): with more than one file Dynare writes `pdraws(i,1)` (the draw's number in
+  the whole sample) where it means `pdraws(linee,1)`, which grows the cell array of the second file and leaves the draws of the
+  first rows empty. pydyn writes each draw in its row; `replicate_dynare_bugs=True` reproduces it.
+
 Other Dynare behaviour that pydyn reproduces on purpose, without a switch, is listed with the module that does it (e.g.
 `pydyn/posterior_moments.py`). One more: the pruned theoretical moments of `stoch_simul` assign into `oo_.gamma_y` cell by cell
 (`disp_th_moments_pruned_state_space.m`), so cells a previous `stoch_simul` left beyond the ones they set survive (`pydyn/results_oo.py`).

@@ -233,6 +233,10 @@ class PosteriorAnalysisMixin:
                 for k in dr:
                     dr0 = R.struct_set(dr0, k, dr[k])
                 dr = dr0
+            # dynare_estimation_init's set_state_space creates inv_order_var, order_var, restrict_var_list and restrict_columns
+            # before the solution fills ys, ghx ...: the order of the fields of a dr that no earlier command created
+            head = [k for k in ("inv_order_var", "order_var", "restrict_var_list", "restrict_columns") if k in dr]
+            dr = {**{k: dr[k] for k in head}, **{k: v for k, v in dr.items() if k not in head}}
             out.append(dr)
         return out
 

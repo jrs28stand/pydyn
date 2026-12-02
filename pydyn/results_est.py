@@ -1672,7 +1672,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 if seen < thr:
                     x2 = x2[int(np.ceil(thr - seen + 1)) - 1:]
                 k = x2.shape[0]
-                mean = (kept_n * mean + x2.sum(axis=0)) / (kept_n + k)
+                # GetPosteriorMeanVariance.m: ``sum(x2)'`` of a file whose kept part is one draw is the sum over the parameters (a
+                # scalar), which Dynare adds to every element of the mean; replicate_dynare_bugs keeps it
+                one = k == 1 and bool(getattr(self.model, "_replicate_dynare_bugs", False))
+                mean = (kept_n * mean + (x2.sum() if one else x2.sum(axis=0))) / (kept_n + k)
                 dm = x2 - mean
                 var = (kept_n * var + dm.T @ dm) / (kept_n + k)
                 seen += nf

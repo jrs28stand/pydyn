@@ -299,13 +299,21 @@ def _proposal_from_record(record, use_mh_cov, d, js, sampler, warn):
 
 
 
+def _neval(mc):
+    """The function evaluations per iteration that Dynare records: ``neval = 1`` for every TaRB iteration (the evaluations of the
+    block optimisations are not counted), those of the sampler otherwise."""
+    from . import samplers
+    nev = np.asarray(mc.neval, float)
+    return np.ones_like(nev) if getattr(mc, "method", None) == samplers.TARB else nev
+
+
 def _new_arrays(mc, replic, nchains):
     """The draws of this session of the chains of ``mc`` (a continued run holds the earlier draws first)."""
     sl = slice(mc.draws.shape[1] - replic, None)
     acc = np.asarray(mc.accepted, float)
     if acc.shape[1] != replic:
         acc = acc[:, acc.shape[1] - replic:]
-    nev = np.asarray(mc.neval, float)
+    nev = _neval(mc)
     if nev.shape[1] != replic:
         nev = nev[:, nev.shape[1] - replic:]
     return mc.draws[:, sl, :], mc.log_posterior[:, sl], acc, nev
@@ -456,7 +464,7 @@ def _new_session(sess, store, est, mode, seed, kw, replic, nblck, MAX_nruns, met
     store.append_log("  CREATION OF THE MH HISTORY FILE!\n\n"
                      f"    Expected number of files per block.......: {len(segs)}.\n"
                      f"    Expected number of lines in the last file: {segs[-1][1]}.\n\n" + _fmt_seed_log(rec, nb) + " \n")
-    d, dp, a, nv = mc.draws, mc.log_posterior, np.asarray(mc.accepted, float), np.asarray(mc.neval, float)
+    d, dp, a, nv = mc.draws, mc.log_posterior, np.asarray(mc.accepted, float), _neval(mc)
     for j in range(nb):
         ac, fe = _write_one_chain(store, npar, j + 1, segs, d[j], dp[j], a[j], nv[j], mc.rng_snapshots[j], None)
         _record_chain_end(rec, j, d[j][-1], dp[j][-1], ac, fe, replic, mc.final_states[j])
@@ -735,7 +743,7 @@ def _recover_session(sess, store, est, mode, seed, kw, replic, nblck, MAX_nruns,
         if segs[0][3] > 0:
             old = store.load(store.blck(int(newfile[k]), k + 1))
         ac, fe = _write_one_chain(store, npar, k + 1, segs, mc.draws[0], mc.log_posterior[0], np.asarray(mc.accepted[0], float),
-                                  np.asarray(mc.neval[0], float), mc.rng_snapshots[0], old)
+                                  _neval(mc)[0], mc.rng_snapshots[0], old)
         _record_chain_end(record, k, mc.draws[0][-1], mc.log_posterior[0][-1], ac, fe, int(nruns[k]), mc.final_states[0])
         mc_last = mc
     _finish(store, record)
@@ -807,19 +815,27 @@ def _estim_params_struct(sess):
     nvx, nvn, ncx, ncn, nsx, npar = (f[k].shape[0] for k in ("var_exo", "var_endo", "corrx", "corrn", "skew_exo", "param_vals"))
     obs = [m._ie[v] for v in m.varobs]
     corr = np.array([obs.index(int(r) - 1) + 1 for r in f["var_endo"][:, 0]], float).reshape(-1, 1) if nvn else None
-    sig = np.diag(np.atleast_2d(np.asarray(farr_(sess.M_["Sigma_e"]), float)))
-    nz_s = set(np.flatnonzero(sig != 0) + 1) | {int(r) for r in f["var_exo"][:, 0]}
-    H = np.asarray(farr_(sess.M_["H"]), float)
-    nz_h = ({int(i) + 1 for i in np.flatnonzero(np.any(np.atleast_2d(H) != 0, axis=0))} if H.size > 1 else set())
-    if corr is not None:
-        nz_h |= {int(x) for x in corr.ravel()}
+    Sg = np.atleast_2d(np.asarray(farr_(sess.M_["Sigma_e"]), float))
+    H = np.atleast_2d(np.asarray(farr_(sess.M_["H"]), float))
+
+    def nonzero_rows(A):                          # find(~all(A==0,1)): a row; the scalar 0 gives the 0x0 of find(false)
+        idx = np.flatnonzero(np.any(A != 0, axis=0)) + 1.0
+        return idx.reshape(1, -1) if A.size > 1 else (idx.reshape(1, -1) if idx.size else np.zeros((0, 0)))
+
+    def union(row, col):                          # union(row, col): sorted unique values, a column; both empty: 0x0
+        v = np.union1d(row.ravel(), col.ravel())
+        return _col(v) if v.size else np.zeros((0, 0))
+
+    h_rows, s_rows = nonzero_rows(H), nonzero_rows(Sg)
+    h_entries = union(h_rows, corr) if corr is not None else h_rows
+    s_entries = union(s_rows, f["var_exo"][:, :1]) if nvx else s_rows
     full = not np.isnan(np.asarray(m.params, float)[(f["param_vals"][:, 0] - 1).astype(int)]).any() if npar else True
     out = {k: f[k] for k in ("var_exo", "var_endo", "corrx", "corrn", "param_vals", "skew_exo")}
     out.update(nendoinit=np.array([[0.0]]), endo_init_vals=np.zeros((0, 10)),
                nvx=_mat(nvx), nvn=_mat(nvn), ncx=_mat(ncx), ncn=_mat(ncn), nsx=_mat(nsx), np=_mat(npar),
                full_calibration_detected=_mat(1.0 if full else 0.0),
-               H_entries_to_check_for_positive_definiteness=_col(sorted(nz_h)) if nz_h else np.zeros((1, 0)),
-               Sigma_e_entries_to_check_for_positive_definiteness=_col(sorted(nz_s)))
+               H_entries_to_check_for_positive_definiteness=h_entries,
+               Sigma_e_entries_to_check_for_positive_definiteness=s_entries)
     if corr is not None:
         out["nvn_observable_correspondence"] = corr
     return out
@@ -833,13 +849,18 @@ def _dr_megabytes(dr):
     return 8.0 * sum(int(np.prod(np.shape(farr_(v)))) if not isinstance(v, str) else len(v) for v in dr.values()) / 1048576.0
 
 
+#: select_posterior_draws.m: ``MAX_mega_bytes = 100``, the size of a ``_posterior_draws<k>.mat`` file
+POSTERIOR_DRAWS_FILE_MB = 100.0
+
+
 def write_posterior_draws(sess, est, params, make_rules):
     """posterior_analysis.m's ``select_posterior_draws``: ``<fname>_posterior_draws<k>.mat`` in the metropolis folder (``pdraws``,
     one row per draw: the parameters and, if the decision rules of all the draws fit in ``MaximumNumberOfMegaBytes``, the
     decision rules; ``estim_params_``), the old ones deleted first.  ``make_rules(est, params)`` gives the decision rules of
-    every draw.  Dynare's ``pdraws(i,1)`` (instead of ``pdraws(linee,1)``) overwrites rows of the first file when a second file
-    is needed: pydyn writes the draws in their places, as the function says (Dynare's own behaviour under
-    ``replicate_dynare_bugs``)."""
+    every draw.  Dynare's ``pdraws(i,1)`` (``i``: the draw's number in the sample, ``linee`` is meant) misplaces the draws of every
+    file after the first, grows their cell arrays and, with decision rules (``set_parameters_locally(M_, pdraws{linee,1})`` then
+    reads an empty cell), stops with an error: pydyn writes every draw in its row; ``replicate_dynare_bugs`` reproduces Dynare
+    (the misplaced draws, or the error)."""
     R = _R()
     store = MHStore(sess)
     params = np.atleast_2d(np.asarray(params, float))
@@ -854,8 +875,8 @@ def write_posterior_draws(sess, est, params, make_rules):
     ep = _estim_params_struct(sess)
     npar = int(sum(ep[k][0, 0] for k in ("nvx", "nvn", "ncx", "ncn", "np")))
     drawsize = drsize + npar * 8 / 1048576
-    nfiles = int(math.ceil(size * drawsize / 100.0))
-    per_file = int(math.floor(100.0 / drawsize))
+    nfiles = int(math.ceil(size * drawsize / POSTERIOR_DRAWS_FILE_MB))
+    per_file = int(math.floor(POSTERIOR_DRAWS_FILE_MB / drawsize))
     for p in store.glob("_posterior_draws*.mat"):
         store.delete(p)
     rules = make_rules(est, params) if info == 2 else None
@@ -876,6 +897,11 @@ def write_posterior_draws(sess, est, params, make_rules):
         if row >= cell.shape[0]:                    # Octave grows a cell array that is assigned beyond its size
             cell = np.vstack([cell, blank(row + 1 - cell.shape[0])])
         cell[row, 0] = params[i].reshape(1, -1)
+        if info == 2 and row != linee - 1:
+            # set_parameters_locally(M_, pdraws{linee,1}) reads the cell that pdraws(i,1) did not fill: Dynare stops here
+            raise _R().ResultsError("estimation: select_posterior_draws: xparam1(1): out of bound 0 (dimensions are 0x0) "
+                                    "(Dynare's pdraws(i,1) index bug with more than one posterior_draws file)",
+                                    "xparam1(1): out of bound 0 (dimensions are 0x0)")
         if info == 2:
             if linee - 1 >= cell.shape[0]:
                 cell = np.vstack([cell, blank(linee - cell.shape[0])])
