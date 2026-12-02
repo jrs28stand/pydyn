@@ -200,3 +200,121 @@ Open decisions:
   this round were compared without `--report`).
 * `use_dll` is removed for the scratch run (equivalent code); `bytecode` runs (the preprocessor writes the block .m files anyway: tested);
   the `block` option gives Dynare's error. `solve_algo=2` (dmperm blocks, then `solve1`) remains unported.
+
+## Round 6: proofs and end points (work_fid)
+
+Rule of this round: a difference to Dynare 7.2 / Octave 8.4 is not called noise without a demonstration.  Method: (1) the
+Octave run is instrumented (scratch copies of `dsge_likelihood.m`, `dyn_first_order_solver.m`, `lyapunov_symm.m`,
+`kalman_filter.m`, `non_linear_dsge_likelihood.m`, `sequential_importance_particle_filter.m` next to the .mod file; Dynare's
+sources untouched) and writes every objective call (x, f, generator states) and, at chosen calls, every intermediate
+quantity; (2) pydyn is run on the same file and its calls are aligned with Octave's (`tools/verify_optimisers`,
+`octave_record.py`, `est_newrat_drive.py`); (3) at the first call that differs, the intermediate quantities are compared
+stage by stage until the first operation whose result differs is found.
+
+### The common cause: linear algebra and elementary functions that were not Octave's
+
+Every first divergence of items 1-4 came from arithmetic that is not the arithmetic Octave performs: numpy/scipy call
+OpenBLAS (blocked kernels with fused multiply-adds, OpenBLAS's own `getrf`/`potrf`/`trsm`), numpy's vectorised `log`/`exp`
+(AVX-512 code that differs from the C library's in the last bit for about 0.5% / 5% of the arguments), scipy's `gammaln`
+(Cephes) and CPython's `math.lgamma`/`math.gamma` (own code) instead of the C library's `lgamma`/`tgamma`, and a few
+expressions evaluated in another order than the m-code.  Octave 8.4 here links the netlib reference BLAS/LAPACK 3.12, in
+which every product is a sequential sum without FMA.
+
+**New: `pydyn/reflapack.py` ("Octave mode").**  It loads the system's reference `libblas.so.3`/`liblapack.so.3` (the
+libraries Octave and Dynare's MEX files link; refused if they are OpenBLAS/MKL/BLIS/ATLAS or if a 17x17 `dgemm` is not the
+sequential sum) and reproduces Octave's operators: `mtimes` (`xgemm`: `ddot`/`dgemv`/`dgemm`/`dsyrk`, scalar operands
+elementwise), `mldivide` (`Matrix::solve`: Octave's matrix-type probe; `dtrtrs`; lower Cholesky with LU fallback; LU with
+`dgecon`; least squares (`dgelsd`) only after an exact zero pivot: checked in Octave, a merely near-singular matrix keeps
+the LU solution), `rcond`, `inv`, `chol`, `qr` (full Q), `schur` (`dgeesx`, `lwork = 8n`), `ordschur` (`dtrsen`), `ordeig`
+(the m-file, complex divisions as libgcc's `__divdc3`), Dynare's `mjdgges`, and elementwise `log`/`exp`/`lgamma`/`tgamma`
+of the C library.  `reflapack.exact()` is true when the libraries are available and `PYDYN_OCTAVE_EXACT` is not `0`
+(default: on).  Without the libraries every caller keeps its previous numpy/scipy path.  Ported on top of it:
+* `perturbation.solve_first_order_octave`: `dyn_first_order_solver.m` statement for statement (all first-order callers
+  through `solve_linear_re` when a lead/lag incidence is given; the cycle/logarithmic reductions keep their path);
+* `kalman.lyapunov_symm_octave` (compiled back substitution `pydyn_lyap_loop` in `_ckernels/octave_la.c`, calling the
+  reference `dtrtrs`/`dgetrf`/`dgetrs`/`dpotrf`/`dpotrs`; Python loop as fallback, both bit-identical to Octave);
+* the multivariate Kalman filter kernel (`pydyn_set_ref_matmul`: products as sequential sums) and the univariate filter
+  (products, `sum(sum(lik))` column order); the C-library `log` for every density and for the data/constant logs;
+* `R*Q*R'`, `Y = data - (constant + trend)` (not `(data - constant) - trend`), `Sigma_e = diag(sd)*C*diag(sd)`
+  (row then column scaling), `stderr^2` with `pow`, the loglinear scaling `(1./ys).*ghx.*ys'`;
+* priors: C-library `log`/`lgamma`, `betaln.m`; the Weibull hyper-parameters by Octave's `fminbnd.m` and `fzero.m`, ported
+  (pydyn used `brentq`: p6/p7 differed in the last bits);
+* newrat/mr_hessian (`gga'*gga` as `dsyrk`, `A'*(hh_mat\A)`, Octave's `inv`, Octave's `norm`); TaRB and the chain starts
+  (Octave's `inv`, `chol`, `R*diag(jscale)`, `randn*R` as `dgemv`, the proposal densities, `(d*factor)*jscale` as written);
+* `second_order.left_divide` (the LU solution also when rcond is negligible).
+Other fixes found on the way: `options_.k_order_solver` set by `stoch_simul(order>=3)` now persists as in Dynare (the
+preprocessor writes it into the driver), so a later order-2 particle estimation solves with the k-order library as
+Dynare's `resol`; during the MCMC a likelihood that draws from Dynare's global stream (`nonlinear_filter_initialization=2`)
+draws from the stream that is global at that moment (the reset seed while the chains are initialised, the chain's
+generator inside each chain).
+
+### Item 1: estimation/MH_recover/fs2000_recover, _2, _3
+
+* Correction of the old entries: the first estimation runs **newrat** (`mode_compute=5`, Dynare 7.2's default), not csminwel.
+* Before: Octave's 4641 recorded objective calls evaluated by pydyn: 340 bitwise equal, max 3411 ulp.  Natural run: first x
+  that differs at call 9 (alp 0.35600003700451505 against Octave's 0.35600003700451566, the step of mr_hessian computed from
+  objective values that differed by 8 ulp at calls 0-8: call 0 -998.1954893095692 against -998.1954893095683).  Replay of
+  Octave's values: first x mismatch at call 28 (relative 1.4e-13): newrat's own arithmetic (outer products and `\` through
+  OpenBLAS/scipy).
+* Stage by stage at call 0 (Octave dump against pydyn): Jacobian g1 bit-equal; T 18/36 and R 12/12 entries differ (first
+  divergence: `dyn_first_order_solver`); then `R*Q*R'`, P0 (lyapunov_symm), Y (15/384 entries: numpy's log of the data), the
+  per-period densities (OpenBLAS products in the filter, numpy's log of det F), and the log prior (32.21498030792843 against
+  Octave's 32.2149803079296: scipy's gammaln).
+* After: all 4641 Octave calls bitwise equal (0 ulp, contributions included); replay bit-exact; pydyn's own newrat run
+  makes the same 2159 calls as Octave and ends at Octave's mode to the last bit (rho 0.31339048006632558).
+* Verdicts: fs2000_recover wrong -> match, fs2000_recover_3 wrong -> match, fs2000_recover_2 wrong -> wrong with
+  only `posterior.metropolis.mean/Variance` left, which is Dynare's GetPosteriorMeanVariance bug (one-draw last file,
+  README), corrected by default: partial (only `oo_.convergence` not stored) with `PYDYN_ACCEPT_REPLICATE_BUGS=1`.
+
+### Item 2: estimation/MH_recover/fs2000_recover_tarb
+
+* Traced on the file's first estimation (mode, then the TaRB chain of 10 draws x 2 chains, 7745 Octave calls).  After the
+  item-1 fixes the first divergence was at Octave call 2252, the first chain's starting point: x 0.013697330640438049
+  against 0.013697330640438047 (rho 0.12683248660599294 against ...303): the inverse Hessian (`inv` through numpy), `chol`
+  (numpy), `d*mh_init_scale_factor*mh_jscale` computed as `d*(factor*jscale)` instead of `(d*factor)*jscale`, and
+  `randn(1,n)*chol` through OpenBLAS.  The TaRB block had the same kinds of operations (inv, chol, `R*diag(jscale)`, proposal
+  draws, proposal densities).
+* After: all 7745 calls identical (x and objective bitwise); the full file (which reruns with mh_recover over 2000 draws):
+  wrong -> **match**.  The old note's "5-parameter block's inner csminwel ends elsewhere from an identical start" was the
+  same objective arithmetic.
+
+### Item 3: particle/first_spec_MCMC
+
+* First divergence before: the generator state at the likelihood calls.  pydyn's first chain-start evaluation drew its
+  5000-period simulation (nonlinear_filter_initialization=2) from the run's stream, Octave from the stream reset to the seed
+  by `posterior_sampler_initialization.m` after the candidate's normal; inside the chains Octave draws from the chain's
+  generator (the global stream), pydyn did not.  Fixed (samplers).
+* Second divergence: pydyn call 51 (x = -1.03010786): pydyn rejected "rank condition not satisfied", Octave computed
+  -1451.98.  Dynare solved with `k_order_pert` (options_.k_order_solver left true by `stoch_simul(order=3)`), pydyn with
+  `dyn_first_order_solver`: fixed (k_order_solver persists).
+* Now: all 203 calls of the MCMC with identical x and identical generator states (rand and randn, 625 numbers each) at
+  every likelihood call; the k-order decision rules (ghx, ghu, ghxx, ghuu, ghxu, constant) are bit-identical; the
+  likelihoods differ by at most 1.6e-12 (7 ulp) and every accept/reject decision is the same.
+* The remaining difference, proven: (a) with Octave's ReducedForm and Octave's data fed into pydyn's filter (Octave mode),
+  pydyn gives Octave's likelihood bit for bit (calls 2 and 4: -1452.0298200058237, -1450.8695904016827); (b) pydyn's own
+  StateVectorVariance (simult_ at order 2 + cov, now ported with Octave's operation order) is bit-identical to Octave's;
+  (c) what is left is the **data**: the file generates `my_data_MCMC.mat` with `stoch_simul(order=3, periods=200)`, and
+  pydyn's order-3 simulation differs from Octave's in 145 of the 400 data points by at most 6.9e-18.  Dynare simulates
+  order 3 (k_order_solver, no pruning) with the `k_order_simul` MEX (the k-order library's DecisionRule::simulate, Horner
+  evaluation of the folded tensors); pydyn uses its own row-wise formula.  Closing this needs the library's simulation
+  exposed in `korder_capi.cc` (not done in this round).
+
+### Item 4: the tolerances relaxed in #36
+
+All restored; the test suite passes with them.
+| test | relaxed to | restored | measured now |
+|---|---|---|---|
+| `test_estimation.py::test_mode_compute_choices`, fminunc log posterior | 2e-2 | 5e-3 | 1.7e-3 |
+| `test_newrat.py` post_nk, distance of newrat's optimum | 0.005 sd | 0.002 sd | 0: the run makes Octave's 1324 calls, every recorded point and every value bitwise equal, optimum equal to the last bit (asserted in Octave mode; before this round 428 of the 532 recorded points had Octave's value; post_schorfheide 537/537) |
+| `test_samplers.py::test_tarb_blocks_match_dynare`, proposal rtol / agreeing blocks | 1e-4 / 15% | 2e-5 / 25% | CASE 14: 16 of 16 blocks bit-exact; CASE 13: 14 of 15 agree, proposals within 1.1e-5 |
+| `test_figures.py` fig_est1, ulp-grid merge of mode_check | merged | not merged | passes |
+| `reference/oo/cf_mh` regenerated with 100 draws | 100 | 40 (regenerated by Octave 8.4 with `r_oo.m`) | `oo_` within 1e-6 everywhere (MHM 1.4e-6), the test's 5e-4 passes |
+
+On CASE 13 of the TaRB test: the test replays each block from Dynare's logged state; pydyn's whole chain of the same .mod
+file (`smp_nk`, CASE 13, run end to end) makes the same 1572 objective calls as Octave's, all x and objective values
+bitwise equal.  The block-level differences of the test therefore come from the replay's inputs (the logged block states),
+not from pydyn's arithmetic; not traced further.
+
+The fminunc test compares the fminunc optimum (from x0 shifted by 0.05 sd) with Dynare's csminwel mode of another run: a
+different optimiser, so its tolerance is a stopping-rule tolerance, not a fidelity measure.
+
