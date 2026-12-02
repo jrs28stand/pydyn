@@ -881,7 +881,10 @@ class CommandsMixin:
         pf, ws, o, T, first_date = self._pfwee_workspace("perfect_foresight_with_expectation_errors_setup")
         datafile = o.get("datafile")
         try:
-            shocks, terminal = pf._pfwee_information(m, ws, T, datafile)
+            if getattr(self, "_shock_paths", None) and not datafile:
+                shocks, terminal = self._pfwee_shock_paths(T, first_date)
+            else:
+                shocks, terminal = pf._pfwee_information(m, ws, T, datafile)
             saved = ws.det_shocks
             ws.det_shocks = []                              # the setup command builds the paths without the shocks
             endo, x = pf._make_paths(m, ws, T)

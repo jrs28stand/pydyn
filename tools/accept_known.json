@@ -246,5 +246,9 @@
  "steady_state/Gali_2015_chapter_6_4": {
   "class": "Dynare quirk (ill-conditioned model)",
   "note": "The compared oo_.irfs are the stale ones of the third stoch_simul (flexible prices: set_param_value('theta_p',0.000000001), lambda_p ~ 1e9 in the Ramsey model); pi_p_ann_eps_a differs by 5.5e-8 (values O(4)), pi_w_ann_eps_a by 7e-10 (values 1.7e-9, i.e. rounding noise around 0), w_real_eps_a by 9e-9; y_gap_eps_a agrees to 8e-14. Sensitivity measured in both programs by changing theta_p by one to a few ulp (theta_p*(1+k*eps)): pydyn's pi_p_ann moves by 1.1e-8 to 5.9e-8, pi_w_ann by 0.9e-9 to 6e-9; Dynare 7.2/Octave 8.4's own pi_p_ann by 1.1e-8 to 7.7e-8, pi_w_ann by 0.9e-9 to 2.7e-8. The pydyn-vs-Dynare difference is inside the spread of a 1-ulp change of an input in either program."
+ },
+ "particle/first_spec_MCMC": {
+  "class": "Dynare quirk",
+  "note": "PROBABLE, not exactly proven: order-2 particle estimation with nonlinear_filter_initialization=2 draws a 5000-period simulation from the global Octave stream at every likelihood evaluation, so the likelihood depends on the stream position. The first MH draw matches Octave to 9 digits, but logpo there differs by 7.8e-4 and the block-2 start differs; the particle likelihood varies by about 7e-4 across neighbouring stream offsets, enough to change every accept/reject decision downstream. No stream offset tried reproduced Octave's 1027.82673118 exactly, so the cause is not proven"
  }
 }

@@ -222,6 +222,17 @@ def theoretical_moments_at(est, theta, var_list=None, ar=None, steps=None, nodec
 def _moments_one(est, theta, ivar, o, ar, steps, nodecomposition):
     m = est.model
     n, nexo = len(ivar), len(m.exo_names)
+    if hasattr(est, "full_order2_rules"):
+        # dsge_simulated_theoretical_covariance.m at order 2 with pruning: pruned_SS.pruned_state_space_system's Var_y and
+        # Corr_yi (no variance decompositions at order > 1)
+        dr, Sigma = est.full_order2_rules(theta)
+        R = _mom._Rules(m, dr)
+        _, Var_y, _, Corr_yi = _mom._pruned_order2(R, Sigma, ivar, dict(o, order=2, ar=ar))
+        out = {"variance": Var_y, "autocorr": np.full((n, n, ar), np.nan), "decomposition": None, "decomposition_me": None,
+               "conditional": None, "conditional_me": None}
+        for i in range(ar):
+            out["autocorr"][:, :, i] = Corr_yi[i]
+        return out
     sol, cal = _solve_at(est, theta)
     R = _mom._Rules(m, sol.as_dr())
     Sigma = cal["Sigma_e"]
