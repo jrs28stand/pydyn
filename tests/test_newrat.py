@@ -124,6 +124,12 @@ def test_newrat_on_dsge_likelihood_matches_dynare(tmp_path, mod, n_same):
         assert abs(r["f"] - R["fh"]) < 1e-5
         sd = np.sqrt(np.diag(np.linalg.inv(loadmat(REF / f"{mod}_mode.mat", squeeze_me=True)["hh"])))
         assert np.max(np.abs(r["x"] - R["xh"]) / sd) < 0.002
+        from pydyn import reflapack
+        if reflapack.exact():                  # Octave mode: the run is Octave's, call for call, to the last bit
+            assert len(X) == int(R["fcount"])
+            assert all(np.array_equal(X[j], R["X"][:, c]) for c, j in enumerate(idx))      # every recorded point
+            assert np.array_equal(np.array(F), np.asarray(R["F"], float))                   # every value
+            np.testing.assert_array_equal(r["x"], R["xh"])
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             mode = est.mode(mode_compute=5)                    # through Estimation.mode
