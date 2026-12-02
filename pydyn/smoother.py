@@ -67,6 +67,7 @@ _DEFAULTS = dict(
     filter_covariance=False, smoothed_state_uncertainty=False, parameter_set="calibration", filter_decomposition=False,
     varobs=None, replicate_dynare_bugs=False, Harvey_scale_factor=10.0, heteroskedastic_filter=False,
     use_univariate_smoother_if_singularity_is_detected=False, noprint=False, smoother_redux=False,
+    lyapunov_fp=False, lyapunov_fixed_point_tol=1e-10, lyapunov_complex_threshold=1e-15,
 )
 PARAMETER_SETS = ("calibration", "posterior_mode", "posterior_mean", "posterior_median", "mle_mode",
                   "prior_mode", "prior_mean")
@@ -1120,7 +1121,7 @@ def _initial_state(model, names, state_var, ys, params, loglinear):
 
 _FROM_ESTIMATION = ("datafile", "first_obs", "nobs", "prefilter", "loglinear", "logdata", "presample", "lik_init",
                     "diffuse_filter", "kalman_algo", "kalman_tol", "diffuse_kalman_tol", "Harvey_scale_factor",
-                    "heteroskedastic_filter")
+                    "heteroskedastic_filter", "lyapunov_fp", "lyapunov_fixed_point_tol", "lyapunov_complex_threshold")
 
 
 # --------------------------------------------------------------------------------- public: smoother
@@ -1285,7 +1286,13 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
     if lik_init == 1:
         qz = 1 - 1e-6 if qz is None else qz
         kalman_algo = 2 if kalman_algo == 2 else 1
-        Pstar, Pinf = _stationary_variance(G, Hs, Q, qz), None
+        if opts["lyapunov_fp"]:                       # lyapunov_solver.m: fixed point with the persistent warm start of the run
+            from .kalman import lyapunov_symm_fp
+            Pstar = lyapunov_symm_fp(model, G, Hs @ Q @ Hs.T, float(opts["lyapunov_fixed_point_tol"]), qz,
+                                     float(opts["lyapunov_complex_threshold"]))
+            Pinf = None
+        else:
+            Pstar, Pinf = _stationary_variance(G, Hs, Q, qz), None
     elif lik_init == 2:                               # Dynare's "old" diffuse filter: a large variance
         kalman_algo = 2 if kalman_algo == 2 else 1
         Pstar, Pinf = float(opts["Harvey_scale_factor"]) * np.eye(n), None

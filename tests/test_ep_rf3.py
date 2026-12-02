@@ -115,9 +115,13 @@ def test_smoother_redux_options_that_change_other_fields_are_refused(tmp_path):
         pydyn.dynare(tmp_path / "t.mod")
 
 
-def test_prior_command_says_what_it_does_not_produce(runs):
+def test_prior_command_writes_its_files(runs):
+    # pass rf5: simulate and moments(distribution) write <fname>/prior (the draws, definition.mat and the moments of the draws)
     w = " ".join(runs["prior_cmd"].warnings)
-    assert "prior simulate" in w and "prior optimize" in w and "not produced" in w
+    assert "not produced" not in w
+    d = Path(runs["prior_cmd"].model.json_dir).parents[2] / "prior_cmd" / "prior"
+    assert (d / "definition.mat").is_file() and (d / "draws" / "prior_draws1.mat").is_file()
+    assert (d / "prior_cmd_endogenous_variables_prior_draws.mat").is_file()
 
 
 def test_prior_without_estimated_params_only_warns(tmp_path):

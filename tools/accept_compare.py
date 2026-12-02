@@ -161,6 +161,16 @@ def compare(a, b, rtol=TOL["det"], atol=ATOL):
     m = ~both_bad
     if not m.any():
         return True, 0.0, ""
+    if np.iscomplexobj(a) or np.iscomplexobj(b):
+        # complex values (Dynare's sqrt of a negative variance, e.g. oo_.posterior_std_at_mode of a non-positive-definite Hessian):
+        # the real and the imaginary parts each get the usual tolerance, scaled by that part of Dynare's value
+        ok, mx = True, 0.0
+        for part in (np.real, np.imag):
+            pa, pb = part(a[m]), part(b[m])
+            d = float(np.max(np.abs(pa - pb)))
+            mx = max(mx, d)
+            ok = ok and bool(d <= atol + rtol * np.max(np.abs(pb)))
+        return ok, mx, ""
     mx = float(np.max(np.abs(a[m] - b[m])))
     return bool(mx <= atol + rtol * np.max(np.abs(b[m]))), mx, ""
 

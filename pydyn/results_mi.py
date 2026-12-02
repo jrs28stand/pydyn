@@ -199,9 +199,9 @@ class MiMixin:
 
     def fn_compute_moments_varendo(self, args, nargout):
         """``oo_ = compute_moments_varendo('prior', options_, M_, oo_, estim_params_[, var_list_])``: Dynare removes
-        ``oo_.PriorTheoreticalMoments`` and rebuilds it from the draws of ``prior_sampler`` (``<fname>/prior/draws``), which pydyn does
-        not produce: the field stays out of ``oo_`` and is declared refused.  The posterior moments are those of the ``estimation``
-        command (``moments_varendo``)."""
+        ``oo_.PriorTheoreticalMoments`` and rebuilds it from the draws of ``prior_sampler`` (``<fname>/prior/draws``, written here
+        as Dynare does; the draws come from :mod:`pydyn.prior_sampler`); the moments of the draws that solve go through the
+        code of the posterior moments.  The posterior moments are those of the ``estimation`` command (``moments_varendo``)."""
         R = _R()
         if not args or not isinstance(args[0], str) or args[0].lower() not in ("prior", "posterior"):
             raise MatlabError("compute_moments_varendo:: Unknown type!")
@@ -211,8 +211,36 @@ class MiMixin:
         if "PriorTheoreticalMoments" in oo:
             oo = oo.clone()
             del oo["PriorTheoreticalMoments"]
-        self.refuse("oo_", ["PriorTheoreticalMoments"], "the prior moments need prior_sampler's draws (<fname>/prior/draws), "
-                    "which pydyn.dynare() does not produce")
+        self.pull()
+        print("Estimation::compute_moments_varendo: I'm computing endogenous moments (this may take a while)... ")
+        order = int(float(self.opt("order", 1) or 1))
+        if order == 1:
+            if self.opt_flag("one_sided_hp_filter"):
+                print("Estimation::compute_moments_varendo: theoretical moments incompatible with one-sided HP filter. "
+                      "Skipping computations.")
+                return [oo][:max(nargout, 1)]
+        elif not self.opt_flag("pruning"):
+            print("Estimation::compute_moments_varendo: theoretical moments at order>1 require pruning. Skipping computations.")
+            return [oo][:max(nargout, 1)]
+        if len(args) == 6:
+            vl = args[5]
+            var_list = [str(v) for v in (vl.items if hasattr(vl, "items") and not isinstance(vl, dict) else list(vl))] \
+                if not isinstance(vl, str) else [vl]
+        else:
+            var_list = list(self.model.varobs)          # nargin == 5: options_.varobs
+        if not var_list:
+            return [oo][:max(nargout, 1)]
+        if order != 1:
+            raise Unsupported("compute_moments_varendo('prior') at order > 1")
+        est = self._prior_estimation("compute_moments_varendo")
+        if not est.prior.is_bayesian:
+            raise MatlabError("compute_moments_varendo: no prior")
+        self._mi_state_space(est)
+        self._set_prior(est)
+        dsge = self._prior_theoretical_moments(est, var_list)
+        oo = R.struct_set(oo, "PriorTheoreticalMoments",
+                          R.struct_set(R.rstruct("oo_.PriorTheoreticalMoments"), "dsge", dsge))
+        self.unrefuse("oo_", ["PriorTheoreticalMoments"])
         return [oo][:max(nargout, 1)]
 
     def fn_set_parameters_locally(self, args, nargout):
@@ -305,10 +333,8 @@ class MiMixin:
         """The ``prior`` command (``matlab/cli/prior.m``): ``prior plot table moments simulate optimize moments(distribution)
         irfs(distribution)``.  What it leaves in the workspace is what ``dynare_estimation_init`` leaves (``oo_.prior``, the
         state-space fields of ``oo_.dr``, ``options_.varlist``, ``options_.number_of_observed_variables``); the sub-commands
-        themselves only display (plot, table, moments) or write files under ``<fname>/prior`` (prior draws and the moment
-        distributions), which pydyn does not produce: it says so in a warning."""
-        import warnings
-        from .estimation import Estimation, EstimationError
+        display (plot, table, moments, simulate, optimize) or write files under ``<fname>/prior`` (the prior draws of ``simulate``
+        and ``moments(distribution)`` and the moments of the draws): see :mod:`pydyn.results_prior`."""
         R = _R()
         words = []
         for a in args:
@@ -321,19 +347,7 @@ class MiMixin:
         if not m.estimated_entries():
             self.warnings.append("No prior detected!")
             return []
-        st = {"statementName": "estimation", "options": {}, "symbol_list": []}
-        self._refresh_options(st)
-        self._undo_logged_steady()
-        self._init_filter_options()
-        self.pull()
-        self._estimation_order(st, "estimation")
-        try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                # the priors do not depend on the data (``prior`` runs without a datafile): a placeholder sample builds the object
-                est = Estimation(m, data=np.zeros((2, len(m.varobs)))) if m.varobs else Estimation(m)
-        except (EstimationError, NotImplementedError) as exc:
-            raise R.ResultsError(f"prior: {exc}") from None
+        est = self._prior_estimation("prior")
         if not est.prior.is_bayesian:
             self.warnings.append("No prior detected!")
             return []
@@ -352,13 +366,7 @@ class MiMixin:
         self.push()
         if not any(w in self._PRIOR_WORDS for w in words):
             raise MatlabError("prior: Unexpected arguments!")
-        files = [w for w in words if w in ("simulate", "optimize", "moments(distribution)", "irfs(distribution)")]
-        if files:
-            self.warnings.append("prior " + " ".join(files) + ": the prior simulation, optimisation and the draws and moment "
-                                 "distributions Dynare saves under <fname>/prior are not produced by pydyn.dynare()")
-        shown = [w for w in words if w in ("plot", "table", "moments")]
-        if shown:
-            self.warnings.append("prior " + " ".join(shown) + ": displayed output only; not produced by pydyn.dynare()")
+        self._run_prior_words(est, words)
         return []
 
     def fn_initial_estimation_checks(self, args, nargout):
