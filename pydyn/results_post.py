@@ -288,6 +288,10 @@ class ConvergenceMixin:
         if self.opt_flag("nodiagnostic") or method in ("hssmc", "dsmh", "online", "dime_mcmc", "dime"):
             return
         nb, T, npar = mc.draws.shape
+        if hasattr(mc, "method") and not hasattr(mc, "particles"):
+            # record.InefficiencyFactorsPerBlock of the last <fname>_mh_history_<n>.mat (before the 2000-draws test)
+            from . import mh_files
+            mh_files.store_inefficiency_factors(self, est, _post.inefficiency_factors(mc, float(self.opt("mh_drop", 0.5))))
         if method != "slice" and T <= 2000:
             return                                   # "MCMC convergence diagnostics are not computed ..."
         names = [_dynare_parameter_name(est, n) for n in est.names]
