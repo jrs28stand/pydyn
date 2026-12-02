@@ -1,0 +1,349 @@
+# This file is part of pydyn.
+#
+# This program is free software: you can redistribute it and/or modify it under the terms of the
+# GNU General Public License as published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version. It is distributed WITHOUT ANY WARRANTY; see the
+# GNU General Public License (file LICENSE) for details.
+"""Optional compiled inner loops (``pydyn/_ckernels/*.c``), loaded with ctypes.
+
+The kernels reproduce the Python code they replace bit for bit: they evaluate every matrix product
+with the BLAS and LAPACK functions of numpy's own OpenBLAS, the way numpy evaluates the Python
+expression (see the header of ``_ckernels/kalman.c``). They are used only when that library can be
+found (numpy wheels on Linux); elsewhere pydyn runs the pure-Python code.
+
+The library is built on first use with the system C compiler (``cc``, or ``$CC``) into a per-user
+cache (``$PYDYN_CACHE``, default ``~/.cache/pydyn``), under a name that hashes the sources;
+``tools/build_ckernels.sh`` builds it ahead of time. ``PYDYN_CKERNEL=0`` forces the Python code;
+``PYDYN_CKERNEL=1`` makes an unavailable kernel an error (used by the tests).
+"""
+from __future__ import annotations
+
+import ctypes
+import glob
+import hashlib
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+import numpy as np
+
+_DIR = Path(__file__).resolve().parent / "_ckernels"
+_SOURCES = ["kalman.c", "octave_la.c"]
+_FLAGS = ["-O2", "-ffp-contract=off", "-std=c99", "-shared", "-fPIC"]
+_lib = None
+_tried = False
+
+_dp = _lp = _u8 = ctypes.c_void_p      # arrays are passed as raw data pointers (see _p): checked by the callers here
+_ip = ctypes.POINTER(ctypes.c_int)
+_i, _d, _vp = ctypes.c_int, ctypes.c_double, ctypes.c_void_p
+
+#: symbols of numpy's OpenBLAS (scipy-openblas64, ILP64) in the order pydyn_set_blas takes them
+_BLAS = ["scipy_cblas_dgemm64_", "scipy_cblas_dgemv64_", "scipy_cblas_ddot64_", "scipy_dgetrf_64_", "scipy_dgesv_64_"]
+
+
+def library_path() -> Path:
+    """Where the library for the current sources lives (it may not be built yet)."""
+    h = hashlib.sha1(" ".join(_FLAGS).encode())
+    for src in _SOURCES:
+        h.update((_DIR / src).read_bytes())
+    cache = Path(os.environ.get("PYDYN_CACHE") or Path.home() / ".cache" / "pydyn")
+    return cache / f"libpydyn_kernels-{h.hexdigest()[:16]}.so"
+
+
+def build(quiet: bool = True) -> Path:
+    """Compile the kernels into the cache (atomic replace, so concurrent builds are safe)."""
+    cc = os.environ.get("CC") or shutil.which("cc") or shutil.which("gcc")
+    if not cc:
+        raise RuntimeError("no C compiler found (set CC)")
+    target = library_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(suffix=".so", dir=target.parent)
+    os.close(fd)
+    try:
+        cmd = [cc, *_FLAGS, "-o", tmp, *[str(_DIR / s) for s in _SOURCES], "-lm"]
+        subprocess.run(cmd, check=True, capture_output=quiet)
+        os.replace(tmp, target)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    return target
+
+
+def _numpy_blas():
+    """ctypes handle of the OpenBLAS numpy's matmul and linalg call (already loaded in the process)."""
+    libs = Path(np.__file__).resolve().parent.parent / "numpy.libs"
+    for path in sorted(glob.glob(str(libs / "libscipy_openblas64_*.so*"))):
+        L = ctypes.CDLL(path)
+        if all(hasattr(L, s) for s in _BLAS):
+            return L
+    raise OSError("numpy's OpenBLAS (scipy-openblas64) not found")
+
+
+def lib():
+    """The loaded kernel library, or None (pure-Python fallback)."""
+    global _lib, _tried
+    if _tried:
+        return _lib
+    _tried = True
+    mode = os.environ.get("PYDYN_CKERNEL", "")
+    if mode == "0":
+        return None
+    try:
+        B = _numpy_blas()
+        path = library_path()
+        if not path.exists():
+            build()
+        L = ctypes.CDLL(str(path))
+    except Exception:
+        if mode == "1":
+            raise
+        return None
+    L.pydyn_set_blas.restype = None
+    L.pydyn_set_blas.argtypes = [_vp] * 5
+    L.pydyn_set_blas(*[ctypes.cast(getattr(B, s), _vp) for s in _BLAS])
+    L.pydyn_simult2_cov.restype = None
+    L.pydyn_simult2_cov.argtypes = [_i] * 4 + [_vp] * 9 + [_i, _i, _vp, _vp]
+    L.pydyn_lssi2.restype = None
+    L.pydyn_lssi2.argtypes = [_i] * 4 + [_vp] * 12
+    L.pydyn_lyap_loop.restype = _i
+    L.pydyn_lyap_loop.argtypes = [_i, _vp, _vp, _vp, _d]
+    L.pydyn_lyap_set_lapack.restype = None
+    L.pydyn_lyap_set_lapack.argtypes = [_vp] * 5
+    L.pydyn_set_ref_matmul.restype = None
+    L.pydyn_set_ref_matmul.argtypes = [_i]
+    f = L.pydyn_kalman_filter
+    f.restype = _i
+    f.argtypes = [_i, _i, _i, _dp, _dp, _dp, _dp, _dp, _dp, _lp, _vp, _i, _d, _d, _dp, _dp, _lp, _ip, _vp, _i]
+    f = L.pydyn_smoother_fwd
+    f.restype = _i
+    f.argtypes = [_i] * 6 + [_dp] * 5 + [_u8, _d] + [_dp] * 6 + [_vp, _vp, _ip]
+    f = L.pydyn_smoother_bwd
+    f.restype = None
+    f.argtypes = [_i] * 6 + [_dp, _u8] + [_dp] * 6 + [_dp, _vp, _dp, _dp, _vp]
+    f = L.pydyn_conditional_lik
+    f.restype = None
+    f.argtypes = [_i] * 4 + [_dp] * 5 + [_d, _dp]
+    f = L.pydyn_bk_filter
+    f.restype = None
+    f.argtypes = [_i, _i, _i, _dp, _dp, _dp]
+    f = L.pydyn_simulate
+    f.restype = None
+    f.argtypes = [_i] * 7 + [_dp] * 3 + [_lp] * 3 + [_vp, ctypes.c_int64, ctypes.c_int64] * 5 + [_dp, _dp, _dp]
+    _lib = L
+    return _lib
+
+
+def _obs_mask(index_lists, smpl, pp):
+    """(smpl, pp) uint8 mask, 1 where series i is in index_lists[t]."""
+    obs = np.zeros((smpl, pp), np.uint8)
+    lists = [np.asarray(d, np.int64).ravel() for d in index_lists[:smpl]]
+    if lists:
+        lens = np.fromiter((len(d) for d in lists), np.int64, len(lists))
+        if lens.sum():
+            obs[np.repeat(np.arange(len(lists)), lens), np.concatenate(lists)] = 1
+    return obs
+
+
+def _p(x, dtype=np.float64):
+    """Data pointer of ``x`` as a C-contiguous array of ``dtype`` (the array must stay alive during the call:
+    the callers keep a reference)."""
+    assert x.dtype == dtype and x.flags.c_contiguous
+    return x.__array_interface__["data"][0]
+
+
+def _ptr(x):
+    return None if x is None else _p(x, x.dtype)
+
+
+def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol, data_index=None, no_more_missing=0, steady_from=0,
+                  octave=False):
+    """The recursion of ``kalman.kalman_filter`` (constant QQ, no rescaling). Returns ``(status, det, q,
+    k, t_steady)``: per period the forecast-error determinant, ``v @ iF @ v`` and the number of observed
+    series; status 0 ok, 2 singular until the end of the sample, 3 rerun in Python.  ``octave``: products in the order
+    of the reference BLAS (Octave's), as ``reflapack.mtimes``."""
+    pp, smpl = Y.shape
+    n = T.shape[0]
+    c = np.ascontiguousarray
+    qpath = None
+    if np.ndim(QQ) == 3:                       # (n, n, smpl + 1) path: time-first copy for the kernel
+        qpath = c(np.moveaxis(np.asarray(QQ, float)[:, :, :smpl + 1], 2, 0), float)
+        QQ = qpath[0]
+    arrs = [c(Y, float), c(a, float), c(P, float), c(T, float), c(QQ, float),
+            c(np.broadcast_to(np.asarray(H, float), (pp, pp))), c(z, np.int64)]
+    obs = None if data_index is None else _obs_mask(data_index, smpl, pp)
+    det, q, kk = np.zeros(smpl), np.zeros(smpl), np.zeros(smpl, np.int64)
+    ts = ctypes.c_int(smpl)
+    L = lib()
+    L.pydyn_set_ref_matmul(1 if octave else 0)
+    try:
+        status = L.pydyn_kalman_filter(pp, smpl, n, *[_ptr(x) for x in arrs], _ptr(obs), int(no_more_missing),
+                                       float(kalman_tol), float(riccati_tol), _p(det), _p(q), _p(kk, np.int64),
+                                       ctypes.byref(ts), _ptr(qpath), int(steady_from))
+    finally:
+        L.pydyn_set_ref_matmul(0)
+    return status, det, q, kk, ts.value
+
+
+def _check(*arrs):
+    for x in arrs:
+        if x is not None and (x.dtype != np.float64 or not x.flags.c_contiguous):
+            raise ValueError("kernel arrays must be C-contiguous float64")
+
+
+def smoother_forward(T, Z, QQ, H, Y, di_list, kalman_tol, d, nk, a, P, atilde, v, iF, L, aK, PK):
+    """Stationary forward pass of ``smoother._smoother_multivariate`` for periods ``d``.., writing into
+    its arrays. ``Y`` is (pp, smpl). Returns (status, failing period): status 0 or 422."""
+    _check(a, P, atilde, v, iF, L, aK, PK)
+    pp, smpl = Y.shape
+    mm = T.shape[0]
+    c = lambda x: np.ascontiguousarray(x, dtype=float)
+    ins = [c(T), c(Z), c(QQ), c(np.broadcast_to(H, (pp, pp))), c(np.nan_to_num(Y.T))]
+    obs = _obs_mask(di_list, smpl, pp)
+    tf = ctypes.c_int(-1)
+    st = lib().pydyn_smoother_fwd(mm, pp, smpl, int(d), int(nk), int(PK is not None), *[_p(x) for x in ins],
+                                  _p(obs, np.uint8), float(kalman_tol), *[_p(x) for x in (a, P, atilde, v, iF, L)],
+                                  _ptr(aK), _ptr(PK), ctypes.byref(tf))
+    return st, tf.value
+
+
+def smoother_backward(Z, di_list, iF, v, L, a, P, QRt, d, r, N, alphahat, etahat, V):
+    """Backward pass of ``smoother._smoother_multivariate`` for periods ``smpl - 1`` down to ``d``."""
+    _check(iF, v, L, a, P, r, N, alphahat, etahat, V)
+    smpl, pp = v.shape
+    mm = L.shape[1]
+    Zc, QRt = np.ascontiguousarray(Z, float), np.ascontiguousarray(QRt, float)
+    obs = _obs_mask(di_list, smpl, pp)
+    lib().pydyn_smoother_bwd(mm, pp, QRt.shape[0], smpl, int(d), int(N is not None), _p(Zc), _p(obs, np.uint8),
+                             *[_p(x) for x in (iF, v, L, a, P, QRt, r)], _ptr(N), _p(alphahat), _p(etahat), _ptr(V))
+
+
+def _view(a):
+    """(pointer, row stride, column stride) of a 2-D float64 array as numpy sees it, or None if a stride is not a
+    positive multiple of the item size (the caller then uses the Python code)."""
+    if a.dtype != np.float64 or a.ndim != 2:
+        return None
+    s0, s1 = a.strides
+    if a.size and (s0 <= 0 or s1 <= 0 or s0 % 8 or s1 % 8):
+        return None
+    if a.size and min(a.shape) > 1 and 8 not in (s0, s1):
+        return None             # neither rows nor columns contiguous: numpy copies such operands before calling BLAS
+    return a.__array_interface__["data"][0], s0 // 8 if a.shape[0] > 0 else 1, s1 // 8 if a.shape[1] > 0 else 1
+
+
+def simulate(order, pruning, ys, ov, sv, ipred, mats, shocks, y0):
+    """The recursion of ``simulate.simulate_batch`` at order 1 or 2: ``mats`` are the views numpy multiplies by
+    (ghx.T, ghu.T and at order 2 ghxx.T, ghuu.T, ghxu.T and ghs2); ``shocks`` (R, T, n_exo), ``y0`` (R, n). Returns
+    None when an array has a layout the kernel does not take."""
+    R, T, ne = shocks.shape
+    gx, gu = mats[0], mats[1]
+    n, nx = gx.shape[1], gx.shape[0]
+    views = [_view(m) for m in mats[:5]] if order == 2 else [_view(gx), _view(gu)] + [(0, 1, 1)] * 3
+    if any(v is None for v in views):
+        return None
+    c = lambda x: np.ascontiguousarray(x, dtype=float)
+    ov, sv, ipred = (np.ascontiguousarray(i, np.int64) for i in (ov, sv, ipred))
+    ys_ov, ys_sv = c(ys[ov]), c(ys[sv])
+    cst = c(ys_ov + 0.5 * mats[5]) if order == 2 else ys_ov
+    shocks = c(shocks)
+    x0 = c(y0[:, sv] - ys[sv])
+    out = np.empty((R, T, n))
+    flat = [v for view in views for v in view]
+    lib().pydyn_simulate(int(order), int(bool(pruning)), R, T, n, nx, ne, _p(ys_ov), _p(ys_sv), _p(cst),
+                         _p(ov, np.int64), _p(sv, np.int64), _p(ipred, np.int64), *flat, _p(shocks), _p(x0), _p(out))
+    return out
+
+
+def bk_filter(w, y2, K):
+    """The loop of ``moments.baxter_king_filter`` (``y2``: T x nv)."""
+    T, nv = y2.shape
+    out = np.empty((T - 2 * K, nv))
+    w, y2 = np.ascontiguousarray(w, float), np.ascontiguousarray(y2, float)
+    lib().pydyn_bk_filter(T, nv, K, _p(w), _p(y2), _p(out))
+    return out
+
+
+def conditional_lik(Ytild, Ttild, T, R, Lq, cst, pre):
+    """The loop of ``Estimation._conditional_minus_loglik`` (``Lq``: the lower Cholesky factor whose transpose is iQc)."""
+    pp, smpl = Ytild.shape
+    n = T.shape[0]
+    c = lambda x: np.ascontiguousarray(x, dtype=float)
+    arrs = [c(Ytild), c(Ttild), c(T), c(R), c(Lq)]
+    llik = np.zeros(smpl)
+    lib().pydyn_conditional_lik(pp, n, smpl, int(pre), *[_p(x) for x in arrs], float(cst), _p(llik))
+    return llik
+
+
+_lyap_ready = [False]
+
+
+def lyap_loop(T, B, cthr):
+    """The back substitution of ``lyapunov_symm.m`` in Octave's arithmetic (``_ckernels/octave_la.c``): ``x`` (n x n), or
+    None when the kernel or the reference LAPACK is not available or Octave's least-squares fallback is needed."""
+    L = lib()
+    if L is None:
+        return None
+    from . import reflapack as _rl
+    if not _rl.available():
+        return None
+    if not _lyap_ready[0]:
+        lap = _rl._LIBS[1]
+        L.pydyn_lyap_set_lapack(*[ctypes.cast(getattr(lap, s_), _vp) for s_ in
+                                  ("dtrtrs_", "dgetrf_", "dgetrs_", "dpotrf_", "dpotrs_")])
+        _lyap_ready[0] = True
+    n = T.shape[0]
+    Tf = np.asfortranarray(T, dtype=float)
+    Bf = np.asfortranarray(B, dtype=float)
+    X = np.zeros((n, n), order="F")
+    st = L.pydyn_lyap_loop(n, Tf.ctypes.data, Bf.ctypes.data, X.ctypes.data, float(cthr))
+    return None if st else X
+
+
+def lssi2(yhat, epsilon, ghx, ghu, constant, ghxx, ghuu, ghxu, yhat_=None, ss=None):
+    """Dynare's local_state_space_iteration_2 MEX, loop for loop (``_ckernels/kalman.c``): ``y`` or ``(y, y_)``; None
+    without the compiled kernels."""
+    L = lib()
+    if L is None:
+        return None
+    F = lambda a: np.asfortranarray(np.asarray(a, float))           # noqa: E731
+    yhat, epsilon, ghx, ghu, ghxx, ghuu, ghxu = (F(a) for a in (yhat, epsilon, ghx, ghu, ghxx, ghuu, ghxu))
+    constant = np.ascontiguousarray(np.asarray(constant, float).ravel())
+    m, n = ghx.shape
+    q, s = epsilon.shape
+    if yhat.shape != (n, s) or ghu.shape != (m, q) or ghxx.shape != (m, n * n) or ghuu.shape != (m, q * q) \
+            or ghxu.shape != (m, n * q):
+        return None
+    y = np.empty((m, s), order="F")
+    if yhat_ is None:
+        L.pydyn_lssi2(m, n, q, s, yhat.ctypes.data, None, epsilon.ctypes.data, ghx.ctypes.data, ghu.ctypes.data,
+                      constant.ctypes.data, ghxx.ctypes.data, ghuu.ctypes.data, ghxu.ctypes.data, None, y.ctypes.data, None)
+        return y
+    yhat_ = F(yhat_)
+    ss = np.ascontiguousarray(np.asarray(ss, float).ravel())
+    y_ = np.empty((m, s), order="F")
+    L.pydyn_lssi2(m, n, q, s, yhat.ctypes.data, yhat_.ctypes.data, epsilon.ctypes.data, ghx.ctypes.data, ghu.ctypes.data,
+                  constant.ctypes.data, ghxx.ctypes.data, ghuu.ctypes.data, ghxu.ctypes.data, ss.ctypes.data, y.ctypes.data,
+                  y_.ctypes.data)
+    return y, y_
+
+
+def simult2_cov(ghx, ghu, ghxx, ghuu, ghxu, cst, ys, y0, ex, pruning, first, last):
+    """simult_.m at order 2 for the state variables and cov of the path's columns first..last (0-based, column 0 = y0),
+    in Octave's arithmetic (``_ckernels/kalman.c``): ``(cov, path)``, or None without the kernels."""
+    L = lib()
+    if L is None:
+        return None
+    F = lambda a: np.asfortranarray(np.asarray(a, float))           # noqa: E731
+    ghx, ghu, ex = F(ghx), F(ghu), F(ex)
+    hxx, huu, ghxu = F(0.5 * np.asarray(ghxx, float)), F(0.5 * np.asarray(ghuu, float)), F(ghxu)
+    C = lambda a: np.ascontiguousarray(np.asarray(a, float).ravel())   # noqa: E731
+    cst, ys, y0 = C(cst), C(ys), C(y0)
+    ns, q = ghu.shape
+    periods = ex.shape[0]
+    cov = np.empty((ns, ns), order="F")
+    path = np.empty((ns, periods + 1), order="F")
+    L.pydyn_simult2_cov(ns, q, periods, int(bool(pruning)), ghx.ctypes.data, ghu.ctypes.data, hxx.ctypes.data,
+                        huu.ctypes.data, ghxu.ctypes.data, cst.ctypes.data, ys.ctypes.data, y0.ctypes.data, ex.ctypes.data,
+                        int(first), int(last), cov.ctypes.data, path.ctypes.data)
+    return cov, path

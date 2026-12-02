@@ -1,0 +1,34 @@
+// extended path, order 0: statement form, then function form with given shocks and an initial condition, then a model with
+// a purely backward block (ep.periods forced to one)
+var y c k a b;
+varexo e u;
+parameters beta alpha delta rho rhob sigma_e;
+beta = 0.99; alpha = 0.36; delta = 0.025; rho = 0.9; rhob = 0.5;
+model;
+  exp(b)*c^(-1) = beta*exp(b(+1))*c(+1)^(-1)*(alpha*exp(a(+1))*k^(alpha-1) + 1 - delta);
+  y = exp(a)*k(-1)^alpha;
+  k = y - c + (1-delta)*k(-1);
+  a = rho*a(-1) + e;
+  b = rhob*b(-1) + u;
+end;
+initval;
+  a = 0; b = 0; k = 20; c = 2; y = 3;
+end;
+steady;
+shocks;
+  var e; stderr 0.01;
+  var u; stderr 0.02;
+end;
+options_.ep.stochastic.quadrature.nodes = 3;
+extended_path(periods=3, solver_periods=20, order=1, integration=stroud);
+ts1 = Simulated_time_series.data;
+st1 = oo_.extended_path.status;
+extended_path(periods=3, solver_periods=20, order=2, tree=sparse, integration=stroud);
+ts2 = Simulated_time_series.data;
+st2 = oo_.extended_path.status;
+extended_path(periods=3, solver_periods=20, order=2, tree=sparse, integration=tensor_gaussian_quadrature);
+ts3 = Simulated_time_series.data;
+st3 = oo_.extended_path.status;
+extended_path(periods=3, solver_periods=20, order=1, hybrid, integration=unscented);
+ts4 = Simulated_time_series.data;
+st4 = oo_.extended_path.status;

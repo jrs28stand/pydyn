@@ -1,0 +1,5 @@
+fields: endo_index type orig_index orig_lead_lag orig_expr
+size: 1 3
+1: endo_index=6 type=8 orig_index=4 orig_lead_lag=0 orig_expr=[diff(x)]
+2: endo_index=7 type=0 orig_index=[] orig_lead_lag=[] orig_expr=[c(1)]
+3: endo_index=8 type=1 orig_index=3 orig_lead_lag=-1 orig_expr=[k(-1)]
