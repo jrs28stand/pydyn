@@ -546,6 +546,8 @@ def _replay(model, params=None, steady=None, extra_learnt_shocks=(), extra_learn
                     ws.controlled.append(dict(exogenize_id=ie[path["exogenize"]], endogenize_id=ix[path["endogenize"]],
                                               periods=None if dated else list(range(p1, p2 + 1)), value=val, learnt_in=lin,
                                               dated=(p1, p2) if dated else None))
+        elif kind == "shock_paths" and live is not None and not st.get("controlled_paths"):
+            pass              # pydyn.dynare() runs the block itself (results_sp.py: the functions the preprocessor writes)
         elif kind in ("shock_paths", "smoother2histval"):
             raise NotImplementedError(f"{kind} is not implemented in pydyn.perfect_foresight")
         elif _is_setup(st):

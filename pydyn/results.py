@@ -57,6 +57,7 @@ from .results_ident import IdentificationMixin
 from .results_mi import MiMixin
 from .results_ppf import PriorPosteriorFunctionMixin
 from .pruned_ss import PrunedStateSpaceMixin
+from .results_sp import ShockPathsMixin
 from .gfx import Gfx as _Gfx
 from .figures import FiguresMixin
 
@@ -1425,7 +1426,7 @@ class _FunctionsMixin:
 
 
 class Results(_Core, _FunctionsMixin, EstimationMixin, BackwardMixin, ExtendedPathMixin, VarModelMixin, ConditionalForecastMixin, FiguresMixin,
-              NextMixin, IdentificationMixin, MiMixin, PriorPosteriorFunctionMixin, PrunedStateSpaceMixin):
+              NextMixin, IdentificationMixin, MiMixin, PriorPosteriorFunctionMixin, PrunedStateSpaceMixin, ShockPathsMixin):
     """The workspace of a .mod file run by :func:`dynare` (see the module docstring).
 
     Dynare's commands are methods acting on the live workspace: keyword arguments are written into
