@@ -158,6 +158,27 @@ Run with `tools/accept_pydyn.py --jobs 1` then `tools/accept_compare.py`; before
 
 Decisions needed (unchanged): `system('pdflatex')` in the identification files, `homotopy_setup(from_initval_to_endval)` flag, sandbox widening. New: should the `prior` command's `plot`/`table`/`simulate`/`optimize` sub-commands, which have no oo_ effect, stay as a warning, or should they refuse the file?
 
+## Pass rf4: fourth pass over the 40 files still refused
+
+Run with `tools/accept_pydyn.py --jobs 1` then `tools/accept_compare.py`; before-verdicts from `/home/claude/sweep_rf3m`. Reran particle, prior_posterior_function, identification, deterministic_simulations/pfwee and the pruning files: no file in those folders got worse.
+
+### Fixed
+
+| cause | files | before -> after | what was done |
+|---|---|---|---|
+| `prior_function` / `posterior_function`, system priors | `prior_posterior_function/fs2000_prior_posterior_function`, `estimation/system_prior_restriction/Gali_2015`, `examples/estimation/gali_2015` | refused -> partial (3) | port of `execute_prior_posterior_function.m`, `<fname>_prior_restrictions.m` hooks in the estimation objective, `mh_optimal_bandwidth`, `kernel_density_estimate`. Test: `tests/test_ppf_rf4.py`. |
+| Pruned state space | `stochastic_simulations/pruning/{AS_pruned_state_space_red_shock, AnSchorfheide_pruned_state_space, fs2000_pruning}` | refused -> partial (3) | `pruned_SS.pruned_state_space_system` (orders 1 to 3), mex `local_state_space_iteration_2/_3` as builtins (`pydyn/pruned_ss.py`). Test: `tests/test_pruned_ss_rf4.py`. |
+| `shock_paths` in expression form | `deterministic_simulations/ramst_shock_paths_pfwee` | refused -> match | run the `shock_paths_N.m` functions the preprocessor writes (the 7.2 JSON is invalid and lossy). Test: `tests/test_shock_paths_rf4.py`. |
+| Posterior IRFs / moments at order 2; `selected_variables_only` with posterior smoother; identification at posterior parameter sets | `particle/first_spec_MCMC` (now runs), `identification/Ramsey_Example_estimation` (stops only at `system('pdflatex')`) | refused -> wrong (first_spec_MCMC), refused -> refused (later statement) | generalised posterior IRFs, order-2 `moments_varendo`, `posterior_getter` in `Identification`. Test: `tests/test_ident_postmode_rf4.py`. |
+
+### Still refused or wrong
+
+- `particle/first_spec_MCMC` (wrong, probable cause only): each likelihood evaluation draws a 5000-period simulation from the global stream, so the chain depends on the exact stream position. The first draw matches Octave to 9 digits; logpo there differs by 7.8e-4 and the particle likelihood varies by about 7e-4 across neighbouring stream offsets. No offset reproduced Octave's value, so the cause is not proven. Entry in `tools/accept_known.json`.
+- `identification/ident_unit_root`: needs the diffuse filter in the identification likelihood; judged expensive, left refused.
+- `estimation/fs2000` with the posterior smoother: now stops at `copyfile` of Dynare's metropolis files (other work copy).
+- `Ramsey_Example_estimation`: `system('pdflatex')` (user decision).
+- Prior draws from beta, gamma and inverse-gamma priors are not replayable (Octave's unseeded `randg`).
+
 ## F: fix list, sorted by files unblocked per effort
 
 Effort weights for the sort: S 0.5, S-M 1, M 2, M-L 3, L 5 days.
