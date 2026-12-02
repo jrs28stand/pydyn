@@ -152,6 +152,16 @@ class CommandsMixin:
 
     # ------------------------------------------------------------------ stoch_simul
     def st_stoch_simul(self, st):
+        # the preprocessor's StochSimulStatement::writeOutput: "options_.k_order_solver = true;" before the options when the
+        # statement sets k_order_solver or order >= 3 (#844); the flag stays for the later commands (an estimation at order 2
+        # then solves with k_order_pert as well)
+        so = st.get("options") or {}
+        try:
+            o3 = int(float(np.ravel(so.get("order", 0))[0])) >= 3
+        except (TypeError, ValueError):
+            o3 = False
+        if o3 or str(so.get("k_order_solver", "")).lower() in ("true", "1"):
+            self.set_options("k_order_solver", np.bool_(True))
         self._refresh_options(st)
         self.pull()
         self.stoch_simul_run(list(st.get("symbol_list") or []))

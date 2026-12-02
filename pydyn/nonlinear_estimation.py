@@ -273,6 +273,7 @@ class NonlinearEstimation(Estimation):
         self.last_filter = f"nonlinear ({po.filter_algorithm})"
         self.last_result = None
         self.global_rng = None            # the run's Octave generator pair (OctaveRandom); initialization=2 draws from it
+        self.k_order_solver = False       # options_.k_order_solver when the likelihood runs (resol: k_order_pert at order 2)
 
     # ------------------------------------------------------------------ reduced form
     def reduced_form(self, theta) -> nlf.ReducedForm:
@@ -290,7 +291,8 @@ class NonlinearEstimation(Estimation):
             raise _Rejected("parameters are NaN or Inf after the steady-state computation", 20)
         try:
             from .second_order import order2_rules
-            dr = order2_rules(m, ys=np.asarray(ys, float), params=params, pruning=False, loglinear=False,
+            dr = order2_rules(m, solver="korder" if self.k_order_solver else None, ys=np.asarray(ys, float), params=params,
+                              pruning=False, loglinear=False,
                               qz_criterium=self.options["qz_criterium"], Sigma_e=Q)
         except KOrderError as exc:
             code, pen = self._bk_penalty(theta)
@@ -337,7 +339,8 @@ class NonlinearEstimation(Estimation):
         if not np.all(np.isfinite(params)):
             raise _Rejected("parameters are NaN or Inf after the steady-state computation", 20)
         try:
-            dr = order2_rules(m, ys=np.asarray(ys, float), params=params, pruning=False, loglinear=False,
+            dr = order2_rules(m, solver="korder" if self.k_order_solver else None, ys=np.asarray(ys, float), params=params,
+                              pruning=False, loglinear=False,
                               qz_criterium=self.options["qz_criterium"], Sigma_e=Q)
         except KOrderError as exc:
             code, pen = self._bk_penalty(theta)

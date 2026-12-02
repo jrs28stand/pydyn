@@ -330,6 +330,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     from .nonlinear_estimation import NonlinearEstimation
                     est = NonlinearEstimation(m)
                     est.global_rng = self.rng             # nonlinear_filter_initialization=2 draws from the run's stream
+                    est.k_order_solver = self.opt_flag("k_order_solver")   # e.g. left by an earlier stoch_simul(order=3)
                 else:
                     est = Estimation(m)
                 self._refuse_selected_variables(est, mh_replic)
