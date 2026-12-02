@@ -175,8 +175,9 @@ def _replay_for(rel):
     (``<dir>/<test>.replay.txt``, recorded with PYDYN_ACCEPT_RECORD_DIR by tools/accept_octave.py; docs/REPLAY.md); a test without a
     recording runs on numpy's generators as before."""
     import contextlib
+    from accept_overrides import replay_file_for
     d = os.environ.get("PYDYN_ACCEPT_REPLAY_DIR")
-    f = Path(d) / (rel + ".replay.txt") if d else None
+    f = Path(d) / (rel + ".replay.txt") if d else replay_file_for(rel)      # the override list (tools/accept_ref_overrides.json)
     if f is None or not f.is_file():
         return contextlib.nullcontext()
     from pydyn import replay
@@ -284,7 +285,8 @@ def main(argv=None):
         for m in e["test"]:
             if not m.endswith(".mod") or (a.only and not any(o in m for o in a.only)):
                 continue
-            rj = ref / (relid(m) + ".json")
+            from accept_overrides import ref_dir_for
+            rj = ref_dir_for(relid(m), ref) / (relid(m) + ".json")
             if not rj.exists() or (not a.all and json.loads(rj.read_text())["status"] != "ok"):
                 continue
             if (out / (relid(m) + ".json")).exists() and not a.force:

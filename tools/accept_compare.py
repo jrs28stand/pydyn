@@ -574,6 +574,10 @@ def read_log(ref_dir, tid):
 
 
 def compare_one(tid, port_dir, ref_dir, include_heterogeneity=False, scope=(), ref_tex=None):
+    from accept_overrides import ref_dir_for
+    over = ref_dir_for(tid, ref_dir)             # tests with a record-and-replay reference (tools/accept_ref_overrides.json)
+    if Path(over) != Path(ref_dir):
+        ref_dir, ref_tex = Path(over), Path(over)
     ref_json = json.loads((ref_dir / f"{tid}.json").read_text())
     out = {"file": tid, "rows": [], "notes": [], "dynare_status": ref_json["status"], "relaxed": []}
     het = ("heterogeneity" in tid.split("/"))
