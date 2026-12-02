@@ -119,6 +119,27 @@ def have_mex(name=None) -> bool:
     return hasattr(lib, "pydyn_mex_call") and (name is None or name in MEX_FILES)
 
 
+def from_matlab(v):
+    """A value of pydyn's MATLAB interpreter as :func:`mex_call` takes it: structs as dicts (fields that are neither
+    numeric, logical nor structs are left out: Dynare's Fortran MEX files read none of them), logical scalars as
+    ``bool``, numeric arrays as float arrays."""
+    from .matlab import Struct, farr
+    if isinstance(v, Struct):
+        out = {}
+        for k, x in v.items():
+            try:
+                out[k] = from_matlab(x)
+            except Exception:  # noqa: BLE001 - cells, strings, objects: not read by the MEX files
+                continue
+        return out
+    a = np.asarray(v)
+    if a.dtype == bool and a.size == 1:
+        return bool(a.ravel()[0])
+    if a.dtype.kind not in "biuf":
+        raise TypeError("not numeric")
+    return np.asarray(farr(v), float)
+
+
 def mex_call(name, nlhs, *args):
     """Call Dynare 7.2's MEX file ``name`` (one of :data:`MEX_FILES`, compiled from Dynare's own Fortran sources) as
     MATLAB would: ``args`` are numpy arrays (double matrices; 1-d arrays are columns), Python/numpy booleans (logical
@@ -304,7 +325,7 @@ def _solve_raw(lib, model, order, cnt, ys, sigma, params, dr, nnz, rows, cols, v
             return out.reshape((nr.value, nc.value), order="F")
 
         res = {"ys": ys, "order_var": order_var, "state_var": state_var, "order": order, "pruning": bool(pruning),
-               "params": params.copy()}
+               "params": params.copy(), "_counts": dict(cnt)}
         for nm in _NAMES:
             a = get(nm)
             if a is not None:

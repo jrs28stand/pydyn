@@ -209,6 +209,36 @@ class ConditionalForecastMixin:
         self.fig_conditional_forecast(cf, names, None if per is None else int(_num(per)))
 
     # ------------------------------------------------------------------ simult_
+    def _simult_k_order(self, M, o, y0, dr, ex, iorder):
+        """simult_.m's first branch (``iorder > 3 || (iorder == 3 && ~options_.pruning)``): the k_order_simul MEX file on
+        ``y0(dr.order_var,:)``, ``ex_'`` and ``dr.ys(dr.order_var)``, rows put back in declaration order."""
+        from . import korder
+        if int(round(_num(o.get("order", 0)))) != iorder:
+            raise MatlabError("The k_order_simul routine requires the specified approximation order to be consistent with "
+                              "the one used for computing the decision rules")
+        ys = np.asarray(farr(dr["ys"]), float).reshape(-1)
+        if bool(_num(o.get("loglinear", 0))) and not bool(_num(o.get("logged_steady_state", 0))):
+            from .perturbation import log_mask
+            ys = ys.copy()
+            k = log_mask(self.model)
+            ys[k] = np.log(ys[k])
+        ov = np.asarray(farr(dr["order_var"]), float).ravel().astype(int) - 1
+        y0 = np.asarray(farr(y0), float)
+        y0 = y0.reshape(-1, 1) if y0.ndim < 2 else y0
+        drm = korder.from_matlab(dr)
+        drm["ys"] = ys.reshape(-1, 1)
+        args = [float(iorder)] + [float(_num(M[k])) for k in ("nstatic", "npred", "nboth", "nfwrd", "exo_nbr")] + \
+            [y0[ov, :], np.asarray(farr(ex), float).T, ys[ov], drm, bool(_num(o.get("pruning", 0)))]
+        if not korder.have_mex("k_order_simul"):
+            raise Unsupported("simult_ through k_order_simul (rebuild the k-order library with korder/build.sh)", "function")
+        try:
+            y = korder.mex_call("k_order_simul", 1, *args)[0]
+        except korder.MexError as exc:
+            raise MatlabError(str(exc)) from None
+        out = np.empty_like(y)
+        out[ov] = y
+        return out
+
     def _simult_higher(self, M, o, y0, dr, ex, iorder):
         """simult_.m at order 2 (with or without pruning) and order 3 with pruning: the recursions of that file, on the rule's
         matrices as the dr struct holds them (rows in decision-rule order)."""
@@ -282,28 +312,20 @@ class ConditionalForecastMixin:
         return y
 
     def fn_k_order_simul(self, args, nargout):
-        """``y = k_order_simul(order, nstatic, npred, nboth, nfwrd, exo_nbr, y_start, shocks, ys, dr, pruning)`` (the mex-file of
-        Dynare's k-order code): rows in decision-rule order, ``y_start`` and ``ys`` in that order, ``shocks`` is exo_nbr by T; the
-        result has the initial column and one column per shock. Orders 2 and 3."""
+        """``y = k_order_simul(order, nstatic, npred, nboth, nfwrd, exo_nbr, y_start, shocks, ys, dr, pruning)``: Dynare's MEX file
+        (Fortran, mex/sources/k_order_simul, compiled into the k-order library), any order, pruned or not."""
+        from . import korder
         R = _R()
-        if len(args) != 11 or not isinstance(args[9], Struct):
-            raise Unsupported("k_order_simul(order, nstatic, npred, nboth, nfwrd, exo_nbr, y_start, shocks, ys, dr, pruning)",
-                              "function")
-        order = int(_num(args[0]))
-        if order not in (2, 3):
-            raise Unsupported(f"k_order_simul at order {order}: only orders 2 and 3 are available", "function")
-        nst, npd, nbo = (int(_num(args[i])) for i in (1, 2, 3))
-        dr = args[9]
-        ov = np.asarray(farr(dr["order_var"]), float).ravel().astype(int) - 1
-        y0 = np.empty(len(ov))
-        y0[ov] = np.asarray(farr(args[6]), float).ravel()
-        if not np.allclose(np.asarray(farr(args[8]), float).ravel(), np.asarray(farr(dr["ys"]), float).ravel()[ov]):
-            raise Unsupported("k_order_simul with a steady state argument other than dr.ys(dr.order_var)", "function")
-        M = Struct({"nstatic": float(nst), "nspred": float(npd + nbo), "maximum_lag": 1.0, "exo_nbr": float(_num(args[5]))})
-        o = Struct({"pruning": float(bool(_num(args[10]))), "loglinear": 0.0})
-        shocks = np.atleast_2d(np.asarray(farr(args[7]), float))
-        y = self._simult_higher(M, o, y0, dr, shocks.T, order)
-        return [R.mat(y[ov, :])]
+        if not korder.have_mex("k_order_simul"):
+            raise Unsupported("k_order_simul (the k-order library was built without Dynare's Fortran MEX files: "
+                              "rebuild it with korder/build.sh)", "function")
+        try:
+            y = korder.mex_call("k_order_simul", max(nargout, 1), *[korder.from_matlab(a) for a in args])[0]
+        except korder.MexError as exc:
+            raise MatlabError(str(exc)) from None
+        except TypeError:
+            raise MatlabError("k_order_simul: wrong argument types") from None
+        return [R.mat(y)]
 
     def fn_simult_(self, args, nargout):
         """``y_ = simult_(M_, options_, y0, dr, ex_, iorder)`` (matlab/stochastic_solver/simult_.m): first order only."""
@@ -312,11 +334,11 @@ class ConditionalForecastMixin:
             raise Unsupported("simult_(M_, options_, y0, dr, ex_, iorder) needs the structs M_, options_ and dr", "function")
         M, o, dr = args[0], args[1], args[3]
         iorder = int(_num(args[5]))
+        pruning = bool(_num(o.get("pruning", 0)))
+        if iorder > 3 or (iorder == 3 and not pruning):
+            return [R.mat(self._simult_k_order(M, o, args[2], dr, args[4], iorder))]
         if iorder in (2, 3):
             return [R.mat(self._simult_higher(M, o, args[2], args[3], args[4], iorder))]
-        if iorder != 1:
-            raise Unsupported("simult_ at an order above 3 (it goes through the k_order_simul mex-file, which pydyn runs for "
-                              "orders 2 and 3 only)", "function")
         loglin = bool(_num(o.get("loglinear", 0))) and not bool(_num(o.get("logged_steady_state", 0)))
         ex = np.atleast_2d(np.asarray(farr(args[4]), float))
         y0 = np.asarray(farr(args[2]), float)

@@ -7,11 +7,15 @@
 # GNU General Public License as published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version. It is distributed WITHOUT ANY WARRANTY; see the
 # GNU General Public License (file LICENSE) for details.
-"""Simulation and impulse responses from perturbation decision rules (orders 1 to 3).
+"""Simulation and impulse responses from perturbation decision rules (any order).
 
 Ports of Dynare's ``simult_.m`` and ``irf.m``. Decision rules are dicts as returned by
 ``pydyn.k_order`` (or ``FirstOrderSolution.as_dr()``): arrays ``ghx``, ``ghu``, ``ghxx`` ... with
 rows in decision-rule order, plus ``ys``, ``order_var`` and ``state_var``.
+
+As ``simult_.m``: orders 1, 2 and pruned 3 are Dynare's MATLAB recursions (ported); order 3 without pruning and every
+order above 3 (pruned or not) go through Dynare's ``k_order_simul`` MEX file (Fortran, compiled into the k-order
+library), which evaluates the folded tensors ``g_0 ... g_k`` (``pruning_g_*`` with pruning).
 """
 from __future__ import annotations
 
@@ -56,6 +60,14 @@ def simulate_batch(dr, shocks, order=None, pruning=None, y0=None) -> np.ndarray:
     ys_ov, ys_sv = ys[ov], ys[sv]
     pos = {v: i for i, v in enumerate(ov)}
     ipred = np.array([pos[v] for v in sv], int)       # rows of the states in DR order
+
+    if order > 3 or (order == 3 and not pruning):
+        ks = _k_order_simul(dr, shocks, order, pruning, y0)
+        if ks is not None:
+            return ks
+        if order > 3:
+            raise ValueError(f"simulation at order {order} needs the folded tensors g_0 ... g_{order} of the k-order solver "
+                             "(pydyn.k_order) and the k-order library with Dynare's k_order_simul (korder/build.sh)")
 
     from . import _ckernel
     if order in (1, 2) and T > 1 and _ckernel.lib() is not None:     # compiled recursion, bit for bit with the loops below
@@ -117,6 +129,33 @@ def simulate_batch(dr, shocks, order=None, pruning=None, y0=None) -> np.ndarray:
                  + 3 * (_kr(x, xu) @ ghxxuT + _kr(xu, u) @ ghxuuT + x @ ghxssT + u @ ghussT)) / 6)
         out[:, t, ov] = ys_ov + yh
         x = yh[:, ipred]
+    return out
+
+
+def _k_order_simul(dr, shocks, order, pruning, y0):
+    """simult_.m's branch ``iorder > 3 || (iorder == 3 && ~pruning)``: Dynare's ``k_order_simul`` MEX file, once per
+    replication; ``shocks`` is (R, T, n_exo), ``y0`` (R, n_endo) in levels. Returns (R, T, n_endo), or None when ``dr``
+    has no folded tensors (a rule not computed by the k-order solver) or the library lacks the MEX file."""
+    from . import korder
+    pre = "pruning_g_" if pruning else "g_"
+    first = 1 if pruning else 0
+    if not all(isinstance(dr.get(f"{pre}{i}"), np.ndarray) for i in range(first, order + 1)) or \
+            not korder.have_mex("k_order_simul"):
+        return None
+    ov = np.asarray(dr["order_var"], int)
+    ys = np.asarray(dr["ys"], float)
+    cnt = dr.get("_counts")
+    if cnt is None:
+        return None
+    tens = {f"g_{i}": np.asarray(dr[f"{pre}{i}"], float) for i in range(first, order + 1)}
+    drs = {"pruning": tens} if pruning else tens
+    R, T, n = shocks.shape[0], shocks.shape[1], len(ys)
+    out = np.empty((R, T, n))
+    for r in range(R):
+        y = korder.mex_call("k_order_simul", 1, float(order), float(cnt["nstatic"]), float(cnt["npred"]),
+                            float(cnt["nboth"]), float(cnt["nfwrd"]), float(shocks.shape[2]), y0[r][ov],
+                            shocks[r].T, ys[ov], drs, bool(pruning))[0]
+        out[r][:, ov] = y[:, 1:].T
     return out
 
 

@@ -531,8 +531,13 @@ class CommandsMixin:
         gk = [f"g_{i}" for i in range(order + 1) if f"g_{i}" in dr]          # k_order_perturbation's folded tensors
         for k in gk:
             D[k] = R.mat(np.asarray(dr[k], float).reshape(n, -1, order="F"))
+        if gk and self.opt_flag("pruning") and all(f"pruning_g_{i}" in dr for i in range(order + 1)):
+            # k_order_pert.m: dr.pruning = the unfolded tensors g_0 ... g_k of the pruned rule (k_order_perturbation.cc)
+            D["pruning"] = Struct({f"g_{i}": R.mat(np.asarray(dr[f"pruning_g_{i}"], float).reshape(n, -1, order="F"))
+                                   for i in range(order + 1)})
         if order >= 3:
-            self.refuse("oo_.dr", [f"g_{i}" for i in range(4) if f"g_{i}" not in gk] + ["pruning"],
+            self.refuse("oo_.dr", [f"g_{i}" for i in range(order + 1) if f"g_{i}" not in gk]
+                        + ([] if "pruning" in D or not self.opt_flag("pruning") else ["pruning"]),
                         "k_order_perturbation's derivative tensors and pruned state space")
         if m.n_exo_det and not self.opt_flag("k_order_solver") and order <= 2 and not loglin:
             D.update(self._exo_det_rules(dr, order))
@@ -607,8 +612,8 @@ class CommandsMixin:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", category=UserWarning)
             if periods == 0:
-                if order == 3 and not pruning:
-                    return                         # Dynare computes no theoretical moments here
+                if (order == 3 and not pruning) or order > 3:
+                    return                         # stoch_simul.m: no theoretical moments at order 3 unpruned nor above 3
                 mom = theoretical_moments(m, dr, names, **kw)
             else:
                 y = np.asarray(farr(self.oo_["endo_simul"]), float).T

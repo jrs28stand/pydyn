@@ -183,6 +183,9 @@ class PrunedStateSpaceMixin:
         pruning = _num(args[16]) == 1
         if pruning and nargout > 2 or (not pruning and nargout > 1):
             raise MatlabError("local_state_space_iteration_3: wrong number of output arguments")
+        out = self._mex("local_state_space_iteration_3", args, nargout)
+        if out is not None:
+            return out
         a = [np.asarray(farr(v), float) for v in args[:15]]
         a = [v.reshape(-1, 1) if v.ndim < 2 else v for v in a]
         yh, e, ghx, ghu, ghxx, ghuu, ghxu, ghs2, ghxxx, ghuuu, ghxxu, ghxuu, ghxss, ghuss, ss = a
@@ -224,6 +227,28 @@ class PrunedStateSpaceMixin:
             raise MatlabError(f"{who}: cannot find `{name}'")
         return int(round(_num(S[name])))
 
+    def _mex(self, name, args, nargout):
+        """Dynare's Fortran MEX file ``name`` (compiled into the k-order library) on the interpreter's values, or None when the
+        library does not hold it (the Python port below then runs)."""
+        from . import korder
+        if not korder.have_mex(name):
+            return None
+        try:
+            conv = [korder.from_matlab(a) for a in args]
+        except TypeError:
+            return None
+        R = _R()
+        try:
+            out = korder.mex_call(name, max(nargout, 1), *conv)
+        except korder.MexError as exc:
+            raise MatlabError(str(exc)) from None
+
+        def back(v):
+            if isinstance(v, dict):
+                return Struct({k: back(x) for k, x in v.items()})
+            return R.mat(v)
+        return [back(v) for v in out if v is not None]
+
     def fn_folded_to_unfolded_dr(self, args, nargout):
         """``udr = folded_to_unfolded_dr(dr, M_, options_)`` (mex/sources/folded_to_unfolded_dr): the folded tensors ``dr.g_0`` ...
         ``dr.g_order`` of the k-order solver as unfolded ones (``g_d`` has ``nvar^d`` columns, each equal to its folded column;
@@ -232,6 +257,9 @@ class PrunedStateSpaceMixin:
         R = _R()
         if len(args) != 3 or nargout > 1:
             raise MatlabError("folded_to_unfolded_dr: Must have exactly 3 inputs and 1 output")
+        out = self._mex("folded_to_unfolded_dr", args, nargout)
+        if out is not None:
+            return out
         dr, M_, opt = args
         for a, nm in ((dr, "1st argument (dr)"), (M_, "2nd argument (M)"), (opt, "3rd argument (options)")):
             if not isinstance(a, Struct):
@@ -259,6 +287,9 @@ class PrunedStateSpaceMixin:
         R = _R()
         if len(args) != 6 or nargout > 1:
             raise MatlabError("local_state_space_iteration_k: Must have exactly 5 inputs and 1 output")
+        out = self._mex("local_state_space_iteration_k", args, nargout)
+        if out is not None:
+            return out
         yhat, eps, dr, M_, opt, udr = args
         for a, nm in ((dr, "3rd argument (dr)"), (M_, "4th argument (M)"), (opt, "5th argument (options)"),
                       (udr, "6th argument (udr)")):
