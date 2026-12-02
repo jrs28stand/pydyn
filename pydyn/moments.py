@@ -45,6 +45,7 @@ from __future__ import annotations
 import warnings
 from dataclasses import dataclass, field
 
+import math
 import numpy as np
 from scipy import linalg, sparse
 from scipy.sparse.linalg import spsolve
@@ -1129,6 +1130,33 @@ def _me_vd(vd_percent, var, isub, iobs, Hd, nexo):
 
 
 # ------------------------------------------------------------------------------------ simulated moments
+def _oct_sum(x):
+    """Octave's ``sum(x)`` over the rows: a strictly sequential loop (numpy sums a single column pairwise)."""
+    x = np.asarray(x, float)
+    return np.cumsum(x, axis=0)[-1] if len(x) else np.zeros(x.shape[1:])
+
+
+def _oct_mean(x):
+    """``mean.m``: ``sum (x, dim, "double") ./ n``."""
+    return _oct_sum(x) / len(x)
+
+
+def _oct_var(x):
+    """``var.m`` (unweighted): ``sumsq (center (x, dim), dim) / (n - 1)`` with ``center`` = ``x - mean (x)``; ``std`` is its sqrt."""
+    xc = x - _oct_mean(x)
+    return _oct_sum(xc * xc) / (len(x) - 1)
+
+
+def _mean(a):
+    from . import reflapack
+    return _oct_mean(a) if reflapack.exact() else a.mean(axis=0)
+
+
+def _var(a):
+    from . import reflapack
+    return _oct_var(a) if reflapack.exact() else np.var(a, axis=0, ddof=1)
+
+
 def get_filtered_time_series(y, mean, o):
     """``get_filtered_time_series.m`` plus the removal of the band-pass edge rows done by the callers."""
     y = np.asarray(y, float)
@@ -1187,18 +1215,31 @@ def simulated_moments(y, var_names=None, *, ivar=None, drop=None, shocks=None, d
                 shock_mat = np.zeros((nper, H.shape[0]))
                 shock_mat[:, iME] = z.T @ chol_S
                 y_ME = ys[:, isub] + shock_mat[drop:][:, iobs]
-                y_ME = get_filtered_time_series(y_ME, y_ME.mean(axis=0), o)
+                y_ME = get_filtered_time_series(y_ME, _mean(y_ME), o)
                 y_ME_only = shock_mat[drop:][:, iobs]
-                y_ME_only_f = get_filtered_time_series(y_ME_only, y_ME_only.mean(axis=0), o)
-                me = (obs_pos, isub, np.mean(y_ME * y_ME, axis=0), y_ME_only_f)
-    m_ = ys.mean(axis=0)
+                y_ME_only_f = get_filtered_time_series(y_ME_only, _mean(y_ME_only), o)
+                me = (obs_pos, isub, _mean(y_ME * y_ME), y_ME_only_f)
+    from . import reflapack as _rl
+    ex = _rl.exact()          # Octave mode: the operations of disp_moments.m in Octave's order (default path unchanged)
+    if ex:
+        mean_, std_ = _oct_mean, lambda a: np.sqrt(_oct_var(a))
+        gram = lambda a, b: _rl.mtimes(a, b, ta=True, same=a is b)        # a' * b (dsyrk for y' * y)
+    else:
+        mean_, std_ = (lambda a: a.mean(axis=0)), (lambda a: np.std(a, axis=0, ddof=1))
+        gram = lambda a, b: a.T @ b
+    m_ = mean_(ys)
     yf = get_filtered_time_series(ys, m_, o)
-    s2 = np.mean(yf * yf, axis=0)
+    s2 = mean_(yf * yf)
     s = np.sqrt(s2)
-    var = yf.T @ yf / yf.shape[0]
+    var = gram(yf, yf) / yf.shape[0]
     with np.errstate(all="ignore"):
-        skew = np.mean(yf ** 3, axis=0) / s2 ** 1.5
-        kurt = np.mean(yf ** 4, axis=0) / (s2 * s2) - 3.0
+        if ex:   # Octave's .^: x.*x.*x for 3 (checked against Octave 8.4), libm pow for 4 and for 1.5
+            _pw = np.frompyfunc(math.pow, 2, 1)
+            skew = mean_(yf * yf * yf) / _pw(s2, 1.5).astype(float)
+            kurt = mean_(_pw(yf, 4.0).astype(float)) / (s2 * s2) - 3.0
+        else:
+            skew = mean_(yf ** 3) / s2 ** 1.5
+            kurt = mean_(yf ** 4) / (s2 * s2) - 3.0
     zero = np.nonzero(np.abs(s) < 1e-10)[0]
     skew[zero] = np.nan
     kurt[zero] = np.nan
@@ -1209,7 +1250,7 @@ def simulated_moments(y, var_names=None, *, ivar=None, drop=None, shocks=None, d
     corr = None
     if not o["nocorr"]:
         with np.errstate(all="ignore"):
-            corr = (yf.T @ yf / yf.shape[0]) / np.outer(s, s)
+            corr = (gram(yf, yf) / yf.shape[0]) / np.outer(s, s)
         corr[zero, :] = np.nan
         corr[:, zero] = np.nan
     ar = o["ar"]
@@ -1218,7 +1259,10 @@ def simulated_moments(y, var_names=None, *, ivar=None, drop=None, shocks=None, d
     with np.errstate(all="ignore"):
         for i in range(1, ar + 1):
             a1, a0 = yf[ar:], yf[ar - i:T - i]
-            c = a1.T @ a0 / ((T - ar) * np.outer(np.std(a1, axis=0, ddof=1), np.std(a0, axis=0, ddof=1)))
+            if ex:        # y1'*y0 ./ ((n-ar)*std(y1)' * std(y0)): the scalar multiplies the column first
+                c = gram(a1, a0) / (((T - ar) * std_(a1))[:, None] * std_(a0)[None, :])
+            else:
+                c = a1.T @ a0 / ((T - ar) * np.outer(np.std(a1, axis=0, ddof=1), np.std(a0, axis=0, ddof=1)))
             c[zero, :] = np.nan
             c[:, zero] = np.nan
             ac.append(c)
@@ -1237,7 +1281,7 @@ def simulated_moments(y, var_names=None, *, ivar=None, drop=None, shocks=None, d
             vd = res.variance_decomposition
             vdme = vd[isub, :] * (s2[isub] / s2_ME)[:, None]
             with np.errstate(all="ignore"):
-                vdme = np.column_stack([vdme, np.var(y_ME_only_f, axis=0, ddof=1) / s2_ME * 100.0])
+                vdme = np.column_stack([vdme, _var(y_ME_only_f) / s2_ME * 100.0])
             # the index sets below mix endogenous indices and positions in the list, as disp_moments.m does (1-based)
             zero_ME = {int(i) + 1 for i in isub[np.abs(np.sqrt(s2_ME)) < 1e-10]}
             zero_v = {int(i) + 1 for i in zero}
@@ -1284,8 +1328,8 @@ def simulated_variance_decomposition(m, dr, shocks, ivar, drop, o, s2, zero_idx,
         tmp[:, j] = shock_mat[:, j]
         tmp[:, iv] = tmp[:, iv] @ chol_S
         yo = simulate(dr, tmp, order=o["order"], pruning=bool(o["pruning"]), y0=y0)[drop:][:, ivar]
-        yo = get_filtered_time_series(yo, yo.mean(axis=0), o)
-        out[:, j] = np.var(yo, axis=0, ddof=1) / s2 * 100.0
+        yo = get_filtered_time_series(yo, _mean(yo), o)
+        out[:, j] = _var(yo) / s2 * 100.0
     out[zero_idx, :] = np.nan
     return out
 

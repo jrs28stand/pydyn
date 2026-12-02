@@ -35,11 +35,6 @@ def ramsey(tmp_path_factory):
         if f.is_file():
             shutil.copy(f, d)
     mod = d / "Ramsey_Example_estimation.mod"
-    # the .mod file compiles the binder; its Priors loader names eps figures that pdflatex converts through a shell escape,
-    # which pydyn never allows (docs/LATEX.md): the compile check is made on a binder without them in the pdflatex tests below
-    txt = mod.read_text()
-    i = txt.index("[status, cmdout]=system(")
-    mod.write_text(txt[:i])
     pydyn.dynare(mod)
     return d / "Ramsey_Example_estimation"
 
@@ -114,6 +109,33 @@ def test_pdflatex_on_the_binder_runs_with_no_shell_escape(tmp_path):
     import json
     rec = json.dumps(json.loads((tmp_path / "pl" / "pydyn_written_files.json").read_text()))
     assert "pl_TeX_binder.pdf" in rec and "pl_TeX_binder.log" in rec       # the outputs of pdflatex are in the SHA-256 record
+
+
+@pytest.mark.skipif(shutil.which("pdflatex") is None, reason="pdflatex is not installed")
+def test_pdflatex_with_eps_figures_and_no_shell_escape(tmp_path):
+    """The IRF loader \\includegraphics eps figures: with -no-shell-escape epstopdf cannot convert them, so pydyn writes the
+    <name>-eps-converted-to.pdf next to each eps (recorded in the SHA-256 ledger) just before it runs pdflatex."""
+    import json
+    body = ("[status, out] = system('pdflatex -halt-on-error -interaction=nonstopmode pl_TeX_binder.tex');\n"
+            "if status, error('TeX-File did not compile.'); end")
+    (tmp_path / "pl.mod").write_text((MOD % body).replace("irf=0, nograph", "irf=8"))
+    pydyn.dynare(tmp_path / "pl.mod", nograph=False)
+    g = tmp_path / "pl" / "graphs"
+    assert (g / "pl_IRF_e.eps").is_file() and (g / "pl_IRF_e-eps-converted-to.pdf").is_file()
+    assert (tmp_path / "pl_TeX_binder.pdf").stat().st_size > 0
+    rec = json.loads((tmp_path / "pl" / "pydyn_written_files.json").read_text())
+    assert "pl/graphs/pl_IRF_e-eps-converted-to.pdf" in rec
+
+
+def test_eps_converted_pdf_not_written_over_a_foreign_file(tmp_path):
+    from pydyn.gfx import Gfx, Ledger
+    led = Ledger(tmp_path, tmp_path / "led.json")
+    g = Gfx(root=tmp_path, ledger=led)
+    g.figure("a"); g.plot([0, 1], [0, 1]); g.saveas("f", ["eps"])
+    (tmp_path / "f-eps-converted-to.pdf").write_text("mine")
+    with pytest.warns(UserWarning, match="not overwritten"):
+        assert g.write_eps_converted(["f"]) == []
+    assert (tmp_path / "f-eps-converted-to.pdf").read_text() == "mine"
 
 
 @needs_dynare
