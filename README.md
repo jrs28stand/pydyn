@@ -404,7 +404,9 @@ Time for one `set_param` + steady state + first-order solve (CPU, one thread): a
 - The 7.2 preprocessor writes invalid JSON for some statements. The loader repairs `matched_irfs`
   and `estimated_params_bounds`; files using `model_comparison` or `colormap=` still fail to load.
   `shock_paths` blocks with `exogenize`/`endogenize` run as the controlled-paths block; the
-  expression form (`values self.x(-1) + 0.01`, `prev.x`, `learnt_in(...)`) is refused.
+  expression form (`values self.x(-1) + 0.01`, `prev.x`, `learnt_in(...)`) runs through
+  `perfect_foresight_with_expectation_errors_setup` by calling the `shock_paths_N.m` functions
+  the preprocessor writes (the JSON for that form is lossy).
 - The JSON of `homotopy_setup(from_initval_to_endval)` does not record the option, so that form
   is refused rather than guessed.
 
@@ -420,3 +422,15 @@ refer to each other, linear models at second order, and name clashes with tempor
 
 GPL-3.0-or-later (see `LICENSE`). Parts are ported from Dynare; `NOTICE.md` lists which files and
 their upstream terms. This project is not affiliated with the Dynare Team.
+
+## Added in pass rf4
+
+- `prior_function` / `posterior_function` (`execute_prior_posterior_function.m`), system priors
+  (`<fname>_prior_restrictions.m`), `mh_optimal_bandwidth`, `kernel_density_estimate`.
+- `pruned_SS.pruned_state_space_system` (orders 1 to 3; `compute_derivs` refused) and the mex
+  `local_state_space_iteration_2` / `_3` as interpreter builtins.
+- Posterior IRFs (generalised, `irf.m` draw order) and `moments_varendo` (variance, correlation) at
+  order 2 after particle estimation; `selected_variables_only` with the posterior smoother;
+  `identification` with `parameter_set=posterior_mode/mean/median`.
+- Known gap: order-2 particle MCMC chains (`particle/first_spec_MCMC`) do not reproduce Octave's
+  chain, because each likelihood evaluation draws from the global stream (see `tools/accept_known.json`).

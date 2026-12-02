@@ -160,7 +160,21 @@ def _repeated_draws_correction(sorted_draws) -> float:
     return float(np.sum(2 * (j - idx) - 1) / n)
 
 
-def optimal_bandwidth(data, bandwidth=0, kernel_function="gaussian") -> float:
+def repeated_draws_correction_unsorted(draws) -> float:
+    """``correction_for_repeated_draws`` of mh_optimal_bandwidth.m for draws in any order: ``j`` runs from ``i`` while
+    ``draws(j) - draws(i) < 2 eps`` (a negative difference counts as a repeat, as written there)."""
+    d = np.asarray(draws, float).ravel()
+    n = d.size
+    tol = 2 * np.finfo(float).eps
+    total = 0.0
+    for i in range(n):
+        stop = (d[i:] - d[i]) >= tol                  # the first j >= i where the loop ends
+        j = i + (int(np.argmax(stop)) if stop.any() else n - i)
+        total += 2 * (j - i) - 1
+    return total / n
+
+
+def optimal_bandwidth(data, bandwidth=0, kernel_function="gaussian", correction=None) -> float:
     """Bandwidth of the kernel density estimator (``mh_optimal_bandwidth.m``); ``data`` must be sorted.
 
     ``bandwidth=0``: Silverman's rule of thumb; ``-1``: Sheather and Jones plug-in (quadratic cost in
@@ -177,7 +191,7 @@ def optimal_bandwidth(data, bandwidth=0, kernel_function="gaussian") -> float:
         if bandwidth == -2:
             raise NotImplementedError("bandwidth=-2 (local bandwidths) fails in Dynare 7.2 itself and is not ported")
         raise ValueError("bandwidth must be 0 or -1")
-    correction = _repeated_draws_correction(d)
+    correction = _repeated_draws_correction(d) if correction is None else correction
     sigma = np.std(d, ddof=1)
     if bandwidth == 0:
         h = 2 * sigma * (np.sqrt(np.pi) * mu02 / (12 * mu21 ** 2 * n)) ** (1 / 5)

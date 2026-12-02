@@ -61,9 +61,12 @@ class Generated:
     """The MATLAB output of the preprocessor for a model: the lines of ``driver.m`` that describe the sub-models and the
     text of the generated functions."""
 
-    def __init__(self, lines, functions, endo_names, param_names):
+    def __init__(self, lines, functions, endo_names, param_names, shock_paths=None):
         self.lines = lines
         self.functions = functions
+        #: the ``M_.shock_paths`` entries of the driver (``learnt_in``, ``function``, ``contains_date``, ``contains_endval``,
+        #: in the order of the statements) and the text of the functions they call (``shock_paths_<n>.m``)
+        self.shock_paths = shock_paths or []
         self.endo_names = endo_names
         self.param_names = param_names
 
@@ -111,7 +114,14 @@ def run_generator(mod_path, preprocessor=None):
             if f.exists():
                 funcs[fn] = f.read_text(errors="replace")
         endo, par = _driver_names(drv)
-        gen = Generated(lines, funcs, endo, par)
+        sp = []
+        for m_ in re.finditer(r"^M_\.shock_paths = \[M_\.shock_paths; struct\('learnt_in', (.+?), 'evaluation_function', '[^']*\.(\w+)', "
+                              r"'contains_date', (true|false), 'contains_endval', (true|false)\)\];", drv, re.M):
+            f = tmp / ("+" + name) / (m_.group(2) + ".m")
+            sp.append({"learnt_in": m_.group(1), "name": m_.group(2), "contains_date": m_.group(3) == "true",
+                       "contains_endval": m_.group(4) == "true",
+                       "text": f.read_text(errors="replace") if f.exists() else None})
+        gen = Generated(lines, funcs, endo, par, sp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     _CACHE[key] = gen

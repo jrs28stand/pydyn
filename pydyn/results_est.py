@@ -111,18 +111,14 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self.set_oo("SmoothedMeasurementErrors", s)
 
     def _refuse_selected_variables(self, est, mh_replic):
-        """selected_variables_only: the classical smoother (store_smoother_results.m) is reproduced; the posterior smoother's
-        draws (pm3.m on the saved subset) and the covariance arrays of the restricted state space are not."""
+        """selected_variables_only: the classical smoother (store_smoother_results.m) and the posterior smoother's draws (pm3.m
+        on the saved variables, which are the variables of the estimation list) are reproduced; the covariance arrays of the
+        restricted state space are not."""
         R = _R()
         self._mh_eff = mh_replic if est.prior.is_bayesian else 0         # dynare_estimation_init.m: no priors, no Metropolis
         sel = self._selected_variables()
         if sel is None:
             return
-        bayes = bool(np.any(np.asarray(est.prior.shape) > 0))
-        if bayes and (mh_replic > 0 or self.opt_flag("load_mh_file")) and (self.opt_flag("smoother") or self.opt_flag("filtered_vars")
-                                                                 or self.opt("filter_step_ahead")):
-            raise R.ResultsError("estimation: selected_variables_only with the posterior smoother or filtered variables "
-                                 "(the saved-variable subset of the posterior draws) is not supported by pydyn.dynare()")
         if self.opt_flag("smoothed_state_uncertainty"):
             raise R.ResultsError("estimation: selected_variables_only with smoothed_state_uncertainty is not supported by "
                                  "pydyn.dynare() (the covariance arrays of the restricted state space)")
@@ -337,6 +333,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 else:
                     est = Estimation(m)
                 self._refuse_selected_variables(est, mh_replic)
+                self._attach_prior_restrictions(est)
                 self._initial_estimation_checks(est)
                 mc_ = est.options["mode_compute"]
                 mode_file = est.options["mode_file"]
