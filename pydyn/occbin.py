@@ -804,5 +804,9 @@ class Occbin:
             for s in st["surprise_shocks"]:
                 j = m._ix[s["var"]]
                 for v in s["values"]:
-                    out[v["period1"] - 1:v["period2"], j] = m.eval_expr(v["value"])
+                    val = v["evaluated"] if "evaluated" in v else np.array([m.eval_expr(v["value"])])
+                    np_ = v["period2"] - v["period1"] + 1
+                    if val.size not in (1, np_):
+                        raise ValueError(f"shocks(surprise): {s['var']} has {val.size} values for {np_} periods")
+                    out[v["period1"] - 1:v["period2"], j] = val if val.size == np_ else val[0]
         return out

@@ -120,7 +120,7 @@ HONOURED_MATLAB_OPTIONS = {
        for f in _OBC_FIELDS},
     "stack_solve_algo": "perfect_foresight", "solve_algo": "perfect_foresight", "dynatol.f": "perfect_foresight",
     "dynatol.x": "perfect_foresight", "simul.maxit": "perfect_foresight", "lmmcp.TolFun": "perfect_foresight",
-    "solve_tolf": "steady_state", "solve_tolx": "steady_state",
+    "load_results_after_load_mh": "estimation", "solve_tolf": "steady_state", "solve_tolx": "steady_state",
     "qz_criterium": "first_order, moments", "qz_zero_threshold": "first_order", "forecast_replic": "forecast", "instruments": "steady-state files, ramsey",
 }
 #: fields that only select what is printed, plotted or saved, or that the .mod file's own MATLAB code reads back

@@ -17,8 +17,10 @@ condition, collinearity and "weak identification" results that Dynare stores in 
 (:func:`checks`, :func:`checks_via_subsets`).  Matrices have Dynare's layout; indices inside the returned structures are
 Dynare's (1-based, as the MAT-file holds them) where they are stored (``ind_dMOMENTS``...), and 0-based inside the code.
 
-Not ported (refused with NotImplementedError): orders 2 and 3, unit roots (the diffuse filter) and the other cases listed in
-NOTES.md.  ``analytic_derivation_mode`` -1 (finite differences of every Jacobian), -2, 0 and 1 (Kronecker products) are ported.
+Unit roots (``diffuse_filter`` / ``lik_init=3``) are handled as Dynare does at first order: the moments of the non-stationary
+observables are NaN (``lyapunov_symm`` with Schur_u), the spectrum at frequency 0 is the least-squares solution of a singular
+system, the asymptotic Hessian falls back to the simulated moment uncertainty.
+Not ported (refused with NotImplementedError): orders 2 and 3 and the other cases listed in NOTES.md.  ``analytic_derivation_mode`` -1 (finite differences of every Jacobian), -2, 0 and 1 (Kronecker products) are ported.
 """
 from __future__ import annotations
 
@@ -108,6 +110,19 @@ def mldivide(A, B):
     if np.any(np.diag(lu) == 0) or not np.all(np.isfinite(lu)):
         return linalg.lstsq(A, B, cond=EPS / 2, lapack_driver="gelsd")[0]
     return linalg.lu_solve((lu, piv), B)
+
+
+def mldivide_c(A, B):
+    """:func:`mldivide` for a complex ``A`` and a real ``B``."""
+    A = np.asarray(A)
+    if not np.iscomplexobj(A):
+        return mldivide(A, B)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        lu, piv = linalg.lu_factor(A, check_finite=False)
+    if np.any(np.diag(lu) == 0) or not np.all(np.isfinite(lu)):
+        return linalg.lstsq(A, np.asarray(B, complex), cond=EPS / 2, lapack_driver="gelsd")[0]
+    return linalg.lu_solve((lu, piv), np.asarray(B, complex))
 
 
 def minv(A):
@@ -318,7 +333,8 @@ def _lyap(A, Q):
     return linalg.solve_discrete_lyapunov(A, Q)
 
 
-def pruned_first_order(ghx, ghu, Sigma, Yss, indy, nlags, useautocorr, nstatic, nspred, derivs=None, qz_unit=1 - 1e-6):
+def pruned_first_order(ghx, ghu, Sigma, Yss, indy, nlags, useautocorr, nstatic, nspred, derivs=None, qz_unit=1 - 1e-6,
+                       schur_vec_tol=1e-11):
     """First-order part of ``pruned_SS.pruned_state_space_system``: the state space A, B, C, D of the predetermined
     variables and observables, the covariances/autocovariances (correlations with ``useautocorr``) of the observables
     and, with ``derivs`` (a dict with dghx, dghu, dSigma_e, dYss, stderr+corr parameter count ``nsc``), their Jacobians
@@ -328,25 +344,40 @@ def pruned_first_order(ghx, ghu, Sigma, Yss, indy, nlags, useautocorr, nstatic, 
     A, B = ghx[indx, :], ghu[indx, :]
     C, D = ghx[indy, :], ghu[indy, :]
     ev = np.abs(np.linalg.eigvals(A)) if A.size else np.zeros(0)
-    if ev.size and ev.max() >= qz_unit:
-        raise NotImplementedError("identification: unit roots (diffuse filter) are not supported")
+    unit_roots = bool(ev.size and ev.max() >= qz_unit)
     Varinov = Sigma
-    Var_z = _lyap(A, B @ Varinov @ B.T) if A.size else np.zeros((0, 0))
     ny = len(indy)
-    out = {"indx": indx, "indy": indy, "A": A, "B": B, "C": C, "D": D, "Varinov": Varinov}
-    Var_y = C @ Var_z @ C.T + D @ Varinov @ D.T
+    stationary = np.arange(ny)
+    if unit_roots:
+        # lyapunov_symm.m (Schur based, unit roots projected out) and its Schur_u: the observables whose loading on the
+        # unit-root directions is not zero are non-stationary and get NaN moments (pruned_state_space_system.m)
+        from .moments import lyapunov_symm as _dyn_lyap
+        Var_z, Schur_u = _dyn_lyap(A, B @ Varinov @ B.T, 1 + 1e-6, 1e-15)
+        stationary = np.flatnonzero(np.all(np.abs(C @ Schur_u) < schur_vec_tol, axis=1))
+        lyap = lambda Q: _dyn_lyap(A, Q, 1 + 1e-6, 1e-15)[0]               # noqa: E731
+    else:
+        Var_z = _lyap(A, B @ Varinov @ B.T) if A.size else np.zeros((0, 0))
+        lyap = lambda Q: _lyap(A, Q)                                          # noqa: E731
+    st = np.ix_(stationary, stationary)
+    out = {"indx": indx, "indy": indy, "A": A, "B": B, "C": C, "D": D, "Varinov": Varinov, "stationary_vars": stationary}
+    Cs, Ds = C[stationary], D[stationary]                       # stationary_vars (all of them without unit roots)
+    Var_y = np.full((ny, ny), np.nan)
+    Var_y[st] = Cs @ Var_z @ Cs.T + Ds @ Varinov @ Ds.T
     Var_y[np.abs(Var_y) < 1e-12] = 0
     sdy = np.sqrt(np.diag(Var_y))
     sy = np.outer(sdy, sdy)
-    tmp = A @ Var_z @ C.T + B @ Varinov @ D.T
-    Var_yi = np.zeros((ny, ny, nlags))
+    tmp = A @ Var_z @ Cs.T + B @ Varinov @ Ds.T
+    Var_yi = np.full((ny, ny, nlags), np.nan)
     Ai = np.eye(A.shape[0])
     for i in range(nlags):
-        Var_yi[:, :, i] = C @ Ai @ tmp
+        Var_yi[st + (i,)] = Cs @ Ai @ tmp
         Ai = Ai @ A
     out.update(Var_y=Var_y, Var_yi=Var_yi, E_y=Yss[indy].copy())
     if useautocorr:
         out["Corr_yi"] = Var_yi / sy[:, :, None]
+        if unit_roots:
+            out["Corr_yi"] = np.full((ny, ny, nlags), np.nan)
+            out["Corr_yi"][st + (slice(None),)] = Var_yi[st + (slice(None),)] / sy[st][:, :, None]
     if derivs is None:
         return out
     dA, dB = derivs["dghx"][indx, :, :], derivs["dghu"][indx, :, :]
@@ -361,26 +392,32 @@ def pruned_first_order(ghx, ghu, Sigma, Yss, indy, nlags, useautocorr, nstatic, 
         else:
             dOm = dB[:, :, j] @ Varinov @ B.T + B @ Varinov @ dB[:, :, j].T
             Q = dA[:, :, j] @ Var_z @ A.T + A @ Var_z @ dA[:, :, j].T + dOm
-        dVar_z[:, :, j] = _lyap(A, Q)
-    dVar_y = np.zeros((ny, ny, tot))
+        dVar_z[:, :, j] = lyap(Q)
+    sds = sdy[stationary]
+    sys_ = sy[st]
+    dVar_y = np.full((ny, ny, tot), np.nan)
     for j in range(tot):
-        t = (dC[:, :, j] @ Var_z @ C.T + C @ dVar_z[:, :, j] @ C.T + C @ Var_z @ dC[:, :, j].T
-             + dD[:, :, j] @ Varinov @ D.T + D @ dS[:, :, j] @ D.T + D @ Varinov @ dD[:, :, j].T)
+        dCs, dDs = dC[stationary, :, j], dD[stationary, :, j]
+        t = (dCs @ Var_z @ Cs.T + Cs @ dVar_z[:, :, j] @ Cs.T + Cs @ Var_z @ dCs.T
+             + dDs @ Varinov @ Ds.T + Ds @ dS[:, :, j] @ Ds.T + Ds @ Varinov @ dDs.T)
         t[np.abs(t) < 1e-12] = 0
-        dVar_y[:, :, j] = t
-    dVar_yi = np.zeros((ny, ny, nlags, tot))
-    dCorr_yi = np.zeros((ny, ny, nlags, tot)) if useautocorr else None
+        dVar_y[st + (j,)] = t
+    dVar_yi = np.full((ny, ny, nlags, tot), np.nan)
+    dCorr_yi = np.full((ny, ny, nlags, tot), np.nan) if useautocorr else None
+    tmps = tmp
     for j in range(tot):
         Ai = np.eye(A.shape[0])
         dAi = np.zeros_like(A)
-        dtmp = (dA[:, :, j] @ Var_z @ C.T + A @ dVar_z[:, :, j] @ C.T + A @ Var_z @ dC[:, :, j].T
-                + dB[:, :, j] @ Varinov @ D.T + B @ dS[:, :, j] @ D.T + B @ Varinov @ dD[:, :, j].T)
+        dCs, dDs = dC[stationary, :, j], dD[stationary, :, j]
+        dtmp = (dA[:, :, j] @ Var_z @ Cs.T + A @ dVar_z[:, :, j] @ Cs.T + A @ Var_z @ dCs.T
+                + dB[:, :, j] @ Varinov @ Ds.T + B @ dS[:, :, j] @ Ds.T + B @ Varinov @ dDs.T)
         for i in range(nlags):
-            dVar_yi[:, :, i, j] = dC[:, :, j] @ Ai @ tmp + C @ dAi @ tmp + C @ Ai @ dtmp
+            dv = dCs @ Ai @ tmps + Cs @ dAi @ tmps + Cs @ Ai @ dtmp
+            dVar_yi[st + (i, j)] = dv
             if useautocorr:
-                dsy = 0.5 / sdy * np.diag(dVar_y[:, :, j])
-                dsy = np.outer(dsy, sdy) + np.outer(sdy, dsy)
-                dCorr_yi[:, :, i, j] = (dVar_yi[:, :, i, j] * sy - dsy * Var_yi[:, :, i]) / (sy * sy)
+                dsy = 0.5 / sds * np.diag(dVar_y[st + (j,)])
+                dsy = np.outer(dsy, sds) + np.outer(sds, dsy)
+                dCorr_yi[st + (i, j)] = (dv * sys_ - dsy * Var_yi[st + (i,)]) / (sys_ * sys_)
             dAi = dAi @ A + Ai @ dA[:, :, j]
             Ai = Ai @ A
     dE_y = np.zeros((ny, tot))
@@ -517,7 +554,13 @@ def get_jacobians(model, ghx, ghu, ys, pp, Sigma, derivs, indvobs, nstatic, nspr
         chunk = max(1, int(2e6 // max(1, obs_nbr ** 2 * totparam)))
         for a in range(0, nf, chunk):
             z = np.exp(1j * freqs[a:a + chunk])
-            inv = np.linalg.solve(z[:, None, None] * IA - A, np.broadcast_to(IA, (len(z),) + IA.shape))  # (F, nx, nx), M\\I as in Octave
+            Mz = z[:, None, None] * IA - A
+            try:
+                inv = np.linalg.solve(Mz, np.broadcast_to(IA, (len(z),) + IA.shape))  # (F, nx, nx), M\\I as in Octave
+            except np.linalg.LinAlgError:
+                # a unit root: I - A exp(-iw) is singular at w = 0; Octave warns and returns the minimum-norm least-squares
+                # solution (dgelsd) for the exactly singular frequency, the LU solution for the others
+                inv = np.array([mldivide_c(Mz[k], IA) for k in range(len(z))])
             T = D + C @ inv @ B                                           # transfer function (F, obs, nexo)
             Th = np.conj(np.swapaxes(T, 1, 2))
             dOm = np.zeros((len(z), obs_nbr ** 2, totparam), complex)
@@ -807,9 +850,11 @@ def identification_options(raw, totparam_nbr, prior_exist, default_mode=0):
         o["no_identification_moments"] = 0
     if o["gsa_sample_file"] or o["load_ident_files"]:
         raise NotImplementedError("identification: gsa_sample_file and load_ident_files are not supported")
+    if "diffuse_filter" in raw:                    # run.m: options_ident.lik_init = 3 overwrites any other lik_init
+        o["lik_init"] = 3
     o.setdefault("lik_init", 1)
-    if raw.get("diffuse_filter"):
-        raise NotImplementedError("identification: the diffuse filter (unit roots) is not supported")
+    if o["lik_init"] == 3:                         # the diffuse filter is not compatible with analytic derivation
+        o["analytic_derivation"] = 0
     o.setdefault("analytic_derivation", 1)
     o.setdefault("order", 1)
     o["order"] = int(o["order"])

@@ -497,7 +497,7 @@ class Model:
         # parameters and steady-state values an earlier steady/stoch_simul has changed in Dynare
         self._matlab = matlab.ModSession(self, ModelError)
         self._matlab.run(self.statements)
-        if self._n_surprise > 1:
+        if self._n_surprise > 1 and getattr(self, "_surprise_flag_unknown", False):
             warnings.warn("several shocks(surprise) blocks: they are merged; Dynare's 'overwrite' "
                           "option is not visible in the preprocessor output")
         if self.unhandled_statements:
@@ -607,21 +607,34 @@ class Model:
     def _read_macro_facts(json_dir, mf):
         """Facts of the macro-expanded source that the 7.2 JSON drops (pydyn.preprocessor writes them next to modfile.json):
         ``homotopy_setup(from_initval_to_endval)`` is put on the ``homotopy`` statements as ``from_initval_to_endval`` (None where
-        the source was not available or its homotopy_setup blocks cannot be matched with the JSON's)."""
+        the source was not available or its homotopy_setup blocks cannot be matched with the JSON's), and the ``overwrite`` option
+        of ``shocks(surprise)`` blocks as ``overwrite`` on those statements (left out where it cannot be read)."""
         homs = [st for st in mf.get("statements", []) if st.get("statementName") == "homotopy"]
-        if not homs:
+        sups = [st for st in mf.get("statements", []) if st.get("statementName") == "shocks" and st.get("surprise")]
+        if not homs and not sups:
             return
-        flags = None
+        facts = {}
         f = Path(json_dir) / "pydyn_macro_facts.json"
         if f.is_file():
             try:
-                flags = json.loads(f.read_text()).get("homotopy_setup")
+                facts = json.loads(f.read_text())
             except ValueError:
-                flags = None
+                facts = {}
+        flags = facts.get("homotopy_setup")
         if flags is None or len(flags) != len(homs):
             flags = [None] * len(homs)
         for st, flag in zip(homs, flags):
             st["from_initval_to_endval"] = flag
+        sflags = facts.get("shocks_surprise")
+        if sflags is not None and len(sflags) == len(sups):
+            for st, flag in zip(sups, sflags):
+                st["overwrite"] = bool(flag)
+
+    def _surprise_value(self, text):
+        try:
+            return np.array([self._value(text)], float)
+        except Exception:                                   # a vector (or anything the MATLAB interpreter evaluates)
+            return np.atleast_1d(np.asarray(self._matlab.eval_value(text, vector=True), float))
 
     def _exec_statement(self, st):
         """One Dynare statement of the .mod file."""
@@ -651,7 +664,17 @@ class Model:
                     self.initval[d["name"]] = self._oo[d["name"]] = stored[d["name"]] = self.eval_expr(d["value"])
                     self._matlab.oo_written.add(d["name"])
         elif kind == "shocks" and st.get("surprise"):
+            # ShocksSurpriseStatement::writeOutput: ``M_.surprise_shocks = [ ... ]`` with overwrite, else the old ones are kept
+            if "overwrite" not in st:
+                self._surprise_flag_unknown = True
+            if st.get("overwrite"):
+                self.options["shock_paths"] = []
+                self._n_surprise = 0
             self._n_surprise += 1
+            # the values are expressions evaluated now (the driver writes ``'value', <expr>`` into M_.surprise_shocks): a workspace
+            # vector such as ``values (shockssequence)`` is read at this statement, not when the simulation runs
+            st = {**st, "surprise_shocks": [{**sh, "values": [
+                {**v, "evaluated": self._surprise_value(v["value"])} for v in sh["values"]]} for sh in st["surprise_shocks"]]}
             self.options.setdefault("shock_paths", []).append(st)
         elif kind == "shocks" and "learnt_in" in st:
             pass                                   # shocks(learnt_in=...): news for perfect_foresight, not Sigma_e

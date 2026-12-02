@@ -73,6 +73,20 @@ def homotopy_setup_flags(expanded: str) -> list[bool]:
     return flags
 
 
+def shocks_surprise_flags(expanded: str) -> list[bool]:
+    """``overwrite`` of each ``shocks(surprise ...)`` block of the macro-expanded source, in file order (Dynare 7.2's JSON has
+    ``{"statementName": "shocks", "surprise": true, "surprise_shocks": [...]}`` without it, while the generated driver writes
+    ``M_.surprise_shocks = [ ... ]`` for ``overwrite`` and ``M_.surprise_shocks = [ M_.surprise_shocks; ... ]`` otherwise)."""
+    txt = _blank_comments_and_strings(expanded)
+    txt = re.sub(r"\.\.\.[^\n]*\n", " ", txt)
+    flags = []
+    for m in re.finditer(r"(?<![\w.])shocks\b\s*\(([^)]*)\)\s*;", txt):
+        opts = [o.strip() for o in m.group(1).split(",") if o.strip()]
+        if "surprise" in opts:
+            flags.append("overwrite" in opts)
+    return flags
+
+
 def find_preprocessor(explicit: str | None = None) -> str:
     for cand in (explicit, os.environ.get("DYNARE_PREPROCESSOR"), shutil.which("dynare-preprocessor")):
         if cand and Path(cand).exists():
@@ -102,6 +116,7 @@ def run_preprocessor(mod_file: str | os.PathLike, preprocessor: str | None = Non
     out = mod_file.parent / mod_file.stem / "model" / "json"
     if not (out / "modfile.json").exists():
         raise RuntimeError(f"no JSON output in {out}")
-    facts = {"homotopy_setup": homotopy_setup_flags(expanded) if expanded is not None else None}
+    facts = {"homotopy_setup": homotopy_setup_flags(expanded) if expanded is not None else None,
+             "shocks_surprise": shocks_surprise_flags(expanded) if expanded is not None else None}
     (out / MACRO_FACTS_FILE).write_text(json.dumps(facts))
     return out

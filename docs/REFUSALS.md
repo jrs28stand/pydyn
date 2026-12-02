@@ -525,3 +525,29 @@ Run with `tools/accept_pydyn.py --out /home/claude/sweep_port --force` on `estim
 - Info codes of the prior draws are approximations in two cases (NaN Jacobian; exit code 19 of a steady-state file is not told from the others).
 
 Decisions needed: (1) the comparer's absolute tolerance of 1e-10 swallows imaginary parts below it; (2) whether the acceptance reference of the prior files should be regenerated with the Octave recording hook (`tools/replay_octave`); (3) `solve_algo=2` with `block`/`bytecode` is run as the non-block algorithm.
+
+## Pass rf6: OccBin smoothers and estimation, old RANLIB generators, ident_unit_root, bayestopt_, pfwee struct arrays
+
+Run with `tools/accept_pydyn.py --out /home/claude/sweep_obc --jobs 1 --force --only occbin/ identification/ estimation/ deterministic_simulations/`, compared with `tools/accept_compare.py --scope tools/accept_scope_pydyn.json`; before-verdicts from `/home/claude/sweep_portm/_verdicts.json`.
+
+### Fixed
+
+| item | files | before -> after | what was done |
+|---|---|---|---|
+| OccBin smoother in `calib_smoother`; `shocks(surprise, overwrite)` | `occbin/model_irrcap_twoconstraints/dynrbc`, `dynrbc_0_std_shocks`; `occbin/borrcon/borrcon`, `borrcon_0_std_shocks` | refused -> match (dynrbc pair), partial -> match (borrcon pair) | `occbin.DSGE_smoother` (linear smoother, piecewise Kalman smoother with regime iterations, conditional smoother, fallbacks) into `oo_.occbin.smoother`/`linear_smoother`; regime histories are struct arrays. The 7.2 JSON drops `overwrite`; the flag is read from the `savemacro=` source of the same preprocessor run (as for `homotopy_setup`). Tests: `tests/test_occbin_smoother_rf6.py`. |
+| estimation of OccBin models (piecewise Kalman and inversion-filter smoothers/likelihood) | `occbin/filter/NKM_non_restrict_state_space`, `NKM_0_std_shocks` | refused -> match | `OccbinEstimation` behind `estimation(...)`; `dynare_estimation_init`'s deletion of earlier `shocks(surprise)` blocks is replicated. The data file is MATLAB v7.3. |
+| `calib_smoother` with the inversion filter and `smoother_redux` | `occbin/filter/NKM_calib_smoother` | refused -> match | `evaluate_smoother.m` does not assign `oo_.occbin.smoother.regime_history` (it keeps the first call's 111 entries) and sets `error_flag`; the linear smoother under `smoother_redux` has `alphahat0` zero for static variables and a full-state `state_uncertainty0` with rows/columns zeroed only for the "ilagged" static variables; the main smoother's uncertainty is the restricted block embedded in zeros. |
+| Octave's old RANLIB generators | none by itself (needed by the NKM files, which call `randn('seed',1)`) | | float32 L'Ecuyer combined generator, Ahrens-Dieter `snorm`, seed from the IEEE bit halves, global old/new switch cleared by `'state'`; checked bit for bit against `octave-cli` (`reference/rf6/old_generators_octave.txt`). Test: `tests/test_old_generators_rf6.py`. |
+| MATLAB v7.3 (HDF5) files without h5py | NKM data file; `load` | | `pydyn/mat73.py`: contiguous numeric datasets only; chunked or filtered layouts are refused with a message. The install of h5py was denied in this environment. |
+| diffuse filter in `identification` | `identification/ident_unit_root` | refused -> match | |
+| `bayestopt_` in full, `save` of `oo_`/`M_`/`options_` with `-append` and subfolders, `load_results_after_load_mh` | `estimation/fs2000` (now stops later, see below) | refused -> refused further on | `set_prior.m` and `dynare_estimation_init.m` fields. |
+| `oo_.pfwee.controlled_paths_by_period` | `pfwee_learnt_in*` and the 8 similar files | partial -> match | periods x periods struct array of Dynare 7.2. |
+
+### Still refused or not comparable
+
+- `estimation/fs2000`: stops at `prior_posterior_statistics('prior', dataset_, ...)`; Dynare's prior draws use Octave's unseeded `randg`.
+- OccBin smoother options not ported (refused with a message): `filtered_vars`/`filter_step_ahead`, `filter_covariance`, `observation_trends`, `heteroskedastic_filter`, the diffuse filter.
+- `occbin/filter/NKM` and `occbin/ppf/swpkfppf`: Dynare itself timed out in the reference run.
+- `smoother_redux` with a diffuse phase, `filter_decomposition`, `heteroskedastic_filter` or correlated measurement errors and static variables outside the restricted state space stays an error.
+
+Decisions needed: (1) `fs2000`'s prior statistics (replay recording as in rf5, or leave); (2) `deltaM` is stored as a row here and as a column in Dynare (pre-existing); (3) `load_results_after_load_mh` recomputes and restores; (4) the v7.3 reader's limits.

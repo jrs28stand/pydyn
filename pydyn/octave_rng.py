@@ -45,6 +45,9 @@ on ``randperm`` interleaved with ``rand``/``randn`` (tests/test_samplers.py) and
 reference/r_octave_rng.m (tests/test_nonlinear_estimation.py). :class:`OctaveRandom` emulates only integer seeds
 0 <= s < 2^32 - 1; a 625-element state vector as returned by ``rand('state')`` (Dynare's
 ``record.InitialSeeds``/``LastSeeds``) can also be set.
+
+:class:`OldRanlib` is Octave's *old* generators (RANLIB: L'Ecuyer's combined multiplicative generator and the
+Ahrens-Dieter FL normal method, all in single precision), which ``rand('seed', s)``/``randn('seed', s)`` switch on.
 """
 from __future__ import annotations
 
@@ -52,7 +55,7 @@ import math
 
 import numpy as np
 
-__all__ = ["OctaveRandom", "NumpyRandom", "ArrayRandom", "MTStream", "dynare_chain_seeds", "init_by_array",
+__all__ = ["OldRanlib", "OctaveRandom", "NumpyRandom", "ArrayRandom", "MTStream", "dynare_chain_seeds", "init_by_array",
            "OctaveRandomStream", "NumpyRandomStream", "ReplayStream", "make_stream"]
 
 _M32 = 0xFFFFFFFF
@@ -313,6 +316,8 @@ class OctaveRandom:
     def __init__(self, seed=0, state_u=None, state_n=None):
         self.u = MTStream(seed, state_u)
         self.n = MTStream(seed, state_n)
+        self.old = False                  # rand('seed', s) switches every distribution to the old generators
+        self.rl = OldRanlib()
 
     @staticmethod
     def _fill(shape, stream_vec, scalar):
@@ -464,3 +469,188 @@ def make_stream(spec, seed=0):
     if hasattr(spec, "randn") and hasattr(spec, "rand"):
         return spec
     raise ValueError(f"unknown random stream {spec!r}: use 'octave', 'numpy', a stream or a factory")
+
+
+# ---- Octave's old generators (liboctave/external/ranlib: ignlgi.f, ranf.f, snorm.f, genunf.f, gennor.f, setsd.f,
+# getsd.f, wrap.f; liboctave/numeric/oct-rand.cc do_seed).  Everything the Fortran does in REAL*4 is rounded to
+# single precision after each operation (a double operation on two singles, rounded once, is the single result).
+
+_f32 = np.float32
+
+
+def _r(x):
+    return float(_f32(x))
+
+
+def _tab(s):
+    return [_r(float(v)) for v in s.split()]
+
+
+_SN_A = _tab("0.0 .3917609E-1 .7841241E-1 .1177699 .1573107 .1970991 .2372021 .2776904 .3186394 .3601299 .4022501 "
+             ".4450965 .4887764 .5334097 .5791322 .6260990 .6744898 .7245144 .7764218 .8305109 .8871466 .9467818 "
+             "1.009990 1.077516 1.150349 1.229859 1.318011 1.417797 1.534121 1.675940 1.862732 2.153875")
+_SN_D = _tab("0.0 0.0 0.0 0.0 0.0 .2636843 .2425085 .2255674 .2116342 .1999243 .1899108 .1812252 .1736014 .1668419 "
+             ".1607967 .1553497 .1504094 .1459026 .1417700 .1379632 .1344418 .1311722 .1281260 .1252791 .1226109 "
+             ".1201036 .1177417 .1155119 .1134023 .1114027 .1095039")
+_SN_T = _tab(".7673828E-3 .2306870E-2 .3860618E-2 .5438454E-2 .7050699E-2 .8708396E-2 .1042357E-1 .1220953E-1 "
+             ".1408125E-1 .1605579E-1 .1815290E-1 .2039573E-1 .2281177E-1 .2543407E-1 .2830296E-1 .3146822E-1 "
+             ".3499233E-1 .3895483E-1 .4345878E-1 .4864035E-1 .5468334E-1 .6184222E-1 .7047983E-1 .8113195E-1 "
+             ".9462444E-1 .1123001 .1364980 .1716886 .2276241 .3304980 .5847031")
+_SN_H = _tab(".3920617E-1 .3932705E-1 .3950999E-1 .3975703E-1 .4007093E-1 .4045533E-1 .4091481E-1 .4145507E-1 "
+             ".4208311E-1 .4280748E-1 .4363863E-1 .4458932E-1 .4567523E-1 .4691571E-1 .4833487E-1 .4996298E-1 "
+             ".5183859E-1 .5401138E-1 .5654656E-1 .5953130E-1 .6308489E-1 .6737503E-1 .7264544E-1 .7926471E-1 "
+             ".8781922E-1 .9930398E-1 .1155599 .1404344 .1836142 .2790016 .7010474")
+assert (len(_SN_A), len(_SN_D), len(_SN_T), len(_SN_H)) == (32, 31, 31, 31)
+_RANF_SCALE = _r(4.656613057e-10)
+_M1, _M2, _A1, _A2 = 2147483563, 2147483399, 40014, 40692
+
+
+def _fit_range(i, lo, hi):
+    """oct-rand.cc force_to_fit_range."""
+    i = abs(i)
+    if i < lo:
+        i = lo
+    elif i > hi:
+        i = i % hi
+    return i
+
+
+class OldRanlib:
+    """RANLIB as Octave links it: 32 generators, each with a current seed (two integers); ``setcgn`` selects
+    the current one (Octave selects the generator of the distribution: uniform 1, normal 2).  A generator that
+    nothing has seeded holds a clock-based seed in Octave, so drawing from it is refused (``seeded`` is False)."""
+
+    UNIFORM, NORMAL = 1, 2
+
+    def __init__(self):
+        self.cur = self.UNIFORM
+        self.seed = {}                    # generator -> [cg1, cg2]
+
+    def setcgn(self, g):
+        self.cur = g
+
+    def seeded(self):
+        return self.cur in self.seed
+
+    def setsd(self, i0, i1):
+        self.seed[self.cur] = [i0, i1]
+
+    def seed_from_double(self, d):
+        """oct-rand.cc rand::do_seed(double) on a little-endian machine, then setsd on the current generator."""
+        import struct
+        lo, hi = struct.unpack("<ii", struct.pack("<d", float(d)))
+        self.setsd(_fit_range(lo, 1, _M1), _fit_range(hi, 1, _M2))
+
+    def getsd_double(self):
+        import struct
+        s1, s2 = self.seed[self.cur]
+        return struct.unpack("<d", struct.pack("<ii", s1, s2))[0]
+
+    def ignlgi(self):
+        sd = self.seed[self.cur]
+        s1, s2 = sd
+        k = s1 // 53668
+        s1 = _A1 * (s1 - k * 53668) - k * 12211
+        if s1 < 0:
+            s1 += _M1
+        k = s2 // 52774
+        s2 = _A2 * (s2 - k * 52774) - k * 3791
+        if s2 < 0:
+            s2 += _M2
+        sd[0], sd[1] = s1, s2
+        z = s1 - s2
+        if z < 1:
+            z += _M1 - 1
+        return z
+
+    def ranf(self):
+        return _r(_r(self.ignlgi()) * _RANF_SCALE)
+
+    def snorm(self):
+        """snorm.f (Ahrens and Dieter's FL method), with its GO TO structure."""
+        a, d, t, h = _SN_A, _SN_D, _SN_T, _SN_H
+        ranf = self.ranf
+        u = ranf()
+        s = 0.0
+        if u > 0.5:
+            s = 1.0
+        u = _r(_r(u + u) - s)
+        u = _r(32.0 * u)
+        i = int(u)
+        if i == 32:
+            i = 31
+        w = aa = tt = ustar = 0.0
+        pc = 100 if i == 0 else 30
+        while True:
+            if pc == 30:
+                ustar = _r(u - float(i))
+                aa = a[i - 1]
+                pc = 40
+            elif pc == 40:
+                if ustar <= t[i - 1]:
+                    pc = 60
+                else:
+                    w = _r(_r(ustar - t[i - 1]) * h[i - 1])
+                    pc = 50
+            elif pc == 50:
+                y = _r(aa + w)
+                return -y if s == 1.0 else y
+            elif pc == 60:
+                u = ranf()
+                w = _r(u * _r(a[i] - aa))
+                tt = _r(_r(_r(0.5 * w) + aa) * w)
+                pc = 80
+            elif pc == 70:
+                tt = u
+                ustar = ranf()
+                pc = 80
+            elif pc == 80:
+                if ustar > tt:
+                    pc = 50
+                else:
+                    u = ranf()
+                    if ustar >= u:
+                        pc = 70
+                    else:
+                        ustar = ranf()
+                        pc = 40
+            elif pc == 100:
+                i = 6
+                aa = a[31]
+                pc = 120
+            elif pc == 110:
+                aa = _r(aa + d[i - 1])
+                i += 1
+                pc = 120
+            elif pc == 120:
+                u = _r(u + u)
+                pc = 110 if u < 1.0 else 130
+            elif pc == 130:
+                u = _r(u - 1.0)
+                pc = 140
+            elif pc == 140:
+                w = _r(u * d[i - 1])
+                tt = _r(_r(_r(0.5 * w) + aa) * w)
+                pc = 160
+            elif pc == 150:
+                tt = u
+                pc = 160
+            elif pc == 160:
+                ustar = ranf()
+                if ustar > tt:
+                    pc = 50
+                else:
+                    u = ranf()
+                    if ustar >= u:
+                        pc = 150
+                    else:
+                        u = ranf()
+                        pc = 140
+
+    def uniforms(self, n):
+        """dgenunf(0, 1): genunf = low + (high - low) * ranf() in single precision, returned as double."""
+        return np.array([self.ranf() for _ in range(n)], float)
+
+    def normals(self, n):
+        """dgennor(0, 1): sd * snorm() + av in single precision."""
+        return np.array([self.snorm() for _ in range(n)], float)

@@ -225,7 +225,7 @@ def data_start_date(path, base_dir=None, xls=(None, None)):
         m = re.search(r"""^\s*INIT__\s*=\s*['"]([^'"]+)['"]""", p.read_text(errors="replace"), re.M)
         return Date.parse(m.group(1)) if m else None
     if ext == ".mat":
-        from scipy.io import loadmat
+        from .mat73 import loadmat_any as loadmat
         mat = loadmat(str(p), squeeze_me=True)
         v = mat.get("INIT__")
         return Date.parse(str(v)) if v is not None and Date.is_date(str(v)) else None
@@ -242,7 +242,7 @@ def _dseries_default_start(path, base_dir=None):
     if ext == ".m":
         return None if re.search(r"^\s*(FREQ__|INIT__)\s*=", p.read_text(errors="replace"), re.M) else Date.parse("1Y")
     if ext == ".mat":
-        from scipy.io import loadmat
+        from .mat73 import loadmat_any as loadmat
         mat = loadmat(str(p), squeeze_me=True)
         return None if ("FREQ__" in mat or "INIT__" in mat) else Date.parse("1Y")
     return None

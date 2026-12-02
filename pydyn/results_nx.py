@@ -48,8 +48,40 @@ class NextMixin(PacEstimateMixin, ForecastDecompMixin):
         from scipy.io import savemat
         if getattr(self, "nosave", False):
             return
-        R = _R()
         omitted = []
+        data = {}
+        for name, v in (("oo_", self.oo_), ("M_", self.M_), ("options_", self.options_)):
+            d = self._mat_host_struct(name, v, omitted)
+            if d is None:
+                return
+            data[name] = d
+        if omitted:
+            data["pydyn_omitted"] = np.array(omitted, dtype=object).reshape(-1, 1)
+        base = self.model.json_dir.parents[1]
+        path = base / "Output" / f"{self.model.json_dir.parents[1].name}_results.mat"
+        rec_path = base / self._WRITTEN
+        try:
+            rec = json.loads(rec_path.read_text()) if rec_path.is_file() else {}
+        except (OSError, json.JSONDecodeError):
+            rec = {}
+        key = f"{base.name}/Output/{path.name}"
+        if path.exists():
+            if not (path.is_file() and not path.is_symlink() and rec.get(key) == hashlib.sha256(path.read_bytes()).hexdigest()):
+                return                      # not written by pydyn.dynare(): left alone
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            savemat(str(path), data, do_compression=False, oned_as="column", long_field_names=True)
+        except (OSError, ValueError, TypeError, NotImplementedError):          # a value the MAT writer cannot take: no file
+            path.unlink(missing_ok=True)
+            return
+        rec[key] = hashlib.sha256(path.read_bytes()).hexdigest()
+        rec_path.write_text(json.dumps(rec, indent=0))
+
+    def _mat_host_struct(self, name, v, omitted):
+        """``oo_``, ``M_`` or ``options_`` as a MAT-file struct: values pydyn cannot represent (struct arrays such as M_.aux_vars,
+        unknown values) and top-level fields over ``_RESULTS_MAX_FIELD`` bytes are left out and their paths appended to
+        ``omitted``; None when the whole value cannot be written."""
+        R = _R()
 
         def conv(v, path):
             try:
@@ -73,36 +105,14 @@ class NextMixin(PacEstimateMixin, ForecastDecompMixin):
                 return sum(nbytes(y) for y in x.values())
             return 0
 
-        data = {}
-        for name, v in (("oo_", self.oo_), ("M_", self.M_), ("options_", self.options_)):
-            try:
-                data[name] = conv(v, name)
-            except _Omit:
-                return
-            for k in [k for k, x in data[name].items() if nbytes(x) > self._RESULTS_MAX_FIELD]:     # posterior densities, ...
-                del data[name][k]
-                omitted.append(f"{name}.{k}")
-        if omitted:
-            data["pydyn_omitted"] = np.array(omitted, dtype=object).reshape(-1, 1)
-        base = self.model.json_dir.parents[1]
-        path = base / "Output" / f"{self.model.json_dir.parents[1].name}_results.mat"
-        rec_path = base / self._WRITTEN
         try:
-            rec = json.loads(rec_path.read_text()) if rec_path.is_file() else {}
-        except (OSError, json.JSONDecodeError):
-            rec = {}
-        key = f"{base.name}/Output/{path.name}"
-        if path.exists():
-            if not (path.is_file() and not path.is_symlink() and rec.get(key) == hashlib.sha256(path.read_bytes()).hexdigest()):
-                return                      # not written by pydyn.dynare(): left alone
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            savemat(str(path), data, do_compression=False, oned_as="column", long_field_names=True)
-        except (OSError, ValueError, TypeError, NotImplementedError):          # a value the MAT writer cannot take: no file
-            path.unlink(missing_ok=True)
-            return
-        rec[key] = hashlib.sha256(path.read_bytes()).hexdigest()
-        rec_path.write_text(json.dumps(rec, indent=0))
+            d = conv(v, name)
+        except _Omit:
+            return None
+        for k in [k for k, x in d.items() if nbytes(x) > self._RESULTS_MAX_FIELD]:     # posterior densities, ...
+            del d[k]
+            omitted.append(f"{name}.{k}")
+        return d
 
     def _write_output_mat(self, name, data):
         """A MAT-file Dynare's commands write under ``<name>/Output/`` (e.g. ``<name>_mode.mat``), with the sandbox rule of

@@ -468,6 +468,8 @@ def _to_mat_file(v, name):
         return out
     if isinstance(v, Struct) and not hasattr(v, "get_field"):
         return {k: _to_mat_file(x, name) for k, x in v.items()}
+    if hasattr(v, "as_mat_array"):               # a computed struct array (pydyn.matlab.StructGrid)
+        return v.as_mat_array(lambda x: _to_mat_file(x, name))
     if isinstance(v, Tainted):
         raise Unsupported(f"save: '{name}' is unknown ({v.why})", "tainted")
     if hasattr(v, "as_mat_struct"):              # a dseries is written as a struct (data, name, init, freq): read back as a struct
@@ -1287,12 +1289,17 @@ class _FunctionsMixin:
             raise MatlabError("save: function called with too many outputs")
         if not args or not all(isinstance(a, str) for a in args):
             raise Unsupported("save with computed (non-char) arguments", "file")
-        if any(a.startswith("-") for a in args):
-            raise Unsupported(f"save with options {[a for a in args if a.startswith('-')]}", "file")
+        append = "-append" in args
+        if any(a.startswith("-") and a != "-append" for a in args):
+            raise Unsupported(f"save with options {[a for a in args if a.startswith('-') and a != '-append']}", "file")
+        args = [a for a in args if a != "-append"]
+        if not args:
+            raise Unsupported("save: no file name", "file")
         fname, names = args[0], list(args[1:])
-        if not re.fullmatch(r"[A-Za-z0-9_][\w.-]*", fname) or ".." in fname:
-            raise Unsupported(f"save: {fname!r} is not a plain file name in the .mod file's folder", "file")
-        if "." not in fname:
+        parts = fname.split("/")
+        if not all(re.fullmatch(r"[A-Za-z0-9_][\w.-]*", q) for q in parts) or ".." in fname:
+            raise Unsupported(f"save: {fname!r} is not a plain file name or a relative path below the .mod file's folder", "file")
+        if "." not in parts[-1]:
             fname += ".mat"
         if not fname.endswith(".mat"):
             raise Unsupported(f"save: {fname!r} is not a MAT-file (only .mat files are written)", "file")
@@ -1302,15 +1309,22 @@ class _FunctionsMixin:
         if not names:
             names = [n for n in sc.vars if n not in _HOST_GLOBALS]
         data = {}
+        omitted = []
         for n in names:
             if n in _HOST_GLOBALS:
-                raise Unsupported(f"save of {n}", "file")
+                d = self._mat_host_struct(n, getattr(self, n), omitted)
+                if d is None:
+                    raise Unsupported(f"save of {n}: it holds values pydyn cannot write", "file")
+                data[n] = d
+                continue
             v = sc.vars.get(n)
             if v is None:
                 raise MatlabError(f"save: no such variable '{n}'")
             data[n] = _to_mat_file(v, n)
         base = self.model.json_dir.parents[2]
         path = base / fname
+        if not path.parent.is_dir():
+            raise MatlabError(f"save: unable to open output file '{fname}'")
         rec_path = self.model.json_dir.parents[1] / self._WRITTEN
         try:
             rec = json.loads(rec_path.read_text()) if rec_path.is_file() else {}
@@ -1332,6 +1346,12 @@ class _FunctionsMixin:
                             continue
             if not ok:
                 raise Unsupported(f"save: {fname} exists and was not written by pydyn.dynare(); it is not overwritten", "file")
+        if omitted:
+            data["pydyn_omitted"] = np.array(omitted, dtype=object).reshape(-1, 1)
+        if append and path.exists():                 # save -append: the variables of the file stay, the named ones are replaced
+            from scipy.io import loadmat
+            old = loadmat(str(path), squeeze_me=False, chars_as_strings=True, struct_as_record=True)
+            data = {**{k: v for k, v in old.items() if not k.startswith("__") and k not in data}, **data}
         savemat(str(path), data, do_compression=False, oned_as="column", long_field_names=True)
         rec[fname] = hashlib.sha256(path.read_bytes()).hexdigest()
         rec_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1392,6 +1412,12 @@ class _FunctionsMixin:
             raise MatlabError(f"load: unable to find file {fname}")
         try:
             data = loadmat(str(path), squeeze_me=False, chars_as_strings=True, struct_as_record=True)
+        except NotImplementedError as exc:        # MATLAB v7.3 (HDF5): the numeric variables, read without h5py
+            from .mat73 import read_mat73
+            try:
+                data = read_mat73(path)
+            except Exception:  # noqa: BLE001
+                raise Unsupported(f"load: {path.name} is not a MAT-file that can be read ({exc})", "file") from None
         except Exception as exc:  # noqa: BLE001
             raise Unsupported(f"load: {path.name} is not a MAT-file that can be read ({exc})", "file") from None
         wanted = [k for k in data if not k.startswith("__") and k != "pydyn_omitted" and (len(names) == 1 or k in names[1:])]

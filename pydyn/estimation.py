@@ -558,7 +558,7 @@ def load_data(source, varobs, base_dir=None, xls_sheet=None, xls_range=None) -> 
         elif p.suffix.lower() == ".m":
             table = read_m_data(p)
         elif p.suffix.lower() == ".mat":
-            from scipy.io import loadmat
+            from .mat73 import loadmat_any as loadmat
             table = {k: v for k, v in loadmat(p, squeeze_me=True).items() if not k.startswith("__")}
         else:
             table = _read_csv(p)
