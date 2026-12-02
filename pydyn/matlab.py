@@ -1426,7 +1426,7 @@ COMMAND_WORDS = {"close", "clear", "clc", "hold", "format", "warning", "more", "
                  "addpath", "rmpath", "diary", "echo", "pause", "disp", "dbstop", "profile", "delete",
                  "cd", "clearvars", "pkg", "graphics_toolkit", "drawnow", "grid", "box", "axis", "clf",
                  "dynare", "type", "which", "mex", "import", "syms", "tic", "toc", "legend", "colormap",
-                 "shading", "rng", "beep", "commandwindow", "dbclear", "keyboard", "print", "run", "set_historical_values"}
+                 "shading", "rng", "beep", "commandwindow", "dbclear", "keyboard", "print", "run", "set_historical_values", "prior"}
 _CMD_RE = re.compile(r"^\s*([A-Za-z_]\w*)[ \t]+(?![=(;,]|[-+*/^<>~&|.:]?=|[-+*/^<>&|:](?:\s|$)|\.[*/^\\'])(\S[^;,%]*)(.*)$")
 _NUM_RE = re.compile(r"(?:\d+(?:\.(?![*/^\\'])\d*)?|\.\d+)(?:[eEdD][+-]?\d+)?")
 _ID_RE = re.compile(r"[A-Za-z]\w*")      # MATLAB identifiers start with a letter

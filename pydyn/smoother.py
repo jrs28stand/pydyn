@@ -66,7 +66,7 @@ _DEFAULTS = dict(
     diffuse_kalman_tol=1e-6, qz_criterium=None, filtered_vars=False, filter_step_ahead=None,
     filter_covariance=False, smoothed_state_uncertainty=False, parameter_set="calibration", filter_decomposition=False,
     varobs=None, replicate_dynare_bugs=False, Harvey_scale_factor=10.0, heteroskedastic_filter=False,
-    use_univariate_smoother_if_singularity_is_detected=False, noprint=False,
+    use_univariate_smoother_if_singularity_is_detected=False, noprint=False, smoother_redux=False,
 )
 PARAMETER_SETS = ("calibration", "posterior_mode", "posterior_mean", "posterior_median", "mle_mode",
                   "prior_mode", "prior_mean")
@@ -132,6 +132,9 @@ def _resolve_options(model, user, extra_statements=()):
     if unknown:
         raise TypeError(f"unknown smoother option(s): {sorted(unknown)}")
     opts.update({k: v for k, v in user.items() if v is not None or k in ("nobs", "filter_step_ahead")})
+    # smoother_redux is only taken from the caller (pydyn.dynare passes the live options_.smoother_redux: the option stays on
+    # once a statement has set it, so it cannot be read from the statements of the whole file)
+    opts["smoother_redux"] = bool(user.get("smoother_redux", False))
     opts["first_obs"] = int(_scalar(opts["first_obs"]))
     if opts["nobs"] is not None:
         opts["nobs"] = int(_scalar(opts["nobs"]))
@@ -1415,7 +1418,89 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
         parameter_set=pset, theta=None if theta is None else np.array(theta, float), params=params,
         Sigma_e=Q, me_cov=Hme, solution=sol, raw=loaded, first_obs=first,
     )
+    if opts["smoother_redux"]:
+        _apply_redux(model, res, sol, mf, opts, out)
     return res
+
+
+def _apply_redux(model, res, sol, mf, opts, out):
+    """``options_.smoother_redux`` (``DsgeSmoother.m``, ``missing_DiffuseKalmanSmootherH{1,3}_Z.m``): Dynare then smooths the
+    restricted state space (the observed variables and the predetermined ones, ``dr.restrict_var_list``) and rebuilds the other
+    ("static") variables from it.  The restricted block is the same as in the smoother over all variables (the static variables
+    do not feed back), and so are the static variables that depend on the current state and shocks only (``y = C a + D e``; Dynare's
+    own test checks the equality to 1e-12).  What the reconstruction leaves different, and what this function reproduces:
+
+    * the smoothed period-0 state (``Init_State``) is zero for every static variable (only the restricted block is stored);
+    * the variables that depend on the lagged state beyond the restricted one (``ilagged``: ``|C T - Tstar| > 1e-12``) get no
+      rows or columns in the covariances (``Variance``, ``State_uncertainty``, ``Init_State_uncertainty``, the k-step variances).
+
+    Other cases (a diffuse phase with static variables, ``filter_decomposition``, ``heteroskedastic_filter``, a measurement-error
+    matrix that is not diagonal) leave other fields to Dynare's reconstruction, which is
+    not reproduced: they raise an error."""
+    from .perturbation import dr_ordering
+    n = len(res.endo_names)
+    ov, _sv, cnt = dr_ordering(model.lead_lag_incidence)
+    nst, npred, nboth = cnt["nstatic"], cnt["npred"], cnt["nboth"]
+    inv = np.empty(n, int)
+    inv[ov] = np.arange(n)
+    state_dr = np.arange(nst, nst + npred + nboth)
+    iv = np.union1d(inv[np.asarray(mf, int)], state_dr)
+    static = np.setdiff1d(np.arange(n), iv)
+    if static.size == 0:
+        return                                       # the restricted state space is the whole state vector
+    why = None
+    if res.diffuse_periods:
+        why = "a diffuse phase (the reconstruction of the diffuse periods)"
+    elif opts.get("filter_decomposition"):
+        why = "filter_decomposition"
+    elif opts.get("heteroskedastic_filter"):
+        why = "heteroskedastic_filter"
+    elif np.any(np.abs(res.me_cov - np.diag(np.diag(res.me_cov))) >= 1e-14):
+        why = "correlated measurement errors"
+    if why:
+        raise SmootherError(f"smoother_redux with {why} and static variables outside the restricted state space is not supported "
+                            "(Dynare's reconstruction of that case is not ported)")
+    Gd, Hd = res.G[np.ix_(ov, ov)], res.H[ov]
+    T, Tstar = Gd[np.ix_(iv, iv)], Gd[np.ix_(static, iv)]
+    C = Tstar @ _octave_pinv(T)
+    ilagged = np.any(np.abs(C @ T - Tstar).T > 1e-12, axis=0)
+    # Init_State: only the restricted block is stored, the static variables stay at zero (their steady state in the level)
+    names = res.endo_names
+    gone = ov[static]
+    for i in gone:
+        res.Init_State[names[i]] = res.Init_State[names[i]] - res.init_state[i]
+    res.Init_State_Vector = res.Init_State_Vector.copy()
+    res.Init_State_Vector[gone] -= res.init_state[gone]
+    res.init_state = res.init_state.copy()
+    res.init_state[gone] = 0.0
+    # the variables that depend on the lagged state: no rows or columns in the covariances
+    lag = ov[static[ilagged]]
+    if lag.size:
+        for attr in ("Variance", "State_uncertainty"):
+            a = getattr(res, attr)
+            if a is not None:
+                a = a.copy()
+                a[lag, :, :] = 0.0
+                a[:, lag, :] = 0.0
+                setattr(res, attr, a)
+        if res.Init_State_uncertainty is not None:
+            v0 = res.Init_State_uncertainty.copy()
+            v0[lag, :] = 0.0
+            v0[:, lag] = 0.0
+            res.Init_State_uncertainty = v0
+        if res.FilteredVariablesKStepAheadVariances is not None:
+            kv = res.FilteredVariablesKStepAheadVariances.copy()
+            kv[:, lag, :, :] = 0.0
+            kv[:, :, lag, :] = 0.0
+            res.FilteredVariablesKStepAheadVariances = kv
+
+
+def _octave_pinv(A):
+    """Octave's ``pinv``: SVD, singular values below ``max(size) * max(s) * eps`` dropped."""
+    U, sv, Vt = np.linalg.svd(A, full_matrices=False)
+    tol = max(A.shape) * (sv.max() if sv.size else 0.0) * np.finfo(float).eps
+    keep = sv > tol
+    return (Vt[keep].T / sv[keep]) @ U[:, keep].T
 
 
 # --------------------------------------------------------------------------------- public: decompositions

@@ -200,7 +200,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                res = smooth(m)
+                res = smooth(m, smoother_redux=bool(self.opt_flag("smoother_redux")))
         except (SmootherError, NotImplementedError) as exc:
             raise R.ResultsError(f"calib_smoother: {exc}") from None
         # with an estimated_params block Dynare smooths at its initial values (dynare_estimation_init)
@@ -234,7 +234,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                res = smooth(m)
+                res = smooth(m, smoother_redux=bool(self.opt_flag("smoother_redux")))
         except (SmootherError, NotImplementedError) as exc:
             raise R.ResultsError(f"estimation: smoother: {exc}") from None
         m.params[:] = np.asarray(res.params, float)
@@ -249,7 +249,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
 
     def _refuse_unfaithful_smoother(self):
         R = _R()
-        for key in ("smoother_redux", "occbin.smoother.status"):
+        for key in ("occbin.smoother.status",):
             if self.opt_flag(key):
                 raise R.ResultsError(f"the smoother option {key} is not supported by pydyn.dynare()")
 
@@ -333,6 +333,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 if particle:
                     from .nonlinear_estimation import NonlinearEstimation
                     est = NonlinearEstimation(m)
+                    est.global_rng = self.rng             # nonlinear_filter_initialization=2 draws from the run's stream
                 else:
                     est = Estimation(m)
                 self._refuse_selected_variables(est, mh_replic)
@@ -397,8 +398,27 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self._set_mode(est, mode, mode.x, no_density=bool(mode_file))
             if self.opt_flag("mode_check.status"):
                 self._mode_check(est, mode.x)
+        elif particle and not smc and not mh_prior_start:
+            # dynare_estimation_1.m with a nonlinear filter and mode_compute=0: the smoother branch is for order 1 only, so the
+            # function goes on; the mode is the starting value, without density or Hessian (cova_compute must be off)
+            if est.options.get("cova_compute", True):
+                raise R.ResultsError("estimation: nonlinear filter with mode_compute=0 and cova_compute: Dynare computes "
+                                     "the Hessian of the starting values there; not supported by pydyn.dynare()")
+            ml = bool(np.all(np.asarray(est.prior.shape) == 0))
+            post = R.rstruct("oo_.posterior")
+            opt = R.rstruct("oo_.posterior.optimization")
+            opt["mode"] = R.col(theta)
+            opt["Variance"] = np.zeros((0, 0))
+            opt["log_density"] = np.zeros((0, 0))
+            post["optimization"] = opt
+            self.set_oo("posterior", post)
+            self.set_oo("mle_mode" if ml else "posterior_mode", self._param_tree(est, theta, "oo_." + ("mle_mode" if ml else "posterior_mode")))
+            nm = "mle_std_at_mode" if ml else "posterior_std_at_mode"
+            tree = self._param_tree(est, np.full(len(est.names), np.nan), "oo_." + nm)
+            self.set_oo(nm, tree)
         # dynare_estimation_1.m returns right after the smoother when mode_compute=0 and there is no mode file: no MCMC
-        early = mode is None and not smc and not slice_prior
+        # (order 1 only; the nonlinear filters go on)
+        early = mode is None and not smc and not slice_prior and not particle
         if (mh_replic > 0 or smc) and not early and est.prior.is_bayesian:       # dynare_estimation_1.m: any(pshape>0) && mh_replic
             try:
                 with warnings.catch_warnings():
@@ -474,7 +494,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 try:
                     with warnings.catch_warnings():
                         warnings.simplefilter("ignore")
-                        res = smooth(m, estimation=est, theta=theta)
+                        res = smooth(m, estimation=est, theta=theta, smoother_redux=bool(self.opt_flag("smoother_redux")))
                 except (SmootherError, NotImplementedError) as exc:
                     raise R.ResultsError(f"estimation: smoother: {exc}") from None
                 self._store_smoother(res, bool(self.opt_flag("filtered_vars")) or bool(self.opt("filter_step_ahead")))
@@ -640,7 +660,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 for b in range(B):
-                    smoothers.append(smooth(m, estimation=est, theta=params[b]))
+                    smoothers.append(smooth(m, estimation=est, theta=params[b], smoother_redux=bool(self.opt_flag("smoother_redux"))))
         except (SmootherError, NotImplementedError, ValueError) as exc:
             raise R.ResultsError(f"estimation: posterior smoother: {exc}") from None
         endo, exo, obs = list(m.endo_names), list(m.exo_names), list(m.varobs)
@@ -1071,6 +1091,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         for key, val in ((st or {}).get("options") or {}).items():
             if key in _SMOOTHER_OPTIONS and key not in ("datafile", "parameter_set", "varobs", "noprint"):
                 kw[key] = R.py_value(R.option_value(val))
+        kw["smoother_redux"] = bool(self.opt_flag("smoother_redux"))
         sets = ("calibration", "posterior_mean", "posterior_median", "posterior_mode", "mle_mode") if allow_sets else ("calibration",)
         if ps not in sets:
             raise R.ResultsError(f"{kind}: parameter_set={ps} is not supported by pydyn.dynare() (only "

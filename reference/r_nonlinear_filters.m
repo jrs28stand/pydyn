@@ -4,6 +4,8 @@
 %
 %   NL_PART=lik GLIBC_TUNABLES=glibc.rtld.execstack=2 octave --no-gui --quiet r_nonlinear_filters.m
 %   NL_PART=seeds ...   (SIS likelihood at the initial values for seeds 1..30: distribution check)
+%   NL_PART=init2 ...   (nonlinear_filter_initialization=2: sis with and without particle.pruning at the initial values,
+%                        random generators reset to rand/randn('state', 0) before the call; reduced form's initial variance)
 %   NL_PART=timing ...  (timings with many particles)
 %   NL_PART=simplex ... (Dynare's simplex, mode_compute=8, through dynare_minimize_objective, from the
 %                        initial values: gf (full run and 300 calls) and sis with 200 particles (300 calls))
@@ -181,6 +183,32 @@ if strcmp(part, 'lik')
   end
   save('-mat7-binary', 'nl_rbc_lik.mat', '-struct', 'r');
   printf('saved\n');
+elseif strcmp(part, 'init2')
+  r = struct();
+  for c = {'sis_init2', 'sis_init2_pruning'}
+    o = options_;
+    o.particle.filter_algorithm = 'sis';
+    o.particle.number_of_particles = 1000;
+    o.particle.initialization = 2;
+    o.particle.pruning = strcmp(c{1}, 'sis_init2_pruning');
+    o.particle = check_particle_filter_options(o.particle);
+    rand('state', 0); randn('state', 0);
+    NL_OUT = [];
+    [fval, info] = non_linear_dsge_likelihood(X(:,2), dataset_, dataset_info, o, M_, estim_params_, bayestopt_, bounds, ...
+                                              oo_.dr, oo_.steady_state, oo_.exo_steady_state, oo_.exo_det_steady_state);
+    printf('%s: fval %.12g info %d\n', c{1}, fval, info(1));
+    r.([c{1} '_fval']) = fval; r.([c{1} '_info']) = info(1);
+    r.([c{1} '_lik']) = NL_OUT.lik;
+    r.([c{1} '_P0']) = NL_OUT.ReducedForm.StateVectorVariance;
+    r.([c{1} '_m0']) = NL_OUT.ReducedForm.StateVectorMean;
+    rf = NL_OUT.ReducedForm;
+    rf = rmfield(rf, intersect(fieldnames(rf), {'dr', 'udr'}));
+    r.([c{1} '_rf']) = rf;
+    [s1, s2, cs] = get_dynare_random_generator_state();
+    r.([c{1} '_after_s1']) = s1; r.([c{1} '_after_s2']) = s2;
+  end
+  r.x = X(:,2);
+  save('-mat7-binary', 'nl_rbc_init2.mat', '-struct', 'r');
 elseif strcmp(part, 'seeds')
   patch_seed();
   r = struct();

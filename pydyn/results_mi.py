@@ -192,7 +192,8 @@ class MiMixin:
     def _functions_mi_(self):
         return {f"{self.name}.epilogue_dynamic": self.fn_epilogue_dynamic,
                 "dynare_estimation_init": self.fn_dynare_estimation_init,
-                "initial_estimation_checks": self.fn_initial_estimation_checks}
+                "initial_estimation_checks": self.fn_initial_estimation_checks,
+                "prior": self.fn_prior}
 
     def fn_dynare_estimation_init(self, args, nargout):
         """``[dataset_, dataset_info, xparam1, hh, M_, options_, oo_, estim_params_, bayestopt_, bounds] =
@@ -231,6 +232,70 @@ class MiMixin:
                 DynareObject("hh", why), self.M_, self.options_, self.oo_, DynareObject("estim_params_", _WHY_ESTIM),
                 DynareObject("bayestopt_", why), DynareObject("bounds", why)]
         return outs[:max(nargout, 1)]
+
+    #: sub-commands of ``prior`` and what pydyn does with them: they only display (plot, table, moments) or write the draws and
+    #: moment distributions under ``<fname>/prior`` (simulate, moments(distribution), irfs(distribution), optimize)
+    _PRIOR_WORDS = ("plot", "table", "moments", "simulate", "optimize", "moments(distribution)", "irfs(distribution)")
+
+    def fn_prior(self, args, nargout):
+        """The ``prior`` command (``matlab/cli/prior.m``): ``prior plot table moments simulate optimize moments(distribution)
+        irfs(distribution)``.  What it leaves in the workspace is what ``dynare_estimation_init`` leaves (``oo_.prior``, the
+        state-space fields of ``oo_.dr``, ``options_.varlist``, ``options_.number_of_observed_variables``); the sub-commands
+        themselves only display (plot, table, moments) or write files under ``<fname>/prior`` (prior draws and the moment
+        distributions), which pydyn does not produce: it says so in a warning."""
+        import warnings
+        from .estimation import Estimation, EstimationError
+        R = _R()
+        words = []
+        for a in args:
+            if not isinstance(a, str):
+                raise MatlabError("prior: the arguments are the names of the sub-commands")
+            words.append(a)
+        if not words or words == ["help"]:
+            return []
+        m = self.model
+        if not m.estimated_entries():
+            self.warnings.append("No prior detected!")
+            return []
+        st = {"statementName": "estimation", "options": {}, "symbol_list": []}
+        self._refresh_options(st)
+        self._undo_logged_steady()
+        self._init_filter_options()
+        self.pull()
+        self._estimation_order(st, "estimation")
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                # the priors do not depend on the data (``prior`` runs without a datafile): a placeholder sample builds the object
+                est = Estimation(m, data=np.zeros((2, len(m.varobs)))) if m.varobs else Estimation(m)
+        except (EstimationError, NotImplementedError) as exc:
+            raise R.ResultsError(f"prior: {exc}") from None
+        if not est.prior.is_bayesian:
+            self.warnings.append("No prior detected!")
+            return []
+        me_prior = any((n.startswith("stderr ") and n[7:] not in m.exo_names)
+                       or (n.startswith("corr ") and n[5:].split(",")[0].strip() not in m.exo_names) for n in est.names)
+        if me_prior and not m.varobs:
+            self.warnings.append("Prior detected on measurement erros, but no list of observed variables (varobs is missing)!")
+            return []
+        if not m.varobs:
+            raise MatlabError("VAROBS statement is missing!")                  # dynare_estimation_init.m
+        # dynare_estimation_init(M_.endo_names, M_.fname, 1, ...): the state space of the restricted problem and the prior fields
+        self.set_options("varlist", R.cellstr(list(m.endo_names)))
+        self.set_options("number_of_observed_variables", np.float64(len(m.varobs)))
+        self._mi_state_space(est)
+        self._set_prior(est)
+        self.push()
+        if not any(w in self._PRIOR_WORDS for w in words):
+            raise MatlabError("prior: Unexpected arguments!")
+        files = [w for w in words if w in ("simulate", "optimize", "moments(distribution)", "irfs(distribution)")]
+        if files:
+            self.warnings.append("prior " + " ".join(files) + ": the prior simulation, optimisation and the draws and moment "
+                                 "distributions Dynare saves under <fname>/prior are not produced by pydyn.dynare()")
+        shown = [w for w in words if w in ("plot", "table", "moments")]
+        if shown:
+            self.warnings.append("prior " + " ".join(shown) + ": displayed output only; not produced by pydyn.dynare()")
+        return []
 
     def fn_initial_estimation_checks(self, args, nargout):
         """``oo_ = initial_estimation_checks(objective_function, xparam1, dataset_, dataset_info, M_, estim_params_, options_,
