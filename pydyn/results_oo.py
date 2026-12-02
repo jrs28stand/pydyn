@@ -528,8 +528,11 @@ class CommandsMixin:
         self.refused = {k: v for k, v in self.refused.items() if k[0] != "oo_.dr"}
         if order == 2 and self.opt_flag("k_order_solver"):
             self.refuse("oo_.dr", ["fuu"], "only dyn_second_order_solver.m stores it (k_order_solver=true runs the C++ solver)")
+        gk = [f"g_{i}" for i in range(order + 1) if f"g_{i}" in dr]          # k_order_perturbation's folded tensors
+        for k in gk:
+            D[k] = R.mat(np.asarray(dr[k], float).reshape(n, -1, order="F"))
         if order >= 3:
-            self.refuse("oo_.dr", ["g_0", "g_1", "g_2", "g_3", "pruning"],
+            self.refuse("oo_.dr", [f"g_{i}" for i in range(4) if f"g_{i}" not in gk] + ["pruning"],
                         "k_order_perturbation's derivative tensors and pruned state space")
         if m.n_exo_det and not self.opt_flag("k_order_solver") and order <= 2 and not loglin:
             D.update(self._exo_det_rules(dr, order))
@@ -904,7 +907,7 @@ class CommandsMixin:
                                     endogenize_id=row(d["endogenize_id"] if d else [], True),
                                     values=row(d["values"] if d else []),
                                     learnt_in=row(d["learnt_in"] if d else [])))
-        return _ml.StructGrid((T, T), elems, "oo_.pfwee.controlled_paths_by_period is a struct array")
+        return _ml.StructGrid((T, T), elems)
 
     def pfwee_setup(self):
         R = _R()

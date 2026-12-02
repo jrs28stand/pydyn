@@ -1051,11 +1051,75 @@ class _Stacked:
         return sparse.csc_matrix((v[keep], (gr, gc)), shape=(T * n, T * n))
 
 
+def _solve_peeled(A, b):
+    """``A \\ b`` for a sparse square ``A`` after the elimination of the row singletons (an equation with one unknown left
+    determines it; this cascades along an exogenous process or any recursive chain), then SuperLU on what remains.
+    UMFPACK, behind Octave's ``\\``, removes singletons before it orders the matrix, so that a part of the problem that is
+    trivially decoupled (the auxiliary variables Dynare adds for a lag or lead of an exogenous variable, a chain of equations
+    that follow from the exogenous paths) does not change the arithmetic of the coupled part; SuperLU alone does, which
+    made two formulations of the same model differ by rounding (rbc_det_stack_solve_algo_7_exo_lag/_exo_lead check them
+    against rbc_det to 1e-30)."""
+    n = A.shape[0]
+    Ar = A.tocsr()
+    Ar.sum_duplicates()
+    Ar.eliminate_zeros()
+    Ar.sort_indices()
+    cnt = np.diff(Ar.indptr)
+    if b.ndim != 1 or n < 2 or not (cnt == 1).any():
+        return splu(A.tocsc(), permc_spec=LU_ORDERING).solve(b)
+    ip, ind, dat = Ar.indptr.tolist(), Ar.indices.tolist(), Ar.data.tolist()
+    Ac = Ar.tocsc()
+    cptr, crow = Ac.indptr.tolist(), Ac.indices.tolist()
+    left = cnt.tolist()
+    rdone = bytearray(n)
+    cdone = bytearray(n)
+    x = [0.0] * n
+    bl = b.tolist()
+    todo = [i for i in range(n) if left[i] == 1]
+    peeled = 0
+    while todo:
+        i = todo.pop()
+        if rdone[i] or left[i] != 1:
+            continue
+        acc, piv, jj = bl[i], 0.0, -1
+        for k in range(ip[i], ip[i + 1]):
+            c = ind[k]
+            if cdone[c]:
+                acc -= dat[k] * x[c]
+            else:
+                piv, jj = dat[k], c
+        if jj < 0 or piv == 0.0:
+            continue
+        x[jj] = acc / piv
+        rdone[i] = 1
+        cdone[jj] = 1
+        peeled += 1
+        for k in range(cptr[jj], cptr[jj + 1]):
+            r = crow[k]
+            if not rdone[r]:
+                left[r] -= 1
+                if left[r] == 1:
+                    todo.append(r)
+    if peeled == 0:
+        return splu(A.tocsc(), permc_spec=LU_ORDERING).solve(b)
+    xs = np.array(x)
+    rem_r = np.flatnonzero(np.frombuffer(bytes(rdone), np.uint8) == 0)
+    rem_c = np.flatnonzero(np.frombuffer(bytes(cdone), np.uint8) == 0)
+    if rem_r.size != rem_c.size:
+        return splu(A.tocsc(), permc_spec=LU_ORDERING).solve(b)
+    if rem_r.size:
+        done_c = np.flatnonzero(np.frombuffer(bytes(cdone), np.uint8) == 1)
+        rhs = b[rem_r] - Ar[rem_r][:, done_c] @ xs[done_c]
+        xs[rem_c] = splu(Ar[rem_r][:, rem_c].tocsc(), permc_spec=LU_ORDERING).solve(rhs)
+    return xs
+
+
 def _lu_solve(A, b):
-    """A \\ b with a sparse LU factorisation; non-finite values (singular matrix) are returned as such."""
+    """A \\ b with a sparse LU factorisation (singletons first, as UMFPACK does: see _solve_peeled); non-finite values
+    (singular matrix) are returned as such."""
     try:
         with np.errstate(all="ignore"):
-            return splu(A.tocsc(), permc_spec=LU_ORDERING).solve(b)
+            return _solve_peeled(A, b)
     except (RuntimeError, ValueError):
         return np.full(b.shape, np.nan)
 

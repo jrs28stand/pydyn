@@ -329,14 +329,11 @@ class _PostValue:
         return R.mat(a) if a.ndim >= 2 else R.col(a)
 
 
-class StructArray(Tainted):
-    """A MATLAB struct array held as a list of structs (``items``).  The interpreter does not index struct arrays: MATLAB
-    code that reads one is refused (this is a ``Tainted`` value); Python code reads ``.items``."""
-    __slots__ = ("items",)
-
-    def __init__(self, items, why):
-        super().__init__(why)
-        self.items = list(items)
+def StructArray(items, why=None):
+    """A 1 x n struct array of the structs ``items`` (a scalar struct for one element, as in Octave)."""
+    from .matlab import struct_array
+    items = list(items)
+    return struct_array((1, len(items)), items, list(items[0].keys()) if items else [])
 
 
 def _dynare_parameter_name(est, name):

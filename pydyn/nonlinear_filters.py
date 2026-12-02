@@ -54,7 +54,7 @@ __all__ = ["ReducedForm", "ParticleOptions", "NonlinearFilterError", "local_stat
            "spherical_radial_sigma_points", "reduced_rank_cholesky", "probability2", "neff", "resample",
            "traditional_resampling", "multivariate_smooth_resampling", "univariate_smooth_resampling",
            "sequential_importance_particle_filter", "auxiliary_particle_filter", "conditional_particle_filter",
-           "gaussian_filter", "nonlinear_kalman_filter", "FILTERS", "DYNARE_QUIRKS"]
+           "gaussian_filter", "nonlinear_kalman_filter", "gaussian_mixture_filter", "FILTERS", "DYNARE_QUIRKS"]
 
 #: behaviour of Dynare 7.2 that pydyn reproduces although it looks unintended
 DYNARE_QUIRKS = (
@@ -90,6 +90,8 @@ class ParticleOptions:
     cpf_weights: str = "amisanotristani"    # amisanotristani | murrayjonesparslow
     initialization: int = 1
     initial_state_prior_std: float = 0.1
+    mixture_state_variables: int = 5        # options_.particle.mixture_state_variables (gmf)
+    mixture_structural_shocks: int = 1      # options_.particle.mixture_structural_shocks (gmf)
 
     def must_resample(self, weights, sample_size):
         return ((self.resampling == "generic" and neff(weights) < self.resampling_threshold * sample_size)
@@ -843,9 +845,187 @@ def nonlinear_kalman_filter(rf: ReducedForm, Y, start, opts: ParticleOptions, rn
     return -np.sum(lik[start - 1:]), lik
 
 
+# ====================================================================== Gaussian mixture filter
+def _gm_likelihood(mu, sqrtP, X):
+    """The component densities of ``probability.m`` (``likelihood``, with its 1e-99): ``M x N``."""
+    dim, nov = X.shape
+    M = mu.shape[1]
+    lik = np.zeros((M, nov))
+    normfact = (2 * np.pi) ** (dim / 2)
+    for k in range(M):
+        S = sqrtP[:, :, k]
+        foo = _mldivide(S, X - mu[:, [k]])
+        with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
+            lik[k, :] = np.exp(-0.5 * np.sum(foo * foo, axis=0)) / np.abs(normfact * np.prod(np.diag(S)))
+    return lik + 1e-99
+
+
+def _gm_density(mu, sqrtP, weights, X):
+    """The mixture density ``C`` of ``probability.m``: ``weights * likelihood + 1e-99`` (length N)."""
+    return np.asarray(weights, float).reshape(1, -1) @ _gm_likelihood(mu, sqrtP, X) + 1e-99
+
+
+def gaussian_mixture_densities(obs, MuPrior, SqrtPPrior, WPrior, MuPost, SqrtPPost, WPost, particles, H, rf):
+    """``gaussian_mixture_densities.m``: the incremental weights (prior x likelihood / proposal) of the particles."""
+    prior = _gm_density(MuPrior, SqrtPPrior, WPrior, particles).ravel()
+    proposal = _gm_density(MuPost, SqrtPPost, WPost, particles).ravel()
+    yt = measurement_equations(particles, rf)
+    likelihood = probability2(obs, np.sqrt(H), yt)
+    return likelihood * prior / proposal
+
+
+def gaussian_mixture_filter_bank(rf, obs, mu, sqrtP, weight, ss_mu, ss_sqrtP, ss_weight, os_weight, H, Hc, normfactO, opts):
+    """``gaussian_mixture_filter_bank.m`` (sigma-point proposals only: cubature or unscented)."""
+    mf0, mf1 = rf.mf0, rf.mf1
+    n, p, q = len(mf0), len(mf1), rf.Q.shape[0]
+    pa = opts.proposal_approximation
+    if pa == "cubature":
+        nodes3, w3 = spherical_radial_sigma_points(n + q)
+        wc3 = w3
+    elif pa == "unscented":
+        nodes3, w3, wc3 = unscented_sigma_points(n + q, opts.unscented_alpha, opts.unscented_beta, opts.unscented_kappa)
+    elif pa == "montecarlo":
+        raise NonlinearFilterError("The montecarlo approximation for the proposal is not implemented.")
+    else:
+        raise NonlinearFilterError("This approximation for the proposal is unknown.")
+    eps = ss_sqrtP @ nodes3[:, n:n + q].T + ss_mu.reshape(-1, 1)
+    sv = sqrtP @ nodes3[:, :n].T + mu.reshape(-1, 1)
+    tmp, _ = iterate_law_of_motion(sv, eps, rf)
+    if pa == "cubature":
+        PSM = np.sum(tmp[mf0, :] * w3, axis=1)
+        POM = np.sum(tmp[mf1, :] * w3, axis=1)
+        dState = (tmp[mf0, :] - PSM[:, None]).T * np.sqrt(w3)
+        dObs = (tmp[mf1, :] - POM[:, None]).T * np.sqrt(w3)
+        PSV = dState.T @ dState
+        big = np.vstack([np.hstack([dObs, dState]), np.hstack([Hc, np.zeros((p, n))])])
+        mat = qr2_r(big).T
+        POVSR = mat[:p, :p]
+        COSSR = mat[p:p + n, :p]
+        SVVSR = mat[p:p + n, p:p + n]
+        iPOVSR = np.linalg.inv(POVSR)
+        iPOV = iPOVSR.T @ iPOVSR
+        sqrdet = 1.0 / np.sqrt(_octave_det(iPOV))
+        PE = obs - POM
+        SVM = PSM + COSSR @ iPOVSR @ PE
+    else:
+        PSM = tmp[mf0, :] @ w3
+        POM = tmp[mf1, :] @ w3
+        dState = tmp[mf0, :] - PSM[:, None]
+        dObs = tmp[mf1, :] - POM[:, None]
+        PSV = (dState * wc3) @ dState.T
+        POV = (dObs * wc3) @ dObs.T + H
+        PSOC = (dState * wc3) @ dObs.T
+        sqrdet = np.sqrt(_octave_det(POV))
+        iPOV = np.linalg.inv(POV)
+        PE = obs - POM
+        K = PSOC @ iPOV
+        SVM = PSM + K @ PE
+        SVV = PSV - K @ POV @ K.T
+        SVV = 0.5 * (SVV + SVV.T)
+        SVVSR = reduced_rank_cholesky(SVV).T
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        dlik = np.exp(-0.5 * PE @ iPOV @ PE) / np.abs(normfactO * sqrdet) + 1e-99
+    WPrior = weight * ss_weight
+    return PSM, reduced_rank_cholesky(PSV).T, WPrior, SVM, SVVSR, WPrior * os_weight * dlik
+
+
+def gaussian_mixture_filter(rf: ReducedForm, Y, start, opts: ParticleOptions, rng):
+    """``gaussian_mixture_filter.m`` (``filter_algorithm = gmf``) with the sigma-point (cubature, unscented) approximation of
+    the distribution; the Monte Carlo one (importance sampling and EM fit of the mixture) is not ported."""
+    if opts.pruning:
+        raise NonlinearFilterError("gaussian_mixture_filter: pruning is not yet implemented.")
+    start = 1 if start is None else int(start)
+    da = opts.distribution_approximation
+    if da == "montecarlo":
+        raise NotImplementedError("gaussian_mixture_filter with distribution_approximation=montecarlo (importance sampling "
+                                  "and the EM fit of the mixture) is not implemented")
+    mf0, mf1 = rf.mf0, rf.mf1
+    T = Y.shape[1]
+    n, p, q = len(mf0), len(mf1), rf.Q.shape[0]
+    G = int(opts.mixture_state_variables)
+    if da == "cubature":
+        nodes, weights = spherical_radial_sigma_points(n)
+    elif da == "unscented":
+        nodes, weights, _ = unscented_sigma_points(n, opts.unscented_alpha, opts.unscented_beta, opts.unscented_kappa)
+    elif da == "montecarlo":
+        raise NotImplementedError("gaussian_mixture_filter with distribution_approximation=montecarlo (importance sampling "
+                                  "and the EM fit of the mixture) is not implemented")
+    else:
+        raise NonlinearFilterError("This approximation for the distribution is unknown.")
+    Q = np.atleast_2d(rf.Q)
+    if rf.H is None or np.size(rf.H) == 0:
+        H, Hc = np.zeros((1, 1)), np.zeros((1, 1))
+    else:
+        H = np.atleast_2d(np.asarray(rf.H, float))
+        if np.any(H != np.diag(np.diag(H))):
+            raise NotImplementedError("gaussian_mixture_filter with correlated measurement errors: Dynare takes sqrt(H) "
+                                      "element by element (complex numbers); not reproduced")
+        Hc = reduced_rank_cholesky(H).T
+    Qc = reduced_rank_cholesky(Q).T
+    StateWeights = np.ones(G) / G
+    temp = reduced_rank_cholesky(rf.StateVectorVariance).T
+    StateMu = np.asarray(rf.StateVectorMean, float).reshape(-1, 1) + (np.diag(temp).reshape(-1, 1) * np.arange(-(G - 1) / 2, (G - 1) / 2 + 1)[None, :]) / 10
+    StateSqrtP = np.repeat((temp / np.sqrt(G))[:, :, None], G, axis=2)
+    mix = int(opts.mixture_structural_shocks)
+    if not mix:
+        SSMu = (Qc @ np.zeros((1, q)).T)
+        SSW = np.ones(1)
+        SSSqrt = Qc[:, :, None].copy()
+    else:
+        pa = opts.proposal_approximation
+        if pa == "cubature":
+            nd, w = spherical_radial_sigma_points(q)
+            SSW = np.ones(nd.shape[0]) * w
+        elif pa == "unscented":
+            nd, SSW, _ = unscented_sigma_points(q, opts.unscented_alpha, opts.unscented_beta, opts.unscented_kappa)
+        elif pa == "montecarlo":
+            raise NonlinearFilterError("The montecarlo approximation for the proposal is not implemented.")
+        else:
+            raise NonlinearFilterError("This approximation for the proposal is unknown.")
+        SSMu = Qc @ nd.T
+        SSSqrt = np.stack([Qc if mix == 1 else Qc / np.sqrt(SSW[i]) for i in range(len(SSW))], axis=2)
+    I = len(SSW)
+    Gp = G * I
+    Gs = Gp
+    SampleWeights = np.ones(Gs) / Gs
+    WPrior = np.zeros(Gp)
+    MuPrior = np.zeros((n, Gp))
+    SqrtPPrior = np.zeros((n, n, Gp))
+    WPost = np.zeros(Gs)
+    MuPost = np.zeros((n, Gs))
+    SqrtPPost = np.zeros((n, n, Gs))
+    const_lik = (2 * np.pi) ** (0.5 * p)
+    lik = np.full(T, np.nan)
+    for t in range(T):
+        for i in range(I):
+            for g in range(G):
+                gp = g + i * G
+                (MuPrior[:, gp], SqrtPPrior[:, :, gp], WPrior[gp], MuPost[:, gp], SqrtPPost[:, :, gp], WPost[gp]) = \
+                    gaussian_mixture_filter_bank(rf, Y[:, t], StateMu[:, g], StateSqrtP[:, :, g], StateWeights[g],
+                                                 SSMu[:, i], SSSqrt[:, :, i], SSW[i], 1.0, H, Hc, const_lik, opts)
+        WPrior = WPrior / np.sum(WPrior)
+        WPost = WPost / np.sum(WPost)
+        for i in range(Gs):
+            particles = MuPost[:, [i]] + SqrtPPost[:, :, i] @ nodes.T
+            IW = gaussian_mixture_densities(Y[:, t], MuPrior, SqrtPPrior, WPrior, MuPost, SqrtPPost, WPost, particles, H, rf)
+            SampleWeights[i] = np.sum(WPost[i] * weights * IW)
+        tot = np.sum(SampleWeights)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            lik[t] = np.log(tot)
+        SampleWeights = SampleWeights / tot
+        order = np.argsort(rng.rand(1, Gs).ravel(), kind="stable")[:G]
+        indx = resample(None, SampleWeights, opts, rng)
+        indx = indx[order]
+        StateMu = MuPost[:, indx]
+        StateSqrtP = SqrtPPost[:, :, indx]
+        StateWeights = np.ones(G) / G
+    return -np.sum(lik[start - 1:]), lik
+
+
 #: Dynare's filter_algorithm names
 FILTERS = {"sis": sequential_importance_particle_filter, "apf": auxiliary_particle_filter,
-           "cpf": conditional_particle_filter, "gf": gaussian_filter, "nlkf": nonlinear_kalman_filter}
+           "cpf": conditional_particle_filter, "gf": gaussian_filter, "nlkf": nonlinear_kalman_filter,
+           "gmf": gaussian_mixture_filter}
 
 
 def warn_mex_pruning(q, n):

@@ -12,7 +12,7 @@ from __future__ import annotations
 import numpy as np
 
 from .matlab import Cell, Struct, Tainted
-from .matlab import _F
+from .matlab import _F, struct_array
 from .perturbation import dr_ordering
 from .results import cellstr, col, empty, mat, row
 
@@ -33,6 +33,20 @@ KNOWN_UNSUPPORTED = {
     "parameter_used_with_lead_lag", "xref", "orig_eq_nbr", "equations_tags", "pac", "var", "var_expectation",
     "trend_component", "occbin", "exo_names_orig_ord", "NNZDerivatives", "sigma_e_is_diagonal_unknown",
 }
+
+
+def _aux_vars(aux):
+    """``M_.aux_vars``: a 1 x n struct array whose fields are the union, in order of first assignment, of those the
+    preprocessor's driver file assigns (``endo_index``, ``type``, then ``unary_op``, ``orig_index``, ``orig_lead_lag`` or
+    ``eq_nbr`` where they exist, ``orig_expr``); an element that lacks one has ``[]``."""
+    fields = []
+    for a in aux:
+        for k in a:
+            if k not in fields:
+                fields.append(k)
+    elems = [Struct((f, (np.zeros((0, 0)) if f not in a else (a[f] if isinstance(a[f], str) else _F(a[f])))) for f in fields)
+             for a in aux]
+    return struct_array((1, len(elems)), elems, fields)
 
 
 def _row10(a):
@@ -73,7 +87,7 @@ def build_M(model, mod_name: str) -> Struct:
         M["discretionary_orig_eq_nbr"] = _F(model.jac_dims[0])          # written by the preprocessor with discretionary_policy
     M["param_nbr"] = _F(len(model.param_names))
     M["orig_endo_nbr"] = _F(raw.get("orig_endo_nbr", n))
-    M["aux_vars"] = empty() if not raw.get("aux_vars") else Tainted("M_.aux_vars is a struct array, which pydyn does not represent")
+    M["aux_vars"] = empty() if not raw.get("aux_vars") else _aux_vars(raw["aux_vars"])
     M["Sigma_e"] = mat(np.zeros((nx, nx)))
     M["Skew_e"] = np.zeros((0, 4))
     M["H"] = _F(0.0)
