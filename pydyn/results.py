@@ -43,6 +43,7 @@ import numpy as np
 
 from . import option_policy as _opt_policy
 from . import dates as _dates
+from .dynare_bugs import run_scope
 from . import matlab as _ml
 from .matlab import (Cell, Interpreter, MatlabError, Struct, Tainted, Unsupported, arr, farr, ret, _F, _HOST_GLOBALS)
 from .model import Model, ModelError
@@ -830,7 +831,8 @@ class _Core(CommandsMixin):
     def _guard(self, fn, top=False, what=""):
         """Run ``fn``, turning the interpreter's exceptions into ResultsError."""
         try:
-            return fn()
+            with run_scope(self.model):
+                return fn()
         except _ml._ReturnSig:
             if not top:
                 raise
@@ -1596,14 +1598,16 @@ def dynare(mod_file, *, shocks=None, seed=None, preprocessor=None, functions=Non
     model._parallel_workers = parallel_workers
     model._heteroskedastic_steady_state_gain = bool(heteroskedastic_steady_state_gain)
     model._replicate_dynare_bugs = bool(replicate_dynare_bugs)
+    model._dynare_bug_seen = set()                 # the bugs already warned about in this run (pydyn.dynare_bugs)
     from .second_order import DYNARE_DEFAULT_ORDER2_SOLVER, resolve_order2_solver
     model.order2_solver = resolve_order2_solver(model, order2_solver if order2_solver is not None else DYNARE_DEFAULT_ORDER2_SOLVER)
     res = Results(model, mod_path, shocks=shocks, seed=seed, nograph=nograph)
     res.nosave = nosave
     if not run:
         return res
-    if octave_exact is None:
-        return res.run()
-    from . import reflapack
-    with reflapack.octave_exact(octave_exact):
-        return res.run()
+    with run_scope(model):
+        if octave_exact is None:
+            return res.run()
+        from . import reflapack
+        with reflapack.octave_exact(octave_exact):
+            return res.run()

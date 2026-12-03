@@ -222,6 +222,7 @@ class CommandsMixin:
         # Dynare 7.2's mex cycle_reduction checks the residual whenever it is given max_it (its fifth argument doubles as the
         # "check" object), which dyn_first_order_solver.m always does: reproduced only under replicate_dynare_bugs
         spec["check"] = bool(kind == "cycle" and getattr(self.model, "_replicate_dynare_bugs", False))
+        spec["dynare_call"] = kind == "cycle"      # a residual above the tolerance is then a case of the Dynare bug (warned about)
         return spec
 
     def _dynare_second_order(self, order, reduction):

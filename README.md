@@ -254,46 +254,170 @@ Validation: `tests/test_results.py` against `reference/oo/*.mat` (Dynare 7.2 und
 ### Dynare bugs pydyn corrects
 
 Where Dynare 7.2 has a known bug, pydyn gives the corrected result by default; `pydyn.dynare(..., replicate_dynare_bugs=True)`
-(or `replicate_dynare_bugs=True` to `pydyn.smoother.smooth`) reproduces Dynare's output instead. The list:
+(or the function-level argument named in the subsection, e.g. `pydyn.smoother.smooth(..., replicate_dynare_bugs=True)`) reproduces
+Dynare's output instead. The acceptance runner uses the flag. Each bug has a subsection below with a stable anchor
+(`#dynare-bug-<id>`); the module `pydyn/dynare_bugs.py` holds the registry.
 
-- Multivariate diffuse smoother (`kalman_algo=3`) when a period in the diffuse phase has no observation or a zero `F_inf`: Dynare drops
-  terms of the backward recursion, so its output breaks the transition equation and differs from its own univariate smoother. pydyn uses
-  the textbook recursion (equal to Dynare's `kalman_algo=4`).
-- `filter_initial_state`: Dynare centres the smoothed period-0 state on `T a` instead of the prescribed `a` (later periods unaffected); the same holds in the diffuse phase, where Dynare applies `T` once more to the prescribed state.
-- `dr=cycle_reduction`: Dynare's `cycle_reduction.mex` reads its fifth argument twice, as the iteration limit and as the object `ch`
-  whose presence switches the residual check on, so `dyn_first_order_solver.m`'s call (which passes no `ch`) always checks
-  `norm(A0 + A1 X + A2 X^2, 1) <= dr_cycle_reduction_tol` and fails with error 403 ("converged to a solution that does not solve
-  the matrix equation") on a badly scaled model although the iteration converged; an exhausted iteration limit (401) is also
-  reported as 403. pydyn does not check the residual (the m-file's behaviour, which the documentation describes); with
-  `replicate_dynare_bugs=True` it does, with the mex's flow.
-- `plot` of a `dseries`: `@dseries/plot.m` labels the integer x ticks with the first k dates whatever their positions (ticks at 4, 8, 12
-  read 2000Q1, 2000Q2, 2000Q3). pydyn labels tick v with observation v.
-- `simpsa` (`mode_compute=10`): after a multiple contraction (all vertices `P(2:end,:)` moved) Dynare recomputes the costs of the first
-  NDIM vertices only (`for k = 2:NDIM`, a loop one short), so the last vertex keeps the cost of the point it had before it moved and the
-  next acceptance tests use a value that does not belong to it. pydyn recomputes all of them; `replicate_dynare_bugs=True` keeps Dynare's
-  loop (the run then agrees with Dynare's to the last bit on a test function: 842 evaluations, the same end point).
-- `analytic_derivation` (estimation, `docs/ANALYTIC_DERIVATION_NOTES.md`). pydyn corrects, and `replicate_dynare_bugs=True` reproduces:
-  (1) `csminwel` with an analytic gradient re-evaluates the gradient at `x1` instead of the point it just tried (`x2`, `x3`, `xh`);
-  (2) the steady-state part of the derivative Kalman filters accumulates the score of the presample periods;
-  (3) `lik_init=2` with `Harvey_scale_factor=0` drops the derivative of the initial covariance (`DP`);
-  (4) the score with respect to the standard deviation of a measurement error whose covariance is calibrated (not estimated) is wrong;
-  (5) the derivative with respect to a shock standard deviation ignores that calibrated shock covariances stay constant when correlations are estimated;
-  (6) the univariate filter drops the derivative with respect to a measurement-error correlation that is exactly 0;
-  (7) the 'full' Hessian is wrong with calibrated measurement-error covariances and in the univariate correlated-measurement-error case.
-  Two deviations are not Dynare bugs: pydyn forms the full Hessian by Richardson differences of the analytic score instead of the second-derivative
-  filters, and it does not produce the complex `Variance`/`std` values Dynare reports when the Hessian is not positive definite beyond its `inv_hessian_complex` branch.
+**The warning.** Whenever a run reaches one of these bugs (the buggy and the corrected paths differ for the input at hand, not merely
+because the function was called), pydyn emits a `pydyn.DynareBugWarning` (a `UserWarning`) that names the bug, links to its subsection,
+and says which behaviour the run uses (the corrected default, or Dynare's with `replicate_dynare_bugs=True`) and how to get the other.
+It is emitted at most once per bug per `pydyn.dynare()` run (or per top-level call of a function such as `pydyn.smoother.smooth`). To silence
+it:
 
-- `GetPosteriorMeanVariance.m` (`oo_.posterior.metropolis.mean` and `.Variance`): a Metropolis file whose kept part is a single draw
-  (the last file of a run with `mh_replic = k * MAX_nruns + 1`, e.g. after `mh_recover`) makes `sum(x2)'` the sum over the parameters,
-  a scalar added to every element of the mean (and the variance recursion then uses that mean). pydyn gives the mean of the kept draws;
-  `replicate_dynare_bugs=True` reproduces Dynare's value.
-- `recover` of an interrupted chain (`mh_recover`): Dynare stores `record.FunctionEvalPerIteration` as the acceptance ratio of the
-  recovered chains instead of the number of function evaluations per iteration. pydyn writes the latter; `replicate_dynare_bugs=True` the former.
-- `select_posterior_draws` (the `_posterior_draws<k>.mat` files): with more than one file Dynare writes `pdraws(i,1)` (the draw's number in
-  the whole sample) where it means `pdraws(linee,1)`, which grows the cell array of the second file and leaves the draws of the
-  first rows empty. pydyn writes each draw in its row; `replicate_dynare_bugs=True` reproduces it.
+```python
+import warnings, pydyn
+warnings.filterwarnings("ignore", category=pydyn.DynareBugWarning)
+```
 
-Other Dynare behaviour that pydyn reproduces on purpose, without a switch, is listed with the module that does it (e.g.
+<a id="dynare-bug-smoother-multivariate-diffuse"></a>
+#### Multivariate diffuse smoother (`smoother-multivariate-diffuse`)
+
+`kalman_algo=3`, when a period in the diffuse phase has no observation or a zero `F_inf`: Dynare drops terms of the backward recursion
+(it leaves `aK` at zero for an unobserved period, takes `Lstar = 0` and `atilde = 0` for a skipped period, has `- Lstar' * r0` and `T'` twice in
+the `N_2` recursion), so its output breaks the transition equation and differs from its own univariate smoother. pydyn uses the textbook
+recursion (equal to Dynare's `kalman_algo=4`). Reproduce Dynare with `replicate_dynare_bugs=True` (or `pydyn.smoother.smooth(..., replicate_dynare_bugs=True)`).
+
+<a id="dynare-bug-smoother-univariate-uncertainty"></a>
+#### Univariate diffuse smoother, state uncertainty (`smoother-univariate-uncertainty`)
+
+With `smoothed_state_uncertainty`, in the diffuse phase of the univariate smoother (`kalman_algo=2`/`4`), an observation with `F_inf = 0` and
+`F_star > 0` updates `N_0` but Dynare keeps `N_1` fixed, so the smoothed variance of the diffuse-phase states is wrong. pydyn updates
+`N_1 = N_1 L`; `replicate_dynare_bugs=True` keeps Dynare's value. **To be confirmed:** Dynare's source
+(`missing_DiffuseKalmanSmootherH3_Z.m`) comments this step as "propagate N_0 and keep N_1 and N_2 fixed", i.e. it is deliberate there;
+pydyn's update keeps `N_1` consistent with the `r_0` recursion of the same step. Whether Dynare's choice is a bug or a valid
+reading of Koopman–Durbin (2000) has not yet been checked against the paper.
+
+<a id="dynare-bug-filter-initial-state"></a>
+#### `filter_initial_state` (`filter-initial-state`)
+
+Dynare centres the smoothed period-0 state on `T a` instead of the prescribed `a` (later periods unaffected); the same holds in the diffuse
+phase, where Dynare applies `T` once more to the prescribed state. pydyn centres on `a`; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-cycle-reduction-check"></a>
+#### `dr=cycle_reduction` residual check (`cycle-reduction-check`)
+
+Dynare's `cycle_reduction.mex` reads its fifth argument twice, as the iteration limit and as the object `ch` whose presence switches the
+residual check on, so `dyn_first_order_solver.m`'s call (which passes no `ch`) always checks `norm(A0 + A1 X + A2 X^2, 1) <= dr_cycle_reduction_tol`
+and fails with error 403 ("converged to a solution that does not solve the matrix equation") on a badly scaled model although the iteration
+converged; an exhausted iteration limit (401) is also reported as 403. pydyn does not check the residual (the m-file's behaviour, which the
+documentation describes); with `replicate_dynare_bugs=True` it does, with the mex's flow. The warning fires only when the residual exceeds the tolerance.
+
+<a id="dynare-bug-dseries-plot-xticks"></a>
+#### `plot` of a `dseries` (`dseries-plot-xticks`)
+
+`@dseries/plot.m` labels the integer x ticks with the first k dates whatever their positions (ticks at 4, 8, 12 read 2000Q1, 2000Q2, 2000Q3).
+pydyn labels tick v with observation v; `replicate_dynare_bugs=True` reproduces Dynare. The warning fires when the two labellings differ.
+
+<a id="dynare-bug-simpsa-contraction"></a>
+#### `simpsa` multiple contraction (`simpsa-contraction`)
+
+`mode_compute=10`: after a multiple contraction (all vertices `P(2:end,:)` moved) Dynare recomputes the costs of the first NDIM vertices only
+(`for k = 2:NDIM`, a loop one short), so the last vertex keeps the cost of the point it had before it moved and the next acceptance tests use a
+value that does not belong to it. pydyn recomputes all of them; `replicate_dynare_bugs=True` (or `pydyn.simpsa.simpsa(..., replicate_dynare_bugs=True)`)
+keeps Dynare's loop (the run then agrees with Dynare's to the last bit on a test function: 842 evaluations, the same end point).
+
+#### `analytic_derivation` (estimation)
+
+Details in `docs/ANALYTIC_DERIVATION_NOTES.md`. pydyn corrects, and `replicate_dynare_bugs=True` reproduces, seven mistakes; six have their own
+registered bug and warning, listed here (the seventh, the full Hessian, follows from items 4 and 5 below: it is wrong where those derivative inputs are wrong,
+and has no separate switch).
+
+<a id="dynare-bug-csminwel-analytic-gradient"></a>
+#### `csminwel` with an analytic gradient (`csminwel-analytic-gradient`)
+
+`csminwel1.m` re-evaluates the gradient at `x1` instead of the point it just tried (`x2`, `x3`, `xh`). pydyn evaluates it at the tried point;
+`replicate_dynare_bugs=True` (or `pydyn.estimation.csminwel(..., replicate_dynare_bugs=True)`) reproduces Dynare.
+
+<a id="dynare-bug-ad-presample-score"></a>
+#### Presample score in the steady-state filters (`ad-presample-score`)
+
+The steady-state part of the derivative Kalman filters accumulates the score of the presample periods. pydyn skips them (as the non-derivative likelihood does).
+
+<a id="dynare-bug-ad-initial-covariance"></a>
+#### `lik_init=2` with `Harvey_scale_factor=0` (`ad-initial-covariance`)
+
+Dynare drops the derivative of the initial covariance (`DP`). pydyn includes it (`DP = DOm`).
+
+<a id="dynare-bug-ad-measurement-error-score"></a>
+#### Score of a measurement-error standard deviation (`ad-measurement-error-score`)
+
+When the covariance of the measurement errors is calibrated (not estimated), the derivative with respect to a measurement-error standard
+deviation counts a covariance that does not move, so the score is wrong. pydyn keeps calibrated covariances constant.
+
+<a id="dynare-bug-ad-calibrated-shock-covariance"></a>
+#### Shock standard deviations with calibrated covariances (`ad-calibrated-shock-covariance`)
+
+With estimated correlations, `set_all_parameters` keeps calibrated shock covariances constant while `get_perturbation_params_derivs`
+differentiates the covariance matrix at constant correlations, so the derivative with respect to a shock standard deviation counts a covariance
+that does not move. pydyn removes that term.
+
+<a id="dynare-bug-ad-univariate-correlation"></a>
+#### Univariate filter, measurement-error correlation at 0 (`ad-univariate-correlation`)
+
+Dynare takes the diagonal-`H` branch whenever the covariance matrix is diagonal at the evaluation point, which drops the derivative with respect to an
+estimated correlation of the errors that happens to be exactly 0 (its score is then 0 instead of the true value). pydyn uses the augmented state.
+
+Two deviations in this area are not Dynare bugs: pydyn forms the full Hessian by Richardson differences of the analytic score instead of the second-derivative
+filters, and it does not produce the complex `Variance`/`std` values Dynare reports when the Hessian is not positive definite beyond its `inv_hessian_complex` branch.
+
+<a id="dynare-bug-mh-posterior-mean-variance"></a>
+#### `GetPosteriorMeanVariance.m` (`mh-posterior-mean-variance`)
+
+`oo_.posterior.metropolis.mean` and `.Variance`: a Metropolis file whose kept part is a single draw (the last file of a run with
+`mh_replic = k * MAX_nruns + 1`, e.g. after `mh_recover`) makes `sum(x2)'` the sum over the parameters, a scalar added to every element of the
+mean (and the variance recursion then uses that mean). pydyn gives the mean of the kept draws; `replicate_dynare_bugs=True` reproduces Dynare's value.
+
+<a id="dynare-bug-mh-recover-function-evals"></a>
+#### `mh_recover` function evaluations (`mh-recover-function-evals`)
+
+Dynare stores `record.FunctionEvalPerIteration` of a recovered chain as the acceptance ratio instead of the number of function evaluations per
+iteration. pydyn writes the latter; `replicate_dynare_bugs=True` the former.
+
+<a id="dynare-bug-mh-posterior-draws-index"></a>
+#### `select_posterior_draws` index (`mh-posterior-draws-index`)
+
+The `_posterior_draws<k>.mat` files: with more than one file Dynare writes `pdraws(i,1)` (the draw's number in the whole sample) where it means
+`pdraws(linee,1)`, which grows the cell array of the second file and leaves the draws of the first rows empty. With the decision rules saved Dynare
+then stops (`xparam1(1): out of bound 0`). pydyn writes each draw in its row; `replicate_dynare_bugs=True` reproduces the layout and, with the decision rules, the stop.
+See also `docs/MH_FILES.md`.
+
+<a id="dynare-bug-prior-irfs-auxiliary-variables"></a>
+#### `prior irfs(distribution)` with auxiliary variables (`prior-irfs-auxiliary-variables`)
+
+Dynare 7.2 stores the responses of all the endogenous variables, auxiliary ones included, in arrays of the original ones and stops with
+`=: nonconformant arguments`. pydyn computes the responses; `replicate_dynare_bugs=True` raises Dynare's error. (Dynare also crashes in
+`mh_initialize_from_previous_mcmc` when the previous run had two or more chains; pydyn does the sensible thing and has no switch for that one,
+see `docs/REFUSALS.md`, rf5.)
+
+<a id="dynare-bug-korder-varexo-det"></a>
+#### `k_order_perturbation` with `varexo_det` (`korder-varexo-det`)
+
+Order 3 and above, or `k_order_solver`: the MEX file evaluates the dynamic model with the `exo_nbr` stochastic exogenous values only, so the M-file stops
+at the first deterministic exogenous variable ("x(2): out of bound 1"), which `k_order_pert.m` turns into info 9: `stoch_simul` then computes nothing
+(silently with `noprint`). pydyn solves the model with the deterministic exogenous variables at their steady state (the decision rule of the stochastic
+part; Dynare's simulations at these orders ignore `varexo_det` anyway); `replicate_dynare_bugs=True` stops with the error. See `docs/HIGHER_ORDER.md`.
+
+<a id="dynare-bug-particle-iterate-law-of-motion"></a>
+#### Particle filters above order 3 (`particle-iterate-law-of-motion`)
+
+`iterate_law_of_motion.m` (order > 3, `use_k_order_solver`) calls `local_state_space_iteration_k(yhat, zeros(exo_nbr, 1), ...)`: the MEX file stops
+("epsilon and yhat don't have the same number of columns") as soon as there is more than one particle, and with one particle ignores the shocks. Particle
+filters above order 3 therefore never run in Dynare 7.2. pydyn passes the shocks; `replicate_dynare_bugs=True` reproduces Dynare's call.
+
+<a id="dynare-bug-particle-auxiliary-pruning"></a>
+#### `auxiliary_particle_filter.m` at order 3 with pruning (`particle-auxiliary-pruning`)
+
+`mf0_(mask2) = mf0_(mask2)+size(ghx,1)` with no variable `ghx` in the function: Octave stops ("'ghx' undefined"). pydyn uses the rows of `ReducedForm.ghx`, as
+`sequential_importance_particle_filter.m` does; `replicate_dynare_bugs=True` stops with Dynare's error.
+
+<a id="dynare-bug-korder-welfare-index-order"></a>
+#### `k_order_welfare` derivative index (`korder-welfare-index-order`)
+
+`objective_m.cc` asserts that the index of every planner-objective derivative, mapped to the decision-rule order, is sorted: with several variables in
+the objective whose decision-rule order differs from their declaration order, Octave aborts. pydyn sorts the (symmetric) index; `replicate_dynare_bugs=True`
+(or `pydyn.korder.k_order_welfare(..., replicate_bugs=True)`) reproduces the abort. The warning fires only for such a model.
+
+Other Dynare behaviour that pydyn reproduces on purpose, without a switch (so without a warning), is listed with the module that does it (e.g.
 `pydyn/posterior_moments.py`). One more: the pruned theoretical moments of `stoch_simul` assign into `oo_.gamma_y` cell by cell
 (`disp_th_moments_pruned_state_space.m`), so cells a previous `stoch_simul` left beyond the ones they set survive (`pydyn/results_oo.py`).
 

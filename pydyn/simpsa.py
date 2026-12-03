@@ -17,6 +17,8 @@ import warnings
 
 import numpy as np
 
+from .dynare_bugs import dynare_bug, scoped as _scoped
+
 from . import refblas as _rb
 
 __all__ = ["simpsa", "SIMPSA_DEFAULTS", "simpsa_options"]
@@ -68,6 +70,7 @@ def _std(x):
     return math.sqrt(s) if n > 1 else 0.0
 
 
+@_scoped
 def simpsa(fun, x0, lb, ub, options, rng, replicate_dynare_bugs=False):
     """``[X, FVAL, EXITFLAG, OUTPUT] = simpsa (FUN, X0, LB, UB, OPTIONS)``.  Returns ``(x, fval, exitflag, info)`` with ``info``
     holding ``nITERATIONS``, ``nFUN_EVALS`` and ``MESSAGE``.
@@ -203,7 +206,7 @@ def simpsa(fun, x0, lb, ub, options, rng, replicate_dynare_bugs=False):
                 else:
                     X = np.tile(P[0], (NDIM, 1))                  # ones (NDIM, NDIM) * diag (P(1, :))
                     P[1:] = 0.5 * (P[1:] + X)
-                    last = NDIM + 1 if not replicate_dynare_bugs else NDIM
+                    last = NDIM if dynare_bug("simpsa-contraction", replicate_dynare_bugs) else NDIM + 1
                     for k in range(1, last):
                         Y[k] = cost(P[k].copy())
                     ALGOSTEP = "multiple contraction"

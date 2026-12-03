@@ -1,0 +1,172 @@
+# This file is part of pydyn.
+#
+# This program is free software: you can redistribute it and/or modify it under the terms of the
+# GNU General Public License as published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version. It is distributed WITHOUT ANY WARRANTY; see the
+# GNU General Public License (file LICENSE) for details.
+"""The Dynare 7.2 bugs that pydyn corrects, and the warning that tells a user their run reaches one.
+
+Every place where pydyn's behaviour depends on ``replicate_dynare_bugs`` is written ``if dynare_bug("<id>", replicate):``.
+:func:`dynare_bug` returns ``replicate`` unchanged and, as a side effect, emits a :class:`DynareBugWarning` that names the
+bug, points to its README section and says which behaviour the run is using and how to get the other one.  The call sits
+where the buggy and the corrected paths differ for the input at hand, and a bug warns at most once per run (one
+``pydyn.dynare()`` run, or one top-level call of a function such as ``pydyn.smoother.smooth``).
+
+Silence it with ``warnings.filterwarnings("ignore", category=pydyn.DynareBugWarning)``.
+"""
+from __future__ import annotations
+
+import contextlib
+import contextvars
+import sys
+import warnings
+from typing import NamedTuple
+
+__all__ = ["DynareBugWarning", "BUGS", "Bug", "dynare_bug", "run_scope", "scoped", "Run", "message"]
+
+
+class DynareBugWarning(UserWarning):
+    """The run reaches a believed bug of Dynare 7.2 that pydyn corrects (or, with ``replicate_dynare_bugs=True``, reproduces)."""
+
+
+class Bug(NamedTuple):
+    id: str
+    title: str          # one line
+    anchor: str         # README anchor (``<a id="...">``)
+    api: str = ""       # function-level way to switch, if one exists
+
+
+def _b(id, title, api=""):
+    return Bug(id, title, "dynare-bug-" + id, api)
+
+
+_LIST = [
+    _b("smoother-multivariate-diffuse",
+       "the multivariate diffuse smoother (kalman_algo=3) drops terms of the backward recursion in diffuse periods with no "
+       "observation or a zero F_inf", "pydyn.smoother.smooth(..., replicate_dynare_bugs=True)"),
+    _b("smoother-univariate-uncertainty",
+       "the univariate diffuse smoother keeps N_1 fixed in the diffuse phase, so the smoothed state uncertainty is wrong",
+       "pydyn.smoother.smooth(..., replicate_dynare_bugs=True)"),
+    _b("filter-initial-state",
+       "filter_initial_state centres the smoothed period-0 state on T*a instead of the prescribed state a",
+       "pydyn.smoother.smooth(..., replicate_dynare_bugs=True)"),
+    _b("cycle-reduction-check",
+       "dr=cycle_reduction: the mex always checks the residual (its fifth argument doubles as the check object) and reports "
+       "error 403 on a converged iteration"),
+    _b("dseries-plot-xticks",
+       "plot of a dseries labels the integer x ticks with the first k dates whatever their positions"),
+    _b("simpsa-contraction",
+       "simpsa recomputes the costs of only NDIM-1 of the NDIM moved vertices after a multiple contraction",
+       "pydyn.simpsa.simpsa(..., replicate_dynare_bugs=True)"),
+    _b("csminwel-analytic-gradient",
+       "csminwel with an analytic gradient re-evaluates the gradient at x1 instead of the point it just tried",
+       "pydyn.estimation.csminwel(..., replicate_dynare_bugs=True)"),
+    _b("ad-presample-score",
+       "analytic_derivation: the steady-state part of the derivative Kalman filters accumulates the score of the presample periods"),
+    _b("ad-initial-covariance",
+       "analytic_derivation: lik_init=2 with Harvey_scale_factor=0 drops the derivative of the initial covariance"),
+    _b("ad-measurement-error-score",
+       "analytic_derivation: the score for the standard deviation of a measurement error with calibrated covariances is wrong"),
+    _b("ad-calibrated-shock-covariance",
+       "analytic_derivation: the derivative for a shock standard deviation ignores that calibrated shock covariances stay constant"),
+    _b("ad-univariate-correlation",
+       "analytic_derivation: the univariate filter drops the derivative for a measurement-error correlation that is exactly 0"),
+    _b("mh-posterior-mean-variance",
+       "GetPosteriorMeanVariance: a Metropolis file whose kept part is one draw adds a scalar to every element of the posterior mean"),
+    _b("mh-recover-function-evals",
+       "mh_recover stores the acceptance ratio as record.FunctionEvalPerIteration"),
+    _b("mh-posterior-draws-index",
+       "select_posterior_draws writes pdraws(i,1) where it means pdraws(linee,1) (several posterior-draws files)"),
+    _b("prior-irfs-auxiliary-variables",
+       "prior irfs(distribution) crashes with auxiliary variables (responses stored in arrays of the original variables)"),
+    _b("korder-varexo-det",
+       "k_order_perturbation (order 3+ or k_order_solver) evaluates the model without the varexo_det columns and fails"),
+    _b("particle-iterate-law-of-motion",
+       "particle filters above order 3 call local_state_space_iteration_k with zeros(exo_nbr,1) as shocks"),
+    _b("particle-auxiliary-pruning",
+       "auxiliary_particle_filter at order 3 with pruning uses an undefined variable (ghx)"),
+    _b("korder-welfare-index-order",
+       "k_order_welfare asserts a sorted derivative index that fails when decision-rule order differs from declaration order",
+       "pydyn.korder.k_order_welfare(..., replicate_bugs=True)"),
+]
+BUGS = {b.id: b for b in _LIST}
+
+
+class Run:
+    """The set of bugs already reported in one run."""
+    def __init__(self):
+        self._dynare_bug_seen = set()
+
+
+class _State:
+    """The current run: the bugs already reported, and the warning filters in force when the run began (pydyn silences warnings
+    inside many numerical blocks; a DynareBugWarning raised there must still obey the user's filters, not those blocks')."""
+    def __init__(self, seen, filters):
+        self.seen, self.filters = seen, filters
+
+
+_CURRENT: contextvars.ContextVar = contextvars.ContextVar("pydyn_dynare_bug_run", default=None)
+
+
+@contextlib.contextmanager
+def run_scope(obj=None):
+    """Make ``obj`` (a Model, a :class:`Run`) the current run; with none, an enclosing run stays current, else a new one starts."""
+    cur = _CURRENT.get()
+    seen = getattr(obj, "_dynare_bug_seen", None)
+    if cur is not None and (seen is None or seen is cur.seen):
+        yield
+        return
+    state = _State(Run()._dynare_bug_seen if seen is None else seen, list(warnings.filters) if cur is None else cur.filters)
+    tok = _CURRENT.set(state)
+    try:
+        yield
+    finally:
+        _CURRENT.reset(tok)
+
+
+def scoped(fn):
+    """Decorator: a call of ``fn`` is one run (unless it is made inside another run) for the once-per-run rule."""
+    import functools
+
+    @functools.wraps(fn)
+    def inner(*a, **k):
+        with run_scope():
+            return fn(*a, **k)
+    return inner
+
+
+def message(bug, replicate):
+    api = f" (or {bug.api})" if bug.api else ""
+    head = f"this run reaches a believed Dynare 7.2 bug: {bug.title}."
+    ref = f' See README, section "Dynare bugs pydyn corrects", #{bug.anchor}.'
+    if replicate:
+        return (f"{head} replicate_dynare_bugs=True: pydyn is REPRODUCING the bug (Dynare's output). For the corrected behaviour "
+                f"(the default) leave replicate_dynare_bugs out or set it False{api.replace('=True', '=False')}.{ref}")
+    return (f"{head} pydyn uses the corrected behaviour (the default). To reproduce Dynare's output use "
+            f"pydyn.dynare(..., replicate_dynare_bugs=True){api}.{ref}")
+
+
+def dynare_bug(bug_id: str, replicate, run=None) -> bool:
+    """Warn that the run reaches the registered bug ``bug_id`` and return ``bool(replicate)``.
+
+    Call it where the buggy and the corrected paths differ for this input: ``if dynare_bug("simpsa-contraction", rep): ...``.
+    ``run`` (a Model or :class:`Run`) holds the once-per-run memory; by default the current run (see :func:`run_scope`).
+    Outside any run the Python warning filter's own once-per-location rule applies."""
+    bug = BUGS[bug_id]
+    replicate = bool(replicate)
+    state = _CURRENT.get()
+    seen = getattr(run, "_dynare_bug_seen", None)
+    if seen is None and state is not None:
+        seen = state.seen
+    text = message(bug, replicate)
+    if seen is None:
+        warnings.warn(text, DynareBugWarning, stacklevel=2)
+    elif (bug_id, replicate) not in seen:
+        seen.add((bug_id, replicate))
+        f = sys._getframe(1)
+        with warnings.catch_warnings():
+            if state is not None:
+                warnings.filters[:] = state.filters
+            warnings.warn_explicit(text, DynareBugWarning, f.f_code.co_filename, f.f_lineno,
+                                   module=f.f_globals.get("__name__", "<unknown>"), registry=None)
+    return replicate

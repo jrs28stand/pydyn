@@ -1,0 +1,237 @@
+"""The Dynare-bug registry, its README anchors, and the DynareBugWarning at every ``replicate_dynare_bugs`` branch point."""
+import ast
+import io
+import re
+import tokenize
+import warnings
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+import pydyn
+from pydyn import dynare_bugs as DB
+from pydyn.octave_rng import OctaveRandom
+
+ROOT = Path(__file__).resolve().parents[1]
+PKG = ROOT / "pydyn"
+FLAG_NAMES = {"replicate_dynare_bugs", "_replicate_dynare_bugs", "replicate_bugs", "compat", "ss_presample_bug"}
+COND = {"if", "and", "or", "not", "else"}
+#: flag lines that only move the flag around or give it a default, never choose between the paths
+PLUMBING = {
+    ("korder.py", "if replicate_bugs is None:"),
+    ("results_est.py", "mean = 0.0 if rep else np.zeros(npar)"),
+    ("results_oo.py", 'spec["check"] = bool(kind == "cycle" and getattr(self.model, "_replicate_dynare_bugs", False))'),
+}
+
+
+def _calls():
+    """(file, bug id) of every ``dynare_bug("<id>", ...)`` call in the package."""
+    out = []
+    for f in sorted(PKG.glob("*.py")):
+        if f.name == "dynare_bugs.py":
+            continue
+        for n in ast.walk(ast.parse(f.read_text())):
+            if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "dynare_bug":
+                out.append((f.name, n.args[0].value, n.lineno))
+    return out
+
+
+def test_registry_has_a_readme_anchor_each():
+    readme = (ROOT / "README.md").read_text()
+    assert "Dynare bugs pydyn corrects" in readme
+    for b in DB.BUGS.values():
+        assert b.id in b.anchor and b.title and "\n" not in b.title
+        assert f'<a id="{b.anchor}"></a>' in readme, b.id
+    anchors = re.findall(r'<a id="(dynare-bug-[^"]+)"></a>', readme)
+    assert sorted(anchors) == sorted(b.anchor for b in DB.BUGS.values())      # no undocumented or unregistered section
+
+
+def test_every_registered_bug_has_a_call_site_and_every_call_site_is_registered():
+    calls = _calls()
+    assert {c[1] for c in calls} == set(DB.BUGS)
+    assert len(calls) >= len(DB.BUGS)
+
+
+def test_every_replicate_branch_point_goes_through_the_helper():
+    bad = []
+    for f in sorted(PKG.glob("*.py")):
+        if f.name == "dynare_bugs.py":
+            continue
+        src = f.read_text()
+        tree = ast.parse(src)
+        names = set(FLAG_NAMES)
+        for n in ast.walk(tree):                                  # aliases: x = <something with the flag>
+            if isinstance(n, ast.Assign):
+                has = any((isinstance(m, ast.Name) and m.id in FLAG_NAMES) or (isinstance(m, ast.Attribute) and m.attr in FLAG_NAMES)
+                          or (isinstance(m, ast.Constant) and m.value in FLAG_NAMES) for m in ast.walk(n.value))
+                only_flag = all(getattr(m.func, "id", None) in ("bool", "getattr") for m in ast.walk(n.value) if isinstance(m, ast.Call))
+                if has and only_flag:
+                    names |= {t.id for t in n.targets if isinstance(t, ast.Name)}
+        lines = src.splitlines()
+        toks = list(tokenize.generate_tokens(io.StringIO(src).readline))
+        by_line = {}
+        for t in toks:
+            by_line.setdefault(t.start[0], []).append(t)
+        for lineno, ts in by_line.items():
+            used = [t for t in ts if (t.type == tokenize.NAME and t.string in names) or
+                    (t.type == tokenize.STRING and t.string.strip("'\"") in FLAG_NAMES)]
+            if not used or not any(t.type == tokenize.NAME and t.string in COND for t in ts):
+                continue
+            text = lines[lineno - 1].strip()
+            if "dynare_bug(" in text or (f.name, text) in PLUMBING:
+                continue
+            # a multi-line condition: the helper call may be on the neighbouring physical lines of the same statement
+            if any("dynare_bug(" in lines[k] for k in range(max(0, lineno - 3), min(len(lines), lineno + 2))):
+                continue
+            bad.append(f"{f.name}:{lineno}: {text}")
+    assert not bad, "replicate branch points that bypass dynare_bug():\n" + "\n".join(bad)
+
+
+def test_the_plumbing_allowlist_has_no_stale_entry():
+    for fname, text in PLUMBING:
+        assert any(l.strip() == text for l in (PKG / fname).read_text().splitlines()), (fname, text)
+
+
+def test_warning_is_exported_and_filterable():
+    assert pydyn.DynareBugWarning is DB.DynareBugWarning and issubclass(DB.DynareBugWarning, UserWarning)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        warnings.filterwarnings("ignore", category=pydyn.DynareBugWarning)
+        with DB.run_scope():
+            DB.dynare_bug("simpsa-contraction", False)
+
+
+def test_helper_returns_the_flag_and_warns_once_per_run():
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        for _ in range(2):
+            with DB.run_scope():
+                assert DB.dynare_bug("simpsa-contraction", False) is False
+                assert DB.dynare_bug("simpsa-contraction", False) is False
+    assert len(w) == 2                                            # once per run, not per call
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        with DB.run_scope():
+            assert DB.dynare_bug("simpsa-contraction", True) is True
+    assert len(w) == 1 and "REPRODUCING" in str(w[0].message)
+
+
+def test_warning_obeys_the_users_filters_inside_silenced_numerical_blocks():
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        with DB.run_scope():
+            with warnings.catch_warnings():            # what pydyn does around many numerical calls
+                warnings.simplefilter("ignore")
+                DB.dynare_bug("simpsa-contraction", False)
+    assert len(w) == 1
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        warnings.filterwarnings("ignore", category=pydyn.DynareBugWarning)
+        with DB.run_scope():
+            with warnings.catch_warnings():
+                warnings.simplefilter("always")
+                DB.dynare_bug("simpsa-contraction", False)
+    assert not w
+
+
+def _bug_warnings(w):
+    return [x for x in w if issubclass(x.category, pydyn.DynareBugWarning)]
+
+
+def _check_text(msg, bug_id, replicate):
+    b = DB.BUGS[bug_id]
+    assert b.title in msg and f"#{b.anchor}" in msg and "README" in msg and "believed Dynare 7.2 bug" in msg
+    if replicate:
+        assert "REPRODUCING" in msg and "leave replicate_dynare_bugs out" in msg
+    else:
+        assert "corrected behaviour (the default)" in msg and "replicate_dynare_bugs=True" in msg and "REPRODUCING" not in msg
+
+
+def _tf4(x):
+    return (100 * (x[1] - x[0] ** 2) ** 2 + (1 - x[0]) ** 2 + 3 * (x[2] - 0.7) ** 2 + (x[3] - 0.2) ** 4
+            + 0.5 * x[0] * x[2] + (x[3] - x[2]) ** 2)
+
+
+@pytest.mark.parametrize("rep", [False, True])
+def test_simpsa_warns_once_per_call_in_both_modes(rep):
+    from pydyn.simpsa import simpsa, simpsa_options
+    o = simpsa_options({"verbosity": 0})
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        simpsa(_tf4, np.array([-.5, .4, .3, .1]), -2 * np.ones(4), 2 * np.ones(4), o, OctaveRandom(0), replicate_dynare_bugs=rep)
+    ws = _bug_warnings(w)
+    assert len(ws) == 1                                           # hundreds of iterations, one warning
+    _check_text(str(ws[0].message), "simpsa-contraction", rep)
+    assert "pydyn.simpsa.simpsa(" in str(ws[0].message)
+
+
+def test_simpsa_does_not_warn_without_a_multiple_contraction():
+    from pydyn.simpsa import simpsa, simpsa_options
+    o = simpsa_options({"verbosity": 0, "MaxIter": 1})
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        simpsa(lambda x: float(np.sum(np.asarray(x) ** 2)), np.array([.5, .4]), -2 * np.ones(2), 2 * np.ones(2), o, OctaveRandom(0))
+    assert not _bug_warnings(w)
+
+
+A0 = np.array([[0.3, -0.1, 0], [0.05, 0.2, 0.1], [0, 0.1, 0.25]])
+A1 = -np.array([[2, 0.2, 0], [0.1, 2.2, 0.3], [0, 0.1, 1.9]])
+A2 = np.array([[0.4, 0.1, 0], [0, 0.35, 0.05], [0.1, 0, 0.3]])
+
+
+def _cycle(scale, check):
+    from pydyn.perturbation import BlanchardKahnError, solve_linear_re
+    red = dict(kind="cycle", tol=1e-7, maxiter=100, check=check, dynare_call=True)
+    args = (scale * A0, scale * A1, scale * A2, np.ones((3, 1)))
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        with DB.run_scope():
+            try:
+                solve_linear_re(*args, lead_lag_incidence=np.ones((3, 3)), reduction=red)
+            except BlanchardKahnError:
+                pass
+    return _bug_warnings(w)
+
+
+def test_cycle_reduction_check_warns_only_on_a_badly_scaled_model():
+    ws = _cycle(1e11, False)
+    assert len(ws) == 1
+    _check_text(str(ws[0].message), "cycle-reduction-check", False)
+    ws = _cycle(1e11, True)
+    assert len(ws) == 1
+    _check_text(str(ws[0].message), "cycle-reduction-check", True)
+    assert _cycle(1.0, False) == [] and _cycle(1.0, True) == []        # the bug does not affect this run
+
+
+@pytest.mark.skipif(not pydyn.korder.have_mex(), reason="k-order library with Dynare's MEX files not built")
+@pytest.mark.octave_exact
+def test_particle_order_4_warns_once_per_dynare_run(tmp_path):
+    from test_higher_order import _particle_model
+    mod = _particle_model(tmp_path, 4, ",filter_algorithm=sis")
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        pydyn.dynare(mod)
+        first = _bug_warnings(w)
+        pydyn.dynare(mod)                                          # a new run warns again
+        assert len(_bug_warnings(w)) == 2
+    assert len(first) == 1
+    _check_text(str(first[0].message), "particle-iterate-law-of-motion", False)
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        with pytest.raises(pydyn.ResultsError):
+            pydyn.dynare(mod, replicate_dynare_bugs=True)
+    ws = _bug_warnings(w)
+    assert len(ws) == 1
+    _check_text(str(ws[0].message), "particle-iterate-law-of-motion", True)
+
+
+@pytest.mark.skipif(not pydyn.korder.have_mex(), reason="k-order library with Dynare's MEX files not built")
+@pytest.mark.octave_exact
+def test_particle_order_2_does_not_reach_the_bug(tmp_path):
+    from test_higher_order import _particle_model
+    mod = _particle_model(tmp_path, 2, ",filter_algorithm=sis")
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        pydyn.dynare(mod, replicate_dynare_bugs=True)
+    assert not _bug_warnings(w)

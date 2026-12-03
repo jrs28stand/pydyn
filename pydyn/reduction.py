@@ -41,6 +41,8 @@ from __future__ import annotations
 import numpy as np
 from scipy.linalg import lapack
 
+from .dynare_bugs import dynare_bug
+
 __all__ = ["cycle_reduction", "logarithmic_reduction", "REDUCTION_MESSAGES"]
 
 #: matlab/get_error_message.m
@@ -69,14 +71,16 @@ def _log(x):
         return float(np.log(x))
 
 
-def cycle_reduction(A0, A1, A2, tol, max_it, check=False, stats=None):
+def cycle_reduction(A0, A1, A2, tol, max_it, check=False, stats=None, dynare_call=False):
     """``[X, info] = cycle_reduction(A0, A1, A2, tol, max_it[, ch])``: solves ``A0 + A1 X + A2 X^2 = 0``.
 
     ``check=False``: the m-file's flow (``matlab/missing/mex/cycle_reduction.m`` called without ``ch``, the documented
     behaviour of ``dyn_first_order_solver.m``): a failed iteration (401, 402) returns at once, with ``X`` zero.
     ``check=True``: the mex file's flow when it is given ``max_it`` (Dynare's actual behaviour, see the module docstring): the
     iteration's failure leaves the loop only, ``X`` is still computed and the residual is checked, which overrides info 401 or
-    402 by 403 when the residual exceeds ``tol``.  ``stats`` (dict, optional) receives ``iterations``."""
+    402 by 403 when the residual exceeds ``tol``.  ``stats`` (dict, optional) receives ``iterations``.
+    ``dynare_call=True``: the call is the one of ``dyn_first_order_solver.m``, so a residual above ``tol`` is a case of the Dynare
+    bug (warned about: ``check`` says whether it is reproduced)."""
     A0, A1, A2 = (np.asarray(a, float) for a in (A0, A1, A2))
     n = A0.shape[0]
     max_it = int(max_it)
@@ -109,11 +113,15 @@ def cycle_reduction(A0, A1, A2, tol, max_it, check=False, stats=None):
         if stats is not None:
             stats["iterations"] = it + 1
         if info and not check:
+            if dynare_call:                  # would the mex (which goes on and checks the residual) have reported 403?
+                Xd, _ = _left_divide(Ahat, -A0)
+                if _norm1(A0 + (A1 + A2 @ Xd) @ Xd) > tol:
+                    dynare_bug("cycle-reduction-check", False)
             return np.zeros((n, n)), info
         X, _ = _left_divide(Ahat, -A0)
-        if check:
+        if check or dynare_call:
             res = _norm1(A0 + (A1 + A2 @ X) @ X)
-            if res > tol:
+            if res > tol and dynare_bug("cycle-reduction-check", check):
                 info = (403, _log(res))
     return X, info
 

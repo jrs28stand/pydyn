@@ -16,6 +16,7 @@ import warnings
 import numpy as np
 
 from . import matlab as _ml
+from .dynare_bugs import dynare_bug
 from .matlab import Cell, MatlabError, Struct, Tainted, Unsupported, farr, _F
 from .results_post import PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMixin, ModeCheckMixin, FileOutputMixin, EstimationChecksMixin
 
@@ -1970,7 +1971,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         max_runs = int(np.ceil(float(self.opt("MaxNumberOfBytes", 1e8)) / (npar + 2) / 8))
         rep = bool(getattr(self.model, "_replicate_dynare_bugs", False))
         # Dynare starts from the scalar mean 0: with replicate_dynare_bugs the mean stays a scalar while every kept file part is one draw
-        mean, var, kept_n = (0.0 if rep else np.zeros(npar)), np.zeros((npar, npar)), 0
+        mean, var, kept_n = None, np.zeros((npar, npar)), 0
         thr = drop * T
         for i in range(nb):
             seen = 0
@@ -1985,12 +1986,16 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 k = x2.shape[0]
                 # GetPosteriorMeanVariance.m: ``sum(x2)'`` of a file whose kept part is one draw is the sum over the parameters (a
                 # scalar), which Dynare adds to every element of the mean; replicate_dynare_bugs keeps it
-                one = k == 1 and rep
+                one = k == 1 and dynare_bug("mh-posterior-mean-variance", rep, self.model)
+                if mean is None:
+                    mean = 0.0 if one else np.zeros(npar)
                 mean = (kept_n * mean + (x2.sum() if one else x2.sum(axis=0))) / (kept_n + k)
                 dm = x2 - mean
                 var = (kept_n * var + dm.T @ dm) / (kept_n + k)
                 seen += nf
                 kept_n += k
+        if mean is None:                  # no kept part at all: Dynare's scalar 0 (replicate_dynare_bugs) or the zero vector
+            mean = 0.0 if rep else np.zeros(npar)
         post = self.oo_.get("posterior")
         met = R.rstruct("oo_.posterior.metropolis")
         met["mean"] = R.col(mean)
