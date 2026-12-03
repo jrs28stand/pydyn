@@ -20,6 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .dynare_bugs import dynare_bug, scoped as _scoped
 from .perturbation import dr_ordering
 from .steady import steady_state
 
@@ -203,6 +204,7 @@ def mex_call(name, nlhs, *args):
     return out
 
 
+@_scoped
 def k_order(model, order=None, ys=None, params=None, pruning=None, threads=1, library=None,
             qz_criterium=None, loglinear=None, Sigma_e=None) -> dict:
     """Solve the model by perturbation at ``order`` (1 to 3) with Dynare's C++ solver.
@@ -246,7 +248,8 @@ def k_order(model, order=None, ys=None, params=None, pruning=None, threads=1, li
     # Dynare's k_order_perturbation MEX (order 3, or the k_order_solver option) refuses any non-finite
     # parameter; at orders 1 and 2 Dynare's MATLAB solvers only check the derivatives (below), so a
     # parameter left uninitialised (NaN) that the model does not use does not stop them
-    if model.n_exo_det and (order >= 3 or so.get("k_order_solver")) and getattr(model, "_replicate_dynare_bugs", False):
+    if (model.n_exo_det and (order >= 3 or so.get("k_order_solver"))
+            and dynare_bug("korder-varexo-det", getattr(model, "_replicate_dynare_bugs", False), model)):
         # Dynare 7.2's k_order_perturbation evaluates the dynamic model with exo_nbr exogenous values only, so the model's
         # varexo_det columns are out of bound (the M-file: an index error; k_order_pert.m turns it into info 9, "k_order_pert
         # was unable to compute the solution"). pydyn evaluates them at their steady state.
@@ -308,6 +311,7 @@ def k_order(model, order=None, ys=None, params=None, pruning=None, threads=1, li
     return res
 
 
+@_scoped
 def k_order_welfare(model, order=None, ys=None, params=None, pruning=None, qz_criterium=None, Sigma_e=None,
                     threads=1, replicate_bugs=None) -> dict:
     """Dynare's ``k_order_welfare`` MEX file (mex/sources/k_order_welfare): the k-order rule, then the derivatives of the
@@ -370,11 +374,24 @@ def k_order_welfare(model, order=None, ys=None, params=None, pruning=None, qz_cr
     dp, ip = ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_int)
     D = lambda a: a.ctypes.data_as(dp)  # noqa: E731
     I = lambda a: a.ctypes.data_as(ip)  # noqa: E731, E741
-    with _lock:
-        h = lib.pydyn_korder_welfare(order, cnt["nstatic"], cnt["npred"], cnt["nboth"], cnt["nfwrd"], model.n_exo,
-                                     len(params), D(ys), D(Sigma_e), D(params), I(dr), I(nnz_a), I(rows_a), I(cols_a),
-                                     D(vals_a), qz, int(bool(pruning)), int(threads), float(beta), float(U),
-                                     I(onnz_a), I(ocols_a), D(ovals_a), int(not replicate_bugs))
+    def call(sort_keys):
+        with _lock:
+            return lib.pydyn_korder_welfare(order, cnt["nstatic"], cnt["npred"], cnt["nboth"], cnt["nfwrd"], model.n_exo,
+                                            len(params), D(ys), D(Sigma_e), D(params), I(dr), I(nnz_a), I(rows_a), I(cols_a),
+                                            D(vals_a), qz, int(bool(pruning)), int(threads), float(beta), float(U),
+                                            I(onnz_a), I(ocols_a), D(ovals_a), sort_keys)
+
+    # strict first (Dynare's objective_m.cc asserts that every mapped derivative index is sorted); only a model that
+    # reaches the assertion is a case of the Dynare bug, and then the index is sorted unless the bug is replicated
+    h = call(0)
+    if "isSorted" in lib.pydyn_korder_error(h).decode():
+        if dynare_bug("korder-welfare-index-order", replicate_bugs):
+            try:
+                raise KOrderError(lib.pydyn_korder_error(h).decode())
+            finally:
+                lib.pydyn_korder_free(h)
+        lib.pydyn_korder_free(h)
+        h = call(1)
     try:
         err = lib.pydyn_korder_error(h).decode()
         if err:

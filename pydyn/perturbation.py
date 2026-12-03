@@ -213,7 +213,7 @@ def _solve_reduced(fm, f0, fp, fu, lag, lead, qz_criterium=QZ_CRITERIUM, qz_zero
         C1r[:, npred:] = C[ns:]
         if reduction["kind"] == "cycle":
             X, rinfo = cycle_reduction(A1r, B1r, C1r, reduction["tol"], reduction["maxiter"], reduction.get("check", False),
-                                       reduction.get("stats"))
+                                       reduction.get("stats"), reduction.get("dynare_call", False))
         else:
             X, rinfo = logarithmic_reduction(C1r, B1r, A1r, reduction["tol"], reduction["maxiter"], reduction.get("check", False),
                                              reduction.get("stats"))

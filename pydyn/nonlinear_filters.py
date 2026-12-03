@@ -47,6 +47,8 @@ import math
 
 import numpy as np
 from scipy import linalg
+
+from .dynare_bugs import dynare_bug
 from scipy.special import gammaln
 
 __all__ = ["ReducedForm", "ParticleOptions", "NonlinearFilterError", "local_state_space_iteration_2",
@@ -190,7 +192,7 @@ def iterate_law_of_motion(StateVectors, epsilon, rf: ReducedForm, pruning=False,
     if yhat.shape[1] == 1 and epsilon.shape[1] > 1:
         yhat = np.repeat(yhat, epsilon.shape[1], axis=1)
     if rf.use_k_order_solver:
-        eps = np.zeros((epsilon.shape[0], 1)) if rf.replicate_bugs else epsilon
+        eps = np.zeros((epsilon.shape[0], 1)) if dynare_bug("particle-iterate-law-of-motion", rf.replicate_bugs) else epsilon
         x = _mex("local_state_space_iteration_k", 1, yhat, eps, rf.k_dr, rf.k_M, rf.k_options, rf.k_udr)[0]
         return x, None
     if rf.order == 3:
@@ -531,7 +533,7 @@ def auxiliary_particle_filter(rf: ReducedForm, Y, start, opts: ParticleOptions, 
     weights = np.ones(N) / N
     StateVectors = S0 @ rng.randn(S0.shape[1], N) + rf.StateVectorMean[:, None]
     pruning = bool(opts.pruning)
-    if pruning and rf.order == 3 and rf.replicate_bugs:
+    if pruning and rf.order == 3 and dynare_bug("particle-auxiliary-pruning", rf.replicate_bugs):
         # auxiliary_particle_filter.m: mf0_(mask2) = mf0_(mask2)+size(ghx,1), with no variable ghx in the function
         raise NonlinearFilterError("'ghx' undefined (Dynare 7.2's auxiliary_particle_filter.m at order 3 with pruning)")
     StateVectors_ = rf.pruned_initial(StateVectors) if pruning else None

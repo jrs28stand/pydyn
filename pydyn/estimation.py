@@ -95,6 +95,7 @@ from . import kalman
 from . import refblas as _rb
 from . import reflapack as _rl
 from . import _parallel
+from .dynare_bugs import dynare_bug, scoped as _scoped
 from .model import ModelError
 from .perturbation import BlanchardKahnError, dr_ordering, first_order, solve_first_order_octave, solve_linear_re
 from .priors import Prior, PriorError
@@ -759,6 +760,7 @@ _CSMINWEL_MESSAGES = {0: "normal step", 1: "zero gradient", 2: "back and forth o
                       -1: "Bad initial parameter."}
 
 
+@_scoped
 def csminwel(fcn, x0, H0=None, crit=1e-7, nit=1000, method=2, epsilon=1e-6, rand=None, verbose=False, grad=None,
              analytic=None, replicate_dynare_bugs=False):
     """Christopher Sims's quasi-Newton minimiser with BFGS updates of the inverse Hessian, as shipped
@@ -796,6 +798,12 @@ def csminwel(fcn, x0, H0=None, crit=1e-7, nit=1000, method=2, epsilon=1e-6, rand
     def pfun(x):
         fval, code, pen = fcn(x)
         return state["penalty"] + pen if code else fval
+
+    def stale(x, x1):
+        """The point at which Dynare's csminwel1.m (analytic gradient) re-evaluates the gradient: x1 (a bug), None = x."""
+        if analytic is None or np.array_equal(x, x1):
+            return None
+        return x1 if dynare_bug("csminwel-analytic-gradient", replicate_dynare_bugs) else None
 
     def numgrad(f, x, xe=None):
         if analytic is not None:                   # csminwel1.m with grad=1: another evaluation of the objective
@@ -850,7 +858,7 @@ def csminwel(fcn, x0, H0=None, crit=1e-7, nit=1000, method=2, epsilon=1e-6, rand
                     if retcode2 in (2, 4):
                         wall2, badg2 = True, True
                     else:
-                        g2, badg2, fc = numgrad(f2, x2, x1 if replicate_dynare_bugs else None)
+                        g2, badg2, fc = numgrad(f2, x2, stale(x2, x1))
                         fcount += fc
                         wall2 = badg2
                     if wall2:
@@ -864,7 +872,7 @@ def csminwel(fcn, x0, H0=None, crit=1e-7, nit=1000, method=2, epsilon=1e-6, rand
                             if retcode3 in (2, 4):
                                 badg3 = True
                             else:
-                                g3, badg3, fc = numgrad(f3, x3, x1 if replicate_dynare_bugs else None)
+                                g3, badg3, fc = numgrad(f3, x3, stale(x3, x1))
                                 fcount += fc
                     else:
                         f3, x3, badg3, retcode3 = f, x, True, 101
@@ -888,7 +896,7 @@ def csminwel(fcn, x0, H0=None, crit=1e-7, nit=1000, method=2, epsilon=1e-6, rand
             retcodeh = (retcode1, retcode2, retcode3)[ih]
             badgh = True
             if gh is None:                        # recompute the gradient (only if none was ever accepted)
-                gh, badgh, fc = numgrad(fh, xh, x1 if replicate_dynare_bugs else None)
+                gh, badgh, fc = numgrad(fh, xh, stale(xh, x1))
                 fcount += fc
         stuck = abs(fh - f) < crit
         if (not badg) and (not badgh) and (not stuck):

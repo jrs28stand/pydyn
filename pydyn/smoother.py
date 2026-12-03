@@ -46,6 +46,7 @@ import numpy as np
 from scipy import linalg
 
 from .model import ModelError
+from .dynare_bugs import dynare_bug, scoped as _scoped
 from . import _ckernel
 
 __all__ = ["smooth", "shock_decomposition", "initial_condition_decomposition", "group_shocks",
@@ -517,7 +518,7 @@ def _smoother_multivariate(T, Z, R, Q, H, Pinf1, Pstar1, Y, di_list, nk, kalman_
             Linf[t] = T
             Pstar[t + 1] = T @ Pstar[t] @ Tt + QQ
             Pinf[t + 1] = T @ Pinf[t] @ Tt
-            store_forecast = not compat           # Dynare leaves aK at zero here
+            store_forecast = not dynare_bug("smoother-multivariate-diffuse", compat)           # Dynare leaves aK at zero here
         else:
             ZZ = Z[di]
             vt = Y[di, t] - ZZ @ a[t]
@@ -540,7 +541,7 @@ def _smoother_multivariate(T, Z, R, Q, H, Pinf1, Pstar1, Y, di_list, nk, kalman_
                     upd = a[t]
                     iFstar[t] = np.zeros_like(Fs)
                     Kstar[t] = np.zeros((mm, len(di)))
-                    Lstar[t] = np.zeros((mm, mm)) if compat else T
+                    Lstar[t] = np.zeros((mm, mm)) if dynare_bug("smoother-multivariate-diffuse", compat) else T
                 else:
                     kind[t] = "star"
                     iFstar[t] = np.linalg.inv(Fs)
@@ -550,7 +551,7 @@ def _smoother_multivariate(T, Z, R, Q, H, Pinf1, Pstar1, Y, di_list, nk, kalman_
                     Pstar[t + 1] = T @ Pstar[t] @ Lstar[t].T + QQ
                     upd = a[t] + Kstar[t] @ vt
                 # Dynare overwrites the state forecast with T*atilde where atilde was never set
-                atilde[t] = 0.0 if compat else upd
+                atilde[t] = 0.0 if dynare_bug("smoother-multivariate-diffuse", compat) else upd
             else:
                 kind[t] = "inf"
                 iFinf[t] = np.linalg.inv(Finf)
@@ -657,9 +658,9 @@ def _smoother_multivariate(T, Z, R, Q, H, Pinf1, Pstar1, Y, di_list, nk, kalman_
         for t in range(d - 1, -1, -1):
             di = di_list[t]
             k = kind[t]
-            if k == "missing" or (k == "skip" and not compat):
+            if k == "missing" or (k == "skip" and not dynare_bug("smoother-multivariate-diffuse", compat)):
                 r1[t] = Tt @ r1[t + 1]
-                if not compat:
+                if not dynare_bug("smoother-multivariate-diffuse", compat):
                     r0[t] = Tt @ r0[t + 1]
                     if want_V:
                         N[t] = Tt @ N[t + 1] @ T
@@ -679,13 +680,13 @@ def _smoother_multivariate(T, Z, R, Q, H, Pinf1, Pstar1, Y, di_list, nk, kalman_
             else:                                   # F_inf = 0 in this period
                 ZZ = Z[di]
                 Ls = Lstar[t]
-                sign = -1.0 if compat else 1.0      # Dynare has "- Lstar' * r0"
+                sign = -1.0 if dynare_bug("smoother-multivariate-diffuse", compat) else 1.0      # Dynare has "- Lstar' * r0"
                 r0[t] = ZZ.T @ iFstar[t] @ v[t, di] + sign * (Ls.T @ r0[t + 1])
                 r1[t] = Tt @ r1[t + 1]
                 if want_V:
                     N[t] = ZZ.T @ iFstar[t] @ ZZ + Ls.T @ N[t + 1] @ Ls
                     N1[t] = Tt @ N1[t + 1] @ Ls
-                    N2[t] = Tt @ N2[t + 1] @ (Tt if compat else T)     # Dynare has T' twice
+                    N2[t] = Tt @ N2[t + 1] @ (Tt if dynare_bug("smoother-multivariate-diffuse", compat) else T)     # Dynare has T' twice
             alphahat[t] = a[t] + Pstar[t] @ r0[t] + Pinf[t] @ r1[t]
             etahat[t] = QRt_at(t) @ r0[t]
             if want_V:
@@ -872,7 +873,7 @@ def _smoother_univariate(T, Z, R, Q, Hd, Pinf1, Pstar1, Y, di_list, nk, kalman_t
                     r0 = Zi / Fstar[t, i] * v[t, i] + Li.T @ r0
                     if want_V:
                         N0 = np.outer(Zi, Zi) / Fstar[t, i] + Li.T @ N0 @ Li
-                        if not compat:
+                        if not dynare_bug("smoother-univariate-uncertainty", compat):
                             N1 = N1 @ Li                # Dynare keeps N_1 fixed here
             Ps, Pi = Pstar_pred[t], Pinf_pred[t]
             alphahat[t] = a1[t] + Ps @ r0 + Pi @ r1
@@ -1128,6 +1129,7 @@ _FROM_ESTIMATION = ("datafile", "first_obs", "nobs", "prefilter", "loglinear", "
 
 
 # --------------------------------------------------------------------------------- public: smoother
+@_scoped
 def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, mcmc=None, _reuse=None,
            **options) -> SmootherResult:
     """Kalman filter and smoother (Dynare's ``calib_smoother`` and ``evaluate_smoother``).
@@ -1331,7 +1333,7 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
     a_pred = a_zero = None
     if a_init is not None and np.any(a_init):
         a_pred = G @ a_init
-        a_zero = a_pred if compat else a_init
+        a_zero = a_pred if dynare_bug("filter-initial-state", compat) else a_init
     nk = max(opts["filter_step_ahead"]) if opts["filter_step_ahead"] else 1
     want_V, want_PK = bool(opts["smoothed_state_uncertainty"]), bool(opts["filter_covariance"])
     want_decomp = bool(opts.get("filter_decomposition", False))

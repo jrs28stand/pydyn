@@ -43,6 +43,7 @@ import numpy as np
 
 from . import kalman
 from .kalman import _forecast_error_inverse
+from .dynare_bugs import dynare_bug
 
 
 #: subclasses of Estimation that keep the linear Gaussian likelihood (none yet)
@@ -167,7 +168,9 @@ def derivative_inputs(est, theta, ys, params, T, R, Q, H, Pstar_fn):
     DT[offset:] = np.moveaxis(DT_d[:, :, nvx + ncx:], 2, 0)
     DOm[offset:] = np.moveaxis(DOm_d[:, :, nvx + ncx:], 2, 0)
     DYss[offset:] = DYss_d.T
-    if est._calibrated_cov and nvx and not _bug(est):
+    if (est._calibrated_cov and nvx
+            and any(k1 != k2 and kk in (k1, k2) for _, kk, _ in g["vx"] for k1, k2 in est._calibrated_cov)
+            and not dynare_bug("ad-calibrated-shock-covariance", _bug(est), est.model)):
         # With estimated correlations set_all_parameters keeps the calibrated covariances of the shocks constant, whereas
         # get_perturbation_params_derivs differentiates the covariance matrix at constant correlations (Dynare mistake: the
         # derivative with respect to a standard deviation then counts a covariance that does not move)
@@ -186,7 +189,9 @@ def derivative_inputs(est, theta, ys, params, T, R, Q, H, Pstar_fn):
         DH[o + i, kk, :] = Hm[kk, :] / s
         DH[o + i, :, kk] = Hm[:, kk] / s
         DH[o + i, kk, kk] = 2 * s
-        if not _bug(est):                                    # calibrated covariances of the errors do not move (see above)
+        # calibrated covariances of the errors do not move (see above)
+        if (any(k1 != k2 and kk in (k1, k2) for k1, k2 in est._calibrated_cov_ME)
+                and not dynare_bug("ad-measurement-error-score", _bug(est), est.model)):
             for k1, k2 in est._calibrated_cov_ME:
                 if k1 != k2 and kk in (k1, k2):
                     DH[o + i, k1, k2] = DH[o + i, k2, k1] = 0.0
@@ -208,7 +213,8 @@ def derivative_inputs(est, theta, ys, params, T, R, Q, H, Pstar_fn):
         for j in range(npar):
             Dj = DT[offset + j]
             DP[offset + j] = kalman.lyapunov_symm(T, Dj @ Pstar @ T.T + T @ Pstar @ Dj.T + DOm[offset + j], qz, ct)
-    elif lik_init == 2 and est.options["Harvey_scale_factor"] == 0 and not _bug(est):
+    elif lik_init == 2 and est.options["Harvey_scale_factor"] == 0 \
+            and not dynare_bug("ad-initial-covariance", _bug(est), est.model):
         # Pstar = R Q R' (Dynare keeps DP at zero here: the derivative of the initial covariance is dropped)
         DP[:] = DOm
     return dict(k=k, DT=DT, DYss=DYss, DOm=DOm, DH=DH, DP=DP, mm=mm, pp=pp)
@@ -272,7 +278,7 @@ def multivariate_filter(Y, a, P, T, QQ, H, z, D, kalman_tol, riccati_tol, presam
         v = Y[:, t] - a[z]
         tmp = a + K @ v
         DLt, Da = _dlik_step(v, tmp, T, K, iF, Da, DYss, DT, DK, DF, z)
-        if t >= presample or ss_presample_bug:
+        if t >= presample or dynare_bug("ad-presample-score", ss_presample_bug):
             DLIK = DLIK + DLt
         dlik[t] = DLt
         a = T @ tmp
@@ -389,7 +395,7 @@ def univariate_filter(Y, a, P, T, QQ, H1, Z, Zflag, D, kalman_tol, riccati_tol, 
                 DLt = DF / Fi + 2 * Dv / Fi * pe - pe ** 2 / Fi ** 2 * DF
                 # NB the update of a uses the pre-update prediction error, as in univariate_computeDLIK (Da = Da + DK*v + K*Dv)
                 Da = Da + DK * pe + Dv[:, None] * Ki[None, :]
-                if t >= presample or ss_presample_bug:
+                if t >= presample or dynare_bug("ad-presample-score", ss_presample_bug):
                     DLIK = DLIK + DLt
                 dlik[t] += DLt
         Da = Da @ Tt + DT @ a
@@ -444,7 +450,7 @@ def score(est, theta, want_opg=False):
             raise AnalyticDerivationError("the multivariate filter hit a singular forecast-error covariance during the score")
     else:
         correlated = bool(np.any(np.abs(Hm - np.diag(np.diag(Hm))) >= 1e-14))
-        if est._groups["cn"] and not bug:
+        if est._groups["cn"] and not correlated and not dynare_bug("ad-univariate-correlation", bug, est.model):
             # Dynare takes the diagonal-H branch whenever the covariance matrix is diagonal at the evaluation point, which
             # drops the derivative with respect to an estimated correlation of the errors that happens to be exactly zero
             # (its score is then 0 instead of the true value); use the augmented state whenever such a parameter exists

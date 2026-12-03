@@ -12,6 +12,7 @@ matplotlib's; tick positions are matplotlib's except where the code sets them.""
 from __future__ import annotations
 
 import numpy as np
+from .dynare_bugs import dynare_bug
 
 from .matlab import Unsupported
 
@@ -242,10 +243,10 @@ def _draw_axes(g, h, r, ax, col, Polygon, MaxNLocator, mono):
         t = [v for v in MaxNLocator(integer=True).tick_values(lo, hi) if lo <= v <= hi and v == int(v)]
         ax.set_xticks(t)
         d = r["xdates"]
-        if r.get("xdates_dynare_bug"):                 # @dseries/plot.m: the first len(t) dates, whatever the tick positions
-            ax.set_xticklabels(d[:len(t)])
-        else:                                          # tick v is observation v (1-based)
-            ax.set_xticklabels([d[int(v) - 1] if 1 <= v <= len(d) else "" for v in t])
+        # tick v is observation v (1-based); @dseries/plot.m instead uses the first len(t) dates, whatever the tick positions
+        good = [d[int(v) - 1] if 1 <= v <= len(d) else "" for v in t]
+        first = list(d[:len(t)])
+        ax.set_xticklabels(first if first != good and dynare_bug("dseries-plot-xticks", r.get("xdates_dynare_bug")) else good)
     if r["grid"]:
         ax.grid(True)
         if r["minorgrid"]:

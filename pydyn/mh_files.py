@@ -31,6 +31,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .dynare_bugs import dynare_bug
+
 __all__ = ["MHError", "MHStore", "run_session", "cut_sample", "load_chains_from_files", "write_posterior_draws"]
 
 
@@ -799,8 +801,8 @@ def _recover_session(sess, store, est, mode, seed, kw, replic, nblck, MAX_nruns,
                 acc = float(np.asarray(loaded["accepted_draws_this_chain"]).ravel()[0]) / float(md[-1, 0])
                 record["AcceptanceRatio"][0, k] = acc
                 # Dynare 7.2 stores the acceptance ratio in FunctionEvalPerIteration too (posterior_sampler_initialization.m)
-                record["FunctionEvalPerIteration"][0, k] = acc if bug else (
-                    float(np.asarray(loaded.get("feval_this_chain", loaded["accepted_draws_this_chain"])).ravel()[0]) / float(md[-1, 0]))
+                fev = float(np.asarray(loaded.get("feval_this_chain", loaded["accepted_draws_this_chain"])).ravel()[0]) / float(md[-1, 0])
+                record["FunctionEvalPerIteration"][0, k] = acc if (acc != fev and dynare_bug("mh-recover-function-evals", bug)) else fev
             record["LastLogPost"][k, 0] = ilogpo2[k, 0]
             record["LastParameters"][k, :] = ix2[k]
             store.update_last_history(record)
@@ -985,7 +987,7 @@ def write_posterior_draws(sess, est, params, make_rules):
     cell = blank(per_file if fnum < nfiles else last)
     for i in range(size):
         linee += 1
-        row = i if replicate else linee - 1
+        row = i if (i != linee - 1 and dynare_bug("mh-posterior-draws-index", replicate)) else linee - 1
         if row >= cell.shape[0]:                    # Octave grows a cell array that is assigned beyond its size
             cell = np.vstack([cell, blank(row + 1 - cell.shape[0])])
         cell[row, 0] = params[i].reshape(1, -1)

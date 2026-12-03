@@ -26,6 +26,7 @@ import warnings
 import numpy as np
 
 from .matlab import Struct, _F, farr
+from .dynare_bugs import dynare_bug
 
 
 def _R():
@@ -384,7 +385,7 @@ class PriorMixin:
                 self._prior_print_implied(pm)
         if want_irfs:
             nirf = int(float(self.opt("irf", 40)))
-            if len(m.orig_endo_names) != m.n_endo and bool(getattr(m, "_replicate_dynare_bugs", False)):
+            if len(m.orig_endo_names) != m.n_endo and dynare_bug("prior-irfs-auxiliary-variables", getattr(m, "_replicate_dynare_bugs", False), m):
                 raise R.ResultsError(f"prior: =: nonconformant arguments (op1 is {n}x{nirf}, op2 is {m.n_endo}x{nirf}) "
                                      "(Dynare 7.2's irfs(distribution) stores the responses of all the endogenous variables, "
                                      "auxiliary ones included, in arrays of the original ones)", "=: nonconformant arguments")
