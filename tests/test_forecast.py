@@ -163,10 +163,43 @@ def test_forecast_from_smoothed_state(tmp_path, case, variant):
     xp = np.atleast_1d(r["xp"]).astype(float)
     theta = xp if xp.size else np.asarray(est.x0, float)
     vl = ['yobs', 'piobs', 'robs', 'y'] if variant == 11 else None        # prefilter: the list must hold every observable
-    out = F.forecast_at(m, est, theta, var_list=vl, shift_bands=False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", pydyn.DynareBugWarning)
+        out = F.forecast_at(m, est, theta, var_list=vl, replicate_dynare_bugs=True)   # Dynare's unshifted bands
     assert out.task == "smoother" and out.periods == 6
     same_fields(out, r["fc"], f"{case}_{variant}")
     assert np.isfinite(out.Mean["yobs" if case == "fc_est_nk" else "xobs"]).all()
+
+
+@pytest.mark.parametrize("case,variant", [("fc_est_nk", 11), ("fc_est_ur", 5)])   # prefilter; observation_trends
+def test_forecast_bands_follow_the_trend_by_default(tmp_path, case, variant):
+    """Dynare bug forecast-hpd-trend: by default the bands move with the trend / prefilter mean added to the mean forecast
+    ; replicate_dynare_bugs=True leaves them where Dynare does. Both warn (the run reaches the bug); shift_bands= does not."""
+    m = _load(tmp_path, case, _estimate_args(case, variant), tag=f"{case}_{variant}")
+    r = _mat(f"{case}_{variant}")
+    est = estimation.Estimation(m)
+    xp = np.atleast_1d(r["xp"]).astype(float)
+    theta = xp if xp.size else np.asarray(est.x0, float)
+    vl = ['yobs', 'piobs', 'robs', 'y'] if variant == 11 else None
+    with pytest.warns(pydyn.DynareBugWarning, match="forecast-hpd-trend"):
+        fixed = F.forecast_at(m, est, theta, var_list=vl)
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        explicit = F.forecast_at(m, est, theta, var_list=vl, shift_bands=True)
+    assert not [x for x in w if issubclass(x.category, pydyn.DynareBugWarning)]
+    for v in fixed.HPDinf:
+        np.testing.assert_array_equal(fixed.HPDinf[v], explicit.HPDinf[v])
+    with pytest.warns(pydyn.DynareBugWarning, match="forecast-hpd-trend"):
+        dyn = F.forecast_at(m, est, theta, var_list=vl, replicate_dynare_bugs=True)
+    shifted = 0
+    for v in fixed.Mean:
+        np.testing.assert_array_equal(fixed.Mean[v], dyn.Mean[v])
+        d_inf = np.asarray(fixed.HPDinf[v], float) - np.asarray(dyn.HPDinf[v], float)
+        d_sup = np.asarray(fixed.HPDsup[v], float) - np.asarray(dyn.HPDsup[v], float)
+        np.testing.assert_allclose(d_inf, d_sup, rtol=0, atol=1e-12)
+        shifted += bool(np.any(np.abs(d_inf) > 1e-10))
+        assert np.all(np.asarray(fixed.HPDinf[v]) <= fixed.Mean[v]) and np.all(fixed.Mean[v] <= np.asarray(fixed.HPDsup[v]))
+    assert shifted
 
 
 def test_forecast_loglinear_schorfheide(tmp_path):

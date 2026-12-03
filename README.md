@@ -151,8 +151,8 @@ fc.conditional_forecast_plot_data(cf, ["y"]); fc.run_forecasts(model)   # plot d
 
 Dynare's options accumulate across statements (`periods`, `conf_sig`); `run_forecasts` follows them, the functions
 take explicit values. Orders 2 and 3 simulate (`forecast_replic`, default 1000); pass `rng=` for reproducible bands.
-Dynare 7.2 adds the observation trend and the prefilter mean to the mean forecast only, so the bands of
-`forecast_at` stay unshifted (`shift_bands=True` shifts them).
+`forecast_at` adds the observation trend and the prefilter mean to the mean forecast and shifts the bands with it; Dynare 7.2
+leaves the bands unshifted ([a believed bug](#dynare-bug-forecast-hpd-trend)). `shift_bands=True`/`False` chooses explicitly.
 
 ### Optimal policy
 
@@ -289,6 +289,15 @@ reading of Koopman–Durbin (2000) has not yet been checked against the paper.
 
 Dynare centres the smoothed period-0 state on `T a` instead of the prescribed `a` (later periods unaffected); the same holds in the diffuse
 phase, where Dynare applies `T` once more to the prescribed state. pydyn centres on `a`; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-forecast-hpd-trend"></a>
+#### Forecast bands without the trend (`forecast-hpd-trend`)
+
+After estimation, `forecasts.run(..., 'smoother', ...)` adds the `observation_trends` trend (moved to the forecast periods) and, with
+`prefilter`, the data mean to `oo_.forecast.Mean` of the observed variables, but not to `HPDinf`/`HPDsup` (or their `_ME` versions), so
+the bands sit around the untrended forecast and need not contain the mean. pydyn shifts the bands by the same amount; with
+`replicate_dynare_bugs=True` (in `pydyn.dynare` or `pydyn.forecast.forecast_at`) it leaves them where Dynare does. The warning fires only
+when a trend or prefilter mean is added. JDyn found the same and treats it the same way (3 Dec).
 
 <a id="dynare-bug-cycle-reduction-check"></a>
 #### `dr=cycle_reduction` residual check (`cycle-reduction-check`)
