@@ -56,3 +56,15 @@ This branch holds no code. It records the results of running Dynare 7.2's own te
 - The times therefore show which tests are heavy (median 5.2 s; 10.4 h in total over the ok runs), but they are not benchmark-grade. For the benchmark table, re-time the chosen tests under the agreed protocol: one machine, one thread, warm and cold runs.
 
 Generated on 2026-11-24 from pydyn's acceptance tooling.
+
+## Additional references (2026-12-03): replayed prior draws and LaTeX files
+
+Two override sets added by pydyn PR #47 (pydyn `main` 0e634e4). Same Dynare 7.2 / Octave 8.4 installation and harness as above.
+
+- **`accept_ref_replay.tar.gz`** (14 MB; unpacks to `accept_ref_replay/`, 20 MB): references for the ten files whose compared fields depend on prior draws (gamma, beta, inverse-gamma, Weibull priors through Octave's `randg`/`rande`, which `set_dynare_seed` does not seed, so Octave cannot repeat its own run). They were regenerated with shadowing `randg.m`/`rande.m` on Octave's path (pydyn's `tools/replay_octave/`) that record every call; each test has an `<id>.replay.txt` with the recorded draws in call order. A port that replays these draws in the same order can compare these files exactly; one that cannot should keep using the main store for them. For these ten ids, the files here **replace** the main store's.
+- **`accept_ref_tex.tar.gz`** (2 MB; unpacks to `accept_ref_tex/`, 3.9 MB): the `.tex` files Dynare writes (preprocessor model files, `write_latex_*` tables, `collect_latex_files` binders, estimation/identification tables, figure loaders) for the test files with LaTeX output, kept by `tools/accept_octave.py` with `PYDYN_ACCEPT_TEX_DIR`. pydyn compares them with `tools/accept_tex.py` (exact after normalising line endings and the date line; numbers to 1e-8 relative or one unit of the last printed digit).
+- **`accept_ref_overrides.json`**: the list of ids served from `accept_ref_replay` (a copy of pydyn's `tools/accept_ref_overrides.json`).
+
+sha256:
+    3b557a3719f87156211d3b59c845d13b812228190391c8a62f61135a7245dabc  accept_ref_replay.tar.gz
+    e72657078bb8fbb9097fd0d9fc776d2304a291d00c64551cb1815fc1440f594c  accept_ref_tex.tar.gz

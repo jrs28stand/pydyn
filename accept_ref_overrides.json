@@ -1,0 +1,16 @@
+{
+ "_doc": "Tests whose Octave reference was regenerated with the record-and-replay of randg/rande (docs/REPLAY.md). For these ids accept_compare reads <ref_dir>/<id>.json/.mat/.log and <ref_dir>/_tex/<id>, and accept_pydyn replays <ref_dir>/<id>.replay.txt. Every other test keeps /home/claude/accept_ref. Override the folder with PYDYN_ACCEPT_REF_REPLAY. particle/dsge_base_HSSMC and estimation/hssmc/dsge_base_hssmc were run with recording too: no randg call is made (their priors are uniform/normal), the Octave result is the same, so they stay on accept_ref and keep their accept_known entry (libm pow quirk).",
+ "ref_dir": "/home/claude/accept_ref_replay",
+ "ids": [
+  "estimation/system_prior_restriction/Gali_2015",
+  "examples/estimation/gali_2015",
+  "prior_posterior_function/fs2000_prior_posterior_function",
+  "moments/fs2000_post_moments",
+  "gsa/ls2003prior",
+  "estimation/fs2000",
+  "estimation/fs2000_init_from_previous",
+  "estimation/slice/fs2000_slice_use_prior",
+  "identification/as2007/as2007",
+  "identification/correlated_errors/fs2000_corr"
+ ]
+}
