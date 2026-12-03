@@ -218,6 +218,36 @@ class Gfx:
         self.written += out
         return out
 
+    def write_eps_converted(self, stems):
+        """The ``<stem>-eps-converted-to.pdf`` that LaTeX's epstopdf package looks for next to ``<stem>.eps`` (it would make it
+        with a restricted shell escape, which pydyn's pdflatex run does not allow): written from the recorded figure saved as
+        that eps, for the ``stems`` (paths relative to the .mod folder, or absolute, without extension) whose eps pydyn wrote and
+        nobody changed since; under the same ledger rule as every other file.  Returns the paths written."""
+        out = []
+        if not self.enabled or self.ledger is None:
+            return out
+        key = lambda q: str(Path(q) if Path(q).is_absolute() else self.root / q)
+        last = {key(f.saved): f for f in self.figures if f.saved is not None and f.formats and "eps" in f.formats}
+        for stem in stems:
+            fig = last.get(key(stem))
+            eps = Path(key(stem) + ".eps")
+            if fig is None or not (eps.is_file() and not eps.is_symlink() and self.ledger._load().get(self.ledger.key(eps)) == self.ledger._sha(eps)):
+                continue
+            path = Path(key(stem) + "-eps-converted-to.pdf")
+            if not self.ledger.may_write(path):
+                warnings.warn(f"{path} exists and was not written by pydyn.dynare(); it is not overwritten", stacklevel=2)
+                continue
+            mfig = self._render(fig)
+            try:
+                mfig.savefig(path, format="pdf")
+            finally:
+                import matplotlib.pyplot as plt
+                plt.close(mfig)
+            self.ledger.record(path)
+            out.append(str(path))
+        self.written += out
+        return out
+
     @staticmethod
     def _style(fmt, kw):
         k = dict()

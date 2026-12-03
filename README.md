@@ -104,7 +104,11 @@ pydyn computes on one of two paths. The results are the same up to rounding; the
   Kalman filters, newrat, TaRB, ...). It is the testing device for bit-for-bit comparison with Dynare 7.2 under Octave 8.4:
   `tools/accept_pydyn.py` runs in it by default (each result's json records `"octave_exact"`; `--numpy-path` turns it off)
   and the tests marked `octave_exact` switch it on. Without the reference libraries the numpy path is used (with a warning
-  when Octave mode was requested). MATLAB itself (MKL) would differ from Octave in the same way the default path does.
+  when Octave mode was requested). Simulated moments (`disp_moments.m`: mean, variance, skewness, kurtosis, correlations,
+  autocorrelations, the variance decomposition's `var`) follow the m-code's order of operations (`mean.m`, `var.m`/`std.m`,
+  `y'*y` through `dsyrk`, `.^3`, `.^4`); bit-identical to Octave in `tests/test_sim_moments_octave.py`. The HP, one-sided HP
+  and band-pass filters, the measurement-error draw and the decomposition's shock inversion are not covered by that check.
+  MATLAB itself (MKL) would differ from Octave in the same way the default path does.
 
 Size of the differences on the default path, against Octave 8.4 (measured on the objective calls Octave's own newrat run makes,
 `reference/nr_post_nk.mat`, `nr_post_schorfheide.mat`): one log-posterior evaluation agrees to a relative 3e-16 (median;
@@ -228,7 +232,7 @@ supported (estimation, forecast, OccBin, ...) stop the run with an error that na
 Figures: with `nograph` unset, `pydyn.dynare()` writes IRF, forecast, conditional forecast, shock/initial-condition decomposition, prior,
 mode-check, classical-smoother, posterior-distribution, posterior-IRF, Brooks-Gelman, OccBin and `rplot` figures under `<fname>/graphs/`
 with Dynare's names (eps/pdf via matplotlib, imported lazily with the Agg backend; `graph_format`, `nograph` and `nodisplay` are honoured;
-a file pydyn did not write is never overwritten). Validated against Dynare's own plotting calls (arrays, titles, layout, names), not images.
+a file pydyn did not write is never overwritten; before `system('pdflatex ...')` runs, pydyn also writes the `<name>-eps-converted-to.pdf` of each eps figure the binder includes, since pdflatex runs with `-no-shell-escape` and cannot make them, `docs/LATEX.md`). Validated against Dynare's own plotting calls (arrays, titles, layout, names), not images.
 Graphics calls in the .mod file's own MATLAB code (`figure`, `subplot`, `plot`, `bar`, `hist`, `area`, `stairs`, `fill`, `scatter`, `title`,
 `legend`, `hold`, `axis`, `xlim`, `set`/`get`, `plot` of a `dseries` as Dynare's `@dseries/plot.m` ...) are *recorded* with Octave 8.4's semantics
 (line-spec decoding, `hold`, colour order, legend rules; handles are Octave's) and draw nothing while the file runs; matplotlib is imported only when

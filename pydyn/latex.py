@@ -892,6 +892,7 @@ def system_call(core, args, nargout):
             msg = f"{o.relative_to(base)} exists and was not written by pydyn.dynare(); pdflatex is not run"
             warnings.warn(msg, stacklevel=2)
             return _system_result(nargout, 1, msg + "\n")
+    _write_eps_pdfs(core, base, name)
     before = {p: p.stat().st_mtime_ns for p in outs if p.exists()}
     try:
         res = subprocess.run([PDFLATEX, "-no-shell-escape", *opts, "-interaction=nonstopmode", name], cwd=str(base),
@@ -903,6 +904,31 @@ def system_call(core, args, nargout):
         if o.exists() and (o not in before or o.stat().st_mtime_ns != before[o]):
             core.gfx.ledger.record(o)
     return _system_result(nargout, status, out)
+
+
+def _write_eps_pdfs(core, base, name):
+    """pdflatex without shell escape cannot run epstopdf, so for each ``\\includegraphics`` of an eps figure that pydyn wrote
+    (in the binder or the files it ``\\include``s or ``\\input``s, inside the .mod folder) the ``<name>-eps-converted-to.pdf``
+    that the epstopdf package then finds is written by pydyn from the recorded figure."""
+    import re
+    seen, stems, todo = set(), [], [name]
+    while todo:
+        f = todo.pop()
+        if f in seen or ".." in f or f.startswith("/"):
+            continue
+        seen.add(f)
+        p = base / f
+        if not p.is_file():
+            continue
+        txt = p.read_text(errors="replace")
+        for m in re.finditer(r"^[^%\n]*?\\(?:include|input)\{([^}]+)\}", txt, re.M):
+            todo.append(m.group(1) if m.group(1).endswith(".tex") else m.group(1) + ".tex")
+        for m in re.finditer(r"^[^%\n]*?\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}", txt, re.M):
+            g = m.group(1)
+            if ".." in g or g.startswith("/"):
+                continue
+            stems.append(g[:-4] if g.endswith(".eps") else g)
+    core.gfx.write_eps_converted(stems)
 
 
 def _system_result(nargout, status, out):

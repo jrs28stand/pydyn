@@ -37,8 +37,13 @@ directory, so `\write18` and the other shell escapes are off whatever the docume
 writes are recorded in the ledger; if one of them exists and pydyn did not write it, pdflatex is not run (a warning is given and
 `status` is 1).  `[status, out] = system(...)` returns the exit status and the standard output.  Any other command, any other
 option, a `.tex` pydyn did not write and a path outside the .mod folder raise a refusal naming the command.  Dynare's binder
-`\include`s files such as `<name>/graphs/<name>_IRF.tex` whose eps figures pydyn may not have written: pdflatex then reports
-missing graphics and, with `-halt-on-error`, a non-zero status, as Dynare does when the eps are missing.
+`\include`s files such as `<name>/graphs/<name>_IRF.tex` that `\includegraphics` eps figures.  With shell escape off, TeX Live's
+epstopdf package (`epstopdf-base.sty`) cannot convert them, and it looks for `<name>-eps-converted-to.pdf` next to `<name>.eps`.
+So, just before pdflatex is run, pydyn writes that PDF (matplotlib, from the same recorded figure) for every eps figure that the
+binder (and the files it `\include`s or `\input`s inside the .mod folder) includes and that pydyn wrote and nobody changed since;
+the PDFs are recorded in the SHA-256 ledger and never written over a file pydyn did not write (a warning is given).  A figure pydyn
+did not write stays missing: pdflatex reports it and, with `-halt-on-error`, a non-zero status, as Dynare does.  Figures need
+`nograph=False`.
 
 ## Acceptance
 
