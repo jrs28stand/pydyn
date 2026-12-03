@@ -16,12 +16,12 @@ preprocessor (C++) on a `.mod` file, reads the JSON it writes, and does the nume
 | OccBin piecewise-linear simulation, one or two constraints, `curb_retrench` | done, validated |
 | OccBin impulse responses (`Occbin.irf`) | done, validated |
 | Any order (2 and above) through Dynare's C++ k-order library (`oo_.dr.g_0..g_k`, `dr.pruning`; derivatives of every order the preprocessor writes) | done, validated (orders 3-7 against Octave and Burnside's analytical solution: `tests/test_higher_order.py`, `docs/HIGHER_ORDER.md`) |
-| Simulation, GIRFs, simulated moments and forecasts at any order, with and without pruning (orders 1, 2 and pruned 3: Dynare's MATLAB recursions; unpruned 3 and above: Dynare's Fortran `k_order_simul`, compiled into the k-order library) | done, validated (bit for bit on the higher-order references) |
+| Simulation, GIRFs, simulated moments and forecasts at any order, with and without pruning (orders 1, 2 and pruned 3: Dynare's MATLAB recursions; unpruned 3 and above: Dynare's Fortran `k_order_simul`, compiled into the k-order library) | done, validated (higher-order paths against Octave and Burnside's solution in `tests/test_higher_order.py`; the k-order library is not bit-reproducible from call to call at orders >= 3 (`docs/HIGHER_ORDER.md`, "Rounding"), so "bit for bit" holds only for the small references, not in general) |
 | Model-local (`#`) and auxiliary variables (leads/lags beyond one, on endogenous and exogenous) | done, validated |
 | Perfect foresight: `initval`/`endval`/`histval` with or without `steady`, `shocks`, `mshocks`, homotopy, `linear_approximation`, `endogenous_terminal_period`, purely backward/forward/static and linear models | done, validated |
 | Perfect foresight with complementarity conditions (`lmmcp`, `[mcp=...]` tags and the perpendicular syntax; port of Dynare's LMMCP solver) | done, validated (lower bound binding 11 periods; two-sided bound) |
 | Perfect foresight with expectation errors (`learnt_in`), and a helper for sequences of unanticipated shocks | done, validated |
-| Perfect foresight: controlled paths, `initval_file`/`histval_file`/`datafile` (CSV, .mat, .m), vector shock values, `robust_lin_solve`; MATLAB code reading or writing `oo_.steady_state` | done, validated (47 of Dynare's 66 deterministic tests agree to 2e-14; the rest differ for documented reasons) |
+| Perfect foresight: controlled paths, `initval_file`/`histval_file`/`datafile` (CSV, .mat, .m), vector shock values, `robust_lin_solve`; MATLAB code reading or writing `oo_.steady_state` | done, validated (acceptance sweep, Octave mode: `deterministic_simulations` 68 of the 72 files Dynare ran agree within the comparer's tolerance classes (rtol 1e-8 for deterministic fields, `docs/ACCEPTANCE.md`); the other 4 are `wrong` with causes in `tools/accept_known.json` (3 chaotic homotopy paths, 1 `dynatol` stop); 4 more are Dynare failures or xfail. Counted from `docs/ACCEPTANCE.md`'s verdicts) |
 | OccBin options: periodic solutions, regime guesses, check-ahead and reset settings, Dynare's error codes, Dynare-style IRFs (`irf_occbin`) | done, validated |
 | `loglinear` in `stoch_simul` (rules, IRFs, simulation and moments in logs; order 1 only, as in Dynare) | done, validated |
 | `dr=cycle_reduction` / `dr=logarithmic_reduction` in `stoch_simul` (`dr_cycle_reduction_tol`/`_maxiter`, `dr_logarithmic_reduction_tol`/`_maxiter`; ports of Dynare's `cycle_reduction.mex` and `logarithmic_reduction.mex`, same recursion, stopping rules and error codes 401-403, 411-413; orders 1 and 2: at order 2 the reduction replaces the QZ of Dynare's MATLAB second-order path, see the next row; `k_order_solver` is an error as in Dynare) | done, validated (`decision_rules/first_order/walsh`, `fs2000_cr`, the unit-test problems of `cyclereduction.m` / `logarithmicreduction.m`) |
@@ -40,11 +40,11 @@ preprocessor (C++) on a `.mod` file, reads the JSON it writes, and does the nume
 | Posterior (and prior) distributions of endogenous statistics (`pydyn.posterior_moments`, `Estimation.posterior_moments` / `.posterior_smoother`): `moments_varendo` (covariances, correlations, autocorrelations, variance decompositions incl. conditional and measurement-error variants), smoothed/updated/filtered variables, shocks and measurement errors, `filter_step_ahead` | done, validated with Dynare's own sub-draws (1e-12 to 1e-15) |
 | OccBin likelihood (piecewise Kalman filter, inversion filter), OccBin smoother and shock decomposition, estimation (`OccbinEstimation`: mode, Laplace, MH) | done, validated on Dynare's OccBin filter tests |
 | External functions in the model block (Python callables or `.m` files via the interpreter; Dynare's numerical derivatives when none are supplied) | done, validated on Dynare's tests/external_function |
-| `varexo_det` in stochastic models (decision-rule terms at orders 1-2, `simult_varexo_det` simulation) | done, validated (perfect foresight refused; at order 3 and above, where Dynare 7.2's k-order solver cannot evaluate the model, pydyn computes the stochastic rule and refuses the forecasts as Dynare: `docs/HIGHER_ORDER.md`) |
-| Estimation extras: `heteroskedastic_shocks`/`heteroskedastic_filter` (likelihood and multivariate smoother), `endogenous_prior`, DSGE-VAR (`dsge_var`, `dsge_varlag`, estimated weight) | done, validated |
-| Dynare dates (yearly to daily, Dynare's arithmetic): dated shocks and `first/last_simulation_period` in perfect foresight, the `data(file=, first_obs=1992Q3, ...)` command in estimation | done, validated (no dseries) |
+| `varexo_det` in stochastic models (decision-rule terms at orders 1-2, `simult_varexo_det` simulation) | forecast numbers validated (`tests/test_varexo_det.py`; acceptance `forecast/*varexo_det*`: 2 `match`, 3 `partial`); the oo_ fields of the varexo_det rule terms (`dr.ghud`, `dr.ghxud`, `dr.ghudud`, `dr.ghuud`) are not produced by `pydyn.dynare()` (perfect foresight refused; at order 3 and above, where Dynare 7.2's k-order solver cannot evaluate the model, pydyn computes the stochastic rule and refuses the forecasts as Dynare: `docs/HIGHER_ORDER.md`) |
+| Estimation extras: `heteroskedastic_shocks`/`heteroskedastic_filter` (likelihood and multivariate smoother), `endogenous_prior`, DSGE-VAR (`dsge_var`, `dsge_varlag`, estimated weight) | heteroskedastic shocks and endogenous prior: done, validated (`tests/test_heteroskedastic.py`, `tests/test_endogenous_prior.py`). DSGE-VAR: likelihood and posterior validated in `tests/test_dsge_var.py` (3 tests) and acceptance `dsge-var/simul_hybrid` (match); the two forward-looking `dsge-var/dsgevar_forward_*` files are `partial`: `oo_.dsge_var` is not produced by `pydyn.dynare()` (the rest was skipped for a different optimiser end point) |
+| Dynare dates (yearly to daily, Dynare's arithmetic): dated shocks and `first/last_simulation_period` in perfect foresight, the `data(file=, first_obs=1992Q3, ...)` command in estimation | done, validated (dates only; `dseries` is partial: names, dates, arithmetic, MAT files, see `docs/GAPS.md`) |
 | `epilogue` block (`pydyn.epilogue`, applied to simulated or smoothed paths on request, as in Dynare) | done, validated |
-| Optimal policy (`pydyn.optimal_policy`): Ramsey (`ramsey_model`, old `ramsey_policy`, `planner_objective`, `planner_discount`, `instruments`, `ramsey_constraints` with perfect foresight), its steady state as `dyn_ramsey_static.m` (with or without a steady-state block/file conditional on the instruments), `evaluate_planner_objective` at orders 1 and 2 (Ramsey, discretion, simple rules, perfect foresight) and above 2 (Ramsey: Dynare's `k_order_welfare` and `k_order_mean`), `k_order_welfare` from .mod files, `discretionary_policy`, `osr` with `optim_weights` or a planner objective (csminwel) | done, validated on Dynare's tests/optimal_policy, tests/discretionary_policy and examples/optimal_policy (see below) |
+| Optimal policy (`pydyn.optimal_policy`): Ramsey (`ramsey_model`, old `ramsey_policy`, `planner_objective`, `planner_discount`, `instruments`, `ramsey_constraints` with perfect foresight), its steady state as `dyn_ramsey_static.m` (with or without a steady-state block/file conditional on the instruments), `evaluate_planner_objective` at orders 1 and 2 (Ramsey, discretion, simple rules, perfect foresight) and above 2 (Ramsey: Dynare's `k_order_welfare` and `k_order_mean`), `k_order_welfare` from .mod files, `discretionary_policy`, `osr` with `optim_weights` or a planner objective, with `opt_algo` 1, 3, 4, 7, 8, 9 | done, validated on Dynare's tests/optimal_policy, tests/discretionary_policy and examples/optimal_policy (see below) |
 
 ## Validation
 
@@ -83,7 +83,7 @@ preprocessor (C++) on a `.mod` file, reads the JSON it writes, and does the nume
   (trends, prefilter, diffuse filter, missing data, loglinear, `varexo_det`), the posterior forecast
   distribution (`MeanForecast`, `PointForecast`, `PointForecastME`) and `conditional_forecast`: means and bands
   agree with Dynare to about 1e-14; simulated bands replay Dynare's `randn('state', s)` draws through
-  `pydyn.octave_rng`. OccBin forecasts are refused.
+  `pydyn.octave_rng`. OccBin forecasts are implemented (`pydyn/occbin_forecast.py`, checked against a stored Octave result in `tests/test_occbin_gaps.py`; no acceptance file covers them).
 
 Run: `PYDYN_REQUIRE_KORDER=1 DYNARE_PREPROCESSOR=/path/to/dynare-preprocessor python -m pytest tests`
 (without `PYDYN_REQUIRE_KORDER=1` the order-2 and order-3 tests are skipped when the compiled k-order
@@ -106,20 +106,20 @@ pydyn computes on one of two paths. The results are the same up to rounding; the
   and the tests marked `octave_exact` switch it on. Without the reference libraries the numpy path is used (with a warning
   when Octave mode was requested). Simulated moments (`disp_moments.m`: mean, variance, skewness, kurtosis, correlations,
   autocorrelations, the variance decomposition's `var`) follow the m-code's order of operations (`mean.m`, `var.m`/`std.m`,
-  `y'*y` through `dsyrk`, `.^3`, `.^4`); bit-identical to Octave in `tests/test_sim_moments_octave.py`. The HP, one-sided HP
-  and band-pass filters, the measurement-error draw and the decomposition's shock inversion are not covered by that check.
+  `y'*y` through `dsyrk`, `.^3`, `.^4`); bit-identical to Octave, in Octave mode, for one stored test series (`tests/test_sim_moments_octave.py`; the series itself is an input there). The HP, one-sided HP
+  and band-pass filters, the measurement-error draw and the decomposition's shock inversion are not covered by that check, and nothing is claimed for the
+  moments of series simulated at orders >= 3, because the k-order library that produces them is not bit-reproducible from call to call (`docs/HIGHER_ORDER.md`, "Rounding").
   MATLAB itself (MKL) would differ from Octave in the same way the default path does.
 
 Size of the differences on the default path, against Octave 8.4 (measured on the objective calls Octave's own newrat run makes,
 `reference/nr_post_nk.mat`, `nr_post_schorfheide.mat`): one log-posterior evaluation agrees to a relative 3e-16 (median;
 post_nk, max 2e-14) and 4e-14 (post_schorfheide; up to 4e-3 at extreme line-search trial points such as a shock standard
-deviation of 533, where the filter is ill-conditioned); in Octave mode all 822 values are bit-for-bit Octave's. Optimisers
+deviation of 533, where the filter is ill-conditioned); in Octave mode the compared values were bit-for-bit Octave's (stored Octave results in `reference/`; the count of values was not re-derived). Optimisers
 and samplers amplify these differences: finite-difference gradients and Hessians, line searches and accept/reject decisions
 turn last-bit differences into different iterates, so an optimiser's end point typically differs from Octave's by 1e-7 to
-1e-3 relative (median 7e-5 over the 67 acceptance files where it was measured; each end point is as good a mode within the
-optimiser's tolerance), and a Metropolis-Hastings chain follows another path after the first decision that falls the
+1e-3 relative (an earlier measurement over acceptance files gave a median of 7e-5; it is not reproducible from a script in the repo and is not claimed now; the files that still differ are listed in `docs/ACCEPTANCE.md` and `tools/accept_known.json`), and a Metropolis-Hastings chain follows another path after the first decision that falls the
 other way (posterior statistics then agree only to Monte Carlo error). In Octave mode the runs of the traced files
-(newrat on post_nk: 1324 calls, TaRB, MH_recover, particle filters) are Octave's call for call. Speed: Octave mode costs
+(newrat on post_nk, TaRB, MH_recover, particle filters) follow Octave's call for call in the tests that compare against stored Octave traces (`tests/test_newrat.py`, `tests/test_samplers.py`, `tests/test_mh_files.py`; the earlier count of 1324 newrat calls is not re-derived). Speed: Octave mode costs
 about 20-35% per likelihood evaluation (fs2000 1.09 -> 1.38 ms, post_nk 0.98 -> 1.32 ms, post_schorfheide 1.11 -> 1.33 ms;
 docs/WRONGS_NOTES.md, round 6) and 10-35% on whole estimation files.
 
@@ -195,13 +195,8 @@ control flow around parameter assignments (`if`, `for`, `switch`, ...) behaves a
   `evaluate_planner_objective`, `simult_` at orders 2 and 3, `k_order_simul`, `fopen`/`fprintf(fid, ...)`/`fclose` (text
   files for writing, same sandbox rule as `save`) and `dseries('x.m')` follow Octave 8.4 (checked with `octave-cli`).
 
-On 212 files from Dynare's own test suite that contain MATLAB code and that Dynare runs under
-Octave: 180 load with a calibration identical to Dynare's (one more to solver tolerance), 31 are
-refused with a clear error, none load with a different calibration (`tools/sweep_matlab.py`; re-checked
-by `tests/test_matlab.py`). An independent adversarial review (617 mixed Dynare/MATLAB cases run in
-both systems) found eleven ways to get a different calibration without an error; each is fixed or
-refused and has a regression test. A further 650 small cases checked against Octave 8.4
-(`reference/matlab_octave_cases/`, shared with the Julia port JDyn) cover indexing, logical class,
+Dynare's own test suite is the end-to-end check of the interpreter: whole files that contain MATLAB code are compared with Dynare run under Octave in the acceptance sweep (`docs/ACCEPTANCE.md`; an earlier count of 212 such files with 180 identical and 31 refused came from `tools/sweep_matlab.py` and is superseded by those verdicts). An independent adversarial review of the interpreter found ways to get a different calibration without an error; each was fixed or refused and has a regression test (`tests/test_review.py`; the review's case count is not kept in the repo). In addition, 1951 small snippets checked against Octave 8.4
+(`reference/matlab_octave_cases/`: counted as the `%%`-separated cases of its `*_cases.txt` files; shared with the Julia port JDyn) cover indexing, logical class,
 empty arrays, deletion, `sprintf`/`num2str`, `error`/`try` and string functions: every case matches
 Octave or is refused (`tests/test_matlab_octave_cases.py`). Python exceptions inside MATLAB code
 become MATLAB errors that `try/catch` sees; refusals are never caught. Model expressions
@@ -248,7 +243,9 @@ Octave uniform stream in Octave's order) and `101` (`solvopt`/`apprgrdn`), and `
 `docs/OPTIMISERS_NOTES.md`); the estimation option `analytic_derivation` (order 1: analytic score of the likelihood by the multivariate, univariate and
 correlated-measurement-error derivative Kalman filters, prior derivatives, and Dynare's use of it by `mode_compute` 1, 3, 4, 5 and 101, with the
 OPG and the full Hessian; `docs/ANALYTIC_DERIVATION_NOTES.md`); `bayesian_irf`, `moments_varendo`, `discretionary_policy`, `oo_.convergence`,
-`mode_check` data, `save_params_and_steady_state` (byte-identical file) and `initial_estimation_checks`. Dynare's Metropolis files (`<fname>/metropolis/*_mh*_blck*.mat`, `*_mh_history_*.mat`, `metropolis.log`, `*_posterior_draws*.mat`), `load_mh_file` and `mh_recover` (`docs/MH_FILES.md`). Not done: `mode_compute` 6, 11-13 and 102, `load_results_after_load_mh`, `trace_plot` statements.
+`mode_check` data, `save_params_and_steady_state` (byte-identical file) and `initial_estimation_checks`. Dynare's Metropolis files (`<fname>/metropolis/*_mh*_blck*.mat`, `*_mh_history_*.mat`, `metropolis.log`, `*_posterior_draws*.mat`), `load_mh_file` and `mh_recover` (`docs/MH_FILES.md`). `load_results_after_load_mh` is implemented. Refused: `mode_compute` 6, 11-13 and 102, `trace_plot` statements.
+
+How far the optimiser ports are validated: each algorithm is ported and checked step for step against Octave/Dynare on the tests `tests/test_optimisers.py`, `tests/test_newrat.py`, `tests/test_newrat_hessian.py`, `tests/test_analytic_derivation.py` (`docs/WRONGS_NOTES.md`, round 6, supersedes `docs/OPTIMISERS_VERIFICATION.md`). Whole-file agreement in the acceptance sweep (Octave mode) is weaker: in `optimizers/`, 11 files `match` (`mode_compute` 1, 2, 4, 5, 7, 8, 9, `_w` and the `with_optim` variants), `fs2000_3` (fminunc) and `fs2000_10` (simpsa) are `wrong`, `fs2000_101` (solvopt) is `partial` (different end point), `fs2000_6` is a Dynare failure; `fs2000_102` is `match` on 3 rows only because its `estimation` call is guarded by `if ~isoctave()` and is not run (so it is no evidence for 102, which is refused). Across the whole sweep 30 files are `wrong` and 38 `partial`, many of them optimiser end points or paths; causes: `tools/accept_known.json`, `docs/WRONGS_NOTES.md`.
 Validation: `tests/test_results.py` against `reference/oo/*.mat` (Dynare 7.2 under Octave 8.4).
 
 ### Dynare bugs pydyn corrects
@@ -563,14 +560,13 @@ Time for one `set_param` + steady state + first-order solve (CPU, one thread): a
 - LaTeX output (`pydyn.dynare()`): the files of `write_latex_*` (from the Dynare preprocessor itself), the tables of the `TeX`
   option, `collect_latex_files`, `write_latex_prior_table`, the eps-loaders of the graphics pydyn draws, and
   `system('pdflatex ...')` on a file pydyn wrote (`-no-shell-escape`); every other `system()` call is refused.  `docs/LATEX.md`.
-- Optimal policy: `osr` has Dynare's default minimiser only (csminwel, `opt_algo=4`); the other
-  optimisers (and therefore `osr_params_bounds`, which need a constrained one) and `analytic_derivation` are refused. Estimation under
+- Optimal policy: `osr` runs `opt_algo` 1, 3, 4, 7, 8, 9, `osr_params_bounds` and `analytic_derivation` (`tests/test_optimal_policy.py`; acceptance `optimal_policy/OSR`: 7 files `match` (algo 1, 3, 7, 8, 9, planner objective, param bounds), 5 `wrong` (the csminwel files and `osr_example` with `analytic_derivation`; cause class "optimiser path" in `tools/accept_known.json`); `opt_algo=101` is refused. Estimation under
   `discretionary_policy` uses the rules of `discretionary_policy_1` (as `compute_decision_rules.m`);
   `identification` then resets `analytic_derivation_mode` to -1 as Dynare does.
 - Linear estimation and the smoother refuse models with `occbin_constraints`; use
   `pydyn.OccbinEstimation` and `pydyn.occbin_filter.occbin_smoother`. Not implemented for OccBin:
-  particle filters, the diffuse filter, OccBin forecasts; missing data in the OccBin filters is
-  not validated.
+  particle filters and the diffuse filter; missing data in the OccBin filters is
+  not validated. (OccBin forecasts are implemented: see "Validation".)
 - `shocks(surprise, overwrite)`: the preprocessor's JSON does not record `overwrite` for surprise
   blocks, so several surprise blocks are merged (with a warning).
 - OccBin regime matrices are evaluated at the exogenous steady state; Dynare uses zero. The two

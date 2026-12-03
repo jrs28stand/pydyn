@@ -23,7 +23,8 @@ ctypes and reproduces the m-code operators Dynare's likelihood uses:
   ``ordschur`` (``dtrsen``), ``ordeig`` (the m-file), ``mjdgges`` (Dynare's MEX: ``dgges`` with its selection function).
 
 ``available()`` says whether the libraries were found and are the reference implementation (a library exporting OpenBLAS,
-MKL, BLIS or ATLAS entry points is refused, and a 17 x 17 ``dgemm`` must equal the sequential sum bit for bit).
+MKL, BLIS or ATLAS entry points is refused, a 17 x 17 ``dgemm`` must equal the sequential sum bit for bit, and a 64 x 64
+``dpotrf`` through LAPACK must reproduce stored reference bits, which detects that LAPACK was bound to another library's BLAS).
 ``PYDYN_REFLAPACK=0`` disables the module; ``PYDYN_REFLAPACK=<libblas path>:<liblapack path>`` names the libraries.
 Callers keep their numpy/scipy path when the module is not available (results then agree with Octave to rounding only).
 """
@@ -104,6 +105,11 @@ def _load():
         _LIBS = (blas, lapack)
         if not _self_test():
             _LIBS = False
+        elif not _lapack_uses_reference_blas():
+            warnings.warn("pydyn.reflapack: liblapack.so.3 appears to be bound to a BLAS other than the reference one (another "
+                          "library already loaded in this process provides the soname libblas.so.3, e.g. an optimised BLAS "
+                          "from numpy/scipy); Octave mode is unavailable and the numpy path is used", RuntimeWarning, stacklevel=2)
+            _LIBS = False
     except Exception:  # noqa: BLE001 - any loading problem: the module is not available
         _LIBS = False
     return _LIBS
@@ -159,6 +165,28 @@ def _self_test():
     A, B = rs.standard_normal((17, 17)), rs.standard_normal((17, 17))
     C = _dgemm("N", "N", A, B)
     return np.array_equal(C, _seq_gemm(A, B))
+
+
+#: sha256 of the lower Cholesky factor (``dpotrf`` 'L') of ``_potrf_matrix()`` from the reference LAPACK 3.12 on the reference
+#: BLAS; OpenBLAS gives a different digest (tests/test_reflapack.py checks both).
+_POTRF_DIGEST = "89ad9ef501fe3d4813b7eb5a27fdd6decaf07f07b708583ab8974533ccfd3a7f"
+
+
+def _potrf_matrix():
+    from .refblas import gemm as _seq_gemm
+    M = np.random.RandomState(2024).standard_normal((64, 64))
+    return np.asfortranarray(_seq_gemm(M, np.ascontiguousarray(M.T)) + np.eye(64))
+
+
+def _lapack_uses_reference_blas():
+    """liblapack.so.3 resolves its dependency ``libblas.so.3`` by soname to whatever library with that soname the process has
+    already loaded, so the BLAS *inside* LAPACK can differ from the one ``_self_test`` calls directly.  A 64 x 64 ``dpotrf``
+    depends on the BLAS rounding; its bits must equal those stored from the reference implementation."""
+    import hashlib
+    A = np.array(_potrf_matrix(), order="F", copy=True)
+    info = ctypes.c_int(0)
+    _LIBS[1].dpotrf_(_ch("L"), _i(64), _ptr(A), _i(64), ctypes.byref(info), _ONE)
+    return info.value == 0 and hashlib.sha256(np.tril(A).tobytes()).hexdigest() == _POTRF_DIGEST
 
 
 # ------------------------------------------------------------------------------------------ raw calls

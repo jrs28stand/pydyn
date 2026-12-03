@@ -70,13 +70,12 @@ corresponding function does, with the settings of the ``.mod`` file as defaults.
 Every other option of the ``estimation`` command is listed in ``unsupported_options`` and reported
 once in an ``UnsupportedOptionWarning`` (display-only options excepted).
 
-Not implemented: orders above one, ``lik_init`` 4 and 5, the univariate filters with correlated
-measurement errors, calibrated measurement-error covariances, ``estimated_params_bounds``,
-endogenous priors, prior restrictions,
-``noconstant`` (which Dynare 7.2 itself resets), recursive estimation, the other samplers
-(DIME, online), ``mode_compute`` 2, 6, 10 and above, ``mh_recover``,
-``load_mh_file`` as a ``.mod`` option (use ``sample(load=...)``), forecasts, posterior distributions of
-``filter_covariance`` and ``smoothed_state_uncertainty`` and the smoother for non-stationary models.
+Still refused or not available (the maintained list is docs/GAPS.md): ``mode_compute`` 6, 11-13 and 102, the samplers ``dime_mcmc``
+and ``online``, recursive estimation, posterior distributions of ``smoothed_state_uncertainty``, and the smoother for non-stationary
+models.  Not re-checked: ``lik_init`` 4 and 5.  An earlier version of this paragraph also listed orders above one, endogenous priors,
+prior restrictions, calibrated and correlated measurement-error covariances, ``mh_recover``, ``load_mh_file``, forecasts and
+``mode_compute`` 2 and 10 as not implemented: those exist (order > 1: ``NonlinearEstimation``; the others here or in
+``pydyn.results_est``), with the evidence in docs/CAPABILITIES_EVIDENCE.md.
 """
 from __future__ import annotations
 
@@ -2499,7 +2498,7 @@ class Estimation:
             newrat (Dynare's default optimiser), ported in :mod:`pydyn.newrat` (``optim``: ``TolFun``,
             ``MaxIter``, ``TolGstep``, ``TolGstepRel``, ``robust``; ``Hessian=1`` only).
 
-        Other values of ``mode_compute`` (2, 6, 10, ...) raise ``NotImplementedError``.
+        Other values of ``mode_compute`` (6, 11-13, 102, ...) raise ``NotImplementedError``.
         ``additional_optimizer_steps``: further ``mode_compute`` values run one after the other from
         the previous optimum. ``cova_compute=0`` (or ``compute_hessian=False``) skips the Hessian:
         the result then has no standard deviations and no Laplace approximation.

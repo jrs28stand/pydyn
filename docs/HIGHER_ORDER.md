@@ -104,8 +104,11 @@ Not bugs, but easy to trip over (pydyn does as Dynare):
 The k-order library's results are not reproducible bit for bit from one call to the next in the same process (about 1e-16
 relative on `g_2`, more on the higher tensors: `ho_rbc` at order 4, the same inputs give `g_4` 1e-15 apart), with the -O2 build
 and with Dynare's own -O3 flags alike (tested). Small models (Burnside) come out bit for bit. The inputs (the derivatives of
-every order) are Octave's bit for bit. Simulated moments (`disp_moments.m`: means and products of the simulated series) are not
-computed in Octave's order of operations by pydyn at any order (<= 2e-12 relative on `ho_burnside`'s skewness).
+every order) are Octave's bit for bit. Simulated moments (`disp_moments.m`: means and products of the simulated series): in Octave mode the moment formulas follow Octave's
+order of operations (`tests/test_sim_moments_octave.py`, one stored series, bit for bit); on the default numpy path they do not
+(the earlier measurement, <= 2e-12 relative on `ho_burnside`'s skewness, was made before that change and is not re-measured). Whether the
+simulated series themselves, and so the moments of a whole higher-order run, are bit-identical to Octave's is not claimed above order 2: the
+k-order library is not call-to-call reproducible (first paragraph of this section).
 
 ## Speed
 
