@@ -404,7 +404,7 @@ def ramsey_steady_state(model, params=None, guess=None, x=None, tol=None, tolx=N
                 if rc == 4:
                     check = 87
             else:
-                z, err = _dynare_solve_nojac(nl, z0, tol, tolx, maxit, solve_algo, dynare_solve, PORTED_SOLVE_ALGOS)
+                z, err = _dynare_solve_nojac(nl, z0, tol, tolx, maxit, solve_algo, dynare_solve, PORTED_SOLVE_ALGOS, model)
                 check = 81 if err else 0
             ys_tmp = ys_init.copy()
             ys_tmp[ri.inst_idx] = z
@@ -413,7 +413,7 @@ def ramsey_steady_state(model, params=None, guess=None, x=None, tol=None, tolx=N
             ys = nl.evaluate(z)[1]
         else:
             n_orig = model.raw.get("orig_endo_nbr", model.n_endo)
-            z, err = _dynare_solve_nojac(nl, ys_init[:n_orig], tol, tolx, maxit, solve_algo, dynare_solve, PORTED_SOLVE_ALGOS)
+            z, err = _dynare_solve_nojac(nl, ys_init[:n_orig], tol, tolx, maxit, solve_algo, dynare_solve, PORTED_SOLVE_ALGOS, model)
             check = 81 if err else 0
             ys = nl.evaluate(z)[1]
         if check:
@@ -430,7 +430,7 @@ def ramsey_steady_state(model, params=None, guess=None, x=None, tol=None, tolx=N
     return ys, params
 
 
-def _dynare_solve_nojac(fun, z0, tol, tolx, maxit, solve_algo, dynare_solve, ported):
+def _dynare_solve_nojac(fun, z0, tol, tolx, maxit, solve_algo, dynare_solve, ported, model=None):
     """dynare_solve.m with options_.jacobian_flag = false (as dyn_ramsey_static sets it)."""
     if solve_algo not in (4, 9):
         if solve_algo in (13, 14):
@@ -441,7 +441,8 @@ def _dynare_solve_nojac(fun, z0, tol, tolx, maxit, solve_algo, dynare_solve, por
     def fj(z):
         f0 = fun(z)
         return f0, _numjac(fun, np.asarray(z, float), f0)
-    z, err, _ = dynare_solve(fj, z0, tol, tolx, maxit, solve_algo)
+    z, err, _ = dynare_solve(fj, z0, tol, tolx, maxit, solve_algo,
+                             replicate_dynare_bugs=bool(getattr(model, "_replicate_dynare_bugs", False)), run=model)
     return z, err
 
 

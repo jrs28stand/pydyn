@@ -1406,7 +1406,8 @@ def _solve_period(model, guess, fixed_lag, fixed_lead, x, params, ss, o):
     algo = steady_command_algo(model) if algo is None else int(algo)
     if algo in PORTED_SOLVE_ALGOS:
         z, err, restarted = dynare_solve(lambda z: (f(z), jac(z)), guess, tolf, o["dynatol.x"], maxit, algo,
-                                         stream=o.get("_rng"))
+                                         stream=o.get("_rng"),
+                                         replicate_dynare_bugs=bool(getattr(model, "_replicate_dynare_bugs", False)), run=model)
         if restarted and o.get("_rng") is None:
             _opt.warn_once(model, "perfect_foresight: a period's initial guess gave non-finite residuals, so the solver "
                                   "restarted from random guesses as Dynare's dynare_solve does (pydyn's draws differ "
@@ -1445,7 +1446,7 @@ def _sim1_recursive_blocks(model, endo, exo, periods, params, ss, o):
         bm = _blk.block_model(model)
     except _blk.BlockError as exc:
         raise ValueError(str(exc)) from None
-    solve = _blk.solver(o, o.get("_rng"))
+    solve = _blk.solver(o, o.get("_rng"), model)
     backward = model.info["maximum_endo_lag"] > 0
     forward = model.info["maximum_endo_lead"] > 0
     success = True

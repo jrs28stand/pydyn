@@ -152,7 +152,7 @@ fc.conditional_forecast_plot_data(cf, ["y"]); fc.run_forecasts(model)   # plot d
 Dynare's options accumulate across statements (`periods`, `conf_sig`); `run_forecasts` follows them, the functions
 take explicit values. Orders 2 and 3 simulate (`forecast_replic`, default 1000); pass `rng=` for reproducible bands.
 `forecast_at` adds the observation trend and the prefilter mean to the mean forecast and shifts the bands with it; Dynare 7.2
-leaves the bands unshifted ([a believed bug](#dynare-bug-forecast-hpd-trend)). `shift_bands=True`/`False` chooses explicitly.
+leaves the bands unshifted ([a believed bug](#dynare-bug-forecast-hpd-bands-trend)). `shift_bands=True`/`False` chooses explicitly.
 
 ### Optimal policy
 
@@ -290,14 +290,26 @@ reading of Koopman–Durbin (2000) has not yet been checked against the paper.
 Dynare centres the smoothed period-0 state on `T a` instead of the prescribed `a` (later periods unaffected); the same holds in the diffuse
 phase, where Dynare applies `T` once more to the prescribed state. pydyn centres on `a`; `replicate_dynare_bugs=True` reproduces Dynare.
 
-<a id="dynare-bug-forecast-hpd-trend"></a>
-#### Forecast bands without the trend (`forecast-hpd-trend`)
+<a id="dynare-bug-forecast-hpd-bands-trend"></a>
+#### Forecast bands without the trend (`forecast-hpd-bands-trend`)
 
 After estimation, `forecasts.run(..., 'smoother', ...)` adds the `observation_trends` trend (moved to the forecast periods) and, with
 `prefilter`, the data mean to `oo_.forecast.Mean` of the observed variables, but not to `HPDinf`/`HPDsup` (or their `_ME` versions), so
 the bands sit around the untrended forecast and need not contain the mean. pydyn shifts the bands by the same amount; with
 `replicate_dynare_bugs=True` (in `pydyn.dynare` or `pydyn.forecast.forecast_at`) it leaves them where Dynare does. The warning fires only
 when a trend or prefilter mean is added. JDyn found the same and treats it the same way (3 Dec).
+
+<a id="dynare-bug-backward-initial-guess-redraw"></a>
+#### Redrawing a guess that cannot be evaluated (`backward-initial-guess-redraw`)
+
+With `solve_randomize_initial_guess` (on by default), when the residuals or the Jacobian at the starting guess are NaN, Inf or complex,
+`dynare_solve.m` redraws part of the guess at random. Both its comments (lines 53 and 82) say the entries "with default initial guess
+values" (0) are redrawn, and the all-zero branch redraws everything; the code takes `idx = find(x)`, the non-zero entries (NaN included).
+It therefore throws away the user's starting values and keeps the zeros, which usually cause the failure (`log(0)`, division by 0);
+almost certainly `find(x)` written for `find(~x)`. pydyn redraws the zero entries and any non-finite ones (a NaN entry could not be
+repaired otherwise), or every entry when there are neither; `replicate_dynare_bugs=True` reproduces `find(x)`. This reaches every
+`dynare_solve` call: steady states, backward models, block and perfect-foresight solves, the Ramsey steady state. The warning fires only
+when the two rules pick different entries. Found by JDyn (3 Dec), same id.
 
 <a id="dynare-bug-cycle-reduction-check"></a>
 #### `dr=cycle_reduction` residual check (`cycle-reduction-check`)

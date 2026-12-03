@@ -235,3 +235,33 @@ def test_particle_order_2_does_not_reach_the_bug(tmp_path):
         warnings.simplefilter("always")
         pydyn.dynare(mod, replicate_dynare_bugs=True)
     assert not _bug_warnings(w)
+
+
+def test_initial_guess_redraw_picks_the_default_entries():
+    """backward-initial-guess-redraw: dynare_solve.m redraws find(x), the non-zero entries; pydyn the zero and non-finite ones."""
+    from pydyn.steady import _redraw_index
+    y0 = np.array([1.5, 0.0, np.nan, 2.0, 0.0])
+    with pytest.warns(pydyn.DynareBugWarning, match="backward-initial-guess-redraw"):
+        assert list(_redraw_index(y0, False, DB.Run())) == [1, 2, 4]
+    with pytest.warns(pydyn.DynareBugWarning, match="backward-initial-guess-redraw"):
+        assert list(_redraw_index(y0, True, DB.Run())) == [0, 2, 3]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", pydyn.DynareBugWarning)       # the rules agree: no warning
+        assert list(_redraw_index(np.zeros(3), False, DB.Run())) == [0, 1, 2]
+        assert list(_redraw_index(np.ones(3), False, DB.Run())) == [0, 1, 2]
+    with pytest.warns(pydyn.DynareBugWarning):                      # a NaN entry: Dynare redraws it alone, pydyn with the zeros
+        assert list(_redraw_index(np.array([0.0, np.nan]), False, DB.Run())) == [0, 1]
+
+
+def test_initial_guess_redraw_keeps_the_users_values_in_a_solve():
+    """A guess with a log(0) entry: the corrected rule redraws only that entry and keeps the user's other values."""
+    from pydyn.steady import dynare_solve
+
+    def fun(x):
+        with np.errstate(all="ignore"):
+            f = np.array([np.log(x[0]) - 1.0, x[1] - 3.0])
+            j = np.array([[1.0 / x[0], 0.0], [0.0, 1.0]])
+        return f, j
+    with pytest.warns(pydyn.DynareBugWarning, match="backward-initial-guess-redraw"):
+        x, err, restarted = dynare_solve(fun, np.array([0.0, 3.0]), 1e-10, 1e-10, 50, 4, run=DB.Run())
+    assert restarted and not err and abs(x[0] - np.e) < 1e-8 and x[1] == 3.0
