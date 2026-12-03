@@ -173,7 +173,7 @@ def test_forecast_from_smoothed_state(tmp_path, case, variant):
 
 @pytest.mark.parametrize("case,variant", [("fc_est_nk", 11), ("fc_est_ur", 5)])   # prefilter; observation_trends
 def test_forecast_bands_follow_the_trend_by_default(tmp_path, case, variant):
-    """Dynare bug forecast-hpd-trend: by default the bands move with the trend / prefilter mean added to the mean forecast
+    """Dynare bug forecast-hpd-bands-trend: by default the bands move with the trend / prefilter mean added to the mean forecast
     ; replicate_dynare_bugs=True leaves them where Dynare does. Both warn (the run reaches the bug); shift_bands= does not."""
     m = _load(tmp_path, case, _estimate_args(case, variant), tag=f"{case}_{variant}")
     r = _mat(f"{case}_{variant}")
@@ -181,7 +181,7 @@ def test_forecast_bands_follow_the_trend_by_default(tmp_path, case, variant):
     xp = np.atleast_1d(r["xp"]).astype(float)
     theta = xp if xp.size else np.asarray(est.x0, float)
     vl = ['yobs', 'piobs', 'robs', 'y'] if variant == 11 else None
-    with pytest.warns(pydyn.DynareBugWarning, match="forecast-hpd-trend"):
+    with pytest.warns(pydyn.DynareBugWarning, match="forecast-hpd-bands-trend"):
         fixed = F.forecast_at(m, est, theta, var_list=vl)
     with warnings.catch_warnings(record=True) as w:
         warnings.simplefilter("always")
@@ -189,7 +189,7 @@ def test_forecast_bands_follow_the_trend_by_default(tmp_path, case, variant):
     assert not [x for x in w if issubclass(x.category, pydyn.DynareBugWarning)]
     for v in fixed.HPDinf:
         np.testing.assert_array_equal(fixed.HPDinf[v], explicit.HPDinf[v])
-    with pytest.warns(pydyn.DynareBugWarning, match="forecast-hpd-trend"):
+    with pytest.warns(pydyn.DynareBugWarning, match="forecast-hpd-bands-trend"):
         dyn = F.forecast_at(m, est, theta, var_list=vl, replicate_dynare_bugs=True)
     shifted = 0
     for v in fixed.Mean:

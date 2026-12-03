@@ -517,7 +517,7 @@ def forecast_at(model, estimation=None, theta=None, *, parameter_set=None, mode=
     measurement error, ``HPDinf_ME``/``HPDsup_ME``). Observed variables get their ``observation_trends`` trend
     (moved to the forecast periods) and, with ``prefilter``, the data mean instead of the steady state in the mean
     forecast, and the bands are shifted by the same amount. Dynare 7.2 adds them to the mean only, so its bands stay
-    around the untrended forecast (a believed bug, ``forecast-hpd-trend`` in the README): ``replicate_dynare_bugs=True``
+    around the untrended forecast (a believed bug, ``forecast-hpd-bands-trend`` in the README): ``replicate_dynare_bugs=True``
     (or ``pydyn.dynare(..., replicate_dynare_bugs=True)``) reproduces that, with a :class:`pydyn.DynareBugWarning`.
     ``shift_bands=True``/``False`` chooses explicitly, without the warning.
     With ``varexo_det`` variables the path follows ``simult_varexo_det.m`` (not with ``loglinear``)."""
@@ -585,7 +585,7 @@ def forecast_at(model, estimation=None, theta=None, *, parameter_set=None, mode=
         if np.any(adj):
             # Dynare 7.2 (forecasts.run / dyn_forecast.m) adds the trend and the prefilter mean to Mean only, not to HPDinf/HPDsup
             rep = smoother_options.get("replicate_dynare_bugs", getattr(model, "_replicate_dynare_bugs", False))
-            shift_bands = not dynare_bug("forecast-hpd-trend", rep, model)
+            shift_bands = not dynare_bug("forecast-hpd-bands-trend", rep, model)
     yf = yf + adj
     if shift_bands:
         ci = ci + adj[..., None]

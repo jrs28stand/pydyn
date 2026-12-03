@@ -150,7 +150,7 @@ OCTAVE_CASES = {"cf_mh"}
 
 
 #: cases whose reference reaches a Dynare 7.2 bug that pydyn corrects by default; they are compared with the bug reproduced
-#: (forecast-hpd-trend: the forecast bands of a model with observation trends or prefilter)
+#: (forecast-hpd-bands-trend: the forecast bands of a model with observation trends or prefilter)
 REPLICATE_CASES = {"est_fc_trend", "est_fc_mode", "est_fc_nkm"}
 
 

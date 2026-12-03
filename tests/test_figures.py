@@ -35,7 +35,7 @@ def _run(case, tmp_path, **kw):
 @needs_pp
 @pytest.mark.parametrize("case", sorted(CASES))
 def test_figures_match_dynare(case, tmp_path):
-    with warnings.catch_warnings():         # fig_est1's forecast reaches forecast-hpd-trend: compare with Dynare's bands
+    with warnings.catch_warnings():         # fig_est1's forecast reaches forecast-hpd-bands-trend: compare with Dynare's bands
         warnings.simplefilter("ignore", pydyn.DynareBugWarning)
         res = _run(case, tmp_path, replicate_dynare_bugs=case in ("fig_est1",))
     # fig_est1: mode_check.m's grid is union(z1, z2) with z1 ending at the mode; one ulp decides whether the two copies of the

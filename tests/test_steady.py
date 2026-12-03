@@ -54,9 +54,12 @@ def test_random_restart_when_the_guess_is_not_finite(tmp_path):
 
 
 def test_the_draws_follow_dynare_solve():
-    """idx = find(x) (the non-zero entries) unless the guess is zero; 10*len(idx)+1 draws per phase."""
+    """With Dynare's bug reproduced, idx = find(x) (the non-zero entries) unless the guess is zero; 10*len(idx)+1 draws per
+    phase. Corrected (the default), the zero entries are redrawn and the user's value kept."""
     calls = []
-    draws = list(S._random_draws(lambda y: calls.append(y.copy()) or False, np.array([0.0, 2.0, 0.0])))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", pydyn.DynareBugWarning)
+        draws = list(S._random_draws(lambda y: calls.append(y.copy()) or False, np.array([0.0, 2.0, 0.0]), replicate=True))
     assert draws == [] and len(calls) == 3 * (10 * 1 + 1)
     assert all(c[0] == 0 and c[2] == 0 for c in calls)                    # only the non-zero entry is redrawn
     assert all(0 < c[1] < 10 for c in calls[:11]) and any(c[1] < 0 for c in calls[11:22])
@@ -64,6 +67,11 @@ def test_the_draws_follow_dynare_solve():
     calls.clear()
     next(S._random_draws(lambda y: calls.append(y.copy()) or True, np.zeros(3)))
     assert np.all(calls[0] > 0)                                            # zero guess: every entry
+    calls.clear()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", pydyn.DynareBugWarning)
+        next(S._random_draws(lambda y: calls.append(y.copy()) or True, np.array([0.0, 2.0, 0.0])))
+    assert calls[0][1] == 2.0 and calls[0][0] > 0 and calls[0][2] > 0      # corrected: the zeros are redrawn
 
 
 def test_an_exact_guess_is_returned_unchanged(tmp_path):
@@ -73,9 +81,14 @@ def test_an_exact_guess_is_returned_unchanged(tmp_path):
     for algo in (None, 4, 13):
         again, _ = pydyn.steady_state(m, guess=exact, solve_algo=algo)
         np.testing.assert_array_equal(again, exact)
-    # as in dynare_solve, only the non-zero entries of a guess are redrawn: with c = y = 0 kept,
-    # 1/c is never finite and the search fails, as Dynare's does
+    # Dynare bug backward-initial-guess-redraw: dynare_solve redraws only the non-zero entries, so with c = y = 0 kept 1/c is
+    # never finite and Dynare's search fails (reproduced); pydyn redraws the zeros and finds the steady state
     m0 = build(tmp_path, RBC % "initval; k = 28; end;\nsteady;", "m0")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        ys0, _ = pydyn.steady_state(m0)
+    np.testing.assert_allclose(ys0, exact, rtol=1e-8)
+    m0._replicate_dynare_bugs = True
     with pytest.raises(pydyn.SteadyStateError, match="random restart points"):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")

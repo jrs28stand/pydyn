@@ -17,6 +17,7 @@ import os
 import re
 
 import numpy as np
+from .dynare_bugs import dynare_bug
 from scipy import optimize, sparse
 
 from . import matlab
@@ -350,17 +351,33 @@ def _finite_at(model, y, x, params):
     return bool(np.all(np.isfinite(model.static_jac(y, x, params))))
 
 
-def _random_draws(ok, y0, stream=None):
+def _redraw_index(y0, replicate=False, run=None):
+    """The entries of a non-evaluable guess that dynare_solve.m redraws. Its comments (lines 53 and 82) say the variables at
+    their default value 0, and the all-zero branch redraws everything; the code takes ``find(x)``, the NON-ZERO entries (NaN
+    included), so it overwrites the user's starting values and keeps the zeros that usually cause the failure (Dynare bug
+    ``backward-initial-guess-redraw``, the id JDyn gave it). pydyn redraws the zero and the non-finite entries, or every entry
+    when there are neither; ``replicate`` reproduces ``find(x)``."""
+    y0 = np.asarray(y0, float)
+    n = len(y0)
+    nz = np.flatnonzero(np.where(np.isnan(y0), 1.0, y0))     # MATLAB's find(x): NaN counts as non-zero
+    dyn = nz if nz.size else np.arange(n)
+    fix = np.flatnonzero((y0 == 0) | ~np.isfinite(y0))
+    fix = fix if fix.size else np.arange(n)
+    if np.array_equal(dyn, fix):
+        return fix
+    return dyn if dynare_bug("backward-initial-guess-redraw", replicate, run) else fix
+
+
+def _random_draws(ok, y0, stream=None, replicate=False, run=None):
     """The randomised initial guesses of Dynare's dynare_solve.m (options_.solve_randomize_initial_guess,
     on by default): the entries ``idx`` are redrawn, first as rand*10, then randn*10, then -rand*10,
     up to 10*len(idx)+1 times each, keeping the draws ``y`` for which ``ok(y)`` (residuals and
-    Jacobian finite). As in dynare_solve.m, ``idx`` is ``find(x)`` (the non-zero entries of the
-    guess) unless the whole guess is zero, then every entry. Draws come from numpy's generator with
+    Jacobian finite). ``idx`` is given by :func:`_redraw_index` (the zero and non-finite entries; Dynare's
+    ``find(x)`` with ``replicate``). Draws come from numpy's generator with
     seed RESTART_SEED, not from Dynare's stream, unless ``stream`` (a pydyn.octave_rng.OctaveRandom) is given: then
     they are Dynare's (``rand(k, 1)*10``, ``randn(k, 1)*10``, ``-rand(k, 1)*10`` from Octave's generators)."""
     y0 = np.array(y0, float)
-    nz = np.flatnonzero(np.where(np.isnan(y0), 1.0, y0))     # NaN counts as non-zero, as in MATLAB's find
-    idx = nz if nz.size else np.arange(len(y0))
+    idx = _redraw_index(y0, replicate, run)
     k = len(idx)
     if stream is not None:
         draws = (lambda: stream.rand((k, 1)).ravel() * 10, lambda: stream.randn((k, 1)).ravel() * 10,
@@ -379,7 +396,8 @@ def _random_draws(ok, y0, stream=None):
 
 
 def _random_starts(model, y0, x, params):
-    return _random_draws(lambda y: _finite_at(model, y, x, params), y0)
+    return _random_draws(lambda y: _finite_at(model, y, x, params), y0,
+                         replicate=bool(getattr(model, "_replicate_dynare_bugs", False)), run=model)
 
 
 def _solve_from(model, y0, x, params, maxit):
@@ -1329,7 +1347,8 @@ def _solve1(fun, x, tolf, tolx, maxit, j1=None, j2=None):
     return x, True, 2
 
 
-def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=True, stream=None):
+def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=True, stream=None, replicate_dynare_bugs=False,
+                 run=None):
     """matlab/optimization/dynare_solve.m for ``solve_algo`` 1 and 12 (solve1.m: Newton with a line search), 4 (Dulmage-Mendelsohn blocks, then the
     whole system, with trust_region.m), 9 (trust_region.m on the whole system), 13 and 14 (the
     block_trust_region MEX, with and without the block decomposition). ``fun(x)`` returns the
@@ -1351,7 +1370,7 @@ def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=
     if not _finite(fvec, fjac):
         if not randomize:
             return x, True, False
-        start = next(_random_draws(lambda y: _finite(*fun(y)), x, stream), None)
+        start = next(_random_draws(lambda y: _finite(*fun(y)), x, stream, replicate_dynare_bugs, run), None)
         if start is None:
             return x, True, False
         x, restarted = start, True

@@ -200,7 +200,7 @@ def _simulate_blocks(model, endo, exo, n0, T, params, ss, o, algo, rng, log):
     except _blk.BlockError as exc:
         raise BackwardError(str(exc)) from None
     o["solve_algo"] = algo
-    solve = _blk.solver(o, rng)
+    solve = _blk.solver(o, rng, model)
     for it in range(n0, n0 + T):
         y_ = endo[:, it - 1]
         y_dynamic = np.concatenate([y_, y_, np.full(n, np.nan)])
@@ -261,7 +261,8 @@ def static_simulate(model, exo, params, o, rng=None):
         def fun(y, t=t):
             return np.asarray(model.static_resid(y, exo[t], params), float), np.asarray(model.static_jac(y, exo[t], params), float)
         with np.errstate(all="ignore"):
-            z, err, _ = dynare_solve(fun, np.zeros(n), o["dynatol.f"], o["dynatol.x"], o["simul.maxit"], algo, stream=rng)
+            z, err, _ = dynare_solve(fun, np.zeros(n), o["dynatol.f"], o["dynatol.x"], o["simul.maxit"], algo, stream=rng,
+                                     replicate_dynare_bugs=bool(getattr(model, "_replicate_dynare_bugs", False)), run=model)
         if err:
             failed.append(t + 1)
         else:
@@ -325,7 +326,8 @@ def invert(model, constraints, cnames, exo, ex_names, free, y_init, params, ss, 
                         np.asarray(model.dynamic_jac(y, x, params, ss), float)[:, J_id])
             z0 = np.concatenate([Y[y_free, ity - 1], np.zeros(nfree_x)])
         with np.errstate(all="ignore"):
-            z, err, _ = dynare_solve(fun, z0, o["dynatol.f"], o["dynatol.x"], o["simul.maxit"], algo, stream=rng)
+            z, err, _ = dynare_solve(fun, z0, o["dynatol.f"], o["dynatol.x"], o["simul.maxit"], algo, stream=rng,
+                                     replicate_dynare_bugs=bool(getattr(model, "_replicate_dynare_bugs", False)), run=model)
         if err:
             raise BackwardError("Nonlinear solver failed" if not static else "Enable to solve the system of equations")
         X[t, x_free] = z[nyfree:]

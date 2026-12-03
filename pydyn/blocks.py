@@ -196,13 +196,14 @@ def block_model(model, preprocessor=None):
     return bm
 
 
-def solver(o, rng=None):
+def solver(o, rng=None, model=None):
     """The ``dynare_solve`` call of the block loops: ``solve(fun, z0) -> (z, errorflag)`` with ``options_.solve_algo`` (12 or 14),
     ``dynatol.f``, ``dynatol.x`` and ``simul.maxit`` of ``o``."""
     from .steady import dynare_solve
     algo = int(o["solve_algo"])
 
     def solve(fun, z0):
-        z, err, _ = dynare_solve(fun, z0, o["dynatol.f"], o["dynatol.x"], o["simul.maxit"], algo, stream=rng)
+        z, err, _ = dynare_solve(fun, z0, o["dynatol.f"], o["dynatol.x"], o["simul.maxit"], algo, stream=rng,
+                                 replicate_dynare_bugs=bool(getattr(model, "_replicate_dynare_bugs", False)), run=model)
         return z, err
     return solve
