@@ -71,6 +71,9 @@ _LIST = [
        "analytic_derivation: the derivative for a shock standard deviation ignores that calibrated shock covariances stay constant"),
     _b("ad-univariate-correlation",
        "analytic_derivation: the univariate filter drops the derivative for a measurement-error correlation that is exactly 0"),
+    _b("forecast-hpd-trend",
+       "the forecast after estimation adds the observation trend and the prefilter mean to the mean forecast but not to its "
+       "HPD bands, which stay around the untrended forecast", "pydyn.forecast.forecast_at(..., replicate_dynare_bugs=True)"),
     _b("mh-posterior-mean-variance",
        "GetPosteriorMeanVariance: a Metropolis file whose kept part is one draw adds a scalar to every element of the posterior mean"),
     _b("mh-recover-function-evals",

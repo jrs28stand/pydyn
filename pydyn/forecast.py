@@ -39,6 +39,7 @@ import numpy as np
 from ._lazy import stats
 
 from . import options as _opt
+from .dynare_bugs import dynare_bug
 from .octave_rng import NumpyRandom
 from .simulate import simulate as _simulate
 
@@ -501,7 +502,7 @@ def _dr_from_rules(sol, G, H, ys_c):
 
 
 def forecast_at(model, estimation=None, theta=None, *, parameter_set=None, mode=None, mcmc=None, data=None,
-                horizon=None, conf_sig=None, var_list=None, smoothed=None, shift_bands=False, **smoother_options):
+                horizon=None, conf_sig=None, var_list=None, smoothed=None, shift_bands=None, **smoother_options):
     """``forecasts.run(var_list, M_, options_, oo_, 'smoother', dataset_info)``: the forecast of ``estimation(forecast=N)``
     at one parameter vector, started from the smoothed state of the last period of the sample.
 
@@ -515,8 +516,10 @@ def forecast_at(model, estimation=None, theta=None, *, parameter_set=None, mode=
     Returns a :class:`Forecast` (order 1: ``Mean``, ``HPDinf``, ``HPDsup`` and, for observed variables with
     measurement error, ``HPDinf_ME``/``HPDsup_ME``). Observed variables get their ``observation_trends`` trend
     (moved to the forecast periods) and, with ``prefilter``, the data mean instead of the steady state in the mean
-    forecast. As in Dynare, these are added to the mean only: the bands stay around the untrended forecast. Pass
-    ``shift_bands=True`` to shift the bands by the same amount (what a user would expect; Dynare 7.2 does not).
+    forecast, and the bands are shifted by the same amount. Dynare 7.2 adds them to the mean only, so its bands stay
+    around the untrended forecast (a believed bug, ``forecast-hpd-trend`` in the README): ``replicate_dynare_bugs=True``
+    (or ``pydyn.dynare(..., replicate_dynare_bugs=True)``) reproduces that, with a :class:`pydyn.DynareBugWarning`.
+    ``shift_bands=True``/``False`` chooses explicitly, without the warning.
     With ``varexo_det`` variables the path follows ``simult_varexo_det.m`` (not with ``loglinear``)."""
     from . import smoother as _sm
     _opt.refuse_occbin(model, "forecast_at")
@@ -577,11 +580,12 @@ def forecast_at(model, estimation=None, theta=None, *, parameter_set=None, mode=
             adj[pos] += tr - ys_c[mf[k]] + res.obs_constant[k]
         else:
             adj[pos] += tr
-    if np.any(adj) and not shift_bands:
-        from .options import warn_once
-        warn_once(model, "forecast: the observation trend / prefilter mean is added to the mean forecast only, as in "
-                         "Dynare 7.2; the HPD bands stay around the untrended forecast (pass shift_bands=True to shift them)",
-                  stacklevel=3)
+    if shift_bands is None:
+        shift_bands = True
+        if np.any(adj):
+            # Dynare 7.2 (forecasts.run / dyn_forecast.m) adds the trend and the prefilter mean to Mean only, not to HPDinf/HPDsup
+            rep = smoother_options.get("replicate_dynare_bugs", getattr(model, "_replicate_dynare_bugs", False))
+            shift_bands = not dynare_bug("forecast-hpd-trend", rep, model)
     yf = yf + adj
     if shift_bands:
         ci = ci + adj[..., None]
