@@ -34,6 +34,11 @@ Tests whose Dynare reference run failed are not run (nothing to compare) unless 
 The runs are made in Octave mode (``PYDYN_OCTAVE_EXACT=1``: Octave 8.4's arithmetic, since the references are Octave runs),
 unlike pydyn's default; ``--numpy-path`` runs them on the default numpy/OpenBLAS path.  Each json records the mode actually
 used: ``"octave_exact": true|false`` (false also when the reference BLAS/LAPACK are not available).
+
+They are also made with ``replicate_dynare_bugs=True`` (Jacob, 3 Dec 2026: for testing, pydyn reproduces Dynare exactly, its
+bugs included, as Octave mode reproduces its arithmetic; users keep the corrections by default); ``--correct-dynare-bugs``
+runs with pydyn's corrections instead.  Each json records ``"replicate_dynare_bugs": true|false``.  The environment variable
+``PYDYN_ACCEPT_REPLICATE_BUGS`` (``1``/``0``) overrides both.
 """
 from __future__ import annotations
 
@@ -69,6 +74,11 @@ REFUSAL_TYPES = ("Unsupported", "NotImplementedError", "ModelError", "ParseError
                  "KOrderError", "LoglinearError", "ResultsError", "DateError")
 _LOAD_S = None
 
+
+
+def _replicate_bugs() -> bool:
+    """Testing default: reproduce Dynare's bugs (PYDYN_ACCEPT_REPLICATE_BUGS=0 or --correct-dynare-bugs to correct them)."""
+    return os.environ.get("PYDYN_ACCEPT_REPLICATE_BUGS", "1") not in ("", "0", "false", "False")
 
 def _process_age():
     try:
@@ -190,7 +200,8 @@ def run_mod(mod, scratch, out, timeout):
     mat, js = Path(out) / (rel + ".mat"), Path(out) / (rel + ".json")
     mat.parent.mkdir(parents=True, exist_ok=True)
     from pydyn import reflapack
-    info = {"status": "ok", "message": "", "rng": "octave", "load_s": _LOAD_S, "octave_exact": bool(reflapack.exact())}
+    info = {"status": "ok", "message": "", "rng": "octave", "load_s": _LOAD_S, "octave_exact": bool(reflapack.exact()),
+            "replicate_dynare_bugs": _replicate_bugs()}
     path = scratch / "tests" / mod
 
     def alarm(*_):
@@ -205,7 +216,7 @@ def run_mod(mod, scratch, out, timeout):
             warnings.simplefilter("ignore")
             t = time.time()
             with _replay_for(rel):
-                res = pydyn.dynare(path, replicate_dynare_bugs=bool(os.environ.get("PYDYN_ACCEPT_REPLICATE_BUGS")),
+                res = pydyn.dynare(path, replicate_dynare_bugs=_replicate_bugs(),
                                     order2_solver=os.environ.get("PYDYN_ACCEPT_ORDER2_SOLVER") or None)
             info["first_s"] = round(time.time() - t, 3)
             keep_tex(path.parent, Path(out) / "_tex" / rel, tex_before)          # the LaTeX files of the first run (docs/LATEX.md)
@@ -218,7 +229,7 @@ def run_mod(mod, scratch, out, timeout):
                 t = time.time()
                 try:
                     with _replay_for(rel):
-                        pydyn.dynare(path, replicate_dynare_bugs=bool(os.environ.get("PYDYN_ACCEPT_REPLICATE_BUGS")),
+                        pydyn.dynare(path, replicate_dynare_bugs=_replicate_bugs(),
                                     order2_solver=os.environ.get("PYDYN_ACCEPT_ORDER2_SOLVER") or None)
                     info["second_s"] = round(time.time() - t, 3)
                 except TimeoutError:
@@ -273,8 +284,11 @@ def main(argv=None):
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--all", action="store_true", help="also run tests whose Dynare reference run failed")
     ap.add_argument("--ref-artifacts", action="store_true", help="legacy: pre-copy each file's own Dynare outputs (diagnosis only)")
+    ap.add_argument("--correct-dynare-bugs", action="store_true",
+                    help="run with pydyn's corrections of Dynare bugs instead of reproducing them (the testing default)")
     ap.add_argument("--numpy-path", action="store_true", help="run on pydyn's default numpy/OpenBLAS path instead of Octave mode")
     a = ap.parse_args(argv)
+    os.environ.setdefault("PYDYN_ACCEPT_REPLICATE_BUGS", "0" if a.correct_dynare_bugs else "1")   # inherited by workers
     os.environ["PYDYN_OCTAVE_EXACT"] = "0" if a.numpy_path else "1"          # inherited by the (spawned) workers
     out, ref = Path(a.out), Path(a.ref)
     out.mkdir(parents=True, exist_ok=True)
