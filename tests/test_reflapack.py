@@ -116,3 +116,24 @@ def test_fs2000_likelihood_stages_match_octave():
     for v in d["likk"].ravel():
         s = s + v
     assert LIK == s
+
+
+def test_lapack_blas_binding_check():
+    """The self-check that liblapack's own BLAS is the reference one: passes here, and is discriminating (OpenBLAS differs);
+    a failing check makes the module unavailable with a warning."""
+    import hashlib
+    from scipy.linalg import lapack as sl
+    assert rl._lapack_uses_reference_blas()
+    L, info = sl.dpotrf(rl._potrf_matrix(), lower=1)
+    assert info == 0 and hashlib.sha256(np.tril(L).tobytes()).hexdigest() != rl._POTRF_DIGEST
+
+
+def test_lapack_blas_binding_failure_falls_back(monkeypatch):
+    saved = rl._LIBS
+    monkeypatch.setattr(rl, "_LIBS", None)
+    monkeypatch.setattr(rl, "_lapack_uses_reference_blas", lambda: False)
+    try:
+        with pytest.warns(RuntimeWarning, match="BLAS other than the reference"):
+            assert rl.available() is False
+    finally:
+        rl._LIBS = saved

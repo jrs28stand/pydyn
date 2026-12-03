@@ -2,9 +2,11 @@
 
 ## Inventory
 
+> The "pydyn before" column is history (the state before the optimiser pass); read the "pydyn after" column for the current state. "Ported" here means the algorithm is checked step for step against Octave (`tests/test_optimisers.py`, `tests/test_newrat*.py`); whole-file agreement is lower: acceptance `optimizers/`: 11 match (1, 2, 4, 5, 7, 8, 9 and variants), `fs2000_3` (fminunc) and `fs2000_10` (simpsa) wrong, `fs2000_101` partial, `fs2000_6` Dynare failure. `fs2000_102` is `match` on 3 rows only because its `estimation` call is inside `if ~isoctave()` and is not executed, so it is no evidence for 102 (refused).
+
 | Dynare value | Dynare routine | pydyn before | pydyn after |
 |---|---|---|---|
-| `mode_compute=1` | `fmincon` (optim package) | scipy SLSQP stand-in (warns) | `pydyn/fmincon.py`, port of optim 1.6.2 `fmincon` as Octave runs it (see below); `analytic_derivation` (the analytic score of the likelihood) is refused |
+| `mode_compute=1` | `fmincon` (optim package) | scipy SLSQP stand-in (warns) | `pydyn/fmincon.py`, port of optim 1.6.2 `fmincon` as Octave runs it (see below); `analytic_derivation` (the analytic score of the likelihood) is implemented, see `docs/ANALYTIC_DERIVATION_NOTES.md` |
 | 2 | `simulated_annealing.m` (Dynare) | refused | `pydyn/simulated_annealing.py` (already used by the PAC code), now wired, SAOPT options, Octave `rand` stream |
 | 3 | Octave `fminunc` | scipy BFGS stand-in | `pydyn/fminunc.py`, port of Octave 8.4 `fminunc.m` (double-dogleg trust region, `cholupdate`, forward differences) |
 | 4 | `csminwel1.m` | ported | unchanged |

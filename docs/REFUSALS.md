@@ -1,5 +1,7 @@
 # Refusals: classification and fix list
 
+> **This file is a chronological log, not the current state.** Its rows are valid as of the pass that wrote them (header: main 41c15f1, 215 refused files). Later passes fixed many of the items listed here (shock_paths, stochastic extended path, order-3 particle estimation, `hybrid_order` 4, `load_results_after_load_mh`, `filter_decomposition`, `with_epilogue`, `model_inversion` with leads and others), and the file was not edited to say so row by row. The full sweep now has 1 refused file, 559 match, 38 partial, 30 wrong, 118 excluded (`docs/ACCEPTANCE.md`). For the current state of each capability, with its evidence and caveats, read `docs/CAPABILITIES_EVIDENCE.md`.
+
 Generated from the full sweep of main 41c15f1 (`/home/claude/sweep_41c1`; 215 files refused). Every refused file is in exactly one class. The class is the cause of the first refusal, confirmed by reading the .mod file and what it would hit next; a file whose first blocker would be followed by an unported toolbox is classed by the toolbox (see the note under T).
 
 | class | meaning | files |

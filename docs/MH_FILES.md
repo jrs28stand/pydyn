@@ -25,7 +25,7 @@ the files are those Dynare's own continuation gives.
   `record.LastParameters`, `LastLogPost`, the proposal (`ProposalCovariance`, `ProposalScaleVec`) and `LastSeeds`; the continuation
   fills the last file of a chain (`LastLineNumber < MAX_nruns`) before it starts a new one, adds a row to `MhDraws`, writes a new
   history file with `InitialSeeds = LastSeeds` and appends to `metropolis.log`.  The posterior statistics are those of all the
-  draws.  `load_results_after_load_mh` stays refused.
+  draws.  `load_results_after_load_mh` is implemented (`pydyn/results_est.py`, `_load_results_after_load_mh`; it loads the posterior draws from the files and runs the posterior analyses).
 * `mh_recover`: `posterior_sampler_initialization.m`'s recovery: finds the chains that stopped, restores the generator states
   (`LastSeeds` of the last file that exists) and writes what is missing.
 * The `_posterior_draws` file and the interpreter function `set_parameters_locally(M_, xparam1)` (returns a copy of `M_` with the
