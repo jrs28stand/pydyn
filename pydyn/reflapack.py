@@ -629,18 +629,77 @@ def chol(A):
     return np.triu(R), 0
 
 
-def inv(A):
+def _inv_nonfinite(A):
+    """``Matrix::inverse`` of liboctave on a square matrix with NaN or Inf entries (``force`` and ``calc_cond`` true, as ``inv`` calls it):
+    the matrix type probe; ``dtrtri`` + ``dtrcon`` for a triangular matrix; the upper Cholesky factor, ``dpocon``, ``dpotri`` for a
+    hermitian one (LU where the factorisation fails); ``dgetrf``, ``dgecon`` (not asked when ``dgetrf`` reports a zero pivot: rcond 0),
+    ``dgetri`` otherwise; an Inf matrix where rcond is exactly 0 (NaN is not 0)."""
+    lap = _LIBS[1]
+    n = A.shape[0]
+    typ = matrix_type(A)
+    rc = 0.0
+    X = None
+    info = _c_int(0)
+    with np.errstate(all="ignore"):
+        if typ in ("upper", "lower"):
+            uplo = "U" if typ == "upper" else "L"
+            X = _f(np.triu(A) if typ == "upper" else np.tril(A))
+            lap.dtrtri_(_ch(uplo), _ch("N"), _i(n), _ptr(X), _i(max(1, n)), ctypes.byref(info), _ONE, _ONE)
+            rc = _trcon(X, uplo) if info.value == 0 else 0.0           # (tinverse: dtrcon of the inverse)
+        else:
+            if typ == "hermitian":
+                R, p = chol(A)
+                if p == 0:
+                    X = _f(R)
+                    lap.dpotri_(_ch("U"), _i(n), _ptr(X), _i(max(1, n)), ctypes.byref(info), _ONE)
+                    X = np.triu(X)
+                    X = X + np.triu(X, 1).T
+                    Rf = _f(R)
+                    w = np.zeros(3 * n)
+                    iw = np.zeros(n, dtype=np.int32)
+                    i2 = _c_int(0)
+                    r = _c_double(0.0)
+                    lap.dpocon_(_ch("U"), _i(n), _ptr(Rf), _i(max(1, n)), _d(norm1(A)), ctypes.byref(r), _ptr(w), _iptr(iw),
+                                ctypes.byref(i2), _ONE)
+                    rc = r.value
+            if X is None:
+                anorm = norm1(A)
+                LU, ipiv, inf = _getrf(A)
+                if inf == 0:
+                    rc = float("nan") if np.isnan(anorm) else _gecon(LU, anorm)
+                X = LU
+                wq = np.zeros(1)
+                lap.dgetri_(_i(n), _ptr(X), _i(max(1, n)), _iptr(ipiv), _ptr(wq), _i(-1), ctypes.byref(info))
+                lwork = max(int(wq[0]), 4 * n)
+                work = np.zeros(lwork)
+                lap.dgetri_(_i(n), _ptr(X), _i(max(1, n)), _iptr(ipiv), _ptr(work), _i(lwork), ctypes.byref(info))
+    if typ not in ("upper", "lower") and rc == 0.0:        # (tinverse's result is returned whatever its rcond: no Inf matrix)
+        return np.full(A.shape, np.inf), rc
+    return np.array(X), rc
+
+
+def inv(A, warn=True):
     """Octave's ``inv (A)`` (matrix-type probe; ``dtrtri`` for a triangular matrix, the upper Cholesky factor and
     ``dpotri`` for a symmetric one with positive diagonal, ``dgetrf``/``dgetri`` otherwise: :mod:`pydyn.octave_la`, ports
-    of those routines in their operation order).  A singular matrix gives a matrix of Inf, as Octave."""
+    of those routines in their operation order; the matrices with NaN or Inf entries through the same LAPACK routines,
+    ``Matrix::inverse``).  A singular matrix gives a matrix of Inf, as Octave, and the warning ``matrix singular to machine
+    precision`` (with ``rcond = ...`` where it is neither 0 nor ... as ``warn_singular_matrix``; NaN rcond too)."""
     from . import octave_la as _ola
     A = np.asarray(A, float)
     if A.size == 1:
-        return np.array([[1.0 / float(A.ravel()[0])]]) if A.ndim == 2 else 1.0 / A
+        with np.errstate(all="ignore"):
+            return np.array([[1.0 / A.ravel()[0]]]) if A.ndim == 2 else 1.0 / A          # (inv (0) = Inf, inv (Inf) = 0)
     if not np.all(np.isfinite(A)):
-        return np.full(A.shape, np.nan)
-    iA = _ola.inv(A)
-    return np.full(A.shape, np.inf) if iA is None else iA
+        iA, rc = _inv_nonfinite(A)
+    else:
+        with np.errstate(all="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            rc, _, iA = _ola.inv_det_rcond(A, True)
+        if iA is None:
+            iA = np.full(A.shape, np.inf)
+    if warn and (rc + 1.0 == 1.0 or np.isnan(rc)):
+        _warn_singular(None if rc == 0 else rc)
+    return iA
 
 
 def tgamma(x):
