@@ -174,7 +174,16 @@ def lin_solve(A, b, o, first_iter_lu=None, force_lu=False, periods=None, model=N
                 restart = int(min(o["simul.gmres_restart"], n))
                 # Octave: with restart = n the iterations are not restarted and maxit counts iterations
                 it = max(1, int(np.ceil(maxit / n))) if restart >= n else maxit
-                y, info = spla.gmres(PAQ, Pb, restart=restart, rtol=tol, atol=0.0, maxiter=it, M=M)
+                # Octave's test: norm (M\(b - A x)) <= tol * norm (M\b); scipy's: norm (M (b - A x)) <= rtol * norm (b)
+                Mb = M.matvec(Pb)
+                nb = np.linalg.norm(Pb)
+                # scipy iterates to a tenth of Octave's threshold, so that it is not stopped by its own estimate before Octave's test is met
+                rtol = 0.1 * tol * min(1.0, np.linalg.norm(Mb) / nb) if nb > 0 else tol
+                y, info = spla.gmres(PAQ, Pb, restart=restart, rtol=rtol, atol=0.0, maxiter=it, M=M)
+                if info > 0:                  # as Octave (relres <= tol and flag 1: flag 0), the test is the preconditioned relative residual
+                    nm = np.linalg.norm(Mb)
+                    if nm > 0 and np.linalg.norm(M.matvec(Pb - PAQ @ y)) <= tol * nm:
+                        info = 0
             else:
                 y, info = spla.bicgstab(PAQ, Pb, rtol=tol, atol=0.0, maxiter=maxit, M=M)
             _iter_solver_error_flag(1 if info > 0 else (4 if info < 0 else 0))

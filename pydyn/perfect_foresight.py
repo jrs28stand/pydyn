@@ -269,7 +269,7 @@ def _resolve_options(model, pfwee, kw):
     if "stack_solve_algo" in given and not (algo == 7 and o["lmmcp.status"]):
         if not 0 <= algo <= 10:
             raise ValueError("stack_solve_algo must be between 0 and 10")
-        if algo in (8, 9, 10):
+        if algo in (8, 9, 10) and not o["_bytecode"]:           # with bytecode: Dynare's own error ("bytecode is not compatible")
             raise NotImplementedError(
                 f"stack_solve_algo={algo} selects " + {8: "the sparse direct solver ParU (SuiteSparse)", 9: "the sparse direct solver PARDISO",
                                                        10: "PARDISO with a CGS iteration after the first Newton step"}[algo] +
@@ -1971,6 +1971,8 @@ class _Sim:
                 raise ValueError("perfect_foresight_controlled_paths or shock_paths+exogenize is not available with the block option")
             if (algo in _bd.SUPPORTED or algo == 7) and self.mcp is None and not o["lmmcp.status"]:
                 self.solver = "block decomposed (stack_solve_algo=%d)" % algo
+                if algo in (2, 3):
+                    _opt.warn_once(m, _iter.NOTICE.format(algo=algo, name="GMRES" if algo == 2 else "BiCGStab"), stacklevel=5)
                 try:
                     return self._block_decomposed(endo, exo, ss, periods, algo)
                 except _blk.BlockComplexError as exc:
