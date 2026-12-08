@@ -92,23 +92,36 @@ _LATEX_MODEL_STATEMENT = re.compile(r"(?<![\w.])write_latex_(?:dynamic|static|or
 LATEX_DIR = "pydyn_latex"
 
 
-def latex_model_files(exe, expanded: str, stem: str, mod_dir: Path, extra_args=()) -> dict:
-    """The ``<name>/latex/*.tex`` files Dynare's preprocessor writes for ``write_latex_*_model`` statements.  The preprocessor
-    writes them in its full run (not with ``onlyjson``): run it once more, in a scratch folder next to the .mod file, on the
-    macro-expanded source, and keep the .tex files ({file name: text}); the scratch folder is removed.  Empty if the file has no
-    such statement (or the second run fails)."""
-    if not _LATEX_MODEL_STATEMENT.search(_blank_comments_and_strings(expanded)):
-        return {}
+RESID_M_FILE = "pydyn_resid_m.json"
+#: the generated MATLAB functions whose text fixes the order in which Dynare evaluates the residuals (see :func:`model_files`)
+RESID_M_NAMES = ("static_resid_tt", "static_resid", "dynamic_resid_tt", "dynamic_resid")
+
+
+def model_files(exe, expanded: str, stem: str, mod_dir: Path, extra_args=()) -> tuple[dict, dict]:
+    """What Dynare's preprocessor writes in its full run (not with ``onlyjson``) and pydyn needs: the ``<name>/latex/*.tex`` files of
+    the ``write_latex_*_model`` statements ({file name: text}) and the text of the generated MATLAB residual functions
+    ``+<name>/static_resid_tt.m``, ``static_resid.m``, ``dynamic_resid_tt.m``, ``dynamic_resid.m`` ({name: text}).
+
+    The JSON has the residuals as expression text without the preprocessor's temporary terms, and the printer drops the parentheses
+    of a right operand of the same precedence (``a*(b*c)`` is printed ``a*b*c``), so evaluating the JSON text multiplies in another
+    order than the MATLAB function Dynare runs, where ``b*c`` may be the temporary term ``T(5)``: the last bit of a residual differs,
+    which decides a steady-state check at ``solve_tolf`` when the equation is a difference of numbers of order 1e13
+    (estimation/hssmc/dsge_base_hssmc).  Run the preprocessor once more, in a scratch folder next to the .mod file, on the
+    macro-expanded source, and keep the files; the scratch folder is removed.  Empty dicts if the second run fails."""
     import shutil
     import tempfile
+    want_tex = bool(_LATEX_MODEL_STATEMENT.search(_blank_comments_and_strings(expanded)))
     scratch = Path(tempfile.mkdtemp(prefix=".pydyn_latex_", dir=mod_dir))
     try:
         (scratch / f"{stem}.mod").write_text(expanded)
-        res = subprocess.run([exe, f"{stem}.mod", "language=matlab", *extra_args], cwd=scratch, capture_output=True, text=True)
+        res = subprocess.run([exe, f"{stem}.mod", "language=matlab", "nolog", *extra_args], cwd=scratch, capture_output=True, text=True)
+        if res.returncode != 0:
+            return {}, {}
         out = scratch / stem / "latex"
-        if res.returncode != 0 or not out.is_dir():
-            return {}
-        return {p.name: p.read_text() for p in sorted(out.glob("*.tex"))}
+        tex = {p.name: p.read_text() for p in sorted(out.glob("*.tex"))} if want_tex and out.is_dir() else {}
+        mdir = scratch / f"+{stem}"
+        mfiles = {n: (mdir / f"{n}.m").read_text() for n in RESID_M_NAMES if (mdir / f"{n}.m").is_file()}
+        return tex, mfiles
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
@@ -145,7 +158,11 @@ def run_preprocessor(mod_file: str | os.PathLike, preprocessor: str | None = Non
     facts = {"homotopy_setup": homotopy_setup_flags(expanded) if expanded is not None else None,
              "shocks_surprise": shocks_surprise_flags(expanded) if expanded is not None else None}
     (out / MACRO_FACTS_FILE).write_text(json.dumps(facts))
-    tex = latex_model_files(exe, expanded, mod_file.stem, mod_file.parent, extra_args) if expanded is not None else {}
+    tex, mfiles = model_files(exe, expanded, mod_file.stem, mod_file.parent, extra_args) if expanded is not None else ({}, {})
+    rm = out / RESID_M_FILE
+    rm.unlink(missing_ok=True)
+    if len(mfiles) == len(RESID_M_NAMES):
+        rm.write_text(json.dumps(mfiles))
     lat = out / LATEX_DIR
     if lat.is_dir():
         shutil.rmtree(lat, ignore_errors=True)

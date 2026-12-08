@@ -20,7 +20,8 @@ from pathlib import Path
 import numpy as np
 
 from . import dates as _dates
-from . import external, matlab
+from . import external, matlab, resid_m
+from .preprocessor import RESID_M_FILE
 from .expr import FAST_ERRORS, FAST_NAMESPACE, NAMESPACE, Translator, safe_name, temp_name
 from .options import ACCUMULATED_OPTIONS
 
@@ -32,7 +33,7 @@ HOIST = os.environ.get("PYDYN_HOIST", "1") != "0"
 #: keep compiled model functions on disk (see Model); PYDYN_CACHE=0 turns it off
 CACHE = os.environ.get("PYDYN_CACHE", "1") != "0"
 #: part of the cache key: bump the number when the generated code changes
-_CACHE_TAG = b"pydyn-codegen-2:" + importlib.util.MAGIC_NUMBER
+_CACHE_TAG = b"pydyn-codegen-3:" + importlib.util.MAGIC_NUMBER
 
 
 def _deriv_fn(order):
@@ -248,7 +249,19 @@ class Model:
     _HOIST = re.compile(r"(?<![\w.])(exp|log)\(y\[(\d+)\]\)")
     _CHUNK = 500
 
-    def _build(self, tr, block, name):
+    def _resid_override(self, block, name, mfiles):
+        """The residual function of the preprocessor's MATLAB files (pydyn.resid_m) as ``(statements, values)``, or ``None`` where
+        the JSON text has to be used: no files, model local variables or external functions, or a construct :mod:`resid_m` does
+        not know."""
+        if not mfiles or block.get("model_local_variables") or any(k.startswith("external_functions") and v
+                                                                    for k, v in block.items()):
+            return None
+        try:
+            return resid_m.translate(mfiles[f"{name}_resid_tt"], mfiles[f"{name}_resid"], len(block["residuals"]))
+        except KeyError:
+            return None
+
+    def _build(self, tr, block, name, mfiles=None):
         """Source of the residual and derivative functions of a (static|dynamic) block, and the
         positions of the values they return.
 
@@ -287,8 +300,13 @@ class Model:
 
         meta = {}
         body = assign + temps("temporary_terms_")
-        lines = function("resid", body, [f"({tr(d['residual']['lhs'])}) - ({tr(d['residual'].get('rhs', '0'))})"
-                                         for d in block["residuals"]])
+        # the residuals are evaluated as Dynare's own MATLAB function does (its temporary terms fix the order of the products)
+        over = self._resid_override(block, name, mfiles)
+        if over is not None:
+            lines = function("resid", over[0], over[1])
+        else:
+            lines = function("resid", body, [f"({tr(d['residual']['lhs'])}) - ({tr(d['residual'].get('rhs', '0'))})"
+                                             for d in block["residuals"]])
         jac = block["jacobian"]
         body = body + temps("temporary_terms_jacobian")
         lines += function("jac", body, [tr(e["val"]) for e in jac["entries"]])
@@ -312,12 +330,17 @@ class Model:
     def _compile(self):
         dyn_b = (self.json_dir / "dynamic.json").read_bytes()
         sta_b = (self.json_dir / "static.json").read_bytes()
+        mfiles = {}
+        try:                                   # the preprocessor's MATLAB residual functions (pydyn.preprocessor.model_files)
+            mfiles = json.loads((self.json_dir / RESID_M_FILE).read_text())
+        except (OSError, ValueError):
+            pass
         cached, cache_file = None, None
         if self._cache:
             h = hashlib.sha256()
             for part in (_CACHE_TAG, repr((self.endo_names, self.exo_names, self.param_names, HOIST,
                                            self.exo_det_names)).encode(),
-                         dyn_b, sta_b):
+                         dyn_b, sta_b, repr(sorted(mfiles.items())).encode()):
                 h.update(len(part).to_bytes(8, "little"))
                 h.update(part)
             # The cache holds executable code, so it lives in the user's own cache folder and never
@@ -339,8 +362,8 @@ class Model:
             except json.JSONDecodeError:
                 dyn = json.loads(external.repair_json(dyn_t))["dynamic_model"]
                 sta = json.loads(external.repair_json(sta_t))["static_model"]
-            src_d, meta = self._build(self._tr_dynamic(), dyn, "dynamic")
-            src_s, meta_s = self._build(self._tr_static(), sta, "static")
+            src_d, meta = self._build(self._tr_dynamic(), dyn, "dynamic", mfiles)
+            src_s, meta_s = self._build(self._tr_static(), sta, "static", mfiles)
             meta.update(meta_s)
             src = src_d + "\n" + src_s
             code = compile(src, f"<pydyn:{self.json_dir}>", "exec")
