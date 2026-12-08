@@ -797,24 +797,44 @@ def _octave_solve(r, b):
             return np.full(len(b), np.nan)
 
 
+def _la():
+    """The linear-algebra kernels of ``trust_region.m``: Octave 8.4's (``reflapack``/``refblas``: ``\\`` of the matrix type, ``norm`` as
+    the scaled accumulator, products as sequential sums) in Octave mode, numpy's otherwise."""
+    from . import reflapack as _rl
+    if _rl.exact():
+        from . import refblas as _rb
+
+        def mul(A, B, ta=False):
+            B = np.asarray(B, float)
+            out = _rl.mtimes(np.asarray(A, float), B, ta=ta)
+            return out.reshape(-1) if B.ndim == 1 else out
+
+        def colsum_sq(A):
+            return np.array([float(np.cumsum(A[:, j] * A[:, j])[-1]) for j in range(A.shape[1])])
+        return _rl.mldivide, lambda v: float(_rb.norm2(v)) if np.size(v) else 0.0, mul, colsum_sq
+    return (_octave_solve, lambda v: float(np.linalg.norm(v)), lambda A, B, ta=False: (A.T if ta else A) @ B,
+            lambda A: np.sum(A * A, axis=0))
+
+
 def _dogleg(r, b, d, delta):
     """Subfunction dogleg of trust_region.m."""
-    x = _octave_solve(r, b)
-    qnorm = np.linalg.norm(d * x)
+    solve, norm, mul, _ = _la()
+    x = solve(r, b)
+    qnorm = norm(d * x)
     if qnorm <= delta:
         return x
-    s = (r.T @ b) / d
-    gnorm = np.linalg.norm(s)
+    s = mul(r, b, ta=True) / d
+    gnorm = norm(s)
     if gnorm > 0:
         s = (s / gnorm) / d
-        temp0 = np.linalg.norm(r @ s)
+        temp0 = norm(mul(r, s))
         sgnorm = gnorm / (temp0 * temp0)
         if sgnorm < delta:
-            bnorm = np.linalg.norm(b)
+            bnorm = norm(b)
             temp1 = delta / qnorm
             temp2 = sgnorm / delta
             temp0 = bnorm * bnorm * temp2 / (gnorm * qnorm)
-            temp0 = temp0 - temp1 * temp2 * temp2 + np.sqrt((temp0 - temp1) ** 2 + (1.0 - temp1 * temp1) * (1.0 - temp2 * temp2))
+            temp0 = temp0 - temp1 * temp2 * temp2 + float(np.sqrt((temp0 - temp1) ** 2 + (1.0 - temp1 * temp1) * (1.0 - temp2 * temp2)))
             alpha = temp1 * (1.0 - temp2 * temp2) / temp0
         else:
             alpha = 0.0
@@ -834,6 +854,7 @@ def _trust_region(fun, x, j1, j2, tolf, tolx, maxiter, factor=1.0):
     """matlab/optimization/trust_region.m (solve_algo 4 and 9): returns (x, errorflag, info).
     ``fun(x)`` returns the full residual vector and Jacobian."""
     radiusfactor, actualreductionthreshold, relativereductionthreshold = 0.5, 0.001, 0.1
+    _solve, _norm, _mul, _colsq = _la()
     x = np.array(x, float)
     errorflag, it, info, delta, ncsucc, ncslow = True, 1, 0, 0.0, 0, 0
     xinit = x.copy()
@@ -843,7 +864,7 @@ def _trust_region(fun, x, j1, j2, tolf, tolx, maxiter, factor=1.0):
     except (ArithmeticError, ValueError):
         return x, True, 0
     fval, fjac = fv[j1], fj[ix]
-    fnorm = np.linalg.norm(fval)
+    fnorm = _norm(fval)
     if not _finite(fval, fjac):
         return x, True, 0
     if fnorm < tolf:
@@ -851,21 +872,21 @@ def _trust_region(fun, x, j1, j2, tolf, tolx, maxiter, factor=1.0):
     fjacnorm_ = None
     xnorm = 0.0
     while it <= maxiter and not info:
-        fjacnorm = np.sqrt(np.sum(fjac * fjac, axis=0))
+        fjacnorm = np.sqrt(_colsq(fjac))
         if it == 1:
             fjacnorm_ = fjacnorm.copy()
             fjacnorm_[fjacnorm < _EPS] = 1.0
-            xnorm = np.linalg.norm(fjacnorm_ * x[j2])
+            xnorm = _norm(fjacnorm_ * x[j2])
             delta = xnorm * factor if xnorm > 0 else factor
         else:
             fjacnorm_ = np.maximum(0.1 * fjacnorm_, fjacnorm)
-            xnorm = np.linalg.norm(fjacnorm_ * x[j2])
+            xnorm = _norm(fjacnorm_ * x[j2])
         p = _dogleg(fjac, fval, fjacnorm_, delta)
-        pnorm = np.linalg.norm(fjacnorm_ * p)
+        pnorm = _norm(fjacnorm_ * p)
         xx = x.copy()
         x0 = x.copy()
         xx[j2] = x[j2] - p
-        ww = fval - fjac @ p
+        ww = fval - _mul(fjac, p)
         try:
             fval1 = fun(xx)[0][j1]
         except (ArithmeticError, ValueError):
@@ -876,14 +897,14 @@ def _trust_region(fun, x, j1, j2, tolf, tolx, maxiter, factor=1.0):
             delta *= radiusfactor
             it += 1
             continue
-        fnorm1 = np.linalg.norm(fval1)
+        fnorm1 = _norm(fval1)
         if fnorm1 < tolf:
             x = xx
             errorflag = False
             info = 1
             continue
         actualreduction = 1.0 - (fnorm1 / fnorm) ** 2 if fnorm1 < fnorm else -1.0
-        tt = np.linalg.norm(ww)
+        tt = _norm(ww)
         predictedreduction = 1.0 - (tt / fnorm) ** 2 if tt < fnorm else 0.0
         ratio = actualreduction / predictedreduction if predictedreduction > 0 else 0.0
         if it == 1:
@@ -900,7 +921,7 @@ def _trust_region(fun, x, j1, j2, tolf, tolx, maxiter, factor=1.0):
         if ratio > 1e-4:
             x = xx
             fval = fval1
-            xnorm = np.linalg.norm(fjacnorm_ * x[j2])
+            xnorm = _norm(fjacnorm_ * x[j2])
             fnorm = fnorm1
         ncslow += 1
         if actualreduction >= actualreductionthreshold:
