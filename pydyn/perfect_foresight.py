@@ -252,7 +252,8 @@ def _resolve_options(model, pfwee, kw):
     if "stack_solve_algo" in given and not (algo == 7 and o["lmmcp.status"]):
         if not 0 <= algo <= 10:
             raise ValueError("stack_solve_algo must be between 0 and 10")
-    if "stack_solve_algo" in given and not (algo == 7 and o["lmmcp.status"]) and not o["_bytecode"] and algo not in (1, 6):
+    if "stack_solve_algo" in given and not (algo == 7 and o["lmmcp.status"]) and not o["_bytecode"] and algo not in (1, 6) \
+            and not (algo in _bd.SUPPORTED and _bc.uses_block(model)):
         _opt.warn_once(model, f"stack_solve_algo={algo}: pydyn has one solver for the stacked system, Newton's method with a "
                               "sparse LU factorisation (Dynare's stack_solve_algo=0, with SuperLU instead of UMFPACK); "
                               "every value of stack_solve_algo is solved that way", stacklevel=4)

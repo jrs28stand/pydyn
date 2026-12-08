@@ -1,0 +1,173 @@
+"""``stack_solve_algo`` 1 and 6 (``sim1_lbj.m``) and the block decomposition (``solve_block_decomposed_problem.m``): ``pydyn/lbj.py``,
+``pydyn/block_decomposed.py``, and the Octave-exact sparse ``\\`` they rely on (``reflapack.sparse_mldivide``).
+
+The reference numbers are from Dynare 7.2 under Octave 8.4 (``tests/data/lbj_block_octave.npz``): ``tests/deterministic_simulations/lbj/rbc.mod``,
+``ramst_pf_controlled_paths_lbj.mod`` and ``tests/block_bytecode/ls2003.mod`` with every combination of ``block`` and ``bytecode``.
+In Octave mode (Octave's BLAS, LAPACK and UMFPACK calls, ``reflapack``) the paths are equal bit for bit."""
+import shutil
+import warnings
+from pathlib import Path
+
+import numpy as np
+import pytest
+from scipy import sparse
+
+import pydyn
+from pydyn import bytecode as bc
+from pydyn import reflapack
+from pydyn.matlab import farr
+
+DATA = Path(__file__).resolve().parent / "data"
+REF = np.load(DATA / "lbj_block_octave.npz")
+needs_exact = pytest.mark.skipif(not reflapack.available(), reason="Octave mode (reference BLAS/LAPACK) is not available")
+needs_bytecode = pytest.mark.skipif(not bc.available(), reason="the bytecode MEX file is not built into libpydyn_korder.so")
+
+
+@pytest.fixture
+def octave_mode():
+    prev = reflapack.set_exact(True)
+    yield
+    reflapack.set_exact(prev)
+
+
+def run(tmp_path, name, files, text=None):
+    d = tmp_path / name
+    d.mkdir(exist_ok=True)
+    for f in files:
+        shutil.copy(DATA / f, d / f)
+    if text is not None:
+        (d / f"{name}.mod").write_text(text)
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        r = pydyn.dynare(d / f"{name}.mod", replicate_dynare_bugs=True)
+    return r, [str(x.message) for x in w]
+
+
+def ls_text(block, byt, ssa):
+    return (f'@#define block = {block}\n@#define bytecode = {byt}\n@#define use_dll = 0\n@#define solve_algo = 2\n'
+            f'@#define stack_solve_algo = {ssa}\n@#define preconditioner = ""\n@#include "block_ls2003.mod"\n')
+
+
+def endo(r):
+    return np.asarray(farr(r.oo_["endo_simul"]), float)
+
+
+# ----------------------------------------------------------------------------------------------- sim1_lbj
+@needs_exact
+def test_sim1_lbj_equals_octave_for_algos_1_and_6(tmp_path, octave_mode):
+    r, w = run(tmp_path, "lbj_rbc", ["lbj_rbc.mod"])
+    b = r.I.base.vars
+    for k, ref in (("y1", "rbc_y1"), ("y6", "rbc_y6")):
+        assert np.array_equal(np.asarray(farr(b[k]), float), REF[ref])
+    assert float(np.asarray(farr(b["it1"])).ravel()[0]) == REF["rbc_it1"][0] == 5
+    assert float(np.asarray(farr(b["err1"])).ravel()[0]) == REF["rbc_err1"][0]
+    assert not any(f"stack_solve_algo={a}:" in m for m in w for a in (1, 6))    # 1 and 6 are honoured, not substituted
+
+
+@needs_exact
+def test_sim1_lbj_with_controlled_paths_equals_octave(tmp_path, octave_mode):
+    r, _ = run(tmp_path, "lbj_controlled_paths", ["lbj_controlled_paths.mod", "lbj_controlled_paths_common.inc"])
+    b = r.I.base.vars
+    assert np.array_equal(np.asarray(farr(b["yl"]), float), REF["cp_yl"])
+    assert np.array_equal(np.asarray(farr(b["xl"]), float), REF["cp_xl"])         # the endogenized exogenous variables
+    assert float(np.asarray(farr(b["itl"])).ravel()[0]) == REF["cp_itl"][0]
+
+
+@pytest.mark.parametrize("ssa", [1, 6])
+@pytest.mark.parametrize("byt", [0, pytest.param(1, marks=needs_bytecode)])
+@needs_exact
+def test_sim1_lbj_ls2003_equals_octave(tmp_path, octave_mode, byt, ssa):
+    """Without block: the model's own functions (bytecode 0) or the MEX file's ``evaluate`` (bytecode 1)."""
+    r, _ = run(tmp_path, "ls", ["block_ls2003.mod"], ls_text(0, byt, ssa))
+    assert np.array_equal(endo(r), REF[f"ls_b0y{byt}s{ssa}_y"])
+
+
+@pytest.mark.parametrize("ssa", [1, 6])
+@needs_exact
+def test_sim1_lbj_numpy_path_is_close(tmp_path, ssa):
+    prev = reflapack.set_exact(False)
+    try:
+        r, _ = run(tmp_path, "ls", ["block_ls2003.mod"], ls_text(0, 0, ssa))
+    finally:
+        reflapack.set_exact(prev)
+    assert np.abs(endo(r) - REF[f"ls_b0y0s{ssa}_y"]).max() < 1e-9
+
+
+def test_linear_approximation_needs_stack_solve_algo_0_or_7(tmp_path):
+    txt = (DATA / "lbj_rbc.mod").read_text().split("perfect_foresight_setup")[0] + \
+        "perfect_foresight_setup(periods=50);\nperfect_foresight_solver(linear_approximation, stack_solve_algo=1);\n"
+    with pytest.raises(Exception, match="linear_approximation is only available with stack_solve_algo"):
+        run(tmp_path, "m", [], txt)
+
+
+# ------------------------------------------------------------------------------------ solve_block_decomposed_problem
+@pytest.mark.parametrize("ssa", [0, 1, 4, 6])
+@needs_exact
+def test_block_decomposed_problem_equals_octave(tmp_path, octave_mode, ssa):
+    """Every block type of ls2003 (evaluate, solve one boundary, two boundaries: LBJ for 1 and 6, stacked for 0 and 4)."""
+    r, w = run(tmp_path, "ls", ["block_ls2003.mod"], ls_text(1, 0, ssa))
+    assert np.array_equal(endo(r), REF[f"ls_b1y0s{ssa}_y"])
+    err = float(np.asarray(farr(r.oo_["deterministic_simulation"]["error"])).ravel()[0])
+    assert err == REF[f"ls_b1y0s{ssa}_err"][0]               # the largest error of the blocks, as in Dynare
+    assert not any("one solver" in m for m in w)             # every one of these is honoured
+
+
+@pytest.mark.parametrize("ssa", [1, 6])
+@needs_exact
+@needs_bytecode
+def test_block_with_bytecode_and_lbj_equals_octave(tmp_path, octave_mode, ssa, monkeypatch):
+    """Dynare runs solve_block_decomposed_problem.m with the MEX file's block evaluations (``bytecode_wrapper``)."""
+    from pydyn import korder
+    calls = []
+    orig = korder.mex_call
+    monkeypatch.setattr(korder, "mex_call", lambda name, nlhs, *a, **k: (calls.append([x for x in a if isinstance(x, str)]),
+                                                                       orig(name, nlhs, *a, **k))[1])
+    r, _ = run(tmp_path, "ls", ["block_ls2003.mod"], ls_text(1, 1, ssa))
+    assert np.array_equal(endo(r), REF[f"ls_b1y1s{ssa}_y"])
+    assert any(c[:3] == ["evaluate", "dynamic", "block_decomposed"] for c in calls)
+    assert not any(c[:2] == ["dynamic", "block_decomposed"] for c in calls)           # not the MEX file's own block solver
+
+
+def test_block_stack_solve_algos_that_need_iterative_solvers_keep_the_stacked_newton(tmp_path):
+    """stack_solve_algo 2 and 3 in a block model need MATLAB's gmres/bicgstab: not ported, and said so."""
+    r, w = run(tmp_path, "ls", ["block_ls2003.mod"], ls_text(1, 0, 2))
+    assert any("one solver" in m for m in w)
+    assert np.abs(endo(r) - REF["ls_b1y0s1_y"]).max() < 1e-4
+
+
+def test_block_option_is_refused_with_linear_approximation(tmp_path):
+    d = tmp_path / "m"
+    d.mkdir()
+    (d / "block_ls2003.mod").write_text((DATA / "block_ls2003.mod").read_text().replace("no_homotopy,", "no_homotopy, linear_approximation,"))
+    (d / "m.mod").write_text(ls_text(1, 0, 0))
+    with pytest.raises(Exception, match="linear_approximation is not available with the block option"):
+        pydyn.dynare(d / "m.mod", replicate_dynare_bugs=True)
+
+
+# ----------------------------------------------------------------------------------------------- Octave's sparse ``\``
+@needs_exact
+def test_sparse_backslash_equals_octave():
+    """diagonal, triangular, tridiagonal and banded (LAPACK) and UMFPACK solves, on matrices whose class Octave's ``matrix_type`` gave."""
+    d = np.load(DATA / "octave_sparse_solve.npz")
+    prev = reflapack.set_exact(True)
+    try:
+        kinds = set()
+        for i in range(int(d["n"][0])):
+            n = len(d[f"b{i}"])
+            A = sparse.csc_matrix((d[f"d{i}"], d[f"i{i}"], d[f"p{i}"]), shape=(n, n))
+            t = str(d[f"t{i}"])
+            assert reflapack.sparse_type(A)[0] == t
+            x = reflapack.sparse_mldivide(A, d[f"b{i}"])
+            assert np.array_equal(x, d[f"x{i}"]), (i, t)
+            kinds.add(t)
+        assert {"diagonal", "upper", "lower", "tridiagonal", "banded", "full"} <= kinds
+    finally:
+        reflapack.set_exact(prev)
+
+
+def test_power_is_the_c_library_s():
+    """``.^`` in the interpreter: numpy's ``power`` ufunc differs from Octave's pow (the C library's) in the last bit for 1 argument in 20."""
+    from pydyn.matlab import power
+    d = np.load(DATA / "octave_pow_inputs.npz")
+    assert np.array_equal(np.asarray(power(d["x"], d["p"])).ravel(), d["v"])
+    assert all(power(np.float64(x), np.float64(p)) == v for x, p, v in zip(d["x"][:300], d["p"][:300], d["v"][:300]))

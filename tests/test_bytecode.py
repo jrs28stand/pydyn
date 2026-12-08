@@ -13,6 +13,7 @@ import pytest
 import pydyn
 from pydyn import bytecode as bc
 from pydyn import korder
+from pydyn import reflapack
 from pydyn.matlab import farr
 
 DATA = Path(__file__).resolve().parent / "data"
@@ -67,16 +68,26 @@ def test_rbc_det5_is_dynares_path(tmp_path, spy):
     assert ("dynamic", "block_decomposed") in names and ("dynamic", "evaluate") in names
 
 
-@pytest.mark.parametrize("algo,what", [(1, "sim1_lbj"), (6, "sim1_lbj"), (2, "ilu"), (3, "ilu")])
-def test_stack_solve_algos_that_need_matlab_are_refused(tmp_path, algo, what):
+@pytest.mark.parametrize("algo", [2, 3])
+def test_stack_solve_algos_that_need_matlab_are_refused(tmp_path, algo):
     t = solver_text(f"stack_solve_algo={algo}").replace("model(block,bytecode,cutoff=0)", "model(bytecode)")
     with pytest.raises(Exception, match="bytecode option"):
         run(tmp_path, t)
 
 
-def test_block_with_lbj_is_refused_with_its_own_message(tmp_path):
-    with pytest.raises(Exception, match="solve_block_decomposed_problem"):
-        run(tmp_path, solver_text("stack_solve_algo=6"))
+@pytest.mark.parametrize("block,name", [(True, "rb6"), (False, "rn1")])
+def test_lbj_runs_with_the_bytecode_option_and_equals_octave(tmp_path, block, name):
+    """stack_solve_algo 1 and 6 with the bytecode option are Dynare's MATLAB code (sim1_lbj.m, or solve_block_decomposed_problem.m with
+    ``block``) calling the MEX file's ``evaluate``: ported (``pydyn/lbj.py``, ``pydyn/block_decomposed.py``)."""
+    ref = np.load(DATA / "lbj_block_octave.npz")
+    t = solver_text("stack_solve_algo=%d" % (6 if block else 1))
+    t = t if block else t.replace("model(block,bytecode,cutoff=0)", "model(bytecode)")
+    prev = reflapack.set_exact(True)
+    try:
+        r = run(tmp_path, t)
+    finally:
+        reflapack.set_exact(prev)
+    assert np.abs(np.asarray(farr(r.oo_["endo_simul"]), float) - ref[name + "_y"]).max() < (0 if reflapack.available() else 1e-9)
 
 
 @pytest.mark.parametrize("algo", [8, 9, 10])
