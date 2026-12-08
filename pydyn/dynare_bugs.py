@@ -111,6 +111,9 @@ _LIST = [
        "forecast with prefilter subtracts oo_.dr.ys(i_var_obs), indexing the steady state by the observed variable's position in "
        "var_list, and fails when an observed variable is missing from var_list",
        "pydyn.forecast.forecast_at(..., replicate_dynare_bugs=True)"),
+    _b("posterior-smoother-auxiliary-loglinear",
+       "posterior smoother statistics under loglinear add log(steady state) to the auxiliary variables of lagged and led exogenous "
+       "variables, which stay in levels with steady state 0: their draws are -Inf"),
 ]
 BUGS = {b.id: b for b in _LIST}
 

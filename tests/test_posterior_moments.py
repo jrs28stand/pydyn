@@ -356,3 +356,37 @@ def test_plot_posterior_series(load):
     assert len(figs) == 1
     figs = posterior_plots.plot_posterior_series(res.smoothed_variables, style="dynare")
     assert len(figs[0].axes) >= 6
+
+
+def test_loglinear_auxiliary_variable_registry_modes():
+    """posterior-smoother-auxiliary-loglinear: the stored draws keep the smoother's levels for the auxiliary variable of a
+    lagged exogenous variable (default) or, with replicate_dynare_bugs, add log(steady state) to it as
+    prior_posterior_statistics_core.m does: -Inf. One warning each; none when the model has no such variable."""
+    from types import SimpleNamespace
+    T = 3
+    sv = {"a": np.array([1.0, 1.1, 1.2]), "x_aux": np.array([0.5, -0.2, 0.1])}
+
+    def build(aux, rep):
+        raw = {"aux_vars": [{"type": 3, "endo_index": 2}] if aux else []}
+        m = SimpleNamespace(endo_names=["a", "x_aux"], n_endo=2, raw=raw, _replicate_dynare_bugs=rep, _dynare_bug_seen=set())
+        res = SimpleNamespace(obs_index=np.array([0]), smoothed=np.zeros((T, 2)), Constant={k: np.zeros(T) for k in sv},
+                              SmoothedVariables=sv, UpdatedVariables=sv, Trend={"a": np.zeros(T)}, TrendCoeffs=np.zeros(2),
+                              Init_State={"a": 1.0, "x_aux": 0.0}, init_state=np.array([0.2, 0.0]), obs_constant=np.zeros(1),
+                              loglinear=True, shocks=None, measurement_errors=None, filter_step_ahead=[])
+        return SimpleNamespace(model=m), res
+
+    def run(aux, rep):
+        est, res = build(aux, rep)
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            out = pm._store(est, res, [])
+        return out, [x for x in w if "posterior-smoother-auxiliary-loglinear" in str(x.message)]
+    out, w = run(True, False)
+    np.testing.assert_array_equal(out["smooth"][:, 1], sv["x_aux"])
+    assert len(w) == 1 and "REPRODUCING" not in str(w[0].message)
+    out, w = run(True, True)
+    assert np.all(np.isneginf(out["smooth"][:, 1])) and np.all(np.isneginf(out["update"][:, 1]))
+    np.testing.assert_array_equal(out["smooth"][:, 0], sv["a"])                     # the other variables are untouched
+    assert len(w) == 1 and "REPRODUCING" in str(w[0].message)
+    out, w = run(False, True)
+    assert not w and np.all(np.isfinite(out["smooth"]))

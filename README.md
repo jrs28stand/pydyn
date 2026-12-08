@@ -477,6 +477,15 @@ wrong unless `var_list` lists the observed variables in declaration order (it us
 arguments) when an observed variable is missing from `var_list`. pydyn subtracts the observed variable's own steady state and does not need the observed variables in
 `var_list`; `replicate_dynare_bugs=True` reproduces both. The warning fires only when the steady state at the position differs from the variable's own, or a variable is missing.
 
+<a id="dynare-bug-posterior-smoother-auxiliary-loglinear"></a>
+#### Posterior smoother statistics under `loglinear` (`posterior-smoother-auxiliary-loglinear`)
+
+`prior_posterior_statistics_core.m` adds `log(SteadyState)` to the smoothed, updated and filtered series of every variable under `loglinear`, but the
+auxiliary variables of lagged and led exogenous variables stay in levels in the smoother (as `store_smoother_results.m` writes them) and have steady state 0, so
+their posterior draws are `-Inf` (and the statistics of the draws `-Inf` or `NaN`). pydyn keeps the smoother's levels for those variables (the smoothed
+shock, as the frequentist smoother gives); `replicate_dynare_bugs=True` adds `log(SteadyState)` and reproduces the `-Inf`. The warning fires only for a model
+with such a variable.
+
 Other Dynare behaviour that pydyn reproduces on purpose, without a switch (so without a warning), is listed with the module that does it (e.g.
 `pydyn/posterior_moments.py`). One more: the pruned theoretical moments of `stoch_simul` assign into `oo_.gamma_y` cell by cell
 (`disp_th_moments_pruned_state_space.m`), so cells a previous `stoch_simul` left beyond the ones they set survive (`pydyn/results_oo.py`).

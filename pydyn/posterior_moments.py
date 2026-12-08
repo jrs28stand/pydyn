@@ -59,7 +59,8 @@ import numpy as np
 
 from . import moments as _mom
 from . import posterior as _post
-from .perturbation import first_order
+from .dynare_bugs import dynare_bug
+from .perturbation import first_order, log_mask
 
 __all__ = ["MomentFamily", "PosteriorTheoreticalMoments", "posterior_theoretical_moments", "theoretical_moments_at",
            "SeriesDistribution", "PosteriorSmootherStatistics", "posterior_smoother_statistics", "per_draw_series",
@@ -577,6 +578,17 @@ def _store(est, res, fsa):
             cols = np.r_[0:k, hi:fa.shape[2]]
             for c in cols:
                 fa[j, mf, c] = fa[j, mf, c] - level[mf] + res.obs_constant + trend_ext[c]
+    if res.loglinear:
+        # prior_posterior_statistics_core.m adds log(SteadyState) to every variable under loglinear, also to the auxiliary variables of
+        # lagged and led exogenous variables, which the smoother keeps in levels with steady state 0: their draws are -Inf
+        aux = np.flatnonzero(~log_mask(m))
+        if aux.size and dynare_bug("posterior-smoother-auxiliary-loglinear", getattr(m, "_replicate_dynare_bugs", False), m):
+            with np.errstate(divide="ignore"):
+                shift = np.log(level[aux]) - level[aux]
+            sv[:, aux] += shift
+            uv[:, aux] += shift
+            if fa is not None:
+                fa[:, aux, :] += shift[None, :, None]
     del level
     out = {"smooth": sv, "update": uv, "innov": res.shocks,
            "error": res.measurement_errors if res.measurement_errors is not None else None,
