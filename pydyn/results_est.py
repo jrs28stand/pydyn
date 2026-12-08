@@ -1318,7 +1318,37 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     md = R.rstruct("oo_.MarginalDensity")
                     md["LaplaceApproximation"] = _F(float(mode.laplace))
                     self.set_oo("MarginalDensity", md)
+        if not ml and self.opt_flag("dsge_var") and not self.opt_flag("mh_posterior_mode_estimation"):
+            self._dsge_var_at_mode(est, mode.x)
         self.tex_estimation_results(est, mode)           # display_estimation_results_table.m: the TeX tables (options_.TeX)
+
+    def _dsge_var_at_mode(self, est, theta):
+        """dynare_estimation_1.m (``if options_.dsge_var``, after the posterior mode results): the objective is evaluated once more
+        at the mode to store ``oo_.dsge_var.posterior_mode.{PHI_tilde, SIGMA_u_tilde, iXX, prior}`` (outputs 8 to 11 of
+        dsge_var_likelihood.m)."""
+        R = _R()
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                est._dsge_var_minus_loglik(np.asarray(theta, float))
+        except Exception as exc:
+            raise R.ResultsError(f"estimation: the DSGE-VAR likelihood is not defined at the posterior mode ({exc})") from None
+        d = est.last_dsge_var
+        pm = R.rstruct("oo_.dsge_var.posterior_mode")
+        pm["PHI_tilde"] = R.mat(d["PHI_tilde"])
+        pm["SIGMA_u_tilde"] = R.mat(d["SIGMA_u_tilde"])
+        pm["iXX"] = R.mat(d["iXX"])
+        pr = R.rstruct("oo_.dsge_var.posterior_mode.prior")
+        p = d["prior"]
+        pr["SIGMA_u_star"] = R.mat(p["SIGMA_u_star"])
+        pr["PHI_star"] = R.mat(p["PHI_star"])
+        pr["ArtificialSampleSize"] = _F(p["ArtificialSampleSize"])
+        pr["DF"] = _F(p["DF"])
+        pr["iGXX_star"] = R.mat(p["iGXX_star"])
+        pm["prior"] = pr
+        top = R.rstruct("oo_.dsge_var")
+        top["posterior_mode"] = pm
+        self.set_oo("dsge_var", top)
 
     # ------------------------------------------------------------------ forecast (after stoch_simul)
     def st_forecast(self, st):
