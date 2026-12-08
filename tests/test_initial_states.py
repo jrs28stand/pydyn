@@ -62,3 +62,20 @@ def test_step2_objective_equals_octave(tmp_path, octave_mode):
         lp = e.log_posterior(x)
         assert -lp == fv
         assert e.last_code == info
+
+
+def test_step3_smoother_starts_from_the_estimated_initial_state(tmp_path, octave_mode):
+    """DsgeSmoother.m with lik_init = 2 and Harvey_scale_factor = 0: a_initial = [a_0, T a_0], P0 = 0, Pstar = R Q R'.  Smoothed, updated
+    and filtered variables and shocks equal Octave's evaluate_smoother to 1e-12 (the smoother is numpy's), Init_State exactly."""
+    from pydyn import smoother
+    ref = np.load(DATA / "step3_octave.npz")
+    m, e = make(tmp_path, datafile=str(tmp_path / "fsdat_simul"))
+    names = [str(x) for x in ref["names"]]
+    for i, x in enumerate(ref["PTS"][:4]):
+        sm = smoother.smooth(m, estimation=e, theta=x, filtered_vars=True)
+        for fld, attr in (("smoothed", "SmoothedVariables"), ("updated", "UpdatedVariables"), ("filtered", "FilteredVariables")):
+            got = np.array([np.asarray(getattr(sm, attr)[v], float).ravel() for v in names])
+            assert np.max(np.abs(got - ref[f"{fld}{i}"])) < 1e-12, fld
+        got = np.array([sm.SmoothedShocks[v] for v in sm.SmoothedShocks])
+        assert np.max(np.abs(got - ref[f"shocks{i}"])) < 1e-12
+        assert np.array_equal(np.array([sm.Init_State[v] for v in names]), ref[f"init{i}"])
