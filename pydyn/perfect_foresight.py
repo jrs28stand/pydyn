@@ -1900,6 +1900,8 @@ class _Sim:
         """The terminal steady state of create_scenario: evaluate_steady_state with options_.simul's
         steady_solve_algo (Dynare's default 4), steady_maxit, steady_tolf and steady_tolx."""
         o = self.o
+        # perfect_foresight_solver.m sets options_.markowitz = options_.simul.steady_markowitz (default 0.5) for this computation
+        self.model._markowitz_override = 0.5 if o["simul.steady_markowitz"] is None else float(o["simul.steady_markowitz"])
         try:
             tol = DYNARE_TOLF if o["simul.steady_tolf"] is None else float(o["simul.steady_tolf"])
             algo = o["simul.steady_solve_algo"]
@@ -1910,6 +1912,8 @@ class _Sim:
                                      maxit=int(o["simul.steady_maxit"]), tolx=o["simul.steady_tolx"])
         except Exception:  # noqa: BLE001 - any failure of the steady-state computation
             return None
+        finally:
+            self.model._markowitz_override = None
         return ys if np.all(np.isfinite(ys)) else None
 
     # create_scenario of perfect_foresight_solver.m

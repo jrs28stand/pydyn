@@ -585,7 +585,9 @@ def _numerical(model, y0, x, params, tol, maxit, solve_algo=None, tolx=None):
     from . import options as _opt
     if _bc.uses_bytecode(model):
         # evaluate_steady_state.m, options_.bytecode: Dynare's bytecode MEX file (never pydyn's own search)
-        mk = _opt.steady_options(model).get("markowitz")
+        mk = getattr(model, "_markowitz_override", None)
+        if mk is None:
+            mk = _opt.steady_options(model).get("markowitz")
         ys, failed = _bc.steady_state_solve(model, y0, x, params, tol, _EPS ** (2 / 3) if tolx is None else float(tolx), maxit,
                                             solve_algo, markowitz=mk, stream=getattr(model, "_dynare_stream", None),
                                             replicate_dynare_bugs=bool(getattr(model, "_replicate_dynare_bugs", False)))

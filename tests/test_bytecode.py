@@ -158,3 +158,17 @@ def test_mex_api_strings_cells_and_struct_arrays():
     from pydyn.korder import mex_call
     with pytest.raises(korder.MexError, match="bytecode|argument"):
         mex_call("bytecode", 1, "dynamic", {"fname": "nowhere", "endo_names": ["a"]}, {})
+
+
+def test_steady_markowitz_is_used_for_the_terminal_steady_state(tmp_path, spy):
+    t = (STATIC % "solve_algo=5").replace("y = k(-1)^alpha + e;", "y = k(-1)^alpha + e;") + """
+endval;
+e = 0.01;
+end;
+perfect_foresight_setup(periods=10, endval_steady);
+perfect_foresight_solver(steady_markowitz=0.2, markowitz=0.7, steady_solve_algo=5);
+"""
+    run(tmp_path, t, name="byte_endval")
+    static_solves = [os_[0] for names, os_ in spy if names == ("static",)]
+    assert static_solves and static_solves[-1]["markowitz"] == 0.2          # the terminal steady state: steady_markowitz
+    assert simulate_options(spy)["markowitz"] == 0.7                       # the simulation: markowitz
