@@ -572,6 +572,17 @@ def _numerical(model, y0, x, params, tol, maxit, solve_algo=None, tolx=None):
     """The numerical search (Dynare: dynare_solve.m called by evaluate_steady_state.m). With a
     ``solve_algo`` pydyn has ported (PORTED_SOLVE_ALGOS) Dynare's algorithm is run as it is, with
     Dynare's defaults maxit=50 and tolx=eps^(2/3); otherwise pydyn's own search."""
+    if solve_algo is not None and (int(solve_algo) <= 4 or int(solve_algo) >= 9) and int(solve_algo) in PORTED_SOLVE_ALGOS:
+        from . import blocks as _blocks
+        mo = _blocks.model_block_options(model)
+        if "block" in mo and "bytecode" not in mo:
+            # model(block): evaluate_steady_state.m solves the blocks of the preprocessor's decomposition one after the other
+            ys, failed = _blocks.solve_static_blocks(model, y0, x, params, tol, _EPS ** (2 / 3) if tolx is None else float(tolx),
+                                                     50 if maxit is None else int(maxit), int(solve_algo),
+                                                     stream=getattr(model, "_dynare_stream", None))
+            if failed:
+                raise SteadyStateError(f"steady state not found (solve_algo={int(solve_algo)}, block decomposition)")
+            return ys
     if solve_algo is not None and int(solve_algo) in PORTED_SOLVE_ALGOS:
         def fun(y):
             return model.static_resid(y, x, params), model.static_jac(y, x, params)

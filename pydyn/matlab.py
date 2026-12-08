@@ -4804,6 +4804,22 @@ def _fsolve(I, a, nout):
     return out[:max(nout, 1)] if nout > 1 else out[0]
 
 
+@bi("getPowerDeriv")
+def _get_power_deriv(I, a, nout):
+    """matlab/getPowerDeriv.m: the k-th derivative of x^p (0 where x is within 1e-12 of 0, p a non-negative integer and k > p)."""
+    if len(a) != 3:
+        raise MatlabError("getPowerDeriv: three arguments are required")
+    x, p, k = (float(scalar(v)) for v in a)
+    if abs(x) < 1e-12 and p >= 0 and k > p and abs(p - round(p)) < 1e-12:
+        return _F(0.0)
+    with np.errstate(all="ignore"):
+        dxp = _F(x) ** _F(p - k)
+        for _ in range(int(k)):
+            dxp = dxp * p
+            p = p - 1
+    return _F(dxp)
+
+
 @bi("csolve")
 def _csolve(I, a, nout):
     """Dynare's csolve(FUN, x, gradfun, crit, itmax, varargin) -> [x, rc]: ``pydyn.csolve`` is a port of ``csolve.m`` (Newton steps

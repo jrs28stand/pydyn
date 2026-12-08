@@ -48,7 +48,7 @@ def _vec(text):
     return [int(float(v)) for v in re.split(r"[\s,;]+", text.strip()) if v]
 
 
-def parse_block_structure(driver_text, nblocks_hint=None):
+def parse_block_structure(driver_text, nblocks_hint=None, field="block_structure"):
     """The fields of ``M_.block_structure`` (``time_recursive``, ``dyn_tmp_nbr`` and, per block, ``Simulation_Type``, ``endo_nbr``,
     ``mfs``, ``variable`` and the ``g1_sparse_*`` vectors) from the driver file the preprocessor writes."""
     out = {"blocks": {}}
@@ -56,7 +56,9 @@ def parse_block_structure(driver_text, nblocks_hint=None):
     out["time_recursive"] = bool(m and m.group(1) == "true")
     m = re.search(r"^M_\.block_structure\.dyn_tmp_nbr\s*=\s*(\d+)\s*;", driver_text, re.M)
     out["dyn_tmp_nbr"] = int(m.group(1)) if m else 0
-    for m in re.finditer(r"^M_\.block_structure\.block\((\d+)\)\.(\w+)\s*=\s*(?:int32\()?\[?([^\]\n;)]*)\]?\)?\s*;", driver_text, re.M):
+    m = re.search(rf"^M_\.{field}\.tmp_nbr\s*=\s*(\d+)\s*;", driver_text, re.M)
+    out["tmp_nbr"] = int(m.group(1)) if m else 0
+    for m in re.finditer(rf"^M_\.{field}\.block\((\d+)\)\.(\w+)\s*=\s*(?:int32\()?\[?([^\]\n;)]*)\]?\)?\s*;", driver_text, re.M):
         k, field, val = int(m.group(1)), m.group(2), m.group(3)
         blk = out["blocks"].setdefault(k, {})
         if field in ("Simulation_Type", "endo_nbr", "mfs"):
@@ -207,3 +209,109 @@ def solver(o, rng=None, model=None):
                                  replicate_dynare_bugs=bool(getattr(model, "_replicate_dynare_bugs", False)), run=model)
         return z, err
     return solve
+
+
+# ---------------------------------------------------------------------------------------------------------------- static blocks
+def model_block_options(model, preprocessor=None):
+    """The options (lower case words) of the ``model`` statements of the macro expanded .mod file, e.g. ``{'block', 'bytecode'}``."""
+    cached = getattr(model, "_model_block_options", None)
+    if cached is not None:
+        return cached
+    from .epilogue import macro_expanded_text
+    try:
+        text = macro_expanded_text(_locate_mod(model), preprocessor=preprocessor)
+    except (OSError, AttributeError, IndexError, ValueError):
+        text = ""
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    text = re.sub(r"(//|%)[^\n]*", "", text)
+    opts = set()
+    for m in re.finditer(r"\bmodel\s*\(([^)]*)\)\s*;", text):
+        opts.update(o.strip().split("=")[0].strip().lower() for o in m.group(1).split(",") if o.strip())
+    model._model_block_options = opts
+    return opts
+
+
+def static_block_model(model, preprocessor=None):
+    """``(structure, funcs)`` of the static block decomposition (``M_.block_structure_stat``, ``+<fname>/+block/static_<k>.m``) of a
+    ``model(block)`` model, from the preprocessor run on the macro expanded model in a scratch folder (cached on the model)."""
+    cached = getattr(model, "_static_block_model", None)
+    if cached is not None:
+        return cached
+    from .epilogue import macro_expanded_text
+    from .preprocessor import find_preprocessor
+    mod = _locate_mod(model)
+    exe = find_preprocessor(preprocessor)
+    text = _strip_use_dll(macro_expanded_text(mod, preprocessor=preprocessor))
+    fname = mod.stem
+    tmp = Path(tempfile.mkdtemp(prefix="pydyn_blocks_"))
+    try:
+        src = tmp / f"{fname}.mod"
+        src.write_text(text)
+        res = subprocess.run([exe, src.name, "onlymodel", f"-I{mod.parent}"], cwd=tmp, capture_output=True, text=True)
+        driver = tmp / f"+{fname}" / "driver.m"
+        if res.returncode != 0 or not driver.exists():
+            raise BlockError(f"the preprocessor failed on the model:\n{res.stdout}\n{res.stderr}")
+        structure = parse_block_structure(driver.read_text(), field="block_structure_stat")
+        if not structure["blocks"]:
+            raise BlockError("the preprocessor wrote no static block decomposition")
+        funcs = {}
+        for k, b in structure["blocks"].items():
+            f = tmp / f"+{fname}" / "+block" / f"static_{k}.m"
+            if not f.exists():
+                raise BlockError(f"{f.name} was not written by the preprocessor")
+            _, fs = _ml.parse(f.read_text())
+            funcs.update(fs)
+            b["func"] = fs[f"static_{k}"]
+            for key in ("g1_sparse_rowval", "g1_sparse_colval", "g1_sparse_colptr"):
+                b[key.replace("g1_sparse_", "")] = np.array(b.get(key, []), float).reshape(1, -1)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    model._static_block_model = (structure, funcs)
+    return model._static_block_model
+
+
+def solve_static_blocks(model, ys_init, x, params, tol, tolx, maxit, algo, stream=None, preprocessor=None):
+    """``evaluate_steady_state.m`` for ``model(block)`` without bytecode: block after block, a simultaneous block is solved for its
+    ``mfs`` feedback variables (the last ``mfs`` of its ``variable`` list) by ``dynare_solve`` on the block's static function
+    (``block_mfs_steadystate``), then the function is evaluated for the other variables of the block.  Returns ``(ys, failed)``."""
+    from .steady import dynare_solve
+    structure, funcs = static_block_model(model, preprocessor)
+    interp = _ml.Interpreter(None)
+    ys = np.array(ys_init, float).copy()
+    T = np.full((structure["tmp_nbr"], 1), np.nan)
+    xcol = np.asarray(x, float).reshape(1, -1)
+    pcol = np.asarray(params, float).reshape(-1, 1)
+
+    def call(b, y, T, nargout):
+        args = [np.asarray(y, float).reshape(-1, 1).copy(), xcol, pcol, b["rowval"], b["colval"], b["colptr"], T.copy()]
+        interp.steps = 0
+        try:
+            with np.errstate(all="ignore"):
+                return interp.call_user(b["func"], funcs, args, nargout)
+        except _ml.MatlabError as exc:
+            raise BlockError(str(exc)) from exc
+        except _ml.Unsupported as exc:
+            raise BlockError(f"static block: {exc}") from exc
+
+    for k in sorted(structure["blocks"]):
+        b = structure["blocks"][k]
+        if b["Simulation_Type"] not in (1, 2):
+            mfs_idx = np.array(b["variable"][b["endo_nbr"] - b["mfs"]:], int) - 1
+            n_mfs = len(mfs_idx)
+
+            def fun(z, b=b, mfs_idx=mfs_idx, T=T, ys=ys.copy()):
+                y = ys.copy()
+                y[mfs_idx] = z
+                outs = call(b, y, T, 4)
+                r = np.asarray(outs[2], float).reshape(-1)
+                J = outs[3]
+                J = J.toarray() if hasattr(J, "toarray") else np.asarray(J, float)
+                return r, J.reshape(n_mfs, n_mfs) if J.size == n_mfs * n_mfs else J
+            z, err, _ = dynare_solve(fun, ys[mfs_idx].copy(), tol, tolx, maxit, algo, stream=stream,
+                                     replicate_dynare_bugs=bool(getattr(model, "_replicate_dynare_bugs", False)), run=model)
+            ys[mfs_idx] = z
+            if err:
+                return ys, True
+        outs = call(b, ys, T, 2)
+        ys, T = np.asarray(outs[0], float).reshape(-1), np.asarray(outs[1], float).reshape(-1, 1)
+    return ys, False
