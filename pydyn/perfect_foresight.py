@@ -69,6 +69,7 @@ from . import block_decomposed as _bd
 from . import bytecode as _bc
 from . import dates as _dates
 from .expr import NAMESPACE
+from . import iter_solve as _iter
 from .steady import (static_residuals, DYNARE_SOLVE_ALGO, DYNARE_TOLF, PORTED_SOLVE_ALGOS, dynare_solve, fill_auxiliary,
                      steady_state)
 
@@ -171,6 +172,10 @@ _SOLVER_KEYS = {
     "markowitz": "markowitz", "minimal_solving_periods": "minimal_solving_periods", "steady_markowitz": "simul.steady_markowitz",
     "noprint": "noprint", "robust_lin_solve": "simul.robust_lin_solve",
     "allow_nonfinite_values": "simul.allow_nonfinite_values",
+    "preconditioner": "simul.preconditioner", "iter_tol": "simul.iter_tol", "iter_maxit": "simul.iter_maxit",
+    "gmres_restart": "simul.gmres_restart", "block_diagonal_lu_maxlu": "simul.block_diagonal_lu_maxlu",
+    "block_diagonal_lu_nperiods": "simul.block_diagonal_lu_nperiods", "block_diagonal_lu_nlu": "simul.block_diagonal_lu_nlu",
+    "block_diagonal_lu_relu": "simul.block_diagonal_lu_relu", "check_jacobian_singularity": "simul.check_jacobian_singularity",
 }
 _SETUP_KEYS = {"periods": "periods", "endval_steady": "simul.endval_steady",
                "first_simulation_period": "simul.first_simulation_period",
@@ -188,6 +193,9 @@ _DEFAULTS = {
     "simul.steady_solve_algo": None, "simul.steady_maxit": 50, "simul.steady_tolx": None, "solve_algo": None,
     "simul.first_simulation_period": None, "simul.last_simulation_period": None,
     "markowitz": None, "minimal_solving_periods": None, "simul.steady_markowitz": None,
+    "simul.preconditioner": "first_iter_lu", "simul.iter_tol": None, "simul.iter_maxit": 500, "simul.gmres_restart": 100,
+    "simul.block_diagonal_lu_maxlu": 20000, "simul.block_diagonal_lu_nperiods": 0, "simul.block_diagonal_lu_nlu": 0,
+    "simul.block_diagonal_lu_relu": 0.5, "simul.check_jacobian_singularity": False, "simul.incomplete_lu": None,
 }
 #: options that Dynare itself only uses with bytecode (pydyn passes them to the bytecode MEX file, see pydyn.bytecode); for a
 #: model without the bytecode option Dynare does not read them either
@@ -216,7 +224,9 @@ def _resolve_options(model, pfwee, kw):
     # options_.<x> = ... written by MATLAB lines of the .mod file (as those before the solver statement left them) apply
     # to the options the solver statement and the caller did not give
     before = _opt.last_statement_index(model, names[1])
-    for key in ("stack_solve_algo", "solve_algo", "dynatol.f", "dynatol.x", "simul.maxit"):
+    for key in ("stack_solve_algo", "solve_algo", "dynatol.f", "dynatol.x", "simul.maxit", "simul.iter_tol", "simul.iter_maxit",
+                "simul.gmres_restart", "simul.block_diagonal_lu_maxlu", "simul.block_diagonal_lu_nperiods",
+                "simul.block_diagonal_lu_nlu", "simul.block_diagonal_lu_relu"):
         if key not in given:
             v = _opt.matlab_option(model, key, before)
             if v is not None:
@@ -225,6 +235,13 @@ def _resolve_options(model, pfwee, kw):
                 except (TypeError, ValueError, IndexError):
                     raise ValueError(f"options_.{key} set by MATLAB code in the .mod file is not a number") from None
                 given.add(key)
+    for key in ("simul.preconditioner", "simul.incomplete_lu"):
+        if key not in given:
+            v = _opt.matlab_option(model, key, before)
+            if v is not None:
+                o[key] = v
+    if o["simul.iter_tol"] is not None and np.size(o["simul.iter_tol"]) == 0:
+        o["simul.iter_tol"] = None
     if o["stack_solve_algo"] == 7 and o["solve_algo"] in (10, 11) and not o["lmmcp.status"]:
         # perfect_foresight_solver_core.m: stack_solve_algo=7 with solve_algo=10 (LMMCP) solves the stacked problem as the
         # lmmcp option does; with solve_algo=11 Dynare runs the PATH solver (mcppath)
@@ -247,16 +264,19 @@ def _resolve_options(model, pfwee, kw):
         o[k] = float(o[k])
     m = o["simul.homotopy_marginal_linearization_fallback"]
     o["simul.homotopy_marginal_linearization_fallback"] = 0.01 if m is True else float(m or 0.0)
-    # reports (once per model) for options written in the .mod file that are not acted upon
+    # stack_solve_algo: the values Dynare has (perfect_foresight_solver_core.m), the ones pydyn runs, and the refusals
     algo = int(o["stack_solve_algo"])
     if "stack_solve_algo" in given and not (algo == 7 and o["lmmcp.status"]):
         if not 0 <= algo <= 10:
             raise ValueError("stack_solve_algo must be between 0 and 10")
-    if "stack_solve_algo" in given and not (algo == 7 and o["lmmcp.status"]) and not o["_bytecode"] and algo not in (1, 6) \
-            and not (algo in _bd.SUPPORTED and _bc.uses_block(model)):
-        _opt.warn_once(model, f"stack_solve_algo={algo}: pydyn has one solver for the stacked system, Newton's method with a "
-                              "sparse LU factorisation (Dynare's stack_solve_algo=0, with SuperLU instead of UMFPACK); "
-                              "every value of stack_solve_algo is solved that way", stacklevel=4)
+        if algo in (8, 9, 10):
+            raise NotImplementedError(
+                f"stack_solve_algo={algo} selects " + {8: "the sparse direct solver ParU (SuiteSparse)", 9: "the sparse direct solver PARDISO",
+                                                       10: "PARDISO with a CGS iteration after the first Newton step"}[algo] +
+                ", an external library that pydyn does not provide (and that Dynare under Octave cannot run either). Mathematically it "
+                "solves the same Newton steps as stack_solve_algo=0 (the sparse LU of the stacked Jacobian): rerun with stack_solve_algo=0")
+    if o["simul.preconditioner"] not in ("first_iter_lu", "block_diagonal_lu", "incomplete_lu"):
+        raise ValueError(f"unknown simul.preconditioner '{o['simul.preconditioner']}'")
     for st, src in zip(names, (setup, solver)):
         notes = [f"{k} ({_NOTES[k]})" for k in src if k in _NOTES and not o["_bytecode"]]
         other = sorted(k for k in src if k not in _DEFAULTS and k not in _NOTES and k not in _opt.COSMETIC
@@ -1135,6 +1155,17 @@ def _lu_solve(A, b):
         return np.full(b.shape, np.nan)
 
 
+def _newton_solve(A, b):
+    """``A \\ b`` of a Newton step of the stacked problem: in Octave mode Octave's own sparse solver (UMFPACK as Octave calls it, the band
+    routines, see pydyn.reflapack.sparse_mldivide), which is bit for bit the ``A \\ b`` of ``sim1.m`` and of ``solve1.m`` (the stacked
+    problem solved by stack_solve_algo=7 with solve_algo=1 is then the same iteration as stack_solve_algo=0); otherwise _lu_solve."""
+    from . import reflapack
+    if reflapack.exact():
+        from .block_decomposed import _spsolve
+        return _spsolve(A, b)
+    return _lu_solve(A, b)
+
+
 def _backslash(A, b):
     """Octave's ``A\\b`` for a square sparse matrix: an LU solve; Octave warns when the matrix is
     singular to machine precision and still returns a solution of a consistent system. pydyn then
@@ -1301,6 +1332,7 @@ def _sim1(model, problem, endo, exo, periods, o, log, cp=None):
     X = exo[lag:lag + periods]
     T, tolf, maxit = periods, o["dynatol.f"], o["simul.maxit"]
     it, converged, err = 1, False, np.nan
+    first_iter_lu = None
     while not converged and it <= maxit:
         res, A = problem(Y, y0, yT, X[:T])
         if cp is not None:
@@ -1322,8 +1354,11 @@ def _sim1(model, problem, endo, exo, periods, o, log, cp=None):
         else:
             if o["simul.robust_lin_solve"]:
                 dy = -_lin_solve_robust(A, res, o["simul.allow_nonfinite_values"]).reshape(T, n)
+            elif int(o["stack_solve_algo"]) in (2, 3):
+                mdy, first_iter_lu = _iter.lin_solve(A, res, o, first_iter_lu, periods=periods, model=model)
+                dy = -np.asarray(mdy).reshape(T, n)
             else:
-                dy = -_lu_solve(A, res).reshape(T, n)
+                dy = -_newton_solve(A, res).reshape(T, n)
             if o.get("_tolf_default") and err < DYNARE_PF_TOLF and np.all(np.isfinite(dy)) \
                     and np.max(np.abs(dy)) <= 1e-14 * max(1.0, np.max(np.abs(Y))):
                 # pydyn's default tolf (1e-9) is stricter than Dynare's (1e-5), but the residuals of a model whose variables
@@ -1379,7 +1414,10 @@ def _sim1_linear(model, problem, endo, exo, periods, ss, xss, params, o, nocheck
     A = problem.assemble(np.tile(vals, (periods, 1)), periods)
     if cp is not None:
         A = _controlled_substitute(model, problem, A, np.tile(ss, (periods, 1)), ss, ss, np.tile(xss, (periods, 1)), cp)
-    step = -_lu_solve(A, res).reshape(periods, n)
+    if int(o["stack_solve_algo"]) in (2, 3):
+        step = -np.asarray(_iter.lin_solve(A, res, o, None, periods=periods, model=model)[0]).reshape(periods, n)
+    else:
+        step = -_newton_solve(A, res).reshape(periods, n)
     Y = Y + step
     if cp is not None:
         for p in range(periods):
@@ -1890,9 +1928,29 @@ class _Sim:
         if algo in (1, 6):
             self.solver = "LBJ (stack_solve_algo=%d)" % algo
             return self._lbj(problem, endo, exo, ss, periods, cp)
+        nocheck = bool(m.options.get("steady", {}).get("steadystate.nocheck", False))
+        if algo == 7:
+            from . import stacked_solve as _ss
+            so = dict(o)
+            if so["solve_algo"] is None:
+                so["solve_algo"] = steady_command_algo(m)
+            stream = getattr(m, "_dynare_stream", None)
+            if linear:
+                if cp is not None:
+                    raise ValueError("The combination of the linear or linear_approximation option, stack_solve_algo=7 and "
+                                     "perfect_foresight_controlled_paths or shock_paths+exogenize is not supported")
+                self.solver = "stacked linear (stack_solve_algo=7, solve_algo=%s)" % so["solve_algo"]
+                y, ok = _ss.solve_stacked_linear_problem(m, problem, endo, exo, periods, ss, xss, self.params, so, nocheck,
+                                                         boundaries=_boundaries, stream=stream)
+                return y, ok, _maxerror(m, problem, y, exo, periods), None, exo
+            self.solver = "stacked dynare_solve (stack_solve_algo=7, solve_algo=%s)" % so["solve_algo"]
+            y, ok, err, exo2 = _ss.solve_stacked_problem(m, problem, endo, exo, periods, so, cp, boundaries=_boundaries,
+                                                         norm_inf=_norm_inf, stream=stream)
+            return y, ok, err, None, exo2
+        if algo not in (0, 2, 3):
+            raise ValueError("Invalid value of stack_solve_algo option!")
         if linear:
             self.solver = "linear"
-            nocheck = bool(m.options.get("steady", {}).get("steadystate.nocheck", False))
             return _sim1_linear(m, problem, endo, exo, periods, ss, xss, self.params, o, nocheck, cp)
         self.solver = "stacked Newton"
         return _sim1(m, problem, endo, exo, periods, o, self.log, cp)

@@ -840,6 +840,33 @@ def _la():
     """The linear-algebra kernels of ``trust_region.m``: Octave 8.4's (``reflapack``/``refblas``: ``\\`` of the matrix type, ``norm`` as
     the scaled accumulator, products as sequential sums) in Octave mode, numpy's otherwise."""
     from . import reflapack as _rl
+    from scipy import sparse as _sp
+    kernels = _la_dense()
+
+    def solve(A, b):
+        # a sparse Jacobian (the stacked problem of perfect_foresight): Octave's sparse ``\\`` (UMFPACK, band solvers)
+        if _sp.issparse(A):
+            from .block_decomposed import _spsolve
+            return _spsolve(A, b)
+        return kernels[0](A, b)
+
+    def mul(A, B, ta=False):
+        if _sp.issparse(A):
+            B = np.asarray(B, float)
+            return np.asarray((A.T if ta else A) @ B)
+        return kernels[2](A, B, ta)
+
+    def colsq(A):
+        if _sp.issparse(A):
+            C = _sp.csc_matrix(A)
+            return np.array([float(np.cumsum(C.data[C.indptr[j]:C.indptr[j + 1]] ** 2)[-1]) if C.indptr[j + 1] > C.indptr[j] else 0.0
+                             for j in range(C.shape[1])])
+        return kernels[3](A)
+    return solve, kernels[1], mul, colsq
+
+
+def _la_dense():
+    from . import reflapack as _rl
     if _rl.exact():
         from . import refblas as _rb
 
@@ -886,7 +913,20 @@ def _dogleg(r, b, d, delta):
 
 
 def _finite(*arrays):
-    return all(np.all(np.isfinite(a)) for a in arrays)
+    from scipy import sparse as _sp
+    return all(np.all(np.isfinite(a.data if _sp.issparse(a) else a)) for a in arrays)
+
+
+def _sub(J, j1, j2):
+    """``J(j1, j2)`` of a dense or sparse Jacobian."""
+    from scipy import sparse as _sp
+    if _sp.issparse(J):
+        J = _sp.csr_matrix(J)
+        if len(j1) == J.shape[0] and np.array_equal(j1, np.arange(J.shape[0])) and len(j2) == J.shape[1] and \
+                np.array_equal(j2, np.arange(J.shape[1])):
+            return _sp.csc_matrix(J)
+        return _sp.csc_matrix(J[np.asarray(j1)][:, np.asarray(j2)])
+    return J[np.ix_(j1, j2)]
 
 
 def _trust_region(fun, x, j1, j2, tolf, tolx, maxiter, factor=1.0):
@@ -902,7 +942,7 @@ def _trust_region(fun, x, j1, j2, tolf, tolx, maxiter, factor=1.0):
         fv, fj = fun(x)
     except (ArithmeticError, ValueError):
         return x, True, 0
-    fval, fjac = fv[j1], fj[ix]
+    fval, fjac = fv[j1], _sub(fj, j1, j2)
     fnorm = _norm(fval)
     if not _finite(fval, fjac):
         return x, True, 0
@@ -980,7 +1020,7 @@ def _trust_region(fun, x, j1, j2, tolf, tolx, maxiter, factor=1.0):
             continue
         fjac0 = fjac
         try:
-            fjac = fun(x)[1][ix]
+            fjac = _sub(fun(x)[1], j1, j2)
         except (ArithmeticError, ValueError):
             x, fjac = x0, fjac0
             delta *= radiusfactor
@@ -1219,6 +1259,12 @@ def _dm_blocks(jac):
 # sparse Jacobian built by the static_g1 files.
 def _cs_csc(S):
     """CSC structure (column pointers, row indices sorted) of a boolean matrix."""
+    from scipy import sparse as _sp
+    if _sp.issparse(S):
+        C = _sp.csc_matrix(S)
+        C.eliminate_zeros()
+        C.sort_indices()
+        return C.shape[0], C.shape[1], C.indptr.tolist(), C.indices.tolist()
     S = np.asarray(S, bool)
     m, n = S.shape
     Ai, Ap = [], [0]
@@ -1549,6 +1595,33 @@ def _dot(a, b):
     return float(np.dot(a, b))
 
 
+def _rcond_sparse(A):
+    """``1 / condest (A)`` of a sparse square matrix: the exact 1-norm condition number up to 4000 unknowns, Higham's estimate
+    (scipy's onenormest of the inverse) above."""
+    from scipy import sparse as _sp
+    from scipy.sparse import linalg as _sl
+    A = _sp.csc_matrix(A)
+    n = A.shape[0]
+    if n == 0:
+        return np.inf
+    anorm = float(abs(A).sum(axis=0).max())
+    with np.errstate(all="ignore"):
+        if n <= 4000:
+            from . import reflapack as _rl
+            if _rl.exact():
+                return float(_rl.rcond(A.toarray()))
+            c = np.linalg.cond(A.toarray(), 1)
+            return 1.0 / c if np.isfinite(c) and c > 0 else 0.0
+        try:
+            lu = _sl.splu(A)
+            Ainv = _sl.LinearOperator(A.shape, matvec=lu.solve, rmatvec=lambda v: lu.solve(v, trans="T"),
+                                      matmat=lu.solve, dtype=float)
+            inv_norm = _sl.onenormest(Ainv)
+        except RuntimeError:
+            return 0.0
+    return 1.0 / (anorm * inv_norm) if anorm * inv_norm > 0 else 0.0
+
+
 def _solve1(fun, x, tolf, tolx, maxit, j1=None, j2=None):
     """matlab/optimization/solve1.m (``solve_algo`` 1, 2 and 12) with the analytic Jacobian (``j1``, ``j2``: the equations and
     unknowns of the block, 0-based; default all): Newton's
@@ -1574,9 +1647,15 @@ def _solve1(fun, x, tolf, tolx, maxit, j1=None, j2=None):
     errorflag = False
     for _ in range(int(maxit)):
         fvec, fjac = fun(x)
-        fvec, fjac = np.asarray(fvec, float)[j1], np.asarray(fjac, float)[np.ix_(j1, j2)]
+        from scipy import sparse as _sp
+        sparse_jac = _sp.issparse(fjac)
+        fvec, fjac = np.asarray(fvec, float)[j1], (_sub(fjac, j1, j2) if sparse_jac else np.asarray(fjac, float)[np.ix_(j1, j2)])
         g = mul(fjac, fvec, ta=True)
-        if ex:
+        if sparse_jac:
+            rcond_fjac = _rcond_sparse(fjac)       # solve1.m: 1 / condest (fjac) for a sparse matrix
+            if rcond_fjac < np.sqrt(_EPS):
+                fjac = fjac.toarray()
+        elif ex:
             rcond_fjac = _rl.rcond(fjac)
         else:
             with np.errstate(all="ignore"):
@@ -1684,6 +1763,28 @@ def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=
                 return x, False, restarted
             x, err, _ = solver(fun, x, allidx, allidx)
             return x, err, restarted
+        if solve_algo == 0:                          # Octave's fsolve (Jacobian on, MaxFunEvals 50000, MaxIter maxit, TolFun tolf, TolX tolx)
+            from .fsolve import fsolve
+            res_only = getattr(fun, "residuals", None) or (lambda y: fun(y)[0])
+            x, fv, code, _, _ = fsolve(lambda y, jac: fun(y) if jac else res_only(y), x, max_iter=maxit, max_fun_evals=50000,
+                                       tol_fun=tolf, tol_x=tolx)
+            try:
+                fun.fsolve_fvec = fv                 # dynare_solve.m returns fsolve's fval: no further evaluation
+            except AttributeError:
+                pass
+            if code == 1:
+                err = False
+            elif code > 1:
+                err = bool(np.max(np.abs(fv)) > tolf)
+            else:
+                err = True
+            return x, err, restarted
+        if solve_algo == 3:                          # csolve (Sims) with the analytic gradient
+            from .csolve import csolve
+            res_only = getattr(fun, "residuals", None) or (lambda y: fun(y)[0])
+            rnd = None if stream is None else (lambda k: stream.randn((k, 1)).ravel())
+            x, rc = csolve(res_only, x, fun, tolf, maxit, randn=rnd)
+            return np.array(x, float), rc != 0, restarted
         if solve_algo in (13, 14):
             blocks = _dm_blocks(fjac) if solve_algo == 13 else None
             info = 0
@@ -1710,3 +1811,5 @@ def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=
 
 #: values of solve_algo that pydyn runs as Dynare does
 PORTED_SOLVE_ALGOS = (2, 4, 9, 13, 14)
+#: values of solve_algo that dynare_solve above runs (the others of PORTED_SOLVE_ALGOS are those the steady-state code relies on)
+DYNARE_SOLVE_ALGOS = (0, 1, 2, 3, 4, 9, 12, 13, 14)
