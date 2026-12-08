@@ -1034,6 +1034,30 @@ class Model:
                 pass
         return np.array(self._fn[fn](y, x, params, ss), dtype=float)
 
+    def octave_values(self, fn, y, x, params, ss):
+        """Values of generated function ``fn`` as Octave computes them, complex results included (see
+        :mod:`pydyn.octave_complex`): ``(re, im)`` float arrays. Inputs may be complex. Raises NotImplementedError where the
+        code calls a function the Octave evaluation does not provide (or the compiled helper is not available)."""
+        from . import octave_complex as _oc
+        if not _oc.available():
+            raise NotImplementedError("the compiled helper of pydyn.octave_complex is not available")
+        ns = self.__dict__.get("_fo")
+        if ns is None:
+            import types
+            ns = _oc.namespace(self._ff)
+            for k, v in self._ff.items():
+                if isinstance(v, types.FunctionType) and v.__globals__ is self._ff:
+                    ns[k] = types.FunctionType(v.__code__, ns, k, v.__defaults__, v.__closure__)
+            self._fo = ns
+        x = np.zeros(self.n_exo) if x is None else np.asarray(x)
+        if self.n_exo_det and x.shape[0] == self.n_exo:
+            x = np.concatenate([x, self.exo_det_steady()])
+        params = self.params if params is None else np.asarray(params)
+        w = _oc.wrap
+        with np.errstate(all="ignore"):
+            out = ns[fn](w(y), w(x), w(params), None if ss is None else w(ss))
+        return _oc.unwrap(out)
+
     def _dense(self, fn, vals):
         dims, rows, cols = self._meta[fn]
         g = np.zeros(dims)

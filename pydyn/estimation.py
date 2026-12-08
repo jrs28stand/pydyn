@@ -1325,6 +1325,19 @@ def eval_matrix_expression(text, what="eval"):
     return np.asarray(v, float)
 
 
+#: dsge_likelihood.m: the error codes whose info(2) is the penalty (when finite); every other code is penalised by 0.1
+_INFO2_PENALTY_CODES = frozenset({3, 4, 5, 6, 19, 20, 21, 23, 26, 81, 84, 85, 86, 401, 402, 403, 411, 412, 413})
+
+
+def _info_penalty(code, info2):
+    """``info(4)`` of dsge_likelihood.m after ``dynare_resolve`` returned ``info(1:2) = [code, info2]``."""
+    try:
+        v = float(info2)
+    except (TypeError, ValueError):
+        return 0.1
+    return v if code in _INFO2_PENALTY_CODES and np.isfinite(v) else 0.1
+
+
 class _Rejected(Exception):
     """Raised inside an evaluation when the parameter vector cannot be used. ``code`` and ``penalty``
     are Dynare's ``info(1)`` and ``info(4)`` of ``dsge_likelihood.m`` (the penalty is what csminwel
@@ -1819,7 +1832,7 @@ class Estimation:
             return sol.steady_state, sol.G, sol.H, sol.params
         J = m.dynamic_jac(np.tile(ys, 3), m.exo_steady(), params, ys)
         if not np.all(np.isfinite(J)):
-            raise BlanchardKahnError("the Jacobian of the dynamic model contains NaN or Inf")
+            J = self._dynare_jacobian_checks(ys, params)
         try:
             if _rl.exact():                               # dyn_first_order_solver.m with Octave's operators, bit for bit
                 G, H, _ = solve_first_order_octave(J[:, :n], J[:, n:2 * n], J[:, 2 * n:3 * n], J[:, 3 * n:],
@@ -1836,7 +1849,13 @@ class Estimation:
         G[:, mask] = 0.0
         if self.options["loglinear"]:
             if np.any(ys[self._loggable] < 1e-16):
-                raise SteadyStateError("loglinear: the steady state of some variables is not strictly positive")
+                # resol.m: info(1) = 26, info(2) = sum(dr.ys(dr.ys<threshold).^2) (over every variable)
+                low = ys[ys < 1e-16]
+                s2 = 0.0
+                for v_ in low.tolist():
+                    s2 += v_ * v_
+                raise SteadyStateError("loglinear: the steady state of some variables is not strictly positive (info 26)",
+                                       26, s2)
             # stochastic_solvers.m: ghx = (1./ys(i)) .* ghx .* ys(j)', ghu = (1./ys(i)) .* ghu (in this order; the lagged/led
             # exogenous auxiliaries keep their level, scale 1)
             scale = np.where(self._loggable, ys, 1.0)
@@ -1844,6 +1863,54 @@ class Estimation:
             G = (inv[:, None] * G) * scale[None, :]
             H = inv[:, None] * H
         return ys, G, H, params
+
+    def _dynare_jacobian_checks(self, ys, params):
+        """stochastic_solvers.m on a dynamic Jacobian that is not finite in real arithmetic: the Jacobian as Octave computes
+        it (complex values included, :mod:`pydyn.octave_complex`), then Dynare's tests in its order: Inf (info 10), complex
+        with an imaginary part of at least 1e-15 (info 6, ``info(2) = sum(sum(imag(g1).^2))`` over the sparse matrix, column
+        by column), NaN (info 8).  A complex Jacobian with smaller imaginary parts is replaced by its real part, as Dynare
+        does, and returned (dense, pydyn's layout).  Without the Octave evaluation: Dynare's tests on the real values."""
+        m = self.model
+        x = m.exo_steady()
+        try:
+            re, im = m.octave_values("dynamic_jac", np.tile(ys, 3), x, params, ys)
+            if m._det_view is not None:
+                k = m._det_view["keep"]["dynamic_jac"]
+                re, im = re[k], im[k]
+        except NotImplementedError:
+            re = m.dynamic_jac_values(np.tile(ys, 3), x, params, ys)
+            im = np.zeros_like(re)
+        rows, cols = m.jac_rows, m.jac_cols
+        if np.any(np.isinf(re) | np.isinf(im)):
+            err = BlanchardKahnError("the Jacobian of the dynamic model contains Inf (info 10)")
+            err.info = (10, np.nan)
+            raise err
+        if np.any(im != 0):
+            if not np.max(np.abs(im)) < 1e-15:
+                from . import octave_complex as _oc
+                order = np.lexsort((rows, cols))           # Octave's sparse storage: column by column, rows ascending
+                L = _oc._lib()
+                total, j0, colsum = 0.0, None, 0.0
+                for k_ in order.tolist():
+                    c_ = int(cols[k_])
+                    if c_ != j0:
+                        if j0 is not None:
+                            total += colsum
+                        j0, colsum = c_, 0.0
+                    v_ = float(im[k_])
+                    colsum += float(L.pydyn_oc_pow_rr(_oc._D(v_), _oc._D(2.0))) if L else v_ * v_
+                if j0 is not None:
+                    total += colsum
+                err = BlanchardKahnError("the Jacobian of the dynamic model is complex (info 6)")
+                err.info = (6, total)
+                raise err
+        if np.any(np.isnan(re)):
+            err = BlanchardKahnError("the Jacobian of the dynamic model contains NaN (info 8)")
+            err.info = (8, np.nan)
+            raise err
+        J = np.zeros(m.jac_dims)
+        J[rows, cols] = re
+        return J
 
     def _parallel_workers(self, nchains, replic):
         """Processes for independent chains: ``parallel_workers`` (pydyn extension; None = automatic: as many as chains
@@ -2002,9 +2069,14 @@ class Estimation:
         try:
             ys, G, Hs, params = self.solve(theta)
         except SteadyStateError as exc:
-            raise _Rejected(f"steady state: {exc}", 20) from None
+            code_ = getattr(exc, "code", 20)
+            raise _Rejected(f"steady state: {exc}", code_, _info_penalty(code_, getattr(exc, "info2", np.nan))) from None
         except BlanchardKahnError as exc:
-            code, pen = self._bk_penalty(theta)
+            info = getattr(exc, "info", None)
+            if info is not None:                 # the solver's own info(1:2) (dyn_first_order_solver.m, stochastic_solvers.m)
+                code, pen = int(info[0]), _info_penalty(int(info[0]), info[1])
+            else:
+                code, pen = self._bk_penalty(theta)
             raise _Rejected(f"solution: {exc}", code, pen) from None
         r = self._restrict
         T, R, z = G[np.ix_(r, r)], Hs[r, :], self._mf
@@ -2236,9 +2308,14 @@ class Estimation:
         try:
             ys, G, Hs, params = self.solve(theta)
         except SteadyStateError as exc:
-            raise _Rejected(f"steady state: {exc}", 20) from None
+            code_ = getattr(exc, "code", 20)
+            raise _Rejected(f"steady state: {exc}", code_, _info_penalty(code_, getattr(exc, "info2", np.nan))) from None
         except BlanchardKahnError as exc:
-            code, pen = self._bk_penalty(theta)
+            info = getattr(exc, "info", None)
+            if info is not None:                 # the solver's own info(1:2) (dyn_first_order_solver.m, stochastic_solvers.m)
+                code, pen = int(info[0]), _info_penalty(int(info[0]), info[1])
+            else:
+                code, pen = self._bk_penalty(theta)
             raise _Rejected(f"solution: {exc}", code, pen) from None
         r = self._restrict
         const = ys[self._obs_decl]

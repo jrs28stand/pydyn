@@ -13,6 +13,7 @@
 """Steady-state computation."""
 from __future__ import annotations
 
+import math
 import os
 import re
 
@@ -25,7 +26,13 @@ from .expr import FAST_ERRORS, FAST_NAMESPACE, NAMESPACE, Translator, safe_name
 
 
 class SteadyStateError(ValueError):
-    pass
+    """The steady state cannot be computed.  ``code`` and ``info2`` are Dynare's ``info(1)`` and ``info(2)`` for the same
+    failure (``evaluate_steady_state.m``, ``evaluate_steady_state_file.m``, ``resol.m``): 20 (not found) unless the
+    failure is one Dynare reports otherwise (19, 21, 22, 23, 24, 26); ``info2`` NaN where Dynare sets none."""
+
+    def __init__(self, message, code=20, info2=float("nan")):
+        super().__init__(message)
+        self.code, self.info2 = int(code), float(info2)
 
 
 #: compile the steady_state_model block once per model instead of translating and eval-ing every
@@ -97,6 +104,123 @@ def _compiled_block(model):
     # interpreted version is kept for blocks that read such a name before assigning it
     model._ssm_compiled = (key, tuple(fns))
     return model._ssm_compiled[1]
+
+
+def _octave_block(model):
+    """The compiled steady_state_model block bound to Octave's scalar semantics (pydyn.octave_complex), or None."""
+    from . import octave_complex as _oc
+    if not _oc.available() or getattr(model, "functions", None):
+        return None
+    cached = model.__dict__.get("_ssm_octave")
+    if cached is not None and cached[0] == id(model.steady_state_model):
+        return cached[1]
+    try:
+        fast, _ = _compiled_block(model)
+    except (SyntaxError, NotImplementedError):
+        return None
+    import types
+    ns = _oc.namespace(FAST_NAMESPACE)
+    fn = types.FunctionType(fast.__code__, ns, "_ssm", fast.__defaults__, fast.__closure__)
+    model._ssm_octave = (id(model.steady_state_model), fn)
+    return fn
+
+
+def _seqsum(v):
+    s = 0.0
+    for a in np.asarray(v, float).ravel().tolist():
+        s += a
+    return s
+
+
+def _nan_max(v):
+    """Octave's ``max`` of a vector: NaN only if every element is NaN."""
+    v = np.asarray(v, float)
+    k = ~np.isnan(v)
+    return float(np.max(v[k])) if np.any(k) else math.nan
+
+
+def _dynare_steady_state_file(model, params, x, check, tol):
+    """``evaluate_steady_state_file.m`` and the end of ``evaluate_steady_state.m`` for a steady_state_model block, as Dynare
+    7.2 runs them under Octave, the block's arithmetic included: where the block gives non-finite (in Octave: complex or NaN)
+    values the block and the static residuals are evaluated with Octave's scalar semantics (:mod:`pydyn.octave_complex`).
+    Returns ``(ys, params)`` (real; a complex steady state whose squared imaginary parts sum to less than 1e-7 is replaced
+    by its real part, as Dynare does) or raises :class:`SteadyStateError` with Dynare's code and ``info(2)``:
+    19 (residuals above ``solve_tolf``; ``info(2)`` = their sum of squares), 22 (NaN residuals or steady state),
+    21 (complex; ``info(2)`` = sum of the squared imaginary parts), 24/23 (NaN/complex parameters written by the block)."""
+    from . import octave_complex as _oc
+    p_in = np.array(params, float)
+    y0 = np.array([model.initval.get(v, 0.0) for v in model.endo_names])
+    ys, p1, err = None, None, None
+    try:
+        with matlab.steady_context(model, params):
+            ys, p1 = _from_steady_state_model(model, params, x)
+    except SteadyStateError as exc:
+        err = exc
+    real_ok = ys is not None and np.all(np.isfinite(ys)) and np.all(np.isfinite(p1))
+    fn = None if real_ok else _octave_block(model)
+    if fn is None:
+        if err is not None:
+            raise err
+        if not real_ok:
+            bad = [v for v, ok in zip(model.endo_names, np.isfinite(ys)) if not ok]
+            raise SteadyStateError(f"steady_state_model gives non-finite values for: {bad}")
+        yre, yim, pre, pim = ys, np.zeros_like(ys), p1, np.zeros_like(p1)
+    else:
+        yl, pl = _oc.wrap(y0), _oc.wrap(p_in)
+        try:
+            with np.errstate(all="ignore"):
+                fn(yl, _oc.wrap(np.asarray(x, float)), pl)
+        except (NotImplementedError, TypeError, ValueError, ArithmeticError):
+            if err is not None:
+                raise err from None
+            bad = [v for v, ok in zip(model.endo_names, np.isfinite(ys)) if not ok]
+            raise SteadyStateError(f"steady_state_model gives non-finite values for: {bad}") from None
+        yre, yim = _oc.unwrap(yl)
+        pre, pim = _oc.unwrap(pl)
+    # evaluate_steady_state_file.m: parameters updated by the block
+    pnan0, pnan1 = np.isnan(p_in), np.isnan(pre) & (pim == 0)
+    with np.errstate(all="ignore"):
+        upd = (np.max(np.hypot(pre - p_in, pim)) > 1e-12 if p_in.size else False) or not np.array_equal(pnan0, pnan1)
+    if upd and np.any(np.isnan(pre[~pnan0])):
+        raise SteadyStateError("steady_state_model: the parameters it computes contain NaN (info 24)", 24)
+    if upd and np.any(pim != 0):
+        # info(2) = sum(imag(params).^2, 'omitnan') of the parameters *before* the update, which are real: 0
+        raise SteadyStateError("steady_state_model: the parameters it computes are complex (info 23)", 23, 0.0)
+    params_used = pre if upd else p_in
+    if check:
+        if fn is None:
+            rre = np.asarray(model.static_resid(yre, x, params_used), float)
+            rim = np.zeros_like(rre)
+        else:
+            try:
+                rre, rim = model.octave_values("static_resid", yre + 1j * yim if np.any(yim) else yre, x, params_used, None)
+            except NotImplementedError:
+                rre, rim = np.asarray(model.static_resid(yre, x, params_used), float), np.zeros(len(yre))
+        absr = np.where(rim == 0, np.abs(rre), np.hypot(rre, rim))
+        if any(rim != 0):
+            from . import octave_complex as _oc2
+            absr = np.array([_oc2.oabs(_oc2.OV(a, b)).re for a, b in zip(rre.tolist(), rim.tolist())])
+        mx = _nan_max(absr)
+        if mx > tol:
+            ss2 = 0.0
+            for a, b in zip(rre.tolist(), rim.tolist()):       # residuals' * residuals (zdotc/ddot: sequential)
+                ss2 += a * a - (-b) * b
+            raise SteadyStateError(f"steady state not found: max |residual| = {mx:.3e} (info 19)", 19, ss2)
+        if np.any(np.isnan(rre) | np.isnan(rim)):
+            raise SteadyStateError("the static residuals at the steady state contain NaN (info 22)", 22)
+    if np.any(yim != 0):
+        s2 = _seqsum(yim * yim)
+        if not s2 < 1e-7:
+            raise SteadyStateError(f"the steady state is complex (info 21): sum of squared imaginary parts {s2:.3e}", 21, s2)
+    if np.any(np.isnan(yre)):
+        raise SteadyStateError("the steady state contains NaN (info 22)", 22)
+    if check and fn is None:
+        res = _nan_max(np.abs(rre))
+        if res > 1e-8:
+            from . import options as _opt
+            _opt.warn_once(model, f"steady state accepted with max |residual| = {res:.1e} "
+                                  f"(tolerance {tol:.1e}, as in Dynare); results are only that accurate")
+    return yre, params_used
 
 
 def _from_steady_state_model(model, params, x=None):
@@ -237,6 +361,10 @@ def fill_auxiliary(model, ys, x, params):
     return ys
 
 
+#: steady_state_model blocks follow evaluate_steady_state_file.m (Dynare's error codes, complex values as in Octave);
+#: PYDYN_SS_DYNARE_CHECKS=0 restores the earlier real-only evaluation
+DYNARE_CHECKS = os.environ.get("PYDYN_SS_DYNARE_CHECKS", "1") != "0"
+
 #: Dynare's default tolerance on the steady-state residuals (options_.solve_tolf = eps^(1/3))
 DYNARE_TOLF = float(np.finfo(float).eps ** (1.0 / 3.0))
 
@@ -312,6 +440,8 @@ def steady_state(model, params=None, guess=None, tol=None, check=None, exo=None,
     from . import optimal_policy
     if optimal_policy.is_ramsey(model):          # dyn_ramsey_static.m (multipliers by least squares)
         return optimal_policy.ramsey_steady_state(model, params, guess, x, tol=tol, tolx=tolx, solve_algo=solve_algo)
+    if model.steady_state_fn is None and model.steady_state_model is not None and DYNARE_CHECKS:
+        return _dynare_steady_state_file(model, params, x, check, tol)
     with np.errstate(all="ignore"):
         ys, params = _steady_state(model, params, guess, x, tol=tol, maxit=maxit, solve_algo=solve_algo, tolx=tolx)
     if check:
