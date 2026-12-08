@@ -311,6 +311,27 @@ repaired otherwise), or every entry when there are neither; `replicate_dynare_bu
 `dynare_solve` call: steady states, backward models, block and perfect-foresight solves, the Ramsey steady state. The warning fires only
 when the two rules pick different entries. Found by JDyn (3 Dec), same id.
 
+<a id="dynare-bug-prior-order-not-restored"></a>
+#### `prior moments` leaves `order` at 1 (`prior-order-not-restored`)
+
+`cli/prior.m` sets `options_.order = 1` for the command and restores it at the end, but `prior moments` returns early when the model
+cannot be solved at the prior mode ("Cannot solve the model on the prior mode"), so the `.mod` file's later statements see order 1.
+pydyn leaves `order` unchanged; `replicate_dynare_bugs=True` sets it to 1 there, as Dynare does. Found by JDyn (8 Dec), same id.
+
+<a id="dynare-bug-prior-moments-failed-draws"></a>
+#### Prior moments stop at a draw that does not solve (`prior-moments-failed-draws`)
+
+`compute_moments_varendo('prior')` reads `dr = pdraws{j,2}` for every prior draw (`dsge_simulated_theoretical_covariance.m`); the rule of
+a draw that did not solve (indeterminacy, no steady state) is empty and `th_autocovariances` stops ("matrix cannot be indexed with
+."). pydyn computes the moments over the draws that solve; `replicate_dynare_bugs=True` stops as Dynare does. Found by JDyn, same id.
+
+<a id="dynare-bug-prior-moments-no-saved-dr"></a>
+#### Prior moments stop without saved decision rules (`prior-moments-no-saved-dr`)
+
+`prior_analysis.m` saves the decision rules of the draws only when `size_of_the_reduced_form_model * prior_mc <=
+MaximumNumberOfMegaBytes` (111 by default); otherwise `pdraws` is numeric and `pdraws{j,1}` stops ("matrix cannot be indexed with {"),
+whether or not any draw failed. pydyn re-solves each draw; `replicate_dynare_bugs=True` stops as Dynare does. Found by JDyn, same id.
+
 <a id="dynare-bug-cycle-reduction-check"></a>
 #### `dr=cycle_reduction` residual check (`cycle-reduction-check`)
 

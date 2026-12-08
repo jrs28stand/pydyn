@@ -78,6 +78,15 @@ _LIST = [
        "dynare_solve, repairing a guess at which the residuals or the Jacobian are not finite, redraws the NON-ZERO entries "
        "(find(x)) although its comments say the entries at their default 0: it overwrites the user's starting values and keeps "
        "the zeros that usually cause the failure (steady state, backward models, block and perfect-foresight solves)"),
+    _b("prior-order-not-restored",
+       "prior moments: when the model cannot be solved at the prior mode, prior.m returns before restoring options_.order, "
+       "so the later statements run at order 1"),
+    _b("prior-moments-failed-draws",
+       "compute_moments_varendo('prior') stops at the first prior draw that does not solve the model (its decision rule is "
+       "empty), so any prior that lets some draws fail makes the command unusable"),
+    _b("prior-moments-no-saved-dr",
+       "compute_moments_varendo('prior') stops when the decision rules of the prior draws were not saved (size * prior_mc > "
+       "MaximumNumberOfMegaBytes): pdraws is then a numeric matrix indexed as a cell"),
     _b("mh-posterior-mean-variance",
        "GetPosteriorMeanVariance: a Metropolis file whose kept part is one draw adds a scalar to every element of the posterior mean"),
     _b("mh-recover-function-evals",

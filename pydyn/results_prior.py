@@ -342,6 +342,10 @@ class PriorMixin:
             print("\n")
             print(f"Cannot solve the model on the prior mode (info = {info}, {exc})")
             print("\n")
+            # prior.m sets options_.order = 1 for the command and restores it at the end, but returns here first (Dynare bug
+            # prior-order-not-restored, JDyn's id): the later statements see order 1. pydyn never changes options_.order.
+            if dynare_bug("prior-order-not-restored", bool(getattr(self.model, "_replicate_dynare_bugs", False)), self.model):
+                self.set_options("order", 1.0)
             return None
         mom = _mom.theoretical_moments(self.model, sol.as_dr(), None, Sigma_e=cal["Sigma_e"], H=cal.get("H"), order=1,
                                        ar=int(self.opt("ar", 5)))
@@ -508,13 +512,26 @@ class PriorMixin:
         stale = bool(files) and defn.exists() and defn.stat().st_mtime > files[-1].stat().st_mtime
         if not (d / "draws").is_dir():
             print("check_prior_analysis_data:: Can't find any prior draws file!")
+        rep = bool(getattr(self.model, "_replicate_dynare_bugs", False))
+        drsave = self._prior_drsave(est)
         if not files or stale:
-            res, params, info = self._prior_sampler(est, 1 if self._prior_drsave(est) else 0)
+            res, params, info = self._prior_sampler(est, 1 if drsave else 0)
             ok = params[info == 0]
+            nfail = int(np.sum(info != 0))
         else:
-            ok, _ = self._prior_draws_from_files(store, len(est.names))
-        V = self._prior_varlist()
+            ok, nread = self._prior_draws_from_files(store, len(est.names))
+            nfail = int(nread) - len(ok)
         R = _R()
+        # Dynare 7.2's dsge_simulated_theoretical_covariance reads pdraws{j,1}/{j,2}: without saved decision rules pdraws is numeric
+        # (prior-moments-no-saved-dr), and a draw that did not solve has an empty rule (prior-moments-failed-draws); either way
+        # the command stops. pydyn re-solves each draw and uses the draws that solve (JDyn's ids and behaviour).
+        if not drsave and len(ok) and dynare_bug("prior-moments-no-saved-dr", rep, self.model):
+            raise R.ResultsError("compute_moments_varendo('prior'): matrix cannot be indexed with { (Dynare 7.2 stops: the "
+                                 "decision rules of the prior draws were not saved, size * prior_mc > MaximumNumberOfMegaBytes)")
+        if nfail and dynare_bug("prior-moments-failed-draws", rep, self.model):
+            raise R.ResultsError("compute_moments_varendo('prior'): matrix cannot be indexed with . (Dynare 7.2 stops at the "
+                                 f"first prior draw that does not solve the model; {nfail} of the draws do not)")
+        V = self._prior_varlist()
         miss = [v for v in var_list if v not in V]
         if miss:
             raise R.ResultsError(f"compute_moments_varendo: {miss[0]} is not in options_.varlist (the variables whose moments the "
