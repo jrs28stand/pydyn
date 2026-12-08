@@ -2206,7 +2206,8 @@ class Estimation:
             out = kalman.kalman_filter(Y[:, dp:], a, P, T, QQ, Hm, z, diffuse_periods=dp, data_index=di,
                                        no_more_missing=nmm, return_lik=True,
                                        steady_tail=self.heteroskedastic_steady_state_gain,
-                                       rescale=bool(o["rescale_prediction_error_covariance"]), **kw)
+                                       rescale=bool(o["rescale_prediction_error_covariance"]),
+                                       zflag=o["lik_init"] == 3, **kw)
             LIK, lik = out
             if np.isinf(LIK):
                 if not o["use_univariate_filters_if_singularity_is_detected"]:

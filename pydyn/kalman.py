@@ -628,7 +628,7 @@ def _mm_octave(A, B):
 
 def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol=1e-10, riccati_tol=1e-6, presample=0,
                   rescale=False, diffuse_periods=0, data_index=None, no_more_missing=0,
-                  return_lik=False, steady_tail=False):
+                  return_lik=False, steady_tail=False, zflag=False):
     """Standard Kalman filter with a switch to the steady-state gain (``kalman_filter.m`` and
     ``missing_observations_kalman_filter.m``).
 
@@ -648,7 +648,11 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol=1e-10, riccati_tol=1e-6, pres
     qvec = np.ndim(QQ) == 3
     steady_from = _constant_tail(QQ, smpl) if (qvec and steady_tail) else (smpl if qvec else 0)
     octave = _rl.exact()                          # products in the reference BLAS order (Octave's)
-    if not rescale and _ckernel.lib() is not None:
+    # zflag: the filter gets the selection matrix Z (dsge_likelihood.m sets Zflag after the diffuse initialisation), so the
+    # covariance update K*Z*P sums over the states in their order, not over the observations in theirs: the same products,
+    # accumulated in another order when the observed states are not in increasing order (Octave mode only)
+    zorder = octave and zflag and np.any(np.diff(np.asarray(z, int)) < 0)
+    if not rescale and _ckernel.lib() is not None and not zorder:
         # compiled recursion, bit for bit with the loop below; the logs (the C library's, as Octave) are taken here
         status, det, q, kk, ts = _ckernel.kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol,
                                                         data_index, no_more_missing, steady_from, octave=octave)
@@ -710,7 +714,11 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol=1e-10, riccati_tol=1e-6, pres
         negs[t] = neg_dF
         lik[t] = log_dF + mm(mm(v, iF), v) + len(zt) * LOG2PI
         K = mm(P[:, zt], iF)
-        P = mm(mm(T, P - mm(K, P[zt, :])), Tt) + QQ
+        if zorder:                                # (K*Z)*P: the observed states in increasing order
+            o_ = np.argsort(zt, kind="stable")
+            P = mm(mm(T, P - mm(K[:, o_], P[zt[o_], :])), Tt) + QQ
+        else:
+            P = mm(mm(T, P - mm(K, P[zt, :])), Tt) + QQ
         a = mm(T, a + mm(K, v))
         if (not missing or t >= no_more_missing) and t >= steady_from:
             notsteady = np.max(np.abs(K.ravel() - oldK)) > riccati_tol
@@ -979,6 +987,9 @@ def univariate_kalman_filter_d(Y, a, Pinf, Pstar, T, QQ, Hdiag, Z, kalman_tol=1e
     the observed variables). With ``lik_matrix`` it is Dynare's second output, ``llik``: one column per *variable* (the density
     of observation ``Y[i, t]`` is in column ``i``, where the univariate filter after the diffuse stage puts the j-th observed
     variable of a period in column j), halved, ``s`` rows."""
+    if _rl.exact():
+        return _univariate_kalman_filter_d_octave(Y, a, Pinf, Pstar, T, QQ, Hdiag, Z, kalman_tol, diffuse_kalman_tol, presample,
+                                                  data_index, lik_matrix)
     pp, smpl = Y.shape
     Tt = T.T
     dlik = np.zeros(smpl)
@@ -1029,6 +1040,61 @@ def univariate_kalman_filter_d(Y, a, Pinf, Pstar, T, QQ, Hdiag, Z, kalman_tol=1e
         return np.nan, dlik, a, Pstar
     dlik = 0.5 * dlik[:s]
     return float(np.sum(dlik[presample:])), (0.5 * llik[:s] if lik_matrix else dlik), a, Pstar
+
+
+def _univariate_kalman_filter_d_octave(Y, a, Pinf, Pstar, T, QQ, Hdiag, Z, kalman_tol, diffuse_kalman_tol, presample, data_index,
+                                       lik_matrix):
+    """univariate_kalman_filter_d.m statement for statement with Octave's operations (reference BLAS products in the m-file's
+    association order, ``rank`` by ``dgesvd``, the C library's log, sequential sums)."""
+    mt = _rl.mtimes
+    pp, smpl = Y.shape
+    a = np.asarray(a, float).reshape(-1, 1)
+    Pinf, Pstar, T, Z = (np.asarray(x, float) for x in (Pinf, Pstar, T, Z))
+    dlik = np.zeros(smpl)
+    llik = np.zeros((smpl, pp))
+    full = np.arange(pp)
+    new_rank = _rl.rank(Pinf, diffuse_kalman_tol)
+    t = s = 0
+    qvec = np.ndim(QQ) == 3
+    QQv = QQ
+    while new_rank and t < smpl:
+        s = t + 1
+        if qvec:
+            QQ = QQv[:, :, t + 1]
+        d = full if data_index is None else data_index[t]
+        for di in d:
+            Zi = Z[di:di + 1, :]                                   # 1 x m
+            err = float(Y[di, t] - mt(Zi, a)[0, 0])
+            Fstar = float(mt(mt(Zi, Pstar), Zi, tb=True)[0, 0]) + Hdiag[di]
+            Finf = float(mt(mt(Zi, Pinf), Zi, tb=True)[0, 0])
+            Kstar = mt(Pstar, Zi, tb=True)                          # m x 1
+            if Finf > diffuse_kalman_tol and new_rank:
+                Kinf = mt(Pinf, Zi, tb=True)
+                Kinf_Finf = Kinf / Finf
+                a = a + Kinf_Finf * err
+                Pstar = (Pstar + mt(Kinf, Kinf_Finf.T * (Fstar / Finf)) - mt(Kstar, Kinf_Finf, tb=True)
+                         - mt(Kinf_Finf, Kstar, tb=True))
+                Pinf = Pinf - mt(Kinf, Kinf_Finf, tb=True)
+                llik[t, di] = _clog(Finf) + LOG2PI
+                dlik[t] = dlik[t] + llik[t, di]
+            elif Fstar > kalman_tol:
+                llik[t, di] = _clog(Fstar) + (err * err / Fstar) + LOG2PI
+                dlik[t] = dlik[t] + llik[t, di]
+                a = a + Kstar * (err / Fstar)
+                Pstar = Pstar - mt(Kstar, Kstar.T / Fstar)
+            elif Fstar < 0 or Finf < 0:
+                return np.nan, dlik[:s], a.ravel(), Pstar
+        a = mt(T, a)
+        Pstar = mt(mt(T, Pstar), T, tb=True) + QQ
+        Pinf = mt(mt(T, Pinf), T, tb=True)
+        if new_rank:
+            new_rank = _rl.rank(mt(mt(Z, Pinf), Z, tb=True), diffuse_kalman_tol)
+        t += 1
+    if t >= smpl:
+        return np.nan, dlik, a.ravel(), Pstar
+    dlik = 0.5 * dlik[:s]
+    llik = 0.5 * llik[:s]
+    return _seqsum(dlik[presample:]), (llik if lik_matrix else dlik), a.ravel(), Pstar
 
 
 def kalman_smoother(Y, a, P, T, R, Q, H, z, data_index=None):
