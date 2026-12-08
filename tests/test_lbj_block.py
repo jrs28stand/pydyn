@@ -196,3 +196,22 @@ def test_bytecode_markowitz_and_minimal_solving_periods_equal_octave(tmp_path, o
             f'@#define stack_solve_algo = 0\n@#define preconditioner = ""\n@#include "body.mod"\n')
     r, w = run(tmp_path, "ls_opt", [], head)
     assert np.array_equal(endo(r), OPT[key])
+
+
+# --------------------------------------------------------------------------------------- solve_algo with the bytecode option
+SS = np.load(DATA / "bytecode_static_solvers_octave.npz")
+
+
+@pytest.mark.parametrize("block", [0, 1])
+@pytest.mark.parametrize("algo", [1, 2, 4, 9, 12, 13, 14])
+@needs_exact
+@needs_bytecode
+def test_bytecode_steady_state_solve_algos_equal_octave(tmp_path, octave_mode, block, algo):
+    """``steady(solve_algo=...)`` of a model with the bytecode option from a far initval (rbc_det5), with and without ``block``:
+    dynare_solve of the MEX file's residual and Jacobian (1, 2, 4, 9, 12, 13, 14: solve1, the Newton blocks, trust_region.m and the
+    block trust region MEX), the steady state equal to Octave's bit for bit."""
+    txt = (DATA / "bytecode_static_solvers.mod").read_text().replace('@#define blk = ""', '@#define blk = "block,"' if block else '@#define blk = ""') \
+        .replace("@#define algo = 13", f"@#define algo = {algo}")
+    r, w = run(tmp_path, "ss", [], txt)
+    ys = np.asarray(farr(r.oo_["steady_state"]), float).ravel()
+    assert np.array_equal(ys, SS[f"b{block}_a{algo}"])

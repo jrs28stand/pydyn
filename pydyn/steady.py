@@ -988,24 +988,84 @@ def _trust_region(fun, x, j1, j2, tolf, tolx, maxiter, factor=1.0):
     return x, errorflag, info
 
 
+def _f08_kernels():
+    """The BLAS and LAPACK calls of trust_region.f08 (``norm2`` of gfortran, ``dgemv``, ``dgesv`` of the reference libraries the MEX
+    file is linked with) in Octave mode; numpy's otherwise.  Returns ``(norm2, gemv, gesv)``; ``gesv`` returns None for a singular
+    matrix."""
+    from . import reflapack as _rl
+    if not _rl.exact():
+        def gemv(t, A, x, y=None):
+            r = (A.T if t == "T" else A) @ x
+            return r if y is None else y + r
+
+        def gesv(r, b):
+            from scipy import linalg
+            try:
+                lu = linalg.lu_factor(r, check_finite=False)
+                if np.any(np.diag(lu[0]) == 0):
+                    return None
+                return linalg.lu_solve(lu, b, check_finite=False)
+            except (linalg.LinAlgError, ValueError):
+                return None
+        return lambda v: float(np.linalg.norm(v)), gemv, gesv
+    import ctypes
+
+    def norm2(v):                       # libgfortran's NORM2: running scale and sum of squares of x / scale
+        scale, res = 1.0, 0.0
+        for a in np.abs(np.asarray(v, float).ravel()):
+            if a != 0:
+                if scale < a:
+                    q = scale / a
+                    res = 1.0 + res * (q * q)
+                    scale = a
+                else:
+                    q = a / scale
+                    res += q * q
+        return float(scale * np.sqrt(res))
+
+    def gemv(t, A, x, y=None):
+        blas = _rl._LIBS[0]
+        A = np.asarray(A, float, order="F")
+        x = np.ascontiguousarray(np.asarray(x, float).ravel())
+        m, n = A.shape
+        out = np.zeros(n if t == "T" else m) if y is None else np.array(y, float)
+        blas.dgemv_(_rl._ch(t), _rl._i(m), _rl._i(n), _rl._d(1.0), _rl._ptr(A), _rl._i(max(1, m)), _rl._ptr(x), _rl._i(1),
+                    _rl._d(0.0 if y is None else 1.0), _rl._ptr(out), _rl._i(1), _rl._ONE)
+        return out
+
+    def gesv(r, b):
+        n = r.shape[0]
+        LU, ipiv, info = _rl._getrf(r)
+        if info != 0:
+            return None
+        X = _rl._f(np.asarray(b, float).reshape(-1, 1))
+        inf2 = ctypes.c_int(0)
+        _rl._LIBS[1].dgetrs_(_rl._ch("N"), _rl._i(n), _rl._i(1), _rl._ptr(LU), _rl._i(max(1, n)), _rl._iptr(ipiv), _rl._ptr(X),
+                             _rl._i(max(1, n)), ctypes.byref(inf2), _rl._ONE)
+        return X.ravel()
+    return norm2, gemv, gesv
+
+
 def _trust_region_f08(fun, x, tolx, tolf, maxiter, factor):
     """trust_region_solve of mex/sources/block_trust_region/trust_region.f08 (solve_algo 13 and 14),
-    on the system ``fun(x) -> (fvec, fjac)``; x is updated in place. Returns info."""
+    on the system ``fun(x) -> (fvec, fjac)``; x is updated in place. Returns info.  In Octave mode the norms, matrix-vector products
+    and the LU solve are the ones of the MEX file's libraries (gfortran's norm2, dgemv, dgesv)."""
     maxslowiter = 15
+    norm2, gemv, gesv = _f08_kernels()
 
     def dogleg(r, b, d, delta, gn):
-        xn = np.linalg.norm(d * gn)
+        xn = norm2(d * gn)
         if xn <= delta:
             return gn.copy()
-        s = (r.T @ b) / d
-        sn = np.linalg.norm(s)
+        s = gemv("T", r, b) / d
+        sn = norm2(s)
         if sn > 0:
             s = s / sn / d
-            t = r @ s
-            tn = np.linalg.norm(t)
+            t = gemv("N", r, s)
+            tn = norm2(t)
             snm = sn / tn ** 2
             if snm < delta:
-                bn, dxn, snmd = np.linalg.norm(b), delta / xn, snm / delta
+                bn, dxn, snmd = norm2(b), delta / xn, snm / delta
                 tmp = (bn / sn) * (bn / xn) * snmd
                 alpha = dxn * (1 - snmd ** 2) / (tmp - dxn * snmd ** 2 + np.sqrt((tmp - dxn) ** 2 + (1 - dxn ** 2) * (1 - snmd ** 2)))
             else:
@@ -1017,18 +1077,15 @@ def _trust_region_f08(fun, x, tolx, tolf, maxiter, factor):
 
     def gauss_newton(r, b):
         from scipy import linalg
-        try:
-            lu = linalg.lu_factor(r, check_finite=False)
-            if np.any(np.diag(lu[0]) == 0):
-                raise linalg.LinAlgError("singular")
-            return linalg.lu_solve(lu, b, check_finite=False)
-        except (linalg.LinAlgError, ValueError):
-            return linalg.lstsq(r, b, cond=-1.0, lapack_driver="gelsd", check_finite=False)[0]
+        g = gesv(r, b)
+        if g is not None:
+            return g
+        return linalg.lstsq(r, b, cond=-1.0, lapack_driver="gelsd", check_finite=False)[0]
 
     niter, ncsucc, ncslow, info = 1, 0, 0, 0
     fvec, fjac = fun(x)
-    fn = np.linalg.norm(fvec)
-    jcn = np.sqrt(np.sum(fjac * fjac, axis=0))
+    fn = norm2(fvec)
+    jcn = np.array([norm2(fjac[:, c]) for c in range(fjac.shape[1])])
     recompute_gn, gn = True, None
     if np.any(np.isnan(fvec)) or np.any(np.isnan(fjac)):
         return 0
@@ -1038,7 +1095,7 @@ def _trust_region_f08(fun, x, tolx, tolf, maxiter, factor):
     delta = 0.0
     while info == 0:
         dg = np.where(jcn != 0, jcn, 1.0) if niter == 1 else np.maximum(0.1 * dg, jcn)
-        xnorm = np.linalg.norm(dg * x)
+        xnorm = norm2(dg * x)
         if niter == 1:
             delta = (xnorm if xnorm > 0 else 1.0) * factor
         if recompute_gn:
@@ -1047,17 +1104,17 @@ def _trust_region_f08(fun, x, tolx, tolf, maxiter, factor):
         recompute_gn = False
         with np.errstate(all="ignore"):
             p = -dogleg(fjac, fvec, dg, delta, gn)
-        pnorm = np.linalg.norm(dg * p)
+        pnorm = norm2(dg * p)
         x2 = x + p
         fvec2 = fun(x2)[0]
-        fn2 = np.linalg.norm(fvec2)
+        fn2 = norm2(fvec2)
         if fn2 < tolf:
             x[:] = x2
             info = 1
             continue
         actred = 1 - (fn2 / fn) ** 2 if fn2 < fn else -1.0
-        w = fvec + fjac @ p
-        t = np.linalg.norm(w)
+        w = gemv("N", fjac, p, fvec)
+        t = norm2(w)
         prered = 1 - (t / fn) ** 2 if t < fn else 0.0
         ratio = actred / prered if prered > 0 else 0.0
         if niter == 1:
@@ -1076,19 +1133,19 @@ def _trust_region_f08(fun, x, tolx, tolf, maxiter, factor):
             x[:] = x2
             fvec, fjac = fun(x)
             recompute_gn = True
-            fn = np.linalg.norm(fvec)
-            jcn = np.sqrt(np.sum(fjac * fjac, axis=0))
+            fn = norm2(fvec)
+            jcn = np.array([norm2(fjac[:, c]) for c in range(fjac.shape[1])])
             if np.any(np.isnan(fvec)) or np.any(np.isnan(fjac)):
                 x[:] = x0
                 fvec, fjac = fun(x)
                 recompute_gn = True
-                fn = np.linalg.norm(fvec)
-                jcn = np.sqrt(np.sum(fjac * fjac, axis=0))
+                fn = norm2(fvec)
+                jcn = np.array([norm2(fjac[:, c]) for c in range(fjac.shape[1])])
                 delta /= 2
                 ncslow += 1
                 niter += 1
                 continue
-            xnorm = np.linalg.norm(dg * x)
+            xnorm = norm2(dg * x)
         ncslow += 1
         if actred >= 0.001:
             ncslow = 0
@@ -1432,13 +1489,13 @@ def _lnsrch1(func, xold, fold, g, p, stpmax, tolx, j1=None, j2=None):
     j2 = np.arange(len(xold)) if j2 is None else np.asarray(j2, int)
     nn = len(j2)
     p = np.array(p, float)
-    summ = np.sqrt(p @ p)
+    summ = np.sqrt(_dot(p, p))
     if not np.isfinite(summ):
         raise DynareSolveError("Some element of Newton direction isn't finite. Jacobian maybe singular or there is a problem "
                                "with initial values")
     if summ > stpmax:
         p = p * stpmax / summ
-    slope = g @ p
+    slope = _dot(g, p)
     test = np.max(np.abs(p) / np.maximum(np.abs(xold[j2]), 1.0)) if nn else 0.0
     alamin = tolx / test if test != 0 else np.inf
     if alamin > 0.1:
@@ -1453,7 +1510,7 @@ def _lnsrch1(func, xold, fold, g, p, stpmax, tolx, j1=None, j2=None):
         fvec = np.asarray(func(x)[0], float)
         if j1 is not None:
             fvec = fvec[j1]
-        f = 0.5 * (fvec @ fvec)
+        f = 0.5 * _dot(fvec, fvec)
         if np.any(np.isnan(fvec)):
             alam = alam / 2
             alam2, f2, fold2 = alam, f, fold
@@ -1480,6 +1537,15 @@ def _lnsrch1(func, xold, fold, g, p, stpmax, tolx, j1=None, j2=None):
             alam = max(tmplam, 0.1 * alam) if not np.isnan(tmplam) else 0.1 * alam      # Octave's max ignores NaN
 
 
+def _dot(a, b):
+    """``a' * b`` of two column vectors: Octave's ddot in Octave mode, numpy's otherwise."""
+    from . import reflapack as _rl
+    if _rl.exact():
+        from . import refblas as _rb
+        return _rb.ddot(a, b)
+    return float(np.dot(a, b))
+
+
 def _solve1(fun, x, tolf, tolx, maxit, j1=None, j2=None):
     """matlab/optimization/solve1.m (``solve_algo`` 1, 2 and 12) with the analytic Jacobian (``j1``, ``j2``: the equations and
     unknowns of the block, 0-based; default all): Newton's
@@ -1487,6 +1553,9 @@ def _solve1(fun, x, tolf, tolx, maxit, j1=None, j2=None):
     ``fun(x)`` returns the residuals and the Jacobian. Returns ``(x, errorflag, errorcode)``. The reciprocal condition number
     of the Jacobian is the exact 1-norm one (Octave: ``rcond`` for a full, ``1/condest`` for a sparse matrix, estimates of it;
     only the comparison with sqrt(eps) uses it)."""
+    from . import reflapack as _rl
+    ex = _rl.exact()
+    solve, _, mul, _ = _la()
     x = np.array(x, float)
     j1 = np.arange(len(x)) if j1 is None else np.asarray(j1, int)
     j2 = np.arange(len(x)) if j2 is None else np.asarray(j2, int)
@@ -1495,32 +1564,35 @@ def _solve1(fun, x, tolf, tolx, maxit, j1=None, j2=None):
     fvec = np.asarray(fun(x)[0], float)[j1]
     if not np.all(np.isfinite(fvec)):
         return x, True, 0
-    f = 0.5 * (fvec @ fvec)
+    f = 0.5 * _dot(fvec, fvec)
     if np.max(np.abs(fvec), initial=0.0) < tolf * tolf:
         return x, False, -1
-    stpmax = stpmx * max(np.sqrt(x @ x), nn)
+    stpmax = stpmx * max(np.sqrt(_dot(x, x)), nn)
     errorflag = False
     for _ in range(int(maxit)):
         fvec, fjac = fun(x)
         fvec, fjac = np.asarray(fvec, float)[j1], np.asarray(fjac, float)[np.ix_(j1, j2)]
-        g = fjac.T @ fvec
-        with np.errstate(all="ignore"):
-            try:
-                cond = np.linalg.cond(fjac, 1)
-            except np.linalg.LinAlgError:
-                cond = np.inf
-            rcond_fjac = 1.0 / cond if np.isfinite(cond) and cond > 0 else 0.0
+        g = mul(fjac, fvec, ta=True)
+        if ex:
+            rcond_fjac = _rl.rcond(fjac)
+        else:
+            with np.errstate(all="ignore"):
+                try:
+                    cond = np.linalg.cond(fjac, 1)
+                except np.linalg.LinAlgError:
+                    cond = np.inf
+                rcond_fjac = 1.0 / cond if np.isfinite(cond) and cond > 0 else 0.0
         if rcond_fjac < np.sqrt(_EPS):
-            fjac2 = fjac.T @ fjac
+            fjac2 = mul(fjac, fjac, ta=True)
             temp = np.max(np.sum(np.abs(fjac2), axis=0))
             if temp > 0:
-                p = -np.linalg.solve(fjac2 + np.sqrt(nn * _EPS) * temp * np.eye(nn), fjac.T @ fvec)
+                p = -solve(fjac2 + np.sqrt(nn * _EPS) * temp * np.eye(nn), mul(fjac, fvec, ta=True))
             else:
                 return x, True, 5
         else:
             with np.errstate(all="ignore"):
                 try:
-                    p = -np.linalg.solve(fjac, fvec)
+                    p = -solve(fjac, fvec)
                 except np.linalg.LinAlgError:
                     p = np.full(nn, np.inf)
         xold, fold = x, f
