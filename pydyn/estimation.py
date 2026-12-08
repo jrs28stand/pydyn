@@ -1597,12 +1597,13 @@ class Estimation:
         if groups["vx"] and not groups["cx"]:
             sd = np.sqrt(np.diag(S))
             lost = [(i, j) for i, j in calibrated if not np.isclose(S[i, j], C[i, j] * sd[i] * sd[j], rtol=1e-12, atol=0)]
-            if lost:
-                warnings.warn("calibrated covariances of " + ", ".join(f"{m.exo_names[j]} and {m.exo_names[i]}" for i, j in lost)
-                              + " are not kept when standard deviations are estimated: as in Dynare 7.2 (set_all_parameters), "
-                              "Sigma_e is rebuilt from the correlations of 'corr' statements (M_.Correlation_matrix), and "
-                              "these covariances were not set by one (e.g. 'var e, u = ...'); write them as 'corr' to keep them",
-                              UserWarning, stacklevel=3)
+            # check_for_calibrated_covariances.m looks for the calibrated covariances inside ``if estim_params_.ncx`` (its measurement-error
+            # twin is outside the matching ``if ncn``), so with only standard deviations estimated set_all_parameters rebuilds Sigma_e from
+            # M_.Correlation_matrix (set by 'corr' statements only) and drops the covariances that were not set by one (e.g. 'var e, u =
+            # ...'). pydyn keeps their value; replicate_dynare_bugs drops them.
+            if lost and not dynare_bug("check-calibrated-covariances-no-correlation",
+                                       getattr(m, "_replicate_dynare_bugs", False), m):
+                self._calibrated_cov = lost
         pp = len(self.varobs)
         try:
             H = m.me_H(self.varobs)

@@ -850,8 +850,12 @@ def test_estimated_stderr_with_correlated_shocks(load, variant):
     m = load("est_corr", variant)
     r = ref(f"clean_est_corr_v{variant}.mat")
     if variant == 2:
-        with pytest.warns(UserWarning, match="calibrated covariances of e and u are not kept"):
-            est = estimation.Estimation(m)
+        m._replicate_dynare_bugs = True               # Dynare's Sigma_e (check-calibrated-covariances-no-correlation)
+        try:
+            with pytest.warns(pydyn.DynareBugWarning, match="check-calibrated-covariances-no-correlation"):
+                est = estimation.Estimation(m)
+        finally:
+            m._replicate_dynare_bugs = False
     else:
         est = estimation.Estimation(m)
     assert ";".join(est.names) == r["names"]
@@ -899,3 +903,28 @@ def test_singular_forecast_error_variance_in_the_likelihood(load, variant):
             np.testing.assert_allclose(ll, -r["fval"][k], rtol=1e-12)
         else:
             assert ll == -np.inf and int(r["info"][k]) == 50 and "info 50" in est.last_info
+
+
+def test_calibrated_covariance_kept_with_only_stderr_estimated(load):
+    """check-calibrated-covariances-no-correlation: with 'var e, u = 0.06' calibrated and only standard deviations estimated, pydyn keeps
+    the covariance (default); replicate_dynare_bugs drops it as Dynare 7.2 does. One warning each."""
+    import warnings
+    m = load("est_corr", 2)
+    r = ref("clean_est_corr_v2.mat")
+    cov0 = float(m.Sigma_e[0, 1]) if m.Sigma_e[0, 1] != 0 else float(m.Sigma_e[1, 0])
+    out = {}
+    try:
+        for rep in (False, True):
+            m._replicate_dynare_bugs = rep
+            m._dynare_bug_seen = set()
+            with warnings.catch_warnings(record=True) as w:
+                warnings.simplefilter("always")
+                est = estimation.Estimation(m)
+            ws = [x for x in w if "check-calibrated-covariances-no-correlation" in str(x.message)]
+            assert len(ws) == 1 and ("REPRODUCING" in str(ws[0].message)) == rep
+            out[rep] = [est.covariances(r["X"][:, k])[0] for k in range(r["X"].shape[1])]
+    finally:
+        m._replicate_dynare_bugs = False
+    for Qf, Qd in zip(out[False], out[True]):
+        assert abs(Qf[0, 1] - cov0) < 1e-15 and abs(Qf[1, 0] - cov0) < 1e-15           # the calibrated covariance is kept
+        assert Qd[0, 1] != cov0 or Qd[1, 0] != cov0                                  # Dynare's rebuilt Sigma_e loses it

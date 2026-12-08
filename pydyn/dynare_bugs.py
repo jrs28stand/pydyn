@@ -123,6 +123,9 @@ _LIST = [
     _b("pm3-k-step-ahead-variances",
        "pm3.m stores the means in oo_.FilteredVariablesKStepAheadVariances (it copies Mean_filter_step_ahead, not Var_filter_step_ahead)",
        "pydyn.posterior_moments.posterior_smoother_statistics(..., replicate_dynare_bugs=True)"),
+    _b("check-calibrated-covariances-no-correlation",
+       "check_for_calibrated_covariances looks for the calibrated shock covariances only when a shock correlation is estimated, so "
+       "with only standard deviations estimated the covariances not set by a corr statement are dropped"),
 ]
 BUGS = {b.id: b for b in _LIST}
 

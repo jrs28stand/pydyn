@@ -508,6 +508,15 @@ first-element read. The warning fires when the first listed element is not 1.
 `pm3.m` (line 324) fills `oo_.FilteredVariablesKStepAheadVariances` from `Mean_filter_step_ahead`, so it holds the means; `Var_filter_step_ahead`, computed a few lines earlier, is
 unused. pydyn stores the variances over the draws; `replicate_dynare_bugs=True` stores the means. The warning fires whenever the k-step-ahead statistics are requested.
 
+<a id="dynare-bug-check-calibrated-covariances-no-correlation"></a>
+#### Calibrated shock covariances when no correlation is estimated (`check-calibrated-covariances-no-correlation`)
+
+`check_for_calibrated_covariances.m` looks for the calibrated off-diagonal entries of `M_.Sigma_e` inside `if estim_params_.ncx` (the block that removes the estimated
+correlations), whereas the measurement-error entries are looked for after the matching `if estim_params_.ncn` block, whatever `ncn` is. With only standard deviations
+estimated, `set_all_parameters.m` therefore rebuilds `Sigma_e` from the standard deviations and `M_.Correlation_matrix` (which only `corr` statements set) and drops
+the covariances that were calibrated another way (`var e, u = 0.06;`). pydyn keeps their value; `replicate_dynare_bugs=True` drops them. The warning fires only when such a
+covariance exists.
+
 Other Dynare behaviour that pydyn reproduces on purpose, without a switch (so without a warning), is listed with the module that does it (e.g.
 `pydyn/posterior_moments.py`). One more: the pruned theoretical moments of `stoch_simul` assign into `oo_.gamma_y` cell by cell
 (`disp_th_moments_pruned_state_space.m`), so cells a previous `stoch_simul` left beyond the ones they set survive (`pydyn/results_oo.py`).
