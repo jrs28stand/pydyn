@@ -2134,6 +2134,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 sol = first_order(m, ys=ys_, params=p_, qz_criterium=self._qz(),
                                   loglinear=bool(R.py_value(R.struct_get(ost, "loglinear"))))
             dr = self._make_dr(sol, sol.as_dr(), 1, self._qz(), ys=ys_)
+            if isinstance(args[3], Struct) and isinstance(dr, Struct):
+                for k_ in ("restrict_var_list", "restrict_columns", "obs_var"):     # resol.m preserves these fields of dr_in
+                    if k_ in args[3] and k_ not in dr:
+                        dr[k_] = args[3][k_]
             info = 0.0
         except BlanchardKahnError:
             dr, info = args[3], 3.0
