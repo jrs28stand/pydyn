@@ -87,7 +87,7 @@ def test_lbj_runs_with_the_bytecode_option_and_equals_octave(tmp_path, block, na
         r = run(tmp_path, t)
     finally:
         reflapack.set_exact(prev)
-    assert np.abs(np.asarray(farr(r.oo_["endo_simul"]), float) - ref[name + "_y"]).max() < (0 if reflapack.available() else 1e-9)
+    assert np.abs(np.asarray(farr(r.oo_["endo_simul"]), float) - ref[name + "_y"]).max() <= (0 if reflapack.available() else 1e-9)
 
 
 @pytest.mark.parametrize("algo", [8, 9, 10])
