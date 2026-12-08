@@ -123,11 +123,24 @@ def test_recursive_equations_are_evaluated_not_solved(tmp_path):
         assert np.max(np.abs(res - ey)) < 1e-14, name
 
 
-def test_block_option_is_refused_with_dynares_message(tmp_path):
+def test_block_option_with_solve_algo_12_runs_as_dynare_does(tmp_path):
+    """Dynare 7.2 under Octave runs this model with ``model(block)`` and ``solve_algo = 12`` (the block option makes the preprocessor's
+    decomposition not time-recursive, so ``solve_block_decomposed_problem`` runs and solve_algo is not read): no error, and pydyn's path is
+    the one of Octave, bit for bit in Octave mode.  (An earlier version of this test expected the refusal of setup_time_recursive_block_simul,
+    which Dynare 7.2 does not raise here.)"""
+    from pydyn import reflapack
+    from pydyn.matlab import farr
     text = MOD.replace("model(use_dll);", "model(block);")
     (tmp_path / "blk2.mod").write_text(text)
-    with pytest.raises(Exception, match="Can't use solve_algo=12 nor solve_algo=14"):
-        pydyn.dynare(tmp_path / "blk2.mod")
+    prev = reflapack.set_exact(True) if reflapack.available() else None
+    try:
+        r = pydyn.dynare(tmp_path / "blk2.mod", replicate_dynare_bugs=True)
+    finally:
+        if prev is not None:
+            reflapack.set_exact(prev)
+    ref = np.load(__import__("pathlib").Path(__file__).parent / "data" / "block_backward_solve_algo12_octave.npz")["e12"]
+    y = np.asarray(farr(r.vars["e12"]), float)
+    assert np.array_equal(y, ref) if prev is not None else np.allclose(y, ref, rtol=1e-9, atol=1e-12)
 
 
 EXAMPLE2_BLOCK = """
