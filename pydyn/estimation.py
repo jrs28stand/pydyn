@@ -1974,7 +1974,8 @@ class Estimation:
     def _trend(self, params, nobs):
         if self._trend_expr is None:
             return None
-        coeff = np.array([0.0 if e is None else float(self.model.eval_expr(e, {"params": params}))
+        libm = _rl.exact()                 # compute_trend_coefficients.m: eval(t{i}) with Octave's scalar log/exp
+        coeff = np.array([0.0 if e is None else float(self.model.eval_expr(e, {"params": params}, libm=libm))
                           for e in self._trend_expr])
         first = int(self.options["first_obs"])
         add = np.outer(coeff, np.arange(first, first + nobs))

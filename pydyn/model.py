@@ -445,9 +445,10 @@ class Model:
 
     _LEADING_ZERO = re.compile(r"(?<![\w.])0\d")
 
-    def eval_expr(self, s: str, local=None, libm=False) -> float:
+    def eval_expr(self, s: str, local=None, libm=None) -> float:
         """Value of a parameter expression.  ``libm``: with the C library's functions on Python floats (Octave's scalar
-        ``exp``/``log``/``^``; numpy's vectorised ``exp``/``log`` differ from them in the last bit for some arguments)."""
+        ``exp``/``log``/``^``; numpy's vectorised ``exp``/``log`` differ from them in the last bit for some arguments);
+        default (None): in Octave mode (pydyn.reflapack.exact()), falling back to numpy for non-scalar expressions."""
         s = str(s)
         if self._LEADING_ZERO.search(s):
             s = re.sub(r"(?<![\w.])0+(\d+\.?\d*)", r"\1", s)
@@ -460,6 +461,14 @@ class Model:
         loc["params"] = self.params
         if local:
             loc.update(local)
+        if libm is None:                         # Octave mode: Octave evaluates these expressions on scalars (C library)
+            from . import reflapack as _rl
+            libm = _rl.exact()
+            if libm:
+                try:
+                    return self.eval_expr(s, local, libm=True)
+                except Exception:               # noqa: BLE001 - not a scalar expression: numpy's functions
+                    libm = False
         if libm:
             nsf = self.__dict__.get("_eval_ns_libm")
             if nsf is None:
