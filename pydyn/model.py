@@ -445,7 +445,9 @@ class Model:
 
     _LEADING_ZERO = re.compile(r"(?<![\w.])0\d")
 
-    def eval_expr(self, s: str, local=None) -> float:
+    def eval_expr(self, s: str, local=None, libm=False) -> float:
+        """Value of a parameter expression.  ``libm``: with the C library's functions on Python floats (Octave's scalar
+        ``exp``/``log``/``^``; numpy's vectorised ``exp``/``log`` differ from them in the last bit for some arguments)."""
         s = str(s)
         if self._LEADING_ZERO.search(s):
             s = re.sub(r"(?<![\w.])0+(\d+\.?\d*)", r"\1", s)
@@ -458,6 +460,14 @@ class Model:
         loc["params"] = self.params
         if local:
             loc.update(local)
+        if libm:
+            nsf = self.__dict__.get("_eval_ns_libm")
+            if nsf is None:
+                nsf = self._eval_ns_libm = dict(FAST_NAMESPACE)
+                nsf.update(self.functions)
+            loc = {k: ([float(x) for x in np.asarray(v, float).ravel()] if isinstance(v, np.ndarray) else v)
+                   for k, v in loc.items()}
+            return float(eval(self._eval_tr(s), nsf, loc))  # noqa: S307 - model expression
         return float(eval(self._eval_tr(s), ns, loc))  # noqa: S307 - model expression
 
     def _load_steady_state_model(self):

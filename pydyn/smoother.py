@@ -37,6 +37,7 @@ Conventions (all Dynare's, see ``SmootherResult``):
 from __future__ import annotations
 
 import csv
+import math
 import re
 import warnings
 from dataclasses import dataclass, field
@@ -1124,8 +1125,13 @@ def _initial_state(model, names, state_var, ys, params, loglinear):
                 i = names.index(d["var"])
             if i not in states:
                 continue
-            val = float(model.eval_expr(str(d["value"]).rstrip(";"), {"params": params}))
-            a[i] = np.log(val) - np.log(ys[i]) if loglinear else val - ys[i]
+            from . import reflapack as _rl
+            if _rl.exact() and not (loglinear and not ys[i] > 0):      # Octave: eval of the expression, log of the C library (scalars)
+                val = float(model.eval_expr(str(d["value"]).rstrip(";"), {"params": params}, libm=True))
+                a[i] = (math.log(val) if val > 0 else np.log(val)) - math.log(float(ys[i])) if loglinear else val - ys[i]
+            else:
+                val = float(model.eval_expr(str(d["value"]).rstrip(";"), {"params": params}))
+                a[i] = np.log(val) - np.log(ys[i]) if loglinear else val - ys[i]
     return a
 
 
