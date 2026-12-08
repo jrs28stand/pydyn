@@ -76,7 +76,7 @@ Result of the pass (`tools/accept_pydyn.py` then `tools/accept_compare.py`, scop
 | selected_variables_only with posterior smoother / filtered variables / covariances | `estimation/fs2000`, `observation_trends_and_prefiltering/ML/Trend_no_prefilter_selected_var` | refused | M: the restricted state space of the saved draws. |
 | heteroskedastic filter: univariate smoother; theoretical moments with correlated measurement errors | `estimation/heteroskedastic_shocks/fs2000_het`, `estimation/heteroskedastic_shocks/fs2000_het_corr` | refused | M each. |
 | SMC (hssmc) result post-processing | `estimation/hssmc/dsge_base_hssmc`, `particle/dsge_base_HSSMC` | refused | S-M: `SMCResult` is passed to `float()` by the posterior statistics. |
-| estimate_initial_states_endogenous_prior | `estimation/slice/fs2000_estimate_initial_states` | refused | M. |
+| estimate_initial_states_endogenous_prior | `estimation/slice/fs2000_estimate_initial_states` | ported 8 Dec (partial, see `docs/reports/2026-12-08-initial-states.md`); only the slice sampler with one new chain on level models is supported, the rest of the option's combinations are refused | - |
 | prior_posterior_function | `estimation/system_prior_restriction/Gali_2015`, `examples/estimation/gali_2015`, `prior_posterior_function/fs2000_prior_posterior_function` | refused | M-L: runs a user function on prior/posterior draws with the whole `M_/options_/oo_/estim_params_/bayestopt_/dataset_` set. |
 | the `prior` command | `gsa/ls2003prior` | refused | M: `prior plot|table|moments|simulate|optimize` (`matlab/cli/prior.m`: `prior_sampler`, `optimize_prior`, tables). Not part of the gsa toolbox, so not reclassified. |
 | system('pdflatex') | `identification/as2007/as2007`, `identification/correlated_errors/fs2000_corr` | refused | S, but a policy decision: pydyn does not run external programs. These files call it at the end for the LaTeX report only. Decision needed (accept `system` of a pdflatex whitelist as a no-op that writes nothing, or leave refused). |
@@ -122,7 +122,7 @@ Run with `tools/accept_pydyn.py --jobs 1` then `tools/accept_compare.py`; before
 | lyapunov_fp | `kalman/lyapunov/fs2000_lyap` | left refused on purpose: Dynare's method 3 keeps a persistent warm start (maxit 300, tol 1e-10), so the result depends on call history; not reproducible faithfully. |
 | smoother_redux | `kalman_filter_smoother/fs2000_smoother_redux`, `trend_cycle_smoother_redux`, `occbin/filter/NKM_calib_smoother` | M-L. Tried running the full smoother: `trend_cycle` then differs only in a field now fixed, but `fs2000` differs in `Smoother.Variance` (8.9e-2) and `Init_State` (up to 1e-2): needs the reduced state space and Dynare's static-variable reconstruction. |
 | nonlinear_filter_initialization=2, particle.pruning | `particle/first_spec`, `local_state_space_iteration_k_test`, `first_spec_MCMC` | M-L: the 5000-period simulation draws from the global randn stream whose state depends on every earlier draw and filter evaluation. |
-| estimate_initial_states_endogenous_prior | `estimation/slice/fs2000_estimate_initial_states` | L (changes dsge_likelihood). |
+| estimate_initial_states_endogenous_prior | `estimation/slice/fs2000_estimate_initial_states` | done 8 Dec (partial). |
 | the `prior` command | `gsa/ls2003prior` | M. |
 | extended path (Stroud, sparse tree, hybrid, extended_path_mc) | 5 `ep/` files | M each, not started. |
 | identification posterior_mode | `optimal_policy/Ramsey/Ramsey_Example_estimation` | blocked by the pdflatex decision as well; no file flips. |
@@ -254,7 +254,7 @@ Effort weights for the sort: S 0.5, S-M 1, M 2, M-L 3, L 5 days.
 - `discretionary_policy/dennis_1_estim`: S-M: `estimation` boolean index size mismatch (4 vs 5): bug with discretionary policy and observables.
 - `estimation/fs2000_estimated_params_remove`: S: `estimated_params_remove` statement.
 - `estimation/fs2000_initialize_from_calib`: S: `estimated_params_init(use_calibration)` when a `corr` listed is not estimated.
-- `estimation/slice/fs2000_estimate_initial_states`: M: option `estimate_initial_states_endogenous_prior`.
+- `estimation/slice/fs2000_estimate_initial_states`: ported 8 Dec (partial: prior-bound noise), see `docs/reports/2026-12-08-initial-states.md`.
 - `examples/optimal_policy/nk_ramsey_steady_file`: S: the user steady-state file is run by the interpreter and `R` is unknown there (Ramsey steady-state file).
 - `histval_initval_file/ramst_data_generate`: M: `fopen`/`fprintf`/`fclose` writing data files from the .mod (file-system calls are refused today).
 - `histval_initval_file/ramst_initval_file_with_dseries`: S-M: `initval_file(series=ds)` reading a dseries of the workspace.
@@ -566,7 +566,7 @@ Decisions needed: (1) `fs2000`'s prior statistics (replay recording as in rf5, o
 
 ### Not done
 
-- Item 2, `estimation/slice/fs2000_estimate_initial_states`: needs the whole initial-state estimation (`M_.endo_initial_state`, `init` parameters, the endogenous prior in `dsge_likelihood`, `set_init_state`, `get_init_state_prior`, `draw_init_state_from_smoother`, slice-sampler support in `samplers.py`, which was off limits) and ends in an MCMC chain. Stays refused.
+- Item 2, `estimation/slice/fs2000_estimate_initial_states`: no longer refused; ported on 8 Dec (`docs/reports/2026-12-08-initial-states.md`), result partial. The sentence that it stays refused is superseded.
 - Item 5, `options_.ep.stochastic.hybrid_order = 4` (`ep/hybrid/rs`): needs a fourth-order perturbation (`dr.g_0` of order 4; `model.dynamic_sparse_derivs` and the k-order wrapper stop at order 3). Not a modest extension. Stays refused.
 - Item 7, order-3 particle estimation (`dsge_base_Liu_West`, `local_state_space_iteration_3_test`): moved by the coordinator to the higher-order workstream.
 - `particle/first_spec_MCMC` stays partial (`PosteriorIRF` has no value from the port), unchanged.

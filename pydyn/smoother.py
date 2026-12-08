@@ -111,6 +111,7 @@ _ESTIMATION_ONLY = {
     "irf", "forecast", "conf_sig", "mh_conf_sig", "load_mh_file", "prior_trunc", "smoother", "order",
     "posterior_sampler_options", "additional_optimizer_steps", "nobs_vec", "lyapunov", "sub_draws",
     "mh_nblck", "mh_recover", "mcmc_jumping_covariance", "mode_check.status",
+    "posterior_sampler_options.posterior_sampling_method", "estimate_initial_states_endogenous_prior",
     # posterior moments of the endogenous variables (pydyn.posterior_moments)
     "ar", "nodecomposition", "conditional_variance_decomposition", "contemporaneous_correlation",
     "endo_vars_for_moment_computations_in_estimation",
@@ -474,7 +475,7 @@ def _decomp_inverse(ZQQ):
 
 
 def _smoother_multivariate(T, Z, R, Q, H, Pinf1, Pstar1, Y, di_list, nk, kalman_tol, dk_tol,
-                           want_V, want_PK, compat, a_pred=None, a_zero=None, want_decomp=False):
+                           want_V, want_PK, compat, a_pred=None, a_zero=None, want_decomp=False, P0=None):
     """Port of ``missing_DiffuseKalmanSmootherH1_Z``. ``Y`` is (n_obs, T). Returns Dynare's error
     code (an int) when its routine reports a singular forecast-error variance: 420 (``F_inf``
     rank-deficient) or 421 (``F_star``) in the diffuse phase, 422 (``F``) in a stationary period;
@@ -509,7 +510,7 @@ def _smoother_multivariate(T, Z, R, Q, H, Pinf1, Pstar1, Y, di_list, nk, kalman_
 
     def QRt_at(t):
         return Qv[:, :, t] @ R.T if qvec else QRt
-    a0, P0 = (np.zeros(mm) if a_zero is None else np.asarray(a_zero, float)), Pstar1.copy()
+    a0, P0 = (np.zeros(mm) if a_zero is None else np.asarray(a_zero, float)), (Pstar1.copy() if P0 is None else P0)
     if a_pred is not None:
         a[0] = a_pred
     diffuse = Pinf1 is not None
@@ -1152,7 +1153,7 @@ _FROM_ESTIMATION = ("datafile", "first_obs", "nobs", "prefilter", "loglinear", "
 
 # --------------------------------------------------------------------------------- public: smoother
 @_scoped
-def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, mcmc=None, _reuse=None,
+def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, mcmc=None, _reuse=None, _no_init_states=False,
            **options) -> SmootherResult:
     """Kalman filter and smoother (Dynare's ``calib_smoother`` and ``evaluate_smoother``).
 
@@ -1365,6 +1366,17 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
     if a_init is not None and np.any(a_init):
         a_pred = G @ a_init
         a_zero = a_pred if dynare_bug("filter-initial-state", compat) else a_init
+    P0_init = None
+    if estimation is not None and theta is not None and getattr(estimation, "_groups", {}).get("i") and not _no_init_states:
+        # DsgeSmoother.m, estimated initial states (lik_init = 2, Harvey_scale_factor = 0): the period-0 state is the draw's initial
+        # state with no uncertainty (P0 = 0), a_initial = [a_0, T a_0] and Pstar = cat(3, 0, R Q R')
+        if lik_init != 2 or float(opts["Harvey_scale_factor"]) != 0 or kalman_algo not in (1, 3):
+            raise NotImplementedError("estimated initial states need lik_init=2, Harvey_scale_factor=0 and the multivariate smoother")
+        if opts["heteroskedastic_filter"] or Pinf is not None:
+            raise NotImplementedError("estimated initial states with heteroskedastic_filter or a diffuse filter")
+        a_init = estimation._init_state_deviation(np.asarray(theta, float), ys)
+        a_pred, a_zero = G @ a_init, a_init
+        Pstar, P0_init = Hs @ Q @ Hs.T, np.zeros((n, n))
     nk = max(opts["filter_step_ahead"]) if opts["filter_step_ahead"] else 1
     want_V, want_PK = bool(opts["smoothed_state_uncertainty"]), bool(opts["filter_covariance"])
     want_decomp = bool(opts.get("filter_decomposition", False))
@@ -1382,7 +1394,9 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
     out = None
     if kalman_algo in (1, 3):
         out = _smoother_multivariate(G, Z, Hs, Qs, Hme, Pinf, Pstar, Yd, di_list, nk, ktol, dtol,
-                                     want_V, want_PK, compat, a_pred, a_zero, want_decomp)
+                                     want_V, want_PK, compat, a_pred, a_zero, want_decomp, P0=P0_init)
+        if isinstance(out, int) and P0_init is not None:
+            raise NotImplementedError("the univariate smoother with estimated initial states")
         if isinstance(out, int):
             # DsgeSmoother.m: a singular F in a stationary period (stochastic singularity, 422) stops
             # with an error (print_info) unless use_univariate_smoother_if_singularity_is_detected (or

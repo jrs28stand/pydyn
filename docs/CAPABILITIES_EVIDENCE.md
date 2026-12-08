@@ -4,7 +4,7 @@ What pydyn (Python port of Dynare 7.2) does, per capability, with the test files
 caveats. Wording is deliberately conservative: a capability is `done` only if a test or an acceptance file compares it with
 Dynare/Octave numbers; where only the main options are tested this says so. Built from `/home/claude/capabilities_audit.md` (an audit of
 main 6798b42, 2026-12-03), updated to the acceptance verdicts of the sweep with the Octave-mode, Dynare-bugs-reproduced standard
-(615 match / 4 partial / 1 refused / 8 wrong / 60 dynare-failed / 28 xfail / 12 no-comparison = 728 compared; 118 excluded; 846 files; sweep of 8 Dec, bytecode follow-ups).
+(615 match / 5 partial / 0 refused / 8 wrong / 60 dynare-failed / 28 xfail / 12 no-comparison = 728 compared; 118 excluded; 846 files; sweep of 8 Dec, initial states).
 
 ## How to re-check
 
@@ -26,7 +26,7 @@ python3 tools/accept_compare.py <dir> --report <file>          # verdicts per fi
   (30 files, each with an `accept_known.json` entry, of which 2 are labelled as pydyn's own problem: `optimizers/fs2000_3` "not yet Octave-exact
   (analytic score)" and `kalman_filter_smoother/algoH1` "optimiser path not yet traced").
 - `dynare-failed` (60), `xfail` (28) and `no-comparison` (12) are in the compared set but carry no evidence about pydyn: 628 files have an actual
-  comparison (615 match, 4 partial, 1 refused, 8 wrong; 5 wrong traced and accepted, 3 open: two DSGE-VAR files with a proven cause and dennis_1_estim). `excluded` (118) files are out of scope by decision, not refused, and not in the 728.
+  comparison (615 match, 5 partial, 0 refused, 8 wrong; 5 wrong traced and accepted, 3 open: two DSGE-VAR files with a proven cause and dennis_1_estim). `excluded` (118) files are out of scope by decision, not refused, and not in the 728.
 - Tolerances are the comparer's classes (deterministic rtol 1e-8, steady states solved numerically 1e-5, perfect-foresight paths 1e-6; MCMC, noisy-objective and relaxed-pass files use their own classes: see "Relaxed passes" and the rule list in `docs/ACCEPTANCE.md`). A `match` is not "bit for bit".
 - Folder counts below are `match/partial/refused/wrong`, then others, from `/home/claude/sweep_wb/_verdicts.json`.
 
@@ -102,7 +102,8 @@ python3 tools/accept_compare.py <dir> --report <file>          # verdicts per fi
 | capability | status | evidence | caveats |
 |---|---|---|---|
 | Kalman filter (standard, diffuse, univariate, missing data, trends, prefilter) and smoother | done at the likelihood/smoother level; whole files partly | acceptance `kalman` 11 match, 4 partial, 4 wrong, 1 no-comparison; `kalman_filter_smoother` 11 match, 11 partial, 5 wrong, 1 Dynare failure; `observation_trends_and_prefiltering` 20 match, 5 Dynare failures; `tests/test_smoother.py`, `tests/test_kalman*.py` | the partial/wrong rows come from optimiser end points (fs2000 ML without priors) or fields not produced (see section 4), not from filter differences where traced; `algoH1` is "optimiser path not yet traced" |
-| `filter_initial_state` | partial | `kalman_initial_state`: 2 match, 2 partial, 1 xfail | remaining partials are optimiser end points; `estimate_initial_states_endogenous_prior` is refused (`estimation/slice/fs2000_estimate_initial_states`, the one refused file) |
+| `filter_initial_state` | partial | `kalman_initial_state`: 2 match, 2 partial, 1 xfail | remaining partials are optimiser end points |
+| `estimate_initial_states_endogenous_prior` | partial | `estimation/slice/fs2000_estimate_initial_states`: partial (1111 fields match, 15 skipped as replayed-chain-inherited, 1 ignored) | slice sampler, one new chain, level model, multivariate filter only; the init draw, `set_init_state` and the slice chain are bit-equal to Octave given Dynare's prior bounds (`tests/test_initial_states.py`); the 15 skipped fields come from the scipy-vs-Octave inverse-CDF prior bounds (1.3e-8 relative on the posterior mean), as in `fs2000_slice_use_prior`. Other samplers, several chains, loglinear, conditional_likelihood, dsge_var, heteroskedastic filter, kalman_algo other than 0/1, load/resume are refused. The `_log` variant has no Dynare reference. Report: `docs/reports/2026-12-08-initial-states.md`. |
 | Shock, initial-condition and real-time decompositions, shock groups, squeeze, plots | done | acceptance `shock_decomposition` 5 match, 2 Dynare failures; `tests/test_shock_decomposition.py`, `tests/test_figures.py` | |
 | `smoother_redux`, `filter_decomposition`, `with_epilogue` | done | `kalman_filter_smoother/fs2000_smoother_redux` match; `tests/test_refusals_rf2.py::test_filter_decomposition` | `smoother_redux` refused with a diffuse phase, `heteroskedastic_filter`, correlated measurement errors |
 | `smoother2histval`, `filter_step_ahead` | done | `smoother2histval` 5/5; `filter_step_ahead` 2 match, 1 wrong (`trend_cycle_decomposition`: kernel density 1e-4 inherited from an optimiser end point) | |

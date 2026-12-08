@@ -733,6 +733,29 @@ def svd_values(A):
     return s[:k].copy()
 
 
+def svd_full(A):
+    """``[U, S, V] = svd (A)`` of Octave (full ``U`` and ``V``): ``dgesvd`` with jobu = jobvt = 'A' and the workspace of its query.
+    Returns ``(U, s, Vt)`` with ``s`` the vector of singular values and ``Vt = V'``."""
+    lap = _LIBS[1]
+    a = _f(A)
+    m, n = a.shape
+    k = min(m, n)
+    s = np.zeros(max(1, k))
+    u = np.zeros((m, m), order="F")
+    vt = np.zeros((n, n), order="F")
+    info = _c_int(0)
+    wq = np.zeros(1)
+    lap.dgesvd_(_ch("A"), _ch("A"), _i(m), _i(n), _ptr(a), _i(max(1, m)), _ptr(s), _ptr(u), _i(max(1, m)), _ptr(vt), _i(max(1, n)),
+                _ptr(wq), _i(-1), ctypes.byref(info), _ONE, _ONE)
+    lwork = max(1, int(wq[0]))
+    work = np.zeros(lwork)
+    lap.dgesvd_(_ch("A"), _ch("A"), _i(m), _i(n), _ptr(a), _i(max(1, m)), _ptr(s), _ptr(u), _i(max(1, m)), _ptr(vt), _i(max(1, n)),
+                _ptr(work), _i(lwork), ctypes.byref(info), _ONE, _ONE)
+    if info.value != 0:
+        raise np.linalg.LinAlgError(f"svd: dgesvd failed (info {info.value})")
+    return np.array(u), s[:k].copy(), np.array(vt)
+
+
 def rank(A, tol):
     """Octave's ``rank (A, tol)``: the number of singular values above ``tol``."""
     A = np.asarray(A, float)

@@ -28,9 +28,12 @@ MCMC samplers (``posterior_sampler_iteration.m``)
     from the inverse Hessian there), ``'independent_metropolis_hastings'``.
 Sequential Monte Carlo (``matlab/estimation/smc``): :func:`hssmc` (Herbst and Schorfheide) and :func:`dsmh`
     (dynamic striated Metropolis-Hastings); :meth:`Estimation.sample` returns an :class:`SMCResult` for them.
-Refused: ``'dime_mcmc'`` and ``'online'`` (not ported), the options of the slice sampler that act on the initial
-    states of the endogenous variables (``draw_init_state_from_smoother``, ``draw_init_state_with_rotated_slice``:
-    pydyn does not estimate initial states) and ``maximize`` / ``maximize_using_mh_bounds``.
+Estimated initial states (``estimate_initial_states_endogenous_prior``, slice sampler only): ``draw_init_state_from_smoother`` (the
+    default with the option; :mod:`pydyn.init_states`), for one new chain started at the prior mode, without ``rotated``,
+    ``use_prior_draws``, ``slice_initialize_with_mode``, ``fast_likelihood_evaluation_for_rejection``.
+Refused: ``'dime_mcmc'`` and ``'online'`` (not ported), ``draw_init_state_with_rotated_slice`` (rotated_slice_sampler.m with
+    estimated initial states), ``draw_init_state_from_smoother`` without estimated initial states, and ``maximize`` /
+    ``maximize_using_mh_bounds``.
 
 Bounds, as Dynare 7.2 does it (verified against Dynare's chains): the posterior kernel is evaluated with the prior
 support (``prior_trunc`` applied) as bounds, but the samplers check their proposals against the bounds of the mode
@@ -57,6 +60,7 @@ from scipy import linalg
 
 from . import _parallel
 from . import reflapack as _rl
+from .dynare_bugs import dynare_bug
 from .octave_rng import NumpyRandom, OctaveRandom, dynare_chain_seeds
 
 __all__ = ["SamplerResult", "SMCResult", "sampler_options", "read_key_value_string", "sample", "slice_iteration",
@@ -217,9 +221,24 @@ def sampler_options(method, spec=None, est=None, nblocks=None, warn=True) -> dic
         if opts["mode"] is not None and len(opts["mode"]) > 0:
             opts["rotated"] = 1
             opts["WR"] = None
-        if opts["draw_init_state_from_smoother"] or opts["draw_init_state_with_rotated_slice"]:
-            raise NotImplementedError("slice: draw_init_state_from_smoother / draw_init_state_with_rotated_slice act on "
-                                      "estimated initial states, which pydyn does not support")
+        with_init = bool(est is not None and est.options.get("estimate_initial_states_endogenous_prior"))
+        if opts["draw_init_state_with_rotated_slice"]:
+            raise NotImplementedError("slice: draw_init_state_with_rotated_slice (rotated_slice_sampler.m with estimated initial "
+                                      "states, get_init_state_prior.m) is not ported")
+        if with_init and not opts["draw_init_state_from_smoother"]:
+            opts["draw_init_state_from_smoother"] = True      # check_posterior_sampler_options.m: the default with this option
+        elif opts["draw_init_state_from_smoother"] and not with_init:
+            raise NotImplementedError("slice: draw_init_state_from_smoother without estimate_initial_states_endogenous_prior "
+                                      "(Dynare then still runs its initial-state steps, on a model without initial states) is "
+                                      "not ported")
+        if with_init:
+            for key in ("rotated", "use_prior_draws", "maximize", "maximize_using_mh_bounds", "fast_likelihood_evaluation_for_rejection",
+                        "slice_initialize_with_mode"):
+                if opts.get(key):
+                    raise NotImplementedError(f"slice: {key} with estimated initial states (rotated_slice_sampler.m / the prior "
+                                              "draws of slice_sampler.m with 'init' parameters) is not ported")
+            if opts.get("mode") or opts.get("mode_files") is not None:
+                raise NotImplementedError("slice: the multimodal rotated slice with estimated initial states is not ported")
         if opts["maximize"] or opts["maximize_using_mh_bounds"]:
             raise NotImplementedError("slice: the maximize options (an optimiser in place of the slice draws) are not "
                                       "ported")
@@ -484,16 +503,28 @@ def _safe(logpost, x):
 
 
 def slice_iteration(logpost, theta, lb, ub, W1, r, prior_draw_fn=None, use_prior_draws=False, last_posterior=None,
-                    log=None):
+                    log=None, init_states=None, replicate_bugs=False):
     """One iteration of Dynare's univariate slice sampler (``slice_sampler.m``) through every parameter in turn.
 
     ``logpost(x)`` is the log posterior kernel (``-inf`` where it is not defined), ``[lb, ub]`` the sampling box
     (``thetaprior``), ``W1`` the initial interval widths and ``r`` the random source. Returns ``(theta, fxsim, neval,
     use_prior_draws)``: the new point, the kernel at it as Dynare reports it (that of the last parameter updated),
-    the evaluations per parameter, and whether prior draws are still tried (``use_prior_draws``)."""
+    the evaluations per parameter, and whether prior draws are still tried (``use_prior_draws``).
+
+    ``init_states``: a :class:`pydyn.init_states.InitStates` when the initial states are estimated
+    (``estimate_initial_states_endogenous_prior``; ``draw_init_state_from_smoother``): the box is closed on the 'init' parameters
+    (they are not moved by the slice steps), every trial point goes through ``set_init_state`` and the states are drawn from the
+    smoother (``draw_init_state_from_smoother.m``) as in ``slice_sampler.m``."""
     log = log or (lambda *_: None)
     theta = np.array(theta, float)
     npar = theta.size
+    endo_init = init_states is not None
+    icheck = False
+    if endo_init:
+        lb, ub = np.array(lb, float), np.array(ub, float)
+        idx0 = int(init_states.index[0]) if len(init_states.index) else 0
+        lb[init_states.index] = theta[init_states.index]      # thetaprior(index_init_state,:) = theta(index_init_state)
+        ub[init_states.index] = theta[init_states.index]
     neval = np.zeros(npar)
     sqrt_eps = math.sqrt(np.finfo(float).eps)
     fxsim = np.nan
@@ -524,9 +555,12 @@ def slice_iteration(logpost, theta, lb, ub, W1, r, prior_draw_fn=None, use_prior
         W = W1[k]
         xold = theta[k]
         XLB, XUB = lb[k], ub[k]
+        theta0 = theta.copy()
         if XLB == XUB:
             continue
         fxold = logpost(theta)
+        if endo_init:
+            ys0 = init_states.ys_of(theta)
         if not np.isfinite(fxold):
             log(f"slice_sampler:: Iteration {it} started with bad parameter set (fval is inf or nan)")
             icount = 0
@@ -547,24 +581,40 @@ def slice_iteration(logpost, theta, lb, ub, W1, r, prior_draw_fn=None, use_prior
         R = min(XUB, L + W)
         while L > XLB:
             theta[k] = L
+            if endo_init:
+                theta0[k] = L
+                theta, icheck = init_states.set_init_state(theta0, ys0)
             fxl = logpost(theta)
             neval[k] += 1
             if fxl <= Z:
                 break
             L = max(XLB, L - W)
             if neval[k] > 30:
+                if endo_init and dynare_bug("slice-init-state-missing-ys0", replicate_bugs):
+                    raise SamplerError("slice_sampler.m (Dynare 7.2) calls set_init_state(theta0, options_, ...) without ys0 in the "
+                                       "branch that sets the left end of the interval after 30 evaluations: the arguments shift "
+                                       "and Octave stops with an error")
                 L = XLB
                 theta[k] = L
+                if endo_init:
+                    theta0[k] = L
+                    theta, icheck = init_states.set_init_state(theta0, ys0)
                 fxl = logpost(theta)
                 icount = 0
                 while (np.isinf(fxl) or np.isnan(fxl)) and icount < 300:
                     icount += 1
                     L = L + sqrt_eps
                     theta[k] = L
+                    if endo_init:
+                        theta0[k] = L
+                        theta, icheck = init_states.set_init_state(theta0, ys0)
                     fxl = logpost(theta)
         neval1 = neval[k]
         while R < XUB:
             theta[k] = R
+            if endo_init:
+                theta0[k] = R
+                theta, icheck = init_states.set_init_state(theta0, ys0)
             fxr = logpost(theta)
             neval[k] += 1
             if fxr <= Z:
@@ -573,18 +623,27 @@ def slice_iteration(logpost, theta, lb, ub, W1, r, prior_draw_fn=None, use_prior
             if neval[k] > neval1 + 30:
                 R = XUB
                 theta[k] = R
+                if endo_init:
+                    theta0[k] = R
+                    theta, icheck = init_states.set_init_state(theta0, ys0)
                 fxr = logpost(theta)
                 icount = 0
                 while (np.isinf(fxr) or np.isnan(fxr)) and icount < 300:
                     icount += 1
                     R = R - sqrt_eps
                     theta[k] = R
+                    if endo_init:
+                        theta0[k] = R
+                        theta, icheck = init_states.set_init_state(theta0, ys0)
                     fxr = logpost(theta)
         fxsim = Z - 1
         while fxsim < Z:
             u = r.rand()
             xsim = L + u * (R - L)
             theta[k] = xsim
+            if endo_init:
+                theta0[k] = xsim
+                theta, icheck = init_states.set_init_state(theta0, ys0)
             fxsim = logpost(theta)
             neval[k] += 1
             if xsim > xold:
@@ -602,6 +661,13 @@ def slice_iteration(logpost, theta, lb, ub, W1, r, prior_draw_fn=None, use_prior
             theta[k] = xold
             fxsim = fxold
             log("SLICE: posterior density is infinite. Reset values at initial ones.")
+        if endo_init and icheck:
+            theta, fxsim, neval_init = init_states.draw((False, 1), theta, fxsim, r)
+            neval[idx0] += neval_init
+            if np.isinf(fxsim) or np.isnan(fxsim):
+                theta[k] = xold
+                fxsim = fxold
+                log("SLICE: posterior density is infinite. Reset values at initial ones.")
     if np.any(islow):
         fxsim = logpost(theta)
         Z1 = fxsim + math.log(r.rand())
@@ -613,6 +679,8 @@ def slice_iteration(logpost, theta, lb, ub, W1, r, prior_draw_fn=None, use_prior
                 mine = prior_draw_fn()
                 cand[islow] = mine[islow]
                 if np.all(cand[islow] >= lb[islow]) and np.all(cand[islow] <= ub[islow]):
+                    if endo_init:
+                        cand = init_states.draw(True, cand, np.nan, r)[0]
                     itest = logpost(cand)
                     if np.isfinite(itest):
                         break
@@ -620,6 +688,9 @@ def slice_iteration(logpost, theta, lb, ub, W1, r, prior_draw_fn=None, use_prior
                 ilogpo2, best = itest, cand
         if ilogpo2 > Z1:
             theta, fxsim = best, ilogpo2
+    if endo_init:
+        theta, fxsim, neval_init = init_states.draw((False, 5), theta, fxsim, r)
+        neval[idx0] += neval_init
     return theta, fxsim, neval, use_prior_draws
 
 
@@ -963,7 +1034,7 @@ def rotation_from_covariance(V):
 
 
 _EXTRA_KW = {"method", "rng", "random", "sampler_options", "rotation", "optimizer", "verbose", "sampler_bounds",
-             "kernel_bounds", "states", "resume", "snapshots", "init_prev"}
+             "kernel_bounds", "states", "resume", "snapshots", "init_prev", "init_stream"}
 
 
 def dispatch(est, kw) -> bool:
@@ -996,7 +1067,7 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
            init_scale_factor=None, jumping_covariance=None, load=None, save=None, rng=None, random=None,
            sampler_options=None, rotation=None, optimizer=None, verbose=False, innovations=None, uniforms=None,
            init_innovations=None, tune_jscale=None, sampler_bounds=None, kernel_bounds=None, states=None, resume=None,
-           snapshots=None, init_prev=None):
+           snapshots=None, init_prev=None, init_stream=None):
     """Run ``method`` (default: the ``posterior_sampling_method`` option) for an :class:`~pydyn.estimation.Estimation`.
 
     Arguments as :meth:`Estimation.sample <pydyn.estimation.Estimation.sample>`; in addition:
@@ -1030,6 +1101,10 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
     ``snapshots``
         per chain, the numbers of draws after which the state of the Octave generators is recorded (``rng='octave'``):
         the result's ``rng_snapshots[j][count]`` (Dynare stores the state at the end of every MH file).
+    ``init_stream``
+        with estimated initial states (``estimate_initial_states_endogenous_prior``): the random source Dynare's global stream is
+        when the sampler starts, which the initial draw of the states (``posterior_sampler_initialization.m``) uses; by default
+        the source of the starting points (the stream seeded with ``seed``).
     ``init_prev``
         ``mh_initialize_from_previous_mcmc``: a dict with ``ix2`` (chains x parameters, the last parameters of the earlier MCMC
         placed on the parameters both runs estimate) and ``new`` (a boolean per parameter: those that start from a draw around
@@ -1072,6 +1147,18 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
                                                                        np.asarray(kernel_bounds[1], float))
     slb, sub = ((np.array(est.lb, float), np.array(est.ub, float)) if sampler_bounds is None else
                 (np.asarray(sampler_bounds[0], float), np.asarray(sampler_bounds[1], float)))   # sampler_options.bounds
+    istates = None
+    if o.get("estimate_initial_states_endogenous_prior"):
+        from .init_states import InitStates
+        if method != SLICE:
+            raise SamplerError("Init state estimation with endogenous prior is only compatible with slice sampler")
+        for what, bad in (("several chains", int(o["mh_nblck"] if nblocks is None else nblocks) != 1), ("x0", x0 is not None),
+                          ("load / mh_recover (continuing chains)", load is not None or resume is not None),
+                          ("mh_initialize_from_previous_mcmc", init_prev is not None)):
+            if bad:
+                raise NotImplementedError(f"estimate_initial_states_endogenous_prior with {what} is not ported (only one new chain "
+                                          "started at the prior mode)")
+        istates = InitStates(est, (mlb, mub), (slb, sub))
     if method == SLICE and (np.any(np.isinf(slb)) or np.any(np.isinf(sub))):
         raise SamplerError('The option "slice" is inconsistent with prior_trunc=0.')
 
@@ -1197,6 +1284,11 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
         if not (np.all(xmode >= mlb) and np.all(xmode <= mub)):
             raise SamplerError("Initialization failed: the " + ("prior" if prior_start else "posterior")
                                + " mode lies outside the prior bounds")
+        if istates is not None:
+            # posterior_sampler_initialization.m, one chain: draw_init_state_from_smoother(init=true) with Dynare's global stream
+            xmode = istates.draw(True, xmode, np.nan, init_stream if init_stream is not None else init_rand)[0]
+            if not (np.all(xmode >= mlb) and np.all(xmode <= mub)):
+                raise SamplerError("Initialization failed: the prior mode lies outside the prior bounds")
         starts[0], lp0[0] = xmode, logpost(xmode)
     else:
         factor = o["mh_init_scale_factor"] if init_scale_factor is None else init_scale_factor
@@ -1271,7 +1363,8 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
                         x, lp, nev = rotated_slice_iteration(logpost, x, slb, sub, V1, WR, r)
                 else:
                     x, lp, nev, prior_flags[j] = slice_iteration(logpost, x, slb, sub, W1, r, pdraw, prior_flags[j], lp,
-                                                                 log)
+                                                                 log, init_states=istates,
+                                                                 replicate_bugs=bool(getattr(est.model, "_replicate_dynare_bugs", False)))
                 a, ne = True, float(np.sum(nev))
             elif method == TARB:
                 x, lp, a, ne = tarb_iteration(est, x, lp, slb, sub, mlb, mub, js, opts, r, optimizer)

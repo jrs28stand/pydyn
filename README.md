@@ -311,6 +311,14 @@ repaired otherwise), or every entry when there are neither; `replicate_dynare_bu
 `dynare_solve` call: steady states, backward models, block and perfect-foresight solves, the Ramsey steady state. The warning fires only
 when the two rules pick different entries. Found by JDyn (3 Dec), same id.
 
+<a id="dynare-bug-slice-init-state-missing-ys0"></a>
+#### Slice sampler with estimated initial states: `ys0` missing in one call (`slice-init-state-missing-ys0`)
+
+With `estimate_initial_states_endogenous_prior`, `slice_sampler.m` calls `set_init_state(theta0, ys0, ...)` after every trial point, except
+in the branch that sets the left end of the interval after more than 30 evaluations (`set_init_state(theta0, varargin{3:end})`): the
+arguments are shifted by one, so Octave stops with an error. pydyn passes `ys0` there; `replicate_dynare_bugs=True` stops as Dynare does.
+Found in the port of the option (8 Dec; not reached by `estimation/slice/fs2000_estimate_initial_states`).
+
 <a id="dynare-bug-prior-order-not-restored"></a>
 #### `prior moments` leaves `order` at 1 (`prior-order-not-restored`)
 

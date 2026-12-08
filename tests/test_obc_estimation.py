@@ -157,7 +157,10 @@ def _bf(tmp, rel):
     m = _model(tmp, src.name, src=src.parent)
     d = loadmat(REF / "occest_bf_data.mat", squeeze_me=True)
     data = np.column_stack([d["q"], d["r"]])
-    kw = dict(posterior_sampling_method="random_walk_metropolis_hastings", posterior_sampler_options=())
+    # the mod files carry estimate_initial_states_endogenous_prior (slice sampler); these tests compare the filter only, so the
+    # option is switched off together with the sampler
+    kw = dict(posterior_sampling_method="random_walk_metropolis_hastings", posterior_sampler_options=(),
+              estimate_initial_states_endogenous_prior=False)
     return m, data, kw
 
 

@@ -1171,6 +1171,8 @@ _DEFAULTS = dict(
     smoother=False, filtered_vars=False, filter_step_ahead=(),
     # time-varying shock variances (pydyn.heteroskedastic); endogenous prior (pydyn.endogenous_prior)
     heteroskedastic_filter=False, endogenous_prior=False,
+    # estimated initial states (dynare_estimation_init.m lines 95-120): the initial states are parameters 'init <name>'
+    estimate_initial_states_endogenous_prior=False,
     # DSGE-VAR (pydyn.dsge_var): dsge_var is the calibrated weight, "NaN"/True when it is estimated
     dsge_var=None, dsge_varlag=4,
 )
@@ -1485,6 +1487,28 @@ class Estimation:
                            + ("; " + "; ".join(notes) if notes else "") + ")")
         if int(opts["order"]) != 1:
             raise NotImplementedError("estimation is implemented for order=1 only")
+        opts["estimate_initial_states_endogenous_prior"] = _as_flag(opts["estimate_initial_states_endogenous_prior"])
+        if opts["estimate_initial_states_endogenous_prior"]:
+            # dynare_estimation_init.m lines 95-107
+            if self.analytic_derivation:
+                raise EstimationError("estimation option conflict: estimate_initial_states_endogenous_prior isn't available "
+                                      "for analytic_derivation")
+            if opts["posterior_sampling_method"] != "slice":
+                raise EstimationError("Init state estimation with endogenous prior is only compatible with slice sampler")
+            opts["Harvey_scale_factor"] = 0.0
+            opts["lik_init"] = 2
+            # what was compared with Dynare 7.2 (tests/test_initial_states.py): the multivariate filter on a level model; the
+            # rest is refused (honour or refuse), not run unchecked
+            from .smoother import _statements
+            for what, bad in (("loglinear", opts["loglinear"]), ("conditional_likelihood", opts["conditional_likelihood"]),
+                              ("dsge_var", opts["dsge_var"] not in (None, False)),
+                              ("heteroskedastic_filter", opts["heteroskedastic_filter"]),
+                              ("kalman_algo other than 0 or 1", opts["kalman_algo"] not in (0, 1)),
+                              ("a filter_initial_state block", bool(_statements(model, "filter_initial_state")))):
+                if bad and not (what == "kalman_algo other than 0 or 1" and opts["kalman_algo"] in (3, 4)):
+                    raise NotImplementedError(f"estimate_initial_states_endogenous_prior with {what} is not supported: the "
+                                              "estimated initial states are only compared with Dynare 7.2 for level models with "
+                                              "the multivariate Kalman filter")
         if opts["diffuse_filter"] or opts["kalman_algo"] in (3, 4):
             if opts["lik_init"] == 2:
                 raise EstimationError("options diffuse_filter, lik_init and/or kalman_algo have contradictory settings")
@@ -1548,7 +1572,7 @@ class Estimation:
             raise EstimationError("the model has no estimated_params block")
         if not entries:
             raise EstimationError("the estimated_params block is empty")
-        groups = {"vx": [], "vn": [], "cx": [], "cn": [], "p": []}
+        groups = {"vx": [], "vn": [], "cx": [], "cn": [], "i": [], "p": []}
         for e in entries:
             if "param" in e:
                 if e["param"] not in m._ip:
@@ -1573,8 +1597,17 @@ class Estimation:
                     raise EstimationError(f"corr {a}, {b}: both must be shocks or both observed variables")
             else:
                 raise NotImplementedError(f"estimated_params entry not supported: {e}")
+        if self.options["estimate_initial_states_endogenous_prior"]:
+            # dynare_estimation_init.m lines 107-122: one 'init <state>' parameter per state variable, in the decision rule's
+            # order (oo_.dr.state_var), initialised at the steady state, flat (uniform) prior on [-1e8, 1e8]
+            ys0, _ = steady_state(m, np.array(m.params, float))
+            for k in dr_ordering(m.lead_lag_incidence)[1]:
+                groups["i"].append(({"init_val": float(ys0[k]), "lower_bound": -np.inf, "upper_bound": np.inf,
+                                     "prior_distribution": 5, "mean": np.nan, "std": np.nan, "p3": -1e8, "p4": 1e8,
+                                     "jscale": np.nan}, int(k), f"init {m.endo_names[k]}"))
         self._groups = groups
-        ordered = groups["vx"] + groups["vn"] + groups["cx"] + groups["cn"] + groups["p"]
+        self._i_offset = len(groups["vx"]) + len(groups["vn"]) + len(groups["cx"]) + len(groups["cn"])
+        ordered = groups["vx"] + groups["vn"] + groups["cx"] + groups["cn"] + groups["i"] + groups["p"]
         self.names = [name for _, _, name in ordered]
         get = lambda key: np.array([self._num(e[key]) for e, _, _ in ordered])  # noqa: E731
         init, lb, ub = get("init_val"), get("lower_bound"), get("upper_bound")
@@ -2128,6 +2161,14 @@ class Estimation:
         mm = T.shape[0]
         a = np.zeros(mm)
         a0 = self._filter_initial_state(ys, params)
+        a_tm0 = None
+        if self._groups["i"]:
+            if return_lik:
+                raise NotImplementedError("the per-observation likelihood (return_lik: newrat's outer product of gradients, "
+                                          "the univariate filter's lik matrix) with estimated initial states is not supported")
+            a0 = self._init_state_deviation(theta, ys)           # set_Kalman_starting_values.m: M_.endo_initial_state.values
+            a_tm0 = np.zeros(mm)
+            a_tm0[self._restrict_columns] = a0[self._state_var]
         if a0 is not None:
             if o["lik_init"] == 3:
                 raise NotImplementedError("filter_initial_state with the diffuse filter (lik_init=3) is not supported")
@@ -2259,6 +2300,8 @@ class Estimation:
             # log(det(F)) of a negative determinant (kalman.kalman_filter returns the complex sum, as Octave)
             raise _Rejected("the likelihood is complex (info 46)", 46)
         LIK = float(np.real(LIK))
+        if a_tm0 is not None:
+            self._lnprior_endo_init = self._init_state_endogenous_prior(a_tm0, T, R, Q)       # dsge_likelihood.m line 845
         if return_lik:
             if np.ndim(lik) == 2:
                 # dsge_likelihood.m: the univariate filter's lik has one column per observed variable and DLIK = lik(start:end,:)(:),
@@ -2275,6 +2318,55 @@ class Estimation:
                 return LIK, lik[pre:].ravel(order="F")
             return LIK, np.concatenate([np.sum(dlik, axis=1) if np.ndim(dlik) == 2 else dlik, lik])[pre:]
         return LIK
+
+    def _init_state_deviation(self, theta, ys):
+        """``set_Kalman_starting_values.m`` with ``M_.endo_initial_state.status``: the deviation of the estimated initial states
+        (``theta``'s 'init' entries, set by set_parameters_locally.m into ``M_.endo_initial_state.values``) from the steady state
+        ``ys``, in declaration order and zero for the variables that are not states."""
+        values = np.zeros(self.model.n_endo)
+        for (_, k, _), v in zip(self._groups["i"], theta[self._i_offset:self._i_offset + len(self._groups["i"])]):
+            values[k] = v
+        a0 = np.zeros(self.model.n_endo)
+        st = self._state_var
+        if self.options["loglinear"]:
+            with np.errstate(all="ignore"):
+                a0[st] = _rl.log(values[st]) - _rl.log(ys[st]) if _rl.exact() else np.log(values[st]) - np.log(ys[st])
+        else:
+            a0[st] = values[st] - ys[st]
+        return a0
+
+    def _init_state_endogenous_prior(self, a_tm0, T, R, Q):
+        """``init_state_endogenous_prior.m``: log density of the initial state under the Gaussian prior with the model's
+        unconditional covariance (Lyapunov solution, restricted to the states, directions above ``kalman_tol`` only)."""
+        o = self.options
+        exact = _rl.exact()
+        Pstar = kalman.lyapunov_solver(self.model, T, R, Q, o)
+        mf0 = self._restrict_columns
+        P0 = Pstar[np.ix_(mf0, mf0)]
+        if exact:
+            U, sv, _ = _rl.svd_full(0.5 * (P0 + P0.T))
+        else:
+            U, sv, _ = np.linalg.svd(0.5 * (P0 + P0.T))
+        ns = len(mf0)
+        isp = np.flatnonzero(sv > o["kalman_tol"])
+        dd = sv[isp]
+        isp = isp[:int(np.sum((dd / dd[0]) > np.finfo(float).eps))]
+        UP = U[:, isp]
+        S = np.diag(sv[isp])
+        # log(det(S)): Octave's det of a (diagonal) full matrix is the product of the diagonal, left to right
+        det = 1.0
+        for v in sv[isp]:
+            det = det * v
+        a = np.asarray(a_tm0, float)[mf0]
+        if exact:
+            log_dS = float(_rl.log(det))
+            vv = _rl.mtimes(UP, a, ta=True).ravel()
+            t = _rl.mldivide(S.T, vv, trans=False)        # vv' / S = (S' \ vv')'
+            quad = float(_rl.mtimes(t.reshape(1, -1), vv.reshape(-1, 1))[0, 0])
+            return -(log_dS + quad + ns * float(_rl.log(2 * np.pi))) / 2
+        log_dS = np.log(det)
+        vv = UP.T @ a
+        return float(-(log_dS + vv @ np.linalg.solve(S, vv) + ns * np.log(2 * np.pi)) / 2)
 
     def _conditional_minus_loglik(self, T, R, Q, Hm, z, Y, pre, return_lik=False):
         """``dsge_conditional_likelihood_1.m``: the likelihood of the data conditional on a zero initial state, with the shocks
@@ -2485,9 +2577,27 @@ class Estimation:
             return -np.inf
         if self.options["endogenous_prior"]:
             lp = lp + self._endogenous_prior(theta)
+        if self._groups["i"]:
+            if self.prior_restrictions is not None:
+                raise NotImplementedError("prior_restrictions with estimated initial states")
+            # dsge_likelihood.m: fval = likelihood - lnpriorendoinitstate - (lnprior - lnpriorinitstate): the declared prior of the
+            # 'init' parameters is replaced by the endogenous prior
+            ip = self._init_prior()
+            lninit = ip.logpdf(theta[self._i_offset:self._i_offset + len(self._groups["i"])])
+            return -((-ll) - self._lnprior_endo_init - (lp - lninit))
         if self.prior_restrictions is not None:
             lp = lp + float(self.prior_restrictions(theta))      # dsge_likelihood.m: fval = fval - tmp
         return ll + lp
+
+    def _init_prior(self):
+        """The priors of the 'init' parameters alone (``priordens`` of ``xparam1(IB)`` in init_state_endogenous_prior.m)."""
+        if getattr(self, "_init_prior_", None) is None:
+            sl = slice(self._i_offset, self._i_offset + len(self._groups["i"]))
+            pr = self.prior
+            p1, p2 = pr.p1[sl].copy(), pr.p2[sl].copy()
+            p1[pr.shape[sl] == 5] = p2[pr.shape[sl] == 5] = np.nan        # uniform: bounds only (as the declared estimated_params entry)
+            self._init_prior_ = Prior(pr.shape[sl], p1, p2, pr.p3[sl], pr.p4[sl], names=self.names[sl])
+        return self._init_prior_
 
     def _endogenous_prior(self, theta):
         """``lnpriormom`` of ``endogenous_prior.m`` (pydyn.endogenous_prior), added to the log prior."""
