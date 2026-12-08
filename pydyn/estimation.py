@@ -2701,7 +2701,11 @@ class Estimation:
             first = 4
         steps = [first]
         extra = additional_optimizer_steps if additional_optimizer_steps is not None else o["additional_optimizer_steps"]
-        steps += list(np.atleast_1d(extra)) if extra is not None and np.size(extra) else []
+        # dynare_estimation_1.m: with mode_compute=0 the optimisation block is skipped as a whole, so additional_optimizer_steps
+        # (which stay in options_ after an earlier estimation command) are not run
+        first_is_zero = isinstance(first, (int, float, np.integer, np.floating)) and not isinstance(first, bool) and first == 0
+        if not first_is_zero:
+            steps += list(np.atleast_1d(extra)) if extra is not None and np.size(extra) else []
         mode_file = mode_file if mode_file is not None else o["mode_file"]
         opt = _parse_optim(optim if optim is not None else o["optim"])
         if compute_hessian is None:
