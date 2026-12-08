@@ -525,6 +525,14 @@ it in a variable called `hess` and returns `inv(hess./(hsd*hsd'))./(hsd*hsd')`, 
 says); `replicate_dynare_bugs=True` (or `pydyn.posterior.jumping_covariance(..., replicate_dynare_bugs=True)`; `as_dynare=True` is an explicit override that never warns)
 inverts it. The warning fires when the inversion changes the matrix.
 
+<a id="dynare-bug-dsge-var-sample-size"></a>
+#### DSGE-VAR sample size (`dsge-var-sample-size`)
+
+`dsge_var_likelihood.m` takes `NumberOfObservations = dataset_.nobs`, but `makedataset` has added the `dsge_varlag` initial conditions to the dataset it hands over, while
+`var_sample_moments.m` fits the VAR on the observations after them (`FirstObservation = dataset_.dates(1)+nlag`, so `Y` has `nobs - nlag` rows of that dataset). The prior sample size
+`dsge_prior_weight*T`, the degrees of freedom and the divisor of `SIGMA_u_tilde` therefore count `nlag` observations the sums of cross products do not contain. pydyn uses the
+number of observations the VAR is fitted on; `replicate_dynare_bugs=True` adds the `dsge_varlag` initial observations.
+
 Other Dynare behaviour that pydyn reproduces on purpose, without a switch (so without a warning), is listed with the module that does it (e.g.
 `pydyn/posterior_moments.py`). One more: the pruned theoretical moments of `stoch_simul` assign into `oo_.gamma_y` cell by cell
 (`disp_th_moments_pruned_state_space.m`), so cells a previous `stoch_simul` left beyond the ones they set survive (`pydyn/results_oo.py`).

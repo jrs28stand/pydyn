@@ -38,7 +38,9 @@ def ref(v):
 @pytest.mark.parametrize("v", [0, 1, 2])
 def test_posterior_kernel_matches_dynare(load, v):
     r = ref(v)
-    est = estimation.Estimation(load(v))
+    m = load(v)
+    m._replicate_dynare_bugs = True                 # Dynare's sample size (dsge-var-sample-size)
+    est = estimation.Estimation(m)
     assert est.names == r["names"].split(";")
     for k in range(r["X"].shape[1]):
         lp = est.log_posterior(r["X"][:, k])
@@ -61,7 +63,9 @@ def test_posterior_mode_matches_dynare(load):
     """csminwel (mode_compute=4 from the .mod file) reaches Dynare's mode: measured 1.9e-8 in the objective
     (convergence criterion 1e-7) and 3e-5 in the parameters."""
     r = ref(1)
-    est = estimation.Estimation(load(1))
+    m = load(1)
+    m._replicate_dynare_bugs = True
+    est = estimation.Estimation(m)
     mode = est.mode()
     assert abs(est.log_posterior(mode.x) - r["logpost_mode"]) < 1e-7
     assert np.max(np.abs(mode.x - r["xmode"])) < 1e-4
@@ -69,6 +73,7 @@ def test_posterior_mode_matches_dynare(load):
 
 def test_refusals(load):
     m = load(0)
+    m._replicate_dynare_bugs = False
     with pytest.raises(ValueError, match="presample"):
         estimation.Estimation(m, presample=2).log_likelihood(estimation.Estimation(m).x0)
     est = estimation.Estimation(m, first_obs=2)
@@ -76,3 +81,28 @@ def test_refusals(load):
         est.log_likelihood(est.x0)
     with pytest.raises(NotImplementedError, match="per-observation"):
         estimation.Estimation(m).log_likelihood_contributions(est.x0)
+
+
+def test_sample_size_registry_modes(load):
+    """dsge-var-sample-size: the sample size is the number of observations the VAR is fitted on (default); replicate_dynare_bugs adds
+    the dsge_varlag initial conditions as dataset_.nobs does. One warning each; the likelihoods differ."""
+    import warnings
+    r = ref(0)
+    m = load(0)
+    x = r["X"][:, 0]
+    out = {}
+    try:
+        for rep in (False, True):
+            m._replicate_dynare_bugs = rep
+            m._dynare_bug_seen = set()
+            est = estimation.Estimation(m)
+            with warnings.catch_warnings(record=True) as w:
+                warnings.simplefilter("always")
+                out[rep] = est.log_posterior(x)
+            ws = [y for y in w if "dsge-var-sample-size" in str(y.message)]
+            assert len(ws) == 1 and ("REPRODUCING" in str(ws[0].message)) == rep
+            assert est.last_dsge_var["nobs"] == est.nobs + (int(est.options["dsge_varlag"]) if rep else 0)
+    finally:
+        m._replicate_dynare_bugs = False
+    np.testing.assert_allclose(-out[True], r["fval"][0], rtol=1e-12)
+    assert abs(out[False] - out[True]) > 1e-6

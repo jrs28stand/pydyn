@@ -2304,7 +2304,11 @@ class Estimation:
         lam = dsge_var.weight_value(self.model, self.model_params(theta))
         n = len(self.varobs)
         k = n * nlag + 1
-        TT = self.nobs + nlag
+        TT = self.nobs
+        # dsge_var_likelihood.m: NumberOfObservations = dataset_.nobs, which makedataset has increased by the dsge_varlag initial
+        # conditions although var_sample_moments fits the VAR on the observations after them (Y has nobs rows)
+        if dynare_bug("dsge-var-sample-size", getattr(self.model, "_replicate_dynare_bugs", False), self.model):
+            TT = self.nobs + nlag
         if lam < (k + n) / TT:
             raise _Rejected("dsge_prior_weight is below (number of VAR parameters + observables) / T (info 51)",
                             51, abs(TT * lam - (k + n)))

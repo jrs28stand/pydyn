@@ -129,6 +129,8 @@ _LIST = [
     _b("mcmc-jumping-covariance-file",
        "set_mcmc_jumping_covariance treats the matrix 'jumping_covariance' of a file as a Hessian and inverts it, although the manual "
        "says the file holds the covariance matrix", "pydyn.posterior.jumping_covariance(..., replicate_dynare_bugs=True)"),
+    _b("dsge-var-sample-size",
+       "DSGE-VAR counts the dsge_varlag initial conditions in the sample size T, although the VAR is fitted on the observations after them"),
 ]
 BUGS = {b.id: b for b in _LIST}
 
