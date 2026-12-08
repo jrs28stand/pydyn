@@ -126,6 +126,9 @@ _LIST = [
     _b("check-calibrated-covariances-no-correlation",
        "check_for_calibrated_covariances looks for the calibrated shock covariances only when a shock correlation is estimated, so "
        "with only standard deviations estimated the covariances not set by a corr statement are dropped"),
+    _b("mcmc-jumping-covariance-file",
+       "set_mcmc_jumping_covariance treats the matrix 'jumping_covariance' of a file as a Hessian and inverts it, although the manual "
+       "says the file holds the covariance matrix", "pydyn.posterior.jumping_covariance(..., replicate_dynare_bugs=True)"),
 ]
 BUGS = {b.id: b for b in _LIST}
 

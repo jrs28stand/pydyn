@@ -517,6 +517,14 @@ estimated, `set_all_parameters.m` therefore rebuilds `Sigma_e` from the standard
 the covariances that were calibrated another way (`var e, u = 0.06;`). pydyn keeps their value; `replicate_dynare_bugs=True` drops them. The warning fires only when such a
 covariance exists.
 
+<a id="dynare-bug-mcmc-jumping-covariance-file"></a>
+#### `mcmc_jumping_covariance` file (`mcmc-jumping-covariance-file`)
+
+The manual says that `mcmc_jumping_covariance = FILENAME` loads "an arbitrary user-specified covariance matrix" saved as `jumping_covariance`. `set_mcmc_jumping_covariance.m` stores
+it in a variable called `hess` and returns `inv(hess./(hsd*hsd'))./(hsd*hsd')`, the inverse, as the covariance of the proposal. pydyn uses the matrix as the covariance (as the manual
+says); `replicate_dynare_bugs=True` (or `pydyn.posterior.jumping_covariance(..., replicate_dynare_bugs=True)`; `as_dynare=True` is an explicit override that never warns)
+inverts it. The warning fires when the inversion changes the matrix.
+
 Other Dynare behaviour that pydyn reproduces on purpose, without a switch (so without a warning), is listed with the module that does it (e.g.
 `pydyn/posterior_moments.py`). One more: the pruned theoretical moments of `stoch_simul` assign into `oo_.gamma_y` cell by cell
 (`disp_th_moments_pruned_state_space.m`), so cells a previous `stoch_simul` left beyond the ones they set survive (`pydyn/results_oo.py`).

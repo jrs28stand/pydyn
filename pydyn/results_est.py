@@ -828,8 +828,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         kw = {}
         kind = est.options.get("mcmc_jumping_covariance")
         if isinstance(kind, str) and kind not in ("hessian", "prior_variance", "identity_matrix"):
-            # set_mcmc_jumping_covariance.m: the matrix of the user's file is a Hessian (Dynare inverts it)
-            kw["cov"] = _post.jumping_covariance(est, kind, as_dynare=True)
+            # set_mcmc_jumping_covariance.m: the matrix of the user's file is a Hessian (Dynare inverts it; pydyn only with replicate_dynare_bugs)
+            kw["cov"] = _post.jumping_covariance(est, kind, replicate_dynare_bugs=getattr(self.model, "_replicate_dynare_bugs", False),
+                                                 run=self.model)
         smc = est.options["posterior_sampling_method"] in ("hssmc", "dsmh")
         if smc:
             mc = est.sample(mode=mode, rng="octave", seed=int(seed), **kw)
