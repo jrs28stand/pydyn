@@ -942,7 +942,7 @@ def sparse_mldivide(A, b):
     ``dpttrf``/``dpbtrf`` of a symmetric one with a positive diagonal, then LU if that fails).  Returns ``None`` for the others
     (the caller's UMFPACK stand-in) and where a factorisation reports a zero pivot."""
     from scipy import sparse as _sp
-    A = _sp.csc_matrix(A)
+    A = _sp.csc_matrix(A, copy=True)       # (eliminate_zeros prunes in place: not the caller's matrix)
     A.eliminate_zeros()
     A.sort_indices()
     n = A.shape[0]

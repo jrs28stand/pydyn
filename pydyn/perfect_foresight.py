@@ -1147,7 +1147,10 @@ def _solve_peeled(A, b):
 
 def _lu_solve(A, b):
     """A \\ b with a sparse LU factorisation (singletons first, as UMFPACK does: see _solve_peeled); non-finite values
-    (singular matrix) are returned as such."""
+    (singular matrix) are returned as such. A matrix or right-hand side that is not finite is not handed to SuperLU (it corrupts
+    the heap on NaN input)."""
+    if not (np.all(np.isfinite(A.data)) and np.all(np.isfinite(b))):
+        return np.full(b.shape, np.nan)
     try:
         with np.errstate(all="ignore"):
             return _solve_peeled(A, b)
@@ -1172,6 +1175,9 @@ def _backslash(A, b):
     factorises A + delta I (delta = 1e-10 max|A|) and refines the solution against A (measured on the
     singular Jacobian of Dynare's Irreversible_investment test: the same solution as Octave's to 3e-15),
     falling back to a least-squares solve (LAPACK gelsy up to 6000 unknowns, LSQR above)."""
+    A = sparse.csc_matrix(A)
+    if not (np.all(np.isfinite(A.data)) and np.all(np.isfinite(b))):
+        return np.full(np.shape(b), np.nan)
     try:
         with np.errstate(all="ignore"):
             x = splu(A.tocsc(), permc_spec=LU_ORDERING).solve(b)
