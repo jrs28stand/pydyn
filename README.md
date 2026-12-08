@@ -570,6 +570,15 @@ warning fires at every use of the stratified method.
 `auxiliary_particle_filter.m` computes `z = sum(PredictionError.*(H\PredictionError),1)`, a squared Mahalanobis distance, and then uses `(z.^2)./ddl` in the Student-t density
 of the first-stage weights: the distance enters to the fourth power. pydyn uses `z/ddl`; `replicate_dynare_bugs=True` reproduces Dynare.
 
+<a id="dynare-bug-dynare-solve-block-columns"></a>
+#### `dynare_solve` blocks of a structurally singular system (`dynare-solve-block-columns`)
+
+With `solve_algo=2` or `4` (the default), `dynare_solve.m` decomposes the Jacobian with `[j1,j2,r,s] = dmperm(fjac)` and solves the blocks from the last to the first; for block `i` it computes
+`blockcolumns = s(i+1)-s(i)` but then passes `j1(j)` and `j2(j)` with `j = r(i):r(i+1)-1`: the columns of the block are `j2(s(i):s(i+1)-1)`. The two agree when every block is square. When
+the static Jacobian is structurally singular (a continuum of steady states, e.g. a unit root whose static equation is `0 = 0`) the leading block has more columns than rows, so Dynare's solver runs on its
+first columns only and the blocks after it get columns shifted by the difference (the steady state then stays at the initial value of some variables, or Dynare fails). pydyn selects each block's own columns;
+`replicate_dynare_bugs=True` reproduces Dynare. The warning fires when a non-square block is solved.
+
 Other Dynare behaviour that pydyn reproduces on purpose, without a switch (so without a warning), is listed with the module that does it (e.g.
 `pydyn/posterior_moments.py`). One more: the pruned theoretical moments of `stoch_simul` assign into `oo_.gamma_y` cell by cell
 (`disp_th_moments_pruned_state_space.m`), so cells a previous `stoch_simul` left beyond the ones they set survive (`pydyn/results_oo.py`).

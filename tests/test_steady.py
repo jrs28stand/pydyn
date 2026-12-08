@@ -219,6 +219,7 @@ def test_unit_root_steady_state_is_dynares_point_of_the_continuum(tmp_path):
     from pathlib import Path
     r = loadmat(Path(__file__).resolve().parent.parent / "reference" / "clean_ur_ss.mat", squeeze_me=True)
     m = _ref_model(tmp_path, "ur_ss")
+    m._replicate_dynare_bugs = True                                       # dynare-solve-block-columns
     ys, _ = pydyn.steady_state(m)
     assert ys[2] == 40.0                                                  # untouched, as in Dynare
     np.testing.assert_allclose(ys, r["ys"], rtol=1e-12, atol=1e-14)
@@ -239,5 +240,27 @@ def test_unit_root_steady_state_fails_where_dynare_fails(tmp_path):
     r = loadmat(Path(__file__).resolve().parent.parent / "reference" / "clean_ur_ss.mat", squeeze_me=True)
     assert int(r["fail_failed"]) == 1
     m = _ref_model(tmp_path, "ur_ss_fail")
+    m._replicate_dynare_bugs = True                                       # dynare-solve-block-columns
     with pytest.raises(S.SteadyStateError, match="structurally singular"):
         pydyn.steady_state(m)
+
+
+def test_dynare_solve_block_columns_registry_modes(tmp_path):
+    """dynare-solve-block-columns: with a structurally singular Jacobian Dynare gives the blocks after the leading one shifted columns
+    (replicate_dynare_bugs); pydyn selects each block's own columns by default. One warning each; the points differ."""
+    import warnings
+    out = {}
+    for rep in (False, True):
+        m = _ref_model(tmp_path, "ur_ss")
+        m._replicate_dynare_bugs = rep
+        m._dynare_bug_seen = set()
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            try:
+                out[rep] = pydyn.steady_state(m)[0]
+            except S.SteadyStateError:
+                out[rep] = None
+        ws = [x for x in w if "dynare-solve-block-columns" in str(x.message)]
+        assert len(ws) == 1 and ("REPRODUCING" in str(ws[0].message)) == rep, (rep, len(ws))
+    assert out[True] is not None and out[True][2] == 40.0
+    assert out[False] is None or not np.array_equal(out[False], out[True])

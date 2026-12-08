@@ -145,6 +145,9 @@ _LIST = [
        "products of the uniforms and nearly all particles get index 1"),
     _b("particle-apf-student-weights",
        "auxiliary_particle_filter: the first-stage Student-t weights use z.^2 where z is already a squared Mahalanobis distance"),
+    _b("dynare-solve-block-columns",
+       "dynare_solve with solve_algo 2 or 4 selects the columns of a Dulmage-Mendelsohn block with the row indices of the block "
+       "(j2(j) instead of j2(s(i):s(i+1)-1)): on a structurally singular system the blocks after the first get shifted columns"),
 ]
 BUGS = {b.id: b for b in _LIST}
 

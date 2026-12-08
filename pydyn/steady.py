@@ -588,7 +588,8 @@ def _numerical(model, y0, x, params, tol, maxit, solve_algo=None, tolx=None):
             return model.static_resid(y, x, params), model.static_jac(y, x, params)
         ys, err, restarted = dynare_solve(fun, y0, tol, _EPS ** (2 / 3) if tolx is None else float(tolx),
                                           50 if maxit is None else int(maxit), int(solve_algo),
-                                          stream=getattr(model, "_dynare_stream", None))
+                                          stream=getattr(model, "_dynare_stream", None),
+                                          replicate_dynare_bugs=bool(getattr(model, "_replicate_dynare_bugs", False)), run=model)
         if restarted and getattr(model, "_dynare_stream", None) is not None:
             pass                                          # the draws are Dynare's (the run's Octave stream)
         elif restarted:
@@ -675,7 +676,8 @@ def _singular_default(model, y0, x, params, tol, maxit, tolx):
     def fun(y):
         return model.static_resid(y, x, params), model.static_jac(y, x, params)
     ys, err, _ = dynare_solve(fun, y0, tol, _EPS ** (2 / 3) if tolx is None else float(tolx),
-                              50 if maxit is None else int(maxit), DYNARE_SOLVE_ALGO, randomize=False)
+                              50 if maxit is None else int(maxit), DYNARE_SOLVE_ALGO, randomize=False,
+                              replicate_dynare_bugs=bool(getattr(model, "_replicate_dynare_bugs", False)), run=model)
     if err:
         raise SteadyStateError(
             "steady state not found: the static model's Jacobian is structurally singular (a continuum of steady "
@@ -1555,13 +1557,12 @@ def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=
             # solve_algo=2 is solve_algo=4 with solve1.m (Newton with a line search) in place of trust_region.m
             solver = ((lambda f_, x_, j1_, j2_: _solve1(f_, x_, tolf, tolx, maxit, j1_, j2_)) if solve_algo == 2 else
                       (lambda f_, x_, j1_, j2_: _trust_region(f_, x_, j1_, j2_, tolf, tolx, maxit, factor)))
-            # [j1, j2, r, s] = dmperm(fjac), blocks from the last to the first. As in dynare_solve.m
-            # the indices j = r(i):r(i+1)-1 select the rows j1(j) AND the columns j2(j), although
-            # the columns of block i are j2(s(i):s(i+1)-1): when the Jacobian is structurally
-            # singular (a continuum of steady states, e.g. a unit root whose static equation is 0 = 0)
-            # the leading block has more columns than rows, so its trust region runs on its first
-            # r(2)-1 columns only and the other blocks get columns shifted by the difference. pydyn
-            # does the same, so that it stops where Dynare does (or fails where it fails).
+            # [j1, j2, r, s] = dmperm(fjac), blocks from the last to the first. dynare_solve.m selects the rows j1(j) AND the
+            # columns j2(j) with j = r(i):r(i+1)-1, although the columns of block i are j2(s(i):s(i+1)-1)
+            # ('dynare-solve-block-columns' in the README, section "Dynare bugs pydyn corrects"): when the Jacobian is structurally
+            # singular (a continuum of steady states, e.g. a unit root whose static equation is 0 = 0) the leading block has
+            # more columns than rows, so Dynare's trust region runs on its first r(2)-1 columns only and the other blocks get
+            # columns shifted by the difference. pydyn selects the block's own columns; ``replicate_dynare_bugs`` runs Dynare's.
             j1, j2, r, s = dmperm(fjac != 0)
             err = False
             for i in range(len(r) - 2, -1, -1):
@@ -1572,7 +1573,10 @@ def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=
                         err = False
                         continue
                 if blockcolumns >= blocklength:
-                    x, err, _ = solver(fun, x, j1[j], j2[j])
+                    cols = j2[j]
+                    if blockcolumns != blocklength and not dynare_bug("dynare-solve-block-columns", replicate_dynare_bugs, run):
+                        cols = j2[s[i]:s[i + 1]]
+                    x, err, _ = solver(fun, x, j1[j], cols)
                 else:                                                # "non-square block" error
                     err = True
                 if err:
