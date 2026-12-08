@@ -556,7 +556,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     theta = mode.x
                 elif int(mc_) != 0 or mode_file:
                     # dynare_estimation_init.m: check_mode_file sets xparam1 (the optimiser's start) from the mode file
-                    x_start = est.load_mode(mode_file)[0] if (mode_file and int(mc_) != 0) else None
+                    x_start = est.load_mode(mode_file, partial=True)[0] if (mode_file and int(mc_) != 0) else None
                     mode = est.mode(mode_compute=int(mc_), rng=self.rng, x0=x_start)
                     theta = mode.x
                     if int(mc_) != 0:                    # dynare_estimation_1.m saves <fname>/Output/<fname>_mode.mat

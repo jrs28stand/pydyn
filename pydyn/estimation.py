@@ -3209,11 +3209,20 @@ class Estimation:
             data["hh"] = np.asarray(mode.hessian, float)
         np.savez(path, **data)
 
-    def load_mode(self, path):
+    def load_mode(self, path, partial=False):
         """Mode and Hessian (or None) from an ``.npz`` file written by :meth:`save_mode` or from a
         Dynare mode file (``<model>/Output/<model>_mode.mat``, also ``_mh_mode.mat``). The file is
         looked up as given, with ``.npz`` or ``.mat`` appended, and next to the ``.mod`` file.
-        Parameters are matched by name."""
+        Parameters are matched by name.  ``partial`` (check_mode_file.m with ``mode_compute`` > 0): a file for another
+        list of parameters gives the values of the parameters it has, the others keep their initial values (Dynare's
+        error where it has none of them)."""
+        if partial:
+            try:
+                return self.load_mode(path)
+            except EstimationError as exc:
+                if "no such" in str(exc) or "no xparam1" in str(exc):
+                    raise
+            return self._load_mode_partial(path)
         base = self.model.json_dir.parents[2] if hasattr(self.model, "json_dir") else Path(".")
         cands = [Path(path)] + [Path(str(path) + ext) for ext in (".npz", ".mat")]
         cands += [base / c for c in cands if not c.is_absolute()]
@@ -3243,6 +3252,34 @@ class Estimation:
             x = x[k]
             hh = None if hh is None else hh[np.ix_(k, k)]
         return x, hh
+
+    def _load_mode_partial(self, path):
+        base = self.model.json_dir.parents[2] if hasattr(self.model, "json_dir") else Path(".")
+        cands = [Path(path)] + [Path(str(path) + ext) for ext in (".npz", ".mat")]
+        cands += [base / c for c in cands if not c.is_absolute()]
+        found = next(c for c in cands if c.is_file())
+        if found.suffix.lower() == ".npz":
+            with np.load(found, allow_pickle=False) as z:
+                data = {k: z[k] for k in z.files}
+        else:
+            from scipy.io import loadmat
+            data = loadmat(found, squeeze_me=True)
+        xf = np.atleast_1d(np.asarray(data["xparam1"], float)).ravel()
+        names = [str(v).strip() for v in np.atleast_1d(data["parameter_names"])] if "parameter_names" in data else None
+        if names is None:
+            raise EstimationError(f"mode_file {found}: {xf.size} parameters in the file, {self.n} are estimated")
+        x = np.array(self.x0, float)
+        hit = False
+        for mine in (self.dynare_names(), self.names):
+            for i, v in enumerate(mine):
+                if v in names:
+                    x[i] = xf[names.index(v)]
+                    hit = True
+            if hit:
+                break
+        if not hit:
+            raise EstimationError("Please remove the 'mode_file' option.")
+        return x, None
 
     # ------------------------------------------------------------------ Metropolis-Hastings
     def jscale(self, mh_jscale=None):
