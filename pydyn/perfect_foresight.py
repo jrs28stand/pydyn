@@ -64,6 +64,9 @@ from scipy import optimize, sparse
 from scipy.sparse.linalg import splu
 
 from . import options as _opt
+from . import blocks as _blk
+from . import block_decomposed as _bd
+from . import bytecode as _bc
 from . import dates as _dates
 from .expr import NAMESPACE
 from .steady import (static_residuals, DYNARE_SOLVE_ALGO, DYNARE_TOLF, PORTED_SOLVE_ALGOS, dynare_solve, fill_auxiliary,
@@ -1848,6 +1851,21 @@ class _Sim:
         if cp is not None and algo not in (0, 1, 2, 3, 6, 7, 8, 9, 10):
             raise ValueError("perfect_foresight_controlled_paths or shock_paths+exogenize is only available with stack_solve_algo "
                              "option equal to 0, 1, 2, 3, 6, 7, 8, 9, 10")
+        block = _bc.uses_block(m)
+        if block:
+            for name, on in (("linear_approximation", linear), ("endogenous_terminal_period", o["endogenous_terminal_period"])):
+                if on:
+                    raise ValueError(f"perfect_foresight_solver: option {name} is not available with the block option")
+            if cp is not None:
+                raise ValueError("perfect_foresight_controlled_paths or shock_paths+exogenize is not available with the block option")
+            if algo in _bd.SUPPORTED and self.mcp is None and not o["lmmcp.status"]:
+                self.solver = "block decomposed (stack_solve_algo=%d)" % algo
+                try:
+                    return self._block_decomposed(endo, exo, ss, periods, algo)
+                except _blk.BlockComplexError as exc:
+                    _opt.warn_once(m, "solve_block_decomposed_problem: a block function computes a complex number (" + str(exc) +
+                                   "); Dynare goes on with complex values, which pydyn's interpreter of MATLAB does not have. The "
+                                   "model is solved with pydyn's stacked Newton method instead", stacklevel=4)
         if (linear or o["endogenous_terminal_period"]) and not (has_lag and has_lead):
             name = "linear_approximation" if linear else "endogenous_terminal_period"
             raise ValueError(f"option {name} is not available with purely backward, purely forward or static models")
@@ -1877,6 +1895,25 @@ class _Sim:
             return _sim1_linear(m, problem, endo, exo, periods, ss, xss, self.params, o, nocheck, cp)
         self.solver = "stacked Newton"
         return _sim1(m, problem, endo, exo, periods, o, self.log, cp)
+
+    def _block_decomposed(self, endo, exo, ss, periods, algo, bytecode=False):
+        """solve_block_decomposed_problem.m (``options_.block``: every ``stack_solve_algo`` without the bytecode option, 1 and 6 with
+        it).  The error of the result is the largest error of the blocks, as in Dynare.  Returns (endo, success, maxerror,
+        iterations, exo)."""
+        m, o = self.model, self.o
+        bm = _blk.block_model(m, time_recursive=False)
+        if bm.time_recursive:
+            raise ValueError("Internal error: can't perform stacked perfect foresight simulation with time-recursive block "
+                             "decomposition")
+        info = m.info
+        oo = dict(o)
+        oo["stack_solve_algo"] = algo
+        oo["verbosity"] = getattr(self, "verbose", 0)
+        y, ok, err, status = _bd.solve_block_decomposed_problem(
+            bm, np.ascontiguousarray(np.asarray(endo, float).T), np.asarray(exo, float), self.params, ss, oo, periods,
+            int(info["maximum_lag"]), int(info["maximum_lead"]), model=m, bytecode=bytecode, log=self.log)
+        self.block_status = status
+        return np.ascontiguousarray(y.T), bool(ok), err, None, exo
 
     def _lbj(self, problem, endo, exo, ss, periods, cp, bytecode=False):
         """sim1_lbj.m (stack_solve_algo = 1 and 6): the model's own functions, or the bytecode MEX file's ``evaluate`` with
@@ -1929,6 +1966,9 @@ class _Sim:
             raise ValueError("Internal error: can't perform stacked perfect foresight simulation with time-recursive block "
                              "decomposition")
         bc.refuse_unsupported(o_algo, block=block)
+        if o_algo in (1, 6) and block:
+            self.solver = "block decomposed (stack_solve_algo=%d) with the bytecode evaluations" % o_algo
+            return self._block_decomposed(endo, exo, ss, periods, o_algo, bytecode=True)
         if o_algo in (1, 6) and not block:
             self.solver = "LBJ (stack_solve_algo=%d) with the bytecode evaluations" % o_algo
             return self._lbj(None, endo, exo, ss, periods, None, bytecode=True)

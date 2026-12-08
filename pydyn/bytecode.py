@@ -176,10 +176,6 @@ def refuse_unsupported(stack_solve_algo=None, solve_algo=None, static=False, blo
         raise BytecodeError(f"stack_solve_algo={a} with the bytecode option is GMRES/BiCGStab with an incomplete LU "
                             "preconditioner, which the bytecode MEX file runs with MATLAB's ilu, gmres and bicgstab; "
                             "pydyn has no such callbacks and does not substitute another solver")
-    if a in (1, 6) and block:
-        raise BytecodeError(f"stack_solve_algo={a} with block and the bytecode option is Dynare's solve_block_decomposed_problem.m "
-                            "(block by block, with the MEX file's evaluations); that MATLAB code is not ported to pydyn and "
-                            "pydyn does not substitute another solver")
     if a in (8, 9, 10):
         raise ValueError(f"perfect_foresight_solver: bytecode is not compatible with stack_solve_algo={a}")
 
@@ -242,6 +238,25 @@ def evaluate_period(model, y3n, x3n, params, steady_state, preprocessor=None):
         raise BytecodeError(f"bytecode evaluate failed: {e}") from None
     loc = out[1][0] if isinstance(out[1], list) else out[1]
     return np.asarray(out[0], float).reshape(-1), np.asarray(loc["g1"], float)
+
+
+def evaluate_block_dynamic(model, block_number, ypath, xpath, params, steady_state, T, preprocessor=None):
+    """The ``bytecode_wrapper`` of solve_block_decomposed_problem.m: ``[r, g1, ypath, T] = bytecode('evaluate', 'dynamic',
+    'block_decomposed', 'block=<k>', M_, options_, ypath, xpath, params, ys, 1, true, T)`` for one period of block ``k`` (1-based);
+    ``ypath`` is ``endo_nbr x 3``, ``xpath`` ``3 x exo_nbr`` and ``T`` the period's temporary terms."""
+    require()
+    fname = model_dir(model, preprocessor)
+    o = _options(stack_solve_algo=0, solve_algo=4, tolf=1e-5, maxit=50, markowitz=DEFAULT_MARKOWITZ,
+                 minimal_solving_periods=DEFAULT_MINIMAL_SOLVING_PERIODS, verbosity=0)
+    try:
+        out = _call(model, 4, ["evaluate", "dynamic", "block_decomposed", f"block={int(block_number)}", _M(model, fname), o,
+                               np.asarray(ypath, float), np.asarray(xpath, float), np.asarray(params, float).reshape(-1, 1),
+                               np.asarray(steady_state, float).reshape(-1, 1), 1.0, True,
+                               np.asarray(T, float).reshape(-1, 1)])
+    except BytecodeFailure as e:
+        raise BytecodeError(f"bytecode evaluate failed: {e}") from None
+    return (np.asarray(out[0], float).reshape(-1), np.asarray(out[1], float), np.asarray(out[2], float),
+            np.asarray(out[3], float).reshape(-1))
 
 
 def residuals(model, endo, exo, params, steady_state, periods, preprocessor=None):
