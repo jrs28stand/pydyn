@@ -171,3 +171,28 @@ def test_power_is_the_c_library_s():
     d = np.load(DATA / "octave_pow_inputs.npz")
     assert np.array_equal(np.asarray(power(d["x"], d["p"])).ravel(), d["v"])
     assert all(power(np.float64(x), np.float64(p)) == v for x, p, v in zip(d["x"][:300], d["p"][:300], d["v"][:300]))
+
+
+# ------------------------------------------------------------------------------------ markowitz / minimal_solving_periods
+OPT = np.load(DATA / "bytecode_options_octave.npz")
+
+
+@pytest.mark.parametrize("block,key,opts", [
+    (1, "blk_d", ""), (1, "blk_m2", "markowitz=20,"), (1, "blk_mp", "markowitz=3, minimal_solving_periods=5,"),
+    (1, "blk_p2", "minimal_solving_periods=18,"),
+    (0, "noblk_d", ""), (0, "noblk_m1", "markowitz=0.0001,"), (0, "noblk_m2", "markowitz=20,"),
+    (0, "noblk_p1", "minimal_solving_periods=1,")])
+@needs_exact
+@needs_bytecode
+def test_bytecode_markowitz_and_minimal_solving_periods_equal_octave(tmp_path, octave_mode, block, key, opts):
+    """Dynare 7.2 under Octave: for ls2003 with the bytecode option none of these values changes a single bit of the path (they are
+    options of the MEX file's own solvers, which are not the ones that run here); pydyn forwards them and reproduces the path."""
+    txt = (DATA / "block_ls2003.mod").read_text().replace("perfect_foresight_solver(no_homotopy,",
+                                                           f"perfect_foresight_solver(no_homotopy, {opts}")
+    d = tmp_path / "ls_opt"
+    d.mkdir()
+    (d / "body.mod").write_text(txt)
+    head = (f'@#define block = {block}\n@#define bytecode = 1\n@#define use_dll = 0\n@#define solve_algo = 2\n'
+            f'@#define stack_solve_algo = 0\n@#define preconditioner = ""\n@#include "body.mod"\n')
+    r, w = run(tmp_path, "ls_opt", [], head)
+    assert np.array_equal(endo(r), OPT[key])
