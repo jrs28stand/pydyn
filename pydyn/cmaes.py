@@ -121,6 +121,10 @@ def cmaes(fitfun, xstart, insigma, opts, rng, trace=None) -> CMAESResult:
     """``cmaes (fitfun, xstart, insigma, opts)``: ``fitfun(x)`` returns a float for a column vector; ``opts`` as returned by
     :func:`cmaes_options`; ``rng`` an :class:`pydyn.octave_rng.OctaveRandom` (its normal stream is advanced);
     ``trace(countiter, counteval, sigma, best, xmean)``, if given, is called after every generation."""
+    # cmaes.m sets its (unused) default inputs first: definput.xstart = rand(10,1) draws 10 numbers of the uniform stream,
+    # which the later uses of that stream (csminwel's cliff perturbations, simult...) continue from
+    if hasattr(rng, "rand"):
+        rng.rand((10, 1))
     xmean = np.array(xstart, float).ravel()
     N = xmean.size
     insigma = np.array(insigma, float).ravel()
