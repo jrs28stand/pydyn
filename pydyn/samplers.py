@@ -28,9 +28,12 @@ MCMC samplers (``posterior_sampler_iteration.m``)
     from the inverse Hessian there), ``'independent_metropolis_hastings'``.
 Sequential Monte Carlo (``matlab/estimation/smc``): :func:`hssmc` (Herbst and Schorfheide) and :func:`dsmh`
     (dynamic striated Metropolis-Hastings); :meth:`Estimation.sample` returns an :class:`SMCResult` for them.
-Refused: ``'dime_mcmc'`` and ``'online'`` (not ported), the options of the slice sampler that act on the initial
-    states of the endogenous variables (``draw_init_state_from_smoother``, ``draw_init_state_with_rotated_slice``:
-    pydyn does not estimate initial states) and ``maximize`` / ``maximize_using_mh_bounds``.
+Estimated initial states (``estimate_initial_states_endogenous_prior``, slice sampler only): ``draw_init_state_from_smoother`` (the
+    default with the option; :mod:`pydyn.init_states`), for one new chain started at the prior mode, without ``rotated``,
+    ``use_prior_draws``, ``slice_initialize_with_mode``, ``fast_likelihood_evaluation_for_rejection``.
+Refused: ``'dime_mcmc'`` and ``'online'`` (not ported), ``draw_init_state_with_rotated_slice`` (rotated_slice_sampler.m with
+    estimated initial states), ``draw_init_state_from_smoother`` without estimated initial states, and ``maximize`` /
+    ``maximize_using_mh_bounds``.
 
 Bounds, as Dynare 7.2 does it (verified against Dynare's chains): the posterior kernel is evaluated with the prior
 support (``prior_trunc`` applied) as bounds, but the samplers check their proposals against the bounds of the mode
@@ -57,6 +60,7 @@ from scipy import linalg
 
 from . import _parallel
 from . import reflapack as _rl
+from .dynare_bugs import dynare_bug
 from .octave_rng import NumpyRandom, OctaveRandom, dynare_chain_seeds
 
 __all__ = ["SamplerResult", "SMCResult", "sampler_options", "read_key_value_string", "sample", "slice_iteration",
@@ -499,7 +503,7 @@ def _safe(logpost, x):
 
 
 def slice_iteration(logpost, theta, lb, ub, W1, r, prior_draw_fn=None, use_prior_draws=False, last_posterior=None,
-                    log=None, init_states=None):
+                    log=None, init_states=None, replicate_bugs=False):
     """One iteration of Dynare's univariate slice sampler (``slice_sampler.m``) through every parameter in turn.
 
     ``logpost(x)`` is the log posterior kernel (``-inf`` where it is not defined), ``[lb, ub]`` the sampling box
@@ -586,19 +590,24 @@ def slice_iteration(logpost, theta, lb, ub, W1, r, prior_draw_fn=None, use_prior
                 break
             L = max(XLB, L - W)
             if neval[k] > 30:
-                if endo_init:
-                    raise NotImplementedError("slice_sampler.m (Dynare 7.2) calls set_init_state(theta0, options_, ...) without "
-                                              "ys0 in the branch that sets the left end of the interval after 30 evaluations: "
-                                              "the arguments shift and Octave stops with an error (dynare-bug "
-                                              "slice-init-state-missing-ys0)")
+                if endo_init and dynare_bug("slice-init-state-missing-ys0", replicate_bugs):
+                    raise SamplerError("slice_sampler.m (Dynare 7.2) calls set_init_state(theta0, options_, ...) without ys0 in the "
+                                       "branch that sets the left end of the interval after 30 evaluations: the arguments shift "
+                                       "and Octave stops with an error")
                 L = XLB
                 theta[k] = L
+                if endo_init:
+                    theta0[k] = L
+                    theta, icheck = init_states.set_init_state(theta0, ys0)
                 fxl = logpost(theta)
                 icount = 0
                 while (np.isinf(fxl) or np.isnan(fxl)) and icount < 300:
                     icount += 1
                     L = L + sqrt_eps
                     theta[k] = L
+                    if endo_init:
+                        theta0[k] = L
+                        theta, icheck = init_states.set_init_state(theta0, ys0)
                     fxl = logpost(theta)
         neval1 = neval[k]
         while R < XUB:
@@ -1354,7 +1363,8 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
                         x, lp, nev = rotated_slice_iteration(logpost, x, slb, sub, V1, WR, r)
                 else:
                     x, lp, nev, prior_flags[j] = slice_iteration(logpost, x, slb, sub, W1, r, pdraw, prior_flags[j], lp,
-                                                                 log, init_states=istates)
+                                                                 log, init_states=istates,
+                                                                 replicate_bugs=bool(getattr(est.model, "_replicate_dynare_bugs", False)))
                 a, ne = True, float(np.sum(nev))
             elif method == TARB:
                 x, lp, a, ne = tarb_iteration(est, x, lp, slb, sub, mlb, mub, js, opts, r, optimizer)

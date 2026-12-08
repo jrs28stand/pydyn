@@ -186,15 +186,91 @@ class InitStates:
     # ------------------------------------------------------------------ the smoother (DsgeSmoother with lik_init = 1)
     def _smoothed_initial_state(self, theta):
         """``DsgeSmoother`` with ``M_.endo_initial_state.status = false``, ``lik_init = 1``, ``smoothed_state_uncertainty``:
-        ``alphahat0`` and ``state_uncertainty0``, restricted to the states."""
+        ``alphahat0`` and ``state_uncertainty0``, restricted to the states.  In Octave mode, for complete data and a non-singular
+        forecast-error covariance, the statements of ``missing_DiffuseKalmanSmootherH1_Z.m`` with Octave's operations
+        (:meth:`_smoothed_initial_state_octave`); otherwise the smoother of :mod:`pydyn.smoother`."""
         from . import smoother
         self.n_calls["smoother"] += 1
         est = self.est
+        if _rl.exact() and not est.missing:
+            got = self._smoothed_initial_state_octave(np.asarray(theta, float))
+            if got is not None:
+                return got
         sm = smoother.smooth(est.model, estimation=est, theta=np.asarray(theta, float), lik_init=1,
                              smoothed_state_uncertainty=True, _no_init_states=True)
         a0 = np.asarray(sm.init_state, float)[self.state_var]
         V0 = np.asarray(sm.Init_State_uncertainty, float)[np.ix_(self.state_var, self.state_var)]
         return a0, V0
+
+    def _smoothed_initial_state_octave(self, theta):
+        """``DsgeSmoother.m`` (``smoother_redux``, ``lik_init = 1``, Kalman algorithm 1, no diffuse periods, no missing
+        observations) up to ``alphahat0`` and ``state_uncertainty0``: the forward recursion of
+        ``missing_DiffuseKalmanSmootherH1_Z.m`` (``P_t``, ``v_t``, ``F_t^{-1}``, ``L_t``) and its backward recursion for ``r_t`` and
+        ``N_t``, every product as Octave's ``*``.  Returns None where Dynare switches to the univariate smoother (a singular
+        ``F_t``)."""
+        from . import kalman
+        from .estimation import _ispd
+        est = self.est
+        o = est.options
+        if int(o["kalman_algo"]) not in (0, 1) or o["heteroskedastic_filter"] or getattr(est, "_trend_expr", None) is not None:
+            return None
+        Q, ys, T, R, info = self._info(theta)
+        if info:
+            return None
+        Q, Hm = est.covariances(theta)
+        P0 = kalman.lyapunov_solver(est.model, T, R, Q, o)
+        mm = T.shape[0]
+        z = np.asarray(est._mf, int)
+        pp = len(z)
+        Z = np.zeros((pp, mm))
+        Z[np.arange(pp), z] = 1.0
+        const = ys[est._obs_decl]
+        _, _, _, params = est.solve(theta)
+        Y = est._observed(const, params)
+        smpl = Y.shape[1]
+        ktol = float(o["kalman_tol"])
+        mt = _rl.mtimes
+        rr = Q.shape[0]
+        QQ = mt(mt(R, Q), R.T)                                   # QQ = R*Q*transpose(R)
+        a = np.zeros(mm)                                          # a_initial = T*zeros
+        P = P0.copy()
+        H = np.asarray(Hm, float)
+        vs, iFs, Ls = [], [], []
+        for t in range(smpl):
+            P = np.tril(P) + np.tril(P, -1).T                     # make sure P is symmetric
+            v = Y[:, t] - mt(Z, a).ravel()                        # v = Y - ZZ*a
+            F = mt(mt(Z, P), Z.T) + H                             # F = ZZ*P*ZZ' + H
+            res = kalman._forecast_error_inverse(F, ktol, True)   # sig = sqrt(diag(F)); inv(F./(sig*sig'))./(sig*sig')
+            if res is None:
+                return None
+            iF = res[1]
+            PZI = mt(mt(P, Z.T), iF)                              # P*ZZ'*iF
+            atilde = a + mt(PZI, v).ravel()
+            K = mt(T, PZI)
+            L = T - mt(K, Z)
+            P = mt(mt(T, P), L, tb=True) + QQ                     # T*P*L' + QQ
+            a = mt(T, atilde).ravel()
+            vs.append(v)
+            iFs.append(iF)
+            Ls.append(L)
+        r = np.zeros(mm)
+        N = np.zeros((mm, mm))
+        for t in range(smpl - 1, -1, -1):
+            ZiF = mt(Z, iFs[t], ta=True)                          # ZZ'*iF
+            r = mt(ZiF, vs[t]).ravel() + mt(Ls[t], r, ta=True).ravel()
+            N = mt(ZiF, Z) + mt(mt(Ls[t], N, ta=True), Ls[t])
+        r0 = mt(T, r, ta=True).ravel()                            # L0'*r(:,1)
+        alphahat0 = np.zeros(mm) + mt(P0, r0).ravel()             # a0 + P0*r0
+        N0 = mt(mt(T, N, ta=True), T)                             # L0'*N(:,:,1)*L0
+        RQ = mt(R, Q)
+        ptmp = np.block([[P0, RQ], [RQ.T, Q]])
+        ntmp = np.zeros((mm + rr, mm + rr))
+        ntmp[:mm, :mm] = N0
+        V0 = ptmp - mt(mt(ptmp, ntmp), ptmp)
+        sv, mf0 = self.state_var, self.mf0
+        a0 = np.zeros(len(sv))
+        a0[:] = alphahat0[mf0]
+        return a0, V0[:mm, :mm][np.ix_(mf0, mf0)]
 
     # ------------------------------------------------------------------ draw_init_state_from_smoother.m
     def draw(self, init, xparam1, logpost0, r):

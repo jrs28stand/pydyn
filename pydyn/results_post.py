@@ -357,6 +357,8 @@ def _dynare_parameter_name(est, name):
     if name.startswith("corr "):
         a, b = [x.strip() for x in name[5:].split(",")]
         return f"CC_{a}_{b}" if a in m.exo_names else f"CC_EOBS_{a}_{b}"
+    if name.startswith("init "):
+        return "INIT_" + name[5:]
     return name
 
 

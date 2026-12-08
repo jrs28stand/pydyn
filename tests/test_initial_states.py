@@ -105,8 +105,9 @@ def test_step4_set_init_state_equals_octave_bit_for_bit(tmp_path, octave_mode):
 def test_step4_draw_init_state_from_smoother_equals_octave(tmp_path, octave_mode):
     """draw_init_state_from_smoother.m from Octave's recorded generator states: the first call (initialisation: DsgeSmoother runs
     here too, the Pstar is for OccBin only) and eleven [false 1] / [false 5] draws.  The random numbers consumed, the number of
-    likelihood evaluations and the log posterior are Octave's; the states agree to 1e-10 relative (the smoother is numpy's:
-    its last bits differ, and set_init_state amplifies them by about 1e2)."""
+    likelihood evaluations, the log posterior and the states are Octave's, bit for bit (the smoother's alphahat0 and
+    state_uncertainty0 are computed with Octave's operations in Octave mode; numpy's smoother differs in the last bits and
+    set_init_state amplifies that by about 1e2 per draw)."""
     from pydyn import reflapack
     from pydyn.octave_rng import OctaveRandom
     if not reflapack.available():
@@ -121,8 +122,8 @@ def test_step4_draw_init_state_from_smoother_equals_octave(tmp_path, octave_mode
         assert np.array_equal(np.asarray(sn, np.uint32), ref["draw_n_out"][i].astype(np.uint32)), i
         assert nev == ref["draw_neval"][i], i
         xo = ref["draw_xparam1_out"][i]
-        assert np.max(np.abs(x - xo) / np.maximum(1, np.abs(xo))) < 1e-10, i
-        assert (np.isnan(lp) and np.isnan(ref["draw_lp_out"][i])) or abs(lp - ref["draw_lp_out"][i]) < 1e-9, i
+        assert np.array_equal(x, xo), i
+        assert (np.isnan(lp) and np.isnan(ref["draw_lp_out"][i])) or lp == ref["draw_lp_out"][i], i
 
 
 def test_step4_slice_iteration_with_initial_states_consumes_octaves_random_numbers(tmp_path, octave_mode):
@@ -133,7 +134,7 @@ def test_step4_slice_iteration_with_initial_states_consumes_octaves_random_numbe
     if not reflapack.available():
         pytest.skip("Octave mode not available")
     ref, e, ic = _step4(tmp_path)
-    lb, ub = e.prior.bounds(e.options["prior_trunc"])
+    lb, ub = ref["lb"], ref["ub"]                 # Dynare's bounds (Octave's inverse CDFs differ from scipy's by ~1e-9)
     logpost = lambda x: e.log_posterior(x, bounds=(lb, ub))
     W1 = 0.8 * (ref["ub"] - ref["lb"])
     for i in range(2):
@@ -144,7 +145,25 @@ def test_step4_slice_iteration_with_initial_states_consumes_octaves_random_numbe
         assert np.array_equal(np.asarray(su, np.uint32), ref["slice_u_out"][i].astype(np.uint32))
         assert np.array_equal(np.asarray(sn, np.uint32), ref["slice_n_out"][i].astype(np.uint32))
         assert np.array_equal(nev, ref["slice_neval"][i])
-        assert np.max(np.abs(th - ref["slice_theta_out"][i]) / np.maximum(1, np.abs(ref["slice_theta_out"][i]))) < 1e-5
+        assert np.array_equal(th, ref["slice_theta_out"][i])
+        assert fx == ref["slice_fx"][i]
+
+
+def test_step4_chain_equals_octave_bit_for_bit_with_dynares_bounds(tmp_path, octave_mode):
+    """Eight draws of the slice sampler with estimated initial states (posterior_sampler_initialization.m's draw from the global
+    stream, then slice_sampler.m): the draws and their log posterior equal the metropolis file of a Dynare 7.2 run under
+    Octave 8.4, bit for bit, when the sampler gets Dynare's bounds.  With scipy's inverse CDFs the bounds differ by ~1e-9
+    relative (the interval widths of the slice sampler), and so do the chains, as in the other slice files."""
+    from pydyn import reflapack
+    from pydyn.octave_rng import OctaveRandom
+    if not reflapack.available():
+        pytest.skip("Octave mode not available")
+    ref, e, ic = _step4(tmp_path)
+    gs = OctaveRandom(0, state_u=ref["chain_u0"].astype(np.uint32), state_n=ref["chain_n0"].astype(np.uint32))
+    mc = e.sample(replic=8, nblocks=1, rng="octave", seed=0, init_stream=gs, sampler_bounds=(ref["lb"], ref["ub"]),
+                  kernel_bounds=(ref["lb"], ref["ub"]))
+    assert np.array_equal(mc.draws[0], ref["chain_x"])
+    assert np.array_equal(mc.log_posterior[0], ref["chain_lp"])
 
 
 # ------------------------------------------------------------------------------------------------ the option is a gate
@@ -160,3 +179,42 @@ def test_models_without_the_option_are_bit_identical_to_before_the_port():
     assert set(got) == set(k for k in ref.files)
     for k in ref.files:
         assert np.array_equal(got[k], ref[k]), k
+
+
+def test_dynare_bug_slice_init_state_missing_ys0_is_registered_and_replicated():
+    """slice_sampler.m passes no ys0 to set_init_state when it sets the left end of the interval after 30 evaluations; the registry
+    and the README know it, replicate_dynare_bugs stops as Octave does, the corrected run passes ys0."""
+    from pydyn import dynare_bugs, samplers
+    assert "slice-init-state-missing-ys0" in dynare_bugs.BUGS
+
+    class IC:
+        index = np.array([1])
+        calls = []
+
+        def ys_of(self, th):
+            return np.zeros(3)
+
+        def set_init_state(self, th, ys0):
+            self.calls.append(ys0 is not None)
+            return np.array(th, float), False
+
+        def draw(self, init, th, fx, r):
+            return np.array(th, float), fx, 0
+
+    class R:
+        def rand(self, *a):
+            return 0.5
+
+    lb, ub = np.array([0.0, 1.0]), np.array([1.0, 1.0])
+    def post(x):                                  # the left end is never beaten: 30 steps out in the first parameter
+        return -x[0] * 1e12 if x[0] > 0.9 else 0.0
+    W1 = np.array([1e-6, 1.0])
+    from pydyn.dynare_bugs import DynareBugWarning
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DynareBugWarning)
+        with pytest.raises(samplers.SamplerError, match="without ys0"):
+            samplers.slice_iteration(post, np.array([0.99, 1.0]), lb, ub, W1, R(), init_states=IC(), replicate_bugs=True)
+        ic = IC()
+        samplers.slice_iteration(post, np.array([0.99, 1.0]), lb, ub, W1, R(), init_states=ic)      # corrected: ys0 passed everywhere
+        assert ic.calls and all(ic.calls)

@@ -1279,10 +1279,12 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 a, b = [x.strip() for x in name[5:].split(",")]
                 key = "shocks_corr" if a in self.model.exo_names else "measurement_errors_corr"
                 groups.setdefault(key, {})[f"{a}_{b}"] = float(v)
+            elif name.startswith("init "):                 # estimated initial states: oo_.<field>.init_state.<variable>
+                groups.setdefault("init_state", {})[name[5:]] = float(v)
             else:
                 groups.setdefault("parameters", {})[name] = float(v)
         out = R.rstruct(tag)
-        for key in ("parameters", "shocks_std", "measurement_errors_std", "shocks_corr", "measurement_errors_corr"):
+        for key in ("parameters", "shocks_std", "measurement_errors_std", "shocks_corr", "measurement_errors_corr", "init_state"):
             if key in groups:
                 g = R.rstruct(f"{tag}.{key}")
                 for k, v in groups[key].items():
@@ -1297,6 +1299,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if name.startswith("corr "):
             a, b = [x.strip() for x in name[5:].split(",")]
             return tree["shocks_corr" if a in m.exo_names else "measurement_errors_corr"][f"{a}_{b}"]
+        if name.startswith("init "):
+            return tree["init_state"][name[5:]]
         return tree["parameters"][name]
 
     def _put_param(self, tree, name, value):
@@ -1307,6 +1311,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         elif name.startswith("corr "):
             a, b = [x.strip() for x in name[5:].split(",")]
             tree["shocks_corr" if a in m.exo_names else "measurement_errors_corr"][f"{a}_{b}"] = value
+        elif name.startswith("init "):
+            tree["init_state"][name[5:]] = value
         else:
             tree["parameters"][name] = value
 

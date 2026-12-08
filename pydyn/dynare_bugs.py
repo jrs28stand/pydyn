@@ -147,6 +147,9 @@ _LIST = [
     _b("posterior-measurement-error-cholesky",
        "posterior forecasts draw correlated measurement errors as chol(H)*randn with the upper factor, whose covariance is not H",
        "pydyn.forecast.posterior_forecast(..., replicate_dynare_bugs=True)"),
+    _b("slice-init-state-missing-ys0",
+       "slice_sampler.m with estimated initial states calls set_init_state(theta0, options_, ...) without ys0 in the branch that sets "
+       "the left end of the interval after 30 evaluations: the arguments shift and Octave stops with an error"),
     _b("particle-resampling-threshold",
        "resampling=generic resamples when the effective number of particles is below resampling_threshold times the number of PERIODS "
        "of the sample, not times the number of particles (the manual)"),
