@@ -555,7 +555,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     mode = est.mode(mode_compute=self._user_minimizer(est, mc_), rng=self.rng)
                     theta = mode.x
                 elif int(mc_) != 0 or mode_file:
-                    mode = est.mode(mode_compute=int(mc_), rng=self.rng)
+                    # dynare_estimation_init.m: check_mode_file sets xparam1 (the optimiser's start) from the mode file
+                    x_start = est.load_mode(mode_file)[0] if (mode_file and int(mc_) != 0) else None
+                    mode = est.mode(mode_compute=int(mc_), rng=self.rng, x0=x_start)
                     theta = mode.x
                     if int(mc_) != 0:                    # dynare_estimation_1.m saves <fname>/Output/<fname>_mode.mat
                         self._save_mode_file(est, mode)
@@ -692,6 +694,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             if not self.opt_flag("frequentist_smoother"):
                 if h_fc > 0 and mc is None:
                     raise R.ResultsError("estimation: forecast without the classical smoother (frequentist_smoother=0)")
+                # dynare_estimation_1.m: without the classical smoother nothing recomputes oo_.dr either
+                self._partial_dr(old_dr)
             else:
                 try:
                     with warnings.catch_warnings():
