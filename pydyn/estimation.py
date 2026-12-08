@@ -1832,9 +1832,13 @@ class Estimation:
             return sol.steady_state, sol.G, sol.H, sol.params
         if self.options["loglinear"] and np.any(ys[self._loggable] < 1e-16):
             # resol.m, before stochastic_solvers: info(1) = 26, info(2) = sum(dr.ys(dr.ys<threshold).^2) (over every variable)
+            low = ys[ys < 1e-16].tolist()
             s2 = 0.0
-            for v_ in ys[ys < 1e-16].tolist():
-                s2 += v_ * v_
+            if len(low) == 1:                    # a 1x1 index result is an Octave scalar: x.^2 is then pow(x, 2)
+                s2 = low[0] ** 2
+            else:                                # an array: x.^2 is x.*x
+                for v_ in low:
+                    s2 += v_ * v_
             raise SteadyStateError("loglinear: the steady state of some variables is not strictly positive (info 26)", 26, s2)
         J = m.dynamic_jac(np.tile(ys, 3), m.exo_steady(), params, ys)
         if not np.all(np.isfinite(J)):
@@ -2379,12 +2383,12 @@ class Estimation:
         if np.any(theta < lb):
             k = theta < lb
             self.last_info, self.last_code = "below the lower bound (info 41)", 41
-            self.last_penalty = float(np.sum((lb[k] - theta[k]) ** 2))
+            self.last_penalty = _rb.sum_sq_indexed(lb[k] - theta[k])      # check_bounds_and_definiteness_estimation.m
             return -np.inf
         if np.any(theta > ub):
             k = theta > ub
             self.last_info, self.last_code = "above the upper bound (info 42)", 42
-            self.last_penalty = float(np.sum((theta[k] - ub[k]) ** 2))
+            self.last_penalty = _rb.sum_sq_indexed(theta[k] - ub[k])
             return -np.inf
         ll = self.log_likelihood(theta)
         if not np.isfinite(ll):

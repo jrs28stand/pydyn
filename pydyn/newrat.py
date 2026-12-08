@@ -27,6 +27,12 @@ __all__ = ["newrat", "mr_hessian", "mr_gstep", "estimation_objective", "default_
 _EPS = np.finfo(float).eps
 
 
+def _sum_sq(v):
+    """check_bounds_and_definiteness_estimation.m: sum((lb(k)-x(k)).^2) as Octave computes it."""
+    from .refblas import sum_sq_indexed
+    return sum_sq_indexed(v)
+
+
 def _per_obs(est):
     """The univariate filter's one density per observation (dsge_likelihood.m's DLIK) where the estimation class offers it."""
     import inspect
@@ -47,10 +53,10 @@ def estimation_objective(est, bounds=None, counter=None):
         theta = np.asarray(theta, float)
         if np.any(theta < lb):
             k = theta < lb
-            return np.inf, 41, float(np.sum((lb[k] - theta[k]) ** 2)), None
+            return np.inf, 41, _sum_sq(lb[k] - theta[k]), None
         if np.any(theta > ub):
             k = theta > ub
-            return np.inf, 42, float(np.sum((theta[k] - ub[k]) ** 2)), None
+            return np.inf, 42, _sum_sq(theta[k] - ub[k]), None
         try:
             with np.errstate(all="ignore"):
                 LIK, lik = est._minus_loglik(theta, return_lik=True, **_per_obs(est))
