@@ -63,8 +63,6 @@ __all__ = ["ReducedForm", "ParticleOptions", "NonlinearFilterError", "local_stat
 #: particle-resampling-threshold, particle-sis-generic-no-resampling, particle-stratified-resampling, particle-apf-student-weights).
 DYNARE_QUIRKS = (
     "gf and nlkf with sigma points: no resampling options are used (the nodes are deterministic: intended)",
-    "gf adds 1e-6 to every weight before normalising (a numerical safeguard against a zero total weight, possibly intended; it "
-    "biases the likelihood)",
 )
 
 
@@ -863,7 +861,10 @@ def gaussian_filter(rf: ReducedForm, Y, start, opts: ParticleOptions, rng):
         like = probability2(obs, sqrtH, measurement_equations(SP, rf))
         IW = like * prior / proposal
         SW = IW / N if da == "montecarlo" else weights2 * IW
-        SW = SW + 1e-6
+        # gaussian_filter.m line 118 adds 1e-6 to every weight, which enters the likelihood (log of the sum) and dominates it
+        # where the predictive density is small; Dynare's other zero-weight guards use 1e-99 (Dynare bug gf-weight-floor,
+        # found by JDyn's review, 8 Dec): pydyn uses 1e-99, replicate_dynare_bugs reproduces 1e-6
+        SW = SW + (1e-6 if dynare_bug("gf-weight-floor", opts.replicate_bugs) else 1e-99)
         s = np.sum(SW)
         lik[t] = np.log(s)
         SW = SW / s

@@ -349,6 +349,27 @@ line 260. With `nodecomposition`, `conditional_variance_decomposition` and a non
 Dynare 7.2 stops with "'observable_name_requested_vars' undefined" after the posterior or prior draws. pydyn computes the decomposition
 with measurement error as the other branches define it; `replicate_dynare_bugs=True` stops as Dynare does.
 
+<a id="dynare-bug-mcmc-estimated-params-bounds"></a>
+#### MCMC proposals rejected outside the `estimated_params` bounds (`mcmc-estimated-params-bounds`)
+
+The manual says the lower and upper bounds of `estimated_params` are "only effective while maximizing the posterior kernel" and have
+"no consequences for the MCMC", and `estimation/dynare_estimation_1.m` (lines 433-435) resets the bounds to the prior's support
+(`set_mcmc_prior_bounds`) before the MCMC with the comment "lb and ub must only be operational during mode-finding". But
+`check_posterior_sampler_options` stored the bounds at initialisation (`dynare_estimation_init.m` lines 277-279 and 576: the prior
+support intersected with the `estimated_params` bounds) and does not refresh them, so `posterior_sampler_iteration.m` (RWMH, TaRB,
+independent MH, the slice sampler's interval) still rejects proposals outside the `estimated_params` bounds. pydyn's samplers use the
+prior's support; `replicate_dynare_bugs=True` reproduces the intersected bounds. The warning fires only when the `estimated_params`
+bounds are narrower than the prior's support. Found in JDyn's review (8 Dec); Jacob: a bug in both ports.
+
+<a id="dynare-bug-gf-weight-floor"></a>
+#### Gaussian filter weight floor (`gf-weight-floor`)
+
+`nonlinear-filters/gaussian_filter.m` (line 118) adds `1e-6` to every weight before `lik(t) = log(sum(SampleWeights))`, so the reported
+log-likelihood is `log(sum(w) + n*1e-6)` (n nodes or particles): a systematic shift that dominates where the predictive density of the
+observations is small, making the likelihood stop depending on the data. Dynare's other zero-weight guards (`probability.m`,
+`probability3.m`, `auxiliary_particle_filter.m`) use `1e-99`, which is numerically invisible. pydyn uses `1e-99`;
+`replicate_dynare_bugs=True` reproduces `1e-6`. Found in JDyn's review (8 Dec); Jacob: a bug in both ports.
+
 <a id="dynare-bug-cycle-reduction-check"></a>
 #### `dr=cycle_reduction` residual check (`cycle-reduction-check`)
 

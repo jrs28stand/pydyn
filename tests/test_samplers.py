@@ -153,6 +153,7 @@ def test_rwmh_replays_whole_dynare_chains_from_the_seed(tmp_path):
     for f in ("post_nk.mod", "est_nk_data.m", "post_nk_mode0.mat"):
         shutil.copy(REF / f, sub)
     m = pydyn.Model(pydyn.run_preprocessor(sub / "post_nk.mod", extra_args=("-DPOST=2",)))
+    m._replicate_dynare_bugs = True              # post_nk has estimated_params bounds: Dynare's chains use them (mcmc-estimated-params-bounds)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         est = estimation.Estimation(m)
@@ -171,6 +172,7 @@ def test_rwmh_estimated_params_bounds_match_dynare(load):
     never exceeds 0.86; pydyn reproduces the chain through both code paths."""
     r = ref("smp_case8.mat")
     est = load(8)
+    est.model._replicate_dynare_bugs = True          # Dynare bug mcmc-estimated-params-bounds: reproduced for the comparison
     x2, lp, xi = chains(r)
     i = est.names.index("rhoa")
     assert x2[0, :, i].max() < 0.86 and est.ub[i] == 0.86
@@ -183,6 +185,31 @@ def test_rwmh_estimated_params_bounds_match_dynare(load):
     u = o.rand(x2.shape[1])
     mc2 = est.sample(replic=x2.shape[1], nblocks=1, mode=mode, innovations=z[None], uniforms=u[None], uniform_stream=True)
     np.testing.assert_allclose(mc2.draws, x2, rtol=0, atol=1e-12)
+
+
+def test_mcmc_estimated_params_bounds_corrected(load):
+    """Dynare bug mcmc-estimated-params-bounds: by default the sampler tests proposals against the prior's support (the manual: the
+    estimated_params bounds only act during mode-finding), so the CASE 8 chain may exceed rhoa's bound 0.86; Dynare's run never
+    does. Both modes warn."""
+    import pydyn
+    r = ref("smp_case8.mat")
+    est = load(8)
+    i = est.names.index("rhoa")
+    x2, _, _ = chains(r)
+    mode = est.mode()
+    for rep in (True, False):
+        est.model._replicate_dynare_bugs = rep
+        est.model._dynare_bug_seen = set()
+        lb, ub = (est.lb, est.ub) if rep else est.prior.bounds(est.options["prior_trunc"])
+        with pytest.warns(pydyn.DynareBugWarning, match="mcmc-estimated-params-bounds"):
+            np.testing.assert_array_equal(est.mcmc_sampler_bounds()[1], ub)
+        if not rep:
+            assert est.mcmc_sampler_bounds()[1][i] > 0.86
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                mc = est.sample(replic=x2.shape[1], nblocks=1, mode=mode, rng="octave")
+            assert mc.draws[0, :, i].max() > 0.86           # the bound no longer binds
+    est.model._replicate_dynare_bugs = False
 
 
 def test_rwmh_student_proposal_matches_dynare(load):
