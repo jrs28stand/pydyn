@@ -225,7 +225,7 @@ def model_block_options(model, preprocessor=None):
     text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
     text = re.sub(r"(//|%)[^\n]*", "", text)
     opts = set()
-    for m in re.finditer(r"\bmodel\s*\(([^)]*)\)\s*;", text):
+    for m in re.finditer(r"\bmodel(?:_options)?\s*\(([^)]*)\)\s*;", text):
         opts.update(o.strip().split("=")[0].strip().lower() for o in m.group(1).split(",") if o.strip())
     model._model_block_options = opts
     return opts

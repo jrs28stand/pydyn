@@ -91,7 +91,10 @@ class PosteriorAnalysisMixin:
         periods = int(self.opt("irf", 0) or 0) or 40
         relative = self.opt_flag("relative_irf")
         mcs = float(self.opt("mh_conf_sig", 0.9))
-        variables = list(st_vars_given) if st_vars_given else list(m.varobs)
+        # PosteriorIRF.m: varlist = options_.varlist, the result of check_list_of_variables.m in dynare_estimation.m: the list
+        # after the estimation command, or the consider_all_endogenous... selection, or (neither, with bayesian_irf asking
+        # for the variables) all original endogenous variables; with dsge_var and bayesian_irf always the observed variables
+        variables = list(m.varobs) if dvar else self._estimation_var_list({"symbol_list": list(st_vars_given or [])})
         unknown = [v for v in variables if v not in m._ie]
         if unknown:
             raise R.ResultsError(f"estimation: PosteriorIRF :: {unknown[0]} is not a declared endogenous variable!")

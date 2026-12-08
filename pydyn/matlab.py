@@ -4940,6 +4940,36 @@ def _set_shock_stderr_value(I, a, nout):
     return []
 
 
+def _print_bytecode(I, a, kind):
+    _nargs(a, 0, 0, f"print_bytecode_{kind}_model")
+    res = getattr(I, "res", None)          # the results mode: M_, options_ and oo_ are live structs
+    if res is None:
+        raise Unsupported(f"print_bytecode_{kind}_model needs the live oo_ (pydyn.dynare)", "results")
+    from . import bytecode as bc
+    model = res.model
+    if not bc.uses_bytecode(model):
+        print(f"You have to use bytecode option in model command to use print_bytecode_{kind}_model")
+        return []
+    oo = res.oo_
+
+    def vec(name):
+        v = oo.get(name) if hasattr(oo, "get") else None
+        return np.zeros(0) if v is None else np.asarray(farr(v), float).reshape(-1, order="F")
+    bc.print_model(model, kind, vec("steady_state"), np.concatenate([vec("exo_steady_state"), vec("exo_det_steady_state")]),
+                   np.asarray(farr(res.M_["params"]), float).reshape(-1, order="F"))
+    return []
+
+
+@bi("print_bytecode_static_model")
+def _print_bytecode_static(I, a, nout):
+    return _print_bytecode(I, a, "static")
+
+
+@bi("print_bytecode_dynamic_model")
+def _print_bytecode_dynamic(I, a, nout):
+    return _print_bytecode(I, a, "dynamic")
+
+
 def _map_fun(I, a, nout, who):
     """cellfun / arrayfun with a function handle or function name, the 'UniformOutput' option (an ErrorHandler is refused)."""
     a = list(a)

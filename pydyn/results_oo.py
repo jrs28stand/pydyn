@@ -386,6 +386,7 @@ class CommandsMixin:
                     dr["order"] = order
             except (BlanchardKahnError, SteadyStateError) as exc:
                 if self.opt_flag("noprint"):      # stoch_simul.m: print_info(info, options_.noprint) is silent and stoch_simul returns
+                    self.set_oo("dr", self._failed_dr(exc, qz))     # ... with oo_.dr = what resol returned
                     return
                 raise R.ResultsError(f"stoch_simul: {exc}", matlab_message=str(exc)) from None
             except KOrderError as exc:
@@ -556,6 +557,56 @@ class CommandsMixin:
                 fh.write(np.ascontiguousarray(np.asarray(y, "<f8").T).tobytes(order="F"))
         led.record(path)
 
+    def set_state_space_dr(self):
+        """``oo_.dr = set_state_space(oo_.dr, M_)``: adds ``order_var`` and ``inv_order_var`` to the current ``oo_.dr``."""
+        R = _R()
+        m = self.model
+        order_var, _, _ = dr_ordering(m.lead_lag_incidence)
+        order_var = np.asarray(order_var, int)
+        inv = np.empty(m.n_endo, int)
+        inv[order_var] = np.arange(m.n_endo)
+        old = self.oo_.get("dr")
+        dr = R.rstruct("oo_.dr")
+        if isinstance(old, Struct):
+            dr.update(old)
+        dr["order_var"] = R.col(order_var + 1)
+        dr["inv_order_var"] = R.row(inv + 1)
+        self.set_oo("dr", dr)
+
+    def _failed_dr(self, exc, qz):
+        """``oo_.dr`` after a failed solution (``info(1) ~= 0``), as ``resol`` returns it to ``stoch_simul``: ``set_state_space``'s
+        ``inv_order_var`` and ``order_var``, then, if the steady state was evaluated and the first-order solver ran, what
+        ``stochastic_solvers.m`` / ``dyn_first_order_solver.m`` had stored when they returned the error code: ``ys``,
+        ``ghx = []``, ``ghu = []``, ``state_var`` and, once the QZ decomposition was done, ``eigval``, ``sdim``, ``edim``
+        (a purely backward model: also ``ghx``, ``ghu``, ``full_rank``).  Fields of failures pydyn does not carry the
+        partial state of (steady-state failure, loglinear models) are left out."""
+        R = _R()
+        m = self.model
+        n = m.n_endo
+        order_var, _, _ = dr_ordering(m.lead_lag_incidence)
+        order_var = np.asarray(order_var, int)
+        inv = np.empty(n, int)
+        inv[order_var] = np.arange(n)
+        D = R.rstruct("oo_.dr")
+        D["inv_order_var"] = R.row(inv + 1)
+        D["order_var"] = R.col(order_var + 1)
+        part = getattr(exc, "partial", None)
+        if part is None or self.opt_flag("loglinear"):
+            return D
+        D["ys"] = R.col(np.asarray(part["ys"], float))
+        backward = "ghx" in part
+        D["ghx"] = R.mat(np.asarray(part["ghx"], float)) if backward else R.mat(np.zeros((0, 0)))
+        D["ghu"] = R.mat(np.asarray(part["ghu"], float)) if backward else R.mat(np.zeros((0, 0)))
+        D["state_var"] = R.row(np.asarray(part["state_var"], int) + 1)
+        if "eigval" in part:
+            D["eigval"] = R.col(self._eigval(part["eigval"]), True)
+        if "full_rank" in part:
+            D["full_rank"] = _F(part["full_rank"])
+        for k in ("sdim", "edim"):
+            if k in part:
+                D[k] = _F(part[k])
+        return D
+
     def _make_dr(self, sol, dr, order, qz, ys=None):
         R = _R()
         m = self.model
@@ -646,12 +697,13 @@ class CommandsMixin:
         except ValueError as exc:                  # var_exo_det not implemented for purely forward/backward models
             raise R.ResultsError(f"stoch_simul: {exc}") from None
         L = int(x["exo_det_length"])
-        out = {"exo_det_length": _F(L), "ghud": Cell([R.mat(a) for a in x["ghud"]], (L, 1))}
-        if order == 2 and L > 0:
-            out["ghxud"] = Cell([R.mat(a) for a in x["ghxud"]], (L, 1))
+        Lc = len(x["ghud"])                       # max(L, 1): Dynare's ghud{1} = ... grows an empty cell(0, 1)
+        out = {"exo_det_length": _F(L), "ghud": Cell([R.mat(a) for a in x["ghud"]], (Lc, 1))}
+        if order == 2:
+            out["ghxud"] = Cell([R.mat(a) for a in x["ghxud"]], (Lc, 1))
             out["ghudud"] = Cell([R.mat(x["ghudud"][(j, i)]) if (j, i) in x["ghudud"] else np.zeros((0, 0))
-                                  for i in range(L) for j in range(L)], (L, L))
-            out["ghuud"] = Cell([R.mat(a) for a in x["ghuud"]], (1, L))
+                                  for i in range(Lc) for j in range(Lc)], (Lc, Lc))
+            out["ghuud"] = Cell([R.mat(a) for a in x["ghuud"]], (1, Lc))
         return out
 
     def _dr_fuu(self, dr, sol):

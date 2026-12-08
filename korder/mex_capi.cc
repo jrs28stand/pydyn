@@ -17,6 +17,7 @@
    Python side serialises the calls (pydyn.korder holds a lock).  mexErrMsgTxt throws a C++ exception that the entry
    point pydyn_mex_call catches (the Fortran objects are compiled with -fexceptions so that it unwinds through them):
    the error message is then the one Dynare's MEX file gives. */
+#include <algorithm>
 #include <cstdarg>
 #include <cstddef>
 #include <cstdio>
@@ -49,7 +50,8 @@ struct Arr
   std::vector<bool> dummy;
   std::vector<unsigned char> l; // logicals (mxLogical is a C bool: one byte)
   std::vector<std::string> fnames;
-  std::vector<Arr*> fvals;
+  std::vector<Arr*> fvals; // element-major: fvals[element * fnames.size() + field]
+  size_t nel {1};          // number of elements of a struct array (1 for the 1x1 structs)
   std::vector<Arr*> cells;
   std::string s;
 };
@@ -99,7 +101,7 @@ A(const void* p)
 size_t
 numel(const Arr* a)
 {
-  return a->cls == STRUCT ? 1 : a->m * a->n;
+  return a->cls == STRUCT ? a->nel : a->m * a->n;
 }
 } // namespace
 
@@ -232,12 +234,120 @@ extern "C"
     unsupported("mxSetField (unknown field)");
   }
   int mxGetNumberOfFields(const void* p) { return static_cast<int>(A(p)->fnames.size()); }
+  void*
+  mxCreateStructArray_interleaved(size_t ndim, const size_t* dims, int nfields, const char** fieldnames)
+  {
+    size_t n {1};
+    for (size_t i {0}; i < ndim; i++)
+      n *= dims[i];
+    Arr* a = make(STRUCT, ndim > 0 ? dims[0] : 1, n / (ndim > 0 && dims[0] > 0 ? dims[0] : 1));
+    a->nel = n;
+    for (int i {0}; i < nfields; i++)
+      a->fnames.emplace_back(fieldnames[i]);
+    a->fvals.assign(n * a->fnames.size(), nullptr);
+    return a;
+  }
+  int
+  mxGetFieldNumber(const void* p, const char* name)
+  {
+    Arr* a = A(p);
+    if (a->cls != STRUCT)
+      return -1;
+    for (size_t i {0}; i < a->fnames.size(); i++)
+      if (a->fnames[i] == name)
+        return static_cast<int>(i);
+    return -1;
+  }
+  void*
+  mxGetFieldByNumber(const void* p, size_t index, int field)
+  {
+    Arr* a = A(p);
+    if (a->cls != STRUCT || field < 0 || static_cast<size_t>(field) >= a->fnames.size() || index >= a->nel)
+      return nullptr;
+    return a->fvals[index * a->fnames.size() + field];
+  }
+  void
+  mxSetFieldByNumber(void* p, size_t index, int field, void* value)
+  {
+    Arr* a = A(p);
+    if (a->cls != STRUCT || field < 0 || static_cast<size_t>(field) >= a->fnames.size() || index >= a->nel)
+      unsupported("mxSetFieldByNumber (bad index)");
+    a->fvals[index * a->fnames.size() + field] = A(value);
+  }
+  int
+  mxAddField(void* p, const char* name)
+  {
+    Arr* a = A(p);
+    if (a->cls != STRUCT)
+      return -1;
+    int f = mxGetFieldNumber(p, name);
+    if (f >= 0)
+      return f;
+    size_t nf = a->fnames.size();
+    std::vector<Arr*> nv((nf + 1) * a->nel, nullptr);
+    for (size_t e {0}; e < a->nel; e++)
+      for (size_t i {0}; i < nf; i++)
+        nv[e * (nf + 1) + i] = a->fvals[e * nf + i];
+    a->fvals = std::move(nv);
+    a->fnames.emplace_back(name);
+    return static_cast<int>(nf);
+  }
+  void* mxMalloc(size_t n) { return std::malloc(n ? n : 1); }
+  void* mxCalloc(size_t n, size_t size) { return std::calloc(n ? n : 1, size ? size : 1); }
+  void* mxRealloc(void* p, size_t n) { return std::realloc(p, n ? n : 1); }
+  int
+  mxGetString(const void* p, char* buf, size_t buflen)
+  {
+    const std::string& s = A(p)->s;
+    if (buflen == 0)
+      return 1;
+    size_t k = std::min(s.size(), buflen - 1);
+    std::memcpy(buf, s.data(), k);
+    buf[k] = 0;
+    return k < s.size() ? 1 : 0;
+  }
+  void mexWarnMsgTxt(const char* msg) { printed += std::string {"Warning: "} + msg + "\n"; }
+  int mexEvalString(const char*) { return 0; }
+  int
+  pydyn_mexPrintf(const char* fmt, ...)
+  {
+    va_list ap, ap2;
+    va_start(ap, fmt);
+    va_copy(ap2, ap);
+    int n = std::vsnprintf(nullptr, 0, fmt, ap);
+    va_end(ap);
+    if (n > 0)
+      {
+        std::string buf(static_cast<size_t>(n) + 1, '\0');
+        std::vsnprintf(buf.data(), buf.size(), fmt, ap2);
+        buf.resize(static_cast<size_t>(n));
+        printed += buf;
+      }
+    va_end(ap2);
+    return n;
+  }
   void* mxCreateCellMatrix(size_t m, size_t n) { return make(CELL, m, n); }
   bool mxIsCell(const void* p) { return A(p)->cls == CELL; }
   void* mxGetCell(const void* p, size_t i) { return A(p)->cells.at(i); }
   void mxSetCell(void* p, size_t i, void* v) { A(p)->cells.at(i) = A(v); }
   void mxDestroyArray(void*) {} // arrays live until pydyn_mx_reset()
-  void* mxDuplicateArray(const void*) { unsupported("mxDuplicateArray"); }
+  void*
+  mxDuplicateArray(const void* p)
+  {
+    const Arr* a = A(p);
+    Arr* b = make(a->cls, a->m, a->n);
+    // the payload is copied; the arrays that cells and struct fields point to are shared (nothing modifies them)
+    b->dims[0] = a->dims[0];
+    b->dims[1] = a->dims[1];
+    b->d = a->d;
+    b->l = a->l;
+    b->fnames = a->fnames;
+    b->fvals = a->fvals;
+    b->nel = a->nel;
+    b->cells = a->cells;
+    b->s = a->s;
+    return b;
+  }
   void*
   mxArrayToString(const void* p)
   {
@@ -247,13 +357,51 @@ extern "C"
     return out;
   }
   void mxFree(void* p) { std::free(p); }
-  int mexCallMATLAB(int, void**, int, void**, const char*) { unsupported("mexCallMATLAB"); }
+  void dgesvd_(const char*, const char*, const int*, const int*, double*, const int*, double*, double*, const int*, double*,
+               const int*, double*, const int*, int*);
+  /* The one MATLAB function bytecode's own code asks for that does not need MATLAB's iterative solvers: svd of a square
+     matrix with three outputs ([U, S, V] = svd(A), in Singular_display).  Any other function (ilu, gmres, bicgstab, the
+     user's external functions) is refused: mexErrMsgTxt's exception reaches pydyn_mex_call. */
+  int
+  mexCallMATLAB(int nlhs, void** plhs, int nrhs, void** prhs, const char* name)
+  {
+    if (std::string {name} == "svd" && nrhs == 1 && nlhs == 3 && A(prhs[0])->cls == DOUBLE)
+      {
+        Arr* in = A(prhs[0]);
+        int m = static_cast<int>(in->m), n = static_cast<int>(in->n), k = std::min(m, n);
+        std::vector<double> a = in->d;
+        Arr* U = make(DOUBLE, m, m);
+        Arr* S = make(DOUBLE, m, n);
+        Arr* V = make(DOUBLE, n, n);
+        std::vector<double> s(k), vt(static_cast<size_t>(n) * n);
+        int lwork = -1, info = 0;
+        double wq;
+        dgesvd_("A", "A", &m, &n, a.data(), &m, s.data(), U->d.data(), &m, vt.data(), &n, &wq, &lwork, &info);
+        std::vector<double> work(static_cast<size_t>(wq) + 1);
+        lwork = static_cast<int>(work.size());
+        dgesvd_("A", "A", &m, &n, a.data(), &m, s.data(), U->d.data(), &m, vt.data(), &n, work.data(), &lwork, &info);
+        if (info != 0)
+          return 1;
+        for (int i = 0; i < k; i++)
+          S->d[static_cast<size_t>(i) * m + i] = s[i];
+        for (int i = 0; i < n; i++)
+          for (int j = 0; j < n; j++)
+            V->d[static_cast<size_t>(j) * n + i] = vt[static_cast<size_t>(i) * n + j];
+        plhs[0] = U;
+        plhs[1] = S;
+        plhs[2] = V;
+        return 0;
+      }
+    throw MexError(std::string {"pydyn: MATLAB function "} + name + " (called by Dynare's MEX code) is not available outside MATLAB/Octave");
+  }
   void* mexCallMATLABWithTrap(int, void**, int, void**, const char*) { unsupported("mexCallMATLABWithTrap"); }
   [[noreturn]] void mexErrMsgTxt(const char* msg) { throw MexError(msg); }
   [[noreturn]] void mexErrMsgIdAndTxt(const char*, const char* msg) { throw MexError(msg); }
   void mexPrintf(const char* msg) { printed += msg; }
 
   /* ---- the Fortran MEX entry points, renamed by build.sh ---- */
+  /* the bytecode MEX file (Dynare's mex/sources/bytecode), when build.sh could build it (SuiteSparse's UMFPACK) */
+  void pydyn_mex_bytecode(int, void**, int, const void**) __attribute__((weak));
   void pydyn_mex_k_order_simul(int, void**, int, const void**);
   void pydyn_mex_k_order_mean(int, void**, int, const void**);
   void pydyn_mex_folded_to_unfolded_dr(int, void**, int, const void**);
@@ -281,6 +429,9 @@ extern "C"
   {
     return mxCreateLogicalScalar_interleaved(v != 0);
   }
+  void* pydyn_mx_string(const char* s) { return mxCreateString(s); }
+  void* pydyn_mx_cell(int m, int n) { return make(CELL, m, n); }
+  void pydyn_mx_cell_set(void* c, int i, void* v) { A(c)->cells.at(i) = A(v); }
   void*
   pydyn_mx_struct()
   {
@@ -311,6 +462,14 @@ extern "C"
   int pydyn_mx_nfields(const void* p) { return static_cast<int>(A(p)->fnames.size()); }
   const char* pydyn_mx_fieldname(const void* p, int i) { return A(p)->fnames.at(i).c_str(); }
   void* pydyn_mx_fieldvalue(const void* p, int i) { return A(p)->fvals.at(i); }
+  /* struct arrays (bytecode's evaluate output: one element per block) */
+  size_t pydyn_mx_nel(const void* p) { return numel(A(p)); }
+  void*
+  pydyn_mx_fieldvalue_at(const void* p, size_t element, int field)
+  {
+    const Arr* a = A(p);
+    return a->fvals.at(element * a->fnames.size() + field);
+  }
   const char* pydyn_mx_printed() { return printed.c_str(); }
 
   /* Calls the MEX file ``name`` with nrhs inputs; plhs receives nlhs outputs.  Returns 0, or 1 with Dynare's error
@@ -324,11 +483,12 @@ extern "C"
         {"k_order_mean", pydyn_mex_k_order_mean},
         {"folded_to_unfolded_dr", pydyn_mex_folded_to_unfolded_dr},
         {"local_state_space_iteration_k", pydyn_mex_local_state_space_iteration_k},
-        {"local_state_space_iteration_3", pydyn_mex_local_state_space_iteration_3}};
+        {"local_state_space_iteration_3", pydyn_mex_local_state_space_iteration_3},
+        {"bytecode", pydyn_mex_bytecode}};
     auto it = table.find(name);
-    if (it == table.end())
+    if (it == table.end() || !it->second)
       {
-        std::snprintf(err, errlen, "unknown MEX file %s", name);
+        std::snprintf(err, errlen, "unknown MEX file %s (the bytecode MEX file is built by korder/build.sh when SuiteSparse is installed)", name);
         return 1;
       }
     for (int i {0}; i < nlhs; i++)

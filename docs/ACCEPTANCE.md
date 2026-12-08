@@ -19,10 +19,10 @@ How to read the counts. `match` means every field Dynare stored was compared and
 
 | verdict | files |
 |---|---|
-| match | 591 |
-| partial | 27 |
+| match | 600 |
+| partial | 19 |
 | refused | 1 |
-| wrong | 9 |
+| wrong | 8 |
 | port-error | 0 |
 | compare-error | 0 |
 | dynare-failed | 60 |
@@ -49,7 +49,7 @@ How to read the counts. `match` means every field Dynare stored was compared and
 | dates | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 2 |
 | decision_rules | 16 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 16 |
 | deprecated | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 2 |
-| deterministic_simulations | 68 | 0 | 0 | 4 | 0 | 0 | 2 | 2 | 0 | 76 |
+| deterministic_simulations | 69 | 0 | 0 | 3 | 0 | 0 | 2 | 2 | 0 | 76 |
 | differentiate_forward_vars | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 | discretionary_policy | 5 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 6 |
 | dsge-var | 1 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 |
@@ -58,13 +58,13 @@ How to read the counts. `match` means every field Dynare stored was compared and
 | ep | 13 | 0 | 0 | 0 | 0 | 0 | 1 | 3 | 0 | 17 |
 | epilogue | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 | equation_tags | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 |
-| estimation | 22 | 8 | 1 | 0 | 0 | 0 | 11 | 10 | 1 | 53 |
+| estimation | 24 | 6 | 1 | 0 | 0 | 0 | 11 | 10 | 1 | 53 |
 | examples | 13 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 15 |
 | exogenous-observed-variables | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 | expectations | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 4 |
 | external_function | 10 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 10 |
 | filter_step_ahead | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 |
-| forecast | 6 | 3 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 10 |
+| forecast | 9 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 10 |
 | fs2000 | 6 | 1 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 8 |
 | gradient | 5 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 5 |
 | gsa | 1 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 3 |
@@ -93,7 +93,7 @@ How to read the counts. `match` means every field Dynare stored was compared and
 | optimizers | 12 | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 | 15 |
 | pac | 46 | 0 | 0 | 0 | 0 | 0 | 17 | 0 | 0 | 63 |
 | parallel | 6 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 6 |
-| particle | 10 | 2 | 0 | 0 | 0 | 0 | 1 | 2 | 0 | 15 |
+| particle | 12 | 0 | 0 | 0 | 0 | 0 | 1 | 2 | 0 | 15 |
 | partitioning | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 | preprocessor_checks | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 3 | 0 | 6 |
 | prior_posterior_function | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
@@ -105,7 +105,7 @@ How to read the counts. `match` means every field Dynare stored was compared and
 | steady_state_operator | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 4 |
 | stochastic-backward-models | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 |
 | stochastic_purely_forward | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 2 |
-| stochastic_simulations | 14 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 15 |
+| stochastic_simulations | 15 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 15 |
 | trend-component-and-var-models | 25 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 25 |
 | trend_var | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 2 |
 | var-expectations | 22 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 23 |
@@ -309,7 +309,7 @@ Reason: Dynare's online particle estimation (posterior_sampling_method='online',
 - particle/dsge_base_Liu_West [ok]
 
 
-## Wrong results (9 files)
+## Wrong results (8 files)
 
 Each mismatch names the tolerance class it was judged by.
 
@@ -317,12 +317,11 @@ Each mismatch names the tolerance class it was judged by.
 |---|---|---|
 | analytic_derivatives/fs2000_analytic_derivation | `dr.ys` max abs diff 1.44e+00 [class det, rtol 1e-08]; `dr.ghx` max abs diff 3.07e-01 [class det, rtol 1e-08]; `dr.ghu` max abs diff 1.39e+00 [class det, rtol 1e-08]; `dr.eigval` max abs diff 4.94e-03 [class det, rtol 1e-08]; `dr.gx` max abs diff 3.07e-01 [class det, rtol 1e-08]; `dr.Gy` max abs diff 3.07e-01 [class det, rtol 1e-08]; `steady_state` max abs d | pydyn: analytic score in numpy's operation order (accepted): traced (8 Dec): the objective is bit-equal to Octave's; the analytic gradient differs from the first call by up to 5e-15 relative because the parameter derivatives (get_perturbation_params_derivs.m, the Kalman score) are computed in numpy's operation order, not Octave's (fs2000_3: DT/DOm differ in 161 and 249 of 324 entries). Arithmetic, not logic; accepted by Jacob (8 Dec) rather than an Octave-exact port of the ~1,600-line derivatives code; same code path, not traced separately |
 | analytic_derivatives/fs2000_analytic_derivation_diag_H | `dr.ys` max abs diff 1.44e+00 [class det+optimiser-end-point-inherited, rtol 3e-06]; `dr.ghx` max abs diff 3.07e-01 [class det+optimiser-end-point-inherited, rtol 3e-06]; `dr.ghu` max abs diff 1.39e+00 [class det+optimiser-end-point-inherited, rtol 3e-06]; `dr.eigval` max abs diff 4.94e-03 [class det+optimiser-end-point-inherited, rtol 3e-06]; `dr.gx` max ab | pydyn: analytic score in numpy's operation order (accepted): traced (8 Dec): the objective is bit-equal to Octave's; the analytic gradient differs from the first call by up to 5e-15 relative because the parameter derivatives (get_perturbation_params_derivs.m, the Kalman score) are computed in numpy's operation order, not Octave's (fs2000_3: DT/DOm differ in 161 and 249 of 324 entries). Arithmetic, not logic; accepted by Jacob (8 Dec) rather than an Octave-exact port of the ~1,600-line derivatives code; same code path, not traced separately |
-| deterministic_simulations/homotopy_linearization_condpaths | `endo_simul` max abs diff 2.18e+01 [class pf, rtol 1e-06]; `steady_state` max abs diff 2.05e+01 [class ss, rtol 1e-05] | Dynare quirk (chaotic homotopy path; sparse LU last bits): Chaotic homotopy path, traced against Octave 8.4 (perfect_foresight_solver.m instrumented, pydyn's homotopy loop traced): the 31 iterations of the homotopy loop (share, steady-state success, Newton success, residual to 1e-7 relative) are the same in both programs. Iterations 1-3 (failed endval steady state) are bit-identical; the first successful Newton solve (iteration 6) differs by 1.5e-13 (Octave's sparse \ is UMFPACK, pydyn's SuperLU: different pivot order, so different last bits), the difference grows with the path (1e-12 at iteration 14, 5e-9 at iteration 30 where the path has reached 2.4e5) and at the last iteration (share 0.7, endogenous variables of order 8.5e5, residual 1e-10) a 5e-9 input difference becomes 15 (2e-5 relative). The extrapolation to share 1 and the linearisation fallback then amplify it to the differences in endo_simul and steady_state. A bit-exact result would need a port of UMFPACK's LU (symbolic ordering, scaling, pivoting); not done. |
-| deterministic_simulations/homotopy_marglinearization_condpaths | `endo_simul` max abs diff 4.74e+02 [class pf, rtol 1e-06]; `steady_state` max abs diff 4.45e+02 [class ss, rtol 1e-05] | Dynare quirk (chaotic homotopy path; sparse LU last bits): Chaotic homotopy path, traced against Octave 8.4 (perfect_foresight_solver.m instrumented, pydyn's homotopy loop traced): the 31 iterations of the homotopy loop (share, steady-state success, Newton success, residual to 1e-7 relative) are the same in both programs. Iterations 1-3 (failed endval steady state) are bit-identical; the first successful Newton solve (iteration 6) differs by 1.5e-13 (Octave's sparse \ is UMFPACK, pydyn's SuperLU: different pivot order, so different last bits), the difference grows with the path (1e-12 at iteration 14, 5e-9 at iteration 30 where the path has reached 2.4e5) and at the last iteration (share 0.7, endogenous variables of order 8.5e5, residual 1e-10) a 5e-9 input difference becomes 15 (2e-5 relative). The extrapolation to share 1 and the linearisation fallback then amplify it to the differences in endo_simul and steady_state. A bit-exact result would need a port of UMFPACK's LU (symbolic ordering, scaling, pivoting); not done. |
-| deterministic_simulations/pfwee_homotopy_linearization_condpaths | `endo_simul` max abs diff 9.13e+01 [class pf, rtol 1e-06]; `steady_state` max abs diff 1.08e+01 [class ss, rtol 1e-05] | Dynare quirk (chaotic homotopy path): Chaotic homotopy path, traced against Octave 8.4 (perfect_foresight_solver.m instrumented, pydyn's homotopy loop traced): the 31 iterations of the homotopy loop (share, steady-state success, Newton success, residual to 1e-7 relative) are the same in both programs. Iterations 1-3 (failed endval steady state) are bit-identical; the first successful Newton solve (iteration 6) differs by 1.5e-13 (Octave's sparse \ is UMFPACK, pydyn's SuperLU: different pivot order, so different last bits), the difference grows with the path (1e-12 at iteration 14, 5e-9 at iteration 30 where the path has reached 2.4e5) and at the last iteration (share 0.7, endogenous variables of order 8.5e5, residual 1e-10) a 5e-9 input difference becomes 15 (2e-5 relative). The extrapolation to share 1 and the linearisation fallback then amplify it to the differences in endo_simul and steady_state. A bit-exact result would need a port of UMFPACK's LU (symbolic ordering, scaling, pivoting); not done. (Traced for homotopy_linearization_condpaths and homotopy_marglinearization_condpaths, whose first 31 iterations are the same computation; the pfwee file shares the solver and the model.) |
-| deterministic_simulations/rbc_det5 | `endo_simul` max abs diff 5.33e-05 [class pf, rtol 1e-06] | pydyn: bytecode block Newton not ported: traced (8 Dec): Dynare solves this model(bytecode, block) file with the bytecode interpreter's block Newton (Interpreter.cc); pydyn uses the stacked Newton. Both stop below dynatol.f = 1e-5 (residual 6.9e-6 vs 5.7e-6) along different iterates, so endo_simul differs by 5.3e-5. A logic difference: closing it needs a port of the bytecode block solver |
+| deterministic_simulations/homotopy_linearization_condpaths | `endo_simul` max abs diff 2.18e+01 [class pf, rtol 1e-06]; `steady_state` max abs diff 2.05e+01 [class ss, rtol 1e-05] | Octave's sparse LU/QR last bits (accepted): traced (8 Dec): the first divergence is in Octave's sparse solver (UMFPACK LU; SPQR for ramsey_ex_aux's 11x10 sparse A\y), which pydyn's SuperLU/dense LAPACK cannot reproduce bit for bit: 1.5e-13 at the first successful Newton step of the condpaths homotopy (then amplified by ill-conditioning), 2 ulp in ramsey_ex_aux's multipliers. Accepted by Jacob (8 Dec) without porting. Earlier note: Chaotic homotopy path, traced against Octave 8.4 (perfect_foresight_solver.m instrumented, pydyn's homotopy loop traced): the 31 iterations of the homotopy loop (share, steady-state success, Newton success, residual to 1e-7 relative) are the same in both programs. Iterations 1-3 (failed endval steady state) are bit-identical; the first successful Newton solve (iteration 6) differs by 1.5e-13 (Octave's sparse \ is UMFPACK, pydyn's SuperLU: different pivot order, so different last bits), the difference grows with the path (1e-12 at iteration 14, 5e-9 at iteration 30 where the path has reached 2.4e5) and at the last iteration (share 0.7, endogenous variables of order 8.5e5, residual 1e-10) a 5e-9 input difference becomes 15 (2e-5 relative). The extrapolation to share 1 and the linearisation fallback then amplify it to the differences in endo_simul and steady_state. A bit-exact result would need a port of UMFPACK's LU (symbolic ordering, scaling, pivoting); not done. |
+| deterministic_simulations/homotopy_marglinearization_condpaths | `endo_simul` max abs diff 4.74e+02 [class pf, rtol 1e-06]; `steady_state` max abs diff 4.45e+02 [class ss, rtol 1e-05] | Octave's sparse LU/QR last bits (accepted): traced (8 Dec): the first divergence is in Octave's sparse solver (UMFPACK LU; SPQR for ramsey_ex_aux's 11x10 sparse A\y), which pydyn's SuperLU/dense LAPACK cannot reproduce bit for bit: 1.5e-13 at the first successful Newton step of the condpaths homotopy (then amplified by ill-conditioning), 2 ulp in ramsey_ex_aux's multipliers. Accepted by Jacob (8 Dec) without porting. Earlier note: Chaotic homotopy path, traced against Octave 8.4 (perfect_foresight_solver.m instrumented, pydyn's homotopy loop traced): the 31 iterations of the homotopy loop (share, steady-state success, Newton success, residual to 1e-7 relative) are the same in both programs. Iterations 1-3 (failed endval steady state) are bit-identical; the first successful Newton solve (iteration 6) differs by 1.5e-13 (Octave's sparse \ is UMFPACK, pydyn's SuperLU: different pivot order, so different last bits), the difference grows with the path (1e-12 at iteration 14, 5e-9 at iteration 30 where the path has reached 2.4e5) and at the last iteration (share 0.7, endogenous variables of order 8.5e5, residual 1e-10) a 5e-9 input difference becomes 15 (2e-5 relative). The extrapolation to share 1 and the linearisation fallback then amplify it to the differences in endo_simul and steady_state. A bit-exact result would need a port of UMFPACK's LU (symbolic ordering, scaling, pivoting); not done. |
+| deterministic_simulations/pfwee_homotopy_linearization_condpaths | `endo_simul` max abs diff 9.13e+01 [class pf, rtol 1e-06]; `steady_state` max abs diff 1.08e+01 [class ss, rtol 1e-05] | Octave's sparse LU/QR last bits (accepted): traced (8 Dec): the first divergence is in Octave's sparse solver (UMFPACK LU; SPQR for ramsey_ex_aux's 11x10 sparse A\y), which pydyn's SuperLU/dense LAPACK cannot reproduce bit for bit: 1.5e-13 at the first successful Newton step of the condpaths homotopy (then amplified by ill-conditioning), 2 ulp in ramsey_ex_aux's multipliers. Accepted by Jacob (8 Dec) without porting. Earlier note: Chaotic homotopy path, traced against Octave 8.4 (perfect_foresight_solver.m instrumented, pydyn's homotopy loop traced): the 31 iterations of the homotopy loop (share, steady-state success, Newton success, residual to 1e-7 relative) are the same in both programs. Iterations 1-3 (failed endval steady state) are bit-identical; the first successful Newton solve (iteration 6) differs by 1.5e-13 (Octave's sparse \ is UMFPACK, pydyn's SuperLU: different pivot order, so different last bits), the difference grows with the path (1e-12 at iteration 14, 5e-9 at iteration 30 where the path has reached 2.4e5) and at the last iteration (share 0.7, endogenous variables of order 8.5e5, residual 1e-10) a 5e-9 input difference becomes 15 (2e-5 relative). The extrapolation to share 1 and the linearisation fallback then amplify it to the differences in endo_simul and steady_state. A bit-exact result would need a port of UMFPACK's LU (symbolic ordering, scaling, pivoting); not done. (Traced for homotopy_linearization_condpaths and homotopy_marglinearization_condpaths, whose first 31 iterations are the same computation; the pfwee file shares the solver and the model.) |
 | optimal_policy/OSR/osr_objective_correctness_anal_deriv | `dr.ghx` max abs diff 2.02e-06 [class det, rtol 1e-08]; `dr.ghu` max abs diff 1.78e-05 [class det, rtol 1e-08]; `dr.gx` max abs diff 3.12e-07 [class det, rtol 1e-08]; `dr.Gy` max abs diff 3.12e-07 [class det, rtol 1e-08]; `gamma_y` {1}: max abs diff 2.33e-04 [class det, rtol 1e-08]; `var` max abs diff 2.33e-04 [class det, rtol 1e-08]; `variance_decomposition | pydyn: analytic score in numpy's operation order (accepted): traced (8 Dec): the objective is bit-equal to Octave's; the analytic gradient differs from the first call by up to 5e-15 relative because the parameter derivatives (get_perturbation_params_derivs.m, the Kalman score) are computed in numpy's operation order, not Octave's (fs2000_3: DT/DOm differ in 161 and 249 of 324 entries). Arithmetic, not logic; accepted by Jacob (8 Dec) rather than an Octave-exact port of the ~1,600-line derivatives code |
-| optimal_policy/Ramsey/ramsey_ex_aux | `skewness` max abs diff 7.90e-06 [class det, rtol 1e-08]; `kurtosis` max abs diff 1.12e-07 [class det, rtol 1e-08]; `autocorr` {1}: max abs diff 6.76e-08 [class det, rtol 1e-08] | Dynare quirk (sparse QR last bits): Traced against Octave (csolve.m and dyn_ramsey_static.m instrumented): find_c's csolve is now a port of csolve.m and its iterations are bit-identical to Octave's (x and sum|f| at every iteration). The outer csolve over the instrument r starts from f(r=1) = 3fbde710a6089cf6 in Octave and ...cf8 in pydyn: the multipliers come from -A\y with A an 11x10 SPARSE matrix, which Octave solves by sparse QR (SPQR), pydyn by dense LAPACK; the two least-squares solutions differ by 2 ulp. The outer iterations then stop at the same iteration (2) at points that differ by 4e-13, so dr.ghx, ghu, gx, Gy now match; the remaining differences are the skewness, kurtosis and autocorr of pai, whose variance is 1.2e-19 (rounding noise of a constant). A bit-exact result needs a port of SPQR; not done. |
+| optimal_policy/Ramsey/ramsey_ex_aux | `skewness` max abs diff 7.90e-06 [class det, rtol 1e-08]; `kurtosis` max abs diff 1.12e-07 [class det, rtol 1e-08]; `autocorr` {1}: max abs diff 6.76e-08 [class det, rtol 1e-08] | Octave's sparse LU/QR last bits (accepted): traced (8 Dec): the first divergence is in Octave's sparse solver (UMFPACK LU; SPQR for ramsey_ex_aux's 11x10 sparse A\y), which pydyn's SuperLU/dense LAPACK cannot reproduce bit for bit: 1.5e-13 at the first successful Newton step of the condpaths homotopy (then amplified by ill-conditioning), 2 ulp in ramsey_ex_aux's multipliers. Accepted by Jacob (8 Dec) without porting. Earlier note: Traced against Octave (csolve.m and dyn_ramsey_static.m instrumented): find_c's csolve is now a port of csolve.m and its iterations are bit-identical to Octave's (x and sum|f| at every iteration). The outer csolve over the instrument r starts from f(r=1) = 3fbde710a6089cf6 in Octave and ...cf8 in pydyn: the multipliers come from -A\y with A an 11x10 SPARSE matrix, which Octave solves by sparse QR (SPQR), pydyn by dense LAPACK; the two least-squares solutions differ by 2 ulp. The outer iterations then stop at the same iteration (2) at points that differ by 4e-13, so dr.ghx, ghu, gx, Gy now match; the remaining differences are the skewness, kurtosis and autocorr of pai, whose variance is 1.2e-19 (rounding noise of a constant). A bit-exact result needs a port of SPQR; not done. |
 | optimizers/fs2000_3 | `dr.ys` max abs diff 3.13e+00 [class det, rtol 1e-08]; `dr.ghx` max abs diff 3.19e-01 [class det, rtol 1e-08]; `dr.ghu` max abs diff 3.13e+00 [class det, rtol 1e-08]; `dr.eigval` max abs diff 9.10e-02 [class det, rtol 1e-08]; `dr.gx` max abs diff 1.43e-01 [class det, rtol 1e-08]; `dr.Gy` max abs diff 1.43e-01 [class det, rtol 1e-08]; `posterior.optimization. | pydyn: analytic score in numpy's operation order (accepted): traced (8 Dec): the objective is bit-equal to Octave's; the analytic gradient differs from the first call by up to 5e-15 relative because the parameter derivatives (get_perturbation_params_derivs.m, the Kalman score) are computed in numpy's operation order, not Octave's (fs2000_3: DT/DOm differ in 161 and 249 of 324 entries). Arithmetic, not logic; accepted by Jacob (8 Dec) rather than an Octave-exact port of the ~1,600-line derivatives code |
 
 ## Port errors (0 files)
@@ -334,7 +333,7 @@ Each mismatch names the tolerance class it was judged by.
 ## Fields the comparator did not compare (0 fields)
 
 
-## Relaxed passes (1 fields in 1 files, plus 7 perfect-foresight paths in 5 files)
+## Relaxed passes (1 fields in 1 files, plus 5 perfect-foresight paths in 3 files)
 
 Counted as match, but only within the tolerance shown: class `ss` (numerically solved steady state, 1e-5), `*+steady-state-inherited` (downstream of a steady state off by more than 1e-8, rule 2), `pf` (perfect-foresight paths between 1e-8 and 1e-6, listed only as a count).
 
@@ -346,27 +345,22 @@ One row per file and class; `rtol used` is the largest tolerance applied in that
 
 ## Skipped fields by reason (random-number dependent fields count here for a port that does not replay Octave's generator)
 
-- 2334 fields: evaluated at a different optimiser end point
+- 2350 fields: evaluated at a different optimiser end point
 - 564 fields: MCMC output from a different optimiser end point
 - 50 fields: computed at a posterior mean that differs by 7.8e-08 relative
 - 26 fields: computed at a posterior mean that differs by 1.3e-08 relative
 
 ## Commonest refusal / not-produced reasons
 
-- 5 files: not produced: oo_.dr
-- 2 files: not produced: oo_.dsge_var
-- 2 files: not produced: oo_.posterior
-- 1 files: not produced: oo_.Smoother
-- 1 files: estimation option estimate_initial_states_endogenous_prior is not supported by pydyn.dynare()
-- 1 files: not produced: oo_.PosteriorIRF
+- 1 files: estimation option estimate_initial_states_endogenous_prior is not supported by pydyn.dynare() (it makes the initial states estimated paramet
 
 ## Timing (seconds, per test file; heterogeneous-agent tests excluded)
 
 | quantity | tests | median | mean | max |
 |---|---|---|---|---|
-| process start + import (once per worker) | 628 | 0.88 | 0.88 | 0.88 |
-| first dynare call incl. preprocessor | 627 | 0.17 | 3.13 | 159.35 |
-| same call again in the same worker | 611 | 0.15 | 2.33 | 76.79 |
+| process start + import (once per worker) | 628 | 0.81 | 0.81 | 0.81 |
+| first dynare call incl. preprocessor | 627 | 0.25 | 3.52 | 173.04 |
+| same call again in the same worker | 610 | 0.20 | 2.55 | 59.09 |
 
 ## Changes to the comparison rules
 

@@ -480,7 +480,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                                  "at a first-order approximation, which pydyn does not implement")
         for key in ("estimate_initial_states_endogenous_prior",):
             if self.opt_flag(key):
-                raise R.ResultsError(f"estimation option {key} is not supported by pydyn.dynare()")
+                raise R.ResultsError(f"estimation option {key} is not supported by pydyn.dynare() (it makes the initial states "
+                                     "estimated parameters: estim_params_.endo_init_vals, M_.endo_initial_state, the conditional "
+                                     "likelihood with a given initial state, init_state_endogenous_prior.m and the slice sampler's "
+                                     "draw_init_state_from_smoother.m, none of which pydyn has)")
         mh_prior_start = self.opt_flag("mh_posterior_mode_estimation")
         # check_posterior_sampler_options.m (first call, dynare_estimation_init.m): the slice sampler without
         # slice_initialize_with_mode sets mh_posterior_mode_estimation=true, mode_compute=0 and cova_compute=0 for the mode stage
@@ -583,7 +586,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if mode is None and self.opt_flag("mode_check.status"):
             raise R.ResultsError("estimation: mode_check without a computed mode (mode_compute=0 and no mode_file) is not "
                                  "supported by pydyn.dynare()")
-        if mh_prior_start:                               # oo_.posterior.optimization.* stay empty
+        if mh_prior_start or smc:       # oo_.posterior.optimization.* stay empty (dynare_estimation_1.m stores the mode only if ~issmc)
             post = R.rstruct("oo_.posterior")
             opt = R.rstruct("oo_.posterior.optimization")
             for k_ in ("mode", "Variance", "log_density"):
@@ -920,8 +923,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             npar = mc.draws.shape[2]
             params = self._dynare_subsample(mc, B, npar)
         sm = R.rstruct("oo_.Smoother")
-        if prior_params is not None and isinstance(self.oo_.get("Smoother"), Struct):
-            sm.update(self.oo_["Smoother"])          # prior_posterior_statistics.m only sets oo_.Smoother.loglinear
+        if isinstance(self.oo_.get("Smoother"), Struct):
+            # prior_posterior_statistics.m only sets oo_.Smoother.loglinear and pm3.m adds the posterior moments field by field:
+            # what an earlier classical smoother stored (SteadyState, TrendCoeffs, Trend.<variable>, Constant ...) stays
+            sm.update(self.oo_["Smoother"])
         sm["loglinear"] = np.bool_(self.opt_flag("loglinear"))
         self.set_oo("Smoother", sm)
         mcs = float(self.opt("mh_conf_sig", 0.9))
@@ -1318,7 +1323,37 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     md = R.rstruct("oo_.MarginalDensity")
                     md["LaplaceApproximation"] = _F(float(mode.laplace))
                     self.set_oo("MarginalDensity", md)
+        if not ml and self.opt_flag("dsge_var") and not self.opt_flag("mh_posterior_mode_estimation"):
+            self._dsge_var_at_mode(est, mode.x)
         self.tex_estimation_results(est, mode)           # display_estimation_results_table.m: the TeX tables (options_.TeX)
+
+    def _dsge_var_at_mode(self, est, theta):
+        """dynare_estimation_1.m (``if options_.dsge_var``, after the posterior mode results): the objective is evaluated once more
+        at the mode to store ``oo_.dsge_var.posterior_mode.{PHI_tilde, SIGMA_u_tilde, iXX, prior}`` (outputs 8 to 11 of
+        dsge_var_likelihood.m)."""
+        R = _R()
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                est._dsge_var_minus_loglik(np.asarray(theta, float))
+        except Exception as exc:
+            raise R.ResultsError(f"estimation: the DSGE-VAR likelihood is not defined at the posterior mode ({exc})") from None
+        d = est.last_dsge_var
+        pm = R.rstruct("oo_.dsge_var.posterior_mode")
+        pm["PHI_tilde"] = R.mat(d["PHI_tilde"])
+        pm["SIGMA_u_tilde"] = R.mat(d["SIGMA_u_tilde"])
+        pm["iXX"] = R.mat(d["iXX"])
+        pr = R.rstruct("oo_.dsge_var.posterior_mode.prior")
+        p = d["prior"]
+        pr["SIGMA_u_star"] = R.mat(p["SIGMA_u_star"])
+        pr["PHI_star"] = R.mat(p["PHI_star"])
+        pr["ArtificialSampleSize"] = _F(p["ArtificialSampleSize"])
+        pr["DF"] = _F(p["DF"])
+        pr["iGXX_star"] = R.mat(p["iGXX_star"])
+        pm["prior"] = pr
+        top = R.rstruct("oo_.dsge_var")
+        top["posterior_mode"] = pm
+        self.set_oo("dsge_var", top)
 
     # ------------------------------------------------------------------ forecast (after stoch_simul)
     def st_forecast(self, st):

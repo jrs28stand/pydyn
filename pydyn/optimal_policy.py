@@ -33,6 +33,12 @@ RAMSEY_MAXIT = 500
 GSTEP = 1e-2
 
 
+def _static_residuals(model, y, x, params):
+    """dyn_ramsey_static.m's residual evaluation: Dynare's bytecode MEX file when the model has the bytecode option."""
+    from .steady import static_residuals
+    return static_residuals(model, y, x, params)
+
+
 class OptimalPolicyError(ValueError):
     """Dynare stops with an error (its ``info`` code is in ``.info``)."""
 
@@ -251,7 +257,7 @@ class _RamseyStatic:
         with np.errstate(all="ignore"):
             if self.has_aux:
                 xx = set_auxiliary_variables(m, xx, x, params)
-            res = m.static_resid(xx, x, params)
+            res = _static_residuals(m, xx, x, params)
             A = _multiplier_jacobian(m, ri, xx, x, params)
             y = res[:ri.orig_endo_nbr]
             if not (np.all(np.isfinite(A)) and np.all(np.isfinite(y))):
@@ -371,7 +377,7 @@ def ramsey_steady_state(model, params=None, guess=None, x=None, tol=None, tolx=N
                 ys, p1 = _evaluate_steady_state_file(model, ys_init, x, params)
             except SteadyStateError as exc:
                 raise OptimalPolicyError(f"steady-state file failed: {exc}", 19) from None
-            resids = model.static_resid(ys, x, p1)
+            resids = _static_residuals(model, ys, x, p1)
             if np.any(np.isnan(resids[lo:hi])):
                 raise OptimalPolicyError("The steady state file computation for the Ramsey problem resulted in NaNs "
                                          "(Dynare's error 84): if the initial values of the instruments are not "
@@ -418,7 +424,7 @@ def ramsey_steady_state(model, params=None, guess=None, x=None, tol=None, tolx=N
             ys = nl.evaluate(z)[1]
         if check:
             raise OptimalPolicyError(f"The steady state for the Ramsey problem could not be computed (Dynare's error {check})", check)
-        resids = model.static_resid(ys, x, params)
+        resids = _static_residuals(model, ys, x, params)
     if np.any(np.isnan(resids[lo:])):
         raise OptimalPolicyError("The steady state computation for the Ramsey problem resulted in NaNs (Dynare's error 82)", 82)
     if np.any(np.isnan(resids[:lo])):

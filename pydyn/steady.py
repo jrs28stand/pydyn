@@ -189,7 +189,7 @@ def _dynare_steady_state_file(model, params, x, check, tol):
     params_used = pre if upd else p_in
     if check:
         if fn is None:
-            rre = np.asarray(model.static_resid(yre, x, params_used), float)
+            rre = np.asarray(static_residuals(model, yre, x, params_used), float)
             rim = np.zeros_like(rre)
             if not np.all(np.isfinite(rre)):          # in Octave a log of a negative variable is complex, not NaN
                 try:
@@ -226,6 +226,15 @@ def _dynare_steady_state_file(model, params, x, check, tol):
             _opt.warn_once(model, f"steady state accepted with max |residual| = {res:.1e} "
                                   f"(tolerance {tol:.1e}, as in Dynare); results are only that accurate")
     return yre, params_used
+
+
+def static_residuals(model, y, x, params):
+    """evaluate_static_model.m: the residuals of the static model, from Dynare's bytecode MEX file (``evaluate``) when the model has
+    the bytecode option, else from the generated static_resid function."""
+    from . import bytecode as _bc
+    if _bc.uses_bytecode(model):
+        return _bc.static_residual(model, y, x, params)
+    return model.static_resid(y, x, params)
 
 
 def _from_steady_state_model(model, params, x=None):
@@ -450,7 +459,7 @@ def steady_state(model, params=None, guess=None, tol=None, check=None, exo=None,
     with np.errstate(all="ignore"):
         ys, params = _steady_state(model, params, guess, x, tol=tol, maxit=maxit, solve_algo=solve_algo, tolx=tolx)
     if check:
-        r_ = np.abs(model.static_resid(ys, x, params))
+        r_ = np.abs(static_residuals(model, ys, x, params))
         if solve_algo is not None and int(solve_algo) == 10:
             from .perfect_foresight import complementarity_conditions, has_complementarity
             if has_complementarity(model):       # dynare_solve.m: the residual of an equation whose variable sits on a bound is ignored
@@ -572,6 +581,20 @@ def _numerical(model, y0, x, params, tol, maxit, solve_algo=None, tolx=None):
     """The numerical search (Dynare: dynare_solve.m called by evaluate_steady_state.m). With a
     ``solve_algo`` pydyn has ported (PORTED_SOLVE_ALGOS) Dynare's algorithm is run as it is, with
     Dynare's defaults maxit=50 and tolx=eps^(2/3); otherwise pydyn's own search."""
+    from . import bytecode as _bc
+    from . import options as _opt
+    if _bc.uses_bytecode(model):
+        # evaluate_steady_state.m, options_.bytecode: Dynare's bytecode MEX file (never pydyn's own search)
+        mk = getattr(model, "_markowitz_override", None)
+        if mk is None:
+            mk = _opt.steady_options(model).get("markowitz")
+        ys, failed = _bc.steady_state_solve(model, y0, x, params, tol, _EPS ** (2 / 3) if tolx is None else float(tolx), maxit,
+                                            solve_algo, markowitz=mk, stream=getattr(model, "_dynare_stream", None),
+                                            replicate_dynare_bugs=bool(getattr(model, "_replicate_dynare_bugs", False)))
+        if failed:
+            raise SteadyStateError("steady state not found (bytecode, solve_algo="
+                                   f"{4 if solve_algo is None else int(solve_algo)})")
+        return ys
     if solve_algo is not None and (int(solve_algo) <= 4 or int(solve_algo) >= 9) and int(solve_algo) in PORTED_SOLVE_ALGOS:
         from . import blocks as _blocks
         mo = _blocks.model_block_options(model)

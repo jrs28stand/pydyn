@@ -40,8 +40,8 @@ preprocessor (C++) on a `.mod` file, reads the JSON it writes, and does the nume
 | Posterior (and prior) distributions of endogenous statistics (`pydyn.posterior_moments`, `Estimation.posterior_moments` / `.posterior_smoother`): `moments_varendo` (covariances, correlations, autocorrelations, variance decompositions incl. conditional and measurement-error variants), smoothed/updated/filtered variables, shocks and measurement errors, `filter_step_ahead` | done, validated with Dynare's own sub-draws (1e-12 to 1e-15) |
 | OccBin likelihood (piecewise Kalman filter, inversion filter), OccBin smoother and shock decomposition, estimation (`OccbinEstimation`: mode, Laplace, MH) | done, validated on Dynare's OccBin filter tests |
 | External functions in the model block (Python callables or `.m` files via the interpreter; Dynare's numerical derivatives when none are supplied) | done, validated on Dynare's tests/external_function |
-| `varexo_det` in stochastic models (decision-rule terms at orders 1-2, `simult_varexo_det` simulation) | forecast numbers validated (`tests/test_varexo_det.py`; acceptance `forecast/*varexo_det*`: 2 `match`, 3 `partial`); the oo_ fields of the varexo_det rule terms (`dr.ghud`, `dr.ghxud`, `dr.ghudud`, `dr.ghuud`) are not produced by `pydyn.dynare()` (perfect foresight refused; at order 3 and above, where Dynare 7.2's k-order solver cannot evaluate the model, pydyn computes the stochastic rule and refuses the forecasts as Dynare: `docs/HIGHER_ORDER.md`) |
-| Estimation extras: `heteroskedastic_shocks`/`heteroskedastic_filter` (likelihood and multivariate smoother), `endogenous_prior`, DSGE-VAR (`dsge_var`, `dsge_varlag`, estimated weight) | heteroskedastic shocks and endogenous prior: done, validated (`tests/test_heteroskedastic.py`, `tests/test_endogenous_prior.py`). DSGE-VAR: likelihood and posterior validated in `tests/test_dsge_var.py` (3 tests) and acceptance `dsge-var/simul_hybrid` (match); the two forward-looking `dsge-var/dsgevar_forward_*` files are `partial`: `oo_.dsge_var` is not produced by `pydyn.dynare()` (the rest was skipped for a different optimiser end point) |
+| `varexo_det` in stochastic models (decision-rule terms at orders 1-2, `simult_varexo_det` simulation) | forecast numbers and the oo_ fields of the rule terms (`dr.ghud`, `dr.ghxud`, `dr.ghudud`, `dr.ghuud`, also with `exo_det_length = 0`) validated (`tests/test_varexo_det.py`; acceptance `forecast/*varexo_det*`: 5 `match`) (perfect foresight refused; at order 3 and above, where Dynare 7.2's k-order solver cannot evaluate the model, pydyn computes the stochastic rule and refuses the forecasts as Dynare: `docs/HIGHER_ORDER.md`) |
+| Estimation extras: `heteroskedastic_shocks`/`heteroskedastic_filter` (likelihood and multivariate smoother), `endogenous_prior`, DSGE-VAR (`dsge_var`, `dsge_varlag`, estimated weight) | heteroskedastic shocks and endogenous prior: done, validated (`tests/test_heteroskedastic.py`, `tests/test_endogenous_prior.py`). DSGE-VAR: likelihood and posterior validated in `tests/test_dsge_var.py` (3 tests) and acceptance `dsge-var/simul_hybrid` (match); the two forward-looking `dsge-var/dsgevar_forward_*` files are `partial` only through rows evaluated at a different optimiser end point (`oo_.dsge_var.posterior_mode` is produced) |
 | Dynare dates (yearly to daily, Dynare's arithmetic): dated shocks and `first/last_simulation_period` in perfect foresight, the `data(file=, first_obs=1992Q3, ...)` command in estimation | done, validated (dates only; `dseries` is partial: names, dates, arithmetic, MAT files, see `docs/GAPS.md`) |
 | `epilogue` block (`pydyn.epilogue`, applied to simulated or smoothed paths on request, as in Dynare) | done, validated |
 | Optimal policy (`pydyn.optimal_policy`): Ramsey (`ramsey_model`, old `ramsey_policy`, `planner_objective`, `planner_discount`, `instruments`, `ramsey_constraints` with perfect foresight), its steady state as `dyn_ramsey_static.m` (with or without a steady-state block/file conditional on the instruments), `evaluate_planner_objective` at orders 1 and 2 (Ramsey, discretion, simple rules, perfect foresight) and above 2 (Ramsey: Dynare's `k_order_welfare` and `k_order_mean`), `k_order_welfare` from .mod files, `discretionary_policy`, `osr` with `optim_weights` or a planner objective, with `opt_algo` 1, 3, 4, 7, 8, 9 | done, validated on Dynare's tests/optimal_policy, tests/discretionary_policy and examples/optimal_policy (see below) |
@@ -619,6 +619,35 @@ ship OpenBLAS (macOS Accelerate builds, conda MKL), pydyn runs the Python code. 
 the Python code, `PYDYN_CKERNEL=1` makes a missing kernel an error. Typical gains: 5-10x on
 Metropolis-Hastings estimations, 10-50x on long Kalman smoothers and simulations.
 
+## The bytecode option
+
+`model(bytecode)` and `model(block, bytecode)` (also `model_options(bytecode)`) run Dynare's own bytecode MEX file, not a pydyn
+solver. `korder/build.sh` compiles Dynare's `mex/sources/bytecode` (Interpreter, Evaluate, Mem_Mngr, BasicSymbolTable, `bytecode.cc`)
+unchanged into `libpydyn_korder.so`, with only its entry point renamed, against `korder/bytecode_stub/mex.h` and the in-memory MEX API
+of `korder/mex_capi.cc`, and links SuiteSparse's UMFPACK (`libumfpack`, `umfpack.h`) as Dynare's Octave build does; without
+`umfpack.h` the library is built without it and pydyn refuses the bytecode option. pydyn has the preprocessor write the model's
+`<name>/model/bytecode/` files in a scratch folder and calls the MEX file as Dynare's MATLAB code does:
+
+| Dynare's call | pydyn |
+|---|---|
+| `perfect_foresight_solver_core.m`: `bytecode('dynamic'[, 'block_decomposed'], ...)`, then `compute_maxerror.m`'s `bytecode('dynamic', 'evaluate', ...)` | `stack_solve_algo` 0, 4, 5 run in the MEX file (block Newton / Markowitz elimination / UMFPACK); 7 stops inside the MEX file as in Dynare (`Can't use option stack_solve_algo=7`, a failed simulation) |
+| `evaluate_steady_state.m`'s bytecode branch | `solve_algo` 5 and 6 in the MEX file; 1, 2, 4, 9, 12, 13, 14 through `dynare_solve` (pydyn's port) on the MEX file's residual and Jacobian, per block with `block` |
+| `evaluate_static_model.m`, `dyn_ramsey_static.m`, the residual check after a steady-state file | the MEX file's `evaluate` |
+| `stochastic_solvers.m`, order 1 | the Jacobian from `bytecode('dynamic', 'evaluate')`; at higher orders Dynare ignores the option and so does pydyn |
+| `print_bytecode_static_model`, `print_bytecode_dynamic_model` | the MEX file's own listing |
+
+`markowitz`, `minimal_solving_periods` (`perfect_foresight_solver`, `steady`) and `steady_markowitz` are passed to the MEX file;
+`dynatol.f` defaults to Dynare's 1e-5 for these models (pydyn's own default of 1e-9 applies only without `bytecode`).
+
+Refused, with an error that names the reason (pydyn never substitutes its own solver for the bytecode option): `stack_solve_algo=2, 3`
+and `solve_algo=7, 8` (the MEX file calls MATLAB's `ilu`, `gmres`, `bicgstab`), `stack_solve_algo=1, 6` (Dynare runs `sim1_lbj.m`, or
+`solve_block_decomposed_problem.m` with `block`, which are not ported for the bytecode option), `solve_algo` values pydyn's
+`dynare_solve` does not have (0, 3, 10, 11), external functions in the model (the MEX file would call MATLAB), a library built without
+the bytecode MEX file. Dynare's own errors are reproduced: `linear_approximation`, `endogenous_terminal_period`, controlled paths
+and `stack_solve_algo` 8 to 10 with bytecode. Models with `varexo_det` stop in the MEX file as in Dynare (`exogenous deterministic
+not supported`). Not routed through the MEX file: `model_diagnostics`, `discretionary_policy` residual checks, the `simul` command
+of backward models. Ctrl-C is not seen while the MEX file runs (`OCTAVE_QUIT` is empty).
+
 ## The C++ k-order library
 
 `korder/build.sh /path/to/dynare-7.2` compiles Dynare's `mex/sources/libkorder` unchanged into
@@ -746,8 +775,8 @@ Time for one `set_param` + steady state + first-order solve (CPU, one thread): a
   `perfect_foresight_with_expectation_errors_setup` by calling the `shock_paths_N.m` functions
   the preprocessor writes (the JSON for that form is lossy).
 - `solve_algo=2` runs Dynare's `dynare_solve` with `solve1` on the Dulmage-Mendelsohn blocks of the static model; the `block`
-  and `bytecode` options are not distinguished from it (pydyn solves the same blocks in Python), so a `block` model's
-  intermediate iterations are not Dynare's.
+  option alone (without `bytecode`) is not distinguished from it (pydyn solves the same blocks in Python), so a `block` model's
+  intermediate iterations are not Dynare's. Models with `bytecode` run Dynare's bytecode MEX file instead (next section).
 - Complex standard deviations at the mode are stored as complex numbers in `oo_`; the acceptance comparer compares real and
   imaginary parts (absolute tolerance 1e-10, which swallows imaginary parts below it).
 - `prior optimize` uses newrat with a numerical Hessian, so its end point is not bit-identical to Dynare's.
@@ -778,8 +807,8 @@ their upstream terms. This project is not affiliated with the Dynare Team.
 - Posterior IRFs (generalised, `irf.m` draw order) and `moments_varendo` (variance, correlation) at
   order 2 after particle estimation; `selected_variables_only` with the posterior smoother;
   `identification` with `parameter_set=posterior_mode/mean/median`.
-- Known gap: order-2 particle MCMC chains (`particle/first_spec_MCMC`) do not reproduce Octave's
-  chain, because each likelihood evaluation draws from the global stream (see `tools/accept_known.json`).
+- `particle/first_spec_MCMC` (order-2 particle MCMC with `bayesian_irf`, `consider_all_endogenous`): acceptance verdict
+  `match` (848 rows) in the 2026-12-08 sweep, including `PosteriorIRF` for all endogenous variables.
 
 ## Added in pass rf5
 

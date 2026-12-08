@@ -204,7 +204,7 @@ def core(sim, endo, exo, ss, xss, periods):
     o, m = sim.o, sim.model
     lag, lead = int(m.info["maximum_lag"]), int(m.info["maximum_lead"])
     stack = int(o["stack_solve_algo"])
-    if stack == 0 or sim.mcp is not None or not (m.info["maximum_endo_lag"] > 0 and m.info["maximum_endo_lead"] > 0) \
+    if stack == 0 or o.get("_bytecode") or sim.mcp is not None or not (m.info["maximum_endo_lag"] > 0 and m.info["maximum_endo_lead"] > 0) \
             or o["linear_approximation"] or o.get("linear"):
         return sim.core(endo, exo, ss, xss, periods)[:2]
     if stack != 7 or int(o["solve_algo"]) != 9:
