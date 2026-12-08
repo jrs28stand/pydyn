@@ -44,3 +44,16 @@ def test_var_of_centred_series_matches_octave():
         yc = y - moments._oct_mean(y)
         s2 = moments._oct_mean(yc * yc)
         assert np.array_equal(moments._oct_var(yc) / s2 * 100, ref)
+
+
+def test_simulated_moments_bit_identical_to_octave_on_more_shapes():
+    """11 series of other shapes and scales (1 to 12 columns, 37 to 2000 rows, scales 1e-8 to 1e6, a constant column, skewed draws):
+    the expressions of disp_moments.m (``y.^3``, ``y.^4``, ``s2.^1.5``, ``y'*y``) run in Octave 8.4 (``shapes_ref.m``) against pydyn."""
+    fx = np.load(D / "shapes.npz")
+    with reflapack.octave_exact(True):
+        for q in range(int(fx["n"])):
+            r = moments.simulated_moments(fx[f"Y{q}"], drop=0, nodecomposition=True)
+            mine = [r.mean, r.std, r.variance, r.skewness, r.kurtosis, r.var, r.corr] + list(r.autocorr)
+            for k, a in enumerate(mine):
+                b = fx[f"R{q}_{k}"]
+                assert np.array_equal(np.nan_to_num(np.ravel(a), nan=-777.0), np.nan_to_num(np.ravel(b), nan=-777.0)), (q, k)
