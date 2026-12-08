@@ -494,6 +494,20 @@ With empty initial conditions, `+backward_model/initialize.m` builds the history
 the exogenous variable's own `histval` value; `replicate_dynare_bugs=True` reproduces the read (and its out-of-bound stop). The warning fires only when
 the two values differ.
 
+<a id="dynare-bug-pm3-filtered-variables-step"></a>
+#### Posterior `FilteredVariables` with `filter_step_ahead` (`pm3-filtered-variables-step`)
+
+`prior_posterior_statistics.m` asks `pm3.m` for the "one step ahead forecast (filtered variables)", and `pm3.m` (line 108, `stock = squeeze(stock(1,:,1+1:1+n2,:))`) takes
+the first listed element of `filter_step_ahead`, whatever it is, shifted by one period. `oo_.FilteredVariables` is therefore the one-step-ahead forecast only when
+`filter_step_ahead(1)` is 1. pydyn builds it from the one-step-ahead forecast (computed on the side when 1 is not listed); `replicate_dynare_bugs=True` reproduces the
+first-element read. The warning fires when the first listed element is not 1.
+
+<a id="dynare-bug-pm3-k-step-ahead-variances"></a>
+#### Posterior `FilteredVariablesKStepAheadVariances` (`pm3-k-step-ahead-variances`)
+
+`pm3.m` (line 324) fills `oo_.FilteredVariablesKStepAheadVariances` from `Mean_filter_step_ahead`, so it holds the means; `Var_filter_step_ahead`, computed a few lines earlier, is
+unused. pydyn stores the variances over the draws; `replicate_dynare_bugs=True` stores the means. The warning fires whenever the k-step-ahead statistics are requested.
+
 Other Dynare behaviour that pydyn reproduces on purpose, without a switch (so without a warning), is listed with the module that does it (e.g.
 `pydyn/posterior_moments.py`). One more: the pruned theoretical moments of `stoch_simul` assign into `oo_.gamma_y` cell by cell
 (`disp_th_moments_pruned_state_space.m`), so cells a previous `stoch_simul` left beyond the ones they set survive (`pydyn/results_oo.py`).

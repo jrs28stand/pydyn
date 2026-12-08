@@ -117,6 +117,12 @@ _LIST = [
     _b("backward-lagged-exogenous-history",
        "backward_model.initialize reads the history of the auxiliary variable of a lagged exogenous variable at "
        "M_.exo_histval(M_.orig_endo_nbr+i), an element of another variable"),
+    _b("pm3-filtered-variables-step",
+       "pm3.m builds oo_.FilteredVariables (the one-step-ahead forecast) from the first listed filter_step_ahead element, which is the "
+       "one-step-ahead forecast only when that element is 1", "pydyn.posterior_moments.posterior_smoother_statistics(..., replicate_dynare_bugs=True)"),
+    _b("pm3-k-step-ahead-variances",
+       "pm3.m stores the means in oo_.FilteredVariablesKStepAheadVariances (it copies Mean_filter_step_ahead, not Var_filter_step_ahead)",
+       "pydyn.posterior_moments.posterior_smoother_statistics(..., replicate_dynare_bugs=True)"),
 ]
 BUGS = {b.id: b for b in _LIST}
 
