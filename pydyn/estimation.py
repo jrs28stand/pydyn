@@ -2290,6 +2290,8 @@ class Estimation:
             raise EstimationError("With conditional_likelihood the number of innovations must be equal to the number of "
                                   "observed varilables!")
         A = R[z, :]
+        if _rl.exact():
+            return self._conditional_minus_loglik_octave(T, R, Q, z, Y, pre, return_lik)
         sign, logabs = np.linalg.slogdet(A)
         if sign == 0 or not np.isfinite(logabs):
             raise _Rejected("R(Z,:) is singular (info 50)", 50)
@@ -2310,6 +2312,51 @@ class Estimation:
                 u = iQc @ eps
                 llik[t] = const - 0.5 * (u @ u)
         LIK = -float(np.sum(llik))
+        if np.isinf(LIK):
+            raise _Rejected("the likelihood is infinite (info 50)", 50)
+        if np.isnan(LIK):
+            raise _Rejected("the likelihood is NaN (info 45)", 45)
+        return (LIK, -llik) if return_lik else LIK
+
+    @staticmethod
+    def _conditional_minus_loglik_octave(T, R, Q, z, Y, pre, return_lik):
+        """dsge_conditional_likelihood_1.m statement for statement with Octave's operations: ``chol(inv(Q))``,
+        ``[L, U] = lu(R(Z,:))`` (dgetrf; L the row-permuted unit lower factor), ``U\\(L\\Y)`` (``\\`` of the matrix type),
+        products by the reference BLAS, ``dot``, the C library's log, sequential sum and product."""
+        import math
+        from .kalman import _seqsum
+        mt = _rl.mtimes
+        iQc, p_ = _rl.chol(_rl.inv(Q))
+        if p_:
+            raise EstimationError("chol: input matrix must be positive definite")
+        A = np.asarray(R[z, :], float)
+        n = A.shape[0]
+        LU, ipiv, _ = _rl._getrf(A)
+        Lu = np.tril(LU, -1) + np.eye(n)
+        U = np.triu(LU)
+        perm = np.arange(n)
+        for i, pv in enumerate(ipiv[:n]):              # the row interchanges of dgetrf, applied in order
+            j = int(pv) - 1
+            perm[[i, j]] = perm[[j, i]]
+        L = np.empty_like(Lu)
+        L[perm, :] = Lu                                 # L = P' * Lunit
+        rr = Q.shape[0]
+        d = 1.0
+        for v in np.diag(U):
+            d = d * v
+        const = -.5 * rr * math.log(2 * math.pi) - (math.log(abs(d)) if d != 0 else -math.inf) + \
+            _seqsum(_rl.log(np.diag(iQc)))
+        Ytild = _rl.mldivide(U, _rl.mldivide(L, Y))
+        Ttild = _rl.mldivide(U, _rl.mldivide(L, T[z, :]))
+        S = np.zeros((T.shape[0], 1))
+        llik = np.zeros(Y.shape[1])
+        for t in range(Y.shape[1]):
+            eps = Ytild[:, t:t + 1] - mt(Ttild, S)
+            S = mt(T, S) + mt(R, eps)
+            if t >= pre:
+                u = mt(iQc, eps).ravel()
+                llik[t] = const - .5 * _rl._ddot(u, u)
+        LIK = -_seqsum(llik)
         if np.isinf(LIK):
             raise _Rejected("the likelihood is infinite (info 50)", 50)
         if np.isnan(LIK):
