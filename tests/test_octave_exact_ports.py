@@ -48,3 +48,20 @@ def test_prior_density_is_the_same_density_as_logpdf_in_other_arithmetic():
     x = np.array([0.4, 0.5, 1.7, 0.5, 0.6])
     assert abs(p.density(x) - p.logpdf(x)) < 1e-12
     assert p.density(np.array([2.0, 0.5, 1.7, 0.5, 0.6])) == -np.inf
+
+
+def test_posterior_moments_octave_mode_sums_sequentially():
+    from pydyn import reflapack as rl
+    from pydyn.posterior import posterior_moments
+    x = np.random.default_rng(3).normal(size=1000) * 1e3 + 1e8
+    old = rl.exact()
+    rl.set_exact(True)
+    try:
+        m = posterior_moments(x)
+    finally:
+        rl.set_exact(old)
+    xs = np.sort(x)
+    acc = 0.0
+    for v in xs:
+        acc += v
+    assert m["mean"] == acc / x.size

@@ -54,6 +54,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 from ._lazy import stats
+from . import reflapack as _rl
 
 __all__ = ["kept_draws", "pooled_draws", "posterior_moments", "posterior_statistics", "PosteriorStatistics",
            "kernel_density_estimate", "optimal_bandwidth", "mh_mode", "modified_harmonic_mean", "MarginalDensity",
@@ -263,8 +264,14 @@ def posterior_moments(draws, mh_conf_sig=0.9, density=False, kernel_options=None
     ``kernel_function`` ('gaussian')."""
     xx = np.sort(np.asarray(draws, float).ravel())
     n = xx.size
-    out = {"mean": float(np.mean(xx)), "median": float(np.median(xx)),
-           "variance": float(_octave_var(xx))}
+    if _rl.exact() and n > 1:
+        # Octave's mean.m (sum(x, "double") ./ n, summed from the first element) and var.m (sumsq (center (x)) / (n - 1))
+        from . import refblas as _rb
+        mu = _rb.seqsum(xx) / n
+        out = {"mean": mu, "median": float(np.median(xx)), "variance": _rb.seqsum((xx - mu) * (xx - mu)) / (n - 1)}
+    else:
+        out = {"mean": float(np.mean(xx)), "median": float(np.median(xx)),
+               "variance": float(_octave_var(xx))}
     hpd_draws = _iround((1 - mh_conf_sig) * n)
     if hpd_draws > 2:
         # kk(ii) = xx(jj) - xx(ii), jj = n - hpd_draws + ii - 1 (1-based)
