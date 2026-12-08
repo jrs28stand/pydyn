@@ -1,0 +1,70 @@
+{
+ "v_list": {
+  "size": [
+   2,
+   1
+  ],
+  "names": [
+   "gp_obs",
+   "gy_obs"
+  ]
+ },
+ "v_list3": {
+  "size": [
+   2,
+   1
+  ],
+  "names": [
+   "gp_obs",
+   "gy_obs"
+  ]
+ },
+ "v_empty": {
+  "size": [
+   0,
+   1
+  ],
+  "names": []
+ },
+ "v_allobs": {
+  "size": [
+   2,
+   1
+  ],
+  "names": [
+   "gp_obs",
+   "gy_obs"
+  ]
+ },
+ "v_allendo": {
+  "size": [
+   14,
+   1
+  ],
+  "names": [
+   "m",
+   "P",
+   "c",
+   "e",
+   "W",
+   "R",
+   "k",
+   "d",
+   "n",
+   "l",
+   "gy_obs",
+   "gp_obs",
+   "y",
+   "dA"
+  ]
+ },
+ "v_mh": {
+  "size": [
+   1,
+   1
+  ],
+  "names": [
+   "gp_obs"
+  ]
+ }
+}
