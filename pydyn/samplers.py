@@ -1408,7 +1408,7 @@ def _smc_setup(est, rng, random, seed, n, name):
 
     def tempered(x, lam):
         lpk = _safe(lambda y: est.log_posterior(y, bounds=(lb, ub)), x)
-        lprior = est.prior.logpdf(x)
+        lprior = est.prior.density(x)          # tempered_likelihood.m: Prior.density(xparam) (dprior), not priordens.m
         ll = lpk - lprior
         return lam * ll + lprior, ll
     if random is not None:

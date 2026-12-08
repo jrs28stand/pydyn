@@ -465,7 +465,7 @@ class PriorMixin:
                 except Exception:                                             # noqa: BLE001
                     pen = 0.1
                 return np.inf, info, (pen if np.isfinite(pen) else 0.1), None
-            v = -float(p.logpdf(x))
+            v = -float(p.density(x))
             if not np.isfinite(v):
                 return np.inf, 40, 0.1, None
             return v, 0, 0.0, None
