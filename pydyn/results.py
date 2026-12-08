@@ -947,6 +947,8 @@ class _Core(CommandsMixin):
             self._histval_to_M(st)
         if kind == "param_init":
             self.vars[st["name"]] = _F(m.params[m._ip[st["name"]]])      # the driver also defines the variable
+        if kind == "occbin_constraints":                # OccbinConstraintsStatement::writeOutput: oo_.dr=set_state_space(oo_.dr,M_);
+            self.set_state_space_dr()
         if kind == "varobs":
             names = list(st.get("varobs", m.varobs))
             self.set_options("varobs", cellstr(names))

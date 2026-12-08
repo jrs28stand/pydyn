@@ -557,6 +557,22 @@ class CommandsMixin:
                 fh.write(np.ascontiguousarray(np.asarray(y, "<f8").T).tobytes(order="F"))
         led.record(path)
 
+    def set_state_space_dr(self):
+        """``oo_.dr = set_state_space(oo_.dr, M_)``: adds ``order_var`` and ``inv_order_var`` to the current ``oo_.dr``."""
+        R = _R()
+        m = self.model
+        order_var, _, _ = dr_ordering(m.lead_lag_incidence)
+        order_var = np.asarray(order_var, int)
+        inv = np.empty(m.n_endo, int)
+        inv[order_var] = np.arange(m.n_endo)
+        old = self.oo_.get("dr")
+        dr = R.rstruct("oo_.dr")
+        if isinstance(old, Struct):
+            dr.update(old)
+        dr["order_var"] = R.col(order_var + 1)
+        dr["inv_order_var"] = R.row(inv + 1)
+        self.set_oo("dr", dr)
+
     def _failed_dr(self, exc, qz):
         """``oo_.dr`` after a failed solution (``info(1) ~= 0``), as ``resol`` returns it to ``stoch_simul``: ``set_state_space``'s
         ``inv_order_var`` and ``order_var``, then, if the steady state was evaluated and the first-order solver ran, what
