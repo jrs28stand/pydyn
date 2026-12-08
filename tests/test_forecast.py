@@ -186,7 +186,7 @@ def test_forecast_bands_follow_the_trend_by_default(tmp_path, case, variant):
     with warnings.catch_warnings(record=True) as w:
         warnings.simplefilter("always")
         explicit = F.forecast_at(m, est, theta, var_list=vl, shift_bands=True)
-    assert not [x for x in w if issubclass(x.category, pydyn.DynareBugWarning)]
+    assert not [x for x in w if issubclass(x.category, pydyn.DynareBugWarning) and "forecast-hpd-bands-trend" in str(x.message)]
     for v in fixed.HPDinf:
         np.testing.assert_array_equal(fixed.HPDinf[v], explicit.HPDinf[v])
     with pytest.warns(pydyn.DynareBugWarning, match="forecast-hpd-bands-trend"):
@@ -376,3 +376,38 @@ def test_varexo_det_after_estimation(tmp_path):
     assert out.periods == 7
     close(out.Exogenous["xd"], [0.4, 0.4, 0.0, -0.3, 0.0, 0.0, 0.0], "Exogenous")
     same_fields(out, r["fc"], "xd")
+
+
+def test_prefilter_var_list_registry_modes(tmp_path):
+    """forecast-prefilter-var-list: by default the observed variable's own steady state is subtracted (any var_list, even one
+    that omits an observed variable); replicate_dynare_bugs uses the position in var_list and fails for the omission. One warning each."""
+    case, variant = "fc_est_nk", 11
+    m = _load(tmp_path, case, _estimate_args(case, variant), tag=f"{case}_{variant}")
+    r = _mat(f"{case}_{variant}")
+    est = estimation.Estimation(m)
+    xp = np.atleast_1d(r["xp"]).astype(float)
+    theta = xp if xp.size else np.asarray(est.x0, float)
+    vl = ['yobs', 'piobs', 'robs', 'y']
+
+    from pydyn import smoother as _sm
+    sm = _sm.smooth(m, estimation=est, theta=theta)
+    ss = np.array(sm.SteadyState, float)
+    ss[:4] = [0.3, 0.2, 0.1, 0.4]                      # give the positions 0..3 of var_list steady states that differ from the observables'
+    sm.SteadyState = ss
+
+    def run(rep, var_list):
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            out = F.forecast_at(m, est, theta, var_list=var_list, replicate_dynare_bugs=rep, shift_bands=True, smoothed=sm)
+        return out, [x for x in w if "forecast-prefilter-var-list" in str(x.message)]
+    fixed, w = run(False, vl)
+    assert len(w) == 1 and "REPRODUCING" not in str(w[0].message)
+    dyn, w = run(True, vl)
+    assert len(w) == 1 and "REPRODUCING" in str(w[0].message)
+    assert any(np.max(np.abs(np.asarray(fixed.Mean[v]) - np.asarray(dyn.Mean[v]))) > 1e-8 for v in ("yobs", "piobs", "robs"))
+    np.testing.assert_array_equal(fixed.Mean["y"], dyn.Mean["y"])             # not an observed variable
+    part, w = run(False, ['yobs', 'piobs', 'y'])                               # an observed variable missing: fine when corrected
+    assert len(w) == 1 and np.isfinite(part.Mean["yobs"]).all()
+    np.testing.assert_array_equal(part.Mean["yobs"], fixed.Mean["yobs"])
+    with pytest.raises(ValueError, match="nonconformant"):
+        run(True, ['yobs', 'piobs', 'y'])

@@ -39,7 +39,7 @@ import numpy as np
 from ._lazy import stats
 
 from . import options as _opt
-from .dynare_bugs import dynare_bug
+from .dynare_bugs import dynare_bug, scoped
 from .octave_rng import NumpyRandom
 from .simulate import simulate as _simulate
 
@@ -501,6 +501,7 @@ def _dr_from_rules(sol, G, H, ys_c):
             "order": 1, "pruning": False}
 
 
+@scoped
 def forecast_at(model, estimation=None, theta=None, *, parameter_set=None, mode=None, mcmc=None, data=None,
                 horizon=None, conf_sig=None, var_list=None, smoothed=None, shift_bands=None, **smoother_options):
     """``forecasts.run(var_list, M_, options_, oo_, 'smoother', dataset_info)``: the forecast of ``estimation(forecast=N)``
@@ -573,18 +574,27 @@ def forecast_at(model, estimation=None, theta=None, *, parameter_set=None, mode=
     adj = np.zeros_like(yf)
     tc = np.asarray(res.TrendCoeffs, float)[mf]
     t = first_obs + gend - 1 + np.arange(1 - ml, 1 - ml + cols)           # first_obs+gend-1+(1-maxlag:horizon)
+    rep = smoother_options.get("replicate_dynare_bugs", getattr(model, "_replicate_dynare_bugs", False))
     for pos, k in obs_in_list:
         tr = tc[k] * t
         if prefilter:
             tr = tr - np.mean(tc[k] * np.arange(first_obs, first_obs + gend))
-            adj[pos] += tr - ys_c[mf[k]] + res.obs_constant[k]
+            i_ys = mf[k]
+            # forecasts.run subtracts oo_.dr.ys(i_var_obs) with i_var_obs the position in var_list, and adds the whole vector of
+            # observed means to the rows of the observed variables in var_list (nonconformant when one is missing)
+            if (ys_c[pos] != ys_c[mf[k]] or len(obs_in_list) != len(varobs)) and dynare_bug("forecast-prefilter-var-list", rep, model):
+                if len(obs_in_list) != len(varobs):
+                    raise ValueError("forecast: nonconformant arguments (op1 is %dx%d, op2 is %dx%d): an observed variable is "
+                                     "missing from var_list (Dynare 7.2, forecasts.run with prefilter)"
+                                     % (len(obs_in_list), cols, len(varobs), cols))
+                i_ys = pos
+            adj[pos] += tr - ys_c[i_ys] + res.obs_constant[k]
         else:
             adj[pos] += tr
     if shift_bands is None:
         shift_bands = True
         if np.any(adj):
             # Dynare 7.2 (forecasts.run / dyn_forecast.m) adds the trend and the prefilter mean to Mean only, not to HPDinf/HPDsup
-            rep = smoother_options.get("replicate_dynare_bugs", getattr(model, "_replicate_dynare_bugs", False))
             shift_bands = not dynare_bug("forecast-hpd-bands-trend", rep, model)
     yf = yf + adj
     if shift_bands:

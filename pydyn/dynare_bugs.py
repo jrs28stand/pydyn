@@ -107,6 +107,10 @@ _LIST = [
     _b("occbin-check-ahead-periods",
        "occbin.solver, with simul_check_ahead_periods above simul_max_check_ahead_periods, prints a message that uses an undefined "
        "variable (simul) and stops instead of lowering the value"),
+    _b("forecast-prefilter-var-list",
+       "forecast with prefilter subtracts oo_.dr.ys(i_var_obs), indexing the steady state by the observed variable's position in "
+       "var_list, and fails when an observed variable is missing from var_list",
+       "pydyn.forecast.forecast_at(..., replicate_dynare_bugs=True)"),
 ]
 BUGS = {b.id: b for b in _LIST}
 

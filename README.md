@@ -468,6 +468,15 @@ fires only when the random search is reached.
 concatenates the undefined variable `simul`, so Dynare stops with an error. pydyn lowers the value to the maximum, as the message says;
 `replicate_dynare_bugs=True` stops. The warning fires only when the value exceeds the maximum.
 
+<a id="dynare-bug-forecast-prefilter-var-list"></a>
+#### Forecast with `prefilter` and a `var_list` (`forecast-prefilter-var-list`)
+
+With `prefilter`, `+forecasts/run.m` (lines 196-203) replaces the steady state by the data mean in the mean forecast of the observed variables, subtracting
+`oo_.dr.ys(i_var_obs)`; `i_var_obs` is the observed variable's position in `var_list`, not in the declaration order that `oo_.dr.ys` has. The subtraction is
+wrong unless `var_list` lists the observed variables in declaration order (it uses another variable's steady state), and it fails (nonconformant
+arguments) when an observed variable is missing from `var_list`. pydyn subtracts the observed variable's own steady state and does not need the observed variables in
+`var_list`; `replicate_dynare_bugs=True` reproduces both. The warning fires only when the steady state at the position differs from the variable's own, or a variable is missing.
+
 Other Dynare behaviour that pydyn reproduces on purpose, without a switch (so without a warning), is listed with the module that does it (e.g.
 `pydyn/posterior_moments.py`). One more: the pruned theoretical moments of `stoch_simul` assign into `oo_.gamma_y` cell by cell
 (`disp_th_moments_pruned_state_space.m`), so cells a previous `stoch_simul` left beyond the ones they set survive (`pydyn/results_oo.py`).
