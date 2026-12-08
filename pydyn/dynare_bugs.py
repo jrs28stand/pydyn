@@ -95,6 +95,9 @@ _LIST = [
     _b("korder-welfare-index-order",
        "k_order_welfare asserts a sorted derivative index that fails when decision-rule order differs from declaration order",
        "pydyn.korder.k_order_welfare(..., replicate_bugs=True)"),
+    _b("epilogue-six-decimal-rounding",
+       "the epilogue block writes every assigned series back through sprintf('%f'), rounding it to 6 decimals (and reads a lead "
+       "of another variable as a lag in the vector case)", "pydyn.epilogue.Epilogue.dynamic(..., dynare_rounding=True)"),
 ]
 BUGS = {b.id: b for b in _LIST}
 

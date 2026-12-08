@@ -435,6 +435,15 @@ filters above order 3 therefore never run in Dynare 7.2. pydyn passes the shocks
 the objective whose decision-rule order differs from their declaration order, Octave aborts. pydyn sorts the (symmetric) index; `replicate_dynare_bugs=True`
 (or `pydyn.korder.k_order_welfare(..., replicate_bugs=True)`) reproduces the abort. The warning fires only for such a model.
 
+<a id="dynare-bug-epilogue-six-decimal-rounding"></a>
+#### Epilogue block rounding (`epilogue-six-decimal-rounding`)
+
+`epilogue_dynamic.m` is a dseries `from ... to ... do` loop that writes every assigned series back through `sprintf('%f')`: every epilogue variable is
+rounded to 6 decimals and the rounded values feed the later definitions. In the vector case (the assigned variable is not on the right-hand side) the
+loop also reads a lead as `t-lead`. pydyn keeps full precision and reads leads forward; `replicate_dynare_bugs=True` (or
+`pydyn.epilogue.Epilogue.dynamic(..., dynare_rounding=True)`, an explicit override that never warns) reproduces both. The warning fires when the rounding
+or the lead changes a value.
+
 Other Dynare behaviour that pydyn reproduces on purpose, without a switch (so without a warning), is listed with the module that does it (e.g.
 `pydyn/posterior_moments.py`). One more: the pruned theoretical moments of `stoch_simul` assign into `oo_.gamma_y` cell by cell
 (`disp_th_moments_pruned_state_space.m`), so cells a previous `stoch_simul` left beyond the ones they set survive (`pydyn/results_oo.py`).
