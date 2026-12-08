@@ -65,3 +65,24 @@ def test_posterior_moments_octave_mode_sums_sequentially():
     for v in xs:
         acc += v
     assert m["mean"] == acc / x.size
+
+
+def test_mldivide_singular_spd_matrix_falls_back_to_lu_like_octave():
+    """mr_hessian.m of fs2000_ML (check_variable_dimensions), 6th call: ``ihh = A' * (hh_mat \\ A)`` with a symmetric positive definite
+    ``hh_mat`` of rcond 8e-17.  Octave 8.4 warns twice and returns the LU solution (the Cholesky factor is dropped once its condition
+    estimate says singular); ``ihh`` below is Octave's, bit for bit."""
+    import os
+    import warnings
+    from pydyn import reflapack as rl
+    if not rl.available():
+        pytest.skip("reference LAPACK not available")
+    d = np.load(os.path.join(os.path.dirname(__file__), "data", "octave_singular_spd_solve.npz"))
+    old = rl.exact()
+    rl.set_exact(True)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            ihh = rl.mtimes(d["A"], rl.mldivide(d["hh"], d["A"]), ta=True)
+    finally:
+        rl.set_exact(old)
+    assert np.array_equal(ihh, d["ihh"])
