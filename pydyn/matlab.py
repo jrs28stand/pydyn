@@ -4744,7 +4744,7 @@ def _fzero(I, a, nout):
     return [_F(x), _F(F(x)), _F(1), Struct()][:max(nout, 1)] if nout > 1 else _F(x)
 
 
-def _vector_fun(I, fh, shape, extra=()):
+def _vector_fun(I, fh, shape, extra=(), finite=True):
     f = _callable(I, fh)
 
     def F(v):
@@ -4757,7 +4757,7 @@ def _vector_fun(I, fh, shape, extra=()):
             if exc.kind != "complex":
                 raise
             raise _SolverNaN from None
-        if not np.all(np.isfinite(out)):
+        if finite and not np.all(np.isfinite(out)):
             raise _SolverNaN
         return out
     return F
@@ -4806,15 +4806,27 @@ def _fsolve(I, a, nout):
 
 @bi("csolve")
 def _csolve(I, a, nout):
-    """Dynare's csolve(FUN, x, gradfun, crit, itmax, varargin) -> [x, rc]."""
+    """Dynare's csolve(FUN, x, gradfun, crit, itmax, varargin) -> [x, rc]: ``pydyn.csolve`` is a port of ``csolve.m`` (Newton steps
+    with a backtracking line search on sum(abs(f)); ``gradfun`` empty: the numerical Jacobian with delta = 1e-6); its random search
+    draws from the interpreter's Octave normal stream, as ``randn`` does in Dynare."""
+    from . import csolve as _cs
     if len(a) < 5:
         raise MatlabError("csolve: five arguments are required")
     x0 = farr(a[1])
     crit = float(scalar(a[3]))
-    F = _vector_fun(I, a[0], x0.shape, tuple(a[5:]))
+    itmax = float(scalar(a[4]))
+    F = _vector_fun(I, a[0], x0.shape, tuple(a[5:]), finite=False)       # csolve.m goes on with NaN residuals
+    G = None
+    if not (isinstance(a[2], np.ndarray) and a[2].size == 0) and a[2] is not None:
+        gf = _callable(I, a[2])
+        extra = tuple(a[5:])
+
+        def G(v):
+            r = I.call_handle(a[2], [ret(np.asarray(v, float).reshape(x0.shape, order="F")), *extra], 2) \
+                if isinstance(a[2], Handle) else gf(ret(np.asarray(v, float).reshape(x0.shape, order="F")), *extra)
+            return farr(r[0]).ravel(order="F"), farr(r[1])
     try:
-        x, f = _root(F, x0.ravel(order="F"))
-        rc = 0 if float(np.sum(np.abs(f))) < crit else 4
+        x, rc = _cs.csolve(F, x0.ravel(order="F"), G, crit, itmax, randn=lambda k: _draw(I.get_rng(), "n", k, "randn"))
     except _SolverNaN:
         x, rc = x0.ravel(order="F"), 4
     out = [ret(x.reshape(x0.shape, order="F")), _F(rc)]

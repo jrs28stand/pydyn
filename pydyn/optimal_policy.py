@@ -334,13 +334,13 @@ def ramsey_steady_state(model, params=None, guess=None, x=None, tol=None, tolx=N
       with Dynare's forward-difference Jacobian), the multipliers again by least squares; an initial
       guess that already solves the whole static model (residual norm below ``tol``) is kept.
     """
-    if guess is None and "steady" in model.options and not _single_pass:
+    if guess is None and not _single_pass and any(st.get("statementName") == "steady" for st in model.statements):
         # the .mod file runs steady before the solution commands: Dynare's stoch_simul (resol) then
         # computes the steady state again, starting from the one steady found (oo_.steady_state)
         ys, p1 = ramsey_steady_state(model, params, None, x, tol, tolx, solve_algo, maxit, _single_pass=True)
         return ramsey_steady_state(model, p1, ys, x, tol, tolx, solve_algo, maxit, _single_pass=True)
     from .steady import SteadyStateError, dynare_solve, DYNARE_TOLF, PORTED_SOLVE_ALGOS
-    from .occbin_filter import csolve
+    from .csolve import csolve as _csolve_port
     ri = ramsey_info(model)
     so = model.options.get("steady", {})
     if tol is None:
@@ -398,7 +398,7 @@ def ramsey_steady_state(model, params=None, guess=None, x=None, tol=None, tolx=N
                         "run its solver on a non-square system")
                 z, check = z0, 0
             elif len(ri.instruments) == 1:
-                z, rc = csolve(nl, z0, _csolve_numgrad(nl), tol, maxit)
+                z, rc = _csolve_port(nl, z0, None, tol, maxit)
                 if rc in (1, 3):
                     check = 81
                 if rc == 4:
