@@ -649,7 +649,11 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     self.set_M("Correlation_matrix_ME", R.mat(np.atleast_2d(np.asarray(cal["Correlation_matrix_ME"], float))))
 
         _apply_theta(theta)
-        self._solve_dr_at_current()
+        from .estimation import _persistent_state_kept
+        with _persistent_state_kept(m):
+            # dynare_estimation_1.m solves nothing here (oo_.dr comes from the smoothers): the solution pydyn computes for
+            # oo_.dr must not move the starting point discretionary_policy_1.m keeps (persistent Hold) for the next solves
+            self._solve_dr_at_current()
         self._steady_at_init(est, est.load_mode(mode_file)[0] if mode_file else None)
         if mh_prior_start:              # set_all_parameters(xparam1) at the prior mode: M_ changes, oo_.dr does not
             _apply_theta(theta_final)
@@ -932,7 +936,17 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
+                from .optimal_policy import is_discretionary
+                disc = is_discretionary(m)
                 for b in range(B):
+                    if disc:
+                        # prior_posterior_statistics_core.m solves the model at the draw (compute_decision_rules) before
+                        # DsgeSmoother solves it again (dynare_resolve): under discretion each solution starts from the
+                        # previous one (discretionary_policy_1.m's persistent Hold), so the first solve matters
+                        from .perturbation import first_order
+                        cal_ = est.calibration(np.asarray(params[b], float))
+                        first_order(m, params=cal_["params"], qz_criterium=est.options["qz_criterium"],
+                                    loglinear=bool(est.options["loglinear"]))
                     smoothers.append(smooth(m, estimation=est, theta=params[b], smoother_redux=bool(self.opt_flag("smoother_redux")),
                                             **self._dsge_var_smoother_sample(est)))
         except (SmootherError, NotImplementedError, ValueError) as exc:

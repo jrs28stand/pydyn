@@ -199,6 +199,18 @@ def _moment_options(est, ar):
     return o
 
 
+class _StoredRules:
+    """The decision rules of a draw as select_posterior_draws stored them (a copy taken when they were computed: a solution
+    object may share arrays with later solutions)."""
+
+    def __init__(self, dr):
+        import copy
+        self._dr = copy.deepcopy(dict(dr))
+
+    def as_dr(self):
+        return self._dr
+
+
 def _solve_at(est, theta):
     """First-order decision rules at ``theta`` (``compute_decision_rules`` after ``set_all_parameters``)."""
     cal = est.calibration(theta)
@@ -221,7 +233,7 @@ def theoretical_moments_at(est, theta, var_list=None, ar=None, steps=None, nodec
     return _moments_one(est, np.asarray(theta, float), ivar, o, ar, steps, bool(nodecomposition))
 
 
-def _moments_one(est, theta, ivar, o, ar, steps, nodecomposition):
+def _moments_one(est, theta, ivar, o, ar, steps, nodecomposition, stored=None):
     m = est.model
     n, nexo = len(ivar), len(m.exo_names)
     if hasattr(est, "full_order2_rules"):
@@ -236,7 +248,10 @@ def _moments_one(est, theta, ivar, o, ar, steps, nodecomposition):
         for i in range(ar):
             out["autocorr"][:, :, i] = Corr_yi[i]
         return out
-    sol, cal = _solve_at(est, theta)
+    if stored is not None:                   # the rules select_posterior_draws stored with the draw (posterior_analysis.m)
+        sol, cal = stored, est.calibration(theta)
+    else:
+        sol, cal = _solve_at(est, theta)
     R = _mom._Rules(m, sol.as_dr())
     Sigma = cal["Sigma_e"]
     Hd = np.diag(cal["H"]).copy()
@@ -359,7 +374,7 @@ def _symmetrise(fam: MomentFamily) -> MomentFamily:
 def posterior_theoretical_moments(est, mc=None, params=None, var_list=None, sub_draws=None, ar=None, steps=None,
                                   nodecomposition=None, contemporaneous_correlation=None, mh_conf_sig=None, density=True,
                                   drop=None, rng=None, keep_draws=False, consider=None, kernel_options=None,
-                                  kind="posterior") -> PosteriorTheoreticalMoments:
+                                  kind="posterior", stored_rules=None) -> PosteriorTheoreticalMoments:
     """Posterior distribution of the theoretical moments of endogenous variables (``moments_varendo``;
     ``compute_moments_varendo('posterior', ...)``).
 
@@ -369,7 +384,10 @@ def posterior_theoretical_moments(est, mc=None, params=None, var_list=None, sub_
     ``ar`` (5), ``conditional_variance_decomposition``, ``nodecomposition``, ``contemporaneous_correlation``,
     ``mh_conf_sig`` (0.9), ``sub_draws``, the variable list or ``consider_*`` option (see :func:`moment_variable_list`).
     Decompositions need more than one shock (Dynare skips them otherwise) and are given for stationary variables only.
-    Only first-order estimation exists in pydyn; Dynare itself skips the moments at order > 1 without pruning."""
+    Only first-order estimation exists in pydyn; Dynare itself skips the moments at order > 1 without pruning.
+    ``stored_rules`` (one per draw, in order): the decision rules select_posterior_draws computed and stored with the draws,
+    which dsge_simulated_theoretical_covariance.m & co. read instead of solving again (it matters where a solution depends on
+    the previous ones: discretionary_policy_1.m's persistent starting point)."""
     var_list = moment_variable_list(est, var_list, consider)
     ar = int(_option(est, "ar", ar, 5))
     st = _option(est, "conditional_variance_decomposition", steps, [])
@@ -401,7 +419,8 @@ def posterior_theoretical_moments(est, mc=None, params=None, var_list=None, sub_
     CVME = np.empty((nd, len(obs_pos), nexo + 1, len(steps))) if (CV is not None and me_present) else None
     for k, th in enumerate(theta):
         try:
-            r = _moments_one(est, th, ivar, o, ar, steps, nodecomposition)
+            r = _moments_one(est, th, ivar, o, ar, steps, nodecomposition,
+                             stored=None if stored_rules is None else stored_rules[k])
         except Exception as exc:
             raise RuntimeError(f"posterior moments: unable to compute the moments at draw {k} ({exc})") from exc
         V[k], AC[k] = r["variance"], r["autocorr"]
