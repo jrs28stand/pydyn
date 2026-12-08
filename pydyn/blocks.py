@@ -41,6 +41,11 @@ class BlockError(Exception):
     """The block decomposition is not available (Dynare's errors of ``setup_time_recursive_block_simul``) or a block function failed."""
 
 
+class BlockComplexError(BlockError):
+    """A block function computed a complex number (a negative base with a fractional power): Octave goes on with complex values,
+    pydyn's interpreter of MATLAB has none."""
+
+
 _NUM = r"[-+0-9.eEInfa ]*"
 
 
@@ -63,8 +68,11 @@ def parse_block_structure(driver_text, nblocks_hint=None, field="block_structure
         blk = out["blocks"].setdefault(k, {})
         if field in ("Simulation_Type", "endo_nbr", "mfs"):
             blk[field] = int(float(val))
-        elif field in ("variable", "equation", "g1_sparse_rowval", "g1_sparse_colval", "g1_sparse_colptr"):
+        elif field in ("variable", "equation", "g1_sparse_rowval", "g1_sparse_colval", "g1_sparse_colptr",
+                       "bytecode_jacob_cols_to_sparse"):
             blk[field] = _vec(val)
+        elif field == "is_linear":
+            blk[field] = val.strip() == "true"
     return out
 
 
@@ -109,8 +117,12 @@ class BlockModel:
             with np.errstate(all="ignore"):
                 outs = self._interp.call_user(b["func"], self._funcs, args, nargout)
         except _ml.MatlabError as exc:
+            if "complex number" in str(exc):
+                raise BlockComplexError(str(exc)) from exc
             raise BlockError(str(exc)) from exc
         except _ml.Unsupported as exc:
+            if "complex number" in str(exc):
+                raise BlockComplexError(f"block {blk + 1}: {exc}") from exc
             raise BlockError(f"block {blk + 1}: {exc}") from exc
         return outs
 
@@ -156,10 +168,13 @@ def _locate_mod(model):
     return jd.parents[2] / f"{jd.parents[1].name}.mod"
 
 
-def block_model(model, preprocessor=None):
+def block_model(model, preprocessor=None, time_recursive=True):
     """The :class:`BlockModel` of ``model`` (cached on it). Raises :class:`BlockError` with Dynare's messages where
-    ``setup_time_recursive_block_simul`` stops."""
-    cached = getattr(model, "_block_model", None)
+    ``setup_time_recursive_block_simul`` stops.  ``time_recursive=False``: the block decomposition of a ``model(block)`` model for
+    the perfect-foresight solver (``solve_block_decomposed_problem.m``), whatever its kind (``M_.block_structure.block(k)``, with
+    ``is_linear`` and ``bytecode_jacob_cols_to_sparse``)."""
+    attr = "_block_model" if time_recursive else "_block_model_pf"
+    cached = getattr(model, attr, None)
     if cached is not None:
         return cached
     from .epilogue import macro_expanded_text
@@ -180,21 +195,21 @@ def block_model(model, preprocessor=None):
         structure = parse_block_structure(driver.read_text())
         if not structure["blocks"]:
             raise BlockError("Can't use solve_algo=12 nor solve_algo=14, because the block decomposition of the dynamic model failed")
-        if not structure["time_recursive"]:
+        if time_recursive and not structure["time_recursive"]:
             raise BlockError("Can't use solve_algo=12 nor solve_algo=14, because the model is not purely backward/static/forward "
                              "or you gave the 'block' option to the 'model' block")
         funcs, defs = {}, {}
         for k in structure["blocks"]:
             f = tmp / f"+{fname}" / "+block" / f"dynamic_{k}.m"
             if not f.exists():
-                raise BlockError(f"{f.name} was not written by the preprocessor (is the model written for the bytecode?)")
+                raise BlockError(f"{f.name} was not written by the preprocessor")
             _, fs = _ml.parse(f.read_text())
             funcs.update(fs)
             defs[k] = fs[f"dynamic_{k}"]
         bm = BlockModel(model.n_endo, structure, funcs, defs)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    model._block_model = bm
+    setattr(model, attr, bm)
     return bm
 
 
@@ -289,6 +304,8 @@ def solve_static_blocks(model, ys_init, x, params, tol, tolx, maxit, algo, strea
             with np.errstate(all="ignore"):
                 return interp.call_user(b["func"], funcs, args, nargout)
         except _ml.MatlabError as exc:
+            if "complex number" in str(exc):
+                raise BlockComplexError(str(exc)) from exc
             raise BlockError(str(exc)) from exc
         except _ml.Unsupported as exc:
             raise BlockError(f"static block: {exc}") from exc

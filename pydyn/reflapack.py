@@ -863,3 +863,210 @@ def mjdgges(E, D, qz_criterium=1 + 1e-6, zhreshold=1e-6):
     if inf == 0 and np.any((np.abs(ar) <= zhreshold) & (np.abs(be) <= zhreshold)):
         inf = -30
     return S, T, Z, int(sdim.value), gev, inf
+
+
+# ------------------------------------------------------------------------------------------------- sparse ``\``
+SPARSE_BANDDEN = 0.5               # sparse_params: bandden
+
+
+def sparse_type(A):
+    """The class Octave's ``MatrixType`` gives a square sparse matrix (``matrix_type (S)``): ``diagonal``, ``upper``, ``lower``,
+    ``tridiagonal``, ``banded``, ``tridiagonal positive definite``, ``banded positive definite``, or ``full`` (anything else: a
+    singular pattern, a scattered one, a dense symmetric one: UMFPACK or CHOLMOD in Octave).  Returns ``(type, kl, ku)``."""
+    from scipy import sparse as _sp
+    A = _sp.csc_matrix(A)
+    A.eliminate_zeros()
+    A.sort_indices()
+    n = A.shape[0]
+    nnz = A.nnz
+    ip, ix = A.indptr, A.indices
+    if nnz == n and all(ip[j + 1] - ip[j] == 1 and ix[ip[j]] == j for j in range(n)):
+        return "diagonal", 0, 0
+    ku = kl = 0
+    for j in range(n):
+        lo, hi = ip[j], ip[j + 1]
+        col = ix[lo:hi]
+        if hi == lo or j not in col:
+            return "full", 0, 0                      # a column without a diagonal element: singular pattern
+        ku = max(ku, j - int(col[0]))
+        kl = max(kl, int(col[-1]) - j)
+    if ku == 0:
+        return "lower", kl, ku
+    if kl == 0:
+        return "upper", kl, ku
+    band = nnz / (n * (kl / 2.0 * (2.0 - kl / n) + ku / 2.0 * (2.0 - ku / n) + 1.0))
+    if band <= SPARSE_BANDDEN:
+        return "full", kl, ku
+    sym = kl == ku
+    if sym:
+        D = A - A.T
+        sym = D.nnz == 0 or not np.any(D.data)
+        if sym:
+            dg = A.diagonal()
+            sym = bool(np.all(dg > 0))
+            if sym:                  # a necessary condition of positive definiteness, checked by Octave's MatrixType: |a_ij|^2 < a_ii a_jj
+                C = A.tocoo()
+                off = C.row != C.col
+                sym = bool(np.all(np.abs(C.data[off]) < np.sqrt(dg[C.row[off]] * dg[C.col[off]])))
+    if kl == 1 and ku == 1:
+        return ("tridiagonal positive definite" if sym else "tridiagonal"), kl, ku
+    return ("banded positive definite" if sym else "banded"), kl, ku
+
+
+def sparse_mldivide(A, b):
+    """Octave's ``A \\ b`` for the classes of :func:`sparse_type` that Octave solves with its own substitutions and LAPACK's band
+    routines (diagonal, triangular, tridiagonal and banded: ``dgttrf``/``dgttrs``, ``dgbtrf``/``dgbtrs``, or the Cholesky
+    ``dpttrf``/``dpbtrf`` of a symmetric one with a positive diagonal, then LU if that fails).  Returns ``None`` for the others
+    (the caller's UMFPACK stand-in) and where a factorisation reports a zero pivot."""
+    from scipy import sparse as _sp
+    A = _sp.csc_matrix(A)
+    A.eliminate_zeros()
+    A.sort_indices()
+    n = A.shape[0]
+    B = np.asarray(b, float)
+    vec = B.ndim == 1
+    B = B.reshape(n, -1)
+    typ, kl, ku = sparse_type(A)
+    ip, ix, dat = A.indptr, A.indices, A.data
+    if typ == "diagonal":
+        X = B / A.diagonal().reshape(-1, 1)
+    elif typ in ("upper", "lower"):
+        X = _f(B)
+        rng = range(n - 1, -1, -1) if typ == "upper" else range(n)
+        for c in range(X.shape[1]):
+            w = X[:, c]
+            for k in rng:
+                if w[k] != 0.0:
+                    lo, hi = ip[k], ip[k + 1]
+                    if typ == "upper":
+                        tmp = w[k] / dat[hi - 1]
+                        w[k] = tmp
+                        for i in range(lo, hi - 1):
+                            w[ix[i]] = w[ix[i]] - tmp * dat[i]
+                    else:
+                        tmp = w[k] / dat[lo]
+                        w[k] = tmp
+                        for i in range(lo + 1, hi):
+                            w[ix[i]] = w[ix[i]] - tmp * dat[i]
+        X = np.array(X)
+    elif typ in ("tridiagonal", "tridiagonal positive definite"):
+        d = np.ascontiguousarray(A.diagonal(), dtype=float)
+        du = np.ascontiguousarray(A.diagonal(1), dtype=float)
+        dl = np.ascontiguousarray(A.diagonal(-1), dtype=float)
+        X = None
+        if typ.endswith("definite"):
+            e = du.copy()
+            d2 = d.copy()
+            info = _c_int(0)
+            _LIBS[1].dpttrf_(_i(n), _ptr(d2), _ptr(e), ctypes.byref(info))
+            if info.value == 0:
+                X = _f(B)
+                _LIBS[1].dpttrs_(_i(n), _i(X.shape[1]), _ptr(d2), _ptr(e), _ptr(X), _i(max(1, n)), ctypes.byref(info))
+        if X is None:
+            du2 = np.zeros(max(n - 2, 1))
+            ipiv = np.zeros(n, dtype=np.int32)
+            info = _c_int(0)
+            _LIBS[1].dgttrf_(_i(n), _ptr(dl), _ptr(d), _ptr(du), _ptr(du2), _iptr(ipiv), ctypes.byref(info))
+            if info.value != 0:
+                return None
+            X = _f(B)
+            _LIBS[1].dgttrs_(_ch("N"), _i(n), _i(X.shape[1]), _ptr(dl), _ptr(d), _ptr(du), _ptr(du2), _iptr(ipiv), _ptr(X),
+                             _i(max(1, n)), ctypes.byref(info), _ONE)
+    elif typ in ("banded", "banded positive definite"):
+        X = None
+        if typ.endswith("definite"):
+            ab = np.zeros((kl + 1, n), order="F")
+            for j in range(n):
+                for i in range(ip[j], ip[j + 1]):
+                    r = ix[i]
+                    if r >= j:
+                        ab[r - j, j] = dat[i]
+            info = _c_int(0)
+            _LIBS[1].dpbtrf_(_ch("L"), _i(n), _i(kl), _ptr(ab), _i(kl + 1), ctypes.byref(info), _ONE)
+            if info.value == 0:
+                X = _f(B)
+                _LIBS[1].dpbtrs_(_ch("L"), _i(n), _i(kl), _i(X.shape[1]), _ptr(ab), _i(kl + 1), _ptr(X), _i(max(1, n)),
+                                 ctypes.byref(info), _ONE)
+        if X is None:
+            ldab = 2 * kl + ku + 1
+            ab = np.zeros((ldab, n), order="F")
+            for j in range(n):
+                for i in range(ip[j], ip[j + 1]):
+                    ab[kl + ku + ix[i] - j, j] = dat[i]
+            ipiv = np.zeros(n, dtype=np.int32)
+            info = _c_int(0)
+            _LIBS[1].dgbtrf_(_i(n), _i(n), _i(kl), _i(ku), _ptr(ab), _i(ldab), _iptr(ipiv), ctypes.byref(info))
+            if info.value != 0:
+                return None
+            X = _f(B)
+            _LIBS[1].dgbtrs_(_ch("N"), _i(n), _i(kl), _i(ku), _i(X.shape[1]), _ptr(ab), _i(ldab), _iptr(ipiv), _ptr(X),
+                             _i(max(1, n)), ctypes.byref(info), _ONE)
+    elif typ == "full":
+        return umfpack_solve(A, b)
+    else:
+        return None
+    return X.ravel() if vec else X
+
+
+#: The ``Control`` entries Octave 8.4 gives UMFPACK in ``SparseMatrix::fsolve`` (index: value), found by matching Octave's solutions bit
+#: for bit on 339 random sparse matrices and on two 19375 x 19375 stacked Jacobians: pivot tolerances (3, 15) 0.1, strategy (5) auto,
+#: ordering (10) AMD, fixq (13) 1, singletons (11) on, aggressive (19) on, one step of iterative refinement (7).
+UMFPACK_CONTROL = {3: 0.1, 15: 0.1, 5: 0, 10: 1, 13: 1, 11: 1, 19: 1, 7: 1}
+_UMF = None
+
+
+def _umfpack():
+    global _UMF
+    if _UMF is None:
+        try:
+            import ctypes.util
+            _UMF = ctypes.CDLL(ctypes.util.find_library("umfpack") or "libumfpack.so.6")
+            _UMF.umfpack_dl_defaults  # noqa: B018 - the long-integer entry points (Octave's 64-bit indexing)
+        except (OSError, AttributeError):
+            _UMF = False
+    return _UMF
+
+
+def umfpack_solve(A, b):
+    """``A \\ b`` of a square sparse matrix as Octave's ``SparseMatrix::fsolve`` computes it for the matrices it hands to UMFPACK:
+    ``umfpack_dl_qsymbolic`` (no given column order), ``umfpack_dl_numeric``, ``umfpack_dl_solve`` with ``UMFPACK_CONTROL``, from the
+    library ``liboctave`` links.  ``None`` where the library is missing or the matrix is singular (``rcond`` 0 or negligible)."""
+    lib = _umfpack()
+    if not lib:
+        return None
+    from scipy import sparse as _sp
+    A = _sp.csc_matrix(A)
+    A.sort_indices()
+    n = A.shape[0]
+    B = np.asarray(b, float)
+    vec = B.ndim == 1
+    B = B.reshape(n, -1)
+    Ap = np.ascontiguousarray(A.indptr, dtype=np.int64)
+    Ai = np.ascontiguousarray(A.indices, dtype=np.int64)
+    Ax = np.ascontiguousarray(A.data, dtype=float)
+    control = np.zeros(20)
+    info = np.zeros(90)
+    lib.umfpack_dl_defaults(_ptr(control))
+    for k, v in UMFPACK_CONTROL.items():
+        control[k] = v
+    sym, num = _VP(), _VP()
+    st = lib.umfpack_dl_qsymbolic(ctypes.c_int64(n), ctypes.c_int64(n), _ptr(Ap), _ptr(Ai), _ptr(Ax), _VP(0), ctypes.byref(sym),
+                                  _ptr(control), _ptr(info))
+    if st < 0:
+        return None
+    st = lib.umfpack_dl_numeric(_ptr(Ap), _ptr(Ai), _ptr(Ax), sym, ctypes.byref(num), _ptr(control), _ptr(info))
+    lib.umfpack_dl_free_symbolic(ctypes.byref(sym))
+    if st < 0:
+        return None
+    rcond = info[67]                                     # UMFPACK_RCOND
+    if st == 1 or rcond == 0.0 or rcond + 1.0 == 1.0:    # UMFPACK_WARNING_singular_matrix
+        lib.umfpack_dl_free_numeric(ctypes.byref(num))
+        return None
+    X = np.zeros((n, B.shape[1]), order="F")
+    for j in range(B.shape[1]):
+        xj = np.zeros(n)
+        bj = np.ascontiguousarray(B[:, j])
+        lib.umfpack_dl_solve(ctypes.c_int64(0), _ptr(Ap), _ptr(Ai), _ptr(Ax), _ptr(xj), _ptr(bj), num, _ptr(control), _ptr(info))
+        X[:, j] = xj
+    lib.umfpack_dl_free_numeric(ctypes.byref(num))
+    return X.ravel() if vec else np.array(X)

@@ -80,10 +80,10 @@ SPECS = {
     'steady': dict(
         honoured=frozenset({
             'homotopy_force_continue', 'homotopy_mode', 'homotopy_steps', 'solve_algo', 'solve_tolf',
-            'solve_tolx', 'steady.maxit', 'steadystate.nocheck'
+            'solve_tolx', 'steady.maxit', 'steadystate.nocheck', 'markowitz'
         }),
         harmless=frozenset({
-            'markowitz', 'noprint', 'steady.non_zero'
+            'noprint', 'steady.non_zero'
         }),
         refused=frozenset({
             'fsolve_options'
@@ -91,10 +91,10 @@ SPECS = {
     ),
     'check': dict(
         honoured=frozenset({
-            'homotopy_force_continue', 'homotopy_mode', 'homotopy_steps', 'qz_zero_threshold', 'solve_algo', 'solve_tolf', 'solve_tolx', 'steady.maxit', 'steadystate.nocheck'
+            'homotopy_force_continue', 'homotopy_mode', 'homotopy_steps', 'qz_zero_threshold', 'solve_algo', 'solve_tolf', 'solve_tolx', 'steady.maxit', 'steadystate.nocheck', 'markowitz'
         }),
         harmless=frozenset({
-            'markowitz', 'noprint', 'steady.non_zero'
+            'noprint', 'steady.non_zero'
         }),
         refused=frozenset({
             'fsolve_options'
