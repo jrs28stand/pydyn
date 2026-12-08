@@ -946,6 +946,8 @@ def sparse_mldivide(A, b):
     A.eliminate_zeros()
     A.sort_indices()
     n = A.shape[0]
+    if n != A.shape[1]:
+        return sparse_dmsolve(A, b)                     # a rectangular matrix: dmsolve (SPQR for the over- and under-determined parts)
     B = np.asarray(b, float)
     vec = B.ndim == 1
     B = B.reshape(n, -1)
@@ -991,7 +993,7 @@ def sparse_mldivide(A, b):
             info = _c_int(0)
             _LIBS[1].dgttrf_(_i(n), _ptr(dl), _ptr(d), _ptr(du), _ptr(du2), _iptr(ipiv), ctypes.byref(info))
             if info.value != 0:
-                return None
+                return sparse_dmsolve(A, b)             # Octave marks the matrix rectangular and goes on with dmsolve
             X = _f(B)
             _LIBS[1].dgttrs_(_ch("N"), _i(n), _i(X.shape[1]), _ptr(dl), _ptr(d), _ptr(du), _ptr(du2), _iptr(ipiv), _ptr(X),
                              _i(max(1, n)), ctypes.byref(info), _ONE)
@@ -1020,12 +1022,13 @@ def sparse_mldivide(A, b):
             info = _c_int(0)
             _LIBS[1].dgbtrf_(_i(n), _i(n), _i(kl), _i(ku), _ptr(ab), _i(ldab), _iptr(ipiv), ctypes.byref(info))
             if info.value != 0:
-                return None
+                return sparse_dmsolve(A, b)
             X = _f(B)
             _LIBS[1].dgbtrs_(_ch("N"), _i(n), _i(kl), _i(ku), _i(X.shape[1]), _ptr(ab), _i(ldab), _iptr(ipiv), _ptr(X),
                              _i(max(1, n)), ctypes.byref(info), _ONE)
     elif typ == "full":
-        return umfpack_solve(A, b)
+        x = umfpack_solve(A, b)
+        return x if x is not None or not spqr_available() else sparse_dmsolve(A, b)     # singular: marked rectangular, dmsolve
     else:
         return None
     return X.ravel() if vec else X
@@ -1093,3 +1096,238 @@ def umfpack_solve(A, b):
         X[:, j] = xj
     lib.umfpack_dl_free_numeric(ctypes.byref(num))
     return X.ravel() if vec else np.array(X)
+
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# Octave's sparse ``A \ b`` for a rectangular (or flagged-singular) sparse matrix: ``dmsolve`` of liboctave (sparse-dmsolve.cc;
+# ``USE_QRSOLVE`` is not defined in Octave 8.4, so ``SparseMatrix::solve`` calls ``dmsolve``): CXSparse's ``cs_dmperm`` splits the
+# problem into an over-determined, a structurally non-singular and an under-determined part; the over- and under-determined
+# parts are solved with ``qrsolve`` = ``sparse_qr<SparseMatrix>::min2norm_solve`` = ``SuiteSparseQR_min2norm<double>`` (ordering
+# SPQR_ORDERING_DEFAULT, tolerance SPQR_DEFAULT_TOL, cholmod_l_* with 64-bit indices), the square part with UMFPACK (``fsolve``
+# of a matrix of type Full; a singular one goes to ``qrsolve``).  The system libraries are the ones liboctave links.
+# ---------------------------------------------------------------------------------------------------------------------------
+
+SPQR_ORDERING_DEFAULT = 7
+SPQR_DEFAULT_TOL = -2.0
+_SPQR = None
+
+
+class _CholmodSparse(ctypes.Structure):
+    _fields_ = [("nrow", ctypes.c_size_t), ("ncol", ctypes.c_size_t), ("nzmax", ctypes.c_size_t), ("p", ctypes.c_void_p),
+                ("i", ctypes.c_void_p), ("nz", ctypes.c_void_p), ("x", ctypes.c_void_p), ("z", ctypes.c_void_p),
+                ("stype", ctypes.c_int), ("itype", ctypes.c_int), ("xtype", ctypes.c_int), ("dtype", ctypes.c_int),
+                ("sorted", ctypes.c_int), ("packed", ctypes.c_int)]
+
+
+class _CholmodDense(ctypes.Structure):
+    _fields_ = [("nrow", ctypes.c_size_t), ("ncol", ctypes.c_size_t), ("nzmax", ctypes.c_size_t), ("d", ctypes.c_size_t),
+                ("x", ctypes.c_void_p), ("z", ctypes.c_void_p), ("xtype", ctypes.c_int), ("dtype", ctypes.c_int)]
+
+
+def _spqr_libs():
+    """``(libspqr, libcholmod, libcxsparse)`` or ``None`` where one is missing."""
+    global _SPQR
+    if _SPQR is None:
+        try:
+            import ctypes.util
+            spqr = ctypes.CDLL(ctypes.util.find_library("spqr") or "libspqr.so.4")
+            chol = ctypes.CDLL(ctypes.util.find_library("cholmod") or "libcholmod.so.5")
+            cxs = ctypes.CDLL(ctypes.util.find_library("cxsparse") or "libcxsparse.so.4")
+            fn = getattr(spqr, "_Z22SuiteSparseQR_min2normIdlEP20cholmod_dense_structidP21cholmod_sparse_structS1_P21cholmod_common_struct")
+            fn.restype = ctypes.c_void_p
+            fn.argtypes = [ctypes.c_int, ctypes.c_double, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+            chol.cholmod_l_start.argtypes = [ctypes.c_void_p]
+            chol.cholmod_l_finish.argtypes = [ctypes.c_void_p]
+            chol.cholmod_l_free_dense.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+            cxs.cs_di_dmperm.restype = ctypes.c_void_p
+            cxs.cs_di_dmperm.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+            cxs.cs_di_dfree.argtypes = [ctypes.c_void_p]
+            _SPQR = (spqr, fn, chol, cxs)
+        except (OSError, AttributeError):
+            _SPQR = False
+    return _SPQR or None
+
+
+def spqr_available():
+    return _spqr_libs() is not None
+
+
+def spqr_min2norm(cols, ridx, data, nr, nc, B):
+    """``SuiteSparseQR_min2norm<double>`` as ``sparse_qr<SparseMatrix>::min2norm_solve`` calls it: the CSC arrays (row indices in the given
+    order within a column: Octave marks the matrix unsorted) and a dense right-hand side ``B`` (nr x k)."""
+    spqr, fn, chol, _ = _spqr_libs()
+    Ap = np.ascontiguousarray(cols, dtype=np.int64)
+    Ai = np.ascontiguousarray(ridx, dtype=np.int64)
+    Ax = np.ascontiguousarray(data, dtype=float)
+    Bf = np.array(B, dtype=float, order="F").reshape(nr, -1)
+    k = Bf.shape[1]
+    A = _CholmodSparse(nr, nc, len(Ax), Ap.ctypes.data, Ai.ctypes.data, None, Ax.ctypes.data, None, 0, 2, 1, 0, 0, 1)   # stype 0, itype LONG, REAL, DOUBLE, unsorted, packed
+    Bd = _CholmodDense(nr, k, nr * k, nr, Bf.ctypes.data, None, 1, 0)
+    cc = ctypes.create_string_buffer(1 << 16)
+    ccp = ctypes.cast(cc, ctypes.c_void_p)
+    chol.cholmod_l_start(ccp)
+    Xp = fn(SPQR_ORDERING_DEFAULT, SPQR_DEFAULT_TOL, ctypes.addressof(A), ctypes.addressof(Bd), ccp)
+    if not Xp:
+        chol.cholmod_l_finish(ccp)
+        raise RuntimeError("sparse_qr: sparse matrix QR factorization failed")
+    X = _CholmodDense.from_address(Xp)
+    out = np.ctypeslib.as_array(ctypes.cast(X.x, ctypes.POINTER(ctypes.c_double)), shape=(nc * k,)).copy().reshape((nc, k), order="F")
+    chol.cholmod_l_free_dense(ctypes.byref(ctypes.c_void_p(Xp)), ccp)
+    chol.cholmod_l_finish(ccp)
+    return out
+
+
+def _dm_extract(ip, ix, dat, pinv, q, rst, rend, cst, cend, lazy):
+    """``dmsolve_extract`` of a sparse matrix: the entries of the columns q[cst:cend] whose permuted row is in [rst, rend); ``lazy`` keeps
+    the order of the original row indices within a column, otherwise the rows are sorted."""
+    cp = [0]
+    rows, vals = [], []
+    for j in range(cst, cend):
+        qq = int(q[j])
+        r = pinv[ix[ip[qq]:ip[qq + 1]]]
+        v = dat[ip[qq]:ip[qq + 1]]
+        sel = (r >= rst) & (r < rend)
+        r, v = r[sel] - rst, v[sel]
+        if not lazy:
+            o = np.argsort(r, kind="stable")
+            r, v = r[o], v[o]
+        rows.append(r)
+        vals.append(v)
+        cp.append(cp[-1] + len(r))
+    ri = np.concatenate(rows) if rows else np.zeros(0, np.int64)
+    va = np.concatenate(vals) if vals else np.zeros(0)
+    return np.array(cp, np.int64), ri.astype(np.int64), va, rend - rst, cend - cst
+
+
+def _spmat_dense(cp, ri, va, nr, nc, X):
+    """``SparseMatrix * Matrix`` as Octave computes it: for each column of X, the columns of the sparse matrix are accumulated in order."""
+    out = np.zeros((nr, X.shape[1]))
+    for j in range(X.shape[1]):
+        col = out[:, j]
+        for k in range(nc):
+            lo, hi = cp[k], cp[k + 1]
+            if hi > lo:
+                col[ri[lo:hi]] += va[lo:hi] * X[k, j]
+    return out
+
+
+def sparse_dmsolve(A, b):
+    """Octave 8.4's ``A \\ b`` for a sparse matrix of type Rectangular (``dmsolve``); ``None`` where a library is missing."""
+    if not spqr_available():
+        return None
+    from scipy import sparse as _sp
+    A = _sp.csc_matrix(A, copy=True)
+    A.sort_indices()
+    nr, nc = A.shape
+    Bv = np.asarray(b, float)
+    vec = Bv.ndim == 1
+    Bm = Bv.reshape(nr, -1)
+    nb = Bm.shape[1]
+    if not (np.all(np.isfinite(A.data)) and np.all(np.isfinite(Bm))):
+        return np.full(nc if vec else (nc, nb), np.nan)       # (Octave's result is NaN as well; SPQR is not asked)
+    if nr == 0 or nc == 0 or nb == 0:
+        return np.zeros(nc) if vec else np.zeros((nc, nb))
+    spqr, fn, chol, cxs = _spqr_libs()
+    ip = np.ascontiguousarray(A.indptr, dtype=np.int32)
+    ix = np.ascontiguousarray(A.indices, dtype=np.int32)
+
+    class _CsDi(ctypes.Structure):
+        _fields_ = [("nzmax", ctypes.c_int32), ("m", ctypes.c_int32), ("n", ctypes.c_int32), ("p", ctypes.c_void_p),
+                    ("i", ctypes.c_void_p), ("x", ctypes.c_void_p), ("nz", ctypes.c_int32)]
+
+    class _CsDid(ctypes.Structure):
+        _fields_ = [("p", ctypes.c_void_p), ("q", ctypes.c_void_p), ("r", ctypes.c_void_p), ("s", ctypes.c_void_p),
+                    ("nb", ctypes.c_int32), ("rr", ctypes.c_int32 * 5), ("cc", ctypes.c_int32 * 5)]
+    csm = _CsDi(A.nnz, nr, nc, ip.ctypes.data, ix.ctypes.data, None, -1)
+    dmp = cxs.cs_di_dmperm(ctypes.addressof(csm), 0)
+    dm = _CsDid.from_address(dmp)
+    p = np.ctypeslib.as_array(ctypes.cast(dm.p, ctypes.POINTER(ctypes.c_int32)), shape=(nr,)).astype(np.int64)
+    q = np.ctypeslib.as_array(ctypes.cast(dm.q, ctypes.POINTER(ctypes.c_int32)), shape=(nc,)).astype(np.int64)
+    rr, cc = list(dm.rr), list(dm.cc)
+    cxs.cs_di_dfree(ctypes.c_void_p(dmp))
+    pinv = np.zeros(nr, np.int64)
+    pinv[p] = np.arange(nr)
+    btmp = np.zeros((nr, nb))
+    btmp[pinv, :] = Bm
+    ret = np.zeros((nc, nb))
+    dat = A.data
+    aip, aix = A.indptr.astype(np.int64), A.indices.astype(np.int64)
+    ok = True
+
+    def ext(r0, r1, c0, c1, lazy):
+        return _dm_extract(aip, aix, dat, pinv, q, r0, r1, c0, c1, lazy)
+
+    if rr[2] < nr and cc[3] < nc:                      # leading over-determined block
+        cp, ri, va, mr, mc = ext(rr[2], nr, cc[3], nc, True)
+        mtmp = spqr_min2norm(cp, ri, va, mr, mc, btmp[rr[2]:nr])
+        ret[q[cc[3]:cc[3] + mtmp.shape[0]], :] = mtmp
+        if rr[2] > 0:
+            cp, ri, va, mr, mc = ext(0, rr[2], cc[3], nc, True)
+            btmp[0:rr[2]] = btmp[0:rr[2]] - _spmat_dense(cp, ri, va, mr, mc, mtmp)
+    if rr[1] < rr[2] and cc[2] < cc[3]:                # structurally non-singular block
+        cp, ri, va, mr, mc = ext(rr[1], rr[2], cc[2], cc[3], False)
+        btmp2 = btmp[rr[1]:rr[2]]
+        M = _sp.csc_matrix((va, ri, cp), shape=(mr, mc))
+        mtmp = None
+        if mr == mc:
+            cols = [umfpack_solve(M, btmp2[:, j]) for j in range(nb)]
+            if all(c is not None for c in cols):
+                mtmp = np.column_stack(cols)
+        if mtmp is None:                               # singular (info != 0): qrsolve
+            mtmp = spqr_min2norm(cp, ri, va, mr, mc, btmp2)
+        ret[q[cc[2]:cc[2] + mtmp.shape[0]], :] = mtmp
+        if rr[1] > 0:
+            cp, ri, va, mr, mc = ext(0, rr[1], cc[2], cc[3], True)
+            btmp[0:rr[1]] = btmp[0:rr[1]] - _spmat_dense(cp, ri, va, mr, mc, mtmp)
+    if rr[1] > 0 and cc[2] > 0:                        # trailing under-determined block
+        cp, ri, va, mr, mc = ext(0, rr[1], 0, cc[2], True)
+        mtmp = spqr_min2norm(cp, ri, va, mr, mc, btmp[0:rr[1]])
+        ret[q[0:mtmp.shape[0]], :] = mtmp
+    return ret.ravel() if vec else ret
+
+
+def sparse_qr_r(A, order=0):
+    """``R`` of ``[~, R] = qr (S)`` for a sparse real ``S`` as Octave 8.4 computes it (``sparse_qr<SparseMatrix> (S, 0)``: SPQR with the
+    fixed column order, tolerance SPQR_DEFAULT_TOL, all rows kept), as a dense matrix; ``None`` where the libraries are missing."""
+    if not spqr_available():
+        return None
+    from scipy import sparse as _sp
+    spqr = _spqr_libs()[0]
+    chol = _spqr_libs()[2]
+    fn = getattr(spqr, "_Z13SuiteSparseQRIdlET0_idS0_P21cholmod_sparse_structPS2_PPS0_S3_S5_PP20cholmod_dense_structP21cholmod_common_struct")
+    fn.restype = ctypes.c_long
+    fn.argtypes = [ctypes.c_int, ctypes.c_double, ctypes.c_long, ctypes.c_void_p] + [ctypes.c_void_p] * 6
+    M = _sp.csc_matrix(A, copy=True)
+    M.eliminate_zeros()
+    nr, nc = M.shape
+    Ap = np.ascontiguousarray(M.indptr, dtype=np.int64)
+    Ai = np.ascontiguousarray(M.indices, dtype=np.int64)
+    Ax = np.ascontiguousarray(M.data, dtype=float)
+    Sx = _CholmodSparse(nr, nc, len(Ax), Ap.ctypes.data, Ai.ctypes.data, None, Ax.ctypes.data, None, 0, 2, 1, 0, 0, 1)
+    cc = ctypes.create_string_buffer(1 << 16)
+    ccp = ctypes.cast(cc, ctypes.c_void_p)
+    chol.cholmod_l_start(ccp)
+    R, E, H, HP, HT = (ctypes.c_void_p() for _ in range(5))
+    rank = fn(order, SPQR_DEFAULT_TOL, nr, ctypes.addressof(Sx), ctypes.byref(R), ctypes.byref(E), ctypes.byref(H), ctypes.byref(HP),
+              ctypes.byref(HT), ccp)
+    if rank < 0 or not R.value:
+        chol.cholmod_l_finish(ccp)
+        raise RuntimeError("sparse_qr: sparse matrix QR factorization failed")
+    Rs = _CholmodSparse.from_address(R.value)
+    k = Rs.ncol
+    p = np.ctypeslib.as_array(ctypes.cast(Rs.p, ctypes.POINTER(ctypes.c_int64)), shape=(k + 1,)).copy()
+    nz = int(p[k])
+    ri = np.ctypeslib.as_array(ctypes.cast(Rs.i, ctypes.POINTER(ctypes.c_int64)), shape=(nz,)).copy() if nz else np.zeros(0, np.int64)
+    rx = np.ctypeslib.as_array(ctypes.cast(Rs.x, ctypes.POINTER(ctypes.c_double)), shape=(nz,)).copy() if nz else np.zeros(0)
+    out = np.zeros((nr, nc))
+    for j in range(k):
+        out[ri[p[j]:p[j + 1]], j] = rx[p[j]:p[j + 1]]
+    libc = ctypes.CDLL(None)
+    chol.cholmod_l_free_sparse.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    chol.cholmod_l_free_sparse(ctypes.byref(R), ccp)
+    chol.cholmod_l_free_sparse(ctypes.byref(H), ccp)
+    chol.cholmod_l_free_dense(ctypes.byref(HT), ccp)
+    libc.free(ctypes.c_void_p(E.value))
+    libc.free(ctypes.c_void_p(HP.value))
+    chol.cholmod_l_finish(ccp)
+    return out

@@ -11,10 +11,6 @@
   "class": "Dynare quirk",
   "note": "Dynare's stored oo_.steady_state is not a steady state of the model at the final parameters (estimation/optimizer ended away from where the stored steady state was computed, or initval never solved); its rules, moments, IRFs and likelihood come from that point, so they are not reproducible from the parameters. pydyn's own steady state solves the static model to rounding"
  },
- "optimal_policy/Ramsey/ramsey_ex_aux": {
-  "class": "Octave's sparse LU/QR last bits (accepted)",
-  "note": "traced (8 Dec): the first divergence is in Octave's sparse solver (UMFPACK LU; SPQR for ramsey_ex_aux's 11x10 sparse A\\y), which pydyn's SuperLU/dense LAPACK cannot reproduce bit for bit: 1.5e-13 at the first successful Newton step of the condpaths homotopy (then amplified by ill-conditioning), 2 ulp in ramsey_ex_aux's multipliers. Accepted by Jacob (8 Dec) without porting. Earlier note: Traced against Octave (csolve.m and dyn_ramsey_static.m instrumented): find_c's csolve is now a port of csolve.m and its iterations are bit-identical to Octave's (x and sum|f| at every iteration). The outer csolve over the instrument r starts from f(r=1) = 3fbde710a6089cf6 in Octave and ...cf8 in pydyn: the multipliers come from -A\\y with A an 11x10 SPARSE matrix, which Octave solves by sparse QR (SPQR), pydyn by dense LAPACK; the two least-squares solutions differ by 2 ulp. The outer iterations then stop at the same iteration (2) at points that differ by 4e-13, so dr.ghx, ghu, gx, Gy now match; the remaining differences are the skewness, kurtosis and autocorr of pai, whose variance is 1.2e-19 (rounding noise of a constant). A bit-exact result needs a port of SPQR; not done."
- },
  "optimal_policy/OSR/osr_objective_correctness_anal_deriv": {
   "class": "pydyn: analytic score in numpy's operation order (accepted)",
   "note": "traced (8 Dec): the objective is bit-equal to Octave's; the analytic gradient differs from the first call by up to 5e-15 relative because the parameter derivatives (get_perturbation_params_derivs.m, the Kalman score) are computed in numpy's operation order, not Octave's (fs2000_3: DT/DOm differ in 161 and 249 of 324 entries). Arithmetic, not logic; accepted by Jacob (8 Dec) rather than an Octave-exact port of the ~1,600-line derivatives code"
@@ -26,10 +22,6 @@
  "optimizers/fs2000_101": {
   "class": "pydyn: analytic score in numpy's operation order (accepted)",
   "note": "traced (8 Dec): the first estimation's 1804 calls are bit-equal to Octave's; in the second, the analytic gradient at Octave's points differs by up to 1.5e-14 of its largest element (parameter derivatives in numpy's operation order) - the class Jacob accepted on 8 Dec"
- },
- "optimal_policy/Ramsey/Ramsey_Example_estimation": {
-  "class": "Octave's sparse LU/QR last bits (accepted)",
-  "note": "traced (8 Dec): only the 11 Ramsey multipliers differ; Octave solves -A\\y with a sparse tall A through SuiteSparseQR, pydyn with LAPACK gelsy - the class Jacob accepted on 8 Dec"
  },
  "estimation/slice/fs2000_slice_use_prior": {
   "class": "pydyn: prior quantiles not yet Octave's (open)",

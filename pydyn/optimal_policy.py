@@ -209,9 +209,23 @@ def _multiplier_jacobian(model, ri, xx, x, params):
     return A
 
 
+def _rl_exact():
+    from . import reflapack
+    return reflapack.exact() and reflapack.spqr_available()
+
+
 def _mldivide(A, y):
-    """MATLAB's ``A \\ y``: LU for square matrices, least squares (QR) otherwise."""
-    from scipy import linalg
+    """MATLAB's ``A \\ y``: LU for square matrices, least squares (QR) otherwise.  ``A`` is a sparse matrix in Dynare
+    (``ramsey_multipliers_static_g1`` builds it with ``sparse``): in Octave mode its ``\\`` is Octave's (``dmsolve``: SuiteSparseQR for
+    the over- and under-determined parts, UMFPACK for the square one), bit for bit."""
+    from scipy import linalg, sparse
+    from . import reflapack
+    if reflapack.exact() and reflapack.spqr_available():
+        S = sparse.csc_matrix(np.asarray(A, float))
+        S.eliminate_zeros()
+        x = reflapack.sparse_mldivide(S, np.asarray(y, float))
+        if x is not None and np.all(np.isfinite(x)):
+            return x
     if A.shape[0] == A.shape[1]:
         try:
             with warnings.catch_warnings():
@@ -263,15 +277,22 @@ class _RamseyStatic:
             if not (np.all(np.isfinite(A)) and np.all(np.isfinite(y))):
                 mult = np.full(len(ri.mult), np.nan)
             else:
-                mult = -_mldivide(A, y)
+                mult = _mldivide(-A, y)
             resids1 = y + A @ mult
             if ri.inst_nbr == 1:
                 r1 = np.array([np.sqrt(resids1 @ resids1)])
             else:
                 if np.all(np.isfinite(A)) and np.all(np.isfinite(y)):
-                    r = np.linalg.qr(np.column_stack([A, y]).T, mode="r")
+                    r = None
+                    if _rl_exact():       # Octave: [~, r] = qr ([A y]') of a sparse matrix is SuiteSparseQR's R
+                        from scipy import sparse as _sps
+                        from . import reflapack as _rf
+                        r = _rf.sparse_qr_r(_sps.csc_matrix(np.column_stack([A, y]).T))
+                    exact_sparse = r is not None
+                    if r is None:
+                        r = np.linalg.qr(np.column_stack([A, y]).T, mode="r")
                     d = np.abs(np.diag(r)[:A.shape[1]])
-                    if np.any(d <= 1e-10 * max(1.0, np.max(np.abs(A)))):
+                    if not exact_sparse and np.any(d <= 1e-10 * max(1.0, np.max(np.abs(A)))):
                         # the first FOCs' multiplier coefficients are linearly dependent: the last row of R,
                         # Dynare's residual, is then not unique (Dynare's sparse QR and LAPACK's differ)
                         _opt.warn_once(m, "Ramsey steady state: the residual dyn_ramsey_static takes from a QR factorisation "
