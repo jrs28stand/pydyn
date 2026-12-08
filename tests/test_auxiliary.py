@@ -111,7 +111,7 @@ def test_perfect_foresight_example(tmp_path):
     pf = pydyn.perfect_foresight(m)
     np.testing.assert_allclose(pf.exo[:, 0], r["exo_simul"], rtol=1e-12)
     np.testing.assert_allclose(pf.endo.T, r["endo_simul"], rtol=1e-6, atol=1e-7)   # Dynare stops at 1e-5
-    assert pf.max_residual < 1e-9
+    assert pf.max_residual < 1e-5                       # Dynare's default tolf (pydyn's default since 8 Dec)
 
 
 # ------------------------------------------------------------------ var(log): LOG_x auxiliary variables

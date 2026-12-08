@@ -152,7 +152,8 @@ OCTAVE_CASES = {"cf_mh"}
 #: cases whose reference reaches a Dynare 7.2 bug that pydyn corrects by default; they are compared with the bug reproduced
 #: (forecast-hpd-bands-trend: the forecast bands of a model with observation trends or prefilter; mcmc-jumping-covariance-file:
 #: est_fc_mhj reads a jumping covariance from a file, which Dynare inverts)
-REPLICATE_CASES = {"est_fc_trend", "est_fc_mode", "est_fc_nkm", "est_fc_mhj"}
+REPLICATE_CASES = {"est_fc_trend", "est_fc_mode", "est_fc_nkm", "est_fc_mhj",
+                   "est_fc_nkp"}     # estimated_params bounds in the MCMC (mcmc-estimated-params-bounds)
 
 
 @pytest.fixture(scope="module")
