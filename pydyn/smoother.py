@@ -373,8 +373,13 @@ def _rcond(a):
 def compute_Pinf_Pstar(mf, T, R, Q, qz_criterium=1 + 1e-6):
     """Initial covariances of the diffuse filter (port of Dynare's ``compute_Pinf_Pstar``).
 
-    ``mf``: indices of the observed variables in the state vector. Returns ``(Pstar, Pinf)``.
+    ``mf``: indices of the observed variables in the state vector. Returns ``(Pstar, Pinf)``.  In Octave mode the m-file's
+    own operations (:func:`pydyn.kalman.compute_Pinf_Pstar_octave`).
     """
+    from . import reflapack as _rl
+    if _rl.exact():
+        from .kalman import compute_Pinf_Pstar_octave
+        return compute_Pinf_Pstar_octave(mf, T, R, Q, qz_criterium)
     n_all = T.shape[0]
     if not np.any(Q):
         return np.zeros_like(T), np.zeros_like(T)
