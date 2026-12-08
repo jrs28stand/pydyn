@@ -461,6 +461,13 @@ next, so the posterior is not a function of the parameters. pydyn draws from a f
 `replicate_dynare_bugs=True` draws from the run's Octave stream (as Dynare does, so the draws continue where the optimiser's calls left the stream). The warning
 fires only when the random search is reached.
 
+<a id="dynare-bug-occbin-check-ahead-periods"></a>
+#### OccBin `check_ahead_periods` above its maximum (`occbin-check-ahead-periods`)
+
+`+occbin/solver.m` (lines 77-80) re-sets `simul.check_ahead_periods` to `simul.max_check_ahead_periods` when it exceeds it, but the message it prints
+concatenates the undefined variable `simul`, so Dynare stops with an error. pydyn lowers the value to the maximum, as the message says;
+`replicate_dynare_bugs=True` stops. The warning fires only when the value exceeds the maximum.
+
 Other Dynare behaviour that pydyn reproduces on purpose, without a switch (so without a warning), is listed with the module that does it (e.g.
 `pydyn/posterior_moments.py`). One more: the pruned theoretical moments of `stoch_simul` assign into `oo_.gamma_y` cell by cell
 (`disp_th_moments_pruned_state_space.m`), so cells a previous `stoch_simul` left beyond the ones they set survive (`pydyn/results_oo.py`).

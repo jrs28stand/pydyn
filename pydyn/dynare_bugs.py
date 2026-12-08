@@ -104,6 +104,9 @@ _LIST = [
     _b("occbin-inversion-filter-rng",
        "the OccBin inversion filter's csolve draws its random search from the global random stream, so the likelihood of one parameter "
        "vector depends on how far the stream has advanced", "pydyn.occbin_filter.inversion_filter(..., replicate_dynare_bugs=True)"),
+    _b("occbin-check-ahead-periods",
+       "occbin.solver, with simul_check_ahead_periods above simul_max_check_ahead_periods, prints a message that uses an undefined "
+       "variable (simul) and stops instead of lowering the value"),
 ]
 BUGS = {b.id: b for b in _LIST}
 
