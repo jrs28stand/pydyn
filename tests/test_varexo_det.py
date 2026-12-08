@@ -83,3 +83,23 @@ def test_unsupported_cases_are_refused(models):
         m2, _ = models[2]
         with pytest.raises(NotImplementedError, match="order 3"):
             varexo_det.decision_rules(m2, dict(korder.k_order(m2, order=2), order=3))
+
+
+@pytest.mark.parametrize("order", [1, 2])
+def test_no_deterministic_shock_still_has_first_terms(models, order):
+    """stochastic_solvers.m assigns dr.ghud{1} (and ghxud{1}, ghuud{1}, ghudud{1,1}) into cell(exo_det_length, 1) even when
+    exo_det_length is 0 (a varexo_det variable without a shock in the shocks blocks), so the cells grow to one element
+    (acceptance reference forecast/forecast_test_AR1_varexo_det[_order_2]): the first terms are those of a longer run."""
+    if order == 2 and not HAVE_LIB:
+        pytest.skip("k-order library not available")
+    m, r = models[order]
+    dr = pydyn.first_order(m, ys=r["ys"]).as_dr() if order == 1 else korder.k_order(m, order=2, ys=r["ys"])
+    d0 = varexo_det.decision_rules(m, dr, length=0)
+    d3 = varexo_det.decision_rules(m, dr)
+    assert d0["exo_det_length"] == 0 and len(d0["ghud"]) == 1
+    close(d0["ghud"][0], d3["ghud"][0], "ghud{1}")
+    if order == 2:
+        assert len(d0["ghxud"]) == len(d0["ghuud"]) == 1 and list(d0["ghudud"]) == [(0, 0)]
+        close(d0["ghxud"][0], d3["ghxud"][0], "ghxud{1}")
+        close(d0["ghuud"][0], d3["ghuud"][0], "ghuud{1}")
+        close(d0["ghudud"][(0, 0)], d3["ghudud"][(0, 0)], "ghudud{1,1}")

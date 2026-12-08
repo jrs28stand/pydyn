@@ -85,14 +85,16 @@ def decision_rules(model, dr, length=None):
     M1 = np.linalg.inv(f0 + np.hstack([np.zeros((n, nstatic)), f1 @ gx, np.zeros((n, nsfwrd - nboth))]))
     M2 = M1 @ f1
     L = exo_det_length(model) if length is None else int(length)
-    ghud = []
-    if L > 0:
-        ghud.append(-M1 @ fudet)
-    for i in range(1, L):
+    # stochastic_solvers.m allocates cell(exo_det_length, 1) and then assigns ghud{1} (and ghxud{1}, ghuud{1}, ghudud{1,1})
+    # unconditionally: with exo_det_length = 0 (a varexo_det variable but no deterministic shock on it) the cells grow to
+    # one element, so Dynare's oo_.dr.ghud etc. hold that first term while exo_det_length stays 0.
+    Lc = max(L, 1)
+    ghud = [-M1 @ fudet]
+    for i in range(1, Lc):
         ghud.append(-M2 @ ghud[i - 1][n - nsfwrd:, :])
     dr["exo_det_length"] = L
     dr["ghud"] = ghud
-    if order == 2 and L > 0:
+    if order == 2:
         H = _dense_derivs(model, 2, ys)
         kk1 = np.concatenate([order_var[nstatic + np.arange(nspred)], n + order_var[icurr],
                               2 * n + order_var[nstatic + npred + np.arange(nsfwrd)], 3 * n + np.arange(nx + nxd)])
@@ -116,16 +118,16 @@ def decision_rules(model, dr, length=None):
             return np.vstack([Z((nspred, nxd)), ghud[i], mid, Z((nx + nxd, nxd))])
 
         ghxud = [-M1 @ (G2 @ np.kron(zx, zud) + f1 @ ghxx[kf, :] @ np.kron(ghx[kp, :], ghud[0][kp, :]))]
-        for i in range(1, L):
+        for i in range(1, Lc):
             R2 = G2 @ np.kron(zx, zudi_(i))
             ghxud.append(-M2 @ (ghxud[i - 1][kf, :] @ np.kron(Gy, Eud)
                                 + ghxx[kf, :] @ np.kron(ghx[kp, :], ghud[i][kp, :])) - M1 @ R2)
         ghuud = [-M1 @ (G2 @ np.kron(zu, zud) + f1 @ ghxx[kf, :] @ np.kron(ghu[kp, :], ghud[0][kp, :]))]
-        for i in range(1, L):
+        for i in range(1, Lc):
             R2 = G2 @ np.kron(zu, zudi_(i))
             ghuud.append(-M2 @ ghxud[i - 1][kf, :] @ np.kron(hu, Eud) - M1 @ R2)
         ghudud = {(0, 0): -M1 @ (G2 @ np.kron(zud, zud)) - M2 @ ghxx[kf, :] @ np.kron(hud, hud)}
-        for i in range(1, L):
+        for i in range(1, Lc):
             hudi = ghud[i][nstatic:nstatic + nspred, :]
             zudi = zudi_(i, ghud[i - 1][kf, :])
             R2 = G2 @ np.kron(zudi, zudi)

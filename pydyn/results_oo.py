@@ -646,12 +646,13 @@ class CommandsMixin:
         except ValueError as exc:                  # var_exo_det not implemented for purely forward/backward models
             raise R.ResultsError(f"stoch_simul: {exc}") from None
         L = int(x["exo_det_length"])
-        out = {"exo_det_length": _F(L), "ghud": Cell([R.mat(a) for a in x["ghud"]], (L, 1))}
-        if order == 2 and L > 0:
-            out["ghxud"] = Cell([R.mat(a) for a in x["ghxud"]], (L, 1))
+        Lc = len(x["ghud"])                       # max(L, 1): Dynare's ghud{1} = ... grows an empty cell(0, 1)
+        out = {"exo_det_length": _F(L), "ghud": Cell([R.mat(a) for a in x["ghud"]], (Lc, 1))}
+        if order == 2:
+            out["ghxud"] = Cell([R.mat(a) for a in x["ghxud"]], (Lc, 1))
             out["ghudud"] = Cell([R.mat(x["ghudud"][(j, i)]) if (j, i) in x["ghudud"] else np.zeros((0, 0))
-                                  for i in range(L) for j in range(L)], (L, L))
-            out["ghuud"] = Cell([R.mat(a) for a in x["ghuud"]], (1, L))
+                                  for i in range(Lc) for j in range(Lc)], (Lc, Lc))
+            out["ghuud"] = Cell([R.mat(a) for a in x["ghuud"]], (1, Lc))
         return out
 
     def _dr_fuu(self, dr, sol):
