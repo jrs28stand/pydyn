@@ -97,4 +97,23 @@ bits: at period 184, 64 sorted gaps below 2 eps in Octave, 55 in pydyn; correcti
 3. d5c1172 Discretionary policy, posterior stage: Hold kept by the oo_.dr solve, stored rules for the moments, two solves per
    smoother draw.
 
-REGRESSION_AND_TESTS
+## Regression check
+
+Full acceptance sweep of the copy (`accept_pydyn.py --jobs 1 --force`, 846 tests, Octave mode, compared into its own folder;
+`/home/claude/sweep_wb/_verdicts.json` read only), 17:59-19:59 on 8 Dec.
+
+| | baseline | this copy |
+|---|---|---|
+| match | 615 | **620** |
+| partial | 5 | 3 |
+| wrong | 8 | 4 |
+| port-error | 0 | 1 |
+
+Changed verdicts: the five target files of items 1-2 (partial/wrong -> match: `dsgevar_forward_calibrated_lambda`,
+`dsgevar_forward_estimated_lambda`, `fs2000_init_from_previous`, `fs2000_estimate_initial_states`, `fs2000_slice_use_prior`),
+and two files of the follow-up task (analytic derivatives, see `2026-12-08-analytic-derivatives.md`), which the sweep ran with
+that work in progress: `optimizers/fs2000_3` wrong -> partial, `analytic_derivatives/fs2000_analytic_derivation` wrong ->
+timeout (the first, unvectorised version of the Octave-exact score was too slow for this file's eight estimations; rerun with
+the final code in the second report).  No other file changed verdict and no file lost a matching row (`dennis_1_estim`:
+wrong before and after, 10 density rows explained above).
+
