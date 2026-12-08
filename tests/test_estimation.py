@@ -8,6 +8,7 @@ est_ur (unit root: diffuse filter, lik_init=2, maximum likelihood, observation t
 """
 import os
 import shutil
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -448,8 +449,10 @@ def test_sampler_rejects_proposals_outside_estimated_params_bounds(load):
     (prior support intersected with the estimated_params bounds): a proposal outside the estimated_params bounds is
     rejected without being evaluated (Dynare's own chain under tight bounds is replayed in
     tests/test_samplers.py::test_rwmh_estimated_params_bounds_match_dynare). est_nk: phipi has a normal prior and the
-    bounds [1.01, 4]."""
-    est = estimation.Estimation(load("est_nk"))
+    bounds [1.01, 4]. This is Dynare bug mcmc-estimated-params-bounds, reproduced here (pydyn's default uses the prior's support)."""
+    m = load("est_nk")
+    m._replicate_dynare_bugs = True
+    est = estimation.Estimation(m)
     i = est.names.index("phipi")
     assert (est.lb[i], est.ub[i]) == (1.01, 4.0)
     plb, pub = est.prior.bounds()
@@ -461,16 +464,25 @@ def test_sampler_rejects_proposals_outside_estimated_params_bounds(load):
     assert est.log_posterior(below) == -np.inf and "lower bound" in est.last_info
     lp = est.log_posterior(below, bounds=(plb, pub))
     assert np.isfinite(lp) and lp == est.log_likelihood(below) + est.log_prior(below)
-    # a proposal that moves phipi from 1.012 to 1.007 is rejected, one to 1.017 accepted
+    # Dynare: a proposal that moves phipi from 1.012 to 1.007 is rejected, one to 1.017 accepted; pydyn's default (the
+    # prior's support) accepts both
     V = np.diag((0.01 * np.abs(est.x0)) ** 2)
-    for target, moved in ((1.007, False), (1.017, True)):
-        y = x.copy()
-        y[i] = target
-        eps = np.linalg.solve(np.linalg.cholesky(V), y - x)[None, None, :]
-        mc = est.sample(replic=1, nblocks=1, mode=x, cov=V, jscale=1.0, x0=x[None, :], innovations=eps,
-                        uniforms=np.array([[1e-300]]))
-        assert bool(mc.accepted[0, 0]) == moved
-        assert abs(mc.draws[0, 0, i] - (target if moved else 1.012)) < 1e-12
+    try:
+        for rep in (True, False):
+            m._replicate_dynare_bugs = rep
+            m._dynare_bug_seen = set()
+            for target, moved in ((1.007, not rep), (1.017, True)):
+                y = x.copy()
+                y[i] = target
+                eps = np.linalg.solve(np.linalg.cholesky(V), y - x)[None, None, :]
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", pydyn.DynareBugWarning)
+                    mc = est.sample(replic=1, nblocks=1, mode=x, cov=V, jscale=1.0, x0=x[None, :], innovations=eps,
+                                    uniforms=np.array([[1e-300]]))
+                assert bool(mc.accepted[0, 0]) == moved, (rep, target)
+                assert abs(mc.draws[0, 0, i] - (target if moved else 1.012)) < 1e-12
+    finally:
+        m._replicate_dynare_bugs = False
 
 
 def test_sampler_smoke(load):

@@ -1145,7 +1145,7 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
     trunc = o["prior_trunc"]
     mlb, mub = est.prior.bounds(trunc) if kernel_bounds is None else (np.asarray(kernel_bounds[0], float),
                                                                        np.asarray(kernel_bounds[1], float))
-    slb, sub = ((np.array(est.lb, float), np.array(est.ub, float)) if sampler_bounds is None else
+    slb, sub = (tuple(np.array(b, float) for b in est.mcmc_sampler_bounds()) if sampler_bounds is None else
                 (np.asarray(sampler_bounds[0], float), np.asarray(sampler_bounds[1], float)))   # sampler_options.bounds
     istates = None
     if o.get("estimate_initial_states_endogenous_prior"):

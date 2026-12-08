@@ -262,7 +262,8 @@ def test_options_from_file_and_keywords(tmp_path):
     with pytest.warns(UnsupportedOptionWarning) as rec:
         res = pydyn.perfect_foresight(m2)
     msgs = " ".join(str(w.message) for w in rec)
-    assert "stack_solve_algo=2" in msgs and "markowitz" in msgs and "robust_lin_solve" not in msgs   # robust_lin_solve is honoured
+    # robust_lin_solve is honoured (and replaces lin_solve, so stack_solve_algo=2 is not used: no GMRES notice)
+    assert "markowitz" in msgs and "robust_lin_solve" not in msgs and "stack_solve_algo" not in msgs
     np.testing.assert_allclose(res.endo, r["endo"], rtol=RTOL, atol=ATOL)
 
 

@@ -19,6 +19,7 @@ the generator ``randn`` (a callable ``n -> array``); Dynare draws from the globa
 from __future__ import annotations
 
 import numpy as np
+from scipy import sparse
 
 from . import reflapack as _rl
 from . import refblas as _rb
@@ -83,11 +84,22 @@ def csolve(fun, x, gradfun=None, crit=1e-6, itmax=100, randn=None):
             else:
                 f0, grad = gradfun(x)
                 f0 = np.asarray(f0, float).ravel()
-                grad = np.asarray(grad, float).reshape(nv, nv) if np.size(grad) == nv * nv else np.asarray(grad, float)
+                if not sparse.issparse(grad):
+                    grad = np.asarray(grad, float).reshape(nv, nv) if np.size(grad) == nv * nv else np.asarray(grad, float)
             if np.isrealobj(grad):
-                if _rcond(grad) < 1e-12:
-                    grad = grad + tvec
-                dx0 = -_solve(grad, f0)
+                if sparse.issparse(grad):
+                    # a sparse gradient (the stacked problem of perfect foresight): rcond (full (grad)); sparse + full is full; a sparse
+                    # grad is solved by Octave's sparse \\
+                    if _rcond(grad.toarray()) < 1e-12:
+                        grad = grad.toarray() + tvec
+                        dx0 = -_solve(grad, f0)
+                    else:
+                        from .block_decomposed import _spsolve
+                        dx0 = -_spsolve(grad, f0)
+                else:
+                    if _rcond(grad) < 1e-12:
+                        grad = grad + tvec
+                    dx0 = -_solve(grad, f0)
                 randomize = False
             else:
                 randomize = True

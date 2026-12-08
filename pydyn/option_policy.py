@@ -359,16 +359,14 @@ SPECS = {
             'simul.homotopy_max_completion_share', 'simul.homotopy_min_step_size',
             'simul.homotopy_step_size_increase_success_count', 'simul.maxit', 'simul.robust_lin_solve',
             'simul.steady_markowitz', 'simul.steady_maxit', 'simul.steady_solve_algo', 'simul.steady_tolf',
-            'simul.steady_tolx', 'solve_algo', 'stack_solve_algo'
+            'simul.steady_tolx', 'solve_algo', 'stack_solve_algo', 'simul.block_diagonal_lu_maxlu', 'simul.block_diagonal_lu_nlu',
+            'simul.block_diagonal_lu_nperiods', 'simul.block_diagonal_lu_relu', 'simul.gmres_restart', 'simul.iter_maxit',
+            'simul.iter_tol', 'simul.preconditioner', 'simul.check_jacobian_singularity'
         }),
         harmless=frozenset({
-            'noprint', 'simul.block_diagonal_lu_maxlu', 'simul.block_diagonal_lu_nlu',
-            'simul.block_diagonal_lu_nperiods', 'simul.block_diagonal_lu_relu', 'simul.gmres_restart',
-            'simul.iter_maxit', 'simul.iter_tol', 'simul.preconditioner'
+            'noprint'
         }),
-        refused=frozenset({
-            'simul.check_jacobian_singularity'
-        }),
+        refused=frozenset(),
     ),
     'perfect_foresight_with_expectation_errors_setup': dict(
         honoured=frozenset({

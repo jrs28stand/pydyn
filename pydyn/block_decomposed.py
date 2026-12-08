@@ -33,8 +33,9 @@ from scipy import sparse
 from .blocks import BlockComplexError
 from .lbj import back_subst_lbj, _kernels
 
-#: ``stack_solve_algo`` handled here (0 and 4: the stacked and one-boundary Newton with LU; 1 and 6: LBJ)
-SUPPORTED = (0, 1, 4, 6)
+#: ``stack_solve_algo`` handled here (0 and 4: the stacked and one-boundary Newton with LU; 1 and 6: LBJ; 2 and 3: GMRES and
+#: BiCGStab, scipy's, see pydyn.iter_solve)
+SUPPORTED = (0, 1, 2, 3, 4, 6)
 CUTOFF = 1e-15                      # solve_block_decomposed_problem.m
 
 
@@ -106,6 +107,16 @@ def lin_solve(A, b, o, force_lu=False):
     return x
 
 
+def lin_solve_iter(A, b, o, first_iter_lu, force_lu, periods):
+    """``[x, first_iter_lu] = lin_solve (A, b, options_, first_iter_lu, force_lu)`` for every stack_solve_algo this module handles: 0, 1, 6
+    (and ``force_lu``) with the exact sparse solve, 2 and 3 with pydyn.iter_solve (scipy's GMRES and BiCGStab)."""
+    ssa = int(o["stack_solve_algo"])
+    if ssa in (2, 3) and not force_lu:
+        from . import iter_solve
+        return iter_solve.lin_solve(A, b, o, first_iter_lu, False, periods=periods)
+    return lin_solve(A, b, o, force_lu), first_iter_lu
+
+
 def dynendo(y, it):
     """The ``dynendo`` of solve_one_boundary.m and the ``y3n`` of solve_block_decomposed_problem.m (``it`` 0-based)."""
     n = y.shape[0]
@@ -173,6 +184,7 @@ def solve_one_boundary(fh, y, x, ss, T, y_index_eq, periods, is_linear, blk_num,
         rng = range(lag + periods - 1, lag - 1, -1)
     verbose = bool(o.get("verbosity"))
     max_res, it_iter = np.nan, 0
+    first_iter_lu = None
     for it in rng:
         cvg = False
         it_iter = 0
@@ -216,9 +228,10 @@ def solve_one_boundary(fh, y, x, ss, T, y_index_eq, periods, is_linear, blk_num,
                     dx = ya - y[y_index_eq, it]
                     y[y_index_eq, it] = ya
                     _, T[:, it], _, _ = fh(dynendo(y, it), x[it, :], T[:, it])    # recompute the temporary terms
-                elif ssa in (0, 1, 2, 3, 6, 8, 9, 10):
-                    force_lu = ssa in (1, 6)
-                    dx = lin_solve(g1, r, {**o, "stack_solve_algo": ssa}, force_lu)
+                elif ssa in (0, 1, 2, 3, 6):
+                    # block diagonal LU preconditioner and LBJ do not make sense for one boundary problems, hence use LU
+                    force_lu = (ssa in (2, 3) and o["simul.preconditioner"] == "block_diagonal_lu") or ssa in (1, 6)
+                    dx, first_iter_lu = lin_solve_iter(g1, r, {**o, "stack_solve_algo": ssa}, first_iter_lu, force_lu, periods)
                     ya = ya - lam * dx
                     y[y_index_eq, it] = ya
                 else:
@@ -366,8 +379,9 @@ def solve_two_boundaries_stacked(bm, y, x, params, ss, T, blk, cutoff, o, period
     Blck_size = b["mfs"]
     y_index = np.asarray(b["variable"][b["endo_nbr"] - Blck_size:], int) - 1
     ssa = int(o["stack_solve_algo"])
-    if ssa not in (0, 4):
-        raise NotImplementedError(f"solve_two_boundaries_stacked with stack_solve_algo={ssa} is not ported")
+    if ssa not in (0, 2, 3, 4):
+        raise ValueError("Unsupported stack_solve_algo value")
+    first_iter_lu = None
     y0 = y[:, lag - 1].copy() if lag > 0 else np.full(n, np.nan)
     yT = y[:, lag + periods].copy() if lead > 0 else np.full(n, np.nan)
     yy = y[:, lag:lag + periods].copy()
@@ -413,8 +427,11 @@ def solve_two_boundaries_stacked(bm, y, x, params, ss, T, blk, cutoff, o, period
             ya_save = ya
             ra_save = ra
             g1aa = g1a
-            if ssa == 0:
-                mdx = lin_solve(g1a, ra, {**o, "stack_solve_algo": ssa}, False)
+            if ssa in (0, 2, 3):
+                # fall back to LU if the block is too small for block_diagonal_lu
+                force_lu = (ssa in (2, 3) and o["simul.preconditioner"] == "block_diagonal_lu" and o["simul.block_diagonal_lu_nperiods"] == 0
+                            and o["simul.block_diagonal_lu_nlu"] == 0 and g1a.shape[0] < o["simul.block_diagonal_lu_maxlu"])
+                mdx, first_iter_lu = lin_solve_iter(g1a, ra, {**o, "stack_solve_algo": ssa}, first_iter_lu, force_lu, periods)
                 dx = -mdx
                 ya = ya + lam * dx
                 yy[y_index, :] = ya.reshape(len(y_index), periods, order="F")
@@ -456,7 +473,7 @@ def solve_block_decomposed_problem(bm, y, exo, params, ss, o, periods, lag, lead
     ``y`` is ``endo_nbr x (lag + periods + lead)``, ``exo`` ``(lag + periods + lead) x exo_nbr``."""
     ssa = int(o["stack_solve_algo"])
     if not supported(ssa):
-        raise NotImplementedError(f"stack_solve_algo={ssa} with the block option is not ported")
+        raise ValueError(f"options_.stack_solve_algo = {ssa} not implemented")
     n = y.shape[0]
     y = np.array(y, float)
     T = np.full((bm.dyn_tmp_nbr, periods + lag + lead), np.nan)

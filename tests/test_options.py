@@ -110,9 +110,8 @@ def test_perfect_foresight_options(tmp_path):
     i = base.index("perfect_foresight_solver")
     j = base.index(";", i)
     m = build(tmp_path, base[:i] + "perfect_foresight_solver(tolf=1e-4, maxit=1, stack_solve_algo=0)" + base[j:], "a")
-    with pytest.warns(UnsupportedOptionWarning, match="stack_solve_algo"):
-        with pytest.raises(pydyn.PerfectForesightError):       # maxit=1 from the file is honoured
-            pydyn.perfect_foresight(m)
+    with pytest.raises(pydyn.PerfectForesightError):           # maxit=1 from the file is honoured; stack_solve_algo=0 is acted upon
+        pydyn.perfect_foresight(m)
     assert pydyn.perfect_foresight(m, maxit=50).max_residual < 1e-4
 
 

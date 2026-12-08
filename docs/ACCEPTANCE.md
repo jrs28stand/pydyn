@@ -333,7 +333,7 @@ Each mismatch names the tolerance class it was judged by.
 ## Fields the comparator did not compare (0 fields)
 
 
-## Relaxed passes (1 fields in 1 files, plus 5 perfect-foresight paths in 3 files)
+## Relaxed passes (1 fields in 1 files, plus 1 perfect-foresight paths in 1 files)
 
 Counted as match, but only within the tolerance shown: class `ss` (numerically solved steady state, 1e-5), `*+steady-state-inherited` (downstream of a steady state off by more than 1e-8, rule 2), `pf` (perfect-foresight paths between 1e-8 and 1e-6, listed only as a count).
 
@@ -355,9 +355,9 @@ One row per file and class; `rtol used` is the largest tolerance applied in that
 
 | quantity | tests | median | mean | max |
 |---|---|---|---|---|
-| process start + import (once per worker) | 628 | 0.76 | 0.76 | 0.76 |
-| first dynare call incl. preprocessor | 628 | 0.27 | 5.40 | 201.32 |
-| same call again in the same worker | 607 | 0.24 | 3.72 | 60.65 |
+| process start + import (once per worker) | 628 | 0.94 | 0.94 | 0.94 |
+| first dynare call incl. preprocessor | 628 | 0.25 | 5.11 | 168.02 |
+| same call again in the same worker | 606 | 0.21 | 3.54 | 62.56 |
 
 ## Changes to the comparison rules
 

@@ -349,6 +349,27 @@ line 260. With `nodecomposition`, `conditional_variance_decomposition` and a non
 Dynare 7.2 stops with "'observable_name_requested_vars' undefined" after the posterior or prior draws. pydyn computes the decomposition
 with measurement error as the other branches define it; `replicate_dynare_bugs=True` stops as Dynare does.
 
+<a id="dynare-bug-mcmc-estimated-params-bounds"></a>
+#### MCMC proposals rejected outside the `estimated_params` bounds (`mcmc-estimated-params-bounds`)
+
+The manual says the lower and upper bounds of `estimated_params` are "only effective while maximizing the posterior kernel" and have
+"no consequences for the MCMC", and `estimation/dynare_estimation_1.m` (lines 433-435) resets the bounds to the prior's support
+(`set_mcmc_prior_bounds`) before the MCMC with the comment "lb and ub must only be operational during mode-finding". But
+`check_posterior_sampler_options` stored the bounds at initialisation (`dynare_estimation_init.m` lines 277-279 and 576: the prior
+support intersected with the `estimated_params` bounds) and does not refresh them, so `posterior_sampler_iteration.m` (RWMH, TaRB,
+independent MH, the slice sampler's interval) still rejects proposals outside the `estimated_params` bounds. pydyn's samplers use the
+prior's support; `replicate_dynare_bugs=True` reproduces the intersected bounds. The warning fires only when the `estimated_params`
+bounds are narrower than the prior's support. Found in JDyn's review (8 Dec); Jacob: a bug in both ports.
+
+<a id="dynare-bug-gf-weight-floor"></a>
+#### Gaussian filter weight floor (`gf-weight-floor`)
+
+`nonlinear-filters/gaussian_filter.m` (line 118) adds `1e-6` to every weight before `lik(t) = log(sum(SampleWeights))`, so the reported
+log-likelihood is `log(sum(w) + n*1e-6)` (n nodes or particles): a systematic shift that dominates where the predictive density of the
+observations is small, making the likelihood stop depending on the data. Dynare's other zero-weight guards (`probability.m`,
+`probability3.m`, `auxiliary_particle_filter.m`) use `1e-99`, which is numerically invisible. pydyn uses `1e-99`;
+`replicate_dynare_bugs=True` reproduces `1e-6`. Found in JDyn's review (8 Dec); Jacob: a bug in both ports.
+
 <a id="dynare-bug-cycle-reduction-check"></a>
 #### `dr=cycle_reduction` residual check (`cycle-reduction-check`)
 
@@ -675,8 +696,8 @@ of `korder/mex_capi.cc`, and links SuiteSparse's UMFPACK (`libumfpack`, `umfpack
 | `print_bytecode_static_model`, `print_bytecode_dynamic_model` | the MEX file's own listing |
 
 `markowitz`, `minimal_solving_periods` (`perfect_foresight_solver`), `markowitz` (`steady`, `check`, `options_.markowitz`) and
-`steady_markowitz` are passed to the MEX file; `dynatol.f` defaults to Dynare's 1e-5 for these models (pydyn's own default of 1e-9
-applies only without `bytecode`).
+`steady_markowitz` are passed to the MEX file. `dynatol.f` defaults to Dynare's 1e-5 for every perfect-foresight model (since 8 Dec;
+pydyn's earlier default was a stricter 1e-9: set `tolf` for more accurate paths).
 
 Checked against Dynare 7.2 under Octave 8.4 (fixtures in `tests/data`, `tests/test_lbj_block.py`, `tests/test_bytecode.py`; paths equal
 bit for bit in Octave mode, `PYDYN_OCTAVE_EXACT=1`):
@@ -692,8 +713,9 @@ Not equal to Octave bit for bit: models whose initial steady state differs from 
 tests), because the block iterates then diverge from the first evaluation; complex numbers inside a block (Octave goes through them,
 pydyn's interpreter does not: the period is set to NaN, as the MEX file does for `cmplxToReal`, and a warning is given); the CHOLMOD
 path of Octave's sparse `\` for hermitian matrices, and the choice between banded and full storage near the density threshold
-(`reflapack.sparse_type`). Non-bytecode `block` with `stack_solve_algo` 2, 3, 7, 8, 9, 10 keeps the stacked Newton path with a warning,
-and `oo_.deterministic_simulation.block` (per-block status) is not set.
+(`reflapack.sparse_type`). Non-bytecode `block` with `stack_solve_algo` 2, 3 and 7 runs the block problem as Dynare does (2 and 3 through `lin_solve.m`
+with the scipy notice below; 8 to 10 are refused as without `block`), and `oo_.deterministic_simulation.block` (per-block status)
+is not set.
 
 Refused, with an error that names the reason (pydyn never substitutes its own solver for the bytecode option): `stack_solve_algo=2, 3`
 and `solve_algo=7, 8` (the MEX file calls MATLAB's `ilu`, `gmres`, `bicgstab`), `solve_algo` values pydyn's `dynare_solve` does not
@@ -703,6 +725,23 @@ Dynare's own errors are reproduced: `linear_approximation`, `endogenous_terminal
 supported`). Dynare itself does not route `model_diagnostics` (print-only here), `discretionary_policy` residual checks or the `simul`
 of backward models (`model_inversion.m` sets `options_.bytecode = false`) through the MEX file, so there is nothing to route. Ctrl-C is
 not seen while the MEX file runs (`OCTAVE_QUIT` is empty).
+
+## `stack_solve_algo` of the perfect-foresight solver
+
+`perfect_foresight_solver_core.m` is ported value by value (no value is any longer replaced by Newton plus LU with a warning):
+
+| `stack_solve_algo` | pydyn without `bytecode` | with `bytecode` |
+|---|---|---|
+| 0 | `sim1.m` / `sim1_linear.m`: Newton on the stacked Jacobian, sparse LU (`A\b` of Octave bit for bit in Octave mode) | the MEX file |
+| 1, 6 | `sim1_lbj.m`, or the block problem with `block` | as before |
+| 2, 3 | `sim1.m` with `lin_solve.m`: scipy `gmres` (2) / `bicgstab` (3), Dynare's preconditioners (`simul.preconditioner`: `first_iter_lu`, `block_diagonal_lu`, `incomplete_lu`), `simul.iter_tol` (`get_iter_tol`), `simul.iter_maxit`, `simul.gmres_restart`, `simul.iter_solver_error_flag`. A warning is given once per run: scipy's iterations are not Octave's, so the solution agrees with Dynare's to `iter_tol`, not bit for bit | refused (the MEX file calls MATLAB's `ilu`, `gmres`, `bicgstab` through `mexCallMATLAB`; pydyn's in-memory MEX API implements `svd` only, and a callback bridge would need a rebuilt `libpydyn_korder.so`) |
+| 7 | `solve_stacked_problem.m` and `solve_stacked_linear_problem.m` on pydyn's `dynare_solve` (`solve_algo` 0, 1, 2, 3, 4, 9, 12, 13, 14; 10 is `lmmcp`), with Dynare's errors for unsupported combinations; controlled paths and `linear` / `linear_approximation` | stops in the MEX file as in Dynare |
+| 8, 9, 10 | refused: external ParU / PARDISO libraries; the Newton steps are those of `stack_solve_algo=0`, so rerun with 0 | Dynare's error (`bytecode is not compatible`) |
+| 4, 5 | `Invalid value of stack_solve_algo option!` (as Dynare without bytecode or `block`) | the MEX file |
+
+`linear_approximation` needs 0 or 7, `endogenous_terminal_period` needs 0, controlled paths need 0, 1, 2, 3, 6, 7, 8, 9 or 10, as in
+`perfect_foresight_solver_core.m`; `check_jacobian_singularity` follows `sim1.m` (compatible with 0, 2, 3, 8, 9, 10 only). The default
+`dynatol.f` is Dynare's 1e-5 for every value (since 8 Dec). Evidence: `docs/reports/2026-12-08-stack-solve-algo.md`.
 
 ## The C++ k-order library
 

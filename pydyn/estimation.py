@@ -3397,9 +3397,9 @@ class Estimation:
         eps_all = [rngs[j].standard_normal((replic, self.n)) if innovations is None else np.asarray(innovations)[j]
                    for j in range(nblocks)]
         u_all = [rngs[j].random(replic) if uniforms is None else np.asarray(uniforms)[j] for j in range(nblocks)]
-        # proposals are checked against the bounds of the mode search (self.lb/ub: prior support and
-        # estimated_params bounds), the kernel against the prior support: posterior_sampler_iteration.m
-        jobs = [(log_post, starts[j], lp0[j], chol_prop, self.lb, self.ub, eps_all[j], u_all[j], uniform_stream)
+        # proposals are checked against the sampler's bounds, the kernel against the prior support: posterior_sampler_iteration.m
+        mh_lb, mh_ub = self.mcmc_sampler_bounds()
+        jobs = [(log_post, starts[j], lp0[j], chol_prop, mh_lb, mh_ub, eps_all[j], u_all[j], uniform_stream)
                 for j in range(nblocks)]
         for j, res in enumerate(_parallel.map_forked(_mh_chain, jobs, self._parallel_workers(nblocks, replic))):
             draws[j], logpo[j], acc[j] = res
@@ -3416,6 +3416,21 @@ class Estimation:
         if save is not None:
             _post.save_chains(save, out)
         return out
+
+    def mcmc_sampler_bounds(self):
+        """The bounds the MCMC samplers test proposals against (``sampler_options.bounds``). Dynare's manual says the
+        ``estimated_params`` bounds act only during mode-finding, and dynare_estimation_1.m resets the bounds to the prior's
+        support before the MCMC ("lb and ub must only be operational during mode-finding"), but the sampler keeps the copy
+        check_posterior_sampler_options stored at initialisation (prior support intersected with the estimated_params bounds;
+        Dynare bug ``mcmc-estimated-params-bounds``, found by JDyn's review, 8 Dec). pydyn uses the prior's support;
+        ``replicate_dynare_bugs`` reproduces the intersected bounds. The warning fires only when the two differ."""
+        plb, pub = self.prior.bounds(self.options["prior_trunc"])
+        lb, ub = np.asarray(self.lb, float), np.asarray(self.ub, float)
+        if np.array_equal(lb, plb) and np.array_equal(ub, pub):
+            return lb, ub
+        if dynare_bug("mcmc-estimated-params-bounds", bool(getattr(self.model, "_replicate_dynare_bugs", False)), self.model):
+            return lb, ub
+        return np.asarray(plb, float), np.asarray(pub, float)
 
     # ------------------------------------------------------------------ posterior analysis (pydyn.posterior)
     def posterior_statistics(self, mc, **kw):

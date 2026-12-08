@@ -343,10 +343,10 @@ def test_resampling_quirks():
 
 
 def test_particle_filter_defects_registry_modes(model, lik_ref):
-    """particle-resampling-threshold, -sis-generic-no-resampling, -stratified-resampling, -apf-student-weights: each warns once in
+    """particle-resampling-threshold, -sis-generic-no-resampling, -stratified-resampling, -apf-student-weights, gf-weight-floor: each warns once in
     both modes where it changes the run, and the corrected default gives a different likelihood from Dynare's."""
     est_cases = {"particle-sis-generic-no-resampling": "sis_generic_low", "particle-stratified-resampling": "sis_strat",
-                 "particle-apf-student-weights": "apf"}
+                 "particle-apf-student-weights": "apf", "gf-weight-floor": "gf_uu"}
     rf = dynare_reduced_form(lik_ref["rf"])
     for bug, name in est_cases.items():
         liks = {}

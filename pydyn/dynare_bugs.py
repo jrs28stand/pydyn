@@ -91,6 +91,12 @@ _LIST = [
        "compute_moments_varendo with nodecomposition, conditional_variance_decomposition and a measurement error on a listed "
        "observed variable stops with an undefined variable: observable_name_requested_vars is defined only inside the "
        "unconditional decomposition's branch"),
+    _b("mcmc-estimated-params-bounds",
+       "the MCMC samplers reject proposals outside the estimated_params bounds, although the manual says these bounds only act "
+       "during mode-finding and dynare_estimation_1.m resets them to the prior support (the sampler keeps a stale copy)"),
+    _b("gf-weight-floor",
+       "gaussian_filter adds 1e-6 to every weight, which enters the likelihood and dominates it where the predictive density "
+       "is small (Dynare's other zero-weight guards use 1e-99)"),
     _b("mh-posterior-mean-variance",
        "GetPosteriorMeanVariance: a Metropolis file whose kept part is one draw adds a scalar to every element of the posterior mean"),
     _b("mh-recover-function-evals",
