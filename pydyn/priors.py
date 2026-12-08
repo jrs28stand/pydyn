@@ -556,6 +556,8 @@ class Prior:
         the entry is then ``-inf`` as Dynare's ``Dldens`` (which starts from the log density)."""
         x = np.asarray(x, float)
         out = np.zeros(len(self))
+        # lpdfig1.m: x(idx).^3 of a vector is x.*x.*x in Octave (elem_xpow), of a scalar the C library's pow
+        vec4 = _rl.exact() and int(np.sum(np.asarray(self.shape) == 4)) > 1
         for i, sh in enumerate(self.shape):
             xi, p3, p4, p6, p7 = x[i], self.p3[i], self.p4[i], self.p6[i], self.p7[i]
             if sh == 1:
@@ -567,7 +569,7 @@ class Prior:
                 out[i] = -(1.0 / p7) * ((xi - p6) / p7)
             elif sh == 4:
                 u = xi - p3
-                out[i] = (-(p7 + 1) / u + p6 / u ** 3) if u > 0 else -np.inf
+                out[i] = (-(p7 + 1) / u + p6 / (u * u * u if vec4 else u ** 3)) if u > 0 else -np.inf
             elif sh == 6:
                 u = xi - p3
                 out[i] = (-0.5 * (p7 + 2) / u + 0.5 * p6 / u ** 2) if u > 0 else -np.inf

@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 
 import pydyn
-from pydyn import estimation, analytic_derivation as ad
+from pydyn import estimation, reflapack, analytic_derivation as ad
 
 DATA = Path(__file__).resolve().parent / "data" / "ad"
 REF = np.load(DATA / "octave_reference.npz")
@@ -61,6 +61,21 @@ def test_score_matches_dynare(workdir, key, mod, opts, bugs):
         assert abs(fval - f) <= 1e-11 * abs(f)
         tol = 1e-9 * max(1.0, np.max(np.abs(g))) + 1e-7
         assert np.max(np.abs(grad - g)) <= tol, (key, np.max(np.abs(grad - g)), tol)
+
+
+@pytest.mark.skipif(not reflapack.available(), reason="Octave mode needs the reference BLAS/LAPACK")
+@pytest.mark.parametrize("key, mod, opts, bugs", CASES, ids=[c[0] for c in CASES])
+def test_score_is_octaves_bit_for_bit_in_octave_mode(workdir, key, mod, opts, bugs):
+    """Octave mode (pydyn.analytic_derivation_octave): get_perturbation_params_derivs, sylvester3/sylvester3a, the
+    derivative filters and priordens with Octave's operations give Dynare's objective and gradient to the last bit."""
+    with reflapack.octave_exact():
+        est = make(workdir, mod, bugs, **opts)
+        X, F, G = REF[key + "_X"], REF[key + "_F"], REF[key + "_G"]
+        for x, f, g in zip(X, F, G):
+            fval, code, _, grad, _ = est.objective_score(x)
+            assert code == 0
+            assert fval == f
+            np.testing.assert_array_equal(grad, g)
 
 
 @pytest.mark.parametrize("key, mod, opts", [("fs2000", "ad_fs2000", {}), ("harvey", "ad_me_fixed", dict(lik_init=2, presample=2)),

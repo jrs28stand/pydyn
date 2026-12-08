@@ -411,6 +411,16 @@ def score(est, theta, want_opg=False):
     check_data(est)
     o = est.options
     theta = np.asarray(theta, float)
+    from . import reflapack as _rl
+    if _rl.exact():
+        from . import analytic_derivation_octave as _ado
+        try:
+            _ado.available(est.model)
+            if _numerical_mode(est):
+                raise _ado.NotPorted("analytic_derivation_mode = -2")
+            return _score_octave(est, theta, want_opg)
+        except _ado.NotPorted:
+            pass                       # the general routines below: the same derivatives up to rounding
     Q, Hm = est.covariances(theta)
     ys, G, Hs, params = est.solve(theta)
     r = est._restrict
@@ -498,4 +508,96 @@ def score(est, theta, want_opg=False):
     if want_opg:
         dl = np.vstack([-dlnprior[None, :], dlik[pre:]])
         hess = dl.T @ dl
+    return grad, hess
+
+
+def _score_octave(est, theta, want_opg):
+    """:func:`score` in Octave mode: dsge_likelihood.m's analytic derivation with Octave's operations
+    (:mod:`pydyn.analytic_derivation_octave`), bit for bit."""
+    from . import reflapack as _rl
+    from . import analytic_derivation_octave as _ado
+    from .perturbation import dr_ordering
+    o = est.options
+    Q, Hm = est.covariances(theta)
+    ys, G, Hs, params = est.solve(theta)
+    r = est._restrict
+    T, R, z = G[np.ix_(r, r)], Hs[r, :], est._mf
+    if est._filter_initial_state(ys, params) is not None:
+        raise AnalyticDerivationError("analytic_derivation with a filter_initial_state block is not supported")
+    order_var, state_var, _ = dr_ordering(est.model.lead_lag_incidence)
+    ghx = G[np.ix_(order_var, state_var)]
+    ghu = Hs[order_var, :]
+    const = ys[est._obs_decl]
+    Y = est.data.T - const[:, None]
+    QQ = _rl.mtimes(_rl.mtimes(R, Q), R.T)
+    mm = T.shape[0]
+    pp = len(z)
+    if o["lik_init"] == 1:
+        hit = est.__dict__.get("_ad_lik_P")
+        if hit is not None and hit[0] == theta.tobytes():
+            P0 = hit[1]
+        else:
+            P0 = kalman.lyapunov_solver(est.model, T, R, Q, o, QQ=QQ)
+    else:
+        P0 = o["Harvey_scale_factor"] * np.eye(mm)
+        if o["Harvey_scale_factor"] == 0:
+            P0 = T @ P0 @ T.T + QQ
+    D = _ado.derivative_info(est, theta, ys, params, ghx, ghu, T, P0, Q, Hm)
+    a0 = np.zeros(mm)
+    pre = int(o["presample"])
+    kt, rt = o["kalman_tol"], o["riccati_tol"]
+    bug = _bug(est)
+    k = D["k"]
+    if est.last_filter == "multivariate":
+        singular, DLIK, dlik = _ado.multivariate_filter(Y, a0, P0, T, QQ, Hm, z, D, kt, rt, pre,
+                                                        bool(o["rescale_prediction_error_covariance"]), bug)
+        if singular:
+            raise AnalyticDerivationError("the multivariate filter hit a singular forecast-error covariance during the score")
+    else:
+        correlated = not bool(np.all(np.abs(Hm - np.diag(np.diag(Hm))) < 1e-14))
+        if est._groups["cn"] and not correlated and not dynare_bug("ad-univariate-correlation", bug, est.model):
+            correlated = True
+        if np.all(Hm == 0):
+            H1 = np.zeros(pp)
+            Du = dict(D, DH=np.zeros((pp, k)))
+            Zi, Zflag, Tu, QQu, Pu, au = z, False, T, QQ, P0, a0
+        elif not correlated:
+            H1 = np.diag(Hm).copy()
+            Du = dict(D, DH=np.stack([D["DH"][j, j, :] for j in range(pp)]))
+            Zi, Zflag, Tu, QQu, Pu, au = z, False, T, QQ, P0, a0
+        else:
+            Z1 = np.zeros((pp, mm))
+            Z1[np.arange(pp), z] = 1.0
+            Zi, Zflag = np.hstack([Z1, np.eye(pp)]), True
+            Tu = np.zeros((mm + pp, mm + pp))
+            Tu[:mm, :mm] = T
+            QQu = np.zeros((mm + pp, mm + pp))
+            QQu[:mm, :mm] = QQ
+            QQu[mm:, mm:] = Hm
+            Pu = np.zeros((mm + pp, mm + pp))
+            Pu[:mm, :mm] = P0
+            Pu[mm:, mm:] = Hm
+            au = np.zeros(mm + pp)
+            H1 = np.zeros(pp)
+            n2 = mm + pp
+            DTa = np.zeros((n2, n2, k))
+            DTa[:mm, :mm] = D["DT"]
+            DYa = np.zeros((n2, k))
+            DYa[:mm] = D["DYss"]
+            DOa = np.zeros((n2, n2, k))
+            DOa[:mm, :mm] = D["DOm"]
+            DOa[mm:, mm:] = D["DH"]
+            DPa = np.zeros((n2, n2, k))
+            DPa[:mm, :mm] = D["DP"]
+            DPa[mm:, mm:] = D["DH"]
+            Du = dict(D, DT=DTa, DYss=DYa, DOm=DOa, DP=DPa, DH=np.zeros((pp, k)), mm=n2)
+        nan, DLIK, dlik = _ado.univariate_filter(Y, au, Pu, Tu, QQu, H1, Zi, Zflag, Du, kt, rt, pre, bug)
+        if np.isnan(nan):
+            raise AnalyticDerivationError("the univariate filter found a negative forecast-error variance during the score")
+    dlnprior = est.prior.dlogpdf(theta)
+    grad = DLIK - dlnprior
+    hess = None
+    if want_opg:
+        dl = np.vstack([-dlnprior[None, :], dlik[pre:]])
+        hess = _rl.mtimes(dl, dl, ta=True, same=True)
     return grad, hess

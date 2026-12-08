@@ -2225,6 +2225,9 @@ class Estimation:
                 P = kalman.lyapunov_solver(self.model, T, R, Q, o, QQ=QQ)     # lyapunov_solver.m
             except kalman.LyapunovError as exc:
                 raise EstimationError(str(exc)) from None
+            if getattr(self, "analytic_derivation", False):
+                # dsge_likelihood.m differentiates the Pstar of this evaluation (lyapunov_fp keeps state between calls)
+                self.__dict__["_ad_lik_P"] = (theta.tobytes(), P)
         elif o["lik_init"] == 2:
             algo = 2 if algo == 2 else 1
             P = o["Harvey_scale_factor"] * np.eye(mm)
