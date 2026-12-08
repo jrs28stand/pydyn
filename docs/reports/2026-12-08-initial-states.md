@@ -1,37 +1,55 @@
-# estimate_initial_states_endogenous_prior: scoping only, not ported (8 Dec 2026)
+# estimate_initial_states_endogenous_prior: ported (8 Dec 2026)
 
-Status: no code was changed. The option stays refused (`pydyn/results_est.py`, `pydyn/analytic_derivation.py`).
+Target: `estimation/slice/fs2000_estimate_initial_states` (was `refused`). Now `partial`: 1111 fields match, 15 are skipped as
+"replayed-chain-inherited" (explained, not verified), 1 is ignored (`dr.sdim`). Base commit 8e74c5a; the port is in `pydyn/init_states.py`
+plus gated hooks in `estimation.py`, `samplers.py`, `smoother.py`, `results_est.py`, `results_post.py`, `reflapack.py`.
 
-## What was done
+## Scope (claims no broader than the evidence)
 
-- Ran the target under Octave 8.4 with Dynare 7.2 (`tests/estimation/slice/fs2000_estimate_initial_states.mod`): 3 min 27 s, completes. The
-  output has a new table "initial state variables" (m, k, y, P; prior `unif`, prior mean 0, pstdev 57735026.9190, i.e. bounds of +-1e8) and
-  posterior means such as k 25.6236 (HPD 9.65 to 42.99), so the chain is not near-degenerate and the result depends on the random stream.
-- Counted the touch points in Dynare 7.2 `matlab/`: lines mentioning `endo_init_vals`, `endo_initial_state`, `nendoinit` or
-  `init_state` are in 17 files (dynare_estimation_init 19, set_prior 18, prior_posterior_statistics_core 12, do_parameter_initialization 10,
-  get_all_parameters 8, GetPosteriorParametersStatistics 7, and 11 others with 2 to 6 each), plus the new files
-  `init_state_endogenous_prior.m` (78 lines), `draw_init_state_from_smoother.m` (357), `set_init_state.m` (122), `get_init_state.m` (55),
-  `get_init_state_prior.m` (58). `draw_init_state_from_smoother.m` uses `randn` and `rand` (lines 241, 274) and is called from
-  `rotated_slice_sampler.m` (line 203) and, via `check_posterior_sampler_options.m` (lines 351-355), is forced on.
-- The reference verdict of the target in `sweep_wb/_verdicts.json` is `refused` with no rows; the `_log` variant is `dynare-failed`.
+Supported: `estimate_initial_states_endogenous_prior` with `posterior_sampling_method='slice'` (the only sampler Dynare allows it with here),
+one new chain, level (not loglinear) models, the multivariate filter, complete data, `kalman_algo` 0 or 1.
+Refused with an explicit error: other samplers, several chains, `mh_initial_state`/x0, load/resume, loglinear, `conditional_likelihood`,
+`dsge_var`, heteroskedastic filter, other `kalman_algo`, `filter_initial_state` blocks. The `_log` variant has no Dynare reference
+(Dynare times out), so nothing is claimed for it.
 
-## Why it is not done
+## Steps, each compared with Octave 8.4 / Dynare 7.2 before the next
 
-Matching Octave's 50-draw slice chain needs every part to agree to the bit from the first likelihood evaluation: the parameter layout with
-the initial states, the conditional likelihood and smoother start from `M_.endo_initial_state.values`, the endogenous prior (Lyapunov, SVD
-rank cut), and the sampler's extra draws from the smoother with the same stream order. These cut across the estimation core that the
-`skipped-partials` branch has just changed, and a partial port would change likelihood values for models that do not use the option.
-I did not start the port rather than leave the core half changed. No claim in README or docs/CAPABILITIES_EVIDENCE.md changes.
+1. Parameter layout (`xparam1`: stderr, ME, corr, skew, init states in `dr.state_var` order m,k,y,P, then structural params), `lik_init=2`,
+   `Harvey_scale_factor=0`: equal to Octave dumps.
+2. Objective with the endogenous prior (`init_state_endogenous_prior`, SVD in `reflapack.svd_full`): bit-equal in Octave mode.
+3. Smoother started from the estimated initial state: equal to 1e-12.
+4. `set_init_state` (400/400 bit-equal), `draw_init_state_from_smoother` (65/65 bit-equal), slice sampler hooks (8-draw chain bit-equal to Dynare's
+   when fed Dynare's prior bounds).
+5. Result tables: `oo_.posterior_*.init_state.<var>`, `INIT_<var>` names; `bayestopt_.name` keeps "init m".
 
-## Suggested order for the port
+Tests: `tests/test_initial_states.py` with fixtures in `tests/data/init_states/` (Octave dumps, `.mod`, the gate).
 
-1. `dynare_estimation_init.m` lines 95-120 (`endo_init_vals`, `nendoinit`, `lik_init = 2`, `Harvey_scale_factor = 0`), `set_prior.m`,
-   `get_all_parameters.m`, `set_parameters_locally.m`, `do_parameter_initialization.m`: parameter layout; test against Octave dumps of
-   `xparam1`, `bayestopt_`, `estim_params_`.
-2. `dsge_likelihood.m` with `init_state_endogenous_prior.m` and `set_Kalman_starting_values.m`: likelihood at fixed parameters, compare
-   to Octave to the bit.
-3. `DsgeSmoother.m` start from `M_.endo_initial_state.values`.
-4. `check_posterior_sampler_options.m`, `posterior_sampler_initialization.m`, `draw_init_state_from_smoother.m`: the stream-consuming part,
-   compared draw by draw with Octave logs (a copy of the .m with logging, as done for `solve1.m`).
-5. Result tables (`display_estimation_results_table.m`, `GetPosteriorParametersStatistics.m`, `fill_mh_mode.m`,
-   `prior_posterior_statistics_core.m`).
+## Gate: existing estimation unchanged
+
+Everything is gated on the option. `tests/data/init_states/gate.py` was run on the base commit (8e74c5a) to make `gate_baseline_8e74c5a.npz`; the test in
+`tests/test_initial_states.py` reruns it on the new code (Octave-exact and numpy paths) and requires bit-identical results.
+
+## Why the acceptance verdict is partial (traced first divergence)
+
+With Dynare's own prior bounds the chain is bit-identical. pydyn computes the bounds with scipy inverse CDFs; Octave's differ by up to
+1.3e-8 relative (measured: `del` lb 5.9e-9, ub 1.3e-8; `rho` ub 9.7e-9; `gam` lb 8.2e-10; shock stds and init bounds equal or 1e-15). That changes the slice widths,
+hence the replayed chain, and the posterior mean differs by 1.3e-8 relative. The 15 skipped fields are those computed at the posterior mean.
+This is the same cause as the existing partial `estimation/slice/fs2000_slice_use_prior`. Not fixed here (prior inverse-CDF is shared code).
+
+## Dynare behaviour found (reproduced)
+
+- `draw_init_state_from_smoother` always runs `DsgeSmoother` (lik_init=1), even for the initialisation draw; the Pstar branch is only for OccBin.
+- In the sampler context `qz_criterium = 1+1e-6` (`select_qz_criterium_value`, since lik_init != 1).
+- The initialisation draw (one chain) uses Dynare's global stream, not the chain seed.
+- Dynare bug `slice-init-state-missing-ys0` (registered in `pydyn/dynare_bugs.py`, README section): one `set_init_state` call in `slice_sampler.m` omits `ys0`; reproduced in testing mode, corrected otherwise. Not reached by the target.
+- In numpy mode the smoother's last-bit differences are amplified about 1e2 per draw through `set_init_state`; the Octave-exact path (reflapack) is used in Octave mode.
+
+## Acceptance reruns (Octave mode, vs `/home/claude/sweep_wb/_verdicts.json`, none worse)
+
+| file | before | now |
+|---|---|---|
+| `estimation/slice/fs2000_estimate_initial_states` | refused | partial |
+| `estimation/slice/bf` | match | match |
+| `estimation/slice/fs2000_slice_use_prior` | partial | partial (same 207 rows) |
+| `estimation/fs2000_initialize_from_calib` | match | match |
+| `estimation/slice/fs2000_slice`, `_log` | dynare-failed (timeout) | not run, no reference |

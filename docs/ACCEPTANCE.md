@@ -350,7 +350,7 @@ One row per file and class; `rtol used` is the largest tolerance applied in that
 
 ## Commonest refusal / not-produced reasons
 
-- 1 files: estimation option estimate_initial_states_endogenous_prior is not supported by pydyn.dynare() (it makes the initial states estimated paramet
+- (Generated sweep text, superseded for `estimation/slice/fs2000_estimate_initial_states`: no longer refused since 8 Dec, partial with 15 replayed-chain-inherited fields skipped; see `docs/reports/2026-12-08-initial-states.md`.)
 
 ## Timing (seconds, per test file; heterogeneous-agent tests excluded)
 
