@@ -50,5 +50,9 @@
  "discretionary_policy/dennis_1_estim": {
   "class": "pydyn: not yet traced (open)",
   "note": "8 Dec: all 2202 calls (newrat, Hessian, 2000 MH draws) bit-equal to Octave; 93 posterior-statistics rows differ (1e-10 to 4e-5); the re-solve sequence after the chain differs in length (6228 Octave vs 6216 pydyn); cause not proven"
+ },
+ "estimation/slice/fs2000_estimate_initial_states": {
+  "class": "pydyn: prior quantiles not yet Octave's (open)",
+  "note": "8 Dec: estimate_initial_states_endogenous_prior ported (steps checked against Octave; set_init_state 400/400, draw_init_state_from_smoother 65/65 bit-equal); the remaining 15 skipped fields come from the prior bounds: scipy's inverse CDFs differ from Octave's statistics package by up to 1.3e-8 relative, which moves the slice widths (same cause as fs2000_slice_use_prior)"
  }
 }

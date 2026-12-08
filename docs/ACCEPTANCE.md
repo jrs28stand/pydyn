@@ -20,8 +20,8 @@ How to read the counts. `match` means every field Dynare stored was compared and
 | verdict | files |
 |---|---|
 | match | 615 |
-| partial | 4 |
-| refused | 1 |
+| partial | 5 |
+| refused | 0 |
 | wrong | 8 |
 | port-error | 0 |
 | compare-error | 0 |
@@ -58,7 +58,7 @@ How to read the counts. `match` means every field Dynare stored was compared and
 | ep | 13 | 0 | 0 | 0 | 0 | 0 | 1 | 3 | 0 | 17 |
 | epilogue | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 | equation_tags | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 |
-| estimation | 28 | 2 | 1 | 0 | 0 | 0 | 11 | 10 | 1 | 53 |
+| estimation | 28 | 3 | 0 | 0 | 0 | 0 | 11 | 10 | 1 | 53 |
 | examples | 13 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 15 |
 | exogenous-observed-variables | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 | expectations | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 4 |
@@ -346,19 +346,18 @@ One row per file and class; `rtol used` is the largest tolerance applied in that
 ## Skipped fields by reason (random-number dependent fields count here for a port that does not replay Octave's generator)
 
 - 95 fields: evaluated at a different optimiser end point
-- 26 fields: computed at a posterior mean that differs by 1.3e-08 relative
+- 41 fields: computed at a posterior mean that differs by 1.3e-08 relative
 
 ## Commonest refusal / not-produced reasons
 
-- (Generated sweep text, superseded for `estimation/slice/fs2000_estimate_initial_states`: no longer refused since 8 Dec, partial with 15 replayed-chain-inherited fields skipped; see `docs/reports/2026-12-08-initial-states.md`.)
 
 ## Timing (seconds, per test file; heterogeneous-agent tests excluded)
 
 | quantity | tests | median | mean | max |
 |---|---|---|---|---|
-| process start + import (once per worker) | 628 | 0.86 | 0.86 | 0.86 |
-| first dynare call incl. preprocessor | 627 | 0.25 | 5.16 | 208.93 |
-| same call again in the same worker | 606 | 0.21 | 3.50 | 60.03 |
+| process start + import (once per worker) | 628 | 0.76 | 0.76 | 0.76 |
+| first dynare call incl. preprocessor | 628 | 0.27 | 5.40 | 201.32 |
+| same call again in the same worker | 607 | 0.24 | 3.72 | 60.65 |
 
 ## Changes to the comparison rules
 
