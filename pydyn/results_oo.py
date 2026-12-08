@@ -445,9 +445,16 @@ class CommandsMixin:
         for _ in range(replic):
             shocks = np.zeros((periods, m.n_exo))
             if len(active):
-                chol = np.linalg.cholesky(Sigma[np.ix_(active, active)]).T            # chol(): upper factor
                 z = self.rng.randn((len(active), periods))                           # randn(nxs, periods)'
-                shocks[:, active] = z.T @ chol
+                from . import reflapack as _rl
+                if _rl.exact():                  # transpose(randn(nxs, periods))*chol_S with Octave's chol and product
+                    chol, p_ = _rl.chol(Sigma[np.ix_(active, active)])
+                    if p_:
+                        raise R.ResultsError("chol: input matrix must be positive definite")
+                    shocks[:, active] = _rl.mtimes(np.ascontiguousarray(z.T), chol)
+                else:
+                    chol = np.linalg.cholesky(Sigma[np.ix_(active, active)]).T        # chol(): upper factor
+                    shocks[:, active] = z.T @ chol
             out.append(shocks)
         return out
 

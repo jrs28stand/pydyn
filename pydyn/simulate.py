@@ -69,6 +69,21 @@ def simulate_batch(dr, shocks, order=None, pruning=None, y0=None) -> np.ndarray:
             raise ValueError(f"simulation at order {order} needs the folded tensors g_0 ... g_{order} of the k-order solver "
                              "(pydyn.k_order) and the k-order library with Dynare's k_order_simul (korder/build.sh)")
 
+    from . import reflapack as _rl
+    if order == 1 and _rl.exact() and dr["ghu"].size and dr["ghx"].size:
+        # simult_.m at order 1 with Octave's operators: deviations from the steady state throughout, epsilon = ghu*ex_' (dgemm),
+        # y_(order_var,i) = ghx*yhat + epsilon(:,i-1) (dgemv), the steady state added at the end
+        ghx, ghu = np.asarray(dr["ghx"], float), np.asarray(dr["ghu"], float)
+        for r in range(R):
+            eps = _rl.mtimes(ghu, shocks[r], tb=True)                     # n x T, rows in DR order
+            yd = np.empty((n, T + 1))
+            yd[:, 0] = y0[r] - ys
+            for t in range(T):
+                yhat = yd[sv, t][:, None]
+                yd[ov, t + 1] = _rl.mtimes(ghx, yhat).ravel() + eps[:, t]
+            out[r] = (yd + ys[:, None])[:, 1:].T
+        return out
+
     from . import _ckernel
     if order in (1, 2) and T > 1 and _ckernel.lib() is not None:     # compiled recursion, bit for bit with the loops below
         mats = [ghxT, ghuT] if order == 1 else [ghxT, ghuT, dr["ghxx"].T, dr["ghuu"].T, dr["ghxu"].T,
