@@ -920,8 +920,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             npar = mc.draws.shape[2]
             params = self._dynare_subsample(mc, B, npar)
         sm = R.rstruct("oo_.Smoother")
-        if prior_params is not None and isinstance(self.oo_.get("Smoother"), Struct):
-            sm.update(self.oo_["Smoother"])          # prior_posterior_statistics.m only sets oo_.Smoother.loglinear
+        if isinstance(self.oo_.get("Smoother"), Struct):
+            # prior_posterior_statistics.m only sets oo_.Smoother.loglinear and pm3.m adds the posterior moments field by field:
+            # what an earlier classical smoother stored (SteadyState, TrendCoeffs, Trend.<variable>, Constant ...) stays
+            sm.update(self.oo_["Smoother"])
         sm["loglinear"] = np.bool_(self.opt_flag("loglinear"))
         self.set_oo("Smoother", sm)
         mcs = float(self.opt("mh_conf_sig", 0.9))

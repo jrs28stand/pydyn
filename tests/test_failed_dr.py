@@ -104,3 +104,23 @@ def test_smc_sampler_leaves_posterior_optimization_empty(tmp_path):
     opt = r.oo_.posterior["optimization"]
     assert set(opt) >= {"mode", "Variance", "log_density"}
     assert all(np.asarray(opt[k]).size == 0 for k in ("mode", "Variance", "log_density"))
+
+
+def test_posterior_smoother_keeps_earlier_classical_smoother_fields(tmp_path):
+    """prior_posterior_statistics.m only sets oo_.Smoother.loglinear and pm3.m adds its moments field by field: the first-level
+    fields of an earlier classical smoother (SteadyState, TrendCoeffs, Trend.<variable>, Constant ...) are still there after a
+    later estimation with a posterior smoother (Dynare 7.2 reference: estimation/fs2000)."""
+    rng = np.random.default_rng(2)
+    y = np.zeros(60)
+    for t in range(1, 60):
+        y[t] = 0.5 * y[t - 1] + 0.1 * rng.standard_normal()
+    (tmp_path / "d.m").write_text("y = [" + "; ".join(f"{v:.6f}" for v in y) + "];\n")
+    f = tmp_path / "keep.mod"
+    f.write_text(SMC + "estimation(datafile='d', order=1, mode_compute=4, mh_replic=0, smoother, nograph);\n"
+                 "estimation(datafile='d', order=1, mode_compute=4, mh_replic=40, mh_nblocks=1, smoother, sub_draws=5, nograph);\n")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = pydyn.dynare(str(f))
+    sm = r.oo_.Smoother
+    assert {"SteadyState", "TrendCoeffs", "Constant", "Init_State_Vector"} <= set(sm)
+    assert {"y", "Mean", "Median"} <= set(sm["Trend"])
