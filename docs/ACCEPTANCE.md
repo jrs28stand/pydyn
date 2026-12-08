@@ -19,10 +19,10 @@ How to read the counts. `match` means every field Dynare stored was compared and
 
 | verdict | files |
 |---|---|
-| match | 615 |
-| partial | 5 |
+| match | 617 |
+| partial | 4 |
 | refused | 0 |
-| wrong | 8 |
+| wrong | 7 |
 | port-error | 0 |
 | compare-error | 0 |
 | dynare-failed | 60 |
@@ -89,7 +89,7 @@ How to read the counts. `match` means every field Dynare stored was compared and
 | observation_trends_and_prefiltering | 20 | 0 | 0 | 0 | 0 | 0 | 5 | 0 | 0 | 25 |
 | occbin | 7 | 0 | 0 | 0 | 0 | 0 | 2 | 1 | 0 | 10 |
 | on-the-fly | 6 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 6 |
-| optimal_policy | 29 | 1 | 0 | 2 | 0 | 0 | 0 | 2 | 0 | 34 |
+| optimal_policy | 31 | 0 | 0 | 1 | 0 | 0 | 0 | 2 | 0 | 34 |
 | optimizers | 12 | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 | 15 |
 | pac | 46 | 0 | 0 | 0 | 0 | 0 | 17 | 0 | 0 | 63 |
 | parallel | 6 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 6 |
@@ -309,7 +309,7 @@ Reason: Dynare's online particle estimation (posterior_sampling_method='online',
 - particle/dsge_base_Liu_West [ok]
 
 
-## Wrong results (8 files)
+## Wrong results (7 files)
 
 Each mismatch names the tolerance class it was judged by.
 
@@ -321,7 +321,6 @@ Each mismatch names the tolerance class it was judged by.
 | dsge-var/dsgevar_forward_calibrated_lambda | `Smoother.Trend.a` size (90,) vs Dynare (94,); `Smoother.Trend.g` size (90,) vs Dynare (94,); `Smoother.Trend.mc` size (90,) vs Dynare (94,); `Smoother.Trend.mrs` size (90,) vs Dynare (94,); `Smoother.Trend.n` size (90,) vs Dynare (94,); `Smoother.Trend.winf` size (90,) vs Dynare (94,); `Smoother.Trend.pie` size (90,) vs Dynare (94,); `Smoother.Trend.r` size | pydyn: DSGE-VAR smoother sample (open): traced (8 Dec): optimiser, Hessian (1492 calls), mode and chain bit-equal to Octave; 55 smoother rows, compared since the skipped rows were fixed, differ because Dynare smooths over 94 periods (the dataset extended by dsge_varlag) and pydyn over 90 |
 | dsge-var/dsgevar_forward_estimated_lambda | `Smoother.Trend.a` size (90,) vs Dynare (94,); `Smoother.Trend.g` size (90,) vs Dynare (94,); `Smoother.Trend.mc` size (90,) vs Dynare (94,); `Smoother.Trend.mrs` size (90,) vs Dynare (94,); `Smoother.Trend.n` size (90,) vs Dynare (94,); `Smoother.Trend.winf` size (90,) vs Dynare (94,); `Smoother.Trend.pie` size (90,) vs Dynare (94,); `Smoother.Trend.r` size | pydyn: DSGE-VAR smoother sample (open): traced (8 Dec): optimiser, Hessian (1492 calls), mode and chain bit-equal to Octave; 55 smoother rows, compared since the skipped rows were fixed, differ because Dynare smooths over 94 periods (the dataset extended by dsge_varlag) and pydyn over 90 |
 | optimal_policy/OSR/osr_objective_correctness_anal_deriv | `dr.ghx` max abs diff 2.02e-06 [class det, rtol 1e-08]; `dr.ghu` max abs diff 1.78e-05 [class det, rtol 1e-08]; `dr.gx` max abs diff 3.12e-07 [class det, rtol 1e-08]; `dr.Gy` max abs diff 3.12e-07 [class det, rtol 1e-08]; `gamma_y` {1}: max abs diff 2.33e-04 [class det, rtol 1e-08]; `var` max abs diff 2.33e-04 [class det, rtol 1e-08]; `variance_decomposition | pydyn: analytic score in numpy's operation order (accepted): traced (8 Dec): the objective is bit-equal to Octave's; the analytic gradient differs from the first call by up to 5e-15 relative because the parameter derivatives (get_perturbation_params_derivs.m, the Kalman score) are computed in numpy's operation order, not Octave's (fs2000_3: DT/DOm differ in 161 and 249 of 324 entries). Arithmetic, not logic; accepted by Jacob (8 Dec) rather than an Octave-exact port of the ~1,600-line derivatives code |
-| optimal_policy/Ramsey/ramsey_ex_aux | `skewness` max abs diff 7.92e-06 [class det, rtol 1e-08]; `kurtosis` max abs diff 5.88e-08 [class det, rtol 1e-08]; `autocorr` {1}: max abs diff 6.83e-08 [class det, rtol 1e-08] | Octave's sparse LU/QR last bits (accepted): traced (8 Dec): the first divergence is in Octave's sparse solver (UMFPACK LU; SPQR for ramsey_ex_aux's 11x10 sparse A\y), which pydyn's SuperLU/dense LAPACK cannot reproduce bit for bit: 1.5e-13 at the first successful Newton step of the condpaths homotopy (then amplified by ill-conditioning), 2 ulp in ramsey_ex_aux's multipliers. Accepted by Jacob (8 Dec) without porting. Earlier note: Traced against Octave (csolve.m and dyn_ramsey_static.m instrumented): find_c's csolve is now a port of csolve.m and its iterations are bit-identical to Octave's (x and sum|f| at every iteration). The outer csolve over the instrument r starts from f(r=1) = 3fbde710a6089cf6 in Octave and ...cf8 in pydyn: the multipliers come from -A\y with A an 11x10 SPARSE matrix, which Octave solves by sparse QR (SPQR), pydyn by dense LAPACK; the two least-squares solutions differ by 2 ulp. The outer iterations then stop at the same iteration (2) at points that differ by 4e-13, so dr.ghx, ghu, gx, Gy now match; the remaining differences are the skewness, kurtosis and autocorr of pai, whose variance is 1.2e-19 (rounding noise of a constant). A bit-exact result needs a port of SPQR; not done. |
 | optimizers/fs2000_3 | `dr.ys` max abs diff 3.13e+00 [class det, rtol 1e-08]; `dr.ghx` max abs diff 3.19e-01 [class det, rtol 1e-08]; `dr.ghu` max abs diff 3.13e+00 [class det, rtol 1e-08]; `dr.eigval` max abs diff 9.10e-02 [class det, rtol 1e-08]; `dr.gx` max abs diff 1.43e-01 [class det, rtol 1e-08]; `dr.Gy` max abs diff 1.43e-01 [class det, rtol 1e-08]; `posterior.optimization. | pydyn: analytic score in numpy's operation order (accepted): traced (8 Dec): the objective is bit-equal to Octave's; the analytic gradient differs from the first call by up to 5e-15 relative because the parameter derivatives (get_perturbation_params_derivs.m, the Kalman score) are computed in numpy's operation order, not Octave's (fs2000_3: DT/DOm differ in 161 and 249 of 324 entries). Arithmetic, not logic; accepted by Jacob (8 Dec) rather than an Octave-exact port of the ~1,600-line derivatives code |
 
 ## Port errors (0 files)
@@ -345,7 +344,7 @@ One row per file and class; `rtol used` is the largest tolerance applied in that
 
 ## Skipped fields by reason (random-number dependent fields count here for a port that does not replay Octave's generator)
 
-- 95 fields: evaluated at a different optimiser end point
+- 71 fields: evaluated at a different optimiser end point
 - 41 fields: computed at a posterior mean that differs by 1.3e-08 relative
 
 ## Commonest refusal / not-produced reasons
@@ -355,9 +354,9 @@ One row per file and class; `rtol used` is the largest tolerance applied in that
 
 | quantity | tests | median | mean | max |
 |---|---|---|---|---|
-| process start + import (once per worker) | 628 | 0.94 | 0.94 | 0.94 |
-| first dynare call incl. preprocessor | 628 | 0.25 | 5.11 | 168.02 |
-| same call again in the same worker | 606 | 0.21 | 3.54 | 62.56 |
+| process start + import (once per worker) | 628 | 1.03 | 1.29 | 4.39 |
+| first dynare call incl. preprocessor | 628 | 0.21 | 4.56 | 157.64 |
+| same call again in the same worker | 611 | 0.18 | 3.54 | 56.44 |
 
 ## Changes to the comparison rules
 
