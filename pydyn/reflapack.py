@@ -763,8 +763,13 @@ def mjdgges(E, D, qz_criterium=1 + 1e-6, zhreshold=1e-6):
     lap.dgges_(_ch("N"), _ch("V"), _ch("S"), cb, _i(n), _ptr(S), _i(max(1, n)), _ptr(T), _i(max(1, n)), ctypes.byref(sdim),
                _ptr(ar), _ptr(ai), _ptr(be), _ptr(vsl), _i(max(1, n)), _ptr(Z), _i(max(1, n)), _ptr(work), _i(lwork),
                _iptr(bwork), ctypes.byref(info), _ONE, _ONE, _ONE)
+    # mjdgges.f08: gev = cmplx(alpha_r, alpha_i)/beta, a complex divided by a real, which gfortran divides component by component
+    # (numpy's complex / real division multiplies by a reciprocal instead and differs in the last bit)
     with np.errstate(divide="ignore", invalid="ignore"):
-        gev = np.where((ai == 0) & (be == 0), ar / be + 0j, (ar + 1j * ai) / be)
+        gre = ar / be
+        gim = np.where((ai == 0) & (be == 0), 0.0, ai / be)
+    gev = gre + 1j * 0.0
+    gev.imag = gim
     inf = info.value
     if inf == 0 and np.any((np.abs(ar) <= zhreshold) & (np.abs(be) <= zhreshold)):
         inf = -30
