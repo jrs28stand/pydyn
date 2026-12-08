@@ -204,16 +204,23 @@ def lyapunov_solver(owner, T, R, Q, o):
     return lyapunov_symm(T, R @ Q @ R.T, o["qz_criterium"], o["lyapunov_complex_threshold"])
 
 
-def lyapunov_symm_octave(a, b, qz_criterium=1 - 1e-6, complex_threshold=1e-15):
+def lyapunov_symm_octave(a, b, qz_criterium=1 - 1e-6, complex_threshold=1e-15, return_u=False):
     """``lyapunov_symm.m`` of Dynare 7.2 (method 0) statement for statement with Octave's operators
     (:mod:`pydyn.reflapack`: ``schur``, ``ordeig``, ``ordschur``, reference BLAS products, ``\\``), so that the result is
-    Octave's bit for bit.  Same arguments and result as :func:`lyapunov_symm`."""
+    Octave's bit for bit.  Same arguments and result as :func:`lyapunov_symm`; with ``return_u`` the pair ``(x, u)``,
+    ``u = U(:,1:k)`` the Schur vectors of the ``k`` roots of modulus above ``2 - qz_criterium``."""
+    if return_u:
+        return _lyapunov_symm_octave(a, b, qz_criterium, complex_threshold)
+    return _lyapunov_symm_octave(a, b, qz_criterium, complex_threshold)[0]
+
+
+def _lyapunov_symm_octave(a, b, qz_criterium, complex_threshold):
     from . import reflapack as rl
     mt, ml = rl.mtimes, rl.mldivide
     a = np.asarray(a, float)
     b = np.asarray(b, float)
     if a.shape[0] == 1:
-        return b / (1 - a * a)
+        return b / (1 - a * a), np.zeros((1, 0))
     U, T = rl.schur(a)
     e1 = np.abs(rl.ordeig(T)) > 2 - qz_criterium
     k = int(np.sum(e1))
@@ -222,10 +229,11 @@ def lyapunov_symm_octave(a, b, qz_criterium=1 - 1e-6, complex_threshold=1e-15):
         U, T = rl.ordschur(U, T, e1)
         T = T[k:, k:]
     U2 = np.array(U[:, k:])
+    u = np.array(U[:, :k])
     B = mt(mt(U2, b, ta=True), U2)
     xc = _ckernel.lyap_loop(np.asarray(T[:n, :n] if T.shape[0] != n else T, float), B, complex_threshold)
     if xc is not None:                      # the compiled loop (same operations)
-        return mt(mt(U2, xc), U2, tb=True)
+        return mt(mt(U2, xc), U2, tb=True), u
     x = np.zeros((n, n))
     i = n                                   # 1-based as in the m-file
     while i >= 2:
@@ -263,7 +271,7 @@ def lyapunov_symm_octave(a, b, qz_criterium=1 - 1e-6, complex_threshold=1e-15):
     if i == 1:
         c = mt(T[0:1, :], mt(x[:, 1:], T[0:1, 1:], tb=True)) + mt(T[0, 0] * T[0:1, 1:], x[1:, 0:1])
         x[0, 0] = (B[0, 0] + float(np.asarray(c).ravel()[0])) / (1 - T[0, 0] * T[0, 0])
-    return mt(mt(U2, x), U2, tb=True)
+    return mt(mt(U2, x), U2, tb=True), u
 
 
 def compute_Pinf_Pstar_octave(mf, T, R, Q, qz_criterium=1 + 1e-6, restrict_columns=None):

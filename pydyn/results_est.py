@@ -30,6 +30,17 @@ def R_empty():
     return np.zeros((0, 0))
 
 
+def _num2str_value(x):
+    """The number Octave's ``num2str (x)`` writes for a real non-integer scalar: ``max (floor (log10 (abs (x))) + 5, 5)``
+    significant digits (16 at most), read back."""
+    import math
+    if x == int(x) and abs(x) < 1e15:
+        return float(x)
+    d = math.floor(math.log10(abs(x))) if x != 0 and math.isfinite(x) else 0
+    d = min(max(d + 5, 5), 16)
+    return float("%.*g" % (d, x))
+
+
 class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMixin, ModeCheckMixin, FileOutputMixin, EstimationChecksMixin):
     # ------------------------------------------------------------------ smoother results
     def _store_smoother(self, res, nk_filtered):
@@ -1790,8 +1801,13 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
+                # osr.run: options_.osr.maxit / options_.osr.tolf (deprecated, also when a MATLAB line of the .mod file sets
+                # them) become 'MaxIter' / 'TolFun' of optim_opt, written with num2str
+                maxit_, tolf_ = self.opt("osr.maxit"), self.opt("osr.tolf")
+                maxit_ = None if maxit_ is None else int(float(np.ravel(maxit_)[0]))
+                tolf_ = None if tolf_ is None else _num2str_value(float(np.ravel(tolf_)[0]))
                 res = osr(m, order=int(self.opt("order", 1)) if st.get("options", {}).get("order") is not None else None,
-                          rng=self.rng)
+                          rng=self.rng, maxit=maxit_, tolf=tolf_)
         except (OptimalPolicyError, NotImplementedError, ValueError) as exc:
             raise R.ResultsError(f"osr: {exc}") from None
         self.push()
