@@ -4,7 +4,7 @@ What pydyn (Python port of Dynare 7.2) does, per capability, with the test files
 caveats. Wording is deliberately conservative: a capability is `done` only if a test or an acceptance file compares it with
 Dynare/Octave numbers; where only the main options are tested this says so. Built from `/home/claude/capabilities_audit.md` (an audit of
 main 6798b42, 2026-12-03), updated to the acceptance verdicts of the sweep with the Octave-mode, Dynare-bugs-reproduced standard
-(612 match / 4 partial / 1 refused / 11 wrong / 60 dynare-failed / 28 xfail / 12 no-comparison = 728 compared; 118 excluded; 846 files; sweep of 8 Dec, skipped-partials round).
+(615 match / 4 partial / 1 refused / 8 wrong / 60 dynare-failed / 28 xfail / 12 no-comparison = 728 compared; 118 excluded; 846 files; sweep of 8 Dec, bytecode follow-ups).
 
 ## How to re-check
 
@@ -26,7 +26,7 @@ python3 tools/accept_compare.py <dir> --report <file>          # verdicts per fi
   (30 files, each with an `accept_known.json` entry, of which 2 are labelled as pydyn's own problem: `optimizers/fs2000_3` "not yet Octave-exact
   (analytic score)" and `kalman_filter_smoother/algoH1` "optimiser path not yet traced").
 - `dynare-failed` (60), `xfail` (28) and `no-comparison` (12) are in the compared set but carry no evidence about pydyn: 628 files have an actual
-  comparison (612 match, 4 partial, 1 refused, 11 wrong; 8 wrong traced and accepted, 3 open: two DSGE-VAR files with a proven cause and dennis_1_estim). `excluded` (118) files are out of scope by decision, not refused, and not in the 728.
+  comparison (615 match, 4 partial, 1 refused, 8 wrong; 5 wrong traced and accepted, 3 open: two DSGE-VAR files with a proven cause and dennis_1_estim). `excluded` (118) files are out of scope by decision, not refused, and not in the 728.
 - Tolerances are the comparer's classes (deterministic rtol 1e-8, steady states solved numerically 1e-5, perfect-foresight paths 1e-6; MCMC, noisy-objective and relaxed-pass files use their own classes: see "Relaxed passes" and the rule list in `docs/ACCEPTANCE.md`). A `match` is not "bit for bit".
 - Folder counts below are `match/partial/refused/wrong`, then others, from `/home/claude/sweep_wb/_verdicts.json`.
 
