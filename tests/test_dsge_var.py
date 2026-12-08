@@ -106,3 +106,26 @@ def test_sample_size_registry_modes(load):
         m._replicate_dynare_bugs = False
     np.testing.assert_allclose(-out[True], r["fval"][0], rtol=1e-12)
     assert abs(out[False] - out[True]) > 1e-6
+
+
+@pytest.mark.parametrize("v", [0, 2])
+def test_prior_output_of_dsge_var_likelihood(load, v):
+    """dsge_var_likelihood.m's 11th output (stored in oo_.dsge_var.posterior_mode.prior): SIGMA_u_star, PHI_star, the artificial
+    sample size fix(lambda T), DF = that - (n lag + 1) - n and iGXX_star; and its 8th to 10th outputs tie to it for lambda = Inf."""
+    r = ref(v)
+    m = load(v)
+    m._replicate_dynare_bugs = True
+    est = estimation.Estimation(m)
+    est.log_posterior(r["X"][:, 0])
+    d = est.last_dsge_var
+    p = d["prior"]
+    n, nlag = len(est.varobs), int(est.options["dsge_varlag"])
+    k = n * nlag + 1
+    assert p["PHI_star"].shape == (k, n) and p["SIGMA_u_star"].shape == (n, n) and p["iGXX_star"].shape == (k, k)
+    if np.isfinite(d["weight"]):
+        assert p["ArtificialSampleSize"] == np.trunc(d["weight"] * d["nobs"])
+        assert p["DF"] == p["ArtificialSampleSize"] - k - n
+    else:
+        assert np.isinf(p["ArtificialSampleSize"]) and np.isinf(p["DF"])
+        np.testing.assert_array_equal(d["PHI_tilde"], p["PHI_star"])
+        np.testing.assert_array_equal(d["iXX"], p["iGXX_star"])

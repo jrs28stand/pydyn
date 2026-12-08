@@ -124,7 +124,7 @@ def minus_loglik(T, R, Q, mf, constant, lam, nobs, nlag, moments, qz_criterium, 
 
 def _prior_output(SIGMA_u_star, PHI_star, lam, TT, k, n, iGXX):
     """The ``prior`` output of dsge_var_likelihood.m (nargout == 11)."""
-    size = float(np.fix(lam * TT)) if np.isfinite(lam) else float(lam * TT)       # fix(Inf) is Inf
+    size = float(np.trunc(lam * TT)) if np.isfinite(lam) else float(lam * TT)       # fix(Inf) is Inf
     return dict(SIGMA_u_star=SIGMA_u_star, PHI_star=PHI_star, ArtificialSampleSize=size, DF=size - k - n, iGXX_star=iGXX)
 
 
