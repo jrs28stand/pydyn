@@ -234,3 +234,20 @@ def test_markowitz_of_the_static_solver_equals_octave(tmp_path, octave_mode, how
     r, w = run(tmp_path, "mk", [], txt)
     assert np.array_equal(np.asarray(farr(r.oo_["steady_state"]), float).ravel(), MK[key])
     assert not np.array_equal(MK["default"], MK["hi"])         # the value matters
+
+
+SM = np.load(DATA / "bytecode_steady_markowitz_octave.npz")
+
+
+@pytest.mark.parametrize("block,smk,key", [(0, 50, "b0"), (1, 50, "b1"), (0, 0.0001, "b0lo")])
+@needs_exact
+@needs_bytecode
+def test_steady_markowitz_of_the_terminal_steady_state_equals_octave(tmp_path, octave_mode, block, smk, key):
+    """``steady_markowitz`` is options_.markowitz for the terminal steady state of an endval block (``steady_solve_algo=5``, the MEX file's
+    static solver).  In Dynare 7.2 under Octave neither 50 nor 0.0001 changes a bit of this path (rbc_det5, 40 periods, endval 1.15 times
+    the steady state); pydyn reproduces it bit for bit."""
+    txt = (DATA / "bytecode_steady_markowitz.mod").read_text().replace('@#define smk = 50', f'@#define smk = {smk}')
+    if block:
+        txt = txt.replace('@#define blk = ""', '@#define blk = "block,"')
+    r, w = run(tmp_path, "smk", [], txt)
+    assert np.array_equal(np.asarray(farr(r.oo_["endo_simul"]), float), SM[key])
