@@ -1171,6 +1171,8 @@ _DEFAULTS = dict(
     smoother=False, filtered_vars=False, filter_step_ahead=(),
     # time-varying shock variances (pydyn.heteroskedastic); endogenous prior (pydyn.endogenous_prior)
     heteroskedastic_filter=False, endogenous_prior=False,
+    # estimated initial states (dynare_estimation_init.m lines 95-120): the initial states are parameters 'init <name>'
+    estimate_initial_states_endogenous_prior=False,
     # DSGE-VAR (pydyn.dsge_var): dsge_var is the calibrated weight, "NaN"/True when it is estimated
     dsge_var=None, dsge_varlag=4,
 )
@@ -1485,6 +1487,16 @@ class Estimation:
                            + ("; " + "; ".join(notes) if notes else "") + ")")
         if int(opts["order"]) != 1:
             raise NotImplementedError("estimation is implemented for order=1 only")
+        opts["estimate_initial_states_endogenous_prior"] = _as_flag(opts["estimate_initial_states_endogenous_prior"])
+        if opts["estimate_initial_states_endogenous_prior"]:
+            # dynare_estimation_init.m lines 95-107
+            if self.analytic_derivation:
+                raise EstimationError("estimation option conflict: estimate_initial_states_endogenous_prior isn't available "
+                                      "for analytic_derivation")
+            if opts["posterior_sampling_method"] != "slice":
+                raise EstimationError("Init state estimation with endogenous prior is only compatible with slice sampler")
+            opts["Harvey_scale_factor"] = 0.0
+            opts["lik_init"] = 2
         if opts["diffuse_filter"] or opts["kalman_algo"] in (3, 4):
             if opts["lik_init"] == 2:
                 raise EstimationError("options diffuse_filter, lik_init and/or kalman_algo have contradictory settings")
@@ -1548,7 +1560,7 @@ class Estimation:
             raise EstimationError("the model has no estimated_params block")
         if not entries:
             raise EstimationError("the estimated_params block is empty")
-        groups = {"vx": [], "vn": [], "cx": [], "cn": [], "p": []}
+        groups = {"vx": [], "vn": [], "cx": [], "cn": [], "i": [], "p": []}
         for e in entries:
             if "param" in e:
                 if e["param"] not in m._ip:
@@ -1573,8 +1585,16 @@ class Estimation:
                     raise EstimationError(f"corr {a}, {b}: both must be shocks or both observed variables")
             else:
                 raise NotImplementedError(f"estimated_params entry not supported: {e}")
+        if self.options["estimate_initial_states_endogenous_prior"]:
+            # dynare_estimation_init.m lines 107-122: one 'init <state>' parameter per state variable, in the decision rule's
+            # order (oo_.dr.state_var), initialised at the steady state, flat (uniform) prior on [-1e8, 1e8]
+            ys0, _ = steady_state(m, np.array(m.params, float))
+            for k in dr_ordering(m.lead_lag_incidence)[1]:
+                groups["i"].append(({"init_val": float(ys0[k]), "lower_bound": -np.inf, "upper_bound": np.inf,
+                                     "prior_distribution": 5, "mean": np.nan, "std": np.nan, "p3": -1e8, "p4": 1e8,
+                                     "jscale": np.nan}, int(k), f"init {m.endo_names[k]}"))
         self._groups = groups
-        ordered = groups["vx"] + groups["vn"] + groups["cx"] + groups["cn"] + groups["p"]
+        ordered = groups["vx"] + groups["vn"] + groups["cx"] + groups["cn"] + groups["i"] + groups["p"]
         self.names = [name for _, _, name in ordered]
         get = lambda key: np.array([self._num(e[key]) for e, _, _ in ordered])  # noqa: E731
         init, lb, ub = get("init_val"), get("lower_bound"), get("upper_bound")
