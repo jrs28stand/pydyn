@@ -215,3 +215,22 @@ def test_bytecode_steady_state_solve_algos_equal_octave(tmp_path, octave_mode, b
     r, w = run(tmp_path, "ss", [], txt)
     ys = np.asarray(farr(r.oo_["steady_state"]), float).ravel()
     assert np.array_equal(ys, SS[f"b{block}_a{algo}"])
+
+
+MK = np.load(DATA / "bytecode_static_markowitz_octave.npz")
+
+
+@pytest.mark.parametrize("how,key", [("default", "default"), ("option", "hi"), ("options_", "hi")])
+@needs_exact
+@needs_bytecode
+def test_markowitz_of_the_static_solver_equals_octave(tmp_path, octave_mode, how, key):
+    """``steady(solve_algo=5, markowitz=50)`` and ``options_.markowitz = 50;`` change the MEX file's static Newton path (by 1.2e-13
+    here, in Octave and in pydyn alike); the default and the two ways of setting 50 are bit-equal to Octave 8.4."""
+    txt = (DATA / "bytecode_static_markowitz.mod").read_text()
+    if how == "option":
+        txt = txt.replace('@#define opt = ""', '@#define opt = ", markowitz=50"')
+    elif how == "options_":
+        txt = txt.replace('@#define pre = ""', '@#define pre = "options_.markowitz=50;"')
+    r, w = run(tmp_path, "mk", [], txt)
+    assert np.array_equal(np.asarray(farr(r.oo_["steady_state"]), float).ravel(), MK[key])
+    assert not np.array_equal(MK["default"], MK["hi"])         # the value matters

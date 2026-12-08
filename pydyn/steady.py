@@ -447,7 +447,7 @@ def steady_state(model, params=None, guess=None, tol=None, check=None, exo=None,
         if tx is not None:
             tolx = float(np.asarray(tx).reshape(-1)[0])
     _opt.warn_unused(model, "steady", {"solve_tolf", "steadystate.nocheck", "homotopy_mode", "homotopy_steps",
-                                       "steady.maxit", "solve_algo"} | ({"solve_tolx"} if ported or solve_algo is None else set()),
+                                       "steady.maxit", "solve_algo", "markowitz"} | ({"solve_tolx"} if ported or solve_algo is None else set()),
                      "steady_state")
     params = model.params if params is None else np.asarray(params, float)
     x = model.exo_steady() if exo is None else np.asarray(exo, float)
@@ -588,6 +588,9 @@ def _numerical(model, y0, x, params, tol, maxit, solve_algo=None, tolx=None):
         mk = getattr(model, "_markowitz_override", None)
         if mk is None:
             mk = _opt.steady_options(model).get("markowitz")
+        if mk is None:                                  # options_.markowitz = ...; written in the .mod file
+            mk = _opt.matlab_option(model, "markowitz")
+            mk = None if mk is None else float(np.asarray(mk).reshape(-1)[0])
         ys, failed = _bc.steady_state_solve(model, y0, x, params, tol, _EPS ** (2 / 3) if tolx is None else float(tolx), maxit,
                                             solve_algo, markowitz=mk, stream=getattr(model, "_dynare_stream", None),
                                             replicate_dynare_bugs=bool(getattr(model, "_replicate_dynare_bugs", False)))
