@@ -1500,7 +1500,8 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
                 if np.any(np.asarray(Hme) != 0):
                     raise SmootherError("IVF-filter: Measurement errors are not allowed with the inversion filter.")
                 data_lev = Yd.T + obs_const[None, :]
-                ivf_res = _of.inversion_filter(ob, data_lev, np.asarray(mf, int), mapping, occ)
+                ivf_res = _of.inversion_filter(ob, data_lev, np.asarray(mf, int), mapping, occ,
+                                               replicate_dynare_bugs=bool(opts.get("replicate_dynare_bugs", False)), run=model)
                 sm = _of.inversion_filter_smoother(ivf_res, ob.ys, mapping, ob.n_exo)
         except (OccbinError, NotImplementedError) as exc:
             raise SmootherError(str(exc)) from None

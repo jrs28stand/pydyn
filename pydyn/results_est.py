@@ -526,6 +526,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 elif getattr(m, "occbin_constraints", None):
                     from .occbin_estimation import OccbinEstimation
                     est = OccbinEstimation(m, occbin=self._occbin_run_options("estimation"))
+                    est.global_rng = self.rng             # csolve's random search of the inversion filter (occbin-inversion-filter-rng)
                 else:
                     est = Estimation(m)
                 self._refuse_selected_variables(est, mh_replic)

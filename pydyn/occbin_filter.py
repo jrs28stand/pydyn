@@ -297,7 +297,7 @@ class _Solver:
 def csolve(fun, x, gradfun, crit, itmax, rng=None):
     """csolve.m (Sims): Newton steps with backtracking on sum(|f|). ``gradfun(x)`` returns (f, grad).
     Returns (x, rc), rc = 0 on success. The random search of csolve (when no progress is made) uses
-    numpy's generator, so it cannot reproduce MATLAB's draws."""
+    numpy's generator unless ``rng`` (an object with ``standard_normal(k)``) is given."""
     delta, alpha = 1e-6, 1e-3
     x = np.asarray(x, float).copy()
     nv = x.size
@@ -380,13 +380,20 @@ class InversionFilterResult:
     failure_info: dict | None = None     # news solver: why the failing period failed (obc_filter.NewsFilterSolver.failure_info)
 
 
-def inversion_filter(ob: Occbin, data, obs_idx, err_index, options=None, solver=None) -> InversionFilterResult:
+def inversion_filter(ob: Occbin, data, obs_idx, err_index, options=None, solver=None, replicate_dynare_bugs=False, stream=None,
+                     run=None) -> InversionFilterResult:
     """IVF_core.m: shocks that reproduce ``data`` (T x n_obs, levels, NaN = missing) period by
     period through the piecewise-linear solution. ``obs_idx``: declaration indices of the observed
     variables; ``err_index``: exogenous indices of the shocks mapped to them (Dynare's
     ``IVF_shock_observable_mapping``, default the shocks with non-zero variance). The solution in
     each period is found with ``csolve`` (``solver.maxit`` iterations, tolerance ``solver.solve_tolf``
-    on sum(|residual|)) from zero shocks, as Dynare's ``dynare_solve`` with ``solve_algo = 3``."""
+    on sum(|residual|)) from zero shocks, as Dynare's ``dynare_solve`` with ``solve_algo = 3``.
+
+    The random search of ``csolve`` (when Newton makes no progress) draws from a fresh generator in each period, so the likelihood
+    is a function of the parameters. Dynare draws from its global stream, so that the same parameters can give a likelihood on
+    one call and code 304 on the next (``occbin-inversion-filter-rng`` in the README, section "Dynare bugs pydyn corrects"):
+    ``replicate_dynare_bugs=True`` draws from ``stream`` (an :class:`pydyn.octave_rng.OctaveRandom`, the run's; a new one seeded 0
+    if none is given), with a ``DynareBugWarning`` when the search is reached."""
     o = dict(DEFAULTS) if options is None else options
     data = np.atleast_2d(np.asarray(data, float))
     T, nobs = data.shape
@@ -402,6 +409,20 @@ def inversion_filter(ob: Occbin, data, obs_idx, err_index, options=None, solver=
     errs = np.zeros((T, nobs))
     regimes = []
     init = np.zeros(n)
+    glob = [stream]
+
+    class _Draws:
+        """The normal draws of csolve's random search: a fresh generator per period, or Dynare's global stream."""
+        def __init__(self):
+            self.own = np.random.default_rng(0)
+
+        def standard_normal(self, k):
+            if dynare_bug("occbin-inversion-filter-rng", replicate_dynare_bugs, run):
+                if glob[0] is None:
+                    from .octave_rng import OctaveRandom
+                    glob[0] = OctaveRandom(0)
+                return glob[0].randn(k)
+            return self.own.standard_normal(k)
 
     def make_match(cur_obs, oi, ep, y0):
         cache = {}
@@ -432,7 +453,7 @@ def inversion_filter(ob: Occbin, data, obs_idx, err_index, options=None, solver=
         if np.all(np.isfinite(f0)) and np.max(np.abs(f0), initial=0.0) < tolf:
             x, rc = x0, 0                                  # dynare_solve: initial guess solves the problem
         else:
-            x, rc = csolve(lambda e: match(e)[0], x0, lambda e: match(e)[:2], tolf, maxit_solve)
+            x, rc = csolve(lambda e: match(e)[0], x0, lambda e: match(e)[:2], tolf, maxit_solve, _Draws())
         if rc != 0:
             return InversionFilterResult(errs, resids, Emat, stateval, regimes, 304, t + 1, getattr(solver, "failure_info", lambda: None)())
         errs[t, inan] = x

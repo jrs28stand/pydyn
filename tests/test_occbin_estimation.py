@@ -359,3 +359,41 @@ def test_occbin_estimation_uses_estimation_qz_criterium(models, monkeypatch):
     monkeypatch.setattr(occ, "first_order", lambda *a, **k: (seen.append(k.get("qz_criterium")), orig(*a, **k))[1])
     est.occbin_at(points(r, est.n)[:, 0])
     assert seen == [1 - 1e-6]
+
+
+class _StubSolver:
+    """A solver whose observation residual 1 + e^2 has no root: csolve's Newton makes no progress and falls back on its random search."""
+    def solve(self, err, y0, sim, exo_pos=None):
+        from types import SimpleNamespace
+        e = float(err[0, 0])
+        pw = np.array([[1.0 + e * e]])
+        Rr = np.array([[2.0 * e]])
+        return 0, SimpleNamespace(ss=[(None, Rr, None)], piecewise=pw, regimes=[0])
+
+
+def test_inversion_filter_random_search_registry_modes():
+    """occbin-inversion-filter-rng: the random search of csolve draws from a fresh generator (default) or from the run's
+    stream (replicate_dynare_bugs); one DynareBugWarning each, only when the search is reached."""
+    import warnings
+    from types import SimpleNamespace
+    ob = SimpleNamespace(n=1, ys=np.zeros(1))
+    data = np.array([[0.0]])
+
+    class Stream:
+        calls = 0
+
+        def randn(self, k):
+            Stream.calls += 1
+            return np.ones(k)
+
+    def run(rep):
+        Stream.calls = 0
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            res = of.inversion_filter(ob, data, [0], [0], None, solver=_StubSolver(), replicate_dynare_bugs=rep, stream=Stream(),
+                                   run=__import__("pydyn.dynare_bugs", fromlist=["Run"]).Run())
+        return res, [x for x in w if "occbin-inversion-filter-rng" in str(x.message)]
+    res, w = run(False)
+    assert res.error_code == 304 and Stream.calls == 0 and len(w) == 1 and "REPRODUCING" not in str(w[0].message)
+    res, w = run(True)
+    assert res.error_code == 304 and Stream.calls > 0 and len(w) == 1 and "REPRODUCING" in str(w[0].message)

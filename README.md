@@ -452,6 +452,15 @@ regimes, not those of the labelled periods. pydyn writes the regimes of the labe
 `replicate_dynare_bugs=True` (or `dynare_indexing=True`, an explicit override that never warns) reproduces Dynare's rows. The warning fires only when a
 requested period's regime differs from the row-number regime.
 
+<a id="dynare-bug-occbin-inversion-filter-rng"></a>
+#### OccBin inversion filter: `csolve`'s random search (`occbin-inversion-filter-rng`)
+
+When Newton makes no progress, `csolve.m` (called by the inversion filter) searches along `norm(x)./randn(size(x))`, drawing from the global random stream. Whether a
+likelihood evaluation succeeds then depends on how far the stream has advanced: the same parameter vector can give a likelihood on one call and code 304 on the
+next, so the posterior is not a function of the parameters. pydyn draws from a fresh generator in each period, so the likelihood is a function of the parameters;
+`replicate_dynare_bugs=True` draws from the run's Octave stream (as Dynare does, so the draws continue where the optimiser's calls left the stream). The warning
+fires only when the random search is reached.
+
 Other Dynare behaviour that pydyn reproduces on purpose, without a switch (so without a warning), is listed with the module that does it (e.g.
 `pydyn/posterior_moments.py`). One more: the pruned theoretical moments of `stoch_simul` assign into `oo_.gamma_y` cell by cell
 (`disp_th_moments_pruned_state_space.m`), so cells a previous `stoch_simul` left beyond the ones they set survive (`pydyn/results_oo.py`).

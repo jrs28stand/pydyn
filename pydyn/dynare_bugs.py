@@ -101,6 +101,9 @@ _LIST = [
     _b("occbin-write-regimes-rows",
        "occbin_write_regimes(periods=...) labels the rows with the periods but fills them with the first regimes (write_regimes_to_xls.m "
        "indexes regime_history(tp) with the row number)", "pydyn.occbin_filter.regime_table(..., replicate_dynare_bugs=True)"),
+    _b("occbin-inversion-filter-rng",
+       "the OccBin inversion filter's csolve draws its random search from the global random stream, so the likelihood of one parameter "
+       "vector depends on how far the stream has advanced", "pydyn.occbin_filter.inversion_filter(..., replicate_dynare_bugs=True)"),
 ]
 BUGS = {b.id: b for b in _LIST}
 
