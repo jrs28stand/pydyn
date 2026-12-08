@@ -37,6 +37,12 @@ First divergence it removes (proven earlier, 2026-12-08-skipped-partials.md): th
 | estimation/fs2000_init_from_previous | partial (13 skipped) | **match** |
 | estimation/slice/fs2000_estimate_initial_states | partial on this branch (the baseline file, older, says refused) | **match** (1126 rows) |
 
+**Cross-check with JDyn's independent fixture** (7 functions x 672 cases from Octave 8.4 / statistics 1.6.3, JDyn commit ebd5bcb,
+copied to `tests/data/octave_quantiles_672.csv`, test `test_jdyn_quantile_fixture_672`): all 4704 values bit-equal.  The 48
+one-ulp differences of `gammainc` reported by the coordinator come from the argument, not from `gammainc`: the generator
+evaluates `gammainc(p*a*3, a)`, i.e. `(p*a)*3`, while the column header (and the check) said `3*p*a`, which rounds differently
+in 48 rows; with the generator's `p*a*3` pydyn is 672/672.
+
 ## 2. DSGE-VAR smoother sample
 
 `dynare_estimation_init.m` calls `makedataset(options_, dsge_var*dsge_varlag, ...)`, which keeps the `dsge_varlag`

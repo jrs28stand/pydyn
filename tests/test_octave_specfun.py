@@ -75,3 +75,22 @@ def test_prior_bounds_use_octave_quantiles_in_octave_mode():
     assert 1.0 / math.sqrt(sf.gaminv(1e-10, nu / 2.0, 2.0 / s)) == 1999.9956546684411
     assert sf.betainv(1e-10, 2.5, 3.5) == 3.8512385973595831e-05
     assert sf.norminv(1e-10, 0.0085, 0.003) == -0.010584022698485247
+
+
+def test_jdyn_quantile_fixture_672():
+    """An independent Octave 8.4 / statistics 1.6.3 fixture: 7 functions x 672 cases, exact doubles (tests/data/
+    octave_quantiles_672.csv, from JDyn commit ebd5bcb, generator tools/verify_optimisers/octave/octave_quantiles_672_gen.m).
+    The last column is gammainc(p*a*3, a) as the generator computes it ((p*a)*3: its header says 3*p*a, which rounds
+    differently in 48 rows)."""
+    import csv
+    from pathlib import Path
+    path = Path(__file__).resolve().parent / "data" / "octave_quantiles_672.csv"
+    rows = [r for r in csv.reader(ln for ln in open(path) if not ln.startswith("#"))][1:]
+    assert len(rows) == 672
+    for r in rows:
+        p, a, b = (float(v) for v in r[:3])
+        ref = [float(v) for v in r[3:10]]
+        got = [sf.betainv(p, a, b), sf.gaminv(p, a, b), sf.norminv(p, a, b), sf.wblinv(p, a, b), sf.gammaincinv(p, a),
+               sf.betainc(p, a, b), sf.gammainc(p * a * 3, a)]
+        for g, e in zip(got, ref):
+            assert g == e or (math.isnan(g) and math.isnan(e)), (r[:3], got, ref)
