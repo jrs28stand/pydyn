@@ -34,6 +34,42 @@ from . import reflapack as _rl
 LOG2PI = math.log(2 * math.pi)
 
 
+def _signed_log_det(F, kalman_tol, rescale, iF):
+    """(log |det F|, iF, det F < 0) for a forecast-error covariance whose determinant is negative (``_forecast_error_inverse``
+    gave a NaN log): the determinant is recomputed by the same routine and its absolute value logged."""
+    n = F.shape[0]
+    if n == 1:
+        f = float(F[0, 0])
+        return (_clog(abs(f)), iF, f < 0)
+    d = np.diag(F)
+    if rescale or not (n <= _ola.KMAX and np.all(np.isfinite(F))):
+        sig = np.sqrt(d)
+        Fs = F / np.outer(sig, sig)
+        _, det, _ = _ola.inv_det_rcond(Fs, True, False)
+        return (_log_det_scaled(abs(det), sig), iF, bool(det < 0))
+    rc, det, _ = _ola.inv_det_rcond(F, True, True)
+    if not rc >= kalman_tol:                       # the rescaled branch was taken
+        sig = np.sqrt(d)
+        Fs = F / np.outer(sig, sig)
+        _, det, _ = _ola.inv_det_rcond(Fs, True, False)
+        return (_log_det_scaled(abs(det), sig), iF, bool(det < 0))
+    return (_clog(abs(det)), iF, bool(det < 0))
+
+
+def _complex_lik(LIK, lik, neg, start):
+    """kalman_filter.m sums ``log(det(F))``: for a negative determinant Octave's log is complex (log |det F| + i*pi), so
+    the likelihood is complex and dsge_likelihood.m rejects it with info 46 (NaN would be info 45).  The likelihood is then
+    returned as a complex number (real part with log |det F|, imaginary part pi/2 per such period after the presample);
+    ``lik`` keeps the real parts with NaN where the log is complex."""
+    k = int(np.count_nonzero(neg[start:]))
+    if not np.any(neg):
+        return LIK
+    lik[neg] = np.nan
+    if k == 0:
+        return LIK
+    return complex(LIK, 0.5 * math.pi * k)
+
+
 def _clog(x):
     """``log`` of a real scalar as Octave takes it (the C library's; numpy's vectorised log differs in the last bit for some
     arguments).  Non-positive arguments keep numpy's result (NaN / -Inf), which the callers reject."""
@@ -469,13 +505,21 @@ def compute_Pinf_Pstar(mf, T, R, Q, qz_criterium=1 + 1e-6, restrict_columns=None
     return QT @ Pstar @ QT.T, QT @ Pinf @ QT.T
 
 
-def _forecast_error_inverse(F, kalman_tol, rescale):
+def _forecast_error_inverse(F, kalman_tol, rescale, signed=False):
     """Conditioning tests of kalman_filter.m. Returns (log det F, inverse of F), or None when F
     is treated as singular. ``rescale`` forces the computations on the correlation matrix.
 
     ``rcond``, ``det`` and ``inv`` are those of Octave 8.4 (:mod:`pydyn.octave_la`: LU or Cholesky factorisations of the
     reference LAPACK, in their operation order), applied to the one variable ``F`` as ``kalman_filter.m`` does.  The compiled
-    kernel (``_ckernels/octave_la.c``) gives the same bits."""
+    kernel (``_ckernels/octave_la.c``) gives the same bits.
+
+    ``signed``: return (log |det F|, inverse, det F < 0) instead: Octave's ``log(det(F))`` of a negative determinant is
+    complex (real part log |det F|), which makes the likelihood complex (dsge_likelihood.m: info 46)."""
+    if signed:
+        res = _forecast_error_inverse(F, kalman_tol, rescale)
+        if res is None or not np.isnan(res[0]):
+            return None if res is None else (res[0], res[1], False)
+        return _signed_log_det(F, kalman_tol, rescale, res[1])
     n = F.shape[0]
     if not rescale:
         if n == 1:
@@ -495,7 +539,14 @@ def _forecast_error_inverse(F, kalman_tol, rescale):
     rc, det, iFs = _ola.inv_det_rcond(Fs, True, False)
     if iFs is None or not rc >= kalman_tol:
         return None
-    return np.log(det) + 2 * np.sum(np.log(sig)), iFs / ss
+    return _log_det_scaled(det, sig), iFs / ss
+
+
+def _log_det_scaled(det, sig):
+    """kalman_filter.m: ``log(det(F./(sig*sig')))+2*sum(log(sig))`` (Octave mode: the C library's log, a sequential sum)."""
+    if _rl.exact():
+        return _clog(det) + 2 * _seqsum(_rl.log(sig))
+    return np.log(det) + 2 * np.sum(np.log(sig))
 
 
 def _constant_tail(QQv, smpl):
@@ -555,13 +606,19 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol=1e-10, riccati_tol=1e-6, pres
         if status == 0:
             lik = np.zeros(smpl)
             on = np.flatnonzero(kk[:ts])
+            dets = np.where(det < 0, -det, det)          # log(det(F)) of a negative determinant: complex in Octave
             with np.errstate(invalid="ignore", divide="ignore"):
-                lik[on] = _rl.log(det[on]) + q[on] + kk[on] * LOG2PI
+                lik[on] = _rl.log(dets[on]) + q[on] + kk[on] * LOG2PI
                 lik[:ts] *= 0.5
                 if ts < smpl:
-                    lik[ts:] = 0.5 * (q[ts:] + _clog(det[ts - 1]) + pp * LOG2PI)
+                    lik[ts:] = 0.5 * (q[ts:] + _clog(dets[ts - 1]) + pp * LOG2PI)
             start = presample - diffuse_periods if presample > diffuse_periods else 0
             LIK = _seqsum(lik[start:])
+            neg = np.zeros(smpl, bool)
+            neg[on] = det[on] < 0
+            if ts < smpl and det[ts - 1] < 0:
+                neg[ts:] = True
+            LIK = _complex_lik(LIK, lik, neg, start)
             return (LIK, lik) if return_lik else LIK
     Tt = T.T
     mm = _mm_octave if octave else _mm_numpy
@@ -574,6 +631,8 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol=1e-10, riccati_tol=1e-6, pres
     if missing:
         P = np.tril(P) + np.tril(P, -1).T
     K = iF = log_dF = None
+    neg_dF = False
+    negs = np.zeros(smpl, bool)
     zz = np.ix_(z, z)
     while notsteady and t < smpl:
         if qvec:
@@ -592,11 +651,12 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol=1e-10, riccati_tol=1e-6, pres
             zt = z
             v = Y[:, t] - a[zt]
             F = P[zz] + H
-        res = _forecast_error_inverse(F, kalman_tol, rescale)
+        res = _forecast_error_inverse(F, kalman_tol, rescale, signed=True)
         if res is None:
             return (np.inf, lik) if return_lik else np.inf
         F_singular = False
-        log_dF, iF = res
+        log_dF, iF, neg_dF = res
+        negs[t] = neg_dF
         lik[t] = log_dF + mm(mm(v, iF), v) + len(zt) * LOG2PI
         K = mm(P[:, zt], iF)
         P = mm(mm(T, P - mm(K, P[zt, :])), Tt) + QQ
@@ -614,8 +674,10 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol=1e-10, riccati_tol=1e-6, pres
             lik[s] = mm(mm(v, iF), v)
             a = mm(T, a + mm(K, v))
         lik[t:] = 0.5 * (lik[t:] + log_dF + pp * LOG2PI)
+        negs[t:] = neg_dF
     start = presample - diffuse_periods if presample > diffuse_periods else 0
     LIK = _seqsum(lik[start:])
+    LIK = _complex_lik(LIK, lik, negs, start)
     return (LIK, lik) if return_lik else LIK
 
 

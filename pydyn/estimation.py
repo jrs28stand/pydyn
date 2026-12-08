@@ -2100,7 +2100,7 @@ class Estimation:
         if a0 is not None:
             if o["lik_init"] == 3:
                 raise NotImplementedError("filter_initial_state with the diffuse filter (lik_init=3) is not supported")
-            a = T @ a0[r]                      # dsge_likelihood.m: a = set_Kalman_starting_values(a, ...); a_0_given_tm1 = T*a
+            a = _rl.mtimes(T, a0[r]).ravel() if exact else T @ a0[r]      # dsge_likelihood.m: a = set_Kalman_starting_values(a, ...); a_0_given_tm1 = T*a
         pre = int(o["presample"])
         kw = dict(kalman_tol=o["kalman_tol"], riccati_tol=o["riccati_tol"], presample=pre)
         dkw = dict(kalman_tol=o["kalman_tol"], diffuse_kalman_tol=o["diffuse_kalman_tol"], presample=pre,
@@ -2224,8 +2224,12 @@ class Estimation:
         if np.isinf(LIK):
             raise _Rejected("the forecast-error covariance is singular (info 50)", 50)
         LIK = LIK + dLIK
-        if np.isnan(LIK) or np.iscomplexobj(LIK):
-            raise _Rejected("the likelihood is NaN or complex (info 45/46)", 45)
+        if np.isnan(LIK):
+            raise _Rejected("the likelihood is NaN (info 45)", 45)
+        if np.iscomplexobj(LIK) and np.imag(LIK) != 0:
+            # log(det(F)) of a negative determinant (kalman.kalman_filter returns the complex sum, as Octave)
+            raise _Rejected("the likelihood is complex (info 46)", 46)
+        LIK = float(np.real(LIK))
         if return_lik:
             if np.ndim(lik) == 2:
                 # dsge_likelihood.m: the univariate filter's lik has one column per observed variable and DLIK = lik(start:end,:)(:),
