@@ -134,6 +134,17 @@ _LIST = [
     _b("posterior-measurement-error-cholesky",
        "posterior forecasts draw correlated measurement errors as chol(H)*randn with the upper factor, whose covariance is not H",
        "pydyn.forecast.posterior_forecast(..., replicate_dynare_bugs=True)"),
+    _b("particle-resampling-threshold",
+       "resampling=generic resamples when the effective number of particles is below resampling_threshold times the number of PERIODS "
+       "of the sample, not times the number of particles (the manual)"),
+    _b("particle-sis-generic-no-resampling",
+       "sequential_importance_particle_filter with resampling=generic: in a period without resampling the particles are not moved "
+       "forward (the state vectors stay those of the previous period)"),
+    _b("particle-stratified-resampling",
+       "resampling_method=stratified: noise.^(1./(N:-1:1)) broadcasts to an N x N matrix, so the sorted uniforms are the cumulative "
+       "products of the uniforms and nearly all particles get index 1"),
+    _b("particle-apf-student-weights",
+       "auxiliary_particle_filter: the first-stage Student-t weights use z.^2 where z is already a squared Mahalanobis distance"),
 ]
 BUGS = {b.id: b for b in _LIST}
 

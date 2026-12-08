@@ -34,8 +34,8 @@ whether the computed product happens to be exactly symmetric, which depends on t
 BLAS. pydyn applies the same rule to its own product; given the same decomposition the result is
 Dynare's.
 
-Dynare's behaviour is reproduced, including what looks like slips in its code (listed in
-``DYNARE_QUIRKS``); configurations where Dynare's code stops with an error raise
+What looks like a slip in Dynare's code is corrected by default and reproduced with ``replicate_dynare_bugs`` (the four defects
+of the particle filters in README, section "Dynare bugs pydyn corrects"; what remains in ``DYNARE_QUIRKS`` is reproduced); configurations where Dynare's code stops with an error raise
 :class:`NonlinearFilterError` with the reason.
 """
 from __future__ import annotations
@@ -58,16 +58,13 @@ __all__ = ["ReducedForm", "ParticleOptions", "NonlinearFilterError", "local_stat
            "sequential_importance_particle_filter", "auxiliary_particle_filter", "conditional_particle_filter",
            "gaussian_filter", "nonlinear_kalman_filter", "gaussian_mixture_filter", "FILTERS", "DYNARE_QUIRKS"]
 
-#: behaviour of Dynare 7.2 that pydyn reproduces although it looks unintended
+#: behaviour of Dynare 7.2 that pydyn reproduces by default, without a switch: judged possibly intended (needs the owner's decision)
+#: or intended. The defects of the particle filters that look like slips are corrected by default and registered (``pydyn.dynare_bugs``:
+#: particle-resampling-threshold, particle-sis-generic-no-resampling, particle-stratified-resampling, particle-apf-student-weights).
 DYNARE_QUIRKS = (
-    "resampling=generic resamples when neff < resampling_threshold * (number of periods), not * (number "
-    "of particles) (sis, apf, cpf, gf with Monte Carlo distribution approximation)",
-    "sis with resampling=generic: in a period without resampling the particles are not moved forward "
-    "(the state vectors stay those of the previous period)",
-    "resampling_method=stratified: noise.^(1./(N:-1:1)) broadcasts to an N x N matrix, so the sorted "
-    "uniforms are the cumulative products of the uniforms and nearly all particles get index 1",
-    "apf: the first-stage Student-t weights use z.^2 where z is already a squared Mahalanobis distance",
-    "gf and nlkf with sigma points: no resampling options are used; gf adds 1e-6 to every weight",
+    "gf and nlkf with sigma points: no resampling options are used (the nodes are deterministic: intended)",
+    "gf adds 1e-6 to every weight before normalising (a numerical safeguard against a zero total weight, possibly intended; it "
+    "biases the likelihood)",
 )
 
 
@@ -94,10 +91,22 @@ class ParticleOptions:
     initial_state_prior_std: float = 0.1
     mixture_state_variables: int = 5        # options_.particle.mixture_state_variables (gmf)
     mixture_structural_shocks: int = 1      # options_.particle.mixture_structural_shocks (gmf)
+    replicate_bugs: bool = False            # replicate_dynare_bugs: the particle-filter defects of Dynare 7.2 (see the registry)
 
     def must_resample(self, weights, sample_size):
-        return ((self.resampling == "generic" and neff(weights) < self.resampling_threshold * sample_size)
-                or self.resampling == "systematic")
+        """Resample? ``systematic``: always; ``generic``: when the effective number of particles is below ``resampling_threshold``
+        times the number of particles. Dynare multiplies by ``sample_size``, the number of PERIODS (``sequential_importance_particle_filter.m``
+        line 113 and the other filters), against the manual (``particle-resampling-threshold`` in the README): reproduced with
+        ``replicate_dynare_bugs``."""
+        if self.resampling == "systematic":
+            return True
+        if self.resampling != "generic":
+            return False
+        e = neff(weights)
+        dynare, fixed = e < self.resampling_threshold * sample_size, e < self.resampling_threshold * len(weights)
+        if dynare != fixed and dynare_bug("particle-resampling-threshold", self.replicate_bugs):
+            return dynare
+        return fixed
 
 
 @dataclass
@@ -341,9 +350,11 @@ def _rcond(H):
 
 
 # ====================================================================== resampling
-def traditional_resampling(particles, weights, noise):
-    """Kitagawa's systematic resampling (scalar ``noise``) or Dynare's "stratified" variant (one
-    uniform per particle). ``particles=None`` returns the 0-based indices."""
+def traditional_resampling(particles, weights, noise, replicate_bugs=False):
+    """Kitagawa's systematic resampling (scalar ``noise``) or the "stratified" variant (one uniform per particle; sorted uniforms by
+    the cumulative products of ``noise.^(1./(N:-1:1))``). In Dynare ``noise`` is a column, so that power broadcasts to an N x N matrix and the sorted
+    uniforms are the cumulative products of the uniforms (nearly all particles get index 1; ``particle-stratified-resampling`` in the README):
+    ``replicate_bugs`` reproduces that. ``particles=None`` returns the 0-based indices."""
     weights = np.asarray(weights, float).ravel()
     noise = np.asarray(noise, float).ravel()
     N = len(weights)
@@ -352,9 +363,12 @@ def traditional_resampling(particles, weights, noise):
         randvec = (np.arange(N) + noise[0]) / N
         indx = np.searchsorted(c, randvec, side="left")   # first j with randvec(i) <= c(j)
     elif noise.size == N:
-        # Dynare: randvec = fliplr(cumprod(noise.^(1./(N:-1:1)))) with noise a column: the power
-        # broadcasts to N x N and the first N elements are the cumulative products of noise.
-        randvec = np.cumprod(noise)
+        # randvec = fliplr(cumprod(noise.^(1./(N:-1:1)))); with noise a column (Dynare) the power broadcasts to N x N and the first N
+        # elements are the cumulative products of noise
+        if dynare_bug("particle-stratified-resampling", replicate_bugs):
+            randvec = np.cumprod(noise)
+        else:
+            randvec = np.cumprod(noise ** (1.0 / np.arange(N, 0, -1)))[::-1]
         indx = np.searchsorted(c, randvec, side="left")   # sum(randvec(i) > c), 0-based
     else:
         raise NonlinearFilterError("particle::resampling: Unknown method! The size of the second argument is wrong.")
@@ -418,7 +432,7 @@ def resample(particles, weights, opts: ParticleOptions, rng):
     if m == "kitagawa":
         return traditional_resampling(particles, weights, rng.rand(1, 1))
     if m == "stratified":
-        return traditional_resampling(particles, weights, rng.rand(len(weights), 1))
+        return traditional_resampling(particles, weights, rng.rand(len(weights), 1), opts.replicate_bugs)
     if m == "smooth":
         if particles is None:
             raise NonlinearFilterError("Particle = 0 is incompatible with the resampling_method=smooth method!")
@@ -489,7 +503,10 @@ def sequential_importance_particle_filter(rf: ReducedForm, Y, start, opts: Parti
             else:
                 StateVectors = resample(tmp[mf0, :].T, weights, opts, rng).T
             weights = np.ones(N) / N
-        elif opts.resampling == "none":
+        elif opts.resampling == "none" or (opts.resampling == "generic" and
+                                           not dynare_bug("particle-sis-generic-no-resampling", opts.replicate_bugs)):
+            # sequential_importance_particle_filter.m moves the particles only when ``resampling.status.none``: with ``generic`` and no
+            # resampling in the period the state vectors stay those of the previous period
             StateVectors = tmp[mf0, :]
             if pruning:
                 StateVectors_ = tmp_[mf0_, :]
@@ -544,7 +561,9 @@ def auxiliary_particle_filter(rf: ReducedForm, Y, start, opts: ParticleOptions, 
         tmp, _ = iterate_law_of_motion(StateVectors, np.zeros((q, N)), rf, pruning, StateVectors_)
         PE = Y[:, t:t + 1] - tmp[mf1, :]
         z = np.sum(PE * _solve(H, PE), axis=0)
-        tau_tilde = weights * (cst / (np.sqrt(ddl * np.pi) * (1 + (z ** 2) / ddl) ** ((ddl + 1) / 2)) + 1e-99)
+        # auxiliary_particle_filter.m: z is already a squared Mahalanobis distance but the Student-t density squares it again
+        zt = z ** 2 if dynare_bug("particle-apf-student-weights", opts.replicate_bugs) else z
+        tau_tilde = weights * (cst / (np.sqrt(ddl * np.pi) * (1 + zt / ddl) ** ((ddl + 1) / 2)) + 1e-99)
         tau_tilde = tau_tilde / np.sum(tau_tilde)
         indx = resample(None, tau_tilde, opts, rng)
         weights_stage_1 = weights[indx] / tau_tilde[indx]

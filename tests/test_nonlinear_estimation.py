@@ -38,6 +38,7 @@ from scipy import stats
 from scipy.io import loadmat
 
 import pydyn
+from pydyn import dynare_bugs as DB
 from pydyn import nonlinear_filters as nlf
 from pydyn.estimation import EstimationError, _Rejected
 from pydyn.nonlinear_estimation import NonlinearEstimation, particle_options
@@ -103,7 +104,9 @@ def model(tmp_path_factory):
         shutil.copy(REF / f, d)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        return pydyn.Model(pydyn.run_preprocessor(d / "nl_rbc.mod"))
+        m = pydyn.Model(pydyn.run_preprocessor(d / "nl_rbc.mod"))
+    m._replicate_dynare_bugs = True            # the references are Dynare's: its particle-filter defects are reproduced (see the registry)
+    return m
 
 
 @pytest.fixture(scope="module")
@@ -115,7 +118,9 @@ def make(model, name, **extra):
     alg, n, kw = CASES[name]
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        return NonlinearEstimation(model, filter_algorithm=alg, number_of_particles=n, **kw, **extra)
+        est = NonlinearEstimation(model, filter_algorithm=alg, number_of_particles=n, **kw, **extra)
+    est.particle.replicate_bugs = bool(getattr(model, "_replicate_dynare_bugs", False))
+    return est
 
 
 def dynare_reduced_form(R):
@@ -317,15 +322,55 @@ def test_local_state_space_iteration_2_kronecker():
 
 
 def test_resampling_quirks():
+    """Dynare's resampling defects (replicate_bugs) and the corrected behaviour (default)."""
     w = np.array([0.1, 0.2, 0.3, 0.4])
     # Kitagawa: (i - 1 + u)/N against the cumulated weights
     assert np.array_equal(nlf.traditional_resampling(None, w, [0.5]), [1, 2, 3, 3])     # 0-based
     # Dynare's "stratified": the sorted uniforms are cumulative products of the uniforms
     noise = np.array([0.9, 0.5, 0.9, 0.9])
-    assert np.array_equal(nlf.traditional_resampling(None, w, noise), [3, 2, 2, 2])   # 0-based
-    po = nlf.ParticleOptions(resampling="generic", resampling_threshold=0.5)
+    assert np.array_equal(nlf.traditional_resampling(None, w, noise, replicate_bugs=True), [3, 2, 2, 2])   # 0-based
+    # corrected: the order statistics of the uniforms, noise.^(1./(N:-1:1)), cumulated and flipped
+    fixed = nlf.traditional_resampling(None, w, noise)
+    rv = np.cumprod(noise ** (1.0 / np.arange(4, 0, -1)))[::-1]
+    assert np.all(np.diff(rv) >= 0) and np.array_equal(fixed, np.searchsorted(np.cumsum(w), rv, side="left"))
+    po = nlf.ParticleOptions(resampling="generic", resampling_threshold=0.5, replicate_bugs=True)
     assert not po.must_resample(np.full(100, 0.01), 50)          # neff 100 >= 0.5 * 50 periods
     assert po.must_resample(np.r_[0.99, np.full(99, 0.01 / 99)], 50)
+    fx = nlf.ParticleOptions(resampling="generic", resampling_threshold=0.5)
+    assert not fx.must_resample(np.full(100, 0.01), 50) and fx.must_resample(np.r_[0.99, np.full(99, 0.01 / 99)], 50)
+    assert fx.must_resample(np.full(100, 0.01), 400) is False       # corrected: against 0.5 * 100 particles, not 0.5 * 400 periods
+    assert po.must_resample(np.full(100, 0.01), 400) is True
+
+
+def test_particle_filter_defects_registry_modes(model, lik_ref):
+    """particle-resampling-threshold, -sis-generic-no-resampling, -stratified-resampling, -apf-student-weights: each warns once in
+    both modes where it changes the run, and the corrected default gives a different likelihood from Dynare's."""
+    est_cases = {"particle-sis-generic-no-resampling": "sis_generic_low", "particle-stratified-resampling": "sis_strat",
+                 "particle-apf-student-weights": "apf"}
+    rf = dynare_reduced_form(lik_ref["rf"])
+    for bug, name in est_cases.items():
+        liks = {}
+        for rep in (False, True):
+            est = make(model, name)
+            est.particle.replicate_bugs = rep
+            with warnings.catch_warnings(record=True) as w, np.errstate(all="ignore"):
+                warnings.simplefilter("always")
+                with DB.run_scope():
+                    _, lik = est.filter(rf, est.data.T, 1, est.particle, est.new_stream())
+            ws = [x for x in w if bug in str(x.message)]
+            assert len(ws) == 1 and ("REPRODUCING" in str(ws[0].message)) == rep, (bug, rep, len(ws))
+            liks[rep] = lik
+        assert not np.allclose(liks[False], liks[True], equal_nan=True), bug
+    for rep in (False, True):                              # the threshold: neff 100 against 0.5 * 400 periods or 0.5 * 100 particles
+        po = nlf.ParticleOptions(resampling="generic", resampling_threshold=0.5, replicate_bugs=rep)
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            with DB.run_scope():
+                assert po.must_resample(np.full(100, 0.01), 400) is rep
+                po.must_resample(np.full(100, 0.01), 400)
+                assert po.must_resample(np.full(100, 0.01), 50) is False          # the same decision: no warning, no change
+        ws = [x for x in w if "particle-resampling-threshold" in str(x.message)]
+        assert len(ws) == 1 and ("REPRODUCING" in str(ws[0].message)) == rep
 
 
 # ---------------------------------------------------------------------------- options and refusals
@@ -339,6 +384,7 @@ def test_options_from_mod_file(tmp_path, lik_ref):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         m = pydyn.Model(pydyn.run_preprocessor(tmp_path / "nl_rbc.mod"))
+        m._replicate_dynare_bugs = True              # Dynare's stratified resampling
         est = NonlinearEstimation(m)
     po = est.particle
     assert (po.filter_algorithm, po.number_of_particles, po.resampling_method, po.unscented_alpha) == \

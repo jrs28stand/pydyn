@@ -541,6 +541,35 @@ number of observations the VAR is fitted on; `replicate_dynare_bugs=True` adds t
 `chol_S'`, and `+forecasts/stochastic_classical.m` draws `randn'*chol(H)`, both right). pydyn uses `U'`; `replicate_dynare_bugs=True` reproduces Dynare's draw. The warning
 fires only when the measurement errors are correlated.
 
+<a id="dynare-bug-particle-resampling-threshold"></a>
+#### Particle filters: `resampling_threshold` (`particle-resampling-threshold`)
+
+The manual says that, with `resampling=generic`, resampling is triggered when the effective number of particles is less than `resampling_threshold` times the total number of
+particles. `sequential_importance_particle_filter.m` (line 113), `auxiliary_particle_filter.m`, `conditional_particle_filter.m` (`T`) and `gaussian_filter.m` compare it with
+`resampling_threshold*sample_size`, the number of periods of the sample. pydyn uses the number of particles; `replicate_dynare_bugs=True` reproduces Dynare. The warning
+fires when the two thresholds give a different decision.
+
+<a id="dynare-bug-particle-sis-generic-no-resampling"></a>
+#### `sis` with `resampling=generic` (`particle-sis-generic-no-resampling`)
+
+`sequential_importance_particle_filter.m` moves the particles to `tmp(mf0,:)` only in the branch `elseif ParticleOptions.resampling.status.none`: with `resampling=generic`
+and no resampling in a period (the effective number of particles above the threshold) the state vectors stay those of the previous period, so the next period's prediction
+starts from the old states. pydyn moves them; `replicate_dynare_bugs=True` reproduces Dynare. The warning fires in a period without resampling.
+
+<a id="dynare-bug-particle-stratified-resampling"></a>
+#### `resampling_method=stratified` (`particle-stratified-resampling`)
+
+`resample.m` calls `traditional_resampling(particles, weights, rand(size(weights)))` with `weights` a column, and `traditional_resampling.m` computes
+`fliplr(cumprod(noise.^(1./(number_of_particles:-1:1))))`: a column to the power of a row is an N x N matrix, so the sorted uniforms are the cumulative products of the uniforms
+and nearly all particles receive index 1. pydyn takes the power element by element (the order statistics of N uniforms); `replicate_dynare_bugs=True` reproduces Dynare. The
+warning fires at every use of the stratified method.
+
+<a id="dynare-bug-particle-apf-student-weights"></a>
+#### `apf` first-stage weights (`particle-apf-student-weights`)
+
+`auxiliary_particle_filter.m` computes `z = sum(PredictionError.*(H\PredictionError),1)`, a squared Mahalanobis distance, and then uses `(z.^2)./ddl` in the Student-t density
+of the first-stage weights: the distance enters to the fourth power. pydyn uses `z/ddl`; `replicate_dynare_bugs=True` reproduces Dynare.
+
 Other Dynare behaviour that pydyn reproduces on purpose, without a switch (so without a warning), is listed with the module that does it (e.g.
 `pydyn/posterior_moments.py`). One more: the pruned theoretical moments of `stoch_simul` assign into `oo_.gamma_y` cell by cell
 (`disp_th_moments_pruned_state_space.m`), so cells a previous `stoch_simul` left beyond the ones they set survive (`pydyn/results_oo.py`).
