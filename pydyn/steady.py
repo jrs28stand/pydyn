@@ -191,6 +191,11 @@ def _dynare_steady_state_file(model, params, x, check, tol):
         if fn is None:
             rre = np.asarray(model.static_resid(yre, x, params_used), float)
             rim = np.zeros_like(rre)
+            if not np.all(np.isfinite(rre)):          # in Octave a log of a negative variable is complex, not NaN
+                try:
+                    rre, rim = model.octave_values("static_resid", yre, x, params_used, None)
+                except NotImplementedError:
+                    pass
         else:
             try:
                 rre, rim = model.octave_values("static_resid", yre + 1j * yim if np.any(yim) else yre, x, params_used, None)
@@ -214,7 +219,7 @@ def _dynare_steady_state_file(model, params, x, check, tol):
             raise SteadyStateError(f"the steady state is complex (info 21): sum of squared imaginary parts {s2:.3e}", 21, s2)
     if np.any(np.isnan(yre)):
         raise SteadyStateError("the steady state contains NaN (info 22)", 22)
-    if check and fn is None:
+    if check and fn is None and not np.any(rim):
         res = _nan_max(np.abs(rre))
         if res > 1e-8:
             from . import options as _opt

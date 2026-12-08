@@ -1830,6 +1830,12 @@ class Estimation:
         if optimal_policy.is_discretionary(m):            # compute_decision_rules.m: discretionary_policy_1
             sol = first_order(m, params=params)
             return sol.steady_state, sol.G, sol.H, sol.params
+        if self.options["loglinear"] and np.any(ys[self._loggable] < 1e-16):
+            # resol.m, before stochastic_solvers: info(1) = 26, info(2) = sum(dr.ys(dr.ys<threshold).^2) (over every variable)
+            s2 = 0.0
+            for v_ in ys[ys < 1e-16].tolist():
+                s2 += v_ * v_
+            raise SteadyStateError("loglinear: the steady state of some variables is not strictly positive (info 26)", 26, s2)
         J = m.dynamic_jac(np.tile(ys, 3), m.exo_steady(), params, ys)
         if not np.all(np.isfinite(J)):
             J = self._dynare_jacobian_checks(ys, params)
@@ -1848,14 +1854,6 @@ class Estimation:
         mask[self._state_var] = False
         G[:, mask] = 0.0
         if self.options["loglinear"]:
-            if np.any(ys[self._loggable] < 1e-16):
-                # resol.m: info(1) = 26, info(2) = sum(dr.ys(dr.ys<threshold).^2) (over every variable)
-                low = ys[ys < 1e-16]
-                s2 = 0.0
-                for v_ in low.tolist():
-                    s2 += v_ * v_
-                raise SteadyStateError("loglinear: the steady state of some variables is not strictly positive (info 26)",
-                                       26, s2)
             # stochastic_solvers.m: ghx = (1./ys(i)) .* ghx .* ys(j)', ghu = (1./ys(i)) .* ghu (in this order; the lagged/led
             # exogenous auxiliaries keep their level, scale 1)
             scale = np.where(self._loggable, ys, 1.0)
