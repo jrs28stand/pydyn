@@ -1111,6 +1111,29 @@ def _mh_chain(job):
     return metropolis_hastings(log_post, x0, lp0, chol_prop, lb, ub, eps, u, uniform_stream=uniform_stream)
 
 
+class _persistent_state_kept:
+    """An evaluation of the objective that Dynare does not make must leave the persistent state of Dynare's functions as it
+    was: the previous solution discretionary_policy_1.m starts from (``Hold``) and the fixed point lyapunov_symm.m starts
+    from (``X``, ``method1``)."""
+    _KEYS = ("_dp_Hold", "_lyap_fp")
+
+    def __init__(self, model):
+        self.model = model
+
+    def __enter__(self):
+        import copy
+        d = self.model.__dict__
+        self.saved = {k: copy.deepcopy(d[k]) for k in self._KEYS if k in d}
+        return self
+
+    def __exit__(self, *exc):
+        d = self.model.__dict__
+        for k in self._KEYS:
+            d.pop(k, None)
+        d.update(self.saved)
+        return False
+
+
 def _as_flag(v):
     """A flag as the preprocessor's JSON or options_ holds it (``'true'``, 1, ``[1]``)."""
     if isinstance(v, (list, tuple)):
@@ -1939,7 +1962,11 @@ class Estimation:
         depends on (None: all, so only the whole solution can be reused) and those it writes."""
         if self._reuse_plan_ is not False:
             return self._reuse_plan_
-        self._reuse_plan_ = plan = _steady_state_reuse_plan(self.model) if self.steady_state_reuse else None
+        from . import optimal_policy
+        # discretionary_policy_1.m keeps the previous solution (persistent Hold) as the starting point of the next one, so
+        # the solution at given parameters depends on the calls before: every evaluation solves again, as in Dynare
+        reuse = self.steady_state_reuse and not optimal_policy.is_discretionary(self.model)
+        self._reuse_plan_ = plan = _steady_state_reuse_plan(self.model) if reuse else None
         return plan
 
     def state_space(self, theta):
@@ -2905,7 +2932,9 @@ class Estimation:
                 raise NotImplementedError(
                     f"mode_compute={step} is not implemented: use 2, 3, 4 (csminwel), 5 (newrat), 7, 8, 9 (all ported from "
                     "Dynare/Octave), 1 (fmincon, ported), 10 (simpsa), 101 (solvopt), 0 with mode_file, or method='scipy'")
-        out = ModeResult(x=np.array(x), names=list(self.names), log_posterior=self.log_posterior(x),
+        with _persistent_state_kept(self.model):    # Dynare takes fval from the optimiser: no evaluation that moves state
+            lp_mode = self.log_posterior(x)
+        out = ModeResult(x=np.array(x), names=list(self.names), log_posterior=lp_mode,
                          success=ok, message="; ".join(msgs), nfev=nfev[0])
         if loaded_hessian is not None:
             out.hessian = loaded_hessian
