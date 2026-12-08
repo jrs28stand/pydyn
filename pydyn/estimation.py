@@ -2827,9 +2827,12 @@ class Estimation:
         nfev = [0]
         big = 1e12
 
+        last_raw = [None]
+
         def f(v):
             nfev[0] += 1
             val = -self.log_posterior(v)
+            last_raw[0] = val
             return val if np.isfinite(val) else big
 
         msgs, ok, loaded_hessian = [], True, None
@@ -2849,7 +2852,7 @@ class Estimation:
                                    "as the mode; Estimation.mode() runs its default optimiser (4, csminwel) instead")
                 step = 4
             fx = f(x)
-            if fx >= big:
+            if not np.isfinite(last_raw[0]):      # a finite objective above 1e12 (a prior density near 0) is not refused
                 raise EstimationError(f"the log posterior is not finite at the initial values: {self.last_info}")
             if step == "scipy":
                 width = np.where(np.isfinite(self.ub - self.lb), self.ub - self.lb, 1.0)
@@ -3513,8 +3516,12 @@ def _consistent_covariances(C):
 
 
 def _ispd(A):
+    """``ispd.m``: ``[~, info] = chol(A)`` succeeds (Octave mode: Octave's chol, dpotrf on the upper triangle; a
+    correlation of exactly +-1 gives a singular matrix whose factorisation succeeds or not depending on the last bit)."""
     if A.size == 0:
         return True
+    if _rl.exact():
+        return _rl.chol(np.asarray(A, float))[1] == 0
     try:
         np.linalg.cholesky(A)
         return True
