@@ -767,7 +767,9 @@ def test_mode_compute_choices(post, tmp_path):
     cm = e.mode(x0=r["xparam1"], compute_hessian=False, rng=rng9)
     assert "CMA-ES" in cm.message and np.isfinite(cm.log_posterior)
     assert not np.array_equal(rng9.get_state()[1], OctaveRandom(0).get_state()[1])      # the normal stream was advanced
-    assert np.array_equal(rng9.get_state()[0], OctaveRandom(0).get_state()[0])          # the uniform one was not
+    u0 = OctaveRandom(0)
+    u0.rand((10, 1))                                         # cmaes.m: definput.xstart = rand(10,1), its only uniform draw
+    assert np.array_equal(rng9.get_state()[0], u0.get_state()[0])
     for code in (6, 11):                                                        # 2: simulated annealing, ported; 5: tests/test_newrat.py
         with pytest.raises(NotImplementedError, match=f"mode_compute={code}"):
             post("post_nk", 0, mode_compute=code).mode()

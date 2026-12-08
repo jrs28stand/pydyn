@@ -78,7 +78,29 @@ of the solution, `computeD2Kalman`), the only evaluations of the call logs pydyn
 of fs2000_analytic_derivation, seven calls of _diag_H, one after each estimation with a computed mode); pydyn takes central differences of the analytic
 score there (`Estimation.analytic_hessian`).  Closing them needs the second-derivative port, which Jacob decided against.
 
-REGRESSION
+## Regression check
+
+Full acceptance sweep of the copy with all of the above (21:13-23:00, resumed without `--force` after the 22:21 restart;
+compared into its own folder).  Against the first sweep of this copy (items 1-3 only, `agent_inv_runs/full`): exactly five
+files changed, all improved (fs2000_3 and fs2000_101 to match, the OSR file to match, fs2000_analytic_derivation from timeout
+to 50 matching rows, _diag_H from 23 to 41 matching rows); no other file changed verdict or matching-row count, the files
+with `mode_file`, `mode_compute=9` and estimated correlations included.
+
+Against `/home/claude/sweep_wb/_verdicts.json` (read only; rewritten at 22:44 from a newer main line): 623 match vs 617; the
+ten changed files are the eight targets of items 1-4 (better) and `optimal_policy/Ramsey/Ramsey_Example_estimation` (match ->
+partial), `optimal_policy/Ramsey/ramsey_ex_aux` (match -> wrong).  Those two are not affected by this work: they had the same
+verdicts and rows in this copy's first sweep (19:00, before any of the analytic-derivative changes) and were partial/wrong in
+the baseline of that time; the new baseline's main line fixed them after this copy was taken (base 204bce0).
+
+## Unit tests
+
+Full suite once at the end, default path (`PYDYN_CKERNEL=1 PYDYN_REQUIRE_KORDER=1`, no `PYDYN_OCTAVE_EXACT`): 4502 passed,
+8 skipped, 2 failed, both tests that pinned the old behaviour, updated: `test_estimation.py::test_mode_compute_choices`
+asserted that CMA-ES leaves the uniform stream alone (it now draws cmaes.m's `rand(10,1)`: exactly 10 numbers, asserted), and
+`test_initial_states.py::test_models_without_the_option_are_bit_identical_to_before_the_port` compares an Octave-mode slice
+chain with a baseline made before item 1 (Octave's prior quantiles move the `prior_trunc` bounds in the last bits; with the
+old bounds the gate is bit-identical: the test now uses them, the quantiles are tested in `test_octave_specfun.py`).  Both pass.
+
 
 ## Commits (`git log b3245cb~2..`)
 

@@ -167,9 +167,20 @@ def test_step4_chain_equals_octave_bit_for_bit_with_dynares_bounds(tmp_path, oct
 
 
 # ------------------------------------------------------------------------------------------------ the option is a gate
-def test_models_without_the_option_are_bit_identical_to_before_the_port():
+def test_models_without_the_option_are_bit_identical_to_before_the_port(monkeypatch):
     """The objective, a slice chain, a random-walk chain and the smoother of fs2000 without the option, in Octave mode and on the
-    numpy path, are bit for bit what the code before the port (git 8e74c5a, which made gate_baseline_8e74c5a.npz with gate.py) gave."""
+    numpy path, are bit for bit what the code before the port (git 8e74c5a, which made gate_baseline_8e74c5a.npz with gate.py) gave.
+    Since then the prior bounds with ``prior_trunc`` are Octave's quantiles in Octave mode (pydyn.octave_specfun, tested in
+    test_octave_specfun.py), which moves the slice sampler's interval in the last bits: the baseline's bounds are used here."""
+    from pydyn import priors as _pr, reflapack as _rl
+
+    def bounds_before(self, q):
+        prev = _rl.set_exact(False)
+        try:
+            return _pr.Prior.bounds(self, q)
+        finally:
+            _rl.set_exact(prev)
+    monkeypatch.setattr(_pr.Prior, "_bounds_octave", bounds_before)
     import importlib.util
     spec = importlib.util.spec_from_file_location("init_states_gate", DATA / "gate.py")
     gate = importlib.util.module_from_spec(spec)
