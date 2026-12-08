@@ -18,7 +18,13 @@ QZ_CRITERIUM = 1.0 + 1e-6  # Dynare's default: eigenvalues below this count as s
 
 
 class BlanchardKahnError(Exception):
-    pass
+    """A failure of Dynare's first-order solver (``info`` codes of dyn_first_order_solver.m).
+
+    ``partial`` (set where Dynare leaves them in ``oo_.dr`` before returning the error code): the fields of the decision rule
+    Dynare's ``stochastic_solvers.m`` has filled when it returns, ``{"eigval": ..., "sdim": ...}``; ``dr.ghx = []``,
+    ``dr.ghu = []`` and ``dr.state_var`` are always there for an error of the first-order solver.  ``stoch_simul(noprint)``
+    returns silently after such an error and its ``oo_.dr`` is that partial rule."""
+    partial = None
 
 
 class LoglinearError(ValueError):
@@ -220,6 +226,7 @@ def _solve_reduced(fm, f0, fp, fu, lag, lead, qz_criterium=QZ_CRITERIUM, qz_zero
         if rinfo:
             err = BlanchardKahnError(REDUCTION_MESSAGES[rinfo[0]])
             err.info = rinfo
+            err.partial = {}
             raise err
         X = X[:, :nspred]
         hx, gx = X[:nspred], X[npred:]
@@ -259,6 +266,7 @@ def _solve_reduced(fm, f0, fp, fu, lag, lead, qz_criterium=QZ_CRITERIUM, qz_zero
             temp = np.sort(np.abs(eig))
         temp = (temp[nd - nba:nd - nsfwrd] if nba > nsfwrd else temp[nd - nsfwrd:nd - nba]) - 1 - qz_criterium
         err.info = (3 if nba > nsfwrd else 4, float(temp @ temp))
+        err.partial = {"eigval": eig, "sdim": sdim, "edim": len(eig) - sdim}
         raise err
     if reduction is None:
         w11, w12, w22 = w[:nspred, :nspred], w[:nspred, nspred:], w[nspred:, nspred:]
@@ -268,6 +276,7 @@ def _solve_reduced(fm, f0, fp, fu, lag, lead, qz_criterium=QZ_CRITERIUM, qz_zero
             if rc < 1e-9:
                 err = BlanchardKahnError("rank condition not satisfied")
                 err.info = (5, float(-np.log(rc)) if rc > 0 else np.inf)
+                err.partial = {"eigval": eig, "sdim": sdim, "edim": len(eig) - sdim}
                 raise err
             gx = -lapack.dgetrs(lu, piv, w12.T)[0]                     # jumpers on states
         else:
@@ -375,6 +384,9 @@ def solve_first_order_octave(fm, f0, fp, fu, lead_lag_incidence, qz_criterium=QZ
             err = BlanchardKahnError(f"Blanchard-Kahn conditions not satisfied: {edim} explosive roots in a purely "
                                      "backward model")
             err.info = (3, float(temp @ temp))
+            # the simplified branch of stochastic_solvers.m fills ghx, ghu, eigval, full_rank, edim and sdim before it flags info 3
+            err.partial = {"eigval": eig, "full_rank": 1, "edim": edim, "sdim": nd - edim,
+                           "ghx": Gs, "ghu": Hs}
             raise err
         return G, H, eig
     # jacobia = g1(:, reorder_jacobian_columns): lagged states, current (order_var order), led jumpers, shocks
@@ -406,9 +418,11 @@ def solve_first_order_octave(fm, f0, fp, fu, lead_lag_incidence, qz_criterium=QZ
                 err = BlanchardKahnError("one of the generalised eigenvalues is close to 0/0 "
                                          "(the model has a singularity: Dynare's error 7)")
                 err.info = (7, float("nan"))
+                err.partial = {"eigval": eig}               # [ss,tt,w,sdim,dr.eigval,info1] = mjdgges(...) assigns it before the return
                 raise err
             err = BlanchardKahnError(f"generalised Schur decomposition failed (LAPACK dgges info={info1})")
             err.info = (2, info1)
+            err.partial = {}
             raise err
     else:
         ss = tt = w = np.zeros((0, 0))
@@ -425,6 +439,7 @@ def solve_first_order_octave(fm, f0, fp, fu, lead_lag_incidence, qz_criterium=QZ
         temp = (temp[nd - nba:nd - nsfwrd] if nba > nsfwrd else temp[nd - nsfwrd:nd - nba]) - 1 - qz_criterium
         err.info = (3 if nba > nsfwrd else 4, float(rl.mtimes(temp.reshape(1, -1), temp.reshape(-1, 1))[0, 0])
                     if temp.size else 0.0)
+        err.partial = {"eigval": eig, "sdim": sdim, "edim": len(eig) - sdim}
         raise err
     st, ex = np.arange(nspred), nspred + np.arange(nd - nspred)
     Z = np.array(w.T)
@@ -435,6 +450,7 @@ def solve_first_order_octave(fm, f0, fp, fu, lead_lag_incidence, qz_criterium=QZ
         if rc < 1e-9:
             err = BlanchardKahnError("rank condition not satisfied")
             err.info = (5, float(-np.log(rc)) if rc > 0 else np.inf)
+            err.partial = {"eigval": eig, "sdim": sdim, "edim": len(eig) - sdim}
             raise err
         gx = -minus_gx
     else:
@@ -565,10 +581,16 @@ def first_order(model, ys=None, params=None, qz_criterium=None, loglinear=None, 
     n = model.n_endo
     J = model.dynamic_jac(np.tile(ys, 3), model.exo_steady(), params, ys)
     fm, f0, fp, fu = J[:, :n], J[:, n:2 * n], J[:, 2 * n:3 * n], J[:, 3 * n:]
-    G, H, eig = solve_linear_re(fm, f0, fp, fu, qz_criterium=_opt.qz_criterium(model, qz_criterium),
-                                qz_zero_threshold=_opt.qz_zero_threshold(model),
-                                lead_lag_incidence=model.lead_lag_incidence, reduction=reduction)
     order_var, state_var, _ = dr_ordering(model.lead_lag_incidence)
+    try:
+        G, H, eig = solve_linear_re(fm, f0, fp, fu, qz_criterium=_opt.qz_criterium(model, qz_criterium),
+                                    qz_zero_threshold=_opt.qz_zero_threshold(model),
+                                    lead_lag_incidence=model.lead_lag_incidence, reduction=reduction)
+    except BlanchardKahnError as exc:
+        if exc.partial is not None:             # what stochastic_solvers.m has put in dr when it returns the error code
+            exc.partial = dict(exc.partial, ys=np.array(ys, float), order_var=order_var, state_var=state_var,
+                               params=np.array(params, float))
+        raise
     # clean numerical noise in columns of non-state variables
     mask = np.ones(n, bool)
     mask[state_var] = False

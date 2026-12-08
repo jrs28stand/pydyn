@@ -386,6 +386,7 @@ class CommandsMixin:
                     dr["order"] = order
             except (BlanchardKahnError, SteadyStateError) as exc:
                 if self.opt_flag("noprint"):      # stoch_simul.m: print_info(info, options_.noprint) is silent and stoch_simul returns
+                    self.set_oo("dr", self._failed_dr(exc, qz))     # ... with oo_.dr = what resol returned
                     return
                 raise R.ResultsError(f"stoch_simul: {exc}", matlab_message=str(exc)) from None
             except KOrderError as exc:
@@ -555,6 +556,40 @@ class CommandsMixin:
             for y in ys_all:
                 fh.write(np.ascontiguousarray(np.asarray(y, "<f8").T).tobytes(order="F"))
         led.record(path)
+
+    def _failed_dr(self, exc, qz):
+        """``oo_.dr`` after a failed solution (``info(1) ~= 0``), as ``resol`` returns it to ``stoch_simul``: ``set_state_space``'s
+        ``inv_order_var`` and ``order_var``, then, if the steady state was evaluated and the first-order solver ran, what
+        ``stochastic_solvers.m`` / ``dyn_first_order_solver.m`` had stored when they returned the error code: ``ys``,
+        ``ghx = []``, ``ghu = []``, ``state_var`` and, once the QZ decomposition was done, ``eigval``, ``sdim``, ``edim``
+        (a purely backward model: also ``ghx``, ``ghu``, ``full_rank``).  Fields of failures pydyn does not carry the
+        partial state of (steady-state failure, loglinear models) are left out."""
+        R = _R()
+        m = self.model
+        n = m.n_endo
+        order_var, _, _ = dr_ordering(m.lead_lag_incidence)
+        order_var = np.asarray(order_var, int)
+        inv = np.empty(n, int)
+        inv[order_var] = np.arange(n)
+        D = R.rstruct("oo_.dr")
+        D["inv_order_var"] = R.row(inv + 1)
+        D["order_var"] = R.col(order_var + 1)
+        part = getattr(exc, "partial", None)
+        if part is None or self.opt_flag("loglinear"):
+            return D
+        D["ys"] = R.col(np.asarray(part["ys"], float))
+        backward = "ghx" in part
+        D["ghx"] = R.mat(np.asarray(part["ghx"], float)) if backward else R.mat(np.zeros((0, 0)))
+        D["ghu"] = R.mat(np.asarray(part["ghu"], float)) if backward else R.mat(np.zeros((0, 0)))
+        D["state_var"] = R.row(np.asarray(part["state_var"], int) + 1)
+        if "eigval" in part:
+            D["eigval"] = R.col(self._eigval(part["eigval"]), True)
+        if "full_rank" in part:
+            D["full_rank"] = _F(part["full_rank"])
+        for k in ("sdim", "edim"):
+            if k in part:
+                D[k] = _F(part[k])
+        return D
 
     def _make_dr(self, sol, dr, order, qz, ys=None):
         R = _R()
