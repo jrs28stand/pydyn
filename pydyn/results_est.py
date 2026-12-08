@@ -1183,6 +1183,36 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             raise R.ResultsError(f"estimation: the likelihood at the initial parameters cannot be computed: {exc}") from None
         self.set_oo("likelihood_at_initial_parameters", _F(fval))
 
+    def _estimation_init_steady_state(self, est):
+        """oo_.steady_state before the optimiser: dynare_estimation_init.m evaluates the steady state at the initial values
+        of the estimated parameters (or at the mode file's) from the live oo_.steady_state and stores it in oo_.steady_state
+        (an error if it cannot be computed), and initial_estimation_checks.m (check_steady_state_changes_parameters.m)
+        evaluates it again from there.  Every later likelihood evaluation starts its steady-state search from this point
+        (dsge_likelihood's endo_steady_state is oo_.steady_state), so with a numerically solved steady state the point
+        found, to the last bit, depends on it."""
+        from .steady import SteadyStateError, steady_state
+        R = _R()
+        m = self.model
+        mode_file = est.options.get("mode_file")
+        theta0 = est.load_mode(mode_file)[0] if mode_file else est.x0
+        xs = np.array([m._oo.get(v, 0.0) for v in m.exo_names], float)
+        cal = est.calibration(np.asarray(theta0, float), correlation_me=True)
+        params = np.asarray(cal["params"], float)
+        for k in range(2):        # dynare_estimation_init.m, then check_steady_state_changes_parameters.m
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    ys, _ = steady_state(m, params=params.copy(), exo=xs)
+            except SteadyStateError as exc:
+                if k:                 # check_steady_state_changes_parameters ignores info: oo_.steady_state stays
+                    return
+                msg = "dynare_estimation_init:: The steady state at the initial parameters cannot be computed."
+                raise R.ResultsError(f"estimation: {msg} ({exc})", matlab_message=msg) from None
+            for name, v in zip(m.endo_names, ys):
+                m._oo[name] = float(v)
+                m.initval[name] = float(v)
+            self.push_steady()
+
     def _steady_at_init(self, est, theta0=None):
         """oo_.steady_state as dynare_estimation_init leaves it: the steady state at the initial values of the
         estimated parameters, or at the vector of the mode file (M_.params and oo_.dr are at the calibration, or the

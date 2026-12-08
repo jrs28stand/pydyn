@@ -602,6 +602,7 @@ class EstimationChecksMixin:
             if zero_ig:
                 nms = ", ".join(_dynare_parameter_name(est, est.names[i]) for i in zero_ig)
                 fail(f"Initial value(s) of {nms} is zero. This is not allowed when using an inverse gamma prior.\n")
+        self._estimation_init_steady_state(est)
         if int(o.get("order", 1) or 1) > 1:
             return                                    # the particle-filter checks are not followed here
         data = np.asarray(est.data, float)
