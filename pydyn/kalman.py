@@ -204,16 +204,23 @@ def lyapunov_solver(owner, T, R, Q, o):
     return lyapunov_symm(T, R @ Q @ R.T, o["qz_criterium"], o["lyapunov_complex_threshold"])
 
 
-def lyapunov_symm_octave(a, b, qz_criterium=1 - 1e-6, complex_threshold=1e-15):
+def lyapunov_symm_octave(a, b, qz_criterium=1 - 1e-6, complex_threshold=1e-15, return_u=False):
     """``lyapunov_symm.m`` of Dynare 7.2 (method 0) statement for statement with Octave's operators
     (:mod:`pydyn.reflapack`: ``schur``, ``ordeig``, ``ordschur``, reference BLAS products, ``\\``), so that the result is
-    Octave's bit for bit.  Same arguments and result as :func:`lyapunov_symm`."""
+    Octave's bit for bit.  Same arguments and result as :func:`lyapunov_symm`; with ``return_u`` the pair ``(x, u)``,
+    ``u = U(:,1:k)`` the Schur vectors of the ``k`` roots of modulus above ``2 - qz_criterium``."""
+    if return_u:
+        return _lyapunov_symm_octave(a, b, qz_criterium, complex_threshold)
+    return _lyapunov_symm_octave(a, b, qz_criterium, complex_threshold)[0]
+
+
+def _lyapunov_symm_octave(a, b, qz_criterium, complex_threshold):
     from . import reflapack as rl
     mt, ml = rl.mtimes, rl.mldivide
     a = np.asarray(a, float)
     b = np.asarray(b, float)
     if a.shape[0] == 1:
-        return b / (1 - a * a)
+        return b / (1 - a * a), np.zeros((1, 0))
     U, T = rl.schur(a)
     e1 = np.abs(rl.ordeig(T)) > 2 - qz_criterium
     k = int(np.sum(e1))
@@ -222,10 +229,11 @@ def lyapunov_symm_octave(a, b, qz_criterium=1 - 1e-6, complex_threshold=1e-15):
         U, T = rl.ordschur(U, T, e1)
         T = T[k:, k:]
     U2 = np.array(U[:, k:])
+    u = np.array(U[:, :k])
     B = mt(mt(U2, b, ta=True), U2)
     xc = _ckernel.lyap_loop(np.asarray(T[:n, :n] if T.shape[0] != n else T, float), B, complex_threshold)
     if xc is not None:                      # the compiled loop (same operations)
-        return mt(mt(U2, xc), U2, tb=True)
+        return mt(mt(U2, xc), U2, tb=True), u
     x = np.zeros((n, n))
     i = n                                   # 1-based as in the m-file
     while i >= 2:
@@ -263,14 +271,138 @@ def lyapunov_symm_octave(a, b, qz_criterium=1 - 1e-6, complex_threshold=1e-15):
     if i == 1:
         c = mt(T[0:1, :], mt(x[:, 1:], T[0:1, 1:], tb=True)) + mt(T[0, 0] * T[0:1, 1:], x[1:, 0:1])
         x[0, 0] = (B[0, 0] + float(np.asarray(c).ravel()[0])) / (1 - T[0, 0] * T[0, 0])
-    return mt(mt(U2, x), U2, tb=True)
+    return mt(mt(U2, x), U2, tb=True), u
+
+
+def compute_Pinf_Pstar_octave(mf, T, R, Q, qz_criterium=1 + 1e-6, restrict_columns=None):
+    """``compute_Pinf_Pstar.m`` of Dynare 7.2 statement for statement with Octave's operators (:mod:`pydyn.reflapack`:
+    ``schur``, ``ordeig``, ``ordschur``, reference BLAS products, ``\\``, ``inv``, Octave's vector ``norm``), so that the
+    result is Octave's bit for bit.  Same arguments and result as :func:`compute_Pinf_Pstar`."""
+    from . import reflapack as rl
+    from .refblas import norm2
+    mt, ml = rl.mtimes, rl.mldivide
+    T = np.asarray(T, float)
+    R = np.asarray(R, float)
+    Q = np.asarray(Q, float)
+    npf = T.shape[0]
+    if not np.any(Q):
+        return T * 0, T * 0
+    if restrict_columns is not None:
+        indx = np.asarray(restrict_columns, int)
+        indx0 = np.flatnonzero(~np.isin(np.arange(npf), indx))
+    else:
+        mx = np.max(np.abs(T), axis=0)
+        indx = np.flatnonzero(mx >= 1e-10)
+        indx0 = np.flatnonzero(mx < 1e-10)
+    np0 = len(indx0)
+    T0 = T[np.ix_(indx0, indx)]
+    R0 = R[indx0, :]
+    T = T[np.ix_(indx, indx)]
+    R = R[indx, :]
+    n = T.shape[0]
+    QT, ST = rl.schur(T)
+    e1 = np.abs(rl.ordeig(ST)) > 2 - qz_criterium
+    QT, ST = rl.ordschur(QT, ST, e1)
+    QT, ST = np.array(QT), np.array(ST)
+    nk = int(np.count_nonzero(np.abs(rl.ordeig(ST)) > 2 - qz_criterium))
+    Pstar = np.zeros((n, n))
+    R1 = mt(QT, R, ta=True)
+    B = mt(mt(R1, Q), R1, tb=True)
+    i = n                                                     # 1-based, as in the m-file
+    k0 = nk                                                   # 0-based start of nk1:i
+    while i >= nk + 2:
+        r = slice(k0, i)
+        if ST[i - 1, i - 2] == 0:
+            if i == n:
+                c = np.zeros((n - nk, 1))
+            else:
+                c = (mt(ST[r, :], mt(Pstar[:, i:], ST[i - 1:i, i:], tb=True))
+                     + mt(ST[i - 1, i - 1] * ST[r, i:], Pstar[i:, i - 1:i]))
+            q = np.eye(i - nk) - ST[r, r] * ST[i - 1, i - 1]
+            Pstar[r, i - 1] = ml(q, B[r, i - 1:i] + c).ravel()
+            Pstar[i - 1, k0:i - 1] = Pstar[k0:i - 1, i - 1]
+            i -= 1
+        else:
+            if i == n:
+                c = np.zeros((n - nk, 1))
+                c1 = np.zeros((n - nk, 1))
+            else:
+                c = (mt(ST[r, :], mt(Pstar[:, i:], ST[i - 1:i, i:], tb=True))
+                     + mt(ST[i - 1, i - 1] * ST[r, i:], Pstar[i:, i - 1:i])
+                     + mt(ST[i - 1, i - 2] * ST[r, i:], Pstar[i:, i - 2:i - 1]))
+                c1 = (mt(ST[r, :], mt(Pstar[:, i:], ST[i - 2:i - 1, i:], tb=True))
+                      + mt(ST[i - 2, i - 2] * ST[r, i:], Pstar[i:, i - 2:i - 1])
+                      + mt(ST[i - 2, i - 1] * ST[r, i:], Pstar[i:, i - 1:i]))
+            Sr = ST[r, r]
+            m_ = i - nk
+            q = np.block([[np.eye(m_) - Sr * ST[i - 1, i - 1], (-Sr) * ST[i - 1, i - 2]],
+                          [(-Sr) * ST[i - 2, i - 1], np.eye(m_) - Sr * ST[i - 2, i - 2]]])
+            zz = ml(q, np.vstack([B[r, i - 1:i] + c, B[r, i - 2:i - 1] + c1])).ravel()
+            Pstar[r, i - 1] = zz[:m_]
+            Pstar[r, i - 2] = zz[m_:]
+            Pstar[i - 1, k0:i - 1] = Pstar[k0:i - 1, i - 1]
+            Pstar[i - 2, k0:i - 2] = Pstar[k0:i - 2, i - 2]
+            i -= 2
+    if i == nk + 1:
+        c = (mt(ST[nk:nk + 1, :], mt(Pstar[:, nk + 1:], ST[nk:nk + 1, nk + 1:], tb=True))
+             + mt(ST[nk, nk] * ST[nk:nk + 1, nk + 1:], Pstar[nk + 1:, nk:nk + 1]))
+        Pstar[nk, nk] = (B[nk, nk] + float(np.asarray(c).ravel()[0])) / (1 - ST[nk, nk] * ST[nk, nk])
+    order = np.concatenate([indx0, indx])
+    if np0:
+        Pstar = linalg.block_diag(np.zeros((np0, np0)), Pstar)
+        ST = np.hstack([np.zeros((np0 + n, np0)), np.vstack([mt(T0, QT), ST])])
+        R1 = np.vstack([R0, R1])
+        STinf = ST[np0:np0 + nk, np0:np0 + nk]
+        iSTinf = rl.inv(STinf) if nk else np.zeros((0, 0))
+        ST0 = ST.copy()
+        ST0[:, :np0 + nk] = 0
+        ST00 = ST[:np0, np0:np0 + nk]
+        ST0[:np0, np0 + nk:] = ST[:np0, np0 + nk:] - mt(ST00, mt(iSTinf, ST[np0:np0 + nk, np0 + nk:]))
+        R10 = R1.copy()
+        R10[:np0, :] = R1[:np0, :] - mt(ST00, mt(iSTinf, R1[np0:np0 + nk, :]))
+        ST0[np0:np0 + nk, :] = 0
+        R10[np0:np0 + nk, :] = 0
+        Pstar = mt(mt(ST0, Pstar), ST0, tb=True) + mt(mt(R10, Q), R10, tb=True)
+    else:
+        STinf = ST[np0:np0 + nk, np0:np0 + nk]
+    Pinf = np.zeros((n, n))
+    Pinf[:nk, :nk] = np.eye(nk)
+    if np0:
+        STtriu = STinf - np.eye(nk)
+        STinf0 = mt(ST00, np.eye(nk) - mt(iSTinf, STtriu))
+        Pinf = linalg.block_diag(np.zeros((np0, np0)), Pinf)
+        QT = linalg.block_diag(np.eye(np0), QT)
+        QTinf = QT.copy()
+        QTinf[:np0, np0:np0 + nk] = STinf0
+        tmp = np.empty_like(QTinf)
+        tmp[order, :] = QTinf
+        QTinf = tmp
+        STinf1 = np.hstack([np.zeros((np0 + n, np0)),
+                            np.vstack([STinf0, np.eye(nk), np.zeros((n - nk, nk))]),
+                            np.zeros((np0 + n, n - nk))])
+        obs = np.isin(order, mf)
+        for k in range(nk):
+            if norm2(mt(QTinf[obs, :], ST[order, k + np0][:, None])) < 1e-8:
+                Pinf[k + np0, k + np0] = 0
+        Pinf = mt(mt(STinf1, Pinf), STinf1, tb=True)
+        tmp = np.empty_like(QT)
+        tmp[order, :] = QT
+        QT = tmp
+    else:
+        for k in range(nk):
+            if norm2(mt(QT[np.asarray(mf, int), :], ST[:, k][:, None])) < 1e-8:
+                Pinf[k + np0, k + np0] = 0
+    return mt(mt(QT, Pstar), QT, tb=True), mt(mt(QT, Pinf), QT, tb=True)
 
 
 def compute_Pinf_Pstar(mf, T, R, Q, qz_criterium=1 + 1e-6, restrict_columns=None):
     """Initial covariance matrices of the diffuse filter (``compute_Pinf_Pstar.m``).
 
     ``mf`` indexes the observed variables in the state vector, ``restrict_columns`` the states
-    that enter the transition matrix with a lag (0-based)."""
+    that enter the transition matrix with a lag (0-based).  In Octave mode (:func:`pydyn.reflapack.exact`) the m-file's own
+    operations (:func:`compute_Pinf_Pstar_octave`)."""
+    if _rl.exact():
+        return compute_Pinf_Pstar_octave(mf, T, R, Q, qz_criterium, restrict_columns)
     T = np.asarray(T, float)
     npf = T.shape[0]
     if not np.any(Q):
@@ -519,6 +651,70 @@ def kalman_filter_fast(Y, a, P, T, H, z, kalman_tol=1e-10, presample=0, diffuse_
     return LIK, lik
 
 
+def _kalman_filter_d_octave(Y, a, Pinf, Pstar, T, QQ, H, z, kalman_tol, diffuse_kalman_tol, presample, data_index):
+    """``kalman_filter_d.m`` / ``missing_observations_kalman_filter_d.m`` with Octave's operators (:mod:`pydyn.reflapack`:
+    ``rank`` by ``dgesvd``, ``rcond``/``det``/``inv`` of one variable, reference BLAS products in the m-files' order, the C
+    library's ``log``).  The selection matrix ``Z`` is applied by indexing (``Z*a``, ``Z*P*Z'`` and ``P*Z'`` of a 0/1 matrix
+    are the selected entries exactly).  Same arguments and result as :func:`kalman_filter_d`."""
+    mt = _rl.mtimes
+    pp, smpl = Y.shape
+    z = np.asarray(z, int)
+    a = np.asarray(a, float)
+    Pinf, Pstar = np.asarray(Pinf, float), np.asarray(Pstar, float)
+    dlik = np.zeros(smpl)
+    missing = data_index is not None
+    qvec = np.ndim(QQ) == 3
+    QQv = QQ
+    t = s = 0
+    while t < smpl and _rl.rank(Pinf if missing else Pinf[np.ix_(z, z)], diffuse_kalman_tol):
+        s = t + 1
+        if qvec:
+            QQ = QQv[:, :, t + 1]
+        if missing:
+            d = data_index[t]
+            if len(d) == 0:
+                a = mt(T, a[:, None]).ravel()
+                Pstar = mt(mt(T, Pstar), T, tb=True) + QQ
+                Pinf = mt(mt(T, Pinf), T, tb=True)
+                t += 1
+                continue
+            zt, Ht = z[d], H[np.ix_(d, d)]
+            v = Y[d, t] - a[zt]
+        else:
+            zt, Ht = z, H
+            v = Y[:, t] - a[zt]
+        k = len(zt)
+        Finf = Pinf[np.ix_(zt, zt)]
+        rc, dt, iF = _ola.inv_det_rcond(Finf, True, True)
+        if rc < diffuse_kalman_tol:
+            if not np.all(np.abs(Finf) < diffuse_kalman_tol):
+                return np.inf, dlik[:s], a, Pstar
+            Fstar = Pstar[np.ix_(zt, zt)] + Ht
+            rc2, dF, iFstar = _ola.inv_det_rcond(Fstar, True, True)
+            if rc2 < kalman_tol:
+                return np.inf, dlik[:s], a, Pstar
+            Kstar = mt(Pstar[:, zt], iFstar)
+            q = mt(mt(v[None, :], iFstar), v[:, None])[0, 0]
+            dlik[t] = _clog(dF) + q + k * LOG2PI
+            Pinf = mt(mt(T, Pinf), T, tb=True)
+            Pstar = mt(mt(T, Pstar - mt(Pstar[:, zt], Kstar, tb=True)), T, tb=True) + QQ
+            a = mt(T, (a + mt(Kstar, v[:, None]).ravel())[:, None]).ravel()
+        else:
+            dlik[t] = _clog(dt) + k * LOG2PI
+            iFinf = iF
+            Kinf = mt(Pinf[:, zt], iFinf)
+            Fstar = Pstar[np.ix_(zt, zt)] + Ht
+            Kstar = mt(Pstar[:, zt] - mt(Kinf, Fstar), iFinf)
+            Pstar = mt(mt(T, (Pstar - mt(Pstar[:, zt], Kinf, tb=True)) - mt(Pinf[:, zt], Kstar, tb=True)), T, tb=True) + QQ
+            Pinf = mt(mt(T, Pinf - mt(Pinf[:, zt], Kinf, tb=True)), T, tb=True)
+            a = mt(T, (a + mt(Kinf, v[:, None]).ravel())[:, None]).ravel()
+        t += 1
+    if t >= smpl:
+        return np.nan, dlik, a, Pstar
+    dlik = 0.5 * dlik[:s]
+    return _seqsum(dlik[presample:]), dlik, a, Pstar
+
+
 def kalman_filter_d(Y, a, Pinf, Pstar, T, QQ, H, z, kalman_tol=1e-10, diffuse_kalman_tol=1e-6,
                     presample=0, data_index=None):
     """Diffuse stage of the filter (``kalman_filter_d.m`` / ``missing_observations_kalman_filter_d.m``).
@@ -526,8 +722,11 @@ def kalman_filter_d(Y, a, Pinf, Pstar, T, QQ, H, z, kalman_tol=1e-10, diffuse_ka
     Returns ``(dLIK, dlik, a, Pstar)``: minus the log likelihood of the diffuse periods (after the
     presample), the per-period values, and the predicted state and covariance for the first
     non-diffuse period. ``dLIK`` is ``inf`` if a singularity stops the filter and ``nan`` if the
-    diffuse stage never ends.
+    diffuse stage never ends.  In Octave mode the m-files' operations (:func:`_kalman_filter_d_octave`).
     """
+    if _rl.exact() and np.all(np.isfinite(Pinf)) and np.all(np.isfinite(Pstar)):
+        return _kalman_filter_d_octave(Y, a, Pinf, Pstar, T, QQ, H, z, kalman_tol, diffuse_kalman_tol, presample,
+                                       data_index)
     pp, smpl = Y.shape
     z = np.asarray(z, int)
     Tt = T.T
@@ -648,8 +847,8 @@ def univariate_kalman_filter(Y, a, P, T, QQ, Hdiag, Z, kalman_tol=1e-10, riccati
                     a = a + Ki * err
                     PP = PP - np.outer(PPZ, Ki)
                     lik[s, i] = _clog(Fi) + err * err / Fi + LOG2PI
-                elif Fi < 0:
-                    return (np.nan, lik) if return_lik else np.nan
+                # univariate_kalman_filter_ss.m skips an observation with Fi <= kalman_tol, a negative Fi included (only the
+                # time-varying part, univariate_kalman_filter.m, returns NaN for a negative variance)
             a = mm_(T, a)
     lik *= 0.5
     start = presample - diffuse_periods if presample > diffuse_periods else 0

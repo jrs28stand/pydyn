@@ -1408,7 +1408,7 @@ def _smc_setup(est, rng, random, seed, n, name):
 
     def tempered(x, lam):
         lpk = _safe(lambda y: est.log_posterior(y, bounds=(lb, ub)), x)
-        lprior = est.prior.logpdf(x)
+        lprior = est.prior.density(x)          # tempered_likelihood.m: Prior.density(xparam) (dprior), not priordens.m
         ll = lpk - lprior
         return lam * ll + lprior, ll
     if random is not None:
@@ -1467,12 +1467,22 @@ def hssmc(est, opts=None, seed=0, rng=None, random=None, initial=None, verbose=F
     target = float(opts["target"])
     stages = [dict(particles=P.copy(), log_posterior=tlp.copy(), log_likelihood=ll.copy())]
     resampled = False
+    ex = _rl.exact()
+    if ex:
+        from . import refblas as _rb
     for i in range(1, steps):
-        weights = weights * np.exp((phi[i] - phi[i - 1]) * ll)
-        sw = float(np.sum(weights))
-        weights = weights / sw
-        mdd += math.log(sw)
-        ess[i] = 1.0 / float(np.sum(weights ** 2))
+        if ex:                  # Octave's arithmetic: libm exp, sequential sums, reference dgemv/dgemm, dpotrf
+            weights = weights * _rl.exp((phi[i] - phi[i - 1]) * ll)
+            sw = _rb.seqsum(weights)
+            weights = weights / sw
+            mdd += math.log(sw)
+            ess[i] = 1.0 / _rb.seqsum(weights * weights)
+        else:
+            weights = weights * np.exp((phi[i] - phi[i - 1]) * ll)
+            sw = float(np.sum(weights))
+            weights = weights / sw
+            mdd += math.log(sw)
+            ess[i] = 1.0 / float(np.sum(weights ** 2))
         if 2 * ess[i] < N:
             resampled = True
             k = kitagawa(weights, r.rand())
@@ -1480,20 +1490,31 @@ def hssmc(est, opts=None, seed=0, rng=None, random=None, initial=None, verbose=F
             weights = np.ones(N) / N
         scale = scale * (0.95 + 0.1 / (1 + math.exp(-16 * (acpt - target))))
         scl[i] = scale
-        mu = P.T @ weights
-        z = P.T - mu[:, None]
-        Rm = z @ (z.T * weights[:, None])
-        Rm = 0.5 * (Rm + Rm.T)
-        RR = np.linalg.cholesky(Rm)
+        if ex:
+            mu = _rb.gemv_n(P.T, weights)
+            z = P.T - mu[:, None]
+            Rm = _rb.gemm(z, z.T * weights[:, None])
+            Rm = 0.5 * (Rm + Rm.T)
+            RR, info = _rl._potrf_lower(np.tril(Rm))
+            if info:
+                raise np.linalg.LinAlgError("Matrix is not positive definite")
+            RR = np.tril(RR)
+        else:
+            mu = P.T @ weights
+            z = P.T - mu[:, None]
+            Rm = z @ (z.T * weights[:, None])
+            Rm = 0.5 * (Rm + Rm.T)
+            RR = np.linalg.cholesky(Rm)
         tlp = tlp + (phi[i] - phi[i - 1]) * ll
         accepted = np.zeros(N, bool)
         for j in range(N):
-            cand = P[j] + scale * (RR @ np.atleast_1d(r.randn(est.n)))
+            step = _rb.gemv_n(RR, r.randn(est.n)) if ex else RR @ np.atleast_1d(r.randn(est.n))
+            cand = P[j] + scale * step
             if np.all(cand >= lb) and np.all(cand <= ub):
                 tl, lk = tempered(cand, phi[i])
                 if np.isfinite(lk):
                     with np.errstate(over="ignore", invalid="ignore"):
-                        ok = r.rand() < np.exp(tl - tlp[j])
+                        ok = r.rand() < (float(_rl.exp(np.array([tl - tlp[j]]))[0]) if ex else np.exp(tl - tlp[j]))
                     if ok:
                         accepted[j] = True
                         P[j], ll[j], tlp[j] = cand, lk, tl

@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from . import obc_options as _op
+from .dynare_bugs import dynare_bug
 from .expr import NAMESPACE, Translator, tokenize
 from .perturbation import first_order
 from .steady import steady_state
@@ -529,6 +530,10 @@ class Occbin:
         n_periods = max(periods, S)
         max_check = np.inf if max_check_ahead_periods is None else max_check_ahead_periods
         if check_ahead_periods > max_check:          # occbin.solver: check_ahead cannot exceed max
+            # solver.m lines 77-80 re-set it to the maximum but their message uses the undefined variable ``simul``: Dynare stops
+            if dynare_bug("occbin-check-ahead-periods", getattr(self.model, "_replicate_dynare_bugs", False), self.model):
+                raise OccbinError("occbin::options::simul_check_ahead_periods cannot exceed simul_max_check_ahead_periods "
+                                  "(Dynare 7.2 then stops: 'simul' undefined in occbin.solver)")
             check_ahead_periods = int(max_check)
         n0 = max(check_ahead_periods, n_periods - S)  # nperiods_0
         y0 = np.zeros(n) if init is None or np.size(init) == 0 else np.asarray(init, float).ravel().copy()

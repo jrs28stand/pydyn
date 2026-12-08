@@ -95,6 +95,59 @@ _LIST = [
     _b("korder-welfare-index-order",
        "k_order_welfare asserts a sorted derivative index that fails when decision-rule order differs from declaration order",
        "pydyn.korder.k_order_welfare(..., replicate_bugs=True)"),
+    _b("epilogue-six-decimal-rounding",
+       "the epilogue block writes every assigned series back through sprintf('%f'), rounding it to 6 decimals (and reads a lead "
+       "of another variable as a lag in the vector case)", "pydyn.epilogue.Epilogue.dynamic(..., dynare_rounding=True)"),
+    _b("occbin-write-regimes-rows",
+       "occbin_write_regimes(periods=...) labels the rows with the periods but fills them with the first regimes (write_regimes_to_xls.m "
+       "indexes regime_history(tp) with the row number)", "pydyn.occbin_filter.regime_table(..., replicate_dynare_bugs=True)"),
+    _b("occbin-inversion-filter-rng",
+       "the OccBin inversion filter's csolve draws its random search from the global random stream, so the likelihood of one parameter "
+       "vector depends on how far the stream has advanced", "pydyn.occbin_filter.inversion_filter(..., replicate_dynare_bugs=True)"),
+    _b("occbin-check-ahead-periods",
+       "occbin.solver, with simul_check_ahead_periods above simul_max_check_ahead_periods, prints a message that uses an undefined "
+       "variable (simul) and stops instead of lowering the value"),
+    _b("forecast-prefilter-var-list",
+       "forecast with prefilter subtracts oo_.dr.ys(i_var_obs), indexing the steady state by the observed variable's position in "
+       "var_list, and fails when an observed variable is missing from var_list",
+       "pydyn.forecast.forecast_at(..., replicate_dynare_bugs=True)"),
+    _b("posterior-smoother-auxiliary-loglinear",
+       "posterior smoother statistics under loglinear add log(steady state) to the auxiliary variables of lagged and led exogenous "
+       "variables, which stay in levels with steady state 0: their draws are -Inf"),
+    _b("backward-lagged-exogenous-history",
+       "backward_model.initialize reads the history of the auxiliary variable of a lagged exogenous variable at "
+       "M_.exo_histval(M_.orig_endo_nbr+i), an element of another variable"),
+    _b("pm3-filtered-variables-step",
+       "pm3.m builds oo_.FilteredVariables (the one-step-ahead forecast) from the first listed filter_step_ahead element, which is the "
+       "one-step-ahead forecast only when that element is 1", "pydyn.posterior_moments.posterior_smoother_statistics(..., replicate_dynare_bugs=True)"),
+    _b("pm3-k-step-ahead-variances",
+       "pm3.m stores the means in oo_.FilteredVariablesKStepAheadVariances (it copies Mean_filter_step_ahead, not Var_filter_step_ahead)",
+       "pydyn.posterior_moments.posterior_smoother_statistics(..., replicate_dynare_bugs=True)"),
+    _b("check-calibrated-covariances-no-correlation",
+       "check_for_calibrated_covariances looks for the calibrated shock covariances only when a shock correlation is estimated, so "
+       "with only standard deviations estimated the covariances not set by a corr statement are dropped"),
+    _b("mcmc-jumping-covariance-file",
+       "set_mcmc_jumping_covariance treats the matrix 'jumping_covariance' of a file as a Hessian and inverts it, although the manual "
+       "says the file holds the covariance matrix", "pydyn.posterior.jumping_covariance(..., replicate_dynare_bugs=True)"),
+    _b("dsge-var-sample-size",
+       "DSGE-VAR counts the dsge_varlag initial conditions in the sample size T, although the VAR is fitted on the observations after them"),
+    _b("posterior-measurement-error-cholesky",
+       "posterior forecasts draw correlated measurement errors as chol(H)*randn with the upper factor, whose covariance is not H",
+       "pydyn.forecast.posterior_forecast(..., replicate_dynare_bugs=True)"),
+    _b("particle-resampling-threshold",
+       "resampling=generic resamples when the effective number of particles is below resampling_threshold times the number of PERIODS "
+       "of the sample, not times the number of particles (the manual)"),
+    _b("particle-sis-generic-no-resampling",
+       "sequential_importance_particle_filter with resampling=generic: in a period without resampling the particles are not moved "
+       "forward (the state vectors stay those of the previous period)"),
+    _b("particle-stratified-resampling",
+       "resampling_method=stratified: noise.^(1./(N:-1:1)) broadcasts to an N x N matrix, so the sorted uniforms are the cumulative "
+       "products of the uniforms and nearly all particles get index 1"),
+    _b("particle-apf-student-weights",
+       "auxiliary_particle_filter: the first-stage Student-t weights use z.^2 where z is already a squared Mahalanobis distance"),
+    _b("dynare-solve-block-columns",
+       "dynare_solve with solve_algo 2 or 4 selects the columns of a Dulmage-Mendelsohn block with the row indices of the block "
+       "(j2(j) instead of j2(s(i):s(i+1)-1)): on a structurally singular system the blocks after the first get shifted columns"),
 ]
 BUGS = {b.id: b for b in _LIST}
 

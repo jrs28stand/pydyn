@@ -403,8 +403,10 @@ def solve_first_order_octave(fm, f0, fp, fu, lead_lag_incidence, qz_criterium=QZ
                                                   QZ_ZERO_THRESHOLD if qz_zero_threshold is None else float(qz_zero_threshold))
         if info1:
             if info1 == -30:
-                raise BlanchardKahnError("one of the generalised eigenvalues is close to 0/0 "
+                err = BlanchardKahnError("one of the generalised eigenvalues is close to 0/0 "
                                          "(the model has a singularity: Dynare's error 7)")
+                err.info = (7, float("nan"))
+                raise err
             err = BlanchardKahnError(f"generalised Schur decomposition failed (LAPACK dgges info={info1})")
             err.info = (2, info1)
             raise err

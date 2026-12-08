@@ -39,7 +39,7 @@ import numpy as np
 from ._lazy import stats
 
 from . import options as _opt
-from .dynare_bugs import dynare_bug
+from .dynare_bugs import dynare_bug, scoped
 from .octave_rng import NumpyRandom
 from .simulate import simulate as _simulate
 
@@ -501,6 +501,7 @@ def _dr_from_rules(sol, G, H, ys_c):
             "order": 1, "pruning": False}
 
 
+@scoped
 def forecast_at(model, estimation=None, theta=None, *, parameter_set=None, mode=None, mcmc=None, data=None,
                 horizon=None, conf_sig=None, var_list=None, smoothed=None, shift_bands=None, **smoother_options):
     """``forecasts.run(var_list, M_, options_, oo_, 'smoother', dataset_info)``: the forecast of ``estimation(forecast=N)``
@@ -573,18 +574,27 @@ def forecast_at(model, estimation=None, theta=None, *, parameter_set=None, mode=
     adj = np.zeros_like(yf)
     tc = np.asarray(res.TrendCoeffs, float)[mf]
     t = first_obs + gend - 1 + np.arange(1 - ml, 1 - ml + cols)           # first_obs+gend-1+(1-maxlag:horizon)
+    rep = smoother_options.get("replicate_dynare_bugs", getattr(model, "_replicate_dynare_bugs", False))
     for pos, k in obs_in_list:
         tr = tc[k] * t
         if prefilter:
             tr = tr - np.mean(tc[k] * np.arange(first_obs, first_obs + gend))
-            adj[pos] += tr - ys_c[mf[k]] + res.obs_constant[k]
+            i_ys = mf[k]
+            # forecasts.run subtracts oo_.dr.ys(i_var_obs) with i_var_obs the position in var_list, and adds the whole vector of
+            # observed means to the rows of the observed variables in var_list (nonconformant when one is missing)
+            if (ys_c[pos] != ys_c[mf[k]] or len(obs_in_list) != len(varobs)) and dynare_bug("forecast-prefilter-var-list", rep, model):
+                if len(obs_in_list) != len(varobs):
+                    raise ValueError("forecast: nonconformant arguments (op1 is %dx%d, op2 is %dx%d): an observed variable is "
+                                     "missing from var_list (Dynare 7.2, forecasts.run with prefilter)"
+                                     % (len(obs_in_list), cols, len(varobs), cols))
+                i_ys = pos
+            adj[pos] += tr - ys_c[i_ys] + res.obs_constant[k]
         else:
             adj[pos] += tr
     if shift_bands is None:
         shift_bands = True
         if np.any(adj):
             # Dynare 7.2 (forecasts.run / dyn_forecast.m) adds the trend and the prefilter mean to Mean only, not to HPDinf/HPDsup
-            rep = smoother_options.get("replicate_dynare_bugs", getattr(model, "_replicate_dynare_bugs", False))
             shift_bands = not dynare_bug("forecast-hpd-bands-trend", rep, model)
     yf = yf + adj
     if shift_bands:
@@ -638,6 +648,7 @@ def _stats(draws, names_idx, names, mh_conf_sig):
     return out
 
 
+@scoped
 def posterior_forecast(estimation, params=None, mc=None, *, horizon=None, var_list=None, sub_draws=None,
                        mh_conf_sig=None, drop=None, rng=None, subsample_rng=None, keep_draws=False,
                        smoothers=None, **smoother_options) -> PosteriorForecast:
@@ -696,6 +707,7 @@ def posterior_forecast(estimation, params=None, mc=None, *, horizon=None, var_li
         gend, first_obs = res.nobs, int(res.first_obs)
         tc = np.asarray(res.TrendCoeffs, float)[mf]
         prefilter = int(res.options.get("prefilter", 0)) == 1
+        rep_me = bool(smoother_options.get("replicate_dynare_bugs", getattr(model, "_replicate_dynare_bugs", False)))
         nz = np.nonzero(np.diag(Sigma) != 0)[0]
         chol_S = _chol_upper(Sigma[np.ix_(nz, nz)]) if nz.size else np.zeros((0, 0))
         e = _randn(rng, (nz.size, horizon))
@@ -721,11 +733,13 @@ def posterior_forecast(estimation, params=None, mc=None, *, horizon=None, var_li
         if iz.size:
             any_me = True
             chol_H = _chol_upper(Hme[np.ix_(iz, iz)])
-            if not np.allclose(chol_H, np.diag(np.diag(chol_H))):
-                from .options import warn_once
-                warn_once(model, "posterior_forecast: correlated measurement errors; Dynare draws them as chol(H)*randn, "
-                                 "whose covariance is chol(H)*chol(H)', not H (reproduced here)", stacklevel=3)
-            me_shocks[iz] = chol_H @ _randn(rng, (iz.size, horizon))
+            draw = _randn(rng, (iz.size, horizon))
+            # prior_posterior_statistics_core.m (lines 475-477): chol_H = chol(H) is the UPPER factor and the draw is chol_H*randn, whose
+            # covariance is chol_H*chol_H', not H, when the measurement errors are correlated (the structural shocks use chol_S')
+            if not np.allclose(chol_H, np.diag(np.diag(chol_H))) and dynare_bug("posterior-measurement-error-cholesky", rep_me, model):
+                me_shocks[iz] = chol_H @ draw
+            else:
+                me_shocks[iz] = chol_H.T @ draw
         me_d[b] = point_d[b][:, mf] + me_shocks.T
     idx = {v: model._ie[v] for v in var_list}
     res_mean = _stats(mean_d, list(idx.values()), list(idx), mh_conf_sig)

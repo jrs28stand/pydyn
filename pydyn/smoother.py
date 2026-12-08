@@ -373,8 +373,13 @@ def _rcond(a):
 def compute_Pinf_Pstar(mf, T, R, Q, qz_criterium=1 + 1e-6):
     """Initial covariances of the diffuse filter (port of Dynare's ``compute_Pinf_Pstar``).
 
-    ``mf``: indices of the observed variables in the state vector. Returns ``(Pstar, Pinf)``.
+    ``mf``: indices of the observed variables in the state vector. Returns ``(Pstar, Pinf)``.  In Octave mode the m-file's
+    own operations (:func:`pydyn.kalman.compute_Pinf_Pstar_octave`).
     """
+    from . import reflapack as _rl
+    if _rl.exact():
+        from .kalman import compute_Pinf_Pstar_octave
+        return compute_Pinf_Pstar_octave(mf, T, R, Q, qz_criterium)
     n_all = T.shape[0]
     if not np.any(Q):
         return np.zeros_like(T), np.zeros_like(T)
@@ -962,6 +967,7 @@ def _smoother_univariate_augmented(T, Z, R, Q, H, Pinf, Pstar, Y, di_list, nk, k
     k = slice(0, mm)
     out = dict(out)
     out["alphahat"] = out["alphahat"][:, k]
+    out["epsilonhat"] = out["etahat"][:, nsh:]      # DsgeSmoother.m: epsilonhat = etahat(end-vobs+1:end,:) (finite at missing data)
     out["etahat"] = out["etahat"][:, :nsh]
     out["updated"] = out["updated"][:, k]
     out["P"] = out["P"][:, k, k] if out["P"] is not None else None
@@ -1390,7 +1396,10 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
             out = _smoother_univariate(G, Z, Hs, Qs, np.diag(Hme).copy(), Pinf, Pstar, Yd, di_list, nk,
                                        ktol, dtol, want_V, want_PK, compat, a_pred, a_zero, want_decomp)
     alphahat, updated, aK = out["alphahat"], out["updated"], out["aK"]
-    eps = Yd.T - alphahat[:, mf]                      # NaN where the observation is missing
+    if out.get("epsilonhat") is not None:             # expanded state vector (correlated measurement errors, univariate)
+        eps = np.array(out["epsilonhat"], float)
+    else:
+        eps = Yd.T - alphahat[:, mf]                  # NaN where the observation is missing
 
     # ---- Dynare's store_smoother_results
     const = np.tile(const_all, (smpl, 1))
@@ -1491,7 +1500,8 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
                 if np.any(np.asarray(Hme) != 0):
                     raise SmootherError("IVF-filter: Measurement errors are not allowed with the inversion filter.")
                 data_lev = Yd.T + obs_const[None, :]
-                ivf_res = _of.inversion_filter(ob, data_lev, np.asarray(mf, int), mapping, occ)
+                ivf_res = _of.inversion_filter(ob, data_lev, np.asarray(mf, int), mapping, occ,
+                                               replicate_dynare_bugs=bool(opts.get("replicate_dynare_bugs", False)), run=model)
                 sm = _of.inversion_filter_smoother(ivf_res, ob.ys, mapping, ob.n_exo)
         except (OccbinError, NotImplementedError) as exc:
             raise SmootherError(str(exc)) from None

@@ -43,9 +43,10 @@ docstrings for what Dynare 7.2 itself makes reachable.
 Notes on Dynare 7.2 that this module reproduces on purpose (``replicate_dynare_bugs`` of the respective
 functions switches them off where it matters):
 
-* ``oo_.FilteredVariables`` is built by ``pm3`` from the *first listed* ``filter_step_ahead`` element shifted
-  by one period (it is only the one-step-ahead forecast when that element is 1).
-* ``oo_.FilteredVariablesKStepAheadVariances`` holds the *means* (the code copies ``Mean_filter_step_ahead``).
+* (corrected by default, ``pm3-filtered-variables-step`` and ``pm3-k-step-ahead-variances`` in the README, section "Dynare
+  bugs pydyn corrects"; ``replicate_dynare_bugs=True`` reproduces them) ``oo_.FilteredVariables`` is built by ``pm3`` from
+  the *first listed* ``filter_step_ahead`` element shifted by one period (it is only the one-step-ahead forecast when that
+  element is 1), and ``oo_.FilteredVariablesKStepAheadVariances`` holds the *means* (the code copies ``Mean_filter_step_ahead``).
 * with ``nodecomposition`` and ``conditional_variance_decomposition`` and a measurement error on a listed observed
   variable, Dynare 7.2 stops with an undefined variable (``observable_name_requested_vars``); pydyn computes the
   result the other branches define.
@@ -59,7 +60,8 @@ import numpy as np
 
 from . import moments as _mom
 from . import posterior as _post
-from .perturbation import first_order
+from .dynare_bugs import dynare_bug
+from .perturbation import first_order, log_mask
 
 __all__ = ["MomentFamily", "PosteriorTheoreticalMoments", "posterior_theoretical_moments", "theoretical_moments_at",
            "SeriesDistribution", "PosteriorSmootherStatistics", "posterior_smoother_statistics", "per_draw_series",
@@ -577,6 +579,17 @@ def _store(est, res, fsa):
             cols = np.r_[0:k, hi:fa.shape[2]]
             for c in cols:
                 fa[j, mf, c] = fa[j, mf, c] - level[mf] + res.obs_constant + trend_ext[c]
+    if res.loglinear:
+        # prior_posterior_statistics_core.m adds log(SteadyState) to every variable under loglinear, also to the auxiliary variables of
+        # lagged and led exogenous variables, which the smoother keeps in levels with steady state 0: their draws are -Inf
+        aux = np.flatnonzero(~log_mask(m))
+        if aux.size and dynare_bug("posterior-smoother-auxiliary-loglinear", getattr(m, "_replicate_dynare_bugs", False), m):
+            with np.errstate(divide="ignore"):
+                shift = np.log(level[aux]) - level[aux]
+            sv[:, aux] += shift
+            uv[:, aux] += shift
+            if fa is not None:
+                fa[:, aux, :] += shift[None, :, None]
     del level
     out = {"smooth": sv, "update": uv, "innov": res.shocks,
            "error": res.measurement_errors if res.measurement_errors is not None else None,
@@ -624,9 +637,11 @@ def posterior_smoother_statistics(est, mc=None, params=None, var_list=None, sub_
         raise ValueError(f"The following symbols are not endogenous variables: {' '.join(unknown)}")
     sel = np.array([m.endo_names.index(v) for v in dict.fromkeys(names)])
     names = [m.endo_names[i] for i in sel]
-    if fv and fsa[0] != 1:
-        warnings.warn(f"oo_.FilteredVariables of Dynare 7.2 is the forecast {fsa[0]} period(s) ahead shifted by one period "
-                      "(pm3.m reads the first element of filter_step_ahead as if it were 1); reproduced here")
+    rep = bool(smoother_options.pop("replicate_dynare_bugs", getattr(est.model, "_replicate_dynare_bugs", False)))     # pm3's, not the smoother's
+    # pm3.m (line 108) takes ``stock(1,:,2:n2+1,:)`` as the one-step-ahead forecast: the FIRST listed filter_step_ahead element,
+    # which is the one-step-ahead forecast only when that element is 1
+    first_step_bug = bool(fv and fsa[0] != 1 and dynare_bug("pm3-filtered-variables-step", rep, est.model))
+    fsa_run = list(fsa) if (not fv or first_step_bug or 1 in fsa) else list(fsa) + [1]
     if data is None and getattr(est, "first_date", None) is None and est.options.get("datafile"):
         # the smoother's own reader of .m data files only knows plain assignments; the estimation reader evaluates
         # expressions (Dynare runs the file)
@@ -634,12 +649,12 @@ def posterior_smoother_statistics(est, mc=None, params=None, var_list=None, sub_
         base = est.model.json_dir.parents[2] if hasattr(est.model, "json_dir") else None
         data = _est.load_data(est.options["datafile"], est.varobs, base, xls_sheet=est.options.get("xls_sheet"),
                               xls_range=est.options.get("xls_range"))
-    srt = sorted(set(fsa))            # pydyn.smoother sorts the list, Dynare keeps the user's order
+    srt = sorted(set(fsa_run))        # pydyn.smoother sorts the list, Dynare keeps the user's order
     stores, first = [], None
     for k, th in enumerate(theta):
         try:
             st, res = per_draw_series(est, th, data=data if data is not None else (first.raw if first is not None else None),
-                                      filter_step_ahead=fsa, **smoother_options)
+                                      filter_step_ahead=fsa_run, **smoother_options)
         except Exception as exc:
             raise RuntimeError(f"posterior smoother: unable to smooth at draw {k} ({exc})") from exc
         first = first or res
@@ -660,19 +675,26 @@ def posterior_smoother_statistics(est, mc=None, params=None, var_list=None, sub_
         if est._groups["vn"]:                               # estim_params_.nvn: estimated measurement error std
             en = [f"SE_EOBS_{v}" for v in est.varobs]
             out.smoothed_measurement_errors = SD(en, stack("error"))
-    fa = stack("filter_step_ahead")[:, [srt.index(k) for k in fsa]] if fv else None   # (draws, steps in the user's order, n, T + max)
+    fa_all = stack("filter_step_ahead") if fv else None
+    fa = fa_all[:, [srt.index(k) for k in fsa]] if fv else None   # (draws, steps in the user's order, n, T + max)
     if fv:
         mx = max(fsa)
         out.filter_step_ahead = fsa
-        out.filtered_variables = SD(names, np.moveaxis(fa[:, 0, :, 1:1 + T], 1, 2)[:, :, sel])
+        j1 = 0 if first_step_bug else srt.index(1)                            # the one-step-ahead forecast (pm3: the first listed)
+        src = fa if first_step_bug else fa_all
+        out.filtered_variables = SD(names, np.moveaxis(src[:, j1, :, 1:1 + T], 1, 2)[:, :, sel])
         means = np.zeros((len(fsa), len(names), T + mx))
+        variances = np.zeros((len(fsa), len(names), T + mx))
         for j, k in enumerate(fsa):
             x = np.moveaxis(fa[:, j, :, k:T + k], 1, 2)[:, :, sel]            # (draws, T, vars)
             sd = SD(names, x)
             out.filtered_k_step_ahead[k] = sd
             means[j, :, k:T + k] = sd.mean.T
+            variances[j, :, k:T + k] = sd.var.T
         out.filtered_k_step_ahead_mean = means
-        out.filtered_k_step_ahead_variances = means.copy()                    # Dynare 7.2 stores the means here too
+        # pm3.m line 324 copies Mean_filter_step_ahead into FilteredVariablesKStepAheadVariances (Var_filter_step_ahead is computed
+        # but unused)
+        out.filtered_k_step_ahead_variances = means.copy() if dynare_bug("pm3-k-step-ahead-variances", rep, est.model) else variances
     if keep_draws:
         out.draws = {k: stack(k) for k in ("smooth", "update", "innov", "error", "constant", "trend", "trend_coeff", "init_state")
                      if stores[0][k] is not None}

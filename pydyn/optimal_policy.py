@@ -334,13 +334,13 @@ def ramsey_steady_state(model, params=None, guess=None, x=None, tol=None, tolx=N
       with Dynare's forward-difference Jacobian), the multipliers again by least squares; an initial
       guess that already solves the whole static model (residual norm below ``tol``) is kept.
     """
-    if guess is None and "steady" in model.options and not _single_pass:
+    if guess is None and not _single_pass and any(st.get("statementName") == "steady" for st in model.statements):
         # the .mod file runs steady before the solution commands: Dynare's stoch_simul (resol) then
         # computes the steady state again, starting from the one steady found (oo_.steady_state)
         ys, p1 = ramsey_steady_state(model, params, None, x, tol, tolx, solve_algo, maxit, _single_pass=True)
         return ramsey_steady_state(model, p1, ys, x, tol, tolx, solve_algo, maxit, _single_pass=True)
     from .steady import SteadyStateError, dynare_solve, DYNARE_TOLF, PORTED_SOLVE_ALGOS
-    from .occbin_filter import csolve
+    from .csolve import csolve as _csolve_port
     ri = ramsey_info(model)
     so = model.options.get("steady", {})
     if tol is None:
@@ -398,7 +398,7 @@ def ramsey_steady_state(model, params=None, guess=None, x=None, tol=None, tolx=N
                         "run its solver on a non-square system")
                 z, check = z0, 0
             elif len(ri.instruments) == 1:
-                z, rc = csolve(nl, z0, _csolve_numgrad(nl), tol, maxit)
+                z, rc = _csolve_port(nl, z0, None, tol, maxit)
                 if rc in (1, 3):
                     check = 81
                 if rc == 4:
@@ -1121,6 +1121,21 @@ def variance_of_endogenous_variables(model, dr, i_var, Sigma_e=None, qz_criteriu
     ns, nspred = cnt["nstatic"], cnt["npred"] + cnt["nboth"]
     A = np.asarray(dr["ghx"], float)[ns:ns + nspred]
     B = np.asarray(dr["ghu"], float)[ns:ns + nspred]
+    from . import reflapack as _rl
+    if _rl.exact():                       # the m-file's operations with Octave's (lyapunov_symm.m, products in its order)
+        from .kalman import lyapunov_symm_octave
+        mt = _rl.mtimes
+        vx, u = lyapunov_symm_octave(A, mt(mt(B, Sigma), B, tb=True), _opt.qz_criterium(model, qz_criterium),
+                                     return_u=True)
+        n = len(i_var)
+        if u.shape[1] > 0:
+            i_stat = np.flatnonzero(np.any(np.abs(mt(ghx, u)) < schur_vec_tol, axis=1))
+        else:
+            i_stat = np.arange(n)
+        out = np.full((n, n), np.inf)
+        gx, gu = ghx[i_stat], ghu[i_stat]
+        out[np.ix_(i_stat, i_stat)] = mt(mt(gx, vx), gx, tb=True) + mt(mt(gu, Sigma), gu, tb=True)
+        return out
     vx, u = lyapunov_symm(A, B @ Sigma @ B.T, _opt.qz_criterium(model, qz_criterium))
     n = len(i_var)
     if u.shape[1] > 0:
@@ -1213,7 +1228,13 @@ class _OSRProblem:
         if not self.use_planner:
             vx = variance_of_endogenous_variables(model, dr, dr_inv(dr)[self.i_var], qz_criterium=self.qz)
             nz = self.W != 0                      # sparse weights: 0 * Inf does not occur
-            loss = float(np.sum(self.W[nz] * vx[nz]))
+            from . import reflapack as _rl
+            if _rl.exact():                       # weights(:)'*vx(:) with sparse weights: the non-zeros in column-major order
+                loss = 0.0
+                for w_, v_ in zip(self.W.T[nz.T].tolist(), vx.T[nz.T].tolist()):
+                    loss += v_ * w_
+            else:
+                loss = float(np.sum(self.W[nz] * vx[nz]))
         else:
             with np.errstate(all="ignore"):
                 loss = -evaluate_planner_objective(model, dr, order=self.order, ramsey=False, discretionary=False,

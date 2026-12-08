@@ -534,10 +534,13 @@ def mldivide(A, B, trans=False, typ=None):
     anorm = norm1(A)
     if t == "hermitian":
         L, info = _potrf_lower(A)
+        rc = _pocon_lower(L, anorm) if info == 0 else 0.0
+        if info == 0 and (rc + 1.0 == 1.0 or np.isnan(rc)):
+            # Matrix::fsolve: a Cholesky factor whose condition estimate is negligible marks the matrix as unsymmetric and the
+            # solve goes on with LU (checked against Octave 8.4 on newrat's near-singular outer-product Hessian of algoH1)
+            _warn_singular(rc)
+            info = -2
         if info == 0:
-            rc = _pocon_lower(L, anorm)
-            if rc + 1.0 == 1.0 or np.isnan(rc):
-                _warn_singular(rc)
             X = _f(B)
             inf2 = _c_int(0)
             lap.dpotrs_(_ch("L"), _i(n), _i(nrhs), _ptr(L), _i(max(1, n)), _ptr(X), _i(max(1, n)), ctypes.byref(inf2), _ONE)
@@ -652,6 +655,39 @@ def qr_q(A):
     return q
 
 
+def svd_values(A):
+    """``svd (A)`` (singular values only) as Octave computes them: ``dgesvd`` with jobu = jobvt = 'N' and the workspace of
+    its query."""
+    lap = _LIBS[1]
+    a = _f(A)
+    m, n = a.shape
+    k = min(m, n)
+    s = np.zeros(max(1, k))
+    if k == 0:
+        return np.zeros(0)
+    u = np.zeros(1)
+    vt = np.zeros(1)
+    info = _c_int(0)
+    wq = np.zeros(1)
+    lap.dgesvd_(_ch("N"), _ch("N"), _i(m), _i(n), _ptr(a), _i(max(1, m)), _ptr(s), _ptr(u), _i(1), _ptr(vt), _i(1),
+                _ptr(wq), _i(-1), ctypes.byref(info), _ONE, _ONE)
+    lwork = max(1, int(wq[0]))
+    work = np.zeros(lwork)
+    lap.dgesvd_(_ch("N"), _ch("N"), _i(m), _i(n), _ptr(a), _i(max(1, m)), _ptr(s), _ptr(u), _i(1), _ptr(vt), _i(1),
+                _ptr(work), _i(lwork), ctypes.byref(info), _ONE, _ONE)
+    if info.value != 0:
+        raise np.linalg.LinAlgError(f"svd: dgesvd failed (info {info.value})")
+    return s[:k].copy()
+
+
+def rank(A, tol):
+    """Octave's ``rank (A, tol)``: the number of singular values above ``tol``."""
+    A = np.asarray(A, float)
+    if A.size == 0:
+        return 0
+    return int(np.count_nonzero(svd_values(A) > tol))
+
+
 def schur(A):
     """``[U, S] = schur (A)`` of a real square matrix (``dgeesx``, jobvs 'V', no ordering, ``lwork = 8 n``)."""
     lap = _LIBS[1]
@@ -763,8 +799,13 @@ def mjdgges(E, D, qz_criterium=1 + 1e-6, zhreshold=1e-6):
     lap.dgges_(_ch("N"), _ch("V"), _ch("S"), cb, _i(n), _ptr(S), _i(max(1, n)), _ptr(T), _i(max(1, n)), ctypes.byref(sdim),
                _ptr(ar), _ptr(ai), _ptr(be), _ptr(vsl), _i(max(1, n)), _ptr(Z), _i(max(1, n)), _ptr(work), _i(lwork),
                _iptr(bwork), ctypes.byref(info), _ONE, _ONE, _ONE)
+    # mjdgges.f08: gev = cmplx(alpha_r, alpha_i)/beta, a complex divided by a real, which gfortran divides component by component
+    # (numpy's complex / real division multiplies by a reciprocal instead and differs in the last bit)
     with np.errstate(divide="ignore", invalid="ignore"):
-        gev = np.where((ai == 0) & (be == 0), ar / be + 0j, (ar + 1j * ai) / be)
+        gre = ar / be
+        gim = np.where((ai == 0) & (be == 0), 0.0, ai / be)
+    gev = gre + 1j * 0.0
+    gev.imag = gim
     inf = info.value
     if inf == 0 and np.any((np.abs(ar) <= zhreshold) & (np.abs(be) <= zhreshold)):
         inf = -30

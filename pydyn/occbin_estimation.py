@@ -95,6 +95,11 @@ class OccbinEstimation(Estimation):
     obc_horizon_max = None              # opt-in: retry a trial point that fails with horizon_too_short with the horizon doubled, up to this
     last_failure = None                 # news solver: dict(period, primary, counts, horizon, advice) of the last failed filter run, else None
 
+    def _rng_kw(self):
+        """The ``replicate_dynare_bugs`` setting and the run's Octave stream for the inversion filter's csolve."""
+        return dict(replicate_dynare_bugs=bool(getattr(self.model, "_replicate_dynare_bugs", False)),
+                    stream=getattr(self, "global_rng", None), run=self.model)
+
     def __init__(self, model, data=None, occbin=None, obc_method=None, obc_horizon=None, obc_selection=None,
                  obc_formulation=None, obc_horizon_max=None, **options):
         if not getattr(model, "occbin_constraints", None):
@@ -234,7 +239,7 @@ class OccbinEstimation(Estimation):
             ob = self.occbin_at(theta)
             solver = self._news_solver(ob)
             ivf = _of.inversion_filter(ob, self.data, self._obs_decl, self.ivf_mapping, self.occbin_options,
-                                       solver=solver)
+                                       solver=solver, **self._rng_kw())
             ivf.occbin = ob
             if ivf.error_code:
                 self.last_failure = ivf.failure_info
@@ -344,7 +349,7 @@ def _occbin_smoother_method(self, theta, inversion_filter=None):
         if mapping is None:
             mapping = np.flatnonzero(np.diag(np.array(self.model.Sigma_e, float)) != 0)
         res = _of.inversion_filter(ob, self.data, self._obs_decl, mapping, self.occbin_options,
-                                   solver=self._news_solver(ob))
+                                   solver=self._news_solver(ob), **self._rng_kw())
         return _of.inversion_filter_smoother(res, ob.ys, mapping, ob.n_exo)
     if self._obc_method != "occbin":
         raise EstimationError(_PKF_NEWS_MSG)

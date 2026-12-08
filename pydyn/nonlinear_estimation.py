@@ -339,6 +339,7 @@ class NonlinearEstimation(Estimation):
         if order > 3:
             self._k_order_reduced_form(rf, dr)
         po = self.particle
+        po.replicate_bugs = rf.replicate_bugs
         rf.StateVectorMean = rf.constant[mf0].copy()
         if po.initialization == 1:
             # kalman_transition_matrix(dr, restrict_var_list, restrict_columns); lyapunov_symm

@@ -70,3 +70,33 @@ def test_parse_and_paths(case):
     endo = np.column_stack([S[v] for v in m.endo_names])
     out = ep.from_paths(endo, params=r["params"])
     np.testing.assert_array_equal(out["g"], ep.dynamic(S, r["params"])["g"])
+
+
+def test_registry_modes_replicate_rounding_and_warn_once(case):
+    """``replicate_dynare_bugs`` on the model selects Dynare's rounding (with one DynareBugWarning); the default is exact;
+    an explicit ``dynare_rounding`` overrides the model and never warns."""
+    import warnings
+    m, r, S = case
+    ep = Epilogue(m)
+    exact = ep.dynamic(S, r["params"], dynare_rounding=False)
+    rounded = ep.dynamic(S, r["params"], dynare_rounding=True)
+    try:
+        for rep, want in ((False, exact), (True, rounded)):
+            m._replicate_dynare_bugs = rep
+            m._dynare_bug_seen = set()                  # what pydyn.dynare() sets at the start of a run
+            with warnings.catch_warnings(record=True) as w:
+                warnings.simplefilter("always")
+                out = ep.dynamic(S, r["params"])
+                ep.dynamic(S, r["params"])
+            bug = [x for x in w if issubclass(x.category, pydyn.DynareBugWarning)
+                   and "epilogue-six-decimal-rounding" in str(x.message)]
+            assert len(bug) == 1, rep
+            assert ("REPRODUCING" in str(bug[0].message)) == rep
+            for n in ep.names:
+                np.testing.assert_array_equal(out[n], want[n])
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            ep.dynamic(S, r["params"], dynare_rounding=True)
+        assert not [x for x in w if issubclass(x.category, pydyn.DynareBugWarning)]
+    finally:
+        m._replicate_dynare_bugs = False

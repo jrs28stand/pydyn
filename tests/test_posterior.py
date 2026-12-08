@@ -13,6 +13,7 @@ import warnings
 from pathlib import Path
 
 import numpy as np
+from pydyn import dynare_bugs as DB
 import pytest
 from scipy.io import loadmat
 
@@ -71,6 +72,29 @@ def close(a, b, rtol=1e-10, scale=None):
 
 
 # ------------------------------------------------------------------ the sampler, draw for draw
+def test_jumping_covariance_file_registry_modes():
+    """mcmc-jumping-covariance-file: the matrix of a jumping-covariance file is the covariance (default); replicate_dynare_bugs inverts
+    it as set_mcmc_jumping_covariance.m does. One warning each; none for the identity (the inverse is the matrix) or an explicit as_dynare."""
+    import types
+    import warnings
+    est = types.SimpleNamespace(n=2, prior=types.SimpleNamespace(p2=np.ones(2)))
+    mat = np.array([[2.0, 0.5], [0.5, 1.0]])
+
+    def run(m, **kw):
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            out = posterior.jumping_covariance(est, m, run=DB.Run(), **kw)
+        return out, [x for x in w if "mcmc-jumping-covariance-file" in str(x.message)]
+    out, w = run(mat)
+    np.testing.assert_array_equal(out, mat)
+    assert len(w) == 1 and "REPRODUCING" not in str(w[0].message)
+    out, w = run(mat, replicate_dynare_bugs=True)
+    np.testing.assert_allclose(out, np.linalg.inv(mat), rtol=1e-13)
+    assert len(w) == 1 and "REPRODUCING" in str(w[0].message)
+    assert run(np.eye(2), replicate_dynare_bugs=True)[1] == []
+    assert run(mat, as_dynare=True)[1] == [] and run(mat, as_dynare=False)[1] == []
+
+
 @pytest.mark.parametrize("mod", MODELS)
 def test_sampler_reproduces_dynare_chain_draw_for_draw(load, mod):
     """Same mode, proposal covariance and random numbers as Dynare's posterior_sampler: same chain."""

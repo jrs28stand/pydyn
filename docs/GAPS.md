@@ -77,36 +77,28 @@ These still stop `pydyn.dynare()` (each raises `ResultsError` naming the item):
 
 ## 4. Dynare 7.2 defects found
 
-pydyn reproduces these unless noted. Each port's report lists them in more detail.
+Where Dynare 7.2 has what looks like a defect, pydyn gives the corrected result by default and `pydyn.dynare(..., replicate_dynare_bugs=True)` reproduces Dynare's. The registry
+(`pydyn/dynare_bugs.py`) holds every one with its id; each has a README subsection (`#dynare-bug-<id>`, section "Dynare bugs pydyn corrects"), a `DynareBugWarning` where a run reaches it,
+and a test of both modes. A summary of the ones found in the ports, by area:
 
-**Steady state**
-- `dynare_solve.m` (solve_algo 2/4) uses row indices for the columns of later blocks on structurally singular systems.
+- **Steady state**: `dynare-solve-block-columns` (solve_algo 2/4 on structurally singular systems), `backward-initial-guess-redraw`.
+- **Smoother, posterior statistics**: `smoother-multivariate-diffuse`, `smoother-univariate-uncertainty`, `filter-initial-state`, `pm3-filtered-variables-step`,
+  `pm3-k-step-ahead-variances`, `posterior-smoother-auxiliary-loglinear`.
+- **Estimation**: `check-calibrated-covariances-no-correlation`, `mcmc-jumping-covariance-file`, `dsge-var-sample-size`, the analytic-derivation defects (`ad-*`),
+  `csminwel-analytic-gradient`, `simpsa-contraction`, the Metropolis-file defects (`mh-*`).
+- **Forecasts**: `forecast-hpd-bands-trend`, `forecast-prefilter-var-list`, `posterior-measurement-error-cholesky`.
+- **Particle filters**: `particle-resampling-threshold`, `particle-sis-generic-no-resampling`, `particle-stratified-resampling`, `particle-apf-student-weights`,
+  `particle-iterate-law-of-motion`, `particle-auxiliary-pruning`.
+- **OccBin**: `occbin-write-regimes-rows`, `occbin-inversion-filter-rng`, `occbin-check-ahead-periods`.
+- **Backward models**: `backward-lagged-exogenous-history`.
+- **Epilogue**: `epilogue-six-decimal-rounding` (the six-decimal rounding and the lead read as a lag).
+- **Optimal policy**: `korder-welfare-index-order` (`evaluate_planner_objective` at order 2; all of Dynare's tests have one shock, so it is unconfirmed there).
 
-**Smoother and posterior statistics**
-- Diffuse smoother `kalman_algo=3`: wrong result in a corner case.
-- `pm3.m`: `FilteredVariablesKStepAheadVariances` holds the means.
-- `pm3.m`: `FilteredVariables` is right only when `filter_step_ahead(1)=1`.
-
-**Estimation**
-- `check_for_calibrated_covariances` drops calibrated structural covariances when no correlation is estimated.
-- `estimated_params` bounds apply during MCMC, despite the manual.
-- `mcmc_jumping_covariance` files are inverted, so they are read as a Hessian.
-- DSGE-VAR counts the lag observations in the sample size.
-
-**Forecasts**
-- Forecast HPD bands are not shifted by observation trends.
-- Posterior measurement-error draws use the upper Cholesky factor, which is wrong when measurement errors are correlated.
-
-**Particle filters**
-- "Stratified" resampling gives most particles the same index.
-- Eight further defects in the nonlinear filters; see `pydyn.nonlinear_filters.DYNARE_QUIRKS`.
-
-**Optimal policy**
-- `evaluate_planner_objective` at order 2 may order shocks and states wrongly when there are several of each. All of Dynare's tests have one shock, so this is unconfirmed.
-
-**Epilogue**
-- Results are rounded to 6 decimals.
-- Leads leave the variable NaN.
+Reproduced by default, without a switch, because they are intended or the owner has not decided (`AGENT_REPORT.md`, "needs the owner's decision"):
+- `estimated_params` bounds apply during MCMC although the manual says they only help the optimiser.
+- `gaussian_filter` adds `1e-6` to every weight (`pydyn.nonlinear_filters.DYNARE_QUIRKS`).
+- `gf` and `nlkf` with sigma points use no resampling options (intended: the nodes are deterministic).
+- `merge` of two dseries sorts the variable names (`unique(..., 'last')`).
 
 **Dynare's own test suite**
 - Several test files call functions absent from 7.2.

@@ -21,8 +21,12 @@ leaves the series untouched (NaN for a new variable). ``Epilogue.static`` mirror
 (lags and leads removed, all periods at once).
 
 Dynare's dseries ``from`` loop writes the assigned series back with ``sprintf('%f')``, which rounds every
-epilogue variable to 6 decimals (and the rounded values feed the later definitions);
-``dynare_rounding=True`` reproduces this, otherwise the values are exact.
+epilogue variable to 6 decimals (and the rounded values feed the later definitions), and, when the
+assigned variable does not appear on the right-hand side, reads a lead as a lag. pydyn corrects this
+(``epilogue-six-decimal-rounding`` in the README, section "Dynare bugs pydyn corrects"):
+``pydyn.dynare(..., replicate_dynare_bugs=True)`` reproduces it, with a ``DynareBugWarning`` when the
+rounding or the lead sign changes a value. ``dynare_rounding=True/False`` is an explicit override of the
+model's setting and never warns.
 """
 from __future__ import annotations
 
@@ -34,6 +38,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .dynare_bugs import dynare_bug
 from .expr import NAMESPACE, Translator
 
 _BLOCK = re.compile(r"(?ims)^\s*epilogue\s*;(.*?)^\s*end\s*;")
@@ -120,10 +125,19 @@ class Epilogue:
                             shiftable=known)(expr)
             self._static = getattr(self, "_static", []) + [compile(st, f"<epilogue static {name}>", "eval")]
 
-    def dynamic(self, series: dict, params=None, dynare_rounding=False) -> dict:
+    def dynamic(self, series: dict, params=None, dynare_rounding=None) -> dict:
         """``epilogue_dynamic(params, ds)``: ``series`` maps names to 1-d arrays of equal length (NaN where
         not observed). Returns a new dict with the epilogue variables added or updated."""
         S = {k: np.array(v, float).ravel() for k, v in series.items()}
+        explicit = dynare_rounding is not None
+        rep = bool(getattr(self.model, "_replicate_dynare_bugs", False))
+
+        def dynare_mode():
+            """Called where Dynare's loop and the exact one give different values: an explicit ``dynare_rounding`` decides,
+            else the model's ``replicate_dynare_bugs`` (with the warning)."""
+            if explicit:
+                return bool(dynare_rounding)
+            return dynare_bug("epilogue-six-decimal-rounding", rep, self.model)
         T = len(next(iter(S.values())))
         params = np.asarray(self.model.params if params is None else params, float)
         ns = dict(NAMESPACE)
@@ -153,10 +167,11 @@ class Epilogue:
                 recursive = name in uses
                 if recursive and leads.get(name, 0) > 0:
                     raise _OutOfSample("forward-looking epilogue variable")
-                lead_sign = 1 if (recursive or not dynare_rounding) else -1      # from.m: t-lead in the vector case
 
                 def _x(v, shift):
-                    k = t + (shift if shift <= 0 else lead_sign * shift)
+                    k = t + shift
+                    if shift > 0 and not recursive and dynare_mode():       # from.m: t-lead in the vector case
+                        k = t - shift
                     if k < 0 or k >= T:
                         raise _OutOfSample(f"{v}({shift}) outside the sample")
                     return data[v][k]
@@ -171,8 +186,10 @@ class Epilogue:
                     target[t] = val
             except (_OutOfSample, ArithmeticError, ValueError, TypeError):
                 continue                                        # Dynare: try ... catch end
-            if dynare_rounding:
-                target = np.array([float(f"{x:f}") if np.isfinite(x) else x for x in target])
+            rounded = np.array([float(f"{x:f}") if np.isfinite(x) else x for x in target])
+            fin = np.isfinite(target)
+            if np.any(rounded[fin] != target[fin]) and dynare_mode():
+                target = rounded
             S[name] = target
         return S
 
@@ -191,7 +208,7 @@ class Epilogue:
             S[name] = val if val.size == n else np.full(n, float(val)) if n > 1 else val
         return S
 
-    def from_paths(self, endo, exo=None, params=None, dynare_rounding=False) -> dict:
+    def from_paths(self, endo, exo=None, params=None, dynare_rounding=None) -> dict:
         """Epilogue of simulated or smoothed paths: ``endo`` (T, n_endo) in declaration order (e.g.
         ``pydyn.simulate`` output, ``PerfectForesightResult.endo``, ``SmootherResult.smoothed`` plus the
         steady state), ``exo`` (T, n_exo) optional."""

@@ -30,6 +30,17 @@ def R_empty():
     return np.zeros((0, 0))
 
 
+def _num2str_value(x):
+    """The number Octave's ``num2str (x)`` writes for a real non-integer scalar: ``max (floor (log10 (abs (x))) + 5, 5)``
+    significant digits (16 at most), read back."""
+    import math
+    if x == int(x) and abs(x) < 1e15:
+        return float(x)
+    d = math.floor(math.log10(abs(x))) if x != 0 and math.isfinite(x) else 0
+    d = min(max(d + 5, 5), 16)
+    return float("%.*g" % (d, x))
+
+
 class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMixin, ModeCheckMixin, FileOutputMixin, EstimationChecksMixin):
     # ------------------------------------------------------------------ smoother results
     def _store_smoother(self, res, nk_filtered):
@@ -515,6 +526,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 elif getattr(m, "occbin_constraints", None):
                     from .occbin_estimation import OccbinEstimation
                     est = OccbinEstimation(m, occbin=self._occbin_run_options("estimation"))
+                    est.global_rng = self.rng             # csolve's random search of the inversion filter (occbin-inversion-filter-rng)
                 else:
                     est = Estimation(m)
                 self._refuse_selected_variables(est, mh_replic)
@@ -816,8 +828,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         kw = {}
         kind = est.options.get("mcmc_jumping_covariance")
         if isinstance(kind, str) and kind not in ("hessian", "prior_variance", "identity_matrix"):
-            # set_mcmc_jumping_covariance.m: the matrix of the user's file is a Hessian (Dynare inverts it)
-            kw["cov"] = _post.jumping_covariance(est, kind, as_dynare=True)
+            # set_mcmc_jumping_covariance.m: the matrix of the user's file is a Hessian (Dynare inverts it; pydyn only with replicate_dynare_bugs)
+            kw["cov"] = _post.jumping_covariance(est, kind, replicate_dynare_bugs=getattr(self.model, "_replicate_dynare_bugs", False),
+                                                 run=self.model)
         smc = est.options["posterior_sampling_method"] in ("hssmc", "dsmh")
         if smc:
             mc = est.sample(mode=mode, rng="octave", seed=int(seed), **kw)
@@ -1275,8 +1288,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         invc = getattr(mode, "inv_hessian_complex", None)
         if mode.inv_hessian is not None:
             opt["Variance"] = R.mat(mode.inv_hessian)
-        elif invc is not None:                           # indefinite Hessian: Dynare's complex inverse
-            opt["Variance"] = np.asarray(invc, complex)
+        elif invc is not None:                           # indefinite or non-finite Hessian: Dynare's inverse (complex or NaN)
+            opt["Variance"] = np.asarray(invc, complex) if np.iscomplexobj(invc) else R.mat(invc)
         else:
             opt["Variance"] = np.zeros((0, 0))
         opt["log_density"] = np.zeros((0, 0)) if no_density else _F(float(mode.log_posterior))   # no fval from a mode file
@@ -1790,8 +1803,13 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
+                # osr.run: options_.osr.maxit / options_.osr.tolf (deprecated, also when a MATLAB line of the .mod file sets
+                # them) become 'MaxIter' / 'TolFun' of optim_opt, written with num2str
+                maxit_, tolf_ = self.opt("osr.maxit"), self.opt("osr.tolf")
+                maxit_ = None if maxit_ is None else int(float(np.ravel(maxit_)[0]))
+                tolf_ = None if tolf_ is None else _num2str_value(float(np.ravel(tolf_)[0]))
                 res = osr(m, order=int(self.opt("order", 1)) if st.get("options", {}).get("order") is not None else None,
-                          rng=self.rng)
+                          rng=self.rng, maxit=maxit_, tolf=tolf_)
         except (OptimalPolicyError, NotImplementedError, ValueError) as exc:
             raise R.ResultsError(f"osr: {exc}") from None
         self.push()
@@ -2134,6 +2152,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 sol = first_order(m, ys=ys_, params=p_, qz_criterium=self._qz(),
                                   loglinear=bool(R.py_value(R.struct_get(ost, "loglinear"))))
             dr = self._make_dr(sol, sol.as_dr(), 1, self._qz(), ys=ys_)
+            if isinstance(args[3], Struct) and isinstance(dr, Struct):
+                for k_ in ("restrict_var_list", "restrict_columns", "obs_var"):     # resol.m preserves these fields of dr_in
+                    if k_ in args[3] and k_ not in dr:
+                        dr[k_] = args[3][k_]
             info = 0.0
         except BlanchardKahnError:
             dr, info = args[3], 3.0

@@ -58,13 +58,30 @@ def norm2(x):
         t = abs(v)
         if scl == t:
             s += 1.0
-        elif scl < t:
-            s *= (scl / t) ** 2
+        elif scl < t:                     # pow2(x) = x*x in oct-norm.cc (Python's ** 2 calls the C library's pow)
+            r = scl / t
+            s *= r * r
             s += 1.0
             scl = t
         elif t != 0:
-            s += (t / scl) ** 2
+            r = t / scl
+            s += r * r
     return scl * math.sqrt(s)
+
+
+def sum_sq_indexed(v):
+    """Octave's ``sum(v.^2)`` of an indexing result ``v``: a one-element result is a scalar, whose ``.^2`` is the C library's
+    ``pow(x, 2)``; an array's ``.^2`` is ``x.*x``; ``sum`` adds from the first element to the last."""
+    from . import reflapack as _rl
+    if not _rl.exact():                       # the default (numpy) path
+        return float(np.sum(np.asarray(v, float) ** 2))
+    v = np.asarray(v, float).ravel().tolist()
+    if len(v) == 1:
+        return v[0] ** 2                      # CPython's float ** calls pow()
+    s = 0.0
+    for x in v:
+        s += x * x
+    return s
 
 
 def mean_cols(M):

@@ -521,6 +521,34 @@ class Prior:
                     return total
         return total
 
+    def density(self, x):
+        """Joint log prior density as the ``dprior`` class evaluates it (``@dprior/density.m``: ``Prior.density(x)``), used by the
+        SMC samplers (``tempered_likelihood.m``), ``minus_logged_prior_density.m`` and ``dime.m``.  It is the same density as
+        :meth:`logpdf` (``priordens.m``) but not the same arithmetic: the groups are added in the order uniform, normal, gamma, beta,
+        inverse gamma 1, inverse gamma 2, Weibull, and a uniform prior contributes ``-sum(log(p4-p3))`` where ``priordens.m`` adds
+        ``log(1/(p4-p3))`` per prior.  The totals differ in the last bits, which ``tempered_likelihood`` exposes: its
+        ``loglikelihood`` is ``-fval - Prior.density(x)`` with ``fval`` from ``dsge_likelihood`` (``priordens.m``)."""
+        x = np.asarray(x, float)
+        if not len(self):
+            return 0.0
+        total = 0.0
+        for sh in (5, 3, 2, 1, 4, 6, 8):
+            idx = np.nonzero(self.shape == sh)[0]
+            if not idx.size:
+                continue
+            if sh == 5:
+                if np.any(x[idx] - self.p3[idx] < 0) or np.any(x[idx] - self.p4[idx] > 0):
+                    return -np.inf
+                with np.errstate(all="ignore"):
+                    logs = _rl.log(self.p4[idx] - self.p3[idx])
+                total = total - float(np.cumsum(logs)[-1])          # lpd - sum(log(p4-p3)): Octave's sum adds left to right
+                continue
+            each = self.logpdf_each(x)[idx]
+            total = total + float(np.cumsum(each)[-1])
+            if sh not in (3,) and np.isinf(total):
+                return total
+        return total
+
     def dlogpdf(self, x):
         """Derivative of the joint log prior density with respect to each element (``dlprior`` of ``priordens.m``, with the
         derivative formulas of ``lpdfgbeta``, ``lpdfgam``, ``lpdfnorm``, ``lpdfig1``, ``lpdfig2`` and ``lpdfgweibull``);

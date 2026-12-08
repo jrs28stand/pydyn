@@ -435,6 +435,150 @@ filters above order 3 therefore never run in Dynare 7.2. pydyn passes the shocks
 the objective whose decision-rule order differs from their declaration order, Octave aborts. pydyn sorts the (symmetric) index; `replicate_dynare_bugs=True`
 (or `pydyn.korder.k_order_welfare(..., replicate_bugs=True)`) reproduces the abort. The warning fires only for such a model.
 
+<a id="dynare-bug-epilogue-six-decimal-rounding"></a>
+#### Epilogue block rounding (`epilogue-six-decimal-rounding`)
+
+`epilogue_dynamic.m` is a dseries `from ... to ... do` loop that writes every assigned series back through `sprintf('%f')`: every epilogue variable is
+rounded to 6 decimals and the rounded values feed the later definitions. In the vector case (the assigned variable is not on the right-hand side) the
+loop also reads a lead as `t-lead`. pydyn keeps full precision and reads leads forward; `replicate_dynare_bugs=True` (or
+`pydyn.epilogue.Epilogue.dynamic(..., dynare_rounding=True)`, an explicit override that never warns) reproduces both. The warning fires when the rounding
+or the lead changes a value.
+
+<a id="dynare-bug-occbin-write-regimes-rows"></a>
+#### `occbin_write_regimes(periods=...)` rows (`occbin-write-regimes-rows`)
+
+`write_regimes_to_xls.m` labels the rows with the requested periods but indexes `regime_history(tp)` with the row number, so the rows hold the first
+regimes, not those of the labelled periods. pydyn writes the regimes of the labelled periods (`pydyn.occbin_filter.regime_table`);
+`replicate_dynare_bugs=True` (or `dynare_indexing=True`, an explicit override that never warns) reproduces Dynare's rows. The warning fires only when a
+requested period's regime differs from the row-number regime.
+
+<a id="dynare-bug-occbin-inversion-filter-rng"></a>
+#### OccBin inversion filter: `csolve`'s random search (`occbin-inversion-filter-rng`)
+
+When Newton makes no progress, `csolve.m` (called by the inversion filter) searches along `norm(x)./randn(size(x))`, drawing from the global random stream. Whether a
+likelihood evaluation succeeds then depends on how far the stream has advanced: the same parameter vector can give a likelihood on one call and code 304 on the
+next, so the posterior is not a function of the parameters. pydyn draws from a fresh generator in each period, so the likelihood is a function of the parameters;
+`replicate_dynare_bugs=True` draws from the run's Octave stream (as Dynare does, so the draws continue where the optimiser's calls left the stream). The warning
+fires only when the random search is reached.
+
+<a id="dynare-bug-occbin-check-ahead-periods"></a>
+#### OccBin `check_ahead_periods` above its maximum (`occbin-check-ahead-periods`)
+
+`+occbin/solver.m` (lines 77-80) re-sets `simul.check_ahead_periods` to `simul.max_check_ahead_periods` when it exceeds it, but the message it prints
+concatenates the undefined variable `simul`, so Dynare stops with an error. pydyn lowers the value to the maximum, as the message says;
+`replicate_dynare_bugs=True` stops. The warning fires only when the value exceeds the maximum.
+
+<a id="dynare-bug-forecast-prefilter-var-list"></a>
+#### Forecast with `prefilter` and a `var_list` (`forecast-prefilter-var-list`)
+
+With `prefilter`, `+forecasts/run.m` (lines 196-203) replaces the steady state by the data mean in the mean forecast of the observed variables, subtracting
+`oo_.dr.ys(i_var_obs)`; `i_var_obs` is the observed variable's position in `var_list`, not in the declaration order that `oo_.dr.ys` has. The subtraction is
+wrong unless `var_list` lists the observed variables in declaration order (it uses another variable's steady state), and it fails (nonconformant
+arguments) when an observed variable is missing from `var_list`. pydyn subtracts the observed variable's own steady state and does not need the observed variables in
+`var_list`; `replicate_dynare_bugs=True` reproduces both. The warning fires only when the steady state at the position differs from the variable's own, or a variable is missing.
+
+<a id="dynare-bug-posterior-smoother-auxiliary-loglinear"></a>
+#### Posterior smoother statistics under `loglinear` (`posterior-smoother-auxiliary-loglinear`)
+
+`prior_posterior_statistics_core.m` adds `log(SteadyState)` to the smoothed, updated and filtered series of every variable under `loglinear`, but the
+auxiliary variables of lagged and led exogenous variables stay in levels in the smoother (as `store_smoother_results.m` writes them) and have steady state 0, so
+their posterior draws are `-Inf` (and the statistics of the draws `-Inf` or `NaN`). pydyn keeps the smoother's levels for those variables (the smoothed
+shock, as the frequentist smoother gives); `replicate_dynare_bugs=True` adds `log(SteadyState)` and reproduces the `-Inf`. The warning fires only for a model
+with such a variable.
+
+<a id="dynare-bug-backward-lagged-exogenous-history"></a>
+#### `backward_model.initialize` history of a lagged exogenous variable (`backward-lagged-exogenous-history`)
+
+With empty initial conditions, `+backward_model/initialize.m` builds the history of the auxiliary variable of a lagged exogenous variable (type 3) from
+`M_.exo_histval(M_.orig_endo_nbr+i)`, a linear index that has nothing to do with the exogenous variable (it is another variable's value, or out of bound). pydyn uses
+the exogenous variable's own `histval` value; `replicate_dynare_bugs=True` reproduces the read (and its out-of-bound stop). The warning fires only when
+the two values differ.
+
+<a id="dynare-bug-pm3-filtered-variables-step"></a>
+#### Posterior `FilteredVariables` with `filter_step_ahead` (`pm3-filtered-variables-step`)
+
+`prior_posterior_statistics.m` asks `pm3.m` for the "one step ahead forecast (filtered variables)", and `pm3.m` (line 108, `stock = squeeze(stock(1,:,1+1:1+n2,:))`) takes
+the first listed element of `filter_step_ahead`, whatever it is, shifted by one period. `oo_.FilteredVariables` is therefore the one-step-ahead forecast only when
+`filter_step_ahead(1)` is 1. pydyn builds it from the one-step-ahead forecast (computed on the side when 1 is not listed); `replicate_dynare_bugs=True` reproduces the
+first-element read. The warning fires when the first listed element is not 1.
+
+<a id="dynare-bug-pm3-k-step-ahead-variances"></a>
+#### Posterior `FilteredVariablesKStepAheadVariances` (`pm3-k-step-ahead-variances`)
+
+`pm3.m` (line 324) fills `oo_.FilteredVariablesKStepAheadVariances` from `Mean_filter_step_ahead`, so it holds the means; `Var_filter_step_ahead`, computed a few lines earlier, is
+unused. pydyn stores the variances over the draws; `replicate_dynare_bugs=True` stores the means. The warning fires whenever the k-step-ahead statistics are requested.
+
+<a id="dynare-bug-check-calibrated-covariances-no-correlation"></a>
+#### Calibrated shock covariances when no correlation is estimated (`check-calibrated-covariances-no-correlation`)
+
+`check_for_calibrated_covariances.m` looks for the calibrated off-diagonal entries of `M_.Sigma_e` inside `if estim_params_.ncx` (the block that removes the estimated
+correlations), whereas the measurement-error entries are looked for after the matching `if estim_params_.ncn` block, whatever `ncn` is. With only standard deviations
+estimated, `set_all_parameters.m` therefore rebuilds `Sigma_e` from the standard deviations and `M_.Correlation_matrix` (which only `corr` statements set) and drops
+the covariances that were calibrated another way (`var e, u = 0.06;`). pydyn keeps their value; `replicate_dynare_bugs=True` drops them. The warning fires only when such a
+covariance exists.
+
+<a id="dynare-bug-mcmc-jumping-covariance-file"></a>
+#### `mcmc_jumping_covariance` file (`mcmc-jumping-covariance-file`)
+
+The manual says that `mcmc_jumping_covariance = FILENAME` loads "an arbitrary user-specified covariance matrix" saved as `jumping_covariance`. `set_mcmc_jumping_covariance.m` stores
+it in a variable called `hess` and returns `inv(hess./(hsd*hsd'))./(hsd*hsd')`, the inverse, as the covariance of the proposal. pydyn uses the matrix as the covariance (as the manual
+says); `replicate_dynare_bugs=True` (or `pydyn.posterior.jumping_covariance(..., replicate_dynare_bugs=True)`; `as_dynare=True` is an explicit override that never warns)
+inverts it. The warning fires when the inversion changes the matrix.
+
+<a id="dynare-bug-dsge-var-sample-size"></a>
+#### DSGE-VAR sample size (`dsge-var-sample-size`)
+
+`dsge_var_likelihood.m` takes `NumberOfObservations = dataset_.nobs`, but `makedataset` has added the `dsge_varlag` initial conditions to the dataset it hands over, while
+`var_sample_moments.m` fits the VAR on the observations after them (`FirstObservation = dataset_.dates(1)+nlag`, so `Y` has `nobs - nlag` rows of that dataset). The prior sample size
+`dsge_prior_weight*T`, the degrees of freedom and the divisor of `SIGMA_u_tilde` therefore count `nlag` observations the sums of cross products do not contain. pydyn uses the
+number of observations the VAR is fitted on; `replicate_dynare_bugs=True` adds the `dsge_varlag` initial observations.
+
+<a id="dynare-bug-posterior-measurement-error-cholesky"></a>
+#### Posterior forecast measurement errors (`posterior-measurement-error-cholesky`)
+
+`prior_posterior_statistics_core.m` (lines 475-477) draws the measurement errors of the posterior forecast as `chol(M_.H)*randn(nxs,horizon)`; `chol` is the upper factor
+`U` with `U'U = H`, so the draws have covariance `U*U'`, which is not `H` when the measurement errors are correlated (its structural-shock twin at line 714 uses
+`chol_S'`, and `+forecasts/stochastic_classical.m` draws `randn'*chol(H)`, both right). pydyn uses `U'`; `replicate_dynare_bugs=True` reproduces Dynare's draw. The warning
+fires only when the measurement errors are correlated.
+
+<a id="dynare-bug-particle-resampling-threshold"></a>
+#### Particle filters: `resampling_threshold` (`particle-resampling-threshold`)
+
+The manual says that, with `resampling=generic`, resampling is triggered when the effective number of particles is less than `resampling_threshold` times the total number of
+particles. `sequential_importance_particle_filter.m` (line 113), `auxiliary_particle_filter.m`, `conditional_particle_filter.m` (`T`) and `gaussian_filter.m` compare it with
+`resampling_threshold*sample_size`, the number of periods of the sample. pydyn uses the number of particles; `replicate_dynare_bugs=True` reproduces Dynare. The warning
+fires when the two thresholds give a different decision.
+
+<a id="dynare-bug-particle-sis-generic-no-resampling"></a>
+#### `sis` with `resampling=generic` (`particle-sis-generic-no-resampling`)
+
+`sequential_importance_particle_filter.m` moves the particles to `tmp(mf0,:)` only in the branch `elseif ParticleOptions.resampling.status.none`: with `resampling=generic`
+and no resampling in a period (the effective number of particles above the threshold) the state vectors stay those of the previous period, so the next period's prediction
+starts from the old states. pydyn moves them; `replicate_dynare_bugs=True` reproduces Dynare. The warning fires in a period without resampling.
+
+<a id="dynare-bug-particle-stratified-resampling"></a>
+#### `resampling_method=stratified` (`particle-stratified-resampling`)
+
+`resample.m` calls `traditional_resampling(particles, weights, rand(size(weights)))` with `weights` a column, and `traditional_resampling.m` computes
+`fliplr(cumprod(noise.^(1./(number_of_particles:-1:1))))`: a column to the power of a row is an N x N matrix, so the sorted uniforms are the cumulative products of the uniforms
+and nearly all particles receive index 1. pydyn takes the power element by element (the order statistics of N uniforms); `replicate_dynare_bugs=True` reproduces Dynare. The
+warning fires at every use of the stratified method.
+
+<a id="dynare-bug-particle-apf-student-weights"></a>
+#### `apf` first-stage weights (`particle-apf-student-weights`)
+
+`auxiliary_particle_filter.m` computes `z = sum(PredictionError.*(H\PredictionError),1)`, a squared Mahalanobis distance, and then uses `(z.^2)./ddl` in the Student-t density
+of the first-stage weights: the distance enters to the fourth power. pydyn uses `z/ddl`; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-dynare-solve-block-columns"></a>
+#### `dynare_solve` blocks of a structurally singular system (`dynare-solve-block-columns`)
+
+With `solve_algo=2` or `4` (the default), `dynare_solve.m` decomposes the Jacobian with `[j1,j2,r,s] = dmperm(fjac)` and solves the blocks from the last to the first; for block `i` it computes
+`blockcolumns = s(i+1)-s(i)` but then passes `j1(j)` and `j2(j)` with `j = r(i):r(i+1)-1`: the columns of the block are `j2(s(i):s(i+1)-1)`. The two agree when every block is square. When
+the static Jacobian is structurally singular (a continuum of steady states, e.g. a unit root whose static equation is `0 = 0`) the leading block has more columns than rows, so Dynare's solver runs on its
+first columns only and the blocks after it get columns shifted by the difference (the steady state then stays at the initial value of some variables, or Dynare fails). pydyn selects each block's own columns;
+`replicate_dynare_bugs=True` reproduces Dynare. The warning fires when a non-square block is solved.
+
 Other Dynare behaviour that pydyn reproduces on purpose, without a switch (so without a warning), is listed with the module that does it (e.g.
 `pydyn/posterior_moments.py`). One more: the pruned theoretical moments of `stoch_simul` assign into `oo_.gamma_y` cell by cell
 (`disp_th_moments_pruned_state_space.m`), so cells a previous `stoch_simul` left beyond the ones they set survive (`pydyn/results_oo.py`).

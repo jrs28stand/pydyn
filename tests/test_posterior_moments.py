@@ -221,7 +221,10 @@ def test_smoother_statistics_match_dynare(load, mod, case):
     est = load(mod, case)
     r = ref(f"postmom_{mod}_{case}.mat")
     assert est.names == r["param_names"].split(";")
-    res = pm.posterior_smoother_statistics(est, params=r["sm_params"].reshape(-1, len(est.names)), keep_draws=True)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", pydyn.DynareBugWarning)
+        res = pm.posterior_smoother_statistics(est, params=r["sm_params"].reshape(-1, len(est.names)), keep_draws=True,
+                                               replicate_dynare_bugs=True)     # Dynare's pm3 (two defects, see the registry)
     names = r["sm_varlist"].split(";")
     assert res.var_names == names and res.n_draws == int(r["sm_nd"])
     pairs = [("smv", res.smoothed_variables), ("upd", res.updated_variables), ("inn", res.smoothed_shocks),
@@ -275,8 +278,8 @@ def test_smoother_statistics_conventions(load):
     est = load("nk", 6)
     r = ref("postmom_nk_6.mat")
     assert list(np.atleast_1d(r["filter_step_ahead"])) == [2, 1]                    # user order kept
-    with pytest.warns(UserWarning, match="shifted by one period"):
-        res = pm.posterior_smoother_statistics(est, params=r["sm_params"][:12])
+    with pytest.warns(pydyn.DynareBugWarning, match="pm3-filtered-variables-step"):
+        res = pm.posterior_smoother_statistics(est, params=r["sm_params"][:12], replicate_dynare_bugs=True)
     # FilteredVariables is the *first listed* step (2), shifted by one period: it is Filtered_Variables_2_step_ahead moved
     # by one period, not the one-step-ahead forecast
     np.testing.assert_array_equal(res.filtered_k_step_ahead_mean, res.filtered_k_step_ahead_variances)
@@ -356,3 +359,62 @@ def test_plot_posterior_series(load):
     assert len(figs) == 1
     figs = posterior_plots.plot_posterior_series(res.smoothed_variables, style="dynare")
     assert len(figs[0].axes) >= 6
+
+
+def test_loglinear_auxiliary_variable_registry_modes():
+    """posterior-smoother-auxiliary-loglinear: the stored draws keep the smoother's levels for the auxiliary variable of a
+    lagged exogenous variable (default) or, with replicate_dynare_bugs, add log(steady state) to it as
+    prior_posterior_statistics_core.m does: -Inf. One warning each; none when the model has no such variable."""
+    from types import SimpleNamespace
+    T = 3
+    sv = {"a": np.array([1.0, 1.1, 1.2]), "x_aux": np.array([0.5, -0.2, 0.1])}
+
+    def build(aux, rep):
+        raw = {"aux_vars": [{"type": 3, "endo_index": 2}] if aux else []}
+        m = SimpleNamespace(endo_names=["a", "x_aux"], n_endo=2, raw=raw, _replicate_dynare_bugs=rep, _dynare_bug_seen=set())
+        res = SimpleNamespace(obs_index=np.array([0]), smoothed=np.zeros((T, 2)), Constant={k: np.zeros(T) for k in sv},
+                              SmoothedVariables=sv, UpdatedVariables=sv, Trend={"a": np.zeros(T)}, TrendCoeffs=np.zeros(2),
+                              Init_State={"a": 1.0, "x_aux": 0.0}, init_state=np.array([0.2, 0.0]), obs_constant=np.zeros(1),
+                              loglinear=True, shocks=None, measurement_errors=None, filter_step_ahead=[])
+        return SimpleNamespace(model=m), res
+
+    def run(aux, rep):
+        est, res = build(aux, rep)
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            out = pm._store(est, res, [])
+        return out, [x for x in w if "posterior-smoother-auxiliary-loglinear" in str(x.message)]
+    out, w = run(True, False)
+    np.testing.assert_array_equal(out["smooth"][:, 1], sv["x_aux"])
+    assert len(w) == 1 and "REPRODUCING" not in str(w[0].message)
+    out, w = run(True, True)
+    assert np.all(np.isneginf(out["smooth"][:, 1])) and np.all(np.isneginf(out["update"][:, 1]))
+    np.testing.assert_array_equal(out["smooth"][:, 0], sv["a"])                     # the other variables are untouched
+    assert len(w) == 1 and "REPRODUCING" in str(w[0].message)
+    out, w = run(False, True)
+    assert not w and np.all(np.isfinite(out["smooth"]))
+
+
+def test_pm3_defects_registry_modes(load):
+    """pm3-filtered-variables-step and pm3-k-step-ahead-variances: corrected by default (FilteredVariables is the one-step-ahead
+    forecast whatever filter_step_ahead lists first; the k-step variances are variances), Dynare's with replicate_dynare_bugs."""
+    est = load("nk", 6)                                                     # filter_step_ahead = [2, 1]
+    r = ref("postmom_nk_6.mat")
+    prm = r["sm_params"][:6]
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        fix = pm.posterior_smoother_statistics(est, params=prm, density=False)
+    ids = {str(x.message).rsplit("#dynare-bug-", 1)[-1].rstrip(".") for x in w if issubclass(x.category, pydyn.DynareBugWarning)}
+    assert ids == {"pm3-filtered-variables-step", "pm3-k-step-ahead-variances"}
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        dyn = pm.posterior_smoother_statistics(est, params=prm, density=False, replicate_dynare_bugs=True)
+    assert all("REPRODUCING" in str(x.message) for x in w if issubclass(x.category, pydyn.DynareBugWarning))
+    # Dynare: FilteredVariables = the 2-step forecast moved by one period; corrected: the 1-step forecast
+    k1 = fix.filtered_k_step_ahead[1].mean
+    np.testing.assert_array_equal(fix.filtered_variables.mean, k1)
+    assert not np.array_equal(fix.filtered_variables.mean, dyn.filtered_variables.mean)
+    np.testing.assert_array_equal(fix.filtered_k_step_ahead_mean, dyn.filtered_k_step_ahead_mean)
+    np.testing.assert_array_equal(dyn.filtered_k_step_ahead_variances, dyn.filtered_k_step_ahead_mean)
+    assert not np.array_equal(fix.filtered_k_step_ahead_variances, fix.filtered_k_step_ahead_mean)
+    assert np.all(fix.filtered_k_step_ahead_variances >= 0)

@@ -54,6 +54,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 from ._lazy import stats
+from .dynare_bugs import dynare_bug
+from . import reflapack as _rl
 
 __all__ = ["kept_draws", "pooled_draws", "posterior_moments", "posterior_statistics", "PosteriorStatistics",
            "kernel_density_estimate", "optimal_bandwidth", "mh_mode", "modified_harmonic_mean", "MarginalDensity",
@@ -263,8 +265,14 @@ def posterior_moments(draws, mh_conf_sig=0.9, density=False, kernel_options=None
     ``kernel_function`` ('gaussian')."""
     xx = np.sort(np.asarray(draws, float).ravel())
     n = xx.size
-    out = {"mean": float(np.mean(xx)), "median": float(np.median(xx)),
-           "variance": float(_octave_var(xx))}
+    if _rl.exact() and n > 1:
+        # Octave's mean.m (sum(x, "double") ./ n, summed from the first element) and var.m (sumsq (center (x)) / (n - 1))
+        from . import refblas as _rb
+        mu = _rb.seqsum(xx) / n
+        out = {"mean": mu, "median": float(np.median(xx)), "variance": _rb.seqsum((xx - mu) * (xx - mu)) / (n - 1)}
+    else:
+        out = {"mean": float(np.mean(xx)), "median": float(np.median(xx)),
+               "variance": float(_octave_var(xx))}
     hpd_draws = _iround((1 - mh_conf_sig) * n)
     if hpd_draws > 2:
         # kk(ii) = xx(jj) - xx(ii), jj = n - hpd_draws + ii - 1 (1-based)
@@ -298,6 +306,10 @@ def posterior_moments_batch(draws, mh_conf_sig=0.9) -> dict:
     m, n = xs.shape
     out = {"mean": np.mean(xs, axis=1), "median": np.median(xs, axis=1),
            "variance": _octave_var(xs, axis=1)}
+    if _rl.exact() and n > 1:                        # as posterior_moments: Octave's sequential sums (a cumulative sum adds left to right)
+        mu = np.cumsum(xs, axis=1)[:, -1] / n
+        cen = xs - mu[:, None]
+        out["mean"], out["variance"] = mu, np.cumsum(cen * cen, axis=1)[:, -1] / (n - 1)
     hpd_draws = _iround((1 - mh_conf_sig) * n)
     if hpd_draws > 2:
         ii = np.arange(hpd_draws)
@@ -770,7 +782,7 @@ def convergence_diagnostics(mc, est=None, drop=None, geweke_interval=None, taper
 
 
 # ====================================================================== sampler set-up and chain files
-def jumping_covariance(est, kind="hessian", inv_hessian=None, as_dynare=False) -> np.ndarray:
+def jumping_covariance(est, kind="hessian", inv_hessian=None, as_dynare=None, replicate_dynare_bugs=False, run=None) -> np.ndarray:
     """Covariance of the random-walk proposal before scaling (``set_mcmc_jumping_covariance.m``).
 
     ``kind``: ``'hessian'`` (the inverse Hessian at the mode, ``inv_hessian``), ``'prior_variance'``
@@ -780,8 +792,9 @@ def jumping_covariance(est, kind="hessian", inv_hessian=None, as_dynare=False) -
 
     Dynare 7.2 treats a matrix loaded from a file as a *Hessian*: it uses its inverse as the
     covariance, although the manual describes the file as holding the covariance matrix. pydyn
-    follows the manual and uses the matrix as the covariance; ``as_dynare=True`` reproduces
-    Dynare's inversion."""
+    follows the manual and uses the matrix as the covariance (``mcmc-jumping-covariance-file`` in the README, section
+    "Dynare bugs pydyn corrects"); ``replicate_dynare_bugs=True`` reproduces Dynare's inversion, with a ``DynareBugWarning`` when
+    the inversion changes the matrix. ``as_dynare=True/False`` is an explicit override that never warns."""
     n = est.n
     if isinstance(kind, str) and kind == "hessian":
         if inv_hessian is None:
@@ -826,11 +839,17 @@ def jumping_covariance(est, kind="hessian", inv_hessian=None, as_dynare=False) -
         np.linalg.cholesky(mat)
     except np.linalg.LinAlgError:
         raise ValueError("Specified 'MCMC_jumping_covariance' is not positive definite") from None
-    if as_dynare:
-        hsd = np.sqrt(np.diag(mat))
-        s = np.outer(hsd, hsd)
-        return np.linalg.inv(mat / s) / s
-    return mat
+    if as_dynare is False:
+        return mat
+    hsd = np.sqrt(np.diag(mat))
+    s = np.outer(hsd, hsd)
+    inverted = np.linalg.inv(mat / s) / s
+    if as_dynare is None:
+        # set_mcmc_jumping_covariance.m: ``hess = jumping_covariance; invhess = inv(hess./(hsd*hsd'))./(hsd*hsd')``
+        if np.allclose(inverted, mat, rtol=1e-12, atol=0.0):
+            return mat
+        as_dynare = dynare_bug("mcmc-jumping-covariance-file", replicate_dynare_bugs, run)
+    return inverted if as_dynare else mat
 
 
 def tune_jscale(est, mode, cov, target=0.33, guess=None, maxiter=200000, stepsize=1000, rho=0.7, c1=0.02, c2=0.05,

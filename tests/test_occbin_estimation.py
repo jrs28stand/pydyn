@@ -327,6 +327,26 @@ def test_write_regime_table(tmp_path):
     assert of.regime_table(rh, periods=[3], dynare_indexing=True)[0]["regime_sequence"] == "0"
 
 
+def test_regime_table_registry_modes():
+    """occbin-write-regimes-rows: corrected by default, Dynare's row indexing with replicate_dynare_bugs, one warning where
+    the two differ and none where they agree or the indexing is given explicitly."""
+    import warnings
+    rh = [(((0,), (1,)),), (((1, 0), (1, 3)),), (((0, 1, 0), (1, 2, 4)),)]
+
+    def run(**kw):
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            rows = of.regime_table(rh, **kw)
+        return rows, [x for x in w if "occbin-write-regimes-rows" in str(x.message)]
+    rows, w = run(periods=[3])
+    assert rows[0]["regime_sequence"] == "0  1  0" and len(w) == 1 and "REPRODUCING" not in str(w[0].message)
+    rows, w = run(periods=[3], replicate_dynare_bugs=True)
+    assert rows[0]["regime_sequence"] == "0" and len(w) == 1 and "REPRODUCING" in str(w[0].message)
+    assert run(periods=[3], dynare_indexing=True)[1] == []
+    assert run(periods=[1, 2, 3], replicate_dynare_bugs=True)[1] == []       # same rows either way: no warning
+    assert run(replicate_dynare_bugs=True)[1] == []
+
+
 def test_occbin_estimation_uses_estimation_qz_criterium(models, monkeypatch):
     """occbin.solver keeps options_.qz_criterium when estimation has set it (1 - 1e-6 for a stationary
     initialisation, select_qz_criterium_value.m); it falls back to 1 + 1e-6 only when it is empty."""
@@ -339,3 +359,41 @@ def test_occbin_estimation_uses_estimation_qz_criterium(models, monkeypatch):
     monkeypatch.setattr(occ, "first_order", lambda *a, **k: (seen.append(k.get("qz_criterium")), orig(*a, **k))[1])
     est.occbin_at(points(r, est.n)[:, 0])
     assert seen == [1 - 1e-6]
+
+
+class _StubSolver:
+    """A solver whose observation residual 1 + e^2 has no root: csolve's Newton makes no progress and falls back on its random search."""
+    def solve(self, err, y0, sim, exo_pos=None):
+        from types import SimpleNamespace
+        e = float(err[0, 0])
+        pw = np.array([[1.0 + e * e]])
+        Rr = np.array([[2.0 * e]])
+        return 0, SimpleNamespace(ss=[(None, Rr, None)], piecewise=pw, regimes=[0])
+
+
+def test_inversion_filter_random_search_registry_modes():
+    """occbin-inversion-filter-rng: the random search of csolve draws from a fresh generator (default) or from the run's
+    stream (replicate_dynare_bugs); one DynareBugWarning each, only when the search is reached."""
+    import warnings
+    from types import SimpleNamespace
+    ob = SimpleNamespace(n=1, ys=np.zeros(1))
+    data = np.array([[0.0]])
+
+    class Stream:
+        calls = 0
+
+        def randn(self, k):
+            Stream.calls += 1
+            return np.ones(k)
+
+    def run(rep):
+        Stream.calls = 0
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            res = of.inversion_filter(ob, data, [0], [0], None, solver=_StubSolver(), replicate_dynare_bugs=rep, stream=Stream(),
+                                   run=__import__("pydyn.dynare_bugs", fromlist=["Run"]).Run())
+        return res, [x for x in w if "occbin-inversion-filter-rng" in str(x.message)]
+    res, w = run(False)
+    assert res.error_code == 304 and Stream.calls == 0 and len(w) == 1 and "REPRODUCING" not in str(w[0].message)
+    res, w = run(True)
+    assert res.error_code == 304 and Stream.calls > 0 and len(w) == 1 and "REPRODUCING" in str(w[0].message)

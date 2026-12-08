@@ -13,6 +13,7 @@
 """Steady-state computation."""
 from __future__ import annotations
 
+import math
 import os
 import re
 
@@ -25,7 +26,13 @@ from .expr import FAST_ERRORS, FAST_NAMESPACE, NAMESPACE, Translator, safe_name
 
 
 class SteadyStateError(ValueError):
-    pass
+    """The steady state cannot be computed.  ``code`` and ``info2`` are Dynare's ``info(1)`` and ``info(2)`` for the same
+    failure (``evaluate_steady_state.m``, ``evaluate_steady_state_file.m``, ``resol.m``): 20 (not found) unless the
+    failure is one Dynare reports otherwise (19, 21, 22, 23, 24, 26); ``info2`` NaN where Dynare sets none."""
+
+    def __init__(self, message, code=20, info2=float("nan")):
+        super().__init__(message)
+        self.code, self.info2 = int(code), float(info2)
 
 
 #: compile the steady_state_model block once per model instead of translating and eval-ing every
@@ -97,6 +104,128 @@ def _compiled_block(model):
     # interpreted version is kept for blocks that read such a name before assigning it
     model._ssm_compiled = (key, tuple(fns))
     return model._ssm_compiled[1]
+
+
+def _octave_block(model):
+    """The compiled steady_state_model block bound to Octave's scalar semantics (pydyn.octave_complex), or None."""
+    from . import octave_complex as _oc
+    if not _oc.available() or getattr(model, "functions", None):
+        return None
+    cached = model.__dict__.get("_ssm_octave")
+    if cached is not None and cached[0] == id(model.steady_state_model):
+        return cached[1]
+    try:
+        fast, _ = _compiled_block(model)
+    except (SyntaxError, NotImplementedError):
+        return None
+    import types
+    ns = _oc.namespace(FAST_NAMESPACE)
+    fn = types.FunctionType(fast.__code__, ns, "_ssm", fast.__defaults__, fast.__closure__)
+    model._ssm_octave = (id(model.steady_state_model), fn)
+    return fn
+
+
+def _seqsum(v):
+    s = 0.0
+    for a in np.asarray(v, float).ravel().tolist():
+        s += a
+    return s
+
+
+def _nan_max(v):
+    """Octave's ``max`` of a vector: NaN only if every element is NaN."""
+    v = np.asarray(v, float)
+    k = ~np.isnan(v)
+    return float(np.max(v[k])) if np.any(k) else math.nan
+
+
+def _dynare_steady_state_file(model, params, x, check, tol):
+    """``evaluate_steady_state_file.m`` and the end of ``evaluate_steady_state.m`` for a steady_state_model block, as Dynare
+    7.2 runs them under Octave, the block's arithmetic included: where the block gives non-finite (in Octave: complex or NaN)
+    values the block and the static residuals are evaluated with Octave's scalar semantics (:mod:`pydyn.octave_complex`).
+    Returns ``(ys, params)`` (real; a complex steady state whose squared imaginary parts sum to less than 1e-7 is replaced
+    by its real part, as Dynare does) or raises :class:`SteadyStateError` with Dynare's code and ``info(2)``:
+    19 (residuals above ``solve_tolf``; ``info(2)`` = their sum of squares), 22 (NaN residuals or steady state),
+    21 (complex; ``info(2)`` = sum of the squared imaginary parts), 24/23 (NaN/complex parameters written by the block)."""
+    from . import octave_complex as _oc
+    p_in = np.array(params, float)
+    y0 = np.array([model.initval.get(v, 0.0) for v in model.endo_names])
+    ys, p1, err = None, None, None
+    try:
+        with matlab.steady_context(model, params):
+            ys, p1 = _from_steady_state_model(model, params, x)
+    except SteadyStateError as exc:
+        err = exc
+    real_ok = ys is not None and np.all(np.isfinite(ys)) and np.all(np.isfinite(p1))
+    fn = None if real_ok else _octave_block(model)
+    if fn is None:
+        if err is not None:
+            raise err
+        if not real_ok:
+            bad = [v for v, ok in zip(model.endo_names, np.isfinite(ys)) if not ok]
+            raise SteadyStateError(f"steady_state_model gives non-finite values for: {bad}")
+        yre, yim, pre, pim = ys, np.zeros_like(ys), p1, np.zeros_like(p1)
+    else:
+        yl, pl = _oc.wrap(y0), _oc.wrap(p_in)
+        try:
+            with np.errstate(all="ignore"):
+                fn(yl, _oc.wrap(np.asarray(x, float)), pl)
+        except (NotImplementedError, TypeError, ValueError, ArithmeticError):
+            if err is not None:
+                raise err from None
+            bad = [v for v, ok in zip(model.endo_names, np.isfinite(ys)) if not ok]
+            raise SteadyStateError(f"steady_state_model gives non-finite values for: {bad}") from None
+        yre, yim = _oc.unwrap(yl)
+        pre, pim = _oc.unwrap(pl)
+    # evaluate_steady_state_file.m: parameters updated by the block
+    pnan0, pnan1 = np.isnan(p_in), np.isnan(pre) & (pim == 0)
+    with np.errstate(all="ignore"):
+        upd = (np.max(np.hypot(pre - p_in, pim)) > 1e-12 if p_in.size else False) or not np.array_equal(pnan0, pnan1)
+    if upd and np.any(np.isnan(pre[~pnan0])):
+        raise SteadyStateError("steady_state_model: the parameters it computes contain NaN (info 24)", 24)
+    if upd and np.any(pim != 0):
+        # info(2) = sum(imag(params).^2, 'omitnan') of the parameters *before* the update, which are real: 0
+        raise SteadyStateError("steady_state_model: the parameters it computes are complex (info 23)", 23, 0.0)
+    params_used = pre if upd else p_in
+    if check:
+        if fn is None:
+            rre = np.asarray(model.static_resid(yre, x, params_used), float)
+            rim = np.zeros_like(rre)
+            if not np.all(np.isfinite(rre)):          # in Octave a log of a negative variable is complex, not NaN
+                try:
+                    rre, rim = model.octave_values("static_resid", yre, x, params_used, None)
+                except NotImplementedError:
+                    pass
+        else:
+            try:
+                rre, rim = model.octave_values("static_resid", yre + 1j * yim if np.any(yim) else yre, x, params_used, None)
+            except NotImplementedError:
+                rre, rim = np.asarray(model.static_resid(yre, x, params_used), float), np.zeros(len(yre))
+        absr = np.where(rim == 0, np.abs(rre), np.hypot(rre, rim))
+        if any(rim != 0):
+            from . import octave_complex as _oc2
+            absr = np.array([_oc2.oabs(_oc2.OV(a, b)).re for a, b in zip(rre.tolist(), rim.tolist())])
+        mx = _nan_max(absr)
+        if mx > tol:
+            ss2 = 0.0
+            for a, b in zip(rre.tolist(), rim.tolist()):       # residuals' * residuals (zdotc/ddot: sequential)
+                ss2 += a * a - (-b) * b
+            raise SteadyStateError(f"steady state not found: max |residual| = {mx:.3e} (info 19)", 19, ss2)
+        if np.any(np.isnan(rre) | np.isnan(rim)):
+            raise SteadyStateError("the static residuals at the steady state contain NaN (info 22)", 22)
+    if np.any(yim != 0):
+        s2 = _seqsum(yim * yim)
+        if not s2 < 1e-7:
+            raise SteadyStateError(f"the steady state is complex (info 21): sum of squared imaginary parts {s2:.3e}", 21, s2)
+    if np.any(np.isnan(yre)):
+        raise SteadyStateError("the steady state contains NaN (info 22)", 22)
+    if check and fn is None and not np.any(rim):
+        res = _nan_max(np.abs(rre))
+        if res > 1e-8:
+            from . import options as _opt
+            _opt.warn_once(model, f"steady state accepted with max |residual| = {res:.1e} "
+                                  f"(tolerance {tol:.1e}, as in Dynare); results are only that accurate")
+    return yre, params_used
 
 
 def _from_steady_state_model(model, params, x=None):
@@ -237,6 +366,10 @@ def fill_auxiliary(model, ys, x, params):
     return ys
 
 
+#: steady_state_model blocks follow evaluate_steady_state_file.m (Dynare's error codes, complex values as in Octave);
+#: PYDYN_SS_DYNARE_CHECKS=0 restores the earlier real-only evaluation
+DYNARE_CHECKS = os.environ.get("PYDYN_SS_DYNARE_CHECKS", "1") != "0"
+
 #: Dynare's default tolerance on the steady-state residuals (options_.solve_tolf = eps^(1/3))
 DYNARE_TOLF = float(np.finfo(float).eps ** (1.0 / 3.0))
 
@@ -312,6 +445,8 @@ def steady_state(model, params=None, guess=None, tol=None, check=None, exo=None,
     from . import optimal_policy
     if optimal_policy.is_ramsey(model):          # dyn_ramsey_static.m (multipliers by least squares)
         return optimal_policy.ramsey_steady_state(model, params, guess, x, tol=tol, tolx=tolx, solve_algo=solve_algo)
+    if model.steady_state_fn is None and model.steady_state_model is not None and DYNARE_CHECKS:
+        return _dynare_steady_state_file(model, params, x, check, tol)
     with np.errstate(all="ignore"):
         ys, params = _steady_state(model, params, guess, x, tol=tol, maxit=maxit, solve_algo=solve_algo, tolx=tolx)
     if check:
@@ -437,12 +572,24 @@ def _numerical(model, y0, x, params, tol, maxit, solve_algo=None, tolx=None):
     """The numerical search (Dynare: dynare_solve.m called by evaluate_steady_state.m). With a
     ``solve_algo`` pydyn has ported (PORTED_SOLVE_ALGOS) Dynare's algorithm is run as it is, with
     Dynare's defaults maxit=50 and tolx=eps^(2/3); otherwise pydyn's own search."""
+    if solve_algo is not None and (int(solve_algo) <= 4 or int(solve_algo) >= 9) and int(solve_algo) in PORTED_SOLVE_ALGOS:
+        from . import blocks as _blocks
+        mo = _blocks.model_block_options(model)
+        if "block" in mo and "bytecode" not in mo:
+            # model(block): evaluate_steady_state.m solves the blocks of the preprocessor's decomposition one after the other
+            ys, failed = _blocks.solve_static_blocks(model, y0, x, params, tol, _EPS ** (2 / 3) if tolx is None else float(tolx),
+                                                     50 if maxit is None else int(maxit), int(solve_algo),
+                                                     stream=getattr(model, "_dynare_stream", None))
+            if failed:
+                raise SteadyStateError(f"steady state not found (solve_algo={int(solve_algo)}, block decomposition)")
+            return ys
     if solve_algo is not None and int(solve_algo) in PORTED_SOLVE_ALGOS:
         def fun(y):
             return model.static_resid(y, x, params), model.static_jac(y, x, params)
         ys, err, restarted = dynare_solve(fun, y0, tol, _EPS ** (2 / 3) if tolx is None else float(tolx),
                                           50 if maxit is None else int(maxit), int(solve_algo),
-                                          stream=getattr(model, "_dynare_stream", None))
+                                          stream=getattr(model, "_dynare_stream", None),
+                                          replicate_dynare_bugs=bool(getattr(model, "_replicate_dynare_bugs", False)), run=model)
         if restarted and getattr(model, "_dynare_stream", None) is not None:
             pass                                          # the draws are Dynare's (the run's Octave stream)
         elif restarted:
@@ -529,7 +676,8 @@ def _singular_default(model, y0, x, params, tol, maxit, tolx):
     def fun(y):
         return model.static_resid(y, x, params), model.static_jac(y, x, params)
     ys, err, _ = dynare_solve(fun, y0, tol, _EPS ** (2 / 3) if tolx is None else float(tolx),
-                              50 if maxit is None else int(maxit), DYNARE_SOLVE_ALGO, randomize=False)
+                              50 if maxit is None else int(maxit), DYNARE_SOLVE_ALGO, randomize=False,
+                              replicate_dynare_bugs=bool(getattr(model, "_replicate_dynare_bugs", False)), run=model)
     if err:
         raise SteadyStateError(
             "steady state not found: the static model's Jacobian is structurally singular (a continuum of steady "
@@ -662,24 +810,44 @@ def _octave_solve(r, b):
             return np.full(len(b), np.nan)
 
 
+def _la():
+    """The linear-algebra kernels of ``trust_region.m``: Octave 8.4's (``reflapack``/``refblas``: ``\\`` of the matrix type, ``norm`` as
+    the scaled accumulator, products as sequential sums) in Octave mode, numpy's otherwise."""
+    from . import reflapack as _rl
+    if _rl.exact():
+        from . import refblas as _rb
+
+        def mul(A, B, ta=False):
+            B = np.asarray(B, float)
+            out = _rl.mtimes(np.asarray(A, float), B, ta=ta)
+            return out.reshape(-1) if B.ndim == 1 else out
+
+        def colsum_sq(A):
+            return np.array([float(np.cumsum(A[:, j] * A[:, j])[-1]) for j in range(A.shape[1])])
+        return _rl.mldivide, lambda v: float(_rb.norm2(v)) if np.size(v) else 0.0, mul, colsum_sq
+    return (_octave_solve, lambda v: float(np.linalg.norm(v)), lambda A, B, ta=False: (A.T if ta else A) @ B,
+            lambda A: np.sum(A * A, axis=0))
+
+
 def _dogleg(r, b, d, delta):
     """Subfunction dogleg of trust_region.m."""
-    x = _octave_solve(r, b)
-    qnorm = np.linalg.norm(d * x)
+    solve, norm, mul, _ = _la()
+    x = solve(r, b)
+    qnorm = norm(d * x)
     if qnorm <= delta:
         return x
-    s = (r.T @ b) / d
-    gnorm = np.linalg.norm(s)
+    s = mul(r, b, ta=True) / d
+    gnorm = norm(s)
     if gnorm > 0:
         s = (s / gnorm) / d
-        temp0 = np.linalg.norm(r @ s)
+        temp0 = norm(mul(r, s))
         sgnorm = gnorm / (temp0 * temp0)
         if sgnorm < delta:
-            bnorm = np.linalg.norm(b)
+            bnorm = norm(b)
             temp1 = delta / qnorm
             temp2 = sgnorm / delta
             temp0 = bnorm * bnorm * temp2 / (gnorm * qnorm)
-            temp0 = temp0 - temp1 * temp2 * temp2 + np.sqrt((temp0 - temp1) ** 2 + (1.0 - temp1 * temp1) * (1.0 - temp2 * temp2))
+            temp0 = temp0 - temp1 * temp2 * temp2 + float(np.sqrt((temp0 - temp1) ** 2 + (1.0 - temp1 * temp1) * (1.0 - temp2 * temp2)))
             alpha = temp1 * (1.0 - temp2 * temp2) / temp0
         else:
             alpha = 0.0
@@ -699,6 +867,7 @@ def _trust_region(fun, x, j1, j2, tolf, tolx, maxiter, factor=1.0):
     """matlab/optimization/trust_region.m (solve_algo 4 and 9): returns (x, errorflag, info).
     ``fun(x)`` returns the full residual vector and Jacobian."""
     radiusfactor, actualreductionthreshold, relativereductionthreshold = 0.5, 0.001, 0.1
+    _solve, _norm, _mul, _colsq = _la()
     x = np.array(x, float)
     errorflag, it, info, delta, ncsucc, ncslow = True, 1, 0, 0.0, 0, 0
     xinit = x.copy()
@@ -708,7 +877,7 @@ def _trust_region(fun, x, j1, j2, tolf, tolx, maxiter, factor=1.0):
     except (ArithmeticError, ValueError):
         return x, True, 0
     fval, fjac = fv[j1], fj[ix]
-    fnorm = np.linalg.norm(fval)
+    fnorm = _norm(fval)
     if not _finite(fval, fjac):
         return x, True, 0
     if fnorm < tolf:
@@ -716,21 +885,21 @@ def _trust_region(fun, x, j1, j2, tolf, tolx, maxiter, factor=1.0):
     fjacnorm_ = None
     xnorm = 0.0
     while it <= maxiter and not info:
-        fjacnorm = np.sqrt(np.sum(fjac * fjac, axis=0))
+        fjacnorm = np.sqrt(_colsq(fjac))
         if it == 1:
             fjacnorm_ = fjacnorm.copy()
             fjacnorm_[fjacnorm < _EPS] = 1.0
-            xnorm = np.linalg.norm(fjacnorm_ * x[j2])
+            xnorm = _norm(fjacnorm_ * x[j2])
             delta = xnorm * factor if xnorm > 0 else factor
         else:
             fjacnorm_ = np.maximum(0.1 * fjacnorm_, fjacnorm)
-            xnorm = np.linalg.norm(fjacnorm_ * x[j2])
+            xnorm = _norm(fjacnorm_ * x[j2])
         p = _dogleg(fjac, fval, fjacnorm_, delta)
-        pnorm = np.linalg.norm(fjacnorm_ * p)
+        pnorm = _norm(fjacnorm_ * p)
         xx = x.copy()
         x0 = x.copy()
         xx[j2] = x[j2] - p
-        ww = fval - fjac @ p
+        ww = fval - _mul(fjac, p)
         try:
             fval1 = fun(xx)[0][j1]
         except (ArithmeticError, ValueError):
@@ -741,14 +910,14 @@ def _trust_region(fun, x, j1, j2, tolf, tolx, maxiter, factor=1.0):
             delta *= radiusfactor
             it += 1
             continue
-        fnorm1 = np.linalg.norm(fval1)
+        fnorm1 = _norm(fval1)
         if fnorm1 < tolf:
             x = xx
             errorflag = False
             info = 1
             continue
         actualreduction = 1.0 - (fnorm1 / fnorm) ** 2 if fnorm1 < fnorm else -1.0
-        tt = np.linalg.norm(ww)
+        tt = _norm(ww)
         predictedreduction = 1.0 - (tt / fnorm) ** 2 if tt < fnorm else 0.0
         ratio = actualreduction / predictedreduction if predictedreduction > 0 else 0.0
         if it == 1:
@@ -765,7 +934,7 @@ def _trust_region(fun, x, j1, j2, tolf, tolx, maxiter, factor=1.0):
         if ratio > 1e-4:
             x = xx
             fval = fval1
-            xnorm = np.linalg.norm(fjacnorm_ * x[j2])
+            xnorm = _norm(fjacnorm_ * x[j2])
             fnorm = fnorm1
         ncslow += 1
         if actualreduction >= actualreductionthreshold:
@@ -1388,13 +1557,12 @@ def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=
             # solve_algo=2 is solve_algo=4 with solve1.m (Newton with a line search) in place of trust_region.m
             solver = ((lambda f_, x_, j1_, j2_: _solve1(f_, x_, tolf, tolx, maxit, j1_, j2_)) if solve_algo == 2 else
                       (lambda f_, x_, j1_, j2_: _trust_region(f_, x_, j1_, j2_, tolf, tolx, maxit, factor)))
-            # [j1, j2, r, s] = dmperm(fjac), blocks from the last to the first. As in dynare_solve.m
-            # the indices j = r(i):r(i+1)-1 select the rows j1(j) AND the columns j2(j), although
-            # the columns of block i are j2(s(i):s(i+1)-1): when the Jacobian is structurally
-            # singular (a continuum of steady states, e.g. a unit root whose static equation is 0 = 0)
-            # the leading block has more columns than rows, so its trust region runs on its first
-            # r(2)-1 columns only and the other blocks get columns shifted by the difference. pydyn
-            # does the same, so that it stops where Dynare does (or fails where it fails).
+            # [j1, j2, r, s] = dmperm(fjac), blocks from the last to the first. dynare_solve.m selects the rows j1(j) AND the
+            # columns j2(j) with j = r(i):r(i+1)-1, although the columns of block i are j2(s(i):s(i+1)-1)
+            # ('dynare-solve-block-columns' in the README, section "Dynare bugs pydyn corrects"): when the Jacobian is structurally
+            # singular (a continuum of steady states, e.g. a unit root whose static equation is 0 = 0) the leading block has
+            # more columns than rows, so Dynare's trust region runs on its first r(2)-1 columns only and the other blocks get
+            # columns shifted by the difference. pydyn selects the block's own columns; ``replicate_dynare_bugs`` runs Dynare's.
             j1, j2, r, s = dmperm(fjac != 0)
             err = False
             for i in range(len(r) - 2, -1, -1):
@@ -1405,7 +1573,10 @@ def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=
                         err = False
                         continue
                 if blockcolumns >= blocklength:
-                    x, err, _ = solver(fun, x, j1[j], j2[j])
+                    cols = j2[j]
+                    if blockcolumns != blocklength and not dynare_bug("dynare-solve-block-columns", replicate_dynare_bugs, run):
+                        cols = j2[s[i]:s[i + 1]]
+                    x, err, _ = solver(fun, x, j1[j], cols)
                 else:                                                # "non-square block" error
                     err = True
                 if err:

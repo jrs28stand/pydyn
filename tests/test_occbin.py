@@ -61,3 +61,33 @@ def test_irf_is_state_dependent(setup):
     # a large negative shock hits the investment floor: response departs from the linear one
     down = ob.irf([-0.05], periods=30)
     assert np.max(np.abs(down - ob.ref.irf([-0.05], periods=30))) > 1e-4
+
+
+def test_check_ahead_above_maximum_registry_modes(setup):
+    """occbin-check-ahead-periods: corrected default lowers check_ahead_periods to the maximum; replicate_dynare_bugs stops as
+    Dynare does ('simul' undefined in occbin.solver); one warning each."""
+    import warnings
+    ob, res, _ = setup
+    m = ob.model
+    kw = dict(periods=20, check_ahead_periods=60, max_check_ahead_periods=40)
+    try:
+        for rep in (False, True):
+            m._replicate_dynare_bugs = rep
+            m._dynare_bug_seen = set()
+            with warnings.catch_warnings(record=True) as w:
+                warnings.simplefilter("always")
+                if rep:
+                    with pytest.raises(pydyn.OccbinError, match="cannot exceed"):
+                        ob.simulate(ob.surprise_shocks(), **kw)
+                else:
+                    ob.simulate(ob.surprise_shocks(), **kw)
+            ws = [x for x in w if "occbin-check-ahead-periods" in str(x.message)]
+            assert len(ws) == 1 and ("REPRODUCING" in str(ws[0].message)) == rep
+        m._replicate_dynare_bugs = True
+        m._dynare_bug_seen = set()
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            ob.simulate(ob.surprise_shocks(), periods=20, check_ahead_periods=30, max_check_ahead_periods=40)
+        assert not [x for x in w if "occbin-check-ahead-periods" in str(x.message)]
+    finally:
+        m._replicate_dynare_bugs = False

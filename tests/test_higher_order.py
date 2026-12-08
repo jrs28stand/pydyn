@@ -36,12 +36,12 @@ pytestmark = [pytest.mark.skipif(not korder.have_mex(), reason="k-order library 
 RULE = dict(rtol=1e-12, atol=1e-14)
 
 
-def _run(tmp_path, name, extra=()):
+def _run(tmp_path, name, extra=(), replicate=False):
     for f in (f"{name}.mod",) + tuple(extra):
         shutil.copy(REF / f, tmp_path)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        res = pydyn.dynare(tmp_path / f"{name}.mod")
+        res = pydyn.dynare(tmp_path / f"{name}.mod", replicate_dynare_bugs=replicate)
     return res, loadmat(tmp_path / "res.mat"), loadmat(REF / f"{name}.mat")
 
 
@@ -100,7 +100,7 @@ def test_ramsey_welfare_orders_3_and_4(tmp_path):
 
 
 def test_particle_filters_order_3(tmp_path):
-    _, ours, ref = _run(tmp_path, "ho_particle", extra=("first_spec_common.inc",))
+    _, ours, ref = _run(tmp_path, "ho_particle", extra=("first_spec_common.inc",), replicate=True)     # Dynare's apf weights
     _check(ours, ref, ["l_sis", "l_sisp", "l_apf", "l_gf", "l_nlkf", "l_sis2p"], rtol=1e-12, atol=0)
     _check(ours, ref, ["xdraw"], rtol=0, atol=0)         # the global stream after the initialization=2 simulation
 

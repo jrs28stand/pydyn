@@ -293,7 +293,8 @@ class _MFile:
                 return args
             self._expect(",")
 
-    _FUNCS = {"log": np.log, "exp": np.exp, "sqrt": np.sqrt, "abs": np.abs, "log10": np.log10,
+    _FUNCS = {"log": lambda x: _libm_elem(x, np.log, math.log), "exp": lambda x: _libm_elem(x, np.exp, math.exp),
+              "sqrt": np.sqrt, "abs": np.abs, "log10": lambda x: _libm_elem(x, np.log10, math.log10),
               "transpose": np.transpose}
 
     def _primary(self):
@@ -430,6 +431,25 @@ class _MFile:
 _M_DATA_CACHE = OrderedDict()      # parsed .m data files: the posterior smoother reloads the data for every draw
 
 
+def _libm_elem(x, npf, mf):
+    """Elementwise ``log``/``exp``/``log10`` of a data file: in Octave mode the C library's function of every element, as
+    Octave computes it (numpy's vectorised versions differ from it in the last bit for some arguments; e.g. the logged data of
+    kalman_filter_smoother/compare_results_simulation/fsdat_simul_logged.m); arguments outside the real domain (or a
+    non-real array) as numpy gives them."""
+    x = np.asarray(x)
+    if not _rl.exact() or x.dtype != np.float64:
+        return npf(x)
+    with np.errstate(all="ignore"):
+        out = npf(x)
+    of = out.reshape(-1)
+    for i, v in enumerate(x.reshape(-1).tolist()):
+        try:
+            of[i] = mf(v)
+        except (ValueError, OverflowError):
+            pass
+    return out
+
+
 _META_LINE = re.compile(r"^[ \t]*(INIT__|FREQ__|NAMES__|TEX__)[ \t]*=[ \t]*(.*?)[ \t]*;?[ \t]*(?:[%#][^\n]*)?$", re.M)
 
 
@@ -487,7 +507,8 @@ def read_m_data(path) -> dict:
     Returns ``{name: 1-D array}`` for every vector the script defines. The result of the last few files is kept,
     keyed on the file's contents (a changed file is read again)."""
     text = Path(path).read_text()
-    hit = _M_DATA_CACHE.get(text)
+    key = (text, _rl.exact())                   # the elementary functions of the file depend on the arithmetic mode
+    hit = _M_DATA_CACHE.get(key)
     if hit is None:
         cacheable = True
         try:
@@ -502,11 +523,11 @@ def read_m_data(path) -> dict:
                 raise EstimationError(f"{first} (and the interpreter cannot run the file: {exc})") from None
         hit = {k: np.asarray(v, float).ravel(order="F") for k, v in values.items() if v.ndim == 2 and min(v.shape) == 1}
         if cacheable:
-            _M_DATA_CACHE[text] = hit
+            _M_DATA_CACHE[key] = hit
             if len(_M_DATA_CACHE) > 4:
                 _M_DATA_CACHE.popitem(last=False)
     else:
-        _M_DATA_CACHE.move_to_end(text)
+        _M_DATA_CACHE.move_to_end(key)
     return {k: v.copy() for k, v in hit.items()}
 
 
@@ -1304,6 +1325,19 @@ def eval_matrix_expression(text, what="eval"):
     return np.asarray(v, float)
 
 
+#: dsge_likelihood.m: the error codes whose info(2) is the penalty (when finite); every other code is penalised by 0.1
+_INFO2_PENALTY_CODES = frozenset({3, 4, 5, 6, 19, 20, 21, 23, 26, 81, 84, 85, 86, 401, 402, 403, 411, 412, 413})
+
+
+def _info_penalty(code, info2):
+    """``info(4)`` of dsge_likelihood.m after ``dynare_resolve`` returned ``info(1:2) = [code, info2]``."""
+    try:
+        v = float(info2)
+    except (TypeError, ValueError):
+        return 0.1
+    return v if code in _INFO2_PENALTY_CODES and np.isfinite(v) else 0.1
+
+
 class _Rejected(Exception):
     """Raised inside an evaluation when the parameter vector cannot be used. ``code`` and ``penalty``
     are Dynare's ``info(1)`` and ``info(4)`` of ``dsge_likelihood.m`` (the penalty is what csminwel
@@ -1563,12 +1597,13 @@ class Estimation:
         if groups["vx"] and not groups["cx"]:
             sd = np.sqrt(np.diag(S))
             lost = [(i, j) for i, j in calibrated if not np.isclose(S[i, j], C[i, j] * sd[i] * sd[j], rtol=1e-12, atol=0)]
-            if lost:
-                warnings.warn("calibrated covariances of " + ", ".join(f"{m.exo_names[j]} and {m.exo_names[i]}" for i, j in lost)
-                              + " are not kept when standard deviations are estimated: as in Dynare 7.2 (set_all_parameters), "
-                              "Sigma_e is rebuilt from the correlations of 'corr' statements (M_.Correlation_matrix), and "
-                              "these covariances were not set by one (e.g. 'var e, u = ...'); write them as 'corr' to keep them",
-                              UserWarning, stacklevel=3)
+            # check_for_calibrated_covariances.m looks for the calibrated covariances inside ``if estim_params_.ncx`` (its measurement-error
+            # twin is outside the matching ``if ncn``), so with only standard deviations estimated set_all_parameters rebuilds Sigma_e from
+            # M_.Correlation_matrix (set by 'corr' statements only) and drops the covariances that were not set by one (e.g. 'var e, u =
+            # ...'). pydyn keeps their value; replicate_dynare_bugs drops them.
+            if lost and not dynare_bug("check-calibrated-covariances-no-correlation",
+                                       getattr(m, "_replicate_dynare_bugs", False), m):
+                self._calibrated_cov = lost
         pp = len(self.varobs)
         try:
             H = m.me_H(self.varobs)
@@ -1796,9 +1831,19 @@ class Estimation:
         if optimal_policy.is_discretionary(m):            # compute_decision_rules.m: discretionary_policy_1
             sol = first_order(m, params=params)
             return sol.steady_state, sol.G, sol.H, sol.params
+        if self.options["loglinear"] and np.any(ys[self._loggable] < 1e-16):
+            # resol.m, before stochastic_solvers: info(1) = 26, info(2) = sum(dr.ys(dr.ys<threshold).^2) (over every variable)
+            low = ys[ys < 1e-16].tolist()
+            s2 = 0.0
+            if len(low) == 1:                    # a 1x1 index result is an Octave scalar: x.^2 is then pow(x, 2)
+                s2 = low[0] ** 2
+            else:                                # an array: x.^2 is x.*x
+                for v_ in low:
+                    s2 += v_ * v_
+            raise SteadyStateError("loglinear: the steady state of some variables is not strictly positive (info 26)", 26, s2)
         J = m.dynamic_jac(np.tile(ys, 3), m.exo_steady(), params, ys)
         if not np.all(np.isfinite(J)):
-            raise BlanchardKahnError("the Jacobian of the dynamic model contains NaN or Inf")
+            J = self._dynare_jacobian_checks(ys, params)
         try:
             if _rl.exact():                               # dyn_first_order_solver.m with Octave's operators, bit for bit
                 G, H, _ = solve_first_order_octave(J[:, :n], J[:, n:2 * n], J[:, 2 * n:3 * n], J[:, 3 * n:],
@@ -1814,8 +1859,6 @@ class Estimation:
         mask[self._state_var] = False
         G[:, mask] = 0.0
         if self.options["loglinear"]:
-            if np.any(ys[self._loggable] < 1e-16):
-                raise SteadyStateError("loglinear: the steady state of some variables is not strictly positive")
             # stochastic_solvers.m: ghx = (1./ys(i)) .* ghx .* ys(j)', ghu = (1./ys(i)) .* ghu (in this order; the lagged/led
             # exogenous auxiliaries keep their level, scale 1)
             scale = np.where(self._loggable, ys, 1.0)
@@ -1823,6 +1866,54 @@ class Estimation:
             G = (inv[:, None] * G) * scale[None, :]
             H = inv[:, None] * H
         return ys, G, H, params
+
+    def _dynare_jacobian_checks(self, ys, params):
+        """stochastic_solvers.m on a dynamic Jacobian that is not finite in real arithmetic: the Jacobian as Octave computes
+        it (complex values included, :mod:`pydyn.octave_complex`), then Dynare's tests in its order: Inf (info 10), complex
+        with an imaginary part of at least 1e-15 (info 6, ``info(2) = sum(sum(imag(g1).^2))`` over the sparse matrix, column
+        by column), NaN (info 8).  A complex Jacobian with smaller imaginary parts is replaced by its real part, as Dynare
+        does, and returned (dense, pydyn's layout).  Without the Octave evaluation: Dynare's tests on the real values."""
+        m = self.model
+        x = m.exo_steady()
+        try:
+            re, im = m.octave_values("dynamic_jac", np.tile(ys, 3), x, params, ys)
+            if m._det_view is not None:
+                k = m._det_view["keep"]["dynamic_jac"]
+                re, im = re[k], im[k]
+        except NotImplementedError:
+            re = m.dynamic_jac_values(np.tile(ys, 3), x, params, ys)
+            im = np.zeros_like(re)
+        rows, cols = m.jac_rows, m.jac_cols
+        if np.any(np.isinf(re) | np.isinf(im)):
+            err = BlanchardKahnError("the Jacobian of the dynamic model contains Inf (info 10)")
+            err.info = (10, np.nan)
+            raise err
+        if np.any(im != 0):
+            if not np.max(np.abs(im)) < 1e-15:
+                from . import octave_complex as _oc
+                order = np.lexsort((rows, cols))           # Octave's sparse storage: column by column, rows ascending
+                L = _oc._lib()
+                total, j0, colsum = 0.0, None, 0.0
+                for k_ in order.tolist():
+                    c_ = int(cols[k_])
+                    if c_ != j0:
+                        if j0 is not None:
+                            total += colsum
+                        j0, colsum = c_, 0.0
+                    v_ = float(im[k_])
+                    colsum += float(L.pydyn_oc_pow_rr(_oc._D(v_), _oc._D(2.0))) if L else v_ * v_
+                if j0 is not None:
+                    total += colsum
+                err = BlanchardKahnError("the Jacobian of the dynamic model is complex (info 6)")
+                err.info = (6, total)
+                raise err
+        if np.any(np.isnan(re)):
+            err = BlanchardKahnError("the Jacobian of the dynamic model contains NaN (info 8)")
+            err.info = (8, np.nan)
+            raise err
+        J = np.zeros(m.jac_dims)
+        J[rows, cols] = re
+        return J
 
     def _parallel_workers(self, nchains, replic):
         """Processes for independent chains: ``parallel_workers`` (pydyn extension; None = automatic: as many as chains
@@ -1981,9 +2072,14 @@ class Estimation:
         try:
             ys, G, Hs, params = self.solve(theta)
         except SteadyStateError as exc:
-            raise _Rejected(f"steady state: {exc}", 20) from None
+            code_ = getattr(exc, "code", 20)
+            raise _Rejected(f"steady state: {exc}", code_, _info_penalty(code_, getattr(exc, "info2", np.nan))) from None
         except BlanchardKahnError as exc:
-            code, pen = self._bk_penalty(theta)
+            info = getattr(exc, "info", None)
+            if info is not None:                 # the solver's own info(1:2) (dyn_first_order_solver.m, stochastic_solvers.m)
+                code, pen = int(info[0]), _info_penalty(int(info[0]), info[1])
+            else:
+                code, pen = self._bk_penalty(theta)
             raise _Rejected(f"solution: {exc}", code, pen) from None
         r = self._restrict
         T, R, z = G[np.ix_(r, r)], Hs[r, :], self._mf
@@ -2208,16 +2304,25 @@ class Estimation:
         lam = dsge_var.weight_value(self.model, self.model_params(theta))
         n = len(self.varobs)
         k = n * nlag + 1
-        TT = self.nobs + nlag
+        TT = self.nobs
+        # dsge_var_likelihood.m: NumberOfObservations = dataset_.nobs, which makedataset has increased by the dsge_varlag initial
+        # conditions although var_sample_moments fits the VAR on the observations after them (Y has nobs rows)
+        if dynare_bug("dsge-var-sample-size", getattr(self.model, "_replicate_dynare_bugs", False), self.model):
+            TT = self.nobs + nlag
         if lam < (k + n) / TT:
             raise _Rejected("dsge_prior_weight is below (number of VAR parameters + observables) / T (info 51)",
                             51, abs(TT * lam - (k + n)))
         try:
             ys, G, Hs, params = self.solve(theta)
         except SteadyStateError as exc:
-            raise _Rejected(f"steady state: {exc}", 20) from None
+            code_ = getattr(exc, "code", 20)
+            raise _Rejected(f"steady state: {exc}", code_, _info_penalty(code_, getattr(exc, "info2", np.nan))) from None
         except BlanchardKahnError as exc:
-            code, pen = self._bk_penalty(theta)
+            info = getattr(exc, "info", None)
+            if info is not None:                 # the solver's own info(1:2) (dyn_first_order_solver.m, stochastic_solvers.m)
+                code, pen = int(info[0]), _info_penalty(int(info[0]), info[1])
+            else:
+                code, pen = self._bk_penalty(theta)
             raise _Rejected(f"solution: {exc}", code, pen) from None
         r = self._restrict
         const = ys[self._obs_decl]
@@ -2283,12 +2388,12 @@ class Estimation:
         if np.any(theta < lb):
             k = theta < lb
             self.last_info, self.last_code = "below the lower bound (info 41)", 41
-            self.last_penalty = float(np.sum((lb[k] - theta[k]) ** 2))
+            self.last_penalty = _rb.sum_sq_indexed(lb[k] - theta[k])      # check_bounds_and_definiteness_estimation.m
             return -np.inf
         if np.any(theta > ub):
             k = theta > ub
             self.last_info, self.last_code = "above the upper bound (info 42)", 42
-            self.last_penalty = float(np.sum((theta[k] - ub[k]) ** 2))
+            self.last_penalty = _rb.sum_sq_indexed(theta[k] - ub[k])
             return -np.inf
         ll = self.log_likelihood(theta)
         if not np.isfinite(ll):
@@ -2851,6 +2956,29 @@ class Estimation:
             S = np.outer(hsd, hsd.conj())
             with np.errstate(all="ignore"):
                 invc = np.linalg.inv(hh / S) / S
+            mode.inv_hessian_complex = invc
+        else:
+            # dynare_estimation_1.m computes invhess = inv(hh./(hsd*hsd'))./(hsd*hsd') whatever hh is: with a non-finite Hessian
+            # (a step of hessian.m left the domain) Octave's inv gives NaN (or Inf for a singular matrix), which becomes
+            # oo_.posterior.optimization.Variance and the standard deviations at the mode; kept apart, as above
+            hh = np.asarray(mode.hessian, float)
+            d = np.diag(hh)
+            with np.errstate(all="ignore"), warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                if np.all(~(d < 0)):
+                    hsd = np.sqrt(d)
+                    S = np.outer(hsd, hsd)
+                    try:
+                        invc = (_rl.inv(hh / S) if _rl.exact() else np.linalg.inv(hh / S)) / S
+                    except np.linalg.LinAlgError:
+                        invc = np.full(hh.shape, np.inf)
+                else:
+                    hsd = np.sqrt(d.astype(complex))
+                    S = np.outer(hsd, hsd.conj())
+                    try:
+                        invc = np.linalg.inv(hh / S) / S
+                    except np.linalg.LinAlgError:
+                        invc = np.full(hh.shape, np.inf)
             mode.inv_hessian_complex = invc
         return mode
 
