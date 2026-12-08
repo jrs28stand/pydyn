@@ -332,6 +332,15 @@ a draw that did not solve (indeterminacy, no steady state) is empty and `th_auto
 MaximumNumberOfMegaBytes` (111 by default); otherwise `pdraws` is numeric and `pdraws{j,1}` stops ("matrix cannot be indexed with {"),
 whether or not any draw failed. pydyn re-solves each draw; `replicate_dynare_bugs=True` stops as Dynare does. Found by JDyn, same id.
 
+<a id="dynare-bug-cvd-me-nodecomposition"></a>
+#### Conditional decomposition with measurement error under `nodecomposition` (`cvd-me-nodecomposition`)
+
+In `moments/compute_moments_varendo.m`, `observable_name_requested_vars` (the listed observed variables) is defined at line 168, inside
+`if ~NoDecomposition` (the unconditional decomposition), but the conditional variance decomposition with measurement error uses it at
+line 260. With `nodecomposition`, `conditional_variance_decomposition` and a non-zero measurement error on a listed observed variable,
+Dynare 7.2 stops with "'observable_name_requested_vars' undefined" after the posterior or prior draws. pydyn computes the decomposition
+with measurement error as the other branches define it; `replicate_dynare_bugs=True` stops as Dynare does.
+
 <a id="dynare-bug-cycle-reduction-check"></a>
 #### `dr=cycle_reduction` residual check (`cycle-reduction-check`)
 

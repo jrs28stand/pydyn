@@ -47,9 +47,9 @@ functions switches them off where it matters):
   bugs pydyn corrects"; ``replicate_dynare_bugs=True`` reproduces them) ``oo_.FilteredVariables`` is built by ``pm3`` from
   the *first listed* ``filter_step_ahead`` element shifted by one period (it is only the one-step-ahead forecast when that
   element is 1), and ``oo_.FilteredVariablesKStepAheadVariances`` holds the *means* (the code copies ``Mean_filter_step_ahead``).
-* with ``nodecomposition`` and ``conditional_variance_decomposition`` and a measurement error on a listed observed
-  variable, Dynare 7.2 stops with an undefined variable (``observable_name_requested_vars``); pydyn computes the
-  result the other branches define.
+* (corrected by default, ``cvd-me-nodecomposition`` in the README) with ``nodecomposition`` and
+  ``conditional_variance_decomposition`` and a measurement error on a listed observed variable, Dynare 7.2 stops with an
+  undefined variable (``observable_name_requested_vars``); pydyn computes the result the other branches define.
 """
 from __future__ import annotations
 
@@ -430,6 +430,13 @@ def posterior_theoretical_moments(est, mc=None, params=None, var_list=None, sub_
         res.variance_decomposition = fam(VD)
         if VDME is not None:
             res.variance_decomposition_me = fam(VDME)
+    if CV is not None and CVME is not None and nodecomposition and dynare_bug(
+            "cvd-me-nodecomposition", bool(getattr(m, "_replicate_dynare_bugs", False)), m):
+        # compute_moments_varendo.m defines observable_name_requested_vars (line 168) only inside `if ~NoDecomposition`, and
+        # the conditional decomposition with measurement error uses it (line 260): with nodecomposition Dynare stops there
+        raise RuntimeError("'observable_name_requested_vars' undefined (Dynare 7.2's compute_moments_varendo with "
+                           "nodecomposition, conditional_variance_decomposition and a measurement error on a listed observed "
+                           "variable)")
     if CV is not None:
         res.conditional_variance_decomposition = fam(CV)
         if CVME is not None:
