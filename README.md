@@ -619,6 +619,35 @@ ship OpenBLAS (macOS Accelerate builds, conda MKL), pydyn runs the Python code. 
 the Python code, `PYDYN_CKERNEL=1` makes a missing kernel an error. Typical gains: 5-10x on
 Metropolis-Hastings estimations, 10-50x on long Kalman smoothers and simulations.
 
+## The bytecode option
+
+`model(bytecode)` and `model(block, bytecode)` (also `model_options(bytecode)`) run Dynare's own bytecode MEX file, not a pydyn
+solver. `korder/build.sh` compiles Dynare's `mex/sources/bytecode` (Interpreter, Evaluate, Mem_Mngr, BasicSymbolTable, `bytecode.cc`)
+unchanged into `libpydyn_korder.so`, with only its entry point renamed, against `korder/bytecode_stub/mex.h` and the in-memory MEX API
+of `korder/mex_capi.cc`, and links SuiteSparse's UMFPACK (`libumfpack`, `umfpack.h`) as Dynare's Octave build does; without
+`umfpack.h` the library is built without it and pydyn refuses the bytecode option. pydyn has the preprocessor write the model's
+`<name>/model/bytecode/` files in a scratch folder and calls the MEX file as Dynare's MATLAB code does:
+
+| Dynare's call | pydyn |
+|---|---|
+| `perfect_foresight_solver_core.m`: `bytecode('dynamic'[, 'block_decomposed'], ...)`, then `compute_maxerror.m`'s `bytecode('dynamic', 'evaluate', ...)` | `stack_solve_algo` 0, 4, 5 run in the MEX file (block Newton / Markowitz elimination / UMFPACK); 7 stops inside the MEX file as in Dynare (`Can't use option stack_solve_algo=7`, a failed simulation) |
+| `evaluate_steady_state.m`'s bytecode branch | `solve_algo` 5 and 6 in the MEX file; 1, 2, 4, 9, 12, 13, 14 through `dynare_solve` (pydyn's port) on the MEX file's residual and Jacobian, per block with `block` |
+| `evaluate_static_model.m`, `dyn_ramsey_static.m`, the residual check after a steady-state file | the MEX file's `evaluate` |
+| `stochastic_solvers.m`, order 1 | the Jacobian from `bytecode('dynamic', 'evaluate')`; at higher orders Dynare ignores the option and so does pydyn |
+| `print_bytecode_static_model`, `print_bytecode_dynamic_model` | the MEX file's own listing |
+
+`markowitz`, `minimal_solving_periods` (`perfect_foresight_solver`, `steady`) and `steady_markowitz` are passed to the MEX file;
+`dynatol.f` defaults to Dynare's 1e-5 for these models (pydyn's own default of 1e-9 applies only without `bytecode`).
+
+Refused, with an error that names the reason (pydyn never substitutes its own solver for the bytecode option): `stack_solve_algo=2, 3`
+and `solve_algo=7, 8` (the MEX file calls MATLAB's `ilu`, `gmres`, `bicgstab`), `stack_solve_algo=1, 6` (Dynare runs `sim1_lbj.m`, or
+`solve_block_decomposed_problem.m` with `block`, which are not ported for the bytecode option), `solve_algo` values pydyn's
+`dynare_solve` does not have (0, 3, 10, 11), external functions in the model (the MEX file would call MATLAB), a library built without
+the bytecode MEX file. Dynare's own errors are reproduced: `linear_approximation`, `endogenous_terminal_period`, controlled paths
+and `stack_solve_algo` 8 to 10 with bytecode. Models with `varexo_det` stop in the MEX file as in Dynare (`exogenous deterministic
+not supported`). Not routed through the MEX file: `model_diagnostics`, `discretionary_policy` residual checks, the `simul` command
+of backward models. Ctrl-C is not seen while the MEX file runs (`OCTAVE_QUIT` is empty).
+
 ## The C++ k-order library
 
 `korder/build.sh /path/to/dynare-7.2` compiles Dynare's `mex/sources/libkorder` unchanged into
@@ -746,8 +775,8 @@ Time for one `set_param` + steady state + first-order solve (CPU, one thread): a
   `perfect_foresight_with_expectation_errors_setup` by calling the `shock_paths_N.m` functions
   the preprocessor writes (the JSON for that form is lossy).
 - `solve_algo=2` runs Dynare's `dynare_solve` with `solve1` on the Dulmage-Mendelsohn blocks of the static model; the `block`
-  and `bytecode` options are not distinguished from it (pydyn solves the same blocks in Python), so a `block` model's
-  intermediate iterations are not Dynare's.
+  option alone (without `bytecode`) is not distinguished from it (pydyn solves the same blocks in Python), so a `block` model's
+  intermediate iterations are not Dynare's. Models with `bytecode` run Dynare's bytecode MEX file instead (next section).
 - Complex standard deviations at the mode are stored as complex numbers in `oo_`; the acceptance comparer compares real and
   imaginary parts (absolute tolerance 1e-10, which swallows imaginary parts below it).
 - `prior optimize` uses newrat with a numerical Hessian, so its end point is not bit-identical to Dynare's.
