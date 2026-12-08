@@ -1314,6 +1314,52 @@ def _controlled_substitute(model, problem, A, Y, y0, yT, X, cp):
     return (A @ sparse.diags(keep)).tocsc() + S
 
 
+def check_jacobian_for_singularity(jacob, endo_names, tol=None, out=print):
+    """``check_Jacobian_for_singularity`` of sim1.m: the rank of the stacked Jacobian and, when it is singular, the collinear variables
+    and equations (``null`` of the Jacobian and of its transpose).  ``tol``: options_.jacobian_tolerance (None: the default of rank)."""
+    from scipy import linalg
+    jacob = np.asarray(jacob.toarray() if sparse.issparse(jacob) else jacob, float)
+    n_vars = jacob.shape[1]
+    sv = linalg.svdvals(jacob)
+    if tol is None:
+        tol = max(jacob.shape) * (sv[0] if sv.size else 0.0) * np.finfo(float).eps
+    rank = int(np.sum(sv > tol))
+    if rank >= jacob.shape[0]:
+        out("sim1:  The Jacobian of the dynamic model has full rank.")
+        return rank
+    out("sim1:  The Jacobian of the dynamic model is singular")
+    out(f"sim1:  there is {n_vars - rank} collinear relationships between the variables and the equations")
+    names = list(endo_names)
+
+    def null(M):
+        u, sv_, vh = linalg.svd(M)
+        r = int(np.sum(sv_ > tol))
+        return vh[r:].T
+
+    ncol = null(jacob)
+    for i in range(ncol.shape[1]):
+        if ncol.shape[1] > 1:
+            out(f"Relation {i + 1}")
+        out("Collinear variables:")
+        for j in range(1, 11):
+            k = np.flatnonzero(np.abs(ncol[:, i]) > 10.0 ** -j)
+            if np.max(np.abs(jacob[:, k] @ ncol[k, i])) < 1e-6:
+                break
+        out("\n".join(names[kk % len(names)] for kk in k))
+    neq = null(jacob.T)
+    for i in range(neq.shape[1]):
+        if neq.shape[1] > 1:
+            out(f"Relation {i + 1}")
+        out("Collinear equations")
+        for j in range(1, 11):
+            k = np.flatnonzero(np.abs(neq[:, i]) > 10.0 ** -j)
+            if np.max(np.abs(jacob[k, :].T @ neq[k, i])) < 1e-6:
+                break
+        for kk in k:
+            out(f"Equation {kk % len(names) + 1:5d}, period {kk // len(names) + 1:5d}")
+    return rank
+
+
 def _sim1(model, problem, endo, exo, periods, o, log, cp=None):
     """sim1.m: Newton's method on the stacked system. ``cp``: controlled paths by period
     (perfect_foresight_controlled_paths); then the endogenized exogenous variables are solved for
@@ -1337,6 +1383,8 @@ def _sim1(model, problem, endo, exo, periods, o, log, cp=None):
         res, A = problem(Y, y0, yT, X[:T])
         if cp is not None:
             A = _controlled_substitute(model, problem, A, Y, y0, yT, X, cp)
+        if it == 1 and o["simul.check_jacobian_singularity"]:
+            check_jacobian_for_singularity(A, model.endo_names, o.get("jacobian_tolerance"))
         if o["endogenous_terminal_period"] and it > 1:
             for k in range(T):
                 if _norm_inf(res[k * n:(k + 1) * n]) < tolf / 1e7:
@@ -1871,12 +1919,36 @@ class _Sim:
                                                None if self.mcp is None else self.mcp[2], self.stacked)
         return p
 
+    def _check_jacobian_singularity_warnings(self, has_lag, has_lead):
+        """The warnings of perfect_foresight_solver_core.m for options_.simul.check_jacobian_singularity (the check itself is sim1.m's)."""
+        o, m = self.o, self.model
+        if not o["simul.check_jacobian_singularity"]:
+            return
+        pre = "perfect_foresight_solver: check_jacobian_singularity is not compatible with "
+        block = _bc.uses_block(m)
+        if block:
+            _opt.warn_once(m, pre + "the block model-option and will be ignored.", stacklevel=5)
+        elif o.get("linear") and int(o["stack_solve_algo"]) == 0:
+            _opt.warn_once(m, pre + "the linear model-option when stack_solve_algo=0 and will be ignored.", stacklevel=5)
+        if o["_bytecode"]:
+            _opt.warn_once(m, pre + "bytecode and will be ignored.", stacklevel=5)
+        if o["linear_approximation"]:
+            _opt.warn_once(m, pre + "the linear_approximation option and will be ignored.", stacklevel=5)
+        if o["lmmcp.status"]:
+            _opt.warn_once(m, pre + "the lmmcp option and will be ignored.", stacklevel=5)
+        if not (has_lag and has_lead):
+            _opt.warn_once(m, pre + "purely backward or forward models and will be ignored.", stacklevel=5)
+        if int(o["stack_solve_algo"]) not in (0, 2, 3, 8, 9, 10):
+            _opt.warn_once(m, "perfect_foresight_solver: check_jacobian_singularity is only compatible with stack_solve_algo=[0,2,3,8,9,10] "
+                              "and will be ignored.", stacklevel=5)
+
     # perfect_foresight_solver_core.m
     def core(self, endo, exo, ss, xss, periods, cp=None):
         """perfect_foresight_solver_core.m. Returns (endo, success, maxerror, iterations, exo); ``exo``
         differs from the input only with controlled paths ``cp``."""
         m, o, info = self.model, self.o, self.model.info
         has_lag, has_lead = info["maximum_endo_lag"] > 0, info["maximum_endo_lead"] > 0
+        self._check_jacobian_singularity_warnings(has_lag, has_lead)
         if o["_bytecode"]:
             return self._core_bytecode(endo, exo, ss, periods, cp)
         linear = o["linear_approximation"]
@@ -1897,7 +1969,7 @@ class _Sim:
                     raise ValueError(f"perfect_foresight_solver: option {name} is not available with the block option")
             if cp is not None:
                 raise ValueError("perfect_foresight_controlled_paths or shock_paths+exogenize is not available with the block option")
-            if algo in _bd.SUPPORTED and self.mcp is None and not o["lmmcp.status"]:
+            if (algo in _bd.SUPPORTED or algo == 7) and self.mcp is None and not o["lmmcp.status"]:
                 self.solver = "block decomposed (stack_solve_algo=%d)" % algo
                 try:
                     return self._block_decomposed(endo, exo, ss, periods, algo)
@@ -1952,7 +2024,7 @@ class _Sim:
         if linear:
             self.solver = "linear"
             return _sim1_linear(m, problem, endo, exo, periods, ss, xss, self.params, o, nocheck, cp)
-        self.solver = "stacked Newton"
+        self.solver = "stacked Newton" + {2: " with GMRES (scipy)", 3: " with BiCGStab (scipy)"}.get(algo, "")
         return _sim1(m, problem, endo, exo, periods, o, self.log, cp)
 
     def _block_decomposed(self, endo, exo, ss, periods, algo, bytecode=False):

@@ -20,6 +20,8 @@ TRACE = None
 
 #: values of ``options_.solve_algo`` that ``dynare_solve`` runs here (MCP solvers 10 and 11: see pydyn.perfect_foresight)
 SOLVE_ALGOS = (0, 1, 2, 3, 4, 9, 12, 13, 14)
+#: largest stacked problem solve_algo 13 and 14 take (dense Jacobian)
+DENSE_MAX = 6000
 
 
 class _Problem:
@@ -56,7 +58,17 @@ def _solve(f, z, o, stream=None):
                                   f"(available: {', '.join(map(str, SOLVE_ALGOS))}; 10 is the LMMCP solver, which the lmmcp "
                                   "option runs)")
     from .steady import dynare_solve
-    x, err, _ = dynare_solve(f, z, o["dynatol.f"], o["dynatol.x"], o["simul.maxit"], algo, stream=stream)
+    target = f
+    if algo in (13, 14):
+        # block_trust_region (the MEX file's trust region) is ported for dense Jacobians
+        if len(z) > DENSE_MAX:
+            raise NotImplementedError(f"stack_solve_algo=7 with solve_algo={algo} for a stacked problem of {len(z)} unknowns (pydyn's "
+                                      f"port of block_trust_region takes a dense Jacobian: at most {DENSE_MAX} unknowns)")
+
+        def target(y):
+            r, A = f(y)
+            return r, A.toarray()
+    x, err, _ = dynare_solve(target, z, o["dynatol.f"], o["dynatol.x"], o["simul.maxit"], algo, stream=stream)
     if algo == 0 and getattr(f, "fsolve_fvec", None) is not None:
         res = f.fsolve_fvec                          # fsolve's fval
     elif f.calls == 1:

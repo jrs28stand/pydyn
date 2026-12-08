@@ -132,9 +132,6 @@ def _ilu(A, opts):
     return L, U, _perm(f.perm_r)
 
 
-_NOTICE_GIVEN = set()
-
-
 def lin_solve(A, b, o, first_iter_lu=None, force_lu=False, periods=None, model=None):
     """``[x, first_iter_lu] = lin_solve (A, b, options_, first_iter_lu, force_lu)``."""
     from .perfect_foresight import _lu_solve
@@ -146,8 +143,7 @@ def lin_solve(A, b, o, first_iter_lu=None, force_lu=False, periods=None, model=N
         x = _lu_solve(A, b)
     elif algo in (2, 3):
         name = "GMRES" if algo == 2 else "BiCGStab"
-        if model is not None and (id(model), algo) not in _NOTICE_GIVEN:
-            _NOTICE_GIVEN.add((id(model), algo))
+        if model is not None:
             from . import options as _opt
             _opt.warn_once(model, NOTICE.format(algo=algo, name=name), stacklevel=6)
         A = sparse.csc_matrix(A)
