@@ -652,6 +652,39 @@ def qr_q(A):
     return q
 
 
+def svd_values(A):
+    """``svd (A)`` (singular values only) as Octave computes them: ``dgesvd`` with jobu = jobvt = 'N' and the workspace of
+    its query."""
+    lap = _LIBS[1]
+    a = _f(A)
+    m, n = a.shape
+    k = min(m, n)
+    s = np.zeros(max(1, k))
+    if k == 0:
+        return np.zeros(0)
+    u = np.zeros(1)
+    vt = np.zeros(1)
+    info = _c_int(0)
+    wq = np.zeros(1)
+    lap.dgesvd_(_ch("N"), _ch("N"), _i(m), _i(n), _ptr(a), _i(max(1, m)), _ptr(s), _ptr(u), _i(1), _ptr(vt), _i(1),
+                _ptr(wq), _i(-1), ctypes.byref(info), _ONE, _ONE)
+    lwork = max(1, int(wq[0]))
+    work = np.zeros(lwork)
+    lap.dgesvd_(_ch("N"), _ch("N"), _i(m), _i(n), _ptr(a), _i(max(1, m)), _ptr(s), _ptr(u), _i(1), _ptr(vt), _i(1),
+                _ptr(work), _i(lwork), ctypes.byref(info), _ONE, _ONE)
+    if info.value != 0:
+        raise np.linalg.LinAlgError(f"svd: dgesvd failed (info {info.value})")
+    return s[:k].copy()
+
+
+def rank(A, tol):
+    """Octave's ``rank (A, tol)``: the number of singular values above ``tol``."""
+    A = np.asarray(A, float)
+    if A.size == 0:
+        return 0
+    return int(np.count_nonzero(svd_values(A) > tol))
+
+
 def schur(A):
     """``[U, S] = schur (A)`` of a real square matrix (``dgeesx``, jobvs 'V', no ordering, ``lwork = 8 n``)."""
     lap = _LIBS[1]
