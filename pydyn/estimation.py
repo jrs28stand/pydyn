@@ -293,7 +293,8 @@ class _MFile:
                 return args
             self._expect(",")
 
-    _FUNCS = {"log": np.log, "exp": np.exp, "sqrt": np.sqrt, "abs": np.abs, "log10": np.log10,
+    _FUNCS = {"log": lambda x: _libm_elem(x, np.log, math.log), "exp": lambda x: _libm_elem(x, np.exp, math.exp),
+              "sqrt": np.sqrt, "abs": np.abs, "log10": lambda x: _libm_elem(x, np.log10, math.log10),
               "transpose": np.transpose}
 
     def _primary(self):
@@ -430,6 +431,25 @@ class _MFile:
 _M_DATA_CACHE = OrderedDict()      # parsed .m data files: the posterior smoother reloads the data for every draw
 
 
+def _libm_elem(x, npf, mf):
+    """Elementwise ``log``/``exp``/``log10`` of a data file: in Octave mode the C library's function of every element, as
+    Octave computes it (numpy's vectorised versions differ from it in the last bit for some arguments; e.g. the logged data of
+    kalman_filter_smoother/compare_results_simulation/fsdat_simul_logged.m); arguments outside the real domain (or a
+    non-real array) as numpy gives them."""
+    x = np.asarray(x)
+    if not _rl.exact() or x.dtype != np.float64:
+        return npf(x)
+    with np.errstate(all="ignore"):
+        out = npf(x)
+    of = out.reshape(-1)
+    for i, v in enumerate(x.reshape(-1).tolist()):
+        try:
+            of[i] = mf(v)
+        except (ValueError, OverflowError):
+            pass
+    return out
+
+
 _META_LINE = re.compile(r"^[ \t]*(INIT__|FREQ__|NAMES__|TEX__)[ \t]*=[ \t]*(.*?)[ \t]*;?[ \t]*(?:[%#][^\n]*)?$", re.M)
 
 
@@ -487,7 +507,8 @@ def read_m_data(path) -> dict:
     Returns ``{name: 1-D array}`` for every vector the script defines. The result of the last few files is kept,
     keyed on the file's contents (a changed file is read again)."""
     text = Path(path).read_text()
-    hit = _M_DATA_CACHE.get(text)
+    key = (text, _rl.exact())                   # the elementary functions of the file depend on the arithmetic mode
+    hit = _M_DATA_CACHE.get(key)
     if hit is None:
         cacheable = True
         try:
@@ -502,11 +523,11 @@ def read_m_data(path) -> dict:
                 raise EstimationError(f"{first} (and the interpreter cannot run the file: {exc})") from None
         hit = {k: np.asarray(v, float).ravel(order="F") for k, v in values.items() if v.ndim == 2 and min(v.shape) == 1}
         if cacheable:
-            _M_DATA_CACHE[text] = hit
+            _M_DATA_CACHE[key] = hit
             if len(_M_DATA_CACHE) > 4:
                 _M_DATA_CACHE.popitem(last=False)
     else:
-        _M_DATA_CACHE.move_to_end(text)
+        _M_DATA_CACHE.move_to_end(key)
     return {k: v.copy() for k, v in hit.items()}
 
 
