@@ -583,7 +583,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if mode is None and self.opt_flag("mode_check.status"):
             raise R.ResultsError("estimation: mode_check without a computed mode (mode_compute=0 and no mode_file) is not "
                                  "supported by pydyn.dynare()")
-        if mh_prior_start:                               # oo_.posterior.optimization.* stay empty
+        if mh_prior_start or smc:       # oo_.posterior.optimization.* stay empty (dynare_estimation_1.m stores the mode only if ~issmc)
             post = R.rstruct("oo_.posterior")
             opt = R.rstruct("oo_.posterior.optimization")
             for k_ in ("mode", "Variance", "log_density"):
