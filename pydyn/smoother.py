@@ -70,6 +70,7 @@ _DEFAULTS = dict(
     varobs=None, replicate_dynare_bugs=False, Harvey_scale_factor=10.0, heteroskedastic_filter=False,
     use_univariate_smoother_if_singularity_is_detected=False, noprint=False, smoother_redux=False,
     lyapunov_fp=False, lyapunov_fixed_point_tol=1e-10, lyapunov_complex_threshold=1e-15,
+    lyapunov_db=False, lyapunov_doubling_tol=1e-16, lyapunov_srs=False,
 )
 PARAMETER_SETS = ("calibration", "posterior_mode", "posterior_mean", "posterior_median", "mle_mode",
                   "prior_mode", "prior_mean")
@@ -443,6 +444,14 @@ def compute_Pinf_Pstar(mf, T, R, Q, qz_criterium=1 + 1e-6):
                 Pinf[k, k] = 0
     assert QT.shape[0] == n_all
     return QT @ Pstar @ QT.T, QT @ Pinf @ QT.T
+
+
+def _flag(v):
+    if isinstance(v, (list, tuple)):
+        v = v[0] if v else False
+    if isinstance(v, str):
+        return v.strip().lower() in ("true", "1")
+    return bool(v)
 
 
 def _stationary_variance(T, R, Q, qz_criterium):
@@ -1137,7 +1146,8 @@ def _initial_state(model, names, state_var, ys, params, loglinear):
 
 _FROM_ESTIMATION = ("datafile", "first_obs", "nobs", "prefilter", "loglinear", "logdata", "presample", "lik_init",
                     "diffuse_filter", "kalman_algo", "kalman_tol", "diffuse_kalman_tol", "Harvey_scale_factor",
-                    "heteroskedastic_filter", "lyapunov_fp", "lyapunov_fixed_point_tol", "lyapunov_complex_threshold")
+                    "heteroskedastic_filter", "lyapunov_fp", "lyapunov_fixed_point_tol", "lyapunov_complex_threshold",
+                    "lyapunov_db", "lyapunov_doubling_tol", "lyapunov_srs")
 
 
 # --------------------------------------------------------------------------------- public: smoother
@@ -1311,10 +1321,19 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
     if lik_init == 1:
         qz = 1 - 1e-6 if qz is None else qz
         kalman_algo = 2 if kalman_algo == 2 else 1
-        if opts["lyapunov_fp"]:                       # lyapunov_solver.m: fixed point with the persistent warm start of the run
-            from .kalman import lyapunov_symm_fp
-            Pstar = lyapunov_symm_fp(model, G, Hs @ Q @ Hs.T, float(opts["lyapunov_fixed_point_tol"]), qz,
-                                     float(opts["lyapunov_complex_threshold"]))
+        from . import reflapack as _rl
+        if opts["lyapunov_fp"] or opts["lyapunov_db"] or opts["lyapunov_srs"] or _rl.exact():
+            # DsgeSmoother.m: lyapunov_solver.m (fixed point with the persistent warm start of the run, doubling, square-root
+            # solver, else the Schur method; Octave's operations in Octave mode)
+            from .kalman import lyapunov_solver, LyapunovError
+            lo = {"lyapunov_fp": _flag(opts["lyapunov_fp"]), "lyapunov_db": _flag(opts["lyapunov_db"]),
+                  "lyapunov_srs": _flag(opts["lyapunov_srs"]), "lyapunov_fixed_point_tol": float(opts["lyapunov_fixed_point_tol"]),
+                  "lyapunov_doubling_tol": float(opts["lyapunov_doubling_tol"]), "qz_criterium": qz,
+                  "lyapunov_complex_threshold": float(opts["lyapunov_complex_threshold"])}
+            try:
+                Pstar = lyapunov_solver(model, G, Hs, Q, lo)
+            except LyapunovError as exc:
+                raise SmootherError(str(exc)) from None
             Pinf = None
         else:
             Pstar, Pinf = _stationary_variance(G, Hs, Q, qz), None

@@ -23,6 +23,7 @@ singular. Ported from ``kalman_filter.m``, ``kalman_filter_ss.m``,
 from __future__ import annotations
 
 import math
+import warnings
 from collections import OrderedDict
 
 import numpy as np
@@ -212,10 +213,15 @@ def lyapunov_symm_fp(owner, a, b, tol=1e-10, qz_criterium=1 - 1e-6, complex_thre
             max_it = 300
         it, evol = 0, 100.0
         at = a.T
+        exact = _rl.exact()
         while evol > tol and it < max_it:
             X_old = X
-            X = a @ X @ at + b
-            evol = float(np.max(np.sum(np.abs(X - X_old), axis=0)))
+            if exact:                               # X = a * X * at + b; max(sum(abs(X - X_old))) with Octave's operations
+                X = _rl.mtimes(_rl.mtimes(a, X), at) + b
+                evol = float(max(_seqsum(c) for c in np.abs(X - X_old).T))
+            else:
+                X = a @ X @ at + b
+                evol = float(np.max(np.sum(np.abs(X - X_old), axis=0)))
             it += 1
         state["X"] = X
         state["last"] = (it, max_it, evol)
@@ -230,14 +236,59 @@ def lyapunov_symm_fp(owner, a, b, tol=1e-10, qz_criterium=1 - 1e-6, complex_thre
     return (schur or lyapunov_symm)(a, b, qz_criterium, complex_threshold)
 
 
-def lyapunov_solver(owner, T, R, Q, o):
-    """``lyapunov_solver.m`` (matrix_solver) for the ``lyapunov_fp`` flag: fixed point with Dynare's persistent state, else the
-    Schur method (``lyapunov_db`` and ``lyapunov_srs`` give the same solution; see ``option_policy``).  ``o`` holds the
-    estimation options (``lyapunov_fp``, ``lyapunov_fixed_point_tol``, ``qz_criterium``, ``lyapunov_complex_threshold``)."""
+def lyapunov_solver(owner, T, R, Q, o, QQ=None):
+    """``lyapunov_solver.m`` (matrix_solver): ``P = T P T' + R Q R'`` by the algorithm the options select, in Dynare's order
+    of precedence: ``lyapunov_fp`` (fixed point with Dynare's persistent state, :func:`lyapunov_symm_fp`), ``lyapunov_db``
+    (the doubling algorithm of the ``disclyap_fast`` MEX file, tolerance ``lyapunov_doubling_tol``; the Schur method when it
+    fails), ``lyapunov_srs`` (the square-root solver: ``R*chol(Q,'lower')``, the control package's ``dlyapchol`` = SLICOT
+    SB03OD, ``P = R_P'*R_P``), else the Schur method (``lyapunov_symm.m``).  In Octave mode every step uses Octave's
+    operations.  ``o`` holds the estimation options; ``owner`` (the Model) keeps the fixed point's persistent state.  ``QQ``:
+    ``R*Q*R'`` when the caller has it (the same product)."""
+    exact = _rl.exact()
+    if QQ is None:
+        QQ = _rl.mtimes(_rl.mtimes(R, Q), R.T) if exact else R @ Q @ R.T
+    qz, thr = o["qz_criterium"], o["lyapunov_complex_threshold"]
+    schur = lyapunov_symm_octave if exact else lyapunov_symm
     if o.get("lyapunov_fp"):
-        return lyapunov_symm_fp(owner, T, R @ Q @ R.T, o.get("lyapunov_fixed_point_tol", 1e-10), o["qz_criterium"],
-                                o["lyapunov_complex_threshold"])
-    return lyapunov_symm(T, R @ Q @ R.T, o["qz_criterium"], o["lyapunov_complex_threshold"])
+        return lyapunov_symm_fp(owner, T, QQ, o.get("lyapunov_fixed_point_tol", 1e-10), qz, thr, schur=schur)
+    if o.get("lyapunov_db"):
+        from .moments import disclyap_fast
+        P, err = disclyap_fast(T, QQ, float(o.get("lyapunov_doubling_tol", 1e-16)))
+        return schur(T, QQ, qz, thr) if err else P
+    if o.get("lyapunov_srs"):
+        return lyapunov_srs(T, R, Q)
+    return schur(T, QQ, qz, thr)
+
+
+class LyapunovError(ValueError):
+    """lyapunov=square_root_solver cannot run (Dynare/Octave would stop with an error)."""
+
+
+def lyapunov_srs(T, R, Q):
+    """lyapunov_solver.m with ``lyapunov_srs``: ``chol_Q = R*chol(Q,'lower'); R_P = dlyapchol(T,chol_Q); P = R_P'*R_P`` (Octave's
+    control package: SLICOT SB03OD).  Raises LyapunovError where Octave errors (Q not positive definite, libslicot missing)."""
+    Q = np.atleast_2d(np.asarray(Q, float))
+    L, info = _rl._potrf_lower(Q) if _rl.available() else (None, 1)
+    if L is None:                                   # no reference LAPACK: numpy's factor (same factor up to rounding)
+        try:
+            L, info = np.linalg.cholesky(Q), 0
+        except np.linalg.LinAlgError:
+            info = 1
+    if info != 0:
+        raise LyapunovError("chol: input matrix must be positive definite (lyapunov=square_root_solver)")
+    L = np.tril(L)
+    exact = _rl.exact()
+    chol_Q = _rl.mtimes(R, L) if exact else np.asarray(R, float) @ L
+    out = _rl.sb03od_discrete(T, chol_Q)
+    if out is None:
+        raise LyapunovError("lyapunov=square_root_solver needs SLICOT's SB03OD (the library libslicot of Octave's control "
+                            "package), which was not found")
+    U, scale, info = out
+    if scale < 1:
+        warnings.warn(f"dlyapchol: solution scaled by {scale:g} to prevent overflow")
+    if info != 0:
+        raise LyapunovError(f"dlyapchol: SB03OD returned info = {info}")
+    return _rl.mtimes(U, U, ta=True, same=True) if exact else U.T @ U
 
 
 def lyapunov_symm_octave(a, b, qz_criterium=1 - 1e-6, complex_threshold=1e-15, return_u=False):

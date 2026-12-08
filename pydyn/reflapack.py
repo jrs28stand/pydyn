@@ -254,6 +254,21 @@ def _dgemm(ta, tb, A, B):
     return C
 
 
+def dgemm_acc(ta, tb, A, B, C):
+    """``C + op(A) * op(B)`` by the BLAS's ``dgemm`` with ``beta = 1`` (each column of C accumulates the products in place,
+    as Fortran callers such as Dynare's ``matmul_add`` get it; not the same rounding as forming the product, then adding)."""
+    blas = _LIBS[0]
+    A = np.asarray(A, float, order="F")
+    B = np.asarray(B, float, order="F")
+    C = np.array(C, float, order="F", copy=True)
+    m = A.shape[1] if ta == "T" else A.shape[0]
+    k = A.shape[0] if ta == "T" else A.shape[1]
+    n = B.shape[0] if tb == "T" else B.shape[1]
+    blas.dgemm_(_ch(ta), _ch(tb), _i(m), _i(n), _i(k), _d(1.0), _ptr(A), _i(max(1, A.shape[0])), _ptr(B),
+                _i(max(1, B.shape[0])), _d(1.0), _ptr(C), _i(max(1, m)), _ONE, _ONE)
+    return C
+
+
 def _dgemv(t, A, x):
     blas = _LIBS[0]
     A = np.asarray(A, float, order="F")
@@ -434,6 +449,44 @@ def _gecon(LU, anorm):
     lap.dgecon_(_ch("1"), _i(n), _ptr(LU), _i(max(1, n)), _d(anorm), ctypes.byref(rc), _ptr(work), _iptr(iwork),
                 ctypes.byref(info), _ONE)
     return rc.value
+
+
+_SLICOT = None
+
+
+def sb03od_discrete(A, B):
+    """The Octave control package's ``dlyapchol(A, B)``: ``__sl_sb03od__(A.', B.', true)``, SLICOT's SB03OD with DICO='D',
+    FACT='N', TRANS='N' on the system libslicot (the library the package links, bound to the reference BLAS/LAPACK loaded
+    here).  Returns ``(U, scale, info)`` with ``U'*U = A*U'*U*A' + B*B'`` scaled by ``scale**2``; None without libslicot."""
+    global _SLICOT
+    if _SLICOT is None:
+        _SLICOT = False
+        if _load():
+            for nm in ("libslicot.so.0", "libslicot.so"):
+                try:
+                    _SLICOT = ctypes.CDLL(nm)
+                    break
+                except OSError:
+                    continue
+    if not _SLICOT:
+        return None
+    a = _f(np.asarray(A, float).T)                   # a.'
+    b0 = np.asarray(B, float).T                       # b.': m x n
+    n = a.shape[0]
+    m = b0.shape[0]
+    ldb = max(1, n, m)
+    b = np.zeros((ldb, n), order="F")
+    b[:m, :] = b0
+    q = np.zeros((max(1, n), n), order="F")
+    wr, wi = np.zeros(max(n, 1)), np.zeros(max(n, 1))
+    ldwork = max(1, 4 * n + min(m, n))
+    dwork = np.zeros(ldwork)
+    scale = _c_double(0.0)
+    info = _c_int(0)
+    _SLICOT.sb03od_(_ch("D"), _ch("N"), _ch("N"), _i(n), _i(m), _ptr(a), _i(max(1, n)), _ptr(q), _i(max(1, n)), _ptr(b),
+                    _i(ldb), ctypes.byref(scale), _ptr(wr), _ptr(wi), _ptr(dwork), _i(ldwork), ctypes.byref(info),
+                    _ONE, _ONE, _ONE)
+    return np.array(b[:n, :n]), scale.value, info.value
 
 
 def _potrf_lower(A):

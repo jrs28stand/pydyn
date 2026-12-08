@@ -1126,7 +1126,7 @@ _DEFAULTS = dict(
     lik_init=1, diffuse_filter=False, kalman_algo=0, fast_kalman_filter=False, conditional_likelihood=False, kalman_tol=1e-10, diffuse_kalman_tol=1e-6,
     riccati_tol=1e-6, qz_criterium=None, qz_zero_threshold=None, prior_trunc=0.0, Harvey_scale_factor=10.0,
     lyapunov_complex_threshold=1e-15, rescale_prediction_error_covariance=False, lyapunov_fp=False,
-    lyapunov_fixed_point_tol=1e-10,
+    lyapunov_fixed_point_tol=1e-10, lyapunov_db=False, lyapunov_doubling_tol=1e-16, lyapunov_srs=False,
     gstep=(1e-2, 1.0), order=1, use_univariate_filters_if_singularity_is_detected=True,
     # posterior mode (Estimation.mode); mode_compute=None means "not given in the .mod file"
     mode_compute=None, mode_file=None, optim=None, additional_optimizer_steps=(), cova_compute=True,
@@ -1437,6 +1437,9 @@ class Estimation:
             raise EstimationError("the mh_tune_jscale and mh_jscale options are incompatible")
         opts["lyapunov_fp"] = _as_flag(opts["lyapunov_fp"])
         opts["lyapunov_fixed_point_tol"] = float(opts["lyapunov_fixed_point_tol"])
+        opts["lyapunov_db"] = _as_flag(opts["lyapunov_db"])
+        opts["lyapunov_srs"] = _as_flag(opts["lyapunov_srs"])
+        opts["lyapunov_doubling_tol"] = float(opts["lyapunov_doubling_tol"])
         self.options = opts
         #: variables listed after the estimation command (used for posterior IRFs)
         self.var_list = next((list(st.get("symbol_list", [])) for st in model.statements
@@ -2149,13 +2152,10 @@ class Estimation:
 
         if o["lik_init"] == 1:
             algo = 2 if algo == 2 else 1
-            if o["lyapunov_fp"]:
-                P = kalman.lyapunov_symm_fp(self.model, T, QQ, o["lyapunov_fixed_point_tol"], o["qz_criterium"],
-                                            o["lyapunov_complex_threshold"],
-                                            schur=kalman.lyapunov_symm_octave if exact else None)
-            else:
-                P = (kalman.lyapunov_symm_octave if exact else kalman.lyapunov_symm)(T, QQ, o["qz_criterium"],
-                                                                                    o["lyapunov_complex_threshold"])
+            try:
+                P = kalman.lyapunov_solver(self.model, T, R, Q, o, QQ=QQ)     # lyapunov_solver.m
+            except kalman.LyapunovError as exc:
+                raise EstimationError(str(exc)) from None
         elif o["lik_init"] == 2:
             algo = 2 if algo == 2 else 1
             P = o["Harvey_scale_factor"] * np.eye(mm)
