@@ -514,46 +514,61 @@ def derivative_info(est, theta, ys, params, ghx, ghu, T, Pstar, Q, H):
 
 
 # ---------------------------------------------------------------------------------------------------- kalman_filter.m + computeDLIK.m
+# The recursions below run on stacks over the parameters (leading axis k).  Every product is the reference BLAS's: dgemm,
+# dgemv and ddot of the reference BLAS accumulate each element sequentially over the inner index, starting from zero, one
+# rounding per product and per sum (no fused multiply-add), which :func:`_sq` reproduces with numpy's element-wise
+# operations, for all parameters at once (checked against :func:`pydyn.reflapack.mtimes`: identical bits).
+def _sq(A, B):
+    """``A*B`` as the reference BLAS computes it, batched over leading axes: ``A[..., m, K]``, ``B[..., K, n]``."""
+    C = np.zeros(np.broadcast_shapes(A.shape[:-2], B.shape[:-2]) + (A.shape[-2], B.shape[-1]))
+    for l in range(A.shape[-1]):
+        C = C + A[..., :, l, None] * B[..., None, l, :]
+    return C
+
+
+def _col(v):
+    return v[..., :, None]
+
+
 def _trace(M):
-    """``trace (M)``: ``sum (diag (M))``, sequentially."""
-    s = 0.0
-    for v in np.diag(M):
-        s = s + v
+    """``trace (M)`` of each matrix of a stack: ``sum (diag (M))``, sequentially."""
+    s = np.zeros(M.shape[:-2])
+    for i in range(M.shape[-1]):
+        s = s + M[..., i, i]
     return s
 
 
-def _dlik_period(k, tmp, z, v, T, K, iF, Da, DYss, DT, DK, DF):
-    """The part of ``computeDLIK.m`` after the derivatives of K and F (``full_Hess`` false).  Updates ``Da`` in place and
-    returns the score of the period."""
-    Dv = -Da[z, :] - DYss[z, :]
-    DL = np.zeros(k)
-    for ii in range(k):
-        dKi = DK[:, :, ii]
-        dtmp = Da[:, ii] + _mt(dKi, v).ravel() + _mt(K, Dv[:, ii]).ravel()
-        Da[:, ii] = _mt(DT[:, :, ii], tmp).ravel() + _mt(T, dtmp).ravel()
-        t1 = _trace(_mt(iF, DF[:, :, ii]))
-        t2 = _mt(_mt((2 * Dv[:, ii]).reshape(1, -1), iF), v)[0, 0]
-        t3 = _mt(_mt(v.reshape(-1, 1), _mt(_mt(iF, DF[:, :, ii]), iF), ta=True), v)[0, 0]
-        DL[ii] = t1 + t2 - t3
-    return DL
+def _dlik_period(tmp, z, v, T, K, iF, Da, DYss, DT, DK, DF):
+    """The part of ``computeDLIK.m`` after the derivatives of K and F (``full_Hess`` false), for all parameters
+    (``Da``, ``DYss`` ``(k, mm)``; ``DT`` ``(k, mm, mm)``; ``DK`` ``(k, mm, pp)``; ``DF`` ``(k, pp, pp)``).  Returns the
+    updated ``Da`` and the score of the period."""
+    Dv = -Da[:, z] - DYss[:, z]
+    dtmp = Da + _sq(DK, _col(v))[..., 0] + _sq(K, _col(Dv))[..., 0]
+    Da = _sq(DT, _col(tmp))[..., 0] + _sq(T, _col(dtmp))[..., 0]
+    iFDF = _sq(iF, DF)
+    t1 = _trace(iFDF)
+    t2 = _sq(_sq((2 * Dv)[:, None, :], iF), _col(v))[:, 0, 0]
+    t3 = _sq(_sq(v[None, :], _sq(iFDF, iF)), _col(v))[:, 0, 0]
+    return Da, t1 + t2 - t3
 
 
-def _dkalman(T, DT, DOm, P, DP, DH, z, iF, K):
-    """``computeDKalman`` (Z an index vector)."""
-    k = DT.shape[2]
+def _dkalman(T, Tt, DT, DOm, P, DP, DH, z, iF, K):
+    """``computeDKalman`` (Z an index vector), all parameters at once."""
     Pz = P[z, :]
-    tmp = P - _mt(K, Pz)
-    DF = np.zeros(iF.shape + (k,))
-    DK = np.zeros(K.shape + (k,))
-    DP1 = DP.copy()
-    for ii in range(k):
-        DF[:, :, ii] = DP1[np.ix_(z, z, [ii])][:, :, 0] + DH[:, :, ii]
-        DiF = _mt(_mt(-iF, DF[:, :, ii]), iF)
-        DK[:, :, ii] = _mt(DP1[:, z, ii], iF) + _mt(P[:, z], DiF)
-        Dtmp = DP1[:, :, ii] - _mt(DK[:, :, ii], Pz) - _mt(K, DP1[z, :, ii])
-        DP1[:, :, ii] = (_mt(_mt(DT[:, :, ii], tmp), T, tb=True) + _mt(_mt(T, Dtmp), T, tb=True)
-                         + _mt(_mt(T, tmp), DT[:, :, ii], tb=True) + DOm[:, :, ii])
+    tmp = P - _sq(K, Pz)
+    DF = DP[:, z][:, :, z] + DH
+    DiF = _sq(_sq(-iF, DF), iF)
+    DK = _sq(DP[:, :, z], iF) + _sq(P[:, z], DiF)
+    Dtmp = DP - _sq(DK, Pz) - _sq(K, DP[:, z, :])
+    Ttmp = _sq(T, tmp)
+    DP1 = (_sq(_sq(DT, tmp), Tt) + _sq(_sq(T, Dtmp), Tt) + _sq(Ttmp, np.swapaxes(DT, 1, 2))) + DOm
     return DK, DF, DP1
+
+
+def _kfirst(D, mm=None):
+    """The derivative arrays with the parameter axis first."""
+    return (np.moveaxis(D["DT"], 2, 0), np.ascontiguousarray(D["DYss"].T), np.moveaxis(D["DOm"], 2, 0),
+            np.moveaxis(D["DH"], -1, 0), np.moveaxis(D["DP"], 2, 0).copy())
 
 
 def multivariate_filter(Y, a, P, T, QQ, H, z, D, kalman_tol, riccati_tol, presample, rescale, ss_presample_bug=False):
@@ -563,10 +578,10 @@ def multivariate_filter(Y, a, P, T, QQ, H, z, D, kalman_tol, riccati_tol, presam
     from .kalman import _forecast_error_inverse
     pp, smpl = Y.shape
     k = D["k"]
-    DT, DYss, DOm, DH, DP = D["DT"], D["DYss"], D["DOm"], D["DH"], D["DP"].copy()
+    DT, DYss, DOm, DH, DP = _kfirst(D)
     z = np.asarray(z, int)
     mm = T.shape[0]
-    Da = np.zeros((mm, k))
+    Da = np.zeros((k, mm))
     DLIK = np.zeros(k)
     dlik = np.zeros((smpl, k))
     Tt = np.ascontiguousarray(T.T)
@@ -585,8 +600,8 @@ def multivariate_filter(Y, a, P, T, QQ, H, z, D, kalman_tol, riccati_tol, presam
         K = _mt(P[:, z], iF)
         Ptmp = _mt(_mt(T, P - _mt(K, P[z, :])), Tt) + QQ
         tmp = a + _mt(K, v).ravel()
-        DK, DF, DP = _dkalman(T, DT, DOm, P, DP, DH, z, iF, K)
-        DLt = _dlik_period(k, tmp, z, v, T, K, iF, Da, DYss, DT, DK, DF)
+        DK, DF, DP = _dkalman(T, Tt, DT, DOm, P, DP, DH, z, iF, K)
+        Da, DLt = _dlik_period(tmp, z, v, T, K, iF, Da, DYss, DT, DK, DF)
         if t >= presample:
             DLIK = DLIK + DLt
         dlik[t] = DLt
@@ -602,7 +617,7 @@ def multivariate_filter(Y, a, P, T, QQ, H, z, D, kalman_tol, riccati_tol, presam
         for s in range(t, smpl):
             v = Y[:, s] - a[z]
             tmp = a + _mt(K, v).ravel()
-            DLt = _dlik_period(k, tmp, z, v, T, K, iF, Da, DYss, DT, DK, DF)
+            Da, DLt = _dlik_period(tmp, z, v, T, K, iF, Da, DYss, DT, DK, DF)
             if s >= presample or dynare_bug("ad-presample-score", ss_presample_bug):
                 DL2 = DL2 + DLt
             dlik[s] = DLt / 2
@@ -620,11 +635,13 @@ def univariate_filter(Y, a, P, T, QQ, H1, Z, Zflag, D, kalman_tol, riccati_tol, 
     pp, smpl = Y.shape
     k = D["k"]
     mm = T.shape[0]
-    DT, DYss, DOm, DH, DP = D["DT"], D["DYss"], D["DOm"], D["DH"], D["DP"].copy()
-    Da = np.zeros((mm, k))
+    DT, DYss, DOm, DH, DP = _kfirst(D)                    # DH: (k, pp)
+    DTt = np.swapaxes(DT, 1, 2)
+    Tt = np.ascontiguousarray(T.T)
+    Da = np.zeros((k, mm))
     DLIK = np.zeros(k)
     dlik = np.zeros((smpl, k))
-    DDK = np.zeros((mm, pp, k))
+    DDK = np.zeros((pp, k, mm))
     DDF = np.zeros((pp, k))
     K = np.full((mm, pp), np.nan)
     oldK = np.inf
@@ -638,9 +655,9 @@ def univariate_filter(Y, a, P, T, QQ, H1, Z, Zflag, D, kalman_tol, riccati_tol, 
     def obs(PM, i):
         if Zflag:
             zr = Zm[i]
-            pe = Y[i, t] - _mt(zr.reshape(1, -1), a)[0, 0]
-            PZ = _mt(PM, zr).ravel()
-            Fi = _mt(zr.reshape(1, -1), PZ)[0, 0] + H1[i]
+            pe = Y[i, t] - _sq(zr[None, :], _col(a))[0, 0]
+            PZ = _sq(PM, _col(zr))[:, 0]
+            Fi = _sq(zr[None, :], _col(PZ))[0, 0] + H1[i]
         else:
             zr = int(zi_[i])
             pe = Y[i, t] - a[zr]
@@ -650,8 +667,8 @@ def univariate_filter(Y, a, P, T, QQ, H1, Z, Zflag, D, kalman_tol, riccati_tol, 
 
     def dv(zr):
         if Zflag:
-            return -_mt(zr.reshape(1, -1), Da).ravel() - _mt(zr.reshape(1, -1), DYss).ravel()
-        return -Da[zr, :] - DYss[zr, :]
+            return -_sq(Da, _col(zr))[:, 0] - _sq(DYss, _col(zr))[:, 0]
+        return -Da[:, zr] - DYss[:, zr]
 
     while notsteady and t < smpl:
         P = (P + P.T) / 2
@@ -663,24 +680,18 @@ def univariate_filter(Y, a, P, T, QQ, H1, Z, Zflag, D, kalman_tol, riccati_tol, 
                 # univariate_computeDLIK, notsteady
                 Dv = dv(zr)
                 if Zflag:
-                    DF = np.zeros(k)
-                    DKm = np.zeros((mm, k))
-                    for j in range(k):
-                        DPZ = _mt(DP[:, :, j], zr).ravel()
-                        DF[j] = _mt(_mt(zr.reshape(1, -1), DP[:, :, j]), zr.reshape(1, -1), tb=True)[0, 0] + DH[i, j]
-                        DKm[:, j] = DPZ / Fi - PZ * DF[j] / Fi ** 2
+                    DPZ = _sq(DP, _col(zr))[..., 0]                         # DP(:,:,j)*Z'
+                    DF = _sq(_sq(zr[None, :], DP), _col(zr))[:, 0, 0] + DH[:, i]
+                    DKm = DPZ / Fi - PZ[None, :] * DF[:, None] / Fi ** 2
                 else:
-                    DF = DP[zr, zr, :] + DH[i, :]
-                    DKm = DP[:, zr, :] / Fi - np.outer(PZ, DF) / Fi ** 2
-                DDK[:, i, :] = DKm
-                DDF[i, :] = DF
+                    DPZ = DP[:, :, zr]
+                    DF = DP[:, zr, zr] + DH[:, i]
+                    DKm = DPZ / Fi - PZ[None, :] * DF[:, None] / Fi ** 2
+                DDK[i] = DKm
+                DDF[i] = DF
                 DLt = DF / Fi + 2 * Dv / Fi * pe - pe ** 2 / Fi ** 2 * DF
-                Da = Da + DKm * pe + np.outer(Ki, Dv)
-                DP1 = DP * 0
-                for j in range(k):
-                    DPZ = _mt(DP[:, :, j], zr).ravel() if Zflag else DP[:, zr, j]
-                    DP1[:, :, j] = DP[:, :, j] - np.outer(DPZ, Ki) - np.outer(PZ, DKm[:, j])
-                DP = DP1
+                Da = Da + DKm * pe + Ki[None, :] * Dv[:, None]
+                DP = DP - DPZ[:, :, None] * Ki[None, None, :] - PZ[None, :, None] * DKm[:, None, :]
                 if t >= presample:
                     DLIK = DLIK + DLt
                 dlik[t] = dlik[t] + DLt
@@ -690,13 +701,9 @@ def univariate_filter(Y, a, P, T, QQ, H1, Z, Zflag, D, kalman_tol, riccati_tol, 
             elif Fi < 0:
                 return np.nan, DLIK, dlik
         # univariate_computeDstate (notsteady)
-        Da1 = Da * 0
-        DP1 = DP * 0
-        for j in range(k):
-            Da1[:, j] = _mt(T, Da[:, j]).ravel() + _mt(DT[:, :, j], a).ravel()
-            DP1[:, :, j] = (_mt(_mt(T, DP[:, :, j]), T, tb=True) + _mt(_mt(DT[:, :, j], P), T, tb=True)
-                            + _mt(_mt(T, P), DT[:, :, j], tb=True))
-        DP = DP1 + DOm
+        TP = _sq(T, P)
+        Da1 = _sq(T, _col(Da))[..., 0] + _sq(DT, _col(a))[..., 0]
+        DP = (_sq(_sq(T, DP), Tt) + _sq(_sq(DT, P), Tt) + _sq(TP, DTt)) + DOm
         Da = Da1
         a = _mt(T, a).ravel()
         P = _mt(_mt(T, P), T, tb=True) + QQ
@@ -717,17 +724,14 @@ def univariate_filter(Y, a, P, T, QQ, H1, Z, Zflag, D, kalman_tol, riccati_tol, 
                     Ki = PPZ / Fi
                     a = a + Ki * pe
                     PP = PP - np.outer(PPZ, Ki)
-                    DKm, DF = DDK[:, i, :], DDF[i, :]
+                    DKm, DF = DDK[i], DDF[i]
                     Dv = dv(zr)
                     DLt = DF / Fi + 2 * Dv / Fi * pe - pe ** 2 / Fi ** 2 * DF
-                    Da = Da + DKm * pe + np.outer(Ki, Dv)
+                    Da = Da + DKm * pe + Ki[None, :] * Dv[:, None]
                     if t >= presample or dynare_bug("ad-presample-score", ss_presample_bug):
                         DL2 = DL2 + DLt
                     dl_t = dl_t + DLt
-            Da1 = Da * 0
-            for j in range(k):
-                Da1[:, j] = _mt(T, Da[:, j]).ravel() + _mt(DT[:, :, j], a).ravel()
-            Da = Da1
+            Da = _sq(T, _col(Da))[..., 0] + _sq(DT, _col(a))[..., 0]
             a = _mt(T, a).ravel()
             dlik[t] = dl_t / 2
             t += 1
