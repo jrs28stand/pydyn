@@ -692,8 +692,9 @@ Not equal to Octave bit for bit: models whose initial steady state differs from 
 tests), because the block iterates then diverge from the first evaluation; complex numbers inside a block (Octave goes through them,
 pydyn's interpreter does not: the period is set to NaN, as the MEX file does for `cmplxToReal`, and a warning is given); the CHOLMOD
 path of Octave's sparse `\` for hermitian matrices, and the choice between banded and full storage near the density threshold
-(`reflapack.sparse_type`). Non-bytecode `block` with `stack_solve_algo` 2, 3, 7, 8, 9, 10 keeps the stacked Newton path with a warning,
-and `oo_.deterministic_simulation.block` (per-block status) is not set.
+(`reflapack.sparse_type`). Non-bytecode `block` with `stack_solve_algo` 2, 3 and 7 runs the block problem as Dynare does (2 and 3 through `lin_solve.m`
+with the scipy notice below; 8 to 10 are refused as without `block`), and `oo_.deterministic_simulation.block` (per-block status)
+is not set.
 
 Refused, with an error that names the reason (pydyn never substitutes its own solver for the bytecode option): `stack_solve_algo=2, 3`
 and `solve_algo=7, 8` (the MEX file calls MATLAB's `ilu`, `gmres`, `bicgstab`), `solve_algo` values pydyn's `dynare_solve` does not
@@ -703,6 +704,24 @@ Dynare's own errors are reproduced: `linear_approximation`, `endogenous_terminal
 supported`). Dynare itself does not route `model_diagnostics` (print-only here), `discretionary_policy` residual checks or the `simul`
 of backward models (`model_inversion.m` sets `options_.bytecode = false`) through the MEX file, so there is nothing to route. Ctrl-C is
 not seen while the MEX file runs (`OCTAVE_QUIT` is empty).
+
+## `stack_solve_algo` of the perfect-foresight solver
+
+`perfect_foresight_solver_core.m` is ported value by value (no value is any longer replaced by Newton plus LU with a warning):
+
+| `stack_solve_algo` | pydyn without `bytecode` | with `bytecode` |
+|---|---|---|
+| 0 | `sim1.m` / `sim1_linear.m`: Newton on the stacked Jacobian, sparse LU (`A\b` of Octave bit for bit in Octave mode) | the MEX file |
+| 1, 6 | `sim1_lbj.m`, or the block problem with `block` | as before |
+| 2, 3 | `sim1.m` with `lin_solve.m`: scipy `gmres` (2) / `bicgstab` (3), Dynare's preconditioners (`simul.preconditioner`: `first_iter_lu`, `block_diagonal_lu`, `incomplete_lu`), `simul.iter_tol` (`get_iter_tol`), `simul.iter_maxit`, `simul.gmres_restart`, `simul.iter_solver_error_flag`. A warning is given once per run: scipy's iterations are not Octave's, so the solution agrees with Dynare's to `iter_tol`, not bit for bit | refused (the MEX file calls MATLAB's `ilu`, `gmres`, `bicgstab` through `mexCallMATLAB`; pydyn's in-memory MEX API implements `svd` only, and a callback bridge would need a rebuilt `libpydyn_korder.so`) |
+| 7 | `solve_stacked_problem.m` and `solve_stacked_linear_problem.m` on pydyn's `dynare_solve` (`solve_algo` 0, 1, 2, 3, 4, 9, 12, 13, 14; 10 is `lmmcp`), with Dynare's errors for unsupported combinations; controlled paths and `linear` / `linear_approximation` | stops in the MEX file as in Dynare |
+| 8, 9, 10 | refused: external ParU / PARDISO libraries; the Newton steps are those of `stack_solve_algo=0`, so rerun with 0 | Dynare's error (`bytecode is not compatible`) |
+| 4, 5 | `Invalid value of stack_solve_algo option!` (as Dynare without bytecode or `block`) | the MEX file |
+
+`linear_approximation` needs 0 or 7, `endogenous_terminal_period` needs 0, controlled paths need 0, 1, 2, 3, 6, 7, 8, 9 or 10, as in
+`perfect_foresight_solver_core.m`; `check_jacobian_singularity` follows `sim1.m` (compatible with 0, 2, 3, 8, 9, 10 only). The default
+`dynatol.f` stays pydyn's 1e-9 for every value (Dynare's is 1e-5; only `bytecode` models take 1e-5), so a run that sets no `tolf` stops
+on a tighter residual than Dynare's; the Octave fixtures use an explicit `tolf=1e-5`. Evidence: `docs/reports/2026-12-08-stack-solve-algo.md`.
 
 ## The C++ k-order library
 
