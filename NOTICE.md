@@ -91,4 +91,9 @@ constraints easily", Journal of Monetary Economics 70, 22-38.
 - reference/oo/{sd_fc_cal,sd_fc_pm,sd_fc_pmm,sd_fc_ml,sm_ll_aux,pe_t8a}.{mod,mat} and reference/fig/fig_sdf1.*: Octave output of Dynare 7.2 for small test models derived from fs2000 / var-8e.
 
 
+## Added with the bytecode follow-ups
+
+- pydyn/lbj.py: port of Dynare's sim1_lbj.m (GPL-3.0-or-later).
+- pydyn/block_decomposed.py: port of Dynare's solve_block_decomposed_problem.m, solve_one_boundary.m, solve_two_boundaries_stacked.m and related block code (GPL-3.0-or-later).
+
 This file records provenance; it is not legal advice.
