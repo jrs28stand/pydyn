@@ -175,11 +175,11 @@ Run with `tools/accept_pydyn.py --jobs 1` then `tools/accept_compare.py`; before
 
 ### Still refused or wrong
 
-- `particle/first_spec_MCMC` (wrong, probable cause only): each likelihood evaluation draws a 5000-period simulation from the global stream, so the chain depends on the exact stream position. The first draw matches Octave to 9 digits; logpo there differs by 7.8e-4 and the particle likelihood varies by about 7e-4 across neighbouring stream offsets. No offset reproduced Octave's value, so the cause is not proven. Entry in `tools/accept_known.json`.
+- `particle/first_spec_MCMC`: **resolved** — matches in all 848 rows since 8 Dec (`PosteriorIRF` variable list per `check_list_of_variables`; `docs/reports/2026-12-08-not-produced-partials.md`).
 - `identification/ident_unit_root`: needs the diffuse filter in the identification likelihood; judged expensive, left refused.
-- `estimation/fs2000` with the posterior smoother: now stops at `copyfile` of Dynare's metropolis files (other work copy).
+- `estimation/fs2000` with the posterior smoother: **resolved** — runs; partial only through skipped end-point rows (8 Dec).
 - `Ramsey_Example_estimation`: `system('pdflatex')` (user decision).
-- Prior draws from beta, gamma and inverse-gamma priors are not replayable (Octave's unseeded `randg`).
+- Prior draws from beta, gamma and inverse-gamma priors: **resolved** — Octave's draws are recorded and replayed in tests (#47).
 
 ## F: fix list, sorted by files unblocked per effort
 
