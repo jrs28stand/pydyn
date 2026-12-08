@@ -66,6 +66,25 @@ __all__ = ["kept_draws", "pooled_draws", "posterior_moments", "posterior_statist
            "mode_check", "mode_check_grid", "prior_density"]
 
 
+
+def _chi2inv(p, n):
+    """``chi2inv (p, n)``: the statistics package's ``gaminv (p, n/2, 2)`` in Octave mode (pydyn.octave_specfun), scipy's
+    quantile otherwise (more accurate where Octave's iteration stops at its tolerance)."""
+    from . import reflapack as _rl
+    if _rl.exact():
+        from . import octave_specfun as _sf
+        return _sf.gaminv(p, n / 2, 2)
+    return float(stats.chi2.ppf(p, n))
+
+
+def _norminv(p):
+    """``norminv (p)``: Octave's in Octave mode (pydyn.octave_specfun), scipy's otherwise."""
+    from . import reflapack as _rl
+    if _rl.exact():
+        from . import octave_specfun as _sf
+        return _sf.norminv(p)
+    return float(stats.norm.ppf(p))
+
 def _mround(x):
     """MATLAB's round(): halves away from zero."""
     return np.floor(np.abs(x) + 0.5) * np.sign(x)
@@ -466,7 +485,7 @@ def modified_harmonic_mean(mc, log_posterior=None, drop=None, tolerance=0.01) ->
     while True:
         deviation = dev0 / increase
         for k, p in enumerate(probs):
-            critval = stats.chi2.ppf(p, npar)
+            critval = _chi2inv(p, npar)
             inside = deviation <= critval
             terms = (-np.log(p) - (npar * np.log(2 * np.pi) + (npar * np.log(increase) + logdet) + deviation[inside]) / 2
                      - logpo[inside] + lpost_mode)
@@ -662,7 +681,7 @@ def raftery_lewis(runs, q=0.025, r=0.005, s=0.95) -> dict:
     if not 0 < q < 1:
         raise ValueError("Quantile must be between 0 and 1")
     n_runs, n_vars = runs.shape
-    phi = stats.norm.ppf((s + 1) / 2)
+    phi = _norminv((s + 1) / 2)
     out = {k: np.full(n_vars, np.nan) for k in ("M_burn", "N_prec", "k_thin", "k_ind", "I_stat", "N_total")}
     out["N_min"] = float(np.trunc(phi ** 2 * (1 - q) * q / r ** 2 + 1))
     epss = 0.001
@@ -1240,23 +1259,54 @@ def prior_density(est_or_prior, index=None, steps=200):
     i = int(index)
     sh, p3, p4, p6, p7 = int(pr.shape[i]), pr.p3[i], pr.p4[i], pr.p6[i], pr.p7[i]
     trunc = 1e-3
+    from . import reflapack as _rl
+    if _rl.exact():                        # draw_prior_density.m's quantiles as Octave computes them (pydyn.octave_specfun)
+        from . import octave_specfun as _sf
+
+        class _Ppf:
+            @staticmethod
+            def beta_ppf(q, a, b):
+                return _sf.betainv(q, a, b)
+
+            @staticmethod
+            def gamma_ppf(q, a, scale=1.0):
+                return _sf.gaminv(q, a, scale)
+
+            @staticmethod
+            def norm_ppf(q, m, sd):
+                return _sf.norminv(q, m, sd)
+
+            @staticmethod
+            def weibull_ppf(q, k, scale=1.0):
+                return _sf.wblinv(q, scale, k)
+
+            @staticmethod
+            def gammaincinv(a, y):
+                return _sf.gammaincinv(y, a)
+    else:
+        class _Ppf:
+            beta_ppf = staticmethod(lambda q, a, b: stats.beta.ppf(q, a, b))
+            gamma_ppf = staticmethod(lambda q, a, scale=1.0: stats.gamma.ppf(q, a, scale=scale))
+            norm_ppf = staticmethod(lambda q, m, sd: stats.norm.ppf(q, m, sd))
+            weibull_ppf = staticmethod(lambda q, k, scale=1.0: stats.weibull_min.ppf(q, k, scale=scale))
+            gammaincinv = staticmethod(lambda a, y: special.gammaincinv(a, y))
     with np.errstate(all="ignore"):
         if sh == 1:
-            lo, hi = (stats.beta.ppf(q, p6, p7) * (p4 - p3) + p3 for q in (trunc, 1 - trunc))
+            lo, hi = (_Ppf.beta_ppf(q, p6, p7) * (p4 - p3) + p3 for q in (trunc, 1 - trunc))
             x = np.linspace(lo, hi, steps)
             dens = stats.beta.pdf((x - p3) / (p4 - p3), p6, p7) / (p4 - p3)
         elif sh == 2:
-            lo, hi = (stats.gamma.ppf(q, p6, scale=p7) + p3 for q in (trunc, 1 - trunc))
+            lo, hi = (_Ppf.gamma_ppf(q, p6, scale=p7) + p3 for q in (trunc, 1 - trunc))
             x = np.linspace(lo, hi, steps)
             dens = stats.gamma.pdf(x - p3, p6, scale=p7)
         elif sh == 3:
-            lo = max(p3, stats.norm.ppf(trunc, p6, p7))
-            hi = min(p4, stats.norm.ppf(1 - trunc, p6, p7))
+            lo = max(p3, _Ppf.norm_ppf(trunc, p6, p7))
+            hi = min(p4, _Ppf.norm_ppf(1 - trunc, p6, p7))
             x = np.linspace(lo, hi, steps)
             dens = stats.norm.pdf(x, p6, p7)
         elif sh in (4, 6):
-            g_hi = special.gammaincinv(p7 / 2, 1 - 10 * trunc) * (2 / p6)
-            g_lo = special.gammaincinv(p7 / 2, 10 * trunc) * (2 / p6)
+            g_hi = _Ppf.gammaincinv(p7 / 2, 1 - 10 * trunc) * (2 / p6)
+            g_lo = _Ppf.gammaincinv(p7 / 2, 10 * trunc) * (2 / p6)
             if sh == 4:
                 lo, hi = 1 / np.sqrt(g_hi) + p3, 1 / np.sqrt(g_lo) + p3
                 x = np.linspace(lo, hi, steps)
@@ -1269,7 +1319,7 @@ def prior_density(est_or_prior, index=None, steps=200):
             x = np.linspace(p6, p7, steps)
             dens = np.ones(steps) / (p7 - p6)
         elif sh == 8:
-            lo, hi = (p3 + stats.weibull_min.ppf(q, p6, scale=p7) for q in (trunc, 1 - trunc))
+            lo, hi = (p3 + _Ppf.weibull_ppf(q, p6, scale=p7) for q in (trunc, 1 - trunc))
             x = np.linspace(lo, hi, steps)
             dens = np.exp([_pr.lpdf_weibull(v, p6, p7, p3) for v in x])
         else:
