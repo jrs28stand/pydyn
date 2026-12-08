@@ -67,3 +67,13 @@ Dynare does not do it either. Nothing was changed.
 ## Evidence and docs
 
 README (bytecode section) and `docs/CAPABILITIES_EVIDENCE.md` updated to the above; NOTICE.md lists the two new ports.
+
+## Test change and acceptance rerun
+
+- `tests/test_blocks.py::test_block_option_is_refused_with_dynares_message` expected an error for `model(block)` with `solve_algo = 12` in a
+  perfect foresight run. Octave 8.4 does not raise it (it runs `solve_block_decomposed_problem`); after this work pydyn does not either. The test
+  now compares the path with the Octave run, bit for bit.
+- Acceptance, 41 files matching `rbc_det`, `bytecode`, `lbj`, `block`, `lola`, `ramst_block`, `initval_endval_blocks`: Octave mode, every verdict
+  and every row identical to the 8 Dec sweep (38 match, 1 xfail, 1 refused `kalman_skewed/skew_in_shocks_block`, 1 no-comparison). Numpy mode:
+  same verdicts except `kalman/block/fs2000` and `fs2000_missing_data`, partial, which main (04b05a7d) gives in numpy mode too.
+- Full suite once at the end: 4456 passed, 8 skipped.
