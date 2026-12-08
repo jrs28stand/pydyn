@@ -53,9 +53,12 @@ class NotPorted(RuntimeError):
 def _read_json(path):
     """A params-derivatives JSON file of the preprocessor as ``[(key, value), ...]`` of its top block.  Dynare 7.2 writes one
     ``temporary_terms_all`` (and ``external_functions_temporary_terms_all``) list per derivative group, without the comma
-    between a list and the next key: both are repaired here (duplicate keys kept in order)."""
+    between a list and the next key, and empty elements where a group has no temporary terms: both are repaired here
+    (duplicate keys kept in order)."""
     text = path.read_text()
     text = re.sub(r'\]\s*"', '], "', text)
+    text = re.sub(r",\s*(?=[,\]}])", "", text)             # empty sections: "[], , ..." (no temporary terms)
+    text = re.sub(r"([\[{])\s*,", r"\1", text)
     pairs = json.loads(text, object_pairs_hook=lambda p: p)
     return pairs[0][1]
 
