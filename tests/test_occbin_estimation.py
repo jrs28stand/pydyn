@@ -327,6 +327,26 @@ def test_write_regime_table(tmp_path):
     assert of.regime_table(rh, periods=[3], dynare_indexing=True)[0]["regime_sequence"] == "0"
 
 
+def test_regime_table_registry_modes():
+    """occbin-write-regimes-rows: corrected by default, Dynare's row indexing with replicate_dynare_bugs, one warning where
+    the two differ and none where they agree or the indexing is given explicitly."""
+    import warnings
+    rh = [(((0,), (1,)),), (((1, 0), (1, 3)),), (((0, 1, 0), (1, 2, 4)),)]
+
+    def run(**kw):
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            rows = of.regime_table(rh, **kw)
+        return rows, [x for x in w if "occbin-write-regimes-rows" in str(x.message)]
+    rows, w = run(periods=[3])
+    assert rows[0]["regime_sequence"] == "0  1  0" and len(w) == 1 and "REPRODUCING" not in str(w[0].message)
+    rows, w = run(periods=[3], replicate_dynare_bugs=True)
+    assert rows[0]["regime_sequence"] == "0" and len(w) == 1 and "REPRODUCING" in str(w[0].message)
+    assert run(periods=[3], dynare_indexing=True)[1] == []
+    assert run(periods=[1, 2, 3], replicate_dynare_bugs=True)[1] == []       # same rows either way: no warning
+    assert run(replicate_dynare_bugs=True)[1] == []
+
+
 def test_occbin_estimation_uses_estimation_qz_criterium(models, monkeypatch):
     """occbin.solver keeps options_.qz_criterium when estimation has set it (1 - 1e-6 for a stationary
     initialisation, select_qz_criterium_value.m); it falls back to 1 + 1e-6 only when it is empty."""

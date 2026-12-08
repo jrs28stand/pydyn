@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from . import options as _opt
+from .dynare_bugs import dynare_bug
 from .kalman import _rcond
 from .occbin import Occbin, OccbinError
 
@@ -1596,21 +1597,28 @@ def squeeze_occbin_shock_decomposition(decomps: dict, var_list) -> dict:
 
 
 # ====================================================================== regime output
-def regime_table(regime_history, periods=None, dynare_indexing=False):
+def regime_table(regime_history, periods=None, dynare_indexing=None, replicate_dynare_bugs=False, run=None):
     """The table written by occbin_write_regimes (write_regimes_to_xls.m) as a list of dicts:
     ``time``, ``regime_sequence`` and ``starting_period_of_regime`` (with suffixes ``_1``, ``_2`` for
     two constraints), the sequences written as MATLAB's ``int2str`` does ("0  1  0").
 
     ``periods`` (1-based, default all) selects the rows. Dynare 7.2 labels the rows with ``periods``
     but fills them with the first ``len(periods)`` regimes (it indexes ``regime_history(tp)`` with
-    the row number): ``dynare_indexing=True`` reproduces that; by default row ``t`` holds the regime
-    of period ``t``."""
+    the row number; ``occbin-write-regimes-rows`` in the README, section "Dynare bugs pydyn corrects"):
+    ``replicate_dynare_bugs=True`` reproduces that, with a ``DynareBugWarning`` when it changes a row; by default
+    row ``t`` holds the regime of period ``t``. ``dynare_indexing=True/False`` is an explicit override that never warns."""
     rh = list(regime_history)
     T = list(range(1, len(rh) + 1)) if periods is None else [int(p) for p in np.atleast_1d(periods)]
     k = len(rh[0]) if rh else 1
     rows = []
     for tp, t in enumerate(T):
-        reg = rh[tp] if dynare_indexing else rh[t - 1]
+        reg = rh[t - 1]
+        if tp != t - 1 and rh[tp] != reg:                  # the two indexings give different rows
+            if dynare_indexing is None:
+                if dynare_bug("occbin-write-regimes-rows", replicate_dynare_bugs, run):
+                    reg = rh[tp]
+            elif dynare_indexing:
+                reg = rh[tp]
         row = {"time": t}
         for j, (r, s) in enumerate(reg):
             suf = "" if k == 1 else f"_{j + 1}"
@@ -1620,10 +1628,10 @@ def regime_table(regime_history, periods=None, dynare_indexing=False):
     return rows
 
 
-def write_regime_table(path, regime_history, periods=None, dynare_indexing=False):
+def write_regime_table(path, regime_history, periods=None, dynare_indexing=None, replicate_dynare_bugs=False, run=None):
     """Write :func:`regime_table` as a CSV file (instead of Dynare's .xls)."""
     import csv
-    rows = regime_table(regime_history, periods, dynare_indexing)
+    rows = regime_table(regime_history, periods, dynare_indexing, replicate_dynare_bugs, run)
     with open(path, "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0]) if rows else ["time"])
         w.writeheader()

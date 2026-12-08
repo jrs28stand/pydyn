@@ -444,6 +444,14 @@ loop also reads a lead as `t-lead`. pydyn keeps full precision and reads leads f
 `pydyn.epilogue.Epilogue.dynamic(..., dynare_rounding=True)`, an explicit override that never warns) reproduces both. The warning fires when the rounding
 or the lead changes a value.
 
+<a id="dynare-bug-occbin-write-regimes-rows"></a>
+#### `occbin_write_regimes(periods=...)` rows (`occbin-write-regimes-rows`)
+
+`write_regimes_to_xls.m` labels the rows with the requested periods but indexes `regime_history(tp)` with the row number, so the rows hold the first
+regimes, not those of the labelled periods. pydyn writes the regimes of the labelled periods (`pydyn.occbin_filter.regime_table`);
+`replicate_dynare_bugs=True` (or `dynare_indexing=True`, an explicit override that never warns) reproduces Dynare's rows. The warning fires only when a
+requested period's regime differs from the row-number regime.
+
 Other Dynare behaviour that pydyn reproduces on purpose, without a switch (so without a warning), is listed with the module that does it (e.g.
 `pydyn/posterior_moments.py`). One more: the pruned theoretical moments of `stoch_simul` assign into `oo_.gamma_y` cell by cell
 (`disp_th_moments_pruned_state_space.m`), so cells a previous `stoch_simul` left beyond the ones they set survive (`pydyn/results_oo.py`).

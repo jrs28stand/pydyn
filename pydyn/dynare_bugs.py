@@ -98,6 +98,9 @@ _LIST = [
     _b("epilogue-six-decimal-rounding",
        "the epilogue block writes every assigned series back through sprintf('%f'), rounding it to 6 decimals (and reads a lead "
        "of another variable as a lag in the vector case)", "pydyn.epilogue.Epilogue.dynamic(..., dynare_rounding=True)"),
+    _b("occbin-write-regimes-rows",
+       "occbin_write_regimes(periods=...) labels the rows with the periods but fills them with the first regimes (write_regimes_to_xls.m "
+       "indexes regime_history(tp) with the row number)", "pydyn.occbin_filter.regime_table(..., replicate_dynare_bugs=True)"),
 ]
 BUGS = {b.id: b for b in _LIST}
 
