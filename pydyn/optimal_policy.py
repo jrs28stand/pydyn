@@ -641,7 +641,14 @@ def evaluate_planner_objective(model, dr=None, order=None, u=None, histval=None,
         order = int(dr["order"]) if dr is not None and "order" in dr else int(so.get("order", 2))
     if dr is None:
         if discretionary:
+            # Dynare's evaluate_planner_objective reads oo_.dr and solves nothing: the solve here must not move the
+            # starting point that discretionary_policy_1.m keeps for the next solution (persistent Hold)
+            hold = model.__dict__.get("_dp_Hold")
             dr = discretionary_policy(model).dr
+            if hold is None:
+                model.__dict__.pop("_dp_Hold", None)
+            else:
+                model.__dict__["_dp_Hold"] = hold
         elif order == 1:
             from .perturbation import first_order
             dr = first_order(model, loglinear=False).as_dr()
@@ -883,6 +890,18 @@ class DiscretionaryPolicyError(OptimalPolicyError):
 
 
 def _sylvester_doubling(d, g, h, tol, maxit):
+    from . import reflapack as _rl
+    if _rl.exact():                       # SylvesterDoubling of discretionary_policy_engine.m with Octave's operations
+        mt = _rl.mtimes
+        v = d.copy()
+        for _ in range(maxit):
+            vadd = mt(mt(g, v), h)
+            v = v + vadd
+            if _rl.norm1(vadd) <= tol * _rl.norm1(v):
+                break
+            g = mt(g, g)
+            h = mt(h, h)
+        return v
     v = d.copy()
     for _ in range(maxit):
         vadd = g @ v @ h
@@ -935,8 +954,30 @@ def discretionary_policy_engine(AAlag, AA0, AAlead, BB, bigw, instr_id, beta, ma
     F10 = H0[np.ix_(instr_id, endo_augm_id)]
     it = 0
     H1, F1 = H10, F10
+    from . import reflapack as _rl
+    exact = _rl.exact()
+    mt = _rl.mtimes
     with np.errstate(all="ignore"):
-        while True:
+        while exact:                       # the loop below with Octave's operations, in the m-file's association order
+            it += 1
+            WQ = WW + mt(mt(beta * F1.T, Q), F1)
+            P = _sylvester_doubling(WQ, beta * H1.T, H1, tol, maxit)
+            if not np.all(np.isfinite(P)):
+                P = _sylvester_hessenberg_schur(WQ, beta * H1.T, H1)
+                if not np.all(np.isfinite(P)):
+                    return None, None, 2, it
+            D = A00 - mt(A22, H1) - mt(A44, F1)
+            Dinv = _rl.inv(D)
+            A3DPD = mt(mt(mt(A33, Dinv.T, ta=True), P), Dinv)
+            F1 = _rl.mldivide(-(Q + mt(A3DPD, A33)), mt(A3DPD, A11))
+            H1 = mt(Dinv, A11 + mt(A33, F1))
+            dQ = np.abs(np.vstack([H1, F1]) - np.vstack([H10, F10]))
+            NQ = np.nan if np.all(np.isnan(dQ)) else float(np.nanmax(dQ))     # Octave's max skips NaNs
+            rcode = 3 if np.isnan(NQ) else 2 if it > maxit else 1 if NQ < tol else 0
+            if rcode:
+                break
+            H10, F10 = H1, F1
+        while not exact:
             it += 1
             P = _sylvester_doubling(WW + beta * F1.T @ Q @ F1, beta * H1.T, H1, tol, maxit)
             if not np.all(np.isfinite(P)):
@@ -966,8 +1007,12 @@ def discretionary_policy_engine(AAlag, AA0, AAlead, BB, bigw, instr_id, beta, ma
         return None, None, 61, it
     if np.max(np.abs(np.linalg.eigvals(H1))) > qz_criterium:
         return None, None, 62, it
-    F2 = -np.linalg.solve(Q + A3DPD @ A33, A3DPD @ A55)
-    H2 = Dinv @ (A55 + A33 @ F2)
+    if exact:
+        F2 = _rl.mldivide(-(Q + mt(A3DPD, A33)), mt(A3DPD, A55))
+        H2 = mt(Dinv, A55 + mt(A33, F2))
+    else:
+        F2 = -np.linalg.solve(Q + A3DPD @ A33, A3DPD @ A55)
+        H2 = Dinv @ (A55 + A33 @ F2)
     H = np.zeros((endo_nbr + naux, endo_nbr + naux))
     G = np.zeros((endo_nbr + naux, exo_nbr))
     H[np.ix_(endo_augm_id, endo_augm_id)] = H1

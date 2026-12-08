@@ -113,7 +113,12 @@ def lyapunov_symm(a, b, qz_criterium=QZ_CRITERIUM, complex_threshold=1e-15):
 
 
 def disclyap_fast(g, v, tol=1e-16, max_iter=2000):
-    """Doubling algorithm of Dynare's ``disclyap_fast`` MEX file. Returns ``(x, errorflag)``."""
+    """Doubling algorithm of Dynare's ``disclyap_fast`` MEX file. Returns ``(x, errorflag)``.  In Octave mode the MEX file's
+    operations (disclyap_fast.f08): ``Ptmp = A0*P0`` and ``A1 = A0*A0`` by dgemm, ``P1 = P0 + Ptmp*A0'`` by dgemm with beta=1,
+    ``maxval(abs(P1-P0))``, the output ``(P0+P0')/2``."""
+    from . import reflapack as _rl
+    if _rl.exact() and np.size(g) and np.size(v):
+        return _disclyap_fast_f08(np.array(g, float), np.array(v, float), float(tol), int(max_iter))
     P0, A0 = np.array(v, float), np.array(g, float)
     matd, it = 1.0, 1
     with np.errstate(all="ignore"):
@@ -124,6 +129,27 @@ def disclyap_fast(g, v, tol=1e-16, max_iter=2000):
             P0, A0 = P1, A1
             it += 1
     if it == max_iter or np.isnan(matd):
+        return np.full(P0.shape, np.nan), True
+    return (P0 + P0.T) / 2.0, False
+
+
+def _disclyap_fast_f08(G, V, tol, max_iter):
+    from . import reflapack as _rl
+    P0, A0 = V.copy(), G.copy()
+    it = 1
+    with np.errstate(all="ignore"):
+        while True:
+            Ptmp = _rl._dgemm("N", "N", A0, P0)
+            P1 = _rl.dgemm_acc("N", "T", Ptmp, A0, P0)
+            A1 = _rl._dgemm("N", "N", A0, A0)
+            d = np.abs(P1 - P0)
+            # gfortran's maxval skips NaNs (NaN only when all are NaN; -huge of an empty array)
+            matd = float(np.nanmax(d)) if not np.all(np.isnan(d)) else np.nan
+            P0, A0 = P1, A1
+            it += 1
+            if matd <= tol or it == max_iter:
+                break
+    if it == max_iter:
         return np.full(P0.shape, np.nan), True
     return (P0 + P0.T) / 2.0, False
 

@@ -492,7 +492,7 @@ VALUE_OK = {
 #: lyapunov=fixed_point at its default tolerance (1e-10) differs from the doubling algorithm by 1.6e-8 relative in the smoothed
 #: variables (Octave, tests above 1e-8): it was refused until pass rf5, which ports it with its persistent warm start
 #: (pydyn.kalman.lyapunov_symm_fp; moved to honoured below).  doubling and square_root_solver agree with pydyn to 6e-13
-#: (est_conv model, lik_init default) and stay harmless.
+#: (est_conv model, lik_init default); they are now ported too (Octave-exact: disclyap_fast, SLICOT SB03OD), see below.
 _ALWAYS_REFUSED = ()
 for _spec in SPECS.values():
     for _k in _ALWAYS_REFUSED:
@@ -605,7 +605,9 @@ def _promote(statement, keys):
     spec["honoured"] = spec["honoured"] | ks
 
 
-for _k in ("lyapunov_fp", "lyapunov_fixed_point_tol"):      # pydyn.kalman.lyapunov_symm_fp: Dynare's persistent warm start
+for _k in ("lyapunov_fp", "lyapunov_fixed_point_tol",       # pydyn.kalman.lyapunov_symm_fp: Dynare's persistent warm start
+           "lyapunov_db", "lyapunov_doubling_tol",             # pydyn.kalman.lyapunov_solver: disclyap_fast's doubling
+           "lyapunov_srs"):                                     # dlyapchol (SLICOT SB03OD)
     _spec = SPECS["estimation"]
     _spec["harmless"] = _spec["harmless"] - {_k}
     _spec["honoured"] = _spec["honoured"] | {_k}

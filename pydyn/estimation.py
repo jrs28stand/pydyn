@@ -1111,6 +1111,29 @@ def _mh_chain(job):
     return metropolis_hastings(log_post, x0, lp0, chol_prop, lb, ub, eps, u, uniform_stream=uniform_stream)
 
 
+class _persistent_state_kept:
+    """An evaluation of the objective that Dynare does not make must leave the persistent state of Dynare's functions as it
+    was: the previous solution discretionary_policy_1.m starts from (``Hold``) and the fixed point lyapunov_symm.m starts
+    from (``X``, ``method1``)."""
+    _KEYS = ("_dp_Hold", "_lyap_fp")
+
+    def __init__(self, model):
+        self.model = model
+
+    def __enter__(self):
+        import copy
+        d = self.model.__dict__
+        self.saved = {k: copy.deepcopy(d[k]) for k in self._KEYS if k in d}
+        return self
+
+    def __exit__(self, *exc):
+        d = self.model.__dict__
+        for k in self._KEYS:
+            d.pop(k, None)
+        d.update(self.saved)
+        return False
+
+
 def _as_flag(v):
     """A flag as the preprocessor's JSON or options_ holds it (``'true'``, 1, ``[1]``)."""
     if isinstance(v, (list, tuple)):
@@ -1126,7 +1149,7 @@ _DEFAULTS = dict(
     lik_init=1, diffuse_filter=False, kalman_algo=0, fast_kalman_filter=False, conditional_likelihood=False, kalman_tol=1e-10, diffuse_kalman_tol=1e-6,
     riccati_tol=1e-6, qz_criterium=None, qz_zero_threshold=None, prior_trunc=0.0, Harvey_scale_factor=10.0,
     lyapunov_complex_threshold=1e-15, rescale_prediction_error_covariance=False, lyapunov_fp=False,
-    lyapunov_fixed_point_tol=1e-10,
+    lyapunov_fixed_point_tol=1e-10, lyapunov_db=False, lyapunov_doubling_tol=1e-16, lyapunov_srs=False,
     gstep=(1e-2, 1.0), order=1, use_univariate_filters_if_singularity_is_detected=True,
     # posterior mode (Estimation.mode); mode_compute=None means "not given in the .mod file"
     mode_compute=None, mode_file=None, optim=None, additional_optimizer_steps=(), cova_compute=True,
@@ -1437,6 +1460,9 @@ class Estimation:
             raise EstimationError("the mh_tune_jscale and mh_jscale options are incompatible")
         opts["lyapunov_fp"] = _as_flag(opts["lyapunov_fp"])
         opts["lyapunov_fixed_point_tol"] = float(opts["lyapunov_fixed_point_tol"])
+        opts["lyapunov_db"] = _as_flag(opts["lyapunov_db"])
+        opts["lyapunov_srs"] = _as_flag(opts["lyapunov_srs"])
+        opts["lyapunov_doubling_tol"] = float(opts["lyapunov_doubling_tol"])
         self.options = opts
         #: variables listed after the estimation command (used for posterior IRFs)
         self.var_list = next((list(st.get("symbol_list", [])) for st in model.statements
@@ -1936,7 +1962,11 @@ class Estimation:
         depends on (None: all, so only the whole solution can be reused) and those it writes."""
         if self._reuse_plan_ is not False:
             return self._reuse_plan_
-        self._reuse_plan_ = plan = _steady_state_reuse_plan(self.model) if self.steady_state_reuse else None
+        from . import optimal_policy
+        # discretionary_policy_1.m keeps the previous solution (persistent Hold) as the starting point of the next one, so
+        # the solution at given parameters depends on the calls before: every evaluation solves again, as in Dynare
+        reuse = self.steady_state_reuse and not optimal_policy.is_discretionary(self.model)
+        self._reuse_plan_ = plan = _steady_state_reuse_plan(self.model) if reuse else None
         return plan
 
     def state_space(self, theta):
@@ -1971,7 +2001,8 @@ class Estimation:
     def _trend(self, params, nobs):
         if self._trend_expr is None:
             return None
-        coeff = np.array([0.0 if e is None else float(self.model.eval_expr(e, {"params": params}))
+        libm = _rl.exact()                 # compute_trend_coefficients.m: eval(t{i}) with Octave's scalar log/exp
+        coeff = np.array([0.0 if e is None else float(self.model.eval_expr(e, {"params": params}, libm=libm))
                           for e in self._trend_expr])
         first = int(self.options["first_obs"])
         add = np.outer(coeff, np.arange(first, first + nobs))
@@ -2100,7 +2131,7 @@ class Estimation:
         if a0 is not None:
             if o["lik_init"] == 3:
                 raise NotImplementedError("filter_initial_state with the diffuse filter (lik_init=3) is not supported")
-            a = T @ a0[r]                      # dsge_likelihood.m: a = set_Kalman_starting_values(a, ...); a_0_given_tm1 = T*a
+            a = _rl.mtimes(T, a0[r]).ravel() if exact else T @ a0[r]      # dsge_likelihood.m: a = set_Kalman_starting_values(a, ...); a_0_given_tm1 = T*a
         pre = int(o["presample"])
         kw = dict(kalman_tol=o["kalman_tol"], riccati_tol=o["riccati_tol"], presample=pre)
         dkw = dict(kalman_tol=o["kalman_tol"], diffuse_kalman_tol=o["diffuse_kalman_tol"], presample=pre,
@@ -2149,13 +2180,10 @@ class Estimation:
 
         if o["lik_init"] == 1:
             algo = 2 if algo == 2 else 1
-            if o["lyapunov_fp"]:
-                P = kalman.lyapunov_symm_fp(self.model, T, QQ, o["lyapunov_fixed_point_tol"], o["qz_criterium"],
-                                            o["lyapunov_complex_threshold"],
-                                            schur=kalman.lyapunov_symm_octave if exact else None)
-            else:
-                P = (kalman.lyapunov_symm_octave if exact else kalman.lyapunov_symm)(T, QQ, o["qz_criterium"],
-                                                                                    o["lyapunov_complex_threshold"])
+            try:
+                P = kalman.lyapunov_solver(self.model, T, R, Q, o, QQ=QQ)     # lyapunov_solver.m
+            except kalman.LyapunovError as exc:
+                raise EstimationError(str(exc)) from None
         elif o["lik_init"] == 2:
             algo = 2 if algo == 2 else 1
             P = o["Harvey_scale_factor"] * np.eye(mm)
@@ -2205,7 +2233,8 @@ class Estimation:
             out = kalman.kalman_filter(Y[:, dp:], a, P, T, QQ, Hm, z, diffuse_periods=dp, data_index=di,
                                        no_more_missing=nmm, return_lik=True,
                                        steady_tail=self.heteroskedastic_steady_state_gain,
-                                       rescale=bool(o["rescale_prediction_error_covariance"]), **kw)
+                                       rescale=bool(o["rescale_prediction_error_covariance"]),
+                                       zflag=o["lik_init"] == 3, **kw)
             LIK, lik = out
             if np.isinf(LIK):
                 if not o["use_univariate_filters_if_singularity_is_detected"]:
@@ -2224,8 +2253,12 @@ class Estimation:
         if np.isinf(LIK):
             raise _Rejected("the forecast-error covariance is singular (info 50)", 50)
         LIK = LIK + dLIK
-        if np.isnan(LIK) or np.iscomplexobj(LIK):
-            raise _Rejected("the likelihood is NaN or complex (info 45/46)", 45)
+        if np.isnan(LIK):
+            raise _Rejected("the likelihood is NaN (info 45)", 45)
+        if np.iscomplexobj(LIK) and np.imag(LIK) != 0:
+            # log(det(F)) of a negative determinant (kalman.kalman_filter returns the complex sum, as Octave)
+            raise _Rejected("the likelihood is complex (info 46)", 46)
+        LIK = float(np.real(LIK))
         if return_lik:
             if np.ndim(lik) == 2:
                 # dsge_likelihood.m: the univariate filter's lik has one column per observed variable and DLIK = lik(start:end,:)(:),
@@ -2257,6 +2290,8 @@ class Estimation:
             raise EstimationError("With conditional_likelihood the number of innovations must be equal to the number of "
                                   "observed varilables!")
         A = R[z, :]
+        if _rl.exact():
+            return self._conditional_minus_loglik_octave(T, R, Q, z, Y, pre, return_lik)
         sign, logabs = np.linalg.slogdet(A)
         if sign == 0 or not np.isfinite(logabs):
             raise _Rejected("R(Z,:) is singular (info 50)", 50)
@@ -2277,6 +2312,51 @@ class Estimation:
                 u = iQc @ eps
                 llik[t] = const - 0.5 * (u @ u)
         LIK = -float(np.sum(llik))
+        if np.isinf(LIK):
+            raise _Rejected("the likelihood is infinite (info 50)", 50)
+        if np.isnan(LIK):
+            raise _Rejected("the likelihood is NaN (info 45)", 45)
+        return (LIK, -llik) if return_lik else LIK
+
+    @staticmethod
+    def _conditional_minus_loglik_octave(T, R, Q, z, Y, pre, return_lik):
+        """dsge_conditional_likelihood_1.m statement for statement with Octave's operations: ``chol(inv(Q))``,
+        ``[L, U] = lu(R(Z,:))`` (dgetrf; L the row-permuted unit lower factor), ``U\\(L\\Y)`` (``\\`` of the matrix type),
+        products by the reference BLAS, ``dot``, the C library's log, sequential sum and product."""
+        import math
+        from .kalman import _seqsum
+        mt = _rl.mtimes
+        iQc, p_ = _rl.chol(_rl.inv(Q))
+        if p_:
+            raise EstimationError("chol: input matrix must be positive definite")
+        A = np.asarray(R[z, :], float)
+        n = A.shape[0]
+        LU, ipiv, _ = _rl._getrf(A)
+        Lu = np.tril(LU, -1) + np.eye(n)
+        U = np.triu(LU)
+        perm = np.arange(n)
+        for i, pv in enumerate(ipiv[:n]):              # the row interchanges of dgetrf, applied in order
+            j = int(pv) - 1
+            perm[[i, j]] = perm[[j, i]]
+        L = np.empty_like(Lu)
+        L[perm, :] = Lu                                 # L = P' * Lunit
+        rr = Q.shape[0]
+        d = 1.0
+        for v in np.diag(U):
+            d = d * v
+        const = -.5 * rr * math.log(2 * math.pi) - (math.log(abs(d)) if d != 0 else -math.inf) + \
+            _seqsum(_rl.log(np.diag(iQc)))
+        Ytild = _rl.mldivide(U, _rl.mldivide(L, Y))
+        Ttild = _rl.mldivide(U, _rl.mldivide(L, T[z, :]))
+        S = np.zeros((T.shape[0], 1))
+        llik = np.zeros(Y.shape[1])
+        for t in range(Y.shape[1]):
+            eps = Ytild[:, t:t + 1] - mt(Ttild, S)
+            S = mt(T, S) + mt(R, eps)
+            if t >= pre:
+                u = mt(iQc, eps).ravel()
+                llik[t] = const - .5 * _rl._ddot(u, u)
+        LIK = -_seqsum(llik)
         if np.isinf(LIK):
             raise _Rejected("the likelihood is infinite (info 50)", 50)
         if np.isnan(LIK):
@@ -2621,7 +2701,11 @@ class Estimation:
             first = 4
         steps = [first]
         extra = additional_optimizer_steps if additional_optimizer_steps is not None else o["additional_optimizer_steps"]
-        steps += list(np.atleast_1d(extra)) if extra is not None and np.size(extra) else []
+        # dynare_estimation_1.m: with mode_compute=0 the optimisation block is skipped as a whole, so additional_optimizer_steps
+        # (which stay in options_ after an earlier estimation command) are not run
+        first_is_zero = isinstance(first, (int, float, np.integer, np.floating)) and not isinstance(first, bool) and first == 0
+        if not first_is_zero:
+            steps += list(np.atleast_1d(extra)) if extra is not None and np.size(extra) else []
         mode_file = mode_file if mode_file is not None else o["mode_file"]
         opt = _parse_optim(optim if optim is not None else o["optim"])
         if compute_hessian is None:
@@ -2899,7 +2983,9 @@ class Estimation:
                 raise NotImplementedError(
                     f"mode_compute={step} is not implemented: use 2, 3, 4 (csminwel), 5 (newrat), 7, 8, 9 (all ported from "
                     "Dynare/Octave), 1 (fmincon, ported), 10 (simpsa), 101 (solvopt), 0 with mode_file, or method='scipy'")
-        out = ModeResult(x=np.array(x), names=list(self.names), log_posterior=self.log_posterior(x),
+        with _persistent_state_kept(self.model):    # Dynare takes fval from the optimiser: no evaluation that moves state
+            lp_mode = self.log_posterior(x)
+        out = ModeResult(x=np.array(x), names=list(self.names), log_posterior=lp_mode,
                          success=ok, message="; ".join(msgs), nfev=nfev[0])
         if loaded_hessian is not None:
             out.hessian = loaded_hessian

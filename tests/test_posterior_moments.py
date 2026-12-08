@@ -418,3 +418,25 @@ def test_pm3_defects_registry_modes(load):
     np.testing.assert_array_equal(dyn.filtered_k_step_ahead_variances, dyn.filtered_k_step_ahead_mean)
     assert not np.array_equal(fix.filtered_k_step_ahead_variances, fix.filtered_k_step_ahead_mean)
     assert np.all(fix.filtered_k_step_ahead_variances >= 0)
+
+
+@pytest.mark.parametrize("replicate", [False, True])
+def test_cvd_me_nodecomposition(load, replicate):
+    """Dynare bug cvd-me-nodecomposition: with nodecomposition, a conditional decomposition and a measurement error on a listed
+    observed variable, compute_moments_varendo stops with an undefined variable; pydyn computes the decomposition with ME."""
+    est = load("nk", 1)                                   # nk case 1 has measurement errors on its observables
+    th = ref("postmom_nk_1.mat")["pdraws"][:5]
+    m = est.model
+    m._replicate_dynare_bugs = replicate
+    m._dynare_bug_seen = set()
+    try:
+        if replicate:
+            with pytest.warns(pydyn.DynareBugWarning, match="cvd-me-nodecomposition"), \
+                    pytest.raises(RuntimeError, match="observable_name_requested_vars"):
+                pm.posterior_theoretical_moments(est, params=th, steps=[1, 4], nodecomposition=True, density=False)
+        else:
+            with pytest.warns(pydyn.DynareBugWarning, match="cvd-me-nodecomposition"):
+                r = pm.posterior_theoretical_moments(est, params=th, steps=[1, 4], nodecomposition=True, density=False)
+            assert r.variance_decomposition is None and r.conditional_variance_decomposition_me is not None
+    finally:
+        m._replicate_dynare_bugs = False

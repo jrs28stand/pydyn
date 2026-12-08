@@ -23,6 +23,7 @@ singular. Ported from ``kalman_filter.m``, ``kalman_filter_ss.m``,
 from __future__ import annotations
 
 import math
+import warnings
 from collections import OrderedDict
 
 import numpy as np
@@ -32,6 +33,42 @@ from . import octave_la as _ola
 from . import reflapack as _rl
 
 LOG2PI = math.log(2 * math.pi)
+
+
+def _signed_log_det(F, kalman_tol, rescale, iF):
+    """(log |det F|, iF, det F < 0) for a forecast-error covariance whose determinant is negative (``_forecast_error_inverse``
+    gave a NaN log): the determinant is recomputed by the same routine and its absolute value logged."""
+    n = F.shape[0]
+    if n == 1:
+        f = float(F[0, 0])
+        return (_clog(abs(f)), iF, f < 0)
+    d = np.diag(F)
+    if rescale or not (n <= _ola.KMAX and np.all(np.isfinite(F))):
+        sig = np.sqrt(d)
+        Fs = F / np.outer(sig, sig)
+        _, det, _ = _ola.inv_det_rcond(Fs, True, False)
+        return (_log_det_scaled(abs(det), sig), iF, bool(det < 0))
+    rc, det, _ = _ola.inv_det_rcond(F, True, True)
+    if not rc >= kalman_tol:                       # the rescaled branch was taken
+        sig = np.sqrt(d)
+        Fs = F / np.outer(sig, sig)
+        _, det, _ = _ola.inv_det_rcond(Fs, True, False)
+        return (_log_det_scaled(abs(det), sig), iF, bool(det < 0))
+    return (_clog(abs(det)), iF, bool(det < 0))
+
+
+def _complex_lik(LIK, lik, neg, start):
+    """kalman_filter.m sums ``log(det(F))``: for a negative determinant Octave's log is complex (log |det F| + i*pi), so
+    the likelihood is complex and dsge_likelihood.m rejects it with info 46 (NaN would be info 45).  The likelihood is then
+    returned as a complex number (real part with log |det F|, imaginary part pi/2 per such period after the presample);
+    ``lik`` keeps the real parts with NaN where the log is complex."""
+    k = int(np.count_nonzero(neg[start:]))
+    if not np.any(neg):
+        return LIK
+    lik[neg] = np.nan
+    if k == 0:
+        return LIK
+    return complex(LIK, 0.5 * math.pi * k)
 
 
 def _clog(x):
@@ -176,10 +213,15 @@ def lyapunov_symm_fp(owner, a, b, tol=1e-10, qz_criterium=1 - 1e-6, complex_thre
             max_it = 300
         it, evol = 0, 100.0
         at = a.T
+        exact = _rl.exact()
         while evol > tol and it < max_it:
             X_old = X
-            X = a @ X @ at + b
-            evol = float(np.max(np.sum(np.abs(X - X_old), axis=0)))
+            if exact:                               # X = a * X * at + b; max(sum(abs(X - X_old))) with Octave's operations
+                X = _rl.mtimes(_rl.mtimes(a, X), at) + b
+                evol = float(max(_seqsum(c) for c in np.abs(X - X_old).T))
+            else:
+                X = a @ X @ at + b
+                evol = float(np.max(np.sum(np.abs(X - X_old), axis=0)))
             it += 1
         state["X"] = X
         state["last"] = (it, max_it, evol)
@@ -194,14 +236,59 @@ def lyapunov_symm_fp(owner, a, b, tol=1e-10, qz_criterium=1 - 1e-6, complex_thre
     return (schur or lyapunov_symm)(a, b, qz_criterium, complex_threshold)
 
 
-def lyapunov_solver(owner, T, R, Q, o):
-    """``lyapunov_solver.m`` (matrix_solver) for the ``lyapunov_fp`` flag: fixed point with Dynare's persistent state, else the
-    Schur method (``lyapunov_db`` and ``lyapunov_srs`` give the same solution; see ``option_policy``).  ``o`` holds the
-    estimation options (``lyapunov_fp``, ``lyapunov_fixed_point_tol``, ``qz_criterium``, ``lyapunov_complex_threshold``)."""
+def lyapunov_solver(owner, T, R, Q, o, QQ=None):
+    """``lyapunov_solver.m`` (matrix_solver): ``P = T P T' + R Q R'`` by the algorithm the options select, in Dynare's order
+    of precedence: ``lyapunov_fp`` (fixed point with Dynare's persistent state, :func:`lyapunov_symm_fp`), ``lyapunov_db``
+    (the doubling algorithm of the ``disclyap_fast`` MEX file, tolerance ``lyapunov_doubling_tol``; the Schur method when it
+    fails), ``lyapunov_srs`` (the square-root solver: ``R*chol(Q,'lower')``, the control package's ``dlyapchol`` = SLICOT
+    SB03OD, ``P = R_P'*R_P``), else the Schur method (``lyapunov_symm.m``).  In Octave mode every step uses Octave's
+    operations.  ``o`` holds the estimation options; ``owner`` (the Model) keeps the fixed point's persistent state.  ``QQ``:
+    ``R*Q*R'`` when the caller has it (the same product)."""
+    exact = _rl.exact()
+    if QQ is None:
+        QQ = _rl.mtimes(_rl.mtimes(R, Q), R.T) if exact else R @ Q @ R.T
+    qz, thr = o["qz_criterium"], o["lyapunov_complex_threshold"]
+    schur = lyapunov_symm_octave if exact else lyapunov_symm
     if o.get("lyapunov_fp"):
-        return lyapunov_symm_fp(owner, T, R @ Q @ R.T, o.get("lyapunov_fixed_point_tol", 1e-10), o["qz_criterium"],
-                                o["lyapunov_complex_threshold"])
-    return lyapunov_symm(T, R @ Q @ R.T, o["qz_criterium"], o["lyapunov_complex_threshold"])
+        return lyapunov_symm_fp(owner, T, QQ, o.get("lyapunov_fixed_point_tol", 1e-10), qz, thr, schur=schur)
+    if o.get("lyapunov_db"):
+        from .moments import disclyap_fast
+        P, err = disclyap_fast(T, QQ, float(o.get("lyapunov_doubling_tol", 1e-16)))
+        return schur(T, QQ, qz, thr) if err else P
+    if o.get("lyapunov_srs"):
+        return lyapunov_srs(T, R, Q)
+    return schur(T, QQ, qz, thr)
+
+
+class LyapunovError(ValueError):
+    """lyapunov=square_root_solver cannot run (Dynare/Octave would stop with an error)."""
+
+
+def lyapunov_srs(T, R, Q):
+    """lyapunov_solver.m with ``lyapunov_srs``: ``chol_Q = R*chol(Q,'lower'); R_P = dlyapchol(T,chol_Q); P = R_P'*R_P`` (Octave's
+    control package: SLICOT SB03OD).  Raises LyapunovError where Octave errors (Q not positive definite, libslicot missing)."""
+    Q = np.atleast_2d(np.asarray(Q, float))
+    L, info = _rl._potrf_lower(Q) if _rl.available() else (None, 1)
+    if L is None:                                   # no reference LAPACK: numpy's factor (same factor up to rounding)
+        try:
+            L, info = np.linalg.cholesky(Q), 0
+        except np.linalg.LinAlgError:
+            info = 1
+    if info != 0:
+        raise LyapunovError("chol: input matrix must be positive definite (lyapunov=square_root_solver)")
+    L = np.tril(L)
+    exact = _rl.exact()
+    chol_Q = _rl.mtimes(R, L) if exact else np.asarray(R, float) @ L
+    out = _rl.sb03od_discrete(T, chol_Q)
+    if out is None:
+        raise LyapunovError("lyapunov=square_root_solver needs SLICOT's SB03OD (the library libslicot of Octave's control "
+                            "package), which was not found")
+    U, scale, info = out
+    if scale < 1:
+        warnings.warn(f"dlyapchol: solution scaled by {scale:g} to prevent overflow")
+    if info != 0:
+        raise LyapunovError(f"dlyapchol: SB03OD returned info = {info}")
+    return _rl.mtimes(U, U, ta=True, same=True) if exact else U.T @ U
 
 
 def lyapunov_symm_octave(a, b, qz_criterium=1 - 1e-6, complex_threshold=1e-15, return_u=False):
@@ -469,13 +556,21 @@ def compute_Pinf_Pstar(mf, T, R, Q, qz_criterium=1 + 1e-6, restrict_columns=None
     return QT @ Pstar @ QT.T, QT @ Pinf @ QT.T
 
 
-def _forecast_error_inverse(F, kalman_tol, rescale):
+def _forecast_error_inverse(F, kalman_tol, rescale, signed=False):
     """Conditioning tests of kalman_filter.m. Returns (log det F, inverse of F), or None when F
     is treated as singular. ``rescale`` forces the computations on the correlation matrix.
 
     ``rcond``, ``det`` and ``inv`` are those of Octave 8.4 (:mod:`pydyn.octave_la`: LU or Cholesky factorisations of the
     reference LAPACK, in their operation order), applied to the one variable ``F`` as ``kalman_filter.m`` does.  The compiled
-    kernel (``_ckernels/octave_la.c``) gives the same bits."""
+    kernel (``_ckernels/octave_la.c``) gives the same bits.
+
+    ``signed``: return (log |det F|, inverse, det F < 0) instead: Octave's ``log(det(F))`` of a negative determinant is
+    complex (real part log |det F|), which makes the likelihood complex (dsge_likelihood.m: info 46)."""
+    if signed:
+        res = _forecast_error_inverse(F, kalman_tol, rescale)
+        if res is None or not np.isnan(res[0]):
+            return None if res is None else (res[0], res[1], False)
+        return _signed_log_det(F, kalman_tol, rescale, res[1])
     n = F.shape[0]
     if not rescale:
         if n == 1:
@@ -495,7 +590,14 @@ def _forecast_error_inverse(F, kalman_tol, rescale):
     rc, det, iFs = _ola.inv_det_rcond(Fs, True, False)
     if iFs is None or not rc >= kalman_tol:
         return None
-    return np.log(det) + 2 * np.sum(np.log(sig)), iFs / ss
+    return _log_det_scaled(det, sig), iFs / ss
+
+
+def _log_det_scaled(det, sig):
+    """kalman_filter.m: ``log(det(F./(sig*sig')))+2*sum(log(sig))`` (Octave mode: the C library's log, a sequential sum)."""
+    if _rl.exact():
+        return _clog(det) + 2 * _seqsum(_rl.log(sig))
+    return np.log(det) + 2 * np.sum(np.log(sig))
 
 
 def _constant_tail(QQv, smpl):
@@ -526,7 +628,7 @@ def _mm_octave(A, B):
 
 def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol=1e-10, riccati_tol=1e-6, presample=0,
                   rescale=False, diffuse_periods=0, data_index=None, no_more_missing=0,
-                  return_lik=False, steady_tail=False):
+                  return_lik=False, steady_tail=False, zflag=False):
     """Standard Kalman filter with a switch to the steady-state gain (``kalman_filter.m`` and
     ``missing_observations_kalman_filter.m``).
 
@@ -546,7 +648,11 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol=1e-10, riccati_tol=1e-6, pres
     qvec = np.ndim(QQ) == 3
     steady_from = _constant_tail(QQ, smpl) if (qvec and steady_tail) else (smpl if qvec else 0)
     octave = _rl.exact()                          # products in the reference BLAS order (Octave's)
-    if not rescale and _ckernel.lib() is not None:
+    # zflag: the filter gets the selection matrix Z (dsge_likelihood.m sets Zflag after the diffuse initialisation), so the
+    # covariance update K*Z*P sums over the states in their order, not over the observations in theirs: the same products,
+    # accumulated in another order when the observed states are not in increasing order (Octave mode only)
+    zorder = octave and zflag and np.any(np.diff(np.asarray(z, int)) < 0)
+    if not rescale and _ckernel.lib() is not None and not zorder:
         # compiled recursion, bit for bit with the loop below; the logs (the C library's, as Octave) are taken here
         status, det, q, kk, ts = _ckernel.kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol,
                                                         data_index, no_more_missing, steady_from, octave=octave)
@@ -555,13 +661,19 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol=1e-10, riccati_tol=1e-6, pres
         if status == 0:
             lik = np.zeros(smpl)
             on = np.flatnonzero(kk[:ts])
+            dets = np.where(det < 0, -det, det)          # log(det(F)) of a negative determinant: complex in Octave
             with np.errstate(invalid="ignore", divide="ignore"):
-                lik[on] = _rl.log(det[on]) + q[on] + kk[on] * LOG2PI
+                lik[on] = _rl.log(dets[on]) + q[on] + kk[on] * LOG2PI
                 lik[:ts] *= 0.5
                 if ts < smpl:
-                    lik[ts:] = 0.5 * (q[ts:] + _clog(det[ts - 1]) + pp * LOG2PI)
+                    lik[ts:] = 0.5 * (q[ts:] + _clog(dets[ts - 1]) + pp * LOG2PI)
             start = presample - diffuse_periods if presample > diffuse_periods else 0
             LIK = _seqsum(lik[start:])
+            neg = np.zeros(smpl, bool)
+            neg[on] = det[on] < 0
+            if ts < smpl and det[ts - 1] < 0:
+                neg[ts:] = True
+            LIK = _complex_lik(LIK, lik, neg, start)
             return (LIK, lik) if return_lik else LIK
     Tt = T.T
     mm = _mm_octave if octave else _mm_numpy
@@ -574,6 +686,8 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol=1e-10, riccati_tol=1e-6, pres
     if missing:
         P = np.tril(P) + np.tril(P, -1).T
     K = iF = log_dF = None
+    neg_dF = False
+    negs = np.zeros(smpl, bool)
     zz = np.ix_(z, z)
     while notsteady and t < smpl:
         if qvec:
@@ -592,14 +706,19 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol=1e-10, riccati_tol=1e-6, pres
             zt = z
             v = Y[:, t] - a[zt]
             F = P[zz] + H
-        res = _forecast_error_inverse(F, kalman_tol, rescale)
+        res = _forecast_error_inverse(F, kalman_tol, rescale, signed=True)
         if res is None:
             return (np.inf, lik) if return_lik else np.inf
         F_singular = False
-        log_dF, iF = res
+        log_dF, iF, neg_dF = res
+        negs[t] = neg_dF
         lik[t] = log_dF + mm(mm(v, iF), v) + len(zt) * LOG2PI
         K = mm(P[:, zt], iF)
-        P = mm(mm(T, P - mm(K, P[zt, :])), Tt) + QQ
+        if zorder:                                # (K*Z)*P: the observed states in increasing order
+            o_ = np.argsort(zt, kind="stable")
+            P = mm(mm(T, P - mm(K[:, o_], P[zt[o_], :])), Tt) + QQ
+        else:
+            P = mm(mm(T, P - mm(K, P[zt, :])), Tt) + QQ
         a = mm(T, a + mm(K, v))
         if (not missing or t >= no_more_missing) and t >= steady_from:
             notsteady = np.max(np.abs(K.ravel() - oldK)) > riccati_tol
@@ -614,8 +733,10 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol=1e-10, riccati_tol=1e-6, pres
             lik[s] = mm(mm(v, iF), v)
             a = mm(T, a + mm(K, v))
         lik[t:] = 0.5 * (lik[t:] + log_dF + pp * LOG2PI)
+        negs[t:] = neg_dF
     start = presample - diffuse_periods if presample > diffuse_periods else 0
     LIK = _seqsum(lik[start:])
+    LIK = _complex_lik(LIK, lik, negs, start)
     return (LIK, lik) if return_lik else LIK
 
 
@@ -866,6 +987,9 @@ def univariate_kalman_filter_d(Y, a, Pinf, Pstar, T, QQ, Hdiag, Z, kalman_tol=1e
     the observed variables). With ``lik_matrix`` it is Dynare's second output, ``llik``: one column per *variable* (the density
     of observation ``Y[i, t]`` is in column ``i``, where the univariate filter after the diffuse stage puts the j-th observed
     variable of a period in column j), halved, ``s`` rows."""
+    if _rl.exact():
+        return _univariate_kalman_filter_d_octave(Y, a, Pinf, Pstar, T, QQ, Hdiag, Z, kalman_tol, diffuse_kalman_tol, presample,
+                                                  data_index, lik_matrix)
     pp, smpl = Y.shape
     Tt = T.T
     dlik = np.zeros(smpl)
@@ -916,6 +1040,61 @@ def univariate_kalman_filter_d(Y, a, Pinf, Pstar, T, QQ, Hdiag, Z, kalman_tol=1e
         return np.nan, dlik, a, Pstar
     dlik = 0.5 * dlik[:s]
     return float(np.sum(dlik[presample:])), (0.5 * llik[:s] if lik_matrix else dlik), a, Pstar
+
+
+def _univariate_kalman_filter_d_octave(Y, a, Pinf, Pstar, T, QQ, Hdiag, Z, kalman_tol, diffuse_kalman_tol, presample, data_index,
+                                       lik_matrix):
+    """univariate_kalman_filter_d.m statement for statement with Octave's operations (reference BLAS products in the m-file's
+    association order, ``rank`` by ``dgesvd``, the C library's log, sequential sums)."""
+    mt = _rl.mtimes
+    pp, smpl = Y.shape
+    a = np.asarray(a, float).reshape(-1, 1)
+    Pinf, Pstar, T, Z = (np.asarray(x, float) for x in (Pinf, Pstar, T, Z))
+    dlik = np.zeros(smpl)
+    llik = np.zeros((smpl, pp))
+    full = np.arange(pp)
+    new_rank = _rl.rank(Pinf, diffuse_kalman_tol)
+    t = s = 0
+    qvec = np.ndim(QQ) == 3
+    QQv = QQ
+    while new_rank and t < smpl:
+        s = t + 1
+        if qvec:
+            QQ = QQv[:, :, t + 1]
+        d = full if data_index is None else data_index[t]
+        for di in d:
+            Zi = Z[di:di + 1, :]                                   # 1 x m
+            err = float(Y[di, t] - mt(Zi, a)[0, 0])
+            Fstar = float(mt(mt(Zi, Pstar), Zi, tb=True)[0, 0]) + Hdiag[di]
+            Finf = float(mt(mt(Zi, Pinf), Zi, tb=True)[0, 0])
+            Kstar = mt(Pstar, Zi, tb=True)                          # m x 1
+            if Finf > diffuse_kalman_tol and new_rank:
+                Kinf = mt(Pinf, Zi, tb=True)
+                Kinf_Finf = Kinf / Finf
+                a = a + Kinf_Finf * err
+                Pstar = (Pstar + mt(Kinf, Kinf_Finf.T * (Fstar / Finf)) - mt(Kstar, Kinf_Finf, tb=True)
+                         - mt(Kinf_Finf, Kstar, tb=True))
+                Pinf = Pinf - mt(Kinf, Kinf_Finf, tb=True)
+                llik[t, di] = _clog(Finf) + LOG2PI
+                dlik[t] = dlik[t] + llik[t, di]
+            elif Fstar > kalman_tol:
+                llik[t, di] = _clog(Fstar) + (err * err / Fstar) + LOG2PI
+                dlik[t] = dlik[t] + llik[t, di]
+                a = a + Kstar * (err / Fstar)
+                Pstar = Pstar - mt(Kstar, Kstar.T / Fstar)
+            elif Fstar < 0 or Finf < 0:
+                return np.nan, dlik[:s], a.ravel(), Pstar
+        a = mt(T, a)
+        Pstar = mt(mt(T, Pstar), T, tb=True) + QQ
+        Pinf = mt(mt(T, Pinf), T, tb=True)
+        if new_rank:
+            new_rank = _rl.rank(mt(mt(Z, Pinf), Z, tb=True), diffuse_kalman_tol)
+        t += 1
+    if t >= smpl:
+        return np.nan, dlik, a.ravel(), Pstar
+    dlik = 0.5 * dlik[:s]
+    llik = 0.5 * llik[:s]
+    return _seqsum(dlik[presample:]), (llik if lik_matrix else dlik), a.ravel(), Pstar
 
 
 def kalman_smoother(Y, a, P, T, R, Q, H, z, data_index=None):

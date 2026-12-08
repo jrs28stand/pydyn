@@ -50,5 +50,33 @@
  "optimizers/fs2000_3": {
   "class": "pydyn: analytic score in numpy's operation order (accepted)",
   "note": "traced (8 Dec): the objective is bit-equal to Octave's; the analytic gradient differs from the first call by up to 5e-15 relative because the parameter derivatives (get_perturbation_params_derivs.m, the Kalman score) are computed in numpy's operation order, not Octave's (fs2000_3: DT/DOm differ in 161 and 249 of 324 entries). Arithmetic, not logic; accepted by Jacob (8 Dec) rather than an Octave-exact port of the ~1,600-line derivatives code"
+ },
+ "optimizers/fs2000_101": {
+  "class": "pydyn: analytic score in numpy's operation order (accepted)",
+  "note": "traced (8 Dec): the first estimation's 1804 calls are bit-equal to Octave's; in the second, the analytic gradient at Octave's points differs by up to 1.5e-14 of its largest element (parameter derivatives in numpy's operation order) - the class Jacob accepted on 8 Dec"
+ },
+ "optimal_policy/Ramsey/Ramsey_Example_estimation": {
+  "class": "Octave's sparse LU/QR last bits (accepted)",
+  "note": "traced (8 Dec): only the 11 Ramsey multipliers differ; Octave solves -A\\y with a sparse tall A through SuiteSparseQR, pydyn with LAPACK gelsy - the class Jacob accepted on 8 Dec"
+ },
+ "estimation/slice/fs2000_slice_use_prior": {
+  "class": "pydyn: prior quantiles not yet Octave's (open)",
+  "note": "traced (8 Dec): the truncated prior bounds use the statistics package's gaminv/betainv/norminv in Octave and scipy's quantiles in pydyn (betainv(1e-10,2.5,3.5) differs by 2.3e-8); needs ports of gammaincinv, betaincinv and erfcinv"
+ },
+ "estimation/fs2000_init_from_previous": {
+  "class": "pydyn: prior quantiles not yet Octave's (open)",
+  "note": "traced (8 Dec): the truncated prior bounds use the statistics package's gaminv/betainv/norminv in Octave and scipy's quantiles in pydyn (betainv(1e-10,2.5,3.5) differs by 2.3e-8); needs ports of gammaincinv, betaincinv and erfcinv"
+ },
+ "dsge-var/dsgevar_forward_calibrated_lambda": {
+  "class": "pydyn: DSGE-VAR smoother sample (open)",
+  "note": "traced (8 Dec): optimiser, Hessian (1492 calls), mode and chain bit-equal to Octave; 55 smoother rows, compared since the skipped rows were fixed, differ because Dynare smooths over 94 periods (the dataset extended by dsge_varlag) and pydyn over 90"
+ },
+ "dsge-var/dsgevar_forward_estimated_lambda": {
+  "class": "pydyn: DSGE-VAR smoother sample (open)",
+  "note": "traced (8 Dec): optimiser, Hessian (1492 calls), mode and chain bit-equal to Octave; 55 smoother rows, compared since the skipped rows were fixed, differ because Dynare smooths over 94 periods (the dataset extended by dsge_varlag) and pydyn over 90"
+ },
+ "discretionary_policy/dennis_1_estim": {
+  "class": "pydyn: not yet traced (open)",
+  "note": "8 Dec: all 2202 calls (newrat, Hessian, 2000 MH draws) bit-equal to Octave; 93 posterior-statistics rows differ (1e-10 to 4e-5); the re-solve sequence after the chain differs in length (6228 Octave vs 6216 pydyn); cause not proven"
  }
 }

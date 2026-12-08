@@ -87,6 +87,10 @@ _LIST = [
     _b("prior-moments-no-saved-dr",
        "compute_moments_varendo('prior') stops when the decision rules of the prior draws were not saved (size * prior_mc > "
        "MaximumNumberOfMegaBytes): pdraws is then a numeric matrix indexed as a cell"),
+    _b("cvd-me-nodecomposition",
+       "compute_moments_varendo with nodecomposition, conditional_variance_decomposition and a measurement error on a listed "
+       "observed variable stops with an undefined variable: observable_name_requested_vars is defined only inside the "
+       "unconditional decomposition's branch"),
     _b("mh-posterior-mean-variance",
        "GetPosteriorMeanVariance: a Metropolis file whose kept part is one draw adds a scalar to every element of the posterior mean"),
     _b("mh-recover-function-evals",
