@@ -85,11 +85,11 @@ STACKED = os.environ.get("PYDYN_PF_STACKED", "vector")
 #: periods. Environment variable PYDYN_PF_LU (NATURAL, COLAMD, MMD_AT_PLUS_A).
 LU_ORDERING = os.environ.get("PYDYN_PF_LU", "NATURAL")
 
-#: pydyn's default tolerance on the residuals when neither the .mod file nor the caller gives
-#: ``tolf`` (Dynare's default is 1e-5)
-DEFAULT_TOLF = 1e-9
 #: Dynare's own default of options_.dynatol.f
 DYNARE_PF_TOLF = 1e-5
+#: the default tolerance on the residuals when neither the .mod file nor the caller gives ``tolf``: Dynare's (Jacob, 8 Dec: pydyn
+#: used a stricter 1e-9 until then; set ``tolf`` for more accurate paths)
+DEFAULT_TOLF = DYNARE_PF_TOLF
 
 
 class PerfectForesightError(Exception):
@@ -255,10 +255,8 @@ def _resolve_options(model, pfwee, kw):
     o["simul.homotopy_exclude_varexo"] = [excl] if isinstance(excl, str) else list(excl or [])
     from . import bytecode as _bc
     o["_bytecode"] = _bc.uses_bytecode(model)
-    # a model with the bytecode option runs Dynare's bytecode MEX file, which stops at Dynare's own default dynatol.f (1e-5)
-    o["_tolf_default"] = o["dynatol.f"] is None and not o["_bytecode"]   # pydyn's own default: see _sim1 (rounding floor of large-scale models)
     if o["dynatol.f"] is None:
-        o["dynatol.f"] = DYNARE_PF_TOLF if o["_bytecode"] else DEFAULT_TOLF
+        o["dynatol.f"] = DEFAULT_TOLF                                   # Dynare's default, with or without bytecode
     o["dynatol.f"], o["dynatol.x"], o["simul.maxit"] = float(o["dynatol.f"]), float(o["dynatol.x"]), int(o["simul.maxit"])
     for k in ("simul.homotopy_initial_step_size", "simul.homotopy_min_step_size", "simul.homotopy_max_completion_share"):
         o[k] = float(o[k])
@@ -1413,23 +1411,13 @@ def _sim1(model, problem, endo, exo, periods, o, log, cp=None):
                 dy = -np.asarray(mdy).reshape(T, n)
             else:
                 dy = -_newton_solve(A, res).reshape(T, n)
-            if o.get("_tolf_default") and err < DYNARE_PF_TOLF and np.all(np.isfinite(dy)) \
-                    and np.max(np.abs(dy)) <= 1e-14 * max(1.0, np.max(np.abs(Y))):
-                # pydyn's default tolf (1e-9) is stricter than Dynare's (1e-5), but the residuals of a model whose variables
-                # are of order 1e7-1e8 (e.g. the late steps of a homotopy towards a large permanent shock) cannot fall below
-                # about 1e-16 * |y|: the Newton step is then rounding noise (<= 1e-14 relative). Accept it, as Dynare would
-                # (err < 1e-5), instead of failing at a precision the arithmetic cannot deliver.
-                log(f"Iter: {it},\t the residual has reached the rounding floor of the variables' scale (err. = {err:g} < "
-                    f"Dynare's tolf {DYNARE_PF_TOLF:g}, Newton step <= 1e-14 relative)")
-                converged = True
-            else:
-                Y = Y + dy
-                if cp is not None:
-                    for p in range(T):
-                        ex, en = cp[p]["exogenize_id"], cp[p]["endogenize_id"]
-                        if en:
-                            Y[p, ex] = cp[p]["values"]
-                            X[p, en] = X[p, en] + dy[p, ex]
+            Y = Y + dy
+            if cp is not None:
+                for p in range(T):
+                    ex, en = cp[p]["exogenize_id"], cp[p]["endogenize_id"]
+                    if en:
+                        Y[p, ex] = cp[p]["values"]
+                        X[p, en] = X[p, en] + dy[p, ex]
         it += 1
     endo[lag:lag + T] = Y
     if o["endogenous_terminal_period"]:
@@ -2489,7 +2477,7 @@ def perfect_foresight(model, periods=None, params=None, exo=None, y_init=None, y
 
     ``periods``, ``params``; ``exo`` (full path, ``maximum_lag + periods + maximum_lead`` rows),
     ``y_init`` / ``y_term`` (initial and terminal conditions), ``guess`` (``periods`` rows);
-    ``tol`` or ``tolf`` (default: the file's ``tolf``, else 1e-9; Dynare's own default is 1e-5),
+    ``tol`` or ``tolf`` (default: the file's ``tolf``, else Dynare's 1e-5),
     ``maxit``, ``tolx``, ``no_homotopy``, ``homotopy_initial_step_size``, ``homotopy_min_step_size``,
     ``homotopy_step_size_increase_success_count``, ``homotopy_max_completion_share``,
     ``homotopy_linearization_fallback``, ``homotopy_marginal_linearization_fallback``,

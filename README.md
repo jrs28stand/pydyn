@@ -696,8 +696,8 @@ of `korder/mex_capi.cc`, and links SuiteSparse's UMFPACK (`libumfpack`, `umfpack
 | `print_bytecode_static_model`, `print_bytecode_dynamic_model` | the MEX file's own listing |
 
 `markowitz`, `minimal_solving_periods` (`perfect_foresight_solver`), `markowitz` (`steady`, `check`, `options_.markowitz`) and
-`steady_markowitz` are passed to the MEX file; `dynatol.f` defaults to Dynare's 1e-5 for these models (pydyn's own default of 1e-9
-applies only without `bytecode`).
+`steady_markowitz` are passed to the MEX file. `dynatol.f` defaults to Dynare's 1e-5 for every perfect-foresight model (since 8 Dec;
+pydyn's earlier default was a stricter 1e-9: set `tolf` for more accurate paths).
 
 Checked against Dynare 7.2 under Octave 8.4 (fixtures in `tests/data`, `tests/test_lbj_block.py`, `tests/test_bytecode.py`; paths equal
 bit for bit in Octave mode, `PYDYN_OCTAVE_EXACT=1`):
