@@ -113,3 +113,4 @@ old bounds the gate is bit-identical: the test now uses them, the quantiles are 
 6. 5c55d0f Estimation: `ispd` with Octave's chol; finite objective above 1e12 not refused.
 7. d75b515 Tests.
 8. a5c235f Estimation: partial `mode_file` match (check_mode_file.m) with `mode_compute` > 0.
+9. c24b5a8 / later: this report; the two tests updated for the intended changes.
