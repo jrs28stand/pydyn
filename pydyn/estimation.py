@@ -2950,6 +2950,29 @@ class Estimation:
             with np.errstate(all="ignore"):
                 invc = np.linalg.inv(hh / S) / S
             mode.inv_hessian_complex = invc
+        else:
+            # dynare_estimation_1.m computes invhess = inv(hh./(hsd*hsd'))./(hsd*hsd') whatever hh is: with a non-finite Hessian
+            # (a step of hessian.m left the domain) Octave's inv gives NaN (or Inf for a singular matrix), which becomes
+            # oo_.posterior.optimization.Variance and the standard deviations at the mode; kept apart, as above
+            hh = np.asarray(mode.hessian, float)
+            d = np.diag(hh)
+            with np.errstate(all="ignore"), warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                if np.all(~(d < 0)):
+                    hsd = np.sqrt(d)
+                    S = np.outer(hsd, hsd)
+                    try:
+                        invc = (_rl.inv(hh / S) if _rl.exact() else np.linalg.inv(hh / S)) / S
+                    except np.linalg.LinAlgError:
+                        invc = np.full(hh.shape, np.inf)
+                else:
+                    hsd = np.sqrt(d.astype(complex))
+                    S = np.outer(hsd, hsd.conj())
+                    try:
+                        invc = np.linalg.inv(hh / S) / S
+                    except np.linalg.LinAlgError:
+                        invc = np.full(hh.shape, np.inf)
+            mode.inv_hessian_complex = invc
         return mode
 
     def dynare_names(self):

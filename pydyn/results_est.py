@@ -1275,8 +1275,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         invc = getattr(mode, "inv_hessian_complex", None)
         if mode.inv_hessian is not None:
             opt["Variance"] = R.mat(mode.inv_hessian)
-        elif invc is not None:                           # indefinite Hessian: Dynare's complex inverse
-            opt["Variance"] = np.asarray(invc, complex)
+        elif invc is not None:                           # indefinite or non-finite Hessian: Dynare's inverse (complex or NaN)
+            opt["Variance"] = np.asarray(invc, complex) if np.iscomplexobj(invc) else R.mat(invc)
         else:
             opt["Variance"] = np.zeros((0, 0))
         opt["log_density"] = np.zeros((0, 0)) if no_density else _F(float(mode.log_posterior))   # no fval from a mode file
