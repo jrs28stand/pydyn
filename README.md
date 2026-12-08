@@ -741,8 +741,7 @@ not seen while the MEX file runs (`OCTAVE_QUIT` is empty).
 
 `linear_approximation` needs 0 or 7, `endogenous_terminal_period` needs 0, controlled paths need 0, 1, 2, 3, 6, 7, 8, 9 or 10, as in
 `perfect_foresight_solver_core.m`; `check_jacobian_singularity` follows `sim1.m` (compatible with 0, 2, 3, 8, 9, 10 only). The default
-`dynatol.f` stays pydyn's 1e-9 for every value (Dynare's is 1e-5; only `bytecode` models take 1e-5), so a run that sets no `tolf` stops
-on a tighter residual than Dynare's; the Octave fixtures use an explicit `tolf=1e-5`. Evidence: `docs/reports/2026-12-08-stack-solve-algo.md`.
+`dynatol.f` is Dynare's 1e-5 for every value (since 8 Dec). Evidence: `docs/reports/2026-12-08-stack-solve-algo.md`.
 
 ## The C++ k-order library
 
