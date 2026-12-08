@@ -108,5 +108,13 @@ def qvec(Q, Qvalue, Qscale):
 
 
 def rqr(R, Qv):
-    """``R Q_t R'`` for every slice, (n_states, n_states, nobs + 1)."""
+    """``R Q_t R'`` for every slice, (n_states, n_states, nobs + 1).  In Octave mode each slice is kalman_filter.m's
+    ``R*Qvec(:,:,t+1)*transpose(R)`` with Octave's products."""
+    from . import reflapack as _rl
+    if _rl.exact():
+        R = np.asarray(R, float)
+        out = np.empty((R.shape[0], R.shape[0], Qv.shape[2]))
+        for t in range(Qv.shape[2]):
+            out[:, :, t] = _rl.mtimes(_rl.mtimes(R, Qv[:, :, t]), R.T)
+        return out
     return np.einsum("ij,jkt,lk->ilt", R, Qv, R)
