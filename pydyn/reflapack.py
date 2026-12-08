@@ -534,10 +534,13 @@ def mldivide(A, B, trans=False, typ=None):
     anorm = norm1(A)
     if t == "hermitian":
         L, info = _potrf_lower(A)
+        rc = _pocon_lower(L, anorm) if info == 0 else 0.0
+        if info == 0 and (rc + 1.0 == 1.0 or np.isnan(rc)):
+            # Matrix::fsolve: a Cholesky factor whose condition estimate is negligible marks the matrix as unsymmetric and the
+            # solve goes on with LU (checked against Octave 8.4 on newrat's near-singular outer-product Hessian of algoH1)
+            _warn_singular(rc)
+            info = -2
         if info == 0:
-            rc = _pocon_lower(L, anorm)
-            if rc + 1.0 == 1.0 or np.isnan(rc):
-                _warn_singular(rc)
             X = _f(B)
             inf2 = _c_int(0)
             lap.dpotrs_(_ch("L"), _i(n), _i(nrhs), _ptr(L), _i(max(1, n)), _ptr(X), _i(max(1, n)), ctypes.byref(inf2), _ONE)

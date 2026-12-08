@@ -335,7 +335,33 @@ def mr_hessian(x, fcn, penalty, hflag, htol0, hess_info, bounds, prior_std):
             hh_mat = gga.T @ gga
             hh_mat0 = ggh.T @ ggh
             ihh = A.T @ _mldivide(hh_mat, A)
-        if hflag > 0 and np.min(np.linalg.eigvals(hessian_mat.reshape(n, n, order="F")).real) > 0:
+        if hflag > 0 and _exact() and np.min(np.linalg.eigvals(hessian_mat.reshape(n, n, order="F")).real) > 0:
+            # the m-file's statements with Octave's operations: A = diag(2*h1) is a diagonal-matrix object (products with it
+            # scale rows/columns, inv is the reciprocal), min ignores NaN, log10 and 10^x are the C library's, and
+            # inv_A'/igg is mrdivide, (igg' \ inv_A')'
+            import math
+            from . import reflapack as _rl
+            hh = hessian_mat.reshape(n, n, order="F")
+            a2 = 2 * h1
+            hh0 = (a2[:, None] * hh) * a2[None, :]
+            sd0 = np.sqrt(np.diag(hh0))
+            sd = np.sqrt(np.diag(hh_mat))
+            hh_mat = hh_mat / np.outer(sd, sd) * np.outer(sd0, sd0)
+            ihh = a2[:, None] * _mldivide(hh_mat, A)
+            sd = np.sqrt(np.diag(ihh))
+            sdh = np.sqrt(1 / np.diag(hh))
+            ps = np.asarray(prior_std, float)
+            sd0 = np.array(sd0, float)
+            for j in range(len(sd)):
+                pj, sj = float(ps[j]), float(sd[j])
+                m_ = sj if pj != pj else (pj if sj != sj else min(pj, sj))           # Octave's min ignores NaN
+                lg = (math.log10(m_) if m_ > 0 else float(np.log10(m_))) + (math.log10(sdh[j]) if sdh[j] > 0 else float(np.log10(sdh[j])))
+                sd0[j] = 10.0 ** (0.5 * lg)
+            inv_a = 1.0 / a2
+            ihh = ihh / np.outer(sd, sd) * np.outer(sd0, sd0)
+            igg = (inv_a[:, None] * ihh) * inv_a[None, :]
+            hh_mat0 = _rl.mldivide(igg, np.diag(inv_a), trans=True).T * inv_a[None, :]     # xdiv: igg.solve(.., blas_trans)
+        elif hflag > 0 and np.min(np.linalg.eigvals(hessian_mat.reshape(n, n, order="F")).real) > 0:
             hh = hessian_mat.reshape(n, n, order="F")
             hh0 = A @ hh @ A.T
             sd0 = np.sqrt(np.diag(hh0))
