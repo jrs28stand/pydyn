@@ -66,7 +66,7 @@ from scipy.sparse.linalg import splu
 from . import options as _opt
 from . import dates as _dates
 from .expr import NAMESPACE
-from .steady import (DYNARE_SOLVE_ALGO, DYNARE_TOLF, PORTED_SOLVE_ALGOS, dynare_solve, fill_auxiliary,
+from .steady import (static_residuals, DYNARE_SOLVE_ALGO, DYNARE_TOLF, PORTED_SOLVE_ALGOS, dynare_solve, fill_auxiliary,
                      steady_state)
 
 #: "vector": residuals and Jacobian of all periods in one vectorised numpy evaluation, assembled
@@ -2024,7 +2024,7 @@ class _Sim:
             tol = DYNARE_TOLF if o["simul.steady_tolf"] is None else float(o["simul.steady_tolf"])
             for j in range(lag + periods, rows):
                 with np.errstate(all="ignore"):
-                    r = _norm_inf(m.static_resid(self.endo[j], self.exo[j], self.params))
+                    r = _norm_inf(static_residuals(m, self.endo[j], self.exo[j], self.params))
                 if not r <= tol:
                     recompute = False
                     break

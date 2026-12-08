@@ -579,7 +579,11 @@ def first_order(model, ys=None, params=None, qz_criterium=None, loglinear=None, 
             raise LoglinearError("The loglinearization of the model cannot be performed, because the steady "
                                  f"state is not strictly positive: {', '.join(bad)}")
     n = model.n_endo
-    J = model.dynamic_jac(np.tile(ys, 3), model.exo_steady(), params, ys)
+    from . import bytecode as _bc
+    if _bc.uses_bytecode(model):         # stochastic_solvers.m, order 1, options_.bytecode: the bytecode MEX file's Jacobian
+        J = _bc.dynamic_jacobian(model, ys, params, model.exo_steady())
+    else:
+        J = model.dynamic_jac(np.tile(ys, 3), model.exo_steady(), params, ys)
     fm, f0, fp, fu = J[:, :n], J[:, n:2 * n], J[:, 2 * n:3 * n], J[:, 3 * n:]
     order_var, state_var, _ = dr_ordering(model.lead_lag_incidence)
     try:

@@ -191,6 +191,8 @@ def _call(model, nlhs, args, printed_to=None, preprocessor=None):
     try:
         return _korder.mex_call("bytecode", nlhs, *args, printed_to=printed_to)
     except _korder.MexError as e:
+        if "is not available outside MATLAB/Octave" in str(e):          # a callback into MATLAB: refused, not a failed solve
+            raise BytecodeError(f"{e}; pydyn does not substitute another solver or function for it") from None
         raise BytecodeFailure(str(e)) from None
 
 
@@ -375,3 +377,38 @@ def print_model(model, kind, ss, exo, params, preprocessor=None):
         _call(model, 0, args)
     except BytecodeFailure as e:
         raise BytecodeError(f"bytecode print failed: {e}") from None
+
+
+def dynamic_jacobian(model, ys, params, exo, preprocessor=None):
+    """The first-order Jacobian of stochastic_solvers.m (and model_diagnostics.m) for ``options_.bytecode``:
+    ``bytecode('dynamic', 'evaluate', M_, options_, z, exo_simul, M_.params, dr.ys, 1)`` at the steady state, its ``g1`` (the
+    columns in the order of the lead-lag incidence), ``g1_x`` and ``g1_xd`` placed into the columns [y(-1), y, y(+1), exogenous,
+    deterministic exogenous] as Dynare's MATLAB code does (including its ``M_.endo_nbr`` offset of the lead columns).  Returns the
+    dense ``endo_nbr x (3 endo_nbr + exo_nbr)`` matrix pydyn's own Jacobian has (the deterministic-exogenous columns are left
+    out)."""
+    require()
+    fname = model_dir(model, preprocessor)
+    n, info = model.n_endo, model.info
+    klen = int(info["maximum_lag"]) + int(info["maximum_lead"]) + 1
+    ys = np.asarray(ys, float).reshape(-1, 1)
+    exo = np.asarray(exo, float).reshape(1, -1)
+    o = _options(stack_solve_algo=0, solve_algo=4, tolf=1e-5, maxit=50, markowitz=DEFAULT_MARKOWITZ,
+                 minimal_solving_periods=DEFAULT_MINIMAL_SOLVING_PERIODS, verbosity=0)
+    try:
+        out = _call(model, 2, ["dynamic", "evaluate", _M(model, fname), o, np.tile(ys, (1, klen)), np.tile(exo, (klen, 1)),
+                               np.asarray(params, float).reshape(-1, 1), ys, 1.0])
+    except BytecodeFailure as e:
+        raise BytecodeError(f"bytecode evaluate failed: {e}") from None
+    loc = out[1][0] if isinstance(out[1], list) else out[1]
+    lli = np.asarray(model.lead_lag_incidence)
+    nspred, nsfwrd = int((lli[:, 0] > 0).sum()), int((lli[:, 2] > 0).sum())
+    g1 = np.zeros((n, 3 * n + model.n_exo + model.n_exo_det))
+    gg = np.asarray(loc["g1"], float)
+    if info["maximum_endo_lag"] > 0:
+        g1[:, np.flatnonzero(lli[:, 0])] = gg[:, :nspred]
+    icurr = np.flatnonzero(lli[:, 1])
+    g1[:, n + icurr] = gg[:, nspred:nspred + len(icurr)]
+    if info["maximum_endo_lead"] > 0:
+        g1[:, 2 * n + np.flatnonzero(lli[:, 2])] = gg[:, nspred + n:nspred + n + nsfwrd]
+    g1[:, 3 * n:3 * n + model.n_exo] = np.asarray(loc["g1_x"], float).reshape(n, -1)[:, :model.n_exo]
+    return g1[:, :3 * n + model.n_exo]
