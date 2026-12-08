@@ -847,8 +847,8 @@ def univariate_kalman_filter(Y, a, P, T, QQ, Hdiag, Z, kalman_tol=1e-10, riccati
                     a = a + Ki * err
                     PP = PP - np.outer(PPZ, Ki)
                     lik[s, i] = _clog(Fi) + err * err / Fi + LOG2PI
-                elif Fi < 0:
-                    return (np.nan, lik) if return_lik else np.nan
+                # univariate_kalman_filter_ss.m skips an observation with Fi <= kalman_tol, a negative Fi included (only the
+                # time-varying part, univariate_kalman_filter.m, returns NaN for a negative variance)
             a = mm_(T, a)
     lik *= 0.5
     start = presample - diffuse_periods if presample > diffuse_periods else 0
