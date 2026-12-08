@@ -317,7 +317,7 @@ def steady_state_solve(model, y0, x, params, tol, tolx, maxit, solve_algo, marko
     maxit = 50 if maxit is None else int(maxit)
     if 5 <= algo <= 8:
         return static_solve(model, y0, x, params, solve_algo=algo, tolf=tol, maxit=maxit, markowitz=mk, block=block, verbose=verbose)
-    if algo not in PORTED_SOLVE_ALGOS or algo in (10, 11):
+    if algo not in tuple(PORTED_SOLVE_ALGOS) + (1, 12):
         raise BytecodeError(f"solve_algo={algo} with the bytecode option: dynare_solve's algorithm {algo} is not ported to pydyn, "
                             "and pydyn does not substitute another solver for the bytecode option")
     kw = dict(stream=stream, replicate_dynare_bugs=replicate_dynare_bugs)
@@ -352,3 +352,26 @@ def steady_state_solve(model, y0, x, params, tol, tolx, maxit, solve_algo, marko
             return ys, True
         ys, T = np.asarray(out[2], float).reshape(-1), np.asarray(out[3], float).reshape(-1)
     return ys, False
+
+
+def print_model(model, kind, ss, exo, params, preprocessor=None):
+    """print_bytecode_static_model.m and print_bytecode_dynamic_model.m: ``bytecode('print', 'static'|'dynamic', ...)`` prints the
+    bytecode listing (the MEX file's own text)."""
+    require()
+    fname = model_dir(model, preprocessor)
+    block = uses_block(model)
+    o = _options(stack_solve_algo=0, solve_algo=4, tolf=1e-5, maxit=50, markowitz=DEFAULT_MARKOWITZ,
+                 minimal_solving_periods=DEFAULT_MINIMAL_SOLVING_PERIODS, verbosity=1)
+    ss = np.asarray(ss, float).reshape(-1, 1)
+    exo = np.asarray(exo, float).reshape(-1)
+    p = np.asarray(params, float).reshape(-1, 1)
+    mid = ["block_decomposed"] if block else []
+    if kind == "static":
+        args = ["print", "static", *mid, _M(model, fname), o, ss, exo.reshape(-1, 1), p]
+    else:
+        k = int(model.info["maximum_lead"]) + int(model.info["maximum_lag"]) + 1
+        args = ["print", "dynamic", *mid, _M(model, fname), o, np.tile(ss, (1, k)), np.tile(exo.reshape(1, -1), (k, 1)), p, ss, 1.0]
+    try:
+        _call(model, 0, args)
+    except BytecodeFailure as e:
+        raise BytecodeError(f"bytecode print failed: {e}") from None
