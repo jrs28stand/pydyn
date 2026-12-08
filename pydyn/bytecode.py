@@ -110,13 +110,26 @@ def model_dir(model, preprocessor=None) -> str:
     model._bytecode_dir = str(out)
     driver = tmp / f"+{mod.stem}" / "driver.m"
     model._bytecode_time_recursive = None
+    from .blocks import parse_block_structure
     if driver.is_file():
-        from .blocks import parse_block_structure
         try:
             model._bytecode_time_recursive = bool(parse_block_structure(driver.read_text())["time_recursive"])
         except Exception:  # noqa: BLE001 - a model without a block decomposition in the driver
             model._bytecode_time_recursive = None
+    model._bytecode_static_blocks = None
+    if driver.is_file():
+        try:
+            model._bytecode_static_blocks = parse_block_structure(driver.read_text(), field="block_structure_stat")
+        except Exception:  # noqa: BLE001
+            pass
     return model._bytecode_dir
+
+
+def static_blocks(model, preprocessor=None):
+    """``M_.block_structure_stat`` of the preprocessor's driver: ``{"blocks": {k: {Simulation_Type, endo_nbr, mfs, variable, ...}},
+    "tmp_nbr": ...}`` (blocks 1-based)."""
+    model_dir(model, preprocessor)
+    return model._bytecode_static_blocks
 
 
 def time_recursive(model, preprocessor=None) -> bool:
@@ -273,3 +286,69 @@ def static_evaluate(model, y, x, params, *, block_number=None, T=None, preproces
         return _call(model, nlhs, args)
     except BytecodeFailure as e:
         raise BytecodeError(f"bytecode evaluate failed: {e}") from None
+
+
+def static_residual(model, y, x, params, preprocessor=None):
+    """evaluate_static_model.m for ``options_.bytecode``: ``bytecode('evaluate', 'static', M_, options_, ys, exo_ss, params, ys,
+    1)``, the residuals of the static model (the order of the MEX file's ``evaluate``)."""
+    require()
+    fname = model_dir(model, preprocessor)
+    o = _options(stack_solve_algo=0, solve_algo=4, tolf=1e-5, maxit=50, markowitz=DEFAULT_MARKOWITZ,
+                 minimal_solving_periods=DEFAULT_MINIMAL_SOLVING_PERIODS, verbosity=0)
+    y = np.asarray(y, float).reshape(-1, 1)
+    try:
+        out = _call(model, 1, ["evaluate", "static", _M(model, fname), o, y, np.asarray(x, float).reshape(-1, 1),
+                               np.asarray(params, float).reshape(-1, 1), y, 1.0])
+    except BytecodeFailure as e:
+        raise BytecodeError(f"bytecode evaluate failed: {e}") from None
+    return np.asarray(out[0], float).reshape(-1)
+
+
+def steady_state_solve(model, y0, x, params, tol, tolx, maxit, solve_algo, markowitz=None, verbose=False, stream=None,
+                       replicate_dynare_bugs=False):
+    """The numerical branch of evaluate_steady_state.m for ``options_.bytecode``.  ``solve_algo`` 5, 6 (7 and 8 are refused): the
+    MEX file's static solver on the whole model (``block_decomposed`` with ``block``).  The other values: dynare_solve on the MEX
+    file's residual and Jacobian (no ``block``), or block after block with ``block_bytecode_mfs_steadystate`` and the MEX file's
+    ``evaluate`` of each block (``block``).  Returns ``(ys, failed)``."""
+    from .steady import PORTED_SOLVE_ALGOS, dynare_solve
+    algo = 4 if solve_algo is None else int(solve_algo)
+    block = uses_block(model)
+    mk = DEFAULT_MARKOWITZ if markowitz is None else float(markowitz)
+    maxit = 50 if maxit is None else int(maxit)
+    if 5 <= algo <= 8:
+        return static_solve(model, y0, x, params, solve_algo=algo, tolf=tol, maxit=maxit, markowitz=mk, block=block, verbose=verbose)
+    if algo not in PORTED_SOLVE_ALGOS or algo in (10, 11):
+        raise BytecodeError(f"solve_algo={algo} with the bytecode option: dynare_solve's algorithm {algo} is not ported to pydyn, "
+                            "and pydyn does not substitute another solver for the bytecode option")
+    kw = dict(stream=stream, replicate_dynare_bugs=replicate_dynare_bugs)
+    if not block:
+        def fun(y):
+            out = static_evaluate(model, y, x, params)
+            return out[0].reshape(-1), np.asarray(out[1], float)
+        ys, err, _ = dynare_solve(fun, np.asarray(y0, float), tol, tolx, maxit, algo, **kw)
+        return ys, bool(err)
+    st = static_blocks(model)
+    ys = np.asarray(y0, float).copy()
+    T = np.full(st["tmp_nbr"], np.nan)
+    for b in sorted(st["blocks"]):
+        blk = st["blocks"][b]
+        if blk["Simulation_Type"] not in (1, 2):
+            idx = np.array(blk["variable"][blk["endo_nbr"] - blk["mfs"]:], int) - 1 if blk["mfs"] else np.zeros(0, int)
+            mfs = blk["mfs"]
+
+            def fun(z, b=b, idx=idx, mfs=mfs, base=ys.copy(), T=T):
+                y_all = base.copy()
+                y_all[idx] = z
+                out = static_evaluate(model, y_all, x, params, block_number=b, T=T)
+                g1 = np.asarray(out[1], float)
+                return out[0].reshape(-1), g1[:, g1.shape[1] - mfs:]
+            z, err, _ = dynare_solve(fun, ys[idx], tol, tolx, maxit, algo, **kw)
+            if err:
+                return ys, True
+            ys[idx] = z
+        try:
+            out = static_evaluate(model, ys, x, params, block_number=b, T=T)
+        except BytecodeError:
+            return ys, True
+        ys, T = np.asarray(out[2], float).reshape(-1), np.asarray(out[3], float).reshape(-1)
+    return ys, False
