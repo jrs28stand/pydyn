@@ -962,6 +962,7 @@ def _smoother_univariate_augmented(T, Z, R, Q, H, Pinf, Pstar, Y, di_list, nk, k
     k = slice(0, mm)
     out = dict(out)
     out["alphahat"] = out["alphahat"][:, k]
+    out["epsilonhat"] = out["etahat"][:, nsh:]      # DsgeSmoother.m: epsilonhat = etahat(end-vobs+1:end,:) (finite at missing data)
     out["etahat"] = out["etahat"][:, :nsh]
     out["updated"] = out["updated"][:, k]
     out["P"] = out["P"][:, k, k] if out["P"] is not None else None
@@ -1390,7 +1391,10 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
             out = _smoother_univariate(G, Z, Hs, Qs, np.diag(Hme).copy(), Pinf, Pstar, Yd, di_list, nk,
                                        ktol, dtol, want_V, want_PK, compat, a_pred, a_zero, want_decomp)
     alphahat, updated, aK = out["alphahat"], out["updated"], out["aK"]
-    eps = Yd.T - alphahat[:, mf]                      # NaN where the observation is missing
+    if out.get("epsilonhat") is not None:             # expanded state vector (correlated measurement errors, univariate)
+        eps = np.array(out["epsilonhat"], float)
+    else:
+        eps = Yd.T - alphahat[:, mf]                  # NaN where the observation is missing
 
     # ---- Dynare's store_smoother_results
     const = np.tile(const_all, (smpl, 1))
