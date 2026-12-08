@@ -165,6 +165,7 @@ _SOLVER_KEYS = {
     "steady_tolf": "simul.steady_tolf", "constant_simulation_length": "pfwee.constant_simulation_length",
     "steady_solve_algo": "simul.steady_solve_algo", "steady_maxit": "simul.steady_maxit",
     "steady_tolx": "simul.steady_tolx", "solve_algo": "solve_algo",
+    "markowitz": "markowitz", "minimal_solving_periods": "minimal_solving_periods", "steady_markowitz": "simul.steady_markowitz",
     "noprint": "noprint", "robust_lin_solve": "simul.robust_lin_solve",
     "allow_nonfinite_values": "simul.allow_nonfinite_values",
 }
@@ -183,8 +184,10 @@ _DEFAULTS = {
     "datafile": None, "simul.robust_lin_solve": False, "simul.allow_nonfinite_values": False,
     "simul.steady_solve_algo": None, "simul.steady_maxit": 50, "simul.steady_tolx": None, "solve_algo": None,
     "simul.first_simulation_period": None, "simul.last_simulation_period": None,
+    "markowitz": None, "minimal_solving_periods": None, "simul.steady_markowitz": None,
 }
-#: options that Dynare itself only uses with bytecode/block or other linear solvers, with the reason
+#: options that Dynare itself only uses with bytecode (pydyn passes them to the bytecode MEX file, see pydyn.bytecode); for a
+#: model without the bytecode option Dynare does not read them either
 _NOTES = {
     "markowitz": "markowitz only matters for Dynare's bytecode solvers",
     "minimal_solving_periods": "minimal_solving_periods only matters for Dynare's bytecode solvers",
@@ -230,9 +233,12 @@ def _resolve_options(model, pfwee, kw):
     if isinstance(excl, dict):
         excl = excl.get("symbol_list", [])
     o["simul.homotopy_exclude_varexo"] = [excl] if isinstance(excl, str) else list(excl or [])
-    o["_tolf_default"] = o["dynatol.f"] is None          # pydyn's own default: see _sim1 (rounding floor of large-scale models)
+    from . import bytecode as _bc
+    o["_bytecode"] = _bc.uses_bytecode(model)
+    # a model with the bytecode option runs Dynare's bytecode MEX file, which stops at Dynare's own default dynatol.f (1e-5)
+    o["_tolf_default"] = o["dynatol.f"] is None and not o["_bytecode"]   # pydyn's own default: see _sim1 (rounding floor of large-scale models)
     if o["dynatol.f"] is None:
-        o["dynatol.f"] = DEFAULT_TOLF
+        o["dynatol.f"] = DYNARE_PF_TOLF if o["_bytecode"] else DEFAULT_TOLF
     o["dynatol.f"], o["dynatol.x"], o["simul.maxit"] = float(o["dynatol.f"]), float(o["dynatol.x"]), int(o["simul.maxit"])
     for k in ("simul.homotopy_initial_step_size", "simul.homotopy_min_step_size", "simul.homotopy_max_completion_share"):
         o[k] = float(o[k])
@@ -243,11 +249,12 @@ def _resolve_options(model, pfwee, kw):
     if "stack_solve_algo" in given and not (algo == 7 and o["lmmcp.status"]):
         if not 0 <= algo <= 10:
             raise ValueError("stack_solve_algo must be between 0 and 10")
+    if "stack_solve_algo" in given and not (algo == 7 and o["lmmcp.status"]) and not o["_bytecode"]:
         _opt.warn_once(model, f"stack_solve_algo={algo}: pydyn has one solver for the stacked system, Newton's method with a "
                               "sparse LU factorisation (Dynare's stack_solve_algo=0, with SuperLU instead of UMFPACK); "
                               "every value of stack_solve_algo is solved that way", stacklevel=4)
     for st, src in zip(names, (setup, solver)):
-        notes = [f"{k} ({_NOTES[k]})" for k in src if k in _NOTES]
+        notes = [f"{k} ({_NOTES[k]})" for k in src if k in _NOTES and not o["_bytecode"]]
         other = sorted(k for k in src if k not in _DEFAULTS and k not in _NOTES and k not in _opt.COSMETIC
                        and k != "stack_solve_algo")
         if notes or other:
@@ -1828,6 +1835,8 @@ class _Sim:
         differs from the input only with controlled paths ``cp``."""
         m, o, info = self.model, self.o, self.model.info
         has_lag, has_lead = info["maximum_endo_lag"] > 0, info["maximum_endo_lead"] > 0
+        if o["_bytecode"]:
+            return self._core_bytecode(endo, exo, ss, periods, cp)
         linear = o["linear_approximation"]
         if (linear or o["endogenous_terminal_period"]) and not (has_lag and has_lead):
             name = "linear_approximation" if linear else "endogenous_terminal_period"
@@ -1855,6 +1864,37 @@ class _Sim:
             return _sim1_linear(m, problem, endo, exo, periods, ss, xss, self.params, o, nocheck, cp)
         self.solver = "stacked Newton"
         return _sim1(m, problem, endo, exo, periods, o, self.log, cp)
+
+    def _core_bytecode(self, endo, exo, ss, periods, cp):
+        """perfect_foresight_solver_core.m for ``options_.bytecode``: the checks that stop Dynare, then the bytecode MEX file
+        (Dynare's own, see pydyn.bytecode) with ``block_decomposed`` for ``block``, then compute_maxerror.m (the MEX file's
+        ``evaluate``).  Nothing is solved by pydyn's own solvers."""
+        from . import bytecode as bc
+        m, o = self.model, self.o
+        o_algo = 7 if self.mcp is not None or o["lmmcp.status"] else int(o["stack_solve_algo"])
+        if o["linear_approximation"]:
+            raise ValueError("perfect_foresight_solver: option linear_approximation is not available with the bytecode option")
+        if o["endogenous_terminal_period"]:
+            raise ValueError("perfect_foresight_solver: option endogenous_terminal_period is not available with the bytecode option")
+        if cp is not None or self.cp is not None:
+            raise ValueError("perfect_foresight_controlled_paths or shock_paths+exogenize is not available with the bytecode option")
+        if o.get("simul.check_jacobian_singularity"):
+            _opt.warn_once(m, "perfect_foresight_solver: check_jacobian_singularity is not compatible with bytecode and will "
+                              "be ignored.", stacklevel=4)
+        block = bc.uses_block(m)
+        if block and bc.time_recursive(m):
+            raise ValueError("Internal error: can't perform stacked perfect foresight simulation with time-recursive block "
+                             "decomposition")
+        bc.refuse_unsupported(o_algo, block=block)
+        self.solver = "bytecode" + (" (block)" if block else "")
+        markowitz = bc.DEFAULT_MARKOWITZ if o["markowitz"] is None else float(o["markowitz"])
+        msp = bc.DEFAULT_MINIMAL_SOLVING_PERIODS if o["minimal_solving_periods"] is None else int(o["minimal_solving_periods"])
+        algo = o["solve_algo"]
+        y, ok = bc.simulate(m, endo, exo, self.params, ss, periods, stack_solve_algo=o_algo, tolf=o["dynatol.f"],
+                            maxit=o["simul.maxit"], markowitz=markowitz, minimal_solving_periods=msp,
+                            solve_algo=DYNARE_SOLVE_ALGO if algo is None else int(algo), block=block, verbose=self.verbose)
+        res = bc.residuals(m, y, exo, self.params, ss, periods)
+        return y, ok, _norm_inf(res), None, exo
 
     def steady(self, guess, x):
         """The terminal steady state of create_scenario: evaluate_steady_state with options_.simul's

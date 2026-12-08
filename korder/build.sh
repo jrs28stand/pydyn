@@ -10,6 +10,11 @@
 #    folded_to_unfolded_dr, local_state_space_iteration_k and local_state_space_iteration_3, compiled with Dynare's
 #    own flags (meson: -std=f2018 -O3) and their entry point renamed from mexFunction to pydyn_mex_<name>; mex_capi.cc
 #    provides the part of the MEX API they use.
+#  - Dynare's bytecode MEX file (mex/sources/bytecode: Interpreter, Evaluate, Mem_Mngr, BasicSymbolTable, bytecode.cc), unchanged,
+#    with its entry point renamed mexFunction -> pydyn_mex_bytecode (-D), compiled with Dynare's flags (-std=gnu++20 -O3) against
+#    bytecode_stub/mex.h (the MEX API as mex_capi.cc implements it) and linked with SuiteSparse's UMFPACK, as Octave's build does.
+#    It is skipped, with a message, when umfpack.h is not installed: the library then works as before and pydyn refuses the
+#    bytecode option.
 # Everything is written under this directory (obj/, libpydyn_korder.so).
 set -e
 DYNARE=${1:?path to the Dynare 7.2 source tree}
@@ -38,5 +43,19 @@ for m in k_order_simul/mexFunction.f08:k_order_simul k_order_mean/mexFunction.f0
   sed "s/name='mexFunction'/name='pydyn_mex_$name'/" "$S/$src" > "$F/$name.f08"
   gfortran $FFLAGS -J"$F" -I"$F" -c "$F/$name.f08" -o "$F/$name.o"
 done
-g++ -shared -fopenmp "$OBJ"/*.o "$F"/*.o -o "$HERE/libpydyn_korder.so" -lgfortran -llapack -lblas -lpthread
+UMF=""
+for inc in /usr/include/suitesparse /usr/include /usr/local/include/suitesparse /usr/local/include; do
+  if [ -f "$inc/umfpack.h" ]; then UMF=$inc; break; fi
+done
+BCLIBS=""
+if [ -n "$UMF" ] && [ -f "$DYNARE/preprocessor/src/Bytecode.hh" ]; then
+  mkdir -p "$OBJ/bytecode"
+  BFLAGS="-std=gnu++20 -O3 -fPIC -DOCTAVE_MEX_FILE -DPACKAGE_VERSION=\"7.2\" -DMX_HAS_INTERLEAVED_COMPLEX=1 -DmexFunction=pydyn_mex_bytecode -I$HERE/bytecode_stub -I$S -I$DYNARE/preprocessor/src -I$UMF"
+  ls $S/bytecode/*.cc | xargs -P "$(nproc)" -I{} sh -c "g++ $BFLAGS -c {} -o $OBJ/bytecode/\$(basename {} .cc).o"
+  BCLIBS="$OBJ/bytecode/*.o -lumfpack"
+else
+  echo "umfpack.h (SuiteSparse) or the preprocessor sources not found: building without the bytecode MEX file"
+  rm -rf "$OBJ/bytecode"
+fi
+g++ -shared -fopenmp "$OBJ"/*.o "$F"/*.o $BCLIBS -o "$HERE/libpydyn_korder.so" -lgfortran -llapack -lblas -lpthread
 echo "built $HERE/libpydyn_korder.so"

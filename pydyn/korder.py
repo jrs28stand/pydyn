@@ -82,6 +82,11 @@ def load_library(path: str | os.PathLike | None = None):
         lib.pydyn_mx_logical.argtypes = [ctypes.c_int]
         lib.pydyn_mx_struct.restype = vp
         lib.pydyn_mx_struct.argtypes = []
+        lib.pydyn_mx_string.restype = vp
+        lib.pydyn_mx_string.argtypes = [ctypes.c_char_p]
+        lib.pydyn_mx_cell.restype = vp
+        lib.pydyn_mx_cell.argtypes = [ctypes.c_int, ctypes.c_int]
+        lib.pydyn_mx_cell_set.argtypes = [vp, ctypes.c_int, vp]
         lib.pydyn_mx_struct_set.argtypes = [vp, ctypes.c_char_p, vp]
         lib.pydyn_mx_info.restype = ctypes.c_int
         lib.pydyn_mx_info.argtypes = [vp, ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(ctypes.c_size_t)]
@@ -93,6 +98,11 @@ def load_library(path: str | os.PathLike | None = None):
         lib.pydyn_mx_fieldname.argtypes = [vp, ctypes.c_int]
         lib.pydyn_mx_fieldvalue.restype = vp
         lib.pydyn_mx_fieldvalue.argtypes = [vp, ctypes.c_int]
+        if hasattr(lib, "pydyn_mx_nel"):
+            lib.pydyn_mx_nel.restype = ctypes.c_size_t
+            lib.pydyn_mx_nel.argtypes = [vp]
+            lib.pydyn_mx_fieldvalue_at.restype = vp
+            lib.pydyn_mx_fieldvalue_at.argtypes = [vp, ctypes.c_size_t, ctypes.c_int]
         lib.pydyn_mx_printed.restype = ctypes.c_char_p
         lib.pydyn_mx_printed.argtypes = []
         lib.pydyn_mex_call.restype = ctypes.c_int
@@ -108,7 +118,7 @@ class MexError(KOrderError):
 
 #: Dynare's Fortran MEX files compiled into the library (korder/build.sh, korder/mex_capi.cc)
 MEX_FILES = ("k_order_simul", "k_order_mean", "folded_to_unfolded_dr", "local_state_space_iteration_k",
-             "local_state_space_iteration_3")
+             "local_state_space_iteration_3", "bytecode")
 
 
 def have_mex(name=None) -> bool:
@@ -141,12 +151,13 @@ def from_matlab(v):
     return np.asarray(farr(v), float)
 
 
-def mex_call(name, nlhs, *args):
+def mex_call(name, nlhs, *args, printed_to=None):
     """Call Dynare 7.2's MEX file ``name`` (one of :data:`MEX_FILES`, compiled from Dynare's own Fortran sources) as
     MATLAB would: ``args`` are numpy arrays (double matrices; 1-d arrays are columns), Python/numpy booleans (logical
-    scalars), numbers (double scalars) or dicts (1x1 structs, recursively). Returns the list of the ``nlhs`` outputs:
-    double matrices as 2-d arrays (column-major copies), structs as dicts. Raises :class:`MexError` with the MEX
-    file's own message when it calls ``mexErrMsgTxt``; anything it prints with ``mexPrintf`` is printed."""
+    scalars), numbers (double scalars), strings (char row vectors), lists of strings (cell arrays) or dicts (1x1 structs,
+    recursively). Returns the list of the ``nlhs`` outputs: double matrices as 2-d arrays (column-major copies), structs
+    as dicts. Raises :class:`MexError` with the MEX file's own message when it calls ``mexErrMsgTxt``; anything it
+    prints with ``mexPrintf`` is printed, or, if ``printed_to`` is a list, appended to it (also when the call fails)."""
     lib = load_library()
     if not hasattr(lib, "pydyn_mex_call"):
         raise KOrderError("the k-order library was built without Dynare's Fortran MEX files; rebuild it with "
@@ -162,6 +173,13 @@ def mex_call(name, nlhs, *args):
             return st
         if isinstance(a, (bool, np.bool_)):
             return lib.pydyn_mx_logical(int(bool(a)))
+        if isinstance(a, str):
+            return lib.pydyn_mx_string(a.encode())
+        if isinstance(a, (list, tuple)) and all(isinstance(v, str) for v in a):
+            c = lib.pydyn_mx_cell(len(a), 1)
+            for i, v in enumerate(a):
+                lib.pydyn_mx_cell_set(c, i, lib.pydyn_mx_string(v.encode()))
+            return c
         arr = np.asarray(a, dtype=float)
         if arr.ndim == 0:
             arr = arr.reshape(1, 1)
@@ -176,8 +194,13 @@ def mex_call(name, nlhs, *args):
         m, n = ctypes.c_size_t(), ctypes.c_size_t()
         cls = lib.pydyn_mx_info(p, ctypes.byref(m), ctypes.byref(n))
         if cls == 2:
+            nel = lib.pydyn_mx_nel(p) if hasattr(lib, "pydyn_mx_nel") else 1
+            if nel != 1:                  # a struct array: a list with one dict per element
+                return [{lib.pydyn_mx_fieldname(p, i).decode(): from_mx(lib.pydyn_mx_fieldvalue_at(p, e, i))
+                         for i in range(lib.pydyn_mx_nfields(p)) if lib.pydyn_mx_fieldvalue_at(p, e, i)}
+                        for e in range(nel)]
             return {lib.pydyn_mx_fieldname(p, i).decode(): from_mx(lib.pydyn_mx_fieldvalue(p, i))
-                    for i in range(lib.pydyn_mx_nfields(p))}
+                    for i in range(lib.pydyn_mx_nfields(p)) if lib.pydyn_mx_fieldvalue(p, i)}
         if cls != 6:
             raise KOrderError(f"mex_call: unexpected output class {cls} from {name}")
         size = m.value * n.value
@@ -198,7 +221,10 @@ def mex_call(name, nlhs, *args):
         finally:
             lib.pydyn_mx_reset()
     if printed:
-        print(printed, end="")
+        if printed_to is None:
+            print(printed, end="")
+        else:
+            printed_to.append(printed)
     if rc:
         raise MexError(err.value.decode(errors="replace"))
     return out
