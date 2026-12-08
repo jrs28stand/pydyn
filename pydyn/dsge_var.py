@@ -24,6 +24,8 @@ with weight ``dsge_prior_weight`` (a model parameter the preprocessor adds; cali
 """
 from __future__ import annotations
 
+import math
+
 import numpy as np
 from scipy.special import gammaln
 
@@ -44,6 +46,10 @@ def sample_moments(data, nlag):
     X = np.ones((N, n * nlag + 1))
     for lag in range(1, nlag + 1):
         X[:, (lag - 1) * n:lag * n] = data[nlag - lag:nlag - lag + N]
+    from . import reflapack as _rl
+    if _rl.exact():                         # Y'*Y and X'*X: dsyrk in Octave; Y'*X: dgemm
+        return (_rl.mtimes(Y, Y, ta=True, same=True), _rl.mtimes(Y, X, ta=True),
+                _rl.mtimes(X, X, ta=True, same=True))
     return Y.T @ Y, Y.T @ X, X.T @ X
 
 
@@ -53,6 +59,9 @@ def minus_loglik(T, R, Q, mf, constant, lam, nobs, nlag, moments, qz_criterium, 
     (51: weight below (k + n) / T, 52 or 53: a covariance matrix is not positive definite), else 0.
     ``extras`` (a dict) receives dsge_var_likelihood.m's ``PHI_tilde``, ``SIGMA_u_tilde``, ``iXX`` and ``prior`` outputs (``prior``:
     ``SIGMA_u_star``, ``PHI_star``, ``ArtificialSampleSize = fix(lambda T)``, ``DF = ArtificialSampleSize - k - n``, ``iGXX_star``)."""
+    from . import reflapack as _rl
+    if _rl.exact():
+        return _minus_loglik_octave(T, R, Q, mf, constant, lam, nobs, nlag, moments, qz_criterium, complex_threshold, extras)
     from .kalman import lyapunov_symm
     mYY, mYX, mXX = moments
     n = len(mf)
@@ -126,6 +135,92 @@ def _prior_output(SIGMA_u_star, PHI_star, lam, TT, k, n, iGXX):
     """The ``prior`` output of dsge_var_likelihood.m (nargout == 11)."""
     size = float(np.trunc(lam * TT)) if np.isfinite(lam) else float(lam * TT)       # fix(Inf) is Inf
     return dict(SIGMA_u_star=SIGMA_u_star, PHI_star=PHI_star, ArtificialSampleSize=size, DF=size - k - n, iGXX_star=iGXX)
+
+
+def _minus_loglik_octave(T, R, Q, mf, constant, lam, nobs, nlag, moments, qz_criterium, complex_threshold, extras):
+    """dsge_var_likelihood.m statement for statement with Octave's operations (reference BLAS products in the m-file's order,
+    Octave's inv and det (pydyn.octave_la), the C library's log and lgamma, sequential sums)."""
+    from . import octave_la as _ola, reflapack as _rl
+    from .kalman import lyapunov_symm_octave, _seqsum
+    mt = _rl.mtimes
+    mYY, mYX, mXX = moments
+    mf = np.asarray(mf, int)
+    n = len(mf)
+    k = n * nlag + 1
+    TT = nobs
+    if lam < (k + n) / TT:
+        return np.inf, 51, abs(TT * lam - (k + n))
+    c = np.asarray(constant, float).reshape(1, -1)              # constant is a row vector
+    cc = mt(c, c, ta=True)                                       # constant'*constant
+    tmp0 = lyapunov_symm_octave(T, mt(mt(R, Q), R, tb=True), qz_criterium, complex_threshold)
+    acov = [tmp0[np.ix_(mf, mf)] + cc]
+    for _ in range(nlag):
+        tmp0 = mt(T, tmp0)
+        acov.append(tmp0[np.ix_(mf, mf)] + cc)
+    GYX = np.zeros((n, k))
+    for i in range(nlag):
+        GYX[:, i * n:(i + 1) * n] = acov[i + 1]
+    GYX[:, -1] = c.ravel()
+    GXX = np.kron(np.eye(nlag), acov[0])
+    for i in range(1, nlag):
+        GXX = GXX + np.kron(np.diag(np.ones(nlag - i), i), acov[i])
+        GXX = GXX + np.kron(np.diag(np.ones(nlag - i), -i), acov[i].T)
+    GXX = np.block([[GXX, np.kron(np.ones((nlag, 1)), c.T)], [np.kron(np.ones((1, nlag)), c), np.ones((1, 1))]])
+    GYY = acov[0]
+    iGXX = _ola.inv(GXX)
+    PHI_star = mt(iGXX, GYX, tb=True)
+    SIGMA_u_star = GYY - mt(GYX, PHI_star)
+    ok, pen = _ispd(SIGMA_u_star)
+    if not ok:
+        return np.inf, 53, pen
+    lg = _rl.lgamma
+    if np.isfinite(lam):
+        w = lam * TT
+        t0 = w * acov[0] + mYY
+        t1 = w * GYX + mYX
+        t2 = _ola.inv(w * GXX + mXX)
+        S = t0 - mt(mt(t1, t2), t1, tb=True)
+        ok, pen = _ispd(S)
+        if not ok:
+            return np.inf, 52, pen
+        S = S / (TT * (1 + lam))
+        if extras is not None:
+            extras.update(PHI_tilde=mt(t2, t1, tb=True), SIGMA_u_tilde=S, iXX=t2,
+                          prior=_prior_output(SIGMA_u_star, PHI_star, lam, TT, k, n, iGXX))
+        j = np.arange(1, n + 1, dtype=float)
+        prodlng1 = _seqsum([lg(v) for v in (0.5 * ((1 + lam) * TT - k + 1 - j))])
+        prodlng2 = _seqsum([lg(v) for v in (0.5 * (lam * TT - k + 1 - j))])
+
+        def ld(A):
+            d = float(_ola.det(A))
+            return math.log(d) if d > 0 else (complex(math.log(-d), math.pi) if d < 0 else -math.inf)
+        lik = (0.5 * n * ld(w * GXX + mXX)
+               + 0.5 * ((lam + 1) * TT - k) * ld((lam + 1) * TT * S)
+               - 0.5 * n * ld(w * GXX)
+               - 0.5 * (w - k) * ld(w * SIGMA_u_star)
+               + 0.5 * n * TT * math.log(2 * math.pi)
+               - 0.5 * math.log(2) * n * ((lam + 1) * TT - k)
+               + 0.5 * math.log(2) * n * (w - k)
+               - prodlng1 + prodlng2)
+    else:
+        iS = _ola.inv(SIGMA_u_star)
+        mYXP = mt(mYX, PHI_star)
+        M = mYY - mYXP.T - mYXP + mt(mt(PHI_star, mXX, ta=True), PHI_star)
+        tr = _seqsum(np.diag(mt(iS, M) / TT))
+        d = float(_ola.det(SIGMA_u_star))
+        lik = TT * ((math.log(d) if d > 0 else complex(math.log(-d), math.pi) if d < 0 else -math.inf)
+                    + n * math.log(2 * math.pi) + tr)
+        lik = 0.5 * lik
+        if extras is not None:
+            extras.update(PHI_tilde=PHI_star, SIGMA_u_tilde=SIGMA_u_star, iXX=iGXX,
+                          prior=_prior_output(SIGMA_u_star, PHI_star, lam, TT, k, n, iGXX))
+    if np.isinf(lik):                        # dsge_var_likelihood.m: isinf, isnan, then imag
+        return np.inf, 50, 0.1
+    if np.isnan(lik):
+        return np.inf, 45, 0.1
+    if np.iscomplexobj(lik) and np.imag(lik) != 0:
+        return np.inf, 46, 0.1
+    return float(np.real(lik)), 0, 0.0
 
 
 def _ispd(A):
