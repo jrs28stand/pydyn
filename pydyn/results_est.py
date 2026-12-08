@@ -480,7 +480,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                                  "at a first-order approximation, which pydyn does not implement")
         for key in ("estimate_initial_states_endogenous_prior",):
             if self.opt_flag(key):
-                raise R.ResultsError(f"estimation option {key} is not supported by pydyn.dynare()")
+                raise R.ResultsError(f"estimation option {key} is not supported by pydyn.dynare() (it makes the initial states "
+                                     "estimated parameters: estim_params_.endo_init_vals, M_.endo_initial_state, the conditional "
+                                     "likelihood with a given initial state, init_state_endogenous_prior.m and the slice sampler's "
+                                     "draw_init_state_from_smoother.m, none of which pydyn has)")
         mh_prior_start = self.opt_flag("mh_posterior_mode_estimation")
         # check_posterior_sampler_options.m (first call, dynare_estimation_init.m): the slice sampler without
         # slice_initialize_with_mode sets mh_posterior_mode_estimation=true, mode_compute=0 and cova_compute=0 for the mode stage
