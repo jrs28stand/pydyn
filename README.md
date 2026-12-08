@@ -110,6 +110,11 @@ pydyn computes on one of two paths. The results are the same up to rounding; the
   and band-pass filters, the measurement-error draw and the decomposition's shock inversion are not covered by that check, and nothing is claimed for the
   moments of series simulated at orders >= 3, because the k-order library that produces them is not bit-reproducible from call to call (`docs/HIGHER_ORDER.md`, "Rounding").
   MATLAB itself (MKL) would differ from Octave in the same way the default path does.
+  Octave's sparse `\` for a rectangular sparse matrix (and for a sparse matrix it flags as singular) is `dmsolve`: CXSparse's `cs_dmperm`
+  blocks, SuiteSparseQR (`SuiteSparseQR_min2norm`, default ordering and tolerance) for the over- and under-determined parts, UMFPACK for the
+  square one; `[~, r] = qr (S)` of a sparse matrix is SuiteSparseQR's R. `pydyn.reflapack.sparse_dmsolve` / `sparse_qr_r` call the system
+  `libspqr`, `libcholmod`, `libcxsparse` through ctypes (bit for bit against Octave 8.4, `tests/test_spqr.py`); `dyn_ramsey_static`'s
+  multipliers use them.
 
 Size of the differences on the default path, against Octave 8.4 (measured on the objective calls Octave's own newrat run makes,
 `reference/nr_post_nk.mat`, `nr_post_schorfheide.mat`): one log-posterior evaluation agrees to a relative 3e-16 (median;
