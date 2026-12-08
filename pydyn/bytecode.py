@@ -176,11 +176,10 @@ def refuse_unsupported(stack_solve_algo=None, solve_algo=None, static=False, blo
         raise BytecodeError(f"stack_solve_algo={a} with the bytecode option is GMRES/BiCGStab with an incomplete LU "
                             "preconditioner, which the bytecode MEX file runs with MATLAB's ilu, gmres and bicgstab; "
                             "pydyn has no such callbacks and does not substitute another solver")
-    if a in (1, 6):
-        what = ("solve_block_decomposed_problem.m (block by block, with the MEX file's evaluations)" if block else
-                "sim1_lbj.m (Laffargue-Boucekkine-Juillard, with the MEX file's residual and Jacobian evaluations)")
-        raise BytecodeError(f"stack_solve_algo={a} with the bytecode option is Dynare's {what}; that MATLAB code is not ported "
-                            "to pydyn for the bytecode option and pydyn does not substitute another solver")
+    if a in (1, 6) and block:
+        raise BytecodeError(f"stack_solve_algo={a} with block and the bytecode option is Dynare's solve_block_decomposed_problem.m "
+                            "(block by block, with the MEX file's evaluations); that MATLAB code is not ported to pydyn and "
+                            "pydyn does not substitute another solver")
     if a in (8, 9, 10):
         raise ValueError(f"perfect_foresight_solver: bytecode is not compatible with stack_solve_algo={a}")
 
@@ -225,6 +224,24 @@ def simulate(model, endo, exo, params, steady_state, periods, *, stack_solve_alg
         return np.asarray(endo, float).copy(), False
     _show(printed, verbose)
     return np.asarray(out[0], float).T.copy(), True
+
+
+def evaluate_period(model, y3n, x3n, params, steady_state, preprocessor=None):
+    """``dynamicmodel`` of sim1_lbj.m for ``options_.bytecode``: ``[r, s] = bytecode('dynamic', 'evaluate', M_, options_, y3n, x3n,
+    M_.params, steadystate, 1)`` with ``y3n`` the ``endo_nbr x 3`` and ``x3n`` the ``3 x exo_nbr`` values of the period.  Returns
+    the residuals (a vector) and ``s.g1`` (the dense ``endo_nbr x (nyp + endo_nbr + nyf)`` Jacobian of the existing entries)."""
+    require()
+    fname = model_dir(model, preprocessor)
+    o = _options(stack_solve_algo=0, solve_algo=4, tolf=1e-5, maxit=50, markowitz=DEFAULT_MARKOWITZ,
+                 minimal_solving_periods=DEFAULT_MINIMAL_SOLVING_PERIODS, verbosity=0)
+    try:
+        out = _call(model, 2, ["dynamic", "evaluate", _M(model, fname), o, np.asarray(y3n, float),
+                               np.asarray(x3n, float), np.asarray(params, float).reshape(-1, 1),
+                               np.asarray(steady_state, float).reshape(-1, 1), 1.0])
+    except BytecodeFailure as e:
+        raise BytecodeError(f"bytecode evaluate failed: {e}") from None
+    loc = out[1][0] if isinstance(out[1], list) else out[1]
+    return np.asarray(out[0], float).reshape(-1), np.asarray(loc["g1"], float)
 
 
 def residuals(model, endo, exo, params, steady_state, periods, preprocessor=None):

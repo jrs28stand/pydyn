@@ -249,7 +249,7 @@ def _resolve_options(model, pfwee, kw):
     if "stack_solve_algo" in given and not (algo == 7 and o["lmmcp.status"]):
         if not 0 <= algo <= 10:
             raise ValueError("stack_solve_algo must be between 0 and 10")
-    if "stack_solve_algo" in given and not (algo == 7 and o["lmmcp.status"]) and not o["_bytecode"]:
+    if "stack_solve_algo" in given and not (algo == 7 and o["lmmcp.status"]) and not o["_bytecode"] and algo not in (1, 6):
         _opt.warn_once(model, f"stack_solve_algo={algo}: pydyn has one solver for the stacked system, Newton's method with a "
                               "sparse LU factorisation (Dynare's stack_solve_algo=0, with SuperLU instead of UMFPACK); "
                               "every value of stack_solve_algo is solved that way", stacklevel=4)
@@ -1838,10 +1838,20 @@ class _Sim:
         if o["_bytecode"]:
             return self._core_bytecode(endo, exo, ss, periods, cp)
         linear = o["linear_approximation"]
+        algo = 7 if self.mcp is not None or o["lmmcp.status"] else int(o["stack_solve_algo"])
+        if linear and algo not in (0, 7):
+            raise ValueError("perfect_foresight_solver: option linear_approximation is only available with stack_solve_algo option "
+                             "equal to 0 or 7")
+        if o["endogenous_terminal_period"] and algo != 0:
+            raise ValueError("perfect_foresight_solver: option endogenous_terminal_period is only available with stack_solve_algo "
+                             "option equal to 0")
+        if cp is not None and algo not in (0, 1, 2, 3, 6, 7, 8, 9, 10):
+            raise ValueError("perfect_foresight_controlled_paths or shock_paths+exogenize is only available with stack_solve_algo "
+                             "option equal to 0, 1, 2, 3, 6, 7, 8, 9, 10")
         if (linear or o["endogenous_terminal_period"]) and not (has_lag and has_lead):
             name = "linear_approximation" if linear else "endogenous_terminal_period"
             raise ValueError(f"option {name} is not available with purely backward, purely forward or static models")
-        if o.get("linear") and has_lag and has_lead:
+        if o.get("linear") and has_lag and has_lead and algo in (0, 2, 3, 7, 8, 9, 10):
             linear = True
         problem = self.problem(ss)
         if cp is not None:
@@ -1858,12 +1868,45 @@ class _Sim:
             self.solver = "period by period"
             y, success = _sim1_recursive(m, endo, exo, periods, self.params, ss, o)
             return y, success, _maxerror(m, problem, y, exo, periods), None, exo      # iter = [] (not an iterative solver)
+        if algo in (1, 6):
+            self.solver = "LBJ (stack_solve_algo=%d)" % algo
+            return self._lbj(problem, endo, exo, ss, periods, cp)
         if linear:
             self.solver = "linear"
             nocheck = bool(m.options.get("steady", {}).get("steadystate.nocheck", False))
             return _sim1_linear(m, problem, endo, exo, periods, ss, xss, self.params, o, nocheck, cp)
         self.solver = "stacked Newton"
         return _sim1(m, problem, endo, exo, periods, o, self.log, cp)
+
+    def _lbj(self, problem, endo, exo, ss, periods, cp, bytecode=False):
+        """sim1_lbj.m (stack_solve_algo = 1 and 6): the model's own functions, or the bytecode MEX file's ``evaluate`` with
+        ``options_.bytecode``.  Returns (endo, success, maxerror, iterations, exo)."""
+        from . import lbj
+        m, o, params = self.model, self.o, self.params
+        lli = np.asarray(m.lead_lag_incidence)
+        n, lag = m.n_endo, m.info["maximum_lag"]
+        cols = np.flatnonzero((lli > 0).ravel(order="F"))
+        ssv = np.asarray(ss, float)
+        if bytecode:
+            from . import bytecode as bc
+
+            def dyn(Y, X, it):
+                r, g1 = bc.evaluate_period(m, Y[:, it - 1:it + 2], X[it - 1:it + 2], params, ssv)
+                return r, g1, None
+        else:
+            def dyn(Y, X, it):
+                yy = Y[:, it - 1:it + 2].T.ravel()
+                with np.errstate(all="ignore"):
+                    r = m.dynamic_resid(yy, X[it], params, ssv)
+                    jf = m.dynamic_jac(yy, X[it], params, ssv)
+                return r, jf[:, cols], jf
+        y, x, ok, it = lbj.sim1_lbj(endo, exo, lli, lag, periods, dyn, cp, o["simul.maxit"], o["dynatol.x"], self.log)
+        if bytecode:
+            from . import bytecode as bc
+            err = _norm_inf(bc.residuals(m, y, x, params, ssv, periods))
+        else:
+            err = _maxerror(m, problem, y, x, periods)
+        return y, ok, err, it, x
 
     def _core_bytecode(self, endo, exo, ss, periods, cp):
         """perfect_foresight_solver_core.m for ``options_.bytecode``: the checks that stop Dynare, then the bytecode MEX file
@@ -1886,6 +1929,9 @@ class _Sim:
             raise ValueError("Internal error: can't perform stacked perfect foresight simulation with time-recursive block "
                              "decomposition")
         bc.refuse_unsupported(o_algo, block=block)
+        if o_algo in (1, 6) and not block:
+            self.solver = "LBJ (stack_solve_algo=%d) with the bytecode evaluations" % o_algo
+            return self._lbj(None, endo, exo, ss, periods, None, bytecode=True)
         self.solver = "bytecode" + (" (block)" if block else "")
         markowitz = bc.DEFAULT_MARKOWITZ if o["markowitz"] is None else float(o["markowitz"])
         msp = bc.DEFAULT_MINIMAL_SOLVING_PERIODS if o["minimal_solving_periods"] is None else int(o["minimal_solving_periods"])
