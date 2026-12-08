@@ -86,3 +86,11 @@ def test_mldivide_singular_spd_matrix_falls_back_to_lu_like_octave():
     finally:
         rl.set_exact(old)
     assert np.array_equal(ihh, d["ihh"])
+
+
+def test_resid_m_leaves_comparisons_to_the_json_translator():
+    """A chained comparison is evaluated left to right in MATLAB, not as Python's conjunction: the translation is refused (None)."""
+    from pydyn import resid_m
+    tt = "function [T_order, T] = static_resid_tt(T_order, T, y, x, params)\nend\n"
+    res = "function residual = static_resid(T, y, x, params, T_flag)\nresidual = NaN(1, 1);\nresidual(1) = y(1)-((params(2) < params(1)) < 2);\nend\n"
+    assert resid_m.translate(tt, res, 1) is None

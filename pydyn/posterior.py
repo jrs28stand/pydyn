@@ -306,6 +306,10 @@ def posterior_moments_batch(draws, mh_conf_sig=0.9) -> dict:
     m, n = xs.shape
     out = {"mean": np.mean(xs, axis=1), "median": np.median(xs, axis=1),
            "variance": _octave_var(xs, axis=1)}
+    if _rl.exact() and n > 1:                        # as posterior_moments: Octave's sequential sums (a cumulative sum adds left to right)
+        mu = np.cumsum(xs, axis=1)[:, -1] / n
+        cen = xs - mu[:, None]
+        out["mean"], out["variance"] = mu, np.cumsum(cen * cen, axis=1)[:, -1] / (n - 1)
     hpd_draws = _iround((1 - mh_conf_sig) * n)
     if hpd_draws > 2:
         ii = np.arange(hpd_draws)

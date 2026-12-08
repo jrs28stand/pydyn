@@ -41,6 +41,8 @@ def _expr(text, tname):
     """The Python expression for the MATLAB expression ``text`` (or ``None``). ``tname(i)`` names the temporary term ``T(i)``."""
     if re.search(r"""['"\[@]|\.[*/^\\']""", text):
         return None                                 # strings, transposes, element-wise operators, anonymous functions
+    if re.search(r"[<>=~&|!]", text):
+        return None                                 # comparisons and logical operators (a chain a < b < c is not Python's)
     pieces, pos = [], 0
 
     def literals(seg):            # literals as floats: an integer power in Python is exact where Dynare's pow() is not necessarily
