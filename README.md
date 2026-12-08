@@ -486,6 +486,14 @@ their posterior draws are `-Inf` (and the statistics of the draws `-Inf` or `NaN
 shock, as the frequentist smoother gives); `replicate_dynare_bugs=True` adds `log(SteadyState)` and reproduces the `-Inf`. The warning fires only for a model
 with such a variable.
 
+<a id="dynare-bug-backward-lagged-exogenous-history"></a>
+#### `backward_model.initialize` history of a lagged exogenous variable (`backward-lagged-exogenous-history`)
+
+With empty initial conditions, `+backward_model/initialize.m` builds the history of the auxiliary variable of a lagged exogenous variable (type 3) from
+`M_.exo_histval(M_.orig_endo_nbr+i)`, a linear index that has nothing to do with the exogenous variable (it is another variable's value, or out of bound). pydyn uses
+the exogenous variable's own `histval` value; `replicate_dynare_bugs=True` reproduces the read (and its out-of-bound stop). The warning fires only when
+the two values differ.
+
 Other Dynare behaviour that pydyn reproduces on purpose, without a switch (so without a warning), is listed with the module that does it (e.g.
 `pydyn/posterior_moments.py`). One more: the pruned theoretical moments of `stoch_simul` assign into `oo_.gamma_y` cell by cell
 (`disp_th_moments_pruned_state_space.m`), so cells a previous `stoch_simul` left beyond the ones they set survive (`pydyn/results_oo.py`).

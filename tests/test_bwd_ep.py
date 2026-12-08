@@ -127,3 +127,38 @@ def test_dseries_save_and_read_round_trip(tmp_path):
     (tmp_path / "r.mod").write_text(mod)
     ws = pydyn.dynare(tmp_path / "r.mod")
     assert float(ws.vars["same"]) == 0.0
+
+
+def test_lagged_exogenous_history_registry_modes(tmp_path):
+    """backward-lagged-exogenous-history: initialize.m reads the history of the auxiliary variable of a lagged exogenous variable
+    at M_.exo_histval(M_.orig_endo_nbr+i), an element of another variable. Corrected by default (the variable's own histval value);
+    replicate_dynare_bugs reproduces the read. One warning each."""
+    (tmp_path / "bx.mod").write_text("""var y;
+varexo x e;
+parameters a;
+a = 0.5;
+model;
+y = a*y(-1) + x(-1) + e;
+end;
+shocks;
+  var e = 0.01;
+  var x = 0.01;
+end;
+histval;
+  y(0) = 1;
+  x(0) = 2;
+end;
+ein = dseries(zeros(3, 2), 2, M_.exo_names);
+s = simul_backward_model([], 3, ein);
+r = s.y.data;
+""")
+    out = {}
+    for rep in (False, True):
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            res = pydyn.dynare(tmp_path / "bx.mod", replicate_dynare_bugs=rep)
+        ws = [x for x in w if "backward-lagged-exogenous-history" in str(x.message)]
+        assert len(ws) == 1 and ("REPRODUCING" in str(ws[0].message)) == rep
+        out[rep] = np.asarray(res.vars["r"], float).ravel()
+    np.testing.assert_allclose(out[False], [1.0, 2.5, 1.25, 0.625], rtol=1e-12)      # y1 = 0.5*1 + x(0) with x(0) = 2
+    np.testing.assert_allclose(out[True], [1.0, 0.5, 0.25, 0.125], rtol=1e-12)        # the read gives e(0) = 0

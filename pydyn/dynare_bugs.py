@@ -114,6 +114,9 @@ _LIST = [
     _b("posterior-smoother-auxiliary-loglinear",
        "posterior smoother statistics under loglinear add log(steady state) to the auxiliary variables of lagged and led exogenous "
        "variables, which stay in levels with steady state 0: their draws are -Inf"),
+    _b("backward-lagged-exogenous-history",
+       "backward_model.initialize reads the history of the auxiliary variable of a lagged exogenous variable at "
+       "M_.exo_histval(M_.orig_endo_nbr+i), an element of another variable"),
 ]
 BUGS = {b.id: b for b in _LIST}
 

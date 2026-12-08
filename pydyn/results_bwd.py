@@ -15,6 +15,7 @@ import re
 
 import numpy as np
 
+from .dynare_bugs import dynare_bug
 from . import backward as _bw
 from . import dseries as _ds
 from . import matlab as _ml
@@ -780,12 +781,19 @@ class BackwardMixin:
             yinit = yinit[:, ::-1]
         if int(info.get("orig_maximum_exo_lag", 0)) > 0:
             flat = xh.reshape(-1, order="F")
+            rep = bool(getattr(m, "_replicate_dynare_bugs", False))
             for i, a in enumerate(aux, start=1):
                 if a.get("type") == 3:
                     k = n_orig + i - 1
-                    if k >= flat.size:
-                        raise MatlabError(f"index ({k + 1}): out of bound; value {k + 1} out of bound {flat.size}")
-                    xinit[a["orig_index"] - 1, abs(a["orig_lead_lag"])] = flat[k]
+                    c, o = abs(a["orig_lead_lag"]), a["orig_index"] - 1
+                    # initialize.m reads M_.exo_histval(M_.orig_endo_nbr+i), an element of another variable; the exogenous
+                    # variable's own value (period 0 only: M_.exo_histval has one column) is what is meant
+                    good = flat[o] if (c == 0 and o < flat.size) else 0.0
+                    if (k >= flat.size or flat[k] != good) and dynare_bug("backward-lagged-exogenous-history", rep, m):
+                        if k >= flat.size:
+                            raise MatlabError(f"index ({k + 1}): out of bound; value {k + 1} out of bound {flat.size}")
+                        good = flat[k]
+                    xinit[o, c] = good
             xinit = xinit[:, ::-1]
         return _ds.DSeries(np.hstack([yinit.T, xinit.T]), list(m.endo_names[:n_orig]) + list(m.exo_names), _ds.Date(1, 1))
 
