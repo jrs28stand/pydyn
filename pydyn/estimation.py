@@ -1497,6 +1497,18 @@ class Estimation:
                 raise EstimationError("Init state estimation with endogenous prior is only compatible with slice sampler")
             opts["Harvey_scale_factor"] = 0.0
             opts["lik_init"] = 2
+            # what was compared with Dynare 7.2 (tests/test_initial_states.py): the multivariate filter on a level model; the
+            # rest is refused (honour or refuse), not run unchecked
+            from .smoother import _statements
+            for what, bad in (("loglinear", opts["loglinear"]), ("conditional_likelihood", opts["conditional_likelihood"]),
+                              ("dsge_var", opts["dsge_var"] not in (None, False)),
+                              ("heteroskedastic_filter", opts["heteroskedastic_filter"]),
+                              ("kalman_algo other than 0 or 1", opts["kalman_algo"] not in (0, 1)),
+                              ("a filter_initial_state block", bool(_statements(model, "filter_initial_state")))):
+                if bad and not (what == "kalman_algo other than 0 or 1" and opts["kalman_algo"] in (3, 4)):
+                    raise NotImplementedError(f"estimate_initial_states_endogenous_prior with {what} is not supported: the "
+                                              "estimated initial states are only compared with Dynare 7.2 for level models with "
+                                              "the multivariate Kalman filter")
         if opts["diffuse_filter"] or opts["kalman_algo"] in (3, 4):
             if opts["lik_init"] == 2:
                 raise EstimationError("options diffuse_filter, lik_init and/or kalman_algo have contradictory settings")

@@ -111,6 +111,7 @@ _ESTIMATION_ONLY = {
     "irf", "forecast", "conf_sig", "mh_conf_sig", "load_mh_file", "prior_trunc", "smoother", "order",
     "posterior_sampler_options", "additional_optimizer_steps", "nobs_vec", "lyapunov", "sub_draws",
     "mh_nblck", "mh_recover", "mcmc_jumping_covariance", "mode_check.status",
+    "posterior_sampler_options.posterior_sampling_method", "estimate_initial_states_endogenous_prior",
     # posterior moments of the endogenous variables (pydyn.posterior_moments)
     "ar", "nodecomposition", "conditional_variance_decomposition", "contemporaneous_correlation",
     "endo_vars_for_moment_computations_in_estimation",
@@ -1152,7 +1153,7 @@ _FROM_ESTIMATION = ("datafile", "first_obs", "nobs", "prefilter", "loglinear", "
 
 # --------------------------------------------------------------------------------- public: smoother
 @_scoped
-def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, mcmc=None, _reuse=None,
+def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, mcmc=None, _reuse=None, _no_init_states=False,
            **options) -> SmootherResult:
     """Kalman filter and smoother (Dynare's ``calib_smoother`` and ``evaluate_smoother``).
 
@@ -1366,7 +1367,7 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
         a_pred = G @ a_init
         a_zero = a_pred if dynare_bug("filter-initial-state", compat) else a_init
     P0_init = None
-    if estimation is not None and theta is not None and getattr(estimation, "_groups", {}).get("i"):
+    if estimation is not None and theta is not None and getattr(estimation, "_groups", {}).get("i") and not _no_init_states:
         # DsgeSmoother.m, estimated initial states (lik_init = 2, Harvey_scale_factor = 0): the period-0 state is the draw's initial
         # state with no uncertainty (P0 = 0), a_initial = [a_0, T a_0] and Pstar = cat(3, 0, R Q R')
         if lik_init != 2 or float(opts["Harvey_scale_factor"]) != 0 or kalman_algo not in (1, 3):

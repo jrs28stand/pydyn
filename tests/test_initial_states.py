@@ -79,3 +79,84 @@ def test_step3_smoother_starts_from_the_estimated_initial_state(tmp_path, octave
         got = np.array([sm.SmoothedShocks[v] for v in sm.SmoothedShocks])
         assert np.max(np.abs(got - ref[f"shocks{i}"])) < 1e-12
         assert np.array_equal(np.array([sm.Init_State[v] for v in names]), ref[f"init{i}"])
+
+
+# ------------------------------------------------------------------------------------------------ step 4: the sampler's routines
+def _step4(tmp_path):
+    from pydyn.init_states import InitStates
+    ref = np.load(DATA / "step4_octave.npz")
+    m, e = make(tmp_path, datafile=str(tmp_path / "fsdat_simul"))
+    return ref, e, InitStates(e, (ref["lb"], ref["ub"]), (ref["lb"], ref["ub"]))
+
+
+def test_step4_set_init_state_equals_octave_bit_for_bit(tmp_path, octave_mode):
+    """set_init_state.m (null-space projection of the initial states): 120 calls recorded from a run of the target (42 of them modify
+    xparam1), the result and ``icheck`` are Octave's, bit for bit."""
+    from pydyn import reflapack
+    if not reflapack.available():
+        pytest.skip("Octave mode not available")
+    ref, e, ic = _step4(tmp_path)
+    for x, ys0, xo, chk in zip(ref["set_in"], ref["set_ys0"], ref["set_out"], ref["set_icheck"]):
+        got, c = ic.set_init_state(x, ys0)
+        assert c == bool(chk)
+        assert np.array_equal(got, xo)
+
+
+def test_step4_draw_init_state_from_smoother_equals_octave(tmp_path, octave_mode):
+    """draw_init_state_from_smoother.m from Octave's recorded generator states: the first call (initialisation: DsgeSmoother runs
+    here too, the Pstar is for OccBin only) and eleven [false 1] / [false 5] draws.  The random numbers consumed, the number of
+    likelihood evaluations and the log posterior are Octave's; the states agree to 1e-10 relative (the smoother is numpy's:
+    its last bits differ, and set_init_state amplifies them by about 1e2)."""
+    from pydyn import reflapack
+    from pydyn.octave_rng import OctaveRandom
+    if not reflapack.available():
+        pytest.skip("Octave mode not available")
+    ref, e, ic = _step4(tmp_path)
+    for i in range(len(ref["draw_n"])):
+        r = OctaveRandom(0, state_u=ref["draw_u_in"][i].astype(np.uint32), state_n=ref["draw_n_in"][i].astype(np.uint32))
+        init = True if ref["draw_is_init"][i] else (False, int(ref["draw_n"][i]))
+        x, lp, nev = ic.draw(init, ref["draw_xparam1_in"][i], ref["draw_lp_in"][i], r)
+        su, sn = r.get_state()
+        assert np.array_equal(np.asarray(su, np.uint32), ref["draw_u_out"][i].astype(np.uint32)), i
+        assert np.array_equal(np.asarray(sn, np.uint32), ref["draw_n_out"][i].astype(np.uint32)), i
+        assert nev == ref["draw_neval"][i], i
+        xo = ref["draw_xparam1_out"][i]
+        assert np.max(np.abs(x - xo) / np.maximum(1, np.abs(xo))) < 1e-10, i
+        assert (np.isnan(lp) and np.isnan(ref["draw_lp_out"][i])) or abs(lp - ref["draw_lp_out"][i]) < 1e-9, i
+
+
+def test_step4_slice_iteration_with_initial_states_consumes_octaves_random_numbers(tmp_path, octave_mode):
+    """slice_sampler.m with estimated initial states, two iterations from Octave's recorded states: the generators end in Octave's
+    state and the evaluations per parameter are Octave's (about 20 likelihood evaluations and 10 initial-state draws each)."""
+    from pydyn import reflapack, samplers
+    from pydyn.octave_rng import OctaveRandom
+    if not reflapack.available():
+        pytest.skip("Octave mode not available")
+    ref, e, ic = _step4(tmp_path)
+    lb, ub = e.prior.bounds(e.options["prior_trunc"])
+    logpost = lambda x: e.log_posterior(x, bounds=(lb, ub))
+    W1 = 0.8 * (ref["ub"] - ref["lb"])
+    for i in range(2):
+        r = OctaveRandom(0, state_u=ref["slice_u_in"][i].astype(np.uint32), state_n=ref["slice_n_in"][i].astype(np.uint32))
+        th, fx, nev, _ = samplers.slice_iteration(logpost, ref["slice_theta_in"][i], ref["lb"], ref["ub"], W1, r, None, False, None,
+                                                  None, init_states=ic)
+        su, sn = r.get_state()
+        assert np.array_equal(np.asarray(su, np.uint32), ref["slice_u_out"][i].astype(np.uint32))
+        assert np.array_equal(np.asarray(sn, np.uint32), ref["slice_n_out"][i].astype(np.uint32))
+        assert np.array_equal(nev, ref["slice_neval"][i])
+        assert np.max(np.abs(th - ref["slice_theta_out"][i]) / np.maximum(1, np.abs(ref["slice_theta_out"][i]))) < 1e-5
+
+
+# ------------------------------------------------------------------------------------------------ the option is a gate
+def test_models_without_the_option_are_bit_identical_to_before_the_port():
+    """The objective, a slice chain, a random-walk chain and the smoother of fs2000 without the option, in Octave mode and on the
+    numpy path, are bit for bit what the code before the port (git 8e74c5a, which made gate_baseline_8e74c5a.npz with gate.py) gave."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("init_states_gate", DATA / "gate.py")
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    ref = np.load(DATA / "gate_baseline_8e74c5a.npz")
+    got = gate.compute_both()
+    assert set(got) == set(k for k in ref.files)
+    for k in ref.files:
+        assert np.array_equal(got[k], ref[k]), k
