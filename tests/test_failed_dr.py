@@ -74,3 +74,33 @@ def test_occbin_constraints_sets_state_space_in_dr(tmp_path):
     assert np.asarray(dr["order_var"]).ravel().tolist() == [2, 4, 3, 5, 1]
     assert np.asarray(dr["inv_order_var"]).ravel().tolist() == [5, 1, 3, 2, 4]
     assert "eigval" in dr
+
+
+SMC = """var y; varexo e;
+parameters rho;
+rho = 0.5;
+model; y = rho*y(-1) + e; end;
+shocks; var e; stderr 0.1; end;
+steady;
+varobs y;
+estimated_params; rho, beta_pdf, 0.5, 0.2; end;
+"""
+
+
+def test_smc_sampler_leaves_posterior_optimization_empty(tmp_path):
+    """dynare_estimation_1.m stores the mode only if ~issmc: after hssmc, oo_.posterior.optimization.{mode,Variance,log_density}
+    are empty (Dynare 7.2 reference: estimation/hssmc/dsge_base_hssmc)."""
+    rng = np.random.default_rng(1)
+    y = np.zeros(60)
+    for t in range(1, 60):
+        y[t] = 0.5 * y[t - 1] + 0.1 * rng.standard_normal()
+    (tmp_path / "d.m").write_text("y = [" + "; ".join(f"{v:.6f}" for v in y) + "];\n")
+    f = tmp_path / "smc.mod"
+    f.write_text(SMC + "estimation(datafile='d', order=1, posterior_sampling_method='hssmc', "
+                 "posterior_sampler_options=('steps',3,'lambda',2,'particles',50,'scale',.5,'target',.25));\n")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = pydyn.dynare(str(f))
+    opt = r.oo_.posterior["optimization"]
+    assert set(opt) >= {"mode", "Variance", "log_density"}
+    assert all(np.asarray(opt[k]).size == 0 for k in ("mode", "Variance", "log_density"))
