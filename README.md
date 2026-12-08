@@ -533,6 +533,14 @@ inverts it. The warning fires when the inversion changes the matrix.
 `dsge_prior_weight*T`, the degrees of freedom and the divisor of `SIGMA_u_tilde` therefore count `nlag` observations the sums of cross products do not contain. pydyn uses the
 number of observations the VAR is fitted on; `replicate_dynare_bugs=True` adds the `dsge_varlag` initial observations.
 
+<a id="dynare-bug-posterior-measurement-error-cholesky"></a>
+#### Posterior forecast measurement errors (`posterior-measurement-error-cholesky`)
+
+`prior_posterior_statistics_core.m` (lines 475-477) draws the measurement errors of the posterior forecast as `chol(M_.H)*randn(nxs,horizon)`; `chol` is the upper factor
+`U` with `U'U = H`, so the draws have covariance `U*U'`, which is not `H` when the measurement errors are correlated (its structural-shock twin at line 714 uses
+`chol_S'`, and `+forecasts/stochastic_classical.m` draws `randn'*chol(H)`, both right). pydyn uses `U'`; `replicate_dynare_bugs=True` reproduces Dynare's draw. The warning
+fires only when the measurement errors are correlated.
+
 Other Dynare behaviour that pydyn reproduces on purpose, without a switch (so without a warning), is listed with the module that does it (e.g.
 `pydyn/posterior_moments.py`). One more: the pruned theoretical moments of `stoch_simul` assign into `oo_.gamma_y` cell by cell
 (`disp_th_moments_pruned_state_space.m`), so cells a previous `stoch_simul` left beyond the ones they set survive (`pydyn/results_oo.py`).

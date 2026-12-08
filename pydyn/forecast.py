@@ -648,6 +648,7 @@ def _stats(draws, names_idx, names, mh_conf_sig):
     return out
 
 
+@scoped
 def posterior_forecast(estimation, params=None, mc=None, *, horizon=None, var_list=None, sub_draws=None,
                        mh_conf_sig=None, drop=None, rng=None, subsample_rng=None, keep_draws=False,
                        smoothers=None, **smoother_options) -> PosteriorForecast:
@@ -706,6 +707,7 @@ def posterior_forecast(estimation, params=None, mc=None, *, horizon=None, var_li
         gend, first_obs = res.nobs, int(res.first_obs)
         tc = np.asarray(res.TrendCoeffs, float)[mf]
         prefilter = int(res.options.get("prefilter", 0)) == 1
+        rep_me = bool(smoother_options.get("replicate_dynare_bugs", getattr(model, "_replicate_dynare_bugs", False)))
         nz = np.nonzero(np.diag(Sigma) != 0)[0]
         chol_S = _chol_upper(Sigma[np.ix_(nz, nz)]) if nz.size else np.zeros((0, 0))
         e = _randn(rng, (nz.size, horizon))
@@ -731,11 +733,13 @@ def posterior_forecast(estimation, params=None, mc=None, *, horizon=None, var_li
         if iz.size:
             any_me = True
             chol_H = _chol_upper(Hme[np.ix_(iz, iz)])
-            if not np.allclose(chol_H, np.diag(np.diag(chol_H))):
-                from .options import warn_once
-                warn_once(model, "posterior_forecast: correlated measurement errors; Dynare draws them as chol(H)*randn, "
-                                 "whose covariance is chol(H)*chol(H)', not H (reproduced here)", stacklevel=3)
-            me_shocks[iz] = chol_H @ _randn(rng, (iz.size, horizon))
+            draw = _randn(rng, (iz.size, horizon))
+            # prior_posterior_statistics_core.m (lines 475-477): chol_H = chol(H) is the UPPER factor and the draw is chol_H*randn, whose
+            # covariance is chol_H*chol_H', not H, when the measurement errors are correlated (the structural shocks use chol_S')
+            if not np.allclose(chol_H, np.diag(np.diag(chol_H))) and dynare_bug("posterior-measurement-error-cholesky", rep_me, model):
+                me_shocks[iz] = chol_H @ draw
+            else:
+                me_shocks[iz] = chol_H.T @ draw
         me_d[b] = point_d[b][:, mf] + me_shocks.T
     idx = {v: model._ie[v] for v in var_list}
     res_mean = _stats(mean_d, list(idx.values()), list(idx), mh_conf_sig)

@@ -131,6 +131,9 @@ _LIST = [
        "says the file holds the covariance matrix", "pydyn.posterior.jumping_covariance(..., replicate_dynare_bugs=True)"),
     _b("dsge-var-sample-size",
        "DSGE-VAR counts the dsge_varlag initial conditions in the sample size T, although the VAR is fitted on the observations after them"),
+    _b("posterior-measurement-error-cholesky",
+       "posterior forecasts draw correlated measurement errors as chol(H)*randn with the upper factor, whose covariance is not H",
+       "pydyn.forecast.posterior_forecast(..., replicate_dynare_bugs=True)"),
 ]
 BUGS = {b.id: b for b in _LIST}
 

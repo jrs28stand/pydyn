@@ -225,8 +225,10 @@ def test_posterior_forecast_replays_dynares_draws(tmp_path, tag, post, variant):
     r = _mat(f"fc_post_{tag}")
     est = estimation.Estimation(m)
     h = int(r["horizon"])
-    pf = F.posterior_forecast(est, params=np.atleast_2d(r["params"]), rng=OctaveRandom(77), horizon=h,
-                              mh_conf_sig=float(r["mh_conf_sig"]))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", pydyn.DynareBugWarning)        # Dynare's draws of correlated measurement errors
+        pf = F.posterior_forecast(est, params=np.atleast_2d(r["params"]), rng=OctaveRandom(77), horizon=h,
+                                  mh_conf_sig=float(r["mh_conf_sig"]), replicate_dynare_bugs=True)
     assert pf.horizon == h and pf.draws == np.atleast_2d(r["params"]).shape[0]
     for name in ("MeanForecast", "PointForecast", "PointForecastME"):
         got, ref = getattr(pf, name), r[name]
@@ -411,3 +413,30 @@ def test_prefilter_var_list_registry_modes(tmp_path):
     np.testing.assert_array_equal(part.Mean["yobs"], fixed.Mean["yobs"])
     with pytest.raises(ValueError, match="nonconformant"):
         run(True, ['yobs', 'piobs', 'y'])
+
+
+def test_posterior_forecast_measurement_error_draws_registry_modes(tmp_path):
+    """posterior-measurement-error-cholesky: correlated measurement errors are drawn with the lower factor (covariance H) by default and
+    with Dynare's upper factor (covariance chol(H)*chol(H)') under replicate_dynare_bugs. One warning each."""
+    d = tmp_path / "me"
+    d.mkdir()
+    shutil.copy(REFROOT / "est_nk_data.m", d)
+    (d / "me.mod").write_text((REF / "fc_post_nk.mod").read_text().replace("@#define VARIANT = 0", "@#define VARIANT = 9", 1))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        m = pydyn.Model(pydyn.run_preprocessor(d / "me.mod", extra_args=("-DPOST=8",)))
+        est = estimation.Estimation(m)
+    assert "corr yobs, piobs" in est.names
+    rng0 = np.random.default_rng(3)
+    prm = np.asarray(est.x0, float)[None, :] * (1 + 0.01 * rng0.standard_normal((4, len(est.x0))))
+    out = {}
+    for rep in (False, True):
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            out[rep] = F.posterior_forecast(est, params=prm, rng=OctaveRandom(77), horizon=4, mh_conf_sig=0.9, replicate_dynare_bugs=rep)
+        ws = [x for x in w if "posterior-measurement-error-cholesky" in str(x.message)]
+        assert len(ws) == 1 and ("REPRODUCING" in str(ws[0].message)) == rep
+    for v in out[True].MeanForecast["Mean"]:                            # the mean forecast does not depend on the measurement-error draws
+        np.testing.assert_array_equal(out[True].MeanForecast["Mean"][v], out[False].MeanForecast["Mean"][v])
+    assert any(not np.allclose(out[True].PointForecastME["Mean"][v], out[False].PointForecastME["Mean"][v])
+               for v in out[True].PointForecastME["Mean"])
