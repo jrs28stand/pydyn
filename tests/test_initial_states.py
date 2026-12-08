@@ -40,3 +40,25 @@ def test_option_conflicts_are_dynares(tmp_path):
                               posterior_sampling_method="random_walk_metropolis_hastings")
     with pytest.raises(estimation.EstimationError, match="contradictory settings"):
         estimation.Estimation(m, estimate_initial_states_endogenous_prior=True, posterior_sampling_method="slice", diffuse_filter=True)
+
+
+@pytest.fixture
+def octave_mode():
+    from pydyn import reflapack
+    prev = reflapack.set_exact(True)
+    yield
+    reflapack.set_exact(prev)
+
+
+def test_step2_objective_equals_octave(tmp_path, octave_mode):
+    """dsge_likelihood.m at six points (the initial states moved by hundreds of percent, the last above its bound): the objective
+    ``likelihood - lnpriorendoinitstate - (lnprior - lnpriorinitstate)`` is Octave's, bit for bit (data: Octave's fsdat_simul)."""
+    from pydyn import reflapack
+    if not reflapack.available():
+        pytest.skip("Octave mode not available")
+    ref = np.load(DATA / "step2_octave.npz")
+    m, e = make(tmp_path, datafile=str(tmp_path / "fsdat_simul"))
+    for x, fv, info in zip(ref["PTS"], ref["FV"], ref["INFO"]):
+        lp = e.log_posterior(x)
+        assert -lp == fv
+        assert e.last_code == info
