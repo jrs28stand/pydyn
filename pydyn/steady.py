@@ -136,7 +136,7 @@ def _nan_max(v):
     """Octave's ``max`` of a vector: NaN only if every element is NaN."""
     v = np.asarray(v, float)
     k = ~np.isnan(v)
-    return float(np.max(v[k])) if np.any(k) else math.nan
+    return float(np.max(v[k])) if k.any() else math.nan
 
 
 def _dynare_steady_state_file(model, params, x, check, tol):
@@ -156,7 +156,7 @@ def _dynare_steady_state_file(model, params, x, check, tol):
             ys, p1 = _from_steady_state_model(model, params, x)
     except SteadyStateError as exc:
         err = exc
-    real_ok = ys is not None and np.all(np.isfinite(ys)) and np.all(np.isfinite(p1))
+    real_ok = ys is not None and np.isfinite(ys).all() and np.isfinite(p1).all()
     fn = None if real_ok else _octave_block(model)
     if fn is None:
         if err is not None:
@@ -181,7 +181,7 @@ def _dynare_steady_state_file(model, params, x, check, tol):
     pnan0, pnan1 = np.isnan(p_in), np.isnan(pre) & (pim == 0)
     with np.errstate(all="ignore"):
         upd = (np.max(np.hypot(pre - p_in, pim)) > 1e-12 if p_in.size else False) or not np.array_equal(pnan0, pnan1)
-    if upd and np.any(np.isnan(pre[~pnan0])):
+    if upd and np.isnan(pre[~pnan0]).any():
         raise SteadyStateError("steady_state_model: the parameters it computes contain NaN (info 24)", 24)
     if upd and np.any(pim != 0):
         # info(2) = sum(imag(params).^2, 'omitnan') of the parameters *before* the update, which are real: 0
@@ -191,7 +191,7 @@ def _dynare_steady_state_file(model, params, x, check, tol):
         if fn is None:
             rre = np.asarray(static_residuals(model, yre, x, params_used), float)
             rim = np.zeros_like(rre)
-            if not np.all(np.isfinite(rre)):          # in Octave a log of a negative variable is complex, not NaN
+            if not np.isfinite(rre).all():          # in Octave a log of a negative variable is complex, not NaN
                 try:
                     rre, rim = model.octave_values("static_resid", yre, x, params_used, None)
                 except NotImplementedError:
@@ -213,13 +213,13 @@ def _dynare_steady_state_file(model, params, x, check, tol):
             raise SteadyStateError(f"steady state not found: max |residual| = {mx:.3e} (info 19)", 19, ss2)
         if np.any(np.isnan(rre) | np.isnan(rim)):
             raise SteadyStateError("the static residuals at the steady state contain NaN (info 22)", 22)
-    if np.any(yim != 0):
+    if (yim != 0).any():
         s2 = _seqsum(yim * yim)
         if not s2 < 1e-7:
             raise SteadyStateError(f"the steady state is complex (info 21): sum of squared imaginary parts {s2:.3e}", 21, s2)
-    if np.any(np.isnan(yre)):
+    if np.isnan(yre).any():
         raise SteadyStateError("the steady state contains NaN (info 22)", 22)
-    if check and fn is None and not np.any(rim):
+    if check and fn is None and not rim.any():
         res = _nan_max(np.abs(rre))
         if res > 1e-8:
             from . import options as _opt
@@ -237,6 +237,17 @@ def static_residuals(model, y, x, params):
     return model.static_resid(y, x, params)
 
 
+def _warn_block_interpreted(model, exc):
+    """The steady_state_model block is evaluated line by line, not compiled (README, "Steady states in Python").  Python's warning
+    registry shows the message once; a call made while warnings are silenced does not use that up."""
+    from .dynare_bugs import warn_outer
+    why = str(exc) if isinstance(exc, NotImplementedError) else f"{type(exc).__name__}: {exc}"
+    warn_outer("the steady_state_model block is evaluated line by line instead of being compiled once (" + why + "). The "
+                  "results are the same but each evaluation is slower; during an estimation it runs on every likelihood "
+                  "evaluation. For speed, pass an equivalent Python function as steady_state_fn=... to pydyn.dynare() or "
+                  "pydyn.Model() (README, \"Steady states in Python\").", matlab.InterpretedCodeWarning, stacklevel=2)
+
+
 def _from_steady_state_model(model, params, x=None):
     """Evaluate a ``steady_state_model`` block. May update parameters (returns a copy)."""
     params = np.array(params, float)
@@ -246,8 +257,9 @@ def _from_steady_state_model(model, params, x=None):
     if COMPILE_BLOCK:
         try:
             fast, slow = _compiled_block(model)
-        except (SyntaxError, NotImplementedError):      # several outputs, MATLAB helpers: interpreted
+        except (SyntaxError, NotImplementedError) as exc:      # several outputs, MATLAB helpers: interpreted
             fast = slow = None
+            _warn_block_interpreted(model, exc)
         if fast is not None:
             try:
                 yl, pl = y.tolist(), params.tolist()
@@ -325,7 +337,7 @@ def _solve_auxiliary_jointly(model, ys, x, params, idx, rows):
     with np.errstate(all="ignore"):
         for _ in range(4):
             r = model.static_resid(y, x, params)[rows]
-            if not np.all(np.isfinite(r)):
+            if not np.isfinite(r).all():
                 return False
             if np.max(np.abs(r), initial=0.0) < 1e-14:
                 break
@@ -336,7 +348,7 @@ def _solve_auxiliary_jointly(model, ys, x, params, idx, rows):
                 return False
             y[idx] -= step
         r = model.static_resid(y, x, params)[rows]
-    if not (np.all(np.isfinite(r)) and np.max(np.abs(r), initial=0.0) < 1e-10 * max(1.0, np.max(np.abs(y[idx])))):
+    if not (np.isfinite(r).all() and np.max(np.abs(r), initial=0.0) < 1e-10 * max(1.0, np.max(np.abs(y[idx])))):
         return False
     ys[idx] = y[idx]
     return True
@@ -487,10 +499,10 @@ def _warn_once(model, message):
 def _finite_at(model, y, x, params):
     """dynare_solve.m's test of a starting point: residuals and Jacobian finite (pydyn's model
     functions return NaN where MATLAB would return a complex number)."""
-    if not np.all(np.isfinite(y)):
+    if not np.isfinite(y).all():
         return False
     r = model.static_resid(y, x, params)
-    if not np.all(np.isfinite(r)):
+    if not np.isfinite(r).all():
         return False
     return bool(np.all(np.isfinite(model.static_jac(y, x, params))))
 
@@ -555,11 +567,11 @@ def _solve_from(model, y0, x, params, maxit):
     ys = sol.x
     if maxit is not None:
         r = model.static_resid(ys, x, params)
-        if not (np.all(np.isfinite(r)) and np.max(np.abs(r)) < DYNARE_TOLF):
+        if not (np.isfinite(r).all() and np.max(np.abs(r)) < DYNARE_TOLF):
             return ys
     for _ in range(50):
         r = model.static_resid(ys, x, params)
-        if not np.all(np.isfinite(r)) or not np.all(np.isfinite(ys)):
+        if not np.isfinite(r).all() or not np.isfinite(ys).all():
             return None
         if np.max(np.abs(r)) < EXACT:
             break
@@ -571,10 +583,10 @@ def _solve_from(model, y0, x, params, maxit):
 
 
 def _converged(model, ys, x, params, tol):
-    if ys is None or not np.all(np.isfinite(ys)):
+    if ys is None or not np.isfinite(ys).all():
         return False
     r = model.static_resid(ys, x, params)
-    return bool(np.all(np.isfinite(r)) and np.max(np.abs(r)) < tol)
+    return bool(np.isfinite(r).all() and np.max(np.abs(r)) < tol)
 
 
 def _numerical(model, y0, x, params, tol, maxit, solve_algo=None, tolx=None):
@@ -640,12 +652,12 @@ def _numerical(model, y0, x, params, tol, maxit, solve_algo=None, tolx=None):
                 F = np.asarray(model.static_resid(y, x, params), float)[order]
                 return F, (sparse.csc_matrix(model.static_jac(y, x, params)[order]) if jac else None)
             ys, F, flag, _ = lmmcp(fun, y0, lb, ub, tolfun=None)
-            if flag != 1 or not np.all(np.isfinite(ys)):
+            if flag != 1 or not np.isfinite(ys).all():
                 raise SteadyStateError("steady state not found (solve_algo=10, lmmcp did not converge)")
             return ys
-    if np.all(np.isfinite(y0)):
+    if np.isfinite(y0).all():
         r0 = model.static_resid(y0, x, params)
-        if np.all(np.isfinite(r0)) and np.max(np.abs(r0), initial=0.0) < EXACT:
+        if np.isfinite(r0).all() and np.max(np.abs(r0), initial=0.0) < EXACT:
             return y0.copy()                                     # already a solution: never move away from it
     if _finite_at(model, y0, x, params):
         if structurally_singular(model.static_jac(y0, x, params)):
@@ -721,7 +733,7 @@ def _newton_reaches(model, y0, ys, x, params, maxit=50):
     y = np.array(y0, float)
     for _ in range(maxit):
         r = model.static_resid(y, x, params)
-        if not np.all(np.isfinite(r)):
+        if not np.isfinite(r).all():
             return False
         if np.max(np.abs(r)) < 1e-12:
             break
@@ -742,7 +754,7 @@ def _check_solve_algo(model, solve_algo, y0, ys, x, params):
         _warn_once(model, f"steady state: solve_algo={a} (a complementarity problem) is not implemented: the bounds of "
                           "the complementarity conditions are ignored by pydyn's steady-state search")
         return
-    if not (np.all(np.isfinite(y0)) and _newton_reaches(model, y0, ys, x, params)):
+    if not (np.isfinite(y0).all() and _newton_reaches(model, y0, ys, x, params)):
         _warn_once(model, f"steady state: pydyn does not have Dynare's solve_algo={a}; its own search was used, and "
                           "Newton's method from the same guess does not confirm the root, so with several steady states "
                           "the one found can differ from Dynare's")
@@ -801,7 +813,7 @@ def _newton(model, ys, x, params, maxit=8, tol=1e-14):
     """A few Newton steps from a nearby solution; None unless they converge."""
     for _ in range(maxit):
         r = model.static_resid(ys, x, params)
-        if not np.all(np.isfinite(r)):
+        if not np.isfinite(r).all():
             return None
         if np.max(np.abs(r)) < tol:
             return ys
@@ -809,7 +821,7 @@ def _newton(model, ys, x, params, maxit=8, tol=1e-14):
             ys = ys - np.linalg.solve(model.static_jac(ys, x, params), r)
         except np.linalg.LinAlgError:
             return None
-        if not np.all(np.isfinite(ys)):
+        if not np.isfinite(ys).all():
             return None
     return None
 
@@ -1151,7 +1163,7 @@ def _trust_region_f08(fun, x, tolx, tolf, maxiter, factor):
     fn = norm2(fvec)
     jcn = np.array([norm2(fjac[:, c]) for c in range(fjac.shape[1])])
     recompute_gn, gn = True, None
-    if np.any(np.isnan(fvec)) or np.any(np.isnan(fjac)):
+    if np.isnan(fvec).any() or np.isnan(fjac).any():
         return 0
     if fn < tolf:
         return -1
@@ -1199,7 +1211,7 @@ def _trust_region_f08(fun, x, tolx, tolf, maxiter, factor):
             recompute_gn = True
             fn = norm2(fvec)
             jcn = np.array([norm2(fjac[:, c]) for c in range(fjac.shape[1])])
-            if np.any(np.isnan(fvec)) or np.any(np.isnan(fjac)):
+            if np.isnan(fvec).any() or np.isnan(fjac).any():
                 x[:] = x0
                 fvec, fjac = fun(x)
                 recompute_gn = True
@@ -1581,7 +1593,7 @@ def _lnsrch1(func, xold, fold, g, p, stpmax, tolx, j1=None, j2=None):
         if j1 is not None:
             fvec = fvec[j1]
         f = 0.5 * _dot(fvec, fvec)
-        if np.any(np.isnan(fvec)):
+        if np.isnan(fvec).any():
             alam = alam / 2
             alam2, f2, fold2 = alam, f, fold
         else:
@@ -1659,7 +1671,7 @@ def _solve1(fun, x, tolf, tolx, maxit, j1=None, j2=None):
     nn = len(j1)
     stpmx = 100.0
     fvec = np.asarray(fun(x)[0], float)[j1]
-    if not np.all(np.isfinite(fvec)):
+    if not np.isfinite(fvec).all():
         return x, True, 0
     f = 0.5 * _dot(fvec, fvec)
     if np.max(np.abs(fvec), initial=0.0) < tolf * tolf:

@@ -238,3 +238,121 @@ def test_heteroskedastic_kalman_filter_matches_python(steady_tail):
             switched += L0 != L2
             assert abs(L0 - L2) < 1e-4 * max(1.0, abs(L0))       # the steady-state approximation only
     assert not steady_tail or switched > 0
+
+
+def test_lyap_backsub_numpy_matches_python():
+    """kalman._lyap_backsub on numpy's arithmetic: the kernel equals the Python function bit for bit, for Schur factors of
+    several layouts (Fortran order as scipy returns them, C order, views of larger matrices), real and complex blocks."""
+    rng = np.random.default_rng(7)
+    n_kernel = 0
+    for trial in range(300):
+        n = int(rng.integers(1, 22))
+        A = rng.normal(size=(n, n))
+        A *= rng.uniform(0.3, 0.99) / max(abs(np.linalg.eigvals(A)))
+        T, U = linalg.schur(A, output="real")
+        if trial % 5 == 0:                                     # triangular: real blocks only
+            T = np.triu(T)
+        nk = 0 if trial % 3 else int(rng.integers(0, n))
+        Bm = rng.normal(size=(n, n))
+        Bm = Bm + Bm.T
+        layout = trial % 4
+        ST = [T, np.ascontiguousarray(T), np.pad(T, 2, constant_values=0.5)[2:-2, 2:-2], T.copy(order="F")][layout]
+        Bs = [Bm, np.asfortranarray(Bm), np.ascontiguousarray(Bm), Bm][layout]
+        for exact_zero in (False, True):
+            ref = _python(kalman._lyap_backsub, ST, Bs, nk, exact_zero, 1e-15)
+            got = _ckernel.lyap_backsub_np(ST, Bs, nk, exact_zero, 1e-15)
+            assert got is not None
+            n_kernel += 1
+            assert ref.tobytes() == got.tobytes(), (trial, n, nk, layout)
+    assert n_kernel == 600
+
+
+def test_lyap_backsub_numpy_singular_falls_back():
+    T = np.array([[1.0, 1.0], [0.0, 1.0]])
+    assert _ckernel.lyap_backsub_np(T, np.eye(2), 0, True, 1e-15) is None       # I - T t22 is singular
+
+
+def test_log_vec_matches_python():
+    from pydyn import reflapack
+    rng = np.random.default_rng(3)
+    x = np.concatenate([np.exp(rng.normal(0, 30, 5000)), [0.0, -0.0, -1.0, np.nan, np.inf, 5e-324, 1.0]])
+    got = reflapack.log(x)
+    ref = _python(reflapack.log, x)
+    assert got.tobytes() == ref.tobytes()
+    assert reflapack.log(x[:5006].reshape(-1, 2)).shape == (2503, 2)
+
+
+def test_mt_init_by_array_matches_python():
+    from pydyn import octave_rng
+    rng = np.random.default_rng(5)
+    for t in range(200):
+        key = [int(x) for x in rng.integers(0, 2 ** 32, size=int(rng.integers(1, 700 if t % 40 == 0 else 9)))]
+        if t < 5:
+            key = [t]
+        got = octave_rng.init_by_array(key)
+        ref = _python(octave_rng.init_by_array, key)
+        assert got.dtype == ref.dtype == np.uint32 and got.tobytes() == ref.tobytes()
+
+
+def test_np_solve_matches_numpy():
+    rng = np.random.default_rng(11)
+    for t in range(300):
+        n = int(rng.integers(1, 30))
+        k = int(rng.integers(1, 9))
+        A = rng.normal(size=(n, n))
+        B = rng.normal(size=(n, k)) if t % 2 else rng.normal(size=n)
+        if t % 4 == 0:
+            A = np.asfortranarray(A)
+        if t % 5 == 0:
+            A = A.T
+        if t % 7 == 0 and B.ndim == 2:
+            B = np.asfortranarray(B)
+        got = _ckernel.np_solve(A, B)
+        ref = np.linalg.solve(A, B)
+        assert got is not None and got.tobytes() == ref.tobytes() and got.shape == ref.shape
+        assert got.strides == ref.strides, (got.strides, ref.strides)
+    assert _ckernel.np_solve(np.zeros((3, 3)), np.ones(3)) is None
+
+
+def test_schur_sorted_matches_scipy():
+    """kalman._schur_sorted (dgees called directly, workspace size cached) against scipy.linalg.schur, bit for bit."""
+    rng = np.random.default_rng(2)
+    for t in range(300):
+        n = int(rng.integers(2, 25))
+        A = rng.normal(size=(n, n))
+        if t % 3 == 0:
+            A = np.asfortranarray(A)
+        A *= rng.uniform(0.2, 1.3) / max(abs(np.linalg.eigvals(A)))
+        thr = float(rng.uniform(0.5, 1.2))
+        T1, U1, k1 = linalg.schur(A, output="real", sort=lambda re, im: np.hypot(re, im) > thr)
+        T2, U2, k2 = kalman._schur_sorted(A, thr)
+        assert k1 == k2 and T1.tobytes() == T2.tobytes() and U1.tobytes() == U2.tobytes()
+        assert T1.strides == T2.strides and U1.strides == U2.strides
+    A = np.eye(3)
+    A[1, 1] = np.nan                                  # non-finite: scipy's own error
+    with pytest.raises(ValueError):
+        kalman._schur_sorted(A, 1.0)
+
+
+def test_block_diag2_matches_scipy():
+    rng = np.random.default_rng(1)
+    for t in range(100):
+        a = rng.normal(size=(int(rng.integers(1, 6)), int(rng.integers(1, 6))))
+        b = rng.normal(size=(int(rng.integers(1, 6)), int(rng.integers(1, 6))))
+        if t % 3 == 0:
+            a = np.asfortranarray(a)
+        r1, r2 = linalg.block_diag(a, b), kalman._block_diag2(a, b)
+        assert r1.tobytes() == r2.tobytes() and r1.strides == r2.strides and r1.dtype == r2.dtype
+
+
+def test_index_set_helpers_match_numpy():
+    rng = np.random.default_rng(0)
+    for t in range(300):
+        npf = int(rng.integers(1, 20))
+        idx = rng.choice(npf, size=int(rng.integers(0, npf + 1)), replace=False)
+        assert np.array_equal(np.setdiff1d(np.arange(npf), idx), kalman._not_in(npf, idx))
+        assert kalman._not_in(npf, idx).dtype == np.setdiff1d(np.arange(npf), idx).dtype
+        mf = rng.choice(npf, size=int(rng.integers(1, npf + 1)), replace=False)
+        order = rng.permutation(npf)
+        assert np.array_equal(np.isin(order, mf), kalman._isin_range(order, mf, npf))
+    assert kalman._not_in(4, []).tolist() == [0, 1, 2, 3]

@@ -214,6 +214,50 @@ or `stoch_simul` command (as `M_.params` does in Dynare), and `initval`/`endval`
 refer to other variables are evaluated as Dynare does (values set so far, zero if unset, the
 computed steady state after `steady`).
 
+### Steady states in Python
+
+During an estimation the steady state is recomputed at every likelihood evaluation, so its speed matters. pydyn handles the forms
+Dynare accepts as follows:
+
+| Form | How pydyn runs it |
+|---|---|
+| `steady_state_model` block with closed-form assignments | compiled once to Python |
+| `<model>_steadystate.m` with scalar code, `if`/`for`/`while`, Dynare's `eval` loop over parameter names | translated once to Python |
+| `.m` helper functions doing closed-form algebra, or solving with `fzero`/`fsolve` on an `@(x) ...` function, called from `steady_state_model` | translated once to Python |
+| a `steady_state_model` block that calls `.m` helpers, or has a multi-output line `[a, b] = f(...)` | evaluated line by line at each call |
+| `.m` files that call other solvers (`csolve`, `fminsearch`, `dynare_solve`, ...), read `options_`, use globals or `nargin`, or use array code the translator does not cover | run by pydyn's MATLAB interpreter |
+
+The results are the same in every case; only the speed differs. The last two rows can be many times slower, and when one of
+them applies pydyn issues an `InterpretedCodeWarning` once per file, saying why.
+
+For maximum speed, write the steady state in Python and pass it to `pydyn.dynare()` or `pydyn.Model()`. It then takes precedence
+over the `.mod` file's own steady state:
+
+```python
+import math
+import numpy as np
+import pydyn
+
+def my_steady_state(model, params, exo):
+    """Called as f(model, params, exo); returns ys, or (ys, params) if it also changes parameters."""
+    p = dict(zip(model.param_names, params))           # parameters by name
+    ys = np.full(len(model.endo_names), np.nan)
+    i = {name: k for k, name in enumerate(model.endo_names)}
+    ys[i["k"]] = (p["alpha"] * p["beta"]) ** (1 / (1 - p["alpha"]))      # ... one line per variable
+    ys[i["c"]] = ys[i["k"]] ** p["alpha"] - p["delta"] * ys[i["k"]]
+    return ys
+
+res = pydyn.dynare("model.mod", steady_state_fn=my_steady_state)
+```
+
+- **Order of the arrays:** `ys` follows `model.endo_names` and `params` follows `model.param_names`.
+- **Auxiliary variables:** a vector for the original variables only is accepted; pydyn fills in the auxiliary variables (leads,
+  lags, `LOG_x`) itself.
+- **A single slow helper:** to keep a `steady_state_model` block and replace only a slow `.m` helper, pass a Python function under
+  the helper's name, `functions={"my_helper": fn}`. It takes and returns plain numbers, and a tuple for several outputs.
+- **Speed tips:** plain Python floats and the `math` module are fastest for scalar code. Avoid rebuilding dictionaries or arrays
+  that do not change between calls.
+
 ## MATLAB-style results: `pydyn.dynare()`
 
 `pydyn.dynare("model.mod")` runs the statements of a .mod file in file order and fills `M_`, `options_` and `oo_` with Dynare's
