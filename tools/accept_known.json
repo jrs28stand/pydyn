@@ -1,50 +1,18 @@
 {
  "analytic_derivatives/fs2000_analytic_derivation": {
-  "class": "pydyn: analytic score in numpy's operation order (accepted)",
-  "note": "traced (8 Dec): the objective is bit-equal to Octave's; the analytic gradient differs from the first call by up to 5e-15 relative because the parameter derivatives (get_perturbation_params_derivs.m, the Kalman score) are computed in numpy's operation order, not Octave's (fs2000_3: DT/DOm differ in 161 and 249 of 324 entries). Arithmetic, not logic; accepted by Jacob (8 Dec) rather than an Octave-exact port of the ~1,600-line derivatives code; same code path, not traced separately"
+  "class": "pydyn: full Hessian by differences of the analytic score, not Dynare's second-derivative filters (accepted, Jacob 2 Dec)",
+  "note": "traced (8 Dec, Octave-exact analytic-derivative port, docs/reports/2026-12-08-analytic-derivatives.md): every analytic evaluation (objective, gradient, parameter vector) is bit-equal to Octave's and the modes are identical to the last bit. The remaining rows (Variance, mle_std_at_mode/posterior_std_at_mode) are functions of the Hessian at the mode, which Dynare computes once per estimation with analytic_Hessian='full' (second derivatives of the solution, computeD2Kalman); pydyn takes central differences of the analytic score there. Closing them needs the second-derivative port, which Jacob decided against (2 Dec)."
  },
  "analytic_derivatives/fs2000_analytic_derivation_diag_H": {
-  "class": "pydyn: analytic score in numpy's operation order (accepted)",
-  "note": "traced (8 Dec): the objective is bit-equal to Octave's; the analytic gradient differs from the first call by up to 5e-15 relative because the parameter derivatives (get_perturbation_params_derivs.m, the Kalman score) are computed in numpy's operation order, not Octave's (fs2000_3: DT/DOm differ in 161 and 249 of 324 entries). Arithmetic, not logic; accepted by Jacob (8 Dec) rather than an Octave-exact port of the ~1,600-line derivatives code; same code path, not traced separately"
+  "class": "pydyn: full Hessian by differences of the analytic score, not Dynare's second-derivative filters (accepted, Jacob 2 Dec)",
+  "note": "traced (8 Dec, Octave-exact analytic-derivative port, docs/reports/2026-12-08-analytic-derivatives.md): every analytic evaluation (objective, gradient, parameter vector) is bit-equal to Octave's and the modes are identical to the last bit. The remaining rows (Variance, mle_std_at_mode/posterior_std_at_mode) are functions of the Hessian at the mode, which Dynare computes once per estimation with analytic_Hessian='full' (second derivatives of the solution, computeD2Kalman); pydyn takes central differences of the analytic score there. Closing them needs the second-derivative port, which Jacob decided against (2 Dec)."
  },
  "estimation/method_of_moments/RBC/RBC_MoM_prefilter": {
   "class": "Dynare quirk",
   "note": "Dynare's stored oo_.steady_state is not a steady state of the model at the final parameters (estimation/optimizer ended away from where the stored steady state was computed, or initval never solved); its rules, moments, IRFs and likelihood come from that point, so they are not reproducible from the parameters. pydyn's own steady state solves the static model to rounding"
  },
- "optimal_policy/OSR/osr_objective_correctness_anal_deriv": {
-  "class": "pydyn: analytic score in numpy's operation order (accepted)",
-  "note": "traced (8 Dec): the objective is bit-equal to Octave's; the analytic gradient differs from the first call by up to 5e-15 relative because the parameter derivatives (get_perturbation_params_derivs.m, the Kalman score) are computed in numpy's operation order, not Octave's (fs2000_3: DT/DOm differ in 161 and 249 of 324 entries). Arithmetic, not logic; accepted by Jacob (8 Dec) rather than an Octave-exact port of the ~1,600-line derivatives code"
- },
- "optimizers/fs2000_3": {
-  "class": "pydyn: analytic score in numpy's operation order (accepted)",
-  "note": "traced (8 Dec): the objective is bit-equal to Octave's; the analytic gradient differs from the first call by up to 5e-15 relative because the parameter derivatives (get_perturbation_params_derivs.m, the Kalman score) are computed in numpy's operation order, not Octave's (fs2000_3: DT/DOm differ in 161 and 249 of 324 entries). Arithmetic, not logic; accepted by Jacob (8 Dec) rather than an Octave-exact port of the ~1,600-line derivatives code"
- },
- "optimizers/fs2000_101": {
-  "class": "pydyn: analytic score in numpy's operation order (accepted)",
-  "note": "traced (8 Dec): the first estimation's 1804 calls are bit-equal to Octave's; in the second, the analytic gradient at Octave's points differs by up to 1.5e-14 of its largest element (parameter derivatives in numpy's operation order) - the class Jacob accepted on 8 Dec"
- },
- "estimation/slice/fs2000_slice_use_prior": {
-  "class": "pydyn: prior quantiles not yet Octave's (open)",
-  "note": "traced (8 Dec): the truncated prior bounds use the statistics package's gaminv/betainv/norminv in Octave and scipy's quantiles in pydyn (betainv(1e-10,2.5,3.5) differs by 2.3e-8); needs ports of gammaincinv, betaincinv and erfcinv"
- },
- "estimation/fs2000_init_from_previous": {
-  "class": "pydyn: prior quantiles not yet Octave's (open)",
-  "note": "traced (8 Dec): the truncated prior bounds use the statistics package's gaminv/betainv/norminv in Octave and scipy's quantiles in pydyn (betainv(1e-10,2.5,3.5) differs by 2.3e-8); needs ports of gammaincinv, betaincinv and erfcinv"
- },
- "dsge-var/dsgevar_forward_calibrated_lambda": {
-  "class": "pydyn: DSGE-VAR smoother sample (open)",
-  "note": "traced (8 Dec): optimiser, Hessian (1492 calls), mode and chain bit-equal to Octave; 55 smoother rows, compared since the skipped rows were fixed, differ because Dynare smooths over 94 periods (the dataset extended by dsge_varlag) and pydyn over 90"
- },
- "dsge-var/dsgevar_forward_estimated_lambda": {
-  "class": "pydyn: DSGE-VAR smoother sample (open)",
-  "note": "traced (8 Dec): optimiser, Hessian (1492 calls), mode and chain bit-equal to Octave; 55 smoother rows, compared since the skipped rows were fixed, differ because Dynare smooths over 94 periods (the dataset extended by dsge_varlag) and pydyn over 90"
- },
  "discretionary_policy/dennis_1_estim": {
-  "class": "pydyn: not yet traced (open)",
-  "note": "8 Dec: all 2202 calls (newrat, Hessian, 2000 MH draws) bit-equal to Octave; 93 posterior-statistics rows differ (1e-10 to 4e-5); the re-solve sequence after the chain differs in length (6228 Octave vs 6216 pydyn); cause not proven"
- },
- "estimation/slice/fs2000_estimate_initial_states": {
-  "class": "pydyn: prior quantiles not yet Octave's (open)",
-  "note": "8 Dec: estimate_initial_states_endogenous_prior ported (steps checked against Octave; set_init_state 400/400, draw_init_state_from_smoother 65/65 bit-equal); the remaining 15 skipped fields come from the prior bounds: scipy's inverse CDFs differ from Octave's statistics package by up to 1.3e-8 relative, which moves the slice widths (same cause as fs2000_slice_use_prior)"
+  "class": "pydyn: posterior smoother in numpy's operation order (cause proven)",
+  "note": "traced (8 Dec, docs/reports/2026-12-08-quantiles-dsgevar-dennis.md): three porting differences fixed (the extra solve for oo_.dr changed the persistent Hold; posterior moments reuse the rules stored per draw in draw order; the posterior smoother solves twice per draw); wrong rows 93 -> 10. The last 10 are kernel-density rows: smoothed draws agree to 4e-15, but mh_optimal_bandwidth's correction_for_repeated_draws counts sorted gaps below 2*eps, which depends on the last bits (period 184: 64 gaps in Octave, 55 in pydyn). Closing them needs an Octave-exact posterior smoother."
  }
 }

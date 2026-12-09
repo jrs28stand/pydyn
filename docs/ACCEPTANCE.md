@@ -19,10 +19,10 @@ How to read the counts. `match` means every field Dynare stored was compared and
 
 | verdict | files |
 |---|---|
-| match | 617 |
-| partial | 4 |
+| match | 625 |
+| partial | 0 |
 | refused | 0 |
-| wrong | 7 |
+| wrong | 3 |
 | port-error | 0 |
 | compare-error | 0 |
 | dynare-failed | 60 |
@@ -52,13 +52,13 @@ How to read the counts. `match` means every field Dynare stored was compared and
 | deterministic_simulations | 72 | 0 | 0 | 0 | 0 | 0 | 2 | 2 | 0 | 76 |
 | differentiate_forward_vars | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 | discretionary_policy | 5 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 6 |
-| dsge-var | 1 | 0 | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 3 |
+| dsge-var | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 |
 | dynare-command-options | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 | ecb | 2 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 3 |
 | ep | 13 | 0 | 0 | 0 | 0 | 0 | 1 | 3 | 0 | 17 |
 | epilogue | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 | equation_tags | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 |
-| estimation | 28 | 3 | 0 | 0 | 0 | 0 | 11 | 10 | 1 | 53 |
+| estimation | 31 | 0 | 0 | 0 | 0 | 0 | 11 | 10 | 1 | 53 |
 | examples | 13 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 15 |
 | exogenous-observed-variables | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 | expectations | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 4 |
@@ -89,8 +89,8 @@ How to read the counts. `match` means every field Dynare stored was compared and
 | observation_trends_and_prefiltering | 20 | 0 | 0 | 0 | 0 | 0 | 5 | 0 | 0 | 25 |
 | occbin | 7 | 0 | 0 | 0 | 0 | 0 | 2 | 1 | 0 | 10 |
 | on-the-fly | 6 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 6 |
-| optimal_policy | 31 | 0 | 0 | 1 | 0 | 0 | 0 | 2 | 0 | 34 |
-| optimizers | 12 | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 | 15 |
+| optimal_policy | 32 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 34 |
+| optimizers | 14 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 15 |
 | pac | 46 | 0 | 0 | 0 | 0 | 0 | 17 | 0 | 0 | 63 |
 | parallel | 6 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 6 |
 | particle | 12 | 0 | 0 | 0 | 0 | 0 | 1 | 2 | 0 | 15 |
@@ -309,19 +309,15 @@ Reason: Dynare's online particle estimation (posterior_sampling_method='online',
 - particle/dsge_base_Liu_West [ok]
 
 
-## Wrong results (7 files)
+## Wrong results (3 files)
 
 Each mismatch names the tolerance class it was judged by.
 
 | file | field(s) and size of difference | classification |
 |---|---|---|
-| analytic_derivatives/fs2000_analytic_derivation | `dr.ys` max abs diff 1.44e+00 [class det, rtol 1e-08]; `dr.ghx` max abs diff 3.07e-01 [class det, rtol 1e-08]; `dr.ghu` max abs diff 1.39e+00 [class det, rtol 1e-08]; `dr.eigval` max abs diff 4.94e-03 [class det, rtol 1e-08]; `dr.gx` max abs diff 3.07e-01 [class det, rtol 1e-08]; `dr.Gy` max abs diff 3.07e-01 [class det, rtol 1e-08]; `steady_state` max abs d | pydyn: analytic score in numpy's operation order (accepted): traced (8 Dec): the objective is bit-equal to Octave's; the analytic gradient differs from the first call by up to 5e-15 relative because the parameter derivatives (get_perturbation_params_derivs.m, the Kalman score) are computed in numpy's operation order, not Octave's (fs2000_3: DT/DOm differ in 161 and 249 of 324 entries). Arithmetic, not logic; accepted by Jacob (8 Dec) rather than an Octave-exact port of the ~1,600-line derivatives code; same code path, not traced separately |
-| analytic_derivatives/fs2000_analytic_derivation_diag_H | `dr.ys` max abs diff 1.44e+00 [class det+optimiser-end-point-inherited, rtol 3e-06]; `dr.ghx` max abs diff 3.07e-01 [class det+optimiser-end-point-inherited, rtol 3e-06]; `dr.ghu` max abs diff 1.39e+00 [class det+optimiser-end-point-inherited, rtol 3e-06]; `dr.eigval` max abs diff 4.94e-03 [class det+optimiser-end-point-inherited, rtol 3e-06]; `dr.gx` max ab | pydyn: analytic score in numpy's operation order (accepted): traced (8 Dec): the objective is bit-equal to Octave's; the analytic gradient differs from the first call by up to 5e-15 relative because the parameter derivatives (get_perturbation_params_derivs.m, the Kalman score) are computed in numpy's operation order, not Octave's (fs2000_3: DT/DOm differ in 161 and 249 of 324 entries). Arithmetic, not logic; accepted by Jacob (8 Dec) rather than an Octave-exact port of the ~1,600-line derivatives code; same code path, not traced separately |
-| discretionary_policy/dennis_1_estim | `PosteriorIRF.dsge.deciles.i_g` max abs diff 9.89e-09 [class det, rtol 1e-08]; `PosteriorTheoreticalMoments.dsge.covariance.density.y.y` max abs diff 6.97e-07 [class det, rtol 1e-08]; `PosteriorTheoreticalMoments.dsge.covariance.density.y.i` max abs diff 1.32e-06 [class det, rtol 1e-08]; `PosteriorTheoreticalMoments.dsge.covariance.density.y.pi_c` max abs di | pydyn: not yet traced (open): 8 Dec: all 2202 calls (newrat, Hessian, 2000 MH draws) bit-equal to Octave; 93 posterior-statistics rows differ (1e-10 to 4e-5); the re-solve sequence after the chain differs in length (6228 Octave vs 6216 pydyn); cause not proven |
-| dsge-var/dsgevar_forward_calibrated_lambda | `Smoother.Trend.a` size (90,) vs Dynare (94,); `Smoother.Trend.g` size (90,) vs Dynare (94,); `Smoother.Trend.mc` size (90,) vs Dynare (94,); `Smoother.Trend.mrs` size (90,) vs Dynare (94,); `Smoother.Trend.n` size (90,) vs Dynare (94,); `Smoother.Trend.winf` size (90,) vs Dynare (94,); `Smoother.Trend.pie` size (90,) vs Dynare (94,); `Smoother.Trend.r` size | pydyn: DSGE-VAR smoother sample (open): traced (8 Dec): optimiser, Hessian (1492 calls), mode and chain bit-equal to Octave; 55 smoother rows, compared since the skipped rows were fixed, differ because Dynare smooths over 94 periods (the dataset extended by dsge_varlag) and pydyn over 90 |
-| dsge-var/dsgevar_forward_estimated_lambda | `Smoother.Trend.a` size (90,) vs Dynare (94,); `Smoother.Trend.g` size (90,) vs Dynare (94,); `Smoother.Trend.mc` size (90,) vs Dynare (94,); `Smoother.Trend.mrs` size (90,) vs Dynare (94,); `Smoother.Trend.n` size (90,) vs Dynare (94,); `Smoother.Trend.winf` size (90,) vs Dynare (94,); `Smoother.Trend.pie` size (90,) vs Dynare (94,); `Smoother.Trend.r` size | pydyn: DSGE-VAR smoother sample (open): traced (8 Dec): optimiser, Hessian (1492 calls), mode and chain bit-equal to Octave; 55 smoother rows, compared since the skipped rows were fixed, differ because Dynare smooths over 94 periods (the dataset extended by dsge_varlag) and pydyn over 90 |
-| optimal_policy/OSR/osr_objective_correctness_anal_deriv | `dr.ghx` max abs diff 2.02e-06 [class det, rtol 1e-08]; `dr.ghu` max abs diff 1.78e-05 [class det, rtol 1e-08]; `dr.gx` max abs diff 3.12e-07 [class det, rtol 1e-08]; `dr.Gy` max abs diff 3.12e-07 [class det, rtol 1e-08]; `gamma_y` {1}: max abs diff 2.33e-04 [class det, rtol 1e-08]; `var` max abs diff 2.33e-04 [class det, rtol 1e-08]; `variance_decomposition | pydyn: analytic score in numpy's operation order (accepted): traced (8 Dec): the objective is bit-equal to Octave's; the analytic gradient differs from the first call by up to 5e-15 relative because the parameter derivatives (get_perturbation_params_derivs.m, the Kalman score) are computed in numpy's operation order, not Octave's (fs2000_3: DT/DOm differ in 161 and 249 of 324 entries). Arithmetic, not logic; accepted by Jacob (8 Dec) rather than an Octave-exact port of the ~1,600-line derivatives code |
-| optimizers/fs2000_3 | `dr.ys` max abs diff 3.13e+00 [class det, rtol 1e-08]; `dr.ghx` max abs diff 3.19e-01 [class det, rtol 1e-08]; `dr.ghu` max abs diff 3.13e+00 [class det, rtol 1e-08]; `dr.eigval` max abs diff 9.10e-02 [class det, rtol 1e-08]; `dr.gx` max abs diff 1.43e-01 [class det, rtol 1e-08]; `dr.Gy` max abs diff 1.43e-01 [class det, rtol 1e-08]; `posterior.optimization. | pydyn: analytic score in numpy's operation order (accepted): traced (8 Dec): the objective is bit-equal to Octave's; the analytic gradient differs from the first call by up to 5e-15 relative because the parameter derivatives (get_perturbation_params_derivs.m, the Kalman score) are computed in numpy's operation order, not Octave's (fs2000_3: DT/DOm differ in 161 and 249 of 324 entries). Arithmetic, not logic; accepted by Jacob (8 Dec) rather than an Octave-exact port of the ~1,600-line derivatives code |
+| analytic_derivatives/fs2000_analytic_derivation | `posterior.optimization.Variance` max abs diff 7.70e-06 [class det, rtol 1e-08]; `posterior_std_at_mode.parameters.alp` max abs diff 7.54e-09 [class det, rtol 1e-08]; `posterior_std_at_mode.shocks_std.e_a` max abs diff 2.29e-10 [class det, rtol 1e-08]; `posterior_std_at_mode.measurement_errors_corr.gp_obs_gy_obs` max abs diff 2.49e-07 [class det, rtol 1e-08] | pydyn: full Hessian by differences of the analytic score, not Dynare's second-derivative filters (accepted, Jacob 2 Dec): traced (8 Dec, Octave-exact analytic-derivative port, docs/reports/2026-12-08-analytic-derivatives.md): every analytic evaluation (objective, gradient, parameter vector) is bit-equal to Octave's and the modes are identical to the last bit. The remaining rows (Variance, mle_std_at_mode/posterior_std_at_mode) are functions of the Hessian at the mode, which Dynare computes once per estimation with analytic_Hessian='full' (second derivatives of the solution, computeD2Kalman); pydyn takes central differences of the analytic score there. Closing them needs the second-derivative port, which Jacob decided against (2 Dec). |
+| analytic_derivatives/fs2000_analytic_derivation_diag_H | `posterior.optimization.Variance` max abs diff 2.92e-10 [class det, rtol 1e-08]; `mle_std_at_mode.parameters.alp` max abs diff 3.91e-06 [class det, rtol 1e-08]; `mle_std_at_mode.shocks_std.e_a` max abs diff 1.42e-07 [class det, rtol 1e-08]; `mle_std_at_mode.shocks_std.e_m` max abs diff 1.02e-08 [class det, rtol 1e-08]; `mle_std_at_mode.measurement_errors_std | pydyn: full Hessian by differences of the analytic score, not Dynare's second-derivative filters (accepted, Jacob 2 Dec): traced (8 Dec, Octave-exact analytic-derivative port, docs/reports/2026-12-08-analytic-derivatives.md): every analytic evaluation (objective, gradient, parameter vector) is bit-equal to Octave's and the modes are identical to the last bit. The remaining rows (Variance, mle_std_at_mode/posterior_std_at_mode) are functions of the Hessian at the mode, which Dynare computes once per estimation with analytic_Hessian='full' (second derivatives of the solution, computeD2Kalman); pydyn takes central differences of the analytic score there. Closing them needs the second-derivative port, which Jacob decided against (2 Dec). |
+| discretionary_policy/dennis_1_estim | `Smoother.Init_State.density.y` max abs diff 1.54e-02 [class det, rtol 1e-08]; `Smoother.Init_State.density.i` max abs diff 3.39e-03 [class det, rtol 1e-08]; `Smoother.Init_State.density.pi` max abs diff 4.18e-03 [class det, rtol 1e-08]; `SmoothedVariables.density.pi_c` max abs diff 6.12e-01 [class det, rtol 1e-08]; `SmoothedVariables.density.q` max abs diff | pydyn: posterior smoother in numpy's operation order (cause proven): traced (8 Dec, docs/reports/2026-12-08-quantiles-dsgevar-dennis.md): three porting differences fixed (the extra solve for oo_.dr changed the persistent Hold; posterior moments reuse the rules stored per draw in draw order; the posterior smoother solves twice per draw); wrong rows 93 -> 10. The last 10 are kernel-density rows: smoothed draws agree to 4e-15, but mh_optimal_bandwidth's correction_for_repeated_draws counts sorted gaps below 2*eps, which depends on the last bits (period 184: 64 gaps in Octave, 55 in pydyn). Closing them needs an Octave-exact posterior smoother. |
 
 ## Port errors (0 files)
 
@@ -344,8 +340,6 @@ One row per file and class; `rtol used` is the largest tolerance applied in that
 
 ## Skipped fields by reason (random-number dependent fields count here for a port that does not replay Octave's generator)
 
-- 71 fields: evaluated at a different optimiser end point
-- 41 fields: computed at a posterior mean that differs by 1.3e-08 relative
 
 ## Commonest refusal / not-produced reasons
 
@@ -354,9 +348,9 @@ One row per file and class; `rtol used` is the largest tolerance applied in that
 
 | quantity | tests | median | mean | max |
 |---|---|---|---|---|
-| process start + import (once per worker) | 628 | 1.03 | 1.29 | 4.39 |
-| first dynare call incl. preprocessor | 628 | 0.21 | 4.56 | 157.64 |
-| same call again in the same worker | 611 | 0.18 | 3.54 | 56.44 |
+| process start + import (once per worker) | 628 | 0.63 | 0.63 | 0.63 |
+| first dynare call incl. preprocessor | 628 | 0.21 | 4.62 | 168.71 |
+| same call again in the same worker | 608 | 0.17 | 3.27 | 50.67 |
 
 ## Changes to the comparison rules
 
