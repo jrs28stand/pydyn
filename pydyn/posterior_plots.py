@@ -108,9 +108,10 @@ def posterior_density_data(est, mc, mode=None, drop=None) -> dict:
     X, F = posterior.prior_density(est)
     xm = None if mode is None else np.asarray(getattr(mode, "x", mode), float)
     k_all = posterior.pooled_draws(mc, drop)
+    rd = posterior.repeated_draws(k_all, est)
     out = {}
     for k, name in enumerate(est.names):
-        dens = posterior.posterior_moments(k_all[:, k], density=True)["density"]
+        dens = posterior.posterior_moments(k_all[:, k], density=True, repeats=rd)["density"]
         out[name] = {"prior": (X[k], F[k]), "posterior": (dens[:, 0], dens[:, 1]), "mode": None if xm is None else xm[k]}
     return out
 

@@ -50,6 +50,9 @@ functions switches them off where it matters):
 * (corrected by default, ``cvd-me-nodecomposition`` in the README) with ``nodecomposition`` and
   ``conditional_variance_decomposition`` and a measurement error on a listed observed variable, Dynare 7.2 stops with an
   undefined variable (``observable_name_requested_vars``); pydyn computes the result the other branches define.
+* (corrected by default, ``kernel-density-repeated-draws-tolerance`` in the README) the bandwidth of every density is
+  corrected for the repeats of the parameter draws behind the values (:class:`pydyn.posterior.RepeatedDraws`), not for the
+  values within ``2*eps`` of one another as ``mh_optimal_bandwidth.m`` counts them.
 """
 from __future__ import annotations
 
@@ -72,8 +75,9 @@ KERNEL = {"gridpoints": 2 ** 9, "bandwidth": 0, "kernel_function": "gaussian"}
 
 
 # ====================================================================== statistics of series of draws
-def _stats(x, mh_conf_sig, density=True, kernel_options=None) -> dict:
-    """``posterior_moments.m`` for every series of ``x`` (draws on axis 0, any trailing shape).
+def _stats(x, mh_conf_sig, density=True, kernel_options=None, repeats=None) -> dict:
+    """``posterior_moments.m`` for every series of ``x`` (draws on axis 0, any trailing shape). ``repeats``: the
+    :class:`pydyn.posterior.RepeatedDraws` of the parameter draws behind the values (for the bandwidths).
 
     Returns ``mean``, ``median``, ``variance``, ``hpd_inf``, ``hpd_sup`` (trailing shape), ``deciles``
     (trailing shape + (9,)) and, if ``density``, ``density`` (trailing shape + (gridpoints, 2))."""
@@ -92,7 +96,7 @@ def _stats(x, mh_conf_sig, density=True, kernel_options=None) -> dict:
                    hpd_sup=b["hpd"][:, 1].copy(), deciles=b["deciles"])
         return {k: v.reshape(tail + v.shape[1:]) for k, v in out.items()}
     for j in range(ns):
-        r = _post.posterior_moments(flat[:, j], mh_conf_sig, density=density, kernel_options=kernel_options)
+        r = _post.posterior_moments(flat[:, j], mh_conf_sig, density=density, kernel_options=kernel_options, repeats=repeats)
         out["mean"][j], out["median"][j], out["variance"][j] = r["mean"], r["median"], r["variance"]
         out["hpd_inf"][j], out["hpd_sup"][j] = r["hpd"]
         out["deciles"][j] = r["deciles"]
@@ -115,8 +119,8 @@ class MomentFamily:
     density: np.ndarray = field(default=None, repr=False)   # (..., gridpoints, 2) or None
 
     @classmethod
-    def from_draws(cls, x, mh_conf_sig, density=True, kernel_options=None):
-        s = _stats(x, mh_conf_sig, density, kernel_options)
+    def from_draws(cls, x, mh_conf_sig, density=True, kernel_options=None, repeats=None):
+        s = _stats(x, mh_conf_sig, density, kernel_options, repeats)
         return cls(s["mean"], s["median"], s["variance"], s["hpd_inf"], s["hpd_sup"], s["deciles"], s.get("density"))
 
     def at(self, *idx) -> dict:
@@ -355,19 +359,22 @@ class PosteriorTheoreticalMoments:
         return res
 
 
-def _symmetrise(fam: MomentFamily) -> MomentFamily:
-    """Fill the lower triangle from the upper one (Dynare stores covariances for var1 listed before var2 only)."""
+def _symmetric_family(x, mh_conf_sig, density, kernel_options, repeats) -> MomentFamily:
+    """:meth:`MomentFamily.from_draws` of ``x`` (draws, n, n) computed on the upper triangle (var1 listed before var2, the
+    pairs covariance_mc_analysis.m is called for) and copied to the lower one."""
+    n = x.shape[1]
+    iu = np.triu_indices(n)
+    s = _stats(x[:, iu[0], iu[1]], mh_conf_sig, density, kernel_options, repeats)
     out = {}
     for k in ("mean", "median", "variance", "hpd_inf", "hpd_sup", "deciles", "density"):
-        a = getattr(fam, k)
+        a = s.get(k)
         if a is None:
             out[k] = None
             continue
-        a = a.copy()
-        n = a.shape[0]
-        iu = np.triu_indices(n)
-        a[(iu[1], iu[0])] = a[iu]
-        out[k] = a
+        full = np.empty((n, n) + a.shape[1:], a.dtype)
+        full[iu] = a
+        full[(iu[1], iu[0])] = a
+        out[k] = full
     return MomentFamily(**out)
 
 
@@ -432,17 +439,18 @@ def posterior_theoretical_moments(est, mc=None, params=None, var_list=None, sub_
             CV[k] = np.moveaxis(r["conditional"], 1, 2)                       # (n, nexo, steps)
             if CVME is not None:
                 CVME[k] = np.moveaxis(r["conditional_me"], 1, 2)
-    fam = lambda x: MomentFamily.from_draws(x, mh_conf_sig, density, kernel_options)       # noqa: E731
+    rd = _post.repeated_draws(theta, est) if density else None
+    fam = lambda x: MomentFamily.from_draws(x, mh_conf_sig, density, kernel_options, rd)       # noqa: E731
     res = PosteriorTheoreticalMoments(
         var_names=var_list, exo_names=list(m.exo_names), me_var_names=me_names, steps=steps, ar=ar,
         mh_conf_sig=mh_conf_sig, n_draws=nd, kind=kind, params=theta)
-    res.covariance = _symmetrise(fam(V))
+    res.covariance = _symmetric_family(V, mh_conf_sig, density, kernel_options, rd)
     if ccorr:
         sd = np.sqrt(np.einsum("kii->ki", V))
         with np.errstate(all="ignore"):
             cc = V / (sd[:, :, None] * sd[:, None, :])
         cc[V == 0] = 0.0                       # covariance_mc_analysis: 0 correlations where the covariance is 0
-        res.contemporaneous_correlation = _symmetrise(fam(cc))
+        res.contemporaneous_correlation = _symmetric_family(cc, mh_conf_sig, density, kernel_options, rd)
     if ar > 0:
         res.correlation = fam(AC)
     if VD is not None:
@@ -482,9 +490,9 @@ class SeriesDistribution:
     density: np.ndarray = field(default=None, repr=False)
 
     @classmethod
-    def from_draws(cls, names, x, mh_conf_sig, density=True, kernel_options=None):
+    def from_draws(cls, names, x, mh_conf_sig, density=True, kernel_options=None, repeats=None):
         """``x``: (draws, periods, series)."""
-        s = _stats(x, mh_conf_sig, density, kernel_options)
+        s = _stats(x, mh_conf_sig, density, kernel_options, repeats)
         return cls(list(names), s["mean"], s["median"], s["variance"], s["hpd_inf"], s["hpd_sup"],
                    np.moveaxis(s["deciles"], -1, 0),
                    None if not density else np.moveaxis(s["density"], (2, 3), (0, 1)))
@@ -689,7 +697,8 @@ def posterior_smoother_statistics(est, mc=None, params=None, var_list=None, sub_
     stack = lambda key: np.array([s[key] for s in stores])                                   # noqa: E731
     out = PosteriorSmootherStatistics(var_names=names, mh_conf_sig=mh_conf_sig, n_draws=nd, params=theta,
                                       filter_step_ahead=fsa)
-    SD = lambda nm, x: SeriesDistribution.from_draws(nm, x, mh_conf_sig, density, kernel_options)       # noqa: E731
+    rd = _post.RepeatedDraws(theta, rep, est.model) if density else None
+    SD = lambda nm, x: SeriesDistribution.from_draws(nm, x, mh_conf_sig, density, kernel_options, rd)       # noqa: E731
     if smoother:
         out.smoothed_variables = SD(names, stack("smooth")[:, :, sel])
         out.smoothed_shocks = SD(list(m.exo_names), stack("innov"))

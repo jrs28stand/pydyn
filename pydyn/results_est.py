@@ -934,6 +934,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         else:
             npar = mc.draws.shape[2]
             params = self._dynare_subsample(mc, B, npar)
+        # pm3.m's densities: the bandwidths are corrected for the repeats of the B parameter draws behind the values
+        from . import posterior as _post_kd
+        self._pm3_repeats = _post_kd.repeated_draws(params, est) if self.opt_flag(
+            "estimation.moments_posterior_density.indicator") else None
         sm = R.rstruct("oo_.Smoother")
         if isinstance(self.oo_.get("Smoother"), Struct):
             # prior_posterior_statistics.m only sets oo_.Smoother.loglinear and pm3.m adds the posterior moments field by field:
@@ -1013,7 +1017,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             raise R.ResultsError(f"estimation: posterior forecasts: {exc}") from None
         idx = {v: m._ie[v] for v in var_list}
         self._store_pm3("MeanForecast", pf.mean_draws, vl, [idx[v] for v in vl], mcs)
-        self._store_pm3("PointForecast", pf.point_draws, vl, [idx[v] for v in vl], mcs)
+        # the point forecasts add a path of shocks drawn for each sub-draw: the draws behind the values are the (parameter draw,
+        # shock path) pairs, all distinct, so the values have no repeats to correct for (correction 1)
+        own = None if self._pm3_repeats is None else _post_kd.repeated_draws(np.arange(B, dtype=float)[:, None], est)
+        self._store_pm3("PointForecast", pf.point_draws, vl, [idx[v] for v in vl], mcs, repeats=own)
         H = self.M_.get("H")
         me_declared = not (np.ndim(H) == 0 and float(H) == 0.0) if H is not None else False
         sel = sorted(v for v in set(obs) & set(vl))
@@ -1021,7 +1028,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             if pf.me_draws is None:
                 raise R.ResultsError("estimation: posterior forecasts with measurement errors that are all zero are "
                                      "not supported")
-            self._store_pm3("PointForecastME", pf.me_draws, sel, [obs.index(v) for v in sel], mcs)
+            self._store_pm3("PointForecastME", pf.me_draws, sel, [obs.index(v) for v in sel], mcs, repeats=own)
 
     def _posterior_analysis(self, est, mc, var_list, st):
         """After the chains (dynare_estimation_1.m): set_number_of_subdraws, then PosteriorIRF and compute_moments_varendo,
@@ -1105,9 +1112,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                   "SmoothedMeasurementErrors", "Smoother", "Constant", "FilteredVariablesKStepAhead"):
             self._drop_oo(f)
 
-    def _pm3_struct(self, tag, draws, names, columns, mh_conf_sig):
+    def _pm3_struct(self, tag, draws, names, columns, mh_conf_sig, repeats=None):
         """pm3.m's moments of ``draws`` (draws, periods, variables) as the struct oo_.<tag>: {Mean, Median, Var, deciles,
-        HPDinf, HPDsup, density}.<variable>."""
+        HPDinf, HPDsup, density}.<variable>. ``repeats``: the :class:`pydyn.posterior.RepeatedDraws` behind the draws (by
+        default those of the parameter sub-draws)."""
         from . import posterior as _post
         R = _R()
         ko = {"gridpoints": int(self.opt("estimation.moments_posterior_density.gridpoints", 512)),
@@ -1128,7 +1136,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 out["HPDinf"][v] = R.col(b["hpd"][:, 0])
                 out["HPDsup"][v] = R.col(b["hpd"][:, 1])
                 continue
-            mom = [_post.posterior_moments(draws[:, t, c], mh_conf_sig, density=dens, kernel_options=ko) for t in range(T)]
+            rd = getattr(self, "_pm3_repeats", None) if repeats is None else repeats
+            mom = [_post.posterior_moments(draws[:, t, c], mh_conf_sig, density=dens, kernel_options=ko, repeats=rd)
+                   for t in range(T)]
             out["Mean"][v] = R.col([x["mean"] for x in mom])
             out["Median"][v] = R.col([x["median"] for x in mom])
             out["Var"][v] = R.col([x["variance"] for x in mom])
@@ -1143,11 +1153,11 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             s[k] = v
         return s
 
-    def _store_pm3(self, name, draws, names, columns, mh_conf_sig, parent=None):
+    def _store_pm3(self, name, draws, names, columns, mh_conf_sig, parent=None, repeats=None):
         """pm3.m: oo_.<name> (or oo_.<parent>.<name>) from ``draws`` shaped (draws, periods, variables)."""
         R = _R()
         tag = name if parent is None else f"{parent}.{name}"
-        s = self._pm3_struct(tag, draws, names, columns, mh_conf_sig)
+        s = self._pm3_struct(tag, draws, names, columns, mh_conf_sig, repeats)
         # pm3.m assigns oo_.<name>.Mean.<variable> ... one variable at a time: what an earlier run (or the classical smoother's
         # oo_.Smoother.Trend.<variable>) left in oo_.<name> for other variables, or other fields, stays
         old = self.oo_.get(name) if parent is None else (self.oo_[parent].get(name) if isinstance(self.oo_.get(parent), Struct) else None)
