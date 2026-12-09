@@ -7,6 +7,7 @@
 """Translate Dynare expression strings (as written in the JSON output) into Python source."""
 from __future__ import annotations
 
+import itertools
 import keyword
 import math
 import re
@@ -211,6 +212,133 @@ FAST_NAMESPACE = {
     "_lt": _FastInfix(_op.lt), "_gt": _FastInfix(_op.gt), "_le": _FastInfix(_op.le),
     "_ge": _FastInfix(_op.ge), "_eq": _FastInfix(_op.eq), "_ne": _FastInfix(_op.ne),
 }
+# ---------------------------------------------------------------- batch (many periods at once) namespace
+# The same generated functions, run on arrays with the period on the last axis (``y[i]`` is then the vector of the values of
+# variable i over the periods).  +, -, * and / of numpy are the IEEE operations Python floats use, so they give the same bits;
+# exp, log, ``**`` ... are not (numpy's vectorised loops differ from the C library in the last bit for a few percent of the
+# arguments), so VArr evaluates them element by element with the C library's functions, which are the ones ``math`` and
+# Python's float ``**`` call in the scalar (FAST) evaluation.  Anything the scalar evaluation would raise on raises here too (see
+# Model.values_batch), after which the caller re-evaluates period by period.
+class VArr(np.ndarray):
+    """ndarray whose ``**`` is the C library's ``pow`` (as Python's float ``**``), element by element."""
+    __slots__ = ()
+
+    def __pow__(self, p):
+        return _vpow(self, p)
+
+    def __rpow__(self, b):
+        return _vpow(b, self)
+
+
+def _vpow(b, e):
+    if isinstance(e, np.ndarray):
+        bb, ee = np.broadcast_arrays(np.asarray(b, float), np.asarray(e, float))
+        shape = bb.shape
+        out = np.fromiter(map(math.pow, bb.ravel().tolist(), ee.ravel().tolist()), float, bb.size)
+    else:
+        shape = b.shape
+        out = np.fromiter(map(math.pow, np.asarray(b, float).ravel().tolist(), itertools.repeat(float(e))), float, b.size)
+    return out.reshape(shape).view(VArr)
+
+
+def _vmap1(f):
+    def g(a):
+        if isinstance(a, np.ndarray):
+            return np.fromiter(map(f, a.ravel().tolist()), float, a.size).reshape(a.shape).view(VArr)
+        return f(a)
+    g.__name__ = getattr(f, "__name__", "g")
+    return g
+
+
+def _vabs(a):
+    return np.abs(a) if isinstance(a, np.ndarray) else math.fabs(a)
+
+
+def _vsel(fn, pick):
+    def g(a, b):
+        if not isinstance(a, np.ndarray) and not isinstance(b, np.ndarray):
+            return fn(a, b)
+        a, b = np.broadcast_arrays(np.asarray(a, float), np.asarray(b, float))
+        return np.where(*pick(a, b)).view(VArr)
+    return g
+
+
+# _fmax(a, b): a if a > b else b if b >= a else (b if a != a else a)
+_vmax = _vsel(_fmax, lambda a, b: (a > b, a, np.where(b >= a, b, np.where(a != a, b, a))))
+_vmin = _vsel(_fmin, lambda a, b: (a < b, a, np.where(b <= a, b, np.where(a != a, b, a))))
+
+
+def _vget_power_deriv(x, p, k):
+    """_get_power_deriv_fast on arrays (k = 1: the first derivative of x**p)."""
+    if not isinstance(x, np.ndarray) and not isinstance(p, np.ndarray):
+        return _get_power_deriv_fast(x, p, k)
+    if k != 1:
+        raise NotImplementedError("get_power_deriv of order > 1 on arrays")
+    xa, pa = np.broadcast_arrays(np.asarray(x, float), np.asarray(p, float))
+    zero = (xa > -1e-12) & (xa < 1e-12) & (pa >= 0) & (pa < 1) & (np.abs(pa - np.round(pa)) < 1e-12)
+    out = np.zeros(xa.shape)
+    keep = ~zero
+    xk, pk = xa[keep], pa[keep]
+    # x ** (p - 1) * p, the factors as the scalar code computes them (p - 1 and the product are exact numpy operations)
+    out[keep] = np.fromiter(map(math.pow, xk.tolist(), (pk - 1).tolist()), float, xk.size) * pk
+    return out.view(VArr)
+
+
+class _VInfix:
+    """``a ^_gt^ b`` on arrays: 1.0 where the comparison holds, else 0.0 (as _FastInfix on floats)."""
+    __slots__ = ("fn", "left", "bound")
+    __array_ufunc__ = None            # ndarray's own ^ and | give way to the reflected operators below
+
+    def __init__(self, fn, left=None, bound=False):
+        self.fn, self.left, self.bound = fn, left, bound
+
+    def _l(self, other):
+        return _VInfix(self.fn, other, True)
+
+    def _r(self, other):
+        if not self.bound:
+            raise TypeError("comparison is missing its left operand")
+        if not isinstance(self.left, np.ndarray) and not isinstance(other, np.ndarray):
+            return 1.0 if self.fn(float(self.left), float(other)) else 0.0
+        return np.where(self.fn(np.asarray(self.left, float), np.asarray(other, float)), 1.0, 0.0).view(VArr)
+
+    __rxor__ = __ror__ = _l
+    __xor__ = __or__ = _r
+
+
+def _vsign(a):
+    if not isinstance(a, np.ndarray):
+        return _fsign(a)
+    return np.where(a > 0, 1.0, np.where(a < 0, -1.0, np.where(a == 0, 0.0, np.nan))).view(VArr)
+
+
+def _vfloor(a):
+    return np.floor(a).view(VArr) if isinstance(a, np.ndarray) else _ffloor(a)
+
+
+def _vceil(a):
+    return np.ceil(a).view(VArr) if isinstance(a, np.ndarray) else _fceil(a)
+
+
+def _vnormcdf(x, mu=0.0, sigma=1.0):
+    return 0.5 * (1.0 + VNAMESPACE["erf"]((x - mu) / (sigma * math.sqrt(2.0))))
+
+
+def _vnormpdf(x, mu=0.0, sigma=1.0):
+    return VNAMESPACE["exp"](-0.5 * ((x - mu) / sigma) ** 2) / (sigma * math.sqrt(2.0 * math.pi))
+
+
+_V_UNARY = ("exp", "log", "ln", "log10", "log2", "sqrt", "cbrt", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh",
+            "tanh", "asinh", "acosh", "atanh", "erf", "erfc")
+#: the names of the generated code that VNAMESPACE evaluates on arrays; any other function of FAST_NAMESPACE (comparisons, sign,
+#: round, mod, normcdf ...) is not available in batch form and the model is then evaluated period by period
+VNAMESPACE = {"__builtins__": SAFE_BUILTINS, **{k: _vmap1(FAST_NAMESPACE[k]) for k in _V_UNARY}, "abs": _vabs,
+              "max": _vmax, "min": _vmin, "get_power_deriv": _vget_power_deriv, "sign": _vsign, "floor": _vfloor, "ceil": _vceil,
+              "normcdf": _vnormcdf, "normpdf": _vnormpdf,
+              **{k: _VInfix(f) for k, f in (("_lt", np.less), ("_gt", np.greater), ("_le", np.less_equal), ("_ge", np.greater_equal),
+                                            ("_eq", np.equal), ("_ne", np.not_equal))},
+              **{k: FAST_NAMESPACE[k] for k in ("Inf", "NaN", "inf", "nan", "pi")}}
+
 #: exceptions after which a scalar evaluation is repeated with numpy semantics
 FAST_ERRORS = (ArithmeticError, ValueError, TypeError)
 

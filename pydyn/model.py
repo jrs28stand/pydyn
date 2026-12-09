@@ -22,7 +22,7 @@ import numpy as np
 from . import dates as _dates
 from . import external, matlab, resid_m
 from .preprocessor import RESID_M_FILE
-from .expr import FAST_ERRORS, FAST_NAMESPACE, NAMESPACE, Translator, safe_name, temp_name
+from .expr import FAST_ERRORS, FAST_NAMESPACE, NAMESPACE, VNAMESPACE, VArr, Translator, safe_name, temp_name
 from .options import ACCUMULATED_OPTIONS
 
 #: "fast": generated model functions run on Python floats with a numpy fallback; "numpy": numpy
@@ -420,6 +420,7 @@ class Model:
     def _exec(self, code):
         """Bind the generated functions twice: with Python floats (fast) and with numpy scalars."""
         self._fn, self._ff = dict(NAMESPACE), dict(FAST_NAMESPACE)
+        self._code, self._fv, self._vfail, self._vok = code, None, 0, 0
         for ns in (self._fn, self._ff):
             ns.update(self.functions)
             ns["np"] = np
@@ -1075,6 +1076,83 @@ class Model:
             except FAST_ERRORS:
                 pass
         return np.array(self._fn[fn](y, x, params, ss), dtype=float)
+
+    # ------------------------------------------------------------------ evaluation of many periods at once
+    #: batches shorter than this are evaluated period by period
+    VECTOR_MIN = 4
+    #: batches are evaluated in pieces of at most this many periods (bounded memory)
+    VECTOR_CHUNK = 2048
+
+    def _vector_fns(self):
+        """The generated functions bound to ``VNAMESPACE`` (arrays with the period on the last axis); False if the model uses
+        something that has no batch form (external functions, comparisons, sign, round ...)."""
+        fv = self._fv
+        if fv is None:
+            fv = False
+            code = self.__dict__.get("_code")
+            if code is not None and CODEGEN == "fast" and not self._ext_names:
+                names, todo = set(), [code]
+                while todo:
+                    c = todo.pop()
+                    names.update(c.co_names)
+                    todo.extend(k for k in c.co_consts if hasattr(k, "co_names"))
+                bad = (names & (set(FAST_NAMESPACE) - set(VNAMESPACE))) | (names & set(self.functions))
+                if not bad:
+                    ns = dict(VNAMESPACE)
+                    ns["np"] = np
+                    exec(code, ns)  # noqa: S102 - generated from the model
+                    fv = ns
+            self._fv = fv
+        return fv or None
+
+    def values_batch(self, fn, Y, X, params, ss):
+        """Values of generated function ``fn`` for many periods: ``Y`` (B, 3 n) the stacked ``[y(-1), y, y(+1)]`` of each period,
+        ``X`` (B, n_exo) the exogenous variables; returns (B, nvalues), row b being what ``_values`` gives for period b, bit for
+        bit.  The periods go through the generated code at once on arrays whose elementwise functions are the C library's;
+        wherever the per-period evaluation would raise (division by zero, log of a negative number, overflow, a complex power)
+        or the model has no batch form, the periods are evaluated one at a time, with the same results as before."""
+        Y = np.asarray(Y, float)
+        B = Y.shape[0]
+        X = np.zeros((B, self.n_exo)) if X is None else np.asarray(X, float)
+        if self.n_exo_det and X.shape[1] == self.n_exo:
+            X = np.hstack([X, np.broadcast_to(self.exo_det_steady(), (B, self.n_exo_det))])
+        params = self.params if params is None else np.asarray(params, float)
+        fv = self._vector_fns() if B >= self.VECTOR_MIN and not (self._vfail > 8 and self._vfail > self._vok) else None
+        if fv is not None:
+            pl = params.tolist()
+            sl = None if ss is None else np.asarray(ss, float).tolist()
+            pieces = []
+            try:
+                with np.errstate(divide="raise", over="raise", invalid="raise", under="ignore"):
+                    for a in range(0, B, self.VECTOR_CHUNK):
+                        yv = np.ascontiguousarray(Y[a:a + self.VECTOR_CHUNK].T).view(VArr)
+                        xv = np.ascontiguousarray(X[a:a + self.VECTOR_CHUNK].T).view(VArr)
+                        out = fv[fn](yv, xv, pl, sl)
+                        res = np.empty((yv.shape[1], len(out)))
+                        for i, v in enumerate(out):
+                            res[:, i] = v
+                        pieces.append(res)
+                self._vok += 1
+                return pieces[0] if len(pieces) == 1 else np.concatenate(pieces)
+            except (ArithmeticError, ValueError, TypeError, NotImplementedError, IndexError):
+                self._vfail += 1
+        return np.array([self._values(fn, Y[b], X[b], params, ss) for b in range(B)], dtype=float).reshape(B, -1)
+
+    def dynamic_resid_batch(self, Y, X=None, params=None, ss=None):
+        """``dynamic_resid`` of many periods: ``Y`` (B, 3 n), ``X`` (B, n_exo) -> (B, n)."""
+        return self.values_batch("dynamic_resid", Y, X, params, ss)
+
+    def dynamic_jac_values_batch(self, Y, X=None, params=None, ss=None):
+        """``dynamic_jac_values`` of many periods -> (B, nnz)."""
+        v = self.values_batch("dynamic_jac", Y, X, params, ss)
+        return v if self._det_view is None else v[:, self._det_view["keep"]["dynamic_jac"]]
+
+    def dynamic_jac_batch(self, Y, X=None, params=None, ss=None):
+        """``dynamic_jac`` of many periods: dense (B, n, 3 n + n_exo)."""
+        v = self.dynamic_jac_values_batch(Y, X, params, ss)
+        g = np.zeros((v.shape[0],) + tuple(self.jac_dims))
+        g[:, self.jac_rows, self.jac_cols] = v
+        return g
 
     def octave_values(self, fn, y, x, params, ss):
         """Values of generated function ``fn`` as Octave computes them, complex results included (see
