@@ -312,3 +312,47 @@ def test_np_solve_matches_numpy():
         assert got is not None and got.tobytes() == ref.tobytes() and got.shape == ref.shape
         assert got.strides == ref.strides, (got.strides, ref.strides)
     assert _ckernel.np_solve(np.zeros((3, 3)), np.ones(3)) is None
+
+
+def test_schur_sorted_matches_scipy():
+    """kalman._schur_sorted (dgees called directly, workspace size cached) against scipy.linalg.schur, bit for bit."""
+    rng = np.random.default_rng(2)
+    for t in range(300):
+        n = int(rng.integers(2, 25))
+        A = rng.normal(size=(n, n))
+        if t % 3 == 0:
+            A = np.asfortranarray(A)
+        A *= rng.uniform(0.2, 1.3) / max(abs(np.linalg.eigvals(A)))
+        thr = float(rng.uniform(0.5, 1.2))
+        T1, U1, k1 = linalg.schur(A, output="real", sort=lambda re, im: np.hypot(re, im) > thr)
+        T2, U2, k2 = kalman._schur_sorted(A, thr)
+        assert k1 == k2 and T1.tobytes() == T2.tobytes() and U1.tobytes() == U2.tobytes()
+        assert T1.strides == T2.strides and U1.strides == U2.strides
+    A = np.eye(3)
+    A[1, 1] = np.nan                                  # non-finite: scipy's own error
+    with pytest.raises(ValueError):
+        kalman._schur_sorted(A, 1.0)
+
+
+def test_block_diag2_matches_scipy():
+    rng = np.random.default_rng(1)
+    for t in range(100):
+        a = rng.normal(size=(int(rng.integers(1, 6)), int(rng.integers(1, 6))))
+        b = rng.normal(size=(int(rng.integers(1, 6)), int(rng.integers(1, 6))))
+        if t % 3 == 0:
+            a = np.asfortranarray(a)
+        r1, r2 = linalg.block_diag(a, b), kalman._block_diag2(a, b)
+        assert r1.tobytes() == r2.tobytes() and r1.strides == r2.strides and r1.dtype == r2.dtype
+
+
+def test_index_set_helpers_match_numpy():
+    rng = np.random.default_rng(0)
+    for t in range(300):
+        npf = int(rng.integers(1, 20))
+        idx = rng.choice(npf, size=int(rng.integers(0, npf + 1)), replace=False)
+        assert np.array_equal(np.setdiff1d(np.arange(npf), idx), kalman._not_in(npf, idx))
+        assert kalman._not_in(npf, idx).dtype == np.setdiff1d(np.arange(npf), idx).dtype
+        mf = rng.choice(npf, size=int(rng.integers(1, npf + 1)), replace=False)
+        order = rng.permutation(npf)
+        assert np.array_equal(np.isin(order, mf), kalman._isin_range(order, mf, npf))
+    assert kalman._not_in(4, []).tolist() == [0, 1, 2, 3]

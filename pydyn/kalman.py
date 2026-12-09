@@ -457,7 +457,7 @@ def compute_Pinf_Pstar_octave(mf, T, R, Q, qz_criterium=1 + 1e-6, restrict_colum
         Pstar[nk, nk] = (B[nk, nk] + float(np.asarray(c).ravel()[0])) / (1 - ST[nk, nk] * ST[nk, nk])
     order = np.concatenate([indx0, indx])
     if np0:
-        Pstar = linalg.block_diag(np.zeros((np0, np0)), Pstar)
+        Pstar = _block_diag2(np.zeros((np0, np0)), Pstar)
         ST = np.hstack([np.zeros((np0 + n, np0)), np.vstack([mt(T0, QT), ST])])
         R1 = np.vstack([R0, R1])
         STinf = ST[np0:np0 + nk, np0:np0 + nk]
@@ -478,8 +478,8 @@ def compute_Pinf_Pstar_octave(mf, T, R, Q, qz_criterium=1 + 1e-6, restrict_colum
     if np0:
         STtriu = STinf - np.eye(nk)
         STinf0 = mt(ST00, np.eye(nk) - mt(iSTinf, STtriu))
-        Pinf = linalg.block_diag(np.zeros((np0, np0)), Pinf)
-        QT = linalg.block_diag(np.eye(np0), QT)
+        Pinf = _block_diag2(np.zeros((np0, np0)), Pinf)
+        QT = _block_diag2(np.eye(np0), QT)
         QTinf = QT.copy()
         QTinf[:np0, np0:np0 + nk] = STinf0
         tmp = np.empty_like(QTinf)
@@ -503,6 +503,37 @@ def compute_Pinf_Pstar_octave(mf, T, R, Q, qz_criterium=1 + 1e-6, restrict_colum
     return mt(mt(QT, Pstar), QT, tb=True), mt(mt(QT, Pinf), QT, tb=True)
 
 
+def _not_in(npf, idx):
+    """``np.setdiff1d(np.arange(npf), idx)`` for index sets inside ``range(npf)`` (a boolean mask instead of sorting)."""
+    idx = np.asarray(idx)
+    if idx.size == 0:
+        return np.arange(npf)
+    if idx.dtype.kind not in "iu" or idx.min() < 0 or idx.max() >= npf:
+        return np.setdiff1d(np.arange(npf), idx)
+    keep = np.ones(npf, bool)
+    keep[idx] = False
+    return np.flatnonzero(keep)
+
+
+def _isin_range(values, members, npf):
+    """``np.isin(values, members)`` for integer values and members inside ``range(npf)``."""
+    values, members = np.asarray(values), np.asarray(members)
+    if (values.dtype.kind not in "iu" or members.dtype.kind not in "iu" or (members.size and (members.min() < 0 or members.max() >= npf))
+            or (values.size and (values.min() < 0 or values.max() >= npf))):
+        return np.isin(values, members)
+    flag = np.zeros(npf, bool)
+    flag[members] = True
+    return flag[values]
+
+
+def _block_diag2(A, B):
+    """``scipy.linalg.block_diag(A, B)`` of two 2-D float64 arrays (C order, zeros off the blocks) without scipy's wrapper."""
+    out = np.zeros((A.shape[0] + B.shape[0], A.shape[1] + B.shape[1]))
+    out[:A.shape[0], :A.shape[1]] = A
+    out[A.shape[0]:, A.shape[1]:] = B
+    return out
+
+
 def compute_Pinf_Pstar(mf, T, R, Q, qz_criterium=1 + 1e-6, restrict_columns=None):
     """Initial covariance matrices of the diffuse filter (``compute_Pinf_Pstar.m``).
 
@@ -519,7 +550,7 @@ def compute_Pinf_Pstar(mf, T, R, Q, qz_criterium=1 + 1e-6, restrict_columns=None
         indx = np.asarray(restrict_columns, int)
     else:
         indx = np.flatnonzero(np.max(np.abs(T), axis=0) >= 1e-10)
-    indx0 = np.setdiff1d(np.arange(npf), indx)
+    indx0 = _not_in(npf, indx)
     np0 = len(indx0)
     T0 = T[np.ix_(indx0, indx)]
     R0 = R[indx0, :]
@@ -531,9 +562,9 @@ def compute_Pinf_Pstar(mf, T, R, Q, qz_criterium=1 + 1e-6, restrict_columns=None
     B = R1 @ Q @ R1.T
     Pstar = _lyap_backsub(ST, B, nk, exact_zero=True)
     order = np.concatenate([indx0, indx])
-    obs = np.isin(order, mf)
+    obs = _isin_range(order, mf, npf)
     if np0:
-        Pstar = linalg.block_diag(np.zeros((np0, np0)), Pstar)
+        Pstar = _block_diag2(np.zeros((np0, np0)), Pstar)
         ST = np.hstack([np.zeros((np0 + n, np0)), np.vstack([T0 @ QT, ST])])
         R1 = np.vstack([R0, R1])
         STinf = ST[np0:np0 + nk, np0:np0 + nk]
@@ -552,8 +583,8 @@ def compute_Pinf_Pstar(mf, T, R, Q, qz_criterium=1 + 1e-6, restrict_columns=None
     if np0:
         STtriu = STinf - np.eye(nk)
         STinf0 = ST00 @ (np.eye(nk) - iSTinf @ STtriu)
-        Pinf = linalg.block_diag(np.zeros((np0, np0)), Pinf)
-        QT = linalg.block_diag(np.eye(np0), QT)
+        Pinf = _block_diag2(np.zeros((np0, np0)), Pinf)
+        QT = _block_diag2(np.eye(np0), QT)
         QTinf = QT.copy()
         QTinf[:np0, np0:np0 + nk] = STinf0
         tmp = np.empty_like(QTinf)
