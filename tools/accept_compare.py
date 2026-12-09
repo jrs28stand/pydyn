@@ -41,13 +41,15 @@ forecast bands at order >= 2, conditional forecasts, MCMC output and everything 
 particle-filter and SMM based estimation).  Wall-clock and optimiser bookkeeping fields (runtime, iterations, ...) are never compared.
 A field the port does not hold is "refused" (listed in ``refused_fields``) or "not-produced".
 
-Verdicts: match (all compared fields agree, none missing), partial (some agree, others missing/refused/skipped), refused, wrong,
+Verdicts: match (all compared fields agree, none missing; each match file also carries "identical": true when every compared value
+is exactly equal, false when some agree only within their tolerance class), partial (some agree, others missing/refused/skipped),
+accepted (a wrong file whose --known entry has "accepted": who decided and when), refused, wrong,
 port-error (the port failed or wrote an unreadable result), compare-error (the comparator itself failed or cannot compare a
 field: never the port's fault; the message is kept), dynare-failed (Dynare itself failed or timed out in the reference run), xfail
 (Dynare's own expected failure), no-comparison, excluded (out of scope for the port: heterogeneous-agent tests, a built-in entry (ids with a ``heterogeneity`` path component, or
 whose reference holds M_.heterogeneity / oo_.heterogeneity; switch back on with --include-heterogeneity), and the tests a port's
 ``--scope`` file lists that the port refuses; left out of totals and timing; see rule 6 below).  ``--known`` is a json {id: {"class": ..., "note": ...}} of explained differences (Dynare
-quirks ...): they are printed beside the file in the report, the verdict stays "wrong".
+quirks ...): they are printed beside the file in the report, and the verdict stays "wrong" unless the entry is "accepted".
 """
 from __future__ import annotations
 
@@ -67,7 +69,7 @@ ATOL = 1e-10
 TOL = {"det": 1e-8, "ss": 1e-5, "pf": 1e-6}          # the agreed protocol's tolerance classes
 K_INHERIT = 50.0                                     # error amplification allowed from an inexact point to what is computed at it
 END_POINT_CAP = 0.1                                  # bound (relative, and absolute) for fields computed at a different optimiser end point
-ORDER = ["match", "partial", "refused", "wrong", "port-error", "compare-error", "dynare-failed", "xfail", "no-comparison"]
+ORDER = ["match", "partial", "accepted", "refused", "wrong", "port-error", "compare-error", "dynare-failed", "xfail", "no-comparison"]
 EXCLUDED = "excluded"
 
 # oo_ fields that are bookkeeping, not results
@@ -412,6 +414,7 @@ class Walker:
     def __init__(self, ref_oo, port_oo, refused, rng_ok, ctx):
         self.ref_oo, self.port_oo, self.refused, self.rng_ok, self.ctx = ref_oo, port_oo, refused, rng_ok, ctx
         self.rows, self.relaxed = [], []
+        self.inexact = []                  # matched fields whose values are not exactly equal (within tolerance only)
         self.e_ss, self.d_ss = self.steady_state_error()
         self.ss_relaxed = bool(ctx.ss_numeric and TOL["det"] < self.e_ss <= TOL["ss"])
         self.endpoint, self.d_mode, self.r_mode = self.same_optimum()
@@ -546,12 +549,23 @@ class Walker:
                 self.relaxed.append({"field": p, "class": label, "rtol": rtol, "atol": atol, "max_abs_diff": mx})
             elif cls_tol > TOL["det"] and not self.base_pass(p, gv, rv, TOL["det"]):
                 self.relaxed.append({"field": p, "class": label, "rtol": cls_tol, "atol": ATOL, "max_abs_diff": mx})
+            if not self.exact(p, gv, rv):
+                self.inexact.append((p, mx))
             return (p, "match", "")
         if kind == "missing":
             return (p, "not-produced", msg)
         if kind == "not-compared":
             return (p, "not-compared", msg)
         return (p, "wrong", f"{msg} [class {label}, rtol {rtol:.0e}]" if np.isfinite(mx) or not msg else msg)
+
+    def exact(self, p, gv, rv):
+        """Every compared value exactly equal (NaN/Inf in the same places; +0 and -0 count as equal)."""
+        try:
+            if p == "dr.eigval":
+                return compare(finite_moduli(gv), finite_moduli(rv), 0.0, 0.0)[0]
+            return cmp_any(gv, rv, 0.0, 0.0)[0] == "ok"
+        except Exception:  # noqa: BLE001
+            return False
 
     def base_pass(self, p, gv, rv, base):
         try:
@@ -662,6 +676,11 @@ def compare_one(tid, port_dir, ref_dir, include_heterogeneity=False, scope=(), r
     out["context"] = {k: getattr(ctx, k) for k in ("pf", "sim_paths", "sim_moments", "high_order", "mcmc", "noisy_objective", "ss_numeric")}
     out["steady_state_rel_diff"] = w.e_ss if np.isfinite(w.e_ss) else None
     out["verdict"], out["detail"] = verdict(out["rows"])
+    if out["verdict"] == "match":
+        out["identical"] = not w.inexact
+        if w.inexact:
+            out["inexact_fields"] = len(w.inexact)
+            out["largest_inexact"] = max(w.inexact, key=lambda t: t[1] if np.isfinite(t[1]) else np.inf)
     if ent is not None:
         out["scope_flag"] = ("now-runs", ent["feature"], f"listed for '{ent['feature']}' but the port runs it (verdict {out['verdict']}): remove the scope entry")
     return out
@@ -739,6 +758,8 @@ def report(results, known, ref_dir, name, out_path, scope=()):
     L = [f"# Acceptance sweep: Dynare 7.2 test suite against {name}\n",
          "Generated by `tools/accept_compare.py` (method, tolerance classes and verdicts: its docstring; rule changes: the last section).\n",
          "How to read the counts. `match` means every field Dynare stored was compared and agreed within its tolerance class (no field skipped; "
+         "the `match` files are further split into bit-identical, every compared value exactly equal, and within the tolerance class only; "
+         "`accepted` means a traced difference that has been accepted, listed with its cause and who accepted it; "
          "skipped fields only occur in `partial` and `wrong`). The pydyn runs are in Octave mode (`tools/accept_pydyn.py` default: Octave 8.4's arithmetic) "
          "and reproduce Dynare's own bugs (`replicate_dynare_bugs`; list: README, \"Dynare bugs pydyn corrects\"). `dynare-failed`, `xfail` and `no-comparison` files are in the compared set "
          "but have no Dynare numbers to compare with, so they say nothing about pydyn: the number of files with an actual comparison is the compared set minus those three. "
@@ -746,8 +767,15 @@ def report(results, known, ref_dir, name, out_path, scope=()):
          "Per capability: `docs/CAPABILITIES_EVIDENCE.md`.\n",
          "## Octave runs of Dynare (the reference)\n", "| status | files |\n|---|---|"]
     L += [f"| {k} | {v} |" for k, v in octave.most_common()]
+    n_ident = sum(1 for r in incl if r["verdict"] == "match" and r.get("identical"))
     L += ["", f"## {name} verdicts\n", "| verdict | files |\n|---|---|"]
-    L += [f"| {k} | {byv.get(k, 0)} |" for k in ORDER] + [f"| **total (compared set)** | {len(incl)} |",
+    vrows = []
+    for k in ORDER:
+        vrows.append(f"| {k} | {byv.get(k, 0)} |")
+        if k == "match":
+            vrows += [f"| &nbsp;&nbsp;of which bit-identical (every compared value exactly equal) | {n_ident} |",
+                      f"| &nbsp;&nbsp;of which within the tolerance class only | {byv.get('match', 0) - n_ident} |"]
+    L += vrows + [f"| **total (compared set)** | {len(incl)} |",
                                                           f"| excluded (out of scope for this port, not in the total) | {len(excl)} |", ""]
     L += ["## By test folder\n", "| folder | " + " | ".join(ORDER) + " | total |\n|---|" + "---|" * (len(ORDER) + 1)]
     for fo in sorted(folder):
@@ -768,6 +796,14 @@ def report(results, known, ref_dir, name, out_path, scope=()):
               "`now-runs`: the port runs a test that its scope file lists, so it was compared normally: remove the entry.  "
               "`other-reason` / `not-a-refusal`: the port failed in another way than the entry expects, so the test was not excluded.\n"]
         L += [f"- {r['file']}: **{r['scope_flag'][0]}**: {r['scope_flag'][2]}" for r in flags]
+    acc = [r for r in incl if r["verdict"] == "accepted"]
+    L += ["", f"## Accepted differences ({len(acc)} files)\n",
+          "Files that differ for a traced cause that has been accepted (`\"accepted\"` in `tools/accept_known.json`: who decided and when).\n",
+          "| file | field(s) and size of difference | cause | accepted |\n|---|---|---|---|"]
+    for r in acc:
+        bad = "; ".join(f"`{x[0]}` {x[2]}" for x in r["rows"] if x[1] == "wrong")[:360]
+        k = known.get(r["file"], {})
+        L.append(f"| {r['file']} | {bad} | {k.get('class', '')}: {k.get('note', '')} | {r.get('accepted', '')} |")
     wrong = [r for r in incl if r["verdict"] == "wrong"]
     L += ["", f"## Wrong results ({len(wrong)} files)\n", "Each mismatch names the tolerance class it was judged by.\n",
           "| file | field(s) and size of difference | classification |\n|---|---|---|"]
@@ -824,6 +860,16 @@ def report(results, known, ref_dir, name, out_path, scope=()):
     Path(out_path).write_text("\n".join(L) + "\n")
 
 
+def apply_accepted(results, known):
+    """A `wrong` file whose difference is traced and accepted (an ``"accepted"`` entry in --known: who decided and when) becomes
+    `accepted`; nothing else does.  A file that differs in new fields is not covered: the entry lists none, so any `wrong` file
+    with an accepted entry is accepted, and the entry must be removed or revisited when the file's code changes."""
+    for r in results:
+        k = known.get(r["file"], {})
+        if r["verdict"] == "wrong" and k.get("accepted"):
+            r["verdict"], r["accepted"] = "accepted", k["accepted"]
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("port_dir")
@@ -850,6 +896,7 @@ def main(argv=None):
         except Exception as e:  # noqa: BLE001  (a comparator failure is never the port's error)
             r = {"file": tid, "rows": [], "relaxed": [], "verdict": "compare-error", "detail": f"{type(e).__name__}: {str(e)[:200]}"}
         results.append(r)
+    apply_accepted(results, known)
     Path(a.verdicts or port / "_verdicts.json").write_text(json.dumps(results, default=str, indent=1))
     print(dict(collections.Counter(r["verdict"] for r in results)), len(results), "tests")
     if a.report:
