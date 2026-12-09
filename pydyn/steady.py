@@ -237,6 +237,17 @@ def static_residuals(model, y, x, params):
     return model.static_resid(y, x, params)
 
 
+def _warn_block_interpreted(model, exc):
+    """The steady_state_model block is evaluated line by line, not compiled (README, "Steady states in Python").  Python's warning
+    registry shows the message once; a call made while warnings are silenced does not use that up."""
+    from .dynare_bugs import warn_outer
+    why = str(exc) if isinstance(exc, NotImplementedError) else f"{type(exc).__name__}: {exc}"
+    warn_outer("the steady_state_model block is evaluated line by line instead of being compiled once (" + why + "). The "
+                  "results are the same but each evaluation is slower; during an estimation it runs on every likelihood "
+                  "evaluation. For speed, pass an equivalent Python function as steady_state_fn=... to pydyn.dynare() or "
+                  "pydyn.Model() (README, \"Steady states in Python\").", matlab.InterpretedCodeWarning, stacklevel=2)
+
+
 def _from_steady_state_model(model, params, x=None):
     """Evaluate a ``steady_state_model`` block. May update parameters (returns a copy)."""
     params = np.array(params, float)
@@ -246,8 +257,9 @@ def _from_steady_state_model(model, params, x=None):
     if COMPILE_BLOCK:
         try:
             fast, slow = _compiled_block(model)
-        except (SyntaxError, NotImplementedError):      # several outputs, MATLAB helpers: interpreted
+        except (SyntaxError, NotImplementedError) as exc:      # several outputs, MATLAB helpers: interpreted
             fast = slow = None
+            _warn_block_interpreted(model, exc)
         if fast is not None:
             try:
                 yl, pl = y.tolist(), params.tolist()

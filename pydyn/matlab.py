@@ -7491,6 +7491,20 @@ def _to_matlab(v):
     return ret(a.reshape(-1, 1) if a.ndim == 1 else a)
 
 
+class InterpretedCodeWarning(UserWarning):
+    """A MATLAB file that may run often (a steady-state file, a helper of a ``steady_state_model`` block) runs through the
+    interpreter rather than as translated Python: correct, but much slower.  Python's warning registry shows each message once
+    (per file); a call made while warnings are silenced does not use that up."""
+
+
+def _warn_interpreted(path, why, python_route):
+    """Warn that ``path`` runs interpreted, why, and how to make it fast (README, "Steady states in Python")."""
+    from .dynare_bugs import warn_outer
+    warn_outer(f"{Path(path).name} runs through pydyn's MATLAB interpreter, not as translated Python ({why}). The results are "
+               f"the same but each call is much slower; during an estimation it runs on every likelihood evaluation. For "
+               f"speed, {python_route} (README, \"Steady states in Python\").", InterpretedCodeWarning, stacklevel=2)
+
+
 class MatlabFunction:
     """A MATLAB function file as a Python callable (numbers in, numbers out).
 
@@ -7520,6 +7534,10 @@ class MatlabFunction:
         except TranslationError as exc:
             self.mode, self.why_interpreted = "interpreted", str(exc)
 
+    def _python_route(self):
+        return (f"if it is called often (for example from a steady_state_model block during an estimation), pass an equivalent "
+                f"Python function as functions={{'{self.name}': fn}}")
+
     def __call__(self, *args):
         if self.mode is None:
             self._prepare()
@@ -7537,6 +7555,8 @@ class MatlabFunction:
                     pass                # 0/0, overflow, sqrt(-1), ...: the interpreter decides (this call only)
                 except _FALLBACK as exc:
                     self.mode, self.why_interpreted = "interpreted", f"{type(exc).__name__}: {exc}"
+        if self.why_interpreted:
+            _warn_interpreted(self.path, self.why_interpreted, self._python_route())
         with np.errstate(**_ERRSTATE):
             host = None
             if _CONTEXT:                # called while a steady state is computed: "global M_" is readable
@@ -7572,6 +7592,9 @@ class steady_context:
 #: exceptions of translated code that mean "the translation's assumptions do not hold": the
 #: interpreter takes over (it either gives the MATLAB result or the proper MATLAB error)
 _FALLBACK = (NameError, KeyError, IndexError, TypeError, AttributeError, ValueError)
+
+
+_SS_ROUTE = "pass an equivalent Python function as steady_state_fn=... to pydyn.dynare() or pydyn.Model()"
 
 
 class SteadyStateFile:
@@ -7617,6 +7640,8 @@ class SteadyStateFile:
                     raise
                 except MATLAB_ERRORS as exc:
                     raise SteadyStateError(f"{self.path.name}: MATLAB error: {exc}") from None
+        if self.why_interpreted:
+            _warn_interpreted(self.path, self.why_interpreted, _SS_ROUTE)
         with np.errstate(**_ERRSTATE):
             try:
                 return self._interpret(model, params, exo)
