@@ -308,6 +308,10 @@ def log(x):
     differs from it in the last bit for about 0.5% of the arguments).  Non-positive arguments give NaN / -Inf here
     (callers check the domain), not Octave's complex result."""
     x = np.asarray(x, float)
+    from . import _ckernel
+    out = _ckernel.log_vec(x)                 # the same C-library log in a compiled loop
+    if out is not None:
+        return out.reshape(x.shape)
     with np.errstate(all="ignore"):
         out = np.empty_like(x)
         flat, of = x.ravel(), out.reshape(-1)

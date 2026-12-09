@@ -111,6 +111,15 @@ def lib():
     L.pydyn_lyap_loop.argtypes = [_i, _vp, _vp, _vp, _d]
     L.pydyn_lyap_set_lapack.restype = None
     L.pydyn_lyap_set_lapack.argtypes = [_vp] * 5
+    L.pydyn_np_solve.restype = _i
+    L.pydyn_np_solve.argtypes = [_i, _i, _vp, ctypes.c_int64, ctypes.c_int64, _vp, ctypes.c_int64, ctypes.c_int64, _vp]
+    L.pydyn_mt_init_by_array.restype = None
+    L.pydyn_mt_init_by_array.argtypes = [_i, _vp, _vp]
+    L.pydyn_log_vec.restype = None
+    L.pydyn_log_vec.argtypes = [ctypes.c_int64, _vp, _vp]
+    L.pydyn_lyap_backsub_np.restype = _i
+    L.pydyn_lyap_backsub_np.argtypes = [_i, _i, _vp, ctypes.c_int64, ctypes.c_int64, _vp, ctypes.c_int64,
+                                        ctypes.c_int64, _vp, _i, _d]
     L.pydyn_set_ref_matmul.restype = None
     L.pydyn_set_ref_matmul.argtypes = [_i]
     f = L.pydyn_kalman_filter
@@ -297,6 +306,72 @@ def lyap_loop(T, B, cthr):
     Bf = np.asfortranarray(B, dtype=float)
     X = np.zeros((n, n), order="F")
     st = L.pydyn_lyap_loop(n, Tf.ctypes.data, Bf.ctypes.data, X.ctypes.data, float(cthr))
+    return None if st else X
+
+
+def np_solve(a, b):
+    """``numpy.linalg.solve(a, b)`` (``a`` n x n, ``b`` a vector or n x k) through numpy's own OpenBLAS ``dgesv`` from C
+    (``_ckernels/kalman.c``): the same bits, without numpy's per-call Python overhead.  None when the kernels are not available, an
+    operand is not a plain float64 array of the supported shapes, or ``a`` is singular (``numpy.linalg.solve`` then raises)."""
+    L = lib()
+    if L is None or a.dtype != np.float64 or b.dtype != np.float64 or a.ndim != 2 or a.shape[0] != a.shape[1] or b.ndim not in (1, 2):
+        return None
+    n = a.shape[0]
+    b2 = b.reshape(-1, 1) if b.ndim == 1 else b
+    if n == 0 or b2.shape[0] != n or b2.shape[1] == 0 or any(x % 8 or x <= 0 for x in a.strides + b2.strides):
+        return None
+    out = np.empty((n, b2.shape[1]))
+    if L.pydyn_np_solve(n, b2.shape[1], a.ctypes.data, a.strides[0] // 8, a.strides[1] // 8, b2.ctypes.data,
+                        b2.strides[0] // 8, b2.strides[1] // 8, out.ctypes.data):
+        return None
+    return out.reshape(n) if b.ndim == 1 else out
+
+
+def mt_init_by_array(key):
+    """MT19937 state (624 uint32 words) after ``init_by_array(key)`` of Matsumoto and Nishimura (``_ckernels/kalman.c``), or None
+    without the compiled kernels; ``key``: a non-empty list of Python ints in [0, 2^32)."""
+    L = lib()
+    if L is None or not key:
+        return None
+    k = np.array(key, dtype=np.uint32)
+    out = np.empty(624, dtype=np.uint32)
+    L.pydyn_mt_init_by_array(len(k), k.ctypes.data, out.ctypes.data)
+    return out
+
+
+def log_vec(x):
+    """The C library's ``log`` of every element of a float array (``_ckernels/kalman.c``): positive arguments give ``log``, zero
+    ``-Inf``, anything else NaN.  None without the compiled kernels."""
+    L = lib()
+    if L is None:
+        return None
+    if x.dtype != np.float64 or not x.flags.c_contiguous:
+        return None                           # keep the layout of the Python loop's result
+    out = np.empty_like(x)
+    L.pydyn_log_vec(x.size, x.ctypes.data, out.ctypes.data)
+    return out
+
+
+def lyap_backsub_np(ST, B, nk, exact_zero, cthr):
+    """``kalman._lyap_backsub`` on numpy's arithmetic (``_ckernels/kalman.c``, ``pydyn_lyap_backsub_np``), bit for bit: ``X`` (n x n),
+    or None when the kernels are not available, an operand has a layout the kernel does not take, or a solve is singular (the
+    Python function then runs and raises numpy's error)."""
+    L = lib()
+    if L is None:
+        return None
+    ST = np.asarray(ST)
+    B = np.asarray(B)
+    if ST.dtype != np.float64 or B.dtype != np.float64 or ST.ndim != 2 or B.ndim != 2:
+        return None
+    n = ST.shape[0]
+    if n == 0 or ST.shape[1] != n or B.shape[0] < n or B.shape[1] < n:
+        return None
+    sz = 8
+    if any(x % sz or x <= 0 for x in ST.strides + B.strides):
+        return None
+    X = np.zeros((n, n))
+    st = L.pydyn_lyap_backsub_np(n, int(nk), ST.ctypes.data, ST.strides[0] // sz, ST.strides[1] // sz, B.ctypes.data,
+                                 B.strides[0] // sz, B.strides[1] // sz, X.ctypes.data, int(bool(exact_zero)), float(cthr))
     return None if st else X
 
 

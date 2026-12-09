@@ -64,6 +64,10 @@ _M32 = 0xFFFFFFFF
 def init_by_array(key) -> np.ndarray:
     """MT19937 state (624 words) after ``init_by_array(key)`` (Matsumoto and Nishimura's reference code)."""
     key = [int(k) & _M32 for k in key]
+    from . import _ckernel
+    out = _ckernel.mt_init_by_array(key)          # the same integer recurrences in C
+    if out is not None:
+        return out
     mt = [0] * 624
     mt[0] = 19650218
     for i in range(1, 624):

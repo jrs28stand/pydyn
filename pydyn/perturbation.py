@@ -14,6 +14,8 @@ import numpy as np
 from scipy import linalg
 from scipy.linalg import lapack
 
+from . import _ckernel
+
 QZ_CRITERIUM = 1.0 + 1e-6  # Dynare's default: eigenvalues below this count as stable
 
 
@@ -51,7 +53,7 @@ def loglinearize(ys, G, H, mask):
     ``D = diag(ys)`` on logged variables (identity elsewhere), as ``stochastic_solvers.m`` does.
     Returns ``(log_ys, G, H)``, where ``log_ys`` holds logs for logged variables and levels otherwise."""
     ys = np.asarray(ys, float)
-    if np.any(ys[mask] <= 0) or not np.all(np.isfinite(ys[mask])):
+    if np.any(ys[mask] <= 0) or not np.isfinite(ys[mask]).all():
         bad = np.nonzero(mask & ~(ys > 0))[0]
         raise LoglinearError("The loglinearization of the model cannot be performed, because the steady "
                              f"state is not strictly positive (variables at positions {bad.tolist()})")
@@ -169,6 +171,12 @@ def solve_linear_re(fm, f0, fp, fu, qz_criterium=QZ_CRITERIUM, lead_lag_incidenc
     return _solve_reduced(fm, f0, fp, fu, lag, lead, qz_criterium, qz_zero_threshold, reduction)
 
 
+def _np_solve(a, b):
+    """``numpy.linalg.solve`` (the same dgesv, through the compiled kernels when available: no Python overhead per call)."""
+    r = _ckernel.np_solve(a, b)
+    return np.linalg.solve(a, b) if r is None else r
+
+
 def _solve_reduced(fm, f0, fp, fu, lag, lead, qz_criterium=QZ_CRITERIUM, qz_zero_threshold=None, reduction=None):
     """Port of the QZ branch of Dynare's dyn_first_order_solver.m.
 
@@ -199,7 +207,7 @@ def _solve_reduced(fm, f0, fp, fu, lag, lead, qz_criterium=QZ_CRITERIUM, qz_zero
     aa[:, nspred:nspred + n] = f0[:, ov]
     aa[:, nspred + n:nspred + n + nsfwrd] = fp[:, jv]
     aa[:, nspred + n + nsfwrd:] = fu
-    if not np.all(np.isfinite(aa)):
+    if not np.isfinite(aa).all():
         raise BlanchardKahnError("the Jacobian of the dynamic model contains NaN or Inf")
     if ns:
         qr_, tau, _, _ = lapack.dgeqrf(aa[:, nspred:nspred + ns])
@@ -246,7 +254,7 @@ def _solve_reduced(fm, f0, fp, fu, lag, lead, qz_criterium=QZ_CRITERIUM, qz_zero
         with np.errstate(divide="ignore", invalid="ignore"):
             eig = alpha / beta
         zt = QZ_ZERO_THRESHOLD if qz_zero_threshold is None else float(qz_zero_threshold)   # options_.qz_zero_threshold
-        if np.any((np.abs(alpha) <= zt) & (np.abs(beta) <= zt)):
+        if ((np.abs(alpha) <= zt) & (np.abs(beta) <= zt)).any():
             raise BlanchardKahnError("one of the generalised eigenvalues is close to 0/0 "
                                      "(the model has a singularity: Dynare's error 7)")
     else:
@@ -284,7 +292,7 @@ def _solve_reduced(fm, f0, fp, fu, lag, lead, qz_criterium=QZ_CRITERIUM, qz_zero
         if nspred:
             # hx = w11 T11^-1 S11 w11^-1: transition matrix of the states
             hx = lapack.dtrtrs(T[:nspred, :nspred], w11.T, lower=0, trans=1)[0].T
-            hx = hx @ np.linalg.solve(w11.T, S[:nspred, :nspred].T).T
+            hx = hx @ _np_solve(w11.T, S[:nspred, :nspred].T).T
         else:
             hx = np.zeros((0, 0))
     ghx = np.empty((n, nspred))
@@ -298,7 +306,7 @@ def _solve_reduced(fm, f0, fp, fu, lag, lead, qz_criterium=QZ_CRITERIUM, qz_zero
     A_[:, ns:ns + nspred] += Cgx
     G, H = np.zeros((n, n)), np.empty((n, k))
     G[ov_sv] = ghx
-    H[ov] = -np.linalg.solve(A_, FU) if k else np.zeros((n, 0))
+    H[ov] = -_np_solve(A_, FU) if k else np.zeros((n, 0))
     return G, H, eig
 
 
@@ -392,7 +400,7 @@ def solve_first_order_octave(fm, f0, fp, fu, lead_lag_incidence, qz_criterium=QZ
     # jacobia = g1(:, reorder_jacobian_columns): lagged states, current (order_var order), led jumpers, shocks
     c1, c2, c3 = S["jcols"]
     jac = np.hstack([fm[:, c1], f0[:, c2], fp[:, c3], fu])
-    if not np.all(np.isfinite(jac)):
+    if not np.isfinite(jac).all():
         raise BlanchardKahnError("the Jacobian of the dynamic model contains NaN or Inf")
     if ns > 0:
         Q = rl.qr_q(jac[:, index_s])
@@ -497,7 +505,7 @@ def _ordered_qz(E, D, qz_criterium):
             lambda re, im, b: re * re + im * im < c2 * b * b, E, D, jobvsl=0, jobvsr=1, sort_t=1,
             overwrite_a=1, overwrite_b=1)
         if info == 0:
-            return S, T, (ar + 1j * ai if np.any(ai) else ar), beta, Z, int(sdim)
+            return S, T, (ar + 1j * ai if ai.any() else ar), beta, Z, int(sdim)
         if info < 0 or info <= E.shape[0]:
             raise BlanchardKahnError(f"generalised Schur decomposition failed (LAPACK dgges info={info})")
         # info = n+2 / n+3: reordering changed or could not order the eigenvalues; let ordqz decide

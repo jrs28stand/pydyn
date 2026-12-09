@@ -695,3 +695,163 @@ void pydyn_simult2_cov(int ns, int q, int periods, int pruning, const double *gh
     for (size_t k = 0; k < (size_t)ns * ns; k++) cov[k] = cov[k] / (cnt - 1);
     free(y1); free(mu); free(xc);
 }
+
+/* ---------------------------------------------------------------------------------------------------------------------
+ * pydyn.kalman._lyap_backsub on numpy's arithmetic: X = S X S' + B on the trailing block of the quasi-triangular ST (rows and
+ * columns nk:), by backward substitution, the Python function statement for statement: every product is np_matmul with the
+ * strides of the numpy view it replaces (ST is a view of a Schur factor, so its strides are the caller's), every linear
+ * solve is numpy.linalg.solve (dgesv of the column-major copy), the elementwise operations are evaluated in the same order
+ * (no fused multiply-add: -ffp-contract=off).  Returns 0, or 1 when a solve is singular (the caller reruns the Python
+ * function, which raises numpy's error).  X (n x n, C order, zero on entry) is the result.
+ * tests/test_ckernels.py compares it with the Python function bit for bit on random matrices of several layouts.
+ * ------------------------------------------------------------------------------------------------------------------ */
+#define STE(a, b) ST[(a) * s0 + (b) * s1]
+#define BE(a, b) Bm[(a) * bs0 + (b) * bs1]
+
+static int np_solve_vec(bint k, const double *Q, double *rhs, double *work, bint *piv)
+{
+    double *a = work;                                  /* column-major copy of the C-order Q */
+    for (bint i = 0; i < k; i++)
+        for (bint j = 0; j < k; j++) a[j * k + i] = Q[i * k + j];
+    bint n = k, nrhs = 1, lda = k, ldb = k, info = 0;
+    f_gesv(&n, &nrhs, a, &lda, piv, rhs, &ldb, &info);
+    return info == 0;
+}
+
+int pydyn_lyap_backsub_np(int n_, int nk_, const double *ST, int64_t s0, int64_t s1, const double *Bm, int64_t bs0,
+                          int64_t bs1, double *X, int exact_zero, double cthr)
+{
+    bint n = n_, nk = nk_;
+    int status = 0;
+    double *buf = (double *)malloc(sizeof(double) * (size_t)(12 * n + 12 * n * n + 16));
+    bint *piv = (bint *)malloc(sizeof(bint) * (size_t)(2 * n + 2));
+    if (!buf || !piv) { free(buf); free(piv); return 1; }
+    double *t1 = buf, *t2 = t1 + n, *t3 = t2 + n, *c = t3 + n, *c1 = c + n, *rhs = c1 + n, *q = rhs + 2 * n;
+    double *work = q + 4 * n * n;
+    bint i = n - 1;
+    bint one_stride = 1;
+    (void)one_stride;
+    while (i >= nk + 1) {
+        double sub = STE(i, i - 1);
+        int real_block = exact_zero ? (sub == 0) : (fabs(sub) < cthr);
+        bint m = i + 1 - nk, nr = n - i - 1;
+        if (real_block) {
+            if (i == n - 1) {
+                for (bint a = 0; a < m; a++) c[a] = 0.0;
+            } else {
+                /* ST[r, :] @ (X[:, i+1:] @ ST[i, i+1:]) + ST[i, i] * (ST[r, i+1:] @ X[i+1:, i]) */
+                np_matmul(n, nr, 1, X + (i + 1), n, 1, &STE(i, i + 1), s1, 0, t1);
+                np_matmul(m, n, 1, &STE(nk, 0), s0, s1, t1, 1, 0, t2);
+                np_matmul(m, nr, 1, &STE(nk, i + 1), s0, s1, X + (i + 1) * n + i, n, 0, t3);
+                for (bint a = 0; a < m; a++) c[a] = t2[a] + STE(i, i) * t3[a];
+            }
+            for (bint a = 0; a < m; a++)
+                for (bint b = 0; b < m; b++) q[a * m + b] = (a == b ? 1.0 : 0.0) - STE(nk + a, nk + b) * STE(i, i);
+            for (bint a = 0; a < m; a++) rhs[a] = BE(nk + a, i) + c[a];
+            if (!np_solve_vec(m, q, rhs, work, piv)) { status = 1; break; }
+            for (bint a = 0; a < m; a++) X[(nk + a) * n + i] = rhs[a];
+            for (bint a = 0; a < i - nk; a++) X[i * n + nk + a] = X[(nk + a) * n + i];
+            i -= 1;
+        } else {
+            if (i == n - 1) {
+                for (bint a = 0; a < m; a++) { c[a] = 0.0; c1[a] = 0.0; }
+            } else {
+                /* c = ST[r,:] @ (X[:, i+1:] @ ST[i, i+1:]) + ST[i,i] * (ST[r,i+1:] @ X[i+1:, i]) + ST[i,i-1] * (ST[r,i+1:] @ X[i+1:, i-1]) */
+                np_matmul(n, nr, 1, X + (i + 1), n, 1, &STE(i, i + 1), s1, 0, t1);
+                np_matmul(m, n, 1, &STE(nk, 0), s0, s1, t1, 1, 0, t2);
+                np_matmul(m, nr, 1, &STE(nk, i + 1), s0, s1, X + (i + 1) * n + i, n, 0, t3);
+                for (bint a = 0; a < m; a++) c[a] = t2[a] + STE(i, i) * t3[a];
+                np_matmul(m, nr, 1, &STE(nk, i + 1), s0, s1, X + (i + 1) * n + (i - 1), n, 0, t3);
+                for (bint a = 0; a < m; a++) c[a] = c[a] + STE(i, i - 1) * t3[a];
+                /* c1 = ST[r,:] @ (X[:, i+1:] @ ST[i-1, i+1:]) + ST[i-1,i-1] * (ST[r,i+1:] @ X[i+1:, i-1]) + ST[i-1,i] * (ST[r,i+1:] @ X[i+1:, i]) */
+                np_matmul(n, nr, 1, X + (i + 1), n, 1, &STE(i - 1, i + 1), s1, 0, t1);
+                np_matmul(m, n, 1, &STE(nk, 0), s0, s1, t1, 1, 0, t2);
+                np_matmul(m, nr, 1, &STE(nk, i + 1), s0, s1, X + (i + 1) * n + (i - 1), n, 0, t3);
+                for (bint a = 0; a < m; a++) c1[a] = t2[a] + STE(i - 1, i - 1) * t3[a];
+                np_matmul(m, nr, 1, &STE(nk, i + 1), s0, s1, X + (i + 1) * n + i, n, 0, t3);
+                for (bint a = 0; a < m; a++) c1[a] = c1[a] + STE(i - 1, i) * t3[a];
+            }
+            bint mm2 = 2 * m;
+            for (bint a = 0; a < m; a++)
+                for (bint b = 0; b < m; b++) {
+                    double r = STE(nk + a, nk + b);
+                    q[a * mm2 + b] = (a == b ? 1.0 : 0.0) - r * STE(i, i);
+                    q[a * mm2 + m + b] = (-r) * STE(i, i - 1);
+                    q[(m + a) * mm2 + b] = (-r) * STE(i - 1, i);
+                    q[(m + a) * mm2 + m + b] = (a == b ? 1.0 : 0.0) - r * STE(i - 1, i - 1);
+                }
+            for (bint a = 0; a < m; a++) { rhs[a] = BE(nk + a, i) + c[a]; rhs[m + a] = BE(nk + a, i - 1) + c1[a]; }
+            if (!np_solve_vec(mm2, q, rhs, work, piv)) { status = 1; break; }
+            for (bint a = 0; a < m; a++) { X[(nk + a) * n + i] = rhs[a]; X[(nk + a) * n + i - 1] = rhs[m + a]; }
+            for (bint a = 0; a < i - nk; a++) X[i * n + nk + a] = X[(nk + a) * n + i];
+            for (bint a = 0; a < i - 1 - nk; a++) X[(i - 1) * n + nk + a] = X[(nk + a) * n + i - 1];
+            i -= 2;
+        }
+    }
+    if (status == 0 && i == nk) {
+        np_matmul(n, n - nk - 1, 1, X + (nk + 1), n, 1, &STE(nk, nk + 1), s1, 0, t1);
+        double a1, a2;
+        np_matmul(1, n, 1, &STE(nk, 0), 0, s1, t1, 1, 0, &a1);
+        np_matmul(1, n - nk - 1, 1, &STE(nk, nk + 1), 0, s1, X + (nk + 1) * n + nk, n, 0, &a2);
+        double cc = a1 + STE(nk, nk) * a2;
+        X[nk * n + nk] = (BE(nk, nk) + cc) / (1 - STE(nk, nk) * STE(nk, nk));
+    }
+    free(buf); free(piv);
+    return status;
+}
+
+/* Octave's elementwise log of a real array (pydyn.reflapack.log): the C library's log of every positive element, -Inf at 0 and
+ * NaN elsewhere (negative arguments and NaN; callers check the domain) */
+void pydyn_log_vec(int64_t n, const double *x, double *out)
+{
+    for (int64_t i = 0; i < n; i++) {
+        double v = x[i];
+        out[i] = v > 0 ? log(v) : (v == 0 ? -INFINITY : NAN);
+    }
+}
+
+/* MT19937 init_by_array (Matsumoto and Nishimura's reference code; integer arithmetic, so exact), as
+ * pydyn.octave_rng.init_by_array: the 624-word state with mt[0] = 0x80000000 */
+void pydyn_mt_init_by_array(int nkey, const uint32_t *key, uint32_t *mt)
+{
+    int i, j, k;
+    mt[0] = 19650218u;
+    for (i = 1; i < 624; i++) mt[i] = 1812433253u * (mt[i - 1] ^ (mt[i - 1] >> 30)) + (uint32_t)i;
+    i = 1; j = 0;
+    for (k = (624 > nkey ? 624 : nkey); k; k--) {
+        mt[i] = (mt[i] ^ ((mt[i - 1] ^ (mt[i - 1] >> 30)) * 1664525u)) + key[j] + (uint32_t)j;
+        i++; j++;
+        if (i >= 624) { mt[0] = mt[623]; i = 1; }
+        if (j >= nkey) j = 0;
+    }
+    for (k = 623; k; k--) {
+        mt[i] = (mt[i] ^ ((mt[i - 1] ^ (mt[i - 1] >> 30)) * 1566083941u)) - (uint32_t)i;
+        i++;
+        if (i >= 624) { mt[0] = mt[623]; i = 1; }
+    }
+    mt[0] = 0x80000000u;
+}
+
+/* numpy.linalg.solve(A, B) for a square A (n x n) and B (n x nrhs), arbitrary element strides: dgesv of the column-major copies,
+ * as numpy's gufunc does.  X: C-order n x nrhs.  0 on success, 1 when dgesv reports a singular matrix (numpy raises LinAlgError). */
+int pydyn_np_solve(int n_, int nrhs_, const double *A, int64_t sa0, int64_t sa1, const double *B, int64_t sb0,
+                   int64_t sb1, double *X)
+{
+    bint n = n_, nrhs = nrhs_;
+    double *w = (double *)malloc(sizeof(double) * (size_t)(n * n + n * nrhs + 1));
+    bint *piv = (bint *)malloc(sizeof(bint) * (size_t)(n + 1));
+    if (!w || !piv) { free(w); free(piv); return 1; }
+    double *a = w, *b = w + n * n;
+    for (bint i = 0; i < n; i++)
+        for (bint j = 0; j < n; j++) a[j * n + i] = A[i * sa0 + j * sa1];
+    for (bint i = 0; i < n; i++)
+        for (bint j = 0; j < nrhs; j++) b[j * n + i] = B[i * sb0 + j * sb1];
+    bint lda = n, ldb = n, info = 0;
+    f_gesv(&n, &nrhs, a, &lda, piv, b, &ldb, &info);
+    int st = info != 0;
+    if (!st)
+        for (bint i = 0; i < n; i++)
+            for (bint j = 0; j < nrhs; j++) X[i * nrhs + j] = b[j * n + i];
+    free(w); free(piv);
+    return st;
+}

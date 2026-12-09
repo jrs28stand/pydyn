@@ -43,7 +43,7 @@ def _signed_log_det(F, kalman_tol, rescale, iF):
         f = float(F[0, 0])
         return (_clog(abs(f)), iF, f < 0)
     d = np.diag(F)
-    if rescale or not (n <= _ola.KMAX and np.all(np.isfinite(F))):
+    if rescale or not (n <= _ola.KMAX and np.isfinite(F).all()):
         sig = np.sqrt(d)
         Fs = F / np.outer(sig, sig)
         _, det, _ = _ola.inv_det_rcond(Fs, True, False)
@@ -63,7 +63,7 @@ def _complex_lik(LIK, lik, neg, start):
     returned as a complex number (real part with log |det F|, imaginary part pi/2 per such period after the presample);
     ``lik`` keeps the real parts with NaN where the log is complex."""
     k = int(np.count_nonzero(neg[start:]))
-    if not np.any(neg):
+    if not neg.any():
         return LIK
     lik[neg] = np.nan
     if k == 0:
@@ -91,7 +91,7 @@ def _norm1(A):
 def _inv_rcond(F):
     """Inverse and reciprocal condition number in the 1-norm (the quantity MATLAB's ``rcond``
     estimates). Returns (None, 0.0) for a singular or non-finite matrix."""
-    if not np.all(np.isfinite(F)):
+    if not np.isfinite(F).all():
         return None, 0.0
     if F.shape[0] == 1:
         if F[0, 0] == 0:
@@ -101,7 +101,7 @@ def _inv_rcond(F):
         iF = np.linalg.inv(F)
     except np.linalg.LinAlgError:
         return None, 0.0
-    if not np.all(np.isfinite(iF)):
+    if not np.isfinite(iF).all():
         return None, 0.0
     return iF, 1.0 / (_norm1(F) * _norm1(iF))
 
@@ -113,6 +113,24 @@ def _rcond(F):
 _SCHUR_CACHE = OrderedDict()           # exact reuse: the same matrix (bit for bit) gives the same decomposition
 
 
+_GEES_LWORK: dict = {}
+
+
+def _schur_sorted(a, threshold):
+    """``scipy.linalg.schur(a, output="real", sort=lambda re, im: hypot(re, im) > threshold)`` without scipy's wrapper work: the same
+    ``dgees`` call with the same workspace size (scipy asks LAPACK for it on every call; it depends on n only, so it is asked once
+    per n), hence the same bits.  Anything unusual (non-finite entries, n < 2, a failure) goes through scipy."""
+    n = a.shape[0]
+    if n >= 2 and a.ndim == 2 and a.shape[1] == n and a.dtype == np.float64 and np.isfinite(a).all():
+        lwork = _GEES_LWORK.get(n)
+        if lwork is None:
+            lwork = _GEES_LWORK[n] = linalg.lapack.dgees(lambda x, y=None: None, a, lwork=-1)[-2][0].real.astype(np.int_)
+        res = linalg.lapack.dgees(lambda re, im: np.hypot(re, im) > threshold, a, lwork=lwork, overwrite_a=False, sort_t=1)
+        if res[-1] == 0:
+            return res[0], res[-3], res[1]
+    return linalg.schur(a, output="real", sort=lambda re, im: np.hypot(re, im) > threshold)
+
+
 def _schur_unit_first(a, threshold):
     """Real Schur form with the eigenvalues of modulus above ``threshold`` ordered first. The last few results are
     kept: during estimation the transition matrix is unchanged when only shock variances move."""
@@ -122,7 +140,7 @@ def _schur_unit_first(a, threshold):
     if hit is not None:
         _SCHUR_CACHE.move_to_end(key)
         return hit[0].copy(order="K"), hit[1].copy(order="K"), hit[2]
-    T, U, k = linalg.schur(a, output="real", sort=lambda re, im: np.hypot(re, im) > threshold)
+    T, U, k = _schur_sorted(a, threshold)
     _SCHUR_CACHE[key] = (U.copy(order="K"), T.copy(order="K"), int(k))  # keep the memory layout: it decides numpy's BLAS calls
     if len(_SCHUR_CACHE) > 8:
         _SCHUR_CACHE.popitem(last=False)
@@ -132,6 +150,9 @@ def _schur_unit_first(a, threshold):
 def _lyap_backsub(ST, B, nk, exact_zero=False, complex_threshold=1e-15):
     """Solve X = S X S' + B on the trailing block of a quasi-triangular ``ST`` (rows/columns
     ``nk:``), by backward substitution. Returns a full-size matrix that is zero outside the block."""
+    X = _ckernel.lyap_backsub_np(ST, B, nk, exact_zero, complex_threshold)       # the same operations in C, bit for bit
+    if X is not None:
+        return X
     n = ST.shape[0]
     X = np.zeros((n, n))
     i = n - 1                                   # 0-based index of the current column
@@ -577,12 +598,12 @@ def _forecast_error_inverse(F, kalman_tol, rescale, signed=False):
             f = F[0, 0]
             if f != 0 and np.isfinite(f):         # rcond of a non-zero scalar is one
                 return _clog(f), np.array([[1.0 / f]])
-        elif n <= _ola.KMAX and np.all(np.isfinite(F)):
+        elif n <= _ola.KMAX and np.isfinite(F).all():
             rc, det, iF = _ola.inv_det_rcond(F, True, True)
             if iF is not None and rc >= kalman_tol:
                 return _clog(det), iF
     d = np.diag(F)
-    if np.any(d < kalman_tol) or not np.all(np.isfinite(d)):
+    if np.any(d < kalman_tol) or not np.isfinite(d).all():
         return None
     sig = np.sqrt(d)
     ss = np.outer(sig, sig)
@@ -845,7 +866,7 @@ def kalman_filter_d(Y, a, Pinf, Pstar, T, QQ, H, z, kalman_tol=1e-10, diffuse_ka
     non-diffuse period. ``dLIK`` is ``inf`` if a singularity stops the filter and ``nan`` if the
     diffuse stage never ends.  In Octave mode the m-files' operations (:func:`_kalman_filter_d_octave`).
     """
-    if _rl.exact() and np.all(np.isfinite(Pinf)) and np.all(np.isfinite(Pstar)):
+    if _rl.exact() and np.isfinite(Pinf).all() and np.isfinite(Pstar).all():
         return _kalman_filter_d_octave(Y, a, Pinf, Pstar, T, QQ, H, z, kalman_tol, diffuse_kalman_tol, presample,
                                        data_index)
     pp, smpl = Y.shape

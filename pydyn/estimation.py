@@ -104,6 +104,9 @@ __all__ = ["Estimation", "EstimationError", "ModeResult", "MCMCResult", "load_da
            "hessian", "metropolis_hastings", "csminwel", "Prior", "PriorError"]
 
 
+_SCALAR_TYPES = (float, int, np.float64)
+
+
 class EstimationError(Exception):
     pass
 
@@ -1375,7 +1378,7 @@ class _Rejected(Exception):
 
 def _pd_penalty(A):
     """``ispd.m``: minus the sum of the negative eigenvalues."""
-    if not np.all(np.isfinite(A)):
+    if not np.isfinite(A).all():
         return 1.0
     ev = np.linalg.eigvalsh(A)
     return float(np.sum(-ev[ev < 0]))
@@ -1901,7 +1904,7 @@ class Estimation:
                     s2 += v_ * v_
             raise SteadyStateError("loglinear: the steady state of some variables is not strictly positive (info 26)", 26, s2)
         J = m.dynamic_jac(np.tile(ys, 3), m.exo_steady(), params, ys)
-        if not np.all(np.isfinite(J)):
+        if not np.isfinite(J).all():
             J = self._dynare_jacobian_checks(ys, params)
         try:
             if _rl.exact():                               # dyn_first_order_solver.m with Octave's operators, bit for bit
@@ -1966,7 +1969,7 @@ class Estimation:
                 err = BlanchardKahnError("the Jacobian of the dynamic model is complex (info 6)")
                 err.info = (6, total)
                 raise err
-        if np.any(np.isnan(re)):
+        if np.isnan(re).any():
             err = BlanchardKahnError("the Jacobian of the dynamic model contains NaN (info 8)")
             err.info = (8, np.nan)
             raise err
@@ -1986,7 +1989,8 @@ class Estimation:
         """Everything besides the parameters that the steady state reads during an estimation (constant in practice;
         part of the cache key so that a change can never be missed)."""
         m = self.model
-        return (tuple(sorted((k, float(np.asarray(v, float).ravel()[0]) if np.size(v) == 1 else repr(v))
+        return (tuple(sorted((k, float(v) if type(v) in _SCALAR_TYPES else
+                              float(np.asarray(v, float).ravel()[0]) if np.size(v) == 1 else repr(v))
                              for k, v in m.initval.items())),
                 m.exo_steady().tobytes(), getattr(m, "_dynare_solve_algo", None))
 
@@ -2147,7 +2151,7 @@ class Estimation:
             raise _Rejected(f"solution: {exc}", code, pen) from None
         r = self._restrict
         T, R, z = G[np.ix_(r, r)], Hs[r, :], self._mf
-        if not (np.all(np.isfinite(T)) and np.all(np.isfinite(R))):
+        if not (np.isfinite(T).all() and np.isfinite(R).all()):
             raise _Rejected("the decision rule contains NaN or Inf", 6)
         const = ys[self._obs_decl]
         if o["loglinear"]:
@@ -2255,7 +2259,7 @@ class Estimation:
             if np.isnan(dLIK):
                 raise _Rejected("the diffuse filter did not leave the diffuse stage, or a variance is negative (info 45)", 45)
             dp = len(dlik)
-        if not np.all(np.isfinite(P)):
+        if not np.isfinite(P).all():
             raise _Rejected("initial state covariance is not finite", 45)
         di = None if self._data_index is None else self._data_index[dp:]
         nmm = max(self._no_more_missing - dp, 0)
@@ -2560,12 +2564,12 @@ class Estimation:
         theta = np.asarray(theta, float)
         lb, ub = (self.lb, self.ub) if bounds is None else bounds
         self.last_info, self.last_code, self.last_penalty = "", 0, 0.0
-        if np.any(theta < lb):
+        if (theta < lb).any():
             k = theta < lb
             self.last_info, self.last_code = "below the lower bound (info 41)", 41
             self.last_penalty = _rb.sum_sq_indexed(lb[k] - theta[k])      # check_bounds_and_definiteness_estimation.m
             return -np.inf
-        if np.any(theta > ub):
+        if (theta > ub).any():
             k = theta > ub
             self.last_info, self.last_code = "above the upper bound (info 42)", 42
             self.last_penalty = _rb.sum_sq_indexed(theta[k] - ub[k])
@@ -2666,7 +2670,7 @@ class Estimation:
 
         def sc(v):
             f, code, _, g, _ = self.objective_score(v)
-            return g if (code == 0 and np.all(np.isfinite(g))) else None
+            return g if (code == 0 and np.isfinite(g).all()) else None
         for i in range(n):
             h0 = rel_step * max(abs(theta[i]), 1e-2)
             # the objective varies on the scale of the parameter's standard error, which may be far smaller than its
@@ -3155,11 +3159,11 @@ class Estimation:
         return self._finish_hessian(mode)
 
     def _finish_hessian(self, mode: ModeResult):
-        if np.all(np.isfinite(mode.hessian)) and np.all(np.diag(mode.hessian) > 0):
+        if np.isfinite(mode.hessian).all() and np.all(np.diag(mode.hessian) > 0):
             mode.inv_hessian = self.inverse_hessian(mode.hessian)
             if self.prior.is_bayesian:
                 mode.laplace = self.laplace(mode.x, mode.inv_hessian)
-        elif self.analytic_derivation and np.all(np.isfinite(mode.hessian)):
+        elif self.analytic_derivation and np.isfinite(mode.hessian).all():
             # dynare_estimation_1.m computes the inverse in complex arithmetic when a diagonal element is negative
             # (hsd = sqrt(diag(hh)) is then imaginary): kept apart, for oo_.posterior.optimization.Variance and the standard
             # deviations (some of them imaginary); the real inverse Hessian stays None (no sampler can use it)
