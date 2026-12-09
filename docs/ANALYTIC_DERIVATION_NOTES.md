@@ -26,7 +26,7 @@
   augmented-state set-up, and of the second derivatives of `priordens.m`. In Octave mode it is Octave's bit for bit (7 models of
   `tests/data/ad`); on the default path it agrees to 1e-9 relative. Where pydyn corrects Dynare's derivative inputs (README) the corrected
   Hessian is the derivative of the corrected score (checked against differences of the score). Where the port does not apply
-  (`analytic_derivation_mode = -2`, a Weibull prior, no second parameter derivatives from the preprocessor) the Hessian at the mode is the
+  (`analytic_derivation_mode = -2`, no second parameter derivatives from the preprocessor) the Hessian at the mode is the
   Richardson difference of the analytic score, with a warning.
 
 ## Optimiser behaviour

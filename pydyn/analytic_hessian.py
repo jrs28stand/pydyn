@@ -902,8 +902,18 @@ def prior_d2(prior, x):
         elif sh == 6:
             u = xi - p3_
             out[i] = (.5 * (p7 + 2) / p2(u, vec) - p6 / p3(u, vec)) if u > 0 else -np.inf
-        elif sh == 8:
-            raise NotPorted("the analytic Hessian with a Weibull prior")
+        elif sh == 8:                                                   # lpdfgweibull.m
+            if not xi - p3_ >= 0:
+                out[i] = np.nan
+            elif abs(p6 - 1) < 1e-12 and xi - p3_ < 1e-12:
+                out[i] = np.nan                                           # left at NaN by lpdfgweibull.m
+            else:
+                x0 = xi - p3_
+                x1 = x0 / p7
+                x2 = x1 ** p6
+                x3 = (p6 - 1) / x0
+                x4 = p6 * x2 / x1 / p7
+                out[i] = -x3 / x0 - (p6 - 1) * x4 / x1 / p7
     return out
 
 
