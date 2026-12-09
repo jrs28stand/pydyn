@@ -194,6 +194,37 @@ def _fns(model):
     return res
 
 
+def _fns2(model):
+    """The second-order parameter derivatives the preprocessor writes (``static_params_derivs``: ``g1p``, ``rpp``;
+    ``dynamic_params_derivs``: ``g1pp``, ``g2p``), compiled on first use (the analytic Hessian)."""
+    cached = model.__dict__.get("_octave_params_derivs2")
+    if cached is not None:
+        if isinstance(cached, Exception):
+            raise cached
+        return cached
+    _fns(model)
+    try:
+        jd = model.json_dir
+        sta = _read_json(jd / "static_params_derivs.json")
+        dyn = _read_json(jd / "params_derivs.json")
+        src_s, meta_s = _compile(model, sta, model._tr_static(), "static_params_derivs2",
+                                 ["deriv_jacobian_wrt_params", "second_deriv_residuals_wrt_params"])
+        src_d, meta_d = _compile(model, dyn, model._tr_dynamic(), "dynamic_params_derivs2",
+                                 ["second_deriv_jacobian_wrt_params", "derivative_hessian_wrt_params"])
+        ns = dict(model._ff)
+        exec(compile(src_s + "\n" + src_d, f"<pydyn-params-derivs2:{jd}>", "exec"), ns)  # noqa: S102 - generated from the model
+        res = dict(static=ns["static_params_derivs2"], dynamic=ns["dynamic_params_derivs2"],
+                   g1p_static_entries=meta_s["deriv_jacobian_wrt_params"],
+                   rpp_entries=meta_s["second_deriv_residuals_wrt_params"],
+                   g1pp_entries=meta_d["second_deriv_jacobian_wrt_params"], g2p_entries=meta_d["derivative_hessian_wrt_params"])
+    except (OSError, ValueError, KeyError, IndexError, NotPorted) as exc:
+        err = exc if isinstance(exc, NotPorted) else NotPorted(f"second parameter derivatives of the preprocessor unreadable ({exc})")
+        model.__dict__["_octave_params_derivs2"] = err
+        raise err from None
+    model.__dict__["_octave_params_derivs2"] = res
+    return res
+
+
 def _scalar_values(fn, y, x, params, ss):
     """Values of a generated function on Python floats (Octave's scalar arithmetic: the C library's functions)."""
     with np.errstate(all="ignore"):
@@ -481,7 +512,13 @@ def perturbation_params_derivs(model, ys, params, ghx, ghu, Sigma_e, Correlation
     return {"dYss": dys[np.ix_(order_var, indpmodel)], "dSigma_e": dSigma_e,
             "dghx": np.concatenate([np.zeros((n, nspred, off)), dghx], axis=2),
             "dghu": np.concatenate([np.zeros((n, nexo, off)), dghu], axis=2), "dOm": dOm, "dg1": dg1, "dys": dys,
-            "nstatic": nstatic, "nspred": nspred, "order_var": order_var}
+            "nstatic": nstatic, "nspred": nspred, "order_var": order_var,
+            # what the second derivatives (pydyn.analytic_hessian) start from
+            "_work": dict(x=x, y3n=y3n, g1_static=g1_static, g1=g1, terms=terms, legacy=legacy, flat=flat, I=I_, dyy0=dyy0,
+                          dg1=dg1, A=A, ghx=ghx, ghu=ghu, dghx=dghx, dghu=dghu, dSigma_e=dSigma_e, Sigma_e=Sigma_e,
+                          Correlation_matrix=Correlation_matrix, klag=klag, kcurr=kcurr, klead=klead, idx_states=idx_states,
+                          yy0_nbr=yy0_nbr, yy0ex0_nbr=yy0ex0_nbr, param_nbr=param_nbr, indpmodel=indpmodel,
+                          indpstderr=indpstderr, indpcorr=indpcorr, n=n, nexo=nexo, ys=ys, params=params)}
 
 
 def _legacy_g1(J, flat, n, nexo):
