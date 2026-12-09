@@ -78,15 +78,33 @@ def test_score_is_octaves_bit_for_bit_in_octave_mode(workdir, key, mod, opts, bu
             np.testing.assert_array_equal(grad, g)
 
 
-@pytest.mark.parametrize("key, mod, opts", [("fs2000", "ad_fs2000", {}), ("harvey", "ad_me_fixed", dict(lik_init=2, presample=2)),
-                                            ("me_diag", "ad_me_diag", dict(kalman_algo=1)),
-                                            ("me", "ad_me", dict(kalman_algo=1))])
-def test_hessian_matches_dynares_full_hessian(workdir, key, mod, opts):
-    est = make(workdir, mod, **opts)
-    H = est.analytic_hessian(REF[key + "_Hx"])
+@pytest.mark.parametrize("key, mod, opts, bugs", CASES, ids=[c[0] for c in CASES])
+def test_full_hessian_matches_dynares(workdir, key, mod, opts, bugs):
+    """dynare_estimation_1.m's ``hh`` with analytic_derivation (dsge_likelihood with analytic_Hessian='full',
+    pydyn.analytic_hessian): Octave's bit for bit in Octave mode, to rounding on the default path."""
+    from pydyn import analytic_hessian as ah
     Ho = REF[key + "_H"]
+    est = make(workdir, mod, bugs, **opts)
+    H = ah.full_hessian(est, REF[key + "_Hx"])
     assert np.max(np.abs(H - Ho)) <= 1e-8 * np.max(np.abs(Ho))
-    assert np.array_equal(H, H.T)
+    assert np.allclose(H, H.T, rtol=1e-10, atol=1e-10 * np.max(np.abs(H)))   # the univariate filters' Hessian is symmetric to rounding
+    if reflapack.available():
+        with reflapack.octave_exact():
+            est = make(workdir, mod, bugs, **opts)
+            np.testing.assert_array_equal(ah.full_hessian(est, REF[key + "_Hx"]), Ho)
+
+
+@pytest.mark.parametrize("mod, key, opts", [("ad_me_cal", "me_cal", dict(kalman_algo=1)), ("ad_me_cal", "me_cal", dict(kalman_algo=2)),
+                                            ("ad_me_fixed", "harvey", dict(lik_init=2, presample=2, Harvey_scale_factor=0))])
+def test_corrected_full_hessian_is_the_derivative_of_the_corrected_score(workdir, mod, key, opts):
+    """Where pydyn corrects Dynare's derivative inputs (ad-measurement-error-score, ad-calibrated-shock-covariance,
+    ad-initial-covariance) the analytic Hessian is the derivative of the corrected score (differences of the score)."""
+    from pydyn import analytic_hessian as ah
+    est = make(workdir, mod, False, **opts)
+    x = REF[key + "_Hx"]
+    H = ah.full_hessian(est, x)
+    Hn = est.analytic_hessian(x)
+    assert np.max(np.abs(H - Hn)) <= 1e-7 * np.max(np.abs(Hn))
 
 
 @pytest.mark.parametrize("mod, opts", [("ad_me_cal", dict(kalman_algo=1)), ("ad_me_cal", dict(kalman_algo=2)),
