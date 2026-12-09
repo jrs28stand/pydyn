@@ -114,7 +114,7 @@ def _spsolve(S, B):
 def _lyap(T, b, qz, ct):
     from . import kalman
     if _rl.exact():
-        return _lyap(T, b, qz, ct)
+        return kalman.lyapunov_symm_octave(T, b, qz, ct)
     return kalman.lyapunov_symm(T, b, qz, ct)
 
 
