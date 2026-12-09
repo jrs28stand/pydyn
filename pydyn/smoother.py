@@ -468,6 +468,9 @@ def _stationary_variance(T, R, Q, qz_criterium):
 # --------------------------------------------------------------------------------- multivariate smoother
 def _decomp_inverse(ZQQ):
     """``inv(Z*QQ*Z')`` of the filter decomposition: Octave's inv of a singular matrix gives Inf (with a warning)."""
+    from . import reflapack as _rl
+    if _rl.exact():
+        return _rl.inv(ZQQ)                      # Octave's inv (an Inf matrix and its warning where rcond is 0)
     try:
         return np.linalg.inv(ZQQ)
     except np.linalg.LinAlgError:

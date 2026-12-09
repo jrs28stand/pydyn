@@ -3545,6 +3545,12 @@ def _square(x, name):
 
 @bi("inv")
 def _inv(I, a, nout):
+    from . import reflapack as _rl
+    if _rl.exact() and nout <= 1 and arr(a[0]).ndim == 2 and arr(a[0]).shape[0] == arr(a[0]).shape[1] and arr(a[0]).size > 0 \
+            and np.isrealobj(arr(a[0])):
+        # Octave mode: Matrix::inverse as Octave runs it, NaN and Inf entries and singular matrices included (an Inf matrix and the
+        # warning "matrix singular to machine precision")
+        return ret(_rl.inv(farr(a[0])))
     x = _square(farr(a[0]), "inv")
     try:
         if np.linalg.cond(x) > 1e15:

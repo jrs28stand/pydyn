@@ -469,7 +469,13 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         h_fc = int(self.opt("forecast", 0) or 0)
         st_vars = self._estimation_var_list(st)
         self._sel_vars = list(st_vars)
-        self.set_options("varlist", R.cellstr([str(x) for x in st_vars]))      # dynare_estimation.m: options_.varlist = var_list
+        # dynare_estimation.m: options_.varlist = var_list (check_list_of_variables.m).  With no list, no consider_* option and none of
+        # the outputs that need one (Bayesian IRFs, moments_varendo, smoother, filter_step_ahead, forecast) Dynare asks for nothing
+        # and the list stays empty (0 x 1 cell); pydyn's st_vars (all original endogenous variables) is then only its internal list
+        no_list_needed = (not st.get("symbol_list") and not self.opt("endo_vars_for_moment_computations_in_estimation", None)
+                          and not (self.opt_flag("bayesian_irf") or self.opt_flag("moments_varendo") or self.opt_flag("smoother")
+                                   or self.opt("filter_step_ahead") or self.opt("forecast")))
+        self.set_options("varlist", R.Cell([], (0, 1)) if no_list_needed else R.cellstr([str(x) for x in st_vars]))
         self._est_syms = [str(x) for x in (st.get("symbol_list") or [])]      # what the .mod file listed (not the default list)
         self.vars["var_list_"] = R.cellstr([str(x) for x in (st.get("symbol_list") or [])])      # the driver's var_list_
         ord_ = (st.get("options") or {}).get("order")
