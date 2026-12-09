@@ -345,6 +345,16 @@ a draw that did not solve (indeterminacy, no steady state) is empty and `th_auto
 MaximumNumberOfMegaBytes` (111 by default); otherwise `pdraws` is numeric and `pdraws{j,1}` stops ("matrix cannot be indexed with {"),
 whether or not any draw failed. pydyn re-solves each draw; `replicate_dynare_bugs=True` stops as Dynare does. Found by JDyn, same id.
 
+<a id="dynare-bug-mh-init-previous-mcmc-multichain-seeds"></a>
+#### `mh_initialize_from_previous_mcmc` with several chains (`mh-init-previous-mcmc-multichain-seeds`)
+
+In `estimation/posterior_sampler_initialization.m` (lines 314-320), a run that starts from an earlier MCMC copies the earlier run's
+`record.LastSeeds` (a 1 x `Nblck` struct array, one element per chain) and then assigns `record.InitialSeeds.algo` and
+`.global_stream` without an index, reading `record0.InitialSeeds.algo` from a struct array. With one chain this works; with
+`mh_nblocks > 1` Octave 8.4 stops with "invalid dot name structure assignment because the structure array is empty". The `else`
+branch just below indexes `record.InitialSeeds(j)` per chain, so the intent is clear. pydyn runs every chain from the earlier run's
+last parameters and its own generator states; `replicate_dynare_bugs=True` stops as Dynare does. Found by JDyn (same id).
+
 <a id="dynare-bug-cvd-me-nodecomposition"></a>
 #### Conditional decomposition with measurement error under `nodecomposition` (`cvd-me-nodecomposition`)
 

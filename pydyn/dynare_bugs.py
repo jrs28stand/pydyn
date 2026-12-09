@@ -87,6 +87,9 @@ _LIST = [
     _b("prior-moments-no-saved-dr",
        "compute_moments_varendo('prior') stops when the decision rules of the prior draws were not saved (size * prior_mc > "
        "MaximumNumberOfMegaBytes): pdraws is then a numeric matrix indexed as a cell"),
+    _b("mh-init-previous-mcmc-multichain-seeds",
+       "mh_initialize_from_previous_mcmc with several chains stops: posterior_sampler_initialization.m (lines 316 and 319) assigns "
+       "record.InitialSeeds.algo and .global_stream to the whole 1 x Nblck struct array without an index"),
     _b("cvd-me-nodecomposition",
        "compute_moments_varendo with nodecomposition, conditional_variance_decomposition and a measurement error on a listed "
        "observed variable stops with an undefined variable: observable_name_requested_vars is defined only inside the "

@@ -105,6 +105,7 @@ class BlockModel:
             self.blocks.append(b)
         self._funcs = funcs
         self._interp = _ml.Interpreter(None)
+        self._interp.compile_straight = True
 
     def call(self, blk, y, x, params, ss, T, nargout):
         """``[y, T, residual, g1] = dynamic_<blk>(y, x, params, steady_state, rowval, colval, colptr, T)``."""
@@ -292,6 +293,7 @@ def solve_static_blocks(model, ys_init, x, params, tol, tolx, maxit, algo, strea
     from .steady import dynare_solve
     structure, funcs = static_block_model(model, preprocessor)
     interp = _ml.Interpreter(None)
+    interp.compile_straight = True
     ys = np.array(ys_init, float).copy()
     T = np.full((structure["tmp_nbr"], 1), np.nan)
     xcol = np.asarray(x, float).reshape(1, -1)
