@@ -511,6 +511,17 @@ def _previous_mcmc(sess, store, est, nblck):
             new = new | (ix2[j] < est.lb) | (ix2[j] > est.ub)
     seeds = record["LastSeeds"]
     seeds = [seeds] if isinstance(seeds, dict) else list(seeds)
+    init0 = record.get("InitialSeeds")
+    init0 = [init0] if isinstance(init0, dict) else list(init0 or [])
+    if nblck > 1 and init0 and ("algo" in init0[0] or "global_stream" in init0[0]):
+        from .dynare_bugs import dynare_bug
+        if dynare_bug("mh-init-previous-mcmc-multichain-seeds", bool(getattr(est.model, "_replicate_dynare_bugs", False)), est.model):
+            # posterior_sampler_initialization.m, lines 314-319: record.InitialSeeds = record0.LastSeeds (1 x Nblck), then
+            # record.InitialSeeds.algo = record0.InitialSeeds.algo without an index: Octave 8.4 stops here
+            raise RuntimeError("invalid dot name structure assignment because the structure array is empty.  Specify a "
+                               "subscript on the structure array to resolve. (Dynare 7.2's posterior_sampler_initialization.m, "
+                               "mh_initialize_from_previous_mcmc with several chains)")
+        # corrected: each chain keeps its own seeds, with algo/global_stream of record0.InitialSeeds(j) (the evident intent)
     return {"nblck": nblck, "ix2": ix2, "new": new, "states": _states_of({"LastSeeds": seeds}, "LastSeeds"), "seeds": seeds,
             "path": metro_str, "model": model0}
 

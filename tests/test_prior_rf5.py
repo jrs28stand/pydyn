@@ -183,3 +183,28 @@ def test_mh_initialize_from_previous_mcmc(tmp_path, monkeypatch):
     np.testing.assert_allclose(a["x2"], b["x2"], rtol=1e-10, atol=1e-12)
     np.testing.assert_allclose(a["logpo2"], b["logpo2"], rtol=1e-10, atol=1e-8)
 
+
+
+@pytest.mark.parametrize("replicate", [False, True])
+def test_mh_initialize_from_previous_mcmc_several_chains(tmp_path, monkeypatch, replicate):
+    """Dynare bug mh-init-previous-mcmc-multichain-seeds: with several chains, posterior_sampler_initialization.m assigns
+    record.InitialSeeds.algo to the whole struct array and Octave stops; pydyn runs every chain from its own seeds."""
+    src = REF / "mhi"
+    for f in ("fsdat_simul.m", "mode_in.mat", "mode_in_a.mat"):
+        shutil.copy(src / f, tmp_path / f)
+    for f in ("mhi_a.mod", "mhi_b.mod"):
+        (tmp_path / f).write_text((src / f).read_text().replace("mh_nblocks=1", "mh_nblocks=2"))
+    monkeypatch.chdir(tmp_path)
+    pydyn.dynare(tmp_path / "mhi_a.mod")
+    if replicate:
+        with pytest.warns(pydyn.DynareBugWarning, match="mh-init-previous-mcmc-multichain-seeds"), \
+                pytest.raises(Exception, match="invalid dot name structure assignment"):
+            pydyn.dynare(tmp_path / "mhi_b.mod", replicate_dynare_bugs=True)
+        return
+    with pytest.warns(pydyn.DynareBugWarning, match="mh-init-previous-mcmc-multichain-seeds"):
+        pydyn.dynare(tmp_path / "mhi_b.mod")
+    md = tmp_path / "mhi_b" / "metropolis"
+    a0 = loadmat(tmp_path / "mhi_a" / "metropolis" / "mhi_a_mh1_blck1.mat")["x2"]
+    b1, b2 = (loadmat(md / f"mhi_b_mh1_blck{k}.mat")["x2"] for k in (1, 2))
+    assert b1.shape == b2.shape and not np.array_equal(b1, b2)      # two chains, from their own states
+    assert a0.shape[0] > 0
