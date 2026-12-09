@@ -5756,7 +5756,15 @@ class Interpreter:
                     f"{name}.m)")
         raise Unsupported(f"unknown function or variable '{name}'{hint}", "function")
 
+    #: run straight-line functions through pydyn.matlab_compile (opt in: the block functions of the preprocessor)
+    compile_straight = False
+
     def call_user(self, f, funcs, args, nargout):
+        if self.compile_straight:
+            from . import matlab_compile
+            r = matlab_compile.try_call(self, f, funcs, args, nargout)
+            if r is not None:
+                return r
         varargin = bool(f.ins) and f.ins[-1] == "varargin"
         nfixed = len(f.ins) - (1 if varargin else 0)
         if len(args) > nfixed and not varargin:
