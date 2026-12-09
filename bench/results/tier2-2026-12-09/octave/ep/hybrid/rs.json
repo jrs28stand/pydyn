@@ -1,0 +1,25 @@
+{
+ "status": "ok",
+ "process_wall_s": 656.2350866794586,
+ "warm": [
+  {
+   "call_s": 221.989769,
+   "pre_s": 3.641554,
+   "compute_s": 218.203467
+  },
+  {
+   "call_s": 223.127658,
+   "pre_s": 3.59103,
+   "compute_s": 219.382452
+  }
+ ],
+ "cold": {
+  "call_s": 210.742307,
+  "pre_s": 3.483428,
+  "compute_s": 206.852099
+ },
+ "id": "ep/hybrid/rs",
+ "engine": "octave",
+ "loadavg_before": 1.0615234375,
+ "finished": "2026-12-09 02:54:08"
+}

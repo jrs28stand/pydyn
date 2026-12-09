@@ -1,0 +1,25 @@
+{
+ "status": "ok",
+ "process_wall_s": 275.6521303653717,
+ "warm": [
+  {
+   "call_s": 93.554365,
+   "pre_s": 0.016529,
+   "compute_s": 93.396614
+  },
+  {
+   "call_s": 93.882973,
+   "pre_s": 0.01552,
+   "compute_s": 93.712502
+  }
+ ],
+ "cold": {
+  "call_s": 87.817097,
+  "pre_s": 0.009617,
+  "compute_s": 87.384497
+ },
+ "id": "particle/dsge_base_cpf",
+ "engine": "octave",
+ "loadavg_before": 1.00048828125,
+ "finished": "2026-12-09 03:59:20"
+}

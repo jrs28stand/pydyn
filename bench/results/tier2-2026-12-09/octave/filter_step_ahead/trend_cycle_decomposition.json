@@ -1,0 +1,40 @@
+{
+ "status": "ok",
+ "process_wall_s": 352.8737082481384,
+ "warm": [
+  {
+   "call_s": 57.988867,
+   "pre_s": 0.008399,
+   "compute_s": 57.839584
+  },
+  {
+   "call_s": 59.206922,
+   "pre_s": 0.008762,
+   "compute_s": 59.053879
+  },
+  {
+   "call_s": 58.716435,
+   "pre_s": 0.008698,
+   "compute_s": 58.544927
+  },
+  {
+   "call_s": 58.968314,
+   "pre_s": 0.009628,
+   "compute_s": 58.808764
+  },
+  {
+   "call_s": 59.010864,
+   "pre_s": 0.009141,
+   "compute_s": 58.850145
+  }
+ ],
+ "cold": {
+  "call_s": 58.594168,
+  "pre_s": 0.006495,
+  "compute_s": 58.173585
+ },
+ "id": "filter_step_ahead/trend_cycle_decomposition",
+ "engine": "octave",
+ "loadavg_before": 1.0,
+ "finished": "2026-12-09 03:30:10"
+}

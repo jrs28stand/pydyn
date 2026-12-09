@@ -1,0 +1,40 @@
+{
+ "status": "ok",
+ "process_wall_s": 1.9913997650146484,
+ "warm": [
+  {
+   "call_s": 0.216335,
+   "pre_s": 0.008798,
+   "compute_s": 0.071789
+  },
+  {
+   "call_s": 0.22456,
+   "pre_s": 0.009092,
+   "compute_s": 0.072098
+  },
+  {
+   "call_s": 0.221703,
+   "pre_s": 0.009162,
+   "compute_s": 0.073483
+  },
+  {
+   "call_s": 0.226295,
+   "pre_s": 0.009128,
+   "compute_s": 0.072885
+  },
+  {
+   "call_s": 0.224708,
+   "pre_s": 0.008577,
+   "compute_s": 0.072248
+  }
+ ],
+ "cold": {
+  "call_s": 0.522723,
+  "pre_s": 0.006625,
+  "compute_s": 0.117595
+ },
+ "id": "discretionary_policy/dennis_1",
+ "engine": "octave",
+ "loadavg_before": 1.0224609375,
+ "finished": "2026-12-09 04:08:14"
+}

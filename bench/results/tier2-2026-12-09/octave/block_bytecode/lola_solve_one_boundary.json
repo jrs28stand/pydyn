@@ -1,0 +1,40 @@
+{
+ "status": "ok",
+ "process_wall_s": 242.02191734313965,
+ "warm": [
+  {
+   "call_s": 38.89172,
+   "pre_s": 0.159299,
+   "compute_s": 38.551735
+  },
+  {
+   "call_s": 41.988314,
+   "pre_s": 0.207709,
+   "compute_s": 41.597231
+  },
+  {
+   "call_s": 40.019933,
+   "pre_s": 0.153246,
+   "compute_s": 39.703033
+  },
+  {
+   "call_s": 41.533437,
+   "pre_s": 0.180613,
+   "compute_s": 41.167141
+  },
+  {
+   "call_s": 41.12694,
+   "pre_s": 0.168096,
+   "compute_s": 40.792151
+  }
+ ],
+ "cold": {
+  "call_s": 38.002319,
+  "pre_s": 0.146421,
+  "compute_s": 37.449006
+ },
+ "id": "block_bytecode/lola_solve_one_boundary",
+ "engine": "octave",
+ "loadavg_before": 0.99267578125,
+ "finished": "2026-12-09 02:00:28"
+}

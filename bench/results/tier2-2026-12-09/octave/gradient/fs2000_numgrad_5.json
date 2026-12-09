@@ -1,0 +1,40 @@
+{
+ "status": "ok",
+ "process_wall_s": 227.67220163345337,
+ "warm": [
+  {
+   "call_s": 35.632822,
+   "pre_s": 0.019907,
+   "compute_s": 35.441773
+  },
+  {
+   "call_s": 37.62171,
+   "pre_s": 0.019767,
+   "compute_s": 37.448636
+  },
+  {
+   "call_s": 37.533433,
+   "pre_s": 0.021475,
+   "compute_s": 37.339718
+  },
+  {
+   "call_s": 43.600685,
+   "pre_s": 0.022144,
+   "compute_s": 43.380634
+  },
+  {
+   "call_s": 34.77578,
+   "pre_s": 0.017582,
+   "compute_s": 34.608753
+  }
+ ],
+ "cold": {
+  "call_s": 38.102368,
+  "pre_s": 0.016707,
+  "compute_s": 37.535446
+ },
+ "id": "gradient/fs2000_numgrad_5",
+ "engine": "octave",
+ "loadavg_before": 1.1669921875,
+ "finished": "2026-12-09 04:18:48"
+}

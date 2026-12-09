@@ -1,0 +1,40 @@
+{
+ "status": "ok",
+ "process_wall_s": 3.213348865509033,
+ "warm": [
+  {
+   "call_s": 0.398655,
+   "pre_s": 0.014487,
+   "compute_s": 0.245396
+  },
+  {
+   "call_s": 0.422124,
+   "pre_s": 0.012383,
+   "compute_s": 0.250195
+  },
+  {
+   "call_s": 0.397811,
+   "pre_s": 0.011709,
+   "compute_s": 0.232515
+  },
+  {
+   "call_s": 0.402496,
+   "pre_s": 0.011631,
+   "compute_s": 0.244496
+  },
+  {
+   "call_s": 0.504882,
+   "pre_s": 0.014344,
+   "compute_s": 0.306673
+  }
+ ],
+ "cold": {
+  "call_s": 0.718223,
+  "pre_s": 0.010131,
+  "compute_s": 0.284649
+ },
+ "id": "conditional_variance_decomposition/example3",
+ "engine": "octave",
+ "loadavg_before": 1.0,
+ "finished": "2026-12-09 03:43:30"
+}

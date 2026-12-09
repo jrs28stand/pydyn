@@ -1,0 +1,25 @@
+{
+ "status": "ok",
+ "process_wall_s": 196.63034462928772,
+ "warm": [
+  {
+   "call_s": 70.061082,
+   "pre_s": 0.013531,
+   "compute_s": 69.905311
+  },
+  {
+   "call_s": 63.252951,
+   "pre_s": 0.012752,
+   "compute_s": 63.090658
+  }
+ ],
+ "cold": {
+  "call_s": 62.930557,
+  "pre_s": 0.009427,
+  "compute_s": 62.489685
+ },
+ "id": "gsa/ls2003prior",
+ "engine": "octave",
+ "loadavg_before": 0.9267578125,
+ "finished": "2026-12-09 04:31:48"
+}

@@ -1,0 +1,40 @@
+{
+ "status": "ok",
+ "process_wall_s": 141.99065399169922,
+ "warm": [
+  {
+   "call_s": 23.635466,
+   "pre_s": 0.00807,
+   "compute_s": 23.47792
+  },
+  {
+   "call_s": 23.410828,
+   "pre_s": 0.00816,
+   "compute_s": 23.25328
+  },
+  {
+   "call_s": 23.619609,
+   "pre_s": 0.007856,
+   "compute_s": 23.462535
+  },
+  {
+   "call_s": 23.867555,
+   "pre_s": 0.008009,
+   "compute_s": 23.71375
+  },
+  {
+   "call_s": 23.553993,
+   "pre_s": 0.008782,
+   "compute_s": 23.38817
+  }
+ ],
+ "cold": {
+  "call_s": 23.548313,
+  "pre_s": 0.006653,
+  "compute_s": 23.143189
+ },
+ "id": "identification/forward_looking/forward_looking_varobs_x",
+ "engine": "octave",
+ "loadavg_before": 1.0,
+ "finished": "2026-12-09 03:24:14"
+}

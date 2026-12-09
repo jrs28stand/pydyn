@@ -1,0 +1,25 @@
+{
+ "status": "ok",
+ "process_wall_s": 337.4350025653839,
+ "warm": [
+  {
+   "call_s": 113.42432,
+   "pre_s": 0.016799,
+   "compute_s": 113.236512
+  },
+  {
+   "call_s": 112.952395,
+   "pre_s": 0.018764,
+   "compute_s": 112.792941
+  }
+ ],
+ "cold": {
+  "call_s": 110.697927,
+  "pre_s": 0.013812,
+  "compute_s": 110.26932
+ },
+ "id": "shock_decomposition/shock_decomp_backward",
+ "engine": "octave",
+ "loadavg_before": 1.0,
+ "finished": "2026-12-09 04:39:14"
+}

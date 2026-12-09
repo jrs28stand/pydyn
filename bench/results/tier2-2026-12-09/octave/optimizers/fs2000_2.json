@@ -1,0 +1,25 @@
+{
+ "status": "ok",
+ "process_wall_s": 824.6813015937805,
+ "warm": [
+  {
+   "call_s": 274.997672,
+   "pre_s": 0.024102,
+   "compute_s": 274.77631
+  },
+  {
+   "call_s": 281.056451,
+   "pre_s": 0.02081,
+   "compute_s": 280.872215
+  }
+ ],
+ "cold": {
+  "call_s": 268.220893,
+  "pre_s": 0.014576,
+  "compute_s": 267.686951
+ },
+ "id": "optimizers/fs2000_2",
+ "engine": "octave",
+ "loadavg_before": 1.0,
+ "finished": "2026-12-09 02:41:35"
+}
