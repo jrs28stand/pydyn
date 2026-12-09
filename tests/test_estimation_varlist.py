@@ -20,7 +20,7 @@ def test_varlist_after_estimation_is_octaves(tmp_path, name):
         shutil.copy(f, tmp_path)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        r = pydyn.dynare(str(tmp_path / f"{name}.mod"), replicate_dynare_bugs=True)
+        r = pydyn.dynare(str(tmp_path / f"{name}.mod"), replicate_dynare_bugs=True, octave_exact=True)
     vl = r.options_["varlist"]
     assert tuple(vl.shape) == tuple(REF[name]["size"])
     assert [str(x) for x in vl.items] == REF[name]["names"]

@@ -24,7 +24,7 @@ def _run(tmp_path, name):
         shutil.copy(f, tmp_path)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        return pydyn.dynare(str(tmp_path / f"{name}.mod"), replicate_dynare_bugs=True)
+        return pydyn.dynare(str(tmp_path / f"{name}.mod"), replicate_dynare_bugs=True, octave_exact=True)
 
 
 @pytest.mark.parametrize("name", ["nosm", "bsm", "nomode_bsm"])
