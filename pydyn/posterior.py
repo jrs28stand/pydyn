@@ -58,7 +58,8 @@ from .dynare_bugs import dynare_bug
 from . import reflapack as _rl
 
 __all__ = ["kept_draws", "pooled_draws", "posterior_moments", "posterior_statistics", "PosteriorStatistics",
-           "kernel_density_estimate", "optimal_bandwidth", "mh_mode", "modified_harmonic_mean", "MarginalDensity",
+           "kernel_density_estimate", "optimal_bandwidth", "RepeatedDraws", "repeated_draws",
+           "repeated_draws_correction_groups", "mh_mode", "modified_harmonic_mean", "MarginalDensity",
            "model_comparison", "inefficiency_factors", "mcmc_ifac", "geweke_moments", "geweke", "raftery_lewis",
            "raftery_lewis_diagnostics", "brooks_gelman", "convergence_diagnostics", "jumping_covariance",
            "tune_jscale", "save_chains", "load_chains", "posterior_subsample", "number_of_subdraws", "irf_shocks",
@@ -195,13 +196,62 @@ def repeated_draws_correction_unsorted(draws) -> float:
     return total / n
 
 
+def repeated_draws_correction_groups(theta) -> float:
+    """The Skold-Roberts correction for repeated draws counted on the draws themselves: ``sum_g k_g^2 / n`` over the groups
+    of identical draws (rows of ``theta``, draws on axis 0; equal by value, in any order). For a series of values with a
+    run of k equal values Dynare's ``correction_for_repeated_draws`` adds k^2, so on the parameter draws the two agree."""
+    t = np.asarray(theta, float)
+    n = t.shape[0] if t.ndim else 1
+    if n == 0:
+        return float("nan")
+    t = t.reshape(n, -1)
+    order = np.lexsort(t.T[::-1]) if t.shape[1] else np.arange(n)
+    s = t[order]
+    new = np.ones(n, bool)
+    new[1:] = np.any(s[1:] != s[:-1], axis=1)
+    counts = np.diff(np.append(np.flatnonzero(new), n))
+    return float(np.sum(counts.astype(np.int64) ** 2) / n)
+
+
+class RepeatedDraws:
+    """The repeats of the draws behind a set of kernel densities (see the README, ``#dynare-bug-kernel-density-repeated-draws-
+    tolerance``): Dynare's ``mh_optimal_bandwidth.m`` counts as repeats the sorted values of each series that lie within
+    ``2*eps`` (an absolute tolerance) of one another; pydyn counts the groups of identical parameter vectors ``theta``
+    (draws on axis 0) behind the values, once for every series computed from them. ``replicate`` (Dynare's rule) and ``run``
+    are those of :func:`pydyn.dynare_bugs.dynare_bug`."""
+
+    def __init__(self, theta, replicate=False, run=None):
+        t = np.asarray(theta, float)
+        self.n = t.shape[0] if t.ndim else 1
+        self.correction = repeated_draws_correction_groups(t)
+        self.replicate, self.run = bool(replicate), run
+
+    def correction_for(self, sorted_values) -> float:
+        """The correction for the bandwidth of one series of values (sorted, one per draw)."""
+        v = np.asarray(sorted_values, float).ravel()
+        if v.size != self.n:
+            raise ValueError(f"RepeatedDraws: {v.size} values for {self.n} draws")
+        dyn = _repeated_draws_correction(v)
+        if dyn == self.correction or dynare_bug("kernel-density-repeated-draws-tolerance", self.replicate, self.run):
+            return dyn
+        return self.correction
+
+
+def repeated_draws(theta, est=None):
+    """:class:`RepeatedDraws` of ``theta`` with the ``replicate_dynare_bugs`` flag and run of ``est.model`` (if given)."""
+    m = getattr(est, "model", None)
+    return RepeatedDraws(theta, getattr(m, "_replicate_dynare_bugs", False), m)
+
+
 def optimal_bandwidth(data, bandwidth=0, kernel_function="gaussian", correction=None) -> float:
     """Bandwidth of the kernel density estimator (``mh_optimal_bandwidth.m``); ``data`` must be sorted.
 
     ``bandwidth=0``: Silverman's rule of thumb; ``-1``: Sheather and Jones plug-in (quadratic cost in
     the number of draws); both corrected for the repeated draws of a Metropolis-Hastings chain
     (Skold and Roberts 2003). ``-2`` (local bandwidths) cannot run in Dynare 7.2 (it refers to an
-    undefined variable) and is not provided."""
+    undefined variable) and is not provided. ``correction``: the correction for repeated draws; by default Dynare's
+    ``correction_for_repeated_draws`` on ``data`` (sorted values within 2 eps, an absolute tolerance, count as repeats); the
+    posterior densities pass the count over the parameter draws (:class:`RepeatedDraws`)."""
     kern = kernel_function.lower()
     if kern not in _KERNELS:
         raise ValueError(f"kernel function {kernel_function!r} is not implemented")
@@ -274,14 +324,15 @@ def _octave_var(x, axis=0):
     return np.where(np.isfinite(np.take(x, 0, axis=axis)), 0.0, np.nan).reshape(shape)
 
 
-def posterior_moments(draws, mh_conf_sig=0.9, density=False, kernel_options=None) -> dict:
+def posterior_moments(draws, mh_conf_sig=0.9, density=False, kernel_options=None, repeats=None) -> dict:
     """Moments of one series of draws as computed by Dynare (``posterior_moments.m``).
 
     Returns ``mean``, ``median``, ``variance`` (N - 1; 0 for one draw, as Octave's var), ``hpd`` (lower, upper: the shortest interval
     by Dynare's rule, NaN with too few draws), ``deciles`` (9) and, when ``density`` is true,
     ``density`` (grid points x 2: abscissa, kernel density estimate; NaN if the variance is below
     1e-12). ``kernel_options``: dict with ``gridpoints`` (512), ``bandwidth`` (0) and
-    ``kernel_function`` ('gaussian')."""
+    ``kernel_function`` ('gaussian'). ``repeats``: the :class:`RepeatedDraws` of the parameter draws behind the values
+    (one per value, in the order of ``draws``), whose repeats correct the bandwidth; without it Dynare's rule on the values."""
     xx = np.sort(np.asarray(draws, float).ravel())
     n = xx.size
     if _rl.exact() and n > 1:
@@ -309,7 +360,8 @@ def posterior_moments(draws, mh_conf_sig=0.9, density=False, kernel_options=None
         ko = {"gridpoints": 2 ** 9, "bandwidth": 0, "kernel_function": "gaussian"}
         ko.update(kernel_options or {})
         if out["variance"] > 1e-12:
-            h = optimal_bandwidth(xx, ko["bandwidth"], ko["kernel_function"])
+            h = optimal_bandwidth(xx, ko["bandwidth"], ko["kernel_function"],
+                                  correction=None if repeats is None else repeats.correction_for(xx))
             out["bandwidth"] = h
             out["density"] = np.column_stack(kernel_density_estimate(xx, h, ko["gridpoints"], ko["kernel_function"]))
         else:
@@ -411,7 +463,8 @@ def posterior_statistics(mc, est=None, mh_conf_sig=None, drop=None, density=True
         mh_conf_sig = float(est.options.get("mh_conf_sig", 0.9)) if est is not None else 0.9
     x = pooled_draws(mc, drop)
     n = x.shape[1]
-    res = [posterior_moments(x[:, j], mh_conf_sig, density=density) for j in range(n)]
+    rd = repeated_draws(x, est) if density else None
+    res = [posterior_moments(x[:, j], mh_conf_sig, density=density, repeats=rd) for j in range(n)]
     names = list(names or getattr(mc, "names", None) or (est.names if est is not None else [f"p{j}" for j in range(n)]))
     mode, mlp = mh_mode(mc, lp) if lp is not None else (np.full(n, np.nan), np.nan)
     var = np.array([r["variance"] for r in res])

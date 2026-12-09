@@ -698,6 +698,48 @@ the static Jacobian is structurally singular (a continuum of steady states, e.g.
 first columns only and the blocks after it get columns shifted by the difference (the steady state then stays at the initial value of some variables, or Dynare fails). pydyn selects each block's own columns;
 `replicate_dynare_bugs=True` reproduces Dynare. The warning fires when a non-square block is solved.
 
+<a id="dynare-bug-kernel-density-repeated-draws-tolerance"></a>
+#### Bandwidth correction for repeated draws (`kernel-density-repeated-draws-tolerance`)
+
+The kernel densities of the posterior (`oo_.posterior_density`, the `density` fields of `oo_.SmoothedVariables`, `UpdatedVariables`,
+`FilteredVariables`, the forecasts, `oo_.PosteriorTheoreticalMoments` ...) use `mh_optimal_bandwidth.m`, which multiplies the bandwidth by
+the Skold-Roberts correction for the repeated draws of a Metropolis-Hastings chain (`correction^(1/5)` for `bandwidth=0`, inside the
+plug-in for `-1`). Dynare's `correction_for_repeated_draws` counts the repeats on the sorted values of each series: a value counts as a
+repeat of the ones before it when `data(j)-data(i) < 2*eps`, an absolute tolerance. Two consequences:
+
+- *Scale dependence.* Distinct values closer than `4.4e-16` count as repeats, so a variable of magnitude `1e-3` gets near-ties that the
+  same variable times 100 does not: the bandwidth of `100*x` is not 100 times the bandwidth of `x`.
+- *Platform dependence.* A value derived from the parameters (a smoothed variable, a theoretical moment) is the same for two identical
+  parameter draws only if both evaluations give the same bits, and two different draws can give values a few ulps apart; whether a pair falls
+  on either side of `2*eps` is last-bit noise, which differs between Octave and MATLAB, between BLAS libraries, and between Dynare and pydyn
+  (on `dennis_1_estim`, 1,592 densities, Octave sees 28,391 exact ties and 17,579 near-ties, and pydyn's count of exact ties differs from
+  Octave's in 1,026 of the series). Where the values at a draw also depend on a tolerance or on the previous solution (the discretionary policy
+  solver starts from the previous draw's solution), identical draws give values that differ by more than `2*eps` and Dynare's count finds
+  almost none of the chain's repeats.
+
+The repeats Skold and Roberts correct for are those of the chain: the rejected proposals, where the sampler stays on the same parameter
+vector (and, for the sub-draws, the draws picked more than once). pydyn counts them on the parameter draws behind the values: the correction is
+`sum_g k_g^2 / n` over the groups of `k_g` identical parameter vectors among the `n` draws (sub-draws for the smoother, forecast and moment
+densities), the value Dynare's sum gives for exact repeats (a run of `k` equal values adds `k^2`). It does not depend on the order, the
+scale or the rounding of the values, and one value serves every density computed from the same draws. The point forecasts
+(`PointForecast`, `PointForecastME`) add a path of shocks drawn for each sub-draw: the draws behind those values are the (parameter draw,
+shock path) pairs, all distinct, so their correction is 1. The prior densities (`prior_posterior_statistics('prior', ...)`, the prior
+moments) count on the prior draws, which have no repeats (correction 1).
+
+Size. Where the values are exact functions of the parameters (a first-order model solved afresh at each draw) the two counts agree: on an
+AR(1) estimation with `smoother`, `forecast` and `moments_varendo` none of the 115 densities changes. They differ where two distinct draws
+give values within `2*eps` (rare), and where identical draws do not give identical values: on `dennis_1_estim` (discretionary policy) the
+correction of 1,590 of the 1,592 densities goes from Dynare's 1.0 to 1.34 (median 1.15) to pydyn's 4.5 or 5.7 (the two sets of 1,000
+sub-draws of a chain with many rejections), so those bandwidths widen by 27% to 42% (`correction^(1/5)`, median 31%); the two parameter
+densities do not change. Only the `density` fields change: means, medians, variances, HPD intervals and
+deciles do not use the bandwidth. `replicate_dynare_bugs=True` (or `pydyn.posterior.RepeatedDraws(theta, replicate=True)` for
+`pydyn.posterior.posterior_moments`) reproduces Dynare's rule. The warning fires when the two corrections differ for a density computed. The
+MATLAB-callable `mh_optimal_bandwidth` (a `.mod` file calling it directly) keeps Dynare's rule: it receives the values only, not the draws
+behind them.
+
+`bandwidth=-2` (local bandwidths) is refused: in Dynare 7.2 that branch of `mh_optimal_bandwidth.m` refers to the undefined variable `n`
+and stops with an error.
+
 Other Dynare behaviour that pydyn reproduces on purpose, without a switch (so without a warning), is listed with the module that does it (e.g.
 `pydyn/posterior_moments.py`). One more: the pruned theoretical moments of `stoch_simul` assign into `oo_.gamma_y` cell by cell
 (`disp_th_moments_pruned_state_space.m`), so cells a previous `stoch_simul` left beyond the ones they set survive (`pydyn/results_oo.py`).
