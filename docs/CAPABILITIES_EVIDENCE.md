@@ -4,7 +4,7 @@ What pydyn (Python port of Dynare 7.2) does, per capability, with the test files
 caveats. Wording is deliberately conservative: a capability is `done` only if a test or an acceptance file compares it with
 Dynare/Octave numbers; where only the main options are tested this says so. Built from `/home/claude/capabilities_audit.md` (an audit of
 main 6798b42, 2026-12-03), updated to the acceptance verdicts of the sweep with the Octave-mode, Dynare-bugs-reproduced standard
-(627 match / 0 partial / 0 refused / 1 wrong / 60 dynare-failed / 28 xfail / 12 no-comparison = 728 compared; 118 excluded; 846 files; sweep of 9 Dec, analytic-derivative port, plus the analytic Hessian of 9 Dec: `fs2000_analytic_derivation` and `_diag_H` now match).
+(627 match / 0 partial / 0 refused / 1 wrong / 60 dynare-failed / 28 xfail / 12 no-comparison = 728 compared; 118 excluded; 846 files; full sweep of 9 Dec, analytic Hessian).
 
 ## How to re-check
 

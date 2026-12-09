@@ -19,10 +19,10 @@ How to read the counts. `match` means every field Dynare stored was compared and
 
 | verdict | files |
 |---|---|
-| match | 625 |
+| match | 627 |
 | partial | 0 |
 | refused | 0 |
-| wrong | 3 |
+| wrong | 1 |
 | port-error | 0 |
 | compare-error | 0 |
 | dynare-failed | 60 |
@@ -38,7 +38,7 @@ How to read the counts. `match` means every field Dynare stored was compared and
 | (root) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 9 | 9 |
 | AIM | 10 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 10 |
 | TeX | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 1 |
-| analytic_derivatives | 0 | 0 | 0 | 2 | 0 | 0 | 1 | 0 | 0 | 3 |
+| analytic_derivatives | 2 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 3 |
 | arima | 8 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 8 |
 | auxiliary_variables | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 | bgp | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
@@ -309,14 +309,12 @@ Reason: Dynare's online particle estimation (posterior_sampling_method='online',
 - particle/dsge_base_Liu_West [ok]
 
 
-## Wrong results (3 files)
+## Wrong results (1 files)
 
 Each mismatch names the tolerance class it was judged by.
 
 | file | field(s) and size of difference | classification |
 |---|---|---|
-| analytic_derivatives/fs2000_analytic_derivation | `posterior.optimization.Variance` max abs diff 7.70e-06 [class det, rtol 1e-08]; `posterior_std_at_mode.parameters.alp` max abs diff 7.54e-09 [class det, rtol 1e-08]; `posterior_std_at_mode.shocks_std.e_a` max abs diff 2.29e-10 [class det, rtol 1e-08]; `posterior_std_at_mode.measurement_errors_corr.gp_obs_gy_obs` max abs diff 2.49e-07 [class det, rtol 1e-08] | pydyn: full Hessian by differences of the analytic score, not Dynare's second-derivative filters (accepted, Jacob 2 Dec): traced (8 Dec, Octave-exact analytic-derivative port, docs/reports/2026-12-08-analytic-derivatives.md): every analytic evaluation (objective, gradient, parameter vector) is bit-equal to Octave's and the modes are identical to the last bit. The remaining rows (Variance, mle_std_at_mode/posterior_std_at_mode) are functions of the Hessian at the mode, which Dynare computes once per estimation with analytic_Hessian='full' (second derivatives of the solution, computeD2Kalman); pydyn takes central differences of the analytic score there. Closing them needs the second-derivative port, which Jacob decided against (2 Dec). |
-| analytic_derivatives/fs2000_analytic_derivation_diag_H | `posterior.optimization.Variance` max abs diff 2.92e-10 [class det, rtol 1e-08]; `mle_std_at_mode.parameters.alp` max abs diff 3.91e-06 [class det, rtol 1e-08]; `mle_std_at_mode.shocks_std.e_a` max abs diff 1.42e-07 [class det, rtol 1e-08]; `mle_std_at_mode.shocks_std.e_m` max abs diff 1.02e-08 [class det, rtol 1e-08]; `mle_std_at_mode.measurement_errors_std | pydyn: full Hessian by differences of the analytic score, not Dynare's second-derivative filters (accepted, Jacob 2 Dec): traced (8 Dec, Octave-exact analytic-derivative port, docs/reports/2026-12-08-analytic-derivatives.md): every analytic evaluation (objective, gradient, parameter vector) is bit-equal to Octave's and the modes are identical to the last bit. The remaining rows (Variance, mle_std_at_mode/posterior_std_at_mode) are functions of the Hessian at the mode, which Dynare computes once per estimation with analytic_Hessian='full' (second derivatives of the solution, computeD2Kalman); pydyn takes central differences of the analytic score there. Closing them needs the second-derivative port, which Jacob decided against (2 Dec). |
 | discretionary_policy/dennis_1_estim | `Smoother.Init_State.density.y` max abs diff 1.54e-02 [class det, rtol 1e-08]; `Smoother.Init_State.density.i` max abs diff 3.39e-03 [class det, rtol 1e-08]; `Smoother.Init_State.density.pi` max abs diff 4.18e-03 [class det, rtol 1e-08]; `SmoothedVariables.density.pi_c` max abs diff 6.12e-01 [class det, rtol 1e-08]; `SmoothedVariables.density.q` max abs diff | pydyn: kernel-density bandwidth knife-edge (accepted, Jacob 9 Dec): accepted by Jacob (9 Dec): an Octave-exact posterior smoother is not worth porting for this. traced (8 Dec, docs/reports/2026-12-08-quantiles-dsgevar-dennis.md): three porting differences fixed (the extra solve for oo_.dr changed the persistent Hold; posterior moments reuse the rules stored per draw in draw order; the posterior smoother solves twice per draw); wrong rows 93 -> 10. The last 10 are kernel-density rows: smoothed draws agree to 4e-15, but mh_optimal_bandwidth's correction_for_repeated_draws counts sorted gaps below 2*eps, which depends on the last bits (period 184: 64 gaps in Octave, 55 in pydyn). Closing them needs an Octave-exact posterior smoother. Size: the kernel density estimates of smoothed variables differ by about 0.1% of their peak (SmoothedVariables.density.pi_c 0.61 on a peak of 496); posterior means, HPD intervals and every other field match. |
 
 ## Port errors (0 files)
@@ -348,9 +346,9 @@ One row per file and class; `rtol used` is the largest tolerance applied in that
 
 | quantity | tests | median | mean | max |
 |---|---|---|---|---|
-| process start + import (once per worker) | 628 | 2.33 | 2.33 | 2.33 |
-| first dynare call incl. preprocessor | 628 | 0.19 | 4.42 | 173.28 |
-| same call again in the same worker | 609 | 0.17 | 3.38 | 65.97 |
+| process start + import (once per worker) | 628 | 0.93 | 1.05 | 2.76 |
+| first dynare call incl. preprocessor | 628 | 0.23 | 4.74 | 169.33 |
+| same call again in the same worker | 608 | 0.19 | 3.59 | 58.81 |
 
 ## Changes to the comparison rules
 
