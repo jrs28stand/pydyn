@@ -57,3 +57,13 @@ calls, algo 0 and 1, orders 0 to 2) compared residual and sparse Jacobian of eve
   10 to 15 percent; not done.
 * shock_decomp_backward: 70,000 small trust-region solves; `scipy.linalg.solve` on tiny matrices is about 20 percent of what
   is left.
+
+## Validation
+
+* Full suite (PYDYN_CKERNEL=1, PYDYN_REQUIRE_KORDER=1, the 7.2 preprocessor): 4617 passed, 8 skipped.
+* Acceptance rerun (Octave mode, --jobs 1, --only for deterministic_simulations, ep, solve_algo_12_14, lmmcp, block_bytecode,
+  stochastic-backward-models, shock_decomposition, model-inversion, occbin; "ep" also matched the preprocessor_checks folder):
+  163 files, 160 match, 2 excluded, 1 refused; baseline for the same files: 161 match, 2 excluded. The one change,
+  preprocessor_checks/ramst_model_edit, is refused because it loads deterministic_simulations/ramst/Output/ramst_results.mat,
+  written by a predecessor file that a subset run does not create (the same refusal occurs on the unchanged committed tree
+  when run alone); it is a subset-run artefact, not a result difference.
