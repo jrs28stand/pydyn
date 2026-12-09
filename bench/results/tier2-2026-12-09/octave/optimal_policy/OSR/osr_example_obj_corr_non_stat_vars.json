@@ -1,0 +1,40 @@
+{
+ "status": "ok",
+ "process_wall_s": 141.64222836494446,
+ "warm": [
+  {
+   "call_s": 23.583162,
+   "pre_s": 0.030147,
+   "compute_s": 23.411949
+  },
+  {
+   "call_s": 23.583537,
+   "pre_s": 0.028713,
+   "compute_s": 23.409515
+  },
+  {
+   "call_s": 23.570465,
+   "pre_s": 0.028598,
+   "compute_s": 23.388166
+  },
+  {
+   "call_s": 23.804302,
+   "pre_s": 0.028064,
+   "compute_s": 23.633415
+  },
+  {
+   "call_s": 24.11316,
+   "pre_s": 0.0288,
+   "compute_s": 23.940547
+  }
+ ],
+ "cold": {
+  "call_s": 22.612877,
+  "pre_s": 0.028007,
+  "compute_s": 22.180529
+ },
+ "id": "optimal_policy/OSR/osr_example_obj_corr_non_stat_vars",
+ "engine": "octave",
+ "loadavg_before": 1.0205078125,
+ "finished": "2026-12-09 04:10:37"
+}

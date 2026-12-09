@@ -1,0 +1,25 @@
+{
+ "status": "ok",
+ "process_wall_s": 234.8906660079956,
+ "warm": [
+  {
+   "call_s": 78.418104,
+   "pre_s": 0.012161,
+   "compute_s": 78.254564
+  },
+  {
+   "call_s": 80.955132,
+   "pre_s": 0.008378,
+   "compute_s": 80.778971
+  }
+ ],
+ "cold": {
+  "call_s": 75.093336,
+  "pre_s": 0.006165,
+  "compute_s": 74.693509
+ },
+ "id": "data/mod1a",
+ "engine": "octave",
+ "loadavg_before": 1.04296875,
+ "finished": "2026-12-09 04:14:45"
+}

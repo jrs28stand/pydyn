@@ -1,0 +1,40 @@
+{
+ "status": "ok",
+ "process_wall_s": 365.8038718700409,
+ "warm": [
+  {
+   "call_s": 61.375812,
+   "pre_s": 0.016674,
+   "compute_s": 61.215089
+  },
+  {
+   "call_s": 62.87154,
+   "pre_s": 0.017975,
+   "compute_s": 62.705082
+  },
+  {
+   "call_s": 61.205962,
+   "pre_s": 0.017888,
+   "compute_s": 61.014159
+  },
+  {
+   "call_s": 62.119067,
+   "pre_s": 0.018065,
+   "compute_s": 61.923911
+  },
+  {
+   "call_s": 62.089993,
+   "pre_s": 0.01827,
+   "compute_s": 61.912634
+  }
+ ],
+ "cold": {
+  "call_s": 55.759776,
+  "pre_s": 0.01469,
+  "compute_s": 55.332007
+ },
+ "id": "occbin/model_irrcap_twoconstraints/dynrbc",
+ "engine": "octave",
+ "loadavg_before": 1.00537109375,
+ "finished": "2026-12-09 04:07:58"
+}

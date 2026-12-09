@@ -1,0 +1,25 @@
+{
+ "status": "ok",
+ "process_wall_s": 270.04940128326416,
+ "warm": [
+  {
+   "call_s": 89.591088,
+   "pre_s": 11.91132,
+   "compute_s": 77.544742
+  },
+  {
+   "call_s": 90.305216,
+   "pre_s": 11.908336,
+   "compute_s": 78.230343
+  }
+ ],
+ "cold": {
+  "call_s": 89.770826,
+  "pre_s": 11.823025,
+  "compute_s": 77.54471
+ },
+ "id": "decision_rules/first_order/walsh",
+ "engine": "octave",
+ "loadavg_before": 1.0,
+ "finished": "2026-12-09 02:07:12"
+}

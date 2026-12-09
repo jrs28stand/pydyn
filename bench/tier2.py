@@ -190,6 +190,7 @@ import pydyn
 import pydyn.preprocessor as pp
 import_s = time.time() - t_import
 mod, outfile, thr, nshort, nlong = sys.argv[1], sys.argv[2], float(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
+kw = {"replicate_dynare_bugs": True} if os.environ.get("T2_REPLICATE") == "1" else {}
 _orig = pp.run_preprocessor
 acc = [0.0]
 def _timed(*a, **k):
@@ -204,7 +205,7 @@ def call():
     t = time.time()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        pydyn.dynare(mod)
+        pydyn.dynare(mod, **kw)
     tot = time.time() - t
     return {"call_s": tot, "pre_s": acc[0], "compute_s": tot - acc[0]}
 res = {"import_s": import_s, "cold": call(), "warm": []}
@@ -284,7 +285,7 @@ def _run_octave(entry, mod, scratch, timeout):
     return res
 
 
-def _run_pydyn(entry, mod, scratch, timeout):
+def _run_pydyn(entry, mod, scratch, timeout, octave_mode=False):
     path = (scratch / "tests" / mod).resolve()
     worker = scratch / "t2_pydyn_worker.py"
     worker.write_text(PYDYN_WORKER)
@@ -292,6 +293,8 @@ def _run_pydyn(entry, mod, scratch, timeout):
     cache = scratch / "_pydyn_cache"
     env = {k: v for k, v in os.environ.items() if not k.startswith("PYDYN_")}
     env.update(THREADS, PYDYN_CACHE_DIR=str(cache), DYNARE_PREPROCESSOR=PREPROCESSOR, PYTHONPATH=str(ROOT))
+    if octave_mode:      # the mode behind the acceptance verdicts: Octave 8.4's arithmetic, Dynare's bugs reproduced
+        env.update(PYDYN_OCTAVE_EXACT="1", T2_REPLICATE="1")
     t = time.time()
     try:
         r = subprocess.run([sys.executable, str(worker), str(path), str(outfile), str(WARM_THRESHOLD), str(WARM_SHORT), str(WARM_LONG)],
@@ -329,7 +332,10 @@ def run(a):
             scratch = Path(tempfile.mkdtemp(prefix="t2_", dir="/var/tmp"))
             try:
                 _prepare(entry, mod, scratch)
-                res = (_run_octave if eng == "octave" else _run_pydyn)(entry, mod, scratch, a.timeout)
+                if eng == "octave":
+                    res = _run_octave(entry, mod, scratch, a.timeout)
+                else:
+                    res = _run_pydyn(entry, mod, scratch, a.timeout, octave_mode=(eng == "pydyn-octave"))
             finally:
                 shutil.rmtree(scratch, ignore_errors=True)
             res.update(id=tid, engine=eng, loadavg_before=load1, finished=time.strftime("%Y-%m-%d %H:%M:%S"))
@@ -350,52 +356,66 @@ def _f(x):
     return "" if x is None else (f"{x:.2f}" if x < 100 else f"{x:.0f}")
 
 
+def _cell(res, kind):
+    if not res or res.get("status") != "ok" or "cold" not in res:
+        return None
+    if kind == "cold":
+        return res["cold"]["call_s"]
+    if kind == "warm":
+        return _med([w["call_s"] for w in res["warm"]])
+    return _med([w["compute_s"] for w in res["warm"]])
+
+
 def report(a):
     out = Path(a.out)
     sel = json.loads((out / "selection.json").read_text())["files"]
+    numpy_v = {}
+    if a.numpy_verdicts and Path(a.numpy_verdicts).exists():
+        numpy_v = {x["file"]: x["verdict"] for x in json.loads(Path(a.numpy_verdicts).read_text())}
+    engines = [e for e in ("pydyn", "pydyn-octave") if (out / e).is_dir()]
     rows = []
     for c in sel:
         r = {}
-        for eng in ("octave", "pydyn"):
+        for eng in ("octave", *engines):
             p = out / eng / (c["id"] + ".json")
             r[eng] = json.loads(p.read_text()) if p.exists() else None
         rows.append((c, r))
     lines = ["# Tier-2 timing: pydyn vs Dynare 7.2 / Octave 8.4", "",
-             "Single-threaded BLAS/OpenMP, idle machine, both engines timed here. Seconds. `cold` = first call in a fresh process;",
-             "`warm` = median of the repeats in the same process (5 if the cold call took at most 60 s, else 2); `excl. pre` = the call",
-             "minus that engine's preprocessor time; `process` = whole process wall time for the cold run (start-up, paths/imports,",
-             "the cold call, the warm repeats excluded where noted). `x` = Octave / pydyn (above 1: pydyn faster). pydyn on its default",
-             "path (numpy/OpenBLAS, Dynare's bugs corrected). Only files whose acceptance verdict is `match`.", "",
-             "| area | file | Octave cold | pydyn cold | x | Octave warm | pydyn warm | x | Octave warm excl. pre | pydyn warm excl. pre | x |",
-             "|---|---|---|---|---|---|---|---|---|---|---|"]
-    ratios = {"cold": [], "warm": [], "warm_ex": []}
-    for c, r in rows:
-        o, p = r["octave"], r["pydyn"]
-        def g(res, kind):
-            if not res or res.get("status") != "ok" or "cold" not in res:
-                return None
-            if kind == "cold":
-                return res["cold"]["call_s"]
-            if kind == "warm":
-                return _med([w["call_s"] for w in res["warm"]])
-            return _med([w["compute_s"] for w in res["warm"]])
-        cells = []
-        for kind in ("cold", "warm", "warm_ex"):
-            ov, pv = g(o, kind), g(p, kind)
-            x = ov / pv if ov and pv else None
-            if x:
-                ratios[kind].append(x)
-            cells += [_f(ov), _f(pv), "" if x is None else f"{x:.2f}"]
-        lines.append(f"| {c['area']} | `{c['id']}` | " + " | ".join(cells) + " |")
-    lines += ["", "Geometric means of x over the files with both numbers:"]
-    for kind, xs in ratios.items():
-        if xs:
-            gm = statistics.geometric_mean(xs)
-            lines.append(f"- {kind}: {gm:.2f} over {len(xs)} files (pydyn faster on {sum(x > 1 for x in xs)})")
+             "Single-threaded BLAS/OpenMP, idle machine, both engines timed here. Seconds. `cold` = first `dynare` call in a fresh",
+             "process; `warm` = median of the repeats in the same process (5 if the cold call took at most 60 s, else 2); `excl. pre` =",
+             "the warm call minus that engine's preprocessor time. `x` = Octave / pydyn (above 1: pydyn faster). Every file has the",
+             "acceptance verdict `match` in pydyn's Octave mode (Octave 8.4's arithmetic, Dynare's bugs reproduced).", ""]
+    titles = {"pydyn": "pydyn's default path (numpy/OpenBLAS arithmetic, Dynare's bugs corrected): what users run",
+              "pydyn-octave": "pydyn in Octave mode with Dynare's bugs reproduced: the path the `match` verdicts were obtained on"}
+    summary = []
+    for eng in engines:
+        lines += [f"## {titles[eng]}", ""]
+        extra = eng == "pydyn" and numpy_v
+        lines += ["| area | file | Octave cold | pydyn cold | x | Octave warm | pydyn warm | x | Octave warm excl. pre | pydyn warm excl. pre | x |"
+                  + (" verdict on this path |" if extra else ""),
+                  "|---|---|---|---|---|---|---|---|---|---|---|" + ("---|" if extra else "")]
+        ratios = {"cold": [], "warm": [], "warm excl. pre": []}
+        for c, r in rows:
+            cells = []
+            for kind, key in (("cold", "cold"), ("warm", "warm"), ("warm_ex", "warm excl. pre")):
+                ov, pv = _cell(r["octave"], kind), _cell(r[eng], kind)
+                x = ov / pv if ov and pv else None
+                if x:
+                    ratios[key].append(x)
+                cells += [_f(ov), _f(pv), "" if x is None else f"{x:.2f}"]
+            lines.append(f"| {c['area']} | `{c['id']}` | " + " | ".join(cells) + " |" + (f" {numpy_v.get(c['id'], '')} |" if extra else ""))
+        lines += ["", "Geometric means of x over the files with both numbers:", ""]
+        for kind, xs in ratios.items():
+            if xs:
+                gm = statistics.geometric_mean(xs)
+                lines.append(f"- {kind}: **{gm:.1f}x** over {len(xs)} files (pydyn faster on {sum(x > 1 for x in xs)}; "
+                             f"range {min(xs):.2f}x to {max(xs):.0f}x)")
+                summary.append((eng, kind, gm, len(xs)))
+        lines.append("")
     fails = [(c["id"], eng, (r[eng] or {}).get("status"), (r[eng] or {}).get("warm_error") or (r[eng] or {}).get("log", "")[-200:])
-             for c, r in rows for eng in ("octave", "pydyn") if r[eng] and (r[eng].get("status") != "ok" or r[eng].get("warm_error"))]
+             for c, r in rows for eng in ("octave", *engines) if r[eng] and (r[eng].get("status") != "ok" or r[eng].get("warm_error"))]
     if fails:
-        lines += ["", "Runs with a problem (a failed warm repeat leaves the cold time standing):", ""]
+        lines += ["Runs with a problem (a failed warm repeat leaves the cold time standing):", ""]
         lines += [f"- `{i}` {e}: {s}; {m}" for i, e, s, m in fails]
     (out / "report.md").write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
@@ -412,13 +432,14 @@ def main(argv=None):
     s.set_defaults(func=select)
     r = sub.add_parser("run")
     r.add_argument("--out", required=True)
-    r.add_argument("--engines", nargs="+", default=["octave", "pydyn"])
+    r.add_argument("--engines", nargs="+", default=["octave", "pydyn"], choices=["octave", "pydyn", "pydyn-octave"])
     r.add_argument("--only", nargs="*")
     r.add_argument("--timeout", type=int, default=3600)
     r.add_argument("--max-load", type=float, default=0.6)
     r.set_defaults(func=run)
     p = sub.add_parser("report")
     p.add_argument("--out", required=True)
+    p.add_argument("--numpy-verdicts", help="_verdicts.json of an acceptance run on the default path (accept_pydyn --numpy-path)")
     p.set_defaults(func=report)
     a = ap.parse_args(argv)
     a.func(a)

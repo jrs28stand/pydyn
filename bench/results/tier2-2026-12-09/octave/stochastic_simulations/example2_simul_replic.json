@@ -1,0 +1,40 @@
+{
+ "status": "ok",
+ "process_wall_s": 27.869986057281494,
+ "warm": [
+  {
+   "call_s": 4.750977,
+   "pre_s": 0.009533,
+   "compute_s": 4.610804
+  },
+  {
+   "call_s": 4.477696,
+   "pre_s": 0.009575,
+   "compute_s": 4.32797
+  },
+  {
+   "call_s": 4.548516,
+   "pre_s": 0.009887,
+   "compute_s": 4.398421
+  },
+  {
+   "call_s": 4.477487,
+   "pre_s": 0.009406,
+   "compute_s": 4.330665
+  },
+  {
+   "call_s": 4.465534,
+   "pre_s": 0.009077,
+   "compute_s": 4.316933
+  }
+ ],
+ "cold": {
+  "call_s": 4.815679,
+  "pre_s": 0.008914,
+  "compute_s": 4.416839
+ },
+ "id": "stochastic_simulations/example2_simul_replic",
+ "engine": "octave",
+ "loadavg_before": 1.30126953125,
+ "finished": "2026-12-09 04:41:40"
+}

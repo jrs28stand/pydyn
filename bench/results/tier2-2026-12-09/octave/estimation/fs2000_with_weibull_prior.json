@@ -1,0 +1,25 @@
+{
+ "status": "ok",
+ "process_wall_s": 320.52425837516785,
+ "warm": [
+  {
+   "call_s": 106.769662,
+   "pre_s": 0.017591,
+   "compute_s": 106.612207
+  },
+  {
+   "call_s": 109.904753,
+   "pre_s": 0.018559,
+   "compute_s": 109.7378
+  }
+ ],
+ "cold": {
+  "call_s": 103.456955,
+  "pre_s": 0.013321,
+  "compute_s": 103.048589
+ },
+ "id": "estimation/fs2000_with_weibull_prior",
+ "engine": "octave",
+ "loadavg_before": 1.0,
+ "finished": "2026-12-09 02:16:27"
+}

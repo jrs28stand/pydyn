@@ -1,0 +1,40 @@
+{
+ "status": "ok",
+ "process_wall_s": 36.545372009277344,
+ "warm": [
+  {
+   "call_s": 5.994609,
+   "pre_s": 1.239862,
+   "compute_s": 4.61373
+  },
+  {
+   "call_s": 5.808308,
+   "pre_s": 1.256286,
+   "compute_s": 4.405803
+  },
+  {
+   "call_s": 6.004673,
+   "pre_s": 1.31999,
+   "compute_s": 4.534179
+  },
+  {
+   "call_s": 5.910116,
+   "pre_s": 1.260428,
+   "compute_s": 4.503216
+  },
+  {
+   "call_s": 6.058945,
+   "pre_s": 1.265007,
+   "compute_s": 4.647661
+  }
+ ],
+ "cold": {
+  "call_s": 6.346725,
+  "pre_s": 1.446501,
+  "compute_s": 4.444523
+ },
+ "id": "ep/rbc2",
+ "engine": "octave",
+ "loadavg_before": 1.0,
+ "finished": "2026-12-09 03:01:47"
+}

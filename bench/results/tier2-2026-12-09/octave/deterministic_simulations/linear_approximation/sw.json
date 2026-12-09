@@ -1,0 +1,25 @@
+{
+ "status": "ok",
+ "process_wall_s": 274.8123371601105,
+ "warm": [
+  {
+   "call_s": 95.242162,
+   "pre_s": 0.025277,
+   "compute_s": 95.08418
+  },
+  {
+   "call_s": 91.929718,
+   "pre_s": 0.025824,
+   "compute_s": 91.754101
+  }
+ ],
+ "cold": {
+  "call_s": 87.284797,
+  "pre_s": 0.022809,
+  "compute_s": 86.851124
+ },
+ "id": "deterministic_simulations/linear_approximation/sw",
+ "engine": "octave",
+ "loadavg_before": 1.0,
+ "finished": "2026-12-09 04:23:40"
+}
