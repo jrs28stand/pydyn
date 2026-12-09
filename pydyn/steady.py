@@ -836,9 +836,22 @@ def _octave_solve(r, b):
             return np.full(len(b), np.nan)
 
 
+_LA = {}
+
+
 def _la():
     """The linear-algebra kernels of ``trust_region.m``: Octave 8.4's (``reflapack``/``refblas``: ``\\`` of the matrix type, ``norm`` as
-    the scaled accumulator, products as sequential sums) in Octave mode, numpy's otherwise."""
+    the scaled accumulator, products as sequential sums) in Octave mode, numpy's otherwise.  Built once per mode (a trust region
+    solve of a small system calls this for every iteration)."""
+    from . import reflapack as _rl
+    exact = bool(_rl.exact())
+    k = _LA.get(exact)
+    if k is None:
+        k = _LA[exact] = _la_build()
+    return k
+
+
+def _la_build():
     from . import reflapack as _rl
     from scipy import sparse as _sp
     kernels = _la_dense()
@@ -865,6 +878,14 @@ def _la():
     return solve, kernels[1], mul, colsq
 
 
+def _norm2(v):
+    """``float(np.linalg.norm(v))`` of a float vector without the dispatch (numpy's own: the square root of ``v.dot(v)``)."""
+    if type(v) is np.ndarray and v.dtype == np.float64:
+        v = v.ravel()
+        return float(np.sqrt(v.dot(v)))
+    return float(np.linalg.norm(v))
+
+
 def _la_dense():
     from . import reflapack as _rl
     if _rl.exact():
@@ -878,7 +899,7 @@ def _la_dense():
         def colsum_sq(A):
             return np.array([float(np.cumsum(A[:, j] * A[:, j])[-1]) for j in range(A.shape[1])])
         return _rl.mldivide, lambda v: float(_rb.norm2(v)) if np.size(v) else 0.0, mul, colsum_sq
-    return (_octave_solve, lambda v: float(np.linalg.norm(v)), lambda A, B, ta=False: (A.T if ta else A) @ B,
+    return (_octave_solve, _norm2, lambda A, B, ta=False: (A.T if ta else A) @ B,
             lambda A: np.sum(A * A, axis=0))
 
 
@@ -913,20 +934,21 @@ def _dogleg(r, b, d, delta):
 
 
 def _finite(*arrays):
-    from scipy import sparse as _sp
-    return all(np.all(np.isfinite(a.data if _sp.issparse(a) else a)) for a in arrays)
+    for a in arrays:
+        if not np.isfinite(a.data if sparse.issparse(a) else a).all():
+            return False
+    return True
 
 
 def _sub(J, j1, j2):
     """``J(j1, j2)`` of a dense or sparse Jacobian."""
-    from scipy import sparse as _sp
-    if _sp.issparse(J):
-        J = _sp.csr_matrix(J)
+    if sparse.issparse(J):
+        J = sparse.csr_matrix(J)
         if len(j1) == J.shape[0] and np.array_equal(j1, np.arange(J.shape[0])) and len(j2) == J.shape[1] and \
                 np.array_equal(j2, np.arange(J.shape[1])):
-            return _sp.csc_matrix(J)
-        return _sp.csc_matrix(J[np.asarray(j1)][:, np.asarray(j2)])
-    return J[np.ix_(j1, j2)]
+            return sparse.csc_matrix(J)
+        return sparse.csc_matrix(J[np.asarray(j1)][:, np.asarray(j2)])
+    return J[np.asarray(j1, dtype=np.intp)[:, None], np.asarray(j2, dtype=np.intp)]
 
 
 def _trust_region(fun, x, j1, j2, tolf, tolx, maxiter, factor=1.0):
@@ -937,7 +959,6 @@ def _trust_region(fun, x, j1, j2, tolf, tolx, maxiter, factor=1.0):
     x = np.array(x, float)
     errorflag, it, info, delta, ncsucc, ncslow = True, 1, 0, 0.0, 0, 0
     xinit = x.copy()
-    ix = np.ix_(j1, j2)
     try:
         fv, fj = fun(x)
     except (ArithmeticError, ValueError):

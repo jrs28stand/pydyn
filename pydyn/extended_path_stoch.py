@@ -23,6 +23,8 @@ Not implemented (refused by the caller): models whose maximum lag or lead differ
 """
 from __future__ import annotations
 
+import os
+
 import numpy as np
 from scipy import sparse
 
@@ -31,6 +33,69 @@ from . import extended_path as _ep
 
 class SEPError(Exception):
     pass
+
+
+#: PYDYN_EP_BATCH=0 evaluates the model one period at a time in the tree problems (the results are the same bit for bit)
+BATCH = os.environ.get("PYDYN_EP_BATCH", "1") != "0"
+
+
+def _batch_head(m, Z, XI, params, ss, n3):
+    """The residuals (B, n) and Jacobians (B, n, 3 n) (without the exogenous columns) of the requests ``Z`` (list of 3 n vectors)
+    and ``XI`` (the exogenous variables of each), all at once."""
+    Z, XI = np.array(Z), np.array(XI)
+    return m.dynamic_resid_batch(Z, XI, params, ss), m.dynamic_jac_batch(Z, XI, params, ss)[:, :, :n3]
+
+
+def _batch_sparse(m, Z, XI, params, ss, n3, sel, chunk=512):
+    """For each request: the residuals (B, n) and the non-zeros of ``jac[:, :n3][:, sel]`` as ``(b, row, col, value)`` arrays in the
+    order of ``np.nonzero(sub.T)[::-1]`` period by period (``sub`` the block of one period)."""
+    n = m.n_endo
+    d1 = m.dynamic_resid_batch(Z, XI, params, ss)
+    pos = np.full(m.jac_dims[1], -1)
+    pos[np.asarray(sel)] = np.arange(len(sel))
+    pc = pos[m.jac_cols]
+    keep = pc >= 0                                      # the structural non-zeros inside the block
+    pc, pr = pc[keep], m.jac_rows[keep]
+    bs, rs, cs, vs = [], [], [], []
+    for a in range(0, len(Z), chunk):
+        vals = m.dynamic_jac_values_batch(Z[a:a + chunk], XI[a:a + chunk], params, ss)[:, keep]
+        G = np.zeros((vals.shape[0], len(sel), n))      # transposed block: np.nonzero then runs through it as nonzero(sub.T) does
+        G[:, pc, pr] = vals
+        b, c, r = np.nonzero(G)
+        bs.append(b + a)
+        rs.append(r)
+        cs.append(c)
+        vs.append(G[b, c, r])
+    cat = np.concatenate
+    return d1, cat(bs), cat(rs), cat(cs), cat(vs)
+
+
+def _tail(self, Y, x, res, offc, offr):
+    """The periods after the integrated ones (``i = order + 2 .. P``) of every world: perfect foresight at the mean of the shocks.
+    ``offc``/``offr`` (W,) are the column/row offsets of the first of them in each world.  Fills ``res`` and returns the
+    ``(rows, cols, vals)`` of the Jacobian blocks (all worlds, all periods) -- the same entries ``problem`` collects one period at a
+    time, with the periods evaluated at once."""
+    m, n, order, P, W = self.model, self.n, self.order, self.periods, self.world_nbr
+    n3, T = 3 * n, P - order - 1
+    if T <= 0:
+        return [], [], []
+    idx = (order + 1) * n + n * np.arange(T)[:, None] + np.arange(n3)[None, :]
+    Z = np.ascontiguousarray(Y[:, :W].T[:, idx].reshape(W * T, n3))
+    XI = np.tile(np.asarray(x)[order + 2:P + 1], (W, 1))
+    last = (np.arange(W * T) % T) == T - 1
+    rows, cols, vals = [], [], []
+    for mask, sel in ((~last, self.i_cols_j), (last, self.i_cols_T)):
+        g = np.flatnonzero(mask)
+        if not g.size:
+            continue
+        d1, b, ir, ic, v = _batch_sparse(m, Z[g], XI[g], self.params, self.ss, n3, sel)
+        jw, t = g // T, g % T
+        res[:, order + 1 + t, jw] = d1.T
+        bj, bt = jw[b], t[b]
+        rows.append(offr[bj] + bt * (W * n) + ir)
+        cols.append(offc[bj] + bt * (W * n) + self.icA[ic])
+        vals.append(v)
+    return rows, cols, vals
 
 
 def gauss_hermite(n):
@@ -167,6 +232,33 @@ class Tree:
         self.i_upd_r, self.i_upd_y = upd_r, upd_y
         self.nblocks1 = sum(nn ** i for i in range(self.order + 1))
 
+    def _head_requests(self, Y, x):
+        """The ``(z, xi)`` pairs ``problem`` evaluates in its first loop, in that order (the tree's integrated periods)."""
+        n, order, nn = self.n, self.order, self.nnodes
+        i_cols_p, i_cols_s, i_cols_f = np.arange(n), n + np.arange(n), 2 * n + np.arange(n)
+        Z, XI = [], []
+        for i in range(1, order + 2):
+            i_w_p = 0
+            for j in range(1, nn ** (i - 1) + 1):
+                xi = x[i]
+                if i > 1:
+                    xi = xi.copy()
+                    xi[self.pos] = self.nodes[(j - 1) % nn]
+                if i <= order:
+                    for k in range(1, nn + 1):
+                        zf = Y[i_cols_f, (j - 1) * nn + k - 1]
+                        if self.hybrid is not None and i == order:
+                            zf = zf + self.hybrid
+                        Z.append(np.concatenate([Y[i_cols_p, i_w_p], Y[i_cols_s, j - 1], zf]))
+                        XI.append(xi)
+                else:
+                    Z.append(np.concatenate([Y[i_cols_p, i_w_p], Y[i_cols_s, j - 1], Y[i_cols_f, j - 1]]))
+                    XI.append(xi)
+                if j % nn == 0:
+                    i_w_p += 1
+            i_cols_p, i_cols_s, i_cols_f = i_cols_p + n, i_cols_s + n, i_cols_f + n
+        return Z, XI
+
     # ep_problem_0.m
     def problem(self, y, endo_simul, x):
         """``(res, A)`` of ep_problem_0 at the unknowns ``y``; ``endo_simul`` is ``(periods+2) x n`` (its first row is the initial
@@ -194,7 +286,13 @@ class Tree:
         i_cols_1, i_cols_j = self.i_cols_1, self.i_cols_j
         n3 = 3 * n
 
+        pre = _batch_head(m, *self._head_requests(Y, x), params, ss, n3) if BATCH else None
+        count = [-1]
+
         def evaluate(z, xi):
+            if pre is not None:                           # the same request as _head_requests made, evaluated with all the others
+                count[0] += 1
+                return pre[0][count[0]], pre[1][count[0]]
             d1 = np.asarray(m.dynamic_resid(z, xi, params, ss), float)
             jac = np.asarray(m.dynamic_jac(z, xi, params, ss), float)[:, :n3]
             return d1, jac
@@ -242,7 +340,7 @@ class Tree:
             i_cols_s = i_cols_s + n
             i_cols_f = i_cols_f + n
         rows, cols, vals = [], [], []
-        for j in range(1, W + 1):
+        for j in range(1, 1 if BATCH else W + 1):
             i_rows_y = np.arange(n3) + (order + 1) * n
             offset_c = n * (self.S + j - 1)
             offset_r = (j - 1) * n
@@ -257,6 +355,8 @@ class Tree:
                 i_rows_y = i_rows_y + n
                 offset_c += W * n
                 offset_r += W * n
+        if BATCH:
+            rows, cols, vals = _tail(self, Y, x, res, n * (self.S + np.arange(W)), np.arange(W) * n)
         nrow2 = n * (P - order - 1) * W
         if rows:
             A2 = sparse.coo_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))),
@@ -350,6 +450,37 @@ class Tree1(Tree):
             n2 += n
         self.i_upd_r, self.i_upd_y = upd_r, upd_y
 
+    def _head_requests(self, Y, x):
+        """The ``(z, xi)`` pairs ``problem`` evaluates in its first loop, in that order."""
+        n, order, N, pos, hyb = self.n, self.order, self.nnodes, self.pos, self.hybrid
+        i_cols_p, i_cols_s, i_cols_f = np.arange(n), n + np.arange(n), 2 * n + np.arange(n)
+        Z, XI = [], []
+        for i in range(1, order + 2):
+            for j in range(1, 1 + (N - 1) * (i - 1) + 1):
+                if i <= order and j == 1:
+                    for k in range(1, N + 1):
+                        xi = x[i]
+                        if i > 1:
+                            xi = xi.copy()
+                            xi[pos] = self.nodes[k - 1]
+                        k1 = 1 if k == 1 else (N - 1) * (i - 1) + k
+                        zf = Y[i_cols_f, k1 - 1]
+                        if hyb is not None and (k > 1 or i == order):
+                            zf = zf + hyb
+                        Z.append(np.concatenate([Y[i_cols_p, 0], Y[i_cols_s, 0], zf]))
+                        XI.append(xi)
+                elif j > 1 + (N - 1) * (i - 2):
+                    k = j - (N - 1) * (i - 2)
+                    xi = x[i].copy()
+                    xi[pos] = self.nodes[k - 1]
+                    Z.append(np.concatenate([Y[i_cols_p, 0], Y[i_cols_s, j - 1], Y[i_cols_f, j - 1]]))
+                    XI.append(xi)
+                else:
+                    Z.append(np.concatenate([Y[i_cols_p, j - 1], Y[i_cols_s, j - 1], Y[i_cols_f, j - 1]]))
+                    XI.append(x[i])
+            i_cols_p, i_cols_s, i_cols_f = i_cols_p + n, i_cols_s + n, i_cols_f + n
+        return Z, XI
+
     # ep_problem_1.m
     def problem(self, y, endo_simul, x):
         m, n, order, P, N, W = self.model, self.n, self.order, self.periods, self.nnodes, self.world_nbr
@@ -368,7 +499,13 @@ class Tree1(Tree):
         res = np.zeros((n, P, W), order="F")
         a1r, a1c, a1v = [], [], []
 
+        pre = _batch_head(m, *self._head_requests(Y, x), params, ss, n3) if BATCH else None
+        count = [-1]
+
         def evaluate(z, xi):
+            if pre is not None:                           # the same request as _head_requests made, evaluated with all the others
+                count[0] += 1
+                return pre[0][count[0]], pre[1][count[0]]
             d1 = np.asarray(m.dynamic_resid(z, xi, params, ss), float)
             jac = np.asarray(m.dynamic_jac(z, xi, params, ss), float)[:, :n3]
             return d1, jac
@@ -431,7 +568,13 @@ class Tree1(Tree):
                     i_cols_As = i_cols_As + n
                 offset_r0 += n
             i_cols_p, i_cols_s, i_cols_f = i_cols_p + n, i_cols_s + n, i_cols_f + n
-        for j in range(1, W + 1):
+        if BATCH:
+            r_, c_, v_ = _tail(self, Y, x, res, n * (order + (N - 1) * (order - 1) * order // 2 + np.arange(W)),
+                               offset_r0 + np.arange(W) * n)
+            a1r.extend(r_)
+            a1c.extend(c_)
+            a1v.extend(v_)
+        for j in range(1, 1 if BATCH else W + 1):
             i_rows_y = np.arange(n3) + (order + 1) * n
             offset_c = n * (order + (N - 1) * (order - 1) * order // 2 + j - 1)
             offset_r = offset_r0 + (j - 1) * n

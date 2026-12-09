@@ -1048,14 +1048,11 @@ class _Stacked:
                 return out[0], (out[1] if jac else None)
             except (ValueError, TypeError, IndexError):
                 self.vector = None                # e.g. a function that does not accept arrays
-        res = np.empty((T, self.n))
-        vals = np.empty((T, len(m.jac_rows))) if jac else None
-        for t in range(T):
-            yy = full[t:t + 3].ravel()
-            res[t] = m.dynamic_resid(yy, X[t], self.params, ss)
-            if jac:
-                vals[t] = m.dynamic_jac_values(yy, X[t], self.params, ss)
-        return res, vals
+        # period by period, the periods at once through the generated code's batch form (the same values bit for bit)
+        yy = np.concatenate([full[:-2], full[1:-1], full[2:]], axis=1)
+        with np.errstate(all="ignore"):
+            res = m.dynamic_resid_batch(yy, X, self.params, ss)
+            return res, (m.dynamic_jac_values_batch(yy, X, self.params, ss) if jac else None)
 
     def __call__(self, Y, y0, yT, X, jac=True):
         """``Y`` (T, n), ``X`` (T, n_exo). Returns (res of length T n, sparse Jacobian or None)."""
@@ -1297,14 +1294,14 @@ def _controlled_substitute(model, problem, A, Y, y0, yT, X, cp):
     n, T = model.n_endo, Y.shape[0]
     keep = np.ones(A.shape[1])
     S_rows, S_cols, S_vals = [], [], []
-    for p in range(T):
-        ex, en = cp[p]["exogenize_id"], cp[p]["endogenize_id"]
-        if not ex:
-            continue
-        lo = y0 if p == 0 else Y[p - 1]
-        hi = yT if p == T - 1 else Y[p + 1]
+    todo = [p for p in range(T) if cp[p]["exogenize_id"]]
+    if todo:                                 # the Jacobians of all these periods at once
+        full = np.vstack([y0[None, :], Y, yT[None, :]])
         with np.errstate(all="ignore"):
-            g1 = model.dynamic_jac(np.concatenate([lo, Y[p], hi]), X[p], problem.params, problem.ss)
+            G = model.dynamic_jac_batch(np.concatenate([full[:-2], full[1:-1], full[2:]], axis=1)[todo], np.asarray(X, float)[todo],
+                                        problem.params, problem.ss)
+    for p, g1 in zip(todo, G if todo else ()):
+        ex, en = cp[p]["exogenize_id"], cp[p]["endogenize_id"]
         for e, x in zip(ex, en):
             keep[p * n + e] = 0.0
             col = g1[:, 3 * n + x]
@@ -1486,42 +1483,42 @@ def _solve_period(model, guess, fixed_lag, fixed_lead, x, params, ss, o):
         return np.concatenate([fixed_lag, z, fixed_lead])
 
     def f(z):
-        with np.errstate(all="ignore"):
-            return model.dynamic_resid(stack(z), x, params, ss)
+        return model.dynamic_resid(stack(z), x, params, ss)
 
     def jac(z):
-        with np.errstate(all="ignore"):
-            return model.dynamic_jac(stack(z), x, params, ss)[:, n:2 * n]
+        return model.dynamic_jac(stack(z), x, params, ss)[:, n:2 * n]
 
     algo = o.get("solve_algo")
     algo = steady_command_algo(model) if algo is None else int(algo)
     if algo in PORTED_SOLVE_ALGOS:
-        z, err, restarted = dynare_solve(lambda z: (f(z), jac(z)), guess, tolf, o["dynatol.x"], maxit, algo,
-                                         stream=o.get("_rng"),
-                                         replicate_dynare_bugs=bool(getattr(model, "_replicate_dynare_bugs", False)), run=model)
+        with np.errstate(all="ignore"):               # once for all the evaluations of the solve
+            z, err, restarted = dynare_solve(lambda z: (f(z), jac(z)), guess, tolf, o["dynatol.x"], maxit, algo,
+                                             stream=o.get("_rng"),
+                                             replicate_dynare_bugs=bool(getattr(model, "_replicate_dynare_bugs", False)), run=model)
         if restarted and o.get("_rng") is None:
             _opt.warn_once(model, "perfect_foresight: a period's initial guess gave non-finite residuals, so the solver "
                                   "restarted from random guesses as Dynare's dynare_solve does (pydyn's draws differ "
                                   "from Dynare's)")
         return (np.array(guess, float), False) if err else (z, True)
-    z = np.array(guess, float)
-    r = f(z)
-    if np.all(np.isfinite(r)) and np.max(np.abs(r)) < tolf:
-        return z, True
-    for _ in range(maxit):
-        if not np.all(np.isfinite(r)):
-            break
-        try:
-            z = z - np.linalg.solve(jac(z), r)
-        except np.linalg.LinAlgError:
-            break
+    with np.errstate(all="ignore"):
+        z = np.array(guess, float)
         r = f(z)
         if np.all(np.isfinite(r)) and np.max(np.abs(r)) < tolf:
             return z, True
-    sol = optimize.root(f, np.array(guess, float), jac=jac, method="hybr", tol=min(tolf, 1e-10))
-    r = f(sol.x)
-    ok = bool(np.all(np.isfinite(r)) and np.max(np.abs(r)) < tolf)
-    return (sol.x if ok else np.array(guess, float)), ok
+        for _ in range(maxit):
+            if not np.all(np.isfinite(r)):
+                break
+            try:
+                z = z - np.linalg.solve(jac(z), r)
+            except np.linalg.LinAlgError:
+                break
+            r = f(z)
+            if np.all(np.isfinite(r)) and np.max(np.abs(r)) < tolf:
+                return z, True
+        sol = optimize.root(f, np.array(guess, float), jac=jac, method="hybr", tol=min(tolf, 1e-10))
+        r = f(sol.x)
+        ok = bool(np.all(np.isfinite(r)) and np.max(np.abs(r)) < tolf)
+        return (sol.x if ok else np.array(guess, float)), ok
 
 
 def _sim1_recursive_blocks(model, endo, exo, periods, params, ss, o):
