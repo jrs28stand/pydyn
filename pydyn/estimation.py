@@ -3132,7 +3132,17 @@ class Estimation:
         penalized = self.options["use_penalized_objective_for_hessian"] if penalized is None else penalized
         with np.errstate(invalid="ignore"):
             if self.analytic_derivation:
-                mode.hessian = self.analytic_hessian(mode.x)        # dynare_estimation_1.m: analytic_Hessian = 'full'
+                # dynare_estimation_1.m: dsge_likelihood with analytic_Hessian = 'full' (pydyn.analytic_hessian: the second
+                # derivatives of the solution and the second-derivative filters); where those are not available (a model the
+                # port does not cover) the analytic score is differentiated numerically instead
+                from . import analytic_hessian as _ah
+                try:
+                    mode.hessian = _ah.full_hessian(self, mode.x)
+                except _ah.NotPorted as exc:
+                    from . import options as _opt
+                    _opt.warn_once(self.model, f"analytic_derivation: the analytic Hessian is not available ({exc}); "
+                                   "the Hessian at the mode is the numerical derivative of the analytic score")
+                    mode.hessian = self.analytic_hessian(mode.x)
             elif penalized:
                 base = -mode.log_posterior
 
