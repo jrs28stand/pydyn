@@ -50,6 +50,9 @@ functions switches them off where it matters):
 * (corrected by default, ``cvd-me-nodecomposition`` in the README) with ``nodecomposition`` and
   ``conditional_variance_decomposition`` and a measurement error on a listed observed variable, Dynare 7.2 stops with an
   undefined variable (``observable_name_requested_vars``); pydyn computes the result the other branches define.
+* (corrected by default, ``kernel-density-repeated-draws-tolerance`` in the README) the bandwidth of every density is
+  corrected for the repeats of the parameter draws behind the values (:class:`pydyn.posterior.RepeatedDraws`), not for the
+  values within ``2*eps`` of one another as ``mh_optimal_bandwidth.m`` counts them.
 """
 from __future__ import annotations
 
