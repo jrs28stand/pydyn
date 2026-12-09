@@ -86,9 +86,15 @@ Now `_symmetric_family` computes the upper triangle only (the pairs `covariance_
   parameters and derived series, `bandwidth` 0 and -1, and the warning fires only where the rules differ, once per run, with the text of the
   mode; (4) a short discretionary estimation (dennis-like, 300 MH draws, `moments_varendo`) through `pydyn.dynare()`: one warning per run in
   each mode, means and HPD bounds bit-equal between the modes, the density of a covariance differs, the parameter densities do not.
-* Full suite: RESULT_SUITE
+* Full suite: 4636 passed, 8 skipped (18 min, at commit 360ca2b plus the module note).
 * Acceptance (`--only estimation kalman_filter_smoother filter_step_ahead observation_trends_and_prefiltering discretionary_policy moments
-  particle smoother2histval fs2000`, `--jobs 1`, own output and verdicts paths) against `/home/claude/sweep_wb`: RESULT_ACCEPT
+  particle smoother2histval fs2000`, `--jobs 1`, own output and verdicts paths) against `/home/claude/sweep_wb`: NOT YET COMPARED. The run (pid 26434, `--out /var/tmp/kd_scratch/acc`, log
+  `/var/tmp/kd_scratch/acc_run.log`) survived the 14:25 server restart and had finished 236 of the 237 tests (all `ok` or the
+  expected `refused`) when work was paused at about 15:18, the last one (`particle/...` after `particle/first_spec_MCMC`) still running.
+  It was left running. Remaining step: once it ends, `python tools/accept_compare.py /var/tmp/kd_scratch/acc --name pydyn --scope
+  tools/accept_scope_pydyn.json --verdicts /var/tmp/kd_scratch/acc_verdicts.json --report /var/tmp/kd_scratch/acc_report.md` and
+  compare the verdicts file by file with `/home/claude/sweep_wb/_verdicts.json` (expected: unchanged, since the acceptance runner
+  uses `replicate_dynare_bugs` and that path is bit-identical on `dennis_1_estim`).
 
 ## Other finding (not fixed)
 
@@ -98,3 +104,11 @@ computations.") where Dynare computes them: the preprocessor writes `options_.or
 from the model's option dicts and `_moments_varendo` then reads `options_.order` = 2. Every Dynare test with `moments_varendo` gives
 `order` explicitly, so the acceptance suite does not see it; the AR(1) check above shows it (`estimation(datafile=..., mh_replic=400,
 moments_varendo, ...)`). Fix proposal: set `options_.order = 1` when the statement has no `order`, as the driver does.
+
+## Status at the pause (9 Dec, about 15:18)
+
+Done: the correction, its wiring into every posterior/prior kernel density, the registry entry (49 ids), the README section, the
+docstrings, the four tests, the 10 extra bandwidth calls (found and removed), the bit-identity check of the replicate path, the full
+suite. Remaining: the acceptance comparison above; Jacob's (and JDyn's) decision on the point forecasts; the separate `order`
+finding. Scratch files in `/var/tmp/kd_scratch` (acceptance output, dennis/AR(1) checks) are still there for the comparison; delete
+the folder afterwards.
