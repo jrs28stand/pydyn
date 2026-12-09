@@ -81,3 +81,27 @@ def test_ispd_uses_octaves_chol_in_octave_mode():
     Q = (sd[:, None] * C) * sd[None, :]
     with reflapack.octave_exact():
         assert _ispd(Q) == (reflapack.chol(Q)[1] == 0)
+
+
+def test_prior_second_derivatives_match_differences_of_the_first():
+    """priordens.m's d2lprior (lpdfgbeta, lpdfgam, lpdfnorm, lpdfig1, lpdfig2, lpdfgweibull) against central differences of
+    Prior.dlogpdf."""
+    from pydyn.priors import Prior
+    from pydyn import analytic_hessian as ah
+
+    class P(Prior):
+        def __init__(self):
+            self.shape = np.array([8, 8, 4, 6, 1, 2, 3])
+            self.p3 = np.array([0., 0.5, 0, 0, 0, 0, 0])
+            self.p4 = np.array([np.inf, np.inf, np.inf, np.inf, 1, np.inf, np.inf])
+            self.p6 = np.array([2.0, 1.5, 0.01, 0.02, 2., 3., 0.1])
+            self.p7 = np.array([1.0, 2.0, 4., 5., 3., 0.5, 0.2])
+
+        def __len__(self):
+            return 7
+    p = P()
+    x = np.array([0.7, 1.9, 0.3, 0.4, 0.3, 1.2, 0.05])
+    d2 = ah.prior_d2(p, x)
+    h = 1e-6
+    num = np.array([(p.dlogpdf(x + h * np.eye(7)[i])[i] - p.dlogpdf(x - h * np.eye(7)[i])[i]) / (2 * h) for i in range(7)])
+    np.testing.assert_allclose(d2, num, rtol=1e-7)

@@ -19,9 +19,15 @@
 * Score: 3e-11 of max|g| over 30 points of an `fs2000` csminwel path with correlated ME (objective to 3e-15 relative); similar for the
   multivariate, univariate (`kalman_algo=2`) and augmented correlated-ME variants (tests/test_analytic_derivation.py, reference
   `tests/data/ad/octave_reference.npz`).
-* OPG Hessian: to rounding. Full Hessian: Dynare's second-derivative filters are not ported; pydyn differences the analytic score
-  (Richardson, 4th order, step `min(1e-3*max|x|,0.005/sqrt(curvature))`); agreement with Octave's full Hessian (fs2000, ML) 3e-11 of max|H|, 1e-9 elementwise.
-  This is a documented deviation. Where Dynare's own full Hessian is wrong (bugs 7), pydyn gives the correct one.
+* OPG Hessian: to rounding. Full Hessian (`analytic_Hessian='full'`, what Dynare computes at the mode with `analytic_derivation`):
+  `pydyn/analytic_hessian.py`, a port of the second-order parts of `get_perturbation_params_derivs.m` (`d2flag`: `d2ys`, `d2g1`, the
+  `sylvester3` solves of `d2KalmanA`, `d2Om`, `d2Yss`), of `compute_analytic_derivation_info` (`D2T`, `D2Om`, `D2Yss`, `D2H`, `D2P`), of
+  `computeD2Kalman`/`computeDLIK` (`getHesst_ij`) and `kalman_filter_ss.m`, of the univariate filters with their second derivatives and the
+  augmented-state set-up, and of the second derivatives of `priordens.m`. In Octave mode it is Octave's bit for bit (7 models of
+  `tests/data/ad`); on the default path it agrees to 1e-9 relative. Where pydyn corrects Dynare's derivative inputs (README) the corrected
+  Hessian is the derivative of the corrected score (checked against differences of the score). Where the port does not apply
+  (`analytic_derivation_mode = -2`, no second parameter derivatives from the preprocessor) the Hessian at the mode is the
+  Richardson difference of the analytic score, with a warning.
 
 ## Optimiser behaviour
 * Replays of Octave's traces: `csminwel` (4), `solvopt` (101), `fminunc` (3), `fmincon` (1) and the first `newrat` iteration

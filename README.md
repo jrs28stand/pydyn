@@ -400,9 +400,10 @@ keeps Dynare's loop (the run then agrees with Dynare's to the last bit on a test
 
 #### `analytic_derivation` (estimation)
 
-Details in `docs/ANALYTIC_DERIVATION_NOTES.md`. pydyn corrects, and `replicate_dynare_bugs=True` reproduces, seven mistakes; six have their own
-registered bug and warning, listed here (the seventh, the full Hessian, follows from items 4 and 5 below: it is wrong where those derivative inputs are wrong,
-and has no separate switch).
+Details in `docs/ANALYTIC_DERIVATION_NOTES.md`. pydyn corrects, and `replicate_dynare_bugs=True` reproduces, six mistakes, each with its own registered
+bug and warning, listed here. They concern the derivative inputs and filters, so they apply to the score and to the full analytic Hessian alike
+(`analytic_Hessian='full'`, computed at the mode with `analytic_derivation`: the second derivatives of the calibrated covariances, of the initial covariance
+and the presample periods of the steady-state filters are corrected in the same way).
 
 <a id="dynare-bug-csminwel-analytic-gradient"></a>
 #### `csminwel` with an analytic gradient (`csminwel-analytic-gradient`)
@@ -439,8 +440,8 @@ that does not move. pydyn removes that term.
 Dynare takes the diagonal-`H` branch whenever the covariance matrix is diagonal at the evaluation point, which drops the derivative with respect to an
 estimated correlation of the errors that happens to be exactly 0 (its score is then 0 instead of the true value). pydyn uses the augmented state.
 
-Two deviations in this area are not Dynare bugs: pydyn forms the full Hessian by Richardson differences of the analytic score instead of the second-derivative
-filters, and it does not produce the complex `Variance`/`std` values Dynare reports when the Hessian is not positive definite beyond its `inv_hessian_complex` branch.
+One deviation in this area is not a Dynare bug: pydyn does not produce the complex `Variance`/`std` values Dynare reports when the Hessian is not positive
+definite beyond its `inv_hessian_complex` branch.
 
 <a id="dynare-bug-mh-posterior-mean-variance"></a>
 #### `GetPosteriorMeanVariance.m` (`mh-posterior-mean-variance`)

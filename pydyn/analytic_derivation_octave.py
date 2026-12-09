@@ -42,7 +42,80 @@ import numpy as np
 from . import reflapack as _rl
 from .expr import Translator, safe_name, temp_name     # noqa: F401  (Translator: type of the model's translators)
 
-_mt = _rl.mtimes
+
+# ---------------------------------------------------------------------------------------------------- operations
+# Octave mode (pydyn.reflapack.exact()): Octave's operators (reference BLAS/LAPACK, Octave's solvers); otherwise numpy/scipy (the
+# default path, used for the analytic Hessian Dynare computes with analytic_derivation: the same formulas, rounding apart).
+def _mt(A, B, ta=False, tb=False, same=False):
+    if _rl.exact():
+        return _rl.mtimes(A, B, ta=ta, tb=tb, same=same)
+    A = np.asarray(A, float)
+    B = np.asarray(B, float)
+    if A.ndim < 2:
+        A = A.reshape(1, -1) if A.ndim == 1 else A.reshape(1, 1)
+    if B.ndim < 2:
+        B = B.reshape(-1, 1) if B.ndim == 1 else B.reshape(1, 1)
+    Ae = A.T if ta else A
+    Be = B.T if tb else B
+    if A.size == 1 or B.size == 1:
+        return Ae * Be
+    return Ae @ Be
+
+
+def _mldiv(A, B):
+    if _rl.exact():
+        return _rl.mldivide(A, B)
+    A = np.asarray(A, float)
+    B = np.asarray(B, float)
+    if A.size == 1:
+        return B / A.ravel()[0]
+    try:
+        return np.linalg.solve(A, B)
+    except np.linalg.LinAlgError:
+        return np.linalg.lstsq(A, B, rcond=None)[0]
+
+
+def _inv(A):
+    if _rl.exact():
+        return _rl.inv(A)
+    try:
+        return np.linalg.inv(np.asarray(A, float))
+    except np.linalg.LinAlgError:
+        return np.full(np.shape(A), np.inf)
+
+
+def _schur(A):
+    if _rl.exact():
+        return _rl.schur(A)
+    from scipy import linalg
+    T, U = linalg.schur(np.asarray(A, float), output="real")
+    return U, T
+
+
+def _qz(A, B):
+    if _rl.exact():
+        return qz_octave8(A, B)
+    from scipy import linalg
+    AA, BB, Q, Z = linalg.qz(np.asarray(A, float), np.asarray(B, float), output="real")
+    return AA, BB, Q.T, Z
+
+
+def _spsolve(S, B):
+    """``S \\ B`` of a sparse matrix (Octave mode: Octave's MatrixType-dependent solvers); None where it is singular."""
+    if _rl.exact():
+        return _rl.sparse_mldivide(S, B)
+    A = S.toarray() if hasattr(S, "toarray") else np.asarray(S, float)
+    try:
+        return np.linalg.solve(A, np.asarray(B, float))
+    except np.linalg.LinAlgError:
+        return None
+
+
+def _lyap(T, b, qz, ct):
+    from . import kalman
+    if _rl.exact():
+        return kalman.lyapunov_symm_octave(T, b, qz, ct)
+    return kalman.lyapunov_symm(T, b, qz, ct)
 
 
 class NotPorted(RuntimeError):
@@ -118,6 +191,37 @@ def _fns(model):
         model.__dict__["_octave_params_derivs"] = err
         raise err from None
     model.__dict__["_octave_params_derivs"] = res
+    return res
+
+
+def _fns2(model):
+    """The second-order parameter derivatives the preprocessor writes (``static_params_derivs``: ``g1p``, ``rpp``;
+    ``dynamic_params_derivs``: ``g1pp``, ``g2p``), compiled on first use (the analytic Hessian)."""
+    cached = model.__dict__.get("_octave_params_derivs2")
+    if cached is not None:
+        if isinstance(cached, Exception):
+            raise cached
+        return cached
+    _fns(model)
+    try:
+        jd = model.json_dir
+        sta = _read_json(jd / "static_params_derivs.json")
+        dyn = _read_json(jd / "params_derivs.json")
+        src_s, meta_s = _compile(model, sta, model._tr_static(), "static_params_derivs2",
+                                 ["deriv_jacobian_wrt_params", "second_deriv_residuals_wrt_params"])
+        src_d, meta_d = _compile(model, dyn, model._tr_dynamic(), "dynamic_params_derivs2",
+                                 ["second_deriv_jacobian_wrt_params", "derivative_hessian_wrt_params"])
+        ns = dict(model._ff)
+        exec(compile(src_s + "\n" + src_d, f"<pydyn-params-derivs2:{jd}>", "exec"), ns)  # noqa: S102 - generated from the model
+        res = dict(static=ns["static_params_derivs2"], dynamic=ns["dynamic_params_derivs2"],
+                   g1p_static_entries=meta_s["deriv_jacobian_wrt_params"],
+                   rpp_entries=meta_s["second_deriv_residuals_wrt_params"],
+                   g1pp_entries=meta_d["second_deriv_jacobian_wrt_params"], g2p_entries=meta_d["derivative_hessian_wrt_params"])
+    except (OSError, ValueError, KeyError, IndexError, NotPorted) as exc:
+        err = exc if isinstance(exc, NotPorted) else NotPorted(f"second parameter derivatives of the preprocessor unreadable ({exc})")
+        model.__dict__["_octave_params_derivs2"] = err
+        raise err from None
+    model.__dict__["_octave_params_derivs2"] = res
     return res
 
 
@@ -212,10 +316,10 @@ def sylvester3(a, b, c, d):
         raise NotPorted("sylvester3 with a scalar a")
     if m == 1:
         for j in range(p):
-            x[:, :, j] = _rl.mldivide(a + c[0, 0] * b, d[:, :, j])
+            x[:, :, j] = _mldiv(a + c[0, 0] * b, d[:, :, j])
         return x
-    u, t = _rl.schur(c)
-    aa, bb, qq, zz = qz_octave8(a, b)
+    u, t = _schur(c)
+    aa, bb, qq, zz = _qz(a, b)
     d = d.copy()
     for j in range(p):
         d[:, :, j] = _mt(_mt(qq, d[:, :, j]), u)
@@ -229,7 +333,7 @@ def sylvester3(a, b, c, d):
             else:
                 for j in range(p):
                     c_[:, :, j] = _mt(bb, _mt(x[:, :i - 1, j], t[:i - 1, i - 1:i]))
-            x[:, i - 1, :] = _rl.mldivide(aa + bb * t[i - 1, i - 1], _squeeze_cols(d[:, i - 1:i, :] - c_))
+            x[:, i - 1, :] = _mldiv(aa + bb * t[i - 1, i - 1], _squeeze_cols(d[:, i - 1:i, :] - c_))
             i += 1
         else:
             if i == n:
@@ -241,7 +345,7 @@ def sylvester3(a, b, c, d):
                     c1[:, :, j] = _mt(bb, _mt(x[:, :i - 1, j], t[:i - 1, i:i + 1]))
             bigmat = np.block([[aa + bb * t[i - 1, i - 1], bb * t[i, i - 1]], [bb * t[i - 1, i], aa + bb * t[i, i]]])
             rhs = np.concatenate([d[:, i - 1:i, :] - c_, d[:, i:i + 1, :] - c1], axis=0)
-            z = _rl.mldivide(bigmat, _squeeze_cols(rhs))
+            z = _mldiv(bigmat, _squeeze_cols(rhs))
             x[:, i - 1, :] = z[:n, :]
             x[:, i, :] = z[n:, :]
             i += 2
@@ -249,7 +353,7 @@ def sylvester3(a, b, c, d):
         for j in range(p):
             c_[:, :, j] = _mt(bb, _mt(x[:, :m - 1, j], t[:m - 1, m - 1:m]))
         aabbt = aa + bb * t[m - 1, m - 1]
-        x[:, m - 1, :] = _rl.mldivide(aabbt, _squeeze_cols(d[:, m - 1:m, :] - c_))
+        x[:, m - 1, :] = _mldiv(aabbt, _squeeze_cols(d[:, m - 1:m, :] - c_))
     for j in range(p):
         x[:, :, j] = _mt(_mt(zz, x[:, :, j]), u, tb=True)
     return x
@@ -257,7 +361,7 @@ def sylvester3(a, b, c, d):
 
 def sylvester3a(x0, a, b, c, dd):
     """``sylvester3a.m``: fixed-point refinement of :func:`sylvester3`'s solution.  Returns ``(x0, flag)``."""
-    a_1 = _rl.inv(a)
+    a_1 = _inv(a)
     b = _mt(a_1, b)
     flag = 0
     x0 = x0.copy()
@@ -315,7 +419,7 @@ def perturbation_params_derivs(model, ys, params, ghx, ghu, Sigma_e, Correlation
     rp_static = np.zeros((g1_static.shape[0], param_nbr))
     for e, v in zip(F["rp_entries"], rp_vals):
         rp_static[e["eq"] - 1, e["param_col"] - 1] += v
-    dys = _rl.sparse_mldivide(_sp.csc_matrix(-g1_static), rp_static)
+    dys = _spsolve(_sp.csc_matrix(-g1_static), rp_static)
     if dys is None:
         raise NotPorted("the static Jacobian is singular for Octave's sparse solver (the Schur branch is not ported)")
     dys = np.asarray(dys, float)
@@ -380,7 +484,7 @@ def perturbation_params_derivs(model, ys, params, ghx, ghu, Sigma_e, Correlation
     dghu = np.zeros((n, nexo, modparam_nbr))
     dA = np.zeros((n, n, modparam_nbr))
     dA[:, cur, :] = dg1[:, kcurr[cur] - 1, :]
-    invA = _rl.inv(A)
+    invA = _inv(A)
     off = stderrparam_nbr + corrparam_nbr
     for jp in range(modparam_nbr):
         dA[:, idx_states, jp] = (dA[:, idx_states, jp] + _mt(dg1[:, klead[lead] - 1, jp], ghx[lead, :])
@@ -408,7 +512,13 @@ def perturbation_params_derivs(model, ys, params, ghx, ghu, Sigma_e, Correlation
     return {"dYss": dys[np.ix_(order_var, indpmodel)], "dSigma_e": dSigma_e,
             "dghx": np.concatenate([np.zeros((n, nspred, off)), dghx], axis=2),
             "dghu": np.concatenate([np.zeros((n, nexo, off)), dghu], axis=2), "dOm": dOm, "dg1": dg1, "dys": dys,
-            "nstatic": nstatic, "nspred": nspred, "order_var": order_var}
+            "nstatic": nstatic, "nspred": nspred, "order_var": order_var,
+            # what the second derivatives (pydyn.analytic_hessian) start from
+            "_work": dict(x=x, y3n=y3n, g1_static=g1_static, g1=g1, terms=terms, legacy=legacy, flat=flat, I=I_, dyy0=dyy0,
+                          dg1=dg1, A=A, ghx=ghx, ghu=ghu, dghx=dghx, dghu=dghu, dSigma_e=dSigma_e, Sigma_e=Sigma_e,
+                          Correlation_matrix=Correlation_matrix, klag=klag, kcurr=kcurr, klead=klead, idx_states=idx_states,
+                          yy0_nbr=yy0_nbr, yy0ex0_nbr=yy0ex0_nbr, param_nbr=param_nbr, indpmodel=indpmodel,
+                          indpstderr=indpstderr, indpcorr=indpcorr, n=n, nexo=nexo, ys=ys, params=params)}
 
 
 def _legacy_g1(J, flat, n, nexo):
@@ -481,7 +591,7 @@ def derivative_info(est, theta, ys, params, ghx, ghu, T, Pstar, Q, H):
     qz, ct = o["qz_criterium"], o["lyapunov_complex_threshold"]
 
     def lyap(b):
-        return kalman.lyapunov_symm_octave(T, b, qz, ct)
+        return _lyap(T, b, qz, ct)
     if lik_init == 1:
         for i in range(nvx):
             DP[:, :, i] = lyap(DOm[:, :, i])
@@ -522,7 +632,10 @@ def derivative_info(est, theta, ys, params, ghx, ghu, T, Pstar, Q, H):
 # rounding per product and per sum (no fused multiply-add), which :func:`_sq` reproduces with numpy's element-wise
 # operations, for all parameters at once (checked against :func:`pydyn.reflapack.mtimes`: identical bits).
 def _sq(A, B):
-    """``A*B`` as the reference BLAS computes it, batched over leading axes: ``A[..., m, K]``, ``B[..., K, n]``."""
+    """``A*B`` as the reference BLAS computes it, batched over leading axes: ``A[..., m, K]``, ``B[..., K, n]`` (numpy's
+    product on the default path)."""
+    if not _rl.exact():
+        return np.matmul(A, B)
     C = np.zeros(np.broadcast_shapes(A.shape[:-2], B.shape[:-2]) + (A.shape[-2], B.shape[-1]))
     for l in range(A.shape[-1]):
         C = C + A[..., :, l, None] * B[..., None, l, :]
