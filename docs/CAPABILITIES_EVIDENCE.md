@@ -47,7 +47,7 @@ python3 tools/accept_compare.py <dir> --report <file>          # verdicts per fi
 | Interpreter subset: control flow, matrices, N-d numeric arrays, 2-D struct arrays, cells, strings, `sprintf`, `error`/`try`, sandboxed file operations | done (documented subset) | `tests/test_matlab_octave_cases.py` (1960 test items over 1951 snippets in `reference/matlab_octave_cases/*_cases.txt`, run: pass), `tests/test_matlab.py`, `tests/test_struct_arrays_rf7.py`, `tests/test_nd_rng.py`; whole `.mod` files in the acceptance sweep | Compared with Octave 8.4 only. The earlier counts (212 files / 180 identical / 31 refused; 617 review cases; 650 cases) are superseded or not reproducible and are no longer used |
 | `rand`/`randn`/`randi`/`randperm`, old RANLIB generators | done | `tests/test_octave_rng.py`, `tests/test_nd_rng.py`, `tests/test_old_generators_rf6.py` | bit-exact with Octave 8.4 only, not MATLAB |
 | Refused: complex numbers (except complex standard deviations stored in `oo_`), classes, handles beyond simple ones, shell commands, clock | refused | `docs/GAPS.md` section 2 | |
-| steady-state files and helper `.m` | done | acceptance `steady_state` 14 match (8 bit-identical), 1 xfail | |
+| steady-state files and helper `.m` | done | acceptance `steady_state` 14 match (8 bit-identical), 1 xfail | files and helpers that run interpreted (not translated) warn once (`InterpretedCodeWarning`; README, "Steady states in Python"; `tests/test_interpreted_warning.py`) |
 | Fields set from MATLAB code (`oo_.occbin.simul.regime_history`, `oo_.pfwee.controlled_paths_by_period`, `dr.g_0..g_3`, ...) | unverified | README says implemented; the GAPS list of refused fields was not re-tested field by field | |
 
 ## 3 Steady state
