@@ -1,12 +1,4 @@
 {
- "analytic_derivatives/fs2000_analytic_derivation": {
-  "class": "pydyn: full Hessian by differences of the analytic score, not Dynare's second-derivative filters (accepted, Jacob 2 Dec)",
-  "note": "traced (8 Dec, Octave-exact analytic-derivative port, docs/reports/2026-12-08-analytic-derivatives.md): every analytic evaluation (objective, gradient, parameter vector) is bit-equal to Octave's and the modes are identical to the last bit. The remaining rows (Variance, mle_std_at_mode/posterior_std_at_mode) are functions of the Hessian at the mode, which Dynare computes once per estimation with analytic_Hessian='full' (second derivatives of the solution, computeD2Kalman); pydyn takes central differences of the analytic score there. Closing them needs the second-derivative port, which Jacob decided against (2 Dec)."
- },
- "analytic_derivatives/fs2000_analytic_derivation_diag_H": {
-  "class": "pydyn: full Hessian by differences of the analytic score, not Dynare's second-derivative filters (accepted, Jacob 2 Dec)",
-  "note": "traced (8 Dec, Octave-exact analytic-derivative port, docs/reports/2026-12-08-analytic-derivatives.md): every analytic evaluation (objective, gradient, parameter vector) is bit-equal to Octave's and the modes are identical to the last bit. The remaining rows (Variance, mle_std_at_mode/posterior_std_at_mode) are functions of the Hessian at the mode, which Dynare computes once per estimation with analytic_Hessian='full' (second derivatives of the solution, computeD2Kalman); pydyn takes central differences of the analytic score there. Closing them needs the second-derivative port, which Jacob decided against (2 Dec)."
- },
  "estimation/method_of_moments/RBC/RBC_MoM_prefilter": {
   "class": "Dynare quirk",
   "note": "Dynare's stored oo_.steady_state is not a steady state of the model at the final parameters (estimation/optimizer ended away from where the stored steady state was computed, or initval never solved); its rules, moments, IRFs and likelihood come from that point, so they are not reproducible from the parameters. pydyn's own steady state solves the static model to rounding"
