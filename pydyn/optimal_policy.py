@@ -1297,6 +1297,20 @@ class _OSRProblem:
             i2 = info[1] if len(info) > 1 else np.nan
             pen = i2 if (info[0] in _OSR_INFO2 and np.isfinite(i2)) else 0.1
             return 1e8, [info[0], i2, 0, pen]
+        if getattr(self, "analytic", False) and not self.use_planner:
+            from . import reflapack as _rl
+            if _rl.exact():
+                # osr.objective with analytic_derivation: the loss of the pruned state space (Var_y + E_y*E_y', entries below
+                # 1e-12 zeroed) and its gradient, Octave's operations (cached for gradient())
+                r = _osr_analytic_octave(self, dr, p)
+                if r is not None:
+                    loss, g = r
+                    self._ad_last = (np.asarray(x, float).tobytes(), g)
+                    if np.isinf(loss):
+                        return 1e8, [174, 0, 0, 0.1]
+                    if np.isnan(loss):
+                        return 1e8, [175, 0, 0, 0.1]
+                    return loss, [0]
         if not self.use_planner:
             vx = variance_of_endogenous_variables(model, dr, dr_inv(dr)[self.i_var], qz_criterium=self.qz)
             nz = self.W != 0                      # sparse weights: 0 * Inf does not occur
@@ -1325,12 +1339,20 @@ def _osr_gradient(prob, x):
     from .moments import lyapunov_symm
     from .params_derivs import perturbation_params_derivs
     from .perturbation import dr_ordering
+    from . import reflapack as _rl
     model = prob.model
+    hit = getattr(prob, "_ad_last", None)
+    if hit is not None and hit[0] == np.asarray(x, float).tobytes() and _rl.exact():
+        return np.array(hit[1], float), False
     p = prob.params0.copy()
     p[prob.i_params] = x
     dr, info = _resol(model, p, prob.order)
     if info[0] or prob.use_planner:
         return np.full(len(x), np.nan), True
+    if getattr(prob, "analytic", False) and _rl.exact():
+        r = _osr_analytic_octave(prob, dr, p)
+        if r is not None:
+            return np.array(r[1], float), False
     D = perturbation_params_derivs(model, prob.i_params, (), (), ys=np.asarray(dr["ys"], float), params=p)
     _, _, cnt = dr_ordering(model.lead_lag_incidence)
     ns, nsp = cnt["nstatic"], cnt["npred"] + cnt["nboth"]
@@ -1357,6 +1379,76 @@ def _osr_gradient(prob, x):
 
 
 _OSRProblem.gradient = _osr_gradient
+
+
+def _osr_analytic_octave(prob, dr, p):
+    """osr/objective.m with ``analytic_derivation`` (order 1, optim_weights) in Octave mode: ``get_perturbation_params_derivs``
+    (:mod:`pydyn.analytic_derivation_octave`), ``pruned_SS.pruned_state_space_system(M_, options_, dr, i_var, 0, 0, 1)`` at
+    order 1 and the loss ``weights(:)'*vx(:)`` with ``vx = Var_y + E_y*E_y'`` and its gradient
+    ``sum(weights(:).*dE_yy(:,jp))``, statement for statement with Octave's operations.  Returns ``(loss, gradient)``, or
+    None where the Octave-exact derivatives do not cover the model (the general routines are used then)."""
+    from . import analytic_derivation_octave as _ado
+    from . import reflapack as _rl
+    from .kalman import lyapunov_symm_octave
+    from .perturbation import dr_ordering
+    model = prob.model
+    try:
+        _ado.available(model)
+        Sigma = np.asarray(model.Sigma_e, float)
+        ghx, ghu = np.asarray(dr["ghx"], float), np.asarray(dr["ghu"], float)
+        pp_ = np.asarray(dr.get("params", p), float)
+        D = _ado.perturbation_params_derivs(model, np.asarray(dr["ys"], float), pp_, ghx, ghu, Sigma, np.eye(len(Sigma)),
+                                            prob.i_params, (), ())
+    except _ado.NotPorted:
+        return None
+    mt = _rl.mtimes
+    _, _, cnt = dr_ordering(model.lead_lag_incidence)
+    ns, nsp = cnt["nstatic"], cnt["npred"] + cnt["nboth"]
+    indx = ns + np.arange(nsp)
+    indy = dr_inv(dr)[prob.i_var]
+    A, B, C, Dm = ghx[indx], ghu[indx], ghx[indy], ghu[indy]
+    npar = len(prob.i_params)
+    dA, dB = D["dghx"][indx], D["dghu"][indx]
+    dC, dD = D["dghx"][indy], D["dghu"][indy]
+    dV = D["dSigma_e"]
+    qz = prob.qz
+    Var_z, u = lyapunov_symm_octave(A, mt(mt(B, Sigma), B, tb=True), qz, return_u=True)
+    if u.shape[1] > 0:
+        raise OSRError("OSR(analytic_derivation): the model has unit roots; the analytic derivative is not provided")
+    dVar_z = np.zeros((nsp, nsp, npar))
+    for j in range(npar):
+        dOm_z = mt(mt(dB[:, :, j], Sigma), B, tb=True) + mt(mt(B, Sigma), dB[:, :, j], tb=True)
+        rhs = mt(mt(dA[:, :, j], Var_z), A, tb=True) + mt(mt(A, Var_z), dA[:, :, j], tb=True) + dOm_z
+        dVar_z[:, :, j] = lyapunov_symm_octave(A, rhs, qz)
+    Var_y = mt(mt(C, Var_z), C, tb=True) + mt(mt(Dm, Sigma), Dm, tb=True)
+    Var_y[np.abs(Var_y) < 1e-12] = 0
+    ny = len(indy)
+    dVar_y = np.zeros((ny, ny, npar))
+    for j in range(npar):
+        t = (mt(mt(dC[:, :, j], Var_z), C, tb=True) + mt(mt(C, dVar_z[:, :, j]), C, tb=True)
+             + mt(mt(C, Var_z), dC[:, :, j], tb=True) + mt(mt(dD[:, :, j], Sigma), Dm, tb=True)
+             + mt(mt(Dm, dV[:, :, j]), Dm, tb=True) + mt(mt(Dm, Sigma), dD[:, :, j], tb=True))
+        t[np.abs(t) < 1e-12] = 0
+        dVar_y[:, :, j] = t
+    Yss = np.asarray(dr["ys"], float)[np.asarray(dr["order_var"], int)]
+    E_z = np.zeros(nsp)
+    E_y = Yss[indy] + mt(C, E_z).ravel() + np.zeros(ny)
+    dYss = D["dYss"]
+    vx = Var_y + np.outer(E_y, E_y)                 # E_y*E_y' (dsyrk with one column: single products)
+    nz = prob.W != 0
+    w = prob.W.T[nz.T]
+    loss = 0.0
+    for w_, v_ in zip(w.tolist(), vx.T[nz.T].tolist()):
+        loss += v_ * w_
+    g = np.full(npar, np.nan)
+    for j in range(npar):
+        dE_y = ((mt(dC[:, :, j], E_z).ravel() + mt(C, np.zeros(nsp)).ravel()) + np.zeros(ny)) + dYss[indy, j]
+        dE_yy = (dVar_y[:, :, j] + np.outer(dE_y, E_y)) + np.outer(E_y, dE_y)
+        s_ = 0.0
+        for w_, m_ in zip(w.tolist(), dE_yy.T[nz.T].tolist()):
+            s_ = s_ + w_ * m_
+        g[j] = s_
+    return float(loss), g
 
 
 def _parse_optim_opt(text):
@@ -1512,6 +1604,7 @@ def osr(model, param_names=None, opt_algo=None, order=None, bounds=None, maxit=N
     prob = _OSRProblem(model, param_names, order, opt_algo)
     opt_algo, st_opts = prob.opt_algo, prob.st_opts
     analytic = bool(st_opts.get("analytic_derivation"))
+    prob.analytic = analytic                    # osr.objective takes its analytic branch for every evaluation
     if bounds is None:
         bl = model.options.get("osr_params_bounds", {}).get("bounds", [])
         if bl:

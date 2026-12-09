@@ -555,14 +555,17 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     mode = est.mode(mode_compute=self._user_minimizer(est, mc_), rng=self.rng)
                     theta = mode.x
                 elif int(mc_) != 0 or mode_file:
-                    mode = est.mode(mode_compute=int(mc_), rng=self.rng)
+                    # dynare_estimation_init.m: check_mode_file sets xparam1 (the optimiser's start) from the mode file
+                    x_start = est.load_mode(mode_file, partial=True)[0] if (mode_file and int(mc_) != 0) else None
+                    mode = est.mode(mode_compute=int(mc_), rng=self.rng, x0=x_start)
                     theta = mode.x
                     if int(mc_) != 0:                    # dynare_estimation_1.m saves <fname>/Output/<fname>_mode.mat
                         self._save_mode_file(est, mode)
         except (EstimationError, NotImplementedError) as exc:
             raise R.ResultsError(f"estimation: {exc}") from None
-        if not self.opt_flag("dsge_var"):                # dynare_estimation_init: options_.nobs = dataset_.nobs
-            self.set_options("nobs", _F(float(est.nobs)))
+        # dynare_estimation_init: options_.nobs = dataset_.nobs, the dataset makedataset built: with dsge_var it starts
+        # dsge_varlag observations before first_obs (the VAR's initial conditions), so it has nobs + dsge_varlag rows
+        self.set_options("nobs", _F(float(est.nobs + self._dsge_var_initial_conditions(est))))
         if est.options["heteroskedastic_filter"]:        # dynare_estimation_init.m: M_.heteroskedastic_shocks.Qvalue, .Qscale
             from . import heteroskedastic
             try:
@@ -648,7 +651,11 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     self.set_M("Correlation_matrix_ME", R.mat(np.atleast_2d(np.asarray(cal["Correlation_matrix_ME"], float))))
 
         _apply_theta(theta)
-        self._solve_dr_at_current()
+        from .estimation import _persistent_state_kept
+        with _persistent_state_kept(m):
+            # dynare_estimation_1.m solves nothing here (oo_.dr comes from the smoothers): the solution pydyn computes for
+            # oo_.dr must not move the starting point discretionary_policy_1.m keeps (persistent Hold) for the next solves
+            self._solve_dr_at_current()
         self._steady_at_init(est, est.load_mode(mode_file)[0] if mode_file else None)
         if mh_prior_start:              # set_all_parameters(xparam1) at the prior mode: M_ changes, oo_.dr does not
             _apply_theta(theta_final)
@@ -687,11 +694,14 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             if not self.opt_flag("frequentist_smoother"):
                 if h_fc > 0 and mc is None:
                     raise R.ResultsError("estimation: forecast without the classical smoother (frequentist_smoother=0)")
+                # dynare_estimation_1.m: without the classical smoother nothing recomputes oo_.dr either
+                self._partial_dr(old_dr)
             else:
                 try:
                     with warnings.catch_warnings():
                         warnings.simplefilter("ignore")
                         res = smooth(m, estimation=est, theta=theta, smoother_redux=bool(self.opt_flag("smoother_redux")),
+                                     **self._dsge_var_smoother_sample(est),
                                      **({"occbin": est.occbin_options} if getattr(m, "occbin_constraints", None) else {}))
                 except (SmootherError, NotImplementedError) as exc:
                     raise R.ResultsError(f"estimation: smoother: {exc}") from None
@@ -930,8 +940,19 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
+                from .optimal_policy import is_discretionary
+                disc = is_discretionary(m)
                 for b in range(B):
-                    smoothers.append(smooth(m, estimation=est, theta=params[b], smoother_redux=bool(self.opt_flag("smoother_redux"))))
+                    if disc:
+                        # prior_posterior_statistics_core.m solves the model at the draw (compute_decision_rules) before
+                        # DsgeSmoother solves it again (dynare_resolve): under discretion each solution starts from the
+                        # previous one (discretionary_policy_1.m's persistent Hold), so the first solve matters
+                        from .perturbation import first_order
+                        cal_ = est.calibration(np.asarray(params[b], float))
+                        first_order(m, params=cal_["params"], qz_criterium=est.options["qz_criterium"],
+                                    loglinear=bool(est.options["loglinear"]))
+                    smoothers.append(smooth(m, estimation=est, theta=params[b], smoother_redux=bool(self.opt_flag("smoother_redux")),
+                                            **self._dsge_var_smoother_sample(est)))
         except (SmootherError, NotImplementedError, ValueError) as exc:
             raise R.ResultsError(f"estimation: posterior smoother: {exc}") from None
         endo, exo, obs = list(m.endo_names), list(m.exo_names), list(m.varobs)
@@ -1178,6 +1199,20 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         except Exception as exc:                     # noqa: BLE001 - a by-product of the checks
             raise R.ResultsError(f"estimation: the likelihood at the initial parameters cannot be computed: {exc}") from None
         self.set_oo("likelihood_at_initial_parameters", _F(fval))
+
+    def _dsge_var_initial_conditions(self, est):
+        """The number of observations makedataset puts before first_obs: ``dsge_var * dsge_varlag`` (dynare_estimation_init.m)."""
+        dv = est.options.get("dsge_var")
+        return int(est.options.get("dsge_varlag") or 4) if dv is not None and dv is not False else 0
+
+    def _dsge_var_smoother_sample(self, est):
+        """With dsge_var Dynare's smoothers run on dataset_ as makedataset built it, i.e. from first_obs - dsge_varlag over
+        nobs + dsge_varlag periods (the VAR's initial conditions included); {} otherwise.  (Observation trends would still be
+        dated from first_obs in compute_trend_coefficients.m; pydyn dates them from the first smoothed period.)"""
+        k = self._dsge_var_initial_conditions(est)
+        if not k:
+            return {}
+        return {"first_obs": int(est.options["first_obs"]) - k, "nobs": int(est.nobs) + k}
 
     def _estimation_init_steady_state(self, est):
         """oo_.steady_state before the optimiser: dynare_estimation_init.m evaluates the steady state at the initial values

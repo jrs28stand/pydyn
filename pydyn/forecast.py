@@ -125,6 +125,10 @@ def _chol_upper(S):
 
 
 def _norminv(p):
+    from . import reflapack as _rl
+    if _rl.exact():                       # the statistics package's norminv (Octave's erfcinv), pydyn.octave_specfun
+        from . import octave_specfun as _sf
+        return _sf.norminv(float(p))
     return float(stats.norm.ppf(p))
 
 

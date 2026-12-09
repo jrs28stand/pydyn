@@ -556,6 +556,8 @@ class Prior:
         the entry is then ``-inf`` as Dynare's ``Dldens`` (which starts from the log density)."""
         x = np.asarray(x, float)
         out = np.zeros(len(self))
+        # lpdfig1.m: x(idx).^3 of a vector is x.*x.*x in Octave (elem_xpow), of a scalar the C library's pow
+        vec4 = _rl.exact() and int(np.sum(np.asarray(self.shape) == 4)) > 1
         for i, sh in enumerate(self.shape):
             xi, p3, p4, p6, p7 = x[i], self.p3[i], self.p4[i], self.p6[i], self.p7[i]
             if sh == 1:
@@ -567,7 +569,7 @@ class Prior:
                 out[i] = -(1.0 / p7) * ((xi - p6) / p7)
             elif sh == 4:
                 u = xi - p3
-                out[i] = (-(p7 + 1) / u + p6 / u ** 3) if u > 0 else -np.inf
+                out[i] = (-(p7 + 1) / u + p6 / (u * u * u if vec4 else u ** 3)) if u > 0 else -np.inf
             elif sh == 6:
                 u = xi - p3
                 out[i] = (-0.5 * (p7 + 2) / u + 0.5 * p6 / u ** 2) if u > 0 else -np.inf
@@ -583,12 +585,46 @@ class Prior:
                     out[i] = (p6 - 1) / x0 - p6 * x2 / x1 / p7
         return out
 
+    def _bounds_octave(self, q):
+        """prior_bounds.m with ``prior_trunc`` = ``q`` > 0, with the inverse distribution functions Octave 8.4 and its
+        statistics package 1.6.3 compute (:mod:`pydyn.octave_specfun`, bit for bit; Octave mode)."""
+        from . import octave_specfun as sf
+        n = len(self)
+        lb, ub = np.full(n, -np.inf), np.full(n, np.inf)
+        for i, sh in enumerate(self.shape):
+            p3, p4, p6, p7 = (float(v) for v in (self.p3[i], self.p4[i], self.p6[i], self.p7[i]))
+            if sh == 1:
+                lb[i] = sf.betainv(q, p6, p7) * (p4 - p3) + p3
+                ub[i] = sf.betainv(1.0 - q, p6, p7) * (p4 - p3) + p3
+            elif sh == 2:
+                lb[i] = sf.gaminv(q, p6, p7) + p3
+                ub[i] = sf.gaminv(1.0 - q, p6, p7) + p3
+            elif sh == 3:
+                lb[i] = max(sf.norminv(q, p6, p7), p3)
+                ub[i] = min(sf.norminv(1 - q, p6, p7), p4)
+            elif sh == 4:
+                lb[i] = 1.0 / math.sqrt(sf.gaminv(1.0 - q, p7 / 2.0, 2.0 / p6)) + p3
+                ub[i] = 1.0 / math.sqrt(sf.gaminv(q, p7 / 2.0, 2.0 / p6)) + p3
+            elif sh == 5:
+                lb[i] = p6 + (p7 - p6) * q
+                ub[i] = p7 - (p7 - p6) * q
+            elif sh == 6:
+                lb[i] = 1.0 / sf.gaminv(1.0 - q, p7 / 2.0, 2.0 / p6) + p3
+                ub[i] = 1.0 / sf.gaminv(q, p7 / 2.0, 2.0 / p6) + p3
+            elif sh == 8:
+                lb[i] = p3 + sf.wblinv(q, p7, p6)
+                ub[i] = p3 + sf.wblinv(1.0 - q, p7, p6)
+        return lb, ub
+
     def bounds(self, prior_trunc=0.0):
         """Support of each prior (``prior_bounds.m``); with ``prior_trunc`` > 0 the quantiles
         ``prior_trunc`` and ``1 - prior_trunc``."""
         n = len(self)
         lb, ub = np.full(n, -np.inf), np.full(n, np.inf)
         q = prior_trunc
+        from . import reflapack as _rl
+        if _rl.exact() and q != 0:
+            return self._bounds_octave(q)
         for i, sh in enumerate(self.shape):
             p3, p4, p6, p7 = self.p3[i], self.p4[i], self.p6[i], self.p7[i]
             if sh == 1:

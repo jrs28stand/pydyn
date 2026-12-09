@@ -245,8 +245,9 @@ class PosteriorAnalysisMixin:
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
+                stored_ = est.__dict__.pop("_draw_rules", None)
                 res = posterior_theoretical_moments(
-                    est, params=params, var_list=list(var_list) if getattr(self, "_est_syms", None) else [], ar=int(self.opt("ar", 5)), steps=steps if order == 1 else [],
+                    est, params=params, stored_rules=stored_ if stored_ is not None and len(stored_) == len(params) else None, var_list=list(var_list) if getattr(self, "_est_syms", None) else [], ar=int(self.opt("ar", 5)), steps=steps if order == 1 else [],
                     nodecomposition=self.opt_flag("nodecomposition") or order != 1,
                     contemporaneous_correlation=self.opt_flag("contemporaneous_correlation"),
                     mh_conf_sig=float(self.opt("mh_conf_sig", 0.9)),
@@ -266,10 +267,14 @@ class PosteriorAnalysisMixin:
         dr0 = self.oo_.get("dr")
         qz = self._qz()
         out = []
+        stored = est.__dict__["_draw_rules"] = []           # in draw order (an MH subsample repeats parameter vectors)
         for theta in params:
             cal = est.calibration(np.asarray(theta, float))
             ys, p = steady_state(m, cal["params"])
             sol = first_order(m, ys=ys, params=p, qz_criterium=qz, loglinear=self.opt_flag("loglinear"))
+            # dsge_simulated_theoretical_covariance.m & co. read these stored rules (no new solution): the moments use them
+            from .posterior_moments import _StoredRules
+            stored.append(_StoredRules(sol.as_dr()))
             dr = self._make_dr(sol, sol.as_dr(), 1, qz, ys=np.asarray(ys, float))
             if isinstance(dr0, Struct):               # compute_decision_rules updates the fields of the dr it is given in place
                 for k in dr:
