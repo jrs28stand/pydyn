@@ -48,7 +48,7 @@ import numpy as np
 
 from . import kalman
 from . import nonlinear_filters as nlf
-from .estimation import Estimation, EstimationError, _Rejected, _ispd, _pd_penalty
+from .estimation import Estimation, EstimationError, _Rejected, _ispd, _pd_penalty, steady_state_introduced_nan
 from .korder import KOrderError, k_order
 from .perturbation import dr_ordering
 from .octave_rng import make_stream
@@ -321,8 +321,8 @@ class NonlinearEstimation(Estimation):
         except SteadyStateError as exc:
             raise _Rejected(f"steady state: {exc}", 20) from None
         params = np.array(params, float)
-        if not np.all(np.isfinite(params)):
-            raise _Rejected("parameters are NaN or Inf after the steady-state computation", 20)
+        if steady_state_introduced_nan(m, self.model_params(theta), params):
+            raise _Rejected("the steady-state computation made a parameter NaN", 24)
         dr = self._rules(theta, ys, params, Q)
         k2, mf0 = self._k2, self._mf0
         order = self.order
@@ -410,8 +410,8 @@ class NonlinearEstimation(Estimation):
         except SteadyStateError as exc:
             raise _Rejected(f"steady state: {exc}", 20) from None
         params = np.array(params, float)
-        if not np.all(np.isfinite(params)):
-            raise _Rejected("parameters are NaN or Inf after the steady-state computation", 20)
+        if steady_state_introduced_nan(m, self.model_params(theta), params):
+            raise _Rejected("the steady-state computation made a parameter NaN", 24)
         dr = self._rules(theta, ys, params, Q)
         return dr, Q
 

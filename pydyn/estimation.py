@@ -1384,6 +1384,28 @@ def _pd_penalty(A):
     return float(np.sum(-ev[ev < 0]))
 
 
+def steady_state_introduced_nan(model, p_in, p_out) -> bool:
+    """``evaluate_steady_state_file.m`` (lines 61-70, info 24): the steady-state computation rejects a parameter vector only
+    when it changed the parameters and made NaN a parameter that was not NaN before (``isnan(params(~isnan(params)) -
+    params1(~isnan(params)))``). Parameters that were NaN from the start and that the model does not use (Smets-Wouters 2007's
+    ``ccs``, ``cinvs``) are not an error. ``dsge_prior_weight`` is left out: ``dsge_var=Inf`` makes it infinite on purpose."""
+    p = np.array(p_in, float).ravel()
+    p1 = np.array(p_out, float).ravel()
+    if p.shape != p1.shape:
+        return True
+    ip = getattr(model, "_ip", {}) or {}
+    if "dsge_prior_weight" in ip:
+        k = ip["dsge_prior_weight"]
+        p, p1 = np.delete(p, k), np.delete(p1, k)
+    d = np.abs(p1 - p)
+    d = d[~np.isnan(d)]
+    updated = (d.size > 0 and float(d.max()) > 1e-12) or not np.array_equal(np.isnan(p1), np.isnan(p))
+    if not updated:
+        return False
+    keep = ~np.isnan(p)
+    return bool(np.any(np.isnan(p[keep] - p1[keep])))
+
+
 class Estimation:
     """Estimation problem for a first-order approximated model.
 
@@ -1871,23 +1893,20 @@ class Estimation:
                     self._ss_cache[k2] = (np.array(ys, float, order="K"), np.array(params, float, order="K"))
                     if len(self._ss_cache) > _SOLVE_CACHE_SIZE:
                         self._ss_cache.popitem(last=False)
-            out = self._solve_from_steady_state(ys, params)
+            out = self._solve_from_steady_state(ys, params, p_in)
             self._solve_cache[k1] = tuple(a.copy(order="K") for a in out)   # same memory layout
             if len(self._solve_cache) > _SOLVE_CACHE_SIZE:
                 self._solve_cache.popitem(last=False)
             return out
         ys, params = steady_state(m, p_in)
-        return self._solve_from_steady_state(ys, params)
+        return self._solve_from_steady_state(ys, params, p_in)
 
-    def _solve_from_steady_state(self, ys, params):
+    def _solve_from_steady_state(self, ys, params, p_in=None):
         m = self.model
         ys = np.asarray(ys, float)
         params = np.array(params, float)
-        finite = np.isfinite(params)
-        if "dsge_prior_weight" in m._ip:                    # dsge_var=Inf: an infinite weight is legitimate
-            finite[m._ip["dsge_prior_weight"]] = True
-        if not np.all(finite):
-            raise SteadyStateError("parameters are NaN or Inf after the steady-state computation")
+        if p_in is not None and steady_state_introduced_nan(m, p_in, params):
+            raise SteadyStateError("the steady-state computation made a parameter NaN (Dynare's info 24)")
         n = m.n_endo
         from . import optimal_policy
         if optimal_policy.is_discretionary(m):            # compute_decision_rules.m: discretionary_policy_1

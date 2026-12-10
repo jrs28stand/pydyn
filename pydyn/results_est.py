@@ -479,6 +479,11 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self._est_syms = [str(x) for x in (st.get("symbol_list") or [])]      # what the .mod file listed (not the default list)
         self.vars["var_list_"] = R.cellstr([str(x) for x in (st.get("symbol_list") or [])])      # the driver's var_list_
         ord_ = (st.get("options") or {}).get("order")
+        if ord_ is None:
+            # EstimationStatement::writeOutput (the preprocessor's ComputingTasks.cc): an estimation statement without order=
+            # writes options_.order = 1 into the driver, so everything after it (compute_moments_varendo, a later stoch_simul
+            # without order=) sees order 1, not stoch_simul's default 2
+            self.set_options("order", np.float64(1.0))
         ord_ = int(float(ord_[0] if isinstance(ord_, (list, tuple)) else ord_)) if ord_ is not None else 1
         particle = ord_ >= 2                                  # the preprocessor then writes options_.particle.status = true
         if self.opt_flag("particle.status") and not particle:

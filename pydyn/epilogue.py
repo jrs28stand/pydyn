@@ -30,6 +30,7 @@ model's setting and never warns.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -69,6 +70,13 @@ def macro_expanded_text(mod_file, defines=(), preprocessor=None) -> str:
     from .preprocessor import find_preprocessor
     mod_file = Path(mod_file).resolve()
     text = mod_file.read_text(errors="replace")
+    if not defines:                           # the -D/-I options of the preprocessor run that made this file's JSON (pydyn.dynare)
+        from .preprocessor import MACRO_FACTS_FILE
+        facts = mod_file.parent / mod_file.stem / "model" / "json" / MACRO_FACTS_FILE
+        try:
+            defines = tuple(json.loads(facts.read_text()).get("macro_options") or ())
+        except (OSError, ValueError, AttributeError):
+            defines = ()
     if "@#" not in text and not defines:
         return text
     exe = find_preprocessor(preprocessor)

@@ -1548,14 +1548,16 @@ class Results(_Core, _FunctionsMixin, EstimationMixin, BackwardMixin, ExtendedPa
         return self._guard(lambda: self._command(kind, opts, **extra))
 
 
-def dynare(mod_file, *, shocks=None, seed=None, preprocessor=None, functions=None, steady_state_fn=None,
+def dynare(mod_file, *options, shocks=None, seed=None, preprocessor=None, functions=None, steady_state_fn=None,
            run=True, nograph=True, nosave=False, steady_state_reuse=True, parallel_workers=None,
            heteroskedastic_steady_state_gain=False, replicate_dynare_bugs=False, order2_solver=None,
            octave_exact=None) -> Results:
     """Run a .mod file as Dynare does and return its workspace (:class:`Results`: ``M_``, ``options_``, ``oo_``).
 
     ``mod_file`` is a path (the preprocessor runs on it, as ``pydyn.run_preprocessor`` does) or the folder of
-    JSON files of an earlier run. ``shocks`` maps the number k of a ``stoch_simul`` with ``periods > 0`` to the
+    JSON files of an earlier run. ``options`` are Dynare's command-line macro options, passed to the preprocessor as ``dynare``
+    does: ``-D<name>[=<value>]`` (a macro variable, e.g. ``pydyn.dynare("sw.mod", "-DParallel=false")``) and ``-I<path>`` (a
+    folder for ``@#include``); any other command-line option is refused (most have a keyword here, e.g. ``nograph``, ``nosave``). ``shocks`` maps the number k of a ``stoch_simul`` with ``periods > 0`` to the
     exogenous path it should use (rows = periods): without it the shocks are Octave's ``randn`` draws from
     Dynare's default seed (``randn('state', 0)``), in Dynare's order, so that a run reproduces Dynare run under
     Octave; ``seed`` replaces that seed. ``nograph`` (default true, as in ``dynare file nograph``) is the initial value
@@ -1589,12 +1591,18 @@ def dynare(mod_file, *, shocks=None, seed=None, preprocessor=None, functions=Non
     Raises :class:`ResultsError` where Dynare would stop with an error (``error()`` in a MATLAB line, a failed
     solution) and where pydyn cannot run a statement or MATLAB line faithfully."""
     from .preprocessor import run_preprocessor
+    for o in options:
+        if not isinstance(o, str) or not (o.startswith("-D") and len(o) > 2 and o[2] != "=" or o.startswith("-I") and len(o) > 2):
+            raise ValueError(f"pydyn.dynare: command-line option {o!r} is not supported (only -D<name>[=<value>] and -I<path>; "
+                             "other options are keyword arguments of pydyn.dynare)")
     p = Path(mod_file)
     if p.is_dir():
+        if options:
+            raise ValueError("pydyn.dynare: -D/-I options act on the preprocessor, which does not run on a folder of JSON files")
         json_dir = p
         mod_path = p.parents[2] / (p.parents[1].name + ".mod")
     else:
-        json_dir = run_preprocessor(p, preprocessor=preprocessor)
+        json_dir = run_preprocessor(p, preprocessor=preprocessor, extra_args=tuple(options))
         mod_path = p
     model = Model(json_dir, functions=functions, steady_state_fn=steady_state_fn, run_statements=False)
     model._steady_state_reuse = bool(steady_state_reuse)

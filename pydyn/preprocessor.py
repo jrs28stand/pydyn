@@ -156,7 +156,8 @@ def run_preprocessor(mod_file: str | os.PathLike, preprocessor: str | None = Non
     if not (out / "modfile.json").exists():
         raise RuntimeError(f"no JSON output in {out}")
     facts = {"homotopy_setup": homotopy_setup_flags(expanded) if expanded is not None else None,
-             "shocks_surprise": shocks_surprise_flags(expanded) if expanded is not None else None}
+             "shocks_surprise": shocks_surprise_flags(expanded) if expanded is not None else None,
+             "macro_options": list(extra_args)}           # -D/-I: later macro passes (pydyn.epilogue.macro_expanded_text) reuse them
     (out / MACRO_FACTS_FILE).write_text(json.dumps(facts))
     tex, mfiles = model_files(exe, expanded, mod_file.stem, mod_file.parent, extra_args) if expanded is not None else ({}, {})
     rm = out / RESID_M_FILE
