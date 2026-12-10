@@ -273,6 +273,9 @@ folder only (plain file names, no options; files pydyn did not write are never o
 `oo_.Smoother.Variance`/`State_uncertainty`, `oo_.FilteredVariablesKStepAhead(Variances)`, and `oo_.shock_decomposition`,
 `oo_.initval_decomposition` and the realtime decompositions with `parameter_set=calibration`). A field pydyn does not compute (for example `oo_.dr.fuu`) is refused when read, never given a wrong value; statements not yet
 supported (estimation, forecast, OccBin, ...) stop the run with an error that names them. `pydyn.Model` is unchanged.
+Dynare's command-line macro options go after the file name, as on Dynare's command line: `pydyn.dynare("sw.mod", "-DParallel=false")`
+(`-D<name>[=<value>]`) and `-I<path>` (a folder searched by `@#include`); other command-line options are refused (most are keyword arguments:
+`nograph=`, `nosave=`).
 Figures: with `nograph` unset, `pydyn.dynare()` writes IRF, forecast, conditional forecast, shock/initial-condition decomposition, prior,
 mode-check, classical-smoother, posterior-distribution, posterior-IRF, Brooks-Gelman, OccBin and `rplot` figures under `<fname>/graphs/`
 with Dynare's names (eps/pdf via matplotlib, imported lazily with the Agg backend; `graph_format`, `nograph` and `nodisplay` are honoured;
