@@ -253,6 +253,8 @@ def info_from_exception(exc):
     """Dynare's info vector for one of pydyn's solver exceptions, or None when the exception carries none: ``info`` of a
     Blanchard-Kahn / solver failure (``dyn_first_order_solver.m``, ``stochastic_solvers.m``), ``(code, info2)`` of a
     SteadyStateError."""
+    if getattr(exc, "dynare_error", False):          # an error() of Dynare's with its own message, not an info code
+        return None
     info = getattr(exc, "info", None)
     if info is not None:
         try:

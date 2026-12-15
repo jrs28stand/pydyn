@@ -76,7 +76,7 @@ def test_solve_algo_0_is_octaves_fsolve_with_the_user_options(tmp_path, spy):
 
 
 def test_fsolve_options_override_dynares(tmp_path, spy):
-    with pytest.raises(pydyn.results.ResultsError, match="steady state not found"):
+    with pytest.raises(pydyn.results.ResultsError, match="Impossible to find the steady state"):     # Dynare's message (info 20)
         _run(tmp_path, 0, ", fsolve_options=('AutoScaling','on','MaxIter',3)")        # Octave's fsolve stops at 3 iterations
     kw = spy["fsolve"][-1][0]
     assert kw["max_iter"] == 3 and kw["auto_scaling"] is True

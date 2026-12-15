@@ -1,0 +1,10 @@
+var c k;
+varexo e;
+parameters a b d;
+a = 0.33; b = 0.99; d = 0.025;
+model;
+1/c = b/c(+1)*(a*exp(e)*k^(a-1) + 1 - d);
+c + k = exp(e)*k(-1)^a + (1-d)*k(-1);
+end;
+initval; c = 1; k = 10; end;
+steady(solve_algo=0);

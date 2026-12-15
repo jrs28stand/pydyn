@@ -35,6 +35,12 @@ class SteadyStateError(ValueError):
         self.code, self.info2 = int(code), float(info2)
 
 
+class SteadyStateOptionError(SteadyStateError):
+    """An ``error()`` of Dynare's steady-state code about the options (solve_algo out of range, ...), not an info code: its message
+    is Dynare's own (pydyn.dynare_errors leaves it as it is)."""
+    dynare_error = True
+
+
 #: compile the steady_state_model block once per model instead of translating and eval-ing every
 #: assignment at each call (PYDYN_SS_COMPILE=0 restores the interpreted version)
 COMPILE_BLOCK = os.environ.get("PYDYN_SS_COMPILE", "1") != "0"
@@ -480,7 +486,19 @@ def steady_state(model, params=None, guess=None, tol=None, check=None, exo=None,
                 onb = (np.isfinite(lb_) | np.isfinite(ub_)) & ((ys <= lb_ + eps_) | (ys >= ub_ - eps_))
                 r_[order_[onb]] = 0.0
         res = np.max(r_)
-        if not res < tol:
+        from_file = model.steady_state_fn is None and model.steady_state_model is None and steady_state_file_fn(model) is not None
+        dynare_search = (model.steady_state_fn is None and model.steady_state_model is None and not from_file
+                         and solve_algo is not None and int(solve_algo) in DYNARE_SOLVE_ALGOS)
+        if dynare_search:
+            # evaluate_steady_state.m trusts dynare_solve.m's errorflag (each algorithm's own stopping rule: fsolve's errorcode 1
+            # at a residual above solve_tolf, for one): it does not check the residual again, so the point is accepted
+            pass
+        elif not res < tol and from_file:
+            # evaluate_steady_state_file.m: info = [19, residuals'*residuals]
+            from .refblas import ddot
+            rr = np.asarray(static_residuals(model, ys, x, params), float).ravel()
+            raise SteadyStateError(f"steady state not found: max |residual| = {res:.3e} (info 19)", 19, float(ddot(rr, rr)))
+        elif not res < tol:
             raise SteadyStateError(f"steady state not found: max |residual| = {res:.3e}")
         if res > 1e-8:
             _opt.warn_once(model, f"steady state accepted with max |residual| = {res:.1e} "
@@ -608,16 +626,16 @@ def _validate_solve_algo(model, a):
     mo = _blocks.model_block_options(model)
     block = "block" in mo and "bytecode" not in mo
     if a < 0 or a > 14:
-        raise SteadyStateError("STEADY: solve_algo must be between 0 and 14")
+        raise SteadyStateOptionError("STEADY: solve_algo must be between 0 and 14")
     if a == 5:
         if block:
-            raise SteadyStateError("STEADY: you can't use solve_algo = 5 without bytecode option")
-        raise SteadyStateError("DYNARE_SOLVE: option solve_algo must be one of [0:4,6:14]")
+            raise SteadyStateOptionError("STEADY: you can't use solve_algo = 5 without bytecode option")
+        raise SteadyStateOptionError("DYNARE_SOLVE: option solve_algo must be one of [0:4,6:14]")
     if a == 11:
-        raise SteadyStateError("steady state: solve_algo=11 (PATH) is not available in Dynare under Octave (STEADY: you can't use "
+        raise SteadyStateOptionError("steady state: solve_algo=11 (PATH) is not available in Dynare under Octave (STEADY: you can't use "
                                "solve_algo = 11 under Octave), nor without the separately installed PATH solver, nor in pydyn")
     if block and a in (6, 7, 8):
-        raise SteadyStateError(f"steady state: solve_algo={a} with model(block) runs solve_one_boundary.m on the static blocks in "
+        raise SteadyStateOptionError(f"steady state: solve_algo={a} with model(block) runs solve_one_boundary.m on the static blocks in "
                                "Dynare, which pydyn does not do (it has solve_algo 0-4, 9, 10, 12-14 there)")
 
 
