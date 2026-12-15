@@ -1227,7 +1227,7 @@ def variance_of_endogenous_variables(model, dr, i_var, Sigma_e=None, qz_criteriu
 
 def _resol(model, params, order):
     """resol.m: steady state and decision rules at ``params``. Returns (dr, info)."""
-    from .perturbation import BlanchardKahnError, first_order
+    from .perturbation import BlanchardKahnError, SolverOptionError, first_order
     from .steady import SteadyStateError, steady_state
     from .korder import k_order, KOrderError
     try:
@@ -1248,7 +1248,11 @@ def _resol(model, params, order):
         return None, list(getattr(e, "info", (3, np.nan)))
     except OptimalPolicyError as e:
         return None, [e.info or 20, np.nan]
-    except (SteadyStateError, KOrderError, np.linalg.LinAlgError, ValueError, ArithmeticError):
+    except SolverOptionError:                 # an error() of Dynare's solver stops osr, as in Dynare
+        raise
+    except KOrderError as e:                  # info of order2_rules' MATLAB path, else k_order_pert.m's 9
+        return None, list(e.info) if e.info is not None else [9, np.nan]
+    except (SteadyStateError, np.linalg.LinAlgError, ValueError, ArithmeticError):
         return None, [20, np.nan]
     return dr, [0]
 

@@ -346,7 +346,8 @@ def order2_rules(model, solver=None, **kw) -> dict:
     """``k_order(model, order=2, **kw)`` by the order-2 algorithm in force (:func:`resolve_order2_solver`): the C++ k-order
     library, or Dynare's MATLAB path (:func:`second_order`: first-order solution, ``dyn_second_order_solver.m``).  The
     library is used whatever ``solver`` says if the .mod file sets ``k_order_solver`` or when pruning tensors are asked for.
-    A failure of the MATLAB path is raised as ``KOrderError``, as the library's would be.  Same keywords as
+    A failure to solve on the MATLAB path is raised as ``KOrderError`` (with Dynare's ``info`` code), as the library's would be;
+    an ``error()`` of Dynare's (``SolverOptionError``) is raised as it is.  Same keywords as
     :func:`pydyn.korder.k_order` (``ys``, ``params``, ``pruning``, ``qz_criterium``, ``loglinear``, ``Sigma_e``)."""
     from . import options as _opt
     from .korder import KOrderError, k_order
@@ -359,20 +360,26 @@ def order2_rules(model, solver=None, **kw) -> dict:
     try:
         return second_order(model, ys=kw.get("ys"), params=kw.get("params"), qz_criterium=kw.get("qz_criterium"),
                             Sigma_e=kw.get("Sigma_e"), loglinear=bool(kw.get("loglinear")))
-    except (BlanchardKahnError, SolverOptionError) as exc:
-        raise KOrderError(str(exc)) from exc
+    except BlanchardKahnError as exc:          # a failure to solve at this point, with Dynare's info code; a SolverOptionError (an
+        err = KOrderError(str(exc))           # error() of Dynare's) is not caught: it stops the run, as in Dynare
+        err.info = getattr(exc, "info", None)
+        raise err from exc
 
 
 def _info_checks(model, g1, g2, params):
     """The ``info`` codes of stochastic_solvers.m for the derivatives (11, 12, 10, 8)."""
+    def err(code, msg):
+        e = SolverInfoError(msg)
+        e.info = (code, float("nan"))
+        return e
     v2 = g2[2]
     if np.any(np.isinf(v2)):
-        raise SolverInfoError("The Hessian of the dynamic model used for second order solutions must not contain Inf")
+        raise err(11, "The Hessian of the dynamic model used for second order solutions must not contain Inf")
     if np.any(np.isnan(v2)):
-        raise SolverInfoError("The Hessian of the dynamic model used for second order solutions must not contain NaN")
+        raise err(12, "The Hessian of the dynamic model used for second order solutions must not contain NaN")
     if np.any(np.isinf(g1)):
-        raise SolverInfoError("The Jacobian of the dynamic model contains Inf. For more information, use options_.debug.")
+        raise err(10, "The Jacobian of the dynamic model contains Inf. For more information, use options_.debug.")
     if np.any(np.isnan(g1)):
         bad = [nm for nm, v in zip(model.param_names, params) if not np.isfinite(v)]
-        raise SolverInfoError("The Jacobian contains NaNs because the following parameters are NaN: " + ", ".join(bad)
-                              if bad else "The Jacobian contains NaNs. For more information, use options_.debug.")
+        raise err(8, "The Jacobian contains NaNs because the following parameters are NaN: " + ", ".join(bad)
+                  if bad else "The Jacobian contains NaNs. For more information, use options_.debug.")

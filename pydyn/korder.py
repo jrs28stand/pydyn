@@ -21,7 +21,7 @@ from pathlib import Path
 import numpy as np
 
 from .dynare_bugs import dynare_bug, scoped as _scoped
-from .perturbation import dr_ordering
+from .perturbation import SolverOptionError, dr_ordering
 from .steady import steady_state
 
 _NAMES = ["gy", "gu", "gyy", "gyu", "guu", "gss", "gyyy", "gyyu", "gyuu", "guuu", "gyss", "guss"]
@@ -41,7 +41,13 @@ _CACHE_MAX = 8
 
 
 class KOrderError(Exception):
-    pass
+    """The k-order solver could not compute the rules at this point (k_order_pert.m turns this into ``info`` 9).  ``info``, when
+    set, is Dynare's info code (and info(2)) of a failure reported through order2_rules' MATLAB path."""
+    info = None
+
+
+class KOrderOptionError(KOrderError, SolverOptionError):
+    """A Dynare ``error()`` (or a set-up error of pydyn's) that stops the run wherever it occurs, never a penalty of one draw."""
 
 
 def load_library(path: str | os.PathLike | None = None):
@@ -255,17 +261,17 @@ def k_order(model, order=None, ys=None, params=None, pruning=None, threads=1, li
     kos = str(np.ravel(so.get("k_order_solver", False))[0]).lower() in ("true", "1") or float(np.ravel(so.get("order", 0))[0]) >= 3
     check_aim_solver(model, 1 if _hessian_eq_zero(model) else order, k_order_solver=kos)
     if loglinear and order > 1:
-        raise KOrderError("Loglinear options currently only works at order 1")      # as Dynare
+        raise KOrderOptionError("Loglinear options currently only works at order 1")      # as Dynare
     qz = _opt.qz_criterium(model, qz_criterium)
     if order > model.max_deriv_order:
-        raise KOrderError(f"the preprocessor output only has derivatives up to order "
+        raise KOrderOptionError(f"the preprocessor output only has derivatives up to order "
                           f"{model.max_deriv_order}; rerun it with output=third or set order in the .mod file")
     global _pid
     lib = load_library(library)
     if _pid is None:
         _pid = os.getpid()
     elif _pid != os.getpid():
-        raise KOrderError("the k-order library was already used in the parent process; its worker "
+        raise KOrderOptionError("the k-order library was already used in the parent process; its worker "
                           "threads do not survive fork(). Use the 'spawn' start method.")
     if ys is None:
         ys, params = steady_state(model, params)
@@ -298,7 +304,7 @@ def k_order(model, order=None, ys=None, params=None, pruning=None, threads=1, li
         if o > 1 and len(r):
             key = np.column_stack([r, np.sort(c, axis=1)])
             if len(np.unique(key, axis=0)) != len(key):
-                raise KOrderError("duplicate symmetric entries in the derivative list")
+                raise KOrderOptionError("duplicate symmetric entries in the derivative list")
         nnz.append(len(r)); rows.append(r); cols.append(c.ravel()); vals.append(v)
     nnz = np.array(nnz, dtype=np.int32)
     rows = np.ascontiguousarray(np.concatenate(rows), dtype=np.int32)

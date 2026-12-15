@@ -481,3 +481,47 @@ def test_simplex_mode_compute_8(model, case):
     assert md.nfev == r[f"{case}_funcCount"]
     assert -md.log_posterior == pytest.approx(r[f"{case}_fval"], abs=1e-8)
     np.testing.assert_allclose(md.x, r[f"{case}_x"], rtol=1e-8)
+
+
+def test_solver_errors_stop_the_run_and_failures_carry_dynare_info_codes(model, monkeypatch, tmp_path):
+    """A Dynare error() of the order-2/k-order solvers stops the run (it is not a penalty of one draw); a failure to solve maps
+    to the info code of Dynare's path and the penalty non_linear_dsge_likelihood.m takes for it."""
+    from pydyn import second_order as so
+    from pydyn.estimation import _Rejected
+    from pydyn.korder import KOrderError
+    from pydyn.perturbation import SolverOptionError
+    est = make(model, "cpf_u")
+    assert est.order == 2
+    theta = np.asarray(est.x0, float)
+
+    def raising(exc):
+        def f(*a, **k):
+            raise exc
+        return f
+
+    def failure(info):
+        e = KOrderError("x")
+        e.info = info
+        return e
+    est.k_order_solver = False
+    monkeypatch.setattr(so, "order2_rules", raising(SolverOptionError("Loglinear options currently only works at order 1")))
+    with pytest.raises(SolverOptionError):
+        est._rules(theta, np.zeros(model.n_endo), model.params, np.eye(model.n_exo))
+    for info, code, pen in [((12, np.nan), 12, 0.1), ((3, 2.5), 3, 2.5), ((4, np.inf), 4, 0.1), ((7, 3.0), 7, 0.1)]:
+        monkeypatch.setattr(so, "order2_rules", raising(failure(info)))
+        with pytest.raises(_Rejected) as r:
+            est._rules(theta, np.zeros(model.n_endo), model.params, np.eye(model.n_exo))
+        assert (r.value.code, r.value.penalty) == (code, pen)
+    est.k_order_solver = True                     # k_order_pert.m: any failure of the library is info 9
+    with pytest.raises(_Rejected) as r:
+        est._rules(theta, np.zeros(model.n_endo), model.params, np.eye(model.n_exo))
+    assert (r.value.code, r.value.penalty) == (9, 0.1)
+    monkeypatch.undo()
+    # the real order2_rules: a purely forward model is Dynare's error(), not a KOrderError
+    (tmp_path / "fwd.mod").write_text("var x; varexo e; parameters b; b=0.5;\nmodel; x = b*x(+1) + 0.1*x(+1)^2 + e; end;\n"
+                                      "steady_state_model; x = 0; end;\nshocks; var e; stderr 0.1; end;\nstoch_simul(order=2, irf=0);\n")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        fm = pydyn.Model(pydyn.run_preprocessor(tmp_path / "fwd.mod"))
+    with pytest.raises(SolverOptionError, match="purely forward"):
+        so.order2_rules(fm, solver="dynare")
