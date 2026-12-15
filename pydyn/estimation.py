@@ -3373,6 +3373,8 @@ class Estimation:
                 raise NotImplementedError(
                     f"mode_compute={step} is not implemented: use 2, 3, 4 (csminwel), 5 (newrat), 7, 8, 9 (all ported from "
                     "Dynare/Octave), 1 (fmincon, ported), 10 (simpsa), 101 (solvopt), 0 with mode_file, or method='scipy'")
+            if compute_hessian and istep < len(steps) - 1 and step not in (6, "scipy"):
+                self._stage_hessian(x, step)
         with _persistent_state_kept(self.model):    # Dynare takes fval from the optimiser: no evaluation that moves state
             lp_mode = self.log_posterior(x)
         out = ModeResult(x=np.array(x), names=list(self.names), log_posterior=lp_mode,
@@ -3403,6 +3405,26 @@ class Estimation:
         ``penalized`` (default: the ``use_penalized_objective_for_hessian`` option): where the
         objective is not defined use its value at the mode plus Dynare's penalty instead of
         infinity."""
+        self._hessian_at(mode, penalized)
+        return self._finish_hessian(mode)
+
+    def _stage_hessian(self, x, step):
+        """dynare_estimation_1.m: with cova_compute, the Hessian after EACH optimiser stage (``mode_compute`` and every
+        ``additional_optimizer_steps`` entry, not ``mode_compute=6``), at the stage's end point.  Only the last one is kept
+        (``mode_compute=6``, which would read the others, is not available); the earlier ones are computed for their
+        evaluations of the objective, which move state that one evaluation leaves for the next (lyapunov=fixed_point's warm
+        start, discretionary_policy's)."""
+        with _persistent_state_kept(self.model):     # Dynare takes fval from the optimiser
+            lp = self.log_posterior(x)
+        tmp = ModeResult(x=np.array(x), names=list(self.names), log_posterior=lp, success=True, message="", nfev=0)
+        if step == 5 and not self.analytic_derivation and getattr(self, "last_newrat", None) \
+                and self.last_newrat.get("newratflag", 1) != 1:
+            from . import newrat as _newrat
+            _newrat.newrat_hessian(self, self.last_newrat, -lp)
+        else:
+            self._hessian_at(tmp)
+
+    def _hessian_at(self, mode: ModeResult, penalized=None):
         penalized = self.options["use_penalized_objective_for_hessian"] if penalized is None else penalized
         with np.errstate(invalid="ignore"):
             if self.analytic_derivation:
@@ -3426,7 +3448,7 @@ class Estimation:
                 mode.hessian = hessian(fun, mode.x, self.options["gstep"])
             else:
                 mode.hessian = self.hessian(mode.x)
-        return self._finish_hessian(mode)
+        return mode
 
     def _finish_hessian(self, mode: ModeResult):
         if np.isfinite(mode.hessian).all() and np.all(np.diag(mode.hessian) > 0):
