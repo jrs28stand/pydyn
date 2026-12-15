@@ -1,0 +1,27 @@
+{
+ "status": "ok",
+ "process_wall_s": 742.941047668457,
+ "warm": [
+  {
+   "call_s": 284.481102,
+   "pre_s": 0.039987,
+   "compute_s": 284.287697
+  },
+  {
+   "call_s": 256.445873,
+   "pre_s": 0.044638,
+   "compute_s": 256.064477
+  }
+ ],
+ "cold": {
+  "call_s": 201.365893,
+  "pre_s": 0.02986,
+  "compute_s": 200.866465
+ },
+ "id": "sw2007",
+ "engine": "octave",
+ "loadavg_before": 0.193359375,
+ "loadavg_after": 1.0,
+ "smoke": false,
+ "finished": "2026-12-15 17:57:21"
+}

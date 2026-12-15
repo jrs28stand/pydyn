@@ -1,0 +1,253 @@
+{
+ "baseline": "/home/claude/sweep_wb/_verdicts.json",
+ "rule": {
+  "cmd": "select",
+  "out": "/home/claude/tier2",
+  "max_files": 40,
+  "per_area": 3,
+  "max_ref_elapsed": 300.0,
+  "func": null
+ },
+ "files": [
+  {
+   "id": "pac/trend-component-1/example1",
+   "area": "VAR / PAC models",
+   "octave_ref_elapsed": 55.3,
+   "pydyn_sweep_first_s": 2.534
+  },
+  {
+   "id": "pac/trend-component-2/example1",
+   "area": "VAR / PAC models",
+   "octave_ref_elapsed": 45.4,
+   "pydyn_sweep_first_s": 2.49
+  },
+  {
+   "id": "pac/trend-component-5/example1",
+   "area": "VAR / PAC models",
+   "octave_ref_elapsed": 60.3,
+   "pydyn_sweep_first_s": 2.579
+  },
+  {
+   "id": "block_bytecode/lola_solve_one_boundary",
+   "area": "block / bytecode",
+   "octave_ref_elapsed": 90.3,
+   "pydyn_sweep_first_s": 23.304
+  },
+  {
+   "id": "decision_rules/first_order/walsh",
+   "area": "decision rules",
+   "octave_ref_elapsed": 156.8,
+   "pydyn_sweep_first_s": 20.344
+  },
+  {
+   "id": "decision_rules/k_order/burnside_k_order",
+   "area": "decision rules",
+   "octave_ref_elapsed": 10.4,
+   "pydyn_sweep_first_s": 4.411
+  },
+  {
+   "id": "decision_rules/third_order/FV2011",
+   "area": "decision rules",
+   "octave_ref_elapsed": 19.1,
+   "pydyn_sweep_first_s": 7.864
+  },
+  {
+   "id": "estimation/fs2000_with_weibull_prior",
+   "area": "estimation",
+   "octave_ref_elapsed": 290.1,
+   "pydyn_sweep_first_s": 10.834
+  },
+  {
+   "id": "estimation/hssmc/dsge_base_hssmc",
+   "area": "estimation",
+   "octave_ref_elapsed": 293.8,
+   "pydyn_sweep_first_s": 30.237
+  },
+  {
+   "id": "optimizers/fs2000_2",
+   "area": "estimation",
+   "octave_ref_elapsed": 293.0,
+   "pydyn_sweep_first_s": 20.364
+  },
+  {
+   "id": "ep/hybrid/rs",
+   "area": "extended path",
+   "octave_ref_elapsed": 226.7,
+   "pydyn_sweep_first_s": 123.274
+  },
+  {
+   "id": "ep/rbc2",
+   "area": "extended path",
+   "octave_ref_elapsed": 9.3,
+   "pydyn_sweep_first_s": 1.604
+  },
+  {
+   "id": "ep/zeroshocks/rstrue",
+   "area": "extended path",
+   "octave_ref_elapsed": 102.9,
+   "pydyn_sweep_first_s": 54.287
+  },
+  {
+   "id": "conditional_forecasts/3/fs2000_conditional_forecast_initval",
+   "area": "forecasting",
+   "octave_ref_elapsed": 37.6,
+   "pydyn_sweep_first_s": 3.107
+  },
+  {
+   "id": "conditional_forecasts/4/fs2000_conditional_forecast_histval",
+   "area": "forecasting",
+   "octave_ref_elapsed": 38.9,
+   "pydyn_sweep_first_s": 2.837
+  },
+  {
+   "id": "conditional_forecasts/6/fs2000_cal",
+   "area": "forecasting",
+   "octave_ref_elapsed": 13.4,
+   "pydyn_sweep_first_s": 0.7
+  },
+  {
+   "id": "identification/as2007/as2007_QT_equal_autocorr",
+   "area": "identification",
+   "octave_ref_elapsed": 31.6,
+   "pydyn_sweep_first_s": 2.801
+  },
+  {
+   "id": "identification/correlated_errors/fs2000_corr",
+   "area": "identification",
+   "octave_ref_elapsed": 155.5,
+   "pydyn_sweep_first_s": 5.484
+  },
+  {
+   "id": "identification/forward_looking/forward_looking_varobs_x",
+   "area": "identification",
+   "octave_ref_elapsed": 34.8,
+   "pydyn_sweep_first_s": 0.326
+  },
+  {
+   "id": "filter_step_ahead/trend_cycle_decomposition",
+   "area": "kalman / smoother",
+   "octave_ref_elapsed": 150.9,
+   "pydyn_sweep_first_s": 7.92
+  },
+  {
+   "id": "smoother2histval/fs2000_smooth_stoch_simul",
+   "area": "kalman / smoother",
+   "octave_ref_elapsed": 51.8,
+   "pydyn_sweep_first_s": 3.778
+  },
+  {
+   "id": "model-inversion/nk-1/simulate",
+   "area": "model inversion",
+   "octave_ref_elapsed": 45.7,
+   "pydyn_sweep_first_s": 0.421
+  },
+  {
+   "id": "model-inversion/nk-2/simulate",
+   "area": "model inversion",
+   "octave_ref_elapsed": 49.2,
+   "pydyn_sweep_first_s": 0.448
+  },
+  {
+   "id": "conditional_variance_decomposition/example3",
+   "area": "moments",
+   "octave_ref_elapsed": 3.5,
+   "pydyn_sweep_first_s": 0.139
+  },
+  {
+   "id": "moments/fs2000_post_moments",
+   "area": "moments",
+   "octave_ref_elapsed": 264.1,
+   "pydyn_sweep_first_s": 6.295
+  },
+  {
+   "id": "particle/dsge_base_cpf",
+   "area": "nonlinear estimation",
+   "octave_ref_elapsed": 230.2,
+   "pydyn_sweep_first_s": 7.655
+  },
+  {
+   "id": "occbin/filter/NKM_0_std_shocks",
+   "area": "occbin",
+   "octave_ref_elapsed": 38.2,
+   "pydyn_sweep_first_s": 1.323
+  },
+  {
+   "id": "occbin/model_irrcap_twoconstraints/dynrbc",
+   "area": "occbin",
+   "octave_ref_elapsed": 206.4,
+   "pydyn_sweep_first_s": 2.201
+  },
+  {
+   "id": "discretionary_policy/dennis_1",
+   "area": "optimal policy",
+   "octave_ref_elapsed": 6.8,
+   "pydyn_sweep_first_s": 0.123
+  },
+  {
+   "id": "optimal_policy/OSR/osr_example_obj_corr_non_stat_vars",
+   "area": "optimal policy",
+   "octave_ref_elapsed": 76.9,
+   "pydyn_sweep_first_s": 9.652
+  },
+  {
+   "id": "data/mod1a",
+   "area": "other",
+   "octave_ref_elapsed": 207.8,
+   "pydyn_sweep_first_s": 5.094
+  },
+  {
+   "id": "gradient/fs2000_numgrad_5",
+   "area": "other",
+   "octave_ref_elapsed": 78.6,
+   "pydyn_sweep_first_s": 2.686
+  },
+  {
+   "id": "deterministic_simulations/linear_approximation/sw",
+   "area": "perfect foresight",
+   "octave_ref_elapsed": 112.0,
+   "pydyn_sweep_first_s": 4.309
+  },
+  {
+   "id": "deterministic_simulations/pfwee_homotopy_linearization",
+   "area": "perfect foresight",
+   "octave_ref_elapsed": 84.8,
+   "pydyn_sweep_first_s": 4.488
+  },
+  {
+   "id": "gsa/ls2003prior",
+   "area": "sensitivity",
+   "octave_ref_elapsed": 77.7,
+   "pydyn_sweep_first_s": 30.373
+  },
+  {
+   "id": "shock_decomposition/shock_decomp_backward",
+   "area": "shock decomposition",
+   "octave_ref_elapsed": 120.8,
+   "pydyn_sweep_first_s": 14.515
+  },
+  {
+   "id": "steady_state/fs2000_ssfile",
+   "area": "steady state",
+   "octave_ref_elapsed": 4.8,
+   "pydyn_sweep_first_s": 0.114
+  },
+  {
+   "id": "steady_state_operator/use_dll",
+   "area": "steady state",
+   "octave_ref_elapsed": 5.5,
+   "pydyn_sweep_first_s": 0.066
+  },
+  {
+   "id": "stochastic_simulations/example2_simul_replic",
+   "area": "stochastic simulation",
+   "octave_ref_elapsed": 15.0,
+   "pydyn_sweep_first_s": 0.147
+  },
+  {
+   "id": "stochastic_simulations/pruning/fs2000k3_p",
+   "area": "stochastic simulation",
+   "octave_ref_elapsed": 5.5,
+   "pydyn_sweep_first_s": 0.279
+  }
+ ]
+}
