@@ -3077,9 +3077,18 @@ class Estimation:
                     f"optim: 'UseParallel' is not an option of mode_compute={step if not callable(step) else 'a user minimiser'}: "
                     "only mode_compute=1 (fmincon) honours it in pydyn (its finite-difference gradient is evaluated by several "
                     "processes); pydyn does not ignore an option it does not honour; remove it or set it to false")
-            fx = f(x)
-            if not np.isfinite(last_raw[0]):      # a finite objective above 1e12 (a prior density near 0) is not refused
-                raise EstimationError(f"the log posterior is not finite at the initial values: {self.last_info}")
+            # the start point is checked by evaluating the objective, except in a pydyn.dynare run whose initial_estimation_checks
+            # evaluated it without a failure: dynare_estimation_1.m evaluates it there only, and the optimisers evaluate their own
+            # start (an extra evaluation would move state that one evaluation leaves for the next: lyapunov=fixed_point's warm
+            # start).  scipy's stand-ins need the value.
+            chk = getattr(self, "_dynare_start_check", None)
+            pre = not (chk is not None and chk["code"] == 0 and not isinstance(step, str)
+                       and (istep > 0 or np.array_equal(chk["x"], x)))
+            fx = None
+            if pre:
+                fx = f(x)
+                if not np.isfinite(last_raw[0]):      # a finite objective above 1e12 (a prior density near 0) is not refused
+                    raise EstimationError(f"the log posterior is not finite at the initial values: {self.last_info}")
             if step == "scipy":
                 width = np.where(np.isfinite(self.ub - self.lb), self.ub - self.lb, 1.0)
                 bnds = [(lo + 1e-10 * w if np.isfinite(lo) else None, hi - 1e-10 * w if np.isfinite(hi) else None)
@@ -3224,7 +3233,7 @@ class Estimation:
                     nfev[0] += 1
                     fval, code, _ = self.objective(v)
                     return fval, code == 0
-                n0 = nfev[0] - 1                           # without the evaluation that checks the start point above
+                n0 = nfev[0] - int(pre)                    # without the evaluation that checks the start point above
                 res = simplex_optimization_routine(sx, x, simplex_options(opt))
                 nfev[0] = n0 + res.func_count                  # the routine's own count (funcCount of Dynare's output)
                 x = res.x

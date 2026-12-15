@@ -659,6 +659,7 @@ class EstimationChecksMixin:
         the run with Dynare's message, and a NaN or complex value does too.  Any other failure (info > 0) is only reported by
         Dynare and the run goes on, as here: the optimiser meets it again.  The value is kept for ``debug``."""
         self._init_check_fval = None
+        est._dynare_start_check = None
         mode_file = est.options.get("mode_file")
         key = "use_univariate_filters_if_singularity_is_detected"
         old = est.options[key]
@@ -682,3 +683,6 @@ class EstimationChecksMixin:
         if isinstance(fval, float) and np.isnan(fval):
             fail("The initial value of the likelihood is NaN")
         self._init_check_fval = float(fval)
+        # Dynare evaluates the objective at the start only here: Estimation.mode then makes no evaluation of its own before the
+        # optimiser (an extra call moves the persistent state of lyapunov=fixed_point and the like)
+        est._dynare_start_check = {"x": np.array(theta0, float), "code": int(code)}
