@@ -41,6 +41,10 @@ def _b(id, title, api=""):
 
 
 _LIST = [
+    _b("osr-initial-check-vector-info",
+       "osr/run.m tests the initial evaluation with 'if info~=0': osr.objective's info is a vector with info(3) = 0, so the "
+       "print_info branch never runs and a model that cannot be solved at the initial values goes on with loss 1e8 through the "
+       "optimiser, to stop only in the final stoch_simul"),
     _b("aim-code-to-info",
        "AIM_first_order_solver.m converts a failed AIM solution (aimcode 2-5) with convertAimCodeToInfo(aimCode), a variable that "
        "does not exist (the code is in aimcode): Octave stops with \"'aimCode' undefined\" instead of returning info 102-105"),

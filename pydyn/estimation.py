@@ -786,7 +786,7 @@ _CSMINWEL_MESSAGES = {0: "normal step", 1: "zero gradient", 2: "back and forth o
 
 @_scoped
 def csminwel(fcn, x0, H0=None, crit=1e-7, nit=1000, method=2, epsilon=1e-6, rand=None, verbose=False, grad=None,
-             analytic=None, replicate_dynare_bugs=False):
+             analytic=None, replicate_dynare_bugs=False, failure_exit_flag=False):
     """Christopher Sims's quasi-Newton minimiser with BFGS updates of the inverse Hessian, as shipped
     with Dynare 7.2 (``csminwel1.m``, Dynare's ``mode_compute=4``), with numerical gradients.
 
@@ -806,6 +806,10 @@ def csminwel(fcn, x0, H0=None, crit=1e-7, nit=1000, method=2, epsilon=1e-6, rand
     evaluation fails.  Dynare 7.2 takes the gradients it needs at ``x2``, ``x3`` and ``xh`` from an evaluation at ``x1``
     (a mistake: the gradient is then that of another point); pydyn evaluates at the right point unless
     ``replicate_dynare_bugs``.
+
+    ``failure_exit_flag``: the ``exit_flag`` the objective returns where ``code`` is non-zero (penalty_objective_function.m's
+    ``cost_flag``).  dsge_likelihood returns 0 there, so a failure at ``x0`` stops csminwel1.m ("Bad initial parameter.");
+    osr.objective returns 1, so the start is the penalised value ``1e8 + penalty`` and the minimisation goes on.
 
     Returns a dict: ``f``, ``x``, ``g`` (gradient), ``H`` (inverse Hessian approximation),
     ``iterations``, ``fcount`` (function evaluations as counted by Dynare), ``retcode``, ``message``.
@@ -840,13 +844,15 @@ def csminwel(fcn, x0, H0=None, crit=1e-7, nit=1000, method=2, epsilon=1e-6, rand
 
     out = {"f": None, "x": None, "g": None, "H": None, "iterations": 0, "fcount": 0, "retcode": None, "message": ""}
     if analytic is not None:
-        f0, code0, _, g0 = analytic(x0)
+        f0, code0, pen0, g0 = analytic(x0)
     else:
-        f0, code0, _ = fcn(x0)
+        f0, code0, pen0 = fcn(x0)
     fcount = 1
-    if code0:
+    if code0 and not failure_exit_flag:
         out.update(retcode=-1, message=_CSMINWEL_MESSAGES[-1], fcount=fcount)
         return out
+    if code0:                                       # penalty_objective_function.m: fval = base_penalty + info(4)
+        f0 = state["penalty"] + pen0
     if analytic is not None:
         g, badg, fc = np.asarray(g0, float).ravel(), False, 0       # the gradient comes with the first evaluation
     else:

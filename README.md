@@ -764,6 +764,16 @@ behind them.
 `bandwidth=-2` (local bandwidths) is refused: in Dynare 7.2 that branch of `mh_optimal_bandwidth.m` refers to the undefined variable `n`
 and stops with an error.
 
+<a id="dynare-bug-osr-initial-check-vector-info"></a>
+#### OSR's check of the initial values (`osr-initial-check-vector-info`)
+
+`osr/run.m` evaluates the objective at the initial values of `osr_params` and calls `print_info` when `info~=0`. But
+`osr.objective` returns `info` as a vector whose third element is 0 (it sets `info(4)`), and an `if` on a vector holds only when
+every element is non-zero. So the branch never runs: when the model cannot be solved at the initial values, Dynare prints "OSR:
+Initial value of the objective function: 1e+08", minimises the penalised objective (`osr.objective` keeps `exit_flag = 1`, so
+csminwel goes on from `1e8 + info(4)`), and stops only in the final `stoch_simul` (checked with Octave 8.4; found by JDyn). pydyn
+stops at the initial evaluation with `print_info`'s message, unless `noprint`. `replicate_dynare_bugs=True` runs as Octave does.
+
 <a id="dynare-bug-aim-code-to-info"></a>
 #### AIM failure codes (`aim-code-to-info`)
 

@@ -82,7 +82,6 @@ def test_initial_estimation_checks_stop_with_dynares_message(tmp_path):
     ("st.mod", "Impossible to find the steady state (the sum of squared residuals of the static equations is 9.0000). Either "
                "the model doesn't have a steady state, there are an infinity of steady states, or the guess values are too far "
                "from the solution"),                                                    # steady.m: print_info
-    ("o.mod", "Blanchard & Kahn conditions are not satisfied: indeterminacy."),            # osr/run.m: print_info at the start
     ("calib_bk.mod", "Blanchard & Kahn conditions are not satisfied: indeterminacy."),     # DsgeSmoother.m: print_info
     (None, None),
 ])
@@ -296,3 +295,37 @@ def test_posterior_draw_qz_retry_fails_again(tmp_path, capsys):
     assert ("prior_posterior_statistics: One of the draws failed with the error:\n"
             "Blanchard & Kahn conditions are not satisfied: indeterminacy.\n"
             "prior_posterior_statistics: This should not happen. Please contact the developers.\n") in out
+
+
+def test_osr_initial_evaluation(tmp_path, capsys):
+    """o.mod: the model is indeterminate at the initial phi. osr/run.m's "if info~=0" never holds for osr.objective's info
+    vector (info(3) = 0): Dynare 7.2 (Octave 8.4) prints "OSR: Initial value of the objective function: 1e+08", runs csminwel on
+    the penalised objective and stops in the final stoch_simul (replicate_dynare_bugs).  Corrected (osr-initial-check-vector-info):
+    print_info stops at the initial evaluation."""
+    import shutil
+    import warnings
+    import pydyn
+    for f in (DATA / "cmds").iterdir():
+        shutil.copy(f, tmp_path)
+    msg = "Blanchard & Kahn conditions are not satisfied: indeterminacy."
+    with pytest.warns(pydyn.DynareBugWarning, match="osr-initial-check-vector-info"):
+        with pytest.raises(pydyn.results.ResultsError) as e:
+            pydyn.dynare(tmp_path / "o.mod")
+    assert e.value.matlab_message == msg and str(e.value).startswith("osr: ")
+    assert "OSR: Initial value" not in capsys.readouterr().out
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(pydyn.results.ResultsError) as e:
+            pydyn.dynare(tmp_path / "o.mod", replicate_dynare_bugs=True)
+    assert e.value.matlab_message == msg and str(e.value).startswith("stoch_simul: ")
+    assert "\nOSR: Initial value of the objective function: 1e+08 \n" in capsys.readouterr().out
+    from pydyn import optimal_policy as op
+    m = pydyn.Model(pydyn.run_preprocessor(tmp_path / "o.mod"))
+    m._replicate_dynare_bugs = True
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = op.osr(m)
+    # Octave: "f at the beginning of new iteration, 100000001.3828437328", then "smallest step still improving too slow,
+    # reversed gradient"; the parameter stays at 0.5
+    assert abs(r.objective_function - 100000001.3828437328) < 1e-6 and r.x.tolist() == [0.5]
+    assert r.message == "smallest step still improving too slow, reversed gradient"
