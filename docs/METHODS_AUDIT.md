@@ -264,7 +264,7 @@ Dynare: `dynare_minimize_objective.m`. pydyn: `Estimation.mode` (`estimation.py`
 | 138 | Octave `fsolve` (`solve_algo=0`) | fsolve.m | `pydyn/fsolve.py` port, reached through `stack_solve_algo=7`, not through `steady` (row 1) (code) | EXACT where reached | 1 | | row 1 |
 | 139 | `fminsearch`, `fminunc`, `fmincon` | Octave / optim 1.6.2 | ports (rows 79, 81, 85) | EXACT | 1 | | none |
 | 140 | `fsolve` called by MATLAB code of the .mod file, steady-state files and helpers (interpreter) | Octave fsolve.m | `matlab._fsolve` (interpreter and `rt.multi('fsolve', ...)` of compiled helpers) runs `pydyn/fsolve.py`: `optimset` names TolX, TolFun, MaxIter, MaxFunEvals, Jacobian ('on': the function's second output, interpreter only), FinDiffType, TypicalX, AutoScaling, FunValCheck; outputs `[x, fval, info, output, fjac]`. Non-square systems, `Updating`/`ComplexEqn` on, `OutputFcn`, the MATLAB option names (`FunctionTolerance`...) and complex values are refused (test against Octave 8.4) | EXACT / REFUSED | 1 | `bgp/solow-1/solow`=match; `conditional_variance_decomposition/example3`=match | Done on `methods-fixes-1`. |
-| 141 | `fzero` called by MATLAB code (interpreter) | Octave fzero.m (Alefeld-Potra-Shi) | `matlab._fzero` → `scipy.optimize.brentq` (code) | SUBST | 1 | no coverage | port fzero.m (M) NOT DECIDED (left as is). |
+| 141 | `fzero` called by MATLAB code (interpreter and compiled helpers) | Octave fzero.m (Alefeld-Potra-Shi) | `matlab._fzero` runs `pydyn/fzero.py`, a statement-by-statement port of Octave 8.4's `fzero.m`, for the interpreter and `rt.multi('fzero', ...)`: the bracketing search from a scalar start, two-point and longer `x0`, `[x, fval, info, output]` with the flags 1, 0, -1, -5, options `TolX`, `MaxIter`, `MaxFunEvals`, `FunValCheck`, `OutputFcn` (a handle) as `optimget` reads them (exact names; `optimset` completes prefixes in any case), `Display` accepted and nothing printed (the interpreter prints no `disp`/`printf`); refused: a non-scalar function value without `FunValCheck`, a complex or undefined value the interpreter cannot represent (test) | EXACT | 1 | `tests/test_fzero.py`: 31 calls against Octave 8.4, bit for bit, evaluation counts and final bracket equal; no sweep file calls `fzero` from MATLAB code | Done on `ports-fzero-mc6-tarb`. `priors.octave_fzero` is the same port. |
 | 142 | `csolve` called by MATLAB code | Dynare csolve.m | `pydyn/csolve.py` with the interpreter's randn stream (code) | EXACT | 1 | | none |
 | 143 | other numerical toolbox calls in MATLAB code (`interp1`, `quadgk`, `integral`, `lsqnonlin`, `gamrnd`, ...) | | not provided by the interpreter: unknown functions and the random generators of row 126 stop with `Unsupported` (code) | REFUSED | 3 | | none |
 
@@ -350,8 +350,9 @@ Each entry gives the row, what happens, the fix and its size (S under a day, M o
    - Fix: a once-per-run warning and doc note if approved (S). See Q2.
 10. **Octave's unseeded `randg`/`rande` without a recording (row 126): EQUIV-U.**
     - Fix: warn (S). See Q5.
-11. **`fzero` from MATLAB code (row 141): SUBST (Brent instead of Octave's fzero.m).**
+11. **`fzero` from MATLAB code (row 141): was SUBST (Brent instead of Octave's fzero.m).**
     - Fix: port fzero.m (M).
+    - Status: done on `ports-fzero-mc6-tarb` (`pydyn/fzero.py`; EXACT).
 12. **`model(block)` with a complex block value (row 31): SUBST (warned).** The stacked Newton re-solves the model.
     - Fix: refuse, or approve (Q8) (S).
 13. **`analytic_derivation_mode=-2`, or a model the Hessian port does not cover (row 98): SUBST (warned).**

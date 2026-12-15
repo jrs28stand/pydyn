@@ -26,8 +26,8 @@ arrays and scalar structs; operators with MATLAB precedence and associativity; i
 assignment (1-based, ``end``, ``:``, logical masks, growth on assignment, deletion with ``[]``);
 ``if/for/while/switch/try``,
 ``break/continue/return``; anonymous functions and handles; function files and scripts that sit next
-to the ``.mod`` file; ``eval`` of a string the interpreter itself can compute; ``fzero``, ``fsolve``
-and ``csolve`` mapped to scipy; the Dynare interface (``M_.params``, ``M_.Sigma_e``, ``M_.*_names``,
+to the ``.mod`` file; ``eval`` of a string the interpreter itself can compute; ``fzero`` and ``fsolve`` (ports of
+Octave 8.4's fzero.m and fsolve.m) and ``csolve``; the Dynare interface (``M_.params``, ``M_.Sigma_e``, ``M_.*_names``,
 ``set_param_value``, ``get_param_by_name``, ``set_shock_stderr_value``, ``varlist_indices`` (a port of
 Dynare 7.2 matlab/varlist_indices.m, GPL-3.0-or-later), ``options_.x = ...``), and reads and writes
 of ``oo_.steady_state`` / ``oo_.exo_steady_state`` (a steady state computed numerically is pydyn's
@@ -4737,9 +4737,32 @@ def _options(a):
     raise MatlabError("solver options must be a struct created by optimset or optimoptions")
 
 
+#: ``__all_opts__ ()`` of Octave 8.4: the option names ``optimset`` and ``optimget`` know
+_ALL_OPTS = ("AutoScaling", "ComplexEqn", "Display", "FinDiffType", "FunValCheck", "GradObj", "Jacobian", "MaxFunEvals", "MaxIter",
+             "OutputFcn", "TolFun", "TolX", "TypicalX", "Updating")
+
+
+def _opt_key(key):
+    """``optimset``'s case-insensitive prefix match of an option name: the full name if exactly one matches, else as given
+    (Octave warns, and keeps the name, for an unknown or ambiguous one)."""
+    hits = [n for n in _ALL_OPTS if n.lower().startswith(key.lower())]
+    return hits[0] if len(hits) == 1 and key else key
+
+
 @bi("optimset", "optimoptions")
 def _optimset(I, a, nout):
     s = Struct()
+    if len(a) == 1 and a[0] == "fzero":
+        # optimset ('fzero') is fzero ('defaults')
+        return Struct([("Display", "notify"), ("FunValCheck", "off"), ("MaxFunEvals", _F(math.inf)), ("MaxIter", _F(math.inf)),
+                       ("OutputFcn", np.zeros((0, 0))), ("TolX", _F(float(np.finfo(float).eps)))])
+    if len(a) == 2 and isinstance(a[0], Struct) and isinstance(a[1], Struct):
+        # optimset (old, new): the non-empty fields of new replace those of old
+        s.update(a[0])
+        for k, v in a[1].items():
+            if not (is_num(v) and arr(v).size == 0):
+                s[_opt_key(k)] = v
+        return s
     if a and isinstance(a[0], Struct):
         s.update(a[0])
         a = a[1:]
@@ -4748,7 +4771,7 @@ def _optimset(I, a, nout):
     if len(a) % 2:
         raise MatlabError("optimset: arguments must be name/value pairs")
     for k, v in zip(a[::2], a[1::2]):
-        s[_str(k, "optimset")] = v
+        s[_opt_key(_str(k, "optimset"))] = v
     return s
 
 
@@ -4774,77 +4797,90 @@ def _callable(I, f):
     raise MatlabError("a function handle or function name is required")
 
 
+def _optget(o, name, default=None):
+    """``optimget (options, name, default)`` for the full option names: the field of exactly that name, unless empty."""
+    v = o.get(name)
+    if v is None or (is_num(v) and arr(v).size == 0) or (isinstance(v, str) and v == ""):
+        return default
+    return v
+
+
 @bi("fzero")
 def _fzero(I, a, nout):
+    """``[x, fval, info, output] = fzero (fcn, x0, options)`` of Octave 8.4: :func:`pydyn.fzero.fzero`, the port of its
+    ``fzero.m`` (Alefeld, Potra and Shi), so the bracketing search from a scalar start, the iterates, ``info`` and the counts
+    are Octave's.  Options: ``TolX``, ``MaxIter``, ``MaxFunEvals``, ``FunValCheck``, ``OutputFcn`` (a function handle, called as
+    ``outfcn (x, optv, "iter")``) as Octave reads them (``optimset`` names, exact case); ``Display`` is accepted and nothing is
+    printed (the interpreter prints nothing of ``disp``/``printf`` either).  Refused, not approximated: a function value that
+    is not a scalar (without ``FunValCheck``, Octave compares whole vectors) and a complex or undefined value that the
+    interpreter cannot represent."""
+    from .fzero import fzero, FzeroError
     _nargs(a, 2, 3, "fzero")
     f = _callable(I, a[0])
-    opts = _options(a[2] if len(a) > 2 else None)
-    tolx = _opt_num(opts, "TolX")
+    o = a[2] if len(a) > 2 else Struct()
+    if not isinstance(o, Struct):
+        raise MatlabError("Invalid call to optimget", "Octave:invalid-fun-call")
+
+    def num(name, default):
+        v = _optget(o, name, default)
+        if not is_num(v) or arr(v).size != 1:
+            raise Unsupported(f"fzero: option {name} that is not a numeric scalar")
+        return float(scalar(v))
+
+    tolx = num("TolX", float(np.finfo(float).eps))
+    maxiter = num("MaxIter", math.inf)
+    maxfev = num("MaxFunEvals", math.inf)
+    funvalchk = str(_optget(o, "FunValCheck", "off")).lower() == "on" if isinstance(_optget(o, "FunValCheck", "off"), str) else False
+    disp = _optget(o, "Display", "notify")
+    displev = {"iter": 1, "final": 2, "notify": 3}.get(disp, 0) if isinstance(disp, str) else 0
+    outfcn = _optget(o, "OutputFcn")
+    if outfcn is not None:
+        if not isinstance(outfcn, Handle) and not callable(outfcn):
+            raise Unsupported("fzero: OutputFcn that is not a function handle")
+        of = _callable(I, outfcn)
+
+        def outfcn(x, optv, what, of=of):
+            s = Struct([("funccount", _F(optv["funccount"])), ("fval", _F(optv["fval"])), ("iteration", _F(optv["iteration"]))])
+            return truth(of(_F(x), s, what))
 
     def F(x):
         try:
             v = f(_F(x))
-            v = scalar(v, "fzero: function value")
-        except FloatingPointError:
-            return np.nan                        # translated code: complex or indeterminate value
-        except Unsupported as exc:
-            if exc.kind != "complex":
+        except (FloatingPointError, Unsupported) as exc:
+            if isinstance(exc, Unsupported) and exc.kind != "complex":
                 raise
-            return np.nan                        # MATLAB's fzero stops on complex values as it does on NaN
-        return float(v)
+            raise Unsupported("fzero: a complex or undefined value of the function (not representable here)") from None
+        if not is_num(v):
+            raise MatlabError("fzero: the function must return a number")
+        v = arrn(v)
+        if np.iscomplexobj(v):
+            if funvalchk:
+                raise MatlabError("fzero: non-real value encountered", "Octave:fzero:notreal")
+            raise Unsupported("fzero: a complex value of the function")
+        if funvalchk:
+            if v.size == 0:
+                raise MatlabError("index (_,1): out of bound; value 1 out of bound 0", "Octave:index-out-of-bounds")
+            r = float(v.ravel(order="F")[0])
+            if r != r:
+                raise MatlabError("fzero: NaN value encountered", "Octave:fzero:isnan")
+            return r
+        if v.size != 1:
+            raise Unsupported("fzero: a function value that is not a scalar (Octave's fzero.m compares the whole vector)")
+        return float(v.ravel()[0])
 
-    def fail(flag):
-        return [_F(np.nan), _F(np.nan), _F(flag), Struct()][:max(nout, 1)] if nout > 1 else _F(np.nan)
-
-    x0 = farr(a[1]).ravel()
-    if x0.size == 2:
-        lo, hi = float(x0[0]), float(x0[1])
-        flo, fhi = F(lo), F(hi)
-        if not (np.isfinite(flo) and np.isfinite(fhi)):
-            raise MatlabError("fzero: function values at the interval endpoints must be finite and real")
-        if flo == 0 or fhi == 0:
-            x = lo if flo == 0 else hi
-            return [_F(x), _F(0.0), _F(1), Struct()][:max(nout, 1)] if nout > 1 else _F(x)
-        if (flo > 0) == (fhi > 0):
-            raise MatlabError("fzero: the function values at the interval endpoints must differ in sign")
-    elif x0.size == 1:
-        x = float(x0[0])
-        fx = F(x)
-        if not np.isfinite(fx):
-            raise MatlabError("fzero: function value at starting guess must be finite and real")
-        if fx == 0:
-            return [_F(x), _F(0.0), _F(1), Struct()][:max(nout, 1)] if nout > 1 else _F(x)
-        # MATLAB's search for an interval with a sign change around x0
-        dx = x / 50 if x != 0 else 1 / 50
-        lo = hi = x
-        flo = fhi = fx
-        while (flo > 0) == (fhi > 0):
-            dx *= math.sqrt(2)
-            lo = x - dx
-            flo = F(lo)
-            if not np.isfinite(flo) or not np.isfinite(lo):
-                return fail(-3 if flo != flo or math.isinf(flo) else -6)
-            if (flo > 0) != (fhi > 0):
-                break
-            hi = x + dx
-            fhi = F(hi)
-            if not np.isfinite(fhi) or not np.isfinite(hi):
-                return fail(-3)
-    else:
-        raise MatlabError("fzero: second argument must be a scalar or a two-element vector")
-
-    def G(x):
-        v = F(x)
-        if v != v:
-            raise _SolverNaN
-        return v
+    x0 = farr(a[1])
+    if x0.size == 0:
+        raise MatlabError(f"x0(1): out of bound 0 (dimensions are {x0.shape[0]}x{x0.shape[1]})", "Octave:index-out-of-bounds")
+    x0 = x0.ravel(order="F")
     try:
-        x = optimize.brentq(G, lo, hi, xtol=tolx if tolx else 4e-16 * max(abs(lo), abs(hi), 1e-300), rtol=8.9e-16, maxiter=1000)
-    except _SolverNaN:
-        return fail(-3)
-    except (RuntimeError, ValueError):
-        return fail(-5)
-    return [_F(x), _F(F(x)), _F(1), Struct()][:max(nout, 1)] if nout > 1 else _F(x)
+        x, fval, info, output = fzero(F, [float(v) for v in x0[:2]] if x0.size else [], tolx=tolx, maxiter=maxiter,
+                                      maxfev=maxfev, outfcn=outfcn, displev=displev)
+    except FzeroError as exc:
+        raise MatlabError(str(exc), exc.identifier) from None
+    out = Struct([("iterations", _F(output["iterations"])), ("funcCount", _F(output["funcCount"])),
+                  ("algorithm", output["algorithm"]), ("bracketx", np.array([output["bracketx"]], float)),
+                  ("brackety", np.array([output["brackety"]], float))])
+    return [_F(x), _F(fval), _F(info), out][:max(nout, 1)] if nout > 1 else _F(x)
 
 
 def _vector_fun(I, fh, shape, extra=(), finite=True):
