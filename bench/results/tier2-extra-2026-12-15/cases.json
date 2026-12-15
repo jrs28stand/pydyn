@@ -1,0 +1,35 @@
+[
+ {
+  "id": "sw2007",
+  "title": "Smets-Wouters 2007, fmincon (-DParallel=false)",
+  "src": "/home/claude/dl/src72/tests/estimation/pct",
+  "mod": "SW_2007_fmincon_parallel.mod",
+  "args": "['-DParallel=false']",
+  "engines": "['octave', 'pydyn', 'pydyn-octave']"
+ },
+ {
+  "id": "sw2007_parallel",
+  "title": "Smets-Wouters 2007, fmincon with UseParallel (-DParallel=true), pydyn only",
+  "src": "/home/claude/dl/src72/tests/estimation/pct",
+  "mod": "SW_2007_fmincon_parallel.mod",
+  "args": "['-DParallel=true']",
+  "pydyn_kw": "{'parallel_workers': 2}",
+  "engines": "['pydyn', 'pydyn-octave']"
+ },
+ {
+  "id": "fs2000_ad_on",
+  "title": "fs2000 posterior mode, csminwel, with analytic_derivation",
+  "src": "/home/claude/pydyn/bench/cases/tier2_extra",
+  "mod": "fs2000_ad_on.mod",
+  "args": "[]",
+  "engines": "['octave', 'pydyn', 'pydyn-octave']"
+ },
+ {
+  "id": "fs2000_ad_off",
+  "title": "fs2000 posterior mode, csminwel, without analytic_derivation",
+  "src": "/home/claude/pydyn/bench/cases/tier2_extra",
+  "mod": "fs2000_ad_off.mod",
+  "args": "[]",
+  "engines": "['octave', 'pydyn', 'pydyn-octave']"
+ }
+]

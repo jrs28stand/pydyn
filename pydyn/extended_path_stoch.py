@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import os
 
+import warnings
+
 import numpy as np
 from scipy import sparse
 
@@ -109,6 +111,14 @@ def gauss_hermite(n):
     return nodes, weights
 
 
+STROUD_ONE_SHOCK_WARNING = ("Stroud-Cubature-5 is not defined for a single shock, falling back to Gaussian quadrature with "
+                            "3 nodes.")
+
+
+class StroudOneShockWarning(UserWarning):
+    """setup_integration_nodes.m's warning for Stroud-Cubature-5 with a single shock (raised at every call)."""
+
+
 def integration_nodes(algorithm, nodes_per_shock, Omega):
     """setup_integration_nodes.m: ``(nodes (nnodes x n), weights (nnodes,))`` for the shocks with a positive variance;
     ``Omega`` is the upper Cholesky factor of their covariance matrix."""
@@ -132,7 +142,9 @@ def integration_nodes(algorithm, nodes_per_shock, Omega):
         return (Omega.T @ nodes0).T, weights0 / weights0.sum()
     if algorithm == "Stroud-Cubature-5":
         if n == 1:
-            # setup_integration_nodes.m: not defined for a single shock, Gaussian quadrature with 3 nodes
+            # setup_integration_nodes.m: not defined for a single shock, Gaussian quadrature with 3 nodes (the weights are not
+            # renormalised); Octave prints the warning at every call of the function, i.e. once per extended_path statement
+            warnings.warn_explicit(STROUD_ONE_SHOCK_WARNING, StroudOneShockWarning, __file__, 0, module=__name__, registry=None)
             nodes0, weights0 = gauss_hermite(3)
             return nodes0[:, None] @ Omega, weights0
         nodes0, weights0 = stroud_cubature(n, 5)

@@ -445,6 +445,14 @@ def _libm_elem(x, npf, mf):
         return npf(x)
     with np.errstate(all="ignore"):
         out = npf(x)
+    from . import _ckernel
+    r = _ckernel.libm_array(getattr(mf, "__name__", ""), x) if out.flags.c_contiguous and out.shape == x.shape else None
+    if r is not None:                       # the compiled loop: the C function's value for every element math does not raise on
+        kout, nbad = r
+        ko, of, xs = kout.reshape(-1), out.reshape(-1), x.reshape(-1)
+        good = ~((np.isnan(ko) & ~np.isnan(xs)) | (np.isinf(ko) & np.isfinite(xs))) if nbad else slice(None)
+        of[good] = ko[good]
+        return out
     of = out.reshape(-1)
     for i, v in enumerate(x.reshape(-1).tolist()):
         try:

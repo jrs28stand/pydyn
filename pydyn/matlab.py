@@ -2620,6 +2620,15 @@ def _libm(npf, mf):
         x = np.asarray(x)
         if x.dtype != np.float64 or x.size == 0:
             return npf(x)
+        from . import _ckernel
+        r = _ckernel.libm_array(name, x)
+        if r is not None:                 # the compiled loop of the same C function; numpy (and its warnings) for the elements math raises on
+            out, nbad = r
+            if nbad:
+                o, xs = out.reshape(-1), x.reshape(-1)
+                for i in np.flatnonzero((np.isnan(o) & ~np.isnan(xs)) | (np.isinf(o) & np.isfinite(xs))).tolist():
+                    o[i] = npf(np.float64(xs[i]))
+            return out
         out = np.empty(x.shape)
         flat, o = x.reshape(-1), out.reshape(-1)
         for i, v in enumerate(flat.tolist()):
@@ -2628,6 +2637,7 @@ def _libm(npf, mf):
             except (ValueError, OverflowError):
                 o[i] = npf(np.float64(v))
         return out
+    name = getattr(mf, "__name__", "")
     return f
 
 
