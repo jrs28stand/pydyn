@@ -329,6 +329,8 @@ def opt4nls(varargin):
         i += 2
         if i >= len(varargin):
             break
+    from .estimation import refuse_use_parallel
+    refuse_use_parallel(opt, "pac.estimate.nls", PacEstimateUnsupported)
     return noprint, opt
 
 

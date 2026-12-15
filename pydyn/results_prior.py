@@ -436,6 +436,11 @@ class PriorMixin:
         from .results_post import _dynare_parameter_name
         from .smoother import prior_mode
         R = _R()
+        from .estimation import refuse_use_parallel, EstimationError
+        try:
+            refuse_use_parallel(self.opt("optim_opt", "") or "", "prior optimize (maximize_prior_density)")
+        except EstimationError as exc:
+            raise R.ResultsError(str(exc)) from None
         mc = self.opt("mode_compute", 5)
         mc = 5 if mc is None or isinstance(mc, (list, str)) else int(float(mc))
         if mc not in (4, 5):

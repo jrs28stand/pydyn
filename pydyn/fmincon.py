@@ -114,7 +114,8 @@ class _Dfdp:
     """``private/__dfdp__.m`` for a scalar function (one row of the Jacobian), without the parallel branches (the options
     ``parallel_local`` / ``parallel_net`` are not exposed by Dynare)."""
 
-    def __init__(self, diffp, typical_x, onesided, lbound, ubound):
+    def __init__(self, diffp, typical_x, onesided, lbound, ubound, batch=None):
+        self.batch = batch                # ``batch(points) -> values``: all the evaluations of one gradient at once, in order
         self.diffp = np.where(np.isnan(diffp), 0.001, diffp)
         self.typical_x = np.where(np.isnan(typical_x), 0.0001, np.abs(typical_x))
         self.onesided = np.asarray(onesided, bool)
@@ -124,8 +125,6 @@ class _Dfdp:
     def __call__(self, func, p, fixed, f=None):
         p = np.asarray(p, float).ravel()
         n = p.size
-        if f is None:
-            f = float(np.asarray(func(p)).ravel()[0])
         diffp, TypicalX, lbound, ubound = self.diffp, self.typical_x, self.lbound, self.ubound
         diff_onesided = self.onesided
         prt = np.zeros(n)
@@ -163,17 +162,36 @@ class _Dfdp:
         p2[idxnvd] = np.maximum(p[idxnvd] - absdel[idxnvd], lbound[idxnvd])
         del_[idxs] = p1[idxs] - p[idxs]
         del_[idxd] = p1[idxd] - p2[idxd]
+        # the points of the whole gradient first (in the order the serial loop evaluates them), then their values: the values may
+        # be obtained in any way (one by one, or all at once by worker processes), the arithmetic below is the same
+        points = [] if f is not None else [p.copy()]
         for j in range(n):
             if not fixed[j]:
                 ps = p.copy()
                 ps[j] = p1[j]
+                points.append(ps)
+                if not idxs[j]:
+                    ps = p.copy()
+                    ps[j] = p2[j]
+                    points.append(ps)
+        if self.batch is not None:
+            vals = [float(v) for v in self.batch(points)]
+        else:
+            vals = [float(np.asarray(func(q)).ravel()[0]) for q in points]
+        k = 0
+        if f is None:
+            f = vals[0]
+            k = 1
+        for j in range(n):
+            if not fixed[j]:
                 if idxs[j]:
-                    tp1 = float(np.asarray(func(ps)).ravel()[0])
+                    tp1 = vals[k]
+                    k += 1
                     prt[j] = (tp1 - f) / del_[j]
                 else:
-                    tp1 = float(np.asarray(func(ps)).ravel()[0])
-                    ps[j] = p2[j]
-                    tp2 = float(np.asarray(func(ps)).ravel()[0])
+                    tp1 = vals[k]
+                    tp2 = vals[k + 1]
+                    k += 2
                     prt[j] = (tp1 - tp2) / del_[j]
         return prt
 
@@ -1019,14 +1037,15 @@ _HONOURED = {"algorithm", "display", "findiffrelstep", "findifftype", "maxiter",
              "maxfunevals"}
 
 
-def fmincon(fun, x0, lb=None, ub=None, options=None, grad=None):
+def fmincon(fun, x0, lb=None, ub=None, options=None, grad=None, batch=None):
     """``[p, objf, cvg, outp] = fmincon (fun, x0, [], [], [], [], lb, ub, [], options)`` of the optim package 1.6.2 (bounds
     only).  ``options`` is the ``optimset`` structure as a dict (case-insensitive keys): ``Algorithm`` (``"lm_feasible"``,
     the default; ``"active-set"`` selects ``octave_sqp``; ``"interior-point"``, ``"sqp"``, ``"sqp-legacy"`` map to
     ``lm_feasible`` as in ``fmincon.m``), ``TolFun`` (default 1e-6), ``MaxIter``, ``FinDiffType``, ``FinDiffRelStep``,
     ``TypicalX``, ``GradObj`` (``"on"`` needs ``grad``, the gradient function), ``Display`` (``"iter"`` prints nothing here),
     ``TolX`` and ``MaxFunEvals`` (read by ``fmincon`` but not used by either backend, as in Octave).  Other options are
-    refused.  Returns ``(p, objf, cvg, outp)`` with ``outp`` a ``SimpleNamespace`` (``niter``, ``nobjf``, ...)."""
+    refused.  ``batch(points)``, if given, returns ``[float(fun(q)) for q in points]`` for the points of one finite-difference
+    gradient (the same values, however they are computed: ``UseParallel``); ``fun`` is then not called for them.  Returns ``(p, objf, cvg, outp)`` with ``outp`` a ``SimpleNamespace`` (``niter``, ``nobjf``, ...)."""
     opts = {str(k).lower(): v for k, v in (options or {}).items()}
     bad = sorted(set(opts) - _HONOURED)
     if bad:
@@ -1089,7 +1108,7 @@ def fmincon(fun, x0, lb=None, ub=None, options=None, grad=None):
     eq_idx = np.zeros(vc.size, bool)
     # __jacobian_constants__ hands "lbound"/"ubound" (the real bounds) to __dfdp__ for both backends; fmincon.m's jac_lbound
     # (which is -Inf for octave_sqp) is never read
-    dfdp = _Dfdp(diffp, typical, onesided, lbound, ubound)
+    dfdp = _Dfdp(diffp, typical, onesided, lbound, ubound, batch)
     nobjf = [0]
 
     def fobj(p):

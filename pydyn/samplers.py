@@ -1453,6 +1453,8 @@ def _tarb_optimizer(est, opts):
         raise NotImplementedError(f"TaRB with mode_compute={mc}: only 4 (csminwel, Dynare's default for TaRB) is "
                                   "available for the block mode search")
     opt = _parse_optim(opts.get("optim_opt") or est.options["optim"])
+    from .estimation import refuse_use_parallel
+    refuse_use_parallel(opt, "posterior_sampler (tailored_random_block_metropolis_hastings, block optimisation)", SamplerError)
     H0 = opt.get("InitialInverseHessian")
     crit = float(opt.get("TolFun", 1e-7))
     nit = int(opt.get("MaxIter", 1000))
