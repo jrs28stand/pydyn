@@ -129,6 +129,8 @@ def _resolve_options(model, user, extra_statements=()):
     for st in getattr(model, "statements", []):
         if "noprint" in (st.get("options") or {}):
             opts["noprint"] = bool(st["options"]["noprint"])
+    # in a pydyn.dynare run, both as options_ holds them now (a later statement of the file must not change them)
+    opts.update(getattr(model, "_smoother_singularity", None) or {})
     from . import options as _opt
     dropped = sorted(set(from_file) - set(_DEFAULTS) - _opt.COSMETIC - _ESTIMATION_ONLY)
     if dropped:

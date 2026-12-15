@@ -10,6 +10,7 @@ unit roots, missing observations, diffuse filter).
 import functools
 import os
 import shutil
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -401,3 +402,28 @@ def test_stochastic_singularity_stops_the_smoother_as_in_dynare(variant, tmp_pat
     close(res.SmoothedVariables["x"], r[f"v{variant}_x"], rtol=1e-12, atol=1e-14)
     close(res.UpdatedVariables["x"], r[f"v{variant}_x_upd"], rtol=1e-12, atol=1e-14)
     close(res.SmoothedShocks["e"], r[f"v{variant}_e"], rtol=1e-12, atol=1e-14)
+
+
+@pytest.mark.parametrize("tail,fails", [
+    ("calib_smoother(datafile=smo_sing_data);\ncalib_smoother(datafile=smo_sing_data, use_univariate_smoother_if_singularity_is_detected);", True),
+    ("calib_smoother(datafile=smo_sing_data, use_univariate_smoother_if_singularity_is_detected);\ncalib_smoother(datafile=smo_sing_data);", False),
+    ("calib_smoother(datafile=smo_sing_data);\nstoch_simul(order=1, irf=0, noprint, nomoments);", True),
+    ("calib_smoother(datafile=smo_sing_data, kalman_algo=3);", True),
+    ("calib_smoother(datafile=smo_sing_data, kalman_algo=3, use_univariate_smoother_if_singularity_is_detected);", False),
+])
+def test_stochastic_singularity_switch_reads_options_when_the_smoother_runs(tail, fails, tmp_path):
+    """In a pydyn.dynare run DsgeSmoother.m sees options_.use_univariate_smoother_if_singularity_is_detected and options_.noprint
+    as they are when it runs: a later statement that sets them does not change an earlier smoother, and a value set by an
+    earlier statement stays (options_).  Each case checked against Dynare 7.2 under Octave 8.4 (15 Dec 2026)."""
+    shutil.copy(REF / "smo_sing_data.m", tmp_path)
+    text = (REF / "smo_sing.mod").read_text()
+    text = text[:text.index("@#if VARIANT == 3")] + tail + "\n"
+    (tmp_path / "s.mod").write_text(text)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        if fails:
+            with pytest.raises(pydyn.results.ResultsError, match="F is singular in stationary period"):
+                pydyn.dynare(tmp_path / "s.mod")
+        else:
+            r = pydyn.dynare(tmp_path / "s.mod")
+            assert np.all(np.isfinite(np.ravel(r.oo_["SmoothedShocks"]["e"])))

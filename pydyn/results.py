@@ -703,6 +703,9 @@ class _Core(CommandsMixin):
         self._pull_options()
         m._dynare_solve_algo = int(self.opt("solve_algo", 4))
         m._dynare_stream = self.rng                 # dynare_solve.m's random initial guesses come from the run's Octave stream
+        # DsgeSmoother.m reads options_.use_univariate_smoother_if_singularity_is_detected and options_.noprint (print_info) as they
+        # stand when the smoother runs, not as the statements of the whole file would leave them (pydyn.smoother._resolve_options)
+        m._smoother_singularity = {k: bool(self.opt_flag(k)) for k in ("use_univariate_smoother_if_singularity_is_detected", "noprint")}
 
     def _pull_steady(self):
         """oo_.steady_state / oo_.exo_steady_state into the model's initval (guess) and its record of oo_."""
