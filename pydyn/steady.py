@@ -1812,7 +1812,7 @@ def _newton_solve(fun, x, tolf, maxit):
 
 
 def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=True, stream=None, replicate_dynare_bugs=False,
-                 run=None, fsolve_options=None):
+                 run=None, fsolve_options=None, jacobian_flag=True):
     """matlab/optimization/dynare_solve.m for ``solve_algo`` 1 and 12 (solve1.m: Newton with a line search), 4 (Dulmage-Mendelsohn blocks, then the
     whole system, with trust_region.m), 9 (trust_region.m on the whole system), 13 and 14 (the
     block_trust_region MEX, with and without the block decomposition). ``fun(x)`` returns the
@@ -1823,7 +1823,12 @@ def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=
     _random_starts; pydyn's draws are not Dynare's unless ``stream`` is given). solve_algo 4 uses the exact blocks and block
     order of Octave's dmperm (see dmperm), including Dynare's handling of the non-square blocks of a
     structurally singular Jacobian. solve_algo 13 solves such a Jacobian without the block
-    decomposition."""
+    decomposition.
+
+    ``jacobian_flag=False`` (options_.jacobian_flag as dyn_ramsey_static sets it): ``fun.residuals`` (required) is the residual function;
+    solve_algo 0 and 3 then use fsolve's finite-difference Jacobian and csolve's numerical gradient, as Dynare does; for the
+    other algorithms ``fun(x)`` must return Dynare's forward-difference Jacobian (``max(|x|, gstep)*eps^(1/3)``), which is the
+    one that solve1, trust_region and newton_solve compute themselves."""
     x = np.array(x, float)
     n = len(x)
     with np.errstate(all="ignore"):
@@ -1889,8 +1894,11 @@ def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=
             res_only = getattr(fun, "residuals", None) or (lambda y: fun(y)[0])
             # options4fsolve: MaxFunEvals 50000, MaxIter maxit, TolFun tolf, TolX tolx, Jacobian on; options_.fsolve_options comes
             # last, "so that the user can override Dynare"
-            kw = fsolve_kwargs(fsolve_options, dict(max_iter=maxit, max_fun_evals=50000, tol_fun=tolf, tol_x=tolx, jacobian=True),
-                               "fsolve_options")
+            kw = fsolve_kwargs(fsolve_options, dict(max_iter=maxit, max_fun_evals=50000, tol_fun=tolf, tol_x=tolx,
+                                                    jacobian=bool(jacobian_flag)), "fsolve_options")
+            if kw["jacobian"] and not jacobian_flag:
+                raise NotImplementedError("fsolve_options asks for Jacobian='on' but the residual function has no Jacobian "
+                                          "(Dynare's fsolve would fail on it)")
             x, fv, code, _, _ = fsolve(lambda y, jac: fun(y) if jac else res_only(y), x, **kw)
             try:
                 fun.fsolve_fvec = fv                 # dynare_solve.m returns fsolve's fval: no further evaluation
@@ -1907,7 +1915,7 @@ def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=
             from .csolve import csolve
             res_only = getattr(fun, "residuals", None) or (lambda y: fun(y)[0])
             rnd = None if stream is None else (lambda k: stream.randn((k, 1)).ravel())
-            x, rc = csolve(res_only, x, fun, tolf, maxit, randn=rnd)
+            x, rc = csolve(res_only, x, fun if jacobian_flag else None, tolf, maxit, randn=rnd)
             return np.array(x, float), rc != 0, restarted
         if solve_algo in (13, 14):
             blocks = _dm_blocks(fjac) if solve_algo == 13 else None

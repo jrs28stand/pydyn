@@ -458,18 +458,23 @@ def ramsey_steady_state(model, params=None, guess=None, x=None, tol=None, tolx=N
 
 
 def _dynare_solve_nojac(fun, z0, tol, tolx, maxit, solve_algo, dynare_solve, ported, model=None):
-    """dynare_solve.m with options_.jacobian_flag = false (as dyn_ramsey_static sets it)."""
-    if solve_algo not in (4, 9):
-        if solve_algo in (13, 14):
-            raise OptimalPolicyError("DYNARE_SOLVE: option solve_algo=13 needs computed Jacobian")
-        raise NotImplementedError(f"Ramsey steady state with solve_algo={solve_algo}: pydyn has ported "
-                                  "solve_algo 4 and 9 for this case")
+    """dynare_solve.m with options_.jacobian_flag = false (as dyn_ramsey_static sets it), for every solve_algo that dynare_solve
+    implements except 13 and 14, which Dynare itself refuses without a Jacobian."""
+    from .steady import DYNARE_SOLVE_ALGOS, _fsolve_options, check_dynare_solve_algo
+    if solve_algo in (13, 14):
+        raise OptimalPolicyError(f"DYNARE_SOLVE: option solve_algo={solve_algo} needs computed Jacobian")
+    try:
+        check_dynare_solve_algo(solve_algo, "Ramsey steady state")
+    except ValueError as exc:
+        raise OptimalPolicyError(str(exc)) from None
 
     def fj(z):
         f0 = fun(z)
         return f0, _numjac(fun, np.asarray(z, float), f0)
+    fj.residuals = fun
     z, err, _ = dynare_solve(fj, z0, tol, tolx, maxit, solve_algo,
-                             replicate_dynare_bugs=bool(getattr(model, "_replicate_dynare_bugs", False)), run=model)
+                             replicate_dynare_bugs=bool(getattr(model, "_replicate_dynare_bugs", False)), run=model,
+                             fsolve_options=None if model is None else _fsolve_options(model), jacobian_flag=False)
     return z, err
 
 
