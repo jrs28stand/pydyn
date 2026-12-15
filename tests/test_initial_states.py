@@ -191,8 +191,12 @@ def test_models_without_the_option_are_bit_identical_to_before_the_port(monkeypa
     for k in ref.files:
         if k in ("numpy_smoothed", "numpy_init_state", "numpy_v0"):
             # the numpy path's smoother starts from lyapunov_symm.m's Pstar since the methods-audit fix (#5: scipy's
-            # solve_discrete_lyapunov before), which moves the smoothed values in the 14th digit; Octave mode is unchanged
+            # solve_discrete_lyapunov before), which moves the smoothed values in the 14th digit
             np.testing.assert_allclose(got[k], ref[k], rtol=1e-11, atol=1e-12, err_msg=k)
+        elif k in ("octave_smoothed", "octave_init_state", "octave_v0"):
+            # Octave mode's smoother has since become Dynare's statements with Octave's operators, in decision-rule order: it now
+            # equals Octave's to the last bit (tests/test_sw_octave.py) and differs from the baseline in the last bits (1.8e-13)
+            np.testing.assert_allclose(got[k], ref[k], rtol=1e-12, atol=1e-12, err_msg=k)
         else:
             assert np.array_equal(got[k], ref[k]), k
 
