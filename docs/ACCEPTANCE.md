@@ -20,8 +20,8 @@ How to read the counts. `match` means every field Dynare stored was compared and
 | verdict | files |
 |---|---|
 | match | 634 |
-| &nbsp;&nbsp;of which bit-identical (every compared value exactly equal) | 232 |
-| &nbsp;&nbsp;of which within the tolerance class only | 402 |
+| &nbsp;&nbsp;of which bit-identical (every compared value exactly equal) | 243 |
+| &nbsp;&nbsp;of which within the tolerance class only | 391 |
 | partial | 0 |
 | accepted | 0 |
 | refused | 0 |
@@ -345,9 +345,9 @@ One row per file and class; `rtol used` is the largest tolerance applied in that
 
 | quantity | tests | median | mean | max |
 |---|---|---|---|---|
-| process start + import (once per worker) | 634 | 0.73 | 0.73 | 0.73 |
-| first dynare call incl. preprocessor | 634 | 0.23 | 9.13 | 480.73 |
-| same call again in the same worker | 598 | 0.20 | 3.08 | 64.44 |
+| process start + import (once per worker) | 634 | 0.92 | 0.92 | 0.92 |
+| first dynare call incl. preprocessor | 634 | 0.24 | 9.44 | 460.49 |
+| same call again in the same worker | 601 | 0.20 | 3.33 | 60.83 |
 
 ## Changes to the comparison rules
 
