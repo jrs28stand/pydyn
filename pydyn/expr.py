@@ -22,12 +22,49 @@ _TOKEN = re.compile(
 )
 
 
+def _ieee(mf, npf):
+    """The C library's elementary function (what Octave calls, and what ``math`` calls), with numpy's IEEE results where ``math``
+    raises (domain errors, overflow) and for non-real or non-float arguments.  numpy's own float64 loops (SIMD code for exp,
+    log, tan, atan, tanh, asin, cbrt, ...) differ from the C library in the last bit for 0.1% to 25% of the arguments."""
+    def f(x):
+        if isinstance(x, np.ndarray):
+            if x.dtype != np.float64 or x.size == 0:
+                return npf(x)
+            out = np.empty(x.shape)
+            o = out.reshape(-1)
+            for i, v in enumerate(x.ravel().tolist()):
+                try:
+                    o[i] = mf(v)
+                except (ValueError, OverflowError):
+                    with np.errstate(all="ignore"):
+                        o[i] = npf(np.float64(v))
+            return out
+        if isinstance(x, (float, np.floating)) and not isinstance(x, np.longdouble):
+            try:
+                return np.float64(mf(float(x)))
+            except (ValueError, OverflowError):
+                pass
+        return npf(x)
+    f.__name__ = getattr(mf, "__name__", "f")
+    return f
+
+
+_SQRT2 = math.sqrt(2.0)
+_INV_SQRT_2PI = math.pow(2.0 * math.pi, -0.5)        # (2 * pi)^(- 1/2): Octave's scalar ^ is the C library's pow
+
+
 def _normcdf(x, mu=0.0, sigma=1.0):
-    return 0.5 * (1.0 + special.erf((x - mu) / (sigma * math.sqrt(2.0))))
+    """normcdf of Octave's statistics package (1.6.3, the one Octave 8.4 runs for Dynare's model files):
+    ``0.5 * erfc (-z ./ sqrt (2))`` with ``z = (x - mu) ./ sigma``."""
+    z = (x - mu) / sigma
+    return 0.5 * NAMESPACE["erfc"](-z / _SQRT2)
 
 
 def _normpdf(x, mu=0.0, sigma=1.0):
-    return np.exp(-0.5 * ((x - mu) / sigma) ** 2) / (sigma * math.sqrt(2.0 * math.pi))
+    """normpdf of Octave's statistics package: ``stdnormal_pdf ((x - mu) / sigma) / sigma`` with
+    ``stdnormal_pdf (z) = (2 * pi)^(- 1/2) * exp (- z .^ 2 / 2)``."""
+    z = (x - mu) / sigma
+    return _INV_SQRT_2PI * NAMESPACE["exp"](-(z ** 2) / 2) / sigma
 
 
 def _get_power_deriv(x, p, k):
@@ -117,13 +154,16 @@ SAFE_BUILTINS = {"float": float, "int": int, "bool": bool, "len": len, "range": 
 #: names available to generated code
 NAMESPACE = {
     "__builtins__": SAFE_BUILTINS,
-    "exp": np.exp, "log": np.log, "ln": np.log, "log10": np.log10, "log2": np.log2,
-    "sqrt": np.sqrt, "cbrt": np.cbrt, "abs": np.abs, "sign": np.sign,
-    "sin": np.sin, "cos": np.cos, "tan": np.tan, "asin": np.arcsin, "acos": np.arccos,
-    "atan": np.arctan, "sinh": np.sinh, "cosh": np.cosh, "tanh": np.tanh,
-    "asinh": np.arcsinh, "acosh": np.arccosh, "atanh": np.arctanh,
+    # the C library's functions (as Octave and the scalar namespace below), numpy's IEEE results where those raise
+    "exp": _ieee(math.exp, np.exp), "log": _ieee(math.log, np.log), "ln": _ieee(math.log, np.log),
+    "log10": _ieee(math.log10, np.log10), "log2": _ieee(math.log2, np.log2),
+    "sqrt": np.sqrt, "cbrt": _ieee(math.cbrt, np.cbrt), "abs": np.abs, "sign": np.sign,
+    "sin": _ieee(math.sin, np.sin), "cos": _ieee(math.cos, np.cos), "tan": _ieee(math.tan, np.tan),
+    "asin": _ieee(math.asin, np.arcsin), "acos": _ieee(math.acos, np.arccos), "atan": _ieee(math.atan, np.arctan),
+    "sinh": _ieee(math.sinh, np.sinh), "cosh": _ieee(math.cosh, np.cosh), "tanh": _ieee(math.tanh, np.tanh),
+    "asinh": _ieee(math.asinh, np.arcsinh), "acosh": _ieee(math.acosh, np.arccosh), "atanh": _ieee(math.atanh, np.arctanh),
     # max/min ignore a NaN operand, as MATLAB's max/min do in Dynare's generated model files
-    "max": np.fmax, "min": np.fmin, "erf": special.erf, "erfc": special.erfc,
+    "max": np.fmax, "min": np.fmin, "erf": _ieee(math.erf, special.erf), "erfc": _ieee(math.erfc, special.erfc),
     "get_power_deriv": _get_power_deriv, "normcdf": _normcdf, "normpdf": _normpdf,
     "Inf": np.inf, "NaN": np.nan, "inf": np.inf, "nan": np.nan, "pi": np.pi,
     "round": _matlab_round, "floor": np.floor, "ceil": np.ceil, "mod": _mod,
@@ -181,11 +221,12 @@ def _fceil(x):
 
 
 def _fnormcdf(x, mu=0.0, sigma=1.0):
-    return 0.5 * (1.0 + math.erf((x - mu) / (sigma * math.sqrt(2.0))))
+    return 0.5 * math.erfc(-((x - mu) / sigma) / _SQRT2)          # as _normcdf (Octave's statistics package)
 
 
 def _fnormpdf(x, mu=0.0, sigma=1.0):
-    return math.exp(-0.5 * ((x - mu) / sigma) ** 2) / (sigma * math.sqrt(2.0 * math.pi))
+    z = (x - mu) / sigma
+    return _INV_SQRT_2PI * math.exp(-(z ** 2) / 2) / sigma
 
 
 def _get_power_deriv_fast(x, p, k):
@@ -321,11 +362,12 @@ def _vceil(a):
 
 
 def _vnormcdf(x, mu=0.0, sigma=1.0):
-    return 0.5 * (1.0 + VNAMESPACE["erf"]((x - mu) / (sigma * math.sqrt(2.0))))
+    return 0.5 * VNAMESPACE["erfc"](-((x - mu) / sigma) / _SQRT2)
 
 
 def _vnormpdf(x, mu=0.0, sigma=1.0):
-    return VNAMESPACE["exp"](-0.5 * ((x - mu) / sigma) ** 2) / (sigma * math.sqrt(2.0 * math.pi))
+    z = (x - mu) / sigma
+    return _INV_SQRT_2PI * VNAMESPACE["exp"](-(z ** 2) / 2) / sigma
 
 
 _V_UNARY = ("exp", "log", "ln", "log10", "log2", "sqrt", "cbrt", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh",

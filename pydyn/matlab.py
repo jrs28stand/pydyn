@@ -643,6 +643,19 @@ def _pow(x, y):
 
 
 def power(a, b):
+    # Octave's elem_xpow (NDArray, double): an array to the integer power 2, 3 or -1 is a(i)*a(i), a(i)*a(i)*a(i), 1/a(i)
+    # (the C library's pow(x, 2) is not always x*x to the last bit); scalars and other exponents go through pow
+    if type(b) in _SCALT and type(a) not in _SCALT:
+        x = farrn(a)
+        if x.dtype == np.float64 and x.size != 1:
+            bv = float(b)
+            if bv == 2.0:
+                return ret(x * x)
+            if bv == 3.0:
+                return ret(x * x * x)
+            if bv == -1.0:
+                with np.errstate(divide="ignore"):
+                    return ret(1 / x)
     return _ew(_pow, a, b)
 
 
@@ -654,6 +667,9 @@ def mtimes(a, b):
         return ret(x * y)
     if x.shape[1] != y.shape[0]:
         raise MatlabError(f"operator *: nonconformant arguments ({x.shape[0]}x{x.shape[1]} and {y.shape[0]}x{y.shape[1]})")
+    from . import reflapack as _rl
+    if _rl.exact() and x.dtype == np.float64 and y.dtype == np.float64:
+        return ret(_rl.mtimes(x, y))                       # Octave mode: the reference BLAS, as Octave's xgemm
     return ret(x @ y)
 
 
@@ -667,6 +683,9 @@ def mrdivide(a, b):
         raise MatlabError("operator /: nonconformant arguments")
     if y.shape[0] != y.shape[1]:
         raise Unsupported("least-squares solution with a non-square matrix")
+    from . import reflapack as _rl
+    if _rl.exact() and x.dtype == np.float64 and y.dtype == np.float64:
+        return ret(np.asarray(_rl.mldivide(np.array(y.T), np.array(x.T)), float).T)     # Octave's a/b: (b.' \ a.').' (checked)
     try:
         return ret(np.linalg.solve(y.T, x.T).T)
     except np.linalg.LinAlgError:
@@ -683,6 +702,9 @@ def mldivide(a, b):
         raise MatlabError("operator \\: nonconformant arguments")
     if x.shape[0] != x.shape[1]:
         raise Unsupported("least-squares solution with a non-square matrix")
+    from . import reflapack as _rl
+    if _rl.exact() and x.dtype == np.float64 and y.dtype == np.float64:
+        return ret(np.asarray(_rl.mldivide(x, y), float).reshape(y.shape))     # Octave mode: Matrix::solve (matrix-type probe)
     try:
         return ret(np.linalg.solve(x, y))
     except np.linalg.LinAlgError:
@@ -2614,8 +2636,38 @@ def _mround(x):
     return t + np.sign(x) * (np.abs(x - t) >= 0.5)
 
 
-def _gamma(x):
-    return _F(special.gamma(x)) if np.ndim(x) == 0 else special.gamma(x)
+def _oct_gamma1(v):
+    """octave::math::gamma: Inf at 0 (with the sign of the zero), at negative integers and at +-Inf, NaN at NaN, else the C
+    library's tgamma."""
+    if v == 0:
+        return -math.inf if math.copysign(1.0, v) < 0 else math.inf
+    if (v < 0 and v == math.floor(v)) or math.isinf(v):
+        return math.inf
+    if v != v:
+        return math.nan
+    from .reflapack import tgamma
+    return tgamma(v)
+
+
+def _oct_gammaln1(v):
+    """octave::math::lgamma (the C library's lgamma); a negative argument where gamma is negative has a complex logarithm in
+    Octave (NaN here, which the caller reports as complex)."""
+    from .reflapack import lgamma
+    if v < 0 and v != math.floor(v) and int(math.floor(v)) % 2 != 0:
+        return math.nan
+    return lgamma(v)
+
+
+def _elemwise(f1):
+    def f(x):
+        if np.ndim(x) == 0:
+            return _F(f1(float(x)))
+        x = np.asarray(x, float)
+        return np.fromiter(map(f1, x.ravel().tolist()), float, x.size).reshape(x.shape)
+    return f
+
+
+_gamma = _elemwise(_oct_gamma1)
 
 
 for _n, _f in {"exp": _libm(np.exp, math.exp), "log": _libm(np.log, math.log), "log2": _libm(np.log2, math.log2),
@@ -2625,9 +2677,8 @@ for _n, _f in {"exp": _libm(np.exp, math.exp), "log": _libm(np.log, math.log), "
                "asin": _libm(np.arcsin, math.asin), "acos": _libm(np.arccos, math.acos),
                "atan": _libm(np.arctan, math.atan), "sinh": _libm(np.sinh, math.sinh), "cosh": _libm(np.cosh, math.cosh),
                "tanh": _libm(np.tanh, math.tanh), "asinh": _libm(np.arcsinh, math.asinh),
-               "acosh": _libm(np.arccosh, math.acosh), "atanh": _libm(np.arctanh, math.atanh), "gamma": _gamma, "gammaln": lambda x: _F(special.gammaln(x)) if np.ndim(x) == 0 else special.gammaln(x),
-               "erf": lambda x: _F(special.erf(x)) if np.ndim(x) == 0 else special.erf(x),
-               "erfc": lambda x: _F(special.erfc(x)) if np.ndim(x) == 0 else special.erfc(x),
+               "acosh": _libm(np.arccosh, math.acosh), "atanh": _libm(np.arctanh, math.atanh), "gamma": _gamma, "gammaln": _elemwise(_oct_gammaln1),
+               "erf": _libm(special.erf, math.erf), "erfc": _libm(special.erfc, math.erfc),
                "isnan": np.isnan, "isinf": np.isinf, "isfinite": np.isfinite, "log1p": _libm(np.log1p, math.log1p), "expm1": _libm(np.expm1, math.expm1),
                "real": lambda x: x, "conj": lambda x: x, "double": lambda x: x, "uplus": lambda x: x,
                "factorial": lambda x: np.round(special.gamma(x + 1)),
@@ -6291,7 +6342,7 @@ def _obj_builtins():
                     return DSeries(f(a[0].data), a[0].names, a[0].init)
             raise Unsupported(f"{nm} of this object", "function")
         wrap(nm, g)
-    for nm, f in (("abs", np.abs), ("exp", np.exp), ("log", np.log), ("sqrt", np.sqrt)):
+    for nm, f in (("abs", np.abs), ("exp", _libm(np.exp, math.exp)), ("log", _libm(np.log, math.log)), ("sqrt", np.sqrt)):
         _ds_math(nm, f)
 
     for nm, fn in (("length", length), ("isempty", isempty), ("isequal", isequal), ("char", char),
@@ -7740,7 +7791,8 @@ class _RT:
     """Run-time helpers of translated code (``rt.<name>``)."""
     MatlabError = MatlabError
     MATLAB_ERRORS = MATLAB_ERRORS       # (MatlabError,): arithmetic events are left to the caller
-    exp, log, sqrt, abs = np.exp, np.log, np.sqrt, np.abs
+    exp, log = staticmethod(_libm(np.exp, math.exp)), staticmethod(_libm(np.log, math.log))      # the C library's exp, log
+    sqrt, abs = np.sqrt, np.abs
 
     def __getattr__(self, name):
         f = BUILTINS.get(name)
