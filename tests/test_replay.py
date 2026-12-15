@@ -202,11 +202,13 @@ def test_unreplayed_randg_and_rande_warn_once_per_run():
     import warnings
     from pydyn import replay
     from pydyn.options import UnsupportedOptionWarning
+    from pydyn.dynare_bugs import run_scope
     with warnings.catch_warnings(record=True) as w:
         warnings.simplefilter("always")
-        replay.randg(2.0, (3, 1))
-        replay.randg(2.0, (3, 1))
-        replay.rande((2, 1))
+        with run_scope():
+            replay.randg(2.0, (3, 1))
+            replay.randg(2.0, (3, 1))
+            replay.rande((2, 1))
     msgs = [str(x.message) for x in w if issubclass(x.category, UnsupportedOptionWarning)]
     assert any(m.startswith("randg: ") and "numpy's generator" in m for m in msgs)
     assert any(m.startswith("rande: ") and "numpy's generator" in m for m in msgs)
