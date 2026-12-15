@@ -1509,6 +1509,7 @@ def _tarb_block_minimizer(est, opts, mc):
     def run(objective, x0, idx, r, counter, bounds=None, assemble=None, kernel_bounds=None):
         lb, ub = bounds
         problem = BlockEstimation(est, objective, x0, lb, ub)
+        problem._block_index = np.asarray(idx, int)
         if assemble is not None:             # newrat needs the per-observation contributions of dsge_likelihood (its DLIK)
             full = _newrat_full_objective(est, kernel_bounds)
             problem._contributions = lambda v: full(assemble(v))

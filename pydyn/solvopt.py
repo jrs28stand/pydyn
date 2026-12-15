@@ -88,7 +88,7 @@ def apprgrdn(x, f, fun, deltax, obj=1):
     return g, fcount
 
 
-def solvopt(x0, fun, analytic=False, options=None):
+def solvopt(x0, fun, analytic=False, options=None, allow_one_parameter=False):
     """``[x, f, exitflag, n_f_evals, n_grad_evals, k, message] = solvopt (x, fun, grad, [], [], optim)`` for the unconstrained
     problem.  ``options``: ``SOLVEOPT_DEFAULTS`` keys (``TolXConstraint`` is not used without constraints)."""
     optim = dict(SOLVEOPT_DEFAULTS)
@@ -104,7 +104,7 @@ def solvopt(x0, fun, analytic=False, options=None):
     app = not analytic
     x = np.array(x0, float).ravel()
     n = x.size
-    if n <= 1:
+    if n <= 1 and not (allow_one_parameter and n == 1):
         return x, math.nan, -2, 0, 0, 0, _ERR + " Argument X has to be a row or column vector of dimension > 1."
     n_f_evals = 0
     n_grad_evals = 0

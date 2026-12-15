@@ -472,6 +472,25 @@ documentation describes); with `replicate_dynare_bugs=True` it does, with the me
 `@dseries/plot.m` labels the integer x ticks with the first k dates whatever their positions (ticks at 4, 8, 12 read 2000Q1, 2000Q2, 2000Q3).
 pydyn labels tick v with observation v; `replicate_dynare_bugs=True` reproduces Dynare. The warning fires when the two labellings differ.
 
+<a id="dynare-bug-tarb-gmhmaxlik-full-prior-vector"></a>
+#### `mode_compute=6` as the TaRB block optimiser (`tarb-gmhmaxlik-full-prior-vector`)
+
+`posterior_sampler_iteration.m` calls `dynare_minimize_objective` for a block with the full `bayestopt_` structure, so `gmhmaxlik` receives `bayestopt_.p2`
+of ALL the parameters and builds its initial covariance (`identity`, the default, or `prior`) with that length: for a block of fewer parameters than the
+model the first product with the block's start vector stops with `operator *: nonconformant arguments (op1 is 9x9, op2 is 2x1)`. pydyn gives it the
+prior standard deviations of the block's own parameters; `replicate_dynare_bugs=True` reproduces Dynare's error. (`newrat` reads only the first `n_block`
+entries of the same vector, which does not fail, and pydyn keeps that as Dynare does. `InitialCovarianceMatrix='previous'` still fails as in Dynare: a
+TaRB block has no previous Hessian, the message is Dynare's own.) The warning fires when a block is smaller than the parameter vector.
+
+<a id="dynare-bug-solvopt-one-parameter"></a>
+#### `solvopt` with one parameter (`solvopt-one-parameter`)
+
+`mode_compute=101`: `solvopt.m` requires `max(size(x)) > 1` and otherwise prints `Argument X has to be a row or column vector of dimension > 1.` and
+returns with `exitflag=-2` before it assigns its output `f`, so `dynare_minimize_objective` stops with `'f' undefined near line 1, column 13`. This is
+reached by a TaRB block of one parameter (any block of a random partition can be one) and by an `estimation` of a single parameter. The rest of the
+algorithm has no dependence on n > 1 (a one-parameter quadratic converges in 7 iterations to the minimum); pydyn removes the guard and runs it;
+`replicate_dynare_bugs=True` reproduces Dynare's error. The warning fires when the problem has one parameter.
+
 <a id="dynare-bug-simpsa-contraction"></a>
 #### `simpsa` multiple contraction (`simpsa-contraction`)
 

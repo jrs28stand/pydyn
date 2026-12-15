@@ -57,16 +57,18 @@ def test_tarb_block_optimiser_is_dynares(tmp_path, name):
         assert struct.unpack(">d", bytes.fromhex(got[k]))[0] == pytest.approx(ref[k], rel=1e-9, abs=0), k
 
 
-def test_mode_compute_6_in_a_block_fails_as_in_dynare(tmp_path):
+def test_mode_compute_6_in_a_block_fails_as_in_dynare_when_replicating(tmp_path):
     """gmhmaxlik multiplies its ``n x n`` covariance by the block's start vector: Dynare stops (also for the full set only
     when the block is the whole vector; the blocks here are smaller)."""
-    with pytest.raises(Exception, match=r"operator \*: nonconformant arguments \(op1 is 9x9, op2 is 2x1\)"):
-        _run(tmp_path, "tarb_6")
+    with pytest.warns(pydyn.DynareBugWarning, match="tarb-gmhmaxlik-full-prior-vector"):
+        with pytest.raises(Exception, match=r"operator \*: nonconformant arguments \(op1 is 9x9, op2 is 2x1\)"):
+            _run(tmp_path, "tarb_6", replicate_dynare_bugs=True)
 
 
-def test_solvopt_on_one_parameter_fails_as_in_dynare(tmp_path):
-    with pytest.raises(Exception, match=r"'f' undefined near line 1, column 13"):
-        _run(tmp_path, "tarb_101")
+def test_solvopt_on_one_parameter_fails_as_in_dynare_when_replicating(tmp_path):
+    with pytest.warns(pydyn.DynareBugWarning, match="solvopt-one-parameter"):
+        with pytest.raises(Exception, match=r"'f' undefined near line 1, column 13"):
+            _run(tmp_path, "tarb_101", replicate_dynare_bugs=True)
 
 
 @pytest.mark.parametrize("mc", [0, 11, 12, 13, 102, "foo", 4.5])
@@ -110,3 +112,74 @@ def test_block_estimation_is_a_problem_of_the_block():
     assert b.n == 2 and b._block
     assert b.objective([1.0, 1.0])[0] == 0.0
     assert b.log_posterior([2.0, 1.0]) == -1.0
+
+
+def _bug_warnings(w, bug):
+    return [x for x in w if issubclass(x.category, pydyn.DynareBugWarning) and bug in str(x.message)]
+
+
+@pytest.mark.parametrize("name, bug", [("tarb_6", "tarb-gmhmaxlik-full-prior-vector"), ("tarb_101", "solvopt-one-parameter")])
+def test_the_two_dynare_failures_are_corrected_by_default(tmp_path, name, bug):
+    """Registered Dynare bugs: Dynare stops (replicate mode, tests above); by default the run completes, warns once, and
+    the chain is sensible (finite means inside the prior's support)."""
+    import warnings
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        r = _run(tmp_path, name)
+    assert len(_bug_warnings(w, bug)) == 1
+    pm = r.oo_["posterior_mean"]["parameters"]
+    assert all(np.isfinite(float(v)) for v in pm.values())
+    assert 0.2 < float(pm["alp"]) < 0.5 and 0.9 < float(pm["bet"]) < 1.0
+
+
+def test_the_corrected_block_modes_are_those_of_the_other_optimisers(tmp_path):
+    """No Octave reference exists for the corrected paths: the block optimum of gmhmaxlik (blocks of 2 parameters, full prior
+    vector of 9 given to Dynare) and of solvopt (a block of one parameter) is close to newrat's and fminsearch's from the same
+    start (the conditional modes of fs2000 at the posterior mode)."""
+    import warnings
+    from pydyn.octave_rng import OctaveRandom
+    warnings.simplefilter("ignore")
+    r = _run(tmp_path, "tarb_5")
+    est, th = r._est_ctx["est"], np.array(r._est_ctx["mode"].x)
+
+    def block(mc, idx, optim, start):
+        run = samplers._tarb_block_minimizer(est, {"mode_compute": mc, "optim_opt": optim}, mc)
+
+        def wr(v):
+            x = th.copy()
+            x[idx] = v
+            return x
+        return run(lambda v: est.objective(wr(v), bounds=(est.lb, est.ub)), start, np.array(idx), OctaveRandom(5), [0],
+                   bounds=(est.lb[idx], est.ub[idx]), assemble=wr, kernel_bounds=(est.lb, est.ub))[0]
+    o6 = {"NumberOfMh": 2, "ncov-mh": 500, "nscale-mh": 1000, "nclimb-mh": 500}
+    for idx in ([0, 1], [5, 7]):
+        start = th[idx] * 1.02
+        ref = block(5, idx, {"MaxIter": 200}, start)
+        np.testing.assert_allclose(block(6, idx, o6, start), ref, rtol=1e-2)
+        np.testing.assert_allclose(block(101, idx, {"MaxIter": 200}, start), ref, rtol=1e-4)
+    start = th[[2]] * 1.02
+    np.testing.assert_allclose(block(101, [2], {"MaxIter": 200}, start), block(7, [2], {"MaxIter": 300}, start), rtol=1e-4)
+
+
+def _one(tmp_path, name, **kw):
+    for f in DATA.iterdir():
+        if f.suffix in (".mod", ".inc") or f.name == "fsdat_simul.m":
+            shutil.copy(f, tmp_path / f.name)
+    return pydyn.dynare(str(tmp_path / f"{name}.mod"), **kw)
+
+
+def test_solvopt_on_a_one_parameter_estimation_is_the_same_bug(tmp_path):
+    """Octave 8.4 + Dynare 7.2 stops with ``'f' undefined near line 1, column 13`` for ``estimation`` of one parameter with
+    mode_compute=101 (checked, tests/data/tarb/solvopt_one.mod); pydyn replicates it, and by default finds the mode
+    csminwel finds."""
+    with pytest.raises(Exception, match=r"'f' undefined near line 1, column 13"):
+        _one(tmp_path, "solvopt_one", replicate_dynare_bugs=True)
+    import warnings
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        r1 = _one(tmp_path, "solvopt_one")
+    assert len(_bug_warnings(w, "solvopt-one-parameter")) == 1
+    r4 = _one(tmp_path, "solvopt_one_4")
+    a = float(np.ravel(r1.oo_["posterior"]["optimization"]["mode"])[0])
+    b = float(np.ravel(r4.oo_["posterior"]["optimization"]["mode"])[0])
+    assert a == pytest.approx(b, rel=1e-4)

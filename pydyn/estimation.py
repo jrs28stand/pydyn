@@ -3216,8 +3216,14 @@ class Estimation:
                     nfev[0] += 1
                     return self.objective(v)[0]
                 try:
+                    p2_6 = self.prior.p2
+                    if getattr(self, "_block", False) and np.size(p2_6) > np.size(x):
+                        # TaRB hands gmhmaxlik the prior vector of ALL the parameters for a block of some of them
+                        if not dynare_bug("tarb-gmhmaxlik-full-prior-vector",
+                                          bool(getattr(self.model, "_replicate_dynare_bugs", False)), self.model):
+                            p2_6 = np.asarray(p2_6, float)[self._block_index if self._block_index is not None else slice(0, np.size(x))]
                     x6, h6, sc6, fv6, fc6 = _gmhmaxlik(gm, x, hh_cur, self.jscale()[1], np.column_stack([self.lb, self.ub]),
-                                                       self.prior.p2, opt, rng_)
+                                                       p2_6, opt, rng_)
                 except GmhmaxlikError as exc:
                     raise EstimationError(str(exc)) from None
                 x = np.asarray(x6, float)
@@ -3372,11 +3378,15 @@ class Estimation:
                         fv, _, _, gr, _ = self.objective_score(v)
                         return fv, gr
                     return self.objective(v)[0]
+                one_ = False
                 if np.size(x) <= 1:
                     # solvopt.m prints "Argument X has to be a row or column vector of dimension > 1." and returns before its
                     # output f is set: the caller's assignment fails (a TaRB block of one parameter; a one-parameter problem)
-                    raise EstimationError("'f' undefined near line 1, column 13")
-                xs, fs, flag, nf_, ng_, k_it, msg_ = _solvopt(x, sv, bool(self.analytic_derivation), so_)
+                    if dynare_bug("solvopt-one-parameter", bool(getattr(self.model, "_replicate_dynare_bugs", False)), self.model):
+                        raise EstimationError("'f' undefined near line 1, column 13")
+                    one_ = True
+                xs, fs, flag, nf_, ng_, k_it, msg_ = _solvopt(x, sv, bool(self.analytic_derivation), so_,
+                                                              allow_one_parameter=one_)
                 x = np.asarray(xs, float)
                 niter += k_it
                 ok = ok and flag > 0
@@ -3926,6 +3936,7 @@ class BlockEstimation(Estimation):
     Hessian is computed (the sampler takes it at the block's mode with ``hessian.m``)."""
 
     _block = True
+    _block_index = None       # positions of the block's parameters in the full vector (set by the TaRB driver)
 
     def __init__(self, parent, fun, start, lb, ub):             # noqa: D401 - deliberately not Estimation.__init__
         self.parent = parent

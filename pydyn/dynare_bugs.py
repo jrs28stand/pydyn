@@ -68,6 +68,12 @@ _LIST = [
        "error 403 on a converged iteration"),
     _b("dseries-plot-xticks",
        "plot of a dseries labels the integer x ticks with the first k dates whatever their positions"),
+    _b("tarb-gmhmaxlik-full-prior-vector",
+       "TaRB with mode_compute=6 gives gmhmaxlik the prior standard deviations of all the parameters for a block of some of them, "
+       "so it stops with 'operator *: nonconformant arguments'"),
+    _b("solvopt-one-parameter",
+       "solvopt.m refuses a problem of one parameter (dimension > 1 required) and returns before it sets its output f, so "
+       "the caller stops with \"'f' undefined\" (TaRB block of one parameter; a one-parameter estimation)"),
     _b("simpsa-contraction",
        "simpsa recomputes the costs of only NDIM-1 of the NDIM moved vertices after a multiple contraction",
        "pydyn.simpsa.simpsa(..., replicate_dynare_bugs=True)"),
