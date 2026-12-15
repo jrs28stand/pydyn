@@ -1,0 +1,59 @@
+"""pydyn.dynare_errors: get_error_message.m and print_info.m of Dynare 7.2.
+
+tests/data/dynare_errors/octave_messages.txt holds get_error_message's text under Octave 8.4 for every code 0..450 (info(2) =
+0.123456, info(3) = 7) and the special forms (NaN and Inf in %5.4f, options_.linear, qz_zero_threshold, the parameter names of
+code 8 from the global M_); made by gen.m beside it.
+"""
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from pydyn.dynare_errors import DynareInfoError, get_error_message, print_info
+
+DATA = Path(__file__).resolve().parent / "data" / "dynare_errors"
+
+
+def _cases():
+    txt = (DATA / "octave_messages.txt").read_text()
+    for block in txt.split("#CASE ")[1:]:
+        head, rest = block.split("\n", 1)
+        vals, flag = head.split("|")
+        yield [float(x) for x in vals.split()], int(flag), rest.rsplit("\n#END", 1)[0]
+
+
+def test_every_message_is_octaves():
+    n = 0
+    for info, flag, msg in _cases():
+        opt = {"linear": flag & 1, "qz_zero_threshold": 1e-3 if flag & 2 else 1e-6}
+        assert get_error_message(info, opt, ["alpha", "beta", "gamma"]) == msg, info
+        n += 1
+    assert n == 458
+
+
+def test_print_info_stops_unless_noprint():
+    print_info([3, 1.5], True)
+    print_info(np.array([[4, 0]]), 1)
+    with pytest.raises(DynareInfoError, match="Blanchard & Kahn conditions are not satisfied: indeterminacy.") as e:
+        print_info([4, 0.2], False)
+    assert e.value.info == [4, 0.2] and e.value.matlab_message.startswith("Blanchard")
+    with pytest.raises(ValueError, match="Likelihood is Inf"):
+        print_info(50, 0, error=ValueError)
+
+
+def _run_m(code):
+    from pydyn import matlab as M
+    I = M.Interpreter(None)
+    body, funcs = M.parse(code)
+    I.base.funcs = funcs
+    I.exec_block(body, I.base)
+    return I
+
+
+def test_matlab_builtins():
+    """print_info and get_error_message called from MATLAB code of a .mod file (print_info used to be a no-op there)."""
+    I = _run_m("o.linear = 1; o.qz_zero_threshold = 1e-6;\nm = get_error_message([20 0.5], o);\nprint_info([3 1], 1, o);\n"
+               "try\n  print_info([22 0], 0, o);\n  e = 'no error';\ncatch err\n  e = err.message;\nend")
+    v = I.base.vars
+    assert v["m"] == get_error_message([20, 0.5], {"linear": 1})
+    assert v["e"] == "The steady state has NaNs or Inf."

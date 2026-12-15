@@ -2641,6 +2641,35 @@ for _n, _f in {"plus": plus, "minus": minus, "times": times, "rdivide": rdivide,
                "atan2": lambda a, b: _ew(np.arctan2, a, b), "hypot": lambda a, b: _ew(np.hypot, a, b)}.items():
     BUILTINS[_n] = (lambda fn, nm: lambda I, a, nout: (_nargs(a, 2, 2, nm), fn(a[0], a[1]))[1])(_f, _n)
 
+def _dynare_param_names(I):
+    """``M_.param_names`` of the global M_ (get_error_message.m, code 8), None if it cannot be read."""
+    try:
+        M = I.globals.get("M_")
+        names = I.getfield(M, "param_names")
+        items = names.items if isinstance(names, Cell) else list(names)
+        return [str(x) for x in items]
+    except Exception:                                  # noqa: BLE001 - the numbers are shown instead
+        return None
+
+
+def _get_error_message(I, a, nout):
+    """Dynare's ``get_error_message (info, options_)`` (pydyn.dynare_errors)."""
+    from .dynare_errors import get_error_message
+    _nargs(a, 1, 2, "get_error_message")
+    return get_error_message(farrn(a[0]), a[1] if len(a) > 1 else None, _dynare_param_names(I))
+
+
+def _print_info(I, a, nout):
+    """Dynare's ``print_info (info, noprint, options_)``: ``error (get_error_message (info, options_))`` unless noprint."""
+    from .dynare_errors import get_error_message, _truthy
+    _nargs(a, 2, 3, "print_info")
+    if not _truthy(farrn(a[1])):
+        raise MatlabError(get_error_message(farrn(a[0]), a[2] if len(a) > 2 else None, _dynare_param_names(I)))
+    return []
+
+
+BUILTINS["get_error_message"] = _get_error_message
+BUILTINS["print_info"] = _print_info
 BUILTINS["double"] = lambda I, a, nout: (np.array([[float(ord(c)) for c in a[0]]]) if len(a[0]) != 1 else _F(ord(a[0]))) \
     if isinstance(a[0], str) and a[0] else (np.zeros((0, 0)) if isinstance(a[0], str) else ret(farrn(a[0])))
 BUILTINS["class"] = lambda I, a, nout: _class(a[0])
@@ -4412,7 +4441,7 @@ def _tic(I, argnodes, sc, nout):
 
 @lazy("disp", "display", "fprintf", "printf", "fdisp", "dprintf", "skipline", "warning", "more", "beep", "fflush",
       "format", "clc", "diary", "echo", "commandwindow", "dbstop", "profile",
-      "close", "hold", "drawnow", "pause", "fclose", "print_info", "dyntable", "occbin_make_chart")
+      "close", "hold", "drawnow", "pause", "fclose", "dyntable", "occbin_make_chart")
 def _noop(I, argnodes, sc, nout):
     # nothing is displayed, but the arguments are evaluated: they may call functions with side
     # effects (disp(f(x))) or fail, exactly as in MATLAB
