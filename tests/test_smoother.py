@@ -10,6 +10,7 @@ unit roots, missing observations, diffuse filter).
 import functools
 import os
 import shutil
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -401,3 +402,78 @@ def test_stochastic_singularity_stops_the_smoother_as_in_dynare(variant, tmp_pat
     close(res.SmoothedVariables["x"], r[f"v{variant}_x"], rtol=1e-12, atol=1e-14)
     close(res.UpdatedVariables["x"], r[f"v{variant}_x_upd"], rtol=1e-12, atol=1e-14)
     close(res.SmoothedShocks["e"], r[f"v{variant}_e"], rtol=1e-12, atol=1e-14)
+
+
+@pytest.mark.parametrize("tail,fails", [
+    ("calib_smoother(datafile=smo_sing_data);\ncalib_smoother(datafile=smo_sing_data, use_univariate_smoother_if_singularity_is_detected);", True),
+    ("calib_smoother(datafile=smo_sing_data, use_univariate_smoother_if_singularity_is_detected);\ncalib_smoother(datafile=smo_sing_data);", False),
+    ("calib_smoother(datafile=smo_sing_data);\nstoch_simul(order=1, irf=0, noprint, nomoments);", True),
+    ("calib_smoother(datafile=smo_sing_data, kalman_algo=3);", True),
+    ("calib_smoother(datafile=smo_sing_data, kalman_algo=3, use_univariate_smoother_if_singularity_is_detected);", False),
+])
+def test_stochastic_singularity_switch_reads_options_when_the_smoother_runs(tail, fails, tmp_path):
+    """In a pydyn.dynare run DsgeSmoother.m sees options_.use_univariate_smoother_if_singularity_is_detected and options_.noprint
+    as they are when it runs: a later statement that sets them does not change an earlier smoother, and a value set by an
+    earlier statement stays (options_).  Each case checked against Dynare 7.2 under Octave 8.4 (15 Dec 2026)."""
+    shutil.copy(REF / "smo_sing_data.m", tmp_path)
+    text = (REF / "smo_sing.mod").read_text()
+    text = text[:text.index("@#if VARIANT == 3")] + tail + "\n"
+    (tmp_path / "s.mod").write_text(text)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        if fails:
+            with pytest.raises(pydyn.results.ResultsError, match="F is singular in stationary period"):
+                pydyn.dynare(tmp_path / "s.mod")
+        else:
+            r = pydyn.dynare(tmp_path / "s.mod")
+            assert np.all(np.isfinite(np.ravel(r.oo_["SmoothedShocks"]["e"])))
+
+
+_LIVE_HEAD = """var y a;
+varexo e u;
+parameters rho;
+rho=0.9;
+model(linear);
+a = rho*a(-1) + e;
+y = a + u;
+end;
+shocks; var e; stderr 0.01; var u; stderr 0.005; end;
+varobs y;
+steady;
+"""
+_LIVE_DATA = "y = [0.01; 0.02; -0.005; 0.003; 0.012; -0.007; 0.004; 0.0; 0.006; -0.002];\n"
+
+
+def _live_run(tmp_path, name, tail):
+    (tmp_path / "live_dat.m").write_text(_LIVE_DATA)
+    (tmp_path / f"{name}.mod").write_text(_LIVE_HEAD + tail.replace("DAT", "live_dat") + "\n")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return pydyn.dynare(tmp_path / f"{name}.mod")
+
+
+def test_smoother_options_are_those_of_options_when_it_runs(tmp_path, monkeypatch):
+    """The method and output options of the smoother (kalman_algo, kalman_tol, lik_init, smoothed_state_uncertainty, ...) are
+    options_ as it stands when the smoother runs: a later statement or options_ line does not reach back, an earlier one persists.
+    Checked against Dynare 7.2 under Octave 8.4 (15 Dec 2026): 'calib_smoother; options_.lik_init = 2;' smooths with lik_init=1
+    (pydyn took 2: 7.6e-3 off), 'calib_smoother; options_.smoothed_state_uncertainty = true;' stores no state uncertainty."""
+    base = _live_run(tmp_path, "b0", "calib_smoother(datafile=DAT);").oo_
+    l2 = _live_run(tmp_path, "b2", "calib_smoother(datafile=DAT, lik_init=2);").oo_
+    after = _live_run(tmp_path, "l1", "calib_smoother(datafile=DAT);\noptions_.lik_init = 2;\n"
+                                      "options_.smoothed_state_uncertainty = true;").oo_
+    before = _live_run(tmp_path, "l2", "options_.lik_init = 2;\ncalib_smoother(datafile=DAT);").oo_
+    for k in ("a", "y"):
+        assert np.array_equal(np.ravel(after["SmoothedVariables"][k]), np.ravel(base["SmoothedVariables"][k]))
+        assert np.array_equal(np.ravel(before["SmoothedVariables"][k]), np.ravel(l2["SmoothedVariables"][k]))
+    assert not np.size(after["Smoother"].get("State_uncertainty", []))
+    # data options too (Octave: 'calib_smoother; options_.prefilter = 1;' and '... options_.first_obs = 3;' were 4.1e-3 and a
+    # shorter sample in pydyn)
+    late = _live_run(tmp_path, "d1", "calib_smoother(datafile=DAT);\noptions_.prefilter = 1;\noptions_.first_obs = 3;").oo_
+    assert np.array_equal(np.ravel(late["SmoothedVariables"]["a"]), np.ravel(base["SmoothedVariables"]["a"]))
+    # statement options: what each smoother saw
+    seen = []
+    orig = smoother._resolve_options
+    monkeypatch.setattr(smoother, "_resolve_options", lambda *a, **k: (lambda o: (seen.append(o), o)[1])(orig(*a, **k)))
+    _live_run(tmp_path, "s", "calib_smoother(datafile=DAT);\ncalib_smoother(datafile=DAT, kalman_algo=2, kalman_tol=1e-9);\n"
+                             "calib_smoother(datafile=DAT);")
+    assert [(int(o["kalman_algo"]), float(o["kalman_tol"])) for o in seen] == [(0, 1e-10), (2, 1e-9), (2, 1e-9)]

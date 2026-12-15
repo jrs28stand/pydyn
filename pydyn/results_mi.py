@@ -344,7 +344,7 @@ class MiMixin:
         st = {"statementName": "estimation", "options": {}, "symbol_list": []}
         self.pull()                        # options_.x = ... lines of the file (options_.diffuse_filter = 1) before _refresh_options re-reads them
         self._refresh_options(st)
-        self._undo_logged_steady()
+        kept_logged = self._estimation_init_logged()    # dynare_estimation_init.m does not undo it (a Dynare bug)
         self._init_filter_options()
         self.pull()
         self._estimation_order(st, "estimation")
@@ -354,6 +354,8 @@ class MiMixin:
                 est = Estimation(self.model)
         except (EstimationError, NotImplementedError) as exc:
             raise R.ResultsError(f"dynare_estimation_init: {exc}") from None
+        if kept_logged:
+            self._estimation_init_steady_from_logged("dynare_estimation_init", est.calibration(est.x0)["params"])
         self._mi_est = est
         if not self.opt_flag("dsge_var"):
             self.set_options("nobs", np.float64(float(est.nobs)))

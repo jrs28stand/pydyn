@@ -35,6 +35,12 @@ class SteadyStateError(ValueError):
         self.code, self.info2 = int(code), float(info2)
 
 
+class SteadyStateOptionError(SteadyStateError):
+    """An ``error()`` of Dynare's steady-state code about the options (solve_algo out of range, ...), not an info code: its message
+    is Dynare's own (pydyn.dynare_errors leaves it as it is)."""
+    dynare_error = True
+
+
 #: compile the steady_state_model block once per model instead of translating and eval-ing every
 #: assignment at each call (PYDYN_SS_COMPILE=0 restores the interpreted version)
 COMPILE_BLOCK = os.environ.get("PYDYN_SS_COMPILE", "1") != "0"
@@ -139,6 +145,13 @@ def _nan_max(v):
     return float(np.max(v[k])) if k.any() else math.nan
 
 
+def _with_point(err, ys, params):
+    """The steady state and parameters evaluate_steady_state.m returns with its info code (steady.m stores them in oo_.steady_state
+    and M_.params; under noprint the run goes on with them)."""
+    err.ys, err.params = np.array(ys, float), np.array(params, float)
+    return err
+
+
 def _dynare_steady_state_file(model, params, x, check, tol):
     """``evaluate_steady_state_file.m`` and the end of ``evaluate_steady_state.m`` for a steady_state_model block, as Dynare
     7.2 runs them under Octave, the block's arithmetic included: where the block gives non-finite (in Octave: complex or NaN)
@@ -210,15 +223,16 @@ def _dynare_steady_state_file(model, params, x, check, tol):
             ss2 = 0.0
             for a, b in zip(rre.tolist(), rim.tolist()):       # residuals' * residuals (zdotc/ddot: sequential)
                 ss2 += a * a - (-b) * b
-            raise SteadyStateError(f"steady state not found: max |residual| = {mx:.3e} (info 19)", 19, ss2)
+            raise _with_point(SteadyStateError(f"steady state not found: max |residual| = {mx:.3e} (info 19)", 19, ss2), yre, params_used)
         if np.any(np.isnan(rre) | np.isnan(rim)):
-            raise SteadyStateError("the static residuals at the steady state contain NaN (info 22)", 22)
+            raise _with_point(SteadyStateError("the static residuals at the steady state contain NaN (info 22)", 22), yre, params_used)
     if (yim != 0).any():
         s2 = _seqsum(yim * yim)
         if not s2 < 1e-7:
-            raise SteadyStateError(f"the steady state is complex (info 21): sum of squared imaginary parts {s2:.3e}", 21, s2)
+            raise _with_point(SteadyStateError(f"the steady state is complex (info 21): sum of squared imaginary parts {s2:.3e}", 21,
+                                               s2), yre, params_used)
     if np.isnan(yre).any():
-        raise SteadyStateError("the steady state contains NaN (info 22)", 22)
+        raise _with_point(SteadyStateError("the steady state contains NaN (info 22)", 22), yre, params_used)
     if check and fn is None and not rim.any():
         res = _nan_max(np.abs(rre))
         if res > 1e-8:
@@ -480,7 +494,20 @@ def steady_state(model, params=None, guess=None, tol=None, check=None, exo=None,
                 onb = (np.isfinite(lb_) | np.isfinite(ub_)) & ((ys <= lb_ + eps_) | (ys >= ub_ - eps_))
                 r_[order_[onb]] = 0.0
         res = np.max(r_)
-        if not res < tol:
+        from_file = model.steady_state_fn is None and model.steady_state_model is None and steady_state_file_fn(model) is not None
+        dynare_search = (model.steady_state_fn is None and model.steady_state_model is None and not from_file
+                         and solve_algo is not None and int(solve_algo) in DYNARE_SOLVE_ALGOS)
+        if dynare_search:
+            # evaluate_steady_state.m trusts dynare_solve.m's errorflag (each algorithm's own stopping rule: fsolve's errorcode 1
+            # at a residual above solve_tolf, for one): it does not check the residual again, so the point is accepted
+            pass
+        elif not res < tol and from_file:
+            # evaluate_steady_state_file.m: info = [19, residuals'*residuals]
+            from .refblas import ddot
+            rr = np.asarray(static_residuals(model, ys, x, params), float).ravel()
+            raise _with_point(SteadyStateError(f"steady state not found: max |residual| = {res:.3e} (info 19)", 19,
+                                               float(ddot(rr, rr))), ys, params)
+        elif not res < tol:
             raise SteadyStateError(f"steady state not found: max |residual| = {res:.3e}")
         if res > 1e-8:
             _opt.warn_once(model, f"steady state accepted with max |residual| = {res:.1e} "
@@ -608,16 +635,16 @@ def _validate_solve_algo(model, a):
     mo = _blocks.model_block_options(model)
     block = "block" in mo and "bytecode" not in mo
     if a < 0 or a > 14:
-        raise SteadyStateError("STEADY: solve_algo must be between 0 and 14")
+        raise SteadyStateOptionError("STEADY: solve_algo must be between 0 and 14")
     if a == 5:
         if block:
-            raise SteadyStateError("STEADY: you can't use solve_algo = 5 without bytecode option")
-        raise SteadyStateError("DYNARE_SOLVE: option solve_algo must be one of [0:4,6:14]")
+            raise SteadyStateOptionError("STEADY: you can't use solve_algo = 5 without bytecode option")
+        raise SteadyStateOptionError("DYNARE_SOLVE: option solve_algo must be one of [0:4,6:14]")
     if a == 11:
-        raise SteadyStateError("steady state: solve_algo=11 (PATH) is not available in Dynare under Octave (STEADY: you can't use "
+        raise SteadyStateOptionError("steady state: solve_algo=11 (PATH) is not available in Dynare under Octave (STEADY: you can't use "
                                "solve_algo = 11 under Octave), nor without the separately installed PATH solver, nor in pydyn")
     if block and a in (6, 7, 8):
-        raise SteadyStateError(f"steady state: solve_algo={a} with model(block) runs solve_one_boundary.m on the static blocks in "
+        raise SteadyStateOptionError(f"steady state: solve_algo={a} with model(block) runs solve_one_boundary.m on the static blocks in "
                                "Dynare, which pydyn does not do (it has solve_algo 0-4, 9, 10, 12-14 there)")
 
 
@@ -653,8 +680,8 @@ def _numerical(model, y0, x, params, tol, maxit, solve_algo=None, tolx=None):
                                             solve_algo, markowitz=mk, stream=getattr(model, "_dynare_stream", None),
                                             replicate_dynare_bugs=bool(getattr(model, "_replicate_dynare_bugs", False)))
         if failed:
-            raise SteadyStateError("steady state not found (bytecode, solve_algo="
-                                   f"{4 if solve_algo is None else int(solve_algo)})")
+            raise _not_found(model, ys, x, params, "steady state not found (bytecode, solve_algo="
+                                                     f"{4 if solve_algo is None else int(solve_algo)})")
         return ys
     if solve_algo is not None:
         _validate_solve_algo(model, int(solve_algo))
@@ -667,7 +694,7 @@ def _numerical(model, y0, x, params, tol, maxit, solve_algo=None, tolx=None):
                                                      50 if maxit is None else int(maxit), int(solve_algo),
                                                      stream=getattr(model, "_dynare_stream", None))
             if failed:
-                raise SteadyStateError(f"steady state not found (solve_algo={int(solve_algo)}, block decomposition)")
+                raise _not_found(model, ys, x, params, f"steady state not found (solve_algo={int(solve_algo)}, block decomposition)")
             return ys
     if solve_algo is not None and int(solve_algo) in DYNARE_SOLVE_ALGOS:
         def fun(y):
@@ -685,7 +712,7 @@ def _numerical(model, y0, x, params, tol, maxit, solve_algo=None, tolx=None):
                               f"(seed {RESTART_SEED}) differ from Dynare's, so with several steady states the one found "
                               "can differ from Dynare's")
         if err:
-            raise SteadyStateError(f"steady state not found (solve_algo={int(solve_algo)}, as Dynare's dynare_solve)")
+            raise _not_found(model, ys, x, params, f"steady state not found (solve_algo={int(solve_algo)}, as Dynare's dynare_solve)")
         return ys
     if solve_algo is not None and int(solve_algo) == 10:
         from .perfect_foresight import complementarity_conditions, lmmcp
@@ -1817,6 +1844,19 @@ def _newton_solve(fun, x, tolf, maxit, solve_algo=6, run=None):
         if np.max(np.abs(fvec), initial=0.0) < tolf:
             return x, False, 1
     return x, True, 2
+
+
+def _not_found(model, ys, x, params, message):
+    """evaluate_steady_state.m when the solver fails: info = [20, resid'*resid] at the point it returned, 22 when that is NaN."""
+    try:
+        r = np.asarray(model.static_resid(np.asarray(ys, float), x, params), float).ravel()
+        from .refblas import ddot
+        info2 = float(ddot(r, r)) if r.size else 0.0
+    except Exception:                                # noqa: BLE001 - no point to evaluate: Dynare's NaN
+        info2 = float("nan")
+    err = SteadyStateError(message, 22 if np.isnan(info2) else 20, info2)
+    err.ys = np.array(ys, float)                       # what evaluate_steady_state returns in oo_.steady_state (steady.m)
+    return err
 
 
 def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=True, stream=None, replicate_dynare_bugs=False,

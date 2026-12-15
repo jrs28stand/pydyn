@@ -50,9 +50,12 @@ from . import kalman
 from . import nonlinear_filters as nlf
 from .estimation import Estimation, EstimationError, _Rejected, _ispd, _pd_penalty, steady_state_introduced_nan
 from .korder import KOrderError, k_order
-from .perturbation import dr_ordering
+from .perturbation import SolverOptionError, dr_ordering
 from .octave_rng import make_stream
 from .steady import SteadyStateError, steady_state
+
+#: non_linear_dsge_likelihood.m (line 89): the info codes whose info(2) is the penalty (0.1 if it is not finite); 0.1 for the others
+_PENALTY_FROM_INFO2 = (3, 4, 5, 6, 19, 20, 21, 23, 26, 81, 84, 85)
 
 __all__ = ["NonlinearEstimation", "particle_options"]
 
@@ -374,8 +377,22 @@ class NonlinearEstimation(Estimation):
                                     qz_criterium=self.options["qz_criterium"], Sigma_e=Q)
             return k_order(self.model, order=self.order, ys=np.asarray(ys, float), params=params,
                            pruning=self.model_pruning, loglinear=False, qz_criterium=self.options["qz_criterium"], Sigma_e=Q)
+        except SolverOptionError:                 # an error() of Dynare's (KOrderOptionError included): stops the run
+            raise
         except KOrderError as exc:
-            code, pen = self._bk_penalty(theta)
+            # a failure to solve at this draw, with the info code of Dynare's path: k_order_pert.m turns every error of the k-order
+            # library (Blanchard-Kahn included) into info 9; stochastic_solvers.m + dyn_first_order_solver.m report their own
+            # codes (8, 10, 11, 12; 3, 4, 5, ... with info(2)); non_linear_dsge_likelihood.m takes info(2) as the penalty for
+            # the codes of _PENALTY_FROM_INFO2 and 0.1 for the others
+            info = exc.info
+            if self.k_order_solver or self.order >= 3:
+                code, pen = 9, 0.1
+            elif info is None:                   # the library standing in for Dynare's MATLAB path: dyn_first_order_solver.m's codes
+                code, pen = self._bk_penalty(theta)
+            else:
+                code = int(info[0])
+                i2 = float(info[1]) if len(info) > 1 else float("nan")
+                pen = i2 if code in _PENALTY_FROM_INFO2 and np.isfinite(i2) else 0.1
             raise _Rejected(f"solution: {exc}", code, pen) from None
 
     def _k_order_reduced_form(self, rf, dr):

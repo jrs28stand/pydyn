@@ -107,18 +107,6 @@
    "expect": "bvar_density|bvar_forecast|near 'clear'"
   },
   {
-   "feature": "recursive estimation and rolling-window forecasts (estimation with vector-valued nobs or first_obs: one estimation per sample end)",
-   "reason": "toolbox not ported (yet)",
-   "ids": [
-    "forecast/ls2003_rolling_window_forecast",
-    "recursive/ls2003",
-    "recursive/ls2003_bayesian",
-    "recursive/ls2003_bayesian_csv",
-    "recursive/ls2003_bayesian_xls"
-   ],
-   "expect": "recursive estimation"
-  },
-  {
    "feature": "partial information solution (stoch_simul(partial_information) and the partial-information dr: Dynare's PCL / dr1_PI solver)",
    "reason": "toolbox not ported (yet)",
    "ids": [

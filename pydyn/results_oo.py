@@ -73,6 +73,19 @@ class CommandsMixin:
         v = self.opt(name, False)
         return bool(v[0]) if isinstance(v, list) and v else bool(v)
 
+    def _info_error(self, command, exc):
+        """The ResultsError of Dynare's ``print_info``: get_error_message's text for the info vector the exception carries
+        (pydyn.dynare_errors), pydyn's own text where it carries none."""
+        from .dynare_errors import get_error_message, info_from_exception
+        R = _R()
+        info = info_from_exception(exc)
+        if info is None or not info[0]:
+            return R.ResultsError(f"{command}: {exc}", matlab_message=str(exc))
+        q = self.opt("qz_zero_threshold", None)
+        msg = get_error_message(info, {"linear": float(self.opt_flag("linear")), "qz_zero_threshold": 1e-6 if q is None else q},
+                                list(self.model.param_names))
+        return R.ResultsError(f"{command}: {msg}", matlab_message=msg)
+
     def _refresh_options(self, st):
         """Write the statement's options into options_ and let the model's option dicts follow."""
         self.write_options(st.get("options"))
@@ -189,7 +202,14 @@ class CommandsMixin:
                 warnings.simplefilter("ignore")
                 ys, p = steady_state(m, params=m.params.copy(), exo=xs, solve_algo=int(algo))     # Dynare's evaluate_steady_state also runs the solver for resol/estimation (not pydyn's polishing search)
         except SteadyStateError as exc:
-            raise R.ResultsError(f"steady: {exc}") from None
+            # steady.m: print_info(info, options_.noprint); under noprint Dynare goes on with oo_.steady_state and M_.params as
+            # evaluate_steady_state returned them (pydyn has them for the numerical search and the steady-state file / block
+            # checks: info 19, 21, 22; other failures still stop)
+            failed = getattr(exc, "ys", None)
+            if not (command and self.opt_flag("noprint") and failed is not None and failed.size == m.n_endo):
+                raise self._info_error("steady", exc) from None
+            ys = failed
+            p = np.asarray(getattr(exc, "params", m.params), float).copy()
         m.params[:] = p
         for name, v in zip(m.endo_names, ys):
             m._oo[name] = float(v)
@@ -212,9 +232,14 @@ class CommandsMixin:
                 warnings.simplefilter("ignore")
                 sol = first_order(m, qz_criterium=self._qz())
         except BlanchardKahnError as exc:
+            # check.m: print_info(info, 0) for every failure but the Blanchard-Kahn conditions (3, 4) and QZ's (2, after the
+            # eigenvalues are displayed)
             eig = getattr(exc, "eigenvalues", None)
-            if eig is None:
-                raise R.ResultsError(f"check: {exc}") from None
+            if eig is None and isinstance(getattr(exc, "partial", None), dict):
+                eig = exc.partial.get("eigval")
+            code = (getattr(exc, "info", None) or (None,))[0]
+            if eig is None or code not in (3, 4):
+                raise self._info_error("check", exc) from None
             return self._eigval(eig), False
         eig = self._eigval(sol.eigenvalues)
         self.set_oo("dr", R.struct_set(self.oo_.get("dr") if isinstance(self.oo_.get("dr"), Struct) else Struct(),
@@ -228,6 +253,9 @@ class CommandsMixin:
     @staticmethod
     def _eigval(eig):
         e = np.asarray(eig)
+        from . import reflapack as _rl
+        if _rl.exact():                     # Octave mode: mjdgges's alpha./beta as Dynare stores them (huge, or Inf where beta = 0)
+            return e
         big = np.abs(e) > 1e15
         if np.any(big):
             e = e.copy() if np.iscomplexobj(e) else e.astype(float)
@@ -266,6 +294,41 @@ class CommandsMixin:
         self.set_oo("steady_state", _R().col(ss))               # also ends the logged state
         self._ss_logged = False
         self.set_options("logged_steady_state", _F(0.0))
+
+    def _estimation_init_logged(self):
+        """The logged steady state at a command that reaches dynare_estimation_init.m without going through dynare_estimation.m
+        (calib_smoother's evaluate_smoother.m, prior's cli/prior.m, a direct call): Dynare does not undo it (registered bug
+        ``estimation-init-logged-steady-state``).  pydyn undoes it (the steady state is solved from the levels); with
+        ``replicate_dynare_bugs`` it is kept and True is returned: the caller then runs :meth:`_estimation_init_steady_from_logged`."""
+        from .dynare_bugs import dynare_bug
+        if self.ss_is_logged() and dynare_bug("estimation-init-logged-steady-state",
+                                              getattr(self.model, "_replicate_dynare_bugs", False), self.model):
+            return True
+        self._undo_logged_steady()
+        return False
+
+    def _estimation_init_steady_from_logged(self, command, params):
+        """dynare_estimation_init.m (line 512) with the logged oo_.steady_state as the starting point (replicate path): the
+        steady state at ``params``, stored in oo_.steady_state (options_.logged_steady_state stays 1, as in Dynare); a failure is
+        Dynare's line and print_info(info, 0)."""
+        from .steady import SteadyStateError, steady_state
+        R = _R()
+        m = self.model
+        raw = np.asarray(farr(self.oo_["steady_state"]), float).ravel(order="F")
+        xs = np.array([m._oo.get(v, 0.0) for v in m.exo_names], float)
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                ys, _ = steady_state(m, params=np.asarray(params, float).copy(), guess=raw, exo=xs,
+                                     solve_algo=int(self.opt("solve_algo", 4)))
+        except SteadyStateError as exc:
+            print("\ndynare_estimation_init:: The steady state at the initial parameters cannot be computed.")
+            raise self._info_error(command, exc) from None
+        for name, v in zip(m.endo_names, ys):
+            m._oo[name] = float(v)
+            m.initval[name] = float(v)
+        self.set_oo("steady_state", R.col(ys))
+        self._last_ss = (np.asarray(ys, float).copy(), self._last_ss[1] if self._last_ss else np.zeros(0))
 
     def ss_flag(self):
         v = self.options_.get("logged_steady_state")
@@ -341,7 +404,7 @@ class CommandsMixin:
         from .second_order import second_order
         from .steady import SteadyStateError
         from .moments import theoretical_moments, stoch_simul_moments, solve as _solve
-        from .perturbation import first_order
+        from .perturbation import first_order, check_aim_solver
         from .simulate import irf as _irf, simulate
         m = self.model
         info = m.info
@@ -389,6 +452,9 @@ class CommandsMixin:
                     dr = dres.dr
                     sol = type("DiscSol", (), {"params": np.asarray(dr["params"], float)})
                 else:
+                    # stochastic_solvers.m / k_order_pert.m: aim_solver with order >= 2, or with k_order_solver (``order`` is
+                    # already local_order here)
+                    check_aim_solver(m, order, k_order_solver=self.opt_flag("k_order_solver"))
                     reduction = self._reduction_spec(order)
                     sol = first_order(m, qz_criterium=qz, loglinear=loglinear, reduction=reduction)
                     dr = sol.as_dr()
@@ -403,7 +469,7 @@ class CommandsMixin:
                 if self.opt_flag("noprint"):      # stoch_simul.m: print_info(info, options_.noprint) is silent and stoch_simul returns
                     self.set_oo("dr", self._failed_dr(exc, qz))     # ... with oo_.dr = what resol returned
                     return
-                raise R.ResultsError(f"stoch_simul: {exc}", matlab_message=str(exc)) from None
+                raise self._info_error("stoch_simul", exc) from None      # print_info(info, options_.noprint)
             except KOrderError as exc:
                 raise R.ResultsError(f"stoch_simul: {exc}") from None
             except SolverOptionError as exc:                     # an error() of Dynare's solver, whatever noprint says
@@ -665,6 +731,9 @@ class CommandsMixin:
             if order == 1 and not m.info["maximum_endo_lead"]:         # stochastic_solvers.m: the simplified code of backward models
                 D["full_rank"] = _F(1)
             gx, Gy = ghx[nst + cnt["npred"]:, :], ghx[nst:nst + nsp, :]
+            sgx = getattr(sol, "gx", None)
+            if sgx is not None and not loglin and np.shape(sgx) == gx.shape:
+                gx = np.asarray(sgx, float)          # dyn_first_order_solver.m's gx: its mixed rows are not ghx's (those are hx's)
             if loglin:
                 yo = ys_dr[order_var].copy()
                 # get_all_variables_but_lagged_leaded_exogenous: the auxiliary variables of lags/leads of exogenous variables

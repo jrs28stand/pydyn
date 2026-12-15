@@ -71,7 +71,7 @@ Every other option of the ``estimation`` command is listed in ``unsupported_opti
 once in an ``UnsupportedOptionWarning`` (display-only options excepted).
 
 Still refused or not available (the maintained list is docs/GAPS.md): ``mode_compute`` 6, 11-13 and 102, the samplers ``dime_mcmc``
-and ``online``, recursive estimation, posterior distributions of ``smoothed_state_uncertainty``, and the smoother for non-stationary
+and ``online``, posterior distributions of ``smoothed_state_uncertainty``, and the smoother for non-stationary
 models.  An earlier version of this paragraph also listed orders above one, endogenous priors,
 prior restrictions, calibrated and correlated measurement-error covariances, ``mh_recover``, ``load_mh_file``, forecasts and
 ``mode_compute`` 2 and 10 as not implemented: those exist (order > 1: ``NonlinearEstimation``; the others here or in
@@ -1138,8 +1138,8 @@ class _persistent_state_kept:
 
 
 class _ParallelGradient:
-    """``optim=('UseParallel', true)`` for fmincon's finite-difference gradient (``estimation`` with ``mode_compute=1``, ``osr``
-    with ``opt_algo=1``): the ``batch(points)`` function it calls for the points of one gradient, which evaluates the objective
+    """``optim=('UseParallel', true)`` for the finite-difference gradients of fmincon and fminunc (``estimation`` with
+    ``mode_compute`` 1 or 3, ``osr`` with ``opt_algo`` 1 or 3): the ``batch(points)`` function it calls for the points of one gradient, which evaluates the objective
     at all of them in forked worker processes and returns the values in the order of ``points``.
 
     ``owner`` is the object that owns the objective (the :class:`Estimation`, or the OSR problem's adapter): it provides
@@ -1329,8 +1329,8 @@ def _use_parallel_flag(val) -> bool:
 
 
 def refuse_use_parallel(opt, command, error=None):
-    """``optim=('UseParallel', true)`` is honoured by fmincon in the posterior-mode search of ``estimation`` (``mode_compute=1``)
-    and in ``osr`` (``opt_algo=1``).  Every other place where Dynare 7.2 forwards ``optim`` to an optimiser and pydyn has the
+    """``optim=('UseParallel', true)`` is honoured by fmincon and fminunc in the posterior-mode search of ``estimation``
+    (``mode_compute`` 1 and 3) and in ``osr`` (``opt_algo`` 1 and 3).  Every other place where Dynare 7.2 forwards ``optim`` to an optimiser and pydyn has the
     command (the prior-mode maximisation, the block optimiser of the tailored random-block sampler, ``pac.estimate.nls``)
     refuses a true value with this message instead of ignoring it; false (what they do anyway) is accepted.  ``opt`` is the dict of option names and values (or its string)."""
     d = _parse_optim(opt) if not isinstance(opt, dict) else opt
@@ -1338,8 +1338,8 @@ def refuse_use_parallel(opt, command, error=None):
         if str(k).lower() == "useparallel":
             if _use_parallel_flag(d[k]):
                 raise (error or EstimationError)(
-                    f"{command}: optim 'UseParallel' is not supported here: pydyn honours it only for fmincon in estimation "
-                    "(mode_compute=1) and osr (opt_algo=1), and does not ignore an option it does not honour; remove it or set "
+                    f"{command}: optim 'UseParallel' is not supported here: pydyn honours it only for fmincon and fminunc in "
+                    "estimation (mode_compute=1, 3) and osr (opt_algo=1, 3), and does not ignore an option it does not honour; remove it or set "
                     "it to false")
 
 
@@ -1501,9 +1501,24 @@ class _Rejected(Exception):
     are Dynare's ``info(1)`` and ``info(4)`` of ``dsge_likelihood.m`` (the penalty is what csminwel
     adds to the last function value outside the domain)."""
 
-    def __init__(self, message, code=0, penalty=0.1):
+    def __init__(self, message, code=0, penalty=0.1, info=None):
         super().__init__(message)
         self.code, self.penalty = int(code), float(penalty)
+        # Dynare's info vector where more than info(1) is known (get_error_message shows info(2), info(3) for some codes)
+        self.info = tuple(info) if info is not None else (int(code),)
+
+
+def nanmean0(a):
+    """``nanmean(a)`` down the columns as Octave computes it: the sum of the non-NaN values taken in sequence (a running sum,
+    not numpy's pairwise blocks), divided by their count."""
+    a = np.asarray(a, float)
+    ok = ~np.isnan(a)
+    acc = np.zeros(a.shape[1:])
+    for i in range(a.shape[0]):
+        acc = acc + np.where(ok[i], a[i], 0.0)
+    cnt = ok.sum(axis=0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(cnt > 0, acc / np.maximum(cnt, 1), np.nan)
 
 
 def _pd_penalty(A):
@@ -2274,7 +2289,7 @@ class Estimation:
         raw = raw[first - 1:first - 1 + nobs]
         self.rawdata = raw.copy()
         if o["prefilter"]:
-            raw = raw - np.nanmean(raw, axis=0)
+            raw = raw - nanmean0(raw)
         self.data = raw
         self.nobs = nobs
         nan = np.isnan(raw)
@@ -2329,14 +2344,15 @@ class Estimation:
             ys, G, Hs, params = self.solve(theta)
         except SteadyStateError as exc:
             code_ = getattr(exc, "code", 20)
-            raise _Rejected(f"steady state: {exc}", code_, _info_penalty(code_, getattr(exc, "info2", np.nan))) from None
+            raise _Rejected(f"steady state: {exc}", code_, _info_penalty(code_, getattr(exc, "info2", np.nan)),
+                            info=(code_, getattr(exc, "info2", np.nan))) from None
         except BlanchardKahnError as exc:
             info = getattr(exc, "info", None)
             if info is not None:                 # the solver's own info(1:2) (dyn_first_order_solver.m, stochastic_solvers.m)
                 code, pen = int(info[0]), _info_penalty(int(info[0]), info[1])
             else:
                 code, pen = self._bk_penalty(theta)
-            raise _Rejected(f"solution: {exc}", code, pen) from None
+            raise _Rejected(f"solution: {exc}", code, pen, info=tuple(info) if info is not None else (code, pen)) from None
         r = self._restrict
         T, R, z = G[np.ix_(r, r)], Hs[r, :], self._mf
         if not (np.isfinite(T).all() and np.isfinite(R).all()):
@@ -2709,14 +2725,15 @@ class Estimation:
             ys, G, Hs, params = self.solve(theta)
         except SteadyStateError as exc:
             code_ = getattr(exc, "code", 20)
-            raise _Rejected(f"steady state: {exc}", code_, _info_penalty(code_, getattr(exc, "info2", np.nan))) from None
+            raise _Rejected(f"steady state: {exc}", code_, _info_penalty(code_, getattr(exc, "info2", np.nan)),
+                            info=(code_, getattr(exc, "info2", np.nan))) from None
         except BlanchardKahnError as exc:
             info = getattr(exc, "info", None)
             if info is not None:                 # the solver's own info(1:2) (dyn_first_order_solver.m, stochastic_solvers.m)
                 code, pen = int(info[0]), _info_penalty(int(info[0]), info[1])
             else:
                 code, pen = self._bk_penalty(theta)
-            raise _Rejected(f"solution: {exc}", code, pen) from None
+            raise _Rejected(f"solution: {exc}", code, pen, info=tuple(info) if info is not None else (code, pen)) from None
         r = self._restrict
         const = ys[self._obs_decl]
         if o["loglinear"]:
@@ -2746,12 +2763,14 @@ class Estimation:
         """Log likelihood of the data at ``theta``; ``-inf`` if the steady state or the solution
         fails, or the filter breaks down (the reason is kept in ``last_info``)."""
         self.last_info, self.last_code, self.last_penalty = "", 0, 0.0
+        self.last_info_vector = (0,)
         try:
             with np.errstate(all="ignore"):
                 return -float(self._minus_loglik(theta))
         except (_Rejected, FloatingPointError, np.linalg.LinAlgError) as exc:
             self.last_info = str(exc)
             self.last_code, self.last_penalty = getattr(exc, "code", 45), getattr(exc, "penalty", 0.1)
+            self.last_info_vector = getattr(exc, "info", (self.last_code,))
             return -np.inf
 
     def log_likelihood_contributions(self, theta) -> np.ndarray:
@@ -2778,6 +2797,7 @@ class Estimation:
         theta = np.asarray(theta, float)
         lb, ub = (self.lb, self.ub) if bounds is None else bounds
         self.last_info, self.last_code, self.last_penalty = "", 0, 0.0
+        self.last_info_vector = (0,)
         if (theta < lb).any():
             k = theta < lb
             self.last_info, self.last_code = "below the lower bound (info 41)", 41
@@ -3072,17 +3092,17 @@ class Estimation:
                     _opt.warn_once(self.model, "mode_compute=0 without mode_file: Dynare would use the initial values "
                                    "as the mode; Estimation.mode() runs its default optimiser (4, csminwel) instead")
                 step = 4
-            if use_parallel and step != 1 and (callable(step) or step in (2, 3, 4, 5, 7, 8, 9, 10, 101, "scipy")):
+            if use_parallel and step not in (1, 3) and (callable(step) or step in (2, 4, 5, 7, 8, 9, 10, 101, "scipy")):
                 raise NotImplementedError(
                     f"optim: 'UseParallel' is not an option of mode_compute={step if not callable(step) else 'a user minimiser'}: "
-                    "only mode_compute=1 (fmincon) honours it in pydyn (its finite-difference gradient is evaluated by several "
-                    "processes); pydyn does not ignore an option it does not honour; remove it or set it to false")
+                    "only mode_compute=1 (fmincon) and 3 (fminunc) honour it in pydyn (their finite-difference gradients are "
+                    "evaluated by several processes); pydyn does not ignore an option it does not honour; remove it or set it to false")
             # the start point is checked by evaluating the objective, except in a pydyn.dynare run whose initial_estimation_checks
             # evaluated it without a failure: dynare_estimation_1.m evaluates it there only, and the optimisers evaluate their own
             # start (an extra evaluation would move state that one evaluation leaves for the next: lyapunov=fixed_point's warm
             # start).  scipy's stand-ins need the value.
             chk = getattr(self, "_dynare_start_check", None)
-            pre = not (chk is not None and chk["code"] == 0 and not isinstance(step, str)
+            pre = not (chk is not None and not isinstance(step, str)
                        and (istep > 0 or np.array_equal(chk["x"], x)))
             fx = None
             if pre:
@@ -3220,7 +3240,9 @@ class Estimation:
                         fv, _, _, gr, _ = self.objective_score(v)
                         return fv, gr
                     return self.objective(v)[0]
-                xs, fs, flag, out_ = _fminunc(fu, x, **kw)
+                # optim=('UseParallel', true): __fdjac__'s evaluations run in worker processes (none with analytic_derivation)
+                with _ParallelGradient(self, use_parallel and not an_, nfev) as pg:
+                    xs, fs, flag, out_ = _fminunc(fu, x, batch=pg.batch, **kw)
                 x = xs
                 niter += out_["iterations"]
                 ok = ok and flag > 0

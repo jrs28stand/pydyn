@@ -116,7 +116,12 @@ class PosteriorAnalysisMixin:
                     else:
                         stock[k] = irf_at(est, theta, periods, relative, shocks, variables)
         except Exception as exc:
-            raise R.ResultsError(f"estimation: PosteriorIRF :: Dynare is unable to solve the model ({exc}) with sample posterior") from None
+            # PosteriorIRF_core1.m: error(['PosteriorIRF :: Dynare is unable to solve the model (' errordef ') with sample ' type])
+            from .dynare_errors import info_from_exception, posterior_irf_errordef
+            info = info_from_exception(exc)
+            errordef = posterior_irf_errordef(info, self._error_options(), list(m.param_names)) if info and info[0] else str(exc)
+            msg = f"PosteriorIRF :: Dynare is unable to solve the model ({errordef}) with sample posterior"
+            raise R.ResultsError(f"estimation: {msg}", matlab_message=msg) from None
         if dvar:
             stock_v = self._dsge_var_irf_draws(est, params, periods, len(variables))
         mom = moments_along_draws(stock[:, :, :, shocks], mcs)
@@ -654,25 +659,33 @@ class EstimationChecksMixin:
         self._initial_likelihood_check(est, fail)
 
     def _initial_likelihood_check(self, est, fail):
-        """initial_estimation_checks.m, "Evaluate the likelihood": at the initial values (the mode file's, when given), with
-        ``use_univariate_filters_if_singularity_is_detected`` switched off, so a singular forecast-error covariance (info 50) stops
-        the run with Dynare's message, and a NaN or complex value does too.  Any other failure (info > 0) is only reported by
-        Dynare and the run goes on, as here: the optimiser meets it again.  The value is kept for ``debug``."""
+        """initial_estimation_checks.m, "Evaluate the likelihood" (lines 222-273): at the initial values (the mode file's, when
+        given), with ``use_univariate_filters_if_singularity_is_detected`` switched off.  A singular forecast-error covariance
+        (info 50) and the particle filter's 201/202 stop the run with Dynare's messages, a NaN value too; any other failure
+        (info > 0) is ``print_info(info, options_.noprint)`` at order 1: Dynare's message (pydyn.dynare_errors) stops the run
+        unless ``noprint``.  The value is kept for ``debug``."""
+        from .dynare_errors import get_error_message
         self._init_check_fval = None
         est._dynare_start_check = None
-        mode_file = est.options.get("mode_file")
+        o = est.options
+        order = int(getattr(est, "order", o.get("order", 1)) or 1)
+        if str(o.get("mode_compute")) == "11" and order != 1:
+            return                                # Dynare: info = 0, fval = 0 (no evaluation)
+        mode_file = o.get("mode_file")
         key = "use_univariate_filters_if_singularity_is_detected"
-        old = est.options[key]
-        est.options[key] = False
+        old = o[key]
+        o[key] = False
         try:
             theta0 = est.load_mode(mode_file)[0] if mode_file else est.x0
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 fval, code, _pen = est.objective(np.asarray(theta0, float))
+            vec = tuple(getattr(est, "last_info_vector", (code,)) or (code,))
+            info = vec if vec and int(vec[0]) == int(code) else (code,)
         except Exception:                         # noqa: BLE001 - not a Dynare info code: the optimiser reports it
             return
         finally:
-            est.options[key] = old
+            o[key] = old
         if code == 50:
             print("\ninitial_estimation_checks:: The forecast error variance in the multivariate Kalman filter became singular.\n"
                   "initial_estimation_checks:: This is often a sign of stochastic singularity, but can also sometimes happen by chance\n"
@@ -680,9 +693,41 @@ class EstimationChecksMixin:
                   "initial_estimation_checks:: If you think the latter is the case, you should try with different initial values for "
                   "the estimated parameters.")
             fail("initial_estimation_checks:: The forecast error variance in the multivariate Kalman filter became singular.")
+        if code in (201, 202):
+            fail(f"initial_estimation_checks:: {get_error_message(info, self._error_options())}.")
         if isinstance(fval, float) and np.isnan(fval):
             fail("The initial value of the likelihood is NaN")
+        if code > 0 and order > 1:
+            # initial_estimation_checks.m (lines 263-267): the first-order eigenvalues of check() at M_ as it stands; a unit root
+            # stops the run (the nonlinear filter's initialisation cannot use it); any other failure is not reported
+            if self._unit_root_at_check(est):
+                fail("Your model has at least one unit root and you are using a nonlinear filter. Please set "
+                     "nonlinear_filter_initialization=3.")
+        elif code > 0:
+            print("Error in computing likelihood for initial parameter values")
+            if not self.opt_flag("noprint"):
+                fail(get_error_message(info, self._error_options(), list(est.model.param_names)))
         self._init_check_fval = float(fval)
         # Dynare evaluates the objective at the start only here: Estimation.mode then makes no evaluation of its own before the
         # optimiser (an extra call moves the persistent state of lyapunov=fixed_point and the like)
         est._dynare_start_check = {"x": np.array(theta0, float), "code": int(code)}
+
+    def _unit_root_at_check(self, est):
+        """``eigenvalues_ = check(M_, options_, oo_)`` and ``any(abs(1-abs(eigenvalues_)) < abs(options_.qz_criterium-1))``
+        (check's oo_ is a local copy: oo_.dr is left as it was)."""
+        dr_before = self.oo_.get("dr")
+        try:
+            eig, _ = self.compute_check()
+        finally:
+            if dr_before is not None:
+                self.set_oo("dr", dr_before)
+        q = est.options.get("qz_criterium")
+        q = self._qz() if q is None else float(q)
+        e = np.asarray(eig)
+        e = e[np.isfinite(e)]
+        return bool(np.any(np.abs(1.0 - np.abs(e)) < abs(q - 1.0)))
+
+    def _error_options(self):
+        """What get_error_message reads of options_ (``linear``, ``qz_zero_threshold``)."""
+        q = self.opt("qz_zero_threshold", None)
+        return {"linear": float(self.opt_flag("linear")), "qz_zero_threshold": 1e-6 if q is None else q}

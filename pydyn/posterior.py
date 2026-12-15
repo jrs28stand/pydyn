@@ -1190,7 +1190,11 @@ def posterior_irf(est, mc=None, periods=None, relative_irf=None, irf_shocks=None
         try:
             stock[k] = irf_at(est, theta, periods, relative_irf, shocks, variables)
         except Exception as exc:
-            raise RuntimeError(f"PosteriorIRF: unable to solve the model at draw {k} ({exc})") from exc
+            from .dynare_errors import info_from_exception, posterior_irf_errordef
+            info = info_from_exception(exc)
+            errordef = posterior_irf_errordef(info, None, list(est.model.param_names)) if info and info[0] else str(exc)
+            raise RuntimeError(f"PosteriorIRF :: Dynare is unable to solve the model ({errordef}) with sample posterior "
+                               f"(draw {k})") from exc
     sel = stock[:, :, :, shocks]
     mom = moments_along_draws(sel, mh_conf_sig)
     exo = est.model.exo_names

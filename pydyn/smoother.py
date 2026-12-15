@@ -72,6 +72,14 @@ _DEFAULTS = dict(
     lyapunov_fp=False, lyapunov_fixed_point_tol=1e-10, lyapunov_complex_threshold=1e-15,
     lyapunov_db=False, lyapunov_doubling_tol=1e-16, lyapunov_srs=False,
 )
+#: options the smoother takes from the live options_ in a pydyn.dynare run (results.pull), which Dynare's code reads from options_
+#: as they stand when the smoother runs (first_obs and nobs: NaN is dynare_estimation_init.m's "from the start" / "all"; loglinear
+#: persists from an earlier stoch_simul(loglinear), as in Dynare).  datafile and qz_criterium (which dynare_estimation_init.m and
+#: select_qz_criterium_value.m rewrite) are still taken from the statements
+LIVE_OPTIONS = ("prefilter", "presample", "first_obs", "nobs", "loglinear", "logdata", "kalman_algo", "kalman_tol", "diffuse_kalman_tol", "lik_init", "diffuse_filter", "Harvey_scale_factor",
+                "heteroskedastic_filter", "filtered_vars", "filter_step_ahead", "filter_covariance", "smoothed_state_uncertainty",
+                "filter_decomposition", "lyapunov_fp", "lyapunov_fixed_point_tol", "lyapunov_complex_threshold", "lyapunov_db",
+                "lyapunov_doubling_tol", "lyapunov_srs", "use_univariate_smoother_if_singularity_is_detected", "noprint")
 PARAMETER_SETS = ("calibration", "posterior_mode", "posterior_mean", "posterior_median", "mle_mode",
                   "prior_mode", "prior_mean")
 _STATEMENTS = ("estimation", "calib_smoother")
@@ -129,6 +137,9 @@ def _resolve_options(model, user, extra_statements=()):
     for st in getattr(model, "statements", []):
         if "noprint" in (st.get("options") or {}):
             opts["noprint"] = bool(st["options"]["noprint"])
+    # in a pydyn.dynare run, the options of LIVE_OPTIONS as options_ holds them now: a later statement or options_ line of the file
+    # must not change them, and an earlier one keeps its effect (options_ persists)
+    opts.update(getattr(model, "_smoother_live", None) or {})
     from . import options as _opt
     dropped = sorted(set(from_file) - set(_DEFAULTS) - _opt.COSMETIC - _ESTIMATION_ONLY)
     if dropped:
@@ -655,6 +666,101 @@ def _smoother_multivariate(T, Z, R, Q, H, Pinf1, Pstar1, Y, di_list, nk, kalman_
                 decomp[h, :, :, t + 1 + h] = AAA
     return dict(alphahat=alphahat, etahat=etahat, updated=atilde, P=P, aK=aK, PK=PK, V=V, V0=V0,
                 d=d, alphahat0=alphahat0, decomp=decomp)
+
+
+def _smoother_stationary_exact(T, Z, R, Q, H, Pstar1, Y, di_list, nk, kalman_tol, want_V, want_PK, a_pred=None, a_zero=None):
+    """``missing_DiffuseKalmanSmootherH1_Z.m`` without a diffuse phase (``Pinf`` empty: ``lik_init`` 1, 2, 4 or 5) statement for
+    statement with Octave's operators (:mod:`pydyn.reflapack`: reference BLAS products in Octave's association and dispatch,
+    Octave's ``rcond`` and ``inv``), so that the smoother is Dynare's under Octave bit for bit.  The system must be in Dynare's
+    order (decision-rule order, as ``DsgeSmoother.m`` builds it).  Same outputs as :func:`_smoother_multivariate`."""
+    from . import reflapack as rl
+    mm = T.shape[0]
+    pp, smpl = Y.shape
+    mt = rl.mtimes
+
+    def mv(A, x, ta=False):
+        return mt(A, np.asarray(x, float).reshape(-1, 1), ta=ta).ravel()
+    a = np.zeros((smpl + 1, mm))
+    atilde = np.zeros((smpl, mm))
+    v = np.zeros((smpl, pp))
+    aK = np.zeros((nk, mm, smpl + nk))
+    PK = np.zeros((nk, mm, mm, smpl + nk)) if want_PK else None
+    iF = np.zeros((smpl, pp, pp))
+    L = np.zeros((smpl, mm, mm))
+    P = np.zeros((smpl + 1, mm, mm))
+    QQ = mt(mt(R, Q), np.ascontiguousarray(R.T))          # R*Q*transpose(R): transpose() is a function, not the ' operator
+    QRt = mt(Q, np.ascontiguousarray(R.T))
+    a0 = np.zeros(mm) if a_zero is None else np.asarray(a_zero, float)
+    if a_pred is not None:
+        a[0] = a_pred
+    P0 = Pstar1.copy()
+    P[0] = Pstar1
+    for t in range(smpl):
+        P[t] = np.tril(P[t]) + np.tril(P[t], -1).T
+        di = di_list[t]
+        if len(di) == 0:
+            atilde[t] = a[t]
+            L[t] = T
+            P[t + 1] = mt(mt(T, P[t]), T, tb=True) + QQ
+        else:
+            ZZ = Z[di]
+            vt = Y[di, t] - mv(ZZ, a[t])
+            v[t, di] = vt
+            F = mt(mt(ZZ, P[t]), ZZ, tb=True) + H[np.ix_(di, di)]
+            dF = np.diag(F)
+            sig = np.sqrt(dF)
+            sc = sig.reshape(-1, 1)
+            ss = mt(sc, sc, tb=True, same=True)
+            if np.any(dF < kalman_tol) or rl.rcond(F / ss) < kalman_tol:
+                return 422
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                iFt = rl.inv(F / ss) / ss
+            iF[t][np.ix_(di, di)] = iFt
+            PZI = mt(mt(P[t], ZZ, tb=True), iFt)
+            atilde[t] = a[t] + mv(PZI, vt)
+            K = mt(T, PZI)
+            L[t] = T - mt(K, ZZ)
+            P[t + 1] = mt(mt(T, P[t]), L[t], tb=True) + QQ
+        a[t + 1] = mv(T, atilde[t])
+        Pf = P[t + 1]
+        aK[0, :, t + 1] = a[t + 1]
+        for j in range(nk):
+            if want_PK:
+                if j > 0:
+                    Pf = mt(mt(T, Pf), T, tb=True) + QQ
+                PK[j, :, :, t + 1 + j] = Pf
+            if j > 0:
+                aK[j, :, t + 1 + j] = mv(T, aK[j - 1, :, t + j])
+    alphahat = np.zeros((smpl, mm))
+    etahat = np.zeros((smpl, Q.shape[0]))
+    r = np.zeros((smpl + 1, mm))
+    N = np.zeros((smpl + 1, mm, mm)) if want_V else None
+    V = np.zeros((smpl, mm, mm)) if want_V else None
+    for t in range(smpl - 1, -1, -1):
+        di = di_list[t]
+        if len(di) == 0:
+            r[t] = mv(L[t], r[t + 1], ta=True)
+            if want_V:
+                N[t] = mt(mt(L[t], N[t + 1], ta=True), L[t])
+        else:
+            ZZ = Z[di]
+            iFt = iF[t][np.ix_(di, di)]
+            r[t] = mv(mt(ZZ, iFt, ta=True), v[t, di]) + mv(L[t], r[t + 1], ta=True)
+            if want_V:
+                N[t] = mt(mt(ZZ, iFt, ta=True), ZZ) + mt(mt(L[t], N[t + 1], ta=True), L[t])
+        alphahat[t] = a[t] + mv(P[t], r[t])
+        etahat[t] = mv(QRt, r[t])
+        if want_V:
+            V[t] = P[t] - mt(mt(P[t], N[t]), P[t])
+    r0 = mv(T, r[0], ta=True)                                 # L0 = T; r0 = L0'*r(:,1)
+    alphahat0 = a0 + mv(P0, r0)
+    V0 = None
+    if want_V:
+        N0 = mt(mt(T, N[0], ta=True), T)
+        V0 = P0 - mt(mt(P0, N0), P0)
+    return dict(alphahat=alphahat, etahat=etahat, updated=atilde, P=P, aK=aK, PK=PK, V=V, V0=V0,
+                d=0, alphahat0=alphahat0, decomp=None)
 
 
 # --------------------------------------------------------------------------------- univariate smoother
@@ -1222,7 +1328,8 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
         if np.any(np.abs(obs_const) > 1e-9):
             raise SmootherError("prefilter=1 is inconsistent with observed variables that have a "
                                 "non-zero steady state (same check as Dynare)")
-        obs_const = np.nanmean(obs, axis=0)
+        from .estimation import nanmean0
+        obs_const = nanmean0(obs)
     trend_coeff, with_trend = _trend_coefficients(model, varobs, params)
     trend = np.outer(np.arange(first, first + nobs), trend_coeff)       # (T, n_obs)
     if prefilter:
@@ -1257,8 +1364,15 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
               "lyapunov_srs": _flag(opts["lyapunov_srs"]), "lyapunov_fixed_point_tol": float(opts["lyapunov_fixed_point_tol"]),
               "lyapunov_doubling_tol": float(opts["lyapunov_doubling_tol"]), "qz_criterium": qz,
               "lyapunov_complex_threshold": float(opts["lyapunov_complex_threshold"])}
+        from . import reflapack as _rl
+        ov_ = np.asarray(getattr(sol, "order_var", ()), int)
         try:
-            Pstar = lyapunov_solver(model, G, Hs, Q, lo)
+            if _rl.exact() and ov_.size == n:
+                # DsgeSmoother.m solves it in Dynare's (decision-rule) order; the rounding depends on the order
+                Pstar = np.zeros((n, n))
+                Pstar[np.ix_(ov_, ov_)] = lyapunov_solver(model, G[np.ix_(ov_, ov_)], Hs[ov_], Q, lo)
+            else:
+                Pstar = lyapunov_solver(model, G, Hs, Q, lo)
         except LyapunovError as exc:
             raise SmootherError(str(exc)) from None
         except np.linalg.LinAlgError:
@@ -1343,9 +1457,32 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
             fd = None if s0 is None else s0 + (first - 1)
         Qs = heteroskedastic.qvec(Q, *heteroskedastic.q_arrays(model, smpl, first, fd))
     out = None
-    if kalman_algo in (1, 3):
+    from . import reflapack as _rl
+    ov_ = np.asarray(getattr(sol, "order_var", ()), int)
+    if (kalman_algo in (1, 3) and _rl.exact() and Pinf is None and P0_init is None and np.ndim(Qs) == 2 and not want_decomp
+            and ov_.size == n):
+        # Octave mode: Dynare's smoother with Octave's operators, in Dynare's (decision-rule) order, mapped back
+        ix = np.ix_(ov_, ov_)
+        out = _smoother_stationary_exact(G[ix], Z[:, ov_], Hs[ov_], Qs, Hme, Pstar[ix], Yd, di_list, nk, ktol, want_V, want_PK,
+                                         None if a_pred is None else np.asarray(a_pred, float)[ov_],
+                                         None if a_zero is None else np.asarray(a_zero, float)[ov_])
+        if not isinstance(out, int):
+            inv_ = np.empty(n, int)
+            inv_[ov_] = np.arange(n)
+            for k_ in ("alphahat", "updated"):
+                out[k_] = out[k_][:, inv_]
+            out["alphahat0"] = out["alphahat0"][inv_]
+            out["P"] = out["P"][:, inv_][:, :, inv_]
+            out["aK"] = out["aK"][:, inv_, :]
+            if out["PK"] is not None:
+                out["PK"] = out["PK"][:, inv_][:, :, inv_]
+            if out["V"] is not None:
+                out["V"] = out["V"][:, inv_][:, :, inv_]
+                out["V0"] = out["V0"][np.ix_(inv_, inv_)]
+    elif kalman_algo in (1, 3):
         out = _smoother_multivariate(G, Z, Hs, Qs, Hme, Pinf, Pstar, Yd, di_list, nk, ktol, dtol,
                                      want_V, want_PK, compat, a_pred, a_zero, want_decomp, P0=P0_init)
+    if kalman_algo in (1, 3):
         if isinstance(out, int) and P0_init is not None:
             raise NotImplementedError("the univariate smoother with estimated initial states")
         if isinstance(out, int):
@@ -1354,9 +1491,13 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
             # noprint, under which print_info does not stop); otherwise, and for 420/421 in the
             # diffuse phase, switch to the univariate smoother
             if out == 422 and not (opts["use_univariate_smoother_if_singularity_is_detected"] or opts["noprint"]):
-                raise SmootherError("Kalman filter: F is singular in stationary period. Stochastic singularity detected. "
-                                    "(Dynare 7.2 stops here too; if the model is correctly specified, the option "
-                                    "use_univariate_smoother_if_singularity_is_detected switches to the univariate smoother)")
+                print("DsgeSmoother: Stochastic singularity in stationary period detected. If you are sure the model is correctly "
+                      "specified,\nDsgeSmoother: you may want to enable use_univariate_smoother_if_singularity_is_detected to deal "
+                      "with pathological draws.")
+                from .dynare_errors import get_error_message
+                err = SmootherError(get_error_message(422))          # print_info(info, options_.noprint)
+                err.matlab_message = str(err)
+                raise err
             out = None
             kalman_algo += 1                        # Dynare: switch to the univariate filter
     if out is None:

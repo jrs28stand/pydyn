@@ -500,7 +500,8 @@ def _qp_main(x, H, q, Aeq, beq, Ain, bin_, maxit, rtol):
                 info = 0
                 if dimZ > 0:
                     rHinv = _chol2inv(R)
-                    pz = -_mv(rHinv, _mv(Zt, g))
+                    # __qp__.cc: "ColumnVector pz = -rHinv * Zt * g;", i.e. ((-rHinv) * Zt) * g: a matrix product first
+                    pz = _mv(_mm(-rHinv, Zt), g)
                     p = _mv(Z, pz)
                 else:
                     p = np.zeros(n)

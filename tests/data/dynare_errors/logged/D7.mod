@@ -1,0 +1,14 @@
+var y a;
+varexo e u;
+parameters rho;
+rho=0.9;
+model;
+log(a/3) = rho*log(a(-1)/3) + e;
+y = 2*a*exp(u);
+end;
+initval; a=3; y=6; end;
+shocks; var e; stderr 0.01; var u; stderr 0.005; end;
+varobs y;
+steady;
+stoch_simul(order=1, loglinear, irf=0, nomoments, noprint);
+calib_smoother(datafile=dat7);

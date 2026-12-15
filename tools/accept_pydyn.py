@@ -194,7 +194,7 @@ def _replay_for(rel):
     return replay.using(f)
 
 
-def run_mod(mod, scratch, out, timeout):
+def run_mod(mod, scratch, out, timeout, args=()):
     import pydyn
     rel = relid(mod)
     mat, js = Path(out) / (rel + ".mat"), Path(out) / (rel + ".json")
@@ -216,7 +216,7 @@ def run_mod(mod, scratch, out, timeout):
             warnings.simplefilter("ignore")
             t = time.time()
             with _replay_for(rel):
-                res = pydyn.dynare(path, replicate_dynare_bugs=_replicate_bugs(),
+                res = pydyn.dynare(path, *args, replicate_dynare_bugs=_replicate_bugs(),
                                     order2_solver=os.environ.get("PYDYN_ACCEPT_ORDER2_SOLVER") or None)
             info["first_s"] = round(time.time() - t, 3)
             keep_tex(path.parent, Path(out) / "_tex" / rel, tex_before)          # the LaTeX files of the first run (docs/LATEX.md)
@@ -229,7 +229,7 @@ def run_mod(mod, scratch, out, timeout):
                 t = time.time()
                 try:
                     with _replay_for(rel):
-                        pydyn.dynare(path, replicate_dynare_bugs=_replicate_bugs(),
+                        pydyn.dynare(path, *args, replicate_dynare_bugs=_replicate_bugs(),
                                     order2_solver=os.environ.get("PYDYN_ACCEPT_ORDER2_SOLVER") or None)
                     info["second_s"] = round(time.time() - t, 3)
                 except TimeoutError:
@@ -265,7 +265,7 @@ def run_entry(entry, mods, out, ref, timeout, ref_artifacts):
             else:
                 for prev in failed_earlier:
                     copy_ref_artifacts(ref, prev, scratch, overwrite=False)
-            r = run_mod(m, scratch, out, timeout)
+            r = run_mod(m, scratch, out, timeout, entry.get("dynare_args", ()))      # the entry's -D... arguments, as Dynare's
             done.append(r)
             if r[1] != "ok":
                 failed_earlier.append(m)

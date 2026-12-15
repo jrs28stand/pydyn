@@ -91,7 +91,9 @@ def col(a, complex_ok=False):
     """An n x 1 column (a scalar for n = 1; ``zeros(0, 0)`` for an empty list).  ``complex_ok``: keep a complex array
     (oo_.dr.eigval) complex when it has a non-zero imaginary part."""
     a = np.asarray(a)
-    a = a.astype(complex if complex_ok and np.iscomplexobj(a) and np.any(a.imag != 0) else float).ravel(order="F")
+    if np.iscomplexobj(a) and not np.any(a.imag != 0):
+        a = a.real                                   # Octave narrows a complex array whose imaginary parts are all zero to real
+    a = a.astype(complex if complex_ok and np.iscomplexobj(a) else float).ravel(order="F")
     return ret(a.reshape(-1, 1).copy()) if a.size else np.zeros((0, 0))
 
 
@@ -678,6 +680,13 @@ class _Core(CommandsMixin):
         return oo
 
     # ------------------------------------------------------------------ MATLAB <-> model
+    def dname_dir(self):
+        """``M_.dname``'s folder under the .mod file's folder: where Dynare writes ``Output/``, ``metropolis/`` and the results
+        file.  ``dynare_estimation.m`` moves ``M_.dname`` to ``<fname>_<nobs>`` for each sample end of a recursive estimation."""
+        d = self.M_.get("dname") if hasattr(self.M_, "get") else None
+        d = str(d) if isinstance(d, str) and d else self.model.json_dir.parents[1].name
+        return self.model.json_dir.parents[2] / d
+
     def pull(self):
         """MATLAB-side state (M_, options_, oo_) into the model, before a Dynare statement or function runs."""
         m, M = self.model, self.M_
@@ -703,6 +712,16 @@ class _Core(CommandsMixin):
         self._pull_options()
         m._dynare_solve_algo = int(self.opt("solve_algo", 4))
         m._dynare_stream = self.rng                 # dynare_solve.m's random initial guesses come from the run's Octave stream
+        # DsgeSmoother.m and the filters read these options_ fields as they stand when they run, not as the statements of the whole
+        # file would leave them (pydyn.smoother._resolve_options)
+        from .smoother import LIVE_OPTIONS
+        live = {}
+        for k in LIVE_OPTIONS:
+            v = self.opt(k)
+            if k in ("first_obs", "nobs") and (v is None or (np.ndim(v) == 0 and v != v)):
+                v = 1 if k == "first_obs" else None
+            live[k] = v if v is None or isinstance(v, (list, str)) else (bool(v) if isinstance(v, (bool, np.bool_)) else float(v))
+        m._smoother_live = live
 
     def _pull_steady(self):
         """oo_.steady_state / oo_.exo_steady_state into the model's initval (guess) and its record of oo_."""

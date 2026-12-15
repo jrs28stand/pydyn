@@ -241,7 +241,7 @@ class PriorMixin:
         m = self.model
         st = {"statementName": "estimation", "options": {}, "symbol_list": []}
         self._refresh_options(st)
-        self._undo_logged_steady()
+        kept_logged = self._estimation_init_logged()    # cli/prior.m's dynare_estimation_init does not undo it (a Dynare bug)
         self._init_filter_options()
         self.pull()
         self._estimation_order(st, "estimation")
@@ -266,6 +266,8 @@ class PriorMixin:
             est.options["qz_criterium"] = float(qz)
         except NotImplementedError as exc:
             raise R.ResultsError(f"{command}: {exc}") from None
+        if kept_logged:
+            self._estimation_init_steady_from_logged(command, est.calibration(est.x0)["params"])
         return est
 
     # ------------------------------------------------------------------ displays
@@ -339,8 +341,12 @@ class PriorMixin:
             sol, cal = _solve_at(est, x)
         except (SteadyStateError, BlanchardKahnError, ArithmeticError, ValueError, np.linalg.LinAlgError) as exc:
             info = self._prior_info_code(est, x, exc)
+            from .dynare_errors import get_error_message, info_from_exception
+            vec = info_from_exception(exc)
+            vec = (info,) + tuple(vec[1:]) if vec is not None else (info,)
             print("\n")
-            print(f"Cannot solve the model on the prior mode (info = {info}, {exc})")
+            # cli/prior.m: fprintf('Cannot solve the model on the prior mode (info = %d, %s)\n', info(1), get_error_message(info))
+            print(f"Cannot solve the model on the prior mode (info = {info}, {get_error_message(vec, self._error_options())})")
             print("\n")
             # prior.m sets options_.order = 1 for the command and restores it at the end, but returns here first (Dynare bug
             # prior-order-not-restored, JDyn's id): the later statements see order 1. pydyn never changes options_.order.

@@ -455,7 +455,6 @@ Scope entries in `tools/accept_scope_pydyn.json` (feature, ids and an `expect` r
 | `irf_calibration` / `moment_calibration` | 1 |
 | Markov-switching SBVAR / DSGE (`svar_identification`, `markov_switching`) | 11 |
 | BVAR (`bvar_density`, `bvar_forecast`; `bvar_and_dsge` first meets a data-file `clear`) | 2 |
-| recursive estimation / rolling forecasts | 5 |
 | partial information solution | 4 |
 | skewed shocks, skewed Kalman filter | 4 |
 | reporting package (first meets a dseries frequency mix in its data preparation) | 1 |

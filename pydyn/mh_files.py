@@ -115,7 +115,7 @@ class MHStore:
         self.base = Path(sess.model.json_dir.parents[2])
         self.fname = sess.name
         self.model = model_name or sess.name
-        self.dir = self.base / self.fname / "metropolis"
+        self.dir = Path(sess.dname_dir()) / "metropolis"
 
     # -- names
     def blck(self, k, b):

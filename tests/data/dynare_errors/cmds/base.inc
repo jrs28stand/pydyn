@@ -1,0 +1,10 @@
+var y pi i;
+varexo e u;
+parameters beta kappa phi;
+beta = 0.99; kappa = 0.1; phi = 0.5;
+model(linear);
+pi = beta*pi(+1) + kappa*y + u;
+y = y(+1) - (i - pi(+1)) + e;
+i = phi*pi;
+end;
+shocks; var e; stderr 0.01; var u; stderr 0.01; end;

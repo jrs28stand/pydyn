@@ -100,30 +100,48 @@ def cholupdate(R, x, sign="+"):
     return R, 0
 
 
-def fdjac(fcn, x, fvec, typicalx, cdif, err=0.0):
+def fdjac(fcn, x, fvec, typicalx, cdif, err=0.0, batch=None):
     """``__fdjac__ (fcn, x, fvec, typicalx, cdif)`` for a scalar objective: the forward (or central) finite-difference
-    gradient with Octave's steps (``sqrt(eps)`` or ``eps^(1/3)`` times ``max(|x|, typicalx)``)."""
+    gradient with Octave's steps (``sqrt(eps)`` or ``eps^(1/3)`` times ``max(|x|, typicalx)``).  ``batch(points)``, if given,
+    returns ``[fcn(q) for q in points]`` for all the points of the gradient at once (in the order of Octave's loop: ``x + h_i``,
+    then ``x - h_i`` with central differences, for i = 1, ..., n); the arithmetic is the same either way."""
     x = np.asarray(x, float)
     n = x.size
     g = np.zeros(n)
     if cdif:
         e = max(_EPS, err) ** (1.0 / 3.0)
         h = e * np.maximum(np.abs(x), typicalx)
+        x1s, x2s = [], []
         for i in range(n):
             x1 = x.copy()
             x2 = x.copy()
             x1[i] += h[i]
             x2[i] -= h[i]
-            g[i] = (fcn(x1) - fcn(x2)) / (x1[i] - x2[i])
+            x1s.append(x1)
+            x2s.append(x2)
+        if batch is not None:
+            v = [float(f) for f in batch([q for pair in zip(x1s, x2s) for q in pair])]
+            f1, f2 = v[0::2], v[1::2]
+        else:
+            f1, f2 = [], []
+            for i in range(n):
+                f1.append(fcn(x1s[i]))
+                f2.append(fcn(x2s[i]))
+        for i in range(n):
+            g[i] = (f1[i] - f2[i]) / (x1s[i][i] - x2s[i][i])
     else:
         e = np.sqrt(max(_EPS, err))
         signp = np.sign(x)
         signp[signp == 0] = 1.0
         h = e * signp * np.maximum(np.abs(x), typicalx)
+        x1s = []
         for i in range(n):
             x1 = x.copy()
             x1[i] += h[i]
-            g[i] = (fcn(x1) - fvec) / (x1[i] - x[i])
+            x1s.append(x1)
+        f1 = [float(f) for f in batch(x1s)] if batch is not None else [fcn(q) for q in x1s]
+        for i in range(n):
+            g[i] = (f1[i] - fvec) / (x1s[i][i] - x[i])
     return g
 
 
@@ -156,13 +174,15 @@ def _doglegm(r, g, d, delta):
 
 
 def fminunc(fcn, x0, *, grad_obj=False, fin_diff_type="forward", max_iter=400, max_fun_evals=None, tol_fun=1e-6,
-            tol_x=1e-6, typical_x=None, auto_scaling=False, trace=None):
+            tol_x=1e-6, typical_x=None, auto_scaling=False, trace=None, batch=None):
     """Octave's ``fminunc`` (options ``GradObj``, ``FinDiffType``, ``MaxIter``, ``MaxFunEvals``, ``TolFun``, ``TolX``,
     ``TypicalX``, ``AutoScaling``; Octave's own defaults for those not given: ``MaxIter`` 400, ``MaxFunEvals``
     ``100 * n``, ``TolFun`` and ``TolX`` as the arguments here).  ``fcn(x)`` returns the value, or ``(value, gradient)`` when
     ``grad_obj`` (then it is only called with the gradient requested).  Returns ``(x, fval, info, output)`` with
     ``output`` a dict of ``iterations``, ``successful`` and ``funcCount``.  ``trace(niter, delta, grad, hesr, s)``, if given,
-    is called after every trust-region step is computed (verification hook, tools/verify_optimisers)."""
+    is called after every trust-region step is computed (verification hook, tools/verify_optimisers).  ``batch(points)``, if
+    given, returns ``[fcn(q) for q in points]`` for the points of one finite-difference gradient (see :func:`fdjac`; with
+    ``grad_obj`` there is none), so that they can be evaluated at once, by worker processes for ``UseParallel``."""
     x = np.array(x0, float).ravel()
     n = x.size
     cdif = str(fin_diff_type).lower() == "central"
@@ -196,7 +216,7 @@ def fminunc(fcn, x0, *, grad_obj=False, fin_diff_type="forward", max_iter=400, m
             grad = np.asarray(g, float).ravel()
             nfev += 1
         else:
-            grad = fdjac(f_only, x, fval, typicalx, cdif)
+            grad = fdjac(f_only, x, fval, typicalx, cdif, batch=batch)
             nfev += (1 + int(cdif)) * n
         if niter == 1:
             hesr = np.eye(n)

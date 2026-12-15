@@ -17,6 +17,8 @@ import numpy as np
 
 from . import matlab as _ml
 from .dynare_bugs import dynare_bug
+from .perturbation import BlanchardKahnError as _BlanchardKahnError
+from .steady import SteadyStateError as _SteadyStateError
 from .matlab import Cell, MatlabError, Struct, Tainted, Unsupported, farr, _F
 from .results_post import PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMixin, ModeCheckMixin, FileOutputMixin, EstimationChecksMixin
 
@@ -197,7 +199,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         from .smoother import smooth, SmootherError
         R = _R()
         self._refresh_options(st)
-        self._undo_logged_steady()                  # dynare_estimation.m: a steady state logged by stoch_simul(loglinear) is undone
+        kept_logged = self._estimation_init_logged()    # evaluate_smoother.m does not undo it (a Dynare bug, corrected by default)
         if "parameter_set" not in (st.get("options") or {}):
             self.set_options("parameter_set", "calibration")     # the preprocessor's CalibSmootherStatement
         fo = self.opt("first_obs", None)
@@ -210,14 +212,25 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self._sel_vars = list(self._estimation_var_list(st))
         self._mh_eff = None
         m = self.model
+        if kept_logged:                             # replicate_dynare_bugs: dynare_estimation_init.m from the logged values
+            params0 = m.params
+            if m.estimated_entries():
+                from .estimation import Estimation
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    e0 = Estimation(m)
+                params0 = e0.calibration(e0.x0)["params"]
+            self._estimation_init_steady_from_logged("calib_smoother", params0)
         self._refuse_unfaithful_smoother()
         occ = self._occbin_run_options("calib_smoother")
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 res = smooth(m, smoother_redux=bool(self.opt_flag("smoother_redux")), **({} if occ is None else {"occbin": occ}))
+        except (_BlanchardKahnError, _SteadyStateError) as exc:      # DsgeSmoother.m: print_info(info, options_.noprint)
+            raise self._smoother_info_error("calib_smoother", exc) from None
         except (SmootherError, NotImplementedError) as exc:
-            raise R.ResultsError(f"calib_smoother: {exc}") from None
+            raise R.ResultsError(f"calib_smoother: {exc}", matlab_message=getattr(exc, "matlab_message", None)) from None
         # with an estimated_params block Dynare smooths at its initial values (dynare_estimation_init)
         m.params[:] = np.asarray(res.params, float)
         if res.Sigma_e is not None:
@@ -251,8 +264,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 res = smooth(m, smoother_redux=bool(self.opt_flag("smoother_redux")), **({} if occ is None else {"occbin": occ}))
+        except (_BlanchardKahnError, _SteadyStateError) as exc:      # DsgeSmoother.m: print_info(info, options_.noprint)
+            raise self._smoother_info_error("estimation", exc) from None
         except (SmootherError, NotImplementedError) as exc:
-            raise R.ResultsError(f"estimation: smoother: {exc}") from None
+            raise R.ResultsError(f"estimation: smoother: {exc}", matlab_message=getattr(exc, "matlab_message", None)) from None
         m.params[:] = np.asarray(res.params, float)
         if res.Sigma_e is not None:
             m.Sigma_e = np.asarray(res.Sigma_e, float)
@@ -451,11 +466,102 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self._set_restrict_fields()
 
     # ------------------------------------------------------------------ estimation
+    def _sample_vector(self, key):
+        """options_.nobs / options_.first_obs as a sorted vector (dynare_estimation.m sorts them); empty when unset."""
+        v = self.opt(key, None)
+        if v is None:
+            return np.zeros(0)
+        if isinstance(v, str):                  # a dates first_obs (first_obs = dates('801Y')): one value, not a vector
+            return np.zeros(1)
+        v = np.atleast_1d(np.asarray(v, float)).ravel()
+        return np.sort(v[~np.isnan(v)])
+
     def st_estimation(self, st):
+        """``dynare_estimation.m``: a vector-valued ``nobs`` (recursive estimation) or ``first_obs`` (rolling window) runs
+        ``dynare_estimation_1`` once per sample end / start, with ``M_.dname = <dname>_<value>``, keeps each run's ``oo_`` in
+        ``oo_recursive_{value}`` and, for a recursive estimation with ``forecast``, collects the forecasts of the sample ends in
+        ``oo_.RecursiveForecast``.  A scalar (or 1x1) option is the single estimation."""
+        R = _R()
+        raw = (st.get("options") or {})
+        def vec_given(k):
+            v = raw.get(k)
+            return isinstance(v, (list, tuple)) and len(v) > 1
+        if not (vec_given("nobs") or vec_given("first_obs") or self._sample_vector("nobs").size > 1
+                or self._sample_vector("first_obs").size > 1):
+            return self._st_estimation_1(st)
+        self._refresh_options(st)
+        nobs, first_obs = self._sample_vector("nobs"), self._sample_vector("first_obs")
+        nn, nf = nobs.size, first_obs.size
+        if nn != 1 and nf != 1:
+            raise R.ResultsError("estimation: You cannot simultaneously do rolling window and recursive estimation",
+                                 matlab_message="You cannot simultaneously do rolling window and recursive estimation")
+        import copy
+        horizon = int(self.opt("forecast", 0) or 0)
+        dname = str(self.M_["dname"]) if isinstance(self.M_.get("dname"), str) else self.model.json_dir.parents[1].name
+        mode_file0 = self.opt("mode_file", None)
+        recursive = {}
+        n_runs = max(nn, nf)
+        restart = int(self.opt("recursive_estimation_restart", 0) or 0)
+        for i in range(n_runs):
+            if nn > 1:
+                self.set_options("nobs", np.float64(nobs[i]))
+                key = int(nobs[i])
+            else:
+                self.set_options("first_obs", np.float64(first_obs[i]))
+                key = int(first_obs[i])
+            self.set_M("dname", f"{dname}_{key}")
+            self._st_estimation_1(st, refreshed=True)
+            mc0 = self.opt("mode_compute", None)
+            nonzero = mc0 is None or not str(mc0).strip().lstrip("-").isdigit() or int(float(mc0)) != 0
+            if i == 0 and nonzero:
+                self.set_options("mode_file", f"{self.M_['dname']}/Output/{self.model.json_dir.parents[1].name}_mode")
+            for _ in range(restart):
+                self._st_estimation_1(st, refreshed=True)
+            recursive[key] = copy.deepcopy(self.oo_)
+        top = max(recursive)
+        cell = [recursive.get(k + 1, np.zeros((0, 0))) for k in range(top)]
+        self.vars["oo_recursive_"] = R.Cell(cell, (1, top))
+        if nn > 1 and horizon > 0:
+            self._recursive_forecasts(nobs, recursive, horizon)
+        self.set_options("mode_file", mode_file0 if mode_file0 is not None else np.zeros((0, 0)))
+        self.set_oo("gui", R.struct_set(self.oo_["gui"], "ran_estimation", np.bool_(True)))
+
+    def _recursive_forecasts(self, nobs, recursive, horizon):
+        """The second half of ``dynare_estimation.m``: ``oo_.RecursiveForecast.{Mean,HPDinf,HPDsup}`` (and, with a posterior
+        sample, ``HPDTotalinf``/``HPDTotalsup``) hold, for each selected variable, the forecast of every sample end as a row.
+        The figure Dynare draws from them (``<fname>_RecursiveForecasts_<k>``) is not drawn."""
+        R = _R()
+        mh_replic = int(np.max(np.atleast_1d(self.opt("mh_replic", 0) or 0)))
+        names = list(self._sel_vars) if self._sel_vars else list(self.model.endo_names)
+        rf = {k: {} for k in (("Mean", "HPDinf", "HPDsup", "HPDTotalinf", "HPDTotalsup") if mh_replic > 0
+                              else ("Mean", "HPDinf", "HPDsup"))}
+        for v in names:
+            for k in rf:
+                rf[k][v] = np.zeros((len(nobs), horizon))
+            for j, nj in enumerate(nobs):
+                oo = recursive[int(nj)]
+                if mh_replic > 0:
+                    src = {"Mean": oo["MeanForecast"]["Mean"], "HPDinf": oo["MeanForecast"]["HPDinf"],
+                           "HPDsup": oo["MeanForecast"]["HPDsup"], "HPDTotalinf": oo["PointForecast"]["HPDinf"],
+                           "HPDTotalsup": oo["PointForecast"]["HPDsup"]}
+                else:
+                    src = {k: oo["forecast"][k] for k in ("Mean", "HPDinf", "HPDsup")}
+                for k in rf:
+                    rf[k][v][j, :] = np.ravel(np.asarray(src[k][v], float))
+        out = Struct()
+        for k in rf:
+            sub = Struct()
+            for v in names:
+                sub[v] = R.mat(rf[k][v])
+            out[k] = sub
+        self.set_oo("RecursiveForecast", out)
+
+    def _st_estimation_1(self, st, refreshed=False):
         from .estimation import Estimation, EstimationError
         from .smoother import smooth, SmootherError
         R = _R()
-        self._refresh_options(st)
+        if not refreshed:
+            self._refresh_options(st)
         if str((st.get("options") or {}).get("diffuse_filter")).lower() == "true":
             # the preprocessor (EstimationStatement::writeOutput, #400): no check of the steady state in diffuse filter mode;
             # the option stays set in options_ for the statements that follow
@@ -603,7 +709,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             post["optimization"] = opt
             self.set_oo("posterior", post)
         if mode is not None:
-            self._set_mode(est, mode, mode.x, no_density=bool(mode_file))
+            self._set_mode(est, mode, mode.x, no_density=bool(mode_file) and int(mc_) == 0)
             if self.opt_flag("mode_check.status"):
                 self._mode_check(est, mode.x)
         elif particle and not smc and not mh_prior_start:
@@ -715,8 +821,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                         res = smooth(m, estimation=est, theta=theta, smoother_redux=bool(self.opt_flag("smoother_redux")),
                                      **self._dsge_var_smoother_sample(est),
                                      **({"occbin": est.occbin_options} if getattr(m, "occbin_constraints", None) else {}))
+                except (_BlanchardKahnError, _SteadyStateError) as exc:      # DsgeSmoother.m: print_info(info, options_.noprint)
+                    raise self._smoother_info_error("estimation", exc) from None
                 except (SmootherError, NotImplementedError) as exc:
-                    raise R.ResultsError(f"estimation: smoother: {exc}") from None
+                    raise R.ResultsError(f"estimation: smoother: {exc}", matlab_message=getattr(exc, "matlab_message", None)) from None
                 self._store_smoother_results(res, bool(self.opt_flag("filtered_vars")) or bool(self.opt("filter_step_ahead")))
                 if mh_prior_start and mc is not None:
                     # the classical smoother runs at xparam1 = the posterior mean (dynare_estimation_1.m) and DsgeSmoother returns
@@ -969,6 +1077,15 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                                     loglinear=bool(est.options["loglinear"]))
                     smoothers.append(smooth(m, estimation=est, theta=params[b], smoother_redux=bool(self.opt_flag("smoother_redux")),
                                             **self._dsge_var_smoother_sample(est)))
+        except (_BlanchardKahnError, _SteadyStateError) as exc:
+            # prior_posterior_statistics_core.m: the draw's message, then DsgeSmoother's print_info(info, options_.noprint)
+            from .dynare_errors import get_error_message, info_from_exception
+            info = info_from_exception(exc)
+            if info and info[0]:
+                print("\nprior_posterior_statistics: One of the draws failed with the error:\n"
+                      f"{get_error_message(info, self._error_options(), list(m.param_names))}")
+                print("prior_posterior_statistics: This should not happen. Please contact the developers.")
+            raise self._smoother_info_error("estimation", exc) from None
         except (SmootherError, NotImplementedError, ValueError) as exc:
             raise R.ResultsError(f"estimation: posterior smoother: {exc}") from None
         endo, exo, obs = list(m.endo_names), list(m.exo_names), list(m.varobs)
@@ -1192,16 +1309,31 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         ``non_linear_dsge_likelihood.m`` saves Octave's generator state before the filter and restores it afterwards, so
         what survives of an evaluation in the global stream is the ``nonlinear_filter_initialization=2`` simulation's
         ``randn(nxs, 5000)``: the code after the estimation (a ``stoch_simul`` with periods) continues behind it.
-        Failures of the evaluation are left to the optimiser / the later calls."""
+        Then, as initial_estimation_checks.m (lines 236-267): info 201/202 stop with Dynare's message, a NaN value too, and any
+        other failure makes it look at the first-order eigenvalues of check(): a unit root stops the run.  Other failures are
+        left to the optimiser / the later calls."""
+        from .dynare_errors import get_error_message
+        R = _R()
+
+        def fail(msg):
+            raise R.ResultsError(f"estimation: {msg}", matlab_message=msg)
         self._particle_init_fval = None
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 # the objective (minus the log posterior kernel), as initial_estimation_checks.m keeps it in fval: one
                 # evaluation only (a second one would draw a second nonlinear_filter_initialization=2 simulation)
-                self._particle_init_fval = float(est.objective(np.asarray(est.x0, float))[0])
-        except Exception:                           # noqa: BLE001 - _Rejected etc.: pydyn goes on
-            pass
+                fval, code, _ = est.objective(np.asarray(est.x0, float))
+            self._particle_init_fval = float(fval)
+        except Exception:                           # noqa: BLE001 - not a Dynare info code: pydyn goes on
+            return
+        if code in (201, 202):
+            fail(f"initial_estimation_checks:: {get_error_message(code)}.")
+        if np.isnan(fval):
+            fail("The initial value of the likelihood is NaN")
+        if code > 0 and self._unit_root_at_check(est):
+            fail("Your model has at least one unit root and you are using a nonlinear filter. Please set "
+                 "nonlinear_filter_initialization=3.")
 
     def _set_likelihood_at_initial_parameters(self, est, mode_file):
         """initial_estimation_checks.m: with options_.debug, oo_.likelihood_at_initial_parameters is the objective
@@ -1259,8 +1391,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             except SteadyStateError as exc:
                 if k:                 # check_steady_state_changes_parameters ignores info: oo_.steady_state stays
                     return
-                msg = "dynare_estimation_init:: The steady state at the initial parameters cannot be computed."
-                raise R.ResultsError(f"estimation: {msg} ({exc})", matlab_message=msg) from None
+                # dynare_estimation_init.m: this line, then print_info(info, 0): Dynare's message for info
+                print("\ndynare_estimation_init:: The steady state at the initial parameters cannot be computed.")
+                raise self._info_error("estimation", exc) from None
             for name, v in zip(m.endo_names, ys):
                 m._oo[name] = float(v)
                 m.initval[name] = float(v)
@@ -1536,6 +1669,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 return smooth(self.model, **kw)
+        except (_BlanchardKahnError, _SteadyStateError) as exc:      # DsgeSmoother.m: print_info(info, options_.noprint)
+            raise self._smoother_info_error(kind, exc) from None
         except (SmootherError, NotImplementedError) as exc:
             raise R.ResultsError(f"{kind}: {exc}") from None
 
@@ -1719,13 +1854,25 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if self.opt_flag("loglinear"):
             from .occbin_estimation import _LOGLINEAR_REFUSAL
             raise R.ResultsError(f"occbin_solver: {_LOGLINEAR_REFUSAL}")
+        ob = None
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 ob = Occbin(m)
                 res = ob.run()
         except OccbinError as exc:
+            # occbin.solver: print_info(error_flag, options_.noprint); under noprint it returns what out holds by then
+            from .dynare_errors import get_error_message
+            flag = int(getattr(exc, "error_flag", 0) or 0)
+            if flag and ob is not None and self.opt_flag("noprint"):
+                self._occbin_failed_simul(ob, flag)
+                return
+            if flag:
+                msg = get_error_message(flag)
+                raise R.ResultsError(f"occbin_solver: {msg} ({exc})", matlab_message=msg) from None
             raise R.ResultsError(f"occbin_solver: {exc}") from None
+        except (_BlanchardKahnError, _SteadyStateError) as exc:      # occbin.solver: resol's info, print_info
+            raise self._info_error("occbin_solver", exc) from None
         except (ValueError, NotImplementedError) as exc:
             raise R.ResultsError(f"occbin_solver: {exc}") from None
         pos = np.asarray(res.exo_pos, int)
@@ -1750,6 +1897,33 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                            self._occbin_regime_grid(res.regime_history, "oo_.occbin.simul.regime_history", ob.k))
         self.set_oo("occbin", R.struct_set(self.oo_["occbin"], "simul", sim))
         self._occbin_shocks = np.asarray(res.shocks, float)
+
+    def _smoother_info_error(self, command, exc):
+        """DsgeSmoother.m (line 151) when the model cannot be solved: print_info(info, options_.noprint), then ``return`` before
+        its output ``trend_addition`` is set, so under noprint the caller stops on it (Octave 8.4: "'trend_addition' undefined")."""
+        if not self.opt_flag("noprint"):
+            return self._info_error(command, exc)
+        R = _R()
+        msg = "'trend_addition' undefined"
+        return R.ResultsError(f"{command}: {msg} (DsgeSmoother returns before setting its outputs when the model cannot be solved "
+                              f"and noprint is set: {exc})", matlab_message=msg)
+
+    def _occbin_failed_simul(self, ob, flag):
+        """oo_.occbin.simul as occbin.solver leaves it when the simulation fails under noprint (Octave 8.4): shocks_sequence,
+        exo_pos, ys and error_flag only; oo_.dr is the reference regime's rules (resol ran before)."""
+        R = _R()
+        m = self.model
+        shocks = np.atleast_2d(np.asarray(ob.surprise_shocks(), float))
+        nz = np.flatnonzero(np.any(shocks != 0, axis=0)) if shocks.shape[1] == len(m.exo_names) else np.arange(shocks.shape[1])
+        sim = R.rstruct("oo_.occbin.simul")
+        sim["shocks_sequence"] = R.mat(shocks[:, nz] if nz.size and shocks.shape[1] == len(m.exo_names) else shocks)
+        sim["exo_pos"] = R.row(nz + 1) if nz.size != 1 else _F(float(nz[0] + 1))
+        sim["ys"] = R.col(np.asarray(ob.ys, float))
+        sim["error_flag"] = _F(float(flag))
+        prev = self.oo_.get("occbin")
+        occ = prev if isinstance(prev, Struct) else R.rstruct("oo_.occbin")
+        self.set_oo("occbin", R.struct_set(occ, "simul", sim))
+        self.set_oo("dr", self._make_dr(ob.ref, ob.ref.as_dr(), 1, self._qz()))
 
     def st_rplot(self, st):
         """``rplot(var_list_)``."""
@@ -1936,7 +2110,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 res = osr(m, order=int(self.opt("order", 1)) if st.get("options", {}).get("order") is not None else None,
                           rng=self.rng, maxit=maxit_, tolf=tolf_)
         except (OptimalPolicyError, NotImplementedError, ValueError) as exc:
-            raise R.ResultsError(f"osr: {exc}") from None
+            raise R.ResultsError(f"osr: {exc}", matlab_message=getattr(exc, "matlab_message", None)) from None
         self.push()
         o = R.rstruct("oo_.osr")
         o["error_indicator"] = _F(float(res.error_indicator))

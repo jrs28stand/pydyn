@@ -42,7 +42,17 @@ def load_manifest(src):
     body = re.sub(r"'env'\s*:\s*\{.*?\}\s*\}", "'env' : {} }", body, flags=re.S)           # build-option dependent
     body = re.sub(r"\btrue\b", "True", body)
     body = re.sub(r"\bfalse\b", "False", body)
-    return ast.literal_eval(body)
+    return ast.literal_eval(body) + extra_entries()
+
+
+def extra_entries():
+    """pydyn's additions to the list (tools/accept_extra_entries.json): files of Dynare's tests/ tree that its meson list does not
+    run under Octave, with their arguments; each is marked ``"pydyn_extra": True``."""
+    import json
+    f = Path(__file__).with_name("accept_extra_entries.json")
+    if not f.is_file():
+        return []
+    return [dict(e, pydyn_extra=True) for e in json.loads(f.read_text())["entries"]]
 
 
 def entry_id(path):
