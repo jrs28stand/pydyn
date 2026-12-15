@@ -266,3 +266,11 @@ def info_from_exception(exc):
     if code is not None:
         return (float(code), float(getattr(exc, "info2", float("nan"))))
     return None
+
+
+def posterior_irf_errordef(info, options=None, param_names=None) -> str:
+    """``errordef`` of PosteriorIRF_core1.m for a failed draw: its own texts for info 1-5, get_error_message's otherwise."""
+    code = int(np.atleast_1d(np.asarray(info, dtype=float)).ravel()[0])
+    own = {1: "Static variables are not uniquely defined", 2: "Dll problem", 3: "No stable trajectory", 4: "Indeterminacy",
+           5: "Rank condition  is not satisfied"}
+    return own.get(code) or get_error_message(info, options, param_names)

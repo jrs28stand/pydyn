@@ -1077,6 +1077,15 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                                     loglinear=bool(est.options["loglinear"]))
                     smoothers.append(smooth(m, estimation=est, theta=params[b], smoother_redux=bool(self.opt_flag("smoother_redux")),
                                             **self._dsge_var_smoother_sample(est)))
+        except (_BlanchardKahnError, _SteadyStateError) as exc:
+            # prior_posterior_statistics_core.m: the draw's message, then DsgeSmoother's print_info(info, options_.noprint)
+            from .dynare_errors import get_error_message, info_from_exception
+            info = info_from_exception(exc)
+            if info and info[0]:
+                print("\nprior_posterior_statistics: One of the draws failed with the error:\n"
+                      f"{get_error_message(info, self._error_options(), list(m.param_names))}")
+                print("prior_posterior_statistics: This should not happen. Please contact the developers.")
+            raise self._smoother_info_error("estimation", exc) from None
         except (SmootherError, NotImplementedError, ValueError) as exc:
             raise R.ResultsError(f"estimation: posterior smoother: {exc}") from None
         endo, exo, obs = list(m.endo_names), list(m.exo_names), list(m.varobs)

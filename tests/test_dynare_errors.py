@@ -208,3 +208,11 @@ def test_noprint_steady_state_model_failure_goes_on(tmp_path):
     """A steady_state_model block that does not solve the model (info 19): Octave 8.4 keeps its values (x = 3) under noprint."""
     r = _np_run(tmp_path, "ssm_np.mod")
     assert np.ravel(r.oo_["steady_state"]).tolist() == [3.0]
+
+
+def test_posterior_irf_errordef():
+    """PosteriorIRF_core1.m (lines 151-164): its own texts for info 1-5, get_error_message's otherwise."""
+    from pydyn.dynare_errors import posterior_irf_errordef
+    assert posterior_irf_errordef([4, 0.3]) == "Indeterminacy"
+    assert posterior_irf_errordef(5) == "Rank condition  is not satisfied"
+    assert posterior_irf_errordef([22, np.nan]) == "The steady state has NaNs or Inf."

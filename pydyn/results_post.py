@@ -116,7 +116,12 @@ class PosteriorAnalysisMixin:
                     else:
                         stock[k] = irf_at(est, theta, periods, relative, shocks, variables)
         except Exception as exc:
-            raise R.ResultsError(f"estimation: PosteriorIRF :: Dynare is unable to solve the model ({exc}) with sample posterior") from None
+            # PosteriorIRF_core1.m: error(['PosteriorIRF :: Dynare is unable to solve the model (' errordef ') with sample ' type])
+            from .dynare_errors import info_from_exception, posterior_irf_errordef
+            info = info_from_exception(exc)
+            errordef = posterior_irf_errordef(info, self._error_options(), list(m.param_names)) if info and info[0] else str(exc)
+            msg = f"PosteriorIRF :: Dynare is unable to solve the model ({errordef}) with sample posterior"
+            raise R.ResultsError(f"estimation: {msg}", matlab_message=msg) from None
         if dvar:
             stock_v = self._dsge_var_irf_draws(est, params, periods, len(variables))
         mom = moments_along_draws(stock[:, :, :, shocks], mcs)
