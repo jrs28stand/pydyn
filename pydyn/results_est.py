@@ -2174,6 +2174,14 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self._refresh_options(st)
         self.pull()
         self._set_reduction_default("osr")
+        kinds = [x["statementName"] for x in m.statements]
+        es0 = self.oo_.get("exo_simul")
+        if m.det_shocks and "planner_objective" in kinds and kinds.index("planner_objective") < kinds.index("osr") \
+                and not (isinstance(es0, np.ndarray) and es0.size):
+            # osr.objective -> evaluate_planner_objective -> get_initial_state tests oo_.exo_simul(1,:) before it reads
+            # M_.det_shocks, and oo_.exo_simul stays empty until a stoch_simul has run (registered Dynare bug)
+            if dynare_bug("planner-objective-det-shocks-empty-exo-simul", getattr(m, "_replicate_dynare_bugs", False), m):
+                raise R.ResultsError("evaluate_planner_objective: oo_(1,_): out of bound 0 (dimensions are 0x0)")
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
