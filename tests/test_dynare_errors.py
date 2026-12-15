@@ -128,3 +128,19 @@ def test_logged_steady_state_at_calib_smoother(tmp_path):
     with pytest.warns(pydyn.DynareBugWarning, match="calib_smoother, prior and a direct dynare_estimation_init"):
         r = pydyn.dynare(tmp_path / "D4.mod")
     assert np.allclose(np.ravel(r.oo_["steady_state"]), [2.0, 1.0], rtol=0, atol=1e-12)
+
+
+def test_nonlinear_filter_unit_root_stops(tmp_path):
+    """initial_estimation_checks.m (lines 263-267), order 2: the likelihood at the initial values fails and check() finds a unit
+    root (x = x(-1) + e): Dynare 7.2 under Octave 8.4 stops with this message."""
+    import shutil
+    import warnings
+    import pydyn
+    for f in (DATA / "unit_root").iterdir():
+        shutil.copy(f, tmp_path)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(pydyn.results.ResultsError) as e:
+            pydyn.dynare(tmp_path / "ur.mod")
+    assert e.value.matlab_message == ("Your model has at least one unit root and you are using a nonlinear filter. Please set "
+                                      "nonlinear_filter_initialization=3.")

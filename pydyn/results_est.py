@@ -1292,16 +1292,31 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         ``non_linear_dsge_likelihood.m`` saves Octave's generator state before the filter and restores it afterwards, so
         what survives of an evaluation in the global stream is the ``nonlinear_filter_initialization=2`` simulation's
         ``randn(nxs, 5000)``: the code after the estimation (a ``stoch_simul`` with periods) continues behind it.
-        Failures of the evaluation are left to the optimiser / the later calls."""
+        Then, as initial_estimation_checks.m (lines 236-267): info 201/202 stop with Dynare's message, a NaN value too, and any
+        other failure makes it look at the first-order eigenvalues of check(): a unit root stops the run.  Other failures are
+        left to the optimiser / the later calls."""
+        from .dynare_errors import get_error_message
+        R = _R()
+
+        def fail(msg):
+            raise R.ResultsError(f"estimation: {msg}", matlab_message=msg)
         self._particle_init_fval = None
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 # the objective (minus the log posterior kernel), as initial_estimation_checks.m keeps it in fval: one
                 # evaluation only (a second one would draw a second nonlinear_filter_initialization=2 simulation)
-                self._particle_init_fval = float(est.objective(np.asarray(est.x0, float))[0])
-        except Exception:                           # noqa: BLE001 - _Rejected etc.: pydyn goes on
-            pass
+                fval, code, _ = est.objective(np.asarray(est.x0, float))
+            self._particle_init_fval = float(fval)
+        except Exception:                           # noqa: BLE001 - not a Dynare info code: pydyn goes on
+            return
+        if code in (201, 202):
+            fail(f"initial_estimation_checks:: {get_error_message(code)}.")
+        if np.isnan(fval):
+            fail("The initial value of the likelihood is NaN")
+        if code > 0 and self._unit_root_at_check(est):
+            fail("Your model has at least one unit root and you are using a nonlinear filter. Please set "
+                 "nonlinear_filter_initialization=3.")
 
     def _set_likelihood_at_initial_parameters(self, est, mode_file):
         """initial_estimation_checks.m: with options_.debug, oo_.likelihood_at_initial_parameters is the objective

@@ -692,7 +692,13 @@ class EstimationChecksMixin:
             fail(f"initial_estimation_checks:: {get_error_message(info, self._error_options())}.")
         if isinstance(fval, float) and np.isnan(fval):
             fail("The initial value of the likelihood is NaN")
-        if code > 0 and order == 1:
+        if code > 0 and order > 1:
+            # initial_estimation_checks.m (lines 263-267): the first-order eigenvalues of check() at M_ as it stands; a unit root
+            # stops the run (the nonlinear filter's initialisation cannot use it); any other failure is not reported
+            if self._unit_root_at_check(est):
+                fail("Your model has at least one unit root and you are using a nonlinear filter. Please set "
+                     "nonlinear_filter_initialization=3.")
+        elif code > 0:
             print("Error in computing likelihood for initial parameter values")
             if not self.opt_flag("noprint"):
                 fail(get_error_message(info, self._error_options(), list(est.model.param_names)))
@@ -700,6 +706,21 @@ class EstimationChecksMixin:
         # Dynare evaluates the objective at the start only here: Estimation.mode then makes no evaluation of its own before the
         # optimiser (an extra call moves the persistent state of lyapunov=fixed_point and the like)
         est._dynare_start_check = {"x": np.array(theta0, float), "code": int(code)}
+
+    def _unit_root_at_check(self, est):
+        """``eigenvalues_ = check(M_, options_, oo_)`` and ``any(abs(1-abs(eigenvalues_)) < abs(options_.qz_criterium-1))``
+        (check's oo_ is a local copy: oo_.dr is left as it was)."""
+        dr_before = self.oo_.get("dr")
+        try:
+            eig, _ = self.compute_check()
+        finally:
+            if dr_before is not None:
+                self.set_oo("dr", dr_before)
+        q = est.options.get("qz_criterium")
+        q = self._qz() if q is None else float(q)
+        e = np.asarray(eig)
+        e = e[np.isfinite(e)]
+        return bool(np.any(np.abs(1.0 - np.abs(e)) < abs(q - 1.0)))
 
     def _error_options(self):
         """What get_error_message reads of options_ (``linear``, ``qz_zero_threshold``)."""
