@@ -1245,6 +1245,8 @@ def sparse_mldivide(A, b):
                              _i(max(1, n)), ctypes.byref(info), _ONE)
     elif typ == "full":
         x = umfpack_solve(A, b)
+        if x is None and _umfpack():
+            _warn_singular()                    # fsolve: rcond 0 (or UMFPACK's own warning): "matrix singular to machine precision"
         return x if x is not None or not spqr_available() else sparse_dmsolve(A, b)     # singular: marked rectangular, dmsolve
     else:
         return None
