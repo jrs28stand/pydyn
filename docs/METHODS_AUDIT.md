@@ -195,7 +195,7 @@ Dynare: `dynare_minimize_objective.m`. pydyn: `Estimation.mode` (`estimation.py`
 | 99 | Hessian at the mode (`cova_compute`, `hessian.m`, penalized variant) | Dynare's `hessian.m` | `Estimation.hessian` (not re-verified in this audit) | EXACT (not re-verified) | 1 | | none |
 | 100 | `osr(opt_algo=1,3,4,7,8,9)` | dynare_minimize_objective | ports as in rows 79-87 (code) | EXACT | 1 | `optimal_policy/OSR/*`=match (10) | none |
 | 101 | `osr(opt_algo=2,5,10,101,...)` | the same routines | `optimal_policy._osr_equivalent`: 2 (`simulated_annealing`, Octave stream) and 101 (`solvopt`) run the estimation ports with Dynare's `optim` handling; 5, 6, 10, 11 give Dynare's own error 'OSR does not support opt_algo=N' (test) | EXACT | 1 | no coverage | Done on `methods-fixes-1`. |
-| 102 | TaRB block optimiser `posterior_sampler_options.tarb.mode_compute` | any mode_compute (default 4) | 4 ported; others `NotImplementedError` (`samplers._tarb_optimizer`) (code) | EXACT / REFUSED | 1 | `estimation/TaRB/fs2000_tarb`=match | Not done: the optimiser dispatch lives inside `Estimation.mode` and is tied to its objective; reusing it for a block objective needs it extracted (size S-M, half a day to a day). Still refused. |
+| 102 | TaRB block optimiser `posterior_sampler_options.tarb.mode_compute` | any mode_compute (default 4) | 4 (csminwel, the original path) and now 1, 2, 3, 5, 6, 7, 8, 9, 10, 101 through `samplers._tarb_block_minimizer`: `BlockEstimation` (a problem of the block) runs `Estimation.mode` with the sampler's `optim` (else the estimation's), the block's sampler bounds and the chain's random stream; 0, 11-13, 102 and user functions refused with a message (code) | EXACT / REFUSED | 1 | `estimation/TaRB/fs2000_tarb`=match; `tests/data/tarb/tarb_{1,2,3,5,7,7_est_optim,8,9,10}` match Octave (acceptance verdict `match`, means to 1e-9 relative in `tests/test_tarb_block_optimisers.py`); `tarb_6` and `tarb_101` fail in Dynare itself and pydyn raises the same messages | newrat in a block needs `dsge_likelihood`'s per-observation contributions of the FULL vector (it reads only the first n_block entries of `bayestopt_.p2`, as Dynare); `mode_compute=6` with a block smaller than the vector fails in Dynare with `operator *: nonconformant arguments`, and `101` (solvopt) with a single-parameter block with `'f' undefined near line 1, column 13`: both reproduced. |
 
 ## 9. Posterior sampling
 
@@ -366,7 +366,7 @@ Each entry gives the row, what happens, the fix and its size (S under a day, M o
     0/1/2/3/12), 101 (`osr` `opt_algo` 2/5/10/101), 102 (TaRB block `mode_compute` other than 4), and the backward-model
     `solve_algo` refusals (`backward.py`).**
     - Fix: wire the existing ports (S each).
-    - Status: bytecode 0/3, Ramsey steady state, `osr` 2/101 and the backward-model refusals done; `osr` 5/10 already give Dynare's own error. TaRB `mode_compute` other than 4: not done (half a day to a day: extract the dispatch from `Estimation.mode`).
+    - Status: bytecode 0/3, Ramsey steady state, `osr` 2/101 and the backward-model refusals done; `osr` 5/10 already give Dynare's own error. TaRB `mode_compute` other than 4: done (1, 2, 3, 5, 6, 7, 8, 9, 10, 101; the others refused).
 16. **Prior draws on the plain API (row 127): SUBST (inverse-CDF sampling).** `pydyn.dynare()` already uses Dynare's draws.
     - Fix: use `prior_sampler.draw` (S).
     - Status: done.

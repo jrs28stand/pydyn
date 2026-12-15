@@ -35,6 +35,8 @@ def _inv(A):
 
 
 def _matvec(M, z):
+    if M.shape[1] != z.size:                          # e.g. the prior information of a whole problem for a block of it
+        raise GmhmaxlikError(f"operator *: nonconformant arguments (op1 is {M.shape[0]}x{M.shape[1]}, op2 is {z.size}x1)")
     return _rl.mtimes(M, z).reshape(-1) if _rl.exact() else M @ z
 
 

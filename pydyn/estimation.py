@@ -101,7 +101,7 @@ from .perturbation import (BlanchardKahnError, SolverOptionError, aim_solve, aim
 from .priors import Prior, PriorError
 from .steady import SteadyStateError, steady_state
 
-__all__ = ["Estimation", "EstimationError", "ModeResult", "MCMCResult", "load_data", "read_m_data",
+__all__ = ["Estimation", "BlockEstimation", "EstimationError", "ModeResult", "MCMCResult", "load_data", "read_m_data",
            "hessian", "metropolis_hastings", "csminwel", "Prior", "PriorError"]
 
 
@@ -3372,6 +3372,10 @@ class Estimation:
                         fv, _, _, gr, _ = self.objective_score(v)
                         return fv, gr
                     return self.objective(v)[0]
+                if np.size(x) <= 1:
+                    # solvopt.m prints "Argument X has to be a row or column vector of dimension > 1." and returns before its
+                    # output f is set: the caller's assignment fails (a TaRB block of one parameter; a one-parameter problem)
+                    raise EstimationError("'f' undefined near line 1, column 13")
                 xs, fs, flag, nf_, ng_, k_it, msg_ = _solvopt(x, sv, bool(self.analytic_derivation), so_)
                 x = np.asarray(xs, float)
                 niter += k_it
@@ -3403,10 +3407,13 @@ class Estimation:
                     f"mode_compute={step} is not implemented: use 2, 3, 4 (csminwel), 5 (newrat), 6 (gmhmaxlik), 7, 8, 9 (all "
                     "ported from Dynare/Octave), 1 (fmincon, ported), 10 (simpsa), 101 (solvopt), 0 with mode_file, or "
                     "method='scipy'")
-            if compute_hessian and istep < len(steps) - 1 and step not in (6, "scipy"):
+            if compute_hessian and istep < len(steps) - 1 and step not in (6, "scipy") and not getattr(self, "_block", False):
                 hh_cur = self._stage_hessian(x, step)
-        with _persistent_state_kept(self.model):    # Dynare takes fval from the optimiser: no evaluation that moves state
-            lp_mode = self.log_posterior(x)
+        if getattr(self, "_block", False):
+            lp_mode = np.nan                        # a TaRB block: dynare_minimize_objective's fval is not used (no evaluation)
+        else:
+            with _persistent_state_kept(self.model):    # Dynare takes fval from the optimiser: no evaluation that moves state
+                lp_mode = self.log_posterior(x)
         out = ModeResult(x=np.array(x), names=list(self.names), log_posterior=lp_mode,
                          success=ok, message="; ".join(msgs), nfev=nfev[0])
         if mc6 is not None:
@@ -3904,3 +3911,54 @@ def _ispd(A):
         return True
     except np.linalg.LinAlgError:
         return False
+
+
+class BlockEstimation(Estimation):
+    """The problem a TaRB block hands to ``dynare_minimize_objective`` (``posterior_sampler_iteration.m``): the parameters of one
+    block, the others held at the current draw (``TaRB_optimizer_wrapper``), searched inside the block's sampler bounds.
+    It runs :meth:`Estimation.mode`, so every ``mode_compute`` pydyn implements works there as it does for the whole problem
+    (csminwel, newrat, ``gmhmaxlik``, simplex, CMA-ES ...), with the options, bounds and random streams Dynare gives the block.
+
+    ``fun(v)`` is the block's objective as :meth:`Estimation.objective` returns it (``(fval, code, penalty)``), ``start`` the block's
+    current values, ``lb``/``ub`` the sampler bounds of the block.  As in Dynare, the prior information handed to the optimiser
+    is that of the whole problem (``prior`` is the parent's: ``gmhmaxlik`` and ``newrat`` read ``bayestopt_.p2`` with
+    its full length), and ``options_`` is the parent's.  No evaluation other than the optimiser's own is made, and no
+    Hessian is computed (the sampler takes it at the block's mode with ``hessian.m``)."""
+
+    _block = True
+
+    def __init__(self, parent, fun, start, lb, ub):             # noqa: D401 - deliberately not Estimation.__init__
+        self.parent = parent
+        self.model = parent.model
+        self.options = parent.options
+        self.prior = parent.prior
+        self.n = int(np.size(start))
+        self.x0 = np.array(start, float).reshape(-1)
+        self.lb = np.array(lb, float).reshape(-1)
+        self.ub = np.array(ub, float).reshape(-1)
+        self.names = [f"parameter {i + 1}" for i in range(self.n)]
+        self.analytic_derivation = False
+        self._fun = fun
+        self._dynare_start_check = {"code": 0, "x": self.x0}    # the sampler has evaluated the start: no check of ours
+
+    @property
+    def last_info(self):
+        return self.parent.last_info
+
+    @property
+    def last_code(self):
+        return self.parent.last_code
+
+    @property
+    def last_penalty(self):
+        return self.parent.last_penalty
+
+    def objective(self, theta, bounds=None):
+        return self._fun(np.asarray(theta, float))
+
+    def log_posterior(self, theta, bounds=None):
+        fval = self._fun(np.asarray(theta, float))[0]
+        return -fval if np.isfinite(fval) else -np.inf
+
+    def jscale(self, mh_jscale=None):
+        return self.parent.jscale(mh_jscale)

@@ -130,7 +130,7 @@ def test_the_synthetic_calls_take_every_branch():
     missed = sorted(stmts - hit)
     lines = text.splitlines()
     left = [lines[i - 1].strip() for i in missed]
-    allowed = ("DEFAULTS = ", "U = np.triu(A)", "try:", "return np.linalg.cholesky(", "return None")
+    allowed = ("DEFAULTS = ", 'raise GmhmaxlikError(f"operator *', "U = np.triu(A)", "try:", "return np.linalg.cholesky(", "return None")
     assert all(ln.startswith(allowed) for ln in left), left
 
 

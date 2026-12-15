@@ -776,7 +776,9 @@ def tarb_block(est, current, last_posterior, idx, lb, ub, mlb, mub, jscale, opts
         x = current.copy()
         x[idx] = v
         return x
-    xopt = optimizer(lambda v: est.objective(wrapper(v), bounds=(mlb, mub)), start, idx, r, counter)
+    kw = ({"bounds": (np.asarray(lb)[idx], np.asarray(ub)[idx]), "assemble": wrapper, "kernel_bounds": (mlb, mub)}
+          if getattr(optimizer, "wants_bounds", False) else {})
+    xopt = optimizer(lambda v: est.objective(wrapper(v), bounds=(mlb, mub)), start, idx, r, counter, **kw)
     info = {}
     if isinstance(xopt, tuple):
         xopt, info = xopt
@@ -1452,8 +1454,7 @@ def _tarb_optimizer(est, opts):
     from .estimation import _parse_optim, csminwel
     mc = opts["mode_compute"]
     if mc != 4:
-        raise NotImplementedError(f"TaRB with mode_compute={mc}: only 4 (csminwel, Dynare's default for TaRB) is "
-                                  "available for the block mode search")
+        return _tarb_block_minimizer(est, opts, mc)
     opt = _parse_optim(opts.get("optim_opt") or est.options["optim"])
     from .estimation import refuse_use_parallel
     refuse_use_parallel(opt, "posterior_sampler (tailored_random_block_metropolis_hastings, block optimisation)", SamplerError)
@@ -1476,6 +1477,46 @@ def _tarb_optimizer(est, opts):
         if res["retcode"] == -1:
             raise SamplerError("TaRB: csminwel: bad initial parameter")
         return res["x"], dict(fopt=res["f"], iterations=res["iterations"], fcount=res["fcount"], retcode=res["retcode"])
+    return run
+
+
+#: the ``mode_compute`` values pydyn implements, which the block search of TaRB can call (``dynare_minimize_objective.m``)
+TARB_BLOCK_OPTIMISERS = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 101)
+
+
+def _newrat_full_objective(est, bounds):
+    from .newrat import estimation_objective
+    return estimation_objective(est, bounds=bounds)
+
+
+def _tarb_block_minimizer(est, opts, mc):
+    """The block mode search of TaRB for a ``mode_compute`` other than 4: :class:`pydyn.estimation.BlockEstimation` runs
+    :meth:`Estimation.mode <pydyn.estimation.Estimation.mode>` on the block, i.e. the same ported optimiser, options (the sampler's
+    ``optim``, else the estimation's), bounds (the block's sampler bounds) and random stream (the chain's) that
+    ``dynare_minimize_objective.m`` gives it.  Values pydyn does not implement are refused."""
+    from .estimation import BlockEstimation, _parse_optim, refuse_use_parallel
+    try:
+        step = int(mc)
+        ok = step == mc and step in TARB_BLOCK_OPTIMISERS
+    except (TypeError, ValueError):
+        ok = False
+    if not ok:
+        raise NotImplementedError(f"TaRB with mode_compute={mc}: the block search can use {list(TARB_BLOCK_OPTIMISERS)} (the "
+                                  "optimisers pydyn implements); other values (0, 11-13, 102, a user function) are not available")
+    opt = _parse_optim(opts.get("optim_opt") or est.options["optim"])
+    refuse_use_parallel(opt, "posterior_sampler (tailored_random_block_metropolis_hastings, block optimisation)", SamplerError)
+
+    def run(objective, x0, idx, r, counter, bounds=None, assemble=None, kernel_bounds=None):
+        lb, ub = bounds
+        problem = BlockEstimation(est, objective, x0, lb, ub)
+        if assemble is not None:             # newrat needs the per-observation contributions of dsge_likelihood (its DLIK)
+            full = _newrat_full_objective(est, kernel_bounds)
+            problem._contributions = lambda v: full(assemble(v))
+        res = problem.mode(mode_compute=step, optim=dict(opt), rng=r, x0=x0, compute_hessian=False,
+                           additional_optimizer_steps=[], mode_file="")
+        counter[0] += res.nfev
+        return res.x, dict(nfev=res.nfev, message=res.message)
+    run.wants_bounds = True
     return run
 
 

@@ -1,0 +1,119 @@
+{
+ "tarb_1": {
+  "posterior_mean": {
+   "alp": "3fd6a2502da5ad90",
+   "bet": "3fefba8a16123d90",
+   "gam": "3f6c404fc265f8a0",
+   "mst": "3ff032f7b9030326",
+   "rho": "3fe30b26411ca156",
+   "psi": "3fe542d06791f447",
+   "del": "3f7d4d33b2d0aba0",
+   "e_a": "3f8ef055962aa1f8",
+   "e_m": "3f7764987563c67c"
+  }
+ },
+ "tarb_2": {
+  "posterior_mean": {
+   "alp": "3fd58604ce4563b5",
+   "bet": "3fefc0eb7253ec1d",
+   "gam": "3f71fa90bb279848",
+   "mst": "3ff034bc378ebdf0",
+   "rho": "3fe339c250bb27e9",
+   "psi": "3fe70a9a6739623f",
+   "del": "3f75b2d86b3164fb",
+   "e_a": "3f8fb71ee615d1fd",
+   "e_m": "3f75208df2be9f13"
+  }
+ },
+ "tarb_3": {
+  "posterior_mean": {
+   "alp": "3fd64fdb6ec18817",
+   "bet": "3fefbd6e3a2535a1",
+   "gam": "3f71d159cfb32a0d",
+   "mst": "3ff0366aaa7fa0c4",
+   "rho": "3fe141aedd09b2e2",
+   "psi": "3fe69e30ee5f0fcb",
+   "del": "3f78500de8f4f28c",
+   "e_a": "3f8d4728a3c5c1df",
+   "e_m": "3f762b65c163cdf5"
+  }
+ },
+ "tarb_5": {
+  "posterior_mean": {
+   "alp": "3fd6c98cb3ba91ac",
+   "bet": "3fefc1bd6ce95468",
+   "gam": "3f6db747ef0f27e3",
+   "mst": "3ff034c28e05bd91",
+   "rho": "3fe2d6a300f3c33d",
+   "psi": "3fe632e432237ac9",
+   "del": "3f7b03f93e26b611",
+   "e_a": "3f8e2c5a72e01f3b",
+   "e_m": "3f759acee1f3eda3"
+  }
+ },
+ "tarb_7": {
+  "posterior_mean": {
+   "alp": "3fd6553189d641fd",
+   "bet": "3fefbbbfa35748bb",
+   "gam": "3f6c91b47fcb55ef",
+   "mst": "3ff033cd50c55c7c",
+   "rho": "3fe174167715dd7c",
+   "psi": "3fe66a7c1af3854c",
+   "del": "3f7f2f076cad22fc",
+   "e_a": "3f8d55f68066bb9d",
+   "e_m": "3f765fbcf50abd8f"
+  }
+ },
+ "tarb_7_est_optim": {
+  "posterior_mean": {
+   "alp": "3fd65f7a58bd5bbd",
+   "bet": "3fefbc9261c52ab9",
+   "gam": "3f6f95641d261eb7",
+   "mst": "3ff033446afb6d5d",
+   "rho": "3fe178cba137a9f1",
+   "psi": "3fe6611367aa53f0",
+   "del": "3f7ca0f546ceae1b",
+   "e_a": "3f8da9f90db9e33f",
+   "e_m": "3f7687b3f94b2e75"
+  }
+ },
+ "tarb_8": {
+  "posterior_mean": {
+   "alp": "3fd6c8cf79e049dd",
+   "bet": "3fefc1d4b09ace13",
+   "gam": "3f6dbec24279b49c",
+   "mst": "3ff034b77e1fdb39",
+   "rho": "3fe2d6a300f3c33d",
+   "psi": "3fe631c9a78905bf",
+   "del": "3f7b22e307b84623",
+   "e_a": "3f8e2d1728c5764b",
+   "e_m": "3f759b54d8f2e931"
+  }
+ },
+ "tarb_9": {
+  "posterior_mean": {
+   "alp": "3fd7de8284b20ebb",
+   "bet": "3fefc44708814995",
+   "gam": "3f6f7bc598f4a968",
+   "mst": "3ff03369579573c6",
+   "rho": "3fe2d873fe26d9a5",
+   "psi": "3fe66799d37108db",
+   "del": "3f712bc600c80a40",
+   "e_a": "3f8d84d6fb624cec",
+   "e_m": "3f766b07d297b539"
+  }
+ },
+ "tarb_10": {
+  "posterior_mean": {
+   "alp": "3fd60819b0a307ac",
+   "bet": "3fefad383ea0c583",
+   "gam": "3f71f9353b45f7b1",
+   "mst": "3ff0398632db0d0f",
+   "rho": "3fe0788cd252e6ff",
+   "psi": "3fe6398ce9ca0be4",
+   "del": "3f7e2adeadf1eb30",
+   "e_a": "3f8d9fa45bf40e03",
+   "e_m": "3f76f0da6ade16c3"
+  }
+ }
+}
