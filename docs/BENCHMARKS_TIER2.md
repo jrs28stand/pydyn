@@ -180,3 +180,37 @@ Geometric means of x over the files with both numbers:
 
 The extended-path and bytecode files account for most of pydyn's own time in this set, so a profile of them is the natural start
 of the performance round.
+
+## Extra cases (prepared 15 Dec 2026, not yet timed)
+
+Four cases that are not entries of Dynare's test manifest, run by `bench/tier2_extra.py` with the same protocol and the same engine
+code as the 40 files above (`bench/tier2.py`: one fresh process per case and engine, a cold call, then 5 warm repeats in the same
+process if the cold call took at most 60 s and 2 otherwise; Octave re-timed in the same run; BLAS/OpenMP single-threaded; the Octave
+side is the `t2run` template with its `@THR@`/`@SHORT@`/`@LONG@` placeholders; the preprocessor/compute split as before). Engines: Octave
++ Dynare 7.2, pydyn's default path, pydyn in Octave mode with Dynare's bugs reproduced.
+
+| id | what | engines |
+|---|---|---|
+| `sw2007` | Smets-Wouters 2007, Dynare's `tests/estimation/pct/SW_2007_fmincon_parallel.mod`, `mode_compute=1` (fmincon), command-line argument `-DParallel=false` for pydyn (`pydyn.dynare(path, "-DParallel=false")`, main fc60302 onwards, #73) and for Octave (`dynare(..., '-DParallel=false')`) alike | Octave, pydyn, pydyn-octave |
+| `sw2007_parallel` | the same file with `-DParallel=true` and `parallel_workers=2` (UseParallel, #74): the objective values of each finite-difference gradient in two forked processes; results bit-identical to the serial run. **pydyn only**: Octave's optim `fmincon` does not know the option, so an Octave run would be the serial one. The BLAS threads are still 1; the two processes are the point of the case | pydyn, pydyn-octave |
+| `fs2000_ad_on`, `fs2000_ad_off` | Dynare's fs2000 model (`analytic_derivatives/fs2000.inc`), priors of `estimation/fs2000.mod`, data `fsdat_simul` (192 observations), posterior mode with csminwel (`mode_compute=4`, `kalman_algo=1`, `mh_replic=0`); the two files differ only in the `analytic_derivation` option (`bench/cases/tier2_extra/`). `loglinear` is not used because Dynare rejects it together with `analytic_derivation` | Octave, pydyn, pydyn-octave |
+
+No acceptance reference is needed: the SW acceptance entry and its Octave reference are on a branch that has not merged, and the
+benchmark uses neither; the cases are timed, not compared.
+
+**One command, on an idle machine:** `bench/run_tier2_extra.sh [OUT]` (default `bench/results/tier2-extra-<date>`; needs the
+preprocessor, `DYNARE_PREPROCESSOR` or the default build path, Octave 8.4 with Dynare 7.2 under `DYNARE_SRC`, default
+`/home/claude/dl/src72`, and the graphics stubs in `/home/claude/accept_ref/_stubs`). It runs `python3 bench/tier2_extra.py run`
+then `report`, writes `OUT/<engine>/<case>.json` and `OUT/report.md` (cold and warm tables, the UseParallel speed-up, the
+analytic_derivation with/without ratio). Idle-machine check: the runner refuses to start if the 1-minute load average is above 0.6
+(`--max-load`), waits before each run while it is above, and records the load before and after every run in the json. It is
+resumable (an existing json is skipped); `--only sw2007` and `--engines octave` select parts; `--smoke` runs each case once, cold
+only, with no idle requirement, to show that it works.
+
+**Smoke runs (cold call only, machine at load 1 to 3 with a sweep running: not timings).** All four cases run on all engines they
+list: SW serial Octave 269 s, pydyn 50 s, pydyn-octave 87 s; SW parallel pydyn 40 s, pydyn-octave 73 s; fs2000 with analytic_derivation
+Octave 72 s, pydyn 4.1 s; without Octave 14.5 s, pydyn 1.0 s.
+
+**Expected run time on an idle machine:** about 30 minutes (25 to 35). Roughly: SW serial Octave 3 x 4 min (cold plus 2 warm) = 12 min,
+pydyn 3 x 0.8 = 2.5, pydyn-octave 3 x 1.4 = 4.5; SW parallel 3 x 0.7 + 3 x 1.2 = 6; fs2000 with analytic_derivation: Octave 3 x 1.1 = 3.5
+(cold above 60 s, so 2 warm), pydyn and pydyn-octave under 1; without: Octave 6 x 0.25 = 1.5, pydyn under 0.5.

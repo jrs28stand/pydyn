@@ -191,6 +191,8 @@ import pydyn.preprocessor as pp
 import_s = time.time() - t_import
 mod, outfile, thr, nshort, nlong = sys.argv[1], sys.argv[2], float(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
 kw = {"replicate_dynare_bugs": True} if os.environ.get("T2_REPLICATE") == "1" else {}
+kw.update(json.loads(os.environ.get("T2_KW", "{}")))                  # extra keyword arguments of pydyn.dynare (bench/tier2_extra.py)
+cmdargs = json.loads(os.environ.get("T2_ARGS", "[]"))                  # command-line options of dynare, e.g. -DParallel=false
 _orig = pp.run_preprocessor
 acc = [0.0]
 def _timed(*a, **k):
@@ -205,7 +207,7 @@ def call():
     t = time.time()
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        pydyn.dynare(mod, **kw)
+        pydyn.dynare(mod, *cmdargs, **kw)
     tot = time.time() - t
     return {"call_s": tot, "pre_s": acc[0], "compute_s": tot - acc[0]}
 res = {"import_s": import_s, "cold": call(), "warm": []}
@@ -293,6 +295,10 @@ def _run_pydyn(entry, mod, scratch, timeout, octave_mode=False):
     cache = scratch / "_pydyn_cache"
     env = {k: v for k, v in os.environ.items() if not k.startswith("PYDYN_")}
     env.update(THREADS, PYDYN_CACHE_DIR=str(cache), DYNARE_PREPROCESSOR=PREPROCESSOR, PYTHONPATH=str(ROOT))
+    if entry.get("dynare_args"):
+        env["T2_ARGS"] = json.dumps(list(entry["dynare_args"]))
+    if entry.get("pydyn_kw"):
+        env["T2_KW"] = json.dumps(entry["pydyn_kw"])
     if octave_mode:      # the mode behind the acceptance verdicts: Octave 8.4's arithmetic, Dynare's bugs reproduced
         env.update(PYDYN_OCTAVE_EXACT="1", T2_REPLICATE="1")
     t = time.time()
