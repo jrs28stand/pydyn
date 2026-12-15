@@ -473,7 +473,7 @@ class CommandsMixin:
             except KOrderError as exc:
                 raise R.ResultsError(f"stoch_simul: {exc}") from None
             except SolverOptionError as exc:                     # an error() of Dynare's solver, whatever noprint says
-                raise R.ResultsError(f"stoch_simul: {exc}", matlab_message=str(exc)) from None
+                raise R.ResultsError(f"stoch_simul: {exc}", matlab_message=getattr(exc, "matlab_message", str(exc))) from None
         if loglinear and order > 1:
             raise R.ResultsError("stoch_simul: loglinear is only available at order 1")
         m.params[:] = sol.params

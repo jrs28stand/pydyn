@@ -138,3 +138,41 @@ def test_check_does_not_use_aim(tmp_path):
     (tmp_path / "nkc.mod").write_text(text)
     r, _ = _run(tmp_path, "nkc.mod", "-DCASE=1")
     assert np.size(r.oo_["dr"]["eigval"]) == 4
+
+
+@pytest.mark.parametrize("mode", [0, -1, -2])
+def test_identification_with_aim_solver(tmp_path, mode):
+    """identification's compute_decision_rules calls (analysis.m, the finite-difference objective of
+    get_perturbation_params_derivs) run AIM under options_.aim_solver; pydyn's do too (first_order), and the identification
+    results are Octave's (nki_identif.mat of Dynare 7.2, Octave 8.4)."""
+    from scipy.io import loadmat
+    from test_identification import _cmp
+    r, out = _run(tmp_path, "nki.mod", "-DCASE=1", f"-DMODE={mode}")
+    assert "   0.3581\n   0.5000\n" in out                  # AIM_first_order_solver.m's disp(dr.eigval)
+    ref = loadmat(DATA / f"ident{mode}" / "nki_identif.mat", struct_as_record=False)
+    got = loadmat(tmp_path / "nki" / "identification" / "nki_identif.mat", struct_as_record=False)
+    bad = []
+    for k in ref:
+        if k.startswith("__") or k == "store_options_ident" or k.startswith("STO_"):
+            continue
+        assert k in got, k
+        _cmp(ref[k][0, 0], got[k][0, 0], k, bad, 1e-8)
+    assert not bad, bad
+
+
+def test_aim_with_varexo_det_stops_as_dynare(tmp_path):
+    """stochastic_solvers.m reads dr.gx for the deterministic exogenous variables, which AIM does not set: Dynare 7.2 stops
+    after AIM has solved (Octave 8.4)."""
+    with pytest.raises(pydyn.results.ResultsError) as e:
+        _run(tmp_path, "nkd.mod")
+    assert e.value.matlab_message == "structure has no member 'gx'"
+
+
+def test_aim_prints_under_noprint(tmp_path):
+    """disp(dr.eigval) in AIM_first_order_solver.m does not look at noprint or verbosity."""
+    for f in DATA.glob("nk*"):
+        shutil.copy(f, tmp_path)
+    text = (tmp_path / "nka.mod").read_text().replace("nomoments, nocorr);", "nomoments, nocorr, noprint);")
+    (tmp_path / "nkn.mod").write_text(text)
+    _, out = _run(tmp_path, "nkn.mod", "-DCASE=1")
+    assert out == "   0.3581\n   0.5000\n"

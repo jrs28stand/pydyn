@@ -37,9 +37,9 @@ class AimError(SolverOptionError):
     Dynare's solver (:class:`pydyn.perturbation.SolverOptionError`)."""
     dynare_error = True
 
-    def __init__(self, msg):
+    def __init__(self, msg, matlab_message=None):
         super().__init__(msg)
-        self.matlab_message = msg
+        self.matlab_message = msg if matlab_message is None else matlab_message
 
 
 def aimerr(c) -> str:

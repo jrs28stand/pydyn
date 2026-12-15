@@ -578,6 +578,12 @@ def aim_solve(model, J, qz_criterium):
     nspred = cnt["npred"] + cnt["nboth"]
     sol = _aim.first_order_solver(J, n, cnt["nstatic"], nspred, cnt["nboth"] + cnt["nfwrd"], order_var, qz_criterium,
                                   replicate=getattr(model, "_replicate_dynare_bugs", False), model=model)
+    if getattr(model, "n_exo_det", 0):
+        # stochastic_solvers.m (line 260) then computes the rules of the deterministic exogenous variables from dr.gx, which
+        # AIM_first_order_solver.m does not set: Dynare 7.2 stops (Octave 8.4: "structure has no member 'gx'")
+        msg = "structure has no member 'gx'"
+        raise _aim.AimError(f"{msg} (Dynare 7.2 cannot solve a model with varexo_det with aim_solver: stochastic_solvers.m "
+                            "reads dr.gx, which AIM_first_order_solver.m does not set)", matlab_message=msg)
     G = np.zeros((n, n))
     G[:, state_var] = sol.bb[:, state_var]
     H = np.zeros((n, sol.ghu.shape[1]))
