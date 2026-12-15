@@ -122,6 +122,9 @@ def test_logged_steady_state_at_calib_smoother(tmp_path):
         r = pydyn.dynare(tmp_path / "D7.mod", replicate_dynare_bugs=True)
         assert np.ravel(r.oo_["steady_state"]).tolist() == [5.9999981229544037, 2.9999990614772019]
         assert float(np.ravel(r.options_["logged_steady_state"])[0]) == 1.0
+        # calib_smoother keeps stoch_simul's loglinear (options_ persists): Octave's smoothed a (in logs) and shock e
+        v = np.concatenate([np.ravel(r.oo_["SmoothedVariables"]["a"]), np.ravel(r.oo_["SmoothedShocks"]["e"])])
+        assert np.allclose(v, np.loadtxt(DATA / "logged" / "D7_octave_smoothed.txt"), rtol=0, atol=1e-14)
     with pytest.warns(pydyn.DynareBugWarning, match="calib_smoother, prior and a direct dynare_estimation_init"):
         r = pydyn.dynare(tmp_path / "D4.mod")
     assert np.allclose(np.ravel(r.oo_["steady_state"]), [2.0, 1.0], rtol=0, atol=1e-12)

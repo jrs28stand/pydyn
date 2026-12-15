@@ -73,10 +73,10 @@ _DEFAULTS = dict(
     lyapunov_db=False, lyapunov_doubling_tol=1e-16, lyapunov_srs=False,
 )
 #: options the smoother takes from the live options_ in a pydyn.dynare run (results.pull), which Dynare's code reads from options_
-#: as they stand when the smoother runs (first_obs and nobs: NaN is dynare_estimation_init.m's "from the start" / "all").  datafile,
-#: loglinear, logdata and qz_criterium (which dynare_estimation_init.m and select_qz_criterium_value.m rewrite) are still taken
-#: from the statements
-LIVE_OPTIONS = ("prefilter", "presample", "first_obs", "nobs", "kalman_algo", "kalman_tol", "diffuse_kalman_tol", "lik_init", "diffuse_filter", "Harvey_scale_factor",
+#: as they stand when the smoother runs (first_obs and nobs: NaN is dynare_estimation_init.m's "from the start" / "all"; loglinear
+#: persists from an earlier stoch_simul(loglinear), as in Dynare).  datafile and qz_criterium (which dynare_estimation_init.m and
+#: select_qz_criterium_value.m rewrite) are still taken from the statements
+LIVE_OPTIONS = ("prefilter", "presample", "first_obs", "nobs", "loglinear", "logdata", "kalman_algo", "kalman_tol", "diffuse_kalman_tol", "lik_init", "diffuse_filter", "Harvey_scale_factor",
                 "heteroskedastic_filter", "filtered_vars", "filter_step_ahead", "filter_covariance", "smoothed_state_uncertainty",
                 "filter_decomposition", "lyapunov_fp", "lyapunov_fixed_point_tol", "lyapunov_complex_threshold", "lyapunov_db",
                 "lyapunov_doubling_tol", "lyapunov_srs", "use_univariate_smoother_if_singularity_is_detected", "noprint")
