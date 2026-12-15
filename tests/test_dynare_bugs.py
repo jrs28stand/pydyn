@@ -229,12 +229,32 @@ def test_particle_order_4_warns_once_per_dynare_run(tmp_path):
 @pytest.mark.skipif(not pydyn.korder.have_mex(), reason="k-order library with Dynare's MEX files not built")
 @pytest.mark.octave_exact
 def test_particle_order_2_does_not_reach_the_bug(tmp_path):
+    """At order 2 the particle filter does not go through iterate_law_of_motion.m's order-4 shock bug. With the default
+    nonlinear_filter_initialization=1, Dynare 7.2 (Octave 8.4) stops in initial_estimation_checks on this model (info 201:
+    the Lyapunov covariance of the states is singular, smallest eigenvalue about 1e-20, and Octave's chol rejects it), so the
+    run uses nonlinear_filter_initialization=2; the likelihood at the initial values is Octave's to the last bit."""
     from test_higher_order import _particle_model
-    mod = _particle_model(tmp_path, 2, ",filter_algorithm=sis")
+    mod = _particle_model(tmp_path, 2, ",filter_algorithm=sis,nonlinear_filter_initialization=2")
     with warnings.catch_warnings(record=True) as w:
         warnings.simplefilter("always")
-        pydyn.dynare(mod, replicate_dynare_bugs=True)
+        r = pydyn.dynare(mod, replicate_dynare_bugs=True)
     assert not _bug_warnings(w)
+    lik = float(np.ravel(r.oo_["likelihood_at_initial_parameters"])[0])
+    assert lik == -361.51958684487676                                  # Octave 8.4, Dynare 7.2
+
+
+@pytest.mark.skipif(not pydyn.korder.have_mex(), reason="k-order library with Dynare's MEX files not built")
+@pytest.mark.octave_exact
+def test_particle_order_2_default_initialization_stops_as_dynare(tmp_path):
+    """The same model with nonlinear_filter_initialization=1: Octave's chol rejects the singular state covariance and Dynare
+    stops (info 201). In Octave mode pydyn does too (numpy's Cholesky can accept the matrix on the default path)."""
+    from test_higher_order import _particle_model
+    mod = _particle_model(tmp_path, 2, ",filter_algorithm=sis")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(pydyn.ResultsError, match="initial_estimation_checks:: Particle Filter: Initial covariance of the "
+                                                     "states is not positive definite"):
+            pydyn.dynare(mod)
 
 
 def test_initial_guess_redraw_picks_the_default_entries():
