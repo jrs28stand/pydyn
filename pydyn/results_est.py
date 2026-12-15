@@ -492,7 +492,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self._refresh_options(st)
         nobs, first_obs = self._sample_vector("nobs"), self._sample_vector("first_obs")
         nn, nf = nobs.size, first_obs.size
-        if nn != 1 and nf != 1:
+        if nn != 1 and nf != 1 and min(nn, nf) > 0:           # an option left unset is the scalar default (first_obs=1)
             raise R.ResultsError("estimation: You cannot simultaneously do rolling window and recursive estimation",
                                  matlab_message="You cannot simultaneously do rolling window and recursive estimation")
         import copy
@@ -529,7 +529,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
     def _recursive_forecasts(self, nobs, recursive, horizon):
         """The second half of ``dynare_estimation.m``: ``oo_.RecursiveForecast.{Mean,HPDinf,HPDsup}`` (and, with a posterior
         sample, ``HPDTotalinf``/``HPDTotalsup``) hold, for each selected variable, the forecast of every sample end as a row.
-        The figure Dynare draws from them (``<fname>_RecursiveForecasts_<k>``) is not drawn."""
+        The figure Dynare draws from them (``<dname of the last run>/graphs/<fname>_RecursiveForecasts_<k>``) is drawn unless ``nograph``."""
         R = _R()
         mh_replic = int(np.max(np.atleast_1d(self.opt("mh_replic", 0) or 0)))
         names = list(self._sel_vars) if self._sel_vars else list(self.model.endo_names)
@@ -555,6 +555,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 sub[v] = R.mat(rf[k][v])
             out[k] = sub
         self.set_oo("RecursiveForecast", out)
+        if self.fig_on():
+            est = self._est_ctx["est"]                  # the last run's: its dataset is Dynare's dataset_info.rawdata
+            self.fig_recursive_forecasts(names, nobs, horizon, rf, mh_replic, (np.asarray(est.rawdata, float), list(est.varobs)))
 
     def _st_estimation_1(self, st, refreshed=False):
         from .estimation import Estimation, EstimationError

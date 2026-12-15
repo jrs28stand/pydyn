@@ -180,7 +180,7 @@ Recursive and rolling-window estimation run through `pydyn.dynare()`: `estimatio
 `<fname>_<value>/` (`M_.dname`, which keeps the last value), the first run's mode file starts the later ones, `oo_recursive_{value}`
 holds each run's `oo_`, and with `forecast` and a vector `nobs` `oo_.RecursiveForecast.{Mean,HPDinf,HPDsup}` (plus
 `HPDTotalinf`/`HPDTotalsup` with `mh_replic>0`) has one row per sample end. Vector `nobs` and vector `first_obs` together are an error,
-as in Dynare. The figure Dynare draws from the forecasts is not drawn. `.xlsx` data files are read with `pydyn.xlsread`.
+as in Dynare. The figure Dynare draws from the forecasts (`<dname of the last run>/graphs/<fname>_RecursiveForecasts_<k>`) is drawn with `nograph=False` and compared with Dynare's drawing calls under Octave (`tests/test_figures.py`, `fig_rec1`, `fig_rec2`). `.xlsx` data files are read with `pydyn.xlsread`.
 
 ### Optimal policy
 
