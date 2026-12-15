@@ -1500,7 +1500,7 @@ def _osr_equivalent(prob, opt_algo, x0, bounds, oo, analytic, rng=None, silent=F
     if opt_algo == 1:
         return _osr_fmincon(prob, x0, lb, ub, oo, analytic, f, use_parallel)
     if opt_algo == 3:
-        return _osr_fminunc(prob, x0, oo, analytic, f, nfev)
+        return _osr_fminunc(prob, x0, oo, analytic, f, nfev, use_parallel)
     if opt_algo == 2:
         return _osr_sa(x0, lb, ub, oo, f, rng, silent, model)
     if opt_algo == 101:
@@ -1532,7 +1532,7 @@ def _osr_equivalent(prob, opt_algo, x0, bounds, oo, analytic, rng=None, silent=F
 
 class _OSRParallel:
     """What :class:`pydyn.estimation._ParallelGradient` needs of the OSR objective (``optim=('UseParallel', true)`` with
-    ``opt_algo=1``): the loss at a parameter vector, evaluated in worker processes, if it is a pure function of the vector."""
+    ``opt_algo`` 1 or 3): the loss at a parameter vector, evaluated in worker processes, if it is a pure function of the vector."""
 
     def __init__(self, prob):
         self.prob = prob
@@ -1586,7 +1586,7 @@ def _osr_fmincon(prob, x0, lb, ub, oo, analytic, f, use_parallel=False):
                            func_count=getattr(outp, "nobjf", 0), message="")
 
 
-def _osr_fminunc(prob, x0, oo, analytic, f, nfev):
+def _osr_fminunc(prob, x0, oo, analytic, f, nfev, use_parallel=False):
     """``osr(opt_algo=3)``: Octave's fminunc with ``optimset('MaxFunEvals',100000,'TolFun',1e-8,'TolX',1e-6)`` modified by
     ``optim`` (and ``GradObj`` on with ``analytic_derivation``, whose gradient is the analytic one)."""
     from types import SimpleNamespace
@@ -1603,7 +1603,10 @@ def _osr_fminunc(prob, x0, oo, analytic, f, nfev):
             return val, (np.full(len(x), np.nan) if bad else g)
     else:
         fun = f
-    xs, fs, flag, output = fminunc(fun, x0, grad_obj=grad_obj, **kw)
+    from .estimation import _ParallelGradient
+    # optim=('UseParallel', true): __fdjac__'s evaluations run in worker processes (there are none with analytic_derivation)
+    with _ParallelGradient(_OSRParallel(prob), use_parallel and not grad_obj, [0], "osr") as pg:
+        xs, fs, flag, output = fminunc(fun, x0, grad_obj=grad_obj, batch=pg.batch, **kw)
     return SimpleNamespace(x=xs, fval=fs, retcode=int(flag), iterations=output["iterations"], func_count=output["funcCount"],
                            message="")
 
@@ -1712,17 +1715,17 @@ def osr(model, param_names=None, opt_algo=None, order=None, bounds=None, maxit=N
         known = {"MaxIter", "TolFun", "InitialInverseHessian", "NumgradAlgorithm", "NumgradEpsilon", "verbosity", "SaveFiles"}
         if opt_algo == 4 and set(oo) - known:
             warnings.warn(f"csminwel: Unknown option(s) {sorted(set(oo) - known)}")      # as Dynare
-    use_parallel = False                     # optim=('UseParallel', ...): honoured with opt_algo=1 (fmincon), refused for the others
+    use_parallel = False                     # optim=('UseParallel', ...): honoured with opt_algo 1 and 3 (fmincon, fminunc), refused for the others
     for k_ in [k for k in oo if str(k).lower() == "useparallel"]:
         from .estimation import _use_parallel_flag, EstimationError
         try:
             use_parallel = _use_parallel_flag(oo.pop(k_))
         except EstimationError as exc:
             raise OSRError(f"OSR: {exc}") from None
-    if use_parallel and opt_algo != 1:
+    if use_parallel and opt_algo not in (1, 3):
         raise OSRError(f"osr: optim 'UseParallel' is not an option of opt_algo={opt_algo} in pydyn: only opt_algo=1 (fmincon) "
-                       "honours it (its finite-difference gradient is evaluated by several processes); pydyn does not ignore an "
-                       "option it does not honour; remove it or set it to false")
+                       "and 3 (fminunc) honour it (their finite-difference gradients are evaluated by several processes); pydyn "
+                       "does not ignore an option it does not honour; remove it or set it to false")
     if maxit is None and st_opts.get("osr.maxit") is not None:
         maxit = int(st_opts["osr.maxit"])
     if tolf is None and st_opts.get("osr.tolf") is not None:

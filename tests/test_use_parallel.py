@@ -1,6 +1,7 @@
-"""``optim=('UseParallel', true)`` in the posterior-mode search of ``estimation`` (``mode_compute=1``, fmincon).
+"""``optim=('UseParallel', true)`` in the posterior-mode search of ``estimation`` (``mode_compute`` 1, fmincon, and 3,
+fminunc) and in ``osr`` (``opt_algo`` 1 and 3).
 
-The finite-difference gradient of fmincon is evaluated by forked worker processes; the numbers must be those of the serial run
+The finite-difference gradient of fmincon (``__dfdp__``) or fminunc (``__fdjac__``) is evaluated by forked worker processes; the numbers must be those of the serial run
 bit for bit (oo_ is compared field by field).  Every other place where ``optim`` reaches an optimiser refuses a true value.
 """
 import re
@@ -78,6 +79,48 @@ def test_fmincon_parallel_is_serial_bit_for_bit(tmp_path, seen, extra):
     assert "Variance" in o and np.size(o["Variance"]) > 25            # the Hessian-based variance
 
 
+@pytest.mark.parametrize("extra", ["", ", 'FinDiffType', 'central'"])
+def test_fminunc_parallel_is_serial_bit_for_bit(tmp_path, seen, extra):
+    p = _mod(tmp_path, "u", "estimation(datafile=est_nk_data, mode_compute=3, optim=('UseParallel', @{PAR}, 'MaxIter', 20%s), "
+                            "mh_replic=0, nodisplay);" % extra)
+    serial = _run(p, "-DPAR=false")
+    assert seen[-1]["evaluations"] == 0 and not seen[-1]["requested"]
+    par = _run(p, "-DPAR=true")
+    assert seen[-1]["requested"] and seen[-1]["evaluations"] > 100 and seen[-1]["batches"] >= 10
+    if _parallel.cpu_count() > 1:
+        assert seen[-1]["workers"] > 1 and seen[-1]["serial_reason"] is None
+    _same(serial, par)
+    o = par.oo_["posterior"]["optimization"]
+    assert np.isfinite(float(np.ravel(o["log_density"])[0])) and "Variance" in o
+
+
+def test_fminunc_order_dependent_objective_is_evaluated_serially_with_a_note(tmp_path, seen):
+    p = _mod(tmp_path, "ul", "estimation(datafile=est_nk_data, mode_compute=3, lyapunov=fixed_point, "
+                             "optim=('UseParallel', @{PAR}, 'MaxIter', 8), mh_replic=0, nodisplay);")
+    serial = _run(p, "-DPAR=false")
+    with pytest.warns(_parallel.ParallelFallbackWarning, match="lyapunov_symm.m"):
+        par = pydyn.dynare(p, "-DPAR=true", parallel_workers=2)
+    assert seen[-1]["evaluations"] == 0 and "lyapunov" in seen[-1]["serial_reason"]
+    _same(serial, par)
+
+
+def test_fdjac_batch_is_the_loop():
+    from pydyn.fminunc import fdjac
+    calls = []
+
+    def fcn(v):
+        return float(np.sin(v).sum() + v @ v)
+
+    def batch(points):
+        calls.append(len(points))
+        return [fcn(q) for q in points]
+    x = np.array([0.3, -1.2, 0.0, 4.0])
+    for cdif in (False, True):
+        g0 = fdjac(fcn, x, fcn(x), np.ones(4), cdif)
+        g1 = fdjac(fcn, x, fcn(x), np.ones(4), cdif, batch=batch)
+        assert np.array_equal(g0, g1) and calls[-1] == (8 if cdif else 4)
+
+
 @pytest.mark.parametrize("val", ["1", "0", "true", "false"])
 def test_value_forms_are_accepted(tmp_path, val):
     p = _mod(tmp_path, "v" + val, "estimation(datafile=est_nk_data, mode_compute=1, optim=('UseParallel', %s, 'MaxIter', 2), "
@@ -143,7 +186,7 @@ def test_a_worker_failure_falls_back_to_serial(monkeypatch):
 
 
 # ------------------------------------------------------------------------------------------------------------ refusals
-@pytest.mark.parametrize("mc", [3, 4, 5, 7, 8, 9, 10, 101])
+@pytest.mark.parametrize("mc", [4, 5, 7, 8, 9, 10, 101])
 def test_other_optimisers_of_estimation_refuse(tmp_path, mc):
     p = _mod(tmp_path, f"r{mc}", "estimation(datafile=est_nk_data, mode_compute=%d, optim=('UseParallel', true, 'MaxIter', 2), "
                                  "mh_replic=0, nodisplay);" % mc)
@@ -204,10 +247,27 @@ def test_osr_fmincon_parallel_is_serial_bit_for_bit(tmp_path, monkeypatch):
         assert (a.iterations, a.func_count, a.exitflag) == (r.iterations, r.func_count, r.exitflag)
 
 
+def test_osr_fminunc_parallel_is_serial_bit_for_bit(tmp_path, monkeypatch):
+    from pydyn import optimal_policy as op
+    infos = []
+    orig = estimation._ParallelGradient.__exit__
+    monkeypatch.setattr(estimation._ParallelGradient, "__exit__", lambda self, *a: (infos.append(dict(self.info)), orig(self, *a))[1])
+    m = _osr_model(tmp_path, "pol_osr")
+    x0 = m.params.copy()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        a = op.osr(m, opt_algo=3, optim_opt={"MaxIter": 4})
+        m.params[:] = x0
+        b = op.osr(m, opt_algo=3, optim_opt={"MaxIter": 4, "UseParallel": True})
+    assert infos[1]["evaluations"] >= 4 and infos[0]["evaluations"] == 0
+    assert np.array_equal(a.x, b.x) and a.objective_function == b.objective_function
+    assert (a.iterations, a.func_count, a.exitflag) == (b.iterations, b.func_count, b.exitflag)
+
+
 def test_osr_refuses_use_parallel_for_the_other_optimisers(tmp_path):
     from pydyn import optimal_policy as op
     m = _osr_model(tmp_path, "pol_osr")
-    for algo in (None, 3, 7, 8, 9):
+    for algo in (None, 7, 8, 9):
         with pytest.raises(op.OSRError, match=r"osr: optim 'UseParallel' is not an option of opt_algo="):
             op.osr(m, opt_algo=algo, optim_opt={"UseParallel": True})
     with pytest.raises(op.OSRError, match="invalid value"):

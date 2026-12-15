@@ -1138,8 +1138,8 @@ class _persistent_state_kept:
 
 
 class _ParallelGradient:
-    """``optim=('UseParallel', true)`` for fmincon's finite-difference gradient (``estimation`` with ``mode_compute=1``, ``osr``
-    with ``opt_algo=1``): the ``batch(points)`` function it calls for the points of one gradient, which evaluates the objective
+    """``optim=('UseParallel', true)`` for the finite-difference gradients of fmincon and fminunc (``estimation`` with
+    ``mode_compute`` 1 or 3, ``osr`` with ``opt_algo`` 1 or 3): the ``batch(points)`` function it calls for the points of one gradient, which evaluates the objective
     at all of them in forked worker processes and returns the values in the order of ``points``.
 
     ``owner`` is the object that owns the objective (the :class:`Estimation`, or the OSR problem's adapter): it provides
@@ -1329,8 +1329,8 @@ def _use_parallel_flag(val) -> bool:
 
 
 def refuse_use_parallel(opt, command, error=None):
-    """``optim=('UseParallel', true)`` is honoured by fmincon in the posterior-mode search of ``estimation`` (``mode_compute=1``)
-    and in ``osr`` (``opt_algo=1``).  Every other place where Dynare 7.2 forwards ``optim`` to an optimiser and pydyn has the
+    """``optim=('UseParallel', true)`` is honoured by fmincon and fminunc in the posterior-mode search of ``estimation``
+    (``mode_compute`` 1 and 3) and in ``osr`` (``opt_algo`` 1 and 3).  Every other place where Dynare 7.2 forwards ``optim`` to an optimiser and pydyn has the
     command (the prior-mode maximisation, the block optimiser of the tailored random-block sampler, ``pac.estimate.nls``)
     refuses a true value with this message instead of ignoring it; false (what they do anyway) is accepted.  ``opt`` is the dict of option names and values (or its string)."""
     d = _parse_optim(opt) if not isinstance(opt, dict) else opt
@@ -1338,8 +1338,8 @@ def refuse_use_parallel(opt, command, error=None):
         if str(k).lower() == "useparallel":
             if _use_parallel_flag(d[k]):
                 raise (error or EstimationError)(
-                    f"{command}: optim 'UseParallel' is not supported here: pydyn honours it only for fmincon in estimation "
-                    "(mode_compute=1) and osr (opt_algo=1), and does not ignore an option it does not honour; remove it or set "
+                    f"{command}: optim 'UseParallel' is not supported here: pydyn honours it only for fmincon and fminunc in "
+                    "estimation (mode_compute=1, 3) and osr (opt_algo=1, 3), and does not ignore an option it does not honour; remove it or set "
                     "it to false")
 
 
@@ -3072,11 +3072,11 @@ class Estimation:
                     _opt.warn_once(self.model, "mode_compute=0 without mode_file: Dynare would use the initial values "
                                    "as the mode; Estimation.mode() runs its default optimiser (4, csminwel) instead")
                 step = 4
-            if use_parallel and step != 1 and (callable(step) or step in (2, 3, 4, 5, 7, 8, 9, 10, 101, "scipy")):
+            if use_parallel and step not in (1, 3) and (callable(step) or step in (2, 4, 5, 7, 8, 9, 10, 101, "scipy")):
                 raise NotImplementedError(
                     f"optim: 'UseParallel' is not an option of mode_compute={step if not callable(step) else 'a user minimiser'}: "
-                    "only mode_compute=1 (fmincon) honours it in pydyn (its finite-difference gradient is evaluated by several "
-                    "processes); pydyn does not ignore an option it does not honour; remove it or set it to false")
+                    "only mode_compute=1 (fmincon) and 3 (fminunc) honour it in pydyn (their finite-difference gradients are "
+                    "evaluated by several processes); pydyn does not ignore an option it does not honour; remove it or set it to false")
             # the start point is checked by evaluating the objective, except in a pydyn.dynare run whose initial_estimation_checks
             # evaluated it without a failure: dynare_estimation_1.m evaluates it there only, and the optimisers evaluate their own
             # start (an extra evaluation would move state that one evaluation leaves for the next: lyapunov=fixed_point's warm
@@ -3220,7 +3220,9 @@ class Estimation:
                         fv, _, _, gr, _ = self.objective_score(v)
                         return fv, gr
                     return self.objective(v)[0]
-                xs, fs, flag, out_ = _fminunc(fu, x, **kw)
+                # optim=('UseParallel', true): __fdjac__'s evaluations run in worker processes (none with analytic_derivation)
+                with _ParallelGradient(self, use_parallel and not an_, nfev) as pg:
+                    xs, fs, flag, out_ = _fminunc(fu, x, batch=pg.batch, **kw)
                 x = xs
                 niter += out_["iterations"]
                 ok = ok and flag > 0
