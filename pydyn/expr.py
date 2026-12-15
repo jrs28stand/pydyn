@@ -306,13 +306,37 @@ class VArr(np.ndarray):
         return _vpow(b, self)
 
 
+def _pow_array(x, y):
+    """``_ckernel.pow_vec`` (None without the compiled kernels), resolved on first use."""
+    global _pow_array
+    try:
+        from . import _ckernel
+        _ckernel.lib()
+        _pow_array = _ckernel.pow_vec
+    except Exception:
+        if os.environ.get("PYDYN_CKERNEL") == "1":
+            raise
+        _pow_array = lambda x, y: None           # noqa: E731
+    return _pow_array(x, y)
+
+
 def _vpow(b, e):
+    # the compiled loop of ``_ckernels/libm_vec.c`` (the same C library pow per element); a pair ``math.pow`` raises on runs the
+    # loops below, which raise it
     if isinstance(e, np.ndarray):
         bb, ee = np.broadcast_arrays(np.asarray(b, float), np.asarray(e, float))
+        if bb.size > _LIBM_MIN:
+            r = _pow_array(bb, ee)
+            if r is not None and not r[1]:
+                return r[0].view(VArr)
         shape = bb.shape
         out = np.fromiter(map(math.pow, bb.ravel().tolist(), ee.ravel().tolist()), float, bb.size)
     else:
         shape = b.shape
+        if b.size > _LIBM_MIN:
+            r = _pow_array(np.asarray(b, float), float(e))
+            if r is not None and not r[1]:
+                return r[0].view(VArr)
         out = np.fromiter(map(math.pow, np.asarray(b, float).ravel().tolist(), itertools.repeat(float(e))), float, b.size)
     return out.reshape(shape).view(VArr)
 

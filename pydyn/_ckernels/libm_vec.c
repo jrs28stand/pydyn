@@ -9,7 +9,7 @@
 #include <stdint.h>
 
 static double (*const LIBM_FN[])(double) = {
-    exp, log, log10, log2, cbrt, sin, cos, tan, asin, acos, atan, sinh, cosh, tanh, asinh, acosh, atanh, erf, erfc,
+    exp, log, log10, log2, cbrt, sin, cos, tan, asin, acos, atan, sinh, cosh, tanh, asinh, acosh, atanh, erf, erfc, log1p, expm1,
 };
 #define N_LIBM_FN ((int)(sizeof(LIBM_FN) / sizeof(LIBM_FN[0])))
 
@@ -25,6 +25,21 @@ int64_t pydyn_libm_vec(int fn, int64_t n, const double *x, double *out)
         if (keep_nan && isnan(v)) r = v;
         out[i] = r;
         bad += (isnan(r) && !isnan(v)) || (isinf(r) && isfinite(v));
+    }
+    return bad;
+}
+
+/* The C library's pow of every pair (x[i], y[i * ystride]) (ystride 0: one exponent), as Python's ``math.pow`` evaluates it.
+ * The return value counts the pairs for which ``math.pow`` raises (ValueError / OverflowError): a NaN result for non-NaN
+ * arguments, or an infinite result for finite arguments. */
+int64_t pydyn_pow_vec(int64_t n, const double *x, const double *y, int64_t ystride, double *out)
+{
+    double (*volatile f)(double, double) = pow;
+    int64_t bad = 0;
+    for (int64_t i = 0; i < n; i++) {
+        double a = x[i], b = y[i * ystride], r = f(a, b);
+        out[i] = r;
+        bad += (isnan(r) && !isnan(a) && !isnan(b)) || (isinf(r) && isfinite(a) && isfinite(b));
     }
     return bad;
 }

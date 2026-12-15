@@ -118,6 +118,8 @@ def lib():
     L.pydyn_mt_init_by_array.argtypes = [_i, _vp, _vp]
     L.pydyn_libm_vec.restype = ctypes.c_int64
     L.pydyn_libm_vec.argtypes = [_i, ctypes.c_int64, _vp, _vp]
+    L.pydyn_pow_vec.restype = ctypes.c_int64
+    L.pydyn_pow_vec.argtypes = [ctypes.c_int64, _vp, _vp, ctypes.c_int64, _vp]
     L.pydyn_log_vec.restype = None
     L.pydyn_log_vec.argtypes = [ctypes.c_int64, _vp, _vp]
     L.pydyn_lyap_backsub_np.restype = _i
@@ -344,7 +346,7 @@ def mt_init_by_array(key):
 
 #: the order of ``LIBM_FN`` in ``_ckernels/libm_vec.c``
 LIBM_NAMES = ("exp", "log", "log10", "log2", "cbrt", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh",
-              "acosh", "atanh", "erf", "erfc")
+              "acosh", "atanh", "erf", "erfc", "log1p", "expm1")
 LIBM_ID = {n: i for i, n in enumerate(LIBM_NAMES)}
 
 
@@ -367,6 +369,45 @@ def libm_vec(name, x):
     except (TypeError, ValueError):         # a read-only array
         px = x.__array_interface__["data"][0]
     nbad = L.pydyn_libm_vec(fn, x.size, px, _addressof(_c_double.from_buffer(out)))
+    return out, nbad
+
+
+#: arrays of at most this many elements keep the Python loops of the callers (the compiled call costs about a dozen elements)
+LIBM_MIN = 12
+
+
+def libm_array(name, x):
+    """``libm_vec`` for the callers outside this module: None (Python loop) for a small array or when the kernels are missing."""
+    if x.size <= LIBM_MIN:
+        return None
+    try:
+        return libm_vec(name, x)
+    except Exception:
+        if os.environ.get("PYDYN_CKERNEL") == "1":
+            raise
+        return None
+
+
+def pow_vec(x, y):
+    """``(out, nbad)``: the C library's ``pow`` of every pair, as ``math.pow`` evaluates it (``nbad``: pairs it raises on), for a
+    float64 array ``x`` and a float64 array of the same shape or a Python float ``y``.  None without the kernels."""
+    L = _lib if _tried else lib()
+    if L is None or x.dtype != np.float64:
+        return None
+    if not x.flags.c_contiguous:
+        x = np.ascontiguousarray(x)
+    if isinstance(y, np.ndarray):
+        if y.dtype != np.float64 or y.shape != x.shape:
+            return None
+        if not y.flags.c_contiguous:
+            y = np.ascontiguousarray(y)
+        stride = 1
+    else:
+        y = np.array([y], dtype=np.float64)
+        stride = 0
+    out = np.empty(x.shape)
+    nbad = L.pydyn_pow_vec(x.size, x.__array_interface__["data"][0], y.__array_interface__["data"][0], stride,
+                           out.__array_interface__["data"][0])
     return out, nbad
 
 
