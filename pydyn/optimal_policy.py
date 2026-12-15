@@ -722,7 +722,16 @@ def evaluate_planner_objective(model, dr=None, order=None, u=None, histval=None,
     elif order == 2 or discretionary:
         lq = discretionary or hez
         Uyy = po.hessian(ys, params).reshape(1, -1, order="F")
-        Uyygygy, Uyygugu, Uyygugy = _akc(Uyy, gy, gy), _akc(Uyy, gu, gu), _akc(Uyy, gu, gy)
+        # The cross term Wyu multiplies kron(yhat, u) (y slow, u fast, the layout of ghxu).  Dynare builds it from
+        # kron(gu, gy) and kron(Gu, Gy) (u slow), which is the wrong layout when there are several shocks and several
+        # predetermined variables; Uyy and Wyy are symmetric, so kron(gy, gu) and kron(Gy, Gu) are the right products.
+        replicate_wyu = False
+        if gy.shape[1] > 1 and gu.shape[1] > 1:
+            replicate_wyu = dynare_bug("planner-objective-order2-wyu-kron",
+                                       getattr(model, "_replicate_dynare_bugs", False), model)
+        _wyu_kron = (lambda B, C: (C, B)) if replicate_wyu else (lambda B, C: (B, C))
+        Uyygygy, Uyygugu = _akc(Uyy, gy, gy), _akc(Uyy, gu, gu)
+        Uyygugy = _akc(Uyy, *_wyu_kron(gy, gu))
         from .moments import theoretical_moments
         var_list = [model.endo_names[i] for i in ov[nstatic:nstatic + nspred]]
         mom_order = 1 if lq else 2
@@ -767,7 +776,7 @@ def evaluate_planner_objective(model, dr=None, order=None, u=None, histval=None,
             Wyy = lyapunov_symm_fixed_point(model, np.sqrt(beta) * Gy.T, rhs, qz_criterium=qz).reshape(1, -1, order="F")
             Wuu = Uyygugu + Uy @ guu + beta * (_akc(Wyy, Gu, Gu) + Wy @ Guu)
             Wss = (Uy @ gss + beta * (Wy @ Gss + Wuu @ Euu)) / (1 - beta)
-            Wyu = Uyygugy + Uy @ gyu + beta * (_akc(Wyy, Gu, Gy) + Wy @ Gyu)
+            Wyu = Uyygugy + Uy @ gyu + beta * (_akc(Wyy, *_wyu_kron(Gy, Gu)) + Wy @ Gyu)
         else:
             EU = U + 0.5 * Uyygugu @ Euu
             if model.info.get("maximum_endo_lag", 0) and nspred:
@@ -777,7 +786,7 @@ def evaluate_planner_objective(model, dr=None, order=None, u=None, histval=None,
                                             qz_criterium=qz).reshape(1, -1, order="F") if nspred else np.zeros((1, 0))
             Wuu = Uyygugu + beta * _akc(Wyy, Gu, Gu)
             Wss = beta * Wuu @ Euu / (1 - beta)
-            Wyu = Uyygugy + beta * _akc(Wyy, Gu, Gy)
+            Wyu = Uyygugy + beta * _akc(Wyy, *_wyu_kron(Gy, Gu))
         EW = float(np.ravel(EU)[0]) / (1 - beta)
         yss, y0, u = _initial_state(model, ys, dr, nstatic, nspred, histval, u)
 

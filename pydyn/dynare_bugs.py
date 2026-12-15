@@ -41,6 +41,10 @@ def _b(id, title, api=""):
 
 
 _LIST = [
+    _b("planner-objective-order2-wyu-kron",
+       "evaluate_planner_objective.m at order 2 builds the cross term Wyu from kron(gu,gy) and kron(Gu,Gy) (u slow) next to "
+       "Uy*gyu and Wy*Gyu (ghxu, y slow) and evaluates it on kron(yhat,u): with several shocks and several predetermined "
+       "variables the cross terms of the conditional welfare are mixed up"),
     _b("osr-initial-check-vector-info",
        "osr/run.m tests the initial evaluation with 'if info~=0': osr.objective's info is a vector with info(3) = 0, so the "
        "print_info branch never runs and a model that cannot be solved at the initial values goes on with loss 1e8 through the "

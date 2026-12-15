@@ -2117,6 +2117,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 warnings.simplefilter("ignore")
                 u0 = None
                 es = self.oo_.get("exo_simul")
+                if isinstance(es, (int, float, np.number)):      # a 1x1 assignment (one shock, one period)
+                    es = np.atleast_2d(float(es))
                 if not self.model.det_shocks and isinstance(es, np.ndarray) and es.size:
                     # get_initial_state: u = oo_.exo_simul(1,:)' (the first simulated shock of stoch_simul with periods > 0)
                     u0 = np.asarray(farr(es), float)[0]

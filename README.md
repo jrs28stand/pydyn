@@ -810,6 +810,18 @@ behind them.
 `bandwidth=-2` (local bandwidths) is refused: in Dynare 7.2 that branch of `mh_optimal_bandwidth.m` refers to the undefined variable `n`
 and stops with an error.
 
+<a id="dynare-bug-planner-objective-order2-wyu-kron"></a>
+#### Cross term of the order-2 planner objective (`planner-objective-order2-wyu-kron`)
+
+At order 2, `evaluate_planner_objective.m` writes the conditional welfare as `Wbar + Wy*yhat + Wu*u + Wyu*kron(yhat,u) + ...`
+and builds `Wyu = Uyy*kron(gu,gy) + Uy*gyu + beta*(Wyy*kron(Gu,Gy) + Wy*Gyu)`. `gyu` and `Gyu` (`ghxu`) have the layout
+`kron(y,u)` (y slow), the two Kronecker products have `kron(u,y)` (u slow), so with several shocks and several predetermined
+variables the cross terms of the conditional welfare are mixed up (with one shock or one predetermined variable the two layouts
+coincide; the unconditional welfare does not use `Wyu`; found by JDyn). pydyn uses `kron(gy,gu)` and `kron(Gy,Gu)` (`Uyy` and `Wyy` are
+symmetric); the corrected conditional welfare equals the discounted second-order pruned expectation of the utility from the
+given initial state to round-off (`tests/test_wyu_kron.py`). `replicate_dynare_bugs=True` keeps Dynare's products. The warning
+fires when the model has several shocks and several predetermined variables.
+
 <a id="dynare-bug-osr-initial-check-vector-info"></a>
 #### OSR's check of the initial values (`osr-initial-check-vector-info`)
 
