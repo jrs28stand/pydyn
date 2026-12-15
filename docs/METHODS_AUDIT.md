@@ -1,6 +1,6 @@
 # Methods audit: which algorithm pydyn runs where Dynare 7.2 chooses one
 
-Audit of `main` at 8529a0a7 (PRs up to #73), 14-15 December 2026, branch `methods-audit`. Audit only: no behaviour was changed.
+Audit of `main` at 8529a0a7 (PRs up to #73), 14-15 December 2026, branch `methods-audit`. Audit only: no behaviour was changed in the audit commit. Fixes follow on branch `methods-fixes-1`; each row's "pydyn now", "Current" and "Action" cells say what changed, and "Status" lines under the mismatch list sum it up.
 
 **Question.** At every place where Dynare chooses a numerical method (an option value, or an Octave routine it calls), does pydyn
 run that method (1, EXACT), the same algorithm in another implementation, documented and warned (2, EQUIVALENT), or stop with
@@ -46,33 +46,35 @@ sweep verdict after `=`.
 
 Dynare: `matlab/optimization/dynare_solve.m`, called by `evaluate_steady_state.m`, `sim1_purely_*.m`, `dyn_ramsey_static.m`
 and the stacked solver (`stack_solve_algo=7`). Values `[0:4, 6:14]`; anything else is an error. pydyn: `steady._numerical`,
-which runs `steady.dynare_solve` (a port that handles 0, 1, 2, 3, 4, 9, 12, 13 and 14) for `PORTED_SOLVE_ALGOS = (2, 4, 9, 13, 14)`
-only. Every other value goes to pydyn's own search, `steady._solve_from`: Newton steps, then `scipy.optimize.root(hybr)`.
+which runs `steady.dynare_solve` (a port that handles 0, 1, 2, 3, 4, 6, 9, 12, 13 and 14: `DYNARE_SOLVE_ALGOS`). As audited, only
+`PORTED_SOLVE_ALGOS = (2, 4, 9, 13, 14)` were sent there and every other value went to pydyn's own search, `steady._solve_from`
+(Newton steps, then `scipy.optimize.root(hybr)`); on `methods-fixes-1` every value of `DYNARE_SOLVE_ALGOS` is dispatched, 5 gives
+Dynare's error and 7, 8, 11 are refused (7/8 to be ported, see row 8).
 
 | # | Dynare (option=value; file) | Dynare's method | pydyn now (how known) | Current | Target | Evidence | Action |
 |---|---|---|---|---|---|---|---|
-| 1 | `solve_algo=0`; dynare_solve.m to Octave `fsolve` | Octave fsolve (trust-region dogleg), TolFun/TolX/MaxIter from options, `fsolve_options` | `steady._solve_from`. The port `pydyn/fsolve.py` (used by `steady.dynare_solve(algo=0)`) is never called for a steady state (probe) | SUBST | 1 | `steady_state/ramst_solve_algo_0`=match (same root) | `steady._numerical`: dispatch every value of `DYNARE_SOLVE_ALGOS` to `dynare_solve` (S) |
-| 2 | `solve_algo=1` | `solve1.m`: Newton with line search, whole system | `steady._solve_from` (probe); `steady._solve1` port exists, unused here | SUBST | 1 | none for steady (PF uses are with ssa=7: row 23) | as row 1 (S) |
+| 1 | `solve_algo=0`; dynare_solve.m to Octave `fsolve` | Octave fsolve (trust-region dogleg), TolFun/TolX/MaxIter from options, `fsolve_options` | `steady._numerical` runs `steady.dynare_solve(algo=0)` = `pydyn/fsolve.py` (port of Octave 8.4 `fsolve.m`) with Dynare's `options4fsolve` (MaxFunEvals 50000, MaxIter, TolFun, TolX, Jacobian on), `fsolve_options` applied last. Values equal Octave's to 1e-11 (probe, `tests/test_steady_solve_algo_dispatch.py`) | EXACT | 1 | `steady_state/ramst_solve_algo_0`=match, now bit-identical (was 5.3e-8) | Done on `methods-fixes-1`. |
+| 2 | `solve_algo=1` | `solve1.m`: Newton with line search, whole system | `steady.dynare_solve(algo=1)` (`_solve1`) (probe) | EXACT | 1 | none for steady (PF uses are with ssa=7: row 23) | Done on `methods-fixes-1`. |
 | 3 | `solve_algo=2` | dmperm blocks + `solve1.m` | `steady.dynare_solve(algo=2)`, Octave-exact dmperm (probe) | EXACT | 1 | `tests/test_solve_algo2_rf5.py` | none |
-| 4 | `solve_algo=3` | `csolve.m` (Sims) | `steady._solve_from` (probe); port `pydyn/csolve.py` used only by `dynare_solve(algo=3)` | SUBST | 1 | `decision_rules/third_order/FV2011`=match | as row 1 (S) |
+| 4 | `solve_algo=3` | `csolve.m` (Sims) | `steady.dynare_solve(algo=3)` (`pydyn/csolve.py`) (probe) | EXACT | 1 | `decision_rules/third_order/FV2011`=match (largest inexact 1.4e-10, was 5.9e-10) | Done on `methods-fixes-1`. |
 | 5 | `solve_algo=4` (default) | dmperm blocks + `trust_region.m`, then whole system | `steady.dynare_solve(algo=4)` (probe) | EXACT | 1 | almost every steady state | none |
-| 6 | `solve_algo=5` (no bytecode) | not valid: "option solve_algo must be one of [0:4,6:14]" | `steady._solve_from`, no message (probe) | SUBST | 3 | none | raise Dynare's error (S) |
-| 7 | `solve_algo=6`; `newton_solve.m` | Newton, sparse LU inner solve | `steady._solve_from` (probe) | SUBST | 1 | none for steady | port `newton_solve.m` (S/M) |
-| 8 | `solve_algo=7` / `8`; `newton_solve.m` | Newton, inner GMRES / BiCGStab with `ilu` (`options_.steady.incomplete_lu`) | `steady._solve_from` (probe) | SUBST | 2? | none for steady | port `newton_solve.m` with scipy gmres/bicgstab + spilu and a warning, as approved for `stack_solve_algo` 2/3; else refuse (M) |
+| 6 | `solve_algo=5` (no bytecode) | not valid: "option solve_algo must be one of [0:4,6:14]" | `steady._validate_solve_algo`: 'DYNARE_SOLVE: option solve_algo must be one of [0:4,6:14]' (non-block), "STEADY: you can't use solve_algo = 5 without bytecode option" (block) (test) | REFUSED (Dynare's error) | 3 | none | Done on `methods-fixes-1`. |
+| 7 | `solve_algo=6`; `newton_solve.m` | Newton, sparse LU inner solve | `steady._newton_solve`, port of `newton_solve.m` (sparse LU inner solve), dispatched from `dynare_solve` (test) | EXACT | 1 | none for steady | Done on `methods-fixes-1`. Block models with 6 are refused (Dynare uses `solve_one_boundary` there). |
+| 8 | `solve_algo=7` / `8`; `newton_solve.m` | Newton, inner GMRES / BiCGStab with `ilu` (`options_.steady.incomplete_lu`) | refused with a message naming 7/8 (`steady._validate_solve_algo`) | REFUSED | 2 (approved) | none for steady | Jacob, 15 Dec: approved as category 2 (scipy GMRES/BiCGStab, once-per-run warning, ILU as `dynare_solve.m` does). To do in batch 2 item 1, reusing `iter_solve.lin_solve`. |
 | 9 | `solve_algo=9` | `trust_region.m`, whole system | `steady.dynare_solve(algo=9)` (probe) | EXACT | 1 | | none |
 | 10 | `solve_algo=10`, model with complementarity tags | `lmmcp` with the MCP bounds | `perfect_foresight.lmmcp` port via `steady._numerical` (code) | EXACT | 1 | `lmmcp/SMOPEC`=match | none |
-| 11 | `solve_algo=10`, no complementarity tags | `lmmcp` with infinite bounds | `steady._solve_from` (probe) plus the warning "bounds of the complementarity conditions are ignored" (`_check_solve_algo`) | SUBST | 1 | none | call `lmmcp` with infinite bounds (S) |
-| 12 | `solve_algo=11` | `mcppath` (PATH, separately installed) | with MCP tags: `SteadyStateError` (code); without: own search plus the warning of row 11 | REFUSED / SUBST | 3 | none | refuse in both cases (S) |
-| 13 | `solve_algo=12` | `solve1.m` on the whole system (steady state) | `steady._solve_from` (probe) | SUBST | 1 | | as row 1 (S) |
+| 11 | `solve_algo=10`, no complementarity tags | `lmmcp` with infinite bounds | `lmmcp` with infinite bounds (`complementarity_conditions` always exist: the preprocessor writes them) (test) | EXACT | 1 | none | Done on `methods-fixes-1`. The own-search path and its warning are gone. |
+| 12 | `solve_algo=11` | `mcppath` (PATH, separately installed) | `SteadyStateError` naming PATH, with or without MCP tags (test) | REFUSED | 3 | none | Done on `methods-fixes-1`. |
+| 13 | `solve_algo=12` | `solve1.m` on the whole system (steady state) | `steady.dynare_solve(algo=12)` (`_solve1`) (probe) | EXACT | 1 | | Done on `methods-fixes-1`. |
 | 14 | `solve_algo=13` / `14` | `block_trust_region` MEX (Fortran), with/without dmperm | `steady._trust_region_f08` port via `dynare_solve` (probe) | EXACT | 1 | `solve_algo_12_14/*`=match | none |
 | 15 | `model(block)` steady with 2/4/9/13/14 | per-block solves of the preprocessor's decomposition | `blocks.solve_static_blocks` (code) | EXACT | 1 | `block_bytecode/*` | other `solve_algo` values with block fall to rows 1-13 |
-| 16 | `model(bytecode)` steady | bytecode MEX: solve_algo 5/6 inside the MEX, the others via dynare_solve | Dynare's MEX compiled unchanged (`bytecode.steady_state_solve`). Values outside 2/4/9/13/14/1/12 raise `BytecodeError`, e.g. 0 and 3 (code) | EXACT / REFUSED | 1 | `steady_state_operator/bytecode_test`, `block_bytecode/*` | refused 0/3: wire them to `dynare_solve` (S) |
-| 17 | `fsolve_options` | passed to Octave fsolve (`solve_algo=0`) | refused unless display-only (`option_policy._fsolve_options_harmless`) (code) | REFUSED | 1 | none | honour once row 1 is fixed (S) |
+| 16 | `model(bytecode)` steady | bytecode MEX: solve_algo 5/6 inside the MEX, the others via dynare_solve | Dynare's MEX compiled unchanged (`bytecode.steady_state_solve`). Every value of `DYNARE_SOLVE_ALGOS` (0, 1, 2, 3, 4, 6, 9, 12, 13, 14) runs `dynare_solve` on the MEX residual and Jacobian; 5-8 are the MEX's own (7/8 refused) (test) | EXACT | 1 | `steady_state_operator/bytecode_test`, `block_bytecode/*` | Done on `methods-fixes-1`. |
+| 17 | `fsolve_options` | passed to Octave fsolve (`solve_algo=0`) | honoured: read from `options_.fsolve_options` (`results._pull_options`), applied last in `dynare_solve(algo=0)`; unsupported names (`Updating`/`ComplexEqn` on, `OutputFcn`, unknown) are refused by `fsolve.fsolve_kwargs` (test) | EXACT | 1 | none | Done on `methods-fixes-1`. |
 | 18 | `solve_tolf`, `solve_tolx`, `steady.maxit`, `markowitz` | tolerances; markowitz is used by the bytecode MEX only | honoured (`option_policy` honoured; bytecode passes markowitz) (code) | EXACT | 1 | | none |
 | 19 | random restarts (`solve_randomize_initial_guess`) | non-finite guess: random guesses from the run's stream | `steady._random_draws` with the run's Octave stream under `pydyn.dynare()`; outside a run, pydyn's own draws with a warning (code) | EXACT | 1 | `tests/test_steady_random_guess.py` | none |
 | 20 | `steady(homotopy_mode=1/2/3)`, `homotopy_steps`, `homotopy_force_continue`; steady.m | `homotopy1/2/3` continuation | `pydyn/homotopy_steady.py` port; the inner solves follow rows 1-14 (code) | EXACT | 1 | `steady_state/homotopy/homotopy{1,2,3}_test`=match, `tests/test_homotopy_steady.py` | inherits rows 1-13 |
 | 21 | `steady_state_model`; `<fname>_steadystate.m` | preprocessor's static code; the user's MATLAB file | the preprocessor's code is evaluated; the .m file is run by pydyn's MATLAB interpreter (code) | EXACT | 1 | many | numerical builtins in such files: rows 140-141 |
-| 22 | Ramsey steady state (`dyn_ramsey_static.m`, jacobian_flag false) | dynare_solve with numerical Jacobian | `optimal_policy._dynare_solve_nojac`: 4 and 9 ported, 13/14 give Dynare's own error, others `NotImplementedError` (code) | EXACT / REFUSED | 1 | `optimal_policy/Ramsey*` | ports exist for 0/1/2/3/12: wire them (S) |
+| 22 | Ramsey steady state (`dyn_ramsey_static.m`, jacobian_flag false) | dynare_solve with numerical Jacobian | `optimal_policy._dynare_solve_nojac` with `jacobian_flag=False`: 0 (fsolve finite differences), 1, 2, 3 (csolve numerical gradient), 4, 6, 9, 12 run `dynare_solve`; 13/14 give Dynare's own error; 5/7/8/10/11 refused (test) | EXACT / REFUSED | 1 | `optimal_policy/Ramsey*` | Done on `methods-fixes-1`. |
 
 ## 2. Perfect foresight
 
@@ -83,30 +85,30 @@ Dynare: `perfect_foresight_solver.m`, `perfect_foresight_solver_core.m`, `sim1.m
 | # | Dynare (option=value; file) | Dynare's method | pydyn now (how known) | Current | Target | Evidence | Action |
 |---|---|---|---|---|---|---|---|
 | 23 | `stack_solve_algo=7` + `solve_algo` | dynare_solve on the stacked system | `stacked_solve._solve`: `SOLVE_ALGOS = (0,1,2,3,4,9,12,13,14)` through `steady.dynare_solve`, 13/14 dense up to 6000 unknowns, 10 via `lmmcp`, 11 refused, others `NotImplementedError` (code) | EXACT / REFUSED | 1 | `deterministic_simulations/rbc_det_stack_solve_algo_7*`=match, `ramst_pf_controlled_paths_ssa7`=match | 6/7/8: follows rows 7-8 |
-| 24 | `stack_solve_algo=0` (default); `sim1.m` + `lin_solve.m` | Newton, `A\b` sparse (UMFPACK) | `_sim1` Newton loop. Default path: `_lu_solve` (SuperLU after UMFPACK-style singleton elimination, `_solve_peeled`). Octave mode: `reflapack.sparse_mldivide`, Octave's own solver (code) | EQUIV-U (default) / EXACT (Octave mode) | 1 | `deterministic_simulations/*`=match | none: Jacob accepted UMFPACK-vs-SuperLU last-bit differences (8 Dec). Optionally say so in a once-per-run note |
+| 24 | `stack_solve_algo=0` (default); `sim1.m` + `lin_solve.m` | Newton, `A\b` sparse (UMFPACK) | `_sim1` Newton loop. Default path: `_lu_solve` (SuperLU after UMFPACK-style singleton elimination, `_solve_peeled`). Octave mode: `reflapack.sparse_mldivide`, Octave's own solver (code) | EQUIV-U (default) / EXACT (Octave mode) | 1 | `deterministic_simulations/*`=match | none: Jacob accepted UMFPACK-vs-SuperLU last-bit differences (8 Dec). Optionally say so in a once-per-run note Jacob, 15 Dec: documented, no warning (README, "Two arithmetic modes"; batch 2 item 4). |
 | 25 | `stack_solve_algo=1` / `6`; `sim1_lbj.m` | LBJ | `perfect_foresight._Sim._lbj` (pydyn/lbj.py) (code) | EXACT | 1 | `deterministic_simulations/lbj/rbc`=match, `tests/test_lbj_block.py` | none |
 | 26 | `stack_solve_algo=2` / `3`; lin_solve.m | GMRES / BiCGStab with `first_iter_lu`, `block_diagonal_lu`, `incomplete_lu` preconditioners | `iter_solve.lin_solve`: scipy `gmres`/`bicgstab` with lin_solve.m's preconditioners, `_iter.NOTICE` warning (code) | EQUIV-W | 2 (approved) | no Dynare test; `tests/test_stack_solve_algo.py` | none |
 | 27 | `stack_solve_algo=4` (block only); `solve_two_boundaries_stacked.m` | Newton, sparse LU, optimal path length | `block_decomposed.solve_two_boundaries_stacked` (code) | EXACT | 1 | no coverage | none |
 | 28 | `stack_solve_algo=5` (bytecode only) | bytecode MEX | Dynare's MEX (`bytecode.simulate`); without bytecode `ValueError("Invalid value of stack_solve_algo option!")`, as Dynare (code) | EXACT | 1 | `steady_state_operator/bytecode_test`=match | none |
 | 29 | `stack_solve_algo=8/9/10` | ParU / PARDISO / PARDISO+CGS | `NotImplementedError` with the reason (code) | REFUSED | 3 (decided) | | none |
 | 30 | `model(block)` without bytecode, any supported value | `solve_block_decomposed_problem.m` | `_Sim._block_decomposed`; 2/3 inside blocks with the GMRES/BiCGStab warning (code) | EXACT (0,1,4,6,7) / EQUIV-W (2,3) | 1 / 2 | `block_bytecode/*` | none |
-| 31 | `model(block)`, a block function that computes a complex number | Dynare goes on in complex arithmetic | the whole model is re-solved by pydyn's stacked Newton, with a warning (`BlockComplexError`) (code) | SUBST (warned) | 3 | no coverage | refuse instead, or ask Jacob to approve as 2 (S) |
+| 31 | `model(block)`, a block function that computes a complex number | Dynare goes on in complex arithmetic | the whole model is re-solved by pydyn's stacked Newton, with a warning (`BlockComplexError`) (code) | SUBST (warned) | 3 | no coverage | refuse instead, or ask Jacob to approve as 2 (S) Jacob, 15 Dec: REFUSE (batch 2 item 3). |
 | 32 | purely backward/forward/static model, `solve_algo` 2/4/9/13/14; `sim1_purely_*.m` | dynare_solve per period | `perfect_foresight._solve_period` with `steady.dynare_solve` (code) | EXACT | 1 | `stochastic-backward-models`, `solve_algo_12_14/*` | none |
 | 33 | same, `solve_algo` 12/14 | time-recursive blocks (`setup_time_recursive_block_simul`) + dynare_solve | `_sim1_recursive_blocks` (code) | EXACT | 1 | `solve_algo_12_14/purely_*_12`=match | none |
-| 34 | same, `solve_algo` 0,1,3,5,6,7,8,10 | dynare_solve with that algorithm | `_solve_period`: own Newton loop, then `scipy.optimize.root(hybr)`, silently (code) | SUBST | 1 (3 for 5) | no coverage | use `dynare_solve` for its values, refuse the rest (S) |
+| 34 | same, `solve_algo` 0,1,3,5,6,7,8,10 | dynare_solve with that algorithm | `_solve_period` runs `steady.dynare_solve` for every `DYNARE_SOLVE_ALGOS` value; 5 gives Dynare's error; 7/8/10/11 are refused (`steady.check_dynare_solve_algo`). The own Newton loop and the scipy `hybr` fallback are removed (test) | EXACT / REFUSED | 1 (3 for 5) | no coverage | Done on `methods-fixes-1`. Backward-model `static_simulate` and `invert` use the same check. |
 | 35 | `linear_approximation`; `sim1_linear.m` | linearised stacked solve | `_sim1_linear` (code) | EXACT | 1 | `deterministic_simulations/linear_approximation/sw`=match | none |
-| 36 | `robust_lin_solve`; sim1.m `lin_solve_robust` | `\`, then Octave bicgstab / gmres, then pinv | `_lin_solve_robust`: `_backslash`, then scipy bicgstab/gmres, then lstsq/pinv; no warning (code) | EQUIV-U | 2? | `deterministic_simulations/Irreversible_investment*`=match | add the once-per-run warning and doc note (S) |
-| 37 | singular sparse `A\b` (Octave warns, UMFPACK result) | Octave's `\` on a singular matrix | `perfect_foresight._backslash`: LU of A+δI with refinement, then `lstsq` (gelsy) or LSQR. Used by `_lin_solve_robust` and `block_decomposed._spsolve` on failure (code) | SUBST | 2? | `Irreversible_investment` (3e-15 vs Octave per docstring) | warn when the fallback runs (S) |
+| 36 | `robust_lin_solve`; sim1.m `lin_solve_robust` | `\`, then Octave bicgstab / gmres, then pinv | `_lin_solve_robust`: `_backslash`, then scipy bicgstab/gmres, then lstsq/pinv; no warning (code) | EQUIV-U | 2? | `deterministic_simulations/Irreversible_investment*`=match | add the once-per-run warning and doc note (S) NOT DECIDED (left as is). |
+| 37 | singular sparse `A\b` (Octave warns, UMFPACK result) | Octave's `\` on a singular matrix | `perfect_foresight._backslash`: LU of A+δI with refinement, then `lstsq` (gelsy) or LSQR. Used by `_lin_solve_robust` and `block_decomposed._spsolve` on failure (code) | SUBST | 2? | `Irreversible_investment` (3e-15 vs Octave per docstring) | warn when the fallback runs (S) NOT DECIDED (left as is). |
 | 38 | homotopy (`simul.homotopy_*`, `endval_steady`, `homotopy_linearization_fallback`, `homotopy_marginal_linearization_fallback`, `homotopy_exclude_varexo`) | perfect_foresight_solver.m continuation | ported (`_check_homotopy_options`, `_Sim.scenario`) (code) | EXACT | 1 | `deterministic_simulations/homotopy_*`=match (5), `tests/test_homotopy_endval_rf5.py` | none |
 | 39 | `markowitz`, `minimal_solving_periods` | used by the bytecode MEX only | MEX with bytecode; otherwise no effect in either (pydyn notes it) (code) | EXACT | 1 | | none |
-| 40 | `simul.preconditioner`, `iter_tol`, `iter_maxit`, `gmres_restart`, `block_diagonal_lu_*` | lin_solve.m tuning | honoured by `iter_solve` (code). `option_policy` lists them "harmless" for `perfect_foresight_with_expectation_errors_solver`, though `_resolve_options` reads them there too | EXACT | 1 | | fix the stale classification (S) |
+| 40 | `simul.preconditioner`, `iter_tol`, `iter_maxit`, `gmres_restart`, `block_diagonal_lu_*` | lin_solve.m tuning | honoured by `iter_solve`; `option_policy` now lists them as honoured for `perfect_foresight_with_expectation_errors_solver` too (test) | EXACT | 1 | | Done on `methods-fixes-1`. |
 | 41 | `check_jacobian_singularity`, `endogenous_terminal_period`, `lmmcp` | as named | ported with Dynare's compatibility errors (code) | EXACT | 1 | `lmmcp/*` | none |
 
 ## 3. Extended path
 
 | # | Dynare | Dynare's method | pydyn now | Current | Target | Evidence | Action |
 |---|---|---|---|---|---|---|---|
-| 42 | `extended_path`, `ep.stack_solve_algo=7`, `ep.solve_algo=9` (defaults) | stacked problem by `trust_region.m` | `extended_path.trust_region` (sparse port) (code) | EXACT | 1 | `ep/*` (13 match) | the module docstring still says Newton+LU: fix (S) |
+| 42 | `extended_path`, `ep.stack_solve_algo=7`, `ep.solve_algo=9` (defaults) | stacked problem by `trust_region.m` | `extended_path.trust_region` (sparse port) (code) | EXACT | 1 | `ep/*` (13 match) | Done on `methods-fixes-1`. The module docstring now names `trust_region` (`ep.solve_algo=9`). |
 | 43 | `ep.stack_solve_algo=0`; `ep.solve_algo=10` | sim1 Newton; lmmcp | `pf._Sim` Newton; lmmcp (code) | EXACT | 1 | `ep/rbc_mc` etc. | none |
 | 44 | other `ep.*solve_algo` combinations, `ep.solve_algo=11` | | `NotImplementedError` / `Unsupported` (code) | REFUSED | 3 | | none |
 | 45 | stochastic EP (`order>0`): Tensor-Gaussian, Unscented, Stroud cubature | `setup_integration_nodes.m`, `gauss_hermite_weights_and_nodes.m` | `extended_path_stoch.integration_nodes` (Golub-Welsch eig, as Dynare) + trust region (code) | EXACT | 1 | `ep/*` | none |
@@ -118,8 +120,8 @@ Dynare: `perfect_foresight_solver.m`, `perfect_foresight_solver_core.m`, `sim1.m
 | 46 | `dr=default`; `dyn_first_order_solver.m`, `mjdgges` | QR of static part, LAPACK `dgges` with selection callback | `perturbation._ordered_qz`: `scipy.linalg.lapack.dgges` with the same criterion. Falls back to `ordqz` (dgges+dtgsen) on Windows or on info=n+2/n+3 (code) | EXACT | 1 | all | none |
 | 47 | `qz_criterium`, `qz_zero_threshold` | stability cut; coincident-zero check | honoured (code; probe: accepted, no change on a regular model as expected) | EXACT | 1 | | none |
 | 48 | `stoch_simul(dr=cycle_reduction / logarithmic_reduction)` + tol/maxiter | `cycle_reduction.m` / `logarithmic_reduction.m` | `pydyn/reduction.py` ports (probe: 2.8e-14 / 1.9e-14 from QZ) | EXACT | 1 | `decision_rules/first_order/walsh`=match, `tests/test_reduction.py` | none |
-| 49 | `dr=cycle_reduction / logarithmic_reduction` in `estimation`, `osr`, `ramsey_policy`, `discretionary_policy` | the reduction at every parameter draw | QZ. Tolerances looser than Dynare's defaults are refused (`option_policy.VALUE_OK`, `persisted_reduction_refusal`); at the defaults it runs silently (code) | SUBST | 1 | no coverage | pass `reduction=` to `first_order` there, as `stoch_simul` does (M) |
-| 50 | `aim_solver` (order 1); `AIM_first_order_solver.m` (`dynAIMsolver1`, `SPAmalg`) | Anderson-Moore AIM | QZ solution; only `oo_.dr.eigval` imitates AIM's (`results_oo` line 622). No warning (probe: identical oo_, no message) | SUBST | 2? | no test uses it outside the excluded MoM files | warn and document (the unique stable solution is the same), or port AIM (L) |
+| 49 | `dr=cycle_reduction / logarithmic_reduction` in `estimation`, `osr`, `ramsey_policy`, `discretionary_policy` | the reduction at every parameter draw | QZ. Tolerances looser than Dynare's defaults are refused (`option_policy.VALUE_OK`, `persisted_reduction_refusal`); at the defaults it runs silently (code) | SUBST | 1 | no coverage | pass `reduction=` to `first_order` there, as `stoch_simul` does (M) Jacob, 15 Dec: PORT (batch 2 item 5). |
+| 50 | `aim_solver` (order 1); `AIM_first_order_solver.m` (`dynAIMsolver1`, `SPAmalg`) | Anderson-Moore AIM | QZ solution; only `oo_.dr.eigval` imitates AIM's (`results_oo` line 622). No warning (probe: identical oo_, no message) | SUBST | 2? | no test uses it outside the excluded MoM files | warn and document (the unique stable solution is the same), or port AIM (L) NOT DECIDED (left as is). |
 | 51 | `aim_solver` with order ≥ 2 | Dynare error "incompatible with order >= 2" | not checked in this audit | not yet examined | 3 | | check |
 | 52 | `partial_information`; `dr1_PI.m` | partial-information solution | `ResultsError("stoch_simul with partial_information is not supported")` (probe); `perturbation.first_order` warns "always uses QZ" on the API path (code) | REFUSED | 3 | `partial_information/*` excluded | API path: refuse rather than warn (S) |
 | 53 | `sylvester` | no such option in Dynare 7.2's grammar (`DynareBison.yy`); order 2 calls the `gensylv` MEX | `second_order.gensylv`: Dynare's C++ (libkorder/sylv) (code) | EXACT | 1 | `tests/test_second_order.py` | none (the option is unknown to the 7.2 preprocessor) |
@@ -155,10 +157,10 @@ Dynare: `perfect_foresight_solver.m`, `perfect_foresight_solver_core.m`, `sim1.m
 | 68 | `use_univariate_filters_if_singularity_is_detected` | switch to univariate | ported (`smoother.py` line 1413, `kalman.py`) (code) | EXACT | 1 | `estimation/slice/bf`=match | none |
 | 69 | `use_univariate_smoother_if_singularity_is_detected` | | not examined | not yet examined | 1 | | check |
 | 70 | `lik_init=1`, likelihood; `lyapunov_solver.m` | `lyapunov_symm.m` (Schur) | `kalman.lyapunov_solver` → `lyapunov_symm` port (code) | EXACT | 1 | | none |
-| 71 | `lik_init=1`, smoother (`DsgeSmoother.m` → `lyapunov_solver.m`) | `lyapunov_symm.m` | default path, no `lyapunov` option: `smoother._stationary_variance` = `scipy.linalg.solve_discrete_lyapunov`. It raises on a unit root, where `lyapunov_symm` projects it out. Octave mode / lyapunov options: the port (code) | EQUIV-U | 1 | `kalman_filter_smoother/*` (to tolerance) | call `kalman.lyapunov_solver` always (S) |
+| 71 | `lik_init=1`, smoother (`DsgeSmoother.m` → `lyapunov_solver.m`) | `lyapunov_symm.m` | `lyapunov_solver` on every path (`lyapunov_symm` Schur method; Octave's operations in Octave mode). The unit-root error is gone; with the default `qz_criterium=1-1e-6` a unit root is not projected out and the singular solve is reported as `SmootherError`, as Dynare solves a singular system there (test) | EXACT | 1 | `kalman_filter_smoother/*` (to tolerance) | Done on `methods-fixes-1`. |
 | 72 | `lik_init=2` | Harvey scale factor | ported (code) | EXACT | 1 | `kalman/lik_init/fs2000_lik_init_2`=match | none |
-| 73 | `lik_init=3` / `diffuse_filter`; `compute_Pinf_Pstar.m` | Dynare's recursive Pstar | Octave mode: `kalman.compute_Pinf_Pstar_octave` port. Default path: Schur + `scipy.linalg.solve_discrete_lyapunov` on the stable block (`smoother` lines 397-402) (code) | EQUIV-U (default) / EXACT (Octave mode) | 1 | `kalman/lik_init/*_3`=match | use the port on both paths (S) |
-| 74 | `lik_init=4` / `5` | steady-state (Riccati) initialisation; diffuse with unit roots | `Estimation` and `smoother`: `NotImplementedError` (code). The MATLAB-call path `initial_estimation_checks` (`results_mi.fn_initial_estimation_checks`, `results_post._initial_estimation_checks`) never evaluates the likelihood. `kalman/lik_init/fs2000_lik_init_4/5` match only on 11 init fields | REFUSED (estimation) / UNREACHED (initial_estimation_checks) | 1 or 3 | `kalman/lik_init/fs2000_lik_init_4/5`=match: not evidence | see Q4 |
+| 73 | `lik_init=3` / `diffuse_filter`; `compute_Pinf_Pstar.m` | Dynare's recursive Pstar | `smoother.compute_Pinf_Pstar` delegates to `kalman.compute_Pinf_Pstar` (Dynare's Schur back-substitution; Octave mode: the m-file's operations) (test) | EXACT | 1 | `kalman/lik_init/*_3`=match | Done on `methods-fixes-1`. |
+| 74 | `lik_init=4` / `5` | steady-state (Riccati) initialisation; diffuse with unit roots | `Estimation` and `smoother`: `NotImplementedError` (code). The MATLAB-call path `initial_estimation_checks` (`results_mi.fn_initial_estimation_checks`, `results_post._initial_estimation_checks`) never evaluates the likelihood. `kalman/lik_init/fs2000_lik_init_4/5` match only on 11 init fields | REFUSED (estimation) / UNREACHED (initial_estimation_checks) | 1 or 3 | `kalman/lik_init/fs2000_lik_init_4/5`=match: not evidence | see Q4 Jacob, 15 Dec: PORT `lik_init` 4/5 and make `initial_estimation_checks` evaluate the likelihood (batch 2 item 6). |
 | 75 | `lyapunov=fixed_point / doubling / square_root_solver` | `lyapunov_symm` fp with persistent warm start; `disclyap_fast`; `dlyapchol` (SLICOT SB03OD) | `kalman.lyapunov_solver` ports (code) | EXACT | 1 | `kalman/lyapunov/fs2000_lyap`=match, `tests/test_lyapunov_fp_rf5.py` | none |
 | 76 | `fast_kalman_filter`, `kalman_tol`, `riccati_tol`, `diffuse_kalman_tol`, `heteroskedastic_filter`, `filter_initial_state` | | honoured (code) | EXACT | 1 | `tests/test_heteroskedastic.py` | none |
 | 77 | `kalman_algo=5` (skewed) | pruned skewed Kalman filter | refused (option_policy) | REFUSED | 3 | `kalman_skewed/*` | none |
@@ -175,7 +177,7 @@ Dynare: `dynare_minimize_objective.m`. pydyn: `Estimation.mode` (`estimation.py`
 | 81 | `3` | Octave `fminunc` | `pydyn/fminunc.py` (test) | EXACT | 1 | `optimizers/fs2000_3` | none |
 | 82 | `4` | `csminwel1.m` | `estimation.csminwel` port (test) | EXACT | 1 | many | none |
 | 83 | `5` (default) | `newrat.m` | `pydyn/newrat.py` (test) | EXACT | 1 | `tests/test_newrat*.py` | none |
-| 84 | `6` | `gmhmaxlik` (Monte-Carlo) | `NotImplementedError` (code) | REFUSED | 3 | `optimizers/fs2000_6`=dynare-failed | none (see Q7) |
+| 84 | `6` | `gmhmaxlik` (Monte-Carlo) | `NotImplementedError` (code) | REFUSED | 3 | `optimizers/fs2000_6`=dynare-failed | none (see Q7) NOT DECIDED (left as is). |
 | 85 | `7` | Octave `fminsearch` | `pydyn/fminsearch.py` (test) | EXACT | 1 | `optimizers/fs2000_7` | none |
 | 86 | `8` | `simplex_optimization_routine.m` | `pydyn/simplex.py` (test) | EXACT | 1 | | none |
 | 87 | `9` | `cmaes.m` | `pydyn/cmaes.py` (reference-BLAS order, reference dsyev) (test) | EXACT | 1 | `optimizers/fs2000_9` | none |
@@ -189,11 +191,11 @@ Dynare: `dynare_minimize_objective.m`. pydyn: `Estimation.mode` (`estimation.py`
 | 95 | `optim('UseParallel', ...)` | parallel evaluations, same result as serial | being implemented (Sonnet, use-parallel branch) | being implemented | 1 | | not counted as a mismatch |
 | 96 | `gradient_method`, `NumgradAlgorithm`, `NumgradEpsilon`, `gstep` | `numgrad2/3/5.m` | ported (estimation.py header) (code) | EXACT | 1 | | none |
 | 97 | `analytic_derivation` (modes 1,3,4,5,101) and the Hessian (`analytic_Hessian='full'`) | analytic score; second-derivative filters | `pydyn/analytic_derivation*.py`, `analytic_hessian.py` (test) | EXACT | 1 | `analytic_derivatives/fs2000_analytic_derivation*`=match | none |
-| 98 | `analytic_derivation_mode=-2` (estimation), or a model the Hessian port does not cover | `hessian_sparse` of the likelihood | numerical derivative of the analytic score, warned (`Estimation.add_hessian`) (code) | SUBST (warned) | 1 or 3 | no coverage | port `hessian_sparse` path or refuse (M); Q6 |
+| 98 | `analytic_derivation_mode=-2` (estimation), or a model the Hessian port does not cover | `hessian_sparse` of the likelihood | numerical derivative of the analytic score, warned (`Estimation.add_hessian`) (code) | SUBST (warned) | 1 or 3 | no coverage | port `hessian_sparse` path or refuse (M); Q6 Jacob, 15 Dec: PORT Dynare's `hessian_sparse` path (batch 2 item 7). |
 | 99 | Hessian at the mode (`cova_compute`, `hessian.m`, penalized variant) | Dynare's `hessian.m` | `Estimation.hessian` (not re-verified in this audit) | EXACT (not re-verified) | 1 | | none |
 | 100 | `osr(opt_algo=1,3,4,7,8,9)` | dynare_minimize_objective | ports as in rows 79-87 (code) | EXACT | 1 | `optimal_policy/OSR/*`=match (10) | none |
-| 101 | `osr(opt_algo=2,5,10,101,...)` | the same routines | `NotImplementedError` (`optimal_policy._osr_equivalent`) (code) | REFUSED | 1 | no coverage | wire the existing ports (S) |
-| 102 | TaRB block optimiser `posterior_sampler_options.tarb.mode_compute` | any mode_compute (default 4) | 4 ported; others `NotImplementedError` (`samplers._tarb_optimizer`) (code) | EXACT / REFUSED | 1 | `estimation/TaRB/fs2000_tarb`=match | other values could reuse rows 79-91 (S) |
+| 101 | `osr(opt_algo=2,5,10,101,...)` | the same routines | `optimal_policy._osr_equivalent`: 2 (`simulated_annealing`, Octave stream) and 101 (`solvopt`) run the estimation ports with Dynare's `optim` handling; 5, 6, 10, 11 give Dynare's own error 'OSR does not support opt_algo=N' (test) | EXACT | 1 | no coverage | Done on `methods-fixes-1`. |
+| 102 | TaRB block optimiser `posterior_sampler_options.tarb.mode_compute` | any mode_compute (default 4) | 4 ported; others `NotImplementedError` (`samplers._tarb_optimizer`) (code) | EXACT / REFUSED | 1 | `estimation/TaRB/fs2000_tarb`=match | Not done: the optimiser dispatch lives inside `Estimation.mode` and is tied to its objective; reusing it for a block objective needs it extracted (size S-M, half a day to a day). Still refused. |
 
 ## 9. Posterior sampling
 
@@ -239,7 +241,7 @@ Dynare: `dynare_minimize_objective.m`. pydyn: `Estimation.mode` (`estimation.py`
 | # | Dynare | Dynare's method | pydyn now | Current | Target | Evidence | Action |
 |---|---|---|---|---|---|---|---|
 | 122 | identification order 1 (`analytic_derivation_mode` 0, 1, -1, -2; `advanced`, `checks_via_subsets`, `prior_mc`) | `+identification` | `pydyn/identification.py` ports (code) | EXACT | 1 | `identification/*` | none |
-| 123 | Lyapunov solves inside identification (`pruned_state_space_system.m` and the asymptotic Hessian: `lyapunov_symm`, method 1 then 2 reusing the Schur form) | Schur-based | default path, stationary model: `identification._lyap` = `scipy.linalg.solve_discrete_lyapunov` (lines 331, 359, 647, 756, 1536). Unit roots and Octave mode: the `lyapunov_symm` port (code) | EQUIV-U | 1 | `identification/*`=match (to tolerance) | call `moments.lyapunov_symm` (reuse the Schur factor) (S) |
+| 123 | Lyapunov solves inside identification (`pruned_state_space_system.m` and the asymptotic Hessian: `lyapunov_symm`, method 1 then 2 reusing the Schur form) | Schur-based | `identification._lyap` = `kalman.lyapunov_symm` (`lyapunov_symm_octave` in Octave mode); the derivatives of Pstar reuse one Schur factor (`kalman.lyapunov_symm_reuse`) (test) | EXACT | 1 | `identification/*`=match (to tolerance) | Done on `methods-fixes-1`. |
 | 124 | identification orders 2-3 | | refused (parked by decision) | REFUSED | 3 (decided) | | none |
 
 ## 14. Implicit choices: Octave built-ins and toolbox routines
@@ -247,22 +249,22 @@ Dynare: `dynare_minimize_objective.m`. pydyn: `Estimation.mode` (`estimation.py`
 | # | Routine Dynare calls (where) | Octave's method | pydyn now | Current | Target | Evidence | Action |
 |---|---|---|---|---|---|---|---|
 | 125 | `rand`, `randn`, `randi`, `randperm` | Mersenne Twister, ziggurat | `pydyn/octave_rng.py`, bit-exact (test) | EXACT | 1 | `tests/test_octave_rng.py` | none |
-| 126 | `randg`, `rande` (via `gamrnd`, `betarnd`, `wblrnd` in `prior_draw`) | Octave's unseeded generators | recorded Octave numbers replayed (`pydyn.replay`); without a recording, numpy's `standard_gamma`, no warning (code) | EQUIV-U | 2? | `tests/test_replay.py` | warn when no recording is active (S) |
-| 127 | prior draws on the API path (`posterior_moments.prior_draws`, `_prior_draw`, used by `prior_theoretical_moments` without `params`) | `prior_draw.m` (randn / randg-based gamrnd / betarnd) | inverse-CDF sampling with scipy `ppf` (code). `pydyn.dynare()` uses `prior_sampler.draw` (Dynare's) | SUBST (API only) | 1 | no coverage | use `prior_sampler.draw` (S) |
-| 128 | `norminv`, `gaminv`, `betainv`, `chi2inv`, `wblinv` (statistics package): prior bounds, HPD, quantiles | Newton iterations to package tolerances | Octave mode: `pydyn/octave_specfun.py` (bit for bit). Default path: scipy `ppf` (code) | EXACT (Octave mode) / EQUIV-U (default) | 1 / accepted | `tests/test_octave_specfun.py` | none (Jacob's default-path policy) |
+| 126 | `randg`, `rande` (via `gamrnd`, `betarnd`, `wblrnd` in `prior_draw`) | Octave's unseeded generators | recorded Octave numbers replayed (`pydyn.replay`); without a recording, numpy's `standard_gamma`, no warning (code) | EQUIV-U | 2? | `tests/test_replay.py` | warn when no recording is active (S) Jacob, 15 Dec: category 2, numpy's gamma generator with a once-per-run warning that it is not Octave's stream (batch 2 item 2). |
+| 127 | prior draws on the API path (`posterior_moments.prior_draws`, `_prior_draw`, used by `prior_theoretical_moments` without `params`) | `prior_draw.m` (randn / randg-based gamrnd / betarnd) | `prior_sampler.draw` (`@dprior/draw.m`) with an Octave stream (default seed 0; a numpy Generator is wrapped); the gamma-type draws use row 126's generator (test) | EXACT (uniform/normal) / row 126 (the others) | 1 | no coverage | Done on `methods-fixes-1`. |
+| 128 | `norminv`, `gaminv`, `betainv`, `chi2inv`, `wblinv` (statistics package): prior bounds, HPD, quantiles | Newton iterations to package tolerances | Octave mode: `pydyn/octave_specfun.py` (bit for bit). Default path: scipy `ppf` (code) | EXACT (Octave mode) / EQUIV-U (default) | 1 / accepted | `tests/test_octave_specfun.py` | none (Jacob's default-path policy) Jacob, 15 Dec: documented, no warning (README, "Two arithmetic modes"; batch 2 item 4). |
 | 129 | `quantile` (method 5) | | `forecast.octave_quantile`; `np.quantile(method='hazen')` in Raftery-Lewis (code) | EXACT | 1 | | none |
 | 130 | `qz` / `mjdgges`, `schur` + `ordschur` | LAPACK dgges / dgees + dtrsen | scipy LAPACK `dgges`, `schur(sort=...)` (= dgees with select → dtrsen); reference LAPACK in Octave mode (code) | EXACT | 1 | | none |
 | 131 | dense `\`, `chol`, `lu`, `qr`, `inv`, `eig`, `svd` | LAPACK (reference BLAS in the Octave build) | numpy/scipy LAPACK on OpenBLAS by default; `pydyn.reflapack`/`lapack_ref` (reference LAPACK) in Octave mode and in cmaes/fmincon (code) | EXACT | 1 | `tests/test_reflapack.py`, `tests/test_octave_la.py` | none |
-| 132 | sparse `\` (UMFPACK; Dynare's sim1, lin_solve, solve1 on sparse) | UMFPACK LU | default: SuperLU after singleton elimination (`perfect_foresight._solve_peeled`); Octave mode: Octave's solver port (code) | EQUIV-U (default) / EXACT (Octave mode) | 1 / accepted | `tests/test_pf_singletons_rf7.py`, `tests/test_spqr.py` | none (accepted 8 Dec) |
+| 132 | sparse `\` (UMFPACK; Dynare's sim1, lin_solve, solve1 on sparse) | UMFPACK LU | default: SuperLU after singleton elimination (`perfect_foresight._solve_peeled`); Octave mode: Octave's solver port (code) | EQUIV-U (default) / EXACT (Octave mode) | 1 / accepted | `tests/test_pf_singletons_rf7.py`, `tests/test_spqr.py` | none (accepted 8 Dec) Jacob, 15 Dec: documented, no warning (README, "Two arithmetic modes"; batch 2 item 4). |
 | 133 | `dmperm` | CSparse | Octave-exact port (`steady.dmperm`) (code) | EXACT | 1 | `tests/test_solve_algo2_rf5.py` | none |
 | 134 | `gmres`, `bicgstab`, `ilu` (lin_solve.m, newton_solve.m, robust solve) | Octave's | scipy `gmres`, `bicgstab`, `spilu` (code) | EQUIV-W (stack_solve_algo 2/3) / EQUIV-U (row 36) | 2 | | see rows 26, 36 |
-| 135 | `lyapunov_symm` (Schur), `disclyap_fast`, `dlyapchol` | | ports (rows 61, 66, 75); scipy `solve_discrete_lyapunov` in rows 71, 73, 123 | EXACT / EQUIV-U | 1 | | rows 71, 73, 123 |
+| 135 | `lyapunov_symm` (Schur), `disclyap_fast`, `dlyapchol` | | ports (rows 61, 66, 75, 71, 73, 123) | EXACT | 1 | | Done on `methods-fixes-1`. |
 | 136 | `gensylv`, `sylvester3`, `sylvester3a`, Kronecker kernels (`A_times_B_kronecker_C`, `sparse_hessian_times_B_kronecker_C`) | Dynare MEX / .m | Dynare's C++ in the korder library; `analytic_derivation_octave` ports (code) | EXACT | 1 | | none |
 | 137 | Gauss-Hermite nodes, unscented / cubature points | `gauss_hermite_weights_and_nodes.m` (eig of Jacobi matrix) etc. | same algorithm (`extended_path_stoch.gauss_hermite`, `nonlinear_filters.unscented_sigma_points`) (code) | EXACT | 1 | | none |
 | 138 | Octave `fsolve` (`solve_algo=0`) | fsolve.m | `pydyn/fsolve.py` port, reached through `stack_solve_algo=7`, not through `steady` (row 1) (code) | EXACT where reached | 1 | | row 1 |
 | 139 | `fminsearch`, `fminunc`, `fmincon` | Octave / optim 1.6.2 | ports (rows 79, 81, 85) | EXACT | 1 | | none |
-| 140 | `fsolve` called by MATLAB code of the .mod file, steady-state files and helpers (interpreter) | Octave fsolve.m | `matlab._fsolve` → `scipy.optimize.root(method='hybr')` (MINPACK), TolFun read, other options ignored (code) | SUBST | 1 | `bgp/solow-1/solow`=match | route to `pydyn/fsolve.py` with optimset mapping (M) |
-| 141 | `fzero` called by MATLAB code (interpreter) | Octave fzero.m (Alefeld-Potra-Shi) | `matlab._fzero` → `scipy.optimize.brentq` (code) | SUBST | 1 | no coverage | port fzero.m (M) |
+| 140 | `fsolve` called by MATLAB code of the .mod file, steady-state files and helpers (interpreter) | Octave fsolve.m | `matlab._fsolve` (interpreter and `rt.multi('fsolve', ...)` of compiled helpers) runs `pydyn/fsolve.py`: `optimset` names TolX, TolFun, MaxIter, MaxFunEvals, Jacobian ('on': the function's second output, interpreter only), FinDiffType, TypicalX, AutoScaling, FunValCheck; outputs `[x, fval, info, output, fjac]`. Non-square systems, `Updating`/`ComplexEqn` on, `OutputFcn`, the MATLAB option names (`FunctionTolerance`...) and complex values are refused (test against Octave 8.4) | EXACT / REFUSED | 1 | `bgp/solow-1/solow`=match; `conditional_variance_decomposition/example3`=match | Done on `methods-fixes-1`. |
+| 141 | `fzero` called by MATLAB code (interpreter) | Octave fzero.m (Alefeld-Potra-Shi) | `matlab._fzero` → `scipy.optimize.brentq` (code) | SUBST | 1 | no coverage | port fzero.m (M) NOT DECIDED (left as is). |
 | 142 | `csolve` called by MATLAB code | Dynare csolve.m | `pydyn/csolve.py` with the interpreter's randn stream (code) | EXACT | 1 | | none |
 | 143 | other numerical toolbox calls in MATLAB code (`interp1`, `quadgk`, `integral`, `lsqnonlin`, `gamrnd`, ...) | | not provided by the interpreter: unknown functions and the random generators of row 126 stop with `Unsupported` (code) | REFUSED | 3 | | none |
 
@@ -312,27 +314,33 @@ Each entry gives the row, what happens, the fix and its size (S under a day, M o
    scipy's MINPACK `hybr` instead of Octave's `fsolve.m`, with only TolFun read. This is the most common case: any
    `_steadystate.m` with `fsolve`.
    - Fix: route `matlab._fsolve` to the existing port `pydyn/fsolve.py`, with the optimset/optimoptions mapping and Octave's exit flags. (M)
+   - Status: done on `methods-fixes-1` (actual size: about an hour, the port of `fsolve.m` having been written for item 2; Octave 8.4 reference in `tests/test_matlab.py`).
 2. **`steady` with `solve_algo` 0, 1, 3 or 12 (rows 1, 2, 4, 13): SUBST, silent, target 1.** `steady._numerical` sends only
    2/4/9/13/14 to `dynare_solve`, although `dynare_solve` already runs 0 (the fsolve port), 1, 3 and 12. Every other value
    falls to pydyn's own Newton/hybr search. A warning appears only when Newton fails to confirm the root (probe:
    `tools/audit/probe_steady_solve_algo.py`).
    - Fix: dispatch `DYNARE_SOLVE_ALGOS` in `_numerical` (S).
    - Row 17 (`fsolve_options` refused) follows once 0 runs Octave's fsolve: honour it then (S).
+   - Status: done, with row 17 (`fsolve_options` honoured).
 3. **Purely backward/forward/static perfect foresight with `solve_algo` outside 2/4/9/12/13/14 (row 34): SUBST, silent.**
    `_solve_period` runs its own Newton loop, then scipy `hybr`.
    - Fix: `dynare_solve` for 0/1/3; refuse 5 (Dynare's error) and the unported 6/7/8/10/11 (S).
+   - Status: done (`dynare_solve` for every `DYNARE_SOLVE_ALGOS` value, 5 gives Dynare's error, 7/8/10/11 refused; the silent fallback is removed).
 4. **`solve_algo` 5 (no bytecode), 6, 7, 8, and 10 without complementarity tags (rows 6, 7, 8, 11): SUBST, silent or misleadingly warned.**
    - Fix 5: Dynare's error (S).
    - Fix 6: port `newton_solve.m` with sparse LU (S/M).
    - Fix 7/8: see Q1 (M).
    - Fix 10: `lmmcp` with infinite bounds (S).
    - Fix 11 without MCP tags: refuse (row 12) (S).
+   - Status: 5, 6, 10, 11 done; 10 runs `lmmcp` with infinite bounds, which is what Dynare does (the preprocessor always writes the complementarity conditions), not an error; 7/8: approved (Jacob, 15 Dec), batch 2.
 5. **Smoother with `lik_init=1` and the diffuse `Pstar` on the default path (rows 71, 73): EQUIV-U, target 1.** These use
    `scipy.linalg.solve_discrete_lyapunov`, not `lyapunov_symm` / `compute_Pinf_Pstar`. Every smoother run on the default path
    reaches them. `_stationary_variance` also raises on a unit root, where `lyapunov_symm` projects it out.
    - Fix: always call `kalman.lyapunov_solver` and the `compute_Pinf_Pstar` port (S).
+   - Status: done.
 6. **Identification Lyapunov solves (row 123): EQUIV-U, target 1.**
    - Fix: `moments.lyapunov_symm`, reusing the Schur factor as Dynare's method 2 does (S).
+   - Status: done (`kalman.lyapunov_symm_reuse`).
 7. **`aim_solver` (row 50): SUBST, silent.** QZ runs; only `eigval` imitates AIM's.
    - Fix: a warning and a doc note if approved as 2 (S), or a port of AIM (L). See Q3.
 8. **`dr=cycle_reduction` / `logarithmic_reduction` under `estimation`, `osr`, `ramsey_policy`, `discretionary_policy` (row 49): SUBST, target 1.**
@@ -355,11 +363,14 @@ Each entry gives the row, what happens, the fix and its size (S under a day, M o
     0/1/2/3/12), 101 (`osr` `opt_algo` 2/5/10/101), 102 (TaRB block `mode_compute` other than 4), and the backward-model
     `solve_algo` refusals (`backward.py`).**
     - Fix: wire the existing ports (S each).
+    - Status: bytecode 0/3, Ramsey steady state, `osr` 2/101 and the backward-model refusals done; `osr` 5/10 already give Dynare's own error. TaRB `mode_compute` other than 4: not done (half a day to a day: extract the dispatch from `Estimation.mode`).
 16. **Prior draws on the plain API (row 127): SUBST (inverse-CDF sampling).** `pydyn.dynare()` already uses Dynare's draws.
     - Fix: use `prior_sampler.draw` (S).
+    - Status: done.
 17. **Documentation only.**
     - `extended_path.py`'s docstring still describes Newton+LU (row 42) (S).
     - `option_policy` calls the PFWEE iterative-solver tuning options "harmless" although they are honoured (row 40) (S).
+    - Status: both done.
 18. **Not yet examined.**
     - `aim_solver` with order ≥ 2 (row 51): should give Dynare's error.
     - `use_univariate_smoother_if_singularity_is_detected` (row 69).
