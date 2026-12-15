@@ -6,6 +6,8 @@ not compatible with k_order_solver'; a linear model at ``order=2`` without it ru
 """
 import warnings
 
+import numpy as np
+
 import pytest
 
 import pydyn
@@ -78,3 +80,30 @@ def test_solvers_called_outside_stoch_simul_refuse(tmp_path):
     for call in (lambda: k_order(m, order=2), lambda: order2_rules(m, solver="dynare"), lambda: order2_rules(m, solver="korder")):
         with pytest.raises(SolverOptionError, match=ORDER.replace('"', '.')):
             call()
+
+
+AR2 = """var y z;
+varexo e;
+parameters a1 a2;
+a1 = 1.0; a2 = -0.5;
+model;
+y = a1*y(-1) + a2*y(-2) + e;
+z = 0.5*z(+1) + y;
+end;
+shocks; var e; stderr 0.1; end;
+stoch_simul(%s, irf=0, nomoments, noprint);
+"""
+
+
+def test_order_one_eigval_as_dynare_writes_it(tmp_path):
+    """AIM_first_order_solver.m's oo_.dr.eigval: real when the eigenvalues are (Octave narrows them; no complex-to-real cast
+    warning), complex when they are (Dynare 7.2 under Octave 8.4: 0.49999999999999989 +- 0.49999999999999994i for AR2;
+    pydyn's ghx is QZ's (row 50), so the imaginary part differs in the last bit)."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", np.exceptions.ComplexWarning)
+        r = _run(tmp_path, RBC, "order=1, aim_solver")
+    e = np.asarray(r.oo_["dr"]["eigval"])
+    assert e.dtype == float and e.size == 2
+    e = np.ravel(_run(tmp_path, AR2, "order=1, aim_solver").oo_["dr"]["eigval"])
+    assert e.dtype == complex
+    assert np.allclose(e, [0.49999999999999989 + 0.49999999999999994j, 0.49999999999999989 - 0.49999999999999994j], rtol=0, atol=1e-15)

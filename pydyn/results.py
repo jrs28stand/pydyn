@@ -91,7 +91,9 @@ def col(a, complex_ok=False):
     """An n x 1 column (a scalar for n = 1; ``zeros(0, 0)`` for an empty list).  ``complex_ok``: keep a complex array
     (oo_.dr.eigval) complex when it has a non-zero imaginary part."""
     a = np.asarray(a)
-    a = a.astype(complex if complex_ok and np.iscomplexobj(a) and np.any(a.imag != 0) else float).ravel(order="F")
+    if np.iscomplexobj(a) and not np.any(a.imag != 0):
+        a = a.real                                   # Octave narrows a complex array whose imaginary parts are all zero to real
+    a = a.astype(complex if complex_ok and np.iscomplexobj(a) else float).ravel(order="F")
     return ret(a.reshape(-1, 1).copy()) if a.size else np.zeros((0, 0))
 
 
