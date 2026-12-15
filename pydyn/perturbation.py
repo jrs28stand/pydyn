@@ -97,6 +97,7 @@ class FirstOrderSolution:
     params: np.ndarray = None
     loglinear: bool = False                 # rules and ys are in logs (log deviations) for logged variables
     steady_state: np.ndarray = None         # the steady state in levels
+    gx: np.ndarray = None                   # Dynare's dr.gx (levels) when the solver reports it (solve_linear_re's extras)
 
     def as_dr(self) -> dict:
         """Decision rule in the dict form used by ``pydyn.simulate`` / ``pydyn.irf``."""
@@ -148,7 +149,7 @@ SOLVER = os.environ.get("PYDYN_FIRST_ORDER", "reduced")
 
 
 def solve_linear_re(fm, f0, fp, fu, qz_criterium=QZ_CRITERIUM, lead_lag_incidence=None, method=None,
-                    qz_zero_threshold=None, reduction=None):
+                    qz_zero_threshold=None, reduction=None, extras=None):
     """Solve fp E y(+1) + f0 y + fm y(-1) + fu u = 0 for y = G y(-1) + H u.
 
     ``lead_lag_incidence`` (n x 3, non-zero where a variable appears with a lag / lead) lets the
@@ -159,12 +160,14 @@ def solve_linear_re(fm, f0, fp, fu, qz_criterium=QZ_CRITERIUM, lead_lag_incidenc
     Dynare's cycle or logarithmic reduction (``dr=cycle_reduction`` / ``dr=logarithmic_reduction`` of ``stoch_simul``,
     ``dyn_first_order_solver.m``); the returned eigenvalues are then ``None`` (Dynare computes none) and the Blanchard-Kahn
     conditions are not checked, as in Dynare. A failure of the iteration raises :class:`BlanchardKahnError` with
-    ``info = (code, value)`` (Dynare's info 401-403, 411-413)."""
+    ``info = (code, value)`` (Dynare's info 401-403, 411-413).  ``extras``, a dict, receives ``gx``: Dynare's ``dr.gx`` (the
+    forward-looking block from the QZ or the reduction, rows of the mixed and purely forward variables; the mixed rows are
+    not those of ``ghx``, which come from the transition matrix ``hx``), when the reduced solver runs."""
     method = SOLVER if method is None else method
     if method == "reduced" and reduction is None and lead_lag_incidence is not None:
         from . import reflapack as _rl
         if _rl.exact():                 # dyn_first_order_solver.m with Octave's operators (pydyn.reflapack), bit for bit
-            return solve_first_order_octave(fm, f0, fp, fu, lead_lag_incidence, qz_criterium, qz_zero_threshold)
+            return solve_first_order_octave(fm, f0, fp, fu, lead_lag_incidence, qz_criterium, qz_zero_threshold, extras=extras)
     if reduction is not None:
         if method == "full":
             raise SolverOptionError("the cycle/logarithmic reduction solver needs the reduced solver (PYDYN_FIRST_ORDER=full)")
@@ -184,7 +187,7 @@ def solve_linear_re(fm, f0, fp, fu, qz_criterium=QZ_CRITERIUM, lead_lag_incidenc
         lag, lead = np.any(fm != 0, axis=0), np.any(fp != 0, axis=0)
     else:
         lag, lead = lead_lag_incidence[:, 0] > 0, lead_lag_incidence[:, 2] > 0
-    return _solve_reduced(fm, f0, fp, fu, lag, lead, qz_criterium, qz_zero_threshold, reduction)
+    return _solve_reduced(fm, f0, fp, fu, lag, lead, qz_criterium, qz_zero_threshold, reduction, extras=extras)
 
 
 def _np_solve(a, b):
@@ -193,7 +196,7 @@ def _np_solve(a, b):
     return np.linalg.solve(a, b) if r is None else r
 
 
-def _solve_reduced(fm, f0, fp, fu, lag, lead, qz_criterium=QZ_CRITERIUM, qz_zero_threshold=None, reduction=None):
+def _solve_reduced(fm, f0, fp, fu, lag, lead, qz_criterium=QZ_CRITERIUM, qz_zero_threshold=None, reduction=None, extras=None):
     """Port of the QZ branch of Dynare's dyn_first_order_solver.m.
 
     Variables are put in decision-rule order (static, purely backward, mixed, purely forward).
@@ -314,6 +317,8 @@ def _solve_reduced(fm, f0, fp, fu, lag, lead, qz_criterium=QZ_CRITERIUM, qz_zero
     ghx = np.empty((n, nspred))
     ghx[ns:ns + nspred] = hx
     ghx[ns + nspred:] = gx[nboth:]
+    if extras is not None:
+        extras["gx"] = np.array(gx)
     Cgx = C @ gx
     if ns:
         rhs = -(Cgx[:ns] @ hx) - A[:ns] - B[:ns, ns:] @ ghx[ns:]
@@ -376,7 +381,7 @@ def _octave_structure(lli, k):
     return st
 
 
-def solve_first_order_octave(fm, f0, fp, fu, lead_lag_incidence, qz_criterium=QZ_CRITERIUM, qz_zero_threshold=None):
+def solve_first_order_octave(fm, f0, fp, fu, lead_lag_incidence, qz_criterium=QZ_CRITERIUM, qz_zero_threshold=None, extras=None):
     """``dyn_first_order_solver.m`` (QZ branch) of Dynare 7.2 statement for statement, with Octave's own operators
     (:mod:`pydyn.reflapack`: reference BLAS/LAPACK, Octave's ``qr``, ``mjdgges``, ``linsolve``, ``\\``), so that ``ghx``
     and ``ghu`` are those of Dynare under Octave bit for bit.  Same inputs and outputs as :func:`solve_linear_re`;
@@ -486,6 +491,8 @@ def solve_first_order_octave(fm, f0, fp, fu, lead_lag_incidence, qz_criterium=QZ
     else:
         hx = np.zeros((0, 0))
     ghx = np.vstack([hx, gx[nboth:]])
+    if extras is not None:
+        extras["gx"] = np.array(gx)
     if ns > 0:
         temp = rl.mtimes(rl.mtimes(-C[:ns], gx), hx)
         b10, b11 = B[:ns, :ns], B[:ns, ns:]
@@ -619,10 +626,11 @@ def first_order(model, ys=None, params=None, qz_criterium=None, loglinear=None, 
         J = model.dynamic_jac(np.tile(ys, 3), model.exo_steady(), params, ys)
     fm, f0, fp, fu = J[:, :n], J[:, n:2 * n], J[:, 2 * n:3 * n], J[:, 3 * n:]
     order_var, state_var, _ = dr_ordering(model.lead_lag_incidence)
+    extras = {}
     try:
         G, H, eig = solve_linear_re(fm, f0, fp, fu, qz_criterium=_opt.qz_criterium(model, qz_criterium),
                                     qz_zero_threshold=_opt.qz_zero_threshold(model),
-                                    lead_lag_incidence=model.lead_lag_incidence, reduction=reduction)
+                                    lead_lag_incidence=model.lead_lag_incidence, reduction=reduction, extras=extras)
     except BlanchardKahnError as exc:
         if exc.partial is not None:             # what stochastic_solvers.m has put in dr when it returns the error code
             exc.partial = dict(exc.partial, ys=np.array(ys, float), order_var=order_var, state_var=state_var,
@@ -637,4 +645,4 @@ def first_order(model, ys=None, params=None, qz_criterium=None, loglinear=None, 
         ys, G, H = loglinearize(levels, G, H, log_mask(model))
     return FirstOrderSolution(ys=ys, G=G, H=H, order_var=order_var, state_var=state_var,
                               eigenvalues=eig, jacobian=J, params=np.array(params, float),
-                              loglinear=bool(loglinear), steady_state=levels)
+                              loglinear=bool(loglinear), steady_state=levels, gx=extras.get("gx"))

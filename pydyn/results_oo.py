@@ -228,6 +228,9 @@ class CommandsMixin:
     @staticmethod
     def _eigval(eig):
         e = np.asarray(eig)
+        from . import reflapack as _rl
+        if _rl.exact():                     # Octave mode: mjdgges's alpha./beta as Dynare stores them (huge, or Inf where beta = 0)
+            return e
         big = np.abs(e) > 1e15
         if np.any(big):
             e = e.copy() if np.iscomplexobj(e) else e.astype(float)
@@ -668,6 +671,9 @@ class CommandsMixin:
             if order == 1 and not m.info["maximum_endo_lead"]:         # stochastic_solvers.m: the simplified code of backward models
                 D["full_rank"] = _F(1)
             gx, Gy = ghx[nst + cnt["npred"]:, :], ghx[nst:nst + nsp, :]
+            sgx = getattr(sol, "gx", None)
+            if sgx is not None and not loglin and np.shape(sgx) == gx.shape:
+                gx = np.asarray(sgx, float)          # dyn_first_order_solver.m's gx: its mixed rows are not ghx's (those are hx's)
             if loglin:
                 yo = ys_dr[order_var].copy()
                 # get_all_variables_but_lagged_leaded_exogenous: the auxiliary variables of lags/leads of exogenous variables
