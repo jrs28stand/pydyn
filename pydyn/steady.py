@@ -145,6 +145,13 @@ def _nan_max(v):
     return float(np.max(v[k])) if k.any() else math.nan
 
 
+def _with_point(err, ys, params):
+    """The steady state and parameters evaluate_steady_state.m returns with its info code (steady.m stores them in oo_.steady_state
+    and M_.params; under noprint the run goes on with them)."""
+    err.ys, err.params = np.array(ys, float), np.array(params, float)
+    return err
+
+
 def _dynare_steady_state_file(model, params, x, check, tol):
     """``evaluate_steady_state_file.m`` and the end of ``evaluate_steady_state.m`` for a steady_state_model block, as Dynare
     7.2 runs them under Octave, the block's arithmetic included: where the block gives non-finite (in Octave: complex or NaN)
@@ -216,15 +223,16 @@ def _dynare_steady_state_file(model, params, x, check, tol):
             ss2 = 0.0
             for a, b in zip(rre.tolist(), rim.tolist()):       # residuals' * residuals (zdotc/ddot: sequential)
                 ss2 += a * a - (-b) * b
-            raise SteadyStateError(f"steady state not found: max |residual| = {mx:.3e} (info 19)", 19, ss2)
+            raise _with_point(SteadyStateError(f"steady state not found: max |residual| = {mx:.3e} (info 19)", 19, ss2), yre, params_used)
         if np.any(np.isnan(rre) | np.isnan(rim)):
-            raise SteadyStateError("the static residuals at the steady state contain NaN (info 22)", 22)
+            raise _with_point(SteadyStateError("the static residuals at the steady state contain NaN (info 22)", 22), yre, params_used)
     if (yim != 0).any():
         s2 = _seqsum(yim * yim)
         if not s2 < 1e-7:
-            raise SteadyStateError(f"the steady state is complex (info 21): sum of squared imaginary parts {s2:.3e}", 21, s2)
+            raise _with_point(SteadyStateError(f"the steady state is complex (info 21): sum of squared imaginary parts {s2:.3e}", 21,
+                                               s2), yre, params_used)
     if np.isnan(yre).any():
-        raise SteadyStateError("the steady state contains NaN (info 22)", 22)
+        raise _with_point(SteadyStateError("the steady state contains NaN (info 22)", 22), yre, params_used)
     if check and fn is None and not rim.any():
         res = _nan_max(np.abs(rre))
         if res > 1e-8:
@@ -497,7 +505,8 @@ def steady_state(model, params=None, guess=None, tol=None, check=None, exo=None,
             # evaluate_steady_state_file.m: info = [19, residuals'*residuals]
             from .refblas import ddot
             rr = np.asarray(static_residuals(model, ys, x, params), float).ravel()
-            raise SteadyStateError(f"steady state not found: max |residual| = {res:.3e} (info 19)", 19, float(ddot(rr, rr)))
+            raise _with_point(SteadyStateError(f"steady state not found: max |residual| = {res:.3e} (info 19)", 19,
+                                               float(ddot(rr, rr))), ys, params)
         elif not res < tol:
             raise SteadyStateError(f"steady state not found: max |residual| = {res:.3e}")
         if res > 1e-8:

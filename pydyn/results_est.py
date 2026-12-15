@@ -228,7 +228,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 warnings.simplefilter("ignore")
                 res = smooth(m, smoother_redux=bool(self.opt_flag("smoother_redux")), **({} if occ is None else {"occbin": occ}))
         except (_BlanchardKahnError, _SteadyStateError) as exc:      # DsgeSmoother.m: print_info(info, options_.noprint)
-            raise self._info_error("calib_smoother", exc) from None
+            raise self._smoother_info_error("calib_smoother", exc) from None
         except (SmootherError, NotImplementedError) as exc:
             raise R.ResultsError(f"calib_smoother: {exc}", matlab_message=getattr(exc, "matlab_message", None)) from None
         # with an estimated_params block Dynare smooths at its initial values (dynare_estimation_init)
@@ -265,7 +265,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 warnings.simplefilter("ignore")
                 res = smooth(m, smoother_redux=bool(self.opt_flag("smoother_redux")), **({} if occ is None else {"occbin": occ}))
         except (_BlanchardKahnError, _SteadyStateError) as exc:      # DsgeSmoother.m: print_info(info, options_.noprint)
-            raise self._info_error("estimation", exc) from None
+            raise self._smoother_info_error("estimation", exc) from None
         except (SmootherError, NotImplementedError) as exc:
             raise R.ResultsError(f"estimation: smoother: {exc}", matlab_message=getattr(exc, "matlab_message", None)) from None
         m.params[:] = np.asarray(res.params, float)
@@ -822,7 +822,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                                      **self._dsge_var_smoother_sample(est),
                                      **({"occbin": est.occbin_options} if getattr(m, "occbin_constraints", None) else {}))
                 except (_BlanchardKahnError, _SteadyStateError) as exc:      # DsgeSmoother.m: print_info(info, options_.noprint)
-                    raise self._info_error("estimation", exc) from None
+                    raise self._smoother_info_error("estimation", exc) from None
                 except (SmootherError, NotImplementedError) as exc:
                     raise R.ResultsError(f"estimation: smoother: {exc}", matlab_message=getattr(exc, "matlab_message", None)) from None
                 self._store_smoother_results(res, bool(self.opt_flag("filtered_vars")) or bool(self.opt("filter_step_ahead")))
@@ -1661,7 +1661,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 warnings.simplefilter("ignore")
                 return smooth(self.model, **kw)
         except (_BlanchardKahnError, _SteadyStateError) as exc:      # DsgeSmoother.m: print_info(info, options_.noprint)
-            raise self._info_error(kind, exc) from None
+            raise self._smoother_info_error(kind, exc) from None
         except (SmootherError, NotImplementedError) as exc:
             raise R.ResultsError(f"{kind}: {exc}") from None
 
@@ -1845,15 +1845,19 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if self.opt_flag("loglinear"):
             from .occbin_estimation import _LOGLINEAR_REFUSAL
             raise R.ResultsError(f"occbin_solver: {_LOGLINEAR_REFUSAL}")
+        ob = None
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 ob = Occbin(m)
                 res = ob.run()
         except OccbinError as exc:
-            # occbin.solver: print_info(error_flag, options_.noprint) (pydyn stops under noprint too: see docs)
+            # occbin.solver: print_info(error_flag, options_.noprint); under noprint it returns what out holds by then
             from .dynare_errors import get_error_message
             flag = int(getattr(exc, "error_flag", 0) or 0)
+            if flag and ob is not None and self.opt_flag("noprint"):
+                self._occbin_failed_simul(ob, flag)
+                return
             if flag:
                 msg = get_error_message(flag)
                 raise R.ResultsError(f"occbin_solver: {msg} ({exc})", matlab_message=msg) from None
@@ -1884,6 +1888,33 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                            self._occbin_regime_grid(res.regime_history, "oo_.occbin.simul.regime_history", ob.k))
         self.set_oo("occbin", R.struct_set(self.oo_["occbin"], "simul", sim))
         self._occbin_shocks = np.asarray(res.shocks, float)
+
+    def _smoother_info_error(self, command, exc):
+        """DsgeSmoother.m (line 151) when the model cannot be solved: print_info(info, options_.noprint), then ``return`` before
+        its output ``trend_addition`` is set, so under noprint the caller stops on it (Octave 8.4: "'trend_addition' undefined")."""
+        if not self.opt_flag("noprint"):
+            return self._info_error(command, exc)
+        R = _R()
+        msg = "'trend_addition' undefined"
+        return R.ResultsError(f"{command}: {msg} (DsgeSmoother returns before setting its outputs when the model cannot be solved "
+                              f"and noprint is set: {exc})", matlab_message=msg)
+
+    def _occbin_failed_simul(self, ob, flag):
+        """oo_.occbin.simul as occbin.solver leaves it when the simulation fails under noprint (Octave 8.4): shocks_sequence,
+        exo_pos, ys and error_flag only; oo_.dr is the reference regime's rules (resol ran before)."""
+        R = _R()
+        m = self.model
+        shocks = np.atleast_2d(np.asarray(ob.surprise_shocks(), float))
+        nz = np.flatnonzero(np.any(shocks != 0, axis=0)) if shocks.shape[1] == len(m.exo_names) else np.arange(shocks.shape[1])
+        sim = R.rstruct("oo_.occbin.simul")
+        sim["shocks_sequence"] = R.mat(shocks[:, nz] if nz.size and shocks.shape[1] == len(m.exo_names) else shocks)
+        sim["exo_pos"] = R.row(nz + 1) if nz.size != 1 else _F(float(nz[0] + 1))
+        sim["ys"] = R.col(np.asarray(ob.ys, float))
+        sim["error_flag"] = _F(float(flag))
+        prev = self.oo_.get("occbin")
+        occ = prev if isinstance(prev, Struct) else R.rstruct("oo_.occbin")
+        self.set_oo("occbin", R.struct_set(occ, "simul", sim))
+        self.set_oo("dr", self._make_dr(ob.ref, ob.ref.as_dr(), 1, self._qz()))
 
     def st_rplot(self, st):
         """``rplot(var_list_)``."""

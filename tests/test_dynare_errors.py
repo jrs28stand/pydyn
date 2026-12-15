@@ -173,3 +173,38 @@ def test_steady_failure_under_noprint_goes_on(tmp_path):
         warnings.simplefilter("ignore")
         r = pydyn.dynare(tmp_path / "st_np.mod")
     assert np.ravel(r.oo_["steady_state"]).tolist() == [1.0]
+
+
+def _np_run(tmp_path, name):
+    import shutil
+    import warnings
+    import pydyn
+    for f in (DATA / "noprint").iterdir():
+        shutil.copy(f, tmp_path)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return pydyn.dynare(tmp_path / name)
+
+
+def test_noprint_occbin_solver_returns_what_dynare_leaves(tmp_path):
+    """occbin.solver under noprint (Octave 8.4, simul_maxit=2 on occ_rbc_err): oo_.occbin.simul holds shocks_sequence (3x1),
+    exo_pos, ys and error_flag = 311 only, and the run goes on."""
+    r = _np_run(tmp_path, "occ_err_np.mod")
+    s = r.oo_["occbin"]["simul"]
+    assert list(s.keys()) == ["shocks_sequence", "exo_pos", "ys", "error_flag"]
+    assert np.shape(s["shocks_sequence"]) == (3, 1) and float(s["exo_pos"]) == 1.0 and float(s["error_flag"]) == 311.0
+    assert np.allclose(np.ravel(s["ys"]), [0, 1.16335, 0.353288, 3.53288, 0, 1.26211, -1.04047, 0.151306], atol=5e-6)
+
+
+def test_noprint_calib_smoother_unsolvable_model(tmp_path):
+    """DsgeSmoother.m returns before setting its outputs: under noprint Octave 8.4 stops with "'trend_addition' undefined"."""
+    import pydyn
+    with pytest.raises(pydyn.results.ResultsError) as e:
+        _np_run(tmp_path, "calib_bk_np.mod")
+    assert e.value.matlab_message == "'trend_addition' undefined"
+
+
+def test_noprint_steady_state_model_failure_goes_on(tmp_path):
+    """A steady_state_model block that does not solve the model (info 19): Octave 8.4 keeps its values (x = 3) under noprint."""
+    r = _np_run(tmp_path, "ssm_np.mod")
+    assert np.ravel(r.oo_["steady_state"]).tolist() == [3.0]
