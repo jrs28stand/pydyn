@@ -531,3 +531,22 @@ def test_period_by_period_refuses_what_dynare_solve_cannot_run(tmp_path, algo, m
     m = build(tmp_path, "pf_solow")
     with pytest.raises((ValueError, NotImplementedError), match=msg):
         solve(m, solve_algo=algo)
+
+
+def test_expectation_errors_honour_the_iterative_solver_options(tmp_path, monkeypatch):
+    """stack_solve_algo=2 (GMRES) and its tuning options (preconditioner, iter_tol, iter_maxit, gmres_restart) are honoured by
+    perfect_foresight_with_expectation_errors_solver, which runs the same pydyn.iter_solve.lin_solve as perfect_foresight_solver (the
+    option policy used to call them harmless and drop them): the options reach every linear solve, and the path is the direct one."""
+    from pydyn import option_policy as op
+    spec = op.SPECS["perfect_foresight_with_expectation_errors_solver"]
+    for k in ("simul.preconditioner", "simul.iter_tol", "simul.iter_maxit", "simul.gmres_restart", "simul.block_diagonal_lu_nlu"):
+        assert k in spec["honoured"] and k not in spec["harmless"]
+    m, r = build(tmp_path, "pf_pfwee"), ref("pf_pfwee")
+    seen = []
+    real = pydyn.iter_solve.lin_solve
+    monkeypatch.setattr(pydyn.iter_solve, "lin_solve",
+                        lambda A, b, o, *a, **k: (seen.append((o["stack_solve_algo"], o["simul.preconditioner"], o["simul.iter_maxit"])),
+                                                  real(A, b, o, *a, **k))[1])
+    res = solve(m, stack_solve_algo=2, preconditioner="incomplete_lu", iter_maxit=300, tolf=1e-8)
+    assert seen and set(seen) == {(2, "incomplete_lu", 300)}
+    check(res, r, rtol=1e-6, atol=1e-7)
