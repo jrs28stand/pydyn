@@ -8,7 +8,7 @@ How to read the counts. `match` means every field Dynare stored was compared and
 
 | status | files |
 |---|---|
-| ok | 732 |
+| ok | 733 |
 | dynare-error | 36 |
 | xfail | 34 |
 | timeout | 30 |
@@ -19,11 +19,11 @@ How to read the counts. `match` means every field Dynare stored was compared and
 
 | verdict | files |
 |---|---|
-| match | 627 |
-| &nbsp;&nbsp;of which bit-identical (every compared value exactly equal) | 201 |
-| &nbsp;&nbsp;of which within the tolerance class only | 426 |
+| match | 634 |
+| &nbsp;&nbsp;of which bit-identical (every compared value exactly equal) | 232 |
+| &nbsp;&nbsp;of which within the tolerance class only | 402 |
 | partial | 0 |
-| accepted | 1 |
+| accepted | 0 |
 | refused | 0 |
 | wrong | 0 |
 | port-error | 0 |
@@ -31,8 +31,8 @@ How to read the counts. `match` means every field Dynare stored was compared and
 | dynare-failed | 60 |
 | xfail | 28 |
 | no-comparison | 12 |
-| **total (compared set)** | 728 |
-| excluded (out of scope for this port, not in the total) | 118 |
+| **total (compared set)** | 734 |
+| excluded (out of scope for this port, not in the total) | 113 |
 
 ## By test folder
 
@@ -54,20 +54,20 @@ How to read the counts. `match` means every field Dynare stored was compared and
 | deprecated | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 2 |
 | deterministic_simulations | 72 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 2 | 0 | 76 |
 | differentiate_forward_vars | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
-| discretionary_policy | 5 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 6 |
+| discretionary_policy | 6 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 6 |
 | dsge-var | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 |
 | dynare-command-options | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 | ecb | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 3 |
 | ep | 13 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 3 | 0 | 17 |
 | epilogue | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 | equation_tags | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 |
-| estimation | 31 | 0 | 0 | 0 | 0 | 0 | 0 | 11 | 10 | 1 | 53 |
+| estimation | 32 | 0 | 0 | 0 | 0 | 0 | 0 | 11 | 10 | 1 | 54 |
 | examples | 13 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 15 |
 | exogenous-observed-variables | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 | expectations | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 4 |
 | external_function | 10 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 10 |
 | filter_step_ahead | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 |
-| forecast | 9 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 10 |
+| forecast | 10 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 11 |
 | fs2000 | 7 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 8 |
 | gradient | 5 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 5 |
 | gsa | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 3 |
@@ -100,6 +100,7 @@ How to read the counts. `match` means every field Dynare stored was compared and
 | partitioning | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 | preprocessor_checks | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 | 0 | 6 |
 | prior_posterior_function | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
+| recursive | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 4 |
 | shock_decomposition | 5 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 7 |
 | smoother2histval | 5 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 5 |
 | solve_algo_12_14 | 12 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 12 |
@@ -114,7 +115,7 @@ How to read the counts. `match` means every field Dynare stored was compared and
 | var-expectations | 22 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 23 |
 | write | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 
-## Excluded: out of scope for this port (118 files)
+## Excluded: out of scope for this port (113 files)
 
 Left out of the totals, folder table and timing.  A scope entry excludes a test only when the port refuses it; heterogeneous-agent tests are a built-in entry (excluded whatever the port reported).  Dynare's own status in brackets.
 
@@ -227,16 +228,6 @@ Reason: toolbox not ported (yet)
 - ms-sbvar/test_upper_cholesky [ok]
 - ms-sbvar/test_upper_cholesky_nc [ok]
 
-### recursive estimation and rolling-window forecasts (estimation with vector-valued nobs or first_obs: one estimation per sample end) (5 files)
-
-Reason: toolbox not ported (yet)
-
-- forecast/ls2003_rolling_window_forecast [ok]
-- recursive/ls2003 [ok]
-- recursive/ls2003_bayesian [ok]
-- recursive/ls2003_bayesian_csv [ok]
-- recursive/ls2003_bayesian_xls [ok]
-
 ### parameter derivatives of the order-2/3 solution and the pruned state space (identification at order > 1, get_perturbation_params_derivs at order > 1) (4 files)
 
 Reason: parked by decision: low priority, identification at order 1 covers the usual use
@@ -312,13 +303,12 @@ Reason: Dynare's online particle estimation (posterior_sampling_method='online',
 - particle/dsge_base_Liu_West [ok]
 
 
-## Accepted differences (1 files)
+## Accepted differences (0 files)
 
 Files that differ for a traced cause that has been accepted (`"accepted"` in `tools/accept_known.json`: who decided and when).
 
 | file | field(s) and size of difference | cause | accepted |
 |---|---|---|---|
-| discretionary_policy/dennis_1_estim | `Smoother.Init_State.density.y` max abs diff 1.54e-02 [class det, rtol 1e-08]; `Smoother.Init_State.density.i` max abs diff 3.39e-03 [class det, rtol 1e-08]; `Smoother.Init_State.density.pi` max abs diff 4.18e-03 [class det, rtol 1e-08]; `SmoothedVariables.density.pi_c` max abs diff 6.12e-01 [class det, rtol 1e-08]; `SmoothedVariables.density.q` max abs diff | pydyn: kernel-density bandwidth knife-edge (accepted, Jacob 9 Dec): accepted by Jacob (9 Dec): an Octave-exact posterior smoother is not worth porting for this. traced (8 Dec, docs/reports/2026-12-08-quantiles-dsgevar-dennis.md): three porting differences fixed (the extra solve for oo_.dr changed the persistent Hold; posterior moments reuse the rules stored per draw in draw order; the posterior smoother solves twice per draw); wrong rows 93 -> 10. The last 10 are kernel-density rows: smoothed draws agree to 4e-15, but mh_optimal_bandwidth's correction_for_repeated_draws counts sorted gaps below 2*eps, which depends on the last bits (period 184: 64 gaps in Octave, 55 in pydyn). Closing them needs an Octave-exact posterior smoother. Size: the kernel density estimates of smoothed variables differ by about 0.1% of their peak (SmoothedVariables.density.pi_c 0.61 on a peak of 496); posterior means, HPD intervals and every other field match. | Jacob, 9 Dec 2026: an Octave-exact posterior smoother is not worth porting for this |
 
 ## Wrong results (0 files)
 
@@ -355,9 +345,9 @@ One row per file and class; `rtol used` is the largest tolerance applied in that
 
 | quantity | tests | median | mean | max |
 |---|---|---|---|---|
-| process start + import (once per worker) | 628 | 0.84 | 0.84 | 1.61 |
-| first dynare call incl. preprocessor | 628 | 0.19 | 4.22 | 180.64 |
-| same call again in the same worker | 610 | 0.17 | 3.18 | 59.12 |
+| process start + import (once per worker) | 634 | 0.73 | 0.73 | 0.73 |
+| first dynare call incl. preprocessor | 634 | 0.23 | 9.13 | 480.73 |
+| same call again in the same worker | 598 | 0.20 | 3.08 | 64.44 |
 
 ## Changes to the comparison rules
 

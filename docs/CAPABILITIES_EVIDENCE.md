@@ -4,7 +4,7 @@ What pydyn (Python port of Dynare 7.2) does, per capability, with the test files
 caveats. Wording is deliberately conservative: a capability is `done` only if a test or an acceptance file compares it with
 Dynare/Octave numbers; where only the main options are tested this says so. Built from `/home/claude/capabilities_audit.md` (an audit of
 main 6798b42, 2026-12-03), updated to the acceptance verdicts of the sweep with the Octave-mode, Dynare-bugs-reproduced standard
-(627 match, of which 201 bit-identical and 426 within their tolerance class / 0 partial / 1 accepted / 0 refused / 0 wrong / 60 dynare-failed / 28 xfail / 12 no-comparison = 728 compared; 118 excluded; 846 files; full sweep of 15 Dec).
+(634 match, of which 232 bit-identical and 402 within their tolerance class / 0 partial / 0 accepted / 0 refused / 0 wrong / 60 dynare-failed / 28 xfail / 12 no-comparison = 734 compared; 113 excluded; 847 files, including the pydyn-specific Smets-Wouters 2007 entry of `tools/accept_extra_entries.json`; full sweep of 15 Dec).
 
 ## How to re-check
 
@@ -24,7 +24,7 @@ python3 tools/accept_compare.py <dir> --report <file>          # verdicts per fi
 - `match` is strict: every stored field compared, none skipped. `partial` would have skipped fields or fields pydyn does not produce in `oo_`
   (none left). `wrong` has a field that differs (1 file, with an `accept_known.json` entry and a proven cause; see below).
 - `dynare-failed` (60), `xfail` (28) and `no-comparison` (12) are in the compared set but carry no evidence about pydyn: 628 files have an actual
-  comparison (627 match, 0 partial, 1 accepted, 0 refused, 0 wrong). Of the 627 matches, 201 are bit-identical (every compared value exactly equal) and 426 agree within their tolerance class; of those, about 350 differ by 1e-13 or less in absolute terms (operation order in sums and products), the rest sit in the looser classes (perfect-foresight paths 1e-6, numerically solved steady states 1e-5, MCMC and posterior densities). The accepted file is `dennis_1_estim` (10 kernel-density rows, about 0.1% of the peak density; smoothed draws agree to 4e-15 but `mh_optimal_bandwidth` counts gaps below 2 eps; accepted by Jacob, 9 Dec: an Octave-exact posterior smoother is not worth porting for this). `excluded` (118) files are out of scope by decision, not refused, and not in the 728.
+  comparison (634 match, 0 partial, 0 accepted, 0 refused, 0 wrong). Of the 634 matches, 232 are bit-identical (every compared value exactly equal) and 402 agree within their tolerance class; most of those differ by 1e-13 or less in absolute terms (operation order in sums and products), the rest sit in the looser classes (perfect-foresight paths 1e-6, numerically solved steady states 1e-5, MCMC and posterior densities). `dennis_1_estim`, accepted by Jacob on 9 Dec, is now a match: the posterior smoother solves with the estimation's `qz_criterium`, as `DsgeSmoother` does. `excluded` (113) files are out of scope by decision, not refused, and not in the 734.
 - Tolerances are the comparer's classes (deterministic rtol 1e-8, steady states solved numerically 1e-5, perfect-foresight paths 1e-6; MCMC, noisy-objective and relaxed-pass files use their own classes: see "Relaxed passes" and the rule list in `docs/ACCEPTANCE.md`). A `match` is not "bit for bit".
 - Folder counts below are `match/partial/refused/wrong`, then others, from `/home/claude/sweep_wb/_verdicts.json`.
 
@@ -133,7 +133,7 @@ python3 tools/accept_compare.py <dir> --report <file>          # verdicts per fi
 | capability | status | evidence | caveats |
 |---|---|---|---|
 | Ramsey (steady state, rules, welfare at orders 1-2, above 2 via `k_order_welfare`, `planner_objective`, instruments, `ramsey_constraints` with PF) | done | acceptance `optimal_policy`: 32 match, 2 xfail (`ramsey_ex_aux` (wrong) and `Ramsey_Example_estimation` (partial) differed through Octave's sparse QR in `mult = -A\y` of `dyn_ramsey_static`, now `match` with SuiteSparseQR as Octave calls it, `docs/reports/2026-12-08-spqr.md`); `tests/test_optimal_policy.py`, `tests/test_higher_order.py` | the Dynare-defect remark on `evaluate_planner_objective` shock ordering is unconfirmed |
-| `discretionary_policy` | done | 5 match, 1 accepted (`dennis_1_estim`: 10 kernel-density rows, about 0.1% of the peak density, cause proven and accepted by Jacob 9 Dec, `docs/reports/2026-12-08-quantiles-dsgevar-dennis.md`), 1 excluded | |
+| `discretionary_policy` | done | 6 match (`dennis_1_estim` was accepted by Jacob on 9 Dec for 10 kernel-density rows, `docs/reports/2026-12-08-quantiles-dsgevar-dennis.md`; it matches since the posterior smoother uses the estimation's `qz_criterium`), 1 excluded | |
 | OSR: `opt_algo` 1, 3, 4, 7, 8, 9, `optim_weights`, planner objective, `osr_params_bounds`, `analytic_derivation` | done at test level; whole files mixed | acceptance `optimal_policy/OSR`: 12 match (all files, including `osr_objective_correctness_anal_deriv` through the Octave-exact analytic branch); `tests/test_optimal_policy.py`, `tests/test_analytic_derivation_octave.py` | `opt_algo=101` refused |
 | `mult_elimination`, `evaluate_planner_objective` from .mod | done | `pydyn/results_est.py` | |
 | Order > 1 for discretionary/OSR | refused, as Dynare | | |
