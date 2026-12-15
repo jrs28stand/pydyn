@@ -361,6 +361,22 @@ def test_errors(get):
         smoother.smooth(model("smo_fs", 4), prefilter=1)
 
 
+def test_stationary_initialisation_is_dynares_lyapunov_symm(get, monkeypatch):
+    """lik_init=1 (the default-path smoother) solves P = G P G' + R Q R' with lyapunov_solver.m -> lyapunov_symm.m (it was scipy's
+    solve_discrete_lyapunov plus a unit-root error): the Schur method projects out the roots above 2 - qz_criterium, so with
+    qz_criterium=1+1e-6 a unit-root model does not stop; with the default 1-1e-6 the singular solve is reported."""
+    from pydyn import kalman
+    model, _ = get
+    m = model("smo_ur", 1)
+    calls = []
+    real = kalman.lyapunov_symm
+    monkeypatch.setattr(kalman, "lyapunov_symm", lambda *a, **k: (calls.append(a[0].shape), real(*a, **k))[1])
+    res = smoother.smooth(m, diffuse_filter=False, lik_init=1, qz_criterium=1 + 1e-6)
+    assert calls and res is not None
+    with pytest.raises(smoother.SmootherError, match="unit root"):
+        smoother.smooth(m, diffuse_filter=False)
+
+
 # ------------------------------------------------------------------ stochastic singularity (R25)
 @pytest.mark.parametrize("variant", [1, 2, 3])
 def test_stochastic_singularity_stops_the_smoother_as_in_dynare(variant, tmp_path):
