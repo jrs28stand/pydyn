@@ -7,7 +7,7 @@
   and 4 (Dulmage-Mendelsohn blocks with ``solve1`` and ``trust_region``), 3 (``csolve``), 9 (``trust_region``), the controlled paths wrapper,
   and ``stack_solve_algo=0``.  Without the replay the Jacobian entries of pydyn's model functions differ from Dynare's in the last bit
   (a few hundred of 4595 entries of the first Jacobian of the rbc model), so the iterates agree to about 1e-13 relative.
-* 2 and 3: scipy's GMRES and BiCGStab with Dynare's preconditioners: the solution agrees with ``stack_solve_algo=0`` to the iteration's tolerance.
+* 2 and 3: the ports of Octave's gmres.m and bicgstab.m (pydyn.krylov) with Dynare's preconditioners (factors: SuperLU, spilu): the solution agrees with ``stack_solve_algo=0`` to the iteration's tolerance.
 * 8, 9, 10 and the values Dynare rejects: errors.
 """
 import importlib
@@ -168,9 +168,9 @@ def test_stack_solve_algo_7_without_replay_agrees_with_octave(tmp_path, algo):
 def test_iterative_solvers_agree_with_direct_solver(tmp_path, algo, opts):
     m = model("rbc", tmp_path)
     ref = solve(m, periods=40, tolf=1e-10)
-    with pytest.warns(UnsupportedOptionWarning, match="scipy's"):
+    with pytest.warns(UnsupportedOptionWarning, match="preconditioner factors"):
         r = pydyn.perfect_foresight(m, periods=40, tolf=1e-10, stack_solve_algo=algo, **opts)
-    assert r.status and "scipy" in r.solver
+    assert r.status and "ported" in r.solver
     np.testing.assert_allclose(r.endo, ref.endo, rtol=1e-9, atol=1e-10)
 
 
@@ -180,7 +180,7 @@ def test_iterative_solver_warns_once(tmp_path):
         warnings.simplefilter("always")
         pydyn.perfect_foresight(m, periods=40, tolf=1e-9, stack_solve_algo=2)
         pydyn.perfect_foresight(m, periods=40, tolf=1e-9, stack_solve_algo=2)
-    assert sum("scipy's GMRES" in str(x.message) for x in w) == 1
+    assert sum("Octave's GMRES (ported)" in str(x.message) for x in w) == 1
 
 
 def test_iterative_solver_errors_are_dynares(tmp_path):

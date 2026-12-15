@@ -90,3 +90,15 @@ def test_against_octave(k):
     assert _same(r[3], ref.iter)
     assert _same(r[4], ref.resvec)
     assert out.getvalue() == _strip(ref.text)
+
+
+# ----------------------------------------------------------------------------------------------------------- pinv
+PD = os.path.join(os.path.dirname(__file__), "data", "pinv")
+_PA = loadmat(os.path.join(PD, "cases.mat"))
+_PO = loadmat(os.path.join(PD, "octave.mat"))
+
+
+@pytest.mark.parametrize("name", [k for k in _PO if not k.startswith("_")])
+def test_pinv_against_octave(name):
+    """``reflapack.pinv`` (economy SVD, Octave's tolerance, ``Vr * inv (D) * Ur'``) is Octave's ``pinv`` bit for bit."""
+    assert _same(rl.pinv(_PA[name]), _PO[name]) and rl.pinv(_PA[name]).shape == _PO[name].shape

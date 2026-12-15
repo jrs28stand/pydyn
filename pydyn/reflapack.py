@@ -973,6 +973,48 @@ def svd_full(A):
     return np.array(u), s[:k].copy(), np.array(vt)
 
 
+def svd_econ(A):
+    """``[U, S, V] = svd (A, "econ")`` of Octave: ``dgesvd`` with jobu = jobvt = 'S'.  Returns ``(U, s, Vt)`` (``U`` m x k, ``Vt`` k x n)."""
+    lap = _LIBS[1]
+    a = _f(A)
+    m, n = a.shape
+    k = min(m, n)
+    s = np.zeros(max(1, k))
+    u = np.zeros((m, k), order="F")
+    vt = np.zeros((k, n), order="F")
+    info = _c_int(0)
+    wq = np.zeros(1)
+    args = (_i(m), _i(n), _ptr(a), _i(max(1, m)), _ptr(s), _ptr(u), _i(max(1, m)), _ptr(vt), _i(max(1, k)))
+    lap.dgesvd_(_ch("S"), _ch("S"), *args, _ptr(wq), _i(-1), ctypes.byref(info), _ONE, _ONE)
+    lwork = max(1, int(wq[0]))
+    work = np.zeros(lwork)
+    lap.dgesvd_(_ch("S"), _ch("S"), *args, _ptr(work), _i(lwork), ctypes.byref(info), _ONE, _ONE)
+    if info.value != 0:
+        raise np.linalg.LinAlgError(f"svd: dgesvd failed (info {info.value})")
+    return np.array(u), s[:k].copy(), np.array(vt)
+
+
+def pinv(A, tol=0.0):
+    """Octave 8.4's ``pinv (A)`` (``Matrix::pseudo_inverse``): the economy SVD, ``tol = max (rows, cols) * sigma(1) * eps``
+    (``DBL_MIN`` if that is 0), singular values below it dropped, and ``Vr * inv (D) * Ur'`` (column scaling, then ``dgemm``)."""
+    A = np.asarray(A, float)
+    nr, nc = A.shape
+    if A.size == 0:
+        return np.zeros((nc, nr))
+    U, sigma, Vt = svd_econ(A)
+    if tol <= 0.0:
+        tol = max(nr, nc) * sigma[0] * np.finfo(float).eps
+        if tol == 0:
+            tol = np.finfo(float).tiny
+    r = sigma.size - 1
+    while r >= 0 and sigma[r] < tol:
+        r -= 1
+    if r < 0:
+        return np.zeros((nc, nr))
+    Vr = Vt[:r + 1, :].T * (1.0 / sigma[:r + 1])
+    return mtimes(np.asfortranarray(Vr), np.asfortranarray(U[:, :r + 1].T))
+
+
 def rank(A, tol):
     """Octave's ``rank (A, tol)``: the number of singular values above ``tol``."""
     A = np.asarray(A, float)

@@ -57,8 +57,8 @@ def _spsolve(A, b):
     if reflapack.exact():
         with np.errstate(all="ignore"):
             x = reflapack.sparse_mldivide(A, b)        # the classes Octave solves with its own substitutions and LAPACK's band routines
-        if x is not None and np.all(np.isfinite(x)):
-            return x
+        if x is not None:
+            return x               # Octave's result as it is, a singular system included (dmsolve's, with the singular-matrix warning)
     x = _lu_solve(A, b)
     if not np.all(np.isfinite(x)):
         x = _backslash(A, b)

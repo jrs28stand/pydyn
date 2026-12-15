@@ -8,11 +8,12 @@ problem.
 * ``stack_solve_algo = 0`` (and ``force_lu``): ``A \\ b``.
 * ``stack_solve_algo = 2`` (GMRES) and ``3`` (BiCGStab): Dynare's preconditioners (``options_.simul.preconditioner``: ``first_iter_lu``,
   ``block_diagonal_lu``, ``incomplete_lu``), ``iter_tol`` (``get_iter_tol``), ``iter_maxit``, ``gmres_restart`` and the errors of
-  ``iter_solver_error_flag``.  The iterative solvers are **scipy's** ``gmres`` and ``bicgstab``, not Octave's: the solution agrees with
-  Dynare's to the tolerance of the iteration (``iter_tol``, relative to the right-hand side), not to the bit, and an incomplete LU is
-  scipy's SuperLU-based ``spilu`` (``simul.incomplete_lu``: ``droptol``, ``thresh``, ``udiag`` are mapped; ``milu`` is not available and
-  ``type`` ``nofill`` is a fill factor of 1).  ``first_iter_lu`` factorises with SuperLU (COLAMD), Dynare with UMFPACK.  The first
-  Newton iteration with ``first_iter_lu`` is a direct solve, as in Dynare.
+  ``iter_solver_error_flag``.  The iterative solvers are the **ports of Octave 8.4's** ``gmres.m`` and ``bicgstab.m``
+  (:mod:`pydyn.krylov`, bit for bit, stopping rules and flags included).  What is not yet Octave's is the factorisation behind the
+  preconditioner: ``lu`` (4 outputs, UMFPACK in Octave) is SuperLU's with COLAMD and ``ilu`` (``simul.incomplete_lu``, the
+  ``__ilu__.cc`` of Octave) is scipy's SuperLU-based ``spilu`` (``droptol``, ``thresh``, ``udiag`` are mapped; ``milu`` is not available
+  and ``type`` ``nofill`` is a fill factor of 1), so the iterates agree with Dynare's to the tolerance of the iteration, not to the bit.
+  The first Newton iteration with ``first_iter_lu`` is a direct solve, as in Dynare.
 """
 from __future__ import annotations
 
@@ -24,8 +25,8 @@ from scipy.sparse import linalg as spla
 
 _EPS = np.finfo(float).eps
 
-NOTICE = ("stack_solve_algo={algo} ({name}) runs scipy's {name} with Dynare's preconditioner choices, not Octave's: the solution agrees "
-          "with Dynare's to the tolerance of the iteration (iter_tol), not to the bit")
+NOTICE = ("stack_solve_algo={algo} ({name}) is Octave's {name} (ported) but its preconditioner factors (lu, ilu) are SuperLU's, not "
+          "UMFPACK's / Octave's ilu: the solution agrees with Dynare's to the tolerance of the iteration (iter_tol), not to the bit")
 
 
 class IterativeSolverError(RuntimeError):
@@ -55,15 +56,6 @@ def _tri(T, lower):
     """``T \\ v`` of a triangular sparse matrix as an operator (a SuperLU factorisation without permutation: the matrix itself)."""
     f = spla.splu(sparse.csc_matrix(T), permc_spec="NATURAL", diag_pivot_thresh=0.0, options=dict(SymmetricMode=True))
     return f
-
-
-def _preconditioner(L, U):
-    fl, fu = _tri(L, True), _tri(U, False)
-
-    def solve(v):
-        v = np.asarray(v, float)
-        return fu.solve(fl.solve(v))
-    return spla.LinearOperator(L.shape, matvec=solve, matmat=solve, dtype=float)
 
 
 def _block_diagonal_lu(A, o, periods):
@@ -132,50 +124,58 @@ def _ilu(A, opts):
     return L, U, _perm(f.perm_r)
 
 
-def krylov(algo, PAQ, Pb, M, tol, restart, maxiter):
-    """scipy's GMRES (``algo`` 2) or BiCGStab (3) on ``PAQ y = Pb`` with the preconditioner ``M`` (approximating the inverse), stopped
-    as Octave's would: GMRES on ``norm (M\\(b - A x)) <= tol * norm (M\\b)`` (scipy tests ``norm (M (b - A x)) <= rtol * norm (b)``:
-    it iterates to a tenth of Octave's threshold and Octave's test is applied to its result), BiCGStab on the relative residual.  Returns
-    ``(y, info)`` with ``info > 0`` when the iteration limit was reached.  Shared by ``lin_solve.m`` (``stack_solve_algo`` 2/3) and
-    ``newton_solve.m`` (``solve_algo`` 7/8)."""
+def preconditioner_handles(L, U, P=None):
+    """``(M1, M2)`` for :func:`krylov`: Octave mode, the sparse matrices themselves (``P'*L`` and ``U``: ``M \\ x`` is then Octave's
+    sparse solve); otherwise functions applying ``U \\ (L \\ (P x))`` with SuperLU."""
+    from . import reflapack as _rl
+    if _rl.exact() and _rl.available():
+        return (L if P is None else sparse.csc_matrix(P.T @ L)), U
+    fl, fu = _tri(L, True), _tri(U, False)
+    Pm = None if P is None else sparse.csr_matrix(P)
+
+    def m1(v):
+        v = np.asarray(v, float)
+        return fl.solve(v if Pm is None else Pm @ v)
+
+    def m2(v):
+        return fu.solve(np.asarray(v, float))
+    return m1, m2
+
+
+def krylov(algo, PAQ, Pb, M1, M2, tol, restart, maxiter, nargout=2):
+    """Octave's ``[y, flag] = gmres (PAQ, Pb, restart, tol, maxiter, M1, M2)`` (``algo`` 2) or ``bicgstab (PAQ, Pb, tol, maxiter, M1,
+    M2)`` (3): :mod:`pydyn.krylov`, the ports of ``gmres.m`` and ``bicgstab.m`` (``None``: Octave's default).  With ``nargout`` below 2
+    the convergence message is printed, as Octave does.  Shared by ``lin_solve.m`` (``stack_solve_algo`` 2/3) and ``newton_solve.m``
+    (``solve_algo`` 7/8).  Returns ``(y, flag)``."""
+    from . import krylov as _kr
+    Pb = np.asarray(Pb, float).reshape(-1, 1)
     if algo == 2:
-        Mb = M.matvec(Pb)
-        nb = np.linalg.norm(Pb)
-        rtol = 0.1 * tol * min(1.0, np.linalg.norm(Mb) / nb) if nb > 0 else tol
-        y, info = spla.gmres(PAQ, Pb, restart=restart, rtol=rtol, atol=0.0, maxiter=maxiter, M=M)
-        if info > 0:                  # as Octave (relres <= tol and flag 1: flag 0), the test is the preconditioned relative residual
-            nm = np.linalg.norm(Mb)
-            if nm > 0 and np.linalg.norm(M.matvec(Pb - PAQ @ y)) <= tol * nm:
-                info = 0
-        return y, info
-    return spla.bicgstab(PAQ, Pb, rtol=tol, atol=0.0, maxiter=maxiter, M=M)
+        r = _kr.gmres(PAQ, Pb, restart, tol, maxiter, M1, M2, None, nargout=nargout)
+    else:
+        r = _kr.bicgstab(PAQ, Pb, tol, maxiter, M1, M2, None, nargout=nargout)
+    return np.asarray(r[0]).ravel(), r[1]
 
 
-NOTICE_STEADY = ("solve_algo={algo} (newton_solve.m with {name}) runs scipy's {name} with Dynare's incomplete-LU preconditioner "
-                 "(options_.steady.incomplete_lu), not Octave's: the Newton steps agree with Dynare's to the tolerance of the iteration "
-                 "(1e-6, relative), not to the bit, and the iterates differ slightly")
+NOTICE_STEADY = ("solve_algo={algo} (newton_solve.m with {name}) is Octave's {name} (ported) with an incomplete-LU preconditioner "
+                 "(options_.steady.incomplete_lu) factorised by scipy's spilu, not Octave's ilu: the Newton steps agree with Dynare's "
+                 "to the tolerance of the iteration (1e-6, relative), not to the bit")
 
 
 def newton_inner_solve(A, b, algo, ilu_opts=None, model=None):
     """``p`` of ``newton_solve.m`` for ``solve_algo`` 7 and 8: ``[L1, U1] = ilu (fjac, options_.steady.incomplete_lu)`` then
     ``p = gmres (fjac, fvec, [], [], [], L1, U1)`` (7) or ``p = bicgstab (fjac, fvec, [], [], L1, U1)`` (8), with Octave's defaults
     (tolerance 1e-6, at most ``min (n, 10)`` GMRES iterations without restart, ``min (n, 20)`` for BiCGStab).  The solvers are
-    scipy's (once-per-run notice); like Octave called with one output, a result that did not converge is used as it is."""
+    the ports of Octave's (:mod:`pydyn.krylov`); called with one output they print their convergence message, as in Octave, and a
+    result that did not converge is used as it is."""
     name = "GMRES" if algo == 7 else "BiCGStab"
     from .dynare_bugs import warn_outer
     from .options import UnsupportedOptionWarning
     warn_outer(NOTICE_STEADY.format(algo=algo, name=name), UnsupportedOptionWarning, stacklevel=3)     # once per run
     A = sparse.csc_matrix(A)
     b = np.asarray(b, float)
-    n = A.shape[0]
     L, U, P = _ilu(A, ilu_opts if ilu_opts is not None else STEADY_ILU)
-    M = _preconditioner(L, U)
-    PA, Pb = P @ A, P @ b
-    if algo == 7:
-        m = int(min(n, 10))
-        y, _ = krylov(2, PA, Pb, M, 1e-6, m, 1)
-    else:
-        y, _ = krylov(3, PA, Pb, M, 1e-6, 1, int(min(n, 20)))
+    M1, M2 = preconditioner_handles(L, U, P)       # [L1, U1] = ilu (...): L1 = P'*L
+    y, _ = krylov(2 if algo == 7 else 3, A, b, M1, M2, None, None, None, nargout=1)
     return y
 
 
@@ -212,20 +212,23 @@ def lin_solve(A, b, o, first_iter_lu=None, force_lu=False, periods=None, model=N
         else:
             raise ValueError(f"unknown simul.preconditioner '{pre}'")
         if pre == "first_iter_lu" and first_iter_lu is None:
-            z = spla.spsolve_triangular(L.tocsr(), P @ b, lower=True)
-            y = spla.spsolve_triangular(U.tocsr(), z, lower=False)
+            from . import reflapack as _rl
+            if _rl.exact() and _rl.available():             # z = L\(P*b); y = U\z with Octave's sparse triangular solves
+                from .krylov import mldivide as _mld
+                y = _mld(U, _mld(L, P @ b))
+            else:
+                z = spla.spsolve_triangular(L.tocsr(), P @ b, lower=True)
+                y = spla.spsolve_triangular(U.tocsr(), z, lower=False)
             first_iter_lu = (L, U, P, Q)
         else:
             tol = get_iter_tol(o, b)
             n = A.shape[0]
             maxit = int(min(o["simul.iter_maxit"], n))
             PAQ, Pb = (P @ A @ Q), P @ b
-            M = _preconditioner(L, U)
+            M1, M2 = preconditioner_handles(L, U)
             restart = int(min(o["simul.gmres_restart"], n))
-            # Octave: with restart = n the iterations are not restarted and maxit counts iterations
-            it = max(1, int(np.ceil(maxit / n))) if restart >= n else maxit
-            y, info = krylov(algo, PAQ, Pb, M, tol, restart, it)
-            _iter_solver_error_flag(1 if info > 0 else (4 if info < 0 else 0))
+            y, flag = krylov(algo, PAQ, Pb, M1, M2, tol, restart if algo == 2 else None, maxit)
+            _iter_solver_error_flag(int(flag))
         x = Q @ y
     else:
         raise NotImplementedError(f"lin_solve with stack_solve_algo={algo}")

@@ -57,6 +57,7 @@ from __future__ import annotations
 
 import os
 import re
+import warnings
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -1208,59 +1209,72 @@ def _backslash(A, b):
         return sparse.linalg.lsqr(A, b, atol=1e-14, btol=1e-14, iter_lim=10 * A.shape[0])[0]
 
 
+def _octave_backslash(A, b):
+    """``A \\ b`` of the sparse Jacobian as ``sim1.m`` computes it.  Octave mode: Octave's own solver (``reflapack.sparse_mldivide``,
+    UMFPACK as Octave calls it, the singular case included: the dmsolve result and the "matrix singular to machine precision" warning),
+    non-finite entries kept.  Otherwise the fast substitutes (``_lu_solve``, then ``_backslash``)."""
+    from . import reflapack
+    A = sparse.csc_matrix(A)
+    if reflapack.exact():
+        x = reflapack.sparse_mldivide(A, np.asarray(b, float))
+        if x is not None:
+            return x
+    return _backslash(A, b)
+
+
+def _pinv(M):
+    from . import reflapack
+    if reflapack.available():
+        return reflapack.pinv(M)
+    return np.linalg.pinv(M)
+
+
 def _lin_solve_robust(A, b, allow_nonfinite=False):
-    """lin_solve_robust of Dynare's sim1.m (option robust_lin_solve): A\\b, then BiCGSTAB from it, from
-    zero, GMRES from the better of the two, from zero, and finally the pseudo-inverse. The iterative
-    solvers are scipy's (Octave's differ in details); each one returns at once when its starting point
-    already solves the system to the relative tolerance 1e-6, which is what happens when A\\b succeeds."""
-    n = len(b)
-    if np.linalg.norm(b) < np.sqrt(np.finfo(float).eps):     # then x = 0 is a solution
-        return np.zeros(n)
-    nb = np.linalg.norm(b)
+    """lin_solve_robust of Dynare's sim1.m (option robust_lin_solve), statement for statement: ``A\\b``, BiCGSTAB from it, from zero, GMRES
+    from the better of the two, from zero, and finally the pseudo-inverse; the iterative solvers are the ports of Octave 8.4's
+    ``bicgstab.m`` and ``gmres.m`` (pydyn.krylov), ``pinv`` is Octave's (reflapack.pinv) and ``A\\b`` Octave's sparse solver (see
+    ``_octave_backslash``), with the singular-matrix warning off as in Dynare.  Returns ``x`` (the pair ``(x, flag)`` with ``info=True``)."""
+    from . import krylov
+    from . import reflapack
+    b = np.asarray(b, float).reshape(-1, 1)
+    A = sparse.csc_matrix(A)
+    if krylov._norm(b) < np.sqrt(np.finfo(float).eps):       # then x = 0 is a solution
+        return np.zeros(b.shape[0])
 
     def clean(x):
         return x if allow_nonfinite else np.where(np.isfinite(x), x, 0.0)
 
-    def relres(x):
-        with np.errstate(all="ignore"):
-            r = np.linalg.norm(b - A @ x) / nb
-        return r if np.isfinite(r) else np.inf
-
-    tol = 1e-6
-    x = clean(_backslash(A, b))
-    if relres(x) <= tol:                                     # bicgstab(A, b, [], [], [], [], x) returns at once
-        return x
-    with np.errstate(all="ignore"):
-        x, _ = sparse.linalg.bicgstab(A, b, x0=x, rtol=tol, maxiter=min(n, 20))
-    if relres(x) <= tol:
-        return x
-    old_x, old_r = x, relres(x)
-    with np.errstate(all="ignore"):
-        x, _ = sparse.linalg.bicgstab(A, b, rtol=tol, maxiter=min(n, 20))
-    if relres(x) <= tol:
-        return x
-    x = clean(x)
-    if old_r < relres(x):
-        x = old_x
-    with np.errstate(all="ignore"):
-        x, _ = sparse.linalg.gmres(A, b, x0=x, rtol=tol, restart=min(n, 10), maxiter=1)
-    if relres(x) <= tol:
-        return x
-    x = clean(x)
-    old_x, old_r = x, relres(x)
-    with np.errstate(all="ignore"):
-        x, _ = sparse.linalg.gmres(A, b, rtol=tol, restart=min(n, 10), maxiter=1)
-    if relres(x) <= tol:
-        return x
-    x = clean(x)
-    if old_r < relres(x):
-        x = old_x
-    old_x, old_r = x, relres(x)
-    with np.errstate(all="ignore"):
-        x = clean(np.linalg.pinv(A.toarray()) @ b)
-    if old_r < relres(x):
-        x = old_x
-    return x
+    with warnings.catch_warnings(), np.errstate(all="ignore"):
+        warnings.simplefilter("ignore")                      # warning ("off", "Octave:singular-matrix") of sim1.m's robust mode
+        x = clean(_octave_backslash(A, b.ravel()).reshape(-1, 1))
+        x, flag, relres, _, _ = krylov.bicgstab(A, b, None, None, None, None, x)
+        if flag == 0:
+            return x.ravel()
+        old_x, old_relres = x, relres
+        x, flag, relres, _, _ = krylov.bicgstab(A, b)
+        if flag == 0:
+            return x.ravel()
+        x = clean(x)
+        if old_relres < relres:
+            x = old_x
+        x, flag, relres, _, _ = krylov.gmres(A, b, None, None, None, None, None, x)
+        if flag == 0:
+            return x.ravel()
+        x = clean(x)
+        old_x, old_relres = x, relres
+        x, flag, relres, _, _ = krylov.gmres(A, b)
+        if flag == 0:
+            return x.ravel()
+        x = clean(x)
+        if old_relres < relres:
+            x, relres = old_x, old_relres
+        old_x, old_relres = x, relres
+        x = clean(_pinv(A.toarray()) @ b if not reflapack.exact() else reflapack.mtimes(_pinv(A.toarray()), b))
+        r = b - krylov._matvec(A, x)
+        relres = krylov._norm(r) / krylov._norm(b)
+        if old_relres < relres:
+            x, relres = old_x, old_relres
+    return x.ravel()
 
 
 def _nan(n):
@@ -2002,7 +2016,7 @@ class _Sim:
         if linear:
             self.solver = "linear"
             return _sim1_linear(m, problem, endo, exo, periods, ss, xss, self.params, o, nocheck, cp)
-        self.solver = "stacked Newton" + {2: " with GMRES (scipy)", 3: " with BiCGStab (scipy)"}.get(algo, "")
+        self.solver = "stacked Newton" + {2: " with GMRES (Octave's gmres.m, ported)", 3: " with BiCGStab (Octave's bicgstab.m, ported)"}.get(algo, "")
         return _sim1(m, problem, endo, exo, periods, o, self.log, cp)
 
     def _block_decomposed(self, endo, exo, ss, periods, algo, bytecode=False):
