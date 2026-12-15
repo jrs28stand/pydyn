@@ -482,7 +482,7 @@ class BackwardMixin:
         file) and the statement becomes ``data(file=...)``, so that the estimation, smoother and posterior code read it as any
         data file.  The file is replaced only if pydyn wrote it (the record of ``save``)."""
         import hashlib
-        from scipy.io import savemat
+        from .matio import savemat
         import json
         opts = st["options"]              # changed in place: pydyn.dates reads the statement from model.statements
         name = opts.pop("series")

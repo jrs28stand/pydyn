@@ -141,7 +141,7 @@ class MHStore:
 
     def save(self, path, variables):
         """``save(path, ...)``: MAT-file with the variables (a dict, in order)."""
-        from scipy.io import savemat
+        from .matio import savemat
         path = Path(path)
         self._check(path, "save")
         path.parent.mkdir(parents=True, exist_ok=True)

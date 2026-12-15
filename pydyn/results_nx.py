@@ -47,7 +47,7 @@ class NextMixin(PacEstimateMixin, ForecastDecompMixin):
         values, which refuse when they are used."""
         import hashlib
         import json
-        from scipy.io import savemat
+        from .matio import savemat
         if getattr(self, "nosave", False):
             return
         omitted = []
@@ -122,7 +122,7 @@ class NextMixin(PacEstimateMixin, ForecastDecompMixin):
         whether the file was written (``nosave`` does not stop it: Dynare's mode file is an input of later commands)."""
         import hashlib
         import json
-        from scipy.io import savemat
+        from .matio import savemat
         base = self.dname_dir()
         path = base / "Output" / name
         rec_path = base / self._WRITTEN

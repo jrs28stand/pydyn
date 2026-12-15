@@ -157,7 +157,7 @@ class Gfx:
     def write_mat(self, stem, data):
         """A MAT-file ``<stem>.mat`` (under the .mod file's folder) holding the variables of ``data``; returns the path or
         None when an existing file that pydyn did not write is left alone."""
-        from scipy.io import savemat
+        from .matio import savemat
         p = Path(stem)
         p = p if p.is_absolute() else self.root / p
         p = p.with_suffix(".mat") if p.suffix != ".mat" else p
