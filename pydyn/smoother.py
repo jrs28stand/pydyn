@@ -72,6 +72,14 @@ _DEFAULTS = dict(
     lyapunov_fp=False, lyapunov_fixed_point_tol=1e-10, lyapunov_complex_threshold=1e-15,
     lyapunov_db=False, lyapunov_doubling_tol=1e-16, lyapunov_srs=False,
 )
+#: options the smoother takes from the live options_ in a pydyn.dynare run (results.pull), which Dynare's code reads from options_
+#: as they stand when the smoother runs (first_obs and nobs: NaN is dynare_estimation_init.m's "from the start" / "all").  datafile,
+#: loglinear, logdata and qz_criterium (which dynare_estimation_init.m and select_qz_criterium_value.m rewrite) are still taken
+#: from the statements
+LIVE_OPTIONS = ("prefilter", "presample", "first_obs", "nobs", "kalman_algo", "kalman_tol", "diffuse_kalman_tol", "lik_init", "diffuse_filter", "Harvey_scale_factor",
+                "heteroskedastic_filter", "filtered_vars", "filter_step_ahead", "filter_covariance", "smoothed_state_uncertainty",
+                "filter_decomposition", "lyapunov_fp", "lyapunov_fixed_point_tol", "lyapunov_complex_threshold", "lyapunov_db",
+                "lyapunov_doubling_tol", "lyapunov_srs", "use_univariate_smoother_if_singularity_is_detected", "noprint")
 PARAMETER_SETS = ("calibration", "posterior_mode", "posterior_mean", "posterior_median", "mle_mode",
                   "prior_mode", "prior_mean")
 _STATEMENTS = ("estimation", "calib_smoother")
@@ -129,8 +137,9 @@ def _resolve_options(model, user, extra_statements=()):
     for st in getattr(model, "statements", []):
         if "noprint" in (st.get("options") or {}):
             opts["noprint"] = bool(st["options"]["noprint"])
-    # in a pydyn.dynare run, both as options_ holds them now (a later statement of the file must not change them)
-    opts.update(getattr(model, "_smoother_singularity", None) or {})
+    # in a pydyn.dynare run, the options of LIVE_OPTIONS as options_ holds them now: a later statement or options_ line of the file
+    # must not change them, and an earlier one keeps its effect (options_ persists)
+    opts.update(getattr(model, "_smoother_live", None) or {})
     from . import options as _opt
     dropped = sorted(set(from_file) - set(_DEFAULTS) - _opt.COSMETIC - _ESTIMATION_ONLY)
     if dropped:
