@@ -1,0 +1,40 @@
+{
+ "status": "ok",
+ "process_wall_s": 8.128679990768433,
+ "warm": [
+  {
+   "call_s": 1.337561,
+   "pre_s": 1.151948,
+   "compute_s": 0.056409
+  },
+  {
+   "call_s": 1.22349,
+   "pre_s": 1.025055,
+   "compute_s": 0.057666
+  },
+  {
+   "call_s": 1.180305,
+   "pre_s": 0.983699,
+   "compute_s": 0.05513
+  },
+  {
+   "call_s": 1.200904,
+   "pre_s": 1.008161,
+   "compute_s": 0.058483
+  },
+  {
+   "call_s": 1.189353,
+   "pre_s": 0.993431,
+   "compute_s": 0.055338
+  }
+ ],
+ "cold": {
+  "call_s": 1.658752,
+  "pre_s": 1.093581,
+  "compute_s": 0.094147
+ },
+ "id": "steady_state_operator/use_dll",
+ "engine": "octave",
+ "loadavg_before": 1.0,
+ "finished": "2026-12-09 04:41:11"
+}
