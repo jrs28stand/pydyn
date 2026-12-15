@@ -488,16 +488,25 @@ for _spec in SPECS.values():                 # these were classified harmless as
 
 for _k in ("dr_cycle_reduction", "dr_cycle_reduction_tol", "dr_cycle_reduction_maxiter", "dr_logarithmic_reduction",
            "dr_logarithmic_reduction_tol", "dr_logarithmic_reduction_maxiter"):
-    # stoch_simul solves with Dynare's cycle / logarithmic reduction (pydyn.reduction); the other statements still use QZ,
-    # which is the same solution at the default tolerance or tighter (VALUE_OK above)
-    _spec = SPECS["stoch_simul"]
-    for _c in ("harmless", "refused"):
-        _spec[_c] = _spec[_c] - {_k}
-    _spec["honoured"] = _spec["honoured"] | {_k}
+    # stoch_simul, estimation and osr solve with Dynare's cycle / logarithmic reduction (pydyn.reduction; Jacob, 15 Dec) and
+    # ramsey_policy runs stoch_simul's solver; discretionary_policy_1.m replaces dyn_first_order_solver.m, so Dynare ignores them
+    for _st in ("stoch_simul", "estimation", "osr", "ramsey_policy"):
+        if _st in SPECS:
+            _spec = SPECS[_st]
+            for _c in ("harmless", "refused"):
+                _spec[_c] = _spec[_c] - {_k}
+            _spec["honoured"] = _spec["honoured"] | {_k}
+    if "discretionary_policy" in SPECS:
+        _spec = SPECS["discretionary_policy"]
+        for _c in ("honoured", "refused"):
+            _spec[_c] = _spec[_c] - {_k}
+        _spec["harmless"] = _spec["harmless"] | {_k}
 
 
 #: statements that solve the model with whatever ``options_.dr_*_reduction*`` an earlier ``stoch_simul`` left behind
-_SOLVING_WITH_QZ = ("estimation", "osr", "ramsey_policy", "discretionary_policy")
+#: (empty since the reductions are honoured: estimation and osr solve with them, ramsey_policy goes through stoch_simul, and
+#: discretionary_policy_1 replaces dyn_first_order_solver, so Dynare ignores dr= there)
+_SOLVING_WITH_QZ = ()
 
 
 def persisted_reduction_refusal(statement, get):

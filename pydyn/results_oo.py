@@ -309,6 +309,21 @@ class CommandsMixin:
         spec["dynare_call"] = kind == "cycle"      # a residual above the tolerance is then a case of the Dynare bug (warned about)
         return spec
 
+    def _set_reduction_default(self, kind):
+        """``estimation`` and ``osr``: every first-order solve of the statement runs ``options_.dr_cycle_reduction`` /
+        ``dr_logarithmic_reduction`` (set by ``dr=`` of this statement or left by an earlier one), as dyn_first_order_solver.m
+        reads them (``model._reduction_default``: :func:`pydyn.perturbation.first_order`, :meth:`Estimation._solve_from_steady_state`).
+        ramsey_policy goes through :meth:`stoch_simul_run`; discretionary_policy_1.m replaces the solver and ignores ``dr=``.  At
+        order >= 2 pydyn's solutions come from the k-order library, which cannot start from a reduction-based first-order
+        solution: refused."""
+        R = _R()
+        self.model._reduction_default = None
+        spec = self._reduction_spec(1)
+        if spec is not None and int(self._opt_scalar("order") or 1) >= 2:
+            raise R.ResultsError(f"<{kind}>: dr={spec['kind']}_reduction at order >= 2 is not available (pydyn's order-2 solutions "
+                                 "here come from the k-order library, which cannot start from a reduction-based first-order solution)")
+        self.model._reduction_default = spec
+
     def _dynare_second_order(self, order, reduction):
         """True if the order-2 solution comes from Dynare's MATLAB solver (dyn_second_order_solver.m) rather than the C++ k-order
         library: never with ``k_order_solver`` (set in the .mod file, or by the preprocessor for order > 2); always with

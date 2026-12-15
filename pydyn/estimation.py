@@ -2055,8 +2055,14 @@ class Estimation:
         J = m.dynamic_jac(np.tile(ys, 3), m.exo_steady(), params, ys)
         if not np.isfinite(J).all():
             J = self._dynare_jacobian_checks(ys, params)
+        red = getattr(m, "_reduction_default", None)
         try:
-            if _rl.exact():                               # dyn_first_order_solver.m with Octave's operators, bit for bit
+            if red is not None:                           # dr=cycle_reduction / logarithmic_reduction (dyn_first_order_solver.m)
+                G, H, _ = solve_linear_re(J[:, :n], J[:, n:2 * n], J[:, 2 * n:3 * n], J[:, 3 * n:],
+                                          qz_criterium=self.options["qz_criterium"],
+                                          qz_zero_threshold=self.options["qz_zero_threshold"],
+                                          lead_lag_incidence=m.lead_lag_incidence, reduction=red)
+            elif _rl.exact():                             # dyn_first_order_solver.m with Octave's operators, bit for bit
                 G, H, _ = solve_first_order_octave(J[:, :n], J[:, n:2 * n], J[:, 2 * n:3 * n], J[:, 3 * n:],
                                                    m.lead_lag_incidence, qz_criterium=self.options["qz_criterium"],
                                                    qz_zero_threshold=self.options["qz_zero_threshold"])
