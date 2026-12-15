@@ -123,13 +123,17 @@ pydyn computes on one of two paths. The results are the same up to rounding; the
 Default-path equivalents that are documented here and raise no runtime warning (Jacob, 15 Dec; `docs/METHODS_AUDIT.md`, rows 24, 128, 132).
 In Octave mode each of them is Octave's own routine, bit for bit; on the numpy path they are the same algorithm in another implementation:
 
+- **Octave's own solvers** in Octave mode, bit for bit against Octave 8.4 (`tests/test_krylov.py`, `tests/test_sparse_exact.py`): sparse `A\b` including the
+  singular case (UMFPACK, then the "matrix singular to machine precision" warning and `dmsolve`'s result), `gmres.m` and `bicgstab.m` (every
+  stopping rule, flag and the printout of a one-output call; `pydyn.krylov`, also on the numpy path), `pinv` (economy SVD, Octave's tolerance;
+  `reflapack.pinv`) and Dynare's `lin_solve_robust` (`robust_lin_solve`) built on them.
 - **Sparse `A\b`** of the Newton steps of the stacked perfect-foresight problem (`stack_solve_algo=0`), of `lin_solve`, and of `solve1` on a
   sparse Jacobian: SuperLU (COLAMD) after UMFPACK-style singleton elimination, where Dynare/Octave use UMFPACK. The solutions agree to
   rounding. Octave mode: the Octave solver port (`reflapack.sparse_mldivide`).
 - **Quantile functions** of the statistics package (`norminv`, `gaminv`, `betainv`, `chi2inv`, `wblinv`: prior bounds, HPD intervals,
   quantile tables): scipy's `ppf`, where Octave iterates to the package's tolerances. Octave mode: `pydyn/octave_specfun.py`.
 
-Equivalents that do raise a once-per-run notice: GMRES/BiCGStab in `stack_solve_algo=2/3` and `solve_algo=7/8` (scipy's, not Octave's), and
+Equivalents that do raise a once-per-run notice: the preconditioner factors of `stack_solve_algo=2/3` and `solve_algo=7/8` (`lu` with four outputs and `ilu`: SuperLU / scipy's `spilu`, not UMFPACK / Octave's `__ilu__`; the GMRES and BiCGStab iterations themselves are Octave's, ported statement for statement in `pydyn/krylov.py`), and
 the unseeded `randg`/`rande` draws (numpy's gamma/exponential generator, not Octave's stream).
 
 Size of the differences on the default path, against Octave 8.4 (measured on the objective calls Octave's own newrat run makes,
@@ -947,7 +951,7 @@ not seen while the MEX file runs (`OCTAVE_QUIT` is empty).
 |---|---|---|
 | 0 | `sim1.m` / `sim1_linear.m`: Newton on the stacked Jacobian, sparse LU (`A\b` of Octave bit for bit in Octave mode) | the MEX file |
 | 1, 6 | `sim1_lbj.m`, or the block problem with `block` | as before |
-| 2, 3 | `sim1.m` with `lin_solve.m`: scipy `gmres` (2) / `bicgstab` (3), Dynare's preconditioners (`simul.preconditioner`: `first_iter_lu`, `block_diagonal_lu`, `incomplete_lu`), `simul.iter_tol` (`get_iter_tol`), `simul.iter_maxit`, `simul.gmres_restart`, `simul.iter_solver_error_flag`. A warning is given once per run: scipy's iterations are not Octave's, so the solution agrees with Dynare's to `iter_tol`, not bit for bit | refused (the MEX file calls MATLAB's `ilu`, `gmres`, `bicgstab` through `mexCallMATLAB`; pydyn's in-memory MEX API implements `svd` only, and a callback bridge would need a rebuilt `libpydyn_korder.so`) |
+| 2, 3 | `sim1.m` with `lin_solve.m`: the ports of Octave's `gmres.m` (2) / `bicgstab.m` (3) (`pydyn.krylov`), Dynare's preconditioners (`simul.preconditioner`: `first_iter_lu`, `block_diagonal_lu`, `incomplete_lu`), `simul.iter_tol` (`get_iter_tol`), `simul.iter_maxit`, `simul.gmres_restart`, `simul.iter_solver_error_flag`. A warning is given once per run: the factors of the preconditioners (4-output `lu`, `ilu`) are SuperLU's / scipy's `spilu`, not UMFPACK's / Octave's, so the solution agrees with Dynare's to `iter_tol`, not bit for bit | refused (the MEX file calls MATLAB's `ilu`, `gmres`, `bicgstab` through `mexCallMATLAB`; pydyn's in-memory MEX API implements `svd` only, and a callback bridge would need a rebuilt `libpydyn_korder.so`) |
 | 7 | `solve_stacked_problem.m` and `solve_stacked_linear_problem.m` on pydyn's `dynare_solve` (`solve_algo` 0, 1, 2, 3, 4, 9, 12, 13, 14; 10 is `lmmcp`), with Dynare's errors for unsupported combinations; controlled paths and `linear` / `linear_approximation` | stops in the MEX file as in Dynare |
 | 8, 9, 10 | refused: external ParU / PARDISO libraries; the Newton steps are those of `stack_solve_algo=0`, so rerun with 0 | Dynare's error (`bytecode is not compatible`) |
 | 4, 5 | `Invalid value of stack_solve_algo option!` (as Dynare without bytecode or `block`) | the MEX file |
