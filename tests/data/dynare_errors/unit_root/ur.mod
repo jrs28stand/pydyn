@@ -1,0 +1,16 @@
+var y x;
+varexo e;
+parameters rho;
+rho = 1;
+model;
+x = rho*x(-1) + e;
+y = 0.5*y(+1) + x + 0.1*x(-1)^2;
+end;
+initval; x = 0; y = 0; end;
+shocks; var e; stderr 0.01; end;
+varobs y;
+estimated_params;
+stderr e, inv_gamma_pdf, 0.01, inf;
+stderr y, inv_gamma_pdf, 0.01, inf;
+end;
+estimation(datafile=urdat, order=2, mode_compute=0, mh_replic=0, number_of_particles=100, nograph);

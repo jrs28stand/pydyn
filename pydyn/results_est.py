@@ -465,6 +465,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         v = self.opt(key, None)
         if v is None:
             return np.zeros(0)
+        if isinstance(v, str):                  # a dates first_obs (first_obs = dates('801Y')): one value, not a vector
+            return np.zeros(1)
         v = np.atleast_1d(np.asarray(v, float)).ravel()
         return np.sort(v[~np.isnan(v)])
 
