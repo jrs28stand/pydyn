@@ -12,7 +12,7 @@ problem.
   (:mod:`pydyn.krylov`, bit for bit, stopping rules and flags included).  What is not yet Octave's is the factorisation behind the
   preconditioner: ``lu`` (4 outputs, UMFPACK in Octave) is SuperLU's with COLAMD and ``ilu`` (``simul.incomplete_lu``, the
   ``__ilu__.cc`` of Octave) is scipy's SuperLU-based ``spilu`` (``droptol``, ``thresh``, ``udiag`` are mapped; ``milu`` is not available
-  and ``type`` ``nofill`` is a fill factor of 1), so the iterates agree with Dynare's to the tolerance of the iteration, not to the bit.
+  and ``type`` ``nofill`` is Octave's ILU(0), ported bit for bit; ``crout`` and ``milu`` are refused), so the iterates agree with Dynare's to the tolerance of the iteration, not to the bit.
   The first Newton iteration with ``first_iter_lu`` is a direct solve, as in Dynare.
 """
 from __future__ import annotations
@@ -31,6 +31,11 @@ NOTICE = ("stack_solve_algo={algo} ({name}) is Octave's {name} (ported) but its 
 
 class IterativeSolverError(RuntimeError):
     """The errors of lin_solve.m's ``iter_solver_error_flag``."""
+
+
+def exact_factors(o):
+    """True when the preconditioner of ``o`` is Octave's bit for bit: ``incomplete_lu`` of ``type`` ``nofill`` (:func:`ilu0`)."""
+    return o["simul.preconditioner"] == "incomplete_lu" and (o.get("simul.incomplete_lu") or {}).get("type") == "nofill"
 
 
 def get_iter_tol(o, b):
@@ -97,23 +102,64 @@ def _block_diagonal_lu(A, o, periods):
     return L, U, P, Q
 
 
+def ilu0(A):
+    """``[L, U] = ilu (A, struct ("type", "nofill"))``: Octave 8.4's ``__ilu0__`` (``ilu_0`` of ``__ilu__.cc``, ``milu`` off, the JKI variant),
+    statement for statement: the sparsity pattern of ``A`` is kept, no pivoting, ``udiag`` does not apply.  Returns ``(L, U)`` with ``L``
+    unit lower triangular."""
+    A = sparse.csc_matrix(A, copy=True)
+    A.sort_indices()
+    n = A.shape[1]
+    cidx, ridx, data = A.indptr, A.indices, A.data
+    iw = np.full(n, -1, dtype=np.int64)
+    uptr = np.zeros(n, dtype=np.int64)
+    for k in range(n):
+        j1, j2 = cidx[k], cidx[k + 1]
+        if j1 == j2:
+            raise ValueError("ilu: A has a zero on the diagonal")
+        for j in range(j1, j2):
+            iw[ridx[j]] = j
+        j = j1
+        jrow = ridx[j1]
+        while jrow < k and j < j2:
+            for jj in range(uptr[jrow] + 1, cidx[jrow + 1]):
+                jw = iw[ridx[jj]]
+                if jw != -1:
+                    data[jw] -= data[j] * data[jj]
+            j += 1
+            jrow = ridx[j] if j < len(ridx) else -1      # (Octave reads one past the column; it is not used then)
+        uptr[k] = j
+        for jj in range(uptr[k] + 1, cidx[k + 1]):
+            data[jj] /= data[uptr[k]]
+        if k != jrow:
+            raise ValueError("ilu: A has a zero on the diagonal")
+        if data[j] == 0:
+            raise ValueError("ilu: encountered a pivot equal to 0")
+        for i in range(j1, j2):
+            iw[ridx[i]] = -1
+    L = sparse.identity(n, format="csc") + sparse.tril(A, -1, format="csc")
+    U = sparse.triu(A, format="csc")
+    return L.tocsc(), U.tocsc()
+
+
 def _ilu(A, opts):
-    """``[L, U, P] = ilu (A, options_.simul.incomplete_lu)`` with scipy's ``spilu``."""
+    """``[L, U, P] = ilu (A, opts)``: ``type`` ``nofill`` is Octave's ILU(0) (:func:`ilu0`, bit for bit, ``P = I``); ``ilutp`` is scipy's
+    SuperLU-based ``spilu`` (``droptol``, ``thresh``, ``udiag`` mapped; category 2: the same family of algorithm, not Octave's code);
+    ``crout`` and ``milu`` are refused."""
     opts = dict(opts or {})
     typ = opts.get("type", "ilutp")
     droptol = float(opts.get("droptol", 0.0))
     thresh = float(opts.get("thresh", 1.0))
     A = sparse.csc_matrix(A)
-    if typ == "nofill":
-        fill, thresh = 1.0, 0.0
-        droptol = 0.0
-    else:
-        fill = 100.0
-        if typ == "crout":
-            thresh = 0.0
     if opts.get("milu", "off") not in ("off", False, 0, None):
-        raise NotImplementedError("simul.incomplete_lu.milu is not available in pydyn (scipy's spilu has no modified ILU)")
-    f = spla.spilu(A, drop_tol=droptol, fill_factor=fill, permc_spec="NATURAL", diag_pivot_thresh=thresh)
+        raise NotImplementedError("ilu: the modified incomplete LU (milu) is not supported in pydyn; use milu='off'")
+    if typ == "crout":
+        raise NotImplementedError("ilu: type 'crout' is not supported in pydyn; use 'ilutp' or 'nofill'")
+    if typ == "nofill":
+        L, U = ilu0(A)
+        return L, U, sparse.identity(A.shape[0], format="csc")
+    if typ != "ilutp":
+        raise ValueError("ilu: invalid TYPE specified")
+    f = spla.spilu(A, drop_tol=droptol, fill_factor=100.0, permc_spec="NATURAL", diag_pivot_thresh=thresh)
     L = f.L.tocsc()
     U = f.U.tocsc()
     if opts.get("udiag", False):
@@ -168,9 +214,10 @@ def newton_inner_solve(A, b, algo, ilu_opts=None, model=None):
     the ports of Octave's (:mod:`pydyn.krylov`); called with one output they print their convergence message, as in Octave, and a
     result that did not converge is used as it is."""
     name = "GMRES" if algo == 7 else "BiCGStab"
-    from .dynare_bugs import warn_outer
-    from .options import UnsupportedOptionWarning
-    warn_outer(NOTICE_STEADY.format(algo=algo, name=name), UnsupportedOptionWarning, stacklevel=3)     # once per run
+    if (ilu_opts if ilu_opts is not None else STEADY_ILU).get("type") != "nofill":
+        from .dynare_bugs import warn_outer
+        from .options import UnsupportedOptionWarning
+        warn_outer(NOTICE_STEADY.format(algo=algo, name=name), UnsupportedOptionWarning, stacklevel=3)     # once per run
     A = sparse.csc_matrix(A)
     b = np.asarray(b, float)
     L, U, P = _ilu(A, ilu_opts if ilu_opts is not None else STEADY_ILU)
@@ -178,6 +225,9 @@ def newton_inner_solve(A, b, algo, ilu_opts=None, model=None):
     y, _ = krylov(2 if algo == 7 else 3, A, b, M1, M2, None, None, None, nargout=1)
     return y
 
+
+#: ``options_.simul.incomplete_lu`` (default_option_values.m)
+SIMUL_ILU = {"type": "ilutp", "droptol": 1e-12, "udiag": True}
 
 #: ``options_.steady.incomplete_lu`` (default_option_values.m)
 STEADY_ILU = {"type": "ilutp", "droptol": 1e-10, "udiag": True}
@@ -194,7 +244,7 @@ def lin_solve(A, b, o, first_iter_lu=None, force_lu=False, periods=None, model=N
         x = _lu_solve(A, b)
     elif algo in (2, 3):
         name = "GMRES" if algo == 2 else "BiCGStab"
-        if model is not None:
+        if model is not None and not exact_factors(o):
             from . import options as _opt
             _opt.warn_once(model, NOTICE.format(algo=algo, name=name), stacklevel=6)
         A = sparse.csc_matrix(A)
@@ -207,7 +257,7 @@ def lin_solve(A, b, o, first_iter_lu=None, force_lu=False, periods=None, model=N
         elif pre == "block_diagonal_lu":
             L, U, P, Q = _block_diagonal_lu(A, o, periods)
         elif pre == "incomplete_lu":
-            L, U, P = _ilu(A, o.get("simul.incomplete_lu"))
+            L, U, P = _ilu(A, {**SIMUL_ILU, **(o.get("simul.incomplete_lu") or {})})
             Q = sparse.identity(A.shape[0], format="csc")
         else:
             raise ValueError(f"unknown simul.preconditioner '{pre}'")

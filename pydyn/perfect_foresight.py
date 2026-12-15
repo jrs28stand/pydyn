@@ -1959,7 +1959,7 @@ class _Sim:
                 raise ValueError("perfect_foresight_controlled_paths or shock_paths+exogenize is not available with the block option")
             if (algo in _bd.SUPPORTED or algo == 7) and self.mcp is None and not o["lmmcp.status"]:
                 self.solver = "block decomposed (stack_solve_algo=%d)" % algo
-                if algo in (2, 3):
+                if algo in (2, 3) and not _iter.exact_factors(o):
                     _opt.warn_once(m, _iter.NOTICE.format(algo=algo, name="GMRES" if algo == 2 else "BiCGStab"), stacklevel=5)
                 try:
                     return self._block_decomposed(endo, exo, ss, periods, algo)

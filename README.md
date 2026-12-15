@@ -133,6 +133,8 @@ In Octave mode each of them is Octave's own routine, bit for bit; on the numpy p
 - **Quantile functions** of the statistics package (`norminv`, `gaminv`, `betainv`, `chi2inv`, `wblinv`: prior bounds, HPD intervals,
   quantile tables): scipy's `ppf`, where Octave iterates to the package's tolerances. Octave mode: `pydyn/octave_specfun.py`.
 
+Category 2 (Jacob, 15 Dec), once-per-run notice: the full `lu` preconditioner of `stack_solve_algo=2/3` is SuperLU's (COLAMD) factorisation where Octave's is UMFPACK's (the same factorisation, different pivot/ordering code), and `ilu` with `type='ilutp'` (the default, also for `options_.steady.incomplete_lu`) is scipy's `spilu` (same algorithm family, no exact port). `ilu` with `type='nofill'` is Octave's ILU(0), bit for bit (`iter_solve.ilu0`), and raises no notice; `type='crout'` and `milu` are refused ("not supported, use 'ilutp' or 'nofill'").
+
 Equivalents that do raise a once-per-run notice: the preconditioner factors of `stack_solve_algo=2/3` and `solve_algo=7/8` (`lu` with four outputs and `ilu`: SuperLU / scipy's `spilu`, not UMFPACK / Octave's `__ilu__`; the GMRES and BiCGStab iterations themselves are Octave's, ported statement for statement in `pydyn/krylov.py`), and
 the unseeded `randg`/`rande` draws (numpy's gamma/exponential generator, not Octave's stream).
 

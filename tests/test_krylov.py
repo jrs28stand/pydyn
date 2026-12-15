@@ -102,3 +102,48 @@ _PO = loadmat(os.path.join(PD, "octave.mat"))
 def test_pinv_against_octave(name):
     """``reflapack.pinv`` (economy SVD, Octave's tolerance, ``Vr * inv (D) * Ur'``) is Octave's ``pinv`` bit for bit."""
     assert _same(rl.pinv(_PA[name]), _PO[name]) and rl.pinv(_PA[name]).shape == _PO[name].shape
+
+
+# ------------------------------------------------------------------------------------------------- ilu nofill
+ID = os.path.join(os.path.dirname(__file__), "data", "ilu0")
+
+
+@pytest.mark.parametrize("name", ["a1", "a2", "a3", "tri", "dense", "stack"])
+def test_ilu0_is_octaves_nofill(name):
+    """``iter_solve.ilu0`` = ``[L, U] = ilu (A, struct ("type", "nofill"))`` (``__ilu0__``) bit for bit."""
+    from pydyn.iter_solve import ilu0
+    A = loadmat(os.path.join(ID, "cases.mat"))[name]
+    ref = loadmat(os.path.join(ID, "octave.mat"))
+    L, U = ilu0(A)
+    for M, R in ((L, ref[name + "_L"]), (U, ref[name + "_U"])):
+        assert np.array_equal(M.toarray().view(np.uint64), R.toarray().view(np.uint64))
+
+
+def test_crout_and_milu_are_refused():
+    from scipy import sparse
+    from pydyn.iter_solve import _ilu
+    A = sparse.identity(3, format="csc")
+    with pytest.raises(NotImplementedError, match="use 'ilutp' or 'nofill'"):
+        _ilu(A, {"type": "crout"})
+    with pytest.raises(NotImplementedError, match="milu"):
+        _ilu(A, {"type": "ilutp", "milu": "row"})
+    L, U, P = _ilu(A, {"type": "nofill"})
+    assert (L - A).nnz == 0 and (P - A).nnz == 0
+
+
+@pytest.mark.parametrize("algo", [2, 3])
+def test_lin_solve_with_nofill_ilu(algo):
+    """``lin_solve`` (``stack_solve_algo`` 2/3) with ``incomplete_lu`` of type ``nofill``: Octave's ILU(0) factors, the ported Krylov solver."""
+    import importlib
+    from scipy import sparse
+    from pydyn import iter_solve
+    PF = importlib.import_module("pydyn.perfect_foresight")
+    rng = np.random.default_rng(2)
+    A = (sparse.random(60, 60, density=0.08, random_state=rng, format="csc") + 4 * sparse.identity(60, format="csc")).tocsc()
+    b = rng.standard_normal(60)
+    o = dict(PF._DEFAULTS)
+    o.update({"stack_solve_algo": algo, "simul.preconditioner": "incomplete_lu", "simul.incomplete_lu": {"type": "nofill"},
+              "dynatol.f": 1e-9})
+    assert iter_solve.exact_factors(o)
+    x, _ = iter_solve.lin_solve(A, b, o, None, False, periods=3)
+    assert np.linalg.norm(A @ x - b) <= 1e-6 * np.linalg.norm(b) * 10

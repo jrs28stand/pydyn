@@ -231,3 +231,4 @@ def test_check_jacobian_singularity_warnings_per_value(tmp_path, capsys):
     capsys.readouterr()
     solve(m, periods=40, check_jacobian_singularity=True)
     assert "The Jacobian of the dynamic model has full rank." in capsys.readouterr().out
+
