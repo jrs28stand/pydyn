@@ -341,8 +341,12 @@ class PriorMixin:
             sol, cal = _solve_at(est, x)
         except (SteadyStateError, BlanchardKahnError, ArithmeticError, ValueError, np.linalg.LinAlgError) as exc:
             info = self._prior_info_code(est, x, exc)
+            from .dynare_errors import get_error_message, info_from_exception
+            vec = info_from_exception(exc)
+            vec = (info,) + tuple(vec[1:]) if vec is not None else (info,)
             print("\n")
-            print(f"Cannot solve the model on the prior mode (info = {info}, {exc})")
+            # cli/prior.m: fprintf('Cannot solve the model on the prior mode (info = %d, %s)\n', info(1), get_error_message(info))
+            print(f"Cannot solve the model on the prior mode (info = {info}, {get_error_message(vec, self._error_options())})")
             print("\n")
             # prior.m sets options_.order = 1 for the command and restores it at the end, but returns here first (Dynare bug
             # prior-order-not-restored, JDyn's id): the later statements see order 1. pydyn never changes options_.order.

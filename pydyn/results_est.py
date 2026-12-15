@@ -17,6 +17,8 @@ import numpy as np
 
 from . import matlab as _ml
 from .dynare_bugs import dynare_bug
+from .perturbation import BlanchardKahnError as _BlanchardKahnError
+from .steady import SteadyStateError as _SteadyStateError
 from .matlab import Cell, MatlabError, Struct, Tainted, Unsupported, farr, _F
 from .results_post import PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMixin, ModeCheckMixin, FileOutputMixin, EstimationChecksMixin
 
@@ -225,6 +227,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 res = smooth(m, smoother_redux=bool(self.opt_flag("smoother_redux")), **({} if occ is None else {"occbin": occ}))
+        except (_BlanchardKahnError, _SteadyStateError) as exc:      # DsgeSmoother.m: print_info(info, options_.noprint)
+            raise self._info_error("calib_smoother", exc) from None
         except (SmootherError, NotImplementedError) as exc:
             raise R.ResultsError(f"calib_smoother: {exc}", matlab_message=getattr(exc, "matlab_message", None)) from None
         # with an estimated_params block Dynare smooths at its initial values (dynare_estimation_init)
@@ -260,6 +264,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 res = smooth(m, smoother_redux=bool(self.opt_flag("smoother_redux")), **({} if occ is None else {"occbin": occ}))
+        except (_BlanchardKahnError, _SteadyStateError) as exc:      # DsgeSmoother.m: print_info(info, options_.noprint)
+            raise self._info_error("estimation", exc) from None
         except (SmootherError, NotImplementedError) as exc:
             raise R.ResultsError(f"estimation: smoother: {exc}", matlab_message=getattr(exc, "matlab_message", None)) from None
         m.params[:] = np.asarray(res.params, float)
@@ -815,6 +821,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                         res = smooth(m, estimation=est, theta=theta, smoother_redux=bool(self.opt_flag("smoother_redux")),
                                      **self._dsge_var_smoother_sample(est),
                                      **({"occbin": est.occbin_options} if getattr(m, "occbin_constraints", None) else {}))
+                except (_BlanchardKahnError, _SteadyStateError) as exc:      # DsgeSmoother.m: print_info(info, options_.noprint)
+                    raise self._info_error("estimation", exc) from None
                 except (SmootherError, NotImplementedError) as exc:
                     raise R.ResultsError(f"estimation: smoother: {exc}", matlab_message=getattr(exc, "matlab_message", None)) from None
                 self._store_smoother_results(res, bool(self.opt_flag("filtered_vars")) or bool(self.opt("filter_step_ahead")))
@@ -1652,6 +1660,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 return smooth(self.model, **kw)
+        except (_BlanchardKahnError, _SteadyStateError) as exc:      # DsgeSmoother.m: print_info(info, options_.noprint)
+            raise self._info_error(kind, exc) from None
         except (SmootherError, NotImplementedError) as exc:
             raise R.ResultsError(f"{kind}: {exc}") from None
 

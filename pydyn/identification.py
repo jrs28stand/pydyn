@@ -1149,7 +1149,10 @@ class Identification:
                                                numerical=numerical,
                                                kron=self.opts["analytic_derivation_mode"] == 1)
             except (SteadyStateError, BlanchardKahnError) as exc:
-                raise IdentificationStop(str(exc)) from None
+                from .dynare_errors import info_from_exception
+                stop = IdentificationStop(str(exc))
+                stop.info = info_from_exception(exc)          # Dynare's info, for get_error_message
+                raise stop from None
             except ParamsDerivsError as exc:
                 raise NotImplementedError(f"identification: {exc}") from None
         finally:
@@ -1703,7 +1706,14 @@ class Identification:
         try:
             res = self.analysis(theta, init=True)
         except IdentificationStop as exc:
-            messages.append(f"The model does not solve for {label}: {exc}")
+            # identification.run (line 492): 'The model does not solve for %s (info = %d: %s)' with get_error_message's text
+            info = getattr(exc, "info", None)
+            if info:
+                from .dynare_errors import get_error_message
+                messages.append(f"The model does not solve for {label} (info = {int(info[0])}: "
+                                f"{get_error_message(info, None, list(self.model.param_names))})")
+            else:
+                messages.append(f"The model does not solve for {label}: {exc}")
             if self.prior_exist and self.est.prior.is_bayesian:
                 self.tittxt = "Random_prior_params"
                 for _ in range(50):

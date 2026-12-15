@@ -83,6 +83,7 @@ def test_initial_estimation_checks_stop_with_dynares_message(tmp_path):
                "the model doesn't have a steady state, there are an infinity of steady states, or the guess values are too far "
                "from the solution"),                                                    # steady.m: print_info
     ("o.mod", "Blanchard & Kahn conditions are not satisfied: indeterminacy."),            # osr/run.m: print_info at the start
+    ("calib_bk.mod", "Blanchard & Kahn conditions are not satisfied: indeterminacy."),     # DsgeSmoother.m: print_info
     (None, None),
 ])
 def test_commands_stop_with_dynares_messages(tmp_path, mod, msg):
@@ -144,3 +145,17 @@ def test_nonlinear_filter_unit_root_stops(tmp_path):
             pydyn.dynare(tmp_path / "ur.mod")
     assert e.value.matlab_message == ("Your model has at least one unit root and you are using a nonlinear filter. Please set "
                                       "nonlinear_filter_initialization=3.")
+
+
+def test_prior_moments_message(tmp_path, capsys):
+    """cli/prior.m: 'Cannot solve the model on the prior mode (info = %d, %s)' with get_error_message's text (Octave 8.4)."""
+    import shutil
+    import warnings
+    import pydyn
+    for f in (DATA / "cmds").iterdir():
+        shutil.copy(f, tmp_path)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        pydyn.dynare(tmp_path / "prior_bk.mod")
+    assert ("Cannot solve the model on the prior mode (info = 4, Blanchard & Kahn conditions are not satisfied: indeterminacy.)"
+            in capsys.readouterr().out)
