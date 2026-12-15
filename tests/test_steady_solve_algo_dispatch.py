@@ -97,3 +97,42 @@ def test_unsupported_fsolve_options_are_refused(tmp_path, spy):
         _run(tmp_path, 0, ", fsolve_options=('Updating','on')")
     with pytest.raises(pydyn.results.ResultsError, match="'foo' is not supported"):
         _run(tmp_path, 0, ", fsolve_options=('foo',1)")
+
+
+# ---------------------------------------------------------------------------------------------------- 5, 6, 7, 8, 10, 11
+def test_solve_algo_5_is_dynares_error(tmp_path, spy):
+    with pytest.raises(pydyn.results.ResultsError, match=r"DYNARE_SOLVE: option solve_algo must be one of \[0:4,6:14\]"):
+        _run(tmp_path, 5)
+    assert spy["own"] == 0
+
+
+@pytest.mark.parametrize("algo", [7, 8, 11])
+def test_unavailable_solve_algos_are_refused_not_replaced(tmp_path, spy, algo):
+    with pytest.raises(pydyn.results.ResultsError, match=f"solve_algo={algo}"):
+        _run(tmp_path, algo)
+    assert spy["own"] == 0
+
+
+def test_solve_algo_6_is_newton_solve(tmp_path, spy):
+    """newton_solve.m: Newton steps with fjac\\fvec; from c=0.1, k=1 it takes the full steps."""
+    r = _run(tmp_path, 6)
+    assert spy["own"] == 0 and spy["algos"] == [6]
+    np.testing.assert_allclose(np.asarray(r.oo_["steady_state"]).ravel()[:2], OCTAVE_SS, rtol=1e-8)
+    # the algorithm itself, step for step (Octave 8.4 run of newton_solve.m's loop on the same system: x_1 = x_0 - J\\f)
+    fun = lambda y: (np.array([y[0] + y[1] - 0.5 * y[1] ** 0.5 - 0.98 * y[1], y[0] - 2.0]),
+                     np.array([[1.0, 1 - 0.25 * y[1] ** -0.5 - 0.98], [1.0, 0.0]]))
+    x, err, code = S._newton_solve(fun, np.array([1.0, 4.0]), 1e-10, 50)
+    assert not err and code == 1 and abs(x[0] - 2.0) < 1e-9
+    assert S._newton_solve(fun, x, 1e-6, 5)[2] == -1                  # the guess is a solution
+    assert S._newton_solve(lambda y: (np.array([y[0] ** 2 + 1.0]), np.array([[2 * y[0]]])), np.array([0.5]), 1e-8, 4)[1:] == (True, 2)
+
+
+def test_solve_algo_10_runs_lmmcp_with_infinite_bounds_without_complementarity_tags(tmp_path, spy, monkeypatch):
+    import importlib
+    PF = importlib.import_module("pydyn.perfect_foresight")
+    seen = []
+    orig = PF.lmmcp
+    monkeypatch.setattr(PF, "lmmcp", lambda fun, y0, lb, ub, **k: (seen.append((lb.copy(), ub.copy())), orig(fun, y0, lb, ub, **k))[1])
+    r = _run(tmp_path, 10)
+    assert spy["own"] == 0 and np.all(np.isinf(seen[0][0])) and np.all(np.isinf(seen[0][1]))
+    np.testing.assert_allclose(np.asarray(r.oo_["steady_state"]).ravel()[:2], OCTAVE_SS, rtol=1e-6)

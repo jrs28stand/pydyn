@@ -112,15 +112,14 @@ def test_solve_algo_runs_dynare_trust_region(tmp_path):
 
 
 def test_other_solve_algo_values(tmp_path):
-    """solve_algo values pydyn has not ported: its own search, silently when Newton's method from the
-    same guess reaches the same root, with a warning otherwise.  (solve_algo=2 was ported in pass rf5: it runs Dynare's
+    """solve_algo=2 and 10 (see tests/test_steady_solve_algo_dispatch.py for the rest).  (solve_algo=2 was ported in pass rf5: it runs Dynare's
     solve1.m and stops where Dynare does, k = 28.348417798, with the residual of 1.9e-8 that Dynare accepts.)"""
     m = build(tmp_path, RBC % "initval; k = 20; c = 1.5; y = 2.5; end;\nsteady(solve_algo=2);")
     with pytest.warns(UserWarning, match="steady state accepted with max"):
         ys, _ = pydyn.steady_state(m)
     np.testing.assert_allclose(ys[2], 28.348417798467448, rtol=1e-10)
-    with pytest.warns(UserWarning, match="complementarity"):
-        pydyn.steady_state(m, solve_algo=10)
+    ys10, _ = pydyn.steady_state(m, solve_algo=10)          # lmmcp with infinite bounds (no complementarity conditions), no warning
+    np.testing.assert_allclose(ys10[2], 28.348417798467448, rtol=1e-4)
 
 
 def test_maxit_is_honoured(tmp_path):
