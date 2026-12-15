@@ -822,6 +822,19 @@ symmetric); the corrected conditional welfare equals the discounted second-order
 given initial state to round-off (`tests/test_wyu_kron.py`). `replicate_dynare_bugs=True` keeps Dynare's products. The warning
 fires when the model has several shocks and several predetermined variables.
 
+<a id="dynare-bug-planner-objective-det-shocks-empty-exo-simul"></a>
+#### Initial shock of the planner objective with deterministic shocks (`planner-objective-det-shocks-empty-exo-simul`)
+
+When the model has deterministic shocks (`shocks; var e; periods 1; values ...;`), `evaluate_planner_objective.m`'s
+`get_initial_state` first tests `all(oo_.exo_simul(1,:)==0)` (to warn that simulated values are ignored) and only then builds the
+first-period shock from `M_.det_shocks`. `oo_.exo_simul` is empty until some `stoch_simul` has run (afterwards it is a zero array), so
+`osr` with a `planner_objective`, whose objective calls `evaluate_planner_objective` at every evaluation, stops in Octave with
+"oo_(1,_): out of bound 0 (dimensions are 0x0)" when no `stoch_simul` precedes it (checked with Octave 8.4). pydyn goes on with
+the deterministic shocks of period 1, which is exactly what the rest of `get_initial_state` computes (the exogenous steady state with
+the shocks of period 1 written over it; other periods ignored with Dynare's message), and what Dynare gives when `oo_.exo_simul` is
+non-empty. `replicate_dynare_bugs=True` stops at the `osr` statement with Dynare's message. A later `evaluate_planner_objective`
+statement is not affected (the `stoch_simul` that `osr` ends with has filled `oo_.exo_simul`).
+
 <a id="dynare-bug-osr-initial-check-vector-info"></a>
 #### OSR's check of the initial values (`osr-initial-check-vector-info`)
 
