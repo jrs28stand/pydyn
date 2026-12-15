@@ -573,36 +573,122 @@ def _qp_main(x, H, q, Aeq, beq, Ain, bin_, maxit, rtol):
     return x, lam, info, it
 
 
-def _glpk_feasible_start(Ain, bin_, x0, rtol):
-    """The phase-1 linear program of ``qp.m`` (``glpk``): minimise the sum of slacks s.t. ``Ain*x + s >= bin, s >= 0``.  For
-    the box constraints of Dynare (every row ``+x_i >= lo_i`` or ``-x_i >= -hi_i``) GLPK's simplex ends at the point of the box
-    nearest to the origin, ``min (max (0, lo), hi)`` (checked against ``glpk`` on 300 random boxes: identical in every
-    coordinate), so that is returned; GLPK itself is not available.  Other rows: scipy's HiGHS vertex (which need not be GLPK's;
-    the QP solution does not depend on the start, only its last digits may)."""
-    n_in, n = Ain.shape
-    boxed = bool(np.all(np.sum(Ain != 0, axis=1) == 1) and np.all(np.abs(Ain[Ain != 0]) == 1))
-    if boxed:
-        lo = np.full(n, -np.inf)
-        hi = np.full(n, np.inf)
-        for i in range(n_in):
-            j = int(np.flatnonzero(Ain[i])[0])
-            if Ain[i, j] > 0:
-                lo[j] = max(lo[j], bin_[i])
-            else:
-                hi[j] = min(hi[j], -bin_[i])
-        if np.any(lo > hi):
-            return None
-        return np.minimum(np.maximum(0.0, lo), hi)
-    from scipy.optimize import linprog
-    c = np.concatenate([np.zeros(n), np.ones(n_in)])
-    A_ub = -np.hstack([Ain, np.eye(n_in)])
-    res = linprog(c, A_ub=A_ub, b_ub=-bin_, bounds=[(None, None)] * n + [(0, None)] * n_in, method="highs")
-    if res.status != 0:
+_GLPK = None
+
+
+def _libglpk():
+    global _GLPK
+    if _GLPK is None:
+        import ctypes
+        import ctypes.util
+        try:
+            lib = ctypes.CDLL(ctypes.util.find_library("glpk") or "libglpk.so.40")
+            lib.glp_create_prob  # noqa: B018
+            _GLPK = lib
+        except (OSError, AttributeError):
+            _GLPK = False
+    return _GLPK
+
+
+def glpk_lp(c, A, b, lb):
+    """Octave 8.4's ``[xopt, fmin, errnum] = glpk (c, A, b, lb, [], repmat ("L", rows (A), 1))`` for a dense ``A`` (the call of ``qp.m``'s
+    phase 1: minimise ``c'x`` s.t. ``A x >= b``, ``x >= lb`` (``-Inf``: free)), with the parameters ``glpk.m`` / ``__glpk__.cc`` use by
+    default, through the system's ``libglpk``: ``msglev`` 1, the presolver on (so no scaling and no advanced basis), the primal simplex
+    (``dual`` 1), steepest-edge pricing (34), Harris' ratio test (34), tolerances 1e-7 / 1e-7 / 1e-10, and the non-zeros of the dense
+    matrix loaded row by row, as ``__glpk__`` loads them.  Returns ``None`` if the library is missing."""
+    import ctypes
+    lib = _libglpk()
+    if not lib:
         return None
-    P = res.x
-    if np.all(np.abs(P[n:]) < rtol * (1 + np.linalg.norm(bin_))):
-        return P[:n]
-    return None
+    c = np.asarray(c, float).ravel()
+    A = np.asarray(A, float)
+    b = np.asarray(b, float).ravel()
+    m, n = A.shape
+    P, I, D = ctypes.c_void_p, ctypes.c_int, ctypes.c_double
+    lib.glp_create_prob.restype = P
+    for f, a in (("glp_set_obj_dir", [P, I]), ("glp_add_cols", [P, I]), ("glp_add_rows", [P, I]),
+                 ("glp_set_col_bnds", [P, I, I, D, D]), ("glp_set_obj_coef", [P, I, D]), ("glp_set_row_bnds", [P, I, I, D, D]),
+                 ("glp_load_matrix", [P, I, P, P, P]), ("glp_init_smcp", [P]), ("glp_simplex", [P, P]),
+                 ("glp_get_status", [P]), ("glp_get_obj_val", [P]), ("glp_get_col_prim", [P, I]), ("glp_delete_prob", [P])):
+        getattr(lib, f).argtypes = a
+    lib.glp_get_obj_val.restype = D
+    lib.glp_get_col_prim.restype = D
+    lp = lib.glp_create_prob()
+    try:
+        lib.glp_set_obj_dir(lp, 1)                                   # GLP_MIN
+        lib.glp_add_cols(lp, n)
+        for j in range(n):
+            if np.isinf(lb[j]):
+                lib.glp_set_col_bnds(lp, j + 1, 1, lb[j], np.inf)    # GLP_FR
+            else:
+                lib.glp_set_col_bnds(lp, j + 1, 2, lb[j], np.inf)    # GLP_LO
+            lib.glp_set_obj_coef(lp, j + 1, c[j])
+        lib.glp_add_rows(lp, m)
+        for i in range(m):
+            lib.glp_set_row_bnds(lp, i + 1, 2, b[i], b[i])           # GLP_LO ("L")
+        ri, ci = np.nonzero(A)                                       # row-major: __glpk__'s loop over i, then j
+        nz = ri.size
+        ia = np.concatenate([[0], ri + 1]).astype(np.int32)
+        ja = np.concatenate([[0], ci + 1]).astype(np.int32)
+        ar = np.concatenate([[0.0], A[ri, ci]])
+        lib.glp_load_matrix(lp, nz, ia.ctypes.data, ja.ctypes.data, ar.ctypes.data)
+        buf = (ctypes.c_char * 512)()                                # glp_smcp (the fields up to ``presolve`` are set as __glpk__ does)
+        lib.glp_init_smcp(ctypes.addressof(buf))
+        ints = (ctypes.c_int * 128).from_buffer(buf)
+        dbl = (ctypes.c_double * 64).from_buffer(buf)
+        ints[0], ints[1], ints[2], ints[3] = 1, 1, 34, 34            # msg_lev, meth (GLP_PRIMAL), pricing, r_test
+        dbl[2], dbl[3], dbl[4] = 1e-7, 1e-7, 1e-10                   # tol_bnd, tol_dj, tol_piv
+        dbl[5], dbl[6] = -1.7976931348623157e308, 1.7976931348623157e308   # obj_ll, obj_ul
+        ints[14], ints[15], ints[16], ints[17] = 2147483647, 2147483647, 200, 0   # it_lim, tm_lim, out_frq, out_dly
+        ints[18] = 1                                                 # presolve
+        err = lib.glp_simplex(lp, ctypes.addressof(buf))
+        x = np.array([lib.glp_get_col_prim(lp, j + 1) for j in range(n)])
+        fmin = lib.glp_get_obj_val(lp)
+    finally:
+        lib.glp_delete_prob(lp)
+    return x, fmin, err
+
+
+def _glpk_feasible_start(Ain, bin_, x0, rtol):
+    """The phase-1 linear program of ``qp.m`` (n_eq = 0): ``[P, FMIN, status] = glpk (ctmp, [Ain, eye(n_in)], bin, lb, [], "L...")`` with
+    ``ctmp = [0; 1]``, ``lb = [-Inf; 0]``, then ``qp.m``'s tests, through the system's ``libglpk`` with Octave's parameters
+    (:func:`glpk_lp`: the same simplex, so the same vertex).  Returns the starting point, or ``None`` for ``info = 6`` (infeasible).
+    Without the library: for box rows (every row ``+x_i >= lo_i`` or ``-x_i >= -hi_i``) the presolver's result (verified against
+    Octave's ``glpk`` on 400 random LPs): both bounds, the point of [lo, hi] nearest the origin; one bound only, that bound; none, 0;
+    other rows are refused (no substitute solver is used)."""
+    n_in, n = Ain.shape
+    r = glpk_lp(np.concatenate([np.zeros(n), np.ones(n_in)]), np.hstack([Ain, np.eye(n_in)]), bin_,
+                np.concatenate([np.full(n, -np.inf), np.zeros(n_in)]))
+    if r is not None:
+        P, fmin, status = r
+        if status != 0:
+            return None
+        tol = rtol * (1 + math.sqrt(_dot(bin_, bin_)))
+        if np.all(np.abs(P[n + 1:]) < tol) and (P[n] < tol or P[n] == fmin):
+            return P[:n]
+        return None
+    boxed = bool(np.all(np.sum(Ain != 0, axis=1) == 1) and np.all(np.abs(Ain[Ain != 0]) == 1))
+    if not boxed:
+        raise NotImplementedError("qp: an infeasible start with general inequality rows needs libglpk (phase 1 of qp.m), which is not available")
+    lo = np.full(n, -np.inf)
+    hi = np.full(n, np.inf)
+    for i in range(n_in):
+        j = int(np.flatnonzero(Ain[i])[0])
+        if Ain[i, j] > 0:
+            lo[j] = max(lo[j], bin_[i])
+        else:
+            hi[j] = min(hi[j], -bin_[i])
+    if np.any(lo > hi):
+        return None
+    out = np.zeros(n)
+    for j in range(n):
+        if np.isfinite(lo[j]) and np.isfinite(hi[j]):
+            out[j] = min(max(0.0, lo[j]), hi[j])
+        elif np.isfinite(lo[j]):
+            out[j] = lo[j]
+        elif np.isfinite(hi[j]):
+            out[j] = hi[j]
+    return out
 
 
 def qp(x0, H, q, A=None, b=None, Ain=None, bin_=None, maxit=200, tol=math.sqrt(_EPS)):
@@ -743,7 +829,7 @@ def sqp(x0, obj_fcn, obj_grd, ce_fcn=None, ce_grd=None, ci_fcn=None, ci_grd=None
         else:
             theta = 1.0
         Bd = _mv(B, delx)
-        r = theta * y + (1 - theta) * Bd
+        r = theta * y + _mv((1 - theta) * B, delx)         # (1-theta)*B*delx evaluates left to right: ((1-theta)*B)*delx
         d2 = _dot(delx, r)
         if d1 == 0 or d2 == 0:
             info = 102
