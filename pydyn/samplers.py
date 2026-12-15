@@ -1182,6 +1182,8 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
     init_states = [r.get_state() for r in chain_rand] if all(hasattr(r, "get_state") for r in chain_rand) else None
     # jscale (set_prior.m, dynare_estimation_init.m) and scale_file
     js, base = est.jscale(jscale)
+    if getattr(mode, "scale", None) is not None and jscale is None:
+        js, base = np.full(est.n, float(mode.scale)), float(mode.scale)     # mode_compute=6: options_.mh_jscale = Scale
     if method in (RWMH, TARB) and _has_key(spec, "scale_file"):
         sc = _scale_file(dict(_pairs(spec))["scale_file"], est)
         js, base = np.full(est.n, sc), sc

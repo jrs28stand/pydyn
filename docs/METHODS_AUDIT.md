@@ -177,7 +177,7 @@ Dynare: `dynare_minimize_objective.m`. pydyn: `Estimation.mode` (`estimation.py`
 | 81 | `3` | Octave `fminunc` | `pydyn/fminunc.py` (test) | EXACT | 1 | `optimizers/fs2000_3` | none |
 | 82 | `4` | `csminwel1.m` | `estimation.csminwel` port (test) | EXACT | 1 | many | none |
 | 83 | `5` (default) | `newrat.m` | `pydyn/newrat.py` (test) | EXACT | 1 | `tests/test_newrat*.py` | none |
-| 84 | `6` | `gmhmaxlik` (Monte-Carlo) | `NotImplementedError` (code) | REFUSED | 3 | `optimizers/fs2000_6`=dynare-failed | none (see Q7) NOT DECIDED (left as is). |
+| 84 | `6` | `gmhmaxlik` (Monte-Carlo) | `pydyn/gmhmaxlik.py`, a statement-by-statement port of `gmhmaxlik.m` and `gmhmaxlik_core.m` on Octave's `rand`/`randn` stream (`Estimation.mode`, step 6; `Results` saves `<fname>_optimal_mh_scale_parameter.mat`, sets `options_.mh_jscale`; the sampler of the same run takes the scale; `scale_file` reads it) (test) | EXACT | 1 | `tests/test_mc6.py`: 18 calls of Dynare's `gmhmaxlik` on a synthetic objective and 7 short variants of `fs2000_6` (`tests/data/mc6/`), each with its own Octave 8.4 run: mode, covariance, `log_density`, scale and number of evaluations bit for bit; Dynare's `optimizers/fs2000_6` stays `dynare-failed` (timeout in the Octave reference run) | Done on `ports-fzero-mc6-tarb`. `UseParallel` refused (gmhmaxlik does not know it). |
 | 85 | `7` | Octave `fminsearch` | `pydyn/fminsearch.py` (test) | EXACT | 1 | `optimizers/fs2000_7` | none |
 | 86 | `8` | `simplex_optimization_routine.m` | `pydyn/simplex.py` (test) | EXACT | 1 | | none |
 | 87 | `9` | `cmaes.m` | `pydyn/cmaes.py` (reference-BLAS order, reference dsyev) (test) | EXACT | 1 | `optimizers/fs2000_9` | none |
@@ -395,7 +395,7 @@ Each entry gives the row, what happens, the fix and its size (S under a day, M o
    as category 2, with a warning when no recording is replayed?
 6. **`analytic_derivation_mode=-2` and models outside the analytic-Hessian port (row 98).** Keep the warned numerical
    derivative of the analytic score as category 2, port Dynare's `hessian_sparse` path, or refuse?
-7. **`mode_compute=6` (gmhmaxlik, row 84).** Keep refused (`optimizers/fs2000_6` fails in Dynare under Octave too), or port it?
+7. **`mode_compute=6` (gmhmaxlik, row 84).** Ported (decided: port) on `ports-fzero-mc6-tarb`; see row 84.
 8. **`model(block)` with complex block values (row 31).** Refuse, or approve the warned stacked-Newton re-solve as category 2?
 9. **Fixing the steady-state dispatch (mismatch 2) changes the method behind two matching files:**
    `steady_state/ramst_solve_algo_0` (then Octave's fsolve port) and `decision_rules/third_order/FV2011` (`solve_algo=3`,

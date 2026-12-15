@@ -653,6 +653,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 mode_file = est.options["mode_file"]
                 theta = est.x0
                 mode = None
+                x_start = None
                 if mc_ is None:
                     mc_ = 5                                   # Dynare's default
                 if mh_prior_start:
@@ -675,9 +676,17 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 elif int(mc_) != 0 or mode_file:
                     # dynare_estimation_init.m: check_mode_file sets xparam1 (the optimiser's start) from the mode file
                     x_start = est.load_mode(mode_file, partial=True)[0] if (mode_file and int(mc_) != 0) else None
-                    mode = est.mode(mode_compute=int(mc_), rng=self.rng, x0=x_start)
+                    h_start = None
+                    if mode_file and int(mc_) != 0:
+                        try:                             # check_mode_file.m: hh of the file is the optimiser's Initial_Hessian
+                            h_start = est.load_mode(mode_file)[1]
+                        except EstimationError:
+                            h_start = None
+                    mode = est.mode(mode_compute=int(mc_), rng=self.rng, x0=x_start, hessian0=h_start)
                     theta = mode.x
                     if int(mc_) != 0:                    # dynare_estimation_1.m saves <fname>/Output/<fname>_mode.mat
+                        if mode.scale is not None:       # mode_compute=6: the scale gmhmaxlik tuned
+                            self._set_optimal_scale(est, mode.scale)
                         self._save_mode_file(est, mode)
         except (EstimationError, NotImplementedError) as exc:
             raise R.ResultsError(f"estimation: {exc}") from None
@@ -709,7 +718,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             post["optimization"] = opt
             self.set_oo("posterior", post)
         if mode is not None:
-            self._set_mode(est, mode, mode.x, no_density=bool(mode_file) and int(mc_) == 0)
+            self._set_mode(est, mode, mode.x, no_density=bool(mode_file) and self._mode_compute_is_zero(mc_))
             if self.opt_flag("mode_check.status"):
                 self._mode_check(est, mode.x)
         elif particle and not smc and not mh_prior_start:
@@ -779,7 +788,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 self._solve_dr_at_current()
             except _BlanchardKahnError:
                 pass
-        self._steady_at_init(est, est.load_mode(mode_file)[0] if mode_file else None)
+        # dynare_estimation_init.m: the steady state at xparam1 as check_mode_file.m leaves it (read before the optimiser: a
+        # mode_file that is also this run's own Output/<fname>_mode.mat has been overwritten by now)
+        self._steady_at_init(est, x_start if x_start is not None else (est.load_mode(mode_file)[0] if mode_file else None))
         if mh_prior_start:              # set_all_parameters(xparam1) at the prior mode: M_ changes, oo_.dr does not
             _apply_theta(theta_final)
             theta = theta_final
@@ -875,6 +886,25 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         po = old.get("posterior")
         if isinstance(po, Struct) and "metropolis" in po:
             self.set_oo("posterior.metropolis", po["metropolis"])
+
+    @staticmethod
+    def _mode_compute_is_zero(mc):
+        """``mode_compute = 0`` (not the name of a user minimiser, which is not a number)."""
+        try:
+            return float(mc) == 0
+        except (TypeError, ValueError):
+            return False
+
+    def _set_optimal_scale(self, est, scale):
+        """dynare_estimation_1.m after ``mode_compute=6``: ``save ([M_.dname '/Output/' M_.fname
+        '_optimal_mh_scale_parameter.mat'], 'Scale')``, ``options_.mh_jscale = Scale`` (``bayestopt_.jscale(:)`` too: the
+        sampler of this statement takes the scale from the mode)."""
+        R = _R()
+        self.set_options("mh_jscale", _F(float(scale)))
+        name = f"{self.model.json_dir.parents[1].name}_optimal_mh_scale_parameter.mat"
+        if not self._write_output_mat(name, {"Scale": float(scale)}):
+            self.warnings.append(f"estimation: Output/{name} exists and was not written by pydyn.dynare() (or was changed "
+                                 "since); it was not overwritten, so a later scale_file= reads the old file, not this scale")
 
     def _save_mode_file(self, est, mode):
         """``save([M_.dname '/Output/' M_.fname '_mode.mat'], 'xparam1', 'hh', 'parameter_names', 'fval')`` (``hh`` with

@@ -770,7 +770,7 @@ def test_mode_compute_choices(post, tmp_path):
     u0 = OctaveRandom(0)
     u0.rand((10, 1))                                         # cmaes.m: definput.xstart = rand(10,1), its only uniform draw
     assert np.array_equal(rng9.get_state()[0], u0.get_state()[0])
-    for code in (6, 11):                                                        # 2: simulated annealing, ported; 5: tests/test_newrat.py
+    for code in (11, 12):                                                       # 2: simulated annealing, ported; 5: tests/test_newrat.py; 6: tests/test_mc6.py
         with pytest.raises(NotImplementedError, match=f"mode_compute={code}"):
             post("post_nk", 0, mode_compute=code).mode()
     # mode_compute=10 (simpsa) draws from the uniform stream, 101 (solvopt) from none
