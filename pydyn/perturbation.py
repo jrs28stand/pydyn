@@ -37,15 +37,20 @@ class SolverOptionError(ValueError):
     """An error Dynare raises with ``error()`` for the solver options (not a Blanchard-Kahn failure)."""
 
 
-def check_aim_solver(model, order, k_order_solver=False):
-    """``options_.aim_solver`` (``aim_solver``, or ``dr=aim``) beyond what AIM can do, with Dynare's own errors:
-    ``stochastic_solvers.m`` (line 60) at order >= 2 (``order`` is the order actually solved, ``local_order``: 1 when the
-    Hessian is zero), and ``k_order_pert.m`` (line 33) when the k-order library solves (``k_order_solver``) at order 1."""
+def aim_solver_set(model) -> bool:
+    """``options_.aim_solver`` (``aim_solver``, ``dr=aim``) as the .mod file's statements (or the run's options_) set it."""
     from . import options as _opt
     v = _opt.stoch_options(model).get("aim_solver")
     if isinstance(v, (list, tuple, np.ndarray)):
         v = np.ravel(v)[0] if np.size(v) else False
-    if not (v.strip().lower() in ("true", "1") if isinstance(v, str) else bool(v)):
+    return bool(v.strip().lower() in ("true", "1") if isinstance(v, str) else v)
+
+
+def check_aim_solver(model, order, k_order_solver=False):
+    """``options_.aim_solver`` (``aim_solver``, or ``dr=aim``) beyond what AIM can do, with Dynare's own errors:
+    ``stochastic_solvers.m`` (line 60) at order >= 2 (``order`` is the order actually solved, ``local_order``: 1 when the
+    Hessian is zero), and ``k_order_pert.m`` (line 33) when the k-order library solves (``k_order_solver``) at order 1."""
+    if not aim_solver_set(model):
         return
     if order > 1:
         raise SolverOptionError('Option "aim_solver" is incompatible with order >= 2')
@@ -564,7 +569,29 @@ def _solve_full(fm, f0, fp, fu, qz_criterium=QZ_CRITERIUM):
 _UNSET = object()
 
 
-def first_order(model, ys=None, params=None, qz_criterium=None, loglinear=None, reduction=_UNSET) -> FirstOrderSolution:
+def aim_solve(model, J, qz_criterium):
+    """``AIM_first_order_solver.m`` on the dynamic Jacobian ``J`` (``[lags, current, leads, shocks]``, n columns each for the
+    variables): ``(G, H, eigval)`` as :func:`solve_linear_re` returns them (``G`` columns of the state variables only)."""
+    from . import aim as _aim
+    n = model.n_endo
+    order_var, state_var, cnt = dr_ordering(model.lead_lag_incidence)
+    nspred = cnt["npred"] + cnt["nboth"]
+    sol = _aim.first_order_solver(J, n, cnt["nstatic"], nspred, cnt["nboth"] + cnt["nfwrd"], order_var, qz_criterium,
+                                  replicate=getattr(model, "_replicate_dynare_bugs", False), model=model)
+    if getattr(model, "n_exo_det", 0):
+        # stochastic_solvers.m (line 260) then computes the rules of the deterministic exogenous variables from dr.gx, which
+        # AIM_first_order_solver.m does not set: Dynare 7.2 stops (Octave 8.4: "structure has no member 'gx'")
+        msg = "structure has no member 'gx'"
+        raise _aim.AimError(f"{msg} (Dynare 7.2 cannot solve a model with varexo_det with aim_solver: stochastic_solvers.m "
+                            "reads dr.gx, which AIM_first_order_solver.m does not set)", matlab_message=msg)
+    G = np.zeros((n, n))
+    G[:, state_var] = sol.bb[:, state_var]
+    H = np.zeros((n, sol.ghu.shape[1]))
+    H[order_var] = sol.ghu
+    return G, H, sol.eigval
+
+
+def first_order(model, ys=None, params=None, qz_criterium=None, loglinear=None, reduction=_UNSET, aim=None) -> FirstOrderSolution:
     """First-order solution. ``qz_criterium`` defaults to the value set in the .mod file
     (``stoch_simul``/``check``/``estimation``), else Dynare's 1 + 1e-6.
 
@@ -578,6 +605,10 @@ def first_order(model, ys=None, params=None, qz_criterium=None, loglinear=None, 
     statement being run asks for (``model._reduction_default``, set by :func:`pydyn.dynare` for ``estimation`` and ``osr`` from
     ``options_.dr_cycle_reduction`` / ``dr_logarithmic_reduction``, as ``dyn_first_order_solver.m`` reads them) or QZ; an explicit
     ``None`` is QZ.  ``discretionary_policy`` ignores it (``discretionary_policy_1.m`` replaces the solver).
+
+    ``aim`` (default: ``options_.aim_solver``) solves with Dynare's AIM (:mod:`pydyn.aim`, ``AIM_first_order_solver.m``), which
+    ``stochastic_solvers.m`` tries before the reductions and QZ; ``eigenvalues`` are then AIM's ``dr.eigval`` (those of the
+    state transition matrix).  ``check`` (task 1) does not use it.
     """
     from . import options as _opt
     from .steady import steady_state
@@ -587,11 +618,15 @@ def first_order(model, ys=None, params=None, qz_criterium=None, loglinear=None, 
 
     if loglinear is None:
         loglinear = bool(_opt.stoch_options(model).get("loglinear", False))
-    for key in ("partial_information", "aim_solver", "dr", "dr_cycle_reduction_tol", "sylvester"):
-        if key in _opt.stoch_options(model) and reduction is None:
+    if aim is None:
+        aim = aim_solver_set(model)
+    for key in ("partial_information", "dr", "dr_cycle_reduction_tol", "sylvester"):
+        if key in _opt.stoch_options(model) and reduction is None and not aim:
             _opt.warn_once(model, f"the .mod file sets {key}: pydyn always uses its QZ-based solver")
 
     from . import optimal_policy as _op
+    if _op.is_discretionary(model):
+        aim = False
     if reduction is None and _op.is_discretionary(model):
         # compute_decision_rules.m: options_.discretionary_policy replaces the solver by discretionary_policy_1
         # (the model has fewer equations than variables: the instruments are the unmatched ones)
@@ -628,9 +663,12 @@ def first_order(model, ys=None, params=None, qz_criterium=None, loglinear=None, 
     order_var, state_var, _ = dr_ordering(model.lead_lag_incidence)
     extras = {}
     try:
-        G, H, eig = solve_linear_re(fm, f0, fp, fu, qz_criterium=_opt.qz_criterium(model, qz_criterium),
-                                    qz_zero_threshold=_opt.qz_zero_threshold(model),
-                                    lead_lag_incidence=model.lead_lag_incidence, reduction=reduction, extras=extras)
+        if aim:
+            G, H, eig = aim_solve(model, J, _opt.qz_criterium(model, qz_criterium))
+        else:
+            G, H, eig = solve_linear_re(fm, f0, fp, fu, qz_criterium=_opt.qz_criterium(model, qz_criterium),
+                                        qz_zero_threshold=_opt.qz_zero_threshold(model),
+                                        lead_lag_incidence=model.lead_lag_incidence, reduction=reduction, extras=extras)
     except BlanchardKahnError as exc:
         if exc.partial is not None:             # what stochastic_solvers.m has put in dr when it returns the error code
             exc.partial = dict(exc.partial, ys=np.array(ys, float), order_var=order_var, state_var=state_var,

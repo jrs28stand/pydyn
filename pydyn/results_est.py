@@ -492,7 +492,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self._refresh_options(st)
         nobs, first_obs = self._sample_vector("nobs"), self._sample_vector("first_obs")
         nn, nf = nobs.size, first_obs.size
-        if nn != 1 and nf != 1:
+        if nn != 1 and nf != 1 and min(nn, nf) > 0:           # an option left unset is the scalar default (first_obs=1)
             raise R.ResultsError("estimation: You cannot simultaneously do rolling window and recursive estimation",
                                  matlab_message="You cannot simultaneously do rolling window and recursive estimation")
         import copy
@@ -529,7 +529,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
     def _recursive_forecasts(self, nobs, recursive, horizon):
         """The second half of ``dynare_estimation.m``: ``oo_.RecursiveForecast.{Mean,HPDinf,HPDsup}`` (and, with a posterior
         sample, ``HPDTotalinf``/``HPDTotalsup``) hold, for each selected variable, the forecast of every sample end as a row.
-        The figure Dynare draws from them (``<fname>_RecursiveForecasts_<k>``) is not drawn."""
+        The figure Dynare draws from them (``<dname of the last run>/graphs/<fname>_RecursiveForecasts_<k>``) is drawn unless ``nograph``."""
         R = _R()
         mh_replic = int(np.max(np.atleast_1d(self.opt("mh_replic", 0) or 0)))
         names = list(self._sel_vars) if self._sel_vars else list(self.model.endo_names)
@@ -555,6 +555,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 sub[v] = R.mat(rf[k][v])
             out[k] = sub
         self.set_oo("RecursiveForecast", out)
+        if self.fig_on():
+            est = self._est_ctx["est"]                  # the last run's: its dataset is Dynare's dataset_info.rawdata
+            self.fig_recursive_forecasts(names, nobs, horizon, rf, mh_replic, (np.asarray(est.rawdata, float), list(est.varobs)))
 
     def _st_estimation_1(self, st, refreshed=False):
         from .estimation import Estimation, EstimationError
@@ -653,6 +656,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 mode_file = est.options["mode_file"]
                 theta = est.x0
                 mode = None
+                x_start = None
                 if mc_ is None:
                     mc_ = 5                                   # Dynare's default
                 if mh_prior_start:
@@ -675,9 +679,17 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 elif int(mc_) != 0 or mode_file:
                     # dynare_estimation_init.m: check_mode_file sets xparam1 (the optimiser's start) from the mode file
                     x_start = est.load_mode(mode_file, partial=True)[0] if (mode_file and int(mc_) != 0) else None
-                    mode = est.mode(mode_compute=int(mc_), rng=self.rng, x0=x_start)
+                    h_start = None
+                    if mode_file and int(mc_) != 0:
+                        try:                             # check_mode_file.m: hh of the file is the optimiser's Initial_Hessian
+                            h_start = est.load_mode(mode_file)[1]
+                        except EstimationError:
+                            h_start = None
+                    mode = est.mode(mode_compute=int(mc_), rng=self.rng, x0=x_start, hessian0=h_start)
                     theta = mode.x
                     if int(mc_) != 0:                    # dynare_estimation_1.m saves <fname>/Output/<fname>_mode.mat
+                        if mode.scale is not None:       # mode_compute=6: the scale gmhmaxlik tuned
+                            self._set_optimal_scale(est, mode.scale)
                         self._save_mode_file(est, mode)
         except (EstimationError, NotImplementedError) as exc:
             raise R.ResultsError(f"estimation: {exc}") from None
@@ -709,7 +721,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             post["optimization"] = opt
             self.set_oo("posterior", post)
         if mode is not None:
-            self._set_mode(est, mode, mode.x, no_density=bool(mode_file) and int(mc_) == 0)
+            self._set_mode(est, mode, mode.x, no_density=bool(mode_file) and self._mode_compute_is_zero(mc_))
             if self.opt_flag("mode_check.status"):
                 self._mode_check(est, mode.x)
         elif particle and not smc and not mh_prior_start:
@@ -772,9 +784,16 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         from .estimation import _persistent_state_kept
         with _persistent_state_kept(m):
             # dynare_estimation_1.m solves nothing here (oo_.dr comes from the smoothers): the solution pydyn computes for
-            # oo_.dr must not move the starting point discretionary_policy_1.m keeps (persistent Hold) for the next solves
-            self._solve_dr_at_current()
-        self._steady_at_init(est, est.load_mode(mode_file)[0] if mode_file else None)
+            # oo_.dr must not move the starting point discretionary_policy_1.m keeps (persistent Hold) for the next solves.
+            # Since Dynare does not solve here, a point where the model has no solution (a posterior mean in the indeterminacy
+            # region) does not stop the run: oo_.dr stays as it was, for the smoothers to set
+            try:
+                self._solve_dr_at_current()
+            except _BlanchardKahnError:
+                pass
+        # dynare_estimation_init.m: the steady state at xparam1 as check_mode_file.m leaves it (read before the optimiser: a
+        # mode_file that is also this run's own Output/<fname>_mode.mat has been overwritten by now)
+        self._steady_at_init(est, x_start if x_start is not None else (est.load_mode(mode_file)[0] if mode_file else None))
         if mh_prior_start:              # set_all_parameters(xparam1) at the prior mode: M_ changes, oo_.dr does not
             _apply_theta(theta_final)
             theta = theta_final
@@ -870,6 +889,25 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         po = old.get("posterior")
         if isinstance(po, Struct) and "metropolis" in po:
             self.set_oo("posterior.metropolis", po["metropolis"])
+
+    @staticmethod
+    def _mode_compute_is_zero(mc):
+        """``mode_compute = 0`` (not the name of a user minimiser, which is not a number)."""
+        try:
+            return float(mc) == 0
+        except (TypeError, ValueError):
+            return False
+
+    def _set_optimal_scale(self, est, scale):
+        """dynare_estimation_1.m after ``mode_compute=6``: ``save ([M_.dname '/Output/' M_.fname
+        '_optimal_mh_scale_parameter.mat'], 'Scale')``, ``options_.mh_jscale = Scale`` (``bayestopt_.jscale(:)`` too: the
+        sampler of this statement takes the scale from the mode)."""
+        R = _R()
+        self.set_options("mh_jscale", _F(float(scale)))
+        name = f"{self.model.json_dir.parents[1].name}_optimal_mh_scale_parameter.mat"
+        if not self._write_output_mat(name, {"Scale": float(scale)}):
+            self.warnings.append(f"estimation: Output/{name} exists and was not written by pydyn.dynare() (or was changed "
+                                 "since); it was not overwritten, so a later scale_file= reads the old file, not this scale")
 
     def _save_mode_file(self, est, mode):
         """``save([M_.dname '/Output/' M_.fname '_mode.mat'], 'xparam1', 'hh', 'parameter_names', 'fval')`` (``hh`` with
@@ -1061,6 +1099,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self.set_oo("Smoother", sm)
         mcs = float(self.opt("mh_conf_sig", 0.9))
         smoothers = []
+        # prior_posterior_statistics_core.m's opts_local (line 205): its qz_criterium is loosened by a draw that fails with info 3/4
+        # and stays so for the next draws
+        qz_local = [float(est.options["qz_criterium"])]
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
@@ -1073,10 +1114,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                         # previous one (discretionary_policy_1.m's persistent Hold), so the first solve matters
                         from .perturbation import first_order
                         cal_ = est.calibration(np.asarray(params[b], float))
-                        first_order(m, params=cal_["params"], qz_criterium=est.options["qz_criterium"],
+                        first_order(m, params=cal_["params"], qz_criterium=qz_local[0],
                                     loglinear=bool(est.options["loglinear"]))
-                    smoothers.append(smooth(m, estimation=est, theta=params[b], smoother_redux=bool(self.opt_flag("smoother_redux")),
-                                            **self._dsge_var_smoother_sample(est)))
+                    smoothers.append(self._posterior_draw_smoother(smooth, est, params[b], qz_local))
         except (_BlanchardKahnError, _SteadyStateError) as exc:
             # prior_posterior_statistics_core.m: the draw's message, then DsgeSmoother's print_info(info, options_.noprint)
             from .dynare_errors import get_error_message, info_from_exception
@@ -1897,6 +1937,41 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                            self._occbin_regime_grid(res.regime_history, "oo_.occbin.simul.regime_history", ob.k))
         self.set_oo("occbin", R.struct_set(self.oo_["occbin"], "simul", sim))
         self._occbin_shocks = np.asarray(res.shocks, float)
+
+    def _posterior_draw_smoother(self, smooth, est, theta, qz_local):
+        """One draw of prior_posterior_statistics_core.m's smoother (lines 229-239 and 338): compute_decision_rules with
+        opts_local; on info 3 or 4 opts_local.qz_criterium becomes 1 + (qz_criterium - 1) * 10 (kept for the later draws) and the
+        rules are computed again; a remaining failure prints the draw's message and DsgeSmoother's print_info stops the run.
+        Dynare's second compute_decision_rules call passes oo_ for dr and no steady state, so under Octave it stops with
+        "'endo_steady_state' undefined" (registered bug posterior-draw-qz-retry, reproduced with replicate_dynare_bugs)."""
+        from .dynare_bugs import dynare_bug
+        from .dynare_errors import get_error_message, info_from_exception
+        R = _R()
+        m = self.model
+        kw = dict(smoother_redux=bool(self.opt_flag("smoother_redux")), **self._dsge_var_smoother_sample(est))
+
+        def run():
+            return smooth(m, estimation=est, theta=theta, qz_criterium=qz_local[0], **kw)
+        try:
+            return run()
+        except _BlanchardKahnError as exc:
+            info = info_from_exception(exc)
+            if not info or int(info[0]) not in (3, 4):
+                raise
+            if dynare_bug("posterior-draw-qz-retry", getattr(m, "_replicate_dynare_bugs", False), m):
+                msg = "'endo_steady_state' undefined"
+                raise R.ResultsError(f"estimation: {msg} (prior_posterior_statistics_core.m's retry after info {int(info[0])} at "
+                                     "a draw calls compute_decision_rules without the steady state)", matlab_message=msg) from None
+            qz_local[0] = 1.0 + (qz_local[0] - 1.0) * 10.0
+        try:
+            return run()
+        except (_BlanchardKahnError, _SteadyStateError) as exc:
+            info = info_from_exception(exc)
+            if info and info[0]:
+                print("\nprior_posterior_statistics: One of the draws failed with the error:\n"
+                      f"{get_error_message(info, self._error_options(), list(m.param_names))}")
+                print("prior_posterior_statistics: This should not happen. Please contact the developers.")
+            raise self._smoother_info_error("estimation", exc) from None
 
     def _smoother_info_error(self, command, exc):
         """DsgeSmoother.m (line 151) when the model cannot be solved: print_info(info, options_.noprint), then ``return`` before

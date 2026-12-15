@@ -128,11 +128,11 @@ def test_block_with_bytecode_and_lbj_equals_octave(tmp_path, octave_mode, ssa, m
     assert not any(c[:2] == ["dynamic", "block_decomposed"] for c in calls)           # not the MEX file's own block solver
 
 
-def test_block_stack_solve_algo_2_runs_scipys_gmres_inside_the_blocks(tmp_path):
-    """stack_solve_algo 2 and 3 in a block model: solve_one_boundary.m / solve_two_boundaries_stacked.m's lin_solve, with scipy's GMRES and
-    BiCGStab (pydyn.iter_solve), said so in a warning."""
+def test_block_stack_solve_algo_2_runs_the_gmres_port_inside_the_blocks(tmp_path):
+    """stack_solve_algo 2 and 3 in a block model: solve_one_boundary.m / solve_two_boundaries_stacked.m's lin_solve, with the ported GMRES and
+    BiCGStab (pydyn.krylov through pydyn.iter_solve; the factors are SuperLU's, said so in a warning)."""
     r, w = run(tmp_path, "ls", ["block_ls2003.mod"], ls_text(1, 0, 2))
-    assert any("scipy's GMRES" in m for m in w)
+    assert any("Octave's GMRES (ported)" in m for m in w)
     assert not any("one solver" in m for m in w)
     assert np.abs(endo(r) - REF["ls_b1y0s1_y"]).max() < 1e-4
 

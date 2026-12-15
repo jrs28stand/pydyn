@@ -25,6 +25,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from . import options as _opt
+from .dynare_bugs import dynare_bug
 
 _EPS = float(np.finfo(float).eps)
 #: options_.ramsey.maxit (Dynare's default)
@@ -1744,16 +1745,29 @@ def osr(model, param_names=None, opt_algo=None, order=None, bounds=None, maxit=N
             oo["TolFun"] = tolf
     x0 = prob.params0[prob.i_params]
     loss0, info0 = prob(x0)
-    if info0[0]:
-        # osr/run.m: print_info(info, options_.noprint) at the initial values: Dynare's message stops the run unless noprint
-        from . import options as _opt
+    from . import options as _opt
+    noprint = st_opts.get("noprint", _opt.stoch_options(model).get("noprint", False))
+    noprint = bool(np.ravel(noprint)[0]) if np.size(noprint) else False
+    # osr/run.m: "if info~=0, print_info(info, options_.noprint), else (unless noprint) the initial value".  osr.objective's
+    # info has info(3) = 0 (it sets info(4)), and an if on a vector needs every element non-zero, so Dynare never takes the
+    # print_info branch (registered bug osr-initial-check-vector-info): it prints the initial value 1e8 and optimises.
+    # Corrected: a failed evaluation at the initial values stops with Dynare's message unless noprint.
+    failed = bool(info0[0])
+    as_dynare = failed and not noprint and dynare_bug("osr-initial-check-vector-info",
+                                                      getattr(model, "_replicate_dynare_bugs", False), model)
+    if failed and not noprint and not as_dynare:
         from .dynare_errors import get_error_message
-        noprint = st_opts.get("noprint", _opt.stoch_options(model).get("noprint", False))
-        if not (bool(np.ravel(noprint)[0]) if np.size(noprint) else False):
-            msg = get_error_message(info0[:2], {"linear": 0.0}, list(model.param_names))
-            err = OSRError(msg)
-            err.matlab_message = msg
-            raise err
+        msg = get_error_message(info0[:2], {"linear": 0.0}, list(model.param_names))
+        err = OSRError(msg)
+        err.matlab_message = msg
+        raise err
+    if not noprint and (not failed or as_dynare):
+        print(f"\nOSR: Initial value of the objective function: {loss0:g} \n")
+    if not noprint and np.isinf(loss0):
+        print("\nOSR: The initial value of the objective function is infinite.")
+        print("\nOSR: Check whether the unconditional variance of a target variable is infinite")
+        print("\nOSR: due to the presence of a unit root.")
+        raise OSRError("OSR: Initial likelihood is infinite")
     if opt_algo in (5, 6, 10, 11):
         raise OSRError(f"OSR: OSR does not support opt_algo={opt_algo}.")
     if bounds is not None and not (opt_algo in (1, 2, 5, 9) or isinstance(opt_algo, str)):
@@ -1774,7 +1788,7 @@ def osr(model, param_names=None, opt_algo=None, order=None, bounds=None, maxit=N
 
     def csminwel(fcn, x0, **kw):
         d = _cw(lambda x: (lambda f, info: (f, info[0], info[3] if info[0] else 0.0))(*fcn(x)), x0, **kw)
-        return SimpleNamespace(fval=d["f"], x=np.asarray(d["x"], float), iterations=d["iterations"],
+        return SimpleNamespace(fval=d["f"], x=np.atleast_1d(np.asarray(d["x"], float)).ravel(), iterations=d["iterations"],
                                func_count=d["fcount"], retcode=d["retcode"], message=d["message"])
     H0 = oo.get("InitialInverseHessian")
     if isinstance(H0, str):                                    # dynare_minimize_objective.m: H0 = eval(options_list{i,2})
@@ -1795,7 +1809,7 @@ def osr(model, param_names=None, opt_algo=None, order=None, bounds=None, maxit=N
         # simulations (stoch_simul at the optimum) continue
         rand = lambda n_: rng.rand((n_, 1)).ravel()                                        # noqa: E731
     res = csminwel(prob, x0, H0=None if H0 is None else np.asarray(H0, float), analytic=an4, rand=rand,
-                   replicate_dynare_bugs=bool(getattr(model, "_replicate_dynare_bugs", False)),
+                   replicate_dynare_bugs=bool(getattr(model, "_replicate_dynare_bugs", False)), failure_exit_flag=True,
                    crit=float(oo.get("TolFun", 1e-7)), nit=int(oo.get("MaxIter", 1000)),
                    method=int(oo.get("NumgradAlgorithm", 2)), epsilon=float(oo.get("NumgradEpsilon", 1e-6)))
     model.params[prob.i_params] = res.x

@@ -1,0 +1,18 @@
+var y pi i u;
+varexo e eu;
+parameters beta kappa phi rho;
+beta = 0.99; kappa = 0.1; phi = 1.5; rho = 0.5;
+model(linear);
+pi = beta*pi(+1) + kappa*y + u;
+y = y(+1) - (i - pi(+1)) + e;
+i = phi*pi + 0.5*i(-1);
+u = rho*u(-1) + eu;
+end;
+shocks; var e; stderr 0.01; var eu; stderr 0.01; end;
+varobs y pi;
+estimated_params;
+phi, 1.5, normal_pdf, 1.5, 0.25;
+rho, 0.5, normal_pdf, 0.5, 0.2;
+end;
+options_.debug = true;
+estimation(datafile=nkdat, aim_solver, mode_compute=4, mh_replic=0, nograph, smoother) y pi i u;

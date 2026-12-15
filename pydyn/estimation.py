@@ -70,7 +70,7 @@ corresponding function does, with the settings of the ``.mod`` file as defaults.
 Every other option of the ``estimation`` command is listed in ``unsupported_options`` and reported
 once in an ``UnsupportedOptionWarning`` (display-only options excepted).
 
-Still refused or not available (the maintained list is docs/GAPS.md): ``mode_compute`` 6, 11-13 and 102, the samplers ``dime_mcmc``
+Still refused or not available (the maintained list is docs/GAPS.md): ``mode_compute`` 11-13 and 102, the samplers ``dime_mcmc``
 and ``online``, posterior distributions of ``smoothed_state_uncertainty``, and the smoother for non-stationary
 models.  An earlier version of this paragraph also listed orders above one, endogenous priors,
 prior restrictions, calibrated and correlated measurement-error covariances, ``mh_recover``, ``load_mh_file``, forecasts and
@@ -96,11 +96,12 @@ from . import reflapack as _rl
 from . import _parallel
 from .dynare_bugs import dynare_bug, scoped as _scoped
 from .model import ModelError
-from .perturbation import BlanchardKahnError, dr_ordering, first_order, solve_first_order_octave, solve_linear_re
+from .perturbation import (BlanchardKahnError, SolverOptionError, aim_solve, aim_solver_set, dr_ordering, first_order,
+                           solve_first_order_octave, solve_linear_re)
 from .priors import Prior, PriorError
 from .steady import SteadyStateError, steady_state
 
-__all__ = ["Estimation", "EstimationError", "ModeResult", "MCMCResult", "load_data", "read_m_data",
+__all__ = ["Estimation", "BlockEstimation", "EstimationError", "ModeResult", "MCMCResult", "load_data", "read_m_data",
            "hessian", "metropolis_hastings", "csminwel", "Prior", "PriorError"]
 
 
@@ -785,7 +786,7 @@ _CSMINWEL_MESSAGES = {0: "normal step", 1: "zero gradient", 2: "back and forth o
 
 @_scoped
 def csminwel(fcn, x0, H0=None, crit=1e-7, nit=1000, method=2, epsilon=1e-6, rand=None, verbose=False, grad=None,
-             analytic=None, replicate_dynare_bugs=False):
+             analytic=None, replicate_dynare_bugs=False, failure_exit_flag=False):
     """Christopher Sims's quasi-Newton minimiser with BFGS updates of the inverse Hessian, as shipped
     with Dynare 7.2 (``csminwel1.m``, Dynare's ``mode_compute=4``), with numerical gradients.
 
@@ -805,6 +806,10 @@ def csminwel(fcn, x0, H0=None, crit=1e-7, nit=1000, method=2, epsilon=1e-6, rand
     evaluation fails.  Dynare 7.2 takes the gradients it needs at ``x2``, ``x3`` and ``xh`` from an evaluation at ``x1``
     (a mistake: the gradient is then that of another point); pydyn evaluates at the right point unless
     ``replicate_dynare_bugs``.
+
+    ``failure_exit_flag``: the ``exit_flag`` the objective returns where ``code`` is non-zero (penalty_objective_function.m's
+    ``cost_flag``).  dsge_likelihood returns 0 there, so a failure at ``x0`` stops csminwel1.m ("Bad initial parameter.");
+    osr.objective returns 1, so the start is the penalised value ``1e8 + penalty`` and the minimisation goes on.
 
     Returns a dict: ``f``, ``x``, ``g`` (gradient), ``H`` (inverse Hessian approximation),
     ``iterations``, ``fcount`` (function evaluations as counted by Dynare), ``retcode``, ``message``.
@@ -839,13 +844,15 @@ def csminwel(fcn, x0, H0=None, crit=1e-7, nit=1000, method=2, epsilon=1e-6, rand
 
     out = {"f": None, "x": None, "g": None, "H": None, "iterations": 0, "fcount": 0, "retcode": None, "message": ""}
     if analytic is not None:
-        f0, code0, _, g0 = analytic(x0)
+        f0, code0, pen0, g0 = analytic(x0)
     else:
-        f0, code0, _ = fcn(x0)
+        f0, code0, pen0 = fcn(x0)
     fcount = 1
-    if code0:
+    if code0 and not failure_exit_flag:
         out.update(retcode=-1, message=_CSMINWEL_MESSAGES[-1], fcount=fcount)
         return out
+    if code0:                                       # penalty_objective_function.m: fval = base_penalty + info(4)
+        f0 = state["penalty"] + pen0
     if analytic is not None:
         g, badg, fc = np.asarray(g0, float).ravel(), False, 0       # the gradient comes with the first evaluation
     else:
@@ -957,6 +964,7 @@ class ModeResult:
     success: bool = True
     message: str = ""
     nfev: int = 0
+    scale: float = None               # mode_compute=6: the scale of the jumping distribution it tuned (Scale of gmhmaxlik.m)
 
     @property
     def std(self):
@@ -1589,6 +1597,8 @@ class Estimation:
         if not getattr(type(self), "handles_occbin", False):
             _opt.refuse_occbin(model, "Estimation")
         self.model = model
+        #: options_.aim_solver: the first-order solutions come from AIM (stochastic_solvers.m tries it first)
+        self._aim = aim_solver_set(model)
         #: pydyn extension (no Dynare counterpart): reuse the steady state and first-order solution when the parameters
         #: they depend on have not changed (exact: same result as recomputing). False recomputes at every evaluation,
         #: as Dynare does. Default from pydyn.dynare(..., steady_state_reuse=...), else True.
@@ -2072,7 +2082,9 @@ class Estimation:
             J = self._dynare_jacobian_checks(ys, params)
         red = getattr(m, "_reduction_default", None)
         try:
-            if red is not None:                           # dr=cycle_reduction / logarithmic_reduction (dyn_first_order_solver.m)
+            if getattr(self, "_aim", False):              # options_.aim_solver: stochastic_solvers.m solves with AIM first
+                G, H, _ = aim_solve(m, J, self.options["qz_criterium"])
+            elif red is not None:                         # dr=cycle_reduction / logarithmic_reduction (dyn_first_order_solver.m)
                 G, H, _ = solve_linear_re(J[:, :n], J[:, n:2 * n], J[:, 2 * n:3 * n], J[:, 3 * n:],
                                           qz_criterium=self.options["qz_criterium"],
                                           qz_zero_threshold=self.options["qz_zero_threshold"],
@@ -2085,6 +2097,8 @@ class Estimation:
                 G, H, _ = solve_linear_re(J[:, :n], J[:, n:2 * n], J[:, 2 * n:3 * n], J[:, 3 * n:],
                                           qz_criterium=self.options["qz_criterium"],
                                           qz_zero_threshold=self.options["qz_zero_threshold"])
+        except SolverOptionError:                          # an error() of Dynare's solver (AIM's): the estimation stops
+            raise
         except (np.linalg.LinAlgError, ValueError) as exc:
             raise BlanchardKahnError(f"first-order solution failed: {exc}") from None
         mask = np.ones(n, bool)
@@ -2975,7 +2989,7 @@ class Estimation:
 
     def mode(self, x0=None, method=None, compute_hessian=None, tol=1e-9, maxiter=5000, polish=False,
              mode_compute=None, mode_file=None, optim=None, additional_optimizer_steps=None, rand=None,
-             verbose=False, rng=None):
+             verbose=False, rng=None, hessian0=None):
         """Posterior mode (maximum-likelihood estimate without priors), its Hessian and the Laplace
         approximation, starting from ``x0`` (default: the initial values of the ``estimated_params``
         block, else the prior means).
@@ -3034,7 +3048,15 @@ class Estimation:
             newrat (Dynare's default optimiser), ported in :mod:`pydyn.newrat` (``optim``: ``TolFun``,
             ``MaxIter``, ``TolGstep``, ``TolGstepRel``, ``robust``; ``Hessian=1`` only).
 
-        Other values of ``mode_compute`` (6, 11-13, 102, ...) raise ``NotImplementedError``.
+        ``6``
+            gmhmaxlik (:mod:`pydyn.gmhmaxlik`, ported): Metropolis-Hastings draws from ``rng`` (Octave's stream) tune the
+            scale of the jumping distribution and estimate the posterior covariance, then climb to the mode; the Hessian
+            is the inverse of that covariance (no numerical Hessian), ``scale`` the tuned scale.  ``optim``:
+            ``NumberOfMh``, ``ncov-mh``, ``nscale-mh``, ``nclimb-mh``, ``InitialCovarianceMatrix``, ``AcceptanceRateTarget``.
+            ``hessian0`` is the Hessian of a mode file (``hh`` of ``dynare_estimation_init.m``), the covariance the
+            first call starts from with ``InitialCovarianceMatrix='previous'`` (the default when there is one).
+
+        Other values of ``mode_compute`` (11-13, 102, ...) raise ``NotImplementedError``.
         ``additional_optimizer_steps``: further ``mode_compute`` values run one after the other from
         the previous optimum. ``cova_compute=0`` (or ``compute_hessian=False``) skips the Hessian:
         the result then has no standard deviations and no Laplace approximation.
@@ -3078,6 +3100,8 @@ class Estimation:
 
         msgs, ok, loaded_hessian = [], True, None
         niter = 0
+        hh_cur = None if hessian0 is None or not np.size(hessian0) else np.asarray(hessian0, float)   # dynare's ``hh``
+        mc6 = None                                                   # (Hessian, Scale) of the last gmhmaxlik step
         for istep, step in enumerate(steps):
             if isinstance(step, (float, np.floating, np.integer)) or (isinstance(step, str) and step.lstrip("-").isdigit()):
                 step = int(step)
@@ -3092,7 +3116,7 @@ class Estimation:
                     _opt.warn_once(self.model, "mode_compute=0 without mode_file: Dynare would use the initial values "
                                    "as the mode; Estimation.mode() runs its default optimiser (4, csminwel) instead")
                 step = 4
-            if use_parallel and step not in (1, 3) and (callable(step) or step in (2, 4, 5, 7, 8, 9, 10, 101, "scipy")):
+            if use_parallel and step not in (1, 3) and (callable(step) or step in (2, 4, 5, 6, 7, 8, 9, 10, 101, "scipy")):
                 raise NotImplementedError(
                     f"optim: 'UseParallel' is not an option of mode_compute={step if not callable(step) else 'a user minimiser'}: "
                     "only mode_compute=1 (fmincon) and 3 (fminunc) honour it in pydyn (their finite-difference gradients are "
@@ -3182,6 +3206,30 @@ class Estimation:
                 niter += res["iterations"]
                 self.last_newrat = res
                 msgs.append(f"newrat: {res['message']} ({res['iterations']} iterations, {res['fcount']} evaluations)")
+            elif step == 6:                       # gmhmaxlik (pydyn.gmhmaxlik, ported) on Octave's streams
+                from .gmhmaxlik import gmhmaxlik as _gmhmaxlik, GmhmaxlikError
+                rng_ = self._octave_stream(rng, 6)
+                # dynare_estimation_1.m computes hh after every optimiser (_stage_hessian at the end of the previous stage): the
+                # Initial_Hessian of this one
+
+                def gm(v):
+                    nfev[0] += 1
+                    return self.objective(v)[0]
+                try:
+                    p2_6 = self.prior.p2
+                    if getattr(self, "_block", False) and np.size(p2_6) > np.size(x):
+                        # TaRB hands gmhmaxlik the prior vector of ALL the parameters for a block of some of them
+                        if not dynare_bug("tarb-gmhmaxlik-full-prior-vector",
+                                          bool(getattr(self.model, "_replicate_dynare_bugs", False)), self.model):
+                            p2_6 = np.asarray(p2_6, float)[self._block_index if self._block_index is not None else slice(0, np.size(x))]
+                    x6, h6, sc6, fv6, fc6 = _gmhmaxlik(gm, x, hh_cur, self.jscale()[1], np.column_stack([self.lb, self.ub]),
+                                                       p2_6, opt, rng_)
+                except GmhmaxlikError as exc:
+                    raise EstimationError(str(exc)) from None
+                x = np.asarray(x6, float)
+                hh_cur = h6
+                mc6 = (h6, sc6)
+                msgs.append(f"gmhmaxlik (Dynare's, ported): scale {sc6:g} ({fc6} evaluations)")
             elif step == 7:                       # fminsearch as Octave runs it (pydyn.fminsearch, ported)
                 from .fminsearch import fminsearch as _fminsearch
                 known = {"maxiter": "MaxIter", "maxfunevals": "MaxFunEvals", "tolfun": "TolFun", "tolx": "TolX"}
@@ -3330,7 +3378,15 @@ class Estimation:
                         fv, _, _, gr, _ = self.objective_score(v)
                         return fv, gr
                     return self.objective(v)[0]
-                xs, fs, flag, nf_, ng_, k_it, msg_ = _solvopt(x, sv, bool(self.analytic_derivation), so_)
+                one_ = False
+                if np.size(x) <= 1:
+                    # solvopt.m prints "Argument X has to be a row or column vector of dimension > 1." and returns before its
+                    # output f is set: the caller's assignment fails (a TaRB block of one parameter; a one-parameter problem)
+                    if dynare_bug("solvopt-one-parameter", bool(getattr(self.model, "_replicate_dynare_bugs", False)), self.model):
+                        raise EstimationError("'f' undefined near line 1, column 13")
+                    one_ = True
+                xs, fs, flag, nf_, ng_, k_it, msg_ = _solvopt(x, sv, bool(self.analytic_derivation), so_,
+                                                              allow_one_parameter=one_)
                 x = np.asarray(xs, float)
                 niter += k_it
                 ok = ok and flag > 0
@@ -3358,13 +3414,25 @@ class Estimation:
                 msgs.append(str(res.message))
             else:
                 raise NotImplementedError(
-                    f"mode_compute={step} is not implemented: use 2, 3, 4 (csminwel), 5 (newrat), 7, 8, 9 (all ported from "
-                    "Dynare/Octave), 1 (fmincon, ported), 10 (simpsa), 101 (solvopt), 0 with mode_file, or method='scipy'")
-        with _persistent_state_kept(self.model):    # Dynare takes fval from the optimiser: no evaluation that moves state
-            lp_mode = self.log_posterior(x)
+                    f"mode_compute={step} is not implemented: use 2, 3, 4 (csminwel), 5 (newrat), 6 (gmhmaxlik), 7, 8, 9 (all "
+                    "ported from Dynare/Octave), 1 (fmincon, ported), 10 (simpsa), 101 (solvopt), 0 with mode_file, or "
+                    "method='scipy'")
+            if compute_hessian and istep < len(steps) - 1 and step not in (6, "scipy") and not getattr(self, "_block", False):
+                hh_cur = self._stage_hessian(x, step)
+        if getattr(self, "_block", False):
+            lp_mode = np.nan                        # a TaRB block: dynare_minimize_objective's fval is not used (no evaluation)
+        else:
+            with _persistent_state_kept(self.model):    # Dynare takes fval from the optimiser: no evaluation that moves state
+                lp_mode = self.log_posterior(x)
         out = ModeResult(x=np.array(x), names=list(self.names), log_posterior=lp_mode,
                          success=ok, message="; ".join(msgs), nfev=nfev[0])
-        if loaded_hessian is not None:
+        if mc6 is not None:
+            out.scale = mc6[1]
+        if mc6 is not None and steps[-1] == 6:
+            # dynare_estimation_1.m: optimiser 6 "always already computes covariance matrix": hh = inv (PostVariance)
+            out.hessian = mc6[0]
+            self._finish_hessian(out)
+        elif loaded_hessian is not None:
             out.hessian = loaded_hessian
             self._finish_hessian(out)
         elif compute_hessian and steps[-1] == 5 and not self.analytic_derivation and getattr(self, "last_newrat", None) \
@@ -3390,6 +3458,24 @@ class Estimation:
         ``penalized`` (default: the ``use_penalized_objective_for_hessian`` option): where the
         objective is not defined use its value at the mode plus Dynare's penalty instead of
         infinity."""
+        self._hessian_at(mode, penalized)
+        return self._finish_hessian(mode)
+
+    def _stage_hessian(self, x, step):
+        """dynare_estimation_1.m: with cova_compute, the Hessian after EACH optimiser stage (``mode_compute`` and every
+        ``additional_optimizer_steps`` entry, not ``mode_compute=6``, which returns its own), at the stage's end point.  It is
+        the next stage's ``hh`` (``mode_compute=6`` starts from it); its evaluations of the objective also move state that one
+        evaluation leaves for the next (lyapunov=fixed_point's warm start, discretionary_policy's).  Returns the Hessian."""
+        with _persistent_state_kept(self.model):     # Dynare takes fval from the optimiser
+            lp = self.log_posterior(x)
+        tmp = ModeResult(x=np.array(x), names=list(self.names), log_posterior=lp, success=True, message="", nfev=0)
+        if step == 5 and not self.analytic_derivation and getattr(self, "last_newrat", None) \
+                and self.last_newrat.get("newratflag", 1) != 1:
+            from . import newrat as _newrat
+            return _newrat.newrat_hessian(self, self.last_newrat, -lp)
+        return self._hessian_at(tmp).hessian
+
+    def _hessian_at(self, mode: ModeResult, penalized=None):
         penalized = self.options["use_penalized_objective_for_hessian"] if penalized is None else penalized
         with np.errstate(invalid="ignore"):
             if self.analytic_derivation:
@@ -3413,7 +3499,7 @@ class Estimation:
                 mode.hessian = hessian(fun, mode.x, self.options["gstep"])
             else:
                 mode.hessian = self.hessian(mode.x)
-        return self._finish_hessian(mode)
+        return mode
 
     def _finish_hessian(self, mode: ModeResult):
         if np.isfinite(mode.hessian).all() and np.all(np.diag(mode.hessian) > 0):
@@ -3835,3 +3921,55 @@ def _ispd(A):
         return True
     except np.linalg.LinAlgError:
         return False
+
+
+class BlockEstimation(Estimation):
+    """The problem a TaRB block hands to ``dynare_minimize_objective`` (``posterior_sampler_iteration.m``): the parameters of one
+    block, the others held at the current draw (``TaRB_optimizer_wrapper``), searched inside the block's sampler bounds.
+    It runs :meth:`Estimation.mode`, so every ``mode_compute`` pydyn implements works there as it does for the whole problem
+    (csminwel, newrat, ``gmhmaxlik``, simplex, CMA-ES ...), with the options, bounds and random streams Dynare gives the block.
+
+    ``fun(v)`` is the block's objective as :meth:`Estimation.objective` returns it (``(fval, code, penalty)``), ``start`` the block's
+    current values, ``lb``/``ub`` the sampler bounds of the block.  As in Dynare, the prior information handed to the optimiser
+    is that of the whole problem (``prior`` is the parent's: ``gmhmaxlik`` and ``newrat`` read ``bayestopt_.p2`` with
+    its full length), and ``options_`` is the parent's.  No evaluation other than the optimiser's own is made, and no
+    Hessian is computed (the sampler takes it at the block's mode with ``hessian.m``)."""
+
+    _block = True
+    _block_index = None       # positions of the block's parameters in the full vector (set by the TaRB driver)
+
+    def __init__(self, parent, fun, start, lb, ub):             # noqa: D401 - deliberately not Estimation.__init__
+        self.parent = parent
+        self.model = parent.model
+        self.options = parent.options
+        self.prior = parent.prior
+        self.n = int(np.size(start))
+        self.x0 = np.array(start, float).reshape(-1)
+        self.lb = np.array(lb, float).reshape(-1)
+        self.ub = np.array(ub, float).reshape(-1)
+        self.names = [f"parameter {i + 1}" for i in range(self.n)]
+        self.analytic_derivation = False
+        self._fun = fun
+        self._dynare_start_check = {"code": 0, "x": self.x0}    # the sampler has evaluated the start: no check of ours
+
+    @property
+    def last_info(self):
+        return self.parent.last_info
+
+    @property
+    def last_code(self):
+        return self.parent.last_code
+
+    @property
+    def last_penalty(self):
+        return self.parent.last_penalty
+
+    def objective(self, theta, bounds=None):
+        return self._fun(np.asarray(theta, float))
+
+    def log_posterior(self, theta, bounds=None):
+        fval = self._fun(np.asarray(theta, float))[0]
+        return -fval if np.isfinite(fval) else -np.inf
+
+    def jscale(self, mh_jscale=None):
+        return self.parent.jscale(mh_jscale)

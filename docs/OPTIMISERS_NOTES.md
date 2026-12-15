@@ -11,7 +11,7 @@
 | 3 | Octave `fminunc` | scipy BFGS stand-in | `pydyn/fminunc.py`, port of Octave 8.4 `fminunc.m` (double-dogleg trust region, `cholupdate`, forward differences) |
 | 4 | `csminwel1.m` | ported | unchanged |
 | 5 | `newrat.m` | ported | unchanged |
-| 6 | `mode_compute=6` Monte-Carlo based | refused | refused |
+| 6 | `mode_compute=6` Monte-Carlo based (gmhmaxlik) | refused | ported (`pydyn/gmhmaxlik.py`; `tests/test_mc6.py`: bit for bit against Dynare 7.2 under Octave 8.4) |
 | 7 | Octave `fminsearch` | ported | unchanged |
 | 8 | Dynare `simplex_optimization_routine.m` | scipy Nelder-Mead stand-in | `pydyn/simplex.py` (existing port), wired with Dynare's `n0`/function count bookkeeping |
 | 9 | `cmaes.m` v3.56 | scipy differential evolution stand-in | `pydyn/cmaes.py`, draws `randn(N,1)` per offspring from `Results.rng` (the Octave-compatible normal stream), exactly as `cmaes.m` |
@@ -113,5 +113,5 @@ warning). `CMAESResume=1` is refused (it needs files).
 
 ## Not done
 
-`mode_compute` 6, 11-13 and 102; `osr` with `opt_algo=101`; (estimation `analytic_derivation` is now implemented: docs/ANALYTIC_DERIVATION_NOTES.md).
+`mode_compute` 11-13 and 102; `osr` with `opt_algo=101`; (estimation `analytic_derivation` is now implemented: docs/ANALYTIC_DERIVATION_NOTES.md).
 `exist('fminunc','file')` and friends answer 2 through `LiveInterp.reference_mfiles` (`pydyn/results.py`, `pydyn/matlab.py`).

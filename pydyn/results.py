@@ -47,7 +47,7 @@ from .dynare_bugs import run_scope
 from . import matlab as _ml
 from .matlab import (Cell, Interpreter, MatlabError, Struct, Tainted, Unsupported, arr, farr, ret, _F, _HOST_GLOBALS)
 from .model import Model, ModelError
-from .perturbation import dr_ordering
+from .perturbation import SolverOptionError as _SolverOptionError, dr_ordering
 from .results_oo import CommandsMixin
 from .results_est import EstimationMixin
 from .results_bwd import BackwardMixin
@@ -932,6 +932,8 @@ class _Core(CommandsMixin):
                 handler(st)
         except ModelError as exc:
             raise ResultsError(f"<{kind}>: {exc}") from None
+        except _SolverOptionError as exc:              # an error() of Dynare's solver (options, AIM): Dynare's message stops the run
+            raise ResultsError(f"{kind}: {exc}", matlab_message=getattr(exc, "matlab_message", str(exc))) from None
         except NotImplementedError as exc:             # a feature pydyn's core does not implement: a clean refusal
             raise ResultsError(f"<{kind}>: {exc}") from None
         except _dates.DateError as exc:

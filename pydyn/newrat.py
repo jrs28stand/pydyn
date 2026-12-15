@@ -44,6 +44,15 @@ def estimation_objective(est, bounds=None, counter=None):
     ``[-log prior; minus the log density of each observation after the presample]``."""
     from .estimation import _Rejected
 
+    if getattr(est, "_block", False):             # a TaRB block (estimation.BlockEstimation): its own objective
+        def fb(theta):
+            if counter is not None:
+                counter[0] += 1
+            if getattr(est, "_contributions", None) is not None:      # dsge_likelihood of the full vector, DLIK included
+                return est._contributions(theta)
+            fval, code, pen = est.objective(theta)
+            return fval, code, pen, None
+        return fb
     lb, ub = (est.lb, est.ub) if bounds is None else bounds
     nonlinear = hasattr(est, "run_filter")        # pydyn.nonlinear_estimation (particle filters)
 
@@ -799,8 +808,9 @@ def run_mode(est, x0, opt, counter=None, verbose=False):
             raise EstimationError(f"newrat: bad initial parameter ({est.last_info})")
         return res
     res_flag = 0 if analytic else int(opt.get("Hessian", 1))
+    # newrat.m reads prior_std(j) for j = 1 ... n: for a TaRB block (n parameters of the problem's full vector) the first n entries
     res = newrat(fcn, x0, np.column_stack([est.lb, est.ub]), ftol0=crit, nit=int(opt.get("MaxIter", 1000)), flagg=0,
-                 hess_info=hess_info, prior_std=est.prior.p2, gradient_epsilon=float(o["gradient_epsilon"]),
+                 hess_info=hess_info, prior_std=np.asarray(est.prior.p2, float)[:est.n], gradient_epsilon=float(o["gradient_epsilon"]),
                  verbose=verbose)
     if res["exitflag"] == -2:
         from .estimation import EstimationError

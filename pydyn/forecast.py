@@ -700,9 +700,13 @@ def posterior_forecast(estimation, params=None, mc=None, *, horizon=None, var_li
     point_d = np.full((B, horizon, n), np.nan)
     me_d = np.full((B, horizon, len(obs_names)), np.nan)
     any_me = False
+    # prior_posterior_statistics_core.m's opts_local.qz_criterium, loosened by a draw that fails with info 3/4
+    qz_local = [smoother_options.pop("qz_criterium", None) or float(estimation.options["qz_criterium"])]
+    rep_qz = bool(smoother_options.get("replicate_dynare_bugs", getattr(model, "_replicate_dynare_bugs", False)))
     for b in range(B):
-        res = smoothers[b] if smoothers is not None else _sm.smooth(model, estimation=estimation, theta=params[b],
-                                                                   **smoother_options)
+        res = smoothers[b] if smoothers is not None else _sm.posterior_draw_with_qz_retry(
+            lambda qz: _sm.smooth(model, estimation=estimation, theta=params[b], qz_criterium=qz, **smoother_options),
+            qz_local, rep_qz, model)
         names, n_, ys_c, mf = _smoothed_pieces(res, model)
         G, Hr = np.asarray(res.G, float), np.asarray(res.H, float)
         Sigma = np.asarray(res.Sigma_e, float)

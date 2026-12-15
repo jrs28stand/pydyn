@@ -1,0 +1,14 @@
+var y pi i u;
+varexo e eu;
+varexo_det g;
+parameters beta kappa phi rho;
+beta = 0.99; kappa = 0.1; phi = 1.5; rho = 0.5;
+model(linear);
+pi = beta*pi(+1) + kappa*y + u;
+y = y(+1) - (i - pi(+1)) + e + g;
+i = phi*pi + 0.5*i(-1);
+u = rho*u(-1) + eu;
+end;
+shocks; var e; stderr 0.01; var eu; stderr 0.01; var g; periods 1; values 0.1; end;
+stoch_simul(dr=aim, order=1, irf=0, nomoments, nocorr, periods=0);
+forecast(periods=4);

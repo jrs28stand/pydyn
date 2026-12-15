@@ -26,8 +26,8 @@ arrays and scalar structs; operators with MATLAB precedence and associativity; i
 assignment (1-based, ``end``, ``:``, logical masks, growth on assignment, deletion with ``[]``);
 ``if/for/while/switch/try``,
 ``break/continue/return``; anonymous functions and handles; function files and scripts that sit next
-to the ``.mod`` file; ``eval`` of a string the interpreter itself can compute; ``fzero``, ``fsolve``
-and ``csolve`` mapped to scipy; the Dynare interface (``M_.params``, ``M_.Sigma_e``, ``M_.*_names``,
+to the ``.mod`` file; ``eval`` of a string the interpreter itself can compute; ``fzero`` and ``fsolve`` (ports of
+Octave 8.4's fzero.m and fsolve.m) and ``csolve``; the Dynare interface (``M_.params``, ``M_.Sigma_e``, ``M_.*_names``,
 ``set_param_value``, ``get_param_by_name``, ``set_shock_stderr_value``, ``varlist_indices`` (a port of
 Dynare 7.2 matlab/varlist_indices.m, GPL-3.0-or-later), ``options_.x = ...``), and reads and writes
 of ``oo_.steady_state`` / ``oo_.exo_steady_state`` (a steady state computed numerically is pydyn's
@@ -643,6 +643,19 @@ def _pow(x, y):
 
 
 def power(a, b):
+    # Octave's elem_xpow (NDArray, double): an array to the integer power 2, 3 or -1 is a(i)*a(i), a(i)*a(i)*a(i), 1/a(i)
+    # (the C library's pow(x, 2) is not always x*x to the last bit); scalars and other exponents go through pow
+    if type(b) in _SCALT and type(a) not in _SCALT:
+        x = farrn(a)
+        if x.dtype == np.float64 and x.size != 1:
+            bv = float(b)
+            if bv == 2.0:
+                return ret(x * x)
+            if bv == 3.0:
+                return ret(x * x * x)
+            if bv == -1.0:
+                with np.errstate(divide="ignore"):
+                    return ret(1 / x)
     return _ew(_pow, a, b)
 
 
@@ -654,6 +667,9 @@ def mtimes(a, b):
         return ret(x * y)
     if x.shape[1] != y.shape[0]:
         raise MatlabError(f"operator *: nonconformant arguments ({x.shape[0]}x{x.shape[1]} and {y.shape[0]}x{y.shape[1]})")
+    from . import reflapack as _rl
+    if _rl.exact() and x.dtype == np.float64 and y.dtype == np.float64:
+        return ret(_rl.mtimes(x, y))                       # Octave mode: the reference BLAS, as Octave's xgemm
     return ret(x @ y)
 
 
@@ -667,6 +683,9 @@ def mrdivide(a, b):
         raise MatlabError("operator /: nonconformant arguments")
     if y.shape[0] != y.shape[1]:
         raise Unsupported("least-squares solution with a non-square matrix")
+    from . import reflapack as _rl
+    if _rl.exact() and x.dtype == np.float64 and y.dtype == np.float64:
+        return ret(np.asarray(_rl.mldivide(np.array(y.T), np.array(x.T)), float).T)     # Octave's a/b: (b.' \ a.').' (checked)
     try:
         return ret(np.linalg.solve(y.T, x.T).T)
     except np.linalg.LinAlgError:
@@ -683,6 +702,9 @@ def mldivide(a, b):
         raise MatlabError("operator \\: nonconformant arguments")
     if x.shape[0] != x.shape[1]:
         raise Unsupported("least-squares solution with a non-square matrix")
+    from . import reflapack as _rl
+    if _rl.exact() and x.dtype == np.float64 and y.dtype == np.float64:
+        return ret(np.asarray(_rl.mldivide(x, y), float).reshape(y.shape))     # Octave mode: Matrix::solve (matrix-type probe)
     try:
         return ret(np.linalg.solve(x, y))
     except np.linalg.LinAlgError:
@@ -2614,8 +2636,38 @@ def _mround(x):
     return t + np.sign(x) * (np.abs(x - t) >= 0.5)
 
 
-def _gamma(x):
-    return _F(special.gamma(x)) if np.ndim(x) == 0 else special.gamma(x)
+def _oct_gamma1(v):
+    """octave::math::gamma: Inf at 0 (with the sign of the zero), at negative integers and at +-Inf, NaN at NaN, else the C
+    library's tgamma."""
+    if v == 0:
+        return -math.inf if math.copysign(1.0, v) < 0 else math.inf
+    if (v < 0 and v == math.floor(v)) or math.isinf(v):
+        return math.inf
+    if v != v:
+        return math.nan
+    from .reflapack import tgamma
+    return tgamma(v)
+
+
+def _oct_gammaln1(v):
+    """octave::math::lgamma (the C library's lgamma); a negative argument where gamma is negative has a complex logarithm in
+    Octave (NaN here, which the caller reports as complex)."""
+    from .reflapack import lgamma
+    if v < 0 and v != math.floor(v) and int(math.floor(v)) % 2 != 0:
+        return math.nan
+    return lgamma(v)
+
+
+def _elemwise(f1):
+    def f(x):
+        if np.ndim(x) == 0:
+            return _F(f1(float(x)))
+        x = np.asarray(x, float)
+        return np.fromiter(map(f1, x.ravel().tolist()), float, x.size).reshape(x.shape)
+    return f
+
+
+_gamma = _elemwise(_oct_gamma1)
 
 
 for _n, _f in {"exp": _libm(np.exp, math.exp), "log": _libm(np.log, math.log), "log2": _libm(np.log2, math.log2),
@@ -2625,9 +2677,8 @@ for _n, _f in {"exp": _libm(np.exp, math.exp), "log": _libm(np.log, math.log), "
                "asin": _libm(np.arcsin, math.asin), "acos": _libm(np.arccos, math.acos),
                "atan": _libm(np.arctan, math.atan), "sinh": _libm(np.sinh, math.sinh), "cosh": _libm(np.cosh, math.cosh),
                "tanh": _libm(np.tanh, math.tanh), "asinh": _libm(np.arcsinh, math.asinh),
-               "acosh": _libm(np.arccosh, math.acosh), "atanh": _libm(np.arctanh, math.atanh), "gamma": _gamma, "gammaln": lambda x: _F(special.gammaln(x)) if np.ndim(x) == 0 else special.gammaln(x),
-               "erf": lambda x: _F(special.erf(x)) if np.ndim(x) == 0 else special.erf(x),
-               "erfc": lambda x: _F(special.erfc(x)) if np.ndim(x) == 0 else special.erfc(x),
+               "acosh": _libm(np.arccosh, math.acosh), "atanh": _libm(np.arctanh, math.atanh), "gamma": _gamma, "gammaln": _elemwise(_oct_gammaln1),
+               "erf": _libm(special.erf, math.erf), "erfc": _libm(special.erfc, math.erfc),
                "isnan": np.isnan, "isinf": np.isinf, "isfinite": np.isfinite, "log1p": _libm(np.log1p, math.log1p), "expm1": _libm(np.expm1, math.expm1),
                "real": lambda x: x, "conj": lambda x: x, "double": lambda x: x, "uplus": lambda x: x,
                "factorial": lambda x: np.round(special.gamma(x + 1)),
@@ -4686,9 +4737,32 @@ def _options(a):
     raise MatlabError("solver options must be a struct created by optimset or optimoptions")
 
 
+#: ``__all_opts__ ()`` of Octave 8.4: the option names ``optimset`` and ``optimget`` know
+_ALL_OPTS = ("AutoScaling", "ComplexEqn", "Display", "FinDiffType", "FunValCheck", "GradObj", "Jacobian", "MaxFunEvals", "MaxIter",
+             "OutputFcn", "TolFun", "TolX", "TypicalX", "Updating")
+
+
+def _opt_key(key):
+    """``optimset``'s case-insensitive prefix match of an option name: the full name if exactly one matches, else as given
+    (Octave warns, and keeps the name, for an unknown or ambiguous one)."""
+    hits = [n for n in _ALL_OPTS if n.lower().startswith(key.lower())]
+    return hits[0] if len(hits) == 1 and key else key
+
+
 @bi("optimset", "optimoptions")
 def _optimset(I, a, nout):
     s = Struct()
+    if len(a) == 1 and a[0] == "fzero":
+        # optimset ('fzero') is fzero ('defaults')
+        return Struct([("Display", "notify"), ("FunValCheck", "off"), ("MaxFunEvals", _F(math.inf)), ("MaxIter", _F(math.inf)),
+                       ("OutputFcn", np.zeros((0, 0))), ("TolX", _F(float(np.finfo(float).eps)))])
+    if len(a) == 2 and isinstance(a[0], Struct) and isinstance(a[1], Struct):
+        # optimset (old, new): the non-empty fields of new replace those of old
+        s.update(a[0])
+        for k, v in a[1].items():
+            if not (is_num(v) and arr(v).size == 0):
+                s[_opt_key(k)] = v
+        return s
     if a and isinstance(a[0], Struct):
         s.update(a[0])
         a = a[1:]
@@ -4697,7 +4771,7 @@ def _optimset(I, a, nout):
     if len(a) % 2:
         raise MatlabError("optimset: arguments must be name/value pairs")
     for k, v in zip(a[::2], a[1::2]):
-        s[_str(k, "optimset")] = v
+        s[_opt_key(_str(k, "optimset"))] = v
     return s
 
 
@@ -4723,77 +4797,90 @@ def _callable(I, f):
     raise MatlabError("a function handle or function name is required")
 
 
+def _optget(o, name, default=None):
+    """``optimget (options, name, default)`` for the full option names: the field of exactly that name, unless empty."""
+    v = o.get(name)
+    if v is None or (is_num(v) and arr(v).size == 0) or (isinstance(v, str) and v == ""):
+        return default
+    return v
+
+
 @bi("fzero")
 def _fzero(I, a, nout):
+    """``[x, fval, info, output] = fzero (fcn, x0, options)`` of Octave 8.4: :func:`pydyn.fzero.fzero`, the port of its
+    ``fzero.m`` (Alefeld, Potra and Shi), so the bracketing search from a scalar start, the iterates, ``info`` and the counts
+    are Octave's.  Options: ``TolX``, ``MaxIter``, ``MaxFunEvals``, ``FunValCheck``, ``OutputFcn`` (a function handle, called as
+    ``outfcn (x, optv, "iter")``) as Octave reads them (``optimset`` names, exact case); ``Display`` is accepted and nothing is
+    printed (the interpreter prints nothing of ``disp``/``printf`` either).  Refused, not approximated: a function value that
+    is not a scalar (without ``FunValCheck``, Octave compares whole vectors) and a complex or undefined value that the
+    interpreter cannot represent."""
+    from .fzero import fzero, FzeroError
     _nargs(a, 2, 3, "fzero")
     f = _callable(I, a[0])
-    opts = _options(a[2] if len(a) > 2 else None)
-    tolx = _opt_num(opts, "TolX")
+    o = a[2] if len(a) > 2 else Struct()
+    if not isinstance(o, Struct):
+        raise MatlabError("Invalid call to optimget", "Octave:invalid-fun-call")
+
+    def num(name, default):
+        v = _optget(o, name, default)
+        if not is_num(v) or arr(v).size != 1:
+            raise Unsupported(f"fzero: option {name} that is not a numeric scalar")
+        return float(scalar(v))
+
+    tolx = num("TolX", float(np.finfo(float).eps))
+    maxiter = num("MaxIter", math.inf)
+    maxfev = num("MaxFunEvals", math.inf)
+    funvalchk = str(_optget(o, "FunValCheck", "off")).lower() == "on" if isinstance(_optget(o, "FunValCheck", "off"), str) else False
+    disp = _optget(o, "Display", "notify")
+    displev = {"iter": 1, "final": 2, "notify": 3}.get(disp, 0) if isinstance(disp, str) else 0
+    outfcn = _optget(o, "OutputFcn")
+    if outfcn is not None:
+        if not isinstance(outfcn, Handle) and not callable(outfcn):
+            raise Unsupported("fzero: OutputFcn that is not a function handle")
+        of = _callable(I, outfcn)
+
+        def outfcn(x, optv, what, of=of):
+            s = Struct([("funccount", _F(optv["funccount"])), ("fval", _F(optv["fval"])), ("iteration", _F(optv["iteration"]))])
+            return truth(of(_F(x), s, what))
 
     def F(x):
         try:
             v = f(_F(x))
-            v = scalar(v, "fzero: function value")
-        except FloatingPointError:
-            return np.nan                        # translated code: complex or indeterminate value
-        except Unsupported as exc:
-            if exc.kind != "complex":
+        except (FloatingPointError, Unsupported) as exc:
+            if isinstance(exc, Unsupported) and exc.kind != "complex":
                 raise
-            return np.nan                        # MATLAB's fzero stops on complex values as it does on NaN
-        return float(v)
+            raise Unsupported("fzero: a complex or undefined value of the function (not representable here)") from None
+        if not is_num(v):
+            raise MatlabError("fzero: the function must return a number")
+        v = arrn(v)
+        if np.iscomplexobj(v):
+            if funvalchk:
+                raise MatlabError("fzero: non-real value encountered", "Octave:fzero:notreal")
+            raise Unsupported("fzero: a complex value of the function")
+        if funvalchk:
+            if v.size == 0:
+                raise MatlabError("index (_,1): out of bound; value 1 out of bound 0", "Octave:index-out-of-bounds")
+            r = float(v.ravel(order="F")[0])
+            if r != r:
+                raise MatlabError("fzero: NaN value encountered", "Octave:fzero:isnan")
+            return r
+        if v.size != 1:
+            raise Unsupported("fzero: a function value that is not a scalar (Octave's fzero.m compares the whole vector)")
+        return float(v.ravel()[0])
 
-    def fail(flag):
-        return [_F(np.nan), _F(np.nan), _F(flag), Struct()][:max(nout, 1)] if nout > 1 else _F(np.nan)
-
-    x0 = farr(a[1]).ravel()
-    if x0.size == 2:
-        lo, hi = float(x0[0]), float(x0[1])
-        flo, fhi = F(lo), F(hi)
-        if not (np.isfinite(flo) and np.isfinite(fhi)):
-            raise MatlabError("fzero: function values at the interval endpoints must be finite and real")
-        if flo == 0 or fhi == 0:
-            x = lo if flo == 0 else hi
-            return [_F(x), _F(0.0), _F(1), Struct()][:max(nout, 1)] if nout > 1 else _F(x)
-        if (flo > 0) == (fhi > 0):
-            raise MatlabError("fzero: the function values at the interval endpoints must differ in sign")
-    elif x0.size == 1:
-        x = float(x0[0])
-        fx = F(x)
-        if not np.isfinite(fx):
-            raise MatlabError("fzero: function value at starting guess must be finite and real")
-        if fx == 0:
-            return [_F(x), _F(0.0), _F(1), Struct()][:max(nout, 1)] if nout > 1 else _F(x)
-        # MATLAB's search for an interval with a sign change around x0
-        dx = x / 50 if x != 0 else 1 / 50
-        lo = hi = x
-        flo = fhi = fx
-        while (flo > 0) == (fhi > 0):
-            dx *= math.sqrt(2)
-            lo = x - dx
-            flo = F(lo)
-            if not np.isfinite(flo) or not np.isfinite(lo):
-                return fail(-3 if flo != flo or math.isinf(flo) else -6)
-            if (flo > 0) != (fhi > 0):
-                break
-            hi = x + dx
-            fhi = F(hi)
-            if not np.isfinite(fhi) or not np.isfinite(hi):
-                return fail(-3)
-    else:
-        raise MatlabError("fzero: second argument must be a scalar or a two-element vector")
-
-    def G(x):
-        v = F(x)
-        if v != v:
-            raise _SolverNaN
-        return v
+    x0 = farr(a[1])
+    if x0.size == 0:
+        raise MatlabError(f"x0(1): out of bound 0 (dimensions are {x0.shape[0]}x{x0.shape[1]})", "Octave:index-out-of-bounds")
+    x0 = x0.ravel(order="F")
     try:
-        x = optimize.brentq(G, lo, hi, xtol=tolx if tolx else 4e-16 * max(abs(lo), abs(hi), 1e-300), rtol=8.9e-16, maxiter=1000)
-    except _SolverNaN:
-        return fail(-3)
-    except (RuntimeError, ValueError):
-        return fail(-5)
-    return [_F(x), _F(F(x)), _F(1), Struct()][:max(nout, 1)] if nout > 1 else _F(x)
+        x, fval, info, output = fzero(F, [float(v) for v in x0[:2]] if x0.size else [], tolx=tolx, maxiter=maxiter,
+                                      maxfev=maxfev, outfcn=outfcn, displev=displev)
+    except FzeroError as exc:
+        raise MatlabError(str(exc), exc.identifier) from None
+    out = Struct([("iterations", _F(output["iterations"])), ("funcCount", _F(output["funcCount"])),
+                  ("algorithm", output["algorithm"]), ("bracketx", np.array([output["bracketx"]], float)),
+                  ("brackety", np.array([output["brackety"]], float))])
+    return [_F(x), _F(fval), _F(info), out][:max(nout, 1)] if nout > 1 else _F(x)
 
 
 def _vector_fun(I, fh, shape, extra=(), finite=True):
@@ -6291,7 +6378,7 @@ def _obj_builtins():
                     return DSeries(f(a[0].data), a[0].names, a[0].init)
             raise Unsupported(f"{nm} of this object", "function")
         wrap(nm, g)
-    for nm, f in (("abs", np.abs), ("exp", np.exp), ("log", np.log), ("sqrt", np.sqrt)):
+    for nm, f in (("abs", np.abs), ("exp", _libm(np.exp, math.exp)), ("log", _libm(np.log, math.log)), ("sqrt", np.sqrt)):
         _ds_math(nm, f)
 
     for nm, fn in (("length", length), ("isempty", isempty), ("isequal", isequal), ("char", char),
@@ -7740,7 +7827,8 @@ class _RT:
     """Run-time helpers of translated code (``rt.<name>``)."""
     MatlabError = MatlabError
     MATLAB_ERRORS = MATLAB_ERRORS       # (MatlabError,): arithmetic events are left to the caller
-    exp, log, sqrt, abs = np.exp, np.log, np.sqrt, np.abs
+    exp, log = staticmethod(_libm(np.exp, math.exp)), staticmethod(_libm(np.log, math.log))      # the C library's exp, log
+    sqrt, abs = np.sqrt, np.abs
 
     def __getattr__(self, name):
         f = BUILTINS.get(name)

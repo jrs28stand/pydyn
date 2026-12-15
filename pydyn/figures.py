@@ -68,6 +68,9 @@ class FiguresMixin:
 
     def _fig_save(self, stem, fmt=None):
         fmt = self.opt("graph_format", "eps") if fmt is None else fmt
+        dname = self.M_.get("dname") if hasattr(self, "M_") else None
+        if isinstance(dname, str) and dname and dname != self.name and stem.startswith(self.name + "/graphs/"):
+            stem = dname + stem[len(self.name):]               # M_.dname of a run of a recursive estimation: <fname>_<nobs>
         self.gfx.saveas(stem, [fmt] if isinstance(fmt, str) else [str(f) for f in fmt])
 
     # ------------------------------------------------------------------ stoch_simul: impulse responses
@@ -408,6 +411,58 @@ class FiguresMixin:
                     g.xlim([1, gend])
                 g.title(name)
             self._fig_save(f"{self.name}/graphs/{self.name}_HistoricalAndSmoothedVariables{plt}")
+
+    def fig_recursive_forecasts(self, names, nobs, horizon, rf, mh_replic, data):
+        """``dynare_estimation.m`` (the end, vector ``nobs`` with ``forecast``): figures ``<dname>/graphs/<fname>_RecursiveForecasts_<k>``
+        of the forecasts of every sample end ``nobs(j)`` (blue mean, green HPD band, red total HPD band with a posterior sample)
+        against the last periods of the observed data (black, for observed variables).  ``names``: the selected variables;
+        ``rf``: the ``oo_.RecursiveForecast`` rows (arrays of ``len(nobs)`` x ``horizon`` per variable); ``data``: the last
+        run's ``dataset_info.rawdata`` (columns in the order of ``varobs``) and its variable names as ``(array, varobs)``.
+        Dynare saves under the *last* run's ``M_.dname``."""
+        if not self.fig_on() or not names:
+            return
+        g = self.gfx
+        raw, varobs = data
+        nobs = [int(v) for v in nobs]
+        nnobs = len(nobs)
+        nvar = len(names)
+        id_obs = {names.index(v): j for j, v in enumerate(varobs) if v in names}     # IdObs: 1 + position of varobs j in var_list
+        gend = raw.shape[0]
+        time_offset = min(3, gend - 1)
+        k = time_offset + min(nobs[-1] - nobs[0] + horizon, gend - nobs[0])
+        data2 = raw[raw.shape[0] - k:, :]
+        nbplt, nr, nc, lr, lc, nstar = pltorg(nvar)
+        dname = str(self.M_["dname"])
+        m = 1
+        plot_index = 0
+        for i in range(1, nvar + 1):
+            if i % nstar == 1 or nstar == 1:
+                plot_index += 1
+                g.figure(f"Out of sample forecasts ({plot_index})")
+                m = 1
+            g.subplot(nr, nc, m)
+            g.hold()
+            if (i - 1) in id_obs:
+                k2 = id_obs[i - 1]
+                offsetx = 3
+                g.plot(np.arange(nobs[0] - offsetx + 1, nobs[0] - offsetx + k + 1, dtype=float), data2[data2.shape[0] - k:, k2],
+                       "-k", linewidth=2)
+            else:
+                offsetx = 0
+            vname = names[i - 1]
+            for j in range(nnobs):
+                x = nobs[j] + np.arange(1, horizon + 1, dtype=float)
+                g.plot(x, rf["Mean"][vname][j, :], "-b", linewidth=2)
+                g.plot(x, rf["HPDinf"][vname][j, :], "--g", linewidth=1.5)
+                g.plot(x, rf["HPDsup"][vname][j, :], "--g", linewidth=1.5)
+                if mh_replic:
+                    g.plot(x, rf["HPDTotalinf"][vname][j, :], "--r", linewidth=1.5)
+                    g.plot(x, rf["HPDTotalsup"][vname][j, :], "--r", linewidth=1.5)
+            g.title(vname)
+            g.xlim([nobs[0] - offsetx, nobs[-1] + horizon])
+            m += 1
+            if (i + 1) % nstar == 1 or i == nvar:
+                self._fig_save(f"{self.name}/graphs/{self.name}_RecursiveForecasts_{plot_index}")
 
     def fig_mode_check(self, items, nolik, mode):
         """The plots of ``mode_check.m``: ``items`` is a list of (name, z, y (points x 1 or 2), binding lower, binding upper,

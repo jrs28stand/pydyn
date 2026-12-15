@@ -384,6 +384,27 @@ def _rcond(a):
     return 1.0 / (n1 * np.linalg.norm(inv, 1))
 
 
+def posterior_draw_with_qz_retry(call, qz_local, replicate=False, model=None):
+    """``call(qz_criterium)`` for one draw of ``prior_posterior_statistics_core.m`` (lines 229-235): when the model cannot be
+    solved at the draw with info 3 or 4, ``opts_local.qz_criterium`` becomes ``1 + (qz_criterium - 1) * 10`` and the draw is
+    solved again. ``qz_local`` is a one-element list holding ``opts_local.qz_criterium``, which keeps the looser value for the
+    later draws. A second failure is raised. With ``replicate`` the retry stops as Dynare's does (registered bug
+    ``posterior-draw-qz-retry``: the second ``compute_decision_rules`` call has no steady state)."""
+    from .perturbation import BlanchardKahnError
+    from .dynare_errors import info_from_exception
+    try:
+        return call(qz_local[0])
+    except BlanchardKahnError as exc:
+        info = info_from_exception(exc)
+        if not info or int(info[0]) not in (3, 4):
+            raise
+        if dynare_bug("posterior-draw-qz-retry", replicate, model):
+            raise RuntimeError(f"'endo_steady_state' undefined (prior_posterior_statistics_core.m's retry after info {int(info[0])} "
+                               "at a draw calls compute_decision_rules without the steady state)") from None
+        qz_local[0] = 1.0 + (qz_local[0] - 1.0) * 10.0
+    return call(qz_local[0])
+
+
 def compute_Pinf_Pstar(mf, T, R, Q, qz_criterium=1 + 1e-6):
     """Initial covariances of the diffuse filter: ``compute_Pinf_Pstar.m`` (:func:`pydyn.kalman.compute_Pinf_Pstar`, which uses
     Dynare's own Schur back-substitution for ``Pstar``, and in Octave mode the m-file's operations).  ``mf``: indices of the
@@ -1277,7 +1298,10 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
             if list(varobs) != list(estimation.varobs):
                 raise SmootherError("varobs differs from the observed variables of the estimation")
             params, Q, Hme, theta = _calibration(estimation, theta)
-            sol = first_order(model, params=params, loglinear=False)     # loglinear is applied below
+            # DsgeSmoother.m's dynare_resolve: options_.qz_criterium as the estimation set it (select_qz_criterium_value.m), or as
+            # the caller gives it (prior_posterior_statistics_core.m's opts_local)
+            qz_sol = opts["qz_criterium"] if opts["qz_criterium"] is not None else estimation.options.get("qz_criterium")
+            sol = first_order(model, params=params, loglinear=False, qz_criterium=qz_sol)     # loglinear is applied below
         else:
             Q = np.array(model.Sigma_e, float)
             try:

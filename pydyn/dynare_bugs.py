@@ -41,6 +41,16 @@ def _b(id, title, api=""):
 
 
 _LIST = [
+    _b("osr-initial-check-vector-info",
+       "osr/run.m tests the initial evaluation with 'if info~=0': osr.objective's info is a vector with info(3) = 0, so the "
+       "print_info branch never runs and a model that cannot be solved at the initial values goes on with loss 1e8 through the "
+       "optimiser, to stop only in the final stoch_simul"),
+    _b("aim-code-to-info",
+       "AIM_first_order_solver.m converts a failed AIM solution (aimcode 2-5) with convertAimCodeToInfo(aimCode), a variable that "
+       "does not exist (the code is in aimcode): Octave stops with \"'aimCode' undefined\" instead of returning info 102-105"),
+    _b("posterior-draw-qz-retry",
+       "prior_posterior_statistics_core.m's retry with a looser qz_criterium after info 3/4 at a posterior draw calls "
+       "compute_decision_rules without the steady state and stops ('endo_steady_state' undefined)"),
     _b("estimation-init-logged-steady-state",
        "calib_smoother, prior and a direct dynare_estimation_init call do not undo the steady state that stoch_simul(loglinear) "
        "logged: dynare_estimation_init.m solves the steady state from the logged values (and the flag stays set)"),
@@ -58,6 +68,19 @@ _LIST = [
        "error 403 on a converged iteration"),
     _b("dseries-plot-xticks",
        "plot of a dseries labels the integer x ticks with the first k dates whatever their positions"),
+    _b("ep-first-order-guess-empty-qz-criterium",
+       "extended_path with use_first_order_solution: when resol fails the Blanchard-Kahn counts and options_.qz_criterium is still "
+       "empty (stoch_simul and check fill it), dyn_first_order_solver.m stops with '=: nonconformant arguments' instead of "
+       "the Blanchard-Kahn message"),
+    _b("ep-first-order-guess-noprint",
+       "extended_path with use_first_order_solution and noprint: print_info is silent after a resol failure and the run goes on "
+       "to stop in simult_ with '=: nonconformant arguments' instead of the Blanchard-Kahn message"),
+    _b("tarb-gmhmaxlik-full-prior-vector",
+       "TaRB with mode_compute=6 gives gmhmaxlik the prior standard deviations of all the parameters for a block of some of them, "
+       "so it stops with 'operator *: nonconformant arguments'"),
+    _b("solvopt-one-parameter",
+       "solvopt.m refuses a problem of one parameter (dimension > 1 required) and returns before it sets its output f, so "
+       "the caller stops with \"'f' undefined\" (TaRB block of one parameter; a one-parameter estimation)"),
     _b("simpsa-contraction",
        "simpsa recomputes the costs of only NDIM-1 of the NDIM moved vertices after a multiple contraction",
        "pydyn.simpsa.simpsa(..., replicate_dynare_bugs=True)"),

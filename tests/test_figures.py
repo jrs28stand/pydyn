@@ -20,7 +20,8 @@ needs_pp = pytest.mark.skipif(not os.environ.get("DYNARE_PREPROCESSOR"), reason=
 
 #: case -> tolerance.  mode_compute=4 (fig_est1) finds the mode only to about 1e-7, which moves the mode-check grid.
 CASES = {"fig_irf1": 1e-8, "fig_irf2": 1e-8, "fig_irf3": 1e-8, "fig_fc1": 1e-8, "fig_cf1": 1e-8, "fig_sd1": 1e-8,
-         "fig_est1": 1e-6, "fig_mh1": 1e-8, "fig_mh2": 1e-8, "fig_conv1": 1e-8, "fig_occ1": 1e-8, "fig_rpl1": 1e-8, "fig_sd2": 1e-8, "fig_sdf1": 1e-8}
+         "fig_est1": 1e-6, "fig_mh1": 1e-8, "fig_mh2": 1e-8, "fig_conv1": 1e-8, "fig_occ1": 1e-8, "fig_rpl1": 1e-8, "fig_sd2": 1e-8, "fig_sdf1": 1e-8,
+         "fig_rec1": 1e-6, "fig_rec2": 1e-6}
 
 
 def _run(case, tmp_path, **kw):
@@ -37,7 +38,7 @@ def _run(case, tmp_path, **kw):
 def test_figures_match_dynare(case, tmp_path):
     with warnings.catch_warnings():         # fig_est1's forecast reaches forecast-hpd-bands-trend: compare with Dynare's bands
         warnings.simplefilter("ignore", pydyn.DynareBugWarning)
-        res = _run(case, tmp_path, replicate_dynare_bugs=case in ("fig_est1",))
+        res = _run(case, tmp_path, replicate_dynare_bugs=case in ("fig_est1", "fig_rec1"))
     # fig_est1: mode_check.m's grid is union(z1, z2) with z1 ending at the mode; one ulp decides whether the two copies of the
     # mode are one point or two (21 or 22 points), which the last bit of the mode decides: copies one ulp apart are merged
     assert figcompare.diff(res, REF / f"{case}_fig.mat", CASES[case], merge_ulp_grid=False) == []
@@ -71,3 +72,35 @@ def test_graph_format_pdf_and_none(tmp_path):
     pydyn.dynare(tmp_path / "fig_fc1.mod", nograph=False)
     assert (tmp_path / "fig_fc1" / "graphs" / "forcst1.pdf").is_file()
     assert not (tmp_path / "fig_fc1" / "graphs" / "forcst1.eps").exists()
+
+
+@needs_pp
+def test_recursive_forecast_figure_file_and_nograph(tmp_path):
+    """``<fname>_RecursiveForecasts_<k>`` is written under the LAST run's M_.dname (fig_rec1_108), eps by default; with the default
+    nograph nothing is drawn, and a file pydyn did not write is never overwritten."""
+    pytest.importorskip("matplotlib")
+    res = _run("fig_rec1", tmp_path, replicate_dynare_bugs=True)
+    f = tmp_path / "fig_rec1_108" / "graphs" / "fig_rec1_RecursiveForecasts_1.eps"
+    assert f.stat().st_size > 1000
+    assert (tmp_path / "fig_rec1_100" / "graphs" / "fig_rec1_Priors1.eps").is_file()     # a sub-run's figures: its own dname
+    names = [fg.name for fg in res.gfx.figures]
+    assert names.count("Out of sample forecasts (1)") == 1
+    # a second tree: nograph (the default) draws no figure at all
+    t2 = tmp_path / "ng"
+    t2.mkdir()
+    shutil.copy(REF / "fig_rec1.mod", t2)
+    shutil.copy(OO / "fsdat_simul.m", t2)
+    r2 = pydyn.dynare(t2 / "fig_rec1.mod", replicate_dynare_bugs=True)
+    assert not r2.gfx.figures
+    assert not list(t2.glob("fig_rec1_*/graphs/*"))
+    # a file of the user's with the name of a figure is left alone
+    t3 = tmp_path / "foreign"
+    (t3 / "fig_rec1_108" / "graphs").mkdir(parents=True)
+    shutil.copy(REF / "fig_rec1.mod", t3)
+    shutil.copy(OO / "fsdat_simul.m", t3)
+    mine = t3 / "fig_rec1_108" / "graphs" / "fig_rec1_RecursiveForecasts_1.eps"
+    mine.write_text("user's file")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        pydyn.dynare(t3 / "fig_rec1.mod", nograph=False, replicate_dynare_bugs=True)
+    assert mine.read_text() == "user's file"

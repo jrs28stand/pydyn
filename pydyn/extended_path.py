@@ -296,10 +296,37 @@ def homotopy(sim, endo, exo, ss, xss, periods, method=2, log=None):
     return info, endo
 
 
-def run(model, sim, ep, samplesize, y0, shocks, ss, xss, no_homotopy=False, log=None):
+def first_order_guess(dr, y0, exo):
+    """``simult_(M_, options_, y0, oo_.dr, exo_simul(2:end,:), 1)`` of ``extended_path_core.m`` for a model with one lag: the path of
+    the first-order rule from ``y0`` with the shocks of rows 2.. of ``exo`` (``rows x n_exo``); returns ``rows x n_endo``.  ``dr``: dict
+    with ``ys``, ``order_var`` (0-based), ``ghx``, ``ghu``, ``nstatic`` and ``nspred`` (the states are ``order_var[nstatic:nstatic +
+    nspred]``)."""
+    from . import reflapack as _rl
+    ex = np.asarray(exo, float)[1:]
+    ys = np.asarray(dr["ys"], float)
+    ov = np.asarray(dr["order_var"], int)
+    ghx, ghu = np.asarray(dr["ghx"], float), np.asarray(dr["ghu"], float)
+    k2 = ov[dr["nstatic"]:dr["nstatic"] + dr["nspred"]]
+    iters = ex.shape[0]
+    mm = _rl.mtimes if _rl.exact() else (lambda A, B: A @ B)
+    y = np.zeros((iters + 1, ys.size))
+    y[0] = y0 - ys
+    eps = np.asarray(mm(ghu, ex.T)) if ghu.size else None
+    for i in range(1, iters + 1):
+        if ghu.size == 0:
+            y[i, ov] = np.asarray(mm(ghx, y[i - 1, k2].reshape(-1, 1))).ravel()
+        elif ghx.size == 0:
+            y[i, ov] = eps[:, i - 1]
+        else:
+            y[i, ov] = np.asarray(mm(ghx, y[i - 1, k2].reshape(-1, 1))).ravel() + eps[:, i - 1]
+    return y + ys[None, :]
+
+
+def run(model, sim, ep, samplesize, y0, shocks, ss, xss, no_homotopy=False, log=None, first_order=None):
     """The loop of ``extended_path.m`` for ``order == 0``.  ``sim`` is a ``perfect_foresight._Sim`` whose options hold the
     EP settings; ``ep`` the dict of ``options_.ep`` (``periods``); ``y0`` the endogenous variables of period 0; ``shocks`` the
-    ``samplesize x n_exo`` innovations.  Returns an :class:`EPResult`."""
+    ``samplesize x n_exo`` innovations.  ``first_order``: ``options_.ep.use_first_order_solution_as_initial_guess`` (see
+    :func:`first_order_guess`): the initial guess of every period is the first-order rule's path.  Returns an :class:`EPResult`."""
     n, nx = model.n_endo, model.n_exo
     lag, lead = int(model.info["maximum_lag"]), int(model.info["maximum_lead"])
     periods = int(ep["periods"])
@@ -314,7 +341,9 @@ def run(model, sim, ep, samplesize, y0, shocks, ss, xss, no_homotopy=False, log=
         t += 1
         exo = exo_full.copy()
         exo[1] = shocks[t - 2]
-        if t > 2:
+        if first_order is not None:                      # extended_path_core.m: simult_(M_, options_, initial_conditions, oo_.dr, exo_simul(2:end,:), 1)
+            init = first_order_guess(first_order, path[t - 2], exo)
+        elif t > 2:
             init = np.vstack([guess_tail[1:], np.asarray(ss, float)[None, :]])
         else:
             init = np.vstack([y0[None, :], np.tile(np.asarray(ss, float)[None, :], (periods + lead, 1))])

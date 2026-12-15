@@ -111,10 +111,11 @@ class ExtendedPathMixin:
                         "periods": ep_periods, "order": order, "nodes": int(o_("ep.stochastic.quadrature.nodes", 5)),
                         "IntegrationAlgorithm": o_("ep.stochastic.IntegrationAlgorithm", "Tensor-Gaussian-Quadrature"),
                         "algo": algo, "h_correction": h_correction},
-                        sample, y0, shocks, o, log=self.warnings.append)
+                        sample, y0, shocks, o, log=self.warnings.append, first_order=c["first_order"])
                 else:
                     res = _ep.run(m, sim, {"periods": ep_periods}, sample, y0, shocks, ss, xss,
-                                  no_homotopy=bool(self.opt_flag("no_homotopy")), log=self.warnings.append)
+                                  no_homotopy=bool(self.opt_flag("no_homotopy")), log=self.warnings.append,
+                                  first_order=c["first_order"])
         except (_ep.EPError, _sep.SEPError, NotImplementedError, ValueError) as exc:
             raise Unsupported(f"extended_path: {exc}", "function") from None
         lag = int(info["maximum_lag"])
@@ -123,6 +124,8 @@ class ExtendedPathMixin:
         ep = ep.clone() if isinstance(ep, Struct) else Struct()
         ep["status"] = np.bool_(bool(res.status))
         oo["extended_path"] = ep
+        if c["first_order_dr"] is not None:
+            oo["dr"] = c["first_order_dr"]                # resol's rule: extended_path_initialization.m puts it in oo_.dr
         if hybrid_order > 1:
             # extended_path_initialization.m: oo_.dr = set_state_space(oo_.dr, M_)
             from .perturbation import dr_ordering
@@ -164,8 +167,6 @@ class ExtendedPathMixin:
             ep_periods = 1
         if int(info.get("maximum_lag", 1)) != 1:
             raise Unsupported("extended_path for a model with maximum_lag > 1", "function")
-        if self.opt_flag("ep.use_first_order_solution_as_initial_guess"):
-            raise Unsupported("options_.ep.use_first_order_solution_as_initial_guess", "function")
         hybrid_order = int(o_("ep.stochastic.hybrid_order", 0))
         algo = int(o_("ep.stochastic.algo", 0))
         if order > 0:
@@ -217,8 +218,58 @@ class ExtendedPathMixin:
         if hybrid_order:
             h_correction = self._hybrid_correction(hybrid_order)
         sim = pf._Sim(m, m.params.copy(), np.zeros((0, n)), np.zeros((0, nx)), ss, xss, None, None, o, False, None, None)
+        fo_dr = fo_new = None
+        if self.opt_flag("ep.use_first_order_solution_as_initial_guess"):
+            fo_dr, fo_new = self._ep_first_order(ss)
         return dict(sample=sample, order=order, o=o, ss=ss, xss=xss, y0=y0, ep_periods=ep_periods, algo=algo,
-                    hybrid_order=hybrid_order, o_=o_, sim=sim, first=first, h_correction=h_correction)
+                    hybrid_order=hybrid_order, o_=o_, sim=sim, first=first, h_correction=h_correction,
+                    first_order=fo_dr, first_order_dr=fo_new)
+
+    # ------------------------------------------------------------------------------ the first-order rule as initial guess
+    def _ep_first_order(self, ss):
+        """``extended_path_initialization.m`` with ``ep.use_first_order_solution_as_initial_guess``: ``options_.order = 1``, ``oo_.dr =
+        set_state_space(dr, M_)`` and ``resol(...)`` at the steady state; ``info(1) ~= 0`` goes to ``print_info``, which stops with the
+        error message unless ``options_.noprint`` (then Dynare goes on with the unusable ``oo_.dr`` and fails in ``simult_``:
+        refused here).  Returns ``(the rule for extended_path.first_order_guess, oo_.dr as resol returns it)``."""
+        from .perturbation import BlanchardKahnError, first_order
+        from .steady import SteadyStateError
+        m = self.model
+        if int(self.model.info["maximum_lag"]) != 1:
+            raise Unsupported("extended_path for a model with maximum_lag > 1", "function")
+        if self.opt_flag("loglinear"):
+            raise Unsupported("ep.use_first_order_solution_as_initial_guess with loglinear", "function")
+        qz = self._qz()
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                sol = first_order(m, ys=np.asarray(ss, float), params=m.params.copy(), qz_criterium=qz)
+        except (BlanchardKahnError, SteadyStateError) as exc:
+            code = int(getattr(exc, "info", (0,))[0]) if getattr(exc, "info", None) else 0
+            if code in (3, 4):                                  # dyn_first_order_solver.m: the Blanchard-Kahn counts
+                stmts = self.model.statements[:max(self.last_k, -1) + 1]
+                qz_set = (self.opt("qz_criterium") is not None
+                          or any(st.get("statementName") in ("stoch_simul", "check") for st in stmts))
+                from .dynare_bugs import dynare_bug
+                rep = bool(getattr(self.model, "_replicate_dynare_bugs", False))
+                obscure = "=: nonconformant arguments (op1 is 1x1, op2 is 0x0)"
+                if not qz_set and dynare_bug("ep-first-order-guess-empty-qz-criterium", rep, self.model):
+                    # options_.qz_criterium is still [] (stoch_simul and check set it): info(2) = temp'*temp fails on an empty temp
+                    raise MatlabError(obscure) from None
+                if self.opt_flag("noprint") and dynare_bug("ep-first-order-guess-noprint", rep, self.model):
+                    # print_info is silent, oo_.dr has no ghu and simult_ stops at y_(order_var,:) = dr.ghu*...
+                    raise MatlabError(obscure) from None
+                raise MatlabError("Blanchard & Kahn conditions are not satisfied: "
+                                  + ("no stable equilibrium." if code == 3 else "indeterminacy.")) from None   # get_error_message.m
+            raise Unsupported(f"ep.use_first_order_solution_as_initial_guess when resol fails ({exc}): Dynare's message "
+                              "(get_error_message.m) is not reproduced for this failure", "function") from None
+        dr = sol.as_dr()
+        new = self._make_dr(sol, dr, 1, qz)
+        from .perturbation import dr_ordering
+        _ov, _sv, cnt = dr_ordering(m.lead_lag_incidence)
+        order_var = np.asarray(sol.order_var, int)
+        nstat = int(cnt["nstatic"])
+        return dict(ys=np.asarray(sol.ys, float), order_var=order_var, ghx=np.asarray(sol.ghx, float), ghu=np.asarray(sol.ghu, float),
+                    nstatic=nstat, nspred=len(sol.state_var)), new
 
     # ------------------------------------------------------------------------------ the hybrid correction
     def _hybrid_correction(self, hybrid_order):
@@ -335,7 +386,8 @@ class ExtendedPathMixin:
             try:
                 with np.errstate(all="ignore"):
                     res = _ep.run(m, c["sim"], {"periods": c["ep_periods"]}, sample, init[:, i], shocks, ss, xss,
-                                  no_homotopy=bool(self.opt_flag("no_homotopy")), log=self.warnings.append)
+                                  no_homotopy=bool(self.opt_flag("no_homotopy")), log=self.warnings.append,
+                                  first_order=c["first_order"])
             except (_ep.EPError, NotImplementedError, ValueError) as exc:
                 raise Unsupported(f"extended_path_mc: {exc}", "function") from None
             path = res.endo                                    # (lag + sample) x n, NaN from the period that failed
