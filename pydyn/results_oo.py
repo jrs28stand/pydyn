@@ -202,8 +202,12 @@ class CommandsMixin:
                 warnings.simplefilter("ignore")
                 ys, p = steady_state(m, params=m.params.copy(), exo=xs, solve_algo=int(algo))     # Dynare's evaluate_steady_state also runs the solver for resol/estimation (not pydyn's polishing search)
         except SteadyStateError as exc:
-            # steady.m: print_info(info, options_.noprint) (pydyn stops under noprint too: it has no failed iterate to store)
-            raise self._info_error("steady", exc) from None
+            # steady.m: print_info(info, options_.noprint); under noprint Dynare goes on with oo_.steady_state = the point the
+            # solver returned (pydyn has it for the numerical search; other failures still stop)
+            failed = getattr(exc, "ys", None)
+            if not (command and self.opt_flag("noprint") and failed is not None and failed.size == m.n_endo):
+                raise self._info_error("steady", exc) from None
+            ys, p = failed, m.params.copy()
         m.params[:] = p
         for name, v in zip(m.endo_names, ys):
             m._oo[name] = float(v)

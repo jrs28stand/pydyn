@@ -1827,7 +1827,9 @@ def _not_found(model, ys, x, params, message):
         info2 = float(ddot(r, r)) if r.size else 0.0
     except Exception:                                # noqa: BLE001 - no point to evaluate: Dynare's NaN
         info2 = float("nan")
-    return SteadyStateError(message, 22 if np.isnan(info2) else 20, info2)
+    err = SteadyStateError(message, 22 if np.isnan(info2) else 20, info2)
+    err.ys = np.array(ys, float)                       # what evaluate_steady_state returns in oo_.steady_state (steady.m)
+    return err
 
 
 def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=True, stream=None, replicate_dynare_bugs=False,

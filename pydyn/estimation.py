@@ -3102,7 +3102,7 @@ class Estimation:
             # start (an extra evaluation would move state that one evaluation leaves for the next: lyapunov=fixed_point's warm
             # start).  scipy's stand-ins need the value.
             chk = getattr(self, "_dynare_start_check", None)
-            pre = not (chk is not None and chk["code"] == 0 and not isinstance(step, str)
+            pre = not (chk is not None and not isinstance(step, str)
                        and (istep > 0 or np.array_equal(chk["x"], x)))
             fx = None
             if pre:

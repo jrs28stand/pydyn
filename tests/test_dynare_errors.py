@@ -159,3 +159,17 @@ def test_prior_moments_message(tmp_path, capsys):
         pydyn.dynare(tmp_path / "prior_bk.mod")
     assert ("Cannot solve the model on the prior mode (info = 4, Blanchard & Kahn conditions are not satisfied: indeterminacy.)"
             in capsys.readouterr().out)
+
+
+def test_steady_failure_under_noprint_goes_on(tmp_path):
+    """steady.m: print_info(info, options_.noprint): with options_.noprint = 1 Dynare 7.2 (Octave 8.4) goes on, oo_.steady_state
+    being the point the solver returned (1 here)."""
+    import shutil
+    import warnings
+    import pydyn
+    for f in (DATA / "cmds").iterdir():
+        shutil.copy(f, tmp_path)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = pydyn.dynare(tmp_path / "st_np.mod")
+    assert np.ravel(r.oo_["steady_state"]).tolist() == [1.0]
