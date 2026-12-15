@@ -171,6 +171,13 @@ take explicit values. Orders 2 and 3 simulate (`forecast_replic`, default 1000);
 `forecast_at` adds the observation trend and the prefilter mean to the mean forecast and shifts the bands with it; Dynare 7.2
 leaves the bands unshifted ([a believed bug](#dynare-bug-forecast-hpd-bands-trend)). `shift_bands=True`/`False` chooses explicitly.
 
+Recursive and rolling-window estimation run through `pydyn.dynare()`: `estimation(nobs=[76 79], ...)` estimates once per sample end,
+`estimation(first_obs=[8 11], nobs=76, ...)` once per window start (`dynare_estimation.m`). Run *k* writes under
+`<fname>_<value>/` (`M_.dname`, which keeps the last value), the first run's mode file starts the later ones, `oo_recursive_{value}`
+holds each run's `oo_`, and with `forecast` and a vector `nobs` `oo_.RecursiveForecast.{Mean,HPDinf,HPDsup}` (plus
+`HPDTotalinf`/`HPDTotalsup` with `mh_replic>0`) has one row per sample end. Vector `nobs` and vector `first_obs` together are an error,
+as in Dynare. The figure Dynare draws from the forecasts is not drawn. `.xlsx` data files are read with `pydyn.xlsread`.
+
 ### Optimal policy
 
 ```python
