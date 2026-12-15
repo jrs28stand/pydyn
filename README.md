@@ -764,6 +764,17 @@ behind them.
 `bandwidth=-2` (local bandwidths) is refused: in Dynare 7.2 that branch of `mh_optimal_bandwidth.m` refers to the undefined variable `n`
 and stops with an error.
 
+<a id="dynare-bug-aim-code-to-info"></a>
+#### AIM failure codes (`aim-code-to-info`)
+
+When AIM cannot solve the model (`aimcode` 2 to 5: too many or too few large roots, singular `q(:,right)`),
+`AIM_first_order_solver.m` prints "Error in AIM: aimcode=..." and converts the code with `convertAimCodeToInfo(aimCode)`, but its
+variable is `aimcode`: Octave stops with "'aimCode' undefined" (checked with Octave 8.4, in `stoch_simul` and at the first failed
+evaluation of an estimation). pydyn returns the info code the function was written to return (102 to 105, `info(2) = 1e8`), so
+`stoch_simul` stops with `get_error_message`'s text ("Aim: too few explosive roots: indeterminacy" ...) and an estimation penalises
+the point, as Dynare does with the variable name corrected (checked against Octave with that one change, bit for bit).
+`replicate_dynare_bugs=True` stops with Octave's error. Codes 35, 45 and 61 to 64 stop with "Error in AIM: aimcode=..." in both.
+
 <a id="dynare-bug-posterior-draw-qz-retry"></a>
 #### Retry of a posterior draw with a looser `qz_criterium` (`posterior-draw-qz-retry`)
 

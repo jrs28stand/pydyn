@@ -230,7 +230,7 @@ class CommandsMixin:
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                sol = first_order(m, qz_criterium=self._qz())
+                sol = first_order(m, qz_criterium=self._qz(), aim=False)     # check.m: resol(1, ...), task 1: never AIM
         except BlanchardKahnError as exc:
             # check.m: print_info(info, 0) for every failure but the Blanchard-Kahn conditions (3, 4) and QZ's (2, after the
             # eigenvalues are displayed)
@@ -473,7 +473,7 @@ class CommandsMixin:
             except KOrderError as exc:
                 raise R.ResultsError(f"stoch_simul: {exc}") from None
             except SolverOptionError as exc:                     # an error() of Dynare's solver, whatever noprint says
-                raise R.ResultsError(f"stoch_simul: {exc}") from None
+                raise R.ResultsError(f"stoch_simul: {exc}", matlab_message=str(exc)) from None
         if loglinear and order > 1:
             raise R.ResultsError("stoch_simul: loglinear is only available at order 1")
         m.params[:] = sol.params
@@ -675,6 +675,12 @@ class CommandsMixin:
         if part is None or self.opt_flag("loglinear"):
             return D
         D["ys"] = R.col(np.asarray(part["ys"], float))
+        if part.get("aim"):                 # AIM_first_order_solver.m: dr.ghx, dr.ghu and dr.eigval once AIM has solved, else nothing
+            if "ghx" in part:
+                D["ghx"] = R.mat(np.asarray(part["ghx"], float))
+                D["ghu"] = R.mat(np.asarray(part["ghu"], float))
+                D["eigval"] = R.col(np.asarray(part["eigval"]), True)
+            return D
         backward = "ghx" in part
         D["ghx"] = R.mat(np.asarray(part["ghx"], float)) if backward else R.mat(np.zeros((0, 0)))
         D["ghu"] = R.mat(np.asarray(part["ghu"], float)) if backward else R.mat(np.zeros((0, 0)))
@@ -702,9 +708,9 @@ class CommandsMixin:
         nst, nsp = cnt["nstatic"], cnt["npred"] + cnt["nboth"]
         if order == 1 and self.opt_flag("aim_solver"):
             # AIM_first_order_solver.m: dr.eigval = eig(kalman_transition_matrix(dr, nstatic+(1:nspred), 1:nspred)),
-            # i.e. the nspred eigenvalues of the predetermined-variables transition matrix in LAPACK order,
-            # not the QZ spectrum (which also holds the explosive roots of the forward-looking variables).
-            eig_aim = np.linalg.eigvals(ghx[nst:nst + nsp, :nsp])
+            # i.e. the nspred eigenvalues of the predetermined-variables transition matrix in LAPACK order (pydyn.aim)
+            eig_aim = (np.asarray(sol.eigenvalues) if sol.eigenvalues is not None and len(sol.eigenvalues) == nsp
+                       else np.linalg.eigvals(ghx[nst:nst + nsp, :nsp]))
         else:
             eig_aim = None
         D = R.rstruct("oo_.dr")

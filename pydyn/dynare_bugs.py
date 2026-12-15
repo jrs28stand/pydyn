@@ -41,6 +41,9 @@ def _b(id, title, api=""):
 
 
 _LIST = [
+    _b("aim-code-to-info",
+       "AIM_first_order_solver.m converts a failed AIM solution (aimcode 2-5) with convertAimCodeToInfo(aimCode), a variable that "
+       "does not exist (the code is in aimcode): Octave stops with \"'aimCode' undefined\" instead of returning info 102-105"),
     _b("posterior-draw-qz-retry",
        "prior_posterior_statistics_core.m's retry with a looser qz_criterium after info 3/4 at a posterior draw calls "
        "compute_decision_rules without the steady state and stops ('endo_steady_state' undefined)"),

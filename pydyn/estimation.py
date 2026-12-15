@@ -96,7 +96,8 @@ from . import reflapack as _rl
 from . import _parallel
 from .dynare_bugs import dynare_bug, scoped as _scoped
 from .model import ModelError
-from .perturbation import BlanchardKahnError, dr_ordering, first_order, solve_first_order_octave, solve_linear_re
+from .perturbation import (BlanchardKahnError, SolverOptionError, aim_solve, aim_solver_set, dr_ordering, first_order,
+                           solve_first_order_octave, solve_linear_re)
 from .priors import Prior, PriorError
 from .steady import SteadyStateError, steady_state
 
@@ -1589,6 +1590,8 @@ class Estimation:
         if not getattr(type(self), "handles_occbin", False):
             _opt.refuse_occbin(model, "Estimation")
         self.model = model
+        #: options_.aim_solver: the first-order solutions come from AIM (stochastic_solvers.m tries it first)
+        self._aim = aim_solver_set(model)
         #: pydyn extension (no Dynare counterpart): reuse the steady state and first-order solution when the parameters
         #: they depend on have not changed (exact: same result as recomputing). False recomputes at every evaluation,
         #: as Dynare does. Default from pydyn.dynare(..., steady_state_reuse=...), else True.
@@ -2072,7 +2075,9 @@ class Estimation:
             J = self._dynare_jacobian_checks(ys, params)
         red = getattr(m, "_reduction_default", None)
         try:
-            if red is not None:                           # dr=cycle_reduction / logarithmic_reduction (dyn_first_order_solver.m)
+            if getattr(self, "_aim", False):              # options_.aim_solver: stochastic_solvers.m solves with AIM first
+                G, H, _ = aim_solve(m, J, self.options["qz_criterium"])
+            elif red is not None:                         # dr=cycle_reduction / logarithmic_reduction (dyn_first_order_solver.m)
                 G, H, _ = solve_linear_re(J[:, :n], J[:, n:2 * n], J[:, 2 * n:3 * n], J[:, 3 * n:],
                                           qz_criterium=self.options["qz_criterium"],
                                           qz_zero_threshold=self.options["qz_zero_threshold"],
@@ -2085,6 +2090,8 @@ class Estimation:
                 G, H, _ = solve_linear_re(J[:, :n], J[:, n:2 * n], J[:, 2 * n:3 * n], J[:, 3 * n:],
                                           qz_criterium=self.options["qz_criterium"],
                                           qz_zero_threshold=self.options["qz_zero_threshold"])
+        except SolverOptionError:                          # an error() of Dynare's solver (AIM's): the estimation stops
+            raise
         except (np.linalg.LinAlgError, ValueError) as exc:
             raise BlanchardKahnError(f"first-order solution failed: {exc}") from None
         mask = np.ones(n, bool)

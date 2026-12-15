@@ -831,6 +831,100 @@ def qr_q(A):
     return q
 
 
+def qrp(A):
+    """``[Q, R, E] = qr (A)`` of a real matrix (``qrp<Matrix>`` of liboctave): ``dgeqp3`` from a zero pivot vector, then ``R`` and
+    ``dorgqr`` as :func:`qr_q`, with Octave's workspace queries.  Returns ``(Q, R, p)``: ``p`` the 0-based column order (``A(:, p) =
+    Q * R``; ``E`` is the permutation matrix with ``E(p(j), j) = 1``)."""
+    lap = _LIBS[1]
+    A = np.asarray(A, float)
+    m, n = A.shape
+    minmn = min(m, n)
+    af = np.zeros((m, max(m, n)), order="F")          # (afact.resize (m, m) when m > n)
+    af[:, :n] = A
+    tau = np.zeros(max(1, minmn))
+    jpvt = np.zeros(max(1, n), dtype=np.int32)
+    info = _c_int(0)
+    if m > 0:
+        wq = np.zeros(1)
+        lap.dgeqp3_(_i(m), _i(n), _ptr(af), _i(m), _iptr(jpvt), _ptr(tau), _ptr(wq), _i(-1), ctypes.byref(info))
+        lwork = max(1, int(wq[0]))
+        work = np.zeros(lwork)
+        lap.dgeqp3_(_i(m), _i(n), _ptr(af), _i(m), _iptr(jpvt), _ptr(tau), _ptr(work), _i(lwork), ctypes.byref(info))
+        perm = jpvt[:n].astype(int) - 1
+    else:
+        perm = np.arange(n)
+    R = np.triu(af[:, :n])
+    q = np.array(af[:, :m], order="F")
+    if m > 0:
+        wq = np.zeros(1)
+        lap.dorgqr_(_i(m), _i(m), _i(minmn), _ptr(q), _i(m), _ptr(tau), _ptr(wq), _i(-1), ctypes.byref(info))
+        lwork = max(1, int(wq[0]))
+        work = np.zeros(lwork)
+        lap.dorgqr_(_i(m), _i(m), _i(minmn), _ptr(q), _i(m), _ptr(tau), _ptr(work), _i(lwork), ctypes.byref(info))
+    return np.array(q), np.array(R), perm
+
+
+def eig(A, vectors=False):
+    """Octave's ``eig (A)`` / ``[V, D] = eig (A)`` of a real square matrix (``EIG::init``): ``dsyev`` ('U') for an exactly
+    symmetric matrix, else ``dgeevx`` with balancing ('B'), right eigenvectors when asked, no condition numbers, after a
+    workspace query.  Returns the eigenvalues (real for the symmetric case, complex otherwise) and, with ``vectors``, ``V``
+    (complex conjugate pairs of eigenvectors formed from LAPACK's real and imaginary columns)."""
+    lap = _LIBS[1]
+    A = np.asarray(A, float)
+    n = A.shape[0]
+    if not np.all(np.isfinite(A)):
+        raise ValueError("EIG: matrix contains Inf or NaN values")
+    info = _c_int(0)
+    if n == 0:
+        return (np.zeros(0), np.zeros((0, 0))) if vectors else np.zeros(0)
+    if np.array_equal(A, A.T):
+        a = _f(A)
+        w = np.zeros(n)
+        job = "V" if vectors else "N"
+        wq = np.zeros(1)
+        lap.dsyev_(_ch(job), _ch("U"), _i(n), _ptr(a), _i(n), _ptr(w), _ptr(wq), _i(-1), ctypes.byref(info), _ONE, _ONE)
+        lwork = max(1, int(wq[0]))
+        work = np.zeros(lwork)
+        lap.dsyev_(_ch(job), _ch("U"), _i(n), _ptr(a), _i(n), _ptr(w), _ptr(work), _i(lwork), ctypes.byref(info), _ONE, _ONE)
+        return (w, np.array(a)) if vectors else w
+    a = _f(A)
+    wr, wi = np.zeros(n), np.zeros(n)
+    nv = n if vectors else 1
+    vr = np.zeros((nv, nv), order="F")
+    vl = np.zeros((1, 1), order="F")
+    ilo, ihi = _c_int(0), _c_int(0)
+    scale = np.zeros(n)
+    abnrm = _c_double(0.0)
+    rconde, rcondv = np.zeros(n), np.zeros(n)
+    iwork = np.zeros(max(1, 2 * n - 2), dtype=np.int32)
+    jobvr = "V" if vectors else "N"
+
+    def call(work, lwork):
+        lap.dgeevx_(_ch("B"), _ch("N"), _ch(jobvr), _ch("N"), _i(n), _ptr(a), _i(n), _ptr(wr), _ptr(wi), _ptr(vl), _i(1),
+                    _ptr(vr), _i(nv), ctypes.byref(ilo), ctypes.byref(ihi), _ptr(scale), ctypes.byref(abnrm), _ptr(rconde),
+                    _ptr(rcondv), _ptr(work), _i(lwork), _iptr(iwork), ctypes.byref(info), _ONE, _ONE, _ONE, _ONE)
+    wq = np.zeros(1)
+    call(wq, -1)
+    lwork = max(1, int(wq[0]))
+    call(np.zeros(lwork), lwork)
+    if info.value != 0:
+        raise ValueError(f"eig: dgeevx failed (info = {info.value})")
+    lam = wr + 1j * wi
+    if not vectors:
+        return lam
+    V = np.zeros((n, n), complex)
+    j = 0
+    while j < n:
+        if wi[j] == 0.0:
+            V[:, j] = vr[:, j]
+            j += 1
+        else:
+            V[:, j] = vr[:, j] + 1j * vr[:, j + 1]
+            V[:, j + 1] = vr[:, j] - 1j * vr[:, j + 1]
+            j += 2
+    return lam, V
+
+
 def svd_values(A):
     """``svd (A)`` (singular values only) as Octave computes them: ``dgesvd`` with jobu = jobvt = 'N' and the workspace of
     its query."""
