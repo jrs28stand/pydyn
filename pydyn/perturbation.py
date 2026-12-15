@@ -37,6 +37,22 @@ class SolverOptionError(ValueError):
     """An error Dynare raises with ``error()`` for the solver options (not a Blanchard-Kahn failure)."""
 
 
+def check_aim_solver(model, order, k_order_solver=False):
+    """``options_.aim_solver`` (``aim_solver``, or ``dr=aim``) beyond what AIM can do, with Dynare's own errors:
+    ``stochastic_solvers.m`` (line 60) at order >= 2 (``order`` is the order actually solved, ``local_order``: 1 when the
+    Hessian is zero), and ``k_order_pert.m`` (line 33) when the k-order library solves (``k_order_solver``) at order 1."""
+    from . import options as _opt
+    v = _opt.stoch_options(model).get("aim_solver")
+    if isinstance(v, (list, tuple, np.ndarray)):
+        v = np.ravel(v)[0] if np.size(v) else False
+    if not (v.strip().lower() in ("true", "1") if isinstance(v, str) else bool(v)):
+        return
+    if order > 1:
+        raise SolverOptionError('Option "aim_solver" is incompatible with order >= 2')
+    if k_order_solver:
+        raise SolverOptionError("Option aim_solver is not compatible with k_order_solver")
+
+
 def log_mask(model) -> np.ndarray:
     """Variables Dynare takes logs of under ``loglinear``: every endogenous variable except the
     auxiliary variables for leads and lags of exogenous variables (types 2 and 3), which stay in levels

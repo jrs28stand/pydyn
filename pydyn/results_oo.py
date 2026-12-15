@@ -341,7 +341,7 @@ class CommandsMixin:
         from .second_order import second_order
         from .steady import SteadyStateError
         from .moments import theoretical_moments, stoch_simul_moments, solve as _solve
-        from .perturbation import first_order
+        from .perturbation import first_order, check_aim_solver
         from .simulate import irf as _irf, simulate
         m = self.model
         info = m.info
@@ -389,6 +389,9 @@ class CommandsMixin:
                     dr = dres.dr
                     sol = type("DiscSol", (), {"params": np.asarray(dr["params"], float)})
                 else:
+                    # stochastic_solvers.m / k_order_pert.m: aim_solver with order >= 2, or with k_order_solver (``order`` is
+                    # already local_order here)
+                    check_aim_solver(m, order, k_order_solver=self.opt_flag("k_order_solver"))
                     reduction = self._reduction_spec(order)
                     sol = first_order(m, qz_criterium=qz, loglinear=loglinear, reduction=reduction)
                     dr = sol.as_dr()

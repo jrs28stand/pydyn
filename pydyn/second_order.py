@@ -299,6 +299,9 @@ def dyn_second_order_solver(g1, g2, dr, lli, nk, nexo, nexo_det, Sigma_e, thread
 
 def _check_solvable(model, order):
     """The errors of ``stochastic_solvers.m`` before it computes anything at order >= 2 (the messages of the m-file)."""
+    from .optimal_policy import _hessian_eq_zero
+    from .perturbation import check_aim_solver
+    check_aim_solver(model, 1 if _hessian_eq_zero(model) else order)
     lli = np.asarray(model.lead_lag_incidence)
     if not (lli[:, 0] > 0).any():
         raise SolverOptionError("2nd and 3rd order approximation not implemented for purely forward models "
@@ -347,6 +350,9 @@ def order2_rules(model, solver=None, **kw) -> dict:
     :func:`pydyn.korder.k_order` (``ys``, ``params``, ``pruning``, ``qz_criterium``, ``loglinear``, ``Sigma_e``)."""
     from . import options as _opt
     from .korder import KOrderError, k_order
+    from .optimal_policy import _hessian_eq_zero
+    from .perturbation import check_aim_solver
+    check_aim_solver(model, 1 if _hessian_eq_zero(model) else 2)     # Dynare's error(), not a failure to solve at this point
     if (resolve_order2_solver(model, solver) != "dynare" or _opt.stoch_options(model).get("k_order_solver")
             or kw.get("pruning")):
         return k_order(model, order=2, **kw)

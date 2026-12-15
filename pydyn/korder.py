@@ -249,6 +249,11 @@ def k_order(model, order=None, ys=None, params=None, pruning=None, threads=1, li
         pruning = bool(so.get("pruning", False))
     if loglinear is None:
         loglinear = bool(so.get("loglinear", False))
+    from .optimal_policy import _hessian_eq_zero
+    from .perturbation import check_aim_solver
+    # stochastic_solvers.m and k_order_pert.m: aim_solver at order >= 2, or with k_order_solver (set by the preprocessor for order >= 3)
+    kos = str(np.ravel(so.get("k_order_solver", False))[0]).lower() in ("true", "1") or float(np.ravel(so.get("order", 0))[0]) >= 3
+    check_aim_solver(model, 1 if _hessian_eq_zero(model) else order, k_order_solver=kos)
     if loglinear and order > 1:
         raise KOrderError("Loglinear options currently only works at order 1")      # as Dynare
     qz = _opt.qz_criterium(model, qz_criterium)
