@@ -289,6 +289,41 @@ class CommandsMixin:
         self._ss_logged = False
         self.set_options("logged_steady_state", _F(0.0))
 
+    def _estimation_init_logged(self):
+        """The logged steady state at a command that reaches dynare_estimation_init.m without going through dynare_estimation.m
+        (calib_smoother's evaluate_smoother.m, prior's cli/prior.m, a direct call): Dynare does not undo it (registered bug
+        ``estimation-init-logged-steady-state``).  pydyn undoes it (the steady state is solved from the levels); with
+        ``replicate_dynare_bugs`` it is kept and True is returned: the caller then runs :meth:`_estimation_init_steady_from_logged`."""
+        from .dynare_bugs import dynare_bug
+        if self.ss_is_logged() and dynare_bug("estimation-init-logged-steady-state",
+                                              getattr(self.model, "_replicate_dynare_bugs", False), self.model):
+            return True
+        self._undo_logged_steady()
+        return False
+
+    def _estimation_init_steady_from_logged(self, command, params):
+        """dynare_estimation_init.m (line 512) with the logged oo_.steady_state as the starting point (replicate path): the
+        steady state at ``params``, stored in oo_.steady_state (options_.logged_steady_state stays 1, as in Dynare); a failure is
+        Dynare's line and print_info(info, 0)."""
+        from .steady import SteadyStateError, steady_state
+        R = _R()
+        m = self.model
+        raw = np.asarray(farr(self.oo_["steady_state"]), float).ravel(order="F")
+        xs = np.array([m._oo.get(v, 0.0) for v in m.exo_names], float)
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                ys, _ = steady_state(m, params=np.asarray(params, float).copy(), guess=raw, exo=xs,
+                                     solve_algo=int(self.opt("solve_algo", 4)))
+        except SteadyStateError as exc:
+            print("\ndynare_estimation_init:: The steady state at the initial parameters cannot be computed.")
+            raise self._info_error(command, exc) from None
+        for name, v in zip(m.endo_names, ys):
+            m._oo[name] = float(v)
+            m.initval[name] = float(v)
+        self.set_oo("steady_state", R.col(ys))
+        self._last_ss = (np.asarray(ys, float).copy(), self._last_ss[1] if self._last_ss else np.zeros(0))
+
     def ss_flag(self):
         v = self.options_.get("logged_steady_state")
         return v is not None and bool(np.asarray(farr(v), float).ravel()[0])

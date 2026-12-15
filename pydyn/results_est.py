@@ -197,7 +197,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         from .smoother import smooth, SmootherError
         R = _R()
         self._refresh_options(st)
-        self._undo_logged_steady()                  # dynare_estimation.m: a steady state logged by stoch_simul(loglinear) is undone
+        kept_logged = self._estimation_init_logged()    # evaluate_smoother.m does not undo it (a Dynare bug, corrected by default)
         if "parameter_set" not in (st.get("options") or {}):
             self.set_options("parameter_set", "calibration")     # the preprocessor's CalibSmootherStatement
         fo = self.opt("first_obs", None)
@@ -210,6 +210,15 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self._sel_vars = list(self._estimation_var_list(st))
         self._mh_eff = None
         m = self.model
+        if kept_logged:                             # replicate_dynare_bugs: dynare_estimation_init.m from the logged values
+            params0 = m.params
+            if m.estimated_entries():
+                from .estimation import Estimation
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    e0 = Estimation(m)
+                params0 = e0.calibration(e0.x0)["params"]
+            self._estimation_init_steady_from_logged("calib_smoother", params0)
         self._refuse_unfaithful_smoother()
         occ = self._occbin_run_options("calib_smoother")
         try:

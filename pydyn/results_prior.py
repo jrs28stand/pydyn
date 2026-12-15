@@ -241,7 +241,7 @@ class PriorMixin:
         m = self.model
         st = {"statementName": "estimation", "options": {}, "symbol_list": []}
         self._refresh_options(st)
-        self._undo_logged_steady()
+        kept_logged = self._estimation_init_logged()    # cli/prior.m's dynare_estimation_init does not undo it (a Dynare bug)
         self._init_filter_options()
         self.pull()
         self._estimation_order(st, "estimation")
@@ -266,6 +266,8 @@ class PriorMixin:
             est.options["qz_criterium"] = float(qz)
         except NotImplementedError as exc:
             raise R.ResultsError(f"{command}: {exc}") from None
+        if kept_logged:
+            self._estimation_init_steady_from_logged(command, est.calibration(est.x0)["params"])
         return est
 
     # ------------------------------------------------------------------ displays

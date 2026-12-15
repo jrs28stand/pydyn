@@ -41,6 +41,9 @@ def _b(id, title, api=""):
 
 
 _LIST = [
+    _b("estimation-init-logged-steady-state",
+       "calib_smoother, prior and a direct dynare_estimation_init call do not undo the steady state that stoch_simul(loglinear) "
+       "logged: dynare_estimation_init.m solves the steady state from the logged values (and the flag stays set)"),
     _b("smoother-multivariate-diffuse",
        "the multivariate diffuse smoother (kalman_algo=3) drops terms of the backward recursion in diffuse periods with no "
        "observation or a zero F_inf", "pydyn.smoother.smooth(..., replicate_dynare_bugs=True)"),

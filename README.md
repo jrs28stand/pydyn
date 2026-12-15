@@ -757,6 +757,18 @@ behind them.
 `bandwidth=-2` (local bandwidths) is refused: in Dynare 7.2 that branch of `mh_optimal_bandwidth.m` refers to the undefined variable `n`
 and stops with an error.
 
+<a id="dynare-bug-estimation-init-logged-steady-state"></a>
+#### Logged steady state at `calib_smoother`, `prior` and `dynare_estimation_init` (`estimation-init-logged-steady-state`)
+
+`stoch_simul(loglinear)` stores the logs of the steady state in `oo_.steady_state` and sets `options_.logged_steady_state = 1`; the next
+`stoch_simul` and `estimation` (`dynare_estimation.m`) undo it. `calib_smoother` (`evaluate_smoother.m`), `prior` (`cli/prior.m`) and a direct
+call of `dynare_estimation_init` reach `dynare_estimation_init.m` without that step, so its `evaluate_steady_state` starts the steady-state
+search from the logged values, and the flag stays set. A variable whose steady state is 1 starts from 0, where a model with `log(a)` cannot be
+evaluated: Dynare then stops with "The steady state has NaNs or Inf." (after "dynare_estimation_init:: The steady state at the initial
+parameters cannot be computed."); otherwise the search may still converge, to the steady state or within the solver's tolerance of it from
+another starting point. pydyn undoes the logged steady state first, as `estimation` does. `replicate_dynare_bugs=True` keeps the logged values
+as the starting point and the flag, as Dynare (checked against Octave 8.4: the same error, or the same steady state to the last bit).
+
 Other Dynare behaviour that pydyn reproduces on purpose, without a switch (so without a warning), is listed with the module that does it (e.g.
 `pydyn/posterior_moments.py`). One more: the pruned theoretical moments of `stoch_simul` assign into `oo_.gamma_y` cell by cell
 (`disp_th_moments_pruned_state_space.m`), so cells a previous `stoch_simul` left beyond the ones they set survive (`pydyn/results_oo.py`).

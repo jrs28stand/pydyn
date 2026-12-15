@@ -102,3 +102,26 @@ def test_commands_stop_with_dynares_messages(tmp_path, mod, msg):
         with pytest.raises(pydyn.results.ResultsError) as e:
             pydyn.dynare(tmp_path / mod)
     assert e.value.matlab_message == msg
+
+
+def test_logged_steady_state_at_calib_smoother(tmp_path):
+    """Registered Dynare bug estimation-init-logged-steady-state: calib_smoother after stoch_simul(loglinear) solves the steady
+    state from the logged values.  Octave 8.4: D4 (a = 1 starts from log(1) = 0, log(a) is NaN) stops with Dynare's two lines;
+    D7 converges to 5.9999981229544037, 2.9999990614772019 and leaves options_.logged_steady_state = 1.  pydyn's default undoes
+    the logged steady state first and warns."""
+    import shutil
+    import warnings
+    import pydyn
+    for f in (DATA / "logged").iterdir():
+        shutil.copy(f, tmp_path)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(pydyn.results.ResultsError) as e:
+            pydyn.dynare(tmp_path / "D4.mod", replicate_dynare_bugs=True)
+        assert e.value.matlab_message == "The steady state has NaNs or Inf."
+        r = pydyn.dynare(tmp_path / "D7.mod", replicate_dynare_bugs=True)
+        assert np.ravel(r.oo_["steady_state"]).tolist() == [5.9999981229544037, 2.9999990614772019]
+        assert float(np.ravel(r.options_["logged_steady_state"])[0]) == 1.0
+    with pytest.warns(pydyn.DynareBugWarning, match="calib_smoother, prior and a direct dynare_estimation_init"):
+        r = pydyn.dynare(tmp_path / "D4.mod")
+    assert np.allclose(np.ravel(r.oo_["steady_state"]), [2.0, 1.0], rtol=0, atol=1e-12)
