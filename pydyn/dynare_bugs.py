@@ -41,6 +41,9 @@ def _b(id, title, api=""):
 
 
 _LIST = [
+    _b("posterior-draw-qz-retry",
+       "prior_posterior_statistics_core.m's retry with a looser qz_criterium after info 3/4 at a posterior draw calls "
+       "compute_decision_rules without the steady state and stops ('endo_steady_state' undefined)"),
     _b("estimation-init-logged-steady-state",
        "calib_smoother, prior and a direct dynare_estimation_init call do not undo the steady state that stoch_simul(loglinear) "
        "logged: dynare_estimation_init.m solves the steady state from the logged values (and the flag stays set)"),

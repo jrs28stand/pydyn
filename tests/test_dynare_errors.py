@@ -216,3 +216,83 @@ def test_posterior_irf_errordef():
     assert posterior_irf_errordef([4, 0.3]) == "Indeterminacy"
     assert posterior_irf_errordef(5) == "Rank condition  is not satisfied"
     assert posterior_irf_errordef([22, np.nan]) == "The steady state has NaNs or Inf."
+
+
+# ------------------------------------------------------------------ prior_posterior_statistics_core.m's looser qz_criterium
+def _qz_retry_draws(tmp_path, edit):
+    """qz_retry/nkq.mod: 20 Metropolis draws by pydyn (-DPHASE=1), then ``edit(x2)`` on the stored draws, then the posterior
+    smoother over all of them (-DPHASE=2: load_mh_file, sub_draws=20). The Octave references were made from the same files."""
+    import shutil
+    import warnings
+    import scipy.io as sio
+    import pydyn
+    for f in (DATA / "qz_retry").glob("nk*"):
+        shutil.copy(f, tmp_path)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        pydyn.dynare(tmp_path / "nkq.mod", "-DPHASE=1")
+    f = tmp_path / "nkq" / "metropolis" / "nkq_mh1_blck1.mat"
+    d = sio.loadmat(f)
+    x = d["x2"]
+    x[:, 0], x[:, 1] = 1.5, 0.5                                     # phi, rho
+    edit(x)
+    sio.savemat(f, {k: v for k, v in d.items() if not k.startswith("__")})
+    return tmp_path / "nkq.mod", x
+
+
+def _near_unit_roots(x):
+    # info 3 at qz_criterium = 1+1e-6; the retry's 1+1e-5 solves draw 5 and stays for the later draws, so draw 10 (root 1+5e-5)
+    # fails again and is solved with 1+1e-4
+    x[5, 1], x[10, 1] = 1 + 3e-6, 1 + 5e-5
+
+
+@pytest.mark.octave_exact
+def test_posterior_draw_qz_retry(tmp_path):
+    """prior_posterior_statistics_core.m (lines 230-235): a draw with info 3 is solved again with opts_local.qz_criterium =
+    1 + (qz_criterium-1)*10, kept for the later draws and passed to DsgeSmoother. Reference: Dynare 7.2 / Octave 8.4 with line 233
+    given the steady state; unchanged, Dynare stops there with "'endo_steady_state' undefined" (replicate_dynare_bugs)."""
+    import warnings
+    import pydyn
+    mod, x = _qz_retry_draws(tmp_path, _near_unit_roots)
+    ref = np.loadtxt(DATA / "qz_retry" / "octave_smoothed_mean.txt", comments="%")
+    with pytest.warns(pydyn.DynareBugWarning, match="posterior-draw-qz-retry"):
+        r = pydyn.dynare(mod, "-DPHASE=2")
+    sm = r.oo_["SmoothedVariables"]["Mean"]
+    got = np.column_stack([np.ravel(sm[v]) for v in ("y", "pi", "i", "u")])
+    assert np.array_equal(got, ref)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(pydyn.results.ResultsError) as e:
+            pydyn.dynare(mod, "-DPHASE=2", replicate_dynare_bugs=True)
+    assert e.value.matlab_message == "'endo_steady_state' undefined"
+    # the same loop through the library (posterior_smoother_statistics)
+    from pydyn import estimation, posterior_moments as pm
+    est = estimation.Estimation(pydyn.Model(pydyn.run_preprocessor(mod, extra_args=("-DPHASE=2",))))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        res = pm.posterior_smoother_statistics(est, params=x)
+        with pytest.raises(RuntimeError, match="'endo_steady_state' undefined"):
+            pm.posterior_smoother_statistics(est, params=x, replicate_dynare_bugs=True)
+    assert res.var_names == ["y", "pi", "i", "u"]
+    assert np.array_equal(np.asarray(res.smoothed_variables.mean, float), ref)
+
+
+def test_posterior_draw_qz_retry_fails_again(tmp_path, capsys):
+    """An indeterminate draw (phi = 0.5): the looser qz_criterium does not help; Dynare 7.2 (Octave 8.4, line 233 given the
+    steady state) prints the draw's message, then DsgeSmoother's print_info stops the run."""
+    import warnings
+    import pydyn
+
+    def indeterminate(x):
+        x[3, 0] = 0.5
+    mod, _ = _qz_retry_draws(tmp_path, indeterminate)
+    capsys.readouterr()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(pydyn.results.ResultsError) as e:
+            pydyn.dynare(mod, "-DPHASE=2")
+    assert e.value.matlab_message == "Blanchard & Kahn conditions are not satisfied: indeterminacy."
+    out = capsys.readouterr().out
+    assert ("prior_posterior_statistics: One of the draws failed with the error:\n"
+            "Blanchard & Kahn conditions are not satisfied: indeterminacy.\n"
+            "prior_posterior_statistics: This should not happen. Please contact the developers.\n") in out

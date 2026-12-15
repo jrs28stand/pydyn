@@ -685,10 +685,15 @@ def posterior_smoother_statistics(est, mc=None, params=None, var_list=None, sub_
                               xls_range=est.options.get("xls_range"))
     srt = sorted(set(fsa_run))        # pydyn.smoother sorts the list, Dynare keeps the user's order
     stores, first = [], None
+    from .smoother import posterior_draw_with_qz_retry
+    # prior_posterior_statistics_core.m's opts_local.qz_criterium, loosened by a draw that fails with info 3/4
+    qz_local = [smoother_options.pop("qz_criterium", None) or float(o["qz_criterium"])]
     for k, th in enumerate(theta):
         try:
-            st, res = per_draw_series(est, th, data=data if data is not None else (first.raw if first is not None else None),
-                                      filter_step_ahead=fsa_run, **smoother_options)
+            st, res = posterior_draw_with_qz_retry(
+                lambda qz: per_draw_series(est, th, data=data if data is not None else (first.raw if first is not None else None),
+                                           filter_step_ahead=fsa_run, qz_criterium=qz, **smoother_options),
+                qz_local, rep, m)
         except Exception as exc:
             raise RuntimeError(f"posterior smoother: unable to smooth at draw {k} ({exc})") from exc
         first = first or res

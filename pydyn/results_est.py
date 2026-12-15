@@ -772,8 +772,13 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         from .estimation import _persistent_state_kept
         with _persistent_state_kept(m):
             # dynare_estimation_1.m solves nothing here (oo_.dr comes from the smoothers): the solution pydyn computes for
-            # oo_.dr must not move the starting point discretionary_policy_1.m keeps (persistent Hold) for the next solves
-            self._solve_dr_at_current()
+            # oo_.dr must not move the starting point discretionary_policy_1.m keeps (persistent Hold) for the next solves.
+            # Since Dynare does not solve here, a point where the model has no solution (a posterior mean in the indeterminacy
+            # region) does not stop the run: oo_.dr stays as it was, for the smoothers to set
+            try:
+                self._solve_dr_at_current()
+            except _BlanchardKahnError:
+                pass
         self._steady_at_init(est, est.load_mode(mode_file)[0] if mode_file else None)
         if mh_prior_start:              # set_all_parameters(xparam1) at the prior mode: M_ changes, oo_.dr does not
             _apply_theta(theta_final)
@@ -1061,6 +1066,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self.set_oo("Smoother", sm)
         mcs = float(self.opt("mh_conf_sig", 0.9))
         smoothers = []
+        # prior_posterior_statistics_core.m's opts_local (line 205): its qz_criterium is loosened by a draw that fails with info 3/4
+        # and stays so for the next draws
+        qz_local = [float(est.options["qz_criterium"])]
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
@@ -1073,10 +1081,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                         # previous one (discretionary_policy_1.m's persistent Hold), so the first solve matters
                         from .perturbation import first_order
                         cal_ = est.calibration(np.asarray(params[b], float))
-                        first_order(m, params=cal_["params"], qz_criterium=est.options["qz_criterium"],
+                        first_order(m, params=cal_["params"], qz_criterium=qz_local[0],
                                     loglinear=bool(est.options["loglinear"]))
-                    smoothers.append(smooth(m, estimation=est, theta=params[b], smoother_redux=bool(self.opt_flag("smoother_redux")),
-                                            **self._dsge_var_smoother_sample(est)))
+                    smoothers.append(self._posterior_draw_smoother(smooth, est, params[b], qz_local))
         except (_BlanchardKahnError, _SteadyStateError) as exc:
             # prior_posterior_statistics_core.m: the draw's message, then DsgeSmoother's print_info(info, options_.noprint)
             from .dynare_errors import get_error_message, info_from_exception
@@ -1897,6 +1904,41 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                            self._occbin_regime_grid(res.regime_history, "oo_.occbin.simul.regime_history", ob.k))
         self.set_oo("occbin", R.struct_set(self.oo_["occbin"], "simul", sim))
         self._occbin_shocks = np.asarray(res.shocks, float)
+
+    def _posterior_draw_smoother(self, smooth, est, theta, qz_local):
+        """One draw of prior_posterior_statistics_core.m's smoother (lines 229-239 and 338): compute_decision_rules with
+        opts_local; on info 3 or 4 opts_local.qz_criterium becomes 1 + (qz_criterium - 1) * 10 (kept for the later draws) and the
+        rules are computed again; a remaining failure prints the draw's message and DsgeSmoother's print_info stops the run.
+        Dynare's second compute_decision_rules call passes oo_ for dr and no steady state, so under Octave it stops with
+        "'endo_steady_state' undefined" (registered bug posterior-draw-qz-retry, reproduced with replicate_dynare_bugs)."""
+        from .dynare_bugs import dynare_bug
+        from .dynare_errors import get_error_message, info_from_exception
+        R = _R()
+        m = self.model
+        kw = dict(smoother_redux=bool(self.opt_flag("smoother_redux")), **self._dsge_var_smoother_sample(est))
+
+        def run():
+            return smooth(m, estimation=est, theta=theta, qz_criterium=qz_local[0], **kw)
+        try:
+            return run()
+        except _BlanchardKahnError as exc:
+            info = info_from_exception(exc)
+            if not info or int(info[0]) not in (3, 4):
+                raise
+            if dynare_bug("posterior-draw-qz-retry", getattr(m, "_replicate_dynare_bugs", False), m):
+                msg = "'endo_steady_state' undefined"
+                raise R.ResultsError(f"estimation: {msg} (prior_posterior_statistics_core.m's retry after info {int(info[0])} at "
+                                     "a draw calls compute_decision_rules without the steady state)", matlab_message=msg) from None
+            qz_local[0] = 1.0 + (qz_local[0] - 1.0) * 10.0
+        try:
+            return run()
+        except (_BlanchardKahnError, _SteadyStateError) as exc:
+            info = info_from_exception(exc)
+            if info and info[0]:
+                print("\nprior_posterior_statistics: One of the draws failed with the error:\n"
+                      f"{get_error_message(info, self._error_options(), list(m.param_names))}")
+                print("prior_posterior_statistics: This should not happen. Please contact the developers.")
+            raise self._smoother_info_error("estimation", exc) from None
 
     def _smoother_info_error(self, command, exc):
         """DsgeSmoother.m (line 151) when the model cannot be solved: print_info(info, options_.noprint), then ``return`` before

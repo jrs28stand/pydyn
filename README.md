@@ -764,6 +764,20 @@ behind them.
 `bandwidth=-2` (local bandwidths) is refused: in Dynare 7.2 that branch of `mh_optimal_bandwidth.m` refers to the undefined variable `n`
 and stops with an error.
 
+<a id="dynare-bug-posterior-draw-qz-retry"></a>
+#### Retry of a posterior draw with a looser `qz_criterium` (`posterior-draw-qz-retry`)
+
+`prior_posterior_statistics_core.m` (the posterior smoother, filter and forecasts over the MCMC draws) computes the decision rules at each
+draw; when they fail the Blanchard-Kahn conditions (info 3 or 4) it loosens its local `qz_criterium` to `1 + (qz_criterium - 1) * 10` (kept
+for the later draws; the comment speaks of big models whose conditions were checked on the restricted state space) and computes them
+again, but that call is `compute_decision_rules(M_, opts_local, oo_)`: `oo_` in place of the decision rules and no steady state, so
+Octave stops with "'endo_steady_state' undefined" at the first such draw (checked with Octave 8.4). pydyn does the retry: the draw is
+smoothed with the looser criterium (and so are the later draws); if it fails again, Dynare's lines "One of the draws failed with the
+error: ..." and `DsgeSmoother`'s message stop the run. Both outcomes match Octave 8.4 with line 233 given the steady state
+(`oo_.dr, oo_.steady_state, oo_.exo_steady_state, oo_.exo_det_steady_state`), to the last bit in Octave mode. The library's
+`posterior_smoother_statistics` and `posterior_forecast` do the same retry. With the default `lik_init=1` the criterium is `1-1e-6`
+(`select_qz_criterium_value.m`), so the retry uses `1-1e-5`. `replicate_dynare_bugs=True` stops with Octave's error.
+
 <a id="dynare-bug-estimation-init-logged-steady-state"></a>
 #### Logged steady state at `calib_smoother`, `prior` and `dynare_estimation_init` (`estimation-init-logged-steady-state`)
 
