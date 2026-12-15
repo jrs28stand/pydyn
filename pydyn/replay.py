@@ -132,6 +132,17 @@ def using(path):
 
 _gen = np.random.default_rng(0)
 
+NOTICE = ("{name}: no recorded Octave numbers are being replayed, so the gamma / exponential draws (gamrnd, betarnd, wblrnd of the prior "
+          "draws, randg and rande of MATLAB code) come from numpy's generator, not from Octave's {name} stream: the distribution is "
+          "the same, the individual draws are not Dynare's (the results agree in distribution, not draw by draw)")
+
+
+def _notice(name):
+    """Once per run (and message): the unreplayed draws are numpy's."""
+    from .dynare_bugs import warn_outer
+    from .options import UnsupportedOptionWarning
+    warn_outer(NOTICE.format(name=name), UnsupportedOptionWarning, stacklevel=3)
+
 
 def seed(s):
     """Reseed the numpy generator behind the unreplayed calls."""
@@ -152,6 +163,7 @@ def randg(a, sz=None, cls="double"):
         if out.shape != out_shape and out.size != int(np.prod(out_shape)):
             raise ReplayError(f"randg: the recorded result has shape {out.shape}, the call asks for {out_shape}")
         return out.reshape(out_shape, order="F")
+    _notice("randg")
     shape_a = np.broadcast_to(a_arr, out_shape) if a_arr.size == 1 else a_arr.reshape(out_shape, order="F")
     return _gen.standard_gamma(shape_a)
 
@@ -166,4 +178,5 @@ def rande(sz, cls="double"):
     if rec is not None:
         out = rec.next("rande", [sz_arr, cls])
         return out.reshape(out_shape, order="F")
+    _notice("rande")
     return _gen.standard_exponential(out_shape)

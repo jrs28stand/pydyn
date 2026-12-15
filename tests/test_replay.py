@@ -195,3 +195,19 @@ def test_prior_posterior_statistics_prior_matches_octave(tmp_path):
            "Sm_Init_Mean_y": oo["Smoother"]["Init_State"]["Mean"]["y"]}
     for k, v in got.items():
         np.testing.assert_allclose(np.ravel(v), np.ravel(ref[k]), rtol=1e-7, atol=1e-10, err_msg=k)
+
+
+def test_unreplayed_randg_and_rande_warn_once_per_run():
+    """Without a recording the draws are numpy's, not Octave's: noticed (category 2), once per message, never when replaying."""
+    import warnings
+    from pydyn import replay
+    from pydyn.options import UnsupportedOptionWarning
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        replay.randg(2.0, (3, 1))
+        replay.randg(2.0, (3, 1))
+        replay.rande((2, 1))
+    msgs = [str(x.message) for x in w if issubclass(x.category, UnsupportedOptionWarning)]
+    assert any(m.startswith("randg: ") and "numpy's generator" in m for m in msgs)
+    assert any(m.startswith("rande: ") and "numpy's generator" in m for m in msgs)
+    assert sum(m.startswith("randg: ") for m in msgs) == 1
