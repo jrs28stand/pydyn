@@ -1,0 +1,6 @@
+{
+ "_doc": "Test files of Dynare 7.2's tests/ tree that Dynare's own meson list (mod_and_m_tests) does not run under Octave, added to pydyn's acceptance set with the arguments given here. accept_manifest.load_manifest appends them (\"pydyn_extra\": true); accept_octave.py makes their reference and accept_pydyn.py runs them like any other entry. estimation/pct/SW_2007_fmincon_parallel.mod is run by runpcttests.m under MATLAB only (Parallel Computing Toolbox); with -DParallel=false it is the Smets-Wouters estimation with fmincon (mode_compute=1).",
+ "entries": [
+  {"test": ["estimation/pct/SW_2007_fmincon_parallel.mod"], "dynare_args": ["-DParallel=false"], "should_fail": false}
+ ]
+}
