@@ -75,3 +75,30 @@ def test_initial_estimation_checks_stop_with_dynares_message(tmp_path):
         with pytest.raises(pydyn.results.ResultsError) as e:
             pydyn.dynare(tmp_path / "bad.mod")
     assert e.value.matlab_message == "Blanchard & Kahn conditions are not satisfied: indeterminacy."
+
+
+@pytest.mark.parametrize("mod,msg", [
+    ("ss.mod", "Blanchard & Kahn conditions are not satisfied: indeterminacy."),           # stoch_simul.m: print_info
+    ("st.mod", "Impossible to find the steady state (the sum of squared residuals of the static equations is 9.0000). Either "
+               "the model doesn't have a steady state, there are an infinity of steady states, or the guess values are too far "
+               "from the solution"),                                                    # steady.m: print_info
+    ("o.mod", "Blanchard & Kahn conditions are not satisfied: indeterminacy."),            # osr/run.m: print_info at the start
+    (None, None),
+])
+def test_commands_stop_with_dynares_messages(tmp_path, mod, msg):
+    """Dynare 7.2 under Octave 8.4 on the same files (15 Dec 2026): the messages of print_info; check.m does not stop on the
+    Blanchard-Kahn conditions (chk.mod: check, then stoch_simul(noprint), runs to the end)."""
+    import shutil
+    import warnings
+    import pydyn
+    src = DATA / "cmds"
+    for f in src.iterdir():
+        shutil.copy(f, tmp_path)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        if mod is None:
+            pydyn.dynare(tmp_path / "chk.mod")
+            return
+        with pytest.raises(pydyn.results.ResultsError) as e:
+            pydyn.dynare(tmp_path / mod)
+    assert e.value.matlab_message == msg

@@ -217,7 +217,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 warnings.simplefilter("ignore")
                 res = smooth(m, smoother_redux=bool(self.opt_flag("smoother_redux")), **({} if occ is None else {"occbin": occ}))
         except (SmootherError, NotImplementedError) as exc:
-            raise R.ResultsError(f"calib_smoother: {exc}") from None
+            raise R.ResultsError(f"calib_smoother: {exc}", matlab_message=getattr(exc, "matlab_message", None)) from None
         # with an estimated_params block Dynare smooths at its initial values (dynare_estimation_init)
         m.params[:] = np.asarray(res.params, float)
         if res.Sigma_e is not None:
@@ -252,7 +252,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 warnings.simplefilter("ignore")
                 res = smooth(m, smoother_redux=bool(self.opt_flag("smoother_redux")), **({} if occ is None else {"occbin": occ}))
         except (SmootherError, NotImplementedError) as exc:
-            raise R.ResultsError(f"estimation: smoother: {exc}") from None
+            raise R.ResultsError(f"estimation: smoother: {exc}", matlab_message=getattr(exc, "matlab_message", None)) from None
         m.params[:] = np.asarray(res.params, float)
         if res.Sigma_e is not None:
             m.Sigma_e = np.asarray(res.Sigma_e, float)
@@ -716,7 +716,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                                      **self._dsge_var_smoother_sample(est),
                                      **({"occbin": est.occbin_options} if getattr(m, "occbin_constraints", None) else {}))
                 except (SmootherError, NotImplementedError) as exc:
-                    raise R.ResultsError(f"estimation: smoother: {exc}") from None
+                    raise R.ResultsError(f"estimation: smoother: {exc}", matlab_message=getattr(exc, "matlab_message", None)) from None
                 self._store_smoother_results(res, bool(self.opt_flag("filtered_vars")) or bool(self.opt("filter_step_ahead")))
                 if mh_prior_start and mc is not None:
                     # the classical smoother runs at xparam1 = the posterior mean (dynare_estimation_1.m) and DsgeSmoother returns
@@ -1259,8 +1259,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             except SteadyStateError as exc:
                 if k:                 # check_steady_state_changes_parameters ignores info: oo_.steady_state stays
                     return
-                msg = "dynare_estimation_init:: The steady state at the initial parameters cannot be computed."
-                raise R.ResultsError(f"estimation: {msg} ({exc})", matlab_message=msg) from None
+                # dynare_estimation_init.m: this line, then print_info(info, 0): Dynare's message for info
+                print("\ndynare_estimation_init:: The steady state at the initial parameters cannot be computed.")
+                raise self._info_error("estimation", exc) from None
             for name, v in zip(m.endo_names, ys):
                 m._oo[name] = float(v)
                 m.initval[name] = float(v)
@@ -1936,7 +1937,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 res = osr(m, order=int(self.opt("order", 1)) if st.get("options", {}).get("order") is not None else None,
                           rng=self.rng, maxit=maxit_, tolf=tolf_)
         except (OptimalPolicyError, NotImplementedError, ValueError) as exc:
-            raise R.ResultsError(f"osr: {exc}") from None
+            raise R.ResultsError(f"osr: {exc}", matlab_message=getattr(exc, "matlab_message", None)) from None
         self.push()
         o = R.rstruct("oo_.osr")
         o["error_indicator"] = _F(float(res.error_indicator))

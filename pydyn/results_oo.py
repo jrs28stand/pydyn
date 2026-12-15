@@ -73,6 +73,19 @@ class CommandsMixin:
         v = self.opt(name, False)
         return bool(v[0]) if isinstance(v, list) and v else bool(v)
 
+    def _info_error(self, command, exc):
+        """The ResultsError of Dynare's ``print_info``: get_error_message's text for the info vector the exception carries
+        (pydyn.dynare_errors), pydyn's own text where it carries none."""
+        from .dynare_errors import get_error_message, info_from_exception
+        R = _R()
+        info = info_from_exception(exc)
+        if info is None or not info[0]:
+            return R.ResultsError(f"{command}: {exc}", matlab_message=str(exc))
+        q = self.opt("qz_zero_threshold", None)
+        msg = get_error_message(info, {"linear": float(self.opt_flag("linear")), "qz_zero_threshold": 1e-6 if q is None else q},
+                                list(self.model.param_names))
+        return R.ResultsError(f"{command}: {msg}", matlab_message=msg)
+
     def _refresh_options(self, st):
         """Write the statement's options into options_ and let the model's option dicts follow."""
         self.write_options(st.get("options"))
@@ -189,7 +202,8 @@ class CommandsMixin:
                 warnings.simplefilter("ignore")
                 ys, p = steady_state(m, params=m.params.copy(), exo=xs, solve_algo=int(algo))     # Dynare's evaluate_steady_state also runs the solver for resol/estimation (not pydyn's polishing search)
         except SteadyStateError as exc:
-            raise R.ResultsError(f"steady: {exc}") from None
+            # steady.m: print_info(info, options_.noprint) (pydyn stops under noprint too: it has no failed iterate to store)
+            raise self._info_error("steady", exc) from None
         m.params[:] = p
         for name, v in zip(m.endo_names, ys):
             m._oo[name] = float(v)
@@ -212,9 +226,14 @@ class CommandsMixin:
                 warnings.simplefilter("ignore")
                 sol = first_order(m, qz_criterium=self._qz())
         except BlanchardKahnError as exc:
+            # check.m: print_info(info, 0) for every failure but the Blanchard-Kahn conditions (3, 4) and QZ's (2, after the
+            # eigenvalues are displayed)
             eig = getattr(exc, "eigenvalues", None)
-            if eig is None:
-                raise R.ResultsError(f"check: {exc}") from None
+            if eig is None and isinstance(getattr(exc, "partial", None), dict):
+                eig = exc.partial.get("eigval")
+            code = (getattr(exc, "info", None) or (None,))[0]
+            if eig is None or code not in (3, 4):
+                raise self._info_error("check", exc) from None
             return self._eigval(eig), False
         eig = self._eigval(sol.eigenvalues)
         self.set_oo("dr", R.struct_set(self.oo_.get("dr") if isinstance(self.oo_.get("dr"), Struct) else Struct(),
@@ -409,7 +428,7 @@ class CommandsMixin:
                 if self.opt_flag("noprint"):      # stoch_simul.m: print_info(info, options_.noprint) is silent and stoch_simul returns
                     self.set_oo("dr", self._failed_dr(exc, qz))     # ... with oo_.dr = what resol returned
                     return
-                raise R.ResultsError(f"stoch_simul: {exc}", matlab_message=str(exc)) from None
+                raise self._info_error("stoch_simul", exc) from None      # print_info(info, options_.noprint)
             except KOrderError as exc:
                 raise R.ResultsError(f"stoch_simul: {exc}") from None
             except SolverOptionError as exc:                     # an error() of Dynare's solver, whatever noprint says

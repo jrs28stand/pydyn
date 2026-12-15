@@ -247,3 +247,20 @@ def print_info(info, noprint, options=None, param_names=None, error=DynareInfoEr
     except AttributeError:
         pass
     raise exc
+
+
+def info_from_exception(exc):
+    """Dynare's info vector for one of pydyn's solver exceptions, or None when the exception carries none: ``info`` of a
+    Blanchard-Kahn / solver failure (``dyn_first_order_solver.m``, ``stochastic_solvers.m``), ``(code, info2)`` of a
+    SteadyStateError."""
+    info = getattr(exc, "info", None)
+    if info is not None:
+        try:
+            v = [float(x) for x in np.atleast_1d(np.asarray(info, dtype=float)).ravel()]
+            return tuple(v) if v else None
+        except (TypeError, ValueError):
+            return None
+    code = getattr(exc, "code", None)
+    if code is not None:
+        return (float(code), float(getattr(exc, "info2", float("nan"))))
+    return None

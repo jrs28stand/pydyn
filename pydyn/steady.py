@@ -653,8 +653,8 @@ def _numerical(model, y0, x, params, tol, maxit, solve_algo=None, tolx=None):
                                             solve_algo, markowitz=mk, stream=getattr(model, "_dynare_stream", None),
                                             replicate_dynare_bugs=bool(getattr(model, "_replicate_dynare_bugs", False)))
         if failed:
-            raise SteadyStateError("steady state not found (bytecode, solve_algo="
-                                   f"{4 if solve_algo is None else int(solve_algo)})")
+            raise _not_found(model, ys, x, params, "steady state not found (bytecode, solve_algo="
+                                                     f"{4 if solve_algo is None else int(solve_algo)})")
         return ys
     if solve_algo is not None:
         _validate_solve_algo(model, int(solve_algo))
@@ -667,7 +667,7 @@ def _numerical(model, y0, x, params, tol, maxit, solve_algo=None, tolx=None):
                                                      50 if maxit is None else int(maxit), int(solve_algo),
                                                      stream=getattr(model, "_dynare_stream", None))
             if failed:
-                raise SteadyStateError(f"steady state not found (solve_algo={int(solve_algo)}, block decomposition)")
+                raise _not_found(model, ys, x, params, f"steady state not found (solve_algo={int(solve_algo)}, block decomposition)")
             return ys
     if solve_algo is not None and int(solve_algo) in DYNARE_SOLVE_ALGOS:
         def fun(y):
@@ -685,7 +685,7 @@ def _numerical(model, y0, x, params, tol, maxit, solve_algo=None, tolx=None):
                               f"(seed {RESTART_SEED}) differ from Dynare's, so with several steady states the one found "
                               "can differ from Dynare's")
         if err:
-            raise SteadyStateError(f"steady state not found (solve_algo={int(solve_algo)}, as Dynare's dynare_solve)")
+            raise _not_found(model, ys, x, params, f"steady state not found (solve_algo={int(solve_algo)}, as Dynare's dynare_solve)")
         return ys
     if solve_algo is not None and int(solve_algo) == 10:
         from .perfect_foresight import complementarity_conditions, lmmcp
@@ -1817,6 +1817,17 @@ def _newton_solve(fun, x, tolf, maxit, solve_algo=6, run=None):
         if np.max(np.abs(fvec), initial=0.0) < tolf:
             return x, False, 1
     return x, True, 2
+
+
+def _not_found(model, ys, x, params, message):
+    """evaluate_steady_state.m when the solver fails: info = [20, resid'*resid] at the point it returned, 22 when that is NaN."""
+    try:
+        r = np.asarray(model.static_resid(np.asarray(ys, float), x, params), float).ravel()
+        from .refblas import ddot
+        info2 = float(ddot(r, r)) if r.size else 0.0
+    except Exception:                                # noqa: BLE001 - no point to evaluate: Dynare's NaN
+        info2 = float("nan")
+    return SteadyStateError(message, 22 if np.isnan(info2) else 20, info2)
 
 
 def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=True, stream=None, replicate_dynare_bugs=False,

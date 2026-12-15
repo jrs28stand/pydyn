@@ -1745,7 +1745,15 @@ def osr(model, param_names=None, opt_algo=None, order=None, bounds=None, maxit=N
     x0 = prob.params0[prob.i_params]
     loss0, info0 = prob(x0)
     if info0[0]:
-        print(f"OSR: the model cannot be solved at the initial values (Dynare's error {info0[0]})")
+        # osr/run.m: print_info(info, options_.noprint) at the initial values: Dynare's message stops the run unless noprint
+        from . import options as _opt
+        from .dynare_errors import get_error_message
+        noprint = st_opts.get("noprint", _opt.stoch_options(model).get("noprint", False))
+        if not (bool(np.ravel(noprint)[0]) if np.size(noprint) else False):
+            msg = get_error_message(info0[:2], {"linear": 0.0}, list(model.param_names))
+            err = OSRError(msg)
+            err.matlab_message = msg
+            raise err
     if opt_algo in (5, 6, 10, 11):
         raise OSRError(f"OSR: OSR does not support opt_algo={opt_algo}.")
     if bounds is not None and not (opt_algo in (1, 2, 5, 9) or isinstance(opt_algo, str)):

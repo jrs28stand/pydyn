@@ -1490,9 +1490,13 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
             # noprint, under which print_info does not stop); otherwise, and for 420/421 in the
             # diffuse phase, switch to the univariate smoother
             if out == 422 and not (opts["use_univariate_smoother_if_singularity_is_detected"] or opts["noprint"]):
-                raise SmootherError("Kalman filter: F is singular in stationary period. Stochastic singularity detected. "
-                                    "(Dynare 7.2 stops here too; if the model is correctly specified, the option "
-                                    "use_univariate_smoother_if_singularity_is_detected switches to the univariate smoother)")
+                print("DsgeSmoother: Stochastic singularity in stationary period detected. If you are sure the model is correctly "
+                      "specified,\nDsgeSmoother: you may want to enable use_univariate_smoother_if_singularity_is_detected to deal "
+                      "with pathological draws.")
+                from .dynare_errors import get_error_message
+                err = SmootherError(get_error_message(422))          # print_info(info, options_.noprint)
+                err.matlab_message = str(err)
+                raise err
             out = None
             kalman_algo += 1                        # Dynare: switch to the univariate filter
     if out is None:
