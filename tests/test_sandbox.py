@@ -44,7 +44,7 @@ def test_numpy_warnings_inside_model_code_still_work(model):
     with warnings.catch_warnings():
         warnings.simplefilter("always")
         with pytest.warns(RuntimeWarning):
-            eval("log(x)", ns)
+            eval("sqrt(x)", ns)
 
 
 def test_only_warnings_can_be_imported_from_model_code(model):
