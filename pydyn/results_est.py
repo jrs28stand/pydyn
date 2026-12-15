@@ -1851,7 +1851,15 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 ob = Occbin(m)
                 res = ob.run()
         except OccbinError as exc:
+            # occbin.solver: print_info(error_flag, options_.noprint) (pydyn stops under noprint too: see docs)
+            from .dynare_errors import get_error_message
+            flag = int(getattr(exc, "error_flag", 0) or 0)
+            if flag:
+                msg = get_error_message(flag)
+                raise R.ResultsError(f"occbin_solver: {msg} ({exc})", matlab_message=msg) from None
             raise R.ResultsError(f"occbin_solver: {exc}") from None
+        except (_BlanchardKahnError, _SteadyStateError) as exc:      # occbin.solver: resol's info, print_info
+            raise self._info_error("occbin_solver", exc) from None
         except (ValueError, NotImplementedError) as exc:
             raise R.ResultsError(f"occbin_solver: {exc}") from None
         pos = np.asarray(res.exo_pos, int)
