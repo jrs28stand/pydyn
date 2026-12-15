@@ -625,6 +625,21 @@ def _validate_solve_algo(model, a):
                                "Dynare, which pydyn does not do (it has solve_algo 0-4, 9, 10, 12-14 there)")
 
 
+def check_dynare_solve_algo(a, where="dynare_solve"):
+    """What Dynare's ``dynare_solve`` does with ``options_.solve_algo = a`` where pydyn runs it (perfect foresight of purely
+    backward / forward / static models, backward-model simulation and inversion): True when pydyn runs Dynare's algorithm
+    (``DYNARE_SOLVE_ALGOS``); Dynare's own error for 5; a refusal naming the value for 7 and 8 (newton_solve.m with GMRES /
+    BiCGStab), 10 (lmmcp needs the bounds ``options_.lmmcp.lb/ub`` or complementarity conditions), 11 (PATH) and the values
+    outside 0-14."""
+    a = int(a)
+    if a in DYNARE_SOLVE_ALGOS:
+        return True
+    if a == 5 or a < 0 or a > 14:
+        raise ValueError("DYNARE_SOLVE: option solve_algo must be one of [0:4,6:14]")
+    raise NotImplementedError(f"{where}: solve_algo={a} is not available in pydyn (7 and 8: newton_solve.m with GMRES / BiCGStab; "
+                              "10: lmmcp, which needs complementarity conditions; 11: the PATH solver)")
+
+
 def _numerical(model, y0, x, params, tol, maxit, solve_algo=None, tolx=None):
     """The numerical search (Dynare: dynare_solve.m called by evaluate_steady_state.m). With a
     ``solve_algo`` pydyn has ported (PORTED_SOLVE_ALGOS) Dynare's algorithm is run as it is, with

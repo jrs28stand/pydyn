@@ -506,3 +506,28 @@ def test_controlled_paths(tmp_path):
     assert res.homotopy_linearization and res.status
     np.testing.assert_allclose(res.endo, r["endo"], rtol=1e-10, atol=1e-11)
     np.testing.assert_allclose(res.exo, r["exo"], rtol=1e-12, atol=1e-14)
+
+
+@pytest.mark.parametrize("algo", [0, 1, 2, 3, 6, 9, 12, 13, 14])
+def test_period_by_period_runs_dynare_solve_for_each_ported_solve_algo(tmp_path, algo, monkeypatch):
+    """Purely backward model (Solow): every solve_algo that dynare_solve implements is dispatched to
+    pydyn's port of it (it used to be silently replaced by Newton and scipy's hybrid method) and finds
+    the reference path (solve_algo=4: the Dynare reference)."""
+    import importlib
+    pf = importlib.import_module("pydyn.perfect_foresight")
+    seen = []
+    real = pf.dynare_solve
+    monkeypatch.setattr(pf, "dynare_solve", lambda *a, **k: (seen.append(a[5]), real(*a, **k))[1])
+    m, res, r = _solve_ref(tmp_path, "pf_solow", solve_algo=algo)
+    assert res.status and set(seen) <= {algo} and (seen or algo in (12, 14))
+    np.testing.assert_allclose(res.endo, r["endo"], rtol=1e-6, atol=1e-8)
+
+
+@pytest.mark.parametrize("algo,msg", [(5, "must be one of"), (7, "not available"), (8, "not available"),
+                                      (10, "not available"), (11, "not available")])
+def test_period_by_period_refuses_what_dynare_solve_cannot_run(tmp_path, algo, msg):
+    """solve_algo=5 gives Dynare's own error; 7, 8, 10, 11 are refused; nothing falls back to scipy."""
+    (tmp_path / "pf_solow").mkdir(exist_ok=True)
+    m = build(tmp_path, "pf_solow")
+    with pytest.raises((ValueError, NotImplementedError), match=msg):
+        solve(m, solve_algo=algo)
