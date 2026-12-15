@@ -249,10 +249,15 @@ class ExtendedPathMixin:
                 stmts = self.model.statements[:max(self.last_k, -1) + 1]
                 qz_set = (self.opt("qz_criterium") is not None
                           or any(st.get("statementName") in ("stoch_simul", "check") for st in stmts))
-                if not qz_set or self.opt_flag("noprint"):
-                    # options_.qz_criterium is still [] (stoch_simul and check set it): info(2) = temp'*temp fails on an empty temp; or
+                from .dynare_bugs import dynare_bug
+                rep = bool(getattr(self.model, "_replicate_dynare_bugs", False))
+                obscure = "=: nonconformant arguments (op1 is 1x1, op2 is 0x0)"
+                if not qz_set and dynare_bug("ep-first-order-guess-empty-qz-criterium", rep, self.model):
+                    # options_.qz_criterium is still [] (stoch_simul and check set it): info(2) = temp'*temp fails on an empty temp
+                    raise MatlabError(obscure) from None
+                if self.opt_flag("noprint") and dynare_bug("ep-first-order-guess-noprint", rep, self.model):
                     # print_info is silent, oo_.dr has no ghu and simult_ stops at y_(order_var,:) = dr.ghu*...
-                    raise MatlabError("=: nonconformant arguments (op1 is 1x1, op2 is 0x0)") from None
+                    raise MatlabError(obscure) from None
                 raise MatlabError("Blanchard & Kahn conditions are not satisfied: "
                                   + ("no stable equilibrium." if code == 3 else "indeterminacy.")) from None   # get_error_message.m
             raise Unsupported(f"ep.use_first_order_solution_as_initial_guess when resol fails ({exc}): Dynare's message "

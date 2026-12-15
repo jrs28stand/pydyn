@@ -472,6 +472,23 @@ documentation describes); with `replicate_dynare_bugs=True` it does, with the me
 `@dseries/plot.m` labels the integer x ticks with the first k dates whatever their positions (ticks at 4, 8, 12 read 2000Q1, 2000Q2, 2000Q3).
 pydyn labels tick v with observation v; `replicate_dynare_bugs=True` reproduces Dynare. The warning fires when the two labellings differ.
 
+<a id="dynare-bug-ep-first-order-guess-empty-qz-criterium"></a>
+#### `extended_path` with `use_first_order_solution`, `options_.qz_criterium` empty (`ep-first-order-guess-empty-qz-criterium`)
+
+`extended_path_initialization.m` calls `resol` on a model whose `options_.qz_criterium` is still `[]` unless `stoch_simul` or `check` ran before
+(they fill it with `1+1e-6`). When the Blanchard-Kahn counts fail, `dyn_first_order_solver.m` builds `info(2) = temp'*temp` from
+`temp - options_.qz_criterium`, an empty array, and Octave stops with `=: nonconformant arguments (op1 is 1x1, op2 is 0x0)` instead of
+reporting `Blanchard & Kahn conditions are not satisfied: indeterminacy.` (or `no stable equilibrium.`). pydyn gives the Blanchard-Kahn message;
+`replicate_dynare_bugs=True` reproduces the Octave error. The warning fires when the failure occurs with the option empty.
+
+<a id="dynare-bug-ep-first-order-guess-noprint"></a>
+#### `extended_path` with `use_first_order_solution` and `noprint` (`ep-first-order-guess-noprint`)
+
+`print_info(info, options_.noprint, options_)` is silent under `noprint` (it is meant for `stoch_simul`, which then returns), but
+`extended_path_initialization.m` does not look at `info` again: the run continues with the incomplete `oo_.dr`, and `simult_.m` stops at
+`y_(order_var,:) = dr.ghu*...` with `=: nonconformant arguments (op1 is 1x1, op2 is 0x0)`. pydyn reports the Blanchard-Kahn message;
+`replicate_dynare_bugs=True` reproduces the Octave error. The warning fires when the failure occurs under `noprint`.
+
 <a id="dynare-bug-tarb-gmhmaxlik-full-prior-vector"></a>
 #### `mode_compute=6` as the TaRB block optimiser (`tarb-gmhmaxlik-full-prior-vector`)
 

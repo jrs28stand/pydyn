@@ -71,15 +71,37 @@ def test_the_guess_is_used_in_every_period(tmp_path, monkeypatch):
     assert calls == []
 
 
-@pytest.mark.parametrize("name, msg", [
-    ("bk_indet", "Blanchard & Kahn conditions are not satisfied: indeterminacy."),
-    ("bk_nostable", "Blanchard & Kahn conditions are not satisfied: no stable equilibrium."),
-    # options_.qz_criterium is empty until stoch_simul or check set it: Dynare's info(2) = temp'*temp fails
-    ("bk_qz_unset", r"=: nonconformant arguments \(op1 is 1x1, op2 is 0x0\)"),
-    # options_.noprint: print_info is silent and simult_ stops on the missing ghu
-    ("bk_noprint", r"=: nonconformant arguments \(op1 is 1x1, op2 is 0x0\)"),
-])
-def test_resol_failures_are_dynares(tmp_path, name, msg):
+BK = {"bk_indet": "Blanchard & Kahn conditions are not satisfied: indeterminacy.",
+      "bk_nostable": "Blanchard & Kahn conditions are not satisfied: no stable equilibrium."}
+OBSCURE = r"=: nonconformant arguments \(op1 is 1x1, op2 is 0x0\)"
+
+
+def _bug(w, bug):
+    return [x for x in w if issubclass(x.category, pydyn.DynareBugWarning) and bug in str(x.message)]
+
+
+@pytest.mark.parametrize("name", ["bk_indet", "bk_nostable"])
+def test_resol_failure_is_dynares_message(tmp_path, name):
     shutil.copy(DATA / f"{name}.mod", tmp_path)
-    with pytest.raises(Exception, match=msg):
+    with pytest.raises(Exception, match=BK[name]):
         pydyn.dynare(tmp_path / f"{name}.mod")
+
+
+@pytest.mark.parametrize("name, bug, default_msg", [
+    ("bk_qz_unset", "ep-first-order-guess-empty-qz-criterium", BK["bk_indet"]),
+    ("bk_noprint", "ep-first-order-guess-noprint", BK["bk_indet"]),
+])
+def test_the_two_octave_failures_are_registered_bugs(tmp_path, name, bug, default_msg):
+    """Default: the Blanchard-Kahn message and one DynareBugWarning; replicate_dynare_bugs=True: Octave's own error (run under Octave 8.4)."""
+    import warnings
+    shutil.copy(DATA / f"{name}.mod", tmp_path)
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        with pytest.raises(Exception, match=default_msg):
+            pydyn.dynare(tmp_path / f"{name}.mod")
+    assert len(_bug(w, bug)) == 1
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        with pytest.raises(Exception, match=OBSCURE):
+            pydyn.dynare(tmp_path / f"{name}.mod", replicate_dynare_bugs=True)
+    assert len(_bug(w, bug)) == 1

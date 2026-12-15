@@ -68,6 +68,13 @@ _LIST = [
        "error 403 on a converged iteration"),
     _b("dseries-plot-xticks",
        "plot of a dseries labels the integer x ticks with the first k dates whatever their positions"),
+    _b("ep-first-order-guess-empty-qz-criterium",
+       "extended_path with use_first_order_solution: when resol fails the Blanchard-Kahn counts and options_.qz_criterium is still "
+       "empty (stoch_simul and check fill it), dyn_first_order_solver.m stops with '=: nonconformant arguments' instead of "
+       "the Blanchard-Kahn message"),
+    _b("ep-first-order-guess-noprint",
+       "extended_path with use_first_order_solution and noprint: print_info is silent after a resol failure and the run goes on "
+       "to stop in simult_ with '=: nonconformant arguments' instead of the Blanchard-Kahn message"),
     _b("tarb-gmhmaxlik-full-prior-vector",
        "TaRB with mode_compute=6 gives gmhmaxlik the prior standard deviations of all the parameters for a block of some of them, "
        "so it stops with 'operator *: nonconformant arguments'"),
