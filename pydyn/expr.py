@@ -10,6 +10,7 @@ from __future__ import annotations
 import itertools
 import keyword
 import math
+import os
 import re
 
 import numpy as np
@@ -22,14 +23,32 @@ _TOKEN = re.compile(
 )
 
 
+#: arrays of at most this many elements keep the Python loop (the compiled call costs about as much as a dozen elements)
+_LIBM_MIN = 12
+
+
 def _ieee(mf, npf):
     """The C library's elementary function (what Octave calls, and what ``math`` calls), with numpy's IEEE results where ``math``
     raises (domain errors, overflow) and for non-real or non-float arguments.  numpy's own float64 loops (SIMD code for exp,
-    log, tan, atan, tanh, asin, cbrt, ...) differ from the C library in the last bit for 0.1% to 25% of the arguments."""
+    log, tan, atan, tanh, asin, cbrt, ...) differ from the C library in the last bit for 0.1% to 25% of the arguments.
+    A float64 array is evaluated by the compiled loop of ``_ckernels/libm_vec.c`` (the same C function per element) when the
+    kernels are available, element by element through ``mf`` otherwise."""
+    name = getattr(mf, "__name__", "f")
+
     def f(x):
         if isinstance(x, np.ndarray):
             if x.dtype != np.float64 or x.size == 0:
                 return npf(x)
+            r = _libm_array(name, x) if x.size > _LIBM_MIN else None
+            if r is not None:
+                out, nbad = r
+                if nbad:                    # the elements ``math`` raises on: numpy's IEEE result for each, quietly
+                    o = out.reshape(-1)
+                    xs = x.reshape(-1)
+                    with np.errstate(all="ignore"):
+                        for i in np.flatnonzero((np.isnan(o) & ~np.isnan(xs)) | (np.isinf(o) & np.isfinite(xs))).tolist():
+                            o[i] = npf(np.float64(xs[i]))
+                return out
             out = np.empty(x.shape)
             o = out.reshape(-1)
             for i, v in enumerate(x.ravel().tolist()):
@@ -45,8 +64,24 @@ def _ieee(mf, npf):
             except (ValueError, OverflowError):
                 pass
         return npf(x)
-    f.__name__ = getattr(mf, "__name__", "f")
+    f.__name__ = name
+    f._libm_name = name
     return f
+
+
+def _libm_array(name, x):
+    """``_ckernel.libm_vec`` (None when the compiled kernels are unavailable; resolved on first use, the module imports numpy
+    only)."""
+    global _libm_array
+    try:
+        from . import _ckernel
+        _ckernel.lib()
+        _libm_array = _ckernel.libm_vec
+    except Exception:
+        if os.environ.get("PYDYN_CKERNEL") == "1":
+            raise
+        _libm_array = lambda name, x: None       # noqa: E731
+    return _libm_array(name, x)
 
 
 _SQRT2 = math.sqrt(2.0)
@@ -283,8 +318,16 @@ def _vpow(b, e):
 
 
 def _vmap1(f):
+    # the functions of ``math`` that ``_ckernels/libm_vec.c`` evaluates on a float64 array: the same result per element, and when
+    # ``math`` would raise for an element the loop below runs and raises it
+    cname = getattr(f, "__name__", "g") if getattr(f, "__module__", None) == "math" else None
+
     def g(a):
         if isinstance(a, np.ndarray):
+            if cname is not None and a.size > _LIBM_MIN and a.dtype == np.float64:
+                r = _libm_array(cname, a)
+                if r is not None and not r[1]:
+                    return r[0].view(VArr)
             return np.fromiter(map(f, a.ravel().tolist()), float, a.size).reshape(a.shape).view(VArr)
         return f(a)
     g.__name__ = getattr(f, "__name__", "g")

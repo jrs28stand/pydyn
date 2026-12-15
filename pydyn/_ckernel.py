@@ -30,7 +30,7 @@ from pathlib import Path
 import numpy as np
 
 _DIR = Path(__file__).resolve().parent / "_ckernels"
-_SOURCES = ["kalman.c", "octave_la.c", "octave_cplx.c"]
+_SOURCES = ["kalman.c", "octave_la.c", "octave_cplx.c", "libm_vec.c"]
 _FLAGS = ["-O2", "-ffp-contract=off", "-std=c99", "-shared", "-fPIC"]
 _lib = None
 _tried = False
@@ -38,6 +38,7 @@ _tried = False
 _dp = _lp = _u8 = ctypes.c_void_p      # arrays are passed as raw data pointers (see _p): checked by the callers here
 _ip = ctypes.POINTER(ctypes.c_int)
 _i, _d, _vp = ctypes.c_int, ctypes.c_double, ctypes.c_void_p
+_addressof, _c_double = ctypes.addressof, ctypes.c_double
 
 #: symbols of numpy's OpenBLAS (scipy-openblas64, ILP64) in the order pydyn_set_blas takes them
 _BLAS = ["scipy_cblas_dgemm64_", "scipy_cblas_dgemv64_", "scipy_cblas_ddot64_", "scipy_dgetrf_64_", "scipy_dgesv_64_"]
@@ -115,6 +116,8 @@ def lib():
     L.pydyn_np_solve.argtypes = [_i, _i, _vp, ctypes.c_int64, ctypes.c_int64, _vp, ctypes.c_int64, ctypes.c_int64, _vp]
     L.pydyn_mt_init_by_array.restype = None
     L.pydyn_mt_init_by_array.argtypes = [_i, _vp, _vp]
+    L.pydyn_libm_vec.restype = ctypes.c_int64
+    L.pydyn_libm_vec.argtypes = [_i, ctypes.c_int64, _vp, _vp]
     L.pydyn_log_vec.restype = None
     L.pydyn_log_vec.argtypes = [ctypes.c_int64, _vp, _vp]
     L.pydyn_lyap_backsub_np.restype = _i
@@ -337,6 +340,34 @@ def mt_init_by_array(key):
     out = np.empty(624, dtype=np.uint32)
     L.pydyn_mt_init_by_array(len(k), k.ctypes.data, out.ctypes.data)
     return out
+
+
+#: the order of ``LIBM_FN`` in ``_ckernels/libm_vec.c``
+LIBM_NAMES = ("exp", "log", "log10", "log2", "cbrt", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh",
+              "acosh", "atanh", "erf", "erfc")
+LIBM_ID = {n: i for i, n in enumerate(LIBM_NAMES)}
+
+
+def libm_vec(name, x):
+    """``(out, nbad)``: the C library function ``name`` (a key of ``LIBM_ID``) of every element of the non-empty float64 array
+    ``x``, as ``math.<name>`` evaluates each element, in a compiled loop; ``nbad`` counts the elements for which ``math`` raises
+    (NaN result for a non-NaN argument, infinite result for a finite argument), whose ``out`` entries are the C library's raw
+    results.  None without the compiled kernels (or for an array that is not float64)."""
+    L = _lib if _tried else lib()
+    if L is None or x.dtype != np.float64:
+        return None
+    fn = LIBM_ID.get(name)
+    if fn is None:
+        return None
+    if not x.flags.c_contiguous:
+        x = np.ascontiguousarray(x)
+    out = np.empty(x.shape)
+    try:                                    # the data addresses (from_buffer is several times faster than ``.ctypes.data``)
+        px = _addressof(_c_double.from_buffer(x))
+    except (TypeError, ValueError):         # a read-only array
+        px = x.__array_interface__["data"][0]
+    nbad = L.pydyn_libm_vec(fn, x.size, px, _addressof(_c_double.from_buffer(out)))
+    return out, nbad
 
 
 def log_vec(x):
