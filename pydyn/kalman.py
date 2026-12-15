@@ -303,6 +303,67 @@ def lyapunov_solver(owner, T, R, Q, o, QQ=None):
     return schur(T, QQ, qz, thr)
 
 
+class KalmanSteadyStateError(ValueError):
+    """The ``kalman_steady_state`` MEX file's error (the message is the MEX file's)."""
+
+
+def kalman_steady_state(T, QQ, z, H=None):
+    """``P = kalman_steady_state(T', R*Q*R', build_selection_matrix(z,n,p)', H)`` (the MEX file of Dynare 7.2,
+    ``mex/sources/kalman_steady_state``), with ``T`` and ``QQ`` in Dynare's orientation and ``z`` the observed positions (0-based):
+    the stabilising solution of the discrete Riccati equation of the Kalman filter,
+    ``P = T P T' + QQ - T P Z' (Z P Z' + H)^-1 Z P T'``, computed by SLICOT's SB02OD as the MEX file does (the system libslicot, as
+    for ``lyapunov_srs``).  Without libslicot scipy's ``solve_discrete_are`` (the same stabilising solution, another algorithm)
+    is used and the run says so once.  ``H=None`` is the three-argument call (no measurement error).  Raises
+    :class:`KalmanSteadyStateError` with the MEX file's message where the MEX file stops."""
+    T = np.asarray(T, float)
+    n = T.shape[0]
+    z = np.asarray(z, int).ravel()
+    p = z.size
+    Zs = np.zeros((n, p))
+    Zs[z, np.arange(p)] = 1.0                                   # transpose(build_selection_matrix(z, n, p))
+    Hm = np.zeros((p, p)) if H is None else np.asarray(H, float).reshape(p, p)
+    QQ = np.asarray(QQ, float)
+    out = _rl.sb02od_discrete(T.T, Zs, QQ, Hm)
+    if out is not None:
+        P, info = out
+        if info:
+            raise KalmanSteadyStateError(_rl.SB02OD_MESSAGES.get(info, "Unknown problem!"))
+        return P
+    from .dynare_bugs import warn_outer
+    from .options import UnsupportedOptionWarning
+    warn_outer("kalman_steady_state (lik_init=4): libslicot is not available here, so scipy's solve_discrete_are replaces SLICOT's "
+               "SB02OD: the same stabilising solution of the Riccati equation, computed by another algorithm", UnsupportedOptionWarning,
+               stacklevel=2)
+    try:
+        return linalg.solve_discrete_are(T.T, Zs, QQ, Hm)
+    except (linalg.LinAlgError, ValueError) as exc:
+        raise KalmanSteadyStateError(str(exc)) from None
+
+
+def unit_root_initial_covariance(T, R, Q, harvey_scale_factor, solve, smoother=False):
+    """The initial state covariance of ``lik_init=5`` (dsge_likelihood.m): the "old diffuse" initialisation applied to the
+    non-stationary part only.  ``stable`` are the states that no eigenvector of a unit root (``abs(abs(eig)-1) < 1e-7``) loads on
+    (``sum(abs(V),2) < 1e-5``); ``Pstar`` is ``Harvey_scale_factor*eye(nunit)``, ``nunit`` = the number of eigenvalues on the unit
+    circle, and ``Pstar(stable, stable)`` is overwritten with ``solve(T(stable,stable), R(stable,:), Q)`` (the Lyapunov solution),
+    the matrix growing with zeros where the assignment reaches beyond it, as Matlab's indexed assignment does.  ``solve`` is the
+    Lyapunov solver.  ``smoother=True`` is DsgeSmoother.m's version (``Harvey_scale_factor*eye(np)``, always n x n).  Returns Pstar (it is not n x n when Matlab's would not be: the caller checks)."""
+    T = np.asarray(T, float)
+    w, V = np.linalg.eig(T)
+    unit = np.abs(np.abs(w) - 1) < 1e-7
+    nstable = int(np.count_nonzero(np.abs(np.abs(w) - 1) > 1e-7))
+    nunit = len(w) - nstable
+    stable = np.flatnonzero(np.abs(V[:, unit]).sum(axis=1) < 1e-5) if unit.any() else np.arange(len(w))
+    Pstar = float(harvey_scale_factor) * np.eye(len(w) if smoother else nunit)     # DsgeSmoother.m: eye(np)
+    Pt = np.asarray(solve(T[np.ix_(stable, stable)], np.asarray(R, float)[stable, :], Q), float)
+    size = max(nunit, int(stable.max()) + 1 if stable.size else 0)
+    if size > Pstar.shape[0]:
+        grown = np.zeros((size, size))
+        grown[:Pstar.shape[0], :Pstar.shape[1]] = Pstar
+        Pstar = grown
+    Pstar[np.ix_(stable, stable)] = Pt
+    return Pstar
+
+
 class LyapunovError(ValueError):
     """lyapunov=square_root_solver cannot run (Dynare/Octave would stop with an error)."""
 

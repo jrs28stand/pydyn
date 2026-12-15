@@ -493,6 +493,66 @@ def sb03od_discrete(A, B):
     return np.array(b[:n, :n]), scale.value, info.value
 
 
+def _slicot_lib():
+    global _SLICOT
+    if _SLICOT is None:
+        _SLICOT = False
+        if _load():
+            for nm in ("libslicot.so.0", "libslicot.so"):
+                try:
+                    _SLICOT = ctypes.CDLL(nm)
+                    break
+                except OSError:
+                    continue
+    return _SLICOT
+
+
+SB02OD_MESSAGES = {
+    1: "The computed extended matrix pencil is singular, possibly due to rounding errors.",
+    2: "The QZ (or QR) algorithm failed!",
+    3: "The reordering of the (generalized) eigenvalues failed!",
+    4: "After reordering, roundoff changed values of some complex eigenvalues so that leading eigenvalues\n in the (generalized) "
+       "Schur form no longer satisfy the stability condition; this could also be caused due to scaling.",
+    5: "The computed dimension of the solution does not equal n!",
+    6: "A singular matrix was encountered during the computation of the solution matrix P!",
+}
+
+
+def sb02od_discrete(A, B, Q, R):
+    """SLICOT's SB02OD exactly as ``kalman_steady_state.cc`` calls it (DICO='D', JOBB='B', FACT='N', UPLO='U', JOBL='Z',
+    SORT='S', TOL=1e-16): the stabilising solution X of ``X = A'XA - A'XB (R + B'XB)^-1 B'XA + Q``.  ``A`` n x n, ``B`` n x m,
+    ``Q`` n x n, ``R`` m x m (the arguments of the mex: ``T'``, the transposed selection matrix, ``R*Q*R'``, ``H``).
+    Returns ``(X, info)``; None without libslicot."""
+    lib = _slicot_lib()
+    if not lib:
+        return None
+    a = _f(np.asarray(A, float))
+    n = a.shape[0]
+    b = _f(np.asarray(B, float).reshape(n, -1))
+    m = b.shape[1]
+    q = _f(np.asarray(Q, float))
+    r = _f(np.asarray(R, float).reshape(m, m))
+    nn = 2 * n
+    ldu, lds = max(1, nn), max(1, nn + m)
+    ll = np.zeros((max(1, n), max(1, m)), order="F")
+    x = np.zeros((max(1, n), n), order="F")
+    wr, wi, beta = np.zeros(max(1, nn)), np.zeros(max(1, nn)), np.zeros(max(1, nn))
+    S = np.zeros((lds, nn + m), order="F")
+    T = np.zeros((lds, max(1, nn)), order="F")
+    U = np.zeros((ldu, max(1, nn)), order="F")
+    iwork = np.zeros(max(1, m, nn), dtype=np.int32)
+    ldwork = max(7 * (2 * n + 1) + 16, 16 * n, 2 * n + m, 3 * m)
+    dwork = np.zeros(ldwork)
+    bwork = np.zeros(max(1, nn), dtype=np.int32)
+    rcond, tol, info = _c_double(0.0), _c_double(1e-16), _c_int(0)
+    lib.sb02od_(_ch("D"), _ch("B"), _ch("N"), _ch("U"), _ch("Z"), _ch("S"), _i(n), _i(m), _i(m), _ptr(a), _i(max(1, n)),
+                _ptr(b), _i(max(1, n)), _ptr(q), _i(max(1, n)), _ptr(r), _i(max(1, m)), _ptr(ll), _i(max(1, n)),
+                ctypes.byref(rcond), _ptr(x), _i(max(1, n)), _ptr(wr), _ptr(wi), _ptr(beta), _ptr(S), _i(lds), _ptr(T),
+                _i(lds), _ptr(U), _i(ldu), ctypes.byref(tol), _iptr(iwork), _ptr(dwork), _i(ldwork), _iptr(bwork),
+                ctypes.byref(info), _ONE, _ONE, _ONE, _ONE, _ONE, _ONE)
+    return np.array(x[:n, :n]), info.value
+
+
 def _potrf_lower(A):
     lap = _LIBS[1]
     L = _f(A)

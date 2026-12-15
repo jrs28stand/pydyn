@@ -353,8 +353,8 @@ def test_errors(get):
         smoother.smooth(m, diffuse_filter=False)
     with pytest.raises(TypeError):
         smoother.smooth(m, no_such_option=1)
-    with pytest.raises(NotImplementedError):
-        smoother.smooth(m, lik_init=4, diffuse_filter=False)
+    with pytest.raises(smoother.SmootherError, match="Unknown initialization approach"):
+        smoother.smooth(m, lik_init=6, diffuse_filter=False)
     with pytest.raises(smoother.SmootherError):
         smoother.smooth(m, first_obs=80, nobs=20)
     with pytest.raises(smoother.SmootherError, match="prefilter"):

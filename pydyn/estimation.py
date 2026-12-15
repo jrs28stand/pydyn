@@ -38,8 +38,8 @@ returned by the steady state (which may have been updated by a ``steady_state_mo
 
 Implemented, with Dynare's defaults: ``datafile`` (``.m``, ``.mat``, ``.csv``), ``first_obs``,
 ``nobs``, ``loglinear``, ``logdata``, ``prefilter``, ``presample``, ``observation_trends``,
-missing observations (NaN), ``lik_init`` 1 (stationary), 2 (large diagonal covariance) and 3
-(``diffuse_filter``), ``kalman_algo`` 0-4 (multivariate and univariate filters, including the
+missing observations (NaN), ``lik_init`` 1 (stationary), 2 (large diagonal covariance), 3
+(``diffuse_filter``), 4 (the Riccati solution, SLICOT's SB02OD as the kalman_steady_state MEX file) and 5 (the old diffuse filter on the unit-root states), ``kalman_algo`` 0-4 (multivariate and univariate filters, including the
 automatic switch to the univariate filter when the forecast-error covariance is singular),
 ``kalman_tol``, ``diffuse_kalman_tol``, ``riccati_tol``, ``qz_criterium``, ``prior_trunc``.
 Priors: beta, gamma, normal, inverse gamma 1 and 2, uniform, Weibull; none at all means maximum
@@ -72,7 +72,7 @@ once in an ``UnsupportedOptionWarning`` (display-only options excepted).
 
 Still refused or not available (the maintained list is docs/GAPS.md): ``mode_compute`` 6, 11-13 and 102, the samplers ``dime_mcmc``
 and ``online``, recursive estimation, posterior distributions of ``smoothed_state_uncertainty``, and the smoother for non-stationary
-models.  Not re-checked: ``lik_init`` 4 and 5.  An earlier version of this paragraph also listed orders above one, endogenous priors,
+models.  An earlier version of this paragraph also listed orders above one, endogenous priors,
 prior restrictions, calibrated and correlated measurement-error covariances, ``mh_recover``, ``load_mh_file``, forecasts and
 ``mode_compute`` 2 and 10 as not implemented: those exist (order > 1: ``NonlinearEstimation``; the others here or in
 ``pydyn.results_est``), with the evidence in docs/CAPABILITIES_EVIDENCE.md.
@@ -1674,8 +1674,8 @@ class Estimation:
             raise NotImplementedError(f"kalman_algo={opts['kalman_algo']} is not implemented")
         if opts["kalman_algo"] in (1, 2) and opts["lik_init"] == 3:
             raise EstimationError("the diffuse filter needs kalman_algo 0, 3 or 4")
-        if opts["lik_init"] not in (1, 2, 3):
-            raise NotImplementedError(f"lik_init={opts['lik_init']} is not implemented")
+        if opts["lik_init"] not in (1, 2, 3, 4, 5):
+            raise EstimationError("dsge_likelihood:: Unknown initialization approach for the Kalman filter!")
         if opts["qz_criterium"] is None:           # select_qz_criterium_value.m
             opts["qz_criterium"] = 1 - 1e-6 if opts["lik_init"] == 1 else 1 + 1e-6
         elif opts["lik_init"] == 1 and opts["qz_criterium"] > 1 - np.finfo(float).eps:
@@ -2425,6 +2425,32 @@ class Estimation:
             P = o["Harvey_scale_factor"] * np.eye(mm)
             if o["Harvey_scale_factor"] == 0:
                 P = T @ P @ T.T + QQ
+        elif o["lik_init"] == 4:
+            # dsge_likelihood.m case 4: the solution of the Riccati equation (the kalman_steady_state MEX file); where it stops,
+            # the message is displayed and this evaluation continues with lik_init=1
+            algo = 2 if algo == 2 else 1
+            try:
+                P = kalman.kalman_steady_state(T, QQ, z, Hm)      # no measurement error: the three-argument call, H = 0
+            except kalman.KalmanSteadyStateError as exc:
+                print(exc)
+                print("dsge_likelihood:: I am not able to solve the Riccati equation, so I switch to lik_init=1!")
+                try:
+                    P = kalman.lyapunov_solver(self.model, T, R, Q, o, QQ=QQ)
+                except kalman.LyapunovError as exc2:
+                    raise EstimationError(str(exc2)) from None
+        elif o["lik_init"] == 5:
+            # dsge_likelihood.m case 5: the old diffuse filter for the unit-root states only
+            algo = 2 if algo == 2 else 1
+            try:
+                P = kalman.unit_root_initial_covariance(
+                    T, R, Q, o["Harvey_scale_factor"],
+                    lambda Tt, Rt, Qt: kalman.lyapunov_solver(self.model, Tt, Rt, Qt, o))
+            except kalman.LyapunovError as exc:
+                raise EstimationError(str(exc)) from None
+            if P.shape != (mm, mm):
+                raise EstimationError(f"lik_init=5: the initial covariance is {P.shape[0]} x {P.shape[1]} where the state vector has "
+                                      f"{mm} elements (dsge_likelihood.m's indexed assignment leaves it too small: Dynare stops "
+                                      "with a nonconformant-arguments error)")
         else:
             algo = 3 if algo == 0 else algo
             Pstar, Pinf = kalman.compute_Pinf_Pstar(z, T, R, Q, o["qz_criterium"], self._restrict_columns)

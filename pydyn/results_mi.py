@@ -342,6 +342,7 @@ class MiMixin:
         if nargout > 10:
             raise MatlabError("dynare_estimation_init: called with too many outputs")
         st = {"statementName": "estimation", "options": {}, "symbol_list": []}
+        self.pull()                        # options_.x = ... lines of the file (options_.diffuse_filter = 1) before _refresh_options re-reads them
         self._refresh_options(st)
         self._undo_logged_steady()
         self._init_filter_options()
@@ -421,9 +422,15 @@ class MiMixin:
         if len(args) != 10 or args[4] is not self.M_ or args[6] is not self.options_ or args[9] is not self.oo_:
             raise Unsupported("initial_estimation_checks with arguments other than the live M_, options_ and oo_", "results")
         self.pull()
+        # the file may set options_.lik_init after dynare_estimation_init (the likelihood below is evaluated with it)
+        li = self.opt("lik_init", None)
+        if li is not None and np.ndim(li) == 0 and float(li) in (1, 2, 3, 4, 5):
+            est.options["lik_init"] = int(float(li))
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             self._initial_estimation_checks(est)
+        if self.opt_flag("debug") and getattr(self, "_init_check_fval", None) is not None:
+            self.set_oo("likelihood_at_initial_parameters", np.float64(self._init_check_fval))
         # check_steady_state_changes_parameters: the steady state at the current M_.params (not at the initial values)
         R = _R()
         exo = np.concatenate([np.asarray(farr(self.oo_[k]), float).ravel(order="F") if k in self.oo_ else np.zeros(0)

@@ -1104,7 +1104,7 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
 
     Options are Dynare's and default to those of the ``estimation`` / ``calib_smoother``
     statements of the ``.mod`` file, in file order; keyword arguments take precedence:
-    ``datafile, first_obs, nobs, prefilter, loglinear, logdata, diffuse_filter, lik_init (1, 2 or 3),
+    ``datafile, first_obs, nobs, prefilter, loglinear, logdata, diffuse_filter, lik_init (1 to 5),
     Harvey_scale_factor, kalman_algo (0-4), filtered_vars, filter_step_ahead, filter_covariance,
     smoothed_state_uncertainty, kalman_tol, diffuse_kalman_tol, varobs``. ``presample`` is
     accepted and has no effect on the smoother (as in Dynare).
@@ -1288,9 +1288,29 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
             Pstar[np.ix_(ov, ov)], Pinf[np.ix_(ov, ov)] = Pstar_dr, Pinf_dr
         else:
             Pstar, Pinf = compute_Pinf_Pstar(mf, G, Hs, Q, qz)
+    elif lik_init == 4:                               # DsgeSmoother.m: the Riccati equation's solution (kalman_steady_state MEX)
+        from .kalman import kalman_steady_state, KalmanSteadyStateError
+        kalman_algo = 2 if kalman_algo == 2 else 1
+        try:
+            Pstar = kalman_steady_state(G, Hs @ Q @ Hs.T, mf, Hme)
+        except KalmanSteadyStateError as exc:
+            raise SmootherError(str(exc)) from None
+        Pinf = None
+    elif lik_init == 5:                               # DsgeSmoother.m: the old diffuse filter on the unit-root states only
+        from .kalman import unit_root_initial_covariance, lyapunov_solver, LyapunovError
+        kalman_algo = 2 if kalman_algo == 2 else 1
+        lo = {"lyapunov_fp": _flag(opts["lyapunov_fp"]), "lyapunov_db": _flag(opts["lyapunov_db"]),
+              "lyapunov_srs": _flag(opts["lyapunov_srs"]), "lyapunov_fixed_point_tol": float(opts["lyapunov_fixed_point_tol"]),
+              "lyapunov_doubling_tol": float(opts["lyapunov_doubling_tol"]),
+              "qz_criterium": 1 + 1e-6 if qz is None else qz, "lyapunov_complex_threshold": float(opts["lyapunov_complex_threshold"])}
+        try:
+            Pstar = unit_root_initial_covariance(G, Hs, Q, float(opts["Harvey_scale_factor"]),
+                                                 lambda Tt, Rt, Qt: lyapunov_solver(model, Tt, Rt, Qt, lo), smoother=True)
+        except LyapunovError as exc:
+            raise SmootherError(str(exc)) from None
+        Pinf = None
     else:
-        raise NotImplementedError(f"lik_init={lik_init}: only 1 (stationary), 2 (large variance) and 3 (diffuse) "
-                                  "are implemented")
+        raise SmootherError("DsgeSmoother:: Unknown initialization approach for the Kalman filter!")
     compat = bool(opts["replicate_dynare_bugs"])
     a_init = _initial_state(model, names, sol.state_var, ys, params, loglinear)
     a_pred = a_zero = None
