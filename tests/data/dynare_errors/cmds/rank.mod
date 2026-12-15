@@ -1,0 +1,10 @@
+var k y;
+varexo e;
+model;
+k = 2*k(-1) + e;
+y = 2*y(+1) + k;
+end;
+steady_state_model; k = 0; y = 0; end;
+shocks; var e; stderr 0.01; end;
+check;
+x_after = oo_.dr.eigval;

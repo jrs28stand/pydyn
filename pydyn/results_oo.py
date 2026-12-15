@@ -233,14 +233,19 @@ class CommandsMixin:
                 sol = first_order(m, qz_criterium=self._qz(), aim=False)     # check.m: resol(1, ...), task 1: never AIM
         except BlanchardKahnError as exc:
             # check.m: print_info(info, 0) for every failure but the Blanchard-Kahn conditions (3, 4) and QZ's (2, after the
-            # eigenvalues are displayed)
+            # eigenvalues are displayed).  resol(1, ...) returns from dyn_first_order_solver.m after the Blanchard-Kahn test (task 1):
+            # the rank condition (info 5) is not an error there, only dr.full_rank = 0 ("The rank condition is NOT verified."),
+            # and check goes on (checked with Octave 8.4).  The driver stores the eigenvalues: oo_.dr.eigval = check(...)
             eig = getattr(exc, "eigenvalues", None)
             if eig is None and isinstance(getattr(exc, "partial", None), dict):
                 eig = exc.partial.get("eigval")
             code = (getattr(exc, "info", None) or (None,))[0]
-            if eig is None or code not in (3, 4):
+            if eig is None or code not in (3, 4, 5):
                 raise self._info_error("check", exc) from None
-            return self._eigval(eig), False
+            eig = self._eigval(eig)
+            self.set_oo("dr", R.struct_set(self.oo_.get("dr") if isinstance(self.oo_.get("dr"), Struct) else Struct(),
+                                           "eigval", R.col(eig, True)))
+            return eig, False
         eig = self._eigval(sol.eigenvalues)
         self.set_oo("dr", R.struct_set(self.oo_.get("dr") if isinstance(self.oo_.get("dr"), Struct) else Struct(),
                                        "eigval", R.col(eig, True)))

@@ -329,3 +329,17 @@ def test_osr_initial_evaluation(tmp_path, capsys):
     # reversed gradient"; the parameter stays at 0.5
     assert abs(r.objective_function - 100000001.3828437328) < 1e-6 and r.x.tolist() == [0.5]
     assert r.message == "smallest step still improving too slow, reversed gradient"
+
+
+def test_check_goes_on_after_a_rank_failure(tmp_path):
+    """check.m runs resol with task 1: dyn_first_order_solver.m returns after the Blanchard-Kahn test, so a rank failure (info 5 of
+    the solver) is no error there ("The rank condition is NOT verified."), and the driver stores oo_.dr.eigval (Octave 8.4)."""
+    import shutil
+    import warnings
+    import pydyn
+    shutil.copy(DATA / "cmds" / "rank.mod", tmp_path)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = pydyn.dynare(tmp_path / "rank.mod")
+    assert np.ravel(r.oo_["dr"]["eigval"]).tolist() == [0.5, 2.0]
+    assert np.ravel(r.vars["x_after"]).tolist() == [0.5, 2.0]
