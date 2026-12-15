@@ -344,14 +344,14 @@ def steady_state_solve(model, y0, x, params, tol, tolx, maxit, solve_algo, marko
     MEX file's static solver on the whole model (``block_decomposed`` with ``block``).  The other values: dynare_solve on the MEX
     file's residual and Jacobian (no ``block``), or block after block with ``block_bytecode_mfs_steadystate`` and the MEX file's
     ``evaluate`` of each block (``block``).  Returns ``(ys, failed)``."""
-    from .steady import PORTED_SOLVE_ALGOS, dynare_solve
+    from .steady import DYNARE_SOLVE_ALGOS, dynare_solve
     algo = 4 if solve_algo is None else int(solve_algo)
     block = uses_block(model)
     mk = DEFAULT_MARKOWITZ if markowitz is None else float(markowitz)
     maxit = 50 if maxit is None else int(maxit)
     if 5 <= algo <= 8:
         return static_solve(model, y0, x, params, solve_algo=algo, tolf=tol, maxit=maxit, markowitz=mk, block=block, verbose=verbose)
-    if algo not in tuple(PORTED_SOLVE_ALGOS) + (1, 12):
+    if algo not in DYNARE_SOLVE_ALGOS:
         raise BytecodeError(f"solve_algo={algo} with the bytecode option: dynare_solve's algorithm {algo} is not ported to pydyn, "
                             "and pydyn does not substitute another solver for the bytecode option")
     kw = dict(stream=stream, replicate_dynare_bugs=replicate_dynare_bugs)
