@@ -108,7 +108,7 @@ Dynare: `perfect_foresight_solver.m`, `perfect_foresight_solver_core.m`, `sim1.m
 
 | # | Dynare | Dynare's method | pydyn now | Current | Target | Evidence | Action |
 |---|---|---|---|---|---|---|---|
-| 42 | `extended_path`, `ep.stack_solve_algo=7`, `ep.solve_algo=9` (defaults) | stacked problem by `trust_region.m` | `extended_path.trust_region` (sparse port) (code) | EXACT | 1 | `ep/*` (13 match) | Done on `methods-fixes-1`. The module docstring now names `trust_region` (`ep.solve_algo=9`). |
+| 42 | `extended_path`, `ep.stack_solve_algo=7`, `ep.solve_algo=9` (defaults) | stacked problem by `trust_region.m` | `extended_path.trust_region` (sparse port) (code) | EXACT | 1 | `ep/*` (13 match) | Done on `methods-fixes-1`. The module docstring now names `trust_region` (`ep.solve_algo=9`). `ep.use_first_order_solution_as_initial_guess` ported (`extended_path.first_order_guess` = `simult_` of resol's rule, bit for bit; `print_info` failures reproduced; `ep_fo1`, `ep_fo2`, `tests/test_ep_first_order.py`). |
 | 43 | `ep.stack_solve_algo=0`; `ep.solve_algo=10` | sim1 Newton; lmmcp | `pf._Sim` Newton; lmmcp (code) | EXACT | 1 | `ep/rbc_mc` etc. | none |
 | 44 | other `ep.*solve_algo` combinations, `ep.solve_algo=11` | | `NotImplementedError` / `Unsupported` (code) | REFUSED | 3 | | none |
 | 45 | stochastic EP (`order>0`): Tensor-Gaussian, Unscented, Stroud cubature | `setup_integration_nodes.m`, `gauss_hermite_weights_and_nodes.m` | `extended_path_stoch.integration_nodes` (Golub-Welsch eig, as Dynare) + trust region (code) | EXACT | 1 | `ep/*` | none |

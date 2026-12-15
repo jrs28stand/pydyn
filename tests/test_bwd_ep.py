@@ -17,12 +17,12 @@ import test_results as T
 
 REF = Path(__file__).resolve().parent.parent / "reference" / "oo"
 CASES = ["bwd_nl", "bwd_lin", "bwd_aux", "bwd_aux14", "bwd_irf", "bwd_fc", "ep_back", "ep_rbc", "ep_sep",
-         "bwd_pf_back", "bwd_pf_fwd", "bwd_pf_stat"]
+         "bwd_pf_back", "bwd_pf_fwd", "bwd_pf_stat", "ep_fo1", "ep_fo2"]
 #: bwd_aux14 and the bwd_pf_* cases solve with solve_algo 14 and 12 as Dynare does: the recursive blocks of the preprocessor's
 #: block decomposition are evaluated and only the feedback variables of the simultaneous blocks are solved (pydyn.blocks). They agree
 #: with Octave to 1e-12 (1e-6 for a long while: a polish by whole-system Newton steps after a solver that stopped at the residual
 #: tolerance 1e-5, 1.9e-4 before the polish; the perfect-foresight cases differed by 2.6e-5 to 4.7e-5 from Dynare).
-TOL = {"bwd_aux14": 1e-12, "bwd_pf_back": 1e-12, "bwd_pf_fwd": 1e-12, "bwd_pf_stat": 1e-12}
+TOL = {"ep_fo1": 1e-9, "ep_fo2": 1e-9, "bwd_aux14": 1e-12, "bwd_pf_back": 1e-12, "bwd_pf_fwd": 1e-12, "bwd_pf_stat": 1e-12}
 
 
 #: cases whose reference reaches a Dynare 7.2 bug that pydyn corrects; compared with the bug reproduced

@@ -1,0 +1,16 @@
+var y;
+varexo e;
+parameters a b;
+a = 0.3; b = 0.9;
+model;
+  y = a*y(-1) + b*y(+1) + e;
+end;
+initval;
+  y = 0;
+end;
+options_.qz_criterium = 1+1e-6; options_.noprint = 1;
+steady;
+shocks;
+  var e; stderr 0.01;
+end;
+extended_path(periods=5, use_first_order_solution);

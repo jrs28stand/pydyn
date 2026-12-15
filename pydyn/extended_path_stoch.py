@@ -594,7 +594,7 @@ class Tree1(Tree):
         return res.reshape(-1, order="F")[self.i_upd_r], A
 
 
-def run(model, params, ss, xss, Sigma_e, ep, samplesize, y0, shocks, o, log=None):
+def run(model, params, ss, xss, Sigma_e, ep, samplesize, y0, shocks, o, log=None, first_order=None):
     """The loop of ``extended_path.m`` for ``order > 0`` with the full tree.  ``ep``: the dict of ``options_.ep`` (``periods``,
     ``order``, ``IntegrationAlgorithm``, ``nodes``).  Homotopy is off (extended_path_initialization.m)."""
     n, nx = model.n_endo, model.n_exo
@@ -619,7 +619,9 @@ def run(model, params, ss, xss, Sigma_e, ep, samplesize, y0, shocks, o, log=None
         t += 1
         exo = exo_full.copy()
         exo[1] = shocks[t - 2]
-        if t > 2:
+        if first_order is not None:                      # extended_path_core.m: simult_ of the first-order rule
+            init = _ep.first_order_guess(first_order, path[t - 2], exo)
+        elif t > 2:
             init = np.vstack([endo[1:], np.asarray(ss, float)[None, :]])
         else:
             init = np.vstack([y0[None, :], np.tile(np.asarray(ss, float)[None, :], (periods + lead, 1))])
