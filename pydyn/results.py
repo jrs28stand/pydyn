@@ -680,6 +680,13 @@ class _Core(CommandsMixin):
         return oo
 
     # ------------------------------------------------------------------ MATLAB <-> model
+    def dname_dir(self):
+        """``M_.dname``'s folder under the .mod file's folder: where Dynare writes ``Output/``, ``metropolis/`` and the results
+        file.  ``dynare_estimation.m`` moves ``M_.dname`` to ``<fname>_<nobs>`` for each sample end of a recursive estimation."""
+        d = self.M_.get("dname") if hasattr(self.M_, "get") else None
+        d = str(d) if isinstance(d, str) and d else self.model.json_dir.parents[1].name
+        return self.model.json_dir.parents[2] / d
+
     def pull(self):
         """MATLAB-side state (M_, options_, oo_) into the model, before a Dynare statement or function runs."""
         m, M = self.model, self.M_

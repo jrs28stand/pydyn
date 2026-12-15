@@ -460,11 +460,100 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self._set_restrict_fields()
 
     # ------------------------------------------------------------------ estimation
+    def _sample_vector(self, key):
+        """options_.nobs / options_.first_obs as a sorted vector (dynare_estimation.m sorts them); empty when unset."""
+        v = self.opt(key, None)
+        if v is None:
+            return np.zeros(0)
+        v = np.atleast_1d(np.asarray(v, float)).ravel()
+        return np.sort(v[~np.isnan(v)])
+
     def st_estimation(self, st):
+        """``dynare_estimation.m``: a vector-valued ``nobs`` (recursive estimation) or ``first_obs`` (rolling window) runs
+        ``dynare_estimation_1`` once per sample end / start, with ``M_.dname = <dname>_<value>``, keeps each run's ``oo_`` in
+        ``oo_recursive_{value}`` and, for a recursive estimation with ``forecast``, collects the forecasts of the sample ends in
+        ``oo_.RecursiveForecast``.  A scalar (or 1x1) option is the single estimation."""
+        R = _R()
+        raw = (st.get("options") or {})
+        def vec_given(k):
+            v = raw.get(k)
+            return isinstance(v, (list, tuple)) and len(v) > 1
+        if not (vec_given("nobs") or vec_given("first_obs") or self._sample_vector("nobs").size > 1
+                or self._sample_vector("first_obs").size > 1):
+            return self._st_estimation_1(st)
+        self._refresh_options(st)
+        nobs, first_obs = self._sample_vector("nobs"), self._sample_vector("first_obs")
+        nn, nf = nobs.size, first_obs.size
+        if nn != 1 and nf != 1:
+            raise R.ResultsError("estimation: You cannot simultaneously do rolling window and recursive estimation",
+                                 matlab_message="You cannot simultaneously do rolling window and recursive estimation")
+        import copy
+        horizon = int(self.opt("forecast", 0) or 0)
+        dname = str(self.M_["dname"]) if isinstance(self.M_.get("dname"), str) else self.model.json_dir.parents[1].name
+        mode_file0 = self.opt("mode_file", None)
+        recursive = {}
+        n_runs = max(nn, nf)
+        restart = int(self.opt("recursive_estimation_restart", 0) or 0)
+        for i in range(n_runs):
+            if nn > 1:
+                self.set_options("nobs", np.float64(nobs[i]))
+                key = int(nobs[i])
+            else:
+                self.set_options("first_obs", np.float64(first_obs[i]))
+                key = int(first_obs[i])
+            self.set_M("dname", f"{dname}_{key}")
+            self._st_estimation_1(st, refreshed=True)
+            mc0 = self.opt("mode_compute", None)
+            nonzero = mc0 is None or not str(mc0).strip().lstrip("-").isdigit() or int(float(mc0)) != 0
+            if i == 0 and nonzero:
+                self.set_options("mode_file", f"{self.M_['dname']}/Output/{self.model.json_dir.parents[1].name}_mode")
+            for _ in range(restart):
+                self._st_estimation_1(st, refreshed=True)
+            recursive[key] = copy.deepcopy(self.oo_)
+        top = max(recursive)
+        cell = [recursive.get(k + 1, np.zeros((0, 0))) for k in range(top)]
+        self.vars["oo_recursive_"] = R.Cell(cell, (1, top))
+        if nn > 1 and horizon > 0:
+            self._recursive_forecasts(nobs, recursive, horizon)
+        self.set_options("mode_file", mode_file0 if mode_file0 is not None else np.zeros((0, 0)))
+        self.set_oo("gui", R.struct_set(self.oo_["gui"], "ran_estimation", np.bool_(True)))
+
+    def _recursive_forecasts(self, nobs, recursive, horizon):
+        """The second half of ``dynare_estimation.m``: ``oo_.RecursiveForecast.{Mean,HPDinf,HPDsup}`` (and, with a posterior
+        sample, ``HPDTotalinf``/``HPDTotalsup``) hold, for each selected variable, the forecast of every sample end as a row.
+        The figure Dynare draws from them (``<fname>_RecursiveForecasts_<k>``) is not drawn."""
+        R = _R()
+        mh_replic = int(np.max(np.atleast_1d(self.opt("mh_replic", 0) or 0)))
+        names = list(self._sel_vars) if self._sel_vars else list(self.model.endo_names)
+        rf = {k: {} for k in (("Mean", "HPDinf", "HPDsup", "HPDTotalinf", "HPDTotalsup") if mh_replic > 0
+                              else ("Mean", "HPDinf", "HPDsup"))}
+        for v in names:
+            for k in rf:
+                rf[k][v] = np.zeros((len(nobs), horizon))
+            for j, nj in enumerate(nobs):
+                oo = recursive[int(nj)]
+                if mh_replic > 0:
+                    src = {"Mean": oo["MeanForecast"]["Mean"], "HPDinf": oo["MeanForecast"]["HPDinf"],
+                           "HPDsup": oo["MeanForecast"]["HPDsup"], "HPDTotalinf": oo["PointForecast"]["HPDinf"],
+                           "HPDTotalsup": oo["PointForecast"]["HPDsup"]}
+                else:
+                    src = {k: oo["forecast"][k] for k in ("Mean", "HPDinf", "HPDsup")}
+                for k in rf:
+                    rf[k][v][j, :] = np.ravel(np.asarray(src[k][v], float))
+        out = Struct()
+        for k in rf:
+            sub = Struct()
+            for v in names:
+                sub[v] = R.mat(rf[k][v])
+            out[k] = sub
+        self.set_oo("RecursiveForecast", out)
+
+    def _st_estimation_1(self, st, refreshed=False):
         from .estimation import Estimation, EstimationError
         from .smoother import smooth, SmootherError
         R = _R()
-        self._refresh_options(st)
+        if not refreshed:
+            self._refresh_options(st)
         if str((st.get("options") or {}).get("diffuse_filter")).lower() == "true":
             # the preprocessor (EstimationStatement::writeOutput, #400): no check of the steady state in diffuse filter mode;
             # the option stays set in options_ for the statements that follow
@@ -612,7 +701,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             post["optimization"] = opt
             self.set_oo("posterior", post)
         if mode is not None:
-            self._set_mode(est, mode, mode.x, no_density=bool(mode_file))
+            self._set_mode(est, mode, mode.x, no_density=bool(mode_file) and int(mc_) == 0)
             if self.opt_flag("mode_check.status"):
                 self._mode_check(est, mode.x)
         elif particle and not smc and not mh_prior_start:

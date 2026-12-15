@@ -1328,7 +1328,8 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
         if np.any(np.abs(obs_const) > 1e-9):
             raise SmootherError("prefilter=1 is inconsistent with observed variables that have a "
                                 "non-zero steady state (same check as Dynare)")
-        obs_const = np.nanmean(obs, axis=0)
+        from .estimation import nanmean0
+        obs_const = nanmean0(obs)
     trend_coeff, with_trend = _trend_coefficients(model, varobs, params)
     trend = np.outer(np.arange(first, first + nobs), trend_coeff)       # (T, n_obs)
     if prefilter:

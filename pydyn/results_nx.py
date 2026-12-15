@@ -59,7 +59,7 @@ class NextMixin(PacEstimateMixin, ForecastDecompMixin):
             data[name] = d
         if omitted:
             data["pydyn_omitted"] = np.array(omitted, dtype=object).reshape(-1, 1)
-        base = self.model.json_dir.parents[1]
+        base = self.dname_dir()
         path = base / "Output" / f"{self.model.json_dir.parents[1].name}_results.mat"
         rec_path = base / self._WRITTEN
         try:
@@ -123,7 +123,7 @@ class NextMixin(PacEstimateMixin, ForecastDecompMixin):
         import hashlib
         import json
         from scipy.io import savemat
-        base = self.model.json_dir.parents[1]
+        base = self.dname_dir()
         path = base / "Output" / name
         rec_path = base / self._WRITTEN
         try:

@@ -71,7 +71,7 @@ Every other option of the ``estimation`` command is listed in ``unsupported_opti
 once in an ``UnsupportedOptionWarning`` (display-only options excepted).
 
 Still refused or not available (the maintained list is docs/GAPS.md): ``mode_compute`` 6, 11-13 and 102, the samplers ``dime_mcmc``
-and ``online``, recursive estimation, posterior distributions of ``smoothed_state_uncertainty``, and the smoother for non-stationary
+and ``online``, posterior distributions of ``smoothed_state_uncertainty``, and the smoother for non-stationary
 models.  An earlier version of this paragraph also listed orders above one, endogenous priors,
 prior restrictions, calibrated and correlated measurement-error covariances, ``mh_recover``, ``load_mh_file``, forecasts and
 ``mode_compute`` 2 and 10 as not implemented: those exist (order > 1: ``NonlinearEstimation``; the others here or in
@@ -1508,6 +1508,19 @@ class _Rejected(Exception):
         self.info = tuple(info) if info is not None else (int(code),)
 
 
+def nanmean0(a):
+    """``nanmean(a)`` down the columns as Octave computes it: the sum of the non-NaN values taken in sequence (a running sum,
+    not numpy's pairwise blocks), divided by their count."""
+    a = np.asarray(a, float)
+    ok = ~np.isnan(a)
+    acc = np.zeros(a.shape[1:])
+    for i in range(a.shape[0]):
+        acc = acc + np.where(ok[i], a[i], 0.0)
+    cnt = ok.sum(axis=0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(cnt > 0, acc / np.maximum(cnt, 1), np.nan)
+
+
 def _pd_penalty(A):
     """``ispd.m``: minus the sum of the negative eigenvalues."""
     if not np.isfinite(A).all():
@@ -2276,7 +2289,7 @@ class Estimation:
         raw = raw[first - 1:first - 1 + nobs]
         self.rawdata = raw.copy()
         if o["prefilter"]:
-            raw = raw - np.nanmean(raw, axis=0)
+            raw = raw - nanmean0(raw)
         self.data = raw
         self.nobs = nobs
         nan = np.isnan(raw)
