@@ -328,9 +328,18 @@ def get_minimal_state_representation(SYS, derivs_flag=False, realsmall=1e-7):
 
 
 # ---------------------------------------------------------------------------------------------------- pruned state space (order 1)
-def _lyap(A, Q):
-    """X = A X A' + Q."""
-    return linalg.solve_discrete_lyapunov(A, Q)
+def _lyap(A, Q, qz=1 + 1e-6, ct=1e-15):
+    """X = A X A' + Q as Dynare solves it: ``lyapunov_symm.m`` (Schur method, the roots above ``2 - qz`` projected out, so a unit
+    root does not stop it), Octave's operations in Octave mode.  It was scipy's ``solve_discrete_lyapunov``."""
+    from .kalman import lyapunov_symm, lyapunov_symm_octave
+    from . import reflapack as _rl
+    return (lyapunov_symm_octave if _rl.exact() else lyapunov_symm)(np.asarray(A, float), np.asarray(Q, float), qz, ct)
+
+
+def _lyap_solver(A, qz=1 + 1e-6, ct=1e-15):
+    """``solve(Q)`` for a fixed ``A``: the Schur factor is computed once (lyapunov_symm.m's ``method=2``)."""
+    from .kalman import lyapunov_symm_reuse
+    return lyapunov_symm_reuse(np.asarray(A, float), qz, ct)
 
 
 def pruned_first_order(ghx, ghu, Sigma, Yss, indy, nlags, useautocorr, nstatic, nspred, derivs=None, qz_unit=1 - 1e-6,
@@ -357,7 +366,7 @@ def pruned_first_order(ghx, ghu, Sigma, Yss, indy, nlags, useautocorr, nstatic, 
         lyap = lambda Q: _dyn_lyap(A, Q, 1 + 1e-6, 1e-15)[0]               # noqa: E731
     else:
         Var_z = _lyap(A, B @ Varinov @ B.T) if A.size else np.zeros((0, 0))
-        lyap = lambda Q: _lyap(A, Q)                                          # noqa: E731
+        lyap = _lyap_solver(A, 1 + 1e-6, 1e-15) if A.size else (lambda Q: np.zeros((0, 0)))
     st = np.ix_(stationary, stationary)
     out = {"indx": indx, "indy": indy, "A": A, "B": B, "C": C, "D": D, "Varinov": Varinov, "stationary_vars": stationary}
     Cs, Ds = C[stationary], D[stationary]                       # stationary_vars (all of them without unit roots)
@@ -629,7 +638,7 @@ class _SingularF(Exception):
     caller then fails (dsge_likelihood indexes a cell with it) and identification.analysis falls back to simulation."""
 
 
-def univariate_asymptotic_hessian(Y, T, R, Q, Z, DT, DYss, DOm, Pstar, kalman_tol=1e-10, riccati_tol=1e-6, presample=0):
+def univariate_asymptotic_hessian(Y, T, R, Q, Z, DT, DYss, DOm, Pstar, kalman_tol=1e-10, riccati_tol=1e-6, presample=0, qz=1 + 1e-6, ct=1e-15):
     """The ``asymptotic`` Hessian of ``univariate_kalman_filter.m`` (no measurement error), with
     ``univariate_computeDLIK``/``univariate_computeDstate`` and ``univariate_kalman_filter_ss``: the filter dsge_likelihood.m
     switches to where the prediction error covariance is singular.  Same arguments and result as
@@ -642,9 +651,10 @@ def univariate_asymptotic_hessian(Y, T, R, Q, Z, DT, DYss, DOm, Pstar, kalman_to
     a = np.zeros(mm)
     P = Pstar.copy()
     DP = np.zeros((mm, mm, k))
+    lyap_T = _lyap_solver(T, qz, ct)                 # one Schur factor for all the parameters (lyapunov_symm.m, method 2)
     for i in range(k):
         rhs = DT[:, :, i] @ Pstar @ T.T + T @ Pstar @ DT[:, :, i].T + DOm[:, :, i]
-        DP[:, :, i] = _lyap(T, rhs)
+        DP[:, :, i] = lyap_T(rhs)
     Da = np.zeros((mm, k))
     Hess = np.zeros((k, k))
     DDK = np.zeros((mm, pp, k))
@@ -736,7 +746,7 @@ def _rcond(F):
         return 0.0
 
 
-def asymptotic_hessian(Y, T, R, Q, Z, DT, DYss, DOm, Pstar, kalman_tol=1e-10, riccati_tol=1e-6, presample=0):
+def asymptotic_hessian(Y, T, R, Q, Z, DT, DYss, DOm, Pstar, kalman_tol=1e-10, riccati_tol=1e-6, presample=0, qz=1 + 1e-6, ct=1e-15):
     """The ``asymptotic`` Hessian of ``kalman_filter.m`` (``analytic_Hessian='asymptotic'``) as ``dsge_likelihood.m`` returns it
     (``Hess = LIK1{3}``, the negative of the information matrix): multivariate filter with analytic score and
     ``Hesst = 2 Dv' iF Dv + vec(DF)' (iF kron iF) vec(DF)`` each period, then the steady-state filter once the gain has
@@ -751,9 +761,10 @@ def asymptotic_hessian(Y, T, R, Q, Z, DT, DYss, DOm, Pstar, kalman_tol=1e-10, ri
     P = Pstar.copy()
     # DP: derivatives of Pstar (lik_init=1): the first nsc are stderr/corr (no DT), the model ones have DT
     DP = np.zeros((mm, mm, k))
+    lyap_T = _lyap_solver(T, qz, ct)                 # one Schur factor for all the parameters (lyapunov_symm.m, method 2)
     for i in range(k):
         rhs = DT[:, :, i] @ Pstar @ T.T + T @ Pstar @ DT[:, :, i].T + DOm[:, :, i]
-        DP[:, :, i] = _lyap(T, rhs)
+        DP[:, :, i] = lyap_T(rhs)
     Da = np.zeros((mm, k))
     Hess = np.zeros((k, k))
     DK = DF = None
@@ -1533,18 +1544,20 @@ class Identification:
             Pstar = lyapunov_symm_octave(T, _rl.mtimes(_rl.mtimes(R, Sigma), R.T), float(o.get("qz_criterium", 1 + 1e-6)),
                                          float(o.get("lyapunov_complex_threshold", 1e-15)))
         else:
-            Pstar = _lyap(T, R @ Sigma @ R.T)
+            Pstar = _lyap(T, R @ Sigma @ R.T, float(o.get("qz_criterium", 1 + 1e-6)), float(o.get("lyapunov_complex_threshold", 1e-15)))
         Yss_obs = sol["ys"][[m._ie[v] for v in self.varobs]]
         Y = data.T - Yss_obs[:, None]
         try:
-            Hess = asymptotic_hessian(Y, T, R, Sigma, Z, DT, DYss, DOm, Pstar)
+            Hess = asymptotic_hessian(Y, T, R, Sigma, Z, DT, DYss, DOm, Pstar, qz=float(o.get('qz_criterium', 1 + 1e-6)),
+                                   ct=float(o.get('lyapunov_complex_threshold', 1e-15)))
         except _SingularF:
             # kalman_filter.m returns an infinite likelihood: dsge_likelihood switches to the univariate filter
             if not self.raw.get("use_univariate_filters_if_singularity_is_detected", 1):
                 raise NotImplementedError("identification: singular prediction error covariance with "
                                           "use_univariate_filters_if_singularity_is_detected=0 (not ported)") from None
             try:
-                Hess = univariate_asymptotic_hessian(Y, T, R, Sigma, Z, DT, DYss, DOm, Pstar)
+                Hess = univariate_asymptotic_hessian(Y, T, R, Sigma, Z, DT, DYss, DOm, Pstar, qz=float(o.get('qz_criterium', 1 + 1e-6)),
+                                   ct=float(o.get('lyapunov_complex_threshold', 1e-15)))
             except _NegativeVariance:
                 return None
         return -Hess

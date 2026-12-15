@@ -212,6 +212,28 @@ def lyapunov_symm(a, b, qz_criterium=1 - 1e-6, complex_threshold=1e-15):
     return U2 @ x @ U2.T
 
 
+def lyapunov_symm_reuse(a, qz_criterium=1 - 1e-6, complex_threshold=1e-15):
+    """``lyapunov_symm.m`` with ``method=2`` (the Schur factor of the previous call is reused): returns ``solve(b)`` that solves
+    ``x = a x a' + b`` for the same ``a`` and many ``b`` (the derivatives of Pstar in identification), computing the Schur
+    decomposition once.  In Octave mode (:func:`pydyn.reflapack.exact`) the call is :func:`lyapunov_symm_octave`, whose Schur
+    decomposition is deterministic, so every result is the same bit for bit."""
+    a = np.asarray(a, float)
+    if _rl.exact():
+        return lambda b: lyapunov_symm_octave(a, b, qz_criterium, complex_threshold)
+    if a.shape[0] == 1:
+        return lambda b: b / (1 - a * a)
+    U, T, k = _schur_unit_first(a, 2 - qz_criterium)
+    n = a.shape[0] - k
+    U2 = U[:, k:]
+    Tn = T[k:, k:]
+
+    def solve(b):
+        if n == 0:
+            return np.zeros_like(a)
+        return U2 @ _lyap_backsub(Tn, U2.T @ b @ U2, 0, complex_threshold=complex_threshold) @ U2.T
+    return solve
+
+
 def lyapunov_symm_fp(owner, a, b, tol=1e-10, qz_criterium=1 - 1e-6, complex_threshold=1e-15, debug=False, schur=None):
     """``lyapunov_symm.m`` with ``method=3`` (fixed-point iterations ``X = a X a' + b``), with Dynare's persistent state.
 
