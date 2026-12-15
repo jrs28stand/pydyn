@@ -119,13 +119,6 @@ def test_other_solve_algo_values(tmp_path):
     with pytest.warns(UserWarning, match="steady state accepted with max"):
         ys, _ = pydyn.steady_state(m)
     np.testing.assert_allclose(ys[2], 28.348417798467448, rtol=1e-10)
-    # Newton from a guess far away does not converge: the root cannot be confirmed
-    m2 = build(tmp_path, RBC % "initval; k = 900; c = 0.1; y = 0.1; end;\nsteady(solve_algo=3);", "m2")
-    with pytest.warns(UserWarning, match="solve_algo=3"):
-        try:
-            pydyn.steady_state(m2)
-        except pydyn.SteadyStateError:
-            pass
     with pytest.warns(UserWarning, match="complementarity"):
         pydyn.steady_state(m, solve_algo=10)
 

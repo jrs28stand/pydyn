@@ -78,13 +78,70 @@ def _dogleg(r, b, d, delta):
     return x
 
 
-def fsolve(fcn, x0, *, max_iter=400, max_fun_evals=None, tol_fun=1e-6, tol_x=1e-6):
+def _fdjac(fcn, x, fvec, typicalx, cdif):
+    """``__fdjac__ (fcn, x, fvec, typicalx, cdif)`` of Octave 8.4 (private to scripts/optimization), for a vector function: the
+    forward (or central) finite-difference Jacobian, steps ``sqrt(eps)`` (``eps^(1/3)``) times ``max (abs (x), typicalx)``.
+    ``fcn(x)`` returns the residual vector."""
+    x = np.asarray(x, float).ravel()
+    n = x.size
+    fvec = np.asarray(fvec, float).ravel()
+    fjac = np.zeros((fvec.size, n))
+    if cdif:
+        err = max(_EPS, 0.0) ** (1.0 / 3.0)
+        h = err * np.maximum(np.abs(x), typicalx)
+        for i in range(n):
+            x1 = x.copy()
+            x2 = x.copy()
+            x1[i] += h[i]
+            x2[i] -= h[i]
+            fjac[:, i] = (np.asarray(fcn(x1), float).ravel() - np.asarray(fcn(x2), float).ravel()) / (x1[i] - x2[i])
+    else:
+        err = np.sqrt(max(_EPS, 0.0))
+        signp = np.sign(x)
+        signp[signp == 0] = 1.0
+        h = err * signp * np.maximum(np.abs(x), typicalx)
+        for i in range(n):
+            x1 = x.copy()
+            x1[i] += h[i]
+            fjac[:, i] = (np.asarray(fcn(x1), float).ravel() - fvec) / (x1[i] - x[i])
+    return fjac
+
+
+def _guarded(fcn):
+    """fsolve.m's ``guarded_eval`` (``FunValCheck`` on, real equations)."""
+    def g(x, jac):
+        out = fcn(x, jac)
+        fx = out[0] if jac else out
+        jx = out[1] if jac else None
+        fx = np.asarray(fx)
+        if np.iscomplexobj(fx) or (jx is not None and np.iscomplexobj(jx)):
+            raise ValueError("fsolve: non-real value encountered")
+        if np.any(np.isnan(fx)):
+            raise ValueError("fsolve: NaN value encountered")
+        if np.any(np.isinf(fx)):
+            raise ValueError("fsolve: Inf value encountered")
+        return out
+    return g
+
+
+def fsolve(fcn, x0, *, max_iter=400, max_fun_evals=None, tol_fun=1e-6, tol_x=1e-6, jacobian=True, fin_diff_type="forward",
+           typical_x=None, auto_scaling=False, fun_val_check=False):
     """``fcn(x, jac)`` returns the residuals (and, with ``jac`` true, ``(residuals, Jacobian)``).  Returns ``(x, fval, info, fjac,
-    output)`` with ``output`` a dict (iterations, successful, funcCount); ``fjac`` the last Jacobian."""
+    output)`` with ``output`` a dict (iterations, successful, funcCount); ``fjac`` the last Jacobian.
+
+    Options as Octave's ``optimset`` names them: ``Jacobian`` (``jacobian``: on, the default here, or off: ``__fdjac__`` with
+    ``FinDiffType`` and ``TypicalX``, counting ``(1 + cdif) * n`` evaluations), ``AutoScaling``, ``FunValCheck``, ``MaxIter``,
+    ``MaxFunEvals`` (default ``100 * n``), ``TolFun``, ``TolX``.  ``Updating`` and ``ComplexEqn`` are not ported, and neither
+    are non-square systems (callers refuse them)."""
     x = np.array(x0, float).ravel()
     n = x.size
+    has_jac = bool(jacobian)
+    cdif = str(fin_diff_type).lower() == "central"
+    typicalx = np.ones(n) if typical_x is None or np.size(typical_x) == 0 else np.broadcast_to(np.asarray(typical_x, float).ravel(), (n,)).copy()
+    if fun_val_check:
+        fcn = _guarded(fcn)
     maxfev = 100 * n if max_fun_evals is None else max_fun_evals
-    dg = 1.0 / np.ones(n)
+    dg = 1.0 / typicalx
     factor = 1
     niter = 1
     nfev = 1
@@ -97,11 +154,23 @@ def fsolve(fcn, x0, *, max_iter=400, max_fun_evals=None, tol_fun=1e-6, tol_x=1e-
     fjac = None
     delta = xn = 0.0
     while niter < max_iter and nfev < maxfev and not info:
-        fval, fjac = fcn(x.copy(), True)
-        fval = np.asarray(fval, float).ravel()
-        if fjac.shape != (m, n):
-            raise ValueError(f"fsolve: Jacobian size should be ({m},{n}), not ({fjac.shape[0]},{fjac.shape[1]})")
-        nfev += 1
+        if has_jac:
+            fval, fjac = fcn(x.copy(), True)
+            fval = np.asarray(fval, float).ravel()
+            if fjac.shape != (m, n):
+                raise ValueError(f"fsolve: Jacobian size should be ({m},{n}), not ({fjac.shape[0]},{fjac.shape[1]})")
+            nfev += 1
+        else:
+            fjac = _fdjac(lambda y: fcn(y, False), x.copy(), fval, typicalx, cdif)
+            nfev += (1 + int(cdif)) * n
+        if auto_scaling:
+            # norm (fjac, "columns").'
+            jcn = np.array([_norm(fjac[:, j].toarray().ravel() if sparse.issparse(fjac) else fjac[:, j]) for j in range(n)])
+            if niter == 1:
+                dg = jcn.copy()
+                dg[dg == 0] = 1.0
+            else:
+                dg = np.maximum(0.1 * dg, jcn)
         if niter == 1:
             xn = _norm(dg * x)
             delta = factor * max(xn, 1)
@@ -168,3 +237,82 @@ def fsolve(fcn, x0, *, max_iter=400, max_fun_evals=None, tol_fun=1e-6, tol_x=1e-
             # updating is off: ``if (! updating || ...) break``
             break
     return x, fval, info, fjac, {"iterations": niter, "successful": nsuciter, "funcCount": nfev}
+
+
+class FsolveOptionError(NotImplementedError):
+    """An option of ``optimset``/``optimoptions`` for fsolve that pydyn's port does not honour (it is refused, not ignored)."""
+
+
+#: options Octave's fsolve.m does not read (``Display`` is "accepted but not honoured under Octave", as dynare_solve.m notes)
+_NO_EFFECT = {"display", "diagnostics"}
+
+
+def parse_fsolve_options(spec):
+    """``fsolve_options = ('Name', value, ...)`` (Dynare's string, a dict, or a sequence) as a dict with lower-case names."""
+    from .estimation import _parse_optim
+    return {str(k).lower(): v for k, v in _parse_optim(spec).items()}
+
+
+def fsolve_kwargs(opts, base, where="fsolve"):
+    """The keyword arguments of :func:`fsolve` after ``optimset (options, opts...)``: ``base`` are the options the caller set
+    first (Dynare: ``MaxFunEvals``, ``MaxIter``, ``TolFun``, ``TolX``, ``Jacobian``), ``opts`` the user's (a dict from
+    :func:`parse_fsolve_options`), which override them.  Options the port cannot honour (``Updating`` on, ``ComplexEqn`` on,
+    ``OutputFcn``) raise :class:`FsolveOptionError`."""
+    kw = dict(base)
+
+    def num(v, name):
+        if isinstance(v, str):
+            from .estimation import eval_matrix_expression
+            v = eval_matrix_expression(v, name)
+        a = np.asarray(v, float)
+        return a
+
+    def onoff(v, name):
+        t = str(v).strip().lower()
+        if t in ("on", "true", "1"):
+            return True
+        if t in ("off", "false", "0"):
+            return False
+        raise FsolveOptionError(f"{where}: invalid value {v!r} of the option {name!r} (expected 'on' or 'off')")
+    for k, v in (opts or {}).items():
+        if k in _NO_EFFECT:
+            continue
+        if k == "maxiter":
+            kw["max_iter"] = float(num(v, k).ravel()[0])
+        elif k == "maxfunevals":
+            a = num(v, k)
+            kw["max_fun_evals"] = None if a.size == 0 else float(a.ravel()[0])
+        elif k == "tolfun":
+            kw["tol_fun"] = float(num(v, k).ravel()[0])
+        elif k == "tolx":
+            kw["tol_x"] = float(num(v, k).ravel()[0])
+        elif k == "jacobian":
+            kw["jacobian"] = onoff(v, "Jacobian")
+        elif k == "findifftype":
+            t = str(v).strip().lower()
+            if t not in ("forward", "central"):
+                raise FsolveOptionError(f"{where}: invalid value {v!r} of the option 'FinDiffType'")
+            kw["fin_diff_type"] = t
+        elif k == "typicalx":
+            a = num(v, k)
+            kw["typical_x"] = None if a.size == 0 else a.ravel()
+        elif k == "autoscaling":
+            kw["auto_scaling"] = onoff(v, "AutoScaling")
+        elif k == "funvalcheck":
+            kw["fun_val_check"] = onoff(v, "FunValCheck")
+        elif k == "updating":
+            if onoff(v, "Updating"):
+                raise FsolveOptionError(f"{where}: fsolve option Updating='on' (Broyden updates of the Jacobian) is not supported by pydyn")
+        elif k == "complexeqn":
+            if onoff(v, "ComplexEqn"):
+                raise FsolveOptionError(f"{where}: fsolve option ComplexEqn='on' (complex equations) is not supported by pydyn")
+        elif k == "outputfcn":
+            if not (isinstance(v, str) and v.strip() in ("", "[]")) and np.size(v) != 0:
+                raise FsolveOptionError(f"{where}: fsolve option OutputFcn is not supported by pydyn")
+        else:
+            raise FsolveOptionError(f"{where}: fsolve option {k!r} is not supported by pydyn (supported: TolX, TolFun, MaxIter, "
+                                    "MaxFunEvals, Jacobian, FinDiffType, TypicalX, AutoScaling, FunValCheck; Display and "
+                                    "Diagnostics have no effect under Octave)")
+    if kw.get("max_iter") is not None and not isinstance(kw["max_iter"], (int, float)):
+        kw["max_iter"] = float(kw["max_iter"])
+    return kw

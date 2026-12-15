@@ -87,12 +87,12 @@ def test_plain_api_warns_about_refused_options(tmp_path, refused_simul_replic):
     assert any("simul_replic" in str(x.message) for x in w)
 
 
-def test_fsolve_options_are_refused_unless_they_cannot_move_the_solution():
-    """steady_state/ramst_solve_algo_0 passes Display and AutoScaling only; TolFun or MaxIter would change fsolve's end point."""
-    assert not P.refused_options("steady", {"fsolve_options": "''Display'',''iter''"})
-    assert not P.refused_options("steady", {"fsolve_options": "''AutoScaling'',''on'',''Display'',''off''"})
-    assert P.refused_options("steady", {"fsolve_options": "''TolFun'',1e-3"})
-    assert P.refused_options("check", {"fsolve_options": "''Display'',''iter'',''MaxIter'',3"})
+def test_fsolve_options_are_honoured_for_steady_and_check():
+    """options_.fsolve_options reaches Octave's fsolve (solve_algo=0) in dynare_solve.m: it is honoured, no longer refused
+    (tests/test_steady_solve_algo_dispatch.py runs it)."""
+    for stmt in ("steady", "check"):
+        assert not P.refused_options(stmt, {"fsolve_options": "''TolFun'',1e-3"})
+        assert not P.refused_options(stmt, {"fsolve_options": "''Display'',''iter'',''MaxIter'',3"})
 
 
 def test_realtime_shock_decomposition_options_are_honoured():

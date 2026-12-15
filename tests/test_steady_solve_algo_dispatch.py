@@ -1,0 +1,99 @@
+"""``steady``/``check`` with ``solve_algo`` 0, 1, 3 and 12 run Dynare's dynare_solve branch (Octave's fsolve port, solve1.m, csolve.m),
+not pydyn's own search; ``fsolve_options`` reaches Octave's fsolve (``solve_algo=0``) as dynare_solve.m passes it.
+
+Reference: Octave 8.4's own fsolve on the static model of Dynare's tests/steady_state/ramst_solve_algo_0.mod, started at its initval,
+with ``MaxFunEvals 50000, MaxIter 50, TolFun 1e-6, TolX eps^(2/3), Jacobian on, AutoScaling on``:
+x = (1.5306122246872162, 12.755101368290518), info 1, 10 iterations, 19 function evaluations."""
+import numpy as np
+import pytest
+
+import pydyn
+from pydyn import fsolve as F
+from pydyn import steady as S
+
+MOD = """var c k;
+varexo x;
+parameters alph gam delt bet aa;
+alph=0.5; gam=0.5; delt=0.02; bet=0.05; aa=0.5;
+model;
+c + k - aa*x*k(-1)^alph - (1-delt)*k(-1);
+c^(-gam) - (1+bet)^(-1)*(aa*alph*x(+1)*k^(alph-1) + 1 - delt)*c(+1)^(-gam);
+end;
+initval; x = 1; k = 1; c = 0.1; end;
+steady(solve_algo=%d%s);
+"""
+OCTAVE_SS = np.array([1.5306122246872162, 12.755101368290518])
+
+
+@pytest.fixture
+def spy(monkeypatch):
+    calls = {"own": 0, "algos": [], "fsolve": []}
+    own = S._solve_from
+    ds = S.dynare_solve
+    fs = F.fsolve
+
+    def own_(*a, **k):
+        calls["own"] += 1
+        return own(*a, **k)
+
+    def ds_(*a, **k):
+        calls["algos"].append(a[5] if len(a) > 5 else k.get("solve_algo"))
+        return ds(*a, **k)
+
+    def fs_(fcn, x0, **k):
+        out = fs(fcn, x0, **k)
+        calls["fsolve"].append((dict(k), out[2], out[4]))
+        return out
+    monkeypatch.setattr(S, "_solve_from", own_)
+    monkeypatch.setattr(S, "dynare_solve", ds_)
+    monkeypatch.setattr(F, "fsolve", fs_)
+    return calls
+
+
+def _run(tmp_path, algo, opts=""):
+    f = tmp_path / f"m{algo}.mod"
+    f.write_text(MOD % (algo, opts))
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return pydyn.dynare(str(f))
+
+
+@pytest.mark.parametrize("algo,opts", [(0, ", fsolve_options=('AutoScaling','on')"), (1, ""), (3, ""), (12, "")])
+def test_steady_runs_dynare_solve_for_the_value(tmp_path, spy, algo, opts):
+    r = _run(tmp_path, algo, opts)
+    assert spy["own"] == 0 and set(spy["algos"]) == {algo}
+    ss = np.asarray(r.oo_["steady_state"]).ravel()[:2]
+    np.testing.assert_allclose(ss, OCTAVE_SS, rtol=1e-6)
+
+
+def test_solve_algo_0_is_octaves_fsolve_with_the_user_options(tmp_path, spy):
+    r = _run(tmp_path, 0, ", fsolve_options=('AutoScaling','on')")
+    kw, info, out = spy["fsolve"][-1]
+    assert kw["auto_scaling"] is True and kw["jacobian"] is True and kw["max_fun_evals"] == 50000 and kw["max_iter"] == 50
+    assert info == 1 and (out["iterations"], out["funcCount"]) == (10, 19)             # Octave 8.4's own run
+    np.testing.assert_allclose(np.asarray(r.oo_["steady_state"]).ravel()[:2], OCTAVE_SS, rtol=1e-14)
+
+
+def test_fsolve_options_override_dynares(tmp_path, spy):
+    with pytest.raises(pydyn.results.ResultsError, match="steady state not found"):
+        _run(tmp_path, 0, ", fsolve_options=('AutoScaling','on','MaxIter',3)")        # Octave's fsolve stops at 3 iterations
+    kw = spy["fsolve"][-1][0]
+    assert kw["max_iter"] == 3 and kw["auto_scaling"] is True
+    r = _run(tmp_path, 0, ", fsolve_options=('AutoScaling','on','Jacobian','off','FinDiffType','central')")
+    kw, info, out = spy["fsolve"][-1]
+    assert kw["jacobian"] is False and kw["fin_diff_type"] == "central" and info == 1
+    assert out["funcCount"] > 19                                                         # the finite-difference Jacobian costs evaluations
+    np.testing.assert_allclose(np.asarray(r.oo_["steady_state"]).ravel()[:2], OCTAVE_SS, rtol=1e-6)
+
+
+def test_fsolve_options_without_algo_0_change_nothing_as_in_dynare(tmp_path, spy):
+    _run(tmp_path, 1, ", fsolve_options=('MaxIter',3)")          # dynare_solve.m reads options_.fsolve_options only for solve_algo=0
+    assert spy["fsolve"] == []
+
+
+def test_unsupported_fsolve_options_are_refused(tmp_path, spy):
+    with pytest.raises(pydyn.results.ResultsError, match="Updating"):
+        _run(tmp_path, 0, ", fsolve_options=('Updating','on')")
+    with pytest.raises(pydyn.results.ResultsError, match="'foo' is not supported"):
+        _run(tmp_path, 0, ", fsolve_options=('foo',1)")

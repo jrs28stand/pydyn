@@ -80,25 +80,21 @@ SPECS = {
     'steady': dict(
         honoured=frozenset({
             'homotopy_force_continue', 'homotopy_mode', 'homotopy_steps', 'solve_algo', 'solve_tolf',
-            'solve_tolx', 'steady.maxit', 'steadystate.nocheck', 'markowitz'
+            'solve_tolx', 'steady.maxit', 'steadystate.nocheck', 'markowitz', 'fsolve_options'
         }),
         harmless=frozenset({
             'noprint', 'steady.non_zero'
         }),
-        refused=frozenset({
-            'fsolve_options'
-        }),
+        refused=frozenset(),
     ),
     'check': dict(
         honoured=frozenset({
-            'homotopy_force_continue', 'homotopy_mode', 'homotopy_steps', 'qz_zero_threshold', 'solve_algo', 'solve_tolf', 'solve_tolx', 'steady.maxit', 'steadystate.nocheck', 'markowitz'
+            'homotopy_force_continue', 'homotopy_mode', 'homotopy_steps', 'qz_zero_threshold', 'solve_algo', 'solve_tolf', 'solve_tolx', 'steady.maxit', 'steadystate.nocheck', 'markowitz', 'fsolve_options'
         }),
         harmless=frozenset({
             'noprint', 'steady.non_zero'
         }),
-        refused=frozenset({
-            'fsolve_options'
-        }),
+        refused=frozenset(),
     ),
     'stoch_simul': dict(
         honoured=frozenset({
@@ -448,21 +444,6 @@ REFUSAL_REASONS = (
 
 
 #: options refused unless their value is one that cannot change the result: key -> predicate on the preprocessor's value
-def _fsolve_options_harmless(value):
-    """fsolve_options = ('Display','iter','AutoScaling','on'): only options of fsolve that do not move its solution."""
-    import re
-    toks = [t.strip() for t in str(value).split(",")]
-    if len(toks) % 2:
-        return False
-    names = []
-    for t in toks[0::2]:
-        m = re.fullmatch(r"''(\w+)''", t)
-        if not m:
-            return False
-        names.append(m.group(1))
-    return bool(names) and all(n in {"Display", "AutoScaling", "Diagnostics", "FunValCheck", "OutputFcn", "PlotFcns"} for n in names)
-
-
 def _num(value):
     try:
         return float(str(value).strip())
@@ -483,7 +464,6 @@ def _at_least(limit):
 #: At the default or tighter, Dynare's own cycle and logarithmic reduction agree with QZ to 4e-15 (checked under Octave on a
 #: small New Keynesian model), so the algorithm choice is harmless there.
 VALUE_OK = {
-    "fsolve_options": _fsolve_options_harmless,
     "dr_cycle_reduction_tol": _at_most(1e-7), "dr_cycle_reduction_maxiter": _at_least(100),
     "dr_logarithmic_reduction_tol": _at_most(1e-12), "dr_logarithmic_reduction_maxiter": _at_least(100),
 }
@@ -564,8 +544,7 @@ def refused_options(statement, options):
             why = "not an option of this statement in Dynare 7.2"
             if key in VALUE_OK:
                 why = ("pydyn solves with QZ; a value looser than Dynare's default would make Dynare's stored solution "
-                       "differ from it" if key != "fsolve_options" else "fsolve options other than Display, AutoScaling, ... "
-                       "can move the solution")
+                       "differ from it")
             elif known:
                 why = _reason(key)
             out.append((key, why))

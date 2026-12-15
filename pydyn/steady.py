@@ -449,7 +449,7 @@ def steady_state(model, params=None, guess=None, tol=None, check=None, exo=None,
         # evaluate_steady_state from the live oo_.steady_state (the guess, via initval) with options_.solve_algo,
         # so a point that already satisfies tolf is kept, not polished to machine precision
         solve_algo = int(model._dynare_solve_algo)
-    ported = solve_algo is not None and int(solve_algo) in PORTED_SOLVE_ALGOS
+    ported = solve_algo is not None and int(solve_algo) in DYNARE_SOLVE_ALGOS
     # tolx is used by the ported algorithms, and by the default search when it runs Dynare's
     # solve_algo=4 (structurally singular Jacobian, see _singular_default)
     if tolx is None and (ported or solve_algo is None):
@@ -459,7 +459,7 @@ def steady_state(model, params=None, guess=None, tol=None, check=None, exo=None,
         if tx is not None:
             tolx = float(np.asarray(tx).reshape(-1)[0])
     _opt.warn_unused(model, "steady", {"solve_tolf", "steadystate.nocheck", "homotopy_mode", "homotopy_steps",
-                                       "steady.maxit", "solve_algo", "markowitz"} | ({"solve_tolx"} if ported or solve_algo is None else set()),
+                                       "steady.maxit", "solve_algo", "markowitz", "fsolve_options"} | ({"solve_tolx"} if ported or solve_algo is None else set()),
                      "steady_state")
     params = model.params if params is None else np.asarray(params, float)
     x = model.exo_steady() if exo is None else np.asarray(exo, float)
@@ -589,6 +589,18 @@ def _converged(model, ys, x, params, tol):
     return bool(np.isfinite(r).all() and np.max(np.abs(r)) < tol)
 
 
+def _fsolve_options(model):
+    """options_.fsolve_options (``steady(fsolve_options=(...))``, or MATLAB code that set it), as a dict; None if empty."""
+    from . import options as _opt
+    v = _opt.steady_options(model).get("fsolve_options")
+    if v is None:
+        v = _opt.matlab_option(model, "fsolve_options")
+    if v is None or (isinstance(v, (str, list, tuple)) and len(v) == 0) or (isinstance(v, np.ndarray) and v.size == 0):
+        return None
+    from .fsolve import parse_fsolve_options
+    return parse_fsolve_options(v) or None
+
+
 def _numerical(model, y0, x, params, tol, maxit, solve_algo=None, tolx=None):
     """The numerical search (Dynare: dynare_solve.m called by evaluate_steady_state.m). With a
     ``solve_algo`` pydyn has ported (PORTED_SOLVE_ALGOS) Dynare's algorithm is run as it is, with
@@ -610,7 +622,7 @@ def _numerical(model, y0, x, params, tol, maxit, solve_algo=None, tolx=None):
             raise SteadyStateError("steady state not found (bytecode, solve_algo="
                                    f"{4 if solve_algo is None else int(solve_algo)})")
         return ys
-    if solve_algo is not None and (int(solve_algo) <= 4 or int(solve_algo) >= 9) and int(solve_algo) in PORTED_SOLVE_ALGOS:
+    if solve_algo is not None and (int(solve_algo) <= 4 or int(solve_algo) >= 9) and int(solve_algo) in DYNARE_SOLVE_ALGOS:
         from . import blocks as _blocks
         mo = _blocks.model_block_options(model)
         if "block" in mo and "bytecode" not in mo:
@@ -621,13 +633,14 @@ def _numerical(model, y0, x, params, tol, maxit, solve_algo=None, tolx=None):
             if failed:
                 raise SteadyStateError(f"steady state not found (solve_algo={int(solve_algo)}, block decomposition)")
             return ys
-    if solve_algo is not None and int(solve_algo) in PORTED_SOLVE_ALGOS:
+    if solve_algo is not None and int(solve_algo) in DYNARE_SOLVE_ALGOS:
         def fun(y):
             return model.static_resid(y, x, params), model.static_jac(y, x, params)
         ys, err, restarted = dynare_solve(fun, y0, tol, _EPS ** (2 / 3) if tolx is None else float(tolx),
                                           50 if maxit is None else int(maxit), int(solve_algo),
                                           stream=getattr(model, "_dynare_stream", None),
-                                          replicate_dynare_bugs=bool(getattr(model, "_replicate_dynare_bugs", False)), run=model)
+                                          replicate_dynare_bugs=bool(getattr(model, "_replicate_dynare_bugs", False)), run=model,
+                                          fsolve_options=_fsolve_options(model))
         if restarted and getattr(model, "_dynare_stream", None) is not None:
             pass                                          # the draws are Dynare's (the run's Octave stream)
         elif restarted:
@@ -747,7 +760,7 @@ def _newton_reaches(model, y0, ys, x, params, maxit=50):
 
 
 def _check_solve_algo(model, solve_algo, y0, ys, x, params):
-    if solve_algo is None or int(solve_algo) in PORTED_SOLVE_ALGOS:
+    if solve_algo is None or int(solve_algo) in DYNARE_SOLVE_ALGOS:
         return
     a = int(solve_algo)
     if a in (10, 11):
@@ -1727,7 +1740,7 @@ def _solve1(fun, x, tolf, tolx, maxit, j1=None, j2=None):
 
 
 def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=True, stream=None, replicate_dynare_bugs=False,
-                 run=None):
+                 run=None, fsolve_options=None):
     """matlab/optimization/dynare_solve.m for ``solve_algo`` 1 and 12 (solve1.m: Newton with a line search), 4 (Dulmage-Mendelsohn blocks, then the
     whole system, with trust_region.m), 9 (trust_region.m on the whole system), 13 and 14 (the
     block_trust_region MEX, with and without the block decomposition). ``fun(x)`` returns the
@@ -1797,10 +1810,13 @@ def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=
             x, err, _ = solver(fun, x, allidx, allidx)
             return x, err, restarted
         if solve_algo == 0:                          # Octave's fsolve (Jacobian on, MaxFunEvals 50000, MaxIter maxit, TolFun tolf, TolX tolx)
-            from .fsolve import fsolve
+            from .fsolve import fsolve, fsolve_kwargs
             res_only = getattr(fun, "residuals", None) or (lambda y: fun(y)[0])
-            x, fv, code, _, _ = fsolve(lambda y, jac: fun(y) if jac else res_only(y), x, max_iter=maxit, max_fun_evals=50000,
-                                       tol_fun=tolf, tol_x=tolx)
+            # options4fsolve: MaxFunEvals 50000, MaxIter maxit, TolFun tolf, TolX tolx, Jacobian on; options_.fsolve_options comes
+            # last, "so that the user can override Dynare"
+            kw = fsolve_kwargs(fsolve_options, dict(max_iter=maxit, max_fun_evals=50000, tol_fun=tolf, tol_x=tolx, jacobian=True),
+                               "fsolve_options")
+            x, fv, code, _, _ = fsolve(lambda y, jac: fun(y) if jac else res_only(y), x, **kw)
             try:
                 fun.fsolve_fvec = fv                 # dynare_solve.m returns fsolve's fval: no further evaluation
             except AttributeError:

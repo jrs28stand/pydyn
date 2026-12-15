@@ -290,7 +290,7 @@ def solve_static_blocks(model, ys_init, x, params, tol, tolx, maxit, algo, strea
     """``evaluate_steady_state.m`` for ``model(block)`` without bytecode: block after block, a simultaneous block is solved for its
     ``mfs`` feedback variables (the last ``mfs`` of its ``variable`` list) by ``dynare_solve`` on the block's static function
     (``block_mfs_steadystate``), then the function is evaluated for the other variables of the block.  Returns ``(ys, failed)``."""
-    from .steady import dynare_solve
+    from .steady import dynare_solve, _fsolve_options
     structure, funcs = static_block_model(model, preprocessor)
     interp = _ml.Interpreter(None)
     interp.compile_straight = True
@@ -327,7 +327,8 @@ def solve_static_blocks(model, ys_init, x, params, tol, tolx, maxit, algo, strea
                 J = J.toarray() if hasattr(J, "toarray") else np.asarray(J, float)
                 return r, J.reshape(n_mfs, n_mfs) if J.size == n_mfs * n_mfs else J
             z, err, _ = dynare_solve(fun, ys[mfs_idx].copy(), tol, tolx, maxit, algo, stream=stream,
-                                     replicate_dynare_bugs=bool(getattr(model, "_replicate_dynare_bugs", False)), run=model)
+                                     replicate_dynare_bugs=bool(getattr(model, "_replicate_dynare_bugs", False)), run=model,
+                                     fsolve_options=_fsolve_options(model))
             ys[mfs_idx] = z
             if err:
                 return ys, True
