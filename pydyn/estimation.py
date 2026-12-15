@@ -1501,9 +1501,11 @@ class _Rejected(Exception):
     are Dynare's ``info(1)`` and ``info(4)`` of ``dsge_likelihood.m`` (the penalty is what csminwel
     adds to the last function value outside the domain)."""
 
-    def __init__(self, message, code=0, penalty=0.1):
+    def __init__(self, message, code=0, penalty=0.1, info=None):
         super().__init__(message)
         self.code, self.penalty = int(code), float(penalty)
+        # Dynare's info vector where more than info(1) is known (get_error_message shows info(2), info(3) for some codes)
+        self.info = tuple(info) if info is not None else (int(code),)
 
 
 def _pd_penalty(A):
@@ -2329,14 +2331,15 @@ class Estimation:
             ys, G, Hs, params = self.solve(theta)
         except SteadyStateError as exc:
             code_ = getattr(exc, "code", 20)
-            raise _Rejected(f"steady state: {exc}", code_, _info_penalty(code_, getattr(exc, "info2", np.nan))) from None
+            raise _Rejected(f"steady state: {exc}", code_, _info_penalty(code_, getattr(exc, "info2", np.nan)),
+                            info=(code_, getattr(exc, "info2", np.nan))) from None
         except BlanchardKahnError as exc:
             info = getattr(exc, "info", None)
             if info is not None:                 # the solver's own info(1:2) (dyn_first_order_solver.m, stochastic_solvers.m)
                 code, pen = int(info[0]), _info_penalty(int(info[0]), info[1])
             else:
                 code, pen = self._bk_penalty(theta)
-            raise _Rejected(f"solution: {exc}", code, pen) from None
+            raise _Rejected(f"solution: {exc}", code, pen, info=tuple(info) if info is not None else (code, pen)) from None
         r = self._restrict
         T, R, z = G[np.ix_(r, r)], Hs[r, :], self._mf
         if not (np.isfinite(T).all() and np.isfinite(R).all()):
@@ -2709,14 +2712,15 @@ class Estimation:
             ys, G, Hs, params = self.solve(theta)
         except SteadyStateError as exc:
             code_ = getattr(exc, "code", 20)
-            raise _Rejected(f"steady state: {exc}", code_, _info_penalty(code_, getattr(exc, "info2", np.nan))) from None
+            raise _Rejected(f"steady state: {exc}", code_, _info_penalty(code_, getattr(exc, "info2", np.nan)),
+                            info=(code_, getattr(exc, "info2", np.nan))) from None
         except BlanchardKahnError as exc:
             info = getattr(exc, "info", None)
             if info is not None:                 # the solver's own info(1:2) (dyn_first_order_solver.m, stochastic_solvers.m)
                 code, pen = int(info[0]), _info_penalty(int(info[0]), info[1])
             else:
                 code, pen = self._bk_penalty(theta)
-            raise _Rejected(f"solution: {exc}", code, pen) from None
+            raise _Rejected(f"solution: {exc}", code, pen, info=tuple(info) if info is not None else (code, pen)) from None
         r = self._restrict
         const = ys[self._obs_decl]
         if o["loglinear"]:
@@ -2746,12 +2750,14 @@ class Estimation:
         """Log likelihood of the data at ``theta``; ``-inf`` if the steady state or the solution
         fails, or the filter breaks down (the reason is kept in ``last_info``)."""
         self.last_info, self.last_code, self.last_penalty = "", 0, 0.0
+        self.last_info_vector = (0,)
         try:
             with np.errstate(all="ignore"):
                 return -float(self._minus_loglik(theta))
         except (_Rejected, FloatingPointError, np.linalg.LinAlgError) as exc:
             self.last_info = str(exc)
             self.last_code, self.last_penalty = getattr(exc, "code", 45), getattr(exc, "penalty", 0.1)
+            self.last_info_vector = getattr(exc, "info", (self.last_code,))
             return -np.inf
 
     def log_likelihood_contributions(self, theta) -> np.ndarray:
@@ -2778,6 +2784,7 @@ class Estimation:
         theta = np.asarray(theta, float)
         lb, ub = (self.lb, self.ub) if bounds is None else bounds
         self.last_info, self.last_code, self.last_penalty = "", 0, 0.0
+        self.last_info_vector = (0,)
         if (theta < lb).any():
             k = theta < lb
             self.last_info, self.last_code = "below the lower bound (info 41)", 41

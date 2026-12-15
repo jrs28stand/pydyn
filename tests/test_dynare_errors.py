@@ -57,3 +57,26 @@ def test_matlab_builtins():
     v = I.base.vars
     assert v["m"] == get_error_message([20, 0.5], {"linear": 1})
     assert v["e"] == "The steady state has NaNs or Inf."
+
+
+def test_initial_estimation_checks_stop_with_dynares_message(tmp_path):
+    """initial_estimation_checks.m (lines 263-273): a failure of the likelihood at the initial values (here indeterminacy, phi =
+    0.5) is print_info(info, options_.noprint): Dynare 7.2 under Octave 8.4 prints 'Error in computing likelihood for initial
+    parameter values' and stops with 'Blanchard & Kahn conditions are not satisfied: indeterminacy.'; with phi = 1.5 the run
+    goes on."""
+    import shutil
+    import warnings
+    import pydyn
+    src = DATA / "nk"
+    shutil.copy(src / "nkdat.m", tmp_path)
+    text = (src / "nk.mod").read_text()
+    (tmp_path / "bad.mod").write_text(text.replace("@{PHI0}", "0.5"))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(pydyn.results.ResultsError) as e:
+            pydyn.dynare(tmp_path / "bad.mod")
+    assert e.value.matlab_message == "Blanchard & Kahn conditions are not satisfied: indeterminacy."
+    (tmp_path / "good.mod").write_text(text.replace("@{PHI0}", "1.5"))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        pydyn.dynare(tmp_path / "good.mod")
