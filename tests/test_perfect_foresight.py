@@ -550,3 +550,14 @@ def test_expectation_errors_honour_the_iterative_solver_options(tmp_path, monkey
     res = solve(m, stack_solve_algo=2, preconditioner="incomplete_lu", iter_maxit=300, tolf=1e-8)
     assert seen and set(seen) == {(2, "incomplete_lu", 300)}
     check(res, r, rtol=1e-6, atol=1e-7)
+
+
+def test_block_model_with_a_complex_value_is_refused(tmp_path):
+    """model(block): an evaluate block computes e^0.5 at e = -1. Dynare goes on with complex numbers; pydyn used to re-solve the whole
+    model with its stacked Newton method (warned); it now stops (Jacob, 15 Dec)."""
+    mod = ("var y c;\nvarexo e;\nmodel(block);\nc = e^0.5;\ny = c + 0.5*y(-1);\nend;\ninitval;\ne = 1; c = 1; y = 2;\nend;\nsteady;\n"
+           "shocks;\nvar e;\nperiods 3;\nvalues -1;\nend;\nperfect_foresight_setup(periods=10);\nperfect_foresight_solver;\n")
+    f = tmp_path / "cb.mod"
+    f.write_text(mod)
+    with pytest.raises(pydyn.results.ResultsError, match="complex number.*Refused"):
+        pydyn.dynare(str(f))

@@ -1950,9 +1950,11 @@ class _Sim:
                 try:
                     return self._block_decomposed(endo, exo, ss, periods, algo)
                 except _blk.BlockComplexError as exc:
-                    _opt.warn_once(m, "solve_block_decomposed_problem: a block function computes a complex number (" + str(exc) +
-                                   "); Dynare goes on with complex values, which pydyn's interpreter of MATLAB does not have. The "
-                                   "model is solved with pydyn's stacked Newton method instead", stacklevel=4)
+                    # Dynare goes on with complex values here (no error); pydyn's interpreter of MATLAB has none, and the whole model
+                    # is no longer re-solved with another method (Jacob, 15 Dec: refused)
+                    raise NotImplementedError("solve_block_decomposed_problem: a block function computes a complex number (" + str(exc) +
+                                              "); Dynare goes on with complex values, which pydyn does not have. Refused: pydyn does "
+                                              "not solve the model with another method instead") from None
         if (linear or o["endogenous_terminal_period"]) and not (has_lag and has_lead):
             name = "linear_approximation" if linear else "endogenous_terminal_period"
             raise ValueError(f"option {name} is not available with purely backward, purely forward or static models")

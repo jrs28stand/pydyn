@@ -116,6 +116,18 @@ pydyn computes on one of two paths. The results are the same up to rounding; the
   `libspqr`, `libcholmod`, `libcxsparse` through ctypes (bit for bit against Octave 8.4, `tests/test_spqr.py`); `dyn_ramsey_static`'s
   multipliers use them.
 
+Default-path equivalents that are documented here and raise no runtime warning (Jacob, 15 Dec; `docs/METHODS_AUDIT.md`, rows 24, 128, 132).
+In Octave mode each of them is Octave's own routine, bit for bit; on the numpy path they are the same algorithm in another implementation:
+
+- **Sparse `A\b`** of the Newton steps of the stacked perfect-foresight problem (`stack_solve_algo=0`), of `lin_solve`, and of `solve1` on a
+  sparse Jacobian: SuperLU (COLAMD) after UMFPACK-style singleton elimination, where Dynare/Octave use UMFPACK. The solutions agree to
+  rounding. Octave mode: the Octave solver port (`reflapack.sparse_mldivide`).
+- **Quantile functions** of the statistics package (`norminv`, `gaminv`, `betainv`, `chi2inv`, `wblinv`: prior bounds, HPD intervals,
+  quantile tables): scipy's `ppf`, where Octave iterates to the package's tolerances. Octave mode: `pydyn/octave_specfun.py`.
+
+Equivalents that do raise a once-per-run notice: GMRES/BiCGStab in `stack_solve_algo=2/3` and `solve_algo=7/8` (scipy's, not Octave's), and
+the unseeded `randg`/`rande` draws (numpy's gamma/exponential generator, not Octave's stream).
+
 Size of the differences on the default path, against Octave 8.4 (measured on the objective calls Octave's own newrat run makes,
 `reference/nr_post_nk.mat`, `nr_post_schorfheide.mat`): one log-posterior evaluation agrees to a relative 3e-16 (median;
 post_nk, max 2e-14) and 4e-14 (post_schorfheide; up to 4e-3 at extreme line-search trial points such as a shock standard
