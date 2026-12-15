@@ -1472,7 +1472,7 @@ def osr_objective(model, values, param_names=None, order=None) -> float:
     return _OSRProblem(model, param_names, order)(np.asarray(values, float))[0]
 
 
-def _osr_equivalent(prob, opt_algo, x0, bounds, oo, analytic, rng=None, silent=False):
+def _osr_equivalent(prob, opt_algo, x0, bounds, oo, analytic, rng=None, silent=False, use_parallel=False):
     """``opt_algo`` 1, 3, 7, 8, 9 of dynare_minimize_objective for OSR (the values ``mode_compute`` has in estimation):
     3 is Octave's fminunc (:mod:`pydyn.fminunc`), 7 Octave's fminsearch (:mod:`pydyn.fminsearch`), 8 Dynare's simplex
     (:mod:`pydyn.simplex`) and 9 Dynare's CMA-ES (:mod:`pydyn.cmaes`, drawing from ``rng``, the Octave stream of the run),
@@ -1493,7 +1493,7 @@ def _osr_equivalent(prob, opt_algo, x0, bounds, oo, analytic, rng=None, silent=F
     lb = np.full(n, -np.inf) if bounds is None else np.asarray(bounds, float)[:, 0]
     ub = np.full(n, np.inf) if bounds is None else np.asarray(bounds, float)[:, 1]
     if opt_algo == 1:
-        return _osr_fmincon(prob, x0, lb, ub, oo, analytic, f)
+        return _osr_fmincon(prob, x0, lb, ub, oo, analytic, f, use_parallel)
     if opt_algo == 3:
         return _osr_fminunc(prob, x0, oo, analytic, f, nfev)
     if opt_algo == 8:
@@ -1521,7 +1521,39 @@ def _osr_equivalent(prob, opt_algo, x0, bounds, oo, analytic, rng=None, silent=F
     raise AssertionError("unreachable")
 
 
-def _osr_fmincon(prob, x0, lb, ub, oo, analytic, f):
+class _OSRParallel:
+    """What :class:`pydyn.estimation._ParallelGradient` needs of the OSR objective (``optim=('UseParallel', true)`` with
+    ``opt_algo=1``): the loss at a parameter vector, evaluated in worker processes, if it is a pure function of the vector."""
+
+    def __init__(self, prob):
+        self.prob = prob
+        self.n = len(prob.param_names)
+        self._pg_size = self.n
+        self.parallel_workers = getattr(prob.model, "_parallel_workers", None)
+        self.last_parallel = None
+
+    def _pg_eval(self, x):
+        return float(self.prob(np.asarray(x, float))[0]), None
+
+    def _pg_absorb(self, states):
+        pass
+
+    def _parallel_blocker(self):
+        from .estimation import _steady_state_reuse_plan
+        m = self.prob.model
+        if self.prob.use_planner:
+            return ("the loss is the welfare of a planner_objective, evaluated with lyapunov_symm.m's fixed point, which starts from "
+                    "the previous solution (Dynare's persistent variables)")
+        if is_discretionary(m) or is_ramsey(m):
+            return "the objective depends on the evaluations before it (persistent solver state of the optimal-policy solution)"
+        if getattr(m, "_ext_names", None):
+            return "the model calls external functions whose state pydyn cannot see"
+        if _steady_state_reuse_plan(m) is None:
+            return "the steady state comes from code whose state pydyn cannot see (a Python steady_state_fn, model functions, a .m file with persistent variables, random numbers or files, or PYDYN_SS_WARMSTART)"
+        return None
+
+
+def _osr_fmincon(prob, x0, lb, ub, oo, analytic, f, use_parallel=False):
     """``osr(opt_algo=1)``: the optim package's fmincon as Octave runs it (:mod:`pydyn.fmincon`): the options
     ``optimset('display','iter','MaxFunEvals',100000,'TolFun',1e-8,'TolX',1e-6,'Algorithm','active-set')`` (Octave's sqp), or with
     ``analytic_derivation`` ``optimset('GradObj','on','TolX',1e-7)`` (fmincon's default lm_feasible, the analytic gradient of
@@ -1537,7 +1569,10 @@ def _osr_fmincon(prob, x0, lb, ub, oo, analytic, f):
         def grad(x):
             g, bad = prob.gradient(np.asarray(x, float))
             return np.full(len(x), np.nan) if bad else g
-    xs, fs, flag, outp = fmincon(f, x0, lb, ub, fopt, grad=grad)
+    from .estimation import _ParallelGradient
+    # a finite-difference gradient is distributed over worker processes; there is none with analytic_derivation
+    with _ParallelGradient(_OSRParallel(prob), use_parallel and not analytic, [0], "osr") as pg:
+        xs, fs, flag, outp = fmincon(f, x0, lb, ub, fopt, grad=grad, batch=pg.batch)
     return SimpleNamespace(x=np.asarray(xs, float), fval=float(fs), retcode=flag, iterations=outp.niter,
                            func_count=getattr(outp, "nobjf", 0), message="")
 
@@ -1617,6 +1652,17 @@ def osr(model, param_names=None, opt_algo=None, order=None, bounds=None, maxit=N
         known = {"MaxIter", "TolFun", "InitialInverseHessian", "NumgradAlgorithm", "NumgradEpsilon", "verbosity", "SaveFiles"}
         if opt_algo == 4 and set(oo) - known:
             warnings.warn(f"csminwel: Unknown option(s) {sorted(set(oo) - known)}")      # as Dynare
+    use_parallel = False                     # optim=('UseParallel', ...): honoured with opt_algo=1 (fmincon), refused for the others
+    for k_ in [k for k in oo if str(k).lower() == "useparallel"]:
+        from .estimation import _use_parallel_flag, EstimationError
+        try:
+            use_parallel = _use_parallel_flag(oo.pop(k_))
+        except EstimationError as exc:
+            raise OSRError(f"OSR: {exc}") from None
+    if use_parallel and opt_algo != 1:
+        raise OSRError(f"osr: optim 'UseParallel' is not an option of opt_algo={opt_algo} in pydyn: only opt_algo=1 (fmincon) "
+                       "honours it (its finite-difference gradient is evaluated by several processes); pydyn does not ignore an "
+                       "option it does not honour; remove it or set it to false")
     if maxit is None and st_opts.get("osr.maxit") is not None:
         maxit = int(st_opts["osr.maxit"])
     if tolf is None and st_opts.get("osr.tolf") is not None:
@@ -1638,7 +1684,7 @@ def osr(model, param_names=None, opt_algo=None, order=None, bounds=None, maxit=N
     if bounds is not None and not (opt_algo in (1, 2, 5, 9) or isinstance(opt_algo, str)):
         raise OSRError("OSR: OSR with bounds on parameters requires a constrained optimizer, i.e. opt_algo= 1,2 or 9.")
     if opt_algo != 4:
-        res = _osr_equivalent(prob, opt_algo, x0, bounds, oo, analytic, rng=rng, silent=bool(st_opts.get('silent_optimizer')))
+        res = _osr_equivalent(prob, opt_algo, x0, bounds, oo, analytic, rng=rng, silent=bool(st_opts.get('silent_optimizer')), use_parallel=use_parallel)
         model.params[prob.i_params] = res.x
         dr, info = _resol(model, model.params, prob.order)
         out = OSRResult(optim_params=dict(zip(prob.param_names, res.x.tolist())), objective_function=res.fval, x=res.x,

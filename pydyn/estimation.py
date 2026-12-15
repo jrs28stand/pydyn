@@ -1137,6 +1137,92 @@ class _persistent_state_kept:
         return False
 
 
+class _ParallelGradient:
+    """``optim=('UseParallel', true)`` for fmincon's finite-difference gradient (``estimation`` with ``mode_compute=1``, ``osr``
+    with ``opt_algo=1``): the ``batch(points)`` function it calls for the points of one gradient, which evaluates the objective
+    at all of them in forked worker processes and returns the values in the order of ``points``.
+
+    ``owner`` is the object that owns the objective (the :class:`Estimation`, or the OSR problem's adapter): it provides
+    ``parallel_workers``, ``_pg_size`` (the number of parameters), ``_parallel_blocker()``, ``_pg_eval(theta)`` (``(value,
+    state)``, run in a worker) and ``_pg_absorb(states)`` (what the evaluations left behind, for the parent).
+
+    Only the scheduling changes.  The workers are forks of this process, so they hold the model, the data and the objective as
+    they are now (nothing is pickled per evaluation); each evaluation is a pure function of its parameter vector, so it gives
+    the same bits in a worker as in this process, and the optimiser then forms the gradient from the values with the same
+    arithmetic in the same order as in the serial run.  What an evaluation leaves behind in the estimation object (the reason
+    of a failure, the counts of the solution cache) is copied back from the last point / added up, and the number of
+    evaluations is counted here.  Objectives whose value depends on the evaluations before it (``Estimation._parallel_blocker``)
+    are evaluated serially, with a note (once per run), and so are all evaluations when no worker process can be started or one
+    of them dies (the batch is then recomputed here, the numbers being the same).  ``est.last_parallel`` records what happened."""
+
+    def __init__(self, est, enabled, nfev, command="estimation"):
+        self.command = command
+        self.est, self.enabled, self.nfev = est, bool(enabled), nfev
+        self.batch = None
+        self.pool = None
+        self.info = {"requested": self.enabled, "workers": 1, "batches": 0, "evaluations": 0, "serial_reason": None}
+
+    def _note(self, reason):
+        self.info["serial_reason"] = reason
+        noted = self.est.__dict__.setdefault("_parallel_noted", set())
+        if reason not in noted:
+            noted.add(reason)
+            from .dynare_bugs import warn_outer       # not swallowed by the results layer's silencing; once per run
+            warn_outer(f"{self.command}: optim 'UseParallel': {reason}; the objective is evaluated serially (the results are the "
+                       "same, only the speed differs)", _parallel.ParallelFallbackWarning, stacklevel=4)
+
+    def __enter__(self):
+        est = self.est
+        est.last_parallel = self.info
+        if not self.enabled:
+            return self
+        w = est.parallel_workers
+        w = _parallel.cpu_count() if w is None else int(w)
+        w = max(1, min(w, _parallel.cpu_count(), 2 * max(est._pg_size, 1)))
+        self.info["workers"] = w
+        if w <= 1:
+            self.info["serial_reason"] = "one worker"
+            return self
+        if not _parallel.available():
+            self._note("worker processes are not available here (fork needs Linux; PYDYN_PARALLEL=0 switches them off)")
+            return self
+        why = est._parallel_blocker()
+        if why:
+            self._note(why)
+            return self
+        self.batch = self._run
+        return self
+
+    def __exit__(self, *exc):
+        if self.pool is not None:
+            self.pool.close()
+            self.pool = None
+        return False
+
+    def _work_fn(self):
+        return self.est._pg_eval
+
+    def _run(self, points):
+        est = self.est
+        res = None
+        if self.pool is None and not self.info.get("_failed"):
+            self.pool = _parallel.EvalPool(self._work_fn(), self.info["workers"])
+        if self.pool is not None:
+            res = self.pool.map(points)
+            if res is None:
+                self.info["_failed"] = True
+                self._note(f"the worker processes failed ({self.pool.broken})")
+                self.pool = None
+        if res is None:
+            self.nfev[0] += len(points)
+            return [float(est._pg_eval(q)[0]) for q in points]
+        self.nfev[0] += len(points)
+        self.info["batches"] += 1
+        self.info["evaluations"] += len(points)
+        est._pg_absorb([r[1] for r in res])
+        return [float(r[0]) for r in res]
+
+
 def _as_flag(v):
     """A flag as the preprocessor's JSON or options_ holds it (``'true'``, 1, ``[1]``)."""
     if isinstance(v, (list, tuple)):
@@ -1216,6 +1302,47 @@ _HONOURED_BY = {
 _MODE_COMPUTE_EQUIVALENTS = {}
 
 
+class _QuotedStr(str):
+    """A value that was written in quotes in the ``optim`` string (a MATLAB char array, not a logical or a number)."""
+
+
+def _use_parallel_flag(val) -> bool:
+    """The value of ``optim=('UseParallel', value)`` as MATLAB's ``optimoptions`` takes it: a logical scalar (``true``,
+    ``false``) or the number 1 or 0.  Anything else (a quoted string, a vector, another number) is an error, as in
+    ``optimoptions('fmincon', 'UseParallel', ...)``; Dynare itself does not look at the value."""
+    v = val
+    if isinstance(v, str) and not isinstance(v, _QuotedStr):
+        t = v.strip().lower()
+        v = {"true": True, "false": False}.get(t, v)
+    if isinstance(v, (bool, np.bool_)):
+        return bool(v)
+    if isinstance(v, (int, float, np.integer, np.floating)) and not isinstance(v, str) and v in (0, 1):
+        return bool(v)
+    if not isinstance(v, (str, int, float, np.integer, np.floating)) and np.size(v) == 1:
+        try:
+            return _use_parallel_flag(np.asarray(v).ravel()[0].item())
+        except (TypeError, ValueError, AttributeError):
+            pass
+    shown = f"'{val}'" if isinstance(val, str) else repr(val)
+    raise EstimationError(f"optim: invalid value {shown} for the option 'UseParallel': it must be a logical scalar (true or false, "
+                          "or 1 or 0)")
+
+
+def refuse_use_parallel(opt, command, error=None):
+    """``optim=('UseParallel', true)`` is honoured by fmincon in the posterior-mode search of ``estimation`` (``mode_compute=1``)
+    and in ``osr`` (``opt_algo=1``).  Every other place where Dynare 7.2 forwards ``optim`` to an optimiser and pydyn has the
+    command (the prior-mode maximisation, the block optimiser of the tailored random-block sampler, ``pac.estimate.nls``)
+    refuses a true value with this message instead of ignoring it; false (what they do anyway) is accepted.  ``opt`` is the dict of option names and values (or its string)."""
+    d = _parse_optim(opt) if not isinstance(opt, dict) else opt
+    for k in d:
+        if str(k).lower() == "useparallel":
+            if _use_parallel_flag(d[k]):
+                raise (error or EstimationError)(
+                    f"{command}: optim 'UseParallel' is not supported here: pydyn honours it only for fmincon in estimation "
+                    "(mode_compute=1) and osr (opt_algo=1), and does not ignore an option it does not honour; remove it or set "
+                    "it to false")
+
+
 def _parse_optim(spec) -> dict:
     """The ``optim`` option: Dynare's ``('NAME', VALUE, ...)`` string from the JSON, a dict, or a
     sequence of names and values."""
@@ -1233,12 +1360,15 @@ def _parse_optim(spec) -> dict:
     for name, val in zip(items[::2], items[1::2]):
         name = str(name).strip().strip("'\"")
         if isinstance(val, str):
+            quoted = val.strip()[:1] in ("'", '"')
             v = val.strip().strip("'\"")
             try:
                 val = float(v)
                 val = int(val) if val == int(val) and "." not in v and "e" not in v.lower() else val
             except ValueError:
                 val = v
+            if quoted and name.lower() == "useparallel":
+                val = _QuotedStr(v)                 # 'true' is a char array, which optimoptions rejects (true is a logical)
         out[name] = val
     return out
 
@@ -2003,6 +2133,39 @@ class Estimation:
         if w is None:
             w = nchains if nchains * replic >= 2000 else 1
         return max(1, min(int(w), nchains, _parallel.cpu_count()))
+
+    _pg_size = property(lambda self: self.n)
+
+    def _pg_eval(self, theta):
+        """One evaluation of the objective for :class:`_ParallelGradient` (in a worker): the value and what it leaves behind."""
+        st = self.solve_cache_stats
+        before = dict(st)
+        fval = self.objective(theta)[0]
+        return float(fval), (self.last_info, self.last_code, self.last_penalty, {k: st[k] - before[k] for k in st})
+
+    def _pg_absorb(self, states):
+        for _, _, _, d in states:
+            for k, v in d.items():
+                self.solve_cache_stats[k] += v
+        self.last_info, self.last_code, self.last_penalty = states[-1][:3]
+
+    def _parallel_blocker(self):
+        """None when the objective is a pure function of the parameter vector, so that evaluating it in several processes
+        gives the numbers a serial run gives; else the reason it is not (state that one evaluation leaves for the next:
+        Dynare's persistent variables, or code pydyn cannot vouch for)."""
+        from . import optimal_policy
+        m = self.model
+        if optimal_policy.is_discretionary(m):
+            return "the objective depends on the evaluations before it (discretionary_policy_1.m starts each solution from the previous one)"
+        if optimal_policy.is_ramsey(m) or self.options.get("lyapunov_fp"):
+            return "the objective depends on the evaluations before it (lyapunov_symm.m's fixed point starts from the previous solution)"
+        if self.prior_restrictions is not None:
+            return "the prior restrictions file is user code whose state pydyn cannot see"
+        if getattr(m, "_ext_names", None):
+            return "the model calls external functions whose state pydyn cannot see"
+        if _steady_state_reuse_plan(m) is None:
+            return "the steady state comes from code whose state pydyn cannot see (a Python steady_state_fn, model functions, a .m file with persistent variables, random numbers or files, or PYDYN_SS_WARMSTART)"
+        return None
 
     def _ss_context(self):
         """Everything besides the parameters that the steady state reads during an estimation (constant in practice;
@@ -2844,6 +3007,9 @@ class Estimation:
             steps += list(np.atleast_1d(extra)) if extra is not None and np.size(extra) else []
         mode_file = mode_file if mode_file is not None else o["mode_file"]
         opt = _parse_optim(optim if optim is not None else o["optim"])
+        use_parallel = None                  # optim=('UseParallel', ...): None = not given
+        for k_ in [k for k in opt if str(k).lower() == "useparallel"]:
+            use_parallel = _use_parallel_flag(opt.pop(k_))
         if compute_hessian is None:
             compute_hessian = bool(o["cova_compute"])
         x = np.array(self.x0 if x0 is None else x0, float)
@@ -2874,6 +3040,11 @@ class Estimation:
                     _opt.warn_once(self.model, "mode_compute=0 without mode_file: Dynare would use the initial values "
                                    "as the mode; Estimation.mode() runs its default optimiser (4, csminwel) instead")
                 step = 4
+            if use_parallel and step != 1 and (callable(step) or step in (2, 3, 4, 5, 7, 8, 9, 10, 101, "scipy")):
+                raise NotImplementedError(
+                    f"optim: 'UseParallel' is not an option of mode_compute={step if not callable(step) else 'a user minimiser'}: "
+                    "only mode_compute=1 (fmincon) honours it in pydyn (its finite-difference gradient is evaluated by several "
+                    "processes); pydyn does not ignore an option it does not honour; remove it or set it to false")
             fx = f(x)
             if not np.isfinite(last_raw[0]):      # a finite objective above 1e12 (a prior density near 0) is not refused
                 raise EstimationError(f"the log posterior is not finite at the initial values: {self.last_info}")
@@ -3052,7 +3223,11 @@ class Estimation:
 
                 def gm1(v):
                     return self.objective_score(v)[3]
-                xs, fs, flag, out_ = _fmincon(fm1, x, self.lb, self.ub, fopt, grad=gm1 if self.analytic_derivation else None)
+                # optim=('UseParallel', true): the finite-difference gradient's evaluations run in worker processes (there is
+                # none to distribute with analytic_derivation, whose gradient is the analytic score)
+                with _ParallelGradient(self, use_parallel and not self.analytic_derivation, nfev) as pg:
+                    xs, fs, flag, out_ = _fmincon(fm1, x, self.lb, self.ub, fopt, grad=gm1 if self.analytic_derivation else None,
+                                                  batch=pg.batch)
                 x = xs
                 niter += out_.niter
                 ok = ok and flag > 0

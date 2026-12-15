@@ -16,6 +16,10 @@ from __future__ import annotations
 import os
 import sys
 
+class ParallelFallbackWarning(RuntimeWarning):
+    """Work that was asked to run in worker processes is run in this process instead (the numbers are the same)."""
+
+
 _JOBS = None          # set in the parent before forking: the children read their job from here (no pickling)
 
 
@@ -48,3 +52,88 @@ def map_forked(fn, jobs, workers):
             return pool.map(_run, range(len(jobs)), chunksize=1)
     finally:
         _JOBS = None
+
+
+# ---------------------------------------------------------------------------------------------- a pool for one function
+_EVAL = None          # the function the workers of the live EvalPool apply (set before forking, so it is never pickled)
+
+
+def _eval_one(point):
+    """Run in a worker: the result of the pool's function at ``point``, or the exception it raised (returned, not raised, so
+    that the parent can re-raise the one of the first failing point in submission order, as a serial loop would)."""
+    try:
+        return True, _EVAL(point)
+    except Exception as exc:                          # noqa: BLE001 - handed to the parent
+        try:
+            import pickle
+            pickle.loads(pickle.dumps(exc))
+        except Exception:                             # noqa: BLE001
+            exc = RuntimeError(f"{type(exc).__name__}: {exc}")
+        return False, exc
+
+
+class EvalPool:
+    """Forked worker processes that evaluate one function (an objective) at many points, kept alive for the whole run of an
+    optimiser.  The function is inherited through ``fork`` together with the whole model and estimation state (nothing of it
+    is pickled; only the points and the results travel).  ``map(points)`` returns ``[fn(p) for p in points]`` in submission
+    order: the workers only decide *where* each evaluation runs, never its inputs or the order in which the caller uses the
+    results.  ``broken`` is set when the processes cannot be started or one of them dies; the caller then evaluates serially
+    (``map`` returns None, the evaluations being pure so that recomputing them in the parent gives the same numbers)."""
+
+    def __init__(self, fn, workers):
+        global _EVAL
+        self.workers = int(workers)
+        self.broken = None                            # the reason, once the pool cannot be used
+        self._ex = None
+        if _EVAL is not None:
+            self.broken = "another pool of evaluations is already running"
+            return
+        try:
+            import multiprocessing as mp
+            from concurrent.futures import ProcessPoolExecutor
+            _EVAL = fn
+            self._owns = True
+            self._ex = ProcessPoolExecutor(max_workers=self.workers, mp_context=mp.get_context("fork"))
+        except Exception as exc:                      # noqa: BLE001 - no processes: serial
+            self._release()
+            self.broken = f"{type(exc).__name__}: {exc}"
+
+    def _release(self):
+        global _EVAL
+        if getattr(self, "_owns", False):
+            _EVAL = None
+            self._owns = False
+
+    def map(self, points):
+        """Results in the order of ``points``, or None when the pool is (or has become) unusable."""
+        if self._ex is None:
+            return None
+        from concurrent.futures.process import BrokenProcessPool
+        try:
+            out = list(self._ex.map(_eval_one, points))
+        except (BrokenProcessPool, OSError, RuntimeError) as exc:
+            self.broken = f"{type(exc).__name__}: {exc}"
+            self.close()
+            return None
+        res = []
+        for ok, val in out:
+            if not ok:
+                raise val
+            res.append(val)
+        return res
+
+    def close(self):
+        ex, self._ex = self._ex, None
+        if ex is not None:
+            try:
+                ex.shutdown(wait=True, cancel_futures=True)
+            except Exception:                         # noqa: BLE001
+                pass
+        self._release()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+        return False
