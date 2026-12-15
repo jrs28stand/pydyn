@@ -142,9 +142,9 @@ def steady_of(tmp_path, opts):
     return np.asarray(farr(r.oo_["steady_state"]), float).ravel()
 
 
-@pytest.mark.parametrize("algo", [5, 6, 2, 4])
+@pytest.mark.parametrize("algo", [5, 6, 2, 4, 0, 1, 3, 9, 12])
 def test_static_steady_state_through_the_mex_file(tmp_path, spy, algo):
-    ys = steady_of(tmp_path, f"solve_algo={algo}")
+    ys = steady_of(tmp_path, f"solve_algo={algo}" + (", tolf=1e-10" if algo == 0 else ""))   # fsolve's own relative test stops early
     k = ((1 / 0.99 - 1 + 0.025) / 0.36) ** (1 / (0.36 - 1))
     assert ys[2] == pytest.approx(k, rel=1e-4)          # dynare_solve and the MEX solvers stop at solve_tolf
     names = [n for n, _ in spy]

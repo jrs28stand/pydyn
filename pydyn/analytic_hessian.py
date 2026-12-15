@@ -30,7 +30,7 @@ import numpy as np
 
 from . import analytic_derivation_octave as _ado
 from . import reflapack as _rl
-from .analytic_derivation_octave import NotPorted, _mt, _sq, _inv, _spsolve, _lyap
+from .analytic_derivation_octave import NotPorted, _mt, _sq, _inv, _spsolve, _lyap, _legacy_g1
 
 __all__ = ["full_hessian", "NotPorted"]
 
@@ -66,11 +66,94 @@ def _m2(A, B):
     return _sq(np.asarray(A, float), np.asarray(B, float))
 
 
+# ---------------------------------------------------------------------------------------------------- hessian_sparse and the numerical second derivatives of analytic_derivation_mode = -2
+def hessian_sparse(func, x, gstep):
+    """``identification.hessian_sparse``: second partial derivatives of the vector function ``func`` (Abramowitz and Stegun
+    25.3.24 and 25.3.27) at ``x``.  Returns ``[len(f) x n*n]``: column ``(i-1)*n + j`` (1-based) holds the derivative with
+    respect to parameters ``j <= i`` only (no symmetry duplicates), as Dynare's sparse matrix does."""
+    x = np.asarray(x, float).ravel()
+    n = x.size
+    eps16 = np.finfo(float).eps ** (1.0 / 6.0)
+    h1 = np.maximum(np.abs(x), np.sqrt(gstep[0]) * np.ones(n)) * eps16 * gstep[1]
+    h_1 = h1.copy()
+    xh1 = x + h1
+    h1 = xh1 - x
+    xh1 = x - h_1
+    h_1 = x - xh1
+    xh1 = x.copy()
+    f0 = np.asarray(func(x), float).ravel()
+    nf = f0.size
+    f1 = np.zeros((nf, n))
+    f_1 = np.zeros((nf, n))
+    for i in range(n):
+        xh1[i] = x[i] + h1[i]
+        f1[:, i] = func(xh1)
+        xh1[i] = x[i] - h_1[i]
+        f_1[:, i] = func(xh1)
+        xh1[i] = x[i]
+    xh_1 = xh1.copy()
+    H = np.zeros((nf, n * n))
+    temp = f1 + f_1 - f0[:, None]
+    for i in range(n):
+        H[:, i * n + i] = (f1[:, i] + f_1[:, i] - 2 * f0) / (h1[i] * h_1[i])
+        for j in range(i):
+            xh1[i] = x[i] + h1[i]
+            xh1[j] = x[j] + h_1[j]
+            xh_1[i] = x[i] - h1[i]
+            xh_1[j] = x[j] - h_1[j]
+            fa = np.asarray(func(xh1), float).ravel()
+            fb = np.asarray(func(xh_1), float).ravel()
+            H[:, i * n + j] = -(-fa - fb + temp[:, i] + temp[:, j]) / (2 * h1[i] * h_1[j])
+            xh1[i] = x[i]
+            xh1[j] = x[j]
+            xh_1[i] = x[i]
+            xh_1[j] = x[j]
+    return H
+
+
+def numerical_d2_dynamic_model(model, params, indpmodel, w, order_var, gstep):
+    """The ``d2flag`` part of ``get_perturbation_params_derivs.m`` for ``analytic_derivation_mode = -2``:
+    ``hessian_sparse`` of ``[Yss; vec(g1)]`` (``get_perturbation_params_derivs_numerical_objective.m``, 'dynamic_model': the
+    steady state in decision-rule order and the legacy dynamic Jacobian, at the steady state the steady-state file gives for the
+    parameters) with respect to the selected model parameters.  Returns ``d2Yss`` [n x mp x mp] and ``d2g1`` as
+    {(eq, legacy column, p, q): value} with p <= q, as :func:`params_derivs2` builds them analytically."""
+    from .steady import steady_state, SteadyStateError
+    n, nexo, flat, x = w["n"], w["nexo"], w["flat"], w["x"]
+    indpmodel = np.asarray(indpmodel, int).ravel()
+    mp = indpmodel.size
+    base = np.asarray(params, float)
+
+    def f(xp):
+        pv = base.copy()
+        pv[indpmodel] = xp
+        try:
+            ys, pp = steady_state(model, pv)
+        except SteadyStateError as exc:
+            raise NotPorted(f"the model cannot be solved at a point of the numerical second derivatives: {exc}") from None
+        ys, pp = np.asarray(ys, float), np.asarray(pp, float)
+        J = model.dynamic_jac(np.tile(ys, 3), x, pp, ys)
+        return np.concatenate([ys[order_var], _legacy_g1(J, flat, n, nexo).ravel(order="F")])
+    H = hessian_sparse(f, base[indpmodel], gstep)
+    d2Yss = np.zeros((n, mp, mp))
+    for i in range(mp):
+        for j in range(i + 1):
+            d2Yss[:, j, i] = d2Yss[:, i, j] = H[:n, i * mp + j]
+    full = H[n:, :]
+    d2g1 = {}
+    for i1, i2 in zip(*np.nonzero(full)):
+        eq, col = int(i1 % n), int(i1 // n)
+        q, p = divmod(int(i2), mp)                        # column (q)*mp + p: p <= q
+        d2g1[(eq, col, p, q)] = full[i1, i2]
+    return d2Yss, d2g1
+
+
 # ---------------------------------------------------------------------------------------------------- get_perturbation_params_derivs, d2flag
-def params_derivs2(model, D1):
+def params_derivs2(model, D1, numerical=None):
     """The ``d2flag`` part of ``get_perturbation_params_derivs.m`` (order 1, mode 0): ``d2KalmanA``
     [n^2 x totparam*(totparam+1)/2], ``d2Om`` [n(n+1)/2 x ...], ``d2Yss`` [n x modparam x modparam] (decision-rule order),
-    from the first-order results ``D1`` of :func:`pydyn.analytic_derivation_octave.perturbation_params_derivs`."""
+    from the first-order results ``D1`` of :func:`pydyn.analytic_derivation_octave.perturbation_params_derivs`.  ``numerical``:
+    ``(d2Yss, d2g1)`` of :func:`numerical_d2_dynamic_model` (``analytic_derivation_mode = -2``), which replace the analytic second
+    derivatives of the steady state and of the dynamic Jacobian."""
     from scipy import sparse as _sp
     w = D1["_work"]
     F2 = _ado._fns2(model)
@@ -85,94 +168,98 @@ def params_derivs2(model, D1):
     g1_static = w["g1_static"]
     neq = g1_static.shape[0]
     dys = D1["dys"]
-    # static second derivatives (build_two_dim_hessian) and the parameter derivatives of the static model
-    rows, cols = model._meta["static_hess"]
-    vals = model._values("static_hess", ys, x, params, None)
-    g2_static = np.zeros((neq, n * n))
-    for r_, (v1, v2), v in zip(rows, cols, vals):
-        g2_static[r_, v1 * n + v2] += v
-        if v1 != v2:
-            g2_static[r_, v2 * n + v1] += v
-    sg1p_vals, rpp_vals = _ado._scalar_values(F2["static"], ys, x, params, None)
-    g1p_static = np.zeros((neq, n, P))
-    for e, v in zip(F2["g1p_static_entries"], sg1p_vals):
-        g1p_static[e["eq"] - 1, e["var_col"] - 1, e["param_col"] - 1] = v
-    rpp = np.zeros((neq, P, P))
-    for e, v in zip(F2["rpp_entries"], rpp_vals):
-        rpp[e["eq"] - 1, e["param1_col"] - 1, e["param2_col"] - 1] = v
-        rpp[e["eq"] - 1, e["param2_col"] - 1, e["param1_col"] - 1] = v
-    S = _sp.csc_matrix(-g1_static)
-    d2ys = np.zeros((n, P, P))
-    if not np.any(g2_static):
-        for j in range(P):
-            d2ys[:, :, j] = _spsolve(S, rpp[:, :, j])
+    if numerical is not None:
+        d2Yss, d2g1 = numerical
+        d2ys = None
     else:
-        gam = np.zeros((neq, P, P))
+        # static second derivatives (build_two_dim_hessian) and the parameter derivatives of the static model
+        rows, cols = model._meta["static_hess"]
+        vals = model._values("static_hess", ys, x, params, None)
+        g2_static = np.zeros((neq, n * n))
+        for r_, (v1, v2), v in zip(rows, cols, vals):
+            g2_static[r_, v1 * n + v2] += v
+            if v1 != v2:
+                g2_static[r_, v2 * n + v1] += v
+        sg1p_vals, rpp_vals = _ado._scalar_values(F2["static"], ys, x, params, None)
+        g1p_static = np.zeros((neq, n, P))
+        for e, v in zip(F2["g1p_static_entries"], sg1p_vals):
+            g1p_static[e["eq"] - 1, e["var_col"] - 1, e["param_col"] - 1] = v
+        rpp = np.zeros((neq, P, P))
+        for e, v in zip(F2["rpp_entries"], rpp_vals):
+            rpp[e["eq"] - 1, e["param1_col"] - 1, e["param2_col"] - 1] = v
+            rpp[e["eq"] - 1, e["param2_col"] - 1, e["param1_col"] - 1] = v
+        S = _sp.csc_matrix(-g1_static)
+        d2ys = np.zeros((n, P, P))
+        if not np.any(g2_static):
+            for j in range(P):
+                d2ys[:, :, j] = _spsolve(S, rpp[:, :, j])
+        else:
+            gam = np.zeros((neq, P, P))
+            for j in range(neq):
+                t_ = _m2(g1p_static[j].T, dys)                                 # squeeze(g1p_static(j,:,:))'*dys
+                M = g2_static[j].reshape((n, n), order="F")
+                gam[j] = (_m2(_m2(M, dys).T, dys) + t_) + t_.T
+            for j in range(P):
+                d2ys[:, :, j] = _spsolve(S, rpp[:, :, j] + gam[:, :, j])
+        if np.any(~np.isfinite(d2ys)):
+            raise NotPorted("the second derivative of the steady state is not finite (the Schur branch is not ported)")
+        # dynamic: g1pp (get_2nd_deriv_mat), g2p (get_hess_deriv), legacy order, symmetric entries added
+        g1pp_vals, g2p_vals = _ado._scalar_values(F2["dynamic"], y3n, x, params, ys)
+        G1PP = {}
+        for e, v in zip(F2["g1pp_entries"], g1pp_vals):
+            key = (e["eq"] - 1, legacy[e["var_col"] - 1])
+            M = G1PP.setdefault(key, np.zeros((P, P)))
+            p1, p2 = e["param1_col"] - 1, e["param2_col"] - 1
+            M[p1, p2] = v
+            if p1 != p2:
+                M[p2, p1] = v
+        H2 = {}
+        for e, v in zip(F2["g2p_entries"], g2p_vals):
+            eq, l1, l2, p_ = e["eq"] - 1, legacy[e["var1_col"] - 1], legacy[e["var2_col"] - 1], e["param_col"] - 1
+            H2.setdefault((eq, l1), np.zeros((ny, P)))[l2, p_] = v
+            if l1 != l2:
+                H2.setdefault((eq, l2), np.zeros((ny, P)))[l1, p_] = v
+        # g3 (legacy_dynamic_g3, unfold_g3): {(eq, p1, p2): {p3: value}}
+        r3, c3, v3 = model.dynamic_sparse_derivs(3, y3n, x, params, ys)
+        G3 = {}
+        for r_, cc, v in zip(r3, c3, v3):
+            if v == 0:
+                continue
+            ls = tuple(int(legacy[c]) for c in cc)
+            for p1, p2, p3 in set(permutations(ls)):
+                G3.setdefault((int(r_), p1, p2), {})[p3] = v
+        # g2 of the dynamic model (legacy), per equation: M[var2, var1]
+        G2 = {}
+        for (r_, l1, l2), v in w["terms"].items():
+            G2.setdefault(r_, np.zeros((ny, ny)))[l2, l1] = v
+        dyy0ex0 = np.vstack([w["dyy0"], np.zeros((nexo, P))])
+        d2ys_I = d2ys[w["I"]].reshape((yy0, P * P), order="F")
+        d2g1 = {}                                                              # (eq, legacy col, ip1, ip2) -> value, ip1 <= ip2
+        ix = np.ix_(indpmodel, indpmodel)
         for j in range(neq):
-            t_ = _m2(g1p_static[j].T, dys)                                 # squeeze(g1p_static(j,:,:))'*dys
-            M = g2_static[j].reshape((n, n), order="F")
-            gam[j] = (_m2(_m2(M, dys).T, dys) + t_) + t_.T
-        for j in range(P):
-            d2ys[:, :, j] = _spsolve(S, rpp[:, :, j] + gam[:, :, j])
-    if np.any(~np.isfinite(d2ys)):
-        raise NotPorted("the second derivative of the steady state is not finite (the Schur branch is not ported)")
-    # dynamic: g1pp (get_2nd_deriv_mat), g2p (get_hess_deriv), legacy order, symmetric entries added
-    g1pp_vals, g2p_vals = _ado._scalar_values(F2["dynamic"], y3n, x, params, ys)
-    G1PP = {}
-    for e, v in zip(F2["g1pp_entries"], g1pp_vals):
-        key = (e["eq"] - 1, legacy[e["var_col"] - 1])
-        M = G1PP.setdefault(key, np.zeros((P, P)))
-        p1, p2 = e["param1_col"] - 1, e["param2_col"] - 1
-        M[p1, p2] = v
-        if p1 != p2:
-            M[p2, p1] = v
-    H2 = {}
-    for e, v in zip(F2["g2p_entries"], g2p_vals):
-        eq, l1, l2, p_ = e["eq"] - 1, legacy[e["var1_col"] - 1], legacy[e["var2_col"] - 1], e["param_col"] - 1
-        H2.setdefault((eq, l1), np.zeros((ny, P)))[l2, p_] = v
-        if l1 != l2:
-            H2.setdefault((eq, l2), np.zeros((ny, P)))[l1, p_] = v
-    # g3 (legacy_dynamic_g3, unfold_g3): {(eq, p1, p2): {p3: value}}
-    r3, c3, v3 = model.dynamic_sparse_derivs(3, y3n, x, params, ys)
-    G3 = {}
-    for r_, cc, v in zip(r3, c3, v3):
-        if v == 0:
-            continue
-        ls = tuple(int(legacy[c]) for c in cc)
-        for p1, p2, p3 in set(permutations(ls)):
-            G3.setdefault((int(r_), p1, p2), {})[p3] = v
-    # g2 of the dynamic model (legacy), per equation: M[var2, var1]
-    G2 = {}
-    for (r_, l1, l2), v in w["terms"].items():
-        G2.setdefault(r_, np.zeros((ny, ny)))[l2, l1] = v
-    dyy0ex0 = np.vstack([w["dyy0"], np.zeros((nexo, P))])
-    d2ys_I = d2ys[w["I"]].reshape((yy0, P * P), order="F")
-    d2g1 = {}                                                              # (eq, legacy col, ip1, ip2) -> value, ip1 <= ip2
-    ix = np.ix_(indpmodel, indpmodel)
-    for j in range(neq):
-        Mj = G2.get(j)
-        part5 = _m2(Mj[:, :yy0], d2ys_I) if Mj is not None else np.zeros((ny, P * P))
-        for i in range(ny):
-            L = np.zeros((ny, P))
-            for k in range(ny):
-                d = G3.get((j, i, k))
-                if d:
-                    acc = np.zeros(P)
-                    for p3 in sorted(d):
-                        acc = acc + d[p3] * dyy0ex0[p3, :]
-                    L[k] = acc
-            part4 = _m2(L.T, dyy0ex0)
-            h2 = H2.get((j, i))
-            part23 = _m2(h2.T, dyy0ex0) if h2 is not None else np.zeros((P, P))
-            part1 = G1PP.get((j, i), np.zeros((P, P)))
-            tmp = part1 + part23 + part23.T + part4 + part5[i].reshape((P, P), order="F")
-            tmp = tmp[ix]
-            if np.any(tmp):
-                for q in range(mp):
-                    for p in range(q + 1):
-                        if tmp[p, q] != 0:
-                            d2g1[(j, i, p, q)] = tmp[p, q]
-    d2Yss = d2ys[np.ix_(D1["order_var"], indpmodel, indpmodel)]
+            Mj = G2.get(j)
+            part5 = _m2(Mj[:, :yy0], d2ys_I) if Mj is not None else np.zeros((ny, P * P))
+            for i in range(ny):
+                L = np.zeros((ny, P))
+                for k in range(ny):
+                    d = G3.get((j, i, k))
+                    if d:
+                        acc = np.zeros(P)
+                        for p3 in sorted(d):
+                            acc = acc + d[p3] * dyy0ex0[p3, :]
+                        L[k] = acc
+                part4 = _m2(L.T, dyy0ex0)
+                h2 = H2.get((j, i))
+                part23 = _m2(h2.T, dyy0ex0) if h2 is not None else np.zeros((P, P))
+                part1 = G1PP.get((j, i), np.zeros((P, P)))
+                tmp = part1 + part23 + part23.T + part4 + part5[i].reshape((P, P), order="F")
+                tmp = tmp[ix]
+                if np.any(tmp):
+                    for q in range(mp):
+                        for p in range(q + 1):
+                            if tmp[p, q] != 0:
+                                d2g1[(j, i, p, q)] = tmp[p, q]
+        d2Yss = d2ys[np.ix_(D1["order_var"], indpmodel, indpmodel)]
     # d2Sigma_e (indp2tottot2 order: for j, for i<=j)
     Sigma_e, Corr = w["Sigma_e"], w["Correlation_matrix"]
     pairs = _vec_pairs(tot)
@@ -302,17 +389,21 @@ def params_derivs2(model, D1):
 
 
 # ---------------------------------------------------------------------------------------------------- compute_analytic_derivation_info, full_Hess
-def derivative_info_full(est, theta, ys, params, ghx, ghu, T, Pstar, Q, H):
+def derivative_info_full(est, theta, ys, params, ghx, ghu, T, Pstar, Q, H, numerical=False):
     """``compute_analytic_derivation_info`` with ``full_Hess``: the first derivatives of
     :func:`pydyn.analytic_derivation_octave.derivative_info` and ``D2T`` [mm^2 x k(k+1)/2], ``D2Yss`` [mm x k x k],
     ``D2Om``, ``D2P`` [mm(mm+1)/2 x k(k+1)/2] and ``D2H`` [pp x pp x k x k] (estimation order of the parameters)."""
     from .analytic_derivation import _bug
     from .dynare_bugs import dynare_bug
     from .perturbation import dr_ordering
-    D = _ado.derivative_info(est, theta, ys, params, ghx, ghu, T, Pstar, Q, H)
+    D = _ado.derivative_info(est, theta, ys, params, ghx, ghu, T, Pstar, Q, H, numerical=numerical)
     D1 = D["derivs"]
     m = est.model
-    D2 = params_derivs2(m, D1)
+    num2 = None
+    if numerical:
+        w = D1["_work"]
+        num2 = numerical_d2_dynamic_model(m, params, w["indpmodel"], w, D1["order_var"], est.options["gstep"])
+    D2 = params_derivs2(m, D1, numerical=num2)
     g = est._groups
     nvx, nvn, ncx, ncn, npar = (len(g[s]) for s in ("vx", "vn", "cx", "cn", "p"))
     k = D["k"]
@@ -929,8 +1020,7 @@ def full_hessian(est, theta):
     from .perturbation import dr_ordering
     check_data(est)
     _ado.available(est.model)
-    if _numerical_mode(est):
-        raise NotPorted("analytic_derivation_mode = -2 (Dynare's numerical second derivatives, hessian_sparse)")
+    numerical = _numerical_mode(est)               # analytic_derivation_mode = -2: hessian_sparse of the steady state and Jacobian
     o = est.options
     theta = np.asarray(theta, float)
     fval, code, _ = est.objective(theta)               # dsge_likelihood evaluates the likelihood at the same time
@@ -957,7 +1047,7 @@ def full_hessian(est, theta):
         P0 = o["Harvey_scale_factor"] * np.eye(mm)
         if o["Harvey_scale_factor"] == 0:
             P0 = _mt(_mt(T, P0), T, tb=True) + QQ
-    D = derivative_info_full(est, theta, ys, params, ghx, ghu, T, P0, Q, Hm)
+    D = derivative_info_full(est, theta, ys, params, ghx, ghu, T, P0, Q, Hm, numerical=numerical)
     a0 = np.zeros(mm)
     pre = int(o["presample"])
     kt, rt = o["kalman_tol"], o["riccati_tol"]

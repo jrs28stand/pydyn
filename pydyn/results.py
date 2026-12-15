@@ -541,7 +541,7 @@ _NO_OPTIONS_KINDS = {"param_init", "initval", "endval", "histval", "shocks", "ms
 #: options of ``steady`` (and ``check``, which takes them) that the steady-state code reads
 STEADY_KEYS = {"solve_algo", "solve_tolf", "solve_tolx", "steadystate.nocheck", "steady.maxit", "homotopy_mode",
                "homotopy_steps", "homotopy_force_continue", "homotopy_from_initval_to_endval", "qz_criterium", "qz_zero_threshold",
-               "markowitz"}
+               "markowitz", "fsolve_options"}
 #: options_ fields whose pydyn readers have another default than Dynare: always passed on
 _ALWAYS_OPTIONS = ("order",)
 
@@ -897,10 +897,8 @@ class _Core(CommandsMixin):
         why = _opt_policy.check_statement(kind, st.get("options"))
         if why:                                         # an option pydyn does not act on is never silently dropped
             raise ResultsError(f"<{kind}>: {why}")
-        why = _opt_policy.persisted_reduction_refusal(kind, lambda name: self._opt_scalar(name))
-        if why:
-            raise ResultsError(f"<{kind}>: {why}")
         self.pull()
+        m._reduction_default = None             # set again by the statements that solve with dr=cycle/logarithmic_reduction
         if kind in _VAR_LIST_STATEMENTS:                # the driver's ``var_list_ = {...};`` before the call
             self.vars["var_list_"] = cellstr([str(x) for x in (st.get("symbol_list") or [])])
         try:
@@ -919,6 +917,8 @@ class _Core(CommandsMixin):
             raise ResultsError(f"<{kind}>: {exc}") from None
         except _dates.DateError as exc:
             raise ResultsError(f"<{kind}>: {exc}") from None
+        finally:
+            m._reduction_default = None
         self.push()
 
     def declare(self, st):

@@ -804,3 +804,65 @@ def test_unknown_writes_to_oo_refuse_only_their_users(tmp_path):
                               "oo_.steady_state(2) = oo_.dr.ys(2);\nperfect_foresight_setup(periods=10);\n")):
         with pytest.raises(pydyn.ModelError, match="oo_"):
             rv(tmp_path, tail, head=WR_HEAD, name=f"bad{k}")
+
+
+# ------------------------------------------------------------------ fsolve is Octave's (pydyn.fsolve), not scipy's hybrid method
+FSOLVE_CODE = """
+function [f, J] = jf(x)
+  f = [x(1)^2 + x(2)^2 - 4; exp(x(1)) + x(2) - 1];
+  if nargout > 1
+    J = [2*x(1), 2*x(2); exp(x(1)), 1];
+  end
+end
+o = optimset('Jacobian','on');
+[x1, fv, info1, out1, fj] = fsolve(@jf, [1; 1], o);
+h = @(x) x^3 - 2;
+[x2, fv2, info2, out2] = fsolve(h, 1.5);
+o = optimset('TypicalX',[2;2],'AutoScaling','on','TolX',1e-10);
+[x3, fv3, info3, out3] = fsolve(@(x) [x(1)^2 + x(2)^2 - 4; exp(x(1)) + x(2) - 1], [1;1], o);
+f = @(x) [x(1)^2 + x(2)^2 - 4; exp(x(1)) + x(2) - 1];
+[x4, fv4, info4, out4, fj4] = fsolve(f, [1; 1]);
+o = optimset('TolX',1e-12,'TolFun',1e-12,'FinDiffType','central','MaxIter',50);
+[x5, fv5, info5, out5] = fsolve(f, [1; 1], o);
+"""
+
+
+def test_fsolve_in_matlab_code_is_octaves():
+    """Octave 8.4's fsolve (octave-cli, the same calls): solution, info, iterations, successful steps and function evaluations of
+    the default finite-difference Jacobian (28 evaluations), Jacobian='on' with the user's second output (19), a scalar equation (9),
+    TypicalX with AutoScaling (31) and central differences with tight tolerances (51) agree: the port of fsolve.m, not scipy's hybr."""
+    v = run(FSOLVE_CODE)
+    ref = {"x1": [-1.81626406882701, 0.837367799892104], "x4": [-1.81626406882702, 0.83736779989212],
+           "x3": [-1.81626547755842, 0.837368437023866], "x5": [-1.81626406882515, 0.837367799891248]}
+    for k, r in ref.items():
+        np.testing.assert_allclose(np.ravel(v[k]), r, rtol=0, atol=2e-11 if k != "x3" else 2e-9, err_msg=k)
+    assert float(v["x2"]) == pytest.approx(1.25992104989541, abs=1e-14)
+    for tag, (it, ok, nf) in {"1": (10, 7, 19), "2": (5, 4, 9), "3": (11, 7, 31), "4": (10, 7, 28), "5": (11, 8, 51)}.items():
+        o = v["out" + tag]
+        assert (float(o["iterations"]), float(o["successful"]), float(o["funcCount"])) == (it, ok, nf), tag
+        assert float(v["info" + tag]) == 1
+    np.testing.assert_allclose(v["fj"], [[-3.63253335233592, 1.67473797194213], [0.162631776071407, 1.0]], rtol=1e-12)
+
+
+@pytest.mark.parametrize("code,msg", [
+    ("[x] = fsolve(@(x) [x(1) + x(2) - 1; x(1) - x(2); x(1)], [1; 1]);", "non-square"),
+    ("[x] = fsolve(@(x) x - 1, 0, optimset('Updating', 'on'));", "Updating"),
+    ("[x] = fsolve(@(x) x - 1, 0, optimset('FunctionTolerance', 1e-3));", "(?i)functiontolerance"),
+])
+def test_fsolve_refuses_what_it_cannot_do_as_octave_does(code, msg):
+    with pytest.raises(M.Unsupported, match=msg):
+        run(code)
+
+
+def test_fsolve_in_a_compiled_steady_state_helper(tmp_path, monkeypatch):
+    """The compiled translation of a steady-state helper calls the same fsolve (rt.multi('fsolve', ...))."""
+    files = {"root3.m": "function [a, info] = root3(x)\n[a, fv, info] = fsolve(@(z) z^3 - 2, 1.5, optimset('TolX', 1e-12, 'TolFun', 1e-12));\n"}
+    m = build(tmp_path, SSMODEL + "steady_state_model;\n[cc, info] = root3(cbar);\nkbar = cc;\nc = cbar;\nk = kbar;\nend;\n", files=files)
+    from pydyn import fsolve as F
+    calls = []
+    real = F.fsolve
+    monkeypatch.setattr(F, "fsolve", lambda *a, **k: (calls.append(k["tol_x"]), real(*a, **k))[1])
+    ys, params = pydyn.steady_state(m)
+    assert calls and set(calls) == {1e-12}
+    assert m.matlab_functions["root3"].mode == "compiled"
+    assert params[m._ip["kbar"]] == pytest.approx(2 ** (1 / 3), abs=1e-11)

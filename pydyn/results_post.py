@@ -651,3 +651,38 @@ class EstimationChecksMixin:
             fail("initial_estimation_checks:: mh_drop must be in [0,1).")
         if bayesian and not np.isfinite(est.log_prior(np.asarray(est.x0, float))):
             fail("The initial value of the prior is -Inf")
+        self._initial_likelihood_check(est, fail)
+
+    def _initial_likelihood_check(self, est, fail):
+        """initial_estimation_checks.m, "Evaluate the likelihood": at the initial values (the mode file's, when given), with
+        ``use_univariate_filters_if_singularity_is_detected`` switched off, so a singular forecast-error covariance (info 50) stops
+        the run with Dynare's message, and a NaN or complex value does too.  Any other failure (info > 0) is only reported by
+        Dynare and the run goes on, as here: the optimiser meets it again.  The value is kept for ``debug``."""
+        self._init_check_fval = None
+        est._dynare_start_check = None
+        mode_file = est.options.get("mode_file")
+        key = "use_univariate_filters_if_singularity_is_detected"
+        old = est.options[key]
+        est.options[key] = False
+        try:
+            theta0 = est.load_mode(mode_file)[0] if mode_file else est.x0
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                fval, code, _pen = est.objective(np.asarray(theta0, float))
+        except Exception:                         # noqa: BLE001 - not a Dynare info code: the optimiser reports it
+            return
+        finally:
+            est.options[key] = old
+        if code == 50:
+            print("\ninitial_estimation_checks:: The forecast error variance in the multivariate Kalman filter became singular.\n"
+                  "initial_estimation_checks:: This is often a sign of stochastic singularity, but can also sometimes happen by chance\n"
+                  "initial_estimation_checks:: for a particular combination of parameters and data realizations.\n"
+                  "initial_estimation_checks:: If you think the latter is the case, you should try with different initial values for "
+                  "the estimated parameters.")
+            fail("initial_estimation_checks:: The forecast error variance in the multivariate Kalman filter became singular.")
+        if isinstance(fval, float) and np.isnan(fval):
+            fail("The initial value of the likelihood is NaN")
+        self._init_check_fval = float(fval)
+        # Dynare evaluates the objective at the start only here: Estimation.mode then makes no evaluation of its own before the
+        # optimiser (an extra call moves the persistent state of lyapunov=fixed_point and the like)
+        est._dynare_start_check = {"x": np.array(theta0, float), "code": int(code)}

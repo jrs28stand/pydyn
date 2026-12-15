@@ -60,7 +60,8 @@ def test_classify(refused_simul_replic):
     assert P.classify("stoch_simul", "order") == "honoured"
     assert P.classify("stoch_simul", "nograph") == "harmless"
     assert P.classify("stoch_simul", "dr_cycle_reduction") == "honoured"           # pydyn.reduction
-    assert P.classify("estimation", "dr_cycle_reduction") == "harmless"
+    assert P.classify("estimation", "dr_cycle_reduction") == "honoured"          # solves with the reduction (batch 2 item 5)
+    assert P.classify("discretionary_policy", "dr_cycle_reduction") == "harmless"   # discretionary_policy_1 replaces the solver
     assert P.classify("stoch_simul", "simul_replic") == "refused"
     assert P.classify("stoch_simul", "an_option_of_a_later_dynare") == "refused"      # unknown options are refused
     assert P.classify("plot_shock_decomposition", "plot_shock_decomp.colormap") == "harmless"
@@ -87,12 +88,12 @@ def test_plain_api_warns_about_refused_options(tmp_path, refused_simul_replic):
     assert any("simul_replic" in str(x.message) for x in w)
 
 
-def test_fsolve_options_are_refused_unless_they_cannot_move_the_solution():
-    """steady_state/ramst_solve_algo_0 passes Display and AutoScaling only; TolFun or MaxIter would change fsolve's end point."""
-    assert not P.refused_options("steady", {"fsolve_options": "''Display'',''iter''"})
-    assert not P.refused_options("steady", {"fsolve_options": "''AutoScaling'',''on'',''Display'',''off''"})
-    assert P.refused_options("steady", {"fsolve_options": "''TolFun'',1e-3"})
-    assert P.refused_options("check", {"fsolve_options": "''Display'',''iter'',''MaxIter'',3"})
+def test_fsolve_options_are_honoured_for_steady_and_check():
+    """options_.fsolve_options reaches Octave's fsolve (solve_algo=0) in dynare_solve.m: it is honoured, no longer refused
+    (tests/test_steady_solve_algo_dispatch.py runs it)."""
+    for stmt in ("steady", "check"):
+        assert not P.refused_options(stmt, {"fsolve_options": "''TolFun'',1e-3"})
+        assert not P.refused_options(stmt, {"fsolve_options": "''Display'',''iter'',''MaxIter'',3"})
 
 
 def test_realtime_shock_decomposition_options_are_honoured():
@@ -103,13 +104,14 @@ def test_realtime_shock_decomposition_options_are_honoured():
 
 def test_algorithm_tolerances_are_harmless_only_at_dynares_default_or_tighter():
     """decision_rules/first_order/walsh: cycle reduction at dr_cycle_reduction_tol=200 differs from QZ (Dynare's stored rules are loose).
-    stoch_simul runs the reductions themselves (tests/test_reduction.py); the statements that still solve with QZ refuse looser values."""
+    stoch_simul runs the reductions themselves (tests/test_reduction.py); estimation and osr do too; calib_smoother still solves with QZ and refuses looser values."""
     ok = {"dr_cycle_reduction": "true", "dr_cycle_reduction_tol": "1e-7", "dr_cycle_reduction_maxiter": 300,
           "dr_logarithmic_reduction": "true", "dr_logarithmic_reduction_tol": "1e-12"}
     assert not P.refused_options("estimation", ok)
     for k, v in {"dr_cycle_reduction_tol": "1e-6", "dr_cycle_reduction_maxiter": 50, "dr_logarithmic_reduction_tol": "1e-8"}.items():
-        assert [x[0] for x in P.refused_options("estimation", {k: v})] == [k]
+        assert [x[0] for x in P.refused_options("calib_smoother", {k: v})] == [k]
         assert not P.refused_options("stoch_simul", {k: v})
+        assert not P.refused_options("estimation", {k: v})
     assert not P.refused_options("estimation", {"lyapunov_db": "true"})
     assert not P.refused_options("estimation", {"lyapunov_srs": "true"})
     assert not P.refused_options("estimation", {"lyapunov_fp": "true"})      # honoured since pass rf5 (persistent warm start)

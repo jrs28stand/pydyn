@@ -374,77 +374,11 @@ def _rcond(a):
 
 
 def compute_Pinf_Pstar(mf, T, R, Q, qz_criterium=1 + 1e-6):
-    """Initial covariances of the diffuse filter (port of Dynare's ``compute_Pinf_Pstar``).
-
-    ``mf``: indices of the observed variables in the state vector. Returns ``(Pstar, Pinf)``.  In Octave mode the m-file's
-    own operations (:func:`pydyn.kalman.compute_Pinf_Pstar_octave`).
-    """
-    from . import reflapack as _rl
-    if _rl.exact():
-        from .kalman import compute_Pinf_Pstar_octave
-        return compute_Pinf_Pstar_octave(mf, T, R, Q, qz_criterium)
-    n_all = T.shape[0]
-    if not np.any(Q):
-        return np.zeros_like(T), np.zeros_like(T)
-    colmax = np.max(np.abs(T), axis=0)
-    indx = np.where(colmax >= 1e-10)[0]
-    indx0 = np.where(colmax < 1e-10)[0]
-    np0 = len(indx0)
-    T0, R0 = T[np.ix_(indx0, indx)], R[indx0]
-    Tr, Rr = T[np.ix_(indx, indx)], R[indx]
-    n = Tr.shape[0]
-    thr = 2 - qz_criterium
-    ST, QT, nk = linalg.schur(Tr, output="real", sort=lambda re, im: np.hypot(re, im) > thr)
-    R1 = QT.T @ Rr
-    B = R1 @ Q @ R1.T
-    Pstar = np.zeros((n, n))
-    if n > nk:
-        Pstar[nk:, nk:] = linalg.solve_discrete_lyapunov(ST[nk:, nk:], B[nk:, nk:])
-        Pstar = (Pstar + Pstar.T) / 2
-    if np0:
-        Pstar = linalg.block_diag(np.zeros((np0, np0)), Pstar)
-        ST = np.hstack([np.zeros((np0 + n, np0)), np.vstack([T0 @ QT, ST])])
-        R1 = np.vstack([R0, R1])
-        STinf = ST[np0:np0 + nk, np0:np0 + nk]
-        iSTinf = np.linalg.inv(STinf) if nk else np.zeros((0, 0))
-        ST0 = ST.copy()
-        ST0[:, :np0 + nk] = 0
-        ST00 = ST[:np0, np0:np0 + nk]
-        ST0[:np0, np0 + nk:] = ST[:np0, np0 + nk:] - ST00 @ (iSTinf @ ST[np0:np0 + nk, np0 + nk:])
-        R10 = R1.copy()
-        R10[:np0] = R1[:np0] - ST00 @ (iSTinf @ R1[np0:np0 + nk])
-        ST0[np0:np0 + nk] = 0
-        R10[np0:np0 + nk] = 0
-        Pstar = ST0 @ Pstar @ ST0.T + R10 @ Q @ R10.T
-    Pinf = np.zeros((n, n))
-    Pinf[:nk, :nk] = np.eye(nk)
-    perm = np.concatenate([indx0, indx])
-    if np0:
-        STinf0 = ST00 @ (np.eye(nk) - iSTinf @ (STinf - np.eye(nk)))
-        Pinf = linalg.block_diag(np.zeros((np0, np0)), Pinf)
-        QT = linalg.block_diag(np.eye(np0), QT)
-        QTinf = QT.copy()
-        QTinf[:np0, np0:np0 + nk] = STinf0
-        tmp = np.empty_like(QTinf)
-        tmp[perm] = QTinf
-        QTinf = tmp
-        STinf1 = np.hstack([np.zeros((np0 + n, np0)),
-                            np.vstack([STinf0, np.eye(nk), np.zeros((n - nk, nk))]),
-                            np.zeros((np0 + n, n - nk))])
-        mask = np.isin(perm, mf)                 # Dynare's indexing, kept as is
-        for k in range(nk):
-            if np.linalg.norm(QTinf[mask] @ ST[perm, k + np0]) < 1e-8:
-                Pinf[k + np0, k + np0] = 0
-        Pinf = STinf1 @ Pinf @ STinf1.T
-        tmp = np.empty_like(QT)
-        tmp[perm] = QT
-        QT = tmp
-    else:
-        for k in range(nk):
-            if np.linalg.norm(QT[np.asarray(mf)] @ ST[:, k]) < 1e-8:
-                Pinf[k, k] = 0
-    assert QT.shape[0] == n_all
-    return QT @ Pstar @ QT.T, QT @ Pinf @ QT.T
+    """Initial covariances of the diffuse filter: ``compute_Pinf_Pstar.m`` (:func:`pydyn.kalman.compute_Pinf_Pstar`, which uses
+    Dynare's own Schur back-substitution for ``Pstar``, and in Octave mode the m-file's operations).  ``mf``: indices of the
+    observed variables in the state vector. Returns ``(Pstar, Pinf)``."""
+    from .kalman import compute_Pinf_Pstar as _cpp
+    return _cpp(mf, T, R, Q, qz_criterium)
 
 
 def _flag(v):
@@ -453,16 +387,6 @@ def _flag(v):
     if isinstance(v, str):
         return v.strip().lower() in ("true", "1")
     return bool(v)
-
-
-def _stationary_variance(T, R, Q, qz_criterium):
-    RQR = R @ Q @ R.T
-    eig = np.abs(np.linalg.eigvals(T))
-    if np.any(eig > min(qz_criterium, 2 - qz_criterium)):
-        raise SmootherError("the model has a unit root: the stationary initialisation (lik_init=1) "
-                            "is not available, use diffuse_filter=True")
-    P = linalg.solve_discrete_lyapunov(T, RQR)
-    return (P + P.T) / 2
 
 
 # --------------------------------------------------------------------------------- multivariate smoother
@@ -1180,7 +1104,7 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
 
     Options are Dynare's and default to those of the ``estimation`` / ``calib_smoother``
     statements of the ``.mod`` file, in file order; keyword arguments take precedence:
-    ``datafile, first_obs, nobs, prefilter, loglinear, logdata, diffuse_filter, lik_init (1, 2 or 3),
+    ``datafile, first_obs, nobs, prefilter, loglinear, logdata, diffuse_filter, lik_init (1 to 5),
     Harvey_scale_factor, kalman_algo (0-4), filtered_vars, filter_step_ahead, filter_covariance,
     smoothed_state_uncertainty, kalman_tol, diffuse_kalman_tol, varobs``. ``presample`` is
     accepted and has no effect on the smoother (as in Dynare).
@@ -1325,22 +1249,26 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
     if lik_init == 1:
         qz = 1 - 1e-6 if qz is None else qz
         kalman_algo = 2 if kalman_algo == 2 else 1
-        from . import reflapack as _rl
-        if opts["lyapunov_fp"] or opts["lyapunov_db"] or opts["lyapunov_srs"] or _rl.exact():
-            # DsgeSmoother.m: lyapunov_solver.m (fixed point with the persistent warm start of the run, doubling, square-root
-            # solver, else the Schur method; Octave's operations in Octave mode)
-            from .kalman import lyapunov_solver, LyapunovError
-            lo = {"lyapunov_fp": _flag(opts["lyapunov_fp"]), "lyapunov_db": _flag(opts["lyapunov_db"]),
-                  "lyapunov_srs": _flag(opts["lyapunov_srs"]), "lyapunov_fixed_point_tol": float(opts["lyapunov_fixed_point_tol"]),
-                  "lyapunov_doubling_tol": float(opts["lyapunov_doubling_tol"]), "qz_criterium": qz,
-                  "lyapunov_complex_threshold": float(opts["lyapunov_complex_threshold"])}
-            try:
-                Pstar = lyapunov_solver(model, G, Hs, Q, lo)
-            except LyapunovError as exc:
-                raise SmootherError(str(exc)) from None
-            Pinf = None
-        else:
-            Pstar, Pinf = _stationary_variance(G, Hs, Q, qz), None
+        # DsgeSmoother.m: lyapunov_solver.m (fixed point with the persistent warm start of the run, doubling, square-root
+        # solver, else lyapunov_symm.m's Schur method, which projects unit roots out and does not raise; Octave's operations
+        # in Octave mode)
+        from .kalman import lyapunov_solver, LyapunovError
+        lo = {"lyapunov_fp": _flag(opts["lyapunov_fp"]), "lyapunov_db": _flag(opts["lyapunov_db"]),
+              "lyapunov_srs": _flag(opts["lyapunov_srs"]), "lyapunov_fixed_point_tol": float(opts["lyapunov_fixed_point_tol"]),
+              "lyapunov_doubling_tol": float(opts["lyapunov_doubling_tol"]), "qz_criterium": qz,
+              "lyapunov_complex_threshold": float(opts["lyapunov_complex_threshold"])}
+        try:
+            Pstar = lyapunov_solver(model, G, Hs, Q, lo)
+        except LyapunovError as exc:
+            raise SmootherError(str(exc)) from None
+        except np.linalg.LinAlgError:
+            # lyapunov_symm.m projects out the roots of modulus above 2 - qz_criterium only; with qz_criterium = 1 - 1e-6 (the
+            # default) a unit root stays in and Octave's \ of the singular system returns Inf/NaN with a warning (the likelihood is
+            # then not finite); numpy's solve raises instead
+            raise SmootherError("the model has a unit root and qz_criterium=%g does not project it out of lyapunov_symm's "
+                                "stationary solve (Dynare solves a singular system there): use diffuse_filter=True or "
+                                "qz_criterium=1+1e-6" % qz) from None
+        Pinf = None
     elif lik_init == 2:                               # Dynare's "old" diffuse filter: a large variance
         kalman_algo = 2 if kalman_algo == 2 else 1
         Pstar, Pinf = float(opts["Harvey_scale_factor"]) * np.eye(n), None
@@ -1360,9 +1288,29 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
             Pstar[np.ix_(ov, ov)], Pinf[np.ix_(ov, ov)] = Pstar_dr, Pinf_dr
         else:
             Pstar, Pinf = compute_Pinf_Pstar(mf, G, Hs, Q, qz)
+    elif lik_init == 4:                               # DsgeSmoother.m: the Riccati equation's solution (kalman_steady_state MEX)
+        from .kalman import kalman_steady_state, KalmanSteadyStateError
+        kalman_algo = 2 if kalman_algo == 2 else 1
+        try:
+            Pstar = kalman_steady_state(G, Hs @ Q @ Hs.T, mf, Hme)
+        except KalmanSteadyStateError as exc:
+            raise SmootherError(str(exc)) from None
+        Pinf = None
+    elif lik_init == 5:                               # DsgeSmoother.m: the old diffuse filter on the unit-root states only
+        from .kalman import unit_root_initial_covariance, lyapunov_solver, LyapunovError
+        kalman_algo = 2 if kalman_algo == 2 else 1
+        lo = {"lyapunov_fp": _flag(opts["lyapunov_fp"]), "lyapunov_db": _flag(opts["lyapunov_db"]),
+              "lyapunov_srs": _flag(opts["lyapunov_srs"]), "lyapunov_fixed_point_tol": float(opts["lyapunov_fixed_point_tol"]),
+              "lyapunov_doubling_tol": float(opts["lyapunov_doubling_tol"]),
+              "qz_criterium": 1 + 1e-6 if qz is None else qz, "lyapunov_complex_threshold": float(opts["lyapunov_complex_threshold"])}
+        try:
+            Pstar = unit_root_initial_covariance(G, Hs, Q, float(opts["Harvey_scale_factor"]),
+                                                 lambda Tt, Rt, Qt: lyapunov_solver(model, Tt, Rt, Qt, lo), smoother=True)
+        except LyapunovError as exc:
+            raise SmootherError(str(exc)) from None
+        Pinf = None
     else:
-        raise NotImplementedError(f"lik_init={lik_init}: only 1 (stationary), 2 (large variance) and 3 (diffuse) "
-                                  "are implemented")
+        raise SmootherError("DsgeSmoother:: Unknown initialization approach for the Kalman filter!")
     compat = bool(opts["replicate_dynare_bugs"])
     a_init = _initial_state(model, names, sol.state_var, ys, params, loglinear)
     a_pred = a_zero = None

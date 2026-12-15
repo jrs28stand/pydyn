@@ -381,11 +381,14 @@ def sylvester3a(x0, a, b, c, dd):
 
 
 # ---------------------------------------------------------------------------------------------------- get_perturbation_params_derivs
-def perturbation_params_derivs(model, ys, params, ghx, ghu, Sigma_e, Correlation_matrix, indpmodel, indpstderr, indpcorr):
+def perturbation_params_derivs(model, ys, params, ghx, ghu, Sigma_e, Correlation_matrix, indpmodel, indpstderr, indpcorr,
+                               numerical=False):
     """``get_perturbation_params_derivs.m`` at order 1, ``analytic_derivation_mode = 0``, without ``d2flag``.  ``indp*`` are
     0-based (``indpcorr`` pairs); ``ghx``/``ghu`` Dynare's ``dr.ghx``/``dr.ghu`` (decision-rule order).  Returns a dict with
     ``dYss`` [endo x modparam] (DR order), ``dghx`` [endo x nspred x totparam], ``dghu``, ``dOm`` [endo x endo x totparam],
-    ``dSigma_e``, Octave's page layout."""
+    ``dSigma_e``, Octave's page layout.  ``numerical=True`` is ``analytic_derivation_mode = -2``: ``dYss`` and ``dg1`` are
+    two-sided finite differences of the steady state and of the dynamic Jacobian (``fjaco``, the steady-state file's parameter
+    changes included), the rest follows as in mode 0."""
     from scipy import sparse as _sp
     from .perturbation import dr_ordering
     F = _fns(model)
@@ -463,6 +466,11 @@ def perturbation_params_derivs(model, ys, params, ghx, ghu, Sigma_e, Correlation
             dg1[r_, i_, p_] = s
     dg1 = g1p + dg1
     dg1 = dg1[:, :, indpmodel]
+    if numerical:
+        from .params_derivs import numerical_dys_dJ
+        dys_n, dJ = numerical_dys_dJ(model, indpmodel, params, x)
+        dys = dys_n
+        dg1 = np.stack([_legacy_g1(dJ[jj], flat, n, nexo) for jj in range(modparam_nbr)], axis=2)
     # analytic_derivation_mode 0
     A = np.zeros((n, n))
     cur = kcurr != 0
@@ -530,7 +538,7 @@ def _legacy_g1(J, flat, n, nexo):
 
 
 # ---------------------------------------------------------------------------------------------------- compute_analytic_derivation_info
-def derivative_info(est, theta, ys, params, ghx, ghu, T, Pstar, Q, H):
+def derivative_info(est, theta, ys, params, ghx, ghu, T, Pstar, Q, H, numerical=False):
     """``compute_analytic_derivation_info`` of dsge_likelihood.m (first derivatives): ``DT``, ``DYss``, ``DOm``, ``DH``, ``DP``
     in Octave's layout (``(mm, mm, k)``, ``DYss`` ``(mm, k)``, ``DH`` ``(pp, pp, k)``).  ``T``: the Kalman transition matrix,
     ``Pstar``: the initial covariance of the filter (lik_init 1), ``Q``/``H``: M_.Sigma_e and M_.H."""
@@ -549,7 +557,7 @@ def derivative_info(est, theta, ys, params, ghx, ghu, T, Pstar, Q, H):
     o_ = nvx + nvn
     for i, (_, (k1, k2), _) in enumerate(g["cx"]):
         C[k1, k2] = C[k2, k1] = theta[o_ + i]
-    D = perturbation_params_derivs(m, ys, params, ghx, ghu, np.asarray(Q, float), C, indparam, indexo, indpcorr)
+    D = perturbation_params_derivs(m, ys, params, ghx, ghu, np.asarray(Q, float), C, indparam, indexo, indpcorr, numerical=numerical)
     order_var, _, cnt = dr_ordering(m.lead_lag_incidence)
     n = m.n_endo
     inv = np.empty(n, int)

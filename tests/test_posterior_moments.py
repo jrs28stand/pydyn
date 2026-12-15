@@ -440,3 +440,23 @@ def test_cvd_me_nodecomposition(load, replicate):
             assert r.variance_decomposition is None and r.conditional_variance_decomposition_me is not None
     finally:
         m._replicate_dynare_bugs = False
+
+
+def test_plain_api_prior_draws_are_dprior_draw(load, monkeypatch):
+    """prior_draws / prior_moments_distribution without params draw with @dprior/draw.m (prior_sampler.draw), the draws of
+    pydyn.dynare(): with Dynare's stream the first draw is the one prior_sampler.draw makes from that stream (it was a quantile
+    inversion with numpy's generator)."""
+    from pydyn import prior_sampler as ps
+    from pydyn.octave_rng import OctaveRandom
+    est = load("nk", 1)
+    lb, ub = est.prior.bounds(0.0)
+    seen = []
+    real = ps.draw
+    monkeypatch.setattr(ps, "draw", lambda *a, **k: (seen.append(1), real(*a, **k))[1])
+    ps.replay.seed(11)
+    x = pm._prior_draw(est.prior, OctaveRandom(0))
+    ps.replay.seed(11)
+    y = real(est.prior, lb, ub, OctaveRandom(0))
+    assert seen and np.array_equal(x, y)
+    xs, share = pm.prior_draws(est, 5, OctaveRandom(3))
+    assert xs.shape == (5, 12) and len(seen) >= 6

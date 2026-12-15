@@ -172,3 +172,40 @@ def test_prior_derivative_matches_differences():
 def test_dynares_refusals(workdir, opts, message):
     with pytest.raises(estimation.EstimationError, match=message):
         make(workdir, "ad_fs2000", **opts)
+
+
+# ---------------------------------------------------------------------------------- analytic_derivation_mode = -2 (hessian_sparse)
+REF2 = DATA / "octave_reference_mode2.npz"
+
+
+def test_mode_minus_2_hessian_is_dynares_hessian_sparse_path(workdir):
+    """fs2000 whose steady_state_model assigns a parameter (delp = del): dynare_estimation_init re-sets
+    analytic_derivation_mode = -2 and Dynare differentiates the steady state and the dynamic Jacobian numerically, the second
+    derivatives by identification.hessian_sparse (tests/data/ad/octave_reference_mode2.npz: dsge_likelihood with
+    analytic_Hessian='full' at the prior mean).  It was the numerical derivative of the analytic score, with a warning."""
+    from pydyn import analytic_hessian as ah
+    ref = np.load(REF2)
+    est = make(workdir, "ad_numderiv")
+    assert ad._numerical_mode(est)
+    H = ah.full_hessian(est, ref["x"])
+    np.testing.assert_allclose(H, ref["H"], rtol=1e-10, atol=1e-10 * np.max(np.abs(ref["H"])))
+    fval, code, _, grad, _ = est.objective_score(ref["x"])
+    assert abs(fval - ref["F"]) <= 1e-9 and np.max(np.abs(grad - ref["G"])) <= 1e-7 * np.max(np.abs(ref["G"]))
+    if reflapack.available():
+        with reflapack.octave_exact():
+            est = make(workdir, "ad_numderiv")
+            np.testing.assert_array_equal(ah.full_hessian(est, ref["x"]), ref["H"])
+
+
+def test_hessian_sparse_returns_the_lower_triangle_of_the_second_derivatives():
+    from pydyn import analytic_hessian as ah
+    x = np.array([0.7, 1.3, -0.4])
+    f = lambda v: np.array([v[0] * v[1] * v[2], v[0] ** 2 + 3 * v[2] ** 2])
+    H = ah.hessian_sparse(f, x, (1e-2, 1.0))
+    n = 3
+    ref = {(0, 1): x[2], (0, 2): x[1], (1, 2): x[0]}
+    for i in range(n):
+        for j in range(i + 1):
+            exact = [ref.get((j, i), 0.0) if i != j else 0.0, (2.0 if i == j == 0 else 6.0 if i == j == 2 else 0.0)]
+            np.testing.assert_allclose(H[:, i * n + j], exact, atol=1e-5)
+    assert not np.any(H[:, [0 * n + 1, 0 * n + 2, 1 * n + 2]])          # the upper triangle is not filled

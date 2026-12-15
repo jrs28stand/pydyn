@@ -506,3 +506,58 @@ def test_controlled_paths(tmp_path):
     assert res.homotopy_linearization and res.status
     np.testing.assert_allclose(res.endo, r["endo"], rtol=1e-10, atol=1e-11)
     np.testing.assert_allclose(res.exo, r["exo"], rtol=1e-12, atol=1e-14)
+
+
+@pytest.mark.parametrize("algo", [0, 1, 2, 3, 6, 7, 8, 9, 12, 13, 14])
+def test_period_by_period_runs_dynare_solve_for_each_ported_solve_algo(tmp_path, algo, monkeypatch):
+    """Purely backward model (Solow): every solve_algo that dynare_solve implements is dispatched to
+    pydyn's port of it (it used to be silently replaced by Newton and scipy's hybrid method) and finds
+    the reference path (solve_algo=4: the Dynare reference)."""
+    import importlib
+    pf = importlib.import_module("pydyn.perfect_foresight")
+    seen = []
+    real = pf.dynare_solve
+    monkeypatch.setattr(pf, "dynare_solve", lambda *a, **k: (seen.append(a[5]), real(*a, **k))[1])
+    m, res, r = _solve_ref(tmp_path, "pf_solow", solve_algo=algo)
+    assert res.status and set(seen) <= {algo} and (seen or algo in (12, 14))
+    np.testing.assert_allclose(res.endo, r["endo"], rtol=1e-6, atol=1e-8)
+
+
+@pytest.mark.parametrize("algo,msg", [(5, "must be one of"),
+                                      (10, "not available"), (11, "not available")])
+def test_period_by_period_refuses_what_dynare_solve_cannot_run(tmp_path, algo, msg):
+    """solve_algo=5 gives Dynare's own error; 10 and 11 are refused; nothing falls back to scipy."""
+    (tmp_path / "pf_solow").mkdir(exist_ok=True)
+    m = build(tmp_path, "pf_solow")
+    with pytest.raises((ValueError, NotImplementedError), match=msg):
+        solve(m, solve_algo=algo)
+
+
+def test_expectation_errors_honour_the_iterative_solver_options(tmp_path, monkeypatch):
+    """stack_solve_algo=2 (GMRES) and its tuning options (preconditioner, iter_tol, iter_maxit, gmres_restart) are honoured by
+    perfect_foresight_with_expectation_errors_solver, which runs the same pydyn.iter_solve.lin_solve as perfect_foresight_solver (the
+    option policy used to call them harmless and drop them): the options reach every linear solve, and the path is the direct one."""
+    from pydyn import option_policy as op
+    spec = op.SPECS["perfect_foresight_with_expectation_errors_solver"]
+    for k in ("simul.preconditioner", "simul.iter_tol", "simul.iter_maxit", "simul.gmres_restart", "simul.block_diagonal_lu_nlu"):
+        assert k in spec["honoured"] and k not in spec["harmless"]
+    m, r = build(tmp_path, "pf_pfwee"), ref("pf_pfwee")
+    seen = []
+    real = pydyn.iter_solve.lin_solve
+    monkeypatch.setattr(pydyn.iter_solve, "lin_solve",
+                        lambda A, b, o, *a, **k: (seen.append((o["stack_solve_algo"], o["simul.preconditioner"], o["simul.iter_maxit"])),
+                                                  real(A, b, o, *a, **k))[1])
+    res = solve(m, stack_solve_algo=2, preconditioner="incomplete_lu", iter_maxit=300, tolf=1e-8)
+    assert seen and set(seen) == {(2, "incomplete_lu", 300)}
+    check(res, r, rtol=1e-6, atol=1e-7)
+
+
+def test_block_model_with_a_complex_value_is_refused(tmp_path):
+    """model(block): an evaluate block computes e^0.5 at e = -1. Dynare goes on with complex numbers; pydyn used to re-solve the whole
+    model with its stacked Newton method (warned); it now stops (Jacob, 15 Dec)."""
+    mod = ("var y c;\nvarexo e;\nmodel(block);\nc = e^0.5;\ny = c + 0.5*y(-1);\nend;\ninitval;\ne = 1; c = 1; y = 2;\nend;\nsteady;\n"
+           "shocks;\nvar e;\nperiods 3;\nvalues -1;\nend;\nperfect_foresight_setup(periods=10);\nperfect_foresight_solver;\n")
+    f = tmp_path / "cb.mod"
+    f.write_text(mod)
+    with pytest.raises(pydyn.results.ResultsError, match="complex number.*Refused"):
+        pydyn.dynare(str(f))

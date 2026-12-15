@@ -538,7 +538,10 @@ def _solve_full(fm, f0, fp, fu, qz_criterium=QZ_CRITERIUM):
     return G, H, eig
 
 
-def first_order(model, ys=None, params=None, qz_criterium=None, loglinear=None, reduction=None) -> FirstOrderSolution:
+_UNSET = object()
+
+
+def first_order(model, ys=None, params=None, qz_criterium=None, loglinear=None, reduction=_UNSET) -> FirstOrderSolution:
     """First-order solution. ``qz_criterium`` defaults to the value set in the .mod file
     (``stoch_simul``/``check``/``estimation``), else Dynare's 1 + 1e-6.
 
@@ -548,10 +551,16 @@ def first_order(model, ys=None, params=None, qz_criterium=None, loglinear=None, 
     lags of exogenous variables, which Dynare keeps in levels. ``steady_state`` keeps the levels.
 
     ``reduction`` (dict ``kind`` = ``"cycle"``/``"logarithmic"``, ``tol``, ``maxiter``; see :func:`solve_linear_re`) solves with
-    Dynare's cycle/logarithmic reduction instead of QZ; ``eigenvalues`` is then ``None``.
+    Dynare's cycle/logarithmic reduction instead of QZ; ``eigenvalues`` is then ``None``.  Left out, it is the reduction the
+    statement being run asks for (``model._reduction_default``, set by :func:`pydyn.dynare` for ``estimation`` and ``osr`` from
+    ``options_.dr_cycle_reduction`` / ``dr_logarithmic_reduction``, as ``dyn_first_order_solver.m`` reads them) or QZ; an explicit
+    ``None`` is QZ.  ``discretionary_policy`` ignores it (``discretionary_policy_1.m`` replaces the solver).
     """
     from . import options as _opt
     from .steady import steady_state
+
+    if reduction is _UNSET:
+        reduction = getattr(model, "_reduction_default", None)
 
     if loglinear is None:
         loglinear = bool(_opt.stoch_options(model).get("loglinear", False))

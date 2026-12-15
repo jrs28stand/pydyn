@@ -12,10 +12,14 @@
 
 In each period ``t`` of the sample the model is solved as a perfect-foresight problem over ``ep.periods`` periods ahead,
 starting from the previous period's solution, with the realised shock in the first period and the exogenous variables at their
-steady state afterwards; the first period of that solution is the outcome of period ``t`` (Fair and Taylor, 1983).  The
-stacked problems are solved with pydyn's perfect-foresight solver (:class:`pydyn.perfect_foresight._Sim`: Newton's method with a
-sparse LU factorisation; with ``lmmcp`` the LMMCP solver).  Dynare solves them with ``dynare_solve`` and ``options_.ep.solve_algo``
-(trust region by default); the solutions agree up to the tolerance ``options_.dynatol.f`` of the residuals, not iterate by iterate.
+steady state afterwards; the first period of that solution is the outcome of period ``t`` (Fair and Taylor, 1983).  Which solver
+runs the stacked problem follows ``options_.ep`` as Dynare's does: with ``ep.stack_solve_algo = 7`` and ``ep.solve_algo = 9`` (Dynare's
+defaults; the model has both leads and lags, no ``lmmcp``/bytecode/linear option) it is ``trust_region.m`` on the whole stacked system
+(:func:`trust_region` below, the port of ``dynare_solve`` with ``solve_algo = 9``, sparse Jacobian, tolerances ``dynatol.f`` /
+``dynatol.x``, ``simul.maxit``); ``ep.stack_solve_algo = 0`` and the other cases above (bytecode, ``lmmcp``, linear approximation, a model
+without both leads and lags) go through pydyn's perfect-foresight solver (:class:`pydyn.perfect_foresight._Sim`: Newton's method with a
+sparse LU factorisation, or the LMMCP solver with ``lmmcp``); other combinations of ``ep.stack_solve_algo`` and ``ep.solve_algo`` are
+refused.
 
 The stochastic extended path (``order > 0``: integration over the future shocks with a tree of histories) is not implemented.
 """

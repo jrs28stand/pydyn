@@ -4807,23 +4807,53 @@ def _root(F, x0):
 
 @bi("fsolve")
 def _fsolve(I, a, nout):
+    """``[x, fval, info, output, fjac] = fsolve (fcn, x0, options)`` of Octave 8.4: :func:`pydyn.fsolve.fsolve`, the port of its
+    ``fsolve.m`` (trust-region dogleg with ``__fdjac__`` finite differences, ``Jacobian='on'`` with the user's second output,
+    ``TolX``, ``TolFun``, ``MaxIter``, ``MaxFunEvals``, ``FinDiffType``, ``TypicalX``, ``AutoScaling``, ``FunValCheck``), so the
+    iterates, ``info`` and the counts are Octave's.  Refused, not approximated: non-square systems (Octave's Gauss-Newton on a
+    rectangular Jacobian), ``Updating``/``ComplexEqn`` on, ``OutputFcn``, options the port does not know (the MATLAB names
+    ``FunctionTolerance`` etc. are not options of Octave 8.4's fsolve either), a complex or undefined value of the function."""
+    from .fsolve import fsolve, fsolve_kwargs, FsolveOptionError
     _nargs(a, 2, 3, "fsolve")
     opts = _options(a[2] if len(a) > 2 else None)
+    try:
+        kw = fsolve_kwargs(opts, dict(max_iter=400, max_fun_evals=None, tol_fun=1e-6, tol_x=1e-6, jacobian=False), "fsolve")
+    except FsolveOptionError as exc:
+        raise Unsupported(str(exc)) from None
     x0 = farr(a[1])
-    F = _vector_fun(I, a[0], x0.shape)
-    try:
-        f0 = F(x0.ravel(order="F"))
-    except _SolverNaN:
-        raise MatlabError("fsolve: the objective function returns undefined values at the initial point") from None
-    if f0.size != x0.size:
-        raise Unsupported("fsolve for a non-square system")
-    tolfun = _opt_num(opts, "TolFun", "FunctionTolerance") or 1e-6
-    try:
-        x, f = _root(F, x0.ravel(order="F"))
-        flag = 1 if float(f @ f) <= math.sqrt(tolfun) else -2
-    except _SolverNaN:
-        x, f, flag = x0.ravel(order="F"), f0, -2
-    out = [ret(x.reshape(x0.shape, order="F")), ret(f.reshape(-1, 1)), _F(flag), Struct()]
+    shape = x0.shape
+    f = _callable(I, a[0])
+    ref = {}
+
+    def fcn(v, jac):
+        xv = ret(np.asarray(v, float).reshape(shape, order="F"))
+        try:
+            if jac:
+                if I is None or not isinstance(a[0], Handle):
+                    raise Unsupported("fsolve with Jacobian='on' needs the interpreter (a function returning [f, J])")
+                r = I.call_handle(a[0], [xv], 2)
+                ref["fshape"] = farr(r[0]).shape
+                return farr(r[0]).ravel(order="F"), farr(r[1])
+            out = farr(f(xv))
+        except FloatingPointError:
+            raise Unsupported("fsolve: the function returned a complex or undefined value") from None
+        except Unsupported as exc:
+            if exc.kind == "complex":
+                raise Unsupported("fsolve: the function returned a complex value (ComplexEqn is not supported)") from None
+            raise
+        ref.setdefault("fshape", out.shape)
+        if out.size != x0.size:
+            raise Unsupported("fsolve for a non-square system (Octave solves it by Gauss-Newton on a rectangular Jacobian; "
+                              "not ported)")
+        return out.ravel(order="F")
+    x, fval, info, fjac, output = fsolve(fcn, x0.ravel(order="F"), **kw)
+    out_s = Struct()
+    out_s["iterations"] = _F(output["iterations"])
+    out_s["successful"] = _F(output["successful"])
+    out_s["funcCount"] = _F(output["funcCount"])
+    fj = np.zeros((0, 0)) if fjac is None else np.asarray(fjac, float)
+    out = [ret(np.asarray(x, float).reshape(shape, order="F")), ret(np.asarray(fval, float).reshape(ref["fshape"], order="F")),
+           _F(info), out_s, ret(fj)]
     return out[:max(nout, 1)] if nout > 1 else out[0]
 
 

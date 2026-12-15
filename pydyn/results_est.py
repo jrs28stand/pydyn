@@ -464,6 +464,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self._init_filter_options()
         self.pull()
         self._estimation_order(st, "estimation")
+        self._set_reduction_default("estimation")
         m = self.model
         mh_replic = int(np.max(np.atleast_1d(self.opt("mh_replic", 0) or 0)))
         h_fc = int(self.opt("forecast", 0) or 0)
@@ -1923,6 +1924,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         m._exec_statement(st)
         self._refresh_options(st)
         self.pull()
+        self._set_reduction_default("osr")
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")

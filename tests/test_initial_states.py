@@ -189,7 +189,12 @@ def test_models_without_the_option_are_bit_identical_to_before_the_port(monkeypa
     got = gate.compute_both()
     assert set(got) == set(k for k in ref.files)
     for k in ref.files:
-        assert np.array_equal(got[k], ref[k]), k
+        if k in ("numpy_smoothed", "numpy_init_state", "numpy_v0"):
+            # the numpy path's smoother starts from lyapunov_symm.m's Pstar since the methods-audit fix (#5: scipy's
+            # solve_discrete_lyapunov before), which moves the smoothed values in the 14th digit; Octave mode is unchanged
+            np.testing.assert_allclose(got[k], ref[k], rtol=1e-11, atol=1e-12, err_msg=k)
+        else:
+            assert np.array_equal(got[k], ref[k]), k
 
 
 def test_dynare_bug_slice_init_state_missing_ys0_is_registered_and_replicated():

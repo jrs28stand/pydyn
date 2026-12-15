@@ -247,14 +247,21 @@ def _sparse_dot(A, v):
         return np.where(A != 0.0, A * v[None, :], 0.0).sum(axis=1)
 
 
+def _check_algo(algo):
+    from .steady import check_dynare_solve_algo
+    try:
+        check_dynare_solve_algo(algo, "backward model")
+    except (ValueError, NotImplementedError) as exc:
+        raise BackwardError(str(exc)) from None
+
+
 def static_simulate(model, exo, params, o, rng=None):
     """``backward_model.simul_static_model``: in each period the static model is solved from zeros with dynare_solve;
     a period that fails is NaN.  Returns ``(endo n x T, failed periods)``."""
     from .steady import dynare_solve
     n, T = model.n_endo, exo.shape[0]
     algo = _dynare_solve_options(model, o)
-    if algo not in _pf.PORTED_SOLVE_ALGOS:
-        raise BackwardError(f"solve_algo={algo} is not available in pydyn's port of dynare_solve")
+    _check_algo(algo)
     endo = np.full((n, T), np.nan)
     failed = []
     for t in range(T):
@@ -296,8 +303,7 @@ def invert(model, constraints, cnames, exo, ex_names, free, y_init, params, ss, 
         Y[y_ctrl[i], off:] = constraints[:, i]
     X = np.array(exo, float)
     algo = 4 if static else _dynare_solve_options(model, o)
-    if algo not in _pf.PORTED_SOLVE_ALGOS:
-        raise BackwardError(f"solve_algo={algo} is not available in pydyn's port of dynare_solve")
+    _check_algo(algo)
     for t in range(T):
         ity = t + off
         ycur = Y[y_ctrl, ity]

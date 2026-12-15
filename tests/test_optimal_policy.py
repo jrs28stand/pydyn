@@ -299,15 +299,15 @@ def test_osr_csminwel_stops_near_dynare(case, rel, tmp_path):
     assert res.objective_function == pytest.approx(r["osr_f"], rel=rel)
 
 
-@pytest.mark.parametrize("algo", [1, 3, 7, 8, 9])
+@pytest.mark.parametrize("algo", [1, 2, 3, 7, 8, 9, 101])
 def test_osr_other_optimisers(algo, tmp_path):
-    """opt_algo 1 (fmincon), 3 (fminunc), 7 (fminsearch), 8 (simplex) and 9 (CMA-ES) are ports: on the corr problem each ends at
+    """opt_algo 1 (fmincon), 2 (simulated annealing), 3 (fminunc), 7 (fminsearch), 8 (simplex), 9 (CMA-ES) and 101 (solvopt) are ports: on the corr problem each ends at
     the loss csminwel finds, to 1e-4 relative (the loss is flat there), without a stand-in warning."""
     r = ref("pol_osr_corr")
     m = load(tmp_path, "pol_osr_corr")
     with warnings.catch_warnings(record=True) as w:
         warnings.simplefilter("always")
-        res = op.osr(m, opt_algo=algo, bounds=np.array([[-50.0, 50.0]] * 4) if algo == 9 else None)
+        res = op.osr(m, opt_algo=algo, bounds=np.array([[-50.0, 50.0]] * 4) if algo in (2, 9) else None)
     assert not any("not a port" in str(x.message) for x in w)
     assert res.objective_function <= res.initial_objective
     assert res.objective_function == pytest.approx(r["osr_f"], rel=1e-4)
@@ -315,8 +315,8 @@ def test_osr_other_optimisers(algo, tmp_path):
 
 def test_osr_refusals(tmp_path):
     m = load(tmp_path, "pol_osr")
-    with pytest.raises(NotImplementedError, match="opt_algo=2"):
-        op.osr(m, opt_algo=2)
+    with pytest.raises(NotImplementedError, match="opt_algo=102"):
+        op.osr(m, opt_algo=102)
     with pytest.raises(op.OSRError, match="does not support opt_algo=5"):
         op.osr(m, opt_algo=5)
     with pytest.raises(op.OSRError, match="constrained optimizer"):
@@ -355,3 +355,26 @@ def test_osr_csminwel_cliff_draws_from_the_octave_stream(tmp_path, monkeypatch):
     monkeypatch.setattr(pe, "csminwel", spy)
     op.osr(load(tmp_path, "pol_osr"), rng=OctaveRandom(0))
     np.testing.assert_array_equal(got["u"], OctaveRandom(0).rand((3, 1)).ravel())
+
+
+@pytest.mark.parametrize("algo", [0, 1, 2, 3, 6, 7, 8, 9, 12])
+def test_ramsey_steady_state_runs_dynare_solve_for_each_solve_algo(algo, tmp_path, monkeypatch):
+    """dyn_ramsey_static calls dynare_solve with options_.jacobian_flag = false: solve_algo 0 (fsolve with its own finite-difference
+    Jacobian), 1, 2, 3 (csolve with its numerical gradient), 6 and 12 are dispatched to the ports (they used to be refused), and
+    reach the steady state of the Dynare 7.2 reference (pol_nk_ramsey, solve_algo=4)."""
+    from pydyn import steady as S
+    r = ref("pol_nk_ramsey")
+    m = load(tmp_path, "pol_nk_ramsey")
+    seen = []
+    real = S.dynare_solve
+    monkeypatch.setattr(S, "dynare_solve", lambda *a, **k: (seen.append((a[5], k.get("jacobian_flag"))), real(*a, **k))[1])
+    ys, _ = op.ramsey_steady_state(m, solve_algo=algo)
+    assert seen and set(seen) == {(algo, False)}
+    np.testing.assert_allclose(ys[:len(r["ys"])], r["ys"], rtol=1e-6, atol=1e-8)
+
+
+@pytest.mark.parametrize("algo", [5, 10, 11, 13, 14])
+def test_ramsey_steady_state_refuses_what_dynare_solve_cannot_run(algo, tmp_path):
+    m = load(tmp_path, "pol_nk_ramsey")
+    with pytest.raises((op.OptimalPolicyError, NotImplementedError)):
+        op.ramsey_steady_state(m, solve_algo=algo)

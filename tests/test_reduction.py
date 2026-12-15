@@ -2,6 +2,7 @@
 """Cycle and logarithmic reduction (``dr=cycle_reduction`` / ``dr=logarithmic_reduction``): the numbers below are from Dynare 7.2's
 mex files under Octave 8.4 (``cycle_reduction.mex``, ``logarithmic_reduction.mex``) and from ``stoch_simul`` runs of the RBC model
 of tests/test_option_policy.py."""
+from pathlib import Path
 import numpy as np
 import pytest
 
@@ -140,17 +141,20 @@ def test_option_policy_for_the_reductions():
               "dr_logarithmic_reduction_tol", "dr_logarithmic_reduction_maxiter"):
         assert P.classify("stoch_simul", k) == "honoured"
     assert not P.refused_options("stoch_simul", {"dr_cycle_reduction_tol": "200", "dr_logarithmic_reduction_maxiter": 3})
-    # the other solving statements still use QZ: only at Dynare's default or tighter
-    assert P.refused_options("estimation", {"dr_cycle_reduction_tol": "200"})
-    assert not P.refused_options("estimation", {"dr_cycle_reduction_tol": "1e-9"})
+    # estimation, osr and ramsey_policy solve with them too (a statement that goes through dyn_first_order_solver.m); discretionary_policy_1.m
+    # replaces the solver, so Dynare ignores them there; the other solving statements still use QZ: only at Dynare's default or tighter
+    for st in ("estimation", "osr", "ramsey_policy"):
+        assert P.classify(st, "dr_cycle_reduction_tol") == "honoured" and not P.refused_options(st, {"dr_cycle_reduction_tol": "200"})
+    assert P.classify("discretionary_policy", "dr_cycle_reduction") == "harmless"
+    assert P.refused_options("calib_smoother", {"dr_cycle_reduction_tol": "200"})
+    assert not P.refused_options("calib_smoother", {"dr_cycle_reduction_tol": "1e-9"})
 
 
-def test_a_persisted_loose_tolerance_refuses_the_next_estimation(tmp_path):
+def test_a_persisted_loose_tolerance_no_longer_refuses_the_next_estimation(tmp_path):
+    """The statements that solve the model honour options_.dr_*_reduction* (left by an earlier stoch_simul too): nothing to refuse."""
     get = {"dr_cycle_reduction": 1.0, "dr_cycle_reduction_tol": 200.0, "dr_cycle_reduction_maxiter": 100.0}.get
-    assert "dr_cycle_reduction_tol" in P.persisted_reduction_refusal("estimation", get)
-    assert P.persisted_reduction_refusal("stoch_simul", get) is None
-    assert P.persisted_reduction_refusal("estimation", {"dr_cycle_reduction": 0.0, "dr_cycle_reduction_tol": 200.0}.get) is None
-    assert P.persisted_reduction_refusal("estimation", {"dr_cycle_reduction": 1.0, "dr_cycle_reduction_tol": 1e-7}.get) is None
+    for st in ("estimation", "osr", "ramsey_policy", "discretionary_policy", "stoch_simul"):
+        assert P.persisted_reduction_refusal(st, get) is None
 
 
 def test_dynare_bug_residual_check_of_the_mex(tmp_path):
@@ -166,3 +170,73 @@ def test_dynare_bug_residual_check_of_the_mex(tmp_path):
     with pytest.raises(BlanchardKahnError, match="does not solve the matrix equation") as e:
         solve_linear_re(fm, f0, fp, fu, lead_lag_incidence=lli, reduction=dict(red, check=True))
     assert e.value.info[0] == 403
+
+
+# ------------------------------------------------------------------------------------------ estimation, osr, ramsey_policy, discretionary_policy
+DRT = Path(__file__).resolve().parent / "data" / "dr_reduction"
+
+
+def _spy_reductions(monkeypatch):
+    import pydyn.reduction as red
+    calls = []
+    for name in ("cycle_reduction", "logarithmic_reduction"):
+        real = getattr(red, name)
+        monkeypatch.setattr(red, name, lambda *a, _r=real, _n=name, **k: (calls.append(_n), _r(*a, **k))[1])
+    return calls
+
+
+@pytest.mark.parametrize("kind,fn", [("cycle_reduction", "cycle_reduction"), ("logarithmic_reduction", "logarithmic_reduction")])
+def test_estimation_solves_with_the_reduction(tmp_path, monkeypatch, kind, fn):
+    """estimation(dr=cycle_reduction | logarithmic_reduction): dyn_first_order_solver.m runs the reduction at every parameter vector
+    (it was QZ). fs2000, three csminwel iterations: the log posterior agrees with the QZ run to 2e-9 (the solutions agree to
+    4e-15 at the default tolerances)."""
+    import shutil
+    d = DRT
+    for f in ("fsdat_simul.m", "est_qz.mod", "est_cr.mod", "est_lr.mod"):
+        shutil.copy(d / f, tmp_path / f)
+    calls = _spy_reductions(monkeypatch)
+    qz = pydyn.dynare(str(tmp_path / "est_qz.mod"))
+    assert not calls
+    r = pydyn.dynare(str(tmp_path / ("est_cr.mod" if kind == "cycle_reduction" else "est_lr.mod")))
+    assert len(calls) > 50 and set(calls) == {fn}
+    a, b = (float(np.ravel(x.oo_["posterior"]["optimization"]["log_density"])[0]) for x in (qz, r))
+    assert abs(a - b) < 1e-9 * max(1.0, abs(a))
+
+
+def test_osr_solves_with_the_reduction(tmp_path, monkeypatch):
+    import shutil
+    shutil.copy(DRT / "osr_cr.mod", tmp_path / "osr_cr.mod")
+    shutil.copy(DRT / "osr_example.mod", tmp_path / "osr_example.mod")
+    calls = _spy_reductions(monkeypatch)
+    q = pydyn.dynare(str(tmp_path / "osr_example.mod"))
+    assert not calls
+    r = pydyn.dynare(str(tmp_path / "osr_cr.mod"))
+    assert calls and set(calls) == {"cycle_reduction"}
+    # Octave's Dynare stops on this model with dr=cycle_reduction (the mex's NaN info reaches `if info` in
+    # dyn_first_order_solver.m, line 165), so there is no reference optimum; pydyn treats it as a failed solve (penalty) and
+    # carries on.  What is checked is that the reduction ran and the optimiser finished below the starting value.
+    obj = float(np.ravel(r.oo_["osr"]["objective_function"])[0])
+    assert np.isfinite(obj) and obj < 1.00844
+
+
+def test_ramsey_policy_runs_the_reduction_and_discretionary_policy_ignores_dr(tmp_path, monkeypatch):
+    """ramsey_policy goes through stoch_simul's solver (the reduction runs); discretionary_policy_1.m replaces
+    dyn_first_order_solver.m, so Dynare never reaches the reduction there (compute_decision_rules.m): neither does pydyn."""
+    import shutil
+    for f in ("rp.mod", "gd.mod"):
+        shutil.copy(DRT / f, tmp_path / f)
+    calls = _spy_reductions(monkeypatch)
+    pydyn.dynare(str(tmp_path / "rp.mod"))
+    assert calls and set(calls) == {"cycle_reduction"}
+    calls.clear()
+    pydyn.dynare(str(tmp_path / "gd.mod"))
+    assert not calls
+
+
+def test_estimation_with_a_reduction_at_order_2_is_refused(tmp_path):
+    import shutil
+    shutil.copy(DRT / "fsdat_simul.m", tmp_path / "fsdat_simul.m")
+    text = (DRT / "est_cr.mod").read_text().replace("order=1", "order=2")
+    (tmp_path / "e2.mod").write_text(text)
+    with pytest.raises(ResultsError, match="order >= 2"):
+        pydyn.dynare(str(tmp_path / "e2.mod"))

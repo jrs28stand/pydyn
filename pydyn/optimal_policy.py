@@ -458,18 +458,23 @@ def ramsey_steady_state(model, params=None, guess=None, x=None, tol=None, tolx=N
 
 
 def _dynare_solve_nojac(fun, z0, tol, tolx, maxit, solve_algo, dynare_solve, ported, model=None):
-    """dynare_solve.m with options_.jacobian_flag = false (as dyn_ramsey_static sets it)."""
-    if solve_algo not in (4, 9):
-        if solve_algo in (13, 14):
-            raise OptimalPolicyError("DYNARE_SOLVE: option solve_algo=13 needs computed Jacobian")
-        raise NotImplementedError(f"Ramsey steady state with solve_algo={solve_algo}: pydyn has ported "
-                                  "solve_algo 4 and 9 for this case")
+    """dynare_solve.m with options_.jacobian_flag = false (as dyn_ramsey_static sets it), for every solve_algo that dynare_solve
+    implements except 13 and 14, which Dynare itself refuses without a Jacobian."""
+    from .steady import DYNARE_SOLVE_ALGOS, _fsolve_options, check_dynare_solve_algo
+    if solve_algo in (13, 14):
+        raise OptimalPolicyError(f"DYNARE_SOLVE: option solve_algo={solve_algo} needs computed Jacobian")
+    try:
+        check_dynare_solve_algo(solve_algo, "Ramsey steady state")
+    except ValueError as exc:
+        raise OptimalPolicyError(str(exc)) from None
 
     def fj(z):
         f0 = fun(z)
         return f0, _numjac(fun, np.asarray(z, float), f0)
+    fj.residuals = fun
     z, err, _ = dynare_solve(fj, z0, tol, tolx, maxit, solve_algo,
-                             replicate_dynare_bugs=bool(getattr(model, "_replicate_dynare_bugs", False)), run=model)
+                             replicate_dynare_bugs=bool(getattr(model, "_replicate_dynare_bugs", False)), run=model,
+                             fsolve_options=None if model is None else _fsolve_options(model), jacobian_flag=False)
     return z, err
 
 
@@ -1481,9 +1486,9 @@ def _osr_equivalent(prob, opt_algo, x0, bounds, oo, analytic, rng=None, silent=F
     from scipy import optimize
     from types import SimpleNamespace
     model = prob.model
-    if opt_algo not in (1, 3, 7, 8, 9):
-        raise NotImplementedError(f"osr with opt_algo={opt_algo}: pydyn has opt_algo 3 (fminunc), 4 (csminwel), 7 (fminsearch), "
-                                  "8 (simplex), 9 (CMA-ES) and 1 (fmincon), all ported")
+    if opt_algo not in (1, 2, 3, 7, 8, 9, 101):
+        raise NotImplementedError(f"osr with opt_algo={opt_algo}: pydyn has opt_algo 1 (fmincon), 2 (simulated annealing), 3 (fminunc), "
+                                  "4 (csminwel), 7 (fminsearch), 8 (simplex), 9 (CMA-ES) and 101 (solvopt), all ported")
     n = len(x0)
     nfev = [0]
 
@@ -1496,6 +1501,10 @@ def _osr_equivalent(prob, opt_algo, x0, bounds, oo, analytic, rng=None, silent=F
         return _osr_fmincon(prob, x0, lb, ub, oo, analytic, f, use_parallel)
     if opt_algo == 3:
         return _osr_fminunc(prob, x0, oo, analytic, f, nfev)
+    if opt_algo == 2:
+        return _osr_sa(x0, lb, ub, oo, f, rng, silent, model)
+    if opt_algo == 101:
+        return _osr_solvopt(prob, x0, oo, analytic, f, silent, model)
     if opt_algo == 8:
         return _osr_simplex(x0, oo, f, nfev)
     if opt_algo == 9:
@@ -1597,6 +1606,57 @@ def _osr_fminunc(prob, x0, oo, analytic, f, nfev):
     xs, fs, flag, output = fminunc(fun, x0, grad_obj=grad_obj, **kw)
     return SimpleNamespace(x=xs, fval=fs, retcode=int(flag), iterations=output["iterations"], func_count=output["funcCount"],
                            message="")
+
+
+def _osr_sa(x0, lb, ub, oo, f, rng, silent, model):
+    """``osr(opt_algo=2)``: Dynare's simulated_annealing.m (:mod:`pydyn.simulated_annealing`) with ``options_.saopt`` modified by
+    ``optim`` as dynare_minimize_objective.m does (an unknown name is Dynare's own misnamed warning), uniforms from the Octave
+    stream ``rng``; the bounds are set_bounds_to_finite_values (``huge_number``)."""
+    from types import SimpleNamespace
+    from .octave_rng import OctaveRandom
+    from .simulated_annealing import simulated_annealing, SAOPT
+    if rng is None:
+        rng = OctaveRandom(0)
+    so = dict(SAOPT)
+    for k, v in oo.items():
+        if k in so:
+            so[k] = float(np.asarray(v).ravel()[0]) if not isinstance(v, str) else float(v)
+        else:
+            warnings.warn(f"solveopt: Unknown option ({k})!")
+    huge = float(model.options.get("huge_number", 1e7))
+    lo = np.where(np.isinf(lb), -huge, lb)
+    hi = np.where(np.isinf(ub), huge, ub)
+    xo, fo, flag, n_acc, n_tot, n_oob, *_, msg = simulated_annealing(f, x0, so, lo, hi, rng)
+    return SimpleNamespace(x=np.asarray(xo, float), fval=float(fo), retcode=int(flag), iterations=int(n_tot), func_count=int(n_tot),
+                           message=str(msg).replace("\n", " "))
+
+
+def _osr_solvopt(prob, x0, oo, analytic, f, silent, model):
+    """``osr(opt_algo=101)``: Dynare's solvopt.m with apprgrdn.m (:mod:`pydyn.solvopt`), unconstrained as Dynare calls it; the
+    analytic gradient with ``analytic_derivation`` (analytic_gradient_wrapper)."""
+    from types import SimpleNamespace
+    from .solvopt import solvopt, SOLVEOPT_DEFAULTS
+    so = dict(SOLVEOPT_DEFAULTS)
+    for k, v in oo.items():
+        if k in ("TolX", "TolFun", "MaxIter", "verbosity", "SpaceDilation", "LBGradientStep"):
+            so[k] = v if isinstance(v, (int, float)) else float(np.asarray(v).ravel()[0])
+        else:
+            warnings.warn(f"solveopt: Unknown option ({k})!")
+    if silent:
+        so["verbosity"] = -1
+    if analytic and prob.use_planner:
+        raise OSRError("OSR: analytic_derivation is only available at order=1 with optim_weights.")
+    if analytic:
+        def fun(x):
+            x = np.asarray(x, float)
+            val = f(x)
+            g, bad = prob.gradient(x)
+            return val, (np.full(len(x), np.nan) if bad else g)
+    else:
+        fun = f
+    xs, fs, flag, nf, ng, k_it, msg = solvopt(x0, fun, bool(analytic), so)
+    return SimpleNamespace(x=np.asarray(xs, float), fval=float(fs), retcode=1 if flag > 0 else int(flag), iterations=int(k_it),
+                           func_count=int(nf + ng), message=str(msg).replace("\n", " "))
 
 
 def _osr_simplex(x0, oo, f, nfev):

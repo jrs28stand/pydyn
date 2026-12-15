@@ -80,25 +80,21 @@ SPECS = {
     'steady': dict(
         honoured=frozenset({
             'homotopy_force_continue', 'homotopy_mode', 'homotopy_steps', 'solve_algo', 'solve_tolf',
-            'solve_tolx', 'steady.maxit', 'steadystate.nocheck', 'markowitz'
+            'solve_tolx', 'steady.maxit', 'steadystate.nocheck', 'markowitz', 'fsolve_options'
         }),
         harmless=frozenset({
             'noprint', 'steady.non_zero'
         }),
-        refused=frozenset({
-            'fsolve_options'
-        }),
+        refused=frozenset(),
     ),
     'check': dict(
         honoured=frozenset({
-            'homotopy_force_continue', 'homotopy_mode', 'homotopy_steps', 'qz_zero_threshold', 'solve_algo', 'solve_tolf', 'solve_tolx', 'steady.maxit', 'steadystate.nocheck', 'markowitz'
+            'homotopy_force_continue', 'homotopy_mode', 'homotopy_steps', 'qz_zero_threshold', 'solve_algo', 'solve_tolf', 'solve_tolx', 'steady.maxit', 'steadystate.nocheck', 'markowitz', 'fsolve_options'
         }),
         harmless=frozenset({
             'noprint', 'steady.non_zero'
         }),
-        refused=frozenset({
-            'fsolve_options'
-        }),
+        refused=frozenset(),
     ),
     'stoch_simul': dict(
         honoured=frozenset({
@@ -386,12 +382,14 @@ SPECS = {
             'simul.homotopy_min_step_size', 'simul.homotopy_step_size_increase_success_count', 'simul.maxit',
             'simul.robust_lin_solve', 'simul.steady_markowitz', 'simul.steady_maxit',
             'simul.steady_solve_algo', 'simul.steady_tolf', 'simul.steady_tolx', 'solve_algo',
-            'stack_solve_algo'
+            'stack_solve_algo',
+            # the iterative linear solvers of stack_solve_algo 2/3 and their preconditioners: the same pydyn.iter_solve.lin_solve as
+            # perfect_foresight_solver runs (every period's stacked problem goes through _Sim.core), so they are honoured, not harmless
+            'simul.block_diagonal_lu_maxlu', 'simul.block_diagonal_lu_nlu', 'simul.block_diagonal_lu_nperiods',
+            'simul.block_diagonal_lu_relu', 'simul.gmres_restart', 'simul.iter_maxit', 'simul.iter_tol', 'simul.preconditioner'
         }),
         harmless=frozenset({
-            'noprint', 'simul.block_diagonal_lu_maxlu', 'simul.block_diagonal_lu_nlu',
-            'simul.block_diagonal_lu_nperiods', 'simul.block_diagonal_lu_relu', 'simul.gmres_restart',
-            'simul.iter_maxit', 'simul.iter_tol', 'simul.preconditioner'
+            'noprint'
         }),
         refused=frozenset({
             'simul.check_jacobian_singularity'
@@ -448,21 +446,6 @@ REFUSAL_REASONS = (
 
 
 #: options refused unless their value is one that cannot change the result: key -> predicate on the preprocessor's value
-def _fsolve_options_harmless(value):
-    """fsolve_options = ('Display','iter','AutoScaling','on'): only options of fsolve that do not move its solution."""
-    import re
-    toks = [t.strip() for t in str(value).split(",")]
-    if len(toks) % 2:
-        return False
-    names = []
-    for t in toks[0::2]:
-        m = re.fullmatch(r"''(\w+)''", t)
-        if not m:
-            return False
-        names.append(m.group(1))
-    return bool(names) and all(n in {"Display", "AutoScaling", "Diagnostics", "FunValCheck", "OutputFcn", "PlotFcns"} for n in names)
-
-
 def _num(value):
     try:
         return float(str(value).strip())
@@ -483,7 +466,6 @@ def _at_least(limit):
 #: At the default or tighter, Dynare's own cycle and logarithmic reduction agree with QZ to 4e-15 (checked under Octave on a
 #: small New Keynesian model), so the algorithm choice is harmless there.
 VALUE_OK = {
-    "fsolve_options": _fsolve_options_harmless,
     "dr_cycle_reduction_tol": _at_most(1e-7), "dr_cycle_reduction_maxiter": _at_least(100),
     "dr_logarithmic_reduction_tol": _at_most(1e-12), "dr_logarithmic_reduction_maxiter": _at_least(100),
 }
@@ -506,16 +488,25 @@ for _spec in SPECS.values():                 # these were classified harmless as
 
 for _k in ("dr_cycle_reduction", "dr_cycle_reduction_tol", "dr_cycle_reduction_maxiter", "dr_logarithmic_reduction",
            "dr_logarithmic_reduction_tol", "dr_logarithmic_reduction_maxiter"):
-    # stoch_simul solves with Dynare's cycle / logarithmic reduction (pydyn.reduction); the other statements still use QZ,
-    # which is the same solution at the default tolerance or tighter (VALUE_OK above)
-    _spec = SPECS["stoch_simul"]
-    for _c in ("harmless", "refused"):
-        _spec[_c] = _spec[_c] - {_k}
-    _spec["honoured"] = _spec["honoured"] | {_k}
+    # stoch_simul, estimation and osr solve with Dynare's cycle / logarithmic reduction (pydyn.reduction; Jacob, 15 Dec) and
+    # ramsey_policy runs stoch_simul's solver; discretionary_policy_1.m replaces dyn_first_order_solver.m, so Dynare ignores them
+    for _st in ("stoch_simul", "estimation", "osr", "ramsey_policy"):
+        if _st in SPECS:
+            _spec = SPECS[_st]
+            for _c in ("harmless", "refused"):
+                _spec[_c] = _spec[_c] - {_k}
+            _spec["honoured"] = _spec["honoured"] | {_k}
+    if "discretionary_policy" in SPECS:
+        _spec = SPECS["discretionary_policy"]
+        for _c in ("honoured", "refused"):
+            _spec[_c] = _spec[_c] - {_k}
+        _spec["harmless"] = _spec["harmless"] | {_k}
 
 
 #: statements that solve the model with whatever ``options_.dr_*_reduction*`` an earlier ``stoch_simul`` left behind
-_SOLVING_WITH_QZ = ("estimation", "osr", "ramsey_policy", "discretionary_policy")
+#: (empty since the reductions are honoured: estimation and osr solve with them, ramsey_policy goes through stoch_simul, and
+#: discretionary_policy_1 replaces dyn_first_order_solver, so Dynare ignores dr= there)
+_SOLVING_WITH_QZ = ()
 
 
 def persisted_reduction_refusal(statement, get):
@@ -564,8 +555,7 @@ def refused_options(statement, options):
             why = "not an option of this statement in Dynare 7.2"
             if key in VALUE_OK:
                 why = ("pydyn solves with QZ; a value looser than Dynare's default would make Dynare's stored solution "
-                       "differ from it" if key != "fsolve_options" else "fsolve options other than Display, AutoScaling, ... "
-                       "can move the solution")
+                       "differ from it")
             elif known:
                 why = _reason(key)
             out.append((key, why))

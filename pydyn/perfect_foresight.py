@@ -1474,8 +1474,8 @@ def _sim1_linear(model, problem, endo, exo, periods, ss, xss, params, o, nocheck
 def _solve_period(model, guess, fixed_lag, fixed_lead, x, params, ss, o):
     """One period of a purely backward, purely forward or static model: dynare_solve with
     options_.solve_algo (Dynare's default 4; pydyn's port of it), tolf = dynatol.f, tolx =
-    dynatol.x, maxit = simul.maxit. For a solve_algo pydyn has not ported: Newton's method, then
-    scipy's hybrid Powell method (reported by perfect_foresight)."""
+    dynatol.x, maxit = simul.maxit, for every solve_algo that dynare_solve implements (0-4, 6, 9, 12-14). Dynare's error
+    for 5; a refusal for 7, 8, 10 and 11. There is no fallback solver."""
     n = model.n_endo
     tolf, maxit = o["dynatol.f"], o["simul.maxit"]
 
@@ -1490,7 +1490,9 @@ def _solve_period(model, guess, fixed_lag, fixed_lead, x, params, ss, o):
 
     algo = o.get("solve_algo")
     algo = steady_command_algo(model) if algo is None else int(algo)
-    if algo in PORTED_SOLVE_ALGOS:
+    from .steady import check_dynare_solve_algo
+    check_dynare_solve_algo(algo, "perfect_foresight (purely backward / forward / static model)")
+    if True:
         with np.errstate(all="ignore"):               # once for all the evaluations of the solve
             z, err, restarted = dynare_solve(lambda z: (f(z), jac(z)), guess, tolf, o["dynatol.x"], maxit, algo,
                                              stream=o.get("_rng"),
@@ -1500,25 +1502,6 @@ def _solve_period(model, guess, fixed_lag, fixed_lead, x, params, ss, o):
                                   "restarted from random guesses as Dynare's dynare_solve does (pydyn's draws differ "
                                   "from Dynare's)")
         return (np.array(guess, float), False) if err else (z, True)
-    with np.errstate(all="ignore"):
-        z = np.array(guess, float)
-        r = f(z)
-        if np.all(np.isfinite(r)) and np.max(np.abs(r)) < tolf:
-            return z, True
-        for _ in range(maxit):
-            if not np.all(np.isfinite(r)):
-                break
-            try:
-                z = z - np.linalg.solve(jac(z), r)
-            except np.linalg.LinAlgError:
-                break
-            r = f(z)
-            if np.all(np.isfinite(r)) and np.max(np.abs(r)) < tolf:
-                return z, True
-        sol = optimize.root(f, np.array(guess, float), jac=jac, method="hybr", tol=min(tolf, 1e-10))
-        r = f(sol.x)
-        ok = bool(np.all(np.isfinite(r)) and np.max(np.abs(r)) < tolf)
-        return (sol.x if ok else np.array(guess, float)), ok
 
 
 def _sim1_recursive_blocks(model, endo, exo, periods, params, ss, o):
@@ -1967,9 +1950,11 @@ class _Sim:
                 try:
                     return self._block_decomposed(endo, exo, ss, periods, algo)
                 except _blk.BlockComplexError as exc:
-                    _opt.warn_once(m, "solve_block_decomposed_problem: a block function computes a complex number (" + str(exc) +
-                                   "); Dynare goes on with complex values, which pydyn's interpreter of MATLAB does not have. The "
-                                   "model is solved with pydyn's stacked Newton method instead", stacklevel=4)
+                    # Dynare goes on with complex values here (no error); pydyn's interpreter of MATLAB has none, and the whole model
+                    # is no longer re-solved with another method (Jacob, 15 Dec: refused)
+                    raise NotImplementedError("solve_block_decomposed_problem: a block function computes a complex number (" + str(exc) +
+                                              "); Dynare goes on with complex values, which pydyn does not have. Refused: pydyn does "
+                                              "not solve the model with another method instead") from None
         if (linear or o["endogenous_terminal_period"]) and not (has_lag and has_lead):
             name = "linear_approximation" if linear else "endogenous_terminal_period"
             raise ValueError(f"option {name} is not available with purely backward, purely forward or static models")

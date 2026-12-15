@@ -739,40 +739,44 @@ def posterior_smoother_statistics(est, mc=None, params=None, var_list=None, sub_
 
 
 # ====================================================================== prior
+class _GeneratorStream:
+    """``rand(n)`` / ``randn(n)`` of a numpy Generator, for a caller that passes one (the draws are then not Dynare's stream)."""
+
+    def __init__(self, gen):
+        self.gen = gen
+
+    def rand(self, n, *a):
+        return self.gen.random(int(n))
+
+    def randn(self, n, *a):
+        return self.gen.standard_normal(int(n))
+
+
+def _stream(rng):
+    """The draws' source: an Octave stream (``OctaveRandom``, Dynare's), numpy's Generator (wrapped), or Dynare's default
+    stream (seed 0) for ``None``."""
+    from .octave_rng import OctaveRandom
+    if rng is None:
+        return OctaveRandom(0)
+    if isinstance(rng, np.random.Generator):
+        return _GeneratorStream(rng)
+    return rng
+
+
 def _prior_draw(pr, rng, trunc=0.0):
-    """One draw from the independent marginal priors by inversion on [trunc, 1 - trunc] (``dprior.draw``)."""
-    from scipy import stats
-    x = np.empty(len(pr))
-    for i, sh in enumerate(pr.shape):
-        p3, p4, p6, p7 = pr.p3[i], pr.p4[i], pr.p6[i], pr.p7[i]
-        for _ in range(10000):
-            u = trunc + (1 - 2 * trunc) * rng.random()
-            if sh == 1:
-                v = p3 + (p4 - p3) * stats.beta.ppf(u, p6, p7)
-            elif sh == 2:
-                v = p3 + stats.gamma.ppf(u, p6, scale=p7)
-            elif sh == 3:
-                v = stats.norm.ppf(u, p6, p7)
-            elif sh == 4:
-                v = p3 + 1.0 / np.sqrt(stats.gamma.ppf(1 - u, p7 / 2, scale=2.0 / p6))
-            elif sh == 5:
-                v = p6 + (p7 - p6) * u
-            elif sh == 6:
-                v = p3 + 1.0 / stats.gamma.ppf(1 - u, p7 / 2, scale=2.0 / p6)
-            elif sh == 8:
-                v = p3 + stats.weibull_min.ppf(u, p6, scale=p7)
-            else:
-                raise ValueError("prior draws need a prior on every estimated parameter")
-            if (np.isnan(p3) or v >= p3) and (np.isnan(p4) or v <= p4):
-                break
-        x[i] = v
-    return x
+    """One draw from the independent marginal priors, ``@dprior/draw.m`` (:func:`pydyn.prior_sampler.draw`, as ``prior_sampler.m`` and
+    ``pydyn.dynare()`` draw): uniform and normal parameters from ``rand``/``randn`` of the stream, the others from
+    ``randg``/``rande`` (numpy's generator, not Octave's), redrawn until inside the bounds of the priors truncated at
+    ``prior_trunc`` (``trunc``).  It was a quantile inversion on [trunc, 1 - trunc]."""
+    from . import prior_sampler as ps
+    lb, ub = pr.bounds(trunc)
+    return ps.draw(pr, lb, ub, _stream(rng))
 
 
 def prior_draws(est, size, rng=None, max_tries=1000):
     """``size`` parameter vectors from the prior that give a determinate model (the draws of ``prior_sampler.m`` that
     solve; Dynare keeps the failures in its files, flagged by ``info``). Returns ``(draws, share_discarded)``."""
-    rng = np.random.default_rng(0) if rng is None else rng
+    rng = _stream(rng)
     pr = est.prior
     trunc = float(est.options.get("prior_trunc") or 0.0)
     out, bad = [], 0
@@ -810,7 +814,7 @@ def prior_moments_distribution(est, params=None, size=None, rng=None, var_list=N
     m = est.model
     var_list = list(m.orig_endo_names) if var_list is None else list(var_list)
     if params is None:                     # as prior_sampler.m: every draw is kept, those that do not solve give NaN moments
-        rng = np.random.default_rng(0) if rng is None else rng
+        rng = _stream(rng)
         trunc = float(est.options.get("prior_trunc") or 0.0)
         params = np.array([_prior_draw(est.prior, rng, trunc) for _ in range(int(size or est.options.get("prior_mc") or 20000))])
     params = np.atleast_2d(params)

@@ -38,8 +38,8 @@ returned by the steady state (which may have been updated by a ``steady_state_mo
 
 Implemented, with Dynare's defaults: ``datafile`` (``.m``, ``.mat``, ``.csv``), ``first_obs``,
 ``nobs``, ``loglinear``, ``logdata``, ``prefilter``, ``presample``, ``observation_trends``,
-missing observations (NaN), ``lik_init`` 1 (stationary), 2 (large diagonal covariance) and 3
-(``diffuse_filter``), ``kalman_algo`` 0-4 (multivariate and univariate filters, including the
+missing observations (NaN), ``lik_init`` 1 (stationary), 2 (large diagonal covariance), 3
+(``diffuse_filter``), 4 (the Riccati solution, SLICOT's SB02OD as the kalman_steady_state MEX file) and 5 (the old diffuse filter on the unit-root states), ``kalman_algo`` 0-4 (multivariate and univariate filters, including the
 automatic switch to the univariate filter when the forecast-error covariance is singular),
 ``kalman_tol``, ``diffuse_kalman_tol``, ``riccati_tol``, ``qz_criterium``, ``prior_trunc``.
 Priors: beta, gamma, normal, inverse gamma 1 and 2, uniform, Weibull; none at all means maximum
@@ -72,7 +72,7 @@ once in an ``UnsupportedOptionWarning`` (display-only options excepted).
 
 Still refused or not available (the maintained list is docs/GAPS.md): ``mode_compute`` 6, 11-13 and 102, the samplers ``dime_mcmc``
 and ``online``, recursive estimation, posterior distributions of ``smoothed_state_uncertainty``, and the smoother for non-stationary
-models.  Not re-checked: ``lik_init`` 4 and 5.  An earlier version of this paragraph also listed orders above one, endogenous priors,
+models.  An earlier version of this paragraph also listed orders above one, endogenous priors,
 prior restrictions, calibrated and correlated measurement-error covariances, ``mh_recover``, ``load_mh_file``, forecasts and
 ``mode_compute`` 2 and 10 as not implemented: those exist (order > 1: ``NonlinearEstimation``; the others here or in
 ``pydyn.results_est``), with the evidence in docs/CAPABILITIES_EVIDENCE.md.
@@ -1674,8 +1674,8 @@ class Estimation:
             raise NotImplementedError(f"kalman_algo={opts['kalman_algo']} is not implemented")
         if opts["kalman_algo"] in (1, 2) and opts["lik_init"] == 3:
             raise EstimationError("the diffuse filter needs kalman_algo 0, 3 or 4")
-        if opts["lik_init"] not in (1, 2, 3):
-            raise NotImplementedError(f"lik_init={opts['lik_init']} is not implemented")
+        if opts["lik_init"] not in (1, 2, 3, 4, 5):
+            raise EstimationError("dsge_likelihood:: Unknown initialization approach for the Kalman filter!")
         if opts["qz_criterium"] is None:           # select_qz_criterium_value.m
             opts["qz_criterium"] = 1 - 1e-6 if opts["lik_init"] == 1 else 1 + 1e-6
         elif opts["lik_init"] == 1 and opts["qz_criterium"] > 1 - np.finfo(float).eps:
@@ -2055,8 +2055,14 @@ class Estimation:
         J = m.dynamic_jac(np.tile(ys, 3), m.exo_steady(), params, ys)
         if not np.isfinite(J).all():
             J = self._dynare_jacobian_checks(ys, params)
+        red = getattr(m, "_reduction_default", None)
         try:
-            if _rl.exact():                               # dyn_first_order_solver.m with Octave's operators, bit for bit
+            if red is not None:                           # dr=cycle_reduction / logarithmic_reduction (dyn_first_order_solver.m)
+                G, H, _ = solve_linear_re(J[:, :n], J[:, n:2 * n], J[:, 2 * n:3 * n], J[:, 3 * n:],
+                                          qz_criterium=self.options["qz_criterium"],
+                                          qz_zero_threshold=self.options["qz_zero_threshold"],
+                                          lead_lag_incidence=m.lead_lag_incidence, reduction=red)
+            elif _rl.exact():                             # dyn_first_order_solver.m with Octave's operators, bit for bit
                 G, H, _ = solve_first_order_octave(J[:, :n], J[:, n:2 * n], J[:, 2 * n:3 * n], J[:, 3 * n:],
                                                    m.lead_lag_incidence, qz_criterium=self.options["qz_criterium"],
                                                    qz_zero_threshold=self.options["qz_zero_threshold"])
@@ -2419,6 +2425,32 @@ class Estimation:
             P = o["Harvey_scale_factor"] * np.eye(mm)
             if o["Harvey_scale_factor"] == 0:
                 P = T @ P @ T.T + QQ
+        elif o["lik_init"] == 4:
+            # dsge_likelihood.m case 4: the solution of the Riccati equation (the kalman_steady_state MEX file); where it stops,
+            # the message is displayed and this evaluation continues with lik_init=1
+            algo = 2 if algo == 2 else 1
+            try:
+                P = kalman.kalman_steady_state(T, QQ, z, Hm)      # no measurement error: the three-argument call, H = 0
+            except kalman.KalmanSteadyStateError as exc:
+                print(exc)
+                print("dsge_likelihood:: I am not able to solve the Riccati equation, so I switch to lik_init=1!")
+                try:
+                    P = kalman.lyapunov_solver(self.model, T, R, Q, o, QQ=QQ)
+                except kalman.LyapunovError as exc2:
+                    raise EstimationError(str(exc2)) from None
+        elif o["lik_init"] == 5:
+            # dsge_likelihood.m case 5: the old diffuse filter for the unit-root states only
+            algo = 2 if algo == 2 else 1
+            try:
+                P = kalman.unit_root_initial_covariance(
+                    T, R, Q, o["Harvey_scale_factor"],
+                    lambda Tt, Rt, Qt: kalman.lyapunov_solver(self.model, Tt, Rt, Qt, o))
+            except kalman.LyapunovError as exc:
+                raise EstimationError(str(exc)) from None
+            if P.shape != (mm, mm):
+                raise EstimationError(f"lik_init=5: the initial covariance is {P.shape[0]} x {P.shape[1]} where the state vector has "
+                                      f"{mm} elements (dsge_likelihood.m's indexed assignment leaves it too small: Dynare stops "
+                                      "with a nonconformant-arguments error)")
         else:
             algo = 3 if algo == 0 else algo
             Pstar, Pinf = kalman.compute_Pinf_Pstar(z, T, R, Q, o["qz_criterium"], self._restrict_columns)
@@ -3045,9 +3077,18 @@ class Estimation:
                     f"optim: 'UseParallel' is not an option of mode_compute={step if not callable(step) else 'a user minimiser'}: "
                     "only mode_compute=1 (fmincon) honours it in pydyn (its finite-difference gradient is evaluated by several "
                     "processes); pydyn does not ignore an option it does not honour; remove it or set it to false")
-            fx = f(x)
-            if not np.isfinite(last_raw[0]):      # a finite objective above 1e12 (a prior density near 0) is not refused
-                raise EstimationError(f"the log posterior is not finite at the initial values: {self.last_info}")
+            # the start point is checked by evaluating the objective, except in a pydyn.dynare run whose initial_estimation_checks
+            # evaluated it without a failure: dynare_estimation_1.m evaluates it there only, and the optimisers evaluate their own
+            # start (an extra evaluation would move state that one evaluation leaves for the next: lyapunov=fixed_point's warm
+            # start).  scipy's stand-ins need the value.
+            chk = getattr(self, "_dynare_start_check", None)
+            pre = not (chk is not None and chk["code"] == 0 and not isinstance(step, str)
+                       and (istep > 0 or np.array_equal(chk["x"], x)))
+            fx = None
+            if pre:
+                fx = f(x)
+                if not np.isfinite(last_raw[0]):      # a finite objective above 1e12 (a prior density near 0) is not refused
+                    raise EstimationError(f"the log posterior is not finite at the initial values: {self.last_info}")
             if step == "scipy":
                 width = np.where(np.isfinite(self.ub - self.lb), self.ub - self.lb, 1.0)
                 bnds = [(lo + 1e-10 * w if np.isfinite(lo) else None, hi - 1e-10 * w if np.isfinite(hi) else None)
@@ -3192,7 +3233,7 @@ class Estimation:
                     nfev[0] += 1
                     fval, code, _ = self.objective(v)
                     return fval, code == 0
-                n0 = nfev[0] - 1                           # without the evaluation that checks the start point above
+                n0 = nfev[0] - int(pre)                    # without the evaluation that checks the start point above
                 res = simplex_optimization_routine(sx, x, simplex_options(opt))
                 nfev[0] = n0 + res.func_count                  # the routine's own count (funcCount of Dynare's output)
                 x = res.x
