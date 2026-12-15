@@ -132,6 +132,57 @@ def _ilu(A, opts):
     return L, U, _perm(f.perm_r)
 
 
+def krylov(algo, PAQ, Pb, M, tol, restart, maxiter):
+    """scipy's GMRES (``algo`` 2) or BiCGStab (3) on ``PAQ y = Pb`` with the preconditioner ``M`` (approximating the inverse), stopped
+    as Octave's would: GMRES on ``norm (M\\(b - A x)) <= tol * norm (M\\b)`` (scipy tests ``norm (M (b - A x)) <= rtol * norm (b)``:
+    it iterates to a tenth of Octave's threshold and Octave's test is applied to its result), BiCGStab on the relative residual.  Returns
+    ``(y, info)`` with ``info > 0`` when the iteration limit was reached.  Shared by ``lin_solve.m`` (``stack_solve_algo`` 2/3) and
+    ``newton_solve.m`` (``solve_algo`` 7/8)."""
+    if algo == 2:
+        Mb = M.matvec(Pb)
+        nb = np.linalg.norm(Pb)
+        rtol = 0.1 * tol * min(1.0, np.linalg.norm(Mb) / nb) if nb > 0 else tol
+        y, info = spla.gmres(PAQ, Pb, restart=restart, rtol=rtol, atol=0.0, maxiter=maxiter, M=M)
+        if info > 0:                  # as Octave (relres <= tol and flag 1: flag 0), the test is the preconditioned relative residual
+            nm = np.linalg.norm(Mb)
+            if nm > 0 and np.linalg.norm(M.matvec(Pb - PAQ @ y)) <= tol * nm:
+                info = 0
+        return y, info
+    return spla.bicgstab(PAQ, Pb, rtol=tol, atol=0.0, maxiter=maxiter, M=M)
+
+
+NOTICE_STEADY = ("solve_algo={algo} (newton_solve.m with {name}) runs scipy's {name} with Dynare's incomplete-LU preconditioner "
+                 "(options_.steady.incomplete_lu), not Octave's: the Newton steps agree with Dynare's to the tolerance of the iteration "
+                 "(1e-6, relative), not to the bit, and the iterates differ slightly")
+
+
+def newton_inner_solve(A, b, algo, ilu_opts=None, model=None):
+    """``p`` of ``newton_solve.m`` for ``solve_algo`` 7 and 8: ``[L1, U1] = ilu (fjac, options_.steady.incomplete_lu)`` then
+    ``p = gmres (fjac, fvec, [], [], [], L1, U1)`` (7) or ``p = bicgstab (fjac, fvec, [], [], L1, U1)`` (8), with Octave's defaults
+    (tolerance 1e-6, at most ``min (n, 10)`` GMRES iterations without restart, ``min (n, 20)`` for BiCGStab).  The solvers are
+    scipy's (once-per-run notice); like Octave called with one output, a result that did not converge is used as it is."""
+    name = "GMRES" if algo == 7 else "BiCGStab"
+    from .dynare_bugs import warn_outer
+    from .options import UnsupportedOptionWarning
+    warn_outer(NOTICE_STEADY.format(algo=algo, name=name), UnsupportedOptionWarning, stacklevel=3)     # once per run
+    A = sparse.csc_matrix(A)
+    b = np.asarray(b, float)
+    n = A.shape[0]
+    L, U, P = _ilu(A, ilu_opts if ilu_opts is not None else STEADY_ILU)
+    M = _preconditioner(L, U)
+    PA, Pb = P @ A, P @ b
+    if algo == 7:
+        m = int(min(n, 10))
+        y, _ = krylov(2, PA, Pb, M, 1e-6, m, 1)
+    else:
+        y, _ = krylov(3, PA, Pb, M, 1e-6, 1, int(min(n, 20)))
+    return y
+
+
+#: ``options_.steady.incomplete_lu`` (default_option_values.m)
+STEADY_ILU = {"type": "ilutp", "droptol": 1e-10, "udiag": True}
+
+
 def lin_solve(A, b, o, first_iter_lu=None, force_lu=False, periods=None, model=None):
     """``[x, first_iter_lu] = lin_solve (A, b, options_, first_iter_lu, force_lu)``."""
     from .perfect_foresight import _lu_solve
@@ -170,22 +221,10 @@ def lin_solve(A, b, o, first_iter_lu=None, force_lu=False, periods=None, model=N
             maxit = int(min(o["simul.iter_maxit"], n))
             PAQ, Pb = (P @ A @ Q), P @ b
             M = _preconditioner(L, U)
-            if algo == 2:
-                restart = int(min(o["simul.gmres_restart"], n))
-                # Octave: with restart = n the iterations are not restarted and maxit counts iterations
-                it = max(1, int(np.ceil(maxit / n))) if restart >= n else maxit
-                # Octave's test: norm (M\(b - A x)) <= tol * norm (M\b); scipy's: norm (M (b - A x)) <= rtol * norm (b)
-                Mb = M.matvec(Pb)
-                nb = np.linalg.norm(Pb)
-                # scipy iterates to a tenth of Octave's threshold, so that it is not stopped by its own estimate before Octave's test is met
-                rtol = 0.1 * tol * min(1.0, np.linalg.norm(Mb) / nb) if nb > 0 else tol
-                y, info = spla.gmres(PAQ, Pb, restart=restart, rtol=rtol, atol=0.0, maxiter=it, M=M)
-                if info > 0:                  # as Octave (relres <= tol and flag 1: flag 0), the test is the preconditioned relative residual
-                    nm = np.linalg.norm(Mb)
-                    if nm > 0 and np.linalg.norm(M.matvec(Pb - PAQ @ y)) <= tol * nm:
-                        info = 0
-            else:
-                y, info = spla.bicgstab(PAQ, Pb, rtol=tol, atol=0.0, maxiter=maxit, M=M)
+            restart = int(min(o["simul.gmres_restart"], n))
+            # Octave: with restart = n the iterations are not restarted and maxit counts iterations
+            it = max(1, int(np.ceil(maxit / n))) if restart >= n else maxit
+            y, info = krylov(algo, PAQ, Pb, M, tol, restart, it)
             _iter_solver_error_flag(1 if info > 0 else (4 if info < 0 else 0))
         x = Q @ y
     else:

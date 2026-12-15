@@ -508,7 +508,7 @@ def test_controlled_paths(tmp_path):
     np.testing.assert_allclose(res.exo, r["exo"], rtol=1e-12, atol=1e-14)
 
 
-@pytest.mark.parametrize("algo", [0, 1, 2, 3, 6, 9, 12, 13, 14])
+@pytest.mark.parametrize("algo", [0, 1, 2, 3, 6, 7, 8, 9, 12, 13, 14])
 def test_period_by_period_runs_dynare_solve_for_each_ported_solve_algo(tmp_path, algo, monkeypatch):
     """Purely backward model (Solow): every solve_algo that dynare_solve implements is dispatched to
     pydyn's port of it (it used to be silently replaced by Newton and scipy's hybrid method) and finds
@@ -523,10 +523,10 @@ def test_period_by_period_runs_dynare_solve_for_each_ported_solve_algo(tmp_path,
     np.testing.assert_allclose(res.endo, r["endo"], rtol=1e-6, atol=1e-8)
 
 
-@pytest.mark.parametrize("algo,msg", [(5, "must be one of"), (7, "not available"), (8, "not available"),
+@pytest.mark.parametrize("algo,msg", [(5, "must be one of"),
                                       (10, "not available"), (11, "not available")])
 def test_period_by_period_refuses_what_dynare_solve_cannot_run(tmp_path, algo, msg):
-    """solve_algo=5 gives Dynare's own error; 7, 8, 10, 11 are refused; nothing falls back to scipy."""
+    """solve_algo=5 gives Dynare's own error; 10 and 11 are refused; nothing falls back to scipy."""
     (tmp_path / "pf_solow").mkdir(exist_ok=True)
     m = build(tmp_path, "pf_solow")
     with pytest.raises((ValueError, NotImplementedError), match=msg):

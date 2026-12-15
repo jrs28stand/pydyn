@@ -616,28 +616,23 @@ def _validate_solve_algo(model, a):
     if a == 11:
         raise SteadyStateError("steady state: solve_algo=11 (PATH) is not available in Dynare under Octave (STEADY: you can't use "
                                "solve_algo = 11 under Octave), nor without the separately installed PATH solver, nor in pydyn")
-    if a in (7, 8):
-        raise SteadyStateError(f"steady state: solve_algo={a} (newton_solve.m with GMRES / BiCGStab and an incomplete LU "
-                               "preconditioner) is not available in pydyn: it would need scipy's gmres/bicgstab as a substitute "
-                               "for Octave's, which is not approved")
-    if block and a == 6:
-        raise SteadyStateError("steady state: solve_algo=6 with model(block) runs solve_one_boundary.m on the static blocks in "
+    if block and a in (6, 7, 8):
+        raise SteadyStateError(f"steady state: solve_algo={a} with model(block) runs solve_one_boundary.m on the static blocks in "
                                "Dynare, which pydyn does not do (it has solve_algo 0-4, 9, 10, 12-14 there)")
 
 
 def check_dynare_solve_algo(a, where="dynare_solve"):
     """What Dynare's ``dynare_solve`` does with ``options_.solve_algo = a`` where pydyn runs it (perfect foresight of purely
     backward / forward / static models, backward-model simulation and inversion): True when pydyn runs Dynare's algorithm
-    (``DYNARE_SOLVE_ALGOS``); Dynare's own error for 5; a refusal naming the value for 7 and 8 (newton_solve.m with GMRES /
-    BiCGStab), 10 (lmmcp needs the bounds ``options_.lmmcp.lb/ub`` or complementarity conditions), 11 (PATH) and the values
-    outside 0-14."""
+    (``DYNARE_SOLVE_ALGOS``, 7 and 8 with scipy's GMRES / BiCGStab); Dynare's own error for 5; a refusal naming the value for 10
+    (lmmcp needs the bounds ``options_.lmmcp.lb/ub`` or complementarity conditions), 11 (PATH) and the values outside 0-14."""
     a = int(a)
     if a in DYNARE_SOLVE_ALGOS:
         return True
     if a == 5 or a < 0 or a > 14:
         raise ValueError("DYNARE_SOLVE: option solve_algo must be one of [0:4,6:14]")
-    raise NotImplementedError(f"{where}: solve_algo={a} is not available in pydyn (7 and 8: newton_solve.m with GMRES / BiCGStab; "
-                              "10: lmmcp, which needs complementarity conditions; 11: the PATH solver)")
+    raise NotImplementedError(f"{where}: solve_algo={a} is not available in pydyn (10: lmmcp, which needs complementarity "
+                              "conditions; 11: the PATH solver)")
 
 
 def _numerical(model, y0, x, params, tol, maxit, solve_algo=None, tolx=None):
@@ -1769,9 +1764,18 @@ def _solve1(fun, x, tolf, tolx, maxit, j1=None, j2=None):
     return x, True, 2
 
 
-def _newton_solve(fun, x, tolf, maxit):
-    """matlab/optimization/newton_solve.m with ``solve_algo=6`` (Newton's method, the inner linear system solved by ``fjac\\fvec``) and
-    the analytic Jacobian (``jacobian_flag`` true).  ``fun(x)`` returns the residuals and the Jacobian.  Returns
+def _incomplete_lu(model):
+    """``options_.steady.incomplete_lu``: Dynare's default (``ilutp``, droptol 1e-10, udiag true) with what the MATLAB lines set."""
+    from . import options as _opt
+    from .iter_solve import STEADY_ILU
+    v = _opt.matlab_option(model, "steady.incomplete_lu") if model is not None else None
+    return {**STEADY_ILU, **v} if isinstance(v, dict) else dict(STEADY_ILU)
+
+
+def _newton_solve(fun, x, tolf, maxit, solve_algo=6, run=None):
+    """matlab/optimization/newton_solve.m with ``solve_algo=6`` (Newton's method, the inner linear system solved by ``fjac\\fvec``), 7
+    (GMRES) or 8 (BiCGStab) with an ``ilu`` preconditioner of ``options_.steady.incomplete_lu`` (scipy's solvers, noticed once per
+    run: :func:`pydyn.iter_solve.newton_inner_solve`), and the analytic Jacobian (``jacobian_flag`` true).  ``fun(x)`` returns the residuals and the Jacobian.  Returns
     ``(x, errorflag, errorcode)``; a non-finite residual at the start stops with errorcode 0 (newton_solve.m prints which
     equations), an initial guess that is a solution gives errorcode -1.  Its checks for NaN and complex residuals are those of the
     .m file (it tests ``idNan`` twice, so complex residuals are not caught; pydyn's are real)."""
@@ -1794,8 +1798,12 @@ def _newton_solve(fun, x, tolf, maxit):
         return x, True, 0
     if np.max(np.abs(fvec), initial=0.0) < tolf:
         return x, False, -1                                  # the initial guess is a solution
+    ilu = _incomplete_lu(run) if solve_algo in (7, 8) else None
     for _ in range(int(maxit)):
-        if hasattr(fjac, "toarray"):
+        if solve_algo in (7, 8):
+            from .iter_solve import newton_inner_solve
+            p = newton_inner_solve(fjac, fvec, solve_algo, ilu, run)
+        elif hasattr(fjac, "toarray"):
             from .block_decomposed import _spsolve
             p = _spsolve(fjac, fvec)
         else:
@@ -1850,8 +1858,8 @@ def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=
         if solve_algo == 9:
             x, err, _ = _trust_region(fun, x, allidx, allidx, tolf, tolx, maxit, factor)
             return x, err, restarted
-        if solve_algo == 6:                          # newton_solve.m, sparse LU inner solver
-            x, err, _ = _newton_solve(fun, x, tolf, maxit)
+        if solve_algo in (6, 7, 8):                  # newton_solve.m: sparse LU (6), ilu-preconditioned GMRES (7) / BiCGStab (8) inner solver
+            x, err, _ = _newton_solve(fun, x, tolf, maxit, solve_algo, run)
             return x, err, restarted
         if solve_algo in (1, 12):                    # solve1.m on the whole system
             x, err, _ = _solve1(fun, x, tolf, tolx, maxit)
@@ -1944,4 +1952,4 @@ def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=
 #: values of solve_algo that pydyn runs as Dynare does
 PORTED_SOLVE_ALGOS = (2, 4, 9, 13, 14)
 #: values of solve_algo that dynare_solve above runs (the others of PORTED_SOLVE_ALGOS are those the steady-state code relies on)
-DYNARE_SOLVE_ALGOS = (0, 1, 2, 3, 4, 6, 9, 12, 13, 14)
+DYNARE_SOLVE_ALGOS = (0, 1, 2, 3, 4, 6, 7, 8, 9, 12, 13, 14)

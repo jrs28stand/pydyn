@@ -106,7 +106,7 @@ def test_solve_algo_5_is_dynares_error(tmp_path, spy):
     assert spy["own"] == 0
 
 
-@pytest.mark.parametrize("algo", [7, 8, 11])
+@pytest.mark.parametrize("algo", [11])
 def test_unavailable_solve_algos_are_refused_not_replaced(tmp_path, spy, algo):
     with pytest.raises(pydyn.results.ResultsError, match=f"solve_algo={algo}"):
         _run(tmp_path, algo)
@@ -136,3 +136,49 @@ def test_solve_algo_10_runs_lmmcp_with_infinite_bounds_without_complementarity_t
     r = _run(tmp_path, 10)
     assert spy["own"] == 0 and np.all(np.isinf(seen[0][0])) and np.all(np.isinf(seen[0][1]))
     np.testing.assert_allclose(np.asarray(r.oo_["steady_state"]).ravel()[:2], OCTAVE_SS, rtol=1e-6)
+
+
+# ---------------------------------------------------------------------------------------------------- 7 and 8 (batch 2)
+def _ramsey_fun(y):
+    """the static model of MOD at x = 1, as newton_solve.m receives it from Octave (/var/tmp: ramf.m): residuals and a sparse Jacobian."""
+    from scipy import sparse
+    a, g, d, b, aa = 0.5, 0.5, 0.02, 0.05, 0.5
+    c, k = y
+    f = np.array([c + k - aa * k ** a - (1 - d) * k,
+                  c ** -g - (1 + b) ** -1 * (aa * a * k ** (a - 1) + 1 - d) * c ** -g])
+    J = np.array([[1, 1 - aa * a * k ** (a - 1) - (1 - d)],
+                  [-g * c ** (-g - 1) * (1 - (1 + b) ** -1 * (aa * a * k ** (a - 1) + 1 - d)), -(1 + b) ** -1 * aa * a * (a - 1) * k ** (a - 2) * c ** -g]])
+    return f, sparse.csc_matrix(J)
+
+
+@pytest.mark.parametrize("algo", [7, 8])
+def test_newton_solve_with_gmres_and_bicgstab(algo, tmp_path, spy):
+    """solve_algo 7 / 8: newton_solve.m with ilu-preconditioned GMRES / BiCGStab (scipy's, noticed once per run). Octave 8.4 running
+    Dynare's newton_solve.m on this system from (0.1, 1) (tolf 1e-8): x = (1.53061224489796, 12.7551020408163) after the same Newton
+    steps, errorcode 1; pydyn's differ in the last digits only."""
+    import warnings
+    x, err, code = S._newton_solve(_ramsey_fun, np.array([0.1, 1.0]), 1e-8, 50, algo)
+    assert not err and code == 1
+    np.testing.assert_allclose(x, [1.53061224489796, 12.7551020408163], rtol=1e-9)
+    # through steady: dispatched to dynare_solve, noticed once
+    f = tmp_path / f"m{algo}.mod"
+    f.write_text(MOD % (algo, ""))
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        r = pydyn.dynare(str(f))
+    assert spy["own"] == 0 and spy["algos"] == [algo]
+    np.testing.assert_allclose(np.asarray(r.oo_["steady_state"]).ravel()[:2], OCTAVE_SS, rtol=1e-6)
+    name = "GMRES" if algo == 7 else "BiCGStab"
+    assert sum(name in str(x.message) and "not Octave's" in str(x.message) for x in w) == 1
+
+
+def test_newton_solve_7_8_use_the_stack_solver_code(monkeypatch):
+    """One implementation of the preconditioned Krylov solvers: newton_solve.m (7/8) and lin_solve.m (stack_solve_algo 2/3) call
+    pydyn.iter_solve.krylov."""
+    from pydyn import iter_solve as it
+    seen = []
+    real = it.krylov
+    monkeypatch.setattr(it, "krylov", lambda algo, *a, **k: (seen.append(algo), real(algo, *a, **k))[1])
+    S._newton_solve(_ramsey_fun, np.array([0.1, 1.0]), 1e-8, 50, 7)
+    S._newton_solve(_ramsey_fun, np.array([0.1, 1.0]), 1e-8, 50, 8)
+    assert set(seen) == {2, 3}

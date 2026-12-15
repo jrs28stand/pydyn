@@ -357,7 +357,7 @@ def test_osr_csminwel_cliff_draws_from_the_octave_stream(tmp_path, monkeypatch):
     np.testing.assert_array_equal(got["u"], OctaveRandom(0).rand((3, 1)).ravel())
 
 
-@pytest.mark.parametrize("algo", [0, 1, 2, 3, 6, 9, 12])
+@pytest.mark.parametrize("algo", [0, 1, 2, 3, 6, 7, 8, 9, 12])
 def test_ramsey_steady_state_runs_dynare_solve_for_each_solve_algo(algo, tmp_path, monkeypatch):
     """dyn_ramsey_static calls dynare_solve with options_.jacobian_flag = false: solve_algo 0 (fsolve with its own finite-difference
     Jacobian), 1, 2, 3 (csolve with its numerical gradient), 6 and 12 are dispatched to the ports (they used to be refused), and
@@ -373,7 +373,7 @@ def test_ramsey_steady_state_runs_dynare_solve_for_each_solve_algo(algo, tmp_pat
     np.testing.assert_allclose(ys[:len(r["ys"])], r["ys"], rtol=1e-6, atol=1e-8)
 
 
-@pytest.mark.parametrize("algo", [5, 7, 8, 10, 11, 13, 14])
+@pytest.mark.parametrize("algo", [5, 10, 11, 13, 14])
 def test_ramsey_steady_state_refuses_what_dynare_solve_cannot_run(algo, tmp_path):
     m = load(tmp_path, "pol_nk_ramsey")
     with pytest.raises((op.OptimalPolicyError, NotImplementedError)):

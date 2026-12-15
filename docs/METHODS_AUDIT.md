@@ -49,7 +49,7 @@ and the stacked solver (`stack_solve_algo=7`). Values `[0:4, 6:14]`; anything el
 which runs `steady.dynare_solve` (a port that handles 0, 1, 2, 3, 4, 6, 9, 12, 13 and 14: `DYNARE_SOLVE_ALGOS`). As audited, only
 `PORTED_SOLVE_ALGOS = (2, 4, 9, 13, 14)` were sent there and every other value went to pydyn's own search, `steady._solve_from`
 (Newton steps, then `scipy.optimize.root(hybr)`); on `methods-fixes-1` every value of `DYNARE_SOLVE_ALGOS` is dispatched, 5 gives
-Dynare's error and 7, 8, 11 are refused (7/8 to be ported, see row 8).
+Dynare's error 7/8 run `newton_solve.m` with scipy's GMRES/BiCGStab (row 8) and 11 is refused.
 
 | # | Dynare (option=value; file) | Dynare's method | pydyn now (how known) | Current | Target | Evidence | Action |
 |---|---|---|---|---|---|---|---|
@@ -60,7 +60,7 @@ Dynare's error and 7, 8, 11 are refused (7/8 to be ported, see row 8).
 | 5 | `solve_algo=4` (default) | dmperm blocks + `trust_region.m`, then whole system | `steady.dynare_solve(algo=4)` (probe) | EXACT | 1 | almost every steady state | none |
 | 6 | `solve_algo=5` (no bytecode) | not valid: "option solve_algo must be one of [0:4,6:14]" | `steady._validate_solve_algo`: 'DYNARE_SOLVE: option solve_algo must be one of [0:4,6:14]' (non-block), "STEADY: you can't use solve_algo = 5 without bytecode option" (block) (test) | REFUSED (Dynare's error) | 3 | none | Done on `methods-fixes-1`. |
 | 7 | `solve_algo=6`; `newton_solve.m` | Newton, sparse LU inner solve | `steady._newton_solve`, port of `newton_solve.m` (sparse LU inner solve), dispatched from `dynare_solve` (test) | EXACT | 1 | none for steady | Done on `methods-fixes-1`. Block models with 6 are refused (Dynare uses `solve_one_boundary` there). |
-| 8 | `solve_algo=7` / `8`; `newton_solve.m` | Newton, inner GMRES / BiCGStab with `ilu` (`options_.steady.incomplete_lu`) | refused with a message naming 7/8 (`steady._validate_solve_algo`) | REFUSED | 2 (approved) | none for steady | Jacob, 15 Dec: approved as category 2 (scipy GMRES/BiCGStab, once-per-run warning, ILU as `dynare_solve.m` does). To do in batch 2 item 1, reusing `iter_solve.lin_solve`. |
+| 8 | `solve_algo=7` / `8`; `newton_solve.m` | Newton, inner GMRES / BiCGStab with `ilu` (`options_.steady.incomplete_lu`) | `steady.dynare_solve` -> `steady._newton_solve` -> `iter_solve.newton_inner_solve`: `ilu` of `options_.steady.incomplete_lu` (default ilutp, droptol 1e-10, udiag) with scipy's GMRES / BiCGStab through `iter_solve.krylov` (the code of `stack_solve_algo` 2/3); Octave's defaults (tol 1e-6, min(n,10) / min(n,20) iterations, no restart); once-per-run notice. Block models refused (`solve_one_boundary`) (test, Octave 8.4 `newton_solve.m` reference) | EQUIV-W | 2 | none for steady | Done on `methods-fixes-1` (Jacob, 15 Dec: approved as category 2). |
 | 9 | `solve_algo=9` | `trust_region.m`, whole system | `steady.dynare_solve(algo=9)` (probe) | EXACT | 1 | | none |
 | 10 | `solve_algo=10`, model with complementarity tags | `lmmcp` with the MCP bounds | `perfect_foresight.lmmcp` port via `steady._numerical` (code) | EXACT | 1 | `lmmcp/SMOPEC`=match | none |
 | 11 | `solve_algo=10`, no complementarity tags | `lmmcp` with infinite bounds | `lmmcp` with infinite bounds (`complementarity_conditions` always exist: the preprocessor writes them) (test) | EXACT | 1 | none | Done on `methods-fixes-1`. The own-search path and its warning are gone. |
@@ -332,7 +332,7 @@ Each entry gives the row, what happens, the fix and its size (S under a day, M o
    - Fix 7/8: see Q1 (M).
    - Fix 10: `lmmcp` with infinite bounds (S).
    - Fix 11 without MCP tags: refuse (row 12) (S).
-   - Status: 5, 6, 10, 11 done; 10 runs `lmmcp` with infinite bounds, which is what Dynare does (the preprocessor always writes the complementarity conditions), not an error; 7/8: approved (Jacob, 15 Dec), batch 2.
+   - Status: 5, 6, 7, 8, 10, 11 done; 10 runs `lmmcp` with infinite bounds, which is what Dynare does (the preprocessor always writes the complementarity conditions), not an error; 7/8: approved as category 2 (Jacob, 15 Dec) and ported, warned once per run.
 5. **Smoother with `lik_init=1` and the diffuse `Pstar` on the default path (rows 71, 73): EQUIV-U, target 1.** These use
    `scipy.linalg.solve_discrete_lyapunov`, not `lyapunov_symm` / `compute_Pinf_Pstar`. Every smoother run on the default path
    reaches them. `_stationary_variance` also raises on a unit root, where `lyapunov_symm` projects it out.
