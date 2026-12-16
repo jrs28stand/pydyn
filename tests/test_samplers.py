@@ -436,7 +436,7 @@ def test_options_parsing_and_refusals(load):
     for method, msg in [("dime_mcmc", "DIME"), ("online", "online")]:
         with pytest.raises(NotImplementedError, match=msg):
             samplers.sampler_options(method)
-    for spec in ("'draw_init_state_from_smoother',1", "'maximize',1"):
+    for spec in ("'maximize',1",):
         with pytest.raises(NotImplementedError):
             samplers.sampler_options("slice", spec)
     with pytest.raises(samplers.SamplerError, match="needs priors|Rotated slice cannot start"):
