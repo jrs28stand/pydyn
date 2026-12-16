@@ -895,9 +895,38 @@ def _newton(model, ys, x, params, maxit=8, tol=1e-14):
 _EPS = float(np.finfo(float).eps)
 
 
+def _fast_solve_fn():
+    """The batched LU solve behind ``scipy.linalg.solve`` of scipy 1.18 (automatic structure detection, ``check_finite=False``), called
+    without the Python argument handling that costs several times the solve of a small matrix; None for any other scipy."""
+    try:
+        import scipy
+        from scipy.linalg import _batched_linalg
+        if scipy.__version__.split(".")[:2] == ["1", "18"] and hasattr(_batched_linalg, "_solve"):
+            return _batched_linalg._solve
+    except Exception:                      # noqa: BLE001
+        pass
+    return None
+
+
+_FAST_SOLVE = _fast_solve_fn()
+
+
 def _octave_solve(r, b):
     """Octave's dense ``r \\ b``: LU, or a least-squares solution (LAPACK gelsd) when the matrix is
     singular to machine precision (Octave's Matrix::solve falls back to lssolve)."""
+    if _FAST_SOLVE is not None and type(r) is np.ndarray and type(b) is np.ndarray and r.dtype == np.float64 \
+            and b.dtype == np.float64 and r.ndim == 2 and b.ndim == 1 and r.shape[0] == r.shape[1] == b.shape[0] > 0 \
+            and r.flags.aligned and b.flags.aligned and r.dtype.isnative:
+        if r.shape[0] == 1:                # scalar system: scipy divides (and raises "singular" for a zero) before any LAPACK call
+            if r[0, 0] != 0:
+                return b / r[:, 0]
+        else:
+            try:
+                x, err = _FAST_SOLVE(r, b[:, None], -1, False, False, False, False)
+            except Exception:              # noqa: BLE001 - whatever the full path does with it
+                err = True
+            if not err:                    # no singularity / ill-conditioning / LAPACK warning: scipy.linalg.solve returns exactly this
+                return x[:, 0]
     import warnings
     from scipy import linalg
     with warnings.catch_warnings():
@@ -969,20 +998,31 @@ def _la_dense():
         from . import refblas as _rb
 
         def mul(A, B, ta=False):
+            if type(A) is np.ndarray and type(B) is np.ndarray and A.shape == (1, 1) and B.shape == (1,) \
+                    and A.dtype == np.float64 and B.dtype == np.float64:
+                return A.reshape(1) * B          # a scalar operand: mtimes multiplies elementwise
             B = np.asarray(B, float)
             out = _rl.mtimes(np.asarray(A, float), B, ta=ta)
             return out.reshape(-1) if B.ndim == 1 else out
 
         def colsum_sq(A):
+            if A.shape[0] == 1:                  # one row: the running sum of one product
+                return np.array([float(v) for v in (A[0] * A[0]).tolist()])
             return np.array([float(np.cumsum(A[:, j] * A[:, j])[-1]) for j in range(A.shape[1])])
-        return _rl.mldivide, lambda v: float(_rb.norm2(v)) if np.size(v) else 0.0, mul, colsum_sq
+
+        def solve(A, b):
+            if type(A) is np.ndarray and type(b) is np.ndarray and A.shape == (1, 1) and b.shape == (1,) \
+                    and A.dtype == np.float64 and b.dtype == np.float64:
+                return b / A[0, 0]               # scalar \ vector: elementwise division
+            return _rl.mldivide(A, b)
+        return solve, lambda v: float(_rb.norm2(v)) if np.size(v) else 0.0, mul, colsum_sq
     return (_octave_solve, _norm2, lambda A, B, ta=False: (A.T if ta else A) @ B,
             lambda A: np.sum(A * A, axis=0))
 
 
-def _dogleg(r, b, d, delta):
-    """Subfunction dogleg of trust_region.m."""
-    solve, norm, mul, _ = _la()
+def _dogleg(r, b, d, delta, la=None):
+    """Subfunction dogleg of trust_region.m (``la``: the kernels of :func:`_la`, when the caller has them)."""
+    solve, norm, mul, _ = _la() if la is None else la
     x = solve(r, b)
     qnorm = norm(d * x)
     if qnorm <= delta:
@@ -1012,7 +1052,7 @@ def _dogleg(r, b, d, delta):
 
 def _finite(*arrays):
     for a in arrays:
-        if not np.isfinite(a.data if sparse.issparse(a) else a).all():
+        if not np.isfinite(a if type(a) is np.ndarray else (a.data if sparse.issparse(a) else a)).all():
             return False
     return True
 
@@ -1028,11 +1068,20 @@ def _sub(J, j1, j2):
     return J[np.asarray(j1, dtype=np.intp)[:, None], np.asarray(j2, dtype=np.intp)]
 
 
+def _sub_ix(J, j1, j2, i1, i2):
+    """``_sub`` with the index arrays of the dense case built once by the caller (``i1`` the rows as a column of intp, ``i2`` the columns)."""
+    if type(J) is np.ndarray:
+        return J[i1, i2]
+    return _sub(J, j1, j2)
+
+
 def _trust_region(fun, x, j1, j2, tolf, tolx, maxiter, factor=1.0):
     """matlab/optimization/trust_region.m (solve_algo 4 and 9): returns (x, errorflag, info).
     ``fun(x)`` returns the full residual vector and Jacobian."""
     radiusfactor, actualreductionthreshold, relativereductionthreshold = 0.5, 0.001, 0.1
-    _solve, _norm, _mul, _colsq = _la()
+    la = _la()
+    _solve, _norm, _mul, _colsq = la
+    i1, i2 = np.asarray(j1, dtype=np.intp)[:, None], np.asarray(j2, dtype=np.intp)
     x = np.array(x, float)
     errorflag, it, info, delta, ncsucc, ncslow = True, 1, 0, 0.0, 0, 0
     xinit = x.copy()
@@ -1040,7 +1089,7 @@ def _trust_region(fun, x, j1, j2, tolf, tolx, maxiter, factor=1.0):
         fv, fj = fun(x)
     except (ArithmeticError, ValueError):
         return x, True, 0
-    fval, fjac = fv[j1], _sub(fj, j1, j2)
+    fval, fjac = fv[j1], _sub_ix(fj, j1, j2, i1, i2)
     fnorm = _norm(fval)
     if not _finite(fval, fjac):
         return x, True, 0
@@ -1058,7 +1107,7 @@ def _trust_region(fun, x, j1, j2, tolf, tolx, maxiter, factor=1.0):
         else:
             fjacnorm_ = np.maximum(0.1 * fjacnorm_, fjacnorm)
             xnorm = _norm(fjacnorm_ * x[j2])
-        p = _dogleg(fjac, fval, fjacnorm_, delta)
+        p = _dogleg(fjac, fval, fjacnorm_, delta, la)
         pnorm = _norm(fjacnorm_ * p)
         xx = x.copy()
         x0 = x.copy()
@@ -1118,7 +1167,7 @@ def _trust_region(fun, x, j1, j2, tolf, tolx, maxiter, factor=1.0):
             continue
         fjac0 = fjac
         try:
-            fjac = _sub(fun(x)[1], j1, j2)
+            fjac = _sub_ix(fun(x)[1], j1, j2, i1, i2)
         except (ArithmeticError, ValueError):
             x, fjac = x0, fjac0
             delta *= radiusfactor
