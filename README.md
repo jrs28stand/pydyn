@@ -402,6 +402,39 @@ in the branch that sets the left end of the interval after more than 30 evaluati
 arguments are shifted by one, so Octave stops with an error. pydyn passes `ys0` there; `replicate_dynare_bugs=True` stops as Dynare does.
 Found in the port of the option (8 Dec; not reached by `estimation/slice/fs2000_estimate_initial_states`).
 
+<a id="dynare-bug-slice-prior-draws-rejection-theta"></a>
+#### Slice sampler, `use_prior_draws` with `fast_likelihood_evaluation_for_rejection` (`slice-prior-draws-rejection-theta`)
+
+`slice_sampler.m` (line 146, the `use_prior_draws` loop) evaluates `rejection_objective_function(objective_function, theta, Z1-rejection_penalty, ...)`
+with the current point `theta`, where the branch without the fast rejection evaluates the prior draw `candidate`; the draw is then kept
+(`best_candidate = candidate`) on the strength of the current point's posterior. pydyn evaluates the candidate; `replicate_dynare_bugs=True`
+evaluates the current point as Dynare does. Found in the port of the estimated initial states (16 Dec; JDyn, same id). With estimated initial
+states `use_prior_draws` is refused (Dynare never finishes there), so this applies to models without them.
+
+<a id="dynare-bug-draw-init-state-loglinear-rw-center"></a>
+#### `draw_init_state_from_smoother` under `loglinear` (`draw-init-state-loglinear-rw-center`)
+
+After an accepted draw, `draw_init_state_from_smoother.m` (line 314) sets the random-walk centre `alphahat0 = store_endo_initial_state.values -
+dr.ys` with no `loglinear` branch, while lines 216-220 (and `update_parameters_filter_initial_state`) treat `alphahat0` as a log deviation
+under `loglinear`: the next proposals are centred on `exp(level deviation)` times the steady state. pydyn uses `log(values) - log(dr.ys)`;
+`replicate_dynare_bugs=True` uses Dynare's level deviation. Found in the port of the option (16 Dec; JDyn, same id).
+
+<a id="dynare-bug-mode-hessian-init-states"></a>
+#### Hessian at the mode with estimated initial states (`mode-hessian-init-states`)
+
+`dynare_estimation_1.m` (line 288) reshapes the numerical Hessian at the mode with `nx = nvx+nvn+ncx+ncn+nsx+np` (line 153), which does not count
+the estimated initial states (`estim_params_.nendoinit`): with `estimate_initial_states_endogenous_prior` every `mode_compute > 0` with a Hessian
+stops with "reshape: can't reshape 1xN^2 array to nx x nx array". pydyn computes the Hessian over all the estimated parameters, initial states
+included; `replicate_dynare_bugs=True` stops with Dynare's message. Found in the port of the option (16 Dec; JDyn, same id).
+
+<a id="dynare-bug-korder-thread-pool-pointer-order"></a>
+#### k-order solver: thread pool ordered by pointer (`korder-thread-pool-pointer-order`) - noted, not corrected
+
+Dynare's `libkorder` thread pool (`mex/sources/libkorder/utils/thread_pool.cc`, near line 44) keeps its jobs in a `std::map` ordered by pointer, so
+the order of summation, and the last bits of `g_k` (up to about 3e-15), depend on the allocator. pydyn compiles the same code and inherits it.
+There is no corrected path and no `replicate_dynare_bugs` switch (the decision of 16 Dec: record it, take no further action); a run never
+warns about it. Bit-identity with Octave of the higher-order decision rules holds to that level only.
+
 <a id="dynare-bug-prior-order-not-restored"></a>
 #### `prior moments` leaves `order` at 1 (`prior-order-not-restored`)
 

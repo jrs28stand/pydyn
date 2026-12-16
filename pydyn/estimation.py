@@ -1685,22 +1685,24 @@ class Estimation:
                 raise EstimationError("Init state estimation with endogenous prior is only compatible with slice sampler")
             opts["Harvey_scale_factor"] = 0.0
             opts["lik_init"] = 2
-            # what was compared with Dynare 7.2 (tests/test_initial_states.py): the multivariate filter on a level model; the
-            # rest is refused (honour or refuse), not run unchecked
-            from .smoother import _statements
-            for what, bad in (("loglinear", opts["loglinear"]), ("conditional_likelihood", opts["conditional_likelihood"]),
-                              ("dsge_var", opts["dsge_var"] not in (None, False)),
-                              ("heteroskedastic_filter", opts["heteroskedastic_filter"]),
-                              ("kalman_algo other than 0 or 1", opts["kalman_algo"] not in (0, 1)),
-                              ("a filter_initial_state block", bool(_statements(model, "filter_initial_state")))):
-                if bad and not (what == "kalman_algo other than 0 or 1" and opts["kalman_algo"] in (3, 4)):
-                    raise NotImplementedError(f"estimate_initial_states_endogenous_prior with {what} is not supported: the "
-                                              "estimated initial states are only compared with Dynare 7.2 for level models with "
-                                              "the multivariate Kalman filter")
+            # Combinations that Dynare 7.2 stops on (Octave probes of 16 Dec, tests/test_initial_states_eis.py): its message.  The
+            # diffuse filter (diffuse_filter, kalman_algo 3, 4) reaches the "contradictory settings" check below once lik_init is 2;
+            # the objective functions other than dsge_likelihood (conditional_likelihood, dsge_var, order 2 and 3, the OccBin
+            # inversion filter) stop at the first slice iteration (pydyn.samplers.sample).
         if opts["diffuse_filter"] or opts["kalman_algo"] in (3, 4):
             if opts["lik_init"] == 2:
                 raise EstimationError("options diffuse_filter, lik_init and/or kalman_algo have contradictory settings")
             opts["lik_init"] = 3
+        if opts["estimate_initial_states_endogenous_prior"]:
+            # (initial_estimation_checks.m's evaluation of the likelihood, lik_init = 2) dsge_likelihood.m checks endogenous_prior before the
+            # initial states
+            if opts["endogenous_prior"]:
+                raise EstimationError("Endogenous prior not supported with non-stationary models")
+            # dsge_likelihood.m (line 845) passes the heteroskedastic Qvec (n_exo x n_exo x nobs+1) to init_state_endogenous_prior.m, whose
+            # lyapunov_solver stops on R*Q*R'
+            if opts["heteroskedastic_filter"]:
+                raise EstimationError("operator *: nonconformant arguments (lyapunov_solver.m: Dynare 7.2's init_state_endogenous_prior.m "
+                                      "receives the 3-D Qvec of the heteroskedastic_filter)")
         if opts["fast_kalman_filter"] and opts["kalman_algo"] not in (0, 1, 3):
             raise EstimationError("estimation option conflict: fast_kalman_filter is only available with kalman_algo = 0, 1 or 3")
         if opts["kalman_algo"] not in (0, 1, 2, 3, 4):
@@ -2857,6 +2859,15 @@ class Estimation:
         if self.prior_restrictions is not None:
             lp = lp + float(self.prior_restrictions(theta))      # dsge_likelihood.m: fval = fval - tmp
         return ll + lp
+
+    def rejection_log_posterior(self, theta, threshold, bounds=None, unconditional=False):
+        """``-rejection_objective_function(@dsge_likelihood, theta, threshold, ...)``: the log posterior with
+        ``options_.likelihood_base_value = threshold - lnprior``, which only the piecewise Kalman filter of OccBin acts on (it stops
+        as soon as an upper bound of the likelihood falls below it); every other filter ignores it, so the value is the log posterior's.
+        ``unconditional``: the likelihood without the estimated initial states (``lik_init = 1``), only evaluated for OccBin models."""
+        if unconditional:
+            raise EstimationError("the unconditional likelihood (draw_init_state_from_smoother.m) is only evaluated for OccBin models")
+        return self.log_posterior(theta, bounds=bounds)
 
     def _init_prior(self):
         """The priors of the 'init' parameters alone (``priordens`` of ``xparam1(IB)`` in init_state_endogenous_prior.m)."""

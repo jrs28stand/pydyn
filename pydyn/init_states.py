@@ -18,6 +18,7 @@ import math
 import numpy as np
 
 from . import reflapack as _rl
+from .dynare_bugs import dynare_bug
 
 __all__ = ["InitStates", "InitStateError"]
 
@@ -26,17 +27,23 @@ class InitStateError(Exception):
     pass
 
 
+def _log(x):
+    """Octave's ``log`` (the C library's) in Octave mode, numpy's otherwise."""
+    return _rl.log(x) if _rl.exact() else np.log(np.asarray(x, float))
+
+
+def _exp(x):
+    return _rl.exp(x) if _rl.exact() else np.exp(np.asarray(x, float))
+
+
 class InitStates:
     """The estimated initial states of one sampler run.
 
     ``est``: the :class:`~pydyn.estimation.Estimation`; ``kernel_bounds`` (``BoundsInfo``, the bounds the posterior kernel and
     ``check_bounds_and_definiteness_estimation`` use) and ``sampler_bounds`` (``sampler_options.bounds``): ``(lb, ub)`` pairs."""
 
-    def __init__(self, est, kernel_bounds, sampler_bounds):
+    def __init__(self, est, kernel_bounds, sampler_bounds, fast_rejection=False, replicate_bugs=False, rotated_draws=False):
         o = est.options
-        if o["loglinear"]:
-            raise NotImplementedError("estimate_initial_states_endogenous_prior with loglinear: the sampler's initial-state "
-                                      "routines are only compared with Dynare for level models")
         self.est = est
         self.mlb, self.mub = (np.asarray(kernel_bounds[0], float), np.asarray(kernel_bounds[1], float))
         self.slb, self.sub = (np.asarray(sampler_bounds[0], float), np.asarray(sampler_bounds[1], float))
@@ -46,6 +53,13 @@ class InitStates:
         self.index = np.arange(est._i_offset, est._i_offset + ni)            # index_init_state (IB), 0-based
         self.kalman_tol = float(o["kalman_tol"])
         self.eps = np.finfo(float).eps
+        self.loglinear = bool(o["loglinear"])
+        self.fast_rejection = bool(fast_rejection)          # sampler option fast_likelihood_evaluation_for_rejection
+        self.replicate_bugs = bool(replicate_bugs)
+        self.rotated_draws = bool(rotated_draws)            # sampler option draw_init_state_with_rotated_slice
+        # OccBin's piecewise Kalman filter is the likelihood (options_.occbin.likelihood.status)
+        self.occbin = bool(getattr(est, "uses_piecewise_kalman_filter", lambda: False)())
+        self.last_occbin_smoother = None
         self.n_calls = {"pstar": 0, "set_init_state": 0, "draw": 0, "smoother": 0}
 
     # ------------------------------------------------------------------ pieces of Dynare's workspace
@@ -143,7 +157,12 @@ class InitStates:
         sv_ = self.state_var
         # a = get_init_state(zeros, ...) + dr.ys - ys0, restricted to the states (in decision-rule order)
         values = x[self.index]
-        a = ((values - ys[sv_]) + ys[sv_]) - ys0[sv_]
+        if self.loglinear:
+            # get_init_state.m: log(values) - log(dr.ys), then + log(dr.ys) - log(ys0) (dr.ys, ys0 in levels)
+            ysl, ys0l = _log(ys[sv_]), _log(ys0[sv_])
+            a = ((_log(values) - ysl) + ysl) - ys0l
+        else:
+            a = ((values - ys[sv_]) + ys[sv_]) - ys0[sv_]
         if nn == 0:
             return x, False
         im = np.argmax(np.abs(UPN), axis=0)
@@ -180,19 +199,56 @@ class InitStates:
         else:
             sol = np.linalg.solve(-A, rhs)
         a1[im] = np.ravel(sol)
-        x[self.index] = a1 + ys[sv_]
+        # xparam1(IB) = exp(alphahat01(dr.state_var)).*dr.ys(dr.state_var) under loglinear
+        x[self.index] = (_exp(a1) * ys[sv_]) if self.loglinear else a1 + ys[sv_]
         return x, True
+
+    # ------------------------------------------------------------------ get_init_state_prior.m
+    def get_init_state_prior(self, theta):
+        """``[UP, XP] = get_init_state_prior(xparam1, ...)``: the eigenvectors (columns of ``UP``, the restricted states in the order of
+        ``dr.state_var``) and the variances (``XP``, a vector) of the unconditional covariance of the states, the directions above
+        ``kalman_tol`` only."""
+        Pstar, info = self.get_pstar(theta)
+        if info:
+            raise InitStateError(f"get_init_state_prior.m: the model cannot be solved at the current draw (info {info}): its outputs "
+                                 "are undefined")
+        P0 = Pstar[np.ix_(self.mf0, self.mf0)]
+        UP, sv = self._svd(0.5 * (P0 + P0.T))
+        isp = np.flatnonzero(sv > self.kalman_tol)
+        dd = sv[isp]
+        if dd.size == 0:
+            raise InitStateError("index (_,1): out of bound; value 1 out of bound 0 (get_init_state_prior.m: no singular value above "
+                                 "kalman_tol)")
+        isp = isp[:int(np.sum((dd / dd[0]) > self.eps))]
+        return UP[:, isp], sv[isp]
+
+    def rotated_draw(self, logpost, theta, lb, ub, r, rejection=None, rejection_penalty=10.0):
+        """The end of ``slice_sampler.m`` with ``draw_init_state_with_rotated_slice``: the initial states are drawn by the rotated slice
+        sampler along the eigenvectors of their unconditional covariance (three standard deviations as the step, the 1e-10 quantiles of
+        the normal as the bounds), the other parameters fixed.  Returns ``(theta, fxsim, neval1)`` (``neval1``: the evaluations of the ``nslice`` directions)."""
+        from .samplers import rotated_slice_iteration
+        from .octave_specfun import norminv
+        V, D = self.get_init_state_prior(theta)
+        nslice = V.shape[1]
+        V1 = np.zeros((len(theta), nslice))
+        V1[self.index, :] = V                 # V(IS,:): the 'init' parameters are in the order of the restricted states
+        sd = np.sqrt(D)
+        WR = sd * 3
+        rth = np.column_stack([[norminv(1e-10, 0.0, x) for x in sd], [norminv(1 - 1e-10, 0.0, x) for x in sd]])
+        th, fx, nev = rotated_slice_iteration(logpost, theta, lb, ub, V1, WR, r, rejection=rejection,
+                                              rejection_penalty=rejection_penalty, rthetaprior=rth)
+        return th, fx, nev[:nslice]
 
     # ------------------------------------------------------------------ the smoother (DsgeSmoother with lik_init = 1)
     def _smoothed_initial_state(self, theta):
         """``DsgeSmoother`` with ``M_.endo_initial_state.status = false``, ``lik_init = 1``, ``smoothed_state_uncertainty``:
-        ``alphahat0`` and ``state_uncertainty0``, restricted to the states.  In Octave mode, for complete data and a non-singular
-        forecast-error covariance, the statements of ``missing_DiffuseKalmanSmootherH1_Z.m`` with Octave's operations
-        (:meth:`_smoothed_initial_state_octave`); otherwise the smoother of :mod:`pydyn.smoother`."""
+        ``alphahat0`` and ``state_uncertainty0``, restricted to the states.  In Octave mode the statements of
+        ``missing_DiffuseKalmanSmootherH1_Z.m`` (or ``H3_Z.m``, kalman_algo 2 or a singular forecast-error covariance) with Octave's
+        operations (:meth:`_smoothed_initial_state_octave`); otherwise the smoother of :mod:`pydyn.smoother`."""
         from . import smoother
         self.n_calls["smoother"] += 1
         est = self.est
-        if _rl.exact() and not est.missing:
+        if _rl.exact():
             got = self._smoothed_initial_state_octave(np.asarray(theta, float))
             if got is not None:
                 return got
@@ -203,16 +259,17 @@ class InitStates:
         return a0, V0
 
     def _smoothed_initial_state_octave(self, theta):
-        """``DsgeSmoother.m`` (``smoother_redux``, ``lik_init = 1``, Kalman algorithm 1, no diffuse periods, no missing
-        observations) up to ``alphahat0`` and ``state_uncertainty0``: the forward recursion of
-        ``missing_DiffuseKalmanSmootherH1_Z.m`` (``P_t``, ``v_t``, ``F_t^{-1}``, ``L_t``) and its backward recursion for ``r_t`` and
-        ``N_t``, every product as Octave's ``*``.  Returns None where Dynare switches to the univariate smoother (a singular
-        ``F_t``)."""
+        """``DsgeSmoother.m`` (``smoother_redux``, ``lik_init = 1``, no diffuse periods) up to ``alphahat0`` and ``state_uncertainty0``:
+        the forward recursion of ``missing_DiffuseKalmanSmootherH1_Z.m`` (``P_t``, ``v_t``, ``F_t^{-1}``, ``L_t``; the observed
+        variables of each period only, ``data_index``) and its backward recursion for ``r_t`` and ``N_t``, every product as Octave's ``*``.
+        Where Dynare switches to the univariate smoother (kalman_algo 2, or a singular ``F_t``) the statements of
+        ``missing_DiffuseKalmanSmootherH3_Z.m`` (:meth:`_smoothed_initial_state_univariate`).  A ``filter_initial_state`` block gives
+        the first prediction ``T a_0`` and the period-0 state ``a_0`` (Dynare bug ``filter-initial-state``: ``T a_0``)."""
         from . import kalman
-        from .estimation import _ispd
+        from .dynare_bugs import dynare_bug
         est = self.est
         o = est.options
-        if int(o["kalman_algo"]) not in (0, 1) or o["heteroskedastic_filter"] or getattr(est, "_trend_expr", None) is not None:
+        if o["heteroskedastic_filter"]:
             return None
         Q, ys, T, R, info = self._info(theta)
         if info:
@@ -225,30 +282,56 @@ class InitStates:
         Z = np.zeros((pp, mm))
         Z[np.arange(pp), z] = 1.0
         const = ys[est._obs_decl]
+        if self.loglinear:
+            const = _log(const)
         _, _, _, params = est.solve(theta)
-        Y = est._observed(const, params)
+        Y = est._observed(const, params)                          # data - (constant + trend)
         smpl = Y.shape[1]
         ktol = float(o["kalman_tol"])
         mt = _rl.mtimes
         rr = Q.shape[0]
         QQ = mt(mt(R, Q), R.T)                                   # QQ = R*Q*transpose(R)
         a = np.zeros(mm)                                          # a_initial = T*zeros
-        P = P0.copy()
+        a0 = np.zeros(mm)
+        # a filter_initial_state block (set_Kalman_starting_values.m, M_.endo_initial_state.status off here): a_initial = T*a_fis is
+        # the first prediction and, in missing_DiffuseKalmanSmootherH1_Z.m, also the period-0 state a0 (Dynare bug
+        # filter-initial-state: corrected, a0 = a_fis)
+        afis = est._filter_initial_state(ys, params)
+        if afis is not None:
+            afis = np.asarray(afis, float)[est._restrict]
+            if np.any(afis != 0):
+                a = mt(T, afis).ravel()
+                a0 = a.copy() if dynare_bug("filter-initial-state", self.replicate_bugs) else afis
         H = np.asarray(Hm, float)
+        dix = est._data_index if est._data_index is not None else [np.arange(pp)] * smpl
+        a_pred = a.copy()
+        if int(o["kalman_algo"]) == 2:
+            return self._smoothed_initial_state_univariate(T, R, Q, H, Z, Y, dix, a_pred, a0, P0)
+        P = P0.copy()
         vs, iFs, Ls = [], [], []
         for t in range(smpl):
             P = np.tril(P) + np.tril(P, -1).T                     # make sure P is symmetric
-            v = Y[:, t] - mt(Z, a).ravel()                        # v = Y - ZZ*a
-            F = mt(mt(Z, P), Z.T) + H                             # F = ZZ*P*ZZ' + H
+            di = np.asarray(dix[t], int)
+            if di.size == 0:
+                # missing_DiffuseKalmanSmootherH1_Z.m: atilde = a, L = T, P = T*P*T' + QQ
+                vs.append(np.zeros(0))
+                iFs.append(np.zeros((0, 0)))
+                Ls.append(T.copy())
+                P = mt(mt(T, P), T.T) + QQ
+                a = mt(T, a).ravel()
+                continue
+            ZZ = Z[di, :]
+            v = Y[di, t] - mt(ZZ, a).ravel()                      # v = Y - ZZ*a
+            F = mt(mt(ZZ, P), ZZ.T) + H[np.ix_(di, di)]           # F = ZZ*P*ZZ' + H
             res = kalman._forecast_error_inverse(F, ktol, True)   # sig = sqrt(diag(F)); inv(F./(sig*sig'))./(sig*sig')
             if res is None:
-                return None
+                return self._smoothed_initial_state_univariate(T, R, Q, H, Z, Y, dix, a_pred, a0, P0)
             iF = res[1]
-            PZI = mt(mt(P, Z.T), iF)                              # P*ZZ'*iF
+            PZI = mt(mt(P, ZZ.T), iF)                             # P*ZZ'*iF
             atilde = a + mt(PZI, v).ravel()
             K = mt(T, PZI)
-            L = T - mt(K, Z)
-            P = mt(mt(T, P), L, tb=True) + QQ                     # T*P*L' + QQ
+            L = T - mt(K, ZZ)
+            P = mt(mt(T, P), L.T) + QQ                            # T*P*L' + QQ
             a = mt(T, atilde).ravel()
             vs.append(v)
             iFs.append(iF)
@@ -256,21 +339,95 @@ class InitStates:
         r = np.zeros(mm)
         N = np.zeros((mm, mm))
         for t in range(smpl - 1, -1, -1):
-            ZiF = mt(Z, iFs[t], ta=True)                          # ZZ'*iF
+            di = np.asarray(dix[t], int)
+            if di.size == 0:
+                r = mt(Ls[t], r, ta=True).ravel()                 # L = T
+                N = mt(mt(Ls[t], N, ta=True), Ls[t])
+                continue
+            ZiF = mt(Z[di, :], iFs[t], ta=True)                   # ZZ'*iF
             r = mt(ZiF, vs[t]).ravel() + mt(Ls[t], r, ta=True).ravel()
-            N = mt(ZiF, Z) + mt(mt(Ls[t], N, ta=True), Ls[t])
+            N = mt(ZiF, Z[di, :]) + mt(mt(Ls[t], N, ta=True), Ls[t])
         r0 = mt(T, r, ta=True).ravel()                            # L0'*r(:,1)
-        alphahat0 = np.zeros(mm) + mt(P0, r0).ravel()             # a0 + P0*r0
+        alphahat0 = a0 + mt(P0, r0).ravel()                       # a0 + P0*r0
         N0 = mt(mt(T, N, ta=True), T)                             # L0'*N(:,:,1)*L0
         RQ = mt(R, Q)
         ptmp = np.block([[P0, RQ], [RQ.T, Q]])
         ntmp = np.zeros((mm + rr, mm + rr))
         ntmp[:mm, :mm] = N0
         V0 = ptmp - mt(mt(ptmp, ntmp), ptmp)
-        sv, mf0 = self.state_var, self.mf0
-        a0 = np.zeros(len(sv))
-        a0[:] = alphahat0[mf0]
-        return a0, V0[:mm, :mm][np.ix_(mf0, mf0)]
+        mf0 = self.mf0
+        return alphahat0[mf0].copy(), V0[:mm, :mm][np.ix_(mf0, mf0)]
+
+    def _smoothed_initial_state_univariate(self, T, R, Q, H, Z, Y, dix, a_pred, a0, P0):
+        """The univariate smoother (``missing_DiffuseKalmanSmootherH3_Z.m``) on the restricted state space, for the period-0 state and
+        its covariance (restricted to the states): kalman_algo 2, or the multivariate smoother's switch when the forecast-error
+        covariance is singular.  Correlated measurement errors are put in the state vector (Durbin and Koopman, 2012, section 6.4.3), as
+        DsgeSmoother.m does."""
+        mm, pp = T.shape[0], Z.shape[0]
+        ktol = self.kalman_tol
+        if np.all(np.abs(H - np.diag(np.diag(H))) < 1e-14):
+            a0s, V0s = self._univariate_period0(T, R, Q, np.diag(H).copy(), Z, Y, dix, a_pred, a0, P0, ktol)
+        else:
+            Tx = np.block([[T, np.zeros((mm, pp))], [np.zeros((pp, mm)), np.zeros((pp, pp))]])
+            Rx = np.block([[R, np.zeros((mm, pp))], [np.zeros((pp, R.shape[1])), np.eye(pp)]])
+            Qx = np.block([[Q, np.zeros((Q.shape[0], pp))], [np.zeros((pp, Q.shape[0])), H]])
+            Zx = np.hstack([Z, np.eye(pp)])
+            P0x = np.block([[P0, np.zeros((mm, pp))], [np.zeros((pp, mm)), H]])
+            a0s, V0s = self._univariate_period0(Tx, Rx, Qx, np.zeros(pp), Zx, Y, dix, np.concatenate([a_pred, np.zeros(pp)]),
+                                                np.concatenate([a0, np.zeros(pp)]), P0x, ktol)
+            a0s, V0s = a0s[:mm], V0s[:mm, :mm]
+        return a0s[self.mf0].copy(), V0s[np.ix_(self.mf0, self.mf0)]
+
+    @staticmethod
+    def _univariate_period0(T, R, Q, Hd, Z, Y, dix, a_pred, a0, P0, ktol):
+        """``missing_DiffuseKalmanSmootherH3_Z.m`` (no diffuse periods, no OccBin, smoother_redux, smoothed state uncertainty) up to the
+        period-0 state: ``(alphahat0, V0)``.  ``a_pred`` is the first prediction, ``a0``/``P0`` the period-0 state and covariance
+        (``P0`` is also the first prediction's covariance, lik_init = 1).  Observations are processed one at a time; every product in
+        Octave's order."""
+        mt = _rl.mtimes
+        mm, smpl, rr = T.shape[0], Y.shape[1], Q.shape[0]
+        QQ = mt(mt(R, Q), R.T)                                   # R*Q*transpose(R)
+        a = np.array(a_pred, float)
+        P = np.array(P0, float)
+        vs = [dict() for _ in range(smpl)]
+        Fs = [dict() for _ in range(smpl)]
+        Ks = [dict() for _ in range(smpl)]
+        for t in range(smpl):
+            for i in dix[t]:
+                i = int(i)
+                Zi = Z[i, :]
+                v = Y[i, t] - float(mt(Zi.reshape(1, -1), a.reshape(-1, 1))[0, 0])           # Y(i,t) - Zi*a(:,t)
+                F = float(mt(mt(Zi.reshape(1, -1), P), Zi.reshape(-1, 1))[0, 0]) + Hd[i]      # Zi*P*Zi' + H(i)
+                K = mt(P, Zi.reshape(-1, 1)).ravel()                                           # P*Zi'
+                vs[t][i], Fs[t][i], Ks[t][i] = v, F, K
+                if F > ktol:
+                    a = a + (K * v) / F
+                    P = P - np.outer(K, K) / F
+                    P = (P + P.T) / 2
+            a = mt(T, a).ravel()                                  # T*a(:,t) + C
+            P = mt(mt(T, P), T.T) + QQ
+            P = (P + P.T) / 2
+        ri = np.zeros(mm)
+        Ni = np.zeros((mm, mm))
+        Id = np.eye(mm)
+        for t in range(smpl - 1, -1, -1):
+            for i in reversed([int(k) for k in dix[t]]):
+                F = Fs[t][i]
+                if not F > ktol:
+                    continue
+                Zi = Z[i, :]
+                Li = Id - np.outer(Ks[t][i], Zi) / F              # eye(mm) - Ki*Z(i,:)/Fi
+                ri = (Zi / F) * vs[t][i] + mt(Li, ri, ta=True).ravel()            # Z(i,:)'/Fi*v + Li'*ri
+                Ni = np.outer(Zi / F, Zi) + mt(mt(Li, Ni, ta=True), Li)           # Z(i,:)'/Fi*Z(i,:) + Li'*Ni*Li
+            ri = mt(T, ri, ta=True).ravel()                       # T'*ri
+            Ni = mt(mt(T, Ni, ta=True), T)                        # T'*Ni*T
+        alphahat0 = a0 + mt(P0, ri).ravel()                       # a0 + P0*r0
+        RQ = mt(R, Q)
+        ptmp = np.block([[P0, RQ], [RQ.T, Q]])
+        ntmp = np.zeros((mm + rr, mm + rr))
+        ntmp[:mm, :mm] = Ni
+        V0 = ptmp - mt(mt(ptmp, ntmp), ptmp)
+        return alphahat0, V0[:mm, :mm]
 
     # ------------------------------------------------------------------ draw_init_state_from_smoother.m
     def draw(self, init, xparam1, logpost0, r):
@@ -291,17 +448,29 @@ class InitStates:
         neval = 0
         sv_, IB, mf0 = self.state_var, self.index, self.mf0
         ys0 = self.ys_of(x)
-        ys_s = ys0[sv_]
+        ysl_s = ys0[sv_]                                       # dr.ys (levels)
+        ys_s = _log(ysl_s) if self.loglinear else ysl_s        # log(dr.ys) of the states under loglinear
+        loglin = self.loglinear
         slb, sub = self.slb, self.sub
         sqrt_eps = math.sqrt(self.eps)
         store = x[IB].copy()                                   # store_endo_initial_state.values(dr.state_var)
         if init:
-            # the Pstar and the zero smoothed state set here are only used by the OccBin smoother: for the linear one
-            # (the only one ported) DsgeSmoother runs in either case and overwrites alphahat0 and state_uncertainty0
+            # the Pstar and the zero smoothed state set here are overwritten by the linear DsgeSmoother, which runs in either case at
+            # the initialisation (OccBin: "use linear smoother to initialize")
             Pstar, info = self.get_pstar(x)
             if info:
                 return x, logpost0, neval
-        alphahat0, V0 = self._smoothed_initial_state(x)
+        if self.occbin and not init:
+            # OccBin: first check that the PKF with latent states (lik_init = 1, rejection threshold logpost0 - 10) gives a sensible
+            # likelihood, then the OccBin smoother; the linear smoother when the check fails (error 313)
+            logpost2 = est.rejection_log_posterior(x, logpost0 - 10, bounds=(self.mlb, self.mub), unconditional=True)
+            neval += 1
+            if (logpost0 - logpost2) < 1e3:
+                alphahat0, V0 = self._occbin_smoothed_initial_state(x)
+            else:
+                alphahat0, V0 = self._smoothed_initial_state(x)
+        else:
+            alphahat0, V0 = self._smoothed_initial_state(x)
         U, sv = self._svd(0.5 * (V0 + V0.T))
         is_ = np.flatnonzero(sv > self.kalman_tol)
         if is_.size:
@@ -334,7 +503,8 @@ class InitStates:
         logpostSMO = None
         if not init:
             xproposal = x.copy()
-            xproposal[IB] = alphahat0 + ys_s                    # alphahat01(dr.state_var) + dr.ys(dr.state_var)
+            # alphahat01(dr.state_var) + dr.ys(dr.state_var); loglinear: exp(alphahat01(dr.state_var)).*dr.ys(dr.state_var)
+            xproposal[IB] = (_exp(alphahat0) * ysl_s) if loglin else alphahat0 + ys_s
             xproposal = clip(xproposal)
             xcheck, icheck = self.set_init_state(xproposal, ys0)
             if icheck:
@@ -345,7 +515,7 @@ class InitStates:
                 smooth_optimal = False
             logpostSMO = logpost1
             if not smooth_optimal:
-                alphahat0 = store - ys_s                        # store_endo_initial_state.values - dr.ys
+                alphahat0 = (_log(store) - ys_s) if loglin else store - ys_s     # store_endo_initial_state.values - dr.ys (logs: log - log)
         naccepted = 0
         nattempts = 0
         while naccepted < target and nattempts < 10:
@@ -363,7 +533,8 @@ class InitStates:
                     else:
                         yhat = alphahat0.copy()
                     xproposal = x.copy()
-                    xproposal[IB] = ys_s + yhat
+                    # update_parameters_filter_initial_state: dr.ys + alphahat01, or exp(log(dr.ys) + alphahat01) under loglinear
+                    xproposal[IB] = _exp(ys_s + yhat) if loglin else ys_s + yhat
                     if inside(xproposal):
                         out_of_bounds = False
                 if out_of_bounds:
@@ -376,8 +547,18 @@ class InitStates:
                     x = xproposal
                     break
                 lnrand = math.log(r.rand())
-                logpost1 = logpost(xproposal)
-                neval += 1
+                if self.fast_rejection:
+                    # fast_likelihood_evaluation_for_rejection: the likelihood with an early-rejection threshold, recomputed in full
+                    # when it passes
+                    fval = lnrand + logpost0 - 10
+                    logpost1 = est.rejection_log_posterior(xproposal, fval, bounds=(self.mlb, self.mub))
+                    neval += 1
+                    if logpost1 >= fval:
+                        logpost1 = logpost(xproposal)
+                        neval += 1
+                else:
+                    logpost1 = logpost(xproposal)
+                    neval += 1
                 if logpost1 < logpost0:
                     rr = logpost1 - logpost0
                     if logpost1 > -np.inf and lnrand < rr:
@@ -396,7 +577,13 @@ class InitStates:
                     if logpostSMO < logpost0:
                         smooth_optimal = False
                     if not smooth_optimal:
-                        alphahat0 = store - ys_s
+                        # draw_init_state_from_smoother.m line 314: alphahat0 = store_endo_initial_state.values - dr.ys, in levels also
+                        # under loglinear (lines 216-220 take logs): Dynare 7.2 centres the next proposals on a level deviation where
+                        # the states are log deviations (Dynare bug draw-init-state-loglinear-rw-center)
+                        if loglin and not dynare_bug("draw-init-state-loglinear-rw-center", self.replicate_bugs):
+                            alphahat0 = _log(store) - ys_s
+                        else:
+                            alphahat0 = store - ysl_s
             if init:
                 break
             if naccepted == 0:
