@@ -1,0 +1,40 @@
+{
+ "status": "ok",
+ "process_wall_s": 102.865891456604,
+ "warm": [
+  {
+   "call_s": 17.342213,
+   "pre_s": 0.011595,
+   "compute_s": 17.184233
+  },
+  {
+   "call_s": 16.927124,
+   "pre_s": 0.010849,
+   "compute_s": 16.758623
+  },
+  {
+   "call_s": 16.996479,
+   "pre_s": 0.011313,
+   "compute_s": 16.82039
+  },
+  {
+   "call_s": 16.673703,
+   "pre_s": 0.010751,
+   "compute_s": 16.501929
+  },
+  {
+   "call_s": 17.65386,
+   "pre_s": 0.013317,
+   "compute_s": 17.447986
+  }
+ ],
+ "cold": {
+  "call_s": 16.88692,
+  "pre_s": 0.013974,
+  "compute_s": 16.424137
+ },
+ "id": "identification/as2007/as2007_QT_equal_autocorr",
+ "engine": "octave",
+ "loadavg_before": 1.0,
+ "finished": "2026-12-09 03:16:28"
+}

@@ -505,6 +505,22 @@ prior standard deviations of the block's own parameters; `replicate_dynare_bugs=
 entries of the same vector, which does not fail, and pydyn keeps that as Dynare does. `InitialCovarianceMatrix='previous'` still fails as in Dynare: a
 TaRB block has no previous Hessian, the message is Dynare's own.) The warning fires when a block is smaller than the parameter vector.
 
+<a id="dynare-bug-numgrad5-unrestored-x"></a>
+#### `NumgradAlgorithm` 15 does not restore `x(i)` (`numgrad5-unrestored-x`)
+
+`optimization/numgrad5_.m` (the five-point gradient of `csminwel` with `NumgradAlgorithm=15`) never executes `x(i) = xiold` at the end of each
+coordinate, which `numgrad5.m` (line 57) does: after coordinate `i` the point is left at `x_i - 2h`, so every later coordinate is differentiated at a
+point shifted by `-2h` in all the earlier ones (and the gradient is wrong by O(h) times the cross-curvature). pydyn restores `x(i)`;
+`replicate_dynare_bugs=True` (or `pydyn.estimation.csminwel(..., replicate_dynare_bugs=True)`) reproduces Dynare. The warning fires when `NumgradAlgorithm=15` is used.
+
+<a id="dynare-bug-lik-init-5-pstar-nunit"></a>
+#### `lik_init=5`: size of the initial covariance (`lik-init-5-pstar-nunit`)
+
+`dsge_likelihood.m` case 5 builds `Pstar = Harvey_scale_factor*eye(nunit)`, `nunit` being the number of unit roots, and then assigns
+`Pstar(stable,stable)` by a growing indexed assignment, so the size of `Pstar` and the Harvey diagonal depend on the unit-root count (and where the result
+is not np x np Dynare stops with a nonconformant-arguments error). `DsgeSmoother.m` (about line 248) uses `Harvey_scale_factor*eye(np)`. pydyn uses the
+smoother's `eye(np)` in the likelihood too; `replicate_dynare_bugs=True` reproduces Dynare's matrix and error. The warning fires when the two matrices differ.
+
 <a id="dynare-bug-solvopt-one-parameter"></a>
 #### `solvopt` with one parameter (`solvopt-one-parameter`)
 

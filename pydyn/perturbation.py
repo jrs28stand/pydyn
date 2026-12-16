@@ -475,9 +475,8 @@ def solve_first_order_octave(fm, f0, fp, fu, lead_lag_incidence, qz_criterium=QZ
                     if temp.size else 0.0)
         err.partial = {"eigval": eig, "sdim": sdim, "edim": len(eig) - sdim}
         raise err
-    st, ex = np.arange(nspred), nspred + np.arange(nd - nspred)
     Z = np.array(w.T)
-    Z11, Z21, Z22 = Z[np.ix_(st, st)], Z[np.ix_(ex, st)], Z[np.ix_(ex, ex)]
+    Z11, Z21, Z22 = Z[:nspred, :nspred].copy(), Z[nspred:nd, :nspred].copy(), Z[nspred:nd, nspred:nd].copy()
     if nsfwrd:
         minus_gx = rl.mldivide(Z22, Z21)
         rc = rl.rcond(Z22)
@@ -490,8 +489,8 @@ def solve_first_order_octave(fm, f0, fp, fu, lead_lag_incidence, qz_criterium=QZ
     else:
         gx = np.zeros((0, nspred))
     if nspred:
-        hx1 = rl.mldivide(tt[np.ix_(st, st)], Z11, trans=True, typ="upper").T
-        hx2 = rl.mldivide(Z11, np.array(ss[np.ix_(st, st)].T)).T
+        hx1 = rl.mldivide(tt[:nspred, :nspred].copy(), Z11, trans=True, typ="upper").T
+        hx2 = rl.mldivide(Z11, np.array(ss[:nspred, :nspred].T)).T
         hx = rl.mtimes(hx1, hx2)
     else:
         hx = np.zeros((0, 0))
@@ -616,12 +615,13 @@ def first_order(model, ys=None, params=None, qz_criterium=None, loglinear=None, 
     if reduction is _UNSET:
         reduction = getattr(model, "_reduction_default", None)
 
+    so = _opt.stoch_options(model)               # one accumulation for the lookups below (nothing changes the options between them)
     if loglinear is None:
-        loglinear = bool(_opt.stoch_options(model).get("loglinear", False))
+        loglinear = bool(so.get("loglinear", False))
     if aim is None:
         aim = aim_solver_set(model)
     for key in ("partial_information", "dr", "dr_cycle_reduction_tol", "sylvester"):
-        if key in _opt.stoch_options(model) and reduction is None and not aim:
+        if key in so and reduction is None and not aim:
             _opt.warn_once(model, f"the .mod file sets {key}: pydyn always uses its QZ-based solver")
 
     from . import optimal_policy as _op

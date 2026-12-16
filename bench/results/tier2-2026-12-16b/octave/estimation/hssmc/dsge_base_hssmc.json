@@ -1,0 +1,25 @@
+{
+ "status": "ok",
+ "process_wall_s": 497.1100392341614,
+ "warm": [
+  {
+   "call_s": 166.342842,
+   "pre_s": 0.011866,
+   "compute_s": 166.177425
+  },
+  {
+   "call_s": 169.301074,
+   "pre_s": 0.014768,
+   "compute_s": 169.140045
+  }
+ ],
+ "cold": {
+  "call_s": 161.079289,
+  "pre_s": 0.009728,
+  "compute_s": 160.664059
+ },
+ "id": "estimation/hssmc/dsge_base_hssmc",
+ "engine": "octave",
+ "loadavg_before": 1.26123046875,
+ "finished": "2026-12-09 02:25:32"
+}

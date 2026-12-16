@@ -271,6 +271,22 @@ def gmhmaxlik(fun, xinit, hinit, iscale, bounds, priorstd, optim, rng, silent=Tr
         cov_jump = np.diag(np.ones(len(priorstd)) * 0.1)
 
     old_post_variance = cov_jump
+    # Every pass starts from xinit and the initial mean: as in gmhmaxlik.m, old_post_mode and mean_par are never updated in the
+    # loop below; only the jump covariance and the scale carry over from one pass to the next.  This was examined on 16 Dec 2026
+    # (JDyn proposed it as a Dynare bug, "gmhmaxlik-restarts-from-initial-point") and deliberately NOT registered as a bug (Jacob's
+    # decision, 05:44): we read it as Dynare's design, not an oversight.  The reasons:
+    #   * The routine's main product is the tuned jump covariance and scale for a later MCMC run (Dynare calls it a "(dirty)
+    #     global minimization routine"); restarting each tuning pass from the same point is a legitimate way to estimate that
+    #     covariance, and each pass is a long random walk (`number` draws), so its starting point matters little.
+    #   * The mode is not lost: each pass keeps the best point it visits, and the final 'LastCall' pass hill-climbs (`nclimb`
+    #     draws) from that pass's best point.  What is lost is only a better point found in an EARLIER pass.
+    #   * OldPostMean, which is updated in the loop, is used for the printed "Change in the posterior mean", not as an input,
+    #     so its being updated is not evidence that OldPostMode was meant to be.  MeanPar enters the recursive mean of
+    #     gmhmaxlik_core with weight ~1/number, so restarting it changes almost nothing.
+    #   * The name "OldPostMode" and the printed "Mode improvement" between passes do suggest an intent to restart from the
+    #     previous mode, so the reading is not certain.  A trial of the alternative (start pass i+1 from pass i's mode and mean)
+    #     on the short fs2000 mode_compute=6 test found a slightly LOWER log density at the mode (1100.9 against Dynare's
+    #     1104.5); one stochastic run proves little, but it gives no reason to depart from Dynare.
     old_post_mode = xinit
     scale = iscale
     post_mode = post_variance = mode_value = None

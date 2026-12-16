@@ -38,7 +38,7 @@ _tried = False
 _dp = _lp = _u8 = ctypes.c_void_p      # arrays are passed as raw data pointers (see _p): checked by the callers here
 _ip = ctypes.POINTER(ctypes.c_int)
 _i, _d, _vp = ctypes.c_int, ctypes.c_double, ctypes.c_void_p
-_addressof, _c_double = ctypes.addressof, ctypes.c_double
+_addressof, _c_double, _c_char = ctypes.addressof, ctypes.c_double, ctypes.c_char
 
 #: symbols of numpy's OpenBLAS (scipy-openblas64, ILP64) in the order pydyn_set_blas takes them
 _BLAS = ["scipy_cblas_dgemm64_", "scipy_cblas_dgemv64_", "scipy_cblas_ddot64_", "scipy_dgetrf_64_", "scipy_dgesv_64_"]
@@ -164,7 +164,10 @@ def _p(x, dtype=np.float64):
     """Data pointer of ``x`` as a C-contiguous array of ``dtype`` (the array must stay alive during the call:
     the callers keep a reference)."""
     assert x.dtype == dtype and x.flags.c_contiguous
-    return x.__array_interface__["data"][0]
+    try:                                    # from_buffer: about twice as fast as __array_interface__; read-only and empty arrays take the other route
+        return _addressof(_c_char.from_buffer(x))
+    except (TypeError, ValueError, BufferError):
+        return x.__array_interface__["data"][0]
 
 
 def _ptr(x):

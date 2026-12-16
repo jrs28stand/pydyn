@@ -95,6 +95,14 @@ _LIST = [
     _b("csminwel-analytic-gradient",
        "csminwel with an analytic gradient re-evaluates the gradient at x1 instead of the point it just tried",
        "pydyn.estimation.csminwel(..., replicate_dynare_bugs=True)"),
+    _b("numgrad5-unrestored-x",
+       "optimization/numgrad5_.m (csminwel's NumgradAlgorithm 15) never restores x(i) = xiold at the end of each coordinate "
+       "(numgrad5.m does): every later coordinate is differentiated at a point shifted by -2h in the earlier ones",
+       "pydyn.estimation.csminwel(..., replicate_dynare_bugs=True)"),
+    _b("lik-init-5-pstar-nunit",
+       "dsge_likelihood.m's lik_init=5 builds Pstar = Harvey_scale_factor*eye(nunit) (nunit = number of unit roots) and fills "
+       "Pstar(stable,stable) by a growing indexed assignment, so its size and Harvey diagonal depend on the unit-root count "
+       "(DsgeSmoother.m uses eye(np)); the likelihood stops with a nonconformant-arguments error when the result is not np x np"),
     _b("ad-presample-score",
        "analytic_derivation: the steady-state part of the derivative Kalman filters accumulates the score of the presample periods"),
     _b("ad-initial-covariance",

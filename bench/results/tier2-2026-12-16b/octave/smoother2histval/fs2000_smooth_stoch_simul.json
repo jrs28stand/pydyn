@@ -1,0 +1,40 @@
+{
+ "status": "ok",
+ "process_wall_s": 208.42707467079163,
+ "warm": [
+  {
+   "call_s": 34.879669,
+   "pre_s": 0.017414,
+   "compute_s": 34.718267
+  },
+  {
+   "call_s": 34.967091,
+   "pre_s": 0.01856,
+   "compute_s": 34.796201
+  },
+  {
+   "call_s": 34.835708,
+   "pre_s": 0.01561,
+   "compute_s": 34.66911
+  },
+  {
+   "call_s": 34.347256,
+   "pre_s": 0.016444,
+   "compute_s": 34.14455
+  },
+  {
+   "call_s": 34.142719,
+   "pre_s": 0.018605,
+   "compute_s": 33.971283
+  }
+ ],
+ "cold": {
+  "call_s": 34.834778,
+  "pre_s": 0.012243,
+  "compute_s": 34.423869
+ },
+ "id": "smoother2histval/fs2000_smooth_stoch_simul",
+ "engine": "octave",
+ "loadavg_before": 1.05126953125,
+ "finished": "2026-12-09 03:34:13"
+}

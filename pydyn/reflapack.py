@@ -199,7 +199,20 @@ def _f(a):
 _VP = ctypes.c_void_p
 
 
+_addressof, _c_char = ctypes.addressof, ctypes.c_char
+
+
 def _ptr(a):
+    """The data address of ``a`` as a ``c_void_p`` (``from_buffer`` of a contiguous writable array is about twice as fast as
+    ``__array_interface__``; other arrays take the general route)."""
+    try:
+        f = a.flags
+        if f.c_contiguous:
+            return _VP(_addressof(_c_char.from_buffer(a)))
+        if f.f_contiguous:
+            return _VP(_addressof(_c_char.from_buffer(a.T)))
+    except (TypeError, ValueError, BufferError, AttributeError):
+        pass
     return _VP(a.__array_interface__["data"][0])
 
 
@@ -212,6 +225,9 @@ _CCACHE: dict = {}
 
 def _i(v):
     """A pointer to an input integer (cached: the routines never write their input arguments)."""
+    r = _ICACHE.get(v)
+    if r is not None:
+        return r
     v = int(v)
     r = _ICACHE.get(v)
     if r is None:
@@ -239,18 +255,20 @@ def _ch(c):
 
 
 _ONE = _c_size(1)
+_D1, _D0 = _d(1.0), _d(0.0)
 
 
 def _dgemm(ta, tb, A, B):
     blas = _LIBS[0]
     A = np.asarray(A, float, order="F")
     B = np.asarray(B, float, order="F")
-    m = A.shape[1] if ta == "T" else A.shape[0]
-    k = A.shape[0] if ta == "T" else A.shape[1]
-    n = B.shape[0] if tb == "T" else B.shape[1]
+    ar, br = A.shape[0], B.shape[0]
+    m = A.shape[1] if ta == "T" else ar
+    k = ar if ta == "T" else A.shape[1]
+    n = br if tb == "T" else B.shape[1]
     C = np.zeros((m, n), order="F")
-    blas.dgemm_(_ch(ta), _ch(tb), _i(m), _i(n), _i(k), _d(1.0), _ptr(A), _i(max(1, A.shape[0])), _ptr(B),
-                _i(max(1, B.shape[0])), _d(0.0), _ptr(C), _i(max(1, m)), _ONE, _ONE)
+    blas.dgemm_(_CCACHE[ta] if ta in _CCACHE else _ch(ta), _CCACHE[tb] if tb in _CCACHE else _ch(tb), _i(m), _i(n), _i(k), _D1,
+                _ptr(A), _i(ar if ar > 1 else 1), _ptr(B), _i(br if br > 1 else 1), _D0, _ptr(C), _i(m if m > 1 else 1), _ONE, _ONE)
     return C
 
 
@@ -420,6 +438,8 @@ def norm1(A):
     if A.size == 0:
         return 0.0
     s = np.cumsum(A, axis=0)[-1]
+    if np.isfinite(s).all():
+        return float(s.max())                 # the largest of the (non-negative) column sums; max is exact
     an = 0.0
     for v in s:
         if not np.isfinite(v):
@@ -797,6 +817,9 @@ def rcond(A, typ=None):
     return _gecon(LU, anorm)
 
 
+_QR_LWORK: dict = {}
+
+
 def qr_q(A):
     """``[Q, ~] = qr (A)`` (full ``Q``) of a real matrix: ``dgeqrf`` and ``dorgqr`` with Octave's workspace queries."""
     lap = _LIBS[1]
@@ -812,9 +835,11 @@ def qr_q(A):
     tau = np.zeros(max(1, minmn))
     info = _c_int(0)
     if m > 0:
-        wq = np.zeros(1)
-        lap.dgeqrf_(_i(m), _i(n), _ptr(af), _i(m), _ptr(tau), _ptr(wq), _i(-1), ctypes.byref(info))
-        lwork = max(1, int(wq[0]))
+        lwork = _QR_LWORK.get(("geqrf", m, n))
+        if lwork is None:                                 # the workspace query depends on the dimensions only
+            wq = np.zeros(1)
+            lap.dgeqrf_(_i(m), _i(n), _ptr(af), _i(m), _ptr(tau), _ptr(wq), _i(-1), ctypes.byref(info))
+            lwork = _QR_LWORK[("geqrf", m, n)] = max(1, int(wq[0]))
         work = np.zeros(lwork)
         lap.dgeqrf_(_i(m), _i(n), _ptr(af), _i(m), _ptr(tau), _ptr(work), _i(lwork), ctypes.byref(info))
     if m >= n:
@@ -823,9 +848,11 @@ def qr_q(A):
         q = np.array(af[:, :m], order="F")
     k = q.shape[1]
     if m > 0:
-        wq = np.zeros(1)
-        lap.dorgqr_(_i(m), _i(k), _i(minmn), _ptr(q), _i(m), _ptr(tau), _ptr(wq), _i(-1), ctypes.byref(info))
-        lwork = max(1, int(wq[0]))
+        lwork = _QR_LWORK.get(("orgqr", m, k, minmn))
+        if lwork is None:
+            wq = np.zeros(1)
+            lap.dorgqr_(_i(m), _i(k), _i(minmn), _ptr(q), _i(m), _ptr(tau), _ptr(wq), _i(-1), ctypes.byref(info))
+            lwork = _QR_LWORK[("orgqr", m, k, minmn)] = max(1, int(wq[0]))
         work = np.zeros(lwork)
         lap.dorgqr_(_i(m), _i(k), _i(minmn), _ptr(q), _i(m), _ptr(tau), _ptr(work), _i(lwork), ctypes.byref(info))
     return q
@@ -1110,6 +1137,7 @@ def ordeig(A):
 
 
 _SELCTG = ctypes.CFUNCTYPE(_c_int, _dp, _dp, _dp)
+_SELCB: dict = {}
 
 
 def mjdgges(E, D, qz_criterium=1 + 1e-6, zhreshold=1e-6):
@@ -1119,11 +1147,14 @@ def mjdgges(E, D, qz_criterium=1 + 1e-6, zhreshold=1e-6):
     T = _f(D)
     n = S.shape[0]
     crit = float(qz_criterium)
-
-    def sel(ar, ai, b):
-        r, i, bb = ar[0], ai[0], b[0]
-        return int(r * r + i * i < (crit * crit) * (bb * bb))
-    cb = _SELCTG(sel)
+    cb = _SELCB.get(crit)
+    if cb is None:                            # the selection function depends on the criterium only: one callback per value
+        def sel(ar, ai, b):
+            r, i, bb = ar[0], ai[0], b[0]
+            return int(r * r + i * i < (crit * crit) * (bb * bb))
+        cb = _SELCTG(sel)
+        if len(_SELCB) < 16:
+            _SELCB[crit] = cb
     ar, ai, be = np.zeros(n), np.zeros(n), np.zeros(n)
     vsl = np.zeros((1, 1), order="F")
     Z = np.zeros((n, n), order="F")
