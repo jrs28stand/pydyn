@@ -52,9 +52,14 @@ def gemm(A, B):
 
 def norm2(x):
     """Octave's ``norm (x)`` of a vector: the scaled sum of squares of its ``norm_accumulator_2``."""
+    x = np.asarray(x, float)
+    if x.size == 1:                       # one element: |v| (the accumulator gives scl * sqrt(1) = |v|; 0 for zero; NaN to the loop below)
+        v = x.item()
+        if v == v:
+            return np.float64(abs(v)) if v != 0 else 0.0
     scl = 0.0
     s = 0.0
-    for v in np.asarray(x, float).ravel():
+    for v in x.ravel():
         t = abs(v)
         if scl == t:
             s += 1.0

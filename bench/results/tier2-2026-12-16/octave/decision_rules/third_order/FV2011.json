@@ -1,0 +1,40 @@
+{
+ "status": "ok",
+ "process_wall_s": 73.74156284332275,
+ "warm": [
+  {
+   "call_s": 11.271255,
+   "pre_s": 0.016175,
+   "compute_s": 11.112698
+  },
+  {
+   "call_s": 11.318597,
+   "pre_s": 0.015447,
+   "compute_s": 11.15104
+  },
+  {
+   "call_s": 11.178823,
+   "pre_s": 0.015195,
+   "compute_s": 11.008569
+  },
+  {
+   "call_s": 11.134576,
+   "pre_s": 0.01671,
+   "compute_s": 10.963691
+  },
+  {
+   "call_s": 11.211477,
+   "pre_s": 0.014905,
+   "compute_s": 11.021466
+  }
+ ],
+ "cold": {
+  "call_s": 17.212564,
+  "pre_s": 0.014561,
+  "compute_s": 16.777632
+ },
+ "id": "decision_rules/third_order/FV2011",
+ "engine": "octave",
+ "loadavg_before": 1.001953125,
+ "finished": "2026-12-09 02:10:59"
+}

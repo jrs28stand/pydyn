@@ -1,0 +1,25 @@
+{
+ "status": "ok",
+ "process_wall_s": 630.6746819019318,
+ "warm": [
+  {
+   "call_s": 208.102308,
+   "pre_s": 0.029359,
+   "compute_s": 207.923734
+  },
+  {
+   "call_s": 207.830273,
+   "pre_s": 0.022976,
+   "compute_s": 207.631109
+  }
+ ],
+ "cold": {
+  "call_s": 214.312788,
+  "pre_s": 0.02284,
+  "compute_s": 213.796046
+ },
+ "id": "moments/fs2000_post_moments",
+ "engine": "octave",
+ "loadavg_before": 1.0,
+ "finished": "2026-12-09 03:54:03"
+}

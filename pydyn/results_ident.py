@@ -191,7 +191,7 @@ class IdentificationMixin:
 
     def _write_identification_mat(self, fname, variables):
         """``save([IdentifDirectoryName '/' fname], 'ide_...')`` into ``<mod folder>/<name>/identification``."""
-        from scipy.io import savemat
+        from .matio import savemat
         R = _R()
         folder = self.model.json_dir.parents[1] / "identification"
         path = folder / fname

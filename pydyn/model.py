@@ -1204,6 +1204,61 @@ class Model:
         v = self._values("dynamic_jac", yy, x, params, ss)
         return v if self._det_view is None else v[self._det_view["keep"]["dynamic_jac"]]
 
+    def stacked_evaluator(self, fixed_lag, fixed_lead, x, params, ss, first, last):
+        """``ev(z) -> (resid, jac)`` for the stacked point ``[fixed_lag, z, fixed_lead]`` of a one-period solve: the pair
+        ``(dynamic_resid(...), dynamic_jac(...)[:, first:last])`` bit for bit, with everything that does not change between the
+        evaluations (the exogenous variables, parameters and steady state as lists) converted once and each of the two values
+        computed when it is first read (``ev(z)[0]`` alone does not evaluate the Jacobian).  None where that is not the same
+        computation: the numpy code generation, or a model with external functions."""
+        if CODEGEN != "fast" or self._ext_names:
+            return None
+        xa = np.zeros(self.n_exo) if x is None else np.asarray(x, float)
+        if self.n_exo_det and xa.shape[0] == self.n_exo:
+            xa = np.concatenate([xa, self.exo_det_steady()])
+        pa = self.params if params is None else np.asarray(params, float)
+        xl, pl = xa.tolist(), pa.tolist()
+        sl = None if ss is None else np.asarray(ss, float).tolist()
+        lag, lead = np.asarray(fixed_lag, float).tolist(), np.asarray(fixed_lead, float).tolist()
+        ff, fnn = self._ff, self._fn
+        keep = None if self._det_view is None else self._det_view["keep"]["dynamic_jac"]
+        dims, rows, cols = self.jac_dims, self.jac_rows, self.jac_cols
+
+        def values(fn, yl):
+            try:
+                return np.array(ff[fn](yl, xl, pl, sl), dtype=float)
+            except FAST_ERRORS:
+                pass
+            return np.array(fnn[fn](np.array(yl, dtype=float), xa, pa, ss), dtype=float)
+
+        class _Pair:
+            __slots__ = ("_z", "_f", "_j")
+
+            def __init__(self, z):
+                self._z = lag + (z.tolist() if type(z) is np.ndarray and z.dtype == np.float64 else np.asarray(z, float).tolist()) + lead
+                self._f = self._j = None
+
+            def __getitem__(self, i):
+                if i == 0 or i == -2:
+                    if self._f is None:
+                        self._f = values("dynamic_resid", self._z)
+                    return self._f
+                if i == 1 or i == -1:
+                    if self._j is None:
+                        v = values("dynamic_jac", self._z)
+                        g = np.zeros(dims)
+                        g[rows, cols] = v if keep is None else v[keep]
+                        self._j = g[:, first:last]
+                    return self._j
+                raise IndexError(i)
+
+            def __iter__(self):
+                yield self[0]
+                yield self[1]
+
+            def __len__(self):
+                return 2
+        return _Pair
+
     def dynamic_full_derivs(self, order, yy, x=None, params=None, ss=None):
         """``(rows, cols, vals)`` of the order-``order`` derivatives including the varexo_det columns
         (columns ordered [y(-1), y, y(+1), exogenous, deterministic exogenous], 0-based)."""

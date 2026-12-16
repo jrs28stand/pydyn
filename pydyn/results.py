@@ -1355,7 +1355,7 @@ class _FunctionsMixin:
         only if pydyn.dynare() wrote it (recorded with its SHA-256 in <mod folder>/<name>/pydyn_written_files.json)
         and nobody changed it since.  Numeric, logical and char arrays, cell arrays and scalar structs of them."""
         import hashlib
-        from scipy.io import savemat
+        from .matio import savemat
         if nargout > 0:
             raise MatlabError("save: function called with too many outputs")
         if not args or not all(isinstance(a, str) for a in args):
