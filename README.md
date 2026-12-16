@@ -521,14 +521,6 @@ point shifted by `-2h` in all the earlier ones (and the gradient is wrong by O(h
 is not np x np Dynare stops with a nonconformant-arguments error). `DsgeSmoother.m` (about line 248) uses `Harvey_scale_factor*eye(np)`. pydyn uses the
 smoother's `eye(np)` in the likelihood too; `replicate_dynare_bugs=True` reproduces Dynare's matrix and error. The warning fires when the two matrices differ.
 
-<a id="dynare-bug-gmhmaxlik-restarts-from-initial-point"></a>
-#### `mode_compute=6`: every pass restarts from the initial point (`gmhmaxlik-restarts-from-initial-point`)
-
-The outer loop of `gmhmaxlik.m` (`NumberOfMh` passes) calls `gmhmaxlik_core` with `OldPostMode` and `MeanPar`, neither of which is ever updated
-(`OldPostMean` is updated but not passed), so every pass restarts from `xinit` and the initial mean; only the covariance and the scale carry over,
-although the code prints a "Mode improvement" between passes. pydyn passes the previous pass's `PostMode` as the start and its `PostMean` as `MeanPar`;
-`replicate_dynare_bugs=True` reproduces Dynare. The warning fires when `NumberOfMh > 1`.
-
 <a id="dynare-bug-solvopt-one-parameter"></a>
 #### `solvopt` with one parameter (`solvopt-one-parameter`)
 

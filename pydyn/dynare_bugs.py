@@ -103,10 +103,6 @@ _LIST = [
        "dsge_likelihood.m's lik_init=5 builds Pstar = Harvey_scale_factor*eye(nunit) (nunit = number of unit roots) and fills "
        "Pstar(stable,stable) by a growing indexed assignment, so its size and Harvey diagonal depend on the unit-root count "
        "(DsgeSmoother.m uses eye(np)); the likelihood stops with a nonconformant-arguments error when the result is not np x np"),
-    _b("gmhmaxlik-restarts-from-initial-point",
-       "gmhmaxlik.m (mode_compute=6) calls gmhmaxlik_core in every pass with OldPostMode and MeanPar, which are never updated "
-       "(OldPostMean is, but is not passed): every pass restarts from xinit and the initial mean, only the covariance and the "
-       "scale carry over, although the output reports a 'Mode improvement' across passes"),
     _b("ad-presample-score",
        "analytic_derivation: the steady-state part of the derivative Kalman filters accumulates the score of the presample periods"),
     _b("ad-initial-covariance",

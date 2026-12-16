@@ -3237,8 +3237,7 @@ class Estimation:
                                           bool(getattr(self.model, "_replicate_dynare_bugs", False)), self.model):
                             p2_6 = np.asarray(p2_6, float)[self._block_index if self._block_index is not None else slice(0, np.size(x))]
                     x6, h6, sc6, fv6, fc6 = _gmhmaxlik(gm, x, hh_cur, self.jscale()[1], np.column_stack([self.lb, self.ub]),
-                                                       p2_6, opt, rng_,
-                                                       replicate_dynare_bugs=bool(getattr(self.model, "_replicate_dynare_bugs", False)))
+                                                       p2_6, opt, rng_)
                 except GmhmaxlikError as exc:
                     raise EstimationError(str(exc)) from None
                 x = np.asarray(x6, float)
