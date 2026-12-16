@@ -239,6 +239,26 @@ class InitStates:
                                               rejection_penalty=rejection_penalty, rthetaprior=rth)
         return th, fx, nev[:nslice]
 
+    def _occbin_smoothed_initial_state(self, theta):
+        """``occbin.DSGE_smoother`` at ``theta`` as draw_init_state_from_smoother.m runs it (``lik_init = 1``, the estimated initial
+        states off, smoothed state uncertainty on): the smoothed period-0 state and its covariance restricted to the states, in the
+        order of ``dr.state_var``."""
+        from . import options as _opt
+        self.n_calls["smoother"] += 1
+        est = self.est
+        # Dynare's draw_init_state_from_smoother.m sets smoother_redux (the OccBin smoother on the restricted state space, the observed
+        # and predetermined variables); pydyn's OccBin smoother runs on every endogenous variable, which gives the same smoothed
+        # states up to rounding
+        _opt.warn_once(est.model, "draw_init_state_from_smoother: the OccBin smoother runs on the full state vector (Dynare: "
+                                  "smoother_redux, the observed and predetermined variables); the smoothed initial states are the same "
+                                  "up to rounding")
+        sm = est._occbin_smoother_unconditional(theta)
+        self.last_occbin_smoother = sm
+        from .perturbation import dr_ordering
+        _, _, cnt = dr_ordering(est.model.lead_lag_incidence)
+        sdr = np.arange(cnt["nstatic"], cnt["nstatic"] + cnt["npred"] + cnt["nboth"])        # positions of dr.state_var in decision-rule order
+        return np.asarray(sm.smoothed0, float)[self.state_var].copy(), np.asarray(sm.dr["V0"], float)[np.ix_(sdr, sdr)]
+
     # ------------------------------------------------------------------ the smoother (DsgeSmoother with lik_init = 1)
     def _smoothed_initial_state(self, theta):
         """``DsgeSmoother`` with ``M_.endo_initial_state.status = false``, ``lik_init = 1``, ``smoothed_state_uncertainty``:

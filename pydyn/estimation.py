@@ -1665,7 +1665,11 @@ class Estimation:
             notes.append(f"posterior_sampling_method={opts['posterior_sampling_method']}: not implemented, sample() "
                          "will refuse to run")
         else:
-            _samplers.sampler_options(opts["posterior_sampling_method"], opts["posterior_sampler_options"])
+            # (est: only its options are read, estimate_initial_states_endogenous_prior among them)
+            from types import SimpleNamespace
+            _samplers.sampler_options(opts["posterior_sampling_method"], opts["posterior_sampler_options"],
+                                      SimpleNamespace(options=dict(opts, estimate_initial_states_endogenous_prior=_as_flag(
+                                          opts["estimate_initial_states_endogenous_prior"]))))
             if opts["posterior_sampling_method"] == "slice" and not opts["prior_trunc"]:
                 opts["prior_trunc"] = 1e-10       # dynare_estimation_init.m: slice requires bounded support
         if self.unsupported_options:
@@ -2848,7 +2852,7 @@ class Estimation:
             return -np.inf
         if self.options["endogenous_prior"]:
             lp = lp + self._endogenous_prior(theta)
-        if self._groups["i"]:
+        if self._groups["i"] and not getattr(self, "_unconditional", False):
             if self.prior_restrictions is not None:
                 raise NotImplementedError("prior_restrictions with estimated initial states")
             # dsge_likelihood.m: fval = likelihood - lnpriorendoinitstate - (lnprior - lnpriorinitstate): the declared prior of the

@@ -1023,10 +1023,86 @@ class PKFResult:
     v: np.ndarray = None             # (pp, T) innovations (sequential ones for the univariate filter)
     Fi: np.ndarray = None
     Ki: np.ndarray = None
+    rejected_at: int = 0             # likelihood_base_value: the period after which the upper bound fell below it (0: not stopped)
+
+
+def _seqsum_half(x, presample):
+    """``sum(0.5*x(presample+1:end))`` in Octave's order (left to right)."""
+    acc = 0.0
+    for v in np.asarray(x, float)[presample:].tolist():
+        acc += 0.5 * v
+    return acc
+
+
+def _max_data_density(ctx, P0, data_index, fpou, lik_init, harvey, riccati_tol, no_more_missing):
+    """``max_data_density`` (subfunction of missing_observations_kalman_filter.m): for each period, the log determinant term of the
+    likelihood with the base-regime filter covariances (the density at its maximum), from the initial covariance ``P0``
+    (``data_index`` the observed rows of each period).  With lik_init = 2, Harvey_scale_factor = 0 and first_period_occbin_update = 1,
+    the first covariance is T P T' + R Q R'.  In Octave mode Octave's products, ``det`` and ``inv`` (the log determinants of a nearly
+    singular F carry the rounding)."""
+    from . import octave_la as _ola
+    from . import reflapack as _rl
+    from .kalman import _clog, _seqsum
+    T, R, Q, Z, H = ctx.T0, ctx.R0, ctx.Q, ctx.Z, ctx.H
+    exact = _rl.exact()
+    rescale = bool(ctx.o.get("rescale_prediction_error_covariance", False))
+
+    def mt(A, B, tb=False):
+        return _rl.mtimes(A, B, tb=tb) if exact else (A @ B.T if tb else A @ B)
+    last = len(data_index)
+    lik = np.zeros(last)
+    P = np.tril(P0) + np.tril(P0, -1).T                  # missing_observations_kalman_filter.m: P = tril(P) + tril(P,-1)'
+    QQ = mt(mt(R, Q), R, tb=True)
+    if lik_init == 2 and harvey == 0 and fpou == 1:
+        P = mt(mt(T, P), T, tb=True) + QQ
+    oldK = None
+    notsteady = True
+    log_dF = 0.0
+    for t in range(1, last + 1):
+        di = np.asarray(data_index[t - 1], int)
+        if not notsteady:
+            lik[t - 1] = log_dF + len(di) * LOG2PI
+        elif di.size == 0:
+            P = mt(mt(T, P), T, tb=True) + QQ
+        else:
+            z = Z[di, :]
+            F = mt(mt(z, P), z, tb=True) + H[np.ix_(di, di)]
+            iF = None
+            if exact and F.shape[0] <= _ola.KMAX and np.isfinite(F).all():
+                if rescale:
+                    sig = np.sqrt(np.diag(F))
+                    ss = np.outer(sig, sig)
+                    _, dFs, _ = _ola.inv_det_rcond(F / ss, False, False)
+                    _, _, iFs = _ola.inv_det_rcond(F / ss, True, False)
+                    log_dF = float(_clog(dFs)) + 2 * _seqsum(_rl.log(sig))
+                    iF = (np.full(F.shape, np.inf) if iFs is None else iFs) / ss
+                else:
+                    _, dF, iF0 = _ola.inv_det_rcond(F, True, True)          # rcond(F), det(F), inv(F) of one variable
+                    log_dF = float(_clog(dF))
+                    iF = np.full(F.shape, np.inf) if iF0 is None else iF0
+            else:
+                with np.errstate(all="ignore"):
+                    if rescale:
+                        sig = np.sqrt(np.diag(F))
+                        ss = np.outer(sig, sig)
+                        log_dF = float(np.log(np.linalg.det(F / ss)) + 2 * np.sum(np.log(sig)))
+                        iF = np.linalg.inv(F / ss) / ss
+                    else:
+                        log_dF = float(np.log(np.linalg.det(F)))
+                        iF = np.linalg.inv(F)
+            lik[t - 1] = log_dF + len(di) * LOG2PI
+            K = mt(mt(P, z.T), iF)
+            P = mt(mt(T, P - mt(mt(K, z), P)), T, tb=True) + QQ
+            if t >= no_more_missing:
+                kv = K.ravel(order="F")
+                notsteady = oldK is None or float(np.max(np.abs(kv - oldK))) > riccati_tol
+                oldK = kv
+    return lik
 
 
 def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univariate=False, regimes_init=None,
-                 first_period_occbin_update=None, check_inf=True) -> PKFResult:
+                 first_period_occbin_update=None, check_inf=True, base_value=None, lik_init=1, harvey=10.0, riccati_tol=1e-6,
+                 no_more_missing=1) -> PKFResult:
     """Forward pass of the piecewise Kalman filter: missing_observations_kalman_filter.m with
     ``occbin_.status`` (multivariate, likelihood) or the forward loop of
     missing_DiffuseKalmanSmootherH3_Z.m with OccBin (univariate, smoother)."""
@@ -1064,8 +1140,21 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
         return PKFResult(np.inf, lik, a0, a1, P0, P1, regimes_[:last], code, t, TT, RR, CC, vv, Fi, Ki)
 
     ainit = Pinit = None
+    # options_.likelihood_base_value (rejection_objective_function.m): an upper bound of the likelihood, updated with each period's
+    # term, stops the filter once it falls below the base value
+    likUB = None if base_value is None else _max_data_density(ctx, P, data_index, fpou, lik_init, harvey, riccati_tol, no_more_missing)
+
+    def rejected(upto):
+        lik_ub = likUB
+        out = PKFResult(_seqsum_half(lik_ub, presample), 0.5 * lik_ub, a0, a1, P0, P1, regimes_[:last + 1], 0, 0, TT, RR, CC, vv, Fi, Ki)
+        out.ainit, out.Pinit, out.aK, out.rejected_at = ainit, Pinit, aK, upto
+        return out
     for t in range(1, last + 1):              # 1-based as in Dynare
         i = t - 1
+        if likUB is not None and t > 1:
+            likUB[t - 2] = lik[t - 2]
+            if -_seqsum_half(likUB, presample) < base_value:
+                return rejected(t - 1)
         a1[:, i] = a
         P1[i] = P
         C, R, T = CC[t], RR[t], TT[t]
@@ -1156,6 +1245,10 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
             P0[i] = res.P[0]
             P1[i] = res.P1_2
             P = res.P[1]
+    if likUB is not None:
+        likUB[last - 1] = lik[last - 1]
+        if -_seqsum_half(likUB, presample) < base_value:
+            return rejected(last)
     a1[:, last] = a
     lik = 0.5 * lik
     LIK = float(np.sum(lik[presample:]))
@@ -1164,13 +1257,13 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
     return out
 
 
-def piecewise_kalman_filter(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, kalman_tol=None) -> PKFResult:
+def piecewise_kalman_filter(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, kalman_tol=None, **kw) -> PKFResult:
     """missing_observations_kalman_filter.m with ``occbin_.status`` (the likelihood of
     dsge_likelihood.m): ``Y`` (pp x T) observations minus their steady state (and trends), ``a``/``P``
     the initial prediction and covariance (period 1). ``LIK`` is minus the log likelihood."""
     if kalman_tol is not None:
         ctx.kalman_tol = float(kalman_tol)
-    res = _pkf_forward(ctx, Y, a, P, data_index, presample)
+    res = _pkf_forward(ctx, Y, a, P, data_index, presample, **kw)
     if not res.error_code:
         res.regimes = res.regimes[:Y.shape[1]]
     return res
@@ -1277,7 +1370,7 @@ class OccbinSmootherResult:
 
 
 def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None, lik_init=1, qz_criterium=1 - 1e-6,
-                    Harvey_scale_factor=10.0, kalman_tol=1e-10, want_V=False) -> OccbinSmootherResult:
+                    Harvey_scale_factor=10.0, kalman_tol=1e-10, want_V=False, initial_state=None) -> OccbinSmootherResult:
     """OccBin smoother: Dynare's ``occbin.DSGE_smoother`` (with the default ``smoother_redux = false``:
     all endogenous variables are filter states). ``Y`` (pp x T) observations minus their steady
     state, ``Q`` covariance of the shocks, ``H`` of the measurement errors, ``obs_idx`` declaration
@@ -1318,7 +1411,9 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
         P_init = Harvey_scale_factor * np.eye(n)
     else:
         raise NotImplementedError("the OccBin smoother is available for lik_init = 1, 2")
-    a_init = np.zeros(n)
+    # initial_state (estimate_initial_states_endogenous_prior, lik_init = 2 with Harvey_scale_factor = 0): the period-0 state, deviations
+    # from the steady state in declaration order (set_Kalman_starting_values.m with M_.endo_initial_state.status)
+    a_init = np.zeros(n) if initial_state is None else np.asarray(initial_state, float)[order_var].copy()
     ys = ob.ys
     base = ctx.base
 

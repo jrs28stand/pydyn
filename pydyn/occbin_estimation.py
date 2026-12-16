@@ -15,6 +15,7 @@ from __future__ import annotations
 import numpy as np
 
 from . import kalman
+from . import reflapack as _rl
 from . import obc_options as _op
 from . import occbin_filter as _of
 from .estimation import Estimation, EstimationError, _Rejected
@@ -211,12 +212,65 @@ class OccbinEstimation(Estimation):
             Y = Y - trend
         return Y
 
-    def _initial_state(self, ctx):
+    def uses_piecewise_kalman_filter(self):
+        """OccBin's piecewise Kalman filter is the likelihood (``options_.occbin.likelihood.status`` without the inversion filter)."""
+        return not self.inversion_filter
+
+    def uses_inversion_filter(self):
+        return bool(self.inversion_filter)
+
+    #: set around an evaluation by :meth:`rejection_log_posterior`: ``options_.likelihood_base_value`` (the threshold minus the log
+    #: prior) and the unconditional likelihood of draw_init_state_from_smoother.m (no estimated initial states, ``lik_init = 1``)
+    _base_value = None
+    _unconditional = False
+
+    def rejection_log_posterior(self, theta, threshold, bounds=None, unconditional=False):
+        """``-rejection_objective_function(@dsge_likelihood, theta, threshold, ...)``: the log posterior with
+        ``options_.likelihood_base_value = threshold - lnprior``, with which the piecewise Kalman filter stops as soon as an upper
+        bound of the likelihood falls below it (the value is then that upper bound, below the threshold).  ``unconditional``: the
+        likelihood without the estimated initial states (``lik_init = 1``, draw_init_state_from_smoother.m's check)."""
+        theta = np.asarray(theta, float)
+        if self.inversion_filter:
+            return super().rejection_log_posterior(theta, threshold, bounds=bounds, unconditional=unconditional)
+        lnprior = self.log_prior(theta)
+        self._base_value, self._unconditional = float(threshold - lnprior), bool(unconditional)
+        try:
+            return self.log_posterior(theta, bounds=bounds)
+        finally:
+            self._base_value, self._unconditional = None, False
+
+    def unconditional_log_posterior(self, theta, bounds=None):
+        """The log posterior without the estimated initial states (``lik_init = 1``, ``estimate_initial_states_endogenous_prior``
+        off), as ``draw_init_state_from_smoother.m`` evaluates it."""
+        self._unconditional = True
+        try:
+            return self.log_posterior(np.asarray(theta, float), bounds=bounds)
+        finally:
+            self._unconditional = False
+
+    def starting_point_scope(self):
+        """posterior_sampler_initialization.m evaluates the starting points drawn from the prior with
+        ``options_.occbin.likelihood.brute_force_extra_regime_guess = false`` (its own copy of the options)."""
+        import contextlib
+
+        @contextlib.contextmanager
+        def scope():
+            key = "likelihood.brute_force_extra_regime_guess"
+            old = self.occbin_options.get(key)
+            self.occbin_options[key] = False
+            try:
+                yield
+            finally:
+                self.occbin_options[key] = old
+        return scope()
+
+    def _initial_state(self, ctx, lik_init=None):
         o = self.options
         mm = ctx.mm
-        if o["lik_init"] == 1:
+        lik_init = o["lik_init"] if lik_init is None else lik_init
+        if lik_init == 1:
             P = kalman.lyapunov_symm(ctx.T0, ctx.R0 @ ctx.Q @ ctx.R0.T, o["qz_criterium"], o["lyapunov_complex_threshold"])
-        elif o["lik_init"] == 2:
+        elif lik_init == 2:
             P = o["Harvey_scale_factor"] * np.eye(mm)
             if not int(self.occbin_options["likelihood.first_period_occbin_update"]) == 1:
                 if o["Harvey_scale_factor"] == 0:
@@ -256,10 +310,34 @@ class OccbinEstimation(Estimation):
         if self._obc_method != "occbin":
             raise EstimationError(_PKF_NEWS_MSG)
         ctx, Q, Hm = self._context(theta)
-        a, P = self._initial_state(ctx)
+        o = self.options
+        uncond = bool(self._unconditional)
+        lik_init = 1 if uncond else o["lik_init"]
+        a, P = self._initial_state(ctx, lik_init)
+        base_value = self._base_value
+        if self._groups["i"] and not uncond:
+            # estimate_initial_states_endogenous_prior (dsge_likelihood.m, lik_init = 2): set_Kalman_starting_values.m puts the
+            # estimated period-0 state in a (a_0_given_tm0); with first_period_occbin_update = 1 it is the PKF's first prediction,
+            # otherwise T*a
+            if not bool(self.occbin_options["likelihood.restrict_state_space"]):
+                raise NotImplementedError("estimate_initial_states_endogenous_prior with OccBin likelihood.restrict_state_space = false "
+                                          "is refused: Dynare 7.2 writes the initial states at the positions of the restricted state "
+                                          "vector (bayestopt_.mf0) into the full one")
+            a_tm0 = np.zeros(ctx.mm)
+            a_tm0[self._restrict_columns] = self._init_state_deviation(theta, ctx.ob.ys)[self._state_var]
+            exact = _rl.exact()
+            a = a_tm0 if int(self.occbin_options["likelihood.first_period_occbin_update"]) == 1 else (
+                _rl.mtimes(ctx.T0, a_tm0).ravel() if exact else ctx.T0 @ a_tm0)
+            lnendo = self._init_state_endogenous_prior(a_tm0, ctx.T0, ctx.R0, ctx.Q)       # dsge_likelihood.m line 845
+            self._lnprior_endo_init = lnendo
+            if base_value is not None:
+                # likelihood_base_value with the option: the base value of the early rejection is that of the conditional likelihood
+                lninit = self._init_prior().logpdf(theta[self._i_offset:self._i_offset + len(self._groups["i"])])
+                base_value = base_value - lnendo + lninit
         Y = self._observations(ctx.ob)
-        res = _of.piecewise_kalman_filter(ctx, Y, a, P, self._data_index, int(self.options["presample"]),
-                                          self.options["kalman_tol"])
+        res = _of.piecewise_kalman_filter(ctx, Y, a, P, self._data_index, int(o["presample"]), o["kalman_tol"],
+                                          base_value=base_value, lik_init=lik_init, harvey=float(o["Harvey_scale_factor"]),
+                                          riccati_tol=float(o["riccati_tol"]), no_more_missing=int(self._no_more_missing))
         res.occbin, res.context = ctx.ob, ctx
         if res.error_code:
             raise _Rejected(f"piecewise Kalman filter failed in period {res.error_period} "
@@ -333,7 +411,7 @@ def _ispd(A):
         return False
 
 
-def _occbin_smoother_method(self, theta, inversion_filter=None):
+def _occbin_smoother_method(self, theta, inversion_filter=None, _no_init_states=False, want_V=False):
     """OccBin smoother at ``theta`` (Dynare's ``calib_smoother``/``estimation(smoother)`` with
     OccBin): the piecewise Kalman smoother (``occbin.DSGE_smoother``), or the inversion filter when
     ``smoother_inversion_filter`` is set (or ``inversion_filter=True``). Returns
@@ -354,9 +432,14 @@ def _occbin_smoother_method(self, theta, inversion_filter=None):
     if self._obc_method != "occbin":
         raise EstimationError(_PKF_NEWS_MSG)
     Y = self._observations(ob)
+    a0 = None
+    if self._groups["i"] and not _no_init_states:
+        # estimate_initial_states_endogenous_prior: the period-0 state is the 'init' entries of theta (DsgeSmoother.m with OccBin,
+        # lik_init = 2, Harvey_scale_factor = 0): the classical smoother starts from the estimated initial states
+        a0 = self._init_state_deviation(theta, ob.ys)
     return _of.occbin_smoother(ob, Y, Q, Hm, self._obs_decl, self.occbin_options, self._data_index,
                                lik_init=int(o["lik_init"]), qz_criterium=o["qz_criterium"],
-                               Harvey_scale_factor=o["Harvey_scale_factor"], kalman_tol=o["kalman_tol"])
+                               Harvey_scale_factor=o["Harvey_scale_factor"], kalman_tol=o["kalman_tol"], initial_state=a0, want_V=want_V)
 
 
 def _occbin_shock_decomposition_method(self, theta, smoother_result=None, tinit=1):
@@ -368,6 +451,20 @@ def _occbin_shock_decomposition_method(self, theta, smoother_result=None, tinit=
     return _of.occbin_shock_decomposition(sm, ob.P, ob.Q, m.endo_names, m.exo_names, tinit=tinit)
 
 
+def _occbin_smoother_unconditional(self, theta):
+    """``occbin.DSGE_smoother`` as ``draw_init_state_from_smoother.m`` runs it: ``lik_init = 1``, no estimated initial states, smoothed
+    state uncertainty."""
+    theta = np.asarray(theta, float)
+    o = self.options
+    Q, Hm = self.covariances(theta)
+    ob = self.occbin_at(theta)
+    Y = self._observations(ob)
+    return _of.occbin_smoother(ob, Y, Q, Hm, self._obs_decl, self.occbin_options, self._data_index, lik_init=1,
+                               qz_criterium=o["qz_criterium"], Harvey_scale_factor=o["Harvey_scale_factor"], kalman_tol=o["kalman_tol"],
+                               want_V=True)
+
+
+OccbinEstimation._occbin_smoother_unconditional = _occbin_smoother_unconditional
 OccbinEstimation.occbin_smoother = _occbin_smoother_method
 OccbinEstimation.smoother = _occbin_smoother_method
 OccbinEstimation.occbin_shock_decomposition = _occbin_shock_decomposition_method

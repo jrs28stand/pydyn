@@ -50,6 +50,7 @@ than normal and uniform cannot be reproduced: Octave's ``gamrnd``/``betarnd``/``
 """
 from __future__ import annotations
 
+import contextlib
 import math
 import re
 import warnings
@@ -1377,36 +1378,40 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
         # candidates with it: a likelihood that draws from the global stream (nonlinear_filter_initialization=2) takes
         # its numbers between the candidates'
         _use_global(init_rand)
-        for j in range(nblocks):
-            validate, init_iter, trial = False, 0, 1
-            while not validate and trial <= 10:
-                if d is None:
-                    cand = prior_draw(est.prior, mlb, mub, init_rand, gen)
-                else:
-                    # d * mh_init_scale, or d * mh_init_scale_factor * mh_jscale (left to right)
-                    cand = rand_multivariate_normal(init_rand, xmode, d * fixed if fixed is not None else (d * factor) * base)
-                if np.all(cand >= mlb) and np.all(cand <= mub):
-                    if istates is not None:
-                        # estimated initial states: draw_init_state_from_smoother(init=true) on the candidate, from Dynare's global stream
-                        # (case 1 of posterior_sampler_initialization.m reseeds the global stream first: init_rand)
-                        cand = istates.draw(True, cand, np.nan, init_rand)[0]
-                    if init_prev is not None:            # ix2(j,new_estimated_parameters) = candidate(new_estimated_parameters)
-                        full = np.array(init_prev["ix2"], float).reshape(nblocks, est.n)[j].copy()
-                        new = np.asarray(init_prev["new"], bool)
-                        full[new] = cand[new]
-                        cand = full
-                    lp = logpost(cand)
-                    if np.isfinite(lp):
-                        starts[j], lp0[j], validate = cand, lp, True
-                init_iter += 1
-                if not validate and init_iter > 100:
-                    if fixed is not None:
-                        fixed *= 0.9
+        # posterior_sampler_initialization.m: starting points drawn from the prior evaluate the likelihood with OccBin's
+        # brute_force_extra_regime_guess off (a local copy of options_)
+        scope = est.starting_point_scope() if (d is None and hasattr(est, "starting_point_scope")) else contextlib.nullcontext()
+        with scope:
+            for j in range(nblocks):
+                validate, init_iter, trial = False, 0, 1
+                while not validate and trial <= 10:
+                    if d is None:
+                        cand = prior_draw(est.prior, mlb, mub, init_rand, gen)
                     else:
-                        factor *= 0.9
-                    trial += 1
-            if not validate:
-                raise SamplerError(f"I'm unable to find a starting value for block {j + 1}.")
+                        # d * mh_init_scale, or d * mh_init_scale_factor * mh_jscale (left to right)
+                        cand = rand_multivariate_normal(init_rand, xmode, d * fixed if fixed is not None else (d * factor) * base)
+                    if np.all(cand >= mlb) and np.all(cand <= mub):
+                        if istates is not None:
+                            # estimated initial states: draw_init_state_from_smoother(init=true) on the candidate, from Dynare's global stream
+                            # (case 1 of posterior_sampler_initialization.m reseeds the global stream first: init_rand)
+                            cand = istates.draw(True, cand, np.nan, init_rand)[0]
+                        if init_prev is not None:            # ix2(j,new_estimated_parameters) = candidate(new_estimated_parameters)
+                            full = np.array(init_prev["ix2"], float).reshape(nblocks, est.n)[j].copy()
+                            new = np.asarray(init_prev["new"], bool)
+                            full[new] = cand[new]
+                            cand = full
+                        lp = logpost(cand)
+                        if np.isfinite(lp):
+                            starts[j], lp0[j], validate = cand, lp, True
+                    init_iter += 1
+                    if not validate and init_iter > 100:
+                        if fixed is not None:
+                            fixed *= 0.9
+                        else:
+                            factor *= 0.9
+                        trial += 1
+                if not validate:
+                    raise SamplerError(f"I'm unable to find a starting value for block {j + 1}.")
     # TaRB optimiser
     if method == TARB:
         optimizer = optimizer or _tarb_optimizer(est, opts)
