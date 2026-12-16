@@ -50,6 +50,7 @@ than normal and uniform cannot be reproduced: Octave's ``gamrnd``/``betarnd``/``
 """
 from __future__ import annotations
 
+import contextlib
 import math
 import re
 import warnings
@@ -222,21 +223,23 @@ def sampler_options(method, spec=None, est=None, nblocks=None, warn=True) -> dic
             opts["rotated"] = 1
             opts["WR"] = None
         with_init = bool(est is not None and est.options.get("estimate_initial_states_endogenous_prior"))
-        if opts["draw_init_state_with_rotated_slice"]:
-            raise NotImplementedError("slice: draw_init_state_with_rotated_slice (rotated_slice_sampler.m with estimated initial "
-                                      "states, get_init_state_prior.m) is not ported")
-        if with_init and not opts["draw_init_state_from_smoother"]:
+        if with_init and not opts["draw_init_state_from_smoother"] and not opts["draw_init_state_with_rotated_slice"]:
             opts["draw_init_state_from_smoother"] = True      # check_posterior_sampler_options.m: the default with this option
-        elif opts["draw_init_state_from_smoother"] and not with_init:
-            raise NotImplementedError("slice: draw_init_state_from_smoother without estimate_initial_states_endogenous_prior "
-                                      "(Dynare then still runs its initial-state steps, on a model without initial states) is "
-                                      "not ported")
+        elif (opts["draw_init_state_from_smoother"] or opts["draw_init_state_with_rotated_slice"]) and not with_init:
+            # slice_sampler.m still projects every slice step on the initial states: set_init_state.m -> get_init_state.m reads
+            # M_.endo_initial_state.values, which only dynare_estimation_init.m creates (Octave probe of 16 Dec)
+            raise SamplerError("structure has no member 'values' (get_init_state.m: draw_init_state_from_smoother / "
+                               "draw_init_state_with_rotated_slice need estimate_initial_states_endogenous_prior)")
         if with_init:
-            for key in ("rotated", "use_prior_draws", "maximize", "maximize_using_mh_bounds", "fast_likelihood_evaluation_for_rejection",
-                        "slice_initialize_with_mode"):
-                if opts.get(key):
-                    raise NotImplementedError(f"slice: {key} with estimated initial states (rotated_slice_sampler.m / the prior "
-                                              "draws of slice_sampler.m with 'init' parameters) is not ported")
+            if opts["use_prior_draws"]:
+                # slice_sampler.m keeps a prior draw only inside thetaprior0, whose rows for the initial states are the current values
+                # (a zero-width interval, set at the top of the function), so no draw is ever valid and Dynare 7.2 loops for ever
+                # (Octave probe of 16 Dec, killed after 1500 s)
+                raise NotImplementedError("slice: use_prior_draws with estimate_initial_states_endogenous_prior is refused: Dynare 7.2 "
+                                          "never finds a valid prior draw (slice_sampler.m fixes the bounds of the initial states at "
+                                          "their current values) and does not finish")
+            if opts.get("maximize") or opts.get("maximize_using_mh_bounds"):
+                raise NotImplementedError("slice: the maximize options with estimated initial states are not ported")
             if opts.get("mode") or opts.get("mode_files") is not None:
                 raise NotImplementedError("slice: the multimodal rotated slice with estimated initial states is not ported")
         if opts["maximize"] or opts["maximize_using_mh_bounds"]:
@@ -503,7 +506,7 @@ def _safe(logpost, x):
 
 
 def slice_iteration(logpost, theta, lb, ub, W1, r, prior_draw_fn=None, use_prior_draws=False, last_posterior=None,
-                    log=None, init_states=None, replicate_bugs=False):
+                    log=None, init_states=None, replicate_bugs=False, rejection=None, rejection_penalty=10.0):
     """One iteration of Dynare's univariate slice sampler (``slice_sampler.m``) through every parameter in turn.
 
     ``logpost(x)`` is the log posterior kernel (``-inf`` where it is not defined), ``[lb, ub]`` the sampling box
@@ -514,8 +517,16 @@ def slice_iteration(logpost, theta, lb, ub, W1, r, prior_draw_fn=None, use_prior
     ``init_states``: a :class:`pydyn.init_states.InitStates` when the initial states are estimated
     (``estimate_initial_states_endogenous_prior``; ``draw_init_state_from_smoother``): the box is closed on the 'init' parameters
     (they are not moved by the slice steps), every trial point goes through ``set_init_state`` and the states are drawn from the
-    smoother (``draw_init_state_from_smoother.m``) as in ``slice_sampler.m``."""
+    smoother (``draw_init_state_from_smoother.m``) as in ``slice_sampler.m``; with ``draw_init_state_with_rotated_slice``
+    (``init_states.rotated_draws``) at the end along the eigenvectors of the states' prior.
+
+    ``rejection``: ``rejection(x, threshold)``, the log posterior with ``fast_likelihood_evaluation_for_rejection``
+    (``-rejection_objective_function``: the piecewise Kalman filter stops early once an upper bound of the likelihood is below
+    the threshold; other filters ignore it), used at the trial points with ``Z - rejection_penalty``."""
     log = log or (lambda *_: None)
+
+    def rlogpost(x, Zt):
+        return logpost(x) if rejection is None else rejection(x, Zt - rejection_penalty)
     theta = np.array(theta, float)
     npar = theta.size
     endo_init = init_states is not None
@@ -537,7 +548,11 @@ def slice_iteration(logpost, theta, lb, ub, W1, r, prior_draw_fn=None, use_prior
             while True:
                 cand = prior_draw_fn()
                 if np.all(cand >= lb) and np.all(cand <= ub):
-                    itest = logpost(cand)
+                    if rejection is not None:
+                        # slice_sampler.m (Dynare 7.2) evaluates the current point theta, not the candidate, with the rejection threshold
+                        itest = rlogpost(theta if dynare_bug("slice-prior-draws-rejection-theta", replicate_bugs) else cand, Z1)
+                    else:
+                        itest = logpost(cand)
                     if np.isfinite(itest):
                         break
             if itest > ilogpo2:
@@ -584,7 +599,7 @@ def slice_iteration(logpost, theta, lb, ub, W1, r, prior_draw_fn=None, use_prior
             if endo_init:
                 theta0[k] = L
                 theta, icheck = init_states.set_init_state(theta0, ys0)
-            fxl = logpost(theta)
+            fxl = rlogpost(theta, Z)
             neval[k] += 1
             if fxl <= Z:
                 break
@@ -615,7 +630,7 @@ def slice_iteration(logpost, theta, lb, ub, W1, r, prior_draw_fn=None, use_prior
             if endo_init:
                 theta0[k] = R
                 theta, icheck = init_states.set_init_state(theta0, ys0)
-            fxr = logpost(theta)
+            fxr = rlogpost(theta, Z)
             neval[k] += 1
             if fxr <= Z:
                 break
@@ -644,7 +659,7 @@ def slice_iteration(logpost, theta, lb, ub, W1, r, prior_draw_fn=None, use_prior
             if endo_init:
                 theta0[k] = xsim
                 theta, icheck = init_states.set_init_state(theta0, ys0)
-            fxsim = logpost(theta)
+            fxsim = rlogpost(theta, Z)
             neval[k] += 1
             if xsim > xold:
                 R = xsim
@@ -689,44 +704,74 @@ def slice_iteration(logpost, theta, lb, ub, W1, r, prior_draw_fn=None, use_prior
         if ilogpo2 > Z1:
             theta, fxsim = best, ilogpo2
     if endo_init:
-        theta, fxsim, neval_init = init_states.draw((False, 5), theta, fxsim, r)
-        neval[idx0] += neval_init
+        if init_states.rotated_draws:
+            theta, fxsim, nev_r = init_states.rotated_draw(logpost, theta, lb, ub, r, rejection=rejection,
+                                                           rejection_penalty=rejection_penalty)
+            neval[init_states.index[:len(nev_r)]] = nev_r              # neval(index_init_state(1:nslice)) = neval1(1:nslice)
+        else:
+            theta, fxsim, neval_init = init_states.draw((False, 5), theta, fxsim, r)
+            neval[idx0] += neval_init
     return theta, fxsim, neval, use_prior_draws
 
 
-def rotated_slice_iteration(logpost, theta, lb, ub, V1, W1, r):
-    """``rotated_slice_sampler.m`` (no initial-state estimation): a slice step along every column of ``V1`` in turn,
-    within the part of the line that stays in the box [lb, ub]; ``W1`` the initial widths (``None``: the whole
-    feasible segment). Returns ``(theta, fxsim, neval)``."""
+def rotated_slice_iteration(logpost, theta, lb, ub, V1, W1, r, rejection=None, rejection_penalty=10.0, init_states=None,
+                            rthetaprior=None):
+    """``rotated_slice_sampler.m``: a slice step along every column of ``V1`` in turn, within the part of the line that stays in
+    the box [lb, ub] (``rthetaprior``: one interval per direction instead); ``W1`` the initial widths (``None``: the whole
+    feasible segment).  ``rejection``: as for :func:`slice_iteration`.  ``init_states`` (estimated initial states,
+    ``sampler_options.endo_init_state``): the directions move the other parameters only, every trial point goes through
+    ``set_init_state``, and the states are drawn from the smoother after a direction whose last point was projected.  Returns
+    ``(theta, fxsim, neval)``, ``neval`` over the parameters."""
+    def rlogpost(x, Zt):
+        return logpost(x) if rejection is None else rejection(x, Zt - rejection_penalty)
     theta = np.array(theta, float)
     npar = V1.shape[1]
-    neval = np.zeros(npar)
+    neval = np.zeros(len(theta))
     fxsim = np.nan
+    endo = init_states is not None
+    IP = np.setdiff1d(np.arange(len(theta)), init_states.index) if endo else np.arange(len(theta))
+    icheck = False
+    ys0 = None
+
+    def trial(base, xs, v):
+        th = base + xs * v
+        if not endo:
+            return th
+        nonlocal icheck
+        th1 = base.copy()
+        th1[IP] = th[IP]
+        th2, icheck = init_states.set_init_state(th1, ys0)
+        return th2
     for it in range(npar):
         theta0 = theta.copy()
         v = V1[:, it]
         xold = 0.0
-        with np.errstate(divide="ignore", invalid="ignore"):
-            tb = np.sort(np.column_stack([(lb - theta) / v, (ub - theta) / v]), axis=1)
-        XLB = float(np.nanmax(tb[:, 0]))          # MATLAB's max and min ignore NaN
-        XUB = float(np.nanmin(tb[:, 1]))
+        if rthetaprior is not None:
+            XLB, XUB = float(rthetaprior[it, 0]), float(rthetaprior[it, 1])
+        else:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                tb = np.sort(np.column_stack([(lb[IP] - theta[IP]) / v[IP], (ub[IP] - theta[IP]) / v[IP]]), axis=1)
+            XLB = float(np.nanmax(tb[:, 0]))          # MATLAB's max and min ignore NaN
+            XUB = float(np.nanmin(tb[:, 1]))
         W = (XUB - XLB) if W1 is None else W1[it]
         fxold = logpost(theta)
+        if endo:
+            ys0 = init_states.ys_of(theta)
         neval[it] += 1
         Z = fxold + math.log(r.rand())
         u = r.rand()
         L = max(XLB, xold - W * u)
         R = min(XUB, L + W)
         while L > XLB:
-            theta = theta0 + L * v
-            fxl = logpost(theta)
+            theta = trial(theta0, L, v)
+            fxl = rlogpost(theta, Z)
             neval[it] += 1
             if fxl <= Z:
                 break
             L = max(XLB, L - W)
         while R < XUB:
-            theta = theta0 + R * v
-            fxr = logpost(theta)
+            theta = trial(theta0, R, v)
+            fxr = rlogpost(theta, Z)
             neval[it] += 1
             if fxr <= Z:
                 break
@@ -735,13 +780,16 @@ def rotated_slice_iteration(logpost, theta, lb, ub, V1, W1, r):
         while fxsim < Z:
             u = r.rand()
             xsim = L + u * (R - L)
-            theta = theta0 + xsim * v
-            fxsim = logpost(theta)
+            theta = trial(theta0, xsim, v)
+            fxsim = rlogpost(theta, Z)
             neval[it] += 1
             if xsim > xold:
                 R = xsim
             else:
                 L = xsim
+        if endo and icheck:
+            theta, fxsim, neval_init = init_states.draw((False, 1), theta, fxsim, r)
+            neval[it] += neval_init
     return theta, fxsim, neval
 
 
@@ -1025,7 +1073,14 @@ def rotation_from_covariance(V):
     to rounding (pydyn's inverse is not exactly symmetric); checked against Dynare's ``V1`` (1e-13). A clearly
     non-symmetric matrix goes to the general solver, as in Octave."""
     V = np.asarray(V, float)
-    if np.max(np.abs(V - V.T)) <= 1e-10 * np.max(np.abs(V)):
+    if _rl.exact():
+        # Octave mode: check_posterior_sampler_options.m's eig(invhess) as Octave runs it (dsyev for an exactly symmetric matrix, dgeevx
+        # otherwise)
+        w, V1 = _rl.eig(V, vectors=True)
+        if np.any(np.imag(w) != 0) or np.any(np.imag(V1) != 0):
+            raise SamplerError("rotated slice: the proposal covariance has complex eigenvalues")
+        d, V1 = np.real(w), np.real(V1)
+    elif np.max(np.abs(V - V.T)) <= 1e-10 * np.max(np.abs(V)):
         d, V1 = linalg.eigh(V, driver="ev", lower=False)
     else:
         d, V1 = linalg.eig(V)
@@ -1154,18 +1209,40 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
         from .init_states import InitStates
         if method != SLICE:
             raise SamplerError("Init state estimation with endogenous prior is only compatible with slice sampler")
-        for what, bad in (("several chains", int(o["mh_nblck"] if nblocks is None else nblocks) != 1), ("x0", x0 is not None),
-                          ("load / mh_recover (continuing chains)", load is not None or resume is not None),
-                          ("mh_initialize_from_previous_mcmc", init_prev is not None)):
-            if bad:
-                raise NotImplementedError(f"estimate_initial_states_endogenous_prior with {what} is not ported (only one new chain "
-                                          "started at the prior mode)")
-        istates = InitStates(est, (mlb, mub), (slb, sub))
+        # several chains, slice_initialize_with_mode and mh_initialize_from_previous_mcmc start as Dynare's
+        # (posterior_sampler_initialization.m: the initial states of each starting point are drawn from the smoother); load_mh_file /
+        # mh_recover continue the stored chains; x0 (pydyn's own starting points, no Dynare counterpart) is taken as given
+        rep_ = bool(getattr(est.model, "_replicate_dynare_bugs", False))
+        istates = InitStates(est, (mlb, mub), (slb, sub), fast_rejection=bool(opts.get("fast_likelihood_evaluation_for_rejection")),
+                             replicate_bugs=rep_, rotated_draws=bool(opts["draw_init_state_with_rotated_slice"])
+                             and not opts["draw_init_state_from_smoother"])
+        # posterior_sampler_iteration.m: with draw_init_state_from_smoother the objective must be dsge_likelihood (the smoother's
+        # arguments are dsge_likelihood's); dsge_conditional_likelihood_1, dsge_var_likelihood, non_linear_dsge_likelihood and
+        # occbin.IVF_posterior stop at the first slice iteration
+        from .nonlinear_estimation import NonlinearEstimation
+        other = bool(o["conditional_likelihood"] or (o["dsge_var"] is not None and o["dsge_var"] is not False)
+                     or isinstance(est, NonlinearEstimation) or getattr(est, "uses_inversion_filter", lambda: False)())
+        if other and not istates.rotated_draws:
+            raise SamplerError("draw_init_state_from_smoother:: I cannot determine the input arguments for DsgeSmoother")
+        if other:
+            # draw_init_state_with_rotated_slice with another objective function: Dynare 7.2 draws the initial states along the prior of
+            # the Kalman filter's state while the chain's posterior is that other function, and still calls
+            # draw_init_state_from_smoother (dsge_likelihood and the Kalman smoother) after projected slice steps
+            raise NotImplementedError("slice: draw_init_state_with_rotated_slice with an objective function other than dsge_likelihood "
+                                      "(conditional_likelihood, dsge_var, order 2 and 3, the OccBin inversion filter) is refused: "
+                                      "Dynare 7.2 mixes the two objectives there")
     if method == SLICE and (np.any(np.isinf(slb)) or np.any(np.isinf(sub))):
         raise SamplerError('The option "slice" is inconsistent with prior_trunc=0.')
 
     def logpost(x):
         return est.log_posterior(x, bounds=(mlb, mub))
+
+    # slice: fast_likelihood_evaluation_for_rejection (rejection_objective_function.m)
+    rejpost = None
+    if method == SLICE and opts.get("fast_likelihood_evaluation_for_rejection"):
+        def rejpost(x, thr):
+            return est.rejection_log_posterior(x, thr, bounds=(mlb, mub))
+    rej_pen = float(opts.get("fast_likelihood_evaluation_for_rejection_penalty", 10.0))
 
     previous = None
     if load is not None:
@@ -1301,32 +1378,40 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
         # candidates with it: a likelihood that draws from the global stream (nonlinear_filter_initialization=2) takes
         # its numbers between the candidates'
         _use_global(init_rand)
-        for j in range(nblocks):
-            validate, init_iter, trial = False, 0, 1
-            while not validate and trial <= 10:
-                if d is None:
-                    cand = prior_draw(est.prior, mlb, mub, init_rand, gen)
-                else:
-                    # d * mh_init_scale, or d * mh_init_scale_factor * mh_jscale (left to right)
-                    cand = rand_multivariate_normal(init_rand, xmode, d * fixed if fixed is not None else (d * factor) * base)
-                if np.all(cand >= mlb) and np.all(cand <= mub):
-                    if init_prev is not None:            # ix2(j,new_estimated_parameters) = candidate(new_estimated_parameters)
-                        full = np.array(init_prev["ix2"], float).reshape(nblocks, est.n)[j].copy()
-                        new = np.asarray(init_prev["new"], bool)
-                        full[new] = cand[new]
-                        cand = full
-                    lp = logpost(cand)
-                    if np.isfinite(lp):
-                        starts[j], lp0[j], validate = cand, lp, True
-                init_iter += 1
-                if not validate and init_iter > 100:
-                    if fixed is not None:
-                        fixed *= 0.9
+        # posterior_sampler_initialization.m: starting points drawn from the prior evaluate the likelihood with OccBin's
+        # brute_force_extra_regime_guess off (a local copy of options_)
+        scope = est.starting_point_scope() if (d is None and hasattr(est, "starting_point_scope")) else contextlib.nullcontext()
+        with scope:
+            for j in range(nblocks):
+                validate, init_iter, trial = False, 0, 1
+                while not validate and trial <= 10:
+                    if d is None:
+                        cand = prior_draw(est.prior, mlb, mub, init_rand, gen)
                     else:
-                        factor *= 0.9
-                    trial += 1
-            if not validate:
-                raise SamplerError(f"I'm unable to find a starting value for block {j + 1}.")
+                        # d * mh_init_scale, or d * mh_init_scale_factor * mh_jscale (left to right)
+                        cand = rand_multivariate_normal(init_rand, xmode, d * fixed if fixed is not None else (d * factor) * base)
+                    if np.all(cand >= mlb) and np.all(cand <= mub):
+                        if istates is not None:
+                            # estimated initial states: draw_init_state_from_smoother(init=true) on the candidate, from Dynare's global stream
+                            # (case 1 of posterior_sampler_initialization.m reseeds the global stream first: init_rand)
+                            cand = istates.draw(True, cand, np.nan, init_rand)[0]
+                        if init_prev is not None:            # ix2(j,new_estimated_parameters) = candidate(new_estimated_parameters)
+                            full = np.array(init_prev["ix2"], float).reshape(nblocks, est.n)[j].copy()
+                            new = np.asarray(init_prev["new"], bool)
+                            full[new] = cand[new]
+                            cand = full
+                        lp = logpost(cand)
+                        if np.isfinite(lp):
+                            starts[j], lp0[j], validate = cand, lp, True
+                    init_iter += 1
+                    if not validate and init_iter > 100:
+                        if fixed is not None:
+                            fixed *= 0.9
+                        else:
+                            factor *= 0.9
+                        trial += 1
+                if not validate:
+                    raise SamplerError(f"I'm unable to find a starting value for block {j + 1}.")
     # TaRB optimiser
     if method == TARB:
         optimizer = optimizer or _tarb_optimizer(est, opts)
@@ -1356,19 +1441,39 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
             return prior_draw(est.prior, mlb, mub, r, gen)
         for t in range(replic):
             if method == SLICE:
+                rep_bugs = bool(getattr(est.model, "_replicate_dynare_bugs", False))
                 if opts["rotated"]:
                     if opts.get("mode"):
                         Vm = multimodal_directions(x, opts["mode"], r)
-                        x, lp, nev = rotated_slice_iteration(logpost, x, slb, sub, Vm, None, r)
+                        x, lp, nev = rotated_slice_iteration(logpost, x, slb, sub, Vm, None, r, rejection=rejpost,
+                                                             rejection_penalty=rej_pen)
                         x, lp, nev2, prior_flags[j] = slice_iteration(logpost, x, slb, sub, W1, r, pdraw,
-                                                                      prior_flags[j], lp, log)
+                                                                      prior_flags[j], lp, log, replicate_bugs=rep_bugs,
+                                                                      rejection=rejpost, rejection_penalty=rej_pen)
                         nev = np.sum(nev) + np.sum(nev2)
                     else:
-                        x, lp, nev = rotated_slice_iteration(logpost, x, slb, sub, V1, WR, r)
+                        x, lp, nev = rotated_slice_iteration(logpost, x, slb, sub, V1, WR, r, rejection=rejpost,
+                                                             rejection_penalty=rej_pen, init_states=istates)
+                        if istates is not None:
+                            # slice_sampler.m after the rotated slice with estimated initial states: the initial states are drawn
+                            # from the smoother (draw_init_state_from_smoother), or by the rotated slice along the eigenvectors of
+                            # their prior (draw_init_state_with_rotated_slice)
+                            if istates.rotated_draws:
+                                x, lp, nev_r = istates.rotated_draw(logpost, x, slb, sub, r, rejection=rejpost, rejection_penalty=rej_pen)
+                                nev[istates.index[:len(nev_r)]] = nev_r
+                                # slice_sampler.m line 359 calls set_init_state(theta, varargin{3:end}) without ys0 (its result is not
+                                # used): the arguments shift and Octave stops in set_all_parameters.m
+                                if dynare_bug("slice-init-state-missing-ys0", rep_bugs):
+                                    raise SamplerError("slice_sampler.m (Dynare 7.2) calls set_init_state(theta, options_, ...) without "
+                                                       "ys0 after draw_init_state_with_rotated_slice in the rotated branch: the "
+                                                       "arguments shift and Octave stops with an error (structure has no member 'nvx')")
+                            else:
+                                x, lp, nev_i = istates.draw((False, 5), x, lp, r)
+                                nev[istates.index[0]] += nev_i
                 else:
                     x, lp, nev, prior_flags[j] = slice_iteration(logpost, x, slb, sub, W1, r, pdraw, prior_flags[j], lp,
-                                                                 log, init_states=istates,
-                                                                 replicate_bugs=bool(getattr(est.model, "_replicate_dynare_bugs", False)))
+                                                                 log, init_states=istates, replicate_bugs=rep_bugs,
+                                                                 rejection=rejpost, rejection_penalty=rej_pen)
                 a, ne = True, float(np.sum(nev))
             elif method == TARB:
                 x, lp, a, ne = tarb_iteration(est, x, lp, slb, sub, mlb, mub, js, opts, r, optimizer)

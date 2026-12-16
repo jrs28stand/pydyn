@@ -11,17 +11,18 @@ from pydyn import ResultsError
 REF = Path(__file__).resolve().parent.parent / "reference" / "oo"
 
 
-def test_estimate_initial_states_endogenous_prior_refuses_what_was_not_compared_with_dynare(tmp_path):
-    """estimate_initial_states_endogenous_prior is ported (pydyn/init_states.py, tests/test_initial_states.py) for level models with
-    the multivariate Kalman filter and one chain; the loglinear model of est_conv is refused, not run unchecked."""
+def test_estimate_initial_states_endogenous_prior_refuses_what_never_ends_in_dynare(tmp_path):
+    """estimate_initial_states_endogenous_prior is ported with loglinear, trends, missing observations, several chains and the rest
+    (tests/test_initial_states_eis.py); use_prior_draws never finds a valid prior draw in Dynare 7.2 and is refused with that reason."""
     shutil.copy(REF / "est_conv.mod", tmp_path / "e.mod")
     for f in REF.glob("est_conv*"):
         if f.suffix not in (".mod", ".mat"):
             shutil.copy(f, tmp_path)
     src = (tmp_path / "e.mod").read_text()
-    src = src.replace("mode_compute=0,", "mode_compute=0,estimate_initial_states_endogenous_prior,posterior_sampling_method='slice',", 1)
+    src = src.replace("mode_compute=0,", "mode_compute=0,estimate_initial_states_endogenous_prior,posterior_sampling_method='slice',"
+                      "posterior_sampler_options=('use_prior_draws',1),", 1)
     (tmp_path / "e.mod").write_text(src)
-    with pytest.raises((ResultsError, NotImplementedError), match="estimate_initial_states_endogenous_prior with loglinear is not supported"):
+    with pytest.raises((ResultsError, NotImplementedError), match="never finds a valid prior draw"):
         pydyn.dynare(tmp_path / "e.mod")
 
 

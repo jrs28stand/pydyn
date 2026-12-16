@@ -786,7 +786,7 @@ def _smoother_stationary_exact(T, Z, R, Q, H, Pstar1, Y, di_list, nk, kalman_tol
 
 # --------------------------------------------------------------------------------- univariate smoother
 def _smoother_univariate(T, Z, R, Q, Hd, Pinf1, Pstar1, Y, di_list, nk, kalman_tol, dk_tol,
-                         want_V, want_PK, compat=False, a_pred=None, a_zero=None, want_decomp=False):
+                         want_V, want_PK, compat=False, a_pred=None, a_zero=None, want_decomp=False, P0=None):
     """Port of ``missing_DiffuseKalmanSmootherH3_Z`` (no OccBin). ``Hd`` is the diagonal of the
     measurement-error covariance. ``compat=True`` keeps a defect of Dynare 7.2 in the smoothed
     state uncertainty of the diffuse phase (see ``smooth``).  ``Q`` may be (n_exo, n_exo, smpl + 1) (heteroskedastic_filter):
@@ -816,7 +816,9 @@ def _smoother_univariate(T, Z, R, Q, Hd, Pinf1, Pstar1, Y, di_list, nk, kalman_t
     QRt = Q @ R.T
     if a_pred is not None:
         a1[0] = a_pred
-    ainit, Pinit = (a1[0].copy() if a_zero is None else np.asarray(a_zero, float)), Pstar1.copy()
+    # P0: the covariance of the period-0 state when it is not the first prediction's (lik_init = 2 with Harvey_scale_factor = 0:
+    # estimated initial states, P0 = 0 while Pstar(:,:,1) is R Q R')
+    ainit, Pinit = (a1[0].copy() if a_zero is None else np.asarray(a_zero, float)), (Pstar1.copy() if P0 is None else np.array(P0, float))
     diffuse = Pinf1 is not None
     Pstar = {0: Pstar1.copy()}
     Pinf = {0: Pinf1.copy()} if diffuse else {}
@@ -983,14 +985,14 @@ def _smoother_univariate(T, Z, R, Q, Hd, Pinf1, Pstar1, Y, di_list, nk, kalman_t
 
 
 def _smoother_univariate_augmented(T, Z, R, Q, H, Pinf, Pstar, Y, di_list, nk, ktol, dtol, want_V, want_PK, compat,
-                                   a_pred, a_zero, kalman_algo, recompute_P=None, want_decomp=False, Q_static=None):
+                                   a_pred, a_zero, kalman_algo, recompute_P=None, want_decomp=False, Q_static=None, P0=None):
     """The univariate smoother with correlated measurement errors: DsgeSmoother.m augments the state vector by the
     measurement errors (Durbin and Koopman 2012, section 6.4.3: T = blkdiag(T, 0), R = blkdiag(R, I), Q = blkdiag(Q, H),
     Z = [Z I], H = 0, Pstar = blkdiag(Pstar, H), Pinf = blkdiag(Pinf, 0)), runs the smoother and drops the added states."""
     if kalman_algo == 4 and recompute_P is None:
         raise NotImplementedError("the diffuse univariate smoother (kalman_algo=4) with correlated measurement errors: "
                                   "Dynare recomputes the Schur decomposition for the augmented system")
-    if a_pred is not None or a_zero is not None:
+    if (a_pred is not None or a_zero is not None) and P0 is None:
         raise NotImplementedError("filter_initial_state with the univariate smoother and correlated measurement errors")
     het = np.ndim(Q) == 3
     if het and kalman_algo == 4 and Q_static is None:
@@ -1027,8 +1029,17 @@ def _smoother_univariate_augmented(T, Z, R, Q, H, Pinf, Pstar, Y, di_list, nk, k
             Pst, Pin = recompute_P(Ta, Ra, Q2)
         else:
             Pst, Pin = recompute_P(Ta, Ra, Qa)
-    out = _smoother_univariate(Ta, Za, Ra, Qa, np.zeros(pp), Pin, Pst, Y, di_list, nk, ktol, dtol, want_V, want_PK, compat,
-                               None, None, want_decomp)
+    if P0 is not None:
+        # estimated initial states: the period-0 state and the first prediction, the measurement errors in the state at 0 (P0 = blkdiag(0, H))
+        pad = np.zeros(pp)
+        P0a = np.zeros((mm + pp, mm + pp))
+        P0a[:mm, :mm] = P0
+        P0a[mm:, mm:] = H
+        out = _smoother_univariate(Ta, Za, Ra, Qa, np.zeros(pp), Pin, Pst, Y, di_list, nk, ktol, dtol, want_V, want_PK, compat,
+                                   np.concatenate([a_pred, pad]), np.concatenate([a_zero, pad]), want_decomp, P0=P0a)
+    else:
+        out = _smoother_univariate(Ta, Za, Ra, Qa, np.zeros(pp), Pin, Pst, Y, di_list, nk, ktol, dtol, want_V, want_PK, compat,
+                                   None, None, want_decomp)
     k = slice(0, mm)
     out = dict(out)
     out["alphahat"] = out["alphahat"][:, k]
@@ -1459,8 +1470,8 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
     if estimation is not None and theta is not None and getattr(estimation, "_groups", {}).get("i") and not _no_init_states:
         # DsgeSmoother.m, estimated initial states (lik_init = 2, Harvey_scale_factor = 0): the period-0 state is the draw's initial
         # state with no uncertainty (P0 = 0), a_initial = [a_0, T a_0] and Pstar = cat(3, 0, R Q R')
-        if lik_init != 2 or float(opts["Harvey_scale_factor"]) != 0 or kalman_algo not in (1, 3):
-            raise NotImplementedError("estimated initial states need lik_init=2, Harvey_scale_factor=0 and the multivariate smoother")
+        if lik_init != 2 or float(opts["Harvey_scale_factor"]) != 0 or kalman_algo not in (1, 2):
+            raise NotImplementedError("estimated initial states need lik_init=2, Harvey_scale_factor=0 and kalman_algo 0, 1 or 2")
         if opts["heteroskedastic_filter"] or Pinf is not None:
             raise NotImplementedError("estimated initial states with heteroskedastic_filter or a diffuse filter")
         a_init = estimation._init_state_deviation(np.asarray(theta, float), ys)
@@ -1507,8 +1518,6 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
         out = _smoother_multivariate(G, Z, Hs, Qs, Hme, Pinf, Pstar, Yd, di_list, nk, ktol, dtol,
                                      want_V, want_PK, compat, a_pred, a_zero, want_decomp, P0=P0_init)
     if kalman_algo in (1, 3):
-        if isinstance(out, int) and P0_init is not None:
-            raise NotImplementedError("the univariate smoother with estimated initial states")
         if isinstance(out, int):
             # DsgeSmoother.m: a singular F in a stationary period (stochastic singularity, 422) stops
             # with an error (print_info) unless use_univariate_smoother_if_singularity_is_detected (or
@@ -1546,10 +1555,10 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
                 return Pst2, Pin2
             out = _smoother_univariate_augmented(G, Z, Hs, Qs, Hme, Pinf, Pstar, Yd, di_list, nk, ktol, dtol,
                                                  want_V, want_PK, compat, a_pred, a_zero, kalman_algo, recompute_P, want_decomp,
-                                                 Q_static=Q)
+                                                 Q_static=Q, P0=P0_init)
         else:
             out = _smoother_univariate(G, Z, Hs, Qs, np.diag(Hme).copy(), Pinf, Pstar, Yd, di_list, nk,
-                                       ktol, dtol, want_V, want_PK, compat, a_pred, a_zero, want_decomp)
+                                       ktol, dtol, want_V, want_PK, compat, a_pred, a_zero, want_decomp, P0=P0_init)
     alphahat, updated, aK = out["alphahat"], out["updated"], out["aK"]
     if out.get("epsilonhat") is not None:             # expanded state vector (correlated measurement errors, univariate)
         eps = np.array(out["epsilonhat"], float)
@@ -1618,8 +1627,10 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
         from .occbin_estimation import _LOGLINEAR_REFUSAL as why
     elif with_trend:
         why = "observation_trends"
-    elif opts["filter_step_ahead"] or opts["filtered_vars"]:
-        why = "filtered_vars / filter_step_ahead"
+    elif list(opts["filter_step_ahead"] or []) not in ([], [1]):
+        why = "filter_step_ahead beyond 1"
+    elif opts["filtered_vars"] and bool(occ.get("smoother.inversion_filter")):
+        why = "filtered_vars with the inversion filter"
     elif opts["filter_covariance"]:
         why = "filter_covariance"
     elif opts["heteroskedastic_filter"]:
@@ -1681,10 +1692,14 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
             solution=sol, raw=loaded, first_obs=first)
         res.occbin, res.occbin_model, res.occbin_ivf = sm, ob, True
         return res
+    a0 = None
+    if estimation is not None and theta is not None and getattr(estimation, "_groups", {}).get("i"):
+        # estimate_initial_states_endogenous_prior: the period-0 state is the 'init' entries of theta (DsgeSmoother.m, lik_init = 2)
+        a0 = estimation._init_state_deviation(np.asarray(theta, float), ob.ys)
     try:
         sm = _of.occbin_smoother(ob, Y, Q, Hme, np.asarray(mf, int), occ, di_list, lik_init=lik_init, qz_criterium=qz,
                                  Harvey_scale_factor=float(opts["Harvey_scale_factor"]), kalman_tol=float(opts["kalman_tol"]),
-                                 want_V=bool(opts["smoothed_state_uncertainty"]))
+                                 want_V=bool(opts["smoothed_state_uncertainty"]), initial_state=a0)
     except (OccbinError, NotImplementedError) as exc:
         raise SmootherError(str(exc)) from None
     if opts["smoothed_state_uncertainty"] and sm.dr.get("V") is not None:
@@ -1730,11 +1745,14 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
     eps = Yd.T - sm.smoothed[:, mf]
     ok = sm.error_flag == 0
     sv, uv = sm.smoothed + const, sm.updated + const
+    # store_smoother_results.m line 205: FilteredVariables = aK(1,:,2:end) + constant (the one-step-ahead forecasts)
+    fv = (sm.filtered + const) if opts["filtered_vars"] else None
     res = SmootherResult(
         endo_names=names, exo_names=list(model.exo_names), varobs=varobs,
         SmoothedVariables={v: sv[:, i] for i, v in enumerate(names)},
         UpdatedVariables={v: uv[:, i] for i, v in enumerate(names)},
-        FilteredVariables={}, SmoothedShocks={v: sm.shocks[:, i] for i, v in enumerate(model.exo_names)},
+        FilteredVariables=({} if fv is None else {v: fv[:, i] for i, v in enumerate(names)}),
+        SmoothedShocks={v: sm.shocks[:, i] for i, v in enumerate(model.exo_names)},
         SmoothedMeasurementErrors=({v: eps[:, i] for i, v in enumerate(varobs)} if np.any(Hme) else {}),
         Constant={v: const[:, i] for i, v in enumerate(names)},
         Init_State={v: sm.smoothed0[i] + ys[i] for i, v in enumerate(names)},

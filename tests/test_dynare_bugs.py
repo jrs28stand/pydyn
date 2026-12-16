@@ -49,8 +49,9 @@ def test_registry_has_a_readme_anchor_each():
 
 def test_every_registered_bug_has_a_call_site_and_every_call_site_is_registered():
     calls = _calls()
-    assert {c[1] for c in calls} == set(DB.BUGS)
-    assert len(calls) >= len(DB.BUGS)
+    # a noted bug (no corrected path, no replicate switch) has no call site: it never warns
+    assert {c[1] for c in calls} == {k for k, b in DB.BUGS.items() if not b.noted}
+    assert len(calls) >= len(DB.BUGS) - sum(b.noted for b in DB.BUGS.values())
 
 
 def test_every_replicate_branch_point_goes_through_the_helper():

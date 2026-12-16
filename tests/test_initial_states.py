@@ -209,6 +209,7 @@ def test_dynare_bug_slice_init_state_missing_ys0_is_registered_and_replicated():
 
     class IC:
         index = np.array([1])
+        rotated_draws = False
         calls = []
 
         def ys_of(self, th):

@@ -34,10 +34,11 @@ class Bug(NamedTuple):
     title: str          # one line
     anchor: str         # README anchor (``<a id="...">``)
     api: str = ""       # function-level way to switch, if one exists
+    noted: bool = False  # recorded only: no corrected path, no replicate switch, never warns (no call site)
 
 
-def _b(id, title, api=""):
-    return Bug(id, title, "dynare-bug-" + id, api)
+def _b(id, title, api="", noted=False):
+    return Bug(id, title, "dynare-bug-" + id, api, noted)
 
 
 _LIST = [
@@ -201,6 +202,19 @@ _LIST = [
     _b("slice-init-state-missing-ys0",
        "slice_sampler.m with estimated initial states calls set_init_state(theta0, options_, ...) without ys0 in the branch that sets "
        "the left end of the interval after 30 evaluations: the arguments shift and Octave stops with an error"),
+    _b("slice-prior-draws-rejection-theta",
+       "slice_sampler.m with use_prior_draws and fast_likelihood_evaluation_for_rejection evaluates the current point theta (line 146) "
+       "instead of the prior draw, and keeps the draw on the strength of the current point's posterior"),
+    _b("draw-init-state-loglinear-rw-center",
+       "draw_init_state_from_smoother.m under loglinear: after an accepted draw (line 314) the random-walk centre is set to a level "
+       "deviation, store_endo_initial_state.values - dr.ys, where lines 216-220 treat it as a log deviation"),
+    _b("mode-hessian-init-states",
+       "dynare_estimation_1.m reshapes the Hessian at the mode with nx = nvx+nvn+ncx+ncn+nsx+np, which leaves out the estimated initial "
+       "states: with estimate_initial_states_endogenous_prior every mode_compute > 0 with a Hessian stops with a reshape error"),
+    _b("korder-thread-pool-pointer-order",
+       "libkorder's thread pool (mex/sources/libkorder/utils/thread_pool.cc) keeps its jobs in a std::map ordered by pointer, so the "
+       "summation order, and the last bits of g_k (up to about 3e-15), depend on the allocator; noted only, no corrected or "
+       "replicate path (pydyn compiles the same code)", noted=True),
     _b("particle-resampling-threshold",
        "resampling=generic resamples when the effective number of particles is below resampling_threshold times the number of PERIODS "
        "of the sample, not times the number of particles (the manual)"),
