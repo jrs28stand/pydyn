@@ -381,7 +381,7 @@ def gauss_newton(fun, x0):
     return x0, s1
 
 
-def minimise(ssrfun, resfun, x0, optimizer, bounds, opt, csminwel_defaults, rng=None):
+def minimise(ssrfun, resfun, x0, optimizer, bounds, opt, csminwel_defaults, rng=None, replicate_dynare_bugs=False):
     """The minimisation step of nls.m for each optimiser; returns ``(x, ssr)``."""
     from scipy import optimize as so
     x0 = np.array(x0, float)
@@ -409,7 +409,7 @@ def minimise(ssrfun, resfun, x0, optimizer, bounds, opt, csminwel_defaults, rng=
                 import warnings
                 warnings.warn(f"csminwel: Unknown option ({k})!")
         res = csminwel(lambda x: (ssrfun(np.asarray(x, float)), 0, 0.0), x0, H0=H0, crit=crit, nit=nit, method=method,
-                       epsilon=eps)
+                       epsilon=eps, replicate_dynare_bugs=replicate_dynare_bugs)
         return np.asarray(res["x"], float), float(res["f"])
     if algo == "simplex":
         from .simplex import simplex_optimization_routine, simplex_options

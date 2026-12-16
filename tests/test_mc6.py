@@ -84,12 +84,12 @@ def test_gmhmaxlik_is_dynares_on_a_synthetic_objective(name):
     ps = np.array([np.nan, 0.3, 1.0]) if name == "c15" else _PS         # a NaN prior standard deviation: chol fails
     if ref[1] == "ERR":
         with pytest.raises(GmhmaxlikError) as ei:
-            gmhmaxlik(_obj, _X0, hinit, scale0, bounds, ps, optim, rng)
+            gmhmaxlik(_obj, _X0, hinit, scale0, bounds, ps, optim, rng, replicate_dynare_bugs=True)
         assert str(ei.value) == ref[2]
         return
     with warnings.catch_warnings(record=True) as w:
         warnings.simplefilter("always")
-        pm, hess, sc, mv, fc = gmhmaxlik(_obj, _X0, hinit, scale0, bounds, ps, optim, rng)
+        pm, hess, sc, mv, fc = gmhmaxlik(_obj, _X0, hinit, scale0, bounds, ps, optim, rng, replicate_dynare_bugs=True)
     if name == "c13":                                             # the warning of Dynare, as pydyn gives its warnings
         assert [str(x.message) for x in w] == ["gmhmaxlik: Unknown option (foo)!"]
     got = [name, ",".join(_hex(v) for v in pm), ",".join(_hex(v) for v in hess.reshape(-1, order="F")), _hex(sc), str(fc), _hex(mv)]
@@ -117,7 +117,7 @@ def test_the_synthetic_calls_take_every_branch():
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 try:
-                    gmhmaxlik(_obj, _X0, hinit, scale0, bounds, ps, optim, OctaveRandom(seed))
+                    gmhmaxlik(_obj, _X0, hinit, scale0, bounds, ps, optim, OctaveRandom(seed), replicate_dynare_bugs=True)
                 except GmhmaxlikError:
                     pass
     finally:
@@ -135,11 +135,11 @@ def test_the_synthetic_calls_take_every_branch():
 
 
 # ------------------------------------------------------------------------------------------------ through estimation
-def _run(tmp_path, name):
+def _run(tmp_path, name, rep=True):
     for f in DATA.iterdir():
         if f.suffix in (".mod", ".inc") or f.name == "fsdat_simul.m":
             shutil.copy(f, tmp_path / f.name)
-    return pydyn.dynare(str(tmp_path / f"{name}.mod"))
+    return pydyn.dynare(str(tmp_path / f"{name}.mod"), replicate_dynare_bugs=rep)
 
 
 def _check(r, name, count=True):
@@ -202,3 +202,44 @@ def test_use_parallel_is_refused_not_ignored(tmp_path):
     (tmp_path / "mc6_up.mod").write_text(text)
     with pytest.raises(Exception, match="UseParallel"):
         pydyn.dynare(str(tmp_path / "mc6_up.mod"))
+
+
+# ------------------------------------------------------------------------------------------------ gmhmaxlik-restarts-from-initial-point
+def test_corrected_gmhmaxlik_passes_the_previous_mode_and_mean_on():
+    """Dynare restarts every pass from xinit and the initial mean; the corrected default starts pass i+1 from pass i's mode and
+    mean.  One pass is the same in both modes (the bug needs NumberOfMh > 1)."""
+    from pydyn import DynareBugWarning
+    seed, hinit, scale0, bounds, optim = _SYN["c1"]                   # NumberOfMh = 2
+    calls = []
+    import pydyn.gmhmaxlik as G
+    real = G.gmhmaxlik_core
+
+    def spy(fun, x0, b, o, sc, info, mp, vc, rng):
+        calls.append((np.array(x0), np.array(mp)))
+        return real(fun, x0, b, o, sc, info, mp, vc, rng)
+    G.gmhmaxlik_core = spy
+    try:
+        outs = {}
+        for rep in (True, False):
+            calls.clear()
+            with warnings.catch_warnings(record=True) as w:
+                warnings.simplefilter("always")
+                outs[rep] = gmhmaxlik(_obj, _X0, hinit, scale0, bounds, _PS, optim, OctaveRandom(seed), replicate_dynare_bugs=rep)
+            msgs = [str(x.message) for x in w if issubclass(x.category, DynareBugWarning)]
+            assert len(msgs) == 1 and "gmhmaxlik" in msgs[0] and ("REPRODUCING" in msgs[0]) == rep
+            if rep:
+                assert np.array_equal(calls[0][0], calls[1][0]) and np.array_equal(calls[0][1], calls[1][1])
+                assert np.array_equal(calls[1][0], _X0)
+            else:
+                assert not np.array_equal(calls[1][0], _X0) and not np.array_equal(calls[1][1], _X0)
+    finally:
+        G.gmhmaxlik_core = real
+    assert not np.array_equal(outs[True][0], outs[False][0])
+    # a single pass is unaffected and silent
+    one = dict(optim, NumberOfMh=1)
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        a = gmhmaxlik(_obj, _X0, hinit, scale0, bounds, _PS, one, OctaveRandom(seed), replicate_dynare_bugs=False)
+    b = gmhmaxlik(_obj, _X0, hinit, scale0, bounds, _PS, one, OctaveRandom(seed), replicate_dynare_bugs=True)
+    assert all(np.array_equal(x, y) for x, y in zip(a[:3], b[:3]))
+    assert not [x for x in w if issubclass(x.category, DynareBugWarning)]

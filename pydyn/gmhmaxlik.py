@@ -22,6 +22,7 @@ import warnings
 import numpy as np
 
 from . import reflapack as _rl
+from .dynare_bugs import dynare_bug
 
 DEFAULTS = {"iterations": 3, "number": 20000, "nclimb": 200000, "nscale": 200000, "target": 1 / 3}
 
@@ -222,7 +223,7 @@ def gmhmaxlik_core(fun, xparam1, bounds, opts, iscale, info, mean_par, var_cov, 
     return mode_par, post_var, scale, post_mean, fcount
 
 
-def gmhmaxlik(fun, xinit, hinit, iscale, bounds, priorstd, optim, rng, silent=True):
+def gmhmaxlik(fun, xinit, hinit, iscale, bounds, priorstd, optim, rng, silent=True, replicate_dynare_bugs=False):
     """``gmhmaxlik.m``.  ``fun(x)`` is the objective (minus the log posterior), ``hinit`` the Hessian read from a mode file
     (``None`` if there is none), ``iscale`` the starting scale (``options_.mh_jscale``), ``bounds`` the ``npar x 2`` bounds,
     ``priorstd`` the prior standard deviations (``bayestopt_.p2``), ``optim`` the parsed ``optim`` options.  Returns
@@ -279,6 +280,10 @@ def gmhmaxlik(fun, xinit, hinit, iscale, bounds, priorstd, optim, rng, silent=Tr
         flag = "" if i < opts["iterations"] else "LastCall"
         post_mode, post_variance, scale, post_mean, fc = gmhmaxlik_core(
             fun, old_post_mode, bounds, opts, scale, flag, mean_par, old_post_variance, rng)
+        if i < opts["iterations"] and dynare_bug("gmhmaxlik-restarts-from-initial-point", replicate_dynare_bugs):
+            pass                                              # Dynare: OldPostMode and MeanPar are never updated
+        else:
+            old_post_mode, mean_par = post_mode, post_mean    # corrected: the next pass starts from this pass's mode and mean
         fcount += fc
         mode_value = fun(post_mode)
         fcount += 1

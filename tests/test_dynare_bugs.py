@@ -285,3 +285,35 @@ def test_initial_guess_redraw_keeps_the_users_values_in_a_solve():
     with pytest.warns(pydyn.DynareBugWarning, match="backward-initial-guess-redraw"):
         x, err, restarted = dynare_solve(fun, np.array([0.0, 3.0]), 1e-10, 1e-10, 50, 4, run=DB.Run())
     assert restarted and not err and abs(x[0] - np.e) < 1e-8 and x[1] == 3.0
+
+
+def test_numgrad5_restores_x_unless_replicating():
+    """numgrad5_.m (NumgradAlgorithm 15) leaves x(i) at xiold-2h: later coordinates are differentiated at a shifted point."""
+    from pydyn.estimation import _csm_numgrad
+    A = np.array([[2.0, 0.7, 0.3], [0.7, 1.5, 0.4], [0.3, 0.4, 1.0]])
+    f = lambda x: float(0.5 * x @ A @ x + 0.1 * x[0] * x[1] * x[2])
+    x = np.array([0.3, -0.2, 0.5])
+    h = 1e-3
+    exact = A @ x + 0.1 * np.array([x[1] * x[2], x[0] * x[2], x[0] * x[1]])
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        g, _, nev = _csm_numgrad(f, f(x), x, 15, h, replicate_dynare_bugs=False)
+    assert np.max(np.abs(g - exact)) < 1e-8 and nev == 12
+    bw = [str(m.message) for m in w if issubclass(m.category, DB.DynareBugWarning)]
+    assert bw and all("corrected behaviour" in t for t in bw)          # outside a run: once per call site hit; inside a run: once per run
+    with pytest.warns(DB.DynareBugWarning, match="REPRODUCING"):
+        gr, _, _ = _csm_numgrad(f, f(x), x, 15, h, replicate_dynare_bugs=True)
+    assert abs(gr[0] - exact[0]) < 1e-8 and np.max(np.abs(gr[1:] - exact[1:])) > 1e-3     # shifted by -2h: O(h) error
+    # replicate = the same loop with x left at xiold-2h by hand
+    xs = x.copy(); ref = np.zeros(3)
+    for i in range(3):
+        xi = xs[i]; vals = []
+        for d in (h, -h, 2 * h, -2 * h):
+            xs[i] = xi + d; vals.append(f(xs))
+        ref[i] = (8 * (vals[0] - vals[1]) + vals[3] - vals[2]) / (12 * h)
+    np.testing.assert_array_equal(gr, ref)
+    # the other methods never had the bug and never warn
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        _csm_numgrad(f, f(x), x, 5, h, replicate_dynare_bugs=True)
+    assert not [m for m in w if issubclass(m.category, DB.DynareBugWarning)]
