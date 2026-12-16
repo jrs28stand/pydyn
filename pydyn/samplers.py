@@ -1473,7 +1473,8 @@ def _tarb_optimizer(est, opts):
             mt = re.fullmatch(r"\s*([-+0-9.eE]+)\s*\*\s*eye\(\s*(\d+)\s*\)\s*", H0)
             h0 = float(mt.group(1)) * np.eye(len(x0)) if mt else None
         res = csminwel(counted, x0, H0=h0, crit=crit, nit=nit, method=method, epsilon=epsilon,
-                       rand=lambda n: np.atleast_1d(r.rand(n)))
+                       rand=lambda n: np.atleast_1d(r.rand(n)),
+                       replicate_dynare_bugs=bool(getattr(est.model, "_replicate_dynare_bugs", False)))
         if res["retcode"] == -1:
             raise SamplerError("TaRB: csminwel: bad initial parameter")
         return res["x"], dict(fopt=res["f"], iterations=res["iterations"], fcount=res["fcount"], retcode=res["retcode"])

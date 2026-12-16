@@ -647,7 +647,7 @@ def hessian(func, x, gstep=(1e-2, 1.0)):
 # Port of matlab/optimization/{csminwel1, csminit1, bfgsi1, numgrad2, numgrad3, numgrad5, numgrad3_, numgrad5_,
 # penalty_objective_function, step_length_correction}.m of Dynare 7.2: Copyright (C) 1993-2009 Christopher Sims,
 # Copyright (C) 2006-2025 Dynare Team, GPL-3.0-or-later (original at http://sims.princeton.edu/yftp/optimize/).
-def _csm_numgrad(pfun, f0, x, method, epsilon):
+def _csm_numgrad(pfun, f0, x, method, epsilon, replicate_dynare_bugs=False):
     """Numerical gradient by the 2, 3 or 5 point formula (``method`` 2, 3, 5; 13 and 15 are the
     variants that set a component to zero at an apparent local minimum). Returns (g, badg, evaluations)."""
     n = x.size
@@ -686,10 +686,10 @@ def _csm_numgrad(pfun, f0, x, method, epsilon):
         else:
             g[i] = 0.0
             badg = True
-        if method != 15:
+        if method != 15 or not dynare_bug("numgrad5-unrestored-x", replicate_dynare_bugs):
             x[i] = xiold
-        # method 15: numgrad5_.m of Dynare 7.2 does not restore x(i), so every later component is
-        # differentiated at a point shifted by -2h in the earlier ones; reproduced as is.
+        # method 15: numgrad5_.m of Dynare 7.2 does not restore x(i) (numgrad5.m does), so every later component is
+        # differentiated at a point shifted by -2h in the earlier ones; replicate_dynare_bugs reproduces that.
     return g, badg, {2: 1, 3: 2, 13: 2, 5: 4, 15: 4}[method] * n
 
 
@@ -848,7 +848,7 @@ def csminwel(fcn, x0, H0=None, crit=1e-7, nit=1000, method=2, epsilon=1e-6, rand
         if grad is not None:                       # analytic gradient (Dynare's grad flag): no function evaluations
             g_, badg_ = grad(np.asarray(x, float))
             return np.asarray(g_, float).ravel(), bool(badg_), 0
-        return _csm_numgrad(pfun, f, x, method, epsilon)
+        return _csm_numgrad(pfun, f, x, method, epsilon, replicate_dynare_bugs)
 
     out = {"f": None, "x": None, "g": None, "H": None, "iterations": 0, "fcount": 0, "retcode": None, "message": ""}
     if analytic is not None:
@@ -2480,9 +2480,15 @@ class Estimation:
             # dsge_likelihood.m case 5: the old diffuse filter for the unit-root states only
             algo = 2 if algo == 2 else 1
             try:
-                P = kalman.unit_root_initial_covariance(
-                    T, R, Q, o["Harvey_scale_factor"],
-                    lambda Tt, Rt, Qt: kalman.lyapunov_solver(self.model, Tt, Rt, Qt, o))
+                def _uric(smoother):
+                    return kalman.unit_root_initial_covariance(
+                        T, R, Q, o["Harvey_scale_factor"],
+                        lambda Tt, Rt, Qt: kalman.lyapunov_solver(self.model, Tt, Rt, Qt, o), smoother=smoother)
+                P = _uric(False)
+                if P.shape != (mm, mm) or not np.array_equal(P, _uric(True)):      # the two sizes of the identity part differ
+                    # corrected: DsgeSmoother.m's Harvey_scale_factor*eye(np) (always mm x mm), not eye(nunit)
+                    if not dynare_bug("lik-init-5-pstar-nunit", bool(getattr(self.model, "_replicate_dynare_bugs", False)), self.model):
+                        P = _uric(True)
             except kalman.LyapunovError as exc:
                 raise EstimationError(str(exc)) from None
             if P.shape != (mm, mm):
@@ -3231,7 +3237,8 @@ class Estimation:
                                           bool(getattr(self.model, "_replicate_dynare_bugs", False)), self.model):
                             p2_6 = np.asarray(p2_6, float)[self._block_index if self._block_index is not None else slice(0, np.size(x))]
                     x6, h6, sc6, fv6, fc6 = _gmhmaxlik(gm, x, hh_cur, self.jscale()[1], np.column_stack([self.lb, self.ub]),
-                                                       p2_6, opt, rng_)
+                                                       p2_6, opt, rng_,
+                                                       replicate_dynare_bugs=bool(getattr(self.model, "_replicate_dynare_bugs", False)))
                 except GmhmaxlikError as exc:
                     raise EstimationError(str(exc)) from None
                 x = np.asarray(x6, float)

@@ -625,7 +625,7 @@ def test_csminwel_on_test_function_matches_dynare():
             X.append(np.array(x))
             F.append(out[0])
             return out
-        res = estimation.csminwel(fobj, t["x0"], method=int(method), epsilon=eps, nit=int(nit), crit=crit)
+        res = estimation.csminwel(fobj, t["x0"], method=int(method), epsilon=eps, nit=int(nit), crit=crit, replicate_dynare_bugs=True)
         Fd = t[p + "F"]
         np.testing.assert_array_equal(F[:20], Fd[:20])                       # bit for bit
         np.testing.assert_allclose(F[:60], Fd[:60], rtol=1e-6)
@@ -694,7 +694,8 @@ def test_csminwel_follows_dynare_on_the_posterior(post, mod):
     np.testing.assert_allclose(at.inv_hessian, r["Vmode"], rtol=2e-4, atol=2e-5 * np.abs(r["Vmode"]).max())
     np.testing.assert_allclose(at.laplace, r["laplace"], atol=2e-4)
     np.testing.assert_allclose(mode.laplace, r["laplace"], atol=5e-3)
-    # the other gradient formulas and option values: a few iterations each, same path as Dynare
+    # the other gradient formulas and option values: a few iterations each, same path as Dynare (NumgradAlgorithm 15 has a Dynare bug)
+    est.model._replicate_dynare_bugs = True
     for v in range(1, 6):
         method, eps, nit, crit = r["variants"][v - 1]
         X.clear()

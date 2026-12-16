@@ -25,7 +25,7 @@ def test_initial_estimation_checks_evaluate_the_likelihood_with_each_lik_init(tm
     unit-root model the old diffuse filter on the unit-root states only."""
     for f in DATA.iterdir():
         shutil.copy(f, tmp_path / f.name)
-    r = pydyn.dynare(str(tmp_path / f"{name}.mod"))
+    r = pydyn.dynare(str(tmp_path / f"{name}.mod"), replicate_dynare_bugs=True)
     np.testing.assert_allclose(float(np.ravel(r.oo_["likelihood_at_initial_parameters"])[0]), OCTAVE[name], rtol=1e-13)
 
 
@@ -75,3 +75,26 @@ def test_smoother_starts_from_the_riccati_solution_and_the_unit_root_covariance(
         shutil.copy(f, tmp_path / f.name)
     r = pydyn.dynare(str(tmp_path / f"smoother_{k}.mod"))
     np.testing.assert_allclose(np.ravel(r.oo_["SmoothedVariables"]["y"])[[0, 1, 100, 191]], ref, rtol=1e-12)
+
+
+def test_lik_init_5_corrected_covariance_is_the_smoothers(tmp_path):
+    """lik-init-5-pstar-nunit: the likelihood uses DsgeSmoother.m's Harvey_scale_factor*eye(np) (np x np, Harvey diagonal on every
+    state that is not stable); replicate_dynare_bugs reproduces Dynare's eye(nunit) (value of Octave) and warns."""
+    import warnings
+    for f in DATA.iterdir():
+        shutil.copy(f, tmp_path / f.name)
+    got = {}
+    for rep in (True, False):
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            r = pydyn.dynare(str(tmp_path / "fs2000_ns_lik_init_5.mod"), replicate_dynare_bugs=rep)
+        got[rep] = float(np.ravel(r.oo_["likelihood_at_initial_parameters"])[0])
+        msgs = [str(m.message) for m in w if issubclass(m.category, pydyn.DynareBugWarning) and "lik_init=5" in str(m.message)]
+        assert len(msgs) == 1 and ("REPRODUCING" in msgs[0]) == rep
+    np.testing.assert_allclose(got[True], OCTAVE["fs2000_ns_lik_init_5"], rtol=1e-13)
+    assert got[False] != got[True]
+    # the unit helper: the same matrix in the smoother's form is n x n
+    T = np.array([[1.0, 0.0, 0.0], [0.0, 0.5, 0.0], [0.0, 0.2, 0.3]])
+    P = kalman.unit_root_initial_covariance(T, np.eye(3), np.eye(3) * 0.1, 1e5,
+                                            lambda Tt, Rt, Qt: kalman.lyapunov_symm(Tt, Rt @ Qt @ Rt.T, 1 + 1e-6, 1e-8), smoother=True)
+    assert P.shape == (3, 3)
