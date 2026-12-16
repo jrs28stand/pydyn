@@ -345,9 +345,9 @@ One row per file and class; `rtol used` is the largest tolerance applied in that
 
 | quantity | tests | median | mean | max |
 |---|---|---|---|---|
-| process start + import (once per worker) | 634 | 0.95 | 1.23 | 3.06 |
-| first dynare call incl. preprocessor | 634 | 0.17 | 7.30 | 369.55 |
-| same call again in the same worker | 603 | 0.15 | 2.77 | 60.20 |
+| process start + import (once per worker) | 634 | 1.07 | 1.07 | 1.07 |
+| first dynare call incl. preprocessor | 634 | 0.23 | 9.56 | 487.40 |
+| same call again in the same worker | 599 | 0.18 | 3.10 | 55.95 |
 
 ## Changes to the comparison rules
 
