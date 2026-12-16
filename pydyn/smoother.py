@@ -1627,8 +1627,10 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
         from .occbin_estimation import _LOGLINEAR_REFUSAL as why
     elif with_trend:
         why = "observation_trends"
-    elif opts["filter_step_ahead"] or opts["filtered_vars"]:
-        why = "filtered_vars / filter_step_ahead"
+    elif list(opts["filter_step_ahead"] or []) not in ([], [1]):
+        why = "filter_step_ahead beyond 1"
+    elif opts["filtered_vars"] and bool(occ.get("smoother.inversion_filter")):
+        why = "filtered_vars with the inversion filter"
     elif opts["filter_covariance"]:
         why = "filter_covariance"
     elif opts["heteroskedastic_filter"]:
@@ -1690,10 +1692,14 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
             solution=sol, raw=loaded, first_obs=first)
         res.occbin, res.occbin_model, res.occbin_ivf = sm, ob, True
         return res
+    a0 = None
+    if estimation is not None and theta is not None and getattr(estimation, "_groups", {}).get("i"):
+        # estimate_initial_states_endogenous_prior: the period-0 state is the 'init' entries of theta (DsgeSmoother.m, lik_init = 2)
+        a0 = estimation._init_state_deviation(np.asarray(theta, float), ob.ys)
     try:
         sm = _of.occbin_smoother(ob, Y, Q, Hme, np.asarray(mf, int), occ, di_list, lik_init=lik_init, qz_criterium=qz,
                                  Harvey_scale_factor=float(opts["Harvey_scale_factor"]), kalman_tol=float(opts["kalman_tol"]),
-                                 want_V=bool(opts["smoothed_state_uncertainty"]))
+                                 want_V=bool(opts["smoothed_state_uncertainty"]), initial_state=a0)
     except (OccbinError, NotImplementedError) as exc:
         raise SmootherError(str(exc)) from None
     if opts["smoothed_state_uncertainty"] and sm.dr.get("V") is not None:
@@ -1739,11 +1745,14 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
     eps = Yd.T - sm.smoothed[:, mf]
     ok = sm.error_flag == 0
     sv, uv = sm.smoothed + const, sm.updated + const
+    # store_smoother_results.m line 205: FilteredVariables = aK(1,:,2:end) + constant (the one-step-ahead forecasts)
+    fv = (sm.filtered + const) if opts["filtered_vars"] else None
     res = SmootherResult(
         endo_names=names, exo_names=list(model.exo_names), varobs=varobs,
         SmoothedVariables={v: sv[:, i] for i, v in enumerate(names)},
         UpdatedVariables={v: uv[:, i] for i, v in enumerate(names)},
-        FilteredVariables={}, SmoothedShocks={v: sm.shocks[:, i] for i, v in enumerate(model.exo_names)},
+        FilteredVariables=({} if fv is None else {v: fv[:, i] for i, v in enumerate(names)}),
+        SmoothedShocks={v: sm.shocks[:, i] for i, v in enumerate(model.exo_names)},
         SmoothedMeasurementErrors=({v: eps[:, i] for i, v in enumerate(varobs)} if np.any(Hme) else {}),
         Constant={v: const[:, i] for i, v in enumerate(names)},
         Init_State={v: sm.smoothed0[i] + ys[i] for i, v in enumerate(names)},

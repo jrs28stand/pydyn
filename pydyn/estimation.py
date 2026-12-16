@@ -3506,6 +3506,12 @@ class Estimation:
 
     def _hessian_at(self, mode: ModeResult, penalized=None):
         penalized = self.options["use_penalized_objective_for_hessian"] if penalized is None else penalized
+        if self._groups.get("i") and dynare_bug("mode-hessian-init-states",
+                                                 getattr(self.model, "_replicate_dynare_bugs", False), self.model):
+            # dynare_estimation_1.m reshapes the Hessian with nx leaving out the estimated initial states
+            n = len(mode.x)
+            raise EstimationError(f"reshape: can't reshape 1x{n * n} array to {n - len(self._groups['i'])}x"
+                                  f"{n - len(self._groups['i'])} array")
         with np.errstate(invalid="ignore"):
             if self.analytic_derivation:
                 # dynare_estimation_1.m: dsge_likelihood with analytic_Hessian = 'full' (pydyn.analytic_hessian: the second
