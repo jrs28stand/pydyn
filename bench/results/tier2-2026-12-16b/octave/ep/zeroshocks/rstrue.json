@@ -1,0 +1,25 @@
+{
+ "status": "ok",
+ "process_wall_s": 271.1838436126709,
+ "warm": [
+  {
+   "call_s": 91.797177,
+   "pre_s": 2.08531,
+   "compute_s": 89.567291
+  },
+  {
+   "call_s": 91.300361,
+   "pre_s": 2.013439,
+   "compute_s": 89.138795
+  }
+ ],
+ "cold": {
+  "call_s": 87.683776,
+  "pre_s": 2.198059,
+  "compute_s": 85.067624
+ },
+ "id": "ep/zeroshocks/rstrue",
+ "engine": "octave",
+ "loadavg_before": 1.05126953125,
+ "finished": "2026-12-09 03:06:29"
+}

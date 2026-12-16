@@ -1,0 +1,40 @@
+{
+ "status": "ok",
+ "process_wall_s": 243.1836860179901,
+ "warm": [
+  {
+   "call_s": 40.855524,
+   "pre_s": 0.011973,
+   "compute_s": 40.698372
+  },
+  {
+   "call_s": 40.531335,
+   "pre_s": 0.010079,
+   "compute_s": 40.363407
+  },
+  {
+   "call_s": 40.995985,
+   "pre_s": 0.010099,
+   "compute_s": 40.83108
+  },
+  {
+   "call_s": 40.306338,
+   "pre_s": 0.010454,
+   "compute_s": 40.158579
+  },
+  {
+   "call_s": 40.391829,
+   "pre_s": 0.009035,
+   "compute_s": 40.243826
+  }
+ ],
+ "cold": {
+  "call_s": 39.752321,
+  "pre_s": 0.007975,
+  "compute_s": 39.343741
+ },
+ "id": "deterministic_simulations/pfwee_homotopy_linearization",
+ "engine": "octave",
+ "loadavg_before": 1.03564453125,
+ "finished": "2026-12-09 04:28:09"
+}

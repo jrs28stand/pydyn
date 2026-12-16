@@ -1,0 +1,25 @@
+{
+ "status": "ok",
+ "process_wall_s": 285.79355335235596,
+ "warm": [
+  {
+   "call_s": 93.82573,
+   "pre_s": 0.052323,
+   "compute_s": 93.629877
+  },
+  {
+   "call_s": 95.297893,
+   "pre_s": 0.050838,
+   "compute_s": 95.065353
+  }
+ ],
+ "cold": {
+  "call_s": 96.232209,
+  "pre_s": 0.047361,
+  "compute_s": 95.788448
+ },
+ "id": "identification/correlated_errors/fs2000_corr",
+ "engine": "octave",
+ "loadavg_before": 1.0,
+ "finished": "2026-12-09 03:21:20"
+}

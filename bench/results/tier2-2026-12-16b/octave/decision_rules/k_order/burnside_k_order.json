@@ -1,0 +1,40 @@
+{
+ "status": "ok",
+ "process_wall_s": 30.35676074028015,
+ "warm": [
+  {
+   "call_s": 4.828494,
+   "pre_s": 0.009723,
+   "compute_s": 4.677804
+  },
+  {
+   "call_s": 5.129611,
+   "pre_s": 0.009464,
+   "compute_s": 4.972262
+  },
+  {
+   "call_s": 4.876246,
+   "pre_s": 0.010012,
+   "compute_s": 4.712939
+  },
+  {
+   "call_s": 5.009837,
+   "pre_s": 0.01009,
+   "compute_s": 4.842723
+  },
+  {
+   "call_s": 4.762177,
+   "pre_s": 0.010087,
+   "compute_s": 4.594619
+  }
+ ],
+ "cold": {
+  "call_s": 5.410224,
+  "pre_s": 0.008141,
+  "compute_s": 5.004126
+ },
+ "id": "decision_rules/k_order/burnside_k_order",
+ "engine": "octave",
+ "loadavg_before": 1.00537109375,
+ "finished": "2026-12-09 02:09:39"
+}
