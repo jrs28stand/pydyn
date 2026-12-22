@@ -167,7 +167,8 @@ class _Local:
         return w, fl, ok
 
     def _solve_regime(self, ix, v, y1, U):
-        """``Engine._solve_regime`` with failures reported per particle instead of raised for the batch."""
+        """``Engine._solve_regime`` without its complete search: points that the batched guess-and-verify leaves open count as
+        unsolved.  They can still be drawn, and are then solved by the true transition."""
         h, rb, N, T, nb, kk = self.h, self.h.rb, self.h.N, self.h.T, self.h.nb, len(self.h.rb._cv)
         R = ix.size
         self.nsolve += R
@@ -182,12 +183,7 @@ class _Local:
         W, ok = h._guess_verify_many(pa, Yc)
         ok = np.array(ok, bool)
         w = W.T.copy()
-        for r in np.flatnonzero(~ok):                                            # the complete search
-            try:
-                w[:, r] = h.solve_inputs(pa[r], Yc[r], A[:, :, r])[1]
-                ok[r] = True
-            except (OBCError, np.linalg.LinAlgError):
-                w[:, r] = 0.0
+        w[:, ~ok] = 0.0          # no complete search here: slow, seldom successful, and only the proposal depends on it
         fl = (np.abs(w[np.arange(nb) * T]) > 1e-9 * np.maximum(1.0, np.abs(w).max(axis=0))).any(axis=0)
         return w, fl, ok
 
