@@ -73,7 +73,7 @@ class OccbinEstimation(Estimation):
             self._obc_method, self._obc_selection = canonical_obc(value, getattr(self, "_obc_selection", "occbin"))
         else:
             self._obc_method = value
-        if self._obc_method == "news" and getattr(self, "inversion_filter", True) is False and self.obc_filter != "enkf":
+        if self._obc_method == "news" and getattr(self, "inversion_filter", True) is False and self.obc_filter not in SIMULATED:
             raise EstimationError(_PKF_NEWS_MSG)
 
     @property
@@ -92,7 +92,7 @@ class OccbinEstimation(Estimation):
     def obc_selection(self, value):
         self._obc_selection = _check_obc_selection(value)
 
-    #: 'default' (follow occbin_setup), 'piecewise_kalman', 'inversion' or 'enkf' (set by the constructor)
+    #: 'default' (follow occbin_setup), 'piecewise_kalman', 'inversion', 'enkf' or 'particle' (set by the constructor)
     obc_filter = "default"
     #: seconds the news solver's integer programme may use at one trial point of the inversion filter (None: its default)
     obc_milp_time_limit = None
@@ -128,10 +128,19 @@ class OccbinEstimation(Estimation):
         filt = native.get("obc_filter", "default") if obc_filter is None else obc_filter
         self.obc_filter = _op.parse_string(filt, "obc_filter", _op.FILTER_CHOICES)
         given = {k: options.pop(k) for k in list(options) if k.startswith("obc_enkf_")}
-        if self.obc_filter != "enkf" and (given or obc_order is not None):
-            raise ValueError("obc_order and obc_enkf_* are options of obc_filter='enkf'")
+        given_pf = {k: options.pop(k) for k in list(options) if k.startswith("obc_pf_")}
+        if self.obc_filter not in SIMULATED and obc_order is not None or self.obc_filter != "enkf" and given:
+            raise ValueError("obc_order and obc_enkf_* are options of obc_filter='enkf' (obc_order also of 'particle')")
+        if self.obc_filter != "particle" and given_pf:
+            raise ValueError("obc_pf_* are options of obc_filter='particle'")
         self.obc_order = 1
-        if self.obc_filter == "enkf":
+        if self.obc_filter == "particle":
+            from . import obc_pf as _pf
+            self.pf_options = _pf.settings(dict({k: v for k, v in native.items() if k.startswith("obc_pf_")}, **given_pf))
+            self.obc_order = _op.parse_order(native.get("obc_order", 1) if obc_order is None else obc_order)
+            self.enkf_news_options = {"pruning": native["obc_pruning"]} if "obc_pruning" in native else {}
+            _pf.refuse(self, native, model)
+        elif self.obc_filter == "enkf":
             from . import enkf as _en
             self.enkf_options = _en.settings(dict({k: v for k, v in native.items() if k.startswith("obc_enkf_")}, **given))
             self.obc_order = _op.parse_order(native.get("obc_order", 1) if obc_order is None else obc_order)
@@ -160,7 +169,7 @@ class OccbinEstimation(Estimation):
         if o["kalman_algo"] in (2, 4) and not self._ivf_requested(occbin):
             raise EstimationError("the piecewise Kalman filter is incompatible with univariate filters "
                                   "(kalman_algo = 2, 4)")
-        if self.obc_filter in ("inversion", "piecewise_kalman", "enkf"):
+        if self.obc_filter in ("inversion", "piecewise_kalman") + SIMULATED:
             occbin = {k: v for k, v in dict(occbin or {}).items()
                       if k not in ("likelihood_inversion_filter", "likelihood.inversion_filter")}
             occbin["likelihood_inversion_filter"] = self.obc_filter == "inversion"
@@ -185,17 +194,17 @@ class OccbinEstimation(Estimation):
                 raise EstimationError("The IVF requires exactly as many shocks as observables.")
             self.ivf_mapping = np.asarray(mapping, int)
         self.last_filter = "inversion filter" if self.inversion_filter else "piecewise Kalman filter"
-        if self.obc_filter == "enkf":
-            self.last_filter = "ensemble Kalman filter"
+        if self.obc_filter in SIMULATED:
+            self.last_filter = "ensemble Kalman filter" if self.obc_filter == "enkf" else "particle filter"
             if o["lik_init"] != 1:
-                raise NotImplementedError("obc_filter='enkf' starts from the unconditional distribution (lik_init = 1)")
+                raise NotImplementedError(f"obc_filter='{self.obc_filter}' starts from the unconditional distribution (lik_init = 1)")
             if self._groups["i"]:
-                raise NotImplementedError("estimated initial states are not available with obc_filter='enkf'")
+                raise NotImplementedError(f"estimated initial states are not available with obc_filter='{self.obc_filter}'")
             if self._obc_method == "occbin":
                 warnings.warn("obc_filter='enkf' with obc_method='occbin' solves every member separately with OccBin's solver: "
                               "set obc_method='news' (much faster)", UserWarning, stacklevel=2)
         self.last_result = None
-        if self._obc_method == "news" and not self.inversion_filter and self.obc_filter != "enkf":
+        if self._obc_method == "news" and not self.inversion_filter and self.obc_filter not in SIMULATED:
             raise EstimationError(_PKF_NEWS_MSG)
 
     @staticmethod
@@ -251,7 +260,7 @@ class OccbinEstimation(Estimation):
 
     def uses_piecewise_kalman_filter(self):
         """OccBin's piecewise Kalman filter is the likelihood (``options_.occbin.likelihood.status`` without the inversion filter)."""
-        return not self.inversion_filter and self.obc_filter != "enkf"
+        return not self.inversion_filter and self.obc_filter not in SIMULATED
 
     def uses_inversion_filter(self):
         return bool(self.inversion_filter)
@@ -267,7 +276,7 @@ class OccbinEstimation(Estimation):
         bound of the likelihood falls below it (the value is then that upper bound, below the threshold).  ``unconditional``: the
         likelihood without the estimated initial states (``lik_init = 1``, draw_init_state_from_smoother.m's check)."""
         theta = np.asarray(theta, float)
-        if self.inversion_filter or self.obc_filter == "enkf":
+        if self.inversion_filter or self.obc_filter in SIMULATED:
             return super().rejection_log_posterior(theta, threshold, bounds=bounds, unconditional=unconditional)
         lnprior = self.log_prior(theta)
         self._base_value, self._unconditional = float(threshold - lnprior), bool(unconditional)
@@ -329,6 +338,9 @@ class OccbinEstimation(Estimation):
         if self.obc_filter == "enkf" and not self.inversion_filter:
             from . import enkf_estimation
             return enkf_estimation.run(self, theta)
+        if self.obc_filter == "particle" and not self.inversion_filter:
+            from . import obc_pf
+            return obc_pf.run(self, theta)
         if self.inversion_filter:
             ob = self.occbin_at(theta)
             solver = self._news_solver(ob)
@@ -410,6 +422,8 @@ class OccbinEstimation(Estimation):
         return res.LIK
 
 
+#: filters that move simulated states: any order, news method, unconditional start
+SIMULATED = ("enkf", "particle")
 ESTIMATION_NATIVE = _op.ESTIMATION_FIELDS + _op.ENKF_FIELDS + ("obc_order", "obc_cubature", "obc_linearisation", "obc_pruning")
 _PKF_NEWS_MSG = ("obc_method='news' is implemented for the inversion filter only (occbin_setup(likelihood_inversion_filter)); "
                  "the piecewise Kalman filter needs OccBin's regime matrices. Use obc_method='occbin' or the inversion filter.")
@@ -463,6 +477,9 @@ def _occbin_smoother_method(self, theta, inversion_filter=None, _no_init_states=
     if self.obc_filter == "enkf" and not inversion_filter:
         from . import enkf_estimation
         return enkf_estimation.smoother(self, theta)
+    if self.obc_filter == "particle" and not inversion_filter:
+        raise NotImplementedError("obc_filter='particle' has no smoother: run_filter(theta).filtered holds the filtered means; for "
+                                  "smoothed values use obc_filter='enkf'")
     Q, Hm = self.covariances(theta)
     ob = self.occbin_at(theta)
     if ivf:

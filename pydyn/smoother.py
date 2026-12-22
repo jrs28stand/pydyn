@@ -1641,7 +1641,7 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
         raise SmootherError(f"the OccBin smoother with {why} is not supported by pydyn" if not loglinear else why)
     # obc_filter='enkf': the ensemble smoother; its result takes the route of the inversion filter's (smoothed states, shocks and
     # initial state; no piecewise-Kalman fields)
-    enkf = getattr(estimation, "obc_filter", None) == "enkf" and theta is not None
+    enkf = getattr(estimation, "obc_filter", None) in ("enkf", "particle") and theta is not None       # 'particle' refuses
     ivf = bool(occ.get("smoother.inversion_filter")) or enkf
     lik_init = int(opts["lik_init"])
     qz = opts["qz_criterium"]

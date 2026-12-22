@@ -22,13 +22,16 @@ IRF_FIELDS = ("obc_irf", "obc_irf_replications", "obc_irf_drop", "obc_irf_shock_
               "obc_irf_periods")
 #: native fields honoured by ``OccbinEstimation`` (the inversion filter): obc_horizon_max is an estimation option only
 ESTIMATION_FIELDS = ("obc_method", "obc_horizon", "obc_selection", "obc_formulation", "obc_horizon_max")
-#: native fields of the choice of likelihood filter and of the ensemble Kalman filter (``OccbinEstimation``, pydyn.enkf)
+#: native fields of the choice of likelihood filter, of the ensemble Kalman filter (pydyn.enkf) and of the particle filter
+#: (pydyn.obc_pf), read by ``OccbinEstimation``
 ENKF_FIELDS = ("obc_filter", "obc_enkf_members", "obc_enkf_update", "obc_enkf_draws", "obc_enkf_moment_matching", "obc_enkf_orthogonal",
                "obc_enkf_seed",
                "obc_enkf_unbiased", "obc_enkf_rotation", "obc_enkf_burnin", "obc_enkf_max_failures", "obc_enkf_density",
-               "obc_enkf_clip")
+               "obc_enkf_clip",
+               "obc_pf_particles", "obc_pf_seed", "obc_pf_defensive", "obc_pf_blind", "obc_pf_dof", "obc_pf_scale",
+               "obc_pf_iterations", "obc_pf_burnin", "obc_pf_max_failures")
 #: values of ``obc_filter``: 'default' follows ``occbin_setup`` (piecewise Kalman filter unless likelihood_inversion_filter)
-FILTER_CHOICES = ("default", "piecewise_kalman", "inversion", "enkf")
+FILTER_CHOICES = ("default", "piecewise_kalman", "inversion", "enkf", "particle")
 #: every honoured field (``pydyn.options.HONOURED_MATLAB_OPTIONS``)
 ALL_FIELDS = tuple(dict.fromkeys(SIMULATION_FIELDS + MOMENT_FIELDS + IRF_FIELDS + ESTIMATION_FIELDS + ENKF_FIELDS))
 
@@ -195,6 +198,8 @@ def native_options(model, fields=SIMULATION_FIELDS) -> dict:
             out[k] = parse_string(v, k, FILTER_CHOICES)
         elif k.startswith("obc_enkf_"):
             out[k] = scalar(v, k)                             # validated by pydyn.enkf.settings
+        elif k.startswith("obc_pf_"):
+            out[k] = scalar(v, k)                             # validated by pydyn.obc_pf.settings
         elif k == "obc_horizon":
             out[k] = parse_int(v, k)
         elif k == "obc_check_ahead":

@@ -41,15 +41,16 @@ def occbin_problem(est, theta):
     from .obc import OBCError
     from .obc_ho import HigherOrderNews
     from .obc_irf import Engine
-    s = est.enkf_options
+    name = est.obc_filter
+    burnin = est.enkf_options["burnin"] if name == "enkf" else est.pf_options["burnin"]
     Q, H = est.covariances(theta)
     ob = est.occbin_at(theta)
     order = est.obc_order
     if est.obc_method == "news":
         if est.obc_selection != "occbin":
-            raise EstimationError("obc_selection other than 'occbin' is not available with obc_filter='enkf'")
+            raise EstimationError(f"obc_selection other than 'occbin' is not available with obc_filter='{name}'")
         if est.obc_formulation == "hybrid":
-            raise EstimationError("obc_formulation='hybrid' is not available with obc_filter='enkf': use 'auto', 'lcp' or 'regime'")
+            raise EstimationError(f"obc_formulation='hybrid' is not available with obc_filter='{name}': use 'auto', 'lcp' or 'regime'")
         kw = dict(order=order, horizon=est.obc_horizon, params=ob.params, Sigma_e=Q, obc_formulation=est.obc_formulation)
         kw.update(est.enkf_news_options)
         try:
@@ -58,7 +59,7 @@ def occbin_problem(est, theta):
             ob._set_milp_limit(h, 0.0 if limit is None else limit)          # as the inversion filter: fail fast
             if not _stationary(h.ghxs):
                 raise _Rejected(_NO_UNIT_ROOT, 6)
-            trans = _en.EngineTransition(Engine(h), burnin=BURNIN2, constrained_burnin=s["burnin"])
+            trans = _en.EngineTransition(Engine(h), burnin=BURNIN2, constrained_burnin=burnin)
         except OBCError as exc:
             raise _Rejected(f"news solver: {exc}", 320, 0.1) from None
         ob_t = h.ob
@@ -70,7 +71,7 @@ def occbin_problem(est, theta):
             raise _Rejected(_NO_UNIT_ROOT, 6)
         P0 = kalman.lyapunov_symm(ob.P, ob.Q @ Q @ ob.Q.T, o["qz_criterium"], o["lyapunov_complex_threshold"])
         trans = _en.OccbinTransition(ob, _of._sim_kwargs(est.occbin_options, "likelihood"), P0, Q,
-                                     dr_ordering(est.model.lead_lag_incidence)[1], burnin=s["burnin"])
+                                     dr_ordering(est.model.lead_lag_incidence)[1], burnin=burnin)
         ob_t = ob
     Y = est._observations(ob_t)
     return trans, Y, H, Q, ob_t

@@ -18,12 +18,50 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy.special import gammaln, log_ndtr
 
+from . import obc_options as _op
 from .enkf import DEFAULTS as _EN_DEFAULTS
 from .enkf import Draws, _shock_basis
 from .obc import OBCError
 
 _LOG2PI = float(np.log(2 * np.pi))
-DEFAULTS = dict(particles=1000, seed=0, defensive=0.05, blind=0.05, dof=8.0, scale=1.1, iterations=10)
+#: name -> default of the options (``obc_pf_<name>``)
+DEFAULTS = dict(particles=500, seed=0, defensive=0.05, blind=0.05, dof=8.0, scale=1.1, iterations=10, burnin=0,
+                max_failures=0.05)
+
+
+def settings(given: dict) -> dict:
+    """Validated options from ``{"obc_pf_" + name: value}``; unknown names and values are errors."""
+    out = dict(DEFAULTS)
+    for key, v in given.items():
+        name = key[len("obc_pf_"):] if key.startswith("obc_pf_") else key
+        if name not in DEFAULTS:
+            raise ValueError(f"unknown particle filter option {key!r}: use " + ", ".join("obc_pf_" + k for k in DEFAULTS))
+        if name in ("particles", "iterations"):
+            out[name] = _op.parse_int(v, key, 2 if name == "particles" else 1)
+        elif name in ("seed", "burnin"):
+            out[name] = _op.parse_int(v, key, 0)
+        elif name in ("defensive", "blind", "max_failures"):
+            out[name] = _op.parse_float(v, key, 0.0, 1.0, open_hi=True)
+        else:
+            out[name] = _op.parse_float(v, key, 1.0 if name == "scale" else 2.0)
+    return out
+
+
+def refuse(est, native, model):
+    """Errors for what the filter does not cover (called by the constructor of ``OccbinEstimation``)."""
+    who = "obc_filter='particle'"
+    if est.obc_method != "news":
+        raise ValueError(f"{who} needs obc_method='news'")
+    if est.obc_order == 3:
+        raise NotImplementedError(f"obc_order=3 is not available with {who}")
+    n_c = len(model.occbin_constraints)
+    if n_c != 1:
+        raise NotImplementedError(f"{who} takes models with one occasionally binding constraint (this one has {n_c}): "
+                                  "use obc_filter='enkf'")
+    if native.get("obc_cubature", False):
+        raise NotImplementedError(f"obc_cubature is not available with {who}: use obc_filter='enkf'")
+    if native.get("obc_linearisation", "steady_state") != "steady_state":
+        raise NotImplementedError(f"obc_linearisation is not available with {who}: use obc_filter='enkf'")
 
 
 @dataclass
@@ -109,6 +147,8 @@ class _Local:
         """Wedges and flags; a batch that fails is split until the failing particles are found."""
         h = self.h
         R = ix.size
+        if self.regime:
+            return self._solve_regime(ix, v, y1, U)
         w, fl, ok = np.zeros((self.nws, R)), np.zeros(R, bool), np.ones(R, bool)
         todo = [np.arange(R)]
         self.nsolve += R
@@ -124,6 +164,31 @@ class _Local:
                     ok[j] = False
                 else:
                     todo += [j[j.size // 2:], j[:j.size // 2]]
+        return w, fl, ok
+
+    def _solve_regime(self, ix, v, y1, U):
+        """``Engine._solve_regime`` with failures reported per particle instead of raised for the batch."""
+        h, rb, N, T, nb, kk = self.h, self.h.rb, self.h.N, self.h.T, self.h.nb, len(self.h.rb._cv)
+        R = ix.size
+        self.nsolve += R
+        x1 = y1[h.ist]
+        a = self.G @ np.vstack([v] + ([x1[h._iu] * x1[h._ju]] if h.order == 2 else []) + [self.o_pre[:, ix]])
+        a += h._c0all[:, None]
+        A = a[:nb * N].reshape(nb, N, R)
+        A[:, 0] += h._aCb @ self.prev[:, ix] + h._aJb @ U
+        A += h._a0b[:, None, None]
+        Yc = a[nb * N:(nb + kk) * N].reshape(kk, N, R).transpose(2, 1, 0)
+        pa = A[:, :T].transpose(2, 0, 1).reshape(R, nb * T)
+        W, ok = h._guess_verify_many(pa, Yc)
+        ok = np.array(ok, bool)
+        w = W.T.copy()
+        for r in np.flatnonzero(~ok):                                            # the complete search
+            try:
+                w[:, r] = h.solve_inputs(pa[r], Yc[r], A[:, :, r])[1]
+                ok[r] = True
+            except (OBCError, np.linalg.LinAlgError):
+                w[:, r] = 0.0
+        fl = (np.abs(w[np.arange(nb) * T]) > 1e-9 * np.maximum(1.0, np.abs(w).max(axis=0))).any(axis=0)
         return w, fl, ok
 
     def __call__(self, ix, z):
@@ -435,4 +500,36 @@ def regime_particle_filter(trans, Y, H, Sigma_e, particles=1000, seed=0, *, pres
         X = np.where(np.isfinite(X), X, 0.0)
     res.log_likelihood = float(res.lik[presample:].sum())
     res.solves = sum(v.nsolve for v in locs.values()) / (N * max(T, 1)) + 1
+    return res
+
+
+# ------------------------------------------------------------------------------------------------ estimation
+def run(est, theta):
+    """The filter at ``theta`` for ``OccbinEstimation(obc_filter='particle')``: a :class:`ParticleResult` with ``LIK`` (minus
+    the log likelihood after the presample), ``lik`` (minus the log density per period), ``transition``, ``occbin``, ``data``."""
+    from .enkf_estimation import occbin_problem
+    from .estimation import EstimationError, _Rejected
+    s = est.pf_options
+    trans, Y, H, Q, ob = occbin_problem(est, theta)
+    seen = np.isfinite(Y).any(axis=1)
+    try:
+        np.linalg.cholesky(H[np.ix_(seen, seen)])
+    except np.linalg.LinAlgError:
+        raise EstimationError("obc_filter='particle' needs measurement error on every observed series (a positive definite "
+                              "covariance matrix); obc_filter='enkf' does not") from None
+    try:
+        res = regime_particle_filter(trans, Y, H, Q, s["particles"], s["seed"], obs_rows=trans.obs_rows_of(est._obs_decl),
+                                     presample=int(est.options["presample"]), defensive=s["defensive"], blind=s["blind"],
+                                     dof=s["dof"], scale=s["scale"], iterations=s["iterations"])
+    except OBCError as exc:
+        raise _Rejected(f"news solver: {exc}", 320, 0.1) from None
+    limit = int(np.floor(s["max_failures"] * s["particles"] + 1e-9))
+    worst = max(res.failed_periods, key=lambda a: a[1], default=(0, 0))
+    if not np.isfinite(res.log_likelihood) or worst[1] > limit:
+        est.last_failure = dict(period=worst[0], primary="solve_failure", advice=f"{worst[1]} draws without a solution")
+        raise _Rejected(f"particle filter: period {worst[0]}: {worst[1]} of {s['particles']} draws have no solution "
+                        f"(obc_pf_max_failures = {s['max_failures']:g})" if worst[1] > limit else
+                        "particle filter: the likelihood is zero", 320, 0.1)
+    res.LIK, res.lik = -res.log_likelihood, -res.lik
+    res.transition, res.occbin, res.data = trans, ob, Y
     return res
