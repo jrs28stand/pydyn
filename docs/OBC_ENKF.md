@@ -132,7 +132,8 @@ full / random gaps / one series every 4th; differences are between `rho` 0.80 an
 2000 members are no better. **The rows with the bound are measured against the exact likelihood** (one-dimensional
 quadrature: this model's state is one number). They replace figures against a guided particle filter with 20,000 particles,
 which was itself off by 0.6 on average and 4.7 at most in level, and by 1.4 (rms) and 5.2 at most in differences; the
-conclusions do not change. With 3000 particles that filter was off by up to 63. The rows without the bound still use a
+conclusions do not change. With 3000 particles that filter was off by up to 63; four
+Gauss-Newton steps (`newton=4`) instead of two cure this. The rows without the bound still use a
 3000-particle reference. `density='importance'` had rms errors of 41 to 118 in differences with the bound.
 With one constraint, `obc_filter='particle'` (`docs/OBC_PARTICLE.md`) is far more accurate.
 

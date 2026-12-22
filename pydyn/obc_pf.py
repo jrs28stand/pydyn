@@ -25,7 +25,7 @@ from .obc import OBCError
 
 _LOG2PI = float(np.log(2 * np.pi))
 #: name -> default of the options (``obc_pf_<name>``)
-DEFAULTS = dict(particles=500, seed=0, defensive=0.05, blind=0.05, dof=8.0, scale=1.1, iterations=10, burnin=0,
+DEFAULTS = dict(particles=1000, seed=0, defensive=0.05, blind=0.05, dof=8.0, scale=1.1, iterations=10, burnin=0,
                 max_failures=0.05)
 
 

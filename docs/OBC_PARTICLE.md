@@ -1,25 +1,147 @@
-# Particle filter with a regime-by-regime proposal (one constraint, news method, orders 1 and 2)
+# Particle filter for models with a bound (first and second order)
 
-Code: `pydyn/obc_pf.py`. Trial status: see "State / next step".
+## What it is
 
-## Diagnosis of the guided filter (`nk_occ.mod`, order 2 with the bound)
+A particle filter for models with **one** occasionally binding constraint, solved with the news method at order 1 or 2.
+It estimates the likelihood without bias: apart from the model solution itself, the only error is simulation noise, which more particles reduce. The ensemble
+filter (`docs/OBC_ENKF.md`) is faster but biased near a bound, however many members it has.
 
-The state of this model is one number, so its likelihood is computed exactly by quadrature. Errors of the guided filter
-(3,000 particles, up to -63 log points) sit in one or two periods, almost always where the bound STARTS to bind. There, two
-Gauss-Newton steps from zero shocks leave the proposal of 11-50% of the particles more than 3 standard deviations from the
-true mode; ten steps leave none. Several modes, degenerate ancestors and far-tail data are not the cause on this model.
+Code: `pydyn/obc_pf.py`. Tests: `tests/test_obc_pf.py`.
+
+## How to use it
+
+```python
+e = OccbinEstimation(model, data=..., obc_filter="particle", obc_method="news", obc_order=2, obc_pf_particles=1000)
+e.log_likelihood(theta); e.sample(...)
+r = e.run_filter(theta)      # r.filtered, r.ess, r.binding_share, r.failed_periods
+```
+
+```
+options_.occbin.obc_filter = 'particle';
+options_.occbin.obc_method = 'news';
+options_.occbin.obc_order = 2;
+options_.occbin.obc_pf_particles = 1000;
+```
+
+| Option (`obc_pf_`) | Default | Meaning |
+|---|---|---|
+| `particles` | 1000 | See the accuracy tables. |
+| `seed` | 0 | The same random draws are used at every parameter vector. |
+| `defensive` | 0.05 | Share of shocks drawn from their own distribution. |
+| `blind` | 0.05 | Share of particles kept without looking at the period's data. |
+| `dof`, `scale` | 8, 1.1 | Tails and width of the proposal. |
+| `iterations` | 10 | Largest number of Gauss-Newton steps per side of the bound. |
+| `burnin` | 0 | Constrained periods simulated before the sample. |
+| `max_failures` | 0.05 | Largest share of draws without a solution in one period before the point is rejected. |
+
+Missing data are `NaN`: only observed rows are used, and an empty period adds nothing to the likelihood.
+
+**Refused, with an error:** more than one constraint, no measurement error on an observed series, cubature, order 3,
+OccBin's own solver, `obc_linearisation`, estimated initial states, `lik_init` other than 1, and the smoother (use
+`obc_filter='enkf'`). A `.mod` run that asks for a smoother therefore stops there.
+
+**Check your own model:** run two or three seeds and look at `r.ess`. If the smallest value is a few per cent of the
+particles, use more.
+
+## How it works
+
+Each period, for each particle:
+
+1. **One search per side.** Gauss-Newton steps look for the shocks that explain the data with the bound binding this period,
+   and again with it not binding. Each search stays on its side. Derivatives are analytic, with the solver's active set fixed.
+2. **Weight of each side.** The linearised problem is a normal distribution cut off at the bound. Its mass estimates the
+   probability of the period's data on that side.
+3. **Choice of particles.** Last period's particles are resampled with these masses, so with a look at the current data.
+4. **Draw.** Shocks come from a Student mixture over the two sides plus 5% prior draws.
+5. **Weights** use the full mixture density and the true model solution. A poor proposal adds noise, not bias.
+
+Draws without a solution get weight zero and are counted (`failed_members`). In the search, points that the fast solver
+cannot settle are skipped without the complete regime search. On `bf` this gave the same likelihood 50 times faster.
+
+At order 1 away from the bound, with a normal proposal, all weights are equal: this is the conditionally optimal filter.
+
+## Why the earlier guided filter failed (`nk_occ.mod`, order 2)
+
+This model has one state, so its likelihood can be computed exactly on a grid. Errors of the guided filter (3,000
+particles, up to -63) come almost entirely from one or two periods in which the bound **starts** to bind.
+
+| Candidate cause | Finding |
+|---|---|
+| Search stops on the wrong side of the kink | **The cause.** After its two steps, 11-50% of proposals in entry periods are over 3 sd from the true mode; after ten steps, none. |
+| Previous particles chosen without the data | Minor: ideal effective share 0.88-0.94 on average in entry periods, 0.20 at worst in any period. |
+| Several modes | At most 9% of sampled particles in entry periods, usually none. |
+| Data far in the tail | No: shocks of 1-2 sd in the median entry period, 3.2 at most. |
+| Flat directions at the bound | Not tested by this diagnosis (the rate is not observed); see "Observed policy rate" below. |
+
+**Four steps instead of two repair most of it.** `enkf.particle_filter(..., proposal='guided', newton=4)`, 1,000
+particles, two `nk` datasets, 10 seeds: error 0.04 and 0.06, sd 0.20 and 0.17, against -40 and -35 (sd 32 and 26) with two
+steps. The default there is still 2 (left unchanged in this trial): pass `newton=4`.
+
+What the regime-by-regime filter adds to that, 12 seeds (4 for `bf`), order 2, ME 1% unless stated:
+
+| | New: sd / smallest effective size / s | Guided, 4 steps |
+|---|---|---|
+| `nk`, rate observed (500) | 0.14 / 377 / 1.6 | 0.31 / 229 / 1.3 |
+| `nk`, ME 0.1% (500) | 0.13 / 414 / 1.8 | 0.26 / 170 / 1.4 |
+| `nk`, `sig` 0.008 (500) | 0.26 / 408 / 1.8 | 0.43 / 271 / 1.5 |
+| `nk`, `sig` 0.004 (500) | 0.21 / 407 / 1.3 | 0.30 / 70 / 1.1 |
+| NKM, 28% binding (1,000) | 0.39 / 789 / 4.8 | 0.67 / 12 / 4.7 |
+| `bf` (500) | 0.38 / 388 / 2.7 | 0.43 / 32 / 7.2 |
+
+So it gives 1.1 to 2.2 times less noise for similar time (less time on `bf`) and steadier weights: a refinement, not
+the main cure.
+
+## Accuracy
+
+**Exact references.** Order 1, bound never binding, with and without gaps: mean error within 1.6 standard errors of the
+Kalman filter. Five-period `nk` samples that enter the bound, 1,500 seeds: mean likelihood ratio to the exact value
+0.997-1.000 (se 0.004) at 50 particles, 1.013-1.022 (se 0.009) at 10. Sixty periods, 500 seeds: 1.007 (se 0.009). A
+bootstrap filter (100,000 particles, 40 seeds) agrees with the grid: 0.996, 1.001, 1.009 (se 0.008-0.018).
+
+**Order 2 with the bound**, 20 seeds, measurement error (ME) as a share of variance. "Guided" is the old filter with its default two steps, given about
+the same processor time as 1,000 particles.
+
+| Model, share of periods binding | ME | sd at 200 / 500 / 1,000 | Mean error at 1,000 | Guided: mean error / sd |
+|---|---|---|---|---|
+| nk, 15-38% (4 datasets) | 1% | 0.22-0.30 / 0.13-0.20 / 0.11-0.15 | -0.06 to -0.03 | -5 to -29 / 7 to 31 |
+| | 5% | 0.26-0.40 / 0.22-0.25 / 0.14-0.17 | -0.08 to -0.06 | -1.4 to 0.0 / 0.4 to 2.3 |
+| | 25% | 0.36-0.40 / 0.22-0.25 / 0.13-0.20 | -0.10 to -0.05 | -0.1 to 0.0 / 0.14 to 0.23 |
+| NKM, 4-7% (2 datasets) | 1%, 5% | 0.36-0.51 / 0.32-0.45 / 0.15-0.22 | -0.02 to 0.06 | -0.06 to 0.10 / 0.23 to 0.38 |
+| NKM, 24-28% (2 datasets) | 1%, 5% | 0.68-0.95 / 0.33-0.46 / 0.22-0.47 | -0.01 to 0.06 | -0.05 to 0.03 / 0.16 to 0.49 |
+
+The smallest effective sample size was 73-85% of the particles throughout. `nk` errors are against the exact value; the
+mean errors share one set of 20 seeds, and 60 other seeds gave -0.02 (se 0.02). NKM errors are against two runs of 8,000
+particles, which agree with one run of the guided filter with 15,000 to within 0.35. **On NKM the old guided filter was
+already as good for the same time in these runs.** The large gain is on models like `nk`, where two steps fail badly.
+
+- **NKM, `regime` formulation** (28% binding, 12 seeds): sd 1.04 at 200 and 0.35 at 500; mean at 500 as with `lcp`.
+- **Likelihood differences**, common draws, 10 seeds. `nk`, 7 parameter vectors, 500 particles: sd 0.08-0.20, mean error
+  at most 0.09. NKM, 6 vectors about 4% away, 28% binding: sd 0.31-0.74 at 500 and 0.17-0.52 at 1,000, mean error at
+  most 0.54 and 0.22. Independent draws: `nk` 0.17-0.25; NKM 0.93-1.23 and 0.44-0.64.
+- **Observed policy rate** (`nk`; rate flat at the bound; also rate plus inflation every 4th quarter): sd 0.14-0.33 at 500.
+- **Small ME** (`nk`, 500 particles): sd 0.13 at 0.1% and 0.17 at 0.01% of variance.
+- **`bf`**, 1% ME: means within 0.13 at 500, 1,000 and 4,000 particles, orders 1 and 2; sd 0.15-0.17 at 1,000. About 4%
+  of draws have no solution in the worst period. In rare runs one period kept almost no effective particles; at 500
+  particles and order 2 this raised the sd to 0.49. Hence the default of 1,000.
+
+## Speed
+
+Seconds of processor time per likelihood at order 2, with 200 / 500 / 1,000 particles: `nk` (150 periods) about 1.0 / 1.6 /
+2.5; NKM `lcp` (120 periods) 1.5 / 2.6 / 4.6; NKM `regime` 2.6 / 5.9 / not measured; `bf` - / 2.8 / 5.4. The ensemble
+filter takes 0.25 to 1.7 with 400 members. A 200-draw MCMC run on NKM (`lcp`, 200 particles) took 256 s and accepted 16%.
+
+## Not established
+
+- Models with many more states or shocks (tested: at most 7 states and 3 shocks), and spells much longer than these.
+- Parameter recovery and long MCMC chains. The likelihood is noisy but fixed for a given seed, so it has small jumps in the
+  parameters: use a sampler or a derivative-free optimiser.
+- Whether a smoother built on these particles would work.
+- NKM has no exact reference: the agreement is between two particle filters on the same model solution.
 
 ## State / next step
 
-Written 22 Dec 2026, 22:10. **Provisional GO.** Filter, estimation option `obc_filter='particle'` and tests
-(`tests/test_obc_pf.py`, 10 pass) are in. Measured at order 2 with the bound, 20 seeds, 1,000 particles:
-
-- `nk`, against the exact likelihood, 4 datasets (15-38% binding), ME 1%, 5%, 25%: seed sd 0.11-0.20, mean error at most
-  0.10, smallest effective sample size 75% of the particles.
-- NKM (`lcp`), 2 datasets that bind 4% and 7% of periods, ME 1% and 5%: seed sd 0.15-0.22, means within 0.06 of 8,000
-  particles, which agree with 15,000 particles of the old guided filter to 0.2.
-- No bias found: mean likelihood ratio to the exact value 1.007 (se 0.009) over 500 seeds.
-
-Open before the decision is final: NKM with frequent binding, likelihood differences, the `regime` formulation, a third
-model (`bf`), an observed policy rate, very small ME, MCMC smoke run, correcting `OBC_ENKF.md`, the full test selection.
-Scripts and logs: `/home/claude/obc/pf_work/w` (queue `chain.sh`), not in the repository.
+**Decision: GO** (22-23 Dec 2026). The three conditions hold on both models at 1,000 particles: sd at most 0.47, differences
+stable to about 0.5, means equal to much larger runs. Done: filter, option, refusals, tests, comparison, MCMC smoke run, and
+the ensemble filter's errors re-measured against exact values. Most of the gain on `nk` comes from
+longer searches, which the simple guided filter can also have. Possible next: `newton=4` as its default (and in the
+`importance` density of the ensemble filter, which also uses two steps: untested), a smoother, two constraints, the Julia port.
