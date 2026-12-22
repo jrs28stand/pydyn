@@ -255,11 +255,13 @@ DynareOBC was run under Octave (recipe in `reference/dynareobc_octave/`) on a sm
 
 The first comparison model's only state is an autoregressive shock, so it cannot distinguish pruning schemes or starting values: the rows with interest-rate smoothing do that. Four regions were compared only on the first model at order 2.
 
+The fast, mean and median IRFs were also compared at order 3 and with both `FirstOrderAround...` options (largest difference 4e-16; docs/OBC_IRFS_MOMENTS.md).
+
 The last four rows of the table use a second model with two constraints and correlated shocks (`reference/dynareobc_octave/irf/`). The comparison covers only what DynareOBC itself can express (exact complementarity) on a model where the solution is unique, so the different default selection does not arise. The extra constraint classes have no DynareOBC counterpart and are checked against OccBin (order 1 and estimation) and by internal consistency and agreement between the two ports (order 2 and cubature).
 
 **A defect in this port found by that comparison (fixed, December 2026).** With **two** constraints in the LCP formulation at **order 2** (with or without cubature), the constant second-order term of the constrained variables was misordered between the two constraints (`HigherOrderNews._build_gap_maps`); simulated paths were off by about 1e-4 on the test model. One constraint, order 1 and the regime formulation were not affected.
 
-**Under Octave DynareOBC also** returned a complex cubature root on the two-constraint model (patched with `eig`), and stopped with "Impossible problem encountered" with `CubatureRegions=4` and with `SlowIRFs Cubature replic=8` there; not investigated, and not checked under MATLAB.
+**Under Octave DynareOBC also** returned a complex cubature root on the two-constraint model (patched with `eig`), and stopped with "Impossible problem encountered" with `CubatureRegions=4` there; not investigated, and not checked under MATLAB. (A second such stop, with `SlowIRFs Cubature replic=8`, was caused by the missing compiled LCP solver below: with the replacement the run completes and agrees to 1e-16.)
 
 **The LCP solver under Octave.** DynareOBC's compiled Lemke solver is not available here, so its integer programme (GLPK) did all the work, and it failed on period 2 of the ergodic-mean run although a solution exists. The reference was made with a small Lemke solver in `reference/dynareobc_octave/shims/lcp.m` (DynareOBC still verifies every solution).
 

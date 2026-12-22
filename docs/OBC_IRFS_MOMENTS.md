@@ -96,17 +96,34 @@ exceed the shock rows or too few periods remain after the burn-in.
 
 ### Design
 
-`obc_irf.Engine` runs R columns side by side on the precomputed maps of `HigherOrderNews` / `HigherOrderRegime` (order 1 and
-2): state `(y1, y2, o, last total)`.  Without cubature the bounds problems of all columns are solved in one batch
+`obc_irf.Engine` runs R columns side by side on the precomputed maps of `HigherOrderNews` / `HigherOrderRegime` (orders 1 to 3):
+state `(y1, y2, y3, o, last total)`.  Without cubature the bounds problems of all columns are solved in one batch
 (`solve_active_set_batch`, or `_guess_verify_many` for the regime formulation); columns the batch cannot settle go to the
 scalar solver.  With cubature each column is one call of the existing cubature average.  `E[x1 x1']` enters the gap map as an
-input, which is how the fast IRFs add `V`.  Failed cubature points: the per-period rule as in simulation, and the whole-run
+input, which is how the fast IRFs add `V`.
+
+**Order 3.** `y3` is Dynare's third component (DynareOBC's `first_sigma_2 + third`).  Its ergodic mean is zero, as are
+those of `E[x2 x1']` and `E[x1 x1 x1]` (all odd in Gaussian shocks), so the starting state only gains `y3 = 0`.  In the
+period of the shock `e` (added to the random draw), with `a = ghus e`, `V` the variance of the first-order states, `S`
+that of the shocks and `m` the mean of the second-order states:
+
+- `W = V + a a'`
+- `E x3` is the state part of `E y3 = ghxu (m (x) e) + ghuuu (e (x) e (x) e)/6 + (ghuuu (vec S (x) e) + ghxxu (vec V (x) e) + ghuss e)/2`
+- `E[x2 x1'] = (E x2) a' + ghxu_s(e) V ghx_s' + ghuu_s(e) S ghu_s'`, where `ghxu_s(e)`, `ghuu_s(e)` are the state rows with
+  the last (shock) index contracted with `e`
+- `E[x1 (x) x1 (x) x1] = a a a` plus the three placements of `a` and `V`
+
+and then the recursion of `expected_path3`.  These are `ExpectedReturn.m`'s, in Dynare's variables.  The averaged IRFs
+start at the ergodic mean, so `obc_pruning` has no effect on them.
+
+**`obc_linearisation`.** The IRFs are first order around the point, from it, and the offsets are the point (plus the mean
+response of the bounds for `'mean'` / `'median'`), as DynareOBC with `FirstOrderAroundRSS` / `FirstOrderAroundMean`.  Failed cubature points: the per-period rule as in simulation, and the whole-run
 limit over all the solves of one computation.
 
 ## Checks
 
 All against real DynareOBC under Octave on `reference/dynareobc_octave/irf/` (two constraints, correlated shocks) unless
-said otherwise; `tests/test_obc_irf.py` (36 tests).  Figures are largest absolute differences.
+said otherwise; `tests/test_obc_irf.py`.  Figures are largest absolute differences.
 
 | check | difference |
 |---|---|
@@ -118,12 +135,18 @@ said otherwise; `tests/test_obc_irf.py` (36 tests).  Figures are largest absolut
 | the same with pydyn's own points | 3.7e-6 (cubature itself moves the path by 8.6e-6 / 8.9e-6) |
 | simulation from DynareOBC's starting state, orders 1 and 2 | 3.3e-16 |
 | moments: mean / variance / autocorrelations | 2e-15 / 1e-19 / 1e-14 |
+| order 3: fast, mean (`ShockScale=2`), median IRFs, two constraints; fast and mean on a one-constraint model with smoothing; both formulations | 3.4e-16 (order 2 differs by 3e-7 to 2e-6) |
+| order 3 with cubature, injected: fast and mean IRF; 300-period simulation | 3.4e-16; 2.2e-16 (own points 7.9e-6, cubature effect 5.2e-6) |
+| mean IRF order 2 with cubature, 8 replications, injected | 1.2e-16 (own points 1.9e-7, cubature effect 3.7e-7) |
+| `FirstOrderAroundRSS` / `Mean`: fast (rss), mean (mean), mean over order 3 (rss), fast with cubature (mean) | 1.4e-16 |
+| never binding, order 3: mean IRF = difference of two pruned simulations with the same draws; fast IRF within 5 standard errors of it (antithetic draws) | 1e-13 |
 | never binding, order 1: IRF = linear IRF | 1e-13 |
 | never binding, order 2: fast IRF = analytic generalised IRF; mean IRF within 4.5 standard errors of it (4,000 replications) | 1e-13 |
 | never binding: moments = pydyn's linear / pruned simulation | rounding |
 
 The cubature IRF checks are weak evidence about cubature: on this model one-region cubature changes the fast IRF by about
-1e-19 (zero) and the order-2 mean IRF by 1e-17.  The 300-period simulation is the check where it matters.
+1e-19 (zero) and the order-2 mean IRF (4 replications) by 1e-17; at order 3 and with `'mean'` linearisation it changes
+neither IRF at all.  The 300-period simulations and the 8-replication mean IRF are the checks where it matters.
 
 A difference that is not an IRF difference: DynareOBC starts a simulation at the mean state (`y2 = m2`), pydyn's
 `simulate` at the deterministic steady state.  At order 2 the first periods differ (up to 9e-5 here); after 100 periods
@@ -134,9 +157,10 @@ was permuted twice (`HigherOrderNews._build_gap_maps`), an error of 1.1e-4 here.
 `test_two_constraint_gap_maps_order2`.
 
 **Not established.**  Mean / median IRFs with pydyn's own draws are Monte Carlo estimates and are compared with
-DynareOBC only through shared draws.  Cubature with several regions was not compared (DynareOBC stopped with "Impossible
-problem encountered" for `CubatureRegions=4`, and for `SlowIRFs Cubature` with `replic=8`; cause not investigated; pydyn
-did not fail there).
+DynareOBC only through shared draws.  Cubature with several regions was not compared: DynareOBC stops with "Impossible
+problem encountered" for `CubatureRegions=4`, also with the Lemke solver of `shims/lcp.m` (cause not investigated; pydyn
+does not fail there).  The same stop for `SlowIRFs Cubature` with `replic=8` went away with that solver: it was the
+missing compiled LCP solver.
 
 ## Cost
 

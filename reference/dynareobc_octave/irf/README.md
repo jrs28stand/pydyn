@@ -22,5 +22,21 @@ Commands, in a directory holding these files: `GLIBC_TUNABLES=glibc.rtld.execsta
     momref
     % Sobol points of the cubature runs: sob = SobolSequence(size(Rcc,2), 127), saved as sob_irf_<tag>.mat
 
-Observed with DynareOBC on this model (not reproduced by pydyn, cause not investigated): `CubatureRegions=4`, and
-`SlowIRFs Cubature` with `replic=8`, stop with "Impossible problem encountered".
+`CubatureRegions=4` stops with "Impossible problem encountered" on this model (not reproduced by pydyn, cause not
+investigated). `SlowIRFs Cubature replic=8` did too until DynareOBC was given `../shims/lcp.m` (add that directory to
+the path in `obc_octave_irf.m`, before `shimirf`).
+
+**Order 3 and `FirstOrderAround...` runs** (made with that solver on the path and the `k_order` MEX of ../README.md;
+`nks_o3.mod` = `nks_o2.mod` with `order=3`, `nks_o3r4.mod` = `nks_o2r4.mod` likewise; `one_o2.mod` / `one_o3.mod` are
+the one-constraint model `../nks_max.mod` with these IRF settings, OccBin form `../nks_occ.mod`; `S =
+'ShockSequenceFile=../shocks.mat'`):
+
+    run_irf('nks_o3.mod','o3_fast');                                run_irf('nks_o3.mod','o3_slow','SlowIRFs','ShockScale=2');
+    run_irf('nks_o3.mod','o3_median','MedianIRFs');                 run_irf('nks_o3.mod','o3_cub','Cubature','QuasiMonteCarloLevel=6');
+    run_irf('nks_o3r4.mod','o3_slowcub','SlowIRFs','Cubature','QuasiMonteCarloLevel=6');
+    run_irf('nks_o2.mod','o2_slowcub8','SlowIRFs','Cubature','QuasiMonteCarloLevel=6');
+    run_irf('one_o3.mod','one_o3_fast',S);                          run_irf('one_o3.mod','one_o3_slow','SlowIRFs','ShockScale=2',S);
+    run_irf('nks_o2.mod','o2_rss_fast','FirstOrderAroundRSS');
+    run_irf('nks_o2.mod','o2_mean_slow','FirstOrderAroundMean','SlowIRFs','ShockScale=2');
+    run_irf('nks_o3.mod','o3_rss_slow','FirstOrderAroundRSS','SlowIRFs','ShockScale=2');
+    run_irf('nks_o2.mod','o2_mean_cub','FirstOrderAroundMean','Cubature','QuasiMonteCarloLevel=6');

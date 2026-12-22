@@ -56,6 +56,10 @@ with DynareOBC. No order-3 estimation. No DynareOBC comparison for two constrain
 formulation accepts. No order-3 comparison with several cubature regions. The bound expression's own higher-order terms
 are not carried (docs/OBC_DYNAREOBC_DIFFERENCES.md section 3).
 
+## Averaged IRFs at order 3 and with `obc_linearisation`
+`obc_irf = 'fast' | 'mean' | 'median'` now takes `obc_order = 3` (`pydyn/obc_irf.py`); formulas and checks against
+DynareOBC in docs/OBC_IRFS_MOMENTS.md (4e-16). With `obc_linearisation` no code change was needed beyond the merge.
+
 ## State / next step
-Both tasks done. For JDyn: port `obc_rss.py`, `obc_ho3.py` and the `obc_pruning` start values (JDyn already starts every
+Both tasks and the IRFs done. For JDyn: port `obc_rss.py`, `obc_ho3.py` and the `obc_pruning` start values (JDyn already starts every
 component at zero). Its order-2 gap constant was read, not run: it is filled once in row order, so it lacks the bug above.

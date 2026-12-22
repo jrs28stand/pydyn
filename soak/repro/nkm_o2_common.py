@@ -19,7 +19,7 @@ def draw(i):
     cname, copt = CFGS[(i // len(MODELS)) % len(CFGS)]
     m = part_d2.load(name)
     pscale = float(rng.choice([0.0, 0.0, 0.02, 0.1]))
-    params = perturb_params(m, rng, pscale)
+    params = perturb_params(m, rng, pscale, net_rates=False)
     sscale = float(np.exp(rng.uniform(np.log(0.5), np.log(4.0)))) * BASE.get(name, 1.0)
     npd = int(rng.choice([12, 20, 30]))
     sd = np.sqrt(np.maximum(np.diag(np.array(m.Sigma_e, float)), 0.0))
