@@ -147,6 +147,9 @@ _LIST = [
        "GetPosteriorMeanVariance: a Metropolis file whose kept part is one draw adds a scalar to every element of the posterior mean"),
     _b("mh-recover-function-evals",
        "mh_recover stores the acceptance ratio as record.FunctionEvalPerIteration"),
+    _b("mh-recover-several-saved-files",
+       "mh_recover goes on in the wrong file when the crashed run had saved two or more files of a chain: it overwrites the first of "
+       "them, never writes the last ones, and the estimation stops because files are missing"),
     _b("mh-posterior-draws-index",
        "select_posterior_draws writes pdraws(i,1) where it means pdraws(linee,1) (several posterior-draws files)"),
     _b("prior-irfs-auxiliary-variables",
@@ -215,6 +218,12 @@ _LIST = [
        "libkorder's thread pool (mex/sources/libkorder/utils/thread_pool.cc) keeps its jobs in a std::map ordered by pointer, so the "
        "summation order, and the last bits of g_k (up to about 3e-15), depend on the allocator; noted only, no corrected or "
        "replicate path (pydyn compiles the same code)", noted=True),
+    _b("pac-evaluate-growth-sign",
+       "print_expectations.m prints a negative growth coefficient with its sign and then subtracts it, and drops the sign of a first "
+       "coefficient of -1, in the PAC evaluate.m it generates; noted only (pydyn does not write that file)", noted=True),
+    _b("pac-evaluate-growth-lag",
+       "print_expectations.m, through rewrite_aux_variable.m, shifts a lagged growth variable that has an auxiliary variable by one "
+       "period too many in the PAC evaluate.m it generates; noted only (pydyn does not write that file)", noted=True),
     _b("particle-resampling-threshold",
        "resampling=generic resamples when the effective number of particles is below resampling_threshold times the number of PERIODS "
        "of the sample, not times the number of particles (the manual)"),
