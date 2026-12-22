@@ -372,10 +372,10 @@ class EngineTransition(_Batched):
         n = self.n
         y1 = X[:n]
         y2 = X[n:2 * n] if self.order == 2 else np.zeros_like(y1)
-        return y1, y2, X[-2 * n:-n], X[-n:]
+        return y1, y2, np.zeros_like(y1), X[-2 * n:-n], X[-n:]          # Engine's state; no third-order component here
 
     def _pack(self, state):
-        y1, y2, o, prev = state
+        y1, y2, _y3, o, prev = state
         return np.vstack([y1, y2, o, prev] if self.order == 2 else [y1, o, prev])
 
     def _advance(self, X, U):
@@ -397,7 +397,7 @@ class EngineTransition(_Batched):
             y1, y2 = tr.initial_components(draws)
         total = np.empty((n, N))
         total[h.ov] = y1 + y2
-        X = self._pack((y1, y2, np.zeros((n, N)), total))
+        X = self._pack((y1, y2, None, np.zeros((n, N)), total))
         for t in range(self.nburn_obc):
             Xn, failed = self.step(X, root @ draws.burnin((self.nburn if self.order == 2 else 0) + 1 + t, self.n_exo))
             if failed is not None and failed.any():

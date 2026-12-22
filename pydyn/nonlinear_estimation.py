@@ -210,6 +210,8 @@ class MissingObservationsNote(UserWarning):
 
 def _refuse_as_dynare(po, missing):
     """What Dynare 7.2 refuses or cannot do and pydyn's default can: refused with ``replicate_dynare_bugs``."""
+    if po.filter_algorithm == "enkf":            # not in Dynare: nothing to reproduce
+        return
     if missing:
         raise NotImplementedError("initial_estimation_checks:: particle filtering does not support missing observations "
                                   "(Dynare 7.2; leave replicate_dynare_bugs out to use pydyn's filters, which handle them)")
@@ -322,7 +324,7 @@ class NonlinearEstimation(Estimation):
         if self._trend_expr is not None:
             raise NotImplementedError("observation_trends with a nonlinear filter: Dynare's "
                                       "non_linear_dsge_likelihood ignores them; not supported")
-        if getattr(model, "_replicate_dynare_bugs", False) and po.filter_algorithm != "enkf":            # enkf is not in Dynare
+        if getattr(model, "_replicate_dynare_bugs", False):
             _refuse_as_dynare(po, self.missing)
         elif self.missing:
             warn_outer("the data have missing observations: pydyn's nonlinear filters use the observed series of each period (Dynare "

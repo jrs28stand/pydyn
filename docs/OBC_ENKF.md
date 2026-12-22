@@ -15,7 +15,7 @@ every member by a Kalman-type update. The idea for DSGE models with a lower boun
 |---|---|
 | First order with bounds | Prefer the piecewise linear Kalman filter (the default): in our checks it agreed with a particle filter far better. |
 | Second order with bounds, or with missing data | This filter is one of the few options. Expect a biased level; check likelihood *differences* against a particle filter. |
-| Second order without bounds, missing data | Agreed with a particle filter on the small NK model; failed on a strongly nonlinear toy model. |
+| Second order without bounds, missing data | Agreed with a particle filter on the small NK model; failed on a strongly nonlinear toy model. `nlkf`, `sis` and the other nonlinear filters accept gaps too: see `docs/NONLINEAR_FILTERS.md`. |
 | Strongly nonlinear observables (squares dominate) | Do not use it. |
 
 ## How to switch it on

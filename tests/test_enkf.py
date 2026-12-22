@@ -370,9 +370,9 @@ def test_second_order_smooth_model(tmp_path):
     f = NonlinearEstimation(m, data={v: miss[:, j] for j, v in enumerate(m.varobs)}, nobs=50, first_obs=1,
                             filter_algorithm="enkf", enkf_members=100)
     assert np.isfinite(f.log_likelihood(th)) and f.log_likelihood_contributions(th)[7] == 0
-    with pytest.raises(NotImplementedError):                     # Dynare's filters refuse missing observations
-        NonlinearEstimation(m, data={v: miss[:, j] for j, v in enumerate(m.varobs)}, nobs=50, first_obs=1,
-                            filter_algorithm="nlkf")
+    g = NonlinearEstimation(m, data={v: miss[:, j] for j, v in enumerate(m.varobs)}, nobs=50, first_obs=1,
+                            filter_algorithm="nlkf")             # pydyn's other filters accept gaps too
+    assert np.isfinite(g.log_likelihood(th))
     with pytest.raises(ValueError):
         NonlinearEstimation(m, data=data, nobs=50, first_obs=1, enkf_members=10)
 
