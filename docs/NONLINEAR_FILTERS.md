@@ -197,5 +197,8 @@ for a reason related to the state (all the filters assume the gaps are not infor
 
 ## State / next step
 
-Done: corrections, missing data, tests, registry, README, this page (828 tests pass with `-k "nonlinear or particle or filter or bug or option"`, 2 skipped). Not run: the full suite and the acceptance sweep (its runs use `replicate_dynare_bugs`). Open, for the owner: whether the default `distribution_approximation` of `gf` and `gmf` should become
-`montecarlo`, and the default `cpf_weights` `murrayjonesparslow`; closed-form moments for `nlkf` at order 2.
+Done: corrections, missing data, tests, registry, README, this page (828 tests pass with `-k "nonlinear or particle or filter or bug or option"`, 2 skipped). Not run: the full suite and the acceptance sweep (its runs use `replicate_dynare_bugs`).
+
+**Defaults: decided by the owner on 22 December 2026.** pydyn keeps Dynare's defaults, which are the same in Dynare 7.2 and in the draft merge request !2672:
+`distribution_approximation=unscented` for `gf` and `gmf` (with pydyn's warning; `montecarlo` is recommended for curved models), `cpf_weights=amisanotristani`, and
+sigma points, not closed-form moments, in `nlkf`. Look at them again if Dynare changes its own when !2672 is finalised.
