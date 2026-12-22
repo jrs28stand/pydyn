@@ -47,7 +47,7 @@ DENSITIES = ("gaussian", "importance")
 
 #: name -> default of the filter's options (``obc_enkf_<name>`` for OBC models, ``enkf_<name>`` for smooth ones)
 DEFAULTS = dict(members=400, update="sqrt", draws="lhs", moment_matching=True, orthogonal=True, seed=0, unbiased=False,
-                rotation=False, burnin=0, max_failures=0.01, density="gaussian", clip=0.0)
+                rotation=False, burnin=0, max_failures=0.05, density="gaussian", clip=0.0)
 
 
 class EnKFError(Exception):
