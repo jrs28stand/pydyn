@@ -24,6 +24,7 @@ A *transition* advances N members side by side:
 ``obs_rows``             rows of the carried state that are observed (deviations)
 ``initial(draws)``       (dim, N): the ensemble before the first period
 ``step(X, U)``           (X_new (dim, N), failed (N,) bool); ``U`` (n_exo, N) are the shocks
+``state_of(X)``          optional: the rows the next period depends on (default: all)
 
 :func:`enkf_filter` runs the filter on it, :func:`enkf_smoother` the backward pass, :func:`particle_filter` a bootstrap
 particle filter on the same transition (the reference used in the checks and as a diagnostic).
@@ -343,6 +344,10 @@ class EngineTransition(_Batched):
     def total(self, X):
         return X[(self.blocks - 1) * self.n:]
 
+    def state_of(self, X):
+        """The rows the next period depends on (the shocks are drawn orthogonal to them): at order 1 the total only."""
+        return X[-self.n:] if self.order == 1 else X
+
     def _unpack(self, X):
         n = self.n
         y1 = X[:n]
@@ -374,7 +379,7 @@ class EngineTransition(_Batched):
         total[h.ov] = y1 + y2
         X = self._pack((y1, y2, np.zeros((n, N)), total))
         for t in range(self.nburn_obc):
-            Xn, failed = self.step(X, root @ draws.burnin(self.nburn + 1 + t, self.n_exo))
+            Xn, failed = self.step(X, root @ draws.burnin((self.nburn if self.order == 2 else 0) + 1 + t, self.n_exo))
             if failed is not None and failed.any():
                 Xn = _replace_failed(Xn, failed)
             X = Xn
@@ -385,7 +390,7 @@ class OccbinTransition(_Batched):
     """OccBin's own solver (``obc_method='occbin'``, order 1), one member at a time.  Carried rows: ``total``
     (declaration order, deviations)."""
 
-    def __init__(self, ob, sim: dict, P0, Sigma_e, burnin=0):
+    def __init__(self, ob, sim: dict, P0, Sigma_e, state_var, burnin=0):
         from .occbin_filter import _Solver
         self.ob, self.sim = ob, sim
         self.solver = _Solver(ob)
@@ -393,7 +398,8 @@ class OccbinTransition(_Batched):
         self.n_exo, self.n_c, self.order = ob.n_exo, ob.k, 1
         self.max_failed = np.inf
         self.Sigma = np.asarray(Sigma_e, float)
-        self._root0 = sym_root(P0)
+        self.sv = np.asarray(state_var, int)
+        self._root0 = sym_root(np.asarray(P0)[np.ix_(self.sv, self.sv)])
         self.nburn_obc = int(burnin)
         self.binding = None
 
@@ -415,10 +421,10 @@ class OccbinTransition(_Batched):
         return Xn, flags
 
     def initial(self, draws: Draws):
-        X = self._root0 @ draws.initial(self.n)
-        root = sym_root(self.Sigma)
+        root = sym_root(self.Sigma)          # the same initial ensemble as the news transition at order 1
+        X = self.ob.P[:, self.sv] @ (self._root0 @ draws.initial(self.sv.size)) + self.ob.Q @ (root @ draws.burnin(0, self.n_exo))
         for t in range(self.nburn_obc):
-            Xn, failed = self.step(X, root @ draws.burnin(t, self.n_exo))
+            Xn, failed = self.step(X, root @ draws.burnin(1 + t, self.n_exo))
             X = _replace_failed(Xn, failed) if failed is not None and failed.any() else Xn
         return X
 
@@ -509,7 +515,8 @@ def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample
     for t in range(T):
         zu, ze = draws.period(t, n_exo, p)
         if s["orthogonal"] and "shocks" not in injected:
-            V = _basis(np.vstack([X - X.mean(axis=1, keepdims=True), Ut - Ut.mean(axis=1, keepdims=True)]))
+            A = trans.state_of(X) if hasattr(trans, "state_of") else X
+            V = _basis(np.vstack([A - A.mean(axis=1, keepdims=True), Ut - Ut.mean(axis=1, keepdims=True)]))
             zu = _orthogonalise(zu, V)
         U = np.asarray(injected["shocks"][t], float) if "shocks" in injected else rootQ @ zu
         o = np.flatnonzero(np.isfinite(Y[:, t]))

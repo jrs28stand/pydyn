@@ -12,6 +12,7 @@ from . import enkf as _en
 from . import kalman
 from . import occbin_filter as _of
 from .estimation import EstimationError, _Rejected
+from .perturbation import dr_ordering
 
 #: periods of the unconstrained pruned recursion that start the second-order component
 BURNIN2 = 200
@@ -68,7 +69,8 @@ def occbin_problem(est, theta):
         if not _stationary(ob.P):
             raise _Rejected(_NO_UNIT_ROOT, 6)
         P0 = kalman.lyapunov_symm(ob.P, ob.Q @ Q @ ob.Q.T, o["qz_criterium"], o["lyapunov_complex_threshold"])
-        trans = _en.OccbinTransition(ob, _of._sim_kwargs(est.occbin_options, "likelihood"), P0, Q, burnin=s["burnin"])
+        trans = _en.OccbinTransition(ob, _of._sim_kwargs(est.occbin_options, "likelihood"), P0, Q,
+                                     dr_ordering(est.model.lead_lag_incidence)[1], burnin=s["burnin"])
         ob_t = ob
     Y = est._observations(ob_t)
     return trans, Y, H, Q, ob_t
