@@ -58,3 +58,5 @@ is an AR(1) shock, which cannot tell pruning schemes or starting values apart. `
 (run with a copy of `nks_max.mod` with `order=<k>` named `nk_o<k>.mod`); `nks_sob.mat` the Sobol points (dimension 7).
 `dynareobc_octave.patch` gained one line in `ObtainRootConditionalCovariance.m`: Octave's complex Schur form returned
 complex vectors for the order-3 run of `nk`, and GLPK then stopped.
+
+`irf/`: the reference output for DynareOBC's IRFs and simulated moments (its own README).

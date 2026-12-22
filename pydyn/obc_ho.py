@@ -34,7 +34,7 @@ import warnings
 import numpy as np
 from scipy.optimize import linprog
 
-from .obc import NewsOBC, OBCError, m_diagnostics, solve_active_set, solve_active_set_batch, solve_news
+from .obc import cut_short, NewsOBC, OBCError, m_diagnostics, solve_active_set, solve_active_set_batch, solve_news
 from .obc_ho3 import Order3
 from .occbin import Occbin
 
@@ -376,10 +376,10 @@ class HigherOrderNews(Order3):
                 out.append(G)
             return np.vstack(out)[order]
         cols = [comb(rY)]
-        q0 = np.repeat(self.a0, N).astype(float)[order]           # comb already returns the rows in this order
+        q0 = np.repeat(self.a0, N).astype(float)[order]
         if two:
             cols.append(comb(rW))
-            q0 += comb(rc[:, :, None])[:, 0]
+            q0 += comb(rc[:, :, None])[:, 0]                          # comb already returns the rows in ``order``
         cols.append(comb(rO))
         self._q0 = q0
         if two:                                                       # fold the vec(x1 x1') block onto its distinct entries
@@ -579,7 +579,11 @@ class HigherOrderNews(Order3):
         y = solve_active_set(nb.Mo, q, self.nws)
         if y is None:
             self.stats["milp"] = self.stats.get("milp", 0) + 1
-            y, _st = solve_news(nb.Mo, q, self.nws, horizons=sorted({max(1, T // 4), max(1, T // 2), T}), n_c=self.n_c)
+            limit = nb.milp_time_limit
+            y, st = solve_news(nb.Mo, q, self.nws, horizons=sorted({max(1, T // 4), max(1, T // 2), T}), n_c=self.n_c,
+                               time_limit=limit)
+            if y is None and st == "time_limit":
+                raise OBCError(cut_short("the integer programme", limit), "not_converged")
         if y is None:
             self.stats["no_solution"] = self.stats.get("no_solution", 0) + 1
             raise OBCError("no solution within the news horizon", "no_solution")
