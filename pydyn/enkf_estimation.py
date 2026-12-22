@@ -1,0 +1,151 @@
+# This file is part of pydyn. Released under the GNU General Public License, version 3 or later; see LICENSE.
+# No warranty.
+"""The ensemble Kalman filter (:mod:`pydyn.enkf`) behind ``OccbinEstimation`` and ``NonlinearEstimation``."""
+from __future__ import annotations
+
+import warnings
+from dataclasses import dataclass
+
+import numpy as np
+
+from . import enkf as _en
+from . import kalman
+from . import occbin_filter as _of
+from .estimation import EstimationError, _Rejected
+
+#: periods of the unconstrained pruned recursion that start the second-order component
+BURNIN2 = 200
+
+
+def draws_for(est) -> _en.Draws:
+    """The fixed draws of ``est`` (kept while the settings are the same: the same for every parameter vector)."""
+    s = est.enkf_options
+    key = (s["members"], s["draws"], s["moment_matching"], s["seed"])
+    if getattr(est, "_enkf_draws_key", None) != key:
+        est._enkf_draws_key, est._enkf_draws = key, _en.Draws(dict(s))
+    est._enkf_draws.s = dict(s)
+    return est._enkf_draws
+
+
+def _stationary(F):
+    return not F.size or np.abs(np.linalg.eigvals(F)).max() < 1 - 1e-8
+
+
+_NO_UNIT_ROOT = ("the ensemble filter starts from the unconditional distribution, which does not exist with a unit root")
+
+
+# ------------------------------------------------------------------------------------------------------- OBC models
+def occbin_problem(est, theta):
+    """(transition, data in deviations (p x T), H, Sigma_e, occbin object) at ``theta``."""
+    from .obc import OBCError
+    from .obc_ho import HigherOrderNews
+    from .obc_irf import Engine
+    s = est.enkf_options
+    Q, H = est.covariances(theta)
+    ob = est.occbin_at(theta)
+    order = est.obc_order
+    if est.obc_method == "news":
+        if est.obc_selection != "occbin":
+            raise EstimationError("obc_selection other than 'occbin' is not available with obc_filter='enkf'")
+        if est.obc_formulation == "hybrid":
+            raise EstimationError("obc_formulation='hybrid' is not available with obc_filter='enkf': use 'auto', 'lcp' or 'regime'")
+        kw = dict(order=order, horizon=est.obc_horizon, params=ob.params, Sigma_e=Q, obc_formulation=est.obc_formulation)
+        kw.update(est.enkf_news_options)
+        try:
+            h = HigherOrderNews(est.model, **kw)
+            limit = est.obc_milp_time_limit
+            ob._set_milp_limit(h, 0.0 if limit is None else limit)          # as the inversion filter: fail fast
+            if not _stationary(h.ghxs):
+                raise _Rejected(_NO_UNIT_ROOT, 6)
+            trans = _en.EngineTransition(Engine(h), burnin=BURNIN2, constrained_burnin=s["burnin"])
+        except OBCError as exc:
+            raise _Rejected(f"news solver: {exc}", 320, 0.1) from None
+        ob_t = h.ob
+    else:
+        if order != 1:
+            raise EstimationError("obc_order = 2 with obc_filter='enkf' needs obc_method='news'")
+        o = est.options
+        if not _stationary(ob.P):
+            raise _Rejected(_NO_UNIT_ROOT, 6)
+        P0 = kalman.lyapunov_symm(ob.P, ob.Q @ Q @ ob.Q.T, o["qz_criterium"], o["lyapunov_complex_threshold"])
+        trans = _en.OccbinTransition(ob, _of._sim_kwargs(est.occbin_options, "likelihood"), P0, Q, burnin=s["burnin"])
+        ob_t = ob
+    Y = est._observations(ob_t)
+    return trans, Y, H, Q, ob_t
+
+
+def run(est, theta, store=False):
+    """The ensemble filter at ``theta``: an :class:`pydyn.enkf.EnKFResult` (with ``.transition`` and ``.occbin``).
+    Raises ``_Rejected`` where the likelihood is not defined."""
+    from .obc import OBCError
+    trans, Y, H, Q, ob = occbin_problem(est, theta)
+    rows = trans.obs_rows_of(est._obs_decl)
+    try:
+        if hasattr(trans, "eng"):
+            trans.eng.reset_counts()
+        res = _en.enkf_filter(trans, Y, H, Q, est.enkf_options, draws=draws_for(est),
+                              presample=int(est.options["presample"]), store=store, obs_rows=rows)
+        if hasattr(trans, "eng"):
+            trans.eng.check_drops()
+    except _en.EnKFError as exc:
+        est.last_failure = dict(period=exc.period, primary=exc.cause, advice=str(exc))
+        raise _Rejected(f"ensemble Kalman filter: {exc}", 320, 0.1) from None
+    except OBCError as exc:
+        raise _Rejected(f"news solver: {exc}", 320, 0.1) from None
+    res.transition, res.occbin, res.data = trans, ob, Y
+    return res
+
+
+@dataclass
+class EnKFSmootherResult(_of.OccbinSmootherResult):
+    """``OccbinSmootherResult`` of the ensemble smoother.  ``smoothed`` and ``shocks`` are ensemble means."""
+    smoothed_std: np.ndarray = None          # (T, n) ensemble standard deviations
+    shocks_std: np.ndarray = None            # (T, n_exo)
+    measurement_errors: np.ndarray = None    # (T, p) data - smoothed observables (NaN where missing)
+    binding_share: np.ndarray = None         # (T, n_c) share of the smoothed members' periods at the bound (filter forecast)
+    replay_gap: np.ndarray = None            # (n,) root mean square of (simulation with the smoothed shocks - smoothed)
+    filter: object = None                    # the EnKFResult
+
+
+def smoother(est, theta) -> EnKFSmootherResult:
+    """Ensemble Rauch-Tung-Striebel smoother at ``theta``.
+
+    ``piecewise`` is the simulation of the model with the mean smoothed shocks from the mean smoothed initial state.  It
+    equals ``smoothed + ys`` only where the model is linear; ``replay_gap`` measures the difference (Boehl and Strobel's
+    path adjustment, which removes it, is not implemented)."""
+    theta = np.asarray(theta, float)
+    res = run(est, theta, store=True)
+    trans, ob, Y = res.transition, res.occbin, res.data
+    Xs, Us, X0 = _en.enkf_smoother(res)
+    T = Xs.shape[0]
+    total = np.array([trans.total(Xs[t]) for t in range(T)])                  # (T, n, N)
+    smoothed, sd = total.mean(axis=2), total.std(axis=2, ddof=1)
+    shocks = Us.mean(axis=2)
+    s0 = trans.total(X0).mean(axis=1)
+    n, ne = smoothed.shape[1], shocks.shape[1]
+    updated = np.array([trans.total(res.filtered[t][:, None])[:, 0] for t in range(T)])
+    predicted = np.array([trans.total(res.predicted[t][:, None])[:, 0] for t in range(T)])
+    me = Y.T - smoothed[:, est._obs_decl]
+    piece, base = np.full((T, n), np.nan), np.full((T, n), np.nan)
+    x = X0.mean(axis=1)[:, None]
+    try:
+        for t in range(T):
+            x, failed = trans.step(x, shocks[t][:, None])
+            if failed is not None and failed.any():
+                break
+            piece[t] = ob.ys + trans.total(x)[:, 0]
+            if hasattr(trans, "eng"):
+                y1, y2 = trans._unpack(x)[:2]
+                b = np.empty(n)
+                b[trans.h.ov] = (y1 + y2)[:, 0]
+                base[t] = ob.ys + b
+    except _en.EnKFError:
+        pass
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        gap = np.sqrt(np.nanmean((piece - ob.ys - smoothed) ** 2, axis=0))
+    return EnKFSmootherResult(smoothed=smoothed, shocks=shocks, updated=updated, filtered=predicted, smoothed0=s0,
+                              regime_history=[], realtime_regime_history=[], ys=ob.ys, piecewise=piece,
+                              linear=None if np.all(np.isnan(base)) else base, smoothed_std=sd,
+                              shocks_std=Us.std(axis=2, ddof=1), measurement_errors=me, binding_share=res.binding_share,
+                              replay_gap=gap, filter=res)

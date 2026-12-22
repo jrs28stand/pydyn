@@ -12,6 +12,8 @@ or by the inversion filter (``occbin_setup(likelihood_inversion_filter)``).
 """
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 
 from . import kalman
@@ -71,7 +73,7 @@ class OccbinEstimation(Estimation):
             self._obc_method, self._obc_selection = canonical_obc(value, getattr(self, "_obc_selection", "occbin"))
         else:
             self._obc_method = value
-        if self._obc_method == "news" and getattr(self, "inversion_filter", True) is False:
+        if self._obc_method == "news" and getattr(self, "inversion_filter", True) is False and self.obc_filter != "enkf":
             raise EstimationError(_PKF_NEWS_MSG)
 
     @property
@@ -90,6 +92,8 @@ class OccbinEstimation(Estimation):
     def obc_selection(self, value):
         self._obc_selection = _check_obc_selection(value)
 
+    #: 'default' (follow occbin_setup), 'piecewise_kalman', 'inversion' or 'enkf' (set by the constructor)
+    obc_filter = "default"
     #: seconds the news solver's integer programme may use at one trial point of the inversion filter (None: its default)
     obc_milp_time_limit = None
     obc_formulation = "auto"            # 'auto' | 'lcp' | 'regime' | 'hybrid': which news formulation the inversion filter uses (see Occbin.simulate)
@@ -102,7 +106,7 @@ class OccbinEstimation(Estimation):
                     stream=getattr(self, "global_rng", None), run=self.model)
 
     def __init__(self, model, data=None, occbin=None, obc_method=None, obc_horizon=None, obc_selection=None,
-                 obc_formulation=None, obc_horizon_max=None, **options):
+                 obc_formulation=None, obc_horizon_max=None, obc_filter=None, obc_order=None, **options):
         if not getattr(model, "occbin_constraints", None):
             raise ValueError("the model has no occbin_constraints block: use pydyn.Estimation")
         native = _native_obc_options(model)          # options_.occbin.obc_* lines of the .mod file
@@ -121,8 +125,27 @@ class OccbinEstimation(Estimation):
         if hmax is not None and hmax < self._obc_horizon:
             raise ValueError(f"obc_horizon_max={hmax} is below obc_horizon={self._obc_horizon}")
         self.obc_horizon_max = hmax
+        filt = native.get("obc_filter", "default") if obc_filter is None else obc_filter
+        self.obc_filter = _op.parse_string(filt, "obc_filter", _op.FILTER_CHOICES)
+        given = {k: options.pop(k) for k in list(options) if k.startswith("obc_enkf_")}
+        if self.obc_filter != "enkf" and (given or obc_order is not None):
+            raise ValueError("obc_order and obc_enkf_* are options of obc_filter='enkf'")
+        self.obc_order = 1
+        if self.obc_filter == "enkf":
+            from . import enkf as _en
+            self.enkf_options = _en.settings(dict({k: v for k, v in native.items() if k.startswith("obc_enkf_")}, **given))
+            self.obc_order = _op.parse_order(native.get("obc_order", 1) if obc_order is None else obc_order)
+            if self.obc_order == 3:
+                raise NotImplementedError("obc_order=3 is not available with obc_filter='enkf'")
+            #: further arguments of pydyn.obc_ho.HigherOrderNews used by the ensemble filter
+            self.enkf_news_options = {}
+            if native.get("obc_cubature", False):
+                self.enkf_news_options["cubature"] = True
+            for key, name in (("obc_linearisation", "linearisation"), ("obc_pruning", "pruning")):
+                if key in native:
+                    self.enkf_news_options[name] = native[key]
         # the inversion filter is the order-1 news solver: order 2 and cubature are options of the simulation (Occbin.simulate)
-        if (native.get("obc_order", 1) != 1 or native.get("obc_cubature", False)
+        elif (native.get("obc_order", 1) != 1 or native.get("obc_cubature", False)
                 or native.get("obc_linearisation", "steady_state") != "steady_state" or native.get("obc_pruning", "dynare") != "dynare"):
             raise ValueError("options_.occbin.obc_order = 2 / obc_cubature = true / obc_linearisation / obc_pruning are simulation options (Occbin.simulate, occbin_solver): "
                              "the inversion filter of OccbinEstimation is the order-1 news solver; remove them from a file that estimates")
@@ -137,6 +160,10 @@ class OccbinEstimation(Estimation):
         if o["kalman_algo"] in (2, 4) and not self._ivf_requested(occbin):
             raise EstimationError("the piecewise Kalman filter is incompatible with univariate filters "
                                   "(kalman_algo = 2, 4)")
+        if self.obc_filter in ("inversion", "piecewise_kalman", "enkf"):
+            occbin = {k: v for k, v in dict(occbin or {}).items()
+                      if k not in ("likelihood_inversion_filter", "likelihood.inversion_filter")}
+            occbin["likelihood_inversion_filter"] = self.obc_filter == "inversion"
         self.occbin_options = _of.occbin_options(model, occbin, "OccbinEstimation")
         ob = self.occbin_options
         for k in ("filter.particle.status", "filter.init_periods_using_particles"):
@@ -158,8 +185,17 @@ class OccbinEstimation(Estimation):
                 raise EstimationError("The IVF requires exactly as many shocks as observables.")
             self.ivf_mapping = np.asarray(mapping, int)
         self.last_filter = "inversion filter" if self.inversion_filter else "piecewise Kalman filter"
+        if self.obc_filter == "enkf":
+            self.last_filter = "ensemble Kalman filter"
+            if o["lik_init"] != 1:
+                raise NotImplementedError("obc_filter='enkf' starts from the unconditional distribution (lik_init = 1)")
+            if self._groups["i"]:
+                raise NotImplementedError("estimated initial states are not available with obc_filter='enkf'")
+            if self._obc_method == "occbin":
+                warnings.warn("obc_filter='enkf' with obc_method='occbin' solves every member separately with OccBin's solver: "
+                              "set obc_method='news' (much faster)", UserWarning, stacklevel=2)
         self.last_result = None
-        if self._obc_method == "news" and not self.inversion_filter:
+        if self._obc_method == "news" and not self.inversion_filter and self.obc_filter != "enkf":
             raise EstimationError(_PKF_NEWS_MSG)
 
     @staticmethod
@@ -215,7 +251,7 @@ class OccbinEstimation(Estimation):
 
     def uses_piecewise_kalman_filter(self):
         """OccBin's piecewise Kalman filter is the likelihood (``options_.occbin.likelihood.status`` without the inversion filter)."""
-        return not self.inversion_filter
+        return not self.inversion_filter and self.obc_filter != "enkf"
 
     def uses_inversion_filter(self):
         return bool(self.inversion_filter)
@@ -231,7 +267,7 @@ class OccbinEstimation(Estimation):
         bound of the likelihood falls below it (the value is then that upper bound, below the threshold).  ``unconditional``: the
         likelihood without the estimated initial states (``lik_init = 1``, draw_init_state_from_smoother.m's check)."""
         theta = np.asarray(theta, float)
-        if self.inversion_filter:
+        if self.inversion_filter or self.obc_filter == "enkf":
             return super().rejection_log_posterior(theta, threshold, bounds=bounds, unconditional=unconditional)
         lnprior = self.log_prior(theta)
         self._base_value, self._unconditional = float(threshold - lnprior), bool(unconditional)
@@ -290,6 +326,9 @@ class OccbinEstimation(Estimation):
         Q, Hm = self.covariances(theta)
         if self._groups["cx"] and not _ispd(Q[np.ix_(self._Q_check, self._Q_check)]):
             raise _Rejected("covariance matrix of the structural shocks is not positive definite (info 43)", 43)
+        if self.obc_filter == "enkf" and not self.inversion_filter:
+            from . import enkf_estimation
+            return enkf_estimation.run(self, theta)
         if self.inversion_filter:
             ob = self.occbin_at(theta)
             solver = self._news_solver(ob)
@@ -371,7 +410,7 @@ class OccbinEstimation(Estimation):
         return res.LIK
 
 
-ESTIMATION_NATIVE = _op.ESTIMATION_FIELDS + ("obc_order", "obc_cubature", "obc_linearisation", "obc_pruning")
+ESTIMATION_NATIVE = _op.ESTIMATION_FIELDS + _op.ENKF_FIELDS + ("obc_order", "obc_cubature", "obc_linearisation", "obc_pruning")
 _PKF_NEWS_MSG = ("obc_method='news' is implemented for the inversion filter only (occbin_setup(likelihood_inversion_filter)); "
                  "the piecewise Kalman filter needs OccBin's regime matrices. Use obc_method='occbin' or the inversion filter.")
 
@@ -421,6 +460,9 @@ def _occbin_smoother_method(self, theta, inversion_filter=None, _no_init_states=
     theta = np.asarray(theta, float)
     o = self.options
     ivf = self.occbin_options["smoother.inversion_filter"] if inversion_filter is None else inversion_filter
+    if self.obc_filter == "enkf" and not inversion_filter:
+        from . import enkf_estimation
+        return enkf_estimation.smoother(self, theta)
     Q, Hm = self.covariances(theta)
     ob = self.occbin_at(theta)
     if ivf:

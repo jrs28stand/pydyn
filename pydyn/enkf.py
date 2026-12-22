@@ -1,0 +1,675 @@
+# This file is part of pydyn. Released under the GNU General Public License, version 3 or later; see LICENSE.
+# No warranty.
+#
+# The filter follows the transposed ensemble Kalman filter of G. Boehl and F. Strobel, "Estimation of DSGE models with the
+# effective lower bound" (JEDC 2023), as implemented in their package econsieve (tenkf.py): a Gaussian likelihood of each
+# forecast ensemble, an update of the members, and an ensemble Rauch-Tung-Striebel smoother.  econsieve is under the MIT
+# licence:
+#
+#     Copyright (c) Gregor Boehl
+#     Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+#     documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+#     rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
+#     persons to whom the Software is furnished to do so, subject to the following conditions: The above copyright notice
+#     and this permission notice shall be included in all copies or substantial portions of the Software.
+#     THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.
+#
+# The code here is written anew (batched transition, missing data, square-root update, failure handling); see
+# docs/OBC_ENKF.md for what differs.
+"""Ensemble Kalman filter and smoother for state-space models that can only be simulated.
+
+A *transition* advances N members side by side:
+
+``dim``                  number of carried state rows
+``obs_rows``             rows of the carried state that are observed (deviations)
+``initial(draws)``       (dim, N): the ensemble before the first period
+``step(X, U)``           (X_new (dim, N), failed (N,) bool); ``U`` (n_exo, N) are the shocks
+
+:func:`enkf_filter` runs the filter on it, :func:`enkf_smoother` the backward pass, :func:`particle_filter` a bootstrap
+particle filter on the same transition (the reference used in the checks and as a diagnostic).
+"""
+from __future__ import annotations
+
+import warnings
+from dataclasses import dataclass, field
+
+import numpy as np
+from scipy.special import gammaln, ndtri
+from scipy.stats import qmc
+
+from . import obc_options as _op
+from .obc import OBCError
+
+UPDATES = ("perturbed", "sqrt")
+DRAWS = ("lhs", "sobol", "random")
+
+#: name -> default of the filter's options (``obc_enkf_<name>`` for OBC models, ``enkf_<name>`` for smooth ones)
+DEFAULTS = dict(members=400, update="sqrt", draws="lhs", moment_matching=True, orthogonal=True, seed=0, unbiased=False,
+                rotation=False, burnin=0, max_failures=0.01)
+
+
+class EnKFError(Exception):
+    """The filter is not defined at this point (singular forecast covariance, too many failed members, ...)."""
+
+    def __init__(self, message, cause, period=None):
+        super().__init__(message)
+        self.cause, self.period = cause, period
+
+
+def settings(given: dict, prefix: str = "obc_enkf_") -> dict:
+    """Validated options from ``{prefix + name: value}``; unknown names and values are errors."""
+    out = dict(DEFAULTS)
+    for key, v in given.items():
+        name = key[len(prefix):] if key.startswith(prefix) else key
+        if name not in DEFAULTS:
+            raise ValueError(f"unknown ensemble Kalman filter option {key!r}: use " + ", ".join(prefix + k for k in DEFAULTS))
+        if name == "members":
+            out[name] = _op.parse_int(v, key, 2)
+        elif name == "update":
+            out[name] = _op.parse_string(v, key, UPDATES)
+        elif name == "draws":
+            out[name] = _op.parse_string(v, key, DRAWS)
+        elif name in ("seed", "burnin"):
+            out[name] = _op.parse_int(v, key, 0)
+        elif name == "max_failures":
+            out[name] = _op.parse_float(v, key, 0.0, 1.0, open_hi=True)
+        else:
+            out[name] = _op.parse_flag(v, key)
+    return out
+
+
+# ------------------------------------------------------------------------------------------------------ draws
+def sym_root(S):
+    """Symmetric square root of a positive semi-definite matrix (unique, so continuous in the parameters)."""
+    S = np.asarray(S, float)
+    d = np.diag(S)
+    if not S.size or np.count_nonzero(S - np.diag(d)) == 0:
+        return np.diag(np.sqrt(np.maximum(d, 0.0)))
+    w, V = np.linalg.eigh((S + S.T) / 2)
+    return (V * np.sqrt(np.maximum(w, 0.0))) @ V.T
+
+
+def _basis(A, tol=1e-12):
+    """Orthonormal basis (r, N) of the row space of the centred ensemble rows ``A`` (d, N); rows without spread ignored."""
+    sd = np.sqrt((A * A).sum(axis=1))
+    keep = sd > 1e-12 * max(1.0, float(sd.max(initial=0.0)))
+    if not keep.any():
+        return np.zeros((0, A.shape[1]))
+    B = A[keep] / sd[keep, None]
+    w, V = np.linalg.eigh(B @ B.T)
+    r = w > tol * w[-1]
+    return (V[:, r] / np.sqrt(w[r])).T @ B
+
+
+def _orthogonalise(Z, V):
+    """The draws ``Z`` (k, N) made exactly orthogonal to the rows of ``V`` (orthonormal, orthogonal to the constant) and to
+    the constant, with sample covariance I: the draws then have, in the sample, exactly the zero correlation with the
+    ensemble that they have in the model."""
+    k, N = Z.shape
+    if not k or N <= k + V.shape[0] + 1:
+        return Z
+    Z = Z - Z.mean(axis=1, keepdims=True)
+    for _ in range(2):
+        Z = Z - (Z @ V.T) @ V
+    w, E = np.linalg.eigh(Z @ Z.T / (N - 1))
+    if w[0] <= 1e-10 * w[-1]:
+        return Z
+    return (E / np.sqrt(w)) @ E.T @ Z
+
+
+def _normals(dim, N, kind, key, match):
+    """(dim, N) standard normals of the stream ``key`` (a tuple of non-negative integers)."""
+    if dim == 0:
+        return np.zeros((0, N))
+    rng = np.random.default_rng(np.random.SeedSequence(list(key)))
+    if kind == "random":
+        Z = rng.standard_normal((dim, N))
+    else:
+        eng = qmc.LatinHypercube(dim, rng=rng) if kind == "lhs" else qmc.Sobol(dim, scramble=True, rng=rng)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")              # Sobol: N not a power of two
+            u = eng.random(N)
+        if kind == "sobol":                              # a member must not keep its place in the sequence over periods
+            u = u[rng.permutation(N)]
+        Z = ndtri(np.clip(u, 1e-12, 1 - 1e-12)).T
+    if match and N > dim + 1:                            # sample mean 0, sample covariance I, exactly
+        Z = Z - Z.mean(axis=1, keepdims=True)
+        w, V = np.linalg.eigh(Z @ Z.T / (N - 1))
+        Z = (V / np.sqrt(w)) @ V.T @ Z
+    return Z
+
+
+class Draws:
+    """The fixed standard normals of one filter set-up: they depend on the settings and dimensions only, never on the
+    parameters, and the draws of period t do not depend on the sample length."""
+
+    def __init__(self, s: dict):
+        self.s = s
+        self.N = s["members"]
+        self._cache = {}
+
+    def get(self, stream, t, dim):
+        key = (stream, t, dim)
+        Z = self._cache.get(key)
+        if Z is None:
+            Z = self._cache[key] = _normals(dim, self.N, self.s["draws"], (self.s["seed"], stream, t, dim),
+                                            self.s["moment_matching"])
+        return Z
+
+    def initial(self, dim):
+        return self.get(0, 0, dim)
+
+    def period(self, t, n_exo, n_obs):
+        """Shock and observation-perturbation draws of period t, drawn jointly (so they are independent)."""
+        Z = self.get(1, t, n_exo + n_obs)
+        return Z[:n_exo], Z[n_exo:]
+
+    def burnin(self, t, n_exo):
+        return self.get(2, t, n_exo)
+
+    def rotation(self):
+        """A fixed N x N orthogonal matrix that keeps the vector of ones (so it preserves mean and covariance)."""
+        Om = self._cache.get("rotation")
+        if Om is None:
+            N = self.N
+            rng = np.random.default_rng(np.random.SeedSequence([self.s["seed"], 3, N]))
+            B = np.linalg.qr(np.column_stack([np.ones(N), rng.standard_normal((N, N - 1))]))[0][:, 1:]
+            R, T = np.linalg.qr(rng.standard_normal((N - 1, N - 1)))
+            R = R * np.sign(np.diag(T))
+            Om = self._cache["rotation"] = B @ R @ B.T + np.full((N, N), 1.0 / N)
+        return Om
+
+
+# ------------------------------------------------------------------------------------------------------ transitions
+class LinearTransition:
+    """``y_t = T y_{t-1} + R u_t`` (deviations).  Initial ensemble N(0, P0)."""
+
+    def __init__(self, T, R, P0, obs_rows):
+        self.T, self.R, self.obs_rows = np.asarray(T, float), np.asarray(R, float), np.asarray(obs_rows, int)
+        self.dim, self.n_exo = self.T.shape[0], self.R.shape[1]
+        self._root0 = sym_root(P0)
+
+    def initial(self, draws: Draws):
+        return self._root0 @ draws.initial(self.dim)
+
+    def step(self, X, U):
+        return self.T @ X + self.R @ U, None
+
+
+class SecondOrderTransition:
+    """The pruned second-order rule of a model without constraints.  Carried rows: ``y1``, ``y2`` (DR order of ``dr``)
+    and ``total = y1 + y2`` in declaration order, all deviations from the deterministic steady state."""
+
+    def __init__(self, ghx, ghu, ghxx, ghxu, ghuu, ghs2, state_rows, order_var, Sigma_e, obs_decl, P0_states, burnin=200):
+        self.ghx, self.ghu, self.ist = ghx, ghu, np.asarray(state_rows, int)
+        self.ghxx, self.ghxu, self.ghuu, self.ghs2 = ghxx, ghxu, ghuu, np.asarray(ghs2, float).ravel()
+        self.ov = np.asarray(order_var, int)
+        self.n, self.n_exo = ghx.shape[0], ghu.shape[1]
+        self.dim = 3 * self.n
+        self.obs_rows = 2 * self.n + np.asarray(obs_decl, int)
+        self.Sigma = np.asarray(Sigma_e, float)
+        self.P0s, self.nburn = P0_states, int(burnin)
+        ns = len(self.ist)
+        self._iu, self._ju = np.triu_indices(ns)
+        A = ghxx.reshape(self.n, ns, ns)
+        F = A[:, self._iu, self._ju] + A[:, self._ju, self._iu]
+        F[:, self._iu == self._ju] *= 0.5
+        self._ghxx = F
+
+    def _step(self, x1, x2, U):
+        R = U.shape[1]
+        quad = self._ghxx @ (x1[self._iu] * x1[self._ju])
+        quad += self.ghuu @ (U[:, None, :] * U[None, :, :]).reshape(self.n_exo * self.n_exo, R)
+        quad += 2 * self.ghxu @ (x1[:, None, :] * U[None, :, :]).reshape(x1.shape[0] * self.n_exo, R)
+        y2 = self.ghx @ x2 + 0.5 * (quad + self.ghs2[:, None])
+        y1 = self.ghx @ x1 + self.ghu @ U
+        return y1, y2
+
+    def initial_components(self, draws: Draws):
+        """(y1, y2) from the unconditional distribution of the pruned system: the first-order states from the Lyapunov
+        equation, the mean second-order states, then ``burnin`` periods of the pruned recursion."""
+        N, ns = draws.N, len(self.ist)
+        x1 = sym_root(self.P0s) @ draws.initial(ns)
+        V = self.P0s.ravel()
+        A = self.ghxx.reshape(self.n, ns * ns)
+        c2 = 0.5 * (A @ V + self.ghuu @ self.Sigma.ravel() + self.ghs2)
+        m2s = np.linalg.solve(np.eye(ns) - self.ghx[self.ist], c2[self.ist]) if ns else np.zeros(0)
+        x2 = np.repeat(m2s[:, None], N, axis=1)
+        root = sym_root(self.Sigma)
+        y1 = y2 = None
+        for t in range(max(self.nburn, 1)):
+            y1, y2 = self._step(x1, x2, root @ draws.burnin(t, self.n_exo))
+            x1, x2 = y1[self.ist], y2[self.ist]
+        return y1, y2
+
+    def _stack(self, y1, y2):
+        total = np.empty_like(y1)
+        total[self.ov] = y1 + y2
+        return np.vstack([y1, y2, total])
+
+    def initial(self, draws: Draws):
+        return self._stack(*self.initial_components(draws))
+
+    def step(self, X, U):
+        n = self.n
+        y1, y2 = self._step(X[:n][self.ist], X[n:2 * n][self.ist], U)
+        return self._stack(y1, y2), None
+
+    def total(self, X):
+        return X[2 * self.n:]
+
+
+class _Batched:
+    """Common to the OBC transitions: a batch that fails is split until the failing members are found."""
+
+    last_error = ""
+
+    def _advance(self, X, U):                             # (X_new, binding (N, n_c))
+        raise NotImplementedError
+
+    def step(self, X, U):
+        N = U.shape[1]
+        try:
+            Xn, flags = self._advance(X, U)
+            self.binding = flags
+            return Xn, None
+        except (OBCError, np.linalg.LinAlgError) as exc:
+            self.last_error = str(exc)
+        Xn, flags, failed = np.zeros((self.dim, N)), np.zeros((N, self.n_c), bool), np.zeros(N, bool)
+        budget = self.max_failed
+        todo = [np.arange(N)]
+        nfail = 0
+        while todo:
+            ix = todo.pop()
+            try:
+                Xn[:, ix], flags[ix] = self._advance(X[:, ix], U[:, ix])
+                continue
+            except (OBCError, np.linalg.LinAlgError) as exc:
+                self.last_error = str(exc)
+            if ix.size == 1:
+                failed[ix] = True
+                nfail += 1
+                if nfail > budget:                        # the point is rejected anyway: stop solving
+                    for rest in todo:
+                        failed[rest] = True
+                    break
+            else:
+                todo += [ix[ix.size // 2:], ix[:ix.size // 2]]
+        self.binding = flags
+        return Xn, failed
+
+
+class EngineTransition(_Batched):
+    """The news-shock method (``obc_method='news'``), orders 1 and 2, through :class:`pydyn.obc_irf.Engine`.
+
+    Carried rows: ``y1`` (DR order), ``y2`` (order 2 only, DR order), ``o`` (effect of past news shocks) and ``total``
+    (both declaration order), deviations from the deterministic steady state."""
+
+    def __init__(self, engine, P0_states=None, burnin=200, constrained_burnin=0):
+        self.eng, h = engine, engine.h
+        self.h, self.n, self.order, self.n_c, self.n_exo = h, h.n, h.order, engine.n_c, engine.nx
+        self.blocks = 4 if h.order == 2 else 3
+        self.dim = self.blocks * self.n
+        self.max_failed = np.inf
+        ns = len(h.ist)
+        if P0_states is None:
+            from scipy.linalg import solve_discrete_lyapunov
+            P0_states = solve_discrete_lyapunov(h.ghxs, h.SigS) if ns else np.zeros((0, 0))
+        self.P0s = (P0_states + P0_states.T) / 2
+        self.nburn, self.nburn_obc = int(burnin), int(constrained_burnin)
+        self.binding = None
+
+    def obs_rows_of(self, obs_decl):
+        return (self.blocks - 1) * self.n + np.asarray(obs_decl, int)
+
+    def total(self, X):
+        return X[(self.blocks - 1) * self.n:]
+
+    def _unpack(self, X):
+        n = self.n
+        y1 = X[:n]
+        y2 = X[n:2 * n] if self.order == 2 else np.zeros_like(y1)
+        return y1, y2, X[-2 * n:-n], X[-n:]
+
+    def _pack(self, state):
+        y1, y2, o, prev = state
+        return np.vstack([y1, y2, o, prev] if self.order == 2 else [y1, o, prev])
+
+    def _advance(self, X, U):
+        state, _tot, _base, flags = self.eng.step(self._unpack(X), U)
+        return self._pack(state), flags
+
+    def initial(self, draws: Draws):
+        h, n, N = self.h, self.n, draws.N
+        ns = len(h.ist)
+        root = sym_root(h.Sigma)
+        if h.order == 1:
+            # first-order states from their unconditional distribution, one unconstrained period for the rest
+            x1 = sym_root(self.P0s) @ draws.initial(ns)
+            y1 = h.ghx @ x1 + h.ghu @ (root @ draws.burnin(0, self.n_exo))
+            y2 = np.zeros((n, N))
+        else:
+            tr = SecondOrderTransition(h.ghx, h.ghu, h.ghxx, h.ghxu, h.ghuu, h.ghs2, h.ist, h.ov, h.Sigma, [], self.P0s,
+                                       self.nburn)
+            y1, y2 = tr.initial_components(draws)
+        total = np.empty((n, N))
+        total[h.ov] = y1 + y2
+        X = self._pack((y1, y2, np.zeros((n, N)), total))
+        for t in range(self.nburn_obc):
+            Xn, failed = self.step(X, root @ draws.burnin(self.nburn + 1 + t, self.n_exo))
+            if failed is not None and failed.any():
+                Xn = _replace_failed(Xn, failed)
+            X = Xn
+        return X
+
+
+class OccbinTransition(_Batched):
+    """OccBin's own solver (``obc_method='occbin'``, order 1), one member at a time.  Carried rows: ``total``
+    (declaration order, deviations)."""
+
+    def __init__(self, ob, sim: dict, P0, Sigma_e, burnin=0):
+        from .occbin_filter import _Solver
+        self.ob, self.sim = ob, sim
+        self.solver = _Solver(ob)
+        self.n = self.dim = ob.n
+        self.n_exo, self.n_c, self.order = ob.n_exo, ob.k, 1
+        self.max_failed = np.inf
+        self.Sigma = np.asarray(Sigma_e, float)
+        self._root0 = sym_root(P0)
+        self.nburn_obc = int(burnin)
+        self.binding = None
+
+    def obs_rows_of(self, obs_decl):
+        return np.asarray(obs_decl, int)
+
+    def total(self, X):
+        return X
+
+    def _advance(self, X, U):
+        N = U.shape[1]
+        Xn, flags = np.empty((self.n, N)), np.zeros((N, self.n_c), bool)
+        for i in range(N):
+            code, res = self.solver.solve(U[:, i], X[:, i], self.sim)
+            if code:
+                raise OBCError(f"OccBin solver: error {code}", "no_solution")
+            Xn[:, i] = res.piecewise[0] - self.ob.ys
+            flags[i] = [bool(res.regimes[0][c][0][0]) for c in range(self.n_c)]
+        return Xn, flags
+
+    def initial(self, draws: Draws):
+        X = self._root0 @ draws.initial(self.n)
+        root = sym_root(self.Sigma)
+        for t in range(self.nburn_obc):
+            Xn, failed = self.step(X, root @ draws.burnin(t, self.n_exo))
+            X = _replace_failed(Xn, failed) if failed is not None and failed.any() else Xn
+        return X
+
+
+def _replace_failed(X, failed):
+    ok = np.flatnonzero(~failed)
+    if not ok.size:
+        raise EnKFError("no member of the ensemble has a solution", "solve_failure")
+    bad = np.flatnonzero(failed)
+    X[:, bad] = X[:, ok[np.arange(bad.size) % ok.size]]
+    return X
+
+
+# ------------------------------------------------------------------------------------------------------ filter
+@dataclass
+class EnKFResult:
+    LIK: float                              # minus the log likelihood after the presample
+    lik: np.ndarray                         # minus the log density of each period (0 where nothing is observed)
+    predicted: np.ndarray                   # (T, dim) forecast means of the carried state
+    filtered: np.ndarray                    # (T, dim) means after the update
+    failed_members: int = 0                 # members whose solve failed, summed over periods
+    failed_periods: list = field(default_factory=list)          # [(period, members)]
+    min_eig: float = np.inf                 # smallest eigenvalue of the correlation matrix of the innovation covariance
+    near_singular: list = field(default_factory=list)           # periods with that eigenvalue below 1e-8
+    max_mahalanobis: float = 0.0            # largest v' S^-1 v / number observed
+    binding_share: np.ndarray = None        # (T, n_c) share of members at the bound (forecast)
+    last_error: str = ""
+    store: dict = None                      # ensembles for the smoother
+
+    @property
+    def log_likelihood(self):
+        return -self.LIK
+
+
+_LOG2PI = float(np.log(2 * np.pi))
+
+
+def _log_c(k, v):
+    return -0.5 * k * v * np.log(2.0) - 0.25 * k * (k - 1) * np.log(np.pi) - gammaln(0.5 * (v - np.arange(k))).sum()
+
+
+def _unbiased_logpdf(v, W, N):
+    """Ghurye and Olkin (1969) unbiased estimator of N(y; mu, Sigma) from N draws: ``v = y - mean``, ``W`` the centred
+    draws (p, N).  None if the estimate is zero (or N is too small)."""
+    p = v.size
+    if N <= p + 3:
+        return None
+    M = W @ W.T
+    s1, ld1 = np.linalg.slogdet(M)
+    s2, ld2 = np.linalg.slogdet(M - np.outer(v, v) / (1 - 1.0 / N))
+    try:
+        np.linalg.cholesky(M - np.outer(v, v) / (1 - 1.0 / N))
+    except np.linalg.LinAlgError:
+        return None
+    if s1 <= 0 or s2 <= 0:
+        return None
+    return float(-0.5 * p * _LOG2PI + _log_c(p, N - 2) - _log_c(p, N - 1) - 0.5 * p * np.log1p(-1.0 / N)
+                 - 0.5 * (N - p - 2) * ld1 + 0.5 * (N - p - 3) * ld2)
+
+
+def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample=0, store=False, injected=None,
+                obs_rows=None, singular_tol=1e-13):
+    """The ensemble Kalman filter.
+
+    ``Y`` (p, T): data in deviations, NaN = missing.  ``H`` (p, p): measurement-error covariance (may be zero).
+    ``s``: :func:`settings`.  ``presample``: periods left out of the likelihood.  ``injected``: dict ``initial``
+    (dim, N), ``shocks`` (T, n_exo, N), ``perturbations`` (T, p, N), used instead of the filter's own draws (tests)."""
+    Y = np.atleast_2d(np.asarray(Y, float))
+    p, T = Y.shape
+    H = np.asarray(H, float)
+    draws = draws or Draws(s)
+    injected = injected or {}
+    rows = np.asarray(trans.obs_rows if obs_rows is None else obs_rows, int)
+    rootQ, rootH = sym_root(Sigma_e), sym_root(H)
+    n_exo = rootQ.shape[0]
+    X = np.array(injected["initial"], float) if "initial" in injected else trans.initial(draws)
+    N = X.shape[1]
+    max_failed = int(np.floor(s["max_failures"] * N + 1e-9))
+    if hasattr(trans, "max_failed"):
+        trans.max_failed = max_failed
+    dim = X.shape[0]
+    lik = np.zeros(T)
+    res = EnKFResult(0.0, lik, np.empty((T, dim)), np.empty((T, dim)))
+    share = np.zeros((T, getattr(trans, "n_c", 0)))
+    st = dict(initial=X.copy(), prior=np.empty((T, dim, N)), post=np.empty((T, dim, N)),
+              shocks_prior=np.empty((T, n_exo, N)), shocks=np.empty((T, n_exo, N))) if store else None
+    Ut = np.zeros((n_exo, N))                          # last period's shocks (updated), for the orthogonal draws
+    for t in range(T):
+        zu, ze = draws.period(t, n_exo, p)
+        if s["orthogonal"] and "shocks" not in injected:
+            V = _basis(np.vstack([X - X.mean(axis=1, keepdims=True), Ut - Ut.mean(axis=1, keepdims=True)]))
+            zu = _orthogonalise(zu, V)
+        U = np.asarray(injected["shocks"][t], float) if "shocks" in injected else rootQ @ zu
+        X, failed = trans.step(X, U)
+        if failed is not None and failed.any():
+            nf = int(failed.sum())
+            if nf > max_failed:
+                raise EnKFError(f"period {t + 1}: the solver failed for more than {max_failed} of {N} members "
+                                f"(obc_enkf_max_failures = {s['max_failures']:g}); last error: {trans.last_error}",
+                                "solve_failure", t + 1)
+            res.failed_members += nf
+            res.failed_periods.append((t + 1, nf))
+            res.last_error = trans.last_error
+            X = _replace_failed(X, failed)
+        if share.shape[1]:
+            share[t] = trans.binding.mean(axis=0)
+        mean = X.mean(axis=1)
+        if not np.all(np.isfinite(mean)):
+            raise EnKFError(f"period {t + 1}: the ensemble is not finite (explosive simulation)", "not_finite", t + 1)
+        res.predicted[t] = mean
+        if store:
+            st["prior"][t] = X
+            st["shocks_prior"][t] = U
+        o = np.flatnonzero(np.isfinite(Y[:, t]))
+        if "perturbations" in injected:
+            E = np.asarray(injected["perturbations"][t], float)
+        else:
+            if s["orthogonal"] and np.any(H) and (s["update"] == "perturbed" or s["unbiased"]):
+                ze = _orthogonalise(ze, _basis(np.vstack([X - mean[:, None], U - U.mean(axis=1, keepdims=True)])))
+            E = rootH @ ze
+        Ut = U
+        if o.size:
+            Yf = X[rows[o]]
+            ym = mean[rows[o]]
+            Z = Yf - ym[:, None]
+            Ho = H[np.ix_(o, o)]
+            S = Z @ Z.T / (N - 1) + Ho
+            v = Y[o, t] - ym
+            d = np.sqrt(np.diag(S))
+            scale_y = np.maximum(np.abs(ym), 1.0)
+            if np.any(d <= 1e-13 * scale_y):
+                raise EnKFError(f"period {t + 1}: the forecast ensemble of observable {int(o[np.argmin(d / scale_y)]) + 1} has no "
+                                "spread and no measurement error (a variable pinned at its bound, or no shock moves it): add "
+                                "measurement error", "singular", t + 1)
+            w, V = np.linalg.eigh(S / np.outer(d, d))
+            res.min_eig = min(res.min_eig, float(w[0]))
+            if w[0] < 1e-8:
+                res.near_singular.append(t + 1)
+            if w[0] < singular_tol:
+                raise EnKFError(f"period {t + 1}: the forecast covariance of the observables is singular (smallest eigenvalue "
+                                f"of the correlation matrix {w[0]:.1e}): more observables than sources of variation; add "
+                                "measurement error", "singular", t + 1)
+            Li = (V / np.sqrt(w)).T / d                       # Li' Li = S^-1
+            a = Li @ v
+            maha = float(a @ a)
+            res.max_mahalanobis = max(res.max_mahalanobis, maha / o.size)
+            logdet = float(np.log(w).sum() + 2 * np.log(d).sum())
+            lp = -0.5 * (o.size * _LOG2PI + logdet + maha)
+            if s["unbiased"]:
+                W = Z
+                if np.any(Ho):
+                    W = Z + E[o]
+                    W = W - W.mean(axis=1, keepdims=True)
+                lp = _unbiased_logpdf(v, W, N)
+                if lp is None:
+                    raise EnKFError(f"period {t + 1}: the unbiased density estimate is zero (the observation is outside the "
+                                    "ensemble's range): use obc_enkf_unbiased = false or more members", "unbiased_zero", t + 1)
+            lik[t] = -lp
+            # ---- update: every carried row (and the shocks, for the smoother) by the same linear map
+            G = X - mean[:, None]
+            Gu = U - U.mean(axis=1, keepdims=True)
+            ZL = Li @ Z                                        # whitened observation anomalies (q, N)
+            if s["update"] == "perturbed":
+                innov = Li @ (Y[o, t][:, None] - Yf - E[o])                          # (q, N)
+                X = X + (G @ ZL.T) @ innov / (N - 1)
+                Ut = U + (Gu @ ZL.T) @ innov / (N - 1)
+            else:
+                b = ZL.T @ a / (N - 1)                        # (N,) mean shift in member space
+                _u, sv, Vt = np.linalg.svd(ZL / np.sqrt(N - 1), full_matrices=False)
+                c = np.sqrt(np.maximum(1.0 - sv * sv, 0.0)) - 1.0
+                c[1.0 - sv * sv < 1e-12] = -1.0               # exactly observed direction: no spread left
+                G2 = G + ((G @ Vt.T) * c) @ Vt
+                X = (mean + G @ b)[:, None] + G2
+                Ut = (U.mean(axis=1) + Gu @ b)[:, None] + Gu + ((Gu @ Vt.T) * c) @ Vt
+        if s["rotation"]:
+            Om = draws.rotation()
+            m = X.mean(axis=1)
+            X = m[:, None] + (X - m[:, None]) @ Om
+            mu = Ut.mean(axis=1)
+            Ut = mu[:, None] + (Ut - mu[:, None]) @ Om
+        res.filtered[t] = X.mean(axis=1)
+        if store:
+            st["post"][t] = X
+            st["shocks"][t] = Ut
+    res.LIK = float(lik[presample:].sum())
+    if not np.isfinite(res.LIK):
+        raise EnKFError("the likelihood is NaN or Inf", "not_finite")
+    res.binding_share = share if share.shape[1] else None
+    res.store = st
+    return res
+
+
+def enkf_smoother(res: EnKFResult, rcond=1e-9):
+    """Ensemble Rauch-Tung-Striebel pass on the stored ensembles of :func:`enkf_filter` (``store=True``): smoothed
+    carried states (T, dim, N), smoothed shocks (T, n_exo, N) and the smoothed period-0 ensemble (dim, N).  The shocks of
+    period t are carried with the period-t state, so they are smoothed by the same regression."""
+    st = res.store
+    if st is None:
+        raise ValueError("enkf_smoother needs enkf_filter(store=True)")
+    post, prior, shocks = st["post"], st["prior"], st["shocks"]
+    T, dim, N = post.shape
+    Xs, Us = post.copy(), shocks.copy()
+    X0 = st["initial"].copy()
+    for t in range(T - 2, -2, -1):
+        Af = prior[t + 1] - prior[t + 1].mean(axis=1, keepdims=True)
+        D = (Xs[t + 1] if t + 1 < T else post[t + 1]) - prior[t + 1]
+        sd = np.sqrt((Af * Af).mean(axis=1))
+        keep = sd > 1e-12 * max(1.0, float(sd.max()))
+        U_, sv, Vt = np.linalg.svd(Af[keep] / sd[keep, None], full_matrices=False)
+        r = sv > rcond * sv[0] if sv.size else sv > 0
+        W = (U_[:, r].T @ (D[keep] / sd[keep, None])) / sv[r, None]          # Af^+ D = Vt[r]' W
+        base = post[t] if t >= 0 else st["initial"]
+        A = base - base.mean(axis=1, keepdims=True)
+        if t >= 0:
+            Xs[t] = base + (A @ Vt[r].T) @ W
+            Us[t] = shocks[t] + ((shocks[t] - shocks[t].mean(axis=1, keepdims=True)) @ Vt[r].T) @ W
+        else:
+            X0 = base + (A @ Vt[r].T) @ W
+    return Xs, Us, X0
+
+
+# ------------------------------------------------------------------------------------------------ particle filter
+def particle_filter(trans, Y, H, Sigma_e, particles=20000, seed=0, presample=0, chunk=5000, obs_rows=None,
+                    initial_settings=None):
+    """Bootstrap particle filter (systematic resampling) on the same transition: the reference of the checks and a
+    diagnostic for the ensemble filter.  Needs measurement error on every observed series.  Returns (log likelihood,
+    filtered means (T, dim), smallest effective sample size)."""
+    Y = np.atleast_2d(np.asarray(Y, float))
+    p, T = Y.shape
+    H = np.asarray(H, float)
+    rows = np.asarray(trans.obs_rows if obs_rows is None else obs_rows, int)
+    rng = np.random.default_rng(seed)
+    rootQ = sym_root(Sigma_e)
+    s = dict(DEFAULTS, members=particles, draws="random", moment_matching=False, seed=seed, **(initial_settings or {}))
+    draws = Draws(s)
+    X = trans.initial(draws)
+    draws._cache.clear()
+    N = particles
+    if hasattr(trans, "max_failed"):
+        trans.max_failed = N
+    ll, ess_min = 0.0, float(N)
+    means = np.empty((T, X.shape[0]))
+    w = None
+    for t in range(T):
+        U = rootQ @ rng.standard_normal((rootQ.shape[0], N))
+        Xn = np.empty_like(X)
+        alive = np.ones(N, bool)
+        for a in range(0, N, chunk):
+            Xn[:, a:a + chunk], failed = trans.step(X[:, a:a + chunk], U[:, a:a + chunk])
+            if failed is not None:
+                alive[a:a + chunk] = ~failed
+        X = Xn
+        u0 = rng.random()
+        o = np.flatnonzero(np.isfinite(Y[:, t]))
+        lw = np.zeros(N)
+        if o.size:
+            L = np.linalg.cholesky(H[np.ix_(o, o)])
+            e = np.linalg.solve(L, Y[o, t][:, None] - X[rows[o]])
+            lw = -0.5 * ((e * e).sum(axis=0) + o.size * _LOG2PI) - np.log(np.diag(L)).sum()
+        lw[~alive] = -np.inf
+        mx = lw.max()
+        if not np.isfinite(mx):
+            return -np.inf, means, 0.0
+        w = np.exp(lw - mx)
+        if t >= presample and o.size:
+            ll += mx + np.log(w.mean())
+        w /= w.sum()
+        means[t] = X @ w
+        ess_min = min(ess_min, float(1.0 / (w @ w)))
+        idx = np.minimum(np.searchsorted(np.cumsum(w), (u0 + np.arange(N)) / N), N - 1)
+        X = X[:, idx]
+    return float(ll), means, ess_min
