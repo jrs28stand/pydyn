@@ -35,3 +35,5 @@ M matrix 9e-16; order-1 and order-2 simulations 2e-16; conditional covariance 5e
 DynareOBC's root and points, 1.5e-6 with pydyn's own Sobol points (cubature effect itself: 4.8e-5).
 With one region and the bound binding today, every point is "relevant" and the rule returns the no-cubature
 solution exactly; cubature only matters in periods where the bound binds in expectation but not yet today.
+
+`irf/`: the reference output for DynareOBC's IRFs and simulated moments (its own README).

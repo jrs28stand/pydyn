@@ -78,7 +78,7 @@ The most important ones, each explained below:
 | Equilibrium selection | Earliest last binding period, then small news shocks | OccBin's choice | Consistency with OccBin. |
 | Formulation | LCP only | `auto`: LCP for exactly complementary constraints, regime formulation otherwise | Agreement with OccBin on approximately complementary models (section 3). |
 | Acceptance tolerance | about 1.2e-4 | 1e-8 | Agreement with OccBin to rounding. |
-| Integer-programme time limit | none | regime formulation outside cubature: 30 s (`obc_milp_time_limit`; 0 = no integer search, inf = none), and a search that is cut short says so and proves nothing; LCP formulation: none unless set; inside cubature: regime formulation not run, LCP 0.1 s per point; estimation filter: not run | Cost; section 8. |
+| Integer-programme time limit | none | regime formulation outside cubature: 30 s (`obc_milp_time_limit`; 0 = no integer search, inf = none), and a search that is cut short says so and proves nothing; LCP formulation: none unless set; inside cubature: regime formulation not run, LCP 0.1 s per point; estimation filter: not run | Cost; section 8.  No lower default: successful searches took up to 23 s (`docs/OBC_IRFS_MOMENTS.md`). |
 | Cubature regions | 1 | all points (full average) | One region prices almost no risk. |
 | Cubature points | 65,535 (level 15) | 4,095 (level 11) | Converged on NKM at 4,095; each point is solved, so the count drives cost. |
 | Failed cubature points | error (or `IgnoreBoundFailures`) | proven failures: error; others: dropped within 0.5% of relevant points over the run and 2% per period (never fewer than 3) | Section 8. |

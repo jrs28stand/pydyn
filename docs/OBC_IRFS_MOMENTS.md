@@ -2,9 +2,8 @@
 
 ## State / next step
 
-Implemented: `pydyn/obc_irf.py`, the `obc_irf*` / `obc_moments*` / `obc_milp_time_limit` options, `occbin_solver` storage.
-Fast, mean (order 1) and moments checked against DynareOBC on `reference/dynareobc_octave/irf/`.
-Next: median / mean order 2 / cubature checks, tests, time-limit study (`soak/milp_study/`), DynareOBC differences page.
+Done in pydyn: IRFs, moments, `obc_milp_time_limit`, the order-2 two-constraint fix, the checks below, the time-limit study.
+Not done: the port to JDyn (checklist at the end); the items under "Not established".
 
 ## What DynareOBC computes (read from its source)
 
@@ -106,4 +105,93 @@ limit over all the solves of one computation.
 
 ## Checks
 
+All against real DynareOBC under Octave on `reference/dynareobc_octave/irf/` (two constraints, correlated shocks) unless
+said otherwise; `tests/test_obc_irf.py` (36 tests).  Figures are largest absolute differences.
+
+| check | difference |
+|---|---|
+| fast IRFs, order 1 / order 2 / order 2 with `ShockScale=3`, both formulations | 1.1e-16 / 2.1e-16 / 2.2e-16; offsets <= 5e-21 |
+| mean IRF order 1, mean order 2 (`ShockScale=2`), median order 2; same draws as DynareOBC, 8 replications, drop 100 | 1.4e-16 / 1.8e-16 / 2.7e-16; offsets <= 2e-15 |
+| fast IRFs with one-region cubature, DynareOBC's root and Sobol points injected, orders 1 and 2 | 1.1e-16 / 2.1e-16 |
+| mean IRF order 2 with cubature, injected (4 replications) | 1.8e-16 |
+| 300-period simulation with one-region cubature, injected, orders 1 and 2 | 3.3e-16 |
+| the same with pydyn's own points | 3.7e-6 (cubature itself moves the path by 8.6e-6 / 8.9e-6) |
+| simulation from DynareOBC's starting state, orders 1 and 2 | 3.3e-16 |
+| moments: mean / variance / autocorrelations | 2e-15 / 1e-19 / 1e-14 |
+| never binding, order 1: IRF = linear IRF | 1e-13 |
+| never binding, order 2: fast IRF = analytic generalised IRF; mean IRF within 4.5 standard errors of it (4,000 replications) | 1e-13 |
+| never binding: moments = pydyn's linear / pruned simulation | rounding |
+
+The cubature IRF checks are weak evidence about cubature: on this model one-region cubature changes the fast IRF by about
+1e-19 (zero) and the order-2 mean IRF by 1e-17.  The 300-period simulation is the check where it matters.
+
+A difference that is not an IRF difference: DynareOBC starts a simulation at the mean state (`y2 = m2`), pydyn's
+`simulate` at the deterministic steady state.  At order 2 the first periods differ (up to 9e-5 here); after 100 periods
+they agree to 4.4e-16.
+
+The checks found one existing bug: at order 2 under the LCP formulation with **two** constraints the constant of the gap
+was permuted twice (`HigherOrderNews._build_gap_maps`), an error of 1.1e-4 here.  Fixed; regression test
+`test_two_constraint_gap_maps_order2`.
+
+**Not established.**  Mean / median IRFs with pydyn's own draws are Monte Carlo estimates and are compared with
+DynareOBC only through shared draws.  Cubature with several regions was not compared (DynareOBC stopped with "Impossible
+problem encountered" for `CubatureRegions=4`, and for `SlowIRFs Cubature` with `replic=8`; cause not investigated; pydyn
+did not fail there).
+
+## Cost
+
+Without cubature the columns are solved in a batch.  On the reference model (2 shocks, both signs, 40 periods, 50
+replications): fast 0.01 s; mean 0.25 s (LCP), 0.6 s (regime) at order 1.  A 1,100-period simulation with moments takes
+about 0.15 s; the moments add nothing measurable.
+
+With cubature there is **no batching**, and pydyn's default is the full average over 4,095 points (DynareOBC's is one
+region).  Measured: fast 1 s; simulation 0.11 to 0.12 s per period; mean IRF with 4 replications, drop 20, 20 periods 51 s
+(LCP) and 81 s (regime) at order 1.  Extrapolated, not run: the default 50 replications, drop 100, 40 periods is about
+11,000 column-periods, **half an hour (LCP) to three quarters of an hour (regime)**.  Reduce `obc_irf_replications` or set
+`obc_cubature_regions=1` (not timed here).
+
 ## Integer-programme time limit
+
+**Outcome: the default stays 30 s.  A lower wall-clock limit would lose solutions that are found today.**
+
+`soak/milp_study/run.py` records every integer programme made while simulating with random shocks and horizons 40 to 80
+(`results.jsonl`, 2,105 calls; `runs.jsonl`, the simulations; `report.py`, the table): NKM, the estimated NKM, bf, the
+Smets-Wouters lower-bound model and the approximate models of `soak/approx/`, at orders 1 and 2 (bf has no order-2
+solution, so order 1 only).  One process at a time on a shared two-core machine.
+
+| model, order | calls | solved (slowest, s) | cut at 30 s |
+|---|---|---|---|
+| NKM 1 / 2 | 13 / 7 | 2 (0.12) / 2 (23.3) | 11 / 5 |
+| estimated NKM 1 / 2 | 13 / 9 | 2 (0.11) / 2 (5.6) | 11 / 7 |
+| bf 1 | 89 | 12 (0.99) | 0 |
+| Smets-Wouters 1 / 2 | 7 / 7 | none | 7 / 7 |
+| `zlb2m_1e-3` 1 | 11 | 10 (19.3) | 1 |
+
+(The other approximate models: successes all under 1.3 s; one more cut call, `zlb2m_5e-2` at order 2.  "Solved" is a
+proven optimum.  "Cut" includes 4 calls that held an unproven point at 30 s, which was not used before either.)
+
+Of 68 successful searches, a limit of 1 s would lose 7, 2 s 5, 5 s 4, 10 s 3, 20 s 1.  The slowest, 23.3 s, is close
+enough to 30 s that on a slower or busier machine today's default loses it too.  A node limit is no better: successes
+needed up to 10,914 nodes, while some calls reached 30 s after only 1,496.
+
+So the limit is now an option rather than a smaller number.  `obc_milp_time_limit=1` is reasonable when a failure is
+acceptable (screening many draws): on NKM at order 1, Smets-Wouters and bf nothing is lost.  The error of a search that
+is cut short says that it is no proof that no solution exists, and how to raise the limit.  The reproducer on
+`wip/obc` (`soak/repro/nkm_est_regime_30s_limit.py`, soak task C 127) still takes 30 s and ends in `not_converged`.
+
+While doing this, two related faults were fixed: the LCP solver's integer programme inside the regime solver had no
+limit at all, and a search stopped at its limit while holding a point reported "no regime sequence satisfies the model".
+
+## Porting checklist (JDyn)
+
+1. **First check the bug**: order-2 gap constant with two constraints under the LCP formulation.  Test: gap computed from
+   the state equals the gap computed along the path.
+2. IRF engine: state `(y1, y2, o, last total)`, columns batched without cubature.  Fast: the period-1 state above,
+   `E[x1 x1']` with `V`, cubature base correction only with cubature.  Mean / median: common draws, state saved after the
+   burn-in, median of differences, offsets from the base path with bounds.
+3. Shocks: symmetric square root of the covariance; `ShockScale` 1.
+4. Moments with DynareOBC's formulas (excess kurtosis, variance divisor T, autocorrelation divisor T - 5); binding shares.
+5. Options, names, defaults (off) and refusals as in the table above; store in `oo_.occbin`.
+6. `obc_milp_time_limit`: default 30 s; "cut short" is its own message, also when a point is held; every integer
+   programme gets the limit, including the one reached from the regime solver.
+7. Tests against `reference/dynareobc_octave/irf/*.mat` (they hold DynareOBC's draws, covariance root and Sobol points).

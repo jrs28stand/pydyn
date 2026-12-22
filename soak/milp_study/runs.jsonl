@@ -1,0 +1,30 @@
+{"model": "nkm", "order": 1, "form": "auto", "segments": 2129, "periods_done": 325348, "fails": {"OBCError:horizon_too_short": 493, "OBCError:not_converged": 13}, "seconds": 362}
+{"model": "nkm_est", "order": 1, "form": "auto", "segments": 1463, "periods_done": 244676, "fails": {"OBCError:horizon_too_short": 230, "OBCError:not_converged": 12, "OBCError:no_solution": 1}, "seconds": 360}
+{"model": "bf", "order": 1, "form": "auto", "segments": 686, "periods_done": 129722, "fails": {"OBCError:no_solution": 66, "OBCError:not_converged": 8}, "seconds": 202}
+{"model": "sw", "order": 1, "form": "auto", "segments": 21, "periods_done": 2974, "fails": {"OBCError:not_converged": 7, "OBCError:no_solution": 2}, "seconds": 210}
+{"model": "zlbm_1e-3", "order": 1, "form": "auto", "segments": 3773, "periods_done": 744549, "fails": {"OBCError:no_solution": 95, "OBCError:not_converged": 1}, "seconds": 40}
+{"model": "zlbm_1e-2", "order": 1, "form": "auto", "segments": 2583, "periods_done": 462134, "fails": {"OBCError:no_solution": 499, "OBCError:not_converged": 1}, "seconds": 40}
+{"model": "zlbm_5e-2", "order": 1, "form": "auto", "segments": 1849, "periods_done": 243394, "fails": {"OBCError:no_solution": 968}, "seconds": 40}
+{"model": "zlb2m_1e-3", "order": 1, "form": "auto", "segments": 149, "periods_done": 28641, "fails": {"OBCError:not_converged": 11}, "seconds": 63}
+{"model": "zlb2m_1e-2", "order": 1, "form": "auto", "segments": 9, "periods_done": 1575, "fails": {"OBCError:no_solution": 3}, "seconds": 44}
+{"model": "zlb2m_5e-2", "order": 1, "form": "auto", "segments": 2, "periods_done": 7, "fails": {"OBCError:no_solution": 2}, "seconds": 43}
+{"model": "nkocc_1e-3", "order": 1, "form": "auto", "segments": 3008, "periods_done": 601070, "fails": {"OBCError:no_solution": 4, "OBCError:not_converged": 1}, "seconds": 40}
+{"model": "nkocc_1.5e-2", "order": 1, "form": "auto", "segments": 2967, "periods_done": 577174, "fails": {"OBCError:no_solution": 141, "OBCError:not_converged": 11}, "seconds": 40}
+{"model": "zlb", "order": 1, "form": "regime", "segments": 2749, "periods_done": 549800, "fails": {}, "seconds": 40}
+{"model": "zlb2", "order": 1, "form": "regime", "segments": 1665, "periods_done": 333000, "fails": {}, "seconds": 40}
+{"model": "borrcon", "order": 1, "form": "regime", "segments": 2609, "periods_done": 390079, "fails": {"OBCError:horizon_too_short": 661}, "seconds": 40}
+{"model": "nkm", "order": 2, "form": "auto", "segments": 1732, "periods_done": 263317, "fails": {"OBCError:horizon_too_short": 412, "OBCError:not_converged": 7}, "seconds": 206}
+{"model": "nkm_est", "order": 2, "form": "auto", "segments": 746, "periods_done": 126391, "fails": {"OBCError:horizon_too_short": 109, "OBCError:not_converged": 9}, "seconds": 229}
+{"model": "bf", "order": 2, "form": "auto", "segments": 61349, "periods_done": 0, "fails": {"KOrderOptionError:": 61349}, "seconds": 200}
+{"model": "sw", "order": 2, "form": "auto", "segments": 12, "periods_done": 1383, "fails": {"OBCError:not_converged": 7}, "seconds": 211}
+{"model": "zlbm_1e-3", "order": 2, "form": "auto", "segments": 2255, "periods_done": 451000, "fails": {}, "seconds": 40}
+{"model": "zlbm_1e-2", "order": 2, "form": "auto", "segments": 2027, "periods_done": 405400, "fails": {}, "seconds": 40}
+{"model": "zlbm_5e-2", "order": 2, "form": "auto", "segments": 1966, "periods_done": 392278, "fails": {"OBCError:no_solution": 9}, "seconds": 40}
+{"model": "zlb2m_1e-3", "order": 2, "form": "auto", "segments": 1571, "periods_done": 314200, "fails": {}, "seconds": 40}
+{"model": "zlb2m_1e-2", "order": 2, "form": "auto", "segments": 1404, "periods_done": 280800, "fails": {}, "seconds": 40}
+{"model": "zlb2m_5e-2", "order": 2, "form": "auto", "segments": 103, "periods_done": 20153, "fails": {"OBCError:not_converged": 2, "OBCError:no_solution": 1}, "seconds": 57}
+{"model": "nkocc_1e-3", "order": 2, "form": "auto", "segments": 1920, "periods_done": 383000, "fails": {"OBCError:horizon_too_short": 5}, "seconds": 40}
+{"model": "nkocc_1.5e-2", "order": 2, "form": "auto", "segments": 1150, "periods_done": 208203, "fails": {"OBCError:no_solution": 188, "OBCError:not_converged": 19}, "seconds": 41}
+{"model": "zlb", "order": 2, "form": "regime", "segments": 1436, "periods_done": 287200, "fails": {}, "seconds": 40}
+{"model": "zlb2", "order": 2, "form": "regime", "segments": 951, "periods_done": 190200, "fails": {}, "seconds": 40}
+{"model": "borrcon", "order": 2, "form": "regime", "segments": 1257, "periods_done": 193384, "fails": {"OBCError:horizon_too_short": 293, "OBCError:not_converged": 2}, "seconds": 40}
