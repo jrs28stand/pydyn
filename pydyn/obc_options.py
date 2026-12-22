@@ -25,7 +25,7 @@ ESTIMATION_FIELDS = ("obc_method", "obc_horizon", "obc_selection", "obc_formulat
 #: native fields of the choice of likelihood filter and of the ensemble Kalman filter (``OccbinEstimation``, pydyn.enkf)
 ENKF_FIELDS = ("obc_filter", "obc_enkf_members", "obc_enkf_update", "obc_enkf_draws", "obc_enkf_moment_matching", "obc_enkf_orthogonal",
                "obc_enkf_seed",
-               "obc_enkf_unbiased", "obc_enkf_rotation", "obc_enkf_burnin", "obc_enkf_max_failures")
+               "obc_enkf_unbiased", "obc_enkf_rotation", "obc_enkf_burnin", "obc_enkf_max_failures", "obc_enkf_density")
 #: values of ``obc_filter``: 'default' follows ``occbin_setup`` (piecewise Kalman filter unless likelihood_inversion_filter)
 FILTER_CHOICES = ("default", "piecewise_kalman", "inversion", "enkf")
 #: every honoured field (``pydyn.options.HONOURED_MATLAB_OPTIONS``)

@@ -42,10 +42,11 @@ from .obc import OBCError
 
 UPDATES = ("perturbed", "sqrt")
 DRAWS = ("lhs", "sobol", "random")
+DENSITIES = ("gaussian", "importance")
 
 #: name -> default of the filter's options (``obc_enkf_<name>`` for OBC models, ``enkf_<name>`` for smooth ones)
 DEFAULTS = dict(members=400, update="sqrt", draws="lhs", moment_matching=True, orthogonal=True, seed=0, unbiased=False,
-                rotation=False, burnin=0, max_failures=0.01)
+                rotation=False, burnin=0, max_failures=0.01, density="gaussian")
 
 
 class EnKFError(Exception):
@@ -69,6 +70,8 @@ def settings(given: dict, prefix: str = "obc_enkf_") -> dict:
             out[name] = _op.parse_string(v, key, UPDATES)
         elif name == "draws":
             out[name] = _op.parse_string(v, key, DRAWS)
+        elif name == "density":
+            out[name] = _op.parse_string(v, key, DENSITIES)
         elif name in ("seed", "burnin"):
             out[name] = _op.parse_int(v, key, 0)
         elif name == "max_failures":
@@ -139,6 +142,9 @@ def _normals(dim, N, kind, key, match):
     return Z
 
 
+_DOF = 5.0                                               # degrees of freedom of the guided proposal
+
+
 class Draws:
     """The fixed standard normals of one filter set-up: they depend on the settings and dimensions only, never on the
     parameters, and the draws of period t do not depend on the sample length."""
@@ -166,6 +172,18 @@ class Draws:
 
     def burnin(self, t, n_exo):
         return self.get(2, t, n_exo)
+
+    def proposal(self, t, k):
+        """Fixed draws of the importance-sampling density of period t: standard normals (k, N), the chi-square mixing of
+        the Student proposal and the uniforms that choose the defensive members."""
+        key = ("proposal", t, k)
+        got = self._cache.get(key)
+        if got is None:
+            rng = np.random.default_rng(np.random.SeedSequence([self.s["seed"], 4, t, k]))
+            eta = _normals(k, self.N, self.s["draws"], (self.s["seed"], 5, t, k), self.s["moment_matching"])
+            chi = rng.chisquare(_DOF, self.N) / _DOF
+            got = self._cache[key] = (eta, chi, rng.random(self.N))
+        return got
 
     def rotation(self):
         """A fixed N x N orthogonal matrix that keeps the vector of ones (so it preserves mean and covariance)."""
@@ -494,6 +512,17 @@ def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample
             V = _basis(np.vstack([X - X.mean(axis=1, keepdims=True), Ut - Ut.mean(axis=1, keepdims=True)]))
             zu = _orthogonalise(zu, V)
         U = np.asarray(injected["shocks"][t], float) if "shocks" in injected else rootQ @ zu
+        o = np.flatnonzero(np.isfinite(Y[:, t]))
+        lp_is = None
+        if s["density"] == "importance" and o.size:
+            Ho = H[np.ix_(o, o)]
+            try:
+                np.linalg.cholesky(Ho)
+            except np.linalg.LinAlgError:
+                raise EnKFError("obc_enkf_density = 'importance' needs measurement error on every observed series",
+                                "density", t + 1) from None
+            lp_is = _importance_logpdf(trans, X, Y[o, t], rows[o], Ho, rootQ,
+                                       draws.proposal(t, _shock_basis(rootQ).shape[1]))
         X, failed = trans.step(X, U)
         if failed is not None and failed.any():
             nf = int(failed.sum())
@@ -514,7 +543,6 @@ def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample
         if store:
             st["prior"][t] = X
             st["shocks_prior"][t] = U
-        o = np.flatnonzero(np.isfinite(Y[:, t]))
         if "perturbations" in injected:
             E = np.asarray(injected["perturbations"][t], float)
         else:
@@ -558,7 +586,7 @@ def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample
                 if lp is None:
                     raise EnKFError(f"period {t + 1}: the unbiased density estimate is zero (the observation is outside the "
                                     "ensemble's range): use obc_enkf_unbiased = false or more members", "unbiased_zero", t + 1)
-            lik[t] = -lp
+            lik[t] = -(lp if lp_is is None else lp_is)
             # ---- update: every carried row (and the shocks, for the smoother) by the same linear map
             G = X - mean[:, None]
             Gu = U - U.mean(axis=1, keepdims=True)
@@ -624,10 +652,16 @@ def enkf_smoother(res: EnKFResult, rcond=1e-9):
 
 # ------------------------------------------------------------------------------------------------ particle filter
 def particle_filter(trans, Y, H, Sigma_e, particles=20000, seed=0, presample=0, chunk=5000, obs_rows=None,
-                    initial_settings=None):
-    """Bootstrap particle filter (systematic resampling) on the same transition: the reference of the checks and a
+                    initial_settings=None, proposal="bootstrap", defensive=0.1, scale=1.2, newton=2, return_lik=False):
+    """Particle filter (systematic resampling) on the same transition: the reference of the checks and a
     diagnostic for the ensemble filter.  Needs measurement error on every observed series.  Returns (log likelihood,
-    filtered means (T, dim), smallest effective sample size)."""
+    filtered means (T, dim), smallest effective sample size).
+
+    ``proposal='bootstrap'``: shocks from their distribution (collapses when the measurement error is small).
+    ``'guided'``: for each particle, ``newton`` Gauss-Newton steps (finite-difference Jacobian of the observables with
+    respect to the shocks) find the shocks that explain the period's data, and shocks are drawn around them, mixed with
+    a share ``defensive`` of draws from the shock distribution; the weights correct for the proposal exactly, so the
+    likelihood estimate stays unbiased.  Costs about ``newton * (n_exo + 1) + 2`` transitions per particle."""
     Y = np.atleast_2d(np.asarray(Y, float))
     p, T = Y.shape
     H = np.asarray(H, float)
@@ -642,10 +676,17 @@ def particle_filter(trans, Y, H, Sigma_e, particles=20000, seed=0, presample=0, 
     if hasattr(trans, "max_failed"):
         trans.max_failed = N
     ll, ess_min = 0.0, float(N)
+    per = np.zeros(T)
     means = np.empty((T, X.shape[0]))
     w = None
     for t in range(T):
-        U = rootQ @ rng.standard_normal((rootQ.shape[0], N))
+        o = np.flatnonzero(np.isfinite(Y[:, t]))
+        ne = rootQ.shape[0]
+        lq = 0.0
+        if proposal == "guided" and o.size:
+            U, lq = _guided(trans, X, Y[o, t], rows[o], H[np.ix_(o, o)], rootQ, rng, defensive, scale, newton, chunk)
+        else:
+            U = rootQ @ rng.standard_normal((ne, N))
         Xn = np.empty_like(X)
         alive = np.ones(N, bool)
         for a in range(0, N, chunk):
@@ -654,12 +695,11 @@ def particle_filter(trans, Y, H, Sigma_e, particles=20000, seed=0, presample=0, 
                 alive[a:a + chunk] = ~failed
         X = Xn
         u0 = rng.random()
-        o = np.flatnonzero(np.isfinite(Y[:, t]))
         lw = np.zeros(N)
         if o.size:
             L = np.linalg.cholesky(H[np.ix_(o, o)])
             e = np.linalg.solve(L, Y[o, t][:, None] - X[rows[o]])
-            lw = -0.5 * ((e * e).sum(axis=0) + o.size * _LOG2PI) - np.log(np.diag(L)).sum()
+            lw = -0.5 * ((e * e).sum(axis=0) + o.size * _LOG2PI) - np.log(np.diag(L)).sum() + lq
         lw[~alive] = -np.inf
         mx = lw.max()
         if not np.isfinite(mx):
@@ -667,9 +707,76 @@ def particle_filter(trans, Y, H, Sigma_e, particles=20000, seed=0, presample=0, 
         w = np.exp(lw - mx)
         if t >= presample and o.size:
             ll += mx + np.log(w.mean())
+        per[t] = mx + np.log(w.mean())
         w /= w.sum()
         means[t] = X @ w
         ess_min = min(ess_min, float(1.0 / (w @ w)))
         idx = np.minimum(np.searchsorted(np.cumsum(w), (u0 + np.arange(N)) / N), N - 1)
         X = X[:, idx]
-    return float(ll), means, ess_min
+    return (float(ll), means, ess_min, per) if return_lik else (float(ll), means, ess_min)
+
+
+def _guided(trans, X, y, rows, H, rootQ, rng, defensive, scale, newton, chunk, fixed=None):
+    """Shocks (n_exo, N) from the guided proposal and log p(u) - log q(u) (N,).  The shocks are written u = rootQ z with
+    z standard normal (shocks without variance stay zero)."""
+    N, p = X.shape[1], y.size
+    B = _shock_basis(rootQ)                                     # u = B z
+    k = B.shape[1]
+    Hi = np.linalg.inv(H)
+
+    def obs(z):
+        out = np.empty((p, N))
+        U = B @ z
+        for a in range(0, N, chunk):
+            out[:, a:a + chunk] = trans.step(X[:, a:a + chunk], U[:, a:a + chunk])[0][rows]
+        return out
+
+    m = np.zeros((k, N))
+    step = 1e-4
+    for _ in range(newton):
+        h0 = obs(m)
+        J = np.empty((N, p, k))
+        for i in range(k):
+            d = np.zeros((k, 1))
+            d[i] = step
+            J[:, :, i] = ((obs(m + d) - h0) / step).T
+        A = np.eye(k) + np.einsum("npi,pq,nqj->nij", J, Hi, J, optimize=True)
+        g = np.einsum("npi,pq,qn->ni", J, Hi, y[:, None] - h0, optimize=True) - m.T
+        m = m + np.linalg.solve(A, g[:, :, None])[:, :, 0].T
+    L = np.linalg.cholesky(np.linalg.inv(A)) * scale            # (N, k, k)
+    if fixed is None:
+        eta, chi, un = rng.standard_normal((k, N)), rng.chisquare(_DOF, N) / _DOF, rng.random(N)
+    else:
+        eta, chi, un = fixed
+    prior = un < defensive
+    z = m + np.einsum("nij,jn->in", L, eta / np.sqrt(chi), optimize=True)       # multivariate Student around m
+    z[:, prior] = eta[:, prior]
+    lp = -0.5 * (z * z).sum(axis=0) - 0.5 * k * _LOG2PI
+    e = np.linalg.solve(L, (z - m).T[:, :, None])[:, :, 0]
+    lg = (gammaln(0.5 * (_DOF + k)) - gammaln(0.5 * _DOF) - 0.5 * k * np.log(_DOF * np.pi)
+          - np.log(np.abs(np.diagonal(L, axis1=1, axis2=2))).sum(axis=1)
+          - 0.5 * (_DOF + k) * np.log1p((e * e).sum(axis=1) / _DOF))
+    lq = np.logaddexp(np.log1p(-defensive) + lg, np.log(defensive) + lp) if defensive > 0 else lg
+    return B @ z, lp - lq
+
+
+def _shock_basis(rootQ):
+    w, V = np.linalg.eigh(rootQ @ rootQ.T)
+    k = int((w > 1e-14 * max(w.max(), 1e-300)).sum())
+    return V[:, -k:] * np.sqrt(w[-k:])
+
+
+def _importance_logpdf(trans, X, y, rows, H, rootQ, fixed, chunk=5000):
+    """log of the period's predictive density given the members ``X`` of the previous period, by importance sampling of
+    the shocks (one draw per member): mean over members of N(y; h(x_i, u_i), H) p(u_i) / q_i(u_i)."""
+    U, lq = _guided(trans, X, y, rows, H, rootQ, None, 0.1, 1.2, 2, chunk, fixed=fixed)
+    Xn, failed = trans.step(X, U)
+    L = np.linalg.cholesky(H)
+    e = np.linalg.solve(L, y[:, None] - Xn[rows])
+    lw = -0.5 * ((e * e).sum(axis=0) + y.size * _LOG2PI) - np.log(np.diag(L)).sum() + lq
+    if failed is not None:
+        lw[failed] = -np.inf
+    mx = lw.max()
+    if not np.isfinite(mx):
+        raise EnKFError("the importance-sampling density is zero", "density")
+    return float(mx + np.log(np.exp(lw - mx).mean()))

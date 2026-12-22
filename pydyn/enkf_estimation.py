@@ -113,9 +113,11 @@ def smoother(est, theta) -> EnKFSmootherResult:
     ``piecewise`` is the simulation of the model with the mean smoothed shocks from the mean smoothed initial state.  It
     equals ``smoothed + ys`` only where the model is linear; ``replay_gap`` measures the difference (Boehl and Strobel's
     path adjustment, which removes it, is not implemented)."""
-    theta = np.asarray(theta, float)
-    res = run(est, theta, store=True)
-    trans, ob, Y = res.transition, res.occbin, res.data
+    res = run(est, np.asarray(theta, float), store=True)
+    return _smooth(est, res, res.transition, res.occbin.ys, res.data)
+
+
+def _smooth(est, res, trans, ys, Y) -> EnKFSmootherResult:
     Xs, Us, X0 = _en.enkf_smoother(res)
     T = Xs.shape[0]
     total = np.array([trans.total(Xs[t]) for t in range(T)])                  # (T, n, N)
@@ -133,19 +135,58 @@ def smoother(est, theta) -> EnKFSmootherResult:
             x, failed = trans.step(x, shocks[t][:, None])
             if failed is not None and failed.any():
                 break
-            piece[t] = ob.ys + trans.total(x)[:, 0]
+            piece[t] = ys + trans.total(x)[:, 0]
             if hasattr(trans, "eng"):
                 y1, y2 = trans._unpack(x)[:2]
                 b = np.empty(n)
                 b[trans.h.ov] = (y1 + y2)[:, 0]
-                base[t] = ob.ys + b
+                base[t] = ys + b
     except _en.EnKFError:
         pass
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        gap = np.sqrt(np.nanmean((piece - ob.ys - smoothed) ** 2, axis=0))
+        gap = np.sqrt(np.nanmean((piece - ys - smoothed) ** 2, axis=0))
     return EnKFSmootherResult(smoothed=smoothed, shocks=shocks, updated=updated, filtered=predicted, smoothed0=s0,
-                              regime_history=[], realtime_regime_history=[], ys=ob.ys, piecewise=piece,
+                              regime_history=[], realtime_regime_history=[], ys=ys, piecewise=piece,
                               linear=None if np.all(np.isnan(base)) else base, smoothed_std=sd,
                               shocks_std=Us.std(axis=2, ddof=1), measurement_errors=me, binding_share=res.binding_share,
                               replay_gap=gap, filter=res)
+
+
+# -------------------------------------------------------------------------------- smooth models at second order
+def smooth_problem(est, theta):
+    """(transition, data in deviations (p x T), H, Sigma_e, steady state) of a model without constraints at ``theta``."""
+    from scipy.linalg import solve_discrete_lyapunov
+    theta = np.asarray(theta, float)
+    _, H = est.covariances(theta)
+    dr, Q = est.full_order2_rules(theta)
+    sv, ov = np.asarray(dr["state_var"]), np.asarray(dr["order_var"])
+    pos = {v: i for i, v in enumerate(ov)}
+    ist = np.array([pos[v] for v in sv], int)
+    ghx, ghu = np.asarray(dr["ghx"], float), np.asarray(dr["ghu"], float)
+    if not _stationary(ghx[ist]):
+        raise _Rejected(_NO_UNIT_ROOT, 6)
+    P0 = solve_discrete_lyapunov(ghx[ist], ghu[ist] @ Q @ ghu[ist].T) if ist.size else np.zeros((0, 0))
+    ys = np.asarray(dr["ys"], float).ravel()
+    arrays = [np.asarray(dr[k], float) for k in ("ghxx", "ghxu", "ghuu", "ghs2")]
+    if not all(np.all(np.isfinite(a)) for a in [ghx, ghu] + arrays):
+        raise _Rejected("the decision rule contains NaN or Inf", 6)
+    trans = _en.SecondOrderTransition(ghx, ghu, *arrays, ist, ov, Q, est._obs_decl, (P0 + P0.T) / 2, burnin=BURNIN2)
+    Y = est.data.T - ys[est._obs_decl][:, None]
+    return trans, Y, H, Q, ys
+
+
+def run_smooth(est, theta, store=False):
+    trans, Y, H, Q, ys = smooth_problem(est, theta)
+    try:
+        res = _en.enkf_filter(trans, Y, H, Q, est.enkf_options, draws=draws_for(est),
+                              presample=int(est.options["presample"]), store=store)
+    except _en.EnKFError as exc:
+        raise _Rejected(f"ensemble Kalman filter: {exc}", 320, 0.1) from None
+    res.transition, res.ys, res.data = trans, ys, Y
+    return res
+
+
+def smoother_smooth(est, theta) -> EnKFSmootherResult:
+    res = run_smooth(est, theta, store=True)
+    return _smooth(est, res, res.transition, res.ys, res.data)
