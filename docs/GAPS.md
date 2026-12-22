@@ -30,7 +30,7 @@ by `pydyn.options.HONOURED_MATLAB_OPTIONS` as before.
 |---|---|---|
 | Solution | (none: orders above 3 and `k_order_welfare` are implemented, `docs/HIGHER_ORDER.md`, `tests/test_higher_order.py`) | The k-order library is not bit-reproducible from call to call at orders >= 3 |
 | Solution | `partial_information` | Spectral density (`SpectralDensity.trigger`) works at order 1 |
-| Estimation | The online (Liu-West) sampler (excluded by decision) and `gmf` with `distribution_approximation=montecarlo` (refused); other nonlinear-filter options are in the README | Order-2 and order-3+ estimation with `sis`, `apf`, `cpf`, `gf`, `nlkf`, `gmf` are implemented (acceptance `particle/`: 10 match, 1 wrong, 1 partial, 2 xfail) |
+| Estimation | The online (Liu-West) sampler (excluded by decision); pruning with `cpf`, `gf`, `gmf`, `nlkf` (refused, as Dynare); a smoother for nonlinear filters (Dynare has none). See `docs/NONLINEAR_FILTERS.md` | Order-2 and order-3+ estimation with `sis`, `apf`, `cpf`, `gf`, `nlkf`, `gmf` are implemented (acceptance `particle/`: 10 match, 1 wrong, 1 partial, 2 xfail) |
 | Estimation | `mode_compute` 6, 11, 12, 13 and 102 (refused) | 1, 2, 3, 4, 5, 7, 8, 9, 10, 101 are ports (`docs/OPTIMISERS_NOTES.md`); whole-file agreement of fminunc (3) and simpsa (10) in the acceptance sweep is `wrong`, solvopt (101) `partial` |
 | Estimation | Samplers `dime_mcmc` and `online`; TaRB whole-chain validation | TaRB matches block by block only |
 | Estimation | Posterior distribution of `smoothed_state_uncertainty` (refused, `tests/test_posterior_moments.py`) | `filter_covariance` is available for the selected-variables case only; the posterior forms of the rest are in the README |
@@ -88,7 +88,10 @@ and a test of both modes. A summary of the ones found in the ports, by area:
   `csminwel-analytic-gradient`, `simpsa-contraction`, the Metropolis-file defects (`mh-*`).
 - **Forecasts**: `forecast-hpd-bands-trend`, `forecast-prefilter-var-list`, `posterior-measurement-error-cholesky`.
 - **Particle filters**: `particle-resampling-threshold`, `particle-sis-generic-no-resampling`, `particle-stratified-resampling`, `particle-apf-student-weights`,
-  `particle-iterate-law-of-motion`, `particle-auxiliary-pruning`.
+  `particle-iterate-law-of-motion`, `particle-auxiliary-pruning`, `particle-smooth-resampling`, `particle-pruned-initial-state`,
+  `particle-initialization-2-finite-check`, `nonlinear-singular-initial-covariance`.
+- **Other nonlinear filters**: `nlkf-predictive-density`, `gf-measurement-timing`, `gf-weight-floor`, `gmf-measurement-timing`, `gmf-component-covariances`,
+  `gmf-shock-mixture-variance`, `cpf-proposal-state-space`, `cpf-murrayjonesparslow-timing` (`docs/NONLINEAR_FILTERS.md`).
 - **OccBin**: `occbin-write-regimes-rows`, `occbin-inversion-filter-rng`, `occbin-check-ahead-periods`.
 - **Backward models**: `backward-lagged-exogenous-history`.
 - **Epilogue**: `epilogue-six-decimal-rounding` (the six-decimal rounding and the lead read as a lag).
@@ -96,7 +99,6 @@ and a test of both modes. A summary of the ones found in the ports, by area:
 
 Reproduced by default, without a switch, because they are intended or the owner has not decided (`AGENT_REPORT.md`, "needs the owner's decision"):
 - `estimated_params` bounds apply during MCMC although the manual says they only help the optimiser.
-- `gaussian_filter` adds `1e-6` to every weight (`pydyn.nonlinear_filters.DYNARE_QUIRKS`).
 - `gf` and `nlkf` with sigma points use no resampling options (intended: the nodes are deterministic).
 - `merge` of two dseries sorts the variable names (`unique(..., 'last')`).
 

@@ -80,6 +80,9 @@ Fixed in pydyn and reproduced under `replicate_dynare_bugs`:
 - `auxiliary_particle_filter.m` at order 3 with `particle.pruning`: `mf0_(mask2) = mf0_(mask2)+size(ghx,1)` with no variable
   `ghx` in the function: Octave stops ("'ghx' undefined", seen in the reference run of `ho_particle`); pydyn uses the rows of
   `ReducedForm.ghx`, as `sequential_importance_particle_filter.m` does.
+- with `particle.pruning` at order 3 the three components of the pruned state all start at the whole initial state, so the filter starts at
+  three times the deviation from the steady state (`particle-pruned-initial-state`). The other defects of the nonlinear filters, at every
+  order, are in `docs/NONLINEAR_FILTERS.md`.
 - `objective_m.cc` (k_order_welfare) asserts that the index of every planner-objective derivative, mapped to the decision-rule
   order, is sorted: with several variables in the objective whose decision-rule order differs from their declaration order,
   Octave aborts; pydyn sorts the (symmetric) index.

@@ -19,7 +19,12 @@ where Dynare 7.2 passes zero shocks of the wrong size: see ``nonlinear_filters.i
 * ``cpf``: conditional particle filter (sigma-point proposal per particle);
 * ``gf``: Gaussian filter (``proposal_approximation`` and ``distribution_approximation``:
   ``unscented`` (default), ``cubature`` or ``montecarlo``);
-* ``nlkf``: nonlinear (sigma-point) Kalman filter.
+* ``nlkf``: nonlinear (sigma-point) Kalman filter;
+* ``gmf``: Gaussian mixture (Gaussian sum) filter.
+
+The defects of Dynare 7.2's filters are corrected by default (``replicate_dynare_bugs`` reproduces them); missing observations
+(NaN in the data) are accepted, which Dynare refuses at order > 1. See docs/NONLINEAR_FILTERS.md: which filter to use, accuracy,
+missing data and temporal aggregates.
 
 Options are read from the ``estimation`` command (``filter_algorithm``, ``number_of_particles``,
 ``resampling`` = systematic/none/generic, ``resampling_threshold``, ``resampling_method`` =
@@ -37,8 +42,8 @@ Metropolis-Hastings sampler of :class:`~pydyn.estimation.Estimation` work unchan
 
 Refused (``NotImplementedError``): ``particle.pruning`` above order 3 (an error in Dynare), OccBin constraints, ``loglinear`` (Dynare
 refuses it too), ``dsge_var``, ``heteroskedastic_filter`` and ``endogenous_prior`` (which Dynare's
-nonlinear likelihood ignores or bypasses), ``prefilter``, ``observation_trends`` and missing observations (Dynare's nonlinear
-filters do not handle them), ``filter_algorithm=gmf`` with ``distribution_approximation=montecarlo``,
+nonlinear likelihood ignores or bypasses), ``prefilter`` and ``observation_trends`` (Dynare's nonlinear filters do not handle
+them), with ``replicate_dynare_bugs`` also missing observations and what Dynare 7.2 does not implement,
 ``resampling_method`` residual/multinomial (Dynare stops: "Unknown sampling method!"), and the
 combinations of options with which Dynare's code stops with an error.
 """
@@ -50,7 +55,9 @@ from . import kalman
 from . import nonlinear_filters as nlf
 from .estimation import Estimation, EstimationError, _Rejected, _ispd, _pd_penalty, steady_state_introduced_nan
 from .korder import KOrderError, k_order
+from .nonlinear_filters_corrected import semidefinite_root
 from .perturbation import SolverOptionError, dr_ordering
+from .dynare_bugs import dynare_bug, warn_outer
 from .octave_rng import make_stream
 from .steady import SteadyStateError, steady_state
 
@@ -189,11 +196,22 @@ def _check(po):
     if po.pruning and po.filter_algorithm in ("gf", "nlkf", "cpf"):
         name = {"gf": "gaussian_filter", "nlkf": "nonlinear_kalman_filter", "cpf": "conditional_particle_filter"}
         raise NotImplementedError(f"{name[po.filter_algorithm]}: pruning is not yet implemented (Dynare 7.2 stops too)")
+    if po.filter_algorithm == "apf" and po.resampling_method == "smooth":
+        raise NotImplementedError("auxiliary_particle_filter: resampling_method=smooth is not supported (Dynare 7.2)")
+
+
+class MissingObservationsNote(UserWarning):
+    """Information, not a fault: the data of an order > 1 estimation have missing observations, which Dynare refuses."""
+
+
+def _refuse_as_dynare(po, missing):
+    """What Dynare 7.2 refuses or cannot do and pydyn's default can: refused with ``replicate_dynare_bugs``."""
+    if missing:
+        raise NotImplementedError("initial_estimation_checks:: particle filtering does not support missing observations "
+                                  "(Dynare 7.2; leave replicate_dynare_bugs out to use pydyn's filters, which handle them)")
     if po.filter_algorithm == "cpf" and po.cpf_weights == "murrayjonesparslow" and po.proposal_approximation != "unscented":
         raise NotImplementedError("cpf_weights=murrayjonesparslow with proposal_approximation=cubature or montecarlo: "
                                   "Dynare 7.2 uses a (points x points) matrix as the predicted state variance there")
-    if po.filter_algorithm == "apf" and po.resampling_method == "smooth":
-        raise NotImplementedError("auxiliary_particle_filter: resampling_method=smooth is not supported (Dynare 7.2)")
 
 
 def _chol_ok(V):
@@ -284,9 +302,12 @@ class NonlinearEstimation(Estimation):
         if self._trend_expr is not None:
             raise NotImplementedError("observation_trends with a nonlinear filter: Dynare's "
                                       "non_linear_dsge_likelihood ignores them; not supported")
-        if self.missing:
-            raise NotImplementedError("missing observations with a nonlinear filter (Dynare's filters do not "
-                                      "handle NaN in the data)")
+        if getattr(model, "_replicate_dynare_bugs", False):
+            _refuse_as_dynare(po, self.missing)
+        elif self.missing:
+            warn_outer("the data have missing observations: pydyn's nonlinear filters use the observed series of each period (Dynare "
+                       "refuses missing observations at order > 1). A low-frequency aggregate of a high-frequency variable needs an "
+                       "accumulator variable in the model: see docs/NONLINEAR_FILTERS.md.", MissingObservationsNote)
         # select_qz_criterium_value.m (particle filters)
         if po.initialization == 3 and (user_qz is None or float(user_qz) <= 1):
             self.options["qz_criterium"] = 1 + 1e-6
@@ -362,7 +383,9 @@ class NonlinearEstimation(Estimation):
             rf.StateVectorVariance = self._simulated_state_variance(rf, Q, dr)
         else:
             rf.StateVectorVariance = po.initial_state_prior_std * np.eye(len(mf0))
-        if not np.all(np.isfinite(rf.StateVectorVariance)) or not _chol_ok(rf.StateVectorVariance):
+        V = rf.StateVectorVariance
+        if not np.all(np.isfinite(V)) or not _chol_ok(V) and (
+                semidefinite_root(V) is None or dynare_bug("nonlinear-singular-initial-covariance", rf.replicate_bugs)):
             raise _Rejected("the initial state covariance matrix is not positive definite (info 201)", 201)
         return rf
 
@@ -453,6 +476,14 @@ class NonlinearEstimation(Estimation):
             self._ys_start_full = np.asarray(ys0, float)
         return self._ys_start_full
 
+    @staticmethod
+    def _not_finite(y, pruning, rf):
+        """The test for exploding simulations: Dynare 7.2 lets infinite values pass with pruning."""
+        if np.any(np.isnan(y)):
+            return True
+        return bool(np.any(np.isinf(y))) and not (
+            pruning and dynare_bug("particle-initialization-2-finite-check", rf.replicate_bugs))
+
     def _simulated_state_variance(self, rf, Q, dr=None):
         """``non_linear_dsge_likelihood.m``, ``nonlinear_filter_initialization=2``: ``simult`` over 5000 periods at order 2
         (pruned if ``particle.pruning``), shocks ``randn(nxs, 5000)' * chol(Sigma_e)`` drawn from the global stream
@@ -486,7 +517,7 @@ class NonlinearEstimation(Estimation):
             from .simulate import simulate
             y = simulate(dr, ex, order=self.order, pruning=pruning, y0=self._start_steady_full())
             ysim = y[2000:5000][:, self._order_var[self._k2][mf0]].T
-            if np.any(np.isnan(ysim)) or (np.any(np.isinf(ysim)) and not pruning):
+            if self._not_finite(ysim, pruning, rf):
                 raise _Rejected("the simulated initial state contains NaN or Inf (info 202)", 202)
             return np.atleast_2d(_octave_cov(ysim) if octave else np.cov(ysim))
         if octave:
@@ -497,7 +528,7 @@ class NonlinearEstimation(Estimation):
             if out is not None:
                 cov, path = out
                 ysim = path[:, 2001:5001]
-                if np.any(np.isnan(ysim)) or (np.any(np.isinf(ysim)) and not pruning):
+                if self._not_finite(ysim, pruning, rf):
                     raise _Rejected("the simulated initial state contains NaN or Inf (info 202)", 202)
                 return cov
         ghx, ghu = rf.ghx, rf.ghu[mf0]
@@ -522,7 +553,7 @@ class NonlinearEstimation(Estimation):
             if pruning:
                 y1 = yss + ghx @ yh1 + ghu @ u
         ysim = y[:, 2001:5001]
-        if np.any(np.isnan(ysim)) or (np.any(np.isinf(ysim)) and not pruning):
+        if self._not_finite(ysim, pruning, rf):
             raise _Rejected("the simulated initial state contains NaN or Inf (info 202)", 202)
         return np.atleast_2d(np.cov(ysim))
 
