@@ -14,6 +14,7 @@ from pydyn.obc import OBCError, RegimeOBC
 from pydyn.obc_ho import HigherOrderNews
 from pydyn.obc_irf import build_engine, simulated_moments
 from pydyn.occbin import Occbin
+from pydyn.simulate import simulate
 
 REF = Path(os.environ.get("PYDYN_REF", str(Path(__file__).resolve().parent.parent / "reference"))) / "dynareobc_octave" / "irf"
 NEWS = dict(obc_method="news", obc_horizon=32, obc_check_ahead=32)
@@ -24,7 +25,7 @@ def _model(d, text, name):
     (d / name).write_text(text)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        return pydyn.Model(pydyn.run_preprocessor(d / name))
+        return pydyn.Model(pydyn.run_preprocessor(d / name, extra_args=("output=third",)))
 
 
 @pytest.fixture(scope="module")
@@ -61,12 +62,13 @@ def _check(ob, out, ref, atol=2e-15):
                 np.testing.assert_allclose(v["linear"][:, j], getattr(ref["irfs_nobound"], key), rtol=0, atol=atol, err_msg=key)
                 np.testing.assert_allclose(v["offset"][j], np.atleast_1d(getattr(ref["offsets"], key))[0], rtol=0, atol=1e-14)
                 seen += 1
-    assert seen == len(out) * 7
+    assert seen == len(out) * sum(nm in m._ie for nm in ref["names"] if hasattr(ref["irfs"], f"{nm}_e")) >= len(out) * 5
 
 
 def _irf(ob, ref, method, order, **kw):
     if method != "fast":
-        kw["obc_irf_shocks"] = np.moveaxis(ref["allshocks"], 2, 0).transpose(0, 2, 1)
+        A = ref["allshocks"]                                        # (shock, period, replication); squeezed with one shock
+        kw["obc_irf_shocks"] = (A[None] if A.ndim == 2 else A).transpose(2, 1, 0)
         kw["obc_irf_drop"] = int(ref["drop"])
     return ob.irf_occbin(24, shocksigns=("pos",), obc_irf=method, obc_irf_shock_scale=float(ref["shockscale"]),
                          obc_order=order, **{**NEWS, **kw})
@@ -82,9 +84,10 @@ def test_irfs_match_dynareobc(nks, tag, method, order, formulation):
     assert max(np.abs(v["piecewise"] - v["linear"]).max() for v in out.values()) > 1e-3      # the bounds matter
 
 
-def _inject(ob, ref, tag, order):
+def _inject(ob, ref, tag, order, **more):
     """DynareOBC's root of the conditional covariance and its Sobol points in the cubature solver."""
-    kw = dict(NEWS, obc_order=order, obc_cubature=True, obc_cubature_regions=1, obc_qmc_level=6, obc_formulation="lcp")
+    kw = dict(NEWS, obc_order=order, obc_cubature=True, obc_cubature_regions=1, obc_qmc_level=6, obc_formulation="lcp",
+              **more)
     h = build_engine(ob, kw).h
     R = np.real(ref["Rcc"])[h.news._order]
     np.testing.assert_allclose(h.R @ h.R.T, R @ R.T, rtol=0, atol=1e-16)
@@ -103,7 +106,7 @@ def test_cubature_irfs_match_dynareobc(nks, tag, method, order):
         h.R, h.xi = own
 
 
-@pytest.mark.parametrize("order", [1, 2])
+@pytest.mark.parametrize("order", [1, 2, 3])
 def test_cubature_simulation_matches_dynareobc(nks, order):
     """300 periods with one-region cubature, where it does change the path (the fast IRFs above are barely affected by it)."""
     ref = _ref(f"o{order}_cub")
@@ -281,6 +284,105 @@ def test_cubature_formulations_and_regions(nks, method):
     np.testing.assert_allclose(a, b, rtol=0, atol=2e-4)
     j = nks.model._ie["R"]
     assert np.abs(a[:, j] - b[:, j]).max() < 0.05 * np.abs(a[:, j]).max()
+
+
+# --------------------------------------------------------------------------- order 3 and obc_linearisation
+@pytest.fixture(scope="module")
+def one(tmp_path_factory):
+    """One constraint, smoothing on the policy rate (reference/dynareobc_octave/nks_occ.mod)."""
+    return Occbin(_model(tmp_path_factory.mktemp("irf1"), (REF.parent / "nks_occ.mod").read_text(), "nks_occ.mod"))
+
+
+@pytest.mark.parametrize("formulation", ["lcp", "regime"])
+@pytest.mark.parametrize("model,tag,method", [("nks", "o3_fast", "fast"), ("nks", "o3_slow", "mean"), ("nks", "o3_median", "median"),
+                                              ("one", "one_o3_fast", "fast"), ("one", "one_o3_slow", "mean")])
+def test_order_three_irfs_match_dynareobc(request, model, tag, method, formulation):
+    ob = request.getfixturevalue(model)
+    ref = _ref(tag)
+    _check(ob, _irf(ob, ref, method, 3, obc_formulation=formulation), ref)
+    two = _irf(ob, ref, method, 2, obc_formulation=formulation)
+    with pytest.raises(AssertionError):                                            # third order matters at this tolerance
+        _check(ob, two, ref)
+
+
+@pytest.mark.parametrize("formulation", ["lcp", "regime"])
+@pytest.mark.parametrize("tag,method,order,lin", [("o2_rss_fast", "fast", 2, "rss"), ("o2_mean_slow", "mean", 2, "mean"),
+                                                  ("o3_rss_slow", "mean", 3, "rss")])
+def test_linearised_irfs_match_dynareobc(nks, tag, method, order, lin, formulation):
+    """obc_linearisation: the IRFs are first order around the point, and so are the offsets."""
+    ref = _ref(tag)
+    _check(nks, _irf(nks, ref, method, order, obc_formulation=formulation, obc_linearisation=lin), ref)
+
+
+@pytest.mark.parametrize("tag,method,order,lin", [("o3_cub", "fast", 3, "steady_state"), ("o3_slowcub", "mean", 3, "steady_state"),
+                                                  ("o2_slowcub8", "mean", 2, "steady_state"), ("o2_mean_cub", "fast", 2, "mean")])
+def test_order_three_and_linearised_cubature_irfs(nks, tag, method, order, lin):
+    ref = _ref(tag)
+    kw, h, own = _inject(nks, ref, tag, order, obc_linearisation=lin)
+    try:
+        _check(nks, _irf(nks, ref, method, order, **{k: v for k, v in kw.items() if k != "obc_order"}), ref)
+    finally:
+        h.R, h.xi = own
+
+
+def test_order_three_simulation_and_moments(one):
+    """DynareOBC's simulation behind the moments (300 periods, 100 dropped): the pruning starts no longer differ."""
+    ref = _ref("one_o3_fast")
+    S = loadmat(REF.parent / "shocks.mat")["ShockSequence"].reshape(-1, 1)
+    res = one.simulate(S, periods=300, obc_order=3, obc_moments=True, **NEWS)
+    idx = [one.model._ie[n] for n in ref["names"][:5]]
+    np.testing.assert_allclose(res.piecewise[100:][:, idx], ref["endo"][:5, 100:].T, rtol=0, atol=1e-13)
+    np.testing.assert_allclose(res.moments["mean"][idx], ref["endo"][:5, 100:].mean(axis=1), rtol=0, atol=1e-13)
+
+
+@pytest.mark.parametrize("method", ["fast", "mean"])
+def test_order_three_never_binding_is_the_pruned_girf(slack, method):
+    """pydyn's own pruned third-order simulation (``simulate(order=3, pruning=True)``). 'mean': the same draws, the same
+    numbers. 'fast': the analytic generalised IRF, against the average over antithetic draws."""
+    ob = slack
+    h = HigherOrderNews(ob.model, order=3, horizon=32, check_ahead=32)
+    T, drop, Rn = 12, 40, 6 if method == "mean" else 20000
+    e = _shock(ob, "e")
+    w, V = np.linalg.eigh(np.asarray(ob.model.Sigma_e, float))
+    S = np.random.default_rng(3).standard_normal((Rn, drop + T, 2))
+    if method == "fast":
+        S = np.concatenate([S, -S])
+    S = S @ ((V * np.sqrt(w)) @ V.T)
+    Rn = len(S)
+
+    def pruned(shocks):
+        """The third-order recursion for all replications at once (checked below against ``simulate``)."""
+        x = [np.zeros((h.n, Rn)) for _ in range(3)]
+        out = []
+        for t in range(drop + T):
+            x1, x2, x3, u = x[0][h.ist], x[1][h.ist], x[2][h.ist], shocks[:, t].T
+
+            def k(a, b):
+                return np.einsum("ir,jr->ijr", a, b).reshape(-1, Rn)
+            x3n = (h.ghx @ x3 + h.ghxx @ k(x1, x2) + h.ghxu @ k(x2, u)
+                   + (h.dr["ghxxx"] @ k(k(x1, x1), x1) + h.ghuuu @ k(k(u, u), u)) / 6
+                   + 0.5 * (h.ghxxu @ k(k(x1, x1), u) + h.ghxuu @ k(k(x1, u), u) + h.ghxss @ x1 + h.ghuss @ u))
+            x2n = h.ghx @ x2 + 0.5 * (h.ghxx @ k(x1, x1) + h.ghuu @ k(u, u) + 2 * h.ghxu @ k(x1, u) + h.ghs2[:, None])
+            x = [h.ghx @ x1 + h.ghu @ u, x2n, x3n]
+            v = np.empty((h.n, Rn))
+            v[h.ov] = x[0] + x[1] + x[2]
+            out.append(v.T)
+        return np.array(out)
+    np.testing.assert_allclose(pruned(S)[:, 0], simulate(h.dr, S[0], order=3, pruning=True) - ob.ys, rtol=0, atol=1e-13)
+    hit = S.copy()
+    hit[:, drop] += e
+    diff = pruned(hit)[drop:] - pruned(S)[drop:]
+    kw = {} if method == "fast" else dict(obc_irf_shocks=S, obc_irf_drop=drop)
+    out = ob.irf_occbin(T, exo_names=["e"], shocksigns=("pos",), obc_irf=method, obc_order=3, obc_method="news", **kw)[("e", "pos")]
+    two = ob.irf_occbin(T, exo_names=["e"], shocksigns=("pos",), obc_irf=method, obc_order=2, obc_method="news", **kw)[("e", "pos")]
+    third = np.abs(out["piecewise"] - two["piecewise"]).max()
+    assert third > 1e-8
+    if method == "mean":
+        np.testing.assert_allclose(out["piecewise"], diff.mean(axis=1), rtol=0, atol=1e-13)
+    else:
+        pair = 0.5 * (diff[:, :Rn // 2] + diff[:, Rn // 2:])
+        se = pair.std(axis=1, ddof=1) / np.sqrt(Rn // 2)
+        assert np.all(np.abs(out["piecewise"] - pair.mean(axis=1)) <= 5 * se + 1e-12)
 
 
 # ------------------------------------------------------------------------------------------------ options

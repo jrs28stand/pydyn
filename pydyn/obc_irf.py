@@ -35,15 +35,12 @@ DEFAULT_REPLICATIONS, DEFAULT_DROP, DEFAULT_PERIODS, DEFAULT_AR = 50, 100, 40, 5
 # ------------------------------------------------------------------------------------------------------ engine
 class Engine:
     """Many independent simulations (or expected paths) of the news-shock method side by side, on the precomputed maps of
-    ``HigherOrderNews`` / ``HigherOrderRegime`` (orders 1 and 2, LCP or regime formulation, with or without cubature).
+    ``HigherOrderNews`` / ``HigherOrderRegime`` (orders 1 to 3, LCP or regime formulation, with or without cubature).
 
-    The state of a column is ``(y1, y2, o, prev)``: the pruned components (DR order), the cumulative effect of past news
-    shocks and last period's total (declaration order, deviations from the deterministic steady state)."""
+    The state of a column is ``(y1, y2, y3, o, prev)``: the pruned components (DR order; ``y3`` includes DynareOBC's
+    ``first_sigma_2``), the cumulative effect of past news shocks and last period's total (declaration order, deviations from the deterministic steady state)."""
 
     def __init__(self, h: HigherOrderNews):
-        if h.order == 3:
-            raise NotImplementedError("obc_irf='fast', 'mean' and 'median' are not available with obc_order=3 yet: use obc_order=2, or "
-                                      "obc_irf='occbin'")
         self.h = h
         self.regime = h.news is None
         self.solver = h.rb if self.regime else h.news
@@ -51,20 +48,23 @@ class Engine:
         self.nx = h.ob.n_exo
         self.V0 = self.solver._V0
         ns = len(h.ist)
-        # DynareOBC's ``Mean_z``: the unconditional mean of the pruned state (zero at order 1) and, at order 2, the
+        # DynareOBC's ``Mean_z``: the unconditional mean of the pruned state (zero at order 1; the third-order component
+        # and E[x2 x1'], E[x1 x1 x1] are odd in the Gaussian shocks, so zero too) and, from order 2, the
         # unconditional variance of the first-order states, which the fast IRFs add to the shock's outer product.
         self.V = np.zeros((ns, ns))
         self.m2 = np.zeros(self.n)
-        if h.order == 2:
+        self.m2s = np.zeros(ns)
+        if h.order >= 2:
             F = h.ghxs
             if ns:
                 if np.abs(np.linalg.eigvals(F)).max() >= 1 - 1e-8:
-                    raise ValueError("obc_irf / obc_moments at order 2 need a stationary model: the mean of the pruned "
+                    raise ValueError("obc_irf / obc_moments at order 2 or 3 need a stationary model: the mean of the pruned "
                                      "state (DynareOBC's starting point) does not exist with a unit root")
                 self.V = solve_discrete_lyapunov(F, h.SigS)
                 m2s = np.linalg.solve(np.eye(ns) - F, 0.5 * (h.ghxx[h.ist] @ self.V.ravel()) + h.c2[h.ist])
             else:
                 m2s = np.zeros(0)
+            self.m2s = m2s
             self.m2 = h.ghx @ m2s + 0.5 * (h.ghxx @ self.V.ravel()) + h.c2           # DR order
         self.mean = np.empty(self.n)                                                  # declaration order, deviations
         self.mean[h.ov] = self.m2
@@ -76,24 +76,36 @@ class Engine:
     def mean_state(self, R):
         """DynareOBC's initial state (``SimulateModel`` without one): the mean of the pruned state, no past news shocks."""
         y1, y2 = np.zeros((self.n, R)), np.repeat(self.m2[:, None], R, axis=1)
-        return y1, y2, np.zeros((self.n, R)), np.repeat(self.mean[:, None], R, axis=1)
+        return y1, y2, np.zeros((self.n, R)), np.zeros((self.n, R)), np.repeat(self.mean[:, None], R, axis=1)
 
     # ------------------------------------------------------------------------------------------- news shocks
-    def solve(self, y1, y2, o_pre, prev, U, W=None):
-        """News shocks of R columns: (wedges (nws, R), binding in the current period (R, n_c)).  ``W``: (ns, ns, R), the
-        expectation of x1 x1' (default: the outer product of the realised first-order states)."""
+    def solve(self, y1, y2, y3, o_pre, prev, U, moments=None):
+        """News shocks of R columns: (wedges (nws, R), binding in the current period (R, n_c)).  ``moments``: the expected
+        ``(W = E x1 x1' (ns, ns, R), Z = E x2 x1' (ns, ns, R), T = E x1 x1 x1 (ns, ns, ns, R))``; Z and T are used at
+        order 3 only (default: the products of the realised state components).  ``y1[ist]`` is the expectation of x1."""
         h, R = self.h, y1.shape[1]
         n = self.n
         z = np.empty((h._nz, R))
-        if h.order == 2:
-            z[:n] = y1 + y2
-            x1 = y1[h.ist]
-            if W is None:
-                z[n:n + h._iu.size] = x1[h._iu] * x1[h._ju]
-            else:
-                z[n:n + h._iu.size] = W[h._iu, h._ju]
-        else:
+        if h.order == 1:
             z[:n] = y1
+        else:
+            z[:n] = y1 + y2 if h.order == 2 else y1 + y2 + y3
+            x1 = y1[h.ist]
+            W, Z, T = moments or (None, None, None)
+            p = n
+            if h.order == 3:
+                ns = x1.shape[0]
+                z[p:p + ns] = x1
+                p += ns
+            i2 = h._iu.size
+            z[p:p + i2] = x1[h._iu] * x1[h._ju] if W is None else W[h._iu, h._ju]
+            if h.order == 3:
+                p += i2
+                x2 = y2[h.ist]
+                z[p:p + ns * ns] = (x2[:, None, :] * x1[None, :, :] if Z is None else Z).reshape(ns * ns, R)
+                p += ns * ns
+                a, b, c = h._i3
+                z[p:p + a.size] = x1[a] * x1[b] * x1[c] if T is None else T[a, b, c]
         z[-n:] = o_pre
         w = np.zeros((self.nws, R))
         regimes = None
@@ -205,22 +217,58 @@ class Engine:
     def step(self, state, U):
         """One period of R simulations: (new state, total (n, R), without the bounds (n, R), binding (R, n_c))."""
         h = self.h
-        y1, y2, o, prev = state
+        y1, y2, y3, o, prev = state
         x1, x2 = y1[h.ist], y2[h.ist]
         R = U.shape[1]
-        if h.order == 2:
+        if h.order == 3:
+            y3 = self._third(x1, x2, y3[h.ist], U)
+        if h.order >= 2:
             quad = h.ghxx_s @ (x1[h._iu] * x1[h._ju])
             quad += h.ghuu @ (U[:, None, :] * U[None, :, :]).reshape(self.nx * self.nx, R)
             quad += 2 * h.ghxu @ (x1[:, None, :] * U[None, :, :]).reshape(x1.shape[0] * self.nx, R)
             y2 = h.ghx @ x2 + 0.5 * (quad + h.ghs2[:, None])
         y1 = h.ghx @ x1 + h.ghu @ U
         o_pre = h.ob.P @ o
-        w, flags = self.solve(y1, y2, o_pre, prev, U)
+        w, flags = self.solve(y1, y2, y3, o_pre, prev, U)
         o = o_pre + self.V0 @ w
         base = np.empty((self.n, R))
-        base[h.ov] = y1 + y2
+        base[h.ov] = y1 + y2 + y3
         total = base + o
-        return (y1, y2, o, total), total, base, flags
+        return (y1, y2, y3, o, total), total, base, flags
+
+    def _third(self, x1, x2, x3, U):
+        """``HigherOrderNews.step3`` for R columns."""
+        h, R = self.h, U.shape[1]
+
+        def kron(a, b):
+            return (a[:, None, :] * b[None, :, :]).reshape(a.shape[0] * b.shape[0], R)
+        a, b, c = h._i3
+        x1x1, uu = kron(x1, x1), kron(U, U)
+        return (h.ghx @ x3 + h.ghxx @ kron(x1, x2) + h.ghxu @ kron(x2, U)
+                + (h.ghxxx_s @ (x1[a] * x1[b] * x1[c]) + h.ghuuu @ kron(uu, U)) / 6.0
+                + 0.5 * (h.ghxxu @ kron(x1x1, U) + h.ghxuu @ kron(x1, uu) + h.ghxss @ x1 + h.ghuss @ U))
+
+    def _expected_third(self, U, y2):
+        """(E y3, E x2 x1', E x1 x1 x1) in the period of the shock ``U`` (ADDED to the random one), from the ergodic
+        distribution of the state.  ``y2``: the expected second-order component in that period."""
+        h, R = self.h, U.shape[1]
+        ns, ne, V, S = len(h.ist), self.nx, self.V, h.Sigma
+
+        def kron(a, b):
+            return (a[:, None, :] * b[None, :, :]).reshape(a.shape[0] * b.shape[0], R)
+
+        def const(v):
+            return np.repeat(np.ravel(v)[:, None], R, axis=1)
+        y3 = (h.ghxu @ kron(const(self.m2s), U) + h.ghuuu @ kron(kron(U, U), U) / 6.0
+              + 0.5 * (h.ghuuu @ kron(const(S), U) + h.ghxxu @ kron(const(V), U) + h.ghuss @ U))
+        a = h.ghus @ U                                                       # E x1
+        Z = y2[h.ist][:, None, :] * a[None, :, :]
+        Z += np.einsum("iae,er,aj->ijr", h.ghxu[h.ist].reshape(ns, ns, ne), U, V @ h.ghxs.T, optimize=True)
+        Z += np.einsum("ief,er,fj->ijr", h.ghuu[h.ist].reshape(ns, ne, ne), U, S @ h.ghus.T, optimize=True)
+        T = a[:, None, None, :] * a[None, :, None, :] * a[None, None, :, :]
+        T += (a[:, None, None, :] * V[None, :, :, None] + a[None, :, None, :] * V[:, None, :, None]
+              + a[None, None, :, :] * V[:, :, None, None])
+        return y3, Z, T
 
     def simulate(self, shocks, state):
         """``shocks`` (periods, R, n_exo) from ``state``: (final state, total, without the bounds (periods, R, n) in
@@ -246,25 +294,43 @@ class Engine:
         h, n, R = self.h, self.n, U.shape[1]
         y1 = h.ghu @ U
         y2 = np.repeat(self.m2[:, None], R, axis=1)
-        W = None
-        if h.order == 2:
+        y3 = np.zeros((n, R))
+        W = Z = T = None
+        if h.order >= 2:
             y2 = y2 + 0.5 * (h.ghuu @ (U[:, None, :] * U[None, :, :]).reshape(self.nx * self.nx, R))
             e = h.ghus @ U
             W = self.V[:, :, None] + e[:, None, :] * e[None, :, :]
+        if h.order == 3:
+            y3, Z, T = self._expected_third(U, y2)
         o_pre = np.zeros((n, R))
         prev = np.repeat(self.mean[:, None], R, axis=1)
-        w, flags = self.solve(y1, y2, o_pre, prev, U, W=W)
+        w, flags = self.solve(y1, y2, y3, o_pre, prev, U, moments=(W, Z, T))
         path = np.empty((periods, R, n))
-        m1, m2 = y1, y2
+        m1, m2, m3 = y1, y2, y3
+        ns = len(h.ist)
+        F, SigS = h.ghxs, h.SigS
         for t in range(periods):
             if t > 0:
-                if h.order == 2:
+                if h.order == 3:
+                    s1, s3 = m1[h.ist], m3[h.ist]
+                    Fs = F @ s1
+                    m3 = (h.ghx @ s3 + h.ghxx @ Z.transpose(1, 0, 2).reshape(ns * ns, R)
+                          + h.ghxxx @ T.reshape(ns ** 3, R) / 6.0 + h.M1 @ s1)
+                    Z = (np.einsum("ab,bcr,dc->adr", F, Z, F, optimize=True)
+                         + 0.5 * np.einsum("iab,abcr,jc->ijr", h.ghxx[h.ist].reshape(ns, ns, ns), T, F, optimize=True)
+                         + np.einsum("iae,ar,ef,jf->ijr", h.ghxu[h.ist].reshape(ns, ns, self.nx), s1, h.Sigma, h.ghus,
+                                     optimize=True)
+                         + h.c2[h.ist][:, None, None] * Fs[None, :, :])
+                    T = (np.einsum("ia,jb,kc,abcr->ijkr", F, F, F, T, optimize=True)
+                         + Fs[:, None, None, :] * SigS[None, :, :, None] + Fs[None, :, None, :] * SigS[:, None, :, None]
+                         + Fs[None, None, :, :] * SigS[:, :, None, None])
+                if h.order >= 2:
                     m2 = h.ghx @ m2[h.ist] + 0.5 * np.einsum("ij,jr->ir", h.ghxx,
                                                               W.reshape(-1, R), optimize=True) + h.c2[:, None]
-                    W = np.einsum("ab,bcr,dc->adr", h.ghxs, W, h.ghxs, optimize=True) + h.SigS[:, :, None]
+                    W = np.einsum("ab,bcr,dc->adr", F, W, F, optimize=True) + SigS[:, :, None]
                 m1 = h.ghx @ m1[h.ist]
             tot = np.empty((n, R))
-            tot[h.ov] = m1 + m2
+            tot[h.ov] = m1 + m2 + m3
             path[t] = tot.T
         return path, w, flags
 
