@@ -173,7 +173,20 @@ def _joint_update(dO, dZ, wc, L, Hi, err):
     return C @ u, S, -0.5 * (p * _LOG2PI + float(u @ u)) - float(np.sum(np.log(d)))
 
 
-def _gaussian_step(rf, y, obs, mean, S, Lq, opts, rng, N):
+class SigmaPointCollapseWarning(UserWarning):
+    """The importance weights of gf or gmf fell on a single sigma point: the filtered covariance collapses."""
+
+
+def _report_collapse(name, k):
+    if k:
+        from .dynare_bugs import warn_outer
+        warn_outer(f"{name}: in some periods one sigma point has more than 95% of the importance weight, so the filtered covariance "
+                   "collapses and the likelihood is unreliable (it can be wrong by many log points when the model is not close to "
+                   "linear). Use distribution_approximation=montecarlo, or filter_algorithm=nlkf, sis or apf. See "
+                   "docs/NONLINEAR_FILTERS.md.", SigmaPointCollapseWarning, stacklevel=3)
+
+
+def _gaussian_step(rf, y, obs, mean, S, Lq, opts, rng, N, collapse=None):
     """One period of the Gaussian filter from N(mean, SS'): ``(log density of y, mean, root)`` of the state of t, or None.
 
     A Gaussian proposal for z given y_t is built with a Kalman update, and the density of y_t and the moments of s_t are computed by
@@ -208,6 +221,8 @@ def _gaussian_step(rf, y, obs, mean, S, Lq, opts, rng, N):
             return None
         ll = top + math.log(s)
         w = w / s
+        if collapse is not None and np.max(np.abs(w)) > 0.95 and opts.distribution_approximation != "montecarlo":
+            collapse.append(1)
     mean, S = _moments(tmp[rf.mf0, :], w)
     return None if S is None else (ll, mean, S)
 
@@ -229,12 +244,14 @@ def gaussian_filter(rf, Y, start, opts, rng):
     if st is None:
         return np.nan, lik
     obs, S, Lq = st
-    mean = np.asarray(rf.StateVectorMean, float)
+    mean, collapse = np.asarray(rf.StateVectorMean, float), []
     for t in range(Y.shape[1]):
-        out = _gaussian_step(rf, Y[:, t], obs(t), mean, S, Lq, opts, rng, int(opts.number_of_particles))
+        out = _gaussian_step(rf, Y[:, t], obs(t), mean, S, Lq, opts, rng, int(opts.number_of_particles), collapse)
         if out is None:
+            _report_collapse("gaussian_filter", len(collapse))
             return np.nan, lik
         lik[t], mean, S = out
+    _report_collapse("gaussian_filter", len(collapse))
     return -np.sum(lik[start - 1:]), lik
 
 
@@ -257,12 +274,13 @@ def gaussian_mixture_filter(rf, Y, start, opts, rng):
     root = S0 @ linalg.cholesky(np.eye(n) - np.sum(spread ** 2) / G * np.ones((n, n)), lower=True)
     for c in comp:
         c[1] = root
+    collapse = []
     for t in range(Y.shape[1]):
         o = obs(t)
         for g in range(G):
             if lw[g] == -np.inf:
                 continue
-            out = _gaussian_step(rf, Y[:, t], o, comp[g][0], comp[g][1], Lq, opts, rng, int(opts.number_of_particles))
+            out = _gaussian_step(rf, Y[:, t], o, comp[g][0], comp[g][1], Lq, opts, rng, int(opts.number_of_particles), collapse)
             if out is None:                                    # the component is dropped
                 lw[g] = -np.inf
             else:
@@ -273,6 +291,7 @@ def gaussian_mixture_filter(rf, Y, start, opts, rng):
             return np.nan, lik
         lik[t] = 0.0 if o[0] is None and np.all(np.isfinite(lw)) else top + math.log(np.sum(np.exp(lw - top)))
         lw = lw - lik[t]
+    _report_collapse("gaussian_mixture_filter", len(collapse))
     return -np.sum(lik[start - 1:]), lik
 
 
