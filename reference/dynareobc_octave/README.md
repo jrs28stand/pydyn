@@ -55,6 +55,6 @@ Order 3 needs Dynare 4.5.4's `k_order_perturbation` MEX file: `k_order/build.sh`
 `nk_max.mod` with `order=3`; `ref_o3.mat`, `ref_o3cub.mat`, `ref_o3rss.mat`, `ref_o3mean.mat` (options as above).
 `nks_max.mod` / `nks_occ.mod` add interest-rate smoothing (`Rn(-1)`, an endogenous state): the plain model's only state
 is an AR(1) shock, which cannot tell pruning schemes or starting values apart. `nks_ref_*.mat` are its runs
-(`nks_o<k>.mod` copied to `nk_o<k>.mod`); `nks_sob.mat` the Sobol points (dimension 7).
+(run with a copy of `nks_max.mod` with `order=<k>` named `nk_o<k>.mod`); `nks_sob.mat` the Sobol points (dimension 7).
 `dynareobc_octave.patch` gained one line in `ObtainRootConditionalCovariance.m`: Octave's complex Schur form returned
 complex vectors for the order-3 run of `nk`, and GLPK then stopped.

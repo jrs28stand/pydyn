@@ -14,4 +14,4 @@ steady_state_model;
     c = 1; pi = 1; Rn = 1 / beta; R = 1 / beta; a = 0;
 end;
 shocks; var e = 1; end;
-stoch_simul( order = ORDERHERE, irf = 0, periods = 300, drop = 1, nograph );
+stoch_simul( order = 2, irf = 0, periods = 300, drop = 1, nograph );

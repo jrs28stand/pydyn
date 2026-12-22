@@ -39,7 +39,7 @@ recursion the maps are tested against. Same M, solvers, cubature (first-order co
 **Checks** (`tests/test_obc_order3.py`; values from the development runs): DynareOBC (nk; `nks` = nk with interest-rate
 smoothing) 2e-16 in both formulations, M 3e-16; cubature one region 4e-16 (on `nks` only with DynareOBC's relevance
 tolerance, else 6e-6); fast = direct 2e-18; expected path = exact quadrature 4e-18; = Monte Carlo (400,000 paths,
-horizons 1-10) within 2.5 standard errors; never binding = `simulate(order=3, pruning=True)` 2e-15; y3 switched off
+horizons 1-10; development run only, not in the tests) within 2.5 standard errors; never binding = `simulate(order=3, pruning=True)` 2e-15; y3 switched off
 gives order 2 to 1e-16; regime = LCP 2e-16; NKM runs, every period passes OccBin's test.
 
 **Cost** per period (150 periods), order 2 -> 3: nk 0.046 -> 0.077 ms; NKM (7 states, 3 shocks) 0.081 -> 0.134 ms; with
