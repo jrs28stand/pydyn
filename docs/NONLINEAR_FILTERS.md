@@ -13,7 +13,7 @@ statement about every model.
 | Situation | Use | Why |
 |---|---|---|
 | Mild curvature, many evaluations (mode finding, first look) | `nlkf` | about 0.02 s per likelihood; no random numbers |
-| Any curvature, moderate cost | `gf` with `distribution_approximation=montecarlo` | within 1 log point of the reference in every complete-data case measured |
+| Any curvature, moderate cost | `gf` with `distribution_approximation=montecarlo` | within 1.1 log points of the reference in every case measured (differences between parameter vectors: 1.6) |
 | Final results, strong curvature, checks of the two above | `sis` or `apf`, 20,000 particles or more | consistent: the error vanishes with the number of particles |
 | Small measurement errors (10% of the standard deviation or less) | `apf`, or `cpf` with `cpf_weights=murrayjonesparslow` | `sis` needs very many particles |
 | Long runs of empty periods (several months or more) | `sis`, `apf` | the Gaussian filters lose variance, see below |
@@ -26,18 +26,18 @@ log likelihood over the three models. Second: largest absolute error in the DIFF
 (shocks +12%, persistence x0.96, curvature x1.4), which is what estimation uses. The simulation filters' figures are averages of 3 runs and contain
 their Monte Carlo noise. "Gaps": 25% of the values missing at random, 13 empty periods (12 in a row), one series starting late.
 
-| Filter | 0.03 complete | 0.03 gaps | 0.1 complete | 0.1 gaps | 0.3 complete | 0.3 gaps (2 and 5 states) |
+| Filter | 0.03 complete | 0.03 gaps | 0.1 complete | 0.1 gaps | 0.3 complete | 0.3 gaps |
 |---|---|---|---|---|---|---|
 | Kalman filter on the linear part | 0.3 / 0.2 | 0.8 / 0.5 | 7.2 / 1.1 | 1.6 / 2.2 | 89 / 9.9 | 46 / 6.3 |
 | `nlkf` (unscented) | 0.3 / 0.2 | 0.5 / 0.2 | 1.0 / 0.9 | 0.9 / 0.7 | 8.5 / 8.7 | 3.2 / 4.4 |
-| `gf`, `distribution_approximation=montecarlo`, 20,000 draws | 0.2 / 0.2 | 0.2 / 0.1 | 0.3 / 0.2 | 0.6 / 0.4 | 0.2 / 1.6 | 1.0 / 0.7 |
-| `gf`, default sigma points | 0.5 / 0.6 | 0.2 / 0.3 | 4.1 / 3.7 | 2.7 / 1.6 | 74 / 204, or NaN | 22 / 7.0 |
-| `sis`, 20,000 | 0.1 / 0.5 | 0.3 / 0.4 | 0.6 / 0.8 | 0.3 / 0.9 | 1.5 / 1.5 | 0.4 / 0.5 |
-| `apf`, 20,000 | 0.6 / 0.6 | 0.2 / 0.3 | 0.2 / 0.3 | 0.2 / 0.3 | 1.7 / 2.2 | 0.4 / 0.6 |
+| `gf`, `distribution_approximation=montecarlo`, 20,000 draws | 0.2 / 0.2 | 0.2 / 0.1 | 0.3 / 0.2 | 0.6 / 0.3 | 0.2 / 1.6 | 1.0 / 0.7 |
+| `gf`, default sigma points | 0.5 / 0.6 | 0.2 / 0.3 | 4.1 / 3.7 | 2.7 / 1.6 | 74 / NaN | 25 / 7.7 |
+| `sis`, 20,000 | 0.1 / 0.5 | 0.3 / 0.4 | 0.6 / 0.8 | 0.3 / 0.9 | 1.5 / 1.5 | 0.4 / 0.6 |
+| `apf`, 20,000 | 0.6 / 0.6 | 0.1 / 0.3 | 0.2 / 0.3 | 0.2 / 0.3 | 1.7 / 2.1 | 0.4 / 0.6 |
 | `cpf`, `amisanotristani` (default), 2,000 | 1.4 / 1.6 | 0.4 / 0.8 | 1.8 / 1.6 | 1.4 / 0.6 | 5.2 / 1.8 | 1.4 / 0.9 |
-| `cpf`, `murrayjonesparslow`, 2,000 | 1.2 / 1.6 | 0.6 / 0.9 | 0.7 / 1.7 | 0.6 / 1.3 | 1.1 / 1.1 (2 and 5 states) | 0.1 / 1.1 |
-| Dynare 7.2 `gf` | 152 / 43 | refused | 144 / 20 | refused | 112 / 14 (2 and 5 states) | refused |
-| Dynare 7.2 `nlkf` | 33 / 2.7 | refused | 33 / 5.4 | refused | 48 / 13 (2 and 5 states) | refused |
+| `cpf`, `murrayjonesparslow`, 2,000 | 1.1 / 1.6 | 0.6 / 0.9 | 0.7 / 1.7 | 0.6 / 1.3 | 1.8 / 1.8 | 0.8 / 1.1 |
+| Dynare 7.2 `gf` | 152 / 43 | refused | 144 / 20.0 | refused | 112 / 19.5 | refused |
+| Dynare 7.2 `nlkf` | 33 / 2.7 | refused | 33 / 5.4 | refused | 69 / 12.6 | refused |
 
 Cost, seconds per likelihood, 120 periods, one core, 5 states and 3 shocks / 20 states and 7 shocks: `nlkf` 0.02 / 0.03; `gf` with sigma
 points 0.05 / 0.08, with 5,000 draws 0.26 / 1.6; `gmf` 0.20 / 0.39; `sis` with 5,000 particles 0.21 / 1.9; `apf` 0.43 / 3.5; `cpf` with
@@ -180,7 +180,9 @@ Exact Kalman likelihood, linear models, 6 combinations of dimensions (up to 5 st
 
 - `nlkf` and `gf` (unscented, cubature), `gmf` with one component: largest error 9e-12. `gmf` with its 5 default components: 1.7e-3 (the initial mixture is not normal).
 - `gf` with 1,000 draws: up to 1.2.
-- `sis`, `apf`, `cpf`: the likelihood estimator is unbiased: mean of exp(error) over 4,000 runs equal to 1 within 1.5 standard errors in all the finished cases with and without gaps (`sis`, `apf`, `cpf`, systematic and generic resampling). On the model with 2 states and 10% errors, 100 periods: error and
+- `sis`, `apf`, `cpf`: the likelihood estimator is unbiased: mean of exp(error) over 4,000 runs equal to 1 within 1.5 standard errors in every case run with sigma-point proposals, with and without gaps (`sis`, `apf`, `cpf`, systematic and generic resampling). `cpf` with
+  `proposal_approximation=montecarlo` gave 0.983 (3.8 standard errors low) in one batch of 1,500 runs; three batches of 5,000 gave 0.996, 60,000 shorter runs 1.007 (0.018): heavy-tailed weights,
+  whose sample mean and standard error are unreliable, not a bias we could find. On the model with 2 states and 10% errors, 100 periods: error and
   standard deviation of a run -12.0 (4.9) with 1,000 and -0.7 (1.2) with 10,000 particles (`sis`); -10.4 (5.0) and -0.3 (1.0) (`apf`); 0.01 (0.28) with 200 and
   0.00 (0.03) with 2,000 (`cpf`).
 
@@ -195,5 +197,5 @@ for a reason related to the state (all the filters assume the gaps are not infor
 
 ## State / next step
 
-Done: corrections, missing data, tests, registry, README, this page. Open, for the owner: whether the default `distribution_approximation` of `gf` and `gmf` should become
+Done: corrections, missing data, tests, registry, README, this page (828 tests pass with `-k "nonlinear or particle or filter or bug or option"`, 2 skipped). Not run: the full suite and the acceptance sweep (its runs use `replicate_dynare_bugs`). Open, for the owner: whether the default `distribution_approximation` of `gf` and `gmf` should become
 `montecarlo`, and the default `cpf_weights` `murrayjonesparslow`; closed-form moments for `nlkf` at order 2.
