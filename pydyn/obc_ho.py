@@ -697,7 +697,7 @@ class HigherOrderNews(Order3):
 
     def _relevant_points(self, q):
         """Indices (increasing) of the points q + R xi_j that fail the relevance test of the original code,
-        ``not all(p >= -1e-8 max(1, max|p|))``. Exact skipping: by Cauchy-Schwarz p_h >= q_h - |R_h| |xi_j|, so
+        ``not all(p >= -1e-8 max(1, max|p|))`` (DynareOBC's own tolerance is eps^(1/4)). Exact skipping: by Cauchy-Schwarz p_h >= q_h - |R_h| |xi_j|, so
         points with |xi_j| <= min_h q_h/|R_h| (1 - 1e-9) are non-relevant (the margin dwarfs rounding), and
         min_h p_h >= -1e-8 implies non-relevant whatever max|p| is."""
         _, _, xn_sorted, order, rown, rmax, xa = self._cub_prep()
