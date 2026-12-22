@@ -1913,7 +1913,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         from .matlab import BUILTINS
         for key in ("colormap", "nodisplay", "graph_format", "fig_name", "detail_plot", "init2shocks", "steadystate", "write_xls",
                     "type", "plot_init_date", "plot_end_date", "diff", "flip", "max_nrows"):
-            v = self.opt("initial_condition_decomp." + key, None)
+            v = self.opt_raw("initial_condition_decomp." + key)       # as Dynare, empty values too
             if v is not None:
                 self.set_options("plot_shock_decomp." + key, v)
         self.set_options("plot_shock_decomp.realtime", np.float64(0))
