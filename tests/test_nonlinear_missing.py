@@ -305,3 +305,38 @@ def test_a_linear_model_at_higher_order_has_the_kalman_likelihood(tmp_path, orde
         exact = -Estimation(m, data=data, order=1, riccati_tol=1e-14)._minus_loglik(nl["nlkf"].x0)
     for a, v in ll.items():
         assert v == pytest.approx(exact, abs=1e-7), a
+
+
+@pytest.mark.parametrize("name", ["sis", "apf"])
+def test_pruned_order_2_with_gaps_against_the_reference(name):
+    m = R.make(3, 2, 2, 12, 0.4, curvature=0.2)
+    Y = R.gaps(R.simulate(m, 60, np.random.default_rng(4), True), "mixed", 3)
+    ref = np.mean([R.particle(m, Y, 60000, s, True).sum() for s in range(4)])
+    got = np.mean([-run(name, m.reduced_form(), Y, s, number_of_particles=20000, pruning=True)[0] for s in range(3)])
+    assert abs(got - ref) < 1.0, (got, ref)
+
+
+@needs_korder
+@pytest.mark.parametrize("pruning", [False, True])
+def test_order_3_with_gaps_against_the_reference(example, pruning, tmp_path):
+    text = EXAMPLE.read_text().replace("order=2", "order=3").replace("stderr 0.02", "stderr 0.05").replace("gam = 2", "gam = 8")
+    (tmp_path / "m.mod").write_text(text)
+    (tmp_path / "mixed_frequency_data.csv").write_bytes((example / "mixed_frequency_data.csv").read_bytes())
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        m = pydyn.Model(pydyn.run_preprocessor(tmp_path / "m.mod"))
+
+        def loglik(name, N, **kw):
+            v = []
+            for s in range(3):
+                e = NonlinearEstimation(m, nobs=45, filter_algorithm=name, number_of_particles=N, rng="numpy", particle_seed=s,
+                                        particle_pruning=pruning, **kw)
+                v.append(-e.run_filter(e.x0)[0])
+            return np.mean(v), e.reduced_form(e.x0), e.data.T
+        got, rf, Y = loglik("sis", 20000)
+        ref = np.mean([R.third_order_particle(rf, Y, 60000, s, pruning).sum() for s in range(3)])
+        assert abs(got - ref) < 1.0
+        assert abs(loglik("apf", 20000)[0] - ref) < 1.0
+        if not pruning:
+            assert abs(loglik("cpf", 2000, cpf_weights="murrayjonesparslow")[0] - ref) < 1.0
+            assert abs(loglik("gf", 5000, distribution_approximation="montecarlo")[0] - ref) < 1.0

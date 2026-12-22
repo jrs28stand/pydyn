@@ -160,3 +160,43 @@ def gaps(Y, kind, seed=0):
 
 
 PATTERNS = ("none", "random", "periods", "quarterly", "late", "mixed")
+
+
+def third_order_particle(rf, Y, N, seed, pruning):
+    """Bootstrap particle filter on a third-order reduced form (arrays of Dynare's dr, Kronecker columns, first index slowest),
+    written from the formulas of the third-order approximation; with ``pruning`` the three components are carried separately."""
+    rng = np.random.default_rng(seed)
+    n, q = len(rf.mf0), rf.Q.shape[0]
+    ss = rf.steadystate[:, None]
+    k = lambda *v: np.einsum(",".join("abc"[i] + "N" for i in range(len(v))) + "->" + "abc"[:len(v)] + "N", *v).reshape(-1, N)   # noqa: E731
+    dev = root(rf.StateVectorVariance) @ rng.standard_normal((n, N))
+    drift = (rf.StateVectorMean - rf.state_variables_steady_state)[:, None]
+    x1, x2, x3 = (dev, drift + 0 * dev, 0 * dev) if pruning else (dev + drift,) * 3
+    Lq, lik = root(rf.Q), []
+    for y in Y.T:
+        e = Lq @ rng.standard_normal((q, N))
+        const = 0.5 * rf.ghs2.reshape(-1, 1) + 0.5 * rf.ghuu @ k(e, e)
+        cubic = (rf.ghxxx @ k(x1, x1, x1) / 6 + rf.ghuuu @ k(e, e, e) / 6 + 0.5 * rf.ghxxu @ k(x1, x1, e) + 0.5 * rf.ghxuu @ k(x1, e, e)
+                 + 0.5 * rf.ghxss @ x1 + 0.5 * rf.ghuss @ e)
+        if pruning:
+            z1 = rf.ghx @ x1 + rf.ghu @ e
+            z2 = rf.ghx @ x2 + const + 0.5 * rf.ghxx @ k(x1, x1) + rf.ghxu @ k(x1, e)
+            z3 = rf.ghx @ x3 + cubic + rf.ghxx @ k(x1, x2) + rf.ghxu @ k(x2, e)
+            out, new = ss + z1 + z2 + z3, (z1[rf.mf0], z2[rf.mf0], z3[rf.mf0])
+        else:
+            out = ss + rf.ghx @ x1 + rf.ghu @ e + const + 0.5 * rf.ghxx @ k(x1, x1) + rf.ghxu @ k(x1, e) + cubic
+            new = (out[rf.mf0] - ss[rf.mf0],) * 3
+        i = np.flatnonzero(~np.isnan(y))
+        if i.size:
+            Hi = rf.H[np.ix_(i, i)]
+            v = y[i, None] - out[rf.mf1[i]]
+            lw = -0.5 * np.sum(v * np.linalg.solve(Hi, v), axis=0)
+            w = np.exp(lw - lw.max())
+            lik.append(lw.max() + np.log(w.mean()) - 0.5 * (i.size * np.log(2 * np.pi) + np.linalg.slogdet(Hi)[1]))
+            c = np.cumsum(w)
+            j = np.minimum(np.searchsorted(c, (np.arange(N) + rng.random()) / N * c[-1]), N - 1)
+            new = tuple(a[:, j] for a in new)
+        else:
+            lik.append(0.0)
+        x1, x2, x3 = new
+    return np.array(lik)
