@@ -259,7 +259,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self._store_smoother_results(res, bool(self.opt_flag("filtered_vars")), calib=True)
         self.fig_classical_smoother(res, 0 if est_ is None else self._estimated_me_count(est_))
         # CalibSmootherStatement::writeOutput sets smoother and order = 1; evaluate_smoother.m returns the options_ of
-        # dynare_estimation_init.m.  They stay for the statements that follow (a later stoch_simul without order= runs at order 1)
+        # dynare_estimation_init.m.  They stay for the commands and MATLAB lines that follow
         self.set_options("smoother", np.bool_(True))
         self.set_options("order", _F(1.0))
         self._options_after_init(est_, res.smoothed.shape[0])

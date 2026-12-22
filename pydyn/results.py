@@ -568,6 +568,7 @@ class _Core(CommandsMixin):
         from .octave_rng import OctaveRandom
         from .results_m import build_M
         self.model = model
+        model._est_entries, model._est_executed = [], True     # estim_params_ is empty until an estimated_params block has run
         self.mod_file = Path(mod_file)
         self.name = self.mod_file.stem
         self.refused: dict = {}

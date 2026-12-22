@@ -10,6 +10,9 @@ without commands (the defaults of matlab/default_option_values.m), taken from a 
     octave: dynare e nograph noclearall; save('-mat7-binary','opt.mat','options_')   (e.mod: a one-line model)
     python tools/make_default_options.py opt.mat pydyn/data/default_options.json
 
+options_.plot_shock_decomp.nodisplay copies options_.console_mode, which is true where Octave has no display: set it to false by hand
+after regenerating (as in a session with a display, and in tools/accept_octave.py's references).
+
 Encoding (see pydyn.results): a JSON object is a struct, a number/bool/string is that scalar, and
 {"$": "d"|"b"|"c", "shape": [r, c], "data": [...column-major...]} an array (double, logical, cell)."""
 import json
