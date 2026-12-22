@@ -359,6 +359,8 @@ class MiMixin:
         self._mi_est = est
         if not self.opt_flag("dsge_var"):
             self.set_options("nobs", np.float64(float(est.nobs)))
+        self._options_after_init(est)
+        self._direct_init_options()
         self._mi_state_space(est)
         self._set_prior(est)
         self.push()
@@ -367,6 +369,19 @@ class MiMixin:
                 DynareObject("hh", why), self.M_, self.options_, self.oo_, DynareObject("estim_params_", _WHY_ESTIM),
                 DynareObject("bayestopt_", why), DynareObject("bounds", why)]
         return outs[:max(nargout, 1)]
+
+    def _direct_init_options(self):
+        """What a direct call of dynare_estimation_init.m leaves and ``estimation`` puts back: an unset first_obs becomes 1, and
+        qz_criterium is the value of select_qz_criterium_value.m."""
+        fo = self.opt("first_obs", None)
+        if fo is None or (np.ndim(fo) == 0 and fo != fo):
+            self.set_options("first_obs", np.float64(1.0))
+        qz = self.opt("qz_criterium", None)
+        if self.opt("lik_init", 1) != 1:
+            if qz is None or qz <= 1:
+                self.set_options("qz_criterium", np.float64(1 + 1e-6))
+        elif qz is None:
+            self.set_options("qz_criterium", np.float64(1 - 1e-6))
 
     #: sub-commands of ``prior`` and what pydyn does with them: they only display (plot, table, moments) or write the draws and
     #: moment distributions under ``<fname>/prior`` (simulate, moments(distribution), irfs(distribution), optimize)
@@ -403,7 +418,8 @@ class MiMixin:
             raise MatlabError("VAROBS statement is missing!")                  # dynare_estimation_init.m
         # dynare_estimation_init(M_.endo_names, M_.fname, 1, ...): the state space of the restricted problem and the prior fields
         self.set_options("varlist", R.cellstr(list(m.endo_names)))
-        self.set_options("number_of_observed_variables", np.float64(len(m.varobs)))
+        self._options_after_init(est)
+        self._direct_init_options()
         self._mi_state_space(est)
         self._set_prior(est)
         self.push()

@@ -1202,7 +1202,7 @@
 "colormap":{
 "$":"s0"
 },
-"nodisplay":true,
+"nodisplay":false,
 "graph_format":"eps",
 "detail_plot":false,
 "init2shocks":{

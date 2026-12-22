@@ -203,7 +203,7 @@ def _dec(v):
         if kind is None:
             return Struct({k: _dec(x) for k, x in v.items()})
         if kind == "s0":
-            return np.zeros((0, 0))
+            return ""                           # '': ischar() is true, isempty() too
         if kind == "x":
             return Tainted("a struct array that pydyn does not represent")
         shape = tuple(v["shape"])
@@ -233,16 +233,28 @@ def _copy_tree(s):
     return Struct({k: _copy_tree(v) if isinstance(v, Struct) else v for k, v in s.items()})
 
 
-def option_value(v):
+#: options the preprocessor holds as vectors of integers (``driver.option_vec_int`` in DynareBison.yy): its driver writes them as
+#: columns (``[1;2]``).  Every other numeric list (``option_vec_value``: ``[0 1]``) is written as a row; the JSON does not tell them apart
+_VEC_INT = {"additional_optimizer_steps", "bandpass.passband", "conditional_variance_decomposition", "convergence.geweke.taper_steps",
+            "filter.particle.diagnostics.graph_periods", "filter_step_ahead", "first_obs", "ms.equations", "nobs",
+            "shock_decomp.fast_realtime", "shock_decomp.save_realtime", "write_regimes.periods"}
+_DATE_OPTION = re.compile(r"\s*dates\(\s*'[^']*'\s*\)\s*")
+
+
+def option_value(v, name=None):
     """The MATLAB value of an option as the preprocessor's driver writes it (see Statement.cc,
-    OptionsList::writeOutputCommon): numbers are doubles, booleans logicals, strings char, a list of
-    integers a column vector, other numeric lists a row vector, a list of names a cell column."""
+    OptionsList::writeOutputCommon): numbers are doubles, booleans logicals, strings char (the doubled quotes of the driver's
+    string literal are single ones in the value), dates ``dates`` objects, a list of integers a column vector if the option is one
+    of the preprocessor's integer vectors (``_VEC_INT``) and a row otherwise, a list of names a cell column."""
     if isinstance(v, bool):
         return np.bool_(v)
     if isinstance(v, (int, float)):
         return _F(v)
     if isinstance(v, str):
-        return v
+        if _DATE_OPTION.fullmatch(v):
+            d = _dates.Date.parse(v)
+            return _ml.DatesV(d.freq, [d.time])
+        return v.replace("''", "'")
     if isinstance(v, dict):
         if "symbol_list" in v:
             return cellstr(v["symbol_list"], column=False) if len(v["symbol_list"]) <= 1 else cellstr(v["symbol_list"])
@@ -258,9 +270,9 @@ def option_value(v):
             vals = [float(x) for x in v]
         except (TypeError, ValueError):
             return Cell([option_value(x) for x in v], (len(v), 1))
-        if all(x == int(x) for x in vals):
-            return col(vals) if len(vals) > 1 else _F(vals[0])
-        return row(vals)
+        if len(vals) == 1:
+            return _F(vals[0])
+        return col(vals) if name in _VEC_INT else row(vals)
     return v
 
 
@@ -562,6 +574,7 @@ class _Core(CommandsMixin):
         self.touched = set(_ALWAYS_OPTIONS)
         self._json_opts: dict = {}
         self._flat: dict = {}
+        self._left_options: dict = {}               # see leave_options
         self.shocks = dict(shocks or {})            # {k: exo path}: shocks reused by the k-th stoch_simul with periods > 0
         self._n_simul = 0
         self.seed = 0 if seed is None else seed
@@ -582,8 +595,14 @@ class _Core(CommandsMixin):
         opts["dirname"] = self.name
         opts["dynare_version"] = "7.2"
         opts["nograph"] = np.bool_(bool(nograph))
-        if model.linear:
-            opts["linear"] = np.bool_(True)
+        # ModFile.cc writes these from the options of the model block; default_option_values.m sets steadystate_flag from the files
+        # that are there and options_.ms.file_tag to the name of the .mod file
+        from .blocks import model_block_options
+        block_opts = model_block_options(model)
+        for key in ("linear", "block", "bytecode", "use_dll"):
+            opts[key] = np.bool_(key in block_opts or (key == "linear" and bool(model.linear)))
+        opts["ms"]["file_tag"] = self.name
+        opts["steadystate_flag"] = _F(self._steadystate_flag())
         from .optimal_policy import is_ramsey
         opts["ramsey_policy"] = np.bool_(is_ramsey(model))      # ModFile.cc: options_.ramsey_policy = ramsey_model_present
         self.I.globals["M_"] = tag_tree(build_M(model, self.name), "M_")
@@ -652,6 +671,12 @@ class _Core(CommandsMixin):
 
     def set_options(self, path, value):
         self.I.globals["options_"] = struct_set(self.options_, path, value)
+
+    def leave_options(self, path, value):
+        """A field of options_ that Dynare's own code sets as a by-product (not an option of the .mod file): it can be read, and it is
+        not handed to the option readers as a request, unless the .mod file changes it afterwards."""
+        self.set_options(path, value)
+        self._left_options[path] = value
 
     def refuse(self, tag, names, why):
         for n in names:
@@ -755,7 +780,9 @@ class _Core(CommandsMixin):
         flat = flatten(self.options_)
         for k, v in flat.items():
             old = self._flat.get(k, _MISSING)
-            if old is _MISSING or not same_value(v, old):
+            if k in self._left_options and same_value(v, self._left_options[k]):
+                self.touched.discard(k)
+            elif old is _MISSING or not same_value(v, old):
                 self.touched.add(k)
         self._flat = flat
         legacy = {}
@@ -768,8 +795,8 @@ class _Core(CommandsMixin):
                 legacy[k] = orig[1]
                 continue
             pv = py_value(v)
-            if isinstance(pv, list) and not pv:
-                continue                                # [] is "not set" in options_
+            if isinstance(pv, (list, str)) and not pv:
+                continue                                # [] (and '') is "not set" in options_
             legacy[k] = pv
         m = self.model
         steady = {k: v for k, v in legacy.items() if k in STEADY_KEYS}
@@ -800,6 +827,13 @@ class _Core(CommandsMixin):
             has_me = bool(np.any(h != 0))
             self.set_M("Correlation_matrix_ME", mat(m.me_corr_matrix(m.varobs)) if has_me else _F(1.0))
 
+    def _steadystate_flag(self):
+        """default_option_values.m: 2 with a steady_state_model block (the preprocessor's +<fname>/steadystate.m), 1 with a
+        <fname>_steadystate.m file, else 0."""
+        if self.model.steady_state_model:
+            return 2.0
+        return 1.0 if (self.model.json_dir.parents[2] / f"{self.name}_steadystate.m").is_file() else 0.0
+
     def _push_all(self):
         self.push()
         self.push_steady()
@@ -816,7 +850,7 @@ class _Core(CommandsMixin):
     def write_options(self, opts):
         """Dynare's driver writes the options of a statement into options_ (``options_.x = ...``)."""
         for key, val in (opts or {}).items():
-            v = option_value(val)
+            v = option_value(val, key)
             self.set_options(key, v)
             self._json_opts[key] = (v, val)
             self.touched.add(key)
@@ -922,7 +956,7 @@ class _Core(CommandsMixin):
             self.vars["var_list_"] = cellstr([str(x) for x in (st.get("symbol_list") or [])])
         try:
             if kind in IGNORED:
-                pass
+                self._ignored_statement_options(st)
             elif kind in DECLARATIONS:
                 self.declare(st)
             else:
@@ -942,6 +976,14 @@ class _Core(CommandsMixin):
             m._reduction_default = None
         self.push()
 
+    def _ignored_statement_options(self, st):
+        """What the statements that only print leave in options_."""
+        kind = st["statementName"]
+        if kind == "resid" and st.get("options"):
+            self.write_options(st["options"])
+        elif kind == "dsample":                         # dsample.m
+            self.set_options("smpl", col([float(st["value1"]), float(st["value2"])]))
+
     def declare(self, st):
         m = self.model
         kind = st["statementName"]
@@ -956,10 +998,23 @@ class _Core(CommandsMixin):
         if len(m.unhandled_statements) > n0:
             raise ResultsError(f"the Dynare statement <{kind}> is not supported by pydyn.dynare() "
                                f"({m.unhandled_statements[-1]})")
-        if kind not in _NO_OPTIONS_KINDS:
+        if kind == "estimation_data":                   # EstimationDataStatement::writeOutput: the fields of options_.dataset
+            given = dict(st.get("options") or {})
+            if "_series_name" in st:                    # data(series=...): materialise_series made it a file
+                given.pop("file", None)
+                given["series"] = st["_series_name"]
+            self.write_options({f"dataset.{k}": v for k, v in given.items()})
+        elif kind in ("initval_file", "histval_file"):
+            # InitvalFileStatement / HistvalFileStatement::writeOutput: the options go to options_initvalf / options_histvalf, not to
+            # options_ (a later estimation must not see this datafile or first_obs)
+            if kind == "initval_file":
+                self.set_options("initval_file", np.bool_(True))
+                self._set_initval_periods(st)
+        elif kind not in _NO_OPTIONS_KINDS:
             self.write_options(st.get("options"))
         if kind == "set_time":
-            self.set_options("initial_period", str(_dates.Date.parse(st["period"])))
+            d = _dates.Date.parse(st["period"])
+            self.set_options("initial_period", _ml.DatesV(d.freq, [d.time]))
         if kind in ("initval", "endval", "load_params_and_steady_state", "homotopy") or \
                 (kind == "steady" and st.get("options", {}).get("homotopy_mode")):
             self.push_steady()
@@ -971,6 +1026,10 @@ class _Core(CommandsMixin):
             self.vars[st["name"]] = _F(m.params[m._ip[st["name"]]])      # the driver also defines the variable
         if kind == "occbin_constraints":                # OccbinConstraintsStatement::writeOutput: oo_.dr=set_state_space(oo_.dr,M_);
             self.set_state_space_dr()
+            for key in ("smoother", "likelihood"):      # occbin.set_default_options
+                self.leave_options(f"occbin.{key}.status", np.bool_(True))
+        if kind == "estimated_params_init" and (st.get("options") or {}).get("use_calibration") or st.get("use_calibration_initialization"):
+            self.set_options("use_calibration_initialization", _F(1.0))
         if kind == "varobs":
             names = list(st.get("varobs", m.varobs))
             self.set_options("varobs", cellstr(names))
@@ -1002,6 +1061,17 @@ class _Core(CommandsMixin):
         st["options"] = opts
         st["_series"] = {n: np.array(ds.data[:, k], float) for k, n in enumerate(ds.names)}
         st["_series_init"] = ds.init
+
+    def _set_initval_periods(self, st):
+        """``options_.periods``: the second output of histvalf_initvalf.m, the periods between the initial and terminal ones."""
+        import importlib
+        pf = importlib.import_module(__package__ + ".perfect_foresight")
+        try:
+            p = pf.histvalf_initvalf(self.model, "INITVAL", st.get("options", {}), st.get("_series"))[1]
+        except (ValueError, NotImplementedError, OSError):
+            return                                      # the simulation that needs the file reports the error
+        if p is not None:
+            self.set_options("periods", _F(float(p)))
 
     def _set_initval_series(self, st):
         """``oo_.initval_series``: the series of initval_file restricted to the observations used, with the auxiliary variables."""
@@ -1342,7 +1412,8 @@ class _FunctionsMixin:
         """set_dynare_seed: Dynare 7.2 under Octave (matlab.dynare_seed); the stream is the interpreter's."""
         if nargout > 0:
             raise MatlabError("set_dynare_seed: function called with too many outputs")
-        _ml.dynare_seed(self.I, args)
+        seed = _ml.dynare_seed(self.I, args)
+        self.set_options("DynareRandomStreams.seed", _F(float(seed)))
         return []
 
     # ---------------------------------------------------------------- save (sandboxed)
