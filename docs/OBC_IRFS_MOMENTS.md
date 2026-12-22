@@ -23,10 +23,10 @@ One deterministic path per shock, no simulation:
 4. IRF = IRF without bounds + M w.  **With cubature only**, M w0 is subtracted, w0 being the cubature solution along the
    path with no shock.  Without cubature no base correction is made.
 
-The order-2 fast IRF is **not** the generalised IRF even when nothing binds: the exact one-period values would be
-`y2 = m2 + 0.5 ghuu (ee' - Sigma)` and `E[x1 x1'] = V - ghus Sigma ghus' + (ghus e)(ghus e)'`.  The difference is the
-expected path started from `y2 = 0.5 ghuu Sigma`, `E[x1 x1'] = ghus Sigma ghus'`, which dies out with the states.  pydyn
-reproduces DynareOBC's definition (tested as an identity).
+When nothing binds this is exactly the generalised IRF of the pruned second-order model for a shock **added** to the
+period-1 random draw (which is also what `SlowIRFs` and Dynare's own `irf.m` do), from the ergodic distribution.  It is not
+the expected response to a period-1 shock *equal* to `e`, which would have `0.5 ghuu (ee' - Sigma)`.  With bounds it remains
+an approximation: the bounds are solved once along this path (and not re-solved in later periods).
 
 ### Slow (mean) IRFs (`SlowIRFs.m`)
 
