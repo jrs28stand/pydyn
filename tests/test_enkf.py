@@ -303,7 +303,8 @@ def test_occbin_options_and_refusals(nkm, tmp_path):
     m = pydyn.Model(pydyn.run_preprocessor(tmp_path / "nat.mod"))
     n, th = _est((m, nkm[1], nkm[2]))
     assert n.obc_filter == "enkf" and n.enkf_options["members"] == 64 and n.obc_order == 2
-    assert np.isfinite(n.log_likelihood(th))
+    ll = n.log_likelihood(th)
+    assert np.isfinite(ll), (ll, n.last_info, list(th))
 
 
 def test_occbin_failed_members_reject_the_point(nkm):
@@ -374,3 +375,20 @@ def test_second_order_smooth_model(tmp_path):
                             filter_algorithm="nlkf")
     with pytest.raises(ValueError):
         NonlinearEstimation(m, data=data, nobs=50, first_obs=1, enkf_members=10)
+
+
+@pytest.mark.parametrize("order", [1, 2])
+def test_occbin_likelihood_is_continuous_in_the_parameters(nkm, order):
+    """The orthogonal draws must not magnify rounding: at order 2 an orthogonalisation against every carried row once
+    gave likelihoods that differed by 1 between processes at the same parameters."""
+    e, th = _est(nkm, obc_enkf_members=64, obc_order=order, obc_enkf_max_failures=0.5, **ENKF)
+    a = e.log_likelihood(th)
+    assert abs(e.log_likelihood(th * (1 + 1e-9)) - a) < 1e-4
+
+
+def test_occbin_clip_leaves_ordinary_ensembles_alone(nkm):
+    e, th = _est(nkm, nobs=60, obc_enkf_members=100, **ENKF)
+    f, _ = _est(nkm, nobs=60, obc_enkf_members=100, obc_enkf_clip=50.0, **ENKF)
+    assert f.log_likelihood(th) == e.log_likelihood(th)
+    g, _ = _est(nkm, nobs=60, obc_enkf_members=100, obc_enkf_clip=3.0, **ENKF)
+    assert np.isfinite(g.log_likelihood(th))

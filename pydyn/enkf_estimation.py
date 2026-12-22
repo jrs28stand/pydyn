@@ -109,6 +109,13 @@ class EnKFSmootherResult(_of.OccbinSmootherResult):
     filter: object = None                    # the EnKFResult
 
 
+def _majority_regimes(share):
+    """Per period, the current-period regime of the majority of the members (no expected durations)."""
+    if share is None:
+        return []
+    return [_of.as_regime([([1], [1]) if x > 0.5 else ([0], [1]) for x in row]) for row in share]
+
+
 def smoother(est, theta) -> EnKFSmootherResult:
     """Ensemble Rauch-Tung-Striebel smoother at ``theta``.
 
@@ -149,7 +156,7 @@ def _smooth(est, res, trans, ys, Y) -> EnKFSmootherResult:
         warnings.simplefilter("ignore")
         gap = np.sqrt(np.nanmean((piece - ys - smoothed) ** 2, axis=0))
     return EnKFSmootherResult(smoothed=smoothed, shocks=shocks, updated=updated, filtered=predicted, smoothed0=s0,
-                              regime_history=[], realtime_regime_history=[], ys=ys, piecewise=piece,
+                              regime_history=_majority_regimes(res.binding_share), realtime_regime_history=[], ys=ys, piecewise=piece,
                               linear=None if np.all(np.isnan(base)) else base, smoothed_std=sd,
                               shocks_std=Us.std(axis=2, ddof=1), measurement_errors=me, binding_share=res.binding_share,
                               replay_gap=gap, filter=res)

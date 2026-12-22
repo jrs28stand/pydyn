@@ -47,7 +47,7 @@ DENSITIES = ("gaussian", "importance")
 
 #: name -> default of the filter's options (``obc_enkf_<name>`` for OBC models, ``enkf_<name>`` for smooth ones)
 DEFAULTS = dict(members=400, update="sqrt", draws="lhs", moment_matching=True, orthogonal=True, seed=0, unbiased=False,
-                rotation=False, burnin=0, max_failures=0.01, density="gaussian")
+                rotation=False, burnin=0, max_failures=0.01, density="gaussian", clip=0.0)
 
 
 class EnKFError(Exception):
@@ -75,6 +75,8 @@ def settings(given: dict, prefix: str = "obc_enkf_") -> dict:
             out[name] = _op.parse_string(v, key, DENSITIES)
         elif name in ("seed", "burnin"):
             out[name] = _op.parse_int(v, key, 0)
+        elif name == "clip":
+            out[name] = _op.parse_float(v, key)
         elif name == "max_failures":
             out[name] = _op.parse_float(v, key, 0.0, 1.0, open_hi=True)
         else:
@@ -93,8 +95,13 @@ def sym_root(S):
     return (V * np.sqrt(np.maximum(w, 0.0))) @ V.T
 
 
-def _basis(A, tol=1e-12):
-    """Orthonormal basis (r, N) of the row space of the centred ensemble rows ``A`` (d, N); rows without spread ignored."""
+def _basis(A, tol=1e-8):
+    """Orthonormal basis (r, N) of the row space of the centred ensemble rows ``A`` (d, N); rows without spread ignored.
+
+    The draws depend on this basis, and the next ensemble on the draws: a direction of relative variance ``w`` passes a
+    perturbation of the ensemble on to the draws magnified by ``1/sqrt(w)``, period after period.  So ``A`` must hold
+    only rows whose directions are well determined (the state variables), never quantities that are nearly functions of
+    one another (second-order terms), or the likelihood is neither reproducible nor continuous in the parameters."""
     sd = np.sqrt((A * A).sum(axis=1))
     keep = sd > 1e-12 * max(1.0, float(sd.max(initial=0.0)))
     if not keep.any():
@@ -214,6 +221,9 @@ class LinearTransition:
     def step(self, X, U):
         return self.T @ X + self.R @ U, None
 
+    def state_of(self, X):
+        return X[np.any(self.T != 0, axis=0)]
+
 
 class SecondOrderTransition:
     """The pruned second-order rule of a model without constraints.  Carried rows: ``y1``, ``y2`` (DR order of ``dr``)
@@ -276,6 +286,9 @@ class SecondOrderTransition:
 
     def total(self, X):
         return X[2 * self.n:]
+
+    def state_of(self, X):
+        return X[self.ist]
 
 
 class _Batched:
@@ -345,8 +358,11 @@ class EngineTransition(_Batched):
         return X[(self.blocks - 1) * self.n:]
 
     def state_of(self, X):
-        """The rows the next period depends on (the shocks are drawn orthogonal to them): at order 1 the total only."""
-        return X[-self.n:] if self.order == 1 else X
+        """The rows the shocks are drawn orthogonal to: the state variables only, of the total at order 1 and of the
+        first-order component at order 2 (see ``_basis``)."""
+        if self.order == 1:
+            return X[(self.blocks - 1) * self.n + self.h.ov[self.h.ist]]
+        return X[self.h.ist]
 
     def _unpack(self, X):
         n = self.n
@@ -409,6 +425,9 @@ class OccbinTransition(_Batched):
     def total(self, X):
         return X
 
+    def state_of(self, X):
+        return X[self.sv]
+
     def _advance(self, X, U):
         N = U.shape[1]
         Xn, flags = np.empty((self.n, N)), np.zeros((N, self.n_c), bool)
@@ -436,6 +455,25 @@ def _replace_failed(X, failed):
     bad = np.flatnonzero(failed)
     X[:, bad] = X[:, ok[np.arange(bad.size) % ok.size]]
     return X
+
+
+def _clip_members(X, rows, c):
+    """Outlying members are pulled towards the mean: the whole carried state of a member is scaled towards the ensemble
+    mean (so linear identities survive) until no observable is further than ``c`` robust standard deviations from the
+    median.  The robust standard deviation is the 2.5% - 97.5% range divided by 3.92: a few extreme members do not move
+    it, while a sizeable minority off a bound (where a median absolute deviation would be near zero) does."""
+    Y = X[rows]
+    lo, med, hi = np.percentile(Y, [2.5, 50.0, 97.5], axis=1)
+    scale = (hi - lo) / 3.92
+    ok = scale > 1e-12 * np.maximum(1.0, np.abs(med))
+    if not ok.any():
+        return X
+    d = (np.abs(Y[ok] - med[ok, None]) / scale[ok, None]).max(axis=0)
+    if not np.any(d > c):
+        return X
+    lam = np.minimum(1.0, c / np.maximum(d, c))
+    mean = X.mean(axis=1, keepdims=True)
+    return mean + lam * (X - mean)
 
 
 # ------------------------------------------------------------------------------------------------------ filter
@@ -541,6 +579,8 @@ def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample
             res.failed_periods.append((t + 1, nf))
             res.last_error = trans.last_error
             X = _replace_failed(X, failed)
+        if s["clip"] > 0:
+            X = _clip_members(X, rows, s["clip"])
         if share.shape[1]:
             share[t] = trans.binding.mean(axis=0)
         mean = X.mean(axis=1)

@@ -1639,7 +1639,10 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
         why = "the diffuse filter (lik_init=3)"
     if why:
         raise SmootherError(f"the OccBin smoother with {why} is not supported by pydyn" if not loglinear else why)
-    ivf = bool(occ.get("smoother.inversion_filter"))
+    # obc_filter='enkf': the ensemble smoother; its result takes the route of the inversion filter's (smoothed states, shocks and
+    # initial state; no piecewise-Kalman fields)
+    enkf = getattr(estimation, "obc_filter", None) == "enkf" and theta is not None
+    ivf = bool(occ.get("smoother.inversion_filter")) or enkf
     lik_init = int(opts["lik_init"])
     qz = opts["qz_criterium"]
     qz = 1 - 1e-6 if qz is None else qz
@@ -1652,7 +1655,9 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
         # dynare_estimation_1.m: occbin.IVF_posterior gives the smoothed states and innovations; the updated variables are NaN, the
         # system starts at the steady state, and there are no Init_State fields (store_smoother_results is called with 12 arguments)
         try:
-            if estimation is not None:
+            if enkf:
+                sm = estimation.occbin_smoother(np.asarray(theta, float))
+            elif estimation is not None:
                 sm = estimation.occbin_smoother(np.asarray(theta, float), inversion_filter=True)
             else:                      # calib_smoother: the calibrated model (dynare_estimation_init.m checks first)
                 mapping = occ.get("likelihood.IVF_shock_observable_mapping")
