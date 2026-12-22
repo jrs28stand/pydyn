@@ -95,25 +95,29 @@ def sym_root(S):
     return (V * np.sqrt(np.maximum(w, 0.0))) @ V.T
 
 
-def _basis(A, tol=1e-8):
-    """Orthonormal basis (r, N) of the row space of the centred ensemble rows ``A`` (d, N); rows without spread ignored.
+def _basis(A, lam=1e-7):
+    """(r, N) matrix ``W`` with ``W.T @ W`` the projector on the row space of the centred ensemble rows ``A`` (d, N),
+    damped smoothly for directions of relative variance near ``lam``.
 
-    The draws depend on this basis, and the next ensemble on the draws: a direction of relative variance ``w`` passes a
-    perturbation of the ensemble on to the draws magnified by ``1/sqrt(w)``, period after period.  So ``A`` must hold
-    only rows whose directions are well determined (the state variables), never quantities that are nearly functions of
-    one another (second-order terms), or the likelihood is neither reproducible nor continuous in the parameters."""
+    A rank cut-off would make the draws, and so the likelihood, jump when a direction crosses it, which happens as
+    members start or stop binding (an identity between two state variables then holds only nearly).  A direction of
+    relative variance ``w`` gets the weight ``w^2 / (w^2 + lam^2)``: 1 to within 1e-8 above 1e-3, 0 for rounding noise,
+    continuous in between.  The draws depend on this matrix and the next ensemble on the draws, so ``A`` should hold
+    state variables only, not quantities that are nearly functions of one another (second-order terms)."""
     sd = np.sqrt((A * A).sum(axis=1))
-    keep = sd > 1e-12 * max(1.0, float(sd.max(initial=0.0)))
+    keep = sd > 1e-12 * max(1.0, float(sd.max(initial=0.0)))    # rows with rounding noise only
     if not keep.any():
         return np.zeros((0, A.shape[1]))
     B = A[keep] / sd[keep, None]
-    w, V = np.linalg.eigh(B @ B.T)
-    r = w > tol * w[-1]
-    return (V[:, r] / np.sqrt(w[r])).T @ B
+    _, s, Vt = np.linalg.svd(B, full_matrices=False)     # not the Gram matrix: its small eigenvalues are inaccurate
+    w = s * s                                             # relative variances of the directions
+    f = w * w / (w * w + (lam * w[0]) ** 2)
+    keep = f > 1e-12
+    return np.sqrt(f[keep])[:, None] * Vt[keep]
 
 
 def _orthogonalise(Z, V):
-    """The draws ``Z`` (k, N) made exactly orthogonal to the rows of ``V`` (orthonormal, orthogonal to the constant) and to
+    """The draws ``Z`` (k, N) made orthogonal to the directions of ``V`` (from ``_basis``) and to
     the constant, with sample covariance I: the draws then have, in the sample, exactly the zero correlation with the
     ensemble that they have in the model."""
     k, N = Z.shape

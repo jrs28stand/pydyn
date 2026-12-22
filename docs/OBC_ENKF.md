@@ -56,7 +56,7 @@ likelihood. The defaults of existing runs are unchanged.
 | `rotation` | off | Random rotation of the square-root update. No clear gain. |
 | `unbiased` | off | Ghurye–Olkin density. No gain found. |
 | `burnin` | 0 | Extra constrained periods before the sample. |
-| `density` | `gaussian` | `importance` needs ME on every series. It was more accurate on NKM and bf and badly wrong on a model with one shock and two observables (errors up to 158 in likelihood differences). Do not rely on it without a check. |
+| `density` | `gaussian` | `importance` needs ME on every series. It was more accurate on NKM and bf and badly wrong on a model with one shock and two observables (errors up to 167 in likelihood differences). Do not rely on it without a check. |
 
 ## Design notes
 
@@ -111,15 +111,17 @@ They come from a few periods where the data enter the bound, far in the tail of 
 is no particle-filter reference: the three filters differ (NKM: PKF and inversion are 8–11 above the EnKF, differences
 rms about 3; bf: EnKF 577, inversion 552, PKF 603).
 
-**Second order, small NK model** (`nk_occ.mod`, 150 periods, ME sd 10%, 3 datasets × 3 gap patterns):
+**Second order, small NK model** (`nk_occ.mod`, one shock, two observables, 150 periods, ME sd 10%, 3 datasets ×
+full / random gaps / one series every 4th; differences are between `rho` 0.80 and 0.83):
 
-| | level error | error of a likelihood difference |
-|---|---|---|
-| without the bound | within 0.5 | within 1 |
-| with the bound (binds 11–31%) | −25 to −42 | 0.3 to 8 (400 members; 2000 are no better) |
+| | level error (medians) | rms error of a likelihood difference (400 members) | largest |
+|---|---|---|---|
+| without the bound, `sig` 0.004 and 0.006 | within 0.35 | 0.14 to 0.8 | 1 |
+| with the bound, `sig` 0.004 (binds 11–31%) | −30 to −40 | 2.5 to 4.9 | 8 |
+| with the bound, `sig` 0.006 | −42 to −46 | 5.4 to 7.7 | 12 |
 
-(First run at `sig = 0.004`; the reference has 20,000 particles. With 3000 particles the reference itself was wrong by up
-to 48, so check particle counts before trusting such comparisons.)
+2000 members are no better. The reference has 20,000 particles with the bound (3000 without). With 3000 particles and the
+bound the reference itself was wrong by up to 48, so check particle counts before trusting such comparisons.
 
 **Second-order toy model** (strong curvature): mild curvature, gaps and complete data: median error of differences
 0.4–1. Mild curvature, one series every 4th: 3 at N=400 and **18 at N=2000**, because a few extreme members inflate the
