@@ -31,20 +31,22 @@ class HigherOrderRegime(HigherOrderNews):
                  cubature=False, periods_of_uncertainty=16, qmc_level=11, regions="all", taper=True, seed=0, pruning_cutoff=0.01,
                  max_cubature_dimension=128, cubature_milp_time_limit=None, cubature_failure_tolerance=0.0, m_diagnostic=False,
                  obc_formulation="regime", milp_time_limit=None, cubature_undecided_tolerance=0.005, cubature_undecided_min_points=3,
-                 cubature_undecided_period_tolerance=None, cubature_undecided_run_start=RUN_START):
+                 cubature_undecided_period_tolerance=None, cubature_undecided_run_start=RUN_START, linearisation="steady_state"):
         from .korder import k_order
         self.model = model
         self.order = int(order)
         if self.order not in (1, 2):
             raise NotImplementedError("order 3 is not implemented in this prototype")
         self.ob = ob = Occbin(model, params)
+        ob, dr = self._linearise(ob, linearisation, Sigma_e)
         self.rb = rb = RegimeOBC(ob, horizon=horizon, check_ahead=check_ahead)
         if milp_time_limit is not None:
             rb.milp_time_limit = float(milp_time_limit)
         self.news = None
         self.T, self.N, self.n = rb.T, rb.N, ob.n
         self.Sigma = np.array(model.Sigma_e if Sigma_e is None else Sigma_e, float)
-        dr = k_order(model, order=max(self.order, 1), ys=ob.ys, params=ob.params, pruning=True, Sigma_e=self.Sigma)
+        if dr is None:
+            dr = k_order(model, order=max(self.order, 1), ys=ob.ys, params=ob.params, pruning=True, Sigma_e=self.Sigma)
         self.dr = dr
         self.ov, self.sv = np.asarray(dr["order_var"]), np.asarray(dr["state_var"])
         pos = {v: i for i, v in enumerate(self.ov)}

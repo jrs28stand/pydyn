@@ -35,3 +35,16 @@ M matrix 9e-16; order-1 and order-2 simulations 2e-16; conditional covariance 5e
 DynareOBC's root and points, 1.5e-6 with pydyn's own Sobol points (cubature effect itself: 4.8e-5).
 With one region and the bound binding today, every point is "relevant" and the rule returns the no-cubature
 solution exactly; cubature only matters in periods where the bound binds in expectation but not yet today.
+
+## First order around the risky steady state / ergodic mean (`obc_linearisation`)
+`run_nk(2,'rss','FirstOrderAroundRSS')` and `run_nk(2,'mean','FirstOrderAroundMean')` give `ref_rss.mat`, `ref_mean.mat`;
+with `'Cubature','QuasiMonteCarloLevel=9'` added, `ref_rsscub.mat`, `ref_meancub.mat` (same Sobol points as
+`sob_o2cub.mat`). `nk_nl_max.mod` / `nk_nl_occ.mod` are the same model with the nonlinear floor `exp(0.2 a)`
+(`ref_nl_o2.mat`, `ref_nl_rss.mat`, `ref_nl_mean.mat`; made with `nk_nl_max.mod` copied to `nk_o2.mod`).
+`run_nk.m` now also saves DynareOBC's `Constant`.
+
+**`shims/lcp.m` (needed for `ref_mean.mat`).** DynareOBC downloads a compiled Lemke solver (`lcp`), which is not
+available here. Without it every binding period goes to the integer programme with GLPK, which under Octave failed on
+period 2 of the mean run ("Impossible problem encountered", all-zero output) although the problem has a solution.
+`lcp.m` is a plain Lemke solver with the same calling convention; DynareOBC checks each solution itself. Re-running
+`ref_o2.mat` with it changes nothing (1e-16). It is a driver-side file, not a patch to DynareOBC.

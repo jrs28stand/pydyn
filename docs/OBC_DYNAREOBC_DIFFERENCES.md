@@ -38,7 +38,7 @@ The most important ones, each explained below:
 7. **Cubature points that cannot be solved are handled by a split rule** (proven failures stop the run as in DynareOBC; others are dropped within tight limits), not by an error or by `IgnoreBoundFailures`.
 8. **Estimation uses Dynare's own estimation command and OccBin's inversion filter**, not DynareOBC's experimental filter.
 9. **IRFs follow OccBin's definition**, not DynareOBC's averaged IRFs, and no moments are computed from the constrained simulation.
-10. **Missing**: order 3, more than two constraints, accuracy options (risky-steady-state linearisation, second-order conditional covariance), Carathéodory–Tchakaloff cubature and higher-order Sobol points, k-means regions, averaged IRFs and simulated moments, `Global`, model-local-variable simulation, switching steady states (`OtherMODFile`), some matrix tests, alternative equilibrium selection with two constraints or at order 2, and DynareOBC's estimation (including estimation at order 2 or with cubature). The piecewise Kalman filter and smoothing under `news` are not available either, but DynareOBC never had them (section 6).
+10. **Missing**: order 3, more than two constraints, the accuracy option of a second-order conditional covariance, Carathéodory–Tchakaloff cubature and higher-order Sobol points, k-means regions, averaged IRFs and simulated moments, `Global`, model-local-variable simulation, switching steady states (`OtherMODFile`), some matrix tests, alternative equilibrium selection with two constraints or at order 2, and DynareOBC's estimation (including estimation at order 2 or with cubature). The piecewise Kalman filter and smoothing under `news` are not available either, but DynareOBC never had them (section 6).
 
 ## 3. Differences in implementation
 
@@ -55,6 +55,9 @@ The most important ones, each explained below:
 | Several equilibria | Searches horizons from short to long and returns the first solution found, i.e. the one whose **last binding period is earliest**; among those, `Omega` favours small news shocks. `ReverseSearch`, `FullHorizon` and `SkipFirstSolutions` change the search | `obc_selection`: `occbin` (default) = the solution OccBin's own iteration reaches from the no-binding guess; `shortest` (fewest binding periods), `longest`, `min_wedge` (smallest wedges) | Results consistent with OccBin unless the user asks otherwise. Where the solution is unique, all choices coincide. With several equilibria the two packages can return different ones by default. Non-default selections consider single binding spells only, and one constraint only. |
 | Horizon | `TimeToEscapeBounds` = 32 periods in which the constraint may bind; `TimeToReturnToSteadyState` = 64 periods checked in total | `horizon` = 40 periods in which wedges may be non-zero, plus `check_ahead` = 40 further periods checked. Optional `obc_horizon_max` (estimation) retries a failed period with the horizon doubled | A slightly longer default horizon. The regime formulation sometimes needs more (160 at one extreme NKM parameter vector). |
 | Order | Taken from `stoch_simul` (`order=`), overridable with `OrderOverride` | `obc_order` = 1 unless set; 2 available; 3 refused | Keeps results comparable with OccBin unless higher order is asked for; independent of other commands. |
+| Approximating around the risky steady state or ergodic mean (`FirstOrderAroundRSS`, `FirstOrderAroundMean`) | The point comes from the order-2 or order-3 solution; the method then runs at first order around it (M from the equations linearised at the point, decision rule from the deterministic steady state plus, over order 3, the slope corrections). If the point violates the bound it looks for another steady state with the constraint flipped | `obc_linearisation = 'rss'` or `'mean'` (default `'steady_state'`), same construction (section 9). Requires `obc_order` ≥ 2 to be set explicitly (DynareOBC takes the order from `stoch_simul`). A point that violates the bound is an error; no other steady state is looked for. `steady_state()` inside model equations keeps its deterministic value (DynareOBC passes the approximation point to its model file; from reading the source, not tested). Estimation refuses the option | The flip search changes the model's reference regime, which OccBin's specification fixes. |
+| Second-order terms of the bound itself, at order 2 or 3 | The argument of `max` is a variable of the model, so its path carries the second-order terms of the expression | The switched equations are linearised at the steady state: the pruned path is second order, the bound's own expression is not. **Identical when the switched equations are linear** (the usual case, e.g. `R = 1` against `R = Rn`); with a floor of `exp(0.2 a)` on the test model the paths differ by 4e-5. Not an issue for `obc_linearisation` `'rss'` / `'mean'`, where the constant is the expected residual to second order (matches DynareOBC to 2e-16 with that floor) | OccBin specifies the two regimes as equations that are linearised. A difference of accuracy, not yet removed. |
+| Risky steady state that violates the bound, at order 2 without that option | Detected: the run switches to another steady state or stops | Not checked | — |
 | Cubature by default | Off | Off | Same. |
 | Cubature when switched on | One region; 65,535 points (`QuasiMonteCarloLevel`=15) | **Full average over every relevant point** (one solve per point); 4,095 points (level 11). One region and several regions remain options | With one region agents price almost no risk of the bound: today's answer is unchanged whenever the bound binds today, and otherwise the mean of the paths on which the bound binds is usually a path on which it does not. On Dynare's NKM example the full average lowered the mean shadow rate by 0.16 standard deviations and one region by almost nothing. 4,095 points was enough for the result to settle there. |
 | Cubature points that cannot be solved | The period fails with an error; with `IgnoreBoundFailures` the whole period's answer is replaced by the previous period's | Split rule by what is known about the point (section 8) | DynareOBC's default rarely meets such points; the full average does. |
@@ -121,7 +124,7 @@ Unchanged: cubature off by default; `PeriodsOfUncertainty`=16; `CubaturePruningC
 
 | DynareOBC option | Here | Note |
 |---|---|---|
-| `FirstOrderAroundRSS`, `FirstOrderAroundMean` | Missing | Planned. |
+| `FirstOrderAroundRSS`, `FirstOrderAroundMean` | Same: `obc_linearisation = 'rss'` / `'mean'` (with `obc_order` ≥ 2) | Section 3. |
 | `SecondOrderConditionalCovariance` | Missing | First-order conditional covariance only (DynareOBC's default). |
 | `MLVSimulationMode`, `MLVSimulationAccuracy`, `MLVSimulationSubSample` | Missing | Model-local variables can be computed from the returned paths. |
 | `Sparse` | Not needed | |
@@ -165,7 +168,6 @@ Unchanged: cubature off by default; `PeriodsOfUncertainty`=16; `CubaturePruningC
 | Order 3 | Refused with an error | Not built; the pruned form at order 3 needs checking against Dynare 7.2 first. |
 | More than two constraints | Not possible | Dynare 7.2's `occbin_constraints` block allows two. |
 | `max`/`min`/`abs` written inside equations | Not supported | The model is written as an OccBin model. |
-| First-order approximation around the risky steady state or ergodic mean | Not built | Planned. |
 | Second-order conditional covariance in cubature | Not built | Planned. |
 | Carathéodory–Tchakaloff cubature, higher-order Sobol points, k-means regions | Not built | The full average over every point makes them less useful. |
 | Averaged or median IRFs | Not built | IRFs follow OccBin's definition. |
@@ -234,9 +236,14 @@ DynareOBC was run under Octave (recipe in `reference/dynareobc_octave/`) on a sm
 | Simulation, first and second order | 2e-16 |
 | Conditional covariance used by cubature | 5e-19 |
 | Second order with cubature, one region, same points | 3e-16 |
+| First order around the risky steady state / ergodic mean (from order 2): M, constant, simulation | 3e-16 |
+| The same with cubature, one region, same points | 4e-16 |
+| The same two with a nonlinear floor `exp(0.2 a)` | 3e-16 |
 | Four regions | identical in 294 of 300 periods; up to 0.006 in six (a near-tie in the splitting rule) |
 
 This comparison covers only what DynareOBC itself can express (exact complementarity, one constraint) on a model where the solution is unique, so the different default selection does not arise. The extra constraint classes have no DynareOBC counterpart and are checked against OccBin (order 1 and estimation) and by internal consistency and agreement between the two ports (order 2 and cubature).
+
+**The LCP solver under Octave.** DynareOBC's compiled Lemke solver is not available here, so its integer programme (GLPK) did all the work, and it failed on period 2 of the ergodic-mean run although a solution exists. The reference was made with a small Lemke solver in `reference/dynareobc_octave/shims/lcp.m` (DynareOBC still verifies every solution).
 
 **Known issue in DynareOBC itself.** Under Octave, DynareOBC's pruning of the cubature directions dropped the *largest* direction instead of the smallest, because Octave's Schur decomposition does not order eigenvalues. Our Octave reference runs use a patched copy (`reference/dynareobc_octave/dynareobc_octave.patch`). Whether MATLAB orders them has not been checked.
 
@@ -245,6 +252,7 @@ This comparison covers only what DynareOBC itself can express (exact complementa
 | Topic | pydyn | JDyn |
 |---|---|---|
 | `obc_formulation='hybrid'` | Available, not recommended | Refused |
+| `obc_linearisation` | Available | Not yet ported |
 | `minnorm` | Alias for `news` with `min_wedge` selection | Alias in estimation; its own minimum-norm method in simulation |
 | Sobol points | SciPy's generator | Dynare's generator (identical to DynareOBC) |
 | Results containers | Python dictionaries | Julia named tuples |

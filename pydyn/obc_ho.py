@@ -173,8 +173,12 @@ class HigherOrderNews:
                  cubature=False, periods_of_uncertainty=16, qmc_level=11, regions="all", taper=True, seed=0, pruning_cutoff=0.01,
                  max_cubature_dimension=128, cubature_milp_time_limit=None, cubature_failure_tolerance=0.0, m_diagnostic="s",
                  obc_formulation="auto", cubature_undecided_tolerance=0.005, cubature_undecided_min_points=3,
-                 cubature_undecided_period_tolerance=None, cubature_undecided_run_start=RUN_START):
-        """Defaults when ``cubature`` is on: the full quasi-Monte Carlo average (``regions="all"``) over 2^(qmc_level+1) - 1 = 4,095
+                 cubature_undecided_period_tolerance=None, cubature_undecided_run_start=RUN_START, linearisation="steady_state"):
+        """``linearisation``: ``'steady_state'`` (default), ``'rss'`` or ``'mean'`` (DynareOBC's FirstOrderAroundRSS /
+        FirstOrderAroundMean, ``pydyn.obc_rss``): ``order`` (2) is then the order of the solution the point is computed from, and the
+        simulation is first order around that point.
+
+        Defaults when ``cubature`` is on: the full quasi-Monte Carlo average (``regions="all"``) over 2^(qmc_level+1) - 1 = 4,095
         points (``qmc_level=11``); ``regions=1`` (DynareOBC's default; its single mean point does not price tail risk) and
         ``regions=k`` remain options.
 
@@ -201,10 +205,12 @@ class HigherOrderNews:
         if self.order not in (1, 2):
             raise NotImplementedError("order 3 is not implemented in this prototype")
         self.ob = ob = Occbin(model, params)
+        ob, dr = self._linearise(ob, linearisation, Sigma_e)
         self.news = nb = NewsOBC(ob, horizon=horizon, check_ahead=check_ahead)
         self.T, self.N, self.n = nb.T, nb.N, ob.n
         self.Sigma = np.array(model.Sigma_e if Sigma_e is None else Sigma_e, float)
-        dr = k_order(model, order=max(self.order, 1), ys=ob.ys, params=ob.params, pruning=True, Sigma_e=self.Sigma)
+        if dr is None:
+            dr = k_order(model, order=max(self.order, 1), ys=ob.ys, params=ob.params, pruning=True, Sigma_e=self.Sigma)
         self.dr = dr
         self.ov, self.sv = np.asarray(dr["order_var"]), np.asarray(dr["state_var"])
         pos = {v: i for i, v in enumerate(self.ov)}
@@ -254,6 +260,26 @@ class HigherOrderNews:
         self._dropped_cls = dict(a=0, b=0, c=0)
         self._fac_cache = {}
         self.stats = dict(lcp=0, cubature_points=0, relevant_points=0)
+
+    def _linearise(self, ob, linearisation, Sigma_e):
+        """For ``linearisation`` 'rss' / 'mean': (the deflected Occbin object, the first-order rule there), with ``self.order`` set to
+        1 and the underlying order kept in ``self.base_order``; else (``ob``, None)."""
+        from .obc_rss import LINEARISATIONS, deflect
+        from .korder import k_order
+        self.linearisation = linearisation
+        self.base_order = self.order
+        if linearisation == "steady_state":
+            return ob, None
+        if linearisation not in LINEARISATIONS:
+            raise ValueError(f"unknown obc_linearisation {linearisation!r}: use {', '.join(map(repr, LINEARISATIONS))}")
+        if self.order < 2:
+            raise ValueError(f"obc_linearisation='{linearisation}' computes the point of approximation from a higher-order solution: "
+                             "set obc_order=2 (the simulation itself is first order around that point)")
+        Sigma = np.array(self.model.Sigma_e if Sigma_e is None else Sigma_e, float)
+        dr = k_order(self.model, order=self.order, ys=ob.ys, params=ob.params, pruning=True, Sigma_e=Sigma)
+        ob, dr = deflect(ob, dr, Sigma, linearisation)
+        self.ob, self.order = ob, 1
+        return ob, dr
 
     # ------------------------------------------------------------------------------------ precomputed maps
     def _fold(self, A):
