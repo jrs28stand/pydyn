@@ -46,6 +46,8 @@ acceptance runs start without them.
 Dynare bugs, corrected by default and reproduced with `replicate_dynare_bugs=True` (README, "Dynare bugs pydyn corrects"):
 
 * `record.FunctionEvalPerIteration` of the chains `mh_recover` completes or finds complete: Dynare stores the acceptance ratio.
+* `mh_recover` when the crashed run had saved two or more files of a chain: Dynare overwrites the first of them and never writes the last
+  ones (`mh-recover-several-saved-files`).  pydyn goes on after the last file saved.
 * `oo_.posterior.metropolis.mean` and `.Variance` (`GetPosteriorMeanVariance.m`) when a file's kept part is one draw (`sum(x2)'` of a
   row vector is a scalar added to every element).
 * The `_posterior_draws` files with more than one file: `pdraws(i,1)` for `pdraws(linee,1)`.  With the decision rules saved
