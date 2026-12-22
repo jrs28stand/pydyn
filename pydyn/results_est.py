@@ -1931,12 +1931,64 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         occ = prev if isinstance(prev, Struct) else R.rstruct("oo_.occbin")
         occ = R.struct_set(occ, "simul", sim)
         self.set_oo("occbin", occ)
+        self._occbin_dynareobc(ob, res)      # options_.occbin.obc_moments / obc_irf: oo_.occbin.moments / irfs
         self.set_oo("dr", self._make_dr(ob.ref, ob.ref.as_dr(), 1, self._qz()))    # the reference regime's rules
         self.unrefuse("oo_.occbin.simul", ["regime_history"])
         sim = R.struct_set(self.oo_["occbin"]["simul"], "regime_history",
                            self._occbin_regime_grid(res.regime_history, "oo_.occbin.simul.regime_history", ob.k))
         self.set_oo("occbin", R.struct_set(self.oo_["occbin"], "simul", sim))
         self._occbin_shocks = np.asarray(res.shocks, float)
+
+    def _occbin_dynareobc(self, ob, res):
+        """DynareOBC's simulated moments and averaged IRFs after ``occbin_solver``, when the mod file asks for them
+        (``options_.occbin.obc_moments`` / ``obc_irf``): ``oo_.occbin.moments`` and ``oo_.occbin.irfs`` (with
+        ``irfs_without_bounds`` and ``irfs_offsets``).  Nothing that ``stoch_simul`` stores is touched."""
+        from . import obc_options as op
+        from .obc import OBCError
+        from .obc_irf import averaged_irfs, draw_shocks, irf_settings
+        R = _R()
+        m = self.model
+        opts = {**op.native_options(m, op.MOMENT_FIELDS), **op.native_options(m, op.IRF_FIELDS)}
+        moments, method = opts.get("obc_moments", False), opts.get("obc_irf", "occbin")
+        unused = sorted(k for k in opts if (k.startswith("obc_moments_") and not moments)
+                        or (k.startswith("obc_irf_") and method == "occbin"))
+        if unused:
+            raise R.ResultsError(f"occbin_solver: options_.occbin.{unused[0]} has no effect without "
+                                 f"options_.occbin.{'obc_moments' if unused[0].startswith('obc_moments') else 'obc_irf'}")
+        prev = self.oo_.get("occbin")
+        occ = prev
+        try:
+            if moments:
+                mres = res
+                nper = opts.get("obc_moments_periods", 0)
+                if nper:                              # a separate stochastic simulation, as stoch_simul(periods=)
+                    rng = np.random.default_rng(opts.get("obc_irf_seed", 0))
+                    kw = {**ob.mod_options(), "periods": nper, "obc_moments": True,
+                          "obc_moments_drop": opts.get("obc_moments_drop", 100)}
+                    mres = ob.simulate(draw_shocks(m.Sigma_e, (nper,), rng), **kw)
+                if mres.moments is None:
+                    raise ValueError("obc_moments: no moments were computed")
+                st = R.rstruct("oo_.occbin.moments")
+                mo = mres.moments
+                for k in ("mean", "std", "variance", "skewness", "kurtosis", "binding_share"):
+                    st[k] = R.col(mo[k])
+                st["var"], st["corr"] = R.mat(mo["var"]), R.mat(mo["corr"])
+                st["autocorr"] = Cell([R.mat(a) for a in mo["autocorr"]], (1, len(mo["autocorr"])))
+                st["nobs"], st["drop"] = _F(float(mo["nobs"])), _F(float(mo["drop"]))
+                occ = R.struct_set(occ, "moments", st)
+            if method != "occbin":
+                sim = op.native_options(m)
+                irfs = averaged_irfs(ob, periods=opts.get("obc_irf_periods", 40), shocksigns=("pos",),
+                                     settings=irf_settings(native=opts), **sim)
+                for field, key in (("irfs", "piecewise"), ("irfs_without_bounds", "linear"), ("irfs_offsets", "offset")):
+                    st = R.rstruct(f"oo_.occbin.{field}")
+                    for (exo, _sign), v in irfs.items():
+                        for j, name in enumerate(m.endo_names):
+                            st[f"{name}_{exo}"] = R.row(v[key][:, j]) if key != "offset" else _F(float(v[key][j]))
+                    occ = R.struct_set(occ, field, st)
+        except (ValueError, NotImplementedError, OBCError) as exc:
+            raise R.ResultsError(f"occbin_solver: {exc}") from None
+        self.set_oo("occbin", occ)
 
     def _posterior_draw_smoother(self, smooth, est, theta, qz_local):
         """One draw of prior_posterior_statistics_core.m's smoother (lines 229-239 and 338): compute_decision_rules with

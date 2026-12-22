@@ -1,0 +1,10 @@
+--- /dev/fd/63	2026-12-22 12:16:14.550958892 +0000
++++ shimirf/ObtainRootConditionalCovariance.m	2026-12-22 12:04:22.114841119 +0000
+@@ -1,6 +1,5 @@
+ function RootConditionalCovariance = ObtainRootConditionalCovariance( ConditionalCovariance, PruningCutOff, MaxDimension )
+-    [U,D] = schur( ConditionalCovariance, 'complex' );
+-    if ~isreal( U ), [U,D] = schur( real( ConditionalCovariance ) ); end % Octave can return complex vectors for a real symmetric matrix; glpk then fails
++    [U,D] = eig( 0.5 * ( ConditionalCovariance + ConditionalCovariance' ) ); % added: Octave's complex schur returns a complex U on some symmetric matrices
+     % assert( isreal( U ) );
+     diagD = real( diag( D ) );
+     [ diagD, SortIdx ] = sort( diagD ); % Octave's schur does not order the eigenvalues; the truncation below needs ascending order

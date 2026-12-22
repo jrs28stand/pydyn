@@ -1,0 +1,10 @@
+--- /dev/fd/63	2026-12-22 12:16:14.543369592 +0000
++++ shimirf/SlowIRFs.m	2026-12-22 12:04:22.115251895 +0000
+@@ -54,6 +54,7 @@
+             TempShockSequence = zeros( OriginalNumVarExo, T );
+             TempShockSequence( PositiveVarianceShocks, : ) = SqrtmSigma_e * randn( NumberOfPositiveVarianceShocks, T ) * ( Replications > 1 );
+             ShockSequence( :, :, k ) = TempShockSequence( :, IRFIndices );
++            global ALLSHOCKS; ALLSHOCKS( :, :, k ) = TempShockSequence; % added: keep the draws, burn-in included
+ 
+             Simulation = SimulateModel( TempShockSequence, false );
+ 

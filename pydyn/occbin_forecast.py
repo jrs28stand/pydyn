@@ -86,6 +86,8 @@ def occbin_forecast(ob: Occbin, horizon: int, endo_histval=None, *, shocks=None,
     ys = np.asarray(ob.ys, float)
     y0 = ys.copy() if endo_histval is None else np.asarray(endo_histval, float).ravel()
     sim = dict(ob.mod_options() if simul_options is None else simul_options)
+    sim.pop("obc_moments", None)                  # moments belong to occbin_solver's simulation, not to the forecasts
+    sim.pop("obc_moments_drop", None)
     sim.update(maxit=int(maxit), check_ahead_periods=int(check_ahead_periods), periods=horizon)
     init = y0 - ys
     shocks_base = _base_shocks(ob, shocks, horizon)

@@ -13,11 +13,16 @@ SIMULATION_FIELDS = (
     "obc_method", "obc_horizon", "obc_selection", "obc_formulation", "obc_order", "obc_cubature", "obc_periods_of_uncertainty",
     "obc_qmc_level", "obc_cubature_regions", "obc_cubature_milp_time_limit", "obc_cubature_failure_tolerance",
     "obc_cubature_undecided_tolerance", "obc_cubature_undecided_period_tolerance", "obc_cubature_undecided_min_points",
-    "obc_cubature_undecided_run_start", "obc_m_diagnostic", "obc_check_ahead")
+    "obc_cubature_undecided_run_start", "obc_m_diagnostic", "obc_check_ahead", "obc_milp_time_limit")
+#: native fields of the simulated moments (also read by ``Occbin.run``)
+MOMENT_FIELDS = ("obc_moments", "obc_moments_drop", "obc_moments_periods")
+#: native fields of DynareOBC's IRFs (``Occbin.irf_occbin``, ``occbin_solver``)
+IRF_FIELDS = ("obc_irf", "obc_irf_replications", "obc_irf_drop", "obc_irf_shock_scale", "obc_irf_around_zero", "obc_irf_seed",
+              "obc_irf_periods")
 #: native fields honoured by ``OccbinEstimation`` (the inversion filter): obc_horizon_max is an estimation option only
 ESTIMATION_FIELDS = ("obc_method", "obc_horizon", "obc_selection", "obc_formulation", "obc_horizon_max")
 #: every honoured field (``pydyn.options.HONOURED_MATLAB_OPTIONS``)
-ALL_FIELDS = tuple(dict.fromkeys(SIMULATION_FIELDS + ESTIMATION_FIELDS))
+ALL_FIELDS = tuple(dict.fromkeys(SIMULATION_FIELDS + MOMENT_FIELDS + IRF_FIELDS + ESTIMATION_FIELDS))
 
 _NOTHING = ("none", "nothing", "default", "")
 
@@ -66,6 +71,17 @@ def parse_nothing_or(f, x, name):
     if v is None or (isinstance(v, str) and v.strip().lower() in _NOTHING):
         return None
     return f(v)
+
+
+def parse_time_limit(x, name="obc_milp_time_limit"):
+    """Seconds >= 0 (0: no integer programme; ``inf``: no limit), or ``None`` for the default."""
+    def value(v):
+        if isinstance(v, str) and v.strip().lower() == "inf":
+            return np.inf
+        if isinstance(v, (float, np.floating)) and v == np.inf:
+            return np.inf
+        return parse_float(v, name)
+    return parse_nothing_or(value, x, name)
 
 
 def parse_order(x, name="obc_order"):
@@ -183,6 +199,18 @@ def native_options(model, fields=SIMULATION_FIELDS) -> dict:
             out[k] = parse_nothing_or(lambda a: parse_float(a, k, 0.0, 1.0, open_hi=True), v, k)
         elif k in ("obc_cubature_undecided_min_points", "obc_cubature_undecided_run_start"):
             out[k] = parse_int(v, k, minimum=0)
+        elif k == "obc_milp_time_limit":
+            out[k] = parse_time_limit(v, k)
         elif k == "obc_horizon_max":
             out[k] = parse_horizon_max(v)
+        elif k in ("obc_moments", "obc_irf_around_zero"):
+            out[k] = parse_flag(v, k)
+        elif k in ("obc_moments_drop", "obc_moments_periods", "obc_irf_drop", "obc_irf_seed"):
+            out[k] = parse_int(v, k, minimum=0)
+        elif k in ("obc_irf_replications", "obc_irf_periods"):
+            out[k] = parse_int(v, k)
+        elif k == "obc_irf":
+            out[k] = parse_string(v, k, ("occbin", "fast", "mean", "median"))
+        elif k == "obc_irf_shock_scale":
+            out[k] = parse_float(v, k, -np.inf, np.inf)
     return out
