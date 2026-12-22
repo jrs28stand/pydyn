@@ -71,7 +71,7 @@ likelihood. The defaults of existing runs are unchanged.
 - **Smoothness in the parameters**: with `lcp`, smooth at steps of 4e-7. With the `regime` formulation (the `auto` choice
   for models such as NKM) a member can jump when it changes regime; with orthogonal draws that moves all draws, and the log
   likelihood jumps by up to about 0.01. This is harmless for MCMC but can stall a gradient optimiser (seen on one of eight
-  simulated datasets). Then use `mode_compute=7` or `8`, `obc_enkf_orthogonal=False` (no visible jumps, about 4 times the
+  simulated datasets, with an earlier version of the orthogonalisation; the jumps themselves remain). Then use `mode_compute=7` or `8`, `obc_enkf_orthogonal=False` (no visible jumps, about 4 times the
   seed noise), or `obc_formulation='lcp'` where its approximation is acceptable.
 - **Failed members**: if some members have no solution, the batch is split to find them, they are replaced by other
   members, and the number is recorded (`failed_members`, `failed_periods`). More than `max_failures` in one period rejects
@@ -90,6 +90,11 @@ likelihood. The defaults of existing runs are unchanged.
 - Smoothed shocks. **Not implemented**: their nonlinear path adjustment of the smoothed states (NPAS).
 
 ## Accuracy evidence
+
+The seed-noise, particle-filter and toy-model figures were measured before the last two changes to the orthogonalisation
+(state variables only, then smooth damping). These change the draws, not the method; they have not been rerun. The linear,
+econsieve, reproducibility, recovery and speed results are from the current code, except that recovery's four
+far-from-the-bound datasets predate the damping.
 
 **Linear Gaussian model** (120 periods; no gaps, random gaps, empty periods, one series every 4th; with and without ME;
 N = 20 to 10,000; both updates): log likelihood within 2.4e-8 of the Kalman filter, smoothed states and shocks within
