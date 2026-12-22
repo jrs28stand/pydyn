@@ -435,6 +435,21 @@ the order of summation, and the last bits of `g_k` (up to about 3e-15), depend o
 There is no corrected path and no `replicate_dynare_bugs` switch (the decision of 16 Dec: record it, take no further action); a run never
 warns about it. Bit-identity with Octave of the higher-order decision rules holds to that level only.
 
+<a id="dynare-bug-pac-evaluate-growth-sign"></a>
+#### PAC evaluator: sign of growth terms (`pac-evaluate-growth-sign`) - noted, not applicable
+
+`pac.print` also generates `+<model>/+pac_expectations/+<name>/evaluate.m`, which evaluates the expectation on a dseries. In its growth neutrality
+terms, `print_expectations.m` prints a negative coefficient with its sign and then subtracts it (`0.5*gg(-1)-0.3*x1(-1)` becomes `...--0.3*...`),
+and a first coefficient of -1 loses its sign. The `.inc` files and the solution of the model are right. pydyn does not write `evaluate.m`, so
+nothing is corrected or reproduced and no run warns. Found by JDyn (22 Dec), same id.
+
+<a id="dynare-bug-pac-evaluate-growth-lag"></a>
+#### PAC evaluator: lag of growth terms (`pac-evaluate-growth-lag`) - noted, not applicable
+
+In the same generated file, a lagged growth variable that has an auxiliary variable is shifted one period too far: `x1(-1)` is written
+`x1.lag(2)`, because `rewrite_aux_variable.m` assumes that the auxiliary variable itself is used with a lag. Not applicable to pydyn for the same
+reason. Found by JDyn (22 Dec), same id.
+
 <a id="dynare-bug-prior-order-not-restored"></a>
 #### `prior moments` leaves `order` at 1 (`prior-order-not-restored`)
 
@@ -628,6 +643,15 @@ mean (and the variance recursion then uses that mean). pydyn gives the mean of t
 
 Dynare stores `record.FunctionEvalPerIteration` of a recovered chain as the acceptance ratio instead of the number of function evaluations per
 iteration. pydyn writes the latter; `replicate_dynare_bugs=True` the former.
+
+<a id="dynare-bug-mh-recover-several-saved-files"></a>
+#### `mh_recover` after two or more saved files (`mh-recover-several-saved-files`)
+
+`posterior_sampler_initialization.m` moves on to the next file to write only if the number of files a crashed chain had saved *equals* that
+file's number. If the crashed run had saved two or more files, the recovered chain therefore overwrites the first of them and the last files are
+never written; the estimation then stops because files are missing, and running `mh_recover` again does not help. pydyn goes on after the last
+file saved, which gives the draws of the uninterrupted run; `replicate_dynare_bugs=True` reproduces Dynare's files and the stop. Found by JDyn
+(22 Dec), same id.
 
 <a id="dynare-bug-mh-posterior-draws-index"></a>
 #### `select_posterior_draws` index (`mh-posterior-draws-index`)

@@ -397,8 +397,11 @@ def _write_one_chain(store, npar, chain, segs, draws, logpo, acc, neval, snaps, 
         if row0 > 0:
             if old is None:
                 raise MHError(f"I cannot continue file {k} of chain {chain}: it is missing")
-            x2[:row0] = np.asarray(old["x2"], float)[:row0]
-            lp2[:row0, 0] = np.asarray(old["logpo2"], float).ravel()[:row0]
+            # posterior_sampler_core.m appends rows - row0 rows of zeros to what the file holds. The file holds row0 rows, except when
+            # mh_recover restarts in a file that was already completed (mh-recover-several-saved-files): the zeros then stay
+            ox, ol = np.asarray(old["x2"], float), np.asarray(old["logpo2"], float).reshape(-1, 1)
+            x2 = np.vstack([ox, np.zeros((rows - row0, npar))])
+            lp2 = np.vstack([ol, np.zeros((rows - row0, 1))])
         x2[row0:row0 + take] = draws[done:done + take]
         lp2[row0:row0 + take, 0] = logpo[done:done + take]
         a_file = float(np.sum(np.asarray(acc[done:done + take], float)))
@@ -771,6 +774,17 @@ def _recover_session(sess, store, est, mode, seed, kw, replic, nblck, MAX_nruns,
                 existing_last[k] = 0
                 if saved == newfile[k]:
                     newfile[k] += 1
+            # posterior_sampler_initialization.m moves NewFile on only when the number of files saved EQUALS it (lines 540 and 553): when
+            # the crashed run had saved two or more files, the recovered draws overwrite the first of them and the last files are
+            # never written.  Corrected: go on after the last file saved (always full here, since saved < expected_per); the crashed
+            # run also completed the partly full file of the session before
+            first_new = last_file_prev + 1                  # the first file that only the crashed run writes
+            if (first_new < saved if last_full else first_new <= saved) and saved < expected_per \
+                    and not dynare_bug("mh-recover-several-saved-files", bug):
+                if not last_full:
+                    existing_last[k] = MAX_nruns - last_line_prev
+                newfile[k] = saved + 1
+                fline[k] = 1
             if 0 < saved < expected_per:
                 loaded = store.load(store.blck(saved, fb))
                 ilogpo2[k, 0] = np.asarray(loaded["logpo2"], float).ravel()[-1]
