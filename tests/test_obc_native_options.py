@@ -179,9 +179,7 @@ def test_refusals(nk, shocks):
     ob = Occbin(nk)
     S = shocks[:5]
     sim = lambda **k: ob.simulate(S, periods=5, **k)            # noqa: E731
-    with pytest.raises(NotImplementedError, match="obc_order = 3"):
-        sim(obc_method="news", obc_order=3)
-    for bad in (0, 1.5, "x", -1, [1, 2]):
+    for bad in (0, 4, 1.5, "x", -1, [1, 2]):
         with pytest.raises(ValueError, match="obc_order"):
             sim(obc_method="news", obc_order=bad)
     with pytest.raises(ValueError, match="need obc_method='news'"):
@@ -221,11 +219,12 @@ def test_refusals(nk, shocks):
 
 
 def test_native_line_errors_reach_the_user(tmp_path, shocks):
-    """Invalid native values and order 3 are errors of occbin_solver, not silently ignored."""
-    for line, msg in (("obc_order = 3;", "obc_order = 3"), ("obc_order = 1.5;", "obc_order must be 1 or 2"),
+    """Invalid native values are errors of occbin_solver, not silently ignored."""
+    for line, msg in (("obc_order = 4;", "obc_order must be 1, 2 or 3"), ("obc_order = 1.5;", "obc_order must be 1, 2 or 3"),
                       ("obc_cubature = 'perhaps';", "obc_cubature must be true or false"),
                       ("obc_qmc_level = -2;", "obc_qmc_level"), ("obc_cubature_regions = 'few';", "obc_cubature_regions"),
-                      ("obc_horizon = 0;", "obc_horizon"), ("obc_cubature_undecided_run_start = 2.5;", "obc_cubature_undecided_run_start")):
+                      ("obc_horizon = 0;", "obc_horizon"),
+                      ("obc_pruning = 'kim';", "obc_pruning"), ("obc_cubature_undecided_run_start = 2.5;", "obc_cubature_undecided_run_start")):
         with pytest.raises(Exception, match=msg):
             _run(tmp_path, shocks[:20], "options_.occbin.obc_method = 'news';\noptions_.occbin." + line + "\n", "bad.mod")
     with pytest.raises(Exception, match="need obc_method='news'"):                         # order 2 with the default method

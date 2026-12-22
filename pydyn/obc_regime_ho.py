@@ -31,12 +31,12 @@ class HigherOrderRegime(HigherOrderNews):
                  cubature=False, periods_of_uncertainty=16, qmc_level=11, regions="all", taper=True, seed=0, pruning_cutoff=0.01,
                  max_cubature_dimension=128, cubature_milp_time_limit=None, cubature_failure_tolerance=0.0, m_diagnostic=False,
                  obc_formulation="regime", milp_time_limit=None, cubature_undecided_tolerance=0.005, cubature_undecided_min_points=3,
-                 cubature_undecided_period_tolerance=None, cubature_undecided_run_start=RUN_START, linearisation="steady_state"):
+                 cubature_undecided_period_tolerance=None, cubature_undecided_run_start=RUN_START, linearisation="steady_state", pruning="dynare"):
         from .korder import k_order
         self.model = model
         self.order = int(order)
-        if self.order not in (1, 2):
-            raise NotImplementedError("order 3 is not implemented in this prototype")
+        if self.order not in (1, 2, 3):
+            raise NotImplementedError("the news-shock method has orders 1, 2 and 3")
         self.ob = ob = Occbin(model, params)
         ob, dr = self._linearise(ob, linearisation, Sigma_e)
         self.rb = rb = RegimeOBC(ob, horizon=horizon, check_ahead=check_ahead)
@@ -53,13 +53,16 @@ class HigherOrderRegime(HigherOrderNews):
         self.ist = np.array([pos[v] for v in self.sv])
         self.ghx, self.ghu = dr["ghx"], dr["ghu"]
         self.ghxs, self.ghus = self.ghx[self.ist], self.ghu[self.ist]
-        if self.order == 2:
+        self._set_pruning(pruning)
+        if self.order >= 2:
             self.ghxx, self.ghxu, self.ghuu = dr["ghxx"], dr["ghxu"], dr["ghuu"]
             self.ghs2 = dr["ghs2"].ravel()
             self.c2 = 0.5 * (self.ghuu @ self.Sigma.ravel() + self.ghs2)
             ns_ = len(self.ist)
             self._iu, self._ju = np.triu_indices(ns_)
             self.ghxx_s = self._fold(self.ghxx.reshape(self.n, ns_, ns_))
+        if self.order == 3:
+            self._setup3()
         self.SigS = self.ghus @ self.Sigma @ self.ghus.T
         self.n_c, self.nb, self.nws = rb.n_c, len(rb.cols), len(rb.cols) * rb.T
         self._build_maps()
@@ -149,6 +152,16 @@ class HigherOrderRegime(HigherOrderNews):
         for j, A in enumerate((aB, aA, aC)):
             Ay[j::3] = A[:, ov]
             Ao[j::3] = A
+
+        def comb(r):
+            out = []
+            for c in range(m):
+                G = r[:H, 3 * c] + r[1:K, 3 * c + 1]
+                G[1:] += r[:H - 1, 3 * c + 2]
+                out.append(G)
+            return np.vstack(out)
+        if self.order == 3:
+            return self._maps3(Ay, Ao, K, comb)
         rY = np.zeros((K, m3, n)); rY[0] = Ay
         rO = np.empty((K, m3, n)); rO[0] = Ao
         if two:
@@ -175,14 +188,6 @@ class HigherOrderRegime(HigherOrderNews):
                 zc = F @ zc + dc[ist]
                 S = F @ S @ F.T + self.SigS
             Vy = Vy @ F
-
-        def comb(r):
-            out = []
-            for c in range(m):
-                G = r[:H, 3 * c] + r[1:K, 3 * c + 1]
-                G[1:] += r[:H - 1, 3 * c + 2]
-                out.append(G)
-            return np.vstack(out)
         cols = [comb(rY)]
         c0 = np.zeros(m * H)
         if two:
@@ -193,9 +198,11 @@ class HigherOrderRegime(HigherOrderNews):
             cols[1] = self._fold(cols[1].reshape(cols[1].shape[0], ns, ns))
         return np.ascontiguousarray(np.hstack(cols)), c0
 
-    def _zvec(self, y1, y2, o_pre):
+    def _zvec(self, y1, y2, o_pre, y3=None):
         n, ist = self.n, self.ist
         z = self._z
+        if self.order == 3:
+            return self._zvec3(y1, y2, y3, o_pre, z)
         if self.order == 2:
             np.add(y1, y2, out=z[:n])
             x1 = y1[ist]
@@ -205,11 +212,11 @@ class HigherOrderRegime(HigherOrderNews):
         z[-n:] = o_pre
         return z
 
-    def inputs_from_state(self, y1, y2, o_pre, prev_total, shock):
+    def inputs_from_state(self, y1, y2, o_pre, prev_total, shock, y3=None):
         """(a, Ycv, base) from the precomputed maps: ``a`` (nb*T) alternative residuals of the switched equations on the no-wedge path,
         ``Ycv`` (N, k) the condition variables' path, ``base`` (nb, N) the residual paths over all N periods."""
         rb, N, T, nb = self.rb, self.N, self.T, self.nb
-        v = self._Gall @ self._zvec(y1, y2, o_pre)
+        v = self._Gall @ self._zvec(y1, y2, o_pre, y3)
         v += self._c0all
         A = v[:nb * N].reshape(nb, N)
         A[:, 0] += self._aCb @ prev_total + self._aJb @ shock
@@ -229,10 +236,10 @@ class HigherOrderRegime(HigherOrderNews):
         q = q.ravel()
         return q[self._order] if order_rows else q
 
-    def inputs_direct(self, y1, y2, o_pre, prev_total, shock):
+    def inputs_direct(self, y1, y2, o_pre, prev_total, shock, y3=None):
         """The same from the expected path itself (slow reference implementation for the tests)."""
         rb, N, T, nb, n = self.rb, self.N, self.T, self.nb, self.n
-        E = self.expected_path(y1, y2, o_pre)
+        E = self.expected_path(y1, y2, o_pre, y3=y3)
         A = np.empty((nb, N))
         for b in range(nb):
             A[b] = self._a0b[b] + E[:N] @ self._fB[b] + E[1:N + 1] @ self._fA[b]
@@ -272,11 +279,12 @@ class HigherOrderRegime(HigherOrderNews):
         shocks = np.atleast_2d(np.asarray(shocks, float))
         S = shocks.shape[0]
         ys = ob.ys
-        y1, y2, o = np.zeros(n), np.zeros(n), np.zeros(n)
+        y1, y2, o = np.zeros(n), self._higher_start(init is not None), np.zeros(n)
+        y3 = np.zeros(n)
         if init is not None:
             y1[:] = (np.asarray(init, float) - ys)[self.ov]
         prev_total = np.empty(n)
-        prev_total[self.ov] = y1 + y2
+        prev_total[self.ov] = y1 + y2 + y3
         prev_total += o
         with_b, without_b, wedges = np.empty((S, n)), np.empty((S, n)), np.zeros((S, self.nws))
         dropped, relevant = np.zeros(S, int), np.zeros(S, int)
@@ -285,13 +293,15 @@ class HigherOrderRegime(HigherOrderNews):
         for t in range(S):
             u = shocks[t]
             x1, x2 = y1[self.ist], y2[self.ist]
-            if self.order == 2:
+            if self.order == 3:
+                y3 = self.step3(x1, x2, y3[self.ist], u)
+            if self.order >= 2:
                 y2 = self.ghx @ x2 + 0.5 * (self.ghxx_s @ (x1[self._iu] * x1[self._ju])
                                             + self.ghuu @ np.multiply.outer(u, u).ravel()
                                             + 2 * self.ghxu @ np.multiply.outer(x1, u).ravel() + self.ghs2)
             y1 = self.ghx @ x1 + self.ghu @ u
             o_pre = ob.P @ o
-            a, Ycv, A = self.inputs_from_state(y1, y2, o_pre, prev_total, u)
+            a, Ycv, A = self.inputs_from_state(y1, y2, o_pre, prev_total, u, y3=y3)
             try:
                 if self.cubature and self.R.shape[1] > 0:
                     w, z, info = self.news_wedges(a, Ycv, A, selection)
@@ -299,15 +309,15 @@ class HigherOrderRegime(HigherOrderNews):
                     z, w, info = self.solve_inputs(a, Ycv, A, selection=selection)
             except OBCError as err:
                 err.period = t + 1
-                self.annotate_horizon(err, y1, y2, o_pre)
+                self.annotate_horizon(err, y1, y2, o_pre, y3=y3)
                 if getattr(err, "partial", None) is None:
                     err.partial = self._results(with_b, without_b, wedges, dropped, relevant, dcls, upto=t, regimes=regimes[:t], solver=used[:t])
                 raise
             if self.trace is not None:
-                self.trace.append(dict(y1=y1.copy(), y2=y2.copy(), o_pre=o_pre.copy(), prev=prev_total.copy(), u=u.copy(), z=z, w=w.copy()))
+                self.trace.append(dict(y1=y1.copy(), y2=y2.copy(), y3=y3.copy(), o_pre=o_pre.copy(), prev=prev_total.copy(), u=u.copy(), z=z, w=w.copy()))
             o = o_pre + rb._V0 @ w
             base = np.empty(n)
-            base[self.ov] = y1 + y2
+            base[self.ov] = y1 + y2 + y3
             without_b[t] = ys + base
             with_b[t] = ys + base + o
             prev_total = base + o

@@ -83,7 +83,10 @@ def test_nonlinear_bound_matches_dynareobc(tmp_path, lin):
 def test_reference_equations_have_no_constant(nk, lin, order):
     m, _ = nk
     if order == 3:
-        pytest.importorskip("pydyn.obc_ho3")
+        import tempfile
+        d = Path(tempfile.mkdtemp())
+        shutil.copy(REF / "nk_occ.mod", d)
+        m = pydyn.Model(pydyn.run_preprocessor(d / "nk_occ.mod", extra_args=("output=third",)))
     h = HigherOrderNews(m, linearisation=lin, order=order, horizon=32, check_ahead=32)
     E, _ = expected_residual(m, h.ob.base.params, h.ob.ys_det, *h.ob._moments)
     assert np.abs(E).max() < 1e-12

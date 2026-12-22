@@ -123,8 +123,8 @@ class OccbinEstimation(Estimation):
         self.obc_horizon_max = hmax
         # the inversion filter is the order-1 news solver: order 2 and cubature are options of the simulation (Occbin.simulate)
         if (native.get("obc_order", 1) != 1 or native.get("obc_cubature", False)
-                or native.get("obc_linearisation", "steady_state") != "steady_state"):
-            raise ValueError("options_.occbin.obc_order = 2 / obc_cubature = true / obc_linearisation are simulation options (Occbin.simulate, occbin_solver): "
+                or native.get("obc_linearisation", "steady_state") != "steady_state" or native.get("obc_pruning", "dynare") != "dynare"):
+            raise ValueError("options_.occbin.obc_order = 2 / obc_cubature = true / obc_linearisation / obc_pruning are simulation options (Occbin.simulate, occbin_solver): "
                              "the inversion filter of OccbinEstimation is the order-1 news solver; remove them from a file that estimates")
         # Estimation's data, prior and parameter handling is reused; the likelihood and smoother are
         # replaced below (handles_occbin tells Estimation not to refuse the model).
@@ -371,7 +371,7 @@ class OccbinEstimation(Estimation):
         return res.LIK
 
 
-ESTIMATION_NATIVE = _op.ESTIMATION_FIELDS + ("obc_order", "obc_cubature", "obc_linearisation")
+ESTIMATION_NATIVE = _op.ESTIMATION_FIELDS + ("obc_order", "obc_cubature", "obc_linearisation", "obc_pruning")
 _PKF_NEWS_MSG = ("obc_method='news' is implemented for the inversion filter only (occbin_setup(likelihood_inversion_filter)); "
                  "the piecewise Kalman filter needs OccBin's regime matrices. Use obc_method='occbin' or the inversion filter.")
 

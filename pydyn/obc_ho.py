@@ -35,6 +35,7 @@ import numpy as np
 from scipy.optimize import linprog
 
 from .obc import NewsOBC, OBCError, m_diagnostics, solve_active_set, solve_active_set_batch, solve_news
+from .obc_ho3 import Order3
 from .occbin import Occbin
 
 __all__ = ["HigherOrderNews", "CubatureFailure"]
@@ -144,7 +145,7 @@ class CubatureFailure(OBCError):
         return self
 
 
-class HigherOrderNews:
+class HigherOrderNews(Order3):
     def __new__(cls, model=None, *args, obc_formulation="auto", params=None, **kw):
         """``obc_formulation`` as in ``Occbin.simulate``: ``'auto'`` (default: the LCP when every constraint is one exactly complementary pair,
         else the regime formulation, ``pydyn.obc_regime_ho.HigherOrderRegime``), ``'lcp'`` (refused unless every constraint is one
@@ -173,8 +174,11 @@ class HigherOrderNews:
                  cubature=False, periods_of_uncertainty=16, qmc_level=11, regions="all", taper=True, seed=0, pruning_cutoff=0.01,
                  max_cubature_dimension=128, cubature_milp_time_limit=None, cubature_failure_tolerance=0.0, m_diagnostic="s",
                  obc_formulation="auto", cubature_undecided_tolerance=0.005, cubature_undecided_min_points=3,
-                 cubature_undecided_period_tolerance=None, cubature_undecided_run_start=RUN_START, linearisation="steady_state"):
-        """``linearisation``: ``'steady_state'`` (default), ``'rss'`` or ``'mean'`` (DynareOBC's FirstOrderAroundRSS /
+                 cubature_undecided_period_tolerance=None, cubature_undecided_run_start=RUN_START, linearisation="steady_state", pruning="dynare"):
+        """``pruning``: ``'dynare'`` (default) or ``'lan_meyer_gohde'`` (DynareOBC): the same recursion, different start of the higher-order
+        components (``_higher_start``).
+
+        ``linearisation``: ``'steady_state'`` (default), ``'rss'`` or ``'mean'`` (DynareOBC's FirstOrderAroundRSS /
         FirstOrderAroundMean, ``pydyn.obc_rss``): ``order`` (2) is then the order of the solution the point is computed from, and the
         simulation is first order around that point.
 
@@ -202,8 +206,8 @@ class HigherOrderNews:
         from .korder import k_order
         self.model = model
         self.order = int(order)
-        if self.order not in (1, 2):
-            raise NotImplementedError("order 3 is not implemented in this prototype")
+        if self.order not in (1, 2, 3):
+            raise NotImplementedError("the news-shock method has orders 1, 2 and 3")
         self.ob = ob = Occbin(model, params)
         ob, dr = self._linearise(ob, linearisation, Sigma_e)
         self.news = nb = NewsOBC(ob, horizon=horizon, check_ahead=check_ahead)
@@ -217,13 +221,16 @@ class HigherOrderNews:
         self.ist = np.array([pos[v] for v in self.sv])          # rows of the states in DR order
         self.ghx, self.ghu = dr["ghx"], dr["ghu"]
         self.ghxs, self.ghus = self.ghx[self.ist], self.ghu[self.ist]
-        if self.order == 2:
+        self._set_pruning(pruning)
+        if self.order >= 2:
             self.ghxx, self.ghxu, self.ghuu = dr["ghxx"], dr["ghxu"], dr["ghuu"]
             self.ghs2 = dr["ghs2"].ravel()
             self.c2 = 0.5 * (self.ghuu @ self.Sigma.ravel() + self.ghs2)        # E of the shock-quadratic terms
             ns_ = len(self.ist)                                         # x x' is symmetric: only its ns(ns+1)/2 distinct entries
             self._iu, self._ju = np.triu_indices(ns_)
             self.ghxx_s = self._fold(self.ghxx.reshape(self.n, ns_, ns_))
+        if self.order == 3:
+            self._setup3()
         self.SigS = self.ghus @ self.Sigma @ self.ghus.T
         n, nx, nc = self.n, ob.n_exo, nb.n_c
         self.n_c, self.nws = nc, nc * nb.T                          # number of constraints; length of the wedge vector
@@ -281,6 +288,24 @@ class HigherOrderNews:
         self.ob, self.order = ob, 1
         return ob, dr
 
+    def _set_pruning(self, pruning):
+        if pruning not in ("dynare", "lan_meyer_gohde"):
+            raise ValueError(f"unknown obc_pruning {pruning!r}: use 'dynare' or 'lan_meyer_gohde'")
+        if pruning != "dynare" and self.order < 2:
+            raise ValueError("obc_pruning='lan_meyer_gohde' concerns the pruned simulation of order 2 or 3 (obc_order), not a first-order one"
+                             + (" (obc_linearisation simulates at first order)" if self.linearisation != "steady_state" else ""))
+        self.pruning = pruning
+
+    def _higher_start(self, given):
+        """Second-order component (DR order) before the first period.  ``'dynare'``: zero, as ``stoch_simul``'s pruned simulation: the risk
+        correction ghs2/2 builds up through the states.  ``'lan_meyer_gohde'``: Lan and Meyer-Gohde keep the stationary risk correction in the
+        constant, which in this recursion is a second-order component starting at its risk-only fixed point; DynareOBC moreover starts, without a given
+        initial state (``given`` False), every pruned component at its ergodic mean."""
+        if self.order < 2 or self.pruning == "dynare":
+            return np.zeros(self.n)
+        from .obc_rss import _point
+        return _point(self.dr, self.ist, self.Sigma, "rss" if given else "mean")[0]
+
     # ------------------------------------------------------------------------------------ precomputed maps
     def _fold(self, A):
         """Coefficients on the distinct entries x_a x_b (a <= b) of a bilinear form sum_ab A[..., a, b] x_a x_b."""
@@ -304,6 +329,9 @@ class HigherOrderNews:
         F, ghx = self.ghxs, self.ghx
         K = N + 1
         nc = self.n_c
+        if self.order == 3:
+            self._build_gap_maps3()
+            return
         # rows 3c, 3c+1, 3c+2: (aB, aA, aC) of constraint c
         Ay = np.vstack([np.vstack([self.aB[c][ov], self.aA[c][ov], self.aC[c][ov]]) for c in range(nc)])   # DR order (y-parts)
         Ao = np.vstack([np.vstack([self.aB[c], self.aA[c], self.aC[c]]) for c in range(nc)])               # declaration order (o)
@@ -348,11 +376,10 @@ class HigherOrderNews:
                 out.append(G)
             return np.vstack(out)[order]
         cols = [comb(rY)]
-        q0 = np.repeat(self.a0, N).astype(float)
+        q0 = np.repeat(self.a0, N).astype(float)[order]           # comb already returns the rows in this order
         if two:
             cols.append(comb(rW))
             q0 += comb(rc[:, :, None])[:, 0]
-        q0 = q0[order]
         cols.append(comb(rO))
         self._q0 = q0
         if two:                                                       # fold the vec(x1 x1') block onto its distinct entries
@@ -361,7 +388,26 @@ class HigherOrderNews:
         self._nz = self._Gz.shape[1]
         self._z = np.empty(self._nz)
 
-    def gap_from_state(self, y1, y2, o_pre, prev_total, shock):
+    def _build_gap_maps3(self):
+        N, ov, nc = self.N, self.ov, self.n_c
+        K = N + 1
+        Ay = np.vstack([np.vstack([self.aB[c][ov], self.aA[c][ov], self.aC[c][ov]]) for c in range(nc)])
+        Ao = np.vstack([np.vstack([self.aB[c], self.aA[c], self.aC[c]]) for c in range(nc)])
+        order = self.news._order
+
+        def comb(r):
+            out = []
+            for c in range(nc):
+                G = r[:N, 3 * c] + r[1:K, 3 * c + 1]
+                G[1:] += r[:N - 1, 3 * c + 2]
+                out.append(G)
+            return np.vstack(out)[order]
+        self._Gz, c0 = self._maps3(Ay, Ao, K, comb)
+        self._q0 = np.repeat(self.a0, N).astype(float)[order] + c0
+        self._nz = self._Gz.shape[1]
+        self._z = np.empty(self._nz)
+
+    def gap_from_state(self, y1, y2, o_pre, prev_total, shock, y3=None):
         """q from the precomputed maps; equals ``gap_path(expected_path(...), ...)`` up to rounding."""
         n, ist = self.n, self.ist
         z = self._z
@@ -370,6 +416,8 @@ class HigherOrderNews:
             x1 = y1[ist]
             ns = x1.size
             z[n:n + self._iu.size] = x1[self._iu] * x1[self._ju]
+        elif self.order == 3:
+            self._zvec3(y1, y2, y3, o_pre, z)
         else:
             z[:n] = y1
         z[-n:] = o_pre
@@ -379,9 +427,11 @@ class HigherOrderNews:
         return q
 
     # --------------------------------------------------------------------------------------- expected path
-    def expected_path(self, y1, y2, o_pre):
-        """E_t of the total deviation (declaration order), periods 0..N. y1, y2 in DR order (this period's
+    def expected_path(self, y1, y2, o_pre, y3=None):
+        """E_t of the total deviation (declaration order), periods 0..N. y1, y2 (and y3 at order 3) in DR order (this period's
         realised components), o_pre in declaration order."""
+        if self.order == 3:
+            return self.expected_path3(y1, y2, y3, o_pre)
         N, n = self.N, self.n
         out = np.zeros((N + 1, n))
         m1, m2 = y1.copy(), y2.copy()
@@ -401,7 +451,7 @@ class HigherOrderNews:
             out[k] = tot + o
         return out
 
-    def long_run_gaps(self, y1=None, y2=None, o_pre=None):
+    def long_run_gaps(self, y1=None, y2=None, o_pre=None, y3=None):
         """Where each constraint stands at three reference points, from OccBin's own bind test in levels: the deterministic steady state, the
         risky mean (the fixed point of the order-2 expected path; equal to the steady state at order 1) and the end of the expected path (period N)
         from the given state (default: the steady state).  A list, one entry per constraint, of dict(name, steady_state, risky_mean, path_end), each
@@ -411,8 +461,9 @@ class HigherOrderNews:
         y1 = z0 if y1 is None else y1
         y2 = z0 if y2 is None else y2
         o_pre = z0 if o_pre is None else o_pre
+        y3 = z0 if y3 is None else y3
         risky = z0
-        if self.order == 2:
+        if self.order >= 2:
             try:
                 m2s = np.linalg.solve(np.eye(len(self.ist)) - self.ghx[self.ist], self.c2[self.ist])
                 risky = np.empty(n)
@@ -421,7 +472,7 @@ class HigherOrderNews:
                     risky = z0
             except np.linalg.LinAlgError:
                 risky = z0
-        end = self.expected_path(y1, y2, o_pre)[-1]
+        end = self.expected_path(y1, y2, o_pre, y3=y3)[-1]
         out = []
         for j, name in enumerate(ob.names):
             row = dict(name=name)
@@ -432,14 +483,14 @@ class HigherOrderNews:
             out.append(row)
         return out
 
-    def annotate_horizon(self, err, y1=None, y2=None, o_pre=None):
+    def annotate_horizon(self, err, y1=None, y2=None, o_pre=None, y3=None):
         """For a ``horizon_too_short`` failure: if the bound binds at the end of the unperturbed expected path and at the risky mean or steady state, no finite horizon can contain
         the spell (the economy sits at the bound in the long run), so say so, with the gaps at the steady state, the risky mean and the path end
         (``err.long_run``), and what to check.  Does nothing for other failures or when the path leaves the bound."""
         if getattr(err, "status", None) != "horizon_too_short" or getattr(err, "long_run", None) is not None:
             return
         try:
-            rows = self.long_run_gaps(y1, y2, o_pre)
+            rows = self.long_run_gaps(y1, y2, o_pre, y3=y3)
         except Exception:                                                                              # noqa: BLE001  (a diagnostic must never mask the error)
             return
         err.long_run = rows
@@ -449,12 +500,12 @@ class HigherOrderNews:
         parts = []
         for r in stuck:
             parts.append(f"'{r['name']}': gap {r['path_end'][1]:.3g} at the end of the expected path (period {self.N}), "
-                         f"{r['risky_mean'][1]:.3g} at the {'order-2 risky mean' if self.order == 2 else 'steady state'}, "
+                         f"{r['risky_mean'][1]:.3g} at the {f'order-{self.order} risky mean' if self.order >= 2 else 'steady state'}, "
                          f"{r['steady_state'][1]:.3g} at the deterministic steady state")
         note = (" Long-run check: the bound still binds at the end of the expected path (" + "; ".join(parts) + "; negative = binding, units of the bound's two sides). "
                 "The economy appears to sit at the bound in the long run, which no finite horizon can contain; a longer horizon is unlikely to help. "
-                + ("At order 2 the risky mean differs from the steady state by the second-order constant, so a bound within that distance of the steady state binds "
-                   "in the long run although it does not at order 1. " if self.order == 2 and not any(r["steady_state"][0] for r in stuck)
+                + (f"At order {self.order} the risky mean differs from the steady state by the second-order constant, so a bound within that distance of the steady state binds "
+                   "in the long run although it does not at order 1. " if self.order >= 2 and not any(r["steady_state"][0] for r in stuck)
                    else "The bound binds at the deterministic steady state already, so this is not an effect of the approximation order. " if any(r["steady_state"][0] for r in stuck)
                    else "")
                 + "Check the steady state and the parameters against the bound (the reference regime must hold in the steady state), "
@@ -853,12 +904,13 @@ class HigherOrderNews:
         S = shocks.shape[0]
         ys = ob.ys
         y1 = np.zeros(n)                                           # DR order
-        y2 = np.zeros(n)
+        y2 = self._higher_start(init is not None)
+        y3 = np.zeros(n)
         o = np.zeros(n)                                            # declaration order
         if init is not None:
             y1[:] = (np.asarray(init, float) - ys)[self.ov]
         prev_total = np.empty(n)
-        prev_total[self.ov] = y1 + y2
+        prev_total[self.ov] = y1 + y2 + y3
         prev_total += o
         with_b, without_b, wedges = np.empty((S, n)), np.empty((S, n)), np.zeros((S, self.nws))
         dropped, relevant = np.zeros(S, int), np.zeros(S, int)
@@ -866,24 +918,26 @@ class HigherOrderNews:
         for t in range(S):
             u = shocks[t]
             x1, x2 = y1[self.ist], y2[self.ist]
-            if self.order == 2:
+            if self.order == 3:
+                y3 = self.step3(x1, x2, y3[self.ist], u)
+            if self.order >= 2:
                 y2 = self.ghx @ x2 + 0.5 * (self.ghxx_s @ (x1[self._iu] * x1[self._ju])
                                             + self.ghuu @ np.multiply.outer(u, u).ravel()
                                             + 2 * self.ghxu @ np.multiply.outer(x1, u).ravel() + self.ghs2)
             y1 = self.ghx @ x1 + self.ghu @ u
             o_pre = ob.P @ o
-            q = self.gap_from_state(y1, y2, o_pre, prev_total, u)
+            q = self.gap_from_state(y1, y2, o_pre, prev_total, u, y3=y3)
             try:
                 y = self.news_shocks(q)
             except OBCError as err:
                 err.period = t + 1
-                self.annotate_horizon(err, y1, y2, o_pre)
+                self.annotate_horizon(err, y1, y2, o_pre, y3=y3)
                 if getattr(err, "partial", None) is None:
                     err.partial = self._results(with_b, without_b, wedges, dropped, relevant, dcls, upto=t)
                 raise
             o = o_pre + self.news._V0 @ y
             base = np.empty(n)
-            base[self.ov] = y1 + y2
+            base[self.ov] = y1 + y2 + y3
             without_b[t] = ys + base
             with_b[t] = ys + base + o
             prev_total = base + o

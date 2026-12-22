@@ -3,8 +3,8 @@
 ## Task 1: `obc_linearisation = 'rss' | 'mean'` (`pydyn/obc_rss.py`)
 **What DynareOBC does** (verified in its source and numerically): from the order-2/3 solution at the deterministic steady
 state `ys` it forms the point `p` (`rss`: `x = (I - ghx_s)^-1 ghs2_s/2`, `p = ys + ghx x + ghs2/2`; `mean`: adds
-`(ghuu vec S + ghxx vec V)/2`, the pruned mean), takes `ghx, ghu` (over order 3: plus `(ghxx (x (x) I) + ghxss)/2`,
-`(ghxu (x (x) I) + ghuss)/2`), sets its order to 1, and computes M from the model Jacobian **at p** (with the state
+`(ghuu vec S + ghxx vec V)/2`, the pruned mean), takes `ghx, ghu` (over order 3: plus `ghxx (x (x) I) + ghxss/2`,
+`ghxu (x (x) I) + ghuss/2`, `x` the state part of p), sets its order to 1, and computes M from the model Jacobian **at p** (with the state
 transition of the rule). The simulation is first order around p and starts at p.
 
 **Here:** `DeflectedOccbin` is an `Occbin` whose `ys`, `P`, `Q` and `regime_matrices` are those at p; the LCP, regime and

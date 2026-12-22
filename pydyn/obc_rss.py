@@ -12,7 +12,7 @@ From the order-2 or order-3 solution at the deterministic steady state ``ys``:
   ``x = (I - ghx_s)^-1 ghs2_s / 2``, ``p = ys + ghx x + ghs2 / 2``;  ``mean``: the mean of the pruned second-order solution,
   which adds ``(ghuu vec(Sigma) + ghxx vec(V)) / 2`` (``V``: first-order unconditional variance of the states);
 * the decision rule ``(y_x, y_u)``: ``(ghx, ghu)`` over an order-2 solution; over an order-3 one the slopes at ``p``,
-  ``y_x = ghx + (ghxx (x (x) I) + ghxss) / 2``, ``y_u = ghu + (ghxu (x (x) I) + ghuss) / 2``;
+  ``y_x = ghx + ghxx (x (x) I) + ghxss / 2``, ``y_u = ghu + ghxu (x (x) I) + ghuss / 2``;
 * the equations (both regimes) are linearised at ``p`` (this is what gives M), and the constant of a switched equation
   in the alternative regime is its expected residual at ``p`` to second order (for a linear equation: its value at ``p``).
   The reference-regime equations have no constant: their expected residual at ``p`` is zero to second order.
@@ -113,8 +113,8 @@ def deflect(ob: Occbin, dr: dict, Sigma, mode: str) -> tuple:
     y_x, y_u = np.array(dr["ghx"], float), np.array(dr["ghu"], float)
     if "ghxxx" in dr:                                        # order 3 underneath: slopes at the point
         xI = lambda k: np.kron(x[:, None], np.eye(k))        # noqa: E731
-        y_x = y_x + 0.5 * (dr["ghxx"] @ xI(ns) + dr["ghxss"])
-        y_u = y_u + 0.5 * (dr["ghxu"] @ xI(nx) + dr["ghuss"])
+        y_x = y_x + dr["ghxx"] @ xI(ns) + 0.5 * dr["ghxss"]
+        y_u = y_u + dr["ghxu"] @ xI(nx) + 0.5 * dr["ghuss"]
     d = np.empty(n)
     d[ov] = d_dr
     p = ob.ys + d

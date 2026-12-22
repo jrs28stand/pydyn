@@ -3,7 +3,7 @@
 ``Occbin.mod_options`` and ``OccbinEstimation``) and ``HONOURED_MATLAB_OPTIONS``.
 
 Values written by MATLAB code arrive as numpy scalars, strings, booleans or 1-element arrays; every parser accepts those and
-raises ``ValueError`` (``NotImplementedError`` for order 3) with the option's name.  An unset option is not in the result: the
+raises ``ValueError`` with the option's name.  An unset option is not in the result: the
 defaults live in ``Occbin.simulate`` (and in ``OccbinEstimation``), as for the keywords.
 """
 import numpy as np
@@ -13,7 +13,7 @@ SIMULATION_FIELDS = (
     "obc_method", "obc_horizon", "obc_selection", "obc_formulation", "obc_order", "obc_cubature", "obc_periods_of_uncertainty",
     "obc_qmc_level", "obc_cubature_regions", "obc_cubature_milp_time_limit", "obc_cubature_failure_tolerance",
     "obc_cubature_undecided_tolerance", "obc_cubature_undecided_period_tolerance", "obc_cubature_undecided_min_points",
-    "obc_cubature_undecided_run_start", "obc_m_diagnostic", "obc_check_ahead", "obc_linearisation")
+    "obc_cubature_undecided_run_start", "obc_m_diagnostic", "obc_check_ahead", "obc_linearisation", "obc_pruning")
 #: native fields honoured by ``OccbinEstimation`` (the inversion filter): obc_horizon_max is an estimation option only
 ESTIMATION_FIELDS = ("obc_method", "obc_horizon", "obc_selection", "obc_formulation", "obc_horizon_max")
 #: every honoured field (``pydyn.options.HONOURED_MATLAB_OPTIONS``)
@@ -69,17 +69,20 @@ def parse_nothing_or(f, x, name):
 
 
 def parse_order(x, name="obc_order"):
-    v = _number(x, name, "1 or 2")
-    if v == 3:
-        raise NotImplementedError("obc_order = 3 is not implemented (the news-shock method has orders 1 and 2)")
-    if v not in (1.0, 2.0):
-        raise ValueError(f"obc_order must be 1 or 2 (got {x!r}); order 3 is not implemented")
+    v = _number(x, name, "1, 2 or 3")
+    if v not in (1.0, 2.0, 3.0):
+        raise ValueError(f"obc_order must be 1, 2 or 3 (got {x!r})")
     return int(v)
 
 
 def parse_linearisation(x, name="obc_linearisation"):
     """``'steady_state'`` (default), ``'rss'`` (first order around the risky steady state) or ``'mean'`` (around the ergodic mean)."""
     return parse_string(x, name, ("steady_state", "rss", "mean"))
+
+
+def parse_pruning(x, name="obc_pruning"):
+    """``'dynare'`` (default: the pruned simulation of ``stoch_simul``) or ``'lan_meyer_gohde'`` (DynareOBC's start of the pruned components)."""
+    return parse_string(x, name, ("dynare", "lan_meyer_gohde"))
 
 
 def parse_flag(x, name):
@@ -172,6 +175,8 @@ def native_options(model, fields=SIMULATION_FIELDS) -> dict:
             out[k] = parse_order(v)
         elif k == "obc_linearisation":
             out[k] = parse_linearisation(v)
+        elif k == "obc_pruning":
+            out[k] = parse_pruning(v)
         elif k == "obc_cubature":
             out[k] = parse_flag(v, k)
         elif k == "obc_periods_of_uncertainty":
