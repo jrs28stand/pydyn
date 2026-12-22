@@ -64,11 +64,15 @@ likelihood. The defaults of existing runs are unchanged.
   pruned second-order states). A bound that binds often makes this inaccurate; `burnin` runs constrained periods first.
 - **Update**: one linear gain for all carried components (first-order, second-order, news effects, totals). Updated
   members therefore need not satisfy the model's nonlinear identities exactly.
-- **Draws and reproducibility**: the shocks are orthogonalised against the *state variables only*. Orthogonalising against
-  every carried row was tried and removed: at second order the nearly dependent second-order rows magnified rounding, and
-  the likelihood differed by about 1 between processes at the same parameters.
-- **Smoothness in the parameters**: smooth at steps of 1e-7. The `regime` formulation (the `auto` choice for models such
-  as NKM) is slightly rough at steps of 1e-4 as members switch regime; `obc_formulation='lcp'` is smoother.
+- **Draws and reproducibility**: the shocks are orthogonalised against the *state variables* and last period's shocks
+  only, by a singular value decomposition that damps nearly dependent directions smoothly (no rank cut-off).
+  Orthogonalising against every carried row was tried and removed: at second order the nearly dependent second-order rows
+  magnified rounding, and the likelihood differed by about 1 between processes at the same parameters.
+- **Smoothness in the parameters**: with `lcp`, smooth at steps of 4e-7. With the `regime` formulation (the `auto` choice
+  for models such as NKM) a member can jump when it changes regime; with orthogonal draws that moves all draws, and the log
+  likelihood jumps by up to about 0.01. This is harmless for MCMC but can stall a gradient optimiser (seen on one of eight
+  simulated datasets). Then use `mode_compute=7` or `8`, `obc_enkf_orthogonal=False` (no visible jumps, about 4 times the
+  seed noise), or `obc_formulation='lcp'` where its approximation is acceptable.
 - **Failed members**: if some members have no solution, the batch is split to find them, they are replaced by other
   members, and the number is recorded (`failed_members`, `failed_periods`). More than `max_failures` in one period rejects
   the point. On `bf` about 25–40 member-periods fail per 100 periods (at most 1.25% of members in one period). A longer news
@@ -127,6 +131,27 @@ bound the reference itself was wrong by up to 48, so check particle counts befor
 0.4–1. Mild curvature, one series every 4th: 3 at N=400 and **18 at N=2000**, because a few extreme members inflate the
 forecast variance; `clip=4` gave 0.8. Strong curvature: errors of 10–40 whatever the option.
 
+**Parameter recovery** (NKM simulated at the true values, 120 periods, the bound binding 9–11% of periods, 4 datasets,
+csminwel from the truth, 200 members): root mean square relative error of the modes is at most 11% (EnKF, `sigs`), against
+11% for the piecewise Kalman filter and 10% for the inversion filter. Mean relative errors are below 3% for the EnKF.
+Four earlier datasets where the bound hardly binds gave the same picture. With 4 datasets this only rules out gross bias,
+and `varphip` is not identified (it stays at its start).
+
+## Speed
+
+Seconds per likelihood, one core, order 1 unless stated:
+
+| | N=100 | N=400 | N=1000 |
+|---|---|---|---|
+| NKM, `regime` | 0.21 | 0.57 | 1.3 |
+| NKM, `lcp` | 0.11 | 0.20 | 0.35 |
+| NKM order 2, `regime` | 0.24 | 0.73 | 1.8 |
+| NKM order 2, `lcp` | 0.13 | 0.25 | 0.46 |
+| bf, `regime` | 0.54 | 1.7 | 5.7 |
+
+For comparison: NKM piecewise Kalman 0.21, inversion 0.16; bf 0.09 and 0.14. The smoother at N=400 takes about 1.5 to 2.5
+times a likelihood. bf is slow partly because a batch with a failing member is split and solved again to find it.
+
 ## Known limits
 
 - Biased likelihood near a bound, and no member count cures it.
@@ -151,5 +176,7 @@ forecast variance; `clip=4` gave 0.8. Strong curvature: errors of 10–40 whatev
 ## State / next step
 
 - Core, glue for OBC and smooth order 2, smoother, tests (`tests/test_enkf.py`): done.
-- Measured: linear and econsieve checks, order 1 and order 2 against particle filters, seed noise.
-- In progress: parameter recovery, speed table, full test run.
+- Measured: linear and econsieve checks, order 1 and order 2 against particle filters, seed noise, parameter recovery,
+  speed, a short MCMC run and the `dynare()` smoother route.
+- Next, if the work is taken further: a better approximation near the bound (NPAS adjustment, or a particle filter with
+  the ensemble as proposal), and removing the batch splitting in `bf`.
