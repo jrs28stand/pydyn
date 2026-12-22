@@ -118,6 +118,10 @@ HONOURED_MATLAB_OPTIONS = {
     # OBC methods behind the OccBin commands (pydyn/occbin.py, occbin_estimation.py read these native lines)
     **{f"occbin.{f}": ("occbin_estimation" if f == "obc_horizon_max" else "occbin")
        for f in _OBC_FIELDS},
+    # the ensemble Kalman filter of a smooth second-order model (pydyn/nonlinear_estimation.py)
+    **{f"particle.{f}": "nonlinear_estimation" for f in ("enkf", "enkf_members", "enkf_update", "enkf_draws", "enkf_moment_matching",
+                                                        "enkf_orthogonal", "enkf_seed", "enkf_unbiased", "enkf_rotation", "enkf_max_failures",
+                                                        "enkf_density", "enkf_clip")},
     "stack_solve_algo": "perfect_foresight", "solve_algo": "perfect_foresight", "dynatol.f": "perfect_foresight",
     "dynatol.x": "perfect_foresight", "simul.maxit": "perfect_foresight", "lmmcp.TolFun": "perfect_foresight",
     "load_results_after_load_mh": "estimation", "solve_tolf": "steady_state", "solve_tolx": "steady_state",

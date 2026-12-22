@@ -1,0 +1,187 @@
+# Ensemble Kalman filter (occasionally binding constraints and second order)
+
+## What it is
+
+A filter and smoother that only needs to *simulate* the model. Each period it moves N members forward with their own
+shocks, takes the mean and covariance of the members, evaluates a Gaussian density of the **observed** series and shifts
+every member by a Kalman-type update. The idea for DSGE models with a lower bound is Boehl and Strobel's (JEDC 2024);
+`pydyn/enkf.py` carries econsieve's MIT notice.
+
+**The likelihood is an approximation that more members do not remove.** It is exact only for linear Gaussian models.
+
+## When to use it, and when not
+
+| Situation | Advice |
+|---|---|
+| First order with bounds | Prefer the piecewise linear Kalman filter (the default): in our checks it agreed with a particle filter far better. |
+| Second order with bounds, or with missing data | This filter is one of the few options. Expect a biased level; check likelihood *differences* against a particle filter. |
+| Second order without bounds, missing data | Agreed with a particle filter on the small NK model; failed on a strongly nonlinear toy model. |
+| Strongly nonlinear observables (squares dominate) | Do not use it. |
+
+## How to switch it on
+
+OBC models (first or second order, `obc_method='news'`; OccBin's own solver at first order):
+
+```python
+e = OccbinEstimation(model, data=..., obc_filter="enkf", obc_method="news", obc_order=2,
+                     obc_enkf_members=400)
+e.log_likelihood(theta); e.smoother(theta); e.mode(); e.sample(...)
+```
+
+```
+options_.occbin.obc_filter = 'enkf';
+options_.occbin.obc_method = 'news';
+options_.occbin.obc_order = 2;
+options_.occbin.obc_enkf_members = 400;
+```
+
+Smooth second-order models (pruned rule): `filter_algorithm='enkf'` with `enkf_<option>` keywords, or in a .mod file
+`options_.particle.enkf = true;` and `options_.particle.enkf_members = 400;`.
+
+Missing observations are `NaN`. A period with nothing observed is propagated with shocks and adds nothing to the
+likelihood. The defaults of existing runs are unchanged.
+
+## Options (`obc_enkf_` or `enkf_` prefix)
+
+| Option | Default | Reason |
+|---|---|---|
+| `members` | 400 | Boehl and Strobel's number. Seed sd of the log likelihood, 1% ME: NKM 0.62 / 0.27 / 0.135 / 0.059 at 100 / 200 / 400 / 1000; bf 0.74 / 0.38 / 0.28 at 100 / 200 / 400. |
+| `update` | `sqrt` | Deterministic. `perturbed` (random measurement errors) gave the same seed noise and results within 0.07 in likelihood differences on NKM and bf, and no difference without ME. Published work finds the random version more robust for strongly non-Gaussian forecasts; we did not see that consistently. |
+| `draws` | `lhs` | Latin hypercube. Seed sd on NKM: lhs 0.135, Sobol 0.28, random 0.45. |
+| `moment_matching` | on | Draws have mean 0 and covariance I in the sample. |
+| `orthogonal` | on | Shocks are uncorrelated in the sample with the state variables and last period's shocks. Makes the linear filter and smoother exact for any N above the number of states and shocks. Seed sd on NKM 0.135 against 0.52 without. |
+| `seed` | 0 | The same draws are used at every parameter value. |
+| `max_failures` | 0.05 | Largest share of members that may have no solution in one period before the point is rejected. See below. |
+| `clip` | 0 (off) | Pulls in members far outside the 2.5–97.5% range. Try it if results get worse with more members. |
+| `rotation` | off | Random rotation of the square-root update. No clear gain. |
+| `unbiased` | off | Ghurye–Olkin density. No gain found. |
+| `burnin` | 0 | Extra constrained periods before the sample. |
+| `density` | `gaussian` | `importance` needs ME on every series. It was more accurate on NKM and bf and badly wrong on a model with one shock and two observables (errors up to 167 in likelihood differences). Do not rely on it without a check. |
+
+## Design notes
+
+- **Initial ensemble**: the unconditional distribution of the unconstrained model (order 1: Lyapunov; order 2: also the
+  pruned second-order states). A bound that binds often makes this inaccurate; `burnin` runs constrained periods first.
+- **Update**: one linear gain for all carried components (first-order, second-order, news effects, totals). Updated
+  members therefore need not satisfy the model's nonlinear identities exactly.
+- **Draws and reproducibility**: the shocks are orthogonalised against the *state variables* and last period's shocks
+  only, by a singular value decomposition that damps nearly dependent directions smoothly (no rank cut-off).
+  Orthogonalising against every carried row was tried and removed: at second order the nearly dependent second-order rows
+  magnified rounding, and the likelihood differed by about 1 between processes at the same parameters.
+- **Smoothness in the parameters**: with `lcp`, smooth at steps of 4e-7. With the `regime` formulation (the `auto` choice
+  for models such as NKM) a member can jump when it changes regime; with orthogonal draws that moves all draws, and the log
+  likelihood jumps by up to about 0.01. This is harmless for MCMC but can stall a gradient optimiser (seen on one of eight
+  simulated datasets, with an earlier version of the orthogonalisation; the jumps themselves remain). Then use `mode_compute=7` or `8`, `obc_enkf_orthogonal=False` (no visible jumps, about 4 times the
+  seed noise), or `obc_formulation='lcp'` where its approximation is acceptable.
+- **Failed members**: if some members have no solution, the batch is split to find them, they are replaced by other
+  members, and the number is recorded (`failed_members`, `failed_periods`). More than `max_failures` in one period rejects
+  the point. On `bf` about 25–40 member-periods fail per 100 periods (at most 1.25% of members in one period). A longer news
+  horizon (80, 160) did not change this, and the integer programme (`obc_milp_time_limit = 5`) found no solution either
+  while taking about 150 times longer.
+- **Smoother**: ensemble Rauch–Tung–Striebel; shocks are smoothed by the same regression. `piecewise` is the replay of the
+  mean smoothed shocks and `replay_gap` how far it is from the mean smoothed states.
+
+## Differences from Boehl and Strobel / econsieve
+
+- Missing data, and any number of shocks and observables.
+- Shocks and measurement errors are drawn independently. econsieve uses the same random numbers for both (measured
+  correlation 1.000).
+- Square-root update by default (econsieve: random); Latin hypercube, moment-matched, orthogonalised draws.
+- Smoothed shocks. **Not implemented**: their nonlinear path adjustment of the smoothed states (NPAS).
+
+## Accuracy evidence
+
+The seed-noise, particle-filter and toy-model figures were measured before the last two changes to the orthogonalisation
+(state variables only, then smooth damping). These change the draws, not the method; they have not been rerun. The linear,
+econsieve, reproducibility, recovery and speed results are from the current code, except that recovery's four
+far-from-the-bound datasets predate the damping.
+
+**Linear Gaussian model** (120 periods; no gaps, random gaps, empty periods, one series every 4th; with and without ME;
+N = 20 to 10,000; both updates): log likelihood within 2.4e-8 of the Kalman filter, smoothed states and shocks within
+1e-9. Without orthogonalisation the error falls slowly with N (gaps, lhs: 2.9 at N=100, 0.3 at N=10,000).
+
+**Same draws as econsieve**: linear model, likelihood difference 2e-13; NKM with the bound, 7e-13. econsieve's test is in
+`tests/test_enkf.py`, skipped unless `PYDYN_ECONSIEVE` points to `tenkf.py`.
+
+**Missing runs**: over 12 empty periods the forecast standard deviation was 0.97–1.03 times a long Monte Carlo's
+(NKM orders 1 and 2, bf order 1).
+
+**First order with the bound**, against a guided particle filter (4000 particles):
+
+| Model, ME (share of variance) | EnKF 400: level error / rms error of differences | with `importance` |
+|---|---|---|
+| NKM 1% | −10.2 / 2.9 | −0.3 / 0.65 |
+| NKM 5% | −9.2 / 2.2 | −0.3 / 0.61 |
+| NKM 25% | −5.4 / 1.2 | −1.4 / 0.54 |
+| bf 1% | −16.4 / 9.3 | −7.3 / 2.5 |
+
+The piecewise linear Kalman filter on NKM 1%: level 0.19, differences 0.51. The errors are the same with 4000 members.
+They come from a few periods where the data enter the bound, far in the tail of a Gaussian forecast. Without ME there
+is no particle-filter reference: the three filters differ (NKM: PKF and inversion are 8–11 above the EnKF, differences
+rms about 3; bf: EnKF 577, inversion 552, PKF 603).
+
+**Second order, small NK model** (`nk_occ.mod`, one shock, two observables, 150 periods, ME sd 10%, 3 datasets ×
+full / random gaps / one series every 4th; differences are between `rho` 0.80 and 0.83):
+
+| | level error (medians) | rms error of a likelihood difference (400 members) | largest |
+|---|---|---|---|
+| without the bound, `sig` 0.004 and 0.006 | within 0.35 | 0.14 to 0.8 | 1 |
+| with the bound, `sig` 0.004 (binds 11–31%) | −30 to −40 | 2.5 to 4.9 | 8 |
+| with the bound, `sig` 0.006 | −42 to −46 | 5.4 to 7.7 | 12 |
+
+2000 members are no better. The reference has 20,000 particles with the bound (3000 without). With 3000 particles and the
+bound the reference itself was wrong by up to 48, so check particle counts before trusting such comparisons.
+
+**Second-order toy model** (strong curvature): mild curvature, gaps and complete data: median error of differences
+0.4–1. Mild curvature, one series every 4th: 3 at N=400 and **18 at N=2000**, because a few extreme members inflate the
+forecast variance; `clip=4` gave 0.8. Strong curvature: errors of 10–40 whatever the option.
+
+**Parameter recovery** (NKM simulated at the true values, 120 periods, the bound binding 9–11% of periods, 4 datasets,
+csminwel from the truth, 200 members): root mean square relative error of the modes is at most 11% (EnKF, `sigs`), against
+11% for the piecewise Kalman filter and 10% for the inversion filter. Mean relative errors are below 3% for the EnKF.
+Four earlier datasets where the bound hardly binds gave the same picture. With 4 datasets this only rules out gross bias,
+and `varphip` is not identified (it stays at its start).
+
+## Speed
+
+Seconds per likelihood, one core, order 1 unless stated:
+
+| | N=100 | N=400 | N=1000 |
+|---|---|---|---|
+| NKM, `regime` | 0.21 | 0.57 | 1.3 |
+| NKM, `lcp` | 0.11 | 0.20 | 0.35 |
+| NKM order 2, `regime` | 0.24 | 0.73 | 1.8 |
+| NKM order 2, `lcp` | 0.13 | 0.25 | 0.46 |
+| bf, `regime` | 0.54 | 1.7 | 5.7 |
+
+For comparison: NKM piecewise Kalman 0.21, inversion 0.16; bf 0.09 and 0.14. The smoother at N=400 takes about 1.5 to 2.5
+times a likelihood. bf is slow partly because a batch with a failing member is split and solved again to find it.
+
+## Known limits
+
+- Biased likelihood near a bound, and no member count cures it.
+- Gaussian forecast: cannot represent two modes.
+- No NPAS adjustment; order 3 and estimated initial states are refused; `lik_init` other than 1 is refused.
+- With no ME the forecast variance of a rate at its bound can vanish; `near_singular` lists such periods. A small ME on
+  the policy rate is advisable.
+- The guided particle filter used as reference is in `enkf.particle_filter` (needs ME on every series).
+
+## Porting to Julia: checklist
+
+1. Transition interface: batched `initial`, `step(X, U) -> (X, failed)`, `state_of`.
+2. Density and update on observed rows only; empty periods skip both.
+3. Draws fixed across parameters: moment-matched Latin hypercube; orthogonalise against **state variables only** and last
+   posterior shocks, with a rank tolerance.
+4. Draw shocks and measurement errors from separate streams.
+5. Never form an N×N matrix in the update or smoother.
+6. Count and report failed members; never drop them silently.
+7. Test values: exact Kalman equality on a linear model with gaps; equality with econsieve under injected draws.
+8. Test continuity in the parameters and reproducibility across processes.
+
+## State / next step
+
+- Core, glue for OBC and smooth order 2, smoother, tests (`tests/test_enkf.py`): done.
+- Measured: linear and econsieve checks, order 1 and order 2 against particle filters, seed noise, parameter recovery,
+  speed, a short MCMC run and the `dynare()` smoother route.
+- Next, if the work is taken further: a better approximation near the bound (NPAS adjustment, or a particle filter with
+  the ensemble as proposal), and removing the batch splitting in `bf`.
