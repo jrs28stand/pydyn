@@ -234,7 +234,46 @@ _LIST = [
        "resampling_method=stratified: noise.^(1./(N:-1:1)) broadcasts to an N x N matrix, so the sorted uniforms are the cumulative "
        "products of the uniforms and nearly all particles get index 1"),
     _b("particle-apf-student-weights",
-       "auxiliary_particle_filter: the first-stage Student-t weights use z.^2 where z is already a squared Mahalanobis distance"),
+       "auxiliary_particle_filter: the first-stage Student-t weights use z.^2 where z is already a squared Mahalanobis distance, the "
+       "density of one variable for several, and the measurement-error variance as scale, without the shocks' contribution: a few "
+       "particles get all the weight"),
+    _b("nlkf-predictive-density",
+       "nonlinear_kalman_filter takes as density of the observations a weighted sum of measurement-error densities N(y; y_i, H) over "
+       "the sigma points instead of the predictive density N(y; E[y], V[y]) that its own update uses: the log likelihood is wrong, "
+       "by hundreds of points with small measurement errors, also for a linear model"),
+    _b("gf-measurement-timing",
+       "gaussian_filter evaluates the density of y(t) at the particles of s(t) iterated one period ahead without shocks, i.e. at "
+       "E[y(t+1)|s(t)], whereas y(t) depends on s(t-1) and on the shocks of t: the likelihood and the filtered moments are wrong, "
+       "also for a linear model"),
+    _b("gmf-measurement-timing",
+       "gaussian_mixture_filter evaluates the density of y(t) at E[y(t+1)|s(t)] (as gaussian_filter) and draws the components of the "
+       "next period at random"),
+    _b("gmf-component-covariances",
+       "gaussian_mixture_filter starts from components whose covariance is the initial one divided by their number, with nearly equal "
+       "means: the initial variance is understated"),
+    _b("gmf-shock-mixture-variance",
+       "gaussian_mixture_filter with mixture_structural_shocks=1 (the default) puts the full shock covariance Q around each sigma "
+       "point of N(0,Q): the shocks have covariance 2Q (more with mixture_structural_shocks>1)"),
+    _b("cpf-proposal-state-space",
+       "conditional_particle_filter draws the state of t from a Gaussian approximation of its distribution given s(t-1) and y(t), "
+       "which is singular when there are fewer shocks than states: the Cholesky factorisation fails (likelihood -Inf) or succeeds by "
+       "rounding; above order 1 the draws do not satisfy the law of motion"),
+    _b("cpf-murrayjonesparslow-timing",
+       "conditional_particle_filter with cpf_weights=murrayjonesparslow evaluates the density of y(t) at E[y(t+1)|s(t)] and, with "
+       "proposal_approximation=cubature or montecarlo, uses a matrix of the wrong dimension as predicted state variance"),
+    _b("particle-smooth-resampling",
+       "resampling_method=smooth with several state variables sorts every orthogonalised component and pairs them by rank, so that all "
+       "the new particles lie on one monotone curve; the components come from uncentred, unweighted moments"),
+    _b("particle-pruned-initial-state",
+       "the particle filters with pruning start every component of the pruned state space at the whole initial state: at order 3 the "
+       "three components add up to three times the deviation from the steady state; at order 2 the first-order part contains the "
+       "constant of the second-order one"),
+    _b("nonlinear-singular-initial-covariance",
+       "the nonlinear filters reject (info 201) a singular covariance matrix of the initial states, which is legitimate when some states "
+       "are exact functions of the others; whether chol notices the singularity depends on rounding"),
+    _b("particle-initialization-2-finite-check",
+       "nonlinear_filter_initialization=2 tests the simulated states with isnan || (isinf && ~pruning) (precedence of &&): with "
+       "pruning an infinite simulated state goes unnoticed"),
     _b("dynare-solve-block-columns",
        "dynare_solve with solve_algo 2 or 4 selects the columns of a Dulmage-Mendelsohn block with the row indices of the block "
        "(j2(j) instead of j2(s(i):s(i+1)-1)): on a structurally singular system the blocks after the first get shifted columns"),
