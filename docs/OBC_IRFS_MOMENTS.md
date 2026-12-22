@@ -174,8 +174,8 @@ Of 68 successful searches, a limit of 1 s would lose 7, 2 s 5, 5 s 4, 10 s 3, 20
 enough to 30 s that on a slower or busier machine today's default loses it too.  A node limit is no better: successes
 needed up to 10,914 nodes, while some calls reached 30 s after only 1,496.
 
-So the limit is now an option rather than a smaller number.  `obc_milp_time_limit=1` is reasonable when a failure is
-acceptable (screening many draws): on NKM at order 1, Smets-Wouters and bf nothing is lost.  The error of a search that
+So the limit is now an option rather than a smaller number.  `obc_milp_time_limit=2` is reasonable when a failure is
+acceptable (screening many draws): on NKM at order 1, Smets-Wouters and bf the study loses nothing.  The error of a search that
 is cut short says that it is no proof that no solution exists, and how to raise the limit.  The reproducer on
 `wip/obc` (`soak/repro/nkm_est_regime_30s_limit.py`, soak task C 127) still takes 30 s and ends in `not_converged`.
 
