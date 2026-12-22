@@ -126,11 +126,15 @@ full / random gaps / one series every 4th; differences are between `rho` 0.80 an
 | | level error (medians) | rms error of a likelihood difference (400 members) | largest |
 |---|---|---|---|
 | without the bound, `sig` 0.004 and 0.006 | within 0.35 | 0.14 to 0.8 | 1 |
-| with the bound, `sig` 0.004 (binds 11–31%) | −30 to −40 | 2.5 to 4.9 | 8 |
-| with the bound, `sig` 0.006 | −42 to −46 | 5.4 to 7.7 | 12 |
+| with the bound, `sig` 0.004 (binds 11–31%) | −31 to −39 | 2.4 to 4.7 | 8 |
+| with the bound, `sig` 0.006 | −43 to −48 | 4.7 to 6.9 | 11 |
 
-2000 members are no better. The reference has 20,000 particles with the bound (3000 without). With 3000 particles and the
-bound the reference itself was wrong by up to 48, so check particle counts before trusting such comparisons.
+2000 members are no better. **The rows with the bound are measured against the exact likelihood** (one-dimensional
+quadrature: this model's state is one number). They replace figures against a guided particle filter with 20,000 particles,
+which was itself off by 0.6 on average and 4.7 at most in level, and by 1.4 (rms) and 5.2 at most in differences; the
+conclusions do not change. With 3000 particles that filter was off by up to 63. The rows without the bound still use a
+3000-particle reference. `density='importance'` had rms errors of 41 to 118 in differences with the bound.
+With one constraint, `obc_filter='particle'` (`docs/OBC_PARTICLE.md`) is far more accurate.
 
 **Second-order toy model** (strong curvature): mild curvature, gaps and complete data: median error of differences
 0.4–1. Mild curvature, one series every 4th: 3 at N=400 and **18 at N=2000**, because a few extreme members inflate the
