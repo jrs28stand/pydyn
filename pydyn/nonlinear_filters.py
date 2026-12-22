@@ -741,6 +741,9 @@ def _dynare_conditional_particle_filter(rf, Y, start, opts, rng):
         raise NotImplementedError("cpf_weights=murrayjonesparslow with proposal_approximation=cubature or "
                                   "montecarlo: Dynare 7.2 uses an (points x points) matrix as the predicted state "
                                   "variance there (dState*dState' with dState points x states); not reproduced")
+    if prop in ("cubature", "montecarlo") and npts < ns:
+        raise NonlinearFilterError("conditional_particle_filter: index out of bound: fewer nodes than state variables, so that the "
+                                   "triangular factor has too few rows (Dynare stops with this error)")
     lik = np.full(T, np.nan)
     StateParticles = S0 @ rng.randn(S0.shape[1], N) + rf.StateVectorMean[:, None]
     SampleWeights = np.ones(N) / N

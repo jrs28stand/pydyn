@@ -340,3 +340,27 @@ def test_order_3_with_gaps_against_the_reference(example, pruning, tmp_path):
         if not pruning:
             assert abs(loglik("cpf", 2000, cpf_weights="murrayjonesparslow")[0] - ref) < 1.0
             assert abs(loglik("gf", 5000, distribution_approximation="montecarlo")[0] - ref) < 1.0
+
+
+@pytest.mark.parametrize("name", list(nlf.FILTERS))
+def test_periods_before_a_gap_are_bit_identical_to_the_complete_sample(name):
+    m = R.make(3, 2, 2, 12, 0.3, True, curvature=0.05)
+    Y = R.simulate(m, 21, np.random.default_rng(4))
+    Z = Y.copy()
+    Z[0, 19], Z[:, 20] = np.nan, np.nan
+    a, b = (run(name, m.reduced_form(), y, number_of_particles=300)[1] for y in (Y, Z))
+    assert np.array_equal(a[:19], b[:19]) and a[19] != b[19] and b[20] == 0.0
+
+
+def test_monte_carlo_gaussian_filter_keeps_the_variance_over_a_long_gap():
+    """s2 accumulates s1^2: refitting a normal distribution in every empty period would give -8.1 instead of -4.7."""
+    gx, gu, gxx = np.array([[0.95, 0], [0, 0.9], [0, 0.9]]), np.array([[1.0, 0], [0, 0.3], [0, 0.3]]), np.zeros((3, 2, 2))
+    gxx[1:, 0, 0] = 0.2
+    m = R.Quadratic(gx, gu, np.eye(2), 0.1 * np.eye(1), gxx, np.zeros((3, 2, 2)), np.zeros((3, 2, 2)), np.zeros(3))
+    m.P0 = 0.1 * np.eye(2)
+    Y = np.full((1, 16), np.nan)
+    Y[0, 0], Y[0, 15] = 0.3, 15.0
+    ref = np.mean([R.particle(m, Y, 200000, s)[15] for s in range(3)])
+    for name in ("sis", "apf", "gf"):
+        got = run(name, m.reduced_form(), Y, number_of_particles=50000, distribution_approximation="montecarlo")[1][15]
+        assert abs(got - ref) < 0.25, (name, got, ref)

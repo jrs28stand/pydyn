@@ -186,12 +186,16 @@ def _report_collapse(name, k):
                    "docs/NONLINEAR_FILTERS.md.", SigmaPointCollapseWarning, stacklevel=3)
 
 
-def _gaussian_step(rf, y, obs, mean, S, Lq, opts, rng, N, collapse=None):
-    """One period of the Gaussian filter from N(mean, SS'): ``(log density of y, mean, root)`` of the state of t, or None.
+def _gaussian_step(rf, y, obs, mean, S, Lq, opts, rng, N, cloud=None, collapse=None):
+    """One period of the Gaussian filter from N(mean, SS'): ``(log density of y, mean, root, cloud)`` of the state of t, or None.
 
     A Gaussian proposal for z given y_t is built with a Kalman update, and the density of y_t and the moments of s_t are computed by
     importance sampling at the nodes (or draws) of ``distribution_approximation``: with ``z = mu + R x``, the weight is
-    ``p(y_t | z) phi(z) / q(z)``. In a linear model the weights are constant and equal to the exact predictive density."""
+    ``p(y_t | z) phi(z) / q(z)``. In a linear model the weights are constant and equal to the exact predictive density.
+
+    With ``distribution_approximation=montecarlo`` the draws of a period without observations are returned as ``cloud`` and moved on
+    in the next one: refitting a normal distribution in every empty period loses the dependence between a persistent state and its
+    quadratic effects, and with it much of the variance (docs/NONLINEAR_FILTERS.md)."""
     i, Hi, L, const = obs
     n = len(rf.mf0)
     r = n + Lq.shape[0]
@@ -206,7 +210,7 @@ def _gaussian_step(rf, y, obs, mean, S, Lq, opts, rng, N, collapse=None):
         mu, R = zm + up[0], up[1]
     x, w, _ = _nodes(opts.distribution_approximation, r, opts, rng, N, "distribution")
     z = x if R is None else mu[:, None] + R @ x
-    tmp = _law(rf, mean[:, None] + S @ z[:n], Lq @ z[n:])
+    tmp = _law(rf, mean[:, None] + S @ z[:n] if R is not None or cloud is None else cloud, Lq @ z[n:])
     ll = 0.0
     if R is not None:
         u = linalg.solve_triangular(L, y[i][:, None] - tmp[rf.mf1[i], :], lower=True, check_finite=False)
@@ -224,7 +228,8 @@ def _gaussian_step(rf, y, obs, mean, S, Lq, opts, rng, N, collapse=None):
         if collapse is not None and np.max(np.abs(w)) > 0.95 and opts.distribution_approximation != "montecarlo":
             collapse.append(1)
     mean, S = _moments(tmp[rf.mf0, :], w)
-    return None if S is None else (ll, mean, S)
+    cloud = tmp[rf.mf0, :] if R is None and opts.distribution_approximation == "montecarlo" else None
+    return None if S is None else (ll, mean, S, cloud)
 
 
 def _setup(rf, Y, opts):
@@ -244,13 +249,13 @@ def gaussian_filter(rf, Y, start, opts, rng):
     if st is None:
         return np.nan, lik
     obs, S, Lq = st
-    mean, collapse = np.asarray(rf.StateVectorMean, float), []
+    mean, collapse, cloud = np.asarray(rf.StateVectorMean, float), [], None
     for t in range(Y.shape[1]):
-        out = _gaussian_step(rf, Y[:, t], obs(t), mean, S, Lq, opts, rng, int(opts.number_of_particles), collapse)
+        out = _gaussian_step(rf, Y[:, t], obs(t), mean, S, Lq, opts, rng, int(opts.number_of_particles), cloud, collapse)
         if out is None:
             _report_collapse("gaussian_filter", len(collapse))
             return np.nan, lik
-        lik[t], mean, S = out
+        lik[t], mean, S, cloud = out
     _report_collapse("gaussian_filter", len(collapse))
     return -np.sum(lik[start - 1:]), lik
 
@@ -270,7 +275,7 @@ def gaussian_mixture_filter(rf, Y, start, opts, rng):
     if share > 0.5:
         spread = spread * math.sqrt(0.5 / share)
     direction = S0 @ np.ones(n)
-    comp = [[np.asarray(rf.StateVectorMean, float) + direction * d, None] for d in spread]
+    comp = [[np.asarray(rf.StateVectorMean, float) + direction * d, None, None] for d in spread]
     root = S0 @ linalg.cholesky(np.eye(n) - np.sum(spread ** 2) / G * np.ones((n, n)), lower=True)
     for c in comp:
         c[1] = root
@@ -280,12 +285,13 @@ def gaussian_mixture_filter(rf, Y, start, opts, rng):
         for g in range(G):
             if lw[g] == -np.inf:
                 continue
-            out = _gaussian_step(rf, Y[:, t], o, comp[g][0], comp[g][1], Lq, opts, rng, int(opts.number_of_particles), collapse)
+            out = _gaussian_step(rf, Y[:, t], o, comp[g][0], comp[g][1], Lq, opts, rng, int(opts.number_of_particles),
+                                 comp[g][2], collapse)
             if out is None:                                    # the component is dropped
                 lw[g] = -np.inf
             else:
                 lw[g] += out[0]
-                comp[g] = [out[1], out[2]]
+                comp[g] = list(out[1:])
         top = np.max(lw)
         if not np.isfinite(top):
             return np.nan, lik
