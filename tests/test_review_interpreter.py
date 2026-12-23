@@ -23,3 +23,12 @@ stoch_simul(order=1, irf=0, noprint, nograph);
 def test_preprocessor_command_line_options(tmp_path, options, endo):
     (tmp_path / "m.mod").write_text(MOD)
     assert list(pydyn.dynare(tmp_path / "m.mod", *options).M_["endo_names"].items) == endo
+
+
+@needs_pp
+def test_data_series_that_is_not_a_dseries_is_named(tmp_path):
+    """DET-46: the message of this error branch used an undefined name."""
+    (tmp_path / "m.mod").write_text(MOD.split("stoch_simul")[0] + "varobs x;\nts = 1;\nestimated_params; r, 0.5, -1, 1; end;\n"
+                                    "data(series=ts);\nestimation(order=1);\n")
+    with pytest.raises(pydyn.ResultsError, match="not a dseries"):
+        pydyn.dynare(tmp_path / "m.mod")

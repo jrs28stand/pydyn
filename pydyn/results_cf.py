@@ -21,7 +21,7 @@ import warnings
 
 import numpy as np
 
-from .matlab import Cell, Struct, Unsupported, farr, _F
+from .matlab import Cell, MatlabError, Struct, Unsupported, farr, _F
 
 
 def _R():
