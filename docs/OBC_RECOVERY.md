@@ -10,7 +10,8 @@ Drivers and result files: `soak/recovery/`.
 
 ## Study 1: should `obc_enkf_density='importance'` be the default?
 
-**Answer: no.** Keep `gaussian`. `importance` helps in most cells with a binding bound, but not in all, and it costs 3 to 8
+**Answer: no. Settled (23 December): `gaussian` stays the default**; the decision and its reasons are recorded in
+`docs/OBC_ENKF.md`. `importance` helps in most cells with a binding bound, but not in all, and it costs 3 to 8
 times as much.
 
 ### Design
