@@ -220,6 +220,12 @@ _LIST = [
     _b("mode-hessian-init-states",
        "dynare_estimation_1.m reshapes the Hessian at the mode with nx = nvx+nvn+ncx+ncn+nsx+np, which leaves out the estimated initial "
        "states: with estimate_initial_states_endogenous_prior every mode_compute > 0 with a Hessian stops with a reshape error"),
+    _b("initval-file-nobs-caller",
+       "initval_file(nobs=...) always stops: the driver calls histvalf_initvalf('INITVALF', ...), whose nobs branches assert that the caller is "
+       "'INITVAL'; noted only (pydyn reads the nobs observations in both modes)", noted=True),
+    _b("occbin-inversion-smoother-ml",
+       "calib_smoother with OccBin's inversion filter stops in prior_bounds.m ('unknown distribution shape') when the estimated parameters "
+       "have no prior: evaluate_smoother.m computes prior bounds unconditionally; noted only (pydyn runs in both modes)", noted=True),
     _b("korder-thread-pool-pointer-order",
        "libkorder's thread pool (mex/sources/libkorder/utils/thread_pool.cc) keeps its jobs in a std::map ordered by pointer, so the "
        "summation order, and the last bits of g_k (up to about 3e-15), depend on the allocator; noted only, no corrected or "

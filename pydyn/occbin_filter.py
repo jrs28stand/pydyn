@@ -191,6 +191,13 @@ def ivf_mapping(model, mapping):
     return out
 
 
+def smoothed_shock_columns(model, mapping):
+    """The columns of the exogenous variables that receive the inversion filter's shocks.  IVF_posterior.m writes them with
+    ``innov(diag(M_.Sigma_e)~=0,:)``, i.e. in declaration order, whatever the order of the mapping; pydyn gives each to its own shock."""
+    replicate = getattr(model, "_replicate_dynare_bugs", False)
+    return np.sort(mapping) if replicate else mapping
+
+
 def _sim_kwargs(o: dict, prefix: str) -> dict:
     """occbin.solver options for the likelihood or the smoother (``set_occbin_options`` of
     dsge_likelihood.m, DSGE_smoother.m): simul options with the ``prefix`` ones on top."""

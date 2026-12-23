@@ -428,7 +428,7 @@ def _occbin_smoother_method(self, theta, inversion_filter=None, _no_init_states=
             mapping = np.flatnonzero(np.diag(np.array(self.model.Sigma_e, float)) != 0)
         res = _of.inversion_filter(ob, self.data, self._obs_decl, mapping, self.occbin_options,
                                    solver=self._news_solver(ob), **self._rng_kw())
-        return _of.inversion_filter_smoother(res, ob.ys, mapping, ob.n_exo)
+        return _of.inversion_filter_smoother(res, ob.ys, _of.smoothed_shock_columns(self.model, mapping), ob.n_exo)
     if self._obc_method != "occbin":
         raise EstimationError(_PKF_NEWS_MSG)
     Y = self._observations(ob)

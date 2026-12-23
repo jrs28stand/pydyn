@@ -427,6 +427,18 @@ the estimated initial states (`estim_params_.nendoinit`): with `estimate_initial
 stops with "reshape: can't reshape 1xN^2 array to nx x nx array". pydyn computes the Hessian over all the estimated parameters, initial states
 included; `replicate_dynare_bugs=True` stops with Dynare's message. Found in the port of the option (16 Dec; JDyn, same id).
 
+<a id="dynare-bug-initval-file-nobs-caller"></a>
+#### `initval_file(nobs=...)` (`initval-file-nobs-caller`, noted only)
+
+The driver calls `histvalf_initvalf('INITVALF', M_, options_initvalf)`; the branches of `histvalf_initvalf.m` that use `nobs` assert that the caller is `'INITVAL'`, so Dynare
+stops with "assert (strcmp (caller, 'INITVAL')) failed" whatever the file holds. pydyn reads `nobs` observations from `first_obs` (or up to `last_obs`), in both modes.
+
+<a id="dynare-bug-occbin-inversion-smoother-ml"></a>
+#### Smoother of OccBin's inversion filter with parameters without a prior (`occbin-inversion-smoother-ml`, noted only)
+
+With `smoother_inversion_filter` and an `estimated_params` block without priors, `calib_smoother` stops with "prior_bounds: unknown distribution shape (index 1, type 0)":
+`evaluate_smoother.m` (line 106) passes `prior_bounds(bayestopt_, options_.prior_trunc)` whether or not there are priors. pydyn runs the smoother in both modes.
+
 <a id="dynare-bug-korder-thread-pool-pointer-order"></a>
 #### k-order solver: thread pool ordered by pointer (`korder-thread-pool-pointer-order`) - noted, not corrected
 
