@@ -1103,7 +1103,8 @@ def _dogleg(r, b, d, delta, la=None):
     if gnorm > 0:
         s = (s / gnorm) / d
         temp0 = norm(mul(r, s))
-        sgnorm = gnorm / (temp0 * temp0)
+        temp0 = temp0 * temp0
+        sgnorm = gnorm / temp0 if temp0 != 0 else math.inf          # Inf in Octave, not an error
         if sgnorm < delta:
             bnorm = norm(b)
             temp1 = delta / qnorm
@@ -1149,14 +1150,20 @@ def _sub_ix(J, j1, j2, i1, i2):
 _CSR = (None, None)         # the last sparse Jacobian (a weak reference) and its rows: the blocks of one Jacobian are taken one by one
 
 
-def _sub_sparse(J, i1, i2):
-    """``_sub`` of a sparse Jacobian: the same csc matrix, from the rows of ``J`` converted once per Jacobian."""
+def _rows(J):
+    """The sparse ``J`` by rows (converted once per Jacobian)."""
     global _CSR
     ref, R = _CSR
     if ref is None or ref() is not J:
         R = sparse.csr_matrix(J)
         R.sum_duplicates()                                  # sorts the columns of each row too
         _CSR = (weakref.ref(J), R)
+    return R
+
+
+def _sub_sparse(J, i1, i2):
+    """``_sub`` of a sparse Jacobian: the same csc matrix, from the rows of ``J``."""
+    R = _rows(J)
     m, k = len(i1), len(i2)
     if k > 64 or m > 64:
         return _sub(R, i1, i2)
@@ -1178,18 +1185,169 @@ def _sub_sparse(J, i1, i2):
                              shape=(m, k))
 
 
-def _scalar_la(la):
-    """The kernels of :func:`_la` for a sparse block of one equation: its matrix is then a float array of shape (1, 1).  The division and
-    the products are those of the sparse routines."""
-    def solve(A, b):
-        x = b / A[0, 0]
-        return x if np.isfinite(x).all() else la[0](sparse.csc_matrix(A), b)
-    return (solve, la[1], lambda A, B, ta=False: 0.0 + A[0, 0] * B, lambda A: A[0] * A[0])
+def _element(J, i, j):
+    """``J(i, j)`` as a float."""
+    if type(J) is np.ndarray:
+        return J.item(i, j)
+    if not sparse.issparse(J):
+        return float(J[i, j])
+    R = _rows(J)
+    v = 0.0
+    for q in range(R.indptr[i], R.indptr[i + 1]):
+        if R.indices[q] == j:
+            v = float(R.data[q])
+    return v
+
+
+class _General(Exception):
+    """The block of one equation needs the general code (a zero derivative)."""
+
+
+def _trust_region_1(fun, x, i, j, tolf, tolx, maxiter, factor):
+    """:func:`_trust_region` for one equation ``i`` in one unknown ``j``, in floats: the same operations in the same order, so the same
+    bits (the division for the solve; the norm of one element is sqrt(v*v) or, in Octave mode, abs(v)).  Raises _General or
+    ZeroDivisionError where a zero makes the matrix routines do something else than divide."""
+    from . import reflapack as _rl
+    if _rl.exact():
+        norm = abs
+    else:
+        def norm(v):
+            return math.sqrt(v * v)
+    finite = math.isfinite
+    radiusfactor, actualreductionthreshold, relativereductionthreshold = 0.5, 0.001, 0.1
+    x = np.array(x, float)
+    errorflag, it, info, delta, ncsucc, ncslow = True, 1, 0, 0.0, 0, 0
+    xinit = x.copy()
+    try:
+        out = fun(x)
+        fval, a = float(out[0][i]), _element(out[1], i, j)
+    except (ArithmeticError, ValueError):
+        return x, True, 0
+    fnorm = norm(fval)
+    if not (finite(fval) and finite(a)):
+        return x, True, 0
+    if fnorm < tolf:
+        return x, False, -1
+    d = xnorm = 0.0
+    while it <= maxiter and not info:
+        if a == 0.0:
+            raise _General
+        fjacnorm = math.sqrt(a * a)
+        xj = x.item(j)
+        if it == 1:
+            d = 1.0 if fjacnorm < _EPS else fjacnorm
+            xnorm = norm(d * xj)
+            delta = xnorm * factor if xnorm > 0 else factor
+        else:
+            d = max(0.1 * d, fjacnorm)
+            xnorm = norm(d * xj)
+        # _dogleg
+        p = fval / a
+        if not finite(p):
+            raise _General
+        qnorm = norm(d * p)
+        if not qnorm <= delta:
+            g = a * fval / d
+            gnorm = norm(g)
+            if gnorm > 0:
+                g = (g / gnorm) / d
+                temp0 = norm(a * g)
+                temp0 = temp0 * temp0
+                sgnorm = gnorm / temp0 if temp0 != 0 else math.inf          # Inf in Octave, not an error
+                if sgnorm < delta:
+                    bnorm = norm(fval)
+                    temp1 = delta / qnorm
+                    temp2 = sgnorm / delta
+                    temp0 = bnorm * bnorm * temp2 / (gnorm * qnorm)
+                    temp0 = temp0 - temp1 * temp2 * temp2 + math.sqrt((temp0 - temp1) ** 2 + (1.0 - temp1 * temp1) * (1.0 - temp2 * temp2))
+                    alpha = temp1 * (1.0 - temp2 * temp2) / temp0
+                else:
+                    alpha = 0.0
+            else:
+                alpha = delta / qnorm
+                sgnorm = 0.0
+            if alpha > 0:
+                p = alpha * p + (1.0 - alpha) * min(sgnorm, delta) * g
+            else:
+                p = min(sgnorm, delta) * g
+        pnorm = norm(d * p)
+        xx = x.copy()
+        x0 = x
+        xx[j] = xj - p
+        ww = fval - a * p
+        try:
+            fval1 = float(fun(xx)[0][i])
+        except (ArithmeticError, ValueError):
+            delta *= radiusfactor
+            it += 1
+            continue
+        if not finite(fval1):
+            delta *= radiusfactor
+            it += 1
+            continue
+        fnorm1 = norm(fval1)
+        if fnorm1 < tolf:
+            x = xx
+            errorflag = False
+            info = 1
+            continue
+        actualreduction = 1.0 - (fnorm1 / fnorm) ** 2 if fnorm1 < fnorm else -1.0
+        tt = norm(ww)
+        predictedreduction = 1.0 - (tt / fnorm) ** 2 if tt < fnorm else 0.0
+        ratio = actualreduction / predictedreduction if predictedreduction > 0 else 0.0
+        if it == 1:
+            delta = min(delta, pnorm)
+        if ratio < relativereductionthreshold:
+            ncsucc = 0
+            delta *= radiusfactor
+        else:
+            ncsucc += 1
+            if abs(ratio - 1.0) < relativereductionthreshold:
+                delta = pnorm / radiusfactor
+            elif ratio >= radiusfactor or ncsucc > 1:
+                delta = max(delta, pnorm / radiusfactor)
+        if ratio > 1e-4:
+            x = xx
+            fval = fval1
+            xnorm = norm(d * x.item(j))
+            fnorm = fnorm1
+        ncslow += 1
+        if actualreduction >= actualreductionthreshold:
+            ncslow = 0
+        it += 1
+        if it == maxiter:
+            info, x = 2, xinit
+            continue
+        if delta < tolx * xnorm:
+            info, x, errorflag = 3, xinit, True
+            continue
+        if tolx > 0 and max(0.1 * delta, pnorm) <= 10 * float(np.spacing(xnorm)) * xnorm:
+            info, x, errorflag = 5, xinit, True
+            continue
+        if ncslow == 15:
+            info, x, errorflag = 4, xinit, True
+            continue
+        a0 = a
+        try:
+            a = _element(fun(x)[1], i, j)
+        except (ArithmeticError, ValueError):
+            x, a = x0, a0
+            delta *= radiusfactor
+            continue
+        if not finite(a):
+            x, a = x0, a0
+            delta *= radiusfactor
+    return x, errorflag, info
 
 
 def _trust_region(fun, x, j1, j2, tolf, tolx, maxiter, factor=1.0):
     """matlab/optimization/trust_region.m (solve_algo 4 and 9): returns (x, errorflag, info).
     ``fun(x)`` returns the full residual vector and Jacobian."""
+    if len(j1) == 1 and len(j2) == 1:
+        try:
+            return _trust_region_1(fun, x, int(j1[0]), int(j2[0]), tolf, tolx, maxiter, factor)
+        except (_General, ZeroDivisionError, OverflowError):
+            pass
     radiusfactor, actualreductionthreshold, relativereductionthreshold = 0.5, 0.001, 0.1
     la = _la()
     _solve, _norm, _mul, _colsq = la
@@ -1207,15 +1365,6 @@ def _trust_region(fun, x, j1, j2, tolf, tolx, maxiter, factor=1.0):
         return x, True, 0
     if fnorm < tolf:
         return x, False, -1
-    one = sparse.issparse(fjac) and fjac.shape == (1, 1)
-    if one:
-        fjac = fjac.toarray()
-        one = fjac[0, 0] != 0.0
-        if one:
-            la = _scalar_la(la)
-            _solve, _norm, _mul, _colsq = la
-        else:
-            fjac = _sub_ix(fj, j1, j2, i1, i2)
     fjacnorm_ = None
     xnorm = 0.0
     while it <= maxiter and not info:
@@ -1296,14 +1445,6 @@ def _trust_region(fun, x, j1, j2, tolf, tolx, maxiter, factor=1.0):
         if not _finite(fjac):
             x, fjac = x0, fjac0
             delta *= radiusfactor
-        elif one:
-            J1 = fjac.toarray()
-            if J1[0, 0] != 0.0:
-                fjac = J1
-            else:                                # a zero: back to the sparse routines
-                one = False
-                la = _la()
-                _solve, _norm, _mul, _colsq = la
     return x, errorflag, info
 
 
@@ -1733,7 +1874,26 @@ def _cs_scc(n, Ap, Ai):
     return p, rr[:nb + 1], nb
 
 
+_DMPERM = {}            # the last results of dmperm by structure: a model solved period by period has the same one every time
+
+
 def dmperm(S):
+    """:func:`_dmperm`, kept for the dense structures met last."""
+    if type(S) is not np.ndarray or S.size > 250000:
+        return _dmperm(S)
+    key = (S.shape, np.packbits(S != 0).tobytes())
+    out = _DMPERM.get(key)
+    if out is None:
+        out = _dmperm(S)
+        for a in out:
+            a.flags.writeable = False
+        if len(_DMPERM) >= 16:
+            _DMPERM.clear()
+        _DMPERM[key] = out
+    return out
+
+
+def _dmperm(S):
     """Octave's ``[p, q, r, s] = dmperm(S)`` for the structure ``S`` (boolean matrix), 0-based: a
     port of CSparse's cs_dmperm with seed 0, which Octave calls. ``A(p, q)`` is block upper
     triangular, block k has rows ``p[r[k]:r[k+1]]`` and columns ``q[s[k]:s[k+1]]``; when ``A`` is
@@ -2055,16 +2215,18 @@ class _Remember:
     """``fun`` with its last two values: Dynare evaluates the residuals again at the point where the block before ended."""
 
     def __init__(self, fun):
-        self.fun, self.kept = fun, []
+        self.fun = fun
+        self.k1 = self.k2 = self.v1 = self.v2 = None
 
     def __call__(self, x):
-        for k, (y, out) in enumerate(self.kept):
-            if y.shape == x.shape and np.array_equal(y, x) and np.array_equal(np.signbit(y), np.signbit(x)):
-                if k:
-                    self.kept.reverse()
-                return out
+        k = x.tobytes()
+        if k == self.k1:
+            return self.v1
+        if k == self.k2:
+            self.k1, self.k2, self.v1, self.v2 = k, self.k1, self.v2, self.v1
+            return self.v1
         out = self.fun(x)
-        self.kept = [(np.array(x, float), out)] + self.kept[:1]
+        self.k1, self.k2, self.v1, self.v2 = k, self.k1, out, self.v1
         return out
 
     def __getattr__(self, name):
