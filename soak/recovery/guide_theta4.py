@@ -14,7 +14,7 @@ plain, fixed = load(False, "pf_plain"), load(True, "pf_fixed")
 runs = [("default", plain, 1000, {}, 10), ("start pulled back", fixed, 1000, {}, 10), ("start pulled back", fixed, 4000, {}, 3),
         ("default", plain, 4000, {}, 4), ("blind 0.3", plain, 1000, dict(blind=0.3), 5),
         ("defensive 0.5", plain, 1000, dict(defensive=0.5), 5), ("40 steps", plain, 1000, dict(iterations=40), 5),
-        ("fat guide (dof 3, scale 2)", plain, 1000, dict(dof=3.0, scale=2.0), 5), ("16000", plain, 16000, {}, 2)]
+        ("fat guide (dof 3, scale 2)", plain, 1000, dict(dof=3.0, scale=2.0), 5)]
 for label, mod, N, kw, S in runs:
     for s in range(S):
         key = f"{label}|{N}|{s}"
