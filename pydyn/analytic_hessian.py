@@ -689,9 +689,9 @@ def multivariate_filter_full(Y, a, P, T, QQ, H, z, D, kalman_tol, riccati_tol, p
     from .dynare_bugs import dynare_bug
     from .kalman import _forecast_error_inverse
     pp, smpl = Y.shape
-    if _rl.exact() and not rescale:                   # the code below, compiled (_ckernels/kalman.c, pydyn_ad_full)
+    if not rescale:                                   # the code below, compiled (_ckernels: kalman.c, analytic_derivation.c)
         from . import _ckernel
-        res = _ckernel.ad_filter(Y, a, P, T, QQ, H, z, D, kalman_tol, riccati_tol, presample,
+        res = (_ckernel.ad_filter if _rl.exact() else _ckernel.ad_filter_np)(Y, a, P, T, QQ, H, z, D, kalman_tol, riccati_tol, presample,
                                lambda: dynare_bug("ad-presample-score", ss_presample_bug), True)
         if res is not None:
             return False, res[0], res[1]

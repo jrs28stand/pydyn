@@ -380,6 +380,11 @@ static int forecast_error_inverse(bint k, const double *F, double tol, double *d
     return 3;
 }
 
+int pydyn_forecast_error_inverse(bint k, const double *F, double tol, double *det, double *iF)       /* for analytic_derivation.c */
+{
+    return forecast_error_inverse(k, F, tol, det, iF, NULL, NULL);
+}
+
 /* Kalman filter recursion (kalman.py kalman_filter without rescale, constant QQ).
  *   Y: pp x smpl; a0: n; P0: n x n (copied); T, QQ: n x n; H: pp x pp; z: pp state indices;
  *   obs: smpl x pp (1 if observed) or NULL; no_more_missing as in Python.

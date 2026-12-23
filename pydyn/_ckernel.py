@@ -32,7 +32,7 @@ from pathlib import Path
 import numpy as np
 
 _DIR = Path(__file__).resolve().parent / "_ckernels"
-_SOURCES = ["kalman.c", "perturbation.c", "octave_la.c", "octave_cplx.c", "libm_vec.c"]
+_SOURCES = ["kalman.c", "perturbation.c", "analytic_derivation.c", "octave_la.c", "octave_cplx.c", "libm_vec.c"]
 _FLAGS = ["-O2", "-ffp-contract=off", "-std=c99", "-shared", "-fPIC"]
 _lib = None
 _tried = False
@@ -160,6 +160,10 @@ def lib():
     L.pydyn_lyapunov_np.argtypes = [_i, _i, _vp, _vp, _vp, _q, _q, _d, _vp]
     L.pydyn_kalman_lik.restype = _i
     L.pydyn_kalman_lik.argtypes = [_i] * 4 + [_vp] * 3 + [_d, _vp, _vp]
+    L.pydyn_ad_score_np.restype = _i
+    L.pydyn_ad_score_np.argtypes = [_i] * 7 + [_d, _d] + [_vp] * 14
+    L.pydyn_ad_full_np.restype = _i
+    L.pydyn_ad_full_np.argtypes = [_i] * 6 + [_d, _d] + [_vp] * 19
     f = L.pydyn_kalman_filter
     f.restype = _i
     f.argtypes = [_i, _i, _i, _dp, _dp, _dp, _dp, _dp, _dp, _lp, _vp, _i, _d, _d, _dp, _dp, _lp, _ip, _vp, _i, _i, _dp]
@@ -822,6 +826,86 @@ def simult1_ref(ghx, eps, ov, sv, yd0, ys):
     return out
 
 
+def _unvech_pages(X, mm):
+    """The ``dyn_vech`` columns of ``X`` as a stack of full matrices."""
+    X = np.asarray(X, float)
+    r = np.concatenate([np.arange(j + 1) for j in range(mm)])
+    s = np.repeat(np.arange(mm), np.arange(1, mm + 1))
+    out = np.empty((X.shape[1], mm, mm))
+    out[:, r, s] = X.T
+    out[:, s, r] = X.T
+    return out
+
+
+_einsum_order: dict = {}
+
+
+def _einsum_by_rows(k, p):
+    """How numpy adds up ``np.einsum("i,kij,j->k", f, D, f)`` for these dimensions: True: a sum over j for each i, then these; False: one sum
+    over all (i, j); None: neither, or ``np.einsum("ij,kji->k", F, D)`` is not summed over j for each i.  It depends on how numpy's iterator
+    groups the loop, so numpy is asked, once per (k, p), with numbers for which the orders give different last bits."""
+    if (k, p) not in _einsum_order:
+        rng = np.random.default_rng(1)
+        rows = one = trace = True
+        for _ in range(60):
+            f, F, D = rng.normal(size=p), rng.normal(size=(p, p)), rng.normal(size=(k, p, p))
+            q, t = np.einsum("i,kij,j->k", f, D, f), np.einsum("ij,kji->k", F, D)
+            for c in {0, k // 2, k - 1}:
+                T = (f[:, None] * D[c] * f[None, :]).tolist()
+                a = b = d = 0.0
+                for i in range(p):
+                    s = r = 0.0
+                    for j, x in enumerate(T[i]):
+                        s += x
+                        b += x
+                        r += float(F[i, j]) * float(D[c, j, i])
+                    a, d = s + a, r + d
+                rows, one, trace = rows and a == q[c], one and b == q[c], trace and d == t[c]
+        _einsum_order[k, p] = None if not trace or not (rows or one) else bool(rows)
+    return _einsum_order[k, p]
+
+
+def ad_filter_np(Y, a, P, T, QQ, H, z, D, kalman_tol, riccati_tol, presample, ss_all, full):
+    """The multivariate filter with analytic derivatives in numpy's arithmetic without rescaling (``_ckernels/analytic_derivation.c``):
+    ``analytic_derivation.multivariate_filter`` (``full`` false: ``(DLIK, dlik)``, parameter on the first axis of the arrays of ``D``) or
+    ``analytic_hessian.multivariate_filter_full`` (``(DLIK, Hess)``, parameter on the last axis).  None when the Python code has to run: no
+    kernels, a forecast-error variance that needs the correlation matrix or is singular, arrays of another layout than these functions
+    get (numpy would multiply them by other routines).  ``ss_all``: as for :func:`ad_filter`."""
+    L = lib()
+    if L is None:
+        return None
+    pp, smpl = Y.shape
+    mm, k = T.shape[0], int(D["k"])
+    nc = k * (k + 1) // 2
+    if smpl == 0 or k == 0 or mm == 0 or pp == 0:
+        return None
+    z = np.ascontiguousarray(z, np.int64)
+    if z.shape != (pp,) or not (0 <= z.min() and z.max() < mm):
+        return None
+    H = np.asarray(H)
+    arrs = [np.ascontiguousarray(Y, float), np.ascontiguousarray(a, float), P, T, QQ, H, z] + [D[x] for x in ("DT", "DYss", "DOm", "DH", "DP")]
+    shapes = [(pp, smpl), (mm,), (mm, mm), (mm, mm), (mm, mm), (pp, pp), (pp,)]
+    shapes += [(mm, mm, k), (mm, k), (mm, mm, k), (pp, pp, k), (mm, mm, k)] if full else [(k, mm, mm), (k, mm), (k, mm, mm), (k, pp, pp), (k, mm, mm)]
+    if full:
+        if D["D2Om"].shape != (mm * (mm + 1) // 2, nc) or D["D2P"].shape != D["D2Om"].shape:
+            return None
+        arrs += [D["D2T"], D["D2Yss"], _unvech_pages(D["D2Om"], mm), D["D2H"], _unvech_pages(D["D2P"], mm)]
+        shapes += [(mm * mm, nc), (mm, k, k), (nc, mm, mm), (pp, pp, k, k), (nc, mm, mm)]
+    if any(type(x) is not np.ndarray or x.shape != sh or not x.flags.c_contiguous or x.dtype != (np.int64 if x is z else np.float64)
+           for x, sh in zip(arrs, shapes)):
+        return None
+    DLIK, out = np.empty(k), np.empty((k, k) if full else (smpl, k))
+    f, order = (L.pydyn_ad_full_np, ()) if full else (L.pydyn_ad_score_np, (_einsum_by_rows(k, pp),))
+    if order == (None,):
+        return None
+    st = 4
+    for undecided in (True, False):
+        if st == 4:
+            st = f(*order, k, mm, pp, smpl, int(presample), -1 if undecided else int(bool(ss_all())), float(kalman_tol), float(riccati_tol),
+                   *[_ptr(x) for x in arrs], _p(DLIK), _p(out))
+    return None if st else (DLIK, out)
+
+
 def ad_filter(Y, a, P, T, QQ, H, z, D, kalman_tol, riccati_tol, presample, ss_all, full):
     """The multivariate filter with analytic derivatives in Octave mode without rescaling: ``analytic_derivation_octave.multivariate_filter``
     (``full`` false: ``(DLIK, dlik)``) or ``analytic_hessian.multivariate_filter_full`` (``(DLIK, Hess)``).  None when the Python code
@@ -836,17 +920,9 @@ def ad_filter(Y, a, P, T, QQ, H, z, D, kalman_tol, riccati_tol, presample, ss_al
     if smpl == 0 or k == 0 or mm == 0 or pp == 0:
         return None
     c = lambda x: np.ascontiguousarray(x, dtype=float)                   # noqa: E731
+    unvech = _unvech_pages
     pages = lambda x: c(np.moveaxis(np.asarray(x, float), -1, 0))        # noqa: E731  (last axis first)
     pages2 = lambda x: c(np.moveaxis(np.asarray(x, float), (-2, -1), (0, 1)))     # noqa: E731
-
-    def unvech(X):                                                       # the dyn_vech columns as full matrices
-        X = np.asarray(X, float)
-        r = np.concatenate([np.arange(j + 1) for j in range(mm)])
-        s = np.repeat(np.arange(mm), np.arange(1, mm + 1))
-        out = np.empty((X.shape[1], mm, mm))
-        out[:, r, s] = X.T
-        out[:, s, r] = X.T
-        return out
     arrs = [c(Y), c(a), c(P), c(T), c(QQ), c(np.broadcast_to(np.asarray(H, float), (pp, pp))), np.ascontiguousarray(z, np.int64),
             pages(D["DT"]), pages(D["DYss"]), pages(D["DOm"]), pages(D["DH"]), pages(D["DP"])]
     shapes = [(pp, smpl), (mm,), (mm, mm), (mm, mm), (mm, mm), (pp, pp), (pp,), (k, mm, mm), (k, mm), (k, mm, mm), (k, pp, pp),
@@ -855,7 +931,7 @@ def ad_filter(Y, a, P, T, QQ, H, z, D, kalman_tol, riccati_tol, presample, ss_al
         if D["D2T"].shape != (mm * mm, nc) or D["D2Om"].shape != (mm * (mm + 1) // 2, nc) or D["D2P"].shape != D["D2Om"].shape:
             return None
         arrs += [c(D["D2T"].T.reshape(nc, mm, mm).swapaxes(1, 2)),       # columns in Fortran order
-                 pages2(D["D2Yss"]), unvech(D["D2Om"]), pages2(D["D2H"]), unvech(D["D2P"])]
+                 pages2(D["D2Yss"]), unvech(D["D2Om"], mm), pages2(D["D2H"]), unvech(D["D2P"], mm)]
         shapes += [(nc, mm, mm), (k, k, mm), (nc, mm, mm), (k, k, pp, pp), (nc, mm, mm)]
     if any(x.shape != sh for x, sh in zip(arrs, shapes)) or not (0 <= arrs[6].min() and arrs[6].max() < mm):
         return None
