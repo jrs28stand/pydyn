@@ -159,8 +159,16 @@ class Occbin:
             for s, on in zip(self.switch, regime):
                 p[s] = 1.0 if on else 0.0
             yy, x0, n = np.tile(self.ys, 3), self.model.exo_steady(), self.n
-            J = self.model.dynamic_jac(yy, x0, p, self.ys)
-            D = self.model.dynamic_resid(yy, x0, p, self.ys) if any(regime) else np.zeros(n)
+
+            def at(x):
+                return (self.model.dynamic_jac(yy, x, p, self.ys),
+                        self.model.dynamic_resid(yy, x, p, self.ys) if any(regime) else np.zeros(n))
+            J, D = at(x0)
+            if np.any(x0):                       # get_deriv.m evaluates the model at x = 0
+                J0, D0 = at(np.zeros_like(x0))
+                if not (np.allclose(J, J0, rtol=1e-12, atol=1e-14) and np.allclose(D, D0, rtol=1e-12, atol=1e-12)) \
+                        and dynare_bug("occbin-zero-exogenous", getattr(self.model, "_replicate_dynare_bugs", False), self.model):
+                    J, D = J0, D0
             self._regimes[regime] = (J[:, :n], J[:, n:2 * n], J[:, 2 * n:3 * n], J[:, 3 * n:], D)
         return self._regimes[regime]
 

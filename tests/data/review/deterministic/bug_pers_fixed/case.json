@@ -1,0 +1,8 @@
+{
+ "why": "occbin-persistent-steady-state: the default against Dynare on the model that starts from the second steady state (a parameter). ignore: M_ and oo_.exo_steady_state differ between the two ways of writing the model",
+ "mode": "default",
+ "ignore": [
+  "M_.",
+  "oo_.exo_steady_state"
+ ]
+}

@@ -20,6 +20,7 @@ import numpy as np
 
 from . import matlab as _ml
 from .matlab import Cell, MatlabError, Struct, StructArray, farr, _F
+from .dynare_bugs import dynare_bug
 from .mlchar import _char
 from .perturbation import BlanchardKahnError as _BlanchardKahnError
 from .steady import SteadyStateError as _SteadyStateError
@@ -307,6 +308,12 @@ class OccbinMixin:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 ob = Occbin(m, qz_criterium=self._qz())
+            if kept is not None and kept[0][0] == key[0]:
+                # solver.m solves again only if M_.params has changed (persistent sto_M, sto_dr)
+                old = kept[1]
+                moved = not all(np.allclose(a, b, rtol=1e-10, atol=1e-12) for a, b in ((ob.ys, old.ys), (ob.P, old.P), (ob.Q, old.Q)))
+                if moved and dynare_bug("occbin-persistent-steady-state", getattr(m, "_replicate_dynare_bugs", False), m):
+                    return old, kept[2]
             kept = self._occ_model = (key, ob, self._make_dr(ob.ref, ob.ref.as_dr(), 1, self._qz()))
         return kept[1], kept[2]
 
@@ -470,7 +477,6 @@ class OccbinMixin:
     def fn_occbin_forecast(self, args, nargout):
         """``[forecast, error_flag, yf] = occbin.forecast(options_, M_, dr, ys, exo_ys, exo_det_ys, horizon)`` for the
         model of the .mod file at its current parameters."""
-        from .occbin import Occbin
         from .occbin_forecast import occbin_forecast, STATISTICS
         R = _R()
         m = self.model
@@ -507,9 +513,9 @@ class OccbinMixin:
                     f"({npos} of {len(m.exo_names)} shocks) and stops with a size mismatch (a defect of +occbin/forecast.m)")
         fr = R.struct_get(opts, "occbin.forecast.frcst_regimes")
         frcst = None if fr is None else _regimes(fr, k)
+        ob = self._occbin_model("occbin.forecast")[0]
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            ob = Occbin(m, qz_criterium=self._qz())
             fc = occbin_forecast(ob, horizon, eh.reshape(eh.shape[0], -1, order="F")[:, 0], shocks=shocks,
                                  replic=int(g("replic", 0)), qmc=bool(g("qmc", 0)), maxit=int(g("maxit", 30)),
                                  check_ahead_periods=int(g("check_ahead_periods", 30)),

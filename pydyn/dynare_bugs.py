@@ -175,6 +175,12 @@ _LIST = [
     _b("occbin-check-ahead-periods",
        "occbin.solver, with simul_check_ahead_periods above simul_max_check_ahead_periods, prints a message that uses an undefined "
        "variable (simul) and stops instead of lowering the value"),
+    _b("occbin-zero-exogenous",
+       "OccBin's get_deriv.m evaluates the model's derivatives and the residuals of each regime with all exogenous variables at zero, not at "
+       "their steady state (oo_.exo_steady_state): the piecewise-linear rules are wrong when an exogenous variable has another steady state"),
+    _b("occbin-persistent-steady-state",
+       "occbin.solver keeps the decision rules of its previous call while M_.params is unchanged: after a change of the steady state alone "
+       "(initval and steady with another value of an exogenous variable) it goes on with the old rules and the old steady state"),
     _b("forecast-prefilter-var-list",
        "forecast with prefilter subtracts oo_.dr.ys(i_var_obs), indexing the steady state by the observed variable's position in "
        "var_list, and fails when an observed variable is missing from var_list",

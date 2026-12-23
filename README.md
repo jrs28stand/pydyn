@@ -730,6 +730,23 @@ fires only when the random search is reached.
 concatenates the undefined variable `simul`, so Dynare stops with an error. pydyn lowers the value to the maximum, as the message says;
 `replicate_dynare_bugs=True` stops. The warning fires only when the value exceeds the maximum.
 
+<a id="dynare-bug-occbin-zero-exogenous"></a>
+#### OccBin with an exogenous variable whose steady state is not zero (`occbin-zero-exogenous`)
+
+`+occbin/get_deriv.m` evaluates `dynamic_resid` and `dynamic_g1` at the steady state of the endogenous variables but with `x = zeros(M_.exo_nbr)` for the exogenous
+ones, while the reference rules (`resol`) are computed at `oo_.exo_steady_state`. With `initval; g=0.2; end;` the matrices of every regime and the constant of the
+binding ones are those of another point, and the path is wrong from the first binding period on. pydyn uses `oo_.exo_steady_state` (checked against Dynare on the same model
+with the steady state of the exogenous variable written as a parameter, where Dynare is right); `replicate_dynare_bugs=True` reproduces Dynare. The warning
+fires only when the derivatives or residuals at zero differ from those at the steady state.
+
+<a id="dynare-bug-occbin-persistent-steady-state"></a>
+#### `occbin_solver` after a change of the steady state only (`occbin-persistent-steady-state`)
+
+`+occbin/solver.m` keeps `sto_dr` and `sto_M` in persistent variables and calls `resol` again only if `M_.params` has changed. When only the steady state has moved (a new
+`initval` value of an exogenous variable, then `steady`), the second `occbin_solver` returns the rules, the steady state (`oo_.occbin.simul.ys`, `oo_.dr`) and the paths of the
+first. pydyn solves the model again; `replicate_dynare_bugs=True` reproduces Dynare. The warning fires only when the new rules or steady state differ from
+the kept ones.
+
 <a id="dynare-bug-forecast-prefilter-var-list"></a>
 #### Forecast with `prefilter` and a `var_list` (`forecast-prefilter-var-list`)
 

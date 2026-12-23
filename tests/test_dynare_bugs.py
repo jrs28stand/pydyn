@@ -19,6 +19,9 @@ FLAG_NAMES = {"replicate_dynare_bugs", "_replicate_dynare_bugs", "replicate_bugs
 COND = {"if", "and", "or", "not", "else"}
 #: flag lines that only move the flag around or give it a default, never choose between the paths
 PLUMBING = {
+    ("extended_path_stoch.py", 'if not getattr(tree.model, "_replicate_dynare_bugs", False):'),      # ep_problem_0's equation order, undecided: refused by default
+    ("perfect_foresight.py", 'exact_stop = bool(getattr(model, "_replicate_dynare_bugs", False)) and tolf < _SQRT_EPS'),      # lin_solve's x = 0, undecided
+    ("perfect_foresight.py", 'if exact_stop and np.linalg.norm(res) < _SQRT_EPS:'),
     ("nonlinear_estimation.py", 'if getattr(model, "_replicate_dynare_bugs", False):'),      # refusals of Dynare (_refuse_as_dynare)
     ("korder.py", "if replicate_bugs is None:"),
     ("results_est.py", "mean = 0.0 if rep else np.zeros(npar)"),
