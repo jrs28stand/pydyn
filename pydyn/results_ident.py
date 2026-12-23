@@ -25,7 +25,7 @@ import numpy as np
 
 from .matlab import Struct, farr
 
-_COLUMN_FIELDS = {"DYNAMIC", "REDUCEDFORM", "MOMENTS", "S", "Mco"}
+_COLUMN_FIELDS = {"DYNAMIC", "REDUCEDFORM", "MOMENTS", "S", "Mco", "deltaM", "deltaM_prior"}
 
 
 def _R():

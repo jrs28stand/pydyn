@@ -1108,12 +1108,18 @@ class Identification:
             return self.calibration(), "calibration"
         if ps == "prior_mean":
             return np.array(e.prior.p1, float), "prior_mean"
+        if ps == "prior_mode":
+            from .smoother import prior_mode
+            mode = prior_mode(e.prior)
+            if np.isnan(mode).any():
+                bad = ", ".join(n for n, x in zip(e.names, mode) if np.isnan(x))
+                raise ValueError(f"parameter_set=prior_mode: the prior has no mode for {bad}")
+            return mode, "prior_mode"
         if ps in ("posterior_mode", "posterior_mean", "posterior_median"):
             if self.posterior_getter is None:
                 raise NotImplementedError(f"identification: parameter_set={ps} needs the results of an estimation in the .mod file")
             return np.array(self.posterior_getter(ps[10:], e), float), ps
-        raise NotImplementedError(f"identification: parameter_set={ps} is not ported (calibration, prior_mean and the "
-                                  "posterior mode, mean and median are)")
+        raise ValueError(f"The option 'parameter_set' has an invalid value ({ps})")
 
     # ---------------------------------------------------------------------------------------- solution
     def solve(self, theta):
