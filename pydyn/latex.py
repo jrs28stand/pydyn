@@ -586,7 +586,7 @@ class LatexMixin:
     def st_write_latex_definitions(self, st):
         """``write_latex_definitions``: ``<name>/latex/<name>_latex_definitions.tex``."""
         M = self.M_
-        det = int(float(farr(M["exo_det_nbr"]))) != 0
+        det = bool(np.any(farr(M["exo_det_nbr"])))
         tables = [("Endogenous", "endo"), ("Exogenous", "exo")] + ([("Exogenous Deterministic", "exo_det")] if det else []) + \
                  [("Parameters", "param")]
         f = self.tex_open(f"{self.name}/latex/{self.name}_latex_definitions.tex")

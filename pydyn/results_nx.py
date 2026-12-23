@@ -37,6 +37,8 @@ class NextMixin(PacEstimateMixin, ForecastDecompMixin):
                 "send_irfs_to_workspace": self.fn_send_irfs,
                 "collect_latex_files": self.fn_collect_latex_files,
                 "write_latex_prior_table": self.fn_write_latex_prior_table,
+                "write_latex_parameter_table": self.fn_write_latex_parameter_table,
+                "write_latex_definitions": self.fn_write_latex_definitions,
                 "generate_trace_plots": self.fn_generate_trace_plots, "system": self.fn_system}
 
     # ------------------------------------------------------------------ <fname>/Output/<fname>_results.mat
@@ -150,6 +152,23 @@ class NextMixin(PacEstimateMixin, ForecastDecompMixin):
             raise MatlabError("write_latex_prior_table: invalid call")
         self.pull()
         self.st_write_latex_prior_table({})
+        return []
+
+    def fn_write_latex_parameter_table(self, args, nargout):
+        """``write_latex_parameter_table`` in a .mod file (a MATLAB call in Dynare's driver)."""
+        if args or nargout:
+            raise MatlabError("write_latex_parameter_table: invalid call")
+        self.pull()
+        self.st_write_latex_parameter_table({})
+        return []
+
+    def fn_write_latex_definitions(self, args, nargout):
+        """``write_latex_definitions`` in a .mod file (a MATLAB call in Dynare's driver)."""
+        if args or nargout:
+            raise MatlabError("write_latex_definitions: invalid call")
+        self.pull()
+        self.st_write_latex_definitions({})
+        return []
 
     def fn_collect_latex_files(self, args, nargout):
         """``collect_latex_files`` written as a function call in a .mod file."""
