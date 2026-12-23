@@ -59,6 +59,11 @@ likelihood. The defaults of existing runs are unchanged.
 | `burnin` | 0 | Extra constrained periods before the sample. |
 | `density` | `gaussian` | `importance` needs ME on every series. Needs a proposal search of four steps (since 23 December; with the earlier two it was badly wrong near a bound). On the small NK model at order 2 with the bound, 6 data sets against exact values: rms error of likelihood differences 0.7 to 0.9 against 5.4 to 5.6 for `gaussian`; level within 5.1 against 24 to 56. Its NKM and bf figures below were measured with two steps and have not been rerun. For final results use the particle filter (docs/OBC_PARTICLE.md). |
 
+**Why `gaussian` is the default (settled 23 December 2026).** Near a bound `importance` is usually more accurate. Rms error of
+likelihood differences, three data sets each, 1% measurement error (measured in pydyn, `gaussian` against `importance`): nk 1.7-2.2
+against 0.5-0.7, NKM 0.6-3.1 against 0.15-1.15, bf 9.4 against 5.1. But it was twice as bad on one bf data set (8.2 against 3.8,
+cause unknown), costs 3 to 8 times more, needs measurement error on every series, and adds noise where the bound never binds.
+
 ## Design notes
 
 - **Initial ensemble**: the unconditional distribution of the unconstrained model (order 1: Lyapunov; order 2: also the
