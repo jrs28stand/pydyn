@@ -66,6 +66,17 @@ class ModelError(Exception):
     pass
 
 
+def _n_periods(v):
+    """The number of periods of a ``periods`` entry (numbers or dates)."""
+    try:
+        return int(v["period2"]) - int(v["period1"]) + 1
+    except (TypeError, ValueError):            # dates (pydyn.dates)
+        try:
+            return (_dates.Date.parse(v["period2"]) - _dates.Date.parse(v["period1"])) + 1
+        except (ValueError, TypeError):
+            return 1
+
+
 class Model:
     """A Dynare model: symbols, calibration, and compiled residual/derivative functions.
 
@@ -722,8 +733,8 @@ class Model:
                 target[d["name"]] = self._oo[d["name"]] = stored[d["name"]] = self._eval_with_vars(d["value"])
                 self._matlab.oo_written.add(d["name"])
             self._set_oo_auxiliary()
-        elif kind == "endval":
-            pass                                   # endval(learnt_in=...): read by perfect_foresight
+        elif kind == "endval":                     # endval(learnt_in=...): read by perfect_foresight, the values are those of now
+            self._stmt_values[id(st)] = {"learnt": [self._det_value(d["value"], 1) for d in st.get("vals", [])]}
         elif kind == "load_params_and_steady_state":
             stored = self._stmt_values[id(st)] = {}
             for d in st.get("values", []):
@@ -746,7 +757,9 @@ class Model:
                 {**v, "evaluated": self._surprise_value(v["value"])} for v in sh["values"]]} for sh in st["surprise_shocks"]]}
             self.options.setdefault("shock_paths", []).append(st)
         elif kind == "shocks" and "learnt_in" in st:
-            pass                                   # shocks(learnt_in=...): news for perfect_foresight, not Sigma_e
+            # shocks(learnt_in=...): news for perfect_foresight, not Sigma_e
+            self._stmt_values[id(st)] = {"learnt": [self._det_value(v["value"], _n_periods(v)) for d in st.get("learnt_shocks", [])
+                                                    for v in d["values"]]}
         elif kind == "shocks":
             self._shocks(st)
         elif kind == "occbin_constraints":
@@ -894,14 +907,7 @@ class Model:
         for d in st.get("deterministic_shocks", []):
             vals = out.setdefault(d["var"], [])
             for v in d["values"]:
-                try:
-                    n = int(v["period2"]) - int(v["period1"]) + 1
-                except (TypeError, ValueError):            # dates (pydyn.dates)
-                    try:
-                        n = (_dates.Date.parse(v["period2"]) - _dates.Date.parse(v["period1"])) + 1
-                    except (ValueError, TypeError):
-                        n = 1
-                vals.append(self._det_value(v["value"], n))
+                vals.append(self._det_value(v["value"], _n_periods(v)))
 
     def _histval_values(self, st):
         """histval values evaluated where the block stands (perfect_foresight uses them); a value

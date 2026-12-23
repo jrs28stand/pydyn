@@ -446,8 +446,9 @@ def _replay(model, params=None, steady=None, extra_learnt_shocks=(), extra_learn
 
     ``upto`` (the results mode, ``pydyn.results``): only the statements up to that index are replayed, and
     ``live`` (a dict with ``ss``, ``xss``, ``ss0``, ``xss0``: the contents of oo_.steady_state,
-    oo_.exo_steady_state, oo_.initial_steady_state, oo_.initial_exo_steady_state when the command runs) replaces
-    the steady states the replay would compute: the steady-state commands of the file are not replayed."""
+    oo_.exo_steady_state, oo_.initial_steady_state, oo_.initial_exo_steady_state when the command runs, and of
+    M_.det_shocks, M_.learnt_shocks, M_.learnt_endval, M_.endo_histval, M_.exo_histval) replaces
+    the steady states, shocks and initial values the replay would compute: the steady-state commands of the file are not replayed."""
     if getattr(model, "n_exo_det", 0):
         raise NotImplementedError("perfect foresight with varexo_det variables is not supported; declare them "
                                   "with varexo (in a perfect foresight model they behave like any exogenous variable)")
@@ -504,6 +505,7 @@ def _replay(model, params=None, steady=None, extra_learnt_shocks=(), extra_learn
             ws.dirty = True
 
     unknown = []
+    from_file = False                               # a histval_file block has run
     apply_events(-1)
     for i, st in enumerate(sts[:last + 1]):
         kind = st.get("statementName")
@@ -514,9 +516,11 @@ def _replay(model, params=None, steady=None, extra_learnt_shocks=(), extra_learn
         if kind == "initval":
             set_values(st)
         elif kind == "endval" and "learnt_in" in st:
-            for d in st.get("vals", []):
+            known = stored_values.get(id(st), {}).get("learnt")          # evaluated where the block stands
+            for k, d in enumerate(st.get("vals", [])):
                 ws.learnt_endval.append(dict(learnt_in=_period(st["learnt_in"], "learnt_in"), exo=ix[d["name"]],
-                                             type=d.get("type", "level"), value=_number(model, d["value"])))
+                                             type=d.get("type", "level"),
+                                             value=known[k] if known is not None else _number(model, d["value"])))
         elif kind == "endval":
             if force and ws.dirty and ws.ss0 is None:
                 run_steady()
@@ -534,16 +538,19 @@ def _replay(model, params=None, steady=None, extra_learnt_shocks=(), extra_learn
         elif kind == "steady" and not never:
             run_steady(command=True)
         elif kind == "histval":
-            _histval(model, ws, st, stored_values.get(id(st), {}))
+            if live is None or "endo_histval" not in live:                    # else M_.endo_histval is read below
+                _histval(model, ws, st, stored_values.get(id(st), {}))
         elif kind in ("shocks", "mshocks") and "learnt_in" in st:
             lin = _period(st["learnt_in"], "learnt_in")
             if st.get("overwrite"):
                 ws.learnt_shocks = [d for d in ws.learnt_shocks if d["learnt_in"] != lin]
+            known = stored_values.get(id(st), {}).get("learnt")
+            known = iter(known) if known is not None else None
             for d in st.get("learnt_shocks", []):
                 for v in d["values"]:
                     ws.learnt_shocks.append(dict(learnt_in=lin, exo=ix[d["var"]], p1=_period(v["period1"], "period"),
                                                  p2=_period(v["period2"], "period"), type=v.get("type", "level"),
-                                                 value=_number(model, v["value"])))
+                                                 value=next(known) if known is not None else _number(model, v["value"])))
         elif kind in ("shocks", "mshocks") and not st.get("surprise"):
             if st.get("overwrite"):
                 ws.det_shocks = []
@@ -561,6 +568,7 @@ def _replay(model, params=None, steady=None, extra_learnt_shocks=(), extra_learn
         elif kind == "initval_file":
             ws.initval_series, ws.initval_periods = histvalf_initvalf(model, "INITVAL", st.get("options", {}), st.get("_series"))
         elif kind == "histval_file":
+            from_file = True
             _histvalf(model, ws, st.get("options", {}), st.get("_series"))
         elif kind == "perfect_foresight_controlled_paths":
             stored = stored_values.get(id(st), {})
@@ -578,6 +586,8 @@ def _replay(model, params=None, steady=None, extra_learnt_shocks=(), extra_learn
                                               dated=(p1, p2) if dated else None))
         elif kind == "shock_paths" and live is not None and not st.get("controlled_paths"):
             pass              # pydyn.dynare() runs the block itself (results_sp.py: the functions the preprocessor writes)
+        elif kind == "smoother2histval" and live is not None:
+            pass              # it has written M_.endo_histval
         elif kind in ("shock_paths", "smoother2histval"):
             raise NotImplementedError(f"{kind} is not implemented in pydyn.perfect_foresight")
         elif _is_setup(st):
@@ -595,6 +605,14 @@ def _replay(model, params=None, steady=None, extra_learnt_shocks=(), extra_learn
         ws.ss0 = None if live.get("ss0") is None else np.array(live["ss0"], float)
         ws.xss0 = None if live.get("xss0") is None else np.array(live["xss0"], float)
         ws.dirty = False
+        for k in ("det_shocks", "learnt_shocks", "learnt_endval"):              # what M_ holds now
+            if k in live:
+                setattr(ws, k, list(live[k]))
+        if live.get("endo_histval") is not None:
+            ws.endo_histval = live["endo_histval"]
+            ws.exo_histval = live["exo_histval"] if live.get("exo_histval") is not None else ws.xss.copy()
+        elif "endo_histval" in live and not from_file:
+            ws.endo_histval = ws.exo_histval = None
     for d in extra_learnt_shocks:
         d = dict(d)
         p = d.pop("periods", None)

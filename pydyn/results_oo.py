@@ -1004,7 +1004,7 @@ class CommandsMixin:
         m = self.model
         self._pf_options()
         live = self._sim_live()
-        ws = pf._replay(m, params=m.params.copy(), steady=False, upto=self.last_k, live=live)
+        ws = pf._replay(m, params=m.params.copy(), steady=False, upto=self.last_k, live={**live, **self._det_live()})
         o = pf._resolve_options(m, False, {})
         if o["periods"] is None and ws.initval_periods is not None:
             o["periods"] = ws.initval_periods
@@ -1120,7 +1120,7 @@ class CommandsMixin:
         m = self.model
         self._pf_options()
         live = self._sim_live()
-        ws = pf._replay(m, params=m.params.copy(), steady=False, upto=self.last_k, live=live)
+        ws = pf._replay(m, params=m.params.copy(), steady=False, upto=self.last_k, live={**live, **self._det_live()})
         o = pf._resolve_options(m, True, {})
         try:
             sim_periods, first_date, last_date = pf.simulation_periods(o)

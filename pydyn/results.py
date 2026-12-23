@@ -63,6 +63,7 @@ from .latex import LatexMixin
 from .pruned_ss import PrunedStateSpaceMixin
 from .results_sp import ShockPathsMixin
 from .results_occ import OccbinMixin
+from .results_pf import DetShocksMixin
 from .gfx import Gfx as _Gfx
 from .figures import FiguresMixin
 
@@ -735,6 +736,7 @@ class _Core(CommandsMixin):
                 m.set_me_H(H, m.varobs, C if C is not None and C.shape == H.shape else None)
         except Unsupported:
             raise
+        self._pull_det_shocks()
         self._pull_steady()
         self._pull_options()
         m._dynare_solve_algo = int(self.opt("solve_algo", 4))
@@ -991,9 +993,11 @@ class _Core(CommandsMixin):
         kind = st["statementName"]
         n0 = len(m.unhandled_statements)
         if kind == "endval" and "learnt_in" not in st:
-            self.set_oo("initial_steady_state", self.oo_["steady_state"])
-            if m.n_exo:
-                self.set_oo("initial_exo_steady_state", self.oo_["exo_steady_state"])
+            old = self.oo_.get("initial_steady_state")
+            if old is None or (isinstance(old, np.ndarray) and old.size == 0):       # several endval blocks: the first one's stay
+                self.set_oo("initial_steady_state", self.oo_["steady_state"])
+                if m.n_exo:
+                    self.set_oo("initial_exo_steady_state", self.oo_["exo_steady_state"])
         if kind in ("initval_file", "histval_file") and "series" in (st.get("options") or {}):
             self._bind_series_option(st, kind)
         m._exec_statement(st)
@@ -1031,6 +1035,8 @@ class _Core(CommandsMixin):
             self._occbin_constraints_state(st)
         if kind == "shocks" and st.get("surprise"):
             self._surprise_shocks_state(m.options["shock_paths"][-1])
+        elif kind in ("shocks", "mshocks") or (kind == "endval" and "learnt_in" in st):
+            self._det_shocks_state(st)
         if kind == "estimated_params_init" and (st.get("options") or {}).get("use_calibration") or st.get("use_calibration_initialization"):
             self.set_options("use_calibration_initialization", _F(1.0))
         if kind == "varobs":
@@ -1598,7 +1604,7 @@ class _FunctionsMixin:
 
 
 
-class Results(_Core, _FunctionsMixin, OccbinMixin, EstimationMixin, BackwardMixin, ExtendedPathMixin, VarModelMixin, ConditionalForecastMixin, FiguresMixin,
+class Results(_Core, _FunctionsMixin, OccbinMixin, DetShocksMixin, EstimationMixin, BackwardMixin, ExtendedPathMixin, VarModelMixin, ConditionalForecastMixin, FiguresMixin,
               NextMixin, IdentificationMixin, MiMixin, PriorMixin, PriorPosteriorFunctionMixin, PrunedStateSpaceMixin, ShockPathsMixin,
               LatexMixin):
     """The workspace of a .mod file run by :func:`dynare` (see the module docstring).
