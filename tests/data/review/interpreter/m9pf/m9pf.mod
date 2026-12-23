@@ -1,0 +1,17 @@
+var y c k z b v vh w; varexo e; parameters alpha beta delta rho; alpha=0.36; beta=0.99; delta=0.025; rho=0.9;
+model;
+#m = c + 0.1*k;
+y = exp(z)*k(-1)^alpha;
+1/c = beta/c(+1)*(alpha*y(+1)/k + 1 - delta);
+k = y - c + (1-delta)*k(-1);
+z = rho*z(-1) + e;
+b = 0.1*k;
+v = y + 0.5*c;
+vh = log(v/(k(-1)-b(-1))) - log(steady_state(v/(k(-1)-b(-1)))) + 2*steady_state(v/(k-b)) - 2*(v/(k-b));
+w = m*steady_state(m) + steady_state(y/k(-1))*y/k(-1);
+end;
+initval; y=3.7; c=2.7; k=38; z=0; b=3.8; v=5; vh=0; w=40; e=0; end;
+steady;
+shocks; var e; periods 1; values 0.01; end;
+perfect_foresight_setup(periods=20);
+perfect_foresight_solver;

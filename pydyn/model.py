@@ -235,9 +235,18 @@ class Model:
                 return f"params[{self._ip[name]}]"
             return None
 
-        # in the static model STEADY_STATE(v) is v itself
-        return Translator(resolve, steady=self._steady_ref("y[{}]"),
-                          shiftable=set(self._ie) | set(self._ix) | set(self._ixd))
+        # in the static model STEADY_STATE(v) is v itself; the preprocessor writes STEADY_STATE(T) where the argument is one of its
+        # temporary terms (or a model local variable), which then is the answer
+        symbol = self._steady_ref("y[{}]")
+
+        def steady(v):
+            if v in tr.temps:
+                return temp_name(v)
+            return safe_name(v) if v in tr.local_names else symbol(v)
+
+        tr = Translator(resolve, steady=steady, shiftable=set(self._ie) | set(self._ix) | set(self._ixd))
+        tr.local_names = set()
+        return tr
 
     @staticmethod
     def _locals(block):
@@ -270,6 +279,7 @@ class Model:
         source runs with Python floats (expr.FAST_NAMESPACE) and with numpy (expr.NAMESPACE)."""
         tr.temps = {d["temporary_term"] for k, v in block.items() if k.startswith("temporary_terms_") for d in v}
         tr.temps |= external.term_names(block)
+        tr.local_names = {k for k, _ in self._locals(block)}
         assign = [f"    {safe_name(k)} = {tr(v)}" for k, v in self._locals(block)]
 
         def temps(key):
