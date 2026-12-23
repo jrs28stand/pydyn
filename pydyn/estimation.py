@@ -1812,7 +1812,8 @@ class Estimation:
         shape = np.array([int(e["prior_distribution"]) for e, _, _ in ordered])
         if np.any(shape == 0) and np.any(shape != 0):
             raise EstimationError("estimation must be either fully ML or fully Bayesian")
-        self.prior = Prior(shape, get("mean"), get("std"), get("p3"), get("p4"), names=self.names)
+        self.prior = Prior(shape, get("mean"), get("std"), get("p3"), get("p4"), names=self.names,
+                           replicate_dynare_bugs=getattr(m, "_replicate_dynare_bugs", False))
         self.jscale_individual = get("jscale")
         self._apply_calibration(init)
         k = np.isnan(init)
@@ -2397,6 +2398,7 @@ class Estimation:
                    data_index=self._data_index)
         algo = o["kalman_algo"]
         dLIK, dp, dlik = 0.0, 0, np.zeros(0)
+        double_h = None
 
         pp_ = len(z)
         correlated = bool(np.any(np.abs(Hm - np.diag(np.diag(Hm))) >= 1e-14))
@@ -2487,6 +2489,9 @@ class Estimation:
             algo = 3 if algo == 0 else algo
             Pstar, Pinf = kalman.compute_Pinf_Pstar(z, T, R, Q, o["qz_criterium"], self._restrict_columns)
             singular = False
+
+            def dp_left(dlik_):
+                return len(dlik_) < Y.shape[1]
             if algo == 3:
                 dLIK, dlik, a1, P = kalman.kalman_filter_d(Y, a, Pinf, Pstar, T, QQf, Hm, z, **dkw)
                 if np.isinf(dLIK):
@@ -2502,6 +2507,14 @@ class Estimation:
                 dLIK, dlik, a, P = kalman.univariate_kalman_filter_d(
                     Y, np.zeros(mm + (pp_ if correlated else 0)), aug_P(Pinf, np.zeros((pp_, pp_))), aug_P(Pstar, Hm),
                     Tu, QQu, Hd, Zm, lik_matrix=per_observation, **dkw)
+                if singular and correlated and dp_left(dlik):
+                    # the multivariate filter follows, on a state vector that holds the measurement errors already (their
+                    # covariance is in P): Dynare passes H again.  Without the errors the filter starts from the same
+                    # distribution and H enters once
+                    if dynare_bug("diffuse-corr-me-double-h", bool(getattr(self.model, "_replicate_dynare_bugs", False)), self.model):
+                        double_h = (Tu, QQu, Zm)
+                    else:
+                        a, P = a[:mm], P[:mm, :mm]
             if np.isnan(dLIK):
                 raise _Rejected("the diffuse filter did not leave the diffuse stage, or a variance is negative (info 45)", 45)
             dp = len(dlik)
@@ -2512,6 +2525,8 @@ class Estimation:
         lik = None
         if QQf.ndim == 3:
             QQ = QQf[:, :, dp:]
+            if double_h is not None:
+                double_h = (double_h[0], double_h[1][:, :, dp:], double_h[2])
         fast = bool(o["fast_kalman_filter"]) and algo in (1, 3) and di is None and QQf.ndim == 2
         if fast:
             # dsge_likelihood.m: Chandrasekhar recursions (kalman_filter_fast.m); not with missing data, and diffuse periods
@@ -2523,6 +2538,14 @@ class Estimation:
                 if not o["use_univariate_filters_if_singularity_is_detected"]:
                     raise _Rejected("the forecast-error covariance is singular (info 50)", 50)
                 algo = 2 if algo == 1 else 4
+        elif double_h is not None:                      # Dynare's filter after the augmented diffuse stage
+            LIK, lik = kalman.kalman_filter_general_z(Y[:, dp:], a, P, *double_h[:2], Hm, double_h[2], diffuse_periods=dp,
+                                                      data_index=di, no_more_missing=nmm,
+                                                      rescale=bool(o["rescale_prediction_error_covariance"]), **kw)
+            if np.isinf(LIK):
+                if not o["use_univariate_filters_if_singularity_is_detected"]:
+                    raise _Rejected("the forecast-error covariance is singular (info 50)", 50)
+                algo = 4
         elif algo in (1, 3):
             out = kalman.kalman_filter(Y[:, dp:], a, P, T, QQ, Hm, z, diffuse_periods=dp, data_index=di,
                                        no_more_missing=nmm, return_lik=True,
@@ -2862,7 +2885,8 @@ class Estimation:
             pr = self.prior
             p1, p2 = pr.p1[sl].copy(), pr.p2[sl].copy()
             p1[pr.shape[sl] == 5] = p2[pr.shape[sl] == 5] = np.nan        # uniform: bounds only (as the declared estimated_params entry)
-            self._init_prior_ = Prior(pr.shape[sl], p1, p2, pr.p3[sl], pr.p4[sl], names=self.names[sl])
+            self._init_prior_ = Prior(pr.shape[sl], p1, p2, pr.p3[sl], pr.p4[sl], names=self.names[sl],
+                                      replicate_dynare_bugs=pr.replicate_dynare_bugs)
         return self._init_prior_
 
     def _endogenous_prior(self, theta):

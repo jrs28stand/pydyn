@@ -26,6 +26,7 @@ from __future__ import annotations
 import fnmatch
 import math
 import os
+import re
 import time
 from pathlib import Path
 
@@ -590,7 +591,7 @@ def load_chains_from_files(sess, est, record=None, store=None):
     nb = _int(record["Nblck"])
     nfiles = _int(record["LastFileNumber"])
     npar = est.n
-    xs, ls = [], []
+    xs, ls, lines = [], [], []
     for b in range(1, nb + 1):
         xb, lb = [], []
         for k in range(1, nfiles + 1):
@@ -600,6 +601,8 @@ def load_chains_from_files(sess, est, record=None, store=None):
             d = store.load(f, ["x2", "logpo2"])
             xb.append(np.asarray(d["x2"], float).reshape(-1, npar))
             lb.append(np.asarray(d["logpo2"], float).reshape(-1))
+            if b == 1:
+                lines.append(len(xb[-1]))
         xs.append(np.vstack(xb))
         ls.append(np.concatenate(lb))
     T = min(len(x) for x in xs)
@@ -608,10 +611,15 @@ def load_chains_from_files(sess, est, record=None, store=None):
     pc = np.asarray(record.get("ProposalCovariance", np.zeros((0, 0))), float)
     js = np.asarray(record["ProposalScaleVec"], float).ravel() if "ProposalScaleVec" in record else np.full(npar, np.nan)
     cls = _samplers._result_cls()
-    return cls(draws=draws, log_posterior=logpo, acceptance_rate=np.asarray(record["AcceptanceRatio"], float).ravel(),
+    mc = cls(draws=draws, log_posterior=logpo, acceptance_rate=np.asarray(record["AcceptanceRatio"], float).ravel(),
                names=list(est.names), x0=np.asarray(record["InitialParameters"], float), drop=est.options["mh_drop"],
                accepted=None, jscale=float(np.mean(js)) if js.size else None, jscale_vector=js,
                proposal_chol=None if pc.size == 0 else pc, method=str(record.get("Sampler", "")))
+    kd = record.get("KeepedDraws")
+    if isinstance(kd, dict) and "FirstLine" in kd:
+        # (chains of one length: the lines of chain 1's files before the first kept file)
+        mc.kept_from = int(sum(lines[:_int(kd["FirstMhFile"]) - 1])) + _int(kd["FirstLine"]) - 1
+    return mc
 
 
 def _states_of(record, key):
@@ -970,6 +978,26 @@ def _dr_megabytes(dr):
 
 #: select_posterior_draws.m: ``MAX_mega_bytes = 100``, the size of a ``_posterior_draws<k>.mat`` file
 POSTERIOR_DRAWS_FILE_MB = 100.0
+
+
+def stored_posterior_draws(sess, est):
+    """The draws in the ``<fname>_posterior_draws<k>.mat`` files, or None: check_posterior_analysis_data.m finds them up to date when
+    they are not older than the last chain file, i.e. after ``load_mh_file`` without new draws."""
+    from scipy.io import loadmat
+    store = MHStore(sess)
+    files = sorted(store.glob("_posterior_draws*.mat"), key=lambda p: int(re.search(r"(\d+)\.mat$", p.name).group(1)))
+    chains = store.glob("_mh*_blck*.mat")
+    if not files or not chains or files[-1].stat().st_mtime < max(p.stat().st_mtime for p in chains):
+        return None
+    out = []
+    for p in files:
+        cell = loadmat(str(p), struct_as_record=True, variable_names=["pdraws"])["pdraws"]
+        for row in cell:
+            x = np.asarray(row[0], float).ravel()
+            if x.size != est.n:
+                return None
+            out.append(x)
+    return np.array(out)
 
 
 def write_posterior_draws(sess, est, params, make_rules):

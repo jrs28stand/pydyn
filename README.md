@@ -569,6 +569,33 @@ point shifted by `-2h` in all the earlier ones (and the gradient is wrong by O(h
 is not np x np Dynare stops with a nonconformant-arguments error). `DsgeSmoother.m` (about line 248) uses `Harvey_scale_factor*eye(np)`. pydyn uses the
 smoother's `eye(np)` in the likelihood too; `replicate_dynare_bugs=True` reproduces Dynare's matrix and error. The warning fires when the two matrices differ.
 
+<a id="dynare-bug-diffuse-corr-me-double-h"></a>
+#### Diffuse filter with correlated measurement errors (`diffuse-corr-me-double-h`)
+
+With `diffuse_filter` and `kalman_algo` 0 or 3, `dsge_likelihood.m` runs the diffuse periods observation by observation when `F_inf` is singular (more observed
+variables than unit roots). With correlated measurement errors that stage works on a state vector augmented with the errors (Durbin and Koopman 2012, section 6.4.3):
+`Z = [Z, I]`, `Q = blkdiag(Q, H)`, no measurement error left. The multivariate filter for the remaining periods then gets the augmented `T`, `R`, `Q`, `Z` and, again,
+`H`: `F = Z*P*Z' + H` holds the covariance of the errors twice. `kalman_algo=4`, which stays with the univariate filter, is right. pydyn continues with the state vector
+without the errors, so `H` enters once, and `kalman_algo` 0, 3 and 4 give the same likelihood (`tests/test_diffuse_corr_me.py`); `replicate_dynare_bugs=True`
+reproduces Dynare. The warning fires when periods remain after such a diffuse stage.
+
+<a id="dynare-bug-inv-gamma2-shifted"></a>
+#### `inv_gamma2_pdf` with a lower bound (`inv-gamma2-shifted`)
+
+`inverse_gamma_specification.m` computes the hyper-parameters of `lb + X`, `X` inverse gamma of type 2, from the mean `mu` and the standard deviation `sigma` of the
+prior: `nu = 2*(2+(mu-lb)^2/sigma^2)` and `s = 2*mu*(1+(mu-lb)^2/sigma^2)`. The mean of `X` is `s/(nu-2)` and must be `mu-lb`, so `s = 2*(mu-lb)*(...)`; with Dynare's `s`
+the prior has mean `lb + mu` and a standard deviation too large by the factor `mu/(mu-lb)`. Type 1 is right. pydyn uses `mu-lb`; `replicate_dynare_bugs=True` (or
+`pydyn.priors.Prior(..., replicate_dynare_bugs=True)`) reproduces Dynare. The warning fires for a type 2 prior with a third parameter other than 0.
+
+<a id="dynare-bug-reloaded-moments-old-drop"></a>
+#### Posterior moments of a reloaded chain (`reloaded-moments-old-drop`)
+
+`moments_varendo` works on sub-draws stored in `<fname>_posterior_draws<k>.mat`. `check_posterior_analysis_data.m` decides from the dates of the files whether they are up to
+date: after `estimation(load_mh_file, mh_replic=0, mh_drop=...)` the chain files have not changed, so Dynare returns the moments of the earlier run, whose sub-draws come from
+the draws kept with the earlier `mh_drop` (and with the earlier `sub_draws`), while every other posterior statistic uses the new one. pydyn takes new sub-draws from the
+draws now kept; with the same `mh_drop` and `sub_draws` it uses the stored ones, as Dynare. `replicate_dynare_bugs=True` always uses the stored ones. The warning fires when stored
+sub-draws are found that do not belong to the draws kept.
+
 <a id="dynare-bug-solvopt-one-parameter"></a>
 #### `solvopt` with one parameter (`solvopt-one-parameter`)
 
@@ -1030,6 +1057,13 @@ evaluated: Dynare then stops with "The steady state has NaNs or Inf." (after "dy
 parameters cannot be computed."); otherwise the search may still converge, to the steady state or within the solver's tolerance of it from
 another starting point. pydyn undoes the logged steady state first, as `estimation` does. `replicate_dynare_bugs=True` keeps the logged values
 as the starting point and the flag, as Dynare (checked against Octave 8.4: the same error, or the same steady state to the last bit).
+
+<a id="dynare-bug-smoother-uncertainty-corr-me"></a>
+#### Smoothed state uncertainty with correlated measurement errors (`smoother-uncertainty-corr-me`, noted only)
+
+With correlated measurement errors and the univariate smoother (`kalman_algo` 2 or 4, or after a singular forecast-error covariance) `DsgeSmoother.m` adds the errors to the state
+vector and cuts them out of its results, except `state_uncertainty0` and `alphahat0`: with `smoothed_state_uncertainty`, `store_smoother_results.m` stops with
+"=: nonconformant arguments (op1 is 3x3, op2 is 5x5)" (checked with Octave 8.4). pydyn returns the uncertainty of the model's variables, in both modes.
 
 Other Dynare behaviour that pydyn reproduces on purpose, without a switch (so without a warning), is listed with the module that does it (e.g.
 `pydyn/posterior_moments.py`). One more: the pruned theoretical moments of `stoch_simul` assign into `oo_.gamma_y` cell by cell

@@ -1,0 +1,7 @@
+{
+ "why": "L1: diffuse filter with correlated measurement errors, H counted twice (dr.eigval: the order of the eigenvalues of a backward model with a unit root, a matter of the solution code). optimization_info: the minimiser's run time and counters, which pydyn refuses to give",
+ "ignore": [
+  "oo_.posterior.optimization.optimization_info",
+  "oo_.dr.eigval"
+ ]
+}

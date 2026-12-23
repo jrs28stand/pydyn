@@ -21,6 +21,7 @@ COND = {"if", "and", "or", "not", "else"}
 PLUMBING = {
     ("nonlinear_estimation.py", 'if getattr(model, "_replicate_dynare_bugs", False):'),      # refusals of Dynare (_refuse_as_dynare)
     ("korder.py", "if replicate_bugs is None:"),
+    ("dates.py", 'if not getattr(model, "_replicate_dynare_bugs", False):'),      # data(xls_sheet=...), ignored by Dynare: refused
     ("results_est.py", "mean = 0.0 if rep else np.zeros(npar)"),
     ("results_oo.py", 'spec["check"] = bool(kind == "cycle" and getattr(self.model, "_replicate_dynare_bugs", False))'),
 }

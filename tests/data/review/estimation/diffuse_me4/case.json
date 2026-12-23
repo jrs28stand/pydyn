@@ -1,0 +1,8 @@
+{
+ "why": "L1: kalman_algo=4, which Dynare has right (dr.eigval: as diffuse_me0). optimization_info: the minimiser's run time and counters, which pydyn refuses to give",
+ "ignore": [
+  "oo_.posterior.optimization.optimization_info",
+  "oo_.dr.eigval"
+ ],
+ "mode": "default"
+}

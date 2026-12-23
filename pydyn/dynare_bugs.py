@@ -104,6 +104,20 @@ _LIST = [
        "dsge_likelihood.m's lik_init=5 builds Pstar = Harvey_scale_factor*eye(nunit) (nunit = number of unit roots) and fills "
        "Pstar(stable,stable) by a growing indexed assignment, so its size and Harvey diagonal depend on the unit-root count "
        "(DsgeSmoother.m uses eye(np)); the likelihood stops with a nonconformant-arguments error when the result is not np x np"),
+    _b("diffuse-corr-me-double-h",
+       "dsge_likelihood.m with the diffuse filter, correlated measurement errors and a singular F_inf (kalman_algo 0 or 3): the state "
+       "vector is augmented with the measurement errors for the univariate diffuse stage, and the multivariate filter that follows "
+       "adds their covariance H to F again: the likelihood counts the measurement errors twice"),
+    _b("inv-gamma2-shifted",
+       "inverse_gamma_specification.m, type 2 with a lower bound lb other than 0: s = 2*mu*(1+(mu-lb)^2/sigma^2) uses mu instead of "
+       "mu-lb, so the prior's mean and standard deviation are not the ones given", "pydyn.priors.Prior(..., replicate_dynare_bugs=True)"),
+    _b("reloaded-moments-old-drop",
+       "moments_varendo after load_mh_file with mh_replic=0: check_posterior_analysis_data.m compares the dates of the files only, so the "
+       "posterior moments are those of the sub-draws an earlier run took, although mh_drop or sub_draws has changed"),
+    _b("smoother-uncertainty-corr-me",
+       "smoothed_state_uncertainty with the univariate smoother and correlated measurement errors: DsgeSmoother.m does not cut the "
+       "measurement errors, added to the state vector, out of state_uncertainty0 and alphahat0, and store_smoother_results.m stops with "
+       "a nonconformant-arguments error; pydyn goes on, without a switch", noted=True),
     _b("ad-presample-score",
        "analytic_derivation: the steady-state part of the derivative Kalman filters accumulates the score of the presample periods"),
     _b("ad-initial-covariance",
