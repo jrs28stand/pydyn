@@ -1839,6 +1839,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if self.opt_flag("prefilter"):
             msg = "forecasts.run: The prefiltering option is not allowed without providing a dataset"
             raise R.ResultsError(msg, matlab_message=msg)
+        if np.size(farr(self.M_.get("exo_histval", np.zeros((0, 0))))) and np.size(farr(self.oo_.get("initial_exo_steady_state", np.zeros((0, 0))))):
+            msg = "histval and endval cannot be used simultaneously"             # make_ex_.m
+            raise R.ResultsError(f"forecast: {msg}", matlab_message=msg)
         order = int(self.opt("order", 2))
         if self.opt_flag("linear") or (order > 1 and "ghxx" not in dr and _hessian_eq_zero(m)):
             order = 1

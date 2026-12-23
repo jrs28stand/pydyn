@@ -560,6 +560,10 @@ class CommandsMixin:
             msg = "perturbation solutions are not compatible with mixed complementarity problems and their solvers"
             raise R.ResultsError(f"stoch_simul: {msg}", matlab_message=f"stoch_simul:: {msg}")
         replic = 1 if order == 1 else int(self.opt("replic", 50))
+        if order != 1 and m.max_deriv_order < 2 and any(x.get("statementName") == "extended_path" for x in m.statements):
+            msg = ("the preprocessor writes no second derivatives for a file with an extended_path command (Dynare stops there too): "
+                   "use stoch_simul(order=1), or another file for extended_path")
+            raise R.ResultsError(f"stoch_simul(order={order}): {msg}", matlab_message="structure has no member 'hessian_eq_zero'")
         if order != 1 and (m.max_deriv_order < 2 or _hessian_eq_zero(m)):       # M_.hessian_eq_zero (stoch_simul.m)
             warnings.warn("stoch_simul: using order = 1 because Hessian is equal to zero")
             order = 1
@@ -1026,7 +1030,7 @@ class CommandsMixin:
         if mom.skewness is not None:
             self.set_oo("skewness", R.col(mom.skewness))
             self.set_oo("kurtosis", R.col(mom.kurtosis))
-        if theoretical and m.n_exo == 1 and not self.opt_flag("nodecomposition"):
+        if theoretical and m.n_exo == 1 and not self.opt_flag("nodecomposition") and not (order > 1 and self.opt_flag("pruning")):
             if mom.stationary.any():
                 self.set_oo("variance_decomposition", R.mat(100.0 * np.ones((len(ivar) if filtered else m.n_endo, 1))))
         elif mom.variance_decomposition is not None and (m.n_exo > 1 or not theoretical):
@@ -1240,7 +1244,7 @@ class CommandsMixin:
         ds["error"] = _F(out["maxerror"])
         ds["homotopy_completion_share"] = _F(out["share"])
         ds["homotopy_iterations"] = _F(out["homotopy_iterations"])
-        if out.get("iterations") is not None:
+        if out.get("iterations") is not None and not o.get("lmmcp.status"):      # not written by solve_stacked_problem.m's lmmcp branch
             ds["iterations"] = _F(out["iterations"])
         self._homotopy_fallback_fields(ds, out)
         self.set_oo("deterministic_simulation", ds)
@@ -1386,7 +1390,7 @@ class CommandsMixin:
         ds["error"] = _F(out["maxerror"])
         ds["homotopy_completion_share"] = _F(out["share"])
         ds["homotopy_iterations"] = _F(out["homotopy_iterations"])
-        if out.get("iterations") is not None:
+        if out.get("iterations") is not None and not o.get("lmmcp.status"):      # not written by solve_stacked_problem.m's lmmcp branch
             ds["iterations"] = _F(out["iterations"])
         ds["controlled_paths_by_period"] = R.empty()
         self._homotopy_fallback_fields(ds, out)

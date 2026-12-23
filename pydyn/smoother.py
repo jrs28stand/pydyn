@@ -1318,7 +1318,10 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
             except ModelError as exc:
                 raise SmootherError(str(exc)) from None
             if sol is None:
-                sol = first_order(model, loglinear=False)
+                qz_sol = opts["qz_criterium"]           # select_qz_criterium_value.m: a unit root needs the diffuse filter or lik_init=2
+                if qz_sol is None:
+                    qz_sol = 1 - 1e-6 if int(opts["lik_init"]) == 1 and not opts["diffuse_filter"] else 1 + 1e-6
+                sol = first_order(model, loglinear=False, qz_criterium=qz_sol)
     opts["parameter_set"] = pset
     params = np.array(getattr(sol, "params", model.params), float)
     ys = np.asarray(sol.ys, float)
