@@ -1,0 +1,10 @@
+var y x w; varexo e;
+model;
+y=0.5*y(-1)+0.1*y(+1)+e;
+x+w=y;
+2*x+2*w=2*y;
+end;
+initval; y=0; x=0; w=0; end;
+shocks; var e; periods 1; values 1; end;
+perfect_foresight_setup(periods=20);
+perfect_foresight_solver;

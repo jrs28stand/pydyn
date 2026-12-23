@@ -1096,7 +1096,7 @@ class _Stacked:
         return sparse.csc_matrix((v[keep], (gr, gc)), shape=(T * n, T * n))
 
 
-def _solve_peeled(A, b):
+def _solve_peeled(A, b, check=True):
     """``A \\ b`` for a sparse square ``A`` after the elimination of the row singletons (an equation with one unknown left
     determines it; this cascades along an exogenous process or any recursive chain), then SuperLU on what remains.
     UMFPACK, behind Octave's ``\\``, removes singletons before it orders the matrix, so that a part of the problem that is
@@ -1111,7 +1111,7 @@ def _solve_peeled(A, b):
     Ar.sort_indices()
     cnt = np.diff(Ar.indptr)
     if b.ndim != 1 or n < 2 or not (cnt == 1).any():
-        return splu(A.tocsc(), permc_spec=LU_ORDERING).solve(b)
+        return _checked_splu(A.tocsc(), check).solve(b)
     ip, ind, dat = Ar.indptr.tolist(), Ar.indices.tolist(), Ar.data.tolist()
     Ac = Ar.tocsc()
     cptr, crow = Ac.indptr.tolist(), Ac.indices.tolist()
@@ -1146,33 +1146,70 @@ def _solve_peeled(A, b):
                 if left[r] == 1:
                     todo.append(r)
     if peeled == 0:
-        return splu(A.tocsc(), permc_spec=LU_ORDERING).solve(b)
+        return _checked_splu(A.tocsc(), check).solve(b)
     xs = np.array(x)
     rem_r = np.flatnonzero(np.frombuffer(bytes(rdone), np.uint8) == 0)
     rem_c = np.flatnonzero(np.frombuffer(bytes(cdone), np.uint8) == 0)
     if rem_r.size != rem_c.size:
-        return splu(A.tocsc(), permc_spec=LU_ORDERING).solve(b)
+        return _checked_splu(A.tocsc(), check).solve(b)
     if rem_r.size:
         done_c = np.flatnonzero(np.frombuffer(bytes(cdone), np.uint8) == 1)
         rhs = b[rem_r] - Ar[rem_r][:, done_c] @ xs[done_c]
-        xs[rem_c] = splu(Ar[rem_r][:, rem_c].tocsc(), permc_spec=LU_ORDERING).solve(rhs)
+        xs[rem_c] = _checked_splu(Ar[rem_r][:, rem_c].tocsc(), check).solve(rhs)
     return xs
 
 
-def _lu_solve(A, b):
-    """A \\ b with a sparse LU factorisation (singletons first, as UMFPACK does: see _solve_peeled); non-finite values
-    (singular matrix) are returned as such. A matrix or right-hand side that is not finite is not handed to SuperLU (it corrupts
-    the heap on NaN input)."""
+_SQRT_EPS = float(np.sqrt(np.finfo(float).eps))
+
+
+def _checked_splu(A, check=True):
+    """SuperLU's factors, or RuntimeError where the matrix is singular to machine precision by UMFPACK's measure (the ratio of the
+    smallest to the largest pivot), as it is where SuperLU meets a zero pivot (the only test without ``check``)."""
+    lu = splu(A, permc_spec=LU_ORDERING)
+    if not check:
+        return lu
+    d = np.abs(lu.U.diagonal())
+    if not d.min() / d.max() + 1.0 != 1.0:
+        raise RuntimeError("matrix singular to machine precision")
+    return lu
+
+
+def _lu_solve(A, b, check=True):
+    """A \\ b with a sparse LU factorisation (singletons first, as UMFPACK does: see _solve_peeled).  Where the matrix is singular
+    Octave warns and goes on with a least-squares solution: so does _singular_solve. A matrix or right-hand side that is not finite
+    is not handed to SuperLU (it corrupts the heap on NaN input)."""
     if not (np.all(np.isfinite(A.data)) and np.all(np.isfinite(b))):
-        return np.full(b.shape, np.nan)
+        from . import reflapack
+        x = None
+        if reflapack.available():                              # the entries that Octave's solver leaves finite are used by lin_solve.m
+            with warnings.catch_warnings(), np.errstate(all="ignore"):
+                warnings.simplefilter("ignore")
+                x = reflapack.sparse_mldivide(A, np.asarray(b, float))
+        return np.full(b.shape, np.nan) if x is None else x
     try:
         with np.errstate(all="ignore"):
-            return _solve_peeled(A, b)
+            x = _solve_peeled(A, b, check)
+        if np.all(np.isfinite(x)):
+            return x
     except (RuntimeError, ValueError):
-        return np.full(b.shape, np.nan)
+        pass
+    return _singular_solve(A, b)
 
 
-def _newton_solve(A, b):
+def _singular_solve(A, b):
+    """Octave's ``A \\ b`` of a singular sparse matrix (dmsolve, with the libraries Octave uses), else pydyn's least-squares
+    substitute (_backslash)."""
+    from . import reflapack
+    if reflapack.available():
+        with warnings.catch_warnings(), np.errstate(all="ignore"):
+            warnings.simplefilter("ignore")
+            x = reflapack.sparse_mldivide(A, np.asarray(b, float))
+        if x is not None:
+            return x
+    return _backslash(A, b)
+
+
+def _newton_solve(A, b, check=True):
     """``A \\ b`` of a Newton step of the stacked problem: in Octave mode Octave's own sparse solver (UMFPACK as Octave calls it, the band
     routines, see pydyn.reflapack.sparse_mldivide), which is bit for bit the ``A \\ b`` of ``sim1.m`` and of ``solve1.m`` (the stacked
     problem solved by stack_solve_algo=7 with solve_algo=1 is then the same iteration as stack_solve_algo=0); otherwise _lu_solve."""
@@ -1180,7 +1217,7 @@ def _newton_solve(A, b):
     if reflapack.exact():
         from .block_decomposed import _spsolve
         return _spsolve(A, b)
-    return _lu_solve(A, b)
+    return _lu_solve(A, b, check)
 
 
 def _backslash(A, b):
@@ -1194,7 +1231,7 @@ def _backslash(A, b):
         return np.full(np.shape(b), np.nan)
     try:
         with np.errstate(all="ignore"):
-            x = splu(A.tocsc(), permc_spec=LU_ORDERING).solve(b)
+            x = _checked_splu(A.tocsc()).solve(b)
         if np.all(np.isfinite(x)):
             return x
     except (RuntimeError, ValueError):
@@ -1230,18 +1267,21 @@ def _backslash(A, b):
 def _octave_backslash(A, b):
     """``A \\ b`` of the sparse Jacobian as ``sim1.m`` computes it.  Octave mode: Octave's own solver (``reflapack.sparse_mldivide``,
     UMFPACK as Octave calls it, the singular case included: the dmsolve result and the "matrix singular to machine precision" warning),
-    non-finite entries kept.  Otherwise the fast substitutes (``_lu_solve``, then ``_backslash``)."""
+    non-finite entries kept.  Otherwise ``_lu_solve``."""
     from . import reflapack
     A = sparse.csc_matrix(A)
     if reflapack.exact():
         x = reflapack.sparse_mldivide(A, np.asarray(b, float))
         if x is not None:
             return x
-    return _backslash(A, b)
+        return _backslash(A, b)
+    return _lu_solve(A, np.asarray(b, float))
 
 
 def _pinv(M):
     from . import reflapack
+    if not np.isfinite(M).all():                  # Octave's singular values are then NaN: no error, a matrix of NaN
+        return np.full(M.shape[::-1], np.nan)
     if reflapack.available():
         return reflapack.pinv(M)
     return np.linalg.pinv(M)
@@ -1412,6 +1452,9 @@ def _sim1(model, problem, endo, exo, periods, o, log, cp=None):
     T, tolf, maxit = periods, o["dynatol.f"], o["simul.maxit"]
     it, converged, err = 1, False, np.nan
     first_iter_lu = None
+    # lin_solve.m returns 0 once norm(b) < sqrt(eps): with dynatol.f below that Newton's method stops moving before it has converged.
+    # Reproduced with replicate_dynare_bugs only
+    exact_stop = bool(getattr(model, "_replicate_dynare_bugs", False)) and tolf < _SQRT_EPS
     while not converged and it <= maxit:
         res, A = problem(Y, y0, yT, X[:T])
         if cp is not None:
@@ -1439,7 +1482,12 @@ def _sim1(model, problem, endo, exo, periods, o, log, cp=None):
                 mdy, first_iter_lu = _iter.lin_solve(A, res, o, first_iter_lu, periods=periods, model=model)
                 dy = -np.asarray(mdy).reshape(T, n)
             else:
-                dy = -_newton_solve(A, res).reshape(T, n)
+                if exact_stop and np.linalg.norm(res) < _SQRT_EPS:
+                    dy = np.zeros((T, n))                               # lin_solve.m: "then x = 0 is a solution"
+                else:
+                    dy = -_newton_solve(A, res, check=it == 1).reshape(T, n)     # the pivots are compared once per simulation
+                if not o["simul.allow_nonfinite_values"]:
+                    dy[~np.isfinite(dy)] = 0.0                          # lin_solve.m
             Y = Y + dy
             if cp is not None:
                 for p in range(T):
@@ -1489,6 +1537,8 @@ def _sim1_linear(model, problem, endo, exo, periods, ss, xss, params, o, nocheck
         step = -np.asarray(_iter.lin_solve(A, res, o, None, periods=periods, model=model)[0]).reshape(periods, n)
     else:
         step = -_newton_solve(A, res).reshape(periods, n)
+        if not o["simul.allow_nonfinite_values"]:
+            step[~np.isfinite(step)] = 0.0                              # lin_solve.m
     Y = Y + step
     if cp is not None:
         for p in range(periods):
@@ -1500,7 +1550,7 @@ def _sim1_linear(model, problem, endo, exo, periods, ss, xss, params, o, nocheck
     success = bool(np.all(np.isfinite(Y)) and np.isfinite(err))
     out = endo.copy()
     out[lag:lag + periods] = Y + ss
-    return out, success, err, 1, dx + xss
+    return out, success, err, None, dx + xss             # iter = [] (not an iterative solver)
 
 
 def _solve_period(model, guess, fixed_lag, fixed_lead, x, params, ss, o):
