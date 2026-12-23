@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 
 import numpy as np
 
@@ -37,6 +38,8 @@ from . import matlab as _ml
 ENABLED = os.environ.get("PYDYN_MATLAB_LOOPS", "1") not in ("0", "false")
 #: statements the interpreter must have run, or be about to run, before a translation (some milliseconds) is tried
 THRESHOLD = 250
+#: ... and passes of the loop, or calls of the function (translating a statement costs as much as running it some ten times)
+PASSES = 15
 
 _F = np.float64
 _NB = np.bool_
@@ -225,6 +228,7 @@ def _end(v, k, n):
 
 
 _LIM = 2 ** 31
+_WORD = re.compile(r"\w+")
 
 
 def _rg(a, b, step):
@@ -1608,16 +1612,7 @@ def _low(info):
 
 
 def _words(line):
-    out, w = set(), ""
-    for ch in line:
-        if ch.isalnum() or ch == "_":
-            w += ch
-        elif w:
-            out.add(w)
-            w = ""
-    if w:
-        out.add(w)
-    return out
+    return set(_WORD.findall(line))
 
 
 def _bf(name, a):
@@ -1801,7 +1796,7 @@ def for_plan(s, n):
     if ent.info.dyn or ent.fails > 8:
         return None
     ent.work += n * ent.info.nstat
-    return 1 if ent.work >= THRESHOLD else None
+    return 1 if ent.work >= max(THRESHOLD, PASSES * ent.info.nstat) else None
 
 
 def next_try(k):
@@ -1826,7 +1821,8 @@ def while_plan(s):
     ent = _entry(s, [s])
     if ent.info.dyn or ent.fails > 8:
         return None
-    return 1 if ent.work >= THRESHOLD else 1 + THRESHOLD // (1 + ent.info.nstat)
+    need = max(THRESHOLD, PASSES * ent.info.nstat)
+    return 1 if ent.work >= need else 1 + need // (1 + ent.info.nstat)
 
 
 def while_done(s, passes):
@@ -1866,7 +1862,7 @@ def try_function(I, f, funcs, args, nout):
     """For the interpreter's calls: a function is translated once it has been called for a while."""
     ent = _entry(f, f.body)
     ent.calls += 1
-    if ent.calls * ent.info.nstat < THRESHOLD or ent.calls < 3 or ent.info.dyn or ent.fails > 8:
+    if ent.calls * ent.info.nstat < THRESHOLD or ent.calls < PASSES or ent.info.dyn or ent.fails > 8:
         return None
     if I.depth + 1 > 60:
         return None

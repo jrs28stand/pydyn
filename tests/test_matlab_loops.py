@@ -55,6 +55,7 @@ def _run(text, variables, enabled, base=False):
 @pytest.fixture
 def eager(monkeypatch):
     monkeypatch.setattr(mlo, "THRESHOLD", 0)
+    monkeypatch.setattr(mlo, "PASSES", 0)
     mlo.STATS.update(run=0, bail=0, built=0, refused=0)
 
 
