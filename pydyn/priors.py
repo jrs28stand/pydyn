@@ -292,6 +292,55 @@ def lpdf_weibull(x, a, b, c=0.0):
         return _log(a) - a * _log(b) + (a - 1) * _log(x0) - (x0 / b) ** a
 
 
+def _density_fn(sh, p3, p4, p6, p7):
+    """The log density of shape ``sh`` as a function of a float: the lpdf_* functions above with their constant terms worked out once
+    (the operations on the parameter are the same, in the same order).  ZeroDivisionError where numpy would give Inf or NaN."""
+    log, inf = math.log, math.inf
+    general = {1: lambda x: float(lpdf_beta(np.float64(x), p6, p7, p3, p4)), 2: lambda x: float(lpdf_gamma(np.float64(x) - p3, p6, p7)),
+               3: lambda x: float(lpdf_normal(np.float64(x), p6, p7)), 4: lambda x: float(lpdf_ig1(np.float64(x) - p3, p6, p7)),
+               6: lambda x: float(lpdf_ig2(np.float64(x) - p3, p6, p7)), 8: lambda x: float(lpdf_weibull(np.float64(x), p6, p7, p3))}
+    if sh == 5:
+        with np.errstate(all="ignore"):
+            c = float(np.log(np.float64(1.0) / (p4 - p3)))
+        return lambda x: -inf if (x - p3 < 0 or x - p4 > 0) else c
+    if sh not in general:
+        return lambda x: 0.0
+    if sh == 8 or not (p6 > 0 and p7 > 0) and sh != 3 or sh == 3 and not p7 > 0:
+        return general[sh]
+    if sh == 1:
+        if not p4 - p3 > 0:
+            return general[1]
+        c, a1, b1, d = -_betaln(p6, p7), p6 - 1, p7 - 1, (p6 + p7 - 1) * log(p4 - p3)
+        return lambda x: c + a1 * log(x - p3) + b1 * log(p4 - x) - d if x - p3 > 0 and x - p4 < 0 else -inf
+    if sh == 2:
+        c, a1 = -_gammaln(p6) - p6 * log(p7), p6 - 1
+
+        def gamma(x):
+            x = x - p3
+            return c + a1 * log(x) - x / p7 if x > 0 else -inf
+        return gamma
+    if sh == 3:
+        c = -log(p7) - 0.5 * log(2 * math.pi)
+
+        def normal(x):
+            z = (x - p6) / p7
+            return c - 0.5 * z * z
+        return normal
+    if sh == 4:
+        c, n1, hs = log(2) - _gammaln(0.5 * p7) - 0.5 * p7 * (log(2) - log(p6)), p7 + 1, 0.5 * p6
+
+        def ig1(x):
+            x = x - p3
+            return c - n1 * log(x) - hs / (x * x) if x > 0 else -inf
+        return ig1
+    c, n1, hs = -_gammaln(0.5 * p7) - (0.5 * p7) * (log(2) - log(p6)), 0.5 * (p7 + 2), 0.5 * p6
+
+    def ig2(x):
+        x = x - p3
+        return c - n1 * log(x) - hs / x if x > 0 else -inf
+    return ig2
+
+
 # ------------------------------------------------------------------ a set of independent priors
 class Prior:
     """Independent priors for a parameter vector, as in Dynare's ``bayestopt_``.
@@ -374,6 +423,30 @@ class Prior:
     def logpdf_each(self, x):
         """Log density of every element (``-inf`` outside the support)."""
         x = np.asarray(x, float)
+        plan = self._density_plan()[0]
+        if x.ndim == 1 and len(x) == len(plan):
+            try:
+                return np.array([f(v) for f, v in zip(plan, x.tolist())], float)
+            except (ArithmeticError, ValueError):       # a division by zero or an overflow: numpy's scalars go on
+                pass
+        return self._logpdf_each_np(x)
+
+    def __getstate__(self):
+        return {k: v for k, v in self.__dict__.items() if k != "_plan"}         # functions made on the spot do not travel
+
+    def _density_plan(self):
+        """One function of a float per element, with the terms that do not depend on the parameter worked out, and the elements of
+        each shape in the order priordens.m adds them.  Built again when a hyper-parameter changes."""
+        key = (self.shape.tobytes(), self.p3.tobytes(), self.p4.tobytes(), self.p6.tobytes(), self.p7.tobytes())
+        kept = self.__dict__.get("_plan")
+        if kept is None or kept[0] != key:
+            fs = [_density_fn(int(sh), *h) for sh, *h in zip(self.shape.tolist(), self.p3.tolist(), self.p4.tolist(),
+                                                             self.p6.tolist(), self.p7.tolist())]
+            groups = [g for g in (np.flatnonzero(self.shape == sh).tolist() for sh in (1, 2, 3, 4, 5, 6, 8)) if g]
+            kept = self.__dict__["_plan"] = (key, fs, groups)
+        return kept[1:]
+
+    def _logpdf_each_np(self, x):
         out = np.zeros(len(self))
         for i, sh in enumerate(self.shape):
             xi, p3, p4, p6, p7 = x[i], self.p3[i], self.p4[i], self.p6[i], self.p7[i]
@@ -399,12 +472,14 @@ class Prior:
         # priordens.m adds the densities group by group (beta, gamma, normal, inverse gamma 1, uniform, inverse gamma 2, Weibull),
         # each group summed left to right; the order decides the last bits of the total
         total = 0.0
-        for sh in (1, 2, 3, 4, 5, 6, 8):
-            grp = each[self.shape == sh]
-            if grp.size:
-                total = total + float(np.cumsum(grp)[-1])
-                if np.isinf(total):
-                    return total
+        each = each.tolist()
+        for grp in self._density_plan()[1]:
+            v = each[grp[0]]
+            for i in grp[1:]:
+                v += each[i]
+            total = total + v
+            if math.isinf(total):
+                return total
         return total
 
     def density(self, x):

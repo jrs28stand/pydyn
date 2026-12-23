@@ -176,7 +176,10 @@ def _dynare_steady_state_file(model, params, x, check, tol):
             ys, p1 = _from_steady_state_model(model, params, x)
     except SteadyStateError as exc:
         err = exc
-    real_ok = ys is not None and np.isfinite(ys).all() and np.isfinite(p1).all()
+    real_ok = ys is not None and np.isfinite(ys).all()
+    if real_ok and not np.isfinite(p1).all():              # a parameter that was never set, and that the block leaves alone, is no reason
+        odd = ~np.isfinite(p1)
+        real_ok = p1.shape == p_in.shape and np.array_equal(p1[odd], p_in[odd], equal_nan=True)
     fn = None if real_ok else _octave_block(model)
     if fn is None:
         if err is not None:
