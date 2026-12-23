@@ -3281,7 +3281,9 @@ def _minmax(name, red, argred, ew):
         if x.size == 0:
             if x.ndim > 2:
                 raise Unsupported(f"{name} of an empty N-d array")
-            return [np.zeros((0, 0)), np.zeros((0, 0))][:max(nout, 1)]
+            ax = _dim_arg(x, a, 2)                                # the reduced dimension keeps length 0, or becomes 1
+            shape = x.shape if ax is None else tuple(min(n, 1) if k == ax else n for k, n in enumerate(x.shape))
+            return [ret(np.zeros(shape)), ret(np.zeros(shape))][:max(nout, 1)]
         ax = _dim_arg(x, a, 2)
         if ax is None:
             return [ret(x), ret(np.ones(x.shape))][:max(nout, 1)]
