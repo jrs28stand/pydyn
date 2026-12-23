@@ -6,7 +6,7 @@ from common import *
 from design import truth
 from fit import Setup, to_x, to_p, K, LOWER, UPPER, LOG
 
-PARTICLES = 500
+PARTICLES = 300
 
 
 def main(design, k, draws):
