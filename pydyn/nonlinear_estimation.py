@@ -200,6 +200,29 @@ def _check(po):
         raise NotImplementedError("auxiliary_particle_filter: resampling_method=smooth is not supported (Dynare 7.2)")
 
 
+def _state_path(ghx, ghu, hxx, huu, ghxu, const, yss, y0, ex, pruning, compiled=True):
+    """simult_.m at order 2 for the state variables only: (ns, periods + 1), the first column ``y0``.  ``hxx``, ``huu``: half of ghxx, ghuu."""
+    from . import _ckernel
+    y = _ckernel.state_path2((ghx, ghu, hxx, huu, ghxu), const, yss, y0, ex, pruning) if compiled else None
+    if y is not None:
+        return y
+    y = np.zeros((len(y0), len(ex) + 1))
+    y[:, 0] = y0
+    y1 = np.array(y0, float)
+    for i in range(1, len(ex) + 1):
+        u = ex[i - 1]
+        if pruning:
+            yh1 = y1 - yss
+            yh2 = y[:, i - 1] - yss
+        else:
+            yh1 = yh2 = y[:, i - 1] - yss
+        y[:, i] = (const + ghx @ yh2 + ghu @ u + hxx @ np.multiply.outer(yh1, yh1).ravel()
+                   + huu @ np.multiply.outer(u, u).ravel() + ghxu @ np.multiply.outer(yh1, u).ravel())
+        if pruning:
+            y1 = yss + ghx @ yh1 + ghu @ u
+    return y
+
+
 class MissingObservationsNote(UserWarning):
     """Information, not a fault: the data of an order > 1 estimation have missing observations, which Dynare refuses."""
 
@@ -536,22 +559,7 @@ class NonlinearEstimation(Estimation):
         ghx = ghx[mf0]
         yss = rf.state_variables_steady_state
         const = rf.constant[mf0]
-        ns = len(mf0)
-        y0 = self._start_state_steady(rf)
-        y = np.zeros((ns, periods + 1))
-        y[:, 0] = y0
-        y1 = y0.copy()
-        for i in range(1, periods + 1):
-            u = ex[i - 1]
-            if pruning:
-                yh1 = y1 - yss
-                yh2 = y[:, i - 1] - yss
-            else:
-                yh1 = yh2 = y[:, i - 1] - yss
-            y[:, i] = (const + ghx @ yh2 + ghu @ u + 0.5 * ghxx @ np.kron(yh1, yh1)
-                       + 0.5 * ghuu @ np.kron(u, u) + ghxu @ np.kron(yh1, u))
-            if pruning:
-                y1 = yss + ghx @ yh1 + ghu @ u
+        y = _state_path(ghx, ghu, 0.5 * ghxx, 0.5 * ghuu, ghxu, const, yss, self._start_state_steady(rf), ex, pruning)
         ysim = y[:, 2001:5001]
         if self._not_finite(ysim, pruning, rf):
             raise _Rejected("the simulated initial state contains NaN or Inf (info 202)", 202)

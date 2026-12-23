@@ -435,7 +435,9 @@ class ConvergenceMixin:
         if self.opt_flag("convergence.rafterylewis.indicator"):
             qrs = self.opt("convergence.rafterylewis.qrs", [0.025, 0.005, 0.95])
             per_file = int(np.ceil(float(self.opt("MaxNumberOfBytes", 1e8)) / (npar + 2) / 8))
-            last = (T - 1) % per_file + 1 if getattr(self.model, "_replicate_dynare_bugs", False) and T > per_file else None
+            last = None
+            if T > per_file and dynare_bug("raftery-lewis-last-file", getattr(self.model, "_replicate_dynare_bugs", False), self.model):
+                last = (T - 1) % per_file + 1                  # mcmc_diagnostics.m: x2 of the last file it loaded
             rl = _post.raftery_lewis_diagnostics(mc, qrs, last=last)
             ritems = []
             for b in range(nb):

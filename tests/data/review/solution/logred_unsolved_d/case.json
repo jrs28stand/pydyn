@@ -1,0 +1,5 @@
+{
+ "why": "S-D15: the default checks the residual of the matrix equation and stops",
+ "mode": "default",
+ "error": "does not solve the matrix equation"
+}

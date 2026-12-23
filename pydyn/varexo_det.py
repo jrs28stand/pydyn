@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from . import _ckernel
 from .perturbation import dr_ordering
 
 
@@ -164,8 +165,14 @@ def simulate(model, dr, ex, ex_det, y0=None, order=None):
     if dr.get("pruning") and order == 2:
         raise NotImplementedError("simult_varexo_det.m: Forecasting with varexo_det does not support pruning.")
     ex = np.atleast_2d(np.asarray(ex, float))
+    return simulate_paths(model, dr, ex[None], ex_det, y0=y0, order=order)[0]
+
+
+def simulate_paths(model, dr, ex, ex_det, y0=None, order=1):
+    """:func:`simulate` for several draws of the shocks: ``ex`` (R, horizon, n_exo); returns (R, horizon + 1, n_endo)."""
+    ex = np.asarray(ex, float)
     ex_det = np.atleast_2d(np.asarray(ex_det, float))
-    horizon = ex.shape[0]
+    horizon = ex.shape[1]
     if ex_det.shape[0] != horizon + 1:
         raise ValueError("simult_varexo_det: Size mismatch: number of forecasting periods for stochastic "
                          "exogenous and deterministic exogenous don't match")
@@ -176,10 +183,32 @@ def simulate(model, dr, ex, ex_det, y0=None, order=None):
     yss = ys[ov]
     L = dr["exo_det_length"]
     xdss = model.exo_det_steady()
-    Y = np.zeros((horizon + 1, model.n_endo))
-    Y[0] = ys if y0 is None else np.asarray(y0, float)
+    ns = slice(nstatic, nstatic + nspred)
+    Y0 = ys if y0 is None else np.asarray(y0, float)
+    ud = ex_det - xdss
+    mats = [dr["ghx"], dr["ghu"]] + ([dr["ghxx"], dr["ghuu"], dr["ghxu"]] if order == 2 else [dr["ghx"]] * 3)
+    for j in range(L):
+        mats += [dr["ghud"][j]] + ([dr["ghxud"][j], dr["ghuud"][j], 0.5 * dr["ghudud"][(j, j)]] if order == 2 else [dr["ghx"]] * 3)
+    if order == 2:
+        mats += [dr["ghudud"][(k, j)] for j in range(L) for k in range(j)]
+    hs2 = np.ravel(dr["ghs2"]) / 2 if order == 2 else yss
+    out = None if L > horizon else _ckernel.varexo_det_sim([np.asarray(m) for m in mats], order, L, nstatic, nspred, yss, hs2, ex, ud, Y0[ov])
+    if out is not None:
+        Y = np.empty_like(out)
+        Y[:, :, ov] = out
+        return Y
+    return np.array([_simulate_py(dr, e, ud, ns, Y0, order) for e in ex]).reshape(ex.shape[0], horizon + 1, model.n_endo)
+
+
+def _simulate_py(dr, ex, ud, ns, y0, order):
+    """One path (the definition; :func:`pydyn._ckernel.varexo_det_sim` is the same in C)."""
+    ov = np.asarray(dr["order_var"], int)
+    yss = np.asarray(dr["ys"], float)[ov]
+    horizon, L = ex.shape[0], dr["exo_det_length"]
+    Y = np.zeros((horizon + 1, len(ov)))
+    Y[0] = y0
     for i in range(1, horizon + 1):                  # Dynare's i = maximum_lag + 1 .. (here maximum_lag = 1)
-        tempx = (Y[i - 1][ov] - yss)[nstatic:nstatic + nspred]
+        tempx = (Y[i - 1][ov] - yss)[ns]
         tempu = ex[i - 1]
         y = yss + dr["ghx"] @ tempx + dr["ghu"] @ tempu
         if order == 2:
@@ -188,12 +217,12 @@ def simulate(model, dr, ex, ex_det, y0=None, order=None):
                 + dr["ghxu"] @ _kron1(tempx, tempu)
         # Dynare (1-based): j = 1 .. min(maximum_lag + exo_det_length + 1 - i, exo_det_length), ex_det(i+j-1)
         for j in range(min(L + 1 - i, L)):
-            tempud = ex_det[i + j] - xdss
+            tempud = ud[i + j]
             y = y + dr["ghud"][j] @ tempud
             if order == 2:
                 y = y + dr["ghxud"][j] @ _kron1(tempx, tempud) + dr["ghuud"][j] @ _kron1(tempu, tempud) \
                     + 0.5 * dr["ghudud"][(j, j)] @ _kron1(tempud, tempud)
                 for k in range(j):
-                    y = y + dr["ghudud"][(k, j)] @ _kron1(ex_det[i + k] - xdss, tempud)
+                    y = y + dr["ghudud"][(k, j)] @ _kron1(ud[i + k], tempud)
         Y[i][ov] = y
     return Y

@@ -162,3 +162,63 @@ def test_options_accumulate_in_file_order(tmp_path):
     assert O.stoch_options(m)["ar"] == 4
     m.options["check"] = {}
     assert O.stoch_options(m)["qz_zero_threshold"] == 1e-7
+
+
+def test_options_changed_by_hand_are_noticed(tmp_path):
+    """The accumulated options and what the steady state works out of them are kept between calls; any change by hand counts at once."""
+    from pydyn import options as opt, steady
+    from pydyn.perturbation import BlanchardKahnError, first_order
+    m = build(tmp_path, RBC % ("", "steady(tolf=1e-7);\ncheck;\nstoch_simul(order=1,irf=0,nograph,qz_criterium=1.01);"), "byhand")
+
+    def fresh(kinds):
+        got, ref = opt.accumulated(m, kinds), opt._accumulate(m, kinds)
+        assert got == ref and list(got) == list(ref) and all(got[k] is ref[k] for k in ref)
+        return got
+    kinds = ("check", "stoch_simul", "estimation", "calib_smoother")
+    assert fresh(kinds)["qz_criterium"] == 1.01 and opt.qz_criterium(m) == 1.01
+    fresh(kinds)["qz_criterium"] = 5                          # the caller's copy
+    assert opt.qz_criterium(m) == 1.01
+    m.options["stoch_simul"]["qz_criterium"] = 1.02           # a value
+    assert fresh(kinds)["qz_criterium"] == 1.02 and opt.qz_criterium(m) == 1.02
+    m.options["estimation"] = {"qz_criterium": 1.5}           # a new option
+    assert opt.qz_criterium(m) == 1.5
+    del m.options["estimation"]["qz_criterium"]               # taken away again
+    assert opt.qz_criterium(m) == 1.02
+    m.options["stoch_simul"] = {}                             # a kind emptied
+    assert "qz_criterium" not in fresh(kinds) and opt.qz_criterium(m) == 1.0 + 1e-6
+    m.matlab_options_log.append((99, "qz_criterium", 1.25))   # a MATLAB line
+    assert opt.qz_criterium(m) == 1.25
+    m.matlab_options_log.pop()
+    assert opt.qz_criterium(m) == 1.0 + 1e-6
+    m.options["stoch_simul"]["order"] = True                  # equal to 1, another object
+    assert fresh(kinds)["order"] is True
+
+    first_order(m)
+    m.options["stoch_simul"]["qz_criterium"] = 0.5            # now a stable root counts as unstable
+    with pytest.raises(BlanchardKahnError):
+        first_order(m)
+    del m.options["stoch_simul"]["qz_criterium"]
+    first_order(m)
+
+    def tol():
+        seen = []
+        keep = steady._steady_state, steady._dynare_steady_state_file
+        steady._steady_state = lambda model, p, g, x, tol, **kw: (seen.append((tol, kw["solve_algo"], kw["maxit"])), keep[0](model, p, g, x, tol=tol, **kw))[1]
+        steady._dynare_steady_state_file = lambda model, p, x, c, t: (seen.append((t, None, None)), keep[1](model, p, x, c, t))[1]
+        try:
+            pydyn.steady_state(m)
+        finally:
+            steady._steady_state, steady._dynare_steady_state_file = keep
+        return seen[0]
+    first = tol()
+    assert first[0] == 1e-7 and tol() == first
+    m.options["steady"]["solve_tolf"] = 1e-6
+    assert tol()[0] == 1e-6
+    m.options["steady"]["solve_tolf"] = np.array([1e-5])      # an array can change in place
+    assert tol()[0] == 1e-5
+    m.options["steady"]["solve_tolf"][0] = 1e-4
+    assert tol()[0] == 1e-4
+    del m.options["steady"]["solve_tolf"]
+    m.options_sequence = [(k, o) for k, o in m.options_sequence if k != "steady"]
+    m.matlab_options_log.append((99, "solve_tolf", 1e-3))
+    assert tol()[0] == 1e-3

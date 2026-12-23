@@ -24,7 +24,14 @@ FLAGS="-std=gnu++20 -O2 -fPIC -fopenmp -DOCTAVE_MEX_FILE -DPACKAGE_VERSION=\"7.2
 FFLAGS="-std=f2018 -O3 -fPIC -fexceptions -DOCTAVE_MEX_FILE -DMX_HAS_INTERLEAVED_COMPLEX=1 -DSIZEOF_PTHREAD_T=8"
 OBJ="$HERE/obj"
 mkdir -p "$OBJ/fortran"
-ls $L/kord/*.cc $L/sylv/*.cc $L/tl/*.cc $L/utils/*.cc $L/k_ord_dynare.cc $S/kronecker/sparse_hessian_times_B_kronecker_C.cc \
+# Dynare's thread pool keeps the jobs of a group in a map ordered by their addresses: the partial sums are then added in another order in
+# every run, even with one thread, and the last digits of the results change.  Here the jobs run in the order they were made.
+sed -e 's/std::map<job\*, status> job_group_status;/std::vector<std::pair<job*, status>> job_group_status;/' \
+    -e 's/job_group_status\.try_emplace(/job_group_status.emplace_back(/' "$L/utils/thread_pool.cc" > "$OBJ/thread_pool.cc"
+if [ "$(grep -c 'std::vector<std::pair<job\*, status>> job_group_status;\|job_group_status\.emplace_back(' "$OBJ/thread_pool.cc")" != 2 ]; then
+  echo "thread_pool.cc is not the one of Dynare 7.2: the job order was not changed" >&2; exit 1
+fi
+ls $L/kord/*.cc $L/sylv/*.cc $L/tl/*.cc $(ls $L/utils/*.cc | grep -v /thread_pool.cc) "$OBJ/thread_pool.cc" $L/k_ord_dynare.cc $S/kronecker/sparse_hessian_times_B_kronecker_C.cc \
    $W/approximation_welfare.cc $W/k_ord_objective.cc \
    "$HERE/korder_capi.cc" "$HERE/objective_precomputed.cc" "$HERE/mex_capi.cc" \
   | xargs -P "$(nproc)" -I{} sh -c "g++ $FLAGS -c {} -o $OBJ/\$(basename {} .cc).o"

@@ -15,6 +15,7 @@ from scipy import linalg
 from scipy.linalg import lapack
 
 from . import _ckernel
+from .dynare_bugs import dynare_bug
 
 QZ_CRITERIUM = 1.0 + 1e-6  # Dynare's default: eigenvalues below this count as stable
 
@@ -47,7 +48,10 @@ class SolverOptionError(ValueError):
 def aim_solver_set(model) -> bool:
     """``options_.aim_solver`` (``aim_solver``, ``dr=aim``) as the .mod file's statements (or the run's options_) set it."""
     from . import options as _opt
-    v = _opt.stoch_options(model).get("aim_solver")
+    return _aim_flag(_opt._kept(model, _opt.STOCH_KINDS)[1].get("aim_solver"))
+
+
+def _aim_flag(v):
     if isinstance(v, (list, tuple, np.ndarray)):
         v = np.ravel(v)[0] if np.size(v) else False
     return bool(v.strip().lower() in ("true", "1") if isinstance(v, str) else v)
@@ -126,8 +130,11 @@ class FirstOrderSolution:
 
     def irf(self, shock: np.ndarray, periods: int = 40) -> np.ndarray:
         """Deviations from steady state after a one-off shock vector at t=1; shape (periods, n)."""
-        out = np.empty((periods, self.G.shape[0]))
         y = self.H @ np.asarray(shock, float)
+        out = _ckernel.irf(self.G, y, periods)
+        if out is not None:
+            return out
+        out = np.empty((periods, self.G.shape[0]))
         for t in range(periods):
             out[t] = y
             y = self.G @ y
@@ -145,6 +152,20 @@ class FirstOrderSolution:
 
 def dr_ordering(lead_lag_incidence: np.ndarray):
     """Dynare's decision-rule ordering: static, purely backward, mixed, purely forward."""
+    lli = np.asarray(lead_lag_incidence)
+    key = (lli.shape, lli.dtype.str, lli.tobytes())
+    kept = _ORDERINGS.get(key)
+    if kept is None:
+        if len(_ORDERINGS) > 64:
+            _ORDERINGS.clear()
+        kept = _ORDERINGS[key] = _dr_ordering(lli)
+    return kept[0].copy(), kept[1].copy(), dict(kept[2])
+
+
+_ORDERINGS: dict = {}
+
+
+def _dr_ordering(lead_lag_incidence):
     lag = lead_lag_incidence[:, 0] > 0
     lead = lead_lag_incidence[:, 2] > 0
     idx = np.arange(len(lag))
@@ -161,7 +182,7 @@ SOLVER = os.environ.get("PYDYN_FIRST_ORDER", "reduced")
 
 
 def solve_linear_re(fm, f0, fp, fu, qz_criterium=QZ_CRITERIUM, lead_lag_incidence=None, method=None,
-                    qz_zero_threshold=None, reduction=None, extras=None):
+                    qz_zero_threshold=None, reduction=None, extras=None, jac=None):
     """Solve fp E y(+1) + f0 y + fm y(-1) + fu u = 0 for y = G y(-1) + H u.
 
     ``lead_lag_incidence`` (n x 3, non-zero where a variable appears with a lag / lead) lets the
@@ -174,7 +195,8 @@ def solve_linear_re(fm, f0, fp, fu, qz_criterium=QZ_CRITERIUM, lead_lag_incidenc
     conditions are not checked, as in Dynare. A failure of the iteration raises :class:`BlanchardKahnError` with
     ``info = (code, value)`` (Dynare's info 401-403, 411-413).  ``extras``, a dict, receives ``gx``: Dynare's ``dr.gx`` (the
     forward-looking block from the QZ or the reduction, rows of the mixed and purely forward variables; the mixed rows are
-    not those of ``ghx``, which come from the transition matrix ``hx``), when the reduced solver runs."""
+    not those of ``ghx``, which come from the transition matrix ``hx``), when the reduced solver runs.  ``jac``: the array
+    ``[fm f0 fp fu]`` when the four matrices are views of one (the compiled solver then takes one address)."""
     method = SOLVER if method is None else method
     if method == "reduced" and reduction is None and lead_lag_incidence is not None:
         from . import reflapack as _rl
@@ -195,6 +217,12 @@ def solve_linear_re(fm, f0, fp, fu, qz_criterium=QZ_CRITERIUM, lead_lag_incidenc
         return _solve_full(fm, f0, fp, fu, qz_criterium)
     if method != "reduced":
         raise ValueError(f"unknown first-order solver {method!r}")
+    if reduction is None:
+        lli = lead_lag_incidence
+        r = _solve_compiled(fm, f0, fp, fu, None if lli is None else lli[:, 0] > 0, None if lli is None else lli[:, 2] > 0,
+                            qz_criterium, qz_zero_threshold, extras, jac)
+        if r is not None:
+            return r
     if lead_lag_incidence is None:
         lag, lead = np.any(fm != 0, axis=0), np.any(fp != 0, axis=0)
     else:
@@ -208,13 +236,65 @@ def _np_solve(a, b):
     return np.linalg.solve(a, b) if r is None else r
 
 
+def _zero_eigenvalue_error(eig):
+    err = BlanchardKahnError("one of the generalised eigenvalues is close to 0/0 "
+                             "(the model has a singularity: Dynare's error 7)")
+    err.info = (7, float("nan"))
+    err.partial = {"eigval": eig}
+    return err
+
+
+def _bk_error(eig, sdim, nspred, nsfwrd, qz_criterium):
+    """Dynare's info vector (dyn_first_order_solver.m): code 3 (no stable solution) or 4 (indeterminacy), and a measure of the
+    distance to the Blanchard-Kahn conditions."""
+    nd = nspred + nsfwrd
+    nba = nd - sdim
+    kind = "indeterminacy" if sdim > nspred else "no stable solution"
+    err = BlanchardKahnError(
+        f"Blanchard-Kahn conditions not satisfied ({kind}): {nba} unstable roots for "
+        f"{nsfwrd} forward-looking variables")
+    with np.errstate(all="ignore"):
+        temp = np.sort(np.abs(eig))
+    temp = (temp[nd - nba:nd - nsfwrd] if nba > nsfwrd else temp[nd - nsfwrd:nd - nba]) - 1 - qz_criterium
+    err.info = (3 if nba > nsfwrd else 4, float(temp @ temp))
+    err.partial = {"eigval": eig, "sdim": sdim, "edim": len(eig) - sdim}
+    return err
+
+
+def _rank_error(eig, sdim, rc):
+    err = BlanchardKahnError("rank condition not satisfied")
+    err.info = (5, float(-np.log(rc)) if rc > 0 else np.inf)
+    err.partial = {"eigval": eig, "sdim": sdim, "edim": len(eig) - sdim}
+    return err
+
+
+def _solve_compiled(fm, f0, fp, fu, lag, lead, qz_criterium, qz_zero_threshold, extras, jac=None):
+    """:func:`_solve_reduced` (QZ) through ``_ckernels/perturbation.c``: the same bits and the same errors; None when the Python code
+    has to run.  ``lag``/``lead`` None: read off the non-zero columns of ``fm``/``fp``."""
+    zt = QZ_ZERO_THRESHOLD if qz_zero_threshold is None else float(qz_zero_threshold)
+    r = _ckernel.first_order(fm, f0, fp, fu, lag, lead, qz_criterium, zt, extras is not None, jac)
+    if r is None:
+        return None
+    status, G, H, eig, gx, (_, npred, nboth, nfwrd, sdim), rc = r
+    if status == 2:
+        raise _zero_eigenvalue_error(eig)
+    if status == 3:
+        raise _bk_error(eig, sdim, npred + nboth, nboth + nfwrd, qz_criterium)
+    if status == 5:
+        raise _rank_error(eig, sdim, rc)
+    if extras is not None:
+        extras["gx"] = gx
+    return G, H, eig
+
+
 def _solve_reduced(fm, f0, fp, fu, lag, lead, qz_criterium=QZ_CRITERIUM, qz_zero_threshold=None, reduction=None, extras=None):
     """Port of the QZ branch of Dynare's dyn_first_order_solver.m.
 
     Variables are put in decision-rule order (static, purely backward, mixed, purely forward).
     The static variables are eliminated with a QR factorisation of their columns of ``f0``; the
     generalised Schur decomposition is then taken of a pencil of size npred + 2*nboth + nfwrd
-    instead of 2n. With ``reduction`` the branch of ``dyn_first_order_solver.m`` that calls ``cycle_reduction`` /
+    instead of 2n. ``_ckernels/perturbation.c`` runs these steps in C (:func:`_solve_compiled`); this function is their definition and
+    the fallback. With ``reduction`` the branch of ``dyn_first_order_solver.m`` that calls ``cycle_reduction`` /
     ``logarithmic_reduction`` on the dynamic block replaces the QZ step (see :func:`solve_linear_re`)."""
     n = f0.shape[0]
     key = (lag.tobytes(), lead.tobytes())
@@ -229,6 +309,7 @@ def _solve_reduced(fm, f0, fp, fu, lag, lead, qz_criterium=QZ_CRITERIUM, qz_zero
             _STRUCT.clear()
         st = _STRUCT[key] = (ov, sv, ov[ns + npred:], np.ix_(ov, sv), ns, npred, nboth, nfwrd)
     ov, sv, jv, ov_sv, ns, npred, nboth, nfwrd = st
+    unsolved = False          # a logarithmic reduction that is not a solution, reproduced as Dynare returns it
     nspred, nsfwrd, ndyn = npred + nboth, nboth + nfwrd, n - ns
     nd = nspred + nsfwrd
     k = fu.shape[1]
@@ -250,7 +331,7 @@ def _solve_reduced(fm, f0, fp, fu, lag, lead, qz_criterium=QZ_CRITERIUM, qz_zero
 
     if reduction is not None:
         # A1 = [A(dyn, states) 0], B1 = B(dyn, dyn), C1 = [0 C(dyn, jumpers)]: all ndyn x ndyn, solve A1 + B1 X + C1 X^2 = 0
-        from .reduction import cycle_reduction, logarithmic_reduction, REDUCTION_MESSAGES
+        from .reduction import cycle_reduction, logarithmic_reduction, residual_ratio, REDUCTION_MESSAGES
         A1r = np.zeros((ndyn, ndyn))
         A1r[:, :nspred] = A[ns:]
         B1r = np.ascontiguousarray(B[ns:, ns:])
@@ -262,10 +343,19 @@ def _solve_reduced(fm, f0, fp, fu, lag, lead, qz_criterium=QZ_CRITERIUM, qz_zero
         else:
             X, rinfo = logarithmic_reduction(C1r, B1r, A1r, reduction["tol"], reduction["maxiter"], reduction.get("check", False),
                                              reduction.get("stats"))
+            if not rinfo:
+                # Dynare's mex call leaves the residual unchecked; the limit allows for a loose tolerance of the user
+                ratio = residual_ratio(A1r, B1r, C1r, X)
+                if ratio > max(1e-6, 10 * reduction["tol"]):
+                    unsolved = True
+                    if not dynare_bug("logarithmic-reduction-unchecked", reduction.get("replicate", False)):
+                        rinfo = (413, float(np.log(ratio)))
         if rinfo:
             err = BlanchardKahnError(REDUCTION_MESSAGES[rinfo[0]])
             err.info = rinfo
             err.partial = {}
+            if unsolved:
+                err.advice = " Use the default solver (dr=default)."
             raise err
         X = X[:, :nspred]
         hx, gx = X[:nspred], X[npred:]
@@ -286,40 +376,21 @@ def _solve_reduced(fm, f0, fp, fu, lag, lead, qz_criterium=QZ_CRITERIUM, qz_zero
             eig = alpha / beta
         zt = QZ_ZERO_THRESHOLD if qz_zero_threshold is None else float(qz_zero_threshold)   # options_.qz_zero_threshold
         if ((np.abs(alpha) <= zt) & (np.abs(beta) <= zt)).any():
-            err = BlanchardKahnError("one of the generalised eigenvalues is close to 0/0 "
-                                     "(the model has a singularity: Dynare's error 7)")
-            err.info = (7, float("nan"))
-            err.partial = {"eigval": eig}
-            raise err
+            raise _zero_eigenvalue_error(eig)
     else:
         S = T = w = np.zeros((0, 0))
         eig, sdim = np.zeros(0), 0
     if reduction is not None:
         pass
     elif sdim != nspred:
-        kind = "indeterminacy" if sdim > nspred else "no stable solution"
-        err = BlanchardKahnError(
-            f"Blanchard-Kahn conditions not satisfied ({kind}): {nd - sdim} unstable roots for "
-            f"{nsfwrd} forward-looking variables")
-        # Dynare's info vector (dyn_first_order_solver.m): code 3 (no stable solution) or 4
-        # (indeterminacy), and a measure of the distance to the Blanchard-Kahn conditions
-        nba = nd - sdim
-        with np.errstate(all="ignore"):
-            temp = np.sort(np.abs(eig))
-        temp = (temp[nd - nba:nd - nsfwrd] if nba > nsfwrd else temp[nd - nsfwrd:nd - nba]) - 1 - qz_criterium
-        err.info = (3 if nba > nsfwrd else 4, float(temp @ temp))
-        err.partial = {"eigval": eig, "sdim": sdim, "edim": len(eig) - sdim}
-        raise err
+        raise _bk_error(eig, sdim, nspred, nsfwrd, qz_criterium)
     if reduction is None:
         w11, w12, w22 = w[:nspred, :nspred], w[:nspred, nspred:], w[nspred:, nspred:]
         if nsfwrd:
             lu, piv, info = lapack.dgetrf(w22.T)
             rc = lapack.dgecon(lu, np.abs(w22).sum(axis=1).max())[0] if info == 0 else 0.0
             if rc < 1e-9:
-                err = BlanchardKahnError("rank condition not satisfied")
-                err.info = (5, float(-np.log(rc)) if rc > 0 else np.inf)
-                err.partial = {"eigval": eig, "sdim": sdim, "edim": len(eig) - sdim}
-                raise err
+                raise _rank_error(eig, sdim, rc)
             gx = -lapack.dgetrs(lu, piv, w12.T)[0]                     # jumpers on states
         else:
             gx = np.zeros((0, nspred))
@@ -342,7 +413,11 @@ def _solve_reduced(fm, f0, fp, fu, lag, lead, qz_criterium=QZ_CRITERIUM, qz_zero
     A_[:, ns:ns + nspred] += Cgx
     G, H = np.zeros((n, n)), np.empty((n, k))
     G[ov_sv] = ghx
-    H[ov] = -_np_solve(A_, FU) if k else np.zeros((n, 0))
+    if unsolved and k:         # A_ can be singular here: Octave's A\B then returns the least-squares solution
+        from . import reflapack as rl
+        H[ov] = rl.mldivide(-A_, FU) if rl.available() else np.linalg.lstsq(-A_, FU, rcond=None)[0]
+    else:
+        H[ov] = -_np_solve(A_, FU) if k else np.zeros((n, 0))
     return G, H, eig
 
 
@@ -625,11 +700,15 @@ def first_order(model, ys=None, params=None, qz_criterium=None, loglinear=None, 
     if reduction is _UNSET:
         reduction = getattr(model, "_reduction_default", None)
 
-    so = _opt.stoch_options(model)               # one accumulation for the lookups below (nothing changes the options between them)
+    if reduction is not None:
+        reduction = dict(reduction)
+        reduction.setdefault("replicate", getattr(model, "_replicate_dynare_bugs", False))
+
+    so = _opt._kept(model, _opt.STOCH_KINDS)[1]  # (read only)  one accumulation for the lookups below (nothing changes the options between them)
     if loglinear is None:
         loglinear = bool(so.get("loglinear", False))
     if aim is None:
-        aim = aim_solver_set(model)
+        aim = _aim_flag(so.get("aim_solver"))
     for key in ("partial_information", "dr", "dr_cycle_reduction_tol", "sylvester"):
         if key in so and reduction is None and not aim:
             _opt.warn_once(model, f"the .mod file sets {key}: pydyn always uses its QZ-based solver")
@@ -673,22 +752,23 @@ def first_order(model, ys=None, params=None, qz_criterium=None, loglinear=None, 
     if _bc.uses_bytecode(model):         # stochastic_solvers.m, order 1, options_.bytecode: the bytecode MEX file's Jacobian
         J = _bc.dynamic_jacobian(model, ys, params, model.exo_steady())
     else:
-        J = model.dynamic_jac(np.tile(ys, 3), model.exo_steady(), params, ys)
+        y_ = np.asarray(ys)
+        J = model.dynamic_jac(np.concatenate((y_, y_, y_)), model.exo_steady(), params, ys)
     fm, f0, fp, fu = J[:, :n], J[:, n:2 * n], J[:, 2 * n:3 * n], J[:, 3 * n:]
     order_var, state_var, _ = dr_ordering(model.lead_lag_incidence)
+    qz_criterium, qz_zero = _opt.qz_criterium(model, qz_criterium, opts=so), _opt.qz_zero_threshold(model, opts=so)
     extras = {}
     try:
         if aim:
-            G, H, eig = aim_solve(model, J, _opt.qz_criterium(model, qz_criterium))
+            G, H, eig = aim_solve(model, J, qz_criterium)
         else:
-            G, H, eig = solve_linear_re(fm, f0, fp, fu, qz_criterium=_opt.qz_criterium(model, qz_criterium),
-                                        qz_zero_threshold=_opt.qz_zero_threshold(model),
-                                        lead_lag_incidence=model.lead_lag_incidence, reduction=reduction, extras=extras)
+            G, H, eig = solve_linear_re(fm, f0, fp, fu, qz_criterium=qz_criterium, qz_zero_threshold=qz_zero,
+                                        lead_lag_incidence=model.lead_lag_incidence, reduction=reduction, extras=extras, jac=J)
     except np.linalg.LinAlgError:
         if reduction is None:
             raise
         raise SolverOptionError(f"the {reduction['kind']} reduction returned a solution at which the remaining equations are singular "
-                                "(Dynare goes on with meaningless decision rules here): use the default solver (dr=default)") from None
+                                "(Dynare goes on here, with a warning of its linear solver): use the default solver (dr=default)") from None
     except BlanchardKahnError as exc:
         if (getattr(exc, "info", None) or (0,))[0] == 8:              # info(2:end) = find(isnan(M_.params))
             exc.info = (8, *((np.flatnonzero(np.isnan(np.asarray(params, float))) + 1).tolist() or [float("nan")]))

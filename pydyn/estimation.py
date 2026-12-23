@@ -85,6 +85,7 @@ import re
 from collections import OrderedDict
 import warnings
 from dataclasses import dataclass, field
+from operator import is_ as _is
 from pathlib import Path
 
 import numpy as np
@@ -432,6 +433,7 @@ class _MFile:
             raise EstimationError(f"data file: inconsistent matrix dimensions ({exc})") from None
 
 
+_SCRIPT_CACHE: dict = {}         # the last self-contained data script the interpreter ran
 _M_DATA_CACHE = OrderedDict()      # parsed .m data files: the posterior smoother reloads the data for every draw
 
 
@@ -513,6 +515,24 @@ def _run_data_script(path, text):
     return out
 
 
+_PURE_FUNCS = frozenset("reshape zeros ones nan NaN NA inf Inf log exp size length numel end transpose".split())
+
+
+def _self_contained_names(text):
+    """The identifiers of a data script whose result depends on its text only: every name in it is assigned by one of its own statements or
+    is one of a few pure functions.  None for any other script (or one with a quote before a comment sign, not analysed)."""
+    lines = []
+    for ln in text.splitlines():
+        k = min((i for i in (ln.find("%"), ln.find("#")) if i >= 0), default=len(ln))
+        if k < len(ln) and ("'" in ln[:k] or '"' in ln[:k]):
+            return None
+        lines.append(ln[:k])
+    code = "\n".join(lines)
+    names = set(re.findall(r"(?<![\w.])[A-Za-z_]\w*", code))
+    own = set(re.findall(r"(?:^|[;\n])[ \t]*([A-Za-z_]\w*)[ \t]*=(?!=)", code))
+    return names if names <= (own | _PURE_FUNCS) else None
+
+
 def read_m_data(path) -> dict:
     """Read a MATLAB ``.m`` data file of the kind used with Dynare's ``datafile`` option: a script
     that defines one vector per observed variable, possibly through simple expressions.
@@ -521,20 +541,33 @@ def read_m_data(path) -> dict:
     text = Path(path).read_text()
     key = (text, _rl.exact())                   # the elementary functions of the file depend on the arithmetic mode
     hit = _M_DATA_CACHE.get(key)
-    if hit is None:
-        cacheable = True
+    if hit is None or isinstance(hit, EstimationError):       # (an exception: the simple reader cannot read this text)
+        cacheable, names = True, None
         try:
+            if hit is not None:
+                _M_DATA_CACHE.move_to_end(key)
+                raise hit.with_traceback(None)
             values = _MFile(split_m_metadata(text)[0]).run()
         except EstimationError as first:
+            if hit is None:
+                _M_DATA_CACHE[key] = EstimationError(str(first))
+                if len(_M_DATA_CACHE) > 4:
+                    _M_DATA_CACHE.popitem(last=False)
             # beyond matrix literals and simple expressions (a call of another script, nan(...), indexed assignment, reshape ...):
             # the interpreter, with no model, so that nothing but plain MATLAB runs (scripts of the data file's own folder only)
-            cacheable = False                     # the result depends on other files too
+            # the result depends on other files too, unless every name is the script's own or a pure function that no file of the folder replaces
+            names = _self_contained_names(split_m_metadata(text)[0])
+            cacheable = names is not None and not any((Path(path).parent / f"{n}.m").exists() for n in names)
+            if cacheable and (_SCRIPT_CACHE.get("key") == key):
+                return {k: v.copy() for k, v in _SCRIPT_CACHE["hit"].items()}
             try:
                 values = _run_data_script(Path(path), text)
             except EstimationError as exc:
                 raise EstimationError(f"{first} (and the interpreter cannot run the file: {exc})") from None
         hit = {k: np.asarray(v, float).ravel(order="F") for k, v in values.items() if v.ndim == 2 and min(v.shape) == 1}
-        if cacheable:
+        if cacheable and names is not None:
+            _SCRIPT_CACHE.update(key=key, hit=hit)
+        elif cacheable:
             _M_DATA_CACHE[key] = hit
             if len(_M_DATA_CACHE) > 4:
                 _M_DATA_CACHE.popitem(last=False)
@@ -1554,6 +1587,8 @@ def steady_state_introduced_nan(model, p_in, p_out) -> bool:
     p1 = np.array(p_out, float).ravel()
     if p.shape != p1.shape:
         return True
+    if p.tobytes() == p1.tobytes() or np.isfinite(p1).all() and np.isfinite(p).all():      # no change, or no NaN
+        return False
     ip = getattr(model, "_ip", {}) or {}
     if "dsge_prior_weight" in ip:
         k = ip["dsge_prior_weight"]
@@ -2024,7 +2059,7 @@ class Estimation:
         p_in = self.model_params(theta)
         plan = self._reuse_plan()
         if plan is not None:
-            ctx = self._ss_context()
+            ctx = self._ss_context_key()
             k1 = (ctx, p_in.tobytes())
             hit = self._solve_cache.get(k1)
             if hit is not None:                          # only shock / measurement-error parameters moved
@@ -2076,7 +2111,7 @@ class Estimation:
                 for v_ in low:
                     s2 += v_ * v_
             raise SteadyStateError("loglinear: the steady state of some variables is not strictly positive (info 26)", 26, s2)
-        J = m.dynamic_jac(np.tile(ys, 3), m.exo_steady(), params, ys)
+        J = m.dynamic_jac(np.concatenate((ys, ys, ys)), m.exo_steady(), params, ys)
         if not np.isfinite(J).all():
             J = self._dynare_jacobian_checks(ys, params)
         red = getattr(m, "_reduction_default", None)
@@ -2095,14 +2130,17 @@ class Estimation:
             else:
                 G, H, _ = solve_linear_re(J[:, :n], J[:, n:2 * n], J[:, 2 * n:3 * n], J[:, 3 * n:],
                                           qz_criterium=self.options["qz_criterium"],
-                                          qz_zero_threshold=self.options["qz_zero_threshold"])
+                                          qz_zero_threshold=self.options["qz_zero_threshold"], jac=J)
         except SolverOptionError:                          # an error() of Dynare's solver (AIM's): the estimation stops
             raise
         except (np.linalg.LinAlgError, ValueError) as exc:
             raise BlanchardKahnError(f"first-order solution failed: {exc}") from None
-        mask = np.ones(n, bool)
-        mask[self._state_var] = False
-        G[:, mask] = 0.0
+        kept = self.__dict__.get("_not_states")              # the columns of G that are no states
+        if kept is None or kept[0] is not self._state_var:
+            mask = np.ones(n, bool)
+            mask[self._state_var] = False
+            kept = self._not_states = (self._state_var, np.flatnonzero(mask))
+        G[:, kept[1]] = 0.0
         if self.options["loglinear"]:
             # stochastic_solvers.m: ghx = (1./ys(i)) .* ghx .* ys(j)', ghu = (1./ys(i)) .* ghu (in this order; the lagged/led
             # exogenous auxiliaries keep their level, scale 1)
@@ -2209,6 +2247,17 @@ class Estimation:
                               float(np.asarray(v, float).ravel()[0]) if np.size(v) == 1 else repr(v))
                              for k, v in m.initval.items())),
                 m.exo_steady().tobytes(), getattr(m, "_dynare_solve_algo", None))
+
+    def _ss_context_key(self):
+        """:meth:`_ss_context` as a string (its hash is kept with it), worked out again when an initval value changes."""
+        iv = self.model.initval
+        marks = [self.model.exo_names, *iv, *iv.values()]
+        kept = self.__dict__.get("_ss_context_kept")
+        if kept is None or len(kept[0]) != len(marks) or not all(map(_is, kept[0], marks)):
+            kept = (marks, repr(self._ss_context()[:2]))
+            if all(type(v) in _SCALAR_TYPES for v in iv.values()):
+                self._ss_context_kept = kept
+        return kept[1], getattr(self.model, "_dynare_solve_algo", None)
 
     def _reuse_plan(self):
         """None when nothing may be reused; else ``(deps, written)``: the indices of the parameters the steady state
@@ -2366,7 +2415,10 @@ class Estimation:
                 code, pen = self._bk_penalty(theta)
             raise _Rejected(f"solution: {exc}", code, pen, info=tuple(info) if info is not None else (code, pen)) from None
         r = self._restrict
-        T, R, z = G[np.ix_(r, r)], Hs[r, :], self._mf
+        kept = self.__dict__.get("_restrict_ix")
+        if kept is None or kept[0] is not r:
+            kept = self._restrict_ix = (r, np.ix_(r, r))
+        T, R, z = G[kept[1]], Hs[r, :], self._mf
         if not (np.isfinite(T).all() and np.isfinite(R).all()):
             raise _Rejected("the decision rule contains NaN or Inf", 6)
         const = ys[self._obs_decl]
@@ -2400,20 +2452,22 @@ class Estimation:
         double_h = None
 
         pp_ = len(z)
-        correlated = bool(np.any(np.abs(Hm - np.diag(np.diag(Hm))) >= 1e-14))
+        def is_correlated():
+            """Correlated measurement errors: only the univariate filters ask."""
+            return bool(np.any(np.abs(Hm - np.diag(np.diag(Hm))) >= 1e-14))
 
         def Zmat():
             """Selection matrix and measurement-error variances of the univariate filters.  With correlated measurement
             errors Dynare augments the state vector by the errors (Durbin-Koopman 2012, section 6.4.3): see ``aug_sys``."""
             Zm = np.zeros((pp_, mm))
             Zm[np.arange(pp_), z] = 1.0
-            if correlated:
+            if is_correlated():
                 return np.hstack([Zm, np.eye(pp_)]), np.zeros(pp_)
             return Zm, np.diag(Hm).copy()
 
         def aug_sys(T_, QQ_):
             """T and QQ = R Q R' of the augmented system (identity when the measurement errors are uncorrelated)."""
-            if not correlated:
+            if not is_correlated():
                 return T_, QQ_
             Ta = np.zeros((mm + pp_, mm + pp_))
             Ta[:mm, :mm] = T_
@@ -2428,7 +2482,7 @@ class Estimation:
             return Ta, Qa
 
         def aug_P(P_, H_block):
-            if not correlated:
+            if not is_correlated():
                 return P_
             Pa = np.zeros((mm + pp_, mm + pp_))
             Pa[:mm, :mm] = P_
@@ -2436,7 +2490,7 @@ class Estimation:
             return Pa
 
         def aug_a(a_):
-            return np.concatenate([a_, np.zeros(pp_)]) if correlated else a_
+            return np.concatenate([a_, np.zeros(pp_)]) if is_correlated() else a_
 
         if o["lik_init"] == 1:
             algo = 2 if algo == 2 else 1
@@ -2506,7 +2560,7 @@ class Estimation:
                 dLIK, dlik, a, P = kalman.univariate_kalman_filter_d(
                     Y, aug_a(a), aug_P(Pinf, np.zeros((pp_, pp_))), aug_P(Pstar, Hm),
                     Tu, QQu, Hd, Zm, lik_matrix=per_observation, **dkw)
-                if singular and correlated and dp_left(dlik):
+                if singular and is_correlated() and dp_left(dlik):
                     # the multivariate filter follows, on a state vector that holds the measurement errors already (their
                     # covariance is in P): Dynare passes H again.  Without the errors the filter starts from the same
                     # distribution and H enters once
@@ -2559,7 +2613,7 @@ class Estimation:
         if algo in (2, 4):
             Zm, Hd = Zmat()
             Tu, QQu = aug_sys(T, QQ)
-            if correlated and P.shape[0] == mm:      # augment the state of the stationary (or large-variance) start
+            if P.shape[0] == mm and is_correlated():      # augment the state of the stationary (or large-variance) start
                 P, a = aug_P(P, Hm), aug_a(a)
             LIK, lik = kalman.univariate_kalman_filter(Y[:, dp:], a, P, Tu, QQu, Hd, Zm, diffuse_periods=dp,
                                                        data_index=di, no_more_missing=nmm, return_lik=True,
@@ -2717,7 +2771,11 @@ class Estimation:
         Ttild = _rl.mldivide(U, _rl.mldivide(L, T[z, :]))
         S = np.zeros((T.shape[0], 1))
         llik = np.zeros(Y.shape[1])
-        for t in range(Y.shape[1]):
+        from . import _ckernel
+        fast = _ckernel.lib() is not None and rr == n and Y.shape[1] > 0
+        if fast:                                     # the loop below, compiled
+            llik = _ckernel.conditional_lik(Ytild, Ttild, T, R, np.ascontiguousarray(iQc.T), const, pre, octave=True)
+        for t in (() if fast else range(Y.shape[1])):
             eps = Ytild[:, t:t + 1] - mt(Ttild, S)
             S = mt(T, S) + mt(R, eps)
             if t >= pre:

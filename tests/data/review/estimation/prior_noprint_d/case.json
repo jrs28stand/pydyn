@@ -1,0 +1,5 @@
+{
+ "why": "P29: by default prior irfs leaves noprint alone (corrected without a warning)",
+ "mode": "default",
+ "expect": {"oo_.noprint_after": 0}
+}

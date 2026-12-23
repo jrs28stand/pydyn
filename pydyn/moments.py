@@ -50,6 +50,7 @@ import numpy as np
 from scipy import linalg, sparse
 from scipy.sparse.linalg import spsolve
 
+from . import _ckernel
 from .dynare_bugs import dynare_bug
 from .perturbation import QZ_CRITERIUM, dr_ordering
 
@@ -71,6 +72,11 @@ def lyapunov_symm(a, b, qz_criterium=QZ_CRITERIUM, complex_threshold=1e-15):
     thr = 2.0 - qz_criterium
     if not np.isfinite(a).all():                       # Octave's schur of a matrix with NaN gives NaN
         return np.full(a.shape, np.nan), np.zeros((a.shape[0], 0))
+    if a.dtype == np.float64:                          # the steps below in C, bit for bit (_ckernels/perturbation.c)
+        res = _ckernel.schur_sorted(a, thr)
+        x = None if res is None else _ckernel.lyapunov_np(res[1], res[0], res[2], b, complex_threshold)
+        if x is not None:
+            return x, res[1][:, :res[2]]
     T, U, k = linalg.schur(a, output="real", sort=lambda re, im: abs(complex(re, im)) > thr)
     n = n0 - k
     u = U[:, :k]
@@ -200,23 +206,40 @@ def _intersect_stable(a, b):
 
 
 # ------------------------------------------------------------------------------------ filters
-def hp_filter(y, lamb=1600.0):
-    """``sample_hp_filter.m``: returns ``(trend, cycle)`` for a (T, n) array."""
-    y = np.asarray(y, float)
-    y2 = y.reshape(len(y), -1)
-    T = y2.shape[0]
-    s = float(lamb)
-    D = sparse.diags([np.full(T - 2, s), np.full(T - 1, -4.0 * s), np.full(T, 1.0 + 6.0 * s),
-                      np.full(T - 1, -4.0 * s), np.full(T - 2, s)], [-2, -1, 0, 1, 2], format="lil")
+def hp_matrix(T, s):
+    """The pentadiagonal matrix of ``sample_hp_filter.m`` (CSC): the diagonals with the boundary rows of that file."""
+    def diags(fmt):
+        return sparse.diags([d2, d1, d0, d1, d2], [-2, -1, 0, 1, 2], format=fmt)
+    d2, d1, d0 = np.full(max(T - 2, 0), s), np.full(max(T - 1, 0), -4.0 * s), np.full(T, 1.0 + 6.0 * s)
+    if T >= 4:
+        d0[0] = d0[T - 1] = 1.0 + s
+        d0[1] = d0[T - 2] = 1.0 + 5.0 * s
+        d1[0] = d1[T - 2] = -2.0 * s
+        if s != 0 and np.isfinite(s) and d0.all():               # (a zero entry would not be stored)
+            return diags("csc")
+        return diags("lil").tocsc()
+    D = diags("lil")
     D[0, 0] = 1.0 + s
     D[T - 1, T - 1] = 1.0 + s
     D[0, 1] = D[1, 0] = -2.0 * s
     D[T - 2, T - 1] = D[T - 1, T - 2] = -2.0 * s
     D[1, 1] = 1.0 + 5.0 * s
     D[T - 2, T - 2] = 1.0 + 5.0 * s
-    D = D.tocsc()
+    return D.tocsc()
+
+
+def hp_filter(y, lamb=1600.0):
+    """``sample_hp_filter.m``: returns ``(trend, cycle)`` for a (T, n) array."""
+    y = np.asarray(y, float)
+    y2 = y.reshape(len(y), -1)
+    T = y2.shape[0]
+    s = float(lamb)
+    D = hp_matrix(T, s)
     trend = np.column_stack([spsolve(D, y2[:, j]) for j in range(y2.shape[1])])
     return trend.reshape(y.shape), (y2 - trend).reshape(y.shape)
+
+
+_HP1_GAINS = {}          # lambda -> (gains by period, [the covariance after the last of them])
 
 
 def one_sided_hp_filter(y, lamb=1600.0):
@@ -229,15 +252,25 @@ def one_sided_hp_filter(y, lamb=1600.0):
     Q = np.array([[1.0 / lamb, 0.0], [0.0, 0.0]])
     R = 1.0
     trend = np.full((T, n), np.nan)
+    gains = _HP1_GAINS.get(float(lamb))                 # the gains depend on lambda only: the same for every series
+    if gains is None:
+        if len(_HP1_GAINS) >= 4:
+            _HP1_GAINS.clear()
+        gains = _HP1_GAINS[float(lamb)] = ([], [1e5 * np.eye(2)])
+    Ks, last = gains
+    P = last[0]
+    for j in range(len(Ks), T):
+        S = H @ P @ H + R
+        K = (F @ P @ H) / S
+        Tm = F - np.outer(K, H)
+        P = Tm @ P @ Tm.T + Q + R * np.outer(K, K)
+        Ks.append(K)
+    last[0] = P
     for k in range(n):
         x = np.array([2 * y2[0, k] - y2[1, k], 3 * y2[0, k] - 2 * y2[1, k]])
-        P = 1e5 * np.eye(2)
+        yk = y2[:, k].tolist()
         for j in range(T):
-            S = H @ P @ H + R
-            K = (F @ P @ H) / S
-            x = F @ x + K * (y2[j, k] - H @ x)
-            Tm = F - np.outer(K, H)
-            P = Tm @ P @ Tm.T + Q + R * np.outer(K, K)
+            x = F @ x + Ks[j] * (yk[j] - H @ x)
             trend[j, k] = x[1]
     return trend.reshape(y.shape), (y2 - trend).reshape(y.shape)
 
@@ -485,8 +518,8 @@ def conditional_variance_decomposition(m, dr, steps, var_list=None, *, Sigma_e=N
     steps = [int(s) for s in np.atleast_1d(steps)]
     if any(s <= 0 for s in steps):
         raise ValueError("Conditional variance decomposition: All periods must be strictly positive")
-    if any(b <= a for a, b in zip(steps[:-1], steps[1:])):
-        raise ValueError("conditional variance decomposition: periods must be strictly increasing")
+    in_turn = any(b <= a for a, b in zip(steps[:-1], steps[1:])) and dynare_bug(
+        "cvd-unsorted-periods", getattr(m, "_replicate_dynare_bugs", False), m)
     n, nexo = R.n, R.nexo
     trans = np.zeros((n, n))
     trans[:, R.index_states] = R.ghx
@@ -500,11 +533,16 @@ def conditional_variance_decomposition(m, dr, steps, var_list=None, *, Sigma_e=N
         BB = np.outer(B[:, i], B[:, i])
         V = np.zeros((n, n))
         j = 0
-        for h in range(1, steps[-1] + 1):
+        for h in range(1, max(steps) + 1):
             V = trans @ V @ trans.T + BB
-            if h == steps[j]:
-                cv[R.order_var, j, i] = np.diag(V)
-                j += 1
+            if in_turn:                      # Dynare waits for Steps(m): a period already passed is never filled, nor any after it
+                if j < len(steps) and h == steps[j]:
+                    cv[R.order_var, j, i] = np.diag(V)
+                    j += 1
+            else:
+                for k, s in enumerate(steps):
+                    if s == h:
+                        cv[R.order_var, k, i] = np.diag(V)
     cv = cv[ivar]
     tot = cv.sum(axis=2)
     with np.errstate(all="ignore"):

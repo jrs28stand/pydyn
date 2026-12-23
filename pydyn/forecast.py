@@ -341,16 +341,19 @@ def _forecast_core(model, dr, G, H, y0, horizon, ivar, Sigma_e, Hme, varobs, con
     # simulation: shocks of zero variance are not drawn
     nzero = np.nonzero(np.diag(Sigma_e) != 0)[0]
     chol_S = _chol_upper(Sigma_e[np.ix_(nzero, nzero)]) if nzero.size else np.zeros((0, 0))
-    sims = np.empty((replic, n, 1 + horizon_sim))
+    sims = None if use_xd else np.empty((replic, n, 1 + horizon_sim))
     probs = [(1 - conf_sig) / 2, 1 - (1 - conf_sig) / 2]
+    all_shocks = np.empty((replic if use_xd else 0, horizon_sim, nx))
     for it in range(replic):
         shocks = np.zeros((horizon_sim, nx))
         if nzero.size:
             shocks[:, nzero] = _randn(rng, (nzero.size, horizon_sim)).T @ chol_S
         if use_xd:
-            sims[it] = xd.simulate(model, exo_det_dr, shocks, ex_det, y0=y0, order=order).T
+            all_shocks[it] = shocks
         else:
             sims[it] = np.vstack([y0, _simulate(dr, shocks, order=order, pruning=pruning, y0=y0)]).T
+    if use_xd:
+        sims = np.moveaxis(xd.simulate_paths(model, exo_det_dr, all_shocks, ex_det, y0=y0, order=order), 1, 2)
     q = octave_quantile(np.moveaxis(sims[:, ivar, :], 0, -1), probs)       # (n_var, 1+h, 2)
     ci_me = None
     if me_ok:

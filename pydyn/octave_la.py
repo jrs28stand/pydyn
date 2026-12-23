@@ -26,6 +26,8 @@ import math
 
 import numpy as np
 
+from . import _ckernel
+
 KMAX = 32                                  # the compiled version works on arrays of this order
 
 __all__ = ["KMAX", "classify", "rcond", "inv", "det", "inv_det_rcond"]
@@ -503,7 +505,19 @@ def inv_det_rcond(F, want_inv=True, shared_type=False):
     and factorise it independently (rcond and det with the lower Cholesky factor, inv with the upper one), as Octave does for
     three temporaries.  ``shared_type=True`` is the case of ``rcond (F)``, ``det (F)``, ``inv (F)`` of one variable F: Octave
     keeps the matrix type found (and downgraded) by ``rcond`` with the variable, so when the lower Cholesky factorisation of
-    ``rcond`` fails the later ``inv`` goes to the LU route without trying the upper one."""
+    ``rcond`` fails the later ``inv`` goes to the LU route without trying the upper one.
+
+    Computed by the compiled kernel (``_ckernels/octave_la.c``, the same bits) when it is loaded and the order is at most ``KMAX``."""
+    F = np.array(F, dtype=float)
+    if 0 < F.shape[0] <= KMAX and F.ndim == 2 and F.shape[0] == F.shape[1]:
+        res = _ckernel.ola_inv_det_rcond(F if F.flags.c_contiguous else np.ascontiguousarray(F), want_inv, shared_type)
+        if res is not None:
+            return res
+    return _inv_det_rcond_py(F, want_inv, shared_type)
+
+
+def _inv_det_rcond_py(F, want_inv=True, shared_type=False):
+    """:func:`inv_det_rcond` in Python: the definition of the compiled version, and its fallback."""
     F = np.array(F, dtype=float, order="F")
     n = F.shape[0]
     typ = classify(F)

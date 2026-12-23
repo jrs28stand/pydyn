@@ -1,3 +1,3 @@
 {
- "why": "S-B2: replicate mode, homotopy_mode stays for the next steady"
+ "why": "S-B2: in Dynare homotopy_mode stays for the next steady, which walks again"
 }

@@ -491,6 +491,38 @@ ignored. pydyn looks at the matrix; `replicate_dynare_bugs=True` goes by the fla
 `hp_filter` or `bandpass_filter` was given to an earlier `stoch_simul` (for a nonlinear model at order 2 it stops: "Theoretical filtered moments not implemented above 1st
 order"). pydyn uses the unfiltered variances; `replicate_dynare_bugs=True` reproduces Dynare.
 
+<a id="dynare-bug-logarithmic-reduction-unchecked"></a>
+#### `dr=logarithmic_reduction` without a solution (`logarithmic-reduction-unchecked`)
+
+`dyn_first_order_solver.m` calls the `logarithmic_reduction` MEX file without its residual check. Where the iteration stops at a matrix that does not solve the matrix
+equation (a singular matrix of current coefficients is enough, although the model has a solution), Dynare returns wrong decision rules without an error. pydyn checks the
+residual and stops (info 413); use the default solver. `replicate_dynare_bugs=True` returns what Dynare returns.
+
+<a id="dynare-bug-observation-trends-not-reset"></a>
+#### Two `observation_trends` blocks (`observation-trends-not-reset`)
+
+The driver line for a block empties `options_.trend_coeff`, not `options_.trend_coeffs` (a typo in `ComputingTasks.cc`), so a second block adds to the first: a variable
+that only the earlier block lists keeps its trend. In pydyn the last block counts; `replicate_dynare_bugs=True` adds the blocks up as Dynare does.
+
+<a id="dynare-bug-raftery-lewis-last-file"></a>
+#### Raftery-Lewis diagnostic of a chain in several files (`raftery-lewis-last-file`)
+
+`mcmc_diagnostics.m` passes to `raftery_lewis` the draws it loaded last: with a chain in several files (`options_.MaxNumberOfBytes`), those of the last file only. pydyn
+uses the whole chain; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-cvd-unsorted-periods"></a>
+#### Conditional variance decomposition with unsorted periods (`cvd-unsorted-periods`)
+
+`conditional_variance_decomposition.m` waits for the periods in the order given, so from the first one that is not larger than the one before it nothing is filled:
+`[8,1,4]` gives period 8 and NaN for 1 and 4, `[4,4,8]` gives 4 once. With a measurement error the unfilled entries are 0 for the shocks and 1 for the error. The
+posterior and prior moments use the same function. pydyn computes every period, in the order asked; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-homotopy-mode-persists"></a>
+#### A plain `steady` after `steady(homotopy_mode=...)` (`homotopy-mode-persists`)
+
+`steady` never resets `options_.homotopy_mode`, so every later `steady;` walks the homotopy again and overwrites a parameter or exogenous value set in between with the
+final value of `homotopy_setup`. In pydyn a plain `steady;` uses the present values; `replicate_dynare_bugs=True` repeats the homotopy as Dynare does.
+
 <a id="dynare-bug-check-after-order3"></a>
 #### `check` after an order-3 `stoch_simul` (`check-after-order3`) - noted, not corrected
 

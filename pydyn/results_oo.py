@@ -90,7 +90,7 @@ class CommandsMixin:
         q = self.opt("qz_zero_threshold", None)
         msg = get_error_message(info, {"linear": float(self.opt_flag("linear")), "qz_zero_threshold": 1e-6 if q is None else q},
                                 list(self.model.param_names))
-        return R.ResultsError(f"{command}: {msg}", matlab_message=msg)
+        return R.ResultsError(f"{command}: {msg}{getattr(exc, 'advice', '')}", matlab_message=msg)
 
     def _refresh_options(self, st):
         """Write the statement's options into options_ and let the model's option dicts follow."""
@@ -107,14 +107,14 @@ class CommandsMixin:
         self._refresh_options(st)
         self.pull()
         mode = int(self._opt_scalar("homotopy_mode") or 0)
-        if mode and not st.get("options", {}).get("homotopy_mode"):
-            # options_.homotopy_mode stays for the later steady commands of the file, which walk again in Dynare
-            from .dynare_bugs import warn_outer
-            again = bool(getattr(m, "_replicate_dynare_bugs", False))
-            warn_outer("steady: an earlier steady(homotopy_mode=...) left options_.homotopy_mode set. Dynare runs that homotopy again "
-                       "here, which moves its parameters and exogenous variables back to their final values; pydyn does so only with "
-                       "replicate_dynare_bugs=True (options_.homotopy_mode = 0; before steady; avoids the question).", UserWarning)
-            mode = mode if again else 0
+        if st.get("options", {}).get("homotopy_mode"):
+            self._homotopy_left = mode
+        elif mode and mode == getattr(self, "_homotopy_left", None):
+            # options_.homotopy_mode stays for the later steady commands of the file, which walk again in Dynare.  (A value that
+            # the file itself assigns to options_.homotopy_mode, other than the one left there, is a request: it is honoured)
+            from .dynare_bugs import dynare_bug
+            if not dynare_bug("homotopy-mode-persists", getattr(m, "_replicate_dynare_bugs", False), m):
+                mode = 0
         if mode:
             self._homotopy_walk(self._homotopy_plan(), mode)
             self.push()
@@ -415,6 +415,7 @@ class CommandsMixin:
         # "check" object), which dyn_first_order_solver.m always does: reproduced only under replicate_dynare_bugs
         spec["check"] = bool(kind == "cycle" and getattr(self.model, "_replicate_dynare_bugs", False))
         spec["dynare_call"] = kind == "cycle"      # a residual above the tolerance is then a case of the Dynare bug (warned about)
+        spec["replicate"] = bool(getattr(self.model, "_replicate_dynare_bugs", False))      # a logarithmic reduction without solution
         return spec
 
     def _set_reduction_default(self, kind):
@@ -1024,7 +1025,13 @@ class CommandsMixin:
                     ((1, len(merged)) if prior.shape[0] == 1 else (len(merged), 1))
             self.set_oo("gamma_y", Cell(items, shape))
         if mom.autocorr and (not theoretical or mom.stationary.any()):
-            self.set_oo("autocorr", Cell([R.mat(a) for a in mom.autocorr], (1, len(mom.autocorr))))
+            cells = [R.mat(a) for a in mom.autocorr]
+            # disp_th_moments.m and disp_moments.m assign oo_.autocorr{i} one by one, so Dynare keeps the cells of an earlier run
+            # with a longer ar; pydyn does so with replicate_dynare_bugs only (no warning: the owner's ruling)
+            old = self.oo_.get("autocorr") if getattr(m, "_replicate_dynare_bugs", False) else None
+            if isinstance(old, Cell):
+                cells += list(old.items)[len(cells):]
+            self.set_oo("autocorr", Cell(cells, (1, len(cells))))
         if mom.corr is not None and self.opt_flag("contemporaneous_correlation"):
             self.set_oo("contemporaneous_correlation", R.mat(mom.corr))
         if mom.skewness is not None:

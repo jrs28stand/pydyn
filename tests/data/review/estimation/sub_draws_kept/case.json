@@ -1,0 +1,6 @@
+{
+ "why": "P23: as in Dynare, the sub_draws worked out for one estimation (100 kept draws) stays in options_ for the next one (300 kept draws). optimization_info: the minimiser's run time and counters, which pydyn refuses to give",
+ "ignore": [
+  "oo_.posterior.optimization.optimization_info"
+ ]
+}

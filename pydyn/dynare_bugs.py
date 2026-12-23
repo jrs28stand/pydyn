@@ -352,6 +352,21 @@ _LIST = [
        "mh_optimal_bandwidth.m counts as repeated draws the sorted values within 2*eps of one another, an ABSOLUTE tolerance: the "
        "bandwidth of a posterior density then depends on the scale of the variable and on last-bit platform noise",
        "pydyn.posterior.RepeatedDraws(theta, replicate=True)"),
+    _b("logarithmic-reduction-unchecked",
+       "dr=logarithmic_reduction never checks its result: where the iteration stops at a matrix that does not solve the matrix "
+       "equation (a singular matrix of current coefficients is enough) the decision rules are wrong and there is no error"),
+    _b("observation-trends-not-reset",
+       "a second observation_trends block does not replace the first: the driver empties options_.trend_coeff instead of "
+       "options_.trend_coeffs, so the slopes of variables that the last block does not list stay in force"),
+    _b("raftery-lewis-last-file",
+       "mcmc_diagnostics.m computes the Raftery-Lewis diagnostic from the draws of the last file of each chain only, so with a chain "
+       "in several files (options_.MaxNumberOfBytes) most of the draws are left out"),
+    _b("cvd-unsorted-periods",
+       "conditional_variance_decomposition.m waits for the requested periods in the order given: a period that is not larger than "
+       "the one before it, and every period after it, is left unfilled (NaN; 0 with a measurement error)"),
+    _b("homotopy-mode-persists",
+       "options_.homotopy_mode, set by steady(homotopy_mode=...), is never reset: a later plain steady runs the homotopy again, "
+       "which puts the parameters and exogenous variables of homotopy_setup back to their final values"),
 ]
 BUGS = {b.id: b for b in _LIST}
 

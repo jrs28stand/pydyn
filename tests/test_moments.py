@@ -418,8 +418,10 @@ def test_conditional_variance_decomposition_with_measurement_error(cases):
     assert np.all(ratio[:, :, 0] < 1) and np.all(cvd_me[:, :, 2] > 0)
     with pytest.raises(ValueError):
         moments.conditional_variance_decomposition(cs.m, dr, [0, 1], ["z"])
-    with pytest.raises(ValueError):
-        moments.conditional_variance_decomposition(cs.m, dr, [4, 2], ["z"])
+    # unsorted periods: every one computed, in the order asked (Dynare leaves some unfilled: cvd-unsorted-periods)
+    with pytest.warns(pydyn.DynareBugWarning, match="cvd-unsorted-periods"):
+        unsorted = moments.conditional_variance_decomposition(cs.m, dr, [4, 2], ["z"])[0]
+    np.testing.assert_array_equal(unsorted, moments.conditional_variance_decomposition(cs.m, dr, [2, 4], ["z"])[0][:, ::-1])
     # zero measurement error: no ME table
     assert moments.conditional_variance_decomposition(cs.m, dr, [1], ["z"], H=np.zeros(3))[1] is None
 

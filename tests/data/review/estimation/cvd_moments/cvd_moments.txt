@@ -1,0 +1,10 @@
+== cvd_moments.mod  oct: ok 
+   pyx: ok DIFFERS oo_ 6, M_ 0, options_ 13
+        oo_.posterior.optimization.optimization_info.runtime: missing in pydyn (Dynare (1, 1))
+        oo_.posterior.optimization.optimization_info.iterations: missing in pydyn (Dynare (1, 1))
+        oo_.posterior.optimization.optimization_info.funcCount: missing in pydyn (Dynare (1, 1))
+        oo_.posterior.optimization.optimization_info.exitflag: missing in pydyn (Dynare (1, 1))
+        oo_.posterior.optimization.optimization_info.message: missing in pydyn (Dynare (1,))
+        oo_.dr.Gy: extra in pydyn (2, 2)
+        warning DynareBugWarning: this run reaches a believed Dynare 7.2 bug: conditional_variance_decomposition.m waits for the requested periods in the order given: a period that is not larger than the one before it, and every perio
+        warning UnsupportedOptionWarning: steady_state does not act on these steady options from the .mod file: qz_criterium

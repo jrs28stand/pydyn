@@ -233,6 +233,12 @@ def multivariate_filter(Y, a, P, T, QQ, H, z, D, kalman_tol, riccati_tol, presam
     ``(singular, DLIK, dlik)``: the score of minus the log likelihood (sum over the periods after the presample) and the
     ``(periods, k)`` scores of each period."""
     pp, smpl = Y.shape
+    if not rescale:                                       # the code below, compiled (_ckernels/analytic_derivation.c)
+        from . import _ckernel
+        res = _ckernel.ad_filter_np(Y, a, P, T, QQ, H, z, D, kalman_tol, riccati_tol, presample,
+                                    lambda: dynare_bug("ad-presample-score", ss_presample_bug), False)
+        if res is not None:
+            return False, res[0], res[1]
     k, mm = D["k"], D["mm"]
     DT, DYss, DOm, DH, DP = D["DT"], D["DYss"], D["DOm"], D["DH"], D["DP"].copy()
     z = np.asarray(z, int)

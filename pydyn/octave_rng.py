@@ -55,6 +55,8 @@ import math
 
 import numpy as np
 
+from . import _ckernel
+
 __all__ = ["OldRanlib", "OctaveRandom", "NumpyRandom", "ArrayRandom", "MTStream", "dynare_chain_seeds", "init_by_array",
            "OctaveRandomStream", "NumpyRandomStream", "ReplayStream", "make_stream"]
 
@@ -118,7 +120,8 @@ def _ziggurat_tables():
 
 
 _KI, _WI, _FI = _ziggurat_tables()                       # Python lists (scalar path)
-_KI_A, _WI_A = np.array(_KI, dtype=np.int64), np.array(_WI)   # arrays (vectorised path)
+_KI_A, _WI_A, _FI_A = np.array(_KI, dtype=np.int64), np.array(_WI), np.array(_FI)   # arrays (vectorised and compiled paths)
+_TABLES = tuple(a.ctypes.data for a in (_KI_A, _WI_A, _FI_A))
 
 
 def _seed_word(seed) -> int:
@@ -242,10 +245,35 @@ class MTStream:
             if (fi[idx - 1] - fi[idx]) * self.u53() + fi[idx] < math.exp(-0.5 * x * x):
                 return x
 
+    # -- compiled path (_ckernels/kalman.c; same words, same numbers)
+    def _compiled(self, name, k):
+        """``k`` numbers from the compiled loop, or None without it."""
+        L = _ckernel.lib()
+        if L is None:
+            return None
+        out = np.empty(k)
+        need = 2 * k
+        while True:
+            n = len(self._buf) - self._p
+            if n < need:
+                self._refill(need)
+                n = len(self._buf)
+            w = self._buf.__array_interface__["data"][0] + 8 * self._p
+            o = out.__array_interface__["data"][0]
+            used = L.pydyn_rng_uniforms(w, n, k, o) if name == "u" else L.pydyn_rng_normals(w, n, k, *_TABLES, o)
+            if used >= 0:
+                self._p += used
+                return out
+            need = n + 2 * k + 64                 # the rejections took more words than there were
+
     # -- vectorised path (same consumption of words as the scalar path)
     def uniforms(self, k: int) -> np.ndarray:
         """``k`` uniforms (1-D array)."""
         k = int(k)
+        if k > 2:
+            out = self._compiled("u", k)
+            if out is not None:
+                return out
         if k < self._SMALL:
             return np.array([self.u53() for _ in range(k)], float)
         out = np.empty(k)
@@ -269,6 +297,10 @@ class MTStream:
     def normals(self, k: int) -> np.ndarray:
         """``k`` standard normals (1-D array)."""
         k = int(k)
+        if k > 2:
+            out = self._compiled("n", k)
+            if out is not None:
+                return out
         if k < self._SMALL:
             return np.array([self.normal() for _ in range(k)], float)
         out = np.empty(k)

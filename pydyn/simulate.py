@@ -73,9 +73,13 @@ def simulate_batch(dr, shocks, order=None, pruning=None, y0=None) -> np.ndarray:
     if order == 1 and _rl.exact() and dr["ghu"].size and dr["ghx"].size:
         # simult_.m at order 1 with Octave's operators: deviations from the steady state throughout, epsilon = ghu*ex_' (dgemm),
         # y_(order_var,i) = ghx*yhat + epsilon(:,i-1) (dgemv), the steady state added at the end
+        from . import _ckernel
         ghx, ghu = np.asarray(dr["ghx"], float), np.asarray(dr["ghu"], float)
         for r in range(R):
             eps = _rl.mtimes(ghu, shocks[r], tb=True)                     # n x T, rows in DR order
+            if _ckernel.lib() is not None and T > 0:                      # the loop below, compiled
+                out[r] = _ckernel.simult1_ref(ghx, eps, ov, sv, y0[r] - ys, ys)
+                continue
             yd = np.empty((n, T + 1))
             yd[:, 0] = y0[r] - ys
             for t in range(T):
