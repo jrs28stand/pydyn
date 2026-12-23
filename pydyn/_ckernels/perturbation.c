@@ -207,3 +207,59 @@ done:
     free(buf); free(ov);
     return status;
 }
+
+/* pydyn_lyap_backsub_np (kalman.c): kalman._lyap_backsub */
+int pydyn_lyap_backsub_np(int n, int nk, const double *ST, int64_t s0, int64_t s1, const double *Bm, int64_t bs0, int64_t bs1, double *X,
+                          int exact_zero, double cthr);
+
+/* kalman._schur_sorted of a finite matrix of order n >= 2 (strides in elements): dgees with the eigenvalues of modulus above threshold first,
+ * U and T column-major, *k their number.  0, or 1 when the Python code has to run. */
+int pydyn_schur_sorted(int n_, const double *a, int64_t s0, int64_t s1, double threshold, double *U, double *T, int *k)
+{
+    bint n = n_;
+    int N = n_, sdim = 0, info = 0, lw = -1;
+    double q = 0.0;
+    for (bint j = 0; j < n; j++) for (bint i = 0; i < n; i++) {
+        double v = a[i * s0 + j * s1];
+        if (!isfinite(v)) return 1;
+        T[j * n + i] = v;
+    }
+    int *bw = (int *)malloc(sizeof(int) * (size_t)n);
+    double *wr = (double *)malloc(sizeof(double) * (size_t)(2 * n)), *work = NULL;
+    int st = 1;
+    if (!bw || !wr) goto done;
+    sel_c = threshold;
+    l_gees("V", "N", sel_gees, &N, T, &N, &sdim, wr, wr + n, U, &N, &q, &lw, bw, &info);     /* workspace size, as scipy asks for it */
+    lw = (int)q;
+    if (info || lw < 1) goto done;
+    work = (double *)malloc(sizeof(double) * (size_t)lw);
+    if (!work) goto done;
+    l_gees("V", "S", sel_gees, &N, T, &N, &sdim, wr, wr + n, U, &N, work, &lw, bw, &info);
+    *k = sdim;
+    st = info != 0;
+done:
+    free(bw); free(wr); free(work);
+    return st;
+}
+
+/* kalman.lyapunov_symm for n >= 2, given its Schur step (U, T column-major, k roots left out): x (n x n, C order) = U2 X U2' with X the
+ * solution on the block k:.  b: strides in elements.  0, or 1 when the Python code has to run. */
+int pydyn_lyapunov_np(int n_, int k_, const double *U, const double *T, const double *b, int64_t b0, int64_t b1, double cthr, double *x)
+{
+    bint n = n_, k = k_, m = n - k;
+    if (m == 0) { memset(x, 0, sizeof(double) * (size_t)(n * n)); return 0; }
+    double *w = (double *)malloc(sizeof(double) * (size_t)(2 * m * m + n * m));
+    if (!w) return 1;
+    double *B = w, *X = B + m * m, *t = X + m * m;
+    const double *U2 = U + k * n;
+    pydyn_c_matmul(m, n, n, U2, n, 1, b, b0, b1, t);                         /* U2.T @ b @ U2 */
+    pydyn_c_matmul(m, n, m, t, n, 1, U2, 1, n, B);
+    memset(X, 0, sizeof(double) * (size_t)(m * m));
+    int st = pydyn_lyap_backsub_np((int)m, 0, T + k * n + k, 1, n, B, m, 1, X, 0, cthr);
+    if (!st) {
+        pydyn_c_matmul(n, m, m, U2, 1, n, X, m, 1, t);                       /* U2 @ x @ U2.T */
+        pydyn_c_matmul(n, m, n, t, m, 1, U2, n, 1, x);
+    }
+    free(w);
+    return st;
+}

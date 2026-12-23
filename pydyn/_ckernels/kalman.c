@@ -464,6 +464,28 @@ done:
     return status;
 }
 
+/* The densities and minus the log likelihood from the output of pydyn_kalman_filter (status 0), as kalman.py kalman_filter adds them up:
+ * lik per period, *LIK their sum from period start, left to right.  1 when a determinant is not positive (the Python code goes on). */
+int pydyn_kalman_lik(int pp, int smpl, int ts, int start, const double *det, const double *q, const int64_t *kk, double log2pi,
+                     double *lik, double *LIK)
+{
+    for (int t = 0; t < ts; t++) {
+        lik[t] = 0.0;
+        if (!kk[t]) continue;
+        if (!(det[t] > 0)) return 1;
+        lik[t] = (log(det[t]) + q[t] + (double)kk[t] * log2pi) * 0.5;
+    }
+    if (ts < smpl) {
+        if (ts < 1 || !(det[ts - 1] > 0)) return 1;
+        const double ld = log(det[ts - 1]), c = (double)pp * log2pi;
+        for (int t = ts; t < smpl; t++) lik[t] = 0.5 * (q[t] + ld + c);
+    }
+    double s = start < smpl ? lik[start] : 0.0;
+    for (int t = start + 1; t < smpl; t++) s += lik[t];
+    *LIK = s;
+    return 0;
+}
+
 int pydyn_ola_idr(int n, const double *F, int want_inv, int shared_type, double *rc, double *det, double *iF);
 
 /* May the compiled rcond and inv replace reflapack.rcond and reflapack.inv for this matrix?  Finite, non-zero 1 x 1, and not a lower

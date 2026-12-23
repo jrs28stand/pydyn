@@ -161,7 +161,7 @@ SOLVER = os.environ.get("PYDYN_FIRST_ORDER", "reduced")
 
 
 def solve_linear_re(fm, f0, fp, fu, qz_criterium=QZ_CRITERIUM, lead_lag_incidence=None, method=None,
-                    qz_zero_threshold=None, reduction=None, extras=None):
+                    qz_zero_threshold=None, reduction=None, extras=None, jac=None):
     """Solve fp E y(+1) + f0 y + fm y(-1) + fu u = 0 for y = G y(-1) + H u.
 
     ``lead_lag_incidence`` (n x 3, non-zero where a variable appears with a lag / lead) lets the
@@ -174,7 +174,8 @@ def solve_linear_re(fm, f0, fp, fu, qz_criterium=QZ_CRITERIUM, lead_lag_incidenc
     conditions are not checked, as in Dynare. A failure of the iteration raises :class:`BlanchardKahnError` with
     ``info = (code, value)`` (Dynare's info 401-403, 411-413).  ``extras``, a dict, receives ``gx``: Dynare's ``dr.gx`` (the
     forward-looking block from the QZ or the reduction, rows of the mixed and purely forward variables; the mixed rows are
-    not those of ``ghx``, which come from the transition matrix ``hx``), when the reduced solver runs."""
+    not those of ``ghx``, which come from the transition matrix ``hx``), when the reduced solver runs.  ``jac``: the array
+    ``[fm f0 fp fu]`` when the four matrices are views of one (the compiled solver then takes one address)."""
     method = SOLVER if method is None else method
     if method == "reduced" and reduction is None and lead_lag_incidence is not None:
         from . import reflapack as _rl
@@ -198,7 +199,7 @@ def solve_linear_re(fm, f0, fp, fu, qz_criterium=QZ_CRITERIUM, lead_lag_incidenc
     if reduction is None:
         lli = lead_lag_incidence
         r = _solve_compiled(fm, f0, fp, fu, None if lli is None else lli[:, 0] > 0, None if lli is None else lli[:, 2] > 0,
-                            qz_criterium, qz_zero_threshold, extras)
+                            qz_criterium, qz_zero_threshold, extras, jac)
         if r is not None:
             return r
     if lead_lag_incidence is None:
@@ -246,11 +247,11 @@ def _rank_error(eig, sdim, rc):
     return err
 
 
-def _solve_compiled(fm, f0, fp, fu, lag, lead, qz_criterium, qz_zero_threshold, extras):
+def _solve_compiled(fm, f0, fp, fu, lag, lead, qz_criterium, qz_zero_threshold, extras, jac=None):
     """:func:`_solve_reduced` (QZ) through ``_ckernels/perturbation.c``: the same bits and the same errors; None when the Python code
     has to run.  ``lag``/``lead`` None: read off the non-zero columns of ``fm``/``fp``."""
     zt = QZ_ZERO_THRESHOLD if qz_zero_threshold is None else float(qz_zero_threshold)
-    r = _ckernel.first_order(fm, f0, fp, fu, lag, lead, qz_criterium, zt, extras is not None)
+    r = _ckernel.first_order(fm, f0, fp, fu, lag, lead, qz_criterium, zt, extras is not None, jac)
     if r is None:
         return None
     status, G, H, eig, gx, (_, npred, nboth, nfwrd, sdim), rc = r
