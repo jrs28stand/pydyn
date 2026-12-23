@@ -95,8 +95,7 @@ def _stats(x, mh_conf_sig, density=True, kernel_options=None, repeats=None) -> d
         out.update(mean=b["mean"], median=b["median"], variance=b["variance"], hpd_inf=b["hpd"][:, 0].copy(),
                    hpd_sup=b["hpd"][:, 1].copy(), deciles=b["deciles"])
         return {k: v.reshape(tail + v.shape[1:]) for k, v in out.items()}
-    for j in range(ns):
-        r = _post.posterior_moments(flat[:, j], mh_conf_sig, density=density, kernel_options=kernel_options, repeats=repeats)
+    for j, r in enumerate(_post.posterior_moments_series(flat, mh_conf_sig, density, kernel_options, repeats)):
         out["mean"][j], out["median"][j], out["variance"][j] = r["mean"], r["median"], r["variance"]
         out["hpd_inf"][j], out["hpd_sup"][j] = r["hpd"]
         out["deciles"][j] = r["deciles"]

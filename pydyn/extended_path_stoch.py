@@ -42,23 +42,53 @@ class SEPError(Exception):
 BATCH = os.environ.get("PYDYN_EP_BATCH", "1") != "0"
 
 
-def _batch_head(m, Z, XI, params, ss, n3):
+def _batch_head(m, Z, XI, params, ss, n3, res=True, jac=True):
     """The residuals (B, n) and Jacobians (B, n, 3 n) (without the exogenous columns) of the requests ``Z`` (list of 3 n vectors)
-    and ``XI`` (the exogenous variables of each), all at once."""
+    and ``XI`` (the exogenous variables of each), all at once; zeros for the part that is not asked for."""
     Z, XI = np.array(Z), np.array(XI)
-    return m.dynamic_resid_batch(Z, XI, params, ss), m.dynamic_jac_batch(Z, XI, params, ss)[:, :, :n3]
+    n = m.n_endo
+    return (m.dynamic_resid_batch(Z, XI, params, ss) if res else np.zeros((len(Z), n)),
+            m.dynamic_jac_batch(Z, XI, params, ss)[:, :, :n3] if jac else np.zeros((len(Z), n, n3)))
 
 
-def _batch_sparse(m, Z, XI, params, ss, n3, sel, chunk=512):
+class _Assembly:
+    """A sparse matrix built again and again from triplets: while the positions are the same and no two entries fall on the same place,
+    only the values are put into the structure ``build`` made the first time."""
+
+    def __init__(self):
+        self.rows = None
+
+    def __call__(self, vals, rows, cols, split, build):
+        if self.rows is None or self.split != split or not np.array_equal(rows, self.rows) or not np.array_equal(cols, self.cols):
+            self.rows, self.cols, self.split = rows, cols, split
+            pat = build(np.arange(1, len(vals) + 1, dtype=float), rows, cols)
+            self.perm = pat.data.astype(np.intp) - 1 if pat.nnz == len(vals) and pat.has_sorted_indices else None
+            self.pat = pat
+        if self.perm is None:
+            return build(vals, rows, cols)
+        A = sparse.csc_matrix((vals[self.perm], self.pat.indices.copy(), self.pat.indptr.copy()), shape=self.pat.shape)
+        A.has_canonical_format = True
+        return A
+
+
+def _batch_sparse(m, Z, XI, params, ss, n3, sel, chunk=512, res=True):
     """For each request: the residuals (B, n) and the non-zeros of ``jac[:, :n3][:, sel]`` as ``(b, row, col, value)`` arrays in the
     order of ``np.nonzero(sub.T)[::-1]`` period by period (``sub`` the block of one period)."""
     n = m.n_endo
-    d1 = m.dynamic_resid_batch(Z, XI, params, ss)
+    d1 = m.dynamic_resid_batch(Z, XI, params, ss) if res else None
     pos = np.full(m.jac_dims[1], -1)
     pos[np.asarray(sel)] = np.arange(len(sel))
     pc = pos[m.jac_cols]
     keep = pc >= 0                                      # the structural non-zeros inside the block
     pc, pr = pc[keep], m.jac_rows[keep]
+    key = pc.astype(np.int64) * n + pr
+    by = np.argsort(key, kind="stable")
+    if key.size and (np.diff(key[by]) > 0).all():       # each position once: the order of np.nonzero is that of the sorted positions
+        pc, pr = pc[by], pr[by]
+        vals = m.dynamic_jac_values_batch(Z, XI, params, ss)[:, np.flatnonzero(keep)[by]]
+        at = np.flatnonzero(vals)
+        b, q = np.divmod(at, vals.shape[1])
+        return d1, b, pr[q], pc[q], vals.reshape(-1)[at]
     bs, rs, cs, vs = [], [], [], []
     for a in range(0, len(Z), chunk):
         vals = m.dynamic_jac_values_batch(Z[a:a + chunk], XI[a:a + chunk], params, ss)[:, keep]
@@ -73,7 +103,7 @@ def _batch_sparse(m, Z, XI, params, ss, n3, sel, chunk=512):
     return d1, cat(bs), cat(rs), cat(cs), cat(vs)
 
 
-def _tail(self, Y, x, res, offc, offr):
+def _tail(self, Y, x, res, offc, offr, want_res=True, want_jac=True):
     """The periods after the integrated ones (``i = order + 2 .. P``) of every world: perfect foresight at the mean of the shocks.
     ``offc``/``offr`` (W,) are the column/row offsets of the first of them in each world.  Fills ``res`` and returns the
     ``(rows, cols, vals)`` of the Jacobian blocks (all worlds, all periods) -- the same entries ``problem`` collects one period at a
@@ -91,9 +121,13 @@ def _tail(self, Y, x, res, offc, offr):
         g = np.flatnonzero(mask)
         if not g.size:
             continue
-        d1, b, ir, ic, v = _batch_sparse(m, Z[g], XI[g], self.params, self.ss, n3, sel)
         jw, t = g // T, g % T
-        res[:, order + 1 + t, jw] = d1.T
+        if not want_jac:
+            res[:, order + 1 + t, jw] = m.dynamic_resid_batch(Z[g], XI[g], self.params, self.ss).T
+            continue
+        d1, b, ir, ic, v = _batch_sparse(m, Z[g], XI[g], self.params, self.ss, n3, sel, res=want_res)
+        if want_res:
+            res[:, order + 1 + t, jw] = d1.T
         bj, bt = jw[b], t[b]
         rows.append(offr[bj] + bt * (W * n) + ir)
         cols.append(offc[bj] + bt * (W * n) + self.icA[ic])
@@ -191,6 +225,7 @@ class Tree:
     def __init__(self, model, params, ss, Sigma_e, order, periods, nodes, weights, hybrid=None):
         n = model.n_endo
         self.hybrid = None if hybrid is None else np.asarray(hybrid, float)
+        self.assembly = _Assembly()
         if int(model.info["maximum_lag"]) != 1 or int(model.info["maximum_lead"]) != 1:
             raise SEPError("the stochastic extended path is implemented for models with maximum lag and lead equal to one")
         lli = np.asarray(model.lead_lag_incidence) > 0                       # n x 3 (lag, current, lead)
@@ -273,7 +308,7 @@ class Tree:
         return Z, XI
 
     # ep_problem_0.m
-    def problem(self, y, endo_simul, x):
+    def problem(self, y, endo_simul, x, want_res=True, want_jac=True):
         """``(res, A)`` of ep_problem_0 at the unknowns ``y``; ``endo_simul`` is ``(periods+2) x n`` (its first row is the initial
         condition, the others the guess), ``x`` the ``(periods+2) x n_exo`` exogenous variables."""
         m, n, order, P, nn, W = self.model, self.n, self.order, self.periods, self.nnodes, self.world_nbr
@@ -285,6 +320,8 @@ class Tree:
         a1r, a1c, a1v = [], [], []                      # A1 as triplets (duplicates add up, as A1(rows, cols) = A1(rows, cols) + ...)
 
         def put(rows_, cols_, block):
+            if not want_jac:
+                return
             ir, ic = np.nonzero(block)
             a1r.append(rows_[ir])
             a1c.append(cols_[ic])
@@ -299,7 +336,7 @@ class Tree:
         i_cols_1, i_cols_j = self.i_cols_1, self.i_cols_j
         n3 = 3 * n
 
-        pre = _batch_head(m, *self._head_requests(Y, x), params, ss, n3) if BATCH else None
+        pre = _batch_head(m, *self._head_requests(Y, x), params, ss, n3, want_res, want_jac) if BATCH else None
         count = [-1]
 
         def evaluate(z, xi):
@@ -369,16 +406,18 @@ class Tree:
                 offset_c += W * n
                 offset_r += W * n
         if BATCH:
-            rows, cols, vals = _tail(self, Y, x, res, n * (self.S + np.arange(W)), np.arange(W) * n)
+            rows, cols, vals = _tail(self, Y, x, res, n * (self.S + np.arange(W)), np.arange(W) * n, want_res, want_jac)
+        if not want_jac:
+            return res.reshape(-1, order="F")[self.i_upd_r], None
         nrow2 = n * (P - order - 1) * W
-        if rows:
-            A2 = sparse.coo_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))),
-                                   shape=(nrow2, self.dimension))
-        else:
-            A2 = sparse.coo_matrix((0, self.dimension))
-        A1 = sparse.coo_matrix((np.concatenate(a1v), (np.concatenate(a1r), np.concatenate(a1c))),
-                               shape=(n * self.nblocks1, self.dimension))
-        A = sparse.vstack([A1.tocsr(), A2.tocsr()], format="csc")
+        k = sum(map(len, a1v))
+
+        def build(v, r, c):
+            A1 = sparse.coo_matrix((v[:k], (r[:k], c[:k])), shape=(n * self.nblocks1, self.dimension))
+            A2 = sparse.coo_matrix((v[k:], (r[k:], c[k:])), shape=(nrow2, self.dimension)) if rows else \
+                sparse.coo_matrix((0, self.dimension))
+            return sparse.vstack([A1.tocsr(), A2.tocsr()], format="csc")
+        A = self.assembly(np.concatenate(a1v + vals), np.concatenate(a1r + rows), np.concatenate(a1c + cols), k, build)
         return res.reshape(-1, order="F")[self.i_upd_r], A
 
     def solve(self, endo_simul, exo_simul, y, o, log=None):
@@ -392,10 +431,12 @@ class Tree:
 
         def fun(v):
             return self.problem(v, endo_simul, exo_simul)
+        if BATCH and not self.model._ext_names and not self.model.functions:
+            fun = _ep.Parts(lambda v, res, jac: self.problem(v, endo_simul, exo_simul, res, jac))
 
         with np.errstate(all="ignore"):
             algo = int(o.get("solve_algo", 9))
-            f0 = fun(y)[0] if algo == 9 else np.zeros(0)
+            f0 = getattr(fun, "resid", lambda v: fun(v)[0])(np.asarray(y, float)) if algo == 9 else np.zeros(0)
             if algo != 9:
                 ynew, err = _other_solver(self, fun, y, algo, o)
             elif np.all(np.isfinite(f0)) and np.max(np.abs(f0)) < tolf:
@@ -415,6 +456,7 @@ class Tree1(Tree):
     def __init__(self, model, params, ss, Sigma_e, order, periods, nodes, weights, hybrid=None):
         n = model.n_endo
         self.hybrid = None if hybrid is None else np.asarray(hybrid, float)
+        self.assembly = _Assembly()
         if int(model.info["maximum_lag"]) != 1 or int(model.info["maximum_lead"]) != 1:
             raise SEPError("the stochastic extended path is implemented for models with maximum lag and lead equal to one")
         lli = np.asarray(model.lead_lag_incidence) > 0
@@ -498,7 +540,7 @@ class Tree1(Tree):
         return Z, XI
 
     # ep_problem_1.m
-    def problem(self, y, endo_simul, x):
+    def problem(self, y, endo_simul, x, want_res=True, want_jac=True):
         m, n, order, P, N, W = self.model, self.n, self.order, self.periods, self.nnodes, self.world_nbr
         params, ss, nodes, weights = self.params, self.ss, self.nodes, self.weights
         hyb = self.hybrid
@@ -515,7 +557,7 @@ class Tree1(Tree):
         res = np.zeros((n, P, W), order="F")
         a1r, a1c, a1v = [], [], []
 
-        pre = _batch_head(m, *self._head_requests(Y, x), params, ss, n3) if BATCH else None
+        pre = _batch_head(m, *self._head_requests(Y, x), params, ss, n3, want_res, want_jac) if BATCH else None
         count = [-1]
 
         def evaluate(z, xi):
@@ -527,6 +569,8 @@ class Tree1(Tree):
             return d1, jac
 
         def put(rows_, cols_, block):
+            if not want_jac:
+                return
             ir, ic = np.nonzero(block)
             a1r.append(rows_[ir])
             a1c.append(cols_[ic])
@@ -586,7 +630,7 @@ class Tree1(Tree):
             i_cols_p, i_cols_s, i_cols_f = i_cols_p + n, i_cols_s + n, i_cols_f + n
         if BATCH:
             r_, c_, v_ = _tail(self, Y, x, res, n * (order + (N - 1) * (order - 1) * order // 2 + np.arange(W)),
-                               offset_r0 + np.arange(W) * n)
+                               offset_r0 + np.arange(W) * n, want_res, want_jac)
             a1r.extend(r_)
             a1c.extend(c_)
             a1v.extend(v_)
@@ -605,8 +649,11 @@ class Tree1(Tree):
                 i_rows_y = i_rows_y + n
                 offset_c += W * n
                 offset_r += W * n
+        if not want_jac:
+            return res.reshape(-1, order="F")[self.i_upd_r], None
         dim = self.dimension
-        A = sparse.coo_matrix((np.concatenate(a1v), (np.concatenate(a1r), np.concatenate(a1c))), shape=(dim, dim)).tocsc()
+        A = self.assembly(np.concatenate(a1v), np.concatenate(a1r), np.concatenate(a1c), 0,
+                          lambda v, r, c: sparse.coo_matrix((v, (r, c)), shape=(dim, dim)).tocsc())
         return res.reshape(-1, order="F")[self.i_upd_r], A
 
 

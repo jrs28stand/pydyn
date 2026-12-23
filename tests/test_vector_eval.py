@@ -135,3 +135,56 @@ def test_tree_problems_batch_equal_scalar(ep_runs, case, octave, monkeypatch):
     for key in ("endo_simul", "exo_simul"):
         assert _same(oa[key], ob[key]), key
     assert _same(oa["extended_path"]["status"], ob["extended_path"]["status"])
+
+
+def _csc_same(A, B):
+    return A.shape == B.shape and all(getattr(A, k).dtype == getattr(B, k).dtype and np.array_equal(getattr(A, k), getattr(B, k), equal_nan=True)
+                                      for k in ("data", "indices", "indptr"))
+
+
+@pytest.mark.parametrize("case", ["ep_sep2", "ep_sep3"])
+def test_residuals_and_jacobian_apart_equal_the_whole(ep_runs, case, monkeypatch):
+    """The residuals alone, the Jacobian alone and the reused sparse structure are the ones of a whole evaluation made afresh."""
+    seen = []
+    for cls in (S.Tree, S.Tree1):
+        def checked(self, y, endo, x, want_res=True, want_jac=True, _f=cls.__dict__["problem"]):
+            r, A = _f(self, y, endo, x, want_res, want_jac)
+            kept, self.assembly = self.assembly, S._Assembly()
+            r0, A0 = _f(self, y, endo, x)
+            self.assembly = kept
+            assert not want_res or r.tobytes() == r0.tobytes()
+            assert (A is None) is not want_jac and (A is None or _csc_same(A, A0))
+            seen.append((want_res, want_jac))
+            return r, A
+        monkeypatch.setattr(cls, "problem", checked)
+    ep_runs(case, True, False)
+    assert {(True, False), (False, True)} <= set(seen)
+
+
+def test_assembly_of_triplets():
+    from scipy import sparse
+    rng = np.random.default_rng(3)
+    a = S._Assembly()
+
+    def build(v, r, c):
+        return sparse.coo_matrix((v, (r, c)), shape=(9, 9)).tocsc()
+    for trial in range(60):
+        if trial % 5 == 0:
+            k = rng.choice(81, 30, replace=trial % 10 == 0)           # with and without two entries at one place
+        v = rng.normal(size=30) * 10.0 ** rng.integers(-9, 9, 30)
+        v[rng.integers(0, 30)] = rng.choice([0.0, np.nan, 1.0])
+        assert _csc_same(a(v, k // 9, k % 9, 0, build), build(v, k // 9, k % 9))
+
+
+def test_power_derivative_with_one_exponent():
+    from pydyn.expr import FAST_NAMESPACE, VNAMESPACE, VArr
+    x = np.concatenate([np.linspace(0.1, 3, 40), [1e-13, -1e-13, 0.0]])
+    for p in (0.0, 1e-13, 0.36, 1.0, 1.0 + 1e-13, 2.0, -0.7, 3.0):
+        for z in (x[:40], x[:20], x[:5], x[:42]):
+            try:
+                want = [FAST_NAMESPACE["get_power_deriv"](v, p, 1) for v in z.tolist()]
+            except (ArithmeticError, ValueError, TypeError):
+                continue
+            if any(isinstance(w, complex) for w in want):
+                continue
+            assert _same(VNAMESPACE["get_power_deriv"](z.view(VArr), p, 1), want)

@@ -37,6 +37,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import json
+import operator
 import re
 import warnings
 from pathlib import Path
@@ -179,6 +180,11 @@ def flatten(s, prefix="", out=None):
         else:
             out[prefix + k] = v
     return out
+
+
+def _same_objects(a, b):
+    """Whether two dicts hold the same keys in the same order with the very same values."""
+    return a is b or (len(a) == len(b) and all(map(operator.is_, a.values(), b.values())) and list(a) == list(b))
 
 
 def same_value(a, b):
@@ -824,6 +830,13 @@ class _Core(CommandsMixin):
         """options_ is the source of truth for re-runs: what any statement or MATLAB line wrote becomes the
         options the model's statement-options dicts hold (pydyn.options.accumulated)."""
         flat = flatten(self.options_)
+        # nothing written since the last time (a user function called for every draw): the values are the same objects
+        kept = self.__dict__.setdefault("_pulled", [])
+        if _same_objects(flat, self._flat):
+            for flat0, touched, js, left, legacy, tree in kept:
+                if _same_objects(flat, flat0) and self.touched == touched and _same_objects(self._json_opts, js) \
+                        and _same_objects(self._left_options, left):
+                    return self._give_options(legacy, _copy_tree(tree))
         for k, v in flat.items():
             old = self._flat.get(k, _MISSING)
             if v is old and k not in self._left_options:
@@ -846,6 +859,14 @@ class _Core(CommandsMixin):
             if isinstance(pv, (list, str)) and not pv:
                 continue                                # [] (and '') is "not set" in options_
             legacy[k] = pv
+        tree = _tree(flat)
+        kept.insert(0, (flat, set(self.touched), dict(self._json_opts), dict(self._left_options), legacy, tree))
+        del kept[3:]                                    # a function called with structs of its own switches between a few states
+        self._give_options(legacy, _copy_tree(tree))
+
+    def _give_options(self, legacy, tree):
+        """``legacy``: the options set by statements or MATLAB lines, as the model's option readers expect them; ``tree``: options_ itself."""
+        legacy = {k: list(v) if type(v) is list else v for k, v in legacy.items()}
         m = self.model
         steady = {k: v for k, v in legacy.items() if k in STEADY_KEYS}
         for kind in ("steady", "check"):
@@ -858,7 +879,7 @@ class _Core(CommandsMixin):
                                                                     "calib_smoother")]
         m.declared.dataset = {k[len("dataset."):]: v for k, v in legacy.items() if k.startswith("dataset.")}
         # options_.x = ... assignments, which some readers (forecast, perfect foresight, steady-state files) look at
-        m.matlab_options = _tree(flat)
+        m.matlab_options = tree
 
     def push(self):
         """The model's calibration into M_ (after a statement that may have changed it)."""

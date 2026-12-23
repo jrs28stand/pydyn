@@ -227,12 +227,12 @@ class RepeatedDraws:
         self.correction = repeated_draws_correction_groups(t)
         self.replicate, self.run = bool(replicate), run
 
-    def correction_for(self, sorted_values) -> float:
-        """The correction for the bandwidth of one series of values (sorted, one per draw)."""
+    def correction_for(self, sorted_values, dynare=None) -> float:
+        """The correction for the bandwidth of one series of values (sorted, one per draw); ``dynare``: Dynare's own, if known."""
         v = np.asarray(sorted_values, float).ravel()
         if v.size != self.n:
             raise ValueError(f"RepeatedDraws: {v.size} values for {self.n} draws")
-        dyn = _repeated_draws_correction(v)
+        dyn = _repeated_draws_correction(v) if dynare is None else dynare
         if dyn == self.correction or dynare_bug("kernel-density-repeated-draws-tolerance", self.replicate, self.run):
             return dyn
         return self.correction
@@ -398,6 +398,84 @@ def posterior_moments_batch(draws, mh_conf_sig=0.9) -> dict:
     return out
 
 
+def _repeated_draws_corrections(xs):
+    """``_repeated_draws_correction`` of every row (sorted) of ``xs``.  Where neighbours are equal or at least 2 eps apart, a run of k
+    equal values adds k^2; the other rows go one by one."""
+    m, n = xs.shape
+    step = np.diff(xs, axis=1)
+    clean = ((step == 0) | (step >= 2 * np.finfo(float).eps)).all(axis=1)
+    out = np.empty(m)
+    ends = np.ones((m, n), bool)
+    ends[:, :-1] = step > 0
+    at = np.flatnonzero(ends)                              # last member of each run; every row ends with one
+    size = np.diff(at, prepend=-1)
+    out[:] = np.add.reduceat(size * size, np.concatenate([[0], np.cumsum(ends.sum(axis=1))[:-1]])) / n
+    for i in np.flatnonzero(~clean):
+        out[i] = _repeated_draws_correction(xs[i])
+    return out
+
+
+def _densities(xs, h, ng, kernel):
+    """``kernel_density_estimate`` of every row (sorted, finite) of ``xs`` with the bandwidths ``h``: (rows, ng, 2).  The operations are
+    those of the function for one series, along contiguous rows."""
+    m, n = xs.shape
+    mn, mx = xs[:, :1], xs[:, -1:]
+    lo, hi = mn - (mx - mn) / 3, mx + (mx - mn) / 3
+    # numpy's linspace: arange * step + start, the last point set to the end
+    absc = np.arange(0.0, ng) * ((hi - lo) / (ng - 1)) + lo
+    absc[:, -1:] = hi
+    inc = absc[:, 1:2] - absc[:, :1]
+    xa = (xs - lo) / (hi - lo) * ng
+    indx = np.floor(xa).astype(int)
+    temp = xa - indx
+    indx += np.arange(m)[:, None] * (2 * ng)
+    # np.add.at one after the other = sums in the order of the entries
+    xi = np.bincount(np.concatenate([indx, indx + 1], axis=1).ravel(), np.concatenate([1 - temp, temp], axis=1).ravel(),
+                     2 * ng * m).reshape(m, 2 * ng)
+    kk = kernel(np.arange(-ng, ng) * inc / h[:, None])
+    kk = kk / (np.sum(kk, axis=1, keepdims=True) * inc * n)
+    f = np.fft.ifft(np.fft.fft(np.concatenate([kk[:, ng:], kk[:, :ng]], axis=1), axis=1) * np.fft.fft(xi, axis=1), axis=1)
+    return np.stack([absc, np.real(f[:, :ng])], axis=2)
+
+
+def posterior_moments_series(draws, mh_conf_sig=0.9, density=False, kernel_options=None, repeats=None) -> list:
+    """``[posterior_moments(draws[:, j], ...) for j in ...]`` with the density of many series computed at once, bit for bit the same."""
+    x = np.asarray(draws, float)
+    n, m = x.shape
+    ko = {"gridpoints": 2 ** 9, "bandwidth": 0, "kernel_function": "gaussian"}
+    ko.update(kernel_options or {})
+    kern, ng = str(ko["kernel_function"]).lower(), int(ko["gridpoints"])
+    if m < 4 or n < 2 or not density or ko["bandwidth"] != 0 or kern not in _KERNELS or ng < 2 or ng & (ng - 1) or not np.isfinite(x).all() \
+            or (repeats is not None and repeats.n != n):
+        return [posterior_moments(x[:, j], mh_conf_sig, density, kernel_options, repeats) for j in range(m)]
+    out = []
+    mu02, mu21 = _KERNEL_CONSTANTS[kern]
+    size = max(4, min(64, 200_000 // max(n, 2 * ng)))
+    for a in range(0, m, size):
+        part = x[:, a:a + size]
+        b = posterior_moments_batch(part, mh_conf_sig)
+        k = part.shape[1]
+        moms = [{"mean": float(b["mean"][j]), "median": float(b["median"][j]), "variance": float(b["variance"][j]),
+                 "hpd": b["hpd"][j].copy(), "deciles": b["deciles"][j].copy()} for j in range(k)]
+        out += moms
+        some = np.flatnonzero(b["variance"] > 1e-12)
+        xs = np.sort(np.ascontiguousarray(part.T), axis=1)[some]
+        for j in np.flatnonzero(~(b["variance"] > 1e-12)):
+            moms[j]["density"] = np.full((ng, 2), np.nan)
+        if not some.size:
+            continue
+        corr = _repeated_draws_corrections(xs).tolist()
+        if repeats is not None:
+            corr = [repeats.correction_for(v, c) for v, c in zip(xs, corr)]
+        sigma = np.std(xs, axis=1, ddof=1)
+        h = np.array([float(2 * s * (np.sqrt(np.pi) * mu02 / (12 * mu21 ** 2 * n)) ** (1 / 5) * c ** (1 / 5)) for s, c in zip(sigma, corr)])
+        dens = _densities(xs, h, ng, _KERNELS[kern])
+        for i, j in enumerate(some):
+            moms[j]["bandwidth"] = float(h[i])
+            moms[j]["density"] = dens[i].copy()
+    return out
+
+
 _PRIOR_NAMES = {0: "", 1: "beta", 2: "gamm", 3: "norm", 4: "invg", 5: "unif", 6: "invg2", 8: "weibl"}
 
 
@@ -465,7 +543,7 @@ def posterior_statistics(mc, est=None, mh_conf_sig=None, drop=None, density=True
     x = pooled_draws(mc, drop)
     n = x.shape[1]
     rd = repeated_draws(x, est) if density else None
-    res = [posterior_moments(x[:, j], mh_conf_sig, density=density, repeats=rd) for j in range(n)]
+    res = posterior_moments_series(x, mh_conf_sig, density=density, repeats=rd)
     names = list(names or getattr(mc, "names", None) or (est.names if est is not None else [f"p{j}" for j in range(n)]))
     mode, mlp = mh_mode(mc, lp) if lp is not None else (np.full(n, np.nan), np.nan)
     var = np.array([r["variance"] for r in res])
