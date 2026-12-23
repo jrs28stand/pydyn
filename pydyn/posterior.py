@@ -39,8 +39,9 @@ Conventions of Dynare that are reproduced on purpose (they are easy to trip over
   the highest posterior kernel over *all* draws, burn-in included.
 * The posterior mean and standard deviation reported by the Geweke test are those of the whole
   chain, burn-in included; only the two sub-samples that are compared exclude it.
-* The Raftery-Lewis diagnostic is computed on the whole chain, burn-in included (Dynare uses the
-  last file of draws of each chain, which is the whole chain unless it is very long).
+* The Raftery-Lewis diagnostic is computed on the whole chain, burn-in included.  (Dynare uses
+  the last file of draws of each chain only: the same thing when a chain fits in one file.  With
+  several files per chain, ``replicate_dynare_bugs=True`` does as Dynare in ``pydyn.dynare()``.)
 * The inefficiency factors are ``1 + 2 sum_{i=0}^{Nc} w((i+1)/Nc) rho_i``: the Parzen window is
   shifted by one lag and the sum includes lag 0, so they are close to the textbook factor plus 2
   (about 3 for independent draws).
@@ -770,8 +771,8 @@ def raftery_lewis(runs, q=0.025, r=0.005, s=0.95) -> dict:
 
 def raftery_lewis_diagnostics(mc, qrs=(0.025, 0.005, 0.95), last=None) -> list:
     """Raftery-Lewis diagnostics of every chain (list of dicts), on the whole chain, burn-in included; invalid ``qrs`` fall back to
-    (0.025, 0.005, 0.95).  ``last``: the number of draws in the last file of a chain.  mcmc_diagnostics.m passes the variable ``x2`` it
-    read last, so with a chain in several files (``options_.MaxNumberOfBytes``) Dynare uses the last file only."""
+    (0.025, 0.005, 0.95).  ``last``: use only the last ``last`` draws of each chain, as Dynare does with a chain in several files
+    (bug ``raftery-lewis-last-file``)."""
     d, _, _ = _unpack(mc)
     qrs = np.asarray(qrs, float).ravel()
     if qrs.size != 3 or np.any(qrs < 0) or np.any(qrs > 1) or qrs[0] - qrs[1] <= 0:

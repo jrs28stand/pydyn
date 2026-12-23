@@ -358,6 +358,9 @@ _LIST = [
     _b("observation-trends-not-reset",
        "a second observation_trends block does not replace the first: the driver empties options_.trend_coeff instead of "
        "options_.trend_coeffs, so the slopes of variables that the last block does not list stay in force"),
+    _b("raftery-lewis-last-file",
+       "mcmc_diagnostics.m computes the Raftery-Lewis diagnostic from the draws of the last file of each chain only, so with a chain "
+       "in several files (options_.MaxNumberOfBytes) most of the draws are left out"),
 ]
 BUGS = {b.id: b for b in _LIST}
 

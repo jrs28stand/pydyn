@@ -504,6 +504,12 @@ residual and stops (info 413); use the default solver. `replicate_dynare_bugs=Tr
 The driver line for a block empties `options_.trend_coeff`, not `options_.trend_coeffs` (a typo in `ComputingTasks.cc`), so a second block adds to the first: a variable
 that only the earlier block lists keeps its trend. In pydyn the last block counts; `replicate_dynare_bugs=True` adds the blocks up as Dynare does.
 
+<a id="dynare-bug-raftery-lewis-last-file"></a>
+#### Raftery-Lewis diagnostic of a chain in several files (`raftery-lewis-last-file`)
+
+`mcmc_diagnostics.m` passes to `raftery_lewis` the draws it loaded last: with a chain in several files (`options_.MaxNumberOfBytes`), those of the last file only. pydyn
+uses the whole chain; `replicate_dynare_bugs=True` reproduces Dynare.
+
 <a id="dynare-bug-check-after-order3"></a>
 #### `check` after an order-3 `stoch_simul` (`check-after-order3`) - noted, not corrected
 
