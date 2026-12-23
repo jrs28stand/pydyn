@@ -496,6 +496,7 @@ class Prior:
         if not len(self):
             return 0.0
         total = 0.0
+        each_ = None
         for sh in (5, 3, 2, 1, 4, 6, 8):
             idx = np.nonzero(self.shape == sh)[0]
             if not idx.size:
@@ -507,7 +508,9 @@ class Prior:
                     logs = _rl.log(self.p4[idx] - self.p3[idx])
                 total = total - float(np.cumsum(logs)[-1])          # lpd - sum(log(p4-p3)): Octave's sum adds left to right
                 continue
-            each = self.logpdf_each(x)[idx]
+            if each_ is None:
+                each_ = self.logpdf_each(x)
+            each = each_[idx]
             total = total + float(np.cumsum(each)[-1])
             if sh not in (3,) and np.isinf(total):
                 return total

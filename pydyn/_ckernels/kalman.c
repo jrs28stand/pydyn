@@ -1663,3 +1663,36 @@ int64_t pydyn_rng_normals(const uint64_t *w, int64_t nw, int64_t k, const int64_
     }
     return p;
 }
+
+/* nonlinear_estimation.py _state_path (simult_.m at order 2 for the state variables only), numpy's products: M holds (pointer, row stride,
+ * column stride) of ghx, ghu, 0.5*ghxx, 0.5*ghuu, ghxu; ex: T x q; out: (T+1) x ns, the first row given. */
+void pydyn_state_path2(int64_t ns, int64_t q, int64_t T, int pruning, const int64_t *M, const double *cst, const double *yss,
+                       const double *ex, double *out)
+{
+    bint big = ns > q ? ns : q;
+    double *w = (double *)malloc(sizeof(double) * (size_t)(9 * ns + big * big + 1));
+    if (!w) abort();
+    double *y1 = w, *yh1 = y1 + ns, *yh2 = yh1 + ns, *a = yh2 + ns, *b = a + ns, *c = b + ns, *d = c + ns, *e = d + ns, *f = e + ns, *kr = f + ns;
+#define XM(h) (const double *)(intptr_t)M[3 * (h)], M[3 * (h) + 1], M[3 * (h) + 2]
+#define KRON(u, nu1, v, nv1) do { for (bint i_ = 0; i_ < (nu1); i_++) for (bint j_ = 0; j_ < (nv1); j_++) kr[i_ * (nv1) + j_] = (u)[i_] * (v)[j_]; } while (0)
+    memcpy(y1, out, sizeof(double) * ns);
+    for (bint t = 1; t <= T; t++) {
+        const double *u = ex + (t - 1) * q, *yl = out + (t - 1) * ns;
+        double *y = out + t * ns;
+        for (bint i = 0; i < ns; i++) yh2[i] = yl[i] - yss[i];
+        for (bint i = 0; i < ns; i++) yh1[i] = pruning ? y1[i] - yss[i] : yh2[i];
+        np_matmul(ns, ns, 1, XM(0), yh2, 1, 0, a);
+        np_matmul(ns, q, 1, XM(1), u, 1, 0, b);
+        KRON(yh1, ns, yh1, ns); np_matmul(ns, ns * ns, 1, XM(2), kr, 1, 0, c);
+        KRON(u, q, u, q); np_matmul(ns, q * q, 1, XM(3), kr, 1, 0, d);
+        KRON(yh1, ns, u, q); np_matmul(ns, ns * q, 1, XM(4), kr, 1, 0, e);
+        for (bint i = 0; i < ns; i++) y[i] = (((((cst[i] + a[i]) + b[i]) + c[i]) + d[i]) + e[i]);
+        if (pruning) {
+            np_matmul(ns, ns, 1, XM(0), yh1, 1, 0, f);
+            for (bint i = 0; i < ns; i++) y1[i] = (yss[i] + f[i]) + b[i];
+        }
+    }
+#undef XM
+#undef KRON
+    free(w);
+}

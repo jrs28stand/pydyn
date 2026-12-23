@@ -184,6 +184,8 @@ def lib():
     L.pydyn_rng_uniforms.restype = L.pydyn_rng_normals.restype = _q
     L.pydyn_rng_uniforms.argtypes = [_vp, _q, _q, _vp]
     L.pydyn_rng_normals.argtypes = [_vp, _q, _q, _vp, _vp, _vp, _vp]
+    L.pydyn_state_path2.restype = None
+    L.pydyn_state_path2.argtypes = [_q] * 3 + [_i] + [_vp] * 5
     L.pydyn_varexo_det_sim.restype = None
     L.pydyn_varexo_det_sim.argtypes = [_q] * 8 + [_i] + [_vp] * 6
     f = L.pydyn_simulate
@@ -441,6 +443,23 @@ def simulate(order, pruning, ys, ov, sv, ipred, mats, shocks, y0):
     lib().pydyn_simulate(int(order), int(bool(pruning)), R, T, n, nx, ne, _p(ys_ov), _p(ys_sv), _p(cst),
                          _p(ov, np.int64), _p(sv, np.int64), _p(ipred, np.int64), *flat, _p(shocks), _p(x0), _p(out))
     return out
+
+
+def state_path2(mats, cst, yss, y0, ex, pruning):
+    """The path (ns, T + 1) of ``nonlinear_estimation._state_path``: ``mats`` = ghx, ghu, 0.5*ghxx, 0.5*ghuu, ghxu.  None without the
+    kernels or for a layout they do not take."""
+    lb = lib()
+    if lb is None:
+        return None
+    views = [_view(m) for m in mats]
+    if any(v is None for v in views):
+        return None
+    c = lambda x: np.ascontiguousarray(x, dtype=float)      # noqa: E731
+    out = np.empty((len(ex) + 1, len(y0)))
+    out[0] = y0
+    cst, yss, ex, M = c(cst), c(yss), c(ex), np.array(views, np.int64).reshape(-1)
+    lb.pydyn_state_path2(len(y0), ex.shape[1], len(ex), int(bool(pruning)), *(a.__array_interface__["data"][0] for a in (M, cst, yss, ex, out)))
+    return np.ascontiguousarray(out.T)
 
 
 def varexo_det_sim(mats, order, L, n0, ns, yss, hs2, ex, ud, y0):

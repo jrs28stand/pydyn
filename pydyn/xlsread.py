@@ -15,6 +15,7 @@ cells NaN), ``txt`` (the text cells, in a rectangle anchored at the top left of 
 files are not read (the io package of the reference runs does not read them either)."""
 from __future__ import annotations
 
+import os
 import re
 
 import numpy as np
@@ -41,7 +42,28 @@ def _range_bounds(rng):
     return min(r1, r2), min(c1, c2), max(r1, r2), max(c1, c2)
 
 
+_KEPT = {}          # (file, its time and size, sheet, range) -> what it holds: an estimation reads its data file at several places
+
+
 def read_xlsx(path, sheet=None, rng=None):
+    """:func:`_read_xlsx`, kept while the file does not change."""
+    try:
+        st = os.stat(path)
+        key = (os.path.abspath(path), st.st_mtime_ns, st.st_ctime_ns, st.st_size, repr(sheet), repr(rng))
+    except OSError:
+        key = None
+    out = _KEPT.get(key)
+    if out is None:
+        out = _read_xlsx(path, sheet, rng)
+        if key is not None:
+            if len(_KEPT) >= 4:
+                _KEPT.clear()
+            _KEPT[key] = out
+    names, num, init = out
+    return list(names), num.copy(), init
+
+
+def _read_xlsx(path, sheet=None, rng=None):
     """``(names, data, init)``: the variables' names, the (nobs, nvar) data and the first date (None: the data have no dates,
     Dynare then counts from 1Y)."""
     try:
