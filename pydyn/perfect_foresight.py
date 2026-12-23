@@ -2199,6 +2199,8 @@ class _Sim:
             raise ValueError("Internal error: can't perform stacked perfect foresight simulation with time-recursive block "
                              "decomposition")
         bc.refuse_unsupported(o_algo, block=block)
+        if o_algo == 7:
+            raise PerfectForesightError("bytecode: Bytecode: Can't use option stack_solve_algo=7")
         if o_algo in (1, 6) and block:
             self.solver = "block decomposed (stack_solve_algo=%d) with the bytecode evaluations" % o_algo
             return self._block_decomposed(endo, exo, ss, periods, o_algo, bytecode=True)

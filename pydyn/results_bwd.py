@@ -920,7 +920,10 @@ class BackwardMixin:
         out = [deviations]
         if nargout > 1:
             baseline = as_ds(y0)
-            out.append(_ds.hcat([baseline, base]) if isinstance(base, _ds.DSeries) and base.nobs else baseline)
+            if isinstance(base, _ds.DSeries) and base.nobs:      # merge(baseline, innovationbaseline): the names sorted
+                both = _ds.hcat([baseline, base])
+                baseline = both.extract(sorted(both.names))
+            out.append(baseline)
         if nargout > 2:
             out.append(irfs)
         return out

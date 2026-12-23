@@ -21,6 +21,7 @@ Contents:
 The core algorithm is Holden's:
 - A constraint is enforced by news shocks over a finite horizon. The path of the constrained quantity solves a linear complementarity problem whose matrix M is the response to those news shocks. Properties of M tell you whether solutions exist and are unique.
 - At second order the unconstrained path is the pruned second-order expected path, and the response to the news shocks stays first order (the same construction as DynareOBC).
+- Starting point at second order: DynareOBC starts a simulation at the mean of the pruned second-order solution; pydyn (and JDyn) starts at the deterministic steady state, so the first periods of an order-2 path differ unless the initial state is given.
 - Cubature integrates over future shocks with the same tapered conditional covariance (`PeriodsOfUncertainty`, cosine window), the same pruning of its directions (`CubaturePruningCutOff`, `MaxCubatureDimension`), the same unscrambled Sobol points (JDyn uses Dynare's generator and reproduces DynareOBC's points exactly) and, when several regions are requested, the same splitting rule (`CubatureClusteringEffort=0`).
 
 Where the two can be compared directly, they agree to rounding (section 9).

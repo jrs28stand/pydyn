@@ -1111,7 +1111,7 @@ of `korder/mex_capi.cc`, and links SuiteSparse's UMFPACK (`libumfpack`, `umfpack
 
 | Dynare's call | pydyn |
 |---|---|
-| `perfect_foresight_solver_core.m`: `bytecode('dynamic'[, 'block_decomposed'], ...)` (`stack_solve_algo` 1 and 6: `sim1_lbj.m`, or `solve_block_decomposed_problem.m` with `block`, ported as `pydyn/lbj.py` and `pydyn/block_decomposed.py`, calling the MEX file's `evaluate`), then `compute_maxerror.m`'s `bytecode('dynamic', 'evaluate', ...)` | `stack_solve_algo` 0, 4, 5 run in the MEX file (block Newton / Markowitz elimination / UMFPACK); 7 stops inside the MEX file as in Dynare (`Can't use option stack_solve_algo=7`, a failed simulation) |
+| `perfect_foresight_solver_core.m`: `bytecode('dynamic'[, 'block_decomposed'], ...)` (`stack_solve_algo` 1 and 6: `sim1_lbj.m`, or `solve_block_decomposed_problem.m` with `block`, ported as `pydyn/lbj.py` and `pydyn/block_decomposed.py`, calling the MEX file's `evaluate`), then `compute_maxerror.m`'s `bytecode('dynamic', 'evaluate', ...)` | `stack_solve_algo` 0, 4, 5 run in the MEX file (block Newton / Markowitz elimination / UMFPACK); 7 stops with the MEX file's message (`Can't use option stack_solve_algo=7`), as in Dynare |
 | `evaluate_steady_state.m`'s bytecode branch | `solve_algo` 5 and 6 in the MEX file; 1, 2, 4, 9, 12, 13, 14 through `dynare_solve` (pydyn's port) on the MEX file's residual and Jacobian, per block with `block` |
 | `evaluate_static_model.m`, `dyn_ramsey_static.m`, the residual check after a steady-state file | the MEX file's `evaluate` |
 | `stochastic_solvers.m`, order 1 | the Jacobian from `bytecode('dynamic', 'evaluate')`; at higher orders Dynare ignores the option and so does pydyn |
