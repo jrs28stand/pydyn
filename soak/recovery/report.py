@@ -129,9 +129,9 @@ def study2():
                              + [r.get("ll", ""), r["ll_truth"], r.get("nevals", ""), r.get("failed_evals", ""), round(r["seconds"], 1)]
                              for r in sorted(fits, key=lambda r: (r["variant"], r["design"], r["method"], r["dataset"]))])
     base = {(r["design"], r["method"], r["dataset"]): r for r in fits if r["variant"] == "base"}
-    for variant in ("base", "gaps"):
+    for variant, only in (("base", "abcdef"), ("base", "abef"), ("gaps", "df")):
         for design in ("low", "high"):
-            meths = sorted({r["method"] for r in fits if r["design"] == design and r["variant"] == variant})
+            meths = sorted({r["method"] for r in fits if r["design"] == design and r["variant"] == variant} & set(only))
             if not meths:
                 continue
             ks = {m: {r["dataset"] for r in fits if (r["design"], r["method"], r["variant"]) == (design, m, variant)} for m in meths}
@@ -156,6 +156,12 @@ def study2():
                     line += f"  {rel * d.mean():6.1f}% ({rel * mc:4.1f}) {rel * rms(d):5.1f}% {sum(cov):2d}/{len(cov):<2d}"
                 print(line + f"  s {np.median([r['seconds'] for r in sel[m]]):.0f} evals {np.median([r['nevals'] for r in v]):.0f}"
                       f" below truth {sum(r['ll'] < r['ll_truth'] - 0.5 for r in v)}")
+            for m in meths:                             # fits that did not end at an interior maximum, left out
+                out = [r for r in sel[m] if r["status"] != "ok"]
+                if out:
+                    D = np.array([(np.array(r["estimate"]) - r["truth"]) / r["truth"] for r in sel[m] if r["status"] == "ok"]) * 100
+                    print(f"{m} without {[(r['dataset'], r['status']) for r in out]}: " + "  ".join(
+                        f"{FREE[j]} {D[:, j].mean():6.1f}% ({D[:, j].std(ddof=1) / np.sqrt(len(D)):.1f}) rmse {rms(D[:, j]):.1f}%" for j in range(4)))
             print("mean reported se (relative)  " + str({m: np.round(np.mean([np.array(r['se_x']) / np.where(LOG, 1, np.array(r['truth']))
                                                                              for r in sel[m] if 'se_x' in r], axis=0), 3).tolist() for m in meths}))
             for a, b_ in (("b", "a"), ("c", "b"), ("d", "c"), ("e", "d"), ("f", "d"), ("f", "e")):
@@ -166,6 +172,16 @@ def study2():
                     D = np.array([np.array(A[i]["estimate"]) - np.array(B[i]["estimate"]) for i in k]) / np.array(A[k[0]]["truth"]) * 100
                     print(f"paired {a}-{b_}: " + "  ".join(f"{FREE[j]} {D[:, j].mean():6.2f}% ({D[:, j].std(ddof=1) / np.sqrt(len(k)):.2f}) "
                                                            f"rms {rms(D[:, j]):.2f}" for j in range(4)))
+    g = [r for r in fits if "unguided_max" in r]
+    if g:
+        print(f"\nparticle fits: {len(g)}; largest weight without a guide over all points tried {max(r['unguided_max'] for r in g):.3f}; "
+              f"points above one half {sum(r['evals_over_half_unguided'] for r in g)}; smallest effective share {min(r['ess_share_min'] for r in g):.4f}")
+    old = {r["key"]: r for r in rows("fits_before_fix.jsonl")}
+    pairs = [(r, old[r["key"]]) for r in fits if r["key"] in old and "x" in r and "x" in old[r["key"]] and "se_x" in r]
+    if pairs:
+        gap = np.array([np.abs(np.array(a["x"]) - np.array(b["x"])) / np.array(a["se_x"]) for a, b in pairs])
+        print(f"refits against the fits before the search was corrected: {len(pairs)}; |change| in standard errors median "
+              f"{np.median(gap):.3f} max {gap.max():.2f}")
     for variant in ("truth", "seed2"):
         v = [r for r in fits if r["variant"] == variant and "x" in r]
         for m in sorted({r["method"] for r in v}):
