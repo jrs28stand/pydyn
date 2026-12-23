@@ -135,6 +135,11 @@ def histval_matrices(model, values, params, ss):
     for (name, lag), v in values.items():
         c = L - 1 + int(lag)
         if not 0 <= c < L:
+            if c < 0:                                       # the dseries of the driver drops an assignment before its first date
+                from .options import warn_once
+                warn_once(model, f"histval: {name}({lag}) is before the {L} periods of initial conditions that the driver's dseries holds "
+                                 "(M_.orig_maximum_lag_with_diffs_expanded): the value is dropped, as in Dynare")
+                continue
             raise BackwardError(f"histval: {name}({lag}) is outside the {L} periods of initial conditions of the model")
         if name in ie and ie[name] < n_orig:
             Y[ie[name], c] = v
