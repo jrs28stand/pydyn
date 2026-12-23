@@ -1,0 +1,4 @@
+{
+ "why": "forecast without decision rules",
+ "error": "the decision rules have not been computed. Did you forget a stoch_simul-command?"
+}

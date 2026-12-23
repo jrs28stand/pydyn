@@ -1,0 +1,1 @@
+forecasts.run: the decision rules have not been computed. Did you forget a stoch_simul-command?

@@ -1,0 +1,13 @@
+var y c k a; varexo e; parameters alpha beta delta rho sig;
+alpha=0.33; beta=0.99; delta=0.025; rho=0.9; sig=2;
+model;
+ c^(-sig)=beta*c(+1)^(-sig)*(alpha*exp(a(+1))*k^(alpha-1)+1-delta);
+ y=exp(a)*k(-1)^alpha; k=y-c+(1-delta)*k(-1); a=rho*a(-1)+e;
+end;
+steady_state_model; a=0; k=(alpha/(1/beta-1+delta))^(1/(1-alpha)); y=k^alpha; c=y-delta*k; end;
+shocks; var e; stderr 0.01; end;
+steady;
+stoch_simul(order=1,irf=0,noprint) y c;
+forecast(periods=4) y c; oo_.k1=oo_.forecast;
+histval; a(0)=0.02; k(0)=25; end;
+forecast(periods=4) y c; oo_.k2=oo_.forecast;

@@ -593,6 +593,14 @@ def _histval_vector(model, mult_idx):
     return np.asarray(ws.endo_histval, float)
 
 
+def _mrdivide(b, A):
+    """``b / A``; a singular ``A`` gives Octave's minimum-norm solution."""
+    try:
+        return np.linalg.solve(A.T, b.T).T
+    except np.linalg.LinAlgError:
+        return np.linalg.lstsq(A.T, b.T, rcond=None)[0].T
+
+
 def _initial_state(model, ys, dr, nstatic, nspred, histval=None, u=None):
     """get_initial_state of evaluate_planner_objective.m: (yhat_L_SS, yhat_L_0, u)."""
     mult = [a["endo_index"] - 1 for a in model.raw.get("aux_vars", []) if a.get("type") == 6]
@@ -690,7 +698,7 @@ def evaluate_planner_objective(model, dr=None, order=None, u=None, histval=None,
         params = dr["params"] if dr.get("params") is not None else model.params
     params = np.asarray(params, float)
     Sigma = np.asarray(model.Sigma_e if Sigma_e is None else Sigma_e, float)
-    beta = planner_discount(model, params)
+    beta = np.float64(planner_discount(model, params))          # 1/(1-beta) is Inf at 1, as in MATLAB
     if beta >= 1:
         print("evaluate_planner_objective: the planner discount factor is not strictly smaller than 1. "
               "Unconditional welfare will not be finite.")
@@ -714,7 +722,7 @@ def evaluate_planner_objective(model, dr=None, order=None, u=None, histval=None,
     if order == 1 and not discretionary:
         EW = U / (1 - beta)
         Wbar = U / (1 - beta)
-        Wy = np.linalg.solve((I - beta * Gy).T, (Uy @ gy).T).T
+        Wy = _mrdivide(Uy @ gy, I - beta * Gy)
         Wu = Uy @ gu + beta * Wy @ Gu
         yss, y0, u = _initial_state(model, ys, dr, nstatic, nspred, histval, u)
         W_SS = float((Wbar + Wy @ yss + Wu @ u)[0])
@@ -757,7 +765,7 @@ def evaluate_planner_objective(model, dr=None, order=None, u=None, histval=None,
         Vy[np.isnan(Vy)] = 1e7
         Euu = Sigma.reshape(-1, order="F")
         Wbar = U / (1 - beta)
-        Wy = np.linalg.solve((I - beta * Gy).T, (Uy @ gy).T).T
+        Wy = _mrdivide(Uy @ gy, I - beta * Gy)
         Wu = Uy @ gu + beta * Wy @ Gu
         qz = _opt.qz_criterium(model)
         if not lq:
@@ -870,7 +878,7 @@ def evaluate_planner_objective_perfect_foresight(model, pf, params=None) -> Plan
     ``conditional`` is the welfare of the path, ``unconditional`` the terminal value ``U(T)/(1-beta)``."""
     params = np.asarray(pf.params if params is None and getattr(pf, "params", None) is not None else
                         (model.params if params is None else params), float)
-    beta = planner_discount(model, params)
+    beta = np.float64(planner_discount(model, params))          # 1/(1-beta) is Inf at 1, as in MATLAB
     if beta >= 1:
         print("evaluate_planner_objective: the planner discount factor is not strictly smaller than 1. "
               "Unconditional welfare will not be finite.")

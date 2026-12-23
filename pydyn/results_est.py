@@ -2230,7 +2230,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self.write_options(st.get("options"))          # RamseyModelStatement::writeOutput (instruments, ...)
 
     def st_evaluate_planner_objective(self, st):
-        from .optimal_policy import evaluate_planner_objective, OptimalPolicyError
+        from .optimal_policy import _hessian_eq_zero, evaluate_planner_objective, OptimalPolicyError
         R = _R()
         if st.get("options"):
             self._refresh_options(st)          # options_.ramsey.periods / drop are written before the call, and stay
@@ -2252,6 +2252,14 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     u0 = np.asarray(farr(es), float)[0]
                 order = int(self.opt("order", 2))
                 kw = {}
+                D = self.oo_.get("dr")
+                if not isinstance(D, Struct) or "ys" not in D:
+                    raise OptimalPolicyError("evaluate_planner_objective requires decision rules to have previously been computed "
+                                             "(e.g. by stoch_simul or discretionary_policy)")
+                if order <= 2 and not self.opt_flag("loglinear"):
+                    lq = self.opt_flag("discretionary_policy") or _hessian_eq_zero(self.model)
+                    kw = dict(dr=self._stored_rules("evaluate_planner_objective", 1 if lq else order),
+                              params=self.model.params.copy())
                 if order > 2:
                     # options_.ramsey.periods / drop and the run's random stream (k_order_mean's simulation)
                     dr = self._k_order_dr_for_welfare(order)

@@ -918,6 +918,22 @@ class _Core(CommandsMixin):
             return f" (after the statement <{self.model.statements[k]['statementName']}> number {k + 1})"
         return ""
 
+    def _histval_file_to_M(self, st):
+        """``[M_.endo_histval, M_.exo_histval, M_.exo_det_histval] = histvalf(M_, options_histvalf)``"""
+        import importlib
+        pf = importlib.import_module(__package__ + ".perfect_foresight")
+        m = self.model
+        try:
+            s = pf.histvalf_initvalf(m, "HISTVAL", st.get("options", {}), st.get("_series"))[0]
+        except (ValueError, NotImplementedError, OSError) as exc:
+            raise ResultsError(f"histval_file: {exc}") from None
+        L, ml = int(m.info.get("orig_maximum_lag", 1)), int(m.info["maximum_lag"])
+        if len(next(iter(s.values()))) != L:
+            msg = "histval_file: number of observations does not correspond to the number of lags in the model"
+            raise ResultsError(msg, msg)
+        for field, names in (("endo_histval", m.endo_names), ("exo_histval", m.exo_names)):
+            self.set_M(field, mat(np.array([s[v][L - ml:] for v in names], float).reshape(len(names), ml)) if names else empty())
+
     def _histval_to_M(self, st):
         """M_.endo_histval / M_.exo_histval: one column per lag (Dynare: column maximum_lag + lag)."""
         m = self.model
@@ -1014,9 +1030,11 @@ class _Core(CommandsMixin):
         elif kind in ("initval_file", "histval_file"):
             # InitvalFileStatement / HistvalFileStatement::writeOutput: the options go to options_initvalf / options_histvalf, not to
             # options_ (a later estimation must not see this datafile or first_obs)
+            self.set_options(kind, np.bool_(True))
             if kind == "initval_file":
-                self.set_options("initval_file", np.bool_(True))
                 self._set_initval_periods(st)
+            else:
+                self._histval_file_to_M(st)
         elif kind not in _NO_OPTIONS_KINDS:
             self.write_options(st.get("options"))
         if kind == "set_time":
@@ -1285,20 +1303,15 @@ class _FunctionsMixin:
 
     def fn_evaluate_planner_objective(self, args, nargout):
         """``planner_objective_value = evaluate_planner_objective(M_, options_, oo_)``: the value of the statement of that name,
-        returned instead of stored in oo_ (only for the live structs)."""
+        returned instead of stored in oo_."""
         if len(args) != 3 or not all(isinstance(a, Struct) for a in args):
             raise Unsupported("evaluate_planner_objective(M_, options_, oo_) needs the three structs")
-        if args[0] is not self.M_ or args[1] is not self.options_ or args[2] is not self.oo_:
-            raise Unsupported("evaluate_planner_objective with an M_, options_ or oo_ other than the live ones")
-        had = "planner_objective_value" in self.oo_
-        old = self.oo_.get("planner_objective_value")
-        self.run_command({"statementName": "evaluate_planner_objective", "options": {}})
-        out = self.oo_["planner_objective_value"]
-        if had:
-            self.set_oo("planner_objective_value", old)
-        else:
-            del self.oo_["planner_objective_value"]
-        return [out]
+        with self._with_structs(M_=args[0], options_=args[1], oo_=args[2]):
+            try:
+                self.run_command({"statementName": "evaluate_planner_objective", "options": {}})
+            except ResultsError as exc:
+                raise MatlabError(exc.matlab_message or str(exc)) from None
+            return [self.oo_["planner_objective_value"]]
 
     def fn_k_order_welfare(self, args, nargout):
         """``W = k_order_welfare(dr, M_, options_)``: Dynare's MEX file (mex/sources/k_order_welfare, compiled into the k-order
