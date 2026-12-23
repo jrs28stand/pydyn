@@ -2029,6 +2029,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if st.get("options"):
             self._refresh_options(st)          # options_.ramsey.periods / drop are written before the call, and stay
         self.pull()
+        if self.opt_flag("ramsey_policy") and _ml.truth(self.oo_["gui"]["ran_perfect_foresight"]):
+            return self._planner_objective_perfect_foresight()
         # get_initial_state reads M_.endo_histval as it stands when the statement runs (not the file's last histval block)
         hv = self.M_.get("endo_histval")
         hv = np.asarray(farr(hv), float) if isinstance(hv, np.ndarray) and hv.size else np.zeros(0)
@@ -2063,6 +2065,20 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         else:
             out["conditional"] = _F(float(pv.conditional))
         out["unconditional"] = _F(float(pv.unconditional))
+        self.set_oo("planner_objective_value", out)
+
+    def _planner_objective_perfect_foresight(self):
+        """The deterministic case of evaluate_planner_objective.m: the objective summed along oo_.endo_simul."""
+        from types import SimpleNamespace
+        from .optimal_policy import evaluate_planner_objective_perfect_foresight, OptimalPolicyError
+        R = _R()
+        try:
+            pv = evaluate_planner_objective_perfect_foresight(
+                self.model, SimpleNamespace(endo=np.asarray(farr(self.oo_["endo_simul"]), float).T, params=self.model.params))
+        except (OptimalPolicyError, NotImplementedError, ValueError) as exc:
+            raise R.ResultsError(f"evaluate_planner_objective: {exc}") from None
+        out = R.rstruct("oo_.planner_objective_value")
+        out["conditional"], out["unconditional"] = _F(float(pv.conditional)), _F(float(pv.unconditional))
         self.set_oo("planner_objective_value", out)
 
     def _k_order_dr_for_welfare(self, order):

@@ -16,7 +16,7 @@ from scipy.io import loadmat
 import pydyn
 from pydyn import ResultsError
 from pydyn.results_m import known_missing
-from pydyn.matlab import Cell, Struct, Tainted, Unsupported
+from pydyn.matlab import Cell, DatesV, Struct, Tainted, Unsupported
 from pydyn.dseries import DSeries
 from pydyn.submodels import StructArray as SubStructArray
 from pydyn.matlab import StructArray as CoreStructArray
@@ -88,6 +88,13 @@ def _diff(ref, ours, path, out, tol):
             out.append((path, f"dseries names or dates {rnames} {rtime} vs {ours.names} {ours.init.time}"))
             return
         _diff(rdata, ours.data, path + ".data", out, tol)
+        return
+    if isinstance(ours, DatesV):                         # a dates object: Octave saves its members
+        if not (isinstance(ref, np.ndarray) and ref.dtype.names):
+            out.append((path, "not a dates object"))
+            return
+        _diff(ref["freq"].ravel()[0], ours.get_field("freq"), path + ".freq", out, tol)
+        _diff(ref["time"].ravel()[0], ours.get_field("time"), path + ".time", out, tol)
         return
     if isinstance(ref, np.ndarray) and ref.dtype.names:
         if not isinstance(ours, Struct):
