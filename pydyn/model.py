@@ -505,6 +505,7 @@ class Model:
             ns = self._eval_ns = dict(NAMESPACE)
             ns.update(self.functions)
             self._eval_tr = self._param_translator()
+            self._eval_code = {}        # expression -> its compiled translation (which depends on the parameter names only)
         loc = {safe_name(k): v for k, v in getattr(self, "workspace", {}).items()}
         loc["params"] = self.params
         if local:
@@ -517,6 +518,9 @@ class Model:
                     return self.eval_expr(s, local, libm=True)
                 except Exception:               # noqa: BLE001 - not a scalar expression: numpy's functions
                     libm = False
+        code = self._eval_code.get(s)
+        if code is None:
+            code = self._eval_code[s] = compile(self._eval_tr(s).lstrip(" \t"), "<string>", "eval")         # as eval() of the text
         if libm:
             nsf = self.__dict__.get("_eval_ns_libm")
             if nsf is None:
@@ -524,8 +528,8 @@ class Model:
                 nsf.update(self.functions)
             loc = {k: ([float(x) for x in np.asarray(v, float).ravel()] if isinstance(v, np.ndarray) else v)
                    for k, v in loc.items()}
-            return float(eval(self._eval_tr(s), nsf, loc))  # noqa: S307 - model expression
-        return float(eval(self._eval_tr(s), ns, loc))  # noqa: S307 - model expression
+            return float(eval(code, nsf, loc))  # noqa: S307 - model expression
+        return float(eval(code, ns, loc))  # noqa: S307 - model expression
 
     def _load_steady_state_model(self):
         p = self.json_dir / "steady_state_model.json"
