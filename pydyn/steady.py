@@ -169,7 +169,6 @@ def _dynare_steady_state_file(model, params, x, check, tol):
     21 (complex; ``info(2)`` = sum of the squared imaginary parts), 24/23 (NaN/complex parameters written by the block)."""
     from . import octave_complex as _oc
     p_in = np.array(params, float)
-    y0 = np.array([model.initval.get(v, 0.0) for v in model.endo_names])
     ys, p1, err = None, None, None
     try:
         with matlab.steady_context(model, params):
@@ -187,9 +186,18 @@ def _dynare_steady_state_file(model, params, x, check, tol):
         if not real_ok:
             bad = [v for v, ok in zip(model.endo_names, np.isfinite(ys)) if not ok]
             raise SteadyStateError(f"steady_state_model gives non-finite values for: {bad}")
+        if check:                                     # the usual case (real values, tests passed), decided without the steps below
+            unchanged = p1.tobytes() == p_in.tobytes()
+            if unchanged or (np.isfinite(p1).all() and np.isfinite(p_in).all()):
+                used = p1 if not unchanged and np.abs(p1 - p_in).max() > 1e-12 else p_in
+                rre = np.asarray(static_residuals(model, ys, x, used), float)
+                if rre.size and np.isfinite(rre).all():
+                    mx = float(np.abs(rre).max())
+                    if mx <= tol and mx <= 1e-8:
+                        return ys, used
         yre, yim, pre, pim = ys, np.zeros_like(ys), p1, np.zeros_like(p1)
     else:
-        yl, pl = _oc.wrap(y0), _oc.wrap(p_in)
+        yl, pl = _oc.wrap(np.array([model.initval.get(v, 0.0) for v in model.endo_names])), _oc.wrap(p_in)
         try:
             with np.errstate(all="ignore"):
                 fn(yl, _oc.wrap(np.asarray(x, float)), pl)
@@ -432,31 +440,8 @@ EXACT = 1e-14
 DYNARE_SOLVE_ALGO = 4
 
 
-def steady_state(model, params=None, guess=None, tol=None, check=None, exo=None, maxit=None, solve_algo=None,
-                 tolx=None):
-    """Return ``(ys, params)``.
-
-    Uses a Python steady-state function, the ``steady_state_model`` block or a steady-state ``.m``
-    file when the model has one, otherwise solves the static model numerically from ``initval``
-    (or ``guess``). The residuals are then checked against ``tol``: by default the ``tolf`` given
-    to ``steady`` in the .mod file, else Dynare's default (about 6e-6). A residual above 1e-8 that
-    passes is reported in a warning. ``check=False`` (or ``steady(nocheck)``) skips the test.
-
-    Numerical search: a guess whose residuals are below 1e-14 is returned unchanged; when the
-    residuals or the Jacobian at the guess are not finite, the search restarts from random guesses
-    as Dynare's ``dynare_solve`` does (with pydyn's own random stream, seed ``RESTART_SEED``: a
-    model with several steady states can end at another one than Dynare; a warning says when this
-    happened). ``maxit`` (default: ``steady(maxit=...)`` of the .mod file, else unlimited as before)
-    bounds the solver's iterations. ``solve_algo`` (default: the .mod file's): 4, 9, 13 and 14 run
-    pydyn's port of Dynare's algorithm (with ``tolx``, default ``steady(tolx=...)`` or eps^(2/3), and
-    Dynare's maxit default 50); for the other values pydyn's own search is used, with a warning unless
-    Newton's method from the same guess reaches the same root. Without ``solve_algo`` pydyn's own
-    search runs (it polishes the root to 1e-14, where Dynare's default solve_algo=4 stops at ``tol``),
-    except when the static Jacobian at the guess is structurally singular (typically a continuum of
-    steady states, e.g. a unit root): the point found then depends on the algorithm, so Dynare's
-    default solve_algo=4 is run as it is (blocks that hold at the guess keep their values; an error
-    where Dynare fails).
-    """
+def _resolve_options(model, tol, check, maxit, solve_algo, tolx):
+    """The arguments of :func:`steady_state` left out, from the options of the .mod file: ``(tol, check, maxit, solve_algo, tolx)``."""
     from . import options as _opt
     so = _opt.steady_options(model)          # steady and check options, accumulated in file order
     if tol is None:
@@ -484,9 +469,48 @@ def steady_state(model, params=None, guess=None, tol=None, check=None, exo=None,
             tx = _opt.matlab_option(model, "solve_tolx")
         if tx is not None:
             tolx = float(np.asarray(tx).reshape(-1)[0])
-    _opt.warn_unused(model, "steady", {"solve_tolf", "steadystate.nocheck", "homotopy_mode", "homotopy_steps",
-                                       "steady.maxit", "solve_algo", "markowitz", "fsolve_options"} | ({"solve_tolx"} if ported or solve_algo is None else set()),
-                     "steady_state")
+    return tol, check, maxit, solve_algo, tolx
+
+
+def steady_state(model, params=None, guess=None, tol=None, check=None, exo=None, maxit=None, solve_algo=None,
+                 tolx=None):
+    """Return ``(ys, params)``.
+
+    Uses a Python steady-state function, the ``steady_state_model`` block or a steady-state ``.m``
+    file when the model has one, otherwise solves the static model numerically from ``initval``
+    (or ``guess``). The residuals are then checked against ``tol``: by default the ``tolf`` given
+    to ``steady`` in the .mod file, else Dynare's default (about 6e-6). A residual above 1e-8 that
+    passes is reported in a warning. ``check=False`` (or ``steady(nocheck)``) skips the test.
+
+    Numerical search: a guess whose residuals are below 1e-14 is returned unchanged; when the
+    residuals or the Jacobian at the guess are not finite, the search restarts from random guesses
+    as Dynare's ``dynare_solve`` does (with pydyn's own random stream, seed ``RESTART_SEED``: a
+    model with several steady states can end at another one than Dynare; a warning says when this
+    happened). ``maxit`` (default: ``steady(maxit=...)`` of the .mod file, else unlimited as before)
+    bounds the solver's iterations. ``solve_algo`` (default: the .mod file's): 4, 9, 13 and 14 run
+    pydyn's port of Dynare's algorithm (with ``tolx``, default ``steady(tolx=...)`` or eps^(2/3), and
+    Dynare's maxit default 50); for the other values pydyn's own search is used, with a warning unless
+    Newton's method from the same guess reaches the same root. Without ``solve_algo`` pydyn's own
+    search runs (it polishes the root to 1e-14, where Dynare's default solve_algo=4 stops at ``tol``),
+    except when the static Jacobian at the guess is structurally singular (typically a continuum of
+    steady states, e.g. a unit root): the point found then depends on the algorithm, so Dynare's
+    default solve_algo=4 is run as it is (blocks that hold at the guess keep their values; an error
+    where Dynare fails).
+    """
+    from . import options as _opt
+    args = (tol, check, maxit, solve_algo, tolx)
+    if args == (None,) * 5 and not getattr(model, "matlab_options_log", ()):
+        # the usual call: everything comes from the options of the statements, worked out once for each state of them
+        res = _opt.derived(model, _opt.STEADY_KINDS, ("steady_state", getattr(model, "_dynare_solve_algo", None)),
+                           lambda: [_resolve_options(model, *args), False])
+    else:
+        res = [_resolve_options(model, *args), False]
+    tol, check, maxit, solve_algo, tolx = res[0]
+    if not res[1]:
+        res[1] = True
+        _opt.warn_unused(model, "steady", {"solve_tolf", "steadystate.nocheck", "homotopy_mode", "homotopy_steps",
+                                           "steady.maxit", "solve_algo", "markowitz", "fsolve_options"}
+                         | ({"solve_tolx"} if solve_algo is None or int(solve_algo) in DYNARE_SOLVE_ALGOS else set()), "steady_state")
     params = model.params if params is None else np.asarray(params, float)
     x = model.exo_steady() if exo is None else np.asarray(exo, float)
     from . import optimal_policy

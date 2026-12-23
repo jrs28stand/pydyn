@@ -1195,9 +1195,13 @@ class Model:
 
     def dynamic_jac(self, yy, x=None, params=None, ss=None):
         """Dense Jacobian, columns ordered [y(-1), y, y(+1), exogenous]."""
-        g = np.zeros(self.jac_dims)
-        g[self.jac_rows, self.jac_cols] = self.dynamic_jac_values(yy, x, params, ss)
-        return g
+        rows, cols, dims = self.jac_rows, self.jac_cols, self.jac_dims
+        kept = self.__dict__.get("_jac_flat")                # positions in the flat array, kept while the pattern is the same
+        if kept is None or kept[0] is not rows or kept[1] is not cols or kept[2] != tuple(dims):
+            kept = self.__dict__["_jac_flat"] = (rows, cols, tuple(dims), np.asarray(rows, np.intp) * dims[1] + np.asarray(cols, np.intp))
+        g = np.zeros(dims[0] * dims[1])
+        g[kept[3]] = self.dynamic_jac_values(yy, x, params, ss)
+        return g.reshape(kept[2])
 
     def dynamic_jac_values(self, yy, x=None, params=None, ss=None):
         """Structural non-zeros of the dynamic Jacobian, at ``(jac_rows, jac_cols)``."""

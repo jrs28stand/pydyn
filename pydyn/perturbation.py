@@ -47,7 +47,7 @@ class SolverOptionError(ValueError):
 def aim_solver_set(model) -> bool:
     """``options_.aim_solver`` (``aim_solver``, ``dr=aim``) as the .mod file's statements (or the run's options_) set it."""
     from . import options as _opt
-    v = _opt.stoch_options(model).get("aim_solver")
+    v = _opt._kept(model, _opt.STOCH_KINDS)[1].get("aim_solver")
     if isinstance(v, (list, tuple, np.ndarray)):
         v = np.ravel(v)[0] if np.size(v) else False
     return bool(v.strip().lower() in ("true", "1") if isinstance(v, str) else v)

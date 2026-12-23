@@ -9,6 +9,7 @@ that a pydyn function does not act on (so that nothing that would change results
 from __future__ import annotations
 
 import warnings
+from operator import is_ as _is
 
 #: options that only affect what Dynare prints, plots or stores
 COSMETIC = {
@@ -28,10 +29,60 @@ class UnsupportedOptionWarning(UserWarning):
 #: (of any of these kinds) only overrides the options it sets
 ACCUMULATED_OPTIONS = ("steady", "check", "stoch_simul", "estimation", "calib_smoother")
 
+STOCH_KINDS = ("check", "stoch_simul", "estimation", "calib_smoother")
+STEADY_KINDS = ("steady", "check")
+
 _MISSING = object()
 
 
+def _kept(model, kinds):
+    """What :func:`accumulated` gives for ``kinds``, kept on the model: ``(marks, options, derived)``.  ``marks`` lists every object the
+    result comes from (the statements' dicts with their keys and values, ``model.options[kind]``, the options as parsed): it is compared
+    object by object at each call, so any option set, replaced or removed by hand is noticed.  ``derived`` holds what callers
+    work out of these options alone (:func:`derived`)."""
+    seq, options, parsed = getattr(model, "options_sequence", None), model.options, getattr(model, "_options_parsed", None) or {}
+    marks = [seq, options]
+    if seq:
+        marks += seq
+        for kind, opts in seq:
+            if kind in kinds:
+                marks += opts
+                marks += opts.values()
+    for kind in kinds:
+        for o in (options.get(kind), parsed.get(kind)):
+            marks.append(o)
+            if o:
+                marks += o
+                marks += o.values()
+    memo = model.__dict__.get("_options_memo")
+    if memo is None:
+        memo = model.__dict__["_options_memo"] = {}
+    kept = memo.get(kinds)
+    if kept is None or len(kept[0]) != len(marks) or not all(map(_is, kept[0], marks)):
+        kept = memo[kinds] = (marks, _accumulate(model, kinds), {})
+    return kept
+
+
+def derived(model, kinds, name, compute):
+    """``compute()``, kept until an option of ``kinds`` changes (for values that depend on these options only).  Not kept when an option
+    is an object that can change in place (a list, an array)."""
+    _, opts, d = _kept(model, kinds)
+    if not all(v is None or type(v) in (str, int, float, bool) for v in opts.values()):
+        return compute()
+    if name not in d:
+        d[name] = compute()
+    return d[name]
+
+
 def accumulated(model, kinds) -> dict:
+    """Dynare's options_ as the statements of ``kinds`` leave it (:func:`_accumulate`), a new dict; worked out again only when an option
+    has changed (:func:`_kept`)."""
+    if type(kinds) is not tuple:
+        return _accumulate(model, kinds)
+    return dict(_kept(model, kinds)[1])
+
+
+def _accumulate(model, kinds) -> dict:
     """Dynare's options_ as the statements of ``kinds`` leave it: their options merged in file
     order (model.options_sequence). Options changed in ``model.options[kind]`` after the model was
     loaded take precedence; a kind whose options were emptied (``model.options[kind] = {}``) does
@@ -56,19 +107,19 @@ def accumulated(model, kinds) -> dict:
 def stoch_options(model) -> dict:
     """Options of the model's solution commands as Dynare's options_ holds them after the .mod file:
     those of check, stoch_simul, estimation and calib_smoother accumulated in file order."""
-    return accumulated(model, ("check", "stoch_simul", "estimation", "calib_smoother"))
+    return accumulated(model, STOCH_KINDS)
 
 
 def steady_options(model) -> dict:
     """Options of the steady-state computation: those of steady and check (which takes the steady
     options) accumulated in file order, as in Dynare's options_."""
-    return accumulated(model, ("steady", "check"))
+    return accumulated(model, STEADY_KINDS)
 
 
 def qz_criterium(model, value=None, default=1.0 + 1e-6) -> float:
     if value is not None:
         return float(value)
-    v = stoch_options(model).get("qz_criterium")
+    v = _kept(model, STOCH_KINDS)[1].get("qz_criterium")
     if v is None:                                         # options_.qz_criterium = ... written by MATLAB lines of the .mod file
         v = matlab_option(model, "qz_criterium", default=default)
     return float(v)
@@ -76,7 +127,7 @@ def qz_criterium(model, value=None, default=1.0 + 1e-6) -> float:
 
 def qz_zero_threshold(model, default=None):
     """options_.qz_zero_threshold as the .mod file's statements (or MATLAB lines) left it; None: Dynare's default 1e-6."""
-    v = stoch_options(model).get("qz_zero_threshold")
+    v = _kept(model, STOCH_KINDS)[1].get("qz_zero_threshold")
     if v is None:
         v = matlab_option(model, "qz_zero_threshold", default=default)
     return None if v is None else float(v)
