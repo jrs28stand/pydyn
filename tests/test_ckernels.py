@@ -372,3 +372,183 @@ def test_kalman_kernel_refuses_arrays_of_another_size():
     for bad in (dict(a=np.zeros(5), P=np.eye(5)), dict(QQ=np.eye(5)), dict(z=np.array([0, 3])), dict(QQ=np.zeros((n, n, T)))):
         with pytest.raises(ValueError, match="kalman_filter"):
             _ckernel.kalman_filter(**{**ok, **bad})
+
+
+# ---------------------------------------------------------------------------------------------- Octave mode
+needs_reference = pytest.mark.skipif(not __import__("pydyn.reflapack", fromlist=["x"]).available(), reason="no reference BLAS/LAPACK")
+
+
+def _same_bits(a, b):
+    """Equal shapes, NaN at the same places, the same bits elsewhere (the sign of a zero included)."""
+    if a is None or b is None:
+        return a is b
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    nan = np.isnan(a)
+    return a.shape == b.shape and np.array_equal(nan, np.isnan(b)) and a[~nan].tobytes() == b[~nan].tobytes()
+
+
+def test_inv_det_rcond_dispatch_matches_python():
+    """octave_la.inv_det_rcond through the kernel: the values, None and the memory layout of the Python code, singular and triangular
+    matrices and orders above KMAX included."""
+    from pydyn import octave_la as ola
+    rng = np.random.default_rng(20)
+    with np.errstate(all="ignore"):
+        for i in range(1400):
+            n = int(rng.integers(1, 9)) if i % 100 else [1, 33, 40, 32][(i // 100) % 4]
+            M = rng.normal(size=(n, n)) * 10.0 ** rng.integers(-6, 6)
+            kind = i % 7
+            if kind == 0:
+                M = M @ M.T
+                M = (M + M.T) / 2
+            elif kind == 1:
+                M = M + M.T
+            elif kind == 2:
+                M = np.diag(np.diag(M))
+            elif kind == 3:
+                M = np.triu(M)
+            elif kind == 4:
+                M = np.tril(M)
+            elif kind == 5 and n:
+                M[:, 0] = M[:, -1]
+            elif n:
+                M[0] = 0
+            for want_inv in (True, False):
+                for shared in (True, False):
+                    a, b = ola.inv_det_rcond(M, want_inv, shared), ola._inv_det_rcond_py(M, want_inv, shared)
+                    assert all(_same_bits(x, y) for x, y in zip(a, b)), (i, n, kind, a, b)
+                    if a[2] is not None:
+                        assert a[2].flags.c_contiguous == b[2].flags.c_contiguous
+
+
+@needs_reference
+def test_mtimes_kernel_matches_reference_blas():
+    from pydyn import reflapack as rl
+    rng = np.random.default_rng(21)
+
+    def layout(M, k):
+        if k == 1:
+            return np.asfortranarray(M)
+        if k == 2:
+            big = np.zeros((2 * M.shape[0], 3 * M.shape[1]))
+            big[::2, ::3] = M
+            return big[::2, ::3]
+        if k == 3:
+            return np.ascontiguousarray(M[::-1, ::-1])[::-1, ::-1]
+        M = np.ascontiguousarray(M).copy()
+        M.flags.writeable = k == 0
+        return M
+    with rl.octave_exact(), np.errstate(all="ignore"):
+        for i in range(4000):
+            m, n, p = (int(x) for x in (rng.integers(0, 9, 3) if i % 20 else rng.integers(1, 50, 3)))
+            A, B = rng.normal(size=(m, n)), rng.normal(size=(n, p))
+            for M in (A, B):
+                if i % 3 == 0:
+                    M[rng.random(M.shape) < 0.3] = 0
+                if i % 7 == 0:
+                    M[rng.random(M.shape) < 0.05] = rng.choice([np.inf, -np.inf, np.nan, -0.0])
+            ta, tb = bool(i & 1), bool(i & 2)
+            A, B = layout(A.T if ta else A, int(rng.integers(5))), layout(B.T if tb else B, int(rng.integers(5)))
+            x, y = rl.mtimes(A, B, ta=ta, tb=tb), _python(rl.mtimes, A, B, ta=ta, tb=tb)
+            assert _same_bits(x, y), (m, n, p, ta, tb)
+            assert (x.flags.f_contiguous, x.flags.c_contiguous) == (y.flags.f_contiguous, y.flags.c_contiguous)
+
+
+@needs_reference
+def test_kalman_filter_octave_mode_matches_python():
+    """Octave mode, observed states in any order, with and without zflag (the covariance update sums over the states in their order)."""
+    from pydyn import reflapack as rl
+    rng = np.random.default_rng(22)
+    with rl.octave_exact():
+        for trial in range(150):
+            n = int(rng.integers(1, 14)); pp = int(rng.integers(1, min(n, 6) + 1)); smpl = int(rng.integers(1, 60))
+            T = _stable(rng, n); Rm = rng.normal(size=(n, pp + 1)); QQ = Rm @ Rm.T
+            z = rng.choice(n, pp, replace=False)
+            H = np.diag(rng.uniform(0, 0.1, pp)) if trial % 3 else np.zeros((pp, pp))
+            P = np.eye(n) * rng.uniform(0.5, 3) if trial % 7 else np.zeros((n, n)); a = 0.1 * rng.normal(size=n)
+            Y = rng.normal(size=(pp, smpl))
+            kw = dict(return_lik=True, riccati_tol=[1e-6, 1e-12, 0.0][trial % 3], zflag=bool(trial % 4))
+            if trial % 2:
+                nan = rng.random((smpl, pp)) < 0.25
+                nan[int(rng.integers(0, smpl)):] = False
+                rows = np.flatnonzero(nan.any(axis=1))
+                kw.update(data_index=[np.flatnonzero(~nan[t]) for t in range(smpl)],
+                          no_more_missing=int(rows[-1]) + 1 if len(rows) else 0)
+            L1, l1 = _python(kalman.kalman_filter, Y, a, P, T, QQ, H, z, **kw)
+            L2, l2 = kalman.kalman_filter(Y, a, P, T, QQ, H, z, **kw)
+            assert _same_bits(l1, l2) and _same_bits(L1, L2)
+
+
+@needs_reference
+def test_stationary_smoother_octave_mode_matches_python():
+    from pydyn import reflapack as rl
+    rng = np.random.default_rng(23)
+    codes = set()
+    with rl.octave_exact(), np.errstate(all="ignore"):
+        for trial in range(150):
+            mm = int(rng.integers(1, 14)); pp = int(rng.integers(1, min(mm, 5) + 1)); smpl = int(rng.integers(1, 50))
+            ne = int(rng.integers(1, 5))
+            T = _stable(rng, mm)
+            if trial % 3 == 0:
+                T[:, rng.integers(0, mm)] = 0
+            Z = np.zeros((pp, mm)); Z[np.arange(pp), rng.choice(mm, pp, replace=False)] = 1
+            R = rng.normal(size=(mm, ne)); Q = np.diag(rng.uniform(0.5, 2, ne))
+            H = np.diag(rng.uniform(0, 0.1, pp)) if trial % 4 else np.zeros((pp, pp))
+            Y = rng.normal(size=(pp, smpl))
+            if trial % 2:
+                Y[rng.random(Y.shape) < 0.2] = np.nan
+            if trial % 50 == 49:
+                Y[0, 0] = np.inf
+            di = [np.where(~np.isnan(Y[:, t]))[0] for t in range(smpl)]
+            P = np.zeros((mm, mm)) if trial % 7 == 0 else linalg.solve_discrete_lyapunov(T, R @ Q @ R.T)
+            args = (T, Z, R, Q, H, P, Y, di, int(rng.integers(1, 4)), 1e-10, bool(trial % 2), trial % 4 < 2,
+                    rng.normal(size=mm) if trial % 3 == 0 else None, None)
+            o1 = smoother._smoother_stationary_exact(*args, _python=True)
+            o2 = smoother._smoother_stationary_exact(*args)
+            codes.add(o1 if isinstance(o1, int) else 0)
+            if isinstance(o1, int):
+                assert o1 == o2
+            else:
+                assert all(_same_bits(o1[k], o2[k]) for k in o1), trial
+    assert codes == {0, 422}
+
+
+@needs_reference
+def test_first_order_simulation_octave_mode_matches_python():
+    from pydyn import reflapack as rl
+    rng = np.random.default_rng(24)
+    with rl.octave_exact():
+        for i in range(60):
+            n = int(rng.integers(1, 8)); nx = int(rng.integers(1, n + 1)); ne = int(rng.integers(1, 4))
+            dr = dict(order=1, ys=rng.normal(size=n), order_var=rng.permutation(n), state_var=rng.choice(n, nx, replace=False),
+                      ghx=0.4 * rng.normal(size=(n, nx)), ghu=rng.normal(size=(n, ne)))
+            sh = rng.normal(size=(int(rng.integers(1, 3)), int(rng.integers(1, 40)), ne)); y0 = rng.normal(size=n) if i % 2 else None
+            assert _same_bits(sim.simulate_batch(dr, sh, y0=y0), _python(sim.simulate_batch, dr, sh, y0=y0))
+
+
+@needs_reference
+@pytest.mark.filterwarnings("ignore::UserWarning")
+def test_full_analytic_hessian_filter_octave_mode_matches_python():
+    from pydyn import analytic_hessian as ah, reflapack as rl
+    rng = np.random.default_rng(25)
+    used = 0
+    with rl.octave_exact():
+        for i in range(40):
+            mm = int(rng.integers(1, 7)); pp = int(rng.integers(1, min(3, mm) + 1)); k = int(rng.integers(1, 5))
+            smpl = int(rng.integers(1, 30)); nc, nv = k * (k + 1) // 2, mm * (mm + 1) // 2
+            T = _stable(rng, mm); R = rng.normal(size=(mm, pp + 1)); QQ = R @ R.T
+            H = np.diag(rng.uniform(0.1, 1, pp)) if i % 2 else np.zeros((pp, pp))
+
+            def g(*s):
+                return 0.1 * rng.normal(size=s)
+
+            def sy(n, *r):
+                x = g(n, n, *r)
+                return x + np.swapaxes(x, 0, 1)
+            D = dict(k=k, DT=g(mm, mm, k), DYss=g(mm, k), DOm=sy(mm, k), DH=sy(pp, k), DP=sy(mm, k), D2T=g(mm * mm, nc),
+                     D2Yss=g(mm, k, k), D2Om=g(nv, nc), D2H=g(pp, pp, k, k), D2P=g(nv, nc))
+            args = (rng.normal(size=(pp, smpl)), rng.normal(size=mm), 2 * np.eye(mm), T, QQ, H, rng.choice(mm, pp, replace=False),
+                    D, 1e-10, [1e-6, 1e-1][i % 2], int(rng.integers(0, 6)), False, bool(i % 3))
+            a, b = _python(ah.multivariate_filter_full, *args), ah.multivariate_filter_full(*args)
+            assert a[0] == b[0] and _same_bits(a[1], b[1]) and _same_bits(a[2], b[2]), i
+            used += _ckernel.ad_full(*args[:11], lambda: args[-1]) is not None
+    assert used > 30

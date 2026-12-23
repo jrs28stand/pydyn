@@ -127,9 +127,18 @@ def lib():
                                         ctypes.c_int64, _vp, _i, _d]
     L.pydyn_set_ref_matmul.restype = None
     L.pydyn_set_ref_matmul.argtypes = [_i]
+    _q = ctypes.c_int64
+    L.pydyn_mtimes.restype = None
+    L.pydyn_mtimes.argtypes = [_q, _q, _q, _vp, _q, _q, _vp, _q, _q, _vp]
+    L.pydyn_simult1_ref.restype = None
+    L.pydyn_simult1_ref.argtypes = [_i] * 3 + [_vp] * 7
+    L.pydyn_ad_full.restype = _i
+    L.pydyn_ad_full.argtypes = [_i] * 6 + [_d, _d] + [_vp] * 19
     f = L.pydyn_kalman_filter
     f.restype = _i
-    f.argtypes = [_i, _i, _i, _dp, _dp, _dp, _dp, _dp, _dp, _lp, _vp, _i, _d, _d, _dp, _dp, _lp, _ip, _vp, _i]
+    f.argtypes = [_i, _i, _i, _dp, _dp, _dp, _dp, _dp, _dp, _lp, _vp, _i, _d, _d, _dp, _dp, _lp, _ip, _vp, _i, _i]
+    L.pydyn_ola_idr.restype = _i
+    L.pydyn_ola_idr.argtypes = [_i, _dp, _i, _i, _vp, _vp, _dp]
     f = L.pydyn_smoother_fwd
     f.restype = _i
     f.argtypes = [_i] * 6 + [_dp] * 5 + [_u8, _d] + [_dp] * 6 + [_vp, _vp, _ip]
@@ -175,11 +184,12 @@ def _ptr(x):
 
 
 def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol, data_index=None, no_more_missing=0, steady_from=0,
-                  octave=False):
+                  octave=False, zorder=False):
     """The recursion of ``kalman.kalman_filter`` (constant QQ, no rescaling). Returns ``(status, det, q,
     k, t_steady)``: per period the forecast-error determinant, ``v @ iF @ v`` and the number of observed
     series; status 0 ok, 2 singular until the end of the sample, 3 rerun in Python.  ``octave``: products in the order
-    of the reference BLAS (Octave's), as ``reflapack.mtimes``."""
+    of the reference BLAS (Octave's), as ``reflapack.mtimes``.  ``zorder``: the covariance update sums over the observed states in
+    increasing order (``kalman.kalman_filter``)."""
     pp, smpl = Y.shape
     n = T.shape[0]
     c = np.ascontiguousarray
@@ -203,7 +213,7 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol, data_index=None
     try:
         status = L.pydyn_kalman_filter(pp, smpl, n, *[_ptr(x) for x in arrs], _ptr(obs), int(no_more_missing),
                                        float(kalman_tol), float(riccati_tol), _p(det), _p(q), _p(kk, np.int64),
-                                       ctypes.byref(ts), _ptr(qpath), int(steady_from))
+                                       ctypes.byref(ts), _ptr(qpath), int(steady_from), int(bool(zorder)))
     finally:
         L.pydyn_set_ref_matmul(0)
     return status, det, q, kk, ts.value
@@ -222,26 +232,33 @@ def _check(*arrs):
             raise ValueError("kernel arrays must be C-contiguous float64")
 
 
-def smoother_forward(T, Z, QQ, H, Y, di_list, kalman_tol, d, nk, a, P, atilde, v, iF, L, aK, PK):
+def smoother_forward(T, Z, QQ, H, Y, di_list, kalman_tol, d, nk, a, P, atilde, v, iF, L, aK, PK, octave=False):
     """Stationary forward pass of ``smoother._smoother_multivariate`` for periods ``d``.., writing into
-    its arrays. ``Y`` is (pp, smpl). Returns (status, failing period): status 0 or 422."""
+    its arrays. ``Y`` is (pp, smpl). Returns (status, failing period): status 0 or 422.  ``octave``: the pass of
+    ``smoother._smoother_stationary_exact`` (Octave's products, ``rcond`` and ``inv``); status 3 then means that the Python code has to run."""
     _check(a, P, atilde, v, iF, L, aK, PK)
     pp, smpl = Y.shape
     mm = T.shape[0]
     c = lambda x: np.ascontiguousarray(x, dtype=float)
-    ins = [c(T), c(Z), c(QQ), c(np.broadcast_to(H, (pp, pp))), c(np.nan_to_num(Y.T))]
+    ins = [c(T), c(Z), c(QQ), c(np.broadcast_to(H, (pp, pp))), c(Y.T if octave else np.nan_to_num(Y.T))]
     _sizes("smoother_forward", T=(ins[0], (mm, mm)), Z=(ins[1], (pp, mm)), QQ=(ins[2], (mm, mm)), a=(a, (smpl + 1, mm)),
            P=(P, (smpl + 1, mm, mm)), atilde=(atilde, (smpl, mm)), v=(v, (smpl, pp)), iF=(iF, (smpl, pp, pp)), L=(L, (smpl, mm, mm)))
     obs = _obs_mask(di_list, smpl, pp)
     tf = ctypes.c_int(-1)
-    st = lib().pydyn_smoother_fwd(mm, pp, smpl, int(d), int(nk), int(PK is not None), *[_p(x) for x in ins],
-                                  _p(obs, np.uint8), float(kalman_tol), *[_p(x) for x in (a, P, atilde, v, iF, L)],
-                                  _ptr(aK), _ptr(PK), ctypes.byref(tf))
+    lb = lib()
+    lb.pydyn_set_ref_matmul(int(octave))
+    try:
+        st = lb.pydyn_smoother_fwd(mm, pp, smpl, int(d), int(nk), int(PK is not None), *[_p(x) for x in ins],
+                                   _p(obs, np.uint8), float(kalman_tol), *[_p(x) for x in (a, P, atilde, v, iF, L)],
+                                   _ptr(aK), _ptr(PK), ctypes.byref(tf))
+    finally:
+        lb.pydyn_set_ref_matmul(0)
     return st, tf.value
 
 
-def smoother_backward(Z, di_list, iF, v, L, a, P, QRt, d, r, N, alphahat, etahat, V):
-    """Backward pass of ``smoother._smoother_multivariate`` for periods ``smpl - 1`` down to ``d``."""
+def smoother_backward(Z, di_list, iF, v, L, a, P, QRt, d, r, N, alphahat, etahat, V, octave=False):
+    """Backward pass of ``smoother._smoother_multivariate`` (``octave``: of ``_smoother_stationary_exact``) for periods ``smpl - 1``
+    down to ``d``."""
     _check(iF, v, L, a, P, r, N, alphahat, etahat, V)
     smpl, pp = v.shape
     mm = L.shape[1]
@@ -250,8 +267,29 @@ def smoother_backward(Z, di_list, iF, v, L, a, P, QRt, d, r, N, alphahat, etahat
            P=(P, (smpl + 1, mm, mm)), QRt=(QRt, (QRt.shape[0], mm)), r=(r, (smpl + 1, mm)), N=(N, (smpl + 1, mm, mm)),
            alphahat=(alphahat, (smpl, mm)), etahat=(etahat, (smpl, QRt.shape[0])), V=(V, (smpl, mm, mm)))
     obs = _obs_mask(di_list, smpl, pp)
-    lib().pydyn_smoother_bwd(mm, pp, QRt.shape[0], smpl, int(d), int(N is not None), _p(Zc), _p(obs, np.uint8),
-                             *[_p(x) for x in (iF, v, L, a, P, QRt, r)], _ptr(N), _p(alphahat), _p(etahat), _ptr(V))
+    lb = lib()
+    lb.pydyn_set_ref_matmul(int(octave))
+    try:
+        lb.pydyn_smoother_bwd(mm, pp, QRt.shape[0], smpl, int(d), int(N is not None), _p(Zc), _p(obs, np.uint8),
+                              *[_p(x) for x in (iF, v, L, a, P, QRt, r)], _ptr(N), _p(alphahat), _p(etahat), _ptr(V))
+    finally:
+        lb.pydyn_set_ref_matmul(0)
+
+
+def ola_inv_det_rcond(F, want_inv, shared_type):
+    """``octave_la.inv_det_rcond`` of a square float64 matrix ``F`` in C order (``_ckernels/octave_la.c``): ``(rcond, det, inv)``, or None
+    when the Python code has to run (see ``pydyn_ola_idr``)."""
+    L = _lib if _tried else lib()
+    if L is None:
+        return None
+    n = F.shape[0]
+    out = np.empty(2)
+    iF = np.empty((n, n)) if want_inv else None
+    p = _addressof(_c_char.from_buffer(out))
+    st = L.pydyn_ola_idr(n, _p(F), int(bool(want_inv)), int(bool(shared_type)), p, p + 8, _p(iF) if want_inv else None)
+    if st == 0:
+        return None
+    return out[0], out[1], iF if st == 1 else None
 
 
 def _view(a):
@@ -515,3 +553,65 @@ def simult2_cov(ghx, ghu, ghxx, ghuu, ghxu, cst, ys, y0, ex, pruning, first, las
                         huu.ctypes.data, ghxu.ctypes.data, cst.ctypes.data, ys.ctypes.data, y0.ctypes.data, ex.ctypes.data,
                         int(first), int(last), cov.ctypes.data, path.ctypes.data)
     return cov, path
+
+
+def _addr(x):
+    """Data address of an array of any layout."""
+    try:
+        return _addressof(_c_char.from_buffer(x if x.flags.c_contiguous else x.T))
+    except (TypeError, ValueError, BufferError):
+        return x.__array_interface__["data"][0]
+
+
+def simult1_ref(ghx, eps, ov, sv, yd0, ys):
+    """The recursion of ``simult_.m`` at order 1 with Octave's operators (``simulate.simulate_batch``): the path (T x n) in levels."""
+    n, T = eps.shape
+    ghx, eps = np.asfortranarray(ghx, float), np.asfortranarray(eps, float)
+    ov, sv = np.ascontiguousarray(ov, np.int64), np.ascontiguousarray(sv, np.int64)
+    yd0, ys = np.ascontiguousarray(yd0, float), np.ascontiguousarray(ys, float)
+    _sizes("simult1_ref", ghx=(ghx, (n, sv.size)), ov=(ov, (n,)), yd0=(yd0, (n,)), ys=(ys, (n,)))
+    out = np.empty((T, n))
+    lib().pydyn_simult1_ref(n, sv.size, T, *[_addr(x) for x in (ghx, eps, ov, sv, yd0, ys, out)])
+    return out
+
+
+def ad_full(Y, a, P, T, QQ, H, z, D, kalman_tol, riccati_tol, presample, ss_all):
+    """``analytic_hessian.multivariate_filter_full`` in Octave mode without rescaling: ``(DLIK, Hess)``, or None when the Python code has
+    to run (no kernels, or a forecast-error variance that needs the correlation matrix or is singular).  ``ss_all``: a function without
+    arguments, called only when the steady-state phase starts before the end of the presample: do those periods count?"""
+    L = lib()
+    if L is None:
+        return None
+    pp, smpl = Y.shape
+    mm, k = T.shape[0], int(D["k"])
+    nc = k * (k + 1) // 2
+    c = lambda x: np.ascontiguousarray(x, dtype=float)                   # noqa: E731
+    pages = lambda x: c(np.moveaxis(np.asarray(x, float), -1, 0))        # noqa: E731  (last axis first)
+    pages2 = lambda x: c(np.moveaxis(np.asarray(x, float), (-2, -1), (0, 1)))     # noqa: E731
+
+    def unvech(X):                                                       # the dyn_vech columns as full matrices
+        X = np.asarray(X, float)
+        r = np.concatenate([np.arange(j + 1) for j in range(mm)])
+        s = np.repeat(np.arange(mm), np.arange(1, mm + 1))
+        out = np.empty((X.shape[1], mm, mm))
+        out[:, r, s] = X.T
+        out[:, s, r] = X.T
+        return out
+    if smpl == 0 or k == 0 or mm == 0 or pp == 0 or D["D2T"].shape != (mm * mm, nc) \
+            or D["D2Om"].shape != (mm * (mm + 1) // 2, nc) or D["D2P"].shape != D["D2Om"].shape:
+        return None
+    d2t = c(D["D2T"].T.reshape(nc, mm, mm).swapaxes(1, 2))               # columns in Fortran order
+    arrs = [c(Y), c(a), c(P), c(T), c(QQ), c(np.broadcast_to(np.asarray(H, float), (pp, pp))), np.ascontiguousarray(z, np.int64),
+            pages(D["DT"]), pages(D["DYss"]), pages(D["DOm"]), pages(D["DH"]), pages(D["DP"]), d2t, pages2(D["D2Yss"]),
+            unvech(D["D2Om"]), pages2(D["D2H"]), unvech(D["D2P"])]
+    shapes = [(pp, smpl), (mm,), (mm, mm), (mm, mm), (mm, mm), (pp, pp), (pp,), (k, mm, mm), (k, mm), (k, mm, mm), (k, pp, pp),
+              (k, mm, mm), (nc, mm, mm), (k, k, mm), (nc, mm, mm), (k, k, pp, pp), (nc, mm, mm)]
+    if any(x.shape != sh for x, sh in zip(arrs, shapes)) or not (0 <= arrs[6].min() and arrs[6].max() < mm):
+        return None
+    DLIK, Hess = np.empty(k), np.empty((k, k))
+    st = 4
+    for undecided in (True, False):
+        if st == 4:
+            st = L.pydyn_ad_full(k, mm, pp, smpl, int(presample), -1 if undecided else int(bool(ss_all())), float(kalman_tol),
+                                 float(riccati_tol), *[_ptr(x) for x in arrs], _p(DLIK), _p(Hess))
+    return None if st else (DLIK, Hess)

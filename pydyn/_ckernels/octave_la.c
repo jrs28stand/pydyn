@@ -486,6 +486,33 @@ int pydyn_ola_inv_det_rcond(int n, const double *F, int want_inv, int shared_typ
     return want_inv && rc != 0.0;
 }
 
+/* The same for Python (octave_la.inv_det_rcond): F and iF row-major.  Returns 1 when the result is that of the Python code (iF set when
+ * want_inv), 2 when the matrix is singular for Octave (rc, det as Python gives them, no inverse), 0 when the Python code has to run:
+ * order 0 or above OLA_KMAX, a triangular matrix with rcond 0, an overflow or NaN on the way (Python's max/min treat NaN
+ * differently from fmax). */
+int pydyn_ola_idr(int n, const double *F, int want_inv, int shared_type, double *rc, double *det, double *iF)
+{
+    if (n < 1 || n > OLA_KMAX) return 0;
+    double Fc[OLA_KMAX * OLA_KMAX], X[OLA_KMAX * OLA_KMAX];
+    for (int i = 0; i < n; i++) for (int j = 0; j < n; j++) {
+        double v = F[(size_t)i * n + j];
+        if (!isfinite(v)) return 0;
+        Fc[i + (size_t)j * n] = v;
+    }
+    int r = pydyn_ola_inv_det_rcond(n, Fc, want_inv, shared_type, rc, det, X);
+    if (!isfinite(*rc) || isnan(*det)) return 0;
+    if (*rc == 0.0) return (classify(n, Fc, n) == T_UPPER || !want_inv) ? 0 : 2;
+    if (want_inv) {
+        if (!r) return 0;
+        for (int i = 0; i < n; i++) for (int j = 0; j < n; j++) {
+            double v = X[i + (size_t)j * n];
+            if (!isfinite(v)) return 0;
+            iF[(size_t)i * n + j] = v;
+        }
+    }
+    return 1;
+}
+
 /* ---------------------------------------------------------------------------------------------
  * The back substitution of lyapunov_symm.m (Dynare 7.2, method 0) on the stationary block: T (n x n, real Schur form)
  * and B = U2'*b*U2, both column-major; x (n x n) receives the solution before the final U2*x*U2'.  Every product is

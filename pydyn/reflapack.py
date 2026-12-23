@@ -37,6 +37,8 @@ import warnings
 
 import numpy as np
 
+from . import _ckernel
+
 __all__ = ["available", "exact", "EXACT", "set_exact", "octave_exact", "log", "exp", "lgamma", "tgamma", "chol", "inv", "mtimes", "mldivide", "rcond", "qr_q", "schur", "ordschur", "ordeig", "mjdgges", "matrix_type",
            "norm1", "OctaveSingularWarning"]
 
@@ -394,6 +396,19 @@ def mtimes(A, B, ta=False, tb=False, same=False):
         return np.zeros((a_nr, b_nc))
     if same and a_nr == b_nc and ta != tb:
         return _dsyrk_upper("T" if ta else "N", A)
+    L = _ckernel._lib if _ckernel._tried else _ckernel.lib()
+    if L is not None:                                   # the same sums in a compiled loop (_ckernels/kalman.c, pydyn_mtimes)
+        a0, a1 = A.strides
+        b0, b1 = B.strides
+        if (a0 | a1 | b0 | b1) & 7 == 0:
+            C = np.empty((a_nr, b_nc), order="F")
+            if ta:
+                a0, a1 = a1, a0
+            if tb:
+                b0, b1 = b1, b0
+            _addr = _ckernel._addr
+            L.pydyn_mtimes(a_nr, a_nc, b_nc, _addr(A), a0, a1, _addr(B), b0, b1, _addr(C))
+            return C
     if b_nc == 1:
         if a_nr == 1:
             return np.array([[_ddot(A, B)]])
