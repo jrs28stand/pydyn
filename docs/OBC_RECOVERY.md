@@ -95,6 +95,109 @@ the point (more than 5% of members without a solution; the integer programme rea
 
 A default must hold on every model, and this one does not. `importance` stays a documented option.
 
+## Study 2: parameter recovery
+
+**Answer.** With the bound in the model, every filter tried finds the parameters about equally well on these data.
+Ignoring the bound does not: when it binds often, the Kalman filter's estimates are badly wrong and in half the data sets
+do not even exist inside wide limits. Ignoring the uncertainty about the regime, or the second-order terms, made no
+difference that 10 data sets can see.
+
+### Design
+
+- NKM (`reference/occest_nkm.mod`), order 2 with the bound, news method, `lcp`. Data simulated from that very model,
+  120 periods of output growth, the policy rate and inflation. Two designs, differing only in the standard deviation of the
+  risk-premium shock (`sigs` 0.0041 and 0.0091): the bound binds in about 5% ("low") and 25-30% ("high") of periods.
+- Measurement error 1% of each series' variance; every method is told the true value.
+- Estimated: `phipi` (policy response to inflation), `rhos` and `sigs` (persistence and size of the risk-premium shock,
+  which drives the bound), `sigi` (policy shock). The other five stay at the truth, so this says nothing about them.
+  Identification was checked first (`identify.py`): at 120 periods the standard errors are about 6%, 2%, 9% and 7%, the
+  largest correlation 0.7, and profiles on 600 periods peak within about one standard error of the truth.
+  (`h` and `phiy` were left out: `h` is correlated 0.93 with `sigs`, `phiy` is weak. `varphip` was not tried.)
+- Maximum likelihood, no prior, wide limits. One optimiser for all methods (`optim.py`: a trust region on a fitted
+  quadratic, then a design of points whose quadratic fit gives estimate and Hessian; about 90 likelihoods). One start,
+  away from the truth. 95% intervals from the inverse Hessian.
+
+| | Method | Order | Data sets per design |
+|---|---|---|---|
+| a | Kalman filter, bound ignored | 1 | 20 |
+| b | piecewise Kalman filter | 1 | 20 |
+| c | particle filter, 1,000 particles | 1 | 10 |
+| d | particle filter, 1,000 particles (the correct model) | 2 | 10 |
+| e | ensemble filter, 400 members, `gaussian` | 2 | 20 |
+| f | ensemble filter, 400 members, `importance` | 2 | 20 |
+
+The particle filters are the slow ones, so they have fewer data sets, not fewer particles. Data set k has the same random
+numbers in both designs, so **the two designs are not independent evidence**.
+
+### Results
+
+Error as a percentage of the true value: mean (its Monte Carlo standard error), root mean square, and how many 95%
+intervals cover the truth.
+
+**Low design, the 10 common data sets** (binding 0-16% of periods, mean 6%; two data sets with none):
+
+| | phipi | rhos | sigs | sigi |
+|---|---|---|---|---|
+| a | -4.5 (2.5), 8.7, 8/10 | -0.7 (0.5), 1.8, 10/10 | 2.0 (2.7), 8.4, 10/10 | -1.4 (2.5), 7.7, 9/10 |
+| b | -0.6 (1.4), 4.3, 10/10 | -0.1 (0.5), 1.6, 10/10 | 1.1 (2.8), 8.3, 10/10 | -3.1 (2.7), 8.6, 8/10 |
+| c | -0.6 (1.5), 4.4, 10/10 | -0.0 (0.5), 1.6, 10/10 | 0.9 (2.9), 8.9, 10/10 | -3.0 (2.7), 8.6, 8/10 |
+| d | -0.6 (1.5), 4.5, 10/10 | -0.1 (0.6), 1.8, 10/10 | 1.0 (3.2), 9.7, 9/10 | -3.2 (2.6), 8.5, 8/10 |
+| e | -1.3 (1.6), 5.0, 10/10 | -0.3 (0.6), 1.7, 10/10 | 1.0 (3.1), 9.4, 9/10 | -3.0 (2.6), 8.5, 8/10 |
+| f | -0.6 (1.5), 4.6, 10/10 | -0.1 (0.6), 1.8, 10/10 | 1.0 (3.1), 9.4, 9/10 | -3.1 (2.6), 8.5, 8/10 |
+
+**High design, the 10 common data sets** (binding 10-54%, mean 30%):
+
+| | phipi | rhos | sigs | sigi |
+|---|---|---|---|---|
+| a | -34 (4.8), 37, 1/5 | -6.9 (1.0), 7.5, 2/5 | 36 (6.3), 41, 1/5 | 170 (40), 208, 1/5 |
+| b | 0.8 (1.0), 3.0, 10/10 | 0.1 (0.2), 0.7, 10/10 | 2.0 (1.9), 6.1, 10/10 | -3.1 (3.2), 10.2, 9/10 |
+| c | 1.1 (1.0), 3.1, 10/10 | 0.1 (0.3), 0.8, 10/10 | 2.5 (1.9), 6.2, 10/10 | -3.6 (3.1), 10.1, 9/10 |
+| d | 1.2 (1.0), 3.1, 10/10 | 0.0 (0.4), 1.2, 10/10 | 1.2 (2.7), 8.2, 9/10 | -3.8 (3.1), 10.2, 9/10 |
+| e | 0.4 (0.8), 2.5, 10/10 | -0.7 (0.4), 1.5, 9/10 | 2.1 (2.1), 6.8, 10/10 | -3.5 (3.2), 10.2, 9/10 |
+| f | 0.4 (0.8), 2.5, 10/10 | -0.2 (0.3), 1.0, 10/10 | 1.4 (2.4), 7.3, 10/10 | -4.2 (3.1), 10.2, 9/10 |
+
+**All 20 data sets** (methods without the particle filter):
+
+| | phipi | rhos | sigs | sigi |
+|---|---|---|---|---|
+| a, low | -4.0 (1.6), 8.2, 17/20 | -0.7 (0.4), 1.9, 19/20 | 2.1 (2.5), 11.1, 17/20 | -0.6 (1.8), 7.9, 19/20 |
+| b, low | -0.1 (1.3), 5.9, 20/20 | 0.0 (0.3), 1.5, 20/20 | 0.9 (2.3), 10.2, 19/20 | -2.0 (1.8), 7.9, 18/20 |
+| e, low | -0.5 (1.4), 6.0, 20/20 | -0.2 (0.4), 1.6, 20/20 | 1.0 (2.6), 11.6, 17/20 | -2.1 (1.7), 7.8, 18/20 |
+| f, low | -0.2 (1.4), 6.0, 20/20 | -0.0 (0.4), 1.6, 20/20 | 0.7 (2.5), 10.9, 17/20 | -2.0 (1.7), 7.8, 18/20 |
+| a, high | -36 (3.2), 39, 2/9 | -7.2 (0.7), 7.9, 3/9 | 36 (5.5), 43, 3/9 | 167 (25), 199, 2/9 |
+| b, high | 1.4 (1.1), 4.9, 19/20 | 0.3 (0.3), 1.2, 18/20 | 1.5 (2.1), 9.3, 18/20 | -2.3 (2.0), 9.2, 19/20 |
+| e, high | 1.3 (1.1), 4.9, 19/20 | -0.3 (0.3), 1.2, 18/20 | 0.8 (2.0), 8.7, 18/20 | -2.5 (2.0), 9.2, 19/20 |
+| f, high | 1.0 (1.1), 5.0, 19/20 | 0.0 (0.2), 1.0, 19/20 | -0.1 (2.0), 8.6, 19/20 | -2.9 (1.9), 8.9, 19/20 |
+
+**Method a's fits at the limit.** In 11 of the 20 high data sets (5 of the first 10) the bound-ignoring likelihood keeps
+rising to the lower limit of `phipi` (1.1). These are not crashes: it is what that likelihood says. They count in the
+errors above (at the limit) but have no interval, hence "2/9". Leaving them out flatters the method, and it is still
+badly off (9 data sets): `phipi` -26% (5.1), `rhos` -4.8% (1.1), `sigs` 18% (4.8), `sigi` 71% (19).
+
+### What each shortcut costs (same data sets, differences of estimates in % of the truth, mean and standard error)
+
+| Comparison | Isolates | Design, n | phipi | rhos | sigs | sigi |
+|---|---|---|---|---|---|---|
+| b - a | modelling the bound | low, 20 | 3.9 (1.1) | 0.7 (0.2) | -1.2 (0.5) | -1.4 (0.4) |
+| b - a | | high, 20 | 38 (3.4) | 7.5 (0.7) | -34 (4.6) | -169 (24) |
+| c - b | uncertainty about the regime | high, 10 | 0.3 (0.2) | 0.0 (0.1) | 0.5 (0.3) | -0.5 (0.4) |
+| d - c | second-order terms | high, 10 | 0.1 (0.2) | -0.1 (0.3) | -1.3 (1.3) | -0.2 (0.1) |
+| e - d | ensemble filter's approximation | high, 10 | -0.8 (0.3) | -0.7 (0.1) | 0.9 (1.2) | 0.4 (0.4) |
+| f - d | the same with `importance` | high, 10 | -0.8 (0.3) | -0.2 (0.1) | 0.2 (0.7) | -0.4 (0.2) |
+
+In the low design c - b, d - c, e - d and f - d are all within 0.7% and within about one standard error of zero.
+
+- The ensemble filter's large level errors (study 1: up to -15 log points in this model) hardly move the estimates: `e`
+  differs from the correct method by about half a standard error in `rhos` and `phipi` at most.
+- The second-order terms of this calibration are small. **This says nothing about models with more curvature.**
+
+### Checks
+
+- **Optimiser:** no estimate has a likelihood more than 0.5 below that at the truth. Fits started at the truth agree with
+  the others (numbers under "Checks of the fits" below).
+- **Guide:** in all 51 particle fits, over every point the optimiser tried, the weight without a guide was 0. The refits
+  after the search was corrected differ from the earlier ones by at most 0.06 standard errors.
+
 ## Finding: the particle filter's guide can give up silently
 
 Found while building study 1: in the cell NKM, order 1, frequent binding, dataset 0, measurement error 1%, parameter
