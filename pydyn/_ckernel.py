@@ -161,6 +161,8 @@ def lib():
     f = L.pydyn_bk_filter
     f.restype = None
     f.argtypes = [_i, _i, _i, _dp, _dp, _dp]
+    L.pydyn_varexo_det_sim.restype = None
+    L.pydyn_varexo_det_sim.argtypes = [_q] * 8 + [_i] + [_vp] * 6
     f = L.pydyn_simulate
     f.restype = None
     f.argtypes = [_i] * 7 + [_dp] * 3 + [_lp] * 3 + [_vp, ctypes.c_int64, ctypes.c_int64] * 5 + [_dp, _dp, _dp]
@@ -340,6 +342,27 @@ def simulate(order, pruning, ys, ov, sv, ipred, mats, shocks, y0):
     flat = [v for view in views for v in view]
     lib().pydyn_simulate(int(order), int(bool(pruning)), R, T, n, nx, ne, _p(ys_ov), _p(ys_sv), _p(cst),
                          _p(ov, np.int64), _p(sv, np.int64), _p(ipred, np.int64), *flat, _p(shocks), _p(x0), _p(out))
+    return out
+
+
+def varexo_det_sim(mats, order, L, n0, ns, yss, hs2, ex, ud, y0):
+    """The recursion of ``varexo_det.simulate`` for the paths ``ex`` (R, T, n_exo): ``mats`` in the order the kernel takes them,
+    ``ud`` (T + 1, n_exo_det) deviations, ``y0`` the initial state, all in decision-rule order.  Returns (R, T + 1, n), or None without
+    the kernels or for an array with a layout they do not take."""
+    lb = lib()
+    if lb is None:
+        return None
+    views = [_view(m) for m in mats]
+    if any(v is None for v in views):
+        return None
+    c = lambda x: np.ascontiguousarray(x, dtype=float)      # noqa: E731
+    R, T, nu = ex.shape
+    n = len(yss)
+    out = np.empty((R, T + 1, n))
+    out[:, 0] = y0
+    yss, hs2, ex, ud = c(yss), c(hs2), c(ex), c(ud)
+    M = np.array(views, np.int64).reshape(-1)
+    lb.pydyn_varexo_det_sim(R, T, n, n0, ns, nu, ud.shape[1], L, int(order), *(a.__array_interface__["data"][0] for a in (M, yss, hs2, ex, ud, out)))
     return out
 
 

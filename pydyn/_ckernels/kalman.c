@@ -1503,3 +1503,53 @@ void pydyn_sylvester_doubling(int n_, int m_, const double *d, double *g, double
     }
     free(t);
 }
+
+/* varexo_det.py _simulate_py (simult_varexo_det.m), R paths of T periods.  n variables, ns states (from position n0 of the decision-rule
+ * order), nu shocks, nd deterministic exogenous variables, L = exo_det_length.  M: the matrices as (pointer, row stride, column stride)
+ * triples: ghx, ghu, 0.5 is left out of ghxx and ghuu, ghxu, then for j = 0..L-1 ghud, ghxud, ghuud, 0.5*ghudud(j,j), then
+ * ghudud(k,j) for j = 0..L-1, k < j.  hs2 = ghs2/2.  ex: R x T x nu; ud: (T+1) x nd deviations; out: R x (T+1) x n, the first row of each path
+ * given, all in decision-rule order.  Products as numpy evaluates them. */
+void pydyn_varexo_det_sim(int64_t R, int64_t T, int64_t n, int64_t n0, int64_t ns, int64_t nu, int64_t nd, int64_t L, int order,
+                          const int64_t *M, const double *yss, const double *hs2, const double *ex, const double *ud, double *out)
+{
+    bint big = ns > nu ? ns : nu;
+    if (nd > big) big = nd;
+    double *w = (double *)malloc(sizeof(double) * (size_t)(3 * n + big * big + ns + 1)), *a = w + n, *b = a + n, *kr = b + n, *x = kr + big * big;
+    if (!w) abort();
+#define XM(h) (const double *)(intptr_t)M[3 * (h)], M[3 * (h) + 1], M[3 * (h) + 2]
+#define PROD(h, m, v, r) np_matmul(n, m, 1, XM(h), v, 1, 0, r)
+#define KRON(u, nu1, v, nv1) do { for (bint i_ = 0; i_ < (nu1); i_++) for (bint j_ = 0; j_ < (nv1); j_++) kr[i_ * (nv1) + j_] = (u)[i_] * (v)[j_]; } while (0)
+#define ADD(r) do { for (bint i_ = 0; i_ < n; i_++) y[i_] = y[i_] + (r)[i_]; } while (0)
+    for (bint r = 0; r < R; r++) for (bint t = 1; t <= T; t++) {
+        const double *yl = out + (r * (T + 1) + t - 1) * n, *u = ex + (r * T + t - 1) * nu;
+        double *y = out + (r * (T + 1) + t) * n;
+        for (bint i = 0; i < ns; i++) x[i] = yl[n0 + i] - yss[n0 + i];
+        PROD(0, ns, x, a);
+        PROD(1, nu, u, b);
+        for (bint i = 0; i < n; i++) y[i] = (yss[i] + a[i]) + b[i];
+        if (order == 2) {
+            KRON(x, ns, x, ns); PROD(2, ns * ns, kr, a);
+            KRON(u, nu, u, nu); PROD(3, nu * nu, kr, b);
+            for (bint i = 0; i < n; i++) y[i] = (y[i] + hs2[i]) + 0.5 * (a[i] + b[i]);
+            KRON(x, ns, u, nu); PROD(4, ns * nu, kr, a); ADD(a);
+        }
+        bint J = L + 1 - t < L ? L + 1 - t : L, h = 5 + 4 * L;
+        for (bint j = 0; j < J; j++) {
+            const double *d = ud + (t + j) * nd;
+            PROD(5 + 4 * j, nd, d, a); ADD(a);
+            if (order != 2) continue;
+            KRON(x, ns, d, nd); PROD(6 + 4 * j, ns * nd, kr, a); ADD(a);
+            KRON(u, nu, d, nd); PROD(7 + 4 * j, nu * nd, kr, a); ADD(a);
+            KRON(d, nd, d, nd); PROD(8 + 4 * j, nd * nd, kr, a); ADD(a);
+            for (bint k = 0; k < j; k++) {
+                const double *dk = ud + (t + k) * nd;
+                KRON(dk, nd, d, nd); PROD(h + j * (j - 1) / 2 + k, nd * nd, kr, a); ADD(a);
+            }
+        }
+    }
+#undef XM
+#undef PROD
+#undef KRON
+#undef ADD
+    free(w);
+}

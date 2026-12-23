@@ -305,7 +305,16 @@ def _from_steady_state_model(model, params, x=None):
 
 
 def _from_steady_state_model_interpreted(model, params, x, y):
-    tr = Translator(_resolver(model))
+    kept = model.__dict__.get("_ssm_codes")
+    if kept is None or kept[0] != id(model.steady_state_model):
+        kept = model._ssm_codes = (id(model.steady_state_model), Translator(_resolver(model)), {})
+    _, tr, codes = kept
+
+    def value(rhs):
+        code = codes.get(rhs)
+        if code is None:
+            code = codes[rhs] = compile(tr(_pkg(model, rhs)).lstrip(" \t"), "<string>", "eval")         # as eval() of the text
+        return eval(code, ns)  # noqa: S307 - model expression
     ns = dict(NAMESPACE)
     ns.update(model.functions)
     ns.update(_Y_=y, _X_=x, _P_=params)
@@ -322,7 +331,7 @@ def _from_steady_state_model_interpreted(model, params, x, y):
         try:
             if isinstance(lhs, (list, tuple)):          # [a, b] = f(...)
                 with matlab.nargout(len(lhs)):
-                    vals = eval(tr(_pkg(model, rhs)), ns)  # noqa: S307 - model expression
+                    vals = value(rhs)
                 if not isinstance(vals, (list, tuple)) or len(vals) < len(lhs):
                     raise SteadyStateError(f"steady_state_model: {rhs[:60]} does not return {len(lhs)} values")
                 for name, val in zip(lhs, vals):
@@ -330,7 +339,7 @@ def _from_steady_state_model_interpreted(model, params, x, y):
                 continue
             if not isinstance(lhs, str) or not lhs.isidentifier():
                 raise NotImplementedError(f"multiple-output steady-state assignment: {lhs}")
-            val = eval(tr(_pkg(model, rhs)), ns)  # noqa: S307 - model expression
+            val = value(rhs)
         except matlab.Unsupported as exc:
             raise SteadyStateCodeError(f"steady_state_model: a MATLAB function called in {rhs[:60]!r} cannot be "
                                    f"interpreted ({exc}); pass a Python function in Model(..., functions=...)") from None

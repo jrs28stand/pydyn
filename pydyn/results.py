@@ -169,12 +169,13 @@ def py_value(v):
     return v
 
 
-def flatten(s, prefix=""):
+def flatten(s, prefix="", out=None):
     """``{dotted name: value}`` of the leaves of a struct (nested structs are walked)."""
-    out = {}
+    if out is None:
+        out = {}
     for k, v in s.items():
         if isinstance(v, Struct):
-            out.update(flatten(v, prefix + k + "."))
+            flatten(v, prefix + k + ".", out)
         else:
             out[prefix + k] = v
     return out
@@ -825,6 +826,8 @@ class _Core(CommandsMixin):
         flat = flatten(self.options_)
         for k, v in flat.items():
             old = self._flat.get(k, _MISSING)
+            if v is old and k not in self._left_options:
+                continue
             if k in self._left_options and same_value(v, self._left_options[k]):
                 self.touched.discard(k)
             elif old is _MISSING or not same_value(v, old):
@@ -1190,17 +1193,28 @@ _VAR_LIST_STATEMENTS = {"stoch_simul", "forecast", "ramsey_policy", "discretiona
 _NOOP_NAMES = (set(_ml.PLOT_FUNCS) | {"fclose", "dyn_figure", "search"}) - set(_ml.BUILTINS)    # graphics built-ins: pydyn/mlgfx.py
 
 
+_PARTS = {}             # dotted name -> (its parent's name, its last part)
+
+
 def _tree(flat):
     """Nested struct from ``{dotted name: value}``."""
     out = Struct()
+    nodes = {"": out}
     for k, v in flat.items():
-        parts = k.split(".")
-        d = out
-        for p in parts[:-1]:
-            if not isinstance(d.get(p), Struct):
-                d[p] = Struct()
-            d = d[p]
-        d[parts[-1]] = v
+        at = _PARTS.get(k)
+        if at is None:
+            up, _, last = k.rpartition(".")
+            at = _PARTS[k] = (up, last)
+        d = nodes.get(at[0])
+        if d is None:
+            d = out
+            name = ""
+            for p in at[0].split("."):
+                name = f"{name}.{p}" if name else p
+                if not isinstance(d.get(p), Struct):
+                    d[p] = Struct()
+                d = nodes[name] = d[p]
+        d[at[1]] = v
     return out
 
 
