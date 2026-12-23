@@ -79,6 +79,31 @@ def vnorm_matlab(A):
     return vnorm(A)
 
 
+def _fast_lstsq_fn():
+    """The LAPACK call behind ``scipy.linalg.lstsq`` of scipy 1.18, without the argument handling around it (several times the cost of
+    a small problem); None for any other scipy."""
+    try:
+        import scipy
+        from scipy.linalg import _batched_linalg
+        if scipy.__version__.split(".")[:2] == ["1", "18"] and hasattr(_batched_linalg, "_lstsq"):
+            return _batched_linalg._lstsq
+    except Exception:                      # noqa: BLE001
+        pass
+    return None
+
+
+_FAST_LSTSQ = _fast_lstsq_fn()
+
+
+def _lstsq_vec(X, y):
+    """``scipy.linalg.lstsq(X, y, cond=EPS / 2, lapack_driver="gelsd")[0]`` for a float matrix and vector."""
+    if _FAST_LSTSQ is not None and X.size and X.flags.aligned and y.flags.aligned and np.isfinite(X).all() and np.isfinite(y).all():
+        x, _, _, err = _FAST_LSTSQ(X, y[:, None], EPS / 2, "gelsd", False, False)
+        if not err:
+            return x[:X.shape[1], 0]
+    return linalg.lstsq(X, y, cond=EPS / 2, lapack_driver="gelsd")[0]
+
+
 # Octave's X\y (a rank-deficient least-squares problem) calls LAPACK dgelsd with rcond = -1, i.e. dlamch("E") = eps/2
 def cosn(H):
     """Multiple cosine of the first column of ``H`` with the span of the others (``cosn.m``)."""
@@ -87,11 +112,12 @@ def cosn(H):
     if X.shape[1] == 0:
         b = np.zeros(0)
     else:
-        b = linalg.lstsq(X, y, cond=EPS / 2, lapack_driver="gelsd")[0]
-        if np.any(np.isnan(b)) or np.any(np.isinf(b)):
+        b = _lstsq_vec(X, y)
+        if not np.isfinite(b).all():
             b = np.zeros_like(b)
     yhat = X @ b if X.shape[1] else np.zeros_like(y)
-    if rank(yhat.reshape(-1, 1)):
+    big = np.abs(yhat).max() if yhat.size else 0.0
+    if 1e-290 < big < 1e290 or rank(yhat.reshape(-1, 1)):            # the rank of one column is 1 unless it is zero
         return float(abs(y @ yhat / np.sqrt((y @ y) * (yhat @ yhat))))
     return 0.0
 
@@ -1289,12 +1315,9 @@ class Identification:
             freqs = np.arange(grid_nbr // 2 + 1) * (np.pi / (grid_nbr / 2))
             A, B, C, D = pr["A"], pr["B"], pr["C"], pr["D"]
             IA = np.eye(A.shape[0])
-            out = []
-            for w in freqs:
-                T = D + C @ np.linalg.solve(np.exp(1j * w) * IA - A, B)
-                g = (1 / (2 * np.pi)) * (T @ pr["Varinov"] @ T.conj().T)
-                out.append(g.ravel(order="F"))
-            return np.concatenate(out)
+            T = D + C @ np.linalg.solve(np.stack([np.exp(1j * w) * IA - A for w in freqs]), B)      # one frequency per page
+            g = (1 / (2 * np.pi)) * (T @ pr["Varinov"] @ T.conj().swapaxes(1, 2))
+            return g.swapaxes(1, 2).reshape(-1)                                                      # column by column
         return self._fjaco(f, x0)
 
     # ---------------------------------------------------------------------------------------- analysis.m
