@@ -1384,7 +1384,8 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
         trend = trend - trend.mean(axis=0)
     Yd = (obs - obs_const - trend).T                  # (n_obs, T), deviations
     smpl = Yd.shape[1]
-    di_list = [np.where(~np.isnan(Yd[:, t]))[0] for t in range(smpl)]
+    seen, all_ = ~np.isnan(Yd), np.arange(Yd.shape[0])
+    di_list = [all_ if full else np.where(seen[:, t])[0] for t, full in enumerate(seen.all(axis=0).tolist())]
 
     if occ is not None:
         return _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys, params, loglinear, obs_const,
