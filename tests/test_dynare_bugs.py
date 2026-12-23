@@ -26,7 +26,7 @@ PLUMBING = {
     ("nonlinear_estimation.py", 'if getattr(model, "_replicate_dynare_bugs", False):'),      # refusals of Dynare (_refuse_as_dynare)
     ("korder.py", "if replicate_bugs is None:"),
     # hands the flag to the reduction's solver, which calls dynare_bug
-    ("perturbation.py", 'reduction = {"replicate": getattr(model, "_replicate_dynare_bugs", False), **reduction}'),
+    ("perturbation.py", 'reduction.setdefault("replicate", getattr(model, "_replicate_dynare_bugs", False))'),
     ("results_oo.py", 'spec["replicate"] = bool(getattr(self.model, "_replicate_dynare_bugs", False))      # a logarithmic reduction without solution'),
     # what M_.sigma_e_is_diagonal and options_.logged_steady_state show; the computations that go by them call dynare_bug
     ("results.py", 'self.set_M("sigma_e_is_diagonal", np.bool_(m._sigma_e_flag if getattr(m, "_replicate_dynare_bugs", False) else diagonal))'),

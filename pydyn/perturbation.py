@@ -641,7 +641,8 @@ def first_order(model, ys=None, params=None, qz_criterium=None, loglinear=None, 
         reduction = getattr(model, "_reduction_default", None)
 
     if reduction is not None:
-        reduction = {"replicate": getattr(model, "_replicate_dynare_bugs", False), **reduction}
+        reduction = dict(reduction)
+        reduction.setdefault("replicate", getattr(model, "_replicate_dynare_bugs", False))
 
     so = _opt.stoch_options(model)               # one accumulation for the lookups below (nothing changes the options between them)
     if loglinear is None:
