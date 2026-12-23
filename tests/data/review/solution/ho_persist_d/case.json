@@ -1,0 +1,4 @@
+{
+ "why": "S-B2: by default a plain steady does not repeat the homotopy; the reference is Dynare with options_.homotopy_mode = 0 before it",
+ "mode": "default"
+}

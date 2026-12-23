@@ -1,0 +1,6 @@
+{
+ "why": "S-D5: by default oo_.autocorr holds the cells of the last run only (corrected without a warning)",
+ "mode": "default",
+ "ignore": ["oo_.autocorr{3}", "oo_.autocorr{4}"],
+ "expect": {"oo_.cells": 2}
+}

@@ -15,6 +15,7 @@ from scipy import linalg
 from scipy.linalg import lapack
 
 from . import _ckernel
+from .dynare_bugs import dynare_bug
 
 QZ_CRITERIUM = 1.0 + 1e-6  # Dynare's default: eigenvalues below this count as stable
 
@@ -229,6 +230,7 @@ def _solve_reduced(fm, f0, fp, fu, lag, lead, qz_criterium=QZ_CRITERIUM, qz_zero
             _STRUCT.clear()
         st = _STRUCT[key] = (ov, sv, ov[ns + npred:], np.ix_(ov, sv), ns, npred, nboth, nfwrd)
     ov, sv, jv, ov_sv, ns, npred, nboth, nfwrd = st
+    unsolved = False          # a logarithmic reduction that is not a solution, reproduced as Dynare returns it
     nspred, nsfwrd, ndyn = npred + nboth, nboth + nfwrd, n - ns
     nd = nspred + nsfwrd
     k = fu.shape[1]
@@ -250,7 +252,7 @@ def _solve_reduced(fm, f0, fp, fu, lag, lead, qz_criterium=QZ_CRITERIUM, qz_zero
 
     if reduction is not None:
         # A1 = [A(dyn, states) 0], B1 = B(dyn, dyn), C1 = [0 C(dyn, jumpers)]: all ndyn x ndyn, solve A1 + B1 X + C1 X^2 = 0
-        from .reduction import cycle_reduction, logarithmic_reduction, REDUCTION_MESSAGES
+        from .reduction import cycle_reduction, logarithmic_reduction, residual_ratio, REDUCTION_MESSAGES
         A1r = np.zeros((ndyn, ndyn))
         A1r[:, :nspred] = A[ns:]
         B1r = np.ascontiguousarray(B[ns:, ns:])
@@ -262,10 +264,19 @@ def _solve_reduced(fm, f0, fp, fu, lag, lead, qz_criterium=QZ_CRITERIUM, qz_zero
         else:
             X, rinfo = logarithmic_reduction(C1r, B1r, A1r, reduction["tol"], reduction["maxiter"], reduction.get("check", False),
                                              reduction.get("stats"))
+            if not rinfo:
+                # Dynare's mex call leaves the residual unchecked; the limit allows for a loose tolerance of the user
+                ratio = residual_ratio(A1r, B1r, C1r, X)
+                if ratio > max(1e-6, 10 * reduction["tol"]):
+                    unsolved = True
+                    if not dynare_bug("logarithmic-reduction-unchecked", reduction.get("replicate", False)):
+                        rinfo = (413, float(np.log(ratio)))
         if rinfo:
             err = BlanchardKahnError(REDUCTION_MESSAGES[rinfo[0]])
             err.info = rinfo
             err.partial = {}
+            if unsolved:
+                err.advice = " Use the default solver (dr=default)."
             raise err
         X = X[:, :nspred]
         hx, gx = X[:nspred], X[npred:]
@@ -342,7 +353,11 @@ def _solve_reduced(fm, f0, fp, fu, lag, lead, qz_criterium=QZ_CRITERIUM, qz_zero
     A_[:, ns:ns + nspred] += Cgx
     G, H = np.zeros((n, n)), np.empty((n, k))
     G[ov_sv] = ghx
-    H[ov] = -_np_solve(A_, FU) if k else np.zeros((n, 0))
+    if unsolved and k:         # A_ can be singular here: Octave's A\B then returns the least-squares solution
+        from . import reflapack as rl
+        H[ov] = rl.mldivide(-A_, FU) if rl.available() else np.linalg.lstsq(-A_, FU, rcond=None)[0]
+    else:
+        H[ov] = -_np_solve(A_, FU) if k else np.zeros((n, 0))
     return G, H, eig
 
 
@@ -625,6 +640,10 @@ def first_order(model, ys=None, params=None, qz_criterium=None, loglinear=None, 
     if reduction is _UNSET:
         reduction = getattr(model, "_reduction_default", None)
 
+    if reduction is not None:
+        reduction = dict(reduction)
+        reduction.setdefault("replicate", getattr(model, "_replicate_dynare_bugs", False))
+
     so = _opt.stoch_options(model)               # one accumulation for the lookups below (nothing changes the options between them)
     if loglinear is None:
         loglinear = bool(so.get("loglinear", False))
@@ -688,7 +707,7 @@ def first_order(model, ys=None, params=None, qz_criterium=None, loglinear=None, 
         if reduction is None:
             raise
         raise SolverOptionError(f"the {reduction['kind']} reduction returned a solution at which the remaining equations are singular "
-                                "(Dynare goes on with meaningless decision rules here): use the default solver (dr=default)") from None
+                                "(Dynare goes on here, with a warning of its linear solver): use the default solver (dr=default)") from None
     except BlanchardKahnError as exc:
         if (getattr(exc, "info", None) or (0,))[0] == 8:              # info(2:end) = find(isnan(M_.params))
             exc.info = (8, *((np.flatnonzero(np.isnan(np.asarray(params, float))) + 1).tolist() or [float("nan")]))

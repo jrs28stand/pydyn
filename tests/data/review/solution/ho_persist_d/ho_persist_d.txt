@@ -1,0 +1,6 @@
+== ho_persist_d.mod  oct: ok 
+   pyx: ok EQUAL oo_ 0, M_ 0, options_ 1
+        warning DynareBugWarning: this run reaches a believed Dynare 7.2 bug: options_.homotopy_mode, set by steady(homotopy_mode=...), is never reset: a later plain steady runs the homotopy again, which puts the parameters and exogen
+   pyd: ok DIFFERS oo_ 1, M_ 1, options_ 1
+        oo_.steady_state: rel 6.30e-01 at (3, 1): Dynare 32.222904 | pydyn 11.907394
+        warning DynareBugWarning: this run reaches a believed Dynare 7.2 bug: options_.homotopy_mode, set by steady(homotopy_mode=...), is never reset: a later plain steady runs the homotopy again, which puts the parameters and exogen

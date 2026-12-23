@@ -499,8 +499,8 @@ def conditional_variance_decomposition(m, dr, steps, var_list=None, *, Sigma_e=N
     steps = [int(s) for s in np.atleast_1d(steps)]
     if any(s <= 0 for s in steps):
         raise ValueError("Conditional variance decomposition: All periods must be strictly positive")
-    if any(b <= a for a, b in zip(steps[:-1], steps[1:])):
-        raise ValueError("conditional variance decomposition: periods must be strictly increasing")
+    in_turn = any(b <= a for a, b in zip(steps[:-1], steps[1:])) and dynare_bug(
+        "cvd-unsorted-periods", getattr(m, "_replicate_dynare_bugs", False), m)
     n, nexo = R.n, R.nexo
     trans = np.zeros((n, n))
     trans[:, R.index_states] = R.ghx
@@ -514,11 +514,16 @@ def conditional_variance_decomposition(m, dr, steps, var_list=None, *, Sigma_e=N
         BB = np.outer(B[:, i], B[:, i])
         V = np.zeros((n, n))
         j = 0
-        for h in range(1, steps[-1] + 1):
+        for h in range(1, max(steps) + 1):
             V = trans @ V @ trans.T + BB
-            if h == steps[j]:
-                cv[R.order_var, j, i] = np.diag(V)
-                j += 1
+            if in_turn:                      # Dynare waits for Steps(m): a period already passed is never filled, nor any after it
+                if j < len(steps) and h == steps[j]:
+                    cv[R.order_var, j, i] = np.diag(V)
+                    j += 1
+            else:
+                for k, s in enumerate(steps):
+                    if s == h:
+                        cv[R.order_var, k, i] = np.diag(V)
     cv = cv[ivar]
     tot = cv.sum(axis=2)
     with np.errstate(all="ignore"):

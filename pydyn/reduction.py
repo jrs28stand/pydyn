@@ -60,6 +60,19 @@ def _norm1(a):
     return float(np.max(np.sum(np.abs(a), axis=0))) if a.size else 0.0
 
 
+def residual_ratio(A0, A1, A2, X):
+    """Largest row of ``A0 + A1 X + A2 X^2`` relative to the same row of the coefficients times the size of ``X`` (at least 1):
+    rounding error (about 1e-15) for a solution, whatever the scales of the equations."""
+    if not A0.size:
+        return 0.0
+    with np.errstate(all="ignore"):
+        g = max(1.0, float(np.abs(X).sum(axis=1).max()))
+        res = np.abs(A0 + (A1 + A2 @ X) @ X).sum(axis=1)
+        size = np.abs(A0).sum(axis=1) + g * np.abs(A1).sum(axis=1) + g * g * np.abs(A2).sum(axis=1)
+        ratio = np.where(res == 0, 0.0, res / size)
+    return float(ratio.max()) if np.isfinite(ratio).all() else np.inf
+
+
 def _left_divide(a, b):
     """``a\\b`` as LAPACK's dgesv: returns (solution, info); if ``a`` is exactly singular (info > 0) ``b`` comes back unchanged."""
     _, _, x, info = lapack.dgesv(np.asfortranarray(a), np.asfortranarray(b))

@@ -1,0 +1,4 @@
+{
+ "why": "L6: the last observation_trends block counts by default; the reference is Dynare on the file without the first block",
+ "mode": "default"
+}

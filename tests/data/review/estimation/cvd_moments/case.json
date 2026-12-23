@@ -1,0 +1,3 @@
+{
+ "why": "S-D4: posterior and prior moments go through conditional_variance_decomposition.m too. octave.mat is cut down to the theoretical moments"
+}
