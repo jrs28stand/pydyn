@@ -4053,6 +4053,23 @@ def _normcdf(I, a, nout):
     return ret(0.5 * special.erfc(-farr(z) / math.sqrt(2)))
 
 
+@bi("logncdf")
+def _logncdf(I, a, nout):
+    """logncdf(x[, mu[, sigma]]) of Octave's statistics package (no confidence bounds, no 'upper')."""
+    _nargs(a, 1, 3, "logncdf")
+    x = farrn(a[0])
+    mu = farrn(a[1]) if len(a) > 1 else np.zeros((1, 1))
+    sg = farrn(a[2]) if len(a) > 2 else np.ones((1, 1))
+    x, mu = _bcast(x, mu)
+    x, sg = _bcast(x, sg)
+    mu, sg = _bcast(mu, sg)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        z = (np.log(np.where(x <= 0, 0.0, x)) - mu) / sg
+        p = 0.5 * special.erfc(-z / math.sqrt(2))
+        p = np.where(np.isnan(x) | np.isnan(mu) | ~(sg > 0), np.nan, p)
+    return ret(np.broadcast_to(p, np.broadcast_shapes(x.shape, mu.shape, sg.shape)).copy())
+
+
 @bi("normpdf")
 def _normpdf(I, a, nout):
     _nargs(a, 1, 3, "normpdf")
