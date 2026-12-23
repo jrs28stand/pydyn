@@ -259,6 +259,12 @@ noblas:
         }
 }
 
+/* the same for the other files */
+void pydyn_c_matmul(bint m, bint n, bint p, const double *A, bint am, bint an, const double *B, bint bn, bint bp, double *C)
+{
+    np_matmul(m, n, p, A, am, an, B, bn, bp, C);
+}
+
 /* Shorthands for C-contiguous operands: */
 #define MM(m, n, p, A, B, C) np_matmul(m, n, p, A, n, 1, B, p, 1, C)       /* A @ B */
 #define MMT(m, n, p, A, B, C) np_matmul(m, n, p, A, n, 1, B, 1, n, C)      /* A @ B.T, B stored p x n */

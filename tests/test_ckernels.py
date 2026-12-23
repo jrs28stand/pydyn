@@ -736,3 +736,81 @@ def test_initial_state_smoother_octave_mode_matches_python():
             o = smoother._smoother_stationary_exact(T, Z, R, Q, H, P, Y, di, 1, 1e-10, True, False, a, None, _python=True)
             assert _same_bits(0.0 + mt(P, mt(T, r, ta=True).ravel()).ravel(), o["alphahat0"])
             assert _same_bits(P - mt(mt(P, mt(mt(T, N, ta=True), T)), P), o["V0"])
+
+
+def _outcome(f):
+    """What a call gives, for a comparison bit for bit: arrays with shape, type, layout and bytes; errors with message, info and partial."""
+    from pydyn.perturbation import BlanchardKahnError
+    flat = []
+
+    def add(v):
+        if isinstance(v, (tuple, list)):
+            for x in v:
+                add(x)
+        elif isinstance(v, np.ndarray):
+            flat.append((v.shape, v.dtype.str, v.strides if min(v.shape, default=0) > 1 else None, v.tobytes()))
+        else:
+            flat.append(repr(v))
+    try:
+        add(f())
+    except BlanchardKahnError as e:
+        add(["Blanchard-Kahn", str(e), getattr(e, "info", None)] + sorted((e.partial or {}).items()))
+    except (np.linalg.LinAlgError, ValueError) as e:
+        add([type(e).__name__, str(e)])
+    return flat
+
+
+def test_first_order_solution_matches_python():
+    """perturbation._solve_compiled against _solve_reduced: solutions, eigenvalues, gx and every failure, bit for bit."""
+    from collections import Counter
+    from pydyn import perturbation as pt
+    rng = np.random.default_rng(21)
+    seen = Counter()
+    for t in range(2500):
+        n = int(rng.integers(1, 8) if t % 3 else rng.integers(1, 45))
+        k = int(rng.integers(0, 5))
+        lag, lead = (rng.random(n) < rng.uniform(0, 1) * (rng.random() > .15) for _ in range(2))
+        if t % 11 == 0:                                                     # no static variable
+            lag = lag | ~lead
+        f0 = rng.normal(size=(n, n)) + (3 + n ** .5) * np.eye(n) * rng.integers(0, 2)
+        fm = rng.normal(size=(n, n)) * lag * rng.choice([.1, .4, 1., 3.])
+        fp = rng.normal(size=(n, n)) * lead * rng.choice([.1, .4, 1., 3.])
+        fu = rng.normal(size=(n, k))
+        if t % 4 == 0:                                                      # many zeros
+            m = rng.random((n, n)) < .6
+            fm, fp, f0 = fm * m, fp * m, f0 * (m | np.eye(n, dtype=bool))
+        if t % 31 == 0 and n > 1:                                           # a variable that appears nowhere, an empty equation
+            f0[:, 0] = fm[:, 0] = 0
+        if t % 37 == 0 and n > 1:
+            f0[0] = fm[0] = fp[0] = 0
+        if t % 41 == 0:
+            f0[0, 0] = np.nan if t % 2 else np.inf
+        if t % 7 == 0:                                                      # views of the whole Jacobian, as in the callers
+            J = np.hstack([fm, f0, fp, fu])
+            J = np.asfortranarray(J) if t % 2 else J
+            fm, f0, fp, fu = J[:, :n], J[:, n:2 * n], J[:, 2 * n:3 * n], J[:, 3 * n:]
+        qz = 1.0 + 1e-6 if t % 5 else 0.999999
+        zt = None if t % 9 else 1e-2
+        flags = (lag, lead) if t % 2 else (None, None)
+        res = []
+        missing = object()
+
+        def compiled(ex=None):
+            ex = {}
+            r = pt._solve_compiled(fm, f0, fp, fu, *flags, qz, zt, ex)
+            return missing if r is None else (r, ex["gx"])
+
+        def python():
+            ex = {}
+            lg, ld = flags if flags[0] is not None else (np.any(fm != 0, axis=0), np.any(fp != 0, axis=0))
+            return pt._solve_reduced(fm, f0, fp, fu, lg, ld, qz, zt, extras=ex), ex["gx"]
+        with np.errstate(all="ignore"):
+            res = [_outcome(compiled), _outcome(lambda: _python(python))]
+        what = res[1][2].strip("(").split(",")[0] if res[1][0] == "'Blanchard-Kahn'" else res[1][0] if isinstance(res[1][0], str) else "solved"
+        if res[0] == [repr(missing)]:
+            seen["Python " + what] += 1
+            assert what != "solved"
+            continue
+        seen[what] += 1
+        assert res[0] == res[1], (t, n, k, what)
+    assert all(seen[w] > 0 for w in ("solved", "3", "4", "5", "7", "Python 8", "Python 10")), seen

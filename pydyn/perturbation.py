@@ -195,6 +195,12 @@ def solve_linear_re(fm, f0, fp, fu, qz_criterium=QZ_CRITERIUM, lead_lag_incidenc
         return _solve_full(fm, f0, fp, fu, qz_criterium)
     if method != "reduced":
         raise ValueError(f"unknown first-order solver {method!r}")
+    if reduction is None:
+        lli = lead_lag_incidence
+        r = _solve_compiled(fm, f0, fp, fu, None if lli is None else lli[:, 0] > 0, None if lli is None else lli[:, 2] > 0,
+                            qz_criterium, qz_zero_threshold, extras)
+        if r is not None:
+            return r
     if lead_lag_incidence is None:
         lag, lead = np.any(fm != 0, axis=0), np.any(fp != 0, axis=0)
     else:
@@ -208,13 +214,65 @@ def _np_solve(a, b):
     return np.linalg.solve(a, b) if r is None else r
 
 
+def _zero_eigenvalue_error(eig):
+    err = BlanchardKahnError("one of the generalised eigenvalues is close to 0/0 "
+                             "(the model has a singularity: Dynare's error 7)")
+    err.info = (7, float("nan"))
+    err.partial = {"eigval": eig}
+    return err
+
+
+def _bk_error(eig, sdim, nspred, nsfwrd, qz_criterium):
+    """Dynare's info vector (dyn_first_order_solver.m): code 3 (no stable solution) or 4 (indeterminacy), and a measure of the
+    distance to the Blanchard-Kahn conditions."""
+    nd = nspred + nsfwrd
+    nba = nd - sdim
+    kind = "indeterminacy" if sdim > nspred else "no stable solution"
+    err = BlanchardKahnError(
+        f"Blanchard-Kahn conditions not satisfied ({kind}): {nba} unstable roots for "
+        f"{nsfwrd} forward-looking variables")
+    with np.errstate(all="ignore"):
+        temp = np.sort(np.abs(eig))
+    temp = (temp[nd - nba:nd - nsfwrd] if nba > nsfwrd else temp[nd - nsfwrd:nd - nba]) - 1 - qz_criterium
+    err.info = (3 if nba > nsfwrd else 4, float(temp @ temp))
+    err.partial = {"eigval": eig, "sdim": sdim, "edim": len(eig) - sdim}
+    return err
+
+
+def _rank_error(eig, sdim, rc):
+    err = BlanchardKahnError("rank condition not satisfied")
+    err.info = (5, float(-np.log(rc)) if rc > 0 else np.inf)
+    err.partial = {"eigval": eig, "sdim": sdim, "edim": len(eig) - sdim}
+    return err
+
+
+def _solve_compiled(fm, f0, fp, fu, lag, lead, qz_criterium, qz_zero_threshold, extras):
+    """:func:`_solve_reduced` (QZ) through ``_ckernels/perturbation.c``: the same bits and the same errors; None when the Python code
+    has to run.  ``lag``/``lead`` None: read off the non-zero columns of ``fm``/``fp``."""
+    zt = QZ_ZERO_THRESHOLD if qz_zero_threshold is None else float(qz_zero_threshold)
+    r = _ckernel.first_order(fm, f0, fp, fu, lag, lead, qz_criterium, zt, extras is not None)
+    if r is None:
+        return None
+    status, G, H, eig, gx, (_, npred, nboth, nfwrd, sdim), rc = r
+    if status == 2:
+        raise _zero_eigenvalue_error(eig)
+    if status == 3:
+        raise _bk_error(eig, sdim, npred + nboth, nboth + nfwrd, qz_criterium)
+    if status == 5:
+        raise _rank_error(eig, sdim, rc)
+    if extras is not None:
+        extras["gx"] = gx
+    return G, H, eig
+
+
 def _solve_reduced(fm, f0, fp, fu, lag, lead, qz_criterium=QZ_CRITERIUM, qz_zero_threshold=None, reduction=None, extras=None):
     """Port of the QZ branch of Dynare's dyn_first_order_solver.m.
 
     Variables are put in decision-rule order (static, purely backward, mixed, purely forward).
     The static variables are eliminated with a QR factorisation of their columns of ``f0``; the
     generalised Schur decomposition is then taken of a pencil of size npred + 2*nboth + nfwrd
-    instead of 2n. With ``reduction`` the branch of ``dyn_first_order_solver.m`` that calls ``cycle_reduction`` /
+    instead of 2n. ``_ckernels/perturbation.c`` runs these steps in C (:func:`_solve_compiled`); this function is their definition and
+    the fallback. With ``reduction`` the branch of ``dyn_first_order_solver.m`` that calls ``cycle_reduction`` /
     ``logarithmic_reduction`` on the dynamic block replaces the QZ step (see :func:`solve_linear_re`)."""
     n = f0.shape[0]
     key = (lag.tobytes(), lead.tobytes())
@@ -286,40 +344,21 @@ def _solve_reduced(fm, f0, fp, fu, lag, lead, qz_criterium=QZ_CRITERIUM, qz_zero
             eig = alpha / beta
         zt = QZ_ZERO_THRESHOLD if qz_zero_threshold is None else float(qz_zero_threshold)   # options_.qz_zero_threshold
         if ((np.abs(alpha) <= zt) & (np.abs(beta) <= zt)).any():
-            err = BlanchardKahnError("one of the generalised eigenvalues is close to 0/0 "
-                                     "(the model has a singularity: Dynare's error 7)")
-            err.info = (7, float("nan"))
-            err.partial = {"eigval": eig}
-            raise err
+            raise _zero_eigenvalue_error(eig)
     else:
         S = T = w = np.zeros((0, 0))
         eig, sdim = np.zeros(0), 0
     if reduction is not None:
         pass
     elif sdim != nspred:
-        kind = "indeterminacy" if sdim > nspred else "no stable solution"
-        err = BlanchardKahnError(
-            f"Blanchard-Kahn conditions not satisfied ({kind}): {nd - sdim} unstable roots for "
-            f"{nsfwrd} forward-looking variables")
-        # Dynare's info vector (dyn_first_order_solver.m): code 3 (no stable solution) or 4
-        # (indeterminacy), and a measure of the distance to the Blanchard-Kahn conditions
-        nba = nd - sdim
-        with np.errstate(all="ignore"):
-            temp = np.sort(np.abs(eig))
-        temp = (temp[nd - nba:nd - nsfwrd] if nba > nsfwrd else temp[nd - nsfwrd:nd - nba]) - 1 - qz_criterium
-        err.info = (3 if nba > nsfwrd else 4, float(temp @ temp))
-        err.partial = {"eigval": eig, "sdim": sdim, "edim": len(eig) - sdim}
-        raise err
+        raise _bk_error(eig, sdim, nspred, nsfwrd, qz_criterium)
     if reduction is None:
         w11, w12, w22 = w[:nspred, :nspred], w[:nspred, nspred:], w[nspred:, nspred:]
         if nsfwrd:
             lu, piv, info = lapack.dgetrf(w22.T)
             rc = lapack.dgecon(lu, np.abs(w22).sum(axis=1).max())[0] if info == 0 else 0.0
             if rc < 1e-9:
-                err = BlanchardKahnError("rank condition not satisfied")
-                err.info = (5, float(-np.log(rc)) if rc > 0 else np.inf)
-                err.partial = {"eigval": eig, "sdim": sdim, "edim": len(eig) - sdim}
-                raise err
+                raise _rank_error(eig, sdim, rc)
             gx = -lapack.dgetrs(lu, piv, w12.T)[0]                     # jumpers on states
         else:
             gx = np.zeros((0, nspred))

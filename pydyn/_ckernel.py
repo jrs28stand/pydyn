@@ -30,7 +30,7 @@ from pathlib import Path
 import numpy as np
 
 _DIR = Path(__file__).resolve().parent / "_ckernels"
-_SOURCES = ["kalman.c", "octave_la.c", "octave_cplx.c", "libm_vec.c"]
+_SOURCES = ["kalman.c", "perturbation.c", "octave_la.c", "octave_cplx.c", "libm_vec.c"]
 _FLAGS = ["-O2", "-ffp-contract=off", "-std=c99", "-shared", "-fPIC"]
 _lib = None
 _tried = False
@@ -144,6 +144,10 @@ def lib():
     L.pydyn_univariate_filter.argtypes = ([_i] * 5 + [_vp] * 4 + [_q, _q] + [_vp] * 5 + [_i, _d, _d, _d, _vp])
     L.pydyn_ad_full.restype = _i
     L.pydyn_ad_full.argtypes = [_i] * 7 + [_d, _d] + [_vp] * 20
+    L.pydyn_set_scipy_lapack.restype = None
+    L.pydyn_set_scipy_lapack.argtypes = [_vp] * 8
+    L.pydyn_first_order.restype = _i
+    L.pydyn_first_order.argtypes = [_i, _i] + [_vp, _q, _q] * 4 + [_vp, _vp, _d, _d] + [_vp] * 6
     f = L.pydyn_kalman_filter
     f.restype = _i
     f.argtypes = [_i, _i, _i, _dp, _dp, _dp, _dp, _dp, _dp, _lp, _vp, _i, _d, _d, _dp, _dp, _lp, _ip, _vp, _i, _i, _dp]
@@ -437,6 +441,81 @@ def np_solve(a, b):
                         b2.strides[0] // 8, b2.strides[1] // 8, out.ctypes.data):
         return None
     return out.reshape(n) if b.ndim == 1 else out
+
+
+_scipy_ready = [None]
+
+
+def _scipy_lapack(L):
+    """Hand the routines of scipy's LAPACK, those ``scipy.linalg.lapack`` wraps, to the kernels (once); False when scipy does not give
+    them with 32-bit integers."""
+    if _scipy_ready[0] is None:
+        try:
+            from scipy.linalg import cython_lapack
+            name, ptr = ctypes.pythonapi.PyCapsule_GetName, ctypes.pythonapi.PyCapsule_GetPointer
+            name.restype, name.argtypes, ptr.restype, ptr.argtypes = ctypes.c_char_p, [ctypes.py_object], _vp, [ctypes.py_object, ctypes.c_char_p]
+            fs = []
+            for f in ("dgeqrf", "dormqr", "dgges", "dgetrf", "dgecon", "dgetrs", "dtrtrs", "dgees"):
+                cap = cython_lapack.__pyx_capi__[f]
+                sig = name(cap)
+                if b" *, int *)" not in sig[-12:]  or b"int64" in sig or b"long" in sig:
+                    raise ImportError("scipy's LAPACK has 64-bit integers")
+                fs.append(ptr(cap, sig))
+            L.pydyn_set_scipy_lapack(*fs)
+            _scipy_ready[0] = True
+        except (ImportError, AttributeError, KeyError):
+            if os.environ.get("PYDYN_CKERNEL") == "1":
+                raise
+            _scipy_ready[0] = False
+    return _scipy_ready[0]
+
+
+def _addr_strides(x):
+    """(address, strides in elements) of a 2-D float64 array of any layout with positive strides, or None."""
+    s0, s1 = x.strides
+    if x.dtype != np.float64 or (s0 | s1) & 7 or s0 < 0 or s1 < 0:
+        return None
+    return x.__array_interface__["data"][0], s0 >> 3, s1 >> 3
+
+
+def first_order(fm, f0, fp, fu, lag, lead, qz_criterium, zero_threshold, want_gx=True):
+    """The QZ branch of ``perturbation._solve_reduced`` (``_ckernels/perturbation.c``): ``(status, G, H, eig, gx, counts, rcond)`` with
+    ``counts`` = (nstatic, npred, nboth, nfwrd, sdim), or None when the Python code has to run.  ``lag``, ``lead``: boolean arrays, or
+    None to read them off the non-zero columns of ``fm`` and ``fp``.  status 0: solved; 2: an eigenvalue 0/0; 3: Blanchard-Kahn conditions; 5: rank
+    condition."""
+    L = _lib if _tried else lib()
+    if L is None or not (_scipy_ready[0] or _scipy_lapack(L)):
+        return None
+    n = f0.shape[0]
+    if n == 0 or f0.shape != (n, n) or fm.shape != (n, n) or fp.shape != (n, n) or fu.ndim != 2 or fu.shape[0] != n:
+        return None
+    k = fu.shape[1]
+    a = []
+    for x in (fm, f0, fp, fu):
+        v = _addr_strides(x)
+        if v is None:
+            return None
+        a += v
+    if lag is not None:
+        lag, lead = np.ascontiguousarray(lag, np.uint8), np.ascontiguousarray(lead, np.uint8)
+        if lag.shape != (n,) or lead.shape != (n,):
+            return None
+    G, H = np.empty((n, n)), np.empty((n, k))
+    buf = np.empty(4 * n + 1 + n * n)
+    cnt = (ctypes.c_int * 6)()
+    p = _addressof(_c_char.from_buffer(buf))
+    st = L.pydyn_first_order(n, k, *a, _ptr(lag), _ptr(lead), qz_criterium, zero_threshold, _p(G), _p(H), p + 8 * (4 * n + 1), p, cnt,
+                             p + 32 * n)
+    if st == 1:
+        return None
+    ns, npred, nboth, nfwrd, sdim, cplx = cnt
+    nd = npred + 2 * nboth + nfwrd
+    eig = buf[:2 * nd].view(np.complex128).copy() if cplx else buf[:nd].copy()
+    gx = None
+    if want_gx and st == 0:
+        sp, sf = npred + nboth, nboth + nfwrd
+        gx = buf[4 * n + 1:4 * n + 1 + sf * sp].reshape((sf, sp), order="F").copy(order="F")
+    return st, G, H, eig, gx, (ns, npred, nboth, nfwrd, sdim), buf[4 * n]
 
 
 def mt_init_by_array(key):
