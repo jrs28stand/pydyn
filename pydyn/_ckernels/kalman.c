@@ -259,6 +259,14 @@ noblas:
         }
 }
 
+/* perturbation.FirstOrderSolution.irf: out[t] = y, y = G @ y (out: periods x n, C order; y0 = H @ shock) */
+void pydyn_irf(int n_, int periods, const double *G, int64_t g0, int64_t g1, const double *y0, double *out)
+{
+    bint n = n_;
+    if (periods > 0) memcpy(out, y0, sizeof(double) * (size_t)n);
+    for (bint t = 1; t < periods; t++) np_matmul(n, n, 1, G, g0, g1, out + (t - 1) * n, 1, 0, out + t * n);
+}
+
 /* the same for the other files */
 void pydyn_c_matmul(bint m, bint n, bint p, const double *A, bint am, bint an, const double *B, bint bn, bint bp, double *C)
 {

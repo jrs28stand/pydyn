@@ -11,6 +11,8 @@ from __future__ import annotations
 import warnings
 from operator import is_ as _is
 
+import numpy as np
+
 #: options that only affect what Dynare prints, plots or stores
 COSMETIC = {
     "nograph", "nodisplay", "graph_format", "noprint", "nocorr", "nomoments", "nofunctions", "tex",
@@ -32,16 +34,19 @@ ACCUMULATED_OPTIONS = ("steady", "check", "stoch_simul", "estimation", "calib_sm
 STOCH_KINDS = ("check", "stoch_simul", "estimation", "calib_smoother")
 STEADY_KINDS = ("steady", "check")
 
+_FIXED = (str, int, float, bool, np.float64, np.bool_, np.int64)
+
 _MISSING = object()
 
 
 def _kept(model, kinds):
     """What :func:`accumulated` gives for ``kinds``, kept on the model: ``(marks, options, derived)``.  ``marks`` lists every object the
-    result comes from (the statements' dicts with their keys and values, ``model.options[kind]``, the options as parsed): it is compared
+    result comes from (the statements' dicts with their keys and values, ``model.options[kind]``, the options as parsed, the writes of
+    MATLAB lines to options_, which :func:`derived` values may read): it is compared
     object by object at each call, so any option set, replaced or removed by hand is noticed.  ``derived`` holds what callers
     work out of these options alone (:func:`derived`)."""
     seq, options, parsed = getattr(model, "options_sequence", None), model.options, getattr(model, "_options_parsed", None) or {}
-    marks = [seq, options]
+    marks = [seq, options, *getattr(model, "matlab_options_log", ())]
     if seq:
         marks += seq
         for kind, opts in seq:
@@ -64,10 +69,10 @@ def _kept(model, kinds):
 
 
 def derived(model, kinds, name, compute):
-    """``compute()``, kept until an option of ``kinds`` changes (for values that depend on these options only).  Not kept when an option
-    is an object that can change in place (a list, an array)."""
+    """``compute()``, kept until an option of ``kinds`` or a MATLAB option changes (for values that depend on these only).  Not kept when
+    an option is an object that can change in place (a list, an array)."""
     _, opts, d = _kept(model, kinds)
-    if not all(v is None or type(v) in (str, int, float, bool) for v in opts.values()):
+    if name not in d and not all(v is None or type(v) in _FIXED for v in (*opts.values(), *(w[2] for w in getattr(model, "matlab_options_log", ())))):
         return compute()
     if name not in d:
         d[name] = compute()
@@ -116,18 +121,19 @@ def steady_options(model) -> dict:
     return accumulated(model, STEADY_KINDS)
 
 
-def qz_criterium(model, value=None, default=1.0 + 1e-6) -> float:
+def qz_criterium(model, value=None, default=1.0 + 1e-6, opts=None) -> float:
+    """options_.qz_criterium (``opts``: the options of :func:`stoch_options` when the caller has them)."""
     if value is not None:
         return float(value)
-    v = _kept(model, STOCH_KINDS)[1].get("qz_criterium")
+    v = (_kept(model, STOCH_KINDS)[1] if opts is None else opts).get("qz_criterium")
     if v is None:                                         # options_.qz_criterium = ... written by MATLAB lines of the .mod file
         v = matlab_option(model, "qz_criterium", default=default)
     return float(v)
 
 
-def qz_zero_threshold(model, default=None):
+def qz_zero_threshold(model, default=None, opts=None):
     """options_.qz_zero_threshold as the .mod file's statements (or MATLAB lines) left it; None: Dynare's default 1e-6."""
-    v = _kept(model, STOCH_KINDS)[1].get("qz_zero_threshold")
+    v = (_kept(model, STOCH_KINDS)[1] if opts is None else opts).get("qz_zero_threshold")
     if v is None:
         v = matlab_option(model, "qz_zero_threshold", default=default)
     return None if v is None else float(v)

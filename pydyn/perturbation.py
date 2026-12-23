@@ -47,7 +47,10 @@ class SolverOptionError(ValueError):
 def aim_solver_set(model) -> bool:
     """``options_.aim_solver`` (``aim_solver``, ``dr=aim``) as the .mod file's statements (or the run's options_) set it."""
     from . import options as _opt
-    v = _opt._kept(model, _opt.STOCH_KINDS)[1].get("aim_solver")
+    return _aim_flag(_opt._kept(model, _opt.STOCH_KINDS)[1].get("aim_solver"))
+
+
+def _aim_flag(v):
     if isinstance(v, (list, tuple, np.ndarray)):
         v = np.ravel(v)[0] if np.size(v) else False
     return bool(v.strip().lower() in ("true", "1") if isinstance(v, str) else v)
@@ -126,8 +129,11 @@ class FirstOrderSolution:
 
     def irf(self, shock: np.ndarray, periods: int = 40) -> np.ndarray:
         """Deviations from steady state after a one-off shock vector at t=1; shape (periods, n)."""
-        out = np.empty((periods, self.G.shape[0]))
         y = self.H @ np.asarray(shock, float)
+        out = _ckernel.irf(self.G, y, periods)
+        if out is not None:
+            return out
+        out = np.empty((periods, self.G.shape[0]))
         for t in range(periods):
             out[t] = y
             y = self.G @ y
@@ -145,6 +151,20 @@ class FirstOrderSolution:
 
 def dr_ordering(lead_lag_incidence: np.ndarray):
     """Dynare's decision-rule ordering: static, purely backward, mixed, purely forward."""
+    lli = np.asarray(lead_lag_incidence)
+    key = (lli.shape, lli.dtype.str, lli.tobytes())
+    kept = _ORDERINGS.get(key)
+    if kept is None:
+        if len(_ORDERINGS) > 64:
+            _ORDERINGS.clear()
+        kept = _ORDERINGS[key] = _dr_ordering(lli)
+    return kept[0].copy(), kept[1].copy(), dict(kept[2])
+
+
+_ORDERINGS: dict = {}
+
+
+def _dr_ordering(lead_lag_incidence):
     lag = lead_lag_incidence[:, 0] > 0
     lead = lead_lag_incidence[:, 2] > 0
     idx = np.arange(len(lag))
@@ -665,11 +685,11 @@ def first_order(model, ys=None, params=None, qz_criterium=None, loglinear=None, 
     if reduction is _UNSET:
         reduction = getattr(model, "_reduction_default", None)
 
-    so = _opt.stoch_options(model)               # one accumulation for the lookups below (nothing changes the options between them)
+    so = _opt._kept(model, _opt.STOCH_KINDS)[1]  # (read only)  one accumulation for the lookups below (nothing changes the options between them)
     if loglinear is None:
         loglinear = bool(so.get("loglinear", False))
     if aim is None:
-        aim = aim_solver_set(model)
+        aim = _aim_flag(so.get("aim_solver"))
     for key in ("partial_information", "dr", "dr_cycle_reduction_tol", "sylvester"):
         if key in so and reduction is None and not aim:
             _opt.warn_once(model, f"the .mod file sets {key}: pydyn always uses its QZ-based solver")
@@ -713,17 +733,18 @@ def first_order(model, ys=None, params=None, qz_criterium=None, loglinear=None, 
     if _bc.uses_bytecode(model):         # stochastic_solvers.m, order 1, options_.bytecode: the bytecode MEX file's Jacobian
         J = _bc.dynamic_jacobian(model, ys, params, model.exo_steady())
     else:
-        J = model.dynamic_jac(np.tile(ys, 3), model.exo_steady(), params, ys)
+        y_ = np.asarray(ys)
+        J = model.dynamic_jac(np.concatenate((y_, y_, y_)), model.exo_steady(), params, ys)
     fm, f0, fp, fu = J[:, :n], J[:, n:2 * n], J[:, 2 * n:3 * n], J[:, 3 * n:]
     order_var, state_var, _ = dr_ordering(model.lead_lag_incidence)
+    qz_criterium, qz_zero = _opt.qz_criterium(model, qz_criterium, opts=so), _opt.qz_zero_threshold(model, opts=so)
     extras = {}
     try:
         if aim:
-            G, H, eig = aim_solve(model, J, _opt.qz_criterium(model, qz_criterium))
+            G, H, eig = aim_solve(model, J, qz_criterium)
         else:
-            G, H, eig = solve_linear_re(fm, f0, fp, fu, qz_criterium=_opt.qz_criterium(model, qz_criterium),
-                                        qz_zero_threshold=_opt.qz_zero_threshold(model),
-                                        lead_lag_incidence=model.lead_lag_incidence, reduction=reduction, extras=extras)
+            G, H, eig = solve_linear_re(fm, f0, fp, fu, qz_criterium=qz_criterium, qz_zero_threshold=qz_zero,
+                                        lead_lag_incidence=model.lead_lag_incidence, reduction=reduction, extras=extras, jac=J)
     except np.linalg.LinAlgError:
         if reduction is None:
             raise

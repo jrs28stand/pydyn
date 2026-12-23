@@ -499,7 +499,7 @@ def steady_state(model, params=None, guess=None, tol=None, check=None, exo=None,
     """
     from . import options as _opt
     args = (tol, check, maxit, solve_algo, tolx)
-    if args == (None,) * 5 and not getattr(model, "matlab_options_log", ()):
+    if all(a is None for a in args):
         # the usual call: everything comes from the options of the statements, worked out once for each state of them
         res = _opt.derived(model, _opt.STEADY_KINDS, ("steady_state", getattr(model, "_dynare_solve_algo", None)),
                            lambda: [_resolve_options(model, *args), False])

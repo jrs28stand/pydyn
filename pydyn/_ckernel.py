@@ -151,6 +151,8 @@ def lib():
     L.pydyn_first_order.argtypes = [_i, _i] + [_vp, _q, _q] * 4 + [_vp, _vp, _d, _d] + [_vp] * 6
     L.pydyn_schur_sorted.restype = _i
     L.pydyn_schur_sorted.argtypes = [_i, _vp, _q, _q, _d, _vp, _vp, _ip]
+    L.pydyn_irf.restype = None
+    L.pydyn_irf.argtypes = [_i, _i, _vp, _q, _q, _vp, _vp]
     L.pydyn_lyapunov_np.restype = _i
     L.pydyn_lyapunov_np.argtypes = [_i, _i, _vp, _vp, _vp, _q, _q, _d, _vp]
     L.pydyn_kalman_lik.restype = _i
@@ -290,6 +292,18 @@ def schur_sorted(a, threshold):
     if L.pydyn_schur_sorted(n, _addr(a), s0 >> 3, s1 >> 3, threshold, _addr(U), _addr(T), _byref(k)):
         return None
     return T, U, k.value
+
+
+def irf(G, y0, periods):
+    """The loop of ``perturbation.FirstOrderSolution.irf``: (periods, n) with row 0 = ``y0`` and row t + 1 = ``G @`` row t, or None."""
+    L = _lib if _tried else lib()
+    n = y0.shape[0]
+    v = _view(G) if L is not None and y0.ndim == 1 and y0.dtype == np.float64 and G.shape == (n, n) and n else None
+    if v is None:
+        return None
+    y0, out = _contiguous(y0), np.empty((periods, n))
+    L.pydyn_irf(n, periods, *v, _addr(y0), _addr(out))
+    return out
 
 
 def lyapunov_np(U, T, k, b, cthr):
