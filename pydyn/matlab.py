@@ -5750,6 +5750,11 @@ def _err_struct(exc):
     return Struct(message=str(exc), identifier=getattr(exc, "identifier", ""), stack=Struct())
 
 
+_PLAIN_NAME = re.compile(r"[A-Za-z]\w*")
+_PARAM_LOOP = re.compile(r"\s*(?P<p>[A-Za-z]\w*)\s*=\s*M_\.param_names\{\s*(?P<i>\w+)\s*\}\s*;\s*\n"
+                         r"\s*eval\(\s*\[\s*(?P<q>\w+)(?:\s*,\s*|\s+)' = M_\.params\('(?:\s*,\s*|\s+)int2str\(\s*(?P<j>\w+)\s*\)(?:\s*,\s*|\s+)'\);'\s*\]\s*\)\s*;\s*")
+
+
 class Interpreter:
     """Evaluates syntax trees.  ``host`` gives access to the model (``M_``, ``options_``, ``oo_``)."""
 
@@ -6449,6 +6454,8 @@ class Interpreter:
             values = self.for_values(s, sc)
             if not values:
                 self.setvar(sc, s.var, self.empty_loop_value)      # MATLAB: the variable becomes empty
+            elif self._parameter_loop(s, sc, values):
+                return None
             for v in values:
                 self.tick()
                 self.setvar(sc, s.var, v)
@@ -6497,6 +6504,42 @@ class Interpreter:
         if t is Dyn:
             raise Unsupported("Dynare statement inside a function")
         raise Unsupported(f"statement {t.__name__}")
+
+    def _parameter_loop(self, s, sc, values):
+        """The loop by which Dynare's manual tells steady-state files and prior restrictions to read the parameters::
+
+            for ii = 1:n;  paramname = M_.param_names{ii};  eval([ paramname ' = M_.params(' int2str(ii) ');']);  end
+
+        done as the assignments it amounts to.  Returns False, with nothing changed, for any other loop or where a name could make the
+        text mean something else: the loop is then run statement by statement."""
+        body = s.body
+        if len(body) != 2 or type(body[0]) is not Assign or type(body[1]) is not ExprStmt or not hasattr(body[1], "text"):
+            return False
+        m = _PARAM_LOOP.fullmatch(f"{body[0].text}\n{body[1].text}")
+        if m is None or m["i"] != s.var or m["j"] != s.var or m["p"] != m["q"] or "M_" not in sc.vars:
+            return False
+        M = sc.vars["M_"]
+        if type(M) is Tainted or not isinstance(M, Struct) or "param_names" not in M or "params" not in M:
+            return False
+        names, params = M["param_names"], M["params"]
+        if type(names) is not Cell or type(params) is not np.ndarray or params.dtype != np.float64 \
+                or not all(type(v) is _F for v in values):
+            return False
+        n = len(values)
+        if [float(v) for v in values] != list(range(1, n + 1)) or n > len(names.items) or n > params.size:
+            return False
+        names = names.items[:n]
+        taken = {"M_", "eval", "int2str", s.var, m["p"]}
+        for k in ("eval", "int2str"):
+            if k in sc.vars or k in sc.funcs or k in self.dir_files():
+                return False
+        if sc.global_names or not all(type(v) is str and v not in taken and _PLAIN_NAME.fullmatch(v) and v not in KEYWORDS for v in names):
+            return False
+        for v, name, x in zip(values, names, params.ravel(order="F")[:n]):
+            self.setvar(sc, s.var, v)
+            self.setvar(sc, m["p"], name)
+            self.setvar(sc, name, x)
+        return True
 
     def for_values(self, s, sc):
         v = self.ev(s.e, sc)
