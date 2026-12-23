@@ -8839,7 +8839,7 @@ class _Translator:
 
     def steady_state_module(self):
         main = self.unit.main
-        if len(main.outs) != 3 or len(main.ins) < 2 or len(main.ins) > 4:
+        if len(main.outs) != 3 or len(main.ins) != 4:
             raise TranslationError("only [ys, params, check] = f(ys, exo, M_, options_) files are translated")
         lines = self.header("steady-state file; use as Model(..., steady_state_fn=steady_state)")
         for f in list(self.funcs.values())[1:]:
