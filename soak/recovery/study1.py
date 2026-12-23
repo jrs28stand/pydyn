@@ -143,8 +143,8 @@ def nk_cells(order, dataset, share, sig=0.006, members=(400,), tag="nk"):
 
 
 # ------------------------------------------------------------------------------------------ NKM
-def nkm_cells(order, freq, dataset, share, form="lcp", members=(400,), tag="nkm"):
-    cell = f"{tag}|o{order}|{freq}|d{dataset}|me{share}|{form}"
+def nkm_problem_set(order, freq, dataset, share, form="lcp"):
+    """Data and the seven parameter vectors of an NKM cell."""
     e = nkm_est(obc_filter="enkf", obc_method="news", obc_order=order, obc_formulation=form)
     th = nkm_truth()
     th[7] *= dict(rare=1.0, freq=2.2)[freq]
@@ -160,12 +160,19 @@ def nkm_cells(order, freq, dataset, share, form="lcp", members=(400,), tag="nkm"
             found += 1
     Y, R = noisy(Y, share, rng)
     gen = np.random.default_rng(11)
+    ths = [th] + [th * np.exp(.04 * gen.standard_normal(9)) for _ in range(6)]
     probs = []
-    for i, q in enumerate([th] + [th * np.exp(.04 * gen.standard_normal(9)) for _ in range(6)]):
+    for q in ths:
         t_, Q_, r_, _ = nkm_problem(e, q)
         probs.append((t_, r_, Y, R, Q_, None))
-    run_cell(cell, probs, dict(model="nkm", order=order, freq=freq, dataset=dataset, me=share, form=form,
-                               binding=float(B.mean()), data_seed=seed), members=members)
+    return dict(probs=probs, thetas=ths, binding=float(B.mean()), bound=B, data_seed=seed)
+
+
+def nkm_cells(order, freq, dataset, share, form="lcp", members=(400,), tag="nkm"):
+    cell = f"{tag}|o{order}|{freq}|d{dataset}|me{share}|{form}"
+    C = nkm_problem_set(order, freq, dataset, share, form)
+    run_cell(cell, C["probs"], dict(model="nkm", order=order, freq=freq, dataset=dataset, me=share, form=form,
+                                    binding=C["binding"], data_seed=C["data_seed"]), members=members)
 
 
 # ------------------------------------------------------------------------------------------ bf
