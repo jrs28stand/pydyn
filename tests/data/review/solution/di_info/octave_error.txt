@@ -1,0 +1,1 @@
+evaluate_planner_objective requires decision rules to have previously been computed (e.g. by stoch_simul or discretionary_policy)

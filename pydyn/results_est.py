@@ -2301,7 +2301,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         """ramsey_policy = ramsey_model + stoch_simul + evaluate_planner_objective (the options are stoch_simul's)."""
         self.model._exec_statement(st)
         self.st_stoch_simul(st)
-        self.st_evaluate_planner_objective(st)
+        self.set_oo("steady_state", self.oo_["dr"]["ys"])          # the driver: oo_.steady_state = oo_.dr.ys
+        self.st_evaluate_planner_objective({**st, "options": {}})
 
     def st_osr(self, st):
         """osr: optimal simple rule parameters (pydyn.optimal_policy.osr), then stoch_simul at the optimum."""
@@ -2312,6 +2313,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self._refresh_options(st)
         self.pull()
         self._set_reduction_default("osr")
+        algo = self.opt("osr.opt_algo", 4)
+        m._osr_options = {"osr.opt_algo": algo if isinstance(algo, str) else int(np.ravel(algo)[0]), "optim_opt": self.opt("optim_opt", ""),
+                          **{k: self.opt_flag(k) for k in ("analytic_derivation", "silent_optimizer", "noprint")}}
         kinds = [x["statementName"] for x in m.statements]
         es0 = self.oo_.get("exo_simul")
         if m.det_shocks and "planner_objective" in kinds and kinds.index("planner_objective") < kinds.index("osr") \

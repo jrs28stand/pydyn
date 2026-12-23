@@ -437,6 +437,7 @@ class CommandsMixin:
         exception that carries it, with the ``dr`` resol returns.  An ``error()`` of Dynare's solver is raised."""
         R = _R()
         from .korder import KOrderError, k_order
+        from .optimal_policy import OptimalPolicyError
         from .second_order import second_order
         from .perturbation import first_order, check_aim_solver
         m = self.model
@@ -469,6 +470,10 @@ class CommandsMixin:
                 if getattr(exc, "dynare_error", False):
                     raise self._info_error("stoch_simul", exc) from None
                 return self._failed_dr(exc, qz), None, None, exc
+            except OptimalPolicyError as exc:                    # discretionary_policy_1.m's info codes
+                if getattr(exc, "info", None) is None:
+                    raise R.ResultsError(f"stoch_simul: {exc}", matlab_message=str(exc)) from None
+                return self._set_state_space(self.oo_.get("dr")), None, None, exc
             except LoglinearError as exc:
                 return self._failed_dr(exc, qz), None, None, exc
             except SolverOptionError as exc:                     # an error() of Dynare's solver, whatever noprint says
@@ -913,6 +918,7 @@ class CommandsMixin:
             kw["one_sided_hp_filter"] = float(ohp)
         if self.opt_flag("bandpass.indicator"):
             kw["bandpass_filter"] = tuple(self.opt("bandpass.passband", [6, 32]))
+            kw["bandpass_K"] = int(self._opt_scalar("bandpass.K") or 0)
         cvd = self.opt("conditional_variance_decomposition")
         if cvd:
             kw["conditional_variance_decomposition"] = cvd if isinstance(cvd, list) else [cvd]
@@ -933,8 +939,10 @@ class CommandsMixin:
         self.set_oo("var", R.mat(mom.var))
         if theoretical:
             nar = int(self.opt("ar", 5))
-            items = [R.mat(g) for g in mom.gamma_y]
-            single_shock_vd = m.n_exo == 1 and not self.opt_flag("nodecomposition") and len(items) > nar + 1
+            items = [np.zeros((0, 0)) if g is None else R.mat(g) for g in mom.gamma_y]
+            filtered = bool(hp) or self.opt_flag("bandpass.indicator")
+            single_shock_vd = (m.n_exo == 1 and not self.opt_flag("nodecomposition") and len(items) > nar + 1
+                               and mom.gamma_y[nar + 1] is not None and not filtered)
             if single_shock_vd:      # one shock: compute_variance_decomposition.m returns ones(size(ghu,1),1): a row per endogenous variable
                 items[nar + 1] = R.mat(np.ones((m.n_endo, 1)))
             # th_autocovariances gives a column; the pruned state-space moments (order >= 2, pruning) a row
@@ -961,7 +969,8 @@ class CommandsMixin:
             self.set_oo("skewness", R.col(mom.skewness))
             self.set_oo("kurtosis", R.col(mom.kurtosis))
         if theoretical and m.n_exo == 1 and not self.opt_flag("nodecomposition"):
-            self.set_oo("variance_decomposition", R.mat(100.0 * np.ones((m.n_endo, 1))))
+            if mom.stationary.any():
+                self.set_oo("variance_decomposition", R.mat(100.0 * np.ones((len(ivar) if filtered else m.n_endo, 1))))
         elif mom.variance_decomposition is not None and (m.n_exo > 1 or not theoretical):
             self.set_oo("variance_decomposition", R.mat(mom.variance_decomposition))
         if mom.variance_decomposition_me is not None:

@@ -468,7 +468,8 @@ class DiscretionaryMixin:
         self.set_options("order", np.float64(1))
         try:
             self.stoch_simul_run(list(st.get("symbol_list") or []))
-            self.set_oo("steady_state", R.col(farr(self.oo_["dr"]["ys"])))
+            if "ys" in self.oo_["dr"]:
+                self.set_oo("steady_state", R.col(farr(self.oo_["dr"]["ys"])))
             self.st_evaluate_planner_objective({**st, "options": {}})
         finally:
             if order0 is not None:
@@ -481,7 +482,9 @@ class DiscretionaryMixin:
         try:
             res = discretionary_policy(self.model, qz_criterium=qz, tol=self.opt("discretionary_tol", None),
                                        maxit=self.opt("dp.maxit", None), welfare=False)
-        except (OptimalPolicyError, NotImplementedError, ValueError) as exc:
+        except OptimalPolicyError:
+            raise
+        except (NotImplementedError, ValueError) as exc:
             raise R.ResultsError(f"stoch_simul: {exc}") from None
         return res
 

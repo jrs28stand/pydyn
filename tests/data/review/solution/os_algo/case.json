@@ -1,0 +1,6 @@
+{
+ "why": "S-P18: options_.osr.opt_algo and options_.optim_opt. Ignored: run time and counters of the optimiser, refused by pydyn",
+ "ignore": [
+  "oo_.osr.optimization_info"
+ ]
+}
