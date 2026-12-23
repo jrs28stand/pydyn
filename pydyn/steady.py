@@ -35,6 +35,12 @@ class SteadyStateError(ValueError):
         self.code, self.info2 = int(code), float(info2)
 
 
+class SteadyStateCodeError(SteadyStateError):
+    """MATLAB code of the steady state (a steady-state file, a helper of the block) stops with an error or uses something pydyn
+    lacks: the message says which, not Dynare's "impossible to find the steady state"."""
+    dynare_error = True
+
+
 class SteadyStateOptionError(SteadyStateError):
     """An ``error()`` of Dynare's steady-state code about the options (solve_algo out of range, ...), not an info code: its message
     is Dynare's own (pydyn.dynare_errors leaves it as it is)."""
@@ -320,10 +326,10 @@ def _from_steady_state_model_interpreted(model, params, x, y):
                 raise NotImplementedError(f"multiple-output steady-state assignment: {lhs}")
             val = eval(tr(_pkg(model, rhs)), ns)  # noqa: S307 - model expression
         except matlab.Unsupported as exc:
-            raise SteadyStateError(f"steady_state_model: a MATLAB function called in {rhs[:60]!r} cannot be "
+            raise SteadyStateCodeError(f"steady_state_model: a MATLAB function called in {rhs[:60]!r} cannot be "
                                    f"interpreted ({exc}); pass a Python function in Model(..., functions=...)") from None
         except matlab.MatlabError as exc:
-            raise SteadyStateError(f"steady_state_model: MATLAB error in {rhs[:60]!r}: {exc}") from None
+            raise SteadyStateCodeError(f"steady_state_model: MATLAB error in {rhs[:60]!r}: {exc}") from None
         store(lhs, val)
     return y, params
 
@@ -834,7 +840,7 @@ def _steady_state(model, params, guess, x, tol=DYNARE_TOLF, maxit=None, solve_al
         try:
             out = fn(model, params.copy(), x)
         except matlab.Unsupported as exc:
-            raise SteadyStateError(
+            raise SteadyStateCodeError(
                 f"{model.steady_state_file.name} cannot be interpreted ({exc}): pass an equivalent "
                 "function as Model(..., steady_state_fn=...)") from None
         if isinstance(out, tuple):

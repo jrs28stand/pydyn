@@ -4935,12 +4935,28 @@ def _toc(I, a, nout):
 
 
 @bi("clock", "now", "date", "datestr", "cputime", "etime", "datetime", "version", "ver", "computer",
-    "ispc", "isunix", "ismac", "matlab_ver_less_than", "octave_ver_less_than", "user_has_matlab_license",
-    "user_has_octave_package", "matlabroot", "OCTAVE_VERSION", "dynare_version", "feature", "gcp", "maxNumCompThreads")
+    "ispc", "isunix", "ismac", "matlab_ver_less_than", "octave_ver_less_than",
+    "user_has_octave_package", "matlabroot", "OCTAVE_VERSION", "feature", "gcp", "maxNumCompThreads")
 def _env(I, a, nout):
     if nout == 0:
         return []
     raise Unsupported("the value depends on the MATLAB installation or the clock", "environment")
+
+
+@bi("dynare_version")
+def _dynare_version(I, a, nout):
+    _nargs(a, 0, 0, "dynare_version")
+    return "7.2"                     # the Dynare that pydyn reproduces (M_.dynare_version)
+
+
+@bi("user_has_matlab_license")
+def _user_has_matlab_license(I, a, nout):
+    """There is no MATLAB toolbox here, and Dynare run under Octave says so too (license('checkout', ...) is 0 for these names):
+    a steady-state file then takes its branch without the toolbox."""
+    _nargs(a, 1, 1, "user_has_matlab_license")
+    if a[0] not in ("statistics_toolbox", "optimization_toolbox", "GADS_Toolbox", "control_toolbox"):
+        raise Unsupported("user_has_matlab_license of this toolbox", "environment")
+    return np.bool_(False)
 
 
 @bi("isoctave")
@@ -8107,7 +8123,7 @@ class SteadyStateFile:
             self.mode, self.why_interpreted = "interpreted", str(exc)
 
     def __call__(self, model, params, exo):
-        from .steady import SteadyStateError
+        from .steady import SteadyStateCodeError, SteadyStateError
         if self.mode is None:
             self._prepare()
         if self.mode == "compiled":
@@ -8121,14 +8137,14 @@ class SteadyStateFile:
                 except SteadyStateError:
                     raise
                 except MATLAB_ERRORS as exc:
-                    raise SteadyStateError(f"{self.path.name}: MATLAB error: {exc}") from None
+                    raise SteadyStateCodeError(f"{self.path.name}: MATLAB error: {exc}") from None
         if self.why_interpreted:
             _warn_interpreted(self.path, self.why_interpreted, _SS_ROUTE)
         with np.errstate(**_ERRSTATE):
             try:
                 return self._interpret(model, params, exo)
             except MATLAB_ERRORS as exc:
-                raise SteadyStateError(f"{self.path.name}: MATLAB error: {exc}") from None
+                raise SteadyStateCodeError(f"{self.path.name}: MATLAB error: {exc}") from None
             except ArithmeticError as exc:
                 raise Unsupported(f"arithmetic error in the interpreter: {exc}") from None
 
