@@ -66,6 +66,34 @@ class ModelError(Exception):
     pass
 
 
+def _simul_statements(st):
+    """``simul(...)`` (SimulStatement::writeOutput): perfect_foresight_setup, then perfect_foresight_solver, with the options of
+    both."""
+    from .perfect_foresight import _SETUP_KEYS
+    opts = dict(st.get("options") or {})
+    setup = {k: opts.pop(k) for k in list(opts) if k in set(_SETUP_KEYS.values())}
+    return ({"statementName": "perfect_foresight_setup", "options": setup}, {"statementName": "perfect_foresight_solver", "options": opts})
+
+
+def _shock_paths_statements(statements):
+    """The two parts of each ``shock_paths`` block, as ShockPathsStatement::writeOutput writes them: the exo_paths (M_.shock_paths; run
+    by pydyn/results_sp.py, ``_block`` is the block's number among the functions the preprocessor writes) and the exogenize / endogenize
+    paths, which go where a perfect_foresight_controlled_paths block puts its own (M_.perfect_foresight_controlled_paths)."""
+    out, n = [], 0
+    for st in statements:
+        if st.get("statementName") != "shock_paths":
+            out.append(st)
+            continue
+        controlled, exo, over = st.get("controlled_paths"), st.get("exo_paths"), bool(st.get("overwrite"))
+        if exo or over:
+            out.append({**{k: v for k, v in st.items() if k != "controlled_paths"}, "_block": n})
+        if controlled or over:
+            out.append({"statementName": "perfect_foresight_controlled_paths", "learnt_in": st.get("learnt_in", 1),
+                        "paths": controlled or [], "overwrite": over})
+        n += 1
+    return out
+
+
 def _n_periods(v):
     """The number of periods of a ``periods`` entry (numbers or dates)."""
     try:
@@ -130,6 +158,8 @@ class Model:
             text = re.sub(r'\\(.)', lambda mo: mo.group(0) if mo.group(1) in '"\\/bfnrtu' else "\\\\" + mo.group(1), text)
             # ... a doubled closing quote after period2 in shocks(learnt_in/dates) paths ...
             text = re.sub(r'("period2"\s*:\s*"[^"\n]*")"', r"\1", text)
+            # ... the same after a number in shock_paths blocks: "period2" :1", "value": ...
+            text = re.sub(r'("period2"\s*:\s*-?\d+)"(?=\s*,\s*"value")', r"\1", text)
             # ... a missing comma in model_comparison lists, a missing quote in matched_irfs_weights ...
             text = re.sub(r'("name":\s*"[^"\n]*")("prior":)', r"\1, \2", text)
             text = re.sub(r'("exo\d":\s*)([A-Za-z_]\w*")', r'\1"\2', text)
@@ -146,6 +176,10 @@ class Model:
             mf = json.loads(text)
         self._cache = CACHE if cache is None else bool(cache)
         self.raw = mf
+        if any(st.get("statementName") == "simul" for st in mf.get("statements", [])):
+            mf["statements"] = [x for st in mf["statements"] for x in (_simul_statements(st) if st.get("statementName") == "simul" else (st,))]
+        if any(st.get("statementName") == "shock_paths" for st in mf.get("statements", [])):
+            mf["statements"] = _shock_paths_statements(mf["statements"])
         self._read_macro_facts(json_dir, mf)
 
         self.endo_names = [d["name"] for d in mf["endogenous"]]
@@ -176,13 +210,6 @@ class Model:
 
         self.varobs = list(mf.get("varobs", []))
         self.statements = mf.get("statements", [])
-        for _st in self.statements:
-            # shock_paths { exogenize ...; endogenize ... } is the controlled-paths block (Dynare 7.2 stores it in
-            # M_.perfect_foresight_controlled_paths with the block's learnt_in); the exo_paths expressions are not ported
-            if _st.get("statementName") == "shock_paths" and _st.get("controlled_paths") and not _st.get("exo_paths") \
-                    and not _st.get("overwrite"):
-                _st["statementName"] = "perfect_foresight_controlled_paths"
-                _st["paths"] = _st["controlled_paths"]
         self._est_entries = []                # estim_params_ as the estimated_params statements executed so far build it
         self._est_executed = False
         self._mark_estimated_params_overwrite()

@@ -603,6 +603,8 @@ def _replay(model, params=None, steady=None, extra_learnt_shocks=(), extra_learn
         elif kind == "perfect_foresight_controlled_paths":
             stored = stored_values.get(id(st), {})
             lin = _period(st.get("learnt_in", 1), "learnt_in")
+            if st.get("overwrite"):
+                ws.controlled = [c for c in ws.controlled if c["learnt_in"] != lin]
             for i, path in enumerate(st.get("paths", [])):
                 if path["exogenize"] not in ie or path["endogenize"] not in ix:
                     raise ValueError(f"perfect_foresight_controlled_paths: {path['exogenize']} must be endogenous and "
@@ -2330,6 +2332,11 @@ class _Sim:
         perfect_foresight_with_expectation_errors_solver with marginal linearization."""
         m, o, lag, lead = self.model, self.o, self.lag, self.lead
         _check_homotopy_options(o)
+        for c in self.cp or ():
+            for j in c["endogenize_id"]:
+                if m.exo_names[j] in o["simul.homotopy_exclude_varexo"]:
+                    raise PerfectForesightError(f"Exogenous {m.exo_names[j]} cannot be in the homotopy_exclude_varexo option and a "
+                                                "perfect_foresight_controlled_paths or shock_paths+exogenize block at the same time")
         rows = lag + periods + lead
         if self.endo.shape != (rows, m.n_endo) or self.exo.shape != (rows, m.n_exo):
             raise ValueError(f"endo and exo must have {rows} rows (maximum_lag + periods + maximum_lead)")
@@ -2339,6 +2346,8 @@ class _Sim:
         if o["simul.endval_steady"]:
             if lead == 0:
                 raise ValueError("option endval_steady cannot be used on a purely backward or static model")
+            recompute = True
+        elif o.get("_shock_paths"):                 # perfect_foresight_solver.m: ~isempty(M_.shock_paths)
             recompute = True
         elif self.ss0 is not None:
             recompute = True

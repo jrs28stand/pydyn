@@ -27,8 +27,13 @@ def cp_used(cp):
     return bool(cp)
 
 
-def Tainted_cp():
-    return _ml.Tainted("controlled_paths_by_period is a struct array, which pydyn does not represent")
+def controlled_paths_struct(cp):
+    """``controlled_paths_by_period(M_, options_)``: a periods x 1 struct array (ids from 1, ``[]`` where nothing is controlled)."""
+    R = _R()
+    fields = ("exogenize_id", "endogenize_id", "values", "learnt_in")
+    one = {"exogenize_id": 1.0, "endogenize_id": 1.0}
+    elems = [Struct((f, R.row(np.asarray(d[f], float) + one.get(f, 0.0))) for f in fields) for d in cp]
+    return _ml.struct_array((len(cp), 1), elems, list(fields))
 
 
 def _R():
@@ -1003,6 +1008,10 @@ class CommandsMixin:
         pf = _pfmod()
         m = self.model
         self._pf_options()
+        paths = getattr(self, "_shock_paths", None)
+        if paths and any(e["contains_endval"] for e in paths):         # a permanent shock: the steady states of before are the initial ones
+            self.set_oo("initial_steady_state", self.oo_["steady_state"])
+            self.set_oo("initial_exo_steady_state", self.oo_["exo_steady_state"])
         live = self._sim_live()
         ws = pf._replay(m, params=m.params.copy(), steady=False, upto=self.last_k, live={**live, **self._det_live()})
         o = pf._resolve_options(m, False, {})
@@ -1017,6 +1026,11 @@ class CommandsMixin:
         T = int(o["periods"])
         try:
             endo, x = pf._make_paths(m, ws, T)
+            if paths:
+                if first_date is None and any(e["contains_date"] for e in paths):
+                    raise pf.PerfectForesightError("the shock_paths block contains dates but neither first_simulation_period nor "
+                                                   "last_simulation_period option was passed")
+                x = self._pf_shock_paths(x, T, first_date)
             self._pf_cp = pf.controlled_paths_by_period(m, ws, T)
         except pf.PerfectForesightError as exc:
             raise R.ResultsError(f"perfect_foresight_setup: {exc}") from None
@@ -1024,7 +1038,7 @@ class CommandsMixin:
         self.set_oo("exo_simul", R.mat(x))
         ds = self.oo_.get("deterministic_simulation")
         ds = ds.clone() if isinstance(ds, Struct) else Struct()
-        ds["controlled_paths_by_period"] = R.empty() if not cp_used(self._pf_cp) else Tainted_cp()
+        ds["controlled_paths_by_period"] = R.empty() if not cp_used(self._pf_cp) else controlled_paths_struct(self._pf_cp)
         self.set_oo("deterministic_simulation", ds)
         self._pf_ws = ws
 
@@ -1064,6 +1078,7 @@ class CommandsMixin:
             raise R.ResultsError("perfect_foresight_solver: 'oo_.exo_simul' has wrong size. Did you run "
                                  "'perfect_foresight_setup'?")
         o["linear"] = pf._model_is_linear(m)
+        o["_shock_paths"] = bool(getattr(self, "_shock_paths", None))
         if pf.has_complementarity(m) and not o["lmmcp.status"]:
             warnings.warn("the model has complementarity conditions but perfect_foresight_solver is used without "
                           "the lmmcp option: the conditions are ignored, as in Dynare")
@@ -1256,6 +1271,8 @@ class CommandsMixin:
         R = _R()
         if out.get("linearization"):
             ds["homotopy_linearization"] = np.bool_(True)
+        if out.get("marginal"):
+            ds["homotopy_marginal_linearization"] = np.bool_(True)
         for key in ("sim1", "sim2"):
             raw = out.get(key)
             if raw is None:

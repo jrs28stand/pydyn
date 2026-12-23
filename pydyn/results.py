@@ -1199,6 +1199,8 @@ class _FunctionsMixin:
             "set_dynare_seed": self.fn_seed,
             "perfect_foresight_setup": self.fn_command("perfect_foresight_setup"),
             "perfect_foresight_solver": self.fn_command("perfect_foresight_solver"),
+            "perfect_foresight_with_expectation_errors_setup": self.fn_command("perfect_foresight_with_expectation_errors_setup"),
+            "perfect_foresight_with_expectation_errors_solver": self.fn_command("perfect_foresight_with_expectation_errors_solver"),
             "occbin_solver": self.fn_command("occbin_solver"),
             "isfield": self.fn_isfield,
             "csminwel1": self.fn_csminwel1, "__pydyn_objective__": self.fn___pydyn_objective__,
@@ -1241,14 +1243,25 @@ class _FunctionsMixin:
                 saved = {k: self.I.globals[k] for k in _HOST_GLOBALS}
                 for k, v in zip(("M_", "options_", "oo_"), args[:3]):
                     self.set_global(k, v)
+                series = nargout > 1 and kind in ("perfect_foresight_solver", "perfect_foresight_with_expectation_errors_solver")
+                ts, name = None, "Simulated_time_series"              # what the statement calls the second output
+                old = self.vars.get(name)
                 try:
-                    self.run_command({"statementName": kind, "options": {}, "function_call": True})
+                    self.run_command({"statementName": kind, "options": {}, "function_call": not series})
                     out = self.oo_
+                    if series:
+                        ts = self.vars.get(name)
                 finally:
                     for k, v in saved.items():
                         self.I.globals[k] = v
+                    if series:
+                        self.vars.pop(name, None)
+                        if old is not None:
+                            self.vars[name] = old
                 if nargout > 1:
-                    raise Unsupported(f"{kind}: the second output (ts) is not available")
+                    if ts is None:
+                        raise MatlabError(f"{kind}: function called with too many outputs")
+                    return [out, ts]
                 return [out]
             self.run_command({"statementName": kind, "options": {}})
             return []

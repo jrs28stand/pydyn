@@ -61,13 +61,10 @@ It deliberately refuses these:
 
 These still stop `pydyn.dynare()` (each raises `ResultsError` naming the item):
 - **Fields listed here at 2026-11-25; several have been implemented since (struct arrays and `dr.g_0..g_k` exist: README, "Known limits") and the list was not re-tested field by field, so treat it as unverified:**
-  - `oo_.occbin.simul.regime_history`
-  - `oo_.pfwee.controlled_paths_by_period`
-  - `oo_.deterministic_simulation.sim1/sim2`
   - `oo_.dr.g_0`–`g_3` and `pruning` at order 3
   - `oo_.dr.fuu` with `k_order_solver` (Dynare's k-order solver does not store it; the default order-2 path does, and pydyn fills it)
 - **Unfilled fields:** `oo_.initval_series` and `oo_.time`.
-- **Statements formerly refused, now implemented:** `load_results_after_load_mh` (`results_est.py`, `docs/MH_FILES.md`), `shock_paths` (`tests/test_shock_paths_rf4.py`), `with_epilogue`, `filter_decomposition` (`tests/test_refusals_rf2.py`); `smoother_redux` stays refused with a diffuse phase, `heteroskedastic_filter` or correlated measurement errors.
+- **Statements formerly refused, now implemented:** `load_results_after_load_mh` (`results_est.py`, `docs/MH_FILES.md`), `shock_paths` (with both perfect foresight commands, `overwrite` and `exogenize`/`endogenize` included: `tests/test_shock_paths_rf4.py`, `tests/data/review/deterministic/s2_paths*`), `simul(...)`, `with_epilogue`, `filter_decomposition` (`tests/test_refusals_rf2.py`); `smoother_redux` stays refused with a diffuse phase, `heteroskedastic_filter` or correlated measurement errors.
 
 ## 3. Numerical differences that are expected
 
