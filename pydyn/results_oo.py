@@ -975,7 +975,8 @@ class CommandsMixin:
             pv = R.py_value(v)
             if k == "periods" and not pv:
                 continue
-            if k in ("stack_solve_algo", "solve_algo", "simul.steady_solve_algo", "simul.steady_maxit") and \
+            if k in ("stack_solve_algo", "solve_algo", "simul.steady_solve_algo", "simul.steady_maxit", "markowitz",
+                     "minimal_solving_periods", "simul.steady_markowitz") and \
                     k not in self.touched:
                 continue                                  # defaults: nothing to report
             legacy[k] = pv
