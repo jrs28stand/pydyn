@@ -1,0 +1,6 @@
+{
+ "why": "P40: posterior_function after a later estimation without draws; prior_function(sampling_draws). optimization_info: the minimiser's run time and counters, which pydyn refuses to give",
+ "ignore": [
+  "oo_.posterior.optimization.optimization_info"
+ ]
+}

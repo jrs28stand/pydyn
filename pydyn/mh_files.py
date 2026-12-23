@@ -599,6 +599,8 @@ def load_chains_from_files(sess, est, record=None, store=None):
             if not f.is_file():
                 raise MHError(f"I cannot find the file {f.name} of chain {b} (the record lists {nfiles} files per chain)")
             d = store.load(f, ["x2", "logpo2"])
+            if np.atleast_2d(d["x2"]).shape[1] != npar:
+                raise MHError(f"the chain in {f.name} has {np.atleast_2d(d['x2']).shape[1]} parameters, the estimation {npar}")
             xb.append(np.asarray(d["x2"], float).reshape(-1, npar))
             lb.append(np.asarray(d["logpo2"], float).reshape(-1))
             if b == 1:
