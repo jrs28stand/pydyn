@@ -760,6 +760,12 @@ class _Core(CommandsMixin):
         m, oo = self.model, self.oo_
         ys_raw = np.asarray(farr(oo["steady_state"]), float).ravel(order="F")
         xs = np.asarray(farr(oo["exo_steady_state"]), float).ravel(order="F") if m.n_exo else np.zeros(0)
+        if m.n_exo_det:
+            xd = np.asarray(farr(oo["exo_det_steady_state"]), float).ravel(order="F")
+            if xd.size != m.n_exo_det:
+                raise ResultsError("oo_.exo_det_steady_state has the wrong size")
+            for v, x in zip(m.exo_det_names, xd):
+                m._oo[v] = m.initval[v] = float(x)
         if ys_raw.size != m.n_endo or xs.size != m.n_exo:
             raise ResultsError("oo_.steady_state / oo_.exo_steady_state have the wrong size")
         ys = self.oo_steady_levels()                 # the model works with levels; _last_ss keeps what oo_ holds
@@ -852,6 +858,8 @@ class _Core(CommandsMixin):
         self.set_oo("steady_state", col(ys))
         if m.n_exo:
             self.set_oo("exo_steady_state", col(xs))
+        if m.n_exo_det:
+            self.set_oo("exo_det_steady_state", col(m.exo_det_steady()))
         self._last_ss = (ys.copy(), xs.copy())
 
     def write_options(self, opts):
@@ -1045,6 +1053,13 @@ class _Core(CommandsMixin):
             self.push_steady()
         if kind == "initval_file" and "_series" in st:
             self._set_initval_series(st)
+        if kind == "homotopy":                         # HomotopySetupStatement::writeOutput
+            rows = [[*((4.0, m._ip[d["name"]]) if d["name"] in m._ip else (1.0, m._ix[d["name"]]) if d["name"] in m._ix
+                       else (2.0, m._ixd[d["name"]])), d["initial_value"], d["final_value"]] for d in m._homotopy]
+            hv = np.array(rows, float).reshape(-1, 4)
+            hv[:, 1] += 1.0
+            self.leave_options("homotopy_values", mat(hv))
+            self.leave_options("homotopy_from_initval_to_endval", np.bool_(m._homotopy_endval))
         if kind == "histval" and "learnt_in" not in st:
             self._histval_to_M(st)
         if kind == "param_init":

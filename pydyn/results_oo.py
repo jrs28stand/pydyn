@@ -97,53 +97,54 @@ class CommandsMixin:
         """``steady``: oo_.steady_state (and M_.params, where a steady-state file or block sets parameters)."""
         R = _R()
         m = self.model
-        plan = self._homotopy_plan(st) if st.get("options", {}).get("homotopy_mode") else None
         if st.get("options"):
-            m._exec_statement(st)                # homotopy (parameters / exogenous variables to final values)
+            m._accumulate_options("steady", st["options"])
         self._refresh_options(st)
-        if st.get("options", {}).get("homotopy_mode"):
-            self.push()
-            self.push_steady()
         self.pull()
-        if plan is not None:
-            self._homotopy_walk(st, plan)
-            self.push()
-            self.push_steady()
-            self.pull()
+        # options_.homotopy_mode stays for the later steady commands of the file, which walk again (replicate mode; pydyn's default
+        # walks for the statement that asks)
+        if st.get("options", {}).get("homotopy_mode") or getattr(m, "_replicate_dynare_bugs", False):
+            mode = int(self._opt_scalar("homotopy_mode") or 0)
+            if mode:
+                self._homotopy_walk(self._homotopy_plan(), mode)
+                self.push()
+                self.push_steady()
+                self.pull()
         self.compute_steady(command=True)
 
-    def _homotopy_plan(self, st):
-        """The homotopy_setup values (before the model moves the calibration to their final values), or None when pydyn keeps its
-        own treatment (from_initval_to_endval, deterministic exogenous variables, anything it does not know)."""
+    def _homotopy_plan(self):
+        """``hv`` of steady.m: the rows of options_.homotopy_values, with ``from_initval_to_endval`` a row for every other exogenous
+        variable, from its value before the endval block to the present one."""
+        R = _R()
         m = self.model
-        vals = getattr(m, "_homotopy", None)
-        mode = int(np.ravel(st["options"]["homotopy_mode"])[0])
-        if not vals or getattr(m, "_homotopy_endval", False) or mode not in (1, 2, 3):
-            return None
-        self.pull()
-        plan = []
-        for d in vals:
-            if d["name"] in m._ip:
-                kind, cur = "p", float(m.params[m._ip[d["name"]]])
-            elif d["name"] in m._ix:
-                kind, cur = "x", float(m._oo.get(d["name"], 0.0))
-            else:
-                return None
-            old = m.eval_expr(d["initial_value"]) if d.get("initial_value") not in (None, "") else float("nan")
-            if not np.isfinite(old):
-                old = cur                       # NaN: the value at the time of steady (the model has already moved it to the final one)
-            plan.append({"kind": kind, "name": d["name"], "old": float(old), "new": float(m.eval_expr(d["final_value"])), "start": cur})
+
+        def stop(msg):
+            raise R.ResultsError(f"steady: {msg}", matlab_message=msg)
+        hv = R.struct_get(self.options_, "homotopy_values")
+        if hv is None:
+            stop("STEADY: a homotopy_setup block must be present when the homotopy_mode option is specified")
+        if self._steadystate_flag():
+            stop("STEADY: Can't use homotopy when providing a steady state external file")
+        hv = np.asarray(farr(hv), float).reshape(-1, 4)
+        names = {4: ("p", list(m.param_names)), 1: ("x", list(m.exo_names)), 2: ("x", list(m.exo_det_names))}
+        plan = [{"kind": names[int(t)][0], "name": names[int(t)][1][int(k) - 1], "old": float(a), "new": float(b)}
+                for t, k, a, b in hv.tolist()]
+        if self.opt_flag("homotopy_from_initval_to_endval"):
+            x0 = np.asarray(farr(self.oo_["initial_exo_steady_state"]), float).ravel(order="F")
+            if not x0.size:
+                stop("HOMOTOPY_SETUP: the from_initval_to_endval option cannot be used without an endval block")
+            given = {d["name"] for d in plan}
+            plan += [{"kind": "x", "name": v, "old": float(a), "new": float(m._oo.get(v, 0.0))}
+                     for v, a in zip(m.exo_names, x0) if v not in given]
         return plan
 
-    def _homotopy_walk(self, st, plan):
+    def _homotopy_walk(self, plan, mode):
         """``homotopy1/2/3`` of steady.m: the steady state is computed along the path from the initial to the final values."""
         from . import homotopy_steady as _hs
         from .steady import SteadyStateError, steady_state
         R = _R()
         m = self.model
-        opts = st["options"]
-        mode = int(np.ravel(opts["homotopy_mode"])[0])
-        steps = int(np.ravel(opts.get("homotopy_steps", 10))[0])
+        steps = int(self._opt_scalar("homotopy_steps") or 0)
         algo = int(self.opt("solve_algo", 4))
 
         def get(kind, name):
@@ -162,7 +163,10 @@ class CommandsMixin:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
                     ys, p = steady_state(m, params=m.params.copy(), exo=xs, guess=ys0, solve_algo=algo)
-            except SteadyStateError:
+            except SteadyStateError as exc:
+                ys = getattr(exc, "ys", None)
+                if mode != 3 and ys is not None:              # homotopy1/2 write the point of a failed step into oo_.steady_state
+                    m._oo.update(zip(m.endo_names, np.asarray(ys, float).tolist()))
                 return False
             m.params[:] = p
             for name, v in zip(m.endo_names, ys):
@@ -170,11 +174,12 @@ class CommandsMixin:
             return True
 
         def save():
-            return (m.params.copy(), {n: m._oo.get(n, 0.0) for n in m.exo_names}, {n: m._oo.get(n, 0.0) for n in m.endo_names})
+            return (m.params.copy(), {n: m._oo.get(n, 0.0) for n in [*m.exo_names, *m.exo_det_names]},
+                    {n: m._oo.get(n, 0.0) for n in m.endo_names})
 
         def restore(snap):
             m.params[:] = snap[0]
-            for d in snap[1:]:
+            for d in snap[1:] if mode == 3 else snap[1:2]:
                 for n, v in d.items():
                     m._oo[n] = float(v)
             for n, v in snap[1].items():
@@ -187,8 +192,8 @@ class CommandsMixin:
         except ValueError as exc:
             raise R.ResultsError(f"steady: {exc}") from None
         if code:
-            if not (self.opt_flag("homotopy_force_continue") or opts.get("homotopy_force_continue")):
-                raise R.ResultsError("steady: Homotopy step failed")
+            if not self.opt_flag("homotopy_force_continue"):
+                raise R.ResultsError("steady: Homotopy step failed", matlab_message="Homotopy step failed")
 
     def compute_steady(self, command=True):
         """Dynare's evaluate_steady_state at the live calibration; writes oo_.steady_state and M_.params."""

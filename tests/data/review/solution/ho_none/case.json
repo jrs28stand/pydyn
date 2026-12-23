@@ -1,0 +1,4 @@
+{
+ "why": "homotopy_mode without a homotopy_setup block",
+ "error": "STEADY: a homotopy_setup block must be present when the homotopy_mode option is specified"
+}

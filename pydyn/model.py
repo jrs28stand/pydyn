@@ -755,11 +755,14 @@ class Model:
             self.unhandled_statements.append("homotopy_setup: whether it has the from_initval_to_endval option could not be read from the "
                                              "macro-expanded source (Dynare 7.2's JSON drops it)")
         elif kind == "homotopy" and (st.get("values") or st.get("from_initval_to_endval")) and all(
-                d["name"] in self._ip or d["name"] in self._ix for d in st["values"]):
+                d["name"] in self._ip or d["name"] in self._ix or d["name"] in self._ixd for d in st["values"]):
             # applied by the next steady(homotopy_mode=...).  from_initval_to_endval (steady.m): every exogenous variable the block
             # does not list moves from its initval value to its endval value; pydyn's steady state at the endval values (the
             # exogenous values after the endval block) is where that homotopy ends, so only the endval block is required
-            self._homotopy = st["values"]
+            # the driver writes the values into options_.homotopy_values when it reaches the block
+            self._homotopy = [{"name": d["name"], "final_value": self.eval_expr(d["final_value"]),
+                               "initial_value": (float("nan") if d.get("initial_value") in (None, "", "NaN")
+                                                 else self.eval_expr(d["initial_value"]))} for d in st["values"]]
             self._homotopy_endval = bool(st.get("from_initval_to_endval"))
         elif kind in ("steady", "check", "occbin_setup", "occbin_graph", "rplot"):
             if kind in ACCUMULATED_OPTIONS:
@@ -774,7 +777,7 @@ class Model:
                 # Dynare's steady moves these parameters and exogenous variables to their final values
                 # (it stops with an error if the homotopy fails); later statements see the final values
                 for d in self._homotopy:
-                    val = self.eval_expr(d["final_value"])
+                    val = d["final_value"]
                     if d["name"] in self._ip:
                         self.params[self._ip[d["name"]]] = val
                     else:
@@ -1292,7 +1295,7 @@ class Model:
 
     def exo_det_steady(self):
         """Steady-state values of the varexo_det variables (initval, else 0), as oo_.exo_det_steady_state."""
-        return np.array([self.initval.get(v, 0.0) for v in self.exo_det_names], float)
+        return np.array([self._oo.get(v, self.initval.get(v, 0.0)) for v in self.exo_det_names], float)
 
     def exo_steady(self, terminal=False):
         src = {**self.initval, **self.endval} if terminal else self.initval

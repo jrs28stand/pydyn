@@ -691,7 +691,7 @@ def _read_datafile(model, name):
                 raise ValueError(f"datafile {path.name}: DATA__ has {arr.shape[1]} columns for {len(names)} names")
             return {n: arr[:, i].copy() for i, n in enumerate(names)}
         for k, v in data.items():
-            if k.startswith("__") or not isinstance(v, np.ndarray) or v.dtype.kind not in "fiub":
+            if k.startswith("__") or k.endswith("__") or not isinstance(v, np.ndarray) or v.dtype.kind not in "fiub":
                 continue
             if v.ndim == 2 and min(v.shape) == 1:
                 out[k] = np.asarray(v, float).ravel()
