@@ -662,6 +662,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             # the option stays set in options_ for the statements that follow
             self._refresh_options({"options": {"steadystate.nocheck": True}})
         self._undo_logged_steady()                  # dynare_estimation.m: a steady state logged by stoch_simul(loglinear) is undone
+        self._flag_kept = False                     # ... and the global options_.logged_steady_state is cleared (line 76)
+        self.set_options("logged_steady_state", 0.0)
         fsa_given = self.opt("filter_step_ahead")   # as check_list_of_variables.m sees it, before dynare_estimation_init.m
         self._init_filter_options()
         self.pull()
