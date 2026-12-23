@@ -32,6 +32,7 @@ def grab(cell, probs, meta, **kw):
 
 
 study1.run_cell = grab
+bad["regime|o2|freq|d0|me0.01|regime"] = [4]
 for cell in bad:
     tag, o, freq, d, me, form = cell.split("|")
     study1.nkm_cells(int(o[1:]), freq, int(d[1:]), float(me[2:]), form=form, tag=tag)
