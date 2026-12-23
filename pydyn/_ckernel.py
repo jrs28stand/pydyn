@@ -134,6 +134,8 @@ def lib():
     L.pydyn_sq.argtypes = [_q] * 4 + ([_vp] + [_q] * 3) * 2 + [_vp]
     L.pydyn_simult1_ref.restype = None
     L.pydyn_simult1_ref.argtypes = [_i] * 3 + [_vp] * 7
+    L.pydyn_univariate_filter.restype = _i
+    L.pydyn_univariate_filter.argtypes = ([_i] * 5 + [_vp] * 4 + [_q, _q] + [_vp] * 5 + [_i, _d, _d, _d, _vp])
     L.pydyn_ad_full.restype = _i
     L.pydyn_ad_full.argtypes = [_i] * 7 + [_d, _d] + [_vp] * 20
     f = L.pydyn_kalman_filter
@@ -649,3 +651,43 @@ def sq(A, B):
     C = np.empty((q, m, p) if na == 3 or nb == 3 else (m, p))
     L.pydyn_sq(q, m, n, p, _addr(A), aq, a0, a1, _addr(B), bq, b0, b1, _addr(C))
     return C
+
+
+def univariate_filter(Y, a, P, T, QQ, Hdiag, Z, kalman_tol, riccati_tol, data_index, no_more_missing, octave, log2pi):
+    """The recursion of ``kalman.univariate_kalman_filter``: ``(negative variance?, lik)`` with the terms of the likelihood before the
+    division by two, or None when the Python code has to run (no kernels, an array whose layout makes numpy multiply differently)."""
+    L = lib()
+    pp, smpl = Y.shape
+    mm = T.shape[0]
+    qvec = np.ndim(QQ) == 3
+    if L is None or pp == 0 or mm == 0 or smpl == 0 or not kalman_tol >= 0:
+        return None
+    if any(type(x) is not np.ndarray or x.dtype != np.float64 for x in (Y, a, P, T, QQ, Hdiag, Z)) or not Z.flags.c_contiguous:
+        return None
+    if Z.shape != (pp, mm) or a.shape != (mm,) or P.shape != (mm, mm) or T.shape != (mm, mm) or Hdiag.shape != (pp,) \
+            or a.strides != (8,) or (not qvec and QQ.shape != (mm, mm)):
+        return None
+    Tv = _view(T)
+    if Tv is None or (data_index is not None and len(data_index) != smpl):
+        return None
+    c = np.ascontiguousarray
+    f_order = qpath = None
+    if qvec:
+        if QQ.shape[:2] != (mm, mm) or QQ.shape[2] < smpl + 1:
+            return None
+        qpath = c(np.moveaxis(QQ[:, :, :smpl + 1], 2, 0))
+        f_order = False
+    else:                                      # the layout numpy gives T*P*T' + QQ (Octave mode: the BLAS writes the product column by column)
+        f_order = bool(octave) and not (np.empty((mm, mm), order="F") + QQ).flags.c_contiguous
+    if data_index is not None:
+        if any(len(d) > 1 and np.any(np.diff(d) <= 0) for d in data_index):
+            return None                        # (the kernel takes the observations in increasing order)
+        obs = _obs_mask(data_index, smpl, pp)
+    else:
+        obs = None
+    arrs = [c(Y), a, c(P)], [None if qvec else c(QQ), qpath, c(Hdiag), Z, obs]
+    lik = np.zeros((smpl, pp))
+    st = L.pydyn_univariate_filter(pp, smpl, mm, int(bool(octave)), int(f_order), *[_ptr(x) for x in arrs[0]], *Tv,
+                                   *[_ptr(x) for x in arrs[1]], int(no_more_missing), float(kalman_tol), float(riccati_tol),
+                                   float(log2pi), _p(lik))
+    return bool(st), lik

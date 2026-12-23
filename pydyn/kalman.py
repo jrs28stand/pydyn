@@ -1090,6 +1090,14 @@ def univariate_kalman_filter(Y, a, P, T, QQ, Hdiag, Z, kalman_tol=1e-10, riccati
     mm = T.shape[0]
     Tt = T.T
     mm_ = _mm_octave if _rl.exact() else _mm_numpy       # T*a, T*P*T': Octave's products in Octave mode
+    start = presample - diffuse_periods if presample > diffuse_periods else 0
+    # the recursion below, compiled (_ckernels/kalman.c), bit for bit
+    res = _ckernel.univariate_filter(Y, a, P, T, QQ, Hdiag, Z, kalman_tol, riccati_tol, data_index, no_more_missing, _rl.exact(),
+                                     LOG2PI)
+    if res is not None:
+        if res[0]:
+            return (np.nan, res[1]) if return_lik else np.nan
+        return _univariate_likelihood(res[1], start, return_lik, lik_matrix)
     lik = np.zeros((smpl, pp))
     K = np.full((mm, pp), np.nan)
     oldK = np.inf
@@ -1141,8 +1149,13 @@ def univariate_kalman_filter(Y, a, P, T, QQ, Hdiag, Z, kalman_tol=1e-10, riccati
                 # univariate_kalman_filter_ss.m skips an observation with Fi <= kalman_tol, a negative Fi included (only the
                 # time-varying part, univariate_kalman_filter.m, returns NaN for a negative variance)
             a = mm_(T, a)
+    return _univariate_likelihood(lik, start, return_lik, lik_matrix)
+
+
+def _univariate_likelihood(lik, start, return_lik, lik_matrix):
+    """The likelihood of :func:`univariate_kalman_filter` from the terms of the observations."""
+    smpl = lik.shape[0]
     lik *= 0.5
-    start = presample - diffuse_periods if presample > diffuse_periods else 0
     # sum(sum(lik)): the column sums (periods in order), then their sum (variables in order)
     LIK = _seqsum(np.cumsum(lik[start:], axis=0)[-1]) if smpl > start else 0.0
     if return_lik:

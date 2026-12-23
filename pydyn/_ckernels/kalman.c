@@ -1363,3 +1363,107 @@ done:
     free(buf);
     return status;
 }
+
+/* ---------------------------------------------------------------------------------------------------------------------
+ * kalman.py univariate_kalman_filter (univariate_kalman_filter.m, then univariate_kalman_filter_ss.m), both arithmetic modes: the
+ * products with a row of Z are numpy's in both, T*a and T*P*T' are Octave's when octave is set.  T: strides t0, t1 of the numpy array;
+ * the other arrays C order; Y pp x smpl; obs smpl x pp or NULL; QQpath as in pydyn_kalman_filter (then never steady).  f_order: the
+ * covariance the steady-state phase starts from is stored in Fortran order in Python (it decides how numpy multiplies by it).  lik (smpl x
+ * pp, zero on entry): log(F) + err^2/F + log(2 pi).  In the steady-state phase the gains are the same in every period: computed once.
+ * Returns 0, 1 when a variance is negative (NaN in Python). */
+int pydyn_univariate_filter(int pp_, int smpl_, int mm_, int octave, int f_order, const double *Y, const double *a0, const double *P0,
+                            const double *T, int64_t t0, int64_t t1, const double *QQ0, const double *QQpath, const double *Hd,
+                            const double *Z, const unsigned char *obs, int no_more_missing, double kalman_tol,
+                            double riccati_tol, double log2pi, double *lik)
+{
+    bint pp = pp_, smpl = smpl_, mm = mm_, nn = mm * mm;
+    double *buf = (double *)malloc(sizeof(double) * (size_t)(4 * nn + 4 * mm + 3 * mm * pp + 2 * pp + 8));
+    unsigned char *use = (unsigned char *)malloc((size_t)pp + 1);
+    if (!buf || !use) abort();
+    double *P = buf, *M = P + nn, *W = M + nn, *PF = W + nn, *a = PF + nn, *PZ = a + mm, *Ki = PZ + mm, *ta = Ki + mm;
+    double *K = ta + mm, *oldK = K + mm * pp, *Kss = oldK + mm * pp, *Fss = Kss + mm * pp, *lss = Fss + pp;
+    int notsteady = 1, first = 1, status = 0;
+    bint t = 0;
+    memcpy(a, a0, sizeof(double) * mm); memcpy(P, P0, sizeof(double) * nn);
+    for (bint i = 0; i < mm * pp; i++) K[i] = NAN;
+    ref_mm = 0;
+#define SYMP for (bint r = 0; r < mm; r++) for (bint s = 0; s <= r; s++) { double x = (P[r * mm + s] + P[s * mm + r]) / 2; P[r * mm + s] = x; P[s * mm + r] = x; }
+    while (notsteady && t < smpl) {
+        const double *QQ = QQpath ? QQpath + (size_t)(t + 1) * nn : QQ0;
+        SYMP
+        for (bint di = 0, i = -1; di < pp; di++) {
+            if (obs && !obs[t * pp + di]) continue;
+            i++;
+            const double *Zi = Z + di * mm;
+            double za, zpz;
+            np_matmul(1, mm, 1, Zi, 0, 1, a, 1, 0, &za);
+            double err = Y[di * smpl + t] - za;
+            np_matmul(mm, mm, 1, P, mm, 1, Zi, 1, 0, PZ);
+            np_matmul(1, mm, 1, Zi, 0, 1, PZ, 1, 0, &zpz);
+            double Fi = zpz + Hd[di];
+            if (Fi > kalman_tol) {
+                for (bint r = 0; r < mm; r++) Ki[r] = PZ[r] / Fi;
+                if (t >= no_more_missing) for (bint r = 0; r < mm; r++) K[r * pp + i] = Ki[r];
+                lik[t * pp + i] = (log(Fi) + err * err / Fi) + log2pi;
+                for (bint r = 0; r < mm; r++) a[r] = a[r] + Ki[r] * err;
+                for (bint r = 0; r < mm; r++) for (bint s = 0; s < mm; s++) P[r * mm + s] = P[r * mm + s] - PZ[r] * Ki[s];
+                SYMP
+            } else if (Fi < 0) { status = 1; goto done; }
+        }
+        ref_mm = octave;
+        np_matmul(mm, mm, 1, T, t0, t1, a, 1, 0, ta);
+        np_matmul(mm, mm, mm, T, t0, t1, P, mm, 1, M);
+        np_matmul(mm, mm, mm, M, mm, 1, T, t1, t0, W);
+        ref_mm = 0;
+        memcpy(a, ta, sizeof(double) * mm);
+        for (bint i = 0; i < nn; i++) P[i] = W[i] + QQ[i];
+        if (t >= no_more_missing && !QQpath) {
+            double mx = -INFINITY; int any = 0;                      /* nanmax |K - oldK|; all NaN: steady */
+            for (bint i = 0; i < mm * pp; i++) {
+                double d = first ? fabs(K[i] - INFINITY) : fabs(K[i] - oldK[i]);
+                if (!isnan(d)) { any = 1; if (d > mx) mx = d; }
+            }
+            notsteady = any && mx > riccati_tol;
+            memcpy(oldK, K, sizeof(double) * mm * pp);
+            first = 0;
+        }
+        t++;
+    }
+    if (t < smpl) {
+        for (bint i = 0; i < pp; i++) {
+            const double *Zi = Z + i * mm;
+            double zpz, *k = Kss + i * mm;
+            if (i == 0 && f_order) {
+                for (bint r = 0; r < mm; r++) for (bint s = 0; s < mm; s++) PF[s * mm + r] = P[r * mm + s];
+                np_matmul(mm, mm, 1, PF, 1, mm, Zi, 1, 0, PZ);
+            } else np_matmul(mm, mm, 1, P, mm, 1, Zi, 1, 0, PZ);
+            np_matmul(1, mm, 1, Zi, 0, 1, PZ, 1, 0, &zpz);
+            Fss[i] = zpz + Hd[i];
+            use[i] = Fss[i] > kalman_tol;
+            if (use[i]) {
+                lss[i] = log(Fss[i]);
+                for (bint r = 0; r < mm; r++) k[r] = PZ[r] / Fss[i];
+                for (bint r = 0; r < mm; r++) for (bint s = 0; s < mm; s++) P[r * mm + s] = P[r * mm + s] - PZ[r] * k[s];
+            }
+        }
+        for (; t < smpl; t++) {
+            for (bint i = 0; i < pp; i++) if (use[i]) {
+                double za;
+                np_matmul(1, mm, 1, Z + i * mm, 0, 1, a, 1, 0, &za);
+                double err = Y[i * smpl + t] - za;
+                const double *k = Kss + i * mm;
+                for (bint r = 0; r < mm; r++) a[r] = a[r] + k[r] * err;
+                lik[t * pp + i] = (lss[i] + err * err / Fss[i]) + log2pi;
+            }
+            ref_mm = octave;
+            np_matmul(mm, mm, 1, T, t0, t1, a, 1, 0, ta);
+            ref_mm = 0;
+            memcpy(a, ta, sizeof(double) * mm);
+        }
+    }
+done:
+#undef SYMP
+    ref_mm = 0;
+    free(buf); free(use);
+    return status;
+}

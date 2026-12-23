@@ -577,3 +577,43 @@ def test_stacked_products_match_python():
                 B = np.repeat(B, 2, axis=-2)[..., ::2, :]
             x, y = ado._sq(A, B), _python(ado._sq, A, B)
             assert _same_bits(x, y), (i, A.shape, B.shape)
+
+
+@pytest.mark.parametrize("octave", [False, True])
+def test_univariate_filter_matches_python(octave):
+    """Both arithmetic modes; missing observations, negative and tiny variances, general Z, layouts of the inputs, a covariance path."""
+    from pydyn import reflapack as rl
+    if octave and not rl.available():
+        pytest.skip("no reference BLAS/LAPACK")
+    rng = np.random.default_rng(27 + octave)
+    used = nans = 0
+    with rl.octave_exact(octave), np.errstate(all="ignore"):
+        for trial in range(300):
+            n = int(rng.integers(1, 14)); pp = int(rng.integers(1, min(n, 6) + 1)); smpl = int(rng.integers(1, 70))
+            T = _stable(rng, n); Rm = rng.normal(size=(n, int(rng.integers(1, pp + 2)))); QQ = Rm @ Rm.T
+            Z = np.zeros((pp, n)); Z[np.arange(pp), rng.choice(n, pp, replace=False)] = 1
+            if trial % 4 == 0:
+                Z = rng.normal(size=(pp, n))
+            Hd = rng.uniform(0, 0.1, pp) if trial % 3 else np.zeros(pp)
+            if trial % 11 == 0:
+                Hd = Hd - 0.5
+            P = np.eye(n) * rng.uniform(0.5, 3) if trial % 7 else np.zeros((n, n))
+            order = [lambda x: x, np.asfortranarray][trial % 2]
+            T, QQ, P = order(T), [np.asfortranarray, lambda x: x][(trial // 2) % 2](QQ), order(P)
+            kw = dict(return_lik=True, riccati_tol=[1e-6, 1e-12, 1e-2][trial % 3], presample=int(rng.integers(0, 3)),
+                      lik_matrix=trial % 2 == 0)
+            if trial % 3 == 1:
+                nan = rng.random((smpl, pp)) < 0.25
+                nan[int(rng.integers(0, smpl)):] = False
+                rows = np.flatnonzero(nan.any(axis=1))
+                kw.update(data_index=[np.flatnonzero(~nan[t]) for t in range(smpl)],
+                          no_more_missing=int(rows[-1]) + 1 if len(rows) else 0)
+            if trial % 9 == 0:
+                QQ = QQ[:, :, None] * rng.uniform(0.5, 2, smpl + 1)
+            args = (rng.normal(size=(pp, smpl)), 0.1 * rng.normal(size=n), P, T, QQ, Hd, Z)
+            L1, l1 = _python(kalman.univariate_kalman_filter, *args, **kw)
+            L2, l2 = kalman.univariate_kalman_filter(*args, **kw)
+            assert _same_bits(l1, l2) and _same_bits(L1, L2), trial
+            nans += bool(np.isnan(L1))
+            used += _ckernel.univariate_filter(*args, 1e-10, 1e-6, None, 0, octave, kalman.LOG2PI) is not None
+    assert used == 300 and nans > 5
