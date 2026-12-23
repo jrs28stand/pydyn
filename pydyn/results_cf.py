@@ -11,8 +11,8 @@
 """``conditional_forecast`` and ``plot_conditional_forecast`` on the live workspace of :mod:`pydyn.results`.
 
 The numerics are :func:`pydyn.forecast.conditional_forecast`; this module is the statement-level glue: the paths of
-the latest ``conditional_forecast_paths`` block before the statement, ``options_cond_fcst_`` (which Dynare's driver
-never resets: an option given to an earlier ``conditional_forecast`` stays for the later ones), the parameter set
+the latest ``conditional_forecast_paths`` block before the statement, ``options_cond_fcst_`` (a new struct for
+each statement), the parameter set
 (calibration, or a vector of the last ``estimation``), the shared random stream (two sets of ``replic`` draws of
 ``randn(n_exo, periods)``, in Dynare's order), and ``oo_.conditional_forecast``.  Nothing is drawn."""
 from __future__ import annotations
@@ -50,11 +50,9 @@ def _option_value(v):
 class ConditionalForecastMixin:
     # ------------------------------------------------------------------ options_cond_fcst_
     def _cf_update_options(self, st):
-        """``options_list.writeOutput(output, "options_cond_fcst_")``: assignments that accumulate over the statements."""
+        """``options_list.writeOutput(output, "options_cond_fcst_")``: a new struct for each statement (Statement.cc)."""
         R = _R()
-        cur = self.vars.get("options_cond_fcst_")
-        if not isinstance(cur, Struct):
-            cur = R.rstruct("options_cond_fcst_")
+        cur = R.rstruct("options_cond_fcst_")
         for key, v in (st.get("options") or {}).items():
             cur = R.struct_set(cur, key, _option_value(v))
         self.vars["options_cond_fcst_"] = cur
@@ -131,6 +129,8 @@ class ConditionalForecastMixin:
             eh = None if eh is None else np.asarray(farr(eh), float)
             if eh is not None and eh.size:
                 kw["y0"] = eh.reshape(-1, order="F")[:m.n_endo]        # y0 = M_.endo_histval (indexed by order_var)
+            else:
+                kw["y0"] = "steady"
             self._cf_calibration_ready()
         try:
             with warnings.catch_warnings():
