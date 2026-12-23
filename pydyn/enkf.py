@@ -703,7 +703,7 @@ def enkf_smoother(res: EnKFResult, rcond=1e-9):
 
 # ------------------------------------------------------------------------------------------------ particle filter
 def particle_filter(trans, Y, H, Sigma_e, particles=20000, seed=0, presample=0, chunk=5000, obs_rows=None,
-                    initial_settings=None, proposal="bootstrap", defensive=0.1, scale=1.2, newton=2, return_lik=False):
+                    initial_settings=None, proposal="bootstrap", defensive=0.1, scale=1.2, newton=4, return_lik=False):
     """Particle filter (systematic resampling) on the same transition: the reference of the checks and a
     diagnostic for the ensemble filter.  Needs measurement error on every observed series.  Returns (log likelihood,
     filtered means (T, dim), smallest effective sample size).
@@ -712,7 +712,8 @@ def particle_filter(trans, Y, H, Sigma_e, particles=20000, seed=0, presample=0, 
     ``'guided'``: for each particle, ``newton`` Gauss-Newton steps (finite-difference Jacobian of the observables with
     respect to the shocks) find the shocks that explain the period's data, and shocks are drawn around them, mixed with
     a share ``defensive`` of draws from the shock distribution; the weights correct for the proposal exactly, so the
-    likelihood estimate stays unbiased.  Costs about ``newton * (n_exo + 1) + 2`` transitions per particle."""
+    likelihood estimate stays unbiased.  Two steps are too few where the bound starts to bind (errors up to 60 log points at
+    3,000 particles on nk_occ.mod); four are enough there (docs/OBC_PARTICLE.md).  Costs about ``newton * (n_exo + 1) + 2`` transitions per particle."""
     Y = np.atleast_2d(np.asarray(Y, float))
     p, T = Y.shape
     H = np.asarray(H, float)
@@ -820,7 +821,7 @@ def _shock_basis(rootQ):
 def _importance_logpdf(trans, X, y, rows, H, rootQ, fixed, chunk=5000):
     """log of the period's predictive density given the members ``X`` of the previous period, by importance sampling of
     the shocks (one draw per member): mean over members of N(y; h(x_i, u_i), H) p(u_i) / q_i(u_i)."""
-    U, lq = _guided(trans, X, y, rows, H, rootQ, None, 0.1, 1.2, 2, chunk, fixed=fixed)
+    U, lq = _guided(trans, X, y, rows, H, rootQ, None, 0.1, 1.2, 4, chunk, fixed=fixed)
     Xn, failed = trans.step(X, U)
     L = np.linalg.cholesky(H)
     e = np.linalg.solve(L, y[:, None] - Xn[rows])

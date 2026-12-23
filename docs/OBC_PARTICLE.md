@@ -75,7 +75,7 @@ particles, up to -63) come almost entirely from one or two periods in which the 
 
 **Four steps instead of two repair most of it.** `enkf.particle_filter(..., proposal='guided', newton=4)`, 1,000
 particles, two `nk` datasets, 10 seeds: error 0.04 and 0.06, sd 0.20 and 0.17, against -40 and -35 (sd 32 and 26) with two
-steps. The default there is still 2 (left unchanged in this trial): pass `newton=4`.
+steps. Four is the default since 23 December, there and in the ensemble filter's `density='importance'`.
 
 What the regime-by-regime filter adds to that, 12 seeds (4 for `bf`), order 2, ME 1% unless stated:
 
@@ -144,5 +144,6 @@ filter takes 0.25 to 1.7 with 400 members. A 200-draw MCMC run on NKM (`lcp`, 20
 **Decision: GO** (22-23 Dec 2026). The three conditions hold on both models at 1,000 particles: sd at most 0.47, differences
 stable to about 0.5, means equal to much larger runs. Done: filter, option, refusals, tests, comparison, MCMC smoke run, and
 the ensemble filter's errors re-measured against exact values. Most of the gain on `nk` comes from
-longer searches, which the simple guided filter can also have. Possible next: `newton=4` as its default (and in the
-`importance` density of the ensemble filter, which also uses two steps: untested), a smoother, two constraints, the Julia port.
+longer searches, which the simple guided filter can also have. Four steps are now its default (and that of the ensemble
+filter's `density='importance'`). An independent exact calculation on two further `nk` data sets, complete and with gaps, gave errors within 0.06 (sd 0.08 to 0.10)
+at 1,000 particles.

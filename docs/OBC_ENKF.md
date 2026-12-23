@@ -14,7 +14,7 @@ every member by a Kalman-type update. The idea for DSGE models with a lower boun
 | Situation | Advice |
 |---|---|
 | First order with bounds | Prefer the piecewise linear Kalman filter (the default): in our checks it agreed with a particle filter far better. |
-| Second order with bounds, or with missing data | This filter is one of the few options. Expect a biased level; check likelihood *differences* against a particle filter. |
+| Second order with bounds | Use the particle filter, `obc_filter='particle'` (docs/OBC_PARTICLE.md; one constraint, needs measurement error). This filter is faster but its likelihood is biased, less so with `density='importance'`. It is the choice for two constraints or a smoother. |
 | Second order without bounds, missing data | Agreed with a particle filter on the small NK model; failed on a strongly nonlinear toy model. `nlkf`, `sis` and the other nonlinear filters accept gaps too: see `docs/NONLINEAR_FILTERS.md`. |
 | Strongly nonlinear observables (squares dominate) | Do not use it. |
 
@@ -56,7 +56,7 @@ likelihood. The defaults of existing runs are unchanged.
 | `rotation` | off | Random rotation of the square-root update. No clear gain. |
 | `unbiased` | off | Ghurye–Olkin density. No gain found. |
 | `burnin` | 0 | Extra constrained periods before the sample. |
-| `density` | `gaussian` | `importance` needs ME on every series. It was more accurate on NKM and bf and badly wrong on a model with one shock and two observables (errors up to 167 in likelihood differences). Do not rely on it without a check. |
+| `density` | `gaussian` | `importance` needs ME on every series. Needs a proposal search of four steps (since 23 December; with the earlier two it was badly wrong near a bound). On the small NK model at order 2 with the bound, 6 data sets against exact values: rms error of likelihood differences 0.7 to 0.9 against 5.4 to 5.6 for `gaussian`; level within 5.1 against 24 to 56. Its NKM and bf figures below were measured with two steps and have not been rerun. For final results use the particle filter (docs/OBC_PARTICLE.md). |
 
 ## Design notes
 
@@ -134,7 +134,7 @@ quadrature: this model's state is one number). They replace figures against a gu
 which was itself off by 0.6 on average and 4.7 at most in level, and by 1.4 (rms) and 5.2 at most in differences; the
 conclusions do not change. With 3000 particles that filter was off by up to 63; four
 Gauss-Newton steps (`newton=4`) instead of two cure this. The rows without the bound still use a
-3000-particle reference. `density='importance'` had rms errors of 41 to 118 in differences with the bound.
+3000-particle reference. `density='importance'` had rms errors of 41 to 118 in differences with the bound, because its search took two steps; with four (the setting since 23 December) they are 0.7 to 0.9 (see the options table).
 With one constraint, `obc_filter='particle'` (`docs/OBC_PARTICLE.md`) is far more accurate.
 
 **Second-order toy model** (strong curvature): mild curvature, gaps and complete data: median error of differences
