@@ -393,6 +393,10 @@ class PriorMixin:
             out["SecondOrderMoments"] = S
             if pm is not None and not self.opt_flag("noprint"):
                 self._prior_print_implied(pm)
+        # prior.m sets options_.noprint = 1 for the draws and restores it in its moments(distribution) branch only; pydyn
+        # leaves noprint alone unless replicate_dynare_bugs (no warning: the owner's ruling)
+        if want_irfs and not want_moments and getattr(m, "_replicate_dynare_bugs", False):
+            self.set_options("noprint", np.bool_(True))
         if want_irfs:
             nirf = int(float(self.opt("irf", 40)))
             if len(m.orig_endo_names) != m.n_endo and dynare_bug("prior-irfs-auxiliary-variables", getattr(m, "_replicate_dynare_bugs", False), m):

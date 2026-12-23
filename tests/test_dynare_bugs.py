@@ -25,6 +25,9 @@ PLUMBING = {
     ("perfect_foresight.py", 'if exact_stop and np.linalg.norm(res) < _SQRT_EPS:'),
     ("nonlinear_estimation.py", 'if getattr(model, "_replicate_dynare_bugs", False):'),      # refusals of Dynare (_refuse_as_dynare)
     ("korder.py", "if replicate_bugs is None:"),
+    # corrected without a warning (owner's ruling): stale cells of oo_.autocorr, noprint left on by prior irfs
+    ("results_oo.py", 'old = self.oo_.get("autocorr") if getattr(m, "_replicate_dynare_bugs", False) else None'),
+    ("results_prior.py", 'if want_irfs and not want_moments and getattr(m, "_replicate_dynare_bugs", False):'),
     # hands the flag to the reduction's solver, which calls dynare_bug
     ("perturbation.py", 'reduction.setdefault("replicate", getattr(model, "_replicate_dynare_bugs", False))'),
     ("results_oo.py", 'spec["replicate"] = bool(getattr(self.model, "_replicate_dynare_bugs", False))      # a logarithmic reduction without solution'),

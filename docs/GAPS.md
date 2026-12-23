@@ -34,7 +34,7 @@ by `pydyn.options.HONOURED_MATLAB_OPTIONS` as before.
 | Estimation | `mode_compute` 11, 12, 13 and 102 (refused) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 101 are ports (`docs/OPTIMISERS_NOTES.md`); whole-file agreement of fminunc (3) and simpsa (10) in the acceptance sweep is `wrong`, solvopt (101) `partial` |
 | Estimation | Samplers `dime_mcmc` and `online`; TaRB whole-chain validation | TaRB matches block by block only |
 | Estimation | Posterior distribution of `smoothed_state_uncertainty` (refused, `tests/test_posterior_moments.py`) | `filter_covariance` is available for the selected-variables case only; the posterior forms of the rest are in the README |
-| Estimation | `analytic_derivation` with `lik_init=4`, with missing observations unless `kalman_algo=2` (Dynare stops), or with trends that depend on parameters (Dynare's score ignores it); `with_epilogue` in `shock_decomposition`, `realtime_shock_decomposition` and `initial_condition_decomposition`; figures after `squeeze_shock_decomposition`; `data(xls_sheet=, xls_range=)` (Dynare ignores them; `estimation(xls_sheet=)` works) | An empty cell of a `.csv` file is NaN in pydyn; Octave's `csvread` gives Dynare a 0 |
+| Estimation | `analytic_derivation` with `lik_init=4`, with missing observations unless `kalman_algo=2` (Dynare stops), or with trends that depend on parameters (Dynare's score ignores it); `with_epilogue` in `shock_decomposition`, `realtime_shock_decomposition` and `initial_condition_decomposition`; figures after `squeeze_shock_decomposition`; `data(xls_sheet=, xls_range=)` (Dynare ignores them; `estimation(xls_sheet=)` works) | |
 | OccBin | Particle-filter options (`filter_particle_*`); `filtered_vars`, `filter_step_ahead`, `filter_covariance`, `observation_trends`, `heteroskedastic_filter` and the diffuse filter with the OccBin smoother | OccBin forecasts are implemented (`pydyn/occbin_forecast.py`, `tests/test_occbin_gaps.py`; random or Sobol bands) |
 | Forecasts | `varexo_det` forecasts at order 3 or with pruning (Dynare's own error); `estimation(forecast=)` at order > 1 is as Dynare (no smoother above order 1, `docs/HIGHER_ORDER.md` row 25; not separately tested here) | `forecast` after `stoch_simul` works at orders 1–3 |
 | Forecasts | `oo_.dr.ghud`, `ghxud`, `ghudud`, `ghuud` (the varexo_det rule terms) are not produced by `pydyn.dynare()` | Forecast numbers match; 3 acceptance files are `partial` for this reason |
@@ -100,6 +100,16 @@ Reproduced by default, without a switch, because they are intended or the owner 
 - `estimated_params` bounds apply during MCMC although the manual says they only help the optimiser.
 - `gf` and `nlkf` with sigma points use no resampling options (intended: the nodes are deterministic).
 - `merge` of two dseries sorts the variable names (`unique(..., 'last')`).
+
+**Behaviour of Dynare that pydyn follows, or leaves out without a warning** (owner's decisions, 23 Dec 2026)
+- *`sub_draws` carries over (as Dynare, both modes).* A `sub_draws` that is not set is worked out from the draws of the first estimation that needs it and stored in
+  `options_`; later estimations use that number, however many draws they have. Set `sub_draws` in the later command to change it.
+- *`oo_.autocorr` after a longer `ar`.* Dynare keeps the cells of the earlier run beyond the new `ar`. pydyn's `oo_.autocorr` has the cells of the last run only;
+  `replicate_dynare_bugs=True` keeps the old ones. No warning.
+- *`noprint` after `prior irfs(distribution)`.* Dynare leaves `options_.noprint = 1` (unless `moments(distribution)` is asked for in the same command), so later
+  commands print nothing. pydyn leaves `noprint` as it was; `replicate_dynare_bugs=True` does as Dynare. No warning.
+- *Empty cells of a `.csv` data file (both modes).* pydyn reads them as missing observations, as Dynare does under MATLAB. Dynare under Octave reads them as 0
+  (`csvread`).
 
 **Dynare's own test suite**
 - Several test files call functions absent from 7.2.

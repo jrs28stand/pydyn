@@ -1025,7 +1025,13 @@ class CommandsMixin:
                     ((1, len(merged)) if prior.shape[0] == 1 else (len(merged), 1))
             self.set_oo("gamma_y", Cell(items, shape))
         if mom.autocorr and (not theoretical or mom.stationary.any()):
-            self.set_oo("autocorr", Cell([R.mat(a) for a in mom.autocorr], (1, len(mom.autocorr))))
+            cells = [R.mat(a) for a in mom.autocorr]
+            # disp_th_moments.m and disp_moments.m assign oo_.autocorr{i} one by one, so Dynare keeps the cells of an earlier run
+            # with a longer ar; pydyn does so with replicate_dynare_bugs only (no warning: the owner's ruling)
+            old = self.oo_.get("autocorr") if getattr(m, "_replicate_dynare_bugs", False) else None
+            if isinstance(old, Cell):
+                cells += list(old.items)[len(cells):]
+            self.set_oo("autocorr", Cell(cells, (1, len(cells))))
         if mom.corr is not None and self.opt_flag("contemporaneous_correlation"):
             self.set_oo("contemporaneous_correlation", R.mat(mom.corr))
         if mom.skewness is not None:
