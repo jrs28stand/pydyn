@@ -2247,6 +2247,10 @@ def _not_found(model, ys, x, params, message):
     return err
 
 
+#: False: every evaluation that dynare_solve asks for is made, also at a point just evaluated (for the replays of Octave's evaluations)
+REMEMBER = True
+
+
 class _Remember:
     """``fun`` with its last two values: Dynare evaluates the residuals again at the point where the block before ended."""
 
@@ -2289,7 +2293,7 @@ def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=
     one that solve1, trust_region and newton_solve compute themselves."""
     x = np.array(x, float)
     n = len(x)
-    if solve_algo in (2, 4, 9):
+    if REMEMBER and solve_algo in (2, 4, 9):
         fun = _Remember(fun)
     with np.errstate(all="ignore"):
         fvec, fjac = fun(x)

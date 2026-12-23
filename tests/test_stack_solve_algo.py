@@ -94,6 +94,12 @@ def octave_substituted():
     return [sparse.csc_matrix((V[P[k]:P[k + 1]], (I[P[k]:P[k + 1]], J[P[k]:P[k + 1]])), shape=(N, N)) for k in range(len(P) - 1)]
 
 
+@pytest.fixture(autouse=True)
+def every_evaluation(monkeypatch):
+    """The replays compare every evaluation with Octave's: none is left out as a repeat of the last one."""
+    monkeypatch.setattr("pydyn.steady.REMEMBER", False)
+
+
 def solve(m, **kw):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UnsupportedOptionWarning)
@@ -151,6 +157,12 @@ def test_linear_approximation_with_stack_solve_algo_7_is_octaves(tmp_path):
     assert all(np.array_equal(a, b) for a, b in zip(trace, x))
     assert np.array_equal(r.endo.T, FX["sw__E"])
     assert r.solver.startswith("stacked linear")
+
+
+def test_repeated_evaluations_left_out_change_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr("pydyn.steady.REMEMBER", True)
+    r = solve(model("swsmall", tmp_path), tolf=1e-5, linear_approximation=True, stack_solve_algo=7)
+    assert np.array_equal(r.endo.T, FX["sw__E"])
 
 
 @pytest.mark.parametrize("algo", [1, 3, 4, 9])
