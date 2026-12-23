@@ -3554,6 +3554,23 @@ def _polyfit(I, a, nout):
     return ret(np.linalg.solve(r, q.T @ y.ravel(order="F")).reshape(1, -1))
 
 
+@bi("kalman_transition_matrix")
+def _kalman_transition_matrix(I, a, nout):
+    """[A, B] = kalman_transition_matrix(dr, iv, ic) (matlab/stochastic_solver/kalman_transition_matrix.m)."""
+    if len(a) != 3 or not isinstance(a[0], Struct) or "ghx" not in a[0] or "ghu" not in a[0]:
+        raise Unsupported("kalman_transition_matrix with other than (dr, iv, ic)", "function")
+    ghx, ghu = farr(a[0]["ghx"]), farr(a[0]["ghu"])
+    iv, ic = (farr(x).ravel(order="F") for x in a[1:])
+    n = iv.size
+    if n == 0 or ic.size != ghx.shape[1] or any((k != np.trunc(k)).any() or (k < 1).any() for k in (iv, ic)) \
+            or iv.max() > ghx.shape[0] or ic.max() > n:
+        raise Unsupported("kalman_transition_matrix with these indices", "function")
+    iv, ic = iv.astype(int) - 1, ic.astype(int) - 1
+    A = np.zeros((n, n))
+    A[:, ic] = ghx[iv]
+    return [ret(A), ret(ghu[iv])][:max(nout, 1)]
+
+
 @bi("unique")
 def _unique(I, a, nout):
     if nout > 1 or len(a) != 1 or not is_num(a[0]):
