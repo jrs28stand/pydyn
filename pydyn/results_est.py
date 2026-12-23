@@ -1347,27 +1347,42 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         return out
 
     def _store_filtered(self, smoothers, vl, cols, fsa, mcs, gend):
-        """pm3.m on the _filter_step_ahead files: oo_.FilteredVariables (the first entry of filter_step_ahead, entries 2 to
-        gend+1 of the stored array, as Dynare does), oo_.Filtered_Variables_<k>_step_ahead, and the Mean-based
-        oo_.FilteredVariablesKStepAhead (and ...Variances, which Dynare fills with the same means)."""
+        """pm3.m on the _filter_step_ahead files: oo_.FilteredVariables (the one-step-ahead forecast; Dynare takes entries 2 to
+        gend+1 of the first entry of filter_step_ahead), oo_.Filtered_Variables_<k>_step_ahead, and the Mean-based
+        oo_.FilteredVariablesKStepAhead and ...Variances (which Dynare fills with the same means)."""
         from . import posterior as _post
         R = _R()
         arr = np.stack([np.asarray(r.FilteredVariablesKStepAhead, float) + self._posterior_log_delta(r)[None, :, None]
                         for r in smoothers])   # (B, steps, n_endo, gend+max)
         if arr.ndim != 4:
             raise R.ResultsError("estimation: the smoother returned no k-step ahead filtered variables")
-        self._store_pm3("FilteredVariables", np.transpose(arr[:, 0, :, 1:1 + gend], (0, 2, 1)), vl, cols, mcs)
+        rep = getattr(self.model, "_replicate_dynare_bugs", False)
+        if fsa[0] == 1 or dynare_bug("pm3-filtered-variables-step", rep, self.model):
+            one = np.transpose(arr[:, 0, :, 1:1 + gend], (0, 2, 1)).copy()
+            for b, r in enumerate(smoothers if fsa[0] > 1 else ()):       # the presample columns of that element hold the constant and trend only
+                for v in r.varobs:
+                    i = r.endo_names.index(v)
+                    level = np.log(r.SteadyState[i]) if r.loglinear else r.SteadyState[i]
+                    c = np.arange(1, fsa[0])
+                    one[b, c - 1, i] += r.Constant[v][c] - level + r.Trend[v][c]
+        else:
+            one = np.stack([np.stack([np.asarray(r.FilteredVariables[v], float) for v in r.endo_names], axis=1)
+                            + self._posterior_log_delta(r)[None, :] for r in smoothers])
+        self._store_pm3("FilteredVariables", one, vl, cols, mcs)
         nvar = len(vl)
         kmax = max(fsa)
         means = np.zeros((len(fsa), nvar, gend + kmax))
+        variances = np.zeros_like(means)
         for ii, k in enumerate(fsa):
             d = np.transpose(arr[:, ii, :, k:gend + k], (0, 2, 1))                               # (B, gend, n_endo)
             s = self._pm3_struct(f"Filtered_Variables_{k}_step_ahead", d, vl, cols, mcs)
             self.set_oo(f"Filtered_Variables_{k}_step_ahead", s)
             for i, v in enumerate(vl):
                 means[ii, i, k:gend + k] = np.asarray(s["Mean"][v], float).ravel()
+                variances[ii, i, k:gend + k] = np.asarray(s["Var"][v], float).ravel()
         self.set_oo("FilteredVariablesKStepAhead", R.mat(means))
-        self.set_oo("FilteredVariablesKStepAheadVariances", R.mat(means.copy()))
+        self.set_oo("FilteredVariablesKStepAheadVariances", R.mat(
+            means.copy() if dynare_bug("pm3-k-step-ahead-variances", rep, self.model) else variances))
 
     def _drop_posterior_objects(self):
         for f in ("SmoothedVariables", "UpdatedVariables", "FilteredVariables", "SmoothedShocks",

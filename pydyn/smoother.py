@@ -162,8 +162,8 @@ def _resolve_options(model, user, extra_statements=()):
         raise ValueError("prefilter must be 0 or 1")
     fsa = opts["filter_step_ahead"]
     if fsa is not None:
-        fsa = sorted({int(k) for k in np.atleast_1d(fsa)})
-        if fsa and fsa[0] < 1:
+        fsa = [int(k) for k in np.atleast_1d(fsa)]       # in the user's order: the rows of oo_.FilteredVariablesKStepAhead
+        if fsa and min(fsa) < 1:
             raise ValueError("filter_step_ahead must hold positive integers")
     if not fsa:
         fsa = [1] if opts["filtered_vars"] else []
@@ -1377,6 +1377,15 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
         return _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys, params, loglinear, obs_const,
                               trend, trend_coeff, with_trend, sol, loaded, first, pset, theta, estimation)
 
+    def time_varying_q():
+        from . import heteroskedastic
+        from .dates import data_start_date
+        fd = None
+        if isinstance(opts["datafile"], str):
+            s0 = data_start_date(opts["datafile"], model.json_dir.parents[2], (xls.get("xls_sheet"), xls.get("xls_range")))
+            fd = None if s0 is None else s0 + (first - 1)
+        return heteroskedastic.qvec(Q, *heteroskedastic.q_arrays(model, smpl, first_option, fd))
+
     # ---- state space
     Z = np.zeros((pp, n))
     Z[np.arange(pp), mf] = 1.0
@@ -1469,10 +1478,19 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
     compat = bool(opts["replicate_dynare_bugs"])
     a_init = _initial_state(model, names, sol.state_var, ys, params, loglinear)
     a_pred = a_zero = None
-    if a_init is not None and np.any(a_init):
+    known_start = lik_init == 2 and float(opts["Harvey_scale_factor"]) == 0
+    if a_init is not None and np.any(a_init) and not known_start:
         a_pred = G @ a_init
         a_zero = a_pred if dynare_bug("filter-initial-state", compat) else a_init
     P0_init = None
+    if lik_init in (2, 5) and opts["smoother_redux"]:
+        Pstar = _redux_initial_covariance(model, Pstar, G, Hs, Q, mf)
+    if known_start:
+        # DsgeSmoother.m: a_initial = [a_0, T a_0], Pstar = cat(3, 0, R Q R'): the period-0 state is known
+        q1 = time_varying_q()[:, :, 0] if opts["heteroskedastic_filter"] else Q
+        Pstar, P0_init = Hs @ q1 @ Hs.T, np.zeros((n, n))
+        a_zero = np.zeros(n) if a_init is None else a_init
+        a_pred = G @ a_zero
     if estimation is not None and theta is not None and getattr(estimation, "_groups", {}).get("i") and not _no_init_states:
         # DsgeSmoother.m, estimated initial states (lik_init = 2, Harvey_scale_factor = 0): the period-0 state is the draw's initial
         # state with no uncertainty (P0 = 0), a_initial = [a_0, T a_0] and Pstar = cat(3, 0, R Q R')
@@ -1490,13 +1508,7 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
 
     Qs = Q
     if opts["heteroskedastic_filter"]:                # time-varying Q (pydyn.heteroskedastic)
-        from . import heteroskedastic
-        from .dates import data_start_date
-        fd = None
-        if isinstance(opts["datafile"], str):
-            s0 = data_start_date(opts["datafile"], model.json_dir.parents[2], (xls.get("xls_sheet"), xls.get("xls_range")))
-            fd = None if s0 is None else s0 + (first - 1)
-        Qs = heteroskedastic.qvec(Q, *heteroskedastic.q_arrays(model, smpl, first_option, fd))
+        Qs = time_varying_q()
     out = None
     from . import reflapack as _rl
     ov_ = np.asarray(getattr(sol, "order_var", ()), int)
@@ -1774,6 +1786,44 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
     return res
 
 
+def _redux_partition(model, mf):
+    """``(order_var, restricted, static)``: the decision-rule order, and in that order the positions of the observed and predetermined
+    variables (``dr.restrict_var_list``) and of the others."""
+    from .perturbation import dr_ordering
+    ov, _sv, cnt = dr_ordering(model.lead_lag_incidence)
+    n = len(ov)
+    inv = np.empty(n, int)
+    inv[ov] = np.arange(n)
+    iv = np.union1d(inv[np.asarray(mf, int)], np.arange(cnt["nstatic"], cnt["nstatic"] + cnt["npred"] + cnt["nboth"]))
+    return ov, iv, np.setdiff1d(np.arange(n), iv)
+
+
+def _redux_initial_covariance(model, P, G, H, Q, mf):
+    """The covariance matrix of the first prediction over all the variables that corresponds to Dynare's smoother_redux with an initial
+    covariance that is not the model's (lik_init 2 and 5): the smoother runs on the restricted states and the static variables are
+    rebuilt as ``C a(t) + D e(t)`` (``Tstar a(t-1) + Rstar e(t)`` where the current states do not determine them), in period 1 too."""
+    ov, iv, static = _redux_partition(model, mf)
+    if static.size == 0:
+        return P
+    Pd, Gd, Hd = P[np.ix_(ov, ov)], G[np.ix_(ov, ov)], H[ov]
+    T, R, Tstar, Rstar, Pr = Gd[np.ix_(iv, iv)], Hd[iv], Gd[np.ix_(static, iv)], Hd[static], Pd[np.ix_(iv, iv)]
+    C = Tstar @ _octave_pinv(T)
+    lag = np.any(np.abs(C @ T - Tstar) > 1e-12, axis=1)
+    D = Rstar - C @ R
+    Psx = C @ Pr + D @ Q @ R.T
+    CRQD = C @ R @ Q @ D.T
+    Pss = C @ Pr @ C.T + D @ Q @ D.T + CRQD + CRQD.T
+    if lag.any():
+        Psx[lag] = Tstar[lag] @ Pr @ T.T + Rstar[lag] @ Q @ R.T
+        Pss[lag, :] = Pss[:, lag] = 0.0              # (no covariances for these variables: _apply_redux)
+        Pss[np.ix_(lag, lag)] = Tstar[lag] @ Pr @ Tstar[lag].T + Rstar[lag] @ Q @ Rstar[lag].T
+    Pd = Pd.copy()
+    Pd[np.ix_(static, iv)], Pd[np.ix_(iv, static)], Pd[np.ix_(static, static)] = Psx, Psx.T, Pss
+    out = np.empty_like(Pd)
+    out[np.ix_(ov, ov)] = Pd
+    return out
+
+
 def _apply_redux(model, res, sol, mf, opts, out):
     """``options_.smoother_redux`` (``DsgeSmoother.m``, ``missing_DiffuseKalmanSmootherH{1,3}_Z.m``): Dynare then smooths the
     restricted state space (the observed variables and the predetermined ones, ``dr.restrict_var_list``) and rebuilds the other
@@ -1788,15 +1838,7 @@ def _apply_redux(model, res, sol, mf, opts, out):
     Other cases (a diffuse phase with static variables, ``filter_decomposition``, ``heteroskedastic_filter``, a measurement-error
     matrix that is not diagonal) leave other fields to Dynare's reconstruction, which is
     not reproduced: they raise an error."""
-    from .perturbation import dr_ordering
-    n = len(res.endo_names)
-    ov, _sv, cnt = dr_ordering(model.lead_lag_incidence)
-    nst, npred, nboth = cnt["nstatic"], cnt["npred"], cnt["nboth"]
-    inv = np.empty(n, int)
-    inv[ov] = np.arange(n)
-    state_dr = np.arange(nst, nst + npred + nboth)
-    iv = np.union1d(inv[np.asarray(mf, int)], state_dr)
-    static = np.setdiff1d(np.arange(n), iv)
+    ov, iv, static = _redux_partition(model, mf)
     if static.size == 0:
         return                                       # the restricted state space is the whole state vector
     why = None

@@ -434,7 +434,9 @@ class ConvergenceMixin:
         conv["geweke"] = StructArray(items, "oo_.convergence.geweke is a struct array")
         if self.opt_flag("convergence.rafterylewis.indicator"):
             qrs = self.opt("convergence.rafterylewis.qrs", [0.025, 0.005, 0.95])
-            rl = _post.raftery_lewis_diagnostics(mc, qrs)
+            per_file = int(np.ceil(float(self.opt("MaxNumberOfBytes", 1e8)) / (npar + 2) / 8))
+            last = (T - 1) % per_file + 1 if getattr(self.model, "_replicate_dynare_bugs", False) and T > per_file else None
+            rl = _post.raftery_lewis_diagnostics(mc, qrs, last=last)
             ritems = []
             for b in range(nb):
                 r = rl[b]

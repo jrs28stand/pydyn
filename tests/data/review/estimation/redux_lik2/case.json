@@ -1,0 +1,3 @@
+{
+ "why": "L32: smoother_redux with lik_init=2 (a static variable of the current states, one of the lagged states)"
+}

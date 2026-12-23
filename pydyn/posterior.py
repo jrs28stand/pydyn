@@ -768,14 +768,15 @@ def raftery_lewis(runs, q=0.025, r=0.005, s=0.95) -> dict:
     return out
 
 
-def raftery_lewis_diagnostics(mc, qrs=(0.025, 0.005, 0.95)) -> list:
-    """Raftery-Lewis diagnostics of every chain (list of dicts). As in Dynare the whole chain is
-    used, burn-in included; invalid ``qrs`` fall back to (0.025, 0.005, 0.95)."""
+def raftery_lewis_diagnostics(mc, qrs=(0.025, 0.005, 0.95), last=None) -> list:
+    """Raftery-Lewis diagnostics of every chain (list of dicts), on the whole chain, burn-in included; invalid ``qrs`` fall back to
+    (0.025, 0.005, 0.95).  ``last``: the number of draws in the last file of a chain.  mcmc_diagnostics.m passes the variable ``x2`` it
+    read last, so with a chain in several files (``options_.MaxNumberOfBytes``) Dynare uses the last file only."""
     d, _, _ = _unpack(mc)
     qrs = np.asarray(qrs, float).ravel()
     if qrs.size != 3 or np.any(qrs < 0) or np.any(qrs > 1) or qrs[0] - qrs[1] <= 0:
         qrs = np.array([0.025, 0.005, 0.95])
-    return [raftery_lewis(d[b], *qrs) for b in range(d.shape[0])]
+    return [raftery_lewis(d[b] if last is None else d[b][-last:], *qrs) for b in range(d.shape[0])]
 
 
 def _bg_series(tmp, nb, origin, step, drop):

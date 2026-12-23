@@ -2310,6 +2310,9 @@ class Estimation:
             self._data_index = [np.flatnonzero(~nan[t]) for t in range(nobs)]
             rows = np.flatnonzero(nan.any(axis=1))
             self._no_more_missing = int(rows[-1]) + 1          # 0-based first period without gaps after
+            if o["endogenous_prior"] and self._no_more_missing + 1 >= nobs - 10:         # dynare_estimation_init.m
+                raise EstimationError("The endogenous_prior-option does not support your missing data. (There are too many missing "
+                                      "observations: it needs a consistent sample of at least 10 full observations at the end)")
         else:
             self._data_index, self._no_more_missing = None, 0
         if o["presample"] >= nobs:
