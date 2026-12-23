@@ -50,6 +50,7 @@ import numpy as np
 from scipy import linalg, sparse
 from scipy.sparse.linalg import spsolve
 
+from . import _ckernel
 from .dynare_bugs import dynare_bug
 from .perturbation import QZ_CRITERIUM, dr_ordering
 
@@ -71,6 +72,11 @@ def lyapunov_symm(a, b, qz_criterium=QZ_CRITERIUM, complex_threshold=1e-15):
     thr = 2.0 - qz_criterium
     if not np.isfinite(a).all():                       # Octave's schur of a matrix with NaN gives NaN
         return np.full(a.shape, np.nan), np.zeros((a.shape[0], 0))
+    if a.dtype == np.float64:                          # the steps below in C, bit for bit (_ckernels/perturbation.c)
+        res = _ckernel.schur_sorted(a, thr)
+        x = None if res is None else _ckernel.lyapunov_np(res[1], res[0], res[2], b, complex_threshold)
+        if x is not None:
+            return x, res[1][:, :res[2]]
     T, U, k = linalg.schur(a, output="real", sort=lambda re, im: abs(complex(re, im)) > thr)
     n = n0 - k
     u = U[:, :k]

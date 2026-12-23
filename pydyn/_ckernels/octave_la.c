@@ -78,11 +78,23 @@ static int latrs_fast(int n, const double *A, int lda, double *x, int upper, int
     if (n == 0) return 1;
     if (!*have) {
         for (int j = 0; j < n; j++) cnorm[j] = upper ? asum(j, &A_(0, j)) : asum(n - 1 - j, &A_(j + 1, j));
-        *have = 1;
+        /* The bounds "grow" and "xbnd" below start from at least min(1, 1 / max |x|) and lose in each of the n steps at most the factor
+         * min(1, |a_jj|) / (1 + cnorm(j)) (and once more at the end).  Where that factor is at least 1e-6 (n <= 32) and max |x| <= 1e50 they
+         * stay far above smlnum = 1e-292: the answer is known without the 2 n divisions of every solve (*have = 2). */
+        double lo = 1.0, hi = 0.0;
+        int num = 1;
+        for (int j = 0; j < n; j++) {
+            double d = fabs(A_(j, j));
+            num = num && d >= 0.0 && cnorm[j] >= 0.0;                /* (no NaN) */
+            if (d < lo) lo = d;
+            if (cnorm[j] > hi) hi = cnorm[j];
+        }
+        *have = num && n <= OLA_KMAX && lo >= 1e-6 * (1.0 + hi) ? 2 : 1;
     }
+    double xbnd = fabs(x[idamax(n, x)]);
+    if (*have > 1 && xbnd <= 1e50) { trsv(n, A, lda, x, upper, trans, unit); return 1; }
     double tmax = cnorm[idamax(n, cnorm)];
     if (tmax > 1.0 / SMLNUM_TRS) return 0;
-    double xbnd = fabs(x[idamax(n, x)]);
     double smlnum = SMLNUM_TRS, grow;
     int ok = 1;
     if (!trans) {

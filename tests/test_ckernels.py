@@ -736,3 +736,182 @@ def test_initial_state_smoother_octave_mode_matches_python():
             o = smoother._smoother_stationary_exact(T, Z, R, Q, H, P, Y, di, 1, 1e-10, True, False, a, None, _python=True)
             assert _same_bits(0.0 + mt(P, mt(T, r, ta=True).ravel()).ravel(), o["alphahat0"])
             assert _same_bits(P - mt(mt(P, mt(mt(T, N, ta=True), T)), P), o["V0"])
+
+
+def _outcome(f):
+    """What a call gives, for a comparison bit for bit: arrays with shape, type, layout and bytes; errors with message, info and partial."""
+    from pydyn.perturbation import BlanchardKahnError
+    flat = []
+
+    def add(v):
+        if isinstance(v, (tuple, list)):
+            for x in v:
+                add(x)
+        elif isinstance(v, np.ndarray):
+            flat.append((v.shape, v.dtype.str, v.strides if min(v.shape, default=0) > 1 else None, v.tobytes()))
+        else:
+            flat.append(repr(v))
+    try:
+        add(f())
+    except BlanchardKahnError as e:
+        add(["Blanchard-Kahn", str(e), getattr(e, "info", None)] + sorted((e.partial or {}).items()))
+    except (np.linalg.LinAlgError, ValueError) as e:
+        add([type(e).__name__, str(e)])
+    return flat
+
+
+def test_first_order_solution_matches_python():
+    """perturbation._solve_compiled against _solve_reduced: solutions, eigenvalues, gx and every failure, bit for bit."""
+    from collections import Counter
+    from pydyn import perturbation as pt
+    rng = np.random.default_rng(21)
+    seen = Counter()
+    for t in range(2500):
+        n = int(rng.integers(1, 8) if t % 3 else rng.integers(1, 45))
+        k = int(rng.integers(0, 5))
+        lag, lead = (rng.random(n) < rng.uniform(0, 1) * (rng.random() > .15) for _ in range(2))
+        if t % 11 == 0:                                                     # no static variable
+            lag = lag | ~lead
+        f0 = rng.normal(size=(n, n)) + (3 + n ** .5) * np.eye(n) * rng.integers(0, 2)
+        fm = rng.normal(size=(n, n)) * lag * rng.choice([.1, .4, 1., 3.])
+        fp = rng.normal(size=(n, n)) * lead * rng.choice([.1, .4, 1., 3.])
+        fu = rng.normal(size=(n, k))
+        if t % 4 == 0:                                                      # many zeros
+            m = rng.random((n, n)) < .6
+            fm, fp, f0 = fm * m, fp * m, f0 * (m | np.eye(n, dtype=bool))
+        if t % 31 == 0 and n > 1:                                           # a variable that appears nowhere, an empty equation
+            f0[:, 0] = fm[:, 0] = 0
+        if t % 37 == 0 and n > 1:
+            f0[0] = fm[0] = fp[0] = 0
+        if t % 41 == 0:
+            f0[0, 0] = np.nan if t % 2 else np.inf
+        if t % 7 == 0:                                                      # views of the whole Jacobian, as in the callers
+            J = np.hstack([fm, f0, fp, fu])
+            J = np.asfortranarray(J) if t % 2 else J
+            fm, f0, fp, fu = J[:, :n], J[:, n:2 * n], J[:, 2 * n:3 * n], J[:, 3 * n:]
+        qz = 1.0 + 1e-6 if t % 5 else 0.999999
+        zt = None if t % 9 else 1e-2
+        flags = (lag, lead) if t % 2 else (None, None)
+        res = []
+        missing = object()
+
+        def compiled(ex=None):
+            ex = {}
+            r = pt._solve_compiled(fm, f0, fp, fu, *flags, qz, zt, ex)
+            return missing if r is None else (r, ex["gx"])
+
+        def python():
+            ex = {}
+            lg, ld = flags if flags[0] is not None else (np.any(fm != 0, axis=0), np.any(fp != 0, axis=0))
+            return pt._solve_reduced(fm, f0, fp, fu, lg, ld, qz, zt, extras=ex), ex["gx"]
+        with np.errstate(all="ignore"):
+            res = [_outcome(compiled), _outcome(lambda: _python(python))]
+        what = res[1][2].strip("(").split(",")[0] if res[1][0] == "'Blanchard-Kahn'" else res[1][0] if isinstance(res[1][0], str) else "solved"
+        if res[0] == [repr(missing)]:
+            seen["Python " + what] += 1
+            assert what != "solved"
+            continue
+        seen[what] += 1
+        assert res[0] == res[1], (t, n, k, what)
+    assert all(seen[w] > 0 for w in ("solved", "3", "4", "5", "7", "Python 8", "Python 10")), seen
+
+
+@pytest.mark.filterwarnings("ignore::RuntimeWarning")
+def test_lyapunov_equation_matches_python():
+    """kalman.lyapunov_symm and moments.lyapunov_symm: Schur step, unit roots left out, back substitution, layouts; bit for bit."""
+    from pydyn import moments
+    rng = np.random.default_rng(23)
+    roots = 0
+    for t in range(500):
+        n = int(rng.integers(1, 30) if t % 3 else rng.integers(1, 5))
+        a = _stable(rng, n)
+        if t % 4 == 0:                                                       # zero columns, as a transition matrix has them
+            a[:, rng.random(n) < .4] = 0
+        if t % 5 == 0:                                                       # unit roots, as many as there are variables now and then
+            k = int(rng.integers(1, n + 1))
+            a = np.block([[np.eye(k), rng.normal(size=(k, n - k))], [np.zeros((n - k, k)), a[k:, k:]]])
+        b = rng.normal(size=(n, n))
+        b = b @ b.T
+        if t % 7 == 0:
+            a, b = np.asfortranarray(a), np.asfortranarray(b)
+        if t % 11 == 0:
+            big = np.zeros((2 * n, 2 * n))
+            big[::2, :n] = a
+            a = big[::2, :n]
+        qz = 1 - 1e-6 if t % 2 else 1 + 1e-6
+
+        def run(f):
+            kalman._SCHUR_CACHE.clear()
+            return f(a, b, qz)
+        for f in (kalman.lyapunov_symm, moments.lyapunov_symm):
+            x, y = _outcome(lambda: run(f)), _outcome(lambda: _python(run, f))
+            assert x == y, (t, n, f)
+        roots += kalman._schur_unit_first(a, 2 - qz)[2] > 0
+    assert roots > 20
+    u = np.diag([1.0, .5, .2])                                               # a unit root that stays in: a singular system
+    kalman._SCHUR_CACHE.clear()
+    assert _outcome(lambda: kalman.lyapunov_symm(u, np.eye(3))) == _outcome(lambda: _python(kalman.lyapunov_symm, u, np.eye(3)))
+    # the decompositions kept do not change with what the callers do to theirs
+    a = _stable(rng, 6)
+    U, T, _ = kalman._schur_unit_first(a, 1.0)
+    keep = U.tobytes(), T.tobytes()
+    U[:] = T[:] = 0
+    U, T, _ = kalman._schur_unit_first(a, 1.0)
+    assert (U.tobytes(), T.tobytes()) == keep
+
+
+def test_kalman_densities_match_python():
+    """The sums of the densities (pydyn_kalman_lik) against kalman_filter's Python lines: presample, steady-state gain, missing data."""
+    rng = np.random.default_rng(29)
+    keep = _ckernel.kalman_lik
+    for t in range(120):
+        n, pp, T_ = int(rng.integers(2, 9)), int(rng.integers(1, 5)), int(rng.integers(1, 80))
+        pp = min(pp, n)
+        T, R = _stable(rng, n), rng.normal(size=(n, n))
+        QQ = R @ R.T
+        z = rng.permutation(n)[:pp]
+        H = np.diag(rng.uniform(.1, 1, pp)) if t % 2 else np.zeros((pp, pp))
+        Y = rng.normal(size=(pp, T_)) * 3
+        P = kalman.lyapunov_symm(T, QQ)
+        kw = dict(presample=int(rng.integers(0, T_ + 2)) if t % 3 == 0 else 0, return_lik=True)
+        if t % 4 == 0:
+            idx = [np.flatnonzero(rng.random(pp) < .8) for _ in range(T_)]
+            kw.update(data_index=idx, no_more_missing=T_)
+        got = kalman.kalman_filter(Y, np.zeros(n), P, T, QQ, H, z, **kw)
+        _ckernel.kalman_lik = lambda *a: None
+        try:
+            ref = kalman.kalman_filter(Y, np.zeros(n), P, T, QQ, H, z, **kw)
+        finally:
+            _ckernel.kalman_lik = keep
+        assert float(got[0]).hex() == float(ref[0]).hex() and got[1].tobytes() == ref[1].tobytes()
+        assert type(got[0]) is type(ref[0])
+
+
+def test_impulse_response_loop_matches_python():
+    from pydyn.perturbation import FirstOrderSolution
+    rng = np.random.default_rng(31)
+    for t in range(200):
+        n, k = int(rng.integers(1, 40)), int(rng.integers(1, 5))
+        G, H = _stable(rng, n), rng.normal(size=(n, k))
+        if t % 2:
+            G = G * (rng.random(n) < .5)
+        if t % 5 == 0:
+            G = np.asfortranarray(G)
+        s = FirstOrderSolution(*([None] * 7))
+        s.G, s.H = G, H
+        shock, periods = rng.normal(size=k), int(rng.integers(0, 50))
+        assert _outcome(lambda: s.irf(shock, periods)) == _outcome(lambda: _python(s.irf, shock, periods))
+
+
+def test_quick_condition_estimate_matches_careful_bounds():
+    """octave_la.c: solves whose growth bound is known in advance give what the Python code gives, well and badly scaled."""
+    from pydyn import octave_la as ola
+    rng = np.random.default_rng(37)
+    for t in range(600):
+        n = int(rng.integers(2, 12))
+        A = rng.normal(size=(n, n))
+        F = A @ A.T + rng.choice([0, 1e-12, 1e-3, 1]) * np.eye(n) if t % 3 else A
+        s = 10.0 ** rng.uniform(-9, 9, n) if t % 4 == 0 else np.ones(n) * 10.0 ** rng.uniform(-6, 6)
+        F = F * np.outer(s, s)
+        F = (F + F.T) / 2 if t % 3 else F
+        assert _outcome(lambda: ola.inv_det_rcond(F, True, True)) == _outcome(lambda: ola._inv_det_rcond_py(F, True, True)), (t, n)

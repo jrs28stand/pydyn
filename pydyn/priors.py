@@ -422,8 +422,10 @@ class Prior:
 
     def logpdf_each(self, x):
         """Log density of every element (``-inf`` outside the support)."""
+        return self._each(x, self._density_plan()[0])
+
+    def _each(self, x, plan):
         x = np.asarray(x, float)
-        plan = self._density_plan()[0]
         if x.ndim == 1 and len(x) == len(plan):
             try:
                 return np.array([f(v) for f, v in zip(plan, x.tolist())], float)
@@ -468,12 +470,13 @@ class Prior:
 
     def logpdf(self, x):
         """Joint log prior density, as ``priordens.m`` (0 for a model without priors)."""
-        each = self.logpdf_each(x)
+        plan, groups = self._density_plan()
+        each = self._each(x, plan)
         # priordens.m adds the densities group by group (beta, gamma, normal, inverse gamma 1, uniform, inverse gamma 2, Weibull),
         # each group summed left to right; the order decides the last bits of the total
         total = 0.0
         each = each.tolist()
-        for grp in self._density_plan()[1]:
+        for grp in groups:
             v = each[grp[0]]
             for i in grp[1:]:
                 v += each[i]

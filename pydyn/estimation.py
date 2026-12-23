@@ -85,6 +85,7 @@ import re
 from collections import OrderedDict
 import warnings
 from dataclasses import dataclass, field
+from operator import is_ as _is
 from pathlib import Path
 
 import numpy as np
@@ -1586,6 +1587,8 @@ def steady_state_introduced_nan(model, p_in, p_out) -> bool:
     p1 = np.array(p_out, float).ravel()
     if p.shape != p1.shape:
         return True
+    if p.tobytes() == p1.tobytes() or np.isfinite(p1).all() and np.isfinite(p).all():      # no change, or no NaN
+        return False
     ip = getattr(model, "_ip", {}) or {}
     if "dsge_prior_weight" in ip:
         k = ip["dsge_prior_weight"]
@@ -2056,7 +2059,7 @@ class Estimation:
         p_in = self.model_params(theta)
         plan = self._reuse_plan()
         if plan is not None:
-            ctx = self._ss_context()
+            ctx = self._ss_context_key()
             k1 = (ctx, p_in.tobytes())
             hit = self._solve_cache.get(k1)
             if hit is not None:                          # only shock / measurement-error parameters moved
@@ -2108,7 +2111,7 @@ class Estimation:
                 for v_ in low:
                     s2 += v_ * v_
             raise SteadyStateError("loglinear: the steady state of some variables is not strictly positive (info 26)", 26, s2)
-        J = m.dynamic_jac(np.tile(ys, 3), m.exo_steady(), params, ys)
+        J = m.dynamic_jac(np.concatenate((ys, ys, ys)), m.exo_steady(), params, ys)
         if not np.isfinite(J).all():
             J = self._dynare_jacobian_checks(ys, params)
         red = getattr(m, "_reduction_default", None)
@@ -2127,14 +2130,17 @@ class Estimation:
             else:
                 G, H, _ = solve_linear_re(J[:, :n], J[:, n:2 * n], J[:, 2 * n:3 * n], J[:, 3 * n:],
                                           qz_criterium=self.options["qz_criterium"],
-                                          qz_zero_threshold=self.options["qz_zero_threshold"])
+                                          qz_zero_threshold=self.options["qz_zero_threshold"], jac=J)
         except SolverOptionError:                          # an error() of Dynare's solver (AIM's): the estimation stops
             raise
         except (np.linalg.LinAlgError, ValueError) as exc:
             raise BlanchardKahnError(f"first-order solution failed: {exc}") from None
-        mask = np.ones(n, bool)
-        mask[self._state_var] = False
-        G[:, mask] = 0.0
+        kept = self.__dict__.get("_not_states")              # the columns of G that are no states
+        if kept is None or kept[0] is not self._state_var:
+            mask = np.ones(n, bool)
+            mask[self._state_var] = False
+            kept = self._not_states = (self._state_var, np.flatnonzero(mask))
+        G[:, kept[1]] = 0.0
         if self.options["loglinear"]:
             # stochastic_solvers.m: ghx = (1./ys(i)) .* ghx .* ys(j)', ghu = (1./ys(i)) .* ghu (in this order; the lagged/led
             # exogenous auxiliaries keep their level, scale 1)
@@ -2241,6 +2247,17 @@ class Estimation:
                               float(np.asarray(v, float).ravel()[0]) if np.size(v) == 1 else repr(v))
                              for k, v in m.initval.items())),
                 m.exo_steady().tobytes(), getattr(m, "_dynare_solve_algo", None))
+
+    def _ss_context_key(self):
+        """:meth:`_ss_context` as a string (its hash is kept with it), worked out again when an initval value changes."""
+        iv = self.model.initval
+        marks = [self.model.exo_names, *iv, *iv.values()]
+        kept = self.__dict__.get("_ss_context_kept")
+        if kept is None or len(kept[0]) != len(marks) or not all(map(_is, kept[0], marks)):
+            kept = (marks, repr(self._ss_context()[:2]))
+            if all(type(v) in _SCALAR_TYPES for v in iv.values()):
+                self._ss_context_kept = kept
+        return kept[1], getattr(self.model, "_dynare_solve_algo", None)
 
     def _reuse_plan(self):
         """None when nothing may be reused; else ``(deps, written)``: the indices of the parameters the steady state
@@ -2398,7 +2415,10 @@ class Estimation:
                 code, pen = self._bk_penalty(theta)
             raise _Rejected(f"solution: {exc}", code, pen, info=tuple(info) if info is not None else (code, pen)) from None
         r = self._restrict
-        T, R, z = G[np.ix_(r, r)], Hs[r, :], self._mf
+        kept = self.__dict__.get("_restrict_ix")
+        if kept is None or kept[0] is not r:
+            kept = self._restrict_ix = (r, np.ix_(r, r))
+        T, R, z = G[kept[1]], Hs[r, :], self._mf
         if not (np.isfinite(T).all() and np.isfinite(R).all()):
             raise _Rejected("the decision rule contains NaN or Inf", 6)
         const = ys[self._obs_decl]
@@ -2432,20 +2452,22 @@ class Estimation:
         double_h = None
 
         pp_ = len(z)
-        correlated = bool(np.any(np.abs(Hm - np.diag(np.diag(Hm))) >= 1e-14))
+        def is_correlated():
+            """Correlated measurement errors: only the univariate filters ask."""
+            return bool(np.any(np.abs(Hm - np.diag(np.diag(Hm))) >= 1e-14))
 
         def Zmat():
             """Selection matrix and measurement-error variances of the univariate filters.  With correlated measurement
             errors Dynare augments the state vector by the errors (Durbin-Koopman 2012, section 6.4.3): see ``aug_sys``."""
             Zm = np.zeros((pp_, mm))
             Zm[np.arange(pp_), z] = 1.0
-            if correlated:
+            if is_correlated():
                 return np.hstack([Zm, np.eye(pp_)]), np.zeros(pp_)
             return Zm, np.diag(Hm).copy()
 
         def aug_sys(T_, QQ_):
             """T and QQ = R Q R' of the augmented system (identity when the measurement errors are uncorrelated)."""
-            if not correlated:
+            if not is_correlated():
                 return T_, QQ_
             Ta = np.zeros((mm + pp_, mm + pp_))
             Ta[:mm, :mm] = T_
@@ -2460,7 +2482,7 @@ class Estimation:
             return Ta, Qa
 
         def aug_P(P_, H_block):
-            if not correlated:
+            if not is_correlated():
                 return P_
             Pa = np.zeros((mm + pp_, mm + pp_))
             Pa[:mm, :mm] = P_
@@ -2468,7 +2490,7 @@ class Estimation:
             return Pa
 
         def aug_a(a_):
-            return np.concatenate([a_, np.zeros(pp_)]) if correlated else a_
+            return np.concatenate([a_, np.zeros(pp_)]) if is_correlated() else a_
 
         if o["lik_init"] == 1:
             algo = 2 if algo == 2 else 1
@@ -2538,7 +2560,7 @@ class Estimation:
                 dLIK, dlik, a, P = kalman.univariate_kalman_filter_d(
                     Y, aug_a(a), aug_P(Pinf, np.zeros((pp_, pp_))), aug_P(Pstar, Hm),
                     Tu, QQu, Hd, Zm, lik_matrix=per_observation, **dkw)
-                if singular and correlated and dp_left(dlik):
+                if singular and is_correlated() and dp_left(dlik):
                     # the multivariate filter follows, on a state vector that holds the measurement errors already (their
                     # covariance is in P): Dynare passes H again.  Without the errors the filter starts from the same
                     # distribution and H enters once
@@ -2591,7 +2613,7 @@ class Estimation:
         if algo in (2, 4):
             Zm, Hd = Zmat()
             Tu, QQu = aug_sys(T, QQ)
-            if correlated and P.shape[0] == mm:      # augment the state of the stationary (or large-variance) start
+            if P.shape[0] == mm and is_correlated():      # augment the state of the stationary (or large-variance) start
                 P, a = aug_P(P, Hm), aug_a(a)
             LIK, lik = kalman.univariate_kalman_filter(Y[:, dp:], a, P, Tu, QQu, Hd, Zm, diffuse_periods=dp,
                                                        data_index=di, no_more_missing=nmm, return_lik=True,
