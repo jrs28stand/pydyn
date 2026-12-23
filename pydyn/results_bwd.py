@@ -487,6 +487,7 @@ class BackwardMixin:
         opts = st["options"]              # changed in place: pydyn.dates reads the statement from model.statements
         name = opts.pop("series")
         name = name[0] if isinstance(name, (list, tuple)) and len(name) == 1 else name
+        text = "data(series=...)"
         if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_]\w*", name) or "file" in opts:
             raise _R().ResultsError(f"{text}: series must be the name of a dseries variable, and cannot be given with file")
         v = self.vars.get(name)

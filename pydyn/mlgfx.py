@@ -1588,6 +1588,10 @@ def _legend(I, a, nout):
         return []
     objs = _legend_objects(g, ax)
     labels = None
+    if len(a) > 1 and _is_num(a[0]):                      # legend(h, 'a', ...): the objects to label are given
+        hs = np.ravel(a[0], order="F").astype(float).tolist()
+        if hs and all(h in g.rec and g.rec[h]["kind"] in ("hggroup", "line", "patch", "scatter") for h in hs):
+            objs, a = hs, a[1:]
     if a:
         if isinstance(a[0], Cell) and all(isinstance(x, str) for x in a[0].items):
             labels = list(a[0].items)
@@ -1596,7 +1600,12 @@ def _legend(I, a, nout):
             labels = list(a)
             a = []
         if a:
-            raise Unsupported("legend with object handles or other arguments", "plot")
+            # a legend changes no result: the run goes on, and the figure is refused if it is to be written
+            if nout > 0:
+                raise Unsupported("legend with these arguments and an output", "plot")
+            _unr(r, "legend with these arguments")
+            _warn(I, "legend: these arguments are not modelled; the figure cannot be written.")
+            return []
     elif hl is not None and action is not None:
         objs = g.rec[hl]["peers"]
     if hl is None and not objs:

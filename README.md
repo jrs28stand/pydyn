@@ -232,8 +232,9 @@ control flow around parameter assignments (`if`, `for`, `switch`, ...) behaves a
 Dynare's own test suite is the end-to-end check of the interpreter: whole files that contain MATLAB code are compared with Dynare run under Octave in the acceptance sweep (`docs/ACCEPTANCE.md`; an earlier count of 212 such files with 180 identical and 31 refused came from `tools/sweep_matlab.py` and is superseded by those verdicts). An independent adversarial review of the interpreter found ways to get a different calibration without an error; each was fixed or refused and has a regression test (`tests/test_review.py`; the review's case count is not kept in the repo). In addition, 1951 small snippets checked against Octave 8.4
 (`reference/matlab_octave_cases/`: counted as the `%%`-separated cases of its `*_cases.txt` files; shared with the Julia port JDyn) cover indexing, logical class,
 empty arrays, deletion, `sprintf`/`num2str`, `error`/`try` and string functions: every case matches
-Octave or is refused (`tests/test_matlab_octave_cases.py`). Python exceptions inside MATLAB code
-become MATLAB errors that `try/catch` sees; refusals are never caught. Model expressions
+Octave or is refused (`tests/test_matlab_octave_cases.py`). `try/catch` sees only errors that
+MATLAB/Octave itself raises for the input; what the interpreter lacks (a function, a form of its
+arguments, a Python exception inside a built-in) is a refusal that `try` cannot catch. Model expressions
 (`steady_state_model`, generated code) run without access to Python's builtins.
 References are from Octave; MATLAB-only behaviour rests on documentation.
 
@@ -297,13 +298,15 @@ lines such as `irf1 = oo_.irfs.y_e;` run unchanged; `set_param_value`, `steady`,
 re-run on the live workspace. Simulated paths use Octave's `randn` stream, so they equal Dynare's run under Octave; `rand`,
 `randn`, `randi`, `randperm`, `rng` and `set_dynare_seed` in the file's MATLAB code draw from that same stream (Octave 8.4's
 numbers bit for bit, not MATLAB's), in file order as Dynare does. `save file.mat vars` writes a MAT-file in the .mod file's own
-folder only (plain file names, no options; files pydyn did not write are never overwritten).
+folder only (plain file names, no options; files pydyn did not write are never overwritten). `save_params_and_steady_state` replaces the
+file it names, as Dynare does (with a warning; never a link, a model source or a program).
 `estimation` (mode, Metropolis-Hastings with Dynare's Octave random numbers, posterior statistics, classical smoother), `calib_smoother`, `forecast`, `occbin_setup`/`occbin_solver`, `ramsey_model`/`ramsey_policy`/`evaluate_planner_objective` and `osr` fill the matching `oo_` fields too, including the N-d ones (`oo_.conditional_variance_decomposition`,
 `oo_.Smoother.Variance`/`State_uncertainty`, `oo_.FilteredVariablesKStepAhead(Variances)`, and `oo_.shock_decomposition`,
 `oo_.initval_decomposition` and the realtime decompositions with `parameter_set=calibration`). A field pydyn does not compute (for example `oo_.dr.fuu`) is refused when read, never given a wrong value; statements not yet
 supported (estimation, forecast, OccBin, ...) stop the run with an error that names them. `pydyn.Model` is unchanged.
 Dynare's command-line macro options go after the file name, as on Dynare's command line: `pydyn.dynare("sw.mod", "-DParallel=false")`
-(`-D<name>[=<value>]`) and `-I<path>` (a folder searched by `@#include`); other command-line options are refused (most are keyword arguments:
+(`-D<name>[=<value>]`), `-I<path>` (a folder searched by `@#include`) and the preprocessor's `nostrict`, `stochastic`, `exclude_eqs=...`,
+`include_eqs=...`; other command-line options are refused (most are keyword arguments:
 `nograph=`, `nosave=`).
 Figures: with `nograph` unset, `pydyn.dynare()` writes IRF, forecast, conditional forecast, shock/initial-condition decomposition, prior,
 mode-check, classical-smoother, posterior-distribution, posterior-IRF, Brooks-Gelman, OccBin and `rplot` figures under `<fname>/graphs/`

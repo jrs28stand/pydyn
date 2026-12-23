@@ -1,0 +1,13 @@
+var y x c; varexo e; parameters rho; rho=0.5;
+model(linear); y=rho*y(-1)+e; x=2*y; c=x+y; end;
+shocks; var e; stderr 1; end;
+epilogue;
+zz = x + y;
+aa = zz(-1) + c;
+bb = x(+1) + y;
+end;
+stoch_simul(order=1, irf=0, noprint, nograph);
+ds = dseries([(1:5)' (5:-1:1)' (2:6)'], '2000Q1', {'y','x','c'});
+ds2 = p28.epilogue_dynamic(M_.params, ds);
+oo_.n = double(char(ds2.name));
+oo_.d = ds2.data;

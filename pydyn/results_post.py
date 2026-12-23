@@ -581,8 +581,18 @@ class FileOutputMixin:
         det = M.get("exo_det_names")
         if det is not None and hasattr(det, "items") and len(det.items):
             block(det, oo.get("exo_det_steady_state"), "exo_det_steady_state")
-        if self.gfx.write_text(name, "\n".join(lines) + "\n") is None:
-            raise Unsupported(f"save_params_and_steady_state: {name} exists and was not written by pydyn.dynare()", "file")
+        # Dynare overwrites the file the statement names, and so does pydyn, a file it did not write included (a second run of a
+        # package that ships its results); not through a link, and never a program or model source
+        path, ledger = self.gfx.root / name, self.gfx.ledger
+        if ledger is not None and not ledger.may_write(path):
+            if path.is_symlink() or not path.is_file() or path.suffix.lower() in (".mod", ".dyn", ".inc", ".m", ".py", ".jl"):
+                raise Unsupported(f"save_params_and_steady_state: {name} is a program, a model source, a link or a folder; "
+                                  "it is not replaced", "file")
+            warnings.warn(f"save_params_and_steady_state: replaces {path}, which pydyn.dynare() did not write (as Dynare does)",
+                          stacklevel=2)
+        path.write_text("\n".join(lines) + "\n")
+        if ledger is not None:
+            ledger.record(path)
 
 
 class EstimationChecksMixin:

@@ -562,6 +562,28 @@ STEADY_KEYS = {"solve_algo", "solve_tolf", "solve_tolx", "steadystate.nocheck", 
 _ALWAYS_OPTIONS = ("order",)
 
 
+def _text_matrix(path):
+    """The matrix that Octave's ``load`` reads from a text file of numbers (rows of equal length, blank- or comma-separated,
+    ``%`` or ``#`` comments), or None where the file is something else."""
+    try:
+        text = path.read_text(encoding="ascii")
+    except (OSError, UnicodeError):
+        return None
+    if re.search(r"^\s*# name:", text, re.M):                     # Octave's own text format
+        return None
+    number = r"[+-]?(?:(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|[Ii]nf|NaN)"
+    rows = []
+    for line in text.splitlines():
+        line = re.split("[%#]", line, maxsplit=1)[0].strip()
+        if not line:
+            continue
+        cells = re.split(r"\s*,\s*|\s+", line)
+        if not all(re.fullmatch(number, c) for c in cells) or (rows and len(cells) != len(rows[0])):
+            return None
+        rows.append(cells)
+    return np.array(rows, float) if rows else None
+
+
 class _Core(CommandsMixin):
     """The workspace of a .mod file run by :func:`dynare`: ``M_``, ``options_``, ``oo_``, the MATLAB variables
     (``vars``), the :class:`pydyn.Model` (``model``) and Dynare's commands as methods."""
@@ -903,9 +925,10 @@ class _Core(CommandsMixin):
         except Unsupported as u:
             raise ResultsError(f"cannot run the .mod file{self._where()}{what}: {u}") from None
         except _ml.PY_ERRORS as exc:
-            if _ml._matlab_error(exc, "error") is None:
+            err = _ml._python_error(exc, "error")
+            if err is None:
                 raise
-            raise ResultsError(f"MATLAB error in the .mod file{self._where()}{what}: {exc}", str(exc)) from None
+            raise ResultsError(f"cannot run the .mod file{self._where()}{what}: {err}") from None
         except ArithmeticError as exc:
             raise ResultsError(f"arithmetic error in the .mod file{self._where()}{what}: {exc}") from None
 
@@ -1575,6 +1598,17 @@ class _FunctionsMixin:
             path = next((p for p in (base / fname, base / (fname + ".mat")) if p.is_file()), None)
         if path is None:
             raise MatlabError(f"load: unable to find file {fname}")
+        table = None if path.suffix.lower() == ".mat" else _text_matrix(path)
+        if table is not None:                                # a text file of numbers: one matrix, named after the file
+            if len(names) > 1 or not path.stem.isidentifier():
+                raise Unsupported(f"load: {path.name} is a text file; its variable is named after the file, which must be a name",
+                                  "file")
+            if nargout > 0:
+                return [ret(table)]
+            if path.stem in _HOST_GLOBALS:
+                raise Unsupported(f"'load {fname}' would replace {path.stem}", "file")
+            (sc or self.I.scope_stack[-1]).vars[path.stem] = ret(table)
+            return []
         try:
             data = loadmat(str(path), squeeze_me=False, chars_as_strings=True, struct_as_record=True)
         except NotImplementedError as exc:        # MATLAB v7.3 (HDF5): the numeric variables, read without h5py
@@ -1672,7 +1706,8 @@ def dynare(mod_file, *options, shocks=None, seed=None, preprocessor=None, functi
     ``mod_file`` is a path (the preprocessor runs on it, as ``pydyn.run_preprocessor`` does) or the folder of
     JSON files of an earlier run. ``options`` are Dynare's command-line macro options, passed to the preprocessor as ``dynare``
     does: ``-D<name>[=<value>]`` (a macro variable, e.g. ``pydyn.dynare("sw.mod", "-DParallel=false")``) and ``-I<path>`` (a
-    folder for ``@#include``); any other command-line option is refused (most have a keyword here, e.g. ``nograph``, ``nosave``). ``shocks`` maps the number k of a ``stoch_simul`` with ``periods > 0`` to the
+    folder for ``@#include``), and the preprocessor's ``nostrict``, ``stochastic``, ``exclude_eqs=...`` and
+    ``include_eqs=...``; any other command-line option is refused (most have a keyword here, e.g. ``nograph``, ``nosave``). ``shocks`` maps the number k of a ``stoch_simul`` with ``periods > 0`` to the
     exogenous path it should use (rows = periods): without it the shocks are Octave's ``randn`` draws from
     Dynare's default seed (``randn('state', 0)``), in Dynare's order, so that a run reproduces Dynare run under
     Octave; ``seed`` replaces that seed. ``nograph`` (default true, as in ``dynare file nograph``) is the initial value
@@ -1707,13 +1742,14 @@ def dynare(mod_file, *options, shocks=None, seed=None, preprocessor=None, functi
     solution) and where pydyn cannot run a statement or MATLAB line faithfully."""
     from .preprocessor import run_preprocessor
     for o in options:
-        if not isinstance(o, str) or not (o.startswith("-D") and len(o) > 2 and o[2] != "=" or o.startswith("-I") and len(o) > 2):
-            raise ValueError(f"pydyn.dynare: command-line option {o!r} is not supported (only -D<name>[=<value>] and -I<path>; "
-                             "other options are keyword arguments of pydyn.dynare)")
+        if not isinstance(o, str) or not (o.startswith("-D") and len(o) > 2 and o[2] != "=" or o.startswith("-I") and len(o) > 2
+                                          or o in ("nostrict", "stochastic") or o.startswith(("exclude_eqs=", "include_eqs="))):
+            raise ValueError(f"pydyn.dynare: command-line option {o!r} is not supported (only -D<name>[=<value>], -I<path>, "
+                             "nostrict, stochastic, exclude_eqs= and include_eqs=; other options are keyword arguments of pydyn.dynare)")
     p = Path(mod_file)
     if p.is_dir():
         if options:
-            raise ValueError("pydyn.dynare: -D/-I options act on the preprocessor, which does not run on a folder of JSON files")
+            raise ValueError("pydyn.dynare: command-line options act on the preprocessor, which does not run on a folder of JSON files")
         json_dir = p
         mod_path = p.parents[2] / (p.parents[1].name + ".mod")
     else:

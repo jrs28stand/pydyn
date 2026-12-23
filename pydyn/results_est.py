@@ -2450,7 +2450,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
 
     def fn_resol(self, args, nargout, first_order_only=False):
         """[dr, info, params] = resol(check_flag, M_, options_, dr, ys, exo_steady_state, exo_det_steady_state):
-        first-order rules at the parameters of the M_ passed (higher orders are refused)."""
+        the rules of order 1 or 2 at the parameters of the M_ passed (order 3 and k_order_solver are refused)."""
+        from .second_order import second_order
         from .perturbation import first_order, BlanchardKahnError
         from .steady import SteadyStateError
         R = _R()
@@ -2458,8 +2459,12 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             raise Unsupported("resol: unsupported argument list", "results")
         Mst, ost = args[1], args[2]
         order = int(R.py_value(R.struct_get(ost, "order")) or 1)
-        if order != 1 and not first_order_only:
-            raise Unsupported(f"resol at order {order} is not supported (only order 1)", "results")
+        if first_order_only:
+            order = 1
+        if order == 2 and (not self._dynare_second_order(2, None) or R.py_value(R.struct_get(ost, "loglinear"))):
+            raise Unsupported("resol at order 2 with k_order_solver or loglinear is not supported", "results")
+        if order not in (1, 2):
+            raise Unsupported(f"resol at order {order} is not supported (orders 1 and 2)", "results")
         m = self.model
         saved = m.params.copy()
         m.params[:] = np.asarray(farr(Mst["params"]), float).ravel(order="F")
@@ -2473,7 +2478,13 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 ys_, p_ = self._evaluate_ss(ys0, xs0 if xs0.size == m.n_exo else np.zeros(m.n_exo), True)   # resol.m line 75
                 sol = first_order(m, ys=ys_, params=p_, qz_criterium=self._qz(),
                                   loglinear=bool(R.py_value(R.struct_get(ost, "loglinear"))))
-            dr = self._make_dr(sol, sol.as_dr(), 1, self._qz(), ys=ys_)
+                taylor = sol.as_dr()
+                if order == 2 and m.max_deriv_order >= 2:
+                    taylor = second_order(m, sol=sol, pruning=self.opt_flag("pruning"), loglinear=False)
+                    taylor["order"] = 2
+                elif order == 2:
+                    raise Unsupported("resol at order 2 of a model without second derivatives", "results")
+            dr = self._make_dr(sol, taylor, order, self._qz(), ys=ys_)
             if isinstance(args[3], Struct) and isinstance(dr, Struct):
                 for k_ in ("restrict_var_list", "restrict_columns", "obs_var"):     # resol.m preserves these fields of dr_in
                     if k_ in args[3] and k_ not in dr:

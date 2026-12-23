@@ -154,6 +154,10 @@ def _scalar(v):
     return v
 
 
+#: functions that Dynare's MATLAB would find on its own path and pydyn has (one value each)
+_BUILTIN_FUNCTIONS = ("normcdf", "normpdf", "norminv", "logncdf", "erf")
+
+
 class ExternalFunctions:
     """Callable table used by the generated model code."""
 
@@ -172,6 +176,8 @@ class ExternalFunctions:
             path = self.mod_dir.joinpath(*[f"+{p}" for p in parts[:-1]], parts[-1] + ".m")
             if path.is_file():
                 f = matlab.MatlabFunction(path)
+        if f is None and name in _BUILTIN_FUNCTIONS:          # a function of Octave's path (no .m file next to the model)
+            f = (lambda g: lambda *a: g(None, [np.float64(v) for v in a], 1))(matlab.BUILTINS[name])
         if f is None:
             raise NameError(f"external function {name!r} is not available: pass a Python callable with "
                             f"Model(functions={{{name!r}: f}}) or put {name.split('.')[-1]}.m next to the .mod file")

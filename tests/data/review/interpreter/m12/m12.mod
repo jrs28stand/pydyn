@@ -1,0 +1,11 @@
+var y k; varexo e; parameters alph delt; alph=0.3; delt=0.1;
+model;
+y = k(-1)^alph + e;
+k = 0.2*y + (1-delt)*k(-1);
+end;
+shocks; var e; stderr 0.01; end;
+steady;
+stoch_simul(order=1, irf=0, noprint, nograph);
+v = dynare_version;
+oo_.v = double(v);
+oo_.w = double(strcmp(dynare_version(), '7.2'));
