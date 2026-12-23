@@ -382,13 +382,21 @@ def _vget_power_deriv(x, p, k):
         return _get_power_deriv_fast(x, p, k)
     if k != 1:
         raise NotImplementedError("get_power_deriv of order > 1 on arrays")
+    if type(p) is float and x.size > _LIBM_MIN:
+        # the exponent is one number (the usual case): the compiled loop of the same pow; the rule for x near 0 applies only to an
+        # exponent of 0 (within 1e-12) and to points where |x| < 1e-12
+        if not (0 <= p < 1 and abs(p - round(p)) < 1e-12) or not (np.abs(np.asarray(x)) < 1e-12).any():
+            r = _pow_array(np.asarray(x, float), p - 1)
+            if r is not None and not r[1]:
+                return (r[0] * p).view(VArr)
     xa, pa = np.broadcast_arrays(np.asarray(x, float), np.asarray(p, float))
     zero = (xa > -1e-12) & (xa < 1e-12) & (pa >= 0) & (pa < 1) & (np.abs(pa - np.round(pa)) < 1e-12)
     out = np.zeros(xa.shape)
     keep = ~zero
     xk, pk = xa[keep], pa[keep]
     # x ** (p - 1) * p, the factors as the scalar code computes them (p - 1 and the product are exact numpy operations)
-    out[keep] = np.fromiter(map(math.pow, xk.tolist(), (pk - 1).tolist()), float, xk.size) * pk
+    r = _pow_array(xk, pk - 1) if xk.size > _LIBM_MIN else None
+    out[keep] = (np.fromiter(map(math.pow, xk.tolist(), (pk - 1).tolist()), float, xk.size) if r is None or r[1] else r[0]) * pk
     return out.view(VArr)
 
 

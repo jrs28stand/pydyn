@@ -102,10 +102,39 @@ def _finite(*arrays):
     return all(np.all(np.isfinite(a.data if sparse.issparse(a) else a)) for a in arrays)
 
 
+class Parts:
+    """The function of a stacked problem whose residuals and Jacobian can be evaluated apart: ``part(x, res, jac)`` returns
+    ``(residuals or None, Jacobian or None)``.  The residuals of the last point are kept (a test of the starting point asks for
+    them before the solver does)."""
+
+    def __init__(self, part):
+        self.part, self.last = part, None
+
+    def resid(self, x):
+        key = x.tobytes()
+        if self.last is None or self.last[0] != key:
+            self.last = (key, self.part(x, True, False)[0])
+        return self.last[1].copy()
+
+    def jacob(self, x):
+        return self.part(x, False, True)[1]
+
+    def __call__(self, x):
+        key = x.tobytes()
+        if self.last is not None and self.last[0] == key:
+            return self.last[1].copy(), self.jacob(x)
+        r, A = self.part(x, True, True)
+        self.last = (key, r)
+        return r.copy(), A
+
+
 def trust_region(fun, x, tolf, tolx, maxiter, factor=1.0):
     """matlab/optimization/trust_region.m (``solve_algo = 9``) on the whole system, ``fun(x)`` returning the residuals and a
     sparse Jacobian.  The same algorithm as ``pydyn.steady._trust_region`` (dense).  Returns ``(x, errorflag)``."""
     radiusfactor, actualreductionthreshold, relativereductionthreshold = 0.5, 0.001, 0.1
+    # a ``Parts`` gives the residuals of a trial point and the Jacobian of an accepted one alone (the same numbers)
+    resid = getattr(fun, "resid", None) or (lambda z: fun(z)[0])
+    jacob = getattr(fun, "jacob", None) or (lambda z: fun(z)[1])
     eps = _steady._EPS
     x = np.array(x, float)
     errorflag, it, info, delta, ncsucc, ncslow = True, 1, 0, 0.0, 0, 0
@@ -138,7 +167,7 @@ def trust_region(fun, x, tolf, tolx, maxiter, factor=1.0):
         x0 = x.copy()
         ww = fval - fjac @ p
         try:
-            fval1 = fun(xx)[0]
+            fval1 = resid(xx)
         except (ArithmeticError, ValueError):
             delta *= radiusfactor
             it += 1
@@ -191,7 +220,7 @@ def trust_region(fun, x, tolf, tolx, maxiter, factor=1.0):
             continue
         fjac0 = fjac
         try:
-            fjac = sparse.csc_matrix(fun(x)[1])
+            fjac = sparse.csc_matrix(jacob(x))
         except (ArithmeticError, ValueError):
             x, fjac = x0, fjac0
             delta *= radiusfactor
@@ -218,9 +247,8 @@ def core(sim, endo, exo, ss, xss, periods):
     X = exo[lag:lag + periods]
     tolf, tolx = o["dynatol.f"], o["dynatol.x"]
 
-    def fun(z):
-        res, A = problem(z.reshape(periods, n), y0, yT, X)
-        return res, A
+    # the first evaluation is a whole one: it settles whether the model's functions take all periods at once
+    fun = Parts(lambda z, res, jac: problem(z.reshape(periods, n), y0, yT, X, jac=jac))
 
     z = endo[lag:lag + periods].reshape(-1).copy()
     with np.errstate(all="ignore"):
