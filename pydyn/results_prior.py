@@ -266,7 +266,7 @@ class PriorMixin:
             est.options["qz_criterium"] = float(qz)
         except NotImplementedError as exc:
             raise R.ResultsError(f"{command}: {exc}") from None
-        if kept_logged:
+        if kept_logged or command == "prior":           # cli/prior.m: oo_ is the global struct
             self._estimation_init_steady_from_logged(command, est.calibration(est.x0)["params"])
         return est
 

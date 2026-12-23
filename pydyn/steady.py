@@ -549,7 +549,7 @@ def _redraw_index(y0, replicate=False, run=None):
     y0 = np.asarray(y0, float)
     n = len(y0)
     nz = np.flatnonzero(np.where(np.isnan(y0), 1.0, y0))     # MATLAB's find(x): NaN counts as non-zero
-    dyn = nz if nz.size else np.arange(n)
+    dyn = nz if np.any(y0[~np.isnan(y0)]) else np.arange(n)  # Octave: any([0; NaN]) is false
     fix = np.flatnonzero((y0 == 0) | ~np.isfinite(y0))
     fix = fix if fix.size else np.arange(n)
     if np.array_equal(dyn, fix):

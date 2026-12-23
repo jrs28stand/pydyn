@@ -684,6 +684,11 @@ def first_order(model, ys=None, params=None, qz_criterium=None, loglinear=None, 
             G, H, eig = solve_linear_re(fm, f0, fp, fu, qz_criterium=_opt.qz_criterium(model, qz_criterium),
                                         qz_zero_threshold=_opt.qz_zero_threshold(model),
                                         lead_lag_incidence=model.lead_lag_incidence, reduction=reduction, extras=extras)
+    except np.linalg.LinAlgError:
+        if reduction is None:
+            raise
+        raise SolverOptionError(f"the {reduction['kind']} reduction returned a solution at which the remaining equations are singular "
+                                "(Dynare goes on with meaningless decision rules here): use the default solver (dr=default)") from None
     except BlanchardKahnError as exc:
         if (getattr(exc, "info", None) or (0,))[0] == 8:              # info(2:end) = find(isnan(M_.params))
             exc.info = (8, *((np.flatnonzero(np.isnan(np.asarray(params, float))) + 1).tolist() or [float("nan")]))
