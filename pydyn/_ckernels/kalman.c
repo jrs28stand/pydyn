@@ -1553,3 +1553,52 @@ void pydyn_varexo_det_sim(int64_t R, int64_t T, int64_t n, int64_t n0, int64_t n
 #undef ADD
     free(w);
 }
+
+/* octave_rng.py MTStream.normals / uniforms: k numbers from the 32-bit words w[0..nw) of the Mersenne Twister (one per 64-bit element).
+ * Returns the number of words used, or -1 when they run out (nothing is then lost: the caller refills and starts again).  ki, wi, fi: the
+ * ziggurat tables. */
+static inline int rng_u53(const uint64_t *w, int64_t nw, int64_t *p, double *u)
+{
+    for (;;) {
+        if (*p + 2 > nw) return 0;
+        uint64_t a = w[*p] >> 5, b = w[*p + 1] >> 6;
+        *p += 2;
+        if (a || b) { *u = ((double)a * 67108864.0 + (double)b) / 9007199254740992.0; return 1; }
+    }
+}
+
+int64_t pydyn_rng_uniforms(const uint64_t *w, int64_t nw, int64_t k, double *out)
+{
+    int64_t p = 0;
+    for (int64_t i = 0; i < k; i++) if (!rng_u53(w, nw, &p, out + i)) return -1;
+    return p;
+}
+
+int64_t pydyn_rng_normals(const uint64_t *w, int64_t nw, int64_t k, const int64_t *ki, const double *wi, const double *fi, double *out)
+{
+    const double R = 3.6541528853610088, INV_R = 0.27366123732975828;
+    int64_t p = 0;
+    double u, v;
+    for (int64_t i = 0; i < k; i++) for (;;) {
+        if (p + 2 > nw) return -1;
+        uint64_t r = ((w[p + 1] & 0x3FFFFFu) << 32) | w[p];
+        p += 2;
+        int64_t rabs = (int64_t)(r >> 1);
+        int idx = (int)(rabs & 0xFF);
+        double x = (double)((r & 1) ? -rabs : rabs) * wi[idx];
+        if (rabs < ki[idx]) { out[i] = x; break; }
+        if (idx == 0) {
+            double xx, yy;
+            do {
+                if (!rng_u53(w, nw, &p, &u) || !rng_u53(w, nw, &p, &v)) return -1;
+                xx = -INV_R * log(u);
+                yy = -log(v);
+            } while (!(yy + yy > xx * xx));
+            out[i] = (rabs & 0x100) ? (-R - xx) : (R + xx);
+            break;
+        }
+        if (!rng_u53(w, nw, &p, &u)) return -1;
+        if ((fi[idx - 1] - fi[idx]) * u + fi[idx] < exp(-0.5 * x * x)) { out[i] = x; break; }
+    }
+    return p;
+}

@@ -161,6 +161,9 @@ def lib():
     f = L.pydyn_bk_filter
     f.restype = None
     f.argtypes = [_i, _i, _i, _dp, _dp, _dp]
+    L.pydyn_rng_uniforms.restype = L.pydyn_rng_normals.restype = _q
+    L.pydyn_rng_uniforms.argtypes = [_vp, _q, _q, _vp]
+    L.pydyn_rng_normals.argtypes = [_vp, _q, _q, _vp, _vp, _vp, _vp]
     L.pydyn_varexo_det_sim.restype = None
     L.pydyn_varexo_det_sim.argtypes = [_q] * 8 + [_i] + [_vp] * 6
     f = L.pydyn_simulate
