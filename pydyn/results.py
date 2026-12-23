@@ -34,6 +34,8 @@ raises it too (see ``dynare()``).
 """
 from __future__ import annotations
 
+import contextlib
+import copy
 import json
 import re
 import warnings
@@ -45,7 +47,7 @@ from . import option_policy as _opt_policy
 from . import dates as _dates
 from .dynare_bugs import run_scope
 from . import matlab as _ml
-from .matlab import (Cell, Interpreter, MatlabError, Struct, Tainted, Unsupported, arr, farr, ret, _F, _HOST_GLOBALS)
+from .matlab import (Cell, Interpreter, MatlabError, Struct, Tainted, Unsupported, arr, farr, ret, truth, _F, _HOST_GLOBALS)
 from .model import Model, ModelError
 from .perturbation import SolverOptionError as _SolverOptionError, dr_ordering
 from .results_oo import CommandsMixin
@@ -558,6 +560,8 @@ STEADY_KEYS = {"solve_algo", "solve_tolf", "solve_tolx", "steadystate.nocheck", 
                "markowitz", "fsolve_options"}
 #: options_ fields whose pydyn readers have another default than Dynare: always passed on
 _ALWAYS_OPTIONS = ("order",)
+#: what the driver remembers about the live structs (:meth:`_Core._with_structs`)
+_STRUCT_STATE = ("_last_ss", "_ss_logged", "_flat", "touched", "_json_opts", "_left_options", "refused")
 
 
 class _Core(CommandsMixin):
@@ -580,6 +584,8 @@ class _Core(CommandsMixin):
         self._n_simul = 0
         self.seed = 0 if seed is None else seed
         self.rng = OctaveRandom(self.seed)         # Dynare's default stream under Octave: randn('state', 0)
+        self._ss_logged = False
+        self._info = (0.0,)                         # info of the last stoch_simul
         self.last_k = -1
         self.current = None
         self.warnings = []
@@ -1196,7 +1202,7 @@ class _FunctionsMixin:
             "csminwel1": self.fn_csminwel1, "__pydyn_objective__": self.fn___pydyn_objective__,
             "occbin_unpack_simulations": self.fn_unpack_simulations,
             "occbin_forecast": self.fn_occbin_forecast,
-            "resol": self.fn_resol,
+            "resol": self.fn_resol, "set_state_space": self.fn_set_state_space,
             # dynare() reproduces Dynare run under Octave (Octave's random streams, the reference outputs of the tests):
             # the Octave branch of `if isoctave` is the one whose tolerances Dynare's own tests were tuned to there
             "isoctave": lambda args, nargout: [np.bool_(True)],
@@ -1329,25 +1335,54 @@ class _FunctionsMixin:
         return [Struct({k: mat(v) for k, v in W.items()})]
 
     def fn_evaluate_steady_state(self, args, nargout):
-        """[ys, params, info] = evaluate_steady_state(ys_init, exo_ss, M_, options_, steadystate_check_flag)"""
+        """[ys, params, info] = evaluate_steady_state(ys_init, exo_ss, M_, options_, steadystate_check_flag): a failure is returned
+        as Dynare's info code, with the point the solver or the file stopped at."""
+        from .dynare_errors import info_vector
+        from .steady import SteadyStateError
         if len(args) not in (4, 5) or not isinstance(args[2], Struct) or not isinstance(args[3], Struct):
             raise Unsupported("evaluate_steady_state(ys_init, exo_ss, M_, options_[, check_flag]) needs four or five arguments")
-        foreign = args[2] is not self.M_ or args[3] is not self.options_
-        saved = {k: self.I.globals[k] for k in ("M_", "options_")}
-        try:
-            if foreign:
-                # a local copy of the structs (the prior/posterior function after set_all_parameters): the model takes its
-                # calibration from them for this call, and goes back to the live one afterwards
-                for k, v in zip(("M_", "options_"), args[2:4]):
-                    self.set_global(k, v)
+        y0 = farr(args[0])
+        with self._with_structs(M_=args[2], options_=args[3]):
+            info, p0 = (0.0,), self.model.params.copy()
+            try:
+                ys, p = self._evaluate_ss(y0, farr(args[1]), truth(args[4]) if len(args) == 5 else False)
+            except SteadyStateError as exc:
+                info = info_vector(exc)
+                if info is None:
+                    raise MatlabError(str(exc)) from None
+                ys, p = getattr(exc, "ys", y0), getattr(exc, "params", p0)
+        return [col(ys), col(p), row(info)][:max(nargout, 1)]
+
+    @contextlib.contextmanager
+    def _with_structs(self, **structs):
+        """The commands called as functions on their own arguments, ``f(M_, options_, oo_)``: inside, the structs given are the live
+        ones and the model follows them; afterwards the workspace's structs and everything the model took from them are back."""
+        m, G = self.model, self.I.globals
+        if all(v is G[k] for k, v in structs.items()):
+            globals_ = {k: G[k] for k in _HOST_GLOBALS}
             self.pull()
-            ys, p = self.evaluate_steady_state(farr(args[0]), farr(args[1]))
+            state = None
+        else:
+            globals_ = {k: G[k] for k in _HOST_GLOBALS}
+            self.pull()
+            state = {k: copy.copy(getattr(self, k)) for k in _STRUCT_STATE}
+            mstate = {k: copy.copy(m.__dict__[k]) for k in ("_oo", "initval", "endval", "_oo_events") if k in m.__dict__}
+            for k, v in structs.items():
+                self.set_global(k, v)
+            self.pull()
+        try:
+            yield
         finally:
-            if foreign:
-                for k, v in saved.items():
-                    self.I.globals[k] = v
-                self.pull()
-        return [col(ys), col(p), _F(0.0)][:max(nargout, 1)]
+            for k, v in globals_.items():
+                G[k] = v
+            if state is not None:
+                for k, v in state.items():
+                    setattr(self, k, v)
+                for k, v in mstate.items():
+                    cur = m.__dict__[k]                     # in place: others hold these containers
+                    cur.clear()
+                    cur.extend(v) if isinstance(cur, list) else cur.update(v)
+            self.pull()
 
     def run_command(self, st):
         """Run a command called from MATLAB code like the statement ``st`` (options come from options_)."""
@@ -1367,47 +1402,38 @@ class _FunctionsMixin:
         return []
 
     def fn_check(self, args, nargout):
-        if args and not isinstance(args[0], Struct):
-            raise Unsupported("check(...) called with arguments that are not M_, options_, oo_")
-        self.pull()
-        eig, ok = self.compute_check()
-        self.push()
-        if nargout == 0 and not args:
-            return []
-        info = _F(0.0)
-        return [col(eig), np.bool_(ok), info]
+        """[eigenvalues_, result, info] = check(M_, options_, oo_): nothing is stored (the driver's ``oo_.dr.eigval = check(...)`` is
+        the statement's, :meth:`st_check`)."""
+        if len(args) < 3 or not all(isinstance(a, Struct) for a in args[:3]):       # the three arguments have no default in check.m
+            if args and not isinstance(args[0], Struct):
+                raise Unsupported("check(...) called with arguments that are not M_, options_, oo_")
+            raise MatlabError(f"'{('M_', 'options_', 'oo_')[min(len(args), 2)]}' undefined")
+        with self._with_structs(M_=args[0], options_=args[1], oo_=args[2]):
+            try:
+                eig, ok, info = self.compute_check()
+            except ResultsError as exc:
+                raise MatlabError(exc.matlab_message or str(exc)) from None
+        return [col(eig, True), np.bool_(ok), row(info)][:max(nargout, 1)]
 
     def fn_stoch_simul(self, args, nargout):
-        var_list = []
-        if args and isinstance(args[0], Struct):
-            # [info, oo_, options_, M_] = stoch_simul(M_, options_, oo_, var_list_)
-            if len(args) < 3 or not all(isinstance(a, Struct) for a in args[:3]):
-                raise Unsupported("stoch_simul(M_, options_, oo_, var_list) needs the three structs")
-            var_list = _names(args[3]) if len(args) > 3 else []
-            saved = {k: self.I.globals[k] for k in _HOST_GLOBALS}
-            for k, v in zip(("M_", "options_", "oo_"), args[:3]):
-                self.set_global(k, v)
+        """[info, oo_, options_, M_] = stoch_simul(M_, options_, oo_, var_list_)"""
+        if len(args) < 3:                                 # M_ and the rest are arguments of the function: a shorter call fails
+            raise MatlabError("'options_' undefined" if len(args) < 2 else "'oo_' undefined")
+        if not all(isinstance(a, Struct) for a in args[:3]):
+            raise Unsupported("stoch_simul(M_, options_, oo_, var_list) needs the three structs")
+        if len(args) < 4:
+            raise MatlabError("'var_list' undefined")
+        var_list = _names(args[3])
+        with self._with_structs(M_=args[0], options_=args[1], oo_=args[2]):
+            self._info = (0.0,)
             try:
-                try:
-                    self.run_command({"statementName": "stoch_simul", "options": {}, "symbol_list": var_list})
-                except ResultsError as exc:
-                    if exc.matlab_message is None:
-                        raise
-                    raise MatlabError(exc.matlab_message) from None       # an error of Dynare's own: try/catch sees it
-                out = [_F(0.0), self.oo_, self.options_, self.M_]
-            finally:
-                for k, v in saved.items():
-                    self.I.globals[k] = v
-            return out[:max(nargout, 1)]
-        if args:                                          # Dynare 7.2: stoch_simul(M_, options_, oo_, var_list); M_ and the rest are
-            raise MatlabError("'options_' undefined")      # arguments of the function, so a shorter call fails
-        try:
-            self.run_command({"statementName": "stoch_simul", "options": {}, "symbol_list": var_list})
-        except ResultsError as exc:
-            if exc.matlab_message is None:
-                raise
-            raise MatlabError(exc.matlab_message) from None
-        return []
+                self.run_command({"statementName": "stoch_simul", "options": {}, "symbol_list": var_list})
+            except ResultsError as exc:
+                if exc.matlab_message is None:
+                    raise
+                raise MatlabError(exc.matlab_message) from None       # an error of Dynare's own: try/catch sees it
+            out = [row(self._info), self.oo_, self.options_, self.M_]
+        return out[:max(nargout, 1)]
 
     def fn_seed(self, args, nargout):
         """set_dynare_seed: Dynare 7.2 under Octave (matlab.dynare_seed); the stream is the interpreter's."""

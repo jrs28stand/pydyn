@@ -225,7 +225,9 @@ def _dynare_steady_state_file(model, params, x, check, tol):
                 ss2 += a * a - (-b) * b
             raise _with_point(SteadyStateError(f"steady state not found: max |residual| = {mx:.3e} (info 19)", 19, ss2), yre, params_used)
         if np.any(np.isnan(rre) | np.isnan(rim)):
-            raise _with_point(SteadyStateError("the static residuals at the steady state contain NaN (info 22)", 22), yre, params_used)
+            err = _with_point(SteadyStateError("the static residuals at the steady state contain NaN (info 22)", 22), yre, params_used)
+            err.scalar_info = True                     # evaluate_steady_state_file.m sets info(1) only
+            raise err
     if (yim != 0).any():
         s2 = _seqsum(yim * yim)
         if not s2 < 1e-7:
@@ -501,6 +503,10 @@ def steady_state(model, params=None, guess=None, tol=None, check=None, exo=None,
             # evaluate_steady_state.m trusts dynare_solve.m's errorflag (each algorithm's own stopping rule: fsolve's errorcode 1
             # at a residual above solve_tolf, for one): it does not check the residual again, so the point is accepted
             pass
+        elif from_file and np.isnan(r_).any() and not _nan_max(r_) > tol:      # MATLAB's max ignores the NaN residuals
+            err = _with_point(SteadyStateError("the static residuals at the steady state contain NaN (info 22)", 22), ys, params)
+            err.scalar_info = True
+            raise err
         elif not res < tol and from_file:
             # evaluate_steady_state_file.m: info = [19, residuals'*residuals]
             from .refblas import ddot

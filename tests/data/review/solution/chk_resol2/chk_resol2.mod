@@ -1,0 +1,11 @@
+var y c k a; varexo e; parameters alpha beta delta rho sig;
+alpha=0.33; beta=0.99; delta=0.025; rho=0.9; sig=2;
+model;
+ c^(-sig)=beta*c(+1)^(-sig)*(alpha*exp(a(+1))*k^(alpha-1)+1-delta);
+ y=exp(a)*k(-1)^alpha; k=y-c+(1-delta)*k(-1); a=rho*a(-1)+e;
+end;
+steady_state_model; a=0; k=(alpha/(1/beta-1+delta))^(1/(1-alpha)); y=k^alpha; c=y-delta*k; end;
+shocks; var e; stderr 0.01; end;
+steady;
+oo_.dr=set_state_space(oo_.dr,M_); [d,i4,p4]=resol(0,M_,options_,oo_.dr,oo_.steady_state,oo_.exo_steady_state,oo_.exo_det_steady_state); oo_.z8=i4; oo_.z9=d;
+[d,i4,p4]=resol(1,M_,options_,oo_.dr,oo_.steady_state,oo_.exo_steady_state,oo_.exo_det_steady_state); oo_.z10=i4; oo_.z11=d.eigval; oo_.z12=d.edim;

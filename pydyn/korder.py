@@ -50,6 +50,14 @@ class KOrderOptionError(KOrderError, SolverOptionError):
     """A Dynare ``error()`` (or a set-up error of pydyn's) that stops the run wherever it occurs, never a penalty of one draw."""
 
 
+def check_lead_lag(model):
+    """stochastic_solvers.m and k_order_pert.m: no solution above order 1 without an endogenous lag, or without a lead (Dynare's
+    errors; Dynare++ itself fails on such models)."""
+    for key, kind in (("maximum_endo_lag", "forward"), ("maximum_endo_lead", "backward")):
+        if not model.info[key]:
+            raise KOrderOptionError(f"2nd and 3rd order approximation not implemented for purely {kind} models")
+
+
 def load_library(path: str | os.PathLike | None = None):
     global _lib
     if _lib is not None and path is None:
@@ -260,6 +268,8 @@ def k_order(model, order=None, ys=None, params=None, pruning=None, threads=1, li
     # stochastic_solvers.m and k_order_pert.m: aim_solver at order >= 2, or with k_order_solver (set by the preprocessor for order >= 3)
     kos = str(np.ravel(so.get("k_order_solver", False))[0]).lower() in ("true", "1") or float(np.ravel(so.get("order", 0))[0]) >= 3
     check_aim_solver(model, 1 if _hessian_eq_zero(model) else order, k_order_solver=kos)
+    if order > 1 and not _hessian_eq_zero(model):
+        check_lead_lag(model)
     if loglinear and order > 1:
         raise KOrderOptionError("Loglinear options currently only works at order 1")      # as Dynare
     qz = _opt.qz_criterium(model, qz_criterium)

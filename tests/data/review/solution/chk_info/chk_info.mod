@@ -1,0 +1,10 @@
+var x p r; varexo e u; parameters beta kappa sigma phi rr;
+beta=0.99; kappa=0.1; sigma=1; phi=1.5; rr=0.5;
+model; x=x(+1)-sigma*(r-p(+1))+e; p=beta*p(+1)+kappa*x+u; r=rr*r(-1)+(1-rr)*phi*p; end;
+initval; x=0; p=0; r=0; end;
+shocks; var e; stderr 0.1; var u; stderr 0.2; end;
+steady;
+options_.noprint=true; options_.nograph=true; options_.irf=0; options_.order=1; options_.qz_criterium=1+1e-6; phis=[1.5 0.5]; z=[];
+for i=1:2; set_param_value('phi',phis(i)); [info,oo2,o2,M2]=stoch_simul(M_,options_,oo_,{'x'}); z=[z info(1)]; end; oo_.z1=z;
+oo_.dr=set_state_space(oo_.dr,M_); [dr,info2,pp]=resol(0,M_,options_,oo_.dr,oo_.steady_state,oo_.exo_steady_state,oo_.exo_det_steady_state); oo_.z2=info2; oo_.z3=pp; oo_.z5=dr;
+[ys,pp,info3]=evaluate_steady_state(oo_.steady_state,oo_.exo_steady_state,M_,options_,true); oo_.z4=[ys' info3(1)];

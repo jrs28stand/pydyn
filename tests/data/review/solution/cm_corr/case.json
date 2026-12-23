@@ -1,0 +1,4 @@
+{
+ "why": "S-B1: check_model.m, covariance left by a corr statement with a zero variance",
+ "error": "The specified covariances for the structural errors are not consistent with the variances "
+}

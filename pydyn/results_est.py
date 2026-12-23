@@ -19,7 +19,7 @@ from . import matlab as _ml
 from .dynare_bugs import dynare_bug
 from .perturbation import BlanchardKahnError as _BlanchardKahnError
 from .steady import SteadyStateError as _SteadyStateError
-from .matlab import Cell, MatlabError, Struct, Tainted, Unsupported, farr, _F
+from .matlab import Cell, MatlabError, Struct, Tainted, Unsupported, farr, truth, _F
 from .results_post import PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMixin, ModeCheckMixin, FileOutputMixin, EstimationChecksMixin
 
 
@@ -2594,41 +2594,53 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         return [R.mat(A), R.mat(ghu), R.col(np.asarray(farr(dr["ys"]), float).ravel(order="F")), info, dr, params][:max(nargout, 1)]
 
     def fn_resol(self, args, nargout, first_order_only=False):
-        """[dr, info, params] = resol(check_flag, M_, options_, dr, ys, exo_steady_state, exo_det_steady_state):
-        first-order rules at the parameters of the M_ passed (higher orders are refused)."""
-        from .perturbation import first_order, BlanchardKahnError
-        from .steady import SteadyStateError
+        """[dr, info, params] = resol(check_flag, M_, options_, dr, ys, exo_steady_state, exo_det_steady_state): the rules at the
+        structs passed; a failure is returned as Dynare's info code."""
+        from .dynare_errors import info_vector
+        from .optimal_policy import _hessian_eq_zero
+        from .perturbation import LoglinearError, first_order
         R = _R()
-        if len(args) < 6 or not isinstance(args[1], Struct):
+        if len(args) < 6 or not isinstance(args[1], Struct) or not isinstance(args[2], Struct):
             raise Unsupported("resol: unsupported argument list", "results")
-        Mst, ost = args[1], args[2]
-        order = int(R.py_value(R.struct_get(ost, "order")) or 1)
-        if order != 1 and not first_order_only:
-            raise Unsupported(f"resol at order {order} is not supported (only order 1)", "results")
+        if not isinstance(args[3], Struct) or "order_var" not in args[3]:          # the driver has not called set_state_space
+            raise MatlabError("invalid use of a N_-D array in indexed assignment" if not isinstance(args[3], Struct)
+                              else "structure has no member 'order_var'")
         m = self.model
-        saved = m.params.copy()
-        m.params[:] = np.asarray(farr(Mst["params"]), float).ravel(order="F")
-        try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                ys0 = np.asarray(farr(args[4]), float).ravel(order="F")
-                if ys0.size != m.n_endo:
-                    ys0 = self._ss_start()
-                xs0 = np.asarray(farr(args[5]), float).ravel(order="F")
-                ys_, p_ = self._evaluate_ss(ys0, xs0 if xs0.size == m.n_exo else np.zeros(m.n_exo), True)   # resol.m line 75
-                sol = first_order(m, ys=ys_, params=p_, qz_criterium=self._qz(),
-                                  loglinear=bool(R.py_value(R.struct_get(ost, "loglinear"))))
-            dr = self._make_dr(sol, sol.as_dr(), 1, self._qz(), ys=ys_)
-            if isinstance(args[3], Struct) and isinstance(dr, Struct):
-                for k_ in ("restrict_var_list", "restrict_columns", "obs_var"):     # resol.m preserves these fields of dr_in
-                    if k_ in args[3] and k_ not in dr:
-                        dr[k_] = args[3][k_]
-            info = 0.0
-        except BlanchardKahnError:
-            dr, info = args[3], 3.0
-        except SteadyStateError as exc:
-            m.params[:] = saved
-            raise R.ResultsError(f"resol: {exc}") from None
-        params = np.asarray(farr(Mst["params"]), float)
-        m.params[:] = saved
-        return [dr, _F(info), R.col(params.ravel(order="F"))][:max(nargout, 1)]
+        with self._with_structs(M_=args[1], options_=args[2]):
+            order = 1 if first_order_only or self.opt_flag("linear") else int(self.opt("order", 2))
+            if order != 1 and (m.max_deriv_order < 2 or _hessian_eq_zero(m)):
+                order = 1
+            oo = self.oo_
+            for k, v in (("steady_state", args[4]), ("exo_steady_state", args[5])):
+                if np.size(farr(v)):
+                    oo = R.struct_set(oo, k, v)
+            self.set_global("oo_", oo)
+            self.pull()
+            p0 = m.params.copy()
+            if truth(args[0]):                              # check_flag (task) 1: check.m's solution
+                try:
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore")
+                        sol = first_order(m, qz_criterium=self._qz(), aim=False)
+                    dr, exc, p = self._make_dr(sol, sol.as_dr(), 1, self._qz(), ys=sol.steady_state), None, sol.params
+                except (_BlanchardKahnError, _SteadyStateError, LoglinearError) as e_:
+                    dr, exc, p = self._failed_dr(e_, self._qz()), e_, None
+                    if (getattr(e_, "info", None) or (0,))[0] == 5:              # the rank is not an error of task 1
+                        dr["full_rank"] = _F(0.0)
+                        exc = None
+            else:
+                try:
+                    dr, _, sol, exc = self._resol(order)
+                except R.ResultsError as e_:
+                    if e_.matlab_message is None:
+                        raise
+                    raise MatlabError(e_.matlab_message) from None
+                p = None if exc is not None else sol.params
+            self._keep_dr_fields(args[3], dr)
+        info = (0.0,) if exc is None else info_vector(exc)
+        if info is None:
+            raise MatlabError(str(exc))
+        if p is None:
+            part = getattr(exc, "partial", None)
+            p = part.get("params") if isinstance(part, dict) else getattr(exc, "params", None)
+        return [dr, R.row(info), R.col(p0 if p is None else np.asarray(p, float))][:max(nargout, 1)]
