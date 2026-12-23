@@ -50,8 +50,12 @@ def cells():
                 ref.setdefault(r["theta"], {})[r["seed"]] = r["ll"]
         if len(ref) < 7:
             continue
-        refm = np.array([np.mean(list(ref[i].values())) for i in range(7)])
-        seeds = sorted(ref[0])
+        pair = [s for s in (71, 72, 0) if s in ref[0]]
+        extra = {i: [s for s in (73, 74) if s in ref[i] and s in ref[0]] for i in range(7)}
+        refm = np.array([np.mean(list(ref[0].values()))] +
+                        [np.mean(list(ref[0].values())) +
+                         np.median([ref[i][s] - ref[0][s] for s in pair + extra[i] if s in ref[i]]) for i in range(1, 7)])
+        seeds = [s for s in (71, 72) if s in ref[0]]
         noise = float("nan")
         if len(seeds) == 2:                                   # half the gap between the two seeds: sd of their mean
             d = np.array([[ref[i][s] - ref[0][s] for i in range(1, 7)] for s in seeds])
@@ -63,13 +67,14 @@ def cells():
                 for r in got:
                     if r["ll"] is not None:
                         L[r["theta"], r["seed"]] = r["ll"]
-                if len(got) < 35:
+                if len(got) < 21:
                     continue
                 level = L[0] - refm[0]
                 diff = (L - L[0]) - (refm - refm[0])[:, None]
                 diff = diff[1:][np.isfinite(diff[1:])]
                 m0 = v[0]
-                out.append(dict(cell=cell, model=m0["model"], order=m0["order"], freq=m0.get("freq", ""), dataset=m0["dataset"],
+                ess = next((r for r in v if r["method"] == "ess"), {}) if m == "importance" else {}
+                out.append(dict(cell=cell, ess_min=ess.get("ess_min", ""), ess_median=ess.get("ess_median", ""), model=m0["model"], order=m0["order"], freq=m0.get("freq", ""), dataset=m0["dataset"],
                                 me=m0["me"], binding=round(m0["binding"], 3), density=m, members=N,
                                 level_error=float(np.nanmean(level)), level_seed_sd=float(np.nanstd(level, ddof=1)),
                                 diff_rms=rms(diff), diff_max=float(np.abs(diff).max()) if diff.size else float("nan"),
@@ -81,7 +86,7 @@ def cells():
 
 def study1():
     raw = rows("study1.jsonl")
-    keys = ("cell", "theta", "method", "members", "seed", "ll", "seconds", "error")
+    keys = ("cell", "theta", "method", "members", "seed", "ll", "seconds", "error", "ess_min", "ess_median")
     write("study1.csv", keys, [[r.get(k, "") for k in keys] for r in raw])
     out = cells()
     if not out:
@@ -100,7 +105,7 @@ def study1():
               f"{np.mean(lev):8.2f} [{min(lev):8.2f},{max(lev):8.2f}] {np.mean([o['level_seed_sd'] for o in g]):6.2f} | "
               f"{rms([o['diff_rms'] for o in g]):6.2f} {max(o['diff_max'] for o in g):6.2f} | "
               f"{np.mean([o['diff_seed_sd'] for o in g]):5.2f} | {np.nanmean([o['arbiter_noise'] for o in g]) if any(np.isfinite(o['arbiter_noise']) for o in g) else 0:5.2f} | "
-              f"{np.mean([o['seconds'] for o in g]):5.2f} | {sum(o['failures'] for o in g)}  bind {np.mean([o['binding'] for o in g]):.2f}")
+              f"{np.mean([o['seconds'] for o in g]):5.2f} | ess {np.mean([o['ess_median'] for o in g if o['ess_median'] != ''] or [np.nan]):.2f}/{min([o['ess_min'] for o in g if o['ess_min'] != ''] or [np.nan]):.3f} | {sum(o['failures'] for o in g)}  bind {np.mean([o['binding'] for o in g]):.2f}")
     print("zero:", [(r["method"], r["ll"], r["error"][:60]) for r in raw if r["cell"] == "zero"])
 
 

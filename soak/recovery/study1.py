@@ -8,8 +8,29 @@ import sys
 from common import *
 
 store = Store(HERE / "study1.jsonl")
-SEEDS = range(5)
+SEEDS = range(3)                    # the first cells run have seeds 0-4
 PF_REF = 4000
+ESS = []                            # effective sample size (share of members) of every period of the last importance run
+
+
+def _importance_with_ess(trans, X, y, rows, H, rootQ, fixed, chunk=5000):
+    """enkf._importance_logpdf, the same arithmetic, which also records the effective sample size of its weights."""
+    U, lq = en._guided(trans, X, y, rows, H, rootQ, None, 0.1, 1.2, 4, chunk, fixed=fixed)
+    Xn, failed = trans.step(X, U)
+    L = np.linalg.cholesky(H)
+    e = np.linalg.solve(L, y[:, None] - Xn[rows])
+    lw = -0.5 * ((e * e).sum(axis=0) + y.size * en._LOG2PI) - np.log(np.diag(L)).sum() + lq
+    if failed is not None:
+        lw[failed] = -np.inf
+    mx = lw.max()
+    if not np.isfinite(mx):
+        raise en.EnKFError("the importance-sampling density is zero", "density")
+    w = np.exp(lw - mx)
+    ESS.append(float(w.sum() ** 2 / (w * w).sum() / w.size))
+    return float(mx + np.log(w.mean()))
+
+
+en._importance_logpdf = _importance_with_ess
 
 
 def grid_exact(tr, rows, Y, R, rho, sig, G=3001, L=10):
@@ -45,6 +66,16 @@ def noisy(Y, share, rng):
     return Y + np.sqrt(np.diag(R))[:, None] * rng.standard_normal(Y.shape), R
 
 
+def one(cell, i, method, N, s, f, meta):
+    t = time.process_time()
+    try:
+        v, err = f(), ""
+    except Exception as exc:                       # recorded: failures are part of the result
+        v, err = None, f"{type(exc).__name__}: {exc}"
+    store.add(f"{cell}|{i}|{method}|{N}|{s}", cell=cell, theta=i, method=method, members=N, seed=s, ll=v, error=err,
+              seconds=time.process_time() - t, **meta)
+
+
 def run_cell(cell, probs, meta, members=(400,), seeds=SEEDS, ref="pf", ref_seeds=(71, 72)):
     """``probs``: list of (tr, rows, Y, R, Q, extra) for the parameter vectors, the first being the truth."""
     for i, (tr, rows, Y, R, Q, extra) in enumerate(probs):
@@ -63,21 +94,32 @@ def run_cell(cell, probs, meta, members=(400,), seeds=SEEDS, ref="pf", ref_seeds
             key = f"{cell}|{i}|{method}|{N}|{s}"
             if store.done(key):
                 continue
-            t = time.process_time()
-            try:
-                v, err = f(), ""
-            except Exception as exc:                       # recorded: failures are part of the result
-                v, err = None, f"{type(exc).__name__}: {exc}"
-            store.add(key, cell=cell, theta=i, method=method, members=N, seed=s, ll=v, error=err,
-                      seconds=time.process_time() - t, **meta)
+            one(cell, i, method, N, s, f, meta)
+        if ref == "pf":                          # the two arbiter runs disagree: two more, the report takes the median
+            a, b = (store.rows[f"{cell}|{i}|ref|0|{s}"]["ll"] for s in ref_seeds)
+            z = [store.rows.get(f"{cell}|0|ref|0|{s}", {}).get("ll") for s in ref_seeds]
+            if None not in (a, b, *z) and abs((a - z[0]) - (b - z[1])) > 1.0:
+                for s in (73, 74):
+                    for j in (0, i):
+                        if not store.done(f"{cell}|{j}|ref|0|{s}"):
+                            t_, r_, Y_, R_, Q_, _ = probs[j]
+                            one(cell, j, "ref", 0, s, lambda: ll_pf(t_, r_, Y_, R_, Q_, PF_REF, s), meta)
+    if not store.done(f"{cell}|ess"):
+        tr, rows, Y, R, Q, _ = probs[0]
+        ESS.clear()
+        try:
+            ll_enkf(tr, rows, Y, R, Q, members=400, seed=0, density="importance")
+        except Exception:
+            pass
+        if ESS:
+            store.add(f"{cell}|ess", cell=cell, theta=0, method="ess", members=400, seed=0, ll=None, seconds=0.0,
+                      ess_min=min(ESS), ess_median=float(np.median(ESS)), **meta)
     print("done", cell, meta, flush=True)
 
 
 # ------------------------------------------------------------------------------------------ nk_occ
 def nk_cells(order, dataset, share, sig=0.006, members=(400,), tag="nk"):
     cell = f"{tag}|o{order}|d{dataset}|me{share}|sig{sig}"
-    if store.done(f"{cell}|6|importance|{members[-1]}|{SEEDS[-1]}"):
-        return
     m = model(REF / "dynareobc_octave/nk_occ.mod")
     P, names = np.array(Occbin(m).params, float), list(m.param_names)
 
@@ -103,8 +145,6 @@ def nk_cells(order, dataset, share, sig=0.006, members=(400,), tag="nk"):
 # ------------------------------------------------------------------------------------------ NKM
 def nkm_cells(order, freq, dataset, share, form="lcp", members=(400,), tag="nkm"):
     cell = f"{tag}|o{order}|{freq}|d{dataset}|me{share}|{form}"
-    if store.done(f"{cell}|6|importance|{members[-1]}|{SEEDS[-1]}"):
-        return
     e = nkm_est(obc_filter="enkf", obc_method="news", obc_order=order, obc_formulation=form)
     th = nkm_truth()
     th[7] *= dict(rare=1.0, freq=2.2)[freq]
@@ -131,8 +171,6 @@ def nkm_cells(order, freq, dataset, share, form="lcp", members=(400,), tag="nkm"
 # ------------------------------------------------------------------------------------------ bf
 def bf_cells(order, dataset, share):
     cell = f"bf|o{order}|d{dataset}|me{share}"
-    if store.done(f"{cell}|6|importance|400|{SEEDS[-1]}"):
-        return
     m = model(BF, extra_args=("output=second",))
     d = loadmat(REF / "occest_bf_data.mat", squeeze_me=True)
     data = np.column_stack([d["q"], d["r"]])
@@ -160,8 +198,6 @@ def never_cells(order, dataset, share):
     """NKM with small risk-premium and technology shocks, so that the bound never binds.  At order 1 the model is then linear
     and the Kalman filter is exact."""
     cell = f"never|o{order}|d{dataset}|me{share}"
-    if store.done(f"{cell}|6|importance|400|{SEEDS[-1]}"):
-        return
     e = nkm_est(obc_filter="enkf", obc_method="news", obc_order=order, obc_formulation="lcp")
     th = nkm_truth()
     th[6] *= 0.3
@@ -205,8 +241,6 @@ def linear_cells(dataset, share):
     """A linear model outright (no constraint code at all): the unconstrained first-order rule of NKM in
     ``enkf.LinearTransition``, against the Kalman filter."""
     cell = f"linear|d{dataset}|me{share}"
-    if store.done(f"{cell}|6|importance|400|{SEEDS[-1]}"):
-        return
     from scipy.linalg import solve_discrete_lyapunov
     e = nkm_est(obc_filter="enkf", obc_method="news", obc_order=1, obc_formulation="lcp")
 
@@ -294,10 +328,11 @@ def main(groups):
                         nkm_cells(order, freq, d, share)
                 if "bf" in groups:
                     bf_cells(order, d, share)
-    if "regime" in groups:
-        nkm_cells(2, "freq", 0, 0.01, form="regime", tag="regime")
-    if "members" in groups:
-        nkm_cells(2, "freq", 0, 0.01, members=(200, 400, 1000), tag="members")
+            if d == 0 and share == 0.01:
+                if "regime" in groups:
+                    nkm_cells(2, "freq", 0, 0.01, form="regime", tag="regime")
+                if "members" in groups:
+                    nkm_cells(2, "freq", 0, 0.01, members=(200, 400, 1000), tag="members")
     if "never" in groups:                                 # a second never-binding case on the small model
         for d in range(3):
             for order in (1, 2):

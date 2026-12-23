@@ -12,7 +12,8 @@ run() {
     case $? in 0) ;; 75) echo "-- [$$] held by another copy: $*";; *) echo "FAILED: $*";; esac
 }
 run fit.py low,high 1-5 abcdef
-run study1.py
+run study1.py zero linear nk nkm regime members
+run study1.py bf never
 for d in low high; do run fit.py $d 6-10 abcdef; done
 for d in low high; do run fit.py $d 11-20 abef; done
 for d in low high; do run fit.py $d 1-5 df gaps; done
