@@ -352,6 +352,9 @@ _LIST = [
        "mh_optimal_bandwidth.m counts as repeated draws the sorted values within 2*eps of one another, an ABSOLUTE tolerance: the "
        "bandwidth of a posterior density then depends on the scale of the variable and on last-bit platform noise",
        "pydyn.posterior.RepeatedDraws(theta, replicate=True)"),
+    _b("logarithmic-reduction-unchecked",
+       "dr=logarithmic_reduction never checks its result: where the iteration stops at a matrix that does not solve the matrix "
+       "equation (a singular matrix of current coefficients is enough) the decision rules are wrong and there is no error"),
 ]
 BUGS = {b.id: b for b in _LIST}
 

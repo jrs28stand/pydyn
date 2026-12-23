@@ -1,0 +1,3 @@
+{
+ "why": "S-D15: dr=logarithmic_reduction returns decision rules that do not solve the model (singular matrix of current coefficients); replicate mode returns them too"
+}

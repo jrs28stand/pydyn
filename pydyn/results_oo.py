@@ -90,7 +90,7 @@ class CommandsMixin:
         q = self.opt("qz_zero_threshold", None)
         msg = get_error_message(info, {"linear": float(self.opt_flag("linear")), "qz_zero_threshold": 1e-6 if q is None else q},
                                 list(self.model.param_names))
-        return R.ResultsError(f"{command}: {msg}", matlab_message=msg)
+        return R.ResultsError(f"{command}: {msg}{getattr(exc, 'advice', '')}", matlab_message=msg)
 
     def _refresh_options(self, st):
         """Write the statement's options into options_ and let the model's option dicts follow."""
@@ -415,6 +415,7 @@ class CommandsMixin:
         # "check" object), which dyn_first_order_solver.m always does: reproduced only under replicate_dynare_bugs
         spec["check"] = bool(kind == "cycle" and getattr(self.model, "_replicate_dynare_bugs", False))
         spec["dynare_call"] = kind == "cycle"      # a residual above the tolerance is then a case of the Dynare bug (warned about)
+        spec["replicate"] = bool(getattr(self.model, "_replicate_dynare_bugs", False))      # a logarithmic reduction without solution
         return spec
 
     def _set_reduction_default(self, kind):

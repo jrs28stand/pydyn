@@ -491,6 +491,13 @@ ignored. pydyn looks at the matrix; `replicate_dynare_bugs=True` goes by the fla
 `hp_filter` or `bandpass_filter` was given to an earlier `stoch_simul` (for a nonlinear model at order 2 it stops: "Theoretical filtered moments not implemented above 1st
 order"). pydyn uses the unfiltered variances; `replicate_dynare_bugs=True` reproduces Dynare.
 
+<a id="dynare-bug-logarithmic-reduction-unchecked"></a>
+#### `dr=logarithmic_reduction` without a solution (`logarithmic-reduction-unchecked`)
+
+`dyn_first_order_solver.m` calls the `logarithmic_reduction` MEX file without its residual check. Where the iteration stops at a matrix that does not solve the matrix
+equation (a singular matrix of current coefficients is enough, although the model has a solution), Dynare returns wrong decision rules without an error. pydyn checks the
+residual and stops (info 413); use the default solver. `replicate_dynare_bugs=True` returns what Dynare returns.
+
 <a id="dynare-bug-check-after-order3"></a>
 #### `check` after an order-3 `stoch_simul` (`check-after-order3`) - noted, not corrected
 
