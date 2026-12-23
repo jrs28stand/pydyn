@@ -286,7 +286,7 @@ def test_initial_guess_redraw_picks_the_default_entries():
         warnings.simplefilter("error", pydyn.DynareBugWarning)       # the rules agree: no warning
         assert list(_redraw_index(np.zeros(3), False, DB.Run())) == [0, 1, 2]
         assert list(_redraw_index(np.ones(3), False, DB.Run())) == [0, 1, 2]
-    with pytest.warns(pydyn.DynareBugWarning):                      # a NaN entry: Dynare redraws it alone, pydyn with the zeros
+        # Octave: any([0; NaN]) is false, so dynare_solve.m takes the branch that redraws everything
         assert list(_redraw_index(np.array([0.0, np.nan]), False, DB.Run())) == [0, 1]
 
 
