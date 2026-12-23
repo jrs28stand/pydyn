@@ -298,8 +298,8 @@ lines such as `irf1 = oo_.irfs.y_e;` run unchanged; `set_param_value`, `steady`,
 re-run on the live workspace. Simulated paths use Octave's `randn` stream, so they equal Dynare's run under Octave; `rand`,
 `randn`, `randi`, `randperm`, `rng` and `set_dynare_seed` in the file's MATLAB code draw from that same stream (Octave 8.4's
 numbers bit for bit, not MATLAB's), in file order as Dynare does. `save file.mat vars` writes a MAT-file in the .mod file's own
-folder only (plain file names, no options; files pydyn did not write are never overwritten). `save_params_and_steady_state` replaces the
-file it names, as Dynare does (with a warning; never a link, a model source or a program).
+folder only (plain file names, no options). A `.mat` file that pydyn did not write is replaced, as in Dynare, with a warning, and the original is
+kept next to it as `<name>.mat.orig`. `save_params_and_steady_state` replaces the file it names, as Dynare does (with a warning; never a link, a model source or a program).
 `estimation` (mode, Metropolis-Hastings with Dynare's Octave random numbers, posterior statistics, classical smoother), `calib_smoother`, `forecast`, `occbin_setup`/`occbin_solver`, `ramsey_model`/`ramsey_policy`/`evaluate_planner_objective` and `osr` fill the matching `oo_` fields too, including the N-d ones (`oo_.conditional_variance_decomposition`,
 `oo_.Smoother.Variance`/`State_uncertainty`, `oo_.FilteredVariablesKStepAhead(Variances)`, and `oo_.shock_decomposition`,
 `oo_.initval_decomposition` and the realtime decompositions with `parameter_set=calibration`). A field pydyn does not compute (for example `oo_.dr.fuu`) is refused when read, never given a wrong value; statements not yet
@@ -800,6 +800,14 @@ definite beyond its `inv_hessian_complex` branch.
 `oo_.posterior.metropolis.mean` and `.Variance`: a Metropolis file whose kept part is a single draw (the last file of a run with
 `mh_replic = k * MAX_nruns + 1`, e.g. after `mh_recover`) makes `sum(x2)'` the sum over the parameters, a scalar added to every element of the
 mean (and the variance recursion then uses that mean). pydyn gives the mean of the kept draws; `replicate_dynare_bugs=True` reproduces Dynare's value.
+
+<a id="dynare-bug-mh-posterior-variance-parts"></a>
+#### Posterior variance with several chains (`mh-posterior-variance-parts`)
+
+`oo_.posterior.metropolis.Variance`: `GetPosteriorMeanVariance.m` adds up the chains, and the files of each chain, one after another. Each part is
+demeaned with the mean of the draws so far, and the change of that mean is not allowed for, so the variance is too small whenever the parts have
+different means: with two or more chains, or a chain in several files. The difference is small for chains that have mixed well. pydyn takes the
+variance around the mean of all kept draws; `replicate_dynare_bugs=True` reproduces Dynare's value. The mean is not affected.
 
 <a id="dynare-bug-mh-recover-function-evals"></a>
 #### `mh_recover` function evaluations (`mh-recover-function-evals`)

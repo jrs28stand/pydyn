@@ -1623,7 +1623,11 @@ class _FunctionsMixin:
                         except (OSError, json.JSONDecodeError):
                             continue
             if not ok:
-                raise Unsupported(f"save: {fname} exists and was not written by pydyn.dynare(); it is not overwritten", "file")
+                if not path.is_file() or path.is_symlink() or path.suffix.lower() != ".mat":
+                    raise Unsupported(f"save: {fname} exists and was not written by pydyn.dynare(); it is not overwritten", "file")
+                kept = self._keep_original(path)     # Octave replaces the file; so does pydyn, after a copy of it
+                warnings.warn(f"save: {fname} was not written by pydyn.dynare() and is replaced, as in Dynare; the original is kept as "
+                              f"{kept.name}", UserWarning, stacklevel=2)
         if omitted:
             data["pydyn_omitted"] = np.array(omitted, dtype=object).reshape(-1, 1)
         if append and path.exists():                 # save -append: the variables of the file stay, the named ones are replaced
@@ -1635,6 +1639,20 @@ class _FunctionsMixin:
         rec_path.parent.mkdir(parents=True, exist_ok=True)
         rec_path.write_text(json.dumps(rec, indent=0))
         return []
+
+    @staticmethod
+    def _keep_original(path):
+        """A copy of ``path`` next to it: ``<name>.orig``, or ``<name>.orig2`` ... where that name holds something else."""
+        data = path.read_bytes()
+        k = 1
+        while True:
+            to = path.with_name(f"{path.name}.orig{'' if k == 1 else k}")
+            if not to.exists() and not to.is_symlink():
+                to.write_bytes(data)
+                return to
+            if to.is_file() and to.read_bytes() == data:
+                return to
+            k += 1
 
     #: the Octave packages of the reference runs (Octave 8.4 where the references of the acceptance tests were produced:
     #: ``pkg list``).  ``dynare()`` reproduces Dynare run under Octave (isoctave is true), so Dynare's

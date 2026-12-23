@@ -159,6 +159,9 @@ _LIST = [
        "is small (Dynare's other zero-weight guards use 1e-99)"),
     _b("mh-posterior-mean-variance",
        "GetPosteriorMeanVariance: a Metropolis file whose kept part is one draw adds a scalar to every element of the posterior mean"),
+    _b("mh-posterior-variance-parts",
+       "GetPosteriorMeanVariance adds up the chains (and the files of a chain) one after another and demeans each with the mean of the "
+       "draws so far: oo_.posterior.metropolis.Variance leaves out part of the differences between them and is too small"),
     _b("mh-recover-function-evals",
        "mh_recover stores the acceptance ratio as record.FunctionEvalPerIteration"),
     _b("mh-recover-several-saved-files",
