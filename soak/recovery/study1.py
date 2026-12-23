@@ -67,13 +67,15 @@ def noisy(Y, share, rng):
 
 
 def one(cell, i, method, N, s, f, meta):
+    GUIDE.clear()
     t = time.process_time()
     try:
         v, err = f(), ""
     except Exception as exc:                       # recorded: failures are part of the result
         v, err = None, f"{type(exc).__name__}: {exc}"
     store.add(f"{cell}|{i}|{method}|{N}|{s}", cell=cell, theta=i, method=method, members=N, seed=s, ll=v, error=err,
-              seconds=time.process_time() - t, **meta)
+              seconds=time.process_time() - t,
+              **(dict(unguided=GUIDE[-1][0], ess_share=GUIDE[-1][1]) if GUIDE else {}), **meta)
 
 
 def run_cell(cell, probs, meta, members=(400,), seeds=SEEDS, ref="pf", ref_seeds=(71, 72), ref_particles=PF_REF):

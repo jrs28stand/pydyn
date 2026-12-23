@@ -38,11 +38,6 @@ def rms(a):
 
 # ------------------------------------------------------------------------------------------------------ study 1
 def cells():
-    fx = {}
-    for r in rows("guide_scan.jsonl"):
-        if r["key"].startswith("ref|"):
-            fx.setdefault((r["cell"], r["theta"]), []).append(r["ll"])
-    fixed = {k: float(np.mean(v)) for k, v in fx.items()}
     by = {}
     for r in rows("study1.jsonl"):
         if r["cell"] != "zero":
@@ -58,12 +53,6 @@ def cells():
         refm = np.array([np.mean(list(ref[i].values())) for i in range(7)])
         # a parameter vector whose reference seeds disagree by more than 1 log point is not a reference: left out
         keep = np.array([np.ptp(list(ref[i].values())) <= 1.0 for i in range(7)])
-        refx = refm.copy()                      # ... or replaced by the filter with the remedy of guide.py
-        for i in range(7):
-            if not keep[i] and (cell, i) in fixed and (cell, 0) in fixed:
-                refx[i] = refm[0] + fixed[cell, i] - fixed[cell, 0]
-            elif not keep[i]:
-                refx[i] = np.nan
         seeds = [s for s in (71, 72) if s in ref[0]]
         noise = float("nan")
         if len(seeds) == 2:                                   # half the gap between the two seeds: sd of their mean
@@ -83,7 +72,7 @@ def cells():
                     d = ((L - L[0]) - (r - r[0])[:, None])[1:][which[1:]]
                     return d[np.isfinite(d)]
                 diff = errors(refm, keep)
-                diff_all, diff_fix = errors(refm, np.ones(7, bool)), errors(refx, np.isfinite(refx))
+                diff_all = errors(refm, np.ones(7, bool))
                 m0 = v[0]
                 ess = next((r for r in v if r["method"] == "ess"), {}) if m == "importance" else {}
                 out.append(dict(cell=cell, ess_min=ess.get("ess_min", ""), ess_median=ess.get("ess_median", ""), model=m0["model"], order=m0["order"], freq=m0.get("freq", ""), dataset=m0["dataset"],
@@ -91,7 +80,6 @@ def cells():
                                 level_error=float(np.nanmean(level)), level_seed_sd=float(np.nanstd(level, ddof=1)),
                                 diff_rms=rms(diff), diff_max=float(np.abs(diff).max()) if diff.size else float("nan"),
                                 left_out=int((~keep).sum()), diff_rms_all=rms(diff_all), diff_max_all=float(np.abs(diff_all).max()),
-                                diff_rms_fixed=rms(diff_fix), diff_max_fixed=float(np.abs(diff_fix).max()),
                                 diff_seed_sd=float(np.nanmean(np.nanstd(((L - L[0]) - 0)[1:], axis=1, ddof=1))),
                                 arbiter_noise=noise, seconds=float(np.mean([r["seconds"] for r in got])),
                                 failures=sum(r["ll"] is None for r in got)))
@@ -118,8 +106,7 @@ def study1():
         print(f"{key[0]:8s} o{key[1]} {key[2]:4s} me{key[3]:<5} {len(g):2d} {key[4]:10s} {key[5]:4d} "
               f"{np.mean(lev):8.2f} [{min(lev):8.2f},{max(lev):8.2f}] {np.mean([o['level_seed_sd'] for o in g]):6.2f} | "
               f"{rms([o['diff_rms'] for o in g]):6.2f} {max(o['diff_max'] for o in g):6.2f} (left out {sum(o['left_out'] for o in g)}; "
-              f"all {rms([o['diff_rms_all'] for o in g]):.2f}/{max(o['diff_max_all'] for o in g):.2f}; remedied ref "
-              f"{rms([o['diff_rms_fixed'] for o in g]):.2f}/{max(o['diff_max_fixed'] for o in g):.2f}) | "
+              f"all {rms([o['diff_rms_all'] for o in g]):.2f}/{max(o['diff_max_all'] for o in g):.2f}) | "
               f"{np.mean([o['diff_seed_sd'] for o in g]):5.2f} | {np.nanmean([o['arbiter_noise'] for o in g]) if any(np.isfinite(o['arbiter_noise']) for o in g) else 0:5.2f} | "
               f"{np.mean([o['seconds'] for o in g]):5.2f} | ess {np.mean([o['ess_median'] for o in g if o['ess_median'] != ''] or [np.nan]):.2f}/{min([o['ess_min'] for o in g if o['ess_min'] != ''] or [np.nan]):.3f} | {sum(o['failures'] for o in g)}  bind {np.mean([o['binding'] for o in g]):.2f}")
     print("zero:", [(r["method"], r["ll"], r["error"][:60]) for r in raw if r["cell"] == "zero"])

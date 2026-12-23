@@ -39,21 +39,22 @@ average.
 | **start pulled back** | 1,000 x 10 | 1536.48 | 0.37 | 1.24 | 0.78 |
 | **start pulled back** | 4,000 x 3 | 1536.42 | 0.15 | 0.28 | 0.80 |
 
-**Proposed change (not made).** In `pydyn/obc_pf.py`, `_sides`, straight after `E0 = ev(np.arange(R), z0)`: for the
-particles whose starting point has no solution, try 0.5, 0.25 and 0 times `z0` (the code is in `soak/recovery/guide.py`,
-which applies it to a copy of the module). Particles whose start solves are untouched, so results elsewhere do not change.
-Also worth adding: `ParticleResult` should report the share of particles without a guide, and `run` should warn when it is
-large. The same search is likely to be in any port of this filter (inferred, not checked).
+**Fixed in pydyn** (commit 2a5e637, merged into this branch on 23 December): for the particles whose starting point has
+no solution the search tries 0.5, 0.25 and 0 times `z0`; `ParticleResult.unguided` reports the weight of the particles
+without a guide and the filter warns above one half; and (commit 6263814) the search under `lcp` no longer calls the
+integer programme, which gave the same values 6 to 16 times faster where it was slow. The figures in the table above and
+the scan below were measured **before** that change. The same search is likely to be in any port of this filter (inferred, not checked).
 
 **Where else it happens** (`guide_scan.py`: 200 particles at every parameter vector of the NKM and bf cells): only at
 vector 4 of the NKM cells with frequent binding, in all three datasets and at both orders, in 1 to 8 periods. Not in the
 rare-binding cells and not in bf. Reference seeds more than 1 apart, so far: vector 4 of NKM frequent dataset 0, order 1
 (range 8.4), order 2 (7.4) and with the `regime` formulation (2.1).
 
-**How study 1's tables treat it.** A parameter vector whose reference seeds differ by more than 1 log point is **not
-scored**: the arbiter there is no arbiter, and a median of paired differences would hide that. The tables say how many
-vectors are left out and also give the figures with all seven (mean of the seeds) and with the remedied filter as
-reference at those vectors (`guide_ref.py`).
+**What was redone.** The reference runs at the affected parameter vectors were discarded and recomputed with the
+corrected filter, so study 1's tables use good references only. As a safeguard a parameter vector whose reference seeds
+still differ by more than 1 log point is not scored (the tables give the number left out). All particle-filter fits of
+study 2 made before the change (methods c and d) were discarded and run again; each fit now records the largest weight
+without a guide over every point the optimiser tried.
 
 ## How to rerun
 

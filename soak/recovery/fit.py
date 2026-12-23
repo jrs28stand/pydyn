@@ -82,6 +82,7 @@ def fit(S, store, design, k, method, variant="base"):
     seed = 0 if method in "ef" else 5000 + k
     if variant == "seed2":
         seed += 1 if method in "ef" else 100000
+    GUIDE.clear()
     ll = S.likelihood(method, design, Y, R, ys, seed)
     th0 = truth(design)
     x_true = to_x(th0[K])
@@ -104,6 +105,9 @@ def fit(S, store, design, k, method, variant="base"):
         meta.update({n: r[n] for n in ("status", "rounds", "fit_rms", "nevals", "search_evals", "failed_evals", "points")})
     else:
         meta.update(status=r["status"], nevals=r["nevals"])
+    if GUIDE:                                  # the particle filters: every point the optimiser tried
+        meta.update(unguided_max=max(g for g, _ in GUIDE), evals_over_half_unguided=sum(g > 0.5 for g, _ in GUIDE),
+                    ess_share_min=min(e for _, e in GUIDE))
     store.add(key, seconds=time.process_time() - t0, wall=time.time() - w0, **meta)
     print(key, meta.get("status"), "ll-truth %.2f" % (meta.get("ll", np.nan) - ll_truth),
           np.round(meta.get("estimate", []), 5).tolist(), "evals", meta.get("nevals"), "s %.0f" % (time.process_time() - t0),

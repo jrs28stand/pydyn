@@ -91,8 +91,13 @@ def ll_enkf(tr, rows, Y, R, Q, **opts):
     return en.enkf_filter(tr, Y, R, Q, o, obs_rows=rows).log_likelihood
 
 
+#: (largest weight without a guide, smallest effective share) of every particle likelihood computed
+GUIDE = []
+
+
 def ll_pf(tr, rows, Y, R, Q, particles, seed):
     r = regime_particle_filter(tr, Y, R, Q, particles, seed, obs_rows=rows)
+    GUIDE.append((float(r.unguided.max()), float(r.ess.min() / particles)))
     worst = max(r.failed_periods, key=lambda a: a[1], default=(0, 0))[1]
     if worst > 0.05 * particles:
         raise RuntimeError(f"particle filter: {worst} draws without a solution in one period")

@@ -23,6 +23,9 @@ FIX = """        E0 = ev(np.arange(R), z0)
 
 
 def load(fix=False, name="obc_pf_copy"):
+    """pydyn now contains the remedy (commit 2a5e637), so the copy is the package as it is, with the record added.  The
+    "default" figures in guide_theta4.jsonl and the failures in guide_scan.jsonl were measured BEFORE that commit and cannot
+    be reproduced with this module."""
     src = open(pf.__file__).read()
     a = "            none = ~np.isfinite(lev)\n"
     assert a in src
