@@ -108,9 +108,8 @@ class EstimParams(DynareObject):
         rows = {k: [] for k in self.FIELDS}
         ne = len(m.endo_names)
         for e in m.estimated_entries():
-            vals = [m._value(e[k]) if isinstance(e[k], str) else float(e[k]) for k in
-                    ("init_val", "lower_bound", "upper_bound")]
-            tail = [float(e["prior_distribution"])] + [m._value(e[k]) for k in ("mean", "std", "p3", "p4", "jscale")]
+            vals = [e[k] for k in ("init_val", "lower_bound", "upper_bound")]
+            tail = [float(e["prior_distribution"])] + [e[k] for k in ("mean", "std", "p3", "p4", "jscale")]
             if "param" in e:
                 rows["param_vals"].append([m._ip[e["param"]] + 1] + vals + tail)
             elif "var" in e:
@@ -131,6 +130,37 @@ class EstimParams(DynareObject):
     def has_field(self, name):
         return name in self.FIELDS
 
+    #: the columns after the index columns, as the keys of the estimated_params entries
+    COLUMNS = ("init_val", "lower_bound", "upper_bound", "prior_distribution", "mean", "std", "p3", "p4", "jscale")
+
+    def peek_field(self, name, raw=False):
+        return self.get_field(name)
+
+    def set_field(self, name, value):
+        from .matlab import Unsupported
+        raise Unsupported(f"estim_params_.{name}: only elements of its matrices can be assigned (estim_params_.{name}(i,j) = x)",
+                          "results")
+
+    def assign_sub(self, name, args, value):
+        """``estim_params_.<name>(i,j) = x``: written into the estimated_params entry of row i, which the next estimation reads."""
+        from .matlab import Unsupported, assign_index
+        m = self.res.model
+        old = np.asarray(farr(self.get_field(name)), float)
+        new = np.asarray(farr(assign_index(old, args, value)), float)
+        first = 2 if name in ("corrx", "corrn") else 1
+        changed = () if new.shape != old.shape else np.argwhere(~((new == old) | (np.isnan(new) & np.isnan(old))))
+        if new.shape != old.shape or any(j < first or j == first + 3 for _, j in changed):
+            raise Unsupported(f"estim_params_.{name}: an assignment that changes its size, the index of a variable or the prior shape",
+                              "results")
+        m.estimated_entries()                                    # builds the list where the statements have not run one by one
+        kind = {"param_vals": lambda e: "param" in e, "var_exo": lambda e: e.get("var") in m._ix,
+                "var_endo": lambda e: "var" in e and e["var"] not in m._ix,
+                "corrx": lambda e: e.get("var1") in m._ix, "corrn": lambda e: "var1" in e and e["var1"] not in m._ix}[name]
+        rows = [k for k, e in enumerate(m.declared.estimated) if kind(e)]
+        for i, j in changed:
+            k = rows[i]
+            m.declared.estimated[k] = {**m.declared.estimated[k], self.COLUMNS[j - first]: float(new[i, j])}
+
 
 class MiMixin:
     def load_partitions(self):
@@ -147,6 +177,10 @@ class MiMixin:
                 st = ep["status"].items
                 M["observed_exo_names"] = _R().cellstr([n for n, s in zip(names, st) if str(s).lower() == "observed"])
         return self.M_
+
+    def reset_estim_params(self):
+        if not isinstance(self.I.globals.get("estim_params_"), EstimParams):
+            self.I.globals["estim_params_"] = EstimParams(self)
 
     def _mi_install(self):
         """The Dynare globals estim_params_ and bayestopt_ that the estimation drivers declare."""
@@ -204,8 +238,7 @@ class MiMixin:
         R = _R()
         m = self.model
         if name == "with_trend":
-            has = any(st.get("statementName") == "observation_trends" for st in m.statements)
-            return np.float64(1.0) if has else np.float64(0.0)
+            return np.float64(0.0 if m.declared.trends is None else 1.0)
         if not m.estimated_entries():                     # dynare_estimation_init: all empty without estimated_params
             return R.empty()
         est = self._prior_estimation("bayestopt_")
@@ -525,6 +558,6 @@ class MiMixin:
             raise Unsupported(f"{self.name}.epilogue_dynamic: cannot read the epilogue block ({exc})", "function") from None
         series = {nm: ds.data[:, i] for i, nm in enumerate(ds.names)}
         out = epi.dynamic(series, farr(args[0]).ravel())
-        names = list(ds.names) + [n for n in out if n not in ds.names]
+        names = list(out)                      # Dynare's order (pydyn.epilogue)
         data = np.column_stack([out[n] for n in names])
         return [DSeries(data, names, ds.init)]

@@ -1,0 +1,14 @@
+var c k; varexo x; parameters alph delt bet aa;
+alph=.5; delt=.02; bet=.05; aa=.5;
+model;
+c+k=aa*x*k(-1)^alph+(1-delt)*k(-1);
+1/c=(1/(1+bet))*(aa*alph*x(+1)*k^(alph-1)+1-delt)/c(+1);
+end;
+initval; x=1; k=12; c=1.5; end;
+steady;
+shocks(learnt_in=3); var x; periods 5; values 1.1; end;
+perfect_foresight_with_expectation_errors_setup(periods=20);
+perfect_foresight_with_expectation_errors_solver;
+oo_=perfect_foresight_with_expectation_errors_setup(M_,options_,oo_);
+[oo_,ts]=perfect_foresight_with_expectation_errors_solver(M_,options_,oo_);
+oo_.probe.c=ts.c.data; oo_.probe.n=ts.nobs;

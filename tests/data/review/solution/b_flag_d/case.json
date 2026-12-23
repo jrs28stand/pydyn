@@ -1,0 +1,1 @@
+{"why": "S-D12 corrected: levels after each stoch_simul without loglinear", "mode": "default", "expect": {"oo_.steady_state": [3.015327708513728, 2.3066172319875173, 28.34841906104844, 1.0], "oo_.k3": [3.015327708513728, 2.3066172319875173, 28.34841906104844, 1.0]}, "ignore": ["oo_.f2", "oo_.f3"]}

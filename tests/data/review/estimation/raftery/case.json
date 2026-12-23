@@ -1,0 +1,6 @@
+{
+ "why": "P16: raftery_lewis of a chain in several files: Dynare uses the last file. optimization_info: the minimiser's run time and counters, which pydyn refuses to give",
+ "ignore": [
+  "oo_.posterior.optimization.optimization_info"
+ ]
+}

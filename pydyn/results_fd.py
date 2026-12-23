@@ -27,27 +27,23 @@ def _matlab_error(msg, prefix="shock_decomposition"):
 
 
 class ForecastDecompMixin:
-    def _sd_resolve_ps(self, kind, allow_sets):
+    def _sd_resolve_ps(self, kind):
         """options_.parameter_set, with the default of shock_decomposition.m (posterior mean, ML mode, posterior mode)."""
-        R = _R()
         ps = self.opt("parameter_set", None)
         if ps is not None and not (isinstance(ps, np.ndarray) and ps.size == 0):
             return ps
-        has = [k for k in ("posterior_mean", "mle_mode", "posterior") if k in self.oo_]
-        if has and allow_sets:
-            return ("posterior_mean" if "posterior_mean" in self.oo_ else
-                    "mle_mode" if "mle_mode" in self.oo_ else "posterior_mode")
-        if has:
-            raise R.ResultsError(f"{kind}: the default parameter set (posterior mean or mode) is not supported by "
-                                 "pydyn.dynare(): give parameter_set=calibration")
-        raise _matlab_error("shock_decomposition: option parameter_set is not specified and posterior mode is not available", kind)
+        for field, name in (("posterior_mean", "posterior_mean"), ("mle_mode", "mle_mode"), ("posterior", "posterior_mode")):
+            if field in self.oo_:
+                return name
+        raise _matlab_error(("realtime_shock_decomposition" if kind == "realtime_shock_decomposition" else "shock_decomposition")
+                            + ": option parameter_set is not specified and posterior mode is not available", kind)
 
     def _sd_forecast_inputs(self, ft):
         """The forecasts shock_decomposition.m looks up before the smoother (errors as in Dynare)."""
         R = _R()
         if ft not in ("unconditional", "conditional"):
             raise R.ResultsError(f"shock_decomposition: forecast_type={ft} is not supported by pydyn.dynare()")
-        ps = self._sd_resolve_ps("shock_decomposition", True)
+        ps = self._sd_resolve_ps("shock_decomposition")
         if ft == "unconditional":
             if ps in ("calibration", "mle_mode"):
                 if "forecast" not in self.oo_:

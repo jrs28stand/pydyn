@@ -339,12 +339,11 @@ def test_filter_initial_state(get, case, algo):
     assert max(smoother.check(good).values()) < 1e-12
     assert np.max(np.abs(good.init_state - res.init_state)) > 0.1
     # the block matters: without it the smoothed path differs
-    stripped = [st for st in m.statements if st.get("statementName") != "filter_initial_state"]
-    saved, m.statements = m.statements, stripped
+    saved, m.declared.initial_state = m.declared.initial_state, None
     try:
         plain = smoother.smooth(m)
     finally:
-        m.statements = saved
+        m.declared.initial_state = saved
     assert np.max(np.abs(plain.smoothed - good.smoothed)) > 1e-3
 
 

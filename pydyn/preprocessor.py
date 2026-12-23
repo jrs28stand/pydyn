@@ -151,6 +151,11 @@ def run_preprocessor(mod_file: str | os.PathLike, preprocessor: str | None = Non
         if macro.is_file():
             macro.unlink()
     if res.returncode != 0:
+        if "stof" in (res.stderr or "") + (res.stdout or ""):
+            raise RuntimeError("the preprocessor of Dynare 7.2 cannot write the model as JSON, which pydyn needs: a model "
+                               "equation has a number outside the range of a single-precision float (above about 3.4e38, or non-zero and below "
+                               "1.2e-38 in absolute value, e.g. 1e-300; NumConstNode::writeJsonAST calls std::stof). Dynare itself accepts "
+                               "the file. Give the number to a parameter (tiny = 1e-300;) and use the parameter in the equation")
         raise RuntimeError(f"preprocessor failed:\n{res.stdout}\n{res.stderr}")
     out = mod_file.parent / mod_file.stem / "model" / "json"
     if not (out / "modfile.json").exists():

@@ -1,0 +1,6 @@
+{
+ "why": "P21/P37, L9: parameter_set from oo_ and the live data: a changed oo_.posterior_mode, another datafile, options_.nobs, prior_mean, calib_smoother, initial_condition and realtime decompositions. optimization_info: the minimiser's run time and counters, which pydyn refuses to give",
+ "ignore": [
+  "oo_.posterior.optimization.optimization_info"
+ ]
+}

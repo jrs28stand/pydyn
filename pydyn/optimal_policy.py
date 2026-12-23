@@ -26,6 +26,7 @@ import numpy as np
 
 from . import options as _opt
 from .dynare_bugs import dynare_bug
+from .steady import SteadyStateError
 
 _EPS = float(np.finfo(float).eps)
 #: options_.ramsey.maxit (Dynare's default)
@@ -46,6 +47,15 @@ class OptimalPolicyError(ValueError):
     def __init__(self, message, info=None):
         super().__init__(message)
         self.info = info
+
+
+class RamseySteadyStateError(OptimalPolicyError, SteadyStateError):
+    """evaluate_steady_state.m's info codes 81-87 (and 19) for a Ramsey model."""
+
+    def __init__(self, message, code, info2=float("nan"), ys=None, params=None):
+        SteadyStateError.__init__(self, message, code, info2)
+        self.info = (float(code),) if code in (82, 83, 87) or info2 != info2 and code == 81 else (float(code), float(info2))
+        self.ys, self.params = ys, params
 
 
 # =========================================================================== Ramsey: model structure
@@ -344,8 +354,13 @@ def _csolve_numgrad(fun):
     return grad
 
 
+def _ss2(r):
+    r = np.asarray(r, float).ravel()
+    return float(r @ r)
+
+
 def ramsey_steady_state(model, params=None, guess=None, x=None, tol=None, tolx=None, solve_algo=None,
-                        maxit=RAMSEY_MAXIT, _single_pass=False):
+                        maxit=None, _single_pass=False):
     """Steady state of a Ramsey model as Dynare's ``evaluate_steady_state`` computes it
     (``options_.ramsey_policy`` branch, ``dyn_ramsey_static.m``). Returns ``(ys, params)``.
 
@@ -362,14 +377,19 @@ def ramsey_steady_state(model, params=None, guess=None, x=None, tol=None, tolx=N
       with Dynare's forward-difference Jacobian), the multipliers again by least squares; an initial
       guess that already solves the whole static model (residual norm below ``tol``) is kept.
     """
-    if guess is None and not _single_pass and any(st.get("statementName") == "steady" for st in model.statements):
+    if guess is None and not _single_pass and getattr(model, "_dynare_solve_algo", None) is None and any(st.get("statementName") == "steady" for st in model.statements):
         # the .mod file runs steady before the solution commands: Dynare's stoch_simul (resol) then
-        # computes the steady state again, starting from the one steady found (oo_.steady_state)
+        # computes the steady state again, starting from the one steady found (oo_.steady_state).  Under pydyn.dynare() the
+        # initval values are oo_.steady_state as it stands: one computation, as Dynare's
         ys, p1 = ramsey_steady_state(model, params, None, x, tol, tolx, solve_algo, maxit, _single_pass=True)
         return ramsey_steady_state(model, p1, ys, x, tol, tolx, solve_algo, maxit, _single_pass=True)
     from .steady import SteadyStateError, dynare_solve, DYNARE_TOLF, PORTED_SOLVE_ALGOS
     from .csolve import csolve as _csolve_port
     ri = ramsey_info(model)
+    if maxit is None:                                    # options_.ramsey.maxit
+        r_ = (getattr(model, "matlab_options", None) or {}).get("ramsey")
+        r_ = r_.get("maxit") if isinstance(r_, dict) else None
+        maxit = RAMSEY_MAXIT if r_ is None else int(np.ravel(r_)[0])
     so = model.options.get("steady", {})
     if tol is None:
         tol = so.get("solve_tolf", model.matlab_options.get("solve_tolf") if hasattr(model.matlab_options, "get") else None)
@@ -392,21 +412,23 @@ def ramsey_steady_state(model, params=None, guess=None, x=None, tol=None, tolx=N
             ys_init = set_auxiliary_variables(model, ys_init, x, params)
         lo, hi = ri.orig_endo_nbr, ri.orig_endo_nbr + ri.orig_eq_nbr
         if ssflag:
-            if not ri.instruments:
-                raise OptimalPolicyError("a Ramsey model with a steady-state file needs instruments "
-                                         "(ramsey_model(instruments=...))")
             try:
                 ys, p1 = _evaluate_steady_state_file(model, ys_init, x, params)
             except SteadyStateError as exc:
-                raise OptimalPolicyError(f"steady-state file failed: {exc}", 19) from None
+                # the code of this first call is overwritten in evaluate_steady_state.m (line 80): the residuals at the point the
+                # file returned decide
+                ys = getattr(exc, "ys", None)
+                if ys is None or np.size(ys) != model.n_endo:
+                    raise RamseySteadyStateError(f"steady-state file failed: {exc}", 19) from None
+                p1 = params
             resids = _static_residuals(model, ys, x, p1)
             if np.any(np.isnan(resids[lo:hi])):
-                raise OptimalPolicyError("The steady state file computation for the Ramsey problem resulted in NaNs "
+                raise RamseySteadyStateError("The steady state file computation for the Ramsey problem resulted in NaNs "
                                          "(Dynare's error 84): if the initial values of the instruments are not "
-                                         "admissible, change them in an initval block", 84)
+                                         "admissible, change them in an initval block", 84, _ss2(resids), ys, p1)
             if np.max(np.abs(resids[lo:hi])) > tol:
-                raise OptimalPolicyError("The steady state file does not solve the steady state for the Ramsey problem "
-                                         "(Dynare's error 85)", 85)
+                raise RamseySteadyStateError("The steady state file does not solve the steady state for the Ramsey problem "
+                                         "(Dynare's error 85)", 85, _ss2(resids), ys, p1)
         # dyn_ramsey_static
         nl = _RamseyStatic(model, x, ys_init, params, ssflag)
         check = 0
@@ -445,16 +467,18 @@ def ramsey_steady_state(model, params=None, guess=None, x=None, tol=None, tolx=N
             check = 81 if err else 0
             ys = nl.evaluate(z)[1]
         if check:
-            raise OptimalPolicyError(f"The steady state for the Ramsey problem could not be computed (Dynare's error {check})", check)
+            raise RamseySteadyStateError(f"The steady state for the Ramsey problem could not be computed (Dynare's error {check})", check,
+                                         ys=ys, params=params)
         resids = _static_residuals(model, ys, x, params)
     if np.any(np.isnan(resids[lo:])):
-        raise OptimalPolicyError("The steady state computation for the Ramsey problem resulted in NaNs (Dynare's error 82)", 82)
+        raise RamseySteadyStateError("The steady state computation for the Ramsey problem resulted in NaNs (Dynare's error 82)", 82,
+                                     ys=ys, params=params)
     if np.any(np.isnan(resids[:lo])):
-        raise OptimalPolicyError("The steady state computation for the Ramsey problem resulted in NaNs in the "
-                                 "auxiliary equations (Dynare's error 83)", 83)
+        raise RamseySteadyStateError("The steady state computation for the Ramsey problem resulted in NaNs in the "
+                                     "auxiliary equations (Dynare's error 83)", 83, ys=ys, params=params)
     if np.max(np.abs(resids)) > tol:
-        raise OptimalPolicyError("The steady state for the Ramsey problem could not be computed (Dynare's error 81): "
-                                 f"max |residual| = {np.max(np.abs(resids)):.3e}", 81)
+        raise RamseySteadyStateError("The steady state for the Ramsey problem could not be computed (Dynare's error 81): "
+                                     f"max |residual| = {np.max(np.abs(resids)):.3e}", 81, _ss2(resids), ys, params)
     return ys, params
 
 
@@ -593,6 +617,14 @@ def _histval_vector(model, mult_idx):
     return np.asarray(ws.endo_histval, float)
 
 
+def _mrdivide(b, A):
+    """``b / A``; a singular ``A`` gives Octave's minimum-norm solution."""
+    try:
+        return np.linalg.solve(A.T, b.T).T
+    except np.linalg.LinAlgError:
+        return np.linalg.lstsq(A.T, b.T, rcond=None)[0].T
+
+
 def _initial_state(model, ys, dr, nstatic, nspred, histval=None, u=None):
     """get_initial_state of evaluate_planner_objective.m: (yhat_L_SS, yhat_L_0, u)."""
     mult = [a["endo_index"] - 1 for a in model.raw.get("aux_vars", []) if a.get("type") == 6]
@@ -690,7 +722,7 @@ def evaluate_planner_objective(model, dr=None, order=None, u=None, histval=None,
         params = dr["params"] if dr.get("params") is not None else model.params
     params = np.asarray(params, float)
     Sigma = np.asarray(model.Sigma_e if Sigma_e is None else Sigma_e, float)
-    beta = planner_discount(model, params)
+    beta = np.float64(planner_discount(model, params))          # 1/(1-beta) is Inf at 1, as in MATLAB
     if beta >= 1:
         print("evaluate_planner_objective: the planner discount factor is not strictly smaller than 1. "
               "Unconditional welfare will not be finite.")
@@ -714,7 +746,7 @@ def evaluate_planner_objective(model, dr=None, order=None, u=None, histval=None,
     if order == 1 and not discretionary:
         EW = U / (1 - beta)
         Wbar = U / (1 - beta)
-        Wy = np.linalg.solve((I - beta * Gy).T, (Uy @ gy).T).T
+        Wy = _mrdivide(Uy @ gy, I - beta * Gy)
         Wu = Uy @ gu + beta * Wy @ Gu
         yss, y0, u = _initial_state(model, ys, dr, nstatic, nspred, histval, u)
         W_SS = float((Wbar + Wy @ yss + Wu @ u)[0])
@@ -742,10 +774,14 @@ def evaluate_planner_objective(model, dr=None, order=None, u=None, histval=None,
             if so.get("pruning"):
                 print("evaluate_planner_objective: pruning option is not supported and will be ignored")
         if nspred:
+            filters = {}
+            if any(np.any(np.ravel(so.get(k, 0)) != 0) for k in ("hp_filter", "one_sided_hp_filter", "bandpass.indicator")) and \
+                    not dynare_bug("planner-welfare-filtered", getattr(model, "_replicate_dynare_bugs", False), model):
+                filters = dict(hp_filter=0, one_sided_hp_filter=0, bandpass_filter=False)
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 mo = theoretical_moments(model, dr, var_list, Sigma_e=Sigma, order=mom_order, pruning=False,
-                                         nodecomposition=True, conditional_variance_decomposition=[], ar=0)
+                                         nodecomposition=True, conditional_variance_decomposition=[], ar=0, **filters)
             Ey = np.array(mo.mean, float)
             Vy = np.array(mo.var, float)
         else:
@@ -757,7 +793,7 @@ def evaluate_planner_objective(model, dr=None, order=None, u=None, histval=None,
         Vy[np.isnan(Vy)] = 1e7
         Euu = Sigma.reshape(-1, order="F")
         Wbar = U / (1 - beta)
-        Wy = np.linalg.solve((I - beta * Gy).T, (Uy @ gy).T).T
+        Wy = _mrdivide(Uy @ gy, I - beta * Gy)
         Wu = Uy @ gu + beta * Wy @ Gu
         qz = _opt.qz_criterium(model)
         if not lq:
@@ -870,7 +906,7 @@ def evaluate_planner_objective_perfect_foresight(model, pf, params=None) -> Plan
     ``conditional`` is the welfare of the path, ``unconditional`` the terminal value ``U(T)/(1-beta)``."""
     params = np.asarray(pf.params if params is None and getattr(pf, "params", None) is not None else
                         (model.params if params is None else params), float)
-    beta = planner_discount(model, params)
+    beta = np.float64(planner_discount(model, params))          # 1/(1-beta) is Inf at 1, as in MATLAB
     if beta >= 1:
         print("evaluate_planner_objective: the planner discount factor is not strictly smaller than 1. "
               "Unconditional welfare will not be finite.")
@@ -1271,7 +1307,7 @@ class _OSRProblem:
     """The set-up of osr.run and the objective osr.objective."""
 
     def __init__(self, model, param_names=None, order=None, opt_algo=None):
-        st_opts = dict(model.options.get("osr", {}))
+        st_opts = {**model.options.get("osr", {}), **getattr(model, "_osr_options", {})}      # _osr_options: options_ as it stands
         self.model, self.st_opts = model, st_opts
         self.opt_algo = st_opts.get("osr.opt_algo", 4) if opt_algo is None else opt_algo
         if order is None:

@@ -356,3 +356,19 @@ def test_index_set_helpers_match_numpy():
         order = rng.permutation(npf)
         assert np.array_equal(np.isin(order, mf), kalman._isin_range(order, mf, npf))
     assert kalman._not_in(4, []).tolist() == [0, 1, 2, 3]
+
+
+def test_kalman_kernel_refuses_arrays_of_another_size():
+    """An augmented state (a, P) with un-augmented T and QQ was read out of bounds."""
+    import numpy as np
+    import pytest
+    from pydyn import _ckernel
+    if _ckernel.lib() is None:
+        pytest.skip("no compiled kernels")
+    n, pp, T = 3, 2, 5
+    ok = dict(Y=np.ones((pp, T)), a=np.zeros(n), P=np.eye(n), T=0.5 * np.eye(n), QQ=np.eye(n), H=np.eye(pp), z=np.array([0, 1]),
+              kalman_tol=1e-10, riccati_tol=1e-6)
+    assert _ckernel.kalman_filter(**ok)[0] == 0
+    for bad in (dict(a=np.zeros(5), P=np.eye(5)), dict(QQ=np.eye(5)), dict(z=np.array([0, 3])), dict(QQ=np.zeros((n, n, T)))):
+        with pytest.raises(ValueError, match="kalman_filter"):
+            _ckernel.kalman_filter(**{**ok, **bad})

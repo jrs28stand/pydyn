@@ -199,6 +199,7 @@ class Epilogue:
             if np.any(rounded[fin] != target[fin]) and dynare_mode():
                 target = rounded
             S[name] = target
+            S = {k: S[k] for k in sorted(S)}    # from.m stores by dseries merge, which sorts the names (unique)
         return S
 
     def static(self, values: dict, params=None) -> dict:

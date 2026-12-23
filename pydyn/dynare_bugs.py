@@ -104,6 +104,20 @@ _LIST = [
        "dsge_likelihood.m's lik_init=5 builds Pstar = Harvey_scale_factor*eye(nunit) (nunit = number of unit roots) and fills "
        "Pstar(stable,stable) by a growing indexed assignment, so its size and Harvey diagonal depend on the unit-root count "
        "(DsgeSmoother.m uses eye(np)); the likelihood stops with a nonconformant-arguments error when the result is not np x np"),
+    _b("diffuse-corr-me-double-h",
+       "dsge_likelihood.m with the diffuse filter, correlated measurement errors and a singular F_inf (kalman_algo 0 or 3): the state "
+       "vector is augmented with the measurement errors for the univariate diffuse stage, and the multivariate filter that follows "
+       "adds their covariance H to F again: the likelihood counts the measurement errors twice"),
+    _b("inv-gamma2-shifted",
+       "inverse_gamma_specification.m, type 2 with a lower bound lb other than 0: s = 2*mu*(1+(mu-lb)^2/sigma^2) uses mu instead of "
+       "mu-lb, so the prior's mean and standard deviation are not the ones given", "pydyn.priors.Prior(..., replicate_dynare_bugs=True)"),
+    _b("reloaded-moments-old-drop",
+       "moments_varendo after load_mh_file with mh_replic=0: check_posterior_analysis_data.m compares the dates of the files only, so the "
+       "posterior moments are those of the sub-draws an earlier run took, although mh_drop or sub_draws has changed"),
+    _b("smoother-uncertainty-corr-me",
+       "smoothed_state_uncertainty with the univariate smoother and correlated measurement errors: DsgeSmoother.m does not cut the "
+       "measurement errors, added to the state vector, out of state_uncertainty0 and alphahat0, and store_smoother_results.m stops with "
+       "a nonconformant-arguments error; pydyn goes on, without a switch", noted=True),
     _b("ad-presample-score",
        "analytic_derivation: the steady-state part of the derivative Kalman filters accumulates the score of the presample periods"),
     _b("ad-initial-covariance",
@@ -175,6 +189,12 @@ _LIST = [
     _b("occbin-check-ahead-periods",
        "occbin.solver, with simul_check_ahead_periods above simul_max_check_ahead_periods, prints a message that uses an undefined "
        "variable (simul) and stops instead of lowering the value"),
+    _b("occbin-zero-exogenous",
+       "OccBin's get_deriv.m evaluates the model's derivatives and the residuals of each regime with all exogenous variables at zero, not at "
+       "their steady state (oo_.exo_steady_state): the piecewise-linear rules are wrong when an exogenous variable has another steady state"),
+    _b("occbin-persistent-steady-state",
+       "occbin.solver keeps the decision rules of its previous call while M_.params is unchanged: after a change of the steady state alone "
+       "(initval and steady with another value of an exogenous variable) it goes on with the old rules and the old steady state"),
     _b("forecast-prefilter-var-list",
        "forecast with prefilter subtracts oo_.dr.ys(i_var_obs), indexing the steady state by the observed variable's position in "
        "var_list, and fails when an observed variable is missing from var_list",
@@ -214,6 +234,57 @@ _LIST = [
     _b("mode-hessian-init-states",
        "dynare_estimation_1.m reshapes the Hessian at the mode with nx = nvx+nvn+ncx+ncn+nsx+np, which leaves out the estimated initial "
        "states: with estimate_initial_states_endogenous_prior every mode_compute > 0 with a Hessian stops with a reshape error"),
+    _b("initval-file-nobs-caller",
+       "initval_file(nobs=...) always stops: the driver calls histvalf_initvalf('INITVALF', ...), whose nobs branches assert that the caller is "
+       "'INITVAL'; noted only (pydyn reads the nobs observations in both modes)", noted=True),
+    _b("occbin-inversion-smoother-ml",
+       "calib_smoother with OccBin's inversion filter stops in prior_bounds.m ('unknown distribution shape') when the estimated parameters "
+       "have no prior: evaluate_smoother.m computes prior bounds unconditionally; noted only (pydyn runs in both modes)", noted=True),
+    _b("k-order-zero-exogenous",
+       "Dynare's k-order solver (order >= 3, or k_order_solver) takes the derivatives of the model at zero exogenous variables, not at "
+       "their steady state: the decision rules are wrong where a derivative depends on an exogenous variable with a non-zero steady state"),
+    _b("forecast-exo-det-order2-rows",
+       "simult_varexo_det.m at order 2 returns the mean path of all the endogenous variables, and forecasts.run takes its first rows for "
+       "the variables of the list: oo_.forecast.Mean holds the paths of other variables"),
+    _b("simulated-moments-me-columns",
+       "disp_moments.m tests 'if ~all(M_.H==0)' on a matrix, which is true only if every observed variable has a measurement error: "
+       "otherwise oo_.variance_decomposition_ME is not computed"),
+    _b("loglinear-korder-aux-nan",
+       "k_order_pert.m with loglinear divides the rules of the auxiliary variables of exogenous leads and lags by their steady state, "
+       "although they are not logged: NaN or Inf where that is zero, wrong numbers where it is not one"),
+    _b("loglinear-flag-not-cleared",
+       "options_.logged_steady_state stays 1 after stoch_simul(loglinear), although later commands put levels in oo_.steady_state and "
+       "oo_.dr.ys: the next stoch_simul takes their exponential"),
+    _b("stale-sigma-e-diagonal",
+       "M_.sigma_e_is_diagonal is not updated when M_.Sigma_e is changed by a MATLAB line: the conditional variance decomposition then "
+       "ignores the covariances of the shocks"),
+    _b("planner-welfare-filtered",
+       "evaluate_planner_objective.m takes the moments of the states from disp_th_moments with the hp_filter or bandpass_filter option of "
+       "an earlier stoch_simul: the unconditional welfare is computed from the variances of filtered variables (at order 2 it stops)"),
+    _b("check-after-order3",
+       "check after stoch_simul(order=3) (or k_order_solver, discretionary_policy) stops while it displays its results; noted only, pydyn "
+       "goes on", noted=True),
+    _b("steady-after-loglinear",
+       "steady or check after stoch_simul(loglinear) starts from the logged oo_.steady_state and can stop; noted only, pydyn starts from "
+       "the levels", noted=True),
+    _b("forecast-missing-state-var",
+       "forecast after stoch_simul with aim_solver or k_order_solver, or after discretionary_policy, stops: oo_.dr.state_var does not "
+       "exist; noted only, pydyn goes on", noted=True),
+    _b("forecast-linear-order2",
+       "forecast after stoch_simul(order=2) of a linear model stops: options_.order is 2, the rules are of order 1; noted only, pydyn "
+       "forecasts at order 1", noted=True),
+    _b("cvd-nonstationary-only",
+       "stoch_simul(conditional_variance_decomposition=...) with only nonstationary variables in the list stops ('ME_present' undefined); "
+       "noted only, pydyn goes on", noted=True),
+    _b("osr-analytic-no-hessian",
+       "osr(analytic_derivation) of a nonlinear model at order 1 stops: the preprocessor writes no second derivatives unless another "
+       "statement needs them; noted only, pydyn goes on", noted=True),
+    _b("discretionary-varexo-det",
+       "discretionary_policy in a model with varexo_det variables stops with a dimension error; noted only, pydyn computes the rules of "
+       "the stochastic part", noted=True),
+    _b("shock-decomposition-first-order2",
+       "shock_decomposition (or another command of the smoother) as the first command of a nonlinear purely backward or forward model stops: "
+       "options_.order still has its default 2; noted only, pydyn smooths at order 1", noted=True),
     _b("korder-thread-pool-pointer-order",
        "libkorder's thread pool (mex/sources/libkorder/utils/thread_pool.cc) keeps its jobs in a std::map ordered by pointer, so the "
        "summation order, and the last bits of g_k (up to about 3e-15), depend on the allocator; noted only, no corrected or "

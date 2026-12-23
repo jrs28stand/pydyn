@@ -1,0 +1,8 @@
+{
+ "why": "occbin-zero-exogenous: the default against Dynare on the same model with the steady state of g written as a parameter. ignore: M_ and oo_.exo_steady_state differ between the two ways of writing the model",
+ "mode": "default",
+ "ignore": [
+  "M_.",
+  "oo_.exo_steady_state"
+ ]
+}

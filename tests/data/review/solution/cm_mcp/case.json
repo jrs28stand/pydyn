@@ -1,0 +1,4 @@
+{
+ "why": "S-B5: stoch_simul after steady(solve_algo=10)",
+ "error": "perturbation solutions are not compatible with mixed complementarity problems and their so"
+}

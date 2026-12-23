@@ -1,0 +1,6 @@
+{
+ "why": "P18: mh_tune_guess and options_.mh_tune_jscale.*. optimization_info: the minimiser's run time and counters, which pydyn refuses to give",
+ "ignore": [
+  "oo_.posterior.optimization.optimization_info"
+ ]
+}

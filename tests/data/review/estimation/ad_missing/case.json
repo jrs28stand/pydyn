@@ -1,0 +1,6 @@
+{
+ "why": "L20: analytic_derivation with missing observations and kalman_algo=2. optimization_info: the minimiser's run time and counters, which pydyn refuses to give",
+ "ignore": [
+  "oo_.posterior.optimization.optimization_info"
+ ]
+}

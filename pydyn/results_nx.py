@@ -37,6 +37,9 @@ class NextMixin(PacEstimateMixin, ForecastDecompMixin):
                 "send_irfs_to_workspace": self.fn_send_irfs,
                 "collect_latex_files": self.fn_collect_latex_files,
                 "write_latex_prior_table": self.fn_write_latex_prior_table,
+                "write_latex_parameter_table": self.fn_write_latex_parameter_table,
+                "write_latex_definitions": self.fn_write_latex_definitions,
+                "get_smooth": self.fn_get_smooth, "evaluate_prior": self.fn_evaluate_prior,
                 "generate_trace_plots": self.fn_generate_trace_plots, "system": self.fn_system}
 
     # ------------------------------------------------------------------ <fname>/Output/<fname>_results.mat
@@ -150,6 +153,68 @@ class NextMixin(PacEstimateMixin, ForecastDecompMixin):
             raise MatlabError("write_latex_prior_table: invalid call")
         self.pull()
         self.st_write_latex_prior_table({})
+        return []
+
+    def fn_get_smooth(self, args, nargout):
+        """get_smooth.m: ``y = get_smooth('a', 'b', ...)``, the smoothed variables or shocks as columns."""
+        if not args or not all(isinstance(a, str) for a in args):
+            raise Unsupported("get_smooth with other than variable names", "function")
+        cols = []
+        for name in args:
+            found = None
+            for tree in ("SmoothedVariables", "SmoothedShocks"):
+                t = self.oo_.get(tree)
+                if isinstance(t, Struct) and name in t and not isinstance(t[name], Struct):
+                    found = np.asarray(farr(t[name]), float).ravel(order="F")
+            if found is None:
+                raise Unsupported(f"get_smooth('{name}'): oo_ has no smoothed series of this name", "results")
+            cols.append(found)
+        if len({c.size for c in cols}) > 1:
+            raise MatlabError("get_smooth: nonconformant arguments")
+        return [_R().mat(np.column_stack(cols))]
+
+    def fn_evaluate_prior(self, args, nargout):
+        """evaluate_prior.m: ``[ldens, parameters] = evaluate_prior(parameters, M_, estim_params_, oo_, options_, bayestopt_)``."""
+        R = _R()
+        if len(args) != 6:
+            raise Unsupported("evaluate_prior with other than (parameters, M_, estim_params_, oo_, options_, bayestopt_)", "function")
+        self.pull()
+        if not self.model.estimated_entries():
+            raise Unsupported("evaluate_prior without estimated parameters", "results")
+        est = self._prior_estimation("evaluate_prior")
+        what = args[0]
+        if isinstance(what, str):
+            if what in ("prior mean", "prior mode"):
+                x = self._mi_bayestopt_prior("p1" if what == "prior mean" else "p5")
+                x = np.asarray(farr(x), float)
+            elif what in ("posterior mode", "posterior mean", "posterior median"):
+                try:
+                    x = np.array(self._get_posterior_parameters(what.split()[1], est), float).reshape(-1, 1)
+                except NotImplementedError as exc:
+                    raise R.ResultsError(f"evaluate_prior: {exc}") from None
+            else:
+                raise Unsupported(f"evaluate_prior('{what}')", "function")
+        else:
+            x = np.asarray(farr(what), float)
+        if x.size != len(est.names):
+            raise Unsupported(f"evaluate_prior with {x.size} values for {len(est.names)} estimated parameters", "function")
+        return [_F(est.prior.logpdf(x.ravel(order="F"))), R.mat(x)][:max(nargout, 1)]
+
+    def fn_write_latex_parameter_table(self, args, nargout):
+        """``write_latex_parameter_table`` in a .mod file (a MATLAB call in Dynare's driver)."""
+        if args or nargout:
+            raise MatlabError("write_latex_parameter_table: invalid call")
+        self.pull()
+        self.st_write_latex_parameter_table({})
+        return []
+
+    def fn_write_latex_definitions(self, args, nargout):
+        """``write_latex_definitions`` in a .mod file (a MATLAB call in Dynare's driver)."""
+        if args or nargout:
+            raise MatlabError("write_latex_definitions: invalid call")
+        self.pull()
+        self.st_write_latex_definitions({})
+        return []
 
     def fn_collect_latex_files(self, args, nargout):
         """``collect_latex_files`` written as a function call in a .mod file."""

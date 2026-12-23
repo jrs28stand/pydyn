@@ -1,0 +1,6 @@
+{
+ "why": "P1, P3: filter_step_ahead=[3 1], classical and posterior smoother. optimization_info: the minimiser's run time and counters, which pydyn refuses to give",
+ "ignore": [
+  "oo_.posterior.optimization.optimization_info"
+ ]
+}

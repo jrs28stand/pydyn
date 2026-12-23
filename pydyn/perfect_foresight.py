@@ -225,6 +225,13 @@ def _resolve_options(model, pfwee, kw):
     # options_.<x> = ... written by MATLAB lines of the .mod file (as those before the solver statement left them) apply
     # to the options the solver statement and the caller did not give
     before = _opt.last_statement_index(model, names[1])
+    for key in _opt.PF_MATLAB_FLAGS:
+        if key not in given:
+            v = _opt.matlab_option(model, key, before)
+            if v is not None and np.size(v):
+                v = np.asarray(v).reshape(-1)[0]
+                o[key] = bool(v) if isinstance(_DEFAULTS[key], bool) else float(v)
+                given.add(key)
     for key in ("stack_solve_algo", "solve_algo", "dynatol.f", "dynatol.x", "simul.maxit", "simul.iter_tol", "simul.iter_maxit",
                 "simul.gmres_restart", "simul.block_diagonal_lu_maxlu", "simul.block_diagonal_lu_nperiods",
                 "simul.block_diagonal_lu_nlu", "simul.block_diagonal_lu_relu"):
@@ -446,8 +453,9 @@ def _replay(model, params=None, steady=None, extra_learnt_shocks=(), extra_learn
 
     ``upto`` (the results mode, ``pydyn.results``): only the statements up to that index are replayed, and
     ``live`` (a dict with ``ss``, ``xss``, ``ss0``, ``xss0``: the contents of oo_.steady_state,
-    oo_.exo_steady_state, oo_.initial_steady_state, oo_.initial_exo_steady_state when the command runs) replaces
-    the steady states the replay would compute: the steady-state commands of the file are not replayed."""
+    oo_.exo_steady_state, oo_.initial_steady_state, oo_.initial_exo_steady_state when the command runs, and of
+    M_.det_shocks, M_.learnt_shocks, M_.learnt_endval, M_.endo_histval, M_.exo_histval) replaces
+    the steady states, shocks and initial values the replay would compute: the steady-state commands of the file are not replayed."""
     if getattr(model, "n_exo_det", 0):
         raise NotImplementedError("perfect foresight with varexo_det variables is not supported; declare them "
                                   "with varexo (in a perfect foresight model they behave like any exogenous variable)")
@@ -503,9 +511,31 @@ def _replay(model, params=None, steady=None, extra_learnt_shocks=(), extra_learn
                 vec[i] = values[name]
             ws.dirty = True
 
+    # the parameters as they stood at each statement (the caller's own changes of model.params, or params=, hold throughout)
+    calib = getattr(model, "_calibration_at", {}) if params is None and live is None and model._loaded_params is not None else {}
+    if calib:
+        by_user = ~((model.params == model._loaded_params) | (np.isnan(model.params) & np.isnan(model._loaded_params)))
+        known = [calib[id(st)][0] for st in sts if id(st) in calib]
+        last_p = np.where(by_user, model.params, known[0]) if known else ws.params
+        ws.params = last_p.copy()
+
+    def calibrate(st):
+        nonlocal last_p
+        if id(st) not in calib:
+            return None
+        p, exo = calib[id(st)]
+        p = np.where(by_user, model.params, p)
+        moved = ~((p == last_p) | (np.isnan(p) & np.isnan(last_p)))
+        if moved.any():
+            ws.params = np.where(moved, p, ws.params)
+            last_p = p
+        return exo
+
     unknown = []
+    from_file = False                               # a histval_file block has run
     apply_events(-1)
     for i, st in enumerate(sts[:last + 1]):
+        moved_exo = calibrate(st) if calib else None
         kind = st.get("statementName")
         if unknown and kind in ("initval", "endval", "steady", "histval", "perfect_foresight_setup",
                                 "perfect_foresight_with_expectation_errors_setup", "shocks", "mshocks"):
@@ -514,9 +544,11 @@ def _replay(model, params=None, steady=None, extra_learnt_shocks=(), extra_learn
         if kind == "initval":
             set_values(st)
         elif kind == "endval" and "learnt_in" in st:
-            for d in st.get("vals", []):
+            known = stored_values.get(id(st), {}).get("learnt")          # evaluated where the block stands
+            for k, d in enumerate(st.get("vals", [])):
                 ws.learnt_endval.append(dict(learnt_in=_period(st["learnt_in"], "learnt_in"), exo=ix[d["name"]],
-                                             type=d.get("type", "level"), value=_number(model, d["value"])))
+                                             type=d.get("type", "level"),
+                                             value=known[k] if known is not None else _number(model, d["value"])))
         elif kind == "endval":
             if force and ws.dirty and ws.ss0 is None:
                 run_steady()
@@ -532,18 +564,23 @@ def _replay(model, params=None, steady=None, extra_learnt_shocks=(), extra_learn
                     ws.xss[ix[d["name"]]] = stored[d["name"]]
             ws.dirty = True
         elif kind == "steady" and not never:
+            for name, x in (moved_exo or {}).items():
+                ws.xss[ix[name]] = x
             run_steady(command=True)
         elif kind == "histval":
-            _histval(model, ws, st, stored_values.get(id(st), {}))
+            if live is None or "endo_histval" not in live:                    # else M_.endo_histval is read below
+                _histval(model, ws, st, stored_values.get(id(st), {}))
         elif kind in ("shocks", "mshocks") and "learnt_in" in st:
             lin = _period(st["learnt_in"], "learnt_in")
             if st.get("overwrite"):
                 ws.learnt_shocks = [d for d in ws.learnt_shocks if d["learnt_in"] != lin]
+            known = stored_values.get(id(st), {}).get("learnt")
+            known = iter(known) if known is not None else None
             for d in st.get("learnt_shocks", []):
                 for v in d["values"]:
                     ws.learnt_shocks.append(dict(learnt_in=lin, exo=ix[d["var"]], p1=_period(v["period1"], "period"),
                                                  p2=_period(v["period2"], "period"), type=v.get("type", "level"),
-                                                 value=_number(model, v["value"])))
+                                                 value=next(known) if known is not None else _number(model, v["value"])))
         elif kind in ("shocks", "mshocks") and not st.get("surprise"):
             if st.get("overwrite"):
                 ws.det_shocks = []
@@ -561,10 +598,13 @@ def _replay(model, params=None, steady=None, extra_learnt_shocks=(), extra_learn
         elif kind == "initval_file":
             ws.initval_series, ws.initval_periods = histvalf_initvalf(model, "INITVAL", st.get("options", {}), st.get("_series"))
         elif kind == "histval_file":
+            from_file = True
             _histvalf(model, ws, st.get("options", {}), st.get("_series"))
         elif kind == "perfect_foresight_controlled_paths":
             stored = stored_values.get(id(st), {})
             lin = _period(st.get("learnt_in", 1), "learnt_in")
+            if st.get("overwrite"):
+                ws.controlled = [c for c in ws.controlled if c["learnt_in"] != lin]
             for i, path in enumerate(st.get("paths", [])):
                 if path["exogenize"] not in ie or path["endogenize"] not in ix:
                     raise ValueError(f"perfect_foresight_controlled_paths: {path['exogenize']} must be endogenous and "
@@ -578,6 +618,8 @@ def _replay(model, params=None, steady=None, extra_learnt_shocks=(), extra_learn
                                               dated=(p1, p2) if dated else None))
         elif kind == "shock_paths" and live is not None and not st.get("controlled_paths"):
             pass              # pydyn.dynare() runs the block itself (results_sp.py: the functions the preprocessor writes)
+        elif kind == "smoother2histval" and live is not None:
+            pass              # it has written M_.endo_histval
         elif kind in ("shock_paths", "smoother2histval"):
             raise NotImplementedError(f"{kind} is not implemented in pydyn.perfect_foresight")
         elif _is_setup(st):
@@ -588,6 +630,15 @@ def _replay(model, params=None, steady=None, extra_learnt_shocks=(), extra_learn
                 ws.initval_series, ws.initval_periods = histvalf_initvalf(model, "INITVAL", {"datafile": datafile})
         if i < last:
             apply_events(i)
+    if calib:                                       # up to the command that solves the model
+        for st in sts[last + 1:]:
+            if not st.get("statementName", "").startswith("perfect_foresight"):
+                continue
+            calibrate(st)
+            break
+        else:
+            if not idx:
+                ws.params = np.where(by_user | (model._loaded_params != last_p), model.params, ws.params)
     if force and ws.dirty:
         run_steady()
     if live is not None:
@@ -595,6 +646,14 @@ def _replay(model, params=None, steady=None, extra_learnt_shocks=(), extra_learn
         ws.ss0 = None if live.get("ss0") is None else np.array(live["ss0"], float)
         ws.xss0 = None if live.get("xss0") is None else np.array(live["xss0"], float)
         ws.dirty = False
+        for k in ("det_shocks", "learnt_shocks", "learnt_endval"):              # what M_ holds now
+            if k in live:
+                setattr(ws, k, list(live[k]))
+        if live.get("endo_histval") is not None:
+            ws.endo_histval = live["endo_histval"]
+            ws.exo_histval = live["exo_histval"] if live.get("exo_histval") is not None else ws.xss.copy()
+        elif "endo_histval" in live and not from_file:
+            ws.endo_histval = ws.exo_histval = None
     for d in extra_learnt_shocks:
         d = dict(d)
         p = d.pop("periods", None)
@@ -640,7 +699,12 @@ def _histval(model, ws, st, stored=None):
             continue
         mo = _SIMPLE_AUX.fullmatch(str(defs.get(name, "")))
         if a.get("type") not in (0, 1, 2, 3) or mo is None or mo.group(1) not in series:
-            raise NotImplementedError(f"histval with the auxiliary variable {name} = {defs.get(name)} is not supported")
+            from .backward import histval_matrices          # log(), diff(), expectation ...: from the equations of the model
+            values = {(d["name"], int(d["lag"])): (stored or {}).get((d["name"], int(d["lag"])), None) for d in st.get("vals", [])}
+            values = {k: series[k[0]][L - 1 + k[1]] if v is None else v for k, v in values.items() if k[0] in series}
+            h, x = histval_matrices(model, values, model.params, np.zeros(model.n_endo))
+            ws.endo_histval, ws.exo_histval = h[:, -1], x[:, -1]
+            return
         src, shift = series[mo.group(1)], int(mo.group(2) or 0)
         out = np.full(L, np.nan)
         for t in range(L):
@@ -686,7 +750,7 @@ def _read_datafile(model, name):
                 raise ValueError(f"datafile {path.name}: DATA__ has {arr.shape[1]} columns for {len(names)} names")
             return {n: arr[:, i].copy() for i, n in enumerate(names)}
         for k, v in data.items():
-            if k.startswith("__") or not isinstance(v, np.ndarray) or v.dtype.kind not in "fiub":
+            if k.startswith("__") or k.endswith("__") or not isinstance(v, np.ndarray) or v.dtype.kind not in "fiub":
                 continue
             if v.ndim == 2 and min(v.shape) == 1:
                 out[k] = np.asarray(v, float).ravel()
@@ -725,8 +789,12 @@ def _aux_series(model, series, nobs):
             continue
         mo = _SIMPLE_AUX.fullmatch(str(defs.get(name, "")))
         if a.get("type") not in (0, 1, 2, 3) or mo is None or mo.group(1) not in series:
-            raise NotImplementedError(f"initval_file/histval_file with the auxiliary variable {name} = {defs.get(name)} "
-                                      "is not supported")
+            from .backward import aux_series                # log(), diff(), expectation ...: from the equations of the model
+            Y = np.array([series.get(v, np.full(nobs, np.nan)) for v in model.endo_names])
+            X = np.array([series[v] for v in model.exo_names]).reshape(model.n_exo, nobs).T
+            Y = aux_series(model, Y, X, model.params, np.zeros(model.n_endo))
+            series.update(zip(model.endo_names, Y))
+            return series
         src, shift = series[mo.group(1)], int(mo.group(2) or 0)
         out = np.full(nobs, np.nan)
         for t in range(nobs):
@@ -1078,7 +1146,7 @@ class _Stacked:
         return sparse.csc_matrix((v[keep], (gr, gc)), shape=(T * n, T * n))
 
 
-def _solve_peeled(A, b):
+def _solve_peeled(A, b, check=True):
     """``A \\ b`` for a sparse square ``A`` after the elimination of the row singletons (an equation with one unknown left
     determines it; this cascades along an exogenous process or any recursive chain), then SuperLU on what remains.
     UMFPACK, behind Octave's ``\\``, removes singletons before it orders the matrix, so that a part of the problem that is
@@ -1093,7 +1161,7 @@ def _solve_peeled(A, b):
     Ar.sort_indices()
     cnt = np.diff(Ar.indptr)
     if b.ndim != 1 or n < 2 or not (cnt == 1).any():
-        return splu(A.tocsc(), permc_spec=LU_ORDERING).solve(b)
+        return _checked_splu(A.tocsc(), check).solve(b)
     ip, ind, dat = Ar.indptr.tolist(), Ar.indices.tolist(), Ar.data.tolist()
     Ac = Ar.tocsc()
     cptr, crow = Ac.indptr.tolist(), Ac.indices.tolist()
@@ -1128,33 +1196,70 @@ def _solve_peeled(A, b):
                 if left[r] == 1:
                     todo.append(r)
     if peeled == 0:
-        return splu(A.tocsc(), permc_spec=LU_ORDERING).solve(b)
+        return _checked_splu(A.tocsc(), check).solve(b)
     xs = np.array(x)
     rem_r = np.flatnonzero(np.frombuffer(bytes(rdone), np.uint8) == 0)
     rem_c = np.flatnonzero(np.frombuffer(bytes(cdone), np.uint8) == 0)
     if rem_r.size != rem_c.size:
-        return splu(A.tocsc(), permc_spec=LU_ORDERING).solve(b)
+        return _checked_splu(A.tocsc(), check).solve(b)
     if rem_r.size:
         done_c = np.flatnonzero(np.frombuffer(bytes(cdone), np.uint8) == 1)
         rhs = b[rem_r] - Ar[rem_r][:, done_c] @ xs[done_c]
-        xs[rem_c] = splu(Ar[rem_r][:, rem_c].tocsc(), permc_spec=LU_ORDERING).solve(rhs)
+        xs[rem_c] = _checked_splu(Ar[rem_r][:, rem_c].tocsc(), check).solve(rhs)
     return xs
 
 
-def _lu_solve(A, b):
-    """A \\ b with a sparse LU factorisation (singletons first, as UMFPACK does: see _solve_peeled); non-finite values
-    (singular matrix) are returned as such. A matrix or right-hand side that is not finite is not handed to SuperLU (it corrupts
-    the heap on NaN input)."""
+_SQRT_EPS = float(np.sqrt(np.finfo(float).eps))
+
+
+def _checked_splu(A, check=True):
+    """SuperLU's factors, or RuntimeError where the matrix is singular to machine precision by UMFPACK's measure (the ratio of the
+    smallest to the largest pivot), as it is where SuperLU meets a zero pivot (the only test without ``check``)."""
+    lu = splu(A, permc_spec=LU_ORDERING)
+    if not check:
+        return lu
+    d = np.abs(lu.U.diagonal())
+    if not d.min() / d.max() + 1.0 != 1.0:
+        raise RuntimeError("matrix singular to machine precision")
+    return lu
+
+
+def _lu_solve(A, b, check=True):
+    """A \\ b with a sparse LU factorisation (singletons first, as UMFPACK does: see _solve_peeled).  Where the matrix is singular
+    Octave warns and goes on with a least-squares solution: so does _singular_solve. A matrix or right-hand side that is not finite
+    is not handed to SuperLU (it corrupts the heap on NaN input)."""
     if not (np.all(np.isfinite(A.data)) and np.all(np.isfinite(b))):
-        return np.full(b.shape, np.nan)
+        from . import reflapack
+        x = None
+        if reflapack.available():                              # the entries that Octave's solver leaves finite are used by lin_solve.m
+            with warnings.catch_warnings(), np.errstate(all="ignore"):
+                warnings.simplefilter("ignore")
+                x = reflapack.sparse_mldivide(A, np.asarray(b, float))
+        return np.full(b.shape, np.nan) if x is None else x
     try:
         with np.errstate(all="ignore"):
-            return _solve_peeled(A, b)
+            x = _solve_peeled(A, b, check)
+        if np.all(np.isfinite(x)):
+            return x
     except (RuntimeError, ValueError):
-        return np.full(b.shape, np.nan)
+        pass
+    return _singular_solve(A, b)
 
 
-def _newton_solve(A, b):
+def _singular_solve(A, b):
+    """Octave's ``A \\ b`` of a singular sparse matrix (dmsolve, with the libraries Octave uses), else pydyn's least-squares
+    substitute (_backslash)."""
+    from . import reflapack
+    if reflapack.available():
+        with warnings.catch_warnings(), np.errstate(all="ignore"):
+            warnings.simplefilter("ignore")
+            x = reflapack.sparse_mldivide(A, np.asarray(b, float))
+        if x is not None:
+            return x
+    return _backslash(A, b)
+
+
+def _newton_solve(A, b, check=True):
     """``A \\ b`` of a Newton step of the stacked problem: in Octave mode Octave's own sparse solver (UMFPACK as Octave calls it, the band
     routines, see pydyn.reflapack.sparse_mldivide), which is bit for bit the ``A \\ b`` of ``sim1.m`` and of ``solve1.m`` (the stacked
     problem solved by stack_solve_algo=7 with solve_algo=1 is then the same iteration as stack_solve_algo=0); otherwise _lu_solve."""
@@ -1162,7 +1267,7 @@ def _newton_solve(A, b):
     if reflapack.exact():
         from .block_decomposed import _spsolve
         return _spsolve(A, b)
-    return _lu_solve(A, b)
+    return _lu_solve(A, b, check)
 
 
 def _backslash(A, b):
@@ -1176,7 +1281,7 @@ def _backslash(A, b):
         return np.full(np.shape(b), np.nan)
     try:
         with np.errstate(all="ignore"):
-            x = splu(A.tocsc(), permc_spec=LU_ORDERING).solve(b)
+            x = _checked_splu(A.tocsc()).solve(b)
         if np.all(np.isfinite(x)):
             return x
     except (RuntimeError, ValueError):
@@ -1212,18 +1317,21 @@ def _backslash(A, b):
 def _octave_backslash(A, b):
     """``A \\ b`` of the sparse Jacobian as ``sim1.m`` computes it.  Octave mode: Octave's own solver (``reflapack.sparse_mldivide``,
     UMFPACK as Octave calls it, the singular case included: the dmsolve result and the "matrix singular to machine precision" warning),
-    non-finite entries kept.  Otherwise the fast substitutes (``_lu_solve``, then ``_backslash``)."""
+    non-finite entries kept.  Otherwise ``_lu_solve``."""
     from . import reflapack
     A = sparse.csc_matrix(A)
     if reflapack.exact():
         x = reflapack.sparse_mldivide(A, np.asarray(b, float))
         if x is not None:
             return x
-    return _backslash(A, b)
+        return _backslash(A, b)
+    return _lu_solve(A, np.asarray(b, float))
 
 
 def _pinv(M):
     from . import reflapack
+    if not np.isfinite(M).all():                  # Octave's singular values are then NaN: no error, a matrix of NaN
+        return np.full(M.shape[::-1], np.nan)
     if reflapack.available():
         return reflapack.pinv(M)
     return np.linalg.pinv(M)
@@ -1394,6 +1502,9 @@ def _sim1(model, problem, endo, exo, periods, o, log, cp=None):
     T, tolf, maxit = periods, o["dynatol.f"], o["simul.maxit"]
     it, converged, err = 1, False, np.nan
     first_iter_lu = None
+    # lin_solve.m returns 0 once norm(b) < sqrt(eps): with dynatol.f below that Newton's method stops moving before it has converged.
+    # Reproduced with replicate_dynare_bugs only
+    exact_stop = bool(getattr(model, "_replicate_dynare_bugs", False)) and tolf < _SQRT_EPS
     while not converged and it <= maxit:
         res, A = problem(Y, y0, yT, X[:T])
         if cp is not None:
@@ -1421,7 +1532,12 @@ def _sim1(model, problem, endo, exo, periods, o, log, cp=None):
                 mdy, first_iter_lu = _iter.lin_solve(A, res, o, first_iter_lu, periods=periods, model=model)
                 dy = -np.asarray(mdy).reshape(T, n)
             else:
-                dy = -_newton_solve(A, res).reshape(T, n)
+                if exact_stop and np.linalg.norm(res) < _SQRT_EPS:
+                    dy = np.zeros((T, n))                               # lin_solve.m: "then x = 0 is a solution"
+                else:
+                    dy = -_newton_solve(A, res, check=it == 1).reshape(T, n)     # the pivots are compared once per simulation
+                if not o["simul.allow_nonfinite_values"]:
+                    dy[~np.isfinite(dy)] = 0.0                          # lin_solve.m
             Y = Y + dy
             if cp is not None:
                 for p in range(T):
@@ -1471,6 +1587,8 @@ def _sim1_linear(model, problem, endo, exo, periods, ss, xss, params, o, nocheck
         step = -np.asarray(_iter.lin_solve(A, res, o, None, periods=periods, model=model)[0]).reshape(periods, n)
     else:
         step = -_newton_solve(A, res).reshape(periods, n)
+        if not o["simul.allow_nonfinite_values"]:
+            step[~np.isfinite(step)] = 0.0                              # lin_solve.m
     Y = Y + step
     if cp is not None:
         for p in range(periods):
@@ -1482,7 +1600,7 @@ def _sim1_linear(model, problem, endo, exo, periods, ss, xss, params, o, nocheck
     success = bool(np.all(np.isfinite(Y)) and np.isfinite(err))
     out = endo.copy()
     out[lag:lag + periods] = Y + ss
-    return out, success, err, 1, dx + xss
+    return out, success, err, None, dx + xss             # iter = [] (not an iterative solver)
 
 
 def _solve_period(model, guess, fixed_lag, fixed_lead, x, params, ss, o):
@@ -2090,6 +2208,8 @@ class _Sim:
             raise ValueError("Internal error: can't perform stacked perfect foresight simulation with time-recursive block "
                              "decomposition")
         bc.refuse_unsupported(o_algo, block=block)
+        if o_algo == 7:
+            raise PerfectForesightError("bytecode: Bytecode: Can't use option stack_solve_algo=7")
         if o_algo in (1, 6) and block:
             self.solver = "block decomposed (stack_solve_algo=%d) with the bytecode evaluations" % o_algo
             return self._block_decomposed(endo, exo, ss, periods, o_algo, bytecode=True)
@@ -2223,6 +2343,11 @@ class _Sim:
         perfect_foresight_with_expectation_errors_solver with marginal linearization."""
         m, o, lag, lead = self.model, self.o, self.lag, self.lead
         _check_homotopy_options(o)
+        for c in self.cp or ():
+            for j in c["endogenize_id"]:
+                if m.exo_names[j] in o["simul.homotopy_exclude_varexo"]:
+                    raise PerfectForesightError(f"Exogenous {m.exo_names[j]} cannot be in the homotopy_exclude_varexo option and a "
+                                                "perfect_foresight_controlled_paths or shock_paths+exogenize block at the same time")
         rows = lag + periods + lead
         if self.endo.shape != (rows, m.n_endo) or self.exo.shape != (rows, m.n_exo):
             raise ValueError(f"endo and exo must have {rows} rows (maximum_lag + periods + maximum_lead)")
@@ -2232,6 +2357,8 @@ class _Sim:
         if o["simul.endval_steady"]:
             if lead == 0:
                 raise ValueError("option endval_steady cannot be used on a purely backward or static model")
+            recompute = True
+        elif o.get("_shock_paths"):                 # perfect_foresight_solver.m: ~isempty(M_.shock_paths)
             recompute = True
         elif self.ss0 is not None:
             recompute = True

@@ -1,0 +1,15 @@
+var c k; varexo x z; parameters alph delt bet aa;
+alph=.5; delt=.02; bet=.05; aa=.5;
+model;
+c+k=z+aa*x*k(-1)^alph+(1-delt)*k(-1);
+1/c=(1/(1+bet))*(aa*alph*x(+1)*k^(alph-1)+1-delt)/c(+1);
+end;
+initval; x=1; z=0; k=12; c=1.5; end;
+steady;
+shock_paths; exogenize c; periods 1; values 1.6; endogenize x; end;
+perfect_foresight_setup(periods=20);
+perfect_foresight_solver;
+oo_.a=oo_.endo_simul;
+shock_paths(overwrite); var z; periods 2; values 0.1; exogenize c; periods 1; values 1.55; endogenize x; end;
+perfect_foresight_setup(periods=20);
+perfect_foresight_solver;

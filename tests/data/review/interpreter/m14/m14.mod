@@ -1,0 +1,21 @@
+var x; varexo e; parameters rho; rho=0.5;
+model(linear); x=rho*x(-1)+e; end;
+shocks; var e; stderr 1; end;
+stoch_simul(order=1, irf=0, noprint, nograph);
+try; s=int2str([1 2]); oo_.a=1; catch; oo_.a=2; end
+oo_.b = double(isvector(zeros(1,0)));
+zz={1,2,3}; zz([1 2])={5}; oo_.c=[zz{:}];
+c=fliplr({1,2,3}); oo_.d=[c{:}];
+c=flipud({1;2}); oo_.e=[c{:}];
+c=sort({'b','a'}); oo_.f=double([c{:}]);
+c=strtrim({' a ','b '}); oo_.g=double([c{:}]);
+c=deblank({' a ','b '}); oo_.h=double([c{:}]);
+oo_.i=size(zeros([]));
+oo_.j=eps([1 100 1e6]);
+oo_.k=double(num2str([1.5 2;3 4]));
+oo_.l=accumarray([1;2;1],[10;20;30]);
+oo_.m=circshift([1 2 3 4],1);
+oo_.n=interp1([1 2 4],[10 20 40],[1.5 3]);
+oo_.o=quantile([5 3 1 4 2 9],[0.1 0.5 0.9]);
+oo_.p=roots([1 -3 2]);
+oo_.q=polyfit([0 1 2 3],[1 3 7 13],2);

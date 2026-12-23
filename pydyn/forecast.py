@@ -313,7 +313,11 @@ def _forecast_core(model, dr, G, H, y0, horizon, ivar, Sigma_e, Hme, varobs, con
     else:
         horizon_sim = horizon
         yf_full = np.vstack([y0, _simulate(dr, np.zeros((horizon, nx)), order=order, pruning=pruning, y0=y0)])
-    yf = yf_full[:, ivar].T                                           # (n_var, 1 + horizon_sim)
+    rows = ivar
+    if use_xd and order == 2 and not np.array_equal(ivar, np.arange(len(ivar))) and dynare_bug(
+            "forecast-exo-det-order2-rows", getattr(model, "_replicate_dynare_bugs", False), model):
+        rows = np.arange(len(ivar))                  # simult_varexo_det.m returns the path of all the variables at order 2
+    yf = yf_full[:, rows].T                                           # (n_var, 1 + horizon_sim)
 
     if order == 1:
         V = np.zeros((n, n))
@@ -447,7 +451,7 @@ def forecast(model, var_list=None, *, periods=None, conf_sig=None, order=None, p
         from . import varexo_det as xd
         X, length = exo_det_paths(model, exo_det_periods if exo_det_periods is not None else periods_opt, horizon)
         ex_det = X
-        exo_dr = xd.decision_rules(model, dr)
+        exo_dr = dr if "ghud" in dr else xd.decision_rules(model, dr)
         order_used = iorder
     else:
         order_used = order
@@ -555,7 +559,7 @@ def forecast_at(model, estimation=None, theta=None, *, parameter_set=None, mode=
     Hme = res.me_cov
     Hme = None if (Hme is None or not np.any(Hme != 0)) else np.asarray(Hme, float)
     Sigma = np.asarray(res.Sigma_e, float)
-    gend, first_obs = res.nobs, int(res.first_obs)
+    gend, first_obs = res.nobs, int(res.options_first_obs)
     prefilter = int(res.options.get("prefilter", 0)) == 1
     obs_in_list = [(int(np.nonzero(ivar == mf[k])[0][0]), k) for k in range(len(varobs)) if mf[k] in ivar]
     ex_det = exo_dr = None
@@ -712,7 +716,7 @@ def posterior_forecast(estimation, params=None, mc=None, *, horizon=None, var_li
         Sigma = np.asarray(res.Sigma_e, float)
         Hme = np.asarray(res.me_cov, float) if res.me_cov is not None else np.zeros((len(obs_names),) * 2)
         dev0 = np.asarray(res.smoothed[-1], float)                      # alphahat(:, end): deviation of the last period
-        gend, first_obs = res.nobs, int(res.first_obs)
+        gend, first_obs = res.nobs, int(res.options_first_obs)
         tc = np.asarray(res.TrendCoeffs, float)[mf]
         prefilter = int(res.options.get("prefilter", 0)) == 1
         rep_me = bool(smoother_options.get("replicate_dynare_bugs", getattr(model, "_replicate_dynare_bugs", False)))
@@ -744,7 +748,7 @@ def posterior_forecast(estimation, params=None, mc=None, *, horizon=None, var_li
             draw = _randn(rng, (iz.size, horizon))
             # prior_posterior_statistics_core.m (lines 475-477): chol_H = chol(H) is the UPPER factor and the draw is chol_H*randn, whose
             # covariance is chol_H*chol_H', not H, when the measurement errors are correlated (the structural shocks use chol_S')
-            if not np.allclose(chol_H, np.diag(np.diag(chol_H))) and dynare_bug("posterior-measurement-error-cholesky", rep_me, model):
+            if np.any(chol_H - np.diag(np.diag(chol_H))) and dynare_bug("posterior-measurement-error-cholesky", rep_me, model):
                 me_shocks[iz] = chol_H @ draw
             else:
                 me_shocks[iz] = chol_H.T @ draw
@@ -883,7 +887,7 @@ def conditional_forecast(model, paths=None, controlled_varexo=None, *, parameter
     ``paths``: ``{variable: values}`` with NaN for unconstrained periods (the ``conditional_forecast_paths`` block
     when omitted; Dynare orders its variables by declaration, the i-th variable is controlled by the i-th shock of
     ``controlled_varexo``). ``parameter_set``: ``"calibration"`` (after ``stoch_simul``: starts from the steady
-    state or ``histval``, or from ``y0``), or an estimated vector as for :func:`pydyn.smoother.smooth`
+    state or ``histval``, or from ``y0``: a vector or ``"steady"``), or an estimated vector as for :func:`pydyn.smoother.smooth`
     (``"posterior_mode"``, ``"mle_mode"``, ``"posterior_mean"``, ``"posterior_median"``, ``"prior_mode"``,
     ``"prior_mean"`` with ``estimation=``, or ``theta=``): the forecast starts from the smoothed state of the last
     period of the data, and the observation trends are added back. Defaults from the ``conditional_forecast``
@@ -932,7 +936,9 @@ def conditional_forecast(model, paths=None, controlled_varexo=None, *, parameter
     n = len(endo)
     if estimated:
         if smoothed is None:
-            if int(_scalar(_last_option(model, "prefilter", ("estimation",), 0)) or 0) == 1 or \
+            live = getattr(model, "_smoother_live", None)        # pydyn.dynare(): options_.prefilter as it stands
+            if int(_scalar((live or {}).get("prefilter", 0) if live is not None
+                           else _last_option(model, "prefilter", ("estimation",), 0)) or 0) == 1 or \
                     int(smoother_options.get("prefilter", 0) or 0) == 1:
                 raise ValueError("conditional_forecast: Conditional forecasting does not support the prefiltering option")
             extra = {} if theta is not None else {"parameter_set": parameter_set}
@@ -945,7 +951,7 @@ def conditional_forecast(model, paths=None, controlled_varexo=None, *, parameter
         ys = np.asarray(res.SteadyState, float)
         G, Hr = np.asarray(res.G, float), np.asarray(res.H, float)
         Sigma = np.asarray(res.Sigma_e, float)
-        gend, first_obs = res.nobs, int(res.first_obs)
+        gend, first_obs = res.nobs, int(res.options_first_obs)
         mf = np.asarray(res.obs_index, int)
         if res.options.get("noconstant", False):
             const = np.zeros((n, periods + 1))
@@ -969,7 +975,9 @@ def conditional_forecast(model, paths=None, controlled_varexo=None, *, parameter
         G, Hr = np.asarray(sol.G, float), np.asarray(sol.H, float)
         Sigma = np.array(model.Sigma_e, float)
         ov = np.asarray(sol.order_var, int)
-        if y0 is None and not _opt.stoch_options(model).get("loglinear", False):
+        if isinstance(y0, str):                              # "steady": M_.endo_histval is empty
+            start = ys
+        elif y0 is None and not _opt.stoch_options(model).get("loglinear", False):
             start = _initial_state_simul(model, sol.as_dr(), ys)
         elif y0 is None and not any(st_.get("statementName") == "histval" for st_ in getattr(model, "statements", [])):
             start = ys
@@ -993,7 +1001,7 @@ def conditional_forecast(model, paths=None, controlled_varexo=None, *, parameter
     state0 = init[ov]
     trend = trend_full[ov]
     nexo = len(exo)
-    if np.allclose(Sigma, np.diag(np.diag(Sigma))):
+    if not np.any(Sigma - np.diag(np.diag(Sigma))):                 # isdiag(M_.Sigma_e)
         sQ = np.diag(np.sqrt(np.diag(Sigma)))
     else:
         from .options import warn_once

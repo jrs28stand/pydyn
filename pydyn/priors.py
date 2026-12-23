@@ -24,6 +24,7 @@ import numpy as np
 from scipy import optimize
 
 from ._lazy import stats
+from .dynare_bugs import dynare_bug
 from scipy.special import betaln, gammaln
 
 from . import reflapack as _rl
@@ -70,7 +71,7 @@ def _ig1fun(nu, mu2, sigma2):
     return np.log(2 * mu2) - np.log((sigma2 + mu2) * (nu - 2)) + 2 * (gammaln(nu / 2) - gammaln((nu - 1) / 2))
 
 
-def inverse_gamma_specification(mu, sigma2, lb=0.0, type=1):
+def inverse_gamma_specification(mu, sigma2, lb=0.0, type=1, replicate_dynare_bugs=False):
     """(s, nu) of an inverse gamma distribution of type 1 or 2, shifted by lb."""
     if sigma2 <= 0:
         raise PriorError("inverse gamma prior: the variance must be positive")
@@ -80,8 +81,9 @@ def inverse_gamma_specification(mu, sigma2, lb=0.0, type=1):
     mu2 = (mu - lb) * (mu - lb)
     if type == 2:
         nu = 2 * (2 + mu2 / sigma2)
-        s = 2 * mu * (1 + mu2 / sigma2)          # sic: Dynare uses mu here, not mu-lb
-        return s, nu
+        if lb != 0 and dynare_bug("inv-gamma2-shifted", replicate_dynare_bugs):
+            return 2 * mu * (1 + mu2 / sigma2), nu
+        return 2 * (mu - lb) * (1 + mu2 / sigma2), nu       # the mean of the distribution before the shift is mu - lb = s/(nu-2)
     if type != 1:
         raise PriorError("inverse gamma prior: type must be 1 or 2")
     if not np.isfinite(sigma2):
@@ -311,7 +313,8 @@ class Prior:
     ======== ===================== =====================
     """
 
-    def __init__(self, shape, p1, p2, p3=None, p4=None, names=None):
+    def __init__(self, shape, p1, p2, p3=None, p4=None, names=None, replicate_dynare_bugs=False):
+        self.replicate_dynare_bugs = bool(replicate_dynare_bugs)
         n = len(shape)
         self.shape = np.array([SHAPE_CODES[s] if isinstance(s, str) else int(s) for s in shape], dtype=int)
         self.p1 = np.array(p1, float)
@@ -348,7 +351,8 @@ class Prior:
         elif sh in (4, 6):
             p3 = 0.0 if np.isnan(p3) else p3
             p4 = np.inf if np.isnan(p4) else p4
-            self.p6[i], self.p7[i] = inverse_gamma_specification(p1, p2 ** 2, p3, 1 if sh == 4 else 2)
+            self.p6[i], self.p7[i] = inverse_gamma_specification(p1, p2 ** 2, p3, 1 if sh == 4 else 2,
+                                                                       self.replicate_dynare_bugs)
         elif sh == 5:
             self.p1[i], self.p2[i], self.p6[i], self.p7[i] = uniform_specification(p1, p2, p3, p4)
             p3, p4 = self.p6[i], self.p7[i]

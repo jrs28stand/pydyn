@@ -53,12 +53,13 @@ def test_resol_loglinear_returns_the_steady_state_at_the_new_parameters(tmp_path
 
 
 MOD_FC = """
-var y;
+var y junk;
 varexo e;
 parameters rho;
 rho = 0.9;
 model;
 y = rho*y(-1) + e + 0.5*y(-1)^2;
+junk = 0.9*junk(+1);
 end;
 initval;
 y = 0;
@@ -85,7 +86,7 @@ def test_forecast_at_order_2_runs_and_replays_the_stream(tmp_path):
         (d / "fc.mod").write_text(MOD_FC)
         os.chdir(d)
         try:
-            # a purely backward model: Dynare's default second-order solver refuses it, the k-order library solves it
+            # junk: Dynare's solvers refuse a purely backward model at order 2
             pydyn.dynare(str(d / "fc.mod"), order2_solver="korder")
         finally:
             os.chdir(cwd)

@@ -114,7 +114,10 @@ def to_mat(x, path, refused, depth=0):
                 out[str(k)] = c
         return out
     if hasattr(x, "as_mat_array"):                      # pydyn.matlab.StructGrid: a struct array
-        return x.as_mat_array(lambda v: to_mat(v, path, refused, depth + 1))
+        def conv(v):                                    # [] for what a .mat file cannot hold (a dates object), as tools/accept_save.m
+            c = to_mat(v, path, refused, depth + 1)
+            return np.zeros((0, 0)) if c is None else c
+        return x.as_mat_array(conv)
     if hasattr(x, "items") and hasattr(x, "shape") and not isinstance(x, np.ndarray):          # pydyn.matlab.Cell (column-major)
         n = len(x.items)
         arr = np.empty(n, dtype=object)

@@ -148,7 +148,7 @@ def test_ramsey_steady_state_errors(tmp_path):
         m = pydyn.Model(pydyn.run_preprocessor(tmp_path / "pol_nk_ramsey_sf.mod"))
     with pytest.raises(op.OptimalPolicyError) as e:
         pydyn.steady_state(m)
-    assert e.value.info == 85
+    assert e.value.code == 85 and e.value.info[0] == 85 and e.value.info[1] > 0          # info = [85, sum of squared residuals]
 
 
 def test_ramsey_perfect_foresight_welfare(tmp_path):

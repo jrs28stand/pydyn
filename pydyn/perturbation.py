@@ -29,6 +29,13 @@ class BlanchardKahnError(Exception):
     partial = None
 
 
+def _nonfinite_jacobian(J):
+    """stochastic_solvers.m: ``info`` 10 if the Jacobian contains Inf, else 8 (NaN)."""
+    err = BlanchardKahnError("the Jacobian of the dynamic model contains NaN or Inf")
+    err.info = (10 if np.isinf(J).any() else 8, float("nan"))
+    return err
+
+
 class LoglinearError(ValueError):
     pass
 
@@ -232,7 +239,7 @@ def _solve_reduced(fm, f0, fp, fu, lag, lead, qz_criterium=QZ_CRITERIUM, qz_zero
     aa[:, nspred + n:nspred + n + nsfwrd] = fp[:, jv]
     aa[:, nspred + n + nsfwrd:] = fu
     if not np.isfinite(aa).all():
-        raise BlanchardKahnError("the Jacobian of the dynamic model contains NaN or Inf")
+        raise _nonfinite_jacobian(aa)
     if ns:
         qr_, tau, _, _ = lapack.dgeqrf(aa[:, nspred:nspred + ns])
         aa, _, info = lapack.dormqr("L", "T", qr_, tau, aa, max(64 * aa.shape[1], 1), overwrite_c=1)
@@ -279,8 +286,11 @@ def _solve_reduced(fm, f0, fp, fu, lag, lead, qz_criterium=QZ_CRITERIUM, qz_zero
             eig = alpha / beta
         zt = QZ_ZERO_THRESHOLD if qz_zero_threshold is None else float(qz_zero_threshold)   # options_.qz_zero_threshold
         if ((np.abs(alpha) <= zt) & (np.abs(beta) <= zt)).any():
-            raise BlanchardKahnError("one of the generalised eigenvalues is close to 0/0 "
+            err = BlanchardKahnError("one of the generalised eigenvalues is close to 0/0 "
                                      "(the model has a singularity: Dynare's error 7)")
+            err.info = (7, float("nan"))
+            err.partial = {"eigval": eig}
+            raise err
     else:
         S = T = w = np.zeros((0, 0))
         eig, sdim = np.zeros(0), 0
@@ -427,7 +437,7 @@ def solve_first_order_octave(fm, f0, fp, fu, lead_lag_incidence, qz_criterium=QZ
     c1, c2, c3 = S["jcols"]
     jac = np.hstack([fm[:, c1], f0[:, c2], fp[:, c3], fu])
     if not np.isfinite(jac).all():
-        raise BlanchardKahnError("the Jacobian of the dynamic model contains NaN or Inf")
+        raise _nonfinite_jacobian(jac)
     if ns > 0:
         Q = rl.qr_q(jac[:, index_s])
         aa = rl.mtimes(Q, jac, ta=True)
@@ -455,7 +465,7 @@ def solve_first_order_octave(fm, f0, fp, fu, lead_lag_incidence, qz_criterium=QZ
                 err.partial = {"eigval": eig}               # [ss,tt,w,sdim,dr.eigval,info1] = mjdgges(...) assigns it before the return
                 raise err
             err = BlanchardKahnError(f"generalised Schur decomposition failed (LAPACK dgges info={info1})")
-            err.info = (2, info1)
+            err.info = (2, info1, nd)
             err.partial = {}
             raise err
     else:
@@ -627,6 +637,8 @@ def first_order(model, ys=None, params=None, qz_criterium=None, loglinear=None, 
     from . import optimal_policy as _op
     if _op.is_discretionary(model):
         aim = False
+    if not model.info["maximum_endo_lead"]:          # stochastic_solvers.m: purely backward models never reach AIM or a reduction
+        aim, reduction = False, None
     if reduction is None and _op.is_discretionary(model):
         # compute_decision_rules.m: options_.discretionary_policy replaces the solver by discretionary_policy_1
         # (the model has fewer equations than variables: the instruments are the unmatched ones)
@@ -651,8 +663,11 @@ def first_order(model, ys=None, params=None, qz_criterium=None, loglinear=None, 
         mask = log_mask(model)
         if np.any(~(np.asarray(ys, float)[mask] > 0)):
             bad = [model.endo_names[i] for i in np.nonzero(mask & ~(np.asarray(ys, float) > 0))[0]]
-            raise LoglinearError("The loglinearization of the model cannot be performed, because the steady "
+            err = LoglinearError("The loglinearization of the model cannot be performed, because the steady "
                                  f"state is not strictly positive: {', '.join(bad)}")
+            y_ = np.asarray(ys, float)
+            err.info = (26, float(np.sum(y_[y_ < 1e-16] ** 2)))        # resol.m
+            raise err
     n = model.n_endo
     from . import bytecode as _bc
     if _bc.uses_bytecode(model):         # stochastic_solvers.m, order 1, options_.bytecode: the bytecode MEX file's Jacobian
@@ -669,7 +684,14 @@ def first_order(model, ys=None, params=None, qz_criterium=None, loglinear=None, 
             G, H, eig = solve_linear_re(fm, f0, fp, fu, qz_criterium=_opt.qz_criterium(model, qz_criterium),
                                         qz_zero_threshold=_opt.qz_zero_threshold(model),
                                         lead_lag_incidence=model.lead_lag_incidence, reduction=reduction, extras=extras)
+    except np.linalg.LinAlgError:
+        if reduction is None:
+            raise
+        raise SolverOptionError(f"the {reduction['kind']} reduction returned a solution at which the remaining equations are singular "
+                                "(Dynare goes on with meaningless decision rules here): use the default solver (dr=default)") from None
     except BlanchardKahnError as exc:
+        if (getattr(exc, "info", None) or (0,))[0] == 8:              # info(2:end) = find(isnan(M_.params))
+            exc.info = (8, *((np.flatnonzero(np.isnan(np.asarray(params, float))) + 1).tolist() or [float("nan")]))
         if exc.partial is not None:             # what stochastic_solvers.m has put in dr when it returns the error code
             exc.partial = dict(exc.partial, ys=np.array(ys, float), order_var=order_var, state_var=state_var,
                                params=np.array(params, float))

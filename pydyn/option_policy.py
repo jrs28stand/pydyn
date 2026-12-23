@@ -32,7 +32,6 @@ HARMLESS_REASONS = {
     'block_static': 'printing only',
     'console_mode': 'printing only',
     'debug': 'printing only',
-    'dirname': "name of the folder of Dynare's output files (pydyn writes its own, see docs/ACCEPTANCE.md)",
     'dr_display_tol': 'printing only',
     'graph_format': 'figure file format only',
     'graph_save_formats': 'figure file format only',
@@ -123,10 +122,10 @@ SPECS = {
     'estimation': dict(
         honoured=frozenset({
             'load_results_after_load_mh',
-            'MCMC_jumping_covariance', 'additional_optimizer_steps', 'aim_solver', 'analytic_derivation', 'ar', 'bayesian_irf', 'conditional_variance_decomposition', 'contemporaneous_correlation', 'convergence.brooksgelman.plotrows', 'convergence.geweke.geweke_interval', 'convergence.geweke.taper_steps', 'convergence.rafterylewis.indicator', 'convergence.rafterylewis.qrs', 'cova_compute', 'datafile', 'diffuse_filter', 'diffuse_kalman_tol', 'dsge_var', 'dsge_varlag', 'endo_vars_for_moment_computations_in_estimation', 'endogenous_prior', 'estimate_initial_states_endogenous_prior', 'estimation.moments_posterior_density.indicator', 'filter_covariance', 'filter_decomposition', 'filter_step_ahead', 'filtered_vars', 'first_obs', 'forecast', 'forecasts.conf_sig', 'frequentist_smoother', 'hessian.use_penalized_objective', 'heteroskedastic_filter', 'huge_number', 'irf', 'irf_shocks', 'kalman_algo', 'kalman_tol', 'lik_init', 'load_mh_file', 'logdata', 'loglinear', 'lyapunov_doubling_tol', 'mh_conf_sig', 'mh_drop', 'mh_initialize_from_previous_mcmc.directory', 'mh_initialize_from_previous_mcmc.prior', 'mh_initialize_from_previous_mcmc.record', 'mh_initialize_from_previous_mcmc.status', 'mh_init_scale', 'mh_init_scale_factor', 'mh_jscale', 'mh_nblck', 'mh_posterior_mode_estimation', 'mh_recover', 'mh_replic', 'mh_tune_jscale.guess', 'mh_tune_jscale.status', 'mh_tune_jscale.target', 'mode_check.neighbourhood_size', 'mode_check.number_of_points', 'mode_check.status', 'mode_check.symmetric_plots', 'mode_compute', 'mode_file', 'moments_varendo', 'no_init_estimation_check_first_obs', 'nobs', 'noconstant', 'nodecomposition', 'nodiagnostic', 'optim_opt', 'order', 'partial_information', 'posterior_max_subsample_draws', 'posterior_sampler_options.posterior_sampling_method', 'posterior_sampler_options.sampling_opt', 'prefilter', 'presample', 'prior_trunc', 'pruning', 'qz_zero_threshold', 'relative_irf', 'rescale_prediction_error_covariance', 'smoothed_state_uncertainty', 'smoother', 'smoother_redux', 'solve_algo', 'sub_draws', 'use_univariate_filters_if_singularity_is_detected', 'use_univariate_smoother_if_singularity_is_detected', 'xls_range', 'xls_sheet'
+            'MCMC_jumping_covariance', 'additional_optimizer_steps', 'aim_solver', 'analytic_derivation', 'ar', 'bayesian_irf', 'conditional_variance_decomposition', 'contemporaneous_correlation', 'convergence.brooksgelman.plotrows', 'convergence.geweke.geweke_interval', 'convergence.geweke.taper_steps', 'convergence.rafterylewis.indicator', 'convergence.rafterylewis.qrs', 'cova_compute', 'datafile', 'diffuse_filter', 'diffuse_kalman_tol', 'dirname', 'dsge_var', 'dsge_varlag', 'endo_vars_for_moment_computations_in_estimation', 'endogenous_prior', 'estimate_initial_states_endogenous_prior', 'estimation.moments_posterior_density.indicator', 'filter_covariance', 'filter_decomposition', 'filter_step_ahead', 'filtered_vars', 'first_obs', 'forecast', 'forecasts.conf_sig', 'frequentist_smoother', 'hessian.use_penalized_objective', 'heteroskedastic_filter', 'huge_number', 'irf', 'irf_shocks', 'kalman_algo', 'kalman_tol', 'lik_init', 'load_mh_file', 'logdata', 'loglinear', 'lyapunov_doubling_tol', 'mh_conf_sig', 'mh_drop', 'mh_initialize_from_previous_mcmc.directory', 'mh_initialize_from_previous_mcmc.prior', 'mh_initialize_from_previous_mcmc.record', 'mh_initialize_from_previous_mcmc.status', 'mh_init_scale', 'mh_init_scale_factor', 'mh_jscale', 'mh_nblck', 'mh_posterior_mode_estimation', 'mh_recover', 'mh_replic', 'mh_tune_jscale.guess', 'mh_tune_jscale.status', 'mh_tune_jscale.target', 'mode_check.neighbourhood_size', 'mode_check.number_of_points', 'mode_check.status', 'mode_check.symmetric_plots', 'mode_compute', 'mode_file', 'moments_varendo', 'no_init_estimation_check_first_obs', 'nobs', 'noconstant', 'nodecomposition', 'nodiagnostic', 'optim_opt', 'order', 'partial_information', 'posterior_max_subsample_draws', 'posterior_sampler_options.posterior_sampling_method', 'posterior_sampler_options.sampling_opt', 'prefilter', 'presample', 'prior_trunc', 'pruning', 'qz_zero_threshold', 'relative_irf', 'rescale_prediction_error_covariance', 'smoothed_state_uncertainty', 'smoother', 'smoother_redux', 'solve_algo', 'sub_draws', 'use_univariate_filters_if_singularity_is_detected', 'use_univariate_smoother_if_singularity_is_detected', 'xls_range', 'xls_sheet'
         }),
         harmless=frozenset({
-            'TeX', 'dirname', 'dr_cycle_reduction', 'dr_cycle_reduction_maxiter', 'dr_cycle_reduction_tol', 'dr_logarithmic_reduction', 'dr_logarithmic_reduction_maxiter', 'dr_logarithmic_reduction_tol', 'graph_format', 'impulse_responses.plot_threshold', 'irf_opt.EM.drop', 'irf_opt.EM.iter', 'irf_opt.EM.tolf', 'irf_opt.analytical_GIRF', 'irf_opt.diagonal_only', 'irf_opt.ergodic_mean_irf', 'irf_opt.percent', 'irf_opt.stderr_multiples', 'lyapunov_db', 'lyapunov_fixed_point_tol', 'lyapunov_fp', 'lyapunov_srs', 'no_graph.posterior', 'nodisplay', 'nograph', 'parallel_info.use_pct.estimation.', 'plot_priors', 'silent_optimizer'
+            'TeX', 'dr_cycle_reduction', 'dr_cycle_reduction_maxiter', 'dr_cycle_reduction_tol', 'dr_logarithmic_reduction', 'dr_logarithmic_reduction_maxiter', 'dr_logarithmic_reduction_tol', 'graph_format', 'impulse_responses.plot_threshold', 'irf_opt.EM.drop', 'irf_opt.EM.iter', 'irf_opt.EM.tolf', 'irf_opt.analytical_GIRF', 'irf_opt.diagonal_only', 'irf_opt.ergodic_mean_irf', 'irf_opt.percent', 'irf_opt.stderr_multiples', 'lyapunov_db', 'lyapunov_fixed_point_tol', 'lyapunov_fp', 'lyapunov_srs', 'no_graph.posterior', 'nodisplay', 'nograph', 'parallel_info.use_pct.estimation.', 'plot_priors', 'silent_optimizer'
         }),
         refused=frozenset({
             'conditional_likelihood.status', 'fast_kalman_filter', 'particle.cpf_weights_method.amisanotristani', 'particle.cpf_weights_method.murrayjonesparslow', 'particle.distribution_approximation.cubature', 'particle.distribution_approximation.montecarlo', 'particle.distribution_approximation.unscented', 'particle.filter_algorithm', 'particle.initialization', 'particle.number_of_particles', 'particle.particle_filter_options', 'particle.proposal_approximation.cubature', 'particle.proposal_approximation.montecarlo', 'particle.proposal_approximation.unscented', 'particle.resampling.method.kitagawa', 'particle.resampling.method.multinomial', 'particle.resampling.method.residual', 'particle.resampling.method.smooth', 'particle.resampling.method.stratified', 'particle.resampling.status.generic', 'particle.resampling.status.none', 'particle.resampling.status.systematic', 'particle.resampling.threshold', 'posterior_sampler_options.posterior_sampling_method.proposal_distribution', 'selected_variables_only', 'skewed_kalman.mvnlogcdf', 'skewed_kalman.prune_tol', 'skewed_kalman.rank_deficiency_transform', 'updated_covariance'
@@ -562,6 +561,19 @@ def refused_options(statement, options):
     return out
 
 
+#: options that Dynare 7.2's preprocessor writes into options_ and that change nothing there: {(statement, option): reason}
+NO_EFFECT = {
+    ("calib_smoother", "updated_covariance"): "none of its filters and smoothers reads options_.updated_covariance",
+    ("estimation", "noconstant"): "dynare_estimation_init.m sets options_.noconstant = 0 on every path",
+}
+
+
+def no_effect(statement, options):
+    """Messages about the options of the statement that have no effect in Dynare 7.2 (nor in pydyn)."""
+    return [f"{statement}({k}): the option has no effect in Dynare 7.2 ({NO_EFFECT[statement, k]}), nor in pydyn"
+            for k, v in (options or {}).items() if (statement, k) in NO_EFFECT and str(v).lower() not in ("false", "0")]
+
+
 def check_statement(statement, options):
     """Message that refuses the statement because of its options (None: all of them are acted on)."""
     bad = refused_options(statement, options)
@@ -602,3 +614,6 @@ for _k in ("lyapunov_fp", "lyapunov_fixed_point_tol",       # pydyn.kalman.lyapu
 _promote("estimation", ["selected_variables_only", "fast_kalman_filter", "conditional_likelihood.status"])
 #: the options of the nonlinear filters (pydyn.nonlinear_estimation acts on them or refuses the value with its reason)
 _promote("estimation", sorted(k for k in SPECS["estimation"]["refused"] if k.startswith("particle.")))
+for _name, _k in NO_EFFECT:                    # accepted, with a warning (no_effect)
+    if _k in SPECS[_name]["refused"]:
+        _promote(_name, [_k])

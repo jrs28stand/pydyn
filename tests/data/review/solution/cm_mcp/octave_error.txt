@@ -1,0 +1,1 @@
+stoch_simul:: perturbation solutions are not compatible with mixed complementarity problems and their solvers

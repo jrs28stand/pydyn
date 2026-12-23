@@ -145,10 +145,10 @@ class OccbinEstimation(Estimation):
         S = np.array(model.Sigma_e, float)
         if self.inversion_filter:
             mapping = ob["likelihood.IVF_shock_observable_mapping"]
-            if mapping is None:
+            if mapping is None or np.size(mapping) == 0:
                 mapping = np.flatnonzero(np.diag(S) != 0)
             else:
-                mapping = np.array([model._ix[x] if isinstance(x, str) else int(x) for x in mapping])
+                mapping = _of.ivf_mapping(model, mapping)
                 if np.any(np.diag(S)[mapping] == 0):
                     raise EstimationError("IVF-filter: an observable is mapped to a zero variance shock.")
             if np.any(self._H0 != 0) or self._groups["vn"]:
@@ -428,7 +428,7 @@ def _occbin_smoother_method(self, theta, inversion_filter=None, _no_init_states=
             mapping = np.flatnonzero(np.diag(np.array(self.model.Sigma_e, float)) != 0)
         res = _of.inversion_filter(ob, self.data, self._obs_decl, mapping, self.occbin_options,
                                    solver=self._news_solver(ob), **self._rng_kw())
-        return _of.inversion_filter_smoother(res, ob.ys, mapping, ob.n_exo)
+        return _of.inversion_filter_smoother(res, ob.ys, _of.smoothed_shock_columns(self.model, mapping), ob.n_exo)
     if self._obc_method != "occbin":
         raise EstimationError(_PKF_NEWS_MSG)
     Y = self._observations(ob)

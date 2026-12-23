@@ -19,8 +19,20 @@ FLAG_NAMES = {"replicate_dynare_bugs", "_replicate_dynare_bugs", "replicate_bugs
 COND = {"if", "and", "or", "not", "else"}
 #: flag lines that only move the flag around or give it a default, never choose between the paths
 PLUMBING = {
+    ("occbin_filter.py", "return np.sort(mapping) if replicate else mapping"),      # the inversion filter's shocks with a permuted mapping, undecided
+    ("extended_path_stoch.py", 'if not getattr(tree.model, "_replicate_dynare_bugs", False):'),      # ep_problem_0's equation order, undecided: refused by default
+    ("perfect_foresight.py", 'exact_stop = bool(getattr(model, "_replicate_dynare_bugs", False)) and tolf < _SQRT_EPS'),      # lin_solve's x = 0, undecided
+    ("perfect_foresight.py", 'if exact_stop and np.linalg.norm(res) < _SQRT_EPS:'),
     ("nonlinear_estimation.py", 'if getattr(model, "_replicate_dynare_bugs", False):'),      # refusals of Dynare (_refuse_as_dynare)
     ("korder.py", "if replicate_bugs is None:"),
+    # what M_.sigma_e_is_diagonal and options_.logged_steady_state show; the computations that go by them call dynare_bug
+    ("results.py", 'self.set_M("sigma_e_is_diagonal", np.bool_(m._sigma_e_flag if getattr(m, "_replicate_dynare_bugs", False) else diagonal))'),
+    ("results_oo.py", 'if not getattr(self.model, "_replicate_dynare_bugs", False):                  # bookkeeping of the flag only'),
+    # not registered: two differences awaiting a ruling (review of December 2026, area solution); the first one has its own warning
+    ("results_oo.py", "mode = mode if again else 0"),
+    ("results_oo.py", "k = np.ones(self.model.n_endo, bool) if rep else self.log_variable_mask()"),
+    ("results_post.py", 'last = (T - 1) % per_file + 1 if getattr(self.model, "_replicate_dynare_bugs", False) and T > per_file else None'),      # P16, undecided
+    ("dates.py", 'if not getattr(model, "_replicate_dynare_bugs", False):'),      # data(xls_sheet=...), ignored by Dynare: refused
     ("results_est.py", "mean = 0.0 if rep else np.zeros(npar)"),
     ("results_oo.py", 'spec["check"] = bool(kind == "cycle" and getattr(self.model, "_replicate_dynare_bugs", False))'),
 }
@@ -276,7 +288,7 @@ def test_initial_guess_redraw_picks_the_default_entries():
         warnings.simplefilter("error", pydyn.DynareBugWarning)       # the rules agree: no warning
         assert list(_redraw_index(np.zeros(3), False, DB.Run())) == [0, 1, 2]
         assert list(_redraw_index(np.ones(3), False, DB.Run())) == [0, 1, 2]
-    with pytest.warns(pydyn.DynareBugWarning):                      # a NaN entry: Dynare redraws it alone, pydyn with the zeros
+        # Octave: any([0; NaN]) is false, so dynare_solve.m takes the branch that redraws everything
         assert list(_redraw_index(np.array([0.0, np.nan]), False, DB.Run())) == [0, 1]
 
 

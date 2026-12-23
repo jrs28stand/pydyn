@@ -1,0 +1,4 @@
+{
+ "why": "S-P18: options_.ramsey.maxit",
+ "error": "Ramsey: The maximum number of iterations has been reached. Try increasing maxit."
+}

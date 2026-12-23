@@ -26,7 +26,8 @@ SETS = {"matlab_extra": ("matlab_extra_cases.txt", "matlab_extra.mat"),
         "pydyn_mi": ("pydyn_mi_cases.txt", "pydyn_mi.mat"),
         "pydyn_gfx": ("pydyn_gfx_cases.txt", "pydyn_gfx.mat"),
         "pydyn_char": ("pydyn_char_cases.txt", "pydyn_char.mat"),
-        "pydyn_struct": ("pydyn_struct_cases.txt", "pydyn_struct.mat")}
+        "pydyn_struct": ("pydyn_struct_cases.txt", "pydyn_struct.mat"),
+        "pydyn_rv": ("pydyn_rv_cases.txt", "pydyn_rv.mat")}
 
 
 def _load(name):
@@ -161,14 +162,23 @@ def test_refusal_is_not_caught_by_try():
         M.run("r = 0; try, x = 2; x(1, 2) = []; catch, r = 1; end")
 
 
-def test_python_errors_become_matlab_errors():
-    """numpy's exceptions inside a built-in are MATLAB errors: try/catch catches them."""
+def test_matlab_errors_are_caught_by_try():
+    """Errors that MATLAB raises for the input are caught by try/catch."""
     out = M.run("r = 0; try, x = chol([1 2; 2 1]); catch err, r = 1; m = err.message; end")
     assert out["r"] == 1 and "chol" in out["m"]
     out = M.run("r = 0; try, x = 1:3; x(5) = []; catch err, r = 1; end")
     assert out["r"] == 1
     with pytest.raises(M.MatlabError):
         M.run("x = [1 2; 3 4]; x(3, :) = [];")
+
+
+@pytest.mark.parametrize("code", [
+    "x = zeros({1});", "x = sum([1 2], 1, 2, 3);", "x = norm([1 2; 3 4], 3);", "x = upper(struct());",
+    "x = str2func(3);"])
+def test_what_pydyn_lacks_is_not_caught_by_try(code):
+    """A form the interpreter does not have is a refusal: a try/catch must not take its catch branch for it."""
+    with pytest.raises(M.Unsupported):
+        M.run("try, " + code + " catch, r = 5; end")
 
 
 def test_error_identifier():
@@ -225,7 +235,7 @@ def test_files_refusals_are_the_documented_ones(tmp_path):
             refused.append(k + 1)
         except M.MatlabError:
             pass
-    assert refused == [27, 28, 29, 30], refused
+    assert refused == [17, 27, 28, 29, 30], refused           # 17: isfile with two arguments
 
 
 def test_struct_array_refusals_are_the_documented_ones():

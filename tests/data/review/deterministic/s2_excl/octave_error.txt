@@ -1,0 +1,1 @@
+Exogenous x cannot be in the homotopy_exclude_varexo option and a perfect_foresight_controlled_paths or shock_paths+exogenize block at the same time

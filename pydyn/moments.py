@@ -50,6 +50,7 @@ import numpy as np
 from scipy import linalg, sparse
 from scipy.sparse.linalg import spsolve
 
+from .dynare_bugs import dynare_bug
 from .perturbation import QZ_CRITERIUM, dr_ordering
 
 
@@ -68,6 +69,8 @@ def lyapunov_symm(a, b, qz_criterium=QZ_CRITERIUM, complex_threshold=1e-15):
     if n0 == 1:                       # lyapunov_symm does not look for unit roots in this case
         return b / (1.0 - a * a), np.zeros((1, 0))
     thr = 2.0 - qz_criterium
+    if not np.isfinite(a).all():                       # Octave's schur of a matrix with NaN gives NaN
+        return np.full(a.shape, np.nan), np.zeros((a.shape[0], 0))
     T, U, k = linalg.schur(a, output="real", sort=lambda re, im: abs(complex(re, im)) > thr)
     n = n0 - k
     u = U[:, :k]
@@ -267,7 +270,7 @@ _DEFAULTS = dict(order=1, ar=5, hp_filter=0, one_sided_hp_filter=0, bandpass=Fal
                  periods=0, drop=100, conditional_variance_decomposition=(), contemporaneous_correlation=False,
                  qz_criterium=QZ_CRITERIUM, schur_vec_tol=1e-11, lyapunov_complex_threshold=1e-15,
                  lyapunov_doubling_tol=1e-16, add_tiny_number_to_cholesky=1e-14)
-_FROM_MOD = {"bandpass.indicator": "bandpass", "bandpass.passband": "passband"}
+_FROM_MOD = {"bandpass.indicator": "bandpass", "bandpass.passband": "passband", "bandpass.K": "bandpass_K"}
 
 
 def _options(m, overrides):
@@ -296,19 +299,16 @@ def _options(m, overrides):
     o["hp_filter"] = float(o["hp_filter"])
     o["one_sided_hp_filter"] = float(o["one_sided_hp_filter"])
     o["ar"] = int(o["ar"])
-    nf = sum([bool(o["hp_filter"]), bool(o["one_sided_hp_filter"]), bool(o["bandpass"])])
-    if nf > 1:
-        raise ValueError("can only use one of HP, one-sided HP, and bandpass filters")
     return o
 
 
 def _filter_name(o):
+    if o["bandpass"]:                       # th_autocovariances.m tests the band-pass filter first
+        return "bandpass"
     if o["hp_filter"]:
         return "hp"
     if o["one_sided_hp_filter"]:
         return "one-sided hp"
-    if o["bandpass"]:
-        return "bandpass"
     return ""
 
 
@@ -492,6 +492,8 @@ def conditional_variance_decomposition(m, dr, steps, var_list=None, *, Sigma_e=N
     trans[:, R.index_states] = R.ghx
     impulse = R.ghu
     diag_sigma = np.allclose(Sigma, np.diag(np.diag(Sigma)), rtol=0, atol=0)
+    if not diag_sigma and getattr(m, "_sigma_e_flag", False):         # M_.sigma_e_is_diagonal as Dynare's driver would leave it
+        diag_sigma = dynare_bug("stale-sigma-e-diagonal", getattr(m, "_replicate_dynare_bugs", False), m)
     B = impulse * np.sqrt(np.diag(Sigma))[None, :] if diag_sigma else impulse @ np.linalg.cholesky(Sigma)
     cv = np.zeros((n, len(steps), nexo))
     for i in range(nexo):
@@ -524,6 +526,21 @@ def conditional_variance_decomposition(m, dr, steps, var_list=None, *, Sigma_e=N
 
 
 # ------------------------------------------------------------------------------------ theoretical moments
+def _left_divide(A, b):
+    """Octave's ``A \\ b`` for a square matrix: the minimum-norm solution when ``A`` is singular to working precision (a unit root
+    among the states)."""
+    from . import reflapack as _rl
+    if _rl.exact():
+        return np.asarray(_rl.mldivide(A, b)).ravel()
+    with np.errstate(all="ignore"):
+        try:
+            x = np.linalg.solve(A, b)
+            rcond = 1.0 / np.linalg.cond(A, 1)
+        except np.linalg.LinAlgError:
+            rcond = 0.0
+    return x if rcond > np.finfo(float).eps else np.linalg.lstsq(A, b, rcond=None)[0]
+
+
 def _th_autocovariances(R, Sigma, ivar, o, nodecomposition):
     """``th_autocovariances.m`` for orders 1 and 2 (order 2 only adds the mean correction).
 
@@ -563,10 +580,7 @@ def _th_autocovariances(R, Sigma, ivar, o, nodecomposition):
         if ns > 0:
             ist = R.index_states
             Ex = (R.ghs2[ist] + R.ghxx[ist] @ _vecF(Vx) + R.ghuu[ist] @ sig) / 2.0
-            try:
-                Ex = np.linalg.solve(np.eye(ns) - ghx[ist, :], Ex)
-            except np.linalg.LinAlgError:          # unit root among the states: MATLAB warns and returns Inf/NaN
-                Ex = np.full(ns, np.nan)
+            Ex = _left_divide(np.eye(ns) - ghx[ist, :], Ex)
             mean_corr[stationary] = ghx[idx_stat] @ Ex + (R.ghs2[idx_stat] + R.ghxx[idx_stat] @ _vecF(Vx)
                                                         + R.ghuu[idx_stat] @ sig) / 2.0
         else:
@@ -1188,7 +1202,7 @@ def get_filtered_time_series(y, mean, o):
     y = np.asarray(y, float)
     hp, os_, bp = o["hp_filter"], o["one_sided_hp_filter"], o["bandpass"]
     if sum([bool(hp), bool(os_), bool(bp)]) > 1:
-        raise ValueError("You cannot use more than one filter at the same time")
+        raise ValueError("disp_moments:: You cannot use more than one filter at the same time")
     if hp:
         return hp_filter(y, hp)[1]
     if os_:
@@ -1223,7 +1237,11 @@ def simulated_moments(y, var_names=None, *, ivar=None, drop=None, shocks=None, d
     me = None
     if model is not None:
         H, vid = _measurement_error_H(model)
-        if np.any(H != 0):                                                    # ~all(M_.H == 0)
+        use = np.any(H != 0)
+        if use and not np.all(np.any(H != 0, axis=0)) and len(_intersect_stable(ivar, vid)[0]) > 0:
+            # disp_moments.m: "if ~all(M_.H==0)", one element per column
+            use = not dynare_bug("simulated-moments-me-columns", getattr(model, "_replicate_dynare_bugs", False), model)
+        if use:
             obs_pos, isub, iobs = _intersect_stable(ivar, vid)
             if len(obs_pos) > 0:
                 iME = np.nonzero(np.diag(H) != 0)[0]                         # ME with a non-zero variance

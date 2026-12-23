@@ -1,0 +1,10 @@
+var x y; varexo e; parameters r; r=0.5;
+external_function(name=logncdf, nargs=3);
+model;
+x = r*x(-1) + e;
+y = logncdf(exp(x), 0, 1);
+end;
+initval; x=0; y=0.5; end;
+steady;
+shocks; var e; stderr 0.1; end;
+stoch_simul(order=1, irf=0, noprint, nograph);

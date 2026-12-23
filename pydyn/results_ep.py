@@ -172,8 +172,10 @@ class ExtendedPathMixin:
         if order > 0:
             if algo not in (0, 1):
                 raise MatlabError("get_block_world_nbr: This case is not supposed to happen. Please contact the developers.")
-            if self.opt_flag("lmmcp.status") or int(o_("ep.solve_algo", 9)) != 9 or int(o_("ep.stack_solve_algo", 7)) != 7:
-                raise Unsupported("the stochastic extended path with ep.solve_algo other than 9 (trust region)", "function")
+            if self.opt_flag("lmmcp.status") and int(o_("ep.solve_algo", 9)) != 10:
+                warnings.warn("extended_path: the lmmcp option has no effect with order > 0, as in Dynare 7.2 (the stochastic extended "
+                              "path reads options_.ep.solve_algo only): set options_.ep.solve_algo = 10 to impose the complementarity "
+                              "conditions")
         cpb = self.M_.get("perfect_foresight_controlled_paths")
         if cpb is not None and not _empty(cpb):
             raise MatlabError("extended_path: command is not compatible with perfect_foresight_controlled_paths block.")
@@ -207,6 +209,9 @@ class ExtendedPathMixin:
             raise Unsupported("extended_path with ep.solve_algo = 11 (the PATH solver)", "function")
         if o["solve_algo"] == 10:
             o["lmmcp.status"] = True
+        lm = o_("lmmcp.TolFun", None)
+        if lm is not None:
+            o["lmmcp.tolfun"] = float(lm)
         ip = o_("initial_period", None)
         if ip is None or (isinstance(ip, float) and np.isnan(ip)):
             first = _Date(1, 1)

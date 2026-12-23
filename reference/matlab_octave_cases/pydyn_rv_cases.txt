@@ -1,0 +1,181 @@
+r = isvector(zeros(1,0));
+%%
+r = isvector(zeros(0,1));
+%%
+r = isvector(zeros(2,0));
+%%
+r = isvector(3);
+%%
+r = int2str([1 2]);
+%%
+r = int2str([1.5 2.5;-2.5 3]);
+%%
+r = size(int2str([1 22;333 4]));
+%%
+r = int2str([NaN 1 Inf]);
+%%
+r = int2str([]);
+%%
+r = int2str(-7.5);
+%%
+r = num2str([1 2 3]);
+%%
+r = num2str([1.5 2;3 4]);
+%%
+r = num2str([-1 2;30 -400]);
+%%
+r = num2str([NaN 1;2 Inf]);
+%%
+r = num2str([pi exp(1)], 4);
+%%
+r = num2str([1 2;3 4], '%d,');
+%%
+r = num2str([1 2 3], '%8.3f');
+%%
+r = num2str([0.001 1000]);
+%%
+r = num2str([true false]);
+%%
+r = num2str([1e20 1]);
+%%
+r = size(zeros([]));
+%%
+r = size(ones([]));
+%%
+r = eps([1 100 1e6]);
+%%
+r = eps([0 -2 Inf]);
+%%
+r = eps(-3);
+%%
+zz = {1,2,3}; zz([1 2]) = {5}; r = [zz{:}];
+%%
+zz = {1,2,3}; zz([3 1]) = {7,8}; r = [zz{:}];
+%%
+zz = {1,2}; zz(4) = {9}; r = [size(zz) numel(zz{3}) zz{4}];
+%%
+zz = {1,2,3}; zz(2) = []; r = [size(zz) zz{:}];
+%%
+zz = {}; zz(2,2) = {3}; r = [size(zz) zz{2,2} isempty(zz{1,1})];
+%%
+zz = {1 2;3 4}; zz(:,1) = {5;6}; r = [zz{:}];
+%%
+zz = {1 2;3 4}; zz(2,:) = []; r = [size(zz) zz{:}];
+%%
+clear q; q(3) = {1}; r = [size(q) q{3}];
+%%
+q = []; q([1 2]) = {'a','b'}; r = [q{:}];
+%%
+zz = {1,2}; zz([1 2]) = {1,2,3}; r = 1;
+%%
+c = fliplr({1,2,3}); r = [c{:}];
+%%
+c = flipud({1;2}); r = [size(c) c{:}];
+%%
+c = fliplr({1 2;3 4}); r = [c{:}];
+%%
+c = sort({'b','a','B','ab'}); r = [c{:}];
+%%
+c = sort({'b';'a';'c'},'descend'); r = [size(c) c{:}];
+%%
+[c,i] = sort({'b','a','b'}); r = i;
+%%
+[c,i] = sort({'b','a','b'},'descend'); r = i;
+%%
+c = strtrim({' a ','b  '}); r = [c{:}];
+%%
+c = deblank({' a ','b  '}); r = [c{:}];
+%%
+r = strtrim([1 2]);
+%%
+r = deblank({'a',1});
+%%
+x = []; x([1 2],:) = [7;8]; r = x;
+%%
+r = accumarray([1;2;1], [10;20;30]);
+%%
+r = accumarray([1 1;2 2;1 1], 1:3);
+%%
+r = accumarray([1;3], [5;6], [4 1]);
+%%
+r = accumarray([2;2;1], 7);
+%%
+r = accumarray([1;2;2], [1;2;3], [], @max);
+%%
+r = accumarray([1;3], [5;6], [], [], -1);
+%%
+r = circshift([1 2 3 4], 1);
+%%
+r = circshift([1 2 3 4], -1);
+%%
+r = circshift([1 2;3 4;5 6], 1);
+%%
+r = circshift([1 2;3 4], 1, 2);
+%%
+r = circshift([1 2 3], 5);
+%%
+r = circshift([], 1);
+%%
+r = interp1([1 2 4], [10 20 40], [1.5 3]);
+%%
+r = interp1([1 2 4], [10 20 40], 5);
+%%
+r = interp1([1 2 4], [10 20 40], [0 5], 'linear', 'extrap');
+%%
+r = interp1([1 2 4], [10 20 40], [0 3], 'linear', 0);
+%%
+r = interp1([1 2 4]', [10 20 40]', [1.5; 3]);
+%%
+r = interp1([4 2 1], [40 20 10], 3);
+%%
+r = interp1([1 2 4], [10 20 40], [1.5 3 2.5], 'nearest');
+%%
+r = interp1([1 2 4], [10 20 40], [1.5 4], 'previous');
+%%
+r = interp1([1 2 4], [10 20 40], [1.5 1], 'next');
+%%
+r = quantile([1 2 3 4 5], 0.3);
+%%
+r = quantile([5;3;1;4;2;9], [0.1 0.5 0.9]);
+%%
+r = quantile([5 3 1 4 2 9], [0 0.25 0.5 1]);
+%%
+r = quantile([1 2;3 4;5 7], 0.5);
+%%
+r = quantile([1 NaN 3], 0.5);
+%%
+r = quantile([2 4 8], 0.75, 2);
+%%
+r = roots([1 -3 2]);
+%%
+r = roots([2 -4]);
+%%
+r = roots([0 1 -3 2 0]);
+%%
+r = roots([1 -6 11 -6]);
+%%
+r = roots(5);
+%%
+r = polyval([1 2 3], [0 1 2]);
+%%
+r = polyval([], [1 2]);
+%%
+r = polyfit([0 1 2 3], [1 3 7 13], 2);
+%%
+r = polyfit([0 1 2 3], [1 3 5 7], 1);
+%%
+r = xor([1 0 1], [1 1 0]);
+%%
+r = size(max(zeros(0,3)));
+%%
+r = size(min(zeros(3,0)));
+%%
+r = size(max(zeros(0,3),[],2));
+%%
+r = size(max(zeros(0,0)));
+%%
+r = union([1 2;3 4],[2 5]);
+%%
+r = cellfun(@(x) x*2,{1,2;3,4});
+%%
+r = cellfun(@isempty,{});

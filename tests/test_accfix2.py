@@ -318,10 +318,8 @@ def test_skew_entries_in_estimated_params_are_refused_not_read_as_stderr():
     """`skew eta_a, ...;` in estimated_params has "type": "skewness" in the preprocessor's JSON; pydyn's entry keys would
     otherwise read it as `stderr eta_a`."""
     import pytest
-    from pydyn.model import Model
-    m = Model.__new__(Model)
-    m._est_entries = []
+    from pydyn.declared import Declared
     with pytest.raises(NotImplementedError, match="skew_exo"):
-        m._est_add({"params": [{"var": "eta_a", "type": "skewness", "init_val": "NaN", "lower_bound": "(-Inf)",
+        Declared(None).execute({"statementName": "estimated_params", "params": [{"var": "eta_a", "type": "skewness", "init_val": "NaN", "lower_bound": "(-Inf)",
                                 "upper_bound": "Inf", "prior_distribution": 3, "mean": "1", "std": "0.10", "p3": "NaN",
                                 "p4": "NaN", "jscale": "NaN"}]})

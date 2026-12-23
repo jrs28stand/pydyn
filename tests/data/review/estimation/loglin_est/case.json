@@ -1,0 +1,3 @@
+{
+ "why": "moments/fs2000_post_moments: estimation undoes the logged steady state and clears options_.logged_steady_state (dynare_estimation.m, line 76)"
+}

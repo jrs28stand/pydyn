@@ -1,0 +1,1 @@
+{"why": "S-D1 corrected: the numbers with x as the only observed variable, where Dynare computes them; p has no measurement error: its ordinary decomposition and 0", "mode": "default", "expect": {"oo_.variance_decomposition_ME": [9.51756753349469, 71.13942835770067, 14.896462226244655, 0.2591486707770103, 100.30778816288874, 0.0]}, "ignore": []}

@@ -1,0 +1,6 @@
+{
+ "why": "L16: a parameter set by the steady state keeps its declared value in M_.params. optimization_info: the minimiser's run time and counters, which pydyn refuses to give",
+ "ignore": [
+  "oo_.posterior.optimization.optimization_info"
+ ]
+}

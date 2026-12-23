@@ -81,36 +81,41 @@ def _aux_rows(model):
     if not idx:
         return [], []
     from .optimal_policy import _aux_rows as rows_of
+    short = model.n_endo - int(model.info.get("n_eq", len(model.raw.get("model", [])) or model.n_endo))
+    if short > 0:                 # discretionary_policy: fewer equations than variables; the auxiliary ones are the last
+        return idx, [i - short for i in idx]
     return idx, [int(r) for r in rows_of(model, idx)]
 
 
 def aux_series(model, Y, X, params, ss):
-    """The auxiliary variables of ``Y`` (``n_endo x n0``, NaN where unknown) computed from the original variables, period
-    by period, from their defining equations (what ``dynamic_set_auxiliary_series`` does): in period ``t`` the equations
-    of the auxiliary variables, taken at ``(y_{t-1}, y_t)``, are linear in the unknown ``y_t[aux]``; the lagged
-    auxiliary values come from the previous columns.  Where a value needs an observation before the sample, it is NaN."""
+    """The auxiliary variables of ``Y`` (``n_endo x n0``, NaN where unknown) computed from the original variables, from their
+    defining equations (what ``dynamic_set_auxiliary_series`` does): one variable at a time, in the order of declaration as in the
+    preprocessor's file; its equation, taken at ``(y_{t-1}, y_t, y_{t+1})``, is affine in the variable itself, except for the
+    log-transformed variables of ``var(log)``, which are ``log`` of their original.  Where a value needs an observation outside
+    the sample, it is NaN."""
     idx, rows = _aux_rows(model)
     Y = np.array(Y, float)
     if not idx:
         return Y
-    n = model.n_endo
+    n, T = model.n_endo, Y.shape[1]
     nan = np.full(n, np.nan)
-    for t in range(Y.shape[1]):
-        lag = Y[:, t - 1] if t > 0 else nan
-        cur = Y[:, t].copy()
-        cur[idx] = np.nan
-        # one auxiliary variable at a time, in the order of declaration (as the preprocessor's file does): its defining
-        # equation is affine in itself; a value that depends on something unknown stays NaN
-        for _ in range(2):
-            for i, row in zip(idx, rows):
-                cur0 = cur[i]
-                cur[i] = 0.0 if not np.isfinite(cur0) else cur0
+    logs = {a["endo_index"] - 1: a["orig_index"] - 1 for a in model.raw.get("aux_vars", []) if a.get("type") == 7}
+    Y[idx] = np.nan
+    for _ in range(2):
+        for i, row in zip(idx, rows):
+            if i in logs:
                 with np.errstate(all="ignore"):
-                    yy = np.concatenate([lag, cur, nan])
+                    Y[i] = np.log(Y[logs[i]])
+                continue
+            for t in range(T):
+                lag, cur, lead = Y[:, t - 1] if t else nan, Y[:, t].copy(), Y[:, t + 1] if t + 1 < T else nan
+                if not np.isfinite(cur[i]):
+                    cur[i] = 0.0
+                with np.errstate(all="ignore"):
+                    yy = np.concatenate([lag, cur, lead])
                     r = float(model.dynamic_resid(yy, X[t], params, ss)[row])
                     d = float(model.dynamic_jac(yy, X[t], params, ss)[row, n + i])
-                cur[i] = cur[i] - r / d if np.isfinite(r) and np.isfinite(d) and d != 0.0 else np.nan
-        Y[:, t] = cur
+                Y[i, t] = cur[i] - r / d if np.isfinite(r) and np.isfinite(d) and d != 0.0 else np.nan
     return Y
 
 
@@ -135,6 +140,11 @@ def histval_matrices(model, values, params, ss):
     for (name, lag), v in values.items():
         c = L - 1 + int(lag)
         if not 0 <= c < L:
+            if c < 0:                                       # the dseries of the driver drops an assignment before its first date
+                from .options import warn_once
+                warn_once(model, f"histval: {name}({lag}) is before the {L} periods of initial conditions that the driver's dseries holds "
+                                 "(M_.orig_maximum_lag_with_diffs_expanded): the value is dropped, as in Dynare")
+                continue
             raise BackwardError(f"histval: {name}({lag}) is outside the {L} periods of initial conditions of the model")
         if name in ie and ie[name] < n_orig:
             Y[ie[name], c] = v

@@ -1,0 +1,1 @@
+r(4): out of bound 3 (dimensions are 3x1)

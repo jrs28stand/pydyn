@@ -22,7 +22,7 @@ preprocessor (C++) on a `.mod` file, reads the JSON it writes, and does the nume
 | Perfect foresight with complementarity conditions (`lmmcp`, `[mcp=...]` tags and the perpendicular syntax; port of Dynare's LMMCP solver) | done, validated (lower bound binding 11 periods; two-sided bound) |
 | Perfect foresight with expectation errors (`learnt_in`), and a helper for sequences of unanticipated shocks | done, validated |
 | Perfect foresight: controlled paths, `initval_file`/`histval_file`/`datafile` (CSV, .mat, .m), vector shock values, `robust_lin_solve`; MATLAB code reading or writing `oo_.steady_state` | done, validated (acceptance sweep, Octave mode: `deterministic_simulations` 68 of the 72 files Dynare ran agree within the comparer's tolerance classes (rtol 1e-8 for deterministic fields, `docs/ACCEPTANCE.md`); the other 4 are `wrong` with causes in `tools/accept_known.json` (3 chaotic homotopy paths, 1 `dynatol` stop); 4 more are Dynare failures or xfail. Counted from `docs/ACCEPTANCE.md`'s verdicts) |
-| OccBin options: periodic solutions, regime guesses, check-ahead and reset settings, Dynare's error codes, Dynare-style IRFs (`irf_occbin`) | done, validated |
+| OccBin options: periodic solutions, regime guesses, check-ahead and reset settings, Dynare's error codes, Dynare-style IRFs (`irf_occbin`); in `pydyn.dynare()` `options_.occbin` is live and `occbin.solver`, `occbin.setup`, `occbin.irf`, `occbin.forecast` run from MATLAB lines | done, validated |
 | `loglinear` in `stoch_simul` (rules, IRFs, simulation and moments in logs; order 1 only, as in Dynare) | done, validated |
 | `dr=cycle_reduction` / `dr=logarithmic_reduction` in `stoch_simul` (`dr_cycle_reduction_tol`/`_maxiter`, `dr_logarithmic_reduction_tol`/`_maxiter`; ports of Dynare's `cycle_reduction.mex` and `logarithmic_reduction.mex`, same recursion, stopping rules and error codes 401-403, 411-413; orders 1 and 2: at order 2 the reduction replaces the QZ of Dynare's MATLAB second-order path, see the next row; `k_order_solver` is an error as in Dynare) | done, validated (`decision_rules/first_order/walsh`, `fs2000_cr`, the unit-test problems of `cyclereduction.m` / `logarithmicreduction.m`) |
 | Order-2 decision rules by Dynare's default algorithm (`dyn_first_order_solver.m` + `dyn_second_order_solver.m`: pydyn's first-order solution, then Dynare's own `gensylv` and Kronecker kernels from the C++ library; stores `oo_.dr.fuu`), selectable with `pydyn.dynare(order2_solver='dynare')`; the other algorithm is the C++ k-order library (`'korder'`, what `k_order_solver` runs) | done, validated against Octave (`tests/test_second_order.py`: the second-order step reproduces Dynare's bits when given Dynare's first-order rules; `docs/SECOND_ORDER_NOTES.md`) |
@@ -232,8 +232,9 @@ control flow around parameter assignments (`if`, `for`, `switch`, ...) behaves a
 Dynare's own test suite is the end-to-end check of the interpreter: whole files that contain MATLAB code are compared with Dynare run under Octave in the acceptance sweep (`docs/ACCEPTANCE.md`; an earlier count of 212 such files with 180 identical and 31 refused came from `tools/sweep_matlab.py` and is superseded by those verdicts). An independent adversarial review of the interpreter found ways to get a different calibration without an error; each was fixed or refused and has a regression test (`tests/test_review.py`; the review's case count is not kept in the repo). In addition, 1951 small snippets checked against Octave 8.4
 (`reference/matlab_octave_cases/`: counted as the `%%`-separated cases of its `*_cases.txt` files; shared with the Julia port JDyn) cover indexing, logical class,
 empty arrays, deletion, `sprintf`/`num2str`, `error`/`try` and string functions: every case matches
-Octave or is refused (`tests/test_matlab_octave_cases.py`). Python exceptions inside MATLAB code
-become MATLAB errors that `try/catch` sees; refusals are never caught. Model expressions
+Octave or is refused (`tests/test_matlab_octave_cases.py`). `try/catch` sees only errors that
+MATLAB/Octave itself raises for the input; what the interpreter lacks (a function, a form of its
+arguments, a Python exception inside a built-in) is a refusal that `try` cannot catch. Model expressions
 (`steady_state_model`, generated code) run without access to Python's builtins.
 References are from Octave; MATLAB-only behaviour rests on documentation.
 
@@ -297,13 +298,15 @@ lines such as `irf1 = oo_.irfs.y_e;` run unchanged; `set_param_value`, `steady`,
 re-run on the live workspace. Simulated paths use Octave's `randn` stream, so they equal Dynare's run under Octave; `rand`,
 `randn`, `randi`, `randperm`, `rng` and `set_dynare_seed` in the file's MATLAB code draw from that same stream (Octave 8.4's
 numbers bit for bit, not MATLAB's), in file order as Dynare does. `save file.mat vars` writes a MAT-file in the .mod file's own
-folder only (plain file names, no options; files pydyn did not write are never overwritten).
+folder only (plain file names, no options; files pydyn did not write are never overwritten). `save_params_and_steady_state` replaces the
+file it names, as Dynare does (with a warning; never a link, a model source or a program).
 `estimation` (mode, Metropolis-Hastings with Dynare's Octave random numbers, posterior statistics, classical smoother), `calib_smoother`, `forecast`, `occbin_setup`/`occbin_solver`, `ramsey_model`/`ramsey_policy`/`evaluate_planner_objective` and `osr` fill the matching `oo_` fields too, including the N-d ones (`oo_.conditional_variance_decomposition`,
 `oo_.Smoother.Variance`/`State_uncertainty`, `oo_.FilteredVariablesKStepAhead(Variances)`, and `oo_.shock_decomposition`,
 `oo_.initval_decomposition` and the realtime decompositions with `parameter_set=calibration`). A field pydyn does not compute (for example `oo_.dr.fuu`) is refused when read, never given a wrong value; statements not yet
 supported (estimation, forecast, OccBin, ...) stop the run with an error that names them. `pydyn.Model` is unchanged.
 Dynare's command-line macro options go after the file name, as on Dynare's command line: `pydyn.dynare("sw.mod", "-DParallel=false")`
-(`-D<name>[=<value>]`) and `-I<path>` (a folder searched by `@#include`); other command-line options are refused (most are keyword arguments:
+(`-D<name>[=<value>]`), `-I<path>` (a folder searched by `@#include`) and the preprocessor's `nostrict`, `stochastic`, `exclude_eqs=...`,
+`include_eqs=...`; other command-line options are refused (most are keyword arguments:
 `nograph=`, `nosave=`).
 Figures: with `nograph` unset, `pydyn.dynare()` writes IRF, forecast, conditional forecast, shock/initial-condition decomposition, prior,
 mode-check, classical-smoother, posterior-distribution, posterior-IRF, Brooks-Gelman, OccBin and `rplot` figures under `<fname>/graphs/`
@@ -426,6 +429,107 @@ under `loglinear`: the next proposals are centred on `exp(level deviation)` time
 the estimated initial states (`estim_params_.nendoinit`): with `estimate_initial_states_endogenous_prior` every `mode_compute > 0` with a Hessian
 stops with "reshape: can't reshape 1xN^2 array to nx x nx array". pydyn computes the Hessian over all the estimated parameters, initial states
 included; `replicate_dynare_bugs=True` stops with Dynare's message. Found in the port of the option (16 Dec; JDyn, same id).
+
+<a id="dynare-bug-initval-file-nobs-caller"></a>
+#### `initval_file(nobs=...)` (`initval-file-nobs-caller`, noted only)
+
+The driver calls `histvalf_initvalf('INITVALF', M_, options_initvalf)`; the branches of `histvalf_initvalf.m` that use `nobs` assert that the caller is `'INITVAL'`, so Dynare
+stops with "assert (strcmp (caller, 'INITVAL')) failed" whatever the file holds. pydyn reads `nobs` observations from `first_obs` (or up to `last_obs`), in both modes.
+
+<a id="dynare-bug-occbin-inversion-smoother-ml"></a>
+#### Smoother of OccBin's inversion filter with parameters without a prior (`occbin-inversion-smoother-ml`, noted only)
+
+With `smoother_inversion_filter` and an `estimated_params` block without priors, `calib_smoother` stops with "prior_bounds: unknown distribution shape (index 1, type 0)":
+`evaluate_smoother.m` (line 106) passes `prior_bounds(bayestopt_, options_.prior_trunc)` whether or not there are priors. pydyn runs the smoother in both modes.
+<a id="dynare-bug-k-order-zero-exogenous"></a>
+#### k-order solver: derivatives at zero exogenous variables (`k-order-zero-exogenous`)
+
+The MEX files `k_order_perturbation` and `k_order_welfare` (order 3 and above, `k_order_solver`) take the derivatives of the dynamic model at zero exogenous
+variables, `dyn_first_order_solver.m` and `dyn_second_order_solver.m` at their steady state. With `y = x*exp(a)*k(-1)^alpha` and `x` at 1.2 the order-2 rules of the
+two solvers differ, and Dynare's order-3 rules have a zero response to `k(-1)`. pydyn takes the steady state: its rules are those Dynare gives for the same model
+written with `1.2 + xx`, `xx` a shock of mean 0 (`tests/data/review/solution/b_zx1`, `b_zx2`). `replicate_dynare_bugs=True` takes zero. The warning fires only
+where the derivatives depend on the exogenous values.
+
+<a id="dynare-bug-forecast-exo-det-order2-rows"></a>
+#### `forecast` with `varexo_det` at order 2 (`forecast-exo-det-order2-rows`)
+
+`simult_varexo_det.m` selects the variables of the list (`y_ = y_(ivar,:)`) at order 1 only; at order 2 it returns all of them, and `forecasts.run` reads the rows
+1, 2, ... as the variables of the list. `forecast c k;` stores the paths of the first two declared variables in `oo_.forecast.Mean.c` and `.k`; the bands are right.
+pydyn stores the right paths; `replicate_dynare_bugs=True` reproduces Dynare's.
+
+<a id="dynare-bug-simulated-moments-me-columns"></a>
+#### Simulated variance decomposition with measurement error (`simulated-moments-me-columns`)
+
+`disp_moments.m` tests `if ~all(M_.H==0)`; `M_.H` is a matrix, so the test holds only if every observed variable has a measurement error. With a measurement error on
+some of them `oo_.variance_decomposition_ME` is missing (and its random numbers are not drawn). `disp_th_moments.m` tests `diag(M_.H)`. pydyn computes it;
+`replicate_dynare_bugs=True` leaves it out.
+
+<a id="dynare-bug-loglinear-korder-aux-nan"></a>
+#### `loglinear` with `k_order_solver` (`loglinear-korder-aux-nan`)
+
+`k_order_pert.m` divides the rows of `ghx` and `ghu` by the steady state of every variable, the auxiliary variables of exogenous leads and lags included, which stay in
+levels (`stoch_simul.m`, `dr1.m`): NaN or Inf in the rules and all moments where that steady state is zero. pydyn leaves these variables in levels, as the default solver
+does; `replicate_dynare_bugs=True` reproduces Dynare's rules.
+
+<a id="dynare-bug-loglinear-flag-not-cleared"></a>
+#### `stoch_simul` after `stoch_simul(loglinear)` (`loglinear-flag-not-cleared`)
+
+`stoch_simul.m` restores its options at the end from a copy that keeps `options_.logged_steady_state = 1`, and `steady.m` does not reset the flag, although both put
+levels in `oo_.steady_state`. The next `stoch_simul` "undoes" the logs of levels: `oo_.steady_state` becomes `exp(28.3)` for a capital stock of 28.3, which is also the
+starting point of the next steady state. pydyn clears the flag; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-stale-sigma-e-diagonal"></a>
+#### Conditional variance decomposition after a change of `M_.Sigma_e` (`stale-sigma-e-diagonal`)
+
+`conditional_variance_decomposition.m` goes by `M_.sigma_e_is_diagonal`, which only `shocks` blocks and `estimation` set. After `M_.Sigma_e(1,2) = ...;` the covariance is
+ignored. pydyn looks at the matrix; `replicate_dynare_bugs=True` goes by the flag.
+
+<a id="dynare-bug-planner-welfare-filtered"></a>
+#### Planner objective after a filtered `stoch_simul` (`planner-welfare-filtered`)
+
+`evaluate_planner_objective.m` computes the unconditional welfare from the variances `disp_th_moments` returns, which are those of the filtered variables if
+`hp_filter` or `bandpass_filter` was given to an earlier `stoch_simul` (for a nonlinear model at order 2 it stops: "Theoretical filtered moments not implemented above 1st
+order"). pydyn uses the unfiltered variances; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-check-after-order3"></a>
+#### `check` after an order-3 `stoch_simul` (`check-after-order3`) - noted, not corrected
+
+`oo_.dr` of the k-order solver has no `eigval`: `check` after `stoch_simul(order=3)`, `k_order_solver` or `discretionary_policy` stops while it displays its results. pydyn goes on, in both modes.
+
+<a id="dynare-bug-steady-after-loglinear"></a>
+#### `steady` after `stoch_simul(loglinear)` (`steady-after-loglinear`) - noted, not corrected
+
+`steady` and `check` start from the logged `oo_.steady_state` and can stop ("The steady state has NaNs or Inf."). pydyn starts from the levels, in both modes.
+
+<a id="dynare-bug-forecast-missing-state-var"></a>
+#### `forecast` without `oo_.dr.state_var` (`forecast-missing-state-var`) - noted, not corrected
+
+The rules of AIM, of the k-order solver and of `discretionary_policy` have no `state_var`, which `stochastic_classical.m` reads: `forecast` stops. pydyn goes on, in both modes.
+
+<a id="dynare-bug-forecast-linear-order2"></a>
+#### `forecast` of a linear model after order 2 (`forecast-linear-order2`) - noted, not corrected
+
+`stoch_simul(order=2)` of a linear model computes order-1 rules and leaves `options_.order` at 2: `forecast` stops (`ghs2`). pydyn forecasts at order 1, in both modes.
+
+<a id="dynare-bug-cvd-nonstationary-only"></a>
+#### Conditional variance decomposition of nonstationary variables (`cvd-nonstationary-only`) - noted, not corrected
+
+`disp_th_moments.m` defines `ME_present` only if a variable of the list is stationary, and stops otherwise. pydyn goes on, in both modes.
+
+<a id="dynare-bug-osr-analytic-no-hessian"></a>
+#### `osr(analytic_derivation)` alone (`osr-analytic-no-hessian`) - noted, not corrected
+
+For a nonlinear model at order 1 the preprocessor does not write the second derivatives that the analytic gradient needs, and `osr` stops. pydyn goes on, in both modes.
+
+<a id="dynare-bug-discretionary-varexo-det"></a>
+#### `discretionary_policy` with `varexo_det` (`discretionary-varexo-det`) - noted, not corrected
+
+`discretionary_policy_1.m` stops with a dimension error. pydyn computes the rules of the stochastic part, in both modes; `forecast` is then refused (no rule for the deterministic variables).
+
+<a id="dynare-bug-shock-decomposition-first-order2"></a>
+#### `shock_decomposition` as the first command (`shock-decomposition-first-order2`) - noted, not corrected
+
+`options_.order` still has its default 2 when no earlier command has set it: for a nonlinear purely backward or forward model the smoother stops ("2nd and 3rd order approximation not implemented ..."). pydyn smooths at order 1, in both modes.
 
 <a id="dynare-bug-korder-thread-pool-pointer-order"></a>
 #### k-order solver: thread pool ordered by pointer (`korder-thread-pool-pointer-order`) - noted, not corrected
@@ -568,6 +672,33 @@ point shifted by `-2h` in all the earlier ones (and the gradient is wrong by O(h
 `Pstar(stable,stable)` by a growing indexed assignment, so the size of `Pstar` and the Harvey diagonal depend on the unit-root count (and where the result
 is not np x np Dynare stops with a nonconformant-arguments error). `DsgeSmoother.m` (about line 248) uses `Harvey_scale_factor*eye(np)`. pydyn uses the
 smoother's `eye(np)` in the likelihood too; `replicate_dynare_bugs=True` reproduces Dynare's matrix and error. The warning fires when the two matrices differ.
+
+<a id="dynare-bug-diffuse-corr-me-double-h"></a>
+#### Diffuse filter with correlated measurement errors (`diffuse-corr-me-double-h`)
+
+With `diffuse_filter` and `kalman_algo` 0 or 3, `dsge_likelihood.m` runs the diffuse periods observation by observation when `F_inf` is singular (more observed
+variables than unit roots). With correlated measurement errors that stage works on a state vector augmented with the errors (Durbin and Koopman 2012, section 6.4.3):
+`Z = [Z, I]`, `Q = blkdiag(Q, H)`, no measurement error left. The multivariate filter for the remaining periods then gets the augmented `T`, `R`, `Q`, `Z` and, again,
+`H`: `F = Z*P*Z' + H` holds the covariance of the errors twice. `kalman_algo=4`, which stays with the univariate filter, is right. pydyn continues with the state vector
+without the errors, so `H` enters once, and `kalman_algo` 0, 3 and 4 give the same likelihood (`tests/test_diffuse_corr_me.py`); `replicate_dynare_bugs=True`
+reproduces Dynare. The warning fires when periods remain after such a diffuse stage.
+
+<a id="dynare-bug-inv-gamma2-shifted"></a>
+#### `inv_gamma2_pdf` with a lower bound (`inv-gamma2-shifted`)
+
+`inverse_gamma_specification.m` computes the hyper-parameters of `lb + X`, `X` inverse gamma of type 2, from the mean `mu` and the standard deviation `sigma` of the
+prior: `nu = 2*(2+(mu-lb)^2/sigma^2)` and `s = 2*mu*(1+(mu-lb)^2/sigma^2)`. The mean of `X` is `s/(nu-2)` and must be `mu-lb`, so `s = 2*(mu-lb)*(...)`; with Dynare's `s`
+the prior has mean `lb + mu` and a standard deviation too large by the factor `mu/(mu-lb)`. Type 1 is right. pydyn uses `mu-lb`; `replicate_dynare_bugs=True` (or
+`pydyn.priors.Prior(..., replicate_dynare_bugs=True)`) reproduces Dynare. The warning fires for a type 2 prior with a third parameter other than 0.
+
+<a id="dynare-bug-reloaded-moments-old-drop"></a>
+#### Posterior moments of a reloaded chain (`reloaded-moments-old-drop`)
+
+`moments_varendo` works on sub-draws stored in `<fname>_posterior_draws<k>.mat`. `check_posterior_analysis_data.m` decides from the dates of the files whether they are up to
+date: after `estimation(load_mh_file, mh_replic=0, mh_drop=...)` the chain files have not changed, so Dynare returns the moments of the earlier run, whose sub-draws come from
+the draws kept with the earlier `mh_drop` (and with the earlier `sub_draws`), while every other posterior statistic uses the new one. pydyn takes new sub-draws from the
+draws now kept; with the same `mh_drop` and `sub_draws` it uses the stored ones, as Dynare. `replicate_dynare_bugs=True` always uses the stored ones. The warning fires when stored
+sub-draws are found that do not belong to the draws kept.
 
 <a id="dynare-bug-solvopt-one-parameter"></a>
 #### `solvopt` with one parameter (`solvopt-one-parameter`)
@@ -729,6 +860,23 @@ fires only when the random search is reached.
 `+occbin/solver.m` (lines 77-80) re-sets `simul.check_ahead_periods` to `simul.max_check_ahead_periods` when it exceeds it, but the message it prints
 concatenates the undefined variable `simul`, so Dynare stops with an error. pydyn lowers the value to the maximum, as the message says;
 `replicate_dynare_bugs=True` stops. The warning fires only when the value exceeds the maximum.
+
+<a id="dynare-bug-occbin-zero-exogenous"></a>
+#### OccBin with an exogenous variable whose steady state is not zero (`occbin-zero-exogenous`)
+
+`+occbin/get_deriv.m` evaluates `dynamic_resid` and `dynamic_g1` at the steady state of the endogenous variables but with `x = zeros(M_.exo_nbr)` for the exogenous
+ones, while the reference rules (`resol`) are computed at `oo_.exo_steady_state`. With `initval; g=0.2; end;` the matrices of every regime and the constant of the
+binding ones are those of another point, and the path is wrong from the first binding period on. pydyn uses `oo_.exo_steady_state` (checked against Dynare on the same model
+with the steady state of the exogenous variable written as a parameter, where Dynare is right); `replicate_dynare_bugs=True` reproduces Dynare. The warning
+fires only when the derivatives or residuals at zero differ from those at the steady state.
+
+<a id="dynare-bug-occbin-persistent-steady-state"></a>
+#### `occbin_solver` after a change of the steady state only (`occbin-persistent-steady-state`)
+
+`+occbin/solver.m` keeps `sto_dr` and `sto_M` in persistent variables and calls `resol` again only if `M_.params` has changed. When only the steady state has moved (a new
+`initval` value of an exogenous variable, then `steady`), the second `occbin_solver` returns the rules, the steady state (`oo_.occbin.simul.ys`, `oo_.dr`) and the paths of the
+first. pydyn solves the model again; `replicate_dynare_bugs=True` reproduces Dynare. The warning fires only when the new rules or steady state differ from
+the kept ones.
 
 <a id="dynare-bug-forecast-prefilter-var-list"></a>
 #### Forecast with `prefilter` and a `var_list` (`forecast-prefilter-var-list`)
@@ -1031,6 +1179,13 @@ parameters cannot be computed."); otherwise the search may still converge, to th
 another starting point. pydyn undoes the logged steady state first, as `estimation` does. `replicate_dynare_bugs=True` keeps the logged values
 as the starting point and the flag, as Dynare (checked against Octave 8.4: the same error, or the same steady state to the last bit).
 
+<a id="dynare-bug-smoother-uncertainty-corr-me"></a>
+#### Smoothed state uncertainty with correlated measurement errors (`smoother-uncertainty-corr-me`, noted only)
+
+With correlated measurement errors and the univariate smoother (`kalman_algo` 2 or 4, or after a singular forecast-error covariance) `DsgeSmoother.m` adds the errors to the state
+vector and cuts them out of its results, except `state_uncertainty0` and `alphahat0`: with `smoothed_state_uncertainty`, `store_smoother_results.m` stops with
+"=: nonconformant arguments (op1 is 3x3, op2 is 5x5)" (checked with Octave 8.4). pydyn returns the uncertainty of the model's variables, in both modes.
+
 Other Dynare behaviour that pydyn reproduces on purpose, without a switch (so without a warning), is listed with the module that does it (e.g.
 `pydyn/posterior_moments.py`). One more: the pruned theoretical moments of `stoch_simul` assign into `oo_.gamma_y` cell by cell
 (`disp_th_moments_pruned_state_space.m`), so cells a previous `stoch_simul` left beyond the ones they set survive (`pydyn/results_oo.py`).
@@ -1082,7 +1237,7 @@ of `korder/mex_capi.cc`, and links SuiteSparse's UMFPACK (`libumfpack`, `umfpack
 
 | Dynare's call | pydyn |
 |---|---|
-| `perfect_foresight_solver_core.m`: `bytecode('dynamic'[, 'block_decomposed'], ...)` (`stack_solve_algo` 1 and 6: `sim1_lbj.m`, or `solve_block_decomposed_problem.m` with `block`, ported as `pydyn/lbj.py` and `pydyn/block_decomposed.py`, calling the MEX file's `evaluate`), then `compute_maxerror.m`'s `bytecode('dynamic', 'evaluate', ...)` | `stack_solve_algo` 0, 4, 5 run in the MEX file (block Newton / Markowitz elimination / UMFPACK); 7 stops inside the MEX file as in Dynare (`Can't use option stack_solve_algo=7`, a failed simulation) |
+| `perfect_foresight_solver_core.m`: `bytecode('dynamic'[, 'block_decomposed'], ...)` (`stack_solve_algo` 1 and 6: `sim1_lbj.m`, or `solve_block_decomposed_problem.m` with `block`, ported as `pydyn/lbj.py` and `pydyn/block_decomposed.py`, calling the MEX file's `evaluate`), then `compute_maxerror.m`'s `bytecode('dynamic', 'evaluate', ...)` | `stack_solve_algo` 0, 4, 5 run in the MEX file (block Newton / Markowitz elimination / UMFPACK); 7 stops with the MEX file's message (`Can't use option stack_solve_algo=7`), as in Dynare |
 | `evaluate_steady_state.m`'s bytecode branch | `solve_algo` 5 and 6 in the MEX file; 1, 2, 4, 9, 12, 13, 14 through `dynare_solve` (pydyn's port) on the MEX file's residual and Jacobian, per block with `block` |
 | `evaluate_static_model.m`, `dyn_ramsey_static.m`, the residual check after a steady-state file | the MEX file's `evaluate` |
 | `stochastic_solvers.m`, order 1 | the Jacobian from `bytecode('dynamic', 'evaluate')`; at higher orders Dynare ignores the option and so does pydyn |

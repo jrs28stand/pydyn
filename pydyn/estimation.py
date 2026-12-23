@@ -1758,11 +1758,11 @@ class Estimation:
     def _setup_parameters(self):
         m = self.model
         for st in m.statements:
-            if st.get("statementName") in ("estimated_params_bounds", "prior", "std_prior", "corr_prior"):
+            if st.get("statementName") in ("prior", "std_prior", "corr_prior"):
                 raise NotImplementedError(f"{st['statementName']} blocks are not supported")
-        # estim_params_ as the estimated_params / estimated_params_remove statements executed so far leave it
+        # estim_params_ as the estimated_params* statements executed so far leave it, numbers evaluated (pydyn.declared)
         entries = m.estimated_entries()
-        if not entries and not any(st.get("statementName") == "estimated_params" for st in m.statements):
+        if not entries and not m.declared.has_estimated:
             raise EstimationError("the model has no estimated_params block")
         if not entries:
             raise EstimationError("the estimated_params block is empty")
@@ -1812,9 +1812,10 @@ class Estimation:
         shape = np.array([int(e["prior_distribution"]) for e, _, _ in ordered])
         if np.any(shape == 0) and np.any(shape != 0):
             raise EstimationError("estimation must be either fully ML or fully Bayesian")
-        self.prior = Prior(shape, get("mean"), get("std"), get("p3"), get("p4"), names=self.names)
+        self.prior = Prior(shape, get("mean"), get("std"), get("p3"), get("p4"), names=self.names,
+                           replicate_dynare_bugs=getattr(m, "_replicate_dynare_bugs", False))
         self.jscale_individual = get("jscale")
-        self._apply_init_blocks(init)
+        self._apply_calibration(init)
         k = np.isnan(init)
         if np.any(k) and not self.prior.is_bayesian:
             raise EstimationError("ML estimation requires all estimated parameters to be initialized")
@@ -1876,27 +1877,11 @@ class Estimation:
         nz[[k for _, k, _ in groups["vn"]]] = True
         self._H_check = np.flatnonzero(nz)
 
-    def _apply_init_blocks(self, init):
-        """``estimated_params_init`` blocks: explicit initial values; with ``use_calibration`` the estimated parameters
-        that have none start at their calibrated values (``do_parameter_initialization.m``: the calibrated standard
+    def _apply_calibration(self, init):
+        """``options_.use_calibration_initialization`` (``estimated_params_init(use_calibration)``): the estimated parameters
+        without an initial value start at their calibrated values (``do_parameter_initialization.m``: the calibrated standard
         deviation of a shock or measurement error that is 0 with an inverse gamma prior (IG1) is not used)."""
-        use_cal = False
-        for st in self.model.statements:
-            if st.get("statementName") != "estimated_params_init":
-                continue
-            use_cal = use_cal or bool(st.get("use_calibration_initialization") or st.get("use_calibration"))
-            for e in st.get("params", []):
-                if "param" in e:
-                    name = e["param"]
-                elif "var" in e:
-                    name = f"stderr {e['var']}"
-                else:
-                    name = f"corr {e['var1']}, {e['var2']}"
-                    if name not in self.names and f"corr {e['var2']}, {e['var1']}" in self.names:
-                        name = f"corr {e['var2']}, {e['var1']}"          # a correlation is symmetric
-                if name not in self.names:
-                    raise EstimationError(f"estimated_params_init: {name} is not estimated")
-                init[self.names.index(name)] = self._num(e["init_val"])
+        use_cal = self.model.options.get("estimation", {}).get("use_calibration_initialization", self.model.declared.use_calibration)
         if use_cal:
             m, g = self.model, self._groups
             Q, H = np.array(m.Sigma_e, float), np.array(m.me_H(self.varobs), float)
@@ -2256,15 +2241,12 @@ class Estimation:
     def _setup_trends(self):
         """Linear trends of an ``observation_trends`` block: coefficient expressions per observable."""
         self._trend_expr = None
-        for st in self.model.statements:
-            if st.get("statementName") == "observation_trends":
-                tr = st.get("trends", st.get("vals", []))
-                table = {d.get("var", d.get("name")): d.get("trend", d.get("value")) for d in tr} \
-                    if isinstance(tr, list) else dict(tr)
-                unknown = [v for v in table if v not in self.varobs]
-                if unknown:
-                    raise EstimationError(f"observation_trends on non-observed variables: {unknown}")
-                self._trend_expr = [table.get(v) for v in self.varobs]
+        table = self.model.declared.trends
+        if table is not None:
+            unknown = [v for v in table if v not in self.varobs]
+            if unknown:
+                raise EstimationError(f"observation_trends on non-observed variables: {unknown}")
+            self._trend_expr = [table.get(v) for v in self.varobs]
 
     def _trend(self, params, nobs):
         if self._trend_expr is None:
@@ -2272,7 +2254,7 @@ class Estimation:
         libm = _rl.exact()                 # compute_trend_coefficients.m: eval(t{i}) with Octave's scalar log/exp
         coeff = np.array([0.0 if e is None else float(self.model.eval_expr(e, {"params": params}, libm=libm))
                           for e in self._trend_expr])
-        first = int(self.options["first_obs"])
+        first = int(self.options_first_obs)
         add = np.outer(coeff, np.arange(first, first + nobs))
         if self.options["prefilter"]:                 # bsxfun(@minus, trend_addition, mean(trend_addition, 2))
             add = add - (np.cumsum(add, axis=1)[:, -1:] / nobs if nobs else 0.0)
@@ -2288,12 +2270,14 @@ class Estimation:
 
     def _setup_data(self, data):
         o = self.options
-        data_command = [st for st in self.model.statements if st.get("statementName") == "estimation_data"]
         if data is None:
-            if not o["datafile"] and not data_command:
+            data = o["datafile"] or self.model.declared.data_options().get("file")
+            if not data:
                 raise EstimationError("no data: pass data=... or set the datafile option")
-            data = o["datafile"] or data_command[-1].get("options", {}).get("file")
         base = self.model.json_dir.parents[2] if hasattr(self.model, "json_dir") else None
+        #: options_.first_obs: the data command leaves it alone (its own first_obs is options_.dataset.first_obs); the integer periods of
+        #: heteroskedastic_shocks and the observation trends count from it
+        self.options_first_obs = o["first_obs"]
         if not isinstance(data, (dict, np.ndarray)):                   # data command, dates (pydyn.dates)
             from .dates import apply_data_command
             if isinstance(data, (str, Path)) and data != o["datafile"]:
@@ -2326,10 +2310,11 @@ class Estimation:
             self._data_index = [np.flatnonzero(~nan[t]) for t in range(nobs)]
             rows = np.flatnonzero(nan.any(axis=1))
             self._no_more_missing = int(rows[-1]) + 1          # 0-based first period without gaps after
+            if o["endogenous_prior"] and self._no_more_missing + 1 >= nobs - 10:         # dynare_estimation_init.m
+                raise EstimationError("The endogenous_prior-option does not support your missing data. (There are too many missing "
+                                      "observations: it needs a consistent sample of at least 10 full observations at the end)")
         else:
             self._data_index, self._no_more_missing = None, 0
-        if o["presample"] >= nobs:
-            raise EstimationError("presample must be smaller than the number of observations")
 
     def check_prefilter(self, theta=None):
         """True if the observed variables have a zero steady state (zero log steady state under
@@ -2341,8 +2326,7 @@ class Estimation:
         """The deviation (declaration order, zero elsewhere) of the period-0 state set by a ``filter_initial_state`` block
         (set_Kalman_starting_values.m), or None without a block."""
         if not hasattr(self, "_fis_blocks"):
-            from .smoother import _statements
-            self._fis_blocks = bool(_statements(self.model, "filter_initial_state"))
+            self._fis_blocks = self.model.declared.initial_state is not None
         if not self._fis_blocks:
             return None
         from .smoother import _initial_state
@@ -2406,8 +2390,6 @@ class Estimation:
             a_tm0 = np.zeros(mm)
             a_tm0[self._restrict_columns] = a0[self._state_var]
         if a0 is not None:
-            if o["lik_init"] == 3:
-                raise NotImplementedError("filter_initial_state with the diffuse filter (lik_init=3) is not supported")
             a = _rl.mtimes(T, a0[r]).ravel() if exact else T @ a0[r]      # dsge_likelihood.m: a = set_Kalman_starting_values(a, ...); a_0_given_tm1 = T*a
         pre = int(o["presample"])
         kw = dict(kalman_tol=o["kalman_tol"], riccati_tol=o["riccati_tol"], presample=pre)
@@ -2415,6 +2397,7 @@ class Estimation:
                    data_index=self._data_index)
         algo = o["kalman_algo"]
         dLIK, dp, dlik = 0.0, 0, np.zeros(0)
+        double_h = None
 
         pp_ = len(z)
         correlated = bool(np.any(np.abs(Hm - np.diag(np.diag(Hm))) >= 1e-14))
@@ -2505,6 +2488,9 @@ class Estimation:
             algo = 3 if algo == 0 else algo
             Pstar, Pinf = kalman.compute_Pinf_Pstar(z, T, R, Q, o["qz_criterium"], self._restrict_columns)
             singular = False
+
+            def dp_left(dlik_):
+                return len(dlik_) < Y.shape[1]
             if algo == 3:
                 dLIK, dlik, a1, P = kalman.kalman_filter_d(Y, a, Pinf, Pstar, T, QQf, Hm, z, **dkw)
                 if np.isinf(dLIK):
@@ -2518,8 +2504,16 @@ class Estimation:
                 # variable) when the univariate filter follows; when a multivariate filter follows (a singular diffuse stage
                 # with kalman_algo 3) only sum(dlik, 2) is used
                 dLIK, dlik, a, P = kalman.univariate_kalman_filter_d(
-                    Y, np.zeros(mm + (pp_ if correlated else 0)), aug_P(Pinf, np.zeros((pp_, pp_))), aug_P(Pstar, Hm),
+                    Y, aug_a(a), aug_P(Pinf, np.zeros((pp_, pp_))), aug_P(Pstar, Hm),
                     Tu, QQu, Hd, Zm, lik_matrix=per_observation, **dkw)
+                if singular and correlated and dp_left(dlik):
+                    # the multivariate filter follows, on a state vector that holds the measurement errors already (their
+                    # covariance is in P): Dynare passes H again.  Without the errors the filter starts from the same
+                    # distribution and H enters once
+                    if dynare_bug("diffuse-corr-me-double-h", bool(getattr(self.model, "_replicate_dynare_bugs", False)), self.model):
+                        double_h = (Tu, QQu, Zm)
+                    else:
+                        a, P = a[:mm], P[:mm, :mm]
             if np.isnan(dLIK):
                 raise _Rejected("the diffuse filter did not leave the diffuse stage, or a variance is negative (info 45)", 45)
             dp = len(dlik)
@@ -2530,6 +2524,8 @@ class Estimation:
         lik = None
         if QQf.ndim == 3:
             QQ = QQf[:, :, dp:]
+            if double_h is not None:
+                double_h = (double_h[0], double_h[1][:, :, dp:], double_h[2])
         fast = bool(o["fast_kalman_filter"]) and algo in (1, 3) and di is None and QQf.ndim == 2
         if fast:
             # dsge_likelihood.m: Chandrasekhar recursions (kalman_filter_fast.m); not with missing data, and diffuse periods
@@ -2541,6 +2537,14 @@ class Estimation:
                 if not o["use_univariate_filters_if_singularity_is_detected"]:
                     raise _Rejected("the forecast-error covariance is singular (info 50)", 50)
                 algo = 2 if algo == 1 else 4
+        elif double_h is not None:                      # Dynare's filter after the augmented diffuse stage
+            LIK, lik = kalman.kalman_filter_general_z(Y[:, dp:], a, P, *double_h[:2], Hm, double_h[2], diffuse_periods=dp,
+                                                      data_index=di, no_more_missing=nmm,
+                                                      rescale=bool(o["rescale_prediction_error_covariance"]), **kw)
+            if np.isinf(LIK):
+                if not o["use_univariate_filters_if_singularity_is_detected"]:
+                    raise _Rejected("the forecast-error covariance is singular (info 50)", 50)
+                algo = 4
         elif algo in (1, 3):
             out = kalman.kalman_filter(Y[:, dp:], a, P, T, QQ, Hm, z, diffuse_periods=dp, data_index=di,
                                        no_more_missing=nmm, return_lik=True,
@@ -2787,7 +2791,7 @@ class Estimation:
         if not self.options["heteroskedastic_filter"]:
             return R @ Q @ R.T if QQ is None else QQ
         from . import heteroskedastic
-        key = (self.nobs, int(self.options["first_obs"]), getattr(self, "first_date", None))
+        key = (self.nobs, int(self.options_first_obs), getattr(self, "first_date", None))
         if getattr(self, "_het_key", None) != key:
             self._het_arrays = heteroskedastic.q_arrays(self.model, *key)
             self._het_key = key
@@ -2880,7 +2884,8 @@ class Estimation:
             pr = self.prior
             p1, p2 = pr.p1[sl].copy(), pr.p2[sl].copy()
             p1[pr.shape[sl] == 5] = p2[pr.shape[sl] == 5] = np.nan        # uniform: bounds only (as the declared estimated_params entry)
-            self._init_prior_ = Prior(pr.shape[sl], p1, p2, pr.p3[sl], pr.p4[sl], names=self.names[sl])
+            self._init_prior_ = Prior(pr.shape[sl], p1, p2, pr.p3[sl], pr.p4[sl], names=self.names[sl],
+                                      replicate_dynare_bugs=pr.replicate_dynare_bugs)
         return self._init_prior_
 
     def _endogenous_prior(self, theta):
@@ -3601,6 +3606,11 @@ class Estimation:
             data["hh"] = np.asarray(mode.hessian, float)
         np.savez(path, **data)
 
+    def mode_file_start(self, path):
+        """``xparam1`` as check_mode_file.m leaves it: the values of the mode file; when a mode is to be computed, a file for another
+        list of parameters gives those it has."""
+        return self.load_mode(path, partial=self.options["mode_compute"] not in (0, "0"))[0]
+
     def load_mode(self, path, partial=False):
         """Mode and Hessian (or None) from an ``.npz`` file written by :meth:`save_mode` or from a
         Dynare mode file (``<model>/Output/<model>_mode.mat``, also ``_mh_mode.mat``). The file is
@@ -3632,6 +3642,12 @@ class Estimation:
         x = np.atleast_1d(np.asarray(data["xparam1"], float)).ravel()
         hh = np.atleast_2d(np.asarray(data["hh"], float)) if "hh" in data and np.size(data["hh"]) else None
         names = [str(v).strip() for v in np.atleast_1d(data["parameter_names"])] if "parameter_names" in data else None
+        if names is not None and x.size > self.n and self.options["mode_compute"] in (0, "0"):
+            # check_mode_file.m, "Fix mode_file (remove unused parameters)"
+            for mine in (self.dynare_names(), self.names):
+                if all(v in names for v in mine):
+                    k = [names.index(v) for v in mine]
+                    return x[k], None if hh is None else hh[np.ix_(k, k)]
         if x.size != self.n:
             raise EstimationError(f"mode_file {found}: {x.size} parameters in the file, {self.n} are estimated")
         mine = self.names

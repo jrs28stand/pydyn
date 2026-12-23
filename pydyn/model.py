@@ -21,6 +21,7 @@ import numpy as np
 
 from . import dates as _dates
 from . import external, matlab, resid_m
+from .declared import Declared, DeclaredError
 from .preprocessor import RESID_M_FILE
 from .expr import FAST_ERRORS, FAST_NAMESPACE, NAMESPACE, VNAMESPACE, VArr, Translator, safe_name, temp_name
 from .options import ACCUMULATED_OPTIONS
@@ -64,6 +65,45 @@ _OSR_STICKY = ("optim_opt", "osr.opt_algo", "osr.maxit", "osr.tolf", "analytic_d
 
 class ModelError(Exception):
     pass
+
+
+def _simul_statements(st):
+    """``simul(...)`` (SimulStatement::writeOutput): perfect_foresight_setup, then perfect_foresight_solver, with the options of
+    both."""
+    from .perfect_foresight import _SETUP_KEYS
+    opts = dict(st.get("options") or {})
+    setup = {k: opts.pop(k) for k in list(opts) if k in set(_SETUP_KEYS.values())}
+    return ({"statementName": "perfect_foresight_setup", "options": setup}, {"statementName": "perfect_foresight_solver", "options": opts})
+
+
+def _shock_paths_statements(statements):
+    """The two parts of each ``shock_paths`` block, as ShockPathsStatement::writeOutput writes them: the exo_paths (M_.shock_paths; run
+    by pydyn/results_sp.py, ``_block`` is the block's number among the functions the preprocessor writes) and the exogenize / endogenize
+    paths, which go where a perfect_foresight_controlled_paths block puts its own (M_.perfect_foresight_controlled_paths)."""
+    out, n = [], 0
+    for st in statements:
+        if st.get("statementName") != "shock_paths":
+            out.append(st)
+            continue
+        controlled, exo, over = st.get("controlled_paths"), st.get("exo_paths"), bool(st.get("overwrite"))
+        if exo or over:
+            out.append({**{k: v for k, v in st.items() if k != "controlled_paths"}, "_block": n})
+        if controlled or over:
+            out.append({"statementName": "perfect_foresight_controlled_paths", "learnt_in": st.get("learnt_in", 1),
+                        "paths": controlled or [], "overwrite": over})
+        n += 1
+    return out
+
+
+def _n_periods(v):
+    """The number of periods of a ``periods`` entry (numbers or dates)."""
+    try:
+        return int(v["period2"]) - int(v["period1"]) + 1
+    except (TypeError, ValueError):            # dates (pydyn.dates)
+        try:
+            return (_dates.Date.parse(v["period2"]) - _dates.Date.parse(v["period1"])) + 1
+        except (ValueError, TypeError):
+            return 1
 
 
 class Model:
@@ -119,6 +159,8 @@ class Model:
             text = re.sub(r'\\(.)', lambda mo: mo.group(0) if mo.group(1) in '"\\/bfnrtu' else "\\\\" + mo.group(1), text)
             # ... a doubled closing quote after period2 in shocks(learnt_in/dates) paths ...
             text = re.sub(r'("period2"\s*:\s*"[^"\n]*")"', r"\1", text)
+            # ... the same after a number in shock_paths blocks: "period2" :1", "value": ...
+            text = re.sub(r'("period2"\s*:\s*-?\d+)"(?=\s*,\s*"value")', r"\1", text)
             # ... a missing comma in model_comparison lists, a missing quote in matched_irfs_weights ...
             text = re.sub(r'("name":\s*"[^"\n]*")("prior":)', r"\1, \2", text)
             text = re.sub(r'("exo\d":\s*)([A-Za-z_]\w*")', r'\1"\2', text)
@@ -135,6 +177,10 @@ class Model:
             mf = json.loads(text)
         self._cache = CACHE if cache is None else bool(cache)
         self.raw = mf
+        if any(st.get("statementName") == "simul" for st in mf.get("statements", [])):
+            mf["statements"] = [x for st in mf["statements"] for x in (_simul_statements(st) if st.get("statementName") == "simul" else (st,))]
+        if any(st.get("statementName") == "shock_paths" for st in mf.get("statements", [])):
+            mf["statements"] = _shock_paths_statements(mf["statements"])
         self._read_macro_facts(json_dir, mf)
 
         self.endo_names = [d["name"] for d in mf["endogenous"]]
@@ -165,15 +211,6 @@ class Model:
 
         self.varobs = list(mf.get("varobs", []))
         self.statements = mf.get("statements", [])
-        for _st in self.statements:
-            # shock_paths { exogenize ...; endogenize ... } is the controlled-paths block (Dynare 7.2 stores it in
-            # M_.perfect_foresight_controlled_paths with the block's learnt_in); the exo_paths expressions are not ported
-            if _st.get("statementName") == "shock_paths" and _st.get("controlled_paths") and not _st.get("exo_paths") \
-                    and not _st.get("overwrite"):
-                _st["statementName"] = "perfect_foresight_controlled_paths"
-                _st["paths"] = _st["controlled_paths"]
-        self._est_entries = []                # estim_params_ as the estimated_params statements executed so far build it
-        self._est_executed = False
         self._mark_estimated_params_overwrite()
         self._deriv_keys = [k for k in mf if k.startswith("dynamic_g") and k.endswith("_sparse_indices")]
         self.unhandled_statements: list[str] = []
@@ -211,8 +248,8 @@ class Model:
                 return f"params[{self._ip[name]}]"
             return None
 
-        return Translator(resolve, steady=self._steady_ref("ss[{}]"),
-                          shiftable=set(self._ie) | set(self._ix) | set(self._ixd))
+        return Translator(resolve, steady=self._steady_ref("ss[{}]"),                 # a(-1) of a parameter a is a: Dynare
+                          shiftable=set(self._ie) | set(self._ix) | set(self._ixd) | set(self._ip))   # warns and ignores it
 
     def _steady_ref(self, fmt):
         def steady(v):
@@ -235,9 +272,18 @@ class Model:
                 return f"params[{self._ip[name]}]"
             return None
 
-        # in the static model STEADY_STATE(v) is v itself
-        return Translator(resolve, steady=self._steady_ref("y[{}]"),
-                          shiftable=set(self._ie) | set(self._ix) | set(self._ixd))
+        # in the static model STEADY_STATE(v) is v itself; the preprocessor writes STEADY_STATE(T) where the argument is one of its
+        # temporary terms (or a model local variable), which then is the answer
+        symbol = self._steady_ref("y[{}]")
+
+        def steady(v):
+            if v in tr.temps:
+                return temp_name(v)
+            return safe_name(v) if v in tr.local_names else symbol(v)
+
+        tr = Translator(resolve, steady=steady, shiftable=set(self._ie) | set(self._ix) | set(self._ixd) | set(self._ip))
+        tr.local_names = set()
+        return tr
 
     @staticmethod
     def _locals(block):
@@ -270,6 +316,7 @@ class Model:
         source runs with Python floats (expr.FAST_NAMESPACE) and with numpy (expr.NAMESPACE)."""
         tr.temps = {d["temporary_term"] for k, v in block.items() if k.startswith("temporary_terms_") for d in v}
         tr.temps |= external.term_names(block)
+        tr.local_names = {k for k, _ in self._locals(block)}
         assign = [f"    {safe_name(k)} = {tr(v)}" for k, v in self._locals(block)]
 
         def temps(key):
@@ -539,6 +586,7 @@ class Model:
         self.me_cov: dict[tuple, float] = {}
         self.me_corr: dict[tuple, float] = {}
         self.occbin_constraints = []
+        self.declared = Declared(self)
         self.options: dict[str, dict] = {}
         #: (statement, its own options) in file order, for the statements whose options accumulate in
         #: Dynare's options_ (see pydyn.options.accumulated)
@@ -553,6 +601,8 @@ class Model:
         # (index of the last Dynare statement run before it, "steady_state" | "exo_steady_state" | "unknown", values)
         self._oo_events: list = []
         self._stmt_values: dict = {}               # id(statement) -> values an initval/endval block left in oo_
+        self._calibration_at: dict = {}            # id(statement) -> see _record_calibration
+        self._loaded_params = None                 # the parameters at the end of the file
         self._endval_seen = False
         #: set when MATLAB code read a numerically computed steady state: the calibration from that
         #: point on is only as accurate as the steady-state solver (Dynare's tolerance)
@@ -566,11 +616,19 @@ class Model:
         # parameters and steady-state values an earlier steady/stoch_simul has changed in Dynare
         self._matlab = matlab.ModSession(self, ModelError)
         self._matlab.run(self.statements)
+        self._loaded_params = self.params.copy()
         if self._n_surprise > 1 and getattr(self, "_surprise_flag_unknown", False):
             warnings.warn("several shocks(surprise) blocks: they are merged; Dynare's 'overwrite' "
                           "option is not visible in the preprocessor output")
         if self.unhandled_statements:
             warnings.warn(f"statements not handled: {sorted(set(self.unhandled_statements))}")
+
+    def _record_calibration(self, st):
+        """The parameters a statement works with, for perfect_foresight's replay of the file (a parameter changed after a ``steady``
+        does not move that steady state), and the exogenous variables a steady with homotopy has moved."""
+        exo = {v: self._oo[v] for v in self.exo_names if v in self._oo} \
+            if st["statementName"] == "steady" and st.get("options", {}).get("homotopy_mode") else None
+        self._calibration_at[id(st)] = (self.params.copy(), exo)
 
     def _value(self, s, local=None) -> float:
         """Value of an expression in a Dynare statement (Dynare passes these to MATLAB).  The fast
@@ -605,72 +663,9 @@ class Model:
             for st, f in zip(sts, flags):
                 st["overwrite"] = f
 
-    @staticmethod
-    def _est_key(e):
-        if "param" in e:
-            return ("param", e["param"])
-        if "var" in e:
-            return ("var", e["var"])
-        return ("corr", frozenset((e["var1"], e["var2"])))
-
-    @staticmethod
-    def _est_label(e, key):
-        if key[0] == "param":
-            return f"Parameter {e['param']}"
-        if key[0] == "var":
-            return f"The standard deviation of {e['var']}"
-        return f"The correlation between {e['var1']} and {e['var2']}"
-
-    def _est_add(self, st):
-        """``estimated_params`` (the driver's estim_params_ concatenation, with its errors for a repeated entry)."""
-        for e in st.get("params", []):
-            if e.get("type") == "skewness":      # `skew <shock>, ...;`: estim_params_.skew_exo (the skewed Kalman filter)
-                raise NotImplementedError(
-                    f"estimated_params: skew {e.get('var')} (estim_params_.skew_exo, the skewness of a shock estimated with the "
-                    "skewed Kalman filter) is not supported; pydyn would otherwise read it as a standard deviation")
-        if st.get("overwrite"):
-            self._est_entries = []
-        for e in st.get("params", []):
-            key = self._est_key(e)
-            if any(self._est_key(o) == key for o in self._est_entries):
-                what = self._est_label(e, key)
-                raise ModelError(f"{what} has been specified twice in two concatenated 'estimated_params' blocks. "
-                                 "Depending on your intention, you may want to use the 'overwrite' option or an "
-                                 "'estimated_params_remove' block.")
-            self._est_entries.append(e)
-        self._est_executed = True
-
-    def _est_remove(self, st):
-        """``estimated_params_remove``: the entries must be estimated (the driver stops otherwise)."""
-        for e in st.get("params", []):
-            key = self._est_key(e)
-            if not any(self._est_key(o) == key for o in self._est_entries):
-                if key[0] == "param":
-                    msg = f"estimated_params_remove: the parameter {e['param']} is not estimated."
-                elif key[0] == "var":
-                    msg = f"estimated_params_remove: the standard deviation of {e['var']} is not estimated."
-                else:
-                    msg = f"estimated_params_remove: the correlation between {e['var1']} and {e['var2']} is not estimated."
-                raise ModelError(msg)
-            self._est_entries = [o for o in self._est_entries if self._est_key(o) != key]
-        self._est_executed = True
-
     def estimated_entries(self):
-        """The entries of the estimated_params blocks as they stand after the statements executed so far (a model
-        whose statements were not executed one by one: all blocks of the file in order)."""
-        if self._est_executed:
-            return list(self._est_entries)
-        saved, flag = self._est_entries, self._est_executed
-        self._est_entries = []
-        try:
-            for st in self.statements:
-                if st.get("statementName") == "estimated_params":
-                    self._est_add(st)
-                elif st.get("statementName") == "estimated_params_remove":
-                    self._est_remove(st)
-            return list(self._est_entries)
-        finally:
-            self._est_entries, self._est_executed = saved, flag
+        """The rows of ``estim_params_`` as the statements executed so far leave them (:mod:`pydyn.declared`)."""
+        return list(self.declared.estimated)
 
     @staticmethod
     def _read_macro_facts(json_dir, mf):
@@ -708,12 +703,15 @@ class Model:
     def _exec_statement(self, st):
         """One Dynare statement of the .mod file."""
         kind = st["statementName"]
-        if kind == "estimated_params":
-            self._est_add(st)
-        elif kind == "estimated_params_remove":
-            self._est_remove(st)
+        try:
+            self.declared.execute(st)
+        except DeclaredError as exc:
+            raise ModelError(str(exc)) from None
         if kind == "param_init":
-            self.params[self._ip[st["name"]]] = self._value(st["value"])
+            if st["name"] in self._ip:            # a name moved by change_type is only a variable of the workspace (t = 0.4;)
+                self.params[self._ip[st["name"]]] = self._value(st["value"])
+            else:
+                self.workspace[st["name"]] = self._value(st["value"])
         elif kind == "initval" or (kind == "endval" and "learnt_in" not in st):
             target = self.initval if kind == "initval" else self.endval
             self._endval_seen = self._endval_seen or kind == "endval"
@@ -722,8 +720,8 @@ class Model:
                 target[d["name"]] = self._oo[d["name"]] = stored[d["name"]] = self._eval_with_vars(d["value"])
                 self._matlab.oo_written.add(d["name"])
             self._set_oo_auxiliary()
-        elif kind == "endval":
-            pass                                   # endval(learnt_in=...): read by perfect_foresight
+        elif kind == "endval":                     # endval(learnt_in=...): read by perfect_foresight, the values are those of now
+            self._stmt_values[id(st)] = {"learnt": [self._det_value(d["value"], 1) for d in st.get("vals", [])]}
         elif kind == "load_params_and_steady_state":
             stored = self._stmt_values[id(st)] = {}
             for d in st.get("values", []):
@@ -746,7 +744,9 @@ class Model:
                 {**v, "evaluated": self._surprise_value(v["value"])} for v in sh["values"]]} for sh in st["surprise_shocks"]]}
             self.options.setdefault("shock_paths", []).append(st)
         elif kind == "shocks" and "learnt_in" in st:
-            pass                                   # shocks(learnt_in=...): news for perfect_foresight, not Sigma_e
+            # shocks(learnt_in=...): news for perfect_foresight, not Sigma_e
+            self._stmt_values[id(st)] = {"learnt": [self._det_value(v["value"], _n_periods(v)) for d in st.get("learnt_shocks", [])
+                                                    for v in d["values"]]}
         elif kind == "shocks":
             self._shocks(st)
         elif kind == "occbin_constraints":
@@ -755,11 +755,14 @@ class Model:
             self.unhandled_statements.append("homotopy_setup: whether it has the from_initval_to_endval option could not be read from the "
                                              "macro-expanded source (Dynare 7.2's JSON drops it)")
         elif kind == "homotopy" and (st.get("values") or st.get("from_initval_to_endval")) and all(
-                d["name"] in self._ip or d["name"] in self._ix for d in st["values"]):
+                d["name"] in self._ip or d["name"] in self._ix or d["name"] in self._ixd for d in st["values"]):
             # applied by the next steady(homotopy_mode=...).  from_initval_to_endval (steady.m): every exogenous variable the block
             # does not list moves from its initval value to its endval value; pydyn's steady state at the endval values (the
             # exogenous values after the endval block) is where that homotopy ends, so only the endval block is required
-            self._homotopy = st["values"]
+            # the driver writes the values into options_.homotopy_values when it reaches the block
+            self._homotopy = [{"name": d["name"], "final_value": self.eval_expr(d["final_value"]),
+                               "initial_value": (float("nan") if d.get("initial_value") in (None, "", "NaN")
+                                                 else self.eval_expr(d["initial_value"]))} for d in st["values"]]
             self._homotopy_endval = bool(st.get("from_initval_to_endval"))
         elif kind in ("steady", "check", "occbin_setup", "occbin_graph", "rplot"):
             if kind in ACCUMULATED_OPTIONS:
@@ -774,7 +777,7 @@ class Model:
                 # Dynare's steady moves these parameters and exogenous variables to their final values
                 # (it stops with an error if the homotopy fails); later statements see the final values
                 for d in self._homotopy:
-                    val = self.eval_expr(d["final_value"])
+                    val = d["final_value"]
                     if d["name"] in self._ip:
                         self.params[self._ip[d["name"]]] = val
                     else:
@@ -844,9 +847,9 @@ class Model:
         elif kind in ("native", "verbatim"):
             pass                                   # run by pydyn.matlab.ModSession
         elif kind == "estimated_params_remove":
-            pass                                   # applied above (_est_remove)
+            pass                                   # applied above (pydyn.declared)
         elif kind == "heteroskedastic_shocks":
-            pass                                   # read by pydyn.heteroskedastic (heteroskedastic_filter)
+            pass                                   # kept in self.declared (heteroskedastic_filter)
         elif kind == "estimation_data":
             self.options[kind] = st.get("options", {})          # the data command: read by pydyn.dates / Estimation
         elif kind == "set_time":
@@ -894,14 +897,7 @@ class Model:
         for d in st.get("deterministic_shocks", []):
             vals = out.setdefault(d["var"], [])
             for v in d["values"]:
-                try:
-                    n = int(v["period2"]) - int(v["period1"]) + 1
-                except (TypeError, ValueError):            # dates (pydyn.dates)
-                    try:
-                        n = (_dates.Date.parse(v["period2"]) - _dates.Date.parse(v["period1"])) + 1
-                    except (ValueError, TypeError):
-                        n = 1
-                vals.append(self._det_value(v["value"], n))
+                vals.append(self._det_value(v["value"], _n_periods(v)))
 
     def _histval_values(self, st):
         """histval values evaluated where the block stands (perfect_foresight uses them); a value
@@ -1292,7 +1288,7 @@ class Model:
 
     def exo_det_steady(self):
         """Steady-state values of the varexo_det variables (initval, else 0), as oo_.exo_det_steady_state."""
-        return np.array([self.initval.get(v, 0.0) for v in self.exo_det_names], float)
+        return np.array([self._oo.get(v, self.initval.get(v, 0.0)) for v in self.exo_det_names], float)
 
     def exo_steady(self, terminal=False):
         src = {**self.initval, **self.endval} if terminal else self.initval

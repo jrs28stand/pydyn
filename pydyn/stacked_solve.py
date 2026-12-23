@@ -72,7 +72,7 @@ def _solve(f, z, o, stream=None):
     if algo == 0 and getattr(f, "fsolve_fvec", None) is not None:
         res = f.fsolve_fvec                          # fsolve's fval
     elif f.calls == 1:
-        res = f.last[1]                              # the initial guess solves the problem (or cannot be evaluated): no more evaluations
+        res = f.last[0]                              # the initial guess solves the problem (or cannot be evaluated): no more evaluations
     else:
         res = f(x)[0]                                # dynare_solve.m ends with [fvec, fjac] = feval (f, x)
     return x, err, res

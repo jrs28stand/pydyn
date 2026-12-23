@@ -31,6 +31,7 @@ import numpy as np
 from scipy import sparse
 
 from . import extended_path as _ep
+from .extended_path import _pf
 
 
 class SEPError(Exception):
@@ -393,8 +394,11 @@ class Tree:
             return self.problem(v, endo_simul, exo_simul)
 
         with np.errstate(all="ignore"):
-            f0 = fun(y)[0]
-            if np.all(np.isfinite(f0)) and np.max(np.abs(f0)) < tolf:
+            algo = int(o.get("solve_algo", 9))
+            f0 = fun(y)[0] if algo == 9 else np.zeros(0)
+            if algo != 9:
+                ynew, err = _other_solver(self, fun, y, algo, o)
+            elif np.all(np.isfinite(f0)) and np.max(np.abs(f0)) < tolf:
                 err, ynew = False, np.asarray(y, float)
             else:
                 ynew, err = _ep.trust_region(fun, y, tolf, tolx, int(o["simul.maxit"]),
@@ -604,6 +608,34 @@ class Tree1(Tree):
         dim = self.dimension
         A = sparse.coo_matrix((np.concatenate(a1v), (np.concatenate(a1r), np.concatenate(a1c))), shape=(dim, dim)).tocsc()
         return res.reshape(-1, order="F")[self.i_upd_r], A
+
+
+def _other_solver(tree, fun, y, algo, o):
+    """``dynare_solve(@ep_problem_<k>, y, ...)`` with an ``ep.solve_algo`` other than 9: LMMCP (10) with the bounds of the model's
+    complementarity conditions in every block, else pydyn's port of dynare_solve on the sparse system.  Returns ``(y, errorflag)``."""
+    if algo != 10:
+        from . import stacked_solve as _ss
+        ynew, err, _ = _ss._solve(_ss._Problem(lambda z, jac: fun(z)), np.asarray(y, float), o, getattr(tree.model, "_dynare_stream", None))
+        return ynew, bool(err)
+    lb, ub, eq = _pf.complementarity_conditions(tree.model, tree.params)
+    n = tree.n
+    blocks = len(y) // n
+    LB, UB = np.tile(lb, blocks), np.tile(ub, blocks)
+    if type(tree) is Tree and not np.array_equal(eq, np.arange(n)):
+        # ep_problem_0.m does not reorder the equations (pfm.eq_index), so that LMMCP pairs them with the wrong variables;
+        # ep_problem_1.m does
+        if not getattr(tree.model, "_replicate_dynare_bugs", False):
+            raise SEPError("ep.solve_algo = 10 (LMMCP) with the full tree (options_.ep.stochastic.algo = 0): Dynare 7.2's ep_problem_0.m does "
+                           "not pair the equations with the variables of the complementarity conditions, so its results are wrong; use "
+                           "options_.ep.stochastic.algo = 1 (sparse tree), or replicate_dynare_bugs=True for Dynare's numbers")
+        eq = np.arange(n)
+    order = (np.arange(blocks)[:, None] * n + np.asarray(eq, int)[None, :]).ravel()          # pfm.eq_index in every block
+
+    def reordered(z, jac):
+        r, A = fun(z)
+        return r[order], (A.tocsr()[order].tocsc() if jac else None)
+    z, _F, flag, _it = _pf.lmmcp(reordered, y, LB, UB, tolfun=o.get("lmmcp.tolfun"), maxiter=o.get("lmmcp.maxiter", 500))
+    return z, flag != 1
 
 
 def run(model, params, ss, xss, Sigma_e, ep, samplesize, y0, shocks, o, log=None, first_order=None):

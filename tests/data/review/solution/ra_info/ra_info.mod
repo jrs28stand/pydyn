@@ -1,0 +1,10 @@
+var c k x; varexo e; parameters aa alph delt bet tt; alph=.5; delt=.02; bet=.05; aa=.5; tt=2;
+model; c+k=aa*x*k(-1)^alph+(1-delt)*k(-1); x=0.9*x(-1)+0.1+e; end;
+initval; k=12; end;
+steady_state_model; x=1; c=aa*x*k^alph-delt*k; end;
+shocks; var e; stderr 0.02; end;
+planner_objective ln(c);
+ramsey_model(planner_discount=0.95,instruments=(k));
+steady;
+options_.noprint=true; M2=M_; M2.params(1)=NaN; [ys,pp,info]=evaluate_steady_state(oo_.steady_state,oo_.exo_steady_state,M2,options_,true); oo_.z1=info;
+options_.ramsey.maxit=2; o2=options_; ys0=oo_.steady_state; ys0(2)=2; [ys,pp,info]=evaluate_steady_state(ys0,oo_.exo_steady_state,M_,o2,true); oo_.z2=info;

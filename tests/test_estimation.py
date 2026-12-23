@@ -263,12 +263,20 @@ def test_kalman_algo_choices_agree(load):
 # ------------------------------------------------------------------ priors
 def test_prior_families_match_dynare():
     """Hyper-parameters (set_prior.m and helpers) and log densities (priordens.m) on a grid, for
-    beta, gamma, normal, inverse gamma 1 and 2, uniform and Weibull, with and without p3/p4."""
+    beta, gamma, normal, inverse gamma 1 and 2, uniform and Weibull, with and without p3/p4. A shifted inverse gamma 2
+    has Dynare's hyper-parameters (dynare-bug inv-gamma2-shifted) when the bugs are reproduced; the default has the
+    mean and standard deviation asked for."""
     q = ref("est_priors.mat")
     shapes_seen = set()
+    shifted = 0
     for i, row in enumerate(q["spec"]):
-        pr = Prior([int(row[0])], [row[1]], [row[2]], [row[3]], [row[4]])
+        pr = Prior([int(row[0])], [row[1]], [row[2]], [row[3]], [row[4]], replicate_dynare_bugs=True)
         shapes_seen.add(int(row[0]))
+        if row[0] == 6 and pr.p3[0] != 0:
+            c = Prior([6], [row[1]], [row[2]], [row[3]], [row[4]])
+            s, nu, lb = c.p6[0], c.p7[0], c.p3[0]
+            np.testing.assert_allclose([s / (nu - 2) + lb, np.sqrt(2 / (nu - 4)) * s / (nu - 2)], [row[1], row[2]], rtol=1e-12)
+            shifted += 1
         np.testing.assert_allclose([pr.p6[0], pr.p7[0]], [q["p6"][i], q["p7"][i]], rtol=1e-12)
         assert (pr.p3[0], pr.p4[0]) == (q["p3"][i], q["p4"][i])
         lp = np.array([pr.logpdf([x]) for x in q["grid"]])
@@ -277,7 +285,7 @@ def test_prior_families_match_dynare():
         assert finite.sum() >= 20
         np.testing.assert_array_equal(lp[~finite], expected[~finite])       # -inf outside the support
         np.testing.assert_allclose(lp[finite], expected[finite], rtol=1e-11, atol=1e-11)
-    assert shapes_seen == {1, 2, 3, 4, 5, 6, 8}
+    assert shapes_seen == {1, 2, 3, 4, 5, 6, 8} and shifted
 
 
 def test_prior_errors_and_bounds():
@@ -570,8 +578,9 @@ def test_estimated_params_init_and_unsupported_blocks(workdir):
     assert (x0["rho"], x0["stderr eg"], x0["phi"], x0["lam"]) == (0.55, 0.33, 0.4, 0.2)
     with pytest.raises(pydyn.model.ModelError, match="specified twice"):      # a repeat needs 'overwrite' or a remove block (as Dynare)
         estimation.Estimation(model("estimated_params;\nrho, beta_pdf, 0.5, 0.2;\nend;"))
-    with pytest.raises(NotImplementedError, match="estimated_params_bounds"):
-        estimation.Estimation(model("estimated_params_bounds;\nlam, 0, 1;\nend;"))
+    est = estimation.Estimation(model("estimated_params_bounds;\nlam, 0.05, 0.9;\nend;"))
+    k = est.names.index("lam")
+    assert (est.user_lb[k], est.user_ub[k]) == (0.05, 0.9)
 
 
 # ====================================================================== optimisers (mode_compute), see reference/r_posterior.m

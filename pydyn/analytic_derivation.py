@@ -39,6 +39,8 @@ gradient is done at the wrong point).
 """
 from __future__ import annotations
 
+import re
+
 import numpy as np
 
 from . import kalman
@@ -85,14 +87,15 @@ def check_options(est):
 
 def check_data(est):
     """Refusals that depend on the data and the model (checked when the score is first needed)."""
-    if est.missing:
+    if est.missing and est.options["kalman_algo"] != 2:
         raise AnalyticDerivationError(
             "analytic_derivation with missing observations: Dynare's missing_observations_kalman_filter has no derivative "
-            "recursion (Dynare stops with an indexing error), pydyn refuses it as well")
-    if getattr(est, "_trend_expr", None) is not None:
+            "recursion (Dynare stops with an indexing error), pydyn refuses it as well; kalman_algo=2 has one")
+    if any(e is not None and set(re.findall(r"[A-Za-z_]\w*", str(e))) & set(est.model.param_names)
+           for e in getattr(est, "_trend_expr", None) or ()):
         raise AnalyticDerivationError(
-            "analytic_derivation with observation_trends: Dynare ignores the dependence of the trends on the parameters "
-            "(a wrong score), pydyn refuses it")
+            "analytic_derivation with observation_trends whose slopes depend on parameters: Dynare ignores the dependence of the "
+            "trends on the parameters (a wrong score), pydyn refuses it")
 
 
 # ---------------------------------------------------------------------------------------------------- derivative inputs
@@ -297,7 +300,8 @@ def _dlik_step(v, tmp, T, K, iF, Da, DYss, DT, DK, DF, z):
     return DL, Da
 
 
-def univariate_filter(Y, a, P, T, QQ, H1, Z, Zflag, D, kalman_tol, riccati_tol, presample, ss_presample_bug=False):
+def univariate_filter(Y, a, P, T, QQ, H1, Z, Zflag, D, kalman_tol, riccati_tol, presample, ss_presample_bug=False,
+                      data_index=None, no_more_missing=0):
     """``univariate_kalman_filter.m`` (+ ``univariate_computeDLIK.m``, ``univariate_computeDstate.m``, ``_ss``) with
     ``analytic_derivation``.  ``Z`` is the index vector (``Zflag`` False) or the matrix (augmented state, ``Zflag`` True);
     ``D["DH"]`` is ``(k, pp)``.  Returns ``(nan, DLIK, dlik)``."""
@@ -320,27 +324,28 @@ def univariate_filter(Y, a, P, T, QQ, H1, Z, Zflag, D, kalman_tol, riccati_tol, 
     a = np.array(a)
     while notsteady and t < smpl:
         P = (P + P.T) / 2
-        for i in range(pp):
+        for i, obs in enumerate(range(pp) if data_index is None else data_index[t]):       # d_index(i)
             if Zflag:
-                zi = C[i]
-                pe = Y[i, t] - zi @ a
+                zi = C[obs]
+                pe = Y[obs, t] - zi @ a
                 PZ = P @ zi
-                Fi = zi @ PZ + H1[i]
+                Fi = zi @ PZ + H1[obs]
             else:
-                zi = int(C[i])
-                pe = Y[i, t] - a[zi]
+                zi = int(C[obs])
+                pe = Y[obs, t] - a[zi]
                 PZ = P[:, zi]
-                Fi = PZ[zi] + H1[i]
+                Fi = PZ[zi] + H1[obs]
             if Fi > kalman_tol:
                 Ki = PZ / Fi
-                K[:, i] = Ki
+                if t >= no_more_missing:
+                    K[:, i] = Ki
                 if Zflag:
                     Dv = -(Da @ zi) - DYss @ zi
-                    DF = np.einsum("a,kab,b->k", zi, DP, zi) + DH[:, i]
+                    DF = np.einsum("a,kab,b->k", zi, DP, zi) + DH[:, obs]
                     DK = (DP @ zi) / Fi - np.outer(DF, PZ) / Fi ** 2
                 else:
                     Dv = -Da[:, zi] - DYss[:, zi]
-                    DF = DP[:, zi, zi] + DH[:, i]
+                    DF = DP[:, zi, zi] + DH[:, obs]
                     DK = DP[:, :, zi] / Fi - np.outer(DF, PZ) / Fi ** 2
                 DDK[i] = DK
                 DDF[i] = DF
@@ -365,9 +370,10 @@ def univariate_filter(Y, a, P, T, QQ, H1, Z, Zflag, D, kalman_tol, riccati_tol, 
         Da = Da1
         a = T @ a
         P = T @ P @ Tt + QQ
-        diff = np.abs(K.ravel() - oldK)
-        notsteady = bool(np.nanmax(diff) > riccati_tol) if not np.all(np.isnan(diff)) else False
-        oldK = K.ravel().copy()
+        if t >= no_more_missing:
+            diff = np.abs(K.ravel() - oldK)
+            notsteady = bool(np.nanmax(diff) > riccati_tol) if not np.all(np.isnan(diff)) else False
+            oldK = K.ravel().copy()
         t += 1
     while t < smpl:                                       # univariate_kalman_filter_ss.m
         PP = P
@@ -428,7 +434,7 @@ def score(est, theta, want_opg=False):
     if est._filter_initial_state(ys, params) is not None:
         raise AnalyticDerivationError("analytic_derivation with a filter_initial_state block is not supported")
     const = ys[est._obs_decl]
-    Y = est.data.T - const[:, None]
+    Y = est._observed(const, params)
     QQ = R @ Q @ R.T
     mm = T.shape[0]
     pp = len(z)
@@ -499,7 +505,8 @@ def score(est, theta, want_opg=False):
             DPa[:, :mm, :mm] = D["DP"]
             DPa[:, mm:, mm:] = D["DH"]
             Du = dict(D, DT=DTa, DYss=DYa, DOm=DOa, DP=DPa, DH=np.zeros((k, pp)), mm=mm + pp)
-        nan, DLIK, dlik = univariate_filter(Y, au, Pu, Tu, QQu, H1, Zi, Zflag, Du, kt, rt, pre, bug)
+        nan, DLIK, dlik = univariate_filter(Y, au, Pu, Tu, QQu, H1, Zi, Zflag, Du, kt, rt, pre, bug,
+                                            data_index=est._data_index, no_more_missing=est._no_more_missing)
         if np.isnan(nan):
             raise AnalyticDerivationError("the univariate filter found a negative forecast-error variance during the score")
     dlnprior = est.prior.dlogpdf(theta)
@@ -528,7 +535,7 @@ def _score_octave(est, theta, want_opg):
     ghx = G[np.ix_(order_var, state_var)]
     ghu = Hs[order_var, :]
     const = ys[est._obs_decl]
-    Y = est.data.T - const[:, None]
+    Y = est._observed(const, params)
     QQ = _rl.mtimes(_rl.mtimes(R, Q), R.T)
     mm = T.shape[0]
     pp = len(z)
@@ -591,7 +598,8 @@ def _score_octave(est, theta, want_opg):
             DPa[:mm, :mm] = D["DP"]
             DPa[mm:, mm:] = D["DH"]
             Du = dict(D, DT=DTa, DYss=DYa, DOm=DOa, DP=DPa, DH=np.zeros((pp, k)), mm=n2)
-        nan, DLIK, dlik = _ado.univariate_filter(Y, au, Pu, Tu, QQu, H1, Zi, Zflag, Du, kt, rt, pre, bug)
+        nan, DLIK, dlik = _ado.univariate_filter(Y, au, Pu, Tu, QQu, H1, Zi, Zflag, Du, kt, rt, pre, bug,
+                                            data_index=est._data_index, no_more_missing=est._no_more_missing)
         if np.isnan(nan):
             raise AnalyticDerivationError("the univariate filter found a negative forecast-error variance during the score")
     dlnprior = est.prior.dlogpdf(theta)

@@ -114,10 +114,9 @@ def test_linear_approximation_and_endogenous_terminal_period_are_dynares_errors(
             run(tmp_path, solver_text(opt))
 
 
-def test_stack_solve_algo_7_fails_inside_the_mex_file(tmp_path):
-    t = solver_text("stack_solve_algo=7").replace("error('Perfect foresight simulation failed')", "disp('failed as in Dynare')")
-    r = run(tmp_path, t)
-    assert not bool(np.asarray(farr(r.oo_["deterministic_simulation"]["status"])).ravel()[0])
+def test_stack_solve_algo_7_stops_with_the_mex_files_message(tmp_path):
+    with pytest.raises(pydyn.ResultsError, match="Can't use option stack_solve_algo=7"):      # Dynare 7.2 under Octave stops too
+        run(tmp_path, solver_text("stack_solve_algo=7"))
 
 
 STATIC = """

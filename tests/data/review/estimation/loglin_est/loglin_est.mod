@@ -1,0 +1,11 @@
+var y c k z; varexo e; parameters bet alp del rhz; bet=0.99; alp=0.33; del=0.05; rhz=0.8;
+model; 1/c=bet/c(+1)*(alp*y(+1)/k+1-del); y=z*k(-1)^alp; k=(1-del)*k(-1)+y-c; log(z)=rhz*log(z(-1))+e; end;
+steady_state_model; z=1; k=((1/bet-1+del)/alp)^(1/(alp-1)); y=k^alp; c=y-del*k; end;
+steady; shocks; var e; stderr 0.01; end;
+varobs y;
+estimated_params; rhz, 0.8, 0.01, 0.99; end;
+stoch_simul(order=1,irf=0,loglinear,noprint,nograph) y;
+estimation(datafile='ldat.m',mode_compute=0,mh_replic=0,loglinear,nograph,cova_compute=0);
+oo_.after_estimation=oo_.steady_state; oo_.flag_est=options_.logged_steady_state;
+stoch_simul(order=1,irf=0,loglinear,noprint,nograph) y;
+oo_.flag_ss=options_.logged_steady_state;

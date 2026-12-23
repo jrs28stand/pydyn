@@ -34,6 +34,8 @@ raises it too (see ``dynare()``).
 """
 from __future__ import annotations
 
+import contextlib
+import copy
 import json
 import re
 import warnings
@@ -43,9 +45,10 @@ import numpy as np
 
 from . import option_policy as _opt_policy
 from . import dates as _dates
+from .blocks import BlockError as _BlockError
 from .dynare_bugs import run_scope
 from . import matlab as _ml
-from .matlab import (Cell, Interpreter, MatlabError, Struct, Tainted, Unsupported, arr, farr, ret, _F, _HOST_GLOBALS)
+from .matlab import (Cell, Interpreter, MatlabError, Struct, Tainted, Unsupported, arr, farr, ret, truth, _F, _HOST_GLOBALS)
 from .model import Model, ModelError
 from .perturbation import SolverOptionError as _SolverOptionError, dr_ordering
 from .results_oo import CommandsMixin
@@ -62,6 +65,8 @@ from .results_ppf import PriorPosteriorFunctionMixin
 from .latex import LatexMixin
 from .pruned_ss import PrunedStateSpaceMixin
 from .results_sp import ShockPathsMixin
+from .results_occ import OccbinMixin
+from .results_pf import DetShocksMixin
 from .gfx import Gfx as _Gfx
 from .figures import FiguresMixin
 
@@ -548,7 +553,7 @@ DECLARATIONS = {"param_init", "initval", "endval", "histval", "shocks", "mshocks
 IGNORED = {"write_latex_dynamic_model", "write_latex_static_model", "write_latex_original_model",
            "write_latex_steady_state_model", "model_info", "resid", "model_diagnostics",
            "dsample", "dynatype", "dynasave",
-           "occbin_write_regimes_xls", "squeeze_shock_decomposition"}
+           "occbin_write_regimes_xls"}
 #: statements whose options Dynare's driver writes into options_ (the rest declare)
 _NO_OPTIONS_KINDS = {"param_init", "initval", "endval", "histval", "shocks", "mshocks", "estimated_params",
                      "estimated_params_init", "estimated_params_bounds", "varobs"}
@@ -558,6 +563,30 @@ STEADY_KEYS = {"solve_algo", "solve_tolf", "solve_tolx", "steadystate.nocheck", 
                "markowitz", "fsolve_options"}
 #: options_ fields whose pydyn readers have another default than Dynare: always passed on
 _ALWAYS_OPTIONS = ("order",)
+#: what the driver remembers about the live structs (:meth:`_Core._with_structs`)
+_STRUCT_STATE = ("_last_ss", "_ss_logged", "_flag_kept", "_flat", "touched", "_json_opts", "_left_options", "refused")
+
+
+def _text_matrix(path):
+    """The matrix that Octave's ``load`` reads from a text file of numbers (rows of equal length, blank- or comma-separated,
+    ``%`` or ``#`` comments), or None where the file is something else."""
+    try:
+        text = path.read_text(encoding="ascii")
+    except (OSError, UnicodeError):
+        return None
+    if re.search(r"^\s*# name:", text, re.M):                     # Octave's own text format
+        return None
+    number = r"[+-]?(?:(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|[Ii]nf|NaN)"
+    rows = []
+    for line in text.splitlines():
+        line = re.split("[%#]", line, maxsplit=1)[0].strip()
+        if not line:
+            continue
+        cells = re.split(r"\s*,\s*|\s+", line)
+        if not all(re.fullmatch(number, c) for c in cells) or (rows and len(cells) != len(rows[0])):
+            return None
+        rows.append(cells)
+    return np.array(rows, float) if rows else None
 
 
 class _Core(CommandsMixin):
@@ -568,7 +597,8 @@ class _Core(CommandsMixin):
         from .octave_rng import OctaveRandom
         from .results_m import build_M
         self.model = model
-        model._est_entries, model._est_executed = [], True     # estim_params_ is empty until an estimated_params block has run
+        model._sigma_e_flag = True                  # M_.sigma_e_is_diagonal as Dynare's driver and commands set it
+        model.declared.series_file = self.series_file
         self.mod_file = Path(mod_file)
         self.name = self.mod_file.stem
         self.refused: dict = {}
@@ -580,6 +610,9 @@ class _Core(CommandsMixin):
         self._n_simul = 0
         self.seed = 0 if seed is None else seed
         self.rng = OctaveRandom(self.seed)         # Dynare's default stream under Octave: randn('state', 0)
+        self._ss_logged = False
+        self._flag_kept = False                     # Dynare's options_.logged_steady_state would be 1 with levels in oo_
+        self._info = (0.0,)                         # info of the last stoch_simul
         self.last_k = -1
         self.current = None
         self.warnings = []
@@ -734,6 +767,11 @@ class _Core(CommandsMixin):
                 m.set_me_H(H, m.varobs, C if C is not None and C.shape == H.shape else None)
         except Unsupported:
             raise
+        self._pull_det_shocks()
+        ep = self.I.base.vars.get("estim_params_") if hasattr(self.I.base.vars, "get") else None
+        ep = self.I.globals.get("estim_params_") if ep is None else ep
+        if isinstance(ep, np.ndarray) and ep.size == 0:             # ``estim_params_ = [];``: no estimated parameter is left
+            m.declared.estimated, m.declared.has_estimated = [], False
         self._pull_steady()
         self._pull_options()
         m._dynare_solve_algo = int(self.opt("solve_algo", 4))
@@ -754,6 +792,12 @@ class _Core(CommandsMixin):
         m, oo = self.model, self.oo_
         ys_raw = np.asarray(farr(oo["steady_state"]), float).ravel(order="F")
         xs = np.asarray(farr(oo["exo_steady_state"]), float).ravel(order="F") if m.n_exo else np.zeros(0)
+        if m.n_exo_det:
+            xd = np.asarray(farr(oo["exo_det_steady_state"]), float).ravel(order="F")
+            if xd.size != m.n_exo_det:
+                raise ResultsError("oo_.exo_det_steady_state has the wrong size")
+            for v, x in zip(m.exo_det_names, xd):
+                m._oo[v] = m.initval[v] = float(x)
         if ys_raw.size != m.n_endo or xs.size != m.n_exo:
             raise ResultsError("oo_.steady_state / oo_.exo_steady_state have the wrong size")
         ys = self.oo_steady_levels()                 # the model works with levels; _last_ss keeps what oo_ holds
@@ -809,6 +853,7 @@ class _Core(CommandsMixin):
             m._options_parsed[kind] = m.options[kind]
         m.options_sequence = [(kind, m.options[kind]) for kind in ("steady", "check", "stoch_simul", "estimation",
                                                                     "calib_smoother")]
+        m.declared.dataset = {k[len("dataset."):]: v for k, v in legacy.items() if k.startswith("dataset.")}
         # options_.x = ... assignments, which some readers (forecast, perfect foresight, steady-state files) look at
         m.matlab_options = _tree(flat)
 
@@ -819,10 +864,12 @@ class _Core(CommandsMixin):
         S = mat(m.Sigma_e)
         self.set_M("Sigma_e", S)
         self.set_M("Correlation_matrix", mat(m.Correlation_matrix))
-        self.set_M("sigma_e_is_diagonal", np.bool_(not np.any(m.Sigma_e - np.diag(np.diag(m.Sigma_e)))))
+        diagonal = not np.any(m.Sigma_e - np.diag(np.diag(m.Sigma_e)))
+        self.set_M("sigma_e_is_diagonal", np.bool_(m._sigma_e_flag if getattr(m, "_replicate_dynare_bugs", False) else diagonal))
         if m.varobs:
             h = m.me_H(m.varobs)
-            self.set_M("H", mat(h) if np.any(h != 0) else _F(0.0))      # Dynare: the scalar 0 without measurement errors
+            # Dynare: the scalar 0 without measurement errors (set_prior.m makes it a matrix when their variances are estimated)
+            self.set_M("H", mat(h) if np.any(h != 0) or getattr(self, "_H_matrix", False) else _F(0.0))
             # M_.Correlation_matrix_ME: the identity (the scalar 1 without calibrated measurement errors), with the
             # correlations of 'corr' statements
             has_me = bool(np.any(h != 0))
@@ -846,6 +893,8 @@ class _Core(CommandsMixin):
         self.set_oo("steady_state", col(ys))
         if m.n_exo:
             self.set_oo("exo_steady_state", col(xs))
+        if m.n_exo_det:
+            self.set_oo("exo_det_steady_state", col(m.exo_det_steady()))
         self._last_ss = (ys.copy(), xs.copy())
 
     def write_options(self, opts):
@@ -900,9 +949,10 @@ class _Core(CommandsMixin):
         except Unsupported as u:
             raise ResultsError(f"cannot run the .mod file{self._where()}{what}: {u}") from None
         except _ml.PY_ERRORS as exc:
-            if _ml._matlab_error(exc, "error") is None:
+            err = _ml._python_error(exc, "error")
+            if err is None:
                 raise
-            raise ResultsError(f"MATLAB error in the .mod file{self._where()}{what}: {exc}", str(exc)) from None
+            raise ResultsError(f"cannot run the .mod file{self._where()}{what}: {err}") from None
         except ArithmeticError as exc:
             raise ResultsError(f"arithmetic error in the .mod file{self._where()}{what}: {exc}") from None
 
@@ -911,6 +961,22 @@ class _Core(CommandsMixin):
         if k is not None and 0 <= k < len(self.model.statements):
             return f" (after the statement <{self.model.statements[k]['statementName']}> number {k + 1})"
         return ""
+
+    def _histval_file_to_M(self, st):
+        """``[M_.endo_histval, M_.exo_histval, M_.exo_det_histval] = histvalf(M_, options_histvalf)``"""
+        import importlib
+        pf = importlib.import_module(__package__ + ".perfect_foresight")
+        m = self.model
+        try:
+            s = pf.histvalf_initvalf(m, "HISTVAL", st.get("options", {}), st.get("_series"))[0]
+        except (ValueError, NotImplementedError, OSError) as exc:
+            raise ResultsError(f"histval_file: {exc}") from None
+        L, ml = int(m.info.get("orig_maximum_lag", 1)), int(m.info["maximum_lag"])
+        if len(next(iter(s.values()))) != L:
+            msg = "histval_file: number of observations does not correspond to the number of lags in the model"
+            raise ResultsError(msg, msg)
+        for field, names in (("endo_histval", m.endo_names), ("exo_histval", m.exo_names)):
+            self.set_M(field, mat(np.array([s[v][L - ml:] for v in names], float).reshape(len(names), ml)) if names else empty())
 
     def _histval_to_M(self, st):
         """M_.endo_histval / M_.exo_histval: one column per lag (Dynare: column maximum_lag + lag)."""
@@ -946,11 +1012,12 @@ class _Core(CommandsMixin):
         st = m.statements[k]
         kind = st["statementName"]
         self.last_k = k
-        if kind == "estimation_data" and "series" in (st.get("options") or {}):
-            self.materialise_series(st)
         why = _opt_policy.check_statement(kind, st.get("options"))
         if why:                                         # an option pydyn does not act on is never silently dropped
             raise ResultsError(f"<{kind}>: {why}")
+        for text in _opt_policy.no_effect(kind, st.get("options")):
+            from .options import warn_once
+            warn_once(m, text)
         self.pull()
         m._reduction_default = None             # set again by the statements that solve with dr=cycle/logarithmic_reduction
         if kind in _VAR_LIST_STATEMENTS:                # the driver's ``var_list_ = {...};`` before the call
@@ -971,10 +1038,17 @@ class _Core(CommandsMixin):
             raise ResultsError(f"{kind}: {exc}", matlab_message=getattr(exc, "matlab_message", str(exc))) from None
         except NotImplementedError as exc:             # a feature pydyn's core does not implement: a clean refusal
             raise ResultsError(f"<{kind}>: {exc}") from None
-        except _dates.DateError as exc:
+        except (_dates.DateError, _BlockError) as exc:
             raise ResultsError(f"<{kind}>: {exc}") from None
+        except RuntimeError as exc:
+            from .analytic_derivation import AnalyticDerivationError
+            if not isinstance(exc, AnalyticDerivationError):
+                raise
+            raise ResultsError(f"{kind}: {exc}") from None
         finally:
             m._reduction_default = None
+        if kind == "estimation":                       # dynare_estimation_1.m sets the flag from M_.Sigma_e
+            m._sigma_e_flag = not np.any(m.Sigma_e - np.diag(np.diag(m.Sigma_e)))
         self.push()
 
     def _ignored_statement_options(self, st):
@@ -990,9 +1064,11 @@ class _Core(CommandsMixin):
         kind = st["statementName"]
         n0 = len(m.unhandled_statements)
         if kind == "endval" and "learnt_in" not in st:
-            self.set_oo("initial_steady_state", self.oo_["steady_state"])
-            if m.n_exo:
-                self.set_oo("initial_exo_steady_state", self.oo_["exo_steady_state"])
+            old = self.oo_.get("initial_steady_state")
+            if old is None or (isinstance(old, np.ndarray) and old.size == 0):       # several endval blocks: the first one's stay
+                self.set_oo("initial_steady_state", self.oo_["steady_state"])
+                if m.n_exo:
+                    self.set_oo("initial_exo_steady_state", self.oo_["exo_steady_state"])
         if kind in ("initval_file", "histval_file") and "series" in (st.get("options") or {}):
             self._bind_series_option(st, kind)
         m._exec_statement(st)
@@ -1000,17 +1076,15 @@ class _Core(CommandsMixin):
             raise ResultsError(f"the Dynare statement <{kind}> is not supported by pydyn.dynare() "
                                f"({m.unhandled_statements[-1]})")
         if kind == "estimation_data":                   # EstimationDataStatement::writeOutput: the fields of options_.dataset
-            given = dict(st.get("options") or {})
-            if "_series_name" in st:                    # data(series=...): materialise_series made it a file
-                given.pop("file", None)
-                given["series"] = st["_series_name"]
-            self.write_options({f"dataset.{k}": v for k, v in given.items()})
+            self.write_options({f"dataset.{k}": v for k, v in (st.get("options") or {}).items()})
         elif kind in ("initval_file", "histval_file"):
             # InitvalFileStatement / HistvalFileStatement::writeOutput: the options go to options_initvalf / options_histvalf, not to
             # options_ (a later estimation must not see this datafile or first_obs)
+            self.set_options(kind, np.bool_(True))
             if kind == "initval_file":
-                self.set_options("initval_file", np.bool_(True))
                 self._set_initval_periods(st)
+            else:
+                self._histval_file_to_M(st)
         elif kind not in _NO_OPTIONS_KINDS:
             self.write_options(st.get("options"))
         if kind == "set_time":
@@ -1021,14 +1095,32 @@ class _Core(CommandsMixin):
             self.push_steady()
         if kind == "initval_file" and "_series" in st:
             self._set_initval_series(st)
+        if kind == "homotopy":                         # HomotopySetupStatement::writeOutput
+            rows = [[*((4.0, m._ip[d["name"]]) if d["name"] in m._ip else (1.0, m._ix[d["name"]]) if d["name"] in m._ix
+                       else (2.0, m._ixd[d["name"]])), d["initial_value"], d["final_value"]] for d in m._homotopy]
+            hv = np.array(rows, float).reshape(-1, 4)
+            hv[:, 1] += 1.0
+            self.leave_options("homotopy_values", mat(hv))
+            self.leave_options("homotopy_from_initval_to_endval", np.bool_(m._homotopy_endval))
         if kind == "histval" and "learnt_in" not in st:
             self._histval_to_M(st)
+        if kind == "shocks" and not st.get("surprise") and "learnt_in" not in st:         # ShocksStatement::writeOutput
+            if st.get("covariance") or st.get("correlation"):
+                m._sigma_e_flag = False
+            elif st.get("overwrite"):
+                m._sigma_e_flag = True
         if kind == "param_init":
-            self.vars[st["name"]] = _F(m.params[m._ip[st["name"]]])      # the driver also defines the variable
+            nm = st["name"]                                # the driver also defines the variable
+            self.vars[nm] = _F(m.params[m._ip[nm]] if nm in m._ip else m.workspace[nm])
         if kind == "occbin_constraints":                # OccbinConstraintsStatement::writeOutput: oo_.dr=set_state_space(oo_.dr,M_);
             self.set_state_space_dr()
-            for key in ("smoother", "likelihood"):      # occbin.set_default_options
-                self.leave_options(f"occbin.{key}.status", np.bool_(True))
+            self._occbin_constraints_state(st)
+        if kind == "shocks" and st.get("surprise"):
+            self._surprise_shocks_state(m.options["shock_paths"][-1])
+        elif kind in ("shocks", "mshocks") or (kind == "endval" and "learnt_in" in st):
+            self._det_shocks_state(st)
+        if kind == "estimated_params":                  # estim_params_ is a struct again after an ``estim_params_ = [];``
+            self.reset_estim_params()
         if kind == "estimated_params_init" and (st.get("options") or {}).get("use_calibration") or st.get("use_calibration_initialization"):
             self.set_options("use_calibration_initialization", _F(1.0))
         if kind == "varobs":
@@ -1191,12 +1283,15 @@ class _FunctionsMixin:
             "set_dynare_seed": self.fn_seed,
             "perfect_foresight_setup": self.fn_command("perfect_foresight_setup"),
             "perfect_foresight_solver": self.fn_command("perfect_foresight_solver"),
+            "perfect_foresight_with_expectation_errors_setup": self.fn_command("perfect_foresight_with_expectation_errors_setup"),
+            "perfect_foresight_with_expectation_errors_solver": self.fn_command("perfect_foresight_with_expectation_errors_solver"),
             "occbin_solver": self.fn_command("occbin_solver"),
             "isfield": self.fn_isfield,
             "csminwel1": self.fn_csminwel1, "__pydyn_objective__": self.fn___pydyn_objective__,
             "occbin_unpack_simulations": self.fn_unpack_simulations,
             "occbin_forecast": self.fn_occbin_forecast,
-            "resol": self.fn_resol,
+            "occbin.solver": self.fn_occbin_solver, "occbin.setup": self.fn_occbin_setup, "occbin.irf": self.fn_occbin_irf,
+            "resol": self.fn_resol, "set_state_space": self.fn_set_state_space,
             # dynare() reproduces Dynare run under Octave (Octave's random streams, the reference outputs of the tests):
             # the Octave branch of `if isoctave` is the one whose tolerances Dynare's own tests were tuned to there
             "isoctave": lambda args, nargout: [np.bool_(True)],
@@ -1232,14 +1327,25 @@ class _FunctionsMixin:
                 saved = {k: self.I.globals[k] for k in _HOST_GLOBALS}
                 for k, v in zip(("M_", "options_", "oo_"), args[:3]):
                     self.set_global(k, v)
+                series = nargout > 1 and kind in ("perfect_foresight_solver", "perfect_foresight_with_expectation_errors_solver")
+                ts, name = None, "Simulated_time_series"              # what the statement calls the second output
+                old = self.vars.get(name)
                 try:
-                    self.run_command({"statementName": kind, "options": {}, "function_call": True})
+                    self.run_command({"statementName": kind, "options": {}, "function_call": not series})
                     out = self.oo_
+                    if series:
+                        ts = self.vars.get(name)
                 finally:
                     for k, v in saved.items():
                         self.I.globals[k] = v
+                    if series:
+                        self.vars.pop(name, None)
+                        if old is not None:
+                            self.vars[name] = old
                 if nargout > 1:
-                    raise Unsupported(f"{kind}: the second output (ts) is not available")
+                    if ts is None:
+                        raise MatlabError(f"{kind}: function called with too many outputs")
+                    return [out, ts]
                 return [out]
             self.run_command({"statementName": kind, "options": {}})
             return []
@@ -1279,20 +1385,15 @@ class _FunctionsMixin:
 
     def fn_evaluate_planner_objective(self, args, nargout):
         """``planner_objective_value = evaluate_planner_objective(M_, options_, oo_)``: the value of the statement of that name,
-        returned instead of stored in oo_ (only for the live structs)."""
+        returned instead of stored in oo_."""
         if len(args) != 3 or not all(isinstance(a, Struct) for a in args):
             raise Unsupported("evaluate_planner_objective(M_, options_, oo_) needs the three structs")
-        if args[0] is not self.M_ or args[1] is not self.options_ or args[2] is not self.oo_:
-            raise Unsupported("evaluate_planner_objective with an M_, options_ or oo_ other than the live ones")
-        had = "planner_objective_value" in self.oo_
-        old = self.oo_.get("planner_objective_value")
-        self.run_command({"statementName": "evaluate_planner_objective", "options": {}})
-        out = self.oo_["planner_objective_value"]
-        if had:
-            self.set_oo("planner_objective_value", old)
-        else:
-            del self.oo_["planner_objective_value"]
-        return [out]
+        with self._with_structs(M_=args[0], options_=args[1], oo_=args[2]):
+            try:
+                self.run_command({"statementName": "evaluate_planner_objective", "options": {}})
+            except ResultsError as exc:
+                raise MatlabError(exc.matlab_message or str(exc)) from None
+            return [self.oo_["planner_objective_value"]]
 
     def fn_k_order_welfare(self, args, nargout):
         """``W = k_order_welfare(dr, M_, options_)``: Dynare's MEX file (mex/sources/k_order_welfare, compiled into the k-order
@@ -1329,25 +1430,54 @@ class _FunctionsMixin:
         return [Struct({k: mat(v) for k, v in W.items()})]
 
     def fn_evaluate_steady_state(self, args, nargout):
-        """[ys, params, info] = evaluate_steady_state(ys_init, exo_ss, M_, options_, steadystate_check_flag)"""
+        """[ys, params, info] = evaluate_steady_state(ys_init, exo_ss, M_, options_, steadystate_check_flag): a failure is returned
+        as Dynare's info code, with the point the solver or the file stopped at."""
+        from .dynare_errors import info_vector
+        from .steady import SteadyStateError
         if len(args) not in (4, 5) or not isinstance(args[2], Struct) or not isinstance(args[3], Struct):
             raise Unsupported("evaluate_steady_state(ys_init, exo_ss, M_, options_[, check_flag]) needs four or five arguments")
-        foreign = args[2] is not self.M_ or args[3] is not self.options_
-        saved = {k: self.I.globals[k] for k in ("M_", "options_")}
-        try:
-            if foreign:
-                # a local copy of the structs (the prior/posterior function after set_all_parameters): the model takes its
-                # calibration from them for this call, and goes back to the live one afterwards
-                for k, v in zip(("M_", "options_"), args[2:4]):
-                    self.set_global(k, v)
+        y0 = farr(args[0])
+        with self._with_structs(M_=args[2], options_=args[3]):
+            info, p0 = (0.0,), self.model.params.copy()
+            try:
+                ys, p = self._evaluate_ss(y0, farr(args[1]), truth(args[4]) if len(args) == 5 else False)
+            except SteadyStateError as exc:
+                info = info_vector(exc)
+                if info is None:
+                    raise MatlabError(str(exc)) from None
+                ys, p = getattr(exc, "ys", y0), getattr(exc, "params", p0)
+        return [col(ys), col(p), row(info)][:max(nargout, 1)]
+
+    @contextlib.contextmanager
+    def _with_structs(self, **structs):
+        """The commands called as functions on their own arguments, ``f(M_, options_, oo_)``: inside, the structs given are the live
+        ones and the model follows them; afterwards the workspace's structs and everything the model took from them are back."""
+        m, G = self.model, self.I.globals
+        if all(v is G[k] for k, v in structs.items()):
+            globals_ = {k: G[k] for k in _HOST_GLOBALS}
             self.pull()
-            ys, p = self.evaluate_steady_state(farr(args[0]), farr(args[1]))
+            state = None
+        else:
+            globals_ = {k: G[k] for k in _HOST_GLOBALS}
+            self.pull()
+            state = {k: copy.copy(getattr(self, k)) for k in _STRUCT_STATE}
+            mstate = {k: copy.copy(m.__dict__[k]) for k in ("_oo", "initval", "endval", "_oo_events") if k in m.__dict__}
+            for k, v in structs.items():
+                self.set_global(k, v)
+            self.pull()
+        try:
+            yield
         finally:
-            if foreign:
-                for k, v in saved.items():
-                    self.I.globals[k] = v
-                self.pull()
-        return [col(ys), col(p), _F(0.0)][:max(nargout, 1)]
+            for k, v in globals_.items():
+                G[k] = v
+            if state is not None:
+                for k, v in state.items():
+                    setattr(self, k, v)
+                for k, v in mstate.items():
+                    cur = m.__dict__[k]                     # in place: others hold these containers
+                    cur.clear()
+                    cur.extend(v) if isinstance(cur, list) else cur.update(v)
+            self.pull()
 
     def run_command(self, st):
         """Run a command called from MATLAB code like the statement ``st`` (options come from options_)."""
@@ -1367,47 +1497,38 @@ class _FunctionsMixin:
         return []
 
     def fn_check(self, args, nargout):
-        if args and not isinstance(args[0], Struct):
-            raise Unsupported("check(...) called with arguments that are not M_, options_, oo_")
-        self.pull()
-        eig, ok = self.compute_check()
-        self.push()
-        if nargout == 0 and not args:
-            return []
-        info = _F(0.0)
-        return [col(eig), np.bool_(ok), info]
+        """[eigenvalues_, result, info] = check(M_, options_, oo_): nothing is stored (the driver's ``oo_.dr.eigval = check(...)`` is
+        the statement's, :meth:`st_check`)."""
+        if len(args) < 3 or not all(isinstance(a, Struct) for a in args[:3]):       # the three arguments have no default in check.m
+            if args and not isinstance(args[0], Struct):
+                raise Unsupported("check(...) called with arguments that are not M_, options_, oo_")
+            raise MatlabError(f"'{('M_', 'options_', 'oo_')[min(len(args), 2)]}' undefined")
+        with self._with_structs(M_=args[0], options_=args[1], oo_=args[2]):
+            try:
+                eig, ok, info = self.compute_check()
+            except ResultsError as exc:
+                raise MatlabError(exc.matlab_message or str(exc)) from None
+        return [col(eig, True), np.bool_(ok), row(info)][:max(nargout, 1)]
 
     def fn_stoch_simul(self, args, nargout):
-        var_list = []
-        if args and isinstance(args[0], Struct):
-            # [info, oo_, options_, M_] = stoch_simul(M_, options_, oo_, var_list_)
-            if len(args) < 3 or not all(isinstance(a, Struct) for a in args[:3]):
-                raise Unsupported("stoch_simul(M_, options_, oo_, var_list) needs the three structs")
-            var_list = _names(args[3]) if len(args) > 3 else []
-            saved = {k: self.I.globals[k] for k in _HOST_GLOBALS}
-            for k, v in zip(("M_", "options_", "oo_"), args[:3]):
-                self.set_global(k, v)
+        """[info, oo_, options_, M_] = stoch_simul(M_, options_, oo_, var_list_)"""
+        if len(args) < 3:                                 # M_ and the rest are arguments of the function: a shorter call fails
+            raise MatlabError("'options_' undefined" if len(args) < 2 else "'oo_' undefined")
+        if not all(isinstance(a, Struct) for a in args[:3]):
+            raise Unsupported("stoch_simul(M_, options_, oo_, var_list) needs the three structs")
+        if len(args) < 4:
+            raise MatlabError("'var_list' undefined")
+        var_list = _names(args[3])
+        with self._with_structs(M_=args[0], options_=args[1], oo_=args[2]):
+            self._info = (0.0,)
             try:
-                try:
-                    self.run_command({"statementName": "stoch_simul", "options": {}, "symbol_list": var_list})
-                except ResultsError as exc:
-                    if exc.matlab_message is None:
-                        raise
-                    raise MatlabError(exc.matlab_message) from None       # an error of Dynare's own: try/catch sees it
-                out = [_F(0.0), self.oo_, self.options_, self.M_]
-            finally:
-                for k, v in saved.items():
-                    self.I.globals[k] = v
-            return out[:max(nargout, 1)]
-        if args:                                          # Dynare 7.2: stoch_simul(M_, options_, oo_, var_list); M_ and the rest are
-            raise MatlabError("'options_' undefined")      # arguments of the function, so a shorter call fails
-        try:
-            self.run_command({"statementName": "stoch_simul", "options": {}, "symbol_list": var_list})
-        except ResultsError as exc:
-            if exc.matlab_message is None:
-                raise
-            raise MatlabError(exc.matlab_message) from None
-        return []
+                self.run_command({"statementName": "stoch_simul", "options": {}, "symbol_list": var_list})
+            except ResultsError as exc:
+                if exc.matlab_message is None:
+                    raise
+                raise MatlabError(exc.matlab_message) from None       # an error of Dynare's own: try/catch sees it
+            out = [row(self._info), self.oo_, self.options_, self.M_]
+        return out[:max(nargout, 1)]
 
     def fn_seed(self, args, nargout):
         """set_dynare_seed: Dynare 7.2 under Octave (matlab.dynare_seed); the stream is the interpreter's."""
@@ -1553,6 +1674,17 @@ class _FunctionsMixin:
             path = next((p for p in (base / fname, base / (fname + ".mat")) if p.is_file()), None)
         if path is None:
             raise MatlabError(f"load: unable to find file {fname}")
+        table = None if path.suffix.lower() == ".mat" else _text_matrix(path)
+        if table is not None:                                # a text file of numbers: one matrix, named after the file
+            if len(names) > 1 or not path.stem.isidentifier():
+                raise Unsupported(f"load: {path.name} is a text file; its variable is named after the file, which must be a name",
+                                  "file")
+            if nargout > 0:
+                return [ret(table)]
+            if path.stem in _HOST_GLOBALS:
+                raise Unsupported(f"'load {fname}' would replace {path.stem}", "file")
+            (sc or self.I.scope_stack[-1]).vars[path.stem] = ret(table)
+            return []
         try:
             data = loadmat(str(path), squeeze_me=False, chars_as_strings=True, struct_as_record=True)
         except NotImplementedError as exc:        # MATLAB v7.3 (HDF5): the numeric variables, read without h5py
@@ -1595,7 +1727,7 @@ class _FunctionsMixin:
 
 
 
-class Results(_Core, _FunctionsMixin, EstimationMixin, BackwardMixin, ExtendedPathMixin, VarModelMixin, ConditionalForecastMixin, FiguresMixin,
+class Results(_Core, _FunctionsMixin, OccbinMixin, DetShocksMixin, EstimationMixin, BackwardMixin, ExtendedPathMixin, VarModelMixin, ConditionalForecastMixin, FiguresMixin,
               NextMixin, IdentificationMixin, MiMixin, PriorMixin, PriorPosteriorFunctionMixin, PrunedStateSpaceMixin, ShockPathsMixin,
               LatexMixin):
     """The workspace of a .mod file run by :func:`dynare` (see the module docstring).
@@ -1650,7 +1782,8 @@ def dynare(mod_file, *options, shocks=None, seed=None, preprocessor=None, functi
     ``mod_file`` is a path (the preprocessor runs on it, as ``pydyn.run_preprocessor`` does) or the folder of
     JSON files of an earlier run. ``options`` are Dynare's command-line macro options, passed to the preprocessor as ``dynare``
     does: ``-D<name>[=<value>]`` (a macro variable, e.g. ``pydyn.dynare("sw.mod", "-DParallel=false")``) and ``-I<path>`` (a
-    folder for ``@#include``); any other command-line option is refused (most have a keyword here, e.g. ``nograph``, ``nosave``). ``shocks`` maps the number k of a ``stoch_simul`` with ``periods > 0`` to the
+    folder for ``@#include``), and the preprocessor's ``nostrict``, ``stochastic``, ``exclude_eqs=...`` and
+    ``include_eqs=...``; any other command-line option is refused (most have a keyword here, e.g. ``nograph``, ``nosave``). ``shocks`` maps the number k of a ``stoch_simul`` with ``periods > 0`` to the
     exogenous path it should use (rows = periods): without it the shocks are Octave's ``randn`` draws from
     Dynare's default seed (``randn('state', 0)``), in Dynare's order, so that a run reproduces Dynare run under
     Octave; ``seed`` replaces that seed. ``nograph`` (default true, as in ``dynare file nograph``) is the initial value
@@ -1685,13 +1818,14 @@ def dynare(mod_file, *options, shocks=None, seed=None, preprocessor=None, functi
     solution) and where pydyn cannot run a statement or MATLAB line faithfully."""
     from .preprocessor import run_preprocessor
     for o in options:
-        if not isinstance(o, str) or not (o.startswith("-D") and len(o) > 2 and o[2] != "=" or o.startswith("-I") and len(o) > 2):
-            raise ValueError(f"pydyn.dynare: command-line option {o!r} is not supported (only -D<name>[=<value>] and -I<path>; "
-                             "other options are keyword arguments of pydyn.dynare)")
+        if not isinstance(o, str) or not (o.startswith("-D") and len(o) > 2 and o[2] != "=" or o.startswith("-I") and len(o) > 2
+                                          or o in ("nostrict", "stochastic") or o.startswith(("exclude_eqs=", "include_eqs="))):
+            raise ValueError(f"pydyn.dynare: command-line option {o!r} is not supported (only -D<name>[=<value>], -I<path>, "
+                             "nostrict, stochastic, exclude_eqs= and include_eqs=; other options are keyword arguments of pydyn.dynare)")
     p = Path(mod_file)
     if p.is_dir():
         if options:
-            raise ValueError("pydyn.dynare: -D/-I options act on the preprocessor, which does not run on a folder of JSON files")
+            raise ValueError("pydyn.dynare: command-line options act on the preprocessor, which does not run on a folder of JSON files")
         json_dir = p
         mod_path = p.parents[2] / (p.parents[1].name + ".mod")
     else:

@@ -1,0 +1,4 @@
+{
+ "why": "S-B1: check_model.m, correlation above 1",
+ "error": "The specified covariances for the structural errors are not consistent with the variances "
+}

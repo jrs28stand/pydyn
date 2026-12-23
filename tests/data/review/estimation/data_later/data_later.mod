@@ -1,0 +1,15 @@
+var y pi_ x; varexo e u; parameters a b c;
+c=0; a=0.7; b=0.4;
+model(linear); y=a*y(-1)+e; pi_=b*pi_(-1)+0.3*y+u; x=y+pi_; end;
+steady_state_model; y=0; pi_=0; x=0; end;
+shocks; var e; stderr 0.1; var u; stderr 0.1; end;
+varobs y pi_;
+estimated_params; a, 0.6, normal_pdf, 0.7, 0.05; b, 0.3, normal_pdf, 0.4, 0.05; end;
+data(file='arcsv.csv',first_obs=1991Q1,nobs=40);
+heteroskedastic_shocks; var e; periods 5:8; values 0.3; end;
+observation_trends; y (0.01); end;
+estimation(mode_compute=0,mh_replic=0,nograph,smoother,heteroskedastic_filter,forecast=4) y pi_ x;
+x1=oo_.SmoothedVariables.x;
+data(file='ardat.m',first_obs=3Y);
+estimation(mode_compute=0,mh_replic=0,nograph,smoother,heteroskedastic_filter) y pi_ x;
+oo_.x1=x1;

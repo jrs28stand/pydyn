@@ -14,6 +14,7 @@ reference-regime rule, simulate, check the constraints, and update the guess unt
 from __future__ import annotations
 
 import operator
+import warnings
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -87,6 +88,28 @@ class OccbinResult:
                                                      # (Dynare's ss.T/R/C of occbin.solver; declaration order, R on all shocks)
 
 
+def _regime_solve(A, b):
+    """``A \\ b`` of a regime's rule.  A regime guess can make the system singular (two bounds on one variable both binding): Octave's
+    ``\\`` then warns and returns the least-squares solution, and the solver goes on to reject or accept the guess."""
+    try:
+        x = np.linalg.solve(A, b)
+        if not np.abs(x).max() > 1e10:
+            return x
+    except np.linalg.LinAlgError:
+        x = None
+    if not (np.isfinite(A).all() and np.isfinite(b).all()):
+        return np.full(b.shape, np.nan) if x is None else x
+    from . import reflapack
+    if reflapack.available():
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return np.asarray(reflapack.mldivide(A, b), float)
+    if x is not None:
+        return x
+    from scipy import linalg
+    return linalg.lstsq(A, b, cond=np.finfo(float).eps / 2, lapack_driver="gelsd")[0]
+
+
 def _split_comparison(expr: str):
     """Split 'lhs < rhs' at the top-level comparison operator; returns (lhs, op, rhs) or None."""
     depth, pos = 0, 0
@@ -136,8 +159,16 @@ class Occbin:
             for s, on in zip(self.switch, regime):
                 p[s] = 1.0 if on else 0.0
             yy, x0, n = np.tile(self.ys, 3), self.model.exo_steady(), self.n
-            J = self.model.dynamic_jac(yy, x0, p, self.ys)
-            D = self.model.dynamic_resid(yy, x0, p, self.ys) if any(regime) else np.zeros(n)
+
+            def at(x):
+                return (self.model.dynamic_jac(yy, x, p, self.ys),
+                        self.model.dynamic_resid(yy, x, p, self.ys) if any(regime) else np.zeros(n))
+            J, D = at(x0)
+            if np.any(x0):                       # get_deriv.m evaluates the model at x = 0
+                J0, D0 = at(np.zeros_like(x0))
+                if not (np.allclose(J, J0, rtol=1e-12, atol=1e-14) and np.allclose(D, D0, rtol=1e-12, atol=1e-12)) \
+                        and dynare_bug("occbin-zero-exogenous", getattr(self.model, "_replicate_dynare_bugs", False), self.model):
+                    J, D = J0, D0
             self._regimes[regime] = (J[:, :n], J[:, n:2 * n], J[:, 2 * n:3 * n], J[:, 3 * n:], D)
         return self._regimes[regime]
 
@@ -287,7 +318,7 @@ class Occbin:
                 reg = tuple(bool(codes[i] >> j & 1) for j in range(k))
                 C, B, A, J, D = self.regime_matrices(reg)
                 n = self.n
-                sol = -np.linalg.solve(B + A @ T_next, np.column_stack([C, J, A @ C_next + D]))
+                sol = _regime_solve(-(B + A @ T_next), np.column_stack([C, J, A @ C_next + D]))
                 rule = (np.ascontiguousarray(sol[:, :n]), np.ascontiguousarray(sol[:, n:n + self.n_exo]), sol[:, -1].copy())
                 if node is not None and self._rule_bytes + sum(a.nbytes for a in rule) <= self.rule_memo_bytes:
                     nodes.append(rule)

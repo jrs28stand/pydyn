@@ -462,12 +462,14 @@ def test_vector_values_in_shocks_and_mshocks(tmp_path):
 def test_robust_lin_solve(tmp_path):
     """Irreversible_investment: the stacked Jacobian becomes exactly singular at the third Newton
     iteration; with robust_lin_solve Dynare's lin_solve_robust (A\\b, here Octave's solution of the
-    consistent singular system, then BiCGSTAB which returns at once) solves it, without the option
-    the simulation fails. Measured 2.4e-10 (scaled), same iterations: the solutions of the singular
+    consistent singular system, then BiCGSTAB which returns at once) solves it; without the option
+    Octave's A\\b of the singular system does as well (checked with Dynare 7.2, no_homotopy). Measured 2.4e-10 (scaled), same iterations: the solutions of the singular
     systems agree to about 1e-13, not exactly."""
     m, res, r = _solve_ref(tmp_path, "pf_irr")
     check(res, r, rtol=1e-9, atol=1e-9)
-    assert not solve(m, robust_lin_solve=False, raise_on_failure=False, no_homotopy=True).status
+    plain = solve(m, robust_lin_solve=False, no_homotopy=True)
+    assert plain.status and plain.iterations == res.iterations
+    np.testing.assert_allclose(plain.endo, res.endo, rtol=1e-9, atol=1e-9)
 
 
 @pytest.mark.parametrize("name", ["pf_solow", "pf_zlbfwd"])

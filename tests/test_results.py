@@ -16,7 +16,7 @@ from scipy.io import loadmat
 import pydyn
 from pydyn import ResultsError
 from pydyn.results_m import known_missing
-from pydyn.matlab import Cell, Struct, Tainted, Unsupported
+from pydyn.matlab import Cell, DatesV, Struct, Tainted, Unsupported
 from pydyn.dseries import DSeries
 from pydyn.submodels import StructArray as SubStructArray
 from pydyn.matlab import StructArray as CoreStructArray
@@ -60,6 +60,8 @@ def _diff(ref, ours, path, out, tol):
     if path in SKIP:
         return
     if isinstance(ours, CoreStructArray):               # a struct array (oo_.convergence.geweke): element by element
+        if not ours.elems and not ours.fields and isinstance(ref, np.ndarray) and ref.shape == ours.shape:
+            return                                      # struct([]): an empty object array
         if not (isinstance(ref, np.ndarray) and ref.dtype.names) or ref.size != len(ours.elems):
             out.append((path, "struct array size"))
             return
@@ -86,6 +88,13 @@ def _diff(ref, ours, path, out, tol):
             out.append((path, f"dseries names or dates {rnames} {rtime} vs {ours.names} {ours.init.time}"))
             return
         _diff(rdata, ours.data, path + ".data", out, tol)
+        return
+    if isinstance(ours, DatesV):                         # a dates object: Octave saves its members
+        if not (isinstance(ref, np.ndarray) and ref.dtype.names):
+            out.append((path, "not a dates object"))
+            return
+        _diff(ref["freq"].ravel()[0], ours.get_field("freq"), path + ".freq", out, tol)
+        _diff(ref["time"].ravel()[0], ours.get_field("time"), path + ".time", out, tol)
         return
     if isinstance(ref, np.ndarray) and ref.dtype.names:
         if not isinstance(ours, Struct):
@@ -153,7 +162,7 @@ OCTAVE_CASES = {"cf_mh"}
 #: (forecast-hpd-bands-trend: the forecast bands of a model with observation trends or prefilter; mcmc-jumping-covariance-file:
 #: est_fc_mhj reads a jumping covariance from a file, which Dynare inverts)
 REPLICATE_CASES = {"est_fc_trend", "est_fc_mode", "est_fc_nkm", "est_fc_mhj",
-                   "est_fc_nkp"}     # estimated_params bounds in the MCMC (mcmc-estimated-params-bounds)
+                   "est_fc_nkp", "est_fc_mhs"}     # estimated_params bounds in the MCMC (mcmc-estimated-params-bounds)
 
 
 @pytest.fixture(scope="module")
