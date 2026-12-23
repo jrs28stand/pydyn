@@ -1059,7 +1059,9 @@ def _load_modes(path, est):
 def _mh_covariance(previous, drop):
     """Mean and covariance of the kept draws of earlier chains (``compute_mh_covariance_matrix.m``)."""
     from . import posterior as _post
-    first = _post.first_kept(previous.draws.shape[1], drop)
+    first = getattr(previous, "kept_from", None)                 # record.KeepedDraws: the burn-in of the run that wrote the chain
+    if first is None:
+        first = _post.first_kept(previous.draws.shape[1], drop)
     x = previous.draws[:, first:, :].reshape(-1, previous.draws.shape[2])
     return _post._recursive_moments(x)
 

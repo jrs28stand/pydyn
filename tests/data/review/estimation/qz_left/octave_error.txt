@@ -1,0 +1,1 @@
+/home/claude/dl/src72/matlab/estimation/dynare_estimation_init.m: option qz_criterium is too large for estimating/smoothing a stationary model. If your model contains unit roots, use option diffuse_filter

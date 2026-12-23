@@ -1,0 +1,8 @@
+{
+ "why": "P2: pydyn's corrected FilteredVariables; the reference is Dynare's run with filter_step_ahead=[1 3] (rows of the k-step array exchanged); the variances are Dynare's means there. optimization_info: the minimiser's run time and counters, which pydyn refuses to give",
+ "ignore": [
+  "oo_.posterior.optimization.optimization_info",
+  "oo_.FilteredVariablesKStepAheadVariances"
+ ],
+ "mode": "default"
+}

@@ -1,0 +1,4 @@
+{
+ "why": "L20, L28: Dynare stops; pydyn's refusal is a ResultsError",
+ "error": "kalman_algo=2 has one"
+}

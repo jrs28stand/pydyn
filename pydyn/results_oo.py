@@ -403,6 +403,8 @@ class CommandsMixin:
         cr, lr = self.opt_flag("dr_cycle_reduction"), self.opt_flag("dr_logarithmic_reduction")
         if not (cr or lr) or (order == 1 and self.opt_flag("aim_solver")) or self.opt_flag("discretionary_policy"):
             return None
+        if order == 1 and not self.model.info["maximum_endo_lead"]:   # stochastic_solvers.m: its code for backward models solves nothing
+            return None
         kind = "cycle" if cr else "logarithmic"
         if self.opt_flag("k_order_solver") or order >= 3:             # k_order_pert.m (the preprocessor sets k_order_solver for order > 2)
             raise R.ResultsError(f"stoch_simul: Option dr={kind}_reduction is not compatible with k_order_solver")
@@ -830,9 +832,15 @@ class CommandsMixin:
         inv[order_var] = np.arange(n)
         _, _, cnt = dr_ordering(m.lead_lag_incidence)
         reduced = sol.eigenvalues is None           # solved by cycle/logarithmic reduction: Dynare computes no eigenvalues
-        eig = None if reduced else self._eigval(sol.eigenvalues)
         ghx = np.asarray(dr["ghx"], float)
         nst, nsp = cnt["nstatic"], cnt["npred"] + cnt["nboth"]
+        if order == 1 and not m.info["maximum_endo_lead"] and nsp and np.isfinite(ghx).all():
+            # stochastic_solvers.m, backward models: dr.eigval = eig(kalman_transition_matrix(...)), in LAPACK's order
+            from . import reflapack as _rl
+            A_ = ghx[nst:nst + nsp, :nsp]
+            eig = _rl.eig(A_) if _rl.exact() else (np.linalg.eigvalsh if np.array_equal(A_, A_.T) else np.linalg.eigvals)(A_)
+        else:
+            eig = None if reduced else self._eigval(sol.eigenvalues)
         if order == 1 and self.opt_flag("aim_solver"):
             # AIM_first_order_solver.m: dr.eigval = eig(kalman_transition_matrix(dr, nstatic+(1:nspred), 1:nspred)),
             # i.e. the nspred eigenvalues of the predetermined-variables transition matrix in LAPACK order (pydyn.aim)

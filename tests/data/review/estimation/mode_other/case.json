@@ -1,0 +1,6 @@
+{
+ "why": "L21: mode_file of an estimation with other parameters. optimization_info: the minimiser's run time and counters, which pydyn refuses to give",
+ "ignore": [
+  "oo_.posterior.optimization.optimization_info"
+ ]
+}

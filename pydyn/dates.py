@@ -272,8 +272,8 @@ def apply_data_command(model, opts, base_dir=None):
     ``first_obs`` / ``last_obs`` (dates, or observation numbers), ``nobs``. Rewrites ``datafile``,
     ``first_obs`` and ``nobs`` of the estimation options ``opts`` (observation numbers counted from 1).
     Returns the date of the first observation used (None if the file has no dates)."""
-    st = [s for s in model.statements if s.get("statementName") == "estimation_data"]
-    if not st:
+    d = model.declared.data_options()
+    if not d.get("file"):                       # (makedataset.m: with a datafile, options_.dataset counts only if it names a file)
         xls = (opts.get("xls_sheet"), opts.get("xls_range"))
         start = data_start_date(opts["datafile"], base_dir, xls) if opts.get("datafile") else None
         if opts.get("datafile"):
@@ -281,10 +281,14 @@ def apply_data_command(model, opts, base_dir=None):
         if start is not None:
             return start + (int(opts["first_obs"]) - 1)
         return None
-    d = dict(st[-1].get("options", {}))
-    for k in ("series", "xls_sheet", "xls_range"):
-        if k in d:
-            raise NotImplementedError(f"data({k}=...) is not supported: use a .m, .mat or .csv file")
+    if d.get("xls_sheet") or d.get("xls_range"):
+        # EstimationDataStatement writes options_.dataset.xls_sheet / xls_range; load_data.m reads options_.xls_sheet / xls_range
+        why = "Dynare 7.2 does not read the xls_sheet and xls_range options of the data command (load_data.m takes those of the " \
+              "estimation command: options_.xls_sheet, options_.xls_range)"
+        if not getattr(model, "_replicate_dynare_bugs", False):
+            raise NotImplementedError(f"data(xls_sheet=..., xls_range=...): {why}; give them to the estimation or calib_smoother command")
+        from .options import warn_once
+        warn_once(model, f"data command: {why}: the first sheet is read")
     if opts.get("datafile") and opts["datafile"] != d.get("file"):
         raise ValueError("You cannot simultaneously use the data command and the datafile option")
     if "file" not in d:

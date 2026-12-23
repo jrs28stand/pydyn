@@ -768,14 +768,15 @@ def raftery_lewis(runs, q=0.025, r=0.005, s=0.95) -> dict:
     return out
 
 
-def raftery_lewis_diagnostics(mc, qrs=(0.025, 0.005, 0.95)) -> list:
-    """Raftery-Lewis diagnostics of every chain (list of dicts). As in Dynare the whole chain is
-    used, burn-in included; invalid ``qrs`` fall back to (0.025, 0.005, 0.95)."""
+def raftery_lewis_diagnostics(mc, qrs=(0.025, 0.005, 0.95), last=None) -> list:
+    """Raftery-Lewis diagnostics of every chain (list of dicts), on the whole chain, burn-in included; invalid ``qrs`` fall back to
+    (0.025, 0.005, 0.95).  ``last``: the number of draws in the last file of a chain.  mcmc_diagnostics.m passes the variable ``x2`` it
+    read last, so with a chain in several files (``options_.MaxNumberOfBytes``) Dynare uses the last file only."""
     d, _, _ = _unpack(mc)
     qrs = np.asarray(qrs, float).ravel()
     if qrs.size != 3 or np.any(qrs < 0) or np.any(qrs > 1) or qrs[0] - qrs[1] <= 0:
         qrs = np.array([0.025, 0.005, 0.95])
-    return [raftery_lewis(d[b], *qrs) for b in range(d.shape[0])]
+    return [raftery_lewis(d[b] if last is None else d[b][-last:], *qrs) for b in range(d.shape[0])]
 
 
 def _bg_series(tmp, nb, origin, step, drop):
@@ -925,7 +926,7 @@ def jumping_covariance(est, kind="hessian", inv_hessian=None, as_dynare=None, re
 
 
 def tune_jscale(est, mode, cov, target=0.33, guess=None, maxiter=200000, stepsize=1000, rho=0.7, c1=0.02, c2=0.05,
-                c3=4, rng=None, innovations=None, uniforms=None, bounds=None, return_info=False):
+                c3=4, rng=None, innovations=None, uniforms=None, bounds=None, return_info=False, stream=None):
     """Scale of the random-walk proposal that gives the ``target`` acceptance rate
     (``mh_tune_jscale``; ``calibrate_mh_scale_parameter.m``).
 
@@ -936,25 +937,35 @@ def tune_jscale(est, mode, cov, target=0.33, guess=None, maxiter=200000, stepsiz
     draws. The defaults are Dynare's. ``guess``: initial scale (default ``2.38 / sqrt(n)``).
     The per-parameter ``jscale`` values of the ``estimated_params`` block play no role here, as in
     Dynare. ``innovations`` (rows of standard normals) and ``uniforms`` (a stream, one used per
-    proposal with a finite posterior) replace the random numbers of ``rng``."""
+    proposal with a finite posterior) replace the random numbers of ``rng``; ``stream``: the run's Octave stream (Dynare's draws)."""
     x = np.asarray(mode, float).copy()
     n = x.size
     lb, ub = est.prior.bounds(est.options["prior_trunc"]) if bounds is None else bounds
     rng = np.random.default_rng(0) if rng is None else rng
-    dd = np.linalg.cholesky(np.asarray(cov, float)).T
+    dd = np.asarray(cov, float)
+    if _rl.exact():
+        dd, neg = _rl.chol(dd)
+        if neg:
+            raise np.linalg.LinAlgError("The covariance matrix has to be a symmetric positive definite matrix!")
+    else:
+        dd = np.linalg.cholesky(dd).T
+    times = _rl.mtimes if _rl.exact() else np.matmul
     scale = 2.38 / np.sqrt(n) if guess is None else float(guess)
     logpo1 = est.log_posterior(x, bounds=(lb, ub))
     correction = 1.0
     j, jj, isux, jsux, i, used = 1, 1, 0, 0, 0, 0
     while j <= maxiter:
-        z = rng.standard_normal(n) if innovations is None else np.asarray(innovations, float)[j - 1]
-        prop = x + z @ (scale * dd)
+        if stream is not None:
+            z = np.asarray(stream.randn(n), float).ravel()
+        else:
+            z = rng.standard_normal(n) if innovations is None else np.asarray(innovations, float)[j - 1]
+        prop = x + times(z.reshape(1, -1), scale * dd).ravel()
         if np.all(prop > lb) and np.all(prop < ub):
             logpo0 = est.log_posterior(prop, bounds=(lb, ub))
         else:
             logpo0 = -np.inf
         if logpo0 > -np.inf:
-            u = rng.random() if uniforms is None else uniforms[used]
+            u = float(np.ravel(stream.rand(1))[0]) if stream is not None else rng.random() if uniforms is None else uniforms[used]
             used += 1
             if np.log(u) < logpo0 - logpo1:
                 x, logpo1 = prop, logpo0

@@ -38,7 +38,7 @@ class PriorPosteriorFunctionMixin:
         R = _R()
         kind = st.get("type")
         opts = dict(st.get("options") or {})
-        allowed = {"function", "sampling_draws"} if kind == "posterior" else {"function"}
+        allowed = {"function", "sampling_draws"}
         extra = sorted(set(opts) - allowed)
         if extra:
             raise R.ResultsError(f"{kind}_function: pydyn does not act on the option(s) {', '.join(extra)}")
@@ -65,6 +65,9 @@ class PriorPosteriorFunctionMixin:
         g = self.I.globals
         if kind == "posterior":
             mc, est = self._ppf_chains()
+            from . import mh_files
+            if est.options["posterior_sampling_method"] != "dime_mcmc":
+                mh_files.cut_sample(self, est, float(self.opt("mh_drop", 0.5)))
             B, too_many = self._ppf_subdraws(mc, n_draws)
             if too_many:
                 raise R.ResultsError("EXECUTE_POSTERIOR_FUNCTION: The draws could not be initialized")
@@ -119,11 +122,16 @@ class PriorPosteriorFunctionMixin:
     def _ppf_chains(self):
         R = _R()
         ctx = getattr(self, "_est_ctx", None)
-        mc = ctx.get("mc") if ctx else None
-        if mc is None:
-            raise R.ResultsError("posterior_function: no Metropolis-Hastings chains: the posterior draws are those of the "
-                                 "last estimation with mh_replic > 0 (Dynare reads them from the files of the "
-                                 "metropolis folder)")
+        if ctx is None:
+            raise R.ResultsError("posterior_function: no estimation has been run")
+        mc = ctx.get("mc")
+        if mc is None:                              # get_posterior_subsample.m reads the files of <M_.dname>/metropolis
+            from . import mh_files
+            try:
+                mc = mh_files.load_chains_from_files(self, ctx["est"])
+            except mh_files.MHError as exc:
+                raise R.ResultsError(f"posterior_function: no Metropolis-Hastings chains: {exc}") from None
+            mc.final_rng = self.rng
         if hasattr(mc, "log_marginal_density") or not hasattr(mc, "draws"):
             raise R.ResultsError("posterior_function with an SMC sampler is not supported by pydyn.dynare()")
         if getattr(mc, "final_rng", None) is None:
@@ -355,13 +363,17 @@ class PriorPosteriorFunctionMixin:
         sc = I.base
         dataset = self._dynare_object("dataset_")
         info = self._dynare_object("dataset_info")
+        from .perturbation import first_order
 
         def routine(theta):
             ss = est.state_space(theta)
             M_ = self._set_all_parameters(theta, est, self.M_)
             M_ = R.struct_set(M_, "params", R.col(np.asarray(ss["params"], float)))        # M_.params of dynare_resolve
             oo = self.oo_
-            out = I.call(name, [M_, oo.get("dr", np.zeros((0, 0))), oo["steady_state"], oo["exo_steady_state"],
+            sol = first_order(self.model, params=np.asarray(ss["params"], float), ys=np.asarray(ss["ys"], float),
+                              qz_criterium=est.options["qz_criterium"], loglinear=bool(est.options["loglinear"]))
+            dr = self._make_dr(sol, sol.as_dr(), 1, est.options["qz_criterium"], ys=np.asarray(ss["ys"], float))    # dynare_resolve's dr
+            out = I.call(name, [M_, dr, oo["steady_state"], oo["exo_steady_state"],
                                 oo.get("exo_det_steady_state", np.zeros((0, 0))), self.options_, dataset, info], 1, sc)
             if not out:
                 raise R.ResultsError(f"{name}: the routine returned no value")

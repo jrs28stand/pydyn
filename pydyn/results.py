@@ -553,7 +553,7 @@ DECLARATIONS = {"param_init", "initval", "endval", "histval", "shocks", "mshocks
 IGNORED = {"write_latex_dynamic_model", "write_latex_static_model", "write_latex_original_model",
            "write_latex_steady_state_model", "model_info", "resid", "model_diagnostics",
            "dsample", "dynatype", "dynasave",
-           "occbin_write_regimes_xls", "squeeze_shock_decomposition"}
+           "occbin_write_regimes_xls"}
 #: statements whose options Dynare's driver writes into options_ (the rest declare)
 _NO_OPTIONS_KINDS = {"param_init", "initval", "endval", "histval", "shocks", "mshocks", "estimated_params",
                      "estimated_params_init", "estimated_params_bounds", "varobs"}
@@ -598,7 +598,7 @@ class _Core(CommandsMixin):
         from .results_m import build_M
         self.model = model
         model._sigma_e_flag = True                  # M_.sigma_e_is_diagonal as Dynare's driver and commands set it
-        model._est_entries, model._est_executed = [], True     # estim_params_ is empty until an estimated_params block has run
+        model.declared.series_file = self.series_file
         self.mod_file = Path(mod_file)
         self.name = self.mod_file.stem
         self.refused: dict = {}
@@ -768,6 +768,10 @@ class _Core(CommandsMixin):
         except Unsupported:
             raise
         self._pull_det_shocks()
+        ep = self.I.base.vars.get("estim_params_") if hasattr(self.I.base.vars, "get") else None
+        ep = self.I.globals.get("estim_params_") if ep is None else ep
+        if isinstance(ep, np.ndarray) and ep.size == 0:             # ``estim_params_ = [];``: no estimated parameter is left
+            m.declared.estimated, m.declared.has_estimated = [], False
         self._pull_steady()
         self._pull_options()
         m._dynare_solve_algo = int(self.opt("solve_algo", 4))
@@ -849,6 +853,7 @@ class _Core(CommandsMixin):
             m._options_parsed[kind] = m.options[kind]
         m.options_sequence = [(kind, m.options[kind]) for kind in ("steady", "check", "stoch_simul", "estimation",
                                                                     "calib_smoother")]
+        m.declared.dataset = {k[len("dataset."):]: v for k, v in legacy.items() if k.startswith("dataset.")}
         # options_.x = ... assignments, which some readers (forecast, perfect foresight, steady-state files) look at
         m.matlab_options = _tree(flat)
 
@@ -863,7 +868,8 @@ class _Core(CommandsMixin):
         self.set_M("sigma_e_is_diagonal", np.bool_(m._sigma_e_flag if getattr(m, "_replicate_dynare_bugs", False) else diagonal))
         if m.varobs:
             h = m.me_H(m.varobs)
-            self.set_M("H", mat(h) if np.any(h != 0) else _F(0.0))      # Dynare: the scalar 0 without measurement errors
+            # Dynare: the scalar 0 without measurement errors (set_prior.m makes it a matrix when their variances are estimated)
+            self.set_M("H", mat(h) if np.any(h != 0) or getattr(self, "_H_matrix", False) else _F(0.0))
             # M_.Correlation_matrix_ME: the identity (the scalar 1 without calibrated measurement errors), with the
             # correlations of 'corr' statements
             has_me = bool(np.any(h != 0))
@@ -1006,11 +1012,12 @@ class _Core(CommandsMixin):
         st = m.statements[k]
         kind = st["statementName"]
         self.last_k = k
-        if kind == "estimation_data" and "series" in (st.get("options") or {}):
-            self.materialise_series(st)
         why = _opt_policy.check_statement(kind, st.get("options"))
         if why:                                         # an option pydyn does not act on is never silently dropped
             raise ResultsError(f"<{kind}>: {why}")
+        for text in _opt_policy.no_effect(kind, st.get("options")):
+            from .options import warn_once
+            warn_once(m, text)
         self.pull()
         m._reduction_default = None             # set again by the statements that solve with dr=cycle/logarithmic_reduction
         if kind in _VAR_LIST_STATEMENTS:                # the driver's ``var_list_ = {...};`` before the call
@@ -1033,6 +1040,11 @@ class _Core(CommandsMixin):
             raise ResultsError(f"<{kind}>: {exc}") from None
         except (_dates.DateError, _BlockError) as exc:
             raise ResultsError(f"<{kind}>: {exc}") from None
+        except RuntimeError as exc:
+            from .analytic_derivation import AnalyticDerivationError
+            if not isinstance(exc, AnalyticDerivationError):
+                raise
+            raise ResultsError(f"{kind}: {exc}") from None
         finally:
             m._reduction_default = None
         if kind == "estimation":                       # dynare_estimation_1.m sets the flag from M_.Sigma_e
@@ -1064,11 +1076,7 @@ class _Core(CommandsMixin):
             raise ResultsError(f"the Dynare statement <{kind}> is not supported by pydyn.dynare() "
                                f"({m.unhandled_statements[-1]})")
         if kind == "estimation_data":                   # EstimationDataStatement::writeOutput: the fields of options_.dataset
-            given = dict(st.get("options") or {})
-            if "_series_name" in st:                    # data(series=...): materialise_series made it a file
-                given.pop("file", None)
-                given["series"] = st["_series_name"]
-            self.write_options({f"dataset.{k}": v for k, v in given.items()})
+            self.write_options({f"dataset.{k}": v for k, v in (st.get("options") or {}).items()})
         elif kind in ("initval_file", "histval_file"):
             # InitvalFileStatement / HistvalFileStatement::writeOutput: the options go to options_initvalf / options_histvalf, not to
             # options_ (a later estimation must not see this datafile or first_obs)
@@ -1111,6 +1119,8 @@ class _Core(CommandsMixin):
             self._surprise_shocks_state(m.options["shock_paths"][-1])
         elif kind in ("shocks", "mshocks") or (kind == "endval" and "learnt_in" in st):
             self._det_shocks_state(st)
+        if kind == "estimated_params":                  # estim_params_ is a struct again after an ``estim_params_ = [];``
+            self.reset_estim_params()
         if kind == "estimated_params_init" and (st.get("options") or {}).get("use_calibration") or st.get("use_calibration_initialization"):
             self.set_options("use_calibration_initialization", _F(1.0))
         if kind == "varobs":

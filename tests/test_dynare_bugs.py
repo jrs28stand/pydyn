@@ -31,6 +31,8 @@ PLUMBING = {
     # not registered: two differences awaiting a ruling (review of December 2026, area solution); the first one has its own warning
     ("results_oo.py", "mode = mode if again else 0"),
     ("results_oo.py", "k = np.ones(self.model.n_endo, bool) if rep else self.log_variable_mask()"),
+    ("results_post.py", 'last = (T - 1) % per_file + 1 if getattr(self.model, "_replicate_dynare_bugs", False) and T > per_file else None'),      # P16, undecided
+    ("dates.py", 'if not getattr(model, "_replicate_dynare_bugs", False):'),      # data(xls_sheet=...), ignored by Dynare: refused
     ("results_est.py", "mean = 0.0 if rep else np.zeros(npar)"),
     ("results_oo.py", 'spec["check"] = bool(kind == "cycle" and getattr(self.model, "_replicate_dynare_bugs", False))'),
 }

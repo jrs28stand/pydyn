@@ -22,6 +22,7 @@ import warnings
 
 import numpy as np
 
+from .dynare_bugs import dynare_bug
 from .matlab import Cell, Struct, Tainted, _F, farr
 
 
@@ -245,8 +246,10 @@ class PosteriorAnalysisMixin:
             return                                     # compute_moments_varendo skips the computations
         steps = self.opt("conditional_variance_decomposition", None)
         steps = [] if steps is None else [int(s) for s in np.atleast_1d(steps)]
-        params = self._dynare_subsample(mc, B, mc.draws.shape[2], exact_random=True)
-        self._write_posterior_draws(est, params)
+        params = self._reloaded_draws(est, mc, B)
+        if params is None:
+            params = self._dynare_subsample(mc, B, mc.draws.shape[2], exact_random=True)
+            self._write_posterior_draws(est, params)
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
@@ -261,6 +264,21 @@ class PosteriorAnalysisMixin:
             raise R.ResultsError(f"estimation: moments_varendo: {exc}") from None
         self.set_oo("PosteriorTheoreticalMoments", R.struct_set(R.rstruct("oo_.PosteriorTheoreticalMoments"), "dsge",
                                                                  self._moments_struct(res)))
+
+    def _reloaded_draws(self, est, mc, B):
+        """The sub-draws an earlier run stored, when the chain was reloaded and not continued (check_posterior_analysis_data.m), else
+        None.  Dynare looks at the dates of the files only; pydyn uses them if they are the sub-draws this run would take from the
+        same kept draws."""
+        if not self.opt_flag("load_mh_file") or int(np.max(np.atleast_1d(self.opt("mh_replic", 0) or 0))) > 0:
+            return None
+        from .mh_files import stored_posterior_draws
+        old = stored_posterior_draws(self, est)
+        if old is None:
+            return None
+        total = mc.draws.shape[1]
+        if getattr(mc, "kept_from", None) == int(np.floor(float(self.opt("mh_drop", 0.5)) * total)) and len(old) == B:
+            return old
+        return old if dynare_bug("reloaded-moments-old-drop", getattr(self.model, "_replicate_dynare_bugs", False), self.model) else None
 
     def _posterior_draw_rules(self, est, params):
         """The decision rules ``compute_decision_rules`` gives at every draw (column 2 of ``pdraws``): Dynare's ``oo_.dr`` fields
@@ -416,7 +434,9 @@ class ConvergenceMixin:
         conv["geweke"] = StructArray(items, "oo_.convergence.geweke is a struct array")
         if self.opt_flag("convergence.rafterylewis.indicator"):
             qrs = self.opt("convergence.rafterylewis.qrs", [0.025, 0.005, 0.95])
-            rl = _post.raftery_lewis_diagnostics(mc, qrs)
+            per_file = int(np.ceil(float(self.opt("MaxNumberOfBytes", 1e8)) / (npar + 2) / 8))
+            last = (T - 1) % per_file + 1 if getattr(self.model, "_replicate_dynare_bugs", False) and T > per_file else None
+            rl = _post.raftery_lewis_diagnostics(mc, qrs, last=last)
             ritems = []
             for b in range(nb):
                 r = rl[b]
@@ -689,7 +709,7 @@ class EstimationChecksMixin:
         old = o[key]
         o[key] = False
         try:
-            theta0 = est.load_mode(mode_file)[0] if mode_file else est.x0
+            theta0 = est.mode_file_start(mode_file) if mode_file else est.x0
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 fval, code, _pen = est.objective(np.asarray(theta0, float))

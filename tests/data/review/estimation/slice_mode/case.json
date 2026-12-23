@@ -1,0 +1,6 @@
+{
+ "why": "P30: slice_initialize_with_mode: posterior_mode is the best draw, std_at_mode NaN. optimization_info: the minimiser's run time and counters, which pydyn refuses to give",
+ "ignore": [
+  "oo_.posterior.optimization.optimization_info"
+ ]
+}

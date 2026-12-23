@@ -1,0 +1,4 @@
+{
+ "why": "L33: endogenous_prior with a gap near the end of the sample",
+ "error": "does not support your missing data"
+}

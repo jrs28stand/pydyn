@@ -25,7 +25,7 @@ import numpy as np
 
 from .matlab import Struct, farr
 
-_COLUMN_FIELDS = {"DYNAMIC", "REDUCEDFORM", "MOMENTS", "S", "Mco"}
+_COLUMN_FIELDS = {"DYNAMIC", "REDUCEDFORM", "MOMENTS", "S", "Mco", "deltaM", "deltaM_prior"}
 
 
 def _R():
@@ -160,10 +160,10 @@ class IdentificationMixin:
         for k, f in enumerate(out["sto"], 1):
             self._write_identification_mat(f"{name}_identif_{k}.mat", f)
 
-    def _get_posterior_parameters(self, kind, est):
+    def _get_posterior_parameters(self, kind, est, prefix="posterior_"):
         """``get_posterior_parameters(kind, M_, estim_params_, oo_, options_)``: the estimated parameters in the order of
         ``est.names`` from ``oo_.posterior_<kind>`` (an estimation must have run in the .mod file)."""
-        tree = self.oo_.get(f"posterior_{kind}")
+        tree = self.oo_.get(prefix + kind)
         if not isinstance(tree, Struct):
             raise NotImplementedError("get_posterior_parameters: unable to load posterior parameters. Did you run "
                                       "estimation before?")

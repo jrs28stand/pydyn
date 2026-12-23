@@ -44,7 +44,8 @@ def flat(x, p="", o=None):
                 flat(r[n], f"{p}{'' if x.size == 1 else f'{{{i + 1}}}'}{'.' if p else ''}{n}", o)
     elif isinstance(x, np.ndarray) and x.dtype == object:
         for i, r in enumerate(x.ravel(order="F")):
-            flat(r, f"{p}{{{i + 1}}}", o)
+            # (a struct array saved by Octave is read as an array of structs, pydyn's as a structured array)
+            flat(r, f"{p}({i + 1})" if isinstance(r, np.ndarray) and r.dtype.names else f"{p}{{{i + 1}}}", o)
     else:
         o[p] = np.asarray(x)
     return o

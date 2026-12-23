@@ -189,6 +189,12 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol, data_index=None
         QQ = qpath[0]
     arrs = [c(Y, float), c(a, float), c(P, float), c(T, float), c(QQ, float),
             c(np.broadcast_to(np.asarray(H, float), (pp, pp))), c(z, np.int64)]
+    _sizes("kalman_filter", T=(arrs[3], (n, n)), a=(arrs[1], (n,)), P=(arrs[2], (n, n)), QQ=(arrs[4], (n, n)), z=(arrs[6], (pp,)),
+           QQ_path=(qpath, (smpl + 1, n, n)))
+    if pp and not (0 <= arrs[6].min() and arrs[6].max() < n):
+        raise ValueError("kalman_filter: an element of z is not the index of a state")
+    if data_index is not None and len(data_index) != smpl:
+        raise ValueError(f"kalman_filter: data_index has {len(data_index)} periods, the data {smpl}")
     obs = None if data_index is None else _obs_mask(data_index, smpl, pp)
     det, q, kk = np.zeros(smpl), np.zeros(smpl), np.zeros(smpl, np.int64)
     ts = ctypes.c_int(smpl)
@@ -201,6 +207,13 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol, data_index=None
     finally:
         L.pydyn_set_ref_matmul(0)
     return status, det, q, kk, ts.value
+
+
+def _sizes(where, **shapes):
+    """The compiled code reads as many numbers as the dimensions say: an array of another shape would be read out of bounds."""
+    for name, (x, shape) in shapes.items():
+        if x is not None and x.shape != shape:
+            raise ValueError(f"{where}: {name} is {' x '.join(map(str, x.shape))}, expected {' x '.join(map(str, shape))}")
 
 
 def _check(*arrs):
@@ -217,6 +230,8 @@ def smoother_forward(T, Z, QQ, H, Y, di_list, kalman_tol, d, nk, a, P, atilde, v
     mm = T.shape[0]
     c = lambda x: np.ascontiguousarray(x, dtype=float)
     ins = [c(T), c(Z), c(QQ), c(np.broadcast_to(H, (pp, pp))), c(np.nan_to_num(Y.T))]
+    _sizes("smoother_forward", T=(ins[0], (mm, mm)), Z=(ins[1], (pp, mm)), QQ=(ins[2], (mm, mm)), a=(a, (smpl + 1, mm)),
+           P=(P, (smpl + 1, mm, mm)), atilde=(atilde, (smpl, mm)), v=(v, (smpl, pp)), iF=(iF, (smpl, pp, pp)), L=(L, (smpl, mm, mm)))
     obs = _obs_mask(di_list, smpl, pp)
     tf = ctypes.c_int(-1)
     st = lib().pydyn_smoother_fwd(mm, pp, smpl, int(d), int(nk), int(PK is not None), *[_p(x) for x in ins],
@@ -231,6 +246,9 @@ def smoother_backward(Z, di_list, iF, v, L, a, P, QRt, d, r, N, alphahat, etahat
     smpl, pp = v.shape
     mm = L.shape[1]
     Zc, QRt = np.ascontiguousarray(Z, float), np.ascontiguousarray(QRt, float)
+    _sizes("smoother_backward", Z=(Zc, (pp, mm)), iF=(iF, (smpl, pp, pp)), L=(L, (smpl, mm, mm)), a=(a, (smpl + 1, mm)),
+           P=(P, (smpl + 1, mm, mm)), QRt=(QRt, (QRt.shape[0], mm)), r=(r, (smpl + 1, mm)), N=(N, (smpl + 1, mm, mm)),
+           alphahat=(alphahat, (smpl, mm)), etahat=(etahat, (smpl, QRt.shape[0])), V=(V, (smpl, mm, mm)))
     obs = _obs_mask(di_list, smpl, pp)
     lib().pydyn_smoother_bwd(mm, pp, QRt.shape[0], smpl, int(d), int(N is not None), _p(Zc), _p(obs, np.uint8),
                              *[_p(x) for x in (iF, v, L, a, P, QRt, r)], _ptr(N), _p(alphahat), _p(etahat), _ptr(V))

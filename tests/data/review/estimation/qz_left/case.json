@@ -1,0 +1,4 @@
+{
+ "why": "M19: qz_criterium left in options_ by stoch_simul stops calib_smoother",
+ "error": "option qz_criterium is too large for estimating/smoothing a stationary model"
+}

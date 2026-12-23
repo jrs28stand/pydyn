@@ -1,0 +1,6 @@
+{
+ "why": "L28: filter_initial_state with the univariate diffuse filter. optimization_info: the minimiser's run time and counters, which pydyn refuses to give",
+ "ignore": [
+  "oo_.posterior.optimization.optimization_info"
+ ]
+}

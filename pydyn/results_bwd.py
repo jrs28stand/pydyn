@@ -476,25 +476,26 @@ class BackwardMixin:
             return []
         return [_F(1), "directory exists" if existed else "", "mkdir" if existed else ""][:nargout]
 
-    def materialise_series(self, st):
+    def series_file(self, name):
         """``data(series=ts, ...)``: the dseries object of the MATLAB workspace is written to a MAT-file of pydyn's own output
         folder (``<name>/pydyn_series_<ts>.mat``: one vector per variable plus INIT__ and FREQ__, the layout of a dseries data
-        file) and the statement becomes ``data(file=...)``, so that the estimation, smoother and posterior code read it as any
-        data file.  The file is replaced only if pydyn wrote it (the record of ``save``)."""
+        file), so that the estimation, smoother and posterior code read it as any data file.  As makedataset.m, the variable is
+        read when a command needs the data.  The file is replaced only if pydyn wrote it (the record of ``save``)."""
         import hashlib
         from .matio import savemat
         import json
-        opts = st["options"]              # changed in place: pydyn.dates reads the statement from model.statements
-        name = opts.pop("series")
         name = name[0] if isinstance(name, (list, tuple)) and len(name) == 1 else name
         text = "data(series=...)"
-        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_]\w*", name) or "file" in opts:
-            raise _R().ResultsError(f"{text}: series must be the name of a dseries variable, and cannot be given with file")
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_]\w*", name):
+            raise _R().ResultsError(f"{text}: series must be the name of a dseries variable")
         v = self.vars.get(name)
         if type(v) is _ml.Tainted:
             raise _R().ResultsError(f"{text}: the dseries {name} could not be computed by pydyn: {v.why}")
         if not isinstance(v, _ds.DSeries):
-            raise _R().ResultsError(f"{text}: {name} is not a dseries object of the workspace")
+            raise _R().ResultsError(f"{text}: {name} has to be a dseries object")
+        old = self.__dict__.setdefault("_series_written", {}).get(name)
+        if old is not None and old[0] == (str(v.init), list(v.names)) and np.array_equal(old[1], v.data, equal_nan=True):
+            return old[2]
         data = {n: v.data[:, i].reshape(-1, 1) for i, n in enumerate(v.names)}
         if len(data) != len(v.names):
             raise _R().ResultsError(f"{text}: the dseries {name} has repeated variable names")
@@ -516,9 +517,8 @@ class BackwardMixin:
         savemat(str(path), data, do_compression=False, oned_as="column")
         rec[key] = hashlib.sha256(path.read_bytes()).hexdigest()
         rec_path.write_text(json.dumps(rec, indent=0))
-        opts["file"] = path.relative_to(base).as_posix()
-        st["_series_name"] = name                       # what options_.dataset.series holds
-        return st
+        self._series_written[name] = ((str(v.init), list(v.names)), np.array(v.data, float), path.relative_to(base).as_posix())
+        return self._series_written[name][2]
 
     def dseries_read(self, fname, init=None):
         """``dseries('file.mat')`` (a MAT-file of the .mod file's folder written by ``save``: INIT__, NAMES__, DATA__) and

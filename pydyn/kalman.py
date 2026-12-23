@@ -875,6 +875,41 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol=1e-10, riccati_tol=1e-6, pres
     return (LIK, lik) if return_lik else LIK
 
 
+def kalman_filter_general_z(Y, a, P, T, QQ, H, Z, kalman_tol=1e-10, riccati_tol=1e-6, presample=0, rescale=False,
+                            diffuse_periods=0, data_index=None, no_more_missing=0):
+    """:func:`kalman_filter` with a general matrix ``Z`` (``kalman_filter.m`` with ``Zflag``): minus the log likelihood and the
+    densities of the periods.  Used where Dynare runs the filter on a state vector that includes the measurement errors."""
+    pp, smpl = Y.shape
+    mm = _mm_octave if _rl.exact() else _mm_numpy
+    lik, negs = np.zeros(smpl), np.zeros(smpl, bool)
+    qvec, notsteady, oldK = np.ndim(QQ) == 3, True, np.inf
+    K = iF = log_dF = None
+    neg = False
+    for t in range(smpl):
+        d = np.arange(pp) if data_index is None else np.asarray(data_index[t], int)
+        Qt = QQ[:, :, t + 1] if qvec else QQ
+        if d.size == 0:
+            a, P = mm(T, a), mm(mm(T, P), T.T) + Qt
+            continue
+        Zt = Z[d, :]
+        v = Y[d, t] - mm(Zt, a)
+        if notsteady:
+            res = _forecast_error_inverse(mm(mm(Zt, P), Zt.T) + H[np.ix_(d, d)], kalman_tol, rescale, signed=True)
+            if res is None:
+                return np.inf, lik
+            log_dF, iF, neg = res
+            K = mm(mm(P, Zt.T), iF)
+            P = mm(mm(T, P - mm(mm(K, Zt), P)), T.T) + Qt
+            if not qvec and (data_index is None or t >= no_more_missing):
+                notsteady = np.max(np.abs(K.ravel() - oldK)) > riccati_tol
+                oldK = K.ravel()
+        negs[t] = neg
+        lik[t] = 0.5 * (log_dF + mm(mm(v, iF), v) + d.size * LOG2PI)
+        a = mm(T, a + mm(K, v))
+    start = presample - diffuse_periods if presample > diffuse_periods else 0
+    return _complex_lik(_seqsum(lik[start:]), lik, negs, start), lik
+
+
 def kalman_filter_fast(Y, a, P, T, H, z, kalman_tol=1e-10, presample=0, diffuse_periods=0):
     """``kalman_filter_fast.m`` (Herbst 2015, Chandrasekhar recursions; Z given as the index vector ``z``): minus the
     log likelihood and the per-period densities.  ``inf`` as soon as the forecast-error covariance is ill conditioned."""

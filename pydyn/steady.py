@@ -729,6 +729,10 @@ def _numerical(model, y0, x, params, tol, maxit, solve_algo=None, tolx=None):
     if getattr(model, "_dynare_solve_algo", None) is not None and _live_linear(model) and \
             "block" not in _blocks.model_block_options(model):
         return _linear_model(model, y0, x, params)
+    if model.linear and _finite_at(model, y0, x, params) and structurally_singular(model.static_jac(y0, x, params)):
+        ys = _linear_singular(model, y0, x, params)
+        if ys is not None:
+            return ys
     if solve_algo is not None and (int(solve_algo) <= 4 or int(solve_algo) >= 9) and int(solve_algo) in DYNARE_SOLVE_ALGOS:
         mo = _blocks.model_block_options(model)
         if "block" in mo and "bytecode" not in mo:
@@ -810,6 +814,26 @@ def _numerical(model, y0, x, params, tol, maxit, solve_algo=None, tolx=None):
     if last is None:
         raise SteadyStateError("steady state not found: non-finite values during the search")
     return last
+
+
+def _linear_singular(model, y0, x, params):
+    """evaluate_steady_state.m for ``model(linear)``: ``ys = ys_init - jacob\\fvec``, where the Jacobian is singular (a unit root):
+    Octave's sparse ``\\`` then gives the minimum-norm least-squares step.  None with model(block), which has its own loop, or where
+    SuiteSparse's SPQR is missing."""
+    from . import blocks as _blocks
+    if "block" in _blocks.model_block_options(model):
+        return None
+    f = np.asarray(model.static_resid(y0, x, params), float)
+    if np.max(np.abs(f), initial=0.0) <= 1e-12:
+        return y0.copy()
+    from .reflapack import sparse_dmsolve
+    step = sparse_dmsolve(sparse.csc_matrix(np.asarray(model.static_jac(y0, x, params), float)), f)
+    if step is None:
+        return None
+    ys = y0 - step
+    if np.max(np.abs(model.static_resid(ys, x, params))) > 1e-6:
+        raise _not_found(model, ys, x, params, "STEADY: No steady state for your model could be found (linear model)")
+    return ys
 
 
 def structurally_singular(jac):

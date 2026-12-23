@@ -683,7 +683,6 @@ def posterior_smoother_statistics(est, mc=None, params=None, var_list=None, sub_
         base = est.model.json_dir.parents[2] if hasattr(est.model, "json_dir") else None
         data = _est.load_data(est.options["datafile"], est.varobs, base, xls_sheet=est.options.get("xls_sheet"),
                               xls_range=est.options.get("xls_range"))
-    srt = sorted(set(fsa_run))        # pydyn.smoother sorts the list, Dynare keeps the user's order
     stores, first = [], None
     from .smoother import posterior_draw_with_qz_retry
     # prior_posterior_statistics_core.m's opts_local.qz_criterium, loosened by a draw that fails with info 3/4
@@ -716,11 +715,11 @@ def posterior_smoother_statistics(est, mc=None, params=None, var_list=None, sub_
             en = [f"SE_EOBS_{v}" for v in est.varobs]
             out.smoothed_measurement_errors = SD(en, stack("error"))
     fa_all = stack("filter_step_ahead") if fv else None
-    fa = fa_all[:, [srt.index(k) for k in fsa]] if fv else None   # (draws, steps in the user's order, n, T + max)
+    fa = fa_all[:, :len(fsa)] if fv else None   # (draws, steps in the user's order, n, T + max)
     if fv:
         mx = max(fsa)
         out.filter_step_ahead = fsa
-        j1 = 0 if first_step_bug else srt.index(1)                            # the one-step-ahead forecast (pm3: the first listed)
+        j1 = 0 if first_step_bug else fsa_run.index(1)                            # the one-step-ahead forecast (pm3: the first listed)
         src = fa if first_step_bug else fa_all
         out.filtered_variables = SD(names, np.moveaxis(src[:, j1, :, 1:1 + T], 1, 2)[:, :, sel])
         means = np.zeros((len(fsa), len(names), T + mx))

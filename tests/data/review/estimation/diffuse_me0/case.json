@@ -1,0 +1,6 @@
+{
+ "why": "L1: diffuse filter with correlated measurement errors, H counted twice. optimization_info: the minimiser's run time and counters, which pydyn refuses to give",
+ "ignore": [
+  "oo_.posterior.optimization.optimization_info"
+ ]
+}
