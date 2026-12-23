@@ -270,10 +270,11 @@ def _initial_period_of_dataset(model, file_start, file_default, what="the databa
 def apply_data_command(model, opts, base_dir=None):
     """The ``data`` command (``estimation_data`` statement; Dynare's options_.dataset): ``file``,
     ``first_obs`` / ``last_obs`` (dates, or observation numbers), ``nobs``. Rewrites ``datafile``,
-    ``first_obs`` and ``nobs`` of the estimation options ``opts`` (observation numbers counted from 1).
+    ``first_obs`` and ``nobs`` of the estimation options ``opts`` (observation numbers counted from 1).  ``xls_sheet`` and
+    ``xls_range`` of the data command are not used: load_data.m reads options_.xls_sheet and options_.xls_range only.
     Returns the date of the first observation used (None if the file has no dates)."""
-    st = [s for s in model.statements if s.get("statementName") == "estimation_data"]
-    if not st:
+    d = model.declared.data_options()
+    if not d.get("file"):                       # (makedataset.m: with a datafile, options_.dataset counts only if it names a file)
         xls = (opts.get("xls_sheet"), opts.get("xls_range"))
         start = data_start_date(opts["datafile"], base_dir, xls) if opts.get("datafile") else None
         if opts.get("datafile"):
@@ -281,10 +282,6 @@ def apply_data_command(model, opts, base_dir=None):
         if start is not None:
             return start + (int(opts["first_obs"]) - 1)
         return None
-    d = dict(st[-1].get("options", {}))
-    for k in ("series", "xls_sheet", "xls_range"):
-        if k in d:
-            raise NotImplementedError(f"data({k}=...) is not supported: use a .m, .mat or .csv file")
     if opts.get("datafile") and opts["datafile"] != d.get("file"):
         raise ValueError("You cannot simultaneously use the data command and the datafile option")
     if "file" not in d:

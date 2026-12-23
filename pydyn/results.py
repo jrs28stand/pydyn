@@ -568,7 +568,7 @@ class _Core(CommandsMixin):
         from .octave_rng import OctaveRandom
         from .results_m import build_M
         self.model = model
-        model._est_entries, model._est_executed = [], True     # estim_params_ is empty until an estimated_params block has run
+        model.declared.series_file = self.series_file
         self.mod_file = Path(mod_file)
         self.name = self.mod_file.stem
         self.refused: dict = {}
@@ -734,6 +734,10 @@ class _Core(CommandsMixin):
                 m.set_me_H(H, m.varobs, C if C is not None and C.shape == H.shape else None)
         except Unsupported:
             raise
+        ep = self.I.base.vars.get("estim_params_") if hasattr(self.I.base.vars, "get") else None
+        ep = self.I.globals.get("estim_params_") if ep is None else ep
+        if isinstance(ep, np.ndarray) and ep.size == 0:             # ``estim_params_ = [];``: no estimated parameter is left
+            m.declared.estimated, m.declared.has_estimated = [], False
         self._pull_steady()
         self._pull_options()
         m._dynare_solve_algo = int(self.opt("solve_algo", 4))
@@ -809,6 +813,7 @@ class _Core(CommandsMixin):
             m._options_parsed[kind] = m.options[kind]
         m.options_sequence = [(kind, m.options[kind]) for kind in ("steady", "check", "stoch_simul", "estimation",
                                                                     "calib_smoother")]
+        m.declared.dataset = {k[len("dataset."):]: v for k, v in legacy.items() if k.startswith("dataset.")}
         # options_.x = ... assignments, which some readers (forecast, perfect foresight, steady-state files) look at
         m.matlab_options = _tree(flat)
 
@@ -946,8 +951,6 @@ class _Core(CommandsMixin):
         st = m.statements[k]
         kind = st["statementName"]
         self.last_k = k
-        if kind == "estimation_data" and "series" in (st.get("options") or {}):
-            self.materialise_series(st)
         why = _opt_policy.check_statement(kind, st.get("options"))
         if why:                                         # an option pydyn does not act on is never silently dropped
             raise ResultsError(f"<{kind}>: {why}")
@@ -1000,11 +1003,7 @@ class _Core(CommandsMixin):
             raise ResultsError(f"the Dynare statement <{kind}> is not supported by pydyn.dynare() "
                                f"({m.unhandled_statements[-1]})")
         if kind == "estimation_data":                   # EstimationDataStatement::writeOutput: the fields of options_.dataset
-            given = dict(st.get("options") or {})
-            if "_series_name" in st:                    # data(series=...): materialise_series made it a file
-                given.pop("file", None)
-                given["series"] = st["_series_name"]
-            self.write_options({f"dataset.{k}": v for k, v in given.items()})
+            self.write_options({f"dataset.{k}": v for k, v in (st.get("options") or {}).items()})
         elif kind in ("initval_file", "histval_file"):
             # InitvalFileStatement / HistvalFileStatement::writeOutput: the options go to options_initvalf / options_histvalf, not to
             # options_ (a later estimation must not see this datafile or first_obs)
@@ -1029,6 +1028,8 @@ class _Core(CommandsMixin):
             self.set_state_space_dr()
             for key in ("smoother", "likelihood"):      # occbin.set_default_options
                 self.leave_options(f"occbin.{key}.status", np.bool_(True))
+        if kind == "estimated_params":                  # estim_params_ is a struct again after an ``estim_params_ = [];``
+            self.reset_estim_params()
         if kind == "estimated_params_init" and (st.get("options") or {}).get("use_calibration") or st.get("use_calibration_initialization"):
             self.set_options("use_calibration_initialization", _F(1.0))
         if kind == "varobs":

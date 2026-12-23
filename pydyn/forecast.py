@@ -555,7 +555,7 @@ def forecast_at(model, estimation=None, theta=None, *, parameter_set=None, mode=
     Hme = res.me_cov
     Hme = None if (Hme is None or not np.any(Hme != 0)) else np.asarray(Hme, float)
     Sigma = np.asarray(res.Sigma_e, float)
-    gend, first_obs = res.nobs, int(res.first_obs)
+    gend, first_obs = res.nobs, int(res.options_first_obs)
     prefilter = int(res.options.get("prefilter", 0)) == 1
     obs_in_list = [(int(np.nonzero(ivar == mf[k])[0][0]), k) for k in range(len(varobs)) if mf[k] in ivar]
     ex_det = exo_dr = None
@@ -712,7 +712,7 @@ def posterior_forecast(estimation, params=None, mc=None, *, horizon=None, var_li
         Sigma = np.asarray(res.Sigma_e, float)
         Hme = np.asarray(res.me_cov, float) if res.me_cov is not None else np.zeros((len(obs_names),) * 2)
         dev0 = np.asarray(res.smoothed[-1], float)                      # alphahat(:, end): deviation of the last period
-        gend, first_obs = res.nobs, int(res.first_obs)
+        gend, first_obs = res.nobs, int(res.options_first_obs)
         tc = np.asarray(res.TrendCoeffs, float)[mf]
         prefilter = int(res.options.get("prefilter", 0)) == 1
         rep_me = bool(smoother_options.get("replicate_dynare_bugs", getattr(model, "_replicate_dynare_bugs", False)))
@@ -945,7 +945,7 @@ def conditional_forecast(model, paths=None, controlled_varexo=None, *, parameter
         ys = np.asarray(res.SteadyState, float)
         G, Hr = np.asarray(res.G, float), np.asarray(res.H, float)
         Sigma = np.asarray(res.Sigma_e, float)
-        gend, first_obs = res.nobs, int(res.first_obs)
+        gend, first_obs = res.nobs, int(res.options_first_obs)
         mf = np.asarray(res.obs_index, int)
         if res.options.get("noconstant", False):
             const = np.zeros((n, periods + 1))

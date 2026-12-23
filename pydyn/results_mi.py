@@ -108,9 +108,8 @@ class EstimParams(DynareObject):
         rows = {k: [] for k in self.FIELDS}
         ne = len(m.endo_names)
         for e in m.estimated_entries():
-            vals = [m._value(e[k]) if isinstance(e[k], str) else float(e[k]) for k in
-                    ("init_val", "lower_bound", "upper_bound")]
-            tail = [float(e["prior_distribution"])] + [m._value(e[k]) for k in ("mean", "std", "p3", "p4", "jscale")]
+            vals = [e[k] for k in ("init_val", "lower_bound", "upper_bound")]
+            tail = [float(e["prior_distribution"])] + [e[k] for k in ("mean", "std", "p3", "p4", "jscale")]
             if "param" in e:
                 rows["param_vals"].append([m._ip[e["param"]] + 1] + vals + tail)
             elif "var" in e:
@@ -147,6 +146,10 @@ class MiMixin:
                 st = ep["status"].items
                 M["observed_exo_names"] = _R().cellstr([n for n, s in zip(names, st) if str(s).lower() == "observed"])
         return self.M_
+
+    def reset_estim_params(self):
+        if not isinstance(self.I.globals.get("estim_params_"), EstimParams):
+            self.I.globals["estim_params_"] = EstimParams(self)
 
     def _mi_install(self):
         """The Dynare globals estim_params_ and bayestopt_ that the estimation drivers declare."""
@@ -204,8 +207,7 @@ class MiMixin:
         R = _R()
         m = self.model
         if name == "with_trend":
-            has = any(st.get("statementName") == "observation_trends" for st in m.statements)
-            return np.float64(1.0) if has else np.float64(0.0)
+            return np.float64(0.0 if m.declared.trends is None else 1.0)
         if not m.estimated_entries():                     # dynare_estimation_init: all empty without estimated_params
             return R.empty()
         est = self._prior_estimation("bayestopt_")

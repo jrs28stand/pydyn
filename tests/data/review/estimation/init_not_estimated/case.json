@@ -1,0 +1,6 @@
+{
+ "why": "L4, L5/P31: estimated_params_init/_bounds with a parameter that is not estimated, bounds used by mode_compute=4. optimization_info holds the minimiser's own report (run time, iteration counts), which pydyn does not store for mode_compute=4",
+ "ignore": [
+  "oo_.posterior.optimization.optimization_info"
+ ]
+}

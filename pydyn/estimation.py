@@ -1758,11 +1758,11 @@ class Estimation:
     def _setup_parameters(self):
         m = self.model
         for st in m.statements:
-            if st.get("statementName") in ("estimated_params_bounds", "prior", "std_prior", "corr_prior"):
+            if st.get("statementName") in ("prior", "std_prior", "corr_prior"):
                 raise NotImplementedError(f"{st['statementName']} blocks are not supported")
-        # estim_params_ as the estimated_params / estimated_params_remove statements executed so far leave it
+        # estim_params_ as the estimated_params* statements executed so far leave it, numbers evaluated (pydyn.declared)
         entries = m.estimated_entries()
-        if not entries and not any(st.get("statementName") == "estimated_params" for st in m.statements):
+        if not entries and not m.declared.has_estimated:
             raise EstimationError("the model has no estimated_params block")
         if not entries:
             raise EstimationError("the estimated_params block is empty")
@@ -1814,7 +1814,7 @@ class Estimation:
             raise EstimationError("estimation must be either fully ML or fully Bayesian")
         self.prior = Prior(shape, get("mean"), get("std"), get("p3"), get("p4"), names=self.names)
         self.jscale_individual = get("jscale")
-        self._apply_init_blocks(init)
+        self._apply_calibration(init)
         k = np.isnan(init)
         if np.any(k) and not self.prior.is_bayesian:
             raise EstimationError("ML estimation requires all estimated parameters to be initialized")
@@ -1876,27 +1876,11 @@ class Estimation:
         nz[[k for _, k, _ in groups["vn"]]] = True
         self._H_check = np.flatnonzero(nz)
 
-    def _apply_init_blocks(self, init):
-        """``estimated_params_init`` blocks: explicit initial values; with ``use_calibration`` the estimated parameters
-        that have none start at their calibrated values (``do_parameter_initialization.m``: the calibrated standard
+    def _apply_calibration(self, init):
+        """``options_.use_calibration_initialization`` (``estimated_params_init(use_calibration)``): the estimated parameters
+        without an initial value start at their calibrated values (``do_parameter_initialization.m``: the calibrated standard
         deviation of a shock or measurement error that is 0 with an inverse gamma prior (IG1) is not used)."""
-        use_cal = False
-        for st in self.model.statements:
-            if st.get("statementName") != "estimated_params_init":
-                continue
-            use_cal = use_cal or bool(st.get("use_calibration_initialization") or st.get("use_calibration"))
-            for e in st.get("params", []):
-                if "param" in e:
-                    name = e["param"]
-                elif "var" in e:
-                    name = f"stderr {e['var']}"
-                else:
-                    name = f"corr {e['var1']}, {e['var2']}"
-                    if name not in self.names and f"corr {e['var2']}, {e['var1']}" in self.names:
-                        name = f"corr {e['var2']}, {e['var1']}"          # a correlation is symmetric
-                if name not in self.names:
-                    raise EstimationError(f"estimated_params_init: {name} is not estimated")
-                init[self.names.index(name)] = self._num(e["init_val"])
+        use_cal = self.model.options.get("estimation", {}).get("use_calibration_initialization", self.model.declared.use_calibration)
         if use_cal:
             m, g = self.model, self._groups
             Q, H = np.array(m.Sigma_e, float), np.array(m.me_H(self.varobs), float)
@@ -2256,15 +2240,12 @@ class Estimation:
     def _setup_trends(self):
         """Linear trends of an ``observation_trends`` block: coefficient expressions per observable."""
         self._trend_expr = None
-        for st in self.model.statements:
-            if st.get("statementName") == "observation_trends":
-                tr = st.get("trends", st.get("vals", []))
-                table = {d.get("var", d.get("name")): d.get("trend", d.get("value")) for d in tr} \
-                    if isinstance(tr, list) else dict(tr)
-                unknown = [v for v in table if v not in self.varobs]
-                if unknown:
-                    raise EstimationError(f"observation_trends on non-observed variables: {unknown}")
-                self._trend_expr = [table.get(v) for v in self.varobs]
+        table = self.model.declared.trends
+        if table is not None:
+            unknown = [v for v in table if v not in self.varobs]
+            if unknown:
+                raise EstimationError(f"observation_trends on non-observed variables: {unknown}")
+            self._trend_expr = [table.get(v) for v in self.varobs]
 
     def _trend(self, params, nobs):
         if self._trend_expr is None:
@@ -2272,7 +2253,7 @@ class Estimation:
         libm = _rl.exact()                 # compute_trend_coefficients.m: eval(t{i}) with Octave's scalar log/exp
         coeff = np.array([0.0 if e is None else float(self.model.eval_expr(e, {"params": params}, libm=libm))
                           for e in self._trend_expr])
-        first = int(self.options["first_obs"])
+        first = int(self.options_first_obs)
         add = np.outer(coeff, np.arange(first, first + nobs))
         if self.options["prefilter"]:                 # bsxfun(@minus, trend_addition, mean(trend_addition, 2))
             add = add - (np.cumsum(add, axis=1)[:, -1:] / nobs if nobs else 0.0)
@@ -2288,12 +2269,14 @@ class Estimation:
 
     def _setup_data(self, data):
         o = self.options
-        data_command = [st for st in self.model.statements if st.get("statementName") == "estimation_data"]
         if data is None:
-            if not o["datafile"] and not data_command:
+            data = o["datafile"] or self.model.declared.data_options().get("file")
+            if not data:
                 raise EstimationError("no data: pass data=... or set the datafile option")
-            data = o["datafile"] or data_command[-1].get("options", {}).get("file")
         base = self.model.json_dir.parents[2] if hasattr(self.model, "json_dir") else None
+        #: options_.first_obs: the data command leaves it alone (its own first_obs is options_.dataset.first_obs); the integer periods of
+        #: heteroskedastic_shocks and the observation trends count from it
+        self.options_first_obs = o["first_obs"]
         if not isinstance(data, (dict, np.ndarray)):                   # data command, dates (pydyn.dates)
             from .dates import apply_data_command
             if isinstance(data, (str, Path)) and data != o["datafile"]:
@@ -2341,8 +2324,7 @@ class Estimation:
         """The deviation (declaration order, zero elsewhere) of the period-0 state set by a ``filter_initial_state`` block
         (set_Kalman_starting_values.m), or None without a block."""
         if not hasattr(self, "_fis_blocks"):
-            from .smoother import _statements
-            self._fis_blocks = bool(_statements(self.model, "filter_initial_state"))
+            self._fis_blocks = self.model.declared.initial_state is not None
         if not self._fis_blocks:
             return None
         from .smoother import _initial_state
@@ -2787,7 +2769,7 @@ class Estimation:
         if not self.options["heteroskedastic_filter"]:
             return R @ Q @ R.T if QQ is None else QQ
         from . import heteroskedastic
-        key = (self.nobs, int(self.options["first_obs"]), getattr(self, "first_date", None))
+        key = (self.nobs, int(self.options_first_obs), getattr(self, "first_date", None))
         if getattr(self, "_het_key", None) != key:
             self._het_arrays = heteroskedastic.q_arrays(self.model, *key)
             self._het_key = key

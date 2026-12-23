@@ -22,30 +22,17 @@ from __future__ import annotations
 
 import numpy as np
 
-from .dates import Date, is_date_value
+from .dates import Date
 
 
 def blocks(model):
-    """``(Qvalue_orig, Qscale_orig)``: lists of ``(exo index, first period, last period, value)`` in the
-    order of the .mod file; a block with ``overwrite`` discards the earlier ones."""
-    values, scales = [], []
-    for st in model.statements:
-        if st.get("statementName") != "heteroskedastic_shocks":
-            continue
-        if st.get("overwrite"):
-            values, scales = [], []
-        for key, sub, out in (("shocks_values", "values", values), ("shocks_scales", "scales", scales)):
-            for d in st.get(key, []):
-                if d["var"] not in model._ix:
-                    raise ValueError(f"heteroskedastic_shocks: {d['var']} is not a stochastic shock")
-                for v in d[sub]:
-                    p1, p2 = (Date.parse(x) if is_date_value(x) else int(x) for x in (v["period1"], v["period2"]))
-                    out.append((model._ix[d["var"]], p1, p2, float(model._value(v["value"]))))
-    return values, scales
+    """``(Qvalue_orig, Qscale_orig)``: lists of ``(exo index, first period, last period, value)`` as the blocks executed so far
+    leave them (:mod:`pydyn.declared`)."""
+    return list(model.declared.het_values), list(model.declared.het_scales)
 
 
 def has_blocks(model) -> bool:
-    return any(st.get("statementName") == "heteroskedastic_shocks" for st in model.statements)
+    return bool(model.declared.of_kind("heteroskedastic_shocks"))
 
 
 def q_arrays(model, nobs, first_obs=1, first_date=None):

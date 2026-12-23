@@ -570,8 +570,9 @@ def test_estimated_params_init_and_unsupported_blocks(workdir):
     assert (x0["rho"], x0["stderr eg"], x0["phi"], x0["lam"]) == (0.55, 0.33, 0.4, 0.2)
     with pytest.raises(pydyn.model.ModelError, match="specified twice"):      # a repeat needs 'overwrite' or a remove block (as Dynare)
         estimation.Estimation(model("estimated_params;\nrho, beta_pdf, 0.5, 0.2;\nend;"))
-    with pytest.raises(NotImplementedError, match="estimated_params_bounds"):
-        estimation.Estimation(model("estimated_params_bounds;\nlam, 0, 1;\nend;"))
+    est = estimation.Estimation(model("estimated_params_bounds;\nlam, 0.05, 0.9;\nend;"))
+    k = est.names.index("lam")
+    assert (est.user_lb[k], est.user_ub[k]) == (0.05, 0.9)
 
 
 # ====================================================================== optimisers (mode_compute), see reference/r_posterior.m

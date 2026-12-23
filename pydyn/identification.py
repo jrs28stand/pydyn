@@ -989,8 +989,7 @@ class Identification:
         if not self.varobs:
             raise NotImplementedError("identification: the model has no varobs statement (Dynare stops there too)")
         self.est = estimation
-        if estimation is None and not no_priors and any(st.get("statementName") == "estimated_params"
-                                                        for st in model.statements):
+        if estimation is None and not no_priors and model.estimated_entries():
             self.est = _IdentEstimation(model, order=1)
         self.prior_exist = self.est is not None
         n_exo = model.n_exo
