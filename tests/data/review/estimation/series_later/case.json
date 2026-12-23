@@ -1,0 +1,3 @@
+{
+ "why": "data(series=ts): ts is read when a command needs the data"
+}

@@ -1,0 +1,4 @@
+{
+ "why": "M19: osr leaves qz_criterium = 1+1e-6",
+ "error": "option qz_criterium is too large"
+}

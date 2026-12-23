@@ -1269,7 +1269,7 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
         occ = None
     from .perturbation import first_order
 
-    first_option = None                             # options_.first_obs, which the data command does not change
+    first_option = None if _reuse is None else _reuse.options_first_obs       # options_.first_obs: the data command does not change it
     if estimation is not None:
         if list(estimation.model.endo_names) != list(model.endo_names):
             raise SmootherError("estimation= was built for another model")
@@ -1865,11 +1865,18 @@ def _short(key):
     return key.split(".")[-1]
 
 
+_DECOMP_PREFIX = {"shock_decomposition": "shock_decomp.", "realtime_shock_decomposition": "shock_decomp.",
+                  "plot_shock_decomposition": "plot_shock_decomp.", "initial_condition_decomposition": "initial_condition_decomp."}
+
+
 def _decomp_statement_options(model, kind, which=None):
     """Options of the statements of one kind with the ``shock_decomp.`` / ``plot_shock_decomp.`` /
     ``initial_condition_decomp.`` prefixes removed. ``which=None`` merges them in file order;
     an integer picks one statement (Dynare resets the plot options before every plot statement).
     Returns ``(options, symbol_list)``."""
+    if which is None and getattr(model, "_smoother_live", None) is not None:      # pydyn.dynare: options_ as it stands now
+        pre = _DECOMP_PREFIX[kind]
+        return {_short(k): v for k, v in model.options.get("estimation", {}).items() if k.startswith(pre)}, []
     sts = _statements(model, kind)
     if which is not None:
         sts = sts[which:][:1] if sts and -len(sts) <= which < len(sts) else []
@@ -2195,7 +2202,7 @@ def realtime_shock_decomposition(model, data=None, forecast=None, presample=None
 
     def run(j):
         return full if j == nobs else smooth(model, full.raw, _reuse=full, estimation=merged.get("estimation"),
-                                             nobs=j, **again)
+                                             nobs=j, **{**again, "first_obs": full.first_obs})
 
     zreal = np.zeros((n, nx + 2, nobs + forecast))
     zcond = np.zeros((n, nx + 2, nobs))

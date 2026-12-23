@@ -119,13 +119,14 @@ class ConditionalForecastMixin:
         paths = self._cf_paths()
         kw = {}
         if pset != "calibration":
-            ctx = getattr(self, "_est_ctx", None)
-            if ctx is None:
+            if getattr(self, "_est_ctx", None) is None:            # estim_params_.nvx: set by dynare_estimation_init
                 raise R.ResultsError(f"conditional_forecast: parameter_set={pset} needs an estimation before the statement")
             if self.opt_flag("prefilter"):
                 raise R.ResultsError("MATLAB error in the .mod file: conditional_forecast: Conditional forecasting does "
                                      "not support the prefiltering option")
-            kw.update(estimation=ctx["est"], mode=ctx["mode"], mcmc=ctx["mc"])
+            self.pull()
+            kw.update(self._parameter_set(pset, "conditional_forecast"))
+            kw.pop("parameter_set")
         else:
             eh = self.M_.get("endo_histval")
             eh = None if eh is None else np.asarray(farr(eh), float)
