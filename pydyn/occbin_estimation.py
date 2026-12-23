@@ -440,6 +440,10 @@ ESTIMATION_NATIVE = (_op.ESTIMATION_FIELDS + _op.ENKF_FIELDS + ("obc_order", "ob
                                                                 "obc_check_ahead", "obc_milp_time_limit") + tuple(_CUBATURE_NATIVE))
 
 
+_PKF_NEWS_MSG = ("obc_method='news' is implemented for the inversion filter only (occbin_setup(likelihood_inversion_filter)); "
+                 "the piecewise Kalman filter needs OccBin's regime matrices. Use obc_method='occbin' or the inversion filter.")
+
+
 def _check_unused_native(native, filt):
     """``options_.occbin.obc_*`` lines the chosen likelihood filter does not use are never ignored silently: settings of a filter that
     is not selected are errors; simulation settings give a warning, since the same file may also simulate."""
