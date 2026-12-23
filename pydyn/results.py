@@ -560,6 +560,28 @@ STEADY_KEYS = {"solve_algo", "solve_tolf", "solve_tolx", "steadystate.nocheck", 
 _ALWAYS_OPTIONS = ("order",)
 
 
+def _text_matrix(path):
+    """The matrix that Octave's ``load`` reads from a text file of numbers (rows of equal length, blank- or comma-separated,
+    ``%`` or ``#`` comments), or None where the file is something else."""
+    try:
+        text = path.read_text(encoding="ascii")
+    except (OSError, UnicodeError):
+        return None
+    if re.search(r"^\s*# name:", text, re.M):                     # Octave's own text format
+        return None
+    number = r"[+-]?(?:(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|[Ii]nf|NaN)"
+    rows = []
+    for line in text.splitlines():
+        line = re.split("[%#]", line, maxsplit=1)[0].strip()
+        if not line:
+            continue
+        cells = re.split(r"\s*,\s*|\s+", line)
+        if not all(re.fullmatch(number, c) for c in cells) or (rows and len(cells) != len(rows[0])):
+            return None
+        rows.append(cells)
+    return np.array(rows, float) if rows else None
+
+
 class _Core(CommandsMixin):
     """The workspace of a .mod file run by :func:`dynare`: ``M_``, ``options_``, ``oo_``, the MATLAB variables
     (``vars``), the :class:`pydyn.Model` (``model``) and Dynare's commands as methods."""
@@ -1554,6 +1576,17 @@ class _FunctionsMixin:
             path = next((p for p in (base / fname, base / (fname + ".mat")) if p.is_file()), None)
         if path is None:
             raise MatlabError(f"load: unable to find file {fname}")
+        table = None if path.suffix.lower() == ".mat" else _text_matrix(path)
+        if table is not None:                                # a text file of numbers: one matrix, named after the file
+            if len(names) > 1 or not path.stem.isidentifier():
+                raise Unsupported(f"load: {path.name} is a text file; its variable is named after the file, which must be a name",
+                                  "file")
+            if nargout > 0:
+                return [ret(table)]
+            if path.stem in _HOST_GLOBALS:
+                raise Unsupported(f"'load {fname}' would replace {path.stem}", "file")
+            (sc or self.I.scope_stack[-1]).vars[path.stem] = ret(table)
+            return []
         try:
             data = loadmat(str(path), squeeze_me=False, chars_as_strings=True, struct_as_record=True)
         except NotImplementedError as exc:        # MATLAB v7.3 (HDF5): the numeric variables, read without h5py
