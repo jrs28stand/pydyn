@@ -30,5 +30,5 @@ def test_data_series_that_is_not_a_dseries_is_named(tmp_path):
     """DET-46: the message of this error branch used an undefined name."""
     (tmp_path / "m.mod").write_text(MOD.split("stoch_simul")[0] + "varobs x;\nts = 1;\nestimated_params; r, 0.5, -1, 1; end;\n"
                                     "data(series=ts);\nestimation(order=1);\n")
-    with pytest.raises(pydyn.ResultsError, match="not a dseries"):
+    with pytest.raises(pydyn.ResultsError, match="ts has to be a dseries object"):
         pydyn.dynare(tmp_path / "m.mod")

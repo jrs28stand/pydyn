@@ -156,10 +156,10 @@ class EstimParams(DynareObject):
         kind = {"param_vals": lambda e: "param" in e, "var_exo": lambda e: e.get("var") in m._ix,
                 "var_endo": lambda e: "var" in e and e["var"] not in m._ix,
                 "corrx": lambda e: e.get("var1") in m._ix, "corrn": lambda e: "var1" in e and e["var1"] not in m._ix}[name]
-        rows = [k for k, e in enumerate(m._est_entries) if kind(e)]
+        rows = [k for k, e in enumerate(m.declared.estimated) if kind(e)]
         for i, j in changed:
             k = rows[i]
-            m._est_entries[k] = {**m._est_entries[k], self.COLUMNS[j - first]: float(new[i, j])}
+            m.declared.estimated[k] = {**m.declared.estimated[k], self.COLUMNS[j - first]: float(new[i, j])}
 
 
 class MiMixin:
