@@ -107,14 +107,14 @@ class CommandsMixin:
         self._refresh_options(st)
         self.pull()
         mode = int(self._opt_scalar("homotopy_mode") or 0)
-        if mode and not st.get("options", {}).get("homotopy_mode"):
-            # options_.homotopy_mode stays for the later steady commands of the file, which walk again in Dynare
-            from .dynare_bugs import warn_outer
-            again = bool(getattr(m, "_replicate_dynare_bugs", False))
-            warn_outer("steady: an earlier steady(homotopy_mode=...) left options_.homotopy_mode set. Dynare runs that homotopy again "
-                       "here, which moves its parameters and exogenous variables back to their final values; pydyn does so only with "
-                       "replicate_dynare_bugs=True (options_.homotopy_mode = 0; before steady; avoids the question).", UserWarning)
-            mode = mode if again else 0
+        if st.get("options", {}).get("homotopy_mode"):
+            self._homotopy_left = mode
+        elif mode and mode == getattr(self, "_homotopy_left", None):
+            # options_.homotopy_mode stays for the later steady commands of the file, which walk again in Dynare.  (A value that
+            # the file itself assigns to options_.homotopy_mode, other than the one left there, is a request: it is honoured)
+            from .dynare_bugs import dynare_bug
+            if not dynare_bug("homotopy-mode-persists", getattr(m, "_replicate_dynare_bugs", False), m):
+                mode = 0
         if mode:
             self._homotopy_walk(self._homotopy_plan(), mode)
             self.push()

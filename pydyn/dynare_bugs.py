@@ -364,6 +364,9 @@ _LIST = [
     _b("cvd-unsorted-periods",
        "conditional_variance_decomposition.m waits for the requested periods in the order given: a period that is not larger than "
        "the one before it, and every period after it, is left unfilled (NaN; 0 with a measurement error)"),
+    _b("homotopy-mode-persists",
+       "options_.homotopy_mode, set by steady(homotopy_mode=...), is never reset: a later plain steady runs the homotopy again, "
+       "which puts the parameters and exogenous variables of homotopy_setup back to their final values"),
 ]
 BUGS = {b.id: b for b in _LIST}
 

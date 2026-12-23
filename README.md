@@ -517,6 +517,12 @@ uses the whole chain; `replicate_dynare_bugs=True` reproduces Dynare.
 `[8,1,4]` gives period 8 and NaN for 1 and 4, `[4,4,8]` gives 4 once. With a measurement error the unfilled entries are 0 for the shocks and 1 for the error. The
 posterior and prior moments use the same function. pydyn computes every period, in the order asked; `replicate_dynare_bugs=True` reproduces Dynare.
 
+<a id="dynare-bug-homotopy-mode-persists"></a>
+#### A plain `steady` after `steady(homotopy_mode=...)` (`homotopy-mode-persists`)
+
+`steady` never resets `options_.homotopy_mode`, so every later `steady;` walks the homotopy again and overwrites a parameter or exogenous value set in between with the
+final value of `homotopy_setup`. In pydyn a plain `steady;` uses the present values; `replicate_dynare_bugs=True` repeats the homotopy as Dynare does.
+
 <a id="dynare-bug-check-after-order3"></a>
 #### `check` after an order-3 `stoch_simul` (`check-after-order3`) - noted, not corrected
 

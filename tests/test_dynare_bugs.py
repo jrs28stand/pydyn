@@ -34,8 +34,7 @@ PLUMBING = {
     # what M_.sigma_e_is_diagonal and options_.logged_steady_state show; the computations that go by them call dynare_bug
     ("results.py", 'self.set_M("sigma_e_is_diagonal", np.bool_(m._sigma_e_flag if getattr(m, "_replicate_dynare_bugs", False) else diagonal))'),
     ("results_oo.py", 'if not getattr(self.model, "_replicate_dynare_bugs", False):                  # bookkeeping of the flag only'),
-    # not registered: two differences awaiting a ruling (review of December 2026, area solution); the first one has its own warning
-    ("results_oo.py", "mode = mode if again else 0"),
+    # not registered: a difference awaiting a ruling (review of December 2026, area solution)
     ("results_oo.py", "k = np.ones(self.model.n_endo, bool) if rep else self.log_variable_mask()"),
     ("dates.py", 'if not getattr(model, "_replicate_dynare_bugs", False):'),      # data(xls_sheet=...), ignored by Dynare: refused
     ("results_est.py", "mean = 0.0 if rep else np.zeros(npar)"),
