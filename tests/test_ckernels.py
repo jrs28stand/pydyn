@@ -951,3 +951,51 @@ def test_products_follow_numpy_for_every_layout():
         ref = A @ B
         assert C.tobytes() == np.ascontiguousarray(ref).tobytes(), (m, n, p, A.strides, B.strides)
     assert ctypes.sizeof(ctypes.c_void_p) == 8
+
+
+@pytest.mark.filterwarnings("ignore::UserWarning")
+@pytest.mark.parametrize("which", ["score", "hessian"])
+def test_analytic_derivatives_default_mode_match_python(which):
+    """The filters with analytic derivatives in numpy's arithmetic (_ckernels/analytic_derivation.c) against the Python code, whose products
+    go to one BLAS routine or another by the layout of the operands: one parameter, one observable, one state included; the steady-state
+    gain inside and outside the presample; singular variances."""
+    from pydyn import analytic_derivation as ad, analytic_hessian as ah
+    full = which == "hessian"
+    f = ah.multivariate_filter_full if full else ad.multivariate_filter
+    rng = np.random.default_rng(43)
+    used = 0
+    for i in range(150 if full else 400):
+        mm = int(rng.integers(1, 9) if i % 5 else rng.integers(9, 30))
+        pp = 1 if i % 4 == 0 else int(rng.integers(1, min(8, mm) + 1))
+        k = 1 if i % 7 == 0 else int(rng.integers(1, 6))
+        smpl, nc, nv = int(rng.integers(1, 40)), k * (k + 1) // 2, mm * (mm + 1) // 2
+        T = _stable(rng, mm) * (rng.random(mm) < .7 if i % 3 == 0 else 1)
+        R = rng.normal(size=(mm, pp + 1))
+        QQ = R @ R.T
+        H = np.diag(rng.uniform(0.1, 1, pp)) if i % 2 else np.zeros((pp, pp))
+
+        def g(*s):
+            return 0.1 * rng.normal(size=s)
+
+        def sy(n):                                                           # symmetric pages, some of them zero, in the layout of the callers
+            x = g(n, n, k) * (rng.random(k) < .8)
+            x = x + np.swapaxes(x, 0, 1)
+            return x if full else np.ascontiguousarray(np.moveaxis(x, 2, 0))
+        if full:
+            D = dict(k=k, DT=g(mm, mm, k), DYss=g(mm, k), DOm=sy(mm), DH=sy(pp), DP=sy(mm), D2T=g(mm * mm, nc), D2Yss=g(mm, k, k),
+                     D2Om=g(nv, nc), D2H=g(pp, pp, k, k), D2P=g(nv, nc))
+        else:
+            D = dict(k=k, mm=mm, DT=g(k, mm, mm), DYss=g(k, mm), DOm=sy(mm), DH=sy(pp), DP=sy(mm))
+        P = kalman.lyapunov_symm(T, QQ) if i % 2 else 2 * np.eye(mm)
+        Y = rng.normal(size=(pp, smpl))
+        if i % 29 == 0:                                                      # singular from the start
+            P = np.zeros((mm, mm))
+            H = np.zeros((pp, pp))
+        args = (np.asfortranarray(Y) if i % 2 else Y, rng.normal(size=mm), P, T, QQ, H, rng.choice(mm, pp, replace=False), D, 1e-10,
+                [1e-6, 1e-1, 3.0][i % 3], int(rng.integers(0, 12)), False, bool(i % 2))
+        keep = {q: np.array(x) for q, x in D.items()}
+        a, b = _outcome(lambda: _python(f, *args)), _outcome(lambda: f(*args))
+        assert a == b, (i, mm, pp, k, smpl)
+        assert all(np.array_equal(keep[q], D[q]) for q in keep)
+        used += _ckernel.ad_filter_np(*args[:11], lambda: args[-1], full) is not None
+    assert used > 0.9 * (150 if full else 400)
