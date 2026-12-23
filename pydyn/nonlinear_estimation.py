@@ -269,17 +269,21 @@ class NonlinearEstimation(Estimation):
                                   f"{model.max_deriv_order}")
         native = (getattr(model, "matlab_options", None) or {}).get("particle", {})
         native = native if hasattr(native, "get") else {}
-        use_enkf = raw.get("filter_algorithm") == "enkf" or \
+        # the keyword wins, then options_.particle.enkf = true, then the estimation line (particle.filter_algorithm)
+        chosen = raw.get("filter_algorithm", raw.get("particle.filter_algorithm", ""))
+        chosen = chosen[0] if isinstance(chosen, (list, tuple)) and len(chosen) == 1 else chosen
+        use_enkf = str(chosen).strip("'\"") == "enkf" or \
             ("filter_algorithm" not in options and _op.parse_flag(native.get("enkf", False), "particle.enkf"))
         given = {k: raw.pop(k) for k in list(raw) if k.startswith("enkf_")}
         if use_enkf:
             from . import enkf as _en
             raw.pop("filter_algorithm", None)
+            raw.pop("particle.filter_algorithm", None)
             merged = dict({k: _op.scalar(v, k) for k, v in native.items() if k.startswith("enkf_")}, **given)
             self.enkf_options = _en.settings(merged, "enkf_")
             if order != 2:
                 raise NotImplementedError("filter_algorithm='enkf' is available at order 2 only")
-        elif given:
+        elif given or any(k.startswith("enkf_") for k in native):
             raise ValueError("enkf_* are options of filter_algorithm='enkf'")
         po, rest = particle_options(raw)
         if use_enkf:

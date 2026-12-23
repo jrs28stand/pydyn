@@ -58,6 +58,18 @@ Each period, for each particle:
 Draws without a solution get weight zero and are counted (`failed_members`). In the search, points that the fast solver
 cannot settle are skipped without the complete regime search. On `bf` this gave the same likelihood 50 times faster.
 
+**Start of the search (23 December 2026).** The search starts from the shocks that fit the data if there were no bound. If the
+model has no solution there, it starts from a half, a quarter or none of those shocks. Before this fix it gave up, and all
+particles of that period were drawn blind. On NKM (order 1, bound binding 21% of the time) this happened in one period at one
+of seven parameter vectors: the likelihood varied over seeds with a standard deviation of 3.0 and was 5 log points too low on
+average. With the fix: 0.35. More particles, more steps, more blind draws or a wider proposal did not help. `unguided` in the
+result is the weight of the particles for which the search found nothing; a warning is given if it passes one half.
+
+**No integer programme in the search (23 December 2026).** Under `lcp` too, a search point that the active-set solver leaves open
+now counts as unsolved. Before, each one went to the integer programme: on NKM with a frequently binding bound, one likelihood
+with 500 particles took 25 to 68 s of processor time at one of the parameter vectors in pydyn, and now takes 4 s with the same
+value. Only the proposal depends on this; the weights still use the complete solver.
+
 At order 1 away from the bound, with a normal proposal, all weights are equal: this is the conditionally optimal filter.
 
 ## Why the earlier guided filter failed (`nk_occ.mod`, order 2)

@@ -309,6 +309,18 @@ def test_estimation_native_line_refusals(tmp_path, nkms_data):
         _est(_est_model(tmp_path, "options_.occbin.obc_method = 'news';\noptions_.occbin.obc_order = 2;\n"), nkms_data)
     with pytest.raises(ValueError, match="simulation options"):
         _est(_est_model(tmp_path, "options_.occbin.obc_method = 'news';\noptions_.occbin.obc_cubature = true;\n"), nkms_data)
-    # simulation-only lines are ignored by estimation
-    e = _est(_est_model(tmp_path, "options_.occbin.obc_qmc_level = 5;\noptions_.occbin.obc_cubature_regions = 1;\n"), nkms_data)
+    # simulation-only lines are allowed in a file that estimates (it may also simulate), with a warning
+    with pytest.warns(UserWarning, match="obc_qmc_level, obc_cubature_regions: used by simulations only"):
+        m = _est_model(tmp_path, "options_.occbin.obc_qmc_level = 5;\noptions_.occbin.obc_cubature_regions = 1;\n")
+        e = OccbinEstimation(m, data={v: nkms_data[:, j] for j, v in enumerate(m.varobs)}, nobs=nkms_data.shape[0], first_obs=1,
+                             occbin={"likelihood_inversion_filter": True})        # not _est, which silences warnings
     assert e.obc_method == "occbin"
+    # settings of a filter that is not selected are errors
+    for line in ("obc_enkf_members = 50", "obc_pf_particles = 50"):
+        with pytest.raises(ValueError, match="not selected"):
+            _est(_est_model(tmp_path, f"options_.occbin.{line};\n"), nkms_data)
+    # the ensemble filter gets the cubature settings and the solver's limits
+    e = _est(_est_model(tmp_path, "options_.occbin.obc_method = 'news';\noptions_.occbin.obc_filter = 'enkf';\noptions_.occbin.obc_cubature = true;\n"
+                                  "options_.occbin.obc_qmc_level = 5;\noptions_.occbin.obc_check_ahead = 30;\n"
+                                  "options_.occbin.obc_milp_time_limit = 1;\n"), nkms_data)
+    assert e.enkf_news_options == dict(cubature=True, qmc_level=5, check_ahead=30) and e.obc_milp_time_limit == 1

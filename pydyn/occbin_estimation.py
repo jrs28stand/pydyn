@@ -127,6 +127,7 @@ class OccbinEstimation(Estimation):
         self.obc_horizon_max = hmax
         filt = native.get("obc_filter", "default") if obc_filter is None else obc_filter
         self.obc_filter = _op.parse_string(filt, "obc_filter", _op.FILTER_CHOICES)
+        _check_unused_native(native, self.obc_filter)
         given = {k: options.pop(k) for k in list(options) if k.startswith("obc_enkf_")}
         given_pf = {k: options.pop(k) for k in list(options) if k.startswith("obc_pf_")}
         if self.obc_filter not in SIMULATED and obc_order is not None or self.obc_filter != "enkf" and given:
@@ -150,6 +151,7 @@ class OccbinEstimation(Estimation):
             self.enkf_news_options = {}
             if native.get("obc_cubature", False):
                 self.enkf_news_options["cubature"] = True
+                self.enkf_news_options.update({kw: native[k] for k, kw in _CUBATURE_NATIVE.items() if k in native})
             for key, name in (("obc_linearisation", "linearisation"), ("obc_pruning", "pruning")):
                 if key in native:
                     self.enkf_news_options[name] = native[key]
@@ -158,6 +160,11 @@ class OccbinEstimation(Estimation):
                 or native.get("obc_linearisation", "steady_state") != "steady_state" or native.get("obc_pruning", "dynare") != "dynare"):
             raise ValueError("options_.occbin.obc_order = 2 / obc_cubature = true / obc_linearisation / obc_pruning are simulation options (Occbin.simulate, occbin_solver): "
                              "the inversion filter of OccbinEstimation is the order-1 news solver; remove them from a file that estimates")
+        if self.obc_filter in SIMULATED:
+            if "obc_check_ahead" in native:
+                self.enkf_news_options["check_ahead"] = native["obc_check_ahead"]
+            if "obc_milp_time_limit" in native:
+                self.obc_milp_time_limit = native["obc_milp_time_limit"]
         # Estimation's data, prior and parameter handling is reused; the likelihood and smoother are
         # replaced below (handles_occbin tells Estimation not to refuse the model).
         super().__init__(model, data, **options)
@@ -424,9 +431,32 @@ class OccbinEstimation(Estimation):
 
 #: filters that move simulated states: any order, news method, unconditional start
 SIMULATED = ("enkf", "particle")
-ESTIMATION_NATIVE = _op.ESTIMATION_FIELDS + _op.ENKF_FIELDS + ("obc_order", "obc_cubature", "obc_linearisation", "obc_pruning")
+#: native cubature lines -> arguments of ``pydyn.obc_ho.HigherOrderNews``
+_CUBATURE_NATIVE = {"obc_periods_of_uncertainty": "periods_of_uncertainty", "obc_qmc_level": "qmc_level", "obc_cubature_regions": "regions",
+                    **{f"obc_cubature_{k}": f"cubature_{k}" for k in (
+                        "milp_time_limit", "failure_tolerance", "undecided_tolerance", "undecided_period_tolerance",
+                        "undecided_min_points", "undecided_run_start")}}
+ESTIMATION_NATIVE = (_op.ESTIMATION_FIELDS + _op.ENKF_FIELDS + ("obc_order", "obc_cubature", "obc_linearisation", "obc_pruning",
+                                                                "obc_check_ahead", "obc_milp_time_limit") + tuple(_CUBATURE_NATIVE))
+
+
 _PKF_NEWS_MSG = ("obc_method='news' is implemented for the inversion filter only (occbin_setup(likelihood_inversion_filter)); "
                  "the piecewise Kalman filter needs OccBin's regime matrices. Use obc_method='occbin' or the inversion filter.")
+
+
+def _check_unused_native(native, filt):
+    """``options_.occbin.obc_*`` lines the chosen likelihood filter does not use are never ignored silently: settings of a filter that
+    is not selected are errors; simulation settings give a warning, since the same file may also simulate."""
+    wrong = [k for k in native if k.startswith("obc_enkf_") and filt != "enkf" or k.startswith("obc_pf_") and filt != "particle"]
+    if wrong:
+        raise ValueError("options_.occbin." + ", ".join(wrong) + f": settings of a likelihood filter that is not selected (obc_filter={filt!r})")
+    unused = [] if filt == "enkf" and native.get("obc_cubature", False) else [k for k in _CUBATURE_NATIVE if k in native]
+    if filt not in SIMULATED:
+        unused += [k for k in ("obc_check_ahead", "obc_milp_time_limit") if k in native]
+    if unused:
+        from .dynare_bugs import warn_outer
+        warn_outer("options_.occbin." + ", ".join(unused) + ": used by simulations only, not by the estimation's likelihood filter "
+                   f"(obc_filter={filt!r})", UserWarning, stacklevel=4)
 
 
 def _check_obc_method(v):
