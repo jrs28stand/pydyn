@@ -233,6 +233,9 @@ def hp_filter(y, lamb=1600.0):
     return trend.reshape(y.shape), (y2 - trend).reshape(y.shape)
 
 
+_HP1_GAINS = {}          # lambda -> (gains by period, [the covariance after the last of them])
+
+
 def one_sided_hp_filter(y, lamb=1600.0):
     """``one_sided_hp_filter.m`` (Kalman filter of the local linear trend), default initialisation."""
     y = np.asarray(y, float)
@@ -243,15 +246,25 @@ def one_sided_hp_filter(y, lamb=1600.0):
     Q = np.array([[1.0 / lamb, 0.0], [0.0, 0.0]])
     R = 1.0
     trend = np.full((T, n), np.nan)
+    gains = _HP1_GAINS.get(float(lamb))                 # the gains depend on lambda only: the same for every series
+    if gains is None:
+        if len(_HP1_GAINS) >= 4:
+            _HP1_GAINS.clear()
+        gains = _HP1_GAINS[float(lamb)] = ([], [1e5 * np.eye(2)])
+    Ks, last = gains
+    P = last[0]
+    for j in range(len(Ks), T):
+        S = H @ P @ H + R
+        K = (F @ P @ H) / S
+        Tm = F - np.outer(K, H)
+        P = Tm @ P @ Tm.T + Q + R * np.outer(K, K)
+        Ks.append(K)
+    last[0] = P
     for k in range(n):
         x = np.array([2 * y2[0, k] - y2[1, k], 3 * y2[0, k] - 2 * y2[1, k]])
-        P = 1e5 * np.eye(2)
+        yk = y2[:, k].tolist()
         for j in range(T):
-            S = H @ P @ H + R
-            K = (F @ P @ H) / S
-            x = F @ x + K * (y2[j, k] - H @ x)
-            Tm = F - np.outer(K, H)
-            P = Tm @ P @ Tm.T + Q + R * np.outer(K, K)
+            x = F @ x + Ks[j] * (yk[j] - H @ x)
             trend[j, k] = x[1]
     return trend.reshape(y.shape), (y2 - trend).reshape(y.shape)
 
