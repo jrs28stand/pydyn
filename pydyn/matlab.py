@@ -9594,25 +9594,18 @@ def _diff(I, a, nout):
 def _sample_hp_filter(I, a, nout):
     """[hptrend, hpcycle] = sample_hp_filter(y[, s]): Dynare's sample_hp_filter.m (Hodrick-Prescott trend by solving the
     pentadiagonal system with the boundary rows of that file), columnwise for a matrix y."""
-    from scipy import sparse
     from scipy.sparse.linalg import splu
+    from .moments import hp_matrix
     _nargs(a, 1, 2, "sample_hp_filter")
     y = farrn(a[0])
     if y.ndim != 2 or y.shape[0] < 4:
         raise MatlabError("sample_hp_filter: y must be a matrix with at least 4 rows")
     T = y.shape[0]
     s = 1600.0 if len(a) < 2 or (isinstance(a[1], np.ndarray) and a[1].size == 0) else scalar(a[1], "s")
-    D = sparse.diags([np.full(T - 2, s), np.full(T - 1, -4.0 * s), np.full(T, 1.0 + 6.0 * s), np.full(T - 1, -4.0 * s),
-                      np.full(T - 2, s)], [-2, -1, 0, 1, 2], format="lil")
-    D[0, 0] = 1.0 + s
-    D[T - 1, T - 1] = D[0, 0]
-    D[0, 1] = -2.0 * s
-    D[1, 0] = D[0, 1]
-    D[T - 2, T - 1] = D[0, 1]
-    D[T - 1, T - 2] = D[0, 1]
-    D[1, 1] = 1.0 + 5.0 * s
-    D[T - 2, T - 2] = D[1, 1]
-    trend = splu(D.tocsc()).solve(y)
+    last = getattr(I, "_hp_factor", None)                 # the factors of the last length and s: a script filters its variables one by one
+    if last is None or last[0] != (T, s):
+        last = I._hp_factor = ((T, s), splu(hp_matrix(T, s)))
+    trend = last[1].solve(y)
     return [ret(trend), ret(y - trend)][:max(nout, 1)]
 
 
