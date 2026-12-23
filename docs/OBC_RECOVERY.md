@@ -12,7 +12,7 @@ Drivers and result files: `soak/recovery/`.
 
 ```
 export PYTHONPATH=<repository>:<repository>/soak/recovery OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
-soak/recovery/queue.sh            # everything, one process; every driver skips what is already done
+soak/recovery/queue.sh            # everything; start one copy per free core; every driver skips what is already done
 python soak/recovery/report.py    # tables and CSV files
 ```
 
@@ -21,5 +21,12 @@ the drivers (not tracked); `report.py` writes `study1.csv`, `study1_cells.csv` a
 
 ## State / next step
 
-Running (23 Dec 2026): `queue.sh`, in this order: recovery datasets 1-5, study 1, datasets 6-10, gaps variant, starts from
-the truth and second seeds, datasets 11-20, MCMC. After a restart, start `queue.sh` again.
+Running (23 Dec 2026): two copies of `queue.sh` (it locks each item, so they never do the same work), in this order:
+recovery datasets 1-5, study 1, datasets 6-10, datasets 11-20 without the particle filters, gaps variant, starts from the
+truth, second seeds, MCMC, datasets 11-20 with the particle filters. After a restart, start `queue.sh` again, once per core.
+
+Timings: from dataset 4 of the low design onwards the two copies run side by side on a two-core machine, so seconds per
+fit and per likelihood measured then may be somewhat higher than on an idle core.
+
+Dataset k uses the same random numbers in the low and the high design (only the size of the risk-premium shock differs),
+so the two designs are **not independent evidence**.
