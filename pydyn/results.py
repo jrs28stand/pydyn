@@ -62,6 +62,7 @@ from .results_ppf import PriorPosteriorFunctionMixin
 from .latex import LatexMixin
 from .pruned_ss import PrunedStateSpaceMixin
 from .results_sp import ShockPathsMixin
+from .results_occ import OccbinMixin
 from .gfx import Gfx as _Gfx
 from .figures import FiguresMixin
 
@@ -1027,8 +1028,9 @@ class _Core(CommandsMixin):
             self.vars[st["name"]] = _F(m.params[m._ip[st["name"]]])      # the driver also defines the variable
         if kind == "occbin_constraints":                # OccbinConstraintsStatement::writeOutput: oo_.dr=set_state_space(oo_.dr,M_);
             self.set_state_space_dr()
-            for key in ("smoother", "likelihood"):      # occbin.set_default_options
-                self.leave_options(f"occbin.{key}.status", np.bool_(True))
+            self._occbin_constraints_state(st)
+        if kind == "shocks" and st.get("surprise"):
+            self._surprise_shocks_state(m.options["shock_paths"][-1])
         if kind == "estimated_params_init" and (st.get("options") or {}).get("use_calibration") or st.get("use_calibration_initialization"):
             self.set_options("use_calibration_initialization", _F(1.0))
         if kind == "varobs":
@@ -1196,6 +1198,7 @@ class _FunctionsMixin:
             "csminwel1": self.fn_csminwel1, "__pydyn_objective__": self.fn___pydyn_objective__,
             "occbin_unpack_simulations": self.fn_unpack_simulations,
             "occbin_forecast": self.fn_occbin_forecast,
+            "occbin.solver": self.fn_occbin_solver, "occbin.setup": self.fn_occbin_setup, "occbin.irf": self.fn_occbin_irf,
             "resol": self.fn_resol,
             # dynare() reproduces Dynare run under Octave (Octave's random streams, the reference outputs of the tests):
             # the Octave branch of `if isoctave` is the one whose tolerances Dynare's own tests were tuned to there
@@ -1595,7 +1598,7 @@ class _FunctionsMixin:
 
 
 
-class Results(_Core, _FunctionsMixin, EstimationMixin, BackwardMixin, ExtendedPathMixin, VarModelMixin, ConditionalForecastMixin, FiguresMixin,
+class Results(_Core, _FunctionsMixin, OccbinMixin, EstimationMixin, BackwardMixin, ExtendedPathMixin, VarModelMixin, ConditionalForecastMixin, FiguresMixin,
               NextMixin, IdentificationMixin, MiMixin, PriorMixin, PriorPosteriorFunctionMixin, PrunedStateSpaceMixin, ShockPathsMixin,
               LatexMixin):
     """The workspace of a .mod file run by :func:`dynare` (see the module docstring).

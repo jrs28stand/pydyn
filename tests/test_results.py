@@ -60,6 +60,8 @@ def _diff(ref, ours, path, out, tol):
     if path in SKIP:
         return
     if isinstance(ours, CoreStructArray):               # a struct array (oo_.convergence.geweke): element by element
+        if not ours.elems and not ours.fields and isinstance(ref, np.ndarray) and ref.shape == ours.shape:
+            return                                      # struct([]): an empty object array
         if not (isinstance(ref, np.ndarray) and ref.dtype.names) or ref.size != len(ours.elems):
             out.append((path, "struct array size"))
             return

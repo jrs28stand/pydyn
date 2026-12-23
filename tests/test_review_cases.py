@@ -35,12 +35,13 @@ CASES = sorted(str(p.parent.relative_to(ROOT)) for p in ROOT.glob("*/*/*.mod") i
 
 
 def flat(x, p="", o=None):
-    """{path: array} of a struct read by loadmat, or of pydyn's values once written by savemat."""
+    """{path: array} of a struct read by loadmat, or of pydyn's values once written by savemat (a struct array and a cell of
+    structs, as tools/accept_save.m writes one, give the same paths)."""
     o = {} if o is None else o
     if isinstance(x, np.ndarray) and x.dtype.names:
-        for i, r in enumerate(x.ravel()):
+        for i, r in enumerate(x.ravel(order="F")):
             for n in x.dtype.names:
-                flat(r[n], f"{p}{'' if x.size == 1 else f'({i + 1})'}{'.' if p else ''}{n}", o)
+                flat(r[n], f"{p}{'' if x.size == 1 else f'{{{i + 1}}}'}{'.' if p else ''}{n}", o)
     elif isinstance(x, np.ndarray) and x.dtype == object:
         for i, r in enumerate(x.ravel(order="F")):
             flat(r, f"{p}{{{i + 1}}}", o)

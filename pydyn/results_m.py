@@ -21,7 +21,7 @@ from .results import cellstr, col, empty, mat, row
 #: a second preprocessor run), so they are listed here only so that M_ without them is not "wrong"
 KNOWN_UNSUPPORTED = {
     "bvar", "xref1", "xref2", "osr", "instr_id", "endo_partitions", "param_partitions", "heterogeneity_aggregates",
-    "database", "histval_dseries", "surprise_shocks", "learnt_shocks", "learnt_endval", "shock_paths", "heteroskedastic_shocks",
+    "database", "histval_dseries", "learnt_shocks", "learnt_endval", "shock_paths", "heteroskedastic_shocks",
     "matched_irfs", "matched_irfs_weights", "perfect_foresight_controlled_paths", "ramsey_orig_eq_nbr",
     "ramsey_orig_endo_nbr", "epilogue_names", "epilogue_var_list_", "mapping", "block_structure", "endo_trends",
     "dynamic_g1_sparse_rowval", "dynamic_g1_sparse_colval", "dynamic_g1_sparse_colptr", "dynamic_g2_sparse_indices", "dynamic_g3_sparse_indices", "ramsey_multipliers_static_g1_sparse_rowval",
@@ -31,7 +31,7 @@ KNOWN_UNSUPPORTED = {
     "static_g1_sparse_rowval", "static_g1_sparse_colval", "static_g1_sparse_colptr", "static_mcp_equations_reordering",
     "csn", "det_shocks", "exo_det_histval", "static_and_dynamic_models_differ", "has_external_function",
     "parameter_used_with_lead_lag", "xref", "orig_eq_nbr", "equations_tags", "pac", "var", "var_expectation",
-    "trend_component", "occbin", "exo_names_orig_ord", "NNZDerivatives", "sigma_e_is_diagonal_unknown",
+    "trend_component", "exo_names_orig_ord", "NNZDerivatives", "sigma_e_is_diagonal_unknown",
 }
 
 
@@ -65,6 +65,7 @@ def build_M(model, mod_name: str) -> Struct:
     M["dname"] = mod_name
     M["params"] = col(np.full(len(model.param_names), np.nan)) if model.param_names else np.full((0, 1), np.nan)      # driver: NaN(0, 1)
     M["endo_histval"] = empty()
+    M["surprise_shocks"] = struct_array((0, 0), [], [])
     M["exo_histval"] = empty()
     M["Correlation_matrix"] = mat(np.eye(nx)) if nx else empty()
     M["Correlation_matrix_ME"] = mat(np.eye(1))

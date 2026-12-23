@@ -1302,9 +1302,10 @@ def _univariate_backward(ctx, a1, P1, v, Fi, Ki, TT, RR, data_index, ainit, Pini
     return alphahat, etahat, alphahat0
 
 
-def _tv_forward(ctx, Y, a_init, P_init, data_index, TT, RR, CC):
+def _tv_forward(ctx, Y, a_init, P_init, data_index, TT, RR, CC, prediction=False):
     """Forward univariate filter of missing_DiffuseKalmanSmootherH3_Z.m with given time-varying
-    matrices (DSGE_smoother iterations, ``first_period_occbin_update = inf``)."""
+    matrices (DSGE_smoother iterations, ``first_period_occbin_update = inf``).  ``prediction``: ``P_init`` is the covariance of the
+    prediction for period 1, not of the state of period 0 (DsgeSmoother.m without OccBin)."""
     Z, Q, tol = ctx.Z, ctx.Q, ctx.kalman_tol
     Hd = np.diag(ctx.H)
     pp, T = Y.shape
@@ -1318,7 +1319,8 @@ def _tv_forward(ctx, Y, a_init, P_init, data_index, TT, RR, CC):
     for t in range(T):
         if t == 0:
             an = TT[0] @ an + CC[0]
-            Pn = TT[0] @ Pn @ TT[0].T + RR[0] @ Q @ RR[0].T
+            if not prediction:
+                Pn = TT[0] @ Pn @ TT[0].T + RR[0] @ Q @ RR[0].T
         a1[:, t] = an
         P1[t] = Pn
         at, Pt = an.copy(), Pn.copy()
@@ -1424,9 +1426,12 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
     TTl = np.repeat(T0[None], T + 2, axis=0)
     RRl = np.repeat(R0[None], T + 2, axis=0)
     CCl = np.zeros((T + 2, n))
-    la, la1, lP1, lv, lFi, lKi = _tv_forward(ctx, Y, a_init, P_init, data_index, TTl, RRl, CCl)
+    # DsgeSmoother.m without OccBin: the filter starts from the prediction for period 1, whose covariance is Pstar itself, and the
+    # state of period 0 is recovered from that prediction and Pstar; with Harvey_scale_factor = 0 from the known initial state
+    known0 = lik_init == 2 and Harvey_scale_factor == 0
+    la, la1, lP1, lv, lFi, lKi = _tv_forward(ctx, Y, a_init, P_init, data_index, TTl, RRl, CCl, prediction=not known0)
     lin_alpha, lin_eta, lin_alpha0, *lin_V = _univariate_backward(ctx, la1, lP1, lv, lFi, lKi, TTl, RRl, data_index,
-                                                                  a_init, P_init, want_V)
+                                                                  a_init if known0 else T0 @ a_init, P_init, want_V)
     V = V0 = None
     if want_V:
         lin_V, lin_V0 = lin_V
@@ -1452,9 +1457,9 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
     sim = _sim_kwargs(o, "smoother")
     init_regime = list(regime_history)
 
-    def simulate(eta, alpha0):
+    def simulate(eta, alpha0, **more):
         shocks = np.vstack([eta.T, np.zeros((1, ctx.nexo))])
-        kw = dict(sim)
+        kw = dict(sim, **more)
         kw["periods"] = shocks.shape[0]
         return ctx.solver.solve(shocks, to_decl(alpha0), kw, init_regime=init_regime)
 
@@ -1572,6 +1577,7 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
         alphahat, etahat, alphahat0 = sto["alphahat"], sto["etahat"], sto["alphahat0"]
         V, V0 = sto["V"], sto["V0"]
         final_regimes = realtime_regimes
+        out = simulate(etahat, alphahat0, maxit=1)[1]       # None if it fails: oo_.occbin.smoother.simul is not written then
         is_changed = False
     if is_changed and is_periodic:
         TT, RR, CC = sto_TT

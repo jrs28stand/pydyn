@@ -314,14 +314,13 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if not getattr(m, "occbin_constraints", None):
             return None
         over = {}
-        for k in _of.DEFAULTS:
+        for k in _of.DEFAULTS:                     # options_.occbin as it stands: occbin_setup and occbin_solver have written theirs
             v = self.opt(f"occbin.{k}", None)
             if v is not None and not k.endswith("status"):
                 over[k] = v
         stm = list(getattr(self, "_occ_stmts", []))
         o = _of.occbin_options(m, over, what=what, statements=stm)
-        if m.options.get("shock_paths"):
-            m.options["shock_paths"] = [st for st in m.options["shock_paths"] if not st.get("surprise")]
+        self._delete_surprise_shocks()
         if o.get("smoother.inversion_filter"):
             # dynare_estimation_init.m: the inversion filter supports neither filter_step_ahead / filtered_vars, nor filter_covariance,
             # nor smoothed_state_uncertainty: they are switched off (in options_ too)
@@ -423,11 +422,11 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         lin["SmoothedShocks"] = lsh
         lin["alphahat"] = R.mat(d["lin_alphahat"])
         lin["etahat"] = R.mat(d["lin_etahat"])
-        lin["epsilonhat"] = R.mat(self._occbin_epsilon(res, d["lin_alphahat"]))
+        lin["epsilonhat"] = R.mat((np.asarray(res.data, float) - sm.linear_smoothed[:, res.obs_index]).T)
         lin["ahat"] = R.mat(d["lin_ahat"])
         lin["SteadyState"] = R.col(ys)
         lin["trend_coeff"] = R.col(np.zeros(len(res.obs_index)))
-        lin["aK"] = R.mat(d["lin_aK"])
+        lin["aK"] = d["lin_aK"][None]                        # nk x endo_nbr x (T + nk) with nk = 1
         lin["T0"] = R.mat(d["T0"])
         lin["R0"] = R.mat(d["R0"])
         lin["decomp"] = R.empty()
@@ -438,6 +437,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         sm_["regime_history"] = self._occbin_regime_grid(sm.regime_history, "oo_.occbin.smoother.regime_history", k)
         sm_["realtime_regime_history"] = self._occbin_regime_grid(sm.realtime_regime_history,
                                                                   "oo_.occbin.smoother.realtime_regime_history", k)
+        grids = [self._occbin_regime_grid(h, "", k) for h in sm.regime_history_iter]      # one row per iteration
+        sm_["regime_history_iter"] = _ml.struct_array((len(grids), T + 1), [g.elems[t] for t in range(T + 1) for g in grids],
+                                                      grids[0].fields)
         sm_["error_flag"] = _F(float(sm.error_flag))
         sm_["warning_flag"] = _F(float(sm.warning_flag))
         if sm.error_flag == 0:
@@ -450,27 +452,23 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 sm_[fld] = st_
             sm_["alphahat"] = R.mat(d["alphahat"])
             sm_["etahat"] = R.mat(d["etahat"])
-            sm_["epsilonhat"] = R.mat(self._occbin_epsilon(res, d["alphahat"]))
+            sm_["epsilonhat"] = R.mat(np.asarray(res.measurement_errors, float).T)
             sm_["ahat"] = R.mat(d["ahat"])
             sm_["SteadyState"] = R.col(ys)
             sm_["trend_coeff"] = R.col(np.zeros(len(res.obs_index)))
-            sm_["aK"] = R.mat(d["aK"])
+            sm_["aK"] = d["aK"][None]
             if d["TT"] is not None:
                 sm_["T0"] = R.mat(np.moveaxis(d["TT"], 0, -1))
                 sm_["R0"] = R.mat(np.moveaxis(d["RR"], 0, -1))
                 sm_["C0"] = R.mat(np.moveaxis(d["CC"], 0, -1))
-            sim = R.rstruct("oo_.occbin.smoother.simul")
             if sm.piecewise is not None:
+                sim = R.rstruct("oo_.occbin.smoother.simul")
                 sim["piecewise"] = R.mat(sm.piecewise)
-                sim["linear"] = R.mat(sm.linear)
-            sm_["simul"] = sim
+                if not self.opt_flag("occbin.smoother.piecewise_only"):
+                    sim["linear"] = R.mat(sm.linear)
+                sm_["simul"] = sim
         occ["smoother"] = sm_
         self.set_oo("occbin", occ)
-
-    @staticmethod
-    def _occbin_epsilon(res, alphahat_dr):
-        """epsilonhat: the measurement errors of the smoothed observables, (pp, T)."""
-        return np.asarray(res.measurement_errors, float).T
 
     def _refuse_unfaithful_smoother(self):
         R = _R()
@@ -1960,66 +1958,6 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self.set_oo("gui", R.struct_set(self.oo_["gui"], "ran_realtime_shock_decomposition", np.bool_(True)))
 
 
-    # ------------------------------------------------------------------ OccBin
-    def st_occbin_setup(self, st):
-        m = self.model
-        self._occ_stmts = list(getattr(self, "_occ_stmts", [])) + [st]
-        m.options["occbin_setup"] = {**m.options.get("occbin_setup", {}), **(st.get("options") or {})}
-
-    def st_occbin_solver(self, st):
-        from .occbin import Occbin, OccbinError
-        R = _R()
-        m = self.model
-        self._occ_stmts = list(getattr(self, "_occ_stmts", [])) + [st]
-        m._exec_statement(st)                       # records the statement's options (read by Occbin.mod_options)
-        self.pull()
-        if self.opt_flag("loglinear"):
-            from .occbin_estimation import _LOGLINEAR_REFUSAL
-            raise R.ResultsError(f"occbin_solver: {_LOGLINEAR_REFUSAL}")
-        ob = None
-        try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                ob = Occbin(m)
-                res = ob.run()
-        except OccbinError as exc:
-            # occbin.solver: print_info(error_flag, options_.noprint); under noprint it returns what out holds by then
-            from .dynare_errors import get_error_message
-            flag = int(getattr(exc, "error_flag", 0) or 0)
-            if flag and ob is not None and self.opt_flag("noprint"):
-                self._occbin_failed_simul(ob, flag)
-                return
-            if flag:
-                msg = get_error_message(flag)
-                raise R.ResultsError(f"occbin_solver: {msg} ({exc})", matlab_message=msg) from None
-            raise R.ResultsError(f"occbin_solver: {exc}") from None
-        except (_BlanchardKahnError, _SteadyStateError) as exc:      # occbin.solver: resol's info, print_info
-            raise self._info_error("occbin_solver", exc) from None
-        except (ValueError, NotImplementedError) as exc:
-            raise R.ResultsError(f"occbin_solver: {exc}") from None
-        pos = np.asarray(res.exo_pos, int)
-        if res.shocks.ndim == 2 and res.shocks.shape[1] == len(m.exo_names):
-            nz = np.flatnonzero(np.any(res.shocks != 0, axis=0))      # occbin.setup: exo_pos = find(~all(temp == 0, 1))
-            pos = nz if nz.size else pos
-        sim = R.rstruct("oo_.occbin.simul")
-        sim["shocks_sequence"] = R.mat(np.asarray(res.shocks, float)[:, pos] if res.shocks.ndim == 2 and pos.size
-                                       else np.asarray(res.shocks, float))
-        sim["exo_pos"] = R.row(pos + 1) if pos.size != 1 else _F(float(pos[0] + 1))
-        sim["ys"] = R.col(res.ys)
-        sim["piecewise"] = R.mat(res.piecewise)
-        sim["linear"] = R.mat(res.linear)
-        sim["error_flag"] = _F(float(res.error_flag))
-        prev = self.oo_.get("occbin")        # the other fields (unpacked simulations, smoother results) stay
-        occ = prev if isinstance(prev, Struct) else R.rstruct("oo_.occbin")
-        occ = R.struct_set(occ, "simul", sim)
-        self.set_oo("occbin", occ)
-        self.set_oo("dr", self._make_dr(ob.ref, ob.ref.as_dr(), 1, self._qz()))    # the reference regime's rules
-        self.unrefuse("oo_.occbin.simul", ["regime_history"])
-        sim = R.struct_set(self.oo_["occbin"]["simul"], "regime_history",
-                           self._occbin_regime_grid(res.regime_history, "oo_.occbin.simul.regime_history", ob.k))
-        self.set_oo("occbin", R.struct_set(self.oo_["occbin"], "simul", sim))
-        self._occbin_shocks = np.asarray(res.shocks, float)
-
     def _posterior_draw_smoother(self, smooth, est, theta, qz_local):
         """One draw of prior_posterior_statistics_core.m's smoother (lines 229-239 and 338): compute_decision_rules with
         opts_local; on info 3 or 4 opts_local.qz_criterium becomes 1 + (qz_criterium - 1) * 10 (kept for the later draws) and the
@@ -2065,23 +2003,6 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         return R.ResultsError(f"{command}: {msg} (DsgeSmoother returns before setting its outputs when the model cannot be solved "
                               f"and noprint is set: {exc})", matlab_message=msg)
 
-    def _occbin_failed_simul(self, ob, flag):
-        """oo_.occbin.simul as occbin.solver leaves it when the simulation fails under noprint (Octave 8.4): shocks_sequence,
-        exo_pos, ys and error_flag only; oo_.dr is the reference regime's rules (resol ran before)."""
-        R = _R()
-        m = self.model
-        shocks = np.atleast_2d(np.asarray(ob.surprise_shocks(), float))
-        nz = np.flatnonzero(np.any(shocks != 0, axis=0)) if shocks.shape[1] == len(m.exo_names) else np.arange(shocks.shape[1])
-        sim = R.rstruct("oo_.occbin.simul")
-        sim["shocks_sequence"] = R.mat(shocks[:, nz] if nz.size and shocks.shape[1] == len(m.exo_names) else shocks)
-        sim["exo_pos"] = R.row(nz + 1) if nz.size != 1 else _F(float(nz[0] + 1))
-        sim["ys"] = R.col(np.asarray(ob.ys, float))
-        sim["error_flag"] = _F(float(flag))
-        prev = self.oo_.get("occbin")
-        occ = prev if isinstance(prev, Struct) else R.rstruct("oo_.occbin")
-        self.set_oo("occbin", R.struct_set(occ, "simul", sim))
-        self.set_oo("dr", self._make_dr(ob.ref, ob.ref.as_dr(), 1, self._qz()))
-
     def st_rplot(self, st):
         """``rplot(var_list_)``."""
         self.fig_rplot([str(x) for x in (st.get("symbol_list") or [])])
@@ -2093,89 +2014,6 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if isinstance(ss, str):
             ss = ss.strip().lower() not in ("false", "0")
         self.fig_occbin([str(x) for x in (st.get("symbol_list") or [])], bool(ss))
-
-    def fn_occbin_forecast(self, args, nargout):
-        """``[forecast, error_flag, yf] = occbin.forecast(options_, M_, dr, ys, exo_ys, exo_det_ys, horizon)`` for the
-        model of the .mod file at its current parameters (``forecast.regimes`` is not provided)."""
-        from .occbin import Occbin, OccbinError
-        from .occbin_forecast import occbin_forecast, STATISTICS
-        R = _R()
-        m = self.model
-        if len(args) != 7:
-            raise R.ResultsError("occbin.forecast needs seven arguments")
-        horizon = int(np.asarray(farr(args[6])).ravel()[0])
-        self.pull()
-        opts = args[0]
-        g = lambda k, d=None: (lambda v: d if v is None or (isinstance(v, np.ndarray) and v.size == 0) else R.py_value(v))(
-            R.struct_get(opts, "occbin.forecast." + k))
-        sh = R.struct_get(opts, "occbin.forecast.SHOCKS0")
-        shocks = None
-        if isinstance(sh, np.ndarray) and sh.size:
-            shocks = np.asarray(sh, float)
-        elif sh is not None and not isinstance(sh, np.ndarray) and hasattr(sh, "items") is False and len(sh):
-            shocks = [(str(c[0]), np.asarray(farr(c[1]), float).ravel()) for c in sh]
-        eh = np.asarray(farr(args[1]["endo_histval"]), float)
-        if eh.size == 0:
-            raise R.ResultsError("occbin.forecast: M_.endo_histval is empty (set the initial state first)")
-        occ = self.oo_.get("occbin")
-        if g("replic", 0) == 0 and isinstance(occ, Struct) and "simul" in occ and "exo_pos" in occ["simul"]:
-            npos = np.asarray(farr(occ["simul"]["exo_pos"])).size
-            if npos != len(m.exo_names):
-                raise R.ResultsError(
-                    f"occbin.forecast: with replic = 0 Dynare's solver uses options_.occbin.simul.exo_pos left by occbin_solver "
-                    f"({npos} of {len(m.exo_names)} shocks) and stops with a size mismatch (a defect of +occbin/forecast.m)")
-        fr = g("frcst_regimes")
-        if fr not in (None, [], 0):
-            raise R.ResultsError("occbin.forecast: options_.occbin.forecast.frcst_regimes is not supported by pydyn.dynare()")
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            ob = Occbin(m)
-            fc = occbin_forecast(ob, horizon, eh.reshape(eh.shape[0], -1, order="F")[:, 0], shocks=shocks,
-                                 replic=int(g("replic", 0)), qmc=bool(g("qmc", 0)), maxit=int(g("maxit", 30)),
-                                 check_ahead_periods=int(g("check_ahead_periods", 30)),
-                                 conf_sig=float(R.py_value(R.struct_get(opts, "forecasts.conf_sig")) or 0.9),
-                                 sigma_e=np.asarray(farr(args[1]["Sigma_e"]), float), rng=self.rng,
-                                 simul_options=ob.mod_options())
-        out = R.rstruct("forecast")
-        for fld in ("linear", "piecewise"):
-            d = R.rstruct(f"forecast.{fld}")
-            for stat, per in getattr(fc, fld).items():
-                sv = R.rstruct(f"forecast.{fld}.{stat}")
-                for nm, v in per.items():
-                    sv[nm] = R.mat(v) if np.ndim(v) == 2 else R.col(v)
-                d[stat] = sv
-            out[fld] = d
-        res = [out, _F(float(fc.error_flag if fc.replic == 0 else 0)) if fc.replic == 0 else _F(0.0)]
-        res.append(R.mat(fc.yf) if fc.yf is not None else np.zeros((0, 0)))
-        return res[:max(nargout, 1)]
-
-    def fn_unpack_simulations(self, args, nargout):
-        R = _R()
-        m = self.model
-        occ = self.oo_.get("occbin")
-        if not isinstance(occ, Struct) or "simul" not in occ:
-            raise R.ResultsError("occbin.unpack_simulations: oo_.occbin.simul is empty: run occbin_solver first")
-        sim = occ["simul"]
-        lin, pw, ys = (np.asarray(farr(sim[k]), float) for k in ("linear", "piecewise", "ys"))
-        ys = ys.ravel(order="F")
-        out = {"endo_linear": R.rstruct("oo_.occbin.endo_linear"), "endo_piecewise": R.rstruct("oo_.occbin.endo_piecewise"),
-               "endo_ss": R.rstruct("oo_.occbin.endo_ss")}
-        for i, v in enumerate(m.endo_names):
-            out["endo_linear"][v] = R.col(lin[:, i])
-            out["endo_piecewise"][v] = R.col(pw[:, i])
-            out["endo_ss"][v] = _F(float(ys[i]))
-        ex = R.rstruct("oo_.occbin.exo")
-        sh = self._occbin_shocks
-        pos = np.asarray(farr(sim["exo_pos"]), float).ravel(order="F").astype(int) - 1
-        for k, j in enumerate(pos):
-            ex[m.exo_names[k]] = R.col(sh[:, j])           # unpack_simulations indexes the names by position (as Dynare)
-        out["exo"] = ex
-        new = R.rstruct("oo_.occbin")
-        for k, v in occ.items():
-            new[k] = v
-        new.update(out)
-        self.set_oo("occbin", new)
-        return [self.oo_]
 
     # ------------------------------------------------------------------ optimal policy
     def st_ramsey_model(self, st):

@@ -230,6 +230,8 @@ class StructArray:
     def as_mat_array(self, convert):
         """numpy structured array (dtype object fields) as scipy.io.savemat writes a struct array; ``convert`` maps a field value."""
         names = list(self.fields)
+        if not names:                       # struct([])
+            return np.zeros(self.shape)
         out = np.empty(self.shape, dtype=[(n, object) for n in names])
         for k, e in enumerate(self.elems):
             idx = np.unravel_index(k, self.shape, order="F")
