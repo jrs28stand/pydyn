@@ -36,7 +36,8 @@ options_.occbin.obc_enkf_members = 400;
 ```
 
 Smooth second-order models (pruned rule): `filter_algorithm='enkf'` with `enkf_<option>` keywords, or in a .mod file
-`options_.particle.enkf = true;` and `options_.particle.enkf_members = 400;`.
+`estimation(order=2, filter_algorithm=enkf, ...)` (or `options_.particle.enkf = true;`) and `options_.particle.enkf_members = 400;`.
+Their smoother is `e.smoother(theta)`; the `smoother` option of the `estimation` command gives a warning and does nothing.
 
 Missing observations are `NaN`. A period with nothing observed is propagated with shocks and adds nothing to the
 likelihood. The defaults of existing runs are unchanged.

@@ -278,7 +278,11 @@ The last four rows of the table use a second model with two constraints and corr
 | Sobol points | SciPy's generator | Dynare's generator (identical to DynareOBC) |
 | Results containers | Python dictionaries | Julia named tuples |
 | OccBin-only options (`init_regime`, `curb_retrench`, ...) with `obc_order = 2` or cubature | Refused, as at order 1 | Warned and ignored |
-| `obc_order = 2` / `obc_cubature` native lines in a file that is estimated | Refused by `OccbinEstimation` (the inversion filter is order 1) | Ignored by estimation |
+| `obc_order`, `obc_cubature`, `obc_linearisation`, `obc_pruning` native lines with the inversion or piecewise linear filter | Refused | Refused |
+| Cubature settings, `obc_check_ahead`, `obc_milp_time_limit` native lines when the estimation filter does not use them | Warning (the same file may also simulate) | Refused |
+| Native `obc_enkf_*` / `obc_pf_*` lines when another filter is selected | Refused | Refused |
+| Cubature settings with `obc_filter = enkf` | Passed to the solver | Passed to the solver |
+| `smoother` on the `estimation` line with `filter_algorithm = enkf` | Warning, no smoother output: use `NonlinearEstimation.smoother(theta)` | Refused: use `enkf_smoother_result(est, theta)` |
 
 ## Further reading
 

@@ -245,11 +245,14 @@ def test_occbin_likelihood_is_deterministic_and_close_to_the_pkf(nkm):
 
 def test_occbin_far_from_the_bound_equals_the_kalman_filter(nkm):
     m, d, X = nkm
-    e, th = _est(nkm, nobs=30, **ENKF)                               # the bound does not bind in the first 30 periods
-    p, _ = _est(nkm, nobs=30)
-    e.log_likelihood(th)
-    assert e.last_result.binding_share.max() < 0.05
-    assert e.log_likelihood(th) == pytest.approx(p.log_likelihood(th), abs=0.05)
+    # the bound does not bind in the first 30 periods, but some members (5% or so in the worst period) reach it: over 20 seeds the gap is -0.10 (sd 0.05)
+    p, th = _est(nkm, nobs=30)
+    gaps = []
+    for seed in range(5):
+        e, _ = _est(nkm, nobs=30, obc_enkf_seed=seed, **ENKF)
+        gaps.append(e.log_likelihood(th) - p.log_likelihood(th))
+        assert e.last_result.binding_share.max() < 0.1
+    assert max(np.abs(gaps)) < 0.3 and abs(np.mean(gaps) + 0.10) < 0.1, gaps
 
 
 def test_occbin_solver_members_equal_news(nkm):
@@ -392,3 +395,16 @@ def test_occbin_clip_leaves_ordinary_ensembles_alone(nkm):
     assert f.log_likelihood(th) == e.log_likelihood(th)
     g, _ = _est(nkm, nobs=60, obc_enkf_members=100, obc_enkf_clip=3.0, **ENKF)
     assert np.isfinite(g.log_likelihood(th))
+
+
+def test_smoother_option_with_smooth_enkf_warns(tmp_path):
+    """dynare() has no route for the ensemble smoother: the option must not be dropped silently."""
+    import re
+    from pydyn.results import dynare
+    src = (REF / "nl_rbc.mod").read_text()
+    src = re.sub(r"\n\s*estimation\s*\(.*?\).*?;", "", src, flags=re.S)
+    (tmp_path / "s.mod").write_text(src + "\nestimation(order=2,datafile=nl_rbc_data,first_obs=1,nobs=10,filter_algorithm=enkf,smoother,"
+                                          "mode_compute=0,cova_compute=0,mh_replic=0,nograph);\n")
+    shutil.copy(REF / "nl_rbc_data.m", tmp_path)
+    with pytest.warns(UserWarning, match="smoother option does nothing with filter_algorithm=enkf"):
+        dynare(tmp_path / "s.mod")
