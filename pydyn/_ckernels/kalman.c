@@ -1108,6 +1108,8 @@ void pydyn_simult1_ref(int n_, int nx_, int T_, const double *ghx, const double 
  * (the pages of the Python arrays): DT, DOm, DP k x mm x mm; DYss k x mm; DH k x pp x pp; D2T nc x mm x mm; D2Om, D2P nc x mm x mm (the
  * dyn_vech columns unpacked); D2Yss k x k x mm and D2H k x k x pp x pp indexed [jj][ii]; nc = k (k + 1) / 2, pairs in the order for ii, for
  * jj <= ii.  T, QQ mm x mm, H pp x pp, Y pp x smpl.  P0, a0, DP and D2P are inputs only.
+ * full = 0: the score only (analytic_derivation_octave.py multivariate_filter); the D2 arrays and Hess are then not used (NULL).
+ * dlik (smpl x k, or NULL): the scores of the periods, halved.
  * ss_all: the steady-state periods before the presample's end count too (Dynare's bug); -1: undecided.
  * Returns 0; 3 when the forecast-error variance needs the Python code; 4 when ss_all is -1 and matters. */
 #define RM(m, n, p, A, B, C) ref_matmul(m, n, p, A, n, 1, B, p, 1, C)
@@ -1166,14 +1168,14 @@ static void rows(bint mm, bint pp, const double *P, const int64_t *z, double *ou
     for (bint j = 0; j < pp; j++) memcpy(out + j * mm, P + z[j] * mm, sizeof(double) * mm);
 }
 
-int pydyn_ad_full(int k_, int mm_, int pp_, int smpl, int presample, int ss_all, double kalman_tol, double riccati_tol,
+int pydyn_ad_full(int full, int k_, int mm_, int pp_, int smpl, int presample, int ss_all, double kalman_tol, double riccati_tol,
                   const double *Y, const double *a0, const double *P0, const double *T, const double *QQ, const double *H,
                   const int64_t *z, const double *DT, const double *DYss, const double *DOm, const double *DH, const double *DP0,
                   const double *D2T, const double *D2Yss, const double *D2Om, const double *D2H, const double *D2P0,
-                  double *DLIK, double *Hess)
+                  double *DLIK, double *Hess, double *dlik)
 {
-    bint k = k_, mm = mm_, pp = pp_, nn = mm * mm, qq = pp * pp, np = mm * pp, nc = k * (k + 1) / 2;
-    size_t len = (size_t)(3 * mm + 5 * nn + k * (3 * mm + pp + nn + np + 2 * qq + nn) + k * k * (mm + np + qq) + nc * nn
+    bint k = k_, mm = mm_, pp = pp_, nn = mm * mm, qq = pp * pp, np = mm * pp, nc = full ? k * (k + 1) / 2 : 0, kk = full ? k * k : 0;
+    size_t len = (size_t)(3 * mm + 5 * nn + k * (3 * mm + pp + nn + np + 2 * qq + nn) + kk * (mm + np + qq) + nc * nn
                           + 14 * nn + 12 * np + 12 * qq + 8 * mm + 8 * pp + 4 * k + 2 * k * k + 64);
     double *buf = (double *)malloc(sizeof(double) * len), *q = buf;
     if (!buf) return 3;
@@ -1181,7 +1183,7 @@ int pydyn_ad_full(int k_, int mm_, int pp_, int smpl, int presample, int ss_all,
     TAKE(a, mm); TAKE(tmp, mm); TAKE(P, nn); TAKE(PmKP, nn); TAKE(Pn, nn);
     TAKE(Da, k * mm); TAKE(dtmp, k * mm); TAKE(Dv, k * pp); TAKE(DP, k * nn); TAKE(DPn, k * nn);
     TAKE(DK, k * np); TAKE(DF, k * qq); TAKE(DiF, k * qq);
-    TAKE(D2a, k * k * mm); TAKE(D2K, k * k * np); TAKE(D2F, k * k * qq); TAKE(D2P, nc * nn);
+    TAKE(D2a, kk * mm); TAKE(D2K, kk * np); TAKE(D2F, kk * qq); TAKE(D2P, nc * nn);
     TAKE(X1, nn); TAKE(X2, nn); TAKE(X3, nn); TAKE(X4, nn); TAKE(X5, nn); TAKE(W, nn); TAKE(d2tmp, nn);
     TAKE(dtmpi, nn); TAKE(dtmpj, nn);
     TAKE(K, np); TAKE(oldK, np); TAKE(Pz, np); TAKE(Pzr, np); TAKE(c1, np); TAKE(c2, np); TAKE(c3, np); TAKE(c4, np); TAKE(cw, np);
@@ -1193,11 +1195,11 @@ int pydyn_ad_full(int k_, int mm_, int pp_, int smpl, int presample, int ss_all,
 #undef TAKE
     int notsteady = 1, first = 1, status = 0;
     memcpy(a, a0, sizeof(double) * mm); memcpy(P, P0, sizeof(double) * nn);
-    memcpy(DP, DP0, sizeof(double) * k * nn); memcpy(D2P, D2P0, sizeof(double) * nc * nn);
+    memcpy(DP, DP0, sizeof(double) * k * nn); if (full) memcpy(D2P, D2P0, sizeof(double) * nc * nn);
     for (bint i = 0; i < k * mm; i++) Da[i] = 0.0;
-    for (bint i = 0; i < k * k * mm; i++) D2a[i] = 0.0;
+    for (bint i = 0; i < kk * mm; i++) D2a[i] = 0.0;
     for (bint i = 0; i < k; i++) { DLIK[i] = 0.0; DL2[i] = 0.0; }
-    for (bint i = 0; i < k * k; i++) { Hess[i] = 0.0; H2[i] = 0.0; Hs[i] = 0.0; }
+    for (bint i = 0; i < kk; i++) { Hess[i] = 0.0; H2[i] = 0.0; Hs[i] = 0.0; }
     int ss = 0;
     for (int t = 0; t < smpl; t++) {
         for (bint i = 0; i < pp; i++) v[i] = Y[i * smpl + t] - a[z[i]];
@@ -1239,7 +1241,7 @@ int pydyn_ad_full(int k_, int mm_, int pp_, int smpl, int presample, int ss_all,
             }
             /* computeD2Kalman (P, DP before the update) */
             bint c = 0;
-            for (bint ii = 0; ii < k; ii++) {
+            for (bint ii = 0; full && ii < k; ii++) {
                 const double *dPi = DP + ii * nn, *dAi = DT + ii * nn, *dKi = DK + ii * np, *diFi = DiF + ii * qq;
                 RM(mm, pp, mm, dKi, Pzr, X1);
                 rows(mm, pp, dPi, z, rw);
@@ -1291,7 +1293,7 @@ int pydyn_ad_full(int k_, int mm_, int pp_, int smpl, int presample, int ss_all,
             RM(mm, pp, 1, dKi, v, m1);
             RM(mm, pp, 1, K, dvi, m2);
             for (bint i = 0; i < mm; i++) dti[i] = (Da[ii * mm + i] + m1[i]) + m2[i];
-            for (bint jj = 0; jj <= ii; jj++, c++) {
+            for (bint jj = 0; full && jj <= ii; jj++, c++) {
                 const double *dFj = DF + jj * qq, *diFj = DiF + jj * qq, *dKj = DK + jj * np, *dvj = Dv + jj * pp;
                 const double *d2K = D2K + (ii * k + jj) * np, *d2F = D2F + (ii * k + jj) * qq;
                 double *d2a = D2a + (ii * k + jj) * mm;
@@ -1326,11 +1328,12 @@ int pydyn_ad_full(int k_, int mm_, int pp_, int smpl, int presample, int ss_all,
             t2 = quad(pp, d2v, iF, v, p1);
             RM(pp, pp, pp, q1, iF, q2);
             DLt[ii] = (t1 + t2) - quad(pp, v, q2, v, p1);
+            if (dlik) dlik[(bint)t * k + ii] = DLt[ii] / 2;
         }
         if (!ss) {
             if (t >= presample) {
                 for (bint i = 0; i < k; i++) DLIK[i] = DLIK[i] + DLt[i];
-                for (bint i = 0; i < k * k; i++) Hess[i] = Hess[i] + Hs[i];
+                for (bint i = 0; i < kk; i++) Hess[i] = Hess[i] + Hs[i];
             }
             memcpy(P, Pn, sizeof(double) * nn);
             double mx = -INFINITY; int anynan = 0;
@@ -1343,18 +1346,18 @@ int pydyn_ad_full(int k_, int mm_, int pp_, int smpl, int presample, int ss_all,
             first = 0;
         } else if (t >= presample || ss_all) {
             for (bint i = 0; i < k; i++) DL2[i] = DL2[i] + DLt[i];
-            for (bint i = 0; i < k * k; i++) H2[i] = H2[i] + Hs[i];
+            for (bint i = 0; i < kk; i++) H2[i] = H2[i] + Hs[i];
         }
         RM(mm, mm, 1, T, tmp, a);
     }
     /* Hess + tril(Hess, -1)', minus half */
     for (bint i = 0; i < k; i++) DLIK[i] = DLIK[i] / 2;
-    for (bint i = 0; i < k; i++) for (bint j = i + 1; j < k; j++) { Hess[i * k + j] = Hess[i * k + j] + Hess[j * k + i]; H2[i * k + j] = H2[i * k + j] + H2[j * k + i]; }
-    for (bint i = 0; i < k; i++) for (bint j = 0; j <= i; j++) { Hess[i * k + j] = Hess[i * k + j] + 0.0; H2[i * k + j] = H2[i * k + j] + 0.0; }
-    for (bint i = 0; i < k * k; i++) Hess[i] = -Hess[i] / 2;
+    for (bint i = 0; full && i < k; i++) for (bint j = i + 1; j < k; j++) { Hess[i * k + j] = Hess[i * k + j] + Hess[j * k + i]; H2[i * k + j] = H2[i * k + j] + H2[j * k + i]; }
+    for (bint i = 0; full && i < k; i++) for (bint j = 0; j <= i; j++) { Hess[i * k + j] = Hess[i * k + j] + 0.0; H2[i * k + j] = H2[i * k + j] + 0.0; }
+    for (bint i = 0; i < kk; i++) Hess[i] = -Hess[i] / 2;
     if (ss) {
         for (bint i = 0; i < k; i++) DLIK[i] = DLIK[i] + DL2[i] / 2;
-        for (bint i = 0; i < k * k; i++) Hess[i] = Hess[i] + (-H2[i] / 2);
+        for (bint i = 0; i < kk; i++) Hess[i] = Hess[i] + (-H2[i] / 2);
     }
 done:
     free(buf);

@@ -528,7 +528,7 @@ def test_first_order_simulation_octave_mode_matches_python():
 @needs_reference
 @pytest.mark.filterwarnings("ignore::UserWarning")
 def test_full_analytic_hessian_filter_octave_mode_matches_python():
-    from pydyn import analytic_hessian as ah, reflapack as rl
+    from pydyn import analytic_derivation_octave as ado, analytic_hessian as ah, reflapack as rl
     rng = np.random.default_rng(25)
     used = 0
     with rl.octave_exact():
@@ -550,7 +550,9 @@ def test_full_analytic_hessian_filter_octave_mode_matches_python():
                     D, 1e-10, [1e-6, 1e-1][i % 2], int(rng.integers(0, 6)), False, bool(i % 3))
             a, b = _python(ah.multivariate_filter_full, *args), ah.multivariate_filter_full(*args)
             assert a[0] == b[0] and _same_bits(a[1], b[1]) and _same_bits(a[2], b[2]), i
-            used += _ckernel.ad_full(*args[:11], lambda: args[-1]) is not None
+            a, b = _python(ado.multivariate_filter, *args), ado.multivariate_filter(*args)       # the score only
+            assert a[0] == b[0] and np.array_equal(a[1], b[1]) and np.array_equal(a[2], b[2]), i
+            used += _ckernel.ad_filter(*args[:11], lambda: args[-1], True) is not None
     assert used > 30
 
 

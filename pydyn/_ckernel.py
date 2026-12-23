@@ -135,7 +135,7 @@ def lib():
     L.pydyn_simult1_ref.restype = None
     L.pydyn_simult1_ref.argtypes = [_i] * 3 + [_vp] * 7
     L.pydyn_ad_full.restype = _i
-    L.pydyn_ad_full.argtypes = [_i] * 6 + [_d, _d] + [_vp] * 19
+    L.pydyn_ad_full.argtypes = [_i] * 7 + [_d, _d] + [_vp] * 20
     f = L.pydyn_kalman_filter
     f.restype = _i
     f.argtypes = [_i, _i, _i, _dp, _dp, _dp, _dp, _dp, _dp, _lp, _vp, _i, _d, _d, _dp, _dp, _lp, _ip, _vp, _i, _i]
@@ -580,16 +580,19 @@ def simult1_ref(ghx, eps, ov, sv, yd0, ys):
     return out
 
 
-def ad_full(Y, a, P, T, QQ, H, z, D, kalman_tol, riccati_tol, presample, ss_all):
-    """``analytic_hessian.multivariate_filter_full`` in Octave mode without rescaling: ``(DLIK, Hess)``, or None when the Python code has
-    to run (no kernels, or a forecast-error variance that needs the correlation matrix or is singular).  ``ss_all``: a function without
-    arguments, called only when the steady-state phase starts before the end of the presample: do those periods count?"""
+def ad_filter(Y, a, P, T, QQ, H, z, D, kalman_tol, riccati_tol, presample, ss_all, full):
+    """The multivariate filter with analytic derivatives in Octave mode without rescaling: ``analytic_derivation_octave.multivariate_filter``
+    (``full`` false: ``(DLIK, dlik)``) or ``analytic_hessian.multivariate_filter_full`` (``(DLIK, Hess)``).  None when the Python code
+    has to run (no kernels, or a forecast-error variance that needs the correlation matrix or is singular).  ``ss_all``: a function
+    without arguments, called only when the steady-state phase starts before the end of the presample: do those periods count?"""
     L = lib()
     if L is None:
         return None
     pp, smpl = Y.shape
     mm, k = T.shape[0], int(D["k"])
     nc = k * (k + 1) // 2
+    if smpl == 0 or k == 0 or mm == 0 or pp == 0:
+        return None
     c = lambda x: np.ascontiguousarray(x, dtype=float)                   # noqa: E731
     pages = lambda x: c(np.moveaxis(np.asarray(x, float), -1, 0))        # noqa: E731  (last axis first)
     pages2 = lambda x: c(np.moveaxis(np.asarray(x, float), (-2, -1), (0, 1)))     # noqa: E731
@@ -602,24 +605,27 @@ def ad_full(Y, a, P, T, QQ, H, z, D, kalman_tol, riccati_tol, presample, ss_all)
         out[:, r, s] = X.T
         out[:, s, r] = X.T
         return out
-    if smpl == 0 or k == 0 or mm == 0 or pp == 0 or D["D2T"].shape != (mm * mm, nc) \
-            or D["D2Om"].shape != (mm * (mm + 1) // 2, nc) or D["D2P"].shape != D["D2Om"].shape:
-        return None
-    d2t = c(D["D2T"].T.reshape(nc, mm, mm).swapaxes(1, 2))               # columns in Fortran order
     arrs = [c(Y), c(a), c(P), c(T), c(QQ), c(np.broadcast_to(np.asarray(H, float), (pp, pp))), np.ascontiguousarray(z, np.int64),
-            pages(D["DT"]), pages(D["DYss"]), pages(D["DOm"]), pages(D["DH"]), pages(D["DP"]), d2t, pages2(D["D2Yss"]),
-            unvech(D["D2Om"]), pages2(D["D2H"]), unvech(D["D2P"])]
+            pages(D["DT"]), pages(D["DYss"]), pages(D["DOm"]), pages(D["DH"]), pages(D["DP"])]
     shapes = [(pp, smpl), (mm,), (mm, mm), (mm, mm), (mm, mm), (pp, pp), (pp,), (k, mm, mm), (k, mm), (k, mm, mm), (k, pp, pp),
-              (k, mm, mm), (nc, mm, mm), (k, k, mm), (nc, mm, mm), (k, k, pp, pp), (nc, mm, mm)]
+              (k, mm, mm)]
+    if full:
+        if D["D2T"].shape != (mm * mm, nc) or D["D2Om"].shape != (mm * (mm + 1) // 2, nc) or D["D2P"].shape != D["D2Om"].shape:
+            return None
+        arrs += [c(D["D2T"].T.reshape(nc, mm, mm).swapaxes(1, 2)),       # columns in Fortran order
+                 pages2(D["D2Yss"]), unvech(D["D2Om"]), pages2(D["D2H"]), unvech(D["D2P"])]
+        shapes += [(nc, mm, mm), (k, k, mm), (nc, mm, mm), (k, k, pp, pp), (nc, mm, mm)]
     if any(x.shape != sh for x, sh in zip(arrs, shapes)) or not (0 <= arrs[6].min() and arrs[6].max() < mm):
         return None
-    DLIK, Hess = np.empty(k), np.empty((k, k))
+    if not full:
+        arrs += [None] * 5
+    DLIK, Hess, dlik = np.empty(k), np.empty((k, k)) if full else None, None if full else np.empty((smpl, k))
     st = 4
     for undecided in (True, False):
         if st == 4:
-            st = L.pydyn_ad_full(k, mm, pp, smpl, int(presample), -1 if undecided else int(bool(ss_all())), float(kalman_tol),
-                                 float(riccati_tol), *[_ptr(x) for x in arrs], _p(DLIK), _p(Hess))
-    return None if st else (DLIK, Hess)
+            st = L.pydyn_ad_full(int(bool(full)), k, mm, pp, smpl, int(presample), -1 if undecided else int(bool(ss_all())),
+                                 float(kalman_tol), float(riccati_tol), *[_ptr(x) for x in arrs], _p(DLIK), _ptr(Hess), _ptr(dlik))
+    return None if st else (DLIK, Hess if full else dlik)
 
 
 def sq(A, B):

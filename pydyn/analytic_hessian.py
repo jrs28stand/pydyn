@@ -691,8 +691,8 @@ def multivariate_filter_full(Y, a, P, T, QQ, H, z, D, kalman_tol, riccati_tol, p
     pp, smpl = Y.shape
     if _rl.exact() and not rescale:                   # the code below, compiled (_ckernels/kalman.c, pydyn_ad_full)
         from . import _ckernel
-        res = _ckernel.ad_full(Y, a, P, T, QQ, H, z, D, kalman_tol, riccati_tol, presample,
-                               lambda: dynare_bug("ad-presample-score", ss_presample_bug))
+        res = _ckernel.ad_filter(Y, a, P, T, QQ, H, z, D, kalman_tol, riccati_tol, presample,
+                               lambda: dynare_bug("ad-presample-score", ss_presample_bug), True)
         if res is not None:
             return False, res[0], res[1]
     k = D["k"]
