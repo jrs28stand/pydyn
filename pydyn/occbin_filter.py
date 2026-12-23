@@ -182,6 +182,15 @@ def occbin_options(model, overrides=None, what="OccBin filtering", statements=No
     return o
 
 
+def ivf_mapping(model, mapping):
+    """``options_.occbin.likelihood.IVF_shock_observable_mapping``, names or Dynare's numbers of exogenous variables (from 1), as
+    0-based positions."""
+    out = np.array([model._ix[x] if isinstance(x, str) else int(x) - 1 for x in np.atleast_1d(np.asarray(mapping, dtype=object)).ravel()], int)
+    if out.size and (out.min() < 0 or out.max() >= model.n_exo):
+        raise ValueError(f"IVF_shock_observable_mapping: the numbers must be between 1 and {model.n_exo} (the exogenous variables)")
+    return out
+
+
 def _sim_kwargs(o: dict, prefix: str) -> dict:
     """occbin.solver options for the likelihood or the smoother (``set_occbin_options`` of
     dsge_likelihood.m, DSGE_smoother.m): simul options with the ``prefix`` ones on top."""

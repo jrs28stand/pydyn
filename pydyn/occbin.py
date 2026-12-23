@@ -14,6 +14,7 @@ reference-regime rule, simulate, check the constraints, and update the guess unt
 from __future__ import annotations
 
 import operator
+import warnings
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -85,6 +86,28 @@ class OccbinResult:
     diagnostics: list = field(default_factory=list)  # per shock period: dict(max_err, violates, n_viol, selected), per iteration
     ss: list = field(default_factory=list)           # per shock period: (T, R, C) of y_t - ys = T (y_{t-1} - ys) + R u_t + C
                                                      # (Dynare's ss.T/R/C of occbin.solver; declaration order, R on all shocks)
+
+
+def _regime_solve(A, b):
+    """``A \\ b`` of a regime's rule.  A regime guess can make the system singular (two bounds on one variable both binding): Octave's
+    ``\\`` then warns and returns the least-squares solution, and the solver goes on to reject or accept the guess."""
+    try:
+        x = np.linalg.solve(A, b)
+        if not np.abs(x).max() > 1e10:
+            return x
+    except np.linalg.LinAlgError:
+        x = None
+    if not (np.isfinite(A).all() and np.isfinite(b).all()):
+        return np.full(b.shape, np.nan) if x is None else x
+    from . import reflapack
+    if reflapack.available():
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return np.asarray(reflapack.mldivide(A, b), float)
+    if x is not None:
+        return x
+    from scipy import linalg
+    return linalg.lstsq(A, b, cond=np.finfo(float).eps / 2, lapack_driver="gelsd")[0]
 
 
 def _split_comparison(expr: str):
@@ -287,7 +310,7 @@ class Occbin:
                 reg = tuple(bool(codes[i] >> j & 1) for j in range(k))
                 C, B, A, J, D = self.regime_matrices(reg)
                 n = self.n
-                sol = -np.linalg.solve(B + A @ T_next, np.column_stack([C, J, A @ C_next + D]))
+                sol = _regime_solve(-(B + A @ T_next), np.column_stack([C, J, A @ C_next + D]))
                 rule = (np.ascontiguousarray(sol[:, :n]), np.ascontiguousarray(sol[:, n:n + self.n_exo]), sol[:, -1].copy())
                 if node is not None and self._rule_bytes + sum(a.nbytes for a in rule) <= self.rule_memo_bytes:
                     nodes.append(rule)

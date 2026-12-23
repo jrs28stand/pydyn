@@ -145,10 +145,10 @@ class OccbinEstimation(Estimation):
         S = np.array(model.Sigma_e, float)
         if self.inversion_filter:
             mapping = ob["likelihood.IVF_shock_observable_mapping"]
-            if mapping is None:
+            if mapping is None or np.size(mapping) == 0:
                 mapping = np.flatnonzero(np.diag(S) != 0)
             else:
-                mapping = np.array([model._ix[x] if isinstance(x, str) else int(x) for x in mapping])
+                mapping = _of.ivf_mapping(model, mapping)
                 if np.any(np.diag(S)[mapping] == 0):
                     raise EstimationError("IVF-filter: an observable is mapped to a zero variance shock.")
             if np.any(self._H0 != 0) or self._groups["vn"]:

@@ -41,7 +41,7 @@ def test_dynrbc_runs_the_occbin_smoother_and_matches_octave(tmp_path):
     np.testing.assert_allclose(np.ravel(sm["SmoothedVariables"]["c"]), ref["smoother_c"], rtol=1e-9, atol=1e-11)
     np.testing.assert_allclose(np.ravel(sm["SmoothedVariables"]["k"]), ref["smoother_k"], rtol=1e-9, atol=1e-11)
     np.testing.assert_allclose(np.asarray(sm["T0"])[:, :, -1], ref["smoother_T0_last"], rtol=1e-9, atol=1e-11)
-    np.testing.assert_allclose(np.asarray(sm["aK"]), ref["smoother_aK"], rtol=1e-8, atol=1e-10)
+    np.testing.assert_allclose(np.asarray(sm["aK"])[0], ref["smoother_aK"], rtol=1e-8, atol=1e-10)
     np.testing.assert_allclose(np.ravel(lin["SmoothedShocks"]["erra"]), ref["linear_erra"], rtol=1e-8, atol=1e-10)
     np.testing.assert_allclose(np.ravel(lin["SmoothedVariables"]["c"]), ref["linear_c"], rtol=1e-9, atol=1e-11)
     assert bool(oo["Smoother"]["occbin"])

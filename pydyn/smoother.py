@@ -1642,7 +1642,7 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
     ivf = bool(occ.get("smoother.inversion_filter"))
     lik_init = int(opts["lik_init"])
     qz = opts["qz_criterium"]
-    qz = 1 - 1e-6 if qz is None else qz
+    qz = (1 - 1e-6 if lik_init == 1 else 1 + 1e-6) if qz is None else qz         # select_qz_criterium_value.m
     try:
         ob = Occbin(model, np.asarray(params, float), qz_criterium=qz)
     except OccbinError as exc:
@@ -1660,7 +1660,7 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
                 if mapping is None or np.size(mapping) == 0:
                     mapping = np.flatnonzero(np.diag(np.asarray(Q, float)) != 0)
                 else:
-                    mapping = np.asarray(mapping, int).ravel() - 1
+                    mapping = _of.ivf_mapping(model, mapping)
                     if np.any(np.isin(mapping, zero_var)):
                         raise SmootherError("IVF-filter: an observable is mapped to a zero variance shock.")
                 if np.any(np.asarray(Hme) != 0):

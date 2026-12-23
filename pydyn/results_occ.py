@@ -246,6 +246,19 @@ class OccbinMixin:
         occ = prev if isinstance(prev, Struct) else R.rstruct("oo_.occbin")
         self.set_oo("occbin", R.struct_set(occ, "simul", out))
 
+    def _occbin_estimation_checks(self):
+        """The option checks of initial_estimation_checks.m for OccBin."""
+        ivf = self.opt_flag("occbin.likelihood.inversion_filter")
+        for bad, why in ((self.opt_flag("prefilter"), "the prefilter option due to the sample mean generally not corresponding to the steady "
+                                                      "state with an occasionally binding constraint."),
+                         (not ivf and int(self.opt("kalman_algo", 0) or 0) in (2, 4), "the selected univariate Kalman filter."),
+                         (self.opt_flag("fast_kalman_filter"), "the fast Kalman filter."),
+                         (self.opt_flag("bayesian_irf"), "the bayesian_irf option."),
+                         (self.opt_flag("moments_varendo"), "the moments_varendo option.")):
+            if bad:
+                msg = f"initial_estimation_checks:: OccBin is incompatible with {why}"
+                raise _R().ResultsError(f"estimation: {msg}", matlab_message=msg)
+
     # ------------------------------------------------------------------ occbin.solver
     def _occbin_simul_options(self, options, k):
         """The keywords of ``Occbin.simulate`` for options_.occbin.simul (without SHOCKS), and pydyn's obc_* options."""
