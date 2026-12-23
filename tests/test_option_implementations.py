@@ -194,7 +194,8 @@ def test_dr_restrict_fields_and_fuu(tmp_path):
 
 def test_data_command_dates_of_a_file_without_init(tmp_path):
     """load_m_file_data.m: a .m data file without FREQ__ / INIT__ starts at dates(1,1) = 1Y, so data(first_obs=3Y) is
-    observation 3 (Dynare runs the data(first_obs=801Y) of tests/particle on such a file)."""
+    observation 3 (Dynare runs the data(first_obs=801Y) of tests/particle on such a file). The observation trends of the two files
+    differ: options_.first_obs stays 1 with the data command, so they count from the first observation of the sample."""
     ref = Path(__file__).resolve().parent.parent / "reference" / "oo"
     lines = (ref / "est_conv.mod").read_text().split("\n")
     i = next(k for k, l in enumerate(lines) if l.startswith("estimation("))
@@ -207,4 +208,5 @@ def test_data_command_dates_of_a_file_without_init(tmp_path):
                                     "mode_file=est_conv_mode,mh_replic=0,silent_optimizer,nograph) gp_obs;\n")
     la = pydyn.dynare(tmp_path / "a.mod", nosave=True).oo_["MarginalDensity"]["LaplaceApproximation"]
     lb = pydyn.dynare(tmp_path / "b.mod", nosave=True).oo_["MarginalDensity"]["LaplaceApproximation"]
-    assert float(la) == float(lb)
+    assert float(la) == pytest.approx(909.2174288169722, rel=1e-12)          # Dynare 7.2 under Octave
+    assert float(lb) == pytest.approx(909.2193678044927, rel=1e-12)
