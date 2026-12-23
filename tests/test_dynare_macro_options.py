@@ -47,7 +47,7 @@ def test_include_path(tmp_path):
         assert _rho(pydyn.dynare(f, "-I" + str(inc))) == 0.7
 
 
-@pytest.mark.parametrize("opt", ["nostrict", "-D", "-D=1", "fast", 3])
+@pytest.mark.parametrize("opt", ["noclearall", "-D", "-D=1", "fast", 3])
 def test_other_options_refused(tmp_path, opt):
     with pytest.raises(ValueError, match="not supported"):
         _run(tmp_path, opt)

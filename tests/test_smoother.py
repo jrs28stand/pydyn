@@ -350,7 +350,7 @@ def test_dynare_conventions(get):
 def test_errors(get):
     model, _ = get
     m = model("smo_ur", 1)
-    with pytest.raises(smoother.SmootherError, match="unit root"):
+    with pytest.raises(pydyn.perturbation.BlanchardKahnError):              # select_qz_criterium_value.m: 1-1e-6 with lik_init=1, as Dynare
         smoother.smooth(m, diffuse_filter=False)
     with pytest.raises(TypeError):
         smoother.smooth(m, no_such_option=1)
@@ -365,7 +365,7 @@ def test_errors(get):
 def test_stationary_initialisation_is_dynares_lyapunov_symm(get, monkeypatch):
     """lik_init=1 (the default-path smoother) solves P = G P G' + R Q R' with lyapunov_solver.m -> lyapunov_symm.m (it was scipy's
     solve_discrete_lyapunov plus a unit-root error): the Schur method projects out the roots above 2 - qz_criterium, so with
-    qz_criterium=1+1e-6 a unit-root model does not stop; with the default 1-1e-6 the singular solve is reported."""
+    qz_criterium=1+1e-6 a unit-root model does not stop; with the default 1-1e-6 the model has no stable solution."""
     from pydyn import kalman
     model, _ = get
     m = model("smo_ur", 1)
@@ -374,7 +374,7 @@ def test_stationary_initialisation_is_dynares_lyapunov_symm(get, monkeypatch):
     monkeypatch.setattr(kalman, "lyapunov_symm", lambda *a, **k: (calls.append(a[0].shape), real(*a, **k))[1])
     res = smoother.smooth(m, diffuse_filter=False, lik_init=1, qz_criterium=1 + 1e-6)
     assert calls and res is not None
-    with pytest.raises(smoother.SmootherError, match="unit root"):
+    with pytest.raises(pydyn.perturbation.BlanchardKahnError):              # select_qz_criterium_value.m: 1-1e-6 with lik_init=1, as Dynare
         smoother.smooth(m, diffuse_filter=False)
 
 
