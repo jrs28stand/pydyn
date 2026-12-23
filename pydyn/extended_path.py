@@ -16,12 +16,11 @@ steady state afterwards; the first period of that solution is the outcome of per
 runs the stacked problem follows ``options_.ep`` as Dynare's does: with ``ep.stack_solve_algo = 7`` and ``ep.solve_algo = 9`` (Dynare's
 defaults; the model has both leads and lags, no ``lmmcp``/bytecode/linear option) it is ``trust_region.m`` on the whole stacked system
 (:func:`trust_region` below, the port of ``dynare_solve`` with ``solve_algo = 9``, sparse Jacobian, tolerances ``dynatol.f`` /
-``dynatol.x``, ``simul.maxit``); ``ep.stack_solve_algo = 0`` and the other cases above (bytecode, ``lmmcp``, linear approximation, a model
-without both leads and lags) go through pydyn's perfect-foresight solver (:class:`pydyn.perfect_foresight._Sim`: Newton's method with a
-sparse LU factorisation, or the LMMCP solver with ``lmmcp``); other combinations of ``ep.stack_solve_algo`` and ``ep.solve_algo`` are
-refused.
+``dynatol.x``, ``simul.maxit``); every other combination of ``ep.stack_solve_algo`` and ``ep.solve_algo``, and
+the other cases above (bytecode, ``lmmcp``, linear approximation, a model without both leads and lags), go through pydyn's
+perfect-foresight solver (:class:`pydyn.perfect_foresight._Sim`), with the refusals of the perfect foresight commands.
 
-The stochastic extended path (``order > 0``: integration over the future shocks with a tree of histories) is not implemented.
+The stochastic extended path (``order > 0``) is in ``extended_path_stoch.py``.
 """
 from __future__ import annotations
 
@@ -211,9 +210,8 @@ def core(sim, endo, exo, ss, xss, periods):
     if stack == 0 or o.get("_bytecode") or sim.mcp is not None or not (m.info["maximum_endo_lag"] > 0 and m.info["maximum_endo_lead"] > 0) \
             or o["linear_approximation"] or o.get("linear"):
         return sim.core(endo, exo, ss, xss, periods)[:2]
-    if stack != 7 or int(o["solve_algo"]) != 9:
-        raise NotImplementedError(f"ep.stack_solve_algo = {stack} with ep.solve_algo = {o['solve_algo']} (implemented: "
-                                  "stack_solve_algo 0, and 7 with solve_algo 9 or 10)")
+    if stack != 7 or int(o["solve_algo"]) != 9:              # any other solver: the perfect foresight command's
+        return sim.core(endo, exo, ss, xss, periods)[:2]
     n = m.n_endo
     problem = sim.problem(ss)
     y0, yT = _pf._boundaries(m, endo, periods)
