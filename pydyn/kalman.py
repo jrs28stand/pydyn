@@ -213,12 +213,12 @@ def lyapunov_symm(a, b, qz_criterium=1 - 1e-6, complex_threshold=1e-15):
     if a.shape[0] == 1:
         return b / (1 - a * a)
     U, T, k = _schur_kept(a, 2 - qz_criterium)
-    x = _ckernel.lyapunov_np(U, T, k, np.asarray(b), complex_threshold)     # the steps below in C, bit for bit
-    if x is not None:
-        return x
     n = a.shape[0] - k
     if n == 0:
         return np.zeros_like(a)
+    x = _ckernel.lyapunov_np(U, T, k, np.asarray(b), complex_threshold)     # the steps below in C, bit for bit
+    if x is not None:
+        return x
     U2 = U[:, k:]
     x = _lyap_backsub(T[k:, k:], U2.T @ b @ U2, 0, complex_threshold=complex_threshold)
     return U2 @ x @ U2.T

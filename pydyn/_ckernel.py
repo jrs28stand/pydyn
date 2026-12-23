@@ -25,6 +25,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+from itertools import repeat as _repeat
 from operator import is_ as _is
 from pathlib import Path
 
@@ -198,7 +199,9 @@ def _obs_mask(index_lists, smpl, pp):
     """(smpl, pp) uint8 mask, 1 where series i is in index_lists[t]."""
     obs = np.zeros((smpl, pp), np.uint8)
     lists = index_lists[:smpl]
-    if len(lists):
+    if len(lists) and all(map(_is, lists, _repeat(lists[0]))):          # one array for all periods (nothing missing)
+        obs[:len(lists), np.asarray(lists[0], np.int64)] = 1
+    elif len(lists):
         lens = np.fromiter(map(len, lists), np.int64, len(lists))
         if lens.sum():
             obs[np.repeat(np.arange(len(lists)), lens), np.concatenate(lists).astype(np.int64, copy=False)] = 1
