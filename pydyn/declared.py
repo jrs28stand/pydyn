@@ -22,6 +22,8 @@ smoother, identification, forecasts) takes it from there, not from the list of t
 """
 import warnings
 
+from .dynare_bugs import dynare_bug
+
 
 class DeclaredError(ValueError):
     """The driver stops at the statement."""
@@ -60,13 +62,23 @@ class Declared:
         self.estimated = []
         self.has_estimated = False              # an estimated_params block has run (estim_params_ is a struct)
         self.use_calibration = False            # options_.use_calibration_initialization
-        self.trends = None                      # options_.trend_coeffs: {observed variable: expression}
+        # observation_trends: the entries of the last block, and Dynare's options_.trend_coeffs, which keeps those of all blocks
+        self._trends_last = self._trends_all = None
         self.initial_state = None               # M_.filter_initial_state: the entries of the last block
         self.het_values, self.het_scales = [], []       # Qvalue_orig, Qscale_orig: (exo index, period 1, period 2, value)
         self.dataset = {}                       # options_.dataset
         #: name of a dseries of the MATLAB workspace -> data file holding it (set by pydyn.dynare's session)
         self.series_file = None
         self.statements = []
+
+    @property
+    def trends(self):
+        """{observed variable: expression} of the ``observation_trends`` slopes a command uses (None: no block)."""
+        if self._trends_all is None or set(self._trends_all) == set(self._trends_last):
+            return self._trends_last
+        if dynare_bug("observation-trends-not-reset", getattr(self.model, "_replicate_dynare_bugs", False)):
+            return self._trends_all
+        return self._trends_last
 
     # ------------------------------------------------------------------ the statements
     def execute(self, st):
@@ -150,10 +162,11 @@ class Declared:
             self.estimated.remove(row)
 
     def _observation_trends(self, st):
-        # the driver empties options_.trend_coeff, not options_.trend_coeffs: a second block adds to the first
+        # the driver empties options_.trend_coeff, not options_.trend_coeffs: in Dynare a second block adds to the first
         tr = st.get("trends", st.get("vals", {}))
-        self.trends = {**(self.trends or {}), **(
-            {d.get("var", d.get("name")): d.get("trend", d.get("value")) for d in tr} if isinstance(tr, list) else dict(tr))}
+        tr = {d.get("var", d.get("name")): d.get("trend", d.get("value")) for d in tr} if isinstance(tr, list) else dict(tr)
+        self._trends_last = tr
+        self._trends_all = {**(self._trends_all or {}), **tr}
 
     def _filter_initial_state(self, st):
         self.initial_state = list(st.get("states", []))

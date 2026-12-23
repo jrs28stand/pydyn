@@ -498,6 +498,12 @@ order"). pydyn uses the unfiltered variances; `replicate_dynare_bugs=True` repro
 equation (a singular matrix of current coefficients is enough, although the model has a solution), Dynare returns wrong decision rules without an error. pydyn checks the
 residual and stops (info 413); use the default solver. `replicate_dynare_bugs=True` returns what Dynare returns.
 
+<a id="dynare-bug-observation-trends-not-reset"></a>
+#### Two `observation_trends` blocks (`observation-trends-not-reset`)
+
+The driver line for a block empties `options_.trend_coeff`, not `options_.trend_coeffs` (a typo in `ComputingTasks.cc`), so a second block adds to the first: a variable
+that only the earlier block lists keeps its trend. In pydyn the last block counts; `replicate_dynare_bugs=True` adds the blocks up as Dynare does.
+
 <a id="dynare-bug-check-after-order3"></a>
 #### `check` after an order-3 `stoch_simul` (`check-after-order3`) - noted, not corrected
 

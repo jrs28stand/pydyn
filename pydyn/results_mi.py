@@ -238,7 +238,7 @@ class MiMixin:
         R = _R()
         m = self.model
         if name == "with_trend":
-            return np.float64(0.0 if m.declared.trends is None else 1.0)
+            return np.float64(0.0 if m.declared._trends_last is None else 1.0)
         if not m.estimated_entries():                     # dynare_estimation_init: all empty without estimated_params
             return R.empty()
         est = self._prior_estimation("bayestopt_")

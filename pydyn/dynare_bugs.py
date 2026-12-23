@@ -355,6 +355,9 @@ _LIST = [
     _b("logarithmic-reduction-unchecked",
        "dr=logarithmic_reduction never checks its result: where the iteration stops at a matrix that does not solve the matrix "
        "equation (a singular matrix of current coefficients is enough) the decision rules are wrong and there is no error"),
+    _b("observation-trends-not-reset",
+       "a second observation_trends block does not replace the first: the driver empties options_.trend_coeff instead of "
+       "options_.trend_coeffs, so the slopes of variables that the last block does not list stay in force"),
 ]
 BUGS = {b.id: b for b in _LIST}
 
