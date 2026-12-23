@@ -2315,8 +2315,6 @@ class Estimation:
                                       "observations: it needs a consistent sample of at least 10 full observations at the end)")
         else:
             self._data_index, self._no_more_missing = None, 0
-        if o["presample"] >= nobs:
-            raise EstimationError("presample must be smaller than the number of observations")
 
     def check_prefilter(self, theta=None):
         """True if the observed variables have a zero steady state (zero log steady state under
@@ -2392,8 +2390,6 @@ class Estimation:
             a_tm0 = np.zeros(mm)
             a_tm0[self._restrict_columns] = a0[self._state_var]
         if a0 is not None:
-            if o["lik_init"] == 3:
-                raise NotImplementedError("filter_initial_state with the diffuse filter (lik_init=3) is not supported")
             a = _rl.mtimes(T, a0[r]).ravel() if exact else T @ a0[r]      # dsge_likelihood.m: a = set_Kalman_starting_values(a, ...); a_0_given_tm1 = T*a
         pre = int(o["presample"])
         kw = dict(kalman_tol=o["kalman_tol"], riccati_tol=o["riccati_tol"], presample=pre)
@@ -2508,7 +2504,7 @@ class Estimation:
                 # variable) when the univariate filter follows; when a multivariate filter follows (a singular diffuse stage
                 # with kalman_algo 3) only sum(dlik, 2) is used
                 dLIK, dlik, a, P = kalman.univariate_kalman_filter_d(
-                    Y, np.zeros(mm + (pp_ if correlated else 0)), aug_P(Pinf, np.zeros((pp_, pp_))), aug_P(Pstar, Hm),
+                    Y, aug_a(a), aug_P(Pinf, np.zeros((pp_, pp_))), aug_P(Pstar, Hm),
                     Tu, QQu, Hd, Zm, lik_matrix=per_observation, **dkw)
                 if singular and correlated and dp_left(dlik):
                     # the multivariate filter follows, on a state vector that holds the measurement errors already (their

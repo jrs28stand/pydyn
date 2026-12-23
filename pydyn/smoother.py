@@ -993,8 +993,6 @@ def _smoother_univariate_augmented(T, Z, R, Q, H, Pinf, Pstar, Y, di_list, nk, k
     if kalman_algo == 4 and recompute_P is None:
         raise NotImplementedError("the diffuse univariate smoother (kalman_algo=4) with correlated measurement errors: "
                                   "Dynare recomputes the Schur decomposition for the augmented system")
-    if (a_pred is not None or a_zero is not None) and P0 is None:
-        raise NotImplementedError("filter_initial_state with the univariate smoother and correlated measurement errors")
     het = np.ndim(Q) == 3
     if het and kalman_algo == 4 and Q_static is None:
         raise NotImplementedError("the diffuse univariate smoother (kalman_algo=4) with correlated measurement errors and "
@@ -1040,7 +1038,8 @@ def _smoother_univariate_augmented(T, Z, R, Q, H, Pinf, Pstar, Y, di_list, nk, k
                                    np.concatenate([a_pred, pad]), np.concatenate([a_zero, pad]), want_decomp, P0=P0a)
     else:
         out = _smoother_univariate(Ta, Za, Ra, Qa, np.zeros(pp), Pin, Pst, Y, di_list, nk, ktol, dtol, want_V, want_PK, compat,
-                                   None, None, want_decomp)
+                                   None if a_pred is None else np.concatenate([a_pred, np.zeros(pp)]),
+                                   None if a_zero is None else np.concatenate([a_zero, np.zeros(pp)]), want_decomp)
     k = slice(0, mm)
     out = dict(out)
     out["alphahat"] = out["alphahat"][:, k]

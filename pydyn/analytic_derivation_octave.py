@@ -751,7 +751,8 @@ def multivariate_filter(Y, a, P, T, QQ, H, z, D, kalman_tol, riccati_tol, presam
 
 
 # ---------------------------------------------------------------------------------------------------- univariate_kalman_filter.m
-def univariate_filter(Y, a, P, T, QQ, H1, Z, Zflag, D, kalman_tol, riccati_tol, presample, ss_presample_bug=False):
+def univariate_filter(Y, a, P, T, QQ, H1, Z, Zflag, D, kalman_tol, riccati_tol, presample, ss_presample_bug=False,
+                      data_index=None, no_more_missing=0):
     """``univariate_kalman_filter.m`` with ``analytic_derivation`` (``univariate_computeDLIK.m``,
     ``univariate_computeDstate.m``, then ``univariate_kalman_filter_ss.m``), Octave's operations.  ``Z``: index vector
     (``Zflag`` false) or selection matrix; ``D["DH"]``: ``(pp, k)``.  Returns ``(nan_flag, DLIK, dlik)``."""
@@ -796,20 +797,21 @@ def univariate_filter(Y, a, P, T, QQ, H1, Z, Zflag, D, kalman_tol, riccati_tol, 
 
     while notsteady and t < smpl:
         P = (P + P.T) / 2
-        for i in range(pp):
-            zr, pe, PZ, Fi = obs(P, i)
+        for i, o_ in enumerate(range(pp) if data_index is None else data_index[t]):        # d_index(i)
+            zr, pe, PZ, Fi = obs(P, o_)
             if Fi > kalman_tol:
                 Ki = PZ / Fi
-                K[:, i] = Ki
+                if t >= no_more_missing:
+                    K[:, i] = Ki
                 # univariate_computeDLIK, notsteady
                 Dv = dv(zr)
                 if Zflag:
                     DPZ = _sq(DP, _col(zr))[..., 0]                         # DP(:,:,j)*Z'
-                    DF = _sq(_sq(zr[None, :], DP), _col(zr))[:, 0, 0] + DH[:, i]
+                    DF = _sq(_sq(zr[None, :], DP), _col(zr))[:, 0, 0] + DH[:, o_]
                     DKm = DPZ / Fi - PZ[None, :] * DF[:, None] / Fi ** 2
                 else:
                     DPZ = DP[:, :, zr]
-                    DF = DP[:, zr, zr] + DH[:, i]
+                    DF = DP[:, zr, zr] + DH[:, o_]
                     DKm = DPZ / Fi - PZ[None, :] * DF[:, None] / Fi ** 2
                 DDK[i] = DKm
                 DDF[i] = DF
@@ -831,9 +833,10 @@ def univariate_filter(Y, a, P, T, QQ, H1, Z, Zflag, D, kalman_tol, riccati_tol, 
         Da = Da1
         a = _mt(T, a).ravel()
         P = _mt(_mt(T, P), T, tb=True) + QQ
-        diff = np.abs(K.ravel(order="F") - oldK)
-        notsteady = bool(np.nanmax(diff) > riccati_tol) if not np.all(np.isnan(diff)) else False
-        oldK = K.ravel(order="F").copy()
+        if t >= no_more_missing:
+            diff = np.abs(K.ravel(order="F") - oldK)
+            notsteady = bool(np.nanmax(diff) > riccati_tol) if not np.all(np.isnan(diff)) else False
+            oldK = K.ravel(order="F").copy()
         t += 1
     DLIK = DLIK / 2
     dlik = dlik / 2

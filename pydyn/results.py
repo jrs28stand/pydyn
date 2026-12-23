@@ -976,6 +976,11 @@ class _Core(CommandsMixin):
             raise ResultsError(f"<{kind}>: {exc}") from None
         except _dates.DateError as exc:
             raise ResultsError(f"<{kind}>: {exc}") from None
+        except RuntimeError as exc:
+            from .analytic_derivation import AnalyticDerivationError
+            if not isinstance(exc, AnalyticDerivationError):
+                raise
+            raise ResultsError(f"{kind}: {exc}") from None
         finally:
             m._reduction_default = None
         self.push()

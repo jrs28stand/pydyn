@@ -1019,6 +1019,8 @@ def full_hessian(est, theta):
     from .dynare_bugs import dynare_bug
     from .perturbation import dr_ordering
     check_data(est)
+    if est.missing:
+        raise NotPorted("missing observations")
     _ado.available(est.model)
     numerical = _numerical_mode(est)               # analytic_derivation_mode = -2: hessian_sparse of the steady state and Jacobian
     o = est.options
@@ -1036,7 +1038,7 @@ def full_hessian(est, theta):
     ghx = G[np.ix_(order_var, state_var)]
     ghu = Hs[order_var, :]
     const = ys[est._obs_decl]
-    Y = est.data.T - const[:, None]
+    Y = est._observed(const, params)
     QQ = _mt(_mt(R, Q), R.T)
     mm = T.shape[0]
     pp = len(z)
