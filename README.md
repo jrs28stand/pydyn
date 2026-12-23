@@ -305,7 +305,8 @@ file it names, as Dynare does (with a warning; never a link, a model source or a
 `oo_.initval_decomposition` and the realtime decompositions with `parameter_set=calibration`). A field pydyn does not compute (for example `oo_.dr.fuu`) is refused when read, never given a wrong value; statements not yet
 supported (estimation, forecast, OccBin, ...) stop the run with an error that names them. `pydyn.Model` is unchanged.
 Dynare's command-line macro options go after the file name, as on Dynare's command line: `pydyn.dynare("sw.mod", "-DParallel=false")`
-(`-D<name>[=<value>]`) and `-I<path>` (a folder searched by `@#include`); other command-line options are refused (most are keyword arguments:
+(`-D<name>[=<value>]`), `-I<path>` (a folder searched by `@#include`) and the preprocessor's `nostrict`, `stochastic`, `exclude_eqs=...`,
+`include_eqs=...`; other command-line options are refused (most are keyword arguments:
 `nograph=`, `nosave=`).
 Figures: with `nograph` unset, `pydyn.dynare()` writes IRF, forecast, conditional forecast, shock/initial-condition decomposition, prior,
 mode-check, classical-smoother, posterior-distribution, posterior-IRF, Brooks-Gelman, OccBin and `rplot` figures under `<fname>/graphs/`
