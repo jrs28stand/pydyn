@@ -432,6 +432,7 @@ class _MFile:
             raise EstimationError(f"data file: inconsistent matrix dimensions ({exc})") from None
 
 
+_SCRIPT_CACHE: dict = {}         # the last self-contained data script the interpreter ran
 _M_DATA_CACHE = OrderedDict()      # parsed .m data files: the posterior smoother reloads the data for every draw
 
 
@@ -513,6 +514,24 @@ def _run_data_script(path, text):
     return out
 
 
+_PURE_FUNCS = frozenset("reshape zeros ones nan NaN NA inf Inf log exp size length numel end transpose".split())
+
+
+def _self_contained_names(text):
+    """The identifiers of a data script whose result depends on its text only: every name in it is assigned by one of its own statements or
+    is one of a few pure functions.  None for any other script (or one with a quote before a comment sign, not analysed)."""
+    lines = []
+    for ln in text.splitlines():
+        k = min((i for i in (ln.find("%"), ln.find("#")) if i >= 0), default=len(ln))
+        if k < len(ln) and ("'" in ln[:k] or '"' in ln[:k]):
+            return None
+        lines.append(ln[:k])
+    code = "\n".join(lines)
+    names = set(re.findall(r"(?<![\w.])[A-Za-z_]\w*", code))
+    own = set(re.findall(r"(?:^|[;\n])[ \t]*([A-Za-z_]\w*)[ \t]*=(?!=)", code))
+    return names if names <= (own | _PURE_FUNCS) else None
+
+
 def read_m_data(path) -> dict:
     """Read a MATLAB ``.m`` data file of the kind used with Dynare's ``datafile`` option: a script
     that defines one vector per observed variable, possibly through simple expressions.
@@ -521,20 +540,33 @@ def read_m_data(path) -> dict:
     text = Path(path).read_text()
     key = (text, _rl.exact())                   # the elementary functions of the file depend on the arithmetic mode
     hit = _M_DATA_CACHE.get(key)
-    if hit is None:
-        cacheable = True
+    if hit is None or isinstance(hit, EstimationError):       # (an exception: the simple reader cannot read this text)
+        cacheable, names = True, None
         try:
+            if hit is not None:
+                _M_DATA_CACHE.move_to_end(key)
+                raise hit.with_traceback(None)
             values = _MFile(split_m_metadata(text)[0]).run()
         except EstimationError as first:
+            if hit is None:
+                _M_DATA_CACHE[key] = EstimationError(str(first))
+                if len(_M_DATA_CACHE) > 4:
+                    _M_DATA_CACHE.popitem(last=False)
             # beyond matrix literals and simple expressions (a call of another script, nan(...), indexed assignment, reshape ...):
             # the interpreter, with no model, so that nothing but plain MATLAB runs (scripts of the data file's own folder only)
-            cacheable = False                     # the result depends on other files too
+            # the result depends on other files too, unless every name is the script's own or a pure function that no file of the folder replaces
+            names = _self_contained_names(split_m_metadata(text)[0])
+            cacheable = names is not None and not any((Path(path).parent / f"{n}.m").exists() for n in names)
+            if cacheable and (_SCRIPT_CACHE.get("key") == key):
+                return {k: v.copy() for k, v in _SCRIPT_CACHE["hit"].items()}
             try:
                 values = _run_data_script(Path(path), text)
             except EstimationError as exc:
                 raise EstimationError(f"{first} (and the interpreter cannot run the file: {exc})") from None
         hit = {k: np.asarray(v, float).ravel(order="F") for k, v in values.items() if v.ndim == 2 and min(v.shape) == 1}
-        if cacheable:
+        if cacheable and names is not None:
+            _SCRIPT_CACHE.update(key=key, hit=hit)
+        elif cacheable:
             _M_DATA_CACHE[key] = hit
             if len(_M_DATA_CACHE) > 4:
                 _M_DATA_CACHE.popitem(last=False)
@@ -2717,7 +2749,11 @@ class Estimation:
         Ttild = _rl.mldivide(U, _rl.mldivide(L, T[z, :]))
         S = np.zeros((T.shape[0], 1))
         llik = np.zeros(Y.shape[1])
-        for t in range(Y.shape[1]):
+        from . import _ckernel
+        fast = _ckernel.lib() is not None and rr == n and Y.shape[1] > 0
+        if fast:                                     # the loop below, compiled
+            llik = _ckernel.conditional_lik(Ytild, Ttild, T, R, np.ascontiguousarray(iQc.T), const, pre, octave=True)
+        for t in (() if fast else range(Y.shape[1])):
             eps = Ytild[:, t:t + 1] - mt(Ttild, S)
             S = mt(T, S) + mt(R, eps)
             if t >= pre:

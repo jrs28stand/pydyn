@@ -37,6 +37,8 @@ import warnings
 
 import numpy as np
 
+from . import _ckernel
+
 __all__ = ["available", "exact", "EXACT", "set_exact", "octave_exact", "log", "exp", "lgamma", "tgamma", "chol", "inv", "mtimes", "mldivide", "rcond", "qr_q", "schur", "ordschur", "ordeig", "mjdgges", "matrix_type",
            "norm1", "OctaveSingularWarning"]
 
@@ -394,6 +396,19 @@ def mtimes(A, B, ta=False, tb=False, same=False):
         return np.zeros((a_nr, b_nc))
     if same and a_nr == b_nc and ta != tb:
         return _dsyrk_upper("T" if ta else "N", A)
+    L = _ckernel._lib if _ckernel._tried else _ckernel.lib()
+    if L is not None:                                   # the same sums in a compiled loop (_ckernels/kalman.c, pydyn_mtimes)
+        a0, a1 = A.strides
+        b0, b1 = B.strides
+        if (a0 | a1 | b0 | b1) & 7 == 0:
+            C = np.empty((a_nr, b_nc), order="F")
+            if ta:
+                a0, a1 = a1, a0
+            if tb:
+                b0, b1 = b1, b0
+            _addr = _ckernel._addr
+            L.pydyn_mtimes(a_nr, a_nc, b_nc, _addr(A), a0, a1, _addr(B), b0, b1, _addr(C))
+            return C
     if b_nc == 1:
         if a_nr == 1:
             return np.array([[_ddot(A, B)]])
@@ -655,8 +670,15 @@ def mldivide(A, B, trans=False, typ=None):
     if B.shape[0] != n:
         raise ValueError("operator \\: nonconformant arguments")
     lap = _LIBS[1]
-    t = typ or matrix_type(A)
     nrhs = B.shape[1]
+    if n and nrhs:                                      # the steps below in one compiled call (_ckernels/octave_la.c, pydyn_oct_solve)
+        X = _f(B)
+        rcs = _ckernel.oct_solve(lap, A, trans, typ, X)
+        if rcs is not None:
+            for rc in rcs:
+                _warn_singular(rc)
+            return X.ravel() if vec else X
+    t = typ or matrix_type(A)
     if t in ("upper", "lower"):
         uplo = "U" if t == "upper" else "L"
         Af = np.asarray(A, float, order="F")
@@ -803,6 +825,10 @@ def rcond(A, typ=None):
     if A.size == 1:
         v = float(A.ravel()[0])
         return 0.0 if v == 0 else (1.0 if np.isfinite(v) else 0.0)
+    if A.size and A.shape[0] == A.shape[1]:
+        rc = _ckernel.oct_solve(_LIBS[1], A, False, typ)
+        if rc is not None:
+            return rc[0]
     t = typ or matrix_type(A)
     if t in ("upper", "lower"):
         return _trcon(A, "U" if t == "upper" else "L")

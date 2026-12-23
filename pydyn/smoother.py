@@ -690,11 +690,13 @@ def _smoother_multivariate(T, Z, R, Q, H, Pinf1, Pstar1, Y, di_list, nk, kalman_
                 d=d, alphahat0=alphahat0, decomp=decomp)
 
 
-def _smoother_stationary_exact(T, Z, R, Q, H, Pstar1, Y, di_list, nk, kalman_tol, want_V, want_PK, a_pred=None, a_zero=None):
+def _smoother_stationary_exact(T, Z, R, Q, H, Pstar1, Y, di_list, nk, kalman_tol, want_V, want_PK, a_pred=None, a_zero=None, _python=False):
     """``missing_DiffuseKalmanSmootherH1_Z.m`` without a diffuse phase (``Pinf`` empty: ``lik_init`` 1, 2, 4 or 5) statement for
     statement with Octave's operators (:mod:`pydyn.reflapack`: reference BLAS products in Octave's association and dispatch,
     Octave's ``rcond`` and ``inv``), so that the smoother is Dynare's under Octave bit for bit.  The system must be in Dynare's
-    order (decision-rule order, as ``DsgeSmoother.m`` builds it).  Same outputs as :func:`_smoother_multivariate`."""
+    order (decision-rule order, as ``DsgeSmoother.m`` builds it).  Same outputs as :func:`_smoother_multivariate`.
+
+    Both passes run in the compiled kernel (``_ckernels/kalman.c``, the same bits) when it is loaded; ``_python``: this code."""
     from . import reflapack as rl
     mm = T.shape[0]
     pp, smpl = Y.shape
@@ -717,7 +719,14 @@ def _smoother_stationary_exact(T, Z, R, Q, H, Pstar1, Y, di_list, nk, kalman_tol
         a[0] = a_pred
     P0 = Pstar1.copy()
     P[0] = Pstar1
-    for t in range(smpl):
+    fast = not _python and _ckernel.lib() is not None and smpl > 0
+    if fast:
+        st, _ = _ckernel.smoother_forward(T, Z, QQ, H, Y, di_list, kalman_tol, 0, nk, a, P, atilde, v, iF, L, aK, PK, octave=True)
+        if st == 3:                       # non-finite values and the like: this code, from the start
+            return _smoother_stationary_exact(T, Z, R, Q, H, Pstar1, Y, di_list, nk, kalman_tol, want_V, want_PK, a_pred, a_zero, True)
+        if st:
+            return st
+    for t in (() if fast else range(smpl)):
         P[t] = np.tril(P[t]) + np.tril(P[t], -1).T
         di = di_list[t]
         if len(di) == 0:
@@ -759,7 +768,9 @@ def _smoother_stationary_exact(T, Z, R, Q, H, Pstar1, Y, di_list, nk, kalman_tol
     r = np.zeros((smpl + 1, mm))
     N = np.zeros((smpl + 1, mm, mm)) if want_V else None
     V = np.zeros((smpl, mm, mm)) if want_V else None
-    for t in range(smpl - 1, -1, -1):
+    if fast:
+        _ckernel.smoother_backward(Z, di_list, iF, v, L, a, P, QRt, 0, r, N, alphahat, etahat, V, octave=True)
+    for t in (() if fast else range(smpl - 1, -1, -1)):
         di = di_list[t]
         if len(di) == 0:
             r[t] = mv(L[t], r[t + 1], ta=True)
@@ -1373,7 +1384,8 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
         trend = trend - trend.mean(axis=0)
     Yd = (obs - obs_const - trend).T                  # (n_obs, T), deviations
     smpl = Yd.shape[1]
-    di_list = [np.where(~np.isnan(Yd[:, t]))[0] for t in range(smpl)]
+    seen, all_ = ~np.isnan(Yd), np.arange(Yd.shape[0])
+    di_list = [all_ if full else np.where(seen[:, t])[0] for t, full in enumerate(seen.all(axis=0).tolist())]
 
     if occ is not None:
         return _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys, params, loglinear, obs_const,

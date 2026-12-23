@@ -39,6 +39,7 @@ import re
 
 import numpy as np
 
+from . import _ckernel
 from . import reflapack as _rl
 from .expr import Translator, safe_name, temp_name     # noqa: F401  (Translator: type of the model's translators)
 
@@ -644,6 +645,9 @@ def _sq(A, B):
     product on the default path)."""
     if not _rl.exact():
         return np.matmul(A, B)
+    C = _ckernel.sq(A, B)                             # the loop below, compiled
+    if C is not None:
+        return C
     C = np.zeros(np.broadcast_shapes(A.shape[:-2], B.shape[:-2]) + (A.shape[-2], B.shape[-1]))
     for l in range(A.shape[-1]):
         C = C + A[..., :, l, None] * B[..., None, l, :]
@@ -701,6 +705,11 @@ def multivariate_filter(Y, a, P, T, QQ, H, z, D, kalman_tol, riccati_tol, presam
     from .dynare_bugs import dynare_bug
     from .kalman import _forecast_error_inverse
     pp, smpl = Y.shape
+    if _rl.exact() and not rescale:                   # the code below, compiled (_ckernels/kalman.c, pydyn_ad_full)
+        res = _ckernel.ad_filter(Y, a, P, T, QQ, H, z, D, kalman_tol, riccati_tol, presample,
+                                 lambda: dynare_bug("ad-presample-score", ss_presample_bug), False)
+        if res is not None:
+            return False, res[0], res[1]
     k = D["k"]
     DT, DYss, DOm, DH, DP = _kfirst(D)
     z = np.asarray(z, int)

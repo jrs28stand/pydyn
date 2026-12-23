@@ -30,6 +30,11 @@ import numpy as np
 from scipy.special import gammaln
 
 
+def _kron(a, b):
+    """``np.kron`` of two matrices (the same products), without its handling of other dimensions."""
+    return (a[:, None, :, None] * b[None, :, None, :]).reshape(a.shape[0] * b.shape[0], a.shape[1] * b.shape[1])
+
+
 def weight_value(model, params):
     if "dsge_prior_weight" not in model._ip:
         raise ValueError("dsge_var: the model has no dsge_prior_weight parameter (the preprocessor adds it "
@@ -80,10 +85,10 @@ def minus_loglik(T, R, Q, mf, constant, lam, nobs, nlag, moments, qz_criterium, 
     for i in range(nlag):
         GYX[:, i * n:(i + 1) * n] = acov[i + 1]
     GYX[:, -1] = c
-    GXX = np.kron(np.eye(nlag), acov[0])
+    GXX = _kron(np.eye(nlag), acov[0])
     for i in range(1, nlag):
-        GXX = GXX + np.kron(np.diag(np.ones(nlag - i), i), acov[i]) + np.kron(np.diag(np.ones(nlag - i), -i), acov[i].T)
-    GXX = np.block([[GXX, np.kron(np.ones((nlag, 1)), c[:, None])], [np.kron(np.ones((1, nlag)), c[None, :]), np.ones((1, 1))]])
+        GXX = GXX + _kron(np.diag(np.ones(nlag - i), i), acov[i]) + _kron(np.diag(np.ones(nlag - i), -i), acov[i].T)
+    GXX = np.block([[GXX, _kron(np.ones((nlag, 1)), c[:, None])], [_kron(np.ones((1, nlag)), c[None, :]), np.ones((1, 1))]])
     GYY = acov[0]
     iGXX = np.linalg.inv(GXX)
     PHI_star = iGXX @ GYX.T
@@ -161,11 +166,11 @@ def _minus_loglik_octave(T, R, Q, mf, constant, lam, nobs, nlag, moments, qz_cri
     for i in range(nlag):
         GYX[:, i * n:(i + 1) * n] = acov[i + 1]
     GYX[:, -1] = c.ravel()
-    GXX = np.kron(np.eye(nlag), acov[0])
+    GXX = _kron(np.eye(nlag), acov[0])
     for i in range(1, nlag):
-        GXX = GXX + np.kron(np.diag(np.ones(nlag - i), i), acov[i])
-        GXX = GXX + np.kron(np.diag(np.ones(nlag - i), -i), acov[i].T)
-    GXX = np.block([[GXX, np.kron(np.ones((nlag, 1)), c.T)], [np.kron(np.ones((1, nlag)), c), np.ones((1, 1))]])
+        GXX = GXX + _kron(np.diag(np.ones(nlag - i), i), acov[i])
+        GXX = GXX + _kron(np.diag(np.ones(nlag - i), -i), acov[i].T)
+    GXX = np.block([[GXX, _kron(np.ones((nlag, 1)), c.T)], [_kron(np.ones((1, nlag)), c), np.ones((1, 1))]])
     GYY = acov[0]
     iGXX = _ola.inv(GXX)
     PHI_star = mt(iGXX, GYX, tb=True)

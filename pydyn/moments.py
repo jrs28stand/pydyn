@@ -200,21 +200,35 @@ def _intersect_stable(a, b):
 
 
 # ------------------------------------------------------------------------------------ filters
-def hp_filter(y, lamb=1600.0):
-    """``sample_hp_filter.m``: returns ``(trend, cycle)`` for a (T, n) array."""
-    y = np.asarray(y, float)
-    y2 = y.reshape(len(y), -1)
-    T = y2.shape[0]
-    s = float(lamb)
-    D = sparse.diags([np.full(T - 2, s), np.full(T - 1, -4.0 * s), np.full(T, 1.0 + 6.0 * s),
-                      np.full(T - 1, -4.0 * s), np.full(T - 2, s)], [-2, -1, 0, 1, 2], format="lil")
+def hp_matrix(T, s):
+    """The pentadiagonal matrix of ``sample_hp_filter.m`` (CSC): the diagonals with the boundary rows of that file."""
+    def diags(fmt):
+        return sparse.diags([d2, d1, d0, d1, d2], [-2, -1, 0, 1, 2], format=fmt)
+    d2, d1, d0 = np.full(max(T - 2, 0), s), np.full(max(T - 1, 0), -4.0 * s), np.full(T, 1.0 + 6.0 * s)
+    if T >= 4:
+        d0[0] = d0[T - 1] = 1.0 + s
+        d0[1] = d0[T - 2] = 1.0 + 5.0 * s
+        d1[0] = d1[T - 2] = -2.0 * s
+        if s != 0 and np.isfinite(s) and d0.all():               # (a zero entry would not be stored)
+            return diags("csc")
+        return diags("lil").tocsc()
+    D = diags("lil")
     D[0, 0] = 1.0 + s
     D[T - 1, T - 1] = 1.0 + s
     D[0, 1] = D[1, 0] = -2.0 * s
     D[T - 2, T - 1] = D[T - 1, T - 2] = -2.0 * s
     D[1, 1] = 1.0 + 5.0 * s
     D[T - 2, T - 2] = 1.0 + 5.0 * s
-    D = D.tocsc()
+    return D.tocsc()
+
+
+def hp_filter(y, lamb=1600.0):
+    """``sample_hp_filter.m``: returns ``(trend, cycle)`` for a (T, n) array."""
+    y = np.asarray(y, float)
+    y2 = y.reshape(len(y), -1)
+    T = y2.shape[0]
+    s = float(lamb)
+    D = hp_matrix(T, s)
     trend = np.column_stack([spsolve(D, y2[:, j]) for j in range(y2.shape[1])])
     return trend.reshape(y.shape), (y2 - trend).reshape(y.shape)
 

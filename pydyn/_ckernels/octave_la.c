@@ -11,6 +11,7 @@
  * GNU General Public License (file LICENSE) for details.
  */
 #include <math.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -471,7 +472,8 @@ int pydyn_ola_inv_det_rcond(int n, const double *F, int want_inv, int shared_typ
             for (int j = 0; j < n; j++) for (int i = 0; i < n; i++) U[i + (size_t)j * n] = i <= j ? F[i + (size_t)j * n] : 0.0;
             if (potrf2_upper(n, U, n) == 0) {
                 potri_upper(n, U, n);
-                for (int j = 0; j < n; j++) for (int i = 0; i < n; i++) U[i + (size_t)j * n] = i <= j ? U[i + (size_t)j * n] : U[j + (size_t)i * n];
+                /* triu(X) + triu(X, 1)': a sum with zeros, so a -0 becomes +0 as in the Python code */
+                for (int j = 0; j < n; j++) for (int i = 0; i <= j; i++) { double x = U[i + (size_t)j * n] + 0.0; U[i + (size_t)j * n] = x; U[j + (size_t)i * n] = x; }
                 have_inv = 1;
             }
         }
@@ -484,6 +486,33 @@ int pydyn_ola_inv_det_rcond(int n, const double *F, int want_inv, int shared_typ
     }
     *rc_out = rc; *det_out = det;
     return want_inv && rc != 0.0;
+}
+
+/* The same for Python (octave_la.inv_det_rcond): F and iF row-major.  Returns 1 when the result is that of the Python code (iF set when
+ * want_inv), 2 when the matrix is singular for Octave (rc, det as Python gives them, no inverse), 0 when the Python code has to run:
+ * order 0 or above OLA_KMAX, a triangular matrix with rcond 0, an overflow or NaN on the way (Python's max/min treat NaN
+ * differently from fmax). */
+int pydyn_ola_idr(int n, const double *F, int want_inv, int shared_type, double *rc, double *det, double *iF)
+{
+    if (n < 1 || n > OLA_KMAX) return 0;
+    double Fc[OLA_KMAX * OLA_KMAX], X[OLA_KMAX * OLA_KMAX];
+    for (int i = 0; i < n; i++) for (int j = 0; j < n; j++) {
+        double v = F[(size_t)i * n + j];
+        if (!isfinite(v)) return 0;
+        Fc[i + (size_t)j * n] = v;
+    }
+    int r = pydyn_ola_inv_det_rcond(n, Fc, want_inv, shared_type, rc, det, X);
+    if (!isfinite(*rc) || isnan(*det)) return 0;
+    if (*rc == 0.0) return (classify(n, Fc, n) == T_UPPER || !want_inv) ? 0 : 2;
+    if (want_inv) {
+        if (!r) return 0;
+        for (int i = 0; i < n; i++) for (int j = 0; j < n; j++) {
+            double v = X[i + (size_t)j * n];
+            if (!isfinite(v)) return 0;
+            iF[(size_t)i * n + j] = v;
+        }
+    }
+    return 1;
 }
 
 /* ---------------------------------------------------------------------------------------------
@@ -649,4 +678,91 @@ done:
 #undef TT
 #undef BB
 #undef XX
+}
+
+/* ---------------------------------------------------------------------------------------------------------------------
+ * reflapack.mldivide and reflapack.rcond of a square matrix (Octave's mldivide, with a transposed A or not, and rcond) in one call: Octave's matrix type
+ * probe, then the routines of the reference LAPACK (pointers set by pydyn_oct_set_lapack and pydyn_lyap_set_lapack) with the arguments
+ * the Python code passes.  A: n x n, strides in bytes; typ: -1 to probe, else S_* below; X: n x nrhs, column-major, the right-hand side on
+ * entry and the solution on return (NULL: rcond only).  rc[0..1]: the condition estimates Octave warns about; the return value is their
+ * number (0, 1 or 2), or -1 when dgetrf finds a zero pivot (least squares in Octave: X is then unchanged). */
+typedef void (*gecon_r)(const char *, const int *, const double *, const int *, const double *, double *, double *, int *, int *, size_t);
+typedef void (*pocon_r)(const char *, const int *, const double *, const int *, const double *, double *, double *, int *, int *, size_t);
+typedef void (*trcon_r)(const char *, const char *, const char *, const int *, const double *, const int *, double *, double *, int *,
+                        int *, size_t, size_t, size_t);
+static gecon_r r_gecon; static pocon_r r_pocon; static trcon_r r_trcon;
+
+void pydyn_oct_set_lapack(void *gecon, void *pocon, void *trcon)
+{
+    r_gecon = (gecon_r)gecon; r_pocon = (pocon_r)pocon; r_trcon = (trcon_r)trcon;
+}
+
+enum { S_UPPER = 0, S_LOWER = 1, S_HERM = 2, S_FULL = 3 };
+
+static int oct_type(int n, const double *A)
+{
+    int nz = 1, herm = 1, lz = 1, uz = 1;
+    for (int j = 0; j < n; j++) { double d = A[j + (size_t)j * n]; nz = nz && d != 0; herm = herm && d > 0; }
+    if (!nz && !herm) return S_FULL;
+    for (int j = 0; j < n && (herm || (nz && (lz || uz))); j++)
+        for (int i = 0; i < j; i++) {
+            double aij = A[i + (size_t)j * n], aji = A[j + (size_t)i * n];
+            uz = uz && aij == 0; lz = lz && aji == 0;
+            herm = herm && aij == aji && aij * aij < A[i + (size_t)i * n] * A[j + (size_t)j * n];
+        }
+    if (nz && lz) return S_UPPER;
+    if (nz && uz) return S_LOWER;
+    return herm ? S_HERM : S_FULL;
+}
+
+static double oct_norm1(int n, const double *A)             /* the first non-finite column sum, else the largest */
+{
+    double r = 0.0;
+    for (int j = 0; j < n; j++) {
+        double s = 0.0;
+        for (int i = 0; i < n; i++) s += fabs(A[i + (size_t)j * n]);
+        if (!isfinite(s)) return s;
+        if (s > r) r = s;
+    }
+    return r;
+}
+
+int pydyn_oct_solve(int n, int nrhs, const char *A, int64_t a0, int64_t a1, int trans, int typ, double *X, double *rc)
+{
+    double st[8 * 24 * 2 + 4 * 24], *F = n <= 13 ? st : (double *)malloc(sizeof(double) * (size_t)n * (2 * (size_t)n + 4));
+    int ist[48], *iw = n <= 24 ? ist : (int *)malloc(sizeof(int) * 2 * (size_t)n);
+    double *W = F + (size_t)n * n, *work = W + (size_t)n * n, r = 0.0;
+    int info = 0, i2 = 0, ret = 0;
+    const char *tr = trans ? "T" : "N";
+    for (int j = 0; j < n; j++) for (int i = 0; i < n; i++) F[i + (size_t)j * n] = *(const double *)(A + i * a0 + j * a1);
+    if (typ < 0) typ = oct_type(n, F);
+    if (typ == S_UPPER || typ == S_LOWER) {
+        const char *ul = typ == S_UPPER ? "U" : "L";
+        if (X) r_trtrs(ul, tr, "N", &n, &nrhs, F, &n, X, &n, &info, 1, 1, 1);
+        r_trcon("1", ul, "N", &n, F, &n, &r, work, iw, &i2, 1, 1, 1);
+        rc[0] = r;
+        if (!X || r + 1.0 == 1.0 || isnan(r)) ret = 1;
+        goto done;
+    }
+    double anorm = oct_norm1(n, F);
+    if (typ == S_HERM) {
+        memcpy(W, F, sizeof(double) * (size_t)n * n);
+        r_potrf("L", &n, W, &n, &info, 1);
+        if (info == 0) {
+            r_pocon("L", &n, W, &n, &anorm, &r, work, iw, &i2, 1);
+            if (!X) { rc[0] = r; ret = 1; goto done; }
+            if (r + 1.0 == 1.0 || isnan(r)) rc[ret++] = r;
+            else { r_potrs("L", &n, &nrhs, W, &n, X, &n, &i2, 1); goto done; }
+        }
+    }
+    r_getrf(&n, &n, F, &n, iw + n, &info);
+    if (info != 0) { ret = -1; goto done; }
+    r_gecon("1", &n, F, &n, &anorm, &r, work, iw, &i2, 1);
+    if (!X) { rc[0] = r; ret = 1; goto done; }
+    if (r + 1.0 == 1.0 || isnan(r)) rc[ret++] = r;
+    r_getrs(tr, &n, &nrhs, F, &n, iw + n, X, &n, &i2, 1);
+done:
+    if (F != st) free(F);
+    if (iw != ist) free(iw);
+    return ret;
 }
