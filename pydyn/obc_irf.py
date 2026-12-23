@@ -136,6 +136,9 @@ class Engine:
                 flags[:, j] |= w[b * self.T] > tol
         return w, flags
 
+    #: None, or (while obc_pf's search runs) the columns the active-set solver left open: the integer programme is then skipped
+    unsettled = None
+
     def _solve_lcp(self, Q):
         h, nb = self.h, self.h.news
         w = np.zeros((self.nws, Q.shape[1]))
@@ -143,6 +146,9 @@ class Engine:
         if need.size:
             Y, ok = solve_active_set_batch(nb.Mo, Q[:, need], self.nws, scale=nb._mscale, cache=h._fac_cache)
             w[:, need[ok]] = Y[:, ok]
+            if self.unsettled is not None:                        # the particle filter's search: mark, don't search further
+                self.unsettled = need[~ok]
+                return w
             for c in need[~ok]:
                 w[:, c] = h._solve(Q[:, c])                       # the integer programme, or the error
         return w

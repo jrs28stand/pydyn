@@ -158,14 +158,18 @@ class _Local:
         while todo:
             j = todo.pop()
             try:
+                self.eng.unsettled = np.zeros(0, int)
                 w[:, j], f = self.eng.solve(y1[:, j], (v - y1)[:, j] if h.order == 2 else z0[:, j], z0[:, j],
                                             self.o_pre[:, ix[j]], self.prev[:, ix[j]], U[:, j])
                 fl[j] = f[:, 0]
+                ok[j[self.eng.unsettled]] = False      # as in _solve_regime: no integer programme for the proposal
             except (OBCError, np.linalg.LinAlgError):
                 if j.size == 1:
                     ok[j] = False
                 else:
                     todo += [j[j.size // 2:], j[:j.size // 2]]
+            finally:
+                self.eng.unsettled = None
         return w, fl, ok
 
     def _solve_regime(self, ix, v, y1, U):
