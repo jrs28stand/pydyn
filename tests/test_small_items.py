@@ -22,12 +22,23 @@ def test_save_params_and_steady_state_file_identical(tmp_path):
 
 
 @needs_pp
-def test_save_params_and_steady_state_does_not_overwrite_foreign_file(tmp_path):
+def test_save_params_and_steady_state_replaces_the_named_file_as_dynare(tmp_path):
     shutil.copy(REF / "pss1.mod", tmp_path)
-    (tmp_path / "pss1_out.txt").write_text("mine\n")
-    with pytest.raises(ResultsError):
+    (tmp_path / "pss1_out.txt").write_text("shipped with the package\n")
+    with pytest.warns(UserWarning, match="replaces"):
         pydyn.dynare(tmp_path / "pss1.mod")
-    assert (tmp_path / "pss1_out.txt").read_text() == "mine\n"
+    assert (tmp_path / "pss1_out.txt").read_bytes() == (REF / "pss1_out.txt").read_bytes()
+
+
+@needs_pp
+def test_save_params_and_steady_state_does_not_write_through_a_link(tmp_path):
+    (tmp_path / "d").mkdir()
+    shutil.copy(REF / "pss1.mod", tmp_path / "d")
+    (tmp_path / "mine.txt").write_text("mine\n")
+    (tmp_path / "d" / "pss1_out.txt").symlink_to(tmp_path / "mine.txt")
+    with pytest.raises(ResultsError):
+        pydyn.dynare(tmp_path / "d" / "pss1.mod")
+    assert (tmp_path / "mine.txt").read_text() == "mine\n"
 
 
 CHECKS = {
