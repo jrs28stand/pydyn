@@ -16,6 +16,7 @@ from __future__ import annotations
 import math
 import os
 import re
+import weakref
 
 import numpy as np
 from .dynare_bugs import dynare_bug
@@ -1142,7 +1143,48 @@ def _sub_ix(J, j1, j2, i1, i2):
     """``_sub`` with the index arrays of the dense case built once by the caller (``i1`` the rows as a column of intp, ``i2`` the columns)."""
     if type(J) is np.ndarray:
         return J[i1, i2]
-    return _sub(J, j1, j2)
+    return _sub_sparse(J, i1[:, 0], i2)
+
+
+_CSR = (None, None)         # the last sparse Jacobian (a weak reference) and its rows: the blocks of one Jacobian are taken one by one
+
+
+def _sub_sparse(J, i1, i2):
+    """``_sub`` of a sparse Jacobian: the same csc matrix, from the rows of ``J`` converted once per Jacobian."""
+    global _CSR
+    ref, R = _CSR
+    if ref is None or ref() is not J:
+        R = sparse.csr_matrix(J)
+        R.sum_duplicates()                                  # sorts the columns of each row too
+        _CSR = (weakref.ref(J), R)
+    m, k = len(i1), len(i2)
+    if k > 64 or m > 64:
+        return _sub(R, i1, i2)
+    cols = {c: n for n, c in enumerate(i2.tolist())}
+    if len(cols) != k:
+        return _sub(R, i1, i2)
+    ptr, ind, dat = R.indptr, R.indices, R.data
+    ent = []
+    for a, r in enumerate(i1.tolist()):
+        for q in range(ptr[r], ptr[r + 1]):
+            b = cols.get(int(ind[q]))
+            if b is not None:
+                ent.append((b, a, dat[q]))
+    ent.sort(key=lambda e: e[:2])
+    indptr = np.zeros(k + 1, np.int32)
+    for b, _, _ in ent:
+        indptr[b + 1] += 1
+    return sparse.csc_matrix((np.array([e[2] for e in ent], float), np.array([e[1] for e in ent], np.int32), np.cumsum(indptr, dtype=np.int32)),
+                             shape=(m, k))
+
+
+def _scalar_la(la):
+    """The kernels of :func:`_la` for a sparse block of one equation: its matrix is then a float array of shape (1, 1).  The division and
+    the products are those of the sparse routines."""
+    def solve(A, b):
+        x = b / A[0, 0]
+        return x if np.isfinite(x).all() else la[0](sparse.csc_matrix(A), b)
+    return (solve, la[1], lambda A, B, ta=False: 0.0 + A[0, 0] * B, lambda A: A[0] * A[0])
 
 
 def _trust_region(fun, x, j1, j2, tolf, tolx, maxiter, factor=1.0):
@@ -1165,6 +1207,15 @@ def _trust_region(fun, x, j1, j2, tolf, tolx, maxiter, factor=1.0):
         return x, True, 0
     if fnorm < tolf:
         return x, False, -1
+    one = sparse.issparse(fjac) and fjac.shape == (1, 1)
+    if one:
+        fjac = fjac.toarray()
+        one = fjac[0, 0] != 0.0
+        if one:
+            la = _scalar_la(la)
+            _solve, _norm, _mul, _colsq = la
+        else:
+            fjac = _sub_ix(fj, j1, j2, i1, i2)
     fjacnorm_ = None
     xnorm = 0.0
     while it <= maxiter and not info:
@@ -1245,6 +1296,14 @@ def _trust_region(fun, x, j1, j2, tolf, tolx, maxiter, factor=1.0):
         if not _finite(fjac):
             x, fjac = x0, fjac0
             delta *= radiusfactor
+        elif one:
+            J1 = fjac.toarray()
+            if J1[0, 0] != 0.0:
+                fjac = J1
+            else:                                # a zero: back to the sparse routines
+                one = False
+                la = _la()
+                _solve, _norm, _mul, _colsq = la
     return x, errorflag, info
 
 
@@ -1992,6 +2051,26 @@ def _not_found(model, ys, x, params, message):
     return err
 
 
+class _Remember:
+    """``fun`` with its last two values: Dynare evaluates the residuals again at the point where the block before ended."""
+
+    def __init__(self, fun):
+        self.fun, self.kept = fun, []
+
+    def __call__(self, x):
+        for k, (y, out) in enumerate(self.kept):
+            if y.shape == x.shape and np.array_equal(y, x) and np.array_equal(np.signbit(y), np.signbit(x)):
+                if k:
+                    self.kept.reverse()
+                return out
+        out = self.fun(x)
+        self.kept = [(np.array(x, float), out)] + self.kept[:1]
+        return out
+
+    def __getattr__(self, name):
+        return getattr(self.fun, name)
+
+
 def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=True, stream=None, replicate_dynare_bugs=False,
                  run=None, fsolve_options=None, jacobian_flag=True):
     """matlab/optimization/dynare_solve.m for ``solve_algo`` 1 and 12 (solve1.m: Newton with a line search), 4 (Dulmage-Mendelsohn blocks, then the
@@ -2012,6 +2091,8 @@ def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=
     one that solve1, trust_region and newton_solve compute themselves."""
     x = np.array(x, float)
     n = len(x)
+    if solve_algo in (2, 4, 9):
+        fun = _Remember(fun)
     with np.errstate(all="ignore"):
         fvec, fjac = fun(x)
     restarted = False
