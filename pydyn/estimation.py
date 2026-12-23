@@ -2717,7 +2717,11 @@ class Estimation:
         Ttild = _rl.mldivide(U, _rl.mldivide(L, T[z, :]))
         S = np.zeros((T.shape[0], 1))
         llik = np.zeros(Y.shape[1])
-        for t in range(Y.shape[1]):
+        from . import _ckernel
+        fast = _ckernel.lib() is not None and rr == n and Y.shape[1] > 0
+        if fast:                                     # the loop below, compiled
+            llik = _ckernel.conditional_lik(Ytild, Ttild, T, R, np.ascontiguousarray(iQc.T), const, pre, octave=True)
+        for t in (() if fast else range(Y.shape[1])):
             eps = Ytild[:, t:t + 1] - mt(Ttild, S)
             S = mt(T, S) + mt(R, eps)
             if t >= pre:

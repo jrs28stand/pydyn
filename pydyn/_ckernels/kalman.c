@@ -1472,3 +1472,34 @@ done:
     free(buf); free(use);
     return status;
 }
+
+/* optimal_policy.py _sylvester_doubling in Octave mode (SylvesterDoubling of discretionary_policy_engine.m): v = d + g*v*h by doubling.  d, v:
+ * n x m, g: n x n, h: m x m (g and h are overwritten), C order; v is the result. */
+static double col_norm1(bint n, bint m, const double *A)     /* reflapack.norm1: the first non-finite column sum, else the largest */
+{
+    double r = 0.0;
+    for (bint j = 0; j < m; j++) {
+        double s = 0.0;
+        for (bint i = 0; i < n; i++) s += fabs(A[i * m + j]);
+        if (!isfinite(s)) return s;
+        if (s > r) r = s;
+    }
+    return r;
+}
+
+void pydyn_sylvester_doubling(int n_, int m_, const double *d, double *g, double *h, double tol, int maxit, double *v)
+{
+    bint n = n_, m = m_, big = n > m ? n : m;
+    double *t = (double *)malloc(sizeof(double) * (size_t)(2 * big * big + 1)), *add = t + big * big;
+    if (!t) abort();
+    memcpy(v, d, sizeof(double) * n * m);
+    for (int it = 0; it < maxit; it++) {
+        RM(n, n, m, g, v, t);
+        RM(n, m, m, t, h, add);
+        for (bint i = 0; i < n * m; i++) v[i] = v[i] + add[i];
+        if (col_norm1(n, m, add) <= tol * col_norm1(n, m, v)) break;
+        RM(n, n, n, g, g, t); memcpy(g, t, sizeof(double) * n * n);
+        RM(m, m, m, h, h, t); memcpy(h, t, sizeof(double) * m * m);
+    }
+    free(t);
+}

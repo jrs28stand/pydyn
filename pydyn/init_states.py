@@ -329,7 +329,10 @@ class InitStates:
             return self._smoothed_initial_state_univariate(T, R, Q, H, Z, Y, dix, a_pred, a0, P0)
         P = P0.copy()
         vs, iFs, Ls = [], [], []
-        for t in range(smpl):
+        got = self._forward_backward_compiled(T, Z, QQ, H, Y, dix, ktol, a_pred, P0, mt(Q, R.T))
+        if got == 422:
+            return self._smoothed_initial_state_univariate(T, R, Q, H, Z, Y, dix, a_pred, a0, P0)
+        for t in (range(smpl) if got is None else ()):
             P = np.tril(P) + np.tril(P, -1).T                     # make sure P is symmetric
             di = np.asarray(dix[t], int)
             if di.size == 0:
@@ -358,7 +361,9 @@ class InitStates:
             Ls.append(L)
         r = np.zeros(mm)
         N = np.zeros((mm, mm))
-        for t in range(smpl - 1, -1, -1):
+        if got is not None:
+            r, N = got
+        for t in (range(smpl - 1, -1, -1) if got is None else ()):
             di = np.asarray(dix[t], int)
             if di.size == 0:
                 r = mt(Ls[t], r, ta=True).ravel()                 # L = T
@@ -377,6 +382,26 @@ class InitStates:
         V0 = ptmp - mt(mt(ptmp, ntmp), ptmp)
         mf0 = self.mf0
         return alphahat0[mf0].copy(), V0[:mm, :mm][np.ix_(mf0, mf0)]
+
+    @staticmethod
+    def _forward_backward_compiled(T, Z, QQ, H, Y, dix, ktol, a_pred, P0, QRt):
+        """The two recursions of :meth:`_smoothed_initial_state_octave` in the compiled smoother (``_ckernels/kalman.c``: the same
+        operations): ``(r_1, N_1)``, 422 when a forecast-error covariance is singular, None when the Python code has to run."""
+        from . import _ckernel
+        mm, (pp, smpl) = T.shape[0], Y.shape
+        if _ckernel.lib() is None or smpl == 0:
+            return None
+        a, P, L = np.zeros((smpl + 1, mm)), np.zeros((smpl + 1, mm, mm)), np.zeros((smpl, mm, mm))
+        a[0], P[0] = a_pred, P0
+        v, iF = np.zeros((smpl, pp)), np.zeros((smpl, pp, pp))
+        st, _ = _ckernel.smoother_forward(T, Z, QQ, H, Y, dix, ktol, 0, 1, a, P, np.zeros((smpl, mm)), v, iF, L,
+                                          np.zeros((1, mm, smpl + 1)), None, octave=True)
+        if st:
+            return 422 if st == 422 else None
+        r, N = np.zeros((smpl + 1, mm)), np.zeros((smpl + 1, mm, mm))
+        _ckernel.smoother_backward(Z, dix, iF, v, L, a, P, QRt, 0, r, N, np.zeros((smpl, mm)), np.zeros((smpl, QRt.shape[0])),
+                                   np.zeros((smpl, mm, mm)), octave=True)
+        return r[0], N[0]
 
     def _smoothed_initial_state_univariate(self, T, R, Q, H, Z, Y, dix, a_pred, a0, P0):
         """The univariate smoother (``missing_DiffuseKalmanSmootherH3_Z.m``) on the restricted state space, for the period-0 state and

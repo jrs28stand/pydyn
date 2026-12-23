@@ -182,8 +182,11 @@ def test_posterior_moments_batch_matches_per_series():
                 np.testing.assert_array_equal(B["deciles"][t], o["deciles"])
 
 
-def test_conditional_likelihood_matches_python():
-    from pydyn import estimation
+@pytest.mark.parametrize("octave", [False, True])
+def test_conditional_likelihood_matches_python(octave):
+    from pydyn import estimation, reflapack as rl
+    if octave and not rl.available():
+        pytest.skip("no reference BLAS/LAPACK")
     rng = np.random.default_rng(8)
     E = estimation.Estimation.__new__(estimation.Estimation)
     E._groups = {"cn": [], "cx": []}
@@ -199,7 +202,8 @@ def test_conditional_likelihood_matches_python():
         T = _stable(rng, n); R = rng.normal(size=(n, pp)); z = np.sort(rng.choice(n, pp, replace=False))
         A = rng.normal(size=(pp, pp)); Q = A @ A.T + 0.1 * np.eye(pp)
         args = (T, R, Q, np.zeros((pp, pp)), z, rng.normal(size=(pp, smpl)), int(rng.integers(0, 4)))
-        r1, r0 = run(*args), _python(run, *args)
+        with rl.octave_exact(octave):
+            r1, r0 = run(*args), _python(run, *args)
         if isinstance(r0, str):
             assert r1 == r0
         else:
@@ -691,3 +695,41 @@ def test_mldivide_and_rcond_kernel_match_python():
                 warned += len(w1)
             assert _same_bits(rl.rcond(A, typ), _python(rl.rcond, A, typ)), (i, kind)
     assert warned > 100
+
+
+@needs_reference
+def test_sylvester_doubling_octave_mode_matches_python():
+    from pydyn import optimal_policy as op, reflapack as rl
+    rng = np.random.default_rng(30)
+    with rl.octave_exact(), np.errstate(all="ignore"):
+        for i in range(200):
+            n, m = (int(x) for x in rng.integers(1, 9, 2))
+            g, h = rng.normal(size=(n, n)), rng.normal(size=(m, m))
+            r = [0.9, 0.99, 1.3][i % 3]                                 # the last one diverges to Inf and NaN
+            g, h = g * r / max(abs(np.linalg.eigvals(g))), h * r / max(abs(np.linalg.eigvals(h)))
+            d = rng.normal(size=(n, m))
+            g0, h0 = g.copy(), h.T.copy().T
+            a, b = op._sylvester_doubling(d, g0, h0, 1e-8, 60), _python(op._sylvester_doubling, d, g, h, 1e-8, 60)
+            assert _same_bits(a, b) and np.array_equal(g, g0) and np.array_equal(h, h0), i
+
+
+@needs_reference
+def test_initial_state_smoother_octave_mode_matches_python():
+    """init_states: r_1 and N_1 of the smoother's recursions by the kernel, against the smoother's Python code (alphahat0 and V0
+    determine them only through products: compared through those)."""
+    from pydyn import init_states, reflapack as rl
+    rng = np.random.default_rng(31)
+    mt = rl.mtimes
+    with rl.octave_exact():
+        for trial in range(60):
+            mm = int(rng.integers(1, 9)); pp = int(rng.integers(1, min(mm, 4) + 1)); smpl = int(rng.integers(1, 40)); ne = pp + 1
+            T = _stable(rng, mm); Z = np.zeros((pp, mm)); Z[np.arange(pp), rng.choice(mm, pp, replace=False)] = 1
+            R = rng.normal(size=(mm, ne)); Q = np.diag(rng.uniform(0.5, 2, ne)); H = np.diag(rng.uniform(0, 0.1, pp))
+            Y = rng.normal(size=(pp, smpl)); Y[rng.random(Y.shape) < 0.2] = np.nan
+            di = [np.where(~np.isnan(Y[:, t]))[0] for t in range(smpl)]
+            P = linalg.solve_discrete_lyapunov(T, R @ Q @ R.T); a = rng.normal(size=mm)
+            QQ = mt(mt(R, Q), np.ascontiguousarray(R.T))
+            r, N = init_states.InitStates._forward_backward_compiled(T, Z, QQ, H, Y, di, 1e-10, a, P, mt(Q, R.T))
+            o = smoother._smoother_stationary_exact(T, Z, R, Q, H, P, Y, di, 1, 1e-10, True, False, a, None, _python=True)
+            assert _same_bits(0.0 + mt(P, mt(T, r, ta=True).ravel()).ravel(), o["alphahat0"])
+            assert _same_bits(P - mt(mt(P, mt(mt(T, N, ta=True), T)), P), o["V0"])

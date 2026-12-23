@@ -138,6 +138,8 @@ def lib():
     L.pydyn_sq.argtypes = [_q] * 4 + ([_vp] + [_q] * 3) * 2 + [_vp]
     L.pydyn_simult1_ref.restype = None
     L.pydyn_simult1_ref.argtypes = [_i] * 3 + [_vp] * 7
+    L.pydyn_sylvester_doubling.restype = None
+    L.pydyn_sylvester_doubling.argtypes = [_i, _i, _vp, _vp, _vp, _d, _i, _vp]
     L.pydyn_univariate_filter.restype = _i
     L.pydyn_univariate_filter.argtypes = ([_i] * 5 + [_vp] * 4 + [_q, _q] + [_vp] * 5 + [_i, _d, _d, _d, _vp])
     L.pydyn_ad_full.restype = _i
@@ -350,14 +352,21 @@ def bk_filter(w, y2, K):
     return out
 
 
-def conditional_lik(Ytild, Ttild, T, R, Lq, cst, pre):
-    """The loop of ``Estimation._conditional_minus_loglik`` (``Lq``: the lower Cholesky factor whose transpose is iQc)."""
+def conditional_lik(Ytild, Ttild, T, R, Lq, cst, pre, octave=False):
+    """The loop of ``Estimation._conditional_minus_loglik`` (``Lq``: the lower Cholesky factor whose transpose is iQc); ``octave``: of
+    ``_conditional_minus_loglik_octave``."""
     pp, smpl = Ytild.shape
     n = T.shape[0]
     c = lambda x: np.ascontiguousarray(x, dtype=float)
     arrs = [c(Ytild), c(Ttild), c(T), c(R), c(Lq)]
     llik = np.zeros(smpl)
-    lib().pydyn_conditional_lik(pp, n, smpl, int(pre), *[_p(x) for x in arrs], float(cst), _p(llik))
+    _sizes("conditional_lik", Ttild=(arrs[1], (pp, n)), T=(arrs[2], (n, n)), R=(arrs[3], (n, pp)), Lq=(arrs[4], (pp, pp)))
+    L = lib()
+    L.pydyn_set_ref_matmul(int(octave))
+    try:
+        L.pydyn_conditional_lik(pp, n, smpl, int(pre), *[_p(x) for x in arrs], float(cst), _p(llik))
+    finally:
+        L.pydyn_set_ref_matmul(0)
     return llik
 
 
@@ -726,3 +735,19 @@ def univariate_filter(Y, a, P, T, QQ, Hdiag, Z, kalman_tol, riccati_tol, data_in
                                    *[_ptr(x) for x in arrs[1]], int(no_more_missing), float(kalman_tol), float(riccati_tol),
                                    float(log2pi), _p(lik))
     return bool(st), lik
+
+
+def sylvester_doubling(d, g, h, tol, maxit):
+    """``optimal_policy._sylvester_doubling`` in Octave mode, or None without the kernels."""
+    L = lib()
+    if L is None:
+        return None
+    d = np.ascontiguousarray(d, float)
+    g, h = np.array(g, float, order="C"), np.array(h, float, order="C")          # copies: overwritten
+    n, m = d.shape
+    _sizes("sylvester_doubling", g=(g, (n, n)), h=(h, (m, m)))
+    if not d.size:
+        return None
+    v = np.empty((n, m))
+    L.pydyn_sylvester_doubling(n, m, _addr(d), _addr(g), _addr(h), float(tol), int(maxit), _addr(v))
+    return v

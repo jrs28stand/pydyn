@@ -964,6 +964,10 @@ class DiscretionaryPolicyError(OptimalPolicyError):
 def _sylvester_doubling(d, g, h, tol, maxit):
     from . import reflapack as _rl
     if _rl.exact():                       # SylvesterDoubling of discretionary_policy_engine.m with Octave's operations
+        from . import _ckernel
+        v = _ckernel.sylvester_doubling(d, g, h, tol, maxit)                     # the loop below, compiled
+        if v is not None:
+            return v
         mt = _rl.mtimes
         v = d.copy()
         for _ in range(maxit):
