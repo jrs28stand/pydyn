@@ -361,6 +361,9 @@ _LIST = [
     _b("raftery-lewis-last-file",
        "mcmc_diagnostics.m computes the Raftery-Lewis diagnostic from the draws of the last file of each chain only, so with a chain "
        "in several files (options_.MaxNumberOfBytes) most of the draws are left out"),
+    _b("cvd-unsorted-periods",
+       "conditional_variance_decomposition.m waits for the requested periods in the order given: a period that is not larger than "
+       "the one before it, and every period after it, is left unfilled (NaN; 0 with a measurement error)"),
 ]
 BUGS = {b.id: b for b in _LIST}
 

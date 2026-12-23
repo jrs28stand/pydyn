@@ -510,6 +510,13 @@ that only the earlier block lists keeps its trend. In pydyn the last block count
 `mcmc_diagnostics.m` passes to `raftery_lewis` the draws it loaded last: with a chain in several files (`options_.MaxNumberOfBytes`), those of the last file only. pydyn
 uses the whole chain; `replicate_dynare_bugs=True` reproduces Dynare.
 
+<a id="dynare-bug-cvd-unsorted-periods"></a>
+#### Conditional variance decomposition with unsorted periods (`cvd-unsorted-periods`)
+
+`conditional_variance_decomposition.m` waits for the periods in the order given, so from the first one that is not larger than the one before it nothing is filled:
+`[8,1,4]` gives period 8 and NaN for 1 and 4, `[4,4,8]` gives 4 once. With a measurement error the unfilled entries are 0 for the shocks and 1 for the error. The
+posterior and prior moments use the same function. pydyn computes every period, in the order asked; `replicate_dynare_bugs=True` reproduces Dynare.
+
 <a id="dynare-bug-check-after-order3"></a>
 #### `check` after an order-3 `stoch_simul` (`check-after-order3`) - noted, not corrected
 
