@@ -200,7 +200,7 @@ def get_error_message(info, options=None, param_names=None) -> str:
                 + _f54(_opt(options, "qz_zero_threshold", 1e-6))
                 + "!\n If you believe that the model has a unique solution you can try to reduce the value of qz_zero_threshold.")
     if c == 8:
-        if len(v) >= 2 and v[1] != 0:
+        if len(v) >= 2 and v[1] != 0 and v[1] == v[1]:
             names = list(param_names or [])
             idx = [int(x) - 1 for x in v[1:]]
             try:
@@ -247,6 +247,18 @@ def print_info(info, noprint, options=None, param_names=None, error=DynareInfoEr
     except AttributeError:
         pass
     raise exc
+
+
+def info_vector(exc):
+    """The ``info`` that resol / evaluate_steady_state return for a solver exception, with as many elements as Dynare's (codes whose
+    info(2) is never assigned are scalars); None for an exception without a code (an ``error()``)."""
+    info = info_from_exception(exc)
+    if info is None:
+        return None
+    unset = len(info) == 2 and info[1] != info[1] and info[0] in (7, 8, 9, 10, 11, 12, 25, 82, 83)
+    if unset or getattr(exc, "scalar_info", False):
+        return info[:1]
+    return info
 
 
 def info_from_exception(exc):

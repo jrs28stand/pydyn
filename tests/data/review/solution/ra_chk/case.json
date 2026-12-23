@@ -1,0 +1,6 @@
+{
+ "why": "S-B15: check = 1 of the steady-state file at the initial instrument value. Ignored: the sign of the infinite eigenvalues (beta = +-0) turns on the last bit of the steady state",
+ "ignore": [
+  "oo_.dr.eigval"
+ ]
+}

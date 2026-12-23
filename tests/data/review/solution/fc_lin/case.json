@@ -1,0 +1,4 @@
+{
+ "why": "P27: forecast after order 2 of a linear model: Dynare stops, pydyn goes on (noted bug)",
+ "runs": true
+}

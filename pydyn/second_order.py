@@ -306,13 +306,13 @@ def _check_solvable(model, order):
     if not (lli[:, 0] > 0).any():
         raise SolverOptionError("2nd and 3rd order approximation not implemented for purely forward models "
                                 "(to circumvent this restriction, add a backward-looking dummy equation of the form: junk=0.9*junk(-1); "
-                                "pydyn.dynare(order2_solver='korder') or k_order_solver solve such models with the C++ k-order library)")
+                                "the C++ k-order solver has the same restriction)")
     if not (lli[:, 2] > 0).any():
         if model.n_exo_det:
             raise SolverOptionError("var_exo_det not implemented for purely backwards models")
         raise SolverOptionError("2nd and 3rd order approximation not implemented for purely backward models "
                                 "(to circumvent this restriction, add a forward-looking dummy equation of the form: junk=0.9*junk(+1); "
-                                "pydyn.dynare(order2_solver='korder') or k_order_solver solve such models with the C++ k-order library)")
+                                "the C++ k-order solver has the same restriction)")
 
 
 def second_order(model, ys=None, params=None, qz_criterium=None, reduction=None, sol=None, Sigma_e=None, threads=1,

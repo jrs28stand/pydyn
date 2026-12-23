@@ -1083,6 +1083,9 @@ def index(v, args):
         if sub.ndim > 2:
             raise Unsupported("cell arrays with more than two dimensions")
         return Cell([items[int(i)] for i in sub.ravel(order="F")], sub.shape)
+    if isinstance(v, np.ndarray) and v.dtype.kind == "c":
+        r = ret(_index_arr(v, args))
+        return ret(np.atleast_2d(r).real) if not np.any(np.imag(r)) else np.atleast_2d(r)      # MATLAB narrows
     if isinstance(v, str):
         a = np.array([[ord(c) for c in v]], float) if v else np.zeros((0, 0))
         sub = _index_arr(a, args, keep=True)
@@ -3126,7 +3129,12 @@ def _rng_fn(I, a, nout):
     return cur if nout > 0 else []
 
 
-@bi("i", "j", "complex", "imag", "angle")
+@bi("imag")
+def _imag(I, a, nout):
+    return ret(np.zeros(arrn(a[0]).shape))
+
+
+@bi("i", "j", "complex", "angle")
 def _complex(I, a, nout):
     raise Unsupported("complex numbers")
 
@@ -3671,6 +3679,22 @@ BUILTINS["ismatrix"] = lambda I, a, nout: np.bool_(len(shape_of(a[0])) == 2)
 BUILTINS["issquare"] = lambda I, a, nout: np.bool_(len(shape_of(a[0])) == 2 and shape_of(a[0])[0] == shape_of(a[0])[1])
 BUILTINS["isnumeric"] = BUILTINS["isfloat"] = lambda I, a, nout: np.bool_(_class(a[0]) == "double")
 BUILTINS["isreal"] = lambda I, a, nout: np.bool_(_class(a[0]) in ("double", "logical", "char"))
+
+
+def _on_complex(name, fn):
+    """A builtin that also takes the complex arrays Dynare's functions return (the eigenvalues of ``check``)."""
+    plain = BUILTINS.get(name)
+
+    def f(I, a, nout):
+        if len(a) == 1 and isinstance(a[0], (np.ndarray, np.complexfloating)) and a[0].dtype.kind == "c":
+            return ret(fn(np.atleast_2d(a[0])))
+        return plain(I, a, nout)
+    BUILTINS[name] = f
+
+
+for _n, _f in {"abs": np.abs, "real": np.real, "imag": np.imag, "isreal": lambda x: np.array([[False]]), "isnan": np.isnan,
+               "isinf": np.isinf, "isfinite": np.isfinite}.items():
+    _on_complex(_n, _f)
 BUILTINS["ischar"] = lambda I, a, nout: np.bool_(isinstance(a[0], str))
 BUILTINS["isstring"] = lambda I, a, nout: np.bool_(False)
 BUILTINS["iscell"] = lambda I, a, nout: np.bool_(isinstance(a[0], Cell))
@@ -8131,6 +8155,17 @@ class steady_context:
 _FALLBACK = (NameError, KeyError, IndexError, TypeError, AttributeError, ValueError)
 
 
+def _file_failure(err, ys, params=None):
+    """info = [19, NaN] of evaluate_steady_state_file.m when the file returns check ~= 0: the point it returned goes with the code."""
+    try:
+        err.ys = np.array(farr(ys), float).ravel(order="F")
+    except (TypeError, ValueError, Unsupported):
+        return err
+    if params is not None:
+        err.params = np.array(params, float)
+    return err
+
+
 _SS_ROUTE = "pass an equivalent Python function as steady_state_fn=... to pydyn.dynare() or pydyn.Model()"
 
 
@@ -8206,7 +8241,7 @@ class SteadyStateFile:
         args = [ret(ys0), ret(np.asarray(exo, float).reshape(-1, 1)), M_, opts]
         ys, new, check = I.call_user(main, self._unit.funcs, args, 3)
         if truth(check):
-            raise SteadyStateError(f"{self.path.name} signalled failure (check = {float(scalar(check)):g})")
+            raise _file_failure(SteadyStateError(f"{self.path.name} signalled failure (check = {float(scalar(check)):g})", 19), ys, params)
         new = farr(new).ravel(order="F")
         if new.size != len(model.param_names):
             raise SteadyStateError(f"{self.path.name} returned {new.size} parameters, the model has {len(model.param_names)}")
@@ -8308,7 +8343,7 @@ class _RT:
     def finish(ys, params, check, name="steady-state file"):
         from .steady import SteadyStateError
         if truth(check):
-            raise SteadyStateError(f"{name} signalled failure (check = {float(check):g})")
+            raise _file_failure(SteadyStateError(f"{name} signalled failure (check = {float(check):g})", 19), ys)
         return np.asarray(ys, float), np.asarray(params, float)
 
 

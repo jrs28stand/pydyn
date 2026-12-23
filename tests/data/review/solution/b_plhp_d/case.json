@@ -1,0 +1,1 @@
+{"why": "S-D8 corrected: the welfare without a filter. Ignored: the sign of infinite eigenvalues", "mode": "default", "expect": {"oo_.planner_objective_value.unconditional": [2.463185838270184]}, "ignore": ["oo_.dr.eigval"]}

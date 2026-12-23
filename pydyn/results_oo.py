@@ -20,7 +20,8 @@ from . import dseries as _ds
 from . import matlab as _ml
 from .matlab import Cell, MatlabError, Struct, Unsupported, farr, _F
 from .model import ModelError
-from .perturbation import BlanchardKahnError, SolverOptionError, dr_ordering
+from .perturbation import BlanchardKahnError, LoglinearError, SolverOptionError, dr_ordering
+from .steady import SteadyStateError
 
 
 def cp_used(cp):
@@ -101,53 +102,59 @@ class CommandsMixin:
         """``steady``: oo_.steady_state (and M_.params, where a steady-state file or block sets parameters)."""
         R = _R()
         m = self.model
-        plan = self._homotopy_plan(st) if st.get("options", {}).get("homotopy_mode") else None
         if st.get("options"):
-            m._exec_statement(st)                # homotopy (parameters / exogenous variables to final values)
+            m._accumulate_options("steady", st["options"])
         self._refresh_options(st)
-        if st.get("options", {}).get("homotopy_mode"):
-            self.push()
-            self.push_steady()
         self.pull()
-        if plan is not None:
-            self._homotopy_walk(st, plan)
+        mode = int(self._opt_scalar("homotopy_mode") or 0)
+        if mode and not st.get("options", {}).get("homotopy_mode"):
+            # options_.homotopy_mode stays for the later steady commands of the file, which walk again in Dynare
+            from .dynare_bugs import warn_outer
+            again = bool(getattr(m, "_replicate_dynare_bugs", False))
+            warn_outer("steady: an earlier steady(homotopy_mode=...) left options_.homotopy_mode set. Dynare runs that homotopy again "
+                       "here, which moves its parameters and exogenous variables back to their final values; pydyn does so only with "
+                       "replicate_dynare_bugs=True (options_.homotopy_mode = 0; before steady; avoids the question).", UserWarning)
+            mode = mode if again else 0
+        if mode:
+            self._homotopy_walk(self._homotopy_plan(), mode)
             self.push()
             self.push_steady()
             self.pull()
         self.compute_steady(command=True)
 
-    def _homotopy_plan(self, st):
-        """The homotopy_setup values (before the model moves the calibration to their final values), or None when pydyn keeps its
-        own treatment (from_initval_to_endval, deterministic exogenous variables, anything it does not know)."""
+    def _homotopy_plan(self):
+        """``hv`` of steady.m: the rows of options_.homotopy_values, with ``from_initval_to_endval`` a row for every other exogenous
+        variable, from its value before the endval block to the present one."""
+        R = _R()
         m = self.model
-        vals = getattr(m, "_homotopy", None)
-        mode = int(np.ravel(st["options"]["homotopy_mode"])[0])
-        if not vals or getattr(m, "_homotopy_endval", False) or mode not in (1, 2, 3):
-            return None
-        self.pull()
-        plan = []
-        for d in vals:
-            if d["name"] in m._ip:
-                kind, cur = "p", float(m.params[m._ip[d["name"]]])
-            elif d["name"] in m._ix:
-                kind, cur = "x", float(m._oo.get(d["name"], 0.0))
-            else:
-                return None
-            old = m.eval_expr(d["initial_value"]) if d.get("initial_value") not in (None, "") else float("nan")
-            if not np.isfinite(old):
-                old = cur                       # NaN: the value at the time of steady (the model has already moved it to the final one)
-            plan.append({"kind": kind, "name": d["name"], "old": float(old), "new": float(m.eval_expr(d["final_value"])), "start": cur})
+
+        def stop(msg):
+            raise R.ResultsError(f"steady: {msg}", matlab_message=msg)
+        hv = R.struct_get(self.options_, "homotopy_values")
+        if hv is None:
+            stop("STEADY: a homotopy_setup block must be present when the homotopy_mode option is specified")
+        if self._steadystate_flag():
+            stop("STEADY: Can't use homotopy when providing a steady state external file")
+        hv = np.asarray(farr(hv), float).reshape(-1, 4)
+        names = {4: ("p", list(m.param_names)), 1: ("x", list(m.exo_names)), 2: ("x", list(m.exo_det_names))}
+        plan = [{"kind": names[int(t)][0], "name": names[int(t)][1][int(k) - 1], "old": float(a), "new": float(b)}
+                for t, k, a, b in hv.tolist()]
+        if self.opt_flag("homotopy_from_initval_to_endval"):
+            x0 = np.asarray(farr(self.oo_["initial_exo_steady_state"]), float).ravel(order="F")
+            if not x0.size:
+                stop("HOMOTOPY_SETUP: the from_initval_to_endval option cannot be used without an endval block")
+            given = {d["name"] for d in plan}
+            plan += [{"kind": "x", "name": v, "old": float(a), "new": float(m._oo.get(v, 0.0))}
+                     for v, a in zip(m.exo_names, x0) if v not in given]
         return plan
 
-    def _homotopy_walk(self, st, plan):
+    def _homotopy_walk(self, plan, mode):
         """``homotopy1/2/3`` of steady.m: the steady state is computed along the path from the initial to the final values."""
         from . import homotopy_steady as _hs
         from .steady import SteadyStateError, steady_state
         R = _R()
         m = self.model
-        opts = st["options"]
-        mode = int(np.ravel(opts["homotopy_mode"])[0])
-        steps = int(np.ravel(opts.get("homotopy_steps", 10))[0])
+        steps = int(self._opt_scalar("homotopy_steps") or 0)
         algo = int(self.opt("solve_algo", 4))
 
         def get(kind, name):
@@ -166,7 +173,10 @@ class CommandsMixin:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
                     ys, p = steady_state(m, params=m.params.copy(), exo=xs, guess=ys0, solve_algo=algo)
-            except SteadyStateError:
+            except SteadyStateError as exc:
+                ys = getattr(exc, "ys", None)
+                if mode != 3 and ys is not None:              # homotopy1/2 write the point of a failed step into oo_.steady_state
+                    m._oo.update(zip(m.endo_names, np.asarray(ys, float).tolist()))
                 return False
             m.params[:] = p
             for name, v in zip(m.endo_names, ys):
@@ -174,11 +184,12 @@ class CommandsMixin:
             return True
 
         def save():
-            return (m.params.copy(), {n: m._oo.get(n, 0.0) for n in m.exo_names}, {n: m._oo.get(n, 0.0) for n in m.endo_names})
+            return (m.params.copy(), {n: m._oo.get(n, 0.0) for n in [*m.exo_names, *m.exo_det_names]},
+                    {n: m._oo.get(n, 0.0) for n in m.endo_names})
 
         def restore(snap):
             m.params[:] = snap[0]
-            for d in snap[1:]:
+            for d in snap[1:] if mode == 3 else snap[1:2]:
                 for n, v in d.items():
                     m._oo[n] = float(v)
             for n, v in snap[1].items():
@@ -191,8 +202,8 @@ class CommandsMixin:
         except ValueError as exc:
             raise R.ResultsError(f"steady: {exc}") from None
         if code:
-            if not (self.opt_flag("homotopy_force_continue") or opts.get("homotopy_force_continue")):
-                raise R.ResultsError("steady: Homotopy step failed")
+            if not self.opt_flag("homotopy_force_continue"):
+                raise R.ResultsError("steady: Homotopy step failed", matlab_message="Homotopy step failed")
 
     def compute_steady(self, command=True):
         """Dynare's evaluate_steady_state at the live calibration; writes oo_.steady_state and M_.params."""
@@ -224,37 +235,36 @@ class CommandsMixin:
 
     # ------------------------------------------------------------------ check
     def st_check(self, st):
+        """The driver's ``oo_.dr.eigval = check(M_, options_, oo_);``"""
         self._refresh_options(st)
         self.pull()
-        self.compute_check()
+        eig, _, _ = self.compute_check()
+        R = _R()
+        dr = self.oo_.get("dr")
+        self.set_oo("dr", R.struct_set(dr if isinstance(dr, Struct) else Struct(), "eigval", R.col(eig, True)))
 
     def compute_check(self):
-        R = _R()
+        """check.m at the live structs: ``(eigenvalues, result, info)``."""
+        from .dynare_errors import info_vector
         from .perturbation import first_order
         m = self.model
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 sol = first_order(m, qz_criterium=self._qz(), aim=False)     # check.m: resol(1, ...), task 1: never AIM
-        except BlanchardKahnError as exc:
+        except (BlanchardKahnError, SteadyStateError, LoglinearError) as exc:
             # check.m: print_info(info, 0) for every failure but the Blanchard-Kahn conditions (3, 4) and QZ's (2, after the
             # eigenvalues are displayed).  resol(1, ...) returns from dyn_first_order_solver.m after the Blanchard-Kahn test (task 1):
             # the rank condition (info 5) is not an error there, only dr.full_rank = 0 ("The rank condition is NOT verified."),
-            # and check goes on (checked with Octave 8.4).  The driver stores the eigenvalues: oo_.dr.eigval = check(...)
+            # and check goes on (checked with Octave 8.4)
             eig = getattr(exc, "eigenvalues", None)
             if eig is None and isinstance(getattr(exc, "partial", None), dict):
                 eig = exc.partial.get("eigval")
-            code = (getattr(exc, "info", None) or (None,))[0]
-            if eig is None or code not in (3, 4, 5):
+            info = info_vector(exc) or (None,)
+            if eig is None or info[0] not in (3, 4, 5):
                 raise self._info_error("check", exc) from None
-            eig = self._eigval(eig)
-            self.set_oo("dr", R.struct_set(self.oo_.get("dr") if isinstance(self.oo_.get("dr"), Struct) else Struct(),
-                                           "eigval", R.col(eig, True)))
-            return eig, False
-        eig = self._eigval(sol.eigenvalues)
-        self.set_oo("dr", R.struct_set(self.oo_.get("dr") if isinstance(self.oo_.get("dr"), Struct) else Struct(),
-                                       "eigval", R.col(eig, True)))
-        return eig, True
+            return self._eigval(eig), False, (0.0,) if info[0] == 5 else info
+        return self._eigval(sol.eigenvalues), True, (0.0,)
 
     def _qz(self):
         q = self.opt("qz_criterium")
@@ -289,21 +299,41 @@ class CommandsMixin:
         self.stoch_simul_run(list(st.get("symbol_list") or []))
 
     def _undo_logged_steady(self):
-        """stoch_simul.m (lines 103-107): a steady state logged by an earlier stoch_simul is undone first."""
+        """stoch_simul.m (lines 103-107): a steady state logged by an earlier stoch_simul is undone first.  Dynare goes by
+        options_.logged_steady_state, which stays 1 once a loglinear stoch_simul has run, whatever oo_ holds since."""
+        rep = bool(getattr(self.model, "_replicate_dynare_bugs", False))
         if not self.ss_is_logged():
-            if self.ss_flag():
-                self.set_options("logged_steady_state", _F(0.0))      # a stale flag (steady.m leaves it) is undone too
+            if self._flag_kept or self.ss_flag():
+                from .dynare_bugs import dynare_bug
+                if dynare_bug("loglinear-flag-not-cleared", rep, self.model):
+                    self._exp_steady(np.ones(self.model.n_endo, bool))
+                    return
+                self._flag_kept = False
+                self.set_options("logged_steady_state", _F(0.0))
             return
-        k = self.log_variable_mask()
+        # Dynare takes the exponential of every variable, the auxiliary variables of exogenous leads and lags (never logged) included
+        k = np.ones(self.model.n_endo, bool) if rep else self.log_variable_mask()
+        self._exp_steady(k)
+        self._flag_kept = True
+        self._clear_logged_flag()
+
+    def _clear_logged_flag(self):
+        """options_.logged_steady_state = 0, except in replicate mode: Dynare leaves it at 1 (bug loglinear-flag-not-cleared, which
+        warns where the flag does harm)."""
+        if not getattr(self.model, "_replicate_dynare_bugs", False):                  # bookkeeping of the flag only
+            self.set_options("logged_steady_state", _F(0.0))
+
+    def _exp_steady(self, k):
+        R = _R()
+        ss = np.asarray(farr(self.oo_["steady_state"]), float).ravel(order="F").copy()
         dr = self.oo_.get("dr")
-        if isinstance(dr, Struct) and "ys" in dr:
-            y = np.asarray(farr(dr["ys"]), float).ravel(order="F").copy()
-            y[k] = np.exp(y[k])
-            self.set_oo("dr.ys", _R().col(y))
-        ss = self.oo_steady_levels()
-        self.set_oo("steady_state", _R().col(ss))               # also ends the logged state
-        self._ss_logged = False
-        self.set_options("logged_steady_state", _F(0.0))
+        with np.errstate(over="ignore"):
+            if isinstance(dr, Struct) and "ys" in dr:
+                y = np.asarray(farr(dr["ys"]), float).ravel(order="F").copy()
+                y[k] = np.exp(y[k])
+                self.set_oo("dr.ys", R.col(y))
+            ss[k] = np.exp(ss[k])
+        self.set_oo("steady_state", R.col(ss))               # also ends the logged state
 
     def _estimation_init_logged(self):
         """The logged steady state at a command that reaches dynare_estimation_init.m without going through dynare_estimation.m
@@ -311,7 +341,10 @@ class CommandsMixin:
         ``estimation-init-logged-steady-state``).  pydyn undoes it (the steady state is solved from the levels); with
         ``replicate_dynare_bugs`` it is kept and True is returned: the caller then runs :meth:`_estimation_init_steady_from_logged`."""
         from .dynare_bugs import dynare_bug
-        if self.ss_is_logged() and dynare_bug("estimation-init-logged-steady-state",
+        if not self.ss_is_logged():
+            self._clear_logged_flag()
+            return False
+        if dynare_bug("estimation-init-logged-steady-state",
                                               getattr(self.model, "_replicate_dynare_bugs", False), self.model):
             return True
         self._undo_logged_steady()
@@ -407,12 +440,107 @@ class CommandsMixin:
             return False
         return reduction is not None or resolve_order2_solver(self.model) == "dynare"
 
+    @staticmethod
+    def _keep_dr_fields(old, new):
+        """resol.m preserves these fields of its dr argument."""
+        if isinstance(old, Struct) and isinstance(new, Struct):
+            for k in ("restrict_var_list", "restrict_columns", "obs_var"):
+                if k in old and k not in new:
+                    new[k] = old[k]
+
+    def _check_model(self):
+        """check_model.m on the live M_ (Dynare's errors)."""
+        from .estimation import _consistent_covariances
+        M = self.M_
+        for name, neg, cov in (("Sigma_e", "negative shock variances", "structural errors"),
+                               ("H", "negative measurement error variances", "measurement errors")):
+            S = np.atleast_2d(np.asarray(farr(M[name]), float))
+            if np.any(np.diag(S) < 0):
+                msg = f"You have specified {neg}. That is not allowed."
+            elif S.size and not _consistent_covariances(S):
+                msg = (f"The specified covariances for the {cov} are not consistent with the variances as they imply a "
+                       "correlation larger than +-1")
+            else:
+                continue
+            raise _R().ResultsError(f"stoch_simul: {msg}", matlab_message=msg)
+
+    @staticmethod
+    def _k_order_failure(exc, ys):
+        """k_order_pert.m: any error of the k-order solver, the Blanchard-Kahn conditions included, is info 9, and its message is
+        shown (options_.verbosity)."""
+        from .korder import KOrderError
+        if not isinstance(exc, KOrderError) or exc.info is None:
+            print(exc)
+            err = KOrderError(str(exc))
+            err.info = (9.0,)
+            exc = err
+        exc.ys, exc.partial = ys, None
+        return exc
+
+    def _resol(self, order):
+        """resol(0, M_, options_, ...) (or discretionary_policy_1) at the live structs and ``order`` (local_order): ``(oo_.dr, the
+        rules as pydyn's functions take them, the first-order solution, exception)``; where Dynare returns an info code, the
+        exception that carries it, with the ``dr`` resol returns.  An ``error()`` of Dynare's solver is raised."""
+        R = _R()
+        from .korder import KOrderError, k_order
+        from .optimal_policy import OptimalPolicyError
+        from .second_order import second_order
+        from .perturbation import first_order, check_aim_solver
+        m = self.model
+        pruning, loglinear = self.opt_flag("pruning"), self.opt_flag("loglinear")
+        disc = self.opt_flag("discretionary_policy")
+        kos = self.opt_flag("k_order_solver") and not disc
+        qz = self._qz()
+        dres = sol = None
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", category=UserWarning)
+            try:
+                if disc:
+                    dres = self._discretionary_solution(qz)
+                    dr = dres.dr
+                    sol = type("DiscSol", (), {"params": np.asarray(dr["params"], float)})
+                else:
+                    # stochastic_solvers.m / k_order_pert.m: aim_solver with order >= 2, or with k_order_solver (``order`` is
+                    # already local_order here)
+                    check_aim_solver(m, order, k_order_solver=self.opt_flag("k_order_solver"))
+                    reduction = self._reduction_spec(order)
+                    sol = first_order(m, qz_criterium=qz, loglinear=loglinear, reduction=reduction)
+                    dr = sol.as_dr()
+                if (order >= 2 or kos) and not disc:
+                    if self._dynare_second_order(order, reduction):
+                        # stochastic_solvers.m without k_order_solver: dyn_first_order_solver.m + dyn_second_order_solver.m
+                        dr = second_order(m, sol=sol, pruning=pruning, loglinear=loglinear)
+                    else:
+                        dr = k_order(m, order=order, pruning=pruning)
+                    dr["order"] = order
+            except (BlanchardKahnError, SteadyStateError) as exc:
+                if getattr(exc, "dynare_error", False):
+                    raise self._info_error("stoch_simul", exc) from None
+                if kos and isinstance(exc, BlanchardKahnError):
+                    exc = self._k_order_failure(exc, (exc.partial or {}).get("ys"))
+                return self._failed_dr(exc, qz), None, None, exc
+            except OptimalPolicyError as exc:                    # discretionary_policy_1.m's info codes
+                if getattr(exc, "info", None) is None:
+                    raise R.ResultsError(f"stoch_simul: {exc}", matlab_message=str(exc)) from None
+                return self._set_state_space(self.oo_.get("dr")), None, None, exc
+            except LoglinearError as exc:
+                return self._failed_dr(exc, qz), None, None, exc
+            except SolverOptionError as exc:                     # an error() of Dynare's solver, whatever noprint says
+                raise R.ResultsError(f"stoch_simul: {exc}", matlab_message=getattr(exc, "matlab_message", str(exc))) from None
+            except KOrderError as exc:
+                exc = self._k_order_failure(exc, None if sol is None else sol.steady_state)
+                return self._failed_dr(exc, qz), None, None, exc
+        # resol.m: dr.ys is the steady state evaluated at the current M_.params (in levels with loglinear, dr1.m), not oo_.steady_state
+        # (which stoch_simul leaves alone: a stoch_simul(M_, options_, oo_, var_list_) after set_parameters_locally differs)
+        new_dr = self._discretionary_dr(dres) if disc else self._make_dr(
+            sol, dr, order, qz, ys=getattr(sol, "steady_state", None) if loglinear and order == 1 else None)
+        return new_dr, dr, sol, None
+
     def stoch_simul_run(self, var_list):
         R = _R()
         self._undo_logged_steady()
         from .korder import KOrderError, k_order
         from .second_order import second_order
-        from .steady import SteadyStateError
         from .moments import theoretical_moments, stoch_simul_moments, solve as _solve
         from .perturbation import first_order, check_aim_solver
         from .simulate import irf as _irf, simulate
@@ -426,6 +554,9 @@ class CommandsMixin:
         if m.n_exo == 0:
             raise R.ResultsError("stoch_simul: does not support having no varexo in the model. As a workaround you "
                                  "could define a dummy exogenous variable.")
+        if int(self.opt("solve_algo", 4)) in (10, 11):
+            msg = "perturbation solutions are not compatible with mixed complementarity problems and their solvers"
+            raise R.ResultsError(f"stoch_simul: {msg}", matlab_message=f"stoch_simul:: {msg}")
         replic = 1 if order == 1 else int(self.opt("replic", 50))
         if order != 1 and (m.max_deriv_order < 2 or _hessian_eq_zero(m)):       # M_.hessian_eq_zero (stoch_simul.m)
             warnings.warn("stoch_simul: using order = 1 because Hessian is equal to zero")
@@ -453,50 +584,24 @@ class CommandsMixin:
         lag, lead = int(info["maximum_lag"]), int(info["maximum_lead"])
         xs = np.asarray(farr(self.oo_["exo_steady_state"]), float).ravel(order="F")
         self.set_oo("exo_simul", R.mat(np.ones((max(periods, 1) + lag + lead, 1)) @ xs.reshape(1, -1)))
+        self._check_model()
         # --- the decision rules
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", category=UserWarning)
-            try:
-                if disc:
-                    dres = self._discretionary_solution(qz)
-                    dr = dres.dr
-                    sol = type("DiscSol", (), {"params": np.asarray(dr["params"], float)})
-                else:
-                    # stochastic_solvers.m / k_order_pert.m: aim_solver with order >= 2, or with k_order_solver (``order`` is
-                    # already local_order here)
-                    check_aim_solver(m, order, k_order_solver=self.opt_flag("k_order_solver"))
-                    reduction = self._reduction_spec(order)
-                    sol = first_order(m, qz_criterium=qz, loglinear=loglinear, reduction=reduction)
-                    dr = sol.as_dr()
-                if order >= 2 and not disc:
-                    if self._dynare_second_order(order, reduction):
-                        # stochastic_solvers.m without k_order_solver: dyn_first_order_solver.m + dyn_second_order_solver.m
-                        dr = second_order(m, sol=sol, pruning=pruning, loglinear=loglinear)
-                    else:
-                        dr = k_order(m, order=order, pruning=pruning)
-                    dr["order"] = order
-            except (BlanchardKahnError, SteadyStateError) as exc:
-                if self.opt_flag("noprint"):      # stoch_simul.m: print_info(info, options_.noprint) is silent and stoch_simul returns
-                    self.set_oo("dr", self._failed_dr(exc, qz))     # ... with oo_.dr = what resol returned
-                    return
-                raise self._info_error("stoch_simul", exc) from None      # print_info(info, options_.noprint)
-            except KOrderError as exc:
-                raise R.ResultsError(f"stoch_simul: {exc}") from None
-            except SolverOptionError as exc:                     # an error() of Dynare's solver, whatever noprint says
-                raise R.ResultsError(f"stoch_simul: {exc}", matlab_message=getattr(exc, "matlab_message", str(exc))) from None
+        old_dr = self.oo_.get("dr")
+        new_dr, dr, sol, exc = self._resol(order)
+        if exc is not None:
+            from .dynare_errors import info_vector
+            self._info = info_vector(exc) or (9.0,)
+            if self.opt_flag("noprint"):      # stoch_simul.m: print_info(info, options_.noprint) is silent and stoch_simul returns
+                self.set_oo("dr", new_dr)     # ... with oo_.dr = what resol returned
+                return
+            raise self._info_error("stoch_simul", exc) from None      # print_info(info, options_.noprint)
+        self._info = (0.0,)
         if loglinear and order > 1:
             raise R.ResultsError("stoch_simul: loglinear is only available at order 1")
         m.params[:] = sol.params
         self.push()
-        old_dr = self.oo_.get("dr")
-        # resol.m: dr.ys is the steady state evaluated at the current M_.params (in levels with loglinear, dr1.m), not oo_.steady_state
-        # (which stoch_simul leaves alone: a stoch_simul(M_, options_, oo_, var_list_) after set_parameters_locally differs)
-        new_dr = self._discretionary_dr(dres) if disc else self._make_dr(
-            sol, dr, order, qz, ys=getattr(sol, "steady_state", None) if loglinear and order == 1 else None)
-        if not disc and isinstance(old_dr, Struct) and isinstance(new_dr, Struct):
-            for k_ in ("restrict_var_list", "restrict_columns", "obs_var"):     # resol.m preserves these fields of dr_in
-                if k_ in old_dr and k_ not in new_dr:
-                    new_dr[k_] = old_dr[k_]
+        if not disc:
+            self._keep_dr_fields(old_dr, new_dr)
         self.set_oo("dr", new_dr)
         if loglinear and not disc:
             self._log_steady()
@@ -648,21 +753,30 @@ class CommandsMixin:
                 fh.write(np.ascontiguousarray(np.asarray(y, "<f8").T).tobytes(order="F"))
         led.record(path)
 
-    def set_state_space_dr(self):
-        """``oo_.dr = set_state_space(oo_.dr, M_)``: adds ``order_var`` and ``inv_order_var`` to the current ``oo_.dr``."""
+    def _set_state_space(self, old):
+        """``dr = set_state_space(dr, M_)``: adds ``order_var`` and ``inv_order_var``."""
         R = _R()
         m = self.model
         order_var, _, _ = dr_ordering(m.lead_lag_incidence)
         order_var = np.asarray(order_var, int)
         inv = np.empty(m.n_endo, int)
         inv[order_var] = np.arange(m.n_endo)
-        old = self.oo_.get("dr")
         dr = R.rstruct("oo_.dr")
         if isinstance(old, Struct):
             dr.update(old)
         dr["order_var"] = R.col(order_var + 1)
         dr["inv_order_var"] = R.row(inv + 1)
-        self.set_oo("dr", dr)
+        return dr
+
+    def set_state_space_dr(self):
+        self.set_oo("dr", self._set_state_space(self.oo_.get("dr")))
+
+    def fn_set_state_space(self, args, nargout):
+        if len(args) != 2 or not isinstance(args[1], Struct):
+            raise MatlabError("Invalid call to set_state_space")
+        if nargout > 1:
+            raise Unsupported("set_state_space with more than one output", "results")
+        return [self._set_state_space(args[0])]
 
     def _failed_dr(self, exc, qz):
         """``oo_.dr`` after a failed solution (``info(1) ~= 0``), as ``resol`` returns it to ``stoch_simul``: ``set_state_space``'s
@@ -683,6 +797,9 @@ class CommandsMixin:
         D["order_var"] = R.col(order_var + 1)
         part = getattr(exc, "partial", None)
         if part is None or self.opt_flag("loglinear"):
+            ys = getattr(exc, "ys", None)           # [dr.ys, M_.params, info] = evaluate_steady_state(...)
+            if ys is not None:
+                D["ys"] = R.col(np.asarray(ys, float))
             return D
         D["ys"] = R.col(np.asarray(part["ys"], float))
         if part.get("aim"):                 # AIM_first_order_solver.m: dr.ghx, dr.ghu and dr.eigval once AIM has solved, else nothing
@@ -737,7 +854,7 @@ class CommandsMixin:
         D["ghu"] = R.mat(np.asarray(dr["ghu"], float))
         if eig_aim is not None:             # AIM_first_order_solver.m fills dr.ghx, dr.ghu and dr.eigval only
             D["eigval"] = R.col(eig_aim, True)
-        elif order < 3:                     # Dynare's third-order dr (k_order_perturbation) has none of these
+        elif order < 3 and not self.opt_flag("k_order_solver"):       # k_order_pert.m's dr has none of these
             D["state_var"] = R.row(np.asarray(sol.state_var, int) + 1)
             if not reduced:
                 D["eigval"] = R.col(eig, True)
@@ -851,6 +968,7 @@ class CommandsMixin:
             kw["one_sided_hp_filter"] = float(ohp)
         if self.opt_flag("bandpass.indicator"):
             kw["bandpass_filter"] = tuple(self.opt("bandpass.passband", [6, 32]))
+            kw["bandpass_K"] = int(self._opt_scalar("bandpass.K") or 0)
         cvd = self.opt("conditional_variance_decomposition")
         if cvd:
             kw["conditional_variance_decomposition"] = cvd if isinstance(cvd, list) else [cvd]
@@ -871,8 +989,10 @@ class CommandsMixin:
         self.set_oo("var", R.mat(mom.var))
         if theoretical:
             nar = int(self.opt("ar", 5))
-            items = [R.mat(g) for g in mom.gamma_y]
-            single_shock_vd = m.n_exo == 1 and not self.opt_flag("nodecomposition") and len(items) > nar + 1
+            items = [np.zeros((0, 0)) if g is None else R.mat(g) for g in mom.gamma_y]
+            filtered = bool(hp) or self.opt_flag("bandpass.indicator")
+            single_shock_vd = (m.n_exo == 1 and not self.opt_flag("nodecomposition") and len(items) > nar + 1
+                               and mom.gamma_y[nar + 1] is not None and not filtered)
             if single_shock_vd:      # one shock: compute_variance_decomposition.m returns ones(size(ghu,1),1): a row per endogenous variable
                 items[nar + 1] = R.mat(np.ones((m.n_endo, 1)))
             # th_autocovariances gives a column; the pruned state-space moments (order >= 2, pruning) a row
@@ -899,7 +1019,8 @@ class CommandsMixin:
             self.set_oo("skewness", R.col(mom.skewness))
             self.set_oo("kurtosis", R.col(mom.kurtosis))
         if theoretical and m.n_exo == 1 and not self.opt_flag("nodecomposition"):
-            self.set_oo("variance_decomposition", R.mat(100.0 * np.ones((m.n_endo, 1))))
+            if mom.stationary.any():
+                self.set_oo("variance_decomposition", R.mat(100.0 * np.ones((len(ivar) if filtered else m.n_endo, 1))))
         elif mom.variance_decomposition is not None and (m.n_exo > 1 or not theoretical):
             self.set_oo("variance_decomposition", R.mat(mom.variance_decomposition))
         if mom.variance_decomposition_me is not None:

@@ -96,8 +96,7 @@ Reading:
 
 `pydyn.dynare()` should default to `order2_solver='dynare'`: it is Dynare's default algorithm (so `oo_.dr.fuu` and the reductions at order 2 exist
 and the m-file's own restrictions apply), deterministic, faster on every model up to ~100 variables and no worse on the acceptance suite. The
-cost: models that Dynare's default path refuses (purely forward or purely backward at order 2) now stop with Dynare's message (and a hint to use
-`order2_solver='korder'`, as `k_order_solver` would in Dynare), and the largest models (250+ variables) are ~7% slower. This is implemented as
+cost: models that Dynare's default path refuses (purely forward or purely backward at order 2) now stop with Dynare's message (the C++ k-order solver stops on them as well), and the largest models (250+ variables) are ~7% slower. This is implemented as
 `pydyn.second_order.DYNARE_DEFAULT_ORDER2_SOLVER = 'dynare'` (one constant to flip); the Python API (`moments.solve`, forecasts, ...) on a model
 not set up by `pydyn.dynare()` keeps the library (`DEFAULT_ORDER2_SOLVER = 'korder'`). The acceptance runner uses `pydyn.dynare()`'s default
 (environment variable `PYDYN_ACCEPT_ORDER2_SOLVER` overrides). **The user should confirm this default.**

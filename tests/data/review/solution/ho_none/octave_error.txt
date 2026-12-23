@@ -1,0 +1,1 @@
+STEADY: a homotopy_setup block must be present when the homotopy_mode option is specified

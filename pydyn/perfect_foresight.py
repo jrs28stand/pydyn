@@ -699,7 +699,12 @@ def _histval(model, ws, st, stored=None):
             continue
         mo = _SIMPLE_AUX.fullmatch(str(defs.get(name, "")))
         if a.get("type") not in (0, 1, 2, 3) or mo is None or mo.group(1) not in series:
-            raise NotImplementedError(f"histval with the auxiliary variable {name} = {defs.get(name)} is not supported")
+            from .backward import histval_matrices          # log(), diff(), expectation ...: from the equations of the model
+            values = {(d["name"], int(d["lag"])): (stored or {}).get((d["name"], int(d["lag"])), None) for d in st.get("vals", [])}
+            values = {k: series[k[0]][L - 1 + k[1]] if v is None else v for k, v in values.items() if k[0] in series}
+            h, x = histval_matrices(model, values, model.params, np.zeros(model.n_endo))
+            ws.endo_histval, ws.exo_histval = h[:, -1], x[:, -1]
+            return
         src, shift = series[mo.group(1)], int(mo.group(2) or 0)
         out = np.full(L, np.nan)
         for t in range(L):
@@ -745,7 +750,7 @@ def _read_datafile(model, name):
                 raise ValueError(f"datafile {path.name}: DATA__ has {arr.shape[1]} columns for {len(names)} names")
             return {n: arr[:, i].copy() for i, n in enumerate(names)}
         for k, v in data.items():
-            if k.startswith("__") or not isinstance(v, np.ndarray) or v.dtype.kind not in "fiub":
+            if k.startswith("__") or k.endswith("__") or not isinstance(v, np.ndarray) or v.dtype.kind not in "fiub":
                 continue
             if v.ndim == 2 and min(v.shape) == 1:
                 out[k] = np.asarray(v, float).ravel()
@@ -784,8 +789,12 @@ def _aux_series(model, series, nobs):
             continue
         mo = _SIMPLE_AUX.fullmatch(str(defs.get(name, "")))
         if a.get("type") not in (0, 1, 2, 3) or mo is None or mo.group(1) not in series:
-            raise NotImplementedError(f"initval_file/histval_file with the auxiliary variable {name} = {defs.get(name)} "
-                                      "is not supported")
+            from .backward import aux_series                # log(), diff(), expectation ...: from the equations of the model
+            Y = np.array([series.get(v, np.full(nobs, np.nan)) for v in model.endo_names])
+            X = np.array([series[v] for v in model.exo_names]).reshape(model.n_exo, nobs).T
+            Y = aux_series(model, Y, X, model.params, np.zeros(model.n_endo))
+            series.update(zip(model.endo_names, Y))
+            return series
         src, shift = series[mo.group(1)], int(mo.group(2) or 0)
         out = np.full(nobs, np.nan)
         for t in range(nobs):

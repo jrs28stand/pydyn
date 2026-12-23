@@ -1,0 +1,4 @@
+{
+ "why": "S-P8, S-B4: a purely backward model at order 3 stops",
+ "error": "2nd and 3rd order approximation not implemented for purely backward models"
+}

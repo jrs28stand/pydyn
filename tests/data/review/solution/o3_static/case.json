@@ -1,0 +1,4 @@
+{
+ "why": "S-P8: a static model at order 3 stops (segmentation fault before)",
+ "error": "2nd and 3rd order approximation not implemented for purely forward models"
+}

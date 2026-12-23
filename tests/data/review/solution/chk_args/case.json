@@ -1,0 +1,3 @@
+{
+ "why": "M3: check(M_, options_, oo_) on copies of the structs; info is a vector; nothing is stored in oo_.dr"
+}

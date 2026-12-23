@@ -231,7 +231,9 @@ def _dynare_steady_state_file(model, params, x, check, tol):
                 ss2 += a * a - (-b) * b
             raise _with_point(SteadyStateError(f"steady state not found: max |residual| = {mx:.3e} (info 19)", 19, ss2), yre, params_used)
         if np.any(np.isnan(rre) | np.isnan(rim)):
-            raise _with_point(SteadyStateError("the static residuals at the steady state contain NaN (info 22)", 22), yre, params_used)
+            err = _with_point(SteadyStateError("the static residuals at the steady state contain NaN (info 22)", 22), yre, params_used)
+            err.scalar_info = True                     # evaluate_steady_state_file.m sets info(1) only
+            raise err
     if (yim != 0).any():
         s2 = _seqsum(yim * yim)
         if not s2 < 1e-7:
@@ -507,6 +509,10 @@ def steady_state(model, params=None, guess=None, tol=None, check=None, exo=None,
             # evaluate_steady_state.m trusts dynare_solve.m's errorflag (each algorithm's own stopping rule: fsolve's errorcode 1
             # at a residual above solve_tolf, for one): it does not check the residual again, so the point is accepted
             pass
+        elif from_file and np.isnan(r_).any() and not _nan_max(r_) > tol:      # MATLAB's max ignores the NaN residuals
+            err = _with_point(SteadyStateError("the static residuals at the steady state contain NaN (info 22)", 22), ys, params)
+            err.scalar_info = True
+            raise err
         elif not res < tol and from_file:
             # evaluate_steady_state_file.m: info = [19, residuals'*residuals]
             from .refblas import ddot
@@ -549,7 +555,7 @@ def _redraw_index(y0, replicate=False, run=None):
     y0 = np.asarray(y0, float)
     n = len(y0)
     nz = np.flatnonzero(np.where(np.isnan(y0), 1.0, y0))     # MATLAB's find(x): NaN counts as non-zero
-    dyn = nz if nz.size else np.arange(n)
+    dyn = nz if np.any(y0[~np.isnan(y0)]) else np.arange(n)  # Octave: any([0; NaN]) is false
     fix = np.flatnonzero((y0 == 0) | ~np.isfinite(y0))
     fix = fix if fix.size else np.arange(n)
     if np.array_equal(dyn, fix):
@@ -668,10 +674,39 @@ def check_dynare_solve_algo(a, where="dynare_solve"):
                               "conditions; 11: the PATH solver)")
 
 
+def _live_linear(model):
+    """``options_.linear`` as it stands under pydyn.dynare()."""
+    v = (getattr(model, "matlab_options", None) or {}).get("linear")
+    return bool(model.linear) if v is None else bool(np.ravel(v)[0])
+
+
+def _linear_model(model, y0, x, params):
+    """evaluate_steady_state.m for ``options_.linear``: one step ``ys_init - jacob\\fvec``, whatever ``solve_algo`` is."""
+    r = np.asarray(model.static_resid(y0, x, params), float).ravel()
+    if not np.isfinite(r).all():
+        raise _not_found(model, r, x, params, "steady state not found (linear model: the residuals are not finite)")
+    if not np.max(np.abs(r), initial=0.0) > 1e-12:
+        return np.array(y0, float)
+    from scipy import sparse
+    from . import reflapack as _rl
+    from .optimal_policy import _mldivide
+    J = np.asarray(model.static_jac(y0, x, params), float)
+    step = None
+    if _rl.spqr_available() and (_rl.exact() or np.linalg.cond(J, 1) > 1 / _EPS):      # singular (a continuum of steady states):
+        S = sparse.csc_matrix(J)                                                       # the point is that of Octave's sparse \
+        S.eliminate_zeros()
+        step = _rl.sparse_mldivide(S, r)
+    ys = y0 - (_mldivide(J, r) if step is None or not np.isfinite(step).all() else np.ravel(step))
+    if _nan_max(np.abs(static_residuals(model, ys, x, params))) > 1e-6:
+        raise _not_found(model, ys, x, params, "steady state not found (is the model truly linear?)")
+    return ys
+
+
 def _numerical(model, y0, x, params, tol, maxit, solve_algo=None, tolx=None):
     """The numerical search (Dynare: dynare_solve.m called by evaluate_steady_state.m). With a
     ``solve_algo`` pydyn has ported (PORTED_SOLVE_ALGOS) Dynare's algorithm is run as it is, with
     Dynare's defaults maxit=50 and tolx=eps^(2/3); otherwise pydyn's own search."""
+    from . import blocks as _blocks
     from . import bytecode as _bc
     from . import options as _opt
     if _bc.uses_bytecode(model):
@@ -691,8 +726,10 @@ def _numerical(model, y0, x, params, tol, maxit, solve_algo=None, tolx=None):
         return ys
     if solve_algo is not None:
         _validate_solve_algo(model, int(solve_algo))
+    if getattr(model, "_dynare_solve_algo", None) is not None and _live_linear(model) and \
+            "block" not in _blocks.model_block_options(model):
+        return _linear_model(model, y0, x, params)
     if solve_algo is not None and (int(solve_algo) <= 4 or int(solve_algo) >= 9) and int(solve_algo) in DYNARE_SOLVE_ALGOS:
-        from . import blocks as _blocks
         mo = _blocks.model_block_options(model)
         if "block" in mo and "bytecode" not in mo:
             # model(block): evaluate_steady_state.m solves the blocks of the preprocessor's decomposition one after the other
@@ -1245,6 +1282,20 @@ def _f08_kernels():
     return norm2, gemv, gesv
 
 
+def _gelsd(A, b):
+    """LAPACK's dgelsd with rcond = -1 (machine precision), which scipy.linalg.lstsq no longer accepts."""
+    from scipy.linalg import lapack
+    A, b = np.asarray(A, float), np.asarray(b, float).reshape(-1, 1)
+    m, n = A.shape
+    rhs = np.zeros((max(m, n), 1), order="F")
+    rhs[:m] = b
+    lwork, iwork, _ = lapack.dgelsd_lwork(m, n, 1, cond=-1.0)
+    x, _, _, info = lapack.dgelsd(A, rhs, int(lwork), int(iwork), cond=-1.0)
+    if info:
+        raise np.linalg.LinAlgError("dgelsd did not converge")
+    return x[:n, 0]
+
+
 def _trust_region_f08(fun, x, tolx, tolf, maxiter, factor):
     """trust_region_solve of mex/sources/block_trust_region/trust_region.f08 (solve_algo 13 and 14),
     on the system ``fun(x) -> (fvec, fjac)``; x is updated in place. Returns info.  In Octave mode the norms, matrix-vector products
@@ -1279,7 +1330,7 @@ def _trust_region_f08(fun, x, tolx, tolf, maxiter, factor):
         g = gesv(r, b)
         if g is not None:
             return g
-        return linalg.lstsq(r, b, cond=-1.0, lapack_driver="gelsd", check_finite=False)[0]
+        return _gelsd(r, b)
 
     niter, ncsucc, ncslow, info = 1, 0, 0, 0
     fvec, fjac = fun(x)

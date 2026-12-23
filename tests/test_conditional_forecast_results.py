@@ -39,12 +39,12 @@ def test_cf_cal_fields_and_vector_values(tmp_path):
     assert "options_cond_fcst_" in ws.vars
 
 
-def test_options_persist_between_statements(tmp_path):
-    """Dynare's driver only assigns the options a statement gives: the next statement keeps the others."""
+def test_options_are_the_statements_own(tmp_path):
+    """Dynare's driver starts each statement with a new options_cond_fcst_ (against Octave: data/review/solution/cf_later)."""
     text = _head() + f"{CF}, periods=7, replic=20);\nzz1 = size(oo_.conditional_forecast.cond.ci.gy_obs, 2);\n" \
-                     f"{CF});\nzz2 = size(oo_.conditional_forecast.cond.ci.gy_obs, 2);\nzz3 = options_cond_fcst_.replic;\n"
+                     f"{CF}, replic=10);\nzz2 = size(oo_.conditional_forecast.cond.ci.gy_obs, 2);\nzz3 = isfield(options_cond_fcst_, 'periods');\n"
     ws = _run(tmp_path, text)
-    assert float(ws.vars["zz1"]) == 8 and float(ws.vars["zz2"]) == 8 and float(ws.vars["zz3"]) == 20
+    assert float(ws.vars["zz1"]) == 8 and float(ws.vars["zz2"]) == 41 and float(ws.vars["zz3"]) == 0
 
 
 def test_random_stream_is_shared(tmp_path):

@@ -1,0 +1,1 @@
+You have specified negative shock variances. That is not allowed.

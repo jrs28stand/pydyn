@@ -169,7 +169,9 @@ def homotopy3(values, steps, ops):
             ops.restore(last)
             return 1
         it += 1
-    return 3        # maximum iterations reached (steady.m prints a message; errorcode is left unset)
+    if last is not None:
+        ops.restore(last)
+    return 1        # maximum iterations reached
 
 
 MODES = {1: homotopy1, 2: homotopy2, 3: homotopy3}

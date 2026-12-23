@@ -34,6 +34,8 @@ raises it too (see ``dynare()``).
 """
 from __future__ import annotations
 
+import contextlib
+import copy
 import json
 import re
 import warnings
@@ -43,9 +45,10 @@ import numpy as np
 
 from . import option_policy as _opt_policy
 from . import dates as _dates
+from .blocks import BlockError as _BlockError
 from .dynare_bugs import run_scope
 from . import matlab as _ml
-from .matlab import (Cell, Interpreter, MatlabError, Struct, Tainted, Unsupported, arr, farr, ret, _F, _HOST_GLOBALS)
+from .matlab import (Cell, Interpreter, MatlabError, Struct, Tainted, Unsupported, arr, farr, ret, truth, _F, _HOST_GLOBALS)
 from .model import Model, ModelError
 from .perturbation import SolverOptionError as _SolverOptionError, dr_ordering
 from .results_oo import CommandsMixin
@@ -560,6 +563,8 @@ STEADY_KEYS = {"solve_algo", "solve_tolf", "solve_tolx", "steadystate.nocheck", 
                "markowitz", "fsolve_options"}
 #: options_ fields whose pydyn readers have another default than Dynare: always passed on
 _ALWAYS_OPTIONS = ("order",)
+#: what the driver remembers about the live structs (:meth:`_Core._with_structs`)
+_STRUCT_STATE = ("_last_ss", "_ss_logged", "_flag_kept", "_flat", "touched", "_json_opts", "_left_options", "refused")
 
 
 def _text_matrix(path):
@@ -592,6 +597,7 @@ class _Core(CommandsMixin):
         from .octave_rng import OctaveRandom
         from .results_m import build_M
         self.model = model
+        model._sigma_e_flag = True                  # M_.sigma_e_is_diagonal as Dynare's driver and commands set it
         model._est_entries, model._est_executed = [], True     # estim_params_ is empty until an estimated_params block has run
         self.mod_file = Path(mod_file)
         self.name = self.mod_file.stem
@@ -604,6 +610,9 @@ class _Core(CommandsMixin):
         self._n_simul = 0
         self.seed = 0 if seed is None else seed
         self.rng = OctaveRandom(self.seed)         # Dynare's default stream under Octave: randn('state', 0)
+        self._ss_logged = False
+        self._flag_kept = False                     # Dynare's options_.logged_steady_state would be 1 with levels in oo_
+        self._info = (0.0,)                         # info of the last stoch_simul
         self.last_k = -1
         self.current = None
         self.warnings = []
@@ -779,6 +788,12 @@ class _Core(CommandsMixin):
         m, oo = self.model, self.oo_
         ys_raw = np.asarray(farr(oo["steady_state"]), float).ravel(order="F")
         xs = np.asarray(farr(oo["exo_steady_state"]), float).ravel(order="F") if m.n_exo else np.zeros(0)
+        if m.n_exo_det:
+            xd = np.asarray(farr(oo["exo_det_steady_state"]), float).ravel(order="F")
+            if xd.size != m.n_exo_det:
+                raise ResultsError("oo_.exo_det_steady_state has the wrong size")
+            for v, x in zip(m.exo_det_names, xd):
+                m._oo[v] = m.initval[v] = float(x)
         if ys_raw.size != m.n_endo or xs.size != m.n_exo:
             raise ResultsError("oo_.steady_state / oo_.exo_steady_state have the wrong size")
         ys = self.oo_steady_levels()                 # the model works with levels; _last_ss keeps what oo_ holds
@@ -844,7 +859,8 @@ class _Core(CommandsMixin):
         S = mat(m.Sigma_e)
         self.set_M("Sigma_e", S)
         self.set_M("Correlation_matrix", mat(m.Correlation_matrix))
-        self.set_M("sigma_e_is_diagonal", np.bool_(not np.any(m.Sigma_e - np.diag(np.diag(m.Sigma_e)))))
+        diagonal = not np.any(m.Sigma_e - np.diag(np.diag(m.Sigma_e)))
+        self.set_M("sigma_e_is_diagonal", np.bool_(m._sigma_e_flag if getattr(m, "_replicate_dynare_bugs", False) else diagonal))
         if m.varobs:
             h = m.me_H(m.varobs)
             self.set_M("H", mat(h) if np.any(h != 0) else _F(0.0))      # Dynare: the scalar 0 without measurement errors
@@ -871,6 +887,8 @@ class _Core(CommandsMixin):
         self.set_oo("steady_state", col(ys))
         if m.n_exo:
             self.set_oo("exo_steady_state", col(xs))
+        if m.n_exo_det:
+            self.set_oo("exo_det_steady_state", col(m.exo_det_steady()))
         self._last_ss = (ys.copy(), xs.copy())
 
     def write_options(self, opts):
@@ -938,6 +956,22 @@ class _Core(CommandsMixin):
             return f" (after the statement <{self.model.statements[k]['statementName']}> number {k + 1})"
         return ""
 
+    def _histval_file_to_M(self, st):
+        """``[M_.endo_histval, M_.exo_histval, M_.exo_det_histval] = histvalf(M_, options_histvalf)``"""
+        import importlib
+        pf = importlib.import_module(__package__ + ".perfect_foresight")
+        m = self.model
+        try:
+            s = pf.histvalf_initvalf(m, "HISTVAL", st.get("options", {}), st.get("_series"))[0]
+        except (ValueError, NotImplementedError, OSError) as exc:
+            raise ResultsError(f"histval_file: {exc}") from None
+        L, ml = int(m.info.get("orig_maximum_lag", 1)), int(m.info["maximum_lag"])
+        if len(next(iter(s.values()))) != L:
+            msg = "histval_file: number of observations does not correspond to the number of lags in the model"
+            raise ResultsError(msg, msg)
+        for field, names in (("endo_histval", m.endo_names), ("exo_histval", m.exo_names)):
+            self.set_M(field, mat(np.array([s[v][L - ml:] for v in names], float).reshape(len(names), ml)) if names else empty())
+
     def _histval_to_M(self, st):
         """M_.endo_histval / M_.exo_histval: one column per lag (Dynare: column maximum_lag + lag)."""
         m = self.model
@@ -997,10 +1031,12 @@ class _Core(CommandsMixin):
             raise ResultsError(f"{kind}: {exc}", matlab_message=getattr(exc, "matlab_message", str(exc))) from None
         except NotImplementedError as exc:             # a feature pydyn's core does not implement: a clean refusal
             raise ResultsError(f"<{kind}>: {exc}") from None
-        except _dates.DateError as exc:
+        except (_dates.DateError, _BlockError) as exc:
             raise ResultsError(f"<{kind}>: {exc}") from None
         finally:
             m._reduction_default = None
+        if kind == "estimation":                       # dynare_estimation_1.m sets the flag from M_.Sigma_e
+            m._sigma_e_flag = not np.any(m.Sigma_e - np.diag(np.diag(m.Sigma_e)))
         self.push()
 
     def _ignored_statement_options(self, st):
@@ -1036,9 +1072,11 @@ class _Core(CommandsMixin):
         elif kind in ("initval_file", "histval_file"):
             # InitvalFileStatement / HistvalFileStatement::writeOutput: the options go to options_initvalf / options_histvalf, not to
             # options_ (a later estimation must not see this datafile or first_obs)
+            self.set_options(kind, np.bool_(True))
             if kind == "initval_file":
-                self.set_options("initval_file", np.bool_(True))
                 self._set_initval_periods(st)
+            else:
+                self._histval_file_to_M(st)
         elif kind not in _NO_OPTIONS_KINDS:
             self.write_options(st.get("options"))
         if kind == "set_time":
@@ -1049,10 +1087,23 @@ class _Core(CommandsMixin):
             self.push_steady()
         if kind == "initval_file" and "_series" in st:
             self._set_initval_series(st)
+        if kind == "homotopy":                         # HomotopySetupStatement::writeOutput
+            rows = [[*((4.0, m._ip[d["name"]]) if d["name"] in m._ip else (1.0, m._ix[d["name"]]) if d["name"] in m._ix
+                       else (2.0, m._ixd[d["name"]])), d["initial_value"], d["final_value"]] for d in m._homotopy]
+            hv = np.array(rows, float).reshape(-1, 4)
+            hv[:, 1] += 1.0
+            self.leave_options("homotopy_values", mat(hv))
+            self.leave_options("homotopy_from_initval_to_endval", np.bool_(m._homotopy_endval))
         if kind == "histval" and "learnt_in" not in st:
             self._histval_to_M(st)
+        if kind == "shocks" and not st.get("surprise") and "learnt_in" not in st:         # ShocksStatement::writeOutput
+            if st.get("covariance") or st.get("correlation"):
+                m._sigma_e_flag = False
+            elif st.get("overwrite"):
+                m._sigma_e_flag = True
         if kind == "param_init":
-            self.vars[st["name"]] = _F(m.params[m._ip[st["name"]]])      # the driver also defines the variable
+            nm = st["name"]                                # the driver also defines the variable
+            self.vars[nm] = _F(m.params[m._ip[nm]] if nm in m._ip else m.workspace[nm])
         if kind == "occbin_constraints":                # OccbinConstraintsStatement::writeOutput: oo_.dr=set_state_space(oo_.dr,M_);
             self.set_state_space_dr()
             self._occbin_constraints_state(st)
@@ -1230,7 +1281,7 @@ class _FunctionsMixin:
             "occbin_unpack_simulations": self.fn_unpack_simulations,
             "occbin_forecast": self.fn_occbin_forecast,
             "occbin.solver": self.fn_occbin_solver, "occbin.setup": self.fn_occbin_setup, "occbin.irf": self.fn_occbin_irf,
-            "resol": self.fn_resol,
+            "resol": self.fn_resol, "set_state_space": self.fn_set_state_space,
             # dynare() reproduces Dynare run under Octave (Octave's random streams, the reference outputs of the tests):
             # the Octave branch of `if isoctave` is the one whose tolerances Dynare's own tests were tuned to there
             "isoctave": lambda args, nargout: [np.bool_(True)],
@@ -1324,20 +1375,15 @@ class _FunctionsMixin:
 
     def fn_evaluate_planner_objective(self, args, nargout):
         """``planner_objective_value = evaluate_planner_objective(M_, options_, oo_)``: the value of the statement of that name,
-        returned instead of stored in oo_ (only for the live structs)."""
+        returned instead of stored in oo_."""
         if len(args) != 3 or not all(isinstance(a, Struct) for a in args):
             raise Unsupported("evaluate_planner_objective(M_, options_, oo_) needs the three structs")
-        if args[0] is not self.M_ or args[1] is not self.options_ or args[2] is not self.oo_:
-            raise Unsupported("evaluate_planner_objective with an M_, options_ or oo_ other than the live ones")
-        had = "planner_objective_value" in self.oo_
-        old = self.oo_.get("planner_objective_value")
-        self.run_command({"statementName": "evaluate_planner_objective", "options": {}})
-        out = self.oo_["planner_objective_value"]
-        if had:
-            self.set_oo("planner_objective_value", old)
-        else:
-            del self.oo_["planner_objective_value"]
-        return [out]
+        with self._with_structs(M_=args[0], options_=args[1], oo_=args[2]):
+            try:
+                self.run_command({"statementName": "evaluate_planner_objective", "options": {}})
+            except ResultsError as exc:
+                raise MatlabError(exc.matlab_message or str(exc)) from None
+            return [self.oo_["planner_objective_value"]]
 
     def fn_k_order_welfare(self, args, nargout):
         """``W = k_order_welfare(dr, M_, options_)``: Dynare's MEX file (mex/sources/k_order_welfare, compiled into the k-order
@@ -1374,25 +1420,54 @@ class _FunctionsMixin:
         return [Struct({k: mat(v) for k, v in W.items()})]
 
     def fn_evaluate_steady_state(self, args, nargout):
-        """[ys, params, info] = evaluate_steady_state(ys_init, exo_ss, M_, options_, steadystate_check_flag)"""
+        """[ys, params, info] = evaluate_steady_state(ys_init, exo_ss, M_, options_, steadystate_check_flag): a failure is returned
+        as Dynare's info code, with the point the solver or the file stopped at."""
+        from .dynare_errors import info_vector
+        from .steady import SteadyStateError
         if len(args) not in (4, 5) or not isinstance(args[2], Struct) or not isinstance(args[3], Struct):
             raise Unsupported("evaluate_steady_state(ys_init, exo_ss, M_, options_[, check_flag]) needs four or five arguments")
-        foreign = args[2] is not self.M_ or args[3] is not self.options_
-        saved = {k: self.I.globals[k] for k in ("M_", "options_")}
-        try:
-            if foreign:
-                # a local copy of the structs (the prior/posterior function after set_all_parameters): the model takes its
-                # calibration from them for this call, and goes back to the live one afterwards
-                for k, v in zip(("M_", "options_"), args[2:4]):
-                    self.set_global(k, v)
+        y0 = farr(args[0])
+        with self._with_structs(M_=args[2], options_=args[3]):
+            info, p0 = (0.0,), self.model.params.copy()
+            try:
+                ys, p = self._evaluate_ss(y0, farr(args[1]), truth(args[4]) if len(args) == 5 else False)
+            except SteadyStateError as exc:
+                info = info_vector(exc)
+                if info is None:
+                    raise MatlabError(str(exc)) from None
+                ys, p = getattr(exc, "ys", y0), getattr(exc, "params", p0)
+        return [col(ys), col(p), row(info)][:max(nargout, 1)]
+
+    @contextlib.contextmanager
+    def _with_structs(self, **structs):
+        """The commands called as functions on their own arguments, ``f(M_, options_, oo_)``: inside, the structs given are the live
+        ones and the model follows them; afterwards the workspace's structs and everything the model took from them are back."""
+        m, G = self.model, self.I.globals
+        if all(v is G[k] for k, v in structs.items()):
+            globals_ = {k: G[k] for k in _HOST_GLOBALS}
             self.pull()
-            ys, p = self.evaluate_steady_state(farr(args[0]), farr(args[1]))
+            state = None
+        else:
+            globals_ = {k: G[k] for k in _HOST_GLOBALS}
+            self.pull()
+            state = {k: copy.copy(getattr(self, k)) for k in _STRUCT_STATE}
+            mstate = {k: copy.copy(m.__dict__[k]) for k in ("_oo", "initval", "endval", "_oo_events") if k in m.__dict__}
+            for k, v in structs.items():
+                self.set_global(k, v)
+            self.pull()
+        try:
+            yield
         finally:
-            if foreign:
-                for k, v in saved.items():
-                    self.I.globals[k] = v
-                self.pull()
-        return [col(ys), col(p), _F(0.0)][:max(nargout, 1)]
+            for k, v in globals_.items():
+                G[k] = v
+            if state is not None:
+                for k, v in state.items():
+                    setattr(self, k, v)
+                for k, v in mstate.items():
+                    cur = m.__dict__[k]                     # in place: others hold these containers
+                    cur.clear()
+                    cur.extend(v) if isinstance(cur, list) else cur.update(v)
+            self.pull()
 
     def run_command(self, st):
         """Run a command called from MATLAB code like the statement ``st`` (options come from options_)."""
@@ -1412,47 +1487,38 @@ class _FunctionsMixin:
         return []
 
     def fn_check(self, args, nargout):
-        if args and not isinstance(args[0], Struct):
-            raise Unsupported("check(...) called with arguments that are not M_, options_, oo_")
-        self.pull()
-        eig, ok = self.compute_check()
-        self.push()
-        if nargout == 0 and not args:
-            return []
-        info = _F(0.0)
-        return [col(eig), np.bool_(ok), info]
+        """[eigenvalues_, result, info] = check(M_, options_, oo_): nothing is stored (the driver's ``oo_.dr.eigval = check(...)`` is
+        the statement's, :meth:`st_check`)."""
+        if len(args) < 3 or not all(isinstance(a, Struct) for a in args[:3]):       # the three arguments have no default in check.m
+            if args and not isinstance(args[0], Struct):
+                raise Unsupported("check(...) called with arguments that are not M_, options_, oo_")
+            raise MatlabError(f"'{('M_', 'options_', 'oo_')[min(len(args), 2)]}' undefined")
+        with self._with_structs(M_=args[0], options_=args[1], oo_=args[2]):
+            try:
+                eig, ok, info = self.compute_check()
+            except ResultsError as exc:
+                raise MatlabError(exc.matlab_message or str(exc)) from None
+        return [col(eig, True), np.bool_(ok), row(info)][:max(nargout, 1)]
 
     def fn_stoch_simul(self, args, nargout):
-        var_list = []
-        if args and isinstance(args[0], Struct):
-            # [info, oo_, options_, M_] = stoch_simul(M_, options_, oo_, var_list_)
-            if len(args) < 3 or not all(isinstance(a, Struct) for a in args[:3]):
-                raise Unsupported("stoch_simul(M_, options_, oo_, var_list) needs the three structs")
-            var_list = _names(args[3]) if len(args) > 3 else []
-            saved = {k: self.I.globals[k] for k in _HOST_GLOBALS}
-            for k, v in zip(("M_", "options_", "oo_"), args[:3]):
-                self.set_global(k, v)
+        """[info, oo_, options_, M_] = stoch_simul(M_, options_, oo_, var_list_)"""
+        if len(args) < 3:                                 # M_ and the rest are arguments of the function: a shorter call fails
+            raise MatlabError("'options_' undefined" if len(args) < 2 else "'oo_' undefined")
+        if not all(isinstance(a, Struct) for a in args[:3]):
+            raise Unsupported("stoch_simul(M_, options_, oo_, var_list) needs the three structs")
+        if len(args) < 4:
+            raise MatlabError("'var_list' undefined")
+        var_list = _names(args[3])
+        with self._with_structs(M_=args[0], options_=args[1], oo_=args[2]):
+            self._info = (0.0,)
             try:
-                try:
-                    self.run_command({"statementName": "stoch_simul", "options": {}, "symbol_list": var_list})
-                except ResultsError as exc:
-                    if exc.matlab_message is None:
-                        raise
-                    raise MatlabError(exc.matlab_message) from None       # an error of Dynare's own: try/catch sees it
-                out = [_F(0.0), self.oo_, self.options_, self.M_]
-            finally:
-                for k, v in saved.items():
-                    self.I.globals[k] = v
-            return out[:max(nargout, 1)]
-        if args:                                          # Dynare 7.2: stoch_simul(M_, options_, oo_, var_list); M_ and the rest are
-            raise MatlabError("'options_' undefined")      # arguments of the function, so a shorter call fails
-        try:
-            self.run_command({"statementName": "stoch_simul", "options": {}, "symbol_list": var_list})
-        except ResultsError as exc:
-            if exc.matlab_message is None:
-                raise
-            raise MatlabError(exc.matlab_message) from None
-        return []
+                self.run_command({"statementName": "stoch_simul", "options": {}, "symbol_list": var_list})
+            except ResultsError as exc:
+                if exc.matlab_message is None:
+                    raise
+                raise MatlabError(exc.matlab_message) from None       # an error of Dynare's own: try/catch sees it
+            out = [row(self._info), self.oo_, self.options_, self.M_]
+        return out[:max(nargout, 1)]
 
     def fn_seed(self, args, nargout):
         """set_dynare_seed: Dynare 7.2 under Octave (matlab.dynare_seed); the stream is the interpreter's."""

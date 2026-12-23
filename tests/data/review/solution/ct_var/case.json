@@ -1,0 +1,6 @@
+{
+ "why": "M16: change_type of an initialised parameter. Ignored: Dynare writes the value of t into M_.params(2), an element that no parameter has (t is the second endogenous variable)",
+ "ignore": [
+  "M_.params"
+ ]
+}

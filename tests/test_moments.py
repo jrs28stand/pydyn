@@ -429,11 +429,13 @@ def test_pruned_second_order_closed_form(tmp_path):
     """x is AR(1), y = x + x^2/2 (static). With the pruned state space y = x + x^2/2 with Gaussian x, so
     E y = s2/2, Var y = s2 + s2^2/2, Cov(y_t, y_t-k) = rho^k s2 + rho^2k s2^2/2 (s2 = Var x); Dynare's
     order-2 moments without pruning keep the first-order variance and only correct the mean."""
-    shutil.copy(REF / "mom_quad.mod", tmp_path)
+    # no solution above order 1 for a purely backward model (as Dynare): the dummy forward equation Dynare's message suggests
+    text = (REF / "mom_quad.mod").read_text().replace("var x y;", "var x y junk;").replace("y = x + 0.5*x^2;", "y = x + 0.5*x^2;\njunk = 0.9*junk(+1);")
+    (tmp_path / "mom_quad.mod").write_text(text)
     m = pydyn.Model(pydyn.run_preprocessor(tmp_path / "mom_quad.mod"))
     rho, s2 = 0.8, 0.1 ** 2 / (1 - 0.8 ** 2)
     dr = moments.solve(m, 2)
-    pr = moments.theoretical_moments(m, dr, order=2, pruning=True, ar=3)
+    pr = moments.theoretical_moments(m, dr, ["x", "y"], order=2, pruning=True, ar=3)
     var_y = s2 + 0.5 * s2 ** 2
     acov = [rho ** k * s2 + 0.5 * rho ** (2 * k) * s2 ** 2 for k in (1, 2, 3)]
     np.testing.assert_allclose(pr.mean, [0.0, 0.5 * s2], atol=1e-15)
@@ -441,7 +443,7 @@ def test_pruned_second_order_closed_form(tmp_path):
     np.testing.assert_allclose([a[1, 1] for a in pr.autocorr], np.array(acov) / var_y, rtol=1e-11)
     np.testing.assert_allclose([a[0, 0] for a in pr.autocorr], rho ** np.arange(1, 4), rtol=1e-11)
     np.testing.assert_allclose(pr.corr[0, 1], s2 / np.sqrt(s2 * var_y), rtol=1e-11)
-    un = moments.theoretical_moments(m, dr, order=2, pruning=False, ar=1)
+    un = moments.theoretical_moments(m, dr, ["x", "y"], order=2, pruning=False, ar=1)
     np.testing.assert_allclose(un.mean, pr.mean, atol=1e-15)
     np.testing.assert_allclose(un.variance, [s2, s2], rtol=1e-12)
     np.testing.assert_allclose(un.mean_correction, [0.0, 0.5 * s2], atol=1e-15)
@@ -451,8 +453,8 @@ def test_unsupported_requests_raise(cases):
     cs = cases["mom_collard"]
     with pytest.raises(ValueError):
         moments.theoretical_moments(cs.m, cs.dr(1), order=1, one_sided_hp_filter=1600)
-    with pytest.raises(ValueError):
-        moments.theoretical_moments(cs.m, cs.dr(1), order=1, hp_filter=1600, bandpass_filter=(6, 32))
+    both = moments.theoretical_moments(cs.m, cs.dr(1), order=1, hp_filter=1600, bandpass_filter=(6, 32))     # th_autocovariances.m:
+    np.testing.assert_array_equal(both.var, moments.theoretical_moments(cs.m, cs.dr(1), order=1, bandpass_filter=(6, 32)).var)
     with pytest.raises(NotImplementedError):
         moments.theoretical_moments(cs.m, cs.dr(1), order=3)
     with pytest.raises(TypeError):

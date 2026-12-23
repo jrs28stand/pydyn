@@ -468,7 +468,8 @@ class DiscretionaryMixin:
         self.set_options("order", np.float64(1))
         try:
             self.stoch_simul_run(list(st.get("symbol_list") or []))
-            self.set_oo("steady_state", R.col(farr(self.oo_["dr"]["ys"])))
+            if "ys" in self.oo_["dr"]:
+                self.set_oo("steady_state", R.col(farr(self.oo_["dr"]["ys"])))
             self.st_evaluate_planner_objective({**st, "options": {}})
         finally:
             if order0 is not None:
@@ -481,7 +482,9 @@ class DiscretionaryMixin:
         try:
             res = discretionary_policy(self.model, qz_criterium=qz, tol=self.opt("discretionary_tol", None),
                                        maxit=self.opt("dp.maxit", None), welfare=False)
-        except (OptimalPolicyError, NotImplementedError, ValueError) as exc:
+        except OptimalPolicyError:
+            raise
+        except (NotImplementedError, ValueError) as exc:
             raise R.ResultsError(f"stoch_simul: {exc}") from None
         return res
 
@@ -723,14 +726,8 @@ class EstimationChecksMixin:
         est._dynare_start_check = {"x": np.array(theta0, float), "code": int(code)}
 
     def _unit_root_at_check(self, est):
-        """``eigenvalues_ = check(M_, options_, oo_)`` and ``any(abs(1-abs(eigenvalues_)) < abs(options_.qz_criterium-1))``
-        (check's oo_ is a local copy: oo_.dr is left as it was)."""
-        dr_before = self.oo_.get("dr")
-        try:
-            eig, _ = self.compute_check()
-        finally:
-            if dr_before is not None:
-                self.set_oo("dr", dr_before)
+        """``eigenvalues_ = check(M_, options_, oo_)`` and ``any(abs(1-abs(eigenvalues_)) < abs(options_.qz_criterium-1))``."""
+        eig, _, _ = self.compute_check()
         q = est.options.get("qz_criterium")
         q = self._qz() if q is None else float(q)
         e = np.asarray(eig)

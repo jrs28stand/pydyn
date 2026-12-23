@@ -1,0 +1,6 @@
+{
+ "why": "S-P18: options_.optim_opt with csminwel. Ignored: as os_algo",
+ "ignore": [
+  "oo_.osr.optimization_info"
+ ]
+}

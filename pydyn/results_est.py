@@ -17,9 +17,9 @@ import numpy as np
 
 from . import matlab as _ml
 from .dynare_bugs import dynare_bug
-from .perturbation import BlanchardKahnError as _BlanchardKahnError
+from .perturbation import BlanchardKahnError as _BlanchardKahnError, dr_ordering
 from .steady import SteadyStateError as _SteadyStateError
-from .matlab import Cell, MatlabError, Struct, Tainted, Unsupported, farr, _F
+from .matlab import Cell, MatlabError, Struct, Tainted, Unsupported, farr, truth, _F
 from .results_post import PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMixin, ModeCheckMixin, FileOutputMixin, EstimationChecksMixin
 
 
@@ -1699,38 +1699,86 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self.set_oo("dsge_var", top)
 
     # ------------------------------------------------------------------ forecast (after stoch_simul)
+    def _stored_rules(self, command, order):
+        """``oo_.dr`` as it stands, as the dict pydyn's simulation and moment functions take (``order``: the order they are used at).
+        A field that is not there is an error, as in Dynare."""
+        R = _R()
+        m = self.model
+        D = self.oo_["dr"]
+
+        def mat(name, S=D):
+            if name not in S:
+                raise R.ResultsError(f"{command}: oo_.dr.{name} is missing (the decision rules in oo_.dr are of another order)",
+                                     matlab_message=f"invalid use of undefined value (oo_.dr.{name})")
+            return np.array(np.atleast_2d(farr(S[name])), float)
+        ov = mat("order_var").ravel().astype(int) - 1
+        _, _, cnt = dr_ordering(m.lead_lag_incidence)
+        nst, nsp = cnt["nstatic"], cnt["npred"] + cnt["nboth"]
+        dr = {"ys": mat("ys").ravel(order="F"), "order_var": ov, "state_var": ov[nst:nst + nsp], "order": order,
+              "ghx": mat("ghx").reshape(m.n_endo, nsp, order="F"), "ghu": mat("ghu").reshape(m.n_endo, m.n_exo, order="F"),
+              "pruning": self.opt_flag("pruning"), "params": m.params.copy(), "_counts": dict(cnt)}
+        if order >= 2:
+            for k in ("ghxx", "ghxu", "ghuu", "ghs2"):
+                dr[k] = mat(k).reshape(m.n_endo, -1, order="F")
+        if order >= 3:
+            for k in ("ghxxx", "ghxxu", "ghxuu", "ghuuu", "ghxss", "ghuss"):
+                if k in D or order == 3:
+                    dr[k] = mat(k).reshape(m.n_endo, -1, order="F")
+        for i in range(order + 1):
+            if f"g_{i}" in D:
+                dr[f"g_{i}"] = mat(f"g_{i}").reshape(m.n_endo, -1, order="F")
+            if isinstance(D.get("pruning"), Struct) and f"g_{i}" in D["pruning"]:
+                dr[f"pruning_g_{i}"] = mat(f"g_{i}", D["pruning"]).reshape(m.n_endo, -1, order="F")
+        if "ghud" in D:                                          # varexo_det (pydyn.varexo_det)
+            def cells(name):
+                return [np.array(np.atleast_2d(farr(x)), float) for x in D[name].items]
+            dr["exo_det_length"] = int(R.py_value(D["exo_det_length"]))
+            dr["ghud"] = cells("ghud")
+            if order == 2 and "ghudud" in D:
+                dr["ghxud"], dr["ghuud"] = cells("ghxud"), cells("ghuud")
+                L = len(dr["ghud"])
+                dr["ghudud"] = {(k % L, k // L): x for k, x in enumerate(cells("ghudud")) if x.size}
+        return dr
+
     def st_forecast(self, st):
-        from .forecast import forecast
+        """forecasts.run(var_list_, M_, options_, oo_, 'simul'): the rules in oo_.dr and the options as they stand."""
+        from .forecast import _histval_state, forecast
+        from .optimal_policy import _hessian_eq_zero
         R = _R()
         self._refresh_options(st)
         self.pull()
         m = self.model
         dr = self.oo_.get("dr")
-        if not isinstance(dr, Struct) or "ghx" not in dr:
-            raise R.ResultsError("forecast: oo_.dr is empty: run stoch_simul first")
+        if not isinstance(dr, Struct) or not len(dr):
+            msg = "forecasts.run: the decision rules have not been computed. Did you forget a stoch_simul-command?"
+            raise R.ResultsError(msg, matlab_message=msg)
+        if self.opt_flag("prefilter"):
+            msg = "forecasts.run: The prefiltering option is not allowed without providing a dataset"
+            raise R.ResultsError(msg, matlab_message=msg)
         order = int(self.opt("order", 2))
-        if self.opt_flag("linear"):
+        if self.opt_flag("linear") or (order > 1 and "ghxx" not in dr and _hessian_eq_zero(m)):
             order = 1
-        sopts = st.get("options") or {}
-        # forecasts.run ('simul'): horizon = options_.periods (the statement's own, else that of an earlier stoch_simul), 5 if 0
+        # horizon = options_.periods (the statement's own, else that of an earlier stoch_simul), 5 if 0
         periods = int(self.opt("periods", 0) or 0) or 5
-        var_list = list(st.get("symbol_list") or [])
-        if not var_list and isinstance(self.oo_.get("var_list"), Cell):
-            var_list = [str(x) for x in self.oo_["var_list"].items]
-        kw = {}
+        rules = self._stored_rules("forecast", order)
+        if m.n_exo_det and self.opt_flag("discretionary_policy"):
+            raise R.ResultsError("forecast: discretionary_policy gives no rule for the varexo_det variables (Dynare's discretionary_policy "
+                                 "stops with them)")
+        if self.opt_flag("loglinear") and not self.ss_flag():            # forecasts.run and simult_.m
+            k = self.log_variable_mask()
+            rules["ys"][k] = np.log(rules["ys"][k])
         eh = self.M_.get("endo_histval")
         eh = None if eh is None else np.asarray(farr(eh), float)
-        if eh is not None and eh.size and eh.ndim == 2 and eh.shape[1] == 1:
-            from .forecast import _histval_state       # forecasts.run: y0 = M_.endo_histval (its logs under loglinear)
-            kw["y0"] = _histval_state(m, eh[:, 0])
-        cs = sopts.get("forecasts.conf_sig", sopts.get("conf_sig"))
-        if cs is not None:
-            kw["conf_sig"] = float(cs)
+        y0 = rules["ys"].copy()
+        if eh is not None and eh.size:
+            y0 = _histval_state(m, eh.reshape(m.n_endo, -1, order="F")[:, -1])       # its logs under loglinear
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                fc = forecast(m, var_list or None, periods=periods, order=order,
-                              pruning=self.opt_flag("pruning"), rng=self.rng, **kw)
+                fc = forecast(m, list(st.get("symbol_list") or []) or None, periods=periods, order=order,
+                              pruning=self.opt_flag("pruning"), rng=self.rng, dr=rules, y0=y0,
+                              conf_sig=float(self.opt("forecasts.conf_sig", 0.9)), replic=int(self.opt("forecast_replic", 1000)),
+                              exo_det_periods=int(self.opt("periods", 0) or 0))
         except (NotImplementedError, ValueError) as exc:
             raise R.ResultsError(f"forecast: {exc}") from None
         out = R.rstruct("oo_.forecast")
@@ -2024,7 +2072,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self.write_options(st.get("options"))          # RamseyModelStatement::writeOutput (instruments, ...)
 
     def st_evaluate_planner_objective(self, st):
-        from .optimal_policy import evaluate_planner_objective, OptimalPolicyError
+        from .optimal_policy import _hessian_eq_zero, evaluate_planner_objective, OptimalPolicyError
         R = _R()
         if st.get("options"):
             self._refresh_options(st)          # options_.ramsey.periods / drop are written before the call, and stay
@@ -2048,6 +2096,14 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     u0 = np.asarray(farr(es), float)[0]
                 order = int(self.opt("order", 2))
                 kw = {}
+                D = self.oo_.get("dr")
+                if not isinstance(D, Struct) or "ys" not in D:
+                    raise OptimalPolicyError("evaluate_planner_objective requires decision rules to have previously been computed "
+                                             "(e.g. by stoch_simul or discretionary_policy)")
+                if order <= 2 and not self.opt_flag("loglinear"):
+                    lq = self.opt_flag("discretionary_policy") or _hessian_eq_zero(self.model)
+                    kw = dict(dr=self._stored_rules("evaluate_planner_objective", 1 if lq else order),
+                              params=self.model.params.copy())
                 if order > 2:
                     # options_.ramsey.periods / drop and the run's random stream (k_order_mean's simulation)
                     dr = self._k_order_dr_for_welfare(order)
@@ -2103,7 +2159,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         """ramsey_policy = ramsey_model + stoch_simul + evaluate_planner_objective (the options are stoch_simul's)."""
         self.model._exec_statement(st)
         self.st_stoch_simul(st)
-        self.st_evaluate_planner_objective(st)
+        self.set_oo("steady_state", self.oo_["dr"]["ys"])          # the driver: oo_.steady_state = oo_.dr.ys
+        self.st_evaluate_planner_objective({**st, "options": {}})
 
     def st_osr(self, st):
         """osr: optimal simple rule parameters (pydyn.optimal_policy.osr), then stoch_simul at the optimum."""
@@ -2114,6 +2171,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self._refresh_options(st)
         self.pull()
         self._set_reduction_default("osr")
+        algo = self.opt("osr.opt_algo", 4)
+        m._osr_options = {"osr.opt_algo": algo if isinstance(algo, str) else int(np.ravel(algo)[0]), "optim_opt": self.opt("optim_opt", ""),
+                          **{k: self.opt_flag(k) for k in ("analytic_derivation", "silent_optimizer", "noprint")}}
         kinds = [x["statementName"] for x in m.statements]
         es0 = self.oo_.get("exo_simul")
         if m.det_shocks and "planner_objective" in kinds and kinds.index("planner_objective") < kinds.index("osr") \
@@ -2449,52 +2509,53 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         return [R.mat(A), R.mat(ghu), R.col(np.asarray(farr(dr["ys"]), float).ravel(order="F")), info, dr, params][:max(nargout, 1)]
 
     def fn_resol(self, args, nargout, first_order_only=False):
-        """[dr, info, params] = resol(check_flag, M_, options_, dr, ys, exo_steady_state, exo_det_steady_state):
-        the rules of order 1 or 2 at the parameters of the M_ passed (order 3 and k_order_solver are refused)."""
-        from .second_order import second_order
-        from .perturbation import first_order, BlanchardKahnError
-        from .steady import SteadyStateError
+        """[dr, info, params] = resol(check_flag, M_, options_, dr, ys, exo_steady_state, exo_det_steady_state): the rules at the
+        structs passed; a failure is returned as Dynare's info code."""
+        from .dynare_errors import info_vector
+        from .optimal_policy import _hessian_eq_zero
+        from .perturbation import LoglinearError, first_order
         R = _R()
-        if len(args) < 6 or not isinstance(args[1], Struct):
+        if len(args) < 6 or not isinstance(args[1], Struct) or not isinstance(args[2], Struct):
             raise Unsupported("resol: unsupported argument list", "results")
-        Mst, ost = args[1], args[2]
-        order = int(R.py_value(R.struct_get(ost, "order")) or 1)
-        if first_order_only:
-            order = 1
-        if order == 2 and (not self._dynare_second_order(2, None) or R.py_value(R.struct_get(ost, "loglinear"))):
-            raise Unsupported("resol at order 2 with k_order_solver or loglinear is not supported", "results")
-        if order not in (1, 2):
-            raise Unsupported(f"resol at order {order} is not supported (orders 1 and 2)", "results")
+        if not isinstance(args[3], Struct) or "order_var" not in args[3]:          # the driver has not called set_state_space
+            raise MatlabError("invalid use of a N_-D array in indexed assignment" if not isinstance(args[3], Struct)
+                              else "structure has no member 'order_var'")
         m = self.model
-        saved = m.params.copy()
-        m.params[:] = np.asarray(farr(Mst["params"]), float).ravel(order="F")
-        try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                ys0 = np.asarray(farr(args[4]), float).ravel(order="F")
-                if ys0.size != m.n_endo:
-                    ys0 = self._ss_start()
-                xs0 = np.asarray(farr(args[5]), float).ravel(order="F")
-                ys_, p_ = self._evaluate_ss(ys0, xs0 if xs0.size == m.n_exo else np.zeros(m.n_exo), True)   # resol.m line 75
-                sol = first_order(m, ys=ys_, params=p_, qz_criterium=self._qz(),
-                                  loglinear=bool(R.py_value(R.struct_get(ost, "loglinear"))))
-                taylor = sol.as_dr()
-                if order == 2 and m.max_deriv_order >= 2:
-                    taylor = second_order(m, sol=sol, pruning=self.opt_flag("pruning"), loglinear=False)
-                    taylor["order"] = 2
-                elif order == 2:
-                    raise Unsupported("resol at order 2 of a model without second derivatives", "results")
-            dr = self._make_dr(sol, taylor, order, self._qz(), ys=ys_)
-            if isinstance(args[3], Struct) and isinstance(dr, Struct):
-                for k_ in ("restrict_var_list", "restrict_columns", "obs_var"):     # resol.m preserves these fields of dr_in
-                    if k_ in args[3] and k_ not in dr:
-                        dr[k_] = args[3][k_]
-            info = 0.0
-        except BlanchardKahnError:
-            dr, info = args[3], 3.0
-        except SteadyStateError as exc:
-            m.params[:] = saved
-            raise R.ResultsError(f"resol: {exc}") from None
-        params = np.asarray(farr(Mst["params"]), float)
-        m.params[:] = saved
-        return [dr, _F(info), R.col(params.ravel(order="F"))][:max(nargout, 1)]
+        with self._with_structs(M_=args[1], options_=args[2]):
+            order = 1 if first_order_only or self.opt_flag("linear") else int(self.opt("order", 2))
+            if order != 1 and (m.max_deriv_order < 2 or _hessian_eq_zero(m)):
+                order = 1
+            oo = self.oo_
+            for k, v in (("steady_state", args[4]), ("exo_steady_state", args[5])):
+                if np.size(farr(v)):
+                    oo = R.struct_set(oo, k, v)
+            self.set_global("oo_", oo)
+            self.pull()
+            p0 = m.params.copy()
+            if truth(args[0]):                              # check_flag (task) 1: check.m's solution
+                try:
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore")
+                        sol = first_order(m, qz_criterium=self._qz(), aim=False)
+                    dr, exc, p = self._make_dr(sol, sol.as_dr(), 1, self._qz(), ys=sol.steady_state), None, sol.params
+                except (_BlanchardKahnError, _SteadyStateError, LoglinearError) as e_:
+                    dr, exc, p = self._failed_dr(e_, self._qz()), e_, None
+                    if (getattr(e_, "info", None) or (0,))[0] == 5:              # the rank is not an error of task 1
+                        dr["full_rank"] = _F(0.0)
+                        exc = None
+            else:
+                try:
+                    dr, _, sol, exc = self._resol(order)
+                except R.ResultsError as e_:
+                    if e_.matlab_message is None:
+                        raise
+                    raise MatlabError(e_.matlab_message) from None
+                p = None if exc is not None else sol.params
+            self._keep_dr_fields(args[3], dr)
+        info = (0.0,) if exc is None else info_vector(exc)
+        if info is None:
+            raise MatlabError(str(exc))
+        if p is None:
+            part = getattr(exc, "partial", None)
+            p = part.get("params") if isinstance(part, dict) else getattr(exc, "params", None)
+        return [dr, R.row(info), R.col(p0 if p is None else np.asarray(p, float))][:max(nargout, 1)]
