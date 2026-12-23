@@ -45,6 +45,7 @@ import numpy as np
 
 from . import option_policy as _opt_policy
 from . import dates as _dates
+from .blocks import BlockError as _BlockError
 from .dynare_bugs import run_scope
 from . import matlab as _ml
 from .matlab import (Cell, Interpreter, MatlabError, Struct, Tainted, Unsupported, arr, farr, ret, truth, _F, _HOST_GLOBALS)
@@ -1004,7 +1005,7 @@ class _Core(CommandsMixin):
             raise ResultsError(f"{kind}: {exc}", matlab_message=getattr(exc, "matlab_message", str(exc))) from None
         except NotImplementedError as exc:             # a feature pydyn's core does not implement: a clean refusal
             raise ResultsError(f"<{kind}>: {exc}") from None
-        except _dates.DateError as exc:
+        except (_dates.DateError, _BlockError) as exc:
             raise ResultsError(f"<{kind}>: {exc}") from None
         finally:
             m._reduction_default = None
