@@ -103,11 +103,12 @@ the same processor time as 1,000 particles.
 
 | Model, share of periods binding | ME | sd at 200 / 500 / 1,000 | Mean error at 1,000 | Guided: mean error / sd |
 |---|---|---|---|---|
-| nk, 15-38% (4 datasets) | 1% | 0.22-0.30 / 0.13-0.20 / 0.11-0.15 | -0.06 to -0.03 | -5 to -29 / 7 to 31 |
-| | 5% | 0.26-0.40 / 0.22-0.25 / 0.14-0.17 | -0.08 to -0.06 | -1.4 to 0.0 / 0.4 to 2.3 |
-| | 25% | 0.36-0.40 / 0.22-0.25 / 0.13-0.20 | -0.10 to -0.05 | -0.1 to 0.0 / 0.14 to 0.23 |
+| nk, 15-38% (4 datasets) | 1% | 0.22-0.30 / 0.11-0.20 / 0.10-0.13 | -0.06 to 0.02 | -5 to -29 / 7 to 31 |
+| | 5% | 0.24-0.40 / 0.22-0.25 / 0.14-0.17 | -0.08 to -0.06 | -1.4 to 0.0 / 0.4 to 2.3 |
+| | 25% | 0.30-0.40 / 0.22-0.25 / 0.13-0.20 | -0.10 to -0.05 | -0.1 to 0.0 / 0.14 to 0.23 |
 | NKM, 4-7% (2 datasets) | 1%, 5% | 0.36-0.51 / 0.32-0.45 / 0.15-0.22 | -0.02 to 0.06 | -0.06 to 0.10 / 0.23 to 0.38 |
-| NKM, 24-28% (2 datasets) | 1%, 5% | 0.68-0.95 / 0.33-0.46 / 0.22-0.47 | -0.01 to 0.06 | -0.05 to 0.03 / 0.16 to 0.49 |
+| NKM, 7% (1 dataset) | 25% | 0.58 / 0.53 / 0.30 | -0.08 | -0.06 / 0.27 |
+| NKM, 24-28% (2 datasets) | 1%, 5% | 0.56-0.95 / 0.33-0.46 / 0.22-0.47 | -0.01 to 0.06 | -0.05 to 0.03 / 0.16 to 0.49 |
 
 The smallest effective sample size was 73-85% of the particles throughout. `nk` errors are against the exact value; the
 mean errors share one set of 20 seeds, and 60 other seeds gave -0.02 (se 0.02). NKM errors are against two runs of 8,000
