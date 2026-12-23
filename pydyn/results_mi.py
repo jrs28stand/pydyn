@@ -131,6 +131,37 @@ class EstimParams(DynareObject):
     def has_field(self, name):
         return name in self.FIELDS
 
+    #: the columns after the index columns, as the keys of the estimated_params entries
+    COLUMNS = ("init_val", "lower_bound", "upper_bound", "prior_distribution", "mean", "std", "p3", "p4", "jscale")
+
+    def peek_field(self, name, raw=False):
+        return self.get_field(name)
+
+    def set_field(self, name, value):
+        from .matlab import Unsupported
+        raise Unsupported(f"estim_params_.{name}: only elements of its matrices can be assigned (estim_params_.{name}(i,j) = x)",
+                          "results")
+
+    def assign_sub(self, name, args, value):
+        """``estim_params_.<name>(i,j) = x``: written into the estimated_params entry of row i, which the next estimation reads."""
+        from .matlab import Unsupported, assign_index
+        m = self.res.model
+        old = np.asarray(farr(self.get_field(name)), float)
+        new = np.asarray(farr(assign_index(old, args, value)), float)
+        first = 2 if name in ("corrx", "corrn") else 1
+        changed = () if new.shape != old.shape else np.argwhere(~((new == old) | (np.isnan(new) & np.isnan(old))))
+        if new.shape != old.shape or any(j < first or j == first + 3 for _, j in changed):
+            raise Unsupported(f"estim_params_.{name}: an assignment that changes its size, the index of a variable or the prior shape",
+                              "results")
+        m.estimated_entries()                                    # builds the list where the statements have not run one by one
+        kind = {"param_vals": lambda e: "param" in e, "var_exo": lambda e: e.get("var") in m._ix,
+                "var_endo": lambda e: "var" in e and e["var"] not in m._ix,
+                "corrx": lambda e: e.get("var1") in m._ix, "corrn": lambda e: "var1" in e and e["var1"] not in m._ix}[name]
+        rows = [k for k, e in enumerate(m._est_entries) if kind(e)]
+        for i, j in changed:
+            k = rows[i]
+            m._est_entries[k] = {**m._est_entries[k], self.COLUMNS[j - first]: float(new[i, j])}
+
 
 class MiMixin:
     def load_partitions(self):
