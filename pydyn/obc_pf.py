@@ -13,6 +13,7 @@ Schorfheide and Villalvazo (IFDP 1272), up to the Student tails and the moment m
 """
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -74,6 +75,7 @@ class ParticleResult:
     failed_members: int = 0                 # draws whose solve failed (weight zero), summed over periods
     failed_periods: list = field(default_factory=list)      # [(period, draws)]
     solves: int = 0                         # model solutions, in units of one per particle and period
+    unguided: np.ndarray = None             # (T,) weight of the particles for which the search found nothing on either side
 
 
 # ------------------------------------------------------------------------------------------------ local derivatives
@@ -317,6 +319,15 @@ def _sides(loc, y, Li, iterations, chunk=4000, N=None):
             r = Li @ (y[:, None] - h)
             z0 = z0 + _gauss(z0, J, r, np.zeros((R, k)), np.zeros(R))[3].T
         E0 = ev(np.arange(R), z0)
+        bad = np.flatnonzero(~np.isfinite(E0[0]))                                 # no model solution there: start closer to zero shocks
+        for frac in (0.5, 0.25, 0.0):
+            if not bad.size:
+                break
+            zt = z0[:, bad] * frac
+            Et = ev(bad, zt)
+            fin = np.isfinite(Et[0])
+            _put(z0, E0, bad[fin], zt[:, fin], Et, fin)
+            bad = bad[~fin]
         best = E0[0].copy()                                                       # smallest objective seen
         for side in (0, 1):
             zc, E = z0.copy(), [np.array(e, copy=True) for e in E0]
@@ -417,7 +428,7 @@ def regime_particle_filter(trans, Y, H, Sigma_e, particles=1000, seed=0, *, pres
     draws._cache.clear()
     trans.max_failed = N
     lW = np.full(N, -np.log(N))                                                   # normalised log weights
-    res = ParticleResult(0.0, np.zeros(T), np.empty((T, X.shape[0])), np.empty(T), np.zeros(T))
+    res = ParticleResult(0.0, np.zeros(T), np.empty((T, X.shape[0])), np.empty(T), np.zeros(T), unguided=np.zeros(T))
     for t in range(T):
         rng = np.random.default_rng(np.random.SeedSequence([seed, 7, t]))        # the same draws at every parameter vector
         o = np.flatnonzero(np.isfinite(Y[:, t]))
@@ -439,6 +450,7 @@ def regime_particle_filter(trans, Y, H, Sigma_e, particles=1000, seed=0, *, pres
             mix = np.column_stack([ps * (1 - defensive), np.full(N, defensive)])
             mix[none] = (0.0, 0.0, 1.0)
             W = np.exp(lW)
+            res.unguided[t] = W[none].sum()
             a1 = lW + lev
             top = a1.max()
             if np.isfinite(top):
@@ -495,6 +507,10 @@ def regime_particle_filter(trans, Y, H, Sigma_e, particles=1000, seed=0, *, pres
         res.binding_share[t] = float(w @ trans.binding[:, 0])
         X = np.where(np.isfinite(X), X, 0.0)
     res.log_likelihood = float(res.lik[presample:].sum())
+    if res.unguided.max(initial=0.0) > 0.5:
+        warnings.warn("particle filter: in some periods the search found no solution near the data for more than half of the "
+                      "particles, so the likelihood is unreliable at these parameters (see the result's `unguided` and `ess`)",
+                      RuntimeWarning, stacklevel=2)
     res.solves = sum(v.nsolve for v in locs.values()) / (N * max(T, 1)) + 1
     return res
 

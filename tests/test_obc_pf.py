@@ -216,3 +216,15 @@ def test_options_and_refusals(nkm, tmp_path):
     m.occbin_constraints.append(m.occbin_constraints[0])
     with pytest.raises(NotImplementedError, match="one occasionally binding"):
         _est(nkm, model=m)
+
+
+def test_search_starts_closer_when_its_start_has_no_solution(nkm):
+    """NKM, bound binding often (data simulated in soak/recovery): in period 19 the shocks that fit the data without the bound
+    have no model solution. The search gave up there, and the likelihood had a standard deviation of 3 over seeds."""
+    from pydyn.enkf_estimation import occbin_problem
+    f = loadmat(Path(__file__).parent / "data" / "pf_guide_nkm.mat")
+    e, _ = _est(nkm, obc_order=1, obc_formulation="lcp", **PF)
+    tr, _Y, _H, Q, _ob = occbin_problem(e, f["theta"].ravel())
+    r = [regime_particle_filter(tr, f["Y"], f["R"], Q, 400, s, obs_rows=tr.obs_rows_of(e._obs_decl)) for s in range(4)]
+    assert max(x.unguided.max() for x in r) == 0 and min(x.ess.min() for x in r) > 0.3 * 400
+    assert np.std([x.log_likelihood for x in r]) < 0.6
