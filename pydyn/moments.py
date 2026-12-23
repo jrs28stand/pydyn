@@ -50,6 +50,7 @@ import numpy as np
 from scipy import linalg, sparse
 from scipy.sparse.linalg import spsolve
 
+from .dynare_bugs import dynare_bug
 from .perturbation import QZ_CRITERIUM, dr_ordering
 
 
@@ -68,6 +69,8 @@ def lyapunov_symm(a, b, qz_criterium=QZ_CRITERIUM, complex_threshold=1e-15):
     if n0 == 1:                       # lyapunov_symm does not look for unit roots in this case
         return b / (1.0 - a * a), np.zeros((1, 0))
     thr = 2.0 - qz_criterium
+    if not np.isfinite(a).all():                       # Octave's schur of a matrix with NaN gives NaN
+        return np.full(a.shape, np.nan), np.zeros((a.shape[0], 0))
     T, U, k = linalg.schur(a, output="real", sort=lambda re, im: abs(complex(re, im)) > thr)
     n = n0 - k
     u = U[:, :k]
@@ -489,6 +492,8 @@ def conditional_variance_decomposition(m, dr, steps, var_list=None, *, Sigma_e=N
     trans[:, R.index_states] = R.ghx
     impulse = R.ghu
     diag_sigma = np.allclose(Sigma, np.diag(np.diag(Sigma)), rtol=0, atol=0)
+    if not diag_sigma and getattr(m, "_sigma_e_flag", False):         # M_.sigma_e_is_diagonal as Dynare's driver would leave it
+        diag_sigma = dynare_bug("stale-sigma-e-diagonal", getattr(m, "_replicate_dynare_bugs", False), m)
     B = impulse * np.sqrt(np.diag(Sigma))[None, :] if diag_sigma else impulse @ np.linalg.cholesky(Sigma)
     cv = np.zeros((n, len(steps), nexo))
     for i in range(nexo):
@@ -1232,7 +1237,11 @@ def simulated_moments(y, var_names=None, *, ivar=None, drop=None, shocks=None, d
     me = None
     if model is not None:
         H, vid = _measurement_error_H(model)
-        if np.any(H != 0):                                                    # ~all(M_.H == 0)
+        use = np.any(H != 0)
+        if use and not np.all(np.any(H != 0, axis=0)) and len(_intersect_stable(ivar, vid)[0]) > 0:
+            # disp_moments.m: "if ~all(M_.H==0)", one element per column
+            use = not dynare_bug("simulated-moments-me-columns", getattr(model, "_replicate_dynare_bugs", False), model)
+        if use:
             obs_pos, isub, iobs = _intersect_stable(ivar, vid)
             if len(obs_pos) > 0:
                 iME = np.nonzero(np.diag(H) != 0)[0]                         # ME with a non-zero variance

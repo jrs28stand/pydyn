@@ -427,6 +427,96 @@ the estimated initial states (`estim_params_.nendoinit`): with `estimate_initial
 stops with "reshape: can't reshape 1xN^2 array to nx x nx array". pydyn computes the Hessian over all the estimated parameters, initial states
 included; `replicate_dynare_bugs=True` stops with Dynare's message. Found in the port of the option (16 Dec; JDyn, same id).
 
+<a id="dynare-bug-k-order-zero-exogenous"></a>
+#### k-order solver: derivatives at zero exogenous variables (`k-order-zero-exogenous`)
+
+The MEX files `k_order_perturbation` and `k_order_welfare` (order 3 and above, `k_order_solver`) take the derivatives of the dynamic model at zero exogenous
+variables, `dyn_first_order_solver.m` and `dyn_second_order_solver.m` at their steady state. With `y = x*exp(a)*k(-1)^alpha` and `x` at 1.2 the order-2 rules of the
+two solvers differ, and Dynare's order-3 rules have a zero response to `k(-1)`. pydyn takes the steady state: its rules are those Dynare gives for the same model
+written with `1.2 + xx`, `xx` a shock of mean 0 (`tests/data/review/solution/b_zx1`, `b_zx2`). `replicate_dynare_bugs=True` takes zero. The warning fires only
+where the derivatives depend on the exogenous values.
+
+<a id="dynare-bug-forecast-exo-det-order2-rows"></a>
+#### `forecast` with `varexo_det` at order 2 (`forecast-exo-det-order2-rows`)
+
+`simult_varexo_det.m` selects the variables of the list (`y_ = y_(ivar,:)`) at order 1 only; at order 2 it returns all of them, and `forecasts.run` reads the rows
+1, 2, ... as the variables of the list. `forecast c k;` stores the paths of the first two declared variables in `oo_.forecast.Mean.c` and `.k`; the bands are right.
+pydyn stores the right paths; `replicate_dynare_bugs=True` reproduces Dynare's.
+
+<a id="dynare-bug-simulated-moments-me-columns"></a>
+#### Simulated variance decomposition with measurement error (`simulated-moments-me-columns`)
+
+`disp_moments.m` tests `if ~all(M_.H==0)`; `M_.H` is a matrix, so the test holds only if every observed variable has a measurement error. With a measurement error on
+some of them `oo_.variance_decomposition_ME` is missing (and its random numbers are not drawn). `disp_th_moments.m` tests `diag(M_.H)`. pydyn computes it;
+`replicate_dynare_bugs=True` leaves it out.
+
+<a id="dynare-bug-loglinear-korder-aux-nan"></a>
+#### `loglinear` with `k_order_solver` (`loglinear-korder-aux-nan`)
+
+`k_order_pert.m` divides the rows of `ghx` and `ghu` by the steady state of every variable, the auxiliary variables of exogenous leads and lags included, which stay in
+levels (`stoch_simul.m`, `dr1.m`): NaN or Inf in the rules and all moments where that steady state is zero. pydyn leaves these variables in levels, as the default solver
+does; `replicate_dynare_bugs=True` reproduces Dynare's rules.
+
+<a id="dynare-bug-loglinear-flag-not-cleared"></a>
+#### `stoch_simul` after `stoch_simul(loglinear)` (`loglinear-flag-not-cleared`)
+
+`stoch_simul.m` restores its options at the end from a copy that keeps `options_.logged_steady_state = 1`, and `steady.m` does not reset the flag, although both put
+levels in `oo_.steady_state`. The next `stoch_simul` "undoes" the logs of levels: `oo_.steady_state` becomes `exp(28.3)` for a capital stock of 28.3, which is also the
+starting point of the next steady state. pydyn clears the flag; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-stale-sigma-e-diagonal"></a>
+#### Conditional variance decomposition after a change of `M_.Sigma_e` (`stale-sigma-e-diagonal`)
+
+`conditional_variance_decomposition.m` goes by `M_.sigma_e_is_diagonal`, which only `shocks` blocks and `estimation` set. After `M_.Sigma_e(1,2) = ...;` the covariance is
+ignored. pydyn looks at the matrix; `replicate_dynare_bugs=True` goes by the flag.
+
+<a id="dynare-bug-planner-welfare-filtered"></a>
+#### Planner objective after a filtered `stoch_simul` (`planner-welfare-filtered`)
+
+`evaluate_planner_objective.m` computes the unconditional welfare from the variances `disp_th_moments` returns, which are those of the filtered variables if
+`hp_filter` or `bandpass_filter` was given to an earlier `stoch_simul` (for a nonlinear model at order 2 it stops: "Theoretical filtered moments not implemented above 1st
+order"). pydyn uses the unfiltered variances; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-check-after-order3"></a>
+#### `check` after an order-3 `stoch_simul` (`check-after-order3`) - noted, not corrected
+
+`oo_.dr` of the k-order solver has no `eigval`: `check` after `stoch_simul(order=3)`, `k_order_solver` or `discretionary_policy` stops while it displays its results. pydyn goes on, in both modes.
+
+<a id="dynare-bug-steady-after-loglinear"></a>
+#### `steady` after `stoch_simul(loglinear)` (`steady-after-loglinear`) - noted, not corrected
+
+`steady` and `check` start from the logged `oo_.steady_state` and can stop ("The steady state has NaNs or Inf."). pydyn starts from the levels, in both modes.
+
+<a id="dynare-bug-forecast-missing-state-var"></a>
+#### `forecast` without `oo_.dr.state_var` (`forecast-missing-state-var`) - noted, not corrected
+
+The rules of AIM, of the k-order solver and of `discretionary_policy` have no `state_var`, which `stochastic_classical.m` reads: `forecast` stops. pydyn goes on, in both modes.
+
+<a id="dynare-bug-forecast-linear-order2"></a>
+#### `forecast` of a linear model after order 2 (`forecast-linear-order2`) - noted, not corrected
+
+`stoch_simul(order=2)` of a linear model computes order-1 rules and leaves `options_.order` at 2: `forecast` stops (`ghs2`). pydyn forecasts at order 1, in both modes.
+
+<a id="dynare-bug-cvd-nonstationary-only"></a>
+#### Conditional variance decomposition of nonstationary variables (`cvd-nonstationary-only`) - noted, not corrected
+
+`disp_th_moments.m` defines `ME_present` only if a variable of the list is stationary, and stops otherwise. pydyn goes on, in both modes.
+
+<a id="dynare-bug-osr-analytic-no-hessian"></a>
+#### `osr(analytic_derivation)` alone (`osr-analytic-no-hessian`) - noted, not corrected
+
+For a nonlinear model at order 1 the preprocessor does not write the second derivatives that the analytic gradient needs, and `osr` stops. pydyn goes on, in both modes.
+
+<a id="dynare-bug-discretionary-varexo-det"></a>
+#### `discretionary_policy` with `varexo_det` (`discretionary-varexo-det`) - noted, not corrected
+
+`discretionary_policy_1.m` stops with a dimension error. pydyn computes the rules of the stochastic part, in both modes; `forecast` is then refused (no rule for the deterministic variables).
+
+<a id="dynare-bug-shock-decomposition-first-order2"></a>
+#### `shock_decomposition` as the first command (`shock-decomposition-first-order2`) - noted, not corrected
+
+`options_.order` still has its default 2 when no earlier command has set it: for a nonlinear purely backward or forward model the smoother stops ("2nd and 3rd order approximation not implemented ..."). pydyn smooths at order 1, in both modes.
+
 <a id="dynare-bug-korder-thread-pool-pointer-order"></a>
 #### k-order solver: thread pool ordered by pointer (`korder-thread-pool-pointer-order`) - noted, not corrected
 

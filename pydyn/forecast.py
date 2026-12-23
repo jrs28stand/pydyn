@@ -313,7 +313,11 @@ def _forecast_core(model, dr, G, H, y0, horizon, ivar, Sigma_e, Hme, varobs, con
     else:
         horizon_sim = horizon
         yf_full = np.vstack([y0, _simulate(dr, np.zeros((horizon, nx)), order=order, pruning=pruning, y0=y0)])
-    yf = yf_full[:, ivar].T                                           # (n_var, 1 + horizon_sim)
+    rows = ivar
+    if use_xd and order == 2 and not np.array_equal(ivar, np.arange(len(ivar))) and dynare_bug(
+            "forecast-exo-det-order2-rows", getattr(model, "_replicate_dynare_bugs", False), model):
+        rows = np.arange(len(ivar))                  # simult_varexo_det.m returns the path of all the variables at order 2
+    yf = yf_full[:, rows].T                                           # (n_var, 1 + horizon_sim)
 
     if order == 1:
         V = np.zeros((n, n))

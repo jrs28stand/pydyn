@@ -1,0 +1,4 @@
+{
+ "why": "M28: shock_decomposition as the first command of a nonlinear backward model: Dynare stops, pydyn goes on (noted bug)",
+ "runs": true
+}

@@ -50,6 +50,27 @@ class KOrderOptionError(KOrderError, SolverOptionError):
     """A Dynare ``error()`` (or a set-up error of pydyn's) that stops the run wherever it occurs, never a penalty of one draw."""
 
 
+def _truthy(v):
+    return str(np.ravel(v)[0]).lower() in ("true", "1", "1.0") if np.size(v) else False
+
+
+def _derivative_point(model, order, yy, x, params, ys):
+    """The exogenous values at which the derivatives of the dynamic model are taken: their steady state.  Dynare's MEX files take
+    them at zero (libkordersim's KordpDynare), a bug where the derivatives depend on them."""
+    if not np.any(x):
+        return x
+    rep = bool(getattr(model, "_replicate_dynare_bugs", False))
+    if model.__dict__.get("_exo_derivative_bug") is None:              # looked at once: at the first solution
+        zero = np.zeros_like(x)
+        with np.errstate(all="ignore"):
+            model._exo_derivative_bug = any(
+                not np.array_equal(model.dynamic_sparse_derivs(o, yy, x, params, ys)[2],
+                                   model.dynamic_sparse_derivs(o, yy, zero, params, ys)[2], equal_nan=True) for o in range(1, order + 1))
+    if model._exo_derivative_bug and dynare_bug("k-order-zero-exogenous", rep, model):
+        return np.zeros_like(x)
+    return x
+
+
 def check_lead_lag(model):
     """stochastic_solvers.m and k_order_pert.m: no solution above order 1 without an endogenous lag, or without a lead (Dynare's
     errors; Dynare++ itself fails on such models)."""
@@ -308,6 +329,8 @@ def k_order(model, order=None, ys=None, params=None, pruning=None, threads=1, li
         raise KOrderError(f"M_.params contains NaN or Inf ({', '.join(bad)}): Dynare's k_order_perturbation, used at "
                           "order 3 and with the k_order_solver option, refuses them too")
     yy, x0 = np.tile(ys, 3), model.exo_steady()
+    if order >= 3 or _truthy(so.get("k_order_solver")):               # solved by the k_order_perturbation MEX file in Dynare
+        x0 = _derivative_point(model, order, yy, x0, params, ys)
     nnz, rows, cols, vals = [], [], [], []
     for o in range(1, order + 1):
         r, c, v = model.dynamic_sparse_derivs(o, yy, x0, params, ys)
@@ -345,16 +368,18 @@ def k_order(model, order=None, ys=None, params=None, pruning=None, threads=1, li
         from .perturbation import log_mask
         mask = log_mask(model)
         d = np.where(mask, ys, 1.0)
+        if np.any(ys[~mask] != 1.0) and dynare_bug("loglinear-korder-aux-nan", getattr(model, "_replicate_dynare_bugs", False), model):
+            d = ys.copy()                            # k_order_pert.m scales the auxiliary exogenous variables as well
         if np.any(ys[mask] <= 0):
             raise KOrderError("The loglinearization of the model cannot be performed, because the "
                               "steady state is not strictly positive")
-        res["ghx"] = res["ghx"] * d[state_var][None, :] / d[order_var][:, None]
-        res["ghu"] = res["ghu"] / d[order_var][:, None]
+        with np.errstate(all="ignore"):
+            inv = 1.0 / d[order_var][:, None]
+            res["ghx"] = inv * res["ghx"] * d[state_var][None, :]
+            res["ghu"] = inv * res["ghu"]
         res["steady_state"] = ys.copy()
-        res["ys"] = np.where(mask, np.log(d), ys)
-        res["loglinear"] = True
-        for i in range(order + 1):                   # the folded tensors are in levels
-            res.pop(f"g_{i}", None)
+        res["ys"] = np.where(mask, np.log(np.where(mask, ys, 1.0)), ys)
+        res["loglinear"] = True                      # the folded tensors g_0, g_1 stay in levels, as Dynare's
     return res
 
 
@@ -399,7 +424,8 @@ def k_order_welfare(model, order=None, ys=None, params=None, pruning=None, qz_cr
         raise KOrderError("dr.ys contains NaN or Inf")
     beta = planner_discount(model, params)
     order_var, _, cnt = dr_ordering(model.lead_lag_incidence)
-    yy, x0 = np.tile(ys, 3), model.exo_steady()
+    yy = np.tile(ys, 3)
+    x0 = _derivative_point(model, order, yy, model.exo_steady(), params, ys)
     nnz, rows, cols, vals = [], [], [], []
     for o in range(1, order + 1):
         r, c, v = model.dynamic_sparse_derivs(o, yy, x0, params, ys)

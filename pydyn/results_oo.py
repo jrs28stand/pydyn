@@ -101,15 +101,20 @@ class CommandsMixin:
             m._accumulate_options("steady", st["options"])
         self._refresh_options(st)
         self.pull()
-        # options_.homotopy_mode stays for the later steady commands of the file, which walk again (replicate mode; pydyn's default
-        # walks for the statement that asks)
-        if st.get("options", {}).get("homotopy_mode") or getattr(m, "_replicate_dynare_bugs", False):
-            mode = int(self._opt_scalar("homotopy_mode") or 0)
-            if mode:
-                self._homotopy_walk(self._homotopy_plan(), mode)
-                self.push()
-                self.push_steady()
-                self.pull()
+        mode = int(self._opt_scalar("homotopy_mode") or 0)
+        if mode and not st.get("options", {}).get("homotopy_mode"):
+            # options_.homotopy_mode stays for the later steady commands of the file, which walk again in Dynare
+            from .dynare_bugs import warn_outer
+            again = bool(getattr(m, "_replicate_dynare_bugs", False))
+            warn_outer("steady: an earlier steady(homotopy_mode=...) left options_.homotopy_mode set. Dynare runs that homotopy again "
+                       "here, which moves its parameters and exogenous variables back to their final values; pydyn does so only with "
+                       "replicate_dynare_bugs=True (options_.homotopy_mode = 0; before steady; avoids the question).", UserWarning)
+            mode = mode if again else 0
+        if mode:
+            self._homotopy_walk(self._homotopy_plan(), mode)
+            self.push()
+            self.push_steady()
+            self.pull()
         self.compute_steady(command=True)
 
     def _homotopy_plan(self):
@@ -289,21 +294,41 @@ class CommandsMixin:
         self.stoch_simul_run(list(st.get("symbol_list") or []))
 
     def _undo_logged_steady(self):
-        """stoch_simul.m (lines 103-107): a steady state logged by an earlier stoch_simul is undone first."""
+        """stoch_simul.m (lines 103-107): a steady state logged by an earlier stoch_simul is undone first.  Dynare goes by
+        options_.logged_steady_state, which stays 1 once a loglinear stoch_simul has run, whatever oo_ holds since."""
+        rep = bool(getattr(self.model, "_replicate_dynare_bugs", False))
         if not self.ss_is_logged():
-            if self.ss_flag():
-                self.set_options("logged_steady_state", _F(0.0))      # a stale flag (steady.m leaves it) is undone too
+            if self._flag_kept or self.ss_flag():
+                from .dynare_bugs import dynare_bug
+                if dynare_bug("loglinear-flag-not-cleared", rep, self.model):
+                    self._exp_steady(np.ones(self.model.n_endo, bool))
+                    return
+                self._flag_kept = False
+                self.set_options("logged_steady_state", _F(0.0))
             return
-        k = self.log_variable_mask()
+        # Dynare takes the exponential of every variable, the auxiliary variables of exogenous leads and lags (never logged) included
+        k = np.ones(self.model.n_endo, bool) if rep else self.log_variable_mask()
+        self._exp_steady(k)
+        self._flag_kept = True
+        self._clear_logged_flag()
+
+    def _clear_logged_flag(self):
+        """options_.logged_steady_state = 0, except in replicate mode: Dynare leaves it at 1 (bug loglinear-flag-not-cleared, which
+        warns where the flag does harm)."""
+        if not getattr(self.model, "_replicate_dynare_bugs", False):                  # bookkeeping of the flag only
+            self.set_options("logged_steady_state", _F(0.0))
+
+    def _exp_steady(self, k):
+        R = _R()
+        ss = np.asarray(farr(self.oo_["steady_state"]), float).ravel(order="F").copy()
         dr = self.oo_.get("dr")
-        if isinstance(dr, Struct) and "ys" in dr:
-            y = np.asarray(farr(dr["ys"]), float).ravel(order="F").copy()
-            y[k] = np.exp(y[k])
-            self.set_oo("dr.ys", _R().col(y))
-        ss = self.oo_steady_levels()
-        self.set_oo("steady_state", _R().col(ss))               # also ends the logged state
-        self._ss_logged = False
-        self.set_options("logged_steady_state", _F(0.0))
+        with np.errstate(over="ignore"):
+            if isinstance(dr, Struct) and "ys" in dr:
+                y = np.asarray(farr(dr["ys"]), float).ravel(order="F").copy()
+                y[k] = np.exp(y[k])
+                self.set_oo("dr.ys", R.col(y))
+            ss[k] = np.exp(ss[k])
+        self.set_oo("steady_state", R.col(ss))               # also ends the logged state
 
     def _estimation_init_logged(self):
         """The logged steady state at a command that reaches dynare_estimation_init.m without going through dynare_estimation.m
@@ -311,7 +336,10 @@ class CommandsMixin:
         ``estimation-init-logged-steady-state``).  pydyn undoes it (the steady state is solved from the levels); with
         ``replicate_dynare_bugs`` it is kept and True is returned: the caller then runs :meth:`_estimation_init_steady_from_logged`."""
         from .dynare_bugs import dynare_bug
-        if self.ss_is_logged() and dynare_bug("estimation-init-logged-steady-state",
+        if not self.ss_is_logged():
+            self._clear_logged_flag()
+            return False
+        if dynare_bug("estimation-init-logged-steady-state",
                                               getattr(self.model, "_replicate_dynare_bugs", False), self.model):
             return True
         self._undo_logged_steady()

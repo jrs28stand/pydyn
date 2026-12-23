@@ -561,7 +561,7 @@ STEADY_KEYS = {"solve_algo", "solve_tolf", "solve_tolx", "steadystate.nocheck", 
 #: options_ fields whose pydyn readers have another default than Dynare: always passed on
 _ALWAYS_OPTIONS = ("order",)
 #: what the driver remembers about the live structs (:meth:`_Core._with_structs`)
-_STRUCT_STATE = ("_last_ss", "_ss_logged", "_flat", "touched", "_json_opts", "_left_options", "refused")
+_STRUCT_STATE = ("_last_ss", "_ss_logged", "_flag_kept", "_flat", "touched", "_json_opts", "_left_options", "refused")
 
 
 class _Core(CommandsMixin):
@@ -572,6 +572,7 @@ class _Core(CommandsMixin):
         from .octave_rng import OctaveRandom
         from .results_m import build_M
         self.model = model
+        model._sigma_e_flag = True                  # M_.sigma_e_is_diagonal as Dynare's driver and commands set it
         model._est_entries, model._est_executed = [], True     # estim_params_ is empty until an estimated_params block has run
         self.mod_file = Path(mod_file)
         self.name = self.mod_file.stem
@@ -585,6 +586,7 @@ class _Core(CommandsMixin):
         self.seed = 0 if seed is None else seed
         self.rng = OctaveRandom(self.seed)         # Dynare's default stream under Octave: randn('state', 0)
         self._ss_logged = False
+        self._flag_kept = False                     # Dynare's options_.logged_steady_state would be 1 with levels in oo_
         self._info = (0.0,)                         # info of the last stoch_simul
         self.last_k = -1
         self.current = None
@@ -831,7 +833,8 @@ class _Core(CommandsMixin):
         S = mat(m.Sigma_e)
         self.set_M("Sigma_e", S)
         self.set_M("Correlation_matrix", mat(m.Correlation_matrix))
-        self.set_M("sigma_e_is_diagonal", np.bool_(not np.any(m.Sigma_e - np.diag(np.diag(m.Sigma_e)))))
+        diagonal = not np.any(m.Sigma_e - np.diag(np.diag(m.Sigma_e)))
+        self.set_M("sigma_e_is_diagonal", np.bool_(m._sigma_e_flag if getattr(m, "_replicate_dynare_bugs", False) else diagonal))
         if m.varobs:
             h = m.me_H(m.varobs)
             self.set_M("H", mat(h) if np.any(h != 0) else _F(0.0))      # Dynare: the scalar 0 without measurement errors
@@ -1005,6 +1008,8 @@ class _Core(CommandsMixin):
             raise ResultsError(f"<{kind}>: {exc}") from None
         finally:
             m._reduction_default = None
+        if kind == "estimation":                       # dynare_estimation_1.m sets the flag from M_.Sigma_e
+            m._sigma_e_flag = not np.any(m.Sigma_e - np.diag(np.diag(m.Sigma_e)))
         self.push()
 
     def _ignored_statement_options(self, st):
@@ -1062,6 +1067,11 @@ class _Core(CommandsMixin):
             self.leave_options("homotopy_from_initval_to_endval", np.bool_(m._homotopy_endval))
         if kind == "histval" and "learnt_in" not in st:
             self._histval_to_M(st)
+        if kind == "shocks" and not st.get("surprise") and "learnt_in" not in st:         # ShocksStatement::writeOutput
+            if st.get("covariance") or st.get("correlation"):
+                m._sigma_e_flag = False
+            elif st.get("overwrite"):
+                m._sigma_e_flag = True
         if kind == "param_init":
             nm = st["name"]                                # the driver also defines the variable
             self.vars[nm] = _F(m.params[m._ip[nm]] if nm in m._ip else m.workspace[nm])

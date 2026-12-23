@@ -1717,7 +1717,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         nst, nsp = cnt["nstatic"], cnt["npred"] + cnt["nboth"]
         dr = {"ys": mat("ys").ravel(order="F"), "order_var": ov, "state_var": ov[nst:nst + nsp], "order": order,
               "ghx": mat("ghx").reshape(m.n_endo, nsp, order="F"), "ghu": mat("ghu").reshape(m.n_endo, m.n_exo, order="F"),
-              "pruning": self.opt_flag("pruning"), "params": m.params.copy()}
+              "pruning": self.opt_flag("pruning"), "params": m.params.copy(), "_counts": dict(cnt)}
         if order >= 2:
             for k in ("ghxx", "ghxu", "ghuu", "ghs2"):
                 dr[k] = mat(k).reshape(m.n_endo, -1, order="F")
@@ -1762,6 +1762,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         # horizon = options_.periods (the statement's own, else that of an earlier stoch_simul), 5 if 0
         periods = int(self.opt("periods", 0) or 0) or 5
         rules = self._stored_rules("forecast", order)
+        if m.n_exo_det and self.opt_flag("discretionary_policy"):
+            raise R.ResultsError("forecast: discretionary_policy gives no rule for the varexo_det variables (Dynare's discretionary_policy "
+                                 "stops with them)")
         if self.opt_flag("loglinear") and not self.ss_flag():            # forecasts.run and simult_.m
             k = self.log_variable_mask()
             rules["ys"][k] = np.log(rules["ys"][k])

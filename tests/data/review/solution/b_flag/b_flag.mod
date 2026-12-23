@@ -1,0 +1,12 @@
+var y c k A; varexo e; parameters alpha beta delta rho sig;
+alpha=0.33; beta=0.99; delta=0.025; rho=0.9; sig=2;
+model;
+ c^(-sig)=beta*c(+1)^(-sig)*(alpha*A(+1)*k^(alpha-1)+1-delta);
+ y=A*k(-1)^alpha; k=y-c+(1-delta)*k(-1); log(A)=rho*log(A(-1))+e;
+end;
+steady_state_model; A=1; k=(alpha/(1/beta-1+delta))^(1/(1-alpha)); y=k^alpha; c=y-delta*k; end;
+shocks; var e; stderr 0.01; end;
+steady;
+stoch_simul(order=1,irf=0,noprint,loglinear) y c; oo_.k1=oo_.steady_state; oo_.f1=options_.logged_steady_state; options_.loglinear=false;
+stoch_simul(order=1,irf=0,noprint) y c; oo_.k2=oo_.steady_state; oo_.f2=options_.logged_steady_state; oo_.d2=oo_.dr;
+stoch_simul(order=1,irf=0,noprint) y c; oo_.k3=oo_.steady_state; oo_.f3=options_.logged_steady_state;
