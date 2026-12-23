@@ -243,7 +243,27 @@ static void np_matmul(bint m, bint n, bint p, const double *A, bint am, bint an,
         }
         goto noblas;
     }
-    if (i1b && i2b) {
+    if (!(i1b && i2b)) {
+        /* numpy copies an operand without contiguous rows or columns (a page A[:, :, i], say): by rows, or by columns when the stride
+         * along the first axis is the smaller one */
+        double *w = (double *)malloc(sizeof(double) * (size_t)((i1b ? 0 : m * n) + (i2b ? 0 : n * p)));
+        if (!w) abort();
+        if (!i1b) {
+            int f = llabs(am) < llabs(an);
+            for (bint i = 0; i < m; i++) for (bint k = 0; k < n; k++) w[f ? k * m + i : i * n + k] = A[i * am + k * an];
+            A = w; am = f ? 1 : n; an = f ? m : 1;
+        }
+        if (!i2b) {
+            double *x = w + (i1b ? 0 : m * n);
+            int f = llabs(bn) < llabs(bp);
+            for (bint k = 0; k < n; k++) for (bint j = 0; j < p; j++) x[f ? j * n + k : k * p + j] = B[k * bn + j * bp];
+            B = x; bn = f ? 1 : p; bp = f ? n : 1;
+        }
+        np_matmul(m, n, p, A, am, an, B, bn, bp, C);
+        free(w);
+        return;
+    }
+    {
         int t1 = i1c ? NoTrans : Trans, t2 = i2c ? NoTrans : Trans;
         bint lda = i1c ? am : an, ldb = i2c ? bn : bp;
         if (A == B && m == p && am == bp && an == bn && t1 != t2) abort();     /* numpy would use syrk */

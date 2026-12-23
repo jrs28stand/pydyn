@@ -152,6 +152,8 @@ def lib():
     L.pydyn_first_order.argtypes = [_i, _i] + [_vp, _q, _q] * 4 + [_vp, _vp, _d, _d] + [_vp] * 6
     L.pydyn_schur_sorted.restype = _i
     L.pydyn_schur_sorted.argtypes = [_i, _vp, _q, _q, _d, _vp, _vp, _ip]
+    L.pydyn_c_matmul.restype = None
+    L.pydyn_c_matmul.argtypes = [_q] * 3 + ([_vp] + [_q] * 2) * 2 + [_vp]
     L.pydyn_irf.restype = None
     L.pydyn_irf.argtypes = [_i, _i, _vp, _q, _q, _vp, _vp]
     L.pydyn_lyapunov_np.restype = _i

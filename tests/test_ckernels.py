@@ -838,6 +838,11 @@ def test_lyapunov_equation_matches_python():
             big = np.zeros((2 * n, 2 * n))
             big[::2, :n] = a
             a = big[::2, :n]
+        if t % 13 < 3:                                                       # b a page of a 3-d array (the derivatives of the covariance)
+            page = np.zeros((n, n, 4), order="F" if t % 13 == 2 else "C") if t % 13 else np.zeros((3 * n, 2 * n))
+            page = page[:, :, 1] if t % 13 else page[::3, ::2]
+            page[:] = b
+            b = page
         qz = 1 - 1e-6 if t % 2 else 1 + 1e-6
 
         def run(f):
@@ -915,3 +920,34 @@ def test_quick_condition_estimate_matches_careful_bounds():
         F = F * np.outer(s, s)
         F = (F + F.T) / 2 if t % 3 else F
         assert _outcome(lambda: ola.inv_det_rcond(F, True, True)) == _outcome(lambda: ola._inv_det_rcond_py(F, True, True)), (t, n)
+
+
+def test_products_follow_numpy_for_every_layout():
+    """np_matmul of kalman.c against numpy's matmul: rows, columns, slices, pages of 3-d arrays (numpy copies operands without contiguous rows
+    or columns before it calls the BLAS), vectors with a stride, dimensions of one."""
+    import ctypes
+    L = _ckernel.lib()
+    rng = np.random.default_rng(41)
+
+    def layout(A, kind):
+        m, n = A.shape
+        if kind == 0:
+            return A
+        if kind == 1:
+            return np.asfortranarray(A)
+        big, at = {2: ((m, n, 3), np.s_[:, :, 1]), 3: ((2, m, n), np.s_[1]), 4: ((2 * m, 3 * n), np.s_[::2, ::3]),
+                   5: ((m + 2, n + 3), np.s_[1:m + 1, 2:n + 2])}[kind % 4 + 2]
+        B = np.zeros(big, order="F" if kind > 5 else "C")
+        B[at] = A
+        return B[at]
+    for t in range(6000):
+        m, n, p = (int(rng.integers(1, 5) if rng.random() < .6 else rng.integers(1, 40)) for _ in range(3))
+        A, B = layout(rng.normal(size=(m, n)), int(rng.integers(0, 10))), layout(rng.normal(size=(n, p)), int(rng.integers(0, 10)))
+        if t % 9 == 0:
+            A[rng.integers(m)] = 0
+        C = np.empty((m, p))
+        L.pydyn_c_matmul(m, n, p, A.ctypes.data, A.strides[0] // 8, A.strides[1] // 8, B.ctypes.data, B.strides[0] // 8, B.strides[1] // 8,
+                         C.ctypes.data)
+        ref = A @ B
+        assert C.tobytes() == np.ascontiguousarray(ref).tobytes(), (m, n, p, A.strides, B.strides)
+    assert ctypes.sizeof(ctypes.c_void_p) == 8
