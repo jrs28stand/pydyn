@@ -637,6 +637,8 @@ def first_order(model, ys=None, params=None, qz_criterium=None, loglinear=None, 
     from . import optimal_policy as _op
     if _op.is_discretionary(model):
         aim = False
+    if not model.info["maximum_endo_lead"]:          # stochastic_solvers.m: purely backward models never reach AIM or a reduction
+        aim, reduction = False, None
     if reduction is None and _op.is_discretionary(model):
         # compute_decision_rules.m: options_.discretionary_policy replaces the solver by discretionary_policy_1
         # (the model has fewer equations than variables: the instruments are the unmatched ones)

@@ -713,7 +713,10 @@ class Model:
         elif kind == "estimated_params_remove":
             self._est_remove(st)
         if kind == "param_init":
-            self.params[self._ip[st["name"]]] = self._value(st["value"])
+            if st["name"] in self._ip:            # a name moved by change_type is only a variable of the workspace (t = 0.4;)
+                self.params[self._ip[st["name"]]] = self._value(st["value"])
+            else:
+                self.workspace[st["name"]] = self._value(st["value"])
         elif kind == "initval" or (kind == "endval" and "learnt_in" not in st):
             target = self.initval if kind == "initval" else self.endval
             self._endval_seen = self._endval_seen or kind == "endval"

@@ -668,10 +668,39 @@ def check_dynare_solve_algo(a, where="dynare_solve"):
                               "conditions; 11: the PATH solver)")
 
 
+def _live_linear(model):
+    """``options_.linear`` as it stands under pydyn.dynare()."""
+    v = (getattr(model, "matlab_options", None) or {}).get("linear")
+    return bool(model.linear) if v is None else bool(np.ravel(v)[0])
+
+
+def _linear_model(model, y0, x, params):
+    """evaluate_steady_state.m for ``options_.linear``: one step ``ys_init - jacob\\fvec``, whatever ``solve_algo`` is."""
+    r = np.asarray(model.static_resid(y0, x, params), float).ravel()
+    if not np.isfinite(r).all():
+        raise _not_found(model, r, x, params, "steady state not found (linear model: the residuals are not finite)")
+    if not np.max(np.abs(r), initial=0.0) > 1e-12:
+        return np.array(y0, float)
+    from scipy import sparse
+    from . import reflapack as _rl
+    from .optimal_policy import _mldivide
+    J = np.asarray(model.static_jac(y0, x, params), float)
+    step = None
+    if _rl.spqr_available() and (_rl.exact() or np.linalg.cond(J, 1) > 1 / _EPS):      # singular (a continuum of steady states):
+        S = sparse.csc_matrix(J)                                                       # the point is that of Octave's sparse \
+        S.eliminate_zeros()
+        step = _rl.sparse_mldivide(S, r)
+    ys = y0 - (_mldivide(J, r) if step is None or not np.isfinite(step).all() else np.ravel(step))
+    if _nan_max(np.abs(static_residuals(model, ys, x, params))) > 1e-6:
+        raise _not_found(model, ys, x, params, "steady state not found (is the model truly linear?)")
+    return ys
+
+
 def _numerical(model, y0, x, params, tol, maxit, solve_algo=None, tolx=None):
     """The numerical search (Dynare: dynare_solve.m called by evaluate_steady_state.m). With a
     ``solve_algo`` pydyn has ported (PORTED_SOLVE_ALGOS) Dynare's algorithm is run as it is, with
     Dynare's defaults maxit=50 and tolx=eps^(2/3); otherwise pydyn's own search."""
+    from . import blocks as _blocks
     from . import bytecode as _bc
     from . import options as _opt
     if _bc.uses_bytecode(model):
@@ -691,8 +720,10 @@ def _numerical(model, y0, x, params, tol, maxit, solve_algo=None, tolx=None):
         return ys
     if solve_algo is not None:
         _validate_solve_algo(model, int(solve_algo))
+    if getattr(model, "_dynare_solve_algo", None) is not None and _live_linear(model) and \
+            "block" not in _blocks.model_block_options(model):
+        return _linear_model(model, y0, x, params)
     if solve_algo is not None and (int(solve_algo) <= 4 or int(solve_algo) >= 9) and int(solve_algo) in DYNARE_SOLVE_ALGOS:
-        from . import blocks as _blocks
         mo = _blocks.model_block_options(model)
         if "block" in mo and "bytecode" not in mo:
             # model(block): evaluate_steady_state.m solves the blocks of the preprocessor's decomposition one after the other
@@ -1242,6 +1273,20 @@ def _f08_kernels():
     return norm2, gemv, gesv
 
 
+def _gelsd(A, b):
+    """LAPACK's dgelsd with rcond = -1 (machine precision), which scipy.linalg.lstsq no longer accepts."""
+    from scipy.linalg import lapack
+    A, b = np.asarray(A, float), np.asarray(b, float).reshape(-1, 1)
+    m, n = A.shape
+    rhs = np.zeros((max(m, n), 1), order="F")
+    rhs[:m] = b
+    lwork, iwork, _ = lapack.dgelsd_lwork(m, n, 1, cond=-1.0)
+    x, _, _, info = lapack.dgelsd(A, rhs, int(lwork), int(iwork), cond=-1.0)
+    if info:
+        raise np.linalg.LinAlgError("dgelsd did not converge")
+    return x[:n, 0]
+
+
 def _trust_region_f08(fun, x, tolx, tolf, maxiter, factor):
     """trust_region_solve of mex/sources/block_trust_region/trust_region.f08 (solve_algo 13 and 14),
     on the system ``fun(x) -> (fvec, fjac)``; x is updated in place. Returns info.  In Octave mode the norms, matrix-vector products
@@ -1276,7 +1321,7 @@ def _trust_region_f08(fun, x, tolx, tolf, maxiter, factor):
         g = gesv(r, b)
         if g is not None:
             return g
-        return linalg.lstsq(r, b, cond=-1.0, lapack_driver="gelsd", check_finite=False)[0]
+        return _gelsd(r, b)
 
     niter, ncsucc, ncslow, info = 1, 0, 0, 0
     fvec, fjac = fun(x)

@@ -431,6 +431,19 @@ class CommandsMixin:
                 continue
             raise _R().ResultsError(f"stoch_simul: {msg}", matlab_message=msg)
 
+    @staticmethod
+    def _k_order_failure(exc, ys):
+        """k_order_pert.m: any error of the k-order solver, the Blanchard-Kahn conditions included, is info 9, and its message is
+        shown (options_.verbosity)."""
+        from .korder import KOrderError
+        if not isinstance(exc, KOrderError) or exc.info is None:
+            print(exc)
+            err = KOrderError(str(exc))
+            err.info = (9.0,)
+            exc = err
+        exc.ys, exc.partial = ys, None
+        return exc
+
     def _resol(self, order):
         """resol(0, M_, options_, ...) (or discretionary_policy_1) at the live structs and ``order`` (local_order): ``(oo_.dr, the
         rules as pydyn's functions take them, the first-order solution, exception)``; where Dynare returns an info code, the
@@ -443,8 +456,9 @@ class CommandsMixin:
         m = self.model
         pruning, loglinear = self.opt_flag("pruning"), self.opt_flag("loglinear")
         disc = self.opt_flag("discretionary_policy")
+        kos = self.opt_flag("k_order_solver") and not disc
         qz = self._qz()
-        dres = None
+        dres = sol = None
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", category=UserWarning)
             try:
@@ -459,7 +473,7 @@ class CommandsMixin:
                     reduction = self._reduction_spec(order)
                     sol = first_order(m, qz_criterium=qz, loglinear=loglinear, reduction=reduction)
                     dr = sol.as_dr()
-                if order >= 2 and not disc:
+                if (order >= 2 or kos) and not disc:
                     if self._dynare_second_order(order, reduction):
                         # stochastic_solvers.m without k_order_solver: dyn_first_order_solver.m + dyn_second_order_solver.m
                         dr = second_order(m, sol=sol, pruning=pruning, loglinear=loglinear)
@@ -469,6 +483,8 @@ class CommandsMixin:
             except (BlanchardKahnError, SteadyStateError) as exc:
                 if getattr(exc, "dynare_error", False):
                     raise self._info_error("stoch_simul", exc) from None
+                if kos and isinstance(exc, BlanchardKahnError):
+                    exc = self._k_order_failure(exc, (exc.partial or {}).get("ys"))
                 return self._failed_dr(exc, qz), None, None, exc
             except OptimalPolicyError as exc:                    # discretionary_policy_1.m's info codes
                 if getattr(exc, "info", None) is None:
@@ -479,7 +495,8 @@ class CommandsMixin:
             except SolverOptionError as exc:                     # an error() of Dynare's solver, whatever noprint says
                 raise R.ResultsError(f"stoch_simul: {exc}", matlab_message=getattr(exc, "matlab_message", str(exc))) from None
             except KOrderError as exc:
-                raise R.ResultsError(f"stoch_simul: {exc}") from None
+                exc = self._k_order_failure(exc, None if sol is None else sol.steady_state)
+                return self._failed_dr(exc, qz), None, None, exc
         # resol.m: dr.ys is the steady state evaluated at the current M_.params (in levels with loglinear, dr1.m), not oo_.steady_state
         # (which stoch_simul leaves alone: a stoch_simul(M_, options_, oo_, var_list_) after set_parameters_locally differs)
         new_dr = self._discretionary_dr(dres) if disc else self._make_dr(
@@ -804,7 +821,7 @@ class CommandsMixin:
         D["ghu"] = R.mat(np.asarray(dr["ghu"], float))
         if eig_aim is not None:             # AIM_first_order_solver.m fills dr.ghx, dr.ghu and dr.eigval only
             D["eigval"] = R.col(eig_aim, True)
-        elif order < 3:                     # Dynare's third-order dr (k_order_perturbation) has none of these
+        elif order < 3 and not self.opt_flag("k_order_solver"):       # k_order_pert.m's dr has none of these
             D["state_var"] = R.row(np.asarray(sol.state_var, int) + 1)
             if not reduced:
                 D["eigval"] = R.col(eig, True)
