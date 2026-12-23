@@ -561,6 +561,19 @@ def refused_options(statement, options):
     return out
 
 
+#: options that Dynare 7.2's preprocessor writes into options_ and that change nothing there: {(statement, option): reason}
+NO_EFFECT = {
+    ("calib_smoother", "updated_covariance"): "none of its filters and smoothers reads options_.updated_covariance",
+    ("estimation", "noconstant"): "dynare_estimation_init.m sets options_.noconstant = 0 on every path",
+}
+
+
+def no_effect(statement, options):
+    """Messages about the options of the statement that have no effect in Dynare 7.2 (nor in pydyn)."""
+    return [f"{statement}({k}): the option has no effect in Dynare 7.2 ({NO_EFFECT[statement, k]}), nor in pydyn"
+            for k, v in (options or {}).items() if (statement, k) in NO_EFFECT and str(v).lower() not in ("false", "0")]
+
+
 def check_statement(statement, options):
     """Message that refuses the statement because of its options (None: all of them are acted on)."""
     bad = refused_options(statement, options)
@@ -601,3 +614,6 @@ for _k in ("lyapunov_fp", "lyapunov_fixed_point_tol",       # pydyn.kalman.lyapu
 _promote("estimation", ["selected_variables_only", "fast_kalman_filter", "conditional_likelihood.status"])
 #: the options of the nonlinear filters (pydyn.nonlinear_estimation acts on them or refuses the value with its reason)
 _promote("estimation", sorted(k for k in SPECS["estimation"]["refused"] if k.startswith("particle.")))
+for _name, _k in NO_EFFECT:                    # accepted, with a warning (no_effect)
+    if _k in SPECS[_name]["refused"]:
+        _promote(_name, [_k])

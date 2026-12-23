@@ -140,10 +140,6 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         sel = self._selected_variables()
         if sel is None:
             return
-        if self.opt_flag("smoothed_state_uncertainty"):
-            raise R.ResultsError("estimation: selected_variables_only with smoothed_state_uncertainty is not supported by "
-                                 "pydyn.dynare() (the covariance arrays of the restricted state space)")
-
     def _selected_variables(self):
         """options_.selected_variables_only (dynare_estimation_init.m): the variables of the estimation / calib_smoother
         list (names; declaration indices in decision-rule order) that the smoother results keep, or None for all.

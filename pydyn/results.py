@@ -954,6 +954,9 @@ class _Core(CommandsMixin):
         why = _opt_policy.check_statement(kind, st.get("options"))
         if why:                                         # an option pydyn does not act on is never silently dropped
             raise ResultsError(f"<{kind}>: {why}")
+        for text in _opt_policy.no_effect(kind, st.get("options")):
+            from .options import warn_once
+            warn_once(m, text)
         self.pull()
         m._reduction_default = None             # set again by the statements that solve with dr=cycle/logarithmic_reduction
         if kind in _VAR_LIST_STATEMENTS:                # the driver's ``var_list_ = {...};`` before the call
