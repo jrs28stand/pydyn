@@ -665,7 +665,6 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self._init_filter_options()
         self.pull()
         self._estimation_order(st, "estimation")
-        self._set_reduction_default("estimation")
         m = self.model
         mh_replic = int(np.max(np.atleast_1d(self.opt("mh_replic", 0) or 0)))
         h_fc = int(self.opt("forecast", 0) or 0)
@@ -690,6 +689,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             # without order=) sees order 1, not stoch_simul's default 2
             self.set_options("order", np.float64(1.0))
         ord_ = int(float(ord_[0] if isinstance(ord_, (list, tuple)) else ord_)) if ord_ is not None else 1
+        self._set_reduction_default("estimation")             # (reads options_.order)
         particle = ord_ >= 2                                  # the preprocessor then writes options_.particle.status = true
         left = self._est_left.setdefault("options", {})       # set once the run is over: the code below reads options_ too
         if particle:
@@ -860,7 +860,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     warnings.simplefilter("ignore")
                     mc = self._run_chains(est, mode)
                     theta = self._set_posterior(est, mc, mode)
-                    if slice_prior:
+                    if not smc and ("posterior_mode" not in self.oo_ or mh_replic > 0
+                                    and est.options["posterior_sampling_method"] == "slice"):
                         self._set_mh_mode(est, mc)
             except (EstimationError, NotImplementedError, ValueError) as exc:
                 raise R.ResultsError(f"estimation: {exc}") from None
@@ -901,7 +902,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 pass
         # dynare_estimation_init.m: the steady state at xparam1 as check_mode_file.m leaves it (read before the optimiser: a
         # mode_file that is also this run's own Output/<fname>_mode.mat has been overwritten by now)
-        self._steady_at_init(est, x_start if x_start is not None else (est.load_mode(mode_file)[0] if mode_file else None))
+        self._steady_at_init(est, x_start if x_start is not None else (est.mode_file_start(mode_file) if mode_file else None))
         if mh_prior_start:              # set_all_parameters(xparam1) at the prior mode: M_ changes, oo_.dr does not
             _apply_theta(theta_final)
             theta = theta_final
@@ -1508,7 +1509,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self._particle_init_fval = None
             return
         try:
-            theta0 = est.x0 if not mode_file else est.load_mode(mode_file)[0]
+            theta0 = est.x0 if not mode_file else est.mode_file_start(mode_file)
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 fval = est.objective(np.asarray(theta0, float))[0]
@@ -1541,7 +1542,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         R = _R()
         m = self.model
         mode_file = est.options.get("mode_file")
-        theta0 = est.load_mode(mode_file)[0] if mode_file else est.x0
+        theta0 = est.mode_file_start(mode_file) if mode_file else est.x0
         xs = np.array([m._oo.get(v, 0.0) for v in m.exo_names], float)
         cal = est.calibration(np.asarray(theta0, float), correlation_me=True)
         params = np.asarray(cal["params"], float)
@@ -2483,7 +2484,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 res["message"]]
 
     def _set_mh_mode(self, est, mc):
-        """``marginal_density.m`` after a slice chain without a mode: ``oo_.posterior_mode`` is the draw with the highest kernel
+        """``marginal_density.m`` after a slice chain, or without a mode: ``oo_.posterior_mode`` is the draw with the highest kernel
         value (``compute_mh_covariance_matrix.m``: file after file, chain after chain, the first maximum of a file; files start at
         the one holding the first kept draw), ``oo_.posterior_std_at_mode`` is NaN (``fill_mh_mode.m``)."""
         R = _R()

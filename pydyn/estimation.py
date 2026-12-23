@@ -3610,6 +3610,11 @@ class Estimation:
             data["hh"] = np.asarray(mode.hessian, float)
         np.savez(path, **data)
 
+    def mode_file_start(self, path):
+        """``xparam1`` as check_mode_file.m leaves it: the values of the mode file; when a mode is to be computed, a file for another
+        list of parameters gives those it has."""
+        return self.load_mode(path, partial=self.options["mode_compute"] not in (0, "0"))[0]
+
     def load_mode(self, path, partial=False):
         """Mode and Hessian (or None) from an ``.npz`` file written by :meth:`save_mode` or from a
         Dynare mode file (``<model>/Output/<model>_mode.mat``, also ``_mh_mode.mat``). The file is
@@ -3641,6 +3646,12 @@ class Estimation:
         x = np.atleast_1d(np.asarray(data["xparam1"], float)).ravel()
         hh = np.atleast_2d(np.asarray(data["hh"], float)) if "hh" in data and np.size(data["hh"]) else None
         names = [str(v).strip() for v in np.atleast_1d(data["parameter_names"])] if "parameter_names" in data else None
+        if names is not None and x.size > self.n and self.options["mode_compute"] in (0, "0"):
+            # check_mode_file.m, "Fix mode_file (remove unused parameters)"
+            for mine in (self.dynare_names(), self.names):
+                if all(v in names for v in mine):
+                    k = [names.index(v) for v in mine]
+                    return x[k], None if hh is None else hh[np.ix_(k, k)]
         if x.size != self.n:
             raise EstimationError(f"mode_file {found}: {x.size} parameters in the file, {self.n} are estimated")
         mine = self.names

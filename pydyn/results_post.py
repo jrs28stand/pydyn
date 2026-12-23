@@ -696,7 +696,7 @@ class EstimationChecksMixin:
         old = o[key]
         o[key] = False
         try:
-            theta0 = est.load_mode(mode_file)[0] if mode_file else est.x0
+            theta0 = est.mode_file_start(mode_file) if mode_file else est.x0
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 fval, code, _pen = est.objective(np.asarray(theta0, float))

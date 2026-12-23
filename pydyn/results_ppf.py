@@ -363,13 +363,17 @@ class PriorPosteriorFunctionMixin:
         sc = I.base
         dataset = self._dynare_object("dataset_")
         info = self._dynare_object("dataset_info")
+        from .perturbation import first_order
 
         def routine(theta):
             ss = est.state_space(theta)
             M_ = self._set_all_parameters(theta, est, self.M_)
             M_ = R.struct_set(M_, "params", R.col(np.asarray(ss["params"], float)))        # M_.params of dynare_resolve
             oo = self.oo_
-            out = I.call(name, [M_, oo.get("dr", np.zeros((0, 0))), oo["steady_state"], oo["exo_steady_state"],
+            sol = first_order(self.model, params=np.asarray(ss["params"], float), ys=np.asarray(ss["ys"], float),
+                              qz_criterium=est.options["qz_criterium"], loglinear=bool(est.options["loglinear"]))
+            dr = self._make_dr(sol, sol.as_dr(), 1, est.options["qz_criterium"], ys=np.asarray(ss["ys"], float))    # dynare_resolve's dr
+            out = I.call(name, [M_, dr, oo["steady_state"], oo["exo_steady_state"],
                                 oo.get("exo_det_steady_state", np.zeros((0, 0))), self.options_, dataset, info], 1, sc)
             if not out:
                 raise R.ResultsError(f"{name}: the routine returned no value")
