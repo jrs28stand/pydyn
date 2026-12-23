@@ -617,3 +617,77 @@ def test_univariate_filter_matches_python(octave):
             nans += bool(np.isnan(L1))
             used += _ckernel.univariate_filter(*args, 1e-10, 1e-6, None, 0, octave, kalman.LOG2PI) is not None
     assert used == 300 and nans > 5
+
+
+@pytest.mark.parametrize("octave", [False, True])
+def test_kalman_filter_singular_period_matches_python(octave):
+    """A forecast-error variance that becomes singular in the course of the sample: Inf, and the densities up to that period."""
+    from pydyn import reflapack as rl
+    if octave and not rl.available():
+        pytest.skip("no reference BLAS/LAPACK")
+    rng = np.random.default_rng(29)
+    singular = rescaled = 0
+    with rl.octave_exact(octave), np.errstate(all="ignore"):
+        for trial in range(80):
+            n = int(rng.integers(2, 8)); pp = int(rng.integers(1, min(n, 4) + 1)); smpl = int(rng.integers(5, 40))
+            T = 0.5 * np.eye(n) if trial % 4 else _stable(rng, n)
+            QQ = np.zeros((n, n)) if trial % 2 else np.diag(10.0 ** rng.uniform(-14, 2, n))
+            P = np.diag(10.0 ** rng.uniform(-5, 4, n))
+            z = np.sort(rng.choice(n, pp, replace=False)); Y = rng.normal(size=(pp, smpl))
+            args = (Y, np.zeros(n), P, T, QQ, np.diag(10.0 ** rng.uniform(-12, 1, pp)) * (trial % 3 > 0), z)
+            kw = dict(return_lik=True, riccati_tol=0.0, kalman_tol=1e-6)
+            L1, l1 = _python(kalman.kalman_filter, *args, **kw)
+            L2, l2 = kalman.kalman_filter(*args, **kw)
+            assert _same_bits(l1, l2) and _same_bits(L1, L2), trial
+            singular += bool(np.isinf(L1))
+            rescaled += _ckernel.kalman_filter(*args, 1e-6, 0.0, octave=octave)[0] == 3 and not np.isinf(L1)
+    assert singular > 5 and rescaled > 5
+
+
+@needs_reference
+def test_mldivide_and_rcond_kernel_match_python():
+    import warnings
+    from pydyn import reflapack as rl
+    rng = np.random.default_rng(28)
+
+    def run(f, *a, **k):
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            x = f(*a, **k)
+        return x, [str(m.message) for m in w if m.category is rl.OctaveSingularWarning]
+    warned = 0
+    with rl.octave_exact(), np.errstate(all="ignore"):
+        for i in range(1500):
+            n = int(rng.integers(2, 9)) if i % 50 else int(rng.integers(20, 90))
+            A = rng.normal(size=(n, n)) * 10.0 ** rng.integers(-3, 4)
+            kind = i % 10
+            if kind == 1:
+                A = A @ A.T; A = (A + A.T) / 2
+            elif kind == 2:
+                A = np.triu(A)
+            elif kind == 3:
+                A = np.tril(A)
+            elif kind == 4:
+                A[:, 0] = A[:, 1]
+            elif kind == 5:
+                A[:, 0] = A[:, 1] * (1 + 1e-15); A[0, 0] *= 1 + 1e-15
+            elif kind == 6:
+                B_ = A[:, :1]; A = B_ @ B_.T + 1e-14 * np.eye(n) * np.abs(A).max() ** 2; A = (A + A.T) / 2
+            elif kind == 7:
+                A = np.diag(np.diag(A)); A[0, 0] *= 1e-20
+            elif kind == 8:
+                A = A + A.T
+            elif kind == 9:
+                A[rng.integers(n), rng.integers(n)] = rng.choice([np.nan, 0.0])
+            A = [np.ascontiguousarray, np.asfortranarray, lambda M: np.repeat(M, 2, axis=1)[:, ::2]][i % 3](A)
+            if kind == 9 and np.isnan(A).any() and i % 4 < 2:
+                continue                                     # dgelsd of a matrix with NaN: nothing to compare
+            B = rng.normal(size=(n, int(rng.integers(1, 5)))) if i % 2 else rng.normal(size=n)
+            typ = "upper" if kind == 2 and i % 4 == 0 else None
+            for trans in (False, True):
+                (x, w1), (y, w2) = run(rl.mldivide, A, B, trans=trans, typ=typ), run(_python, rl.mldivide, A, B, trans=trans, typ=typ)
+                assert _same_bits(x, y) and w1 == w2, (i, kind, trans, w1, w2)
+                assert (x.flags.c_contiguous, x.flags.f_contiguous) == (y.flags.c_contiguous, y.flags.f_contiguous)
+                warned += len(w1)
+            assert _same_bits(rl.rcond(A, typ), _python(rl.rcond, A, typ)), (i, kind)
+    assert warned > 100

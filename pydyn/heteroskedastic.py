@@ -101,7 +101,11 @@ def rqr(R, Qv):
     if _rl.exact():
         R = np.asarray(R, float)
         out = np.empty((R.shape[0], R.shape[0], Qv.shape[2]))
+        done = {}                             # equal slices give equal products
         for t in range(Qv.shape[2]):
-            out[:, :, t] = _rl.mtimes(_rl.mtimes(R, Qv[:, :, t]), R.T)
+            key = Qv[:, :, t].tobytes()
+            if key not in done:
+                done[key] = _rl.mtimes(_rl.mtimes(R, Qv[:, :, t]), R.T)
+            out[:, :, t] = done[key]
         return out
     return np.einsum("ij,jkt,lk->ilt", R, Qv, R)

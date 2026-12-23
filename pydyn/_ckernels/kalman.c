@@ -356,12 +356,13 @@ static int forecast_error_inverse(bint k, const double *F, double tol, double *d
  * in Octave mode: K*Z*P), not in the order of the observations.
  * QQpath: (smpl+1) x n x n covariance path (heteroskedastic_filter) or NULL; steady_from: first period at which the
  * switch to the steady-state gain may happen (0 with a constant QQ; smpl to never switch).
- * Returns 0, 2 (singular until the end of the sample) or 3 (needs the Python code). */
+ * Returns 0, 2 (singular until the end of the sample) or 3 (needs the Python code: *t_steady is then the period, kk its number of
+ * observed series and Fout (pp x pp) its forecast-error variance, kk x kk). */
 int pydyn_kalman_filter(int pp, int smpl, int n, const double *Y, const double *a0, const double *P0,
                         const double *T, const double *QQ0, const double *H, const int64_t *z,
                         const unsigned char *obs, int no_more_missing, double kalman_tol, double riccati_tol,
                         double *det, double *q, int64_t *kk, int *t_steady, const double *QQpath, int steady_from,
-                        int zorder)
+                        int zorder, double *Fout)
 {
     bint N = n, nn = N * N, pq = pp > 0 ? pp : 1;
     double *buf = (double *)malloc(sizeof(double) * (5 * pq * pq + 4 * N * pq + 4 * nn + 3 * N + 3 * pq + 4));
@@ -399,7 +400,11 @@ int pydyn_kalman_filter(int pp, int smpl, int n, const double *Y, const double *
         for (bint i = 0; i < k; i++) v[i] = Y[di[i] * smpl + t] - a[zt[i]];
         for (bint i = 0; i < k; i++)
             for (bint j = 0; j < k; j++) F[i * k + j] = P[zt[i] * N + zt[j]] + H[di[i] * pp + di[j]];
-        if (forecast_error_inverse(k, F, kalman_tol, &det[t], iF, work, piv) != 1) { status = 3; goto done; }
+        if (forecast_error_inverse(k, F, kalman_tol, &det[t], iF, work, piv) != 1) {
+            memcpy(Fout, F, sizeof(double) * k * k);
+            kk[t] = k; *t_steady = t; status = 3;
+            goto done;
+        }
         F_singular = 0;
         VM(k, k, v, iF, w);                            /* v @ iF @ v */
         q[t] = np_dot(k, w, 1, v, 1);

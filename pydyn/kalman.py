@@ -789,10 +789,16 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol=1e-10, riccati_tol=1e-6, pres
     zorder = octave and zflag and np.any(np.diff(np.asarray(z, int)) < 0)
     if not rescale and _ckernel.lib() is not None:
         # compiled recursion, bit for bit with the loop below; the logs (the C library's, as Octave) are taken here
-        status, det, q, kk, ts = _ckernel.kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol,
+        status, det, q, kk, ts, Fbad = _ckernel.kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol,
                                                         data_index, no_more_missing, steady_from, octave=octave, zorder=zorder)
         if status == 2:
             raise FloatingPointError("the variance of the forecast error remains singular until the end of the sample")
+        if status == 3 and _forecast_error_inverse(Fbad, kalman_tol, rescale, signed=True) is None:
+            lik = np.zeros(smpl)                         # singular in period ts: what the loop below returns
+            on = np.flatnonzero(kk[:ts])
+            with np.errstate(invalid="ignore", divide="ignore"):
+                lik[on] = _rl.log(np.where(det < 0, -det, det)[on]) + q[on] + kk[on] * LOG2PI
+            return (np.inf, lik) if return_lik else np.inf
         if status == 0:
             lik = np.zeros(smpl)
             on = np.flatnonzero(kk[:ts])

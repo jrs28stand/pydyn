@@ -112,6 +112,10 @@ def lib():
     L.pydyn_lyap_loop.argtypes = [_i, _vp, _vp, _vp, _d]
     L.pydyn_lyap_set_lapack.restype = None
     L.pydyn_lyap_set_lapack.argtypes = [_vp] * 5
+    L.pydyn_oct_set_lapack.restype = None
+    L.pydyn_oct_set_lapack.argtypes = [_vp] * 3
+    L.pydyn_oct_solve.restype = _i
+    L.pydyn_oct_solve.argtypes = [_i, _i, _vp, ctypes.c_int64, ctypes.c_int64, _i, _i, _vp, _vp]
     L.pydyn_np_solve.restype = _i
     L.pydyn_np_solve.argtypes = [_i, _i, _vp, ctypes.c_int64, ctypes.c_int64, _vp, ctypes.c_int64, ctypes.c_int64, _vp]
     L.pydyn_mt_init_by_array.restype = None
@@ -140,7 +144,7 @@ def lib():
     L.pydyn_ad_full.argtypes = [_i] * 7 + [_d, _d] + [_vp] * 20
     f = L.pydyn_kalman_filter
     f.restype = _i
-    f.argtypes = [_i, _i, _i, _dp, _dp, _dp, _dp, _dp, _dp, _lp, _vp, _i, _d, _d, _dp, _dp, _lp, _ip, _vp, _i, _i]
+    f.argtypes = [_i, _i, _i, _dp, _dp, _dp, _dp, _dp, _dp, _lp, _vp, _i, _d, _d, _dp, _dp, _lp, _ip, _vp, _i, _i, _dp]
     L.pydyn_ola_idr.restype = _i
     L.pydyn_ola_idr.argtypes = [_i, _dp, _i, _i, _vp, _vp, _dp]
     f = L.pydyn_smoother_fwd
@@ -190,8 +194,9 @@ def _ptr(x):
 def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol, data_index=None, no_more_missing=0, steady_from=0,
                   octave=False, zorder=False):
     """The recursion of ``kalman.kalman_filter`` (constant QQ, no rescaling). Returns ``(status, det, q,
-    k, t_steady)``: per period the forecast-error determinant, ``v @ iF @ v`` and the number of observed
-    series; status 0 ok, 2 singular until the end of the sample, 3 rerun in Python.  ``octave``: products in the order
+    k, t_steady, F)``: per period the forecast-error determinant, ``v @ iF @ v`` and the number of observed
+    series; status 0 ok, 2 singular until the end of the sample, 3 rerun in Python (``t_steady``: the period; ``F``, the last output,
+    its forecast-error variance, None otherwise).  ``octave``: products in the order
     of the reference BLAS (Octave's), as ``reflapack.mtimes``.  ``zorder``: the covariance update sums over the observed states in
     increasing order (``kalman.kalman_filter``)."""
     pp, smpl = Y.shape
@@ -210,6 +215,7 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol, data_index=None
     if data_index is not None and len(data_index) != smpl:
         raise ValueError(f"kalman_filter: data_index has {len(data_index)} periods, the data {smpl}")
     obs = None if data_index is None else _obs_mask(data_index, smpl, pp)
+    F = np.empty(pp * pp)
     det, q, kk = np.zeros(smpl), np.zeros(smpl), np.zeros(smpl, np.int64)
     ts = ctypes.c_int(smpl)
     L = lib()
@@ -217,10 +223,13 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol, data_index=None
     try:
         status = L.pydyn_kalman_filter(pp, smpl, n, *[_ptr(x) for x in arrs], _ptr(obs), int(no_more_missing),
                                        float(kalman_tol), float(riccati_tol), _p(det), _p(q), _p(kk, np.int64),
-                                       ctypes.byref(ts), _ptr(qpath), int(steady_from), int(bool(zorder)))
+                                       ctypes.byref(ts), _ptr(qpath), int(steady_from), int(bool(zorder)), _p(F))
     finally:
         L.pydyn_set_ref_matmul(0)
-    return status, det, q, kk, ts.value
+    if status == 3:
+        k = int(kk[ts.value])
+        F = F[:k * k].reshape(k, k)
+    return status, det, q, kk, ts.value, F if status == 3 else None
 
 
 def _sizes(where, **shapes):
@@ -355,6 +364,35 @@ def conditional_lik(Ytild, Ttild, T, R, Lq, cst, pre):
 _lyap_ready = [False]
 
 
+def _set_lapack(L, lap):
+    """Hand the routines of the reference LAPACK (``lap``) to the kernels."""
+    f = lambda *names: [ctypes.cast(getattr(lap, s_), _vp) for s_ in names]           # noqa: E731
+    L.pydyn_lyap_set_lapack(*f("dtrtrs_", "dgetrf_", "dgetrs_", "dpotrf_", "dpotrs_"))
+    L.pydyn_oct_set_lapack(*f("dgecon_", "dpocon_", "dtrcon_"))
+    _lyap_ready[0] = True
+
+
+_OCT_TYPE = {None: -1, "upper": 0, "lower": 1, "hermitian": 2, "full": 3}
+
+
+def oct_solve(lap, A, trans, typ, X=None):
+    """Octave's ``A \\ X`` (``A' \\ X``) in place for a square float64 matrix and a column-major right-hand side, or its ``rcond (A)`` (``X``
+    None), with the reference LAPACK ``lap``: the list of the condition estimates to warn about (``rcond``: the estimate), or None when
+    the Python code has to run (no kernels, or a zero pivot)."""
+    L = _lib if _tried else lib()
+    if L is None:
+        return None
+    if not _lyap_ready[0]:
+        _set_lapack(L, lap)
+    a0, a1 = A.strides
+    if (a0 | a1) & 7 or typ not in _OCT_TYPE:
+        return None
+    rc = np.empty(2)
+    k = L.pydyn_oct_solve(A.shape[0], 0 if X is None else X.shape[1], _addr(A), a0, a1, 1 if trans else 0, _OCT_TYPE[typ],
+                          None if X is None else _addr(X), _addr(rc))
+    return None if k < 0 else rc[:k].tolist()
+
+
 def lyap_loop(T, B, cthr):
     """The back substitution of ``lyapunov_symm.m`` in Octave's arithmetic (``_ckernels/octave_la.c``): ``x`` (n x n), or
     None when the kernel or the reference LAPACK is not available or Octave's least-squares fallback is needed."""
@@ -365,10 +403,7 @@ def lyap_loop(T, B, cthr):
     if not _rl.available():
         return None
     if not _lyap_ready[0]:
-        lap = _rl._LIBS[1]
-        L.pydyn_lyap_set_lapack(*[ctypes.cast(getattr(lap, s_), _vp) for s_ in
-                                  ("dtrtrs_", "dgetrf_", "dgetrs_", "dpotrf_", "dpotrs_")])
-        _lyap_ready[0] = True
+        _set_lapack(L, _rl._LIBS[1])
     n = T.shape[0]
     Tf = np.asfortranarray(T, dtype=float)
     Bf = np.asfortranarray(B, dtype=float)

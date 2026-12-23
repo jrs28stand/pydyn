@@ -670,8 +670,15 @@ def mldivide(A, B, trans=False, typ=None):
     if B.shape[0] != n:
         raise ValueError("operator \\: nonconformant arguments")
     lap = _LIBS[1]
-    t = typ or matrix_type(A)
     nrhs = B.shape[1]
+    if n and nrhs:                                      # the steps below in one compiled call (_ckernels/octave_la.c, pydyn_oct_solve)
+        X = _f(B)
+        rcs = _ckernel.oct_solve(lap, A, trans, typ, X)
+        if rcs is not None:
+            for rc in rcs:
+                _warn_singular(rc)
+            return X.ravel() if vec else X
+    t = typ or matrix_type(A)
     if t in ("upper", "lower"):
         uplo = "U" if t == "upper" else "L"
         Af = np.asarray(A, float, order="F")
@@ -818,6 +825,10 @@ def rcond(A, typ=None):
     if A.size == 1:
         v = float(A.ravel()[0])
         return 0.0 if v == 0 else (1.0 if np.isfinite(v) else 0.0)
+    if A.size and A.shape[0] == A.shape[1]:
+        rc = _ckernel.oct_solve(_LIBS[1], A, False, typ)
+        if rc is not None:
+            return rc[0]
     t = typ or matrix_type(A)
     if t in ("upper", "lower"):
         return _trcon(A, "U" if t == "upper" else "L")
