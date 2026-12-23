@@ -552,3 +552,26 @@ def test_full_analytic_hessian_filter_octave_mode_matches_python():
             assert a[0] == b[0] and _same_bits(a[1], b[1]) and _same_bits(a[2], b[2]), i
             used += _ckernel.ad_full(*args[:11], lambda: args[-1]) is not None
     assert used > 30
+
+
+@needs_reference
+def test_stacked_products_match_python():
+    from pydyn import analytic_derivation_octave as ado, reflapack as rl
+    rng = np.random.default_rng(26)
+    with rl.octave_exact():
+        for i in range(2000):
+            q, m, n, p = int(rng.integers(1, 5)), *(int(x) for x in rng.integers(1, 9, 3))
+            if i % 40 == 0:
+                n = 0
+            if i % 41 == 0:
+                n, p = 20, 30
+            A = rng.normal(size=[(m, n), (q, m, n), (1, m, n)][i % 3]); B = rng.normal(size=[(n, p), (q, n, p)][i % 2])
+            A[rng.random(A.shape) < 0.2] = 0
+            if i % 5 == 1:
+                B = np.swapaxes(np.swapaxes(B, -1, -2).copy(), -1, -2)
+            if i % 5 == 2:
+                A = np.repeat(A, 2, axis=-1)[..., ::2]
+            if i % 5 == 3:
+                B = np.repeat(B, 2, axis=-2)[..., ::2, :]
+            x, y = ado._sq(A, B), _python(ado._sq, A, B)
+            assert _same_bits(x, y), (i, A.shape, B.shape)

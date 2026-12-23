@@ -130,6 +130,8 @@ def lib():
     _q = ctypes.c_int64
     L.pydyn_mtimes.restype = None
     L.pydyn_mtimes.argtypes = [_q, _q, _q, _vp, _q, _q, _vp, _q, _q, _vp]
+    L.pydyn_sq.restype = None
+    L.pydyn_sq.argtypes = [_q] * 4 + ([_vp] + [_q] * 3) * 2 + [_vp]
     L.pydyn_simult1_ref.restype = None
     L.pydyn_simult1_ref.argtypes = [_i] * 3 + [_vp] * 7
     L.pydyn_ad_full.restype = _i
@@ -558,9 +560,12 @@ def simult2_cov(ghx, ghu, ghxx, ghuu, ghxu, cst, ys, y0, ex, pruning, first, las
 def _addr(x):
     """Data address of an array of any layout."""
     try:
-        return _addressof(_c_char.from_buffer(x if x.flags.c_contiguous else x.T))
+        f = x.flags
+        if f.c_contiguous or f.f_contiguous:
+            return _addressof(_c_char.from_buffer(x if f.c_contiguous else x.T))
     except (TypeError, ValueError, BufferError):
-        return x.__array_interface__["data"][0]
+        pass
+    return x.__array_interface__["data"][0]
 
 
 def simult1_ref(ghx, eps, ov, sv, yd0, ys):
@@ -615,3 +620,26 @@ def ad_full(Y, a, P, T, QQ, H, z, D, kalman_tol, riccati_tol, presample, ss_all)
             st = L.pydyn_ad_full(k, mm, pp, smpl, int(presample), -1 if undecided else int(bool(ss_all())), float(kalman_tol),
                                  float(riccati_tol), *[_ptr(x) for x in arrs], _p(DLIK), _p(Hess))
     return None if st else (DLIK, Hess)
+
+
+def sq(A, B):
+    """``analytic_derivation_octave._sq``: the products of a stack of matrices, every element summed from 0 in the order of the inner index.
+    None for the arrays it does not take (more than one stack axis, not float64) or without the kernels."""
+    L = _lib if _tried else lib()
+    na, nb = A.ndim, B.ndim
+    if L is None or not (2 <= na <= 3 and 2 <= nb <= 3) or A.dtype != np.float64 or B.dtype != np.float64:
+        return None
+    m, n = A.shape[-2:]
+    n2, p = B.shape[-2:]
+    qa, qb = A.shape[0] if na == 3 else 1, B.shape[0] if nb == 3 else 1
+    if n != n2 or (qa != qb and qa != 1 and qb != 1):
+        return None
+    q = qa if qb == 1 else qb
+    a0, a1 = A.strides[-2:]
+    b0, b1 = B.strides[-2:]
+    aq, bq = A.strides[0] if qa > 1 else 0, B.strides[0] if qb > 1 else 0
+    if (a0 | a1 | b0 | b1 | aq | bq) & 7:
+        return None
+    C = np.empty((q, m, p) if na == 3 or nb == 3 else (m, p))
+    L.pydyn_sq(q, m, n, p, _addr(A), aq, a0, a1, _addr(B), bq, b0, b1, _addr(C))
+    return C

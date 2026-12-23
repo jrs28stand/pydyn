@@ -969,6 +969,39 @@ void pydyn_mtimes(int64_t m, int64_t n, int64_t p, const double *A, int64_t a0, 
     else ref_matmul(p, n, m, B, b1 / 8, b0 / 8, A, a1 / 8, a0 / 8, C);
 }
 
+/* analytic_derivation_octave._sq: C[b] = A[b] * B[b] (m x n by n x p) for a stack of q products, every element the sum from 0 in the
+ * order of the inner index; strides in bytes (0 along a broadcast stack axis).  C: q x m x p, C order. */
+void pydyn_sq(int64_t q, int64_t m, int64_t n, int64_t p, const double *A, int64_t aq, int64_t a0, int64_t a1, const double *B,
+              int64_t bq, int64_t b0, int64_t b1, double *C)
+{
+    double st[256], *t = n * p <= 256 ? st : (double *)malloc(sizeof(double) * (size_t)(n * p));
+    aq /= 8; a0 /= 8; a1 /= 8; bq /= 8; b0 /= 8; b1 /= 8;
+    for (bint b = 0; b < q; b++) {
+        const double *Bb = B + b * bq;
+        double *Cb = C + b * m * p;
+        if (p == 1) {
+            for (bint i = 0; i < m; i++) {
+                const double *a = A + b * aq + i * a0;
+                double s = 0.0;
+                for (bint k = 0; k < n; k++) s = s + a[k * a1] * Bb[k * b0];
+                Cb[i] = s;
+            }
+        } else if (b1 == 1 || !t) {
+            if (b1 == 1) ref_rows(m, n, p, A + b * aq, a0, a1, Bb, b0, Cb);
+            else for (bint i = 0; i < m; i++) for (bint j = 0; j < p; j++) {
+                double s = 0.0;
+                for (bint k = 0; k < n; k++) s = s + A[b * aq + i * a0 + k * a1] * Bb[k * b0 + j * b1];
+                Cb[i * p + j] = s;
+            }
+        } else {
+            if (b == 0 || bq != 0)
+                for (bint k = 0; k < n; k++) for (bint j = 0; j < p; j++) t[k * p + j] = Bb[k * b0 + j * b1];
+            ref_rows(m, n, p, A + b * aq, a0, a1, t, p, Cb);
+        }
+    }
+    if (t != st) free(t);
+}
+
 /* simulate.py simulate_batch at order 1 in Octave mode (simult_.m), one path: yd(ov, t+1) = ghx * yd(sv, t) + eps(:, t), the steady state
  * added at the end.  ghx: n x nx, column-major; eps: n x T, column-major; yd0: the initial deviations; out: T x n, C order. */
 void pydyn_simult1_ref(int n_, int nx_, int T_, const double *ghx, const double *eps, const int64_t *ov, const int64_t *sv,

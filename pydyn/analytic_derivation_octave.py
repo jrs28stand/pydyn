@@ -39,6 +39,7 @@ import re
 
 import numpy as np
 
+from . import _ckernel
 from . import reflapack as _rl
 from .expr import Translator, safe_name, temp_name     # noqa: F401  (Translator: type of the model's translators)
 
@@ -644,6 +645,9 @@ def _sq(A, B):
     product on the default path)."""
     if not _rl.exact():
         return np.matmul(A, B)
+    C = _ckernel.sq(A, B)                             # the loop below, compiled
+    if C is not None:
+        return C
     C = np.zeros(np.broadcast_shapes(A.shape[:-2], B.shape[:-2]) + (A.shape[-2], B.shape[-1]))
     for l in range(A.shape[-1]):
         C = C + A[..., :, l, None] * B[..., None, l, :]
