@@ -54,7 +54,7 @@ class CommandsMixin:
         """options_.<name> as a Python value (``default`` when absent or empty)."""
         R = _R()
         v = R.struct_get(self.options_, name)
-        if v is None or (isinstance(v, np.ndarray) and v.size == 0):
+        if v is None or (isinstance(v, np.ndarray) and v.size == 0) or (isinstance(v, str) and not v):
             return default
         return R.py_value(v)
 

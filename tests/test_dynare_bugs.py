@@ -19,6 +19,7 @@ FLAG_NAMES = {"replicate_dynare_bugs", "_replicate_dynare_bugs", "replicate_bugs
 COND = {"if", "and", "or", "not", "else"}
 #: flag lines that only move the flag around or give it a default, never choose between the paths
 PLUMBING = {
+    ("nonlinear_estimation.py", 'if getattr(model, "_replicate_dynare_bugs", False):'),      # refusals of Dynare (_refuse_as_dynare)
     ("korder.py", "if replicate_bugs is None:"),
     ("results_est.py", "mean = 0.0 if rep else np.zeros(npar)"),
     ("results_oo.py", 'spec["check"] = bool(kind == "cycle" and getattr(self.model, "_replicate_dynare_bugs", False))'),
@@ -255,7 +256,12 @@ def test_particle_order_2_default_initialization_stops_as_dynare(tmp_path):
         warnings.simplefilter("ignore")
         with pytest.raises(pydyn.ResultsError, match="initial_estimation_checks:: Particle Filter: Initial covariance of the "
                                                      "states is not positive definite"):
-            pydyn.dynare(mod)
+            pydyn.dynare(mod, replicate_dynare_bugs=True)
+    with warnings.catch_warnings(record=True) as w:                 # corrected: a singular initial covariance is legitimate
+        warnings.simplefilter("always")
+        r = pydyn.dynare(mod)
+    assert [str(x.message) for x in _bug_warnings(w) if "nonlinear-singular-initial-covariance" in str(x.message)]
+    assert np.isfinite(float(np.ravel(r.oo_["likelihood_at_initial_parameters"])[0]))
 
 
 def test_initial_guess_redraw_picks_the_default_entries():

@@ -216,9 +216,9 @@ Dynare: `dynare_minimize_objective.m`. pydyn: `Estimation.mode` (`estimation.py`
 
 | # | Dynare | Dynare's method | pydyn now | Current | Target | Evidence | Action |
 |---|---|---|---|---|---|---|---|
-| 113 | `filter_algorithm=sis/apf/cpf/gf/nlkf/gmf` | the particle filters of `+nonlinear_filters` | `pydyn/nonlinear_filters.py` ports (code) | EXACT | 1 | `particle/dsge_base_{sis,apf,cpf,gf,gmf,nlkf}`=match | none |
-| 114 | resampling (`none/systematic/generic`, `kitagawa/stratified/smooth`, threshold) | | ported; `apf`+`smooth` refused (Dynare stops) (code) | EXACT | 1 | `particle/*` | none |
-| 115 | `proposal_approximation`, `distribution_approximation` (cubature / unscented / montecarlo), `cpf_weights` | | ported; `gmf`+montecarlo and murrayjonesparslow with cubature/montecarlo refused (code) | EXACT / REFUSED | 1 / 3 | `tests/test_gmf_rf7.py` | none |
+| 113 | `filter_algorithm=sis/apf/cpf/gf/nlkf/gmf` | the filters of `matlab/nonlinear-filters`; `apf`, `cpf`, `gf`, `gmf`, `nlkf` have wrong likelihoods or proposals | corrected filters by default (`pydyn/nonlinear_filters_corrected.py`), with missing observations; Dynare 7.2's with `replicate_dynare_bugs` (`pydyn/nonlinear_filters.py`) (test) | CORRECTED / EXACT with replication | 1 | `tests/test_nonlinear_missing.py`; replication: `tests/test_nonlinear_estimation.py`, `particle/dsge_base_{sis,apf,cpf,gf,gmf,nlkf}`=match | none; `docs/NONLINEAR_FILTERS.md` |
+| 114 | resampling (`none/systematic/generic`, `kitagawa/stratified/smooth`, threshold) | | ported; `generic`, `stratified` and `smooth` corrected (registry); `apf`+`smooth` refused (Dynare stops) (code) | CORRECTED / EXACT with replication | 1 | `particle/*`, `tests/test_nonlinear_missing.py` | none |
+| 115 | `proposal_approximation`, `distribution_approximation` (cubature / unscented / montecarlo), `cpf_weights` | | all combinations; with `replicate_dynare_bugs`, `gmf`+montecarlo and murrayjonesparslow with cubature/montecarlo are refused (Dynare stops or is wrong) (test) | CORRECTED / EXACT with replication | 1 | `tests/test_gmf_rf7.py`, `tests/test_nonlinear_missing.py` | none |
 
 ## 11. Forecasts, shock decompositions
 

@@ -516,6 +516,7 @@ class BackwardMixin:
         rec[key] = hashlib.sha256(path.read_bytes()).hexdigest()
         rec_path.write_text(json.dumps(rec, indent=0))
         opts["file"] = path.relative_to(base).as_posix()
+        st["_series_name"] = name                       # what options_.dataset.series holds
         return st
 
     def dseries_read(self, fname, init=None):

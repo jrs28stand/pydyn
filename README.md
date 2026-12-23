@@ -32,7 +32,7 @@ preprocessor (C++) on a `.mod` file, reads the JSON it writes, and does the nume
 | Shock groups, `init2shocks`, real-time decomposition, squeeze; decomposition figures (bars, detail panels, year-on-year, flip, steady state) | done, validated incl. the plotted bars against Dynare's drawing calls |
 | Estimation at first order: Kalman likelihood (stationary, diffuse, missing data, univariate), Dynare's priors, posterior mode, Laplace approximation, random-walk Metropolis-Hastings (proposals outside `estimated_params` bounds rejected, as Dynare's code does despite its manual) | done, validated |
 | Posterior samplers beyond RWMH (`pydyn.samplers`): slice (univariate, rotated, multimodal), TaRB (block optimiser: `mode_compute` 1-10 and 101, as `posterior_sampler_options`), independent MH, RWMH/independent MH with Student proposals, SMC (`hssmc`, `dsmh`), `posterior_sampler_options`; through `pydyn.dynare` SMC runs without a mode search and gives posterior statistics from the particles; DSGE-VAR `bayesian_irf`; `filter_decomposition`; `shock_decomposition_backward`; `perfect_foresight_problem`; `var_expectation` `evaluate` | done, validated: replay of Dynare's chains from its seeds (exact for slice, independent MH, Student RWMH; SMC 3e-10 from Dynare's initial particles; TaRB block by block, whole-chain statistics inconclusive) |
-| Estimation at order 2 and above (`NonlinearEstimation`): Dynare's nonlinear filters `sis`, `apf`, `cpf`, `gf` (unscented/cubature/Monte Carlo), `nlkf` and `gmf` (sigma-point approximations of the distribution; Monte Carlo refused), with pruning and the resampling options; common random numbers per evaluation; `mode_compute=8` (Dynare's simplex, ported); RWMH through the existing sampler | done, validated (likelihood 1e-9 to 1e-11 given identical draws, via a bit-exact port of Octave's random number generator; simplex path identical); `nonlinear_filter_initialization=2` (5000-period simulation from the run's Octave stream, pruned or not) validated against Dynare to 1e-10; `gmf` likelihoods validated against Dynare to 1e-9; order 3 through Dynare's `local_state_space_iteration_3` (pruned or not: sis, apf, gf, nlkf validated bit for bit in Octave mode) and above 3 through `local_state_space_iteration_k` (Dynare 7.2's call is broken there: see `docs/HIGHER_ORDER.md`); the online (Liu-West) sampler is not ported; the likelihood at the initial values is evaluated by the checks as Dynare does, so the global random stream continues behind its `nonlinear_filter_initialization=2` draws |
+| Estimation at order 2 and above (`NonlinearEstimation`): Dynare's nonlinear filters `sis`, `apf`, `cpf`, `gf`, `nlkf` and `gmf` (unscented/cubature/Monte Carlo), with pruning (`sis`, `apf`) and the resampling options; the wrong likelihoods of Dynare 7.2's `gf`, `gmf`, `nlkf`, `cpf` and `apf` are corrected and missing observations (NaN) are accepted, which Dynare refuses: see `docs/NONLINEAR_FILTERS.md` (which filter to use, accuracy, mixed frequencies); common random numbers per evaluation; `mode_compute=8` (Dynare's simplex, ported); RWMH through the existing sampler | done, validated (corrected filters: equal to the exact Kalman likelihood on linear models, against an independent particle filter at order 2; with `replicate_dynare_bugs`: Dynare's likelihood to 1e-9 to 1e-11 given identical draws, via a bit-exact port of Octave's random number generator; simplex path identical); `nonlinear_filter_initialization=2` (5000-period simulation from the run's Octave stream, pruned or not) validated against Dynare to 1e-10; `gmf` likelihoods validated against Dynare to 1e-9; order 3 through Dynare's `local_state_space_iteration_3` (pruned or not: sis, apf, gf, nlkf validated bit for bit in Octave mode) and above 3 through `local_state_space_iteration_k` (Dynare 7.2's call is broken there: see `docs/HIGHER_ORDER.md`); the online (Liu-West) sampler is not ported; the likelihood at the initial values is evaluated by the checks as Dynare does, so the global random stream continues behind its `nonlinear_filter_initialization=2` draws |
 | Stochastic extended path (`extended_path`; `use_first_order_solution` supported): dense and sparse (`algo=1`) tree, Tensor-Gaussian-Quadrature / Unscented / Stroud-Cubature-3 / Stroud-Cubature-5 rules, `hybrid=2` correction and `hybrid > 2` (`g_0` of the k-order rule of that order), `extended_path_mc` (order 0) | done, validated against Dynare 7.2 (oo_, M_; `ep/burnside`, `ep/hybrid/rs`) |
 | `smoother_redux` (reduced-state-space smoother: static variables rebuilt from the state, no covariances for lagged static variables) | done, validated; refused with `filter_decomposition`, diffuse periods and OccBin |
 | The `prior` command (state-space fields of `oo_.dr`, `oo_.prior`, `options_.varlist`) | oo_ and M_ validated; the sub-commands' displays and files are reported as not produced |
@@ -829,8 +829,84 @@ warning fires at every use of the stratified method.
 <a id="dynare-bug-particle-apf-student-weights"></a>
 #### `apf` first-stage weights (`particle-apf-student-weights`)
 
-`auxiliary_particle_filter.m` computes `z = sum(PredictionError.*(H\PredictionError),1)`, a squared Mahalanobis distance, and then uses `(z.^2)./ddl` in the Student-t density
-of the first-stage weights: the distance enters to the fourth power. pydyn uses `z/ddl`; `replicate_dynare_bugs=True` reproduces Dynare.
+`auxiliary_particle_filter.m` computes `z = sum(PredictionError.*(H\PredictionError),1)`, a squared Mahalanobis distance, and then uses `(z.^2)./ddl` in a Student-t density: the
+distance enters to the fourth power. The density is that of one variable although there are several, and its scale is the measurement-error covariance `H` alone, although the prediction errors at zero
+innovations also contain the effect of the shocks. The first stage then gives all the weight to a few particles. This does not bias the estimator of the likelihood, but raises its variance (its logarithm is then
+far too low). pydyn uses the multivariate Student density with 3 degrees of freedom and scale `ghu*Q*ghu' + H`, in logarithms; `replicate_dynare_bugs=True` reproduces Dynare. Reported in Stéphane Adjemian's draft merge request [!2672](https://git.dynare.org/Dynare/dynare/-/merge_requests/2672); checked in pydyn (`docs/NONLINEAR_FILTERS.md`).
+
+<a id="dynare-bug-nlkf-predictive-density"></a>
+#### `nlkf`: density of the observations (`nlkf-predictive-density`)
+
+`nonlinear_kalman_filter.m` updates the state with the predictive variance of the observations but takes as density of period t the weighted sum over the sigma points of `N(y; y_i, H)`, with the measurement-error
+covariance only. The likelihood is wrong for every model, a linear one included: -997 log points on a model with 2 states, 2 shocks, 2 observables, 120 periods and measurement errors of 10% of the standard
+deviation of the series (-5 with 50%). pydyn uses the predictive density `N(y; E[y], V[y])` of the update, and equals the Kalman filter on linear models; `replicate_dynare_bugs=True` reproduces Dynare. Reported in Stéphane Adjemian's draft merge request [!2672](https://git.dynare.org/Dynare/dynare/-/merge_requests/2672); checked in pydyn (`docs/NONLINEAR_FILTERS.md`).
+
+<a id="dynare-bug-gf-measurement-timing"></a>
+#### `gf`: timing of the measurement density (`gf-measurement-timing`)
+
+`gaussian_filter.m` draws particles (or sigma points) for the state of period t and evaluates the density of `y(t)` with `measurement_equations.m`, which iterates them one period ahead without shocks: that is
+`E[y(t+1)|s(t)]`, whereas in Dynare's reduced form `y(t)` is a function of `s(t-1)` and of the shocks of t. The likelihood and the filtered moments are wrong (-361 log points on the linear model above). It also
+takes the square root of `H` element by element (complex numbers with correlated measurement errors) and stops when a covariance has reduced rank. pydyn builds the Gaussian proposal, and evaluates the importance
+weights, on `(s(t-1), e(t))`, and equals the Kalman filter on linear models; `replicate_dynare_bugs=True` reproduces Dynare. Reported in Stéphane Adjemian's draft merge request [!2672](https://git.dynare.org/Dynare/dynare/-/merge_requests/2672); checked in pydyn (`docs/NONLINEAR_FILTERS.md`).
+
+<a id="dynare-bug-gmf-measurement-timing"></a>
+#### `gmf`: timing and random components (`gmf-measurement-timing`)
+
+`gaussian_mixture_filter.m` has the timing error of `gaussian_filter.m`, and keeps, for the next period, components selected by a random permutation of a resampling index (the likelihood of a filter
+without draws then depends on random numbers). -375 log points on the linear model above. pydyn runs a Gaussian sum filter: each component is updated with the corrected Gaussian filter and its weight is multiplied by
+its density of `y(t)`. `distribution_approximation=montecarlo`, an error in Dynare 7.2, then works too. `replicate_dynare_bugs=True` reproduces Dynare. Reported in Stéphane Adjemian's draft merge request [!2672](https://git.dynare.org/Dynare/dynare/-/merge_requests/2672); checked in pydyn (`docs/NONLINEAR_FILTERS.md`).
+
+<a id="dynare-bug-gmf-component-covariances"></a>
+#### `gmf`: initial mixture (`gmf-component-covariances`)
+
+The initial components have the initial covariance divided by their number (`temp/sqrt(G)`) and means only a tenth of a standard deviation apart, so the mixture has about a fifth of the initial variance with the default 5
+components. pydyn's initial mixture has the mean and the covariance of the initial distribution; `replicate_dynare_bugs=True` reproduces Dynare. Reported in Stéphane Adjemian's draft merge request [!2672](https://git.dynare.org/Dynare/dynare/-/merge_requests/2672); checked in pydyn (`docs/NONLINEAR_FILTERS.md`).
+
+<a id="dynare-bug-gmf-shock-mixture-variance"></a>
+#### `gmf`: variance of the shocks (`gmf-shock-mixture-variance`)
+
+With `mixture_structural_shocks=1`, the default, the shocks are a mixture whose means are the sigma points of `N(0,Q)` and whose components all have the covariance `Q`: the mixture has covariance `2Q`; with values above 1 the
+components have covariance `Q/w_i`, which is larger still. pydyn uses `N(0,Q)` and refuses values above 1; `replicate_dynare_bugs=True` reproduces Dynare. Reported in Stéphane Adjemian's draft merge request [!2672](https://git.dynare.org/Dynare/dynare/-/merge_requests/2672); checked in pydyn (`docs/NONLINEAR_FILTERS.md`).
+
+<a id="dynare-bug-cpf-proposal-state-space"></a>
+#### `cpf`: proposal (`cpf-proposal-state-space`)
+
+`conditional_particle_filter.m` draws the state of period t from a Gaussian approximation of its distribution given `s(t-1)` and `y(t)`. With fewer shocks than states (most models) this distribution is singular: the Cholesky
+factorisation fails (`LIK = -Inf`) or succeeds by rounding. In a nonlinear model the drawn states do not satisfy the law of motion. pydyn builds the proposal for the shocks and moves the particles with the law of motion;
+`replicate_dynare_bugs=True` reproduces Dynare. Reported in Stéphane Adjemian's draft merge request [!2672](https://git.dynare.org/Dynare/dynare/-/merge_requests/2672); checked in pydyn (`docs/NONLINEAR_FILTERS.md`).
+
+<a id="dynare-bug-cpf-murrayjonesparslow-timing"></a>
+#### `cpf_weights=murrayjonesparslow` (`cpf-murrayjonesparslow-timing`)
+
+The weights use the density of `y(t)` at `E[y(t+1)|s(t)]` (see `gf-measurement-timing`), and with `proposal_approximation=cubature` or `montecarlo` the predicted state variance is a (points x points) matrix. pydyn uses the exact importance
+weights (an unbiased estimator of the likelihood) with all three approximations; `replicate_dynare_bugs=True` reproduces Dynare (and refuses the last two). Reported in Stéphane Adjemian's draft merge request [!2672](https://git.dynare.org/Dynare/dynare/-/merge_requests/2672); checked in pydyn (`docs/NONLINEAR_FILTERS.md`).
+
+<a id="dynare-bug-particle-smooth-resampling"></a>
+#### `resampling_method=smooth` with several states (`particle-smooth-resampling`)
+
+`multivariate_smooth_resampling.m` orthogonalises the particles with uncentred, unweighted moments, resamples every component separately with a sorted output and pairs the components by rank, so all the new particles lie
+on one monotone curve. pydyn whitens them with their weighted mean and covariance, fixes the signs of the eigenvectors and pairs the components at random; `replicate_dynare_bugs=True` reproduces Dynare. The corrected
+method keeps the mean and the covariance but not nonlinear dependence between the states: prefer `kitagawa` when the model is strongly nonlinear. The warning fires with two or more states. Reported in Stéphane Adjemian's draft merge request [!2672](https://git.dynare.org/Dynare/dynare/-/merge_requests/2672); checked in pydyn (`docs/NONLINEAR_FILTERS.md`).
+
+<a id="dynare-bug-particle-pruned-initial-state"></a>
+#### Particle filters with pruning: initial state (`particle-pruned-initial-state`)
+
+`sequential_importance_particle_filter.m` and `auxiliary_particle_filter.m` set the pruned components of the initial particles to the whole state (`StateVectors_ = StateVectors`, or `repmat(StateVectors,3,1)` at order 3). At order 3
+the MEX file adds the three components, so the filter starts at three times the deviation from the steady state; at order 2 the first-order component, whose mean is zero, contains the constant `ghs2/2`. In pydyn the
+components add up to the initial state: first order = the Gaussian deviation, second order = the constant, third order = 0; `replicate_dynare_bugs=True` reproduces Dynare. Merge request !2672 instead draws from the ergodic
+moments of the pruned system (`docs/NONLINEAR_FILTERS.md` says why pydyn does not).
+
+<a id="dynare-bug-nonlinear-singular-initial-covariance"></a>
+#### Singular covariance of the initial states (`nonlinear-singular-initial-covariance`)
+
+`non_linear_dsge_likelihood.m` rejects the parameters (info 201) when `chol` fails on the covariance of the initial states. It is legitimately singular when some states are exact functions of the others (lagged variables, growth
+rates), and whether `chol` notices depends on rounding. pydyn accepts a positive semi-definite matrix; `replicate_dynare_bugs=True` rejects it. The warning fires when `chol` fails on a semi-definite matrix. Reported in Stéphane Adjemian's draft merge request [!2672](https://git.dynare.org/Dynare/dynare/-/merge_requests/2672); checked in pydyn (`docs/NONLINEAR_FILTERS.md`).
+
+<a id="dynare-bug-particle-initialization-2-finite-check"></a>
+#### `nonlinear_filter_initialization=2`: exploding simulations (`particle-initialization-2-finite-check`)
+
+The test `any(any(isnan(y_))) || any(any(isinf(y_))) && ~options_.pruning` binds `&&` first, so that with pruning an infinite simulated state is accepted. pydyn rejects every non-finite value (info 202);
+`replicate_dynare_bugs=True` reproduces Dynare. Reported in Stéphane Adjemian's draft merge request [!2672](https://git.dynare.org/Dynare/dynare/-/merge_requests/2672); checked in pydyn (`docs/NONLINEAR_FILTERS.md`).
 
 <a id="dynare-bug-dynare-solve-block-columns"></a>
 #### `dynare_solve` blocks of a structurally singular system (`dynare-solve-block-columns`)

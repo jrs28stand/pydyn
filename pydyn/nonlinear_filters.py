@@ -14,7 +14,13 @@
 # GNU General Public License as published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version. It is distributed WITHOUT ANY WARRANTY; see the
 # GNU General Public License (file LICENSE) for details.
-"""Dynare's nonlinear filters for second-order approximated models.
+"""Dynare's nonlinear filters for models approximated at order 2 and above.
+
+``gf``, ``gmf``, ``nlkf``, ``cpf`` and ``apf`` of Dynare 7.2 have defects in their likelihoods (README, section "Dynare bugs pydyn
+corrects"; docs/NONLINEAR_FILTERS.md). By default the corrected filters of :mod:`pydyn.nonlinear_filters_corrected` run; with
+``replicate_bugs`` the functions of this file whose names start with ``_dynare_`` reproduce Dynare 7.2. ``sis`` is one function.
+
+Missing observations (``NaN`` in ``Y``) are accepted by all the filters, except with ``replicate_bugs`` (Dynare 7.2 refuses them).
 
 The state space is the reduced form of ``non_linear_dsge_likelihood.m``: the rows of the decision
 rule restricted to the union of the state and observed variables (``dr.restrict_var_list``),
@@ -34,9 +40,9 @@ whether the computed product happens to be exactly symmetric, which depends on t
 BLAS. pydyn applies the same rule to its own product; given the same decomposition the result is
 Dynare's.
 
-What looks like a slip in Dynare's code is corrected by default and reproduced with ``replicate_dynare_bugs`` (the four defects
-of the particle filters in README, section "Dynare bugs pydyn corrects"; what remains in ``DYNARE_QUIRKS`` is reproduced); configurations where Dynare's code stops with an error raise
-:class:`NonlinearFilterError` with the reason.
+What looks like a slip in Dynare's code is corrected by default and reproduced with ``replicate_dynare_bugs`` (what remains in
+``DYNARE_QUIRKS`` is reproduced); configurations where Dynare's code stops with an error raise :class:`NonlinearFilterError` with the
+reason.
 """
 from __future__ import annotations
 
@@ -56,11 +62,11 @@ __all__ = ["ReducedForm", "ParticleOptions", "NonlinearFilterError", "local_stat
            "spherical_radial_sigma_points", "reduced_rank_cholesky", "probability2", "neff", "resample",
            "traditional_resampling", "multivariate_smooth_resampling", "univariate_smooth_resampling",
            "sequential_importance_particle_filter", "auxiliary_particle_filter", "conditional_particle_filter",
-           "gaussian_filter", "nonlinear_kalman_filter", "gaussian_mixture_filter", "FILTERS", "DYNARE_QUIRKS"]
+           "initial_particles", "gaussian_filter", "nonlinear_kalman_filter", "gaussian_mixture_filter", "FILTERS", "DYNARE_QUIRKS"]
 
 #: behaviour of Dynare 7.2 that pydyn reproduces by default, without a switch: judged possibly intended (needs the owner's decision)
-#: or intended. The defects of the particle filters that look like slips are corrected by default and registered (``pydyn.dynare_bugs``:
-#: particle-resampling-threshold, particle-sis-generic-no-resampling, particle-stratified-resampling, particle-apf-student-weights).
+#: or intended. The defects of the filters are corrected by default and registered (``pydyn.dynare_bugs``: the entries ``particle-*``,
+#: ``gf-*``, ``gmf-*``, ``nlkf-*`` and ``cpf-*``).
 DYNARE_QUIRKS = (
     "gf and nlkf with sigma points: no resampling options are used (the nodes are deterministic: intended)",
 )
@@ -398,7 +404,8 @@ def univariate_smooth_resampling(weights, particles, number_of_new_particles, u)
 
 
 def multivariate_smooth_resampling(particles, weights, rng, symmetric=None):
-    """``multivariate_smooth_resampling.m``; ``symmetric`` forces the choice of eigensolver (default:
+    """Dynare 7.2's ``multivariate_smooth_resampling.m`` (components paired by rank, uncentred unweighted moments:
+    ``particle-smooth-resampling`` in the README); ``symmetric`` forces the choice of eigensolver (default:
     the symmetric one if the product is exactly symmetric, as MATLAB/Octave)."""
     N = len(weights)
     s = particles.shape[1]
@@ -434,6 +441,9 @@ def resample(particles, weights, opts: ParticleOptions, rng):
     if m == "smooth":
         if particles is None:
             raise NonlinearFilterError("Particle = 0 is incompatible with the resampling_method=smooth method!")
+        if np.shape(particles)[1] > 1 and not dynare_bug("particle-smooth-resampling", opts.replicate_bugs):
+            from .nonlinear_filters_corrected import whitened_smooth_resampling
+            return whitened_smooth_resampling(particles, weights, rng)
         return multivariate_smooth_resampling(particles, weights, rng)
     raise NonlinearFilterError("Unknown sampling method!")
 
@@ -451,9 +461,51 @@ def _lower_chol(X, what):
         raise NonlinearFilterError(f"chol: {what} is not positive definite (Dynare stops with an error)") from None
 
 
+def _refuse_missing(Y, replicate):
+    if replicate and np.isnan(Y).any():
+        raise NonlinearFilterError("initial_estimation_checks:: particle filtering does not support missing observations "
+                                   "(Dynare 7.2; pydyn's default, without replicate_dynare_bugs, handles them)")
+
+
+def initial_particles(rf, S0, N, rng, pruning, replicate_bugs=False, mm=np.matmul):
+    """The initial particles N(StateVectorMean, S0 S0') and, with ``pruning``, the components of their pruned state space.
+
+    The components must add up to the state: first-order part = the Gaussian deviation (mean zero), second-order part = the
+    constant ``StateVectorMean - steady state``, third-order part = 0. Dynare 7.2 sets every component to the whole state
+    (``particle-pruned-initial-state`` in the README): at order 3 the pruned system then starts at three times the deviation."""
+    dev = mm(S0, rng.randn(S0.shape[1], N))
+    X = dev + rf.StateVectorMean[:, None]
+    if not pruning:
+        return X, None
+    ss = rf.state_variables_steady_state[:, None]
+    if ((rf.order == 3 or np.any(rf.StateVectorMean != rf.state_variables_steady_state))
+            and dynare_bug("particle-pruned-initial-state", replicate_bugs)):
+        return X, rf.pruned_initial(X)
+    first = dev + ss
+    if rf.order == 3:
+        return X, np.concatenate([first, np.tile(rf.StateVectorMean[:, None], (1, N)), np.tile(ss, (1, N))])
+    return X, first
+
+
+def _initial_root(rf, replicate_bugs):
+    """The factor of the initial covariance: ``chol`` in Dynare 7.2, which stops if it is singular; it may be singular here."""
+    try:
+        return _chol_upper(rf.StateVectorVariance).T
+    except np.linalg.LinAlgError:
+        from .nonlinear_filters_corrected import semidefinite_root
+        S = semidefinite_root(rf.StateVectorVariance)
+        if S is None or dynare_bug("nonlinear-singular-initial-covariance", replicate_bugs):
+            raise NonlinearFilterError("chol: the initial state variance is not positive definite (Dynare stops with an "
+                                       "error)") from None
+        return S
+
+
 def sequential_importance_particle_filter(rf: ReducedForm, Y, start, opts: ParticleOptions, rng):
-    """``sequential_importance_particle_filter.m`` (``filter_algorithm = sis``)."""
+    """``sequential_importance_particle_filter.m`` (``filter_algorithm = sis``), with missing observations."""
     start = 1 if start is None else int(start)
+    _refuse_missing(Y, opts.replicate_bugs)
+    missing = np.isnan(Y)
+    patterns = {} if missing.any() else None          # observed rows -> (rows, H[i, i], constant)
     T = Y.shape[1]
     mf0, mf1 = rf.mf0, rf.mf1
     n, p, q = len(mf0), len(mf1), rf.Q.shape[0]
@@ -464,23 +516,37 @@ def sequential_importance_particle_filter(rf: ReducedForm, Y, start, opts: Parti
         return np.nan, lik
     from . import reflapack as _rl
     octave = _rl.exact()                          # Octave's operators (reference BLAS/LAPACK, C-library exp/log, sums in order)
-    with np.errstate(divide="ignore"):
-        if octave:
-            const_lik = math.log(2 * math.pi) * p + float(_rl.log(np.array([_octave_det(H)]))[0])
-        else:
-            const_lik = np.log(2 * np.pi) * p + np.log(np.linalg.det(H))
-    S0 = _lower_chol(rf.StateVectorVariance, "the initial state variance")
+    def constant(H, p):
+        with np.errstate(divide="ignore"):
+            if octave:
+                return math.log(2 * math.pi) * p + float(_rl.log(np.array([_octave_det(H)]))[0])
+            return np.log(2 * np.pi) * p + np.log(np.linalg.det(H))
+    const_lik, allobs, Hfull = constant(H, p), np.asarray(mf1), H
+    S0 = _initial_root(rf, opts.replicate_bugs)
     Qc = _lower_chol(rf.Q, "Q")
     mm = _rl.mtimes if octave else (lambda a, b: a @ b)
     weights = np.ones(N) / N
-    StateVectors = mm(S0, rng.randn(S0.shape[1], N)) + rf.StateVectorMean[:, None]
     pruning = bool(opts.pruning)
-    StateVectors_ = rf.pruned_initial(StateVectors) if pruning else None
+    StateVectors, StateVectors_ = initial_particles(rf, S0, N, rng, pruning, opts.replicate_bugs, mm)
     mf0_ = rf.pruned_state_rows()
     for t in range(T):
         eps = mm(Qc, rng.randn(q, N))
         tmp, tmp_ = iterate_law_of_motion(StateVectors, eps, rf, pruning, StateVectors_)
-        PE = Y[:, t:t + 1] - tmp[mf1, :]
+        if patterns is None:
+            PE = Y[:, t:t + 1] - tmp[mf1, :]
+        else:
+            key = missing[:, t].tobytes()
+            if key not in patterns:
+                i = np.flatnonzero(~missing[:, t])
+                patterns[key] = (i, Hfull[np.ix_(i, i)], constant(Hfull[np.ix_(i, i)], i.size) if i.size else 0.0)
+            i, H, const_lik = patterns[key]
+            if i.size == 0:                       # nothing observed: the particles move, no weighting, no resampling
+                lik[t] = 0.0
+                StateVectors = tmp[mf0, :]
+                if pruning:
+                    StateVectors_ = tmp_[mf0_, :]
+                continue
+            PE = Y[i, t:t + 1] - tmp[allobs[i], :]
         if octave:
             lnw = -0.5 * (const_lik + np.cumsum(PE * _rl.mldivide(H, PE), axis=0)[-1])
             dfac = np.max(lnw)
@@ -531,8 +597,19 @@ def _solve(H, B):
 def auxiliary_particle_filter(rf: ReducedForm, Y, start, opts: ParticleOptions, rng):
     """``auxiliary_particle_filter.m`` (``filter_algorithm = apf``)."""
     start = 1 if start is None else int(start)
+    _refuse_missing(Y, opts.replicate_bugs)
     if opts.resampling_method == "smooth":
         raise NonlinearFilterError("auxiliary_particle_filter: resampling_method=smooth is not supported.")
+    if dynare_bug("particle-apf-student-weights", opts.replicate_bugs):
+        return _dynare_auxiliary_particle_filter(rf, Y, start, opts, rng)
+    if opts.pruning and rf.order == 3:
+        dynare_bug("particle-auxiliary-pruning", False)              # Dynare 7.2 stops there
+    from . import nonlinear_filters_corrected as nlc
+    return nlc.auxiliary_particle_filter(rf, Y, start, opts, rng)
+
+
+def _dynare_auxiliary_particle_filter(rf, Y, start, opts, rng):
+    """Dynare 7.2's ``auxiliary_particle_filter.m``."""
     T = Y.shape[1]
     mf0, mf1 = rf.mf0, rf.mf1
     n, p, q = len(mf0), len(mf1), rf.Q.shape[0]
@@ -546,12 +623,11 @@ def auxiliary_particle_filter(rf: ReducedForm, Y, start, opts: ParticleOptions, 
     with np.errstate(divide="ignore"):
         const_lik = np.log(2 * np.pi) * p + np.log(np.linalg.det(H))
     weights = np.ones(N) / N
-    StateVectors = S0 @ rng.randn(S0.shape[1], N) + rf.StateVectorMean[:, None]
     pruning = bool(opts.pruning)
-    if pruning and rf.order == 3 and dynare_bug("particle-auxiliary-pruning", rf.replicate_bugs):
+    if pruning and rf.order == 3 and dynare_bug("particle-auxiliary-pruning", True):
         # auxiliary_particle_filter.m: mf0_(mask2) = mf0_(mask2)+size(ghx,1), with no variable ghx in the function
         raise NonlinearFilterError("'ghx' undefined (Dynare 7.2's auxiliary_particle_filter.m at order 3 with pruning)")
-    StateVectors_ = rf.pruned_initial(StateVectors) if pruning else None
+    StateVectors, StateVectors_ = initial_particles(rf, S0, N, rng, pruning, True)
     mf0_ = rf.pruned_state_rows()
     ddl = 3.0
     cst = np.exp(gammaln((ddl + 1) / 2) - gammaln(ddl / 2))
@@ -560,7 +636,7 @@ def auxiliary_particle_filter(rf: ReducedForm, Y, start, opts: ParticleOptions, 
         PE = Y[:, t:t + 1] - tmp[mf1, :]
         z = np.sum(PE * _solve(H, PE), axis=0)
         # auxiliary_particle_filter.m: z is already a squared Mahalanobis distance but the Student-t density squares it again
-        zt = z ** 2 if dynare_bug("particle-apf-student-weights", opts.replicate_bugs) else z
+        zt = z ** 2
         tau_tilde = weights * (cst / (np.sqrt(ddl * np.pi) * (1 + zt / ddl) ** ((ddl + 1) / 2)) + 1e-99)
         tau_tilde = tau_tilde / np.sum(tau_tilde)
         indx = resample(None, tau_tilde, opts, rng)
@@ -614,8 +690,7 @@ def _batched_lower_solve(S, B):
 
 
 def conditional_particle_filter(rf: ReducedForm, Y, start, opts: ParticleOptions, rng, model_pruning=False):
-    """``conditional_particle_filter.m`` (``filter_algorithm = cpf``), vectorised over particles; the
-    random numbers are drawn in Dynare's order (particle by particle)."""
+    """``conditional_particle_filter.m`` (``filter_algorithm = cpf``)."""
     if opts.pruning:
         raise NonlinearFilterError("conditional_particle_filter: pruning is not yet implemented.")
     if model_pruning:
@@ -623,6 +698,18 @@ def conditional_particle_filter(rf: ReducedForm, Y, start, opts: ParticleOptions
                                    "state space are an required input (Dynare's cpf passes options_.pruning "
                                    "without the pruned states)")
     start = 1 if start is None else int(start)
+    _refuse_missing(Y, opts.replicate_bugs)
+    if opts.cpf_weights == "murrayjonesparslow":
+        dynare_bug("cpf-murrayjonesparslow-timing", opts.replicate_bugs)
+    if dynare_bug("cpf-proposal-state-space", opts.replicate_bugs):
+        return _dynare_conditional_particle_filter(rf, Y, start, opts, rng)
+    from . import nonlinear_filters_corrected as nlc
+    return nlc.conditional_particle_filter(rf, Y, start, opts, rng)
+
+
+def _dynare_conditional_particle_filter(rf, Y, start, opts, rng):
+    """Dynare 7.2's ``conditional_particle_filter.m``, vectorised over particles; the random numbers are drawn in Dynare's order
+    (particle by particle)."""
     T = Y.shape[1]
     N = int(opts.number_of_particles)
     mf0, mf1 = rf.mf0, rf.mf1
@@ -654,6 +741,9 @@ def conditional_particle_filter(rf: ReducedForm, Y, start, opts: ParticleOptions
         raise NotImplementedError("cpf_weights=murrayjonesparslow with proposal_approximation=cubature or "
                                   "montecarlo: Dynare 7.2 uses an (points x points) matrix as the predicted state "
                                   "variance there (dState*dState' with dState points x states); not reproduced")
+    if prop in ("cubature", "montecarlo") and npts < ns:
+        raise NonlinearFilterError("conditional_particle_filter: index out of bound: fewer nodes than state variables, so that the "
+                                   "triangular factor has too few rows (Dynare stops with this error)")
     lik = np.full(T, np.nan)
     StateParticles = S0 @ rng.randn(S0.shape[1], N) + rf.StateVectorMean[:, None]
     SampleWeights = np.ones(N) / N
@@ -818,10 +908,20 @@ def gaussian_filter_bank(rf, obs, mean, S, Qc, Hc, H, opts, rng):
 
 def gaussian_filter(rf: ReducedForm, Y, start, opts: ParticleOptions, rng):
     """``gaussian_filter.m`` (``filter_algorithm = gf``): Gaussian proposal from a sigma-point (or Monte
-    Carlo) Kalman step, distribution of the particles approximated by sigma points or draws."""
+    Carlo) Kalman step, density and moments by importance sampling at sigma points or draws."""
     if opts.pruning:
         raise NonlinearFilterError("gaussian_filter: pruning is not yet implemented.")
     start = 1 if start is None else int(start)
+    _refuse_missing(Y, opts.replicate_bugs)
+    dynare_bug("gf-weight-floor", opts.replicate_bugs)
+    if dynare_bug("gf-measurement-timing", opts.replicate_bugs):
+        return _dynare_gaussian_filter(rf, Y, start, opts, rng)
+    from . import nonlinear_filters_corrected as nlc
+    return nlc.gaussian_filter(rf, Y, start, opts, rng)
+
+
+def _dynare_gaussian_filter(rf, Y, start, opts, rng):
+    """Dynare 7.2's ``gaussian_filter.m``."""
     T = Y.shape[1]
     mf0 = rf.mf0
     n = len(mf0)
@@ -862,9 +962,8 @@ def gaussian_filter(rf: ReducedForm, Y, start, opts: ParticleOptions, rng):
         IW = like * prior / proposal
         SW = IW / N if da == "montecarlo" else weights2 * IW
         # gaussian_filter.m line 118 adds 1e-6 to every weight, which enters the likelihood (log of the sum) and dominates it
-        # where the predictive density is small; Dynare's other zero-weight guards use 1e-99 (Dynare bug gf-weight-floor,
-        # found by JDyn's review, 8 Dec): pydyn uses 1e-99, replicate_dynare_bugs reproduces 1e-6
-        SW = SW + (1e-6 if dynare_bug("gf-weight-floor", opts.replicate_bugs) else 1e-99)
+        # where the predictive density is small (Dynare bug gf-weight-floor, found by JDyn's review, 8 Dec)
+        SW = SW + 1e-6
         s = np.sum(SW)
         lik[t] = np.log(s)
         SW = SW / s
@@ -881,10 +980,19 @@ def gaussian_filter(rf: ReducedForm, Y, start, opts: ParticleOptions, rng):
 
 def nonlinear_kalman_filter(rf: ReducedForm, Y, start, opts: ParticleOptions, rng):
     """``nonlinear_kalman_filter.m`` (``filter_algorithm = nlkf``): sigma-point (or Monte Carlo) Kalman
-    filter; the density of period t is the sigma-point mixture of N(y_t; y_i, H)."""
+    filter; the density of period t is the Gaussian predictive density of the update."""
     if opts.pruning:
         raise NonlinearFilterError("nonlinear_kalman_filter: pruning is not yet implemented.")
     start = 1 if start is None else int(start)
+    _refuse_missing(Y, opts.replicate_bugs)
+    if dynare_bug("nlkf-predictive-density", opts.replicate_bugs):
+        return _dynare_nonlinear_kalman_filter(rf, Y, start, opts, rng)
+    from . import nonlinear_filters_corrected as nlc
+    return nlc.nonlinear_kalman_filter(rf, Y, start, opts, rng)
+
+
+def _dynare_nonlinear_kalman_filter(rf, Y, start, opts, rng):
+    """Dynare 7.2's ``nonlinear_kalman_filter.m``: the density of period t is the sigma-point mixture of N(y_t; y_i, H)."""
     mf0, mf1 = rf.mf0, rf.mf1
     T = Y.shape[1]
     n, p, q = len(mf0), len(mf1), rf.Q.shape[0]
@@ -1016,11 +1124,26 @@ def gaussian_mixture_filter_bank(rf, obs, mu, sqrtP, weight, ss_mu, ss_sqrtP, ss
 
 
 def gaussian_mixture_filter(rf: ReducedForm, Y, start, opts: ParticleOptions, rng):
-    """``gaussian_mixture_filter.m`` (``filter_algorithm = gmf``) with the sigma-point (cubature, unscented) approximation of
-    the distribution; the Monte Carlo one (importance sampling and EM fit of the mixture) is not ported."""
+    """``gaussian_mixture_filter.m`` (``filter_algorithm = gmf``)."""
     if opts.pruning:
         raise NonlinearFilterError("gaussian_mixture_filter: pruning is not yet implemented.")
     start = 1 if start is None else int(start)
+    _refuse_missing(Y, opts.replicate_bugs)
+    if opts.mixture_structural_shocks:
+        dynare_bug("gmf-shock-mixture-variance", opts.replicate_bugs)
+    dynare_bug("gmf-component-covariances", opts.replicate_bugs)
+    if dynare_bug("gmf-measurement-timing", opts.replicate_bugs):
+        return _dynare_gaussian_mixture_filter(rf, Y, start, opts, rng)
+    if int(opts.mixture_structural_shocks) > 1:
+        raise NonlinearFilterError("gaussian_mixture_filter: mixtures for the structural shocks are not implemented (Dynare 7.2's do "
+                                   "not have the covariance matrix of the shocks: gmf-shock-mixture-variance in the README)")
+    from . import nonlinear_filters_corrected as nlc
+    return nlc.gaussian_mixture_filter(rf, Y, start, opts, rng)
+
+
+def _dynare_gaussian_mixture_filter(rf, Y, start, opts, rng):
+    """Dynare 7.2's ``gaussian_mixture_filter.m`` with the sigma-point (cubature, unscented) approximation of the distribution; the
+    Monte Carlo one (importance sampling and EM fit of the mixture; an error in Dynare 7.2) is not ported."""
     da = opts.distribution_approximation
     if da == "montecarlo":
         raise NotImplementedError("gaussian_mixture_filter with distribution_approximation=montecarlo (importance sampling "
