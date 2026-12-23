@@ -211,8 +211,8 @@ class Model:
                 return f"params[{self._ip[name]}]"
             return None
 
-        return Translator(resolve, steady=self._steady_ref("ss[{}]"),
-                          shiftable=set(self._ie) | set(self._ix) | set(self._ixd))
+        return Translator(resolve, steady=self._steady_ref("ss[{}]"),                 # a(-1) of a parameter a is a: Dynare
+                          shiftable=set(self._ie) | set(self._ix) | set(self._ixd) | set(self._ip))   # warns and ignores it
 
     def _steady_ref(self, fmt):
         def steady(v):
@@ -244,7 +244,7 @@ class Model:
                 return temp_name(v)
             return safe_name(v) if v in tr.local_names else symbol(v)
 
-        tr = Translator(resolve, steady=steady, shiftable=set(self._ie) | set(self._ix) | set(self._ixd))
+        tr = Translator(resolve, steady=steady, shiftable=set(self._ie) | set(self._ix) | set(self._ixd) | set(self._ip))
         tr.local_names = set()
         return tr
 

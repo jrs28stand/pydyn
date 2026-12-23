@@ -1,0 +1,10 @@
+var y z j; varexo e; parameters a b c; a=0.5; b=0.8; c=0.3;
+model;
+y = a(-1)*y(-1) + b*z + c(+2)*e;
+z = 0.4*z(-1) + b(+1)*e + 0.1*steady_state(a(-1)*y(-1)) + 0.05*(a(+1)*z)^2;
+j = 0.9*j(+1);
+end;
+initval; y=0; z=0; end;
+steady;
+shocks; var e; stderr 1; end;
+stoch_simul(order=2, irf=5, noprint, nograph);
