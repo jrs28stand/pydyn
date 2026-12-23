@@ -191,8 +191,26 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if self.opt_flag("filtered_vars") and (not fsa or fsa == [0]):
             self.set_options("filter_step_ahead", np.float64(1))
             fsa = [1]
-        if fsa != [0] and fsa:
-            self.set_options("nk", np.float64(max(fsa)))
+        if fsa != [0]:                              # max([]) = []
+            self.set_options("nk", np.float64(max(fsa)) if fsa else np.zeros((0, 0)))
+
+    def _particle_options_left(self):
+        """check_particle_filter_options.m: the keys of ``particle_filter_options`` as fields of options_.particle, and the name of
+        the filter's function."""
+        from .samplers import read_key_value_string
+        names = {"sis": "sequential_importance_particle_filter", "apf": "auxiliary_particle_filter", "gf": "gaussian_filter",
+                 "gmf": "gaussian_mixture_filter", "cpf": "conditional_particle_filter", "nlkf": "nonlinear_kalman_filter"}
+        out = {}
+        alg = str(self.opt("particle.filter_algorithm", "sis")).lower()
+        if alg in names:
+            out["particle.algorithm"] = names[alg]
+        for key, val in read_key_value_string(self.opt("particle.particle_filter_options", "") or ""):
+            field = {"unscented_alpha": "unscented.alpha", "unscented_beta": "unscented.beta",
+                     "unscented_kappa": "unscented.kappa"}.get(key, key)
+            if isinstance(val, str) and val.lower() in ("true", "false"):
+                val = val.lower() == "true"
+            out["particle." + field] = _R().option_value(val)
+        return out
 
     # ------------------------------------------------------------------ calib_smoother
     def st_calib_smoother(self, st):
@@ -240,6 +258,11 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         est_ = self._set_prior_if_any()
         self._store_smoother_results(res, bool(self.opt_flag("filtered_vars")), calib=True)
         self.fig_classical_smoother(res, 0 if est_ is None else self._estimated_me_count(est_))
+        # CalibSmootherStatement::writeOutput sets smoother and order = 1; evaluate_smoother.m returns the options_ of
+        # dynare_estimation_init.m.  They stay for the commands and MATLAB lines that follow
+        self.set_options("smoother", np.bool_(True))
+        self.set_options("order", _F(1.0))
+        self._options_after_init(est_, res.smoothed.shape[0])
         self.set_oo("gui", R.struct_set(self.oo_["gui"], "ran_calib_smoother", np.bool_(True)))
 
     def _estimation_without_parameters(self, st):
@@ -272,6 +295,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if res.Sigma_e is not None:
             m.Sigma_e = np.asarray(res.Sigma_e, float)
         self.push()
+        self._est_left.update(est=None, nobs=res.smoothed.shape[0], early=True)
+        # dynare_estimation_1.m restores mode_compute and mh_replic at its end only, not at the return after the smoother
+        self._est_left.setdefault("options", {}).update(mode_compute=_F(0.0), mh_replic=_F(0.0))
         self._solve_dr_at_current()
         self._set_prior_if_any()
         self._store_smoother_results(res, bool(self.opt_flag("filtered_vars")))
@@ -449,7 +475,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
     def _refuse_unfaithful_smoother(self):
         R = _R()
         for key in ("occbin.smoother.status",):
-            if self.opt_flag(key):
+            # occbin_constraints sets it to true (occbin.set_default_options); a value the .mod file gives is not acted upon
+            if self.opt_flag(key) != bool(self._left_options.get(key, False)):
                 raise R.ResultsError(f"the smoother option {key} is not supported by pydyn.dynare()")
 
     def _solve_dr_at_current(self):
@@ -559,17 +586,56 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             est = self._est_ctx["est"]                  # the last run's: its dataset is Dynare's dataset_info.rawdata
             self.fig_recursive_forecasts(names, nobs, horizon, rf, mh_replic, (np.asarray(est.rawdata, float), list(est.varobs)))
 
+    def _options_after_init(self, est, calib_nobs=None):
+        """What ``dynare_estimation_init.m`` leaves in options_ (the caller gets the struct back), for the statements and MATLAB
+        lines that follow.  ``est``: the Estimation, None without estimated parameters."""
+        n = 0 if est is None else len(est.names)
+        if self.opt("mh_jscale", None) is None:
+            self.set_options("mh_jscale", _F(2.38 / np.sqrt(n) if n else np.inf))
+        self.leave_options("posterior_sampler_options.dime.nchain", _F(5.0 * n))
+        self.leave_options("number_of_observed_variables", _F(float(len(self.model.varobs))))
+        if est is not None and not est.prior.is_bayesian:
+            self.set_options("mh_replic", _F(0.0))                      # maximum likelihood: no Metropolis
+        ka = self.opt("kalman_algo", 0)
+        if self.opt_flag("estimate_initial_states_endogenous_prior"):
+            self.set_options("Harvey_scale_factor", _F(0.0))
+            self.set_options("lik_init", _F(2.0))
+        if self.opt_flag("diffuse_filter") or ka in (3, 4):
+            self.set_options("lik_init", _F(3.0))
+        if self.opt("posterior_sampler_options.posterior_sampling_method", None) == "slice" and not self.opt("prior_trunc", 0):
+            self.set_options("prior_trunc", _F(1e-10))
+        if calib_nobs is not None:
+            self.set_options("nobs", _F(float(calib_nobs)))
+
     def _st_estimation_1(self, st, refreshed=False):
+        """One estimation; options_ is then what ``dynare_estimation_1.m`` leaves (options_ is a global there)."""
+        self._est_left = {}
+        if not refreshed:
+            self._refresh_options(st)
+        fo = self.opt("first_obs", None)
+        first_obs_nan = fo is None or (np.ndim(fo) == 0 and fo != fo)
+        try:
+            return self._st_estimation_run(st)
+        finally:
+            left = self._est_left
+            if "est" in left:                       # the data and the parameters were read (dynare_estimation_init.m)
+                self._options_after_init(left["est"], left.get("nobs"))
+                for key, val in left.get("options", {}).items():
+                    (self.leave_options if key == "particle.algorithm" else self.set_options)(key, val)
+                # dynare_estimation_1.m resets an unset first_obs at its end only, not at the return after the smoother
+                self.set_options("first_obs", _F(1.0) if first_obs_nan and left.get("early") else
+                                 _F(np.nan) if first_obs_nan else self.opt_raw("first_obs"))
+
+    def _st_estimation_run(self, st):
         from .estimation import Estimation, EstimationError
         from .smoother import smooth, SmootherError
         R = _R()
-        if not refreshed:
-            self._refresh_options(st)
         if str((st.get("options") or {}).get("diffuse_filter")).lower() == "true":
             # the preprocessor (EstimationStatement::writeOutput, #400): no check of the steady state in diffuse filter mode;
             # the option stays set in options_ for the statements that follow
             self._refresh_options({"options": {"steadystate.nocheck": True}})
         self._undo_logged_steady()                  # dynare_estimation.m: a steady state logged by stoch_simul(loglinear) is undone
+        fsa_given = self.opt("filter_step_ahead")   # as check_list_of_variables.m sees it, before dynare_estimation_init.m
         self._init_filter_options()
         self.pull()
         self._estimation_order(st, "estimation")
@@ -584,8 +650,11 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         # and the list stays empty (0 x 1 cell); pydyn's st_vars (all original endogenous variables) is then only its internal list
         no_list_needed = (not st.get("symbol_list") and not self.opt("endo_vars_for_moment_computations_in_estimation", None)
                           and not (self.opt_flag("bayesian_irf") or self.opt_flag("moments_varendo") or self.opt_flag("smoother")
-                                   or self.opt("filter_step_ahead") or self.opt("forecast")))
-        self.set_options("varlist", R.Cell([], (0, 1)) if no_list_needed else R.cellstr([str(x) for x in st_vars]))
+                                   or fsa_given or self.opt("forecast")))
+        # check_list_of_variables.m: the observed variables for a DSGE-VAR with bayesian_irf
+        dsge_var_irf = "dsge_prior_weight" in m.param_names and self.opt_flag("bayesian_irf")
+        self.set_options("varlist", R.cellstr(list(m.varobs)) if dsge_var_irf else R.Cell([], (0, 1)) if no_list_needed
+                         else R.cellstr([str(x) for x in st_vars]))
         self._est_syms = [str(x) for x in (st.get("symbol_list") or [])]      # what the .mod file listed (not the default list)
         self.vars["var_list_"] = R.cellstr([str(x) for x in (st.get("symbol_list") or [])])      # the driver's var_list_
         ord_ = (st.get("options") or {}).get("order")
@@ -596,6 +665,13 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self.set_options("order", np.float64(1.0))
         ord_ = int(float(ord_[0] if isinstance(ord_, (list, tuple)) else ord_)) if ord_ is not None else 1
         particle = ord_ >= 2                                  # the preprocessor then writes options_.particle.status = true
+        left = self._est_left.setdefault("options", {})       # set once the run is over: the code below reads options_ too
+        if particle:
+            left["particle.status"] = np.bool_(True)
+            self._est_left["early"] = True          # the function returns before its last lines (first_obs stays 1)
+            if ord_ > 2:
+                left["k_order_solver"] = np.bool_(True)
+            left.update(self._particle_options_left())
         if self.opt_flag("particle.status") and not particle:
             raise R.ResultsError("estimation: options_.particle.status with order=1 selects Dynare's nonlinear likelihood "
                                  "at a first-order approximation, which pydyn does not implement")
@@ -622,6 +698,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             raise R.ResultsError("estimation: posterior_sampling_method='online' (the Liu & West filter of "
                                  "online_auxiliary_filter.m) is not implemented by pydyn.dynare()")
         smc = self.opt("posterior_sampler_options.posterior_sampling_method", None) in ("hssmc", "dsmh")
+        if smc or slice_prior:                      # check_posterior_sampler_options.m, dynare_estimation_1.m
+            left.update({"mode_compute": _F(0.0), "cova_compute": _F(0.0)})
+        if smc:
+            left.update({"mh_replic": _F(0.0), "load_mh_file": np.bool_(False)})
         if smc and self.opt("mode_file", None):
             raise R.ResultsError("estimation: mode_file with an SMC sampler is not supported by pydyn.dynare()")
         if smc:
@@ -696,6 +776,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         # dynare_estimation_init: options_.nobs = dataset_.nobs, the dataset makedataset built: with dsge_var it starts
         # dsge_varlag observations before first_obs (the VAR's initial conditions), so it has nobs + dsge_varlag rows
         self.set_options("nobs", _F(float(est.nobs + self._dsge_var_initial_conditions(est))))
+        self._est_left["est"] = est
         if est.options["heteroskedastic_filter"]:        # dynare_estimation_init.m: M_.heteroskedastic_shocks.Qvalue, .Qscale
             from . import heteroskedastic
             try:
@@ -745,6 +826,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         # dynare_estimation_1.m returns right after the smoother when mode_compute=0 and there is no mode file: no MCMC
         # (order 1 only; the nonlinear filters go on)
         early = mode is None and not smc and not slice_prior and not particle
+        self._est_left["early"] = early or particle
         load_mh = bool(self.opt_flag("load_mh_file")) and not smc
         if (mh_replic > 0 or smc or load_mh) and not early and est.prior.is_bayesian:    # any(pshape>0) && (mh_replic || load_mh_file)
             try:
@@ -1831,7 +1913,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         from .matlab import BUILTINS
         for key in ("colormap", "nodisplay", "graph_format", "fig_name", "detail_plot", "init2shocks", "steadystate", "write_xls",
                     "type", "plot_init_date", "plot_end_date", "diff", "flip", "max_nrows"):
-            v = self.opt("initial_condition_decomp." + key, None)
+            v = self.opt_raw("initial_condition_decomp." + key)       # as Dynare, empty values too
             if v is not None:
                 self.set_options("plot_shock_decomp." + key, v)
         self.set_options("plot_shock_decomp.realtime", np.float64(0))
@@ -2152,6 +2234,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         """ramsey_model: the preprocessor already wrote the planner's first-order conditions; pydyn.steady_state
         routes such models to the Ramsey steady state."""
         self.model._exec_statement(st)
+        self.write_options(st.get("options"))          # RamseyModelStatement::writeOutput (instruments, ...)
 
     def st_evaluate_planner_objective(self, st):
         from .optimal_policy import evaluate_planner_objective, OptimalPolicyError
