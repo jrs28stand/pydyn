@@ -1452,8 +1452,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 out["HPDsup"][v] = R.col(b["hpd"][:, 1])
                 continue
             rd = getattr(self, "_pm3_repeats", None) if repeats is None else repeats
-            mom = [_post.posterior_moments(draws[:, t, c], mh_conf_sig, density=dens, kernel_options=ko, repeats=rd)
-                   for t in range(T)]
+            mom = _post.posterior_moments_series(draws[:, :, c], mh_conf_sig, density=dens, kernel_options=ko, repeats=rd)
             out["Mean"][v] = R.col([x["mean"] for x in mom])
             out["Median"][v] = R.col([x["median"] for x in mom])
             out["Var"][v] = R.col([x["variance"] for x in mom])

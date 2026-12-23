@@ -177,6 +177,7 @@ def test_assembly_of_triplets():
 
 
 def test_power_derivative_with_one_exponent():
+    from pydyn.expr import FAST_NAMESPACE, VNAMESPACE, VArr
     x = np.concatenate([np.linspace(0.1, 3, 40), [1e-13, -1e-13, 0.0]])
     for p in (0.0, 1e-13, 0.36, 1.0, 1.0 + 1e-13, 2.0, -0.7, 3.0):
         for z in (x[:40], x[:20], x[:5], x[:42]):

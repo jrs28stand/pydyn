@@ -80,7 +80,9 @@ prior restrictions, calibrated and correlated measurement-error covariances, ``m
 from __future__ import annotations
 
 import csv
+import functools
 import math
+import os
 import re
 from collections import OrderedDict
 import warnings
@@ -518,6 +520,7 @@ def _run_data_script(path, text):
 _PURE_FUNCS = frozenset("reshape zeros ones nan NaN NA inf Inf log exp size length numel end transpose".split())
 
 
+@functools.lru_cache(maxsize=8)
 def _self_contained_names(text):
     """The identifiers of a data script whose result depends on its text only: every name in it is assigned by one of its own statements or
     is one of a few pure functions.  None for any other script (or one with a quote before a comment sign, not analysed)."""
@@ -557,7 +560,8 @@ def read_m_data(path) -> dict:
             # the interpreter, with no model, so that nothing but plain MATLAB runs (scripts of the data file's own folder only)
             # the result depends on other files too, unless every name is the script's own or a pure function that no file of the folder replaces
             names = _self_contained_names(split_m_metadata(text)[0])
-            cacheable = names is not None and not any((Path(path).parent / f"{n}.m").exists() for n in names)
+            folder = os.fspath(Path(path).parent)
+            cacheable = names is not None and not any(os.path.exists(os.path.join(folder, n + ".m")) for n in names)
             if cacheable and (_SCRIPT_CACHE.get("key") == key):
                 return {k: v.copy() for k, v in _SCRIPT_CACHE["hit"].items()}
             try:
