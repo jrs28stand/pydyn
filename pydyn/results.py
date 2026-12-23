@@ -900,9 +900,10 @@ class _Core(CommandsMixin):
         except Unsupported as u:
             raise ResultsError(f"cannot run the .mod file{self._where()}{what}: {u}") from None
         except _ml.PY_ERRORS as exc:
-            if _ml._matlab_error(exc, "error") is None:
+            err = _ml._python_error(exc, "error")
+            if err is None:
                 raise
-            raise ResultsError(f"MATLAB error in the .mod file{self._where()}{what}: {exc}", str(exc)) from None
+            raise ResultsError(f"cannot run the .mod file{self._where()}{what}: {err}") from None
         except ArithmeticError as exc:
             raise ResultsError(f"arithmetic error in the .mod file{self._where()}{what}: {exc}") from None
 

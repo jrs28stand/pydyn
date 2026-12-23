@@ -116,21 +116,31 @@ class TranslationError(Exception):
     """``translate_steady_state`` cannot express the file as plain Python."""
 
 
+class _Lacks(MatlabError):
+    """A value that is not a number reached code that takes numbers only.  In an operator that is a MATLAB error; raised out of a
+    built-in it is a form pydyn lacks (``_refused``), since MATLAB may well accept it."""
+
+
+def _refused(where, exc):
+    return Unsupported(f"{where}: pydyn cannot evaluate this ({str(exc) or type(exc).__name__}); MATLAB may accept it, so a "
+                       "try/catch does not catch it", "function")
+
+
 #: exceptions that correspond to a MATLAB run-time error (what a MATLAB try/catch would catch)
 MATLAB_ERRORS = (MatlabError,)
-#: Python exceptions that numpy, scipy or Python itself raise on input a built-in or an indexing
-#: operation cannot handle; they are MATLAB errors (``_matlab_error``), so that a MATLAB try/catch
-#: catches them.  pydyn's own exceptions (Unsupported, ModelError, SteadyStateError, ...) and
+#: Python exceptions that numpy, scipy or Python itself raise on input that a built-in or an indexing operation of pydyn cannot
+#: handle.  They say nothing about what MATLAB does with that input, so they are refusals (``_python_error``): an error MATLAB
+#: raises is a MatlabError that pydyn raises itself.  pydyn's own exceptions (Unsupported, ModelError, SteadyStateError, ...) and
 #: arithmetic events (FloatingPointError: the translated code's signal) are never converted.
 PY_ERRORS = (IndexError, ValueError, KeyError, TypeError, AttributeError, ZeroDivisionError, OverflowError)
 
 
-def _matlab_error(exc, where):
-    """The MatlabError for a raw Python exception ``exc`` (one of PY_ERRORS) raised in ``where``, or
-    None when ``exc`` is one of pydyn's own exceptions and must propagate unchanged."""
+def _python_error(exc, where):
+    """The refusal for a raw Python exception ``exc`` (one of PY_ERRORS) raised in ``where``, or None when ``exc`` is one of
+    pydyn's own exceptions and must propagate unchanged."""
     if type(exc).__module__.split(".")[0] == "pydyn":
         return None
-    err = MatlabError(f"{where}: {exc}" if str(exc) else f"{where}: {type(exc).__name__}")
+    err = _refused(where, exc)
     err.__cause__ = exc
     return err
 
@@ -439,7 +449,7 @@ def arrn(v):
         raise Unsupported(f"value depends on a statement that was not executed: {v.why}", "clock" if isinstance(v, Clock) else getattr(v, "unsupported_kind", "tainted"))
     if isinstance(v, _Obj):
         raise Unsupported(f"this operation on a {v.obj_kind} object", "function")
-    raise MatlabError(f"a {_class(v)} was used where a number is required")
+    raise _Lacks(f"a {_class(v)} was used where a number is required")
 
 
 def arr(v):
@@ -499,7 +509,7 @@ def scalar(v, what="value"):
         return _F(v)
     a = arrn(v)
     if a.size != 1:
-        raise MatlabError(f"{what} must be a scalar")
+        raise Unsupported(f"{what} that is not a scalar", "function")
     return _F(a.flat[0])
 
 
@@ -1289,6 +1299,28 @@ def _assign_nd(a, args, r):
     return ret(b.reshape(shape, order="F"))
 
 
+def _assign_cell_paren(v, args, rhs):
+    """``c(args) = rhs`` for cell arrays and ``c(args) = []``: the shape and growth rules are those of a numeric array, so
+    they are applied to the elements' positions (0: a new element, [] as in MATLAB)."""
+    if isinstance(v, np.ndarray) and v.shape == (0, 0) and isinstance(rhs, Cell):
+        raise Unsupported("'()' assignment of a cell into a numeric [] (MATLAB makes a cell, Octave stops)")
+    empty = v is None
+    delete = isinstance(rhs, np.ndarray) and rhs.shape == (0, 0)
+    if not (isinstance(v, Cell) or empty) or not (isinstance(rhs, Cell) or delete):
+        raise Unsupported("'()' assignment that mixes cell arrays and other values")
+    old = [] if empty else list(v.items)
+    n, shape = len(old), (0, 0) if empty else v.shape
+    at = np.arange(1.0, n + 1).reshape(shape, order="F")
+    if delete:
+        new, r = [], rhs
+    else:
+        new = list(rhs.items)
+        r = ret(np.arange(n + 1.0, n + len(new) + 1).reshape(rhs.shape, order="F"))
+    out = arr(assign_index(at, args, r))
+    items = old + new
+    return Cell([items[int(k) - 1] if k else np.zeros((0, 0)) for k in out.ravel(order="F")], out.shape)
+
+
 def assign_index(v, args, rhs):
     """``v(args) = rhs``; ``v`` may be ``None`` (undefined).  Returns the new value.  Follows Octave's
     Array<T>::assign (growth, the shape rules of an empty array, deletion with ``[]``)."""
@@ -1318,9 +1350,7 @@ def assign_index(v, args, rhs):
         if rs and is_num(v):
             raise MatlabError("invalid assignment of a struct to a non-struct array element")
     if isinstance(v, Cell) or isinstance(rhs, Cell):
-        if isinstance(rhs, Cell) and (v is None or isinstance(v, Cell)) and len(args) == 1 and len(rhs.items) == 1:
-            return assign_brace(v, args, rhs.items[0])
-        raise Unsupported("'()' assignment with cell arrays")
+        return _assign_cell_paren(v, args, rhs)
     if isinstance(v, str) or isinstance(rhs, (str, Struct, Handle)):
         raise Unsupported("indexed assignment with char arrays, structs or handles")
     a = np.zeros((0, 0)) if v is None else arrn(v)
@@ -2581,7 +2611,7 @@ def lazy(*names):
 def _nargs(a, lo, hi=None, name="function"):
     hi = lo if hi is None else hi
     if not lo <= len(a) <= hi:
-        raise MatlabError(f"{name}: wrong number of arguments ({len(a)})")
+        raise Unsupported(f"{name} with {len(a)} argument(s)", "function")
 
 
 _COMPLEX_DOMAIN = {"sqrt", "log", "log2", "log10", "log1p", "acos", "asin", "acosh", "atanh", "gammaln"}
@@ -2741,7 +2771,14 @@ BUILTINS["colon"] = lambda I, a, nout: colon(*a)
 BUILTINS["horzcat"] = lambda I, a, nout: hcat(a)
 BUILTINS["vertcat"] = lambda I, a, nout: vcat(a)
 BUILTINS["pi"] = lambda I, a, nout: _const(np.pi, a)
-BUILTINS["eps"] = lambda I, a, nout: _const(np.finfo(float).eps, a) if not a or not is_num(a[0]) or isinstance(a[0], np.ndarray) else np.spacing(abs(scalar(a[0])))
+def _eps(I, a, nout):
+    if len(a) != 1 or not is_num(a[0]):
+        return _const(np.finfo(float).eps, a)                  # eps, eps(m, n)
+    with np.errstate(invalid="ignore"):
+        return ret(np.spacing(np.abs(farrn(a[0]))))            # eps(x): the spacing at every element
+
+
+BUILTINS["eps"] = _eps
 BUILTINS["Inf"] = BUILTINS["inf"] = lambda I, a, nout: _const(np.inf, a)
 BUILTINS["NaN"] = BUILTINS["nan"] = lambda I, a, nout: _const(np.nan, a)
 BUILTINS["true"] = lambda I, a, nout: ret(_const(1.0, a) != 0) if a else np.bool_(True)
@@ -2760,6 +2797,8 @@ def _dims(a, name="size", nd=False):
         return (1, 1)
     if len(a) == 1:
         d = arr(a[0])
+        if d.size == 0:                                      # zeros([]) is 0x0
+            return (0, 0)
         if d.size == 1:
             n = max(0, as_index_int(d.flat[0], "dimension"))
             return (n, n)
@@ -3314,6 +3353,8 @@ def _find(I, a, nout):
 @bi("sort")
 def _sort(I, a, nout):
     _nargs(a, 1, 2, "sort")
+    if isinstance(a[0], Cell):
+        return _sort_cellstr(a, nout)
     x = farr(a[0])
     desc = len(a) == 2 and isinstance(a[1], str) and a[1].lower() == "descend"
     if len(a) == 2 and not isinstance(a[1], str):
@@ -3327,6 +3368,190 @@ def _sort(I, a, nout):
         order = np.concatenate([order[np.isnan(f[order])], order[~np.isnan(f[order])]])
     out = f[order].reshape(x.shape)
     return [ret(out), ret((order + 1.0).reshape(x.shape))][:max(nout, 1)] if nout > 1 else ret(out)
+
+
+def _sort_cellstr(a, nout):
+    c = a[0]
+    mode = a[1].lower() if len(a) == 2 and isinstance(a[1], str) else "ascend" if len(a) == 1 else None
+    if mode not in ("ascend", "descend") or not all(isinstance(x, str) for x in c.items) or (c.items and 1 not in c.shape):
+        raise Unsupported("sort of this cell array (a cellstr vector, 'ascend' or 'descend')")
+    order = sorted(range(len(c.items)), key=c.items.__getitem__, reverse=mode == "descend")       # stable, as Octave
+    out = Cell([c.items[k] for k in order], c.shape)
+    return [out, ret(np.array(order, float).reshape(c.shape, order="F") + 1)] if nout > 1 else out
+
+
+@bi("circshift")
+def _circshift(I, a, nout):
+    """circshift(x, n) along the first non-singleton dimension, circshift(x, n, dim)."""
+    _nargs(a, 2, 3, "circshift")
+    x = arrn(a[0])
+    n = scalar(a[1], "circshift: a shift vector")
+    if n != np.trunc(n):
+        raise Unsupported("circshift by a non-integer")
+    if x.size == 0:
+        return a[0]
+    d = _dim_arg(x, a, 2)
+    return a[0] if d is None else ret(np.roll(x, int(n), axis=d))
+
+
+@bi("accumarray")
+def _accumarray(I, a, nout):
+    """accumarray(subs, vals[, sz[, fun[, fillval]]]) with one or two subscripts and fun [] or @sum (others are refused)."""
+    _nargs(a, 2, 5, "accumarray")
+    subs = farr(a[0])
+    if subs.shape[1] > 2 and 1 not in subs.shape:
+        raise Unsupported("accumarray with more than two subscripts")
+    if 1 in subs.shape:
+        subs = subs.reshape(-1, 1)
+    if subs.size == 0 or (subs != np.trunc(subs)).any() or (subs < 1).any():
+        raise Unsupported("accumarray with these subscripts")
+    idx = subs.astype(np.int64) - 1
+    vals = farr(a[1]).ravel(order="F")
+    if vals.size == 1:
+        vals = np.full(len(idx), vals[0])
+    if vals.size != len(idx):
+        raise Unsupported("accumarray: subscripts and values of different lengths")
+    fun = a[3] if len(a) > 3 else None
+    if fun is not None and not (isinstance(fun, np.ndarray) and fun.size == 0) and not (isinstance(fun, Handle) and fun.name == "sum"
+                                                                                       and fun.name not in I.dir_files()):
+        raise Unsupported("accumarray with a function other than @sum")
+    fill = scalar(a[4], "accumarray: a fill value") if len(a) > 4 and not (isinstance(a[4], np.ndarray) and a[4].size == 0) else 0.0
+    shape = tuple(int(v) for v in idx.max(axis=0) + 1)
+    if idx.shape[1] == 1:
+        shape = (shape[0], 1)
+    if len(a) > 2 and not (isinstance(a[2], np.ndarray) and a[2].size == 0):
+        sz = farr(a[2]).ravel()
+        if sz.size != 2 or (sz < shape).any() or (sz != np.trunc(sz)).any() or (idx.shape[1] == 1 and sz[1] != 1):
+            raise Unsupported("accumarray with this size argument")
+        shape = (int(sz[0]), int(sz[1]))
+    if shape[0] * shape[1] > MAX_ELEMENTS:
+        raise Unsupported(f"array with more than {MAX_ELEMENTS} elements")
+    at = (idx[:, 0], idx[:, 1] if idx.shape[1] == 2 else np.zeros(len(idx), np.int64))
+    out, used = np.zeros(shape), np.zeros(shape, bool)
+    np.add.at(out, at, vals)
+    used[at] = True
+    out[~used] = fill
+    return ret(out)
+
+
+@bi("interp1")
+def _interp1(I, a, nout):
+    """interp1(x, y, xi[, method][, 'extrap' | value]) for vectors x and y, method linear, nearest, previous or next."""
+    _nargs(a, 3, 5, "interp1")
+    x, y, xi = farr(a[0]), farr(a[1]), farr(a[2])
+    if 1 not in x.shape or 1 not in y.shape or x.size != y.size or x.size < 2:
+        raise Unsupported("interp1 with other than two vectors of equal length")
+    rest, method, outside = list(a[3:]), "linear", np.nan
+    extrap = False
+    if rest and isinstance(rest[0], str) and rest[0].lower() != "extrap":
+        method = rest.pop(0).lower()
+    if rest:
+        v = rest.pop(0)
+        if isinstance(v, str) and v.lower() == "extrap":
+            extrap = True
+        elif not isinstance(v, str):
+            outside = scalar(v, "interp1: the value outside the range")
+    if rest or method not in ("linear", "nearest", "previous", "next"):
+        raise Unsupported(f"interp1 with method {method!r} or these arguments")
+    x, y = x.ravel(), y.ravel()
+    order = np.argsort(x, kind="stable")
+    x, y = x[order], y[order]
+    if np.isnan(x).any() or (np.diff(x) == 0).any():
+        raise Unsupported("interp1 with repeated or NaN points")
+    t = xi.ravel(order="F")
+    if method == "linear":
+        k = np.clip(np.searchsorted(x, t, side="right") - 1, 0, x.size - 2)
+        slope = (y[k + 1] - y[k]) / (x[k + 1] - x[k])
+        out = slope * (t - x[k]) + y[k]
+    elif method == "nearest":
+        k = np.clip(np.searchsorted(0.5 * (x[1:] + x[:-1]), t, side="right"), 0, x.size - 1)
+        out = y[k]
+    elif method == "previous":
+        out = y[np.clip(np.searchsorted(x, t, side="right") - 1, 0, x.size - 1)]
+    else:
+        out = y[np.clip(np.searchsorted(x, t, side="left"), 0, x.size - 1)]
+    out = np.where(np.isnan(t), np.nan, out)
+    if not extrap:
+        out = np.where((t < x[0]) | (t > x[-1]), outside, out)
+    # the result has the shape of xi, except that with vectors it takes the orientation of y
+    shape = xi.shape
+    if 1 in xi.shape:
+        shape = (xi.size, 1) if a[1].shape[1] == 1 else (1, xi.size)
+    return ret(out.reshape(shape, order="F"))
+
+
+@bi("quantile")
+def _quantile(I, a, nout):
+    """Octave's quantile(x, p[, dim]) with its default method 5 (piecewise linear through (k-0.5)/n), NaN left out."""
+    _nargs(a, 2, 3, "quantile")
+    x, p = farr(a[0]), farr(a[1])
+    if x.ndim > 2 or x.size == 0 or 1 not in p.shape or ((p < 0) | (p > 1)).any():
+        raise Unsupported("quantile with these arguments")
+    d = _dim_arg(x, a, 2)
+    if d is None:
+        raise Unsupported("quantile along a singleton dimension")
+    p = p.ravel()
+    cols = x if d == 0 else x.T
+    out = np.empty((p.size, cols.shape[1]))
+    for j in range(cols.shape[1]):
+        v = np.sort(cols[:, j][~np.isnan(cols[:, j])])
+        n = v.size
+        if not n:
+            out[:, j] = np.nan
+            continue
+        t = np.clip(n * p + 0.5, 1.0, float(n))
+        k = np.minimum(np.floor(t).astype(np.int64), max(n - 1, 1))
+        out[:, j] = v[k - 1] + (t - k) * (v[np.minimum(k, n - 1)] - v[k - 1])
+    out = out if d == 0 else out.T
+    if 1 in out.shape and out.size > 1 and p.size > 1:              # quantile.m: a vector result takes the orientation of p
+        out = out.reshape((1, -1) if a[1].shape[0] == 1 else (-1, 1))
+    return ret(out)
+
+
+@bi("roots")
+def _roots(I, a, nout):
+    _nargs(a, 1, 1, "roots")
+    v = farr(a[0])
+    if v.size and 1 not in v.shape:
+        raise MatlabError("roots: input must be a vector")
+    v = v.ravel()
+    if not np.isfinite(v).all():
+        raise MatlabError("roots: inputs must not contain Inf or NaN")
+    nz = np.nonzero(v)[0]
+    if not nz.size:
+        return np.zeros((0, 0))
+    r = np.roots(v)                  # the eigenvalues of the companion matrix, zero roots last, as Octave
+    if np.iscomplexobj(r):
+        if (r.imag != 0).any():
+            _cplx()
+        r = r.real
+    return ret(np.asarray(r, float).reshape(-1, 1)) if r.size else np.zeros((0, 1))
+
+
+@bi("polyval")
+def _polyval(I, a, nout):
+    _nargs(a, 2, 2, "polyval")
+    p, x = farr(a[0]), farr(a[1])
+    if p.size and 1 not in p.shape:
+        raise Unsupported("polyval with a matrix of coefficients")
+    y = np.zeros(x.shape)
+    for c in p.ravel():
+        y = y * x + c
+    return ret(y)
+
+
+@bi("polyfit")
+def _polyfit(I, a, nout):
+    _nargs(a, 3, 3, "polyfit")
+    x, y = farr(a[0]), farr(a[1])
+    n = as_index_int(a[2], "polyfit: the degree")
+    if nout > 1 or n < 0 or x.shape != y.shape or x.size <= n:
+        raise Unsupported("polyfit with these arguments or outputs")
+    A = np.vander(x.ravel(order="F"), n + 1)
+    q, r = np.linalg.qr(A)                                         # as polyfit.m: p = r \ (q' * y)
+    if np.abs(np.diag(r)).min() <= 1e-12 * np.abs(np.diag(r)).max():
+        raise Unsupported("polyfit of a rank-deficient problem")
+    return ret(np.linalg.solve(r, q.T @ y.ravel(order="F")).reshape(1, -1))
 
 
 @bi("unique")
@@ -3347,14 +3572,25 @@ def _unique(I, a, nout):
     return ret(u.reshape(1, -1) if (x.shape[0] == 1) else u.reshape(-1, 1))
 
 
+def _flip_cell(c, axis):
+    at = np.flip(np.arange(len(c.items)).reshape(c.shape, order="F"), axis=axis)
+    return Cell([c.items[k] for k in at.ravel(order="F")], c.shape)
+
+
 @bi("fliplr")
 def _fliplr(I, a, nout):
+    _nargs(a, 1, 1, "fliplr")
+    if isinstance(a[0], Cell):
+        return _flip_cell(a[0], 1)
     return a[0][::-1] if isinstance(a[0], str) else ret(arrn(a[0])[:, ::-1])
 
 
 @bi("flipud")
 def _flipud(I, a, nout):
-    return ret(arrn(a[0])[::-1, :])
+    _nargs(a, 1, 1, "flipud")
+    if isinstance(a[0], Cell):
+        return _flip_cell(a[0], 0)
+    return a[0] if isinstance(a[0], str) else ret(arrn(a[0])[::-1, :])
 
 
 @bi("flip")
@@ -3407,7 +3643,7 @@ BUILTINS["rows"] = lambda I, a, nout: _F(shape_of(a[0])[0])
 BUILTINS["columns"] = lambda I, a, nout: _F(shape_of(a[0])[1])
 BUILTINS["isempty"] = lambda I, a, nout: np.bool_(0 in shape_of(a[0]))
 BUILTINS["isscalar"] = lambda I, a, nout: np.bool_(shape_of(a[0]) == (1, 1))
-BUILTINS["isvector"] = lambda I, a, nout: np.bool_(len(shape_of(a[0])) == 2 and 1 in shape_of(a[0]) and 0 not in shape_of(a[0]))
+BUILTINS["isvector"] = lambda I, a, nout: np.bool_(len(shape_of(a[0])) == 2 and 1 in shape_of(a[0]))       # Octave: 1x0 is one
 BUILTINS["isrow"] = lambda I, a, nout: np.bool_(len(shape_of(a[0])) == 2 and shape_of(a[0])[0] == 1)
 BUILTINS["iscolumn"] = lambda I, a, nout: np.bool_(len(shape_of(a[0])) == 2 and shape_of(a[0])[1] == 1)
 BUILTINS["ismatrix"] = lambda I, a, nout: np.bool_(len(shape_of(a[0])) == 2)
@@ -3666,13 +3902,13 @@ def _norm(I, a, nout):
         if p.lower() == "inf":
             p = _F(np.inf)
         else:
-            raise MatlabError("norm: unknown norm type")
+            raise Unsupported("norm: this norm type", "function")
     p = scalar(p)
     if min(x.shape) == 1:
         return _F(np.linalg.norm(x.ravel(), p))
     if p in (1, 2, np.inf):
         return _F(np.linalg.norm(x, p))
-    raise MatlabError("norm: unsupported matrix norm")
+    raise Unsupported("norm: this matrix norm", "function")
 
 
 @bi("chol")
@@ -3869,7 +4105,8 @@ def _str(v, name):
     if not isinstance(v, str):
         if isinstance(v, np.ndarray) and v.size == 0:
             return ""
-        raise MatlabError(f"{name}: a char array is required") if not isinstance(v, Tainted) else Unsupported("unknown value", "tainted")
+        raise Unsupported(f"{name} of a {_class(v)} argument where pydyn takes a char array", "function") \
+            if not isinstance(v, Tainted) else Unsupported("unknown value", "tainted")
     return v
 
 
@@ -3915,8 +4152,24 @@ def _cellwise(name, fn):
 
 BUILTINS["toupper"] = _cellwise("upper", str.upper)
 BUILTINS["tolower"] = _cellwise("lower", str.lower)
-BUILTINS["strtrim"] = lambda I, a, nout: _str(a[0], "strtrim").strip(" \t\n\v\f\r\0")
-BUILTINS["deblank"] = lambda I, a, nout: _str(a[0], "deblank").rstrip(" \t\n\v\f\r\0")
+def _trim(name, fn):
+    def f(I, a, nout):
+        _nargs(a, 1, 1, name)
+        x = a[0]
+        if isinstance(x, str):
+            return fn(x)
+        if isinstance(x, Cell) and all(isinstance(c, str) for c in x.items):
+            return Cell([fn(c) for c in x.items], x.shape)
+        if isinstance(x, np.ndarray) and x.size == 0:
+            return ""
+        if is_num(x) or isinstance(x, Cell) and not any(isinstance(c, Cell) for c in x.items):
+            raise MatlabError(f"{name}: S argument must be a string or cellstring")
+        raise Unsupported(f"{name} of this value", "function")
+    BUILTINS[name] = f
+
+
+_trim("strtrim", lambda t: t.strip(" \t\n\v\f\r\0"))
+_trim("deblank", lambda t: t.rstrip(" \t\n\v\f\r\0"))
 def _strrep1(s, p, r):
     """Every (overlapping) match of p is replaced, as in MATLAB and Octave: strrep('aaa', 'aa', 'b') is 'bb'."""
     if not p:
@@ -3970,7 +4223,26 @@ def _strcat(I, a, nout):
             piece.append(v)
         out.append("".join(piece))
     return Cell(out, shape)
-BUILTINS["int2str"] = lambda I, a, nout: _num2str(_mround(scalar(a[0], "int2str argument")))
+def _int2str(I, a, nout):
+    """Octave's int2str.m."""
+    _nargs(a, 1, 1, "int2str")
+    n = a[0]
+    if isinstance(n, str):
+        return n
+    x = np.asarray(_mround(farrn(n)), float)
+    if x.size == 1:
+        return _num2str(x.flat[0])
+    if x.size == 0:
+        return ""
+    finite = x[np.isfinite(x)]
+    big = np.abs(finite).max() if finite.size else 0.0
+    width = (int(math.floor(math.log10(big))) if big > 0 else 0) + 3
+    if finite.size < x.size:
+        width = max(width, 5)
+    return _format_rows(f"%{width}.0f", x)
+
+
+BUILTINS["int2str"] = _int2str
 BUILTINS["str2double"] = lambda I, a, nout: _str2double(a[0])
 BUILTINS["filesep"] = lambda I, a, nout: "/"
 
@@ -3988,15 +4260,66 @@ def _str2double(s):
     return _F(np.nan)
 
 
+def _format_rows(fmt, x):
+    """The char array of Octave's num2str.m / int2str.m for an array: each row of ``x`` (further dimensions beside one
+    another) printed with one ``fmt`` per column, split into lines, padded and stripped of the common blanks."""
+    x = x.reshape(x.shape[0], -1, order="F")
+    f = fmt
+    if not (len(re.findall("%", f.replace("%%", ""))) > 1 or f in ("%s", "%c")):
+        f = (f * x.shape[1]).rstrip(" \t\n\v\f\r\0") + "\n"
+    text = _sprintf(f.replace("\\", "\\\\"), [np.asarray(x, float).T])
+    lines = [t for t in text.split("\n") if t]
+    if not lines:
+        return ""
+    w = max(map(len, lines))
+    lines = [t.ljust(w) for t in lines]
+    lead = min(w - len(t.lstrip()) for t in lines)
+    end = max(len(t.rstrip()) for t in lines)
+    lines = [t[lead:end] for t in lines]
+    if len(lines) == 1:
+        return lines[0]
+    return _mlchar.mk(np.array([[ord(c) for c in t] for t in lines], float))
+
+
+def _num2str_array(x, fmt):
+    """Octave's num2str.m for a real array of more than one element."""
+    logical = x.dtype == bool
+    x = x.astype(float)
+    if isinstance(fmt, str):
+        f = re.sub(r"\\(.)", lambda m: _ESC.get(m.group(1), m.group(0)), fmt)
+    elif fmt is not None:
+        p = as_index_int(fmt)
+        if p < 0:
+            raise MatlabError("num2str: PRECISION must be a scalar integer >= 0")
+        f = f"%{p + 7}.{p}g"
+    elif logical:
+        f = "%3d"
+    else:
+        finite = x[np.isfinite(x)]
+        big = np.abs(finite).max() if finite.size else 0.0
+        digits = int(math.floor(math.log10(big))) if big > 0 else 0
+        if digits > 15 or (finite != np.trunc(finite)).any():
+            digits = min(max(digits + 5, 5), 16)
+            f = f"%{digits + 7}.{digits}g"
+        else:
+            digits += 3
+            if finite.size < x.size:
+                digits = max(digits, 5)
+            f = f"%{digits}.0f"
+    return _format_rows(f, x)
+
+
 def _num2str(x, fmt=None):
     if isinstance(x, str):
         return x
     if isinstance(x, (np.bool_, bool)):
         return "1" if x else "0"
     if not isinstance(x, _SCAL):
-        a = arr(x)
+        a = arrn(x)
+        if a.size == 0:
+            return ""
         if a.size != 1:
-            raise Unsupported("num2str of an array")
+            return _num2str_array(a, fmt)
         x = a.flat[0]
     x = float(x)
     if fmt is not None:
@@ -5757,7 +6080,7 @@ class Interpreter:
         try:
             return index_brace(v, args) if n.brace else index(v, args)
         except PY_ERRORS as exc:
-            err = _matlab_error(exc, "index")
+            err = _python_error(exc, "index")
             if err is None:
                 raise
             raise err from exc
@@ -5868,7 +6191,7 @@ class Interpreter:
         try:
             return list(index(v, self.index_args(v, a.args, sc)).items)
         except PY_ERRORS as exc:
-            err = _matlab_error(exc, "index")
+            err = _python_error(exc, "index")
             if err is None:
                 raise
             raise err from exc
@@ -5892,8 +6215,10 @@ class Interpreter:
             self.scope_stack.append(sc)
             try:
                 r = f(self, args, nargout)
+            except _Lacks as exc:
+                raise _refused(name, exc) from exc
             except PY_ERRORS as exc:
-                err = _matlab_error(exc, name)
+                err = _python_error(exc, name)
                 if err is None:
                     raise
                 raise err from exc
@@ -6075,7 +6400,7 @@ class Interpreter:
                 try:
                     return self.exec_block(s.body, sc)
                 except PY_ERRORS as exc:          # e.g. an operator applied to values numpy rejects
-                    err = _matlab_error(exc, "error")
+                    err = _python_error(exc, "error")
                     if err is None:
                         raise
                     raise err from exc
@@ -6258,7 +6583,7 @@ class Interpreter:
         try:
             new = self._assign_chain(cur, chain, 0, value, sc)
         except PY_ERRORS as exc:
-            err = _matlab_error(exc, "indexed assignment")
+            err = _python_error(exc, "indexed assignment")
             if err is None:
                 raise
             raise err from exc
@@ -6419,7 +6744,7 @@ def run(text, variables=None, directory=None):
         except _ReturnSig:
             pass
         except PY_ERRORS as exc:
-            err = _matlab_error(exc, "error")
+            err = _python_error(exc, "error")
             if err is None:
                 raise
             raise err from exc
@@ -7154,9 +7479,10 @@ class ModSession:
                 except MATLAB_ERRORS as exc:
                     raise self.error(f"MATLAB error in the .mod file at {self._where()}: {exc}") from None
                 except PY_ERRORS as exc:
-                    if _matlab_error(exc, "error") is None:
+                    err = _python_error(exc, "error")
+                    if err is None:
                         raise
-                    raise self.error(f"MATLAB error in the .mod file at {self._where()}: {exc}") from None
+                    raise self.error(f"MATLAB code in the .mod file cannot be interpreted at {self._where()}: {err}") from None
                 except ArithmeticError as exc:
                     raise self.error(f"MATLAB code in the .mod file cannot be interpreted at {self._where()}: {exc}") from None
         self.model.matlab_skipped = [(t, k, w) for t, k, w, _ in self.skipped]
@@ -7288,10 +7614,10 @@ class ModSession:
                 try:
                     return self.run_block(s.body)
                 except PY_ERRORS as exc:
-                    err = _matlab_error(exc, "error")
+                    err = _python_error(exc, "error")
                     if err is None:
                         raise
-                    raise err from exc
+                    raise _TryUnknown(err) from exc
             except _TryUnknown as tu:
                 self.in_try -= 1
                 if self.host.nwrites != n0:
@@ -7846,7 +8172,10 @@ class _RT:
             raise AttributeError(name)
 
         def call(*args):
-            r = f(None, list(args), 1)
+            try:
+                r = f(None, list(args), 1)
+            except _Lacks as exc:
+                raise _refused(name, exc) from exc
             return r[0] if type(r) is list else r
         setattr(self, name, call)
         return call
@@ -7854,7 +8183,10 @@ class _RT:
     @staticmethod
     def multi(name, nout, *args):
         """Built-in called with ``nout`` outputs."""
-        r = BUILTINS[name](None, list(args), nout)
+        try:
+            r = BUILTINS[name](None, list(args), nout)
+        except _Lacks as exc:
+            raise _refused(name, exc) from exc
         r = r if type(r) is list else [r]
         if len(r) < nout:
             raise MatlabError(f"{name}: too many outputs requested")

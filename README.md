@@ -232,8 +232,9 @@ control flow around parameter assignments (`if`, `for`, `switch`, ...) behaves a
 Dynare's own test suite is the end-to-end check of the interpreter: whole files that contain MATLAB code are compared with Dynare run under Octave in the acceptance sweep (`docs/ACCEPTANCE.md`; an earlier count of 212 such files with 180 identical and 31 refused came from `tools/sweep_matlab.py` and is superseded by those verdicts). An independent adversarial review of the interpreter found ways to get a different calibration without an error; each was fixed or refused and has a regression test (`tests/test_review.py`; the review's case count is not kept in the repo). In addition, 1951 small snippets checked against Octave 8.4
 (`reference/matlab_octave_cases/`: counted as the `%%`-separated cases of its `*_cases.txt` files; shared with the Julia port JDyn) cover indexing, logical class,
 empty arrays, deletion, `sprintf`/`num2str`, `error`/`try` and string functions: every case matches
-Octave or is refused (`tests/test_matlab_octave_cases.py`). Python exceptions inside MATLAB code
-become MATLAB errors that `try/catch` sees; refusals are never caught. Model expressions
+Octave or is refused (`tests/test_matlab_octave_cases.py`). `try/catch` sees only errors that
+MATLAB/Octave itself raises for the input; what the interpreter lacks (a function, a form of its
+arguments, a Python exception inside a built-in) is a refusal that `try` cannot catch. Model expressions
 (`steady_state_model`, generated code) run without access to Python's builtins.
 References are from Octave; MATLAB-only behaviour rests on documentation.
 
