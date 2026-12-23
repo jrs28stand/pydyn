@@ -53,7 +53,7 @@ def cells():
         for r in v:
             if r["method"] == "ref" and r["ll"] is not None:
                 ref.setdefault(r["theta"], {})[r["seed"]] = r["ll"]
-        if len(ref) < 7:
+        if len(ref) < 7 or not any(r["method"] == "ess" for r in v):
             continue
         refm = np.array([np.mean(list(ref[i].values())) for i in range(7)])
         # a parameter vector whose reference seeds disagree by more than 1 log point is not a reference: left out
@@ -76,7 +76,7 @@ def cells():
                 for r in got:
                     if r["ll"] is not None:
                         L[r["theta"], r["seed"]] = r["ll"]
-                if len(got) < 21:
+                if len(got) < 14:
                     continue
                 level = L[0] - refm[0]
                 def errors(r, which):

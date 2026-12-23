@@ -76,12 +76,12 @@ def one(cell, i, method, N, s, f, meta):
               seconds=time.process_time() - t, **meta)
 
 
-def run_cell(cell, probs, meta, members=(400,), seeds=SEEDS, ref="pf", ref_seeds=(71, 72)):
+def run_cell(cell, probs, meta, members=(400,), seeds=SEEDS, ref="pf", ref_seeds=(71, 72), ref_particles=PF_REF):
     """``probs``: list of (tr, rows, Y, R, Q, extra) for the parameter vectors, the first being the truth."""
     for i, (tr, rows, Y, R, Q, extra) in enumerate(probs):
         jobs = []
         if ref == "pf":
-            jobs += [("ref", 0, s, lambda s=s: ll_pf(tr, rows, Y, R, Q, PF_REF, s)) for s in ref_seeds]
+            jobs += [("ref", 0, s, lambda s=s: ll_pf(tr, rows, Y, R, Q, ref_particles, s)) for s in ref_seeds]
         elif ref == "grid":
             jobs += [("ref", 0, 0, lambda: grid_exact(tr, rows, Y, R, *extra))]
         elif ref == "given":
@@ -103,7 +103,7 @@ def run_cell(cell, probs, meta, members=(400,), seeds=SEEDS, ref="pf", ref_seeds
                     for j in (0, i):
                         if not store.done(f"{cell}|{j}|ref|0|{s}"):
                             t_, r_, Y_, R_, Q_, _ = probs[j]
-                            one(cell, j, "ref", 0, s, lambda: ll_pf(t_, r_, Y_, R_, Q_, PF_REF, s), meta)
+                            one(cell, j, "ref", 0, s, lambda: ll_pf(t_, r_, Y_, R_, Q_, ref_particles, s), meta)
     if not store.done(f"{cell}|ess"):
         tr, rows, Y, R, Q, _ = probs[0]
         ESS.clear()
@@ -197,7 +197,11 @@ def bf_cells(order, dataset, share):
     for q in [th] + [th * np.exp(.04 * gen.standard_normal(th.size)) for _ in range(6)]:
         t_, r_, Q_ = problem(q)
         probs.append((t_, r_, Y, R, Q_, None))
-    run_cell(cell, probs, dict(model="bf", order=order, dataset=dataset, me=share, binding=float(B.mean())))
+    # bf is by far the slowest (the importance density takes 20 s); its arbiter noise is small (0.04 to 0.15 with 4000
+    # particles), so cells not yet begun use 2000 particles and two seeds of the ensemble filter
+    begun = store.done(f"{cell}|0|ref|0|71")
+    run_cell(cell, probs, dict(model="bf", order=order, dataset=dataset, me=share, binding=float(B.mean())),
+             seeds=range(3) if begun else range(2), ref_particles=PF_REF if begun else 2000)
 
 
 # ------------------------------------------------------------------------------------------ bound never binds / linear
