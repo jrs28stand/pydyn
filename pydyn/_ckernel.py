@@ -163,11 +163,11 @@ def lib():
 def _obs_mask(index_lists, smpl, pp):
     """(smpl, pp) uint8 mask, 1 where series i is in index_lists[t]."""
     obs = np.zeros((smpl, pp), np.uint8)
-    lists = [np.asarray(d, np.int64).ravel() for d in index_lists[:smpl]]
-    if lists:
-        lens = np.fromiter((len(d) for d in lists), np.int64, len(lists))
+    lists = index_lists[:smpl]
+    if len(lists):
+        lens = np.fromiter(map(len, lists), np.int64, len(lists))
         if lens.sum():
-            obs[np.repeat(np.arange(len(lists)), lens), np.concatenate(lists)] = 1
+            obs[np.repeat(np.arange(len(lists)), lens), np.concatenate(lists).astype(np.int64, copy=False)] = 1
     return obs
 
 

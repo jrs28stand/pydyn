@@ -58,32 +58,115 @@ void pydyn_set_ref_matmul(int on)
 }
 
 /* Octave's op(A) * op(B) (reflapack.mtimes): a 1 x 1 operand is a scalar (elementwise product), otherwise every element is the sum
- * from 0 over k = 1..n in that order (dgemm, dgemv and ddot of the reference BLAS).  Row by row with four k at a time: each
- * element still accumulates its products one after the other, so the bits do not depend on the unrolling or the vector length.
- * B with contiguous columns (a transposed operand) is copied first. */
+ * from 0 over k = 1..n in that order (dgemm, dgemv and ddot of the reference BLAS).  ref_rows (B with contiguous rows) keeps a tile of
+ * 4 x 8 elements in registers while k runs: each element still accumulates its products one after the other, so the bits depend neither
+ * on the tiling nor on the vector length.  A k whose column of A is zero is left out when that row of B is finite (adding a zero
+ * to a sum that starts from +0 changes nothing); likewise a zero row of B.  B with contiguous columns is copied first. */
 #if defined(__GNUC__) && !defined(__clang__) && defined(__x86_64__) && defined(__linux__)
 #define REF_CLONES __attribute__((target_clones("avx2", "default")))
 #else
 #define REF_CLONES
 #endif
+#if defined(__GNUC__)
+typedef double v4d __attribute__((vector_size(32), aligned(8), may_alias));
+#define LD4(p_) (*(const v4d *)(p_))
+#define ST4(p_, v_) (*(v4d *)(p_) = (v_))
+
 REF_CLONES
-static void ref_rows(bint m, bint n, bint p, const double *A, bint am, bint an, const double *B, bint bn, double *C)
+static void ref_core(bint m, bint nk, bint p, const double *A, bint am, const bint *ao, const double *B, const bint *bo, double *C)
+{
+    const v4d z = {0.0, 0.0, 0.0, 0.0};
+    bint i = 0;
+    for (; i + 4 <= m; i += 4) {
+        const double *a = A + i * am;
+        double *c = C + i * p;
+        bint j = 0;
+        for (; j + 8 <= p; j += 8) {
+            v4d c00 = z, c01 = z, c10 = z, c11 = z, c20 = z, c21 = z, c30 = z, c31 = z;
+            for (bint q = 0; q < nk; q++) {
+                const double *x = a + ao[q], *b = B + bo[q] + j;
+                const v4d b0 = LD4(b), b1 = LD4(b + 4);
+                const double x0 = x[0], x1 = x[am], x2 = x[2 * am], x3 = x[3 * am];
+                c00 = c00 + x0 * b0; c01 = c01 + x0 * b1;
+                c10 = c10 + x1 * b0; c11 = c11 + x1 * b1;
+                c20 = c20 + x2 * b0; c21 = c21 + x2 * b1;
+                c30 = c30 + x3 * b0; c31 = c31 + x3 * b1;
+            }
+            ST4(c + j, c00); ST4(c + j + 4, c01);
+            ST4(c + p + j, c10); ST4(c + p + j + 4, c11);
+            ST4(c + 2 * p + j, c20); ST4(c + 2 * p + j + 4, c21);
+            ST4(c + 3 * p + j, c30); ST4(c + 3 * p + j + 4, c31);
+        }
+        for (; j + 4 <= p; j += 4) {
+            v4d c0 = z, c1 = z, c2 = z, c3 = z;
+            for (bint q = 0; q < nk; q++) {
+                const double *x = a + ao[q];
+                const v4d b0 = LD4(B + bo[q] + j);
+                c0 = c0 + x[0] * b0; c1 = c1 + x[am] * b0; c2 = c2 + x[2 * am] * b0; c3 = c3 + x[3 * am] * b0;
+            }
+            ST4(c + j, c0); ST4(c + p + j, c1); ST4(c + 2 * p + j, c2); ST4(c + 3 * p + j, c3);
+        }
+        for (; j < p; j++) {
+            double c0 = 0.0, c1 = 0.0, c2 = 0.0, c3 = 0.0;
+            for (bint q = 0; q < nk; q++) {
+                const double *x = a + ao[q], b0 = B[bo[q] + j];
+                c0 = c0 + x[0] * b0; c1 = c1 + x[am] * b0; c2 = c2 + x[2 * am] * b0; c3 = c3 + x[3 * am] * b0;
+            }
+            c[j] = c0; c[p + j] = c1; c[2 * p + j] = c2; c[3 * p + j] = c3;
+        }
+    }
+    for (; i < m; i++) {
+        const double *a = A + i * am;
+        double *c = C + i * p;
+        bint j = 0;
+        for (; j + 8 <= p; j += 8) {
+            v4d c0 = z, c1 = z;
+            for (bint q = 0; q < nk; q++) {
+                const double x0 = a[ao[q]], *b = B + bo[q] + j;
+                c0 = c0 + x0 * LD4(b); c1 = c1 + x0 * LD4(b + 4);
+            }
+            ST4(c + j, c0); ST4(c + j + 4, c1);
+        }
+        for (; j < p; j++) {
+            double c0 = 0.0;
+            for (bint q = 0; q < nk; q++) c0 = c0 + a[ao[q]] * B[bo[q] + j];
+            c[j] = c0;
+        }
+    }
+}
+#else
+static void ref_core(bint m, bint nk, bint p, const double *A, bint am, const bint *ao, const double *B, const bint *bo, double *C)
 {
     for (bint i = 0; i < m; i++) {
         double *c = C + i * p;
-        const double *a = A + i * am;
-        bint k = 0;
         for (bint j = 0; j < p; j++) c[j] = 0.0;
-        for (; k + 4 <= n; k += 4) {
-            const double a0 = a[k * an], a1 = a[(k + 1) * an], a2 = a[(k + 2) * an], a3 = a[(k + 3) * an];
-            const double *b0 = B + k * bn, *b1 = b0 + bn, *b2 = b1 + bn, *b3 = b2 + bn;
-            for (bint j = 0; j < p; j++) c[j] = (((c[j] + a0 * b0[j]) + a1 * b1[j]) + a2 * b2[j]) + a3 * b3[j];
-        }
-        for (; k < n; k++) {
-            const double a0 = a[k * an], *b0 = B + k * bn;
-            for (bint j = 0; j < p; j++) c[j] = c[j] + a0 * b0[j];
+        for (bint q = 0; q < nk; q++) {
+            const double x = A[i * am + ao[q]], *b = B + bo[q];
+            for (bint j = 0; j < p; j++) c[j] = c[j] + x * b[j];
         }
     }
+}
+#endif
+
+/* is x (n elements, stride s) all zero, and y (m elements, stride r) finite? */
+static int zero_term(bint n, const double *x, bint s, bint m, const double *y, bint r)
+{
+    for (bint i = 0; i < n; i++) if (x[i * s] != 0.0) return 0;          /* (NaN != 0) */
+    for (bint i = 0; i < m; i++) if (!isfinite(y[i * r])) return 0;
+    return 1;
+}
+
+static void ref_rows(bint m, bint n, bint p, const double *A, bint am, bint an, const double *B, bint bn, double *C)
+{
+    bint st[256], *o = n <= 128 ? st : (bint *)malloc(sizeof(bint) * 2 * (size_t)n), nk = 0;
+    if (!o) abort();
+    for (bint k = 0; k < n; k++) {
+        const double *a = A + k * an, *b = B + k * bn;
+        if ((a[0] == 0.0 && zero_term(m, a, am, p, b, 1)) || (b[0] == 0.0 && zero_term(p, b, 1, m, a, am))) continue;
+        o[nk] = k * an; o[n + nk] = k * bn; nk++;
+    }
+    ref_core(m, nk, p, A, am, o, B, o + n, C);
+    if (o != st) free(o);
 }
 
 static void ref_matmul(bint m, bint n, bint p, const double *A, bint am, bint an, const double *B, bint bn, bint bp, double *C)
