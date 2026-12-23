@@ -844,7 +844,10 @@ def _steady_state(model, params, guess, x, tol=DYNARE_TOLF, maxit=None, solve_al
                 f"{model.steady_state_file.name} cannot be interpreted ({exc}): pass an equivalent "
                 "function as Model(..., steady_state_fn=...)") from None
         if isinstance(out, tuple):
-            ys, params = np.asarray(out[0], float), np.asarray(out[1], float)
+            ys, p = np.asarray(out[0], float), np.atleast_1d(np.asarray(out[1], float)).ravel(order="F")
+            if p.size != params.size:
+                raise SteadyStateCodeError(f"the steady-state function returned {p.size} parameters, the model has {params.size}")
+            params = p
         else:
             ys = np.asarray(out, float)
         n_orig = model.raw.get("orig_endo_nbr", model.n_endo)
