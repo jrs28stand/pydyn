@@ -548,7 +548,7 @@ DECLARATIONS = {"param_init", "initval", "endval", "histval", "shocks", "mshocks
 IGNORED = {"write_latex_dynamic_model", "write_latex_static_model", "write_latex_original_model",
            "write_latex_steady_state_model", "model_info", "resid", "model_diagnostics",
            "dsample", "dynatype", "dynasave",
-           "occbin_write_regimes_xls", "squeeze_shock_decomposition"}
+           "occbin_write_regimes_xls"}
 #: statements whose options Dynare's driver writes into options_ (the rest declare)
 _NO_OPTIONS_KINDS = {"param_init", "initval", "endval", "histval", "shocks", "mshocks", "estimated_params",
                      "estimated_params_init", "estimated_params_bounds", "varobs"}
@@ -827,7 +827,8 @@ class _Core(CommandsMixin):
         self.set_M("sigma_e_is_diagonal", np.bool_(not np.any(m.Sigma_e - np.diag(np.diag(m.Sigma_e)))))
         if m.varobs:
             h = m.me_H(m.varobs)
-            self.set_M("H", mat(h) if np.any(h != 0) else _F(0.0))      # Dynare: the scalar 0 without measurement errors
+            # Dynare: the scalar 0 without measurement errors (set_prior.m makes it a matrix when their variances are estimated)
+            self.set_M("H", mat(h) if np.any(h != 0) or getattr(self, "_H_matrix", False) else _F(0.0))
             # M_.Correlation_matrix_ME: the identity (the scalar 1 without calibrated measurement errors), with the
             # correlations of 'corr' statements
             has_me = bool(np.any(h != 0))

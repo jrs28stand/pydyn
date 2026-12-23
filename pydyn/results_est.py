@@ -125,6 +125,11 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         for v in m.exo_names:
             s[v] = R.col(res.SmoothedShocks[v])
         self.set_oo("SmoothedShocks", s)
+        if getattr(self, "_H_matrix", False) and not res.SmoothedMeasurementErrors:         # M_.H is not the scalar 0
+            s = R.rstruct("oo_.SmoothedMeasurementErrors")
+            for v in res.varobs:
+                s[v] = R.col(np.zeros(res.nobs))
+            self.set_oo("SmoothedMeasurementErrors", s)
         if res.me_cov is not None and np.any(np.asarray(res.me_cov, float) != 0) and res.SmoothedMeasurementErrors:
             s = R.rstruct("oo_.SmoothedMeasurementErrors")
             for v in res.varobs:
@@ -238,6 +243,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 params0 = e0.calibration(e0.x0)["params"]
             self._estimation_init_steady_from_logged("calib_smoother", params0)
         self._refuse_unfaithful_smoother()
+        if any("var" in e and e["var"] in m.varobs for e in m.estimated_entries()):
+            self._H_matrix = True                   # set_prior.m: M_.H = zeros(nvarobs, nvarobs) if it was the scalar 0
         occ = self._occbin_run_options("calib_smoother")
         kw = self._parameter_set(self.opt("parameter_set", None), "calib_smoother")
         try:
@@ -813,9 +820,6 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if self.opt_flag("plot_priors") and np.any(np.asarray(est.prior.shape) > 0):
             self.fig_priors(est)
         mc = None
-        if mode is None and self.opt_flag("mode_check.status"):
-            raise R.ResultsError("estimation: mode_check without a computed mode (mode_compute=0 and no mode_file) is not "
-                                 "supported by pydyn.dynare()")
         if mh_prior_start or smc:       # oo_.posterior.optimization.* stay empty (dynare_estimation_1.m stores the mode only if ~issmc)
             post = R.rstruct("oo_.posterior")
             opt = R.rstruct("oo_.posterior.optimization")
@@ -1725,6 +1729,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         which = "mle_mode" if ml else "posterior_mode"
         self._add_oo(which, self._param_tree(est, mode.x, "oo_." + which))
         inv = mode.inv_hessian if mode.inv_hessian is not None else invc
+        if inv is None and not est.options.get("cova_compute", True):       # stdh = NaN(...) in display_estimation_results_table.m
+            name_ = "mle_std_at_mode" if ml else "posterior_std_at_mode"
+            self._add_oo(name_, self._param_tree(est, np.full(len(est.names), np.nan), "oo_." + name_))
         if inv is not None:
             # display_estimation_results_table.m stores stdh = sqrt(diag(invhess)): MATLAB's sqrt of a negative variance (or of a
             # complex one) is complex, and the field then holds a complex scalar (a real one where the imaginary part is zero)
@@ -1888,6 +1895,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         R = _R()
         self._refresh_options(st)
         kind = "shock_decomposition"
+        self._refuse_squeezed(kind, ("realtime_conditional_shock_decomposition", "realtime_forecast_shock_decomposition",
+                                     "realtime_shock_decomposition", "conditional_shock_decomposition", "initval_decomposition"),
+                              "shock_decomposition::squeezed shock decompositions are already stored in oo_")
         ft = self.opt("shock_decomp.forecast_type", None)
         ft = ft if isinstance(ft, str) and ft else None
         if self.opt_flag("shock_decomp.with_epilogue"):
@@ -1925,6 +1935,46 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self.fig_shock_decomposition(i_var.ravel(), forecast_type=ft)
         self.set_oo("gui", R.struct_set(self.oo_["gui"], "ran_shock_decomposition", np.bool_(True)))
 
+    def _refuse_squeezed(self, kind, fields, msg):
+        """The error of the decomposition commands once squeeze_shock_decomposition has run."""
+        info = self.oo_.get("shock_decomposition_info")
+        if isinstance(info, Struct) and "i_var" in info and any(f in self.oo_ for f in fields):
+            raise _R().ResultsError(f"{kind}: {msg}", matlab_message=msg)
+
+    def st_squeeze_shock_decomposition(self, st):
+        """squeeze_shock_decomposition.m: the decompositions stored in oo_ keep the listed variables, those of the earlier
+        plots and nothing else (``oo_.shock_decomposition_info.i_var``)."""
+        from .matlab import BUILTINS
+        R = _R()
+        names = [str(x) for x in (st.get("symbol_list") or [])]
+        info = self.oo_.get("plot_shock_decomposition_info")
+        my = []
+        if names:
+            iv = BUILTINS["varlist_indices"](self.I, [Cell(names, (len(names), 1)), self.M_["endo_names"]], 1)
+            my += [int(x) for x in np.asarray(farr(iv), float).ravel()]
+        if isinstance(info, Struct) and "i_var" in info:
+            my += [int(x) for x in np.asarray(farr(info["i_var"]), float).ravel()]
+        if not my:
+            print("Nothing has been squeezed: there is no list of variables for it!")
+            return
+        allv = [str(self.model.endo_names[i - 1]) for i in my]
+        iv = BUILTINS["varlist_indices"](self.I, [Cell(allv, (len(allv), 1)), self.M_["endo_names"]], 1)
+        iv = np.asarray(farr(iv), float).reshape(-1, 1)
+        k = iv.ravel().astype(int) - 1
+        self.set_oo("plot_shock_decomposition_info", R.struct_set(info if isinstance(info, Struct) else
+                                                                  R.rstruct("oo_.plot_shock_decomposition_info"), "i_var", R.mat(iv)))
+        self._decomp_info("i_var", R.mat(iv))
+        for f in ("shock_decomposition", "initval_decomposition"):
+            if f in self.oo_:
+                self.set_oo(f, R.mat(np.asarray(self.oo_[f])[k]))
+        for f in ("realtime_conditional_shock_decomposition", "realtime_forecast_shock_decomposition", "realtime_shock_decomposition",
+                  "conditional_shock_decomposition"):
+            if isinstance(self.oo_.get(f), Struct):
+                s = self.oo_[f].clone()
+                for name in list(s):
+                    s[name] = R.mat(np.asarray(s[name])[k])
+                self.set_oo(f, s)
+
     def st_plot_shock_decomposition(self, st):
         """``plot_shock_decomposition.m``: the figures (plain decompositions) and the variables recorded in oo_."""
         from .matlab import BUILTINS
@@ -1940,7 +1990,13 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self.set_options("plot_shock_decomp." + key, val)
         self.set_options("shock_decomp.forecast_type", empty)
         self._refresh_options(st)
-        if not isinstance(self.oo_.get("shock_decomposition"), (np.ndarray, Struct)) and "shock_decomposition" not in self.oo_:
+        info_ = self.oo_.get("shock_decomposition_info")
+        if isinstance(info_, Struct) and "i_var" in info_ and self.fig_on():
+            raise R.ResultsError("plot_shock_decomposition: figures after squeeze_shock_decomposition are not supported by pydyn.dynare()")
+        realtime = int(self.opt("plot_shock_decomp.realtime", 0) or 0)
+        if realtime and "realtime_shock_decomposition" not in self.oo_:
+            raise R.ResultsError("plot_shock_decomposition: realtime: run realtime_shock_decomposition first")
+        if not realtime and "shock_decomposition" not in self.oo_:
             raise R.ResultsError("plot_shock_decomposition: oo_.shock_decomposition is missing: run shock_decomposition first")
         names = list(st.get("symbol_list") or [])
         m = self.model
@@ -2010,6 +2066,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         R = _R()
         self._refresh_options(st)
         kind = "realtime_shock_decomposition"
+        self._refuse_squeezed(kind, ("realtime_conditional_shock_decomposition", "realtime_forecast_shock_decomposition",
+                                     "realtime_shock_decomposition", "shock_decomposition", "conditional_shock_decomposition",
+                                     "initval_decomposition"),
+                              "realtime_shock_decomposition::squeezed shock decompositions are already stored in oo_")
         if self.opt_flag("shock_decomp.with_epilogue"):
             raise R.ResultsError(f"{kind}: with_epilogue is not supported by pydyn.dynare()")
         nobs = self.opt("nobs", None)

@@ -1,0 +1,6 @@
+{
+ "why": "L17: cova_compute=0: NaN standard deviations at the mode. optimization_info: the minimiser's run time and counters, which pydyn refuses to give",
+ "ignore": [
+  "oo_.posterior.optimization.optimization_info"
+ ]
+}
