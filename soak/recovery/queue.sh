@@ -20,5 +20,4 @@ for d in low high; do run fit.py $d 1-5 df gaps; done
 run fit.py low,high 1-2 abcdef truth
 run fit.py low,high 1-3 cd seed2
 run mcmc.py high 1 4000
-for d in low high; do run fit.py $d 11-20 cd; done
 echo "== [$$] queue finished"
