@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 import warnings
+from pathlib import Path
 
 import numpy as np
 
@@ -225,6 +226,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self.set_options("first_obs", np.float64(1))        # dynare_estimation_init sets it; calib_smoother returns before
                                                                 # dynare_estimation_1 resets it to NaN
         self._init_filter_options()
+        self.set_M("dname", self.name)                 # dynare_estimation_init.m, called with an empty dname
         self.pull()
         self._estimation_order(st, "calib_smoother", "estimation")
         self._sel_vars = list(self._estimation_var_list(st))
@@ -511,9 +513,16 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         """``dynare_estimation.m``: a vector-valued ``nobs`` (recursive estimation) or ``first_obs`` (rolling window) runs
         ``dynare_estimation_1`` once per sample end / start, with ``M_.dname = <dname>_<value>``, keeps each run's ``oo_`` in
         ``oo_recursive_{value}`` and, for a recursive estimation with ``forecast``, collects the forecasts of the sample ends in
-        ``oo_.RecursiveForecast``.  A scalar (or 1x1) option is the single estimation."""
+        ``oo_.RecursiveForecast``.  A scalar (or 1x1) option is the single estimation.  ``<dname>`` is ``options_.dirname`` (the
+        ``dirname`` option, else the name of the .mod file): all the files of the estimation go to that folder."""
         R = _R()
         raw = (st.get("options") or {})
+        if "dirname" in raw:
+            self.set_options("dirname", str(raw["dirname"]))
+        dirname = self.opt("dirname", None) or self.name
+        if Path(dirname).is_absolute() or ".." in Path(dirname).parts:
+            raise R.ResultsError(f"estimation: dirname={dirname} is not a folder below the .mod file's folder")
+        self.set_M("dname", dirname)
         def vec_given(k):
             v = raw.get(k)
             return isinstance(v, (list, tuple)) and len(v) > 1
@@ -967,8 +976,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         replaced, so ``oo_`` ends as Dynare's does (the file is read like Dynare's ``load(..., 'oo_')``)."""
         from scipy.io import loadmat
         R = _R()
-        base = self.model.json_dir.parents[1]
-        path = base / "Output" / f"{base.name}_results.mat"
+        path = self.dname_dir() / "Output" / f"{self.name}_results.mat"
         try:
             old = R.mat_value(loadmat(str(path), squeeze_me=False, chars_as_strings=True, struct_as_record=True)["oo_"])
         except (OSError, KeyError, ValueError) as exc:
