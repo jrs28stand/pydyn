@@ -1116,6 +1116,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             sm = est.options["posterior_sampler_options"]
             use_mh_cov = bool(samplers.sampler_options(est.options["posterior_sampling_method"], sm, est, warn=False)
                               .get("use_mh_covariance_matrix", 0))
+            if self.opt_flag("mh_tune_jscale.status"):
+                self._tune_jscale(est, mode, kw)
             mc = mh_files.run_session(self, est, mode, seed, kw, replic, int(est.options["mh_nblck"]),
                                       bool(self.opt_flag("load_mh_file")), bool(self.opt_flag("mh_recover")), use_mh_cov)
             mh_files.cut_sample(self, est, float(est.options["mh_drop"]))
@@ -1124,6 +1126,32 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self.rng.u, self.rng.n = fr.u, fr.n
             self.I.rng_unknown = None
         return mc
+
+    def _tune_jscale(self, est, mode, kw):
+        """dynare_estimation_1.m, ``mh_tune_jscale``: options_.mh_jscale and bayestopt_.jscale from calibrate_mh_scale_parameter.m, run
+        with the shared random stream before the chains."""
+        from . import posterior as _post
+        from . import samplers
+        R = _R()
+        method = est.options["posterior_sampling_method"]
+        est.options["mh_tune_jscale"] = None
+        if method != "random_walk_metropolis_hastings":
+            self.warnings.append("mh_tune_jscale is only available with Random Walk Metropolis Hastings!")
+            return
+        spec = samplers.sampler_options(method, est.options["posterior_sampler_options"], est, warn=False)
+        if spec.get("proposal_distribution", "rand_multivariate_normal") != "rand_multivariate_normal":
+            raise R.ResultsError("estimation: mh_tune_jscale with proposal_distribution=rand_multivariate_student: Dynare 7.2 stops there "
+                                 "(calibrate_mh_scale_parameter.m compares the two names with ==, which needs strings of one length)",
+                                 matlab_message="nonconformant arguments (op1 is 1x25, op2 is 1x24)")
+        cov = kw.get("cov")
+        if cov is None:
+            cov = _post.jumping_covariance(est, est.options["mcmc_jumping_covariance"], getattr(mode, "inv_hessian", None))
+        opt = {k: float(self.opt("mh_tune_jscale." + k, d)) for k, d in
+               (("target", 0.33), ("maxiter", 200000), ("stepsize", 1000), ("rho", 0.7), ("c1", 0.02), ("c2", 0.05), ("c3", 4))}
+        scale = _post.tune_jscale(est, mode.x, cov, guess=self.opt("mh_tune_jscale.guess", None), stream=self.rng, **opt)
+        self.set_options("mh_jscale", _F(scale))
+        est.options["mh_jscale"] = scale
+        est.jscale_individual = np.full(est.n, np.nan)
 
     def _dynare_subsample(self, mc, B, npar, exact_random=False):
         """get_posterior_subsample.m, draw for draw: per draw ``ceil(rand*mh_nblck)`` then ``ceil(rand*draws per chain)``
