@@ -225,6 +225,13 @@ def _resolve_options(model, pfwee, kw):
     # options_.<x> = ... written by MATLAB lines of the .mod file (as those before the solver statement left them) apply
     # to the options the solver statement and the caller did not give
     before = _opt.last_statement_index(model, names[1])
+    for key in _opt.PF_MATLAB_FLAGS:
+        if key not in given:
+            v = _opt.matlab_option(model, key, before)
+            if v is not None and np.size(v):
+                v = np.asarray(v).reshape(-1)[0]
+                o[key] = bool(v) if isinstance(_DEFAULTS[key], bool) else float(v)
+                given.add(key)
     for key in ("stack_solve_algo", "solve_algo", "dynatol.f", "dynatol.x", "simul.maxit", "simul.iter_tol", "simul.iter_maxit",
                 "simul.gmres_restart", "simul.block_diagonal_lu_maxlu", "simul.block_diagonal_lu_nperiods",
                 "simul.block_diagonal_lu_nlu", "simul.block_diagonal_lu_relu"):
@@ -504,10 +511,31 @@ def _replay(model, params=None, steady=None, extra_learnt_shocks=(), extra_learn
                 vec[i] = values[name]
             ws.dirty = True
 
+    # the parameters as they stood at each statement (the caller's own changes of model.params, or params=, hold throughout)
+    calib = getattr(model, "_calibration_at", {}) if params is None and live is None and model._loaded_params is not None else {}
+    if calib:
+        by_user = ~((model.params == model._loaded_params) | (np.isnan(model.params) & np.isnan(model._loaded_params)))
+        known = [calib[id(st)][0] for st in sts if id(st) in calib]
+        last_p = np.where(by_user, model.params, known[0]) if known else ws.params
+        ws.params = last_p.copy()
+
+    def calibrate(st):
+        nonlocal last_p
+        if id(st) not in calib:
+            return None
+        p, exo = calib[id(st)]
+        p = np.where(by_user, model.params, p)
+        moved = ~((p == last_p) | (np.isnan(p) & np.isnan(last_p)))
+        if moved.any():
+            ws.params = np.where(moved, p, ws.params)
+            last_p = p
+        return exo
+
     unknown = []
     from_file = False                               # a histval_file block has run
     apply_events(-1)
     for i, st in enumerate(sts[:last + 1]):
+        moved_exo = calibrate(st) if calib else None
         kind = st.get("statementName")
         if unknown and kind in ("initval", "endval", "steady", "histval", "perfect_foresight_setup",
                                 "perfect_foresight_with_expectation_errors_setup", "shocks", "mshocks"):
@@ -536,6 +564,8 @@ def _replay(model, params=None, steady=None, extra_learnt_shocks=(), extra_learn
                     ws.xss[ix[d["name"]]] = stored[d["name"]]
             ws.dirty = True
         elif kind == "steady" and not never:
+            for name, x in (moved_exo or {}).items():
+                ws.xss[ix[name]] = x
             run_steady(command=True)
         elif kind == "histval":
             if live is None or "endo_histval" not in live:                    # else M_.endo_histval is read below
@@ -598,6 +628,15 @@ def _replay(model, params=None, steady=None, extra_learnt_shocks=(), extra_learn
                 ws.initval_series, ws.initval_periods = histvalf_initvalf(model, "INITVAL", {"datafile": datafile})
         if i < last:
             apply_events(i)
+    if calib:                                       # up to the command that solves the model
+        for st in sts[last + 1:]:
+            if not st.get("statementName", "").startswith("perfect_foresight"):
+                continue
+            calibrate(st)
+            break
+        else:
+            if not idx:
+                ws.params = np.where(by_user | (model._loaded_params != last_p), model.params, ws.params)
     if force and ws.dirty:
         run_steady()
     if live is not None:

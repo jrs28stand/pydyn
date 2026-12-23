@@ -564,6 +564,8 @@ class Model:
         # (index of the last Dynare statement run before it, "steady_state" | "exo_steady_state" | "unknown", values)
         self._oo_events: list = []
         self._stmt_values: dict = {}               # id(statement) -> values an initval/endval block left in oo_
+        self._calibration_at: dict = {}            # id(statement) -> see _record_calibration
+        self._loaded_params = None                 # the parameters at the end of the file
         self._endval_seen = False
         #: set when MATLAB code read a numerically computed steady state: the calibration from that
         #: point on is only as accurate as the steady-state solver (Dynare's tolerance)
@@ -577,11 +579,19 @@ class Model:
         # parameters and steady-state values an earlier steady/stoch_simul has changed in Dynare
         self._matlab = matlab.ModSession(self, ModelError)
         self._matlab.run(self.statements)
+        self._loaded_params = self.params.copy()
         if self._n_surprise > 1 and getattr(self, "_surprise_flag_unknown", False):
             warnings.warn("several shocks(surprise) blocks: they are merged; Dynare's 'overwrite' "
                           "option is not visible in the preprocessor output")
         if self.unhandled_statements:
             warnings.warn(f"statements not handled: {sorted(set(self.unhandled_statements))}")
+
+    def _record_calibration(self, st):
+        """The parameters a statement works with, for perfect_foresight's replay of the file (a parameter changed after a ``steady``
+        does not move that steady state), and the exogenous variables a steady with homotopy has moved."""
+        exo = {v: self._oo[v] for v in self.exo_names if v in self._oo} \
+            if st["statementName"] == "steady" and st.get("options", {}).get("homotopy_mode") else None
+        self._calibration_at[id(st)] = (self.params.copy(), exo)
 
     def _value(self, s, local=None) -> float:
         """Value of an expression in a Dynare statement (Dynare passes these to MATLAB).  The fast

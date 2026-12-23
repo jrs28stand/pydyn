@@ -7344,6 +7344,7 @@ class ModSession:
                                  f"pydyn does not know: {h.taint_why}")
         try:
             m._exec_statement(st)
+            m._record_calibration(st)
         except (NameError, TypeError, ValueError, SyntaxError) as exc:
             raise self.error(f"cannot evaluate the Dynare statement {s.text}: {exc}") from None
         if kind == "param_init":

@@ -114,7 +114,15 @@ def refuse_occbin(model, what: str) -> None:
 #: any other non-cosmetic field written by MATLAB code gets an UnsupportedOptionWarning when the file is loaded.
 from .obc_options import ALL_FIELDS as _OBC_FIELDS      # noqa: E402  (numpy only)
 
+#: flags and numbers of the perfect foresight commands that MATLAB lines may set (see perfect_foresight._resolve_options)
+PF_MATLAB_FLAGS = ("linear_approximation", "endogenous_terminal_period", "no_homotopy", "lmmcp.status", "simul.endval_steady",
+                   "simul.endval_steady_nocheck", "simul.robust_lin_solve", "simul.allow_nonfinite_values",
+                   "simul.check_jacobian_singularity", "simul.homotopy_initial_step_size", "simul.homotopy_min_step_size",
+                   "simul.homotopy_max_completion_share", "simul.homotopy_step_size_increase_success_count",
+                   "simul.homotopy_linearization_fallback", "simul.homotopy_marginal_linearization_fallback", "simul.steady_tolf",
+                   "simul.steady_tolx", "simul.steady_maxit", "simul.steady_solve_algo", "pfwee.constant_simulation_length", "periods")
 HONOURED_MATLAB_OPTIONS = {
+    **{f: "perfect_foresight" for f in PF_MATLAB_FLAGS if f != "periods"},
     # OBC methods behind the OccBin commands (pydyn/occbin.py, occbin_estimation.py read these native lines)
     **{f"occbin.{f}": ("occbin_estimation" if f == "obc_horizon_max" else "occbin")
        for f in _OBC_FIELDS},
