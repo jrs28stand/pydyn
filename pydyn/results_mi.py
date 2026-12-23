@@ -525,6 +525,6 @@ class MiMixin:
             raise Unsupported(f"{self.name}.epilogue_dynamic: cannot read the epilogue block ({exc})", "function") from None
         series = {nm: ds.data[:, i] for i, nm in enumerate(ds.names)}
         out = epi.dynamic(series, farr(args[0]).ravel())
-        names = list(ds.names) + [n for n in out if n not in ds.names]
+        names = list(out)                      # Dynare's order (pydyn.epilogue)
         data = np.column_stack([out[n] for n in names])
         return [DSeries(data, names, ds.init)]
