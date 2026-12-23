@@ -372,7 +372,7 @@ class OccbinMixin:
         self._occ_rules = res.ss
         return dr, out, ss
 
-    def _with_structs(self, structs, fn):
+    def _run_with_structs(self, structs, fn):
         """``fn()`` with the global structs replaced by the values given, which are put back afterwards."""
         saved = {k: self.I.globals[k] for k in ("M_", "options_", "oo_")}
         try:
@@ -393,7 +393,7 @@ class OccbinMixin:
         if len(args) != 6 or not all(isinstance(a, Struct) for a in args[:2]):
             raise MatlabError("Invalid call to occbin.solver")
         oo = R.struct_set(R.struct_set(self.oo_, "steady_state", args[3]), "exo_steady_state", args[4])
-        dr, out, _ = self._with_structs({"M_": args[0], "options_": args[1], "oo_": oo}, lambda: self._occbin_solve("occbin.solver"))
+        dr, out, _ = self._run_with_structs({"M_": args[0], "options_": args[1], "oo_": oo}, lambda: self._occbin_solve("occbin.solver"))
         ss = Struct()
         if nargout > 2 and "piecewise" in out:
             T, Rm, C = (np.stack([np.asarray(r[j], float) for r in self._occ_rules], axis=-1) for j in range(3))
@@ -434,7 +434,7 @@ class OccbinMixin:
 
         def solve(shocks):
             opts = R.struct_set(options, "occbin.simul.SHOCKS", R.mat(shocks))
-            return self._with_structs({"M_": M, "options_": opts, "oo_": oo}, lambda: self._occbin_solve("occbin.irf"))[1]
+            return self._run_with_structs({"M_": M, "options_": opts, "oo_": oo}, lambda: self._occbin_solve("occbin.irf"))[1]
 
         def paths(out):
             if "linear" not in out:
