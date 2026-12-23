@@ -472,7 +472,8 @@ int pydyn_ola_inv_det_rcond(int n, const double *F, int want_inv, int shared_typ
             for (int j = 0; j < n; j++) for (int i = 0; i < n; i++) U[i + (size_t)j * n] = i <= j ? F[i + (size_t)j * n] : 0.0;
             if (potrf2_upper(n, U, n) == 0) {
                 potri_upper(n, U, n);
-                for (int j = 0; j < n; j++) for (int i = 0; i < n; i++) U[i + (size_t)j * n] = i <= j ? U[i + (size_t)j * n] : U[j + (size_t)i * n];
+                /* triu(X) + triu(X, 1)': a sum with zeros, so a -0 becomes +0 as in the Python code */
+                for (int j = 0; j < n; j++) for (int i = 0; i <= j; i++) { double x = U[i + (size_t)j * n] + 0.0; U[i + (size_t)j * n] = x; U[j + (size_t)i * n] = x; }
                 have_inv = 1;
             }
         }

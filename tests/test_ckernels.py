@@ -416,6 +416,9 @@ def test_inv_det_rcond_dispatch_matches_python():
                 M[:, 0] = M[:, -1]
             elif n:
                 M[0] = 0
+            if kind == 0 and i % 2 and n > 2:                          # block diagonal: zeros of either sign in the inverse
+                k = n // 2
+                M[:k, k:] = 0; M[k:, :k] = 0
             for want_inv in (True, False):
                 for shared in (True, False):
                     a, b = ola.inv_det_rcond(M, want_inv, shared), ola._inv_det_rcond_py(M, want_inv, shared)
