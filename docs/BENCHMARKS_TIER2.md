@@ -15,7 +15,7 @@ After the round that may change last digits (`docs/PERFORMANCE.md`), default pat
 | Geometric mean over Octave | 19.5x | 36.3x |
 
 1.9 times faster on average; one file is slower (`lola_solve_one_boundary`, 3.5 to 14 s), because it now follows Dynare's solver path. The
-Octave times are those of 16 December from another machine. Data: `bench/results/tier2-2026-12-24b/`.
+Octave times are those of 9 December from another machine. Data: `bench/results/tier2-2026-12-24b/`.
 
 ## Update, 24 December 2026
 
@@ -27,7 +27,7 @@ After the performance rounds of 23 and 24 December (main 2385f29), default path,
 | Geometric mean over Octave | 14.7x | 20.9x |
 
 pydyn before and after was timed on one idle machine in the same hour: 1.4 times faster on average, 4.5 times at most. The Octave times are
-those of 16 December from another machine, so the ratios to Octave are rough. Ten files are within 10% of the old time or slower; the one real
+those of 9 December from another machine, so the ratios to Octave are rough. Ten files are within 10% of the old time or slower; the one real
 slowdown (`pfwee_homotopy_linearization`, a check added by a bug fix) has been removed since. Data: `bench/results/tier2-2026-12-24/`.
 
 ## Method

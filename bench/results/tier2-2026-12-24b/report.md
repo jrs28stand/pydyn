@@ -1,6 +1,6 @@
 # Tier-2 timing, 24 December 2026, afternoon: before and after the round that changes the order of sums
 
-Default path, one idle machine, same hour, one BLAS thread; seconds of a repeat call (median). Before: `pydyn-b0d228b/`; after: `pydyn/` (27bda42). Octave: 16 December, another machine (`tier2-2026-12-16b`), so those ratios are rough.
+Default path, one idle machine, same hour, one BLAS thread; seconds of a repeat call (median). Before: `pydyn-b0d228b/`; after: `pydyn/` (27bda42). Octave: 9 December, another machine (`tier2-2026-12-09`), so those ratios are rough.
 
 | | Before | After | Octave |
 |---|---|---|---|
