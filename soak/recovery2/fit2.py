@@ -171,13 +171,18 @@ def fit(store, name, k, method, case, variant="base"):
     n = len(P.names)
     log = lambda s: print(key, s, flush=True)
     B0, h = None, np.full(n, 1e-7)
-    if variant.startswith("from-e"):
+    if variant.startswith("from-e") and "opg_x" not in store.rows.get(
+            f"{name}|{k}|e|{case if not case.endswith('-0') else case[:-1] + 'tiny'}|base", {}):
+        src_variant, variant_used = None, "polish" if method in "cd" else "base"    # no e fit (the filter has no likelihood)
+    else:
+        variant_used = variant
+    if variant_used.startswith("from-e"):
         src = store.rows[f"{name}|{k}|e|{case if not case.endswith('-0') else case[:-1] + 'tiny'}|base"]
         x0, B0 = np.array(src["x"]), np.array(src["opg_x"])
         se = np.sqrt(np.diag(np.linalg.pinv(B0, hermitian=True)))
         h = np.clip(0.5 * se, 1e-3, 0.2)                     # wide differences: the particle likelihood is rough
     else:
-        x0 = start(P, k, variant)
+        x0 = start(P, k, variant_used)
         for shrink in range(5):                              # back towards the truth until there is a likelihood
             if ev(x0) is not None:
                 break
@@ -186,13 +191,13 @@ def fit(store, name, k, method, case, variant="base"):
             h = np.full(n, 0.02)
     wall = time.time()
     r = maximise(ev, x0, h=h, B0=B0, tol=0.01 if method in "abe" else 0.2, log=log)
-    if "x" in r and (method == "b" or variant == "polish"):   # jumps: the gradient search stalls, so go on without it
+    if "x" in r and (method == "b" or variant_used == "polish"):   # jumps: the gradient search stalls, so go on without it
         r.update(gradient_ll=r["ll"])
         r["x"], r["ll"], r["l"], r["polish_gain"] = polish(ev, r["x"], log=log)
-    elif "x" in r and variant == "from-e-polish":             # methods c, d: one Nelder-Mead round, same draws
+    elif "x" in r and variant_used == "from-e-polish":             # methods c, d: one Nelder-Mead round, same draws
         r.update(gradient_ll=r["ll"])
         r["x"], r["ll"], r["l"], r["polish_gain"] = polish(ev, r["x"], width=0.1, rounds=1, maxfev=40, log=log)
-    rec = dict(polish_gain=r.get("polish_gain"), gradient_ll=r.get("gradient_ll"), pydyn=PYDYN, model=name, dataset=k, method=method, case=case, variant=variant, names=P.names, truth=P.truth.tolist(),
+    rec = dict(start_used=variant_used, polish_gain=r.get("polish_gain"), gradient_ll=r.get("gradient_ll"), pydyn=PYDYN, model=name, dataset=k, method=method, case=case, variant=variant, names=P.names, truth=P.truth.tolist(),
                binding=float(dataset(name, k)[1].mean()), status=r["status"])
     lt = ev(to_x(P.names, P.truth))
     rec["ll_truth"] = None if lt is None else float(lt.sum())
