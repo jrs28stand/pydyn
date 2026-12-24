@@ -1868,13 +1868,14 @@ def tokenize(lines):
 
 # ====================================================================== syntax tree
 class Node:
-    __slots__ = ("line",)
+    __slots__ = ("line", "echo")
     _fields = ()
 
     def __init__(self, *a):
         for k, v in zip(self._fields, a):
             setattr(self, k, v)
         self.line = None
+        self.echo = False            # an assignment or expression with no semicolon after it: MATLAB shows the value
 
     def __repr__(self):
         return f"{type(self).__name__}({', '.join(repr(getattr(self, f)) for f in self._fields)})"
@@ -2318,7 +2319,9 @@ class Parser:
         idx_depth, in_mat = self.idx_depth, list(self.in_mat)
         try:
             s = self.simple()
+            after = self.t
             self._end_stmt()
+            s.echo = not (after.k == "op" and after.v == ";")
             s.text = self.src(line0, self.toks[self.i - 1].line)
             s.line = line0
             return s
@@ -5091,6 +5094,21 @@ def _disp_text(I, v):
             return mldisp.disp_numeric(a, long=I.format_long)
     raise Unsupported(f"disp of a {_class(v)} value of this kind (pydyn prints real matrices, logicals, text and cell "
                       "arrays of text)", "display")
+
+
+def echo_text(I, name, v):
+    """What Octave shows for ``name = ...`` with no semicolon: a real 2-D number, logical or row of text; None for any other value."""
+    if hasattr(v, "snapshot"):
+        v = v.snapshot()
+    if isinstance(v, str):
+        return None if "\n" in v else f"{name} = {v}\n"
+    if isinstance(v, (Tainted, Cell)) or not is_num(v) or len(shape_of(v)) != 2:
+        return None
+    a = np.asarray(v if isinstance(v, np.ndarray) else arrn(v))
+    if a.dtype != np.float64 and a.dtype != bool:
+        return None
+    text = mldisp.disp_numeric(a, long=I.format_long)
+    return f"{name} = {text}" if a.size <= 1 or 0 in a.shape else f"{name} =\n\n{text}\n"
 
 
 def _warning(I, vals):
@@ -8488,6 +8506,52 @@ def _warn_interpreted(path, why, python_route):
                f"speed, {python_route} (README, \"Steady states in Python\").", InterpretedCodeWarning, stacklevel=2)
 
 
+_SHOWN_CALLS = frozenset(("disp", "display", "fprintf", "printf", "fdisp", "dprintf", "skipline", "warning"))
+
+
+def _shows_output(unit, directory, seen):
+    """Does the code of ``unit``, or of an .m file of ``directory`` that it names, print: a display function, or an assignment
+    with no semicolon?  A static look: steady-state files and the helpers that solvers call run silently."""
+    todo = [unit.body] + [f.body for f in unit.funcs.values()]
+    while todo:
+        n = todo.pop()
+        if isinstance(n, (list, tuple)):
+            todo.extend(n)
+            continue
+        if not isinstance(n, Node):
+            continue
+        if type(n) is Assign and n.echo:
+            return True
+        if type(n) is Command and n.name in _SHOWN_CALLS - {"warning"}:
+            return True
+        name = None
+        if type(n) is Id:
+            name = n.name
+        elif type(n) is ExprStmt:
+            e = n.e
+            head = e.base.name if type(e) is Index and type(e.base) is Id else (e.name if type(e) is Id else None)
+            switch = head == "warning" and type(e) is Index and e.args and type(e.args[0]) is Str and e.args[0].v in ("off", "on")
+            if head in _SHOWN_CALLS and not switch:
+                return True
+        if name and name not in seen:
+            seen.add(name)
+            other = directory / f"{name}.m"
+            if other.is_file():
+                try:
+                    body, funcs = parse(other.read_text(errors="replace"))
+                except ParseError:
+                    continue
+                todo.append(body)
+                todo.extend(f.body for f in funcs.values())
+        todo.extend(getattr(n, f) for f in n._fields)
+
+
+def _warn_silent(path):
+    from .dynare_bugs import warn_outer
+    warn_outer(f"{Path(path).name} prints in MATLAB (disp, fprintf, warning, or a statement with no semicolon); pydyn does not "
+               "show the output of steady-state files and of the functions that solvers call", UserWarning, stacklevel=2)
+
+
 class MatlabFunction:
     """A MATLAB function file as a Python callable (numbers in, numbers out).
 
@@ -8508,6 +8572,8 @@ class MatlabFunction:
         self._unit = Unit(self.path, body, funcs)
         if self._unit.is_script:
             raise Unsupported(f"{self.path.name} is a script, not a function", "function")
+        if _shows_output(self._unit, self.path.parent, {self.name}):
+            _warn_silent(self.path)
         self._interp = Interpreter(self.path.parent)
         self._interp.random_ok = False
         try:
@@ -8611,6 +8677,8 @@ class SteadyStateFile:
         main = self._unit.main
         if main is None:
             raise Unsupported(f"{self.path.name} is not a function file", "function")
+        if _shows_output(self._unit, self.path.parent, {self.path.stem}):
+            _warn_silent(self.path)
         try:
             self.source = _Translator(self._unit, self.path.name).steady_state_module()
             self._fn = _compile(self.source, self.path)["steady_state"]

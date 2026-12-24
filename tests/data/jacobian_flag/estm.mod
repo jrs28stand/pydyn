@@ -1,0 +1,16 @@
+var y c;
+varexo e;
+parameters rho;
+rho = 0.2;
+model;
+exp(y) = 3 + 0.1*c + 0.1*y(-1) + e;
+c = 0.5*y^3 + rho*c(-1);
+end;
+options_.jacobian_flag = false;
+options_.solve_tolf = 1e-3;
+initval; y=3; c=1; e=0; end;
+shocks; var e; stderr 0.1; end;
+varobs y;
+estimated_params; rho, 0.2, 0, 0.9; end;
+estimation(datafile=es_data, mode_compute=0, order=1, nograph, smoother) y c;
+fprintf('%.17g\n', oo_.SmoothedVariables.c(1:3), oo_.steady_state);

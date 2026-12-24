@@ -354,7 +354,7 @@ def steady_state_solve(model, y0, x, params, tol, tolx, maxit, solve_algo, marko
     if algo not in DYNARE_SOLVE_ALGOS:
         raise BytecodeError(f"solve_algo={algo} with the bytecode option: dynare_solve's algorithm {algo} is not ported to pydyn, "
                             "and pydyn does not substitute another solver for the bytecode option")
-    kw = dict(stream=stream, replicate_dynare_bugs=replicate_dynare_bugs)
+    kw = dict(stream=stream, replicate_dynare_bugs=replicate_dynare_bugs, run=model)
     if not block:
         def fun(y):
             out = static_evaluate(model, y, x, params)

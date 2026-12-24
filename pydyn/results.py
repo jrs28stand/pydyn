@@ -405,6 +405,7 @@ class LiveInterp(Interpreter):
     graphics_enabled = True
     #: disp, fprintf, warning ... print while the file runs (pydyn.matlab.print_call)
     printing = True
+    echo_warned = False
     #: m-file functions of the reference Octave 8.4 installation (core ``scripts/optimization`` and the optim package, which
     #: REFERENCE_OCTAVE_PACKAGES lists) that pydyn implements and Dynare's tests look for with ``exist(name[, 'file'])``
     #: (answer 2); the Dynare optimiser m-files are on the path of a Dynare run
@@ -476,6 +477,54 @@ class LiveInterp(Interpreter):
             raise Unsupported(f"output of {name}", "display")
         _ml.print_call(self, name, args)
         return []
+
+    def exec_simple(self, s, sc):
+        if not s.echo or type(s) not in (_ml.Assign, _ml.ExprStmt):
+            return super().exec_simple(s, sc)
+        if type(s) is _ml.Assign:
+            super().exec_simple(s, sc)
+            if type(s.rhs) is _ml.Range and len(s.targets) == 1 and type(s.targets[0]) is _ml.Id:
+                v = np.asarray(sc.vars.get(s.targets[0].name, 0), float)
+                if not np.all(v == np.floor(v)):    # Octave keeps a range and prints a non-integer one with wider columns
+                    self._not_shown(s.targets[0].name)
+                    return None
+            targets = [x for x in (self._expand_cs_targets(s.targets, sc) if s.brk else s.targets) if x is not None]
+            for x in targets:
+                e = x
+                while type(e) is not _ml.Id and hasattr(e, "base"):
+                    e = e.base
+                self._echo(getattr(e, "name", None), sc)
+            return None
+        e = s.e
+        if type(e) is _ml.Id and e.name in sc.vars:
+            self._echo(e.name, sc)
+            return None
+        vals = self.ev_multi(e, sc, 0)
+        if vals:
+            if type(e) is not _ml.Id:
+                sc.vars["ans"] = vals[0]
+            self._show("ans", vals[0])
+        return None
+
+    def _echo(self, name, sc):
+        if name in sc.vars:
+            self._show(name, sc.vars[name])
+        else:                                       # a global, or a target that is not a plain variable
+            self._not_shown(name)
+
+    def _show(self, name, value):
+        text = _ml.echo_text(self, name, value)
+        if text is None:
+            self._not_shown(name)
+        else:
+            _ml._emit(text)
+
+    def _not_shown(self, name):
+        if not self.echo_warned:
+            self.echo_warned = True
+            warnings.warn("MATLAB code in the .mod file: a statement with no semicolon shows its value in MATLAB; pydyn shows real "
+                          f"numbers, logicals and one-row text only, so {name or 'a value'} (and any other such value of this run) "
+                          "is not shown")
 
     def call_node(self, name, argnodes, nargout, sc):
         if self._prints(name, sc):

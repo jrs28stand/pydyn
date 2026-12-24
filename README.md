@@ -1323,8 +1323,17 @@ Other Dynare behaviour that pydyn reproduces on purpose, without a switch (so wi
 While `pydyn.dynare()` runs a file, `disp`, `fprintf`, `printf`, `fdisp`, `dprintf`, `skipline` and `warning` print, in file order,
 as Octave 8.4 prints them (`format short` and `format long`; `warning` goes to the error stream and obeys `warning off/on`).
 `disp` handles real matrices, logicals, text and cell arrays of text; other values, `display` and other formats are refused.
-Nothing is printed by `pydyn.Model()` or by steady-state files and helper functions that the solvers call, and an assignment
-without a semicolon does not show its value.
+A statement of the .mod file (or of a helper function it calls) without a semicolon shows its value as Octave does, for real
+numbers, logicals and one-row text; other values, and a non-integer range such as `x = 0:0.5:2`, give one warning per run that
+they are not shown.
+
+Nothing is printed by `pydyn.Model()`, nor by steady-state files and the functions that the solvers call; one warning says so
+when such a file has a display call or a statement without a semicolon.
+
+`options_.jacobian_flag = false` is honoured as in Dynare: every `dynare_solve` algorithm then takes forward differences with
+steps `max(|x|, options_.gstep(1))*eps^(1/3)` (`solve_algo` 13 and 14, and 7 and 8, are errors, as in Dynare). The bytecode
+solvers (`solve_algo` 5 to 8 with `bytecode`), perfect foresight's own Newton and `model(linear)` steady states do not read it,
+as in Dynare. The extended path with `ep.solve_algo = 9` refuses it (Dynare's numerical Jacobian is not ported there).
 
 Callable after a run: `get_irf`, `irf`, `get_mean`, `get_param_by_name`, `set_param_value`, `get_shock_stderr_by_name`,
 `set_shock_stderr_value`, `get_shock_skew_by_name`, `get_smooth`, `get_update`; `nanmean`, `nansum`, `nanmax`, `nanmin`,

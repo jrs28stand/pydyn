@@ -4,10 +4,12 @@ siblings, get_irf / irf / get_mean and the other accessors.  Expected texts and 
 import json
 import re
 import shutil
+import warnings
 from pathlib import Path
 
 import numpy as np
 import pytest
+import scipy.io
 
 import pydyn
 from pydyn.mldisp import disp_numeric
@@ -92,3 +94,66 @@ def test_loading_a_model_prints_nothing(tmp_path, capfd):
     p.write_text('@#include "base.inc"\ndisp(\'quiet\');\n')
     pydyn.Model(pydyn.run_preprocessor(p))
     assert "quiet" not in capfd.readouterr().out
+
+
+def test_statements_with_no_semicolon_show_their_value(tmp_path, capsys):
+    """shows.stdout: Dynare 7.2 under Octave on shows.mod."""
+    for f in ("shows.mod", "base.inc"):
+        shutil.copy(DATA / f, tmp_path / f)
+    pydyn.dynare(tmp_path / "shows.mod")
+    assert capsys.readouterr().out == (DATA / "shows.stdout").read_text()
+
+
+@pytest.mark.parametrize("line", ["s = M_.endo_names", "x = 0:0.5:2"])
+def test_a_value_that_is_not_shown_is_said_once(tmp_path, capsys, line):
+    shutil.copy(DATA / "base.inc", tmp_path / "base.inc")
+    (tmp_path / "w.mod").write_text(f'@#include "base.inc"\n{line}\n{line}\n')
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        pydyn.dynare(tmp_path / "w.mod")
+    assert len([w for w in seen if "is not shown" in str(w.message)]) == 1
+    assert capsys.readouterr().out == ""
+
+
+def test_a_printing_steady_state_file_is_said_once(tmp_path, capsys):
+    (tmp_path / "f.mod").write_text("var y; varexo e; model; y = 0.5*y(-1) + e + 1; end;\n"
+                                    "shocks; var e; stderr 1; end;\nsteady;\nsteady;\n")
+    (tmp_path / "f_steadystate.m").write_text("function [ys,params,check] = f_steadystate(ys,exo,M_,options_)\n"
+                                              "params = M_.params;\ncheck = 0;\nys(1) = 2\n")
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        pydyn.dynare(tmp_path / "f.mod")
+    assert len([w for w in seen if "does not show the output of steady-state files" in str(w.message)]) == 1
+    assert "ys" not in capsys.readouterr().out
+
+
+def _same(x, y, path):
+    if isinstance(x, np.ndarray) and x.dtype.names:
+        assert x.dtype.names == y.dtype.names and x.shape == y.shape, path
+        for i in np.ndindex(x.shape):
+            for name in x.dtype.names:
+                _same(x[i][name], y[i][name], f"{path}.{name}")
+    elif isinstance(x, np.ndarray) and x.dtype == object:
+        assert x.shape == y.shape, path
+        for i in np.ndindex(x.shape):
+            _same(x[i], y[i], f"{path}{list(i)}")
+    else:
+        x, y = np.asarray(x), np.asarray(y)
+        assert x.shape == y.shape and x.dtype == y.dtype, path
+        np.testing.assert_array_equal(x, y, err_msg=path)
+
+
+def test_printing_leaves_the_saved_results_unchanged(tmp_path, capsys):
+    saved = []
+    for name in ("saved_quiet", "saved_prints"):
+        (tmp_path / name).mkdir()
+        shutil.copy(DATA / f"{name}.mod", tmp_path / name / "m.mod")
+        pydyn.dynare(tmp_path / name / "m.mod")
+        printed = capsys.readouterr().out
+        assert bool(printed) == (name == "saved_prints")
+        saved.append(scipy.io.loadmat(tmp_path / name / "m" / "Output" / "m_results.mat"))
+    a, b = saved
+    assert set(a) == set(b) and {"M_", "oo_", "options_"} <= set(a)
+    for k in a:
+        if not k.startswith("__"):
+            _same(a[k], b[k], k)

@@ -510,6 +510,8 @@ class MethodOfMomentsMixin:
         from .estimation import EstimationError
         from .steady import SteadyStateError
         R = _R()
+        forced = getattr(self.model, "_jacobian_flag_forced", False)
+        self.model._jacobian_flag_forced = True               # default_option_mom_values.m: options_mom_.jacobian_flag = true
         try:
             with np.errstate(all="ignore"):
                 return self._mom_run_1(o)
@@ -518,6 +520,8 @@ class MethodOfMomentsMixin:
             raise R.ResultsError(text if text.startswith(_E) else _E + text, matlab_message=text) from None
         except SteadyStateError as exc:
             raise self._info_error("method_of_moments", exc) from None
+        finally:
+            self.model._jacobian_flag_forced = forced
 
     def _mom_stop(self, msg):
         raise _R().ResultsError(_E + msg, matlab_message=_E + msg)
