@@ -1980,9 +1980,9 @@ class Estimation:
     def _covariances(self, theta):
         """``(Sigma_e, H, Correlation_matrix_ME)`` implied by ``theta`` (the last as ``set_all_parameters`` stores it)."""
         g = self._groups
-        Q = self._diagonal_Q(theta)
-        if Q is not None:
-            return Q, self._H0.copy(), self._corrME0.copy()
+        QH = self._diagonal_QH(theta)
+        if QH is not None:
+            return *QH, self._corrME0.copy()
         Q, C = self._Sigma_e0.copy(), self._corr0.copy()
         H, CH = self._H0.copy(), self._corrME0.copy()
         o = 0
@@ -2009,25 +2009,38 @@ class Estimation:
                 H[k1, k2] = H[k2, k1] = self._H0[k1, k2]
         return Q, H, CH
 
-    def _diagonal_Q(self, theta):
-        """Sigma_e at ``theta`` when only standard deviations of uncorrelated shocks are estimated: the same operations as in
-        :meth:`_covariances` without those on zeros; else None."""
-        g, S, C = self._groups, self._Sigma_e0, self._corr0
+    def _diagonal_QH(self, theta):
+        """``(Sigma_e, H)`` at ``theta`` when only standard deviations of uncorrelated shocks and measurement errors are estimated: the same
+        operations as in :meth:`_covariances` without those on zeros; else None."""
+        g = self._groups
+        marks = (self._Sigma_e0, self._corr0, self._H0, self._corrME0, g)
         kept = self.__dict__.get("_diag_kept")
-        if kept is None or kept[0] is not S or kept[1] is not C or kept[2] is not g:
-            sd = np.sqrt(np.diag(S))
-            plain = (g["vx"] and not (g["cx"] or g["vn"] or g["cn"] or self._calibrated_cov) and np.array_equal(C, np.eye(len(sd)))
-                     and np.isfinite(sd).all())
-            kept = self._diag_kept = (S, C, g, np.diag(sd * sd) if plain else None, [k for _, k, _ in g["vx"]])
-        if kept[3] is None:
+        if kept is None or not all(map(_is, kept[0], marks)):
+            out = []
+            plain = (g["vx"] or g["vn"]) and not (g["cx"] or g["cn"])
+            for S, C, est, calibrated in ((self._Sigma_e0, self._corr0, g["vx"], self._calibrated_cov),
+                                          (self._H0, self._corrME0, g["vn"], self._calibrated_cov_ME)):
+                plain = plain and not (est and calibrated)
+                if plain and est:
+                    with np.errstate(invalid="ignore"):
+                        sd = np.sqrt(np.diag(S))
+                    plain = np.array_equal(C, np.eye(len(sd))) and np.isfinite(sd).all()
+                    S = np.diag(sd * sd)
+                out.append((S, [k for _, k, _ in est]))
+            kept = self._diag_kept = (marks, out if plain else None)
+        if kept[1] is None:
             return None
-        Q = kept[3].copy()
-        for k, v in zip(kept[4], theta[:len(kept[4])].tolist()):
-            sd = math.sqrt(math.pow(v, 2.0))
-            if not math.isfinite(sd):
-                return None
-            Q[k, k] = sd * sd
-        return Q
+        res, o = [], 0
+        for S, idx in kept[1]:
+            S = S.copy()
+            for k, v in zip(idx, theta[o:o + len(idx)].tolist()):
+                sd = math.sqrt(math.pow(v, 2.0))
+                if not math.isfinite(sd):
+                    return None
+                S[k, k] = sd * sd
+            o += len(idx)
+            res.append(S)
+        return res
 
     def model_params(self, theta):
         """Copy of the model's parameter vector with the estimated structural parameters set."""
