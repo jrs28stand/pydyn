@@ -3,27 +3,30 @@
 model  case      m  asked  done no est limit bound coll unchk   cpu s  wall s
 borrow me0-none  a     20     1      0     0     0    0     0       1       1
 borrow me0-none  b     20     1      0     0     0    0     0       6       6
-borrow me1-1     a     20     1      0     0     0    0     0       1       1
-borrow me1-1     b     20     1      0     0     0    0     0       2       3
-borrow me1-1     e     20     1      0     0     0    0     0      23      23
-borrow me1-1     d     20     1      0     0     0    0     0     400     401
+borrow me1-1     a     20     2      0     0     0    0     0       1       1
+borrow me1-1     b     20     2      0     0     0    0     0       2       3
+borrow me1-1     e     20     2      0     0     0    0     0      24      24
+borrow me1-1     c     20     2      0     0     0    1     0     302     304
+borrow me1-1     d     20     2      0     0     0    0     0     420     421
 borrow me1-est   a     20     1      0     0     0    0     0       1       1
 borrow me1-est   b     20     1      0     0     1    0     0       3       3
 borrow me1-est   e     20     1      0     1     1    0     0     157     157
 borrow me5-1     a     20     1      0     0     0    0     0       1       1
 borrow me5-1     b     20     1      0     0     0    0     0       3       4
 borrow me5-1     e     20     1      0     0     0    0     0      26      26
-nkbase me1-1     a     20     1      0     0     0    0     0       6       6
-nkbase me1-1     b     20     1      0     0     0    0     0       8      12
-nkbase me1-1     e     20     1      0     0     0    0     0     246     246
+nkbase me1-1     a     20     2      0     0     0    0     0       6       6
+nkbase me1-1     b     20     2      0     0     1    0     0      19      22
+nkbase me1-1     e     20     2      0     0     0    0     0     196     196
 nkbase me1-1     d     20     1      0     0     0    0     0    6121    6158
 nkbase me1-est   a     16     1      0     1     1    0     0      18      19
 nkbase me1-est   b     16     1      0     1     1    0     0      32      33
 nkbase me1-est   e     16     1      0     1     1    0     0     617     797
-sw     me1-1     a      8     1      0     0     0    0     0       8       8
-sw     me1-1     b      8     1      0     0     0    0     0       9      13
-sw     me1-1     e      8     1      0     0     0    0     0     689     712
-Not yet run: 1146 of 1168 model-case-method-dataset cells.
+sw     me1-1     a      8     2      0     0     0    0     0      10      11
+sw     me1-1     b      8     2      0     0     0    0     0      27      30
+sw     me1-1     e      8     2      1     0     0    0     0     689     712
+Not yet run: 1134 of 1168 model-case-method-dataset cells.
+  no estimate: sw me1-1 e: no likelihood at the start (1)
+  started elsewhere because the e fit has no likelihood: sw b me1-1 (1)
 
 2. ACCURACY.  Per parameter: relative bias (mean of estimate/truth - 1), its Monte Carlo s.e., relative rmse, coverage
    of estimate +- 1.96 s.e.; the line is the MEDIAN over parameters of |bias|, its s.e., rmse and the MEAN coverage.
@@ -34,18 +37,36 @@ borrow me0-none [ab], 1 datasets: 1
    a      5.7     nan     5.7   0.83   0.67   0
    b     10.4     nan    10.4   0.43    nan   0
 
-borrow me1-1 [abed], 1 datasets: 1
+borrow me1-1 [abecd], 2 datasets: 1,2
    m  |bias|%   mcse%   rmse%    cov  cov-s   (s.e. missing)
-   a      3.0     nan     3.0   0.83   0.83   0
-   b      8.0     nan     8.0   0.71    nan   0
-   e      7.2     nan     7.2   1.00   1.00   0
-   d      6.7     nan     6.7   1.00    nan   0
+   a      5.2     5.2     7.6   0.83   0.83   0
+   b      6.5     2.8    12.8   0.64    nan   0
+   e      4.3     2.8     6.8   1.00   1.00   0
+   c      1.4     2.4     5.8   0.86    nan   0
+   d      4.1     2.7     5.0   1.00    nan   0
+   paired: difference in mean |estimate/truth - 1| over parameters, % points (first minus second; negative
+   = first is closer), with its Monte Carlo s.e.
+     a-b:    -5.6 (1.1)
+     a-e:     0.7 (5.0)
+     a-c:     0.6 (3.1)
+     a-d:     1.9 (4.9)
+     b-e:     6.4 (6.1)
+     b-c:     6.2 (4.2)
+     b-d:     7.6 (6.0)
+     e-c:    -0.2 (1.9)
+     e-d:     1.2 (0.1)
+     c-d:     1.4 (1.8)
 
-borrow me1-1 [abe], 1 datasets: 1
+borrow me1-1 [abe], 2 datasets: 1,2
    m  |bias|%   mcse%   rmse%    cov  cov-s   (s.e. missing)
-   a      3.0     nan     3.0   0.83   0.83   0
-   b      8.0     nan     8.0   0.71    nan   0
-   e      7.2     nan     7.2   1.00   1.00   0
+   a      5.2     5.2     7.6   0.83   0.83   0
+   b      6.5     2.8    12.8   0.64    nan   0
+   e      4.3     2.8     6.8   1.00   1.00   0
+   paired: difference in mean |estimate/truth - 1| over parameters, % points (first minus second; negative
+   = first is closer), with its Monte Carlo s.e.
+     a-b:    -5.6 (1.1)
+     a-e:     0.7 (5.0)
+     b-e:     6.4 (6.1)
 
 borrow me1-est [abe], 1 datasets: 1
    m  |bias|%   mcse%   rmse%    cov  cov-s   (s.e. missing)
@@ -66,11 +87,16 @@ nkbase me1-1 [abed], 1 datasets: 1
    e      8.4     nan     8.4   0.80    nan   0
    d      6.9     nan     6.9   0.73    nan   0
 
-nkbase me1-1 [abe], 1 datasets: 1
+nkbase me1-1 [abe], 2 datasets: 1,2
    m  |bias|%   mcse%   rmse%    cov  cov-s   (s.e. missing)
-   a      8.9     nan     8.9   0.73    nan   0
-   b      2.8     nan     2.8   0.87    nan   0
-   e      8.4     nan     8.4   0.80    nan   0
+   a      6.1     3.3    11.2   0.73    nan   0
+   b      2.0     2.9     4.3   0.80    nan   0
+   e      6.4     2.7     7.2   0.87    nan   0
+   paired: difference in mean |estimate/truth - 1| over parameters, % points (first minus second; negative
+   = first is closer), with its Monte Carlo s.e.
+     a-b:   -15.7 (18.6)
+     a-e:     6.8 (2.2)
+     b-e:    22.5 (20.8)
 
 nkbase me1-est [abe], 1 datasets: 1
    m  |bias|%   mcse%   rmse%    cov  cov-s   (s.e. missing)
@@ -100,9 +126,11 @@ e ( 1)          8.4        5.9
 4. STARTING POINTS.  b: how many datasets have all three starts, and on how many the truth start beats the other two
    by more than 1 log point.  d: log likelihood minus that of the e-start fit, and the largest |difference of
    estimates| in e-start s.e.
-  b borrow me1-1      1 of 1
-  b nkbase me1-1      0 of 1
-  b sw     me1-1      0 of 1
+  b borrow me1-1      1 of 2
+  b nkbase me1-1      0 of 2
+  b sw     me1-1      0 of 2
+  d borrow me1-1    ds  1 polish        ll    +0.18   max |diff|/s.e.    0.4  median  0.27
+  d borrow me1-1    ds  1 truth-polish  ll    +0.37   max |diff|/s.e.    0.4  median  0.25
 
 5. IMPULSE RESPONSES: median whole-path error relative to the true response (%), shocks of one true s.d., median over
    datasets and variables.  other = at the bound (nkbase, sw); for borrow, whose limit binds normally, the slack regime.
@@ -114,16 +142,18 @@ borrow me0-none, 1 datasets
    other  a        20       17       13
    other  b       124       79       57
 
-borrow me1-1, 1 datasets
+borrow me1-1, 2 datasets
    state  m        em       eu       ev
-   normal a         6       13        1
-   normal b        19       26       16
-   normal e         7       32        3
-   normal d         6        6        5
-   other  a        24       17       22
-   other  b        23       31       23
-   other  e        11       32        4
-   other  d        20        8       19
+   normal a        14       14        9
+   normal b        43       23       34
+   normal e         7       12        3
+   normal c        15       38       29
+   normal d         9        6       10
+   other  a        29       14       16
+   other  b        68       33       54
+   other  e        11       13        5
+   other  c        24       54       37
+   other  d        31       10       54
 
 borrow me1-est, 1 datasets
    state  m        em       eu       ev
@@ -143,7 +173,7 @@ borrow me5-1, 1 datasets
    other  b       163       78      108
    other  e       107       39       57
 
-nkbase me1-1, 1 datasets
+nkbase me1-1, 1 datasets  (2 fits have no responses: not yet computed or no solution)
    state  m      epsA     epsd     epsm  epsmu_I   epsphi
    normal a        35      114      107       70       35
    normal b        24       32       48       35       35
@@ -162,13 +192,6 @@ nkbase me1-est, 1 datasets
    other  a        17       19       89       40       35
    other  b        22       39       53       36       25
    other  e        22       80       24       39        8
-
-sw me1-1, 1 datasets
-   state  m        ea       eb       eg       em    epinf      eqs       ew
-   normal b        20       21       24        3       20       12       23
-   normal e        16       33       26        3       19        6       20
-   other  b        38       26      173       11       20       12       35
-   other  e        38       36      178     1166       20       13       34
 
 6. MCMC (first fifth of each chain dropped).  Posterior mean/truth - 1, share of 95% intervals holding the truth,
    smallest and median effective draws over parameters.  A chain below a few hundred effective draws is not usable.
