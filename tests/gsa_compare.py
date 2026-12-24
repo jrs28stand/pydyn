@@ -89,7 +89,7 @@ def reference_figures(path):
         return s.rstrip()
     for f in np.atleast_1d(loadmat(path, squeeze_me=True, struct_as_record=False)["ZZF"]):
         titles, numbers = [], []
-        axes = [ax for ax in listed(f.axes) if text(ax.tag) != "legend"]
+        axes = [ax for ax in listed(f.axes) if text(ax.tag) not in ("legend", "colorbar")]
         # the order of the subplots: rows from the top, then columns
         order = sorted(range(len(axes)), key=lambda i: (-round(float(axes[i].position[1]), 3), axes[i].position[0]))
         for ax in axes:
@@ -102,6 +102,8 @@ def reference_figures(path):
                     continue
                 if t in ("hggroup", "line", "patch"):
                     kids.append(_signature(k.x, k.y))
+                elif t == "image":
+                    kids.append(_signature(k.z, k.z))
                 prev = t
         out[text(f.file)] = [titles, numbers, order]
     return out
@@ -129,8 +131,10 @@ def run_figures(gfx):
                     if x is not None and np.ndim(x) == 1 and y.shape[0] != len(x):
                         y = y.T
                     cur[2] += [_signature(x if np.ndim(x) == 1 else x[:, j], y[:, j]) for j in range(y.shape[1])]
-            elif kind in ("bar", "stairs", "patch"):
+            elif kind in ("bar", "stairs", "patch", "area"):
                 cur[2].append(_signature(arg[0], arg[1]))
+            elif kind == "image":
+                cur[2].append(_signature(arg[0], arg[0]))
             elif kind == "title":
                 cur[1] = arg[0].rstrip()
         if sub:

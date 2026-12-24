@@ -61,6 +61,8 @@ def _mat(v, key=None):
         if a.ndim == 1:
             a = a.reshape(-1, 1) if key in _COLUMN_FIELDS else a.reshape(1, -1)
         return a
+    if a.dtype.kind == "U":                                                       # graph_format=(eps,pdf): a cell of strings
+        return a.astype(object).reshape((1, -1) if a.ndim < 2 else a.shape)
     raise TypeError(f"cannot write {type(v)}")
 
 
@@ -163,6 +165,8 @@ class IdentificationMixin:
                                        posterior_getter=self._get_posterior_parameters, sample=sample)
                 ident.max_bytes = float(self.opt("MaxNumberOfBytes", 1e8))
                 # run.m: options_.TeX = options_ident.TeX where the statement gives it (tex); else the global option stays
+                if ident.prior_exist and ident.est.prior.is_bayesian:
+                    self._write_prior_definition(ident.est)                  # set_prior.m
                 tex = bool(opts["tex"]) if "tex" in opts else (bool(opts["TeX"]) if "TeX" in opts else self._tex_on())
                 if tex:
                     ident.tex_sink = self.tex_bruteforce
@@ -183,6 +187,7 @@ class IdentificationMixin:
         self._write_identification_mat(f"{name}_{label}_identif.mat", variables)
         for k, f in enumerate(out["sto"], 1):
             self._write_identification_mat(f"{name}_identif_{k}.mat", f)
+        self.plot_identification(ident, out)
 
     def _get_posterior_parameters(self, kind, est, prefix="posterior_"):
         """``get_posterior_parameters(kind, M_, estim_params_, oo_, options_)``: the estimated parameters in the order of

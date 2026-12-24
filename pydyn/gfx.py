@@ -126,6 +126,10 @@ class Gfx:
     def bar(self, x, y, **kw):
         self._rec("bar", np.array(x, float, ndmin=1), np.array(y, float), **kw)
 
+    def image(self, z, clim):
+        """``imagesc(z, clim)`` with the colormap ``jet``; NaN and the lowest colour are grey."""
+        self._rec("image", np.array(z, float, ndmin=2), tuple(float(c) for c in clim))
+
     def area(self, x, y, **kw):
         self._rec("area", np.array(x, float, ndmin=1), np.array(y, float), **kw)
 
@@ -347,7 +351,9 @@ class Gfx:
                             bottom_pos = bottom_pos + np.where(col >= 0, col, 0)
                             bottom_neg = bottom_neg + np.where(col < 0, col, 0)
                     elif kind == "bar":
-                        ax.bar(x, yy)
+                        k, n = kw.get("group", (0, 1))               # series k of n, side by side
+                        w = kw.get("width", 0.8) * (float(np.min(np.diff(x))) if len(x) > 1 else 1.0) / n
+                        ax.bar(np.asarray(x) + (k - (n - 1) / 2) * w, np.where(np.isfinite(yy), yy, np.nan), width=w)
                     else:
                         ax.stackplot(x, yy.T) if yy.ndim == 2 else ax.fill_between(x, yy)
                 elif kind == "fill":
@@ -372,6 +378,12 @@ class Gfx:
                             open_ends.append((ax, "right", x[last], (y[last], y[last]), st))
                     else:                                  # nothing to draw, but the legend counts the line
                         ax.plot([], [], **st)
+                elif kind == "image":
+                    cmap = plt.get_cmap("jet").copy()
+                    cmap.set_bad((0.9, 0.9, 0.9))
+                    im = ax.imshow(a[0], cmap=cmap, vmin=a[1][0], vmax=a[1][1], aspect="auto",
+                                   extent=(0.5, a[0].shape[1] + 0.5, a[0].shape[0] + 0.5, 0.5))
+                    mf.colorbar(im, ax=ax)
                 elif kind == "patch":
                     ax.fill(a[0], a[1], facecolor=a[2], edgecolor="k", linewidth=0.5)
                 elif kind == "title":
