@@ -101,17 +101,26 @@ exceptions, all traced:
 At order 3 the solution comes from the k-order library, whose last bits differ between builds (`docs/HIGHER_ORDER.md`, "Rounding").
 The 32 runs of `RBC_MoM_optimizer` (eleven optimisers) end at the same bits.
 
+The default mode uses numpy and compiled code. On the same files it ends at the same optimum to about 1e-7, except where the optimiser stops early on a flat
+objective: there the last digits decide where it stops (`cet_mle`: distance 630.14 against Dynare's 630.54; `RBC_MoM_SMM_ME`: 0.0012 against 0.0025).
+Numerical standard errors are only as good as their step: the AFVRR files set `se_tolx = 1e-10`, and with it the standard errors move by 10 to 30
+per cent between any two computations. Prefer the default step (1e-5) or `analytic_standard_errors`.
+
 The derivatives of the decision rules (`pydyn.perturbation_params_derivs.solution_derivatives`, orders 1 to 3) agree with Dynare's symbolic truth for the
 Brock-Mirman model (`BrockMirman_PertParamsDerivs.mod`) to 1e-14 relative.
 
-Seconds for whole files, Octave 8.4 and pydyn (Octave mode, first run, same machine):
+Seconds for whole files, first run, same machine:
 
-| File | Octave | pydyn |
-|---|---|---|
-| CET `cet_imh`, `cet_tarb`, `cet_rwmh`, `cet_slice` | 101, 287, 79, 473 | 26, 98, 39, 150 |
-| `AnScho_SMM_estimParams0-2` | 88 to 119 | 25 to 45 |
-| `RBC_MoM_optimizer` | 256 to 447 | 119 |
-| `examples/irf_matching` with 2 x 500 draws | 19.5 | 14 |
+| File | Octave 8.4 | pydyn, Octave mode | pydyn, default |
+|---|---|---|---|
+| `cet_imh`, `cet_tarb`, `cet_rwmh`, `cet_slice` | 101, 287, 79, 473 | 26, 98, 39, 150 | |
+| `cet_mle`, `cet_interface`, `cet_mh_posterior_mode` | 35, 39, 26 | 36, 14, 7 | 19, 9.5, 4.3 |
+| `rbc_irf_matching` | 22.5 | 8 | 3.8 |
+| `AnScho_SMM_estimParams0-2` | 88 to 119 | 16 to 20 | 2.5 (first) |
+| `AnScho_GMM_estimParams0`, `2` | 15 to 17 | 5.5, 8.7 | 3.7, 2.6 |
+| `RBC_MoM_SMM_ME`, `_filter`, `prefilter` | 181, 201, 180 | 29, 10, 49 | 9.7, 5.4, 7.5 |
+| `RBC_MoM_GMM_gradient_optim`, `Andreasen` | 132, 18 | 48, 20 | 15, 11 |
+| `RBC_MoM_optimizer` (32 optimisations) | 256 | 119 | |
 
 In the example 2 x 5000 draws take about 3 seconds; most of the rest is drawing figures.
 
