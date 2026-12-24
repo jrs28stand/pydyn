@@ -375,7 +375,7 @@ class CommandsMixin:
         from .steady import SteadyStateError, steady_state
         R = _R()
         m = self.model
-        raw = np.asarray(farr(self.oo_["steady_state"]), float).ravel(order="F")
+        raw = np.asarray(farr(self.oo_.get("steady_state", np.zeros((self.model.n_endo, 1)))), float).ravel(order="F")
         xs = np.array([m._oo.get(v, 0.0) for v in m.exo_names], float)
         try:
             with warnings.catch_warnings():

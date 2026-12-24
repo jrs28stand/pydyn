@@ -532,7 +532,7 @@ def _self_contained_names(text):
         if k < len(ln) and ("'" in ln[:k] or '"' in ln[:k]):
             return None
         lines.append(ln[:k])
-    code = "\n".join(lines)
+    code = re.sub(r"(?m)^([ \t]*)clear((?:[ \t]+[A-Za-z_]\w*)+[ \t]*;?[ \t]*)$", r"\1\2", "\n".join(lines))      # clear <own variables>;
     names = set(re.findall(r"(?<![\w.])[A-Za-z_]\w*", code))
     own = set(re.findall(r"(?:^|[;\n])[ \t]*([A-Za-z_]\w*)[ \t]*=(?!=)", code))
     return names if names <= (own | _PURE_FUNCS) else None

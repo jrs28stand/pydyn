@@ -31,6 +31,7 @@ AS_DYNARE = {
     "explosive_share_called_percent",   # forecast: the message gives a share and calls it percent
     "one_period_not_averaged",          # forecast = 1: Mean, Median and Var hold one number per draw
     "first_obs_needed",                 # without first_obs the toolbox stops: the default of options_.first_obs is NaN
+    "one_dummy_block_stops",            # one variable, one lag and bvar_prior_omega = 0: size() of a single dummy block has no third element
     "prefilter_not_in_realized_values",  # RMSE with prefilter: forecasts of demeaned series against series in levels
 }
 
@@ -173,6 +174,8 @@ class BvarMixin:
                 data = _b._log(data)
         prior = _b.Prior(n("bvar_prior_tau", 3), n("bvar_prior_decay", 0.5), n("bvar_prior_lambda", 5), n("bvar_prior_mu", 2),
                          int(n("bvar_prior_omega", 1)), n("bvar_prior_flat", 0), int(n("bvar_prior_train", 0)))
+        if data.shape[1] == nlags == 1 and prior.omega <= 0 and self._bvar_as_dynare("one_dummy_block_stops"):
+            raise MatlabError("dimy(3): out of bound 2 (dimensions are 1x2)")
         prefilter = self.opt_flag("prefilter")
         constant = not self.opt_flag("noconstant")
         post, pri, initval, after = _b.posterior(data, first, nobs, nlags, prior, int(n("presample", 0)), constant, prefilter)

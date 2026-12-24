@@ -255,6 +255,14 @@ Dynare: `dynare_minimize_objective.m`. pydyn: `Estimation.mode` (`estimation.py`
 | G5 | moments and responses at the draws | `th_autocovariances.m`, `T^(t-1)*R` | `moments._th_autocovariances` (Octave's operators in Octave mode), `endogenous_restrictions` | EXACT | 1 | g_cal, g_ide, g_pri | none |
 | G6 | smoother at the draws (`rmse`) | `DsgeSmoother.m` | `pydyn/smoother.py`: multivariate and univariate stationary filters statement for statement in Octave mode; diffuse, heteroskedastic and `smoother_redux` with numpy's products | EXACT / EQUIV-U | 1 | g_two, g_opt, g_dif | none |
 
+## 13c. Bayesian VARs a la Sims (rows added 24 December 2026)
+
+| # | Option / place | Dynare | pydyn now | Current | Target | Evidence | Action |
+|---|---|---|---|---|---|---|---|
+| V1 | OLS with dummy observations, `inv(X'X)` | `rfvar3`: `svd(X,0)` | `bvar.regression`: dgesvd (Octave mode: reference LAPACK) | EXACT | 1 | `tests/test_bvar.py` | none |
+| V2 | inverse Wishart and matrix normal draws | `randn`, `svd`, `kron` | `bvar.rand_inverse_wishart`, `rand_matrix_normal`; default mode: all draws at once, same random numbers in the same order | EXACT | 1 | same | none |
+| V3 | `bvar_irf(.., 'SquareRoot')` | Octave's `sqrtm` (complex Schur form) | Octave mode: `reflapack.sqrtm` (port); default: symmetric eigenvalues | EXACT / EQUIV-U | 1 | b_csv, `test_sqrtm_is_octaves` | none |
+
 ## 14. Implicit choices: Octave built-ins and toolbox routines
 
 | # | Routine Dynare calls (where) | Octave's method | pydyn now | Current | Target | Evidence | Action |

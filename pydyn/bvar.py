@@ -177,9 +177,6 @@ def posterior(data, first_obs, nobs, nlags, prior, presample=0, constant=True, p
     ny = data.shape[1]
     nx = 1 if constant and not prefilter else 0
     ydum, xdum, breaks = dummy_observations(ny, nx, nlags, prior.tau, prior.decay, sig, prior.omega)
-    if ny == 1 and nlags == 1 and not prior.omega > 0:
-        # varprior: size(ydum) has two elements for one block
-        raise MatlabError("dimy(3): out of bound 2 (dimensions are 1x2)")
     ydata = data[idx]
 
     def fit(rows):

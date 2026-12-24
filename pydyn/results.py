@@ -731,7 +731,8 @@ class _Core(CommandsMixin):
 
     def oo_steady_levels(self, key="steady_state"):
         """oo_.steady_state (or another vector of oo_) in levels: the undo of the logging that stoch_simul.m does."""
-        ys = np.asarray(farr(self.oo_[key]), float).ravel(order="F")
+        # without a model block Dynare's driver does not create oo_.steady_state
+        ys = np.asarray(farr(self.oo_.get(key, np.zeros((self.model.n_endo, 1)))), float).ravel(order="F")
         if key == "steady_state" and self.ss_is_logged() and ys.size == self.model.n_endo:
             ys = ys.copy()
             k = self.log_variable_mask()
