@@ -321,6 +321,48 @@ SPECS = {
             'skewed_kalman.mvnlogcdf', 'skewed_kalman.prune_tol', 'skewed_kalman.rank_deficiency_transform'
         }),
     ),
+    'sensitivity': dict(                      # pydyn/results_gsa.py
+        honoured=frozenset({
+            'Nsam', 'alpha2_redform', 'alpha2_rmse', 'alpha2_stab', 'alpha_rmse', 'ar', 'datafile', 'diffuse_filter', 'diffuse_kalman_tol',
+            'filter_covariance', 'filter_decomposition', 'first_obs', 'heteroskedastic_filter', 'identification', 'ilptau', 'istart_rmse',
+            'kalman_algo', 'kalman_tol', 'ksstat_redform', 'lik_init', 'lik_only', 'load_ident_files', 'load_redform', 'load_rmse', 'load_stab',
+            'loglinear', 'logtrans_redform', 'mode_file', 'morris', 'morris_nliv', 'morris_ntra', 'namendo', 'namexo', 'namlagendo',
+            'neighborhood_width', 'nobs', 'pfilt_rmse', 'ppost', 'pprior', 'prefilter', 'presample', 'prior_range', 'pvalue_corr', 'pvalue_ks',
+            'redform', 'rmse', 'smoothed_state_uncertainty', 'smoother_redux', 'stab', 'threshold_redform',
+            'use_univariate_filters_if_singularity_is_detected', 'use_univariate_smoother_if_singularity_is_detected', 'useautocorr', 'var_rmse'
+        }),
+        harmless=frozenset({
+            'graph_format', 'nodisplay', 'nograph'
+        }),
+        refused=frozenset({
+            'analytic_derivation', 'analytic_derivation_mode', 'forecasts.conf_sig', 'mh_conf_sig', 'skewed_kalman.mvnlogcdf',
+            'skewed_kalman.prune_tol', 'skewed_kalman.rank_deficiency_transform', 'updated_covariance'
+        }),
+    ),
+    'bvar_density': dict(                     # pydyn/results_bvar.py
+        honoured=frozenset({
+            'bvar_prior_decay', 'bvar_prior_flat', 'bvar_prior_lambda', 'bvar_prior_mu', 'bvar_prior_omega', 'bvar_prior_tau', 'bvar_prior_train',
+            'datafile', 'first_obs', 'nobs', 'noconstant', 'prefilter', 'presample', 'xls_range', 'xls_sheet'
+        }),
+        harmless=frozenset(),
+        refused=frozenset(),
+    ),
+    'bvar_forecast': dict(
+        honoured=frozenset({
+            'bvar.conf_sig', 'bvar_prior_decay', 'bvar_prior_flat', 'bvar_prior_lambda', 'bvar_prior_mu', 'bvar_prior_omega', 'bvar_prior_tau',
+            'bvar_prior_train', 'bvar_replic', 'datafile', 'first_obs', 'forecast', 'nobs', 'noconstant', 'prefilter', 'presample', 'xls_range',
+            'xls_sheet'
+        }),
+        harmless=frozenset(),
+        refused=frozenset(),
+    ),
+    'irf_calibration': dict(
+        honoured=frozenset({
+            'relative_irf'
+        }),
+        harmless=frozenset(),
+        refused=frozenset(),
+    ),
     'smoother_2_histval': dict(
         honoured=frozenset({
             'invars', 'outfile', 'outvars', 'period'
@@ -565,6 +607,11 @@ def refused_options(statement, options):
 NO_EFFECT = {
     ("calib_smoother", "updated_covariance"): "none of its filters and smoothers reads options_.updated_covariance",
     ("estimation", "noconstant"): "dynare_estimation_init.m sets options_.noconstant = 0 on every path",
+    ("sensitivity", "updated_covariance"): "none of its filters and smoothers reads options_.updated_covariance",
+    ("sensitivity", "forecasts.conf_sig"): "no code of matlab/+gsa reads options_gsa.forecasts.conf_sig",
+    ("sensitivity", "mh_conf_sig"): "map_calibration.m reads options_.mh_conf_sig, not the option of the command",
+    ("sensitivity", "analytic_derivation"): "no code of matlab/+gsa reads it",
+    ("sensitivity", "analytic_derivation_mode"): "no code of matlab/+gsa reads it",
 }
 
 

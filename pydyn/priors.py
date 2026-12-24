@@ -40,6 +40,11 @@ class PriorError(ValueError):
     pass
 
 
+def _reflapack():
+    from . import reflapack
+    return reflapack
+
+
 # ------------------------------------------------------------------ (mean, variance) -> hyper-parameters
 def beta_specification(mu, sigma2, lb=0.0, ub=1.0):
     """Shape parameters (a, b) of a beta distribution on [lb, ub]."""
@@ -67,6 +72,10 @@ def gamma_specification(mu, sigma2, lb=0.0):
 
 
 def _ig1fun(nu, mu2, sigma2):
+    if _reflapack().exact():
+        # std::lgamma and the C library's logarithm: the root at machine precision depends on the last digits
+        from .octave_specfun import _log, gammaln as lgam
+        return _log(2 * mu2) - _log((sigma2 + mu2) * (nu - 2)) + 2 * (lgam(nu / 2) - lgam((nu - 1) / 2))
     return np.log(2 * mu2) - np.log((sigma2 + mu2) * (nu - 2)) + 2 * (gammaln(nu / 2) - gammaln((nu - 1) / 2))
 
 

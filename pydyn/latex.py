@@ -106,12 +106,13 @@ class LatexMixin:
 
     # ------------------------------------------------------------------ dyn_latex_table.m
     def dyn_latex_table(self, title, latex_title, headers, labels, values, label_width, val_width, val_precis,
-                        optional_header=None, caller="stoch_simul", headers_row=False):
+                        optional_header=None, caller="stoch_simul", headers_row=False, folder=None, noprint=None):
         """``dyn_latex_table(M_, options_, title, LaTeXtitle, headers, labels, values, label_width, val_width, val_precis
         [, optional_header])``: ``<name>/latex/<name>_<LaTeXtitle>.tex``.  ``caller`` is the name of the routine that called it
         (the first line of the file says ``created by <caller>``); ``headers_row`` is true where Dynare's ``headers`` is a row
-        cell array (its ``size(headers,1)`` is then 1, the number in the footer's multicolumn)."""
-        if self.opt_flag("noprint"):
+        cell array (its ``size(headers,1)`` is then 1, the number in the footer's multicolumn).  ``folder``: ``M_.dname`` of the
+        call (default the model's name); ``noprint``: the call's own ``options_.noprint``."""
+        if self.opt_flag("noprint") if noprint is None else noprint:
             return None
         headers, labels = list(headers), list(labels)
         if len(headers) < 2:
@@ -128,7 +129,7 @@ class LatexMixin:
         else:
             with np.errstate(divide="ignore"):
                 values_length = max(np.ceil(np.max(np.log10(np.abs(values[fin])))), 1) + val_precis + 1
-        if np.any(values < 0):                                    # one character for the minus sign
+        if values.size and np.all(np.any(values < 0, axis=0)):    # ``if any(values < 0)``: true where every column has a negative number
             values_length += 1
         headers_length = cellofchararraymaxlength(headers[1:])
         val_width = max(headers_length, values_length) + 4 if val_width is None else max(max(headers_length, values_length) + 4, val_width)
@@ -140,7 +141,7 @@ class LatexMixin:
         for h in headers[1:]:
             header_string = header_string + r'\t & \t ' + _sprintf(header_string_format, [h.replace("\\", "\\\\")])
         header_string = header_string + r'\\\\\n'
-        f = self.tex_open(f"{self.name}/latex/{self.name}_{latex_title}.tex")
+        f = self.tex_open(f"{self.name if folder is None else folder}/latex/{self.name}_{latex_title}.tex")
         f.fprintf("%% " + datestr_now() + ", created by " + caller)
         f.fprintf(r' \n')
         f.fprintf(r' \n')

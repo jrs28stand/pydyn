@@ -62,24 +62,6 @@
    "expect": "matched_moments|matched_irfs|method_of_moments|non-existent field 'varobs'"
   },
   {
-   "feature": "global sensitivity analysis (Dynare's gsa toolbox: dynare_sensitivity command, Morris screening, Monte Carlo filtering, Saltelli/stability mapping)",
-   "reason": "toolbox not ported (yet)",
-   "ids": [
-    "gsa/cod_ML_morris/cod_ML_morris",
-    "gsa/ls2003scr",
-    "gsa/morris/nk_est"
-   ],
-   "expect": "<sensitivity>|dynare_sensitivity"
-  },
-  {
-   "feature": "prior/posterior calibration (irf_calibration and moment_calibration blocks, Monte Carlo filtering of prior draws against IRF/moment restrictions, part of the gsa toolbox)",
-   "reason": "toolbox not ported (yet)",
-   "ids": [
-    "gsa/ls2003a"
-   ],
-   "expect": "irf_calibration|moment_calibration"
-  },
-  {
    "feature": "Markov-switching SBVAR and DSGE (ms-sbvar toolbox: svar_identification, ms_estimation, ms_simulation, ms_compute_mdd, ms_irf, ms_forecast, ms_variance_decomposition; markov_switching/ms-dsge)",
    "reason": "toolbox not ported (yet)",
    "ids": [
@@ -96,15 +78,6 @@
     "ms-sbvar/test_upper_cholesky_nc"
    ],
    "expect": "svar_identification|markov_switching|ms_"
-  },
-  {
-   "feature": "Bayesian VAR a la Sims (bvar toolbox: bvar_density, bvar_forecast; bvar_and_dsge is blocked first by its data-file script, then by these commands)",
-   "reason": "toolbox not ported (yet)",
-   "ids": [
-    "bvar_a_la_sims/bvar_and_dsge",
-    "bvar_a_la_sims/bvar_standalone"
-   ],
-   "expect": "bvar_density|bvar_forecast|near 'clear'"
   },
   {
    "feature": "partial information solution (stoch_simul(partial_information) and the partial-information dr: Dynare's PCL / dr1_PI solver)",

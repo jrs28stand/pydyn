@@ -244,6 +244,25 @@ Dynare: `dynare_minimize_objective.m`. pydyn: `Estimation.mode` (`estimation.py`
 | 123 | Lyapunov solves inside identification (`pruned_state_space_system.m` and the asymptotic Hessian: `lyapunov_symm`, method 1 then 2 reusing the Schur form) | Schur-based | `identification._lyap` = `kalman.lyapunov_symm` (`lyapunov_symm_octave` in Octave mode); the derivatives of Pstar reuse one Schur factor (`kalman.lyapunov_symm_reuse`) (test) | EXACT | 1 | `identification/*`=match (to tolerance) | Done on `methods-fixes-1`. |
 | 124 | identification orders 2-3 | | refused (parked by decision) | REFUSED | 3 (decided) | | none |
 
+## 13b. Global sensitivity analysis (rows added 24 December 2026)
+
+| # | Option / place | Dynare | pydyn now | Current | Target | Evidence | Action |
+|---|---|---|---|---|---|---|---|
+| G1 | `ilptau`, `morris` sampling | `qmc_sequence` MEX (Sobol), `randperm`, Latin hypercube, `Sampling_Function_2.m` | `pydyn/gsa_stability.py`, `gsa.sampling_function`: the same points and order of random numbers (test) | EXACT | 1 | `tests/test_gsa.py` g_lhs, g_scr2, g_scr3t | none |
+| G2 | draws from the priors | `prior_draw.m` of `+gsa`: `betainv`, `gaminv`, `norminv`, `wblinv` of the statistics package | Octave mode: `octave_specfun` (vector versions); default: scipy's quantiles | EXACT / EQUIV-U | 1 | g_lhs, g_cal | none |
+| G3 | Smirnov test | `smirnov_test.m` | `gsa.smirnov_test` (port) | EXACT | 1 | all cases | none |
+| G4 | reduced-form mapping without `threshold_redform` | external SS-ANOVA-R toolbox | stops with Dynare's error | REFUSED | 3 | `test_errors` | none |
+| G5 | moments and responses at the draws | `th_autocovariances.m`, `T^(t-1)*R` | `moments._th_autocovariances` (Octave's operators in Octave mode), `endogenous_restrictions` | EXACT | 1 | g_cal, g_ide, g_pri | none |
+| G6 | smoother at the draws (`rmse`) | `DsgeSmoother.m` | `pydyn/smoother.py`: multivariate and univariate stationary filters statement for statement in Octave mode; diffuse, heteroskedastic and `smoother_redux` with numpy's products | EXACT / EQUIV-U | 1 | g_two, g_opt, g_dif | none |
+
+## 13c. Bayesian VARs a la Sims (rows added 24 December 2026)
+
+| # | Option / place | Dynare | pydyn now | Current | Target | Evidence | Action |
+|---|---|---|---|---|---|---|---|
+| V1 | OLS with dummy observations, `inv(X'X)` | `rfvar3`: `svd(X,0)` | `bvar.regression`: dgesvd (Octave mode: reference LAPACK) | EXACT | 1 | `tests/test_bvar.py` | none |
+| V2 | inverse Wishart and matrix normal draws | `randn`, `svd`, `kron` | `bvar.rand_inverse_wishart`, `rand_matrix_normal`; default mode: all draws at once, same random numbers in the same order | EXACT | 1 | same | none |
+| V3 | `bvar_irf(.., 'SquareRoot')` | Octave's `sqrtm` (complex Schur form) | Octave mode: `reflapack.sqrtm` (port); default: symmetric eigenvalues | EXACT / EQUIV-U | 1 | b_csv, `test_sqrtm_is_octaves` | none |
+
 ## 14. Implicit choices: Octave built-ins and toolbox routines
 
 | # | Routine Dynare calls (where) | Octave's method | pydyn now | Current | Target | Evidence | Action |

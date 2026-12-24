@@ -87,6 +87,22 @@ def shocks_surprise_flags(expanded: str) -> list[bool]:
     return flags
 
 
+def bvar_arguments(expanded: str) -> list:
+    """The number after each ``bvar_density`` / ``bvar_forecast`` statement and the arguments of each ``bvar_irf(nlags, 'identification')``
+    of the macro-expanded source, in file order: ``[["bvar_density", 8], ["bvar_irf", 2, "Cholesky"], ...]`` (Dynare 7.2's JSON has the
+    statements and their options without them)."""
+    txt = _blank_comments_and_strings(expanded)
+    out = []
+    for m in re.finditer(r"(?<![\w.])(bvar_density|bvar_forecast)\b\s*(?:\((?:[^()]|\([^()]*\))*\))?\s*(\d+)\s*;"
+                         r"|(?<![\w.])(bvar_irf)\b\s*\(\s*(\d+)\s*,([^)]*)\)\s*;", txt):
+        if m.group(1):
+            out.append([m.group(1), int(m.group(2))])
+        else:                                                      # the string itself is blanked in txt, which has the source's length
+            name = re.search(r"'([^']*)'|\"([^\"]*)\"", expanded[m.start(5):m.end(5)])
+            out.append([m.group(3), int(m.group(4)), (name.group(1) or name.group(2) or "") if name else None])
+    return out
+
+
 #: the statements for which Dynare's preprocessor writes ``<name>/latex/*.tex`` itself
 _LATEX_MODEL_STATEMENT = re.compile(r"(?<![\w.])write_latex_(?:dynamic|static|original|steady_state)_model\b")
 LATEX_DIR = "pydyn_latex"
@@ -162,6 +178,7 @@ def run_preprocessor(mod_file: str | os.PathLike, preprocessor: str | None = Non
         raise RuntimeError(f"no JSON output in {out}")
     facts = {"homotopy_setup": homotopy_setup_flags(expanded) if expanded is not None else None,
              "shocks_surprise": shocks_surprise_flags(expanded) if expanded is not None else None,
+             "bvar": bvar_arguments(expanded) if expanded is not None else None,
              "macro_options": list(extra_args)}           # -D/-I: later macro passes (pydyn.epilogue.macro_expanded_text) reuse them
     (out / MACRO_FACTS_FILE).write_text(json.dumps(facts))
     tex, mfiles = model_files(exe, expanded, mod_file.stem, mod_file.parent, extra_args) if expanded is not None else ({}, {})

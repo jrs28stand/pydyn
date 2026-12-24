@@ -533,7 +533,7 @@ def _self_contained_names(text):
         if k < len(ln) and ("'" in ln[:k] or '"' in ln[:k]):
             return None
         lines.append(ln[:k])
-    code = "\n".join(lines)
+    code = re.sub(r"(?m)^([ \t]*)clear((?:[ \t]+[A-Za-z_]\w*)+[ \t]*;?[ \t]*)$", r"\1\2", "\n".join(lines))      # clear <own variables>;
     names = set(re.findall(r"(?<![\w.])[A-Za-z_]\w*", code))
     own = set(re.findall(r"(?:^|[;\n])[ \t]*([A-Za-z_]\w*)[ \t]*=(?!=)", code))
     return names if names <= (own | _PURE_FUNCS) else None
@@ -1796,6 +1796,7 @@ class Estimation:
         self._setup_state_space()
         self._setup_trends()
         self._setup_data(data)
+        self._setup_restrictions()
         self.last_info, self.last_code, self.last_penalty = "", 0, 0.0
         self.last_filter = ""
         if self.analytic_derivation:
@@ -1812,6 +1813,39 @@ class Estimation:
             if not centred:
                 raise EstimationError('the option "prefilter" is inconsistent with the non-zero mean '
                                       "measurement equations in the model")
+
+    # ------------------------------------------------------------------ irf_calibration, moment_calibration
+    #: :class:`pydyn.endogenous_restrictions.EndogenousRestrictions` of the model's calibration blocks (None without them)
+    endogenous_restrictions = None
+
+    def _setup_restrictions(self):
+        spec = getattr(self.model, "endogenous_restrictions", None) or {}
+        if not (spec.get("irf") or spec.get("moment")):
+            return
+        name = type(self).__name__
+        if name == "OccbinEstimation":
+            raise NotImplementedError("irf_calibration / moment_calibration in an estimation with OccBin constraints are not supported")
+        if name != "Estimation" or self.options.get("dsge_var"):
+            from .options import warn_once
+            warn_once(self.model, "the irf_calibration and moment_calibration blocks have no effect in this estimation: Dynare 7.2 applies "
+                      "them only in the likelihoods of the linear model (dsge_likelihood.m, dsge_conditional_likelihood_1.m)")
+            return
+        from .endogenous_restrictions import EndogenousRestrictions
+        self.endogenous_restrictions = EndogenousRestrictions(self.model, **spec)
+
+    def restrictions_info(self, ys, G, H, Sigma_e, data=False, restrict=True):
+        """``endogenous_prior_restrictions.m`` at a solution of this estimation problem (see
+        :meth:`pydyn.endogenous_restrictions.EndogenousRestrictions.evaluate`)."""
+        er = self.endogenous_restrictions
+        dr = o = None
+        if er.moment:
+            from .posterior_moments import _moment_options
+            order_var, state_var, _ = dr_ordering(self.model.lead_lag_incidence)
+            dr = {"ys": ys, "ghx": G[np.ix_(order_var, state_var)], "ghu": H[order_var], "order_var": order_var, "state_var": state_var}
+            o = self.__dict__.get("_restrictions_options")
+            if o is None:
+                o = self._restrictions_options = _moment_options(self, 1)
+        return er.evaluate(G, H, Sigma_e, dr=dr, options=o, restrict=self._restrict if restrict else None, data=data)
 
     # ------------------------------------------------------------------ parameters and priors
     def _num(self, s):
@@ -2550,6 +2584,11 @@ class Estimation:
             else:
                 code, pen = self._bk_penalty(theta)
             raise _Rejected(f"solution: {exc}", code, pen, info=tuple(info) if info is not None else (code, pen)) from None
+        if self.endogenous_restrictions is not None:            # dsge_likelihood.m: irf_calibration, moment_calibration
+            info = self.restrictions_info(ys, G, Hs, Q)
+            if info[0]:
+                from .endogenous_restrictions import penalty
+                raise _Rejected("the endogenous prior restrictions are violated (info 49)", 49, penalty(info), info=tuple(info))
         plain = self._plain_likelihood() if _rl.regroup() else None
         if plain is not None:                    # the steps below in one compiled call; None: they decide
             res = plain(ys, G, Hs, Q, Hm, bool(o["loglinear"]), o["kalman_tol"], o["riccati_tol"], 2 - o["qz_criterium"],
@@ -3152,7 +3191,7 @@ class Estimation:
         theta = np.asarray(theta, float)
         fval, code, pen = self.objective(theta)
         if code:
-            solve_codes = (3, 4, 5, 6, 19, 20, 21, 23, 26, 81, 84, 85, 86, 401, 402, 403, 411, 412, 413)
+            solve_codes = (3, 4, 5, 6, 19, 20, 21, 23, 26, 49, 81, 84, 85, 86, 401, 402, 403, 411, 412, 413)
             g = np.ones(self.n) if code in solve_codes else np.full(self.n, np.nan)
             return fval, code, pen, g, None
         try:

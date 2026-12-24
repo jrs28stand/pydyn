@@ -60,6 +60,10 @@ from .results_var import VarModelMixin
 from .results_cf import ConditionalForecastMixin
 from .results_nx import NextMixin
 from .results_ident import IdentificationMixin
+from .identification_plots import IdentificationPlotsMixin
+from .latex_posterior import PosteriorTablesMixin
+from .results_bvar import BvarMixin
+from .results_gsa import GsaMixin
 from .results_mi import MiMixin
 from .results_prior import PriorMixin
 from .results_ppf import PriorPosteriorFunctionMixin
@@ -581,7 +585,7 @@ DECLARATIONS = {"param_init", "initval", "endval", "histval", "shocks", "mshocks
                 "observation_trends", "estimation_data", "planner_objective", "osr_params", "optim_weights",
                 "osr_params_bounds", "homotopy", "load_params_and_steady_state", "heteroskedastic_shocks",
                 "conditional_forecast_paths", "perfect_foresight_controlled_paths", "initval_file", "histval_file",
-                "set_time", "shock_groups", "init2shocks", "filter_initial_state"}
+                "set_time", "shock_groups", "init2shocks", "filter_initial_state", "irf_calibration", "moment_calibration"}
 #: statements that print or write files only: skipped
 IGNORED = {"write_latex_dynamic_model", "write_latex_static_model", "write_latex_original_model",
            "write_latex_steady_state_model", "model_info", "resid", "model_diagnostics",
@@ -729,7 +733,8 @@ class _Core(CommandsMixin):
 
     def oo_steady_levels(self, key="steady_state"):
         """oo_.steady_state (or another vector of oo_) in levels: the undo of the logging that stoch_simul.m does."""
-        ys = np.asarray(farr(self.oo_[key]), float).ravel(order="F")
+        # without a model block Dynare's driver does not create oo_.steady_state
+        ys = np.asarray(farr(self.oo_.get(key, np.zeros((self.model.n_endo, 1)))), float).ravel(order="F")
         if key == "steady_state" and self.ss_is_logged() and ys.size == self.model.n_endo:
             ys = ys.copy()
             k = self.log_variable_mask()
@@ -768,7 +773,8 @@ class _Core(CommandsMixin):
         oo["gui"] = Struct(ran_estimation=np.bool_(False), ran_stoch_simul=np.bool_(False),
                            ran_calib_smoother=np.bool_(False), ran_perfect_foresight=np.bool_(False),
                            ran_shock_decomposition=np.bool_(False), ran_realtime_shock_decomposition=np.bool_(False))
-        oo["steady_state"] = col(np.zeros(m.n_endo))
+        if m.raw.get("model", True):                     # DynamicModel::writeDriverOutput, not called without equations
+            oo["steady_state"] = col(np.zeros(m.n_endo))
         return oo
 
     # ------------------------------------------------------------------ MATLAB <-> model
@@ -807,6 +813,7 @@ class _Core(CommandsMixin):
             m.declared.estimated, m.declared.has_estimated = [], False
         self._pull_steady()
         self._pull_options()
+        self._pull_restrictions()
         m._dynare_solve_algo = int(self.opt("solve_algo", 4))
         m._dynare_stream = self.rng                 # dynare_solve.m's random initial guesses come from the run's Octave stream
         # DsgeSmoother.m and the filters read these options_ fields as they stand when they run, not as the statements of the whole
@@ -823,7 +830,7 @@ class _Core(CommandsMixin):
     def _pull_steady(self):
         """oo_.steady_state / oo_.exo_steady_state into the model's initval (guess) and its record of oo_."""
         m, oo = self.model, self.oo_
-        ys_raw = np.asarray(farr(oo["steady_state"]), float).ravel(order="F")
+        ys_raw = np.asarray(farr(oo["steady_state"]) if "steady_state" in oo else np.zeros(m.n_endo), float).ravel(order="F")
         xs = np.asarray(farr(oo["exo_steady_state"]), float).ravel(order="F") if m.n_exo else np.zeros(0)
         if m.n_exo_det:
             xd = np.asarray(farr(oo["exo_det_steady_state"]), float).ravel(order="F")
@@ -952,7 +959,8 @@ class _Core(CommandsMixin):
         m = self.model
         ys = np.array([m._oo.get(v, 0.0) for v in m.endo_names], float)
         xs = np.array([m._oo.get(v, 0.0) for v in m.exo_names], float)
-        self.set_oo("steady_state", col(ys))
+        if m.raw.get("model", True):
+            self.set_oo("steady_state", col(ys))
         if m.n_exo:
             self.set_oo("exo_steady_state", col(xs))
         if m.n_exo_det:
@@ -1154,6 +1162,8 @@ class _Core(CommandsMixin):
                 self._histval_file_to_M(st)
         elif kind not in _NO_OPTIONS_KINDS:
             self.write_options(st.get("options"))
+        if kind in ("irf_calibration", "moment_calibration"):
+            self._declare_calibration(st)
         if kind == "set_time":
             d = _dates.Date.parse(st["period"])
             self.set_options("initial_period", _ml.DatesV(d.freq, [d.time]))
@@ -1391,6 +1401,8 @@ class _FunctionsMixin:
             **self._functions_var(),
             **self._functions_nx(),
             **self._functions_ident(),
+            **self._functions_gsa(),
+            **self._functions_bvar(),
             **self._functions_mi(),
             **self._functions_ppf(),
             **self._functions_pruned(),
@@ -1825,7 +1837,7 @@ class _FunctionsMixin:
 
 class Results(_Core, _FunctionsMixin, OccbinMixin, DetShocksMixin, EstimationMixin, BackwardMixin, ExtendedPathMixin, VarModelMixin, ConditionalForecastMixin, FiguresMixin,
               NextMixin, IdentificationMixin, MiMixin, PriorMixin, PriorPosteriorFunctionMixin, PrunedStateSpaceMixin, ShockPathsMixin,
-              LatexMixin):
+              LatexMixin, PosteriorTablesMixin, IdentificationPlotsMixin, GsaMixin, BvarMixin):
     """The workspace of a .mod file run by :func:`dynare` (see the module docstring).
 
     Dynare's commands are methods acting on the live workspace: keyword arguments are written into

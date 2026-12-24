@@ -314,6 +314,7 @@ class MiMixin:
         oo = R.struct_set(oo, "PriorTheoreticalMoments",
                           R.struct_set(R.rstruct("oo_.PriorTheoreticalMoments"), "dsge", dsge))
         self.unrefuse("oo_", ["PriorTheoreticalMoments"])
+        self.display_moment_tables(dsge, var_list, "prior")
         return [oo][:max(nargout, 1)]
 
     def fn_set_parameters_locally(self, args, nargout):

@@ -830,6 +830,8 @@ def prior_moments_distribution(est, params=None, size=None, rng=None, var_list=N
     F = np.full((n, len(params)), np.nan)
     S = np.full((n, n, len(params)), np.nan)
     for k, th in enumerate(params):
+        if np.isnan(th).any():                             # a draw that prior_sampler.m has marked as not usable
+            continue
         try:
             sol = None if rules is None else rules(th)
             sol, cal = _solve_at(est, th) if sol is None else (sol, est.calibration(th))

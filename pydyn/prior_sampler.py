@@ -56,16 +56,26 @@ def betarnd(a, b):
     return r
 
 
+def _pow(x, y):
+    """``x .^ y``: the C library's ``pow`` in Octave mode (numpy's can differ in the last bit)."""
+    from . import reflapack
+    if not reflapack.exact():
+        return x ** y
+    from .octave_specfun import _pow as cpow
+    x, y = np.broadcast_arrays(x, y)
+    return np.array([cpow(a, b) for a, b in zip(x.ravel(), y.ravel())]).reshape(x.shape)
+
+
 def wblrnd(lam, k):
     """``wblrnd(lambda, k)`` of Octave's statistics package (scale ``lambda``, shape ``k``), from ``rande``."""
     lam = np.asarray(lam, float).reshape(-1, 1)
     k = np.asarray(k, float).reshape(-1, 1)
     if lam.size == 1 and k.size == 1:
         if 0 < lam[0, 0] < np.inf and 0 < k[0, 0] < np.inf:
-            return lam * replay.rande((1, 1), "double") ** (1.0 / k)
+            return lam * _pow(replay.rande((1, 1), "double"), 1.0 / k)
         return np.full((1, 1), np.nan)
     with np.errstate(all="ignore"):
-        r = lam * replay.rande(lam.shape, "double") ** (1.0 / k)
+        r = lam * _pow(replay.rande(lam.shape, "double"), 1.0 / k)
     r[(lam <= 0) | (lam == np.inf) | (k <= 0) | (k == np.inf)] = np.nan
     return r
 

@@ -555,6 +555,10 @@ class FiguresMixin:
         nvar = len(variables)
         x = np.arange(1, periods + 1)
         subplotnum = 0
+        shown = [(m.exo_names[i], [np.max(np.abs(mom["mean"][:, j, a])) >= thr for j in range(nvar)]) for i, a in sorted(sel.items())]
+        endo, endo_tex = self._tex_names("endo")
+        titles = [f"${endo_tex[endo.index(v)]}$" for v in variables] if self._tex_on() else list(variables)
+        self.tex_bayesian_irf(shown)
         for i in range(len(m.exo_names)):
             figunumber = 0
             for j in range(nvar):
@@ -574,7 +578,7 @@ class FiguresMixin:
                     g.plot(x, mean, "-k", linewidth=3)
                     g.xlim([1, periods])
                     g.hold()
-                    g.title(variables[j])
+                    g.title(titles[j])
                 if subplotnum == 9 or (j == nvar - 1 and subplotnum > 0):
                     figunumber += 1
                     self._fig_save(f"{self.name}/Output/{self.name}_Bayesian_IRF_{m.exo_names[i]}_{figunumber}")
@@ -600,6 +604,7 @@ class FiguresMixin:
         if all(np.all(np.isnan(mu)) for mu in means):
             return
         n2 = means[0].size
+        self.tex_pm3(name, tit1, list(names), [not np.all(np.isnan(mu)) for mu in means])
         figunumber = subplotnum = 0
         g.figure(f"{tit1} {figunumber + 1}")
         for i, v in enumerate(names):

@@ -91,6 +91,18 @@ def gamma(x):
     return _libm().tgamma(x)
 
 
+#: inside the ``*_vector`` functions: Octave's ``x.^2`` and ``x.^3`` of an array are products (xpow.cc), of a scalar the C library's pow
+_ARRAY = [False]
+
+
+def _square(x):
+    return x * x if _ARRAY[0] else _pow(x, 2)
+
+
+def _cube(x):
+    return x * x * x if _ARRAY[0] else _pow(x, 3)
+
+
 # ------------------------------------------------------------------------------------------ erfcinv (lo-specfun.cc)
 _A = (-2.806989788730439e+01, 1.562324844726888e+02, -1.951109208597547e+02, 9.783370457507161e+01, -2.168328665628878e+01,
       1.772453852905383e+00)
@@ -159,7 +171,7 @@ def _D(x, a):
     if x == 0:
         return 0.0
     if x > 0 and a > athresh:
-        lnGa = (_log(2 * math.pi * a) / 2 + 1 / (12 * a) - 1 / (360 * _pow(a, 3)) + 1 / (1260 * _pow(a, 5))
+        lnGa = (_log(2 * math.pi * a) / 2 + 1 / (12 * a) - 1 / (360 * _cube(a)) + 1 / (1260 * _pow(a, 5))
                 - 1 / (1680 * _pow(a, 7)) + 1 / (1188 * _pow(a, 9)) - 691 / (87360 * _pow(a, 11)) + 1 / (156 * _pow(a, 13))
                 - 3617 / (122400 * _pow(a, 15)) + 43867 / (244188 * _pow(a, 17)) - 174611 / (125400 * _pow(a, 19)))
         if a >= x:
@@ -302,11 +314,11 @@ def gammaincinv(y, a, tail="lower"):
     if p < _pow(0.2 * (1 + a), a) / gamma(1 + a):
         r = _pow(p * gamma(1 + a), 1 / a)
         c2 = 1 / (a + 1)
-        c3 = (3 * a + 5) / (2 * _pow(a + 1, 2) * (a + 2))
-        c4 = (8 * _pow(a, 2) + 33 * a + 31) / (3 * _pow(a + 1, 3) * (a + 2) * (a + 3))
-        c5 = ((125 * _pow(a, 4) + 1179 * _pow(a, 3) + 3971 * _pow(a, 2) + 5661 * a + 2888)
-              / (24 * _pow(1 + a, 4) * _pow(a + 2, 2) * (a + 3) * (a + 4)))
-        x0 = r + c2 * _pow(r, 2) + c3 * _pow(r, 3) + c4 * _pow(r, 4) + c5 * _pow(r, 5)
+        c3 = (3 * a + 5) / (2 * _square(a + 1) * (a + 2))
+        c4 = (8 * _square(a) + 33 * a + 31) / (3 * _cube(a + 1) * (a + 2) * (a + 3))
+        c5 = ((125 * _pow(a, 4) + 1179 * _cube(a) + 3971 * _square(a) + 5661 * a + 2888)
+              / (24 * _pow(1 + a, 4) * _square(a + 2) * (a + 3) * (a + 4)))
+        x0 = r + c2 * _square(r) + c3 * _cube(r) + c4 * _pow(r, 4) + c5 * _pow(r, 5)
         return _newton(lambda p_, a_, x_: p_ - gammainc(x_, a_, "lower"),
                        lambda a_, x_: -_exp(-gammaln(a_) - x_ + (a_ - 1) * _log(x_)), p, a, x0, tol, maxit)
     if (q < _exp(-0.5 * a) / gamma(1 + a)) and a > 0 and a < 10:
@@ -319,7 +331,7 @@ def gammaincinv(y, a, tail="lower"):
                        lambda a_, x_: -_exp(-gammaln(a_) - x_) * _pow(x_, a_ - 1), p, a, xl, tol, maxit)
     d = 1 / (9 * a)
     t = 1 - d + math.sqrt(2) * erfcinv(2 * q) * math.sqrt(d)
-    x0 = a * _pow(t, 3)
+    x0 = a * _cube(t)
     return _newton(lambda q_, a_, x_: q_ - gammainc(x_, a_, "upper"),
                    lambda a_, x_: _exp(-gammaln(a_) - x_ + (a_ - 1) * _log(x_)), q, a, x0, tol, maxit)
 
@@ -462,6 +474,59 @@ def betainv(p, a, b):
         if abs(h) < math.sqrt(myeps) or loopcnt == 40:
             break
     return y_new
+
+
+def gaminv_vector(p, k, theta):
+    """``gaminv (p, k, theta)`` for a vector ``p`` and scalars ``k``, ``theta``, with the last digits of Octave's array operations."""
+    p = [float(v) for v in p]
+    # the four branches of gammaincinv.m work on sub-vectors: one element is a scalar again
+    k = float(k)
+    branch = []
+    for v in p:
+        if not (0 < v < 1) or k == 1:
+            branch.append(0)
+        elif v < _pow(0.2 * (1 + k), k) / gamma(1 + k):
+            branch.append(1)
+        elif (1 - v < _exp(-0.5 * k) / gamma(1 + k)) and 0 < k < 10:
+            branch.append(2)
+        else:
+            branch.append(3 if 0 < k < 1 else 4)
+    out = []
+    try:
+        for v, b in zip(p, branch):
+            _ARRAY[0] = b > 0 and branch.count(b) > 1
+            out.append(gaminv(v, k, theta))
+    finally:
+        _ARRAY[0] = False
+    return out
+
+
+def betainv_vector(p, a, b):
+    """``betainv (p, a, b)`` for a vector ``p`` and scalars ``a``, ``b``: Newton's iterations go on for every element until all of them
+    have converged."""
+    p, a, b = [float(v) for v in p], float(a), float(b)
+    out = [betainv(v, a, b) if not 0 < v < 1 or not (a > 0 and b > 0) else math.nan for v in p]
+    todo = [i for i, v in enumerate(p) if 0 < v < 1 and a > 0 and b > 0]
+    root = math.sqrt(_EPS)
+    y = a / (a + b) * 1.0
+    y = root if y < _EPS else 1 - root if y > 1 - _EPS else y
+    now = {i: y for i in todo}
+    for _ in range(40 if todo else 0):
+        largest = 0.0
+        for i in todo:
+            old = now[i]
+            new = old - (betacdf(old, a, b) - p[i]) / betapdf(old, a, b)
+            if new <= _EPS:
+                new = old / 10
+            if new >= 1 - _EPS:
+                new = 1 - (1 - old) / 10
+            now[i] = new
+            largest = max(largest, abs(old - new))
+        if largest < root:
+            break
+    for i in todo:
+        out[i] = now[i]
+    return out
 
 
 # ------------------------------------------------------------------------------------------ norminv, wblinv

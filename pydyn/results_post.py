@@ -107,6 +107,13 @@ class PosteriorAnalysisMixin:
         except ValueError as exc:
             raise R.ResultsError(f"estimation: {exc}") from None
         params = self._dynare_subsample(mc, B, mc.draws.shape[2], exact_random=True)
+        from .gsa_rmse import wants_posterior_files
+        if wants_posterior_files(self) and not gir and not dvar:          # PosteriorIRF_core1.m: read by sensitivity(ppost=1)
+            from .mh_files import MHStore
+            store = MHStore(self)
+            for p in store.glob("_param_irf*.mat"):
+                store.delete(p)
+            store.save(store.dir / f"{store.model}_param_irf1.mat", {"stock": params})
         stock = np.zeros((params.shape[0], periods, len(variables), len(m.exo_names)))
         try:
             with warnings.catch_warnings():
@@ -264,6 +271,7 @@ class PosteriorAnalysisMixin:
             raise R.ResultsError(f"estimation: moments_varendo: {exc}") from None
         self.set_oo("PosteriorTheoreticalMoments", R.struct_set(R.rstruct("oo_.PosteriorTheoreticalMoments"), "dsge",
                                                                  self._moments_struct(res)))
+        self.display_moment_tables(R.struct_get(self.oo_, "PosteriorTheoreticalMoments.dsge"), res.var_names)
 
     def _reloaded_draws(self, est, mc, B):
         """The sub-draws an earlier run stored, when the chain was reloaded and not continued (check_posterior_analysis_data.m), else
