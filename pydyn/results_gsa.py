@@ -175,9 +175,20 @@ class GsaMixin:
             raise MatlabError("Invalid call to run")
         if not all(isinstance(args[k], Struct) for k in (0, 1, 2, 5)):
             raise Unsupported("gsa.run(M_, oo_, options_, bayestopt_, estim_params_, options_gsa) needs structs", "function")
+        self._check_gsa_fields(args[5])
         with self._with_structs(M_=args[0], oo_=args[1], options_=args[2]):
             self._gsa_run(args[5])
         return []
+
+    def _check_gsa_fields(self, options_gsa):
+        """The fields of a struct written in MATLAB lines: the command's options and the ones only gsa.run knows."""
+        from . import option_policy
+        for k in options_gsa:
+            if k in _MATLAB_FIELDS or option_policy.classify("sensitivity", k) in ("honoured", "harmless"):
+                continue
+            if k in ("namendo_tex", "namexo_tex", "namlagendo_tex"):
+                raise Unsupported(f"options_gsa.{k}: the TeX names are taken from the model", "function")
+            self.warnings.append(f"gsa.run: options_gsa.{k} has no effect: no code of matlab/+gsa reads this field")
 
     def _gsa_run(self, options_gsa):
         R = _R()
@@ -254,6 +265,9 @@ class _Store(MHStore):
                 self.delete(p)
                 self.kept.pop(p, None)
 
+
+#: fields of options_gsa that the command has no option for; run.m fills or reads them
+_MATLAB_FIELDS = {"glue", "irf_calibration", "moment_calibration", "trans_ident", "varobs_tex", "var_rmse_tex"}
 
 #: Places where Dynare 7.2 looks wrong and no ruling has been given yet: pydyn does as Dynare in both modes.  A key taken out of
 #: this set gives the default mode the corrected behaviour; with ``replicate_dynare_bugs`` Dynare's behaviour stays.  See docs/GSA.md.
