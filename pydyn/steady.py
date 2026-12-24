@@ -24,6 +24,7 @@ from scipy import optimize, sparse
 
 from . import matlab
 from .expr import FAST_ERRORS, FAST_NAMESPACE, NAMESPACE, Translator, safe_name
+from . import _ckernel
 from .stacked_lu import carry
 
 
@@ -1085,9 +1086,9 @@ def _la_build():
 
     def colsq(A):
         if _sp.issparse(A):
-            C = _sp.csc_matrix(A)
-            return np.array([float(np.cumsum(C.data[C.indptr[j]:C.indptr[j + 1]] ** 2)[-1]) if C.indptr[j + 1] > C.indptr[j] else 0.0
-                             for j in range(C.shape[1])])
+            C = _sp.csc_matrix(A)                          # the squares of each column added one after the other
+            n = C.shape[1]
+            return np.bincount(np.repeat(np.arange(n), np.diff(C.indptr)), weights=C.data ** 2, minlength=n)
         return kernels[3](A)
     return solve, kernels[1], mul, colsq
 
@@ -1181,6 +1182,9 @@ def _sub_ix(J, j1, j2, i1, i2):
     """``_sub`` with the index arrays of the dense case built once by the caller (``i1`` the rows as a column of intp, ``i2`` the columns)."""
     if type(J) is np.ndarray:
         return J[i1, i2]
+    if hasattr(J, "stacked_lu") and J.format == "csc" and J.has_sorted_indices and len(i2) == J.shape[1] and len(i1) == J.shape[0] and \
+            np.array_equal(i2, np.arange(len(i2))) and np.array_equal(i1[:, 0], i2):
+        return J                                                # the whole of a stacked problem's matrix
     return _sub_sparse(J, i1[:, 0], i2)
 
 
@@ -1725,6 +1729,10 @@ def _dm_blocks(jac):
 # cs_maxtrans.c (with cs_augment), cs_scc.c, cs_dfs.c, cs_transpose.c, as called by Octave's dmperm
 # (seed 0, no random permutation). Only the structure is used, as Octave drops the zeros of the
 # sparse Jacobian built by the static_g1 files.
+#: structures with more columns than this go through the compiled loops of _ckernels/stacked_lu.c (the same permutations)
+CS_COMPILED = 40
+
+
 def _cs_csc(S):
     """CSC structure (column pointers, row indices sorted) of a boolean matrix."""
     from scipy import sparse as _sp
@@ -1780,11 +1788,12 @@ def _cs_maxtrans(m, n, Ap, Ai):
         cm, cn, Cp, Ci = _cs_transpose(m, n, Ap, Ai)
     else:
         cm, cn, Cp, Ci = m, n, Ap, Ai
-    jm = [-1] * cm
+    jm = _ckernel.cs_augment(cm, cn, Cp, Ci) if cn > CS_COMPILED else None
+    done, jm = jm is not None, [-1] * cm if jm is None else jm
     w = [-1] * cn
     cheap = Cp[:cn].copy()
     js, is_, ps = [0] * cn, [0] * cn, [0] * cn
-    for kk in range(cn):                                  # cs_augment(kk, ...)
+    for kk in range(0 if done else cn):                   # cs_augment(kk, ...)
         found, i, head = False, -1, 0
         js[0] = kk
         while head >= 0:
@@ -1852,6 +1861,10 @@ def _cs_bfs(n, Cp, Ci, wi, wj, queue, imatch, jmatch, mark):
 def _cs_scc(n, Ap, Ai):
     """cs_scc: (p, r) of a square structure given in CSC (row order as stored)."""
     _, _, ATp, ATi = _cs_transpose(n, n, Ap, Ai)
+    if n > CS_COMPILED:
+        c = _ckernel.cs_scc(n, Ap, Ai, ATp, ATi)
+        if c is not None:
+            return c
     p = [0] * n
     r = [0] * (n + 2)
 
@@ -2287,6 +2300,30 @@ def _not_found(model, ys, x, params, message):
     return err
 
 
+def _own_periods(part, tolf, tolx, maxit, factor):
+    """``f(j1, j2, x)``: :func:`_trust_region` on the block of the equations ``j1`` and the unknowns ``j2`` of a stacked problem, with a function
+    that evaluates the periods of ``j1`` only (``part``: see ``stacked_solve._Problem.part``).  The equations and unknowns go in the order
+    of the periods, which the algorithm does not depend on but for rounding.  Returns ``(x, errorflag)``, None where ``part`` does not
+    take the block."""
+    def f(j1, j2, x):
+        j1, j2 = np.sort(j1), np.sort(j2)
+        g = part(j1, j2, x)
+        if g is None:
+            return None
+        k = np.arange(len(j1))
+        if len(k) == 1:
+            try:
+                z, err, _ = _trust_region_1(g, x[j2], 0, 0, tolf, tolx, maxit, factor)
+            except (_General, ZeroDivisionError, OverflowError):
+                return None
+        else:
+            z, err, _ = _trust_region(g, x[j2], k, k, tolf, tolx, maxit, factor)
+        x = x.copy()
+        x[j2] = z
+        return x, err
+    return f
+
+
 #: False: every evaluation that dynare_solve asks for is made, also at a point just evaluated (for the replays of Octave's evaluations)
 REMEMBER = True
 
@@ -2372,6 +2409,9 @@ def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=
             # columns shifted by the difference. pydyn selects the block's own columns; ``replicate_dynare_bugs`` runs Dynare's.
             j1, j2, r, s = dmperm(fjac != 0)
             err = False
+            part = getattr(fun, "part", None) if solve_algo == 4 else None
+            if part is not None:                         # a stacked problem: a block evaluates its own periods only
+                part = _own_periods(part, tolf, tolx, maxit, factor)
             for i in range(len(r) - 2, -1, -1):
                 j = np.arange(r[i], r[i + 1])
                 blocklength, blockcolumns = r[i + 1] - r[i], s[i + 1] - s[i]
@@ -2383,7 +2423,11 @@ def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=
                     cols = j2[j]
                     if blockcolumns != blocklength and not dynare_bug("dynare-solve-block-columns", replicate_dynare_bugs, run):
                         cols = j2[s[i]:s[i + 1]]
-                    x, err, _ = solver(fun, x, j1[j], cols)
+                    z = part(j1[j], cols, x) if part is not None and blockcolumns == blocklength else None
+                    if z is not None:
+                        x, err = z
+                    else:
+                        x, err, _ = solver(fun, x, j1[j], cols)
                 else:                                                # "non-square block" error
                     err = True
                 if err:

@@ -1138,6 +1138,54 @@ class _Stacked:
             return res.ravel(), None
         return res.ravel(), self.assemble(vals, T)
 
+    def part(self, j1, j2, Y, y0, yT, X):
+        """The equations ``j1`` of the stacked system as a function of its unknowns ``j2`` (sorted positions, as many as equations), the others
+        as in ``Y``: ``g(z)`` returns their residuals and Jacobian, from an evaluation of the periods of ``j1`` alone."""
+        n, m = self.n, self.model
+        t0, t1 = int(j1[0]) // n, int(j1[-1]) // n
+        frame = np.concatenate([(y0 if t0 == 0 else Y[t0 - 1])[None, :], Y[t0:t1 + 1], (yT if t1 + 1 == len(Y) else Y[t1 + 1])[None, :]])
+        flat, at = frame.reshape(-1), j2 - (t0 - 1) * n
+        if at[0] < 0 or at[-1] >= flat.size:
+            return None                                     # an unknown that these periods do not contain
+        if len(j1) == 1:                                     # one equation of one period, in floats
+            e = int(j1[0]) - t0 * n
+            k = np.flatnonzero((self.er == e) & (self.ec == at[0]))
+            if k.size != 1:
+                return None
+            e, k, x, c = e if self.eq_index is None else int(self.eq_index[e]), int(np.flatnonzero(self.endo)[k[0]]), X[t0], int(at[0])
+            jac = np.empty((1, 1))
+
+            def one(z):
+                flat[c] = z[0]
+                r = m.dynamic_resid(flat, x, self.params, self.ss)
+                jac[0, 0] = m.dynamic_jac_values(flat, x, self.params, self.ss)[k]
+                return np.array([r[e]]), jac
+            return one
+        T, N = t1 + 1 - t0, len(j1)
+        rmap, cmap = np.full(T * n, -1), np.full(flat.size, -1)
+        rmap[j1 - t0 * n], cmap[at] = np.arange(N), np.arange(N)
+        tt = np.arange(T)[:, None]
+        gr, gc = rmap[(tt * n + self.er[None, :]).ravel()], cmap[(tt * n + self.ec[None, :]).ravel()]
+        keep = np.flatnonzero((gr >= 0) & (gc >= 0))
+        order = keep[np.lexsort((gr[keep], gc[keep]))]
+        if order.size > 1 and not ((np.diff(gc[order]) > 0) | (np.diff(gr[order]) > 0)).all():
+            return None                                     # two entries at one place
+        indices, indptr = gr[order].astype(np.int32), np.concatenate([[0], np.cumsum(np.bincount(gc[order], minlength=N))]).astype(np.int32)
+        rows, Xt = j1 - t0 * n, X[t0:t1 + 1]
+        per = np.bincount(at // n - 1, minlength=T) if at[0] >= n and at[-1] < (T + 1) * n else np.zeros(1)
+        lu = _slu.StackedLU(int(per[0])) if per[0] and (per == per[0]).all() else None
+
+        def g(z):
+            flat[at] = z
+            with np.errstate(all="ignore"):
+                r, vals = self._values(frame, Xt, True)
+            if self.eq_index is not None:
+                r = r[:, self.eq_index]
+            A = sparse.csc_matrix((vals[:, self.endo].ravel()[order], indices, indptr), shape=(N, N))
+            A.has_canonical_format = True
+            return r.ravel()[rows], (A if lu is None else lu.mark(A))
+        return g
+
     def assemble(self, vals, T):
         """Stacked Jacobian from the structural non-zeros ``vals`` (T, nnz) of each period."""
         n = self.n

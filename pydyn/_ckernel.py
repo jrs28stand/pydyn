@@ -235,6 +235,9 @@ def lib():
     for f in (L.pydyn_cycle_reduction, L.pydyn_logarithmic_reduction):
         f.restype = _i
         f.argtypes = [_q] * 5 + [_vp] * 3 + [_d, _q, _vp, _vp]
+    L.pydyn_cs_augment.restype = L.pydyn_cs_scc.restype = ctypes.c_int32
+    L.pydyn_cs_augment.argtypes = [ctypes.c_int32] * 2 + [_vp] * 3
+    L.pydyn_cs_scc.argtypes = [ctypes.c_int32] + [_vp] * 6
     L.pydyn_slu_peel.restype = ctypes.c_int32
     L.pydyn_slu_peel.argtypes = [ctypes.c_int32] + [_vp] * 5
     L.pydyn_slu_factor.restype = _vp
@@ -1449,6 +1452,28 @@ def reduction(kind, A0, A1, A2, S, F, tol, max_it):
     st = f(n, S.start, S.stop - S.start, F.start, F.stop - F.start, A0.ctypes.data, A1.ctypes.data, A2.ctypes.data, tol, max_it, X.ctypes.data + 8 * n * S.start,
            _addressof(its))
     return None if st else (X, its.value)
+
+
+def cs_augment(cm, cn, Cp, Ci):
+    """The matching of ``steady._cs_maxtrans`` (a list), None without the kernels."""
+    L = lib()
+    if L is None:
+        return None
+    Cp, Ci, jm = np.array(Cp, np.int32), np.array(Ci, np.int32), np.empty(cm + 1, np.int32)
+    if L.pydyn_cs_augment(cm, cn, Cp.ctypes.data, Ci.ctypes.data, jm.ctypes.data):
+        return None
+    return jm[:cm].tolist()
+
+
+def cs_scc(n, Ap, Ai, ATp, ATi):
+    """``steady._cs_scc``: ``(p, r, number of blocks)``, None without the kernels."""
+    L = lib()
+    if L is None:
+        return None
+    a = [np.array(v, np.int32) for v in (Ap, Ai, ATp, ATi)]
+    p, r = np.empty(n + 1, np.int32), np.empty(n + 2, np.int32)
+    nb = L.pydyn_cs_scc(n, *(v.ctypes.data for v in a), p.ctypes.data, r.ctypes.data)
+    return None if nb < 0 else (p[:n].tolist(), r[:nb + 1].tolist(), nb)
 
 
 def sylvester_doubling(d, g, h, tol, maxit):

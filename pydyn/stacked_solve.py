@@ -15,6 +15,8 @@ from __future__ import annotations
 import numpy as np
 from scipy import sparse
 
+from .reflapack import regroup
+
 #: set to a list to record (a copy of) the argument of every evaluation of the stacked problem
 TRACE = None
 
@@ -27,8 +29,9 @@ DENSE_MAX = 6000
 class _Problem:
     """``f(z)`` of dynare_solve: residuals and sparse Jacobian."""
 
-    def __init__(self, fn):
+    def __init__(self, fn, part=None):
         self.fn = fn
+        self._part = part
         self.calls = 0
         self.last = None
         self.fsolve_fvec = None
@@ -40,6 +43,14 @@ class _Problem:
         out = self.fn(np.asarray(z, float), True)
         self.last = out
         return out
+
+    def part(self, j1, j2, z):
+        """The equations ``j1`` as a function of the unknowns ``j2`` (both sorted; the others as in ``z``) that evaluates the periods of ``j1``
+        only, or None (see ``perfect_foresight._Stacked.part``)."""
+        if self._part is None or TRACE is not None or not regroup():
+            return None
+        self.calls += 1
+        return self._part(j1, j2, z)
 
     def residuals(self, z):
         if TRACE is not None:
@@ -114,7 +125,7 @@ def solve_stacked_problem(model, problem, endo, exo, periods, o, cp=None, bounda
                 A = _controlled_substitute(model, problem, A, y, y0, yT, X, cp)
             return res, A
 
-    f = _Problem(fn)
+    f = _Problem(fn, None if cp is not None else lambda j1, j2, z: problem.part(j1, j2, z.reshape(T, n), y0, yT, X))
     z, err, res = _solve(f, Z.ravel(), o, stream)
     y = z.reshape(T, n).copy()
     if cp is not None:

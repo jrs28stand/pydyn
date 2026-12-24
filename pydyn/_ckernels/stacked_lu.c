@@ -249,3 +249,79 @@ void pydyn_slu_info(const slu_t *f, double *out, double *ratio)
     out[0] = (double)(f->Lp[f->m] + f->Up[f->m]); out[1] = flops;
     *ratio = f->m ? lo / hi : 1.0;
 }
+
+/* The two long loops of dmperm (pydyn/steady.py, _cs_maxtrans and _cs_scc, statement for statement), a port of CSparse's cs_maxtrans.c,
+ * cs_scc.c and cs_dfs.c (Copyright (c) 2006-2022, Timothy A. Davis, LGPL-2.1-or-later). */
+int32_t pydyn_cs_augment(int32_t cm, int32_t cn, const int32_t *Cp, const int32_t *Ci, int32_t *jm)
+{
+    int32_t *w = malloc((5 * (size_t)cn + 5) * sizeof(int32_t));
+    if (!w) return 1;
+    int32_t *cheap = w + cn, *js = cheap + cn, *is = js + cn, *ps = is + cn;
+    for (int32_t i = 0; i < cm; i++) jm[i] = -1;
+    for (int32_t j = 0; j < cn; j++) { w[j] = -1; cheap[j] = Cp[j]; }
+    for (int32_t k = 0; k < cn; k++) {
+        int32_t found = 0, i = -1, head = 0, p;
+        js[0] = k;
+        while (head >= 0) {
+            int32_t j = js[head];
+            if (w[j] != k) {
+                w[j] = k;
+                for (p = cheap[j]; p < Cp[j + 1] && !found; p++) { i = Ci[p]; found = jm[i] == -1; }
+                cheap[j] = p;
+                if (found) { is[head] = i; break; }
+                ps[head] = Cp[j];
+            }
+            for (p = ps[head]; p < Cp[j + 1]; p++) {
+                i = Ci[p];
+                if (w[jm[i]] == k) continue;
+                ps[head] = p + 1;
+                is[head] = i;
+                js[++head] = jm[i];
+                break;
+            }
+            if (p == Cp[j + 1]) head--;
+        }
+        if (found) for (p = head; p >= 0; p--) jm[is[p]] = js[p];
+    }
+    free(w);
+    return 0;
+}
+
+static int32_t dfs(int32_t j, const int32_t *Gp, const int32_t *Gi, char *marked, int32_t top, int32_t *out, int32_t *st, int32_t *ps)
+{
+    int32_t head = 0;
+    st[0] = j;
+    while (head >= 0) {
+        int32_t q;
+        j = st[head];
+        if (!marked[j]) { marked[j] = 1; ps[head] = Gp[j]; }
+        for (q = ps[head]; q < Gp[j + 1] && marked[Gi[q]]; q++) ;
+        if (q < Gp[j + 1]) { ps[head] = q; st[++head] = Gi[q]; }
+        else { head--; out[--top] = j; }
+    }
+    return top;
+}
+
+/* p (n) and r (n + 1); the number of blocks, or -1 (memory) */
+int32_t pydyn_cs_scc(int32_t n, const int32_t *Ap, const int32_t *Ai, const int32_t *ATp, const int32_t *ATi, int32_t *p, int32_t *r)
+{
+    int32_t *w = malloc((5 * (size_t)n + 5) * sizeof(int32_t)), nb = n, top = n;
+    char *marked = calloc((size_t)n + 1, 1);
+    if (!w || !marked) { free(w); free(marked); return -1; }
+    int32_t *st = w, *ps = st + n + 1, *fin = ps + n + 1, *blk = fin + n + 1, *rc = blk + n + 1;
+    for (int32_t i = 0; i < n; i++) if (!marked[i]) top = dfs(i, Ap, Ai, marked, top, fin, st, ps);
+    memset(marked, 0, (size_t)n + 1);
+    top = n;
+    for (int32_t k = 0; k < n; k++) {
+        if (marked[fin[k]]) continue;
+        r[nb--] = top;
+        top = dfs(fin[k], ATp, ATi, marked, top, p, st, ps);
+    }
+    r[nb] = 0;
+    for (int32_t k = nb; k <= n; k++) r[k - nb] = r[k];
+    nb = n - nb;
+    for (int32_t b = 0; b < nb; b++) { rc[b] = r[b]; for (int32_t k = r[b]; k < r[b + 1]; k++) blk[p[k]] = b; }
+    for (int32_t i = 0; i < n; i++) p[rc[blk[i]]++] = i;
+    free(w); free(marked);
+    return nb;
+}

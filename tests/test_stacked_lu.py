@@ -204,3 +204,91 @@ def test_least_squares_step():
     d = pf._least_squares(H, r, None, StackedLU(n))
     e = np.linalg.lstsq(H.toarray(), r, rcond=None)[0]
     assert np.abs(d - e).max() < 1e-11 * np.abs(e).max()
+
+
+RBC = """
+var c k z y lz n;
+varexo e;
+parameters al be de rho sig;
+al = 0.36; be = 0.99; de = 0.025; rho = 0.9; sig = 2;
+model;
+c^(-sig) = be*c(+1)^(-sig)*(al*exp(z(+1))*k^(al-1)*n(+1)^(1-al) + 1 - de);
+c + k = y + (1-de)*k(-1);
+y = exp(z)*k(-1)^al*n^(1-al);
+z = rho*z(-1) + e;
+lz = z(-1);
+c^sig*n^2 = (1-al)*y/n + 0*lz;
+end;
+initval;
+c = 1; k = 10; z = 0; y = 1.5; lz = 0; n = 0.8;
+end;
+steady;
+shocks; var e; periods 1 2 30; values 0.1 -0.05 0.02; end;
+perfect_foresight_setup(periods=60);
+perfect_foresight_solver(OPT);
+"""
+
+
+@needs
+@pytest.mark.parametrize("opt", ["stack_solve_algo=0", "stack_solve_algo=7", "stack_solve_algo=7, solve_algo=9", "stack_solve_algo=7, solve_algo=1",
+                                 "stack_solve_algo=7, solve_algo=2", "stack_solve_algo=7, solve_algo=3", "endogenous_terminal_period"])
+def test_perfect_foresight_paths(tmp_path, monkeypatch, opt):
+    """Whole runs with and without the regrouped paths."""
+    import pydyn
+    (tmp_path / "m.mod").write_text(RBC.replace("OPT", opt))
+    out = {}
+    calls = []
+    real = StackedLU.solve
+    monkeypatch.setattr(StackedLU, "solve", lambda self, *a, **k: (lambda x: (calls.append(x is not None), x)[1])(real(self, *a, **k)))
+    for on in "01":
+        monkeypatch.setenv("PYDYN_REGROUP", on)
+        r = pydyn.dynare(str(tmp_path / "m.mod"))
+        assert r.oo_["deterministic_simulation"]["status"]
+        out[on] = np.asarray(r.oo_["endo_simul"], float)
+        assert (on == "1" and "solve_algo=2" not in opt) == any(calls)          # solve_algo=2: blocks through the general code
+    assert np.abs(out["0"] - out["1"]).max() < 1e-10 * np.abs(out["0"]).max()
+
+
+@needs
+def test_a_block_evaluates_its_own_periods(tmp_path):
+    """``_Stacked.part`` gives the rows and columns of the whole evaluation."""
+    import pydyn
+    (tmp_path / "m.mod").write_text(RBC.split("initval")[0])
+    m = pydyn.Model(pydyn.run_preprocessor(tmp_path / "m.mod"))
+    n, T = m.n_endo, 15
+    rng = np.random.RandomState(1)
+    P = pf._Stacked(m, m.params, np.ones(n))
+    Y, X = rng.uniform(0.7, 1.3, (T, n)), rng.normal(0, 0.1, (T, 1))
+    y0, yT = rng.uniform(0.7, 1.3, n), rng.uniform(0.7, 1.3, n)
+    r, A = P(Y, y0, yT, X)
+    r0, D = r, A.toarray()
+    for trial in range(300):
+        k = [1, int(rng.randint(2, 12)), n * T][trial % 3]
+        j1 = np.sort(rng.permutation(n * T)[:k])
+        near = np.unique(np.clip(j1 + rng.randint(-n, n + 1, k), 0, n * T - 1))
+        if len(near) != k:
+            continue
+        g = P.part(j1, near, Y, y0, yT, X)
+        if g is None:
+            assert k < n * T
+            continue
+        z = Y.reshape(-1)[near]
+        f, J = g(z)
+        assert np.abs(f - r0[j1]).max() < 1e-13
+        J = J.toarray() if sparse.issparse(J) else J
+        assert np.abs(J - D[np.ix_(j1, near)]).max() < 1e-13 * np.abs(D).max()
+
+
+@needs
+def test_dmperm_loops(monkeypatch):
+    from pydyn import steady
+    rng = np.random.RandomState(0)
+    for k in range(600):
+        m, n = rng.randint(1, 30, 2) if k % 3 else [rng.randint(1, 40)] * 2
+        S = rng.random((m, n)) < rng.uniform(0.02, 0.4)
+        if k % 2:
+            S[np.arange(min(m, n)), rng.permutation(min(m, n))] = True
+        monkeypatch.setattr(steady, "CS_COMPILED", 10 ** 9)
+        a = steady._dmperm(S)
+        monkeypatch.setattr(steady, "CS_COMPILED", 0)
+        assert all(np.array_equal(x, y) for x, y in zip(a, steady._dmperm(S)))
