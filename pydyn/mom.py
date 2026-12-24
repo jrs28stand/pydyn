@@ -311,6 +311,7 @@ class MomentsEstimation(Estimation):
         self.order_var, self.state_var = np.asarray(order_var, int), np.asarray(state_var, int)
         self.inv_order_var = np.empty(model.n_endo, int)
         self.inv_order_var[self.order_var] = np.arange(model.n_endo)
+        self._state_rows = cnt["nstatic"] + np.arange(cnt["npred"] + cnt["nboth"])
         self.obs_var = self.inv_order_var[self._obs_decl]             # options_mom_.mom.obs_var (0-based)
         #: numbers of the last evaluation that computed the moments: ``Q``, ``model_moments``, ``irf_model_varobs``, ``params``
         self.last = {}
@@ -545,15 +546,20 @@ class MomentsEstimation(Estimation):
 
     def pruned_moments(self, ys, dr, Q):
         """``pruned_SS.pruned_state_space_system`` for the observed variables: ``E_y``, ``Var_y`` and ``Var_yi`` (a list by lag)."""
-        from . import moments as MO
-        from .pruned_ss import PrunedStateSpaceMixin
         o = self.mom
-        R = MO._Rules(self.model, dr)
         opt = {"qz_criterium": self.options["qz_criterium"], "lyapunov_complex_threshold": o["lyapunov_complex_threshold"],
                "lyapunov_doubling_tol": o["lyapunov_doubling_tol"], "schur_vec_tol": o["schur_vec_tol"], "ar": int(o["ar"])}
+        nlags = int(o["ar"])
+        if _rl.exact():
+            from .pruned_octave import pruned_system
+            r = pruned_system(dr, Q, self._state_rows, self.obs_var, self.moment_order, nlags, opt)
+            return r["E_y"], r["Var_y"], r["Var_yi"]
+        from . import moments as MO
+        from .pruned_ss import PrunedStateSpaceMixin
+        R = MO._Rules(self.model, dr)
         if self.moment_order == 1:
-            r = PrunedStateSpaceMixin._pruned_first_order(R, Q, self.obs_var, opt, int(o["ar"]), False)
-            return r["E_y"], r["Var_y"], [r["Var_yi"][:, :, i] for i in range(int(o["ar"]))]
+            r = PrunedStateSpaceMixin._pruned_first_order(R, Q, self.obs_var, opt, nlags, False)
+            return r["E_y"], r["Var_y"], [r["Var_yi"][:, :, i] for i in range(nlags)]
         out = {}
         (MO._pruned_order3 if self.moment_order == 3 else MO._pruned_order2)(R, Q, self._obs_decl, opt, out)
         return out["E_y"], out["Var_y"], out["Var_yi"]
