@@ -16,7 +16,6 @@ general functions then run from the start and decide.
 from __future__ import annotations
 
 import math
-import weakref
 from operator import is_ as _is
 
 import numpy as np
@@ -167,15 +166,19 @@ class _OfModel:
     def __init__(self, model):
         self.model, self._loggable = model, np.zeros(model.n_endo, bool)
 
+    def __reduce__(self):                             # a copied or pickled model makes its own
+        return _none, ()
 
-_MODELS = weakref.WeakKeyDictionary()
+
+def _none():
+    return None
 
 
 def steady_and_jacobian(model, params):
     """``(ys, params, J)`` for ``perturbation.first_order``: ``steady_state`` and ``dynamic_jac`` without their layers, bit for bit; or None."""
-    e = _MODELS.get(model)
-    if e is None:
-        e = _MODELS[model] = _OfModel(model)
+    e = model.__dict__.get("_quick_of_model")         # kept on the model, so that it goes with it (a table of models would keep them all)
+    if e is None or e.model is not model:
+        e = model._quick_of_model = _OfModel(model)
     q = quick(e)
     if q is None:
         return None

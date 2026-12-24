@@ -26,6 +26,7 @@ options_.occbin.obc_pf_particles = 1000;
 | Option (`obc_pf_`) | Default | Meaning |
 |---|---|---|
 | `particles` | 1000 | See the accuracy tables. |
+| `filters` | 1 | Number of independent filters whose likelihoods are averaged; each has `particles` particles. See "A filter that loses the state". |
 | `seed` | 0 | The same random draws are used at every parameter vector. |
 | `defensive` | 0.05 | Share of shocks drawn from their own distribution. |
 | `blind` | 0.05 | Share of particles kept without looking at the period's data. |
@@ -42,6 +43,33 @@ OccBin's own solver, `obc_linearisation`, estimated initial states, `lik_init` o
 
 **Check your own model:** run two or three seeds and look at `r.ess`. If the smallest value is a few per cent of the
 particles, use more.
+
+## A filter that loses the state
+
+**What can go wrong.** In a model with as many shocks as observables and little measurement error, the data almost fix a
+particle's shocks once its state is given. If the few particles with a good state are lost by chance, every later shock is
+inferred from a wrong state and, at second order, the error can grow without limit. On a medium-scale nonlinear New Keynesian
+model (34 variables, 5 shocks, 5 observables, 1% measurement error, 150 periods) 6 of 120 seeds ended a few hundred to millions
+of log points too low, all starting in a spell at the bound. The effective sample size stays healthy.
+
+**The warning.** `r.shock_size` is the filtered mean of z'z / k for the k standardised shocks of each period: 1 on average if
+all is well. pydyn warns if its mean over any 10 periods passes 3. Largest values measured: 1.6 in 72 healthy runs (two
+medium and large models, three data sets each), 2.6 at badly fitting parameters far from the truth; 3.3 to 3,000 in 6 collapsed runs (a seventh
+stopped with likelihood zero). It cannot tell a lost state from parameters that fit terribly, and it misses mild cases: one run 30
+points too low had 1.4.
+
+**The remedy.** `obc_pf_filters = 4` runs four filters with different seeds and averages their likelihoods (not their logs). The
+mean is unbiased like each filter, and a collapsed filter counts as nothing. Same model, same cost:
+
+| | Seeds | Collapsed | Spread of the log likelihood (sd) |
+|---|---|---|---|
+| 1 filter of 1,000 particles | 120 | 6 | 3.6 without the collapsed runs |
+| 1 filter of 4,000 | 30 | 0 | 2.2 |
+| 4 filters of 1,000 | 30 | 0 | 1.6 |
+
+A filter that ends without a likelihood (too many draws without a solution) counts as zero in the mean; the point is rejected
+only if all of them do. `r.filters` holds the log likelihood of each filter: if one is far below the others, use more. The default
+stays one filter because averaging multiplies the cost, and smaller models did not need it.
 
 ## How it works
 

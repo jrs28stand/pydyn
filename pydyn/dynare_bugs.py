@@ -293,6 +293,10 @@ _LIST = [
        "libkorder's thread pool (mex/sources/libkorder/utils/thread_pool.cc) keeps its jobs in a std::map ordered by pointer, so the "
        "summation order, and the last bits of g_k (up to about 3e-15), depend on the allocator; noted only, no corrected or "
        "replicate path (pydyn compiles the same code)", noted=True),
+    _b("korder-fortran-memory-leak",
+       "Dynare's Fortran MEX files (k_order_simul, k_order_mean, folded_to_unfolded_dr, local_state_space_iteration_3 and _k) never free the "
+       "memory of their tensors: every call makes the process larger; noted only, results are not affected (pydyn's build frees it)",
+       noted=True),
     _b("pac-evaluate-growth-sign",
        "print_expectations.m prints a negative growth coefficient with its sign and then subtracts it, and drops the sign of a first "
        "coefficient of -1, in the PAC evaluate.m it generates; noted only (pydyn does not write that file)", noted=True),

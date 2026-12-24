@@ -26,8 +26,10 @@ from . import obc_kernel as _ok
 from .obc import OBCError
 
 _LOG2PI = float(np.log(2 * np.pi))
+#: rule of :func:`lost_from`: number of periods, limit for the mean of ``shock_size`` over them
+_LOST = (10, 3.0)
 #: name -> default of the options (``obc_pf_<name>``)
-DEFAULTS = dict(particles=1000, seed=0, defensive=0.05, blind=0.05, dof=8.0, scale=1.1, iterations=10, burnin=0,
+DEFAULTS = dict(particles=1000, filters=1, seed=0, defensive=0.05, blind=0.05, dof=8.0, scale=1.1, iterations=10, burnin=0,
                 max_failures=0.05)
 
 
@@ -40,6 +42,8 @@ def settings(given: dict) -> dict:
             raise ValueError(f"unknown particle filter option {key!r}: use " + ", ".join("obc_pf_" + k for k in DEFAULTS))
         if name in ("particles", "iterations"):
             out[name] = _op.parse_int(v, key, 2 if name == "particles" else 1)
+        elif name == "filters":
+            out[name] = _op.parse_int(v, key, 1)
         elif name in ("seed", "burnin"):
             out[name] = _op.parse_int(v, key, 0)
         elif name in ("defensive", "blind", "max_failures"):
@@ -77,6 +81,8 @@ class ParticleResult:
     failed_periods: list = field(default_factory=list)      # [(period, draws)]
     solves: int = 0                         # model solutions, in units of one per particle and period
     unguided: np.ndarray = None             # (T,) weight of the particles for which the search found nothing on either side
+    shock_size: np.ndarray = None           # (T,) filtered mean of z'z / k (standardised shocks): 1 on average if all is well
+    filters: np.ndarray = None              # log likelihood of each filter (``average_filters``), else None
 
 
 # ------------------------------------------------------------------------------------------------ local derivatives
@@ -472,7 +478,7 @@ _DRAWS = {}
 
 
 def regime_particle_filter(trans, Y, H, Sigma_e, particles=1000, seed=0, *, presample=0, obs_rows=None, defensive=0.05,
-                           blind=0.05, dof=8.0, scale=1.1, iterations=10, initial_settings=None, chunk=4000):
+                           blind=0.05, dof=8.0, scale=1.1, iterations=10, initial_settings=None, chunk=4000, check=True):
     """The filter of the module's docstring.  ``Y`` (p, T) in deviations, NaN = missing; ``H`` must be positive definite on
     the observed rows.  ``defensive``: share of draws from the shock distribution; ``blind``: share of ancestors chosen without
     looking at the observation; ``dof``, ``scale``: tails and width of the Student components (``dof=np.inf``: Gaussian)."""
@@ -492,11 +498,13 @@ def regime_particle_filter(trans, Y, H, Sigma_e, particles=1000, seed=0, *, pres
     draws._cache.clear()
     trans.max_failed = N
     lW = np.full(N, -np.log(N))                                                   # normalised log weights
-    res = ParticleResult(0.0, np.zeros(T), np.empty((T, X.shape[0])), np.empty(T), np.zeros(T), unguided=np.zeros(T))
+    res = ParticleResult(0.0, np.zeros(T), np.empty((T, X.shape[0])), np.empty(T), np.zeros(T), unguided=np.zeros(T),
+                         shock_size=np.zeros(T))
     for t in range(T):
         o = np.flatnonzero(np.isfinite(Y[:, t]))
         u0, eta, chi = _period_draws(seed, t, k, N, dof)
         if not o.size:
+            z = eta
             X, failed = trans.step(X, B @ eta)
             lw = lW.copy()
         else:
@@ -546,17 +554,74 @@ def regime_particle_filter(trans, Y, H, Sigma_e, particles=1000, seed=0, *, pres
             res.lik[t] = tot
         lW = lw - tot
         w = np.exp(lW)
+        res.shock_size[t] = float((z * z).sum(axis=0) @ w) / k
         res.filtered[t] = X @ w
         res.ess[t] = 1.0 / (w @ w)
         res.binding_share[t] = float(w @ trans.binding[:, 0])
         X = np.where(np.isfinite(X), X, 0.0)
     res.log_likelihood = float(res.lik[presample:].sum())
+    if check:
+        _warn(res)
+    res.solves = sum(v.nsolve for v in locs.values()) / (N * max(T, 1)) + 1
+    return res
+
+
+def lost_from(res):
+    """First period (from 1) of a stretch in which the filter seems to have lost the state, or None: over ``_LOST[0]`` periods the
+    standardised shocks it needs are on average more than ``_LOST[1]`` times their variance (docs/OBC_PARTICLE.md)."""
+    n, limit = _LOST
+    c = np.concatenate([[0.0], np.cumsum(res.shock_size)])
+    if c.size <= n:
+        return None
+    bad = np.flatnonzero((c[n:] - c[:-n]) / n > limit)
+    return int(bad[0]) + 1 if bad.size else None
+
+
+def _warn(res):
     if res.unguided.max(initial=0.0) > 0.5:
         warnings.warn("particle filter: in some periods the search found no solution near the data for more than half of the "
                       "particles, so the likelihood is unreliable at these parameters (see the result's `unguided` and `ess`)",
-                      RuntimeWarning, stacklevel=2)
-    res.solves = sum(v.nsolve for v in locs.values()) / (N * max(T, 1)) + 1
-    return res
+                      RuntimeWarning, stacklevel=3)
+    if lost_from(res) is not None:
+        warnings.warn("particle filter: over a stretch of periods the filter needs shocks far larger than the model's. Either the "
+                      "parameters fit the data very badly or the filter has lost the state, and then the likelihood is far too low: "
+                      "try another obc_pf_seed, more obc_pf_particles or obc_pf_filters = 4 (see the result's `shock_size`)",
+                      RuntimeWarning, stacklevel=3)
+
+
+def filter_seeds(seed, filters):
+    """The seeds of the independent filters: the first is ``seed`` itself."""
+    return [int(seed) + 1_000_003 * m for m in range(filters)]
+
+
+def average_filters(results, presample=0):
+    """One :class:`ParticleResult` from independent filters of the same data: the MEAN of their likelihoods, which is unbiased like
+    each of them.  The density of period t is the ratio of the mean likelihoods up to t and up to t - 1; filtered values are
+    weighted by the likelihoods up to t, so a filter that has lost the state no longer counts.  None = a filter without a value."""
+    ok = [r for r in results if r is not None]
+    M, T = len(results), ok[0].lik.size
+    cum = np.cumsum([r.lik for r in ok], axis=1)                                  # (M, T), -inf after a filter has died
+    top = cum.max(axis=0)
+    W = np.exp(np.where(np.isfinite(top), cum - np.where(np.isfinite(top), top, 0.0), -np.inf))
+    total = top + np.log(np.maximum(W.sum(axis=0), 1e-300)) - np.log(M)
+    lik = np.diff(total, prepend=0.0) if np.isfinite(total[-1]) else np.full(T, -np.inf)
+    W /= np.maximum(W.sum(axis=0), 1e-300)
+
+    def mean(name):
+        v = np.array([getattr(r, name) for r in ok])
+        return np.einsum("mt,mt...->t...", W, np.where(np.isfinite(v), v, 0.0))
+    with np.errstate(divide="ignore"):
+        ess = 1.0 / np.sum(W ** 2 / np.array([np.where(r.ess > 0, r.ess, np.inf) for r in ok]), axis=0)
+    out = ParticleResult(float(lik[presample:].sum()) if np.isfinite(total[-1]) else -np.inf, lik, mean("filtered"), ess,
+                         mean("binding_share"), sum(r.failed_members for r in ok), unguided=mean("unguided"),
+                         shock_size=mean("shock_size"), solves=sum(r.solves for r in ok))
+    worst = {}
+    for r in ok:
+        for t, n in r.failed_periods:
+            worst[t] = max(worst.get(t, 0), n)
+    out.failed_periods = sorted(worst.items())
+    out.filters = np.array([-np.inf if r is None else r.log_likelihood for r in results])
+    return out
 
 
 # ------------------------------------------------------------------------------------------------ estimation
@@ -573,19 +638,30 @@ def run(est, theta):
     except np.linalg.LinAlgError:
         raise EstimationError("obc_filter='particle' needs measurement error on every observed series (a positive definite "
                               "covariance matrix); obc_filter='enkf' does not") from None
-    try:
-        res = regime_particle_filter(trans, Y, H, Q, s["particles"], s["seed"], obs_rows=trans.obs_rows_of(est._obs_decl),
-                                     presample=int(est.options["presample"]), defensive=s["defensive"], blind=s["blind"],
-                                     dof=s["dof"], scale=s["scale"], iterations=s["iterations"])
-    except OBCError as exc:
-        raise _Rejected(f"news solver: {exc}", 320, 0.1) from None
     limit = int(np.floor(s["max_failures"] * s["particles"] + 1e-9))
-    worst = max(res.failed_periods, key=lambda a: a[1], default=(0, 0))
-    if not np.isfinite(res.log_likelihood) or worst[1] > limit:
+    M, results, failure = s["filters"], [], None
+    for seed in filter_seeds(s["seed"], M):
+        try:
+            r = regime_particle_filter(trans, Y, H, Q, s["particles"], seed, obs_rows=trans.obs_rows_of(est._obs_decl),
+                                       presample=int(est.options["presample"]), defensive=s["defensive"], blind=s["blind"],
+                                       dof=s["dof"], scale=s["scale"], iterations=s["iterations"], check=M == 1)
+        except OBCError as exc:
+            raise _Rejected(f"news solver: {exc}", 320, 0.1) from None
+        worst = max(r.failed_periods, key=lambda a: a[1], default=(0, 0))
+        if not np.isfinite(r.log_likelihood) or worst[1] > limit:
+            failure, r = (worst, worst[1] > limit), None
+        results.append(r)
+    if all(r is None for r in results):                       # a filter without a value counts as likelihood zero in the mean
+        worst, many = failure
         est.last_failure = dict(period=worst[0], primary="solve_failure", advice=f"{worst[1]} draws without a solution")
         raise _Rejected(f"particle filter: period {worst[0]}: {worst[1]} of {s['particles']} draws have no solution "
-                        f"(obc_pf_max_failures = {s['max_failures']:g})" if worst[1] > limit else
+                        f"(obc_pf_max_failures = {s['max_failures']:g})" if many else
                         "particle filter: the likelihood is zero", 320, 0.1)
+    if M == 1:
+        res = results[0]
+    else:
+        res = average_filters(results, int(est.options["presample"]))
+        _warn(res)
     res.LIK, res.lik = -res.log_likelihood, -res.lik
     res.transition, res.occbin, res.data = trans, ob, Y
     return res

@@ -641,6 +641,17 @@ run in the order they were made, so pydyn gives the same bits in every run with 
 `threads=2` or more the jobs finish in any order and the last bits still vary. There is no `replicate_dynare_bugs` switch and no warning. Bit-identity
 with Octave of the higher-order decision rules holds to about 3e-15 only, because Dynare's own results vary.
 
+<a id="dynare-bug-korder-fortran-memory-leak"></a>
+#### Fortran MEX files that never free their memory (`korder-fortran-memory-leak`) - noted, results not affected
+
+`k_order_simul`, `k_order_mean`, `folded_to_unfolded_dr`, `local_state_space_iteration_3` and `local_state_space_iteration_k` keep the memory of
+their working arrays after every call. The results are right, but a long run at order 3 or above grows until the machine has no memory left.
+Measured with a model of 14 equations, 8 states and 5 shocks (`FV2011`, 100 periods of data): 7 MB per likelihood at order 3 with the `sis` or
+`nlkf` filter, 70 MB with `gmf`, 670 MB at order 4. In the sources the arrays belong to pointers that are never deallocated
+(`type(tensor)%m`, `td3%ghx`, ...). pydyn compiles the same files with the missing `deallocate` statements (`korder/build.sh`): memory stays
+level and every bit of the results is the same. There is no `replicate_dynare_bugs` switch and no warning. A library built before 24 December
+2026 has to be rebuilt; `tests/test_korder_memory.py` shows whether it was.
+
 <a id="dynare-bug-pac-evaluate-growth-sign"></a>
 #### PAC evaluator: sign of growth terms (`pac-evaluate-growth-sign`) - noted, not applicable
 
