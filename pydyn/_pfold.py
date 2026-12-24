@@ -179,7 +179,7 @@ def order3(ghx, ghu, ghxx, ghuu, ghxu, ghs2, ghxxx, ghuuu, ghxxu, ghxuu, ghxss, 
     no2, nou, no3 = (np.full(k, -1) for k in (len(i2), len(a), len(i3)))
     terms = np.concatenate([np.column_stack([at[i2[:, 0]], at[i2[:, 1]], no2, no2]), mixed,
                             np.column_stack([n + a, 3 * n + b, nou, nou]), np.column_stack([nin + par3, at[i3[:, 2]], no3, no3])])
-    z = lambda k: np.zeros((m, k))                                               # noqa: E731
+    z = lambda k: np.zeros((m, k))
     k2, kmx, k3 = len(i2), len(mixed) + len(a), len(i3)
     d1 = np.hstack([ghx, z(2 * n), ghu[:, :nu], z(k2 + kmx + k3)])
     d2 = np.hstack([z(n), ghx, z(n + nu), G2, z(kmx + k3)])
@@ -206,7 +206,7 @@ def order2(ghx, ghu, ghxx, ghuu, ghxu, constant, ss, pruning, shocks=True):
     terms = np.column_stack([first + i2[:, 0], first + i2[:, 1], no, no])
     if not pruning:
         return Rule(n + nu, terms, [np.hstack([ghx, ghu[:, :nu], G2])], constant, ss, False)
-    z = lambda k: np.zeros((m, k))                                               # noqa: E731
+    z = lambda k: np.zeros((m, k))
     return Rule(2 * n + nu, terms, [np.hstack([ghx, z(n), ghu[:, :nu], G2]), np.hstack([z(n), ghx, ghu[:, :nu], z(len(i2))])],
                 np.concatenate([constant, ss]), ss, False)
 
@@ -259,7 +259,7 @@ def worthwhile_2(rf, N):
 def iterate_2(rf, X, epsilon, X_):
     """``local_state_space_iteration_2`` for a ``ReducedForm`` and states in levels (``X_``: the first-order ones, with pruning, or None):
     ``(y, y_)``, or None where the present code has to run."""
-    n, N = X.shape
+    n, _N = X.shape
     if not _usable(X, epsilon) or n != rf.ghx.shape[1] or epsilon.shape[0] != rf.ghu.shape[1] or (X_ is not None and X_.shape != X.shape):
         return None
     shocks, pruning = bool(epsilon.any()), X_ is not None

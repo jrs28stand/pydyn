@@ -288,3 +288,34 @@ def test_conditional_proposal(monkeypatch, kind):
     assert sum(u is not None for u in used) >= 25
     X = np.full((4, 10), np.nan)
     assert f(X, np.arange(2), np.ones((2, 5)), np.ones(5) / 5, np.ones(5) / 5, np.zeros(2), np.eye(2)) is None
+
+
+def test_order_4_model(tmp_path, monkeypatch):
+    """A likelihood at order 4: the blocks (folded tensors) against local_state_space_iteration_k, also where a state is not finite."""
+    import shutil
+    import warnings
+    from pathlib import Path
+
+    import pydyn
+    from pydyn.nonlinear_estimation import NonlinearEstimation
+    src = Path(__file__).resolve().parent.parent / "reference" / "higher_order"
+    shutil.copy(src / "first_spec_common.inc", tmp_path)
+    text = (src / "ho_particle.mod").read_text()
+    (tmp_path / "p.mod").write_text(text[:text.index("\noptions_.debug") + 1] + "stoch_simul(order=4, periods=0, irf=0, noprint);\n")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        m = pydyn.Model(pydyn.run_preprocessor(tmp_path / "p.mod"))
+        data = np.tile([0.99, 0.0], (12, 1)) + 0.01 * np.random.default_rng(0).normal(size=(12, 2))
+        est = NonlinearEstimation(m, data, order=4, filter_algorithm="sis", number_of_particles=100)
+    out, udr = [], []
+    for flag in ("0", "1"):
+        monkeypatch.setenv("PYDYN_REGROUP", flag)
+        LIK, lik, rf = est.run_filter(est.x0)
+        out.append(lik)
+        udr.append(rf.k_udr)
+    assert np.max(np.abs(out[0] - out[1])) < 1e-9 * max(1.0, np.max(np.abs(out[0])))
+    assert udr[0] is not None and udr[1] is None                       # not unfolded where nobody reads it
+    X = np.tile(rf.state_variables_steady_state[:, None], (1, 8))
+    X[0, 3] = np.nan
+    old, new = both(monkeypatch, X, np.zeros((rf.Q.shape[0], 8)), rf)
+    assert np.array_equal(old[0], new[0], equal_nan=True) and np.isnan(new[0]).any()

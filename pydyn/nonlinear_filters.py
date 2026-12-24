@@ -142,7 +142,7 @@ class ReducedForm:
     ghuss: np.ndarray = None
     use_k_order_solver: bool = False
     k_dr: dict = None              # the fields of dr local_state_space_iteration_k reads (order_var, ys, restrict_var_list)
-    k_udr: dict = None             # folded_to_unfolded_dr(dr, M_, options_)
+    k_udr: dict = None             # folded_to_unfolded_dr(dr, M_, options_), or None: made when it is needed
     k_M: dict = None               # nstatic, npred, nboth, nfwrd, exo_nbr
     k_options: dict = None         # order, threads.local_state_space_iteration_k
     replicate_bugs: bool = False   # replicate_dynare_bugs: iterate_law_of_motion's shocks at order > 3
@@ -195,6 +195,11 @@ def _mex(name, nlhs, *args):
         raise NonlinearFilterError(f"{name}: {exc}") from None
 
 
+def unfolded_dr(k_dr, k_M, k_options):
+    """``folded_to_unfolded_dr(dr, M_, options_)``."""
+    return _mex("folded_to_unfolded_dr", 1, k_dr, k_M, k_options)[0]
+
+
 def _in_blocks(X, epsilon, rf, pruning, X_):
     """:func:`iterate_law_of_motion` by :mod:`pydyn._pfold`, or None."""
     from . import _pfold, reflapack
@@ -233,6 +238,8 @@ def iterate_law_of_motion(StateVectors, epsilon, rf: ReducedForm, pruning=False,
         yhat = np.repeat(yhat, epsilon.shape[1], axis=1)
     if rf.use_k_order_solver:
         eps = np.zeros((epsilon.shape[0], 1)) if dynare_bug("particle-iterate-law-of-motion", rf.replicate_bugs) else epsilon
+        if rf.k_udr is None:
+            rf.k_udr = unfolded_dr(rf.k_dr, rf.k_M, rf.k_options)
         dr = {k: v for k, v in rf.k_dr.items() if k[:2] != "g_"}         # (the MEX file reads the tensors from k_udr)
         x = _mex("local_state_space_iteration_k", 1, yhat, eps, dr, rf.k_M, rf.k_options, rf.k_udr)[0]
         return x, None
