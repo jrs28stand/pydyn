@@ -115,15 +115,17 @@ Seconds for whole files, first run, same machine:
 | File | Octave 8.4 | pydyn, Octave mode | pydyn, default |
 |---|---|---|---|
 | `cet_imh`, `cet_tarb`, `cet_rwmh`, `cet_slice` | 101, 287, 79, 473 | 26, 98, 39, 150 | |
-| `cet_mle`, `cet_interface`, `cet_mh_posterior_mode` | 35, 39, 26 | 36, 14, 7 | 19, 9.5, 4.3 |
+| `cet_mle`, `cet_interface`, `cet_mh_posterior_mode` | 35, 39, 26 | 13, 14, 7 | 9 to 12, 9.5, 4.3 |
 | `rbc_irf_matching` | 22.5 | 8 | 3.8 |
 | `AnScho_SMM_estimParams0-2` | 88 to 119 | 16 to 20 | 2.5 (first) |
 | `AnScho_GMM_estimParams0`, `2` | 15 to 17 | 5.5, 8.7 | 3.7, 2.6 |
 | `RBC_MoM_SMM_ME`, `_filter`, `prefilter` | 181, 201, 180 | 29, 10, 15 | 9.7, 5.4, 7.5 |
-| `RBC_MoM_GMM_gradient_optim`, `Andreasen` | 132, 18 | 24, 20 | 15, 11 |
+| `RBC_MoM_GMM_gradient_optim`, `Andreasen` | 113 to 132, 18 | 17, 6 | 7 to 12, 4.4 to 5.4 |
 | `RBC_MoM_optimizer` (32 optimisations) | 256 | 119 | |
 
-In the example 2 x 5000 draws take about 3 seconds; most of the rest is drawing figures.
+One evaluation of the objective in the default mode takes about 0.2 to 0.3 ms in the example (order 1, no `irf_matching_file`), 2 ms for GMM at order 2
+(`RBC_MoM_Andreasen`) and 5 ms in `cet_mle`: there half is LAPACK's QZ decomposition and a quarter the user's MATLAB file. A Python function in its place
+(`functions=`) saves that quarter. In the example 2 x 5000 draws take about 3 seconds; most of the rest is drawing figures.
 
 ## Differences from Dynare
 
