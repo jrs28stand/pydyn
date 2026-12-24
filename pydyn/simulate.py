@@ -65,7 +65,9 @@ def simulate_batch(dr, shocks, order=None, pruning=None, y0=None) -> np.ndarray:
     ipred = np.array([pos[v] for v in sv], int)       # rows of the states in DR order
 
     from . import reflapack as _rl
-    if order in (2, 3) and T > 1 and _rl.regroup():     # another order of the same sums (folded tensors, blocks of periods)
+    # another order of the same sums (folded tensors, blocks of periods). At order 2 the compiled loops below take all the paths
+    # of a period in one product and there is little to fold: only long paths, or many paths with pruning and several states, gain
+    if T > 1 and _rl.regroup() and (order == 3 or (order == 2 and (T >= 500 or (pruning and len(sv) >= 8 and R >= 100)))):
         from . import _simfold
         if order == 2 or all(isinstance(dr.get(k), np.ndarray) for k in _THIRD):
             out_f = _simfold.simulate(dr, order, pruning, ys, ov, ipred, sv, shocks, y0)

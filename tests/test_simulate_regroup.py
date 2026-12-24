@@ -29,7 +29,7 @@ def both(monkeypatch, *args, **kw):
     return res
 
 
-@pytest.mark.parametrize("n,nx,ne,T,R", [(8, 3, 2, 300, 3), (5, 1, 1, 600, 1), (20, 7, 4, 600, 2), (6, 0, 2, 50, 2), (30, 5, 3, 2, 4)])
+@pytest.mark.parametrize("n,nx,ne,T,R", [(8, 3, 2, 600, 3), (5, 1, 1, 600, 1), (20, 9, 4, 140, 100), (6, 0, 2, 600, 2), (30, 5, 3, 2, 4)])
 @pytest.mark.parametrize("order,pruning", [(2, False), (2, True), (3, False), (3, True)])
 def test_against_loops(monkeypatch, n, nx, ne, T, R, order, pruning):
     rs = np.random.RandomState(n + T)
@@ -44,7 +44,7 @@ def test_against_loops(monkeypatch, n, nx, ne, T, R, order, pruning):
 def test_non_finite_paths_are_the_loops(monkeypatch, order, pruning):
     rs = np.random.RandomState(3)
     dr = rule(rs, 6, 3, 2)
-    sh = 0.1 * rs.standard_normal((2, 30, 2))
+    sh = 0.1 * rs.standard_normal((2, 600, 2))
     sh[1, 5, 0] = np.nan
     sh[0, 7, 1] = 1e200
     with np.errstate(all="ignore"):
@@ -54,8 +54,8 @@ def test_non_finite_paths_are_the_loops(monkeypatch, order, pruning):
 
 def test_irf_many_replications(monkeypatch):
     rs = np.random.RandomState(4)
-    dr = rule(rs, 9, 4, 2, order=2)
-    draws = rs.standard_normal((140, 2, 40))
+    dr = rule(rs, 14, 8, 2, order=2)
+    draws = rs.standard_normal((140, 2, 60))
     res = []
     for flag in "01":
         monkeypatch.setenv("PYDYN_REGROUP", flag)
