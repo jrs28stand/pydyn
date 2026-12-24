@@ -262,3 +262,32 @@ def test_accuracy_of_the_piecewise_kalman_filter(models, mode):
     assert len(old) >= 6
     assert np.median(new) <= 3 * np.median(old) and max(new) <= 30 * max(old)
     assert np.exp(np.mean(np.log(new))) <= 2 * np.exp(np.mean(np.log(old)))
+
+
+@pytest.mark.parametrize("gaps", [False, True])
+@pytest.mark.parametrize("name", ["occest_nkm", "occest_rbc"])
+def test_smoother(models, mode, name, gaps):
+    e, x0 = _estimation(models[name], name, gaps)
+    rng, done = np.random.default_rng(3), 0
+    for i in range(4):
+        x = x0 * (1 + (.03 if i % 2 else .1) * rng.standard_normal(x0.size))
+        got = []
+        for args in ((False, False), (True, False), (True, True)):
+            mode(*args)
+            try:
+                s = e.occbin_smoother(x)
+                got.append({**s.__dict__, **{f"dr.{k}": v for k, v in s.dr.items()}})
+            except Exception as err:  # noqa: BLE001 - compared below
+                got.append(repr(err))
+        a, b, c = got
+        if isinstance(a, str):
+            assert a == b == c
+            continue
+        done += 1
+        for k in a:
+            if k != "dr":
+                assert np.array_equal(a[k], b[k], equal_nan=True) if isinstance(a[k], np.ndarray) else a[k] == b[k], k
+        assert (a["error_flag"], a["warning_flag"]) == (c["error_flag"], c["warning_flag"])
+        for k in ("smoothed", "shocks", "updated", "filtered", "piecewise"):
+            np.testing.assert_allclose(a[k], c[k], atol=1e-7 * np.abs(a[k]).max(), err_msg=k)
+    assert done >= 2

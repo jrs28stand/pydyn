@@ -67,6 +67,9 @@ def _library():
             L.pydyn_occ_pkf.restype = L.pydyn_occ_ivf.restype = _i
             L.pydyn_occ_pkf.argtypes = [_vp, _vp, _i, _vp, _vp]
             L.pydyn_occ_ivf.argtypes = [_vp, _vp, _i, _vp, _vp, _vp]
+            L.pydyn_occ_uni_fwd.restype = L.pydyn_occ_uni_bwd.restype = None
+            L.pydyn_occ_uni_fwd.argtypes = [_i] * 4 + [_vp] * 4 + [_d] + [_vp] * 13
+            L.pydyn_occ_uni_bwd.argtypes = [_i] * 4 + [_vp] * 2 + [_d] + [_vp] * 3 + [_i] + [_vp] * 9
             L.pydyn_occ_linear.restype = None
             L.pydyn_occ_linear.argtypes = [_vp, _i, _vp, _vp, _i, _vp]
         _ready[0] = L or False
@@ -325,26 +328,32 @@ def _options(sim):
 
 
 class _Pkf(ctypes.Structure):
-    _fields_ = ([(k, _i) for k in ("mm", "pp", "last", "periods", "maxiter", "first_binding", "n_extra", "brute", "brute_extra", "periodic")] + [("sim", _Opt)]
+    _fields_ = ([(k, _i) for k in ("mm", "pp", "last", "periods", "maxiter", "first_binding", "n_extra", "brute", "brute_extra", "periodic", "uni", "check_inf")] + [("sim", _Opt)]
                 + [(k, _vp) for k in ("r", "z", "nd", "di", "Z", "H", "Q", "Y", "T0", "R0", "ainit", "Pinit", "lik", "a0", "a1", "aK", "P0", "P1",
-                                      "vv", "TT", "RR", "CC", "reg")] + [("log2pi", _d)])
+                                      "vv", "TT", "RR", "CC", "Fi", "Ki", "reg")] + [("log2pi", _d), ("tol", _d)])
+
+
+def _observed(data_index, last, pp):
+    """The observed series of every period: their number, and the list (last x pp)."""
+    nd, di = np.zeros(last, np.int32), np.zeros((last, pp), np.int32)
+    for t, d in enumerate(data_index[:last]):
+        nd[t] = len(d)
+        di[t, :len(d)] = d
+    return nd, di
 
 
 class Pkf:
-    """The periods of ``occbin_filter._pkf_forward`` (multivariate, occbin from the first period on)."""
+    """The periods of ``occbin_filter._pkf_forward`` (occbin from the first period on)."""
 
-    def __init__(self, ctx, Y, data_index, ainit, Pinit, regimes, out):
+    def __init__(self, ctx, Y, data_index, ainit, Pinit, regimes, out, univariate, check_inf):
         from .occbin_filter import LOG2PI
         o = ctx.o
         self.core = core(ctx.ob)
-        if (self.core is None or o["likelihood.IF_likelihood"] or o["filter.use_relaxation"] or o["likelihood.loss_function_regime_guess"]
-                or o.get("rescale_prediction_error_covariance", False)):
+        if (self.core is None or (o["likelihood.IF_likelihood"] and not univariate) or o["filter.use_relaxation"] or o["likelihood.loss_function_regime_guess"]
+                or (o.get("rescale_prediction_error_covariance", False) and not univariate)):
             raise GiveUp
         pp, last = Y.shape
-        nd, di = np.zeros(last, np.int32), np.zeros((last, pp), np.int32)
-        for t, d in enumerate(data_index):
-            nd[t] = len(d)
-            di[t, :len(d)] = d
+        nd, di = _observed(data_index, last, pp)
         z = np.argmax(ctx.Z != 0, axis=1).astype(np.int32)
         sel = np.zeros_like(ctx.Z)
         sel[np.arange(pp), z] = 1.0
@@ -353,7 +362,7 @@ class Pkf:
         mats = [_ck._contiguous(x) for x in (ctx.Z, ctx.H, ctx.Q, Y, ctx.T0, ctx.R0, ainit, Pinit)]
         if not (ctx.T0.flags.c_contiguous and ctx.R0.flags.c_contiguous and ctx.Q.flags.c_contiguous):
             raise GiveUp
-        out = [out[k] for k in ("lik", "a0", "a1", "aK", "P0", "P1", "vv", "TT", "RR", "CC")]
+        out = [out[k] for k in ("lik", "a0", "a1", "aK", "P0", "P1", "vv", "TT", "RR", "CC", "Fi", "Ki")]
         self.last, self.regimes = last, regimes
         self.reg = np.zeros(last + 3, np.int32)
         for i, g in enumerate(regimes):
@@ -364,8 +373,9 @@ class Pkf:
         self.c = _Pkf(ctx.mm, pp, last, int(ctx.sim["periods"]), int(o["likelihood.max_number_of_iterations"]),
                       int(o["likelihood.first_period_binding_regime_allowed"]),
                       int(o["likelihood.number_of_initial_periods_with_extra_regime_guess"]), int(bool(o["likelihood.brute_force_regime_guess"])),
-                      int(bool(o["likelihood.brute_force_extra_regime_guess"])), int(bool(o["filter.periodic_solution"])), _options(ctx.sim),
-                      *[x.ctypes.data for x in (*ints, *mats, *out, self.reg)], float(LOG2PI))
+                      int(bool(o["likelihood.brute_force_extra_regime_guess"])), int(bool(o["filter.periodic_solution"])), int(univariate),
+                      int(check_inf), _options(ctx.sim),
+                      *[x.ctypes.data for x in (*ints, *mats, *out, self.reg)], float(LOG2PI), float(ctx.kalman_tol))
         self.next = 1
 
     def run(self, t):
@@ -433,3 +443,40 @@ class Ivf:
         n = st if not err else at.value + (err != 304)
         regimes += [self.core.regime(i) for i in self.reg[start:n].tolist()]
         return st, err, at.value
+
+
+def univariate_forward(ctx, Y, an, Pn, data_index, TT, RR, CC):
+    """The periods of ``occbin_filter._tv_forward`` from the prediction ``an``, ``Pn`` for the first one, or None."""
+    L = _library() if os.environ.get("PYDYN_OCCBIN_KERNEL", "1") != "0" else None
+    pp, T = Y.shape
+    mm, nx = ctx.mm, ctx.nexo
+    if L is None or not (len(TT) > T and len(RR) > T and len(CC) > T) or T < 1:
+        return None
+    ins = [np.ascontiguousarray(x, float) for x in (Y, ctx.Z, ctx.H, ctx.Q)]
+    seq = [np.ascontiguousarray(x, float) for x in (TT, RR, CC)]
+    if seq[0].shape[1:] != (mm, mm) or seq[1].shape[1:] != (mm, nx) or seq[2].shape[1:] != (mm,) or min(mm, nx) < 1:
+        return None
+    nd, di = _observed(data_index, T, pp)
+    out = [np.zeros((mm, T)), np.zeros((mm, T + 1)), np.zeros((T, mm, mm)), np.zeros((pp, T)), np.zeros((pp, T)), np.zeros((T, mm, pp))]
+    an, Pn = np.array(an, float), np.array(Pn, float, order="C")
+    L.pydyn_occ_uni_fwd(mm, pp, nx, T, *[x.ctypes.data for x in ins], float(ctx.kalman_tol), nd.ctypes.data, di.ctypes.data,
+                        *[x.ctypes.data for x in seq], an.ctypes.data, Pn.ctypes.data, *[x.ctypes.data for x in out])
+    return tuple(out)
+
+
+def univariate_backward(ctx, a1, P1, v, Fi, Ki, TT, RR, data_index):
+    """The loop of ``occbin_filter._univariate_backward`` without the uncertainty: ``(alphahat, etahat, r0)``, or None."""
+    L = _library() if os.environ.get("PYDYN_OCCBIN_KERNEL", "1") != "0" else None
+    mm, nx, T = ctx.mm, ctx.nexo, len(data_index)
+    pp = v.shape[0]
+    arrs = [np.ascontiguousarray(x, float) for x in (a1, P1, v, Fi, Ki, TT, RR)]
+    if (L is None or min(mm, nx, T) < 1 or v.shape[1] != T or Fi.shape[1] != T or a1.shape[1] < T or any(len(x) < T for x in (P1, Ki, TT, RR))
+            or P1.shape[1:] != (mm, mm) or Ki.shape[1:] != (mm, pp) or TT.shape[1:] != (mm, mm) or RR.shape[1:] != (mm, nx)):
+        return None
+    nd, di = _observed(data_index, T, pp)
+    Z, Q = np.ascontiguousarray(ctx.Z, float), np.ascontiguousarray(ctx.Q, float)
+    alpha, eta, r = np.empty((mm, T)), np.empty((nx, T)), np.zeros(mm)
+    p = [x.ctypes.data for x in arrs]
+    L.pydyn_occ_uni_bwd(mm, pp, nx, T, Z.ctypes.data, Q.ctypes.data, float(ctx.kalman_tol), nd.ctypes.data, di.ctypes.data, p[0], a1.shape[1], *p[1:],
+                        alpha.ctypes.data, eta.ctypes.data, r.ctypes.data)
+    return alpha, eta, r

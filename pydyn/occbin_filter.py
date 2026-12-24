@@ -1194,10 +1194,11 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
         out.ainit, out.Pinit, out.aK, out.rejected_at = ainit, Pinit, aK, upto
         return out
     compiled = None
-    if not univariate and fpou == 1 and use_updated and likUB is None and check_inf:
+    if fpou == 1 and use_updated and likUB is None:
         from . import occbin_kernel as _ok
         try:
-            compiled = _ok.Pkf(ctx, Y, data_index, a, P, regimes_, dict(lik=lik, a0=a0, a1=a1, aK=aK, P0=P0, P1=P1, vv=vv, TT=TT, RR=RR, CC=CC))
+            compiled = _ok.Pkf(ctx, Y, data_index, a, P, regimes_, dict(lik=lik, a0=a0, a1=a1, aK=aK, P0=P0, P1=P1, vv=vv, TT=TT, RR=RR, CC=CC,
+                                                                       Fi=Fi, Ki=Ki), univariate, check_inf)
         except _ok.GiveUp:
             pass
     for t in range(1, last + 1):              # 1-based as in Dynare
@@ -1357,6 +1358,11 @@ def _univariate_backward(ctx, a1, P1, v, Fi, Ki, TT, RR, data_index, ainit, Pini
     alphahat = np.zeros((mm, T))
     etahat = np.zeros((ctx.nexo, T))
     ri = np.zeros(mm)
+    if not want_V:
+        from . import occbin_kernel as _ok
+        out = _ok.univariate_backward(ctx, a1, P1, v, Fi, Ki, TT, RR, data_index)
+        if out is not None:
+            return out[0], out[1], ainit + Pinit @ out[2]
     if want_V:
         Ni = np.zeros((mm, mm))
         V = np.zeros((T, mm, mm))
@@ -1399,6 +1405,10 @@ def _tv_forward(ctx, Y, a_init, P_init, data_index, TT, RR, CC, prediction=False
             an = TT[0] @ an + CC[0]
             if not prediction:
                 Pn = TT[0] @ Pn @ TT[0].T + RR[0] @ Q @ RR[0].T
+            from . import occbin_kernel as _ok
+            out = _ok.univariate_forward(ctx, Y, an, Pn, data_index, TT, RR, CC)
+            if out is not None:
+                return out
         a1[:, t] = an
         P1[t] = Pn
         at, Pt = an.copy(), Pn.copy()

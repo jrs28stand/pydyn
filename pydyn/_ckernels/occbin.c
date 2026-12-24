@@ -743,13 +743,14 @@ void pydyn_occ_linear(const occ_t *o, int S, const double *shocks, const double 
 #define EPS 2.220446049250313e-16
 
 typedef struct {
-    int mm, pp, last, periods, maxiter, first_binding, n_extra, brute, brute_extra, periodic;
+    int mm, pp, last, periods, maxiter, first_binding, n_extra, brute, brute_extra, periodic, uni, check_inf;
     opt_t sim;
     const int *r, *z, *nd, *di;                          /* states, state of every series, number and list (last x pp) of observed series */
     const double *Z, *H, *Q, *Y, *T0, *R0, *ainit, *Pinit;
     double *lik, *a0, *a1, *aK, *P0, *P1, *vv, *TT, *RR, *CC;       /* as in _pkf_forward */
+    double *Fi, *Ki;                                     /* uni: pp x last, last x mm x pp */
     int *reg;
-    double log2pi;
+    double log2pi, tol;
 } pkf_t;
 
 /* what one update needs (occbin_filter._Step) */
@@ -758,10 +759,11 @@ typedef struct {
     const int *d1, *d2;
     const double *ap, *a11, *Pp, *P11, *v1;
     double *iF1, *L1, *b1;                               /* b1 (exact = 0): iF1 v1 */
+    const double *F1, *K1;                               /* uni: F (stride sv) and K (mm x pp) of the first period */
 } step_t;
 
 /* the result of one update */
-typedef struct { double *a1, *P1, *P, *v, *eta, *alpha, lik; } upd_t;
+typedef struct { double *a1, *P1, *P, *v, *eta, *alpha, *F, *K, lik; } upd_t;
 
 typedef struct { double *a, *y1, *y2; upd_t up; double *P_hold; int node, regs[3]; double lik; } algo_t;
 
@@ -884,6 +886,149 @@ static int update_exact(const occ_t *o, const pkf_t *c, const step_t *s, int i, 
     MUL(mm, mm, 1, s->P11, mm, 1, r1, 1, 0, u->alpha);
     for (int j = 0; j < mm; j++) u->alpha[j] = s->a11[j * s->s1] + u->alpha[j];
     return 0;
+}
+
+/* r = z v / f + r - z (K' r) / f (one observation of the backward recursion of the univariate filter; K: stride sk) */
+static void back_one(int mm, const double *z, double v, double f, const double *K, int sk, double *r)
+{
+    double q;
+    MUL(1, mm, 1, K, 0, sk, r, 1, 0, &q);
+    for (int j = 0; j < mm; j++) r[j] = (z[j] * v / f + r[j]) - z[j] * q / f;
+}
+
+/* _Step._update_uni (kalman_update_algo_3.m), numpy's products */
+static int update_uni(const occ_t *o, const pkf_t *c, const step_t *s, int i, const double *T, const double *R, const double *C,
+                      upd_t *u, double *w, bint *piv)
+{
+    const int mm = c->mm, k = s->n2, pp = c->pp, nx = o->nx, last = c->last;
+    double *W = w, *V = W + mm * mm, *ZZ = V + mm * mm, *F = ZZ + pp * mm, *iF = F + pp * pp, *sg = iF + pp * pp, *v = sg + pp, *r = v + pp,
+           *a = r + mm, *t = a + mm, *ww = t + mm + nx * mm + pp;
+    MUL(mm, nx, nx, R, nx, 1, c->Q, nx, 1, W);
+    MUL(mm, nx, mm, W, nx, 1, R, 1, nx, V);
+    MUL(mm, mm, 1, T, mm, 1, s->ap, s->sp, 0, u->a1);
+    for (int j = 0; j < mm; j++) a[j] = u->a1[j] = u->a1[j] + C[j];
+    MUL(mm, mm, mm, T, mm, 1, s->Pp, mm, 1, W);
+    MUL(mm, mm, mm, W, mm, 1, T, 1, mm, u->P1);
+    for (int j = 0; j < mm * mm; j++) u->P[j] = u->P1[j] = u->P1[j] + V[j];
+    for (int j = 0; j < mm; j++) r[j] = 0.0;
+    memset(u->K, 0, sizeof(double) * (size_t)(mm * pp));
+    u->lik = 0.0;
+    if (k) {
+        rows_z(c, k, s->d2, ZZ);
+        MUL(k, mm, 1, ZZ, mm, 1, a, 1, 0, v);
+        for (int j = 0; j < k; j++) v[j] = c->Y[s->d2[j] * last + i] - v[j];
+        MUL(k, mm, mm, ZZ, mm, 1, u->P, mm, 1, W);
+        MUL(k, mm, k, W, mm, 1, ZZ, 1, mm, F);
+        for (int j = 0; j < k; j++) F[j * k + j] += c->H[s->d2[j] * pp + s->d2[j]];
+        for (int j = 0; j < k; j++) sg[j] = sqrt(F[j * k + j]);
+    }
+    for (int q = 0; q < k; q++) {
+        const int d = s->d2[q];
+        const double *z = c->Z + d * mm, *yy = c->Y + d * last + i;
+        double x;
+        MUL(1, mm, 1, z, 0, 1, a, 1, 0, &x);
+        u->v[q] = *yy - x;
+        MUL(1, mm, mm, z, 0, 1, u->P, mm, 1, W);
+        MUL(1, mm, 1, W, 0, 1, z, 1, 0, &x);
+        u->F[q] = x + c->H[d * pp + d];
+        MUL(mm, mm, 1, u->P, mm, 1, z, 1, 0, W);
+        for (int j = 0; j < mm; j++) u->K[j * pp + d] = W[j];
+        if (u->F[q] > c->tol) {
+            const double f = u->F[q], e = u->v[q];
+            for (int j = 0; j < mm; j++) a[j] = a[j] + W[j] * e / f;
+            for (int j = 0; j < mm; j++) { const double b = W[j]; double *restrict p = u->P + j * mm; for (int l = 0; l < mm; l++) p[l] = p[l] - b * W[l] / f; }
+        }
+    }
+    if (k) {
+        double x[2], q, sl = 0.0;
+        for (int a_ = 0; a_ < k; a_++) for (int b = 0; b < k; b++) { F[a_ * k + b] /= sg[a_] * sg[b]; if (!isfinite(F[a_ * k + b])) return 1; }
+        x[0] = det(k, F, ww, piv);
+        if (inv(k, F, iF, ww, piv) || !(x[0] > 0.0)) return 1;
+        for (int a_ = 0; a_ < k; a_++) for (int b = 0; b < k; b++) iF[a_ * k + b] /= sg[a_] * sg[b];
+        o->cb(0, x);
+        for (int j = 0; j < k; j++) { double y[2] = {sg[j], 0.0}; o->cb(0, y); sl = j ? sl + y[0] : y[0]; }
+        MUL(1, k, k, v, 0, 1, iF, k, 1, t);
+        MUL(1, k, 1, t, 0, 1, v, 1, 0, &q);
+        u->lik = (x[0] + 2 * sl) + q + k * c->log2pi;
+    }
+    for (int q = k - 1; q >= 0; q--) if (u->F[q] > c->tol) back_one(mm, c->Z + s->d2[q] * mm, u->v[q], u->F[q], u->K + s->d2[q], pp, r);
+    MUL(nx, nx, mm, c->Q, nx, 1, R, 1, nx, t);
+    MUL(nx, mm, 1, t, mm, 1, r, 1, 0, u->eta);
+    MUL(mm, mm, 1, T, 1, mm, r, 1, 0, a);
+    for (int q = s->n1 - 1; q >= 0; q--) {
+        const int d = s->d1[q];
+        if (s->F1[d * s->sv] > c->tol) back_one(mm, c->Z + d * mm, s->v1[d * s->sv], s->F1[d * s->sv], s->K1 + d, pp, a);
+    }
+    MUL(mm, mm, 1, s->P11, mm, 1, a, 1, 0, u->alpha);
+    for (int j = 0; j < mm; j++) u->alpha[j] = s->a11[j * s->s1] + u->alpha[j];
+    return 0;
+}
+
+/* _tv_forward from its second period on (index t0 = 1) with an, Pn the prediction for t0 (arrays as in Python; Tn, Rn: (T + 1) x mm x mm / nx) */
+void pydyn_occ_uni_fwd(int mm_, int pp, int nx, int T, const double *Y, const double *Z, const double *H, const double *Q, double tol, const int *nd,
+                       const int *di, const double *TT, const double *RR, const double *CC, double *an, double *Pn, double *a, double *a1,
+                       double *P1, double *v, double *Fi, double *Ki)
+{
+    const bint mm = mm_;
+    const size_t A = (size_t)(mm * mm);
+    double *W = (double *)xmalloc(sizeof(double) * (3 * A + (size_t)(mm * nx + 2 * mm))), *V = W + A, *X = V + A, *at = X + A, *U = at + mm;
+    for (int t = 0; t < T; t++) {
+        for (bint j = 0; j < mm; j++) { a1[j * (T + 1) + t] = an[j]; at[j] = an[j]; }
+        memcpy(P1 + (size_t)t * A, Pn, sizeof(double) * A);
+        for (int q = 0; q < nd[t]; q++) {
+            const int i = di[t * pp + q];
+            const double *z = Z + i * mm;
+            double x, *K = Ki + (size_t)t * (size_t)(mm * pp) + i;
+            MUL(1, mm, 1, z, 0, 1, at, 1, 0, &x);
+            const double e = v[i * T + t] = Y[i * T + t] - x;
+            MUL(1, mm, mm, z, 0, 1, Pn, mm, 1, W);
+            MUL(1, mm, 1, W, 0, 1, z, 1, 0, &x);
+            const double f = Fi[i * T + t] = x + H[i * pp + i];
+            MUL(mm, mm, 1, Pn, mm, 1, z, 1, 0, W);
+            for (bint j = 0; j < mm; j++) K[j * pp] = W[j];
+            if (f > tol) {
+                for (bint j = 0; j < mm; j++) at[j] = at[j] + W[j] * e / f;
+                for (bint j = 0; j < mm; j++) { const double b = W[j]; double *restrict p = Pn + j * mm; for (bint l = 0; l < mm; l++) p[l] = p[l] - b * W[l] / f; }
+                for (bint j = 0; j < mm; j++) for (bint l = 0; l <= j; l++) Pn[j * mm + l] = Pn[l * mm + j] = (Pn[j * mm + l] + Pn[l * mm + j]) / 2;
+            }
+        }
+        for (bint j = 0; j < mm; j++) a[j * T + t] = at[j];
+        const double *Tn = TT + (size_t)(t + 1) * A, *Rn = RR + (t + 1) * mm * nx, *Cn = CC + (t + 1) * mm;
+        MUL(mm, mm, 1, Tn, mm, 1, at, 1, 0, an);
+        for (bint j = 0; j < mm; j++) an[j] += Cn[j];
+        MUL(mm, mm, mm, Tn, mm, 1, Pn, mm, 1, W);
+        MUL(mm, mm, mm, W, mm, 1, Tn, 1, mm, V);
+        MUL(mm, nx, nx, Rn, nx, 1, Q, nx, 1, U);
+        MUL(mm, nx, mm, U, nx, 1, Rn, 1, nx, X);
+        for (size_t j = 0; j < A; j++) V[j] += X[j];
+        for (bint j = 0; j < mm; j++) for (bint l = 0; l < mm; l++) Pn[j * mm + l] = (V[j * mm + l] + V[l * mm + j]) / 2;
+    }
+    for (bint j = 0; j < mm; j++) a1[j * (T + 1) + T] = an[j];
+    free(W);
+}
+
+/* _univariate_backward without the smoothed uncertainty; r: mm zeros in, r_0 out */
+void pydyn_occ_uni_bwd(int mm_, int pp, int nx, int T, const double *Z, const double *Q, double tol, const int *nd, const int *di, const double *a1,
+                       int n1, const double *P1, const double *v, const double *Fi, const double *Ki, const double *TT, const double *RR,
+                       double *alphahat, double *etahat, double *r)
+{
+    const bint mm = mm_;
+    double *w = (double *)xmalloc(sizeof(double) * (size_t)(mm * nx + mm + nx));
+    double *x = w + mm * nx, *e = x + mm;
+    for (int t = T - 1; t >= 0; t--) {
+        for (int q = nd[t] - 1; q >= 0; q--) {
+            const int i = di[t * pp + q];
+            if (Fi[i * T + t] > tol) back_one(mm_, Z + i * mm, v[i * T + t], Fi[i * T + t], Ki + (size_t)t * (size_t)(mm * pp) + i, pp, r);
+        }
+        MUL(mm, mm, 1, P1 + (size_t)t * (size_t)(mm * mm), mm, 1, r, 1, 0, x);
+        for (bint j = 0; j < mm; j++) alphahat[j * T + t] = a1[j * n1 + t] + x[j];
+        MUL(nx, nx, mm, Q, nx, 1, RR + t * mm * nx, 1, nx, w);
+        MUL(nx, mm, 1, w, mm, 1, r, 1, 0, e);
+        for (int j = 0; j < nx; j++) etahat[j * T + t] = e[j];
+        MUL(mm, mm, 1, TT + (size_t)t * (size_t)(mm * mm), 1, mm, r, 1, 0, x);
+        memcpy(r, x, sizeof(double) * (size_t)mm);
+    }
+    free(w);
 }
 
 /* exact = 0: Cholesky factor of F (lower, C order) and its inverse; 1: not safely positive definite, Python decides */
@@ -1086,11 +1231,12 @@ typedef struct { occ_t *o; const pkf_t *c; run_t *r; step_t s; fast_t f; int i; 
 
 static int upd(const alg_t *z, const double *T, const double *R, const double *C, upd_t *u)
 {
+    if (z->c->uni) return update_uni(z->o, z->c, &z->s, z->i, T, R, C, u, z->w, z->o->piv);
     return z->o->exact ? update_exact(z->o, z->c, &z->s, z->i, T, R, C, u, z->w, z->o->piv) : update_fast(z->o, z->c, &z->f, &z->s, z->i, T, R, C, u);
 }
 static int upd_rule(const alg_t *z, int node, upd_t *u)
 {
-    if (z->o->exact) restricted(z->o, z->c, node, z->Tw, z->Rw, z->Cw); else restricted_fast(z->o, z->c, node, z->Tw, z->Rw, z->Cw);
+    if (z->o->exact || z->c->uni) restricted(z->o, z->c, node, z->Tw, z->Rw, z->Cw); else restricted_fast(z->o, z->c, node, z->Tw, z->Rw, z->Cw);
     return upd(z, z->Tw, z->Rw, z->Cw, u);
 }
 static int next_node(const occ_t *o, int node) { return o->nd[node].parent < 0 ? 0 : o->nd[node].parent; }
@@ -1127,7 +1273,7 @@ static int algo(const alg_t *z, int ng, const int *g, const double *T2, const do
         for (int j = 0; j < 3; j++) if (o->nd[q->regs[j]].len + 1 > periods) periods = o->nd[q->regs[j]].len + 1;         /* _max_start */
         int before[3] = {q->regs[0], q->regs[1], q->regs[2]};
         st = solve_from(o, c, r, q->up.alpha, q->up.eta, 1, before, periods, M, y0, q);
-        if (st > PYTHON) st = solve_from(o, c, r, q->up.alpha, q->up.eta, 0, NULL, periods, M, y0, q);
+        if (st > PYTHON && !c->uni) st = solve_from(o, c, r, q->up.alpha, q->up.eta, 0, NULL, periods, M, y0, q);
         if (st) return st;
         was = before[0];
         int hit = -1;
@@ -1243,7 +1389,7 @@ static void algo_mem(algo_t *q, int n, int mm, int pp, int nx, double **p)
 {
     q->y1 = *p; *p += n; q->y2 = *p; *p += n;
     q->up.a1 = *p; *p += mm; q->up.P1 = *p; *p += mm * mm; q->up.P = *p; *p += mm * mm; q->up.v = *p; *p += pp;
-    q->up.eta = *p; *p += nx; q->up.alpha = *p; *p += mm;
+    q->up.eta = *p; *p += nx; q->up.alpha = *p; *p += mm; q->up.F = *p; *p += pp; q->up.K = *p; *p += mm * pp;
 }
 
 /* The loop of _pkf_forward from period t (1-based) on.  Returns the period that needs Python (last + 1: none left), or a negative status (*at:
@@ -1251,8 +1397,9 @@ static void algo_mem(algo_t *q, int n, int mm, int pp, int nx, double **p)
 int pydyn_occ_pkf(occ_t *o, const pkf_t *c, int t, int *at, int *code)
 {
     const int mm = c->mm, pp = c->pp, last = c->last, nx = o->nx, n = o->n, m = o->m;
-    if (!o->exact && (pp > 8 || nx > 64)) return GIVE_UP;
-    size_t A = (size_t)mm * (size_t)mm, B = 2 * (size_t)n + 2 * A + 2 * (size_t)mm + (size_t)pp + (size_t)nx;
+    const int fast = !o->exact && !c->uni;
+    if ((fast && (pp > 8 || nx > 64)) || (c->uni && pp > 7)) return GIVE_UP;       /* (np.sum of 8 terms is not sequential) */
+    size_t A = (size_t)mm * (size_t)mm, B = 2 * (size_t)n + 2 * A + 2 * (size_t)mm + 2 * (size_t)pp + (size_t)nx + (size_t)(mm * pp);
     size_t W = 4 * A + 8 * (size_t)(mm + nx) * (size_t)(pp + nx + 8) + 8 * (size_t)pp * (size_t)pp + 64;
     double *mem = (double *)xmalloc(sizeof(double) * (4 * B + 6 * A + (size_t)(4 * mm * nx + 6 * mm + n) + 2 * (size_t)(pp * pp) + (size_t)(pp + c->maxiter + 2) + W)), *p = mem;
     int *hist = (int *)xmalloc(sizeof(int) * (size_t)(c->maxiter + 2 + m)), *rs = hist + c->maxiter + 2, ret = 0;
@@ -1275,14 +1422,14 @@ int pydyn_occ_pkf(occ_t *o, const pkf_t *c, int t, int *at, int *code)
     double *y0 = p; p += n;
     z.lh = p; p += c->maxiter + 2;
     double *w = p;
-    if (!o->exact) for (int j = 0; j < m; j++) {
+    if (fast) for (int j = 0; j < m; j++) {
         rs[j] = -1;
         for (int i = 0; i < mm; i++) if (c->r[i] == o->s[j]) rs[j] = i;
         if (rs[j] < 0) { free(mem); free(hist); return GIVE_UP; }        /* a state that the filter does not have */
     }
     const double *T0 = c->T0, *R0 = c->R0;
     for (int j = 0; j < mm; j++) Cb[j] = 0.0;
-    if (!o->exact) { restricted_fast(o, c, 0, Tb, Rb, Cb); T0 = Tb; R0 = Rb; }
+    if (fast) { restricted_fast(o, c, 0, Tb, Rb, Cb); T0 = Tb; R0 = Rb; }
     run_t R, *r = &R;
     run_init(r, c->sim.maxit, c->sim.check_ahead + c->sim.maxit + 64);
     z.o = o; z.c = c; z.r = r; z.f.w = w; z.f.rs = rs; z.y0 = y0; z.Tw = Tw; z.Rw = Rw; z.Cw = Cw; z.w = w; z.hist = hist;
@@ -1297,10 +1444,11 @@ int pydyn_occ_pkf(occ_t *o, const pkf_t *c, int t, int *at, int *code)
             s.ap = c->a0 + i - 1; s.sp = last; s.a11 = c->a1 + i - 1; s.s1 = last + 1; s.Pp = c->P0 + (size_t)(i - 1) * A;
             s.P11 = c->P1 + (size_t)(i - 1) * A; s.n1 = c->nd[i - 1]; s.d1 = di - pp; s.v1 = c->vv + i - 1; s.sv = last;
         }
-        if (o->exact ? step_exact(o, c, &s, w, o->piv) : step_fast(c, &s)) { ret = t; break; }
+        if (c->uni) { s.F1 = c->Fi + (i ? i - 1 : 0); s.K1 = c->Ki + (size_t)(i ? i - 1 : 0) * (size_t)(mm * pp); }
+        else if (o->exact ? step_exact(o, c, &s, w, o->piv) : step_fast(c, &s)) { ret = t; break; }
         const double *T2 = c->TT + (size_t)i * A, *R2 = c->RR + i * mm * nx, *C2 = c->CC + i * mm;
         double lik = 0.0;
-        if (!o->exact && (c->reg[i] || c->reg[i + 1])) {
+        if (fast && (c->reg[i] || c->reg[i + 1])) {
             for (int l = 0; l < m; l++) for (int j = 0; j < mm; j++) Tg[l * mm + j] = T2[j * mm + rs[l]];
             for (int l = 0; l < nx; l++) for (int j = 0; j < mm; j++) Rg[l * mm + j] = R2[j * nx + l];
             T2 = Tg; R2 = Rg;
@@ -1311,7 +1459,7 @@ int pydyn_occ_pkf(occ_t *o, const pkf_t *c, int t, int *at, int *code)
         if (ret == PYTHON) { ret = t; break; }
         if (ret) { *code = ret; ret = t; break; }
         if (isnan(lik)) { ret = t; break; }
-        if (isinf(lik) || (t < c->first_binding && best->regs[0])) { *code = 320; ret = t; break; }
+        if ((c->check_inf && isinf(lik)) || (!c->uni && t < c->first_binding && best->regs[0])) { *code = 320; ret = t; break; }
         int bad = 0;
         const int up = i + 1;
         for (int j = 0; j < mm; j++) {
@@ -1325,6 +1473,10 @@ int pydyn_occ_pkf(occ_t *o, const pkf_t *c, int t, int *at, int *code)
         c->lik[i] = lik;
         for (int j = 0; j < 3; j++) c->reg[i + j] = best->regs[j];
         for (int j = 0; j < s.n2; j++) c->vv[di[j] * last + i] = best->up.v[j];
+        if (c->uni) for (int j = 0; j < s.n2; j++) {
+            c->Fi[di[j] * last + i] = best->up.F[j];
+            for (int l = 0; l < mm; l++) c->Ki[((size_t)i * (size_t)mm + (size_t)l) * (size_t)pp + (size_t)di[j]] = best->up.K[l * pp + di[j]];
+        }
         restricted(o, c, best->node, c->TT + (size_t)i * A, c->RR + i * mm * nx, c->CC + i * mm);
         restricted(o, c, next_node(o, best->node), c->TT + (size_t)up * A, c->RR + up * mm * nx, c->CC + up * mm);
         memcpy(c->P0 + (size_t)i * A, best->up.P, sizeof(double) * A);
