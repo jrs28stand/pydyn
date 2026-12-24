@@ -70,6 +70,8 @@ def _library():
             L.pydyn_occ_uni_fwd.restype = L.pydyn_occ_uni_bwd.restype = None
             L.pydyn_occ_uni_fwd.argtypes = [_i] * 4 + [_vp] * 4 + [_d] + [_vp] * 13
             L.pydyn_occ_uni_bwd.argtypes = [_i] * 4 + [_vp] * 2 + [_d] + [_vp] * 3 + [_i] + [_vp] * 9
+            L.pydyn_occ_violations.restype = None
+            L.pydyn_occ_violations.argtypes = [_vp, _i, _i, _i] + [_vp] * 6
             L.pydyn_occ_linear.restype = None
             L.pydyn_occ_linear.argtypes = [_vp, _i, _vp, _vp, _i, _vp]
         _ready[0] = L or False
@@ -290,6 +292,19 @@ class Core:
         return st, fail.value, dict(hist=ints[0].tolist(), rule=ints[1].tolist(), iters=ints[2].tolist(), selected=ints[3].tolist(), periodic=per,
                                     err=err, nviol=nviol, viol=viol, piecewise=z)
 
+    def violations(self, Z, pcv, cv):
+        """``HigherOrderRegime._viol_many`` (the same bits), or None: ``Z`` (P, N, n_c) guesses, ``pcv`` (P, N, k) paths of the variables ``cv``."""
+        at = {int(v): i for i, v in enumerate(cv)}
+        cols = _programs(self.ob.model)[0]
+        if any(int(c) not in at for c in cols):
+            return None
+        P, N, k = pcv.shape
+        m = np.array([at[int(c)] for c in cols], np.int32)
+        pcv, ys, Z = np.ascontiguousarray(pcv, float), np.ascontiguousarray(self.ob.ys[cv], float), np.ascontiguousarray(Z, bool)
+        vb, vr = np.empty(Z.shape, bool), np.empty(Z.shape, bool)
+        self.L.pydyn_occ_violations(self.h, P, N, k, *[x.ctypes.data for x in (pcv, ys, m, Z, vb, vr)])
+        return vb, vr
+
     def linear(self, shocks, init, n_periods):
         shocks, init = np.ascontiguousarray(shocks, float), np.ascontiguousarray(init, float)
         out = np.empty((n_periods, self.ob.n))
@@ -328,7 +343,7 @@ def _options(sim):
 
 
 class _Pkf(ctypes.Structure):
-    _fields_ = ([(k, _i) for k in ("mm", "pp", "last", "periods", "maxiter", "first_binding", "n_extra", "brute", "brute_extra", "periodic", "uni", "check_inf")] + [("sim", _Opt)]
+    _fields_ = ([(k, _i) for k in ("mm", "pp", "last", "periods", "maxiter", "first_binding", "n_extra", "brute", "brute_extra", "periodic", "uni", "check_inf", "rescale", "pad")] + [("sim", _Opt)]
                 + [(k, _vp) for k in ("r", "z", "nd", "di", "Z", "H", "Q", "Y", "T0", "R0", "ainit", "Pinit", "lik", "a0", "a1", "aK", "P0", "P1",
                                       "vv", "TT", "RR", "CC", "Fi", "Ki", "reg")] + [("log2pi", _d), ("tol", _d)])
 
@@ -349,8 +364,7 @@ class Pkf:
         from .occbin_filter import LOG2PI
         o = ctx.o
         self.core = core(ctx.ob)
-        if (self.core is None or (o["likelihood.IF_likelihood"] and not univariate) or o["filter.use_relaxation"] or o["likelihood.loss_function_regime_guess"]
-                or (o.get("rescale_prediction_error_covariance", False) and not univariate)):
+        if (self.core is None or (o["likelihood.IF_likelihood"] and not univariate) or o["filter.use_relaxation"] or o["likelihood.loss_function_regime_guess"]):
             raise GiveUp
         pp, last = Y.shape
         nd, di = _observed(data_index, last, pp)
@@ -374,7 +388,7 @@ class Pkf:
                       int(o["likelihood.first_period_binding_regime_allowed"]),
                       int(o["likelihood.number_of_initial_periods_with_extra_regime_guess"]), int(bool(o["likelihood.brute_force_regime_guess"])),
                       int(bool(o["likelihood.brute_force_extra_regime_guess"])), int(bool(o["filter.periodic_solution"])), int(univariate),
-                      int(check_inf), _options(ctx.sim),
+                      int(check_inf), int(bool(o.get("rescale_prediction_error_covariance", False))), 0, _options(ctx.sim),
                       *[x.ctypes.data for x in (*ints, *mats, *out, self.reg)], float(LOG2PI), float(ctx.kalman_tol))
         self.next = 1
 

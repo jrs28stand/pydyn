@@ -291,14 +291,14 @@ class HigherOrderRegime(HigherOrderNews):
         dcls = {k_: np.zeros(S, int) for k_ in "abc"}
         regimes, used = [], []
         path, todo = None, 0
-        if selection == "occbin" and self.trace is None and self.order <= 2 and not (self.cubature and self.R.shape[1]):
+        if selection == "occbin" and self.trace is None and not (self.cubature and self.R.shape[1]):
             from . import obc_kernel as _ok
             path = _ok.Path(self)                                  # compiled (default mode); a period it leaves open is done here
             path = None if path.solver is None else path
             shocks, y2, active = np.ascontiguousarray(shocks), np.array(y2, float), np.zeros((S, self.nws), np.uint8)
         for t in range(S):
             if path is not None and t >= todo:
-                first, todo = t, path.run(t, shocks, (y1, y2, o, prev_total), (with_b, without_b, wedges), active)
+                first, todo = t, path.run(t, shocks, (y1, y2, y3, o, prev_total), (with_b, without_b, wedges), active)
                 self.stats["regime"] += todo - first
                 got = np.zeros((todo - first, self.T, self.n_c), bool)
                 for b, (j, _) in enumerate(rb.cols):
@@ -433,6 +433,11 @@ class HigherOrderRegime(HigherOrderNews):
         """OccBin's test for many paths at once: Z (P, N, n_c) regime guesses, pcv (P, N, k) condition-variable paths -> (bind & ~z, relax & z)."""
         ob, rb = self.ob, self.rb
         P, N = Z.shape[0], self.N
+        from . import occbin_kernel as _okk
+        core = _okk.core(ob)
+        got = core.violations(Z, pcv, rb._cv) if core is not None and P else None
+        if got is not None:                                    # compiled, the same bits
+            return got
         vb = np.empty((P, N, self.n_c), bool)
         vr = np.empty((P, N, self.n_c), bool)
         step = max(1, 200000 // N)

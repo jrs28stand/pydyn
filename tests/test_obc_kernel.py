@@ -33,7 +33,7 @@ def regroup(monkeypatch):
 def nkm(tmp_path_factory):
     d = tmp_path_factory.mktemp("obc_kernel")
     shutil.copy(REF / "occest_nkm.mod", d)
-    m = pydyn.Model(pydyn.run_preprocessor(d / "occest_nkm.mod"))
+    m = pydyn.Model(pydyn.run_preprocessor(d / "occest_nkm.mod", extra_args=("output=third",)))
     r = loadmat(REF / "occest_nkm_lik.mat", squeeze_me=True)
     X = np.atleast_2d(r["X"])
     return m, r["data"], (X if X.shape[0] == 9 else X.T)[:, 0]
@@ -146,7 +146,7 @@ def test_likelihood_of_the_simulated_filters(nkm, regroup, order, form):
         np.testing.assert_allclose(a.binding_share, b.binding_share, atol=1e-9)
 
 
-@pytest.mark.parametrize("order", [1, 2])
+@pytest.mark.parametrize("order", [1, 2, 3])
 @pytest.mark.parametrize("form", ["lcp", "regime"])
 def test_simulation(nkm, regroup, order, form):
     m = nkm[0]
@@ -194,3 +194,51 @@ def test_inversion_filter_with_the_news_solver(nkm, regroup, form):
             for f in ("filtered_errs", "resids", "Emat", "stateval"):
                 np.testing.assert_allclose(getattr(a[1], f), getattr(b[1], f), atol=1e-8 if f != "Emat" else 1e-6)
     assert 4 <= done < 8
+
+
+@pytest.mark.parametrize("form", ["lcp", "regime"])
+def test_first_order_news_simulation(nkm, regroup, form):
+    """``NewsOBC.simulate`` and ``RegimeOBC.simulate``: paths, regimes, solvers used; a horizon so short that spells reach its end, and one that
+    is rebuilt for a long path after the last shock."""
+    m = nkm[0]
+    sd = np.sqrt(np.diag(np.array(m.Sigma_e, float)))
+    failed = 0
+    for seed, (horizon, S, periods, scale) in enumerate(((40, 300, 330, 1.5), (40, 1, 150, 3.0), (6, 40, 40, 2.0), (6, 40, 40, 1.0), (4, 25, 40, 2.5))):
+        sh = np.random.default_rng(seed).standard_normal((S, m.n_exo)) * sd * scale
+        got = []
+        for g in (False, True):
+            regroup(g)
+            ob = Occbin(m)
+            r = []
+            for _ in range(2):                                     # the second run after a possible rebuild of the matrices
+                try:
+                    r.append(ob.simulate(sh, periods=periods, obc_method="news", obc_formulation=form, obc_horizon=horizon, obc_milp_time_limit=0))
+                except Exception as err:  # noqa: BLE001 - compared below
+                    r.append((type(err), getattr(err, "status", None), getattr(err, "period", None)))
+            got.append(r)
+        for a, b in zip(*got):
+            if isinstance(a, tuple):
+                failed += 1
+                assert a == b
+                continue
+            assert a.regime_history == b.regime_history and list(a.news["solver"]) == list(b.news["solver"])
+            for x, y in ((a.piecewise, b.piecewise), (a.linear, b.linear), (a.news["wedges"], b.news["wedges"])):
+                np.testing.assert_allclose(x, y, atol=1e-10)
+    assert failed < 10
+
+
+@pytest.mark.parametrize("order,form", [(1, "lcp"), (2, "lcp"), (2, "regime"), (3, "regime")])
+def test_cubature(nkm, regroup, order, form):
+    m = nkm[0]
+    sh = np.random.default_rng(5).standard_normal((25, m.n_exo)) * np.sqrt(np.diag(m.Sigma_e))
+    got = []
+    for g in (False, True):
+        regroup(g)
+        h = HigherOrderNews(m, order=order, obc_formulation=form, cubature=True, qmc_level=7)
+        got.append(h.simulate(sh))
+    a, b = got
+    assert (a["relevant"] > 0).any()
+    for k in ("relevant", "dropped", "dropped_a", "dropped_b", "dropped_c"):
+        assert np.array_equal(a[k], b[k]), k
+    for k in ("with_bound", "without_bound", "wedges"):
+        np.testing.assert_allclose(a[k], b[k], atol=1e-10, err_msg=k)

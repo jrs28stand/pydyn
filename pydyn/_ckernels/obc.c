@@ -693,19 +693,21 @@ static void addmv(int m, int n, const double *A, const double *x, double *restri
  * P (n x np: columns pc); G (nr x ng: columns gc of the map of the gaps), q0 (nr); aC (nc x n), aJ (nc x nx) by rows for the gap rows row0;
  * V0 (n x ns wedges) */
 typedef struct {
-    int n, ns, nx, order, np, ng, nc, ni;
+    int n, ns, nx, order, np, ng, nc, ni, n3, n3c;       /* order 3: n3 distinct products of three states, n3c columns of cub */
+    const double *cub;                                   /* n x n3c: x1 x2', x2 u', x1 x1 x1, u u u, x1 x1 u, x1 u u, x1, u (Order3.step3) */
     const double *ghx, *ghu, *quad, *ghs2, *P, *G, *q0, *aC, *aJ, *V0, *ys;
     const int *ist, *ov, *pc, *gc, *row0;
 } ho_t;
 
-/* HigherOrderNews.simulate (jb: HigherOrderRegime.simulate; active: S x wedges, 1 in the alternative regime) at orders 1 and 2 without cubature, periods t0 .. S-1 from the state y1, y2 (n, decision-rule order), o, prev
+/* HigherOrderNews.simulate (jb: HigherOrderRegime.simulate; active: S x wedges, 1 in the alternative regime) at orders 1 to 3 without cubature, periods t0 .. S-1 from the state y1, y2 (n, decision-rule order), o, prev
  * (declaration order), updated in place.  Returns the period whose problem the active-set iteration left open (its state is the one before the
  * period), or S. */
-int pydyn_obc_simulate(lcp_t *l, const ho_t *h, int t0, int S, const double *shocks, double *y1, double *y2, double *o, double *prev, double *with_b,
+int pydyn_obc_simulate(lcp_t *l, const ho_t *h, int t0, int S, const double *shocks, double *y1, double *y2, double *y3, double *o, double *prev, double *with_b,
                        double *without_b, double *wedges, const int *jb, uint8_t *active)
 {
-    const int n = h->n, ns = h->ns, nx = h->nx, nr = l->nr, nw = l->ns, nq = h->order == 2 ? h->ni + nx * nx + ns * nx : 0;
+    const int n = h->n, ns = h->ns, nx = h->nx, nr = l->nr, nw = l->ns, nq = h->order >= 2 ? h->ni + nx * nx + ns * nx : 0;
     double *w0 = (double *)xmalloc(sizeof(double) * (size_t)(2 * ns + nq + 4 * n + n + h->ni + h->np + h->ng + nr + n + 8));
+    double *c3 = (double *)xmalloc(sizeof(double) * (size_t)(n + ns + h->n3c + 2 * n + ns + h->ni + ns * ns + h->n3 + 8)), *x3 = c3 + n, *z3 = x3 + ns, *f3 = z3 + h->n3c;
     double *x1 = w0, *x2 = x1 + ns, *z = x2 + ns, *a = z + nq, *b = a + n, *op = b + n, *base = op + n, *full = base + n, *g = full + n + h->ni + n, *q = g + h->ng,
            *p = q + nr;
     int t = t0;
@@ -714,7 +716,22 @@ int pydyn_obc_simulate(lcp_t *l, const ho_t *h, int t0, int S, const double *sho
         double *w = wedges + (size_t)t * (size_t)nw;
         for (int i = 0; i < ns; i++) { x1[i] = y1[h->ist[i]]; x2[i] = y2[h->ist[i]]; }
         for (int i = 0; i < n; i++) { a[i] = 0.0; b[i] = 0.0; op[i] = 0.0; }
-        if (h->order == 2) {
+        for (int i = 0; i < n; i++) c3[i] = 0.0;
+        if (h->order == 3) {
+            int c = 0;
+            for (int i = 0; i < ns; i++) x3[i] = y3[h->ist[i]];
+            for (int i = 0; i < ns; i++) for (int j = 0; j < ns; j++) z3[c++] = x1[i] * x2[j];
+            for (int i = 0; i < ns; i++) for (int j = 0; j < nx; j++) z3[c++] = x2[i] * u[j];
+            for (int i = 0; i < ns; i++) for (int j = i; j < ns; j++) for (int m = j; m < ns; m++) z3[c++] = x1[i] * x1[j] * x1[m];
+            for (int i = 0; i < nx; i++) for (int j = 0; j < nx; j++) for (int m = 0; m < nx; m++) z3[c++] = u[i] * u[j] * u[m];
+            for (int i = 0; i < ns; i++) for (int j = 0; j < ns; j++) for (int m = 0; m < nx; m++) z3[c++] = x1[i] * x1[j] * u[m];
+            for (int i = 0; i < ns; i++) for (int j = 0; j < nx; j++) for (int m = 0; m < nx; m++) z3[c++] = x1[i] * u[j] * u[m];
+            for (int i = 0; i < ns; i++) z3[c++] = x1[i];
+            for (int i = 0; i < nx; i++) z3[c++] = u[i];
+            addmv(n, ns, h->ghx, x3, c3);
+            addmv(n, h->n3c, h->cub, z3, c3);
+        }
+        if (h->order >= 2) {
             int c = 0;
             for (int i = 0; i < ns; i++) for (int j = i; j < ns; j++) z[c++] = x1[i] * x1[j];
             for (int i = 0; i < nx; i++) for (int j = 0; j < nx; j++) z[c++] = u[i] * u[j];
@@ -734,7 +751,19 @@ int pydyn_obc_simulate(lcp_t *l, const ho_t *h, int t0, int S, const double *sho
             for (int i = 0; i < ns; i++) for (int j = i; j < ns; j++) full[c++] = a[h->ist[i]] * a[h->ist[j]];
             for (int i = 0; i < n; i++) full[c++] = op[i];
         } else for (int i = 0; i < n; i++) full[n + i] = op[i];
-        for (int i = 0; i < h->ng; i++) g[i] = full[h->gc[i]];
+        const double *zz = full;
+        if (h->order == 3) {
+            int c = n;
+            const int *s = h->ist;
+            for (int i = 0; i < n; i++) f3[i] = full[i] + c3[i];
+            for (int i = 0; i < ns; i++) f3[c++] = a[s[i]];
+            for (int i = 0; i < ns; i++) for (int j = i; j < ns; j++) f3[c++] = a[s[i]] * a[s[j]];
+            for (int i = 0; i < ns; i++) for (int j = 0; j < ns; j++) f3[c++] = b[s[i]] * a[s[j]];
+            for (int i = 0; i < ns; i++) for (int j = i; j < ns; j++) for (int m = j; m < ns; m++) f3[c++] = a[s[i]] * a[s[j]] * a[s[m]];
+            for (int i = 0; i < n; i++) f3[c++] = op[i];
+            zz = f3;
+        }
+        for (int i = 0; i < h->ng; i++) g[i] = zz[h->gc[i]];
         for (int i = 0; i < nr; i++) q[i] = h->q0[i];
         addmv(nr, h->ng, h->G, g, q);
         for (int c = 0; c < h->nc; c++) {
@@ -747,14 +776,14 @@ int pydyn_obc_simulate(lcp_t *l, const ho_t *h, int t0, int S, const double *sho
         if (!(jb ? regime_solve(l, jb, q, 60, w, &f) : lcp_solve(l, q, 60, w, &f))) break;
         for (int j = 0; f && active && j < f->n; j++) active[(size_t)t * (size_t)nw + (size_t)f->ix[j]] = 1;
         if (f) for (int j = 0; j < f->n; j++) { const double s = w[f->ix[j]], *v = h->V0 + (size_t)f->ix[j] * (size_t)n; for (int i = 0; i < n; i++) op[i] += v[i] * s; }
-        for (int i = 0; i < n; i++) base[h->ov[i]] = a[i] + b[i];
+        for (int i = 0; i < n; i++) base[h->ov[i]] = a[i] + b[i] + c3[i];
         for (int i = 0; i < n; i++) {
-            y1[i] = a[i]; y2[i] = b[i]; o[i] = op[i]; prev[i] = base[i] + op[i];
+            y1[i] = a[i]; y2[i] = b[i]; o[i] = op[i]; y3[i] = c3[i]; prev[i] = base[i] + op[i];
             without_b[(size_t)t * (size_t)n + (size_t)i] = h->ys[i] + base[i];
             with_b[(size_t)t * (size_t)n + (size_t)i] = h->ys[i] + base[i] + op[i];
         }
     }
-    free(w0);
+    free(w0); free(c3);
     return t;
 }
 
@@ -776,4 +805,34 @@ int pydyn_obc_point(void *l_, const int *jb, const double *q, const double *Qu, 
     for (int j = 0; j < k; j++) for (int i = 0; i < f->n; i++) b[j * f->n + i] = Qu[(size_t)j * (size_t)nr + (size_t)ix[i]];
     apply(l, f, k, b, dx);
     return 1;
+}
+
+/* The shock periods of NewsOBC.simulate and RegimeOBC.simulate (jb): y = P y(-1) + Q u + V0 w with the wedges w that solve the problem at the inputs
+ * q0 + Qx [state; shocks].  B (n x (m + nx): columns st of P, then Q), Qx (nr x (m + nx)), V0 (n x wedges) by columns.  Y (S x n), wedges, active
+ * (S x wedges) are filled from period t0 on; the period before t0 is y0.  Returns the period the iteration leaves open, or S. */
+int pydyn_obc_first_order(lcp_t *l, int n, int m, int nx, const int *st, const double *B, const double *Qx, const double *q0, const double *V0,
+                          const int *jb, int t0, int S, const double *shocks, const double *y0, double *Y, double *wedges, uint8_t *active)
+{
+    const int nr = l->nr, nw = l->ns;
+    double *x = (double *)xmalloc(sizeof(double) * (size_t)(m + nx + nr)), *q = x + m + nx;
+    int t = t0;
+    for (; t < S; t++) {
+        double *y = Y + (size_t)t * (size_t)n, *w = wedges + (size_t)t * (size_t)nw;
+        for (int j = 0; j < m; j++) x[j] = y0[st[j]];
+        for (int j = 0; j < nx; j++) x[m + j] = shocks[(size_t)t * (size_t)nx + (size_t)j];
+        memcpy(q, q0, sizeof(double) * (size_t)nr);
+        addmv(nr, m + nx, Qx, x, q);
+        const fac_t *f;
+        if (!(jb ? regime_solve(l, jb, q, 60, w, &f) : lcp_solve(l, q, 60, w, &f))) break;
+        for (int i = 0; i < n; i++) y[i] = 0.0;
+        addmv(n, m + nx, B, x, y);
+        if (f) for (int j = 0; j < f->n; j++) {
+            const double s = w[f->ix[j]], *v = V0 + (size_t)f->ix[j] * (size_t)n;
+            active[(size_t)t * (size_t)nw + (size_t)f->ix[j]] = 1;
+            for (int i = 0; i < n; i++) y[i] += v[i] * s;
+        }
+        y0 = y;
+    }
+    free(x);
+    return t;
 }

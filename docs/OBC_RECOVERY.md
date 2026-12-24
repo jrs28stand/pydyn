@@ -360,3 +360,14 @@ chain, and checking whether the Julia port's particle filter has the same start 
 
 Timings: most fits ran two at a time on a two-core machine, so seconds per fit and per likelihood may be somewhat higher
 than on an idle core.
+
+**Speed after the study.** The filters were compiled later on 24 December 2026. One fit repeated on the same machine (design high, data set 1)
+gives the same estimates to five digits with the same number of evaluations:
+
+| Method | Before, s per fit | After |
+|---|---|---|
+| b piecewise Kalman filter | 29 | 0.4 |
+| d particle filter, order 2 | 677 (the study's own run) | 114 |
+| e ensemble filter, order 2 | 42 (the study's own run) | 28 |
+
+Everything above this paragraph, timings included, is as measured in the study.
