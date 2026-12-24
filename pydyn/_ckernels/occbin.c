@@ -1744,3 +1744,24 @@ int pydyn_occ_conditions(void *o_, int L, const double *z, int ldz, const int *m
     }
     return o->con[0].rop != 0;
 }
+
+/* HigherOrderRegime._viol_many: P paths of k condition variables (pcv: P x N x k, deviations; ys: k), the guesses Z (P x N x n_c, 0/1; NULL:
+ * the reference regime) -> vb = binds & ~z, vr = relaxes & z.  The conditions are evaluated operation by operation as in Python. */
+void pydyn_occ_violations(occ_t *o, int P, int N, int k, const double *pcv, const double *ys, const int *map, const uint8_t *Z, uint8_t *vb, uint8_t *vr)
+{
+    const int nc = o->k;
+    double *z = (double *)xmalloc(sizeof(double) * (size_t)(N * k));
+    uint8_t *b = (uint8_t *)xmalloc(2 * (size_t)N), *r = b + N;
+    for (int p = 0; p < P; p++) {
+        const size_t at = (size_t)p * (size_t)N;
+        const double *x = pcv + at * (size_t)k;
+        for (int j = 0; j < k; j++) for (int t = 0; t < N; t++) z[j * N + t] = x[t * k + j] + ys[j];
+        pydyn_occ_conditions(o, N, z, N, map, b, r, NULL, NULL);
+        for (int t = 0; t < N; t++) for (int j = 0; j < nc; j++) {
+            const size_t i = (at + (size_t)t) * (size_t)nc + (size_t)j;
+            const uint8_t g = Z ? Z[i] : 0;
+            vb[i] = (uint8_t)((b[t] >> j & 1) & !g); vr[i] = (uint8_t)((r[t] >> j & 1) & g);
+        }
+    }
+    free(z); free(b);
+}

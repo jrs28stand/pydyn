@@ -433,6 +433,11 @@ class HigherOrderRegime(HigherOrderNews):
         """OccBin's test for many paths at once: Z (P, N, n_c) regime guesses, pcv (P, N, k) condition-variable paths -> (bind & ~z, relax & z)."""
         ob, rb = self.ob, self.rb
         P, N = Z.shape[0], self.N
+        from . import occbin_kernel as _okk
+        core = _okk.core(ob)
+        got = core.violations(Z, pcv, rb._cv) if core is not None and P else None
+        if got is not None:                                    # compiled, the same bits
+            return got
         vb = np.empty((P, N, self.n_c), bool)
         vr = np.empty((P, N, self.n_c), bool)
         step = max(1, 200000 // N)

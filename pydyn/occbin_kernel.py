@@ -70,6 +70,8 @@ def _library():
             L.pydyn_occ_uni_fwd.restype = L.pydyn_occ_uni_bwd.restype = None
             L.pydyn_occ_uni_fwd.argtypes = [_i] * 4 + [_vp] * 4 + [_d] + [_vp] * 13
             L.pydyn_occ_uni_bwd.argtypes = [_i] * 4 + [_vp] * 2 + [_d] + [_vp] * 3 + [_i] + [_vp] * 9
+            L.pydyn_occ_violations.restype = None
+            L.pydyn_occ_violations.argtypes = [_vp, _i, _i, _i] + [_vp] * 6
             L.pydyn_occ_linear.restype = None
             L.pydyn_occ_linear.argtypes = [_vp, _i, _vp, _vp, _i, _vp]
         _ready[0] = L or False
@@ -289,6 +291,19 @@ class Core:
             self.need(st)
         return st, fail.value, dict(hist=ints[0].tolist(), rule=ints[1].tolist(), iters=ints[2].tolist(), selected=ints[3].tolist(), periodic=per,
                                     err=err, nviol=nviol, viol=viol, piecewise=z)
+
+    def violations(self, Z, pcv, cv):
+        """``HigherOrderRegime._viol_many`` (the same bits), or None: ``Z`` (P, N, n_c) guesses, ``pcv`` (P, N, k) paths of the variables ``cv``."""
+        at = {int(v): i for i, v in enumerate(cv)}
+        cols = _programs(self.ob.model)[0]
+        if any(int(c) not in at for c in cols):
+            return None
+        P, N, k = pcv.shape
+        m = np.array([at[int(c)] for c in cols], np.int32)
+        pcv, ys, Z = np.ascontiguousarray(pcv, float), np.ascontiguousarray(self.ob.ys[cv], float), np.ascontiguousarray(Z, bool)
+        vb, vr = np.empty(Z.shape, bool), np.empty(Z.shape, bool)
+        self.L.pydyn_occ_violations(self.h, P, N, k, *[x.ctypes.data for x in (pcv, ys, m, Z, vb, vr)])
+        return vb, vr
 
     def linear(self, shocks, init, n_periods):
         shocks, init = np.ascontiguousarray(shocks, float), np.ascontiguousarray(init, float)

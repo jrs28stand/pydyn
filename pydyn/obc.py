@@ -338,10 +338,13 @@ def solve_active_set_batch(M, Q, n_s, tol=1e-8, maxit=60, scale=None, cache=None
         scale = float(np.abs(M).max())
     if cache is None:
         cache = {}
-    if info is None and tol == 1e-8 and maxit == 60 and k:
+    if tol == 1e-8 and maxit == 60 and k:
         from . import obc_kernel as _ok
         kernel = _ok.lcp(M, n_s, scale, cache)
         if kernel is not None:
+            if info is not None:
+                info["calls"] = info.get("calls", 0) + 1
+                info["cols"] = info.get("cols", 0) + k
             return kernel.solve(Q)
     qscale = np.maximum(1.0, np.abs(Q).max(axis=0)) if Q.size else np.ones(k)
     S = Q[:n_s] < -tol
