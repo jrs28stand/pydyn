@@ -132,7 +132,8 @@ class IdentificationMixin:
 
     def _identification_of_draws(self, opts, sample):
         """``identification.run(M_, oo_, options_, bayestopt_, estim_params_, options_ident, pdraws0)``, called by the sensitivity
-        analysis (``identification=1, morris=2``)."""
+        analysis (``identification=1, morris=2``): the minimal system and the spectrum are switched off (options_.opt_gsa)."""
+        opts = dict(opts, no_identification_minimal=1, no_identification_spectrum=1)
         self.st_identification({"statementName": "identification", "options": opts}, sample)
 
     def st_identification(self, st, sample=None):
