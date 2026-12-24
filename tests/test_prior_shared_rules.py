@@ -206,3 +206,23 @@ def test_bounds_follow_the_hyperparameters(est):
         assert [v.tobytes() for v in p.bounds(trunc)] == [v.tobytes() for v in p._bounds(trunc)]
     p.shape = np.full(len(p.shape), 5, int)
     assert [v.tobytes() for v in p.bounds(0.1)] == [v.tobytes() for v in p._bounds(0.1)]
+
+
+@pytest.mark.parametrize("mode", [False, True], ids=["default", "octave"])
+@pytest.mark.parametrize("case", ["prior_t", "prior_t2"])
+def test_compute_moments_varendo_prior(tmp_path, capsys, monkeypatch, case, mode):
+    """The .mod files of tests/test_prior_rf5.py (compute_moments_varendo('prior', ...)), with and without sharing."""
+    if mode and not reflapack.available():
+        pytest.skip("no reference BLAS/LAPACK")
+    text = (REF / "prior" / f"{case}.mod").read_text()
+    out, used = [], []
+    real = results_prior.SharedRules.lookup
+    for share in (True, False):
+        with monkeypatch.context() as mp, replay.using(REF / "prior" / f"replay_{case}.txt"):
+            mp.setattr(results_prior.SharedRules, "lookup", lambda s, est: used.append(real(s, est)) or used[-1])
+            out.append(run(tmp_path / str(share), text, capsys, share, mp, octave_exact=mode))
+    a, b = out
+    assert a[0] == b[0] and a[0]
+    bits(a[1], b[1], "oo_")
+    assert a[2:4] == b[2:4] and a[4] < b[4]
+    assert used and used[0] is not None
