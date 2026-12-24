@@ -32,7 +32,7 @@ from pathlib import Path
 import numpy as np
 
 _DIR = Path(__file__).resolve().parent / "_ckernels"
-_SOURCES = ["kalman.c", "perturbation.c", "analytic_derivation.c", "octave_la.c", "octave_cplx.c", "libm_vec.c", "particle.c"]
+_SOURCES = ["kalman.c", "perturbation.c", "analytic_derivation.c", "octave_la.c", "octave_cplx.c", "libm_vec.c", "particle.c", "regroup.c"]
 _FLAGS = ["-O2", "-ffp-contract=off", "-std=c99", "-shared", "-fPIC"]
 _lib = None
 _tried = False
@@ -204,6 +204,17 @@ def lib():
     f = L.pydyn_kalman_filter
     f.restype = _i
     f.argtypes = [_i, _i, _i, _dp, _dp, _dp, _dp, _dp, _dp, _lp, _vp, _i, _d, _d, _dp, _dp, _lp, _ip, _vp, _i, _i, _dp]
+    f = L.pydyn_rg_kalman_filter
+    f.restype = _i
+    f.argtypes = [_i, _i, _i, _dp, _dp, _dp, _dp, _dp, _dp, _lp, _vp, _i, _d, _d, _dp, _dp, _lp, _ip, _vp, _i]
+    L.pydyn_rg_lyap_backsub.restype = _i
+    L.pydyn_rg_lyap_backsub.argtypes = [_i, _i, _vp, _q, _q, _vp, _q, _q, _vp, _i, _d]
+    L.pydyn_rg_lyapunov.restype = _i
+    L.pydyn_rg_lyapunov.argtypes = [_i, _i, _vp, _vp, _vp, _q, _q, _d, _vp]
+    L.pydyn_rg_level.restype = _i
+    L.pydyn_rg_level.argtypes = [_i]
+    L.pydyn_rg_matmul.restype = None
+    L.pydyn_rg_matmul.argtypes = [_q, _q, _q, _d, _vp, _q, _q, _vp, _q, _vp, _q, _vp, _q, _i]
     L.pydyn_ola_idr.restype = _i
     L.pydyn_ola_idr.argtypes = [_i, _dp, _i, _i, _vp, _vp, _dp]
     f = L.pydyn_smoother_fwd
@@ -272,14 +283,24 @@ def _ptr(x):
     return None if x is None else _p(x, x.dtype)
 
 
+def _regroup():
+    from .reflapack import regroup
+    return regroup()
+
+
+#: state vectors longer than this stay with OpenBLAS's products (regroup.c has no cache blocking)
+REGROUP_MAX = 400
+
+
 def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol, data_index=None, no_more_missing=0, steady_from=0,
-                  octave=False, zorder=False):
+                  octave=False, zorder=False, regroup=False):
     """The recursion of ``kalman.kalman_filter`` (constant QQ, no rescaling). Returns ``(status, det, q,
     k, t_steady, F)``: per period the forecast-error determinant, ``v @ iF @ v`` and the number of observed
     series; status 0 ok, 2 singular until the end of the sample, 3 rerun in Python (``t_steady``: the period; ``F``, the last output,
     its forecast-error variance, None otherwise).  ``octave``: products in the order
     of the reference BLAS (Octave's), as ``reflapack.mtimes``.  ``zorder``: the covariance update sums over the observed states in
-    increasing order (``kalman.kalman_filter``)."""
+    increasing order (``kalman.kalman_filter``).  ``regroup``: the same sums in the faster order of ``_ckernels/regroup.c``
+    (:func:`pydyn.reflapack.regroup`)."""
     pp, smpl = Y.shape
     n = T.shape[0]
     qpath = None
@@ -302,6 +323,12 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol, data_index=None
     det, q, kk = np.empty(smpl), np.empty(smpl), np.empty(smpl, np.int64)        # (the kernel sets them to zero first)
     ts = ctypes.c_int(smpl)
     L = lib()
+    if regroup and not (octave or zorder) and n <= (REGROUP_MAX if L.pydyn_rg_level(-1) else 12):      # level 0: no vector instructions
+        status = L.pydyn_rg_kalman_filter(pp, smpl, n, _addr(Y), _addr(a), _addr(P), _addr(T), _addr(QQ), _addr(H), _addr(z), _ptr(obs),
+                                          int(no_more_missing), float(kalman_tol), float(riccati_tol), _addr(det), _addr(q), _addr(kk),
+                                          _byref(ts), _ptr(qpath), int(steady_from))
+        if status != 3:                         # 3: a forecast-error variance for the code below
+            return status, det, q, kk, ts.value, None
     L.pydyn_set_ref_matmul(1 if octave else 0)
     try:
         status = L.pydyn_kalman_filter(pp, smpl, n, _addr(Y), _addr(a), _addr(P), _addr(T), _addr(QQ), _addr(H), _addr(z), _ptr(obs),
@@ -370,6 +397,8 @@ def lyapunov_np(U, T, k, b, cthr):
             or (s0 | s1) & 7 or s0 <= 0 or s1 <= 0):
         return None
     x = np.empty((n, n))
+    if n <= REGROUP_MAX and _regroup() and not L.pydyn_rg_lyapunov(n, k, _addr(U), _addr(T), _addr(b), s0 >> 3, s1 >> 3, cthr, _addr(x)):
+        return x                               # equal up to rounding (_ckernels/regroup.c)
     return None if L.pydyn_lyapunov_np(n, k, _addr(U), _addr(T), _addr(b), s0 >> 3, s1 >> 3, cthr, _addr(x)) else x
 
 
@@ -805,6 +834,10 @@ def lyap_backsub_np(ST, B, nk, exact_zero, cthr):
     if any(x % sz or x <= 0 for x in ST.strides + B.strides):
         return None
     X = np.zeros((n, n))
+    if n <= REGROUP_MAX and _regroup() and not L.pydyn_rg_lyap_backsub(
+            n, int(nk), ST.ctypes.data, ST.strides[0] // sz, ST.strides[1] // sz, B.ctypes.data, B.strides[0] // sz, B.strides[1] // sz,
+            X.ctypes.data, int(bool(exact_zero)), float(cthr)):
+        return X                               # equal up to rounding (_ckernels/regroup.c)
     st = L.pydyn_lyap_backsub_np(n, int(nk), ST.ctypes.data, ST.strides[0] // sz, ST.strides[1] // sz, B.ctypes.data,
                                  B.strides[0] // sz, B.strides[1] // sz, X.ctypes.data, int(bool(exact_zero)), float(cthr))
     return None if st else X
