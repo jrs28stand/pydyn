@@ -6,7 +6,9 @@ into its other regime: for nkbase and sw that is the bound on the policy rate, f
 state, it is the slack regime).  Sizes: `fixed` (one TRUE standard deviation) and `own` (one ESTIMATED one).
 irf2.py [fits.jsonl]  -> data/irf.csv (one line per fit, state, size, shock, variable)."""
 import csv
+import os
 import sys
+import time
 from fit2 import *
 
 #: shock -> the estimated parameter that is its size
@@ -87,10 +89,18 @@ def peak(x):
 
 
 def main(*paths):
-    paths = paths or (DATA / "fits.jsonl", DATA / "fits_jl.jsonl")
-    fits = [r for p in paths for r in Store(p).rows.values() if "estimate" in r]
-    models, ref, res = {}, {}, []
+    paths = paths or (DATA / "fits.jsonl",)
+    fits = [r for p in paths for r in Store(p).rows.values() if "estimate" in r and "single" not in r["key"]]
+    have = set()                                          # incremental: fits already in data/irf.csv are not redone
+    out = DATA / "irf.csv"
+    if out.exists():
+        with open(out) as f:
+            have = {(x["model"], x["dataset"], x["method"], x["case"], x["variant"]) for x in csv.DictReader(f)}
+    fits = [r for r in fits if (r["model"], str(r["dataset"]), r["method"], r["case"], r["variant"]) not in have]
+    models, ref, res, t0 = {}, {}, [], time.time()
     for r in fits:
+        if time.time() - t0 > float(os.environ.get("IRF_SECONDS", 1e9)):
+            break
         name = r["model"]
         if name not in models:
             models[name] = M = Model(name)
@@ -112,9 +122,10 @@ def main(*paths):
                 nb = float(np.sqrt((b ** 2).sum()))
                 res.append([name, r["dataset"], r["method"], r["case"], r["variant"], *k, var, peak(b), peak(a),
                             float(np.sqrt(((a - b) ** 2).sum()))/ nb if nb > 1e-10 else np.nan])
-    with open(DATA / "irf.csv", "w", newline="") as f:
+    with open(out, "a", newline="") as f:
         w = csv.writer(f, lineterminator="\n")
-        w.writerow("model dataset method case variant state size shock variable peak_true peak_est path_error".split())
+        if f.tell() == 0:
+            w.writerow("model dataset method case variant state size shock variable peak_true peak_est path_error".split())
         w.writerows(res)
     print(len(res), "lines")
 
