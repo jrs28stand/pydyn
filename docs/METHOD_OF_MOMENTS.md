@@ -94,11 +94,12 @@ exceptions, all traced:
 
 | Files | Difference | Cause |
 |---|---|---|
-| `AnScho_GMM_estimParams0-2` | standard errors, 7e-12 relative | analytic derivatives: the same formulas summed in another order |
-| `RBC_MoM_GMM_gradient_optim` | 7e-8 at the end point | the same, through the optimiser's path |
+| `cet_imh`, `cet_tarb` | 1e-12, 3e-15 relative in the kernel densities | FFT |
+| `dennis_1_estim_MoM` | 2e-15 relative in `oo_.var` | `stoch_simul` before the estimation, not the estimation |
+| analytic derivatives at order 3 | rounding | the same formulas summed in another order (at orders 1 and 2 they are Octave's to the last bit) |
 | `rbc_irf_matching` | only without the recording of Octave's unseeded `randg` | the chains start from draws of the beta priors (`docs/REPLAY.md`) |
 
-At order 3 the solution comes from the k-order library, whose last bits differ between builds (`docs/HIGHER_ORDER.md`, "Rounding").
+At order 3 the solution comes from the k-order library, whose last bits differ between builds and, with several threads, between two runs of Dynare itself (`docs/HIGHER_ORDER.md`, "Rounding").
 The 32 runs of `RBC_MoM_optimizer` (eleven optimisers) end at the same bits.
 
 The default mode uses numpy and compiled code. On the same files it ends at the same optimum to about 1e-7, except where the optimiser stops early on a flat

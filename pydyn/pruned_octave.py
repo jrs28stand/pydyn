@@ -13,7 +13,8 @@
 parameter derivatives of the decision rules, :mod:`pydyn.perturbation_params_derivs`) their derivatives.  The values are computed
 statement for statement as in the m-file, in Octave mode with Octave's operators.  The derivatives come from the same statements by
 forward differentiation (every quantity carries its derivatives along: :class:`_D`) instead of Dynare's written-out product rules:
-the same formulas, summed in another order (equal to rounding).
+the same formulas, summed in another order (equal to rounding).  In Octave mode, orders 1 and 2, :func:`_derivatives_octave` follows the
+m-file's product rules instead, for the last bits.
 
 ``pydyn.moments`` has another version of the values (``_pruned_order2``, ``_pruned_order3``) that uses the structure of the system and is
 faster; the default mode takes it when no derivatives are asked for."""

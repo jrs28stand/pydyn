@@ -227,7 +227,9 @@ def get_data_moments(data, obs_var, inv_order_var, moments, full=True):
 
 
 def _pow(x, p):
-    """``x.^p`` of an array with an integer exponent as Octave computes it (std::pow of each element; p = 2 is x*x)."""
+    """``x.^p`` of an array with an integer exponent as Octave computes it (std::pow of each element; 2 and 3 are products)."""
+    if _rl.exact() and p == 3:
+        return x * x * x
     if _rl.exact():
         return np.array([math.pow(float(v), p) if v == v else np.nan for v in x])
     return x ** p

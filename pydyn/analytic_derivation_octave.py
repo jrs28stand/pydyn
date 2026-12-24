@@ -28,7 +28,8 @@ module follows Dynare statement for statement with Octave's operators, so that t
 * the Kalman filter recursions of ``kalman_filter.m``/``computeDLIK.m`` (and ``kalman_filter_ss.m``: Dynare halves the score
   of the time-varying part before adding that of the steady-state part) and of the univariate filters.
 
-Only order 1 with ``analytic_derivation_mode = 0`` is ported; :func:`available` says whether a model qualifies (the caller
+Order 1 with ``analytic_derivation_mode = 0`` or -2, and for method_of_moments the first derivatives at order 2
+(:func:`second_order_derivatives`), are ported; :func:`available` says whether a model qualifies (the caller
 uses the general routines otherwise).
 """
 from __future__ import annotations
