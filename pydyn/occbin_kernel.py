@@ -55,8 +55,9 @@ def _library():
             L.pydyn_occ_put.argtypes = [_vp, _i, _i, _vp, _vp, _vp]
             L.pydyn_occ_need.restype = None
             L.pydyn_occ_need.argtypes = [_vp, _vp]
-            L.pydyn_occ_node.restype = None
-            L.pydyn_occ_node.argtypes = [_vp, _i, _vp]
+            L.pydyn_occ_map.restype = L.pydyn_occ_len.restype = _i
+            L.pydyn_occ_map.argtypes = [_vp, _i, _vp]
+            L.pydyn_occ_len.argtypes = [_vp, _i]
             L.pydyn_occ_get.restype = None
             L.pydyn_occ_get.argtypes = [_vp, _i, _vp, _vp, _vp]
             L.pydyn_occ_find.restype = _i
@@ -231,20 +232,13 @@ class Core:
         """The regime of a node, as ``occbin_filter.as_regime``."""
         got = self._regimes.get(node)
         if got is None:
-            codes, w, v = [], (_i * 3)(), node
-            while v:
-                self.L.pydyn_occ_node(self.h, v, w)
-                codes.append(w[1])
-                v = w[0]
-            out = []
-            for j in range(self.ob.k):
-                reg, start = [], []
-                for t, c in enumerate(codes + [0]):
-                    b = c >> j & 1
-                    if not reg or b != reg[-1]:
-                        reg.append(b)
-                        start.append(t + 1)
-                out.append((tuple(reg), tuple(start)))
+            w = (_i * (self.ob.k * (2 * self.L.pydyn_occ_len(self.h, node) + 3)))()
+            v = w[:self.L.pydyn_occ_map(self.h, node, w)]
+            out, i = [], 0
+            for _ in range(self.ob.k):
+                e = i + 1 + 2 * v[i]
+                out.append((tuple(v[i + 1:e:2]), tuple(v[i + 2:e:2])))
+                i = e
             got = self._regimes[node] = tuple(out)
             self._nodes[got] = node
         return got

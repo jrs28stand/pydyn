@@ -318,8 +318,24 @@ int pydyn_occ_put(occ_t *o, int parent, int code, const double *T, const double 
 void pydyn_occ_need(const occ_t *o, int *out) { out[0] = o->need_node; out[1] = o->need_code; }
 int pydyn_occ_nodes(const occ_t *o) { return o->nn; }
 
-/* parent, code and length of a node */
-void pydyn_occ_node(const occ_t *o, int i, int *out) { out[0] = o->nd[i].parent; out[1] = o->nd[i].code; out[2] = o->nd[i].len; }
+/* the regimes of a node, constraint by constraint (map_regime.m): number of regimes, then pairs (binds, first period); out: k (2 len + 3) ints.
+ * Returns the length of out used */
+int pydyn_occ_map(const occ_t *o, int i, int *out)
+{
+    int n = 0;
+    for (int j = 0; j < o->k; j++) {
+        int at = n++, was = -1, t = 1;
+        for (int v = i; ; v = o->nd[v].parent, t++) {
+            const int b = o->nd[v].parent < 0 ? 0 : o->nd[v].code >> j & 1;
+            if (b != was) { out[n++] = b; out[n++] = t; was = b; }
+            if (o->nd[v].parent < 0) break;
+        }
+        out[at] = (n - at - 1) / 2;
+    }
+    return n;
+}
+
+int pydyn_occ_len(const occ_t *o, int i) { return o->nd[i].len; }
 
 void pydyn_occ_get(const occ_t *o, int i, double *T, double *R, double *c)
 {
