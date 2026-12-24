@@ -1398,6 +1398,40 @@ def refuse_use_parallel(opt, command, error=None):
                     "it to false")
 
 
+#: options_.<structure> of the optimisers and the ``optim`` names of their fields (dynare_minimize_objective.m)
+_OPTIMIZER_STRUCTS = {
+    2: ("saopt", {k: k for k in ("neps", "rt", "MaxIter", "TolFun", "verbosity", "initial_temperature", "ns", "nt", "step_length_c",
+                                 "initial_step_length")}),
+    4: ("csminwel", {"tolerance.f": "TolFun", "maxiter": "MaxIter", "verbosity": "verbosity", "Save_files": "SaveFiles"}),
+    5: ("newrat", {"tolerance.f": "TolFun", "tolerance.gstep": "TolGstep", "tolerance.gstep_rel": "TolGstepRel", "hess": "Hessian",
+                   "maxiter": "MaxIter", "robust": "robust", "verbosity": "verbosity", "Save_files": "SaveFiles"}),
+    6: ("gmhmaxlik", {"iterations": "NumberOfMh", "number": "ncov-mh", "nscale": "nscale-mh", "nclimb": "nclimb-mh",
+                      "target": "AcceptanceRateTarget"}),
+    8: ("simplex", {"tolerance.f": "TolFun", "tolerance.x": "TolX", "maxiter": "MaxIter", "maxfcall": "MaxFunEvals",
+                    "maxfcallfactor": "MaxFunEvalFactor", "delta_factor": "InitialSimplexSize", "verbosity": "verbosity"}),
+    9: ("cmaes", {"TolFun": "TolFun", "TolX": "TolX", "MaxIter": "MaxIter", "MaxFunEvals": "MaxFunEvals"}),
+    10: ("simpsa", {"TOLFUN": "TolFun", "TOLX": "TolX", "TEMP_END": "EndTemperature", "MAX_ITER_TOTAL": "MaxIter",
+                    "MAX_FUN_EVALS": "MaxFunEvals"}),
+    101: ("solveopt", {k: k for k in ("TolX", "TolFun", "MaxIter", "verbosity", "TolXConstraint", "SpaceDilation", "LBGradientStep")}),
+}
+
+
+@functools.lru_cache(maxsize=None)
+def _struct_defaults(name):
+    """``((field, default), ...)`` of ``options_.<name>`` (default_option_values.m); nested fields with a dot."""
+    from .results import default_options
+    out = []
+
+    def walk(o, prefix):
+        for k, v in o.items():
+            if hasattr(v, "items"):
+                walk(v, prefix + k + ".")
+            else:
+                out.append((prefix + k, v))
+    walk(default_options()[name], "")
+    return tuple(out)
+
+
 def _parse_optim(spec) -> dict:
     """The ``optim`` option: Dynare's ``('NAME', VALUE, ...)`` string from the JSON, a dict, or a
     sequence of names and values."""
@@ -3202,6 +3236,41 @@ class Estimation:
         logdet = np.log(np.linalg.det(inv_hessian / np.outer(stdh, stdh))) + 2 * np.sum(np.log(stdh))
         return 0.5 * self.n * np.log(2 * np.pi) + 0.5 * logdet + self.log_posterior(theta)
 
+    #: ``options_`` of a session: what MATLAB lines have set in ``options_.csminwel``, ``options_.solveopt`` ... (:meth:`_struct_options`)
+    optimizer_options = None
+
+    def _struct_options(self, step):
+        """The fields of the optimiser's structure in ``options_`` (``options_.csminwel.maxiter = 50;``) that differ from Dynare's defaults, under
+        the names of the ``optim`` option, which overrides them (dynare_minimize_objective.m)."""
+        try:
+            name, names = _OPTIMIZER_STRUCTS[int(step)]
+        except (KeyError, TypeError, ValueError):
+            return {}
+        given = None if self.optimizer_options is None else self.optimizer_options.get(name)
+        if given is None:
+            return {}
+        out = {}
+        for field, default in _struct_defaults(name):
+            v = given
+            for part in field.split("."):
+                v = v.get(part) if hasattr(v, "get") else None
+            if v is None or isinstance(v, str) and v == default:
+                continue
+            if not isinstance(v, str):
+                try:
+                    v = np.asarray(v, float).ravel()
+                except (TypeError, ValueError):
+                    raise EstimationError(f"options_.{name}.{field} is not a number") from None
+                d = np.asarray([] if default is None else default, float).ravel()
+                if np.array_equal(v, d, equal_nan=True) or not v.size:
+                    continue
+                v = float(v[0]) if v.size == 1 else v
+            if field in names:
+                out[names[field]] = v
+            elif field not in ("silent", "DisplayInterval", "Display", "DISPLAY", "DispFinal", "DispModulo", "f_analytic", "tolerance.f_analytic"):
+                _opt.warn_once(self.model, f"options_.{name}.{field} is not honoured by pydyn (mode_compute={int(step)})")
+        return out
+
     def mode(self, x0=None, method=None, compute_hessian=None, tol=1e-9, maxiter=5000, polish=False,
              mode_compute=None, mode_file=None, optim=None, additional_optimizer_steps=None, rand=None,
              verbose=False, rng=None, hessian0=None):
@@ -3317,7 +3386,9 @@ class Estimation:
         niter = 0
         hh_cur = None if hessian0 is None or not np.size(hessian0) else np.asarray(hessian0, float)   # dynare's ``hh``
         mc6 = None                                                   # (Hessian, Scale) of the last gmhmaxlik step
+        optim_given = opt
         for istep, step in enumerate(steps):
+            opt = {**self._struct_options(step), **optim_given}
             if isinstance(step, (float, np.floating, np.integer)) or (isinstance(step, str) and step.lstrip("-").isdigit()):
                 step = int(step)
             if step is None:
@@ -3580,7 +3651,7 @@ class Estimation:
                 from .solvopt import solvopt as _solvopt, SOLVEOPT_DEFAULTS
                 so_ = dict(SOLVEOPT_DEFAULTS)
                 for k_, v_ in opt.items():
-                    if k_ in ("TolX", "TolFun", "MaxIter", "verbosity", "SpaceDilation", "LBGradientStep"):
+                    if k_ in ("TolX", "TolFun", "MaxIter", "verbosity", "SpaceDilation", "LBGradientStep", "TolXConstraint"):
                         so_[k_] = v_ if isinstance(v_, (int, float)) else float(np.asarray(v_).ravel()[0])
                     else:
                         warnings.warn(f"solveopt: Unknown option ({k_})!")        # Dynare's own warning

@@ -1053,6 +1053,7 @@ class MethodOfMomentsMixin:
         from .estimation import _persistent_state_kept
         o = self.options_
         fun = self._user_minimizer(est, step) if isinstance(step, str) else int(step)
+        est.optimizer_options = o
         est._dynare_start_check = {"x": np.array(x, float), "code": 0}
         est.options["additional_optimizer_steps"], est.options["mode_file"] = (), None
         noisy = est.moment_order > 1 and est.method == "IRF_MATCHING"

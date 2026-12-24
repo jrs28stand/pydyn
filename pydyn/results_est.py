@@ -788,6 +788,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 if smc:
                     # dynare_estimation_1.m: issmc -> options_.mode_compute = 0 (no optimiser), mh_replic = 0, load_mh_file = false
                     mc_ = 0
+                est.optimizer_options = self.options_
                 if isinstance(mc_, str) and not mc_.strip().lstrip("-").isdigit():
                     # mode_compute=<name of a function>: dynare_minimize_objective.m calls feval(name, objective, start_value)
                     mode = est.mode(mode_compute=self._user_minimizer(est, mc_), rng=self.rng)
