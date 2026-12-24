@@ -61,7 +61,7 @@ import warnings
 from dataclasses import dataclass, field
 
 import numpy as np
-from scipy import optimize, sparse
+from scipy import sparse
 from scipy.sparse.linalg import splu
 
 from . import options as _opt

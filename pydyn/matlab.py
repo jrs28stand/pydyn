@@ -78,7 +78,7 @@ import warnings
 from pathlib import Path
 
 import numpy as np
-from scipy import optimize, special
+from scipy import special
 
 __all__ = ["MatlabError", "Unsupported", "Interpreter", "ModSession", "MatlabFunction",
            "SteadyStateFile", "translate_steady_state", "parse", "ISOCTAVE", "TranslationError"]
@@ -9655,6 +9655,7 @@ def _pwd(I, a, nout):
     return os.path.realpath(I.dir)
 
 
+from ._lazy import optimize
 from . import mlchar as _mlchar  # noqa: E402,F401  (char matrices)
 from . import mlgfx as _mlgfx  # noqa: E402,F401  (graphics calls of .mod code: registers its built-ins)
 def _gfx_lazy(name, fallback):

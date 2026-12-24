@@ -19,8 +19,9 @@ import re
 import weakref
 
 import numpy as np
+from ._lazy import optimize
 from .dynare_bugs import dynare_bug
-from scipy import optimize, sparse
+from scipy import sparse
 
 from . import matlab
 from .expr import FAST_ERRORS, FAST_NAMESPACE, NAMESPACE, Translator, safe_name

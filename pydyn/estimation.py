@@ -91,8 +91,9 @@ from operator import is_ as _is
 from pathlib import Path
 
 import numpy as np
-from scipy import linalg, optimize
+from scipy import linalg
 
+from ._lazy import optimize
 from . import kalman
 from . import refblas as _rb
 from . import reflapack as _rl
