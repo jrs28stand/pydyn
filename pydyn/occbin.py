@@ -504,7 +504,11 @@ class Occbin:
         nw = len(h.rb.cols) if hasattr(h, "rb") else h.n_c
         block_con = [jj for jj, _ in h.rb.cols] if hasattr(h, "rb") else list(range(h.n_c))
         history = []
+        some = (r["wedges"] != 0).any(axis=1).tolist()
         for t in range(n_periods):
+            if not some[t]:
+                history.append([([0], [1]) for _ in range(self.k)])
+                continue
             w = r["wedges"][t]
             tol = 1e-9 * max(1.0, float(np.abs(w).max())) if w.any() else 0.0
             flags = np.zeros((self.k, T), np.int64)

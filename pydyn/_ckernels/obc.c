@@ -672,3 +672,84 @@ void pydyn_obc_observe(lcp_t *o, int N, int p, int k, int order, const double *q
     }
     free(s.q);
 }
+
+/* y += A x (A: m x n by columns) */
+CLONES
+static void addmv(int m, int n, const double *A, const double *x, double *restrict y)
+{
+    int j = 0;
+    for (; j + 4 <= n; j += 4) {
+        const double *a = A + (size_t)j * (size_t)m, *b = a + m, *c = b + m, *d = c + m, s = x[j], t = x[j + 1], u = x[j + 2], v = x[j + 3];
+        for (int i = 0; i < m; i++) y[i] += (a[i] * s + b[i] * t) + (c[i] * u + d[i] * v);
+    }
+    for (; j < n; j++) { const double *a = A + (size_t)j * (size_t)m, s = x[j]; for (int i = 0; i < m; i++) y[i] += a[i] * s; }
+}
+
+/* Matrices of HigherOrderNews by columns: ghx (n x ns), ghu (n x nx), quad (n x (ni + nx nx + ns nx): the folded ghxx, ghuu, 2 ghxu), ghs2 (n);
+ * P (n x np: columns pc); G (nr x ng: columns gc of the map of the gaps), q0 (nr); aC (nc x n), aJ (nc x nx) by rows for the gap rows row0;
+ * V0 (n x ns wedges) */
+typedef struct {
+    int n, ns, nx, order, np, ng, nc, ni;
+    const double *ghx, *ghu, *quad, *ghs2, *P, *G, *q0, *aC, *aJ, *V0, *ys;
+    const int *ist, *ov, *pc, *gc, *row0;
+} ho_t;
+
+/* HigherOrderNews.simulate (jb: HigherOrderRegime.simulate; active: S x wedges, 1 in the alternative regime) at orders 1 and 2 without cubature, periods t0 .. S-1 from the state y1, y2 (n, decision-rule order), o, prev
+ * (declaration order), updated in place.  Returns the period whose problem the active-set iteration left open (its state is the one before the
+ * period), or S. */
+int pydyn_obc_simulate(lcp_t *l, const ho_t *h, int t0, int S, const double *shocks, double *y1, double *y2, double *o, double *prev, double *with_b,
+                       double *without_b, double *wedges, const int *jb, uint8_t *active)
+{
+    const int n = h->n, ns = h->ns, nx = h->nx, nr = l->nr, nw = l->ns, nq = h->order == 2 ? h->ni + nx * nx + ns * nx : 0;
+    double *w0 = (double *)xmalloc(sizeof(double) * (size_t)(2 * ns + nq + 4 * n + n + h->ni + h->np + h->ng + nr + n + 8));
+    double *x1 = w0, *x2 = x1 + ns, *z = x2 + ns, *a = z + nq, *b = a + n, *op = b + n, *base = op + n, *full = base + n, *g = full + n + h->ni + n, *q = g + h->ng,
+           *p = q + nr;
+    int t = t0;
+    for (; t < S; t++) {
+        const double *u = shocks + (size_t)t * (size_t)nx;
+        double *w = wedges + (size_t)t * (size_t)nw;
+        for (int i = 0; i < ns; i++) { x1[i] = y1[h->ist[i]]; x2[i] = y2[h->ist[i]]; }
+        for (int i = 0; i < n; i++) { a[i] = 0.0; b[i] = 0.0; op[i] = 0.0; }
+        if (h->order == 2) {
+            int c = 0;
+            for (int i = 0; i < ns; i++) for (int j = i; j < ns; j++) z[c++] = x1[i] * x1[j];
+            for (int i = 0; i < nx; i++) for (int j = 0; j < nx; j++) z[c++] = u[i] * u[j];
+            for (int i = 0; i < ns; i++) for (int j = 0; j < nx; j++) z[c++] = x1[i] * u[j];
+            for (int i = 0; i < n; i++) b[i] = h->ghs2[i];
+            addmv(n, nq, h->quad, z, b);
+            for (int i = 0; i < n; i++) b[i] *= 0.5;
+            addmv(n, ns, h->ghx, x2, b);
+        }
+        addmv(n, ns, h->ghx, x1, a);
+        addmv(n, nx, h->ghu, u, a);
+        for (int i = 0; i < h->np; i++) p[i] = o[h->pc[i]];
+        addmv(n, h->np, h->P, p, op);
+        for (int i = 0; i < n; i++) full[i] = a[i] + b[i];
+        if (h->order == 2) {
+            int c = n;
+            for (int i = 0; i < ns; i++) for (int j = i; j < ns; j++) full[c++] = a[h->ist[i]] * a[h->ist[j]];
+            for (int i = 0; i < n; i++) full[c++] = op[i];
+        } else for (int i = 0; i < n; i++) full[n + i] = op[i];
+        for (int i = 0; i < h->ng; i++) g[i] = full[h->gc[i]];
+        for (int i = 0; i < nr; i++) q[i] = h->q0[i];
+        addmv(nr, h->ng, h->G, g, q);
+        for (int c = 0; c < h->nc; c++) {
+            double s = 0.0, v = 0.0;
+            for (int i = 0; i < n; i++) s += h->aC[c * n + i] * prev[i];
+            for (int i = 0; i < nx; i++) v += h->aJ[c * nx + i] * u[i];
+            q[h->row0[c]] += s + v;
+        }
+        const fac_t *f;
+        if (!(jb ? regime_solve(l, jb, q, 60, w, &f) : lcp_solve(l, q, 60, w, &f))) break;
+        for (int j = 0; f && active && j < f->n; j++) active[(size_t)t * (size_t)nw + (size_t)f->ix[j]] = 1;
+        if (f) for (int j = 0; j < f->n; j++) { const double s = w[f->ix[j]], *v = h->V0 + (size_t)f->ix[j] * (size_t)n; for (int i = 0; i < n; i++) op[i] += v[i] * s; }
+        for (int i = 0; i < n; i++) base[h->ov[i]] = a[i] + b[i];
+        for (int i = 0; i < n; i++) {
+            y1[i] = a[i]; y2[i] = b[i]; o[i] = op[i]; prev[i] = base[i] + op[i];
+            without_b[(size_t)t * (size_t)n + (size_t)i] = h->ys[i] + base[i];
+            with_b[(size_t)t * (size_t)n + (size_t)i] = h->ys[i] + base[i] + op[i];
+        }
+    }
+    free(w0);
+    return t;
+}

@@ -290,7 +290,24 @@ class HigherOrderRegime(HigherOrderNews):
         dropped, relevant = np.zeros(S, int), np.zeros(S, int)
         dcls = {k_: np.zeros(S, int) for k_ in "abc"}
         regimes, used = [], []
+        path, todo = None, 0
+        if selection == "occbin" and self.trace is None and self.order <= 2 and not (self.cubature and self.R.shape[1]):
+            from . import obc_kernel as _ok
+            path = _ok.Path(self)                                  # compiled (default mode); a period it leaves open is done here
+            path = None if path.solver is None else path
+            shocks, y2, active = np.ascontiguousarray(shocks), np.array(y2, float), np.zeros((S, self.nws), np.uint8)
         for t in range(S):
+            if path is not None and t >= todo:
+                first, todo = t, path.run(t, shocks, (y1, y2, o, prev_total), (with_b, without_b, wedges), active)
+                self.stats["regime"] += todo - first
+                got = np.zeros((todo - first, self.T, self.n_c), bool)
+                for b, (j, _) in enumerate(rb.cols):
+                    got[:, :, j] |= active[first:todo, b * self.T:(b + 1) * self.T] != 0
+                regimes += list(got)
+                used += ["guess_verify" if x else "none" for x in got.any(axis=(1, 2))]
+                todo += 1
+            if t < todo - 1:
+                continue
             u = shocks[t]
             x1, x2 = y1[self.ist], y2[self.ist]
             if self.order == 3:

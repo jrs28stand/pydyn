@@ -36,6 +36,8 @@ def library():
             L.pydyn_obc_solve.argtypes = [_vp, _i, _vp, _vp, _vp, _vp]
             L.pydyn_obc_sides.restype = _q
             L.pydyn_obc_sides.argtypes = [_vp] + [_i] * 5 + [_vp] * 10 + [_d] + [_vp] * 3
+            L.pydyn_obc_simulate.restype = _i
+            L.pydyn_obc_simulate.argtypes = [_vp, _vp, _i, _i] + [_vp] * 10
             L.pydyn_obc_observe.restype = None
             L.pydyn_obc_observe.argtypes = [_vp] + [_i] * 4 + [_vp] * 11
             L.pydyn_obc_draw.restype = None
@@ -106,6 +108,19 @@ def regime(rb):
     return rb._ck_solver
 
 
+def _inputs(h):
+    """The solver's inputs as an affine map of z = (y1 + y2, distinct products of the states, past news shocks): (G, constant, rows of the
+    current period, their coefficients on last period's total and on the shocks).  Regime formulation: the residuals of the switched
+    equations over the horizon, block by block, then the condition variables period by period."""
+    if h.news is not None:
+        return h._Gz, h._q0, h._row0, h.aC, h.aJ
+    N, T, nb, kk = h.N, h.T, h.nb, len(h.rb._cv)
+    rows = np.concatenate([b * N + np.arange(T) for b in range(nb)] + [(nb * N + N * np.arange(kk)[None, :] + np.arange(N)[:, None]).ravel()])
+    const = h._c0all[rows].copy()
+    const[:nb * T] += np.repeat(h._a0b, T)
+    return h._Gall[rows], const, np.arange(nb) * T, h._aCb, h._aJb
+
+
 class Search:
     """The inputs of the solver and the observables of ``obc_pf._Local`` as quadratic functions of the standardised shocks z of every
     particle: ``q(z) = qc + QL z + z' H z / 2`` with ``qc`` and ``QL`` affine in the particle's state and ``H`` the same for all."""
@@ -113,23 +128,17 @@ class Search:
     def __init__(self, loc, L):
         h, k = loc.h, loc.k
         self.loc, self.L = loc, L
-        n, ns, G = loc.tr.n, len(h.ist), loc.G
+        n, ns = loc.tr.n, len(h.ist)
         self.two = h.order == 2
         if loc.regime:
             self.solver = regime(h.rb)
             if self.solver is None:
                 raise NotImplementedError
-            N, nb, kk = h.N, h.nb, len(h.rb._cv)
-            rows = np.concatenate([loc.rowsA, (nb * N + N * np.arange(kk)[None, :] + np.arange(N)[:, None]).ravel()])
-            const = h._c0all[rows].copy()
-            const[:nb * h.T] += np.repeat(h._a0b, h.T)
-            row0, aC, aJ = np.arange(nb) * h.T, h._aCb, h._aJb
         else:
             self.solver = lcp(h.news.Mo, h.nws, h.news._mscale, h._fac_cache)
             if self.solver is None:
                 raise NotImplementedError
-            rows, const, row0, aC, aJ = slice(None), h._q0, h._row0, h.aC, h.aJ
-        G = G[rows]
+        G, const, row0, aC, aJ = _inputs(h)
         nr = self.nr = G.shape[0]
         Gv, Gx = G[:, :n], G[:, n:G.shape[1] - n]
         self.used = np.flatnonzero((G != 0).any(axis=0))             # columns that are not exactly zero
@@ -232,3 +241,39 @@ def draw(anc, comp, mean, cov, mix, scale, dof, eta, chi):
     p = [x.ctypes.data for x in a]
     L.pydyn_obc_draw(N, k, *p[:5], float(scale), float(dof), float(cst), p[5], p[6], z.ctypes.data, lp.ctypes.data, lq.ctypes.data)
     return z, lp, lq
+
+
+class _Ho(ctypes.Structure):
+    _fields_ = [(k, _i) for k in ("n", "ns", "nx", "order", "np", "ng", "nc", "ni")] + [
+        (k, _vp) for k in ("ghx", "ghu", "quad", "ghs2", "P", "G", "q0", "aC", "aJ", "V0", "ys", "ist", "ov", "pc", "gc", "row0")]
+
+
+class Path:
+    """The periods of ``HigherOrderNews.simulate`` at orders 1 and 2 without cubature (one simulation)."""
+
+    def __init__(self, h):
+        L = library()
+        self.solver = None if L is None or h.order > 2 or not h.ist.size else regime(h.rb) if h.news is None else \
+            lcp(h.news.Mo, h.nws, h.news._mscale, h._fac_cache)
+        if self.solver is None:
+            return
+        n, ns, nx = h.n, len(h.ist), h.ob.n_exo
+        col = lambda A: np.ascontiguousarray(np.asarray(A, float).T)                    # noqa: E731 - by columns
+        G, q0, row0, aC, aJ = _inputs(h)
+        pc, gc = np.flatnonzero((h.ob.P != 0).any(axis=0)), np.flatnonzero((G != 0).any(axis=0))
+        ni = h._iu.size if h.order == 2 else 0
+        quad = col(np.hstack([h.ghxx_s, h.ghuu, 2 * h.ghxu])) if h.order == 2 else np.zeros((1, 1))
+        dbl = [col(h.ghx), col(h.ghu), quad, np.ascontiguousarray(h.ghs2 if h.order == 2 else np.zeros(n), float), col(h.ob.P[:, pc]), col(G[:, gc]),
+               np.ascontiguousarray(q0, float), np.ascontiguousarray(aC, float), np.ascontiguousarray(aJ, float),
+               col((h.rb if h.news is None else h.news)._V0),
+               np.ascontiguousarray(h.ob.ys, float)]
+        ints = [np.ascontiguousarray(x, np.int32) for x in (h.ist, h.ov, pc, gc, row0)]
+        self.keep = dbl, ints
+        self.c = _Ho(n, ns, nx, h.order, pc.size, gc.size, len(row0), ni, *[x.ctypes.data for x in dbl + ints])
+
+    def run(self, t, shocks, state, out, active=None):
+        """Periods from ``t`` on; ``state`` (y1, y2, o, total) and ``out`` (with, without the bound, wedges) are written in place.  The period
+        that the active-set iteration leaves open, or the number of periods."""
+        return self.solver.L.pydyn_obc_simulate(self.solver.h, ctypes.byref(self.c), t, len(shocks), shocks.ctypes.data,
+                                                *[x.ctypes.data for x in (*state, *out)], None if self.solver.jb is None else self.solver.jb.ctypes.data,
+                                                None if active is None else active.ctypes.data)
