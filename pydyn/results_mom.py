@@ -660,6 +660,7 @@ class MethodOfMomentsMixin:
             est.options["mode_compute"] = 0 if mc0 else 5
             est.x0, hessian0 = est.load_mode(mode_file, partial=not mc0)
         est.original_prior = est.prior
+        self._write_prior_definition(est)                                    # set_prior.m
         penalised = False
         if method != "IRF_MATCHING":
             if bayesian:
@@ -775,7 +776,7 @@ class MethodOfMomentsMixin:
             self.set_options("mh_replic", _F(0.0))
         if bayesian or _true(mm.get("penalized_estimator")):
             with self._mom_oo():
-                self._set_prior(est)
+                self._set_prior(est, definition=False)
         self._mom_set_parameters(est, est.x0)
         slice_prior = False
         if mcmc:
@@ -855,7 +856,7 @@ class MethodOfMomentsMixin:
             if self.fig_on():
                 self._mom_graph_irfs(est, last)
         self._mom_comparison(est, last, method)
-        self._mom_save_results()
+        self._mom_save_results(est)
         log(f"\n==== Method of Moments Estimation ({method}) Completed ====\n\n")
         self._mom_est = est
 
@@ -876,6 +877,7 @@ class MethodOfMomentsMixin:
             if _empty(self.options_["mh_jscale"]):
                 self.set_options("mh_jscale", _F(2.38 / math.sqrt(est.n)))
             est.options["mh_jscale"] = float(self.options_["mh_jscale"])
+            self._mom_current_options(est, kv)
             return False
         start_at_mode = float(kv.get("slice_initialize_with_mode", farr(ps["slice"]["slice_initialize_with_mode"]).ravel()[0]))
         rotated = float(kv.get("rotated", farr(ps["slice"]["rotated"]).ravel()[0]))
@@ -895,7 +897,31 @@ class MethodOfMomentsMixin:
             raise R.ResultsError(_E + text, matlab_message=text)
         if use_cov and not rotated:
             self._mom_stop("Using the slice sampler with the 'use_mh_covariance_matrix' option requires also setting the 'rotated' option!")
+        self._mom_current_options(est, kv)
         return not start_at_mode
+
+    _BARS = {"random_walk_metropolis_hastings": ("rwmh", 50, 20, "RWMH", "RW Metropolis-Hastings"),
+             "tailored_random_block_metropolis_hastings": ("tarb", 50, 20, "TaRB-MH", "TaRB Metropolis-Hastings"),
+             "independent_metropolis_hastings": ("imh", 50, 10, "IMH", "Ind. Metropolis-Hastings"), "slice": ("slice", 1, 1, "SLICE", "SLICE")}
+
+    def _mom_current_options(self, est, kv):
+        """``options_mom_.posterior_sampler_options.current_options`` (check_posterior_sampler_options.m, first call)."""
+        R = _R()
+        ps = self.options_["posterior_sampler_options"]
+        method = str(ps["posterior_sampling_method"])
+        name, a, b, t1, t2 = self._BARS[method]
+        cur = Struct(posterior_sampling_method=method, bounds=Struct(lb=R.col(est.lb), ub=R.col(est.ub)), parallel_bar_refresh_rate=_F(float(a)),
+                     serial_bar_refresh_rate=_F(float(b)), parallel_bar_title=t1, serial_bar_title=t2)
+        cur.update(ps[name])
+        for k, v in kv.items():
+            if k != "scale_file":
+                cur["optim_opt" if k == "optim" else k] = v if isinstance(v, str) else R.mat(v) if np.ndim(v) else _F(float(v))
+        if method == "slice":
+            cur["W1"] = R.col(float(cur["initial_step_size"]) * (est.ub - est.lb))
+        cur["invhess"] = R.empty()
+        self.set_options("posterior_sampler_options.current_options", cur)
+        if "use_mh_covariance_matrix" in kv:
+            self.set_options("use_mh_covariance_matrix", _F(float(kv["use_mh_covariance_matrix"])))
 
     def _mom_steady(self, est):
         """``check_steady_state_changes_parameters``: ``oo_.steady_state`` at the initial parameters."""
@@ -1161,6 +1187,9 @@ class MethodOfMomentsMixin:
                 mc = self._run_chains(est, None if slice_prior else mode)
             except (ValueError, NotImplementedError) as exc:
                 raise EstimationError(str(exc)) from None
+        if mc.proposal_chol is not None and np.size(mc.proposal_chol):          # vv, whose Cholesky factor the sampler uses
+            d = np.asarray(mc.proposal_chol, float)
+            self.set_options("posterior_sampler_options.current_options.invhess", R.mat(d.T @ d))
         if final_mode:
             # compute_mh_covariance_matrix.m, fill_mh_mode.m
             with self._mom_oo():
@@ -1311,16 +1340,23 @@ class MethodOfMomentsMixin:
         if f is not None:
             f.close()
 
-    def _mom_save_results(self):
+    def _mom_save_results(self, est):
         """``save([M_.dname '/method_of_moments/' M_.fname '_mom_results.mat'], 'oo_', 'options_mom_', 'M_', 'estim_params_', 'bayestopt_')``."""
         omitted, data = [], {}
         for name, v in (("oo_", self.oo_), ("options_mom_", self.options_), ("M_", self.M_)):
             d = self._mat_host_struct(name, v, omitted)
             if d is not None:
                 data[name] = d
+        from .mh_files import _estim_params_struct
+        data["estim_params_"] = _estim_params_struct(self)
+        js = est.jscale()[0] if self._mom_uses_scale(est) else est.jscale_individual
+        data["bayestopt_"] = {**self._bayestopt_dict(est), "jscale": np.asarray(js, float).reshape(-1, 1)}
         if omitted:
             data["pydyn_omitted"] = np.array(omitted, dtype=object).reshape(-1, 1)
         self._mom_write_mat(f"{self.name}_mom_results.mat", data)
+
+    def _mom_uses_scale(self, est):
+        return bool(est.prior.is_bayesian and (float(self.options_.get("mh_replic", 0.0)) > 0 or _true(self.options_.get("load_mh_file"))))
 
 
 class _ModelView:

@@ -1654,7 +1654,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self.fig_priors(est)
         return est
 
-    def _set_prior(self, est):
+    def _set_prior(self, est, definition=True):
         from .smoother import prior_mode
         R = _R()
         p = est.prior
@@ -1669,7 +1669,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         h["second"] = R.col(p.p7)
         s["hyperparameters"] = h
         self.set_oo("prior", s)
-        self._write_prior_definition(est)
+        if definition:                                # set_prior.m
+            self._write_prior_definition(est)
 
     def _add_oo(self, path, tree):
         """``oo_.<path>.<field> = ...`` for every field of ``tree``: Dynare assigns them one by one, so fields that an earlier

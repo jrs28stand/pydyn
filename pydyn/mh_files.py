@@ -699,6 +699,9 @@ def _load_session(sess, store, est, mode, seed, kw, replic, nblck, MAX_nruns, me
         ac, fe = _write_one_chain(store, npar, j + 1, segs, d[j], dp[j], a[j], nv[j], mc.rng_snapshots[j],
                                   None if old is None else old[j + 1])
         _record_chain_end(record, j, d[j][-1], dp[j][-1], ac, fe, replic, mc.final_states[j])
+    if mc.proposal_chol is not None and np.size(mc.proposal_chol):
+        # posterior_sampler_core.m: record.ProposalCovariance = d, the proposal of this session (use_mh_covariance_matrix changes it)
+        record["ProposalCovariance"], record["ProposalScaleVec"] = np.asarray(mc.proposal_chol, float), _col(mc.jscale_vector)
     _finish(store, record)
     return mc
 
