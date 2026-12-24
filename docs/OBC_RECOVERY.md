@@ -249,7 +249,21 @@ and f, datasets 1 to 5 of both designs (mean binding 6% and 31%). Bias (its Mont
 
 ### A short Bayesian run
 
-(pending)
+Metropolis-Hastings with method d's likelihood on one data set (high design, dataset 1): flat prior on the four parameters
+within the optimiser's limits, 300 particles with a new seed at every proposal (so the chain targets the exact posterior),
+proposal from the maximum likelihood fit's covariance, 4,000 draws of which the first 500 are dropped (`mcmc.py`,
+`mcmc_summary.py`). Acceptance 26.5%, about 2.8 s per draw.
+
+| | Truth | Maximum likelihood | Posterior mean (sd) | 95% interval | Effective draws |
+|---|---|---|---|---|---|
+| phipi | 2.009 | 1.975 | 1.971 (0.078) | 1.813 to 2.131 | 240 |
+| rhos | 0.8275 | 0.8223 | 0.8228 (0.0099) | 0.803 to 0.841 | 180 |
+| sigs | 0.00906 | 0.00878 | 0.00875 (0.00070) | 0.0075 to 0.0103 | 250 |
+| sigi | 0.00234 | 0.00249 | 0.00252 (0.00019) | 0.0022 to 0.0029 | 280 |
+
+All four intervals contain the truth and the posterior means are close to the maximum likelihood estimates. The posterior standard
+deviations (3.9%, 1.2%, 7.7% and 8.2% of the truth) match the maximum likelihood standard errors (4.2%, 1.2%, 8.3% and 7.7%). The chain is
+short: 180 to 280 effective draws give a rough mean and sd, not precise tails. One data set cannot test coverage.
 
 ### What this means for users
 
@@ -337,4 +351,10 @@ the drivers (not tracked); `report.py` writes `study1.csv`, `study1_cells.csv` a
 
 ## State / next step
 
-(pending)
+Finished (24 December 2026). All runs of both studies and the bf question are done; `queue.sh` has nothing left.
+
+Not done, if the work is taken further: a model with more second-order curvature, the parameters left out here, a longer
+chain, and checking whether the Julia port's particle filter has the same start problem.
+
+Timings: most fits ran two at a time on a two-core machine, so seconds per fit and per likelihood may be somewhat higher
+than on an idle core.
