@@ -1286,6 +1286,13 @@ Other Dynare behaviour that pydyn reproduces on purpose, without a switch (so wi
 `pydyn/posterior_moments.py`). One more: the pruned theoretical moments of `stoch_simul` assign into `oo_.gamma_y` cell by cell
 (`disp_th_moments_pruned_state_space.m`), so cells a previous `stoch_simul` left beyond the ones they set survive (`pydyn/results_oo.py`).
 
+### Two traps pydyn copies, with a warning
+
+* `extended_path(order>0, lmmcp)` ignores `lmmcp`: the stochastic extended path reads `options_.ep.solve_algo` only. To impose the `mcp` conditions write
+  `options_.ep.solve_algo = 10;` before the command (`lmmcp` alone works at order 0).
+* `occbin.irf` returns nothing unless `'pos'` is among `options_.occbin.irf.shocksigns`: `irf.m` tests for `'pos'` before it stores any response. For negative shocks
+  write `options_.occbin.irf.shocksigns = {'pos','neg'};` and use the fields that end in `_neg`.
+
 ## Dynare's shipped examples
 
 `tests/test_examples.py` loads Dynare 7.2's example `.mod` files unedited and compares with Dynare's
