@@ -378,11 +378,36 @@ class PriorMixin:
         n = len(m.orig_endo_names)
         nsim = int(float(self.opt("prior_mc", 20000)))
         out = {}
+        irfs = one_irf = None
+        solved = 0                          # the draws 0 .. solved-1 have had their responses computed while their moments were
+        if want_irfs:
+            nirf = int(float(self.opt("irf", 40)))
+            refused = len(m.orig_endo_names) != m.n_endo and \
+                getattr(m, "_replicate_dynare_bugs", False)
+            if not refused:
+                shocks = self.opt("irf_shocks")
+                if shocks:
+                    sel = sorted({m._ix[x] for x in (shocks if isinstance(shocks, list) else [shocks])})
+                else:
+                    sel = list(range(m.n_exo))
+                relative = self.opt_flag("relative_irf")
+                irfs = {m.exo_names[i]: np.full((n, nirf, nsim), np.nan) for i in sel}
+                tiny = float(self.opt("add_tiny_number_to_cholesky", 1e-14))
+
+                def one_irf(it, sol, cal):
+                    cs = get_lower_cholesky_covariance(cal["Sigma_e"], tiny)
+                    for i in sel:
+                        if cs[i, i] > 5e-7:
+                            y = sol.irf(cs[:, i], nirf).T[:n, :]
+                            if relative:
+                                y = 100.0 * y / cs[i, i]
+                            irfs[m.exo_names[i]][:, :, it] = y
         if want_moments:
             from .posterior_moments import prior_moments_distribution
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                pm = prior_moments_distribution(est, params=params, var_list=list(m.orig_endo_names)) if len(params) else None
+                pm = prior_moments_distribution(est, params=params, var_list=list(m.orig_endo_names), each=one_irf) if len(params) else None
+            solved = len(params) if one_irf is not None else 0
             F = np.full((n, nsim), np.nan)
             S = np.full((n, n, nsim), np.nan)
             if pm is not None:
@@ -398,31 +423,16 @@ class PriorMixin:
         if want_irfs and not want_moments and getattr(m, "_replicate_dynare_bugs", False):
             self.set_options("noprint", np.bool_(True))
         if want_irfs:
-            nirf = int(float(self.opt("irf", 40)))
             if len(m.orig_endo_names) != m.n_endo and dynare_bug("prior-irfs-auxiliary-variables", getattr(m, "_replicate_dynare_bugs", False), m):
                 raise R.ResultsError(f"prior: =: nonconformant arguments (op1 is {n}x{nirf}, op2 is {m.n_endo}x{nirf}) "
                                      "(Dynare 7.2's irfs(distribution) stores the responses of all the endogenous variables, "
                                      "auxiliary ones included, in arrays of the original ones)", "=: nonconformant arguments")
-            shocks = self.opt("irf_shocks")
-            if shocks:
-                sel = sorted({m._ix[x] for x in (shocks if isinstance(shocks, list) else [shocks])})
-            else:
-                sel = list(range(m.n_exo))
-            relative = self.opt_flag("relative_irf")
-            irfs = {m.exo_names[i]: np.full((n, nirf, nsim), np.nan) for i in sel}
-            tiny = float(self.opt("add_tiny_number_to_cholesky", 1e-14))
-            for it, th in enumerate(params):
+            for it, th in enumerate(params[solved:], solved):
                 try:
                     sol, cal = _solve_at(est, th)
                 except (SteadyStateError, BlanchardKahnError, ArithmeticError, ValueError, np.linalg.LinAlgError):
                     continue
-                cs = get_lower_cholesky_covariance(cal["Sigma_e"], tiny)
-                for i in sel:
-                    if cs[i, i] > 5e-7:
-                        y = sol.irf(cs[:, i], nirf).T[:n, :]
-                        if relative:
-                            y = 100.0 * y / cs[i, i]
-                        irfs[m.exo_names[i]][:, :, it] = y
+                one_irf(it, sol, cal)
             out["ImpulseResponseFunctions"] = irfs
         if out:
             store.save(d / f"{self.name}_endogenous_variables_prior_draws.mat", out)
