@@ -104,7 +104,7 @@ function injected(name)
 end
 
 function run(mode, name, method, n)
-    out = Dict{String,Any}("port" => "jdyn", "model" => name, "method" => method, "using_s" => T_USING)
+    out = Dict{String,Any}("commit" => readchomp(`git -C $(pkgdir(JDyn)) rev-parse --short HEAD`), "port" => "jdyn", "model" => name, "method" => method, "using_s" => T_USING)
     t = time(); e, th = problem(name, method); out["setup_s"] = time() - t
     t = time(); ll = quiet(() -> JDyn.log_likelihood(e, th)); out["first"] = time() - t
     out["ll"] = ll
@@ -117,7 +117,12 @@ function run(mode, name, method, n)
     elseif mode == "seeds"
         out["seeds"] = map(0:n-1) do s
             e, th = problem(name, method; seed=1000 + s)
-            quiet(() -> JDyn.log_likelihood(e, th))
+            try
+                quiet(() -> JDyn.log_likelihood(e, th))
+            catch err
+                println(stderr, "seed ", 1000 + s, ": ", first(sprint(showerror, err), 200))
+                NaN
+            end
         end
     else
         mem = Float64[]
@@ -127,7 +132,7 @@ function run(mode, name, method, n)
         end
         out["rss_mb"], out["peak_mb"] = mem, Sys.maxrss() / 2^20
     end
-    println(JSON.json(out))
+    println(JSON.json(out; allownan=true))
 end
 
 ARGS[1] == "injected" ? foreach(injected, length(ARGS) > 1 ? ARGS[2:end] : ["borrow", "nkbase", "sw"]) :

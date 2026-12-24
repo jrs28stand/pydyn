@@ -1,0 +1,14 @@
+# pydyn b0d228b against JDyn afd3bcf, truth, dataset 1, ME 1%, pydyn's draws injected (port.jl injected), 1,000 particles / 400 members
+model  method  JDyn            pydyn           difference  largest_per_period
+borrow b       -975.52379969   -975.52379969   -4.6e-13    1.3e-13
+borrow e       -998.45868551   -998.45868551   -3.4e-13    7.8e-14
+borrow c       -972.01967023   -972.04633772    2.7e-02    3.0e-02
+borrow d       -954.25060210   -954.25060210   -1.1e-13    9.2e-14
+nkbase b       -548.73855458   -548.73855458   -2.7e-09    2.4e-09
+nkbase e       -488.92847809   -488.92847809   -1.2e-09    4.4e-10
+nkbase c       -548.83388855   -549.11251781    2.8e-01    4.5e-01
+nkbase d       -493.95219036   -493.95219032   -4.4e-08    6.2e-09
+sw b           -991.68159807   -991.68159807    4.5e-13    3.1e-13
+sw e           -995.36678744   -995.36678744    7.5e-12    1.3e-11
+sw c           -992.77012363   -992.77012364    1.6e-08    8.4e-09
+sw d           -993.31664709   -993.31664709    4.8e-11    3.1e-11

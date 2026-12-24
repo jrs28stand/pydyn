@@ -123,7 +123,7 @@ def fit(store, name, k, method, case, variant="base"):
     ev = Cache(P, CACHE / (key.replace("|", "_") + ".jsonl"))
     n = len(P.names)
     log = lambda s: print(key, s, flush=True)
-    B0, h = None, np.full(n, 1e-4)
+    B0, h = None, np.full(n, 1e-5)
     if variant == "from-e":
         src = store.rows[f"{name}|{k}|e|{case if not case.endswith('-0') else case[:-1] + 'tiny'}|base"]
         x0, B0 = np.array(src["x"]), np.array(src["opg_x"])
@@ -139,7 +139,7 @@ def fit(store, name, k, method, case, variant="base"):
             h = np.full(n, 0.02)
     wall = time.time()
     r = maximise(ev, x0, h=h, B0=B0, tol=0.01 if method in "abe" else 0.2, log=log)
-    rec = dict(model=name, dataset=k, method=method, case=case, variant=variant, names=P.names, truth=P.truth.tolist(),
+    rec = dict(pydyn="b0d228b", model=name, dataset=k, method=method, case=case, variant=variant, names=P.names, truth=P.truth.tolist(),
                binding=float(dataset(name, k)[1].mean()), status=r["status"])
     lt = ev(to_x(P.names, P.truth))
     rec["ll_truth"] = None if lt is None else float(lt.sum())

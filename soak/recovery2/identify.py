@@ -52,14 +52,14 @@ def linear(name, share, nfreq=1000, step=1e-5):
     return I + T * M @ np.linalg.solve(f0[0].real, M.T)
 
 
-def enkf(name, K, step=1e-3):
+def enkf(name, K, step=1e-5, only=None):
     store = Store(DATA / "scores.jsonl")
     e = enkf_est(name, 2)
     d = design(name)
     th = np.array(d["truth"])
     s = en.settings(dict(members=400), "")
     for share in SHARES:
-        for k in range(1, K + 1):
+        for k in ([only] if only else range(1, K + 1)):
             key = f"{name}|{share}|{k}|{step:g}"
             if store.done(key):
                 continue
@@ -82,11 +82,11 @@ def enkf(name, K, step=1e-3):
                         vl[i - len(th)] *= (1 - step) ** 2
                     S.append((per(hi, vh) - per(lo, vl)) / (2 * step))
                 S = np.array(S)
-                store.add(key, ll=float(per(th, var).sum()), info=(S @ S.T).tolist(), score=S.sum(axis=1).tolist(),
+                store.add(key, pydyn="b0d228b", ll=float(per(th, var).sum()), info=(S @ S.T).tolist(), score=S.sum(axis=1).tolist(),
                           seconds=time.time() - t)
                 print(key, "%.0f s" % (time.time() - t), flush=True)
             except Exception as x:
-                store.add(key, failed=f"{type(x).__name__}: {x}"[:200])
+                store.add(key, pydyn="b0d228b", failed=f"{type(x).__name__}: {x}"[:200])
                 print(key, "failed", str(x)[:150], flush=True)
 
 
@@ -105,7 +105,7 @@ def report():
         n, p = len(d["truth"]), len(d["obs"])
         print(f"\n######## {name}: binding {d['binding']:.3f}, draws without a solution {d['redrawn']}/{d['draws']}")
         for share in SHARES:
-            rows = [r for k, r in store.rows.items() if k.startswith(f"{name}|{share}|") and k.endswith("|0.001")]
+            rows = [r for k, r in store.rows.items() if k.startswith(f"{name}|{share}|") and k.endswith(f"|{0.001 if name == 'borrow' else 1e-5:g}")]
             good = [r for r in rows if "info" in r]
             L = linear(name, share)
             E = sum(np.array(r["info"]) for r in good) / len(good)

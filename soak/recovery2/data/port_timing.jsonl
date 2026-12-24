@@ -1,0 +1,24 @@
+{"port": "pydyn", "model": "borrow", "method": "b", "first": 0.32138609886169434, "warm": 0.22878686587015787, "n": 30, "ll": -975.5237996888109, "commit": "b0d228b"}
+{"first": 10.481473922729492, "ll": -975.5237996888113, "method": "b", "model": "borrow", "n": 30, "port": "jdyn", "setup_s": 11.747822999954224, "using_s": 4.613559007644653, "warm": 0.05521176656087239, "commit": "afd3bcf"}
+{"port": "pydyn", "model": "borrow", "method": "e", "first": 0.5557410717010498, "warm": 0.48604254722595214, "n": 10, "ll": -998.4586855069495, "commit": "b0d228b"}
+{"first": 19.917782068252563, "ll": -998.5522605361826, "method": "e", "model": "borrow", "n": 10, "port": "jdyn", "setup_s": 13.550586938858032, "using_s": 4.0688769817352295, "warm": 0.18136451244354249, "commit": "afd3bcf"}
+{"port": "pydyn", "model": "borrow", "method": "c", "first": 5.436558485031128, "warm": 6.0624409198760985, "n": 5, "ll": -972.0463377174947, "commit": "b0d228b"}
+{"first": 17.38665509223938, "ll": -971.6068886200923, "method": "c", "model": "borrow", "n": 5, "port": "jdyn", "setup_s": 12.751245975494385, "using_s": 7.3603010177612305, "warm": 1.3104506015777588, "commit": "afd3bcf"}
+{"port": "pydyn", "model": "borrow", "method": "d", "first": 5.548580646514893, "warm": 5.969394063949585, "n": 5, "ll": -954.2506020975452, "commit": "b0d228b"}
+{"first": 15.514827013015747, "ll": -954.4555632763883, "method": "d", "model": "borrow", "n": 5, "port": "jdyn", "setup_s": 11.878281831741333, "using_s": 4.381382942199707, "warm": 1.6188542366027832, "commit": "afd3bcf"}
+{"port": "pydyn", "model": "nkbase", "method": "b", "first": 0.320446252822876, "warm": 0.2586495558420817, "n": 30, "ll": -548.7385545799116, "commit": "b0d228b"}
+{"first": 9.771482944488525, "ll": -548.7385545825714, "method": "b", "model": "nkbase", "n": 30, "port": "jdyn", "setup_s": 15.38792610168457, "using_s": 4.364711046218872, "warm": 0.12668203512827556, "commit": "afd3bcf"}
+{"port": "pydyn", "model": "nkbase", "method": "e", "first": 1.541548252105713, "warm": 1.1374560356140138, "n": 10, "ll": -488.92847809143683, "commit": "b0d228b"}
+{"first": 25.14339590072632, "ll": -488.7015893085195, "method": "e", "model": "nkbase", "n": 10, "port": "jdyn", "setup_s": 16.443832874298096, "using_s": 4.756789922714233, "warm": 0.5104043006896972, "commit": "afd3bcf"}
+{"port": "pydyn", "model": "nkbase", "method": "c", "first": 13.080066204071045, "warm": 14.980221223831176, "n": 5, "ll": -549.112517812052, "commit": "b0d228b"}
+{"first": 26.464364051818848, "ll": -550.0756297735694, "method": "c", "model": "nkbase", "n": 5, "port": "jdyn", "setup_s": 18.83746314048767, "using_s": 5.337173938751221, "warm": 3.2559360027313233, "commit": "afd3bcf"}
+{"port": "pydyn", "model": "nkbase", "method": "d", "first": 18.417672395706177, "warm": 18.005956172943115, "n": 5, "ll": -493.9521903168784, "commit": "b0d228b"}
+{"first": 30.335973978042603, "ll": -484.7558851523547, "method": "d", "model": "nkbase", "n": 5, "port": "jdyn", "setup_s": 17.909240007400513, "using_s": 5.111621141433716, "warm": 4.284585189819336, "commit": "afd3bcf"}
+{"port": "pydyn", "model": "sw", "method": "b", "first": 0.24259543418884277, "warm": 0.21184263229370118, "n": 30, "ll": -991.6815980730037, "commit": "b0d228b"}
+{"first": 12.413115978240967, "ll": -991.6815980730032, "method": "b", "model": "sw", "n": 30, "port": "jdyn", "setup_s": 14.20304799079895, "using_s": 5.001987934112549, "warm": 0.06576426823933919, "commit": "afd3bcf"}
+{"port": "pydyn", "model": "sw", "method": "e", "first": 10.534818887710571, "warm": 10.221470880508424, "n": 5, "ll": -995.3667874376783, "commit": "b0d228b"}
+{"first": 25.300933122634888, "ll": -994.5016718225526, "method": "e", "model": "sw", "n": 5, "port": "jdyn", "setup_s": 13.546804904937744, "using_s": 4.507649183273315, "warm": 0.7793401718139649, "commit": "afd3bcf"}
+{"port": "pydyn", "model": "sw", "method": "c", "first": 19.87506365776062, "warm": 20.26850324869156, "n": 4, "ll": -992.7701236406065, "commit": "b0d228b"}
+{"first": 26.02101993560791, "ll": -993.8241330616406, "method": "c", "model": "sw", "n": 4, "port": "jdyn", "setup_s": 14.442551136016846, "using_s": 5.217153072357178, "warm": 2.661029279232025, "commit": "afd3bcf"}
+{"port": "pydyn", "model": "sw", "method": "d", "first": 25.671051263809204, "warm": 25.70605570077896, "n": 4, "ll": -993.3166470891688, "commit": "b0d228b"}
+{"first": 25.058250904083252, "ll": -992.2211827734308, "method": "d", "model": "sw", "n": 4, "port": "jdyn", "setup_s": 13.869724035263062, "using_s": 4.7405359745025635, "warm": 6.141141772270203, "commit": "afd3bcf"}

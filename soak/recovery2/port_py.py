@@ -62,7 +62,7 @@ def run(mode, name, m, n):
         t = time.time()
         for i in range(n):
             P(x + 1e-6 * (i + 1))
-        print(json.dumps(dict(port="pydyn", model=name, method=m, first=first, warm=(time.time() - t) / n, n=n,
+        print(json.dumps(dict(commit="b0d228b", port="pydyn", model=name, method=m, first=first, warm=(time.time() - t) / n, n=n,
                               ll=float(l.sum()))), flush=True)
     elif mode == "seeds":
         v = []
@@ -70,14 +70,14 @@ def run(mode, name, m, n):
             P.seed = 1000 + s
             r = P(x)
             v.append(np.nan if r is None else float(r.sum()))
-        print(json.dumps(dict(port="pydyn", model=name, method=m, seeds=v)), flush=True)
+        print(json.dumps(dict(commit="b0d228b", port="pydyn", model=name, method=m, seeds=v)), flush=True)
     else:
         mem = []
         for i in range(n):
             P(x + 1e-6 * (i + 1))
             if (i + 1) % 20 == 0:
                 mem.append(rss())
-        print(json.dumps(dict(port="pydyn", model=name, method=m, rss_mb=mem,
+        print(json.dumps(dict(commit="b0d228b", port="pydyn", model=name, method=m, rss_mb=mem,
                               peak_mb=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024)), flush=True)
 
 
