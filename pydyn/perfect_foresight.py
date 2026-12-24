@@ -2152,7 +2152,7 @@ class _Sim:
         y, ok, err, status = _bd.solve_block_decomposed_problem(
             bm, np.ascontiguousarray(np.asarray(endo, float).T), np.asarray(exo, float), self.params, ss, oo, periods,
             int(info["maximum_lag"]), int(info["maximum_lead"]), model=m, bytecode=bytecode, log=self.log)
-        self.block_status = status
+        self.block_status = status + [None] * (len(bm.blocks) - len(status))     # None: not reached
         return np.ascontiguousarray(y.T), bool(ok), err, None, exo
 
     def _lbj(self, problem, endo, exo, ss, periods, cp, bytecode=False):
@@ -2304,6 +2304,7 @@ class _Sim:
             ok, endo, exo, ss, xss, cp = self.scenario(new_share, shareorig, endoorig, exoorig, endobase, exobase,
                                                        recompute, endo, ss, xss, periods, exo)
             success = False
+            self.block_status = None          # solve_block_decomposed_problem.m's per_block_status: that of the last iteration
             if ok:
                 if completed == 0 and not (iteration == 1 and new_share == shareorig):
                     # guess: the terminal steady state (the base scenario for models without leads)
@@ -2380,7 +2381,7 @@ class _Sim:
         # oo_.exo_simul is left as perfect_foresight_setup built it unless the simulation fails
         out = dict(endo=endo, exo=self.exo, ss=self.ss, xss=self.xss, status=False, linearization=False,
                    marginal=False, share=completed, homotopy_iterations=iteration, iterations=solver_iter,
-                   recompute=recompute)
+                   recompute=recompute, blocks=self.block_status)
         marg = o["simul.homotopy_marginal_linearization_fallback"]
         controlled = self.cp is not None
         if completed == 1:

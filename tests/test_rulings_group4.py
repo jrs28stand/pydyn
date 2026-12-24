@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 
 import pydyn
+from pydyn.matlab import sa_parts
 
 ROOT = Path(__file__).parent / "data" / "review"
 
@@ -54,6 +55,15 @@ def test_tight_dynatol_converges_in_one_newton_solve(tmp_path, extra):
                                         "perfect_foresight_solver;").replace("model;", "model;" if extra else "model(block);"))
     sim = res.oo_["deterministic_simulation"]
     assert np.all(sim["status"]) and np.ravel(sim["homotopy_iterations"])[0] == 1
+
+
+def test_block_status_as_dynare_writes_it(tmp_path):
+    with_block = lambda s: s.replace("model;", "model(block);")
+    res, _, _ = run(tmp_path, "deterministic/det_tol", with_block)
+    blocks = res.oo_["deterministic_simulation"]["block"]
+    elems = sa_parts(blocks)[1]                 # a plain Struct for one block, else a struct array
+    assert elems and all(np.all(b["success"]) and np.size(b["iterations"]) == 0 for b in elems)
+    assert any(np.size(b["iter"]) == 1 for b in elems)
 
 
 def test_no_warning_where_the_two_behaviours_agree(tmp_path):

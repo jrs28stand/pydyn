@@ -1366,8 +1366,9 @@ tests), because the block iterates then diverge from the first evaluation; compl
 pydyn's interpreter does not: the period is set to NaN, as the MEX file does for `cmplxToReal`, and a warning is given); the CHOLMOD
 path of Octave's sparse `\` for hermitian matrices, and the choice between banded and full storage near the density threshold
 (`reflapack.sparse_type`). Non-bytecode `block` with `stack_solve_algo` 2, 3 and 7 runs the block problem as Dynare does (2 and 3 through `lin_solve.m`
-with the scipy notice below; 8 to 10 are refused as without `block`), and `oo_.deterministic_simulation.block` (per-block status)
-is not set.
+with the scipy notice below; 8 to 10 are refused as without `block`). `oo_.deterministic_simulation.block` (per-block status) is
+written as Dynare writes it: `success`, `error`, an empty `iterations` and the count in `iter`; not with the bytecode option except
+`stack_solve_algo` 1 and 6.
 
 Refused, with an error that names the reason (pydyn never substitutes its own solver for the bytecode option): `stack_solve_algo=2, 3`
 and `solve_algo=7, 8` (the MEX file calls MATLAB's `ilu`, `gmres`, `bicgstab`), `solve_algo` values pydyn's `dynare_solve` does not

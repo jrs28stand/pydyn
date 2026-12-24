@@ -37,6 +37,20 @@ def controlled_paths_struct(cp):
     return _ml.struct_array((len(cp), 1), elems, list(fields))
 
 
+def block_status_struct(status):
+    """``per_block_status`` of solve_block_decomposed_problem.m: a 1 x nblocks struct array, ``[]`` in the blocks after a failed one."""
+    R = _R()
+    fields = ("success", "error", "iterations", "iter")             # Dynare declares 'iterations' and fills 'iter'
+    elems = [Struct((f, R.empty()) for f in fields) for _ in status]
+    for e, s in zip(elems, status):
+        if s is None:
+            continue
+        e["success"], e["error"] = np.bool_(bool(s["success"])), _F(float(s["error"]))
+        if s["iter"] is not None:
+            e["iter"] = _F(float(s["iter"]))
+    return _ml.struct_array((1, len(status)), elems, list(fields))
+
+
 def _R():
     from . import results
     return results
@@ -1257,6 +1271,8 @@ class CommandsMixin:
         ds["homotopy_iterations"] = _F(out["homotopy_iterations"])
         if out.get("iterations") is not None and not o.get("lmmcp.status"):      # not written by solve_stacked_problem.m's lmmcp branch
             ds["iterations"] = _F(out["iterations"])
+        if out.get("blocks"):
+            ds["block"] = block_status_struct(out["blocks"])
         self._homotopy_fallback_fields(ds, out)
         self.set_oo("deterministic_simulation", ds)
         self.set_oo("gui.ran_perfect_foresight", np.bool_(bool(out["status"])))
