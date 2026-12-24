@@ -3,6 +3,7 @@
 tests/data/mom/*.mod are small cases, one per option that changes numbers; mom_octave.json has Octave's oo_.mom.  For the cases with order=3
 (g3, g3n, s3, s4) Dynare needed a one-line change of k_order_pert.m (options_.verbosity = 0): as shipped it stops there."""
 import json
+import re
 import shutil
 import warnings
 from pathlib import Path
@@ -252,3 +253,21 @@ def test_save_struct(tmp_path):
     run(tmp_path, "var y; varexo e; model; y=e; end;\ndd.a=[1 2]; dd.b='x';\nsave('f.mat','-struct','dd');\nsave('-v7','g.mat','-struct','dd','a');\n", "s")
     assert loadmat(tmp_path / "s" / "f.mat")["a"].tolist() == [[1, 2]]
     assert "b" not in loadmat(tmp_path / "s" / "g.mat")
+
+
+def test_tex_files(tmp_path):
+    """The TeX tables and figure loaders of a Bayesian IRF matching with TeX and mode_check, line by line against Dynare's."""
+    d = tmp_path / "fl"
+    d.mkdir()
+    (d / "fl.mod").write_text((DATA / "fl.mod").read_text())
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        pydyn.dynare(str(d / "fl.mod"), octave_exact=True, replicate_dynare_bugs=True)
+
+    def lines(p):
+        return [re.sub(r"^% *\d\d-\w{3}-\d{4} [\d:]+", "%", x) for x in p.read_text().splitlines()]
+    files = sorted((DATA / "tex").glob("*.tex"))
+    assert len(files) == 11
+    for f in files:
+        assert lines(d / "fl" / "latex" / f.name) == lines(f), f.name
+    assert (d / "fl" / "graphs").is_dir() and list((d / "fl" / "graphs").glob("fl_matched_irf_ez1.*"))

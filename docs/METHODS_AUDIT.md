@@ -244,6 +244,16 @@ Dynare: `dynare_minimize_objective.m`. pydyn: `Estimation.mode` (`estimation.py`
 | 123 | Lyapunov solves inside identification (`pruned_state_space_system.m` and the asymptotic Hessian: `lyapunov_symm`, method 1 then 2 reusing the Schur form) | Schur-based | `identification._lyap` = `kalman.lyapunov_symm` (`lyapunov_symm_octave` in Octave mode); the derivatives of Pstar reuse one Schur factor (`kalman.lyapunov_symm_reuse`) (test) | EXACT | 1 | `identification/*`=match (to tolerance) | Done on `methods-fixes-1`. |
 | 124 | identification orders 2-3 | | refused (parked by decision) | REFUSED | 3 (decided) | | none |
 
+## 13b. Method of moments (`+mom`)
+
+| # | Dynare | Dynare's method | pydyn now | Current | Target | Evidence | Action |
+|---|---|---|---|---|---|---|---|
+| 124a | `mom_method=gmm`, orders 1-3 | `pruned_state_space_system.m` | `pruned_octave.pruned_system`, statement for statement (Octave mode); `moments._pruned_order2/3` (default mode, same numbers to 1e-15) | EXACT | 1 | `AFVRR/*`, `AnScho/*`, `RBC/*`; `tests/test_mom.py` | none |
+| 124b | `analytic_standard_errors`, `analytic_jacobian` | `get_perturbation_params_derivs.m` (Sylvester equations, preprocessor's derivative files) | `perturbation_params_derivs.py`: the same equations, right-hand sides and total derivatives of the model by complex step; order 1 in Octave mode: the port of the m-file | SAME METHOD, other rounding | 1 | true derivatives of `BrockMirman_PertParamsDerivs.mod` to 1e-14 | none |
+| 124c | `mom_method=smm` | `simult_.m`, chol, Octave's `randn`; HP, one-sided HP, Baxter-King filters | the same, Octave's operators in Octave mode (`_ckernel.simult23_ref`, `hp_ref`) | EXACT | 1 | `AnScho_SMM_*`, `RBC_MoM_SMM_ME*` bit-identical | none |
+| 124d | `mom_method=irf_matching` | `irf.m`, `mom.matched_irfs_blocks`, Gaussian quasi-likelihood | the same | EXACT | 1 | `CET/*`, `rbc_irf_matching` | none |
+| 124e | `mode_compute=13` | Octave optim package's `lsqnonlin` (`lm_svd_feasible`) | `pydyn/lsqnonlin.py` (port) | EXACT | 1 | `RBC_MoM_optimizer`, `RBC_MoM_prefilter` | none |
+
 ## 14. Implicit choices: Octave built-ins and toolbox routines
 
 | # | Routine Dynare calls (where) | Octave's method | pydyn now | Current | Target | Evidence | Action |

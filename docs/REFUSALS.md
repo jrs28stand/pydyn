@@ -450,7 +450,7 @@ Scope entries in `tools/accept_scope_pydyn.json` (feature, ids and an `expect` r
 
 | toolbox | files |
 |---|---|
-| method of moments (`method_of_moments`, `matched_moments`, `matched_irfs`) | 24 |
+| method of moments (`method_of_moments`, `matched_moments`, `matched_irfs`) | 24, ported since: `docs/METHOD_OF_MOMENTS.md` |
 | global sensitivity analysis (`dynare_sensitivity`) | 3 |
 | `irf_calibration` / `moment_calibration` | 1 |
 | Markov-switching SBVAR / DSGE (`svar_identification`, `markov_switching`) | 11 |

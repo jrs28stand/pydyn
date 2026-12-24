@@ -31,37 +31,6 @@
    "expect": "cherrypick|dyn_ols|\\bsur\\b|pooled_ols|pooled_fgls|surgibbs|olsgibbs|equation\\.|write_expectations|equation parser|only MAT-files|method 'firstdate'"
   },
   {
-   "feature": "method of moments estimation (Dynare's method_of_moments toolbox: method_of_moments command with matched_moments and matched_irfs blocks; GMM, SMM, IRF matching; estimated_params blocks for it)",
-   "reason": "toolbox not ported (yet)",
-   "ids": [
-    "discretionary_policy/dennis_1_estim_MoM",
-    "estimation/method_of_moments/AFVRR/AFVRR_M0",
-    "estimation/method_of_moments/AFVRR/AFVRR_MFB",
-    "estimation/method_of_moments/AFVRR/AFVRR_MFB_RRA",
-    "estimation/method_of_moments/AnScho/AnScho_GMM_estimParams0",
-    "estimation/method_of_moments/AnScho/AnScho_GMM_estimParams1",
-    "estimation/method_of_moments/AnScho/AnScho_GMM_estimParams2",
-    "estimation/method_of_moments/AnScho/AnScho_SMM_estimParams0",
-    "estimation/method_of_moments/AnScho/AnScho_SMM_estimParams1",
-    "estimation/method_of_moments/AnScho/AnScho_SMM_estimParams2",
-    "estimation/method_of_moments/AnScho/AnScho_matched_moments",
-    "estimation/method_of_moments/CET/cet_imh",
-    "estimation/method_of_moments/CET/cet_interface",
-    "estimation/method_of_moments/CET/cet_mh_posterior_mode",
-    "estimation/method_of_moments/CET/cet_mle",
-    "estimation/method_of_moments/CET/cet_slice",
-    "estimation/method_of_moments/CET/cet_tarb",
-    "estimation/method_of_moments/RBC/RBC_MoM_Andreasen",
-    "estimation/method_of_moments/RBC/RBC_MoM_GMM_gradient_optim",
-    "estimation/method_of_moments/RBC/RBC_MoM_SMM_ME",
-    "estimation/method_of_moments/RBC/RBC_MoM_SMM_ME_filter",
-    "estimation/method_of_moments/RBC/RBC_MoM_optimizer",
-    "estimation/method_of_moments/RBC/RBC_MoM_prefilter",
-    "examples/estimation/rbc_irf_matching"
-   ],
-   "expect": "matched_moments|matched_irfs|method_of_moments|non-existent field 'varobs'"
-  },
-  {
    "feature": "global sensitivity analysis (Dynare's gsa toolbox: dynare_sensitivity command, Morris screening, Monte Carlo filtering, Saltelli/stability mapping)",
    "reason": "toolbox not ported (yet)",
    "ids": [
