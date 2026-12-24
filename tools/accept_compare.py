@@ -19,7 +19,8 @@ reference folder, ``../examples/x/y.mod`` -> ``examples/x/y``):
                 "load_s", "first_s", "second_s": timings (optional)}
 
 The comparison: every non-empty field of Dynare's stored ``oo_`` is compared with the port's, passing when
-``max|a-b| <= atol + rtol * max|b|`` over the whole field (atol 1e-10; ``dr.eigval`` as the number of eigenvalues, the number of
+``max|a-b| <= atol + rtol * max|b|`` over the whole field (atol 1e-10; ``deterministic_simulation`` is left out except ``deterministic_simulation.block{i}``: ``success`` and ``iter`` exactly,
+``error``, a residual at the last Newton iterate, not judged; ``dr.eigval`` as the number of eigenvalues, the number of
 stable ones and the moduli in [0.1, 10]: the infinite ones are rounding noise).  Cells and struct arrays are compared cell by cell
 and field by field.  rtol depends on the *tolerance class* of the field (the agreed protocol):
 
@@ -480,6 +481,8 @@ class Walker:
         for f in fields_of(ref):
             rv = getattr(ref, f)
             p = f"{path}.{f}" if path else f
+            if not path and f == "deterministic_simulation":
+                self.walk_blocks(sget(rv, "block"), sget(got, f"{f}.block"))
             if not nonempty(rv) or (not path and f in IGNORE_TOP):
                 continue
             why = self.ctx.bookkeeping(p)
@@ -523,6 +526,25 @@ class Walker:
         if self.endpoint and p == "posterior.optimization.log_density":
             atol, label = 1e-2, "optimiser-end-point"
         return rtol, atol, label
+
+    def walk_blocks(self, ref, got):
+        """The per-block solver status of ``model(block)``: one row per block and field."""
+        if ref is None:
+            return
+        ref, got = np.atleast_1d(ref), np.atleast_1d(got) if got is not None else []
+        for i, rb in enumerate(ref):
+            for f in ("success", "iter", "error"):
+                p = f"deterministic_simulation.block{{{i + 1}}}.{f}"
+                rv, gv = getattr(rb, f, None), getattr(got[i], f, None) if i < len(got) else None
+                if i >= len(got):
+                    self.rows.append((p, "refused" if self.is_refused("deterministic_simulation.block") else "not-produced",
+                                      "no value from the port"))
+                elif f == "error":
+                    if nonempty(rv):
+                        self.rows.append((p, "ignored", "residual at the last iterate, as oo_.deterministic_simulation.error"))
+                elif nonempty(rv) or nonempty(gv):
+                    same = np.array_equal(to_float(gv if nonempty(gv) else []).ravel(), to_float(rv if nonempty(rv) else []).ravel())
+                    self.rows.append((p, "match", "") if same else (p, "wrong", f"{gv} vs Dynare {rv}"))
 
     def judge(self, p, gv, rv):
         rtol, atol, label = self.tolerance(p)
@@ -742,6 +764,8 @@ Everything below is read from Dynare's *reference* run, never from the port, so 
    the earlier ones; nothing is copied for the file about to run (a port that writes `<fname>/Output/<fname>_results.mat` and never overwrites files it did not write would otherwise refuse for a reason that is not its own).
    Only if an earlier file of the entry did not complete are the Octave-written artifacts of that earlier file copied in, and only the paths not already present.  The timing repeat (second call of the same file) cannot turn a result into a
    refusal: a file that consumes its own input (`load` then `delete`) fails on the repeat, and the json keeps the first result and records `second_run_error`.
+10. **`model(block)`**: `oo_.deterministic_simulation.block{i}.success` and `.iter` are compared exactly, one row each; `.error` (the residual at the last iterate) is listed as ignored,
+   like the rest of `oo_.deterministic_simulation`.
 """
 
 
