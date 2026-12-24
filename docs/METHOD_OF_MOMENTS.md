@@ -118,8 +118,8 @@ Seconds for whole files, first run, same machine:
 | `rbc_irf_matching` | 22.5 | 8 | 3.8 |
 | `AnScho_SMM_estimParams0-2` | 88 to 119 | 16 to 20 | 2.5 (first) |
 | `AnScho_GMM_estimParams0`, `2` | 15 to 17 | 5.5, 8.7 | 3.7, 2.6 |
-| `RBC_MoM_SMM_ME`, `_filter`, `prefilter` | 181, 201, 180 | 29, 10, 49 | 9.7, 5.4, 7.5 |
-| `RBC_MoM_GMM_gradient_optim`, `Andreasen` | 132, 18 | 48, 20 | 15, 11 |
+| `RBC_MoM_SMM_ME`, `_filter`, `prefilter` | 181, 201, 180 | 29, 10, 15 | 9.7, 5.4, 7.5 |
+| `RBC_MoM_GMM_gradient_optim`, `Andreasen` | 132, 18 | 24, 20 | 15, 11 |
 | `RBC_MoM_optimizer` (32 optimisations) | 256 | 119 | |
 
 In the example 2 x 5000 draws take about 3 seconds; most of the rest is drawing figures.
