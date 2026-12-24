@@ -122,3 +122,23 @@ def hessian(ev, x, h):
         for j in range(i):
             H[i, j] = H[j, i] = (f(E[i] + E[j]) - up[i] - up[j] + f0) / (E[i, i] * E[j, j])
     return H if np.isfinite(H).all() else None
+
+
+def polish(ev, x, width=0.3, rounds=5, maxfev=100, tol=0.1, log=None):
+    """Restarted Nelder-Mead from ``x``, for likelihoods with jumps: ``maxfev`` evaluations per parameter and round, a
+    smaller simplex each round, until a round gains less than ``tol``.  Returns (x, log likelihood, per-period values,
+    gain of the last round)."""
+    from scipy.optimize import minimize
+    n = len(x)
+    f = lambda z: 1e10 if (l := ev(z)) is None else -float(l.sum())
+    best = -f(x)
+    for r in range(rounds):
+        sim = np.vstack([x, x + np.diag(np.full(n, width / (r + 1)))])
+        res = minimize(f, x, method="Nelder-Mead", options=dict(initial_simplex=sim, maxfev=maxfev * n, xatol=1e-4, fatol=0.01))
+        gain = -res.fun - best
+        x, best = res.x, -res.fun
+        if log:
+            log("polish round %d ll %.3f gain %.3f evals %d" % (r, best, gain, ev.n))
+        if gain < tol:
+            break
+    return x, best, ev(x), gain

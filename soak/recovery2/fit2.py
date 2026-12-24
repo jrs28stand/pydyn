@@ -10,7 +10,7 @@ variants base; truth (start at the truth); from-e (start at the e estimate of th
 One JSON line per fit in data/fits.jsonl; likelihoods cached in cache/."""
 import sys
 from models import *
-from optim2 import Cache, hessian, maximise, scores
+from optim2 import Cache, hessian, maximise, polish, scores
 
 PARTICLES, MEMBERS = 1000, 400
 CACHE = HERE2 / "cache"
@@ -59,7 +59,7 @@ class Problem:
         else:
             self.e = enkf_est(name, 1 if method in "ac" else 2)
         all_names, th0 = d["names"], np.array(d["truth"])
-        self.free = [i for i, n in enumerate(all_names) if n not in FIXED[name]]
+        self.free = [i for i, n in enumerate(all_names) if n not in FIXED[name] and not (method == "a" and n in FIXED_A[name])]
         self.full = th0
         self.names = [all_names[i] for i in self.free]
         self.truth = th0[self.free]
@@ -139,7 +139,10 @@ def fit(store, name, k, method, case, variant="base"):
             h = np.full(n, 0.02)
     wall = time.time()
     r = maximise(ev, x0, h=h, B0=B0, tol=0.01 if method in "abe" else 0.2, log=log)
-    rec = dict(pydyn="b0d228b", model=name, dataset=k, method=method, case=case, variant=variant, names=P.names, truth=P.truth.tolist(),
+    if "x" in r and (method == "b" or variant == "polish"):   # jumps: the gradient search stalls, so go on without it
+        r.update(gradient_ll=r["ll"])
+        r["x"], r["ll"], r["l"], r["polish_gain"] = polish(ev, r["x"], log=log)
+    rec = dict(polish_gain=r.get("polish_gain"), gradient_ll=r.get("gradient_ll"), pydyn="b0d228b", model=name, dataset=k, method=method, case=case, variant=variant, names=P.names, truth=P.truth.tolist(),
                binding=float(dataset(name, k)[1].mean()), status=r["status"])
     lt = ev(to_x(P.names, P.truth))
     rec["ll_truth"] = None if lt is None else float(lt.sum())
@@ -150,9 +153,9 @@ def fit(store, name, k, method, case, variant="base"):
         S = scores(ev, x, r["l"], h, central=True)
         G = S @ S.T
         rec.update(estimate=th.tolist(), x=x.tolist(), ll=r["ll"], opg_x=G.tolist(), score=S.sum(axis=1).tolist(),
-                   search=search, se_opg=(dth * np.sqrt(np.abs(np.diag(np.linalg.pinv(G, hermitian=True))))).tolist())
+                   search=search, se_opg=np.where(np.diag(G) > 1e-10 * np.diag(G).max(), dth * np.sqrt(np.abs(np.diag(np.linalg.pinv(G, hermitian=True)))), np.inf).tolist())
         if method in "abe":
-            H = hessian(ev, x, np.clip(0.3 * rec["se_opg"] / np.maximum(dth, 1e-12), 2e-3, 0.05))
+            H = hessian(ev, x, np.clip(0.3 * np.array(rec["se_opg"]) / np.maximum(dth, 1e-12), 2e-3, 0.05))
             if H is not None and np.linalg.eigvalsh(H).max() < 0:
                 V = np.linalg.inv(-H)
                 rec.update(se_hess=(dth * np.sqrt(np.diag(V))).tolist(),

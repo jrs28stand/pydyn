@@ -106,6 +106,8 @@ ABOVE1 = {"gammmaPI", "crpi"}
 TOP = 0.999
 #: parameters held at the truth (weakly identified: identify.py)
 FIXED = dict(borrow=(), nkbase=(), sw=())
+#: not identified when the bound is ignored: GAMMAC only moves the point at which borrow's limit stops binding
+FIXED_A = dict(borrow=("GAMMAC",), nkbase=(), sw=())
 
 
 def to_x(nm, th):
