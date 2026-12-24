@@ -285,7 +285,8 @@ class _Solver:
             return int(exc.error_flag), None
         except (np.linalg.LinAlgError, FloatingPointError, ValueError):
             return 311, None
-        res.regimes = [as_regime(e) for e in res.regime_history]
+        got = res.__dict__.get("_regimes")
+        res.regimes = [as_regime(e) for e in res.regime_history] if got is None else list(got)
         return 0, res
 
     def regime_rule(self, reg, sim: dict):
