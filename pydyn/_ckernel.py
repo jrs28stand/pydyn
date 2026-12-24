@@ -178,6 +178,10 @@ def lib():
     L.pydyn_sq.argtypes = [_q] * 4 + ([_vp] + [_q] * 3) * 2 + [_vp]
     L.pydyn_simult1_ref.restype = None
     L.pydyn_simult1_ref.argtypes = [_i] * 3 + [_vp] * 7
+    L.pydyn_hp_ref.restype = _i
+    L.pydyn_hp_ref.argtypes = [_i, _i, _vp, _vp]
+    L.pydyn_hp1_filter.restype = None
+    L.pydyn_hp1_filter.argtypes = [_i, _i, _vp, _vp, _vp]
     L.pydyn_simult23_ref.restype = _i
     L.pydyn_simult23_ref.argtypes = [_i] * 6 + [_vp] * 8
     L.pydyn_sylvester_doubling.restype = None
@@ -1544,6 +1548,27 @@ def simult1_ref(ghx, eps, ov, sv, yd0, ys):
     _sizes("simult1_ref", ghx=(ghx, (n, sv.size)), ov=(ov, (n,)), yd0=(yd0, (n,)), ys=(ys, (n,)))
     out = np.empty((T, n))
     lib().pydyn_simult1_ref(n, sv.size, T, *[_addr(x) for x in (ghx, eps, ov, sv, yd0, ys, out)])
+    return out
+
+
+def hp_ref(D, y):
+    """The trend of ``sample_hp_filter.m`` as Octave's ``D \\ y`` computes it; ``D`` sparse, ``y`` (T x n)."""
+    T, n = y.shape
+    d = np.zeros((T, 3))
+    for k in range(3):
+        d[:T - k, k] = D.diagonal(-k)
+    out = np.array(y, float, order="C")
+    if lib().pydyn_hp_ref(T, n, _addr(d), _addr(out)):
+        raise np.linalg.LinAlgError("sample_hp_filter: the matrix is not positive definite")
+    return out
+
+
+def hp1_filter(K, y):
+    """The trend of ``one_sided_hp_filter.m`` with the gains ``K`` (T x 2)."""
+    y, K = np.ascontiguousarray(y, float), np.ascontiguousarray(K, float)
+    _sizes("hp1_filter", K=(K, (len(y), 2)))
+    out = np.empty_like(y)
+    lib().pydyn_hp1_filter(y.shape[0], y.shape[1], _addr(K), _addr(y), _addr(out))
     return out
 
 

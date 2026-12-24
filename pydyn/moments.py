@@ -235,6 +235,10 @@ def hp_filter(y, lamb=1600.0):
     T = y2.shape[0]
     s = float(lamb)
     D = hp_matrix(T, s)
+    from . import _ckernel, reflapack
+    if reflapack.exact() and _ckernel.lib() is not None and np.isfinite(y2).all():
+        trend = _ckernel.hp_ref(D, y2)
+        return trend.reshape(y.shape), (y2 - trend).reshape(y.shape)
     trend = np.column_stack([spsolve(D, y2[:, j]) for j in range(y2.shape[1])])
     return trend.reshape(y.shape), (y2 - trend).reshape(y.shape)
 
@@ -266,6 +270,10 @@ def one_sided_hp_filter(y, lamb=1600.0):
         P = Tm @ P @ Tm.T + Q + R * np.outer(K, K)
         Ks.append(K)
     last[0] = P
+    from . import _ckernel
+    if _ckernel.lib() is not None and T > 1:              # the loop below, compiled
+        trend = _ckernel.hp1_filter(np.array(Ks[:T]), y2)
+        return trend.reshape(y.shape), (y2 - trend).reshape(y.shape)
     for k in range(n):
         x = np.array([2 * y2[0, k] - y2[1, k], 3 * y2[0, k] - 2 * y2[1, k]])
         yk = y2[:, k].tolist()
@@ -282,12 +290,20 @@ def baxter_king_filter(y, high_frequency=6, low_frequency=32, K=12):
     hf, lf = 2.0 * np.pi / high_frequency, 2.0 * np.pi / low_frequency
     lp = np.arange(1, K + 1)
     w = np.zeros(K + 1)
-    w[1:] = (np.sin(lp * hf) - np.sin(lp * lf)) / (lp * np.pi)
+    from . import reflapack
+    exact = reflapack.exact()
+    w[1:] = (np.sin(lp * hf) - np.sin(lp * lf)) / (lp * np.pi) if not exact else [
+        (math.sin(j * hf) - math.sin(j * lf)) / (j * np.pi) for j in range(1, K + 1)]
     w[0] = (hf - lf) / np.pi
     target = 1.0 if low_frequency > 1000 else 0.0
-    w = w + (target - (w[0] + 2 * w[1:].sum())) / (2 * K + 1)
+    w = w + (target - (w[0] + 2 * (np.cumsum(w[1:])[-1] if exact else w[1:].sum()))) / (2 * K + 1)
     w = np.concatenate([w[:0:-1], w])
     T = y2.shape[0]
+    if exact and T > 2 * K:                           # weights'*data(t-K:t+K,:), summed in sequence as DGEMV does
+        out = np.zeros((T - 2 * K, y2.shape[1]))
+        for k in range(2 * K + 1):
+            out += w[k] * y2[k:k + T - 2 * K]
+        return out.reshape((T - 2 * K,) + y.shape[1:])
     from . import _ckernel
     if _ckernel.lib() is not None and T > 2 * K:      # compiled loop, bit for bit with the one below
         return _ckernel.bk_filter(w, y2, K).reshape((T - 2 * K,) + y.shape[1:])

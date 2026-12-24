@@ -781,6 +781,59 @@ void pydyn_bk_filter(int T_, int nv_, int K_, const double *w, const double *y, 
         np_matmul(1, L, nv, w, 0, 1, y + (t - K) * nv, nv, 1, out + (t - K) * nv);
 }
 
+/* moments.py hp_filter in Octave mode: trend = D \ y (sample_hp_filter.m).  Octave takes the sparse matrix as banded and symmetric positive
+ * definite: DPBTRF('L') with two subdiagonals (unblocked: DPBTF2) and DPBTRS.  d: the lower band of D, d[3*j + k] = D(j+k, j), overwritten;
+ * y: T x n, C order, overwritten with the trend.  Returns 0, or 1 when a pivot is not positive. */
+int pydyn_hp_ref(int T_, int n_, double *d, double *y)
+{
+    bint T = T_, n = n_;
+    for (bint j = 0; j < T; j++) {
+        double a = d[3 * j];
+        if (!(a > 0.0)) return 1;
+        a = sqrt(a);
+        d[3 * j] = a;
+        bint kn = T - 1 - j < 2 ? T - 1 - j : 2;
+        double r = 1.0 / a;
+        for (bint k = 1; k <= kn; k++) d[3 * j + k] = r * d[3 * j + k];
+        for (bint c = 1; c <= kn; c++) {                    /* DSYR, lower */
+            double x = d[3 * j + c];
+            if (x == 0.0) continue;
+            double t = -1.0 * x;
+            for (bint i = c; i <= kn; i++) d[3 * (j + c) + i - c] = d[3 * (j + c) + i - c] + d[3 * j + i] * t;
+        }
+    }
+    for (bint c = 0; c < n; c++) {
+        double *x = y + c;
+        for (bint j = 0; j < T; j++) {                      /* DTBSV, lower */
+            if (x[j * n] == 0.0) continue;
+            double t = x[j * n] = x[j * n] / d[3 * j];
+            for (bint i = 1; i <= 2 && j + i < T; i++) x[(j + i) * n] = x[(j + i) * n] - t * d[3 * j + i];
+        }
+        for (bint j = T - 1; j >= 0; j--) {                 /* DTBSV, lower, transposed */
+            double t = x[j * n];
+            for (bint i = T - 1 - j < 2 ? T - 1 - j : 2; i >= 1; i--) t = t - d[3 * j + i] * x[(j + i) * n];
+            x[j * n] = t / d[3 * j];
+        }
+    }
+    return 0;
+}
+
+/* moments.py one_sided_hp_filter: the state recursions with the gains K (T x 2).  y: T x n, C order;
+ * trend: T x n. */
+void pydyn_hp1_filter(int T_, int n_, const double *K, const double *y, double *trend)
+{
+    bint T = T_, n = n_;
+    for (bint c = 0; c < n; c++) {
+        double a = 2 * y[c] - y[n + c], b = 3 * y[c] - 2 * y[n + c];
+        for (bint t = 0; t < T; t++) {
+            double e = y[t * n + c] - a, u = 2 * a + -1 * b, v = a;
+            a = u + K[2 * t] * e;
+            b = v + K[2 * t + 1] * e;
+            trend[t * n + c] = b;
+        }
+    }
+}
+
 /* estimation.py _conditional_minus_loglik (dsge_conditional_likelihood_1.m), the loop over periods:
  *   eps = Ytild[:, t] - Ttild @ S;  S = T @ S + R @ eps;  if t >= pre: u = iQc @ eps; llik[t] = cst - 0.5 * (u @ u)
  * Ytild: pp x smpl; Ttild: pp x n; T: n x n; R: n x pp; Lq: rr x rr C-contiguous with iQc = Lq.T (rr = pp);
