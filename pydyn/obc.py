@@ -221,6 +221,11 @@ def _constraint_objects(ob: Occbin, tol: float = 1e-6, approx_tol: float = 0.05)
 
 
 # --------------------------------------------------------------------------------------------------- solvers
+#: default ``obc_milp_time_limit`` of the regime formulation outside cubature and the estimation filter (docs/OBC_IRFS_MOMENTS.md,
+#: "Integer-programme time limit", for the measurements behind it)
+REGIME_MILP_TIME_LIMIT = 30.0
+
+
 def verify_lcp(M, q, y, n_s, tol=1e-8):
     """True if y >= 0, q + M y >= 0 on every row, and complementarity holds on the first n_s rows."""
     g = q + M @ y
@@ -449,6 +454,13 @@ def solve_active_set_batch(M, Q, n_s, tol=1e-8, maxit=60, scale=None, cache=None
         S[:, act[changed]] = ((Sa & ~drop) | add)[:, changed]
         act = act[changed]
     return Y, ok
+
+
+def cut_short(what, limit):
+    """The message of a search for a solution that the time limit stopped: not a proof, and how to extend it."""
+    return (f"{what} was cut short at its time limit (obc_milp_time_limit = {limit:g} s): this is NOT a proof that no solution "
+            "exists. To search longer, raise obc_milp_time_limit (keyword of simulate, or options_.occbin.obc_milp_time_limit "
+            "in the mod file; inf removes the limit)")
 
 
 def solve_news(M, q, n_s, omega=1000.0, tol=1e-8, horizons=None, n_c=1, time_limit=None):
@@ -726,6 +738,8 @@ class NewsOBC:
     which the gap must stay non-negative.  Raises OBCClassError if a constraint is not a complementary pair.
     """
 
+    milp_time_limit = None       # seconds for each integer programme of the fallback search; None: no limit (the search is complete)
+
     def __init__(self, model_or_occbin, params=None, horizon=40, check_ahead=40):
         self.ob = ob = model_or_occbin if isinstance(model_or_occbin, Occbin) else Occbin(model_or_occbin, params)
         self.constraints = constraint_objects(ob)
@@ -923,11 +937,15 @@ class NewsOBC:
                 raise OBCError("the active-set iteration did not converge", "not_converged")
             T = self.T
             hz = sorted({max(1, T // 4), max(1, T // 2), T})
-            y, status = solve_news(self.Mo, q, n_s, omega=omega, tol=tol, horizons=hz, n_c=self.n_c)
+            y, status = solve_news(self.Mo, q, n_s, omega=omega, tol=tol, horizons=hz, n_c=self.n_c,
+                                   time_limit=self.milp_time_limit)
             info["used"] = "milp"
+            if y is None and status == "time_limit":
+                raise OBCError(cut_short("the integer programme", self.milp_time_limit), "not_converged")
             if y is None:
                 # is it the check-ahead rows that fail?
-                y2, _ = solve_news(self.Mo[:n_s], q[:n_s], n_s, omega=omega, tol=tol, horizons=[T], n_c=self.n_c)
+                y2, _ = solve_news(self.Mo[:n_s], q[:n_s], n_s, omega=omega, tol=tol, horizons=[T], n_c=self.n_c,
+                                   time_limit=self.milp_time_limit)
                 if y2 is not None:
                     raise OBCError("a constraint still binds after the news horizon: increase obc_horizon",
                                    "horizon_too_short")
@@ -1031,6 +1049,10 @@ class NewsOBC:
 
 
 # --------------------------------------------------------------------------- general regime formulation
+def _milp_options(limit):
+    return {} if np.isinf(limit) else dict(time_limit=limit)
+
+
 class RegimeOBC:
     """News-shock solution for any model OccBin accepts, including constraints that switch several equations
     or whose bind/relax conditions are not the mirror image of the switched equation.
@@ -1048,7 +1070,8 @@ class RegimeOBC:
     be preferred there because the theory on M (existence, uniqueness) applies to it.
     """
 
-    milp_time_limit = 30.0       # seconds for each integer programme; 0 switches the integer-programme fallbacks off
+    #: seconds for each integer programme of the fallback search (``obc_milp_time_limit``); 0 switches the fallbacks off
+    milp_time_limit = REGIME_MILP_TIME_LIMIT
 
     def __init__(self, model_or_occbin, params=None, horizon=40, check_ahead=40):
         self.ob = ob = model_or_occbin if isinstance(model_or_occbin, Occbin) else Occbin(model_or_occbin, params)
@@ -1350,10 +1373,14 @@ class RegimeOBC:
         no_milp = "integer programme not attempted (milp_time_limit = 0)"
         if G is None:
             y = solve_active_set(M, q, T)
+            status = None
             if y is None and self.milp_time_limit > 0:
-                y, _status = solve_news(M, q, T, horizons=sorted({max(1, T // 4), max(1, T // 2), T}))
+                y, status = solve_news(M, q, T, horizons=sorted({max(1, T // 4), max(1, T // 2), T}),
+                                       time_limit=None if np.isinf(self.milp_time_limit) else self.milp_time_limit)
             if y is None:
                 feas = linprog(np.zeros(T), A_ub=-M, b_ub=q, bounds=[(0, None)] * T)
+                if feas.status != 2 and status == "time_limit":
+                    raise OBCError(cut_short("the integer programme", self.milp_time_limit), "not_converged")
                 raise OBCError(proof if feas.status == 2 else
                                no_milp if self.milp_time_limit <= 0 else
                                "no solution within the news horizon (the linear complementarity problem has none)",
@@ -1378,11 +1405,11 @@ class RegimeOBC:
             res = milp(np.r_[np.zeros(T), np.ones(T)], constraints=cons,
                        integrality=np.r_[np.zeros(T), np.ones(T)],
                        bounds=Bounds(np.zeros(2 * T), np.r_[np.full(T, U), np.ones(T)]),
-                       options=dict(time_limit=self.milp_time_limit))
+                       options=_milp_options(self.milp_time_limit))
             if res.x is None:
                 raise OBCError("no solution found within the news horizon by the integer programme (the linear "
                                "relaxation is feasible, so this is not a proof)" if res.status != 1 else
-                               f"the integer programme did not finish in {self.milp_time_limit:g} s",
+                               cut_short("the integer programme", self.milp_time_limit),
                                "no_solution" if res.status != 1 else "not_converged")
             zsol = res.x[T:] > 0.5
         z = np.zeros((N, 1), bool)
@@ -1610,10 +1637,10 @@ class RegimeOBC:
         cobj = np.r_[np.zeros(nw), np.ones(nz)]
         res = milp(cobj, constraints=[cons], integrality=np.r_[np.zeros(nw), np.ones(nz)],
                    bounds=Bounds(np.r_[np.full(nw, -W), np.zeros(nz)], np.r_[np.full(nw, W), np.ones(nz)]),
-                   options=dict(time_limit=self.milp_time_limit))
-        if res.status == 1 and res.x is None:
-            raise OBCError(f"the integer programme over regime sequences did not finish in {self.milp_time_limit:g} s "
-                           "(this big-M formulation is slow with several constraints or long horizons)", "not_converged")
+                   options=_milp_options(self.milp_time_limit))
+        if res.status == 1:            # also when an incumbent exists: it is not used, and nothing has been proved
+            raise OBCError(cut_short("the integer programme over regime sequences (slow with several constraints or long "
+                                     "horizons)", self.milp_time_limit), "not_converged")
         if res.x is None or not res.success:
             # distinguish a horizon that is too short from no solution: drop the rows beyond the horizon
             raise OBCError("no regime sequence within the news horizon satisfies the model (linearised conditions)",

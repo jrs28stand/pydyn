@@ -93,12 +93,13 @@ index 66d2bd0..7c8ca35 100644
      
  end
 diff --git a/Core/Utils/ObtainRootConditionalCovariance.m b/Core/Utils/ObtainRootConditionalCovariance.m
-index 9767d05..5a40fe5 100644
+index 9767d05..618f146 100644
 --- a/Core/Utils/ObtainRootConditionalCovariance.m
 +++ b/Core/Utils/ObtainRootConditionalCovariance.m
-@@ -1,7 +1,9 @@
+@@ -1,7 +1,10 @@
  function RootConditionalCovariance = ObtainRootConditionalCovariance( ConditionalCovariance, PruningCutOff, MaxDimension )
      [U,D] = schur( ConditionalCovariance, 'complex' );
++    if ~isreal( U ), [U,D] = schur( real( ConditionalCovariance ) ); end % Octave can return complex vectors for a real symmetric matrix; glpk then fails
      % assert( isreal( U ) );
 -    diagD = diag( D );
 +    diagD = real( diag( D ) );

@@ -1,0 +1,18 @@
+var c pi R Rn a s z;
+varexo e u;
+parameters beta kappa phi phiy rho sig ir slb;
+beta = 0.995; kappa = 0.1; phi = 1.5; phiy = 0.25; rho = 0.8; sig = 0.004; ir = 0.6; slb = 0.999;
+model;
+    1 / c = beta * exp( a ) * R / ( c(+1) * pi(+1) );
+    ( pi - 1 ) * pi = beta * ( pi(+1) - 1 ) * pi(+1) + kappa * ( c - 1 ) + 0.05 * ( s - 1 ) + z;
+    Rn = ( 1 / beta ) ^ ( 1 - ir ) * R(-1) ^ ir * ( pi ^ phi * c ^ phiy ) ^ ( 1 - ir );
+    R = max( 1, Rn );
+    s = max( slb, c ^ 0.5 );
+    a = rho * a(-1) + sig * e;
+    z = 0.5 * z(-1) + 0.001 * u;
+end;
+steady_state_model;
+    c = 1; pi = 1; Rn = 1 / beta; R = 1 / beta; a = 0; s = 1; z = 0;
+end;
+shocks; var e = 1; var u = 1; corr e, u = 0.3; end;
+stoch_simul( order = 2, irf = 24, periods = 300, drop = 100, replic = 8, nograph );

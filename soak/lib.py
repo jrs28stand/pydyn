@@ -186,11 +186,18 @@ def load_model(name):
     return m
 
 
-def perturb_params(m, rng, scale):
+#: parameters that are gross rates (NKM): a log or logit perturbation of the gross value is not economic
+GROSS_RATES = ("inomlb", "gbar", "pibar", "sbar")
+
+
+def perturb_params(m, rng, scale, net_rates=True):
     """A parameter vector: every parameter except the occbin switches perturbed (logit for values in (0,1), log for
-    positive, additive in |p| otherwise) with standard deviation `scale`."""
+    positive, additive in |p| otherwise) with standard deviation `scale`.  For the gross-rate parameters (``GROSS_RATES``
+    with a value in (0.9, 1.2)) the NET rate p - 1 is perturbed instead (log, so its sign is kept and zero stays zero).
+    ``net_rates=False``: the draws of the runs made before this rule (the reproducers in repro/)."""
     base = np.array(m.params, float)
     skip = {m._ip[n] for n in m._ip if n.startswith("occbin_") and n.endswith("_bind")}
+    gross = {m._ip[n] for n in GROSS_RATES if n in m._ip} if net_rates else set()
     out = base.copy()
     if scale <= 0:
         return out
@@ -198,7 +205,9 @@ def perturb_params(m, rng, scale):
         if j in skip or p == 0 or not np.isfinite(p):
             continue
         z = rng.standard_normal() * scale
-        if 0 < p < 1:
+        if j in gross and 0.9 < p < 1.2:
+            out[j] = 1 + (p - 1) * np.exp(z)
+        elif 0 < p < 1:
             lg = np.log(p / (1 - p)) + z
             out[j] = 1 / (1 + np.exp(-lg))
         elif p > 0:
