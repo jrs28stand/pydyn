@@ -312,6 +312,8 @@ def _regroup():
 
 #: state vectors longer than this stay with OpenBLAS's products (regroup.c has no cache blocking)
 REGROUP_MAX = 400
+#: Lyapunov equations smaller than this gain a microsecond or two at most: they keep their bits
+REGROUP_MIN = 8
 
 
 def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol, data_index=None, no_more_missing=0, steady_from=0,
@@ -563,7 +565,7 @@ def lyapunov_np(U, T, k, b, cthr):
             or (s0 | s1) & 7 or s0 <= 0 or s1 <= 0):
         return None
     x = np.empty((n, n))
-    if n <= REGROUP_MAX and _regroup() and not L.pydyn_rg_lyapunov(n, k, _addr(U), _addr(T), _addr(b), s0 >> 3, s1 >> 3, cthr, _addr(x)):
+    if REGROUP_MIN <= n <= REGROUP_MAX and _regroup() and not L.pydyn_rg_lyapunov(n, k, _addr(U), _addr(T), _addr(b), s0 >> 3, s1 >> 3, cthr, _addr(x)):
         return x                               # equal up to rounding (_ckernels/regroup.c)
     return None if L.pydyn_lyapunov_np(n, k, _addr(U), _addr(T), _addr(b), s0 >> 3, s1 >> 3, cthr, _addr(x)) else x
 
@@ -1030,7 +1032,7 @@ def lyap_backsub_np(ST, B, nk, exact_zero, cthr):
     if any(x % sz or x <= 0 for x in ST.strides + B.strides):
         return None
     X = np.zeros((n, n))
-    if n <= REGROUP_MAX and _regroup() and not L.pydyn_rg_lyap_backsub(
+    if REGROUP_MIN <= n <= REGROUP_MAX and _regroup() and not L.pydyn_rg_lyap_backsub(
             n, int(nk), ST.ctypes.data, ST.strides[0] // sz, ST.strides[1] // sz, B.ctypes.data, B.strides[0] // sz, B.strides[1] // sz,
             X.ctypes.data, int(bool(exact_zero)), float(cthr)):
         return X                               # equal up to rounding (_ckernels/regroup.c)

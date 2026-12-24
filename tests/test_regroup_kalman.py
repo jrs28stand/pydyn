@@ -213,6 +213,7 @@ def ld_lyapunov(A, b):
 
 
 def test_lyapunov(level, monkeypatch):
+    monkeypatch.setattr(ck, "REGROUP_MIN", 1)
     rng, err = np.random.default_rng(29), []
     for i in range(150):
         n = int(rng.integers(2, 25))
@@ -231,6 +232,7 @@ def test_lyapunov(level, monkeypatch):
 
 
 def test_lyapunov_unit_roots_and_unusual(monkeypatch):
+    monkeypatch.setattr(ck, "REGROUP_MIN", 1)
     rng = np.random.default_rng(31)
     for i in range(60):
         n = int(rng.integers(3, 14))
