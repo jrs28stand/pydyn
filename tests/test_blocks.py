@@ -171,3 +171,22 @@ def test_static_blocks_are_solved_one_after_the_other_as_dynare_does(tmp_path):
     ys = dict(zip(res.model.endo_names, res.oo_["steady_state"].ravel()))
     assert ys["a"] == 0 and ys["b"] == 0
     assert abs(ys["y"] - 0.07759441866205) < 1e-9 and abs(ys["k"] - 2.40546834135413) < 1e-9
+
+
+def test_determinant_of_a_large_sparse_matrix_underflows_as_octave_does():
+    from scipy import sparse
+    from pydyn.block_decomposed import _det
+    d = np.r_[np.full(400, 1e3), np.full(400, -1e-4)]          # the running product overflows first; det is 1e-400
+    assert _det(sparse.diags(d, format="csc")) == 0.0
+
+
+def test_a_complex_element_of_a_block_is_nan_and_the_others_are_kept():
+    from pydyn import matlab as ml
+    a = np.array([[-1.0, 4.0]])
+    with pytest.raises(ml.Unsupported):
+        ml.power(a, 0.5)
+    with ml.complex_as_nan():
+        r = ml.power(a, 0.5)
+    assert np.isnan(r[0, 0]) and r[0, 1] == 2.0
+    with pytest.raises(ml.Unsupported):
+        ml.power(a, 0.5)
