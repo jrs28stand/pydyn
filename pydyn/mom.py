@@ -27,6 +27,7 @@ The statement ``method_of_moments`` (``mom.run`` with its options, results, file
 """
 from __future__ import annotations
 
+import collections
 import contextlib
 import math
 
@@ -318,6 +319,7 @@ class MomentsEstimation(Estimation):
         self.obs_var = self.inv_order_var[self._obs_decl]             # options_mom_.mom.obs_var (0-based)
         #: numbers of the last evaluation that computed the moments: ``Q``, ``model_moments``, ``irf_model_varobs``, ``params``
         self.last = {}
+        self._rules_kept = collections.OrderedDict()                  # solutions of order 2 and 3 (_solution)
         self.vector_output = self.compute_derivs = False
         self.Sw = None
 
@@ -357,11 +359,30 @@ class MomentsEstimation(Estimation):
                                     "state_var": self.state_var, "order": 1, "pruning": False}
             m = self.model
             p_in = self.model_params(theta)
-            ys, params = steady_state(m, p_in)
-            params = np.array(params, float)
-            if steady_state_introduced_nan(m, p_in, params):
-                raise SteadyStateError("the steady-state computation made a parameter NaN (Dynare's info 24)", 24)
-            return ys, params, self._higher_order_rules(ys, params, Q)
+            # only the shocks' parameters moved (finite differences) or the point was solved before: the steady state and the rules
+            # stay, but for the correction for risk
+            key = None if self._reuse_plan() is None else (self._ss_context_key(), p_in.tobytes())
+            hit = self._rules_kept.get(key) if key is not None else None
+            if hit is not None:
+                self._rules_kept.move_to_end(key)
+                ys, params, dr, Q0, parts = hit
+                if np.array_equal(Q, Q0):
+                    return ys, params, dr
+                if parts:
+                    from .second_order import risk_correction
+                    return ys, params, {**dr, **risk_correction(parts["LHS"], parts["RHS"], Q)}
+            else:
+                ys, params = steady_state(m, p_in)
+                params = np.array(params, float)
+                if steady_state_introduced_nan(m, p_in, params):
+                    raise SteadyStateError("the steady-state computation made a parameter NaN (Dynare's info 24)", 24)
+            parts = {}
+            dr = self._higher_order_rules(ys, params, Q, parts)
+            if key is not None:
+                self._rules_kept[key] = ys, params, dr, np.array(Q, float), parts
+                if len(self._rules_kept) > 16:
+                    self._rules_kept.popitem(last=False)
+            return ys, params, dr
         except SteadyStateError as exc:
             code = getattr(exc, "code", 20)
             i2 = getattr(exc, "info2", np.nan)
@@ -371,7 +392,7 @@ class MomentsEstimation(Estimation):
             code, pen = (int(info[0]), _info_penalty(int(info[0]), info[1])) if info is not None else self._bk_penalty(theta)
             raise _Rejected(f"solution: {exc}", code, pen, info=tuple(info) if info is not None else (code, pen)) from None
 
-    def _higher_order_rules(self, ys, params, Q):
+    def _higher_order_rules(self, ys, params, Q, parts=None):
         from .korder import KOrderError, k_order
         m, qz = self.model, self.options["qz_criterium"]
         korder = bool(self.mom.get("k_order_solver")) or self.moment_order > 2
@@ -381,7 +402,7 @@ class MomentsEstimation(Estimation):
                           Sigma_e=Q)
                 if not korder:                     # dyn_second_order_solver.m; the pruning tensors of the k-order library are not needed
                     from .second_order import second_order
-                    return second_order(m, reduction=getattr(m, "_reduction_default", None), **kw)
+                    return second_order(m, reduction=getattr(m, "_reduction_default", None), parts=parts, **kw)
                 return k_order(m, order=2, **kw)
             return k_order(m, order=self.moment_order, ys=np.asarray(ys, float), params=params, pruning=bool(self.mom.get("pruning")),
                            loglinear=False, qz_criterium=qz, Sigma_e=Q)
