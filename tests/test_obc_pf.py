@@ -228,3 +228,54 @@ def test_search_starts_closer_when_its_start_has_no_solution(nkm):
     r = [regime_particle_filter(tr, f["Y"], f["R"], Q, 400, s, obs_rows=tr.obs_rows_of(e._obs_decl)) for s in range(4)]
     assert max(x.unguided.max() for x in r) == 0 and min(x.ess.min() for x in r) > 0.3 * 400
     assert np.std([x.log_likelihood for x in r]) < 0.6
+
+
+def test_average_of_independent_filters(nk):
+    from pydyn.obc_pf import average_filters, filter_seeds
+    tr, rows = nk()
+    Y, R, B = _simulate(tr, rows, 4, 30, 0.05)
+    Y[:, 10] = np.nan
+    rs = [regime_particle_filter(tr, Y, R, Q1, 100, s, obs_rows=rows) for s in filter_seeds(3, 4)]
+    ll = np.array([r.log_likelihood for r in rs])
+    a = average_filters(rs)
+    assert a.log_likelihood == pytest.approx(np.log(np.mean(np.exp(ll - ll.max()))) + ll.max(), abs=1e-10)
+    np.testing.assert_allclose(a.filters, ll)
+    first = [r.lik[0] for r in rs]
+    assert a.lik[0] == pytest.approx(np.log(np.mean(np.exp(first))), abs=1e-10)        # the density of period 1: the plain mean
+    one = average_filters(rs[:1])
+    np.testing.assert_allclose(one.lik, rs[0].lik, atol=1e-10)
+    np.testing.assert_allclose(one.filtered, rs[0].filtered, atol=1e-10)
+    np.testing.assert_allclose(one.ess, rs[0].ess, rtol=1e-10)
+    # a filter without a value counts as zero, a collapsed one as nothing
+    b = average_filters(rs + [None])
+    assert b.log_likelihood == pytest.approx(a.log_likelihood + np.log(4 / 5), abs=1e-10)
+    # the presample is left out of the sum but not of the weights
+    assert average_filters(rs, presample=5).log_likelihood == pytest.approx(a.lik[5:].sum(), abs=1e-10)
+
+
+def test_filters_option_in_the_estimation(nkm):
+    from pydyn.obc_pf import filter_seeds
+    e, th = _est(nkm, nobs=40, obc_order=2, obc_pf_filters=3, **PF)
+    a = e.log_likelihood(th)
+    assert a == e.log_likelihood(th) and e.last_result.filters.size == 3
+    each = [_est(nkm, nobs=40, obc_order=2, obc_pf_seed=s, **PF)[0].log_likelihood(th) for s in filter_seeds(0, 3)]
+    np.testing.assert_allclose(e.last_result.filters, each)
+    assert a == pytest.approx(np.log(np.mean(np.exp(np.array(each) - max(each)))) + max(each), abs=1e-9)
+    assert e.log_likelihood_contributions(th).sum() == pytest.approx(a)
+    with pytest.raises(ValueError, match="obc_pf_filters"):
+        _est(nkm, obc_order=2, obc_pf_filters=0, **PF)
+
+
+def test_warning_when_the_filter_has_lost_the_state(nk):
+    from pydyn.obc_pf import lost_from
+    tr, rows = nk()
+    Y, R, B = _simulate(tr, rows, 4, 40, 0.05)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        r = regime_particle_filter(tr, Y, R, Q1, 200, 0, obs_rows=rows)
+    assert lost_from(r) is None and 0.3 < r.shock_size.mean() < 2
+    bad = Y.copy()
+    bad[:, 15:30] += 0.02 * (-1.0) ** np.arange(15)                                   # far outside what the model can do
+    with pytest.warns(RuntimeWarning, match="lost the state"):
+        r = regime_particle_filter(tr, bad, R, Q1, 200, 0, obs_rows=rows)
+    assert 6 <= lost_from(r) <= 31
