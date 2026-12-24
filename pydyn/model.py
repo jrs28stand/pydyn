@@ -892,7 +892,11 @@ class Model:
         elif kind in ("irf_calibration", "moment_calibration"):
             # Shocks.cc: options_.endogenous_prior_restrictions.irf / .moment = {...} (a second block replaces the first)
             spec = dict(self.endogenous_restrictions or {"irf": [], "moment": [], "relative_irf": False})
-            span = lambda s: np.arange(*(int(x) + i for i, x in enumerate((s.split(":") * 2)[:2])), dtype=float)          # noqa: E731
+
+            def span(s):                                   # 3, -2:2 or -(1:4)
+                sign, s = (-1.0, s.strip()[2:-1]) if s.strip().startswith("-(") else (1.0, s.strip().strip("()"))
+                ends = [int(x) for x in s.split(":")]
+                return sign * np.arange(ends[0], ends[-1] + 1, dtype=float)
             if kind == "irf_calibration":
                 spec["irf"] = [(d["endogenous"], d["exogenous"], span(d["periods"]), (self._value(d["lower_bound"]), self._value(d["upper_bound"])))
                                for d in st.get("irf_restrictions", [])]

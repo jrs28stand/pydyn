@@ -309,7 +309,7 @@ class SmootherResult:
     # --- working arrays (deviations from the constant, declaration order)
     smoothed: np.ndarray = None        # (T, n_endo) smoothed deviations
     updated: np.ndarray = None         # (T, n_endo)
-    filtered: np.ndarray = None           # (T, n) one-step-ahead forecasts a_{t|t-1}, deviations (aK(1,:,1:T) of DsgeSmoother.m)
+    aK: np.ndarray = None              # (filter_step_ahead's steps, n_endo, T + max step) the k-step-ahead forecasts, deviations (aK of DsgeSmoother.m)
     init_state: np.ndarray = None      # (n_endo,) smoothed deviation in period 0
     shocks: np.ndarray = None          # (T, n_exo)
     measurement_errors: np.ndarray = None   # (T, n_obs); NaN where the observation is missing
@@ -1729,7 +1729,7 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
         Variance=np.moveaxis(out["P"], 0, -1) if want_PK else None,
         State_uncertainty=np.moveaxis(out["V"], 0, -1) if want_V else None,
         Init_State_uncertainty=out["V0"] if want_V else None,
-        smoothed=alphahat, updated=updated, filtered=aK[0, :, :smpl].T.copy(), init_state=out["alphahat0"], shocks=out["etahat"],
+        smoothed=alphahat, updated=updated, aK=aK[np.array(fsa) - 1] if fsa else aK[:1], init_state=out["alphahat0"], shocks=out["etahat"],
         measurement_errors=eps, data=Yd.T, obs_constant=obs_const, me_variance=np.diag(Hme).copy(), G=G, H=Hs, obs_index=mf,
         kalman_algo=kalman_algo, diffuse_periods=out["d"], options=opts,
         Trend={v: full_trend[:, i] for i, v in enumerate(names)}, TrendCoeffs=step,

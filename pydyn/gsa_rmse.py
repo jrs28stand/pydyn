@@ -44,35 +44,34 @@ def stocks(res, est, smoothers):
     m = res.model
     endo, obs = list(m.endo_names), list(est.varobs)
     B, gend, n = len(smoothers), smoothers[0].nobs, len(endo)
-    delta = [np.asarray(res._posterior_log_delta(r), float)[:, None] for r in smoothers]
-    wide = lambda get: np.stack([np.vstack([np.asarray(get(r)[v], float) for v in endo]) + d for r, d in zip(smoothers, delta)], axis=2)  # noqa: E731
-    ks = [np.asarray(r.FilteredVariablesKStepAhead, float) + d[None] for r, d in zip(smoothers, delta)]
     io = [endo.index(v) for v in obs]
-    for r, a in zip(smoothers, ks):
-        # columns that hold no k-step forecast (aK = 0 there): Dynare adds the prefilter's correction and the trend to them too
-        steps, last = list(r.filter_step_ahead), a.shape[2]
-        for i, v in zip(io, obs):
-            t = np.asarray(r.Trend[v], float)
-            line = float(r.Constant[v][0]) + np.concatenate([t, t[-1] + r.TrendCoeffs[i] * np.arange(1.0, last - gend + 1)])
-            for j, k in enumerate(steps):
-                hi = last - (max(steps) - k)
-                a[j, i, :k], a[j, i, hi:] = line[:k], line[hi:]
-    trend = np.full((n, gend, B), np.nan)
-    init, tc = np.zeros((n, B)), np.zeros((n, B))
-    for b, r in enumerate(smoothers):
-        ys = np.log(r.SteadyState) if r.loglinear else np.asarray(r.SteadyState, float)
-        for i, v in enumerate(endo):
-            init[i, b] = float(r.Init_State[v]) + delta[b][i, 0]
-        for i, v in zip(io, obs):
-            trend[i, :, b] = r.Trend[v]
-            init[i, b] += float(r.Trend[v][0]) + float(r.Constant[v][0]) - ys[i]
-        tc[:, b] = r.TrendCoeffs
-    out = {"smooth": wide(lambda r: r.SmoothedVariables), "update": wide(lambda r: r.UpdatedVariables),
+    steps = smoothers[0].aK.shape
+    out = {"smooth": np.empty((n, gend, B)), "update": np.empty((n, gend, B)), "filter_step_ahead": np.empty(steps + (B,)),
+           "smoothed_constant": np.empty((n, gend, B)), "smoothed_trend": np.full((n, gend, B), np.nan), "init_state": np.empty((n, B)),
+           "trend_coeff": np.zeros((n, B)),
            "inno": np.stack([np.vstack([np.asarray(r.SmoothedShocks[v], float) for v in m.exo_names]) for r in smoothers], axis=2)}
     if est._groups["vn"]:
         out["error"] = np.stack([np.vstack([np.asarray(r.SmoothedMeasurementErrors[v], float) for v in obs]) for r in smoothers], axis=2)
-    out["filter_step_ahead"] = np.stack(ks, axis=3)
-    out.update(trend_coeff=tc, init_state=init, smoothed_constant=wide(lambda r: r.Constant), smoothed_trend=trend)
+    for b, r in enumerate(smoothers):
+        with np.errstate(all="ignore"):
+            const = np.log(r.SteadyState) if r.loglinear else np.asarray(r.SteadyState, float)
+        c = const[:, None]
+        trend = np.vstack([np.asarray(r.Trend[v], float) for v in obs])
+        ahead = steps[2] - gend
+        shifted = np.hstack([trend, trend[:, -1:] + np.asarray(r.TrendCoeffs, float)[io][:, None] * np.arange(1.0, ahead + 1)])
+        out["smoothed_trend"][io, :, b], out["trend_coeff"][:, b] = trend, r.TrendCoeffs
+        mean = (-c[io] + np.asarray(r.obs_constant, float)[:, None]) if r.options["prefilter"] else None      # mean_correction
+        S, U, F, K, i0 = np.asarray(r.smoothed).T + c, np.asarray(r.updated).T + c, r.aK + c[None], np.repeat(c, gend, axis=1), r.init_state + const
+        i0[io] = i0[io] + trend[:, 0]
+        S[io], U[io] = S[io] + trend, U[io] + trend
+        if mean is None:
+            F[:, io] = F[:, io] + shifted
+        else:
+            i0[io] = i0[io] + mean[:, 0]
+            S[io], U[io], K[io] = S[io] + mean, U[io] + mean, K[io] + mean
+            F[:, io] = F[:, io] + mean + shifted
+        out["smooth"][..., b], out["update"][..., b], out["filter_step_ahead"][..., b] = S, U, F
+        out["smoothed_constant"][..., b], out["init_state"][:, b] = K, i0
     return out
 
 
@@ -371,7 +370,7 @@ class RmseMixin:
                 r = smooth(self.m, estimation=est, theta=np.asarray(theta, float), smoother_redux=bool(res.opt_flag("smoother_redux")))
             except SmootherError as exc:
                 raise _R().ResultsError(f"sensitivity: smoother: {exc}") from None
-        y0, y = r.filtered[:gend, js], np.asarray(r.updated, float)[:, js]
+        y0, y = r.aK[0][js, :gend].T, np.asarray(r.updated, float)[:, js]
         if self.as_dynare("fit_at_mode_mixes_series"):
             # reshape(squeeze(aK(1,jxj,1:gend)), [gend length(jxj)]): the matrix (series, time) is not transposed, so with two or
             # more series the forecasts are attributed to the wrong series and dates
@@ -471,6 +470,9 @@ class RmseMixin:
         for iy, v in enumerate(obs):
             with np.errstate(invalid="ignore"):
                 ipar = np.flatnonzero((PPV[iy] < alpha).any(axis=0))
+            if len(PPV) == 1 and self.as_dynare("single_series_first_parameter"):
+                # squeeze(PPV(iy,:,:)) is a column here, so any() gives one value and find() gives 1
+                ipar = np.arange(1 if ipar.size else 0)
             panels(ipar, lambda i, j: PPV[iy, i, j] < alpha or i == iy, lambda f: f"{tradeoff} observed variable {v}", v,
                    lambda f: f"{tradeoff} observed variable {label[iy]}", f"rmse_{kind}_{v}")
         panels(several, lambda i, j: bool(SP[j, i]), lambda f: f"{tradeoff} estimated params and shocks {f}", "params",

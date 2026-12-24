@@ -263,6 +263,7 @@ AS_DYNARE = {
     "screening_reads_prior_file",  # screening after neighborhood_width reads <fname>_prior.mat; the sample is in <fname>_mc.mat
     "screening_tex_names",         # the screening's TeX names are looked up by the parameter's number in M_.params
     "fit_at_mode_mixes_series",    # rmse_mode, rmse_pmean: a missing transpose mixes series and dates of the forecasts
+    "single_series_first_parameter",  # rmse of one series: the trade-off figure shows the first parameter, not the significant ones
     "first_likelihood_data",       # the posterior kernel at the draws uses the first data set read in the run
 }
 
@@ -559,7 +560,7 @@ class GsaRun(StabilityMixin, MappingMixin, RmseMixin):
             part = getattr(exc, "partial", None) or {}
             ys = getattr(exc, "ys", None)
             return code, _Solution(ys=part.get("ys", ys), eig=part.get("eigval"), cal=cal)
-        return 0, _Solution(ys=np.asarray(sol.ys, float), eig=sol.eigenvalues, cal=cal, G=sol.G, H=sol.H, sol=sol)
+        return 0, _Solution(ys=np.asarray(sol.steady_state, float), eig=sol.eigenvalues, cal=cal, G=sol.G, H=sol.H, sol=sol)
 
     def restrictions(self, s, data=False, restrict=True):
         """``endogenous_prior_restrictions`` at a solution."""
