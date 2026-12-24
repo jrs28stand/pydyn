@@ -523,6 +523,13 @@ posterior and prior moments use the same function. pydyn computes every period, 
 `steady` never resets `options_.homotopy_mode`, so every later `steady;` walks the homotopy again and overwrites a parameter or exogenous value set in between with the
 final value of `homotopy_setup`. In pydyn a plain `steady;` uses the present values; `replicate_dynare_bugs=True` repeats the homotopy as Dynare does.
 
+<a id="dynare-bug-change-type-parameter-value"></a>
+#### A parameter's value given before `change_type` (`change-type-parameter-value`)
+
+In `parameters r t q; t=0.4; change_type(var) t;` the driver writes `M_.params(k) = 0.4` with `k` the number of `t` among its new type, here the second endogenous
+variable: the second parameter is overwritten, silently. pydyn only defines the workspace variable `t`; `replicate_dynare_bugs=True` overwrites the parameter too.
+No warning where the parameter is set again before anything reads it.
+
 <a id="dynare-bug-check-after-order3"></a>
 #### `check` after an order-3 `stoch_simul` (`check-after-order3`) - noted, not corrected
 

@@ -22,6 +22,7 @@ import numpy as np
 from . import dates as _dates
 from . import external, matlab, resid_m
 from .declared import Declared, DeclaredError
+from .dynare_bugs import dynare_bug
 from .preprocessor import RESID_M_FILE
 from .expr import FAST_ERRORS, FAST_NAMESPACE, NAMESPACE, VNAMESPACE, VArr, Translator, safe_name, temp_name
 from .options import ACCUMULATED_OPTIONS
@@ -704,6 +705,26 @@ class Model:
         except Exception:                                   # a vector (or anything the MATLAB interpreter evaluates)
             return np.atleast_1d(np.asarray(self._matlab.eval_value(text, vector=True), float))
 
+    def _write_at_new_number(self, st):
+        """``t=0.4;`` of a parameter that change_type has made a variable: Dynare's driver writes ``M_.params(k) = 0.4`` with k the
+        number of t in its new type, which is the number of another parameter (registered bug change-type-parameter-value)."""
+        name = st["name"]
+        k = next((d[name] for d in (self._ie, self._ix, self._ixd) if name in d), None)
+        if k is None or k >= len(self.params):
+            return
+        value, other = self.workspace[name], self.param_names[k]
+        if np.array_equal(self.params[k], value, equal_nan=True):
+            return
+        uses = re.compile(rf"\b{re.escape(other)}\b")
+        later = next((i for i, s in enumerate(self.statements) if s is st), None)
+        for s in [] if later is None else self.statements[later + 1:]:
+            if s["statementName"] != "param_init" or uses.search(s["value"]):
+                break
+            if s["name"] == other:                    # set again before anything reads it: the two behaviours agree
+                return
+        if dynare_bug("change-type-parameter-value", getattr(self, "_replicate_dynare_bugs", False), self):
+            self.params[k] = value
+
     def _exec_statement(self, st):
         """One Dynare statement of the .mod file."""
         kind = st["statementName"]
@@ -716,6 +737,7 @@ class Model:
                 self.params[self._ip[st["name"]]] = self._value(st["value"])
             else:
                 self.workspace[st["name"]] = self._value(st["value"])
+                self._write_at_new_number(st)
         elif kind == "initval" or (kind == "endval" and "learnt_in" not in st):
             target = self.initval if kind == "initval" else self.endval
             self._endval_seen = self._endval_seen or kind == "endval"
