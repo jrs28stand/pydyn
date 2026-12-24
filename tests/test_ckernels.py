@@ -12,6 +12,12 @@ sim = importlib.import_module("pydyn.simulate")      # the module (pydyn.simulat
 pytestmark = pytest.mark.skipif(_ckernel.lib() is None, reason="no C compiler: compiled kernels unavailable")
 
 
+@pytest.fixture(autouse=True)
+def _exact_order(monkeypatch):
+    """the kernels that take the sums in the order of the Python code (test_regroup_kalman.py tests the others)"""
+    monkeypatch.setenv("PYDYN_REGROUP", "0")
+
+
 def _python(fun, *args, **kw):
     lib = _ckernel._lib
     _ckernel._lib = None

@@ -10,6 +10,8 @@ import math
 
 import numpy as np
 
+from . import _ckernel
+
 __all__ = ["seqsum", "ddot", "gemv_n", "gemv_t", "gemm", "norm2", "mean_cols"]
 
 
@@ -27,6 +29,9 @@ def gemv_n(A, x):
     """``A * x`` (reference ``dgemv('N')``: the columns of A, scaled by x(j), are added one after the other)."""
     A = np.asarray(A, float)
     x = np.asarray(x, float).ravel()
+    y = _ckernel.rb_gemv(A, x, True)                   # the loop below in C, bit for bit
+    if y is not None:
+        return y
     y = np.zeros(A.shape[0])
     for j in range(A.shape[1]):
         y = y + x[j] * A[:, j]
@@ -37,6 +42,9 @@ def gemv_t(A, x):
     """``A' * x`` (reference ``dgemv('T')``: one sequential dot product per column)."""
     A = np.asarray(A, float)
     x = np.asarray(x, float).ravel()
+    y = _ckernel.rb_gemv(A.T, x, False)
+    if y is not None:
+        return y
     return np.array([seqsum(A[:, j] * x) for j in range(A.shape[1])])
 
 
@@ -44,6 +52,9 @@ def gemm(A, B):
     """``A * B`` (reference ``dgemm('N','N')``: sequential over the inner index)."""
     A = np.asarray(A, float)
     B = np.asarray(B, float)
+    C = _ckernel.rb_gemm(A, B)
+    if C is not None:
+        return C
     C = np.zeros((A.shape[0], B.shape[1]))
     for l in range(A.shape[1]):
         C = C + A[:, l:l + 1] * B[l:l + 1, :]

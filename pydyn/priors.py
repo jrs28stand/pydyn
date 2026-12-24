@@ -426,14 +426,20 @@ class Prior:
     def _each(self, x, plan):
         x = np.asarray(x, float)
         if x.ndim == 1 and len(x) == len(plan):
+            last, key = self.__dict__.get("_plan_last"), x.tobytes()
+            if last is not None and last[0] is plan and last[1] == key:      # the samplers ask for the same point twice (logpdf, density)
+                return last[2].copy()
             try:
-                return np.array([f(v) for f, v in zip(plan, x.tolist())], float)
+                out = np.array([f(v) for f, v in zip(plan, x.tolist())], float)
             except (ArithmeticError, ValueError):       # a division by zero or an overflow: numpy's scalars go on
                 pass
+            else:
+                self.__dict__["_plan_last"] = (plan, key, out)
+                return out.copy()
         return self._logpdf_each_np(x)
 
     def __getstate__(self):
-        return {k: v for k, v in self.__dict__.items() if k != "_plan"}         # functions made on the spot do not travel
+        return {k: v for k, v in self.__dict__.items() if k not in ("_plan", "_plan_density", "_plan_last")}         # functions made on the spot do not travel
 
     def _density_plan(self):
         """One function of a float per element, with the terms that do not depend on the parameter worked out, and the elements of
@@ -494,24 +500,34 @@ class Prior:
         x = np.asarray(x, float)
         if not len(self):
             return 0.0
+        key = (self.shape.tobytes(), self.p3.tobytes(), self.p4.tobytes(), _rl.exact())
+        kept = self.__dict__.get("_plan_density")
+        if kept is None or kept[0] != key:
+            groups = []
+            for sh in (5, 3, 2, 1, 4, 6, 8):
+                idx = np.nonzero(self.shape == sh)[0]
+                if idx.size:
+                    with np.errstate(all="ignore"):              # lpd - sum(log(p4-p3)): Octave's sum adds left to right
+                        c = float(np.cumsum(_rl.log(self.p4[idx] - self.p3[idx]))[-1]) if sh == 5 else 0.0
+                    groups.append((sh, idx.tolist(), self.p3[idx].tolist(), self.p4[idx].tolist(), c))
+            kept = self.__dict__["_plan_density"] = (key, groups)
         total = 0.0
-        each_ = None
-        for sh in (5, 3, 2, 1, 4, 6, 8):
-            idx = np.nonzero(self.shape == sh)[0]
-            if not idx.size:
-                continue
+        each = None
+        xl = x.ravel().tolist()
+        for sh, idx, lo, hi, c in kept[1]:
             if sh == 5:
-                if np.any(x[idx] - self.p3[idx] < 0) or np.any(x[idx] - self.p4[idx] > 0):
-                    return -np.inf
-                with np.errstate(all="ignore"):
-                    logs = _rl.log(self.p4[idx] - self.p3[idx])
-                total = total - float(np.cumsum(logs)[-1])          # lpd - sum(log(p4-p3)): Octave's sum adds left to right
+                for i, a, b in zip(idx, lo, hi):
+                    if xl[i] - a < 0 or xl[i] - b > 0:
+                        return -np.inf
+                total = total - c
                 continue
-            if each_ is None:
-                each_ = self.logpdf_each(x)
-            each = each_[idx]
-            total = total + float(np.cumsum(each)[-1])
-            if sh not in (3,) and np.isinf(total):
+            if each is None:
+                each = self.logpdf_each(x).tolist()
+            v = each[idx[0]]
+            for i in idx[1:]:
+                v += each[i]
+            total = total + v
+            if sh not in (3,) and math.isinf(total):
                 return total
         return total
 

@@ -12,7 +12,8 @@
  * BIT FOR BIT WITH THE PYTHON CODE, which stays the definition: every step calls the library the Python code calls, with the same
  * arguments, workspace sizes included (they decide the block sizes).  LAPACK is scipy's (32-bit integers; pointers from
  * scipy.linalg.cython_lapack, set by pydyn_set_scipy_lapack), products and numpy.linalg.solve are numpy's (kalman.c).
- * Whatever is not a plain solution goes back to Python with a code.
+ * Whatever is not a plain solution goes back to Python with a code.  With regroup (default mode) dgges's ordering step is regroup.c's: the same
+ * steps, equal up to rounding.
  */
 #include <math.h>
 #include <stdint.h>
@@ -26,6 +27,9 @@ typedef int (*sel2_t)(double *, double *);
 /* kalman.c */
 void pydyn_c_matmul(bint m, bint n, bint p, const double *A, bint am, bint an, const double *B, bint bn, bint bp, double *C);
 int pydyn_np_solve(int n, int nrhs, const double *A, int64_t sa0, int64_t sa1, const double *B, int64_t sb0, int64_t sb1, double *X);
+
+/* regroup.c */
+int pydyn_rg_reorder(int n, double *S, double *T, double *Z, double c2, double *ar, double *ai, double *be, int *sdim);
 
 static void (*l_geqrf)(int *, int *, double *, int *, double *, double *, int *, int *);
 static void (*l_ormqr)(char *, char *, int *, int *, int *, double *, int *, double *, double *, int *, double *, int *, int *);
@@ -82,7 +86,7 @@ static void np_cdiv(double ar, double ai, double b, double *out)
 int pydyn_first_order(int n_, int k_, const double *fm, int64_t m0, int64_t m1, const double *f0, int64_t c0, int64_t c1,
                       const double *fp, int64_t p0, int64_t p1, const double *fu, int64_t u0, int64_t u1, const unsigned char *lag,
                       const unsigned char *lead, double qz, double zt, double *G, double *H, double *gx, double *eig, int *cnt,
-                      double *rcond)
+                      double *rcond, int regroup)
 {
     bint n = n_, k = k_;
     int status = 1;
@@ -148,7 +152,16 @@ int pydyn_first_order(int n_, int k_, const double *fm, int64_t m0, int64_t m1, 
         double vsl;
         int one = 1, l3 = (int)lwg, sdim = 0;
         sel_c = qz * qz;
-        l_gges("N", "V", "S", sel_gges, &in, S, &in, T, &in, &sdim, ar, ai, be, &vsl, &one, w, &in, work, &l3, iw, &info);
+        int ordered = 0;
+        double *kept = regroup && nd > 7 ? (double *)malloc(sizeof(double) * (size_t)(2 * nd * nd)) : NULL;
+        if (kept) {                                     /* dgges without ordering, then its ordering step in regroup.c: up to rounding the same */
+            memcpy(kept, S, sizeof(double) * (size_t)(2 * nd * nd));
+            l_gges("N", "V", "N", sel_gges, &in, S, &in, T, &in, &sdim, ar, ai, be, &vsl, &one, w, &in, work, &l3, iw, &info);
+            ordered = info == 0 && pydyn_rg_reorder(in, S, T, w, sel_c, ar, ai, be, &sdim);
+            if (!ordered) memcpy(S, kept, sizeof(double) * (size_t)(2 * nd * nd));
+            free(kept);
+        }
+        if (!ordered) l_gges("N", "V", "S", sel_gges, &in, S, &in, T, &in, &sdim, ar, ai, be, &vsl, &one, w, &in, work, &l3, iw, &info);
         if (info) goto done;
         cnt[4] = sdim;
         for (bint i = 0; i < nd; i++) if (ai[i] != 0) cnt[5] = 1;                   /* (NaN != 0) */

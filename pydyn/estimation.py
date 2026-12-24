@@ -94,7 +94,7 @@ import numpy as np
 from scipy import linalg
 
 from ._lazy import optimize
-from . import kalman
+from . import _ckernel, kalman
 from . import refblas as _rb
 from . import reflapack as _rl
 from . import _parallel
@@ -103,6 +103,7 @@ from .model import ModelError
 from .perturbation import (BlanchardKahnError, SolverOptionError, aim_solve, aim_solver_set, dr_ordering, first_order,
                            solve_first_order_octave, solve_linear_re)
 from .priors import Prior, PriorError
+from ._quick_solution import _STEADY_STATE, quick as _quick
 from .steady import SteadyStateError, steady_state
 
 __all__ = ["Estimation", "BlockEstimation", "EstimationError", "ModeResult", "MCMCResult", "load_data", "read_m_data",
@@ -1956,6 +1957,9 @@ class Estimation:
     def _covariances(self, theta):
         """``(Sigma_e, H, Correlation_matrix_ME)`` implied by ``theta`` (the last as ``set_all_parameters`` stores it)."""
         g = self._groups
+        Q = self._diagonal_Q(theta)
+        if Q is not None:
+            return Q, self._H0.copy(), self._corrME0.copy()
         Q, C = self._Sigma_e0.copy(), self._corr0.copy()
         H, CH = self._H0.copy(), self._corrME0.copy()
         o = 0
@@ -1982,13 +1986,32 @@ class Estimation:
                 H[k1, k2] = H[k2, k1] = self._H0[k1, k2]
         return Q, H, CH
 
+    def _diagonal_Q(self, theta):
+        """Sigma_e at ``theta`` when only standard deviations of uncorrelated shocks are estimated: the same operations as in
+        :meth:`_covariances` without those on zeros; else None."""
+        g, S, C = self._groups, self._Sigma_e0, self._corr0
+        kept = self.__dict__.get("_diag_kept")
+        if kept is None or kept[0] is not S or kept[1] is not C or kept[2] is not g:
+            sd = np.sqrt(np.diag(S))
+            plain = (g["vx"] and not (g["cx"] or g["vn"] or g["cn"] or self._calibrated_cov) and np.array_equal(C, np.eye(len(sd)))
+                     and np.isfinite(sd).all())
+            kept = self._diag_kept = (S, C, g, np.diag(sd * sd) if plain else None, [k for _, k, _ in g["vx"]])
+        if kept[3] is None:
+            return None
+        Q = kept[3].copy()
+        for k, v in zip(kept[4], theta[:len(kept[4])].tolist()):
+            sd = math.sqrt(math.pow(v, 2.0))
+            if not math.isfinite(sd):
+                return None
+            Q[k, k] = sd * sd
+        return Q
+
     def model_params(self, theta):
         """Copy of the model's parameter vector with the estimated structural parameters set."""
         p = np.array(self.model.params, float)
         g = self._groups
         o = self.n - len(g["p"])
-        for i, (_, k, _) in enumerate(g["p"]):
-            p[k] = theta[o + i]
+        p[[k for _, k, _ in g["p"]]] = theta[o:o + len(g["p"])]
         return p
 
     def calibration(self, theta, correlation_me=False) -> dict:
@@ -2054,12 +2077,31 @@ class Estimation:
         self._loggable = np.ones(m.n_endo, bool)
         self._loggable[skip] = False
 
+    def _plain_likelihood(self):
+        """The compiled steps after the solution (:class:`pydyn._ckernel.PlainLikelihood`) when the options ask for nothing but the
+        multivariate filter from the stationary distribution (or lik_init = 2) with Dynare's default Lyapunov solver; else None."""
+        o = self.options
+        if (o["lik_init"] not in (1, 2) or o["kalman_algo"] not in (0, 1) or o["conditional_likelihood"] or o["heteroskedastic_filter"]
+                or o["fast_kalman_filter"] or o["rescale_prediction_error_covariance"] or o.get("lyapunov_fp") or o.get("lyapunov_db")
+                or o.get("lyapunov_srs") or (o["lik_init"] == 2 and not o["Harvey_scale_factor"] > 0) or self._groups["i"]
+                or self._trend_expr is not None or getattr(self, "analytic_derivation", False)):
+            return None
+        key = (self._restrict, self._mf, self._obs_decl, self.data, self._data_index, self._no_more_missing)
+        kept = self.__dict__.get("_plain")
+        if kept is None or not all(map(_is, kept.key, key)):
+            kept = self._plain = _ckernel.PlainLikelihood(key, *key)
+        return kept if kept.ok else None
+
     def solve(self, theta):
         """Steady state and first-order solution at ``theta``.
 
         Returns ``(ys, G, H, params)`` with ``y_t - ys = G (y_{t-1} - ys) + H u_t`` in declaration
         order (in logs when ``loglinear`` is set) and the parameter vector actually used. Raises
         ``SteadyStateError`` or ``BlanchardKahnError``."""
+        return tuple(a.copy(order="K") for a in self._solve_kept(theta))       # same memory layout
+
+    def _solve_kept(self, theta):
+        """:meth:`solve` without the copies: the arrays are the kept ones and must not be changed."""
         m = self.model
         p_in = self.model_params(theta)
         plan = self._reuse_plan()
@@ -2070,7 +2112,7 @@ class Estimation:
             if hit is not None:                          # only shock / measurement-error parameters moved
                 self._solve_cache.move_to_end(k1)
                 self.solve_cache_stats["solution"] += 1
-                return tuple(a.copy(order="K") for a in hit)
+                return hit
             deps, written = plan
             k2 = None if deps is None else (ctx, p_in[deps].tobytes())
             hit2 = None if k2 is None else self._ss_cache.get(k2)
@@ -2082,13 +2124,25 @@ class Estimation:
                 params[written] = hit2[1][written]
             else:
                 self.solve_cache_stats["computed"] += 1
+                q = _quick(self) if steady_state is _STEADY_STATE and _rl.regroup() else None       # the plain case without the layers of the general functions
+                sy = None if q is None else q.steady(m, p_in)
+                out = None if sy is None else q.solution(*sy)
+                if out is not None:
+                    if k2 is not None:
+                        self._ss_cache[k2] = (out[0], out[3])
+                        if len(self._ss_cache) > _SOLVE_CACHE_SIZE:
+                            self._ss_cache.popitem(last=False)
+                    self._solve_cache[k1] = out
+                    if len(self._solve_cache) > _SOLVE_CACHE_SIZE:
+                        self._solve_cache.popitem(last=False)
+                    return out
                 ys, params = steady_state(m, p_in)
                 if k2 is not None:
                     self._ss_cache[k2] = (np.array(ys, float, order="K"), np.array(params, float, order="K"))
                     if len(self._ss_cache) > _SOLVE_CACHE_SIZE:
                         self._ss_cache.popitem(last=False)
             out = self._solve_from_steady_state(ys, params, p_in)
-            self._solve_cache[k1] = tuple(a.copy(order="K") for a in out)   # same memory layout
+            self._solve_cache[k1] = out
             if len(self._solve_cache) > _SOLVE_CACHE_SIZE:
                 self._solve_cache.popitem(last=False)
             return out
@@ -2406,8 +2460,10 @@ class Estimation:
             pos = [(i, j) for i, j in self._calibrated_cov_ME]
             raise _Rejected("the calibrated covariances of the measurement errors are inconsistent with their variances "
                             "(info 72)", 72, float(sum(Hm[i, j] ** 2 for i, j in pos) * 2))
+        if (np.count_nonzero(Q.diagonal()) + np.count_nonzero(Hm.diagonal()) < len(self._mf) and self._can_repeat()):
+            return self._minus_loglik_ungrouped(theta, return_lik, per_observation)       # stochastically singular: see there
         try:
-            ys, G, Hs, params = self.solve(theta)
+            ys, G, Hs, params = self._solve_kept(theta)
         except SteadyStateError as exc:
             code_ = getattr(exc, "code", 20)
             raise _Rejected(f"steady state: {exc}", code_, _info_penalty(code_, getattr(exc, "info2", np.nan)),
@@ -2419,6 +2475,14 @@ class Estimation:
             else:
                 code, pen = self._bk_penalty(theta)
             raise _Rejected(f"solution: {exc}", code, pen, info=tuple(info) if info is not None else (code, pen)) from None
+        plain = self._plain_likelihood() if _rl.regroup() else None
+        if plain is not None:                    # the steps below in one compiled call; None: they decide
+            res = plain(ys, G, Hs, Q, Hm, bool(o["loglinear"]), o["kalman_tol"], o["riccati_tol"], 2 - o["qz_criterium"],
+                        o["lyapunov_complex_threshold"], float(o["Harvey_scale_factor"]) if o["lik_init"] == 2 else 0.0, int(o["presample"]),
+                        kalman.LOG2PI, None if self.model.declared.initial_state is None else self._filter_initial_state(ys, params))
+            if res is not None:
+                self.last_filter = "multivariate"
+                return (res[0], res[1][int(o["presample"]):]) if return_lik else res[0]
         r = self._restrict
         kept = self.__dict__.get("_restrict_ix")
         if kept is None or kept[0] is not r:
@@ -2611,6 +2675,8 @@ class Estimation:
                                        rescale=bool(o["rescale_prediction_error_covariance"]),
                                        zflag=o["lik_init"] == 3, **kw)
             LIK, lik = out
+            if np.isinf(LIK) and self._can_repeat():
+                return self._minus_loglik_ungrouped(theta, return_lik, per_observation)
             if np.isinf(LIK):
                 if not o["use_univariate_filters_if_singularity_is_detected"]:
                     raise _Rejected("the forecast-error covariance is singular (info 50)", 50)
@@ -2620,9 +2686,12 @@ class Estimation:
             Tu, QQu = aug_sys(T, QQ)
             if P.shape[0] == mm and is_correlated():      # augment the state of the stationary (or large-variance) start
                 P, a = aug_P(P, Hm), aug_a(a)
+            _ckernel.singular_variance[0] = False
             LIK, lik = kalman.univariate_kalman_filter(Y[:, dp:], a, P, Tu, QQu, Hd, Zm, diffuse_periods=dp,
                                                        data_index=di, no_more_missing=nmm, return_lik=True,
                                                        lik_matrix=per_observation, **kw)
+            if _ckernel.singular_variance[0] and self._can_repeat():
+                return self._minus_loglik_ungrouped(theta, return_lik, per_observation)
         self.last_filter = {1: "multivariate", 2: "univariate", 3: "multivariate (diffuse)",
                             4: "univariate (diffuse)"}[algo]
         if np.isinf(LIK):
@@ -2847,6 +2916,23 @@ class Estimation:
             raise _Rejected(f"DSGE-VAR likelihood not defined (info {code})", code, pen)
         self.last_filter = "DSGE-VAR"
         return lik
+
+    def _can_repeat(self):
+        """May this evaluation be made again without regrouping?  Not when it leaves something for the next one (as :meth:`_parallel_blocker`)."""
+        from . import optimal_policy
+        return _rl.regroup() and not self.options.get("lyapunov_fp") and not optimal_policy.is_discretionary(self.model)
+
+    def _minus_loglik_ungrouped(self, theta, return_lik, per_observation):
+        """The evaluation again without :func:`pydyn.reflapack.regroup`, from the solution on.  For a forecast-error variance that is
+        singular: in a stochastically singular model variances are zero but for rounding, and their signs decide between leaving an
+        observation out and an info code, so these decisions are those of the definition, whatever the order of the sums elsewhere."""
+        kept = self._solve_cache, self._ss_cache
+        self._solve_cache, self._ss_cache = OrderedDict(), OrderedDict()
+        try:
+            with _rl.ungrouped():
+                return self._minus_loglik(theta, return_lik, per_observation)
+        finally:
+            self._solve_cache, self._ss_cache = kept
 
     def _heteroskedastic_QQ(self, R, Q, QQ=None):
         """``R Q R'`` (``QQ`` when given) or, with the heteroskedastic_filter option, its path over the sample

@@ -32,7 +32,8 @@ from pathlib import Path
 import numpy as np
 
 _DIR = Path(__file__).resolve().parent / "_ckernels"
-_SOURCES = ["kalman.c", "perturbation.c", "analytic_derivation.c", "octave_la.c", "octave_cplx.c", "libm_vec.c", "particle.c", "simfold.c"]
+_SOURCES = ["kalman.c", "perturbation.c", "analytic_derivation.c", "octave_la.c", "octave_cplx.c", "libm_vec.c", "particle.c",
+            "simfold.c", "regroup.c", "reflapack_small.c"]
 _FLAGS = ["-O2", "-ffp-contract=off", "-std=c99", "-shared", "-fPIC"]
 _lib = None
 _tried = False
@@ -186,7 +187,11 @@ def lib():
     L.pydyn_set_scipy_lapack.restype = None
     L.pydyn_set_scipy_lapack.argtypes = [_vp] * 8
     L.pydyn_first_order.restype = _i
-    L.pydyn_first_order.argtypes = [_i, _i] + [_vp, _q, _q] * 4 + [_vp, _vp, _d, _d] + [_vp] * 6
+    L.pydyn_first_order.argtypes = [_i, _i] + [_vp, _q, _q] * 4 + [_vp, _vp, _d, _d] + [_vp] * 6 + [_i]
+    L.pydyn_rg_reorder.restype = _i
+    L.pydyn_rg_reorder.argtypes = [_i, _vp, _vp, _vp, _d] + [_vp] * 4
+    L.pydyn_set_scipy_lapack2.restype = None
+    L.pydyn_set_scipy_lapack2.argtypes = [_vp] * 2
     L.pydyn_schur_sorted.restype = _i
     L.pydyn_schur_sorted.argtypes = [_i, _vp, _q, _q, _d, _vp, _vp, _ip]
     L.pydyn_c_matmul.restype = None
@@ -204,6 +209,35 @@ def lib():
     f = L.pydyn_kalman_filter
     f.restype = _i
     f.argtypes = [_i, _i, _i, _dp, _dp, _dp, _dp, _dp, _dp, _lp, _vp, _i, _d, _d, _dp, _dp, _lp, _ip, _vp, _i, _i, _dp]
+    f = L.pydyn_rg_kalman_filter
+    f.restype = _i
+    f.argtypes = [_i, _i, _i, _dp, _dp, _dp, _dp, _dp, _dp, _lp, _vp, _i, _d, _d, _dp, _dp, _lp, _ip, _vp, _i]
+    L.pydyn_rg_lyap_backsub.restype = _i
+    L.pydyn_rg_lyap_backsub.argtypes = [_i, _i, _vp, _q, _q, _vp, _q, _q, _vp, _i, _d]
+    L.pydyn_rg_smoother_fwd.restype = L.pydyn_rg_smoother_bwd.restype = _i
+    L.pydyn_rg_smoother_fwd.argtypes = [_i] * 5 + [_vp] * 6 + [_d] + [_vp] * 8
+    L.pydyn_rg_smoother_bwd.argtypes = [_i] * 5 + [_vp] * 11
+    L.pydyn_rb_gemm.restype = L.pydyn_rb_gemv.restype = L.pydyn_rl_lasr.restype = None
+    L.pydyn_rb_gemm.argtypes = [_q] * 3 + [_vp, _q, _q] * 2 + [_vp]
+    L.pydyn_rb_gemv.argtypes = [_q, _q, _vp, _q, _q, _vp, _i, _vp]
+    L.pydyn_rl_lasr.argtypes = [_i, _q, _q, _vp, _q, _q, _q, _vp, _vp]
+    L.pydyn_rl_potrf2.restype = L.pydyn_rl_chol2inv.restype = L.pydyn_rl_null_rows.restype = L.pydyn_rl_sytd2.restype = _i
+    L.pydyn_rl_potrf2.argtypes = [_q, _vp, _q]
+    L.pydyn_rl_chol2inv.argtypes = [_q, _vp, _vp]
+    L.pydyn_rl_null_rows.argtypes = [_q, _q, _vp, _vp, _vp]
+    L.pydyn_rl_sytd2.argtypes = [_q] + [_vp] * 5
+    L.pydyn_rg_univariate_filter.restype = _i
+    L.pydyn_rg_univariate_filter.argtypes = [_i] * 3 + [_vp] * 9 + [_i, _d, _d, _d, _vp]
+    L.pydyn_rg_solution.restype = _i
+    L.pydyn_rg_solution.argtypes = [_i, _i, _i, _vp, _vp, _d, _d] + [_vp] * 5
+    L.pydyn_rg_lik.restype = _i
+    L.pydyn_rg_lik.argtypes = [_i] * 5 + [_vp] * 6 + [_i] + [_vp] * 4 + [_i] + [_d] * 5 + [_i, _d] + [_vp] * 4
+    L.pydyn_rg_lyapunov.restype = _i
+    L.pydyn_rg_lyapunov.argtypes = [_i, _i, _vp, _vp, _vp, _q, _q, _d, _vp]
+    L.pydyn_rg_level.restype = _i
+    L.pydyn_rg_level.argtypes = [_i]
+    L.pydyn_rg_matmul.restype = None
+    L.pydyn_rg_matmul.argtypes = [_q, _q, _q, _d, _vp, _q, _q, _vp, _q, _vp, _q, _vp, _q, _i]
     L.pydyn_ola_idr.restype = _i
     L.pydyn_ola_idr.argtypes = [_i, _dp, _i, _i, _vp, _vp, _dp]
     f = L.pydyn_smoother_fwd
@@ -272,14 +306,26 @@ def _ptr(x):
     return None if x is None else _p(x, x.dtype)
 
 
+def _regroup():
+    from .reflapack import regroup
+    return regroup()
+
+
+#: state vectors longer than this stay with OpenBLAS's products (regroup.c has no cache blocking)
+REGROUP_MAX = 400
+#: Lyapunov equations smaller than this gain a microsecond or two at most: they keep their bits
+REGROUP_MIN = 8
+
+
 def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol, data_index=None, no_more_missing=0, steady_from=0,
-                  octave=False, zorder=False):
+                  octave=False, zorder=False, regroup=False):
     """The recursion of ``kalman.kalman_filter`` (constant QQ, no rescaling). Returns ``(status, det, q,
     k, t_steady, F)``: per period the forecast-error determinant, ``v @ iF @ v`` and the number of observed
     series; status 0 ok, 2 singular until the end of the sample, 3 rerun in Python (``t_steady``: the period; ``F``, the last output,
     its forecast-error variance, None otherwise).  ``octave``: products in the order
     of the reference BLAS (Octave's), as ``reflapack.mtimes``.  ``zorder``: the covariance update sums over the observed states in
-    increasing order (``kalman.kalman_filter``)."""
+    increasing order (``kalman.kalman_filter``).  ``regroup``: the same sums in the faster order of ``_ckernels/regroup.c``
+    (:func:`pydyn.reflapack.regroup`)."""
     pp, smpl = Y.shape
     n = T.shape[0]
     qpath = None
@@ -302,6 +348,12 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol, data_index=None
     det, q, kk = np.empty(smpl), np.empty(smpl), np.empty(smpl, np.int64)        # (the kernel sets them to zero first)
     ts = ctypes.c_int(smpl)
     L = lib()
+    if regroup and not (octave or zorder) and n <= (REGROUP_MAX if L.pydyn_rg_level(-1) else 12):      # level 0: no vector instructions
+        status = L.pydyn_rg_kalman_filter(pp, smpl, n, _addr(Y), _addr(a), _addr(P), _addr(T), _addr(QQ), _addr(H), _addr(z), _ptr(obs),
+                                          int(no_more_missing), float(kalman_tol), float(riccati_tol), _addr(det), _addr(q), _addr(kk),
+                                          _byref(ts), _ptr(qpath), int(steady_from))
+        if status != 3:                         # 3: a forecast-error variance for the code below
+            return status, det, q, kk, ts.value, None
     L.pydyn_set_ref_matmul(1 if octave else 0)
     try:
         status = L.pydyn_kalman_filter(pp, smpl, n, _addr(Y), _addr(a), _addr(P), _addr(T), _addr(QQ), _addr(H), _addr(z), _ptr(obs),
@@ -324,6 +376,150 @@ def kalman_lik(pp, det, q, kk, ts, start, log2pi):
     if _lib.pydyn_kalman_lik(pp, smpl, ts, start, _addr(det), _addr(q), _addr(kk), log2pi, p, p + 8 * smpl):
         return None
     return float(out[smpl]), out[:smpl]
+
+
+# ------------------------------------------------------------ small matrices in the reference BLAS's and LAPACK's order (reflapack_small.c)
+def _any_view(a):
+    """(address, row stride, column stride) of a non-empty 2-D float64 array of any layout, strides in elements; or None."""
+    if type(a) is not np.ndarray or a.dtype != np.float64 or a.ndim != 2 or not a.size:
+        return None
+    s0, s1 = a.strides
+    return None if (s0 | s1) & 7 or s0 < 0 or s1 < 0 else (_addr(a), s0 >> 3, s1 >> 3)
+
+
+def rb_gemm(A, B):
+    """``refblas.gemm`` or None."""
+    L = _lib if _tried else lib()
+    v, w = (None, None) if L is None else (_any_view(A), _any_view(B))
+    if v is None or w is None or A.shape[1] != B.shape[0]:
+        return None
+    C = np.empty((A.shape[0], B.shape[1]))
+    L.pydyn_rb_gemm(A.shape[0], A.shape[1], B.shape[1], *v, *w, _addr(C))
+    return C
+
+
+def rb_gemv(A, x, zero):
+    """``refblas.gemv_n`` (``zero``: the sums start from 0) or ``gemv_t`` of ``A'`` (they start from the first product); or None."""
+    L = _lib if _tried else lib()
+    v = None if L is None else _any_view(A)
+    if v is None or x.shape != (A.shape[1],):
+        return None
+    x, y = _contiguous(x), np.empty(A.shape[0])
+    L.pydyn_rb_gemv(A.shape[0], A.shape[1], *v, _addr(x), int(zero), _addr(y))
+    return y
+
+
+def rl_chol_upper(A):
+    """``fmincon._chol_upper``: ``(R, info)`` or None."""
+    L = _lib if _tried else lib()
+    if L is None or A.ndim != 2 or A.shape[0] != A.shape[1] or not A.size:
+        return None
+    a = np.array(np.triu(A), float, order="F")
+    info = L.pydyn_rl_potrf2(a.shape[0], _addr(a), a.shape[0])
+    return np.triu(a), info
+
+
+def rl_chol2inv(R):
+    """``fmincon._chol2inv`` or None."""
+    L = _lib if _tried else lib()
+    if L is None or R.ndim != 2 or R.shape[0] != R.shape[1] or not R.size:
+        return None
+    a, w = np.array(np.triu(R), float, order="F"), np.empty(R.shape[0])
+    return None if L.pydyn_rl_chol2inv(a.shape[0], _addr(a), _addr(w)) else np.ascontiguousarray(a)
+
+
+def rl_null_rows(A):
+    """``fmincon._null_rows_ref`` or None."""
+    L = _lib if _tried else lib()
+    m, n = A.shape
+    if L is None or not 0 < m < n:
+        return None
+    a, vt, w = np.array(A, float, order="F"), np.empty((n, n), order="F"), np.empty(3 * n + 3 * m + 2)
+    return None if L.pydyn_rl_null_rows(m, n, _addr(a), _addr(vt), _addr(w)) else np.ascontiguousarray(vt[m:, :])
+
+
+def rl_sytd2(a):
+    """``lapack_ref._dsytd2_upper``: ``(d, e, tau)`` with ``a`` overwritten, or None (``a`` unchanged)."""
+    L = _lib if _tried else lib()
+    n = a.shape[0]
+    if L is None or n < 2:
+        return None
+    f, w = np.array(a, float, order="F"), np.empty(5 * n)
+    p = _addr(w)
+    if L.pydyn_rl_sytd2(n, _addr(f), p, p + 8 * n, p + 16 * n, p + 24 * n):
+        return None
+    a[:] = f
+    return w[:n].copy(), w[n:2 * n - 1].copy(), w[2 * n:3 * n - 1].copy()
+
+
+def rl_lasr(forward, z, col0, c, s):
+    """``lapack_ref._dlasr_rv``: True when done."""
+    L = _lib if _tried else lib()
+    v, k = None if L is None else _any_view(z), len(c)
+    if v is None or not 0 <= col0 <= z.shape[1] - k - 1 or not z.flags.writeable:
+        return False
+    c, s = _contiguous(c), _contiguous(s)
+    L.pydyn_rl_lasr(int(forward), z.shape[0], k, *v, col0, _addr(c), _addr(s))
+    return True
+
+
+def quick_ready():
+    """Can :func:`quick_solution` run?"""
+    L = lib()
+    return L is not None and bool(_scipy_ready[0] or _scipy_lapack(L))
+
+
+def quick_solution(n, k, vals, pos, qz_criterium, zero_threshold, is_state, ys, loggable):
+    """``pydyn_rg_solution`` (``_ckernels/regroup.c``): ``(G, H)`` from the non-zeros of the Jacobian, or None.  The caller has checked ``pos``;
+    ``is_state``, ``loggable``: n bytes; ``ys``: n numbers (loglinear) or None."""
+    if vals.shape != pos.shape:
+        return None
+    G, H = np.empty((n, n)), np.empty((n, k))
+    if _lib.pydyn_rg_solution(n, k, vals.size, _addr(vals), _addr(pos), qz_criterium, zero_threshold, _addr(is_state),
+                              None if ys is None else _addr(ys), _addr(loggable), _addr(G), _addr(H)):
+        return None
+    return G, H
+
+
+class PlainLikelihood:
+    """The steps of ``Estimation._minus_loglik`` after the first-order solution in one call, for the plain case (``pydyn_rg_lik`` in
+    ``_ckernels/regroup.c``; the caller decides what is plain).  Holds what does not change between evaluations; ``key``: what it was made from."""
+
+    def __init__(self, key, restrict, z, obs_decl, data, data_index, no_more_missing):
+        self.key = key
+        i64 = lambda v: np.array(v, np.int64)             # noqa: E731 - copies: the compiled code trusts these sizes and positions
+        self.r, self.z, self.od, self.data = i64(restrict), i64(z), i64(obs_decl), np.ascontiguousarray(data, float)
+        self.smpl, self.pp = self.data.shape
+        self.obs = None if data_index is None else _obs_mask(data_index, self.smpl, self.pp).copy()
+        self.nmm = int(no_more_missing)
+        n = self.r.size
+        self.keep = np.zeros(2 + 3 * n * n)
+        self.fixed = [_addr(x) for x in (self.r, self.z, self.od)]
+        self.tail = _addr(self.data), None if self.obs is None else _addr(self.obs)
+        self.top = max((int(v.max()) for v in (self.r, self.od) if v.size), default=0)
+        self.ok = (lib() is not None and self.pp > 0 and 1 < n <= REGROUP_MAX and self.z.shape == self.od.shape == (self.pp,)
+                   and 0 <= min(int(v.min()) for v in (self.r, self.z, self.od)) and int(self.z.max()) < n and lib().pydyn_rg_level(-1) > 0
+                   and (_scipy_ready[0] or _scipy_lapack(lib())))
+
+    def __call__(self, ys, G, H, Q, Hm, loglinear, kalman_tol, riccati_tol, threshold, cthr, harvey, presample, log2pi, a0=None):
+        """``(minus the log likelihood, densities)`` or None when the Python code has to run.  ``a0``: the state before the first
+        period (all variables), or None: zero."""
+        n, k, pp = G.shape[0], H.shape[1], self.pp
+        G, H, Q, Hm, ys = [_contiguous(x) for x in (G, H, Q, Hm, ys)]
+        if (G.shape != (n, n) or H.shape != (n, k) or Q.shape != (k, k) or Hm.shape != (pp, pp) or ys.shape != (n,) or self.top >= n
+                or not 0 <= presample < self.smpl):
+            return None
+        if a0 is not None:
+            if a0.shape != (n,):
+                return None
+            a0 = np.ascontiguousarray(a0[self.r], float)
+        out = np.empty(self.smpl + 1)
+        p = _addr(out)
+        if _lib.pydyn_rg_lik(n, k, self.r.size, pp, self.smpl, _addr(G), _addr(H), *self.fixed, _addr(ys), loglinear, _addr(Q), _addr(Hm),
+                             *self.tail, self.nmm, kalman_tol, riccati_tol, threshold, cthr, harvey, presample, log2pi,
+                             _addr(self.keep), p, p + 8 * self.smpl, None if a0 is None else _addr(a0)):
+            return None
+        return float(out[-1]), out[:-1]
 
 
 def _contiguous(x):
@@ -370,6 +566,8 @@ def lyapunov_np(U, T, k, b, cthr):
             or (s0 | s1) & 7 or s0 <= 0 or s1 <= 0):
         return None
     x = np.empty((n, n))
+    if REGROUP_MIN <= n <= REGROUP_MAX and _regroup() and not L.pydyn_rg_lyapunov(n, k, _addr(U), _addr(T), _addr(b), s0 >> 3, s1 >> 3, cthr, _addr(x)):
+        return x                               # equal up to rounding (_ckernels/regroup.c)
     return None if L.pydyn_lyapunov_np(n, k, _addr(U), _addr(T), _addr(b), s0 >> 3, s1 >> 3, cthr, _addr(x)) else x
 
 
@@ -408,6 +606,35 @@ def smoother_forward(T, Z, QQ, H, Y, di_list, kalman_tol, d, nk, a, P, atilde, v
     finally:
         lb.pydyn_set_ref_matmul(0)
     return st, tf.value
+
+
+def smoother_regrouped(T, Z, QQ, H, Y, di_list, kalman_tol, d, nk, a, P, atilde, v, iF, L, aK, PK, QRt, r, alphahat, etahat):
+    """The stationary phase of ``smoother._smoother_multivariate`` in the faster order of ``_ckernels/regroup.c`` (equal up to rounding): 0,
+    422, or None when the other kernels have to run.  With ``L`` None the backward pass runs too (it needs no ``L``, and the smoothed state
+    uncertainty is not wanted); otherwise only the forward pass, which fills ``L``."""
+    _check(a, P, atilde, v, iF, L, aK, PK, r, alphahat, etahat)
+    pp, smpl = Y.shape
+    n = T.shape[0]
+    lb = lib()
+    if lb.pydyn_rg_level(-1) == 0 or n > REGROUP_MAX or Z.shape != (pp, n) or np.count_nonzero(Z) != pp or not pp:
+        return None
+    z = np.argmax(Z, axis=1).astype(np.int64)
+    if not np.all(Z[np.arange(pp), z] == 1.0):
+        return None
+    T, QQ, H, Yt, QRt = [np.ascontiguousarray(x, float) for x in (T, QQ, np.broadcast_to(H, (pp, pp)), np.nan_to_num(Y.T), QRt)]
+    ne = QRt.shape[0]
+    _sizes("smoother_regrouped", T=(T, (n, n)), QQ=(QQ, (n, n)), a=(a, (smpl + 1, n)), P=(P, (smpl + 1, n, n)), atilde=(atilde, (smpl, n)),
+           v=(v, (smpl, pp)), iF=(iF, (smpl, pp, pp)), L=(L, (smpl, n, n)), aK=(aK, (nk, n, smpl + nk)), PK=(PK, (nk, n, n, smpl + nk)),
+           QRt=(QRt, (ne, n)), r=(r, (smpl + 1, n)), alphahat=(alphahat, (smpl, n)), etahat=(etahat, (smpl, ne)))
+    obs = _obs_mask(di_list, smpl, pp)
+    st = lb.pydyn_rg_smoother_fwd(n, pp, smpl, int(d), int(nk), _addr(T), _addr(z), _addr(QQ), _addr(H), _addr(Yt), _addr(obs),
+                                  float(kalman_tol), *[_addr(x) for x in (a, P, atilde, v, iF)], _ptr(L), _addr(aK), _ptr(PK))
+    if st == 3:
+        return None
+    if st == 0 and L is None and lb.pydyn_rg_smoother_bwd(n, pp, ne, smpl, int(d), _addr(T), _addr(z), _addr(obs),
+                                                          *[_addr(x) for x in (iF, v, a, P, QRt, r, alphahat, etahat)]):
+        return None
+    return st
 
 
 def smoother_backward(Z, di_list, iF, v, L, a, P, QRt, d, r, N, alphahat, etahat, V, octave=False):
@@ -628,13 +855,14 @@ def _scipy_lapack(L):
             name, ptr = ctypes.pythonapi.PyCapsule_GetName, ctypes.pythonapi.PyCapsule_GetPointer
             name.restype, name.argtypes, ptr.restype, ptr.argtypes = ctypes.c_char_p, [ctypes.py_object], _vp, [ctypes.py_object, ctypes.c_char_p]
             fs = []
-            for f in ("dgeqrf", "dormqr", "dgges", "dgetrf", "dgecon", "dgetrs", "dtrtrs", "dgees"):
+            for f in ("dgeqrf", "dormqr", "dgges", "dgetrf", "dgecon", "dgetrs", "dtrtrs", "dgees", "dlagv2", "dlag2"):
                 cap = cython_lapack.__pyx_capi__[f]
                 sig = name(cap)
-                if b" *, int *)" not in sig[-12:]  or b"int64" in sig or b"long" in sig:
+                if (b" *, int *)" not in sig[-12:] and f not in ("dlagv2", "dlag2")) or b"int64" in sig or b"long" in sig:
                     raise ImportError("scipy's LAPACK has 64-bit integers")
                 fs.append(ptr(cap, sig))
-            L.pydyn_set_scipy_lapack(*fs)
+            L.pydyn_set_scipy_lapack(*fs[:8])
+            L.pydyn_set_scipy_lapack2(*fs[8:])
             _scipy_ready[0] = True
         except (ImportError, AttributeError, KeyError):
             if os.environ.get("PYDYN_CKERNEL") == "1":
@@ -682,7 +910,7 @@ def first_order(fm, f0, fp, fu, lag, lead, qz_criterium, zero_threshold, want_gx
     cnt = (ctypes.c_int * 6)()
     p = _addressof(_c_char.from_buffer(buf))
     st = L.pydyn_first_order(n, k, *a, _ptr(lag), _ptr(lead), qz_criterium, zero_threshold, _addr(G), _addr(H), p + 8 * (4 * n + 1), p, cnt,
-                             p + 32 * n)
+                             p + 32 * n, _regroup())
     if st == 1:
         return None
     ns, npred, nboth, nfwrd, sdim, cplx = cnt
@@ -805,6 +1033,10 @@ def lyap_backsub_np(ST, B, nk, exact_zero, cthr):
     if any(x % sz or x <= 0 for x in ST.strides + B.strides):
         return None
     X = np.zeros((n, n))
+    if REGROUP_MIN <= n <= REGROUP_MAX and _regroup() and not L.pydyn_rg_lyap_backsub(
+            n, int(nk), ST.ctypes.data, ST.strides[0] // sz, ST.strides[1] // sz, B.ctypes.data, B.strides[0] // sz, B.strides[1] // sz,
+            X.ctypes.data, int(bool(exact_zero)), float(cthr)):
+        return X                               # equal up to rounding (_ckernels/regroup.c)
     st = L.pydyn_lyap_backsub_np(n, int(nk), ST.ctypes.data, ST.strides[0] // sz, ST.strides[1] // sz, B.ctypes.data,
                                  B.strides[0] // sz, B.strides[1] // sz, X.ctypes.data, int(bool(exact_zero)), float(cthr))
     return None if st else X
@@ -1379,6 +1611,10 @@ def sq(A, B):
     return C
 
 
+#: set when the regrouped univariate filter met a variance that is not above kalman_tol (Estimation._minus_loglik resets and reads it)
+singular_variance = [False]
+
+
 def univariate_filter(Y, a, P, T, QQ, Hdiag, Z, kalman_tol, riccati_tol, data_index, no_more_missing, octave, log2pi):
     """The recursion of ``kalman.univariate_kalman_filter``: ``(negative variance?, lik)`` with the terms of the likelihood before the
     division by two, or None when the Python code has to run (no kernels, an array whose layout makes numpy multiply differently)."""
@@ -1413,6 +1649,13 @@ def univariate_filter(Y, a, P, T, QQ, Hdiag, Z, kalman_tol, riccati_tol, data_in
         obs = None
     arrs = [c(Y), a, c(P)], [None if qvec else c(QQ), qpath, c(Hdiag), Z, obs]
     lik = np.zeros((smpl, pp))
+    if not octave and mm <= REGROUP_MAX and L.pydyn_rg_level(-1) and _regroup():         # equal up to rounding (_ckernels/regroup.c)
+        Tc = c(T)
+        if not L.pydyn_rg_univariate_filter(pp, smpl, mm, *[_ptr(x) for x in arrs[0]], _addr(Tc), *[_ptr(x) for x in arrs[1]],
+                                            int(no_more_missing), float(kalman_tol), float(riccati_tol), float(log2pi), _p(lik)):
+            return False, lik
+        lik[:] = 0.0
+        singular_variance[0] = True
     st = L.pydyn_univariate_filter(pp, smpl, mm, int(bool(octave)), int(f_order), *[_ptr(x) for x in arrs[0]], *Tv,
                                    *[_ptr(x) for x in arrs[1]], int(no_more_missing), float(kalman_tol), float(riccati_tol),
                                    float(log2pi), _p(lik))

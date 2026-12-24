@@ -800,9 +800,10 @@ def kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol=1e-10, riccati_tol=1e-6, pres
     # accumulated in another order when the observed states are not in increasing order (Octave mode only)
     zorder = octave and zflag and np.any(np.diff(z) < 0)
     if not rescale and _ckernel.lib() is not None:
-        # compiled recursion, bit for bit with the loop below; the logs (the C library's, as Octave) are taken here
+        # compiled recursion, bit for bit with the loop below (with ``regroup`` equal up to rounding: _ckernels/regroup.c); the logs (the C library's, as Octave) are taken here
         status, det, q, kk, ts, Fbad = _ckernel.kalman_filter(Y, a, P, T, QQ, H, z, kalman_tol, riccati_tol,
-                                                        data_index, no_more_missing, steady_from, octave=octave, zorder=zorder)
+                                                        data_index, no_more_missing, steady_from, octave=octave, zorder=zorder,
+                                                        regroup=_rl.regroup())
         if status == 2:
             raise FloatingPointError("the variance of the forecast error remains singular until the end of the sample")
         if status == 3 and _forecast_error_inverse(Fbad, kalman_tol, rescale, signed=True) is None:
