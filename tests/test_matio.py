@@ -23,6 +23,11 @@ def _data():
               "c": np.array([np.arange(3.0), "a", np.zeros((2, 2))], dtype=object).reshape(-1, 1)}
     d["str"] = "text"
     d["empty"] = {}
+    # dicts as structs: nesting, empty values, a one-letter name (its names element is a small one), names scipy skips
+    d["t"] = {"a": {"b": {}}, "abc": 1.5, "n": np.zeros((0, 0)), "flag": True, "k": np.float32(2)}
+    d["one"] = {"a": 1}
+    d["skipped"] = {"keep": 1.0, "_hidden": 2.0, "1st": 3.0}
+    d["long"] = {"a_name_of_thirty_one_characters": 0.0}
     return d
 
 
