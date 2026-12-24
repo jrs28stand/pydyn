@@ -484,3 +484,386 @@ int pydyn_rg_lyapunov(int n_, int k_, const double *U, const double *T, const do
     free(w);
     return st;
 }
+
+/* perturbation.c and kalman.c */
+int pydyn_schur_sorted(int n, const double *a, int64_t s0, int64_t s1, double threshold, double *U, double *T, int *k);
+int pydyn_kalman_lik(int pp, int smpl, int ts, int start, const double *det, const double *q, const int64_t *kk, double log2pi, double *lik,
+                     double *LIK);
+
+/* The plain case of Estimation._minus_loglik (dsge_likelihood.m) after the first-order solution y = G y(-1) + H u (ng variables, nu shocks, C order):
+ * T = G(r, r), R = H(r, :), QQ = R Q R', P0 = lyapunov_symm(T, QQ) (harvey > 0: harvey * I, lik_init = 2), the data minus the steady state of the
+ * observed variables (od; its log with loglinear), the filter from a = 0, the densities and minus their sum after the presample.
+ * data: smpl x pp.  keep: the Schur step of the last call (2 + 3 n^2 numbers, keep[0] = 0 at first), used again for the same T.
+ * Returns 0, or 1 when the Python code has to run (whatever is not finite, a singular variance, ...): nothing is decided here. */
+int pydyn_rg_lik(int ng_, int nu_, int n_, int pp_, int smpl, const double *G, const double *Hs, const int64_t *r, const int64_t *z,
+                 const int64_t *od, const double *ys, int loglinear, const double *Q, const double *H, const double *data,
+                 const unsigned char *obs, int no_more_missing, double kalman_tol, double riccati_tol, double threshold, double cthr,
+                 double harvey, int presample, double log2pi, double *keep, double *lik, double *LIK)
+{
+    const core_t core = rg_core();
+    const bint ng = ng_, nu = nu_, n = n_, pp = pp_, nn = n * n;
+    int st = 1, ts = 0;
+    double *w = (double *)malloc(sizeof(double) * (size_t)(3 * nn + 3 * n * nu + n + (pp + 3) * (bint)smpl + 8));
+    if (!w) return 1;
+    double *T = w, *QQ = T + nn, *P = QQ + nn, *R = P + nn, *Rt = R + n * nu, *RQ = Rt + n * nu, *a = RQ + n * nu, *Y = a + n;
+    double *det = Y + pp * smpl, *q = det + smpl;
+    int64_t *kk = (int64_t *)(q + smpl);
+    for (bint i = 0; i < n; i++) {
+        const double *g = G + r[i] * ng, *h = Hs + r[i] * nu;
+        a[i] = 0.0;
+        for (bint j = 0; j < n; j++) { const double x = g[r[j]]; if (!isfinite(x)) goto done; T[i * n + j] = x; }
+        for (bint j = 0; j < nu; j++) { const double x = h[j]; if (!isfinite(x)) goto done; Rt[j * n + i] = R[i * nu + j] = x; }
+    }
+    core(n, nu, nu, 1.0, R, nu, 1, Q, nu, NULL, 0, RQ, nu, 0);
+    core(n, nu, n, 1.0, RQ, nu, 1, Rt, n, NULL, 0, QQ, n, 1);
+    for (bint i = 1; i < n; i++) for (bint j = 0; j < i; j++) QQ[i * n + j] = QQ[j * n + i];
+    if (harvey > 0) {
+        for (bint i = 0; i < nn; i++) P[i] = 0.0;
+        for (bint i = 0; i < n; i++) P[i * n + i] = harvey;
+    } else {
+        double *Tk = keep + 2, *U = Tk + nn, *S = U + nn;
+        if (n < 2) goto done;
+        if (keep[0] != 1.0 || memcmp(Tk, T, sizeof(double) * (size_t)nn)) {
+            int k = 0;
+            keep[0] = 0.0;
+            if (pydyn_schur_sorted(n_, T, n, 1, threshold, U, S, &k)) goto done;
+            memcpy(Tk, T, sizeof(double) * (size_t)nn);
+            keep[1] = k; keep[0] = 1.0;
+        }
+        if (pydyn_rg_lyapunov(n_, (int)keep[1], U, S, QQ, n, 1, cthr, P)) goto done;
+        for (bint i = 0; i < nn; i++) if (!isfinite(P[i])) goto done;
+    }
+    for (bint i = 0; i < pp; i++) {
+        double c = ys[od[i]];
+        if (loglinear) { if (!(c > 0)) goto done; c = log(c); }
+        for (bint t = 0; t < smpl; t++) Y[i * smpl + t] = data[t * pp + i] - c;
+    }
+    if (pydyn_rg_kalman_filter(pp_, smpl, n_, Y, a, P, T, QQ, H, z, obs, no_more_missing, kalman_tol, riccati_tol, det, q, kk, &ts, NULL, 0))
+        goto done;
+    if (pydyn_kalman_lik(pp_, smpl, ts, presample, det, q, kk, log2pi, lik, LIK)) goto done;
+    st = !isfinite(*LIK);
+done:
+    free(w);
+    return st;
+}
+
+/* ---------------------------------------------------------------------------------------------------------------------
+ * dgges's ordering of the eigenvalues (LAPACK's dtgsen with ijob = 0, wantq false) after dgges without ordering: the selected eigenvalues are moved to
+ * the top one after the other by swaps of neighbours, with the steps of LAPACK's dtgexc and dtgex2 (van Dooren's method for two 1 x 1 blocks,
+ * Kagstrom's with the coupled Sylvester equation otherwise; the weak and the strong stability test with their bounds), the products and rotations of these
+ * 2 x 2 to 4 x 4 problems written out instead of BLAS calls.  S, T, Z: n x n, column-major. */
+static void (*l_lagv2)(double *, int *, double *, int *, double *, double *, double *, double *, double *, double *, double *);
+static void (*l_lag2)(double *, int *, double *, int *, double *, double *, double *, double *, double *, double *);
+
+void pydyn_set_scipy_lapack2(void *lagv2, void *lag2)
+{
+    *(void **)&l_lagv2 = lagv2; *(void **)&l_lag2 = lag2;
+}
+
+#if defined(__GNUC__) && !defined(__clang__) && defined(__x86_64__) && defined(__linux__)
+#define ROT_CLONES __attribute__((target_clones("avx2", "default")))
+#else
+#define ROT_CLONES
+#endif
+#if defined(__GNUC__)
+typedef double v4d __attribute__((vector_size(32), aligned(8), may_alias));
+#endif
+
+/* drot for contiguous vectors */
+ROT_CLONES
+static void rot(bint n, double *x, double *y, double c, double s)
+{
+    bint i = 0;
+#if defined(__GNUC__)
+    for (; i + 4 <= n; i += 4) {
+        const v4d a = *(v4d *)(x + i), b = *(v4d *)(y + i);
+        *(v4d *)(x + i) = c * a + s * b;
+        *(v4d *)(y + i) = c * b - s * a;
+    }
+#endif
+    for (; i < n; i++) { const double a = x[i], b = y[i]; x[i] = c * a + s * b; y[i] = c * b - s * a; }
+}
+
+/* the rotation (c, s; -s, c) (f, g)' = (r, 0)'; 0 when f or g is so large or small that dlartg would scale */
+static int givens(double f, double g, double *c, double *s)
+{
+    const double f1 = fabs(f), g1 = fabs(g);
+    if (g == 0) { *c = 1; *s = 0; return isfinite(f); }
+    if (f == 0) { *c = 0; *s = 1; return isfinite(g); }
+    if (!(f1 > 1e-140 && f1 < 1e140 && g1 > 1e-140 && g1 < 1e140)) return 0;
+    const double r = copysign(sqrt(f * f + g * g), f);
+    *c = f / r; *s = g / r;
+    return 1;
+}
+
+static void rot2(double *a, double *b, double c, double s) { const double x = *a, y = *b; *a = c * x + s * y; *b = c * y - s * x; }
+
+/* swap the eigenvalues in positions j and j + 1 (from 0); 0: rejected, nothing changed */
+static int swap11(bint n, double *A, double *B, double *Z, bint j)
+{
+    const double eps = 1.1102230246251565e-16 * 2.0, small = 2.2250738585072014e-308 / eps;
+    double *a0 = A + j * n, *a1 = a0 + n, *b0 = B + j * n, *b1 = b0 + n;
+    const double A11 = a0[j], A21 = a0[j + 1], A12 = a1[j], A22 = a1[j + 1], B11 = b0[j], B21 = b0[j + 1], B12 = b1[j], B22 = b1[j + 1];
+    double s11 = A11, s21 = A21, s12 = A12, s22 = A22, t11 = B11, t21 = B21, t12 = B12, t22 = B22, cr, sr, cl, sl;
+    const double ta = fmax(20 * eps * sqrt(s11 * s11 + s21 * s21 + s12 * s12 + s22 * s22), small);
+    const double tb = fmax(20 * eps * sqrt(t11 * t11 + t21 * t21 + t12 * t12 + t22 * t22), small);
+    const double f = s22 * t11 - t22 * s11, g = s22 * t12 - t22 * s12, sa = fabs(s22) * fabs(t11), sb = fabs(s11) * fabs(t22);
+    double x, y;
+    if (!givens(f, g, &x, &y)) return 0;                              /* x = c, y = s: ir(1,2) = x, ir(1,1) = y, ir(2,1) = -x, ir(2,2) = y */
+    cr = y; sr = -x;
+    rot2(&s11, &s12, cr, sr); rot2(&s21, &s22, cr, sr);
+    rot2(&t11, &t12, cr, sr); rot2(&t21, &t22, cr, sr);
+    if (!(sa >= sb ? givens(s11, s21, &cl, &sl) : givens(t11, t21, &cl, &sl))) return 0;
+    rot2(&s11, &s21, cl, sl); rot2(&s12, &s22, cl, sl);
+    rot2(&t11, &t21, cl, sl); rot2(&t12, &t22, cl, sl);
+    if (!(fabs(s21) <= ta && fabs(t21) <= tb)) return 0;              /* weak test */
+    /* strong test: the Frobenius norms of A - LI S IR' and B - LI T IR' */
+#define BACK(e11, e21, e12, e22, S11, S21, S12, S22, tol_) do { \
+        double p11 = S11, p21 = S21, p12 = S12, p22 = S22, d; \
+        rot2(&p11, &p21, cl, -sl); rot2(&p12, &p22, cl, -sl); rot2(&p11, &p12, cr, -sr); rot2(&p21, &p22, cr, -sr); \
+        d = sqrt((e11 - p11) * (e11 - p11) + (e21 - p21) * (e21 - p21) + (e12 - p12) * (e12 - p12) + (e22 - p22) * (e22 - p22)); \
+        if (!(d <= tol_)) return 0; } while (0)
+    BACK(A11, A21, A12, A22, s11, s21, s12, s22, ta);
+    BACK(B11, B21, B12, B22, t11, t21, t12, t22, tb);
+#undef BACK
+    rot(j + 2, a0, a1, cr, sr);
+    rot(j + 2, b0, b1, cr, sr);
+    for (bint q = j; q < n; q++) { rot2(&A[q * n + j], &A[q * n + j + 1], cl, sl); rot2(&B[q * n + j], &B[q * n + j + 1], cl, sl); }
+    a0[j + 1] = 0.0; b0[j + 1] = 0.0;
+    rot(n, Z + j * n, Z + (j + 1) * n, cr, sr);
+    return 1;
+}
+
+/* ---- blocks of sizes n1, n2 (not both 1): 4 x 4 work matrices M[row][column] ---- */
+typedef double m4[4][4];
+
+static void mul4(int m, const m4 A, const m4 B, int ta, int tb, m4 C)            /* C = op(A) op(B) */
+{
+    m4 R;
+    for (int i = 0; i < m; i++) for (int j = 0; j < m; j++) {
+        double t = 0.0;
+        for (int k = 0; k < m; k++) t += (ta ? A[k][i] : A[i][k]) * (tb ? B[j][k] : B[k][j]);
+        R[i][j] = t;
+    }
+    memcpy(C, R, sizeof(m4));
+}
+
+/* Householder QR of the first k columns of A (m x k): A = Q R; Q m x m, A is overwritten by R (zeros below the diagonal) */
+static void qr4(int m, int k, m4 A, m4 Q)
+{
+    for (int i = 0; i < m; i++) for (int j = 0; j < m; j++) Q[i][j] = i == j;
+    for (int c = 0; c < k && c < m - 1; c++) {
+        double v[4], s = 0.0;
+        for (int i = c + 1; i < m; i++) s += A[i][c] * A[i][c];
+        if (s == 0) continue;
+        const double a = A[c][c], r = -copysign(sqrt(a * a + s), a), u = a - r, tau = -u / r;           /* H = I - tau v v', v(c) = 1 */
+        v[c] = 1.0;
+        for (int i = c + 1; i < m; i++) v[i] = A[i][c] / u;
+        for (int j = c + 1; j < k; j++) {
+            double t = 0.0;
+            for (int i = c; i < m; i++) t += v[i] * A[i][j];
+            for (int i = c; i < m; i++) A[i][j] -= tau * t * v[i];
+        }
+        A[c][c] = r;
+        for (int i = c + 1; i < m; i++) A[i][c] = 0.0;
+        for (int i = 0; i < m; i++) {
+            double t = 0.0;
+            for (int j = c; j < m; j++) t += Q[i][j] * v[j];
+            for (int j = c; j < m; j++) Q[i][j] -= tau * t * v[j];
+        }
+    }
+}
+
+/* A x = b by elimination with complete pivoting (dgetc2, dgesc2); 0 where dgetc2 would perturb a pivot */
+static int solve8(int n, double A[8][8], double *b)
+{
+    int cp[8];
+    double smin = 0.0;
+    for (int i = 0; i < n; i++) {
+        int p = i, q = i;
+        double x = 0.0;
+        for (int r = i; r < n; r++) for (int c = i; c < n; c++) if (fabs(A[r][c]) >= x) { x = fabs(A[r][c]); p = r; q = c; }
+        if (i == 0) smin = fmax(2.220446049250313e-16 * x, 2.2250738585072014e-308 / 2.220446049250313e-16);
+        if (!(x >= smin && x < INFINITY)) return 0;
+        for (int c = 0; c < n; c++) { const double t = A[i][c]; A[i][c] = A[p][c]; A[p][c] = t; }
+        { const double t = b[i]; b[i] = b[p]; b[p] = t; }
+        for (int r = 0; r < n; r++) { const double t = A[r][i]; A[r][i] = A[r][q]; A[r][q] = t; }
+        cp[i] = q;
+        for (int r = i + 1; r < n; r++) {
+            const double l = A[r][i] / A[i][i];
+            for (int c = i + 1; c < n; c++) A[r][c] -= l * A[i][c];
+            b[r] -= l * b[i];
+        }
+    }
+    for (int i = n - 1; i >= 0; i--) {
+        for (int c = i + 1; c < n; c++) b[i] -= A[i][c] * b[c];
+        b[i] /= A[i][i];
+    }
+    for (int i = n - 1; i >= 0; i--) { const double t = b[i]; b[i] = b[cp[i]]; b[cp[i]] = t; }
+    return 1;
+}
+
+static double frob(int r0, int r1, int c0, int c1, const m4 A)
+{
+    double t = 0.0;
+    for (int i = r0; i < r1; i++) for (int j = c0; j < c1; j++) t += A[i][j] * A[i][j];
+    return sqrt(t);
+}
+
+/* columns x[0..m-1] of length n := (x[0], ..., x[m-1]) IR' */
+ROT_CLONES
+static void right4(bint n, int m, double *x, bint ld, const m4 IR)
+{
+    bint i = 0;
+#if defined(__GNUC__)
+    for (; i + 4 <= n; i += 4) {
+        v4d t[4];
+        for (int c = 0; c < m; c++) {
+            t[c] = IR[c][0] * *(v4d *)(x + i);
+            for (int r = 1; r < m; r++) t[c] = t[c] + IR[c][r] * *(v4d *)(x + r * ld + i);
+        }
+        for (int c = 0; c < m; c++) *(v4d *)(x + c * ld + i) = t[c];
+    }
+#endif
+    for (; i < n; i++) {
+        double t[4];
+        for (int c = 0; c < m; c++) { t[c] = 0.0; for (int r = 0; r < m; r++) t[c] += IR[c][r] * x[r * ld + i]; }
+        for (int c = 0; c < m; c++) x[c * ld + i] = t[c];
+    }
+}
+
+/* swap the blocks (n1 x n1) at j and (n2 x n2) at j + n1; 0: rejected, nothing changed */
+static int swapmn(bint n, double *A, double *B, double *Z, bint j, int n1, int n2)
+{
+    const double eps = 2.220446049250313e-16, small = 2.2250738585072014e-308 / eps;
+    const int m = n1 + n2, nk = 2 * n1 * n2, h = n1 * n2;
+    m4 S0, T0, S, T, LI, IR, Q, W;
+    double K[8][8], b[8];
+    for (int r = 0; r < m; r++) for (int c = 0; c < m; c++) { S0[r][c] = A[(j + c) * n + j + r]; T0[r][c] = B[(j + c) * n + j + r]; }
+    const double ta = fmax(20 * eps * frob(0, m, 0, m, S0), small), tb = fmax(20 * eps * frob(0, m, 0, m, T0), small);
+    /* S11 R - L S22 = S12, T11 R - L T22 = T12 */
+    memset(K, 0, sizeof(K));
+    for (int r = 0; r < n1; r++) for (int c = 0; c < n2; c++) {
+        const int e = r * n2 + c;
+        for (int q = 0; q < n1; q++) { K[e][q * n2 + c] += S0[r][q]; K[h + e][q * n2 + c] += T0[r][q]; }
+        for (int q = 0; q < n2; q++) { K[e][h + r * n2 + q] -= S0[n1 + q][n1 + c]; K[h + e][h + r * n2 + q] -= T0[n1 + q][n1 + c]; }
+        b[e] = S0[r][n1 + c]; b[h + e] = T0[r][n1 + c];
+    }
+    if (!solve8(nk, K, b)) return 0;
+    memset(W, 0, sizeof(W));                                                      /* LI: orthogonal, first n2 columns span (-L; I) */
+    for (int c = 0; c < n2; c++) { for (int r = 0; r < n1; r++) W[r][c] = -b[h + r * n2 + c]; W[n1 + c][c] = 1.0; }
+    qr4(m, n2, W, LI);
+    memset(W, 0, sizeof(W));                                                      /* IR: orthogonal, last n1 rows span (I, R) */
+    for (int c = 0; c < n1; c++) { W[c][c] = 1.0; for (int q = 0; q < n2; q++) W[n1 + q][c] = b[c * n2 + q]; }
+    qr4(m, n1, W, Q);
+    for (int r = 0; r < m; r++) for (int c = 0; c < m; c++) IR[(c + n2) % m][r] = Q[r][c];
+    mul4(m, LI, S0, 1, 0, W); mul4(m, W, IR, 0, 1, S);
+    mul4(m, LI, T0, 1, 0, W); mul4(m, W, IR, 0, 1, T);
+    /* triangularise T by RQ or by QR, whichever leaves the smaller block below in S */
+    {
+        m4 X, Q1, SR, TR, SQ, TQ, V;
+        for (int r = 0; r < m; r++) for (int c = 0; c < m; c++) X[r][c] = T[m - 1 - c][m - 1 - r];
+        qr4(m, m, X, V);                                                          /* T = TR Q1 */
+        for (int r = 0; r < m; r++) for (int c = 0; c < m; c++) { Q1[r][c] = V[m - 1 - c][m - 1 - r]; TR[r][c] = X[m - 1 - c][m - 1 - r]; }
+        mul4(m, S, Q1, 0, 1, SR);
+        memcpy(TQ, T, sizeof(m4));
+        qr4(m, m, TQ, V);                                                         /* T = V TQ */
+        mul4(m, V, S, 1, 0, SQ);
+        const double nr = frob(n2, m, 0, n2, SR), nq = frob(n2, m, 0, n2, SQ);
+        if (nq <= nr && nq <= ta) {
+            memcpy(S, SQ, sizeof(m4)); memcpy(T, TQ, sizeof(m4));
+            mul4(m, LI, V, 0, 0, LI);
+        } else if (nr < ta) {
+            memcpy(S, SR, sizeof(m4)); memcpy(T, TR, sizeof(m4));
+            mul4(m, Q1, IR, 0, 0, IR);
+        } else return 0;
+    }
+    /* strong test */
+    mul4(m, LI, S, 0, 0, W); mul4(m, W, IR, 0, 0, W);
+    for (int r = 0; r < m; r++) for (int c = 0; c < m; c++) W[r][c] = S0[r][c] - W[r][c];
+    if (!(frob(0, m, 0, m, W) <= ta)) return 0;
+    mul4(m, LI, T, 0, 0, W); mul4(m, W, IR, 0, 0, W);
+    for (int r = 0; r < m; r++) for (int c = 0; c < m; c++) W[r][c] = T0[r][c] - W[r][c];
+    if (!(frob(0, m, 0, m, W) <= tb)) return 0;
+    for (int r = n2; r < m; r++) for (int c = 0; c < n2; c++) S[r][c] = 0.0;
+    /* standard form of the 2 x 2 blocks: diagonal T */
+    for (int o = 0; o < m; o += n2) {
+        const int sz = o == 0 ? n2 : n1;
+        if (sz == 2) {
+            double a[4] = {S[o][o], S[o + 1][o], S[o][o + 1], S[o + 1][o + 1]}, t[4] = {T[o][o], T[o + 1][o], T[o][o + 1], T[o + 1][o + 1]};
+            double r_[2], i_[2], e_[2], csl, snl, csr, snr;
+            int two = 2;
+            l_lagv2(a, &two, t, &two, r_, i_, e_, &csl, &snl, &csr, &snr);
+            for (int c = 0; c < m; c++) { rot2(&S[o][c], &S[o + 1][c], csl, snl); rot2(&T[o][c], &T[o + 1][c], csl, snl); }
+            for (int r = 0; r < m; r++) {
+                rot2(&S[r][o], &S[r][o + 1], csr, snr); rot2(&T[r][o], &T[r][o + 1], csr, snr);
+                rot2(&LI[r][o], &LI[r][o + 1], csl, snl);
+            }
+            for (int c = 0; c < m; c++) rot2(&IR[o][c], &IR[o + 1][c], csr, snr);
+            S[o][o] = a[0]; S[o + 1][o] = a[1]; S[o][o + 1] = a[2]; S[o + 1][o + 1] = a[3];
+            T[o][o] = t[0]; T[o + 1][o] = t[1]; T[o][o + 1] = t[2]; T[o + 1][o + 1] = t[3];
+        }
+        if (o) break;
+    }
+    for (bint q = j + m; q < n; q++) {                                            /* the rest of the block rows: LI' * */
+        double *x = A + q * n + j, *y = B + q * n + j, p[4], w[4];
+        for (int c = 0; c < m; c++) { p[c] = w[c] = 0.0; for (int r = 0; r < m; r++) { p[c] += LI[r][c] * x[r]; w[c] += LI[r][c] * y[r]; } }
+        for (int c = 0; c < m; c++) { x[c] = p[c]; y[c] = w[c]; }
+    }
+    right4(j, m, A + j * n, n, IR);
+    right4(j, m, B + j * n, n, IR);
+    right4(n, m, Z + j * n, n, IR);
+    for (int r = 0; r < m; r++) for (int c = 0; c < m; c++) { A[(j + c) * n + j + r] = S[r][c]; B[(j + c) * n + j + r] = r > c ? 0.0 : T[r][c]; }
+    return 1;
+}
+
+/* sel(ar, ai, be) = ar^2 + ai^2 < c2 be^2, as perturbation.c's.  ar, ai, be: those of dgges without ordering on entry, of the ordered pencil on
+ * return; *sdim: the number selected.  1: done; 0: dgges with ordering has to decide (a swap rejected, eigenvalues no longer in order). */
+int pydyn_rg_reorder(int n_, double *S, double *T, double *Z, double c2, double *ar, double *ai, double *be, int *sdim)
+{
+    const bint n = n_;
+    int m = 0, ok = 0;
+    if (!l_lagv2 || !l_lag2 || n < 1) return 0;
+#define SEL(k_) (ar[k_] * ar[k_] + ai[k_] * ai[k_] < c2 * be[k_] * be[k_])
+    bint ks = 0;
+    for (bint k = 0; k < n; k++) {
+        const int pair = k + 1 < n && S[k * n + k + 1] != 0;
+        if (SEL(k) || (pair && SEL(k + 1))) {
+            bint here = k;
+            const int nb = 1 + pair;
+            while (here > ks) {
+                const int na = here >= 2 && S[(here - 2) * n + here - 1] != 0 ? 2 : 1;
+                if (na == 1 && nb == 1) { if (!swap11(n, S, T, Z, here - 1)) goto done; }
+                else if (!swapmn(n, S, T, Z, here - na, na, nb)) goto done;
+                here -= na;
+                if (nb == 2 && S[here * n + here + 1] == 0) goto done;               /* the pair became two real eigenvalues */
+            }
+            ks += 1 + pair;
+        }
+        k += pair;
+    }
+    for (bint k = 0; k < n; k++) {
+        if (k + 1 < n && S[k * n + k + 1] != 0) {
+            double a[4] = {S[k * n + k], S[k * n + k + 1], S[(k + 1) * n + k], S[(k + 1) * n + k + 1]};
+            double b[4] = {T[k * n + k], T[k * n + k + 1], T[(k + 1) * n + k], T[(k + 1) * n + k + 1]};
+            double safe = 2.2250738585072014e-308;
+            int two = 2;
+            l_lag2(a, &two, b, &two, &safe, be + k, be + k + 1, ar + k, ar + k + 1, ai + k);
+            ai[k + 1] = -ai[k];
+            k++;
+        } else {
+            if (signbit(T[k * n + k])) for (bint j = k; j < n; j++) { S[j * n + k] = -S[j * n + k]; T[j * n + k] = -T[j * n + k]; }
+            ar[k] = S[k * n + k]; ai[k] = 0.0; be[k] = T[k * n + k];
+        }
+    }
+    ok = 1;
+    for (bint k = 0; k < n; k++) {                                    /* still in order? (dgges: info = n + 2) */
+        const int s = SEL(k);
+        if (s != (k < ks)) ok = 0;
+        m += s;
+    }
+    *sdim = m;
+#undef SEL
+done:
+    return ok;
+}

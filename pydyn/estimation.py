@@ -93,7 +93,7 @@ from pathlib import Path
 import numpy as np
 from scipy import linalg, optimize
 
-from . import kalman
+from . import _ckernel, kalman
 from . import refblas as _rb
 from . import reflapack as _rl
 from . import _parallel
@@ -2053,12 +2053,33 @@ class Estimation:
         self._loggable = np.ones(m.n_endo, bool)
         self._loggable[skip] = False
 
+    def _plain_likelihood(self):
+        """The compiled steps after the solution (:class:`pydyn._ckernel.PlainLikelihood`) when the options ask for nothing but the
+        multivariate filter from the stationary distribution (or lik_init = 2) with Dynare's default Lyapunov solver; else None."""
+        o = self.options
+        if (o["lik_init"] not in (1, 2) or o["kalman_algo"] not in (0, 1) or o["conditional_likelihood"] or o["heteroskedastic_filter"]
+                or o["fast_kalman_filter"] or o["rescale_prediction_error_covariance"] or o.get("lyapunov_fp") or o.get("lyapunov_db")
+                or o.get("lyapunov_srs") or (o["lik_init"] == 2 and not o["Harvey_scale_factor"] > 0) or self._groups["i"]
+                or self._trend_expr is not None or getattr(self, "analytic_derivation", False)):
+            return None
+        if self.model.declared.initial_state is not None:          # filter_initial_state
+            return None
+        key = (self._restrict, self._mf, self._obs_decl, self.data, self._data_index, self._no_more_missing)
+        kept = self.__dict__.get("_plain")
+        if kept is None or not all(map(_is, kept.key, key)):
+            kept = self._plain = _ckernel.PlainLikelihood(key, *key)
+        return kept if kept.ok else None
+
     def solve(self, theta):
         """Steady state and first-order solution at ``theta``.
 
         Returns ``(ys, G, H, params)`` with ``y_t - ys = G (y_{t-1} - ys) + H u_t`` in declaration
         order (in logs when ``loglinear`` is set) and the parameter vector actually used. Raises
         ``SteadyStateError`` or ``BlanchardKahnError``."""
+        return tuple(a.copy(order="K") for a in self._solve_kept(theta))       # same memory layout
+
+    def _solve_kept(self, theta):
+        """:meth:`solve` without the copies: the arrays are the kept ones and must not be changed."""
         m = self.model
         p_in = self.model_params(theta)
         plan = self._reuse_plan()
@@ -2069,7 +2090,7 @@ class Estimation:
             if hit is not None:                          # only shock / measurement-error parameters moved
                 self._solve_cache.move_to_end(k1)
                 self.solve_cache_stats["solution"] += 1
-                return tuple(a.copy(order="K") for a in hit)
+                return hit
             deps, written = plan
             k2 = None if deps is None else (ctx, p_in[deps].tobytes())
             hit2 = None if k2 is None else self._ss_cache.get(k2)
@@ -2087,7 +2108,7 @@ class Estimation:
                     if len(self._ss_cache) > _SOLVE_CACHE_SIZE:
                         self._ss_cache.popitem(last=False)
             out = self._solve_from_steady_state(ys, params, p_in)
-            self._solve_cache[k1] = tuple(a.copy(order="K") for a in out)   # same memory layout
+            self._solve_cache[k1] = out
             if len(self._solve_cache) > _SOLVE_CACHE_SIZE:
                 self._solve_cache.popitem(last=False)
             return out
@@ -2406,7 +2427,7 @@ class Estimation:
             raise _Rejected("the calibrated covariances of the measurement errors are inconsistent with their variances "
                             "(info 72)", 72, float(sum(Hm[i, j] ** 2 for i, j in pos) * 2))
         try:
-            ys, G, Hs, params = self.solve(theta)
+            ys, G, Hs, params = self._solve_kept(theta)
         except SteadyStateError as exc:
             code_ = getattr(exc, "code", 20)
             raise _Rejected(f"steady state: {exc}", code_, _info_penalty(code_, getattr(exc, "info2", np.nan)),
@@ -2418,6 +2439,14 @@ class Estimation:
             else:
                 code, pen = self._bk_penalty(theta)
             raise _Rejected(f"solution: {exc}", code, pen, info=tuple(info) if info is not None else (code, pen)) from None
+        plain = self._plain_likelihood() if _rl.regroup() else None
+        if plain is not None:                    # the steps below in one compiled call; None: they decide
+            res = plain(ys, G, Hs, Q, Hm, bool(o["loglinear"]), o["kalman_tol"], o["riccati_tol"], 2 - o["qz_criterium"],
+                        o["lyapunov_complex_threshold"], float(o["Harvey_scale_factor"]) if o["lik_init"] == 2 else 0.0, int(o["presample"]),
+                        kalman.LOG2PI)
+            if res is not None:
+                self.last_filter = "multivariate"
+                return (res[0], res[1][int(o["presample"]):]) if return_lik else res[0]
         r = self._restrict
         kept = self.__dict__.get("_restrict_ix")
         if kept is None or kept[0] is not r:

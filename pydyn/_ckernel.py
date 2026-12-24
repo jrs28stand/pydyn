@@ -186,7 +186,11 @@ def lib():
     L.pydyn_set_scipy_lapack.restype = None
     L.pydyn_set_scipy_lapack.argtypes = [_vp] * 8
     L.pydyn_first_order.restype = _i
-    L.pydyn_first_order.argtypes = [_i, _i] + [_vp, _q, _q] * 4 + [_vp, _vp, _d, _d] + [_vp] * 6
+    L.pydyn_first_order.argtypes = [_i, _i] + [_vp, _q, _q] * 4 + [_vp, _vp, _d, _d] + [_vp] * 6 + [_i]
+    L.pydyn_rg_reorder.restype = _i
+    L.pydyn_rg_reorder.argtypes = [_i, _vp, _vp, _vp, _d] + [_vp] * 4
+    L.pydyn_set_scipy_lapack2.restype = None
+    L.pydyn_set_scipy_lapack2.argtypes = [_vp] * 2
     L.pydyn_schur_sorted.restype = _i
     L.pydyn_schur_sorted.argtypes = [_i, _vp, _q, _q, _d, _vp, _vp, _ip]
     L.pydyn_c_matmul.restype = None
@@ -209,6 +213,8 @@ def lib():
     f.argtypes = [_i, _i, _i, _dp, _dp, _dp, _dp, _dp, _dp, _lp, _vp, _i, _d, _d, _dp, _dp, _lp, _ip, _vp, _i]
     L.pydyn_rg_lyap_backsub.restype = _i
     L.pydyn_rg_lyap_backsub.argtypes = [_i, _i, _vp, _q, _q, _vp, _q, _q, _vp, _i, _d]
+    L.pydyn_rg_lik.restype = _i
+    L.pydyn_rg_lik.argtypes = [_i] * 5 + [_vp] * 6 + [_i] + [_vp] * 4 + [_i] + [_d] * 5 + [_i, _d] + [_vp] * 3
     L.pydyn_rg_lyapunov.restype = _i
     L.pydyn_rg_lyapunov.argtypes = [_i, _i, _vp, _vp, _vp, _q, _q, _d, _vp]
     L.pydyn_rg_level.restype = _i
@@ -351,6 +357,42 @@ def kalman_lik(pp, det, q, kk, ts, start, log2pi):
     if _lib.pydyn_kalman_lik(pp, smpl, ts, start, _addr(det), _addr(q), _addr(kk), log2pi, p, p + 8 * smpl):
         return None
     return float(out[smpl]), out[:smpl]
+
+
+class PlainLikelihood:
+    """The steps of ``Estimation._minus_loglik`` after the first-order solution in one call, for the plain case (``pydyn_rg_lik`` in
+    ``_ckernels/regroup.c``; the caller decides what is plain).  Holds what does not change between evaluations; ``key``: what it was made from."""
+
+    def __init__(self, key, restrict, z, obs_decl, data, data_index, no_more_missing):
+        self.key = key
+        i64 = lambda v: np.array(v, np.int64)             # noqa: E731 - copies: the compiled code trusts these sizes and positions
+        self.r, self.z, self.od, self.data = i64(restrict), i64(z), i64(obs_decl), np.ascontiguousarray(data, float)
+        self.smpl, self.pp = self.data.shape
+        self.obs = None if data_index is None else _obs_mask(data_index, self.smpl, self.pp).copy()
+        self.nmm = int(no_more_missing)
+        n = self.r.size
+        self.keep = np.zeros(2 + 3 * n * n)
+        self.fixed = [_addr(x) for x in (self.r, self.z, self.od)]
+        self.tail = _addr(self.data), None if self.obs is None else _addr(self.obs)
+        self.top = max((int(v.max()) for v in (self.r, self.od) if v.size), default=0)
+        self.ok = (lib() is not None and self.pp > 0 and 1 < n <= REGROUP_MAX and self.z.shape == self.od.shape == (self.pp,)
+                   and 0 <= min(int(v.min()) for v in (self.r, self.z, self.od)) and int(self.z.max()) < n and lib().pydyn_rg_level(-1) > 0
+                   and (_scipy_ready[0] or _scipy_lapack(lib())))
+
+    def __call__(self, ys, G, H, Q, Hm, loglinear, kalman_tol, riccati_tol, threshold, cthr, harvey, presample, log2pi):
+        """``(minus the log likelihood, densities)`` or None when the Python code has to run."""
+        n, k, pp = G.shape[0], H.shape[1], self.pp
+        G, H, Q, Hm, ys = [_contiguous(x) for x in (G, H, Q, Hm, ys)]
+        if (G.shape != (n, n) or H.shape != (n, k) or Q.shape != (k, k) or Hm.shape != (pp, pp) or ys.shape != (n,) or self.top >= n
+                or not 0 <= presample < self.smpl):
+            return None
+        out = np.empty(self.smpl + 1)
+        p = _addr(out)
+        if _lib.pydyn_rg_lik(n, k, self.r.size, pp, self.smpl, _addr(G), _addr(H), *self.fixed, _addr(ys), loglinear, _addr(Q), _addr(Hm),
+                             *self.tail, self.nmm, kalman_tol, riccati_tol, threshold, cthr, harvey, presample, log2pi,
+                             _addr(self.keep), p, p + 8 * self.smpl):
+            return None
+        return float(out[-1]), out[:-1]
 
 
 def _contiguous(x):
@@ -657,13 +699,14 @@ def _scipy_lapack(L):
             name, ptr = ctypes.pythonapi.PyCapsule_GetName, ctypes.pythonapi.PyCapsule_GetPointer
             name.restype, name.argtypes, ptr.restype, ptr.argtypes = ctypes.c_char_p, [ctypes.py_object], _vp, [ctypes.py_object, ctypes.c_char_p]
             fs = []
-            for f in ("dgeqrf", "dormqr", "dgges", "dgetrf", "dgecon", "dgetrs", "dtrtrs", "dgees"):
+            for f in ("dgeqrf", "dormqr", "dgges", "dgetrf", "dgecon", "dgetrs", "dtrtrs", "dgees", "dlagv2", "dlag2"):
                 cap = cython_lapack.__pyx_capi__[f]
                 sig = name(cap)
-                if b" *, int *)" not in sig[-12:]  or b"int64" in sig or b"long" in sig:
+                if (b" *, int *)" not in sig[-12:] and f not in ("dlagv2", "dlag2")) or b"int64" in sig or b"long" in sig:
                     raise ImportError("scipy's LAPACK has 64-bit integers")
                 fs.append(ptr(cap, sig))
-            L.pydyn_set_scipy_lapack(*fs)
+            L.pydyn_set_scipy_lapack(*fs[:8])
+            L.pydyn_set_scipy_lapack2(*fs[8:])
             _scipy_ready[0] = True
         except (ImportError, AttributeError, KeyError):
             if os.environ.get("PYDYN_CKERNEL") == "1":
@@ -711,7 +754,7 @@ def first_order(fm, f0, fp, fu, lag, lead, qz_criterium, zero_threshold, want_gx
     cnt = (ctypes.c_int * 6)()
     p = _addressof(_c_char.from_buffer(buf))
     st = L.pydyn_first_order(n, k, *a, _ptr(lag), _ptr(lead), qz_criterium, zero_threshold, _addr(G), _addr(H), p + 8 * (4 * n + 1), p, cnt,
-                             p + 32 * n)
+                             p + 32 * n, _regroup())
     if st == 1:
         return None
     ns, npred, nboth, nfwrd, sdim, cplx = cnt
