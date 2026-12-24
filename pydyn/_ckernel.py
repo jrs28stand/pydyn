@@ -1551,13 +1551,11 @@ def simult1_ref(ghx, eps, ov, sv, yd0, ys):
     return out
 
 
-def hp_ref(D, y):
-    """The trend of ``sample_hp_filter.m`` as Octave's ``D \\ y`` computes it; ``D`` sparse, ``y`` (T x n)."""
+def hp_ref(band, y):
+    """The trend of ``sample_hp_filter.m`` as Octave's ``D \\ y`` computes it; ``band``: the lower band of ``D`` (T x 3), ``y`` (T x n)."""
     T, n = y.shape
-    d = np.zeros((T, 3))
-    for k in range(3):
-        d[:T - k, k] = D.diagonal(-k)
-    out = np.array(y, float, order="C")
+    d, out = np.array(band, float, order="C"), np.array(y, float, order="C")
+    _sizes("hp_ref", band=(d, (T, 3)))
     if lib().pydyn_hp_ref(T, n, _addr(d), _addr(out)):
         raise np.linalg.LinAlgError("sample_hp_filter: the matrix is not positive definite")
     return out

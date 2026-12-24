@@ -45,6 +45,7 @@ from __future__ import annotations
 import warnings
 from dataclasses import dataclass, field
 
+import functools
 import math
 import numpy as np
 from scipy import linalg, sparse
@@ -228,17 +229,28 @@ def hp_matrix(T, s):
     return D.tocsc()
 
 
+@functools.lru_cache(maxsize=8)
+def _hp_band(T, s):
+    """The lower band of :func:`hp_matrix` (T x 3: the diagonal and the two below it)."""
+    D, d = hp_matrix(T, s), np.zeros((T, 3))
+    for k in range(3):
+        d[:max(T - k, 0), k] = D.diagonal(-k)
+    d.setflags(write=False)
+    return d
+
+
 def hp_filter(y, lamb=1600.0):
     """``sample_hp_filter.m``: returns ``(trend, cycle)`` for a (T, n) array."""
     y = np.asarray(y, float)
     y2 = y.reshape(len(y), -1)
     T = y2.shape[0]
     s = float(lamb)
-    D = hp_matrix(T, s)
-    from . import _ckernel, reflapack
-    if reflapack.exact() and _ckernel.lib() is not None and np.isfinite(y2).all():
-        trend = _ckernel.hp_ref(D, y2)
+    from . import _ckernel
+    if _ckernel.lib() is not None and np.isfinite(y2).all() and s > 0:
+        # Octave's D\\y for this matrix (banded Cholesky, DPBTRF and DPBTRS), bit for bit; also the fastest way
+        trend = _ckernel.hp_ref(_hp_band(T, s), y2)
         return trend.reshape(y.shape), (y2 - trend).reshape(y.shape)
+    D = hp_matrix(T, s)
     trend = np.column_stack([spsolve(D, y2[:, j]) for j in range(y2.shape[1])])
     return trend.reshape(y.shape), (y2 - trend).reshape(y.shape)
 

@@ -244,6 +244,8 @@ def optimal_weighting_matrix(m_data, moments, q_lag):
         if _rl.exact():
             # gamma = gamma + h(t-v,:)'*h(t,:), t = 1+v:T: a running sum of rank-one products
             a, b = h[:T - v], h[v:]
+            if a.size * n < 1e7:
+                return np.cumsum(a[:, :, None] * b[:, None, :], axis=0)[-1] / T
             acc = np.zeros((n, n))
             for t in range(a.shape[0]):
                 acc = acc + a[t][:, None] * b[t][None, :]

@@ -96,7 +96,7 @@ exceptions, all traced:
 |---|---|---|
 | `AnScho_GMM_estimParams0-2` | standard errors, 7e-12 relative | analytic derivatives: the same formulas summed in another order |
 | `RBC_MoM_GMM_gradient_optim` | 7e-8 at the end point | the same, through the optimiser's path |
-| `cet_slice`, `rbc_irf_matching` | only without a recording of Octave's unseeded `randg` | the slice sampler draws from it (`docs/REPLAY.md`) |
+| `rbc_irf_matching` | only without the recording of Octave's unseeded `randg` | the chains start from draws of the beta priors (`docs/REPLAY.md`) |
 
 At order 3 the solution comes from the k-order library, whose last bits differ between builds (`docs/HIGHER_ORDER.md`, "Rounding").
 The 32 runs of `RBC_MoM_optimizer` (eleven optimisers) end at the same bits.

@@ -1604,9 +1604,7 @@ def nanmean0(a):
     not numpy's pairwise blocks), divided by their count."""
     a = np.asarray(a, float)
     ok = ~np.isnan(a)
-    acc = np.zeros(a.shape[1:])
-    for i in range(a.shape[0]):
-        acc = acc + np.where(ok[i], a[i], 0.0)
+    acc = np.cumsum(np.where(ok, a, 0.0), axis=0)[-1] if len(a) else np.zeros(a.shape[1:])       # (cumsum adds in sequence)
     cnt = ok.sum(axis=0)
     with np.errstate(invalid="ignore", divide="ignore"):
         return np.where(cnt > 0, acc / np.maximum(cnt, 1), np.nan)
