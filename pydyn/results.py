@@ -45,6 +45,7 @@ from pathlib import Path
 import numpy as np
 
 from . import option_policy as _opt_policy
+from . import options as _opt
 from . import dates as _dates
 from .blocks import BlockError as _BlockError
 from .dynare_bugs import run_scope
@@ -479,6 +480,32 @@ class LiveInterp(Interpreter):
         return []
 
     def exec_simple(self, s, sc):
+        if type(s) is not _ml.Assign or not _ml.assigns_options(s):
+            return self._exec_shown(s, sc)
+        before = self.res._flat_options()
+        self._exec_shown(s, sc)
+        after = self.res._flat_options()
+        if after is before:
+            return None
+        theirs = set()
+        if any(type(x) is _ml.Id and x.name == "options_" for x in s.targets):
+            e = s.rhs.base if type(s.rhs) is _ml.Index else s.rhs
+            if type(e) is _ml.Id and e.name != "options_" and e.name not in sc.vars and e.name not in sc.global_names \
+                    and e.name not in sc.funcs and e.name not in self.dir_files():
+                return None          # [..., options_] = <a function of Dynare>(...): what it writes is its own
+            # "options_ = saved_copy" puts back what Dynare's commands have written since: those fields are theirs
+            theirs = set(self.res._json_opts) | self.res._command_fields
+        changed = [(k, k in before, v) for k, v in after.items()
+                   if not (k in before and (v is before[k] or same_value(v, before[k])))
+                   and not (theirs and any(k == t or k.startswith(t + ".") for t in theirs))]
+        try:
+            _opt.check_matlab_option_writes(self.res.model, changed)
+        except _opt.UnhonouredOption as exc:
+            raise Unsupported(str(exc), "option") from None
+        return None
+
+    def _exec_shown(self, s, sc):
+        """The statement, and its value shown if it has no semicolon."""
         if not s.echo or type(s) not in (_ml.Assign, _ml.ExprStmt):
             return super().exec_simple(s, sc)
         if type(s) is _ml.Assign:
@@ -728,6 +755,7 @@ class _Core(CommandsMixin):
         self._json_opts: dict = {}
         self._flat: dict = {}
         self._left_options: dict = {}               # see leave_options
+        self._command_fields: set = set()           # fields of options_ that commands have written
         self.shocks = dict(shocks or {})            # {k: exo path}: shocks reused by the k-th stoch_simul with periods > 0
         self._n_simul = 0
         self.seed = 0 if seed is None else seed
@@ -828,6 +856,7 @@ class _Core(CommandsMixin):
 
     def set_options(self, path, value):
         self.I.globals["options_"] = struct_set(self.options_, path, value)
+        self._command_fields.add(path)
 
     def leave_options(self, path, value):
         """A field of options_ that Dynare's own code sets as a by-product (not an option of the .mod file): it can be read, and it is

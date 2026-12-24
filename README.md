@@ -229,7 +229,7 @@ control flow around parameter assignments (`if`, `for`, `switch`, ...) behaves a
 - A Python `steady_state_fn` or `functions={...}` entry passed to `Model` takes precedence.
 - Display, plotting and post-processing lines are skipped with one summarised warning
   (`model.matlab_skipped` lists them); `options_.x = ...` assignments are stored in
-  `model.matlab_options` and not acted on.
+  `model.matlab_options`; see "`options_` fields set by MATLAB lines" below for what becomes of them.
 - Code that could change the calibration in a way the interpreter cannot follow raises
   `ModelError` naming the line. It is deliberately strict: refusing is preferred to guessing.
 - MATLAB text is parsed and evaluated by the interpreter itself and never passed to Python's
@@ -1334,6 +1334,23 @@ when such a file has a display call or a statement without a semicolon.
 steps `max(|x|, options_.gstep(1))*eps^(1/3)` (`solve_algo` 13 and 14, and 7 and 8, are errors, as in Dynare). The bytecode
 solvers (`solve_algo` 5 to 8 with `bytecode`), perfect foresight's own Newton and `model(linear)` steady states do not read it,
 as in Dynare. The extended path with `ep.solve_algo = 9` refuses it (Dynare's numerical Jacobian is not ported there).
+
+#### `options_` fields set by MATLAB lines
+
+Under `pydyn.dynare()`, a line that gives a field of `options_` (nested ones too) another value has one of these effects:
+
+- pydyn acts on the field: nothing is said.
+- Dynare 7.2 acts on it, pydyn does not, and it can change results or saved files: the run stops with a `ResultsError`.
+- It only affects printing, figures, speed or memory, or Dynare itself never reads it: one warning, and the line is ignored.
+- Neither Dynare nor pydyn knows the field (a typo, or your own storage): one warning; the value can be read back.
+
+The classes, with a reason each, are `pydyn.options.UNREAD_OPTIONS`; the fields of Dynare 7.2 (its `options_` after a run and
+what its MATLAB sources read) are in `pydyn/data/dynare_option_fields.json`. A field not in `UNREAD_OPTIONS` is one pydyn reads
+for at least one command. Assigning a saved copy back (`options_ = saved;`) does not count for the fields that Dynare commands
+wrote in between. `pydyn.Model()` runs no commands: it only warns.
+
+With `ramsey_model` and `options_.solve_algo` 7 or 8, pydyn solves the steady state while Octave stops with an `ilu` error
+(Dynare computes that Jacobian by finite differences, a full matrix).
 
 Callable after a run: `get_irf`, `irf`, `get_mean`, `get_param_by_name`, `set_param_value`, `get_shock_stderr_by_name`,
 `set_shock_stderr_value`, `get_shock_skew_by_name`, `get_smooth`, `get_update`; `nanmean`, `nansum`, `nanmax`, `nanmin`,

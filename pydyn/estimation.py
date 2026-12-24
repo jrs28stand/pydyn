@@ -3336,8 +3336,16 @@ class Estimation:
         given = None if self.optimizer_options is None else self.optimizer_options.get(name)
         if given is None:
             return {}
+        unread = ()
+        if name == "newrat":          # the tolerance is tolerance.f_analytic under analytic_derivation, tolerance.f otherwise
+            read, unread = ("tolerance.f_analytic", "tolerance.f") if self.analytic_derivation else ("tolerance.f", "tolerance.f_analytic")
+            names = {**names, read: "TolFun"}
+            names.pop(unread, None)
+            unread = (unread,)
         out = {}
         for field, default in _struct_defaults(name):
+            if field in unread:
+                continue
             v = given
             for part in field.split("."):
                 v = v.get(part) if hasattr(v, "get") else None
@@ -3354,7 +3362,7 @@ class Estimation:
                 v = float(v[0]) if v.size == 1 else v
             if field in names:
                 out[names[field]] = v
-            elif field not in ("silent", "DisplayInterval", "Display", "DISPLAY", "DispFinal", "DispModulo", "f_analytic", "tolerance.f_analytic"):
+            elif field not in ("silent", "DisplayInterval", "Display", "DISPLAY", "DispFinal", "DispModulo"):
                 _opt.warn_once(self.model, f"options_.{name}.{field} is not honoured by pydyn (mode_compute={int(step)})")
         return out
 

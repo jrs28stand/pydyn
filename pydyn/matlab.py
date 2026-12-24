@@ -5096,6 +5096,16 @@ def _disp_text(I, v):
                       "arrays of text)", "display")
 
 
+def assigns_options(s):
+    """Does the assignment ``s`` write into a variable called options_?"""
+    for x in s.targets:
+        while x is not None and type(x) is not Id:
+            x = getattr(x, "base", None)
+        if x is not None and x.name == "options_":
+            return True
+    return False
+
+
 def echo_text(I, name, v):
     """What Octave shows for ``name = ...`` with no semicolon: a real 2-D number, logical or row of text; None for any other value."""
     if hasattr(v, "snapshot"):

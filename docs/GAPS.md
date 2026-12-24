@@ -22,7 +22,7 @@ Some are value-aware: `fsolve_options` is harmless only for Display/AutoScaling-
 disagree; `tools/options_probe.py` runs a statement with and without an option and reports options whose results do not change
 (the check used to confirm "honoured").  The plain API (`pydyn.Model`, the functions of the package) warns at load time about the
 refused options of the statements in the file instead of raising.  Options written by MATLAB code (`options_.x = ...`) are covered
-by `pydyn.options.HONOURED_MATLAB_OPTIONS` as before.
+by `pydyn.options.UNREAD_OPTIONS` (README, "`options_` fields set by MATLAB lines": refused, warned or honoured).
 
 ## 1. Features not implemented
 

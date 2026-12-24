@@ -2240,6 +2240,8 @@ def _incomplete_lu(model):
     from . import options as _opt
     from .iter_solve import STEADY_ILU
     v = _opt.matlab_option(model, "steady.incomplete_lu") if model is not None else None
+    if v is None:                              # pydyn.dynare(): options_ as it stands
+        v = (getattr(model, "matlab_options", None) or {}).get("steady", {}).get("incomplete_lu")
     return {**STEADY_ILU, **v} if isinstance(v, dict) else dict(STEADY_ILU)
 
 

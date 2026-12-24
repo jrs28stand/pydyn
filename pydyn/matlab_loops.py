@@ -864,6 +864,8 @@ class _Gen:
 
     def stmt(self, s):
         t = type(s)
+        if t is _ml.Assign and self.I.printing and _ml.assigns_options(s):
+            raise _Ineligible("a write into options_, which the interpreter checks")
         if s.echo and self.I.printing and (t is _ml.Assign or t is _ml.ExprStmt):
             raise _Ineligible("a statement that shows its value")
         if t is _ml.Assign:
