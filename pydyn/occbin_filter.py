@@ -397,6 +397,17 @@ class InversionFilterResult:
     failure_info: dict | None = None     # news solver: why the failing period failed (obc_filter.NewsFilterSolver.failure_info)
 
 
+def _compiled_ivf(solver, *args):
+    """The compiled periods of the inversion filter (:class:`pydyn.occbin_kernel.Ivf`), or None."""
+    if type(solver) is not _Solver:
+        return None
+    from . import occbin_kernel as _ok
+    try:
+        return _ok.Ivf(*args)
+    except _ok.GiveUp:
+        return None
+
+
 def inversion_filter(ob: Occbin, data, obs_idx, err_index, options=None, solver=None, replicate_dynare_bugs=False, stream=None,
                      run=None) -> InversionFilterResult:
     """IVF_core.m: shocks that reproduce ``data`` (T x n_obs, levels, NaN = missing) period by
@@ -458,7 +469,23 @@ def inversion_filter(ob: Occbin, data, obs_idx, err_index, options=None, solver=
             return out
         return match
 
+    compiled = _compiled_ivf(solver, ob, data, obs_idx, err_index, sim, tolf, maxit_solve, (errs, resids, Emat, stateval))
+    todo = skip = 0
     for t in range(T):
+        if compiled is not None and t >= todo:
+            nxt, code, at = compiled.run(t, init, regimes)
+            if code:
+                return InversionFilterResult(errs, resids, Emat, stateval, regimes, code, at + 1)
+            if nxt >= T:
+                break
+            if nxt > t:
+                init = stateval[nxt - 1]
+            todo = nxt + 1                                     # the kernel goes on after the period done here
+            if compiled.stopped:
+                compiled = None
+            skip = nxt
+        if t < skip:
+            continue
         inan = ~np.isnan(data[t])
         cur = data[t, inan]
         oi, ep = obs_idx[inan], err_index[inan]
@@ -503,9 +530,8 @@ def inversion_filter_loglik(ivf: InversionFilterResult, data, obs_idx, Sigma_e, 
         if not np.isnan(data).any():
             ldc = np.log(np.linalg.det(COV))
             iC = np.linalg.inv(COV)
-            for t in range(T):
-                G = ivf.Emat[t][obs_idx, :]
-                likei[t] = ldc + 2 * np.log(abs(np.linalg.det(G))) + e[t] @ iC @ e[t]
+            q = ((e[:, None, :] @ iC) @ e[:, :, None])[:, 0, 0]          # e[t] @ iC @ e[t]
+            likei = ldc + 2 * np.log(np.abs(np.linalg.det(ivf.Emat[:, obs_idx, :]))) + q
             likei += len(obs_idx) * LOG2PI
         else:
             for t in range(T):
@@ -1157,6 +1183,7 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
         return PKFResult(np.inf, lik, a0, a1, P0, P1, regimes_[:last], code, t, TT, RR, CC, vv, Fi, Ki)
 
     ainit = Pinit = None
+    todo = 1                                  # the period this code does next (compiled: the kernel did those before it)
     # options_.likelihood_base_value (rejection_objective_function.m): an upper bound of the likelihood, updated with each period's
     # term, stops the filter once it falls below the base value
     likUB = None if base_value is None else _max_data_density(ctx, P, data_index, fpou, lik_init, harvey, riccati_tol, no_more_missing)
@@ -1166,8 +1193,33 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
         out = PKFResult(_seqsum_half(lik_ub, presample), 0.5 * lik_ub, a0, a1, P0, P1, regimes_[:last + 1], 0, 0, TT, RR, CC, vv, Fi, Ki)
         out.ainit, out.Pinit, out.aK, out.rejected_at = ainit, Pinit, aK, upto
         return out
+    compiled = None
+    if not univariate and fpou == 1 and use_updated and likUB is None and check_inf:
+        from . import occbin_kernel as _ok
+        try:
+            compiled = _ok.Pkf(ctx, Y, data_index, a, P, regimes_, dict(lik=lik, a0=a0, a1=a1, aK=aK, P0=P0, P1=P1, vv=vv, TT=TT, RR=RR, CC=CC))
+        except _ok.GiveUp:
+            pass
     for t in range(1, last + 1):              # 1-based as in Dynare
         i = t - 1
+        if compiled is not None and t >= compiled.next:
+            if t == 1:
+                ainit, Pinit = a.copy(), P.copy()
+            try:
+                nxt = compiled.run(t)
+            except _ok.GiveUp:
+                nxt, compiled = compiled.stop(), None
+            else:
+                compiled.next = nxt + 1
+            if nxt > last:
+                a = a1[:, last].copy()
+                break
+            if nxt > t:                       # the prediction for the period the kernel leaves to this code
+                a = a1[:, nxt - 1].copy()
+                P = TT[nxt - 1] @ P0[nxt - 2] @ TT[nxt - 1].T + RR[nxt - 1] @ Q @ RR[nxt - 1].T
+            todo = nxt
+        if t < todo:
+            continue
         if likUB is not None and t > 1:
             likUB[t - 2] = lik[t - 2]
             if -_seqsum_half(likUB, presample) < base_value:
@@ -1262,6 +1314,12 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
             P0[i] = res.P[0]
             P1[i] = res.P1_2
             P = res.P[1]
+            if compiled is not None:
+                try:
+                    compiled.done(t)
+                except _ok.GiveUp:            # a regime that is not a node of the trie
+                    compiled = None
+                    todo = t + 1
     if likUB is not None:
         likUB[last - 1] = lik[last - 1]
         if -_seqsum_half(likUB, presample) < base_value:

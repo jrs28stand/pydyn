@@ -722,3 +722,659 @@ void pydyn_occ_linear(const occ_t *o, int S, const double *shocks, const double 
     node_t v = o->nd[0];
     for (int t = 0; t < n_periods; t++) first_period(o, &v, t ? out + (t - 1) * n : init, t < S ? shocks + t * o->nx : NULL, out + t * n);
 }
+
+/* ====================================================================================================== piecewise Kalman filter */
+#define EPS 2.220446049250313e-16
+
+typedef struct {
+    int mm, pp, last, periods, maxiter, first_binding, n_extra, pad;
+    opt_t sim;
+    const int *r, *z, *nd, *di;                          /* states, state of every series, number and list (last x pp) of observed series */
+    const double *Z, *H, *Q, *Y, *T0, *R0, *ainit, *Pinit;
+    double *lik, *a0, *a1, *aK, *P0, *P1, *vv, *TT, *RR, *CC;       /* as in _pkf_forward */
+    int *reg;
+    double log2pi;
+} pkf_t;
+
+/* what one update needs (occbin_filter._Step) */
+typedef struct {
+    int n1, n2, sp, s1, sv;                              /* observed series of the two periods, strides of a_prev, a1_1, v1 */
+    const int *d1, *d2;
+    const double *ap, *a11, *Pp, *P11, *v1;
+    double *iF1, *L1, *b1;                               /* b1 (exact = 0): iF1 v1 */
+} step_t;
+
+/* the result of one update */
+typedef struct { double *a1, *P1, *P, *v, *eta, *alpha, lik; } upd_t;
+
+typedef struct { double *a, *y1, *y2; upd_t up; double *P_hold; int node, regs[3]; double lik; } algo_t;
+
+typedef struct { double *w; int *rs; } fast_t;
+
+/* numpy.linalg.inv, .det of k x k matrices in C order; w: 2 k^2 */
+static int inv(int k_, const double *F, double *iF, double *w, bint *piv)
+{
+    bint k = k_, info = 0;
+    double *a = w, *b = w + k * k;
+    for (bint i = 0; i < k; i++) for (bint j = 0; j < k; j++) { a[j * k + i] = F[i * k + j]; b[j * k + i] = i == j; }
+    f_gesv(&k, &k, a, &k, piv, b, &k, &info);
+    if (info) return 1;
+    for (bint i = 0; i < k; i++) for (bint j = 0; j < k; j++) iF[i * k + j] = b[j * k + i];
+    return 0;
+}
+
+static double det(int k_, const double *F, double *w, bint *piv)
+{
+    bint k = k_, info = 0;
+    for (bint i = 0; i < k; i++) for (bint j = 0; j < k; j++) w[j * k + i] = F[i * k + j];
+    f_getrf(&k, &k, w, &k, piv, &info);
+    if (info > 0) return 0.0;
+    double sign = 1.0, l = 0.0;
+    for (bint i = 0; i < k; i++) if (piv[i] != i + 1) sign = -sign;
+    for (bint i = 0; i < k; i++) {
+        double d = w[i * k + i];
+        if (d < 0) { sign = -sign; d = -d; }
+        l += log(d);
+    }
+    return sign * exp(l);
+}
+
+static double frob(int n, const double *x) { double s = 0.0; for (int i = 0; i < n; i++) s += x[i] * x[i]; return sqrt(s); }
+
+/* certainly of full rank by numpy.linalg.matrix_rank's rule (smallest singular value > largest * k * eps); NaN: no */
+static int full_rank(int k, const double *F, const double *iF) { return frob(k * k, F) * frob(k * k, iF) * k * EPS < 1e-3; }
+
+static void rows_z(const pkf_t *c, int k, const int *d, double *ZZ)
+{
+    for (int i = 0; i < k; i++) memcpy(ZZ + i * c->mm, c->Z + d[i] * c->mm, sizeof(double) * (size_t)c->mm);
+}
+
+/* _Step.__init__ (numpy's products); 0, or 1: Python */
+static int step_exact(const occ_t *o, const pkf_t *c, step_t *s, double *w, bint *piv)
+{
+    const int mm = c->mm, k = s->n1, pp = c->pp;
+    if (!k) { for (int i = 0; i < mm * mm; i++) s->L1[i] = i % (mm + 1) == 0; return 0; }
+    double *ZZ = w, *W = ZZ + k * mm, *F = W + mm * mm, *G = F + k * k, *sg = G + k * k, *ww = sg + k;
+    rows_z(c, k, s->d1, ZZ);
+    MUL(k, mm, mm, ZZ, mm, 1, s->P11, mm, 1, W);
+    MUL(k, mm, k, W, mm, 1, ZZ, 1, mm, F);
+    for (int i = 0; i < k; i++) for (int j = 0; j < k; j++) { F[i * k + j] += c->H[s->d1[i] * pp + s->d1[j]]; if (isnan(F[i * k + j])) return 1; }
+    for (int i = 0; i < k; i++) sg[i] = sqrt(F[i * k + i]);
+    for (int i = 0; i < k; i++) for (int j = 0; j < k; j++) G[i * k + j] = F[i * k + j] / (sg[i] * sg[j]);
+    if (inv(k, G, s->iF1, ww, piv)) return 1;
+    for (int i = 0; i < k; i++) for (int j = 0; j < k; j++) s->iF1[i * k + j] /= sg[i] * sg[j];
+    if (!full_rank(k, F, s->iF1)) return 1;
+    MUL(mm, mm, k, s->P11, mm, 1, ZZ, 1, mm, W);
+    MUL(mm, k, k, W, k, 1, s->iF1, k, 1, F);             /* (F is no longer needed; mm x k fits: see the size of w) */
+    MUL(mm, k, mm, F, k, 1, ZZ, mm, 1, s->L1);
+    for (int i = 0; i < mm; i++) for (int j = 0; j < mm; j++) s->L1[i * mm + j] = (i == j) - s->L1[i * mm + j];
+    (void)o;
+    return 0;
+}
+
+/* _Step._update_multi (numpy's products); 0, or 1: Python */
+static int update_exact(const occ_t *o, const pkf_t *c, const step_t *s, int i, const double *T, const double *R, const double *C,
+                        upd_t *u, double *w, bint *piv)
+{
+    const int mm = c->mm, k = s->n2, k1 = s->n1, pp = c->pp, nx = o->nx;
+    double *W = w, *V = W + mm * mm, *ZZ = V + mm * mm, *F = ZZ + pp * mm, *iF = F + pp * pp, *K = iF + pp * pp, *v = K + mm * pp,
+           *r2 = v + pp, *g = r2 + mm, *r1 = g + mm, *t = r1 + mm, *ww = t + mm + nx * mm + mm * nx;
+    MUL(mm, nx, nx, R, nx, 1, c->Q, nx, 1, W);
+    MUL(mm, nx, mm, W, nx, 1, R, 1, nx, V);
+    MUL(mm, mm, 1, T, mm, 1, s->ap, s->sp, 0, u->a1);
+    for (int j = 0; j < mm; j++) u->a1[j] += C[j];
+    MUL(mm, mm, mm, T, mm, 1, s->Pp, mm, 1, W);
+    MUL(mm, mm, mm, W, mm, 1, T, 1, mm, u->P1);
+    for (int j = 0; j < mm * mm; j++) u->P1[j] += V[j];
+    if (!k) {
+        u->lik = 0.0;
+        memcpy(u->P, u->P1, sizeof(double) * (size_t)(mm * mm));
+        for (int j = 0; j < mm; j++) r2[j] = 0.0;
+    } else {
+        rows_z(c, k, s->d2, ZZ);
+        MUL(k, mm, 1, ZZ, mm, 1, u->a1, 1, 0, v);
+        for (int j = 0; j < k; j++) v[j] = c->Y[s->d2[j] * c->last + i] - v[j];
+        MUL(k, mm, mm, ZZ, mm, 1, u->P1, mm, 1, W);
+        MUL(k, mm, k, W, mm, 1, ZZ, 1, mm, F);
+        for (int a = 0; a < k; a++) for (int b = 0; b < k; b++) { F[a * k + b] += c->H[s->d2[a] * pp + s->d2[b]]; if (isnan(F[a * k + b])) return 1; }
+        double x[2] = {det(k, F, ww, piv), 0.0};
+        if (inv(k, F, iF, ww, piv) || !full_rank(k, F, iF) || !(x[0] > 0.0)) return 1;
+        o->cb(0, x);
+        double q;
+        MUL(1, k, k, v, 0, 1, iF, k, 1, t);
+        MUL(1, k, 1, t, 0, 1, v, 1, 0, &q);
+        u->lik = x[0] + q + k * c->log2pi;
+        MUL(mm, mm, k, u->P1, mm, 1, ZZ, 1, mm, W);
+        MUL(mm, k, k, W, k, 1, iF, k, 1, K);
+        MUL(mm, k, mm, K, k, 1, ZZ, mm, 1, W);
+        MUL(mm, mm, mm, W, mm, 1, u->P1, mm, 1, V);
+        for (int j = 0; j < mm * mm; j++) u->P[j] = u->P1[j] - V[j];
+        MUL(mm, k, k, ZZ, 1, mm, iF, k, 1, W);
+        MUL(mm, k, 1, W, k, 1, v, 1, 0, r2);
+        for (int j = 0; j < k; j++) u->v[j] = v[j];
+    }
+    MUL(nx, nx, mm, c->Q, nx, 1, R, 1, nx, t);
+    MUL(nx, mm, 1, t, mm, 1, r2, 1, 0, u->eta);
+    MUL(mm, mm, 1, T, 1, mm, r2, 1, 0, g);
+    MUL(mm, mm, 1, s->L1, 1, mm, g, 1, 0, r1);
+    if (k1) {
+        double *Z1 = ZZ, *v1 = v;
+        rows_z(c, k1, s->d1, Z1);                        /* (ZZ, W, v hold pp rows) */
+        for (int j = 0; j < k1; j++) v1[j] = s->v1[s->d1[j] * s->sv];
+        MUL(mm, k1, k1, Z1, 1, mm, s->iF1, k1, 1, W);
+        MUL(mm, k1, 1, W, k1, 1, v1, 1, 0, g);
+        for (int j = 0; j < mm; j++) r1[j] += g[j];
+    }
+    MUL(mm, mm, 1, s->P11, mm, 1, r1, 1, 0, u->alpha);
+    for (int j = 0; j < mm; j++) u->alpha[j] = s->a11[j * s->s1] + u->alpha[j];
+    return 0;
+}
+
+/* exact = 0: Cholesky factor of F (lower, C order) and its inverse; 1: not safely positive definite, Python decides */
+static int chol_inv(int k, const double *F, double *Li, double *logdet)
+{
+    double L[64];
+    *logdet = 0.0;
+    for (int j = 0; j < k; j++) {
+        double d = F[j * k + j];
+        for (int l = 0; l < j; l++) d -= L[j * k + l] * L[j * k + l];
+        if (!(d > 0.0)) return 1;
+        d = sqrt(d);
+        L[j * k + j] = d;
+        *logdet += log(d);
+        for (int i = j + 1; i < k; i++) {
+            double t = F[i * k + j];
+            for (int l = 0; l < j; l++) t -= L[i * k + l] * L[j * k + l];
+            L[i * k + j] = t / d;
+        }
+    }
+    *logdet *= 2.0;
+    for (int j = 0; j < k; j++) {
+        for (int i = 0; i < j; i++) Li[i * k + j] = 0.0;
+        Li[j * k + j] = 1.0 / L[j * k + j];
+        for (int i = j + 1; i < k; i++) {
+            double t = 0.0;
+            for (int l = j; l < i; l++) t -= L[i * k + l] * Li[l * k + j];
+            Li[i * k + j] = t / L[i * k + i];
+        }
+    }
+    const double f = frob(k * k, Li);
+    return !(frob(k * k, F) * f * f * k * EPS < 1e-6);
+}
+
+/* x = Li' Li y */
+static void chol_solve(int k, const double *Li, const double *y, double *x)
+{
+    double t[8];
+    for (int i = 0; i < k; i++) { t[i] = 0.0; for (int j = 0; j <= i; j++) t[i] += Li[i * k + j] * y[j]; }
+    for (int i = 0; i < k; i++) { x[i] = 0.0; for (int j = i; j < k; j++) x[i] += Li[j * k + i] * t[j]; }
+}
+
+/* S = A B' for matrices by columns (n x m) of which the product is known to be symmetric: lower part computed, S full */
+CLONES
+static void sym_product(int n, int m, const double *A, const double *B, double *restrict S)
+{
+    for (int j = 0; j < n; j++) for (int i = j; i < n; i++) S[j * n + i] = 0.0;
+    for (int l = 0; l < m; l++) for (int j = 0; j < n; j++) {
+        const double b = B[l * n + j], *a = A + l * n;
+        double *s = S + j * n;
+        for (int i = j; i < n; i++) s[i] += a[i] * b;
+    }
+}
+static void mirror(int n, double *S) { for (int j = 0; j < n; j++) for (int i = j + 1; i < n; i++) S[i * n + j] = S[j * n + i]; }
+
+static int step_fast(const pkf_t *c, step_t *s)
+{
+    const int k = s->n1, mm = c->mm, pp = c->pp;
+    double F[64], y[8], ld;
+    if (!k) return 0;
+    for (int i = 0; i < k; i++) {
+        const int zi = c->z[s->d1[i]];
+        for (int j = 0; j < k; j++) F[i * k + j] = s->P11[zi * mm + c->z[s->d1[j]]] + c->H[s->d1[i] * pp + s->d1[j]];
+        y[i] = s->v1[s->d1[i] * s->sv];
+    }
+    if (chol_inv(k, F, s->iF1, &ld)) return 1;
+    chol_solve(k, s->iF1, y, s->b1);
+    return 0;
+}
+
+/* The update with the rule of a node: Tc (mm x m, by columns: states s), R (mm x nx, by columns), C */
+CLONES
+static int update_fast(const occ_t *o, const pkf_t *c, const fast_t *f, const step_t *s, int i, const double *Tc, const double *R, const double *C,
+                       upd_t *u)
+{
+    const int mm = c->mm, m = o->m, k = s->n2, k1 = s->n1, pp = c->pp, nx = o->nx;
+    const int *rs = f->rs;
+    double *U = f->w, *V = U + mm * m, *x = V + mm * (nx > 8 ? nx : 8), *g = x + mm + m;
+    for (int j = 0; j < mm; j++) u->a1[j] = C[j];
+    for (int l = 0; l < m; l++) { const double b = s->ap[rs[l] * s->sp], *t = Tc + l * mm; for (int j = 0; j < mm; j++) u->a1[j] += t[j] * b; }
+    for (int l = 0; l < m; l++) {                        /* U = T P_prev(s, s) */
+        double *restrict q = U + l * mm;
+        for (int j = 0; j < mm; j++) q[j] = 0.0;
+        for (int h = 0; h < m; h++) { const double b = s->Pp[rs[h] * mm + rs[l]], *t = Tc + h * mm; for (int j = 0; j < mm; j++) q[j] += t[j] * b; }
+    }
+    sym_product(mm, m, U, Tc, u->P1);
+    for (int l = 0; l < nx; l++) {
+        double *restrict q = V + l * mm;
+        for (int j = 0; j < mm; j++) q[j] = 0.0;
+        for (int h = 0; h < nx; h++) { const double b = c->Q[h * nx + l], *t = R + h * mm; if (b != 0.0) for (int j = 0; j < mm; j++) q[j] += t[j] * b; }
+    }
+    for (int l = 0; l < nx; l++) for (int j = 0; j < mm; j++) {
+        const double b = R[l * mm + j], *a = V + l * mm; double *restrict q = u->P1 + j * mm;
+        for (int h = j; h < mm; h++) q[h] += a[h] * b;
+    }
+    mirror(mm, u->P1);
+    double y[8] = {0.0}, b2[8];
+    for (int l = 0; l < m; l++) g[l] = 0.0;
+    for (int l = 0; l < nx; l++) u->eta[l] = 0.0;
+    memcpy(u->P, u->P1, sizeof(double) * (size_t)(mm * mm));
+    if (!k) u->lik = 0.0;
+    else {
+        double F[64] = {0.0}, Li[64], ld, q = 0.0;
+        int zz[8];
+        for (int a = 0; a < k; a++) { zz[a] = c->z[s->d2[a]]; y[a] = c->Y[s->d2[a] * c->last + i] - u->a1[zz[a]]; u->v[a] = y[a]; }
+        for (int a = 0; a < k; a++) for (int b = 0; b < k; b++) F[a * k + b] = u->P1[zz[a] * mm + zz[b]] + c->H[s->d2[a] * pp + s->d2[b]];
+        if (chol_inv(k, F, Li, &ld)) return 1;
+        for (int a = 0; a < k; a++) {                    /* V = P1(:, z) L^-T, the squared scaled errors */
+            double e = 0.0, *restrict h = V + a * mm;
+            for (int j = 0; j < mm; j++) h[j] = 0.0;
+            for (int b = 0; b <= a; b++) {
+                const double l = Li[a * k + b], *p = u->P1 + zz[b] * mm;
+                e += l * y[b];
+                for (int j = 0; j < mm; j++) h[j] += p[j] * l;
+            }
+            q += e * e;
+        }
+        u->lik = ld + q + k * c->log2pi;
+        for (int a = 0; a < k; a++) for (int j = 0; j < mm; j++) {
+            const double b = V[a * mm + j], *h = V + a * mm; double *restrict p = u->P + j * mm;
+            for (int l = j; l < mm; l++) p[l] -= h[l] * b;
+        }
+        mirror(mm, u->P);
+        chol_solve(k, Li, y, b2);
+        for (int l = 0; l < m; l++) for (int a = 0; a < k; a++) g[l] += Tc[l * mm + zz[a]] * b2[a];
+        double e[64];
+        for (int l = 0; l < nx; l++) { e[l] = 0.0; for (int a = 0; a < k; a++) e[l] += R[l * mm + zz[a]] * b2[a]; }
+        for (int l = 0; l < nx; l++) for (int h = 0; h < nx; h++) u->eta[l] += c->Q[l * nx + h] * e[h];
+    }
+    /* alpha1 = a1_1 + P1_1 (L1' T2' r2 + Z1' iF1 v1) */
+    for (int j = 0; j < mm; j++) x[j] = 0.0;
+    for (int l = 0; l < m; l++) { const double b = g[l], *p = s->P11 + rs[l] * mm; for (int j = 0; j < mm; j++) x[j] += p[j] * b; }
+    if (k1) {
+        double h[8];
+        for (int a = 0; a < k1; a++) y[a] = x[c->z[s->d1[a]]];
+        chol_solve(k1, s->iF1, y, h);
+        for (int a = 0; a < k1; a++) { const double b = s->b1[a] - h[a], *p = s->P11 + c->z[s->d1[a]] * mm; for (int j = 0; j < mm; j++) x[j] += p[j] * b; }
+    }
+    for (int j = 0; j < mm; j++) u->alpha[j] = s->a11[j * s->s1] + x[j];
+    return 0;
+}
+
+/* T, R, C of a node on the filter's states (C order), as _PKFContext.rule */
+static void restricted(const occ_t *o, const pkf_t *c, int node, double *T, double *R, double *C)
+{
+    const node_t *v = o->nd + node;
+    const int mm = c->mm, n = o->n, nx = o->nx;
+    if (T) memset(T, 0, sizeof(double) * (size_t)(mm * mm));
+    for (int i = 0; i < mm; i++) {
+        const int q = c->r[i];
+        if (T) for (int j = 0; j < mm; j++) { const int h = o->sidx[c->r[j]]; if (h >= 0) T[i * mm + j] = v->T[o->exact ? q * n + h : h * n + q]; }
+        memcpy(R + i * nx, v->R + q * nx, sizeof(double) * (size_t)nx);
+        C[i] = v->c[q];
+    }
+}
+
+static void restricted_fast(const occ_t *o, const pkf_t *c, int node, double *Tc, double *R, double *C)
+{
+    const node_t *v = o->nd + node;
+    const int mm = c->mm, n = o->n, nx = o->nx;
+    for (int l = 0; l < o->m; l++) for (int i = 0; i < mm; i++) Tc[l * mm + i] = v->T[l * n + c->r[i]];
+    for (int i = 0; i < mm; i++) { for (int l = 0; l < nx; l++) R[l * mm + i] = v->R[c->r[i] * nx + l]; C[i] = v->c[c->r[i]]; }
+}
+
+/* one solution of the piecewise-linear model from the state `alpha` (filter states) and the shock `eta`, regimes of the three periods */
+static int solve_from(occ_t *o, const pkf_t *c, run_t *r, const double *alpha, const double *eta, int guess, int periods, double *y0, algo_t *q)
+{
+    int n0 = c->sim.check_ahead > periods - 3 ? c->sim.check_ahead : periods - 3;
+    for (int j = 0; j < o->n; j++) y0[j] = 0.0;
+    for (int j = 0; j < c->mm; j++) { if (!isfinite(alpha[j])) return GIVE_UP; y0[c->r[j]] = alpha[j]; }
+    for (int j = 0; j < o->nx; j++) if (!isfinite(eta[j])) return GIVE_UP;
+    run_grow(r, n0 + c->sim.maxit + 8);
+    memset(r->bi, 0, (size_t)n0 + 1); r->L = n0 + 1; r->n0 = n0;
+    int st = solve_period(o, r, &c->sim, guess, n0, y0, eta, 1);
+    if (st) return st;
+    if (r->chosen) {                                     /* periodic_solution: the regimes of the guess that was kept */
+        int us = r->hL[r->maxit];
+        st = find(o, HIST(r, us), r->hL[us]);
+        if (st < 0) return st;
+        if (st != r->node) return GIVE_UP;
+    }
+    q->node = q->regs[0] = r->node;
+    for (int i = 1; i < 3; i++) { int p = o->nd[q->regs[i - 1]].parent; q->regs[i] = p < 0 ? 0 : p; }
+    return 0;
+}
+
+enum { PYTHON = 1 };
+
+/* kalman_update_algo_1.m (occbin_filter._algo without guess_regime): from the linear model (guess < 0) or from the matrices T2, R2, C2 with
+ * the regime `guess`.  0: q filled; PYTHON or a negative status otherwise */
+static int algo(occ_t *o, const pkf_t *c, run_t *r, const step_t *s, const fast_t *f, int i, int guess, const double *T2, const double *R2,
+                const double *C2, algo_t *q, double *y0, int *hist, double *Tw, double *Rw, double *Cw, double *w)
+{
+    int st, periods = c->periods, niter = 1;
+#define UPDATE(T_, R_, C_) (o->exact ? update_exact(o, c, s, i, T_, R_, C_, &q->up, w, o->piv) : update_fast(o, c, f, s, i, T_, R_, C_, &q->up))
+    if (UPDATE(T2, R2, C2)) return PYTHON;
+    st = solve_from(o, c, r, q->up.alpha, q->up.eta, -1, periods, y0, q);
+    if (st) return st < 0 ? st : PYTHON;
+    int was = guess < 0 ? 0 : guess;
+    hist[0] = was;
+    while (q->regs[0] != was && niter <= c->maxiter) {
+        niter++;
+        if (o->exact) restricted(o, c, q->node, Tw, Rw, Cw); else restricted_fast(o, c, q->node, Tw, Rw, Cw);
+        hist[niter - 1] = q->regs[0];
+        if (UPDATE(Tw, Rw, Cw)) return PYTHON;
+        int len = o->nd[q->regs[0]].len + 1;             /* _max_start of the three regimes */
+        if (len > periods) periods = len;
+        was = q->regs[0];
+        st = solve_from(o, c, r, q->up.alpha, q->up.eta, was, periods, y0, q);
+        if (st) return st < 0 ? st : PYTHON;
+        for (int h = 0; h < niter - 1; h++) if (hist[h] == q->regs[0]) return PYTHON;       /* is_periodic */
+    }
+    if (niter > c->maxiter && q->regs[0] != was) return PYTHON;                               /* 331 */
+    q->lik = q->up.lik;
+    first_period(o, o->nd + q->node, y0, q->up.eta, q->y1);
+    first_period(o, o->nd + q->regs[1], q->y1, NULL, q->y2);
+    return 0;
+#undef UPDATE
+}
+
+static void algo_mem(algo_t *q, int n, int mm, int pp, int nx, double **p)
+{
+    q->y1 = *p; *p += n; q->y2 = *p; *p += n;
+    q->up.a1 = *p; *p += mm; q->up.P1 = *p; *p += mm * mm; q->up.P = *p; *p += mm * mm; q->up.v = *p; *p += pp;
+    q->up.eta = *p; *p += nx; q->up.alpha = *p; *p += mm;
+}
+
+/* The loop of _pkf_forward from period t (1-based) on.  Returns the period that needs Python (last + 1: none left), or a negative status (*at:
+ * the period to resume from). */
+int pydyn_occ_pkf(occ_t *o, const pkf_t *c, int t, int *at)
+{
+    const int mm = c->mm, pp = c->pp, last = c->last, nx = o->nx, n = o->n, m = o->m;
+    if (!o->exact && (pp > 8 || nx > 64)) return GIVE_UP;
+    size_t A = (size_t)mm * (size_t)mm, B = 2 * (size_t)n + 2 * A + 2 * (size_t)mm + (size_t)pp + (size_t)nx;
+    size_t W = 4 * A + 8 * (size_t)(mm + nx) * (size_t)(pp + nx + 8) + 8 * (size_t)pp * (size_t)pp + 64;
+    double *mem = (double *)xmalloc(sizeof(double) * (2 * B + 6 * A + (size_t)(4 * mm * nx + 6 * mm + n) + 2 * (size_t)(pp * pp) + (size_t)pp + W)), *p = mem;
+    int *hist = (int *)xmalloc(sizeof(int) * (size_t)(c->maxiter + 2 + m)), *rs = hist + c->maxiter + 2, ret = 0;
+    algo_t X, Y;
+    algo_mem(&X, n, mm, pp, nx, &p); algo_mem(&Y, n, mm, pp, nx, &p);
+    step_t s;
+    memset(&s, 0, sizeof s);
+    s.L1 = p; p += A; s.iF1 = p; p += pp * pp; s.b1 = p; p += pp;
+    double *Tw = p; p += A;
+    double *Rw = p; p += mm * nx;
+    double *Cw = p; p += mm;
+    double *Tb = p; p += A;
+    double *Rb = p; p += mm * nx;
+    double *Cb = p; p += mm;
+    double *Tg = p; p += A;
+    double *Rg = p; p += mm * nx;
+    double *y0 = p; p += n;
+    double *w = p;
+    fast_t f = {w, rs};
+    if (!o->exact) for (int j = 0; j < m; j++) {
+        rs[j] = -1;
+        for (int i = 0; i < mm; i++) if (c->r[i] == o->s[j]) rs[j] = i;
+        if (rs[j] < 0) { free(mem); free(hist); return GIVE_UP; }        /* a state that the filter does not have */
+    }
+    const double *T0 = c->T0, *R0 = c->R0;
+    for (int j = 0; j < mm; j++) Cb[j] = 0.0;
+    if (!o->exact) { restricted_fast(o, c, 0, Tb, Rb, Cb); T0 = Tb; R0 = Rb; }
+    run_t R, *r = &R;
+    run_init(r, c->sim.maxit, c->sim.check_ahead + c->sim.maxit + 64);
+    for (; t <= last; t++) {
+        const int i = t - 1;
+        *at = t;
+        const int *di = c->di + i * pp;
+        s.d2 = di; s.n2 = c->nd[i];
+        if (i == 0) {
+            s.ap = s.a11 = c->ainit; s.sp = s.s1 = 1; s.Pp = s.P11 = c->Pinit; s.n1 = 0; s.d1 = di; s.v1 = c->vv; s.sv = last;
+        } else {
+            s.ap = c->a0 + i - 1; s.sp = last; s.a11 = c->a1 + i - 1; s.s1 = last + 1; s.Pp = c->P0 + (size_t)(i - 1) * A;
+            s.P11 = c->P1 + (size_t)(i - 1) * A; s.n1 = c->nd[i - 1]; s.d1 = di - pp; s.v1 = c->vv + i - 1; s.sv = last;
+        }
+        if (o->exact ? step_exact(o, c, &s, w, o->piv) : step_fast(c, &s)) { ret = t; break; }
+        /* kalman_update_engine.m */
+        ret = algo(o, c, r, &s, &f, i, -1, T0, R0, Cb, &X, y0, hist, Tw, Rw, Cw, w);
+        if (ret) { ret = ret == PYTHON ? t : ret; break; }
+        algo_t *best = &X;
+        double lik = X.lik;
+        const int g0 = c->reg[i], g1 = c->reg[i + 1];
+        if (g0 || g1) {
+            if (g0 < 0) { ret = t; break; }
+            const double *T2 = c->TT + (size_t)i * A, *R2 = c->RR + i * mm * nx, *C2 = c->CC + i * mm;
+            if (!o->exact) {
+                for (int l = 0; l < m; l++) for (int j = 0; j < mm; j++) Tg[l * mm + j] = T2[j * mm + rs[l]];
+                for (int l = 0; l < nx; l++) for (int j = 0; j < mm; j++) Rg[l * mm + j] = R2[j * nx + l];
+                T2 = Tg; R2 = Rg;
+            }
+            ret = algo(o, c, r, &s, &f, i, g0, T2, R2, C2, &Y, y0, hist, Tw, Rw, Cw, w);
+            if (ret) { ret = ret == PYTHON ? t : ret; break; }
+            const int other = memcmp(X.regs, Y.regs, sizeof X.regs) != 0;
+            const double l1 = X.lik, l2 = Y.lik;
+            if (Y.lik < X.lik) best = &Y;
+            lik = best->lik;
+            if (other && t >= c->first_binding) {
+                if (isnan(l1) || isnan(l2)) { ret = t; break; }
+                double x[2] = {l1, l2};
+                if (o->exact) o->cb(1, x);
+                else { const double mn = l1 < l2 ? l1 : l2; x[0] = -2.0 * log(exp(-(l1 - mn) / 2.0) + exp(-(l2 - mn) / 2.0)) + mn; }
+                lik = x[0];
+            }
+        } else if (t <= c->n_extra && t >= c->first_binding) { ret = t; break; }
+        if (!isfinite(lik) || (t < c->first_binding && best->regs[0])) { ret = t; break; }
+        int bad = 0;
+        const int up = i + 1;
+        for (int j = 0; j < mm; j++) {
+            const int q = c->r[j];
+            double a = best->y1[q], b = best->y2[q];
+            if (o->exact) { a = (a + o->ys[q]) - o->ys[q]; b = (b + o->ys[q]) - o->ys[q]; }
+            bad |= isnan(a) || isnan(b);
+            c->a0[j * last + i] = a; c->aK[j * (last + 1) + up] = b; c->a1[j * (last + 1) + i] = best->up.a1[j]; c->a1[j * (last + 1) + up] = b;
+        }
+        if (bad) { ret = t; break; }
+        c->lik[i] = lik;
+        for (int j = 0; j < 3; j++) c->reg[i + j] = best->regs[j];
+        for (int j = 0; j < s.n2; j++) c->vv[di[j] * last + i] = best->up.v[j];
+        restricted(o, c, best->node, c->TT + (size_t)i * A, c->RR + i * mm * nx, c->CC + i * mm);
+        restricted(o, c, best->regs[1], c->TT + (size_t)up * A, c->RR + up * mm * nx, c->CC + up * mm);
+        memcpy(c->P0 + (size_t)i * A, best->up.P, sizeof(double) * A);
+        memcpy(c->P1 + (size_t)i * A, best->up.P1, sizeof(double) * A);
+    }
+    run_free(r); free(mem); free(hist);
+    return ret ? ret : last + 1;
+}
+
+/* ====================================================================================================== inversion filter */
+typedef struct {
+    int T, nobs, periods, itmax;
+    opt_t sim;
+    const double *data;
+    const int *oi, *ei;                                  /* observed variables, shocks */
+    double tolf;
+    double *errs, *resids, *Emat, *state;                /* T x nobs, T x nobs, T x n x nobs, T x n */
+    int *reg;
+} ivf_t;
+
+enum { MEMO = 256 };
+typedef struct {
+    occ_t *o; const ivf_t *c; run_t *r; const double *init, *cur; int k; const int *oi, *ep;
+    int n, *flag, *node; double *x, *f, *y, *u; int status;
+} match_t;
+
+/* inversion_filter's match(err): the index of the evaluation, or -1 (status: why) */
+static int match(match_t *q, const double *x)
+{
+    occ_t *o = q->o;
+    const int k = q->k, n = o->n;
+    for (int i = 0; i < q->n; i++) {
+        int same = 1;
+        for (int j = 0; j < k; j++) same &= q->x[i * k + j] == x[j];
+        if (same) return i;
+    }
+    if (q->n == MEMO) { q->status = PYTHON; return -1; }
+    const opt_t *op = &q->c->sim;
+    const int i = q->n, n0 = op->check_ahead > q->c->periods - 1 ? op->check_ahead : q->c->periods - 1;
+    for (int j = 0; j < o->nx; j++) q->u[j] = 0.0;
+    for (int j = 0; j < k; j++) { if (!isfinite(x[j])) { q->status = PYTHON; return -1; } q->u[q->ep[j]] = x[j]; q->x[i * k + j] = x[j]; }
+    run_t *r = q->r;
+    run_grow(r, n0 + op->maxit + 8);
+    memset(r->bi, 0, (size_t)n0 + 1); r->L = n0 + 1; r->n0 = n0;
+    int st = solve_period(o, r, op, -1, n0, q->init, q->u, 1);
+    if (st < 0) { q->status = st; return -1; }
+    q->flag[i] = st;
+    double *f = q->f + i * k, *y = q->y + (size_t)i * (size_t)n;
+    if (st) for (int j = 0; j < k; j++) f[j] = 100.0;
+    else {
+        if (r->chosen) { int us = r->hL[r->maxit]; if (find(o, HIST(r, us), r->hL[us]) != r->node) { q->status = PYTHON; return -1; } }
+        q->node[i] = r->node;
+        first_period(o, o->nd + r->node, q->init, q->u, y);
+        for (int j = 0; j < k; j++) f[j] = (y[q->oi[j]] + o->ys[q->oi[j]]) - q->cur[j];
+    }
+    q->n++;
+    return i;
+}
+
+static double sum_abs(int k, const double *f) { double s = 0.0; for (int i = 0; i < k; i++) s += fabs(f[i]); return s; }
+
+static double inv_norm1(int k, const double *g, double *w, bint *piv)       /* 1 / numpy.linalg.cond(g, 1) as csolve uses it (0: not finite) */
+{
+    double *gi = w + 2 * k * k, a = 0.0, b = 0.0;
+    if (inv(k, g, gi, w, piv)) return 0.0;
+    for (int j = 0; j < k; j++) {
+        double s = 0.0, t = 0.0;
+        for (int i = 0; i < k; i++) { s += fabs(g[i * k + j]); t += fabs(gi[i * k + j]); }
+        if (!(s <= a)) a = s;
+        if (!(t <= b)) b = t;
+        if (isnan(s) || isnan(t)) return 0.0;
+    }
+    return 1.0 / (a * b);
+}
+
+/* occbin_filter.csolve; the return code, or -1 (q->status).  x: k numbers in and out; w: work */
+static int csolve(match_t *q, double *x, double crit, int itmax, double *w, bint *piv)
+{
+    const double delta = 1e-6, alpha = 1e-3;
+    const int k = q->k, nx = q->o->nx;
+    double *f0 = w, *dx0 = f0 + k, *xt = dx0 + k, *xmin = xt + k, *fmin = xmin + k, *g = fmin + k, *ww = g + k * k;
+    int i = match(q, x), itct = 0, rc = 0;
+    if (i < 0) return -1;
+    memcpy(f0, q->f + i * k, sizeof(double) * (size_t)k);
+    double af0 = sum_abs(k, f0), af00 = af0;
+    for (;;) {
+        if (itct > 3 && af00 - af0 < crit * (af0 > 1.0 ? af0 : 1.0) && itct % 2 == 1) { q->status = PYTHON; return -1; }      /* the random search */
+        if ((i = match(q, x)) < 0) return -1;
+        memcpy(f0, q->f + i * k, sizeof(double) * (size_t)k);
+        int finite = !q->flag[i];
+        if (finite) {
+            const double *R = q->o->nd[q->node[i]].R;
+            for (int a = 0; a < k; a++) for (int b = 0; b < k; b++) { g[a * k + b] = R[q->oi[a] * nx + q->ep[b]]; finite &= isfinite(g[a * k + b]) != 0; }
+        }
+        if (!finite) for (int a = 0; a < k; a++) dx0[a] = NAN;
+        else {
+            const double rc_ = inv_norm1(k, g, ww, piv);
+            if (!isfinite(rc_) || rc_ < 1e-12) for (int a = 0; a < k; a++) g[a * k + a] += delta;
+            bint K = k, one = 1, info = 0;
+            for (int a = 0; a < k; a++) for (int b = 0; b < k; b++) ww[b * k + a] = g[a * k + b];
+            memcpy(dx0, f0, sizeof(double) * (size_t)k);
+            f_gesv(&K, &one, ww, &K, piv, dx0, &K, &info);
+            if (info) { q->status = PYTHON; return -1; }
+            for (int a = 0; a < k; a++) dx0[a] = -dx0[a];
+        }
+        double lam = 1.0, afmin = af0, dxsize, factor = 0.6;
+        memcpy(fmin, f0, sizeof(double) * (size_t)k); memcpy(xmin, x, sizeof(double) * (size_t)k);
+        MUL(1, k, 1, dx0, 0, 1, dx0, 1, 0, &dxsize);
+        dxsize = sqrt(dxsize);
+        if (!isfinite(dxsize)) { q->status = PYTHON; return -1; }
+        int shrink = 1, done = 0;
+        while (!done) {
+            for (int a = 0; a < k; a++) xt[a] = x[a] + lam * dx0[a];
+            if ((i = match(q, xt)) < 0) return -1;
+            const double *f = q->f + i * k, af = sum_abs(k, f);
+            if (af < afmin) { afmin = af; memcpy(fmin, f, sizeof(double) * (size_t)k); memcpy(xmin, xt, sizeof(double) * (size_t)k); }
+            if ((lam > 0 && af0 - af < alpha * lam * af0) || (lam < 0 && af0 - af < 0)) {
+                if (!shrink) { factor = pow(factor, 0.6); shrink = 1; }
+                if (fabs(lam * (1 - factor)) * dxsize > 0.1 * delta) lam = factor * lam;
+                else if (lam > 0 && factor == 0.6) lam = -0.3;
+                else { done = 1; rc = lam > 0 ? (factor == 0.6 ? 2 : 1) : 3; }
+            } else if (lam > 0 && af - af0 > (1 - alpha) * lam * af0) {
+                if (shrink) { factor = pow(factor, 0.6); shrink = 0; }
+                lam = lam / factor;
+            } else { done = 1; rc = 0; }
+            if (!isfinite(lam)) { done = 1; rc = 3; }
+        }
+        itct++;
+        memcpy(x, xmin, sizeof(double) * (size_t)k); memcpy(f0, fmin, sizeof(double) * (size_t)k);
+        af00 = af0; af0 = afmin;
+        (void)rc;
+        if (itct >= itmax) return 4;
+        if (af0 < crit) return 0;
+    }
+}
+
+/* The loop of inversion_filter from period t (0-based), state `init`.  Returns the period that needs Python (0-based; T: none left), or a
+ * negative status with *at the period to resume from; *code: Dynare's error code of period *at (then T is returned). */
+int pydyn_occ_ivf(occ_t *o, const ivf_t *c, int t, const double *init, int *at, int *code)
+{
+    const int n = o->n, no = c->nobs;
+    int ret = c->T;
+    *code = 0;
+    run_t R;
+    run_init(&R, c->sim.maxit, c->sim.check_ahead + c->sim.maxit + 64);
+    match_t q;
+    memset(&q, 0, sizeof q);
+    q.o = o; q.c = c; q.r = &R;
+    size_t N = (size_t)no;
+    int *im = (int *)xmalloc(sizeof(int) * (2 * MEMO + 3 * N));
+    double *mem = (double *)xmalloc(sizeof(double) * (MEMO * (2 * N + (size_t)n) + (size_t)(o->nx + n) + 8 * N + 8 * N * N + 16)), *w;
+    bint *piv = (bint *)xmalloc(sizeof(bint) * (N + 1));
+    q.flag = im; q.node = im + MEMO;
+    int *oi = q.node + MEMO, *ep = oi + no, *ix = ep + no;
+    q.x = mem; q.f = q.x + MEMO * no; q.y = q.f + MEMO * no; q.u = q.y + MEMO * (size_t)n;
+    double *cur = q.u + o->nx, *x = cur + no;
+    w = x + no;
+    q.oi = oi; q.ep = ep; q.cur = cur;
+    for (; t < c->T; t++) {
+        int k = 0;
+        *at = t;
+        for (int j = 0; j < no; j++) { double v = c->data[t * no + j]; if (!isnan(v)) { cur[k] = v; oi[k] = c->oi[j]; ep[k] = c->ei[j]; ix[k++] = j; } }
+        q.k = k; q.n = 0; q.init = init; q.status = 0;
+        for (int j = 0; j < k; j++) x[j] = 0.0;
+        int i = match(&q, x), rc = 0;
+        if (i >= 0) {
+            int small = 1;
+            for (int j = 0; j < k; j++) small &= fabs(q.f[i * k + j]) < c->tolf;
+            if (!small) rc = csolve(&q, x, c->tolf, c->itmax, w, piv);
+        }
+        if (q.status) { ret = q.status == PYTHON ? t : q.status; break; }
+        if (rc) { *code = 304; break; }
+        for (int j = 0; j < k; j++) c->errs[t * no + ix[j]] = x[j];
+        i = match(&q, x);
+        if (i < 0) { ret = q.status == PYTHON ? t : q.status; break; }
+        if (q.flag[i]) { *code = 304; break; }
+        const double *y = q.y + (size_t)i * (size_t)n, *G = o->nd[q.node[i]].R;
+        double *st = c->state + (size_t)t * (size_t)n, *E = c->Emat + (size_t)t * (size_t)(n * no), mx = 0.0, mr = 0.0;
+        for (int j = 0; j < k; j++) {
+            c->resids[t * no + ix[j]] = q.f[i * k + j];
+            if (fabs(x[j]) > mx) mx = fabs(x[j]);
+            if (fabs(q.f[i * k + j]) > mr) mr = fabs(q.f[i * k + j]);
+            for (int l = 0; l < n; l++) E[l * no + ix[j]] = G[l * o->nx + ep[j]];
+        }
+        for (int l = 0; l < n; l++) st[l] = o->exact ? (y[l] + o->ys[l]) - o->ys[l] : y[l];
+        c->reg[t] = q.node[i];
+        init = st;
+        if (mx > 1e8) { *code = 306; break; }
+        if (mr > 1e-3) { *code = 303; break; }
+    }
+    run_free(&R); free(im); free(mem); free(piv);
+    return ret;
+}

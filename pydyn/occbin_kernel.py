@@ -63,6 +63,9 @@ def _library():
             L.pydyn_occ_find.argtypes = [_vp, _vp, _i]
             L.pydyn_occ_simulate.restype = _i
             L.pydyn_occ_simulate.argtypes = [_vp, _vp, _i, _vp, _vp, _i, _i, _vp, _vp, _i] + [_vp] * 10
+            L.pydyn_occ_pkf.restype = L.pydyn_occ_ivf.restype = _i
+            L.pydyn_occ_pkf.argtypes = [_vp, _vp, _i, _vp]
+            L.pydyn_occ_ivf.argtypes = [_vp, _vp, _i, _vp, _vp, _vp]
             L.pydyn_occ_linear.restype = None
             L.pydyn_occ_linear.argtypes = [_vp, _i, _vp, _vp, _i, _vp]
         _ready[0] = L or False
@@ -312,3 +315,123 @@ def core(ob):
             out = Core(ob, exact, L, prog)
     kept[exact] = out
     return out
+
+
+# ---------------------------------------------------------------------------------------------- the filters
+def _options(sim):
+    """``occbin_filter._sim_kwargs`` as the kernel's options."""
+    mx = sim["max_check_ahead_periods"]
+    has_max = bool(np.isfinite(mx))
+    if sim["maxit"] < 2 or has_max or sim["reset_regime_in_new_period"]:
+        raise GiveUp                                     # (options under which the regime one period later is not the shifted one)
+    return _Opt(int(sim["maxit"]), int(sim["check_ahead_periods"]), 0, 0, int(sim["curb_retrench"]), int(sim["periodic_solution"]),
+                int(sim["periodic_solution_threshold"]), int(sim["periodic_solution_strict"]), 0, 0, 1, 0)
+
+
+class _Pkf(ctypes.Structure):
+    _fields_ = ([(k, _i) for k in ("mm", "pp", "last", "periods", "maxiter", "first_binding", "n_extra", "pad")] + [("sim", _Opt)]
+                + [(k, _vp) for k in ("r", "z", "nd", "di", "Z", "H", "Q", "Y", "T0", "R0", "ainit", "Pinit", "lik", "a0", "a1", "aK", "P0", "P1",
+                                      "vv", "TT", "RR", "CC", "reg")] + [("log2pi", _d)])
+
+
+class Pkf:
+    """The periods of ``occbin_filter._pkf_forward`` (multivariate, occbin from the first period on)."""
+
+    def __init__(self, ctx, Y, data_index, ainit, Pinit, regimes, out):
+        from .occbin_filter import LOG2PI
+        o = ctx.o
+        self.core = core(ctx.ob)
+        if (self.core is None or o["likelihood.IF_likelihood"] or o["filter.use_relaxation"] or o["likelihood.loss_function_regime_guess"]
+                or o.get("rescale_prediction_error_covariance", False)):
+            raise GiveUp
+        pp, last = Y.shape
+        nd, di = np.zeros(last, np.int32), np.zeros((last, pp), np.int32)
+        for t, d in enumerate(data_index):
+            nd[t] = len(d)
+            di[t, :len(d)] = d
+        z = np.argmax(ctx.Z != 0, axis=1).astype(np.int32)
+        sel = np.zeros_like(ctx.Z)
+        sel[np.arange(pp), z] = 1.0
+        if not np.array_equal(sel, ctx.Z):
+            raise GiveUp
+        mats = [_ck._contiguous(x) for x in (ctx.Z, ctx.H, ctx.Q, Y, ctx.T0, ctx.R0, ainit, Pinit)]
+        if not (ctx.T0.flags.c_contiguous and ctx.R0.flags.c_contiguous and ctx.Q.flags.c_contiguous):
+            raise GiveUp
+        out = [out[k] for k in ("lik", "a0", "a1", "aK", "P0", "P1", "vv", "TT", "RR", "CC")]
+        self.last, self.regimes = last, regimes
+        self.reg = np.zeros(last + 3, np.int32)
+        for i, g in enumerate(regimes):
+            if g is not ctx.base:
+                self.reg[i] = self.core.node(g)
+        ints = [ctx.r.astype(np.int32), z, nd, di]
+        self.keep = (ints, mats, out)
+        self.c = _Pkf(ctx.mm, pp, last, int(ctx.sim["periods"]), int(o["likelihood.max_number_of_iterations"]),
+                      int(o["likelihood.first_period_binding_regime_allowed"]),
+                      int(o["likelihood.number_of_initial_periods_with_extra_regime_guess"]), 0, _options(ctx.sim),
+                      *[x.ctypes.data for x in (*ints, *mats, *out, self.reg)], float(LOG2PI))
+        self.next = 1
+
+    def run(self, t):
+        """Periods from ``t`` (1-based) on; the period Python has to do (last + 1: none).  ``regimes`` is brought up to date."""
+        at = _i(t)
+        self.start = self.next = t
+        while (st := self.core.L.pydyn_occ_pkf(self.core.h, ctypes.byref(self.c), t, ctypes.byref(at))) < 0:
+            t = self.next = at.value
+            self.core.need(st)
+        self.next = st
+        return self.stop()
+
+    def stop(self):
+        """The regimes of the periods done by the last call; the next period."""
+        t, start = self.next, self.start
+        if t > start:
+            self.regimes[start - 1:t + 1] = [self.core.regime(i) for i in self.reg[start - 1:t + 1].tolist()]
+        return t
+
+    def done(self, t):
+        """After Python did period ``t``."""
+        for i in range(t - 1, t + 2):
+            self.reg[i] = self.core.node(self.regimes[i])
+        self.next = t + 1
+
+
+class _Ivf(ctypes.Structure):
+    _fields_ = ([(k, _i) for k in ("T", "nobs", "periods", "itmax")] + [("sim", _Opt)] + [(k, _vp) for k in ("data", "oi", "ei")] + [("tolf", _d)]
+                + [(k, _vp) for k in ("errs", "resids", "Emat", "state", "reg")])
+
+
+class Ivf:
+    """The periods of ``occbin_filter.inversion_filter`` with OccBin's solver."""
+
+    def __init__(self, ob, data, obs_idx, err_index, sim, tolf, itmax, out):
+        self.core = core(ob)
+        T, nobs = data.shape
+        if self.core is None or not 1 <= nobs <= 7 or len(err_index) != nobs or len(obs_idx) != nobs:      # (np.sum of more terms is pairwise)
+            raise GiveUp
+        ints = [np.ascontiguousarray(x, np.int32) for x in (obs_idx, err_index)]
+        data = _ck._contiguous(data)
+        self.reg = np.zeros(T, np.int32)
+        self.keep = (ints, data, out)
+        self.c = _Ivf(T, nobs, int(sim["periods"]), int(itmax), _options(sim), data.ctypes.data, *[x.ctypes.data for x in ints], float(tolf),
+                      *[x.ctypes.data for x in (*out, self.reg)])
+        self.stopped = False                             # the memo's budget is reached: Python does the rest
+
+    def run(self, t, init, regimes):
+        """Periods from ``t`` (0-based) on from the state ``init``: ``(period Python has to do, error code, its period)``; the regimes of the
+        periods done are appended to ``regimes``."""
+        at, code, start = _i(t), _i(0), t
+        state = self.keep[2][3]
+        init = np.ascontiguousarray(init, float)
+        while (st := self.core.L.pydyn_occ_ivf(self.core.h, ctypes.byref(self.c), t, init.ctypes.data, ctypes.byref(at), ctypes.byref(code))) < 0:
+            t = at.value
+            if t > start:
+                init = state[t - 1]
+            try:
+                self.core.need(st)
+            except GiveUp:
+                st, self.stopped = t, True
+                break
+        err = code.value
+        n = st if not err else at.value + (err != 304)
+        regimes += [self.core.regime(i) for i in self.reg[start:n].tolist()]
+        return st, err, at.value
