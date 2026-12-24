@@ -23,6 +23,7 @@ import numpy as np
 from scipy.linalg import solve_discrete_lyapunov
 
 from . import obc_options as _op
+from . import reflapack as _rl
 from .obc import OBCError, _wedge_path, solve_active_set_batch
 from .obc_ho import HigherOrderNews
 
@@ -114,7 +115,14 @@ class Engine:
             if self.regime:
                 w, regimes = self._solve_regime(z, prev, U, cub)
             else:
-                Q = h._Gz @ z + h._q0[:, None]
+                if _rl.regroup():                                  # without the columns of the map that are exactly zero
+                    if "_Gz_used" not in h.__dict__:
+                        h._Gz_used = np.flatnonzero((h._Gz != 0).any(axis=0))
+                        h._Gz_part = np.ascontiguousarray(h._Gz[:, h._Gz_used])
+                    Q = h._Gz_part @ z[h._Gz_used]
+                    Q += h._q0[:, None]
+                else:
+                    Q = h._Gz @ z + h._q0[:, None]
                 Q[h._row0] += h.aC @ prev + h.aJ @ U
                 if cub:
                     for r in range(R):
@@ -139,6 +147,18 @@ class Engine:
     #: None, or (while obc_pf's search runs) the columns the active-set solver left open: the integer programme is then skipped
     unsettled = None
 
+    #: None, or (inside ``enkf._Batched.step``) the errors of the columns without a solution by column, instead of raising the first one;
+    #: ``failure_limit``: raise when there are more
+    failures = None
+    failure_limit = np.inf
+
+    def _failure(self, column, err):
+        if self.failures is None:
+            raise err
+        self.failures[int(column)] = err
+        if len(self.failures) > self.failure_limit:
+            raise err
+
     def _solve_lcp(self, Q):
         h, nb = self.h, self.h.news
         w = np.zeros((self.nws, Q.shape[1]))
@@ -150,13 +170,23 @@ class Engine:
                 self.unsettled = need[~ok]
                 return w
             for c in need[~ok]:
-                w[:, c] = h._solve(Q[:, c])                       # the integer programme, or the error
+                try:
+                    w[:, c] = h._solve(Q[:, c])                   # the integer programme, or the error
+                except OBCError as err:
+                    self._failure(c, err)
         return w
 
     def _solve_regime(self, z, prev, U, cub):
         h, rb = self.h, self.h.rb
         N, T, nb, k, R = self.N, self.T, h.nb, len(rb._cv), z.shape[1]
-        v = h._Gall @ z + h._c0all[:, None]
+        if _rl.regroup() and not cub:                             # without the columns that are exactly zero and the rows of the cubature
+            if "_Gall_used" not in h.__dict__:
+                h._Gall_used = np.flatnonzero((h._Gall != 0).any(axis=0))
+                h._Gall_part = np.ascontiguousarray(h._Gall[:(nb + k) * N, h._Gall_used])
+            v = h._Gall_part @ z[h._Gall_used]
+            v += h._c0all[:(nb + k) * N, None]
+        else:
+            v = h._Gall @ z + h._c0all[:, None]
         A = v[:nb * N].reshape(nb, N, R).copy()
         A[:, 0] += h._aCb @ prev + h._aJb @ U
         A += h._a0b[:, None, None]
@@ -176,25 +206,20 @@ class Engine:
             return w, regimes
         W, ok = h._guess_verify_many(pa, Y)
         w = W.T.copy()
-        for r in np.flatnonzero(ok):
-            if w[:, r].any():                                     # the regime of the current period at the solution
-                pcv = Y[r] + (rb._Wcv @ w[:, r]).reshape(N, k)
-                regimes[r] = self._current_regime(pcv, w[:, r])
+        if w.any():                                               # the regime of the current period at the solution: a non-zero wedge there
+            tol = 1e-9 * np.maximum(1.0, np.abs(w).max(axis=0))
+            for b, (j, _) in enumerate(rb.cols):
+                regimes[:, j] |= np.abs(w[b * T]) > tol
         for r in np.flatnonzero(~ok):
-            zr, wr, _info = h.solve_inputs(pa[r], Y[r], A[:, :, r])
+            regimes[r] = False
+            try:
+                zr, wr, _info = h.solve_inputs(pa[r], Y[r], A[:, :, r])
+            except OBCError as err:
+                self._failure(r, err)
+                continue
             w[:, r] = wr
             regimes[r] = zr[0]
         return w, regimes
-
-    def _current_regime(self, pcv, w):
-        """Which constraints are in their alternative regime in the current period: a non-zero wedge there, or the relax
-        condition false while the bind condition holds on the solved path."""
-        h, rb = self.h, self.h.rb
-        flags = np.zeros(self.n_c, bool)
-        tol = 1e-9 * max(1.0, float(np.abs(w).max()))
-        for b, (j, _) in enumerate(rb.cols):
-            flags[j] |= abs(w[b * self.T]) > tol
-        return flags
 
     def _count_cubature(self):
         h, c = self.h, self.counts

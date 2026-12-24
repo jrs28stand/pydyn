@@ -22,6 +22,7 @@ from scipy.special import gammaln, log_ndtr
 from . import obc_options as _op
 from .enkf import DEFAULTS as _EN_DEFAULTS
 from .enkf import Draws, _shock_basis
+from . import obc_kernel as _ok
 from .obc import OBCError
 
 _LOG2PI = float(np.log(2 * np.pi))
@@ -123,15 +124,27 @@ class _Local:
         y1, y2, _y3, o, prev = tr._unpack(X)
         x1, x2 = y1[h.ist], y2[h.ist]
         N = X.shape[1]
-        self.y1c, self.o_pre, self.prev = h.ghx @ x1, h.ob.P @ o, prev
+        self.inputs = None                                                        # (of obc_kernel.Search.observe)
+        self.y1c, self.o_pre, self.prev, self.x1 = h.ghx @ x1, h.ob.P @ o, prev, x1
         self.vc = h.ghx @ (x1 + x2)
-        self.L = np.repeat(self.gB[:, :, None], N, axis=2)                        # d(y1 + y2)/dz at z = 0
         if h.order == 2:
             self.vc = self.vc + 0.5 * (h.ghxx_s @ (x1[h._iu] * x1[h._ju]) + h.ghs2[:, None])
+        self.search = _ok.search(self) if "search" not in self.__dict__ else self.search
+        self.L = None
+        if self.search is None:
+            self._slopes()
+
+    def _slopes(self):
+        """d(y1 + y2)/dz at z = 0 (n, k, N) for the particles of ``prepare``."""
+        h, x1, N = self.h, self.x1, self.x1.shape[1]
+        self.L = np.repeat(self.gB[:, :, None], N, axis=2)
+        if h.order == 2:
             self.L = self.L + np.einsum("nak,aN->nkN", self.xu, x1, optimize=True)
 
     def smooth(self, ix, z, jac=True):
         """(y1 + y2, its derivative (n, k, R)) without the bound."""
+        if self.L is None:
+            self._slopes()
         v = self.vc[:, ix] + np.einsum("nkr,kr->nr", self.L[:, :, ix], z)
         D = self.L[:, :, ix]
         if self.h.order == 2:
@@ -301,6 +314,8 @@ def _gauss(z, J, r, b, c):
 def _sides(loc, y, Li, iterations, chunk=4000, N=None):
     """For every particle and side: (log evidence (N, 2) up to nothing, mean (N, 2, k), covariance (N, 2, k, k))."""
     k, p = loc.k, y.size
+    if loc.search is not None:                                                    # compiled (_ckernels/obc.c), the same steps
+        return loc.search(y, Li, iterations)
     logZ = np.full((N, 2), -np.inf)
     mean, cov = np.zeros((N, 2, k)), np.tile(np.eye(k), (N, 2, 1, 1))
     const = np.log(np.diag(Li)).sum() - 0.5 * p * _LOG2PI
@@ -411,6 +426,51 @@ def _systematic(p, u, N):
     return np.minimum(np.searchsorted(c / c[-1], (u + np.arange(N)) / N, side="right"), p.size - 1)
 
 
+def _draw(anc, comp, mean, cov, mix, scale, dof, eta, chi):
+    """Shocks (k, N) from the mixture of the two sides and the shocks' own law, their log density and that of the mixture."""
+    k, N = eta.shape
+    C = cov[anc] * scale ** 2
+    L = np.linalg.cholesky(C)
+    m = mean[anc]
+    z = eta.copy()
+    q = np.flatnonzero(comp < 2)
+    z[:, q] = (m[q, comp[q]] + np.einsum("rij,jr->ri", L[q, comp[q]], eta[:, q] / np.sqrt(chi[q]))).T
+    lp = -0.5 * (z * z).sum(axis=0) - 0.5 * k * _LOG2PI
+    lq = np.full((N, 3), -np.inf)
+    ma = mix[anc]
+    with np.errstate(divide="ignore"):
+        lma = np.log(ma)
+    lq[:, 2] = lma[:, 2] + lp
+    for c in (0, 1):
+        e = np.linalg.solve(L[:, c], (z.T - m[:, c])[:, :, None])[:, :, 0]
+        e2 = (e * e).sum(axis=1)
+        ld = np.log(np.diagonal(L[:, c], axis1=1, axis2=2)).sum(axis=1)
+        if np.isfinite(dof):
+            d = (gammaln(0.5 * (dof + k)) - gammaln(0.5 * dof) - 0.5 * k * np.log(dof * np.pi) - ld
+                 - 0.5 * (dof + k) * np.log1p(e2 / dof))
+        else:
+            d = -0.5 * e2 - ld - 0.5 * k * _LOG2PI
+        lq[:, c] = lma[:, c] + d
+    mx = lq.max(axis=1)
+    lqs = mx + np.log(np.exp(lq - mx[:, None]).sum(axis=1))
+    return z, lp, lqs
+
+
+def _period_draws(seed, t, k, N, dof):
+    """The random numbers of period ``t``: the same at every parameter vector, so kept for the next evaluation."""
+    key = (seed, t, k, N, dof)
+    got = _DRAWS.get(key)
+    if got is None:
+        if len(_DRAWS) * (k + 1) * N * 8 > 64e6:                                  # bytes
+            _DRAWS.clear()
+        rng = np.random.default_rng(np.random.SeedSequence([seed, 7, t]))
+        got = _DRAWS[key] = (rng.random(), rng.standard_normal((k, N)), rng.chisquare(dof, N) / dof if np.isfinite(dof) else np.ones(N))
+    return got
+
+
+_DRAWS = {}
+
+
 def regime_particle_filter(trans, Y, H, Sigma_e, particles=1000, seed=0, *, presample=0, obs_rows=None, defensive=0.05,
                            blind=0.05, dof=8.0, scale=1.1, iterations=10, initial_settings=None, chunk=4000):
     """The filter of the module's docstring.  ``Y`` (p, T) in deviations, NaN = missing; ``H`` must be positive definite on
@@ -434,9 +494,8 @@ def regime_particle_filter(trans, Y, H, Sigma_e, particles=1000, seed=0, *, pres
     lW = np.full(N, -np.log(N))                                                   # normalised log weights
     res = ParticleResult(0.0, np.zeros(T), np.empty((T, X.shape[0])), np.empty(T), np.zeros(T), unguided=np.zeros(T))
     for t in range(T):
-        rng = np.random.default_rng(np.random.SeedSequence([seed, 7, t]))        # the same draws at every parameter vector
         o = np.flatnonzero(np.isfinite(Y[:, t]))
-        u0, eta, chi = rng.random(), rng.standard_normal((k, N)), rng.chisquare(dof, N) / dof if np.isfinite(dof) else np.ones(N)
+        u0, eta, chi = _period_draws(seed, t, k, N, dof)
         if not o.size:
             X, failed = trans.step(X, B @ eta)
             lw = lW.copy()
@@ -464,30 +523,11 @@ def regime_particle_filter(trans, Y, H, Sigma_e, particles=1000, seed=0, *, pres
                 pi = W.copy()
             pick = _systematic((pi[:, None] * mix).ravel(), u0, N)
             anc, comp = pick // 3, pick % 3
-            C = cov[anc] * scale ** 2
-            L = np.linalg.cholesky(C)
-            m = mean[anc]
-            z = eta.copy()
-            q = np.flatnonzero(comp < 2)
-            z[:, q] = (m[q, comp[q]] + np.einsum("rij,jr->ri", L[q, comp[q]], eta[:, q] / np.sqrt(chi[q]))).T
-            lp = -0.5 * (z * z).sum(axis=0) - 0.5 * k * _LOG2PI
-            lq = np.full((N, 3), -np.inf)
-            ma = mix[anc]
-            with np.errstate(divide="ignore"):
-                lma = np.log(ma)
-            lq[:, 2] = lma[:, 2] + lp
-            for c in (0, 1):
-                e = np.linalg.solve(L[:, c], (z.T - m[:, c])[:, :, None])[:, :, 0]
-                e2 = (e * e).sum(axis=1)
-                ld = np.log(np.diagonal(L[:, c], axis1=1, axis2=2)).sum(axis=1)
-                if np.isfinite(dof):
-                    d = (gammaln(0.5 * (dof + k)) - gammaln(0.5 * dof) - 0.5 * k * np.log(dof * np.pi) - ld
-                         - 0.5 * (dof + k) * np.log1p(e2 / dof))
-                else:
-                    d = -0.5 * e2 - ld - 0.5 * k * _LOG2PI
-                lq[:, c] = lma[:, c] + d
-            mx = lq.max(axis=1)
-            lqs = mx + np.log(np.exp(lq - mx[:, None]).sum(axis=1))
+            got = _ok.draw(anc, comp, mean, cov, mix, scale, dof, eta, chi)
+            if got is None:
+                z, lp, lqs = _draw(anc, comp, mean, cov, mix, scale, dof, eta, chi)
+            else:
+                z, lp, lqs = got
             X, failed = trans.step(X[:, anc], B @ z)
             e = Li @ (Y[o, t][:, None] - X[rows[o]])
             ly = -0.5 * (e * e).sum(axis=0) - 0.5 * o.size * _LOG2PI + np.log(np.diag(Li)).sum()
