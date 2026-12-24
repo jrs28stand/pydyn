@@ -24,6 +24,7 @@ from scipy import optimize, sparse
 
 from . import matlab
 from .expr import FAST_ERRORS, FAST_NAMESPACE, NAMESPACE, Translator, safe_name
+from .stacked_lu import carry
 
 
 class SteadyStateError(ValueError):
@@ -1168,10 +1169,10 @@ def _finite(*arrays):
 def _sub(J, j1, j2):
     """``J(j1, j2)`` of a dense or sparse Jacobian."""
     if sparse.issparse(J):
-        J = sparse.csr_matrix(J)
+        A, J = J, sparse.csr_matrix(J)
         if len(j1) == J.shape[0] and np.array_equal(j1, np.arange(J.shape[0])) and len(j2) == J.shape[1] and \
                 np.array_equal(j2, np.arange(J.shape[1])):
-            return sparse.csc_matrix(J)
+            return carry(sparse.csc_matrix(J), A)
         return sparse.csc_matrix(J[np.asarray(j1)][:, np.asarray(j2)])
     return J[np.asarray(j1, dtype=np.intp)[:, None], np.asarray(j2, dtype=np.intp)]
 
@@ -2081,9 +2082,43 @@ def _dot(a, b):
     return float(np.dot(a, b))
 
 
-def _rcond_sparse(A):
+def _rcond_estimate(A, anorm):
+    """``1 / condest (A)`` of a sparse matrix by Hager's and Higham's estimate of the norm of the inverse as LAPACK's dlacn2 makes it, on a
+    sparse LU factorisation; NaN where that fails.  Never below the exact value, but for rounding."""
+    from scipy.sparse import linalg as _sl
+    n = A.shape[0]
+    try:
+        lu = _sl.splu(A)
+        x, est, last = np.full(n, 1.0 / n), 0.0, -1
+        for _ in range(5):
+            y = lu.solve(x)
+            new = float(np.abs(y).sum())
+            if last >= 0 and not new > est:
+                break
+            est = new
+            z = lu.solve(np.where(y >= 0, 1.0, -1.0), trans="T")
+            j = int(np.argmax(np.abs(z)))
+            if j == last or not abs(z[j]) > z @ x:
+                break
+            x, last = np.zeros(n), j
+            x[j] = 1.0
+        v = 1.0 + np.arange(n) / max(n - 1.0, 1.0)
+        v[1::2] *= -1.0
+        est = max(est, 2.0 * float(np.abs(lu.solve(v)).sum()) / (3.0 * n))
+    except (RuntimeError, ValueError):
+        return np.nan
+    c = anorm * est
+    return 1.0 / c if np.isfinite(c) and c > 0 else np.nan
+
+
+#: from this many unknowns on the condition of a sparse matrix is estimated before it is computed
+RCOND_ESTIMATE = 100
+
+
+def _rcond_sparse(A, limit=None):
     """``1 / condest (A)`` of a sparse square matrix: the exact 1-norm condition number up to 4000 unknowns, Higham's estimate
-    (scipy's onenormest of the inverse) above."""
+    (scipy's onenormest of the inverse) above.  ``limit``: the caller only asks whether the number is below it; an estimate more than
+    1000 times ``limit`` then answers for the exact one (the default mode)."""
     from scipy import sparse as _sp
     from scipy.sparse import linalg as _sl
     A = _sp.csc_matrix(A)
@@ -2093,6 +2128,11 @@ def _rcond_sparse(A):
     anorm = float(abs(A).sum(axis=0).max())
     with np.errstate(all="ignore"):
         if n <= 4000:
+            if limit is not None and n >= RCOND_ESTIMATE:
+                from .reflapack import regroup
+                r = _rcond_estimate(A, anorm) if regroup() and np.isfinite(A.data).all() else np.nan
+                if r > 1000 * limit:
+                    return r
             from . import reflapack as _rl
             if _rl.exact():
                 return float(_rl.rcond(A.toarray()))
@@ -2138,7 +2178,7 @@ def _solve1(fun, x, tolf, tolx, maxit, j1=None, j2=None):
         fvec, fjac = np.asarray(fvec, float)[j1], (_sub(fjac, j1, j2) if sparse_jac else np.asarray(fjac, float)[np.ix_(j1, j2)])
         g = mul(fjac, fvec, ta=True)
         if sparse_jac:
-            rcond_fjac = _rcond_sparse(fjac)       # solve1.m: 1 / condest (fjac) for a sparse matrix
+            rcond_fjac = _rcond_sparse(fjac, np.sqrt(_EPS))       # solve1.m: 1 / condest (fjac) for a sparse matrix
             if rcond_fjac < np.sqrt(_EPS):
                 fjac = fjac.toarray()
         elif ex:

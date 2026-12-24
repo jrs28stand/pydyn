@@ -32,7 +32,7 @@ from pathlib import Path
 import numpy as np
 
 _DIR = Path(__file__).resolve().parent / "_ckernels"
-_SOURCES = ["kalman.c", "perturbation.c", "analytic_derivation.c", "octave_la.c", "octave_cplx.c", "libm_vec.c", "particle.c"]
+_SOURCES = ["kalman.c", "perturbation.c", "analytic_derivation.c", "octave_la.c", "octave_cplx.c", "libm_vec.c", "particle.c", "stacked_lu.c"]
 _FLAGS = ["-O2", "-ffp-contract=off", "-std=c99", "-shared", "-fPIC"]
 _lib = None
 _tried = False
@@ -228,6 +228,16 @@ def lib():
     f = L.pydyn_simulate
     f.restype = None
     f.argtypes = [_i] * 7 + [_dp] * 3 + [_lp] * 3 + [_vp, ctypes.c_int64, ctypes.c_int64] * 5 + [_dp, _dp, _dp]
+    L.pydyn_slu_peel.restype = ctypes.c_int32
+    L.pydyn_slu_peel.argtypes = [ctypes.c_int32] + [_vp] * 5
+    L.pydyn_slu_factor.restype = _vp
+    L.pydyn_slu_factor.argtypes = [ctypes.c_int32] + [_vp] * 3 + [ctypes.c_int32] + [_vp] * 4
+    L.pydyn_slu_refactor.restype = ctypes.c_int32
+    L.pydyn_slu_refactor.argtypes = [_vp] * 4 + [_d]
+    L.pydyn_slu_solve.restype = L.pydyn_slu_info.restype = L.pydyn_slu_free.restype = None
+    L.pydyn_slu_solve.argtypes = [_vp] * 6
+    L.pydyn_slu_info.argtypes = [_vp] * 3
+    L.pydyn_slu_free.argtypes = [_vp]
     _lib = L
     return _lib
 

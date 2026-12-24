@@ -71,6 +71,7 @@ from . import bytecode as _bc
 from . import dates as _dates
 from .expr import NAMESPACE
 from . import iter_solve as _iter
+from . import stacked_lu as _slu
 from .steady import (static_residuals, DYNARE_SOLVE_ALGO, DYNARE_TOLF, PORTED_SOLVE_ALGOS, dynare_solve, fill_auxiliary,
                      steady_state)
 
@@ -1086,6 +1087,7 @@ class _Stacked:
         self.vector = _vector_functions(model) if self.mode == "vector" else None
         self._patterns = {}
         self.evaluations = 0
+        self.lu = _slu.StackedLU(n)
 
     def _pattern(self, T):
         p = self._patterns.get(T)
@@ -1142,8 +1144,8 @@ class _Stacked:
         keep, indices, indptr, perm, gr, gc = self._pattern(T)
         v = vals[:, self.endo]
         if perm is not None:
-            return sparse.csc_matrix((v[keep][perm], indices, indptr), shape=(T * n, T * n))
-        return sparse.csc_matrix((v[keep], (gr, gc)), shape=(T * n, T * n))
+            return self.lu.mark(sparse.csc_matrix((v[keep][perm], indices, indptr), shape=(T * n, T * n)))
+        return self.lu.mark(sparse.csc_matrix((v[keep], (gr, gc)), shape=(T * n, T * n)))
 
 
 def _solve_peeled(A, b, check=True):
@@ -1227,7 +1229,11 @@ def _checked_splu(A, check=True):
 def _lu_solve(A, b, check=True):
     """A \\ b with a sparse LU factorisation (singletons first, as UMFPACK does: see _solve_peeled).  Where the matrix is singular
     Octave warns and goes on with a least-squares solution: so does _singular_solve. A matrix or right-hand side that is not finite
-    is not handed to SuperLU (it corrupts the heap on NaN input)."""
+    is not handed to SuperLU (it corrupts the heap on NaN input).  The matrix of a stacked problem goes to :mod:`pydyn.stacked_lu`
+    first, where another order of the elimination is allowed."""
+    x = _slu.solve_marked(A, b, check)
+    if x is not None:
+        return x
     if not (np.all(np.isfinite(A.data)) and np.all(np.isfinite(b))):
         from . import reflapack
         x = None
@@ -1434,7 +1440,7 @@ def _controlled_substitute(model, problem, A, Y, y0, yT, X, cp):
             S_cols.extend([p * n + e] * len(nz))
             S_vals.extend(col[nz])
     S = sparse.csc_matrix((S_vals, (S_rows, S_cols)), shape=A.shape)
-    return (A @ sparse.diags(keep)).tocsc() + S
+    return _slu.carry((A @ sparse.diags(keep)).tocsc() + S, A)
 
 
 def check_jacobian_for_singularity(jacob, endo_names, tol=None, out=print):
@@ -1502,6 +1508,7 @@ def _sim1(model, problem, endo, exo, periods, o, log, cp=None):
     T, tolf, maxit = periods, o["dynatol.f"], o["simul.maxit"]
     it, converged, err = 1, False, np.nan
     first_iter_lu = None
+    problem.lu.restart()
     # lin_solve.m returns 0 once norm(b) < sqrt(eps): with dynatol.f below that Newton's method stops moving before it has converged.
     # Reproduced with replicate_dynare_bugs only
     exact_stop = bool(getattr(model, "_replicate_dynare_bugs", False)) and tolf < _SQRT_EPS
@@ -1516,7 +1523,7 @@ def _sim1(model, problem, endo, exo, periods, o, log, cp=None):
                 if _norm_inf(res[k * n:(k + 1) * n]) < tolf / 1e7:
                     if k + 1 < T:
                         keep = (k + 1) * n
-                        res, A = res[:keep], A[:keep, :keep]
+                        res, A = res[:keep], _slu.carry(A[:keep, :keep], A)
                         yT = Y[k + 1].copy()
                         endo[lag + k + 1:lag + T] = Y[k + 1:]
                         Y, T = Y[:k + 1], k + 1
@@ -1580,6 +1587,7 @@ def _sim1_linear(model, problem, endo, exo, periods, ss, xss, params, o, nocheck
 
     Y = dy[lag:lag + periods].copy()
     res = residuals(Y)
+    problem.lu.restart()
     A = problem.assemble(np.tile(vals, (periods, 1)), periods)
     if cp is not None:
         A = _controlled_substitute(model, problem, A, np.tile(ss, (periods, 1)), ss, ss, np.tile(xss, (periods, 1)), cp)
@@ -1830,9 +1838,9 @@ def _lmmcp_dphi(x, F, DF, lb, ub, l1, l2, idx):
     return sparse.vstack([l1 * H1, l2 * H2]).tocsc()
 
 
-def _least_squares(H, rhs, mu=None):
+def _least_squares(H, rhs, mu=None, slu=None):
     """min |H d - rhs| (H is 2n x n). Small problems (n < 100, as in lmmcp.m) use a dense
-    regularised least-squares solve; large ones the normal equations with one refinement step."""
+    regularised least-squares solve; large ones the normal equations with one refinement step (``slu``: the solver for them)."""
     n = H.shape[1]
     with np.errstate(all="ignore"):
         if mu is not None:
@@ -1841,6 +1849,12 @@ def _least_squares(H, rhs, mu=None):
                 return np.full(n, np.nan)
             return np.linalg.lstsq(M, np.concatenate([rhs, np.zeros(n)]), rcond=None)[0]
         N = (H.T @ H).tocsc()
+        if slu is not None:
+            d = slu.solve(N, H.T @ rhs, check=False)
+            if d is not None:
+                e = slu.more(H.T @ (rhs - H @ d))
+                if e is not None and np.all(np.isfinite(d + e)):
+                    return d + e
         try:
             lu = splu(N)
             d = lu.solve(H.T @ rhs)
@@ -1890,9 +1904,11 @@ def lmmcp(fun, x, lb, ub, tolfun=None, maxiter=500, log=None):
                 N = (DPhi.T @ DPhi).toarray()
                 if not np.all(np.isfinite(N)) or np.linalg.cond(N, 1) > 1e25:
                     mu = scale / (k + 1)
-        return _least_squares(DPhi, -Phi, mu)
+        return _least_squares(DPhi, -Phi, mu, slu)
 
     Fx, DFx = fun(x, True)
+    slu = getattr(DFx, "stacked_lu", None)                       # a stacked problem: its normal equations have the same periods
+    slu = None if slu is None or small else _slu.StackedLU(slu.n)
     Phix = phi(x, Fx)
     normPhix, Psix = float(np.linalg.norm(Phix)), psi(Phix)
     DPhix = dphi(x, Fx, DFx)

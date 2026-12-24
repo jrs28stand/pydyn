@@ -30,6 +30,7 @@ import numpy as np
 from scipy import sparse
 from scipy.sparse import linalg as spla
 
+from . import stacked_lu as _slu
 from . import steady as _steady
 
 _pf = importlib.import_module(__package__ + ".perfect_foresight")
@@ -63,8 +64,10 @@ def _sparse_solve(A, b):
     """``A \\ b`` for a sparse square matrix; NaN where the matrix is singular."""
     try:
         with np.errstate(all="ignore"):
-            x = spla.splu(sparse.csc_matrix(A)).solve(b)
-        return x
+            x = _slu.solve_marked(A, b, False)
+            if x is not None:
+                return x
+            return spla.splu(sparse.csc_matrix(A)).solve(b)
     except RuntimeError:
         return np.full(len(b), np.nan)
 
@@ -143,7 +146,7 @@ def trust_region(fun, x, tolf, tolx, maxiter, factor=1.0):
         fval, fjac = fun(x)
     except (ArithmeticError, ValueError):
         return x, True
-    fjac = sparse.csc_matrix(fjac)
+    fjac = _slu.carry(sparse.csc_matrix(fjac), fjac)
     fnorm = np.linalg.norm(fval)
     if not _finite(fval, fjac):
         return x, True
@@ -220,7 +223,8 @@ def trust_region(fun, x, tolf, tolx, maxiter, factor=1.0):
             continue
         fjac0 = fjac
         try:
-            fjac = sparse.csc_matrix(jacob(x))
+            fjac = jacob(x)
+            fjac = _slu.carry(sparse.csc_matrix(fjac), fjac)
         except (ArithmeticError, ValueError):
             x, fjac = x0, fjac0
             delta *= radiusfactor

@@ -84,6 +84,7 @@ def solve_stacked_problem(model, problem, endo, exo, periods, o, cp=None, bounda
     endo = endo.copy()
     exo = exo.copy()
     y0, yT = boundaries(model, endo, periods)
+    problem.lu.restart()
     Z = endo[lag:lag + periods].copy()
     T = periods
 
@@ -133,6 +134,7 @@ def solve_stacked_linear_problem(model, problem, endo, exo, periods, ss, xss, pa
     """``solve_stacked_linear_problem.m``.  Returns ``(endo, success)``."""
     lag, n = model.info["maximum_lag"], model.n_endo
     y0, yT = boundaries(model, endo, periods)
+    problem.lu.restart()
     Z = endo[lag:lag + periods]
     y3 = np.tile(ss, 3)
     d1 = model.dynamic_resid(y3, xss, params, ss)

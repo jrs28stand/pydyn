@@ -1138,6 +1138,31 @@ class Model:
                 self._vfail += 1
         return np.array([self._values(fn, Y[b], X[b], params, ss) for b in range(B)], dtype=float).reshape(B, -1)
 
+    def values_rows(self, fn, take, B, params, ss):
+        """:meth:`values_batch` for a caller that keeps its arguments by variable: ``take(a, e)`` gives the arrays ``(y, x)`` (3 n x (e - a)
+        and n_exo x (e - a), C order; rows the function does not read may hold anything) of the periods ``a .. e - 1`` of ``B``.
+        Returns ``(nvalues, B)``, the transpose of what ``values_batch`` returns, or None where that function would go through the
+        periods one at a time."""
+        fv = self._vector_fns() if B >= self.VECTOR_MIN and not self.n_exo_det else None
+        if fv is None:
+            return None
+        pl = (self.params if params is None else np.asarray(params, float)).tolist()
+        sl = None if ss is None else np.asarray(ss, float).tolist()
+        res = None
+        try:
+            with np.errstate(divide="raise", over="raise", invalid="raise", under="ignore"):
+                for a in range(0, B, self.VECTOR_CHUNK):
+                    e = min(a + self.VECTOR_CHUNK, B)
+                    y, x = take(a, e)
+                    out = fv[fn](y.view(VArr), x.view(VArr), pl, sl)
+                    if res is None:
+                        res = np.empty((len(out), B))
+                    for i, v in enumerate(out):
+                        res[i, a:e] = v
+        except (ArithmeticError, ValueError, TypeError, NotImplementedError, IndexError):
+            return None
+        return res
+
     def dynamic_resid_batch(self, Y, X=None, params=None, ss=None):
         """``dynamic_resid`` of many periods: ``Y`` (B, 3 n), ``X`` (B, n_exo) -> (B, n)."""
         return self.values_batch("dynamic_resid", Y, X, params, ss)
