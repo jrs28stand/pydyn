@@ -192,7 +192,12 @@ def morris_measures(sample, output, p):
             acc += np.where(np.isnan(effects[i]), 0.0, d * d / denom)
         acc = np.where(count == 0, 0.0, acc)                     # sum over nothing
         absmu, mu = np.where(count == 0, np.nan, absmu), np.where(count == 0, np.nan, mu)
-        sd = np.sqrt(acc)
+        from . import reflapack as _rl
+        if _rl.exact():                                          # x.^0.5 is pow(), not sqrt()
+            from .octave_specfun import _pow
+            sd = np.array([_pow(v, 0.5) for v in acc.ravel()]).reshape(acc.shape)
+        else:
+            sd = np.sqrt(acc)
     return np.stack([absmu, mu, sd], axis=1)
 
 
