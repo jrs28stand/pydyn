@@ -134,3 +134,28 @@ def test_plain_likelihood_against_the_steps_in_python(est, monkeypatch):
         est.options.update(names)
     if est.model.json_dir.parents[1].name.startswith(("est_schorfheide", "smp_schorfheide")):
         assert used == 60
+
+
+def test_first_order_with_the_short_steady_state(est, monkeypatch):
+    """perturbation.first_order: every field the same bits with and without the short way to the steady state and the Jacobian"""
+    from pydyn import _quick_solution as qs, perturbation as pt
+    rng, used = np.random.default_rng(3), 0
+    pt.first_order(est.model)
+    real = qs.steady_and_jacobian
+    for i in range(60):
+        p = est.model_params(est.x0 * (1 + 0.05 * rng.normal(size=est.n)))
+        out = []
+        for f in (real, lambda *a: None):
+            monkeypatch.setattr(qs, "steady_and_jacobian", f)
+            try:
+                s = pt.first_order(est.model, params=p, loglinear=False)
+                out.append([s.ys, s.G, s.H, s.order_var, s.state_var, s.eigenvalues, s.jacobian, s.params, s.steady_state, s.gx])
+            except Exception as exc:  # noqa: BLE001
+                out.append((type(exc), str(exc)))
+        used += real(est.model, p) is not None
+        if isinstance(out[1], tuple):
+            assert out[0] == out[1]
+            continue
+        for a, b in zip(*out):
+            assert np.array_equal(a, b, equal_nan=True) if a is not None else b is None
+    assert used > 30

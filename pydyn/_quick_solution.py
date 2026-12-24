@@ -16,6 +16,7 @@ general functions then run from the start and decide.
 from __future__ import annotations
 
 import math
+import weakref
 from operator import is_ as _is
 
 import numpy as np
@@ -142,6 +143,45 @@ class QuickSolution:
                 raise _pt._bk_error(eig, sdim, npred + nboth, nboth + nfwrd, self.qz)
             raise _pt._rank_error(eig, sdim, rc)
         return (ys, *r, np.array(p))
+
+
+    def jacobian(self, y, p):
+        """``model.dynamic_jac`` at the steady state from lists (dense), or None."""
+        try:
+            v = np.array(self.jac(y * 3, self.x, p, y), dtype=float)
+        except _model.FAST_ERRORS:
+            return None
+        if v.shape != self.pos.shape:
+            return None
+        g = np.zeros(self.n * (3 * self.n + self.k))
+        g[self.pos] = v
+        return g.reshape(self.n, 3 * self.n + self.k)
+
+
+class _OfModel:
+    """What :class:`QuickSolution` reads of an estimation, for a model alone (the steady state and the Jacobian only)."""
+
+    options = {"loglinear": False, "qz_criterium": 1.0, "qz_zero_threshold": None}
+    _state_var = np.zeros(0, int)
+
+    def __init__(self, model):
+        self.model, self._loggable = model, np.zeros(model.n_endo, bool)
+
+
+_MODELS = weakref.WeakKeyDictionary()
+
+
+def steady_and_jacobian(model, params):
+    """``(ys, params, J)`` for ``perturbation.first_order``: ``steady_state`` and ``dynamic_jac`` without their layers, bit for bit; or None."""
+    e = _MODELS.get(model)
+    if e is None:
+        e = _MODELS[model] = _OfModel(model)
+    q = quick(e)
+    if q is None:
+        return None
+    s = q.steady(model, np.asarray(params, float))
+    J = None if s is None else q.jacobian(*s)
+    return None if J is None else (np.array(s[0]), np.array(s[1]), J)
 
 
 def quick(est):

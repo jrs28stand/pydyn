@@ -498,9 +498,9 @@ class Model:
         ``exp``/``log``/``^``; numpy's vectorised ``exp``/``log`` differ from them in the last bit for some arguments);
         default (None): in Octave mode (pydyn.reflapack.exact()), falling back to numpy for non-scalar expressions."""
         s = str(s)
-        if self._LEADING_ZERO.search(s):
-            s = re.sub(r"(?<![\w.])0+(\d+\.?\d*)", r"\1", s)
         ns = self.__dict__.get("_eval_ns")
+        if (ns is None or s not in self._eval_code) and self._LEADING_ZERO.search(s):      # (a known text went through this before)
+            s = re.sub(r"(?<![\w.])0+(\d+\.?\d*)", r"\1", s)
         if ns is None:              # built once: copying NAMESPACE for every expression is the slow part
             ns = self._eval_ns = dict(NAMESPACE)
             ns.update(self.functions)

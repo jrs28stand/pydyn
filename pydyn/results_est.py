@@ -1240,7 +1240,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         sm["loglinear"] = np.bool_(self.opt_flag("loglinear"))
         self.set_oo("Smoother", sm)
         mcs = float(self.opt("mh_conf_sig", 0.9))
-        smoothers = []
+        smoothers, loaded = [], {}
         # prior_posterior_statistics_core.m's opts_local (line 205): its qz_criterium is loosened by a draw that fails with info 3/4
         # and stays so for the next draws
         qz_local = [float(est.options["qz_criterium"])]
@@ -1258,7 +1258,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                         cal_ = est.calibration(np.asarray(params[b], float))
                         first_order(m, params=cal_["params"], qz_criterium=qz_local[0],
                                     loglinear=bool(est.options["loglinear"]))
-                    smoothers.append(self._posterior_draw_smoother(smooth, est, params[b], qz_local))
+                    smoothers.append(self._posterior_draw_smoother(smooth, est, params[b], qz_local, loaded))
         except (_BlanchardKahnError, _SteadyStateError) as exc:
             # prior_posterior_statistics_core.m: the draw's message, then DsgeSmoother's print_info(info, options_.noprint)
             from .dynare_errors import get_error_message, info_from_exception
@@ -1281,8 +1281,17 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         pdelta = {id(r): self._posterior_log_delta(r) for r in smoothers}
 
         def stack(get, names, adjust=False):
-            return np.stack([np.column_stack([np.asarray(get(r)[v], float) + (pdelta[id(r)][endo.index(v)] if adjust else 0.0)
-                                              for v in names]) for r in smoothers])
+            ix, out = [endo.index(v) for v in names] if adjust else [], None
+            for b, r in enumerate(smoothers):
+                d = get(r)
+                if out is None:
+                    out = np.empty((len(smoothers), len(d[names[0]]) if names else 0, len(names)))
+                x = out[b].T
+                for j, v in enumerate(names):
+                    x[j] = d[v]
+                if adjust:
+                    x += np.asarray(pdelta[id(r)], float)[ix][:, None]
+            return out
 
         if self.opt_flag("smoother"):
             sm_draws = stack(lambda r: r.SmoothedVariables, endo, True)
@@ -2158,17 +2167,18 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self.set_oo("gui", R.struct_set(self.oo_["gui"], "ran_realtime_shock_decomposition", np.bool_(True)))
 
 
-    def _posterior_draw_smoother(self, smooth, est, theta, qz_local):
+    def _posterior_draw_smoother(self, smooth, est, theta, qz_local, loaded=None):
         """One draw of prior_posterior_statistics_core.m's smoother (lines 229-239 and 338): compute_decision_rules with
         opts_local; on info 3 or 4 opts_local.qz_criterium becomes 1 + (qz_criterium - 1) * 10 (kept for the later draws) and the
         rules are computed again; a remaining failure prints the draw's message and DsgeSmoother's print_info stops the run.
         Dynare's second compute_decision_rules call passes oo_ for dr and no steady state, so under Octave it stops with
-        "'endo_steady_state' undefined" (registered bug posterior-draw-qz-retry, reproduced with replicate_dynare_bugs)."""
+        "'endo_steady_state' undefined" (registered bug posterior-draw-qz-retry, reproduced with replicate_dynare_bugs).  ``loaded``: a dict that keeps the data file's
+        contents from one draw of a loop to the next."""
         from .dynare_bugs import dynare_bug
         from .dynare_errors import get_error_message, info_from_exception
         R = _R()
         m = self.model
-        kw = dict(smoother_redux=bool(self.opt_flag("smoother_redux")), **self._dsge_var_smoother_sample(est))
+        kw = dict(smoother_redux=bool(self.opt_flag("smoother_redux")), _loaded=loaded, **self._dsge_var_smoother_sample(est))
 
         def run():
             return smooth(m, estimation=est, theta=theta, qz_criterium=qz_local[0], **kw)
