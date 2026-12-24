@@ -1,0 +1,7 @@
+nkbase c: total difference over 15 periods -0.017455439312143994
+  t 11 lik diff  1.34e-03 | guide: sides with mean differing > 1e-3:   0, finiteness differs 0 | ancestors differ    0 | particles with shocks differing > 1e-3:    1
+    particle 584 ancestor 682: component pydyn 3 JDyn 1
+      z pydyn [0.4485, 1.29595, 0.4624, 1.96131, 0.77623]
+      z JDyn  [-0.04563, 0.39603, 0.46907, 2.3346, -0.04124]
+      side 0: largest difference of the ancestor's mean 1.507266136624441e-7, of its covariance 1.5744350267965501e-12; variances pydyn [0.11205, 0.15441, 0.95201, 0.04501, 0.10315] JDyn [0.11205, 0.15441, 0.95201, 0.04501, 0.10315]
+      side 1: largest difference of the ancestor's mean 0.0, of its covariance 0.0; variances pydyn [1.0, 1.0, 1.0, 1.0, 1.0] JDyn [1.0, 1.0, 1.0, 1.0, 1.0]

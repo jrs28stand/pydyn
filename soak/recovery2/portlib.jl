@@ -54,3 +54,24 @@ function problem(name, method; seed=nothing, particles=1000)
     d = design(name)
     e, Float64.(d["truth"])[parameter_order(e, String.(d["names"]))]
 end
+
+_vec(x) = x isa AbstractArray ? vec(Float64.(x)) : [Float64(x)]
+function draws_of(d, method)
+    N = size(d["initial"], 2)
+    ns = size(d["initial"], 1)
+    b = d["burnin"]
+    burn = Dict(t - 1 => Matrix{Float64}(b[:, :, t]) for t in 1:size(b, 3))
+    if method == "e"
+        z = d["shocks"]
+        T = size(z, 3)
+        JDyn.InjectedDraws(N=N, initial=Matrix{Float64}(d["initial"]), burnin=burn,
+            shocks=Dict(t - 1 => Matrix{Float64}(z[:, :, t]) for t in 1:T),
+            measurement=Dict(t - 1 => Matrix{Float64}(d["measurement"][:, :, t]) for t in 1:T),
+            proposal=Dict(t - 1 => (Matrix{Float64}(d["prop_eta"][:, :, t]), _vec(d["prop_chi"][:, t]), _vec(d["prop_un"][:, t])) for t in 1:T))
+    else
+        u0, eta, chi = _vec(d["u0"]), d["eta"], d["chi"]
+        JDyn.InjectedDraws(N=N, initial=Matrix{Float64}(d["initial"]), burnin=burn,
+            pf=Dict(t - 1 => (u0[t], Matrix{Float64}(eta[:, :, t]), _vec(chi[:, t])) for t in 1:length(u0)))
+    end
+end
+

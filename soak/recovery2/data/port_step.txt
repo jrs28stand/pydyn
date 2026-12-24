@@ -1,0 +1,5 @@
+nkbase c JDyn failures 21 (particle-periods failing in one port only: 0); largest difference in observables 2.053195006457287e-6
+  first difference (period, particle, failed JDyn, failed pydyn, size, obs JDyn, obs pydyn, binds JDyn, binds pydyn): (1, 1, false, false, 1.0741243450240745e-7, [-0.8951349034525364, 0.4416807724801323, 0.009719419157773718, -0.4165598280756016, 8.39774528747005], [-0.8951349143377196, 0.44168077701698066, 0.009719425933143039, -0.41655982622872245, 8.397745394882485], false, 0.0)
+nkbase d JDyn failures 43 (particle-periods failing in one port only: 0); largest difference in observables 5.562277394233206e-8
+borrow c JDyn failures 0 (particle-periods failing in one port only: 0); largest difference in observables 2.3229290491144639e-7
+  first difference (period, particle, failed JDyn, failed pydyn, size, obs JDyn, obs pydyn, binds JDyn, binds pydyn): (1, 4, false, false, 1.294685216812752e-7, [0.20208889707996125, -1.4770797448884194, -2.0493343925712404], [0.20208885214916306, -1.477079874356941, -2.0493344733703944], true, 1.0)

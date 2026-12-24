@@ -1,0 +1,10 @@
+nkbase order 1, JDyn - pydyn, entries sorted: ghx 3e-10 ghu 1.8e-12 ys 0
+nkbase order 2, JDyn - pydyn, entries sorted: ghx 3e-10 ghu 1.8e-12 ys 0
+nkbase JDyn order1 - order2: ghx 0 ghu 0 ys 0
+borrow order 1, JDyn - pydyn, entries sorted: ghx 2.8e-14 ghu 2.8e-17 ys 0
+borrow order 2, JDyn - pydyn, entries sorted: ghx 2.8e-14 ghu 2.8e-17 ys 0
+borrow JDyn order1 - order2: ghx 0 ghu 0 ys 0
+nkbase c: start values of all variables, largest difference between the ports 2.2e-06 (size 28)
+nkbase d: start values of all variables, largest difference between the ports 9.7e-09 (size 34)
+borrow c: start values of all variables, largest difference between the ports 6.7e-07 (size 29)
+borrow d: start values of all variables, largest difference between the ports 4.1e-14 (size 38)
