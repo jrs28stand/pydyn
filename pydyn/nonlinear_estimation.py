@@ -21,6 +21,9 @@ where Dynare 7.2 passes zero shocks of the wrong size: see ``nonlinear_filters.i
   ``unscented`` (default), ``cubature`` or ``montecarlo``);
 * ``nlkf``: nonlinear (sigma-point) Kalman filter;
 * ``gmf``: Gaussian mixture (Gaussian sum) filter.
+* ``enkf`` (pydyn only, order 2, pruned): the ensemble Kalman filter of :mod:`pydyn.enkf`, which also handles missing
+  observations and has a smoother.  Options ``enkf_members``, ``enkf_update``, ... (docs/OBC_ENKF.md); in a .mod file
+  ``options_.particle.enkf = true;`` and ``options_.particle.enkf_members = 400;``.
 
 The defects of Dynare 7.2's filters are corrected by default (``replicate_dynare_bugs`` reproduces them); missing observations
 (NaN in the data) are accepted, which Dynare refuses at order > 1. See docs/NONLINEAR_FILTERS.md: which filter to use, accuracy,
@@ -52,6 +55,7 @@ from __future__ import annotations
 import numpy as np
 
 from . import kalman
+from . import obc_options as _op
 from . import nonlinear_filters as nlf
 from .estimation import Estimation, EstimationError, _Rejected, _ispd, _pd_penalty, steady_state_introduced_nan
 from .korder import KOrderError, k_order
@@ -229,6 +233,8 @@ class MissingObservationsNote(UserWarning):
 
 def _refuse_as_dynare(po, missing):
     """What Dynare 7.2 refuses or cannot do and pydyn's default can: refused with ``replicate_dynare_bugs``."""
+    if po.filter_algorithm == "enkf":            # not in Dynare: nothing to reproduce
+        return
     if missing:
         raise NotImplementedError("initial_estimation_checks:: particle filtering does not support missing observations "
                                   "(Dynare 7.2; leave replicate_dynare_bugs out to use pydyn's filters, which handle them)")
@@ -284,7 +290,27 @@ class NonlinearEstimation(Estimation):
         if order > model.max_deriv_order:
             raise EstimationError(f"estimation at order {order}: the preprocessor output only has derivatives up to order "
                                   f"{model.max_deriv_order}")
+        native = (getattr(model, "matlab_options", None) or {}).get("particle", {})
+        native = native if hasattr(native, "get") else {}
+        # the keyword wins, then options_.particle.enkf = true, then the estimation line (particle.filter_algorithm)
+        chosen = raw.get("filter_algorithm", raw.get("particle.filter_algorithm", ""))
+        chosen = chosen[0] if isinstance(chosen, (list, tuple)) and len(chosen) == 1 else chosen
+        use_enkf = str(chosen).strip("'\"") == "enkf" or \
+            ("filter_algorithm" not in options and _op.parse_flag(native.get("enkf", False), "particle.enkf"))
+        given = {k: raw.pop(k) for k in list(raw) if k.startswith("enkf_")}
+        if use_enkf:
+            from . import enkf as _en
+            raw.pop("filter_algorithm", None)
+            raw.pop("particle.filter_algorithm", None)
+            merged = dict({k: _op.scalar(v, k) for k, v in native.items() if k.startswith("enkf_")}, **given)
+            self.enkf_options = _en.settings(merged, "enkf_")
+            if order != 2:
+                raise NotImplementedError("filter_algorithm='enkf' is available at order 2 only")
+        elif given or any(k.startswith("enkf_") for k in native):
+            raise ValueError("enkf_* are options of filter_algorithm='enkf'")
         po, rest = particle_options(raw)
+        if use_enkf:
+            po.filter_algorithm = "enkf"
         if order > 3 and po.pruning:
             # dynare_estimation_init.m (before initial_estimation_checks.m says the same)
             raise EstimationError("Higher order nonlinear filters are not compatible with pruning option.")
@@ -348,7 +374,7 @@ class NonlinearEstimation(Estimation):
         self._mf0 = np.searchsorted(self._k2, state_dr)              # bayestopt_.mf0
         self._mf1 = np.searchsorted(self._k2, obs_dr)                # bayestopt_.mf1
         self._order_var = order_var
-        self.filter = nlf.FILTERS[po.filter_algorithm]
+        self.filter = nlf.FILTERS.get(po.filter_algorithm)        # None: the ensemble Kalman filter
         if po.pruning:
             nlf.warn_mex_pruning(m.n_exo, len(state_dr))
         self.last_filter = f"nonlinear ({po.filter_algorithm})"
@@ -598,11 +624,19 @@ class NonlinearEstimation(Estimation):
         return LIK, lik, rf
 
     def _minus_loglik(self, theta, return_lik=False):
-        LIK, lik, rf = self.run_filter(theta)
+        if self.particle.filter_algorithm == "enkf":
+            from . import enkf_estimation
+            res = enkf_estimation.run_smooth(self, theta)
+            LIK, lik = res.LIK, res.lik
+        else:
+            LIK, lik, rf = self.run_filter(theta)
         self.last_result = (LIK, lik)
         if return_lik:
             return LIK, np.asarray(lik)[int(self.options["presample"]):]
         return LIK
 
     def smoother(self, theta, *args, **kwargs):
+        if self.particle.filter_algorithm == "enkf":
+            from . import enkf_estimation
+            return enkf_estimation.smoother_smooth(self, theta)
         raise NotImplementedError("Dynare has no smoother for nonlinear filters (order > 1)")

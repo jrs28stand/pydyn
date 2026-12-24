@@ -179,9 +179,7 @@ def test_refusals(nk, shocks):
     ob = Occbin(nk)
     S = shocks[:5]
     sim = lambda **k: ob.simulate(S, periods=5, **k)            # noqa: E731
-    with pytest.raises(NotImplementedError, match="obc_order = 3"):
-        sim(obc_method="news", obc_order=3)
-    for bad in (0, 1.5, "x", -1, [1, 2]):
+    for bad in (0, 4, 1.5, "x", -1, [1, 2]):
         with pytest.raises(ValueError, match="obc_order"):
             sim(obc_method="news", obc_order=bad)
     with pytest.raises(ValueError, match="need obc_method='news'"):
@@ -221,11 +219,12 @@ def test_refusals(nk, shocks):
 
 
 def test_native_line_errors_reach_the_user(tmp_path, shocks):
-    """Invalid native values and order 3 are errors of occbin_solver, not silently ignored."""
-    for line, msg in (("obc_order = 3;", "obc_order = 3"), ("obc_order = 1.5;", "obc_order must be 1 or 2"),
+    """Invalid native values are errors of occbin_solver, not silently ignored."""
+    for line, msg in (("obc_order = 4;", "obc_order must be 1, 2 or 3"), ("obc_order = 1.5;", "obc_order must be 1, 2 or 3"),
                       ("obc_cubature = 'perhaps';", "obc_cubature must be true or false"),
                       ("obc_qmc_level = -2;", "obc_qmc_level"), ("obc_cubature_regions = 'few';", "obc_cubature_regions"),
-                      ("obc_horizon = 0;", "obc_horizon"), ("obc_cubature_undecided_run_start = 2.5;", "obc_cubature_undecided_run_start")):
+                      ("obc_horizon = 0;", "obc_horizon"),
+                      ("obc_pruning = 'kim';", "obc_pruning"), ("obc_cubature_undecided_run_start = 2.5;", "obc_cubature_undecided_run_start")):
         with pytest.raises(Exception, match=msg):
             _run(tmp_path, shocks[:20], "options_.occbin.obc_method = 'news';\noptions_.occbin." + line + "\n", "bad.mod")
     with pytest.raises(Exception, match="need obc_method='news'"):                         # order 2 with the default method
@@ -310,6 +309,18 @@ def test_estimation_native_line_refusals(tmp_path, nkms_data):
         _est(_est_model(tmp_path, "options_.occbin.obc_method = 'news';\noptions_.occbin.obc_order = 2;\n"), nkms_data)
     with pytest.raises(ValueError, match="simulation options"):
         _est(_est_model(tmp_path, "options_.occbin.obc_method = 'news';\noptions_.occbin.obc_cubature = true;\n"), nkms_data)
-    # simulation-only lines are ignored by estimation
-    e = _est(_est_model(tmp_path, "options_.occbin.obc_qmc_level = 5;\noptions_.occbin.obc_cubature_regions = 1;\n"), nkms_data)
+    # simulation-only lines are allowed in a file that estimates (it may also simulate), with a warning
+    with pytest.warns(UserWarning, match="obc_qmc_level, obc_cubature_regions: used by simulations only"):
+        m = _est_model(tmp_path, "options_.occbin.obc_qmc_level = 5;\noptions_.occbin.obc_cubature_regions = 1;\n")
+        e = OccbinEstimation(m, data={v: nkms_data[:, j] for j, v in enumerate(m.varobs)}, nobs=nkms_data.shape[0], first_obs=1,
+                             occbin={"likelihood_inversion_filter": True})        # not _est, which silences warnings
     assert e.obc_method == "occbin"
+    # settings of a filter that is not selected are errors
+    for line in ("obc_enkf_members = 50", "obc_pf_particles = 50"):
+        with pytest.raises(ValueError, match="not selected"):
+            _est(_est_model(tmp_path, f"options_.occbin.{line};\n"), nkms_data)
+    # the ensemble filter gets the cubature settings and the solver's limits
+    e = _est(_est_model(tmp_path, "options_.occbin.obc_method = 'news';\noptions_.occbin.obc_filter = 'enkf';\noptions_.occbin.obc_cubature = true;\n"
+                                  "options_.occbin.obc_qmc_level = 5;\noptions_.occbin.obc_check_ahead = 30;\n"
+                                  "options_.occbin.obc_milp_time_limit = 1;\n"), nkms_data)
+    assert e.enkf_news_options == dict(cubature=True, qmc_level=5, check_ahead=30) and e.obc_milp_time_limit == 1

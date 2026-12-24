@@ -13,6 +13,7 @@ reference-regime rule, simulate, check the constraints, and update the guess unt
 """
 from __future__ import annotations
 
+import functools
 import operator
 import warnings
 from dataclasses import dataclass, field
@@ -24,6 +25,22 @@ from .dynare_bugs import dynare_bug
 from .expr import NAMESPACE, Translator, tokenize
 from .perturbation import first_order
 from .steady import steady_state
+
+
+
+
+def with_moments(simulate):
+    """``pydyn.obc_irf.with_moments``, imported on first use (``obc_irf`` imports this module)."""
+    wrapped = None
+
+    @functools.wraps(simulate)
+    def call(self, *args, **kw):
+        nonlocal wrapped
+        if wrapped is None:
+            from .obc_irf import with_moments as decorate
+            wrapped = decorate(simulate)
+        return wrapped(self, *args, **kw)
+    return call
 
 
 OBC_METHODS = ("occbin", "news")
@@ -84,6 +101,7 @@ class OccbinResult:
     error_flag: int = 0              # always 0: failures raise OccbinError
     periodic: list = field(default_factory=list)   # per shock period: True if a periodic solution was selected
     diagnostics: list = field(default_factory=list)  # per shock period: dict(max_err, violates, n_viol, selected), per iteration
+    moments: dict | None = None                       # obc_moments=True: pydyn.obc_irf.simulated_moments of ``piecewise``
     ss: list = field(default_factory=list)           # per shock period: (T, R, C) of y_t - ys = T (y_{t-1} - ys) + R u_t + C
                                                      # (Dynare's ss.T/R/C of occbin.solver; declaration order, R on all shocks)
 
@@ -380,36 +398,83 @@ class Occbin:
                 bi[a:b, j] = bool(regime[ir])
         return bi
 
+    @staticmethod
+    def _set_milp_limit(solver, limit):
+        """``obc_milp_time_limit`` on a (cached) solver: the integer programmes outside cubature.  ``None`` restores the default:
+        ``obc.REGIME_MILP_TIME_LIMIT`` for the regime formulation, no limit for the LCP's complete search."""
+        from .obc import REGIME_MILP_TIME_LIMIT, RegimeOBC
+        rb = getattr(solver, "rb", None)                         # HigherOrderRegime
+        nb = getattr(solver, "news", None)                       # HigherOrderNews (LCP)
+        target = rb if rb is not None else nb if nb is not None else solver
+        if isinstance(target, RegimeOBC):
+            target.milp_time_limit = REGIME_MILP_TIME_LIMIT if limit is None else limit
+        else:
+            target.milp_time_limit = None if limit is None or np.isinf(limit) else limit
+
+    def _higher_order_solver(self, o, check_ahead_periods=200, max_check_ahead_periods=np.inf):
+        """The cached ``HigherOrderNews`` / ``HigherOrderRegime`` for the ``obc_*`` options ``o`` (keywords of ``simulate``)."""
+        from .obc_ho import HigherOrderNews, RUN_START
+        order, cubature = _op.parse_order(o["obc_order"]), _op.parse_flag(o["obc_cubature"], "obc_cubature")
+        horizon = _op.parse_int(o["obc_horizon"], "obc_horizon")
+        check_ahead = o["obc_check_ahead"]
+        ca = _op.parse_int(check_ahead, "obc_check_ahead", 0) if check_ahead is not None else \
+            (int(check_ahead_periods) if check_ahead_periods != 200 else 40)
+        ca = int(min(ca, max_check_ahead_periods if max_check_ahead_periods is not None else np.inf, 400))
+        urun = o["obc_cubature_undecided_run_start"]
+        opts = dict(
+            periods_of_uncertainty=_op.parse_int(o["obc_periods_of_uncertainty"], "obc_periods_of_uncertainty"),
+            qmc_level=_op.parse_int(o["obc_qmc_level"], "obc_qmc_level", 0),
+            regions=_op.parse_regions(o["obc_cubature_regions"]), m_diagnostic=_op.parse_mdiag(o["obc_m_diagnostic"]),
+            cubature_milp_time_limit=_op.parse_nothing_or(lambda a: _op.parse_float(a, "obc_cubature_milp_time_limit"),
+                                                          o["obc_cubature_milp_time_limit"], "obc_cubature_milp_time_limit"),
+            cubature_failure_tolerance=_op.parse_float(o["obc_cubature_failure_tolerance"], "obc_cubature_failure_tolerance",
+                                                       0.0, 1.0, open_hi=True),
+            cubature_undecided_tolerance=_op.parse_float(o["obc_cubature_undecided_tolerance"],
+                                                         "obc_cubature_undecided_tolerance", 0.0, 1.0, open_hi=True),
+            cubature_undecided_min_points=_op.parse_int(o["obc_cubature_undecided_min_points"],
+                                                        "obc_cubature_undecided_min_points", 0),
+            cubature_undecided_period_tolerance=_op.parse_nothing_or(
+                lambda a: _op.parse_float(a, "obc_cubature_undecided_period_tolerance", 0.0, 1.0, open_hi=True),
+                o["obc_cubature_undecided_period_tolerance"], "obc_cubature_undecided_period_tolerance"),
+            cubature_undecided_run_start=RUN_START if urun is None else
+            _op.parse_int(urun, "obc_cubature_undecided_run_start", 0))
+        if opts["cubature_failure_tolerance"] > 0 and not cubature:
+            raise ValueError("obc_cubature_failure_tolerance > 0 needs obc_cubature=True")
+        formulation = o["obc_formulation"]
+        linearisation, pruning = o.get("obc_linearisation", "steady_state"), o.get("obc_pruning", "dynare")
+        if linearisation != "steady_state" and order < 2:
+            raise ValueError(f"obc_linearisation='{linearisation}' needs obc_order=2 or 3 (the order of the solution the point of "
+                             "approximation is computed from; the simulation itself is first order around it)")
+        if pruning != "dynare" and (order < 2 or linearisation != "steady_state"):
+            raise ValueError("obc_pruning='lan_meyer_gohde' needs a pruned simulation of order 2 or 3 (obc_order), and no obc_linearisation")
+        key = (horizon, ca, order, cubature, formulation, linearisation, pruning, tuple(sorted((k, str(v)) for k, v in opts.items())))
+        cache = self.__dict__.setdefault("_news_ho", {})
+        if key not in cache:
+            cache[key] = HigherOrderNews(self.model, order=order, horizon=horizon, check_ahead=ca, params=self.params,
+                                         cubature=cubature, obc_formulation=formulation, linearisation=linearisation,
+                                         pruning=pruning, **opts)
+        return cache[key]
+
     # ---------------------------------------------------------------- order 2 / cubature (obc_method='news')
     def _simulate_ho(self, shocks, periods, check_ahead_periods, max_check_ahead_periods, init, exo_pos, obc_horizon, obc_selection,
                      obc_formulation, obc_order, obc_cubature, pou, qmc_level, regions, check_ahead, mdiag, milp, ftol, utol, umin,
-                     uptol, urun) -> OccbinResult:
+                     uptol, urun, milp_limit=None, linearisation="steady_state", pruning="dynare") -> OccbinResult:
         """``Occbin.simulate(obc_method='news', obc_order=2 / obc_cubature=True)``: ``HigherOrderNews`` (see ``simulate``)."""
-        from .obc_ho import HigherOrderNews, RUN_START
-        name = "obc_horizon"
         order, cubature = _op.parse_order(obc_order), _op.parse_flag(obc_cubature, "obc_cubature")
         if obc_formulation == "hybrid":
             raise ValueError("obc_formulation='hybrid' is not available with obc_order=2 or obc_cubature: use 'auto', 'lcp' or 'regime'")
         if obc_selection != "occbin":
             raise ValueError(f"obc_selection={obc_selection!r} is not implemented with obc_order=2 or obc_cubature (only 'occbin')")
-        horizon = _op.parse_int(obc_horizon, name)
-        ca = _op.parse_int(check_ahead, "obc_check_ahead", 0) if check_ahead is not None else \
-            (int(check_ahead_periods) if check_ahead_periods != 200 else 40)
-        ca = int(min(ca, max_check_ahead_periods if max_check_ahead_periods is not None else np.inf, 400))
-        opts = dict(
-            periods_of_uncertainty=_op.parse_int(pou, "obc_periods_of_uncertainty"), qmc_level=_op.parse_int(qmc_level, "obc_qmc_level", 0),
-            regions=_op.parse_regions(regions), m_diagnostic=_op.parse_mdiag(mdiag),
-            cubature_milp_time_limit=_op.parse_nothing_or(lambda a: _op.parse_float(a, "obc_cubature_milp_time_limit"), milp,
-                                                          "obc_cubature_milp_time_limit"),
-            cubature_failure_tolerance=_op.parse_float(ftol, "obc_cubature_failure_tolerance", 0.0, 1.0, open_hi=True),
-            cubature_undecided_tolerance=_op.parse_float(utol, "obc_cubature_undecided_tolerance", 0.0, 1.0, open_hi=True),
-            cubature_undecided_min_points=_op.parse_int(umin, "obc_cubature_undecided_min_points", 0),
-            cubature_undecided_period_tolerance=_op.parse_nothing_or(
-                lambda a: _op.parse_float(a, "obc_cubature_undecided_period_tolerance", 0.0, 1.0, open_hi=True), uptol,
-                "obc_cubature_undecided_period_tolerance"),
-            cubature_undecided_run_start=RUN_START if urun is None else _op.parse_int(urun, "obc_cubature_undecided_run_start", 0))
-        if opts["cubature_failure_tolerance"] > 0 and not cubature:
-            raise ValueError("obc_cubature_failure_tolerance > 0 needs obc_cubature=True")
+        h = self._higher_order_solver(dict(
+            obc_horizon=obc_horizon, obc_formulation=obc_formulation, obc_order=order, obc_cubature=cubature,
+            obc_periods_of_uncertainty=pou, obc_qmc_level=qmc_level, obc_cubature_regions=regions, obc_check_ahead=check_ahead,
+            obc_m_diagnostic=mdiag, obc_cubature_milp_time_limit=milp, obc_cubature_failure_tolerance=ftol,
+            obc_cubature_undecided_tolerance=utol, obc_cubature_undecided_min_points=umin,
+            obc_cubature_undecided_period_tolerance=uptol, obc_cubature_undecided_run_start=urun,
+            obc_linearisation=linearisation, obc_pruning=pruning), check_ahead_periods,
+            max_check_ahead_periods)
+        self._set_milp_limit(h, milp_limit)
+        horizon, ca = h.T, h.N - h.T
         n, n_exo, m = self.n, self.n_exo, self.model
         shocks_in = np.atleast_2d(np.asarray(shocks, float))
         exo_idx = tuple(range(n_exo)) if exo_pos is None else \
@@ -420,14 +485,9 @@ class Occbin:
         n_periods = max(int(periods), S)
         sh = np.zeros((n_periods, n_exo))                    # every period is solved: periods after the shocks are zero realisations
         sh[:S, list(exo_idx)] = shocks_in
-        key = (horizon, ca, order, cubature, obc_formulation, tuple(sorted((k, str(v)) for k, v in opts.items())))
-        cache = self.__dict__.setdefault("_news_ho", {})
-        if key not in cache:
-            cache[key] = HigherOrderNews(m, order=order, horizon=horizon, check_ahead=ca, params=self.params, cubature=cubature,
-                                         obc_formulation=obc_formulation, **opts)
-        h = cache[key]
         h.stats.update({k: 0 for k in h.stats})
         y0 = None if init is None or np.size(init) == 0 else np.asarray(init, float).ravel() + self.ys   # init: deviations; h wants levels
+        # (from the deterministic steady state; without init the run starts at the point of approximation, as DynareOBC does)
         r = h.simulate(sh, init=y0)
         T = h.T
         nw = len(h.rb.cols) if hasattr(h, "rb") else h.n_c
@@ -442,14 +502,15 @@ class Occbin:
             history.append([self.map_regime(flags[c]) if flags[c].any() else ([0], [1]) for c in range(self.k)])
         linear = r["without_bound"]
         res = OccbinResult(piecewise=r["with_bound"], linear=linear, shocks=shocks_in, regime_history=history, ys=self.ys, exo_pos=exo_idx)
-        res.news = dict(method="news", order=order, cubature=cubature, formulation=getattr(h, "formulation", "lcp"), solver="ho",
+        res.news = dict(method="news", order=order, pruning=pruning, linearisation=linearisation, approximation_point=h.ob.ys.copy(), cubature=cubature, formulation=getattr(h, "formulation", "lcp"), solver="ho",
                         horizon=T, selection="occbin", wedges=r["wedges"], relevant=r["relevant"], dropped=r["dropped"],
                         dropped_a=r["dropped_a"], dropped_b=r["dropped_b"], dropped_c=r["dropped_c"], run_relevant=r["run_relevant"],
                         run_dropped_bc=r["run_dropped_bc"], run_share=r["run_share"], cubature_points=h.stats.get("cubature_points", 0),
-                        relevant_points=h.stats.get("relevant_points", 0), check_ahead=ca, regions=opts["regions"])
+                        relevant_points=h.stats.get("relevant_points", 0), check_ahead=ca, regions=h.regions)
         return res
 
     # ---------------------------------------------------------------- simulation
+    @with_moments
     def simulate(self, shocks, periods=100, check_ahead_periods=200, maxit=30, init=None,
                  curb_retrench=False, *, periodic_solution=False, periodic_solution_threshold=1,
                  periodic_solution_strict=True, init_regime=None, init_binding_indicator=None,
@@ -459,7 +520,8 @@ class Occbin:
                  obc_order=1, obc_cubature=False, obc_periods_of_uncertainty=16, obc_qmc_level=11, obc_cubature_regions="all",
                  obc_check_ahead=None, obc_m_diagnostic="s", obc_cubature_milp_time_limit=None, obc_cubature_failure_tolerance=0.0,
                  obc_cubature_undecided_tolerance=0.005, obc_cubature_undecided_min_points=3,
-                 obc_cubature_undecided_period_tolerance=None, obc_cubature_undecided_run_start=None) -> OccbinResult:
+                 obc_cubature_undecided_period_tolerance=None, obc_cubature_undecided_run_start=None,
+                 obc_milp_time_limit=None, obc_linearisation="steady_state", obc_pruning="dynare") -> OccbinResult:
         """Piecewise-linear simulation under a sequence of unanticipated shocks (Dynare's
         ``occbin.solver`` with the ``simul`` options, defaults as in ``set_default_options.m``).
 
@@ -492,7 +554,7 @@ class Occbin:
         It matters for constraints flagged ``approx`` (the condition and the linearised equation differ by a small term): there the LCP
         and OccBin can pick different regimes at a knife-edge period (docs/OBC_ESTIMATION.md, 'Approx-class constraints').
 
-        Higher order (``obc_method='news'`` only): ``obc_order=2`` and / or ``obc_cubature=True`` simulate with
+        Higher order (``obc_method='news'`` only): ``obc_order=2`` or 3 and / or ``obc_cubature=True`` simulate with
         ``pydyn.obc_ho.HigherOrderNews`` (``HigherOrderRegime`` for the regime formulation; ``obc_formulation='hybrid'`` is refused), DynareOBC's
         loop: every one of the ``periods`` periods is solved (a period after the last shock is a zero realisation, not a continuation),
         ``piecewise`` is the simulation with the bound, ``linear`` the pruned simulation without it, ``regime_history`` marks the periods with
@@ -502,17 +564,36 @@ class Occbin:
         ``HigherOrderNews`` (docs/OBC_CUBATURE_FAILURES.md) and have an effect with ``obc_cubature=True`` only; ``obc_m_diagnostic`` (``'s'``, ``'full'``,
         ``False``) is the LCP's M-matrix test.  ``obc_check_ahead`` is the number of periods checked beyond the horizon (default: an explicit
         ``check_ahead_periods``, else 40).  The same options are the native mod-file lines ``options_.occbin.obc_order = 2;`` etc. (``mod_options``).
-        Refused: ``obc_order=3``, a higher-order option with ``obc_method='occbin'``, ``obc_selection`` other than ``'occbin'``, OccBin's regime options
+        ``obc_linearisation``: ``'steady_state'`` (default), ``'rss'`` or ``'mean'`` (DynareOBC's ``FirstOrderAroundRSS`` /
+        ``FirstOrderAroundMean``; ``pydyn.obc_rss``): the risky steady state or ergodic mean is computed from the order-``obc_order``
+        solution (2 or more, required) and the method then runs at first order around it (M, constant, simulation, cubature). The
+        run starts at that point; ``res.ys`` stays the deterministic steady state and ``res.news['approximation_point']`` is the point.
+        An error if the point violates the bound.
+
+        ``obc_order=3``: the pruned third-order simulation of ``stoch_simul(order=3, pruning)`` (``pydyn.obc_ho3``); the model must have been
+        preprocessed with third derivatives.  ``obc_pruning``: ``'dynare'`` (default) or ``'lan_meyer_gohde'`` (DynareOBC): the recursions are
+        identical at orders 2 and 3; only the start differs (``stoch_simul``: every component at zero; DynareOBC: at its ergodic mean).
+
+        Refused: a higher-order option with ``obc_method='occbin'``, ``obc_selection`` other than ``'occbin'``, OccBin's regime options
         (as for order 1), ``obc_cubature_failure_tolerance > 0`` without cubature, and invalid values.
         """
         obc_method, obc_selection = canonical_obc(obc_method, obc_selection)
+        obc_linearisation = _op.parse_linearisation(obc_linearisation)
+        obc_pruning = _op.parse_pruning(obc_pruning)
+        if obc_method == "occbin" and obc_pruning != "dynare":
+            raise ValueError("obc_pruning needs obc_method='news'")
+        if obc_method == "occbin" and obc_linearisation != "steady_state":
+            raise ValueError("obc_linearisation needs obc_method='news'")
         if obc_selection not in OBC_SELECTIONS:
             raise ValueError(f"unknown obc_selection {obc_selection!r}: use one of {', '.join(map(repr, OBC_SELECTIONS))}")
         if obc_method == "occbin" and (_op.parse_order(obc_order) != 1 or _op.parse_flag(obc_cubature, "obc_cubature")):
-            raise ValueError("obc_order=2 and obc_cubature need obc_method='news'")
+            raise ValueError("obc_order=2 / 3 and obc_cubature need obc_method='news'")
         if obc_method == "occbin" and obc_selection != "occbin":
             raise ValueError(f"obc_selection={obc_selection!r} needs obc_method='news': OccBin's own solver returns "
                              "the solution that its guess-and-verify iteration reaches")
+        milp_limit = _op.parse_time_limit(obc_milp_time_limit)
+        if obc_method == "occbin" and milp_limit is not None:
+            raise ValueError("obc_milp_time_limit needs obc_method='news'")
         if obc_method != "occbin":
             if obc_method != "news":
                 raise ValueError(f"unknown obc_method {obc_method!r}: use 'occbin' or 'news'")
@@ -528,13 +609,15 @@ class Occbin:
             if (_op.parse_float(obc_cubature_failure_tolerance, "obc_cubature_failure_tolerance", 0.0, 1.0, open_hi=True) > 0
                     and not _op.parse_flag(obc_cubature, "obc_cubature")):
                 raise ValueError("obc_cubature_failure_tolerance > 0 needs obc_cubature=True")
-            if _op.parse_order(obc_order) != 1 or _op.parse_flag(obc_cubature, "obc_cubature"):
+            if (_op.parse_order(obc_order) != 1 or _op.parse_flag(obc_cubature, "obc_cubature")
+                    or obc_linearisation != "steady_state" or obc_pruning != "dynare"):
                 return self._simulate_ho(shocks, periods, check_ahead_periods, max_check_ahead_periods, init, exo_pos, obc_horizon,
                                          obc_selection, obc_formulation, obc_order, obc_cubature, obc_periods_of_uncertainty,
                                          obc_qmc_level, obc_cubature_regions, obc_check_ahead, obc_m_diagnostic,
                                          obc_cubature_milp_time_limit, obc_cubature_failure_tolerance,
                                          obc_cubature_undecided_tolerance, obc_cubature_undecided_min_points,
-                                         obc_cubature_undecided_period_tolerance, obc_cubature_undecided_run_start)
+                                         obc_cubature_undecided_period_tolerance, obc_cubature_undecided_run_start,
+                                         milp_limit, obc_linearisation, obc_pruning)
             key = (int(obc_horizon), int(min(check_ahead_periods, 400))) + (() if obc_formulation == "auto" else (obc_formulation,))
             cache = self.__dict__.setdefault("_news", {})
             if key not in cache:
@@ -546,6 +629,7 @@ class Occbin:
                     raise ValueError(f"obc_formulation={obc_formulation!r} needs every constraint to be one complementary pair; use 'auto' or 'regime'")
                 cls = {"auto": NewsOBC if exact else RegimeOBC, "lcp": NewsOBC, "regime": RegimeOBC, "hybrid": HybridOBC}[obc_formulation]
                 cache[key] = cls(self, horizon=key[0], check_ahead=key[1])
+            self._set_milp_limit(cache[key], milp_limit)
             return cache[key].simulate(shocks, periods=periods, init=init, exo_pos=exo_pos, selection=obc_selection)
         k, n, n_exo, m = self.k, self.n, self.n_exo, self.model
         shocks_in = np.atleast_2d(np.asarray(shocks, float))
@@ -765,6 +849,9 @@ class Occbin:
         # occbin_setup / occbin_solver): obc_method, obc_horizon, obc_selection, obc_formulation, obc_order, obc_cubature, ...
         # (pydyn.obc_options.SIMULATION_FIELDS); invalid values are errors
         out.update(_op.native_options(self.model))
+        mom = _op.native_options(self.model, _op.MOMENT_FIELDS)
+        if not mom.pop("obc_moments_periods", 0):      # with obc_moments_periods occbin_solver runs its own simulation for them
+            out.update(mom)
         return out
 
     def run(self, **overrides) -> OccbinResult:
@@ -793,7 +880,9 @@ class Occbin:
         return a.piecewise - b.piecewise
 
     def irf_occbin(self, periods=40, shocksize=None, exo_names=None, shocksigns=("pos", "neg"),
-                   check_ahead_periods=30, maxit=30, init_regime=None, **kw):
+                   check_ahead_periods=30, maxit=30, init_regime=None, obc_irf=None, obc_irf_replications=None,
+                   obc_irf_drop=None, obc_irf_shock_scale=None, obc_irf_around_zero=None, obc_irf_seed=None,
+                   obc_irf_shocks=None, **kw):
         """OccBin IRFs as Dynare's ``occbin.irf`` computes them (``t0 = 0``, no smoother).
 
         For each shock in ``exo_names`` (default all) and each sign: one simulation with
@@ -804,7 +893,30 @@ class Occbin:
         the ``irf`` options, which replace the ``simul`` ones; further keywords (``curb_retrench``,
         ``periodic_solution``...) go to ``simulate``. Returns {(exo_name, sign): {"piecewise": array,
         "linear": array}} with arrays of shape (periods + 1, n_endo) in deviations from steady state.
+
+        ``obc_irf`` (default ``'occbin'``, everything above; also the mod file's ``options_.occbin.obc_irf``): ``'fast'``,
+        ``'mean'`` or ``'median'`` are DynareOBC's IRFs (``pydyn.obc_irf.averaged_irfs``; they need ``obc_method='news'``)
+        with ``obc_irf_replications`` (50), ``obc_irf_drop`` (100), ``obc_irf_shock_scale`` (1; multiplies the symmetric
+        square root of the shock covariance), ``obc_irf_around_zero`` and ``obc_irf_seed``.  Their arrays have ``periods``
+        rows (not periods + 1), deviations from DynareOBC's centre, returned as "offset".
         """
+        from .obc_irf import averaged_irfs, irf_settings
+        native = _op.native_options(self.model, _op.IRF_FIELDS)
+        s = irf_settings(obc_irf, obc_irf_replications, obc_irf_drop, obc_irf_shock_scale, obc_irf_around_zero,
+                         obc_irf_seed, native)
+        if s["method"] != "occbin":
+            if shocksize is not None or init_regime is not None:
+                raise ValueError("shocksize and init_regime are options of OccBin's IRFs: with obc_irf='fast', 'mean' or "
+                                 "'median' the size of the shock is set by obc_irf_shock_scale")
+            sim = _op.native_options(self.model)
+            sim.update(kw)
+            return averaged_irfs(self, periods=periods, exo_names=exo_names, shocksigns=shocksigns, settings=s,
+                                 shocks=obc_irf_shocks, **sim)
+        given = [k for k, v in dict(obc_irf_replications=obc_irf_replications, obc_irf_drop=obc_irf_drop,
+                                    obc_irf_shock_scale=obc_irf_shock_scale, obc_irf_around_zero=obc_irf_around_zero,
+                                    obc_irf_seed=obc_irf_seed, obc_irf_shocks=obc_irf_shocks).items() if v is not None]
+        if given:
+            raise ValueError(f"{', '.join(given)} need obc_irf='fast', 'mean' or 'median' (OccBin's IRFs do not use them)")
         m = self.model
         names = list(m.exo_names if exo_names is None else exo_names)
         idx = [m._ix[nm] for nm in names]

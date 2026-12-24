@@ -246,6 +246,59 @@ class OccbinMixin:
         prev = self.oo_.get("occbin")            # the other fields (unpacked simulations, smoother results) stay
         occ = prev if isinstance(prev, Struct) else R.rstruct("oo_.occbin")
         self.set_oo("occbin", R.struct_set(occ, "simul", out))
+        if self._occ_run is not None:
+            self._occbin_dynareobc(*self._occ_run)       # options_.occbin.obc_moments / obc_irf: oo_.occbin.moments / irfs
+
+    def _occbin_dynareobc(self, ob, res, sim):
+        """DynareOBC's simulated moments and averaged IRFs after ``occbin_solver``, when the mod file asks for them
+        (``options_.occbin.obc_moments`` / ``obc_irf``): ``oo_.occbin.moments`` and ``oo_.occbin.irfs`` (with
+        ``irfs_without_bounds`` and ``irfs_offsets``).  Nothing that ``stoch_simul`` stores is touched.
+        ``sim``: the keywords of the run just made (options_.occbin.simul); a separate simulation starts afresh."""
+        from . import obc_options as op
+        from .obc import OBCError
+        from .obc_irf import averaged_irfs, draw_shocks, irf_settings
+        R = _R()
+        m = self.model
+        opts = {**op.native_options(m, op.MOMENT_FIELDS), **op.native_options(m, op.IRF_FIELDS)}
+        moments, method = opts.get("obc_moments", False), opts.get("obc_irf", "occbin")
+        unused = sorted(k for k in opts if (k.startswith("obc_moments_") and not moments)
+                        or (k.startswith("obc_irf_") and method == "occbin"))
+        if unused:
+            raise R.ResultsError(f"occbin_solver: options_.occbin.{unused[0]} has no effect without "
+                                 f"options_.occbin.{'obc_moments' if unused[0].startswith('obc_moments') else 'obc_irf'}")
+        prev = self.oo_.get("occbin")
+        occ = prev
+        try:
+            if moments:
+                mres = res
+                nper = opts.get("obc_moments_periods", 0)
+                if nper:                              # a separate stochastic simulation, as stoch_simul(periods=)
+                    rng = np.random.default_rng(opts.get("obc_irf_seed", 0))
+                    kw = {k: v for k, v in sim.items() if k not in ("init", "init_regime", "init_binding_indicator")}
+                    kw = {**kw, "periods": nper, "obc_moments": True, "obc_moments_drop": opts.get("obc_moments_drop", 100)}
+                    mres = ob.simulate(draw_shocks(m.Sigma_e, (nper,), rng), **kw)
+                if mres.moments is None:
+                    raise ValueError("obc_moments: no moments were computed")
+                st = R.rstruct("oo_.occbin.moments")
+                mo = mres.moments
+                for k in ("mean", "std", "variance", "skewness", "kurtosis", "binding_share"):
+                    st[k] = R.col(mo[k])
+                st["var"], st["corr"] = R.mat(mo["var"]), R.mat(mo["corr"])
+                st["autocorr"] = Cell([R.mat(a) for a in mo["autocorr"]], (1, len(mo["autocorr"])))
+                st["nobs"], st["drop"] = _F(float(mo["nobs"])), _F(float(mo["drop"]))
+                occ = R.struct_set(occ, "moments", st)
+            if method != "occbin":
+                irfs = averaged_irfs(ob, periods=opts.get("obc_irf_periods", 40), shocksigns=("pos",),
+                                     settings=irf_settings(native=opts), **op.native_options(m))
+                for field, key in (("irfs", "piecewise"), ("irfs_without_bounds", "linear"), ("irfs_offsets", "offset")):
+                    st = R.rstruct(f"oo_.occbin.{field}")
+                    for (exo, _sign), v in irfs.items():
+                        for j, name in enumerate(m.endo_names):
+                            st[f"{name}_{exo}"] = R.row(v[key][:, j]) if key != "offset" else _F(float(v[key][j]))
+                    occ = R.struct_set(occ, field, st)
+        except (ValueError, NotImplementedError, OBCError) as exc:
+            raise R.ResultsError(f"occbin_solver: {exc}") from None
+        self.set_oo("occbin", occ)
 
     def _occbin_estimation_checks(self):
         """The option checks of initial_estimation_checks.m for OccBin."""
@@ -319,11 +372,13 @@ class OccbinMixin:
 
     def _occbin_solve(self, what):
         """``[dr, out, ss] = occbin.solver(...)`` for the live M_, options_ and oo_."""
+        from . import obc_options as _op
         from .occbin import OccbinError
         from .dynare_errors import get_error_message, info_from_exception
         R = _R()
         m = self.model
         k = len(m.occbin_constraints)
+        self._occ_run = None
         out = R.rstruct("oo_.occbin.simul")
         ss = Struct()
         try:
@@ -351,7 +406,10 @@ class OccbinMixin:
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                res = ob.simulate(shocks, exo_pos=pos.astype(int) - 1, **sim)
+                mom = {} if what != "occbin_solver" else _op.native_options(m, _op.MOMENT_FIELDS)
+                if mom.pop("obc_moments_periods", 0):    # the moments come from a simulation of their own (_occbin_dynareobc)
+                    mom = {}
+                res = ob.simulate(shocks, exo_pos=pos.astype(int) - 1, **sim, **mom)
         except OccbinError as exc:
             # occbin.solver: print_info(error_flag, options_.noprint); under noprint it returns what out holds by then
             flag = int(getattr(exc, "error_flag", 0) or 0)
@@ -370,6 +428,7 @@ class OccbinMixin:
             out["linear"] = R.mat(res.linear)
         out["error_flag"] = _F(float(res.error_flag))
         self._occ_rules = res.ss
+        self._occ_run = (ob, res, sim)
         return dr, out, ss
 
     def _run_with_structs(self, structs, fn):

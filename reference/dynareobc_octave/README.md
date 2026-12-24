@@ -35,3 +35,28 @@ M matrix 9e-16; order-1 and order-2 simulations 2e-16; conditional covariance 5e
 DynareOBC's root and points, 1.5e-6 with pydyn's own Sobol points (cubature effect itself: 4.8e-5).
 With one region and the bound binding today, every point is "relevant" and the rule returns the no-cubature
 solution exactly; cubature only matters in periods where the bound binds in expectation but not yet today.
+
+## First order around the risky steady state / ergodic mean (`obc_linearisation`)
+`run_nk(2,'rss','FirstOrderAroundRSS')` and `run_nk(2,'mean','FirstOrderAroundMean')` give `ref_rss.mat`, `ref_mean.mat`;
+with `'Cubature','QuasiMonteCarloLevel=9'` added, `ref_rsscub.mat`, `ref_meancub.mat` (same Sobol points as
+`sob_o2cub.mat`). `nk_nl_max.mod` / `nk_nl_occ.mod` are the same model with the nonlinear floor `exp(0.2 a)`
+(`ref_nl_o2.mat`, `ref_nl_rss.mat`, `ref_nl_mean.mat`; made with `nk_nl_max.mod` copied to `nk_o2.mod`).
+`run_nk.m` now also saves DynareOBC's `Constant`.
+
+**`shims/lcp.m` (needed for `ref_mean.mat`).** DynareOBC downloads a compiled Lemke solver (`lcp`), which is not
+available here. Without it every binding period goes to the integer programme with GLPK, which under Octave failed on
+period 2 of the mean run ("Impossible problem encountered", all-zero output) although the problem has a solution.
+`lcp.m` is a plain Lemke solver with the same calling convention; DynareOBC checks each solution itself. Re-running
+`ref_o2.mat` with it changes nothing (1e-16). It is a driver-side file, not a patch to DynareOBC.
+
+## Order 3 and a model with an endogenous state
+Order 3 needs Dynare 4.5.4's `k_order_perturbation` MEX file: `k_order/build.sh` compiles it with `mkoctfile`
+(needs ctangle's generated `.cpp`, shipped in the source, and libmatio). Then `run_nk(3,'o3')` with `nk_o3.mod` =
+`nk_max.mod` with `order=3`; `ref_o3.mat`, `ref_o3cub.mat`, `ref_o3rss.mat`, `ref_o3mean.mat` (options as above).
+`nks_max.mod` / `nks_occ.mod` add interest-rate smoothing (`Rn(-1)`, an endogenous state): the plain model's only state
+is an AR(1) shock, which cannot tell pruning schemes or starting values apart. `nks_ref_*.mat` are its runs
+(run with a copy of `nks_max.mod` with `order=<k>` named `nk_o<k>.mod`); `nks_sob.mat` the Sobol points (dimension 7).
+`dynareobc_octave.patch` gained one line in `ObtainRootConditionalCovariance.m`: Octave's complex Schur form returned
+complex vectors for the order-3 run of `nk`, and GLPK then stopped.
+
+`irf/`: the reference output for DynareOBC's IRFs and simulated moments (its own README).

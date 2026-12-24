@@ -764,6 +764,11 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     self._particle_check_likelihood(est)
                 mc_ = est.options["mode_compute"]
                 mode_file = est.options["mode_file"]
+                if particle and self.opt_flag("smoother") and getattr(est, "particle", None) is not None \
+                        and est.particle.filter_algorithm == "enkf":
+                    from .dynare_bugs import warn_outer
+                    warn_outer("estimation: the smoother option does nothing with filter_algorithm=enkf: call smoother(theta) of a "
+                               "pydyn.estimation.NonlinearEstimation object for the ensemble smoother", UserWarning)
                 theta = est.x0
                 mode = None
                 x_start = None

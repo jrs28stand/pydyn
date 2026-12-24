@@ -186,7 +186,7 @@ Exact Kalman likelihood, linear models, 6 combinations of dimensions (up to 5 st
   standard deviation of a run -12.0 (4.9) with 1,000 and -0.7 (1.2) with 10,000 particles (`sis`); -10.4 (5.0) and -0.3 (1.0) (`apf`); 0.01 (0.28) with 200 and
   0.00 (0.03) with 2,000 (`cpf`).
 
-Dynare 7.2 on the linear model of 2 states with 10% errors, 120 periods (exact value -343.5): `nlkf` -997, `gmf` -375, `gf` -361. `cpf` on a model with 3 states and 1 shock: -Inf with
+Errors of the log likelihood before the corrections, linear model of 2 states with 10% measurement errors, 120 periods (exact value -343.5): `nlkf` -997, `gmf` -375, `gf` -361 without Dynare's weight floor (`gf-weight-floor`, already corrected here) and -253 with it, as in Dynare 7.2. `cpf` on a model with 3 states and 1 shock: -Inf with
 unscented points, an error with cubature. `sis` with smooth resampling: -248 with 100,000 particles.
 
 Order 3 (the example with larger shocks, 45 periods, gaps), against an independent third-order particle filter (standard error 0.1 to 0.2): `sis` 0.17, `apf` 0.01, `cpf` 0.16, `gf` with draws 0.00,
