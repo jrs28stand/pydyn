@@ -135,7 +135,7 @@ def test_pkf_regime_difference_rbc_point2(models):
     np.testing.assert_allclose(2 * res.lik, r["pkf_lik_2"], atol=1e-8)
     dyn = regimes(r["pkf_regimes_2"])
     diff = [t for t in range(len(res.regimes)) if res.regimes[t] != dyn[t]]
-    assert diff == [52]
+    assert diff in ([], [52])                   # (the last digits decide: test_occbin_kernel.py)
     assert res.regimes[52][0] == dyn[52][0] and res.regimes[52][1][0] == dyn[52][1][0]
 
 

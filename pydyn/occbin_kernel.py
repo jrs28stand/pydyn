@@ -297,6 +297,8 @@ class Core:
 def core(ob):
     """The :class:`Core` of ``ob`` for the present mode, or None."""
     exact = not _rl.regroup()
+    if getattr(ob, "_memo_default", None) is None:           # another class than occbin.Occbin
+        return None
     kept = ob.__dict__.setdefault("_occ_cores", {})
     if exact in kept and ob.rule_memo_bytes == ob._memo_default:
         return kept[exact]

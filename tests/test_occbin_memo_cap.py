@@ -17,6 +17,12 @@ from pydyn.occbin_estimation import OccbinEstimation
 REF = Path(os.environ.get("PYDYN_REF", str(Path(__file__).resolve().parent.parent / "reference")))
 
 
+@pytest.fixture(autouse=True)
+def same_order_of_sums(monkeypatch):
+    """The order of the sums of the code these tests compare with (tests/test_occbin_kernel.py has the other order)."""
+    monkeypatch.setenv("PYDYN_REGROUP", "0")
+
+
 def _model(tmp, name):
     shutil.copy(REF / name, tmp)
     with warnings.catch_warnings():

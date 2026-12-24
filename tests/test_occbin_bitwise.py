@@ -21,6 +21,12 @@ import test_occbin_estimation as te  # noqa: E402,F401  (fixtures and helpers of
 from test_occbin_estimation import models  # noqa: E402,F401
 
 
+@pytest.fixture(autouse=True)
+def same_order_of_sums(monkeypatch):
+    """The order of the sums of the code these tests compare with (tests/test_occbin_kernel.py has the other order)."""
+    monkeypatch.setenv("PYDYN_REGROUP", "0")
+
+
 def _run(obj, shocks, periods):
     try:
         return obj.simulate(shocks, periods=periods, check_ahead_periods=B.OCCBIN_CHECK_AHEAD), None
