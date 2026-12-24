@@ -120,10 +120,11 @@ def test_missing_observations_kalman_filter_matches_python():
 
 
 @pytest.mark.parametrize("layout", ["C", "F", "slice"])
-def test_simulation_kernel_matches_python(layout):
+def test_simulation_kernel_matches_python(layout, monkeypatch):
     """Orders 1 and 2 (with and without pruning), one or several paths, decision rules stored in C order, Fortran
     order or as non-contiguous views (those run the Python code): the kernel multiplies by the same views numpy does,
     bit for bit."""
+    monkeypatch.setenv("PYDYN_REGROUP", "0")          # the regrouped orders 2 and 3: tests/test_simulate_regroup.py
     rng = np.random.default_rng(5)
 
     def store(a):
