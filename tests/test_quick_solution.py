@@ -49,7 +49,10 @@ def test_solution_bit_for_bit(est, monkeypatch):
         with np.errstate(all="ignore"):
             q = quick(est)
             a = None if q is None else q.steady(est.model, est.model_params(x))
-            b = None if a is None else q.solution(*a)
+            try:
+                b = None if a is None else q.solution(*a)
+            except pydyn.perturbation.BlanchardKahnError:                    # compared with the general solver's error below
+                b = None
             used += b is not None
             out = []
             for g in "10":

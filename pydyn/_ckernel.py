@@ -228,7 +228,7 @@ def lib():
     L.pydyn_rg_univariate_filter.restype = _i
     L.pydyn_rg_univariate_filter.argtypes = [_i] * 3 + [_vp] * 9 + [_i, _d, _d, _d, _vp]
     L.pydyn_rg_solution.restype = _i
-    L.pydyn_rg_solution.argtypes = [_i, _i, _i, _vp, _vp, _d, _d] + [_vp] * 5
+    L.pydyn_rg_solution.argtypes = [_i, _i, _i, _vp, _vp, _d, _d] + [_vp] * 8
     L.pydyn_rg_lik.restype = _i
     L.pydyn_rg_lik.argtypes = [_i] * 5 + [_vp] * 6 + [_i] + [_vp] * 4 + [_i] + [_d] * 5 + [_i, _d] + [_vp] * 4 + [_vp, _i, _vp, _d]
     L.pydyn_rg_pinf_pstar.restype = L.pydyn_rg_diffuse_stage.restype = _i
@@ -507,15 +507,23 @@ def quick_ready():
 
 
 def quick_solution(n, k, vals, pos, qz_criterium, zero_threshold, is_state, ys, loggable):
-    """``pydyn_rg_solution`` (``_ckernels/regroup.c``): ``(G, H)`` from the non-zeros of the Jacobian, or None.  The caller has checked ``pos``;
+    """``pydyn_rg_solution`` (``_ckernels/regroup.c``): ``(G, H)`` from the non-zeros of the Jacobian, ``(status, eig, counts,
+    rcond)`` as :func:`first_order` when there is no solution, or None.  The caller has checked ``pos``;
     ``is_state``, ``loggable``: n bytes; ``ys``: n numbers (loglinear) or None."""
     if vals.shape != pos.shape:
         return None
     G, H = np.empty((n, n)), np.empty((n, k))
-    if _lib.pydyn_rg_solution(n, k, vals.size, _addr(vals), _addr(pos), qz_criterium, zero_threshold, _addr(is_state),
-                              None if ys is None else _addr(ys), _addr(loggable), _addr(G), _addr(H)):
+    eig, cnt = np.empty(4 * n + 1), (ctypes.c_int * 6)()
+    p = _addr(eig)
+    st = _lib.pydyn_rg_solution(n, k, vals.size, _addr(vals), _addr(pos), qz_criterium, zero_threshold, _addr(is_state),
+                              None if ys is None else _addr(ys), _addr(loggable), _addr(G), _addr(H), p, cnt, p + 32 * n)
+    if st == 0:
+        return G, H
+    if st == 1:
         return None
-    return G, H
+    ns, npred, nboth, nfwrd, sdim, cplx = cnt
+    nd = npred + 2 * nboth + nfwrd
+    return st, eig[:2 * nd].view(np.complex128).copy() if cplx else eig[:nd].copy(), (ns, npred, nboth, nfwrd, sdim), eig[4 * n]
 
 
 class PlainLikelihood:

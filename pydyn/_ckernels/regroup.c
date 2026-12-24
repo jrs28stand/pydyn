@@ -937,18 +937,19 @@ int pydyn_first_order(int n, int k, const double *fm, int64_t m0, int64_t m1, co
 
 /* Estimation._solve_from_steady_state in one call: the dynamic Jacobian from its nnz non-zeros (positions pos in the n x (3 n + k) matrix), the
  * first-order solution, the columns of G that are no states (ist) set to zero, and with loglinear (ys not NULL) the scaling by ys (1 where logd is
- * 0): the same operations in the same order.  0: G, H are set; 1: the Python code has to run. */
+ * 0): the same operations in the same order.  0: G, H are set; 1: the Python code has to run; 2, 3, 5: no solution, with eig, cnt and rcond as
+ * pydyn_first_order gives them. */
 int pydyn_rg_solution(int n_, int k_, int nnz, const double *vals, const int64_t *pos, double qz, double zt, const unsigned char *ist,
-                      const double *ys, const unsigned char *logd, double *G, double *H)
+                      const double *ys, const unsigned char *logd, double *G, double *H, double *eig, int *cnt, double *rcond)
 {
     const bint n = n_, k = k_, nc = 3 * n + k;
-    double *J = (double *)malloc(sizeof(double) * (size_t)(n * nc + n * n + 6 * n + 1)), rc = 0.0;
-    int cnt[6], st;
+    double *J = (double *)malloc(sizeof(double) * (size_t)(n * nc + n * n + 2 * n + 1));
+    int st;
     if (!J) return 1;
-    double *gx = J + n * nc, *eig = gx + n * n, *sc = eig + 4 * n, *inv = sc + n;
+    double *gx = J + n * nc, *sc = gx + n * n, *inv = sc + n;
     memset(J, 0, sizeof(double) * (size_t)(n * nc));
     for (int i = 0; i < nnz; i++) J[pos[i]] = vals[i];
-    st = pydyn_first_order(n_, k_, J, nc, 1, J + n, nc, 1, J + 2 * n, nc, 1, J + 3 * n, nc, 1, NULL, NULL, qz, zt, G, H, gx, eig, cnt, &rc, 1);
+    st = pydyn_first_order(n_, k_, J, nc, 1, J + n, nc, 1, J + 2 * n, nc, 1, J + 3 * n, nc, 1, NULL, NULL, qz, zt, G, H, gx, eig, cnt, rcond, 1);
     if (!st) {
         for (bint i = 0; i < n; i++) for (bint j = 0; j < n; j++) if (!ist[j]) G[i * n + j] = 0.0;
         if (ys) {
@@ -960,7 +961,7 @@ int pydyn_rg_solution(int n_, int k_, int nnz, const double *vals, const int64_t
         }
     }
     free(J);
-    return st != 0;
+    return st;
 }
 
 /* ---------------------------------------------------------------------------------------------------------------------

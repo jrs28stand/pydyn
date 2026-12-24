@@ -9,8 +9,9 @@
 An evaluation of the likelihood of a small model spends most of its time not in arithmetic but between the functions that do it.  For a model with a
 compiled ``steady_state_model`` block (or a linear one that its initial values solve), solved with the QZ decomposition at order 1, :class:`QuickSolution` does what
 ``steady.steady_state`` and ``Estimation._solve_from_steady_state`` do in the same order with the same numbers (tests/test_quick_solution.py: bit
-for bit), on Python lists and with one call of the compiled code.  It only ever gives a finished solution: whatever else happens (an error, a residual above
-the tolerance, a value that is not finite, Blanchard-Kahn conditions that fail) gives None, and the general functions then run from the start and decide.
+for bit), on Python lists and with one call of the compiled code.  It gives a finished solution or, where the Blanchard-Kahn or the rank condition
+fails, the error of the general solver; whatever else happens (an error, a residual above the tolerance, a value that is not finite) gives None, and the
+general functions then run from the start and decide.
 """
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ import numpy as np
 from . import _ckernel, bytecode, optimal_policy, steady
 from . import model as _model
 from . import options as _opt
+from . import perturbation as _pt
 
 _STEADY_STATE = steady.steady_state
 
@@ -130,7 +132,16 @@ class QuickSolution:
             return None
         ys = np.array(y)
         r = _ckernel.quick_solution(self.n, self.k, v, self.pos, self.qz, self.zt, self.is_state, ys if self.log_at else None, self.loggable)
-        return None if r is None else (ys, *r, np.array(p))
+        if r is None:
+            return None
+        if len(r) == 4:                          # no solution: the errors of perturbation._solve_compiled, without a second decomposition
+            st, eig, (_, npred, nboth, nfwrd, sdim), rc = r
+            if st == 2:
+                raise _pt._zero_eigenvalue_error(eig)
+            if st == 3:
+                raise _pt._bk_error(eig, sdim, npred + nboth, nboth + nfwrd, self.qz)
+            raise _pt._rank_error(eig, sdim, rc)
+        return (ys, *r, np.array(p))
 
 
 def quick(est):
