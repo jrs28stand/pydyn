@@ -110,9 +110,11 @@ def store_posterior_mean(res, est, mean, covariance):
     if not wants_posterior_files(res):
         return
     R = _R()
-    with np.errstate(all="ignore"):
+    from . import reflapack as rl
+    with np.errstate(all="ignore"), warnings.catch_warnings():
+        warnings.simplefilter("ignore")
         try:
-            hh = np.linalg.inv(covariance)
+            hh = rl.inv(covariance) if rl.exact() else np.linalg.inv(covariance)
         except np.linalg.LinAlgError:
             hh = np.full_like(covariance, np.inf)
     res._write_output_mat(f"{res.model.json_dir.parents[1].name}_mean.mat", {

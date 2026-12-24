@@ -2424,8 +2424,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self.set_oo("MarginalDensity", md)
         from .gsa_rmse import store_posterior_mean, wants_posterior_files
         if wants_posterior_files(self):
-            from .posterior import pooled_draws
-            store_posterior_mean(self, est, stats.mean, np.atleast_2d(np.cov(pooled_draws(mc, est.options.get("mh_drop")), rowvar=False)))
+            from .posterior import pooled_draws, _recursive_moments
+            store_posterior_mean(self, est, *_recursive_moments(pooled_draws(mc, est.options.get("mh_drop"))))
         return np.asarray(stats.mean, float)
 
     def _set_metropolis_smc(self, mc):

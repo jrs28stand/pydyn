@@ -481,6 +481,11 @@ class GsaRun(StabilityMixin, MappingMixin, RmseMixin):
                 self.set_opt("prior_trunc", 1e-10)
             ctx = getattr(res, "_est_ctx", None)
             est = res._prior_estimation("sensitivity") if ctx is None or type(ctx["est"]) is not Estimation else ctx["est"]
+            # options_.endogenous_prior_restrictions as it is now: the calibration blocks may stand after the estimation
+            import copy
+            est = copy.copy(est)
+            est.endogenous_restrictions = None
+            est._setup_restrictions()
         self.est = est
         self.qz = float(self.opt("qz_criterium"))
         g = est._groups
