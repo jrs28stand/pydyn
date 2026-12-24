@@ -376,6 +376,9 @@ _LIST = [
     _b("ivf-shock-mapping-names",
        "OccBin's inversion filter with an IVF_shock_observable_mapping out of declaration order: IVF_posterior.m stores the smoothed "
        "shocks under each other's names"),
+    _b("ep-lmmcp-equation-order",
+       "stochastic extended path with the full tree and ep.solve_algo=10: ep_problem_0.m ignores the reordering of the equations, so "
+       "that LMMCP pairs the complementarity conditions with the wrong variables"),
 ]
 BUGS = {b.id: b for b in _LIST}
 

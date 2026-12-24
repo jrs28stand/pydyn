@@ -536,6 +536,13 @@ No warning where the parameter is set again before anything reads it.
 The filtered shocks are in the order of `IVF_shock_observable_mapping`; `IVF_posterior.m` stores them in declaration order, so with `[3 2]` shocks 2 and 3 appear under
 each other's names in `oo_.SmoothedShocks`. pydyn gives each shock its own series; `replicate_dynare_bugs=True` reproduces Dynare.
 
+<a id="dynare-bug-ep-lmmcp-equation-order"></a>
+#### Stochastic extended path with LMMCP and the full tree (`ep-lmmcp-equation-order`)
+
+With `options_.ep.solve_algo=10` each `mcp` condition belongs to one equation, and the equations have to be put in the order of the variables. `ep_problem_1.m` (sparse
+tree) does this, `ep_problem_0.m` (full tree, `options_.ep.stochastic.algo=0`, the default) does not: LMMCP bounds the wrong equations, and the path is wrong where a
+bound binds. pydyn reorders them; `replicate_dynare_bugs=True` reproduces Dynare.
+
 <a id="dynare-bug-check-after-order3"></a>
 #### `check` after an order-3 `stoch_simul` (`check-after-order3`) - noted, not corrected
 
