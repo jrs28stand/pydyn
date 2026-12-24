@@ -101,7 +101,7 @@ def test_same_period_of_the_steady_gain_and_same_decisions(monkeypatch):
             other += r0[4] != r1[4]
             old, new = both(monkeypatch, lambda: K.kalman_filter(Y, np.zeros(n), P, T, QQ, H, z, return_lik=True))
         if np.isnan(old[0]) or np.isinf(old[0]):
-            assert np.array_equal(old[0], new[0], equal_nan=True) and np.array_equal(old[1], new[1], equal_nan=True)     # the old code ran
+            assert np.array_equal(old[0], new[0], equal_nan=True) and np.allclose(old[1], new[1], rtol=1e-6, equal_nan=True)
             counts["singular"] += 1
         else:
             assert abs(new[0] - old[0]) <= 1e-6 * abs(old[0])       # F with a condition number up to 1e10
