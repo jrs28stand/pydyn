@@ -1407,6 +1407,11 @@ not seen while the MEX file runs (`OCTAVE_QUIT` is empty).
 - `korder/korder_capi.cc`: replaces the MEX gateway. Dynare's gateway calls back into MATLAB for
   the model derivatives; this one receives them precomputed from Python.
 
+Two more make it faster without a change to its sources: `korder/small_alloc.cc` serves its many arrays of a few integers from lists
+instead of `malloc` (same bits), and `korder/blas_switch.c` puts its BLAS and LAPACK calls behind a table: Octave mode uses the
+reference library linked in, the default mode scipy's OpenBLAS (last digits; `PYDYN_REGROUP=0` switches it off). A library built
+before these files goes on working as it did.
+
 The same library also holds the three kernels of Dynare's default second-order solver
 (`dyn_second_order_solver.m`), used by `pydyn/second_order.py`: `gensylv` (the library's
 `GeneralSylvester`, called as `mex/sources/gensylv/gensylv.cc` does), `sparse_hessian_times_B_kronecker_C`

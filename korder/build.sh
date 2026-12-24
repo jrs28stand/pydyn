@@ -15,12 +15,15 @@
 #    bytecode_stub/mex.h (the MEX API as mex_capi.cc implements it) and linked with SuiteSparse's UMFPACK, as Octave's build does.
 #    It is skipped, with a message, when umfpack.h is not installed: the library then works as before and pydyn refuses the
 #    bytecode option.
+# BLAS and LAPACK are called through a table (blas_switch.c), so that pydyn's default mode can use scipy's OpenBLAS while Octave mode keeps the
+# reference library linked here; new[] and delete[] go to small_alloc.cc.  -O3 as in Dynare's own build, without fused multiply-adds: the bits
+# are those of an -O2 build with malloc.
 # Everything is written under this directory (obj/, libpydyn_korder.so).
 set -e
 DYNARE=${1:?path to the Dynare 7.2 source tree}
 HERE=$(cd "$(dirname "$0")" && pwd)
 S=$DYNARE/mex/sources; L=$S/libkorder; W=$S/k_order_welfare
-FLAGS="-std=gnu++20 -O2 -fPIC -fopenmp -DOCTAVE_MEX_FILE -DPACKAGE_VERSION=\"7.2\" -I$HERE/stub -I$S -I$L -I$L/kord -I$L/sylv -I$L/tl -I$L/utils -I$W"
+FLAGS="-std=gnu++20 -O3 -ffp-contract=off -fPIC -fopenmp -DOCTAVE_MEX_FILE -DPACKAGE_VERSION=\"7.2\" -I$HERE/stub -I$S -I$L -I$L/kord -I$L/sylv -I$L/tl -I$L/utils -I$W"
 FFLAGS="-std=f2018 -O3 -fPIC -fexceptions -DOCTAVE_MEX_FILE -DMX_HAS_INTERLEAVED_COMPLEX=1 -DSIZEOF_PTHREAD_T=8"
 OBJ="$HERE/obj"
 mkdir -p "$OBJ/fortran"
@@ -64,5 +67,14 @@ else
   echo "umfpack.h (SuiteSparse) or the preprocessor sources not found: building without the bytecode MEX file"
   rm -rf "$OBJ/bytecode"
 fi
-g++ -shared -fopenmp "$OBJ"/*.o "$F"/*.o $BCLIBS -o "$HERE/libpydyn_korder.so" -lgfortran -llapack -lblas -lpthread
+# The library's calls of BLAS and LAPACK go through the table of blas_switch.c, its new[] and delete[] to small_alloc.cc.  Only names change;
+# the bytecode MEX file keeps its own.
+RENAME="$OBJ/rename"
+sed -n 's/.*X(\(d[a-z]*\)).*/&/p' "$HERE/blas_switch.c" | grep -o 'X(d[a-z]*)' | sed 's/X(\(.*\))/\1_ pydyn_blas_\1/' > "$RENAME"
+printf '%s\n' "_Znam pydyn_new_array" "_ZdaPv pydyn_delete_array" "_ZdaPvm pydyn_delete_array_sized" >> "$RENAME"
+for f in "$OBJ"/*.o "$F"/*.o; do objcopy --redefine-syms="$RENAME" "$f"; done
+mkdir -p "$OBJ/own"
+gcc -O2 -fPIC -c "$HERE/blas_switch.c" -o "$OBJ/own/blas_switch.o"
+g++ -std=gnu++20 -O2 -fPIC -c "$HERE/small_alloc.cc" -o "$OBJ/own/small_alloc.o"
+g++ -shared -fopenmp -Wl,-Bsymbolic-functions "$OBJ"/*.o "$F"/*.o "$OBJ"/own/*.o $BCLIBS -o "$HERE/libpydyn_korder.so" -lgfortran -llapack -lblas -lpthread
 echo "built $HERE/libpydyn_korder.so"

@@ -182,6 +182,32 @@ def flatten(s, prefix="", out=None):
     return out
 
 
+def _nodes(s):
+    """What :func:`_unchanged` compares a struct with: its fields, their values (None for a struct) and the same of the structs below it."""
+    vals, kids = list(s.values()), []
+    for i, v in enumerate(vals):
+        if isinstance(v, Struct):
+            kids.append((i, _nodes(v)))
+            vals[i] = None
+    return list(s), vals, kids
+
+
+def _unchanged(s, node):
+    """Whether struct ``s`` has the fields, in the order, and the very same leaves as the struct ``node`` was made of.  The structs themselves
+    may be others (``struct_set`` copies them) or the same ones changed in place: every field is looked at."""
+    keys, vals, kids = node
+    if list(s) != keys:
+        return False
+    if not kids:
+        return all(map(operator.is_, s.values(), vals))
+    now = list(s.values())
+    for i, kid in kids:
+        if not isinstance(now[i], dict) or not _unchanged(now[i], kid):
+            return False
+        now[i] = None
+    return all(map(operator.is_, now, vals))
+
+
 def _same_objects(a, b):
     """Whether two dicts hold the same keys in the same order with the very same values."""
     return a is b or (len(a) == len(b) and all(map(operator.is_, a.values(), b.values())) and list(a) == list(b))
@@ -829,14 +855,14 @@ class _Core(CommandsMixin):
     def _pull_options(self):
         """options_ is the source of truth for re-runs: what any statement or MATLAB line wrote becomes the
         options the model's statement-options dicts hold (pydyn.options.accumulated)."""
-        flat = flatten(self.options_)
+        flat = self._flat_options()
         # nothing written since the last time (a user function called for every draw): the values are the same objects
         kept = self.__dict__.setdefault("_pulled", [])
         if _same_objects(flat, self._flat):
             for flat0, touched, js, left, legacy, tree in kept:
                 if _same_objects(flat, flat0) and self.touched == touched and _same_objects(self._json_opts, js) \
                         and _same_objects(self._left_options, left):
-                    return self._give_options(legacy, _copy_tree(tree))
+                    return self._give_options(legacy, tree)
         for k, v in flat.items():
             old = self._flat.get(k, _MISSING)
             if v is old and k not in self._left_options:
@@ -862,10 +888,18 @@ class _Core(CommandsMixin):
         tree = _tree(flat)
         kept.insert(0, (flat, set(self.touched), dict(self._json_opts), dict(self._left_options), legacy, tree))
         del kept[3:]                                    # a function called with structs of its own switches between a few states
-        self._give_options(legacy, _copy_tree(tree))
+        self._give_options(legacy, tree)
+
+    def _flat_options(self):
+        """``flatten(options_)``; the dict made last (nobody writes to it) while options_ has the same leaves."""
+        last = self.__dict__.get("_flat_last")
+        if last is None or not _unchanged(self.options_, last[0]):
+            last = self._flat_last = (_nodes(self.options_), flatten(self.options_))
+        return last[1]
 
     def _give_options(self, legacy, tree):
-        """``legacy``: the options set by statements or MATLAB lines, as the model's option readers expect them; ``tree``: options_ itself."""
+        """``legacy``: the options set by statements or MATLAB lines, as the model's option readers expect them; ``tree``: options_ itself (the
+        model gets a copy: its own code may write to it)."""
         legacy = {k: list(v) if type(v) is list else v for k, v in legacy.items()}
         m = self.model
         steady = {k: v for k, v in legacy.items() if k in STEADY_KEYS}
@@ -879,7 +913,11 @@ class _Core(CommandsMixin):
                                                                     "calib_smoother")]
         m.declared.dataset = {k[len("dataset."):]: v for k, v in legacy.items() if k.startswith("dataset.")}
         # options_.x = ... assignments, which some readers (forecast, perfect foresight, steady-state files) look at
-        m.matlab_options = tree
+        given = self.__dict__.get("_given_tree")
+        if given is None or given[0] is not tree or m.matlab_options is not given[1] or not _unchanged(given[1], given[2]):
+            copy = _copy_tree(tree)
+            given = self._given_tree = (tree, copy, _nodes(copy))
+        m.matlab_options = given[1]
 
     def push(self):
         """The model's calibration into M_ (after a statement that may have changed it)."""
@@ -924,11 +962,16 @@ class _Core(CommandsMixin):
     def write_options(self, opts):
         """Dynare's driver writes the options of a statement into options_ (``options_.x = ...``)."""
         for key, val in (opts or {}).items():
+            old = self._json_opts.get(key)
+            if old is not None and type(val) in (bool, int, float, str) and type(old[1]) is type(val) and repr(old[1]) == repr(val) \
+                    and struct_get(self.options_, key) is old[0]:
+                self.touched.add(key)                   # the statement before wrote this value, and it is still there
+                continue
             v = option_value(val, key)
             self.set_options(key, v)
             self._json_opts[key] = (v, val)
             self.touched.add(key)
-        self._flat = flatten(self.options_)
+        self._flat = self._flat_options()
 
     # ------------------------------------------------------------------ the run
     def run(self):
