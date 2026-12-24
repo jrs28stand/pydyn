@@ -395,11 +395,11 @@ class _Stream:
 
     def save(self):
         s = self.st
-        return s._bg.state, s._origin, s._buf, s._p
+        return s._bg.state, s._origin, s._buf, s._p, s._behind
 
     def put(self, state):
         s = self.st
-        s._bg.state, s._origin, s._buf, s._p = state
+        s._bg.state, s._origin, s._buf, s._p, s._behind = state
 
     def one(self):
         for v in self.it:

@@ -1630,8 +1630,13 @@ static inline int rng_u53(const uint64_t *w, int64_t nw, int64_t *p, double *u)
 
 int64_t pydyn_rng_uniforms(const uint64_t *w, int64_t nw, int64_t k, double *out)
 {
-    int64_t p = 0;
-    for (int64_t i = 0; i < k; i++) if (!rng_u53(w, nw, &p, out + i)) return -1;
+    int64_t p = 0, i = 0;
+    for (; i < k && p + 2 <= nw; i++, p += 2) {
+        uint64_t a = w[p] >> 5, b = w[p + 1] >> 6;
+        if (!(a | b)) break;                                    /* (drawn again below) */
+        out[i] = ((double)(int64_t)a * 67108864.0 + (double)(int64_t)b) * (1.0 / 9007199254740992.0);       /* a power of 2: as / 2^53 */
+    }
+    for (; i < k; i++) if (!rng_u53(w, nw, &p, out + i)) return -1;
     return p;
 }
 
@@ -1646,7 +1651,8 @@ int64_t pydyn_rng_normals(const uint64_t *w, int64_t nw, int64_t k, const int64_
         p += 2;
         int64_t rabs = (int64_t)(r >> 1);
         int idx = (int)(rabs & 0xFF);
-        double x = (double)((r & 1) ? -rabs : rabs) * wi[idx];
+        int64_t sg = -(int64_t)(r & 1);                         /* (without a branch: the sign is random) */
+        double x = (double)((rabs ^ sg) - sg) * wi[idx];
         if (rabs < ki[idx]) { out[i] = x; break; }
         if (idx == 0) {
             double xx, yy;

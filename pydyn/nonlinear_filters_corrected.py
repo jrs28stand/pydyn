@@ -34,6 +34,8 @@ import numpy as np
 from scipy import linalg
 from scipy.special import gammaln
 
+from . import _ckernel
+
 _LOG2PI = math.log(2 * math.pi)
 _BLOCK = 200_000                      # most columns passed to the law of motion at once by the conditional particle filter
 
@@ -70,11 +72,19 @@ def _regular(H):
 
 
 # ====================================================================== square roots
+def _solve_lower(L, B, check_finite=False):
+    from .nonlinear_filters import solve_triangular
+    return solve_triangular(L, B, True, check_finite)
+
+
 def _triangular_factor(A):
     """Upper triangular ``R`` with a non-negative diagonal and ``R'R = A'A`` (stacks allowed); as many rows as columns."""
     k, m = A.shape[-2:]
     if k < m:
         A = np.concatenate([A, np.zeros(A.shape[:-2] + (m - k, m))], axis=-2)
+    out = _ckernel.qr_factor(A) if A.ndim == 2 else None      # the lines below, compiled
+    if out is not None:
+        return out
     R = np.linalg.qr(A, mode="r")
     d = np.diagonal(R, axis1=-2, axis2=-1)
     return R * np.where(d < 0, -1.0, 1.0)[..., :, None]
@@ -112,6 +122,10 @@ def _moments(X, w, wc=None):
     """Mean and lower triangular square root of the covariance of the nodes ``X`` (n x K) with weights ``w`` (``wc`` for the
     covariance); None as root if the covariance is not positive semi-definite (only possible with a negative weight)."""
     wc = w if wc is None else wc
+    if wc is w:
+        out = _ckernel.gs_moments(X, w)                        # the lines below, compiled
+        if out is not None:
+            return out
     m = X @ w
     D = X - m[:, None]
     if not np.all(np.isfinite(D)):
@@ -149,6 +163,10 @@ def _joint_update(dO, dZ, wc, L, Hi, err):
     Returns the correction of the mean, the lower triangular square root of the updated covariance and the log predictive density
     of the prediction error ``err``, or None if a covariance is not positive definite."""
     p, r = dO.shape[0], dZ.shape[0]
+    out = _ckernel.joint_update(dO, dZ, wc, L, err)            # the square-root form below, compiled
+    if out is not None:
+        cu, Rq, uu = out
+        return cu, Rq[p:, p:].T, -0.5 * (p * _LOG2PI + uu) - float(np.sum(np.log(np.diag(Rq)[:p])))
     if not (np.all(np.isfinite(dO)) and np.all(np.isfinite(err)) and np.all(np.isfinite(dZ))):
         return None
     if np.all(wc >= 0):                                        # square-root form: no cancellation with small measurement errors
@@ -163,13 +181,13 @@ def _joint_update(dO, dZ, wc, L, Hi, err):
         F = semidefinite_root((dO * wc) @ dO.T + Hi)
         if F is None or np.any(np.diag(F) <= 0):
             return None
-        C = linalg.solve_triangular(F, (dO * wc) @ dZ.T, lower=True).T
+        C = _solve_lower(F, (dO * wc) @ dZ.T, True).T
         V = (dZ * wc) @ dZ.T - C @ C.T
         S = semidefinite_root(0.5 * (V + V.T))
         if S is None:
             return None
         d = np.diag(F)
-    u = linalg.solve_triangular(F, err, lower=True)
+    u = _solve_lower(F, err, True)
     return C @ u, S, -0.5 * (p * _LOG2PI + float(u @ u)) - float(np.sum(np.log(d)))
 
 
@@ -199,23 +217,40 @@ def _gaussian_step(rf, y, obs, mean, S, Lq, opts, rng, N, cloud=None, collapse=N
     i, Hi, L, const = obs
     n = len(rf.mf0)
     r = n + Lq.shape[0]
-    mu, R, lw = np.zeros(r), None, None
+    mu, R, lw, X = np.zeros(r), None, None, None
+    from . import reflapack
+    compiled = i is not None and not reflapack.exact()
     if i is not None:
         x, w, wc = _nodes(opts.proposal_approximation, r, opts, rng, N, "proposal")
-        O = _law(rf, mean[:, None] + S @ x[:n], Lq @ x[n:])[rf.mf1[i], :]
-        zm, om = x @ w, O @ w                                  # the moments of z are those of the nodes (Monte Carlo draws)
-        up = _joint_update(O - om[:, None], x - zm[:, None], wc, L, Hi, y[i] - om)
-        if up is None or np.any(np.diag(up[1]) <= 0):
-            return None
-        mu, R = zm + up[0], up[1]
+        step = _ckernel.gaussian_step(rf, Lq, x.shape[1]) if compiled else None
+        out = None if step is None else step.propose(mean, S, x, w, wc, y[i], rf.mf1[i], L)
+        if out is not None:                                    # the lines below, compiled
+            mu, Rq = out
+            R = Rq[len(i):, len(i):].T
+        else:
+            O = _law(rf, mean[:, None] + S @ x[:n], Lq @ x[n:])[rf.mf1[i], :]
+            zm, om = x @ w, O @ w                              # the moments of z are those of the nodes (Monte Carlo draws)
+            up = _joint_update(O - om[:, None], x - zm[:, None], wc, L, Hi, y[i] - om)
+            if up is None or np.any(np.diag(up[1]) <= 0):
+                return None
+            mu, R = zm + up[0], up[1]
+            compiled = False
     x, w, _ = _nodes(opts.distribution_approximation, r, opts, rng, N, "distribution")
-    z = x if R is None else mu[:, None] + R @ x
-    tmp = _law(rf, mean[:, None] + S @ z[:n] if R is not None or cloud is None else cloud, Lq @ z[n:])
+    ld = None if R is None else float(np.sum(np.log(np.diag(R))))
+    if compiled:
+        step = _ckernel.gaussian_step(rf, Lq, x.shape[1])
+        out = None if step is None else step.weigh(mean, S, x, mu, Rq, y[i], rf.mf1[i], L, const, ld)
+        if out is not None:                                    # the lines below, compiled
+            lw, _, X = out
+    if X is None:
+        z = x if R is None else mu[:, None] + R @ x
+        tmp = _law(rf, mean[:, None] + S @ z[:n] if R is not None or cloud is None else cloud, Lq @ z[n:])
+        X = tmp[rf.mf0, :]
     ll = 0.0
     if R is not None:
-        u = linalg.solve_triangular(L, y[i][:, None] - tmp[rf.mf1[i], :], lower=True, check_finite=False)
-        lw = (-0.5 * (np.sum(u * u, axis=0) + np.sum(z * z, axis=0) - np.sum(x * x, axis=0) + const)
-              + float(np.sum(np.log(np.diag(R)))))
+        if lw is None:
+            u = _solve_lower(L, y[i][:, None] - tmp[rf.mf1[i], :])
+            lw = -0.5 * (np.sum(u * u, axis=0) + np.sum(z * z, axis=0) - np.sum(x * x, axis=0) + const) + ld
         top = np.max(lw)
         if not np.isfinite(top):
             return None
@@ -227,8 +262,8 @@ def _gaussian_step(rf, y, obs, mean, S, Lq, opts, rng, N, cloud=None, collapse=N
         w = w / s
         if collapse is not None and np.max(np.abs(w)) > 0.95 and opts.distribution_approximation != "montecarlo":
             collapse.append(1)
-    mean, S = _moments(tmp[rf.mf0, :], w)
-    cloud = tmp[rf.mf0, :] if R is None and opts.distribution_approximation == "montecarlo" else None
+    mean, S = _moments(X, w)
+    cloud = X if R is None and opts.distribution_approximation == "montecarlo" else None
     return None if S is None else (ll, mean, S, cloud)
 
 
@@ -433,7 +468,7 @@ def conditional_particle_filter(rf, Y, start, opts, rng):
         z = mu + np.einsum("nab,bn->an", R, xi)
         tmp = _law(rf, X, Lq @ z)
         if opts.cpf_weights == "murrayjonesparslow":
-            u = linalg.solve_triangular(L, Y[i, t][:, None] - tmp[rf.mf1[i], :], lower=True, check_finite=False)
+            u = _solve_lower(L, Y[i, t][:, None] - tmp[rf.mf1[i], :])
             inc = (-0.5 * (np.sum(u * u, axis=0) + np.sum(z * z, axis=0) - np.sum(xi * xi, axis=0) + const)
                    + np.sum(np.log(np.diagonal(R, axis1=1, axis2=2)), axis=1))
         else:
@@ -460,7 +495,7 @@ def student_log_density(E, V, nu):
     """Log density of the multivariate Student distribution (scale ``V``, ``nu`` degrees of freedom) at the columns of ``E``."""
     p = E.shape[0]
     L = linalg.cholesky(V, lower=True)
-    u = linalg.solve_triangular(L, E, lower=True, check_finite=False)
+    u = _solve_lower(L, E)
     return (gammaln((nu + p) / 2) - gammaln(nu / 2) - 0.5 * p * math.log(nu * math.pi) - np.sum(np.log(np.diag(L)))
             - 0.5 * (nu + p) * np.log1p(np.sum(u * u, axis=0) / nu))
 
@@ -507,7 +542,7 @@ def auxiliary_particle_filter(rf, Y, start, opts, rng):
         if i is None:
             lik[t] = 0.0
             continue
-        u = linalg.solve_triangular(L, Y[i, t][:, None] - tmp[rf.mf1[i], :], lower=True, check_finite=False)
+        u = _solve_lower(L, Y[i, t][:, None] - tmp[rf.mf1[i], :])
         lw = lw - 0.5 * (const + np.sum(u * u, axis=0))
         top = np.max(lw)
         if not np.isfinite(top):

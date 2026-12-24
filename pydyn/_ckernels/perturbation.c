@@ -44,6 +44,12 @@ void pydyn_set_scipy_lapack(void *geqrf, void *ormqr, void *gges, void *getrf, v
     *(void **)&l_gecon = gecon; *(void **)&l_getrs = getrs; *(void **)&l_trtrs = trtrs; *(void **)&l_gees = gees;
 }
 
+/* scipy's dtrtrs for particle.c */
+void pydyn_scipy_trtrs(char *uplo, char *trans, int n, int nrhs, double *A, double *B, int *info)
+{
+    l_trtrs(uplo, trans, "N", &n, &nrhs, A, &n, B, &n, info);
+}
+
 #if defined(__GNUC__)
 static __thread double sel_c;
 #else
