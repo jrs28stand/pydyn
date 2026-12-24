@@ -680,8 +680,9 @@ def posterior_smoother_statistics(est, mc=None, params=None, var_list=None, sub_
         # expressions (Dynare runs the file)
         from . import estimation as _est
         base = est.model.json_dir.parents[2] if hasattr(est.model, "json_dir") else None
-        data = _est.load_data(est.options["datafile"], est.varobs, base, xls_sheet=est.options.get("xls_sheet"),
-                              xls_range=est.options.get("xls_range"))
+        from .dates import data_xls_options
+        xo = data_xls_options(est.model, est.options["datafile"], est.options, base)
+        data = _est.load_data(est.options["datafile"], est.varobs, base, **xo)
     stores, first = [], None
     from .smoother import posterior_draw_with_qz_retry
     # prior_posterior_statistics_core.m's opts_local.qz_criterium, loosened by a draw that fails with info 3/4

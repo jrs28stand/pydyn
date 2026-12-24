@@ -553,6 +553,12 @@ bound binds. pydyn reorders them; `replicate_dynare_bugs=True` reproduces Dynare
 still until `maxit` and report a failure (homotopy follows). pydyn goes on with Newton's method, whatever the `stack_solve_algo`; `replicate_dynare_bugs=True`
 reproduces Dynare.
 
+<a id="dynare-bug-xls-options-ignored"></a>
+#### `xls_sheet` and `xls_range` of the `data` command (`xls-options-ignored`)
+
+The preprocessor writes them to `options_.dataset`, and `load_data.m` reads `options_.xls_sheet` and `options_.xls_range`, which only the estimation options set: the
+first sheet is read, whole. pydyn honours them (and stops if the estimation command gives different ones); `replicate_dynare_bugs=True` ignores them as Dynare does.
+
 <a id="dynare-bug-check-after-order3"></a>
 #### `check` after an order-3 `stoch_simul` (`check-after-order3`) - noted, not corrected
 

@@ -30,7 +30,6 @@ PLUMBING = {
     # what M_.sigma_e_is_diagonal and options_.logged_steady_state show; the computations that go by them call dynare_bug
     ("results.py", 'self.set_M("sigma_e_is_diagonal", np.bool_(m._sigma_e_flag if getattr(m, "_replicate_dynare_bugs", False) else diagonal))'),
     ("results_oo.py", 'if not getattr(self.model, "_replicate_dynare_bugs", False):                  # bookkeeping of the flag only'),
-    ("dates.py", 'if not getattr(model, "_replicate_dynare_bugs", False):'),      # data(xls_sheet=...), ignored by Dynare: refused
     ("results_est.py", "mean = 0.0 if rep else np.zeros(npar)"),
     ("results_oo.py", 'spec["check"] = bool(kind == "cycle" and getattr(self.model, "_replicate_dynare_bugs", False))'),
 }

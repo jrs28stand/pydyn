@@ -2341,6 +2341,9 @@ class Estimation:
         else:
             self.first_date = None
         xo = {**self.model.options.get("estimation", {}), **{k: v for k, v in o.items() if k.startswith("xls_")}}
+        if isinstance(data, (str, Path)):
+            from .dates import data_xls_options
+            xo = data_xls_options(self.model, data, xo, base)
         raw = load_data(data, self.varobs, base, xls_sheet=xo.get("xls_sheet"), xls_range=xo.get("xls_range"))
         if o["loglinear"] and not o["logdata"]:
             with np.errstate(all="ignore"):

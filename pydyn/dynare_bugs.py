@@ -383,6 +383,9 @@ _LIST = [
     _b("lin-solve-zero-step",
        "lin_solve.m returns a zero step once the norm of the residual is below 1.5e-8: with a tighter dynatol.f the Newton iterations "
        "stand still and the perfect foresight simulation fails"),
+    _b("xls-options-ignored",
+       "the xls_sheet and xls_range options of the data command are never read (load_data.m takes those of the estimation command): "
+       "the first sheet of the file is used"),
 ]
 BUGS = {b.id: b for b in _LIST}
 
