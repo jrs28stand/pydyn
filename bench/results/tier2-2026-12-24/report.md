@@ -1,6 +1,6 @@
 # Tier-2 timing: pydyn vs Dynare 7.2 / Octave 8.4
 
-**pydyn only was timed for this report** (24 Dec 2026, main 2385f29, idle machine). The Octave times are those of `tier2-2026-12-16b`, taken on
+**pydyn only was timed for this report** (24 Dec 2026, main 2385f29, idle machine). The Octave times are those of `tier2-2026-12-09`, taken on
 another cloud machine, so the ratios to Octave are rough. `pydyn-ea1d4ec/` holds pydyn's times before the performance rounds of 23 and 24
 December, taken on the same machine in the same hour: use those to see what the rounds gave.
 

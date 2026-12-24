@@ -20,8 +20,8 @@ How to read the counts. `match` means every field Dynare stored was compared and
 | verdict | files |
 |---|---|
 | match | 634 |
-| &nbsp;&nbsp;of which bit-identical (every compared value exactly equal) | 243 |
-| &nbsp;&nbsp;of which within the tolerance class only | 391 |
+| &nbsp;&nbsp;of which bit-identical (every compared value exactly equal) | 249 |
+| &nbsp;&nbsp;of which within the tolerance class only | 385 |
 | partial | 0 |
 | accepted | 0 |
 | refused | 0 |
@@ -326,7 +326,7 @@ Each mismatch names the tolerance class it was judged by.
 ## Fields the comparator did not compare (0 fields)
 
 
-## Relaxed passes (0 fields in 0 files, plus 1 perfect-foresight paths in 1 files)
+## Relaxed passes (0 fields in 0 files, plus 0 perfect-foresight paths in 0 files)
 
 Counted as match, but only within the tolerance shown: class `ss` (numerically solved steady state, 1e-5), `*+steady-state-inherited` (downstream of a steady state off by more than 1e-8, rule 2), `pf` (perfect-foresight paths between 1e-8 and 1e-6, listed only as a count).
 
@@ -345,9 +345,9 @@ One row per file and class; `rtol used` is the largest tolerance applied in that
 
 | quantity | tests | median | mean | max |
 |---|---|---|---|---|
-| process start + import (once per worker) | 634 | 1.07 | 1.07 | 1.07 |
-| first dynare call incl. preprocessor | 634 | 0.23 | 9.56 | 487.40 |
-| same call again in the same worker | 599 | 0.18 | 3.10 | 55.95 |
+| process start + import (once per worker) | 634 | 1.06 | 1.03 | 1.06 |
+| first dynare call incl. preprocessor | 634 | 0.12 | 1.54 | 75.75 |
+| same call again in the same worker | 621 | 0.11 | 1.38 | 40.96 |
 
 ## Changes to the comparison rules
 
@@ -394,4 +394,6 @@ Everything below is read from Dynare's *reference* run, never from the port, so 
    the earlier ones; nothing is copied for the file about to run (a port that writes `<fname>/Output/<fname>_results.mat` and never overwrites files it did not write would otherwise refuse for a reason that is not its own).
    Only if an earlier file of the entry did not complete are the Octave-written artifacts of that earlier file copied in, and only the paths not already present.  The timing repeat (second call of the same file) cannot turn a result into a
    refusal: a file that consumes its own input (`load` then `delete`) fails on the repeat, and the json keeps the first result and records `second_run_error`.
+10. **`model(block)`**: `oo_.deterministic_simulation.block{i}.success` and `.iter` are compared exactly, one row each; `.error` (the residual at the last iterate) is listed as ignored,
+   like the rest of `oo_.deterministic_simulation`.
 
