@@ -88,3 +88,27 @@ def test_pruned_order3(monkeypatch, nx, nu):
         res.append([E, V, C] + Ci)
     for a, b in zip(*res):
         np.testing.assert_allclose(b, a, rtol=0, atol=1e-12 * max(1.0, np.abs(a).max()))
+
+
+def test_conditional_forecast_shock_paths(monkeypatch):
+    from pydyn import forecast as F
+    rs = np.random.RandomState(5)
+    n, nx, ne, H, cL, nd = 9, 3, 3, 12, 5, 400
+    T = np.zeros((n, n))
+    T[:, [1, 4, 6]] = 0.4 * rs.standard_normal((n, nx))
+    R = rs.standard_normal((n, ne))
+    mv = np.zeros((2, n))
+    mv[0, 2] = mv[1, 5] = 1
+    mu = np.zeros((ne, 2))
+    mu[0, 0] = mu[2, 1] = 1
+    mc = rs.standard_normal((2, cL))
+    mc[1, 3] = np.nan
+    shocks, f0 = rs.standard_normal((nd, ne, H)), rs.standard_normal(n)
+    res = []
+    for flag in "01":
+        monkeypatch.setenv("PYDYN_REGROUP", flag)
+        with reflapack.octave_exact(False):
+            res.append(F._get_shock_paths(cL, H, mc, shocks.copy(), f0, T, R, mv, mu))
+    for a, b in zip(*res):
+        assert a.shape == b.shape
+        np.testing.assert_allclose(b, a, rtol=0, atol=1e-12 * np.abs(a).max())
