@@ -1123,10 +1123,40 @@ def index(v, args):
     return ret(_index_arr(arrn(v), args))
 
 
+def _slices(args, dims):
+    """Three or more subscripts that are ``:``, scalars or logical vectors with one true element, all inside the array, as slices with
+    the number of elements of each; None for anything else (loops over the pages of an array use these)."""
+    out, lens = [], []
+    for ix, n in zip(args, dims):
+        t = type(ix)
+        if ix is COLON:
+            out.append(slice(None))
+            lens.append(n)
+            continue
+        if t is np.float64 or t is float or t is int:
+            if not (1 <= ix <= n and ix == int(ix)):
+                return None
+            k = int(ix) - 1
+        elif t is np.ndarray and ix.dtype == bool and ix.size == n:
+            k = np.flatnonzero(ix.ravel(order="F"))
+            if k.size != 1:
+                return None
+            k = int(k[0])
+        else:
+            return None
+        out.append(slice(k, k + 1))
+        lens.append(1)
+    return tuple(out), lens
+
+
 def _index_arr(a, args, keep=False):
     n = len(args)
     if n == 0:
         return a
+    if n > 2 and a.ndim == n:
+        s = _slices(args, a.shape)
+        if s is not None:
+            return a[s[0]].copy().reshape(canon_shape(s[1]))
     if n == 1:
         ix = args[0]
         if type(ix) in (np.float64, float, int):      # fast path: scalar linear index
@@ -1253,6 +1283,13 @@ def _assign_nd(a, args, r):
     array has dimensions, an error in both, is reported the same way).  ``a`` and ``r`` have the same
     class already."""
     n = len(args)
+    if n > 2 and a.ndim == n and a.size:
+        s = _slices(args, a.shape)
+        # one ':' and a vector or scalar for it (the general rules below come to the same)
+        if s is not None and sum(x != 1 for x in s[1]) <= 1 and (r.size == 1 or (r.ndim == 2 and 1 in r.shape and r.size == max(s[1]))):
+            b = np.array(a, order="K")
+            b[s[0]] = r.flat[0] if r.size == 1 else r.reshape(s[1], order="F")
+            return ret(b)
     if n == 1:                                       # linear index into an N-d array: no growth
         k, nx, _ = _idx_info(args[0], a.size)
         if nx != a.size:

@@ -789,6 +789,7 @@ class MethodOfMomentsMixin:
         o = self.options_
         mm = o["mom"]
         est.global_rng = self.rng
+        self._set_reduction_default("method_of_moments")        # dr = cycle_reduction | logarithmic_reduction
         if self._mom_prior_restrictions_file():
             self._mom_warn(f"{self.name}_prior_restrictions.m is not used by method_of_moments (Dynare 7.2 registers the file, its objective "
                            "function never calls it).")
