@@ -158,12 +158,27 @@ static void apply(lcp_t *o, const fac_t *f, int nrhs, const double *b, double *x
     f_gesv(&N, &m, o->w1, &N, o->piv, x, &N, &info);
 }
 
-/* g = q + M(:, ix) y for the first m rows */
+/* g = q + the sum of n columns c[j] times y[j] (m rows), four columns at a time */
 CLONES
+static void combine(int m, int n, const double *const *c, const double *y, const double *q, double *restrict g)
+{
+    int j = 0;
+    for (int i = 0; i < m; i++) g[i] = q[i];
+    for (; j + 4 <= n; j += 4) {
+        const double *a = c[j], *b = c[j + 1], *d = c[j + 2], *e = c[j + 3], s = y[j], t = y[j + 1], u = y[j + 2], v = y[j + 3];
+        for (int i = 0; i < m; i++) g[i] += (a[i] * s + b[i] * t) + (d[i] * u + e[i] * v);
+    }
+    if (n - j == 3) { const double *a = c[j], *b = c[j + 1], *d = c[j + 2], s = y[j], t = y[j + 1], u = y[j + 2]; for (int i = 0; i < m; i++) g[i] += (a[i] * s + b[i] * t) + d[i] * u; }
+    else if (n - j == 2) { const double *a = c[j], *b = c[j + 1], s = y[j], t = y[j + 1]; for (int i = 0; i < m; i++) g[i] += a[i] * s + b[i] * t; }
+    else if (n - j == 1) { const double *a = c[j], s = y[j]; for (int i = 0; i < m; i++) g[i] += a[i] * s; }
+}
+
+/* g = q + M(:, ix) y for the first m rows */
 static void gap(int m, int nr, const double *M, int n, const int *ix, const double *y, const double *q, double *restrict g)
 {
-    for (int i = 0; i < m; i++) g[i] = q[i];
-    for (int j = 0; j < n; j++) { const double t = y[j], *a = M + (size_t)ix[j] * (size_t)nr; for (int i = 0; i < m; i++) g[i] += a[i] * t; }
+    const double *c[64 * WORDS];
+    for (int j = 0; j < n; j++) c[j] = M + (size_t)ix[j] * (size_t)nr;
+    combine(m, n, c, y, q, g);
 }
 
 /* the largest |x| (NaN: NaN) and the smallest x */
@@ -377,17 +392,17 @@ static void smooth(const srch_t *s, const double *z, double *h, double *J)
     }
 }
 
-CLONES
 static void inputs(const srch_t *s, const double *z)
 {
     const int nr = s->nr, k = s->k;
-    double *restrict q = s->q;
-    for (int i = 0; i < nr; i++) q[i] = s->qc[i];
-    for (int j = 0; j < k; j++) { const double t = z[j], *a = s->QL + j * nr; for (int i = 0; i < nr; i++) q[i] += a[i] * t; }
+    const double *c[KM + KM * (KM + 1) / 2];
+    double t[KM + KM * (KM + 1) / 2];
+    int n = 0;
+    for (int j = 0; j < k; j++) { t[n] = z[j]; c[n++] = s->QL + j * nr; }
     if (s->order == 2) for (int j = 0; j < k; j++) for (int l = 0; l <= j; l++) {
-        const double t = (l == j ? 0.5 : 1.0) * z[j] * z[l], *a = s->H + (size_t)(j * k + l) * (size_t)nr;
-        for (int i = 0; i < nr; i++) q[i] += a[i] * t;
+        t[n] = (l == j ? 0.5 : 1.0) * z[j] * z[l]; c[n++] = s->H + (size_t)(j * k + l) * (size_t)nr;
     }
+    combine(nr, n, c, t, s->qc, s->q);
 }
 
 static double dinput(const srch_t *s, const double *z, int row, int j)
