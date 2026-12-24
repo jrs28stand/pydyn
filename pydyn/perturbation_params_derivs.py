@@ -92,17 +92,23 @@ class _Tensor:
             self.steps.append((pos, u % nz, len(v)))
             u = v
         self.rows = u
+        # the sparse matrices of the contractions: the pattern of the first (its values come with the call), the sums of the others
+        pos, col, m = self.first
+        o = sparse.csr_matrix((np.arange(1.0, len(pos) + 1), (pos, col)), shape=(m, nz))
+        self.src = self.src[o.data.astype(int) - 1]
+        self.first = o.indices, o.indptr, (m, nz)
+        self.steps = [(col, len(pos), m, sparse.csr_matrix((np.ones(len(pos)), (pos, np.arange(len(pos)))), shape=(m, len(pos))))
+                      for pos, col, m in self.steps]
 
     def __call__(self, vals, *z):
         """``vals`` the values of the entries given to the constructor; ``z`` one matrix (nz x m_j) per index: array n x m_1 x ... x m_k."""
-        pos, col, m = self.first
-        t = sparse.csr_matrix((vals[self.src], (pos, col)), shape=(m, self.nz)) @ z[-1]           # lead x m_k
-        for (pos, col, m), zz in zip(self.steps, z[-2::-1]):
+        indices, indptr, shape = self.first
+        t = sparse.csr_matrix((vals[self.src], indices, indptr), shape=shape) @ z[-1]           # lead x m_k
+        for (col, k, m, w), zz in zip(self.steps, z[-2::-1]):
             # t[l, rest] * zz[col(l), :], summed over the entries with the same leading indices
-            w = sparse.csr_matrix((np.ones(len(pos)), (pos, np.arange(len(pos)))), shape=(m, len(pos)))
             t = np.asarray(t)
             tail = t.shape[1:]
-            q = (zz[col][:, :, None] * t.reshape(len(pos), 1, -1)).reshape(len(pos), -1)
+            q = (zz[col][:, :, None] * t.reshape(k, 1, -1)).reshape(k, -1)
             t = (w @ q).reshape((m, zz.shape[1]) + tail)
         out = np.zeros((self.n,) + t.shape[1:], dtype=t.dtype)
         out[self.rows] = t
@@ -341,7 +347,11 @@ def _higher(out, model, dr, Sigma, indpmodel, order, params, ys, mode, dynatol_x
     r = {k: np.asarray(dr[k], float).reshape((n,) + tuple(size[c] for c in _COLS[k]))[inv] for k in names}
     g = [model.dynamic_sparse_derivs(k, y3, x, params, ys) for k in range(1, order + 1)]
     rows1, cols1 = g[0][0], g[0][1][:, 0]
-    T = {k: _Tensor(g[k - 1][0], g[k - 1][1], n, sy.nz) for k in range(2, order + 1)}
+    kept = model.__dict__.setdefault("_params_derivs_tensors", {})           # the positions are the model's
+    for k in range(2, order + 1):
+        if k not in kept or kept[k][0] is not g[k - 1][0] or kept[k][1] is not g[k - 1][1]:
+            kept[k] = g[k - 1][0], g[k - 1][1], _Tensor(g[k - 1][0], g[k - 1][1], n, sy.nz)
+    T = {k: kept[k][2] for k in range(2, order + 1)}
     g1 = np.zeros((n, sy.nz))
     g1[rows1, cols1] = g[0][2]
     n0, nm, ntot = out["n_shock_params"], len(indpmodel), out["dSigma_e"].shape[2]

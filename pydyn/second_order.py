@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import ctypes
 import warnings
+from typing import NamedTuple
 
 import numpy as np
 import scipy.linalg as sla
@@ -65,14 +66,14 @@ def resolve_order2_solver(model, solver=None) -> str:
 
 # ---------------------------------------------------------------------------------------------- the three kernels
 def _lib():
-    from .korder import load_library
+    from .korder import load_library               # chooses the BLAS of the present mode: at every use
     lib = load_library()
     if not hasattr(lib, "pydyn_gensylv"):
         raise RuntimeError("libpydyn_korder.so is older than pydyn: rebuild it with korder/build.sh <Dynare 7.2 source tree> "
                            "(it now also holds gensylv and the Kronecker kernels of dyn_second_order_solver.m)")
     if getattr(lib, "_pydyn_so_bound", False):
         return lib
-    dp, ip, up = ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_ulong)
+    dp = up = ctypes.c_void_p                      # addresses (see _dp)
     ci = ctypes.c_int
     lib.pydyn_gensylv.restype = ci
     lib.pydyn_gensylv.argtypes = [ci, ci, ci, ci, dp, dp, dp, dp, dp, ctypes.c_char_p, ci]
@@ -91,7 +92,8 @@ def _lib():
 
 
 def _dp(a):
-    return a.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) if a is not None else None
+    """The address of the array's data (the caller keeps the array alive during the call)."""
+    return a.__array_interface__["data"][0] if a is not None else None
 
 
 def _f(a):
@@ -130,19 +132,18 @@ def sparse_hessian_times_B_kronecker_C(A, B, C=None, threads=1):
     """``sparse_hessian_times_B_kronecker_C(A, B[, C], threads)`` of Dynare: ``A (B (x) C)`` or ``A (B (x) B)`` for the
     (symmetric-pattern) sparse Hessian ``A`` (scipy CSC matrix)."""
     lib = _lib()
-    A = sp.csc_matrix(A)
-    A.sort_indices()
+    if not isinstance(A, _CSC):
+        A = sp.csc_matrix(A)
+        A.sort_indices()
+        A = _CSC(A.shape, np.ascontiguousarray(A.indptr, dtype=np.uint64), np.ascontiguousarray(A.indices, dtype=np.uint64),
+                 np.ascontiguousarray(A.data, dtype=float))
     B = _f(B)
     Cc = None if C is None else _f(C)
     mC, nC = (B.shape if Cc is None else Cc.shape)
     if B.shape[0] * mC != A.shape[1]:
         raise ValueError("sparse_hessian_times_B_kronecker_C: Input dimension error!")
-    ir = np.ascontiguousarray(A.indices, dtype=np.uint64)
-    jc = np.ascontiguousarray(A.indptr, dtype=np.uint64)
-    v = np.ascontiguousarray(A.data, dtype=float)
     D = np.zeros((A.shape[0], B.shape[1] * nC), order="F")
-    lib.pydyn_sparse_hessian_times_B_kronecker_C(ir.ctypes.data_as(ctypes.POINTER(ctypes.c_ulong)),
-                                                 jc.ctypes.data_as(ctypes.POINTER(ctypes.c_ulong)), _dp(v),
+    lib.pydyn_sparse_hessian_times_B_kronecker_C(_dp(A.indices), _dp(A.indptr), _dp(A.data),
                                                  A.shape[0], A.shape[1], _dp(B), B.shape[0], B.shape[1], _dp(Cc), mC, nC,
                                                  _dp(D), max(int(threads), 1))
     return D
@@ -194,21 +195,49 @@ def left_divide(A, B):
 
 
 # ---------------------------------------------------------------------------------------------- the solver
-def _hessian_csc(rows, cols, vals, n, kk1, nk):
-    """``g2(:, kk2(kk1, kk1))`` as a sparse matrix (dyn_second_order_solver.m: ``kk2 = reshape(1:nk^2, nk, nk)``), from the
-    list of the distinct entries (p <= q) of the symmetric Hessian: column ``a + K*b`` holds ``H(:, kk1(a), kk1(b))``."""
+class _CSC(NamedTuple):
+    """A compressed sparse column matrix as the Kronecker kernel takes it (sorted rows, no explicit zeros)."""
+    shape: tuple
+    indptr: np.ndarray
+    indices: np.ndarray
+    data: np.ndarray
+
+
+_PATTERNS: dict = {}                                 # (id(rows), id(cols), columns wanted) -> pattern of _hessian_csc
+
+
+def _hessian_pattern(rows, cols, n, kk1, nk):
+    """What :func:`_hessian_csc` needs of the positions: ``(which value, indptr, indices, shape)``."""
     K = len(kk1)
     pos = np.full(nk, -1, dtype=np.int64)
     pos[kk1] = np.arange(K)
-    r, p, q, v = np.asarray(rows, np.int64), np.asarray(cols[:, 0], np.int64), np.asarray(cols[:, 1], np.int64), np.asarray(vals, float)
-    off = p != q
-    R, P, Q, V = np.concatenate([r, r[off]]), np.concatenate([p, q[off]]), np.concatenate([q, p[off]]), np.concatenate([v, v[off]])
-    a, b = pos[P], pos[Q]
+    r, p, q = np.asarray(rows, np.int64), np.asarray(cols[:, 0], np.int64), np.asarray(cols[:, 1], np.int64)
+    off = np.flatnonzero(p != q)
+    src = np.concatenate([np.arange(len(r)), off])
+    R, a, b = r[src], pos[np.concatenate([p, q[off]])], pos[np.concatenate([q, p[off]])]
     ok = (a >= 0) & (b >= 0)
-    M = sp.coo_matrix((V[ok], (R[ok], a[ok] + K * b[ok])), shape=(n, K * K)).tocsc()
-    M.eliminate_zeros()                                # Octave's sparse() drops the zeros
-    M.sort_indices()
-    return M
+    src, R, c = src[ok], R[ok], (a + K * b)[ok]
+    o = np.lexsort((R, c))
+    indptr = np.concatenate([[0], np.cumsum(np.bincount(c, minlength=K * K))]).astype(np.uint64)
+    return src[o], indptr, R[o].astype(np.uint64), (n, K * K)
+
+
+def _hessian_csc(rows, cols, vals, n, kk1, nk):
+    """``g2(:, kk2(kk1, kk1))`` as a sparse matrix (dyn_second_order_solver.m: ``kk2 = reshape(1:nk^2, nk, nk)``), from the
+    list of the distinct entries (p <= q) of the symmetric Hessian: column ``a + K*b`` holds ``H(:, kk1(a), kk1(b))``."""
+    key = (id(rows), id(cols), kk1.tobytes(), n, nk)
+    kept = _PATTERNS.get(key)
+    if kept is None or kept[0] is not rows or kept[1] is not cols:
+        if len(_PATTERNS) > 32:
+            _PATTERNS.clear()
+        kept = _PATTERNS[key] = (rows, cols, _hessian_pattern(rows, cols, n, kk1, nk))
+    src, indptr, indices, shape = kept[2]
+    v = np.asarray(vals, float)[src]
+    if not v.all():                                    # Octave's sparse() drops the zeros
+        nz = v != 0
+        indptr = np.concatenate([[0], np.cumsum(nz)]).astype(np.uint64)[indptr.astype(np.int64)]
+        v, indices = v[nz], indices[nz]
+    return _CSC(shape, indptr, indices, v)
 
 
 def _derivatives(model, ys, params):
@@ -225,12 +254,13 @@ def _derivatives(model, ys, params):
     return g1, (np.asarray(r2), np.asarray(c2), np.asarray(v2, float)), nk
 
 
-def dyn_second_order_solver(g1, g2, dr, lli, nk, nexo, nexo_det, Sigma_e, threads=1):
+def dyn_second_order_solver(g1, g2, dr, lli, nk, nexo, nexo_det, Sigma_e, threads=1, parts=None):
     """``dyn_second_order_solver.m``: adds ``ghxx``, ``ghuu``, ``ghxu``, ``ghs2`` and ``fuu`` to ``dr``.
 
     ``g1``: dense Jacobian (n x nk); ``g2``: ``(rows, cols, vals)`` of the distinct entries of the Hessian; ``dr``: dict with
     ``ghx``, ``ghu`` (decision-rule order) and ``order_var``; ``lli``: ``model.lead_lag_incidence`` (n x 3);
-    ``Sigma_e``: covariance of the shocks."""
+    ``Sigma_e``: covariance of the shocks.  ``parts`` (a dict): receives what :func:`risk_correction` needs to give ``ghs2`` for
+    another covariance."""
     order_var = np.asarray(dr["order_var"], int)
     n = len(order_var)
     _, _, cnt = dr_ordering(lli)
@@ -289,12 +319,16 @@ def dyn_second_order_solver(g1, g2, dr, lli, nk, nexo, nexo_det, Sigma_e, thread
     B1 = sparse_hessian_times_B_kronecker_C(G2f, ghu[klead, :], None, threads)
     RHS = RHS + sparse_mtimes(g1[:, ilead], ghuu[klead, :]) + B1
     LHS = LHS + sparse_mtimes(g1[:, ilead], E[klead, :] + np.hstack([O1[klead, :], ghx[klead, :], O2[klead, :]]))
-    RHS = mtimes(RHS, np.asarray(Sigma_e, float).ravel(order="F").reshape(-1, 1))
-    fuu = RHS
-    RHS = -RHS
-    ghs2 = left_divide(LHS, RHS)
-    dr.update(ghxx=ghxx, ghxu=ghxu, ghuu=ghuu, ghs2=ghs2, fuu=fuu)
+    if parts is not None:
+        parts.update(LHS=LHS, RHS=RHS)
+    dr.update(ghxx=ghxx, ghxu=ghxu, ghuu=ghuu, **risk_correction(LHS, RHS, Sigma_e))
     return dr
+
+
+def risk_correction(LHS, RHS, Sigma_e):
+    """``ghs2`` and ``fuu``: the only parts of the second-order rules that depend on the covariance of the shocks."""
+    fuu = mtimes(RHS, np.asarray(Sigma_e, float).ravel(order="F").reshape(-1, 1))
+    return {"ghs2": left_divide(LHS, -fuu), "fuu": fuu}
 
 
 def _check_solvable(model, order):
@@ -316,7 +350,7 @@ def _check_solvable(model, order):
 
 
 def second_order(model, ys=None, params=None, qz_criterium=None, reduction=None, sol=None, Sigma_e=None, threads=1,
-                 pruning=False, loglinear=False) -> dict:
+                 pruning=False, loglinear=False, parts=None) -> dict:
     """Second-order decision rules by Dynare's default algorithm: ``dyn_first_order_solver.m`` (pydyn's first-order solver:
     QZ, or ``reduction`` = ``{"kind": "cycle"|"logarithmic", "tol", "maxiter"}`` as in :func:`pydyn.perturbation.first_order`)
     and ``dyn_second_order_solver.m``.
@@ -337,7 +371,7 @@ def second_order(model, ys=None, params=None, qz_criterium=None, reduction=None,
     dr = {"ys": ys, "order_var": sol.order_var, "state_var": sol.state_var, "ghx": sol.ghx, "ghu": sol.ghu, "order": 2,
           "pruning": bool(pruning), "params": params.copy()}
     Sigma = np.asarray(model.Sigma_e if Sigma_e is None else Sigma_e, float)
-    dr = dyn_second_order_solver(g1, g2, dr, model.lead_lag_incidence, nk, model.n_exo, model.n_exo_det, Sigma, threads)
+    dr = dyn_second_order_solver(g1, g2, dr, model.lead_lag_incidence, nk, model.n_exo, model.n_exo_det, Sigma, threads, parts)
     dr["eigenvalues"] = sol.eigenvalues
     return dr
 

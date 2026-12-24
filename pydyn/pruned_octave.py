@@ -13,7 +13,8 @@
 parameter derivatives of the decision rules, :mod:`pydyn.perturbation_params_derivs`) their derivatives.  The values are computed
 statement for statement as in the m-file, in Octave mode with Octave's operators.  The derivatives come from the same statements by
 forward differentiation (every quantity carries its derivatives along: :class:`_D`) instead of Dynare's written-out product rules:
-the same formulas, summed in another order (equal to rounding).
+the same formulas, summed in another order (equal to rounding).  In Octave mode, orders 1 and 2, :func:`_derivatives_octave` follows the
+m-file's product rules instead, for the last bits.
 
 ``pydyn.moments`` has another version of the values (``_pruned_order2``, ``_pruned_order3``) that uses the structure of the system and is
 faster; the default mode takes it when no derivatives are asked for."""
@@ -234,9 +235,11 @@ def _lyap_order1(A, Om, o):
     return lyapunov_symm(A, Om, o["qz_criterium"], o["lyapunov_complex_threshold"])
 
 
-def _lyap_higher(A, Om, o, what):
+def _lyap_higher(A, Om, o, what, quiet=False):
     from .moments import disclyap_fast
     V, err = disclyap_fast(A, Om, o["lyapunov_doubling_tol"])
+    if err and quiet:
+        return _lyap_order1(A, Om, {**o, "qz_criterium": 1.0})[0]
     if err:
         print(f"PRUNED_STATE_SPACE_SYSTEM: error flag in disclyap_fast at order={what}, use lyapunov_symm")
         V = _lyap_order1(A, Om, {**o, "qz_criterium": 1.0})[0]
@@ -285,7 +288,8 @@ def pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=None, replicate
     ``dghx`` ... ``dghuss`` with the parameters on the last axis (standard deviations, correlations, model parameters: ``dYss`` too), and
     ``n_shock_params``.  ``replicate_dynare_bugs``: with Dynare's two mistakes in the derivatives at order 3.  Returns a dict: ``E_y``, ``Var_y``, ``Var_yi`` (list by lag) and with ``derivs`` ``dE_y``, ``dVar_y``, ``dVar_yi``
     (parameters on the last axis); with ``system`` also ``A``, ``B``, ``C``, ``D``, ``Varinov`` (and ``dA`` ...)."""
-    npar = 0 if derivs is None else derivs["dghx"].shape[-1]
+    octave_derivs = derivs is not None and order <= 2 and _rl.exact()
+    npar = 0 if derivs is None or octave_derivs else derivs["dghx"].shape[-1]
 
     def rule(name, rows):
         v = np.asarray(dr[name], float)
@@ -299,6 +303,7 @@ def pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=None, replicate
     Yss = _D(ys[indy][:, None], np.moveaxis(np.asarray(derivs["dYss"], float)[indy][:, None, :], -1, 0) if npar else None)
     S = _D(np.asarray(Sigma, float), np.moveaxis(np.asarray(derivs["dSigma_e"], float), -1, 0) if npar else None)
     x, u, y = len(indx), S.v.shape[0], len(indy)
+    options = o
     zero = lambda r, c: _D(np.zeros((r, c)))                                                          # noqa: E731
     hx, gx, hu, gu = rule("ghx", indx), rule("ghx", indy), rule("ghu", indx), rule("ghu", indy)
     z, n_i = x, u
@@ -455,6 +460,7 @@ def pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=None, replicate
     if npar:
         res["dVar_y"] = np.stack([full(m) for m in V.d], axis=-1)
         res["dVar_yi"] = []
+    tmp = None
     if nlags:
         tmp = (A @ Var_z).mt(Cs) + (B @ Vi).mt(Ds) if cross is None else (A @ cross.T).mt(Ds) + (B @ Vi).mt(Ds)
         Ai, hi, Vzi, ei = _D(np.eye(z)), None, Var_z, cross
@@ -483,7 +489,171 @@ def pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=None, replicate
         de = np.moveaxis(E.d[:, :, 0], 0, -1).copy()
         de[non] = np.nan
         res["dE_y"] = de
+    if octave_derivs:
+        first = None if order == 1 else dict(Vx=Vx.v, E_xs=E_xs.v, inv1=inv1.v, hx=hx.v, hu=hu.v, gu=gu.v, hxx=hxx.v, huu=huu.v, guu=guu.v,
+                                             hu_hu=hu_hu.v, Kr=Kr, Om=Om.v)
+        _derivatives_octave(res, derivs, S.v, indx, indy, order, nlags, options, st, A.v, B.v, C.v, D.v, Vi.v, Var_z.v, Ez.v,
+                            None if tmp is None else tmp.v, first, system)
     return res
+
+
+def _prodmom_deriv(V, nu, dV, dC):
+    """``dy`` of ``pruned_SS.prodmom_deriv(V, 1:n, nu, dV, dC)`` (parameters on the last axis of ``dV`` and ``dC``)."""
+    nu = np.asarray(nu, int)
+    s, npar = int(nu.sum()), dV.shape[2]
+    if s % 2:
+        return np.zeros(npar)
+    k = np.flatnonzero(nu)
+    nu, V, dV = nu[k], V[np.ix_(k, k)], dV[np.ix_(k, k)]
+    s2 = s // 2
+    if k.size == 1:
+        return s2 * math.pow(V[0, 0], s2 - 1) * dV[0, 0] * math.prod(range(1, s, 2))
+    if k.size == 2:
+        a, b = float(V[0, 0]), float(V[1, 1])
+        if a == 0 or b == 0:
+            return np.zeros(npar)
+        rho = float(V[0, 1]) / math.sqrt(a * b)
+        n1, n2 = int(nu[0]), int(nu[1])
+        tmp, dtmp = _bivmom(nu, rho), _bivmom_d(nu, rho)
+        return ((n1 / 2) * math.pow(a, n1 / 2 - 1) * dV[0, 0] * math.pow(b, n2 / 2) * tmp
+                + math.pow(a, n1 / 2) * (n2 / 2) * math.pow(b, n2 / 2 - 1) * dV[1, 1] * tmp
+                + math.pow(a, n1 / 2) * math.pow(b, n2 / 2) * dtmp * dC[k[0], k[1]])
+    o = np.argsort(-nu, kind="stable")
+    nu, V, dV = nu[o], V[np.ix_(o, o)] / 2, dV[np.ix_(o, o)] / 2
+    m = nu.size
+    x, nu2, p = np.zeros(m), nu / 2, 2.0
+    dot = lambda u, w: float(_mt(u[None, :], w[:, None]).ravel()[0])                                                     # noqa: E731
+    q = float(_mt(_mt(nu2[None, :], V), nu2[:, None]).ravel()[0])
+    dq = np.array([float(_mt(_mt(nu2[None, :], dV[:, :, j]), nu2[:, None]).ravel()[0]) for j in range(npar)])
+    dy = np.zeros(npar)
+    for _ in range(int(np.prod(nu + 1)) // 2):
+        dy = dy + p * s2 * math.pow(q, s2 - 1) * dq
+        for j in range(m):
+            if x[j] < nu[j]:
+                x[j] += 1
+                t = p * (nu[j] + 1 - x[j]) / x[j]
+                p = -(math.floor(abs(t) + 0.5) * math.copysign(1.0, t))
+                q = q - dot(2 * (nu2 - x), V[:, j]) - V[j, j]
+                dq = np.array([dq[i] - dot(2 * (nu2 - x), dV[:, j, i]) - dV[j, j, i] for i in range(npar)])
+                break
+            x[j] = 0
+            if nu[j] % 2:
+                p = -p
+            dq = np.array([dq[i] + dot(2 * nu[j] * (nu2 - x), dV[:, j, i]) - nu[j] ** 2 * dV[j, j, i] for i in range(npar)])
+            q = q + dot(2 * nu[j] * (nu2 - x), V[:, j]) - nu[j] ** 2 * V[j, j]
+    return dy / math.prod(range(1, s2 + 1))
+
+
+def _bivmom_d(p, rho):
+    """``dy`` of bivmom.m."""
+    s1, s2 = int(p[0]), int(p[1])
+    if (s1 + s2) % 2:
+        return 0.0
+    rho2, drho2 = rho * rho, 2 * rho
+    r, s = s1 // 2, s2 // 2
+    y = c = 1.0
+    dy = dc = 0.0
+    odd = 2 * (s1 % 2)
+    for j in range(1, min(r, s) + 1):
+        q = j * (2 * j - 1 + odd)
+        dc = 2 * dc * (r + 1 - j) * (s + 1 - j) * rho2 / q + 2 * c * (r + 1 - j) * (s + 1 - j) * drho2 / q
+        c = 2 * c * (r + 1 - j) * (s + 1 - j) * rho2 / q
+        y = y + c
+        dy = dy + dc
+    if odd:
+        dy = y + dy * rho
+    return math.prod(range(1, s1 + 1, 2)) * math.prod(range(1, s2 + 1, 2)) * dy
+
+
+def _derivatives_octave(res, derivs, S, indx, indy, order, nlags, o, st, A, B, C, D, Vi, Var_z, Ez, tmp, f, system):
+    """The parameter derivatives of the pruned state space at orders 1 and 2, statement by statement as the m-file writes them."""
+    dS_all, n0 = np.asarray(derivs["dSigma_e"], float), derivs["n_shock_params"]
+    npar = derivs["dghx"].shape[-1]
+    x, u, y = len(indx), S.shape[0], len(indy)
+    d_ = lambda k, rows, j: np.asarray(derivs["d" + k], float)[rows, ..., j].reshape(len(rows), -1)                       # noqa: E731
+    vec = lambda m: np.asarray(m).ravel(order="F")[:, None]                                                                # noqa: E731
+    abt = lambda a, b, c: _mt(_mt(a, b), c, tb=True)                                                                       # noqa: E731
+    vS = vec(S)
+    hx, hu = (A, B) if order == 1 else (f["hx"], f["hu"])
+    Vx, Vi1 = (Var_z, Vi) if order == 1 else (f["Vx"], S)
+    z, n_i = A.shape[0], B.shape[1]
+    if order == 2:
+        dCorr = np.zeros((u, u, max(n0, 1)))
+        for i, (a, b) in enumerate(np.asarray(derivs.get("indpcorr", ()), int).reshape(-1, 2)):
+            j = len(derivs["indpstderr"]) + i
+            dCorr[a, b, j] = dCorr[b, a, j] = 1.0
+        combos, where = _index_multisets(u, 4)
+        dm4 = np.zeros((len(combos), n0))
+        for i, c in enumerate(combos) if n0 else ():
+            dm4[i] = _prodmom_deriv(S, np.bincount(c, minlength=u), dS_all[:, :, :n0], dCorr)
+    Cs, Ds = C[st, :], D[st, :]
+    out = {k: np.full((y, y, npar), np.nan) for k in ["dVar_y", *range(nlags)]}
+    dEy = np.full((y, npar), np.nan)
+    keep = {k: np.zeros((*m.shape, npar)) for k, m in (("dA", A), ("dB", B), ("dC", C), ("dD", D), ("dVarinov", Vi))}
+    grid = np.ix_(st, st)
+    dV1 = _lyap_order1_many(hx, [abt(hu, dS_all[:, :, j], hu) if j < n0 else
+                                 abt(d_("ghx", indx, j), Vx, hx) + abt(hx, Vx, d_("ghx", indx, j)) + (abt(d_("ghu", indx, j), Vi1, hu) + abt(hu, Vi1, d_("ghu", indx, j)))
+                                 for j in range(npar)], o)
+    for j in range(npar):
+        dhx, dgx, dhu, dgu = d_("ghx", indx, j), d_("ghx", indy, j), d_("ghu", indx, j), d_("ghu", indy, j)
+        dV = dV1[j]
+        if order == 1:
+            dA, dB, dC, dD, dVi, dd, dEz = dhx, dhu, dgx, dgu, dS_all[:, :, j], np.zeros((y, 1)), np.zeros((x, 1))
+        else:
+            dSj = dS_all[:, :, j] if j < n0 else np.zeros((u, u))
+            dm = dm4[where, j].reshape((u * u, u * u), order="F") if j < n0 else np.zeros((u * u, u * u))
+            dhxx, dhuu, dhss = d_("ghxx", indx, j), d_("ghuu", indx, j), d_("ghs2", indx, j)
+            dguu, dgss = d_("ghuu", indy, j), d_("ghs2", indy, j)
+            z1, z2, z3 = slice(0, x), slice(x, 2 * x), slice(2 * x, z)
+            i1, i2, i3 = slice(0, u), slice(u, u + u * u), slice(u + u * u, n_i)
+            dA, dB, dC, dD, dVi = np.zeros((z, z)), np.zeros((z, n_i)), np.zeros((y, z)), np.zeros((y, n_i)), np.zeros((n_i, n_i))
+            dA[z1, z1] = dA[z2, z2] = dhx
+            dA[z2, z3] = 0.5 * dhxx
+            dA[z3, z3] = np.kron(dhx, hx) + np.kron(hx, dhx)
+            dhx_hu = np.kron(dhx, hu) + np.kron(hx, dhu)
+            dB[z1, i1], dB[z2, i2], dB[z2, i3] = dhu, 0.5 * dhuu, d_("ghxu", indx, j)
+            dB[z3, i2] = np.kron(dhu, hu) + np.kron(hu, dhu)
+            dB[z3, i3] = dhx_hu + dhx_hu[f["Kr"]]                    # (I_xx+K_x_x)*dhx_hu
+            dc2 = 0.5 * dhss + _mt(0.5 * dhuu, vS) + _mt(0.5 * f["huu"], vec(dSj))
+            dC[:, z1] = dC[:, z2] = dgx
+            dC[:, z3] = 0.5 * d_("ghxx", indy, j)
+            dD[:, i1], dD[:, i2], dD[:, i3] = dgu, 0.5 * dguu, d_("ghxu", indy, j)
+            dd = 0.5 * dgss + _mt(0.5 * f["guu"], vec(dSj)) + _mt(0.5 * dguu, vS)
+            dVi[i1, i1] = dSj
+            dVi[i2, i2] = dm - _mt(vec(dSj), vS, tb=True) - _mt(vS, vec(dSj), tb=True)
+            dVi[i3, i3] = np.kron(dV, S) + np.kron(Vx, dSj)
+            dE_xs = _mt(f["inv1"], _mt(dhx, f["E_xs"]) + _mt(0.5 * dhxx, vec(Vx)) + _mt(0.5 * f["hxx"], vec(dV)) + dc2)
+            dEz = np.vstack([np.zeros((x, 1)), dE_xs, vec(dV)])
+            rhs = abt(dA, Var_z, A) + abt(A, Var_z, dA) + (abt(dB, Vi, B) + abt(B, dVi, B) + abt(B, Vi, dB))
+            dV = _lyap_higher(A, rhs, {**o, "qz_criterium": 1.0}, 2, quiet=True)
+            for a, b in ((z1, z2), (z1, z3), (z2, z1), (z3, z1)):
+                dV[a, b] = 0.0
+        dCs, dDs = dC[st, :], dD[st, :]
+        v = (abt(dCs, Var_z, Cs) + abt(Cs, dV, Cs) + abt(Cs, Var_z, dCs) + abt(dDs, Vi, Ds) + abt(Ds, dVi, Ds) + abt(Ds, Vi, dDs))
+        v[np.abs(v) < 1e-12] = 0.0
+        out["dVar_y"][(*grid, j)] = v
+        if nlags:
+            dtmp = (abt(dA, Var_z, Cs) + abt(A, dV, Cs) + abt(A, Var_z, dCs) + abt(dB, Vi, Ds) + abt(B, dVi, Ds) + abt(B, Vi, dDs))
+            Ai, dAi = np.eye(z), np.zeros((z, z))
+            for i in range(nlags):
+                out[i][(*grid, j)] = _mt(_mt(dCs, Ai), tmp) + _mt(_mt(Cs, dAi), tmp) + _mt(_mt(Cs, Ai), dtmp)
+                if i < nlags - 1:
+                    dAi = _mt(dAi, A) + _mt(Ai, dA)
+                    Ai = _mt(Ai, A)
+        e = (_mt(dC, Ez) + _mt(C, dEz) + dd).ravel()
+        if j >= n0:
+            e = e + np.asarray(derivs["dYss"], float)[indy, j]
+        dEy[st, j] = e[st]
+        for k, m in (("dA", dA), ("dB", dB), ("dC", dC), ("dD", dD), ("dVarinov", dVi)):
+            keep[k][:, :, j] = m
+    res["dVar_y"], res["dVar_yi"], res["dE_y"] = out["dVar_y"], [out[i] for i in range(nlags)], dEy
+    if system:
+        res.update(keep)
+
+
+def _lyap_order1_many(a, rhs, o):
+    """``lyapunov_symm`` with the persistent Schur form (method 2): the same numbers as solving anew."""
+    return [_lyap_order1(a, r, o)[0] for r in rhs]
 
 
 def _right(m, k):

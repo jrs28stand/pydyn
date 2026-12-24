@@ -27,6 +27,7 @@ The statement ``method_of_moments`` (``mom.run`` with its options, results, file
 """
 from __future__ import annotations
 
+import collections
 import contextlib
 import math
 
@@ -226,7 +227,9 @@ def get_data_moments(data, obs_var, inv_order_var, moments, full=True):
 
 
 def _pow(x, p):
-    """``x.^p`` of an array with an integer exponent as Octave computes it (std::pow of each element; p = 2 is x*x)."""
+    """``x.^p`` of an array with an integer exponent as Octave computes it (std::pow of each element; 2 and 3 are products)."""
+    if _rl.exact() and p == 3:
+        return x * x * x
     if _rl.exact():
         return np.array([math.pow(float(v), p) if v == v else np.nan for v in x])
     return x ** p
@@ -318,6 +321,7 @@ class MomentsEstimation(Estimation):
         self.obs_var = self.inv_order_var[self._obs_decl]             # options_mom_.mom.obs_var (0-based)
         #: numbers of the last evaluation that computed the moments: ``Q``, ``model_moments``, ``irf_model_varobs``, ``params``
         self.last = {}
+        self._rules_kept = collections.OrderedDict()                  # solutions of order 2 and 3 (_solution)
         self.vector_output = self.compute_derivs = False
         self.Sw = None
 
@@ -357,11 +361,30 @@ class MomentsEstimation(Estimation):
                                     "state_var": self.state_var, "order": 1, "pruning": False}
             m = self.model
             p_in = self.model_params(theta)
-            ys, params = steady_state(m, p_in)
-            params = np.array(params, float)
-            if steady_state_introduced_nan(m, p_in, params):
-                raise SteadyStateError("the steady-state computation made a parameter NaN (Dynare's info 24)", 24)
-            return ys, params, self._higher_order_rules(ys, params, Q)
+            # only the shocks' parameters moved (finite differences) or the point was solved before: the steady state and the rules
+            # stay, but for the correction for risk
+            key = None if self._reuse_plan() is None else (self._ss_context_key(), p_in.tobytes())
+            hit = self._rules_kept.get(key) if key is not None else None
+            if hit is not None:
+                self._rules_kept.move_to_end(key)
+                ys, params, dr, Q0, parts = hit
+                if np.array_equal(Q, Q0):
+                    return ys, params, dr
+                if parts:
+                    from .second_order import risk_correction
+                    return ys, params, {**dr, **risk_correction(parts["LHS"], parts["RHS"], Q)}
+            else:
+                ys, params = steady_state(m, p_in)
+                params = np.array(params, float)
+                if steady_state_introduced_nan(m, p_in, params):
+                    raise SteadyStateError("the steady-state computation made a parameter NaN (Dynare's info 24)", 24)
+            parts = {}
+            dr = self._higher_order_rules(ys, params, Q, parts)
+            if key is not None:
+                self._rules_kept[key] = ys, params, dr, np.array(Q, float), parts
+                if len(self._rules_kept) > 16:
+                    self._rules_kept.popitem(last=False)
+            return ys, params, dr
         except SteadyStateError as exc:
             code = getattr(exc, "code", 20)
             i2 = getattr(exc, "info2", np.nan)
@@ -371,7 +394,7 @@ class MomentsEstimation(Estimation):
             code, pen = (int(info[0]), _info_penalty(int(info[0]), info[1])) if info is not None else self._bk_penalty(theta)
             raise _Rejected(f"solution: {exc}", code, pen, info=tuple(info) if info is not None else (code, pen)) from None
 
-    def _higher_order_rules(self, ys, params, Q):
+    def _higher_order_rules(self, ys, params, Q, parts=None):
         from .korder import KOrderError, k_order
         m, qz = self.model, self.options["qz_criterium"]
         korder = bool(self.mom.get("k_order_solver")) or self.moment_order > 2
@@ -381,7 +404,7 @@ class MomentsEstimation(Estimation):
                           Sigma_e=Q)
                 if not korder:                     # dyn_second_order_solver.m; the pruning tensors of the k-order library are not needed
                     from .second_order import second_order
-                    return second_order(m, **kw)
+                    return second_order(m, reduction=getattr(m, "_reduction_default", None), parts=parts, **kw)
                 return k_order(m, order=2, **kw)
             return k_order(m, order=self.moment_order, ys=np.asarray(ys, float), params=params, pruning=bool(self.mom.get("pruning")),
                            loglinear=False, qz_criterium=qz, Sigma_e=Q)
@@ -615,9 +638,13 @@ class MomentsEstimation(Estimation):
             fval = fval + self.penalty_or_prior(theta)
         self._residuals = r
         if derivs is not None and o["analytic_jacobian"]:
-            J = _mul(self._scaled_Sw(), -derivs)
+            Sw = self._scaled_Sw()
+            J = np.column_stack([_mul(Sw, -derivs[:, k:k + 1]) for k in range(derivs.shape[1])])
+            # df(jp) = dresiduals'*residuals + residuals'*dresiduals, with the penalty's derivative
+            self._gradient = 2.0 * np.array([_dot(J[:, k], self._residuals[:len(J)]) for k in range(J.shape[1])])
             if o["penalized"]:
                 J = np.vstack([J, np.diag(1.0 / p2)])
+                self._gradient = self._gradient + 1.0 / p2 ** 2 * d + d / p2 ** 2
             self._residuals_jacobian = J
         return fval
 
@@ -658,15 +685,19 @@ class MomentsEstimation(Estimation):
         D, held = None, ()
         if not dynare_bug("ad-calibrated-shock-covariance", _bug(self), self.model):
             held = self._calibrated_cov
-        if self.moment_order == 1 and _rl.exact():              # the port of the m-file with Octave's operators
-            from . import analytic_derivation_octave as AO
+        numerical = self.mom["analytic_derivation_mode"] == -2
+        if _rl.exact() and self.moment_order <= 2 and self.mom["analytic_derivation_mode"] != -1 and not (self.moment_order == 2 and held):
+            from . import analytic_derivation_octave as AO       # the port of the m-file with Octave's operators
             with contextlib.suppress(AO.NotPorted):
                 C = np.array(self._corr0, float)
                 for i, (a, b) in enumerate(corr):
                     C[a, b] = C[b, a] = theta[len(shocks) + i]
                 D = AO.perturbation_params_derivs(self.model, ys, params, dr["ghx"], dr["ghu"], np.asarray(Q, float), C, pars, shocks, corr,
-                                                  numerical=self.mom["analytic_derivation_mode"] == -2)
-                D["n_shock_params"], D["indpstderr"] = len(shocks) + len(corr), shocks
+                                                  numerical=numerical)
+                if self.moment_order == 2:
+                    D = AO.second_order_derivatives(self.model, D, dr, _numerical_dg2(self.model, D["_work"]) if numerical else None)
+                D["n_shock_params"], D["indpstderr"], D["indpcorr"] = len(shocks) + len(corr), shocks, corr
+                D["octave"] = True
                 hold_covariances(D, held)
         if D is None:
             D = solution_derivatives(self.model, dr, Q, pars, shocks, corr, order=self.moment_order, params=params,
@@ -687,7 +718,7 @@ class MomentsEstimation(Estimation):
             self.compute_derivs = False
         if code or self._residuals_jacobian is None:
             return f, code, pen, np.full(self.n, np.nan), None
-        return f, code, pen, 2.0 * (self._residuals_jacobian.T @ self._residuals), None
+        return f, code, pen, self._gradient, None
 
     def residuals_jacobian(self, theta):
         """``df`` with ``vector_output``: the Jacobian of :meth:`residuals`."""
@@ -711,6 +742,15 @@ class MomentsEstimation(Estimation):
         if code and (self._residuals is None or code not in (177, 178)):
             return np.full(self.mom["mom_nbr"], float(self.options["huge_number"]))
         return self._residuals
+
+
+def _numerical_dg2(model, w):
+    """``dg2`` of ``analytic_derivation_mode = -2`` (``fjaco``) for :func:`pydyn.analytic_derivation_octave.second_order_derivatives`."""
+    from .analytic_derivation_octave import legacy_terms
+    from .perturbation_params_derivs import _finite_differences
+    rows, cols, _ = model.dynamic_sparse_derivs(2, w["y3n"], w["x"], w["params"], w["ys"])
+    dg = _finite_differences(model, w["indpmodel"], w["params"], w["x"], 1e-5, 2)[1]
+    return [legacy_terms(w, rows, cols, d[1]) for d in dg]
 
 
 def sqrt_diag(V):
