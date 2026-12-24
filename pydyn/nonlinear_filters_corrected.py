@@ -384,7 +384,14 @@ def _propose(rf, M, Lq, nodes, w, wc, y, obs):
         x = np.broadcast_to(nodes.T[None], (N, K, q))
     else:
         x = nodes.transpose(2, 1, 0)
-    O = _law(rf, np.repeat(M, K, axis=1), Lq @ x.reshape(N * K, q).T)[rf.mf1[i], :].T.reshape(N, K, p)
+    tmp = _law(rf, np.repeat(M, K, axis=1), Lq @ x.reshape(N * K, q).T)
+    from . import reflapack
+    if reflapack.regroup():
+        from . import _pfold
+        out = _pfold.propose(tmp, rf.mf1[i], nodes, w, wc, y[i], Hi)            # the lines below in C, equal up to rounding
+        if out is not None:
+            return (*out, np.ones(N, bool))
+    O = tmp[rf.mf1[i], :].T.reshape(N, K, p)
     om, zm = np.einsum("nkp,k->np", O, w), np.einsum("nkq,k->nq", x, w)
     dO, dZ = O - om[:, None, :], x - zm[:, None, :]
     err = y[i] - om
@@ -523,6 +530,9 @@ def auxiliary_particle_filter(rf, Y, start, opts, rng):
     scale = 0.5 * (scale + scale.T)
     lw = np.full(N, -math.log(N))
     zero = np.zeros((q, N))
+    # (at order 2 the memory layout of the states decides which BLAS calls the law of motion makes: left as it is)
+    gather = rf.order >= 3 and _ckernel.lib() is not None
+    every, every_ = np.arange(n), np.arange(3 * n)
     for t in range(T):
         i, _, L, const = obs(t)
         eps = None
@@ -535,7 +545,10 @@ def auxiliary_particle_filter(rf, Y, start, opts, rng):
                 return np.nan, lik
             idx = resample(None, tau, opts, rng)
             lw = lw[idx] - np.log(tau[idx])
-            X, X_ = X[:, idx], (X_[:, idx] if pruning else None)
+            if gather:                                         # the same numbers
+                X, X_ = _ckernel.pf_gather(X, every, idx), (_ckernel.pf_gather(X_, every_, idx) if pruning else None)
+            else:
+                X, X_ = X[:, idx], (X_[:, idx] if pruning else None)
         eps = Lq @ rng.randn(q, N)
         tmp, tmp_ = iterate_law_of_motion(X, eps, rf, pruning, X_)
         X, X_ = tmp[rf.mf0, :], (tmp_[rows_, :] if pruning else None)

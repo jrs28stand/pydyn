@@ -480,10 +480,13 @@ class NonlinearEstimation(Estimation):
                "restrict_var_list": (np.asarray(self._k2, float) + 1).reshape(-1, 1)}
         for i in range(self.order + 1):
             kdr[f"g_{i}"] = np.asarray(dr[f"g_{i}"], float).reshape(n, -1, order="F")
-        try:
-            udr = nlf._mex("folded_to_unfolded_dr", 1, kdr, kM, kopt)[0]
-        except nlf.NonlinearFilterError as exc:
-            raise _Rejected(str(exc), 9) from None
+        from . import reflapack as _rl
+        udr = None                        # the blocks of _pfold.py read the folded tensors: unfolded only if they are needed after all
+        if not _rl.regroup() or not all(np.isfinite(kdr[f"g_{i}"]).all() for i in range(self.order + 1)):
+            try:
+                udr = nlf.unfolded_dr(kdr, kM, kopt)
+            except nlf.NonlinearFilterError as exc:
+                raise _Rejected(str(exc), 9) from None
         rf.use_k_order_solver = True
         rf.k_dr, rf.k_udr, rf.k_M, rf.k_options = kdr, udr, kM, kopt
 

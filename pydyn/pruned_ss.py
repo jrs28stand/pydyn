@@ -190,6 +190,11 @@ class PrunedStateSpaceMixin:
         pruning = _num(args[16]) == 1
         if pruning and nargout > 2 or (not pruning and nargout > 1):
             raise MatlabError("local_state_space_iteration_3: wrong number of output arguments")
+        from . import _pfold, reflapack
+        if reflapack.regroup() and nargout == (2 if pruning else 1):              # equal up to rounding (Dynare's MEX file below)
+            out = _pfold.mex_3([farr(v) for v in args[:15]], pruning)
+            if out is not None:
+                return [R.mat(v) for v in out] if pruning else [R.mat(out)]
         out = self._mex("local_state_space_iteration_3", args, nargout)
         if out is not None:
             return out
@@ -296,6 +301,10 @@ class PrunedStateSpaceMixin:
         R = _R()
         if len(args) != 6 or nargout > 1:
             raise MatlabError("local_state_space_iteration_k: Must have exactly 5 inputs and 1 output")
+        from . import reflapack
+        out = self._order_k_in_blocks(*args) if reflapack.regroup() else None     # equal up to rounding (Dynare's MEX file below)
+        if out is not None:
+            return [R.mat(out)]
         out = self._mex("local_state_space_iteration_k", args, nargout)
         if out is not None:
             return out
@@ -340,6 +349,26 @@ class PrunedStateSpaceMixin:
         cur = _horner(g, z, endo_nbr, nvar, order)
         out = cur[rvl, :] + ys_reordered[rvl][:, None]
         return [R.mat(out)]
+
+
+    @staticmethod
+    def _order_k_in_blocks(yhat, eps, dr, M_, opt, udr):
+        """``local_state_space_iteration_k`` by :mod:`pydyn._pfold`, or None (anything unusual is left to the MEX file and its messages)."""
+        from . import _pfold
+        try:
+            order = int(round(_num(opt["order"])))
+            opt["threads"]["local_state_space_iteration_k"]
+            X, E, ys = (np.asarray(farr(v), float) for v in (yhat, eps, dr["ys"]))
+            ov, rows = (np.asarray(farr(dr[k]), float).ravel().astype(int) - 1 for k in ("order_var", "restrict_var_list"))
+            sizes = {k: int(round(_num(M_[k]))) for k in ("nstatic", "npred", "nboth", "nfwrd", "exo_nbr")}
+            g = [np.asarray(farr(udr[f"g_{d}"]), float) for d in range(order + 1)]
+        except (KeyError, TypeError, ValueError, AttributeError, IndexError, MatlabError):
+            return None
+        n = sizes["nstatic"] + sizes["npred"] + sizes["nboth"] + sizes["nfwrd"]
+        if order < 1 or X.ndim != 2 or E.ndim != 2 or any(G.ndim != 2 for G in g) or ov.size != n or ys.size != n or not rows.size \
+                or X.shape[0] != sizes["npred"] + sizes["nboth"] or E.shape[0] != sizes["exo_nbr"] or rows.min() < 0 or rows.max() >= n:
+            return None
+        return _pfold.mex_k(X, E, g, ys.ravel()[ov], rows)
 
 
 def _folded_columns(n, d):
