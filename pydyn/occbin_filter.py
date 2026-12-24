@@ -399,11 +399,9 @@ class InversionFilterResult:
 
 def _compiled_ivf(solver, *args):
     """The compiled periods of the inversion filter (:class:`pydyn.occbin_kernel.Ivf`), or None."""
-    if type(solver) is not _Solver:
-        return None
     from . import occbin_kernel as _ok
     try:
-        return _ok.Ivf(*args)
+        return _ok.Ivf(*args, news=None if type(solver) is _Solver else solver)
     except _ok.GiveUp:
         return None
 

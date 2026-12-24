@@ -164,3 +164,31 @@ def test_simulation(nkm, regroup, order, form):
         assert a["solver"] == b["solver"] and all(np.array_equal(x, y) for x, y in zip(a["regimes"], b["regimes"]))
     assert ra.regime_history == rb.regime_history
     np.testing.assert_allclose(ra.piecewise, rb.piecewise, atol=1e-10)
+
+
+@pytest.mark.parametrize("form", ["lcp", "regime"])
+def test_inversion_filter_with_the_news_solver(nkm, regroup, form):
+    m, data, th = nkm
+    data = np.array(data, float)
+    data[7, 1] = data[30, :2] = np.nan
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        e = OccbinEstimation(m, data={v: data[:, j] for j, v in enumerate(m.varobs)}, nobs=len(data), first_obs=1, obc_method="news",
+                             obc_formulation=form, occbin={"likelihood_inversion_filter": True})
+    rng, done = np.random.default_rng(1), 0
+    for i in range(8):
+        x = th * (1 + (.03 if i % 2 else .25) * rng.standard_normal(th.size))
+        got = []
+        for g in (False, True):
+            regroup(g)
+            e.last_result = None
+            got.append((e.log_posterior(x), e.last_result, e.last_info, e.last_failure))
+        a, b = got
+        assert np.isfinite(a[0]) == np.isfinite(b[0]) and a[2] == b[2] and a[3] == b[3]
+        if np.isfinite(a[0]):
+            done += 1
+            assert a[0] == pytest.approx(b[0], rel=1e-11)
+            assert a[1].regime_history == b[1].regime_history
+            for f in ("filtered_errs", "resids", "Emat", "stateval"):
+                np.testing.assert_allclose(getattr(a[1], f), getattr(b[1], f), atol=1e-8 if f != "Emat" else 1e-6)
+    assert 4 <= done < 8

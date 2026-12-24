@@ -1495,13 +1495,48 @@ typedef struct {
     double tolf;
     double *errs, *resids, *Emat, *state;                /* T x nobs, T x nobs, T x n x nobs, T x n */
     int *reg;
+    /* the news-shock solver instead of OccBin's (obc.c): inputs q = q0 + Qm [state (columns s); shocks] (nr rows, by columns), V0 (n x nw by
+     * columns), on: T x nw */
+    void *news; const int *jb; const double *q0, *Qm, *V0; uint8_t *on; int nr, nw;
 } ivf_t;
+int pydyn_obc_point(void *l, const int *jb, const double *q, const double *Qu, int k, int *n, int *ix, double *x, double *dx, uint8_t *on);
+
+/* y = q + A x (A: m x n by columns), accumulated in y */
+CLONES
+static void addmv(int m, int n, const double *A, const double *x, double *restrict y)
+{
+    for (int j = 0; j < n; j++) { const double b = x[j], *a = A + (size_t)j * (size_t)m; if (b != 0.0) for (int i = 0; i < m; i++) y[i] += a[i] * b; }
+}
 
 enum { MEMO = 256 };
 typedef struct {
     occ_t *o; const ivf_t *c; run_t *r; const double *init, *cur; int k; const int *oi, *ep;
     int n, *flag, *node; double *x, *f, *y, *u; int status;
+    double *G, *w; uint8_t *on; int *ix;                 /* news: response to the shocks (n x k) per evaluation; work space */
 } match_t;
+
+/* the news-shock solution at the shocks u: y (n), G (n x k by rows); 0 if the solver leaves it open */
+static int news_point(match_t *q, int i, const double *x)
+{
+    const ivf_t *c = q->c; const occ_t *o = q->o;
+    const int n = o->n, m = o->m, k = q->k, nr = c->nr, nw = c->nw;
+    double *v = q->w, *Qu = v + nr, *wx = Qu + nr * (k + 1), *dx = wx + nw, *st = dx + nw * (k + 1), *y = q->y + (size_t)i * (size_t)n, *G = q->G + (size_t)i * (size_t)(n * k);
+    int na;
+    for (int j = 0; j < m; j++) st[j] = q->init[o->s[j]];
+    memcpy(v, c->q0, sizeof(double) * (size_t)nr);
+    addmv(nr, m, c->Qm, st, v);
+    for (int j = 0; j < k; j++) memcpy(Qu + j * nr, c->Qm + (size_t)(m + q->ep[j]) * (size_t)nr, sizeof(double) * (size_t)nr);
+    addmv(nr, k, Qu, x, v);
+    if (!pydyn_obc_point(c->news, c->jb, v, Qu, k, &na, q->ix, wx, dx, q->on + (size_t)i * (size_t)nw)) return 0;
+    first_period(o, o->nd, q->init, q->u, y);
+    for (int a = 0; a < n; a++) for (int j = 0; j < k; j++) G[a * k + j] = o->Q[a * o->nx + q->ep[j]];
+    for (int l = 0; l < na; l++) {
+        const double *V = c->V0 + (size_t)q->ix[l] * (size_t)n;
+        for (int a = 0; a < n; a++) { y[a] += V[a] * wx[l]; for (int j = 0; j < k; j++) G[a * k + j] += V[a] * dx[j * na + l]; }
+    }
+    return 1;
+}
+
 
 /* inversion_filter's match(err): the index of the evaluation, or -1 (status: why) */
 static int match(match_t *q, const double *x)
@@ -1518,6 +1553,12 @@ static int match(match_t *q, const double *x)
     const int i = q->n, n0 = op->check_ahead > q->c->periods - 1 ? op->check_ahead : q->c->periods - 1;
     for (int j = 0; j < o->nx; j++) q->u[j] = 0.0;
     for (int j = 0; j < k; j++) { if (!isfinite(x[j])) { q->status = PYTHON; return -1; } q->u[q->ep[j]] = x[j]; q->x[i * k + j] = x[j]; }
+    if (q->c->news) {
+        if (!news_point(q, i, x)) { q->status = PYTHON; return -1; }     /* its other checks, and the reasons of a failure */
+        q->flag[i] = 0;
+        for (int j = 0; j < k; j++) q->f[i * k + j] = (q->y[(size_t)i * (size_t)n + (size_t)q->oi[j]] + o->ys[q->oi[j]]) - q->cur[j];
+        return q->n++;
+    }
     run_t *r = q->r;
     run_grow(r, n0 + op->maxit + 8);
     memset(r->bi, 0, (size_t)n0 + 1); r->L = n0 + 1; r->n0 = n0;
@@ -1568,8 +1609,8 @@ static int csolve(match_t *q, double *x, double crit, int itmax, double *w, bint
         memcpy(f0, q->f + i * k, sizeof(double) * (size_t)k);
         int finite = !q->flag[i];
         if (finite) {
-            const double *R = q->o->nd[q->node[i]].R;
-            for (int a = 0; a < k; a++) for (int b = 0; b < k; b++) { g[a * k + b] = R[q->oi[a] * nx + q->ep[b]]; finite &= isfinite(g[a * k + b]) != 0; }
+            const double *R = q->c->news ? q->G + (size_t)i * (size_t)(q->o->n * k) : q->o->nd[q->node[i]].R;
+            for (int a = 0; a < k; a++) for (int b = 0; b < k; b++) { g[a * k + b] = q->c->news ? R[q->oi[a] * k + b] : R[q->oi[a] * nx + q->ep[b]]; finite &= isfinite(g[a * k + b]) != 0; }
         }
         if (!finite) for (int a = 0; a < k; a++) dx0[a] = NAN;
         else {
@@ -1635,6 +1676,10 @@ int pydyn_occ_ivf(occ_t *o, const ivf_t *c, int t, const double *init, int *at, 
     double *cur = q.u + o->nx, *x = cur + no;
     w = x + no;
     q.oi = oi; q.ep = ep; q.cur = cur;
+    if (c->news) {
+        q.G = (double *)xmalloc(sizeof(double) * (size_t)((MEMO * n * no) + (c->nr + c->nw) * (no + 2) + o->m + 8)); q.w = q.G + MEMO * n * no;
+        q.on = (uint8_t *)xmalloc((size_t)MEMO * (size_t)c->nw); q.ix = (int *)xmalloc(sizeof(int) * (size_t)(c->nw + 1));
+    }
     for (; t < c->T; t++) {
         int k = 0;
         *at = t;
@@ -1648,26 +1693,28 @@ int pydyn_occ_ivf(occ_t *o, const ivf_t *c, int t, const double *init, int *at, 
             if (!small) rc = csolve(&q, x, c->tolf, c->itmax, w, piv);
         }
         if (q.status) { ret = q.status == PYTHON ? t : q.status; break; }
+        if (rc && c->news) { ret = t; break; }           /* (with the reasons its solver gives) */
         if (rc) { *code = 304; break; }
         for (int j = 0; j < k; j++) c->errs[t * no + ix[j]] = x[j];
         i = match(&q, x);
         if (i < 0) { ret = q.status == PYTHON ? t : q.status; break; }
         if (q.flag[i]) { *code = 304; break; }
-        const double *y = q.y + (size_t)i * (size_t)n, *G = o->nd[q.node[i]].R;
+        const double *y = q.y + (size_t)i * (size_t)n, *G = c->news ? q.G + (size_t)i * (size_t)(n * k) : o->nd[q.node[i]].R;
         double *st = c->state + (size_t)t * (size_t)n, *E = c->Emat + (size_t)t * (size_t)(n * no), mx = 0.0, mr = 0.0;
         for (int j = 0; j < k; j++) {
             c->resids[t * no + ix[j]] = q.f[i * k + j];
             if (fabs(x[j]) > mx) mx = fabs(x[j]);
             if (fabs(q.f[i * k + j]) > mr) mr = fabs(q.f[i * k + j]);
-            for (int l = 0; l < n; l++) E[l * no + ix[j]] = G[l * o->nx + ep[j]];
+            for (int l = 0; l < n; l++) E[l * no + ix[j]] = c->news ? G[l * k + j] : G[l * o->nx + ep[j]];
         }
         for (int l = 0; l < n; l++) st[l] = o->exact ? (y[l] + o->ys[l]) - o->ys[l] : y[l];
-        c->reg[t] = q.node[i];
+        if (c->news) memcpy(c->on + (size_t)t * (size_t)c->nw, q.on + (size_t)i * (size_t)c->nw, (size_t)c->nw);
+        else c->reg[t] = q.node[i];
         init = st;
         if (mx > 1e8) { *code = 306; break; }
         if (mr > 1e-3) { *code = 303; break; }
     }
-    run_free(&R); free(im); free(mem); free(piv);
+    run_free(&R); free(im); free(mem); free(piv); free(q.G); free(q.on); free(q.ix);
     return ret;
 }
 

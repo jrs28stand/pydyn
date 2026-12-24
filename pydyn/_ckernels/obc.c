@@ -757,3 +757,23 @@ int pydyn_obc_simulate(lcp_t *l, const ho_t *h, int t0, int S, const double *sho
     free(w0);
     return t;
 }
+
+/* One state for the inversion filter (occbin.c): wedges at the inputs q, and their derivatives with respect to k directions of the inputs (Qu: nr x k by
+ * columns).  1 if solved; n, ix: the active wedges, x their values, dx (n x k by columns); on: the periods and blocks that count as binding */
+int pydyn_obc_point(void *l_, const int *jb, const double *q, const double *Qu, int k, int *n, int *ix, double *x, double *dx, uint8_t *on)
+{
+    lcp_t *l = (lcp_t *)l_;
+    const int ns = l->ns, nr = l->nr;
+    double w[64 * WORDS], b[64 * WORDS * KM];
+    const fac_t *f;
+    if (k > KM) return 0;
+    if (!(jb ? regime_solve(l, jb, q, 60, w, &f) : lcp_solve(l, q, 60, w, &f))) return 0;
+    memset(on, 0, (size_t)ns);
+    *n = f ? f->n : 0;
+    if (!f) return 1;
+    const double m = absmax(ns, w), tol = 1e-9 * (m > 1.0 ? m : 1.0);
+    for (int i = 0; i < f->n; i++) { ix[i] = f->ix[i]; x[i] = w[ix[i]]; on[ix[i]] = jb ? 1 : x[i] > tol; }
+    for (int j = 0; j < k; j++) for (int i = 0; i < f->n; i++) b[j * f->n + i] = Qu[(size_t)j * (size_t)nr + (size_t)ix[i]];
+    apply(l, f, k, b, dx);
+    return 1;
+}

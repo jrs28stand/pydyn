@@ -178,7 +178,7 @@ class Core:
         ns = dict(NAMESPACE, params=ob.params, ss=ob.ys)
         cst = np.array([float(eval(c, ns)) for c in consts], float)            # noqa: S307 - model expression
         lagged = np.asarray(ob.model.lead_lag_incidence)[:, 0] > 0
-        s = np.flatnonzero(lagged | (ob.P != 0).any(axis=0)).astype(np.int32)
+        self.states = s = np.flatnonzero(lagged | (ob.P != 0).any(axis=0)).astype(np.int32)
         self._cb = _numpy_scalar
         ys = np.ascontiguousarray(ob.ys, float)
         a = _ck._addr
@@ -405,13 +405,14 @@ class Pkf:
 
 class _Ivf(ctypes.Structure):
     _fields_ = ([(k, _i) for k in ("T", "nobs", "periods", "itmax")] + [("sim", _Opt)] + [(k, _vp) for k in ("data", "oi", "ei")] + [("tolf", _d)]
-                + [(k, _vp) for k in ("errs", "resids", "Emat", "state", "reg")])
+                + [(k, _vp) for k in ("errs", "resids", "Emat", "state", "reg", "news", "jb", "q0", "Qm", "V0", "on")]
+                + [("nr", _i), ("nw", _i)])
 
 
 class Ivf:
-    """The periods of ``occbin_filter.inversion_filter`` with OccBin's solver."""
+    """The periods of ``occbin_filter.inversion_filter`` with OccBin's solver, or (``news``) with that of ``obc_filter``."""
 
-    def __init__(self, ob, data, obs_idx, err_index, sim, tolf, itmax, out):
+    def __init__(self, ob, data, obs_idx, err_index, sim, tolf, itmax, out, news=None):
         self.core = core(ob)
         T, nobs = data.shape
         if self.core is None or not 1 <= nobs <= 7 or len(err_index) != nobs or len(obs_idx) != nobs:      # (np.sum of more terms is pairwise)
@@ -422,7 +423,50 @@ class Ivf:
         self.keep = (ints, data, out)
         self.c = _Ivf(T, nobs, int(sim["periods"]), int(itmax), _options(sim), data.ctypes.data, *[x.ctypes.data for x in ints], float(tolf),
                       *[x.ctypes.data for x in (*out, self.reg)])
+        self.news = None
+        if news is not None:
+            self._news(news, T)
         self.stopped = False                             # the memo's budget is reached: Python does the rest
+
+    def _news(self, solver, T):
+        from . import obc_filter as _nf
+        from . import obc_kernel as _nk
+        c = self.core
+        nb = solver.news if type(solver) is _nf.LCPFilterSolver else solver.rb if type(solver) is _nf.RegimeFilterSolver else None
+        if nb is None or c.exact or solver.selection != "occbin" or solver.formulation == "hybrid":
+            raise GiveUp
+        if solver.formulation != "regime" and hasattr(nb, "Mo"):
+            cache = nb.__dict__.setdefault("_ck_cache", {})
+            s, Qm, q0 = _nk.lcp(nb.Mo, nb.n_c * nb.T, nb._mscale, cache), nb.Qm, nb.q0
+            blocks = list(range(nb.n_c))
+        else:
+            s, Qm = _nk.regime(nb), np.vstack([nb.Am, nb._Bcv])
+            q0 = np.concatenate([nb.a0, np.zeros(len(nb._Bcv))])
+            blocks = [j for j, _ in nb.cols]
+        n = self.core.ob.n
+        if s is None or (Qm[:, :n][:, np.setdiff1d(np.arange(n), c.states)] != 0).any():
+            raise GiveUp
+        Qm = np.ascontiguousarray(np.hstack([Qm[:, c.states], Qm[:, n:]]).T)
+        V0, q0 = np.ascontiguousarray(nb._V0.T), np.ascontiguousarray(q0, float)
+        self.on = np.zeros((T, s.ns), np.uint8)
+        self.news = (s, blocks, nb.T, Qm, V0, q0, {})
+        f = self.c
+        f.news, f.jb = s.h, None if s.jb is None else s.jb.ctypes.data
+        f.q0, f.Qm, f.V0, f.on, f.nr, f.nw = q0.ctypes.data, Qm.ctypes.data, V0.ctypes.data, self.on.ctypes.data, s.nr, s.ns
+
+    def _regime(self, t):
+        """The regime of period ``t`` over the news horizon, as the solvers of ``obc_filter`` give it."""
+        from .occbin import Occbin
+        from .occbin_filter import as_regime
+        _s, blocks, T, *_, kept = self.news
+        key = self.on[t].tobytes()
+        if key not in kept:
+            k = self.core.ob.k
+            z = np.zeros((k, T), int)
+            for b, j in enumerate(blocks):
+                z[j] |= self.on[t, b * T:(b + 1) * T] != 0
+            kept[key] = as_regime([Occbin.map_regime(z[j]) for j in range(k)])
+        return kept[key]
 
     def run(self, t, init, regimes):
         """Periods from ``t`` (0-based) on from the state ``init``: ``(period Python has to do, error code, its period)``; the regimes of the
@@ -441,7 +485,7 @@ class Ivf:
                 break
         err = code.value
         n = st if not err else at.value + (err != 304)
-        regimes += [self.core.regime(i) for i in self.reg[start:n].tolist()]
+        regimes += [self.core.regime(i) for i in self.reg[start:n].tolist()] if self.news is None else [self._regime(t) for t in range(start, n)]
         return st, err, at.value
 
 
