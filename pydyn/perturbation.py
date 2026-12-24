@@ -785,8 +785,13 @@ def first_order(model, ys=None, params=None, qz_criterium=None, loglinear=None, 
             exc.partial = dict(exc.partial, ys=np.array(ys, float), order_var=order_var, state_var=state_var,
                                params=np.array(params, float))
         raise
+    return _solution(model, ys, params, J, G, H, eig, extras.get("gx"), loglinear, order_var, state_var)
+
+
+def _solution(model, ys, params, J, G, H, eig, gx, loglinear, order_var, state_var):
+    """The end of :func:`first_order`: the solution object from what the solver returned (``G`` is changed in place)."""
     # clean numerical noise in columns of non-state variables
-    mask = np.ones(n, bool)
+    mask = np.ones(model.n_endo, bool)
     mask[state_var] = False
     G[:, mask] = 0.0
     levels = np.array(ys, float)
@@ -794,4 +799,4 @@ def first_order(model, ys=None, params=None, qz_criterium=None, loglinear=None, 
         ys, G, H = loglinearize(levels, G, H, log_mask(model))
     return FirstOrderSolution(ys=ys, G=G, H=H, order_var=order_var, state_var=state_var,
                               eigenvalues=eig, jacobian=J, params=np.array(params, float),
-                              loglinear=bool(loglinear), steady_state=levels, gx=extras.get("gx"))
+                              loglinear=bool(loglinear), steady_state=levels, gx=gx)

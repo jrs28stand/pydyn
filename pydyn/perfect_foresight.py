@@ -1680,6 +1680,8 @@ def _solve_period(model, guess, fixed_lag, fixed_lead, x, params, ss, o):
     check_dynare_solve_algo(algo, "perfect_foresight (purely backward / forward / static model)")
     if True:
         pair = model.stacked_evaluator(fixed_lag, fixed_lead, x, params, ss, n, 2 * n)
+        if pair is not None and algo != 4:            # blocks of one equation evaluated alone: checked for trust_region.m only
+            pair.part = None
         with np.errstate(all="ignore"):               # once for all the evaluations of the solve
             z, err, restarted = dynare_solve(pair or (lambda z: (f(z), jac(z))), guess, tolf, o["dynatol.x"], maxit, algo,
                                              stream=o.get("_rng"),

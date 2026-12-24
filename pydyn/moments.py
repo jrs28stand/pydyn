@@ -166,7 +166,13 @@ def _disclyap_fast_f08(G, V, tol, max_iter):
 def get_lower_cholesky_covariance(Sigma_e, add_tiny_number_to_cholesky=1e-14):
     """Lower Cholesky factor that ignores zero-variance shocks (``get_lower_cholesky_covariance.m``)."""
     S = np.asarray(Sigma_e, float)
-    nz = np.nonzero(np.sqrt(np.diag(S)) != 0)[0]
+    sd = np.sqrt(np.diag(S))
+    if np.all(sd != 0):                       # every shock has a variance: the matrix itself
+        try:
+            return np.linalg.cholesky(S)
+        except np.linalg.LinAlgError:
+            pass
+    nz = np.nonzero(sd != 0)[0]
     out = np.zeros_like(S)
     sub = S[np.ix_(nz, nz)]
     try:

@@ -100,6 +100,7 @@ from . import reflapack as _rl
 from . import _parallel
 from .dynare_bugs import dynare_bug, scoped as _scoped, warn_outer
 from .model import ModelError
+from .perturbation import _solution as _pt_solution
 from .perturbation import (BlanchardKahnError, SolverOptionError, aim_solve, aim_solver_set, dr_ordering, first_order,
                            solve_first_order_octave, solve_linear_re)
 from .priors import Prior, PriorError
@@ -1979,9 +1980,9 @@ class Estimation:
     def _covariances(self, theta):
         """``(Sigma_e, H, Correlation_matrix_ME)`` implied by ``theta`` (the last as ``set_all_parameters`` stores it)."""
         g = self._groups
-        Q = self._diagonal_Q(theta)
-        if Q is not None:
-            return Q, self._H0.copy(), self._corrME0.copy()
+        QH = self._diagonal_QH(theta)
+        if QH is not None:
+            return *QH, self._corrME0.copy()
         Q, C = self._Sigma_e0.copy(), self._corr0.copy()
         H, CH = self._H0.copy(), self._corrME0.copy()
         o = 0
@@ -2008,25 +2009,38 @@ class Estimation:
                 H[k1, k2] = H[k2, k1] = self._H0[k1, k2]
         return Q, H, CH
 
-    def _diagonal_Q(self, theta):
-        """Sigma_e at ``theta`` when only standard deviations of uncorrelated shocks are estimated: the same operations as in
-        :meth:`_covariances` without those on zeros; else None."""
-        g, S, C = self._groups, self._Sigma_e0, self._corr0
+    def _diagonal_QH(self, theta):
+        """``(Sigma_e, H)`` at ``theta`` when only standard deviations of uncorrelated shocks and measurement errors are estimated: the same
+        operations as in :meth:`_covariances` without those on zeros; else None."""
+        g = self._groups
+        marks = (self._Sigma_e0, self._corr0, self._H0, self._corrME0, g)
         kept = self.__dict__.get("_diag_kept")
-        if kept is None or kept[0] is not S or kept[1] is not C or kept[2] is not g:
-            sd = np.sqrt(np.diag(S))
-            plain = (g["vx"] and not (g["cx"] or g["vn"] or g["cn"] or self._calibrated_cov) and np.array_equal(C, np.eye(len(sd)))
-                     and np.isfinite(sd).all())
-            kept = self._diag_kept = (S, C, g, np.diag(sd * sd) if plain else None, [k for _, k, _ in g["vx"]])
-        if kept[3] is None:
+        if kept is None or not all(map(_is, kept[0], marks)):
+            out = []
+            plain = (g["vx"] or g["vn"]) and not (g["cx"] or g["cn"])
+            for S, C, est, calibrated in ((self._Sigma_e0, self._corr0, g["vx"], self._calibrated_cov),
+                                          (self._H0, self._corrME0, g["vn"], self._calibrated_cov_ME)):
+                plain = plain and not (est and calibrated)
+                if plain and est:
+                    with np.errstate(invalid="ignore"):
+                        sd = np.sqrt(np.diag(S))
+                    plain = np.array_equal(C, np.eye(len(sd))) and np.isfinite(sd).all()
+                    S = np.diag(sd * sd)
+                out.append((S, [k for _, k, _ in est]))
+            kept = self._diag_kept = (marks, out if plain else None)
+        if kept[1] is None:
             return None
-        Q = kept[3].copy()
-        for k, v in zip(kept[4], theta[:len(kept[4])].tolist()):
-            sd = math.sqrt(math.pow(v, 2.0))
-            if not math.isfinite(sd):
-                return None
-            Q[k, k] = sd * sd
-        return Q
+        res, o = [], 0
+        for S, idx in kept[1]:
+            S = S.copy()
+            for k, v in zip(idx, theta[o:o + len(idx)].tolist()):
+                sd = math.sqrt(math.pow(v, 2.0))
+                if not math.isfinite(sd):
+                    return None
+                S[k, k] = sd * sd
+            o += len(idx)
+            res.append(S)
+        return res
 
     def model_params(self, theta):
         """Copy of the model's parameter vector with the estimated structural parameters set."""
@@ -2123,8 +2137,9 @@ class Estimation:
         ``SteadyStateError`` or ``BlanchardKahnError``."""
         return tuple(a.copy(order="K") for a in self._solve_kept(theta))       # same memory layout
 
-    def _solve_kept(self, theta):
-        """:meth:`solve` without the copies: the arrays are the kept ones and must not be changed."""
+    def _solve_kept(self, theta, sink=None):
+        """:meth:`solve` without the copies: the arrays are the kept ones and must not be changed.  ``sink`` (a dict): see
+        :meth:`solution_and_rules`."""
         m = self.model
         p_in = self.model_params(theta)
         plan = self._reuse_plan()
@@ -2149,9 +2164,18 @@ class Estimation:
                 self.solve_cache_stats["computed"] += 1
                 q = _quick(self) if steady_state is _STEADY_STATE and _rl.regroup() else None       # the plain case without the layers of the general functions
                 sy = None if q is None else q.steady(m, p_in)
-                out = None if sy is None else q.solution(*sy)
-                if out is not None:
+                if sink is not None and sy is not None:      # the general solver, which reports the eigenvalues and gx too (same bits)
+                    ys, params = np.array(sy[0]), np.array(sy[1])
+                    sink["jacobian"] = q.jacobian(*sy)
                     if k2 is not None:
+                        self._ss_cache[k2] = (ys.copy(), params.copy())
+                        if len(self._ss_cache) > _SOLVE_CACHE_SIZE:
+                            self._ss_cache.popitem(last=False)
+                    out = self._solve_from_steady_state(ys, params, p_in, sink)
+                else:
+                    out = None if sy is None else q.solution(*sy)
+                if out is not None:
+                    if k2 is not None and sink is None:
                         self._ss_cache[k2] = (out[0], out[3])
                         if len(self._ss_cache) > _SOLVE_CACHE_SIZE:
                             self._ss_cache.popitem(last=False)
@@ -2164,7 +2188,7 @@ class Estimation:
                     self._ss_cache[k2] = (np.array(ys, float, order="K"), np.array(params, float, order="K"))
                     if len(self._ss_cache) > _SOLVE_CACHE_SIZE:
                         self._ss_cache.popitem(last=False)
-            out = self._solve_from_steady_state(ys, params, p_in)
+            out = self._solve_from_steady_state(ys, params, p_in, sink)
             self._solve_cache[k1] = out
             if len(self._solve_cache) > _SOLVE_CACHE_SIZE:
                 self._solve_cache.popitem(last=False)
@@ -2172,7 +2196,20 @@ class Estimation:
         ys, params = steady_state(m, p_in)
         return self._solve_from_steady_state(ys, params, p_in)
 
-    def _solve_from_steady_state(self, ys, params, p_in=None):
+    def solution_and_rules(self, theta):
+        """:meth:`solve` for its errors, and the :class:`~pydyn.perturbation.FirstOrderSolution` that ``perturbation.first_order``
+        gives at these parameters with the solver options of this estimation, from the same decomposition; None in its place where the
+        two are not the same computation (the caller then calls ``first_order``).  Bit for bit: tests/test_prior_shared_rules.py."""
+        sink = {}
+        self._solve_kept(theta, sink)
+        if "G" not in sink:
+            return None
+        m = self.model
+        order_var, state_var, _ = dr_ordering(m.lead_lag_incidence)
+        return _pt_solution(m, *(sink[k] for k in ("ys", "params", "jacobian", "G", "H", "eig", "gx")), bool(self.options["loglinear"]),
+                            order_var, state_var)
+
+    def _solve_from_steady_state(self, ys, params, p_in=None, sink=None):
         m = self.model
         ys = np.asarray(ys, float)
         params = np.array(params, float)
@@ -2193,9 +2230,19 @@ class Estimation:
                 for v_ in low:
                     s2 += v_ * v_
             raise SteadyStateError("loglinear: the steady state of some variables is not strictly positive (info 26)", 26, s2)
-        J = m.dynamic_jac(np.concatenate((ys, ys, ys)), m.exo_steady(), params, ys)
+        J = None if sink is None else sink.pop("jacobian", None)
+        if J is None:
+            J = m.dynamic_jac(np.concatenate((ys, ys, ys)), m.exo_steady(), params, ys)
+        extras = None
         if not np.isfinite(J).all():
             J = self._dynare_jacobian_checks(ys, params)
+        elif sink is not None:
+            lli = m.lead_lag_incidence > 0
+            # first_order hands the solver the lead/lag structure of the model; without it (below) it is read off the non-zero columns
+            if (_rl.exact() or np.array_equal(np.any(J[:, :n] != 0, axis=0), lli[:, 0])
+                    and np.array_equal(np.any(J[:, 2 * n:3 * n] != 0, axis=0), lli[:, 2])) and (
+                    not self.options["loglinear"] or np.all(ys[self._loggable] > 0)):
+                extras = {}
         red = getattr(m, "_reduction_default", None)
         try:
             if getattr(self, "_aim", False):              # options_.aim_solver: stochastic_solvers.m solves with AIM first
@@ -2206,13 +2253,13 @@ class Estimation:
                                           qz_zero_threshold=self.options["qz_zero_threshold"],
                                           lead_lag_incidence=m.lead_lag_incidence, reduction=red)
             elif _rl.exact():                             # dyn_first_order_solver.m with Octave's operators, bit for bit
-                G, H, _ = solve_first_order_octave(J[:, :n], J[:, n:2 * n], J[:, 2 * n:3 * n], J[:, 3 * n:],
-                                                   m.lead_lag_incidence, qz_criterium=self.options["qz_criterium"],
-                                                   qz_zero_threshold=self.options["qz_zero_threshold"])
+                G, H, eig = solve_first_order_octave(J[:, :n], J[:, n:2 * n], J[:, 2 * n:3 * n], J[:, 3 * n:],
+                                                     m.lead_lag_incidence, qz_criterium=self.options["qz_criterium"],
+                                                     qz_zero_threshold=self.options["qz_zero_threshold"], extras=extras)
             else:
-                G, H, _ = solve_linear_re(J[:, :n], J[:, n:2 * n], J[:, 2 * n:3 * n], J[:, 3 * n:],
+                G, H, eig = solve_linear_re(J[:, :n], J[:, n:2 * n], J[:, 2 * n:3 * n], J[:, 3 * n:],
                                           qz_criterium=self.options["qz_criterium"],
-                                          qz_zero_threshold=self.options["qz_zero_threshold"], jac=J)
+                                          qz_zero_threshold=self.options["qz_zero_threshold"], jac=J, extras=extras)
         except SolverOptionError:                          # an error() of Dynare's solver (AIM's): the estimation stops
             raise
         except (np.linalg.LinAlgError, ValueError) as exc:
@@ -2223,6 +2270,8 @@ class Estimation:
             mask[self._state_var] = False
             kept = self._not_states = (self._state_var, np.flatnonzero(mask))
         G[:, kept[1]] = 0.0
+        if extras is not None and red is None and not getattr(self, "_aim", False):
+            sink.update(ys=ys, params=params, jacobian=J, G=G, H=H, eig=eig, gx=extras.get("gx"))
         if self.options["loglinear"]:
             # stochastic_solvers.m: ghx = (1./ys(i)) .* ghx .* ys(j)', ghu = (1./ys(i)) .* ghu (in this order; the lagged/led
             # exogenous auxiliaries keep their level, scale 1)

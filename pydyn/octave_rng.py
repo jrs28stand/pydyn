@@ -153,13 +153,21 @@ class MTStream:
     _SMALL = 8                  # below this many numbers the scalar path is faster than the vectorised one
 
     def __init__(self, seed=None, state=None, *, word=None):
-        self._bg = np.random.MT19937(0)
+        self._bg_ = None
         if state is not None:
             self.set_state(state)
         elif word is not None:
             self._set(init_by_array([int(word) & _M32]), 624)
         else:
             self.seed(0 if seed is None else seed)
+
+    @property
+    def _bg(self):
+        """numpy's generator, made when the compiled loop does not run (or when somebody wants its state)."""
+        if self._bg_ is None:
+            self._bg_ = np.random.MT19937(0)
+            self._bg_.state = self._origin
+        return self._bg_
 
     # -- state
     def seed(self, seed):
@@ -183,19 +191,17 @@ class MTStream:
         return np.concatenate([np.asarray(st["key"], np.uint32).astype(float), [625 - int(st["pos"])]])
 
     def _set(self, key, pos):
-        st = self._bg.state
-        st["state"]["key"] = np.asarray(key, np.uint32)
-        st["state"]["pos"] = int(pos)
-        self._bg.state = st
-        self._origin = self._bg.state             # generator state at self._buf[0]
+        self._origin = {"bit_generator": "MT19937", "state": {"key": np.array(key, np.uint32), "pos": int(pos)}}      # at self._buf[0]
         self._buf = np.empty(0, np.uint64)
         self._p = 0
-        self._behind = False                      # True: self._bg is not at the end of self._buf (the words came from the compiled loop)
+        self._behind = True                       # True: self._bg is not at the end of self._buf (the words came from the compiled loop)
+        self._block = min(1024, self._BLOCK)      # (a generator that is asked for a few numbers only makes few)
 
     # -- raw words
     def _refill(self, need):
         """Make at least ``need`` unread words available: rewind to the first unread word and draw a new block."""
-        n = max(int(need), self._BLOCK)
+        n = max(int(need), self._block)
+        self._block = min(8 * self._block, self._BLOCK)
         out = _ckernel.mt_words(self._origin["state"], self._p, n)      # the lines below, compiled
         if out is not None:
             self._buf, first = out
@@ -267,8 +273,8 @@ class MTStream:
             if n < need:
                 self._refill(need)
                 n = len(self._buf)
-            w = self._buf.__array_interface__["data"][0] + 8 * self._p
-            o = out.__array_interface__["data"][0]
+            w = _ckernel._addr(self._buf) + 8 * self._p
+            o = _ckernel._addr(out)
             used = L.pydyn_rng_uniforms(w, n, k, o) if name == "u" else L.pydyn_rng_normals(w, n, k, *_TABLES, o)
             if used >= 0:
                 self._p += used
@@ -371,9 +377,15 @@ class OctaveRandom:
         return stream_vec(int(np.prod(shape))).reshape(shape, order="F")
 
     def rand(self, size=None):
+        if size is None:
+            return self.u.u53()
+        if type(size) is int:
+            return self.u.uniforms(size)
         return self._fill(_shape(size), self.u.uniforms, self.u.u53)
 
     def randn(self, size=None):
+        if type(size) is int:
+            return self.n.normals(size)
         return self._fill(_shape(size), self.n.normals, self.n.normal)
 
     def randperm(self, n, m=None):

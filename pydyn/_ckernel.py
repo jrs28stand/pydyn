@@ -566,6 +566,7 @@ class PlainLikelihood:
         self.col_ok = self.col.size > 0 and self.col.min() >= 0 and self.col.max() < n and bool(np.all(np.diff(self.col) > 0))
         self.fixed = [_addr(x) for x in (self.r, self.z, self.od)]
         self.tail = _addr(self.data), None if self.obs is None else _addr(self.obs)
+        self.keep_at, self.col_at = _addr(self.keep), _addr(self.col)
         self.top = max((int(v.max()) for v in (self.r, self.od) if v.size), default=0)
         self.ok = (lib() is not None and self.pp > 0 and 1 < n <= REGROUP_MAX and self.z.shape == self.od.shape == (self.pp,)
                    and 0 <= min(int(v.min()) for v in (self.r, self.z, self.od)) and int(self.z.max()) < n and lib().pydyn_rg_level(-1) > 0
@@ -592,8 +593,8 @@ class PlainLikelihood:
         self.dp.value = 0
         st = _lib.pydyn_rg_lik(n, k, self.r.size, pp, self.smpl, _addr(G), _addr(H), *self.fixed, _addr(ys), loglinear, _addr(Q), _addr(Hm),
                              *self.tail, self.nmm, kalman_tol, riccati_tol, threshold, cthr, harvey, presample, log2pi,
-                             _addr(self.keep), p, p + 8 * self.smpl, None if a0 is None else _addr(a0),
-                             *((None, 0, None, 0.0) if diffuse_tol is None else (_byref(self.dp), self.col.size, _addr(self.col), diffuse_tol)))
+                             self.keep_at, p, p + 8 * self.smpl, None if a0 is None else _addr(a0),
+                             *((None, 0, None, 0.0) if diffuse_tol is None else (_byref(self.dp), self.col.size, self.col_at, diffuse_tol)))
         if st:
             return 2 if st == 2 else None
         return float(out[-1]), out[:-1]

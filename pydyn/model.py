@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 
 from . import dates as _dates
-from . import external, matlab, resid_m
+from . import _one_equation, external, matlab, resid_m
 from .declared import Declared, DeclaredError
 from .dynare_bugs import dynare_bug
 from .preprocessor import RESID_M_FILE
@@ -1322,6 +1322,32 @@ class Model:
 
             def __len__(self):
                 return 2
+
+        def part(j1, j2, z):
+            """The same for a block of one equation and one unknown (``steady._own_periods``): ``g(u) -> ([residual], [[derivative]])``
+            with the other unknowns at ``z``, or None (see :mod:`pydyn._one_equation`)."""
+            if len(j1) != 1 or len(j2) != 1 or keep is not None:
+                return None
+            i, j = int(j1[0]), int(j2[0])
+            of = _one_equation.of(self)
+            fs = None if of is None else of.pair(i, first + j)
+            if fs is None:
+                return None
+            f, df = fs
+            v = lag + z.tolist() + lead
+            at = len(lag) + j
+
+            def g(u):
+                v[at] = u.item(0)
+                try:
+                    return (f(v, xl, pl, sl),), np.array([[df(v, xl, pl, sl)]], dtype=float)
+                except FAST_ERRORS:              # a division by zero: numpy's result, from the full evaluation
+                    zz = z.copy()
+                    zz[j] = u[0]
+                    out = _Pair(zz)
+                    return out[0][j1], out[1][i:i + 1, j:j + 1]
+            return g
+        _Pair.part = staticmethod(part)
         return _Pair
 
     def dynamic_full_derivs(self, order, yy, x=None, params=None, ss=None):

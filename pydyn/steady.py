@@ -2307,11 +2307,12 @@ def _own_periods(part, tolf, tolx, maxit, factor, line_search=False):
     of the periods, which the algorithm does not depend on but for rounding.  Returns ``(x, errorflag)``, None where ``part`` does not
     take the block."""
     def f(j1, j2, x):
-        j1, j2 = np.sort(j1), np.sort(j2)
+        if len(j1) > 1:
+            j1, j2 = np.sort(j1), np.sort(j2)
         g = part(j1, j2, x)
         if g is None:
             return None
-        k = np.arange(len(j1))
+        k = np.arange(len(j1)) if line_search or len(j1) > 1 else (0,)
         if line_search:
             z, err, _ = _solve1(g, x[j2], tolf, tolx, maxit, k, k, size=_dot(x, x))        # the step limit takes the norm of all unknowns
         elif len(k) == 1:
