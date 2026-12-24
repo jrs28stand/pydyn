@@ -366,7 +366,7 @@ class PriorMixin:
                 if dynare_bug("prior-order-not-restored", bool(getattr(self.model, "_replicate_dynare_bugs", False)), self.model):
                     self.set_options("order", 1.0)
                 return None
-        mom = _mom.theoretical_moments(self.model, sol.as_dr(), None, Sigma_e=cal["Sigma_e"], H=cal.get("H"), order=1,
+        mom = _mom.theoretical_moments(self.model, sol.as_dr(), None, Sigma_e=cal["Sigma_e"], H=np.diag(cal["H"]), order=1,
                                        ar=int(self.opt("ar", 5)))
         if not self.opt_flag("noprint"):
             print("\n" + _mom.format_moments(mom))

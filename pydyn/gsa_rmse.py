@@ -348,6 +348,8 @@ class RmseMixin:
         """``{'MC': (rmse_MC, r2_MC), 'mode': ..., 'pmean': ...}``."""
         js = [self.m.endo_names.index(v) for v in obs]
         gend = upd.shape[1]
+        if self.est.options["loglinear"] and not self.as_dynare("loglinear_r2_in_levels"):
+            sto_ys = np.log(sto_ys)
         ys = sto_ys[:, js].T[:, None, :]
         y0 = -ys + filt[js][:, :gend]
         yo = -ys + upd[js]

@@ -264,6 +264,7 @@ AS_DYNARE = {
     "screening_tex_names",         # the screening's TeX names are looked up by the parameter's number in M_.params
     "fit_at_mode_mixes_series",    # rmse_mode, rmse_pmean: a missing transpose mixes series and dates of the forecasts
     "single_series_first_parameter",  # rmse of one series: the trade-off figure shows the first parameter, not the significant ones
+    "loglinear_r2_in_levels",      # R2 with loglinear: the logged series are centred with the steady state in levels
     "first_likelihood_data",       # the posterior kernel at the draws uses the first data set read in the run
 }
 
