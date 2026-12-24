@@ -1,0 +1,7 @@
+{
+ "why": "change-type-parameter-value: replicate mode",
+ "ignore": [
+  "M_.dname",
+  "M_.fname"
+ ]
+}

@@ -181,6 +181,7 @@ def test_models_without_the_option_are_bit_identical_to_before_the_port(monkeypa
         finally:
             _rl.set_exact(prev)
     monkeypatch.setattr(_pr.Prior, "_bounds_octave", bounds_before)
+    monkeypatch.setenv("PYDYN_REGROUP", "0")               # the order of the sums of that commit
     import importlib.util
     spec = importlib.util.spec_from_file_location("init_states_gate", DATA / "gate.py")
     gate = importlib.util.module_from_spec(spec)

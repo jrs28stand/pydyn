@@ -1,0 +1,14 @@
+var c k z iv mu; varexo e; parameters alph delt bet rh;
+alph=.36; delt=.025; bet=.99; rh=.9;
+model;
+c+iv=exp(z)*k(-1)^alph; k=iv+(1-delt)*k(-1);
+[mcp='iv>0.92'] mu=0;
+1/c-mu=bet*((exp(z(+1))*alph*k^(alph-1)+1-delt)/c(+1)-(1-delt)*mu(+1));
+z=rh*z(-1)+e;
+end;
+steady_state_model; z=0; k=((1/bet-1+delt)/alph)^(1/(alph-1)); c=k^alph-delt*k; iv=delt*k; mu=0; end;
+steady;
+shocks; var e; stderr 0.02; end;
+options_.ep.periods=30;
+options_.ep.solve_algo=10;
+extended_path(periods=4,order=1);

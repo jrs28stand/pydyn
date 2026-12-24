@@ -116,6 +116,52 @@ class SamplerError(Exception):
     pass
 
 
+#: the sampler of each struct options_.posterior_sampler_options.<name> (default_option_values.m)
+_STRUCTS = {"rwmh": RWMH, "tarb": TARB, "slice": SLICE, "imh": IMH, "hssmc": "hssmc", "dsmh": "dsmh"}
+
+
+def _whole(v):
+    """A number as MATLAB holds it (a double), as the int the samplers count with where it is one."""
+    if isinstance(v, (list, tuple)) and len(v) == 1:
+        v = v[0]
+    return int(v) if isinstance(v, (float, np.floating)) and float(v).is_integer() else v
+
+
+def matlab_fields(written, method, use_mh=False):
+    """``{(struct, field): value}``, what MATLAB lines of the .mod file wrote to options_.posterior_sampler_options.<struct>.<field>,
+    as ``({field: value} of ``method``'s sampler, notes)``.  check_posterior_sampler_options.m copies every field of the sampler's struct
+    into its options at each estimation command, and the estimation option ``posterior_sampler_options=(...)`` overrides them.  A note
+    says what has no effect; what pydyn cannot honour raises :class:`SamplerError`."""
+    out, notes = {}, []
+    for (struct, field), v in written.items():
+        name = f"options_.posterior_sampler_options.{struct}.{field}"
+        if isinstance(v, (list, tuple, str)) and not len(v) and field != "optim_opt":
+            continue                                                    # [] is Dynare's "not set"
+        if _STRUCTS.get(struct) != method:
+            notes.append(f"{name} has no effect: the sampler is {method}")
+        elif field.startswith("use_prior_draws"):
+            if field != "use_prior_draws.status":
+                raise SamplerError(f"{name}: pydyn takes options_.posterior_sampler_options.slice.use_prior_draws.status only")
+            out["use_prior_draws"] = bool(_whole(v))
+        elif field in ("mode", "mode_files", "WR"):
+            raise SamplerError(f"{name} set by a MATLAB line is not supported: give the modes with posterior_sampler_options=('mode_files',...)")
+        elif field == "use_mh_covariance_matrix" and method in (RWMH, IMH) and not use_mh:
+            # posterior_sampler_initialization.m goes by options_.use_mh_covariance_matrix (``use_mh``), which the estimation option
+            # sets too: without it, load_mh_file takes the proposal of the earlier chain whatever the field says
+            if _whole(v):
+                notes.append(f"{name} alone does not change the proposal, as in Dynare 7.2: give "
+                             "posterior_sampler_options=('use_mh_covariance_matrix',1)")
+        elif field == "optim_opt":
+            out["optim"] = str(v)
+        elif field in DEFAULTS[method] or field == "student_degrees_of_freedom" and method == IMH:
+            out[field] = str(v) if field == "proposal_distribution" else _whole(v)
+            if field == "save_tmp_file" and out[field]:
+                notes.append(f"{name} has no effect: pydyn writes no temporary files inside a block of draws")
+        else:
+            notes.append(f"{name} has no effect: Dynare 7.2 does not read it")
+    return out, notes
+
+
 # ====================================================================== options
 def _str2num(s):
     """MATLAB's str2num for the values found in option strings: numbers, logicals, vectors and matrices."""
@@ -191,8 +237,15 @@ def sampler_options(method, spec=None, est=None, nblocks=None, warn=True) -> dic
         pairs = list(spec.items())
     else:
         pairs = list(spec)
+    fields = getattr(est, "options", {}).get("posterior_sampler_fields") or {}
+    if method == SLICE and fields.get("method") == method and fields.get("use_prior_draws") and not _has_key(spec, "use_prior_draws"):
+        raise SamplerError("options_.posterior_sampler_options.slice.use_prior_draws.status without use_prior_draws.mh_blck: Dynare 7.2 "
+                           "stops (slice_sampler.m indexes the empty mh_blck); use posterior_sampler_options=('use_prior_draws',1)")
+    pairs = list(fields.items() if method == fields.get("method") else ()) + list(pairs)
     for key, val in pairs:
-        if key not in _ACCEPTED[method]:
+        if key == "method":
+            continue
+        if key not in _ACCEPTED[method] and key not in fields:
             if warn:
                 warnings.warn(f"{_WARN_NAME[method]}: Unknown option ({key})!")
             continue

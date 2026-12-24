@@ -89,6 +89,17 @@ class OccbinLoopError(OccbinError):
     error_flag = 313
 
 
+def _solver_error(flag, period, maxit):
+    """The exception of Dynare's error code ``flag`` in shock period ``period``."""
+    cls, text = {
+        310: (OccbinPeriodicError, "regime guesses alternate between two regimes (error 310); use periodic_solution=True to pick the guess "
+                                   "with the smallest error"),
+        311: (OccbinMaxitError, f"no convergence in {maxit} iterations (error 311)"),
+        312: (OccbinHorizonError, "a constraint binds at the end of the horizon; increase check_ahead_periods (error 312)"),
+        313: (OccbinLoopError, "regime guesses cycle without converging (error 313)")}[flag]
+    return cls(f"period {period}: {text}", period=period)
+
+
 @dataclass
 class OccbinResult:
     piecewise: np.ndarray            # (periods, n_endo), levels
@@ -303,7 +314,7 @@ class Occbin:
     # stored and the rest of the recursion is computed as before (bit for bit the same values).  Ordinary runs need at most ~2,600 nodes
     # (about 15 MB; NKM estimation); 384 MiB is ~27 times that and bounds the pathological case (232,740 nodes, 1.3 GB, at extreme
     # parameter vectors).  Set to 0 to switch the memo off.
-    rule_memo_bytes = 384 * 2 ** 20
+    rule_memo_bytes = _memo_default = 384 * 2 ** 20
 
     def rules(self, indicator: np.ndarray, Tmax: int | None = None):
         """Time-varying rules y_t = T_t y_{t-1} + R_t u_t + C_t for t = 1..Tmax (list of tuples).
@@ -493,7 +504,11 @@ class Occbin:
         nw = len(h.rb.cols) if hasattr(h, "rb") else h.n_c
         block_con = [jj for jj, _ in h.rb.cols] if hasattr(h, "rb") else list(range(h.n_c))
         history = []
+        some = (r["wedges"] != 0).any(axis=1).tolist()
         for t in range(n_periods):
+            if not some[t]:
+                history.append([([0], [1]) for _ in range(self.k)])
+                continue
             w = r["wedges"][t]
             tol = 1e-9 * max(1.0, float(np.abs(w).max())) if w.any() else 0.0
             flags = np.zeros((self.k, T), np.int64)
@@ -650,6 +665,12 @@ class Occbin:
                 raise OccbinError("occbin::options::simul_check_ahead_periods cannot exceed simul_max_check_ahead_periods "
                                   "(Dynare 7.2 then stops: 'simul' undefined in occbin.solver)")
             check_ahead_periods = int(max_check)
+        out = self._simulate_compiled(shocks, shocks_in, exo_idx, n_periods, init, init_regime, init_binding_indicator, dict(
+            maxit=maxit, check_ahead=check_ahead_periods, max_check=max_check, curb=curb_retrench, periodic=periodic_solution,
+            threshold=periodic_solution_threshold, strict=periodic_solution_strict, reset_ahead=reset_check_ahead_periods_in_new_period,
+            reset_regime=reset_regime_in_new_period, truncation=algo_truncation))
+        if out is not None:
+            return out
         n0 = max(check_ahead_periods, n_periods - S)  # nperiods_0
         y0 = np.zeros(n) if init is None or np.size(init) == 0 else np.asarray(init, float).ravel().copy()
         init_orig = y0.copy()
@@ -788,20 +809,13 @@ class Occbin:
                 if maxit > algo_truncation:
                     if is_periodic:
                         if not periodic_solution:
-                            raise OccbinPeriodicError(
-                                f"period {sp + 1}: regime guesses alternate between two regimes (error 310); "
-                                "use periodic_solution=True to pick the guess with the smallest error", period=sp + 1)
-                    elif is_loop:
-                        raise OccbinLoopError(f"period {sp + 1}: regime guesses cycle without converging (error 313)",
-                                              period=sp + 1)
+                            raise _solver_error(310, sp + 1, maxit)
                     else:
-                        raise OccbinMaxitError(f"period {sp + 1}: no convergence in {maxit} iterations (error 311)",
-                                               period=sp + 1)
+                        raise _solver_error(313 if is_loop else 311, sp + 1, maxit)
                 else:
                     bi = hist[-1].copy()
             if used[-1].any():
-                raise OccbinHorizonError(f"period {sp + 1}: a constraint binds at the end of the horizon; "
-                                         "increase check_ahead_periods (error 312)", period=sp + 1)
+                raise _solver_error(312, sp + 1, maxit)
             history.append([self.map_regime(used[:, j]) for j in range(k)])
             iters.append(it)
             ss_out.append(cur_trc)
@@ -821,6 +835,39 @@ class Occbin:
         return OccbinResult(piecewise=piecewise + self.ys, linear=linear + self.ys, shocks=shocks_in,
                             regime_history=history, ys=self.ys, iterations=iters, exo_pos=exo_idx,
                             periodic=periodic_flags, diagnostics=diag, ss=ss_out)
+
+    def _simulate_compiled(self, shocks, shocks_in, exo_idx, n_periods, init, init_regime, init_binding_indicator, o):
+        """The loop of ``simulate`` in ``_ckernels/occbin.c`` (:mod:`pydyn.occbin_kernel`), or None: the Python code runs."""
+        from . import occbin_kernel as _ok
+        core = _ok.core(self)
+        if core is None or o["maxit"] < 1 or not np.isfinite(shocks).all():
+            return None
+        y0 = np.zeros(self.n) if init is None or np.size(init) == 0 else np.asarray(init, float).ravel()
+        if y0.size != self.n or not np.isfinite(y0).all():
+            return None
+        has_max = bool(np.isfinite(o["max_check"]))
+        if has_max and o["max_check"] < 1:
+            return None
+        bi = np.zeros((0, self.k), bool) if init_binding_indicator is None else np.asarray(init_binding_indicator, bool).reshape(-1, self.k)
+        maxit = int(o["maxit"])
+        try:
+            opt = _ok._Opt(maxit, int(o["check_ahead"]), int(has_max), int(o["max_check"]) if has_max else 0, int(bool(o["curb"])),
+                           int(bool(o["periodic"])), int(o["threshold"]), int(bool(o["strict"])), int(bool(o["reset_ahead"])),
+                           int(bool(o["reset_regime"])), int(o["truncation"]), 0)
+            flag, period, r = core.simulate(shocks, y0, n_periods, opt, init_regime, bi)
+        except (_ok.GiveUp, TypeError, IndexError):
+            return None
+        if flag:
+            raise _solver_error(flag, period, maxit)
+        S = len(shocks)
+        regimes = [core.regime(i) for i in r["hist"]]
+        diag = [dict(max_err=r["err"][t, :i].copy(), violates=r["viol"][t, :i] != 0, n_viol=r["nviol"][t, :i].copy(), selected=r["selected"][t] or None)
+                for t, i in enumerate(r["iters"])]
+        res = OccbinResult(piecewise=r["piecewise"] + self.ys, linear=core.linear(shocks, y0, n_periods) + self.ys, shocks=shocks_in,
+                           regime_history=[[(list(a), list(b)) for a, b in g] for g in regimes], ys=self.ys, iterations=r["iters"], exo_pos=exo_idx,
+                           periodic=[bool(r["periodic"][t]) for t in range(S)], diagnostics=diag, ss=[core.rule(i) for i in r["rule"]])
+        res._regimes = regimes
+        return res
 
     # option names of occbin_setup / occbin_solver (JSON keys) -> simulate() keywords
     _MOD_OPTIONS = {

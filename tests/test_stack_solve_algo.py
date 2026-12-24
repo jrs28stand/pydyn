@@ -198,6 +198,7 @@ def test_iterative_solver_warns_once(tmp_path):
 def test_iterative_solver_errors_are_dynares(tmp_path):
     from pydyn.iter_solve import IterativeSolverError
     m = model("rbc", tmp_path)
+    m._replicate_dynare_bugs = True            # lin-solve-zero-step: without it this tight dynatol.f is met before the solver fails
     with pytest.raises(IterativeSolverError, match="Maximum number of iterations exceeded in GMRES/BiCGStab"):
         solve(m, periods=40, tolf=1e-10, stack_solve_algo=3, preconditioner="incomplete_lu", iter_maxit=1, iter_tol=1e-30)
     with pytest.raises(ValueError, match="too small problem"):

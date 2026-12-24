@@ -22,6 +22,9 @@ Prior draws of the gamma, beta, inverse gamma and Weibull priors come from a num
 :mod:`pydyn.samplers`); uniform and normal priors replay Octave's streams."""
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 import numpy as np
 
 from .matlab import Cell, Struct, Unsupported, farr, _F
@@ -364,22 +367,51 @@ class PriorPosteriorFunctionMixin:
         dataset = self._dynare_object("dataset_")
         info = self._dynare_object("dataset_info")
         from .perturbation import first_order
+        wants_dr = _reads_argument(I.dir_files()[name], name, 1)
 
         def routine(theta):
             ss = est.state_space(theta)
             M_ = self._set_all_parameters(theta, est, self.M_)
             M_ = R.struct_set(M_, "params", R.col(np.asarray(ss["params"], float)))        # M_.params of dynare_resolve
             oo = self.oo_
+            if not wants_dr:                                  # the routine never mentions it: the model is not solved again for it
+                out = I.call(name, [M_, R.rstruct("oo_.dr"), oo["steady_state"], oo["exo_steady_state"],
+                                    oo.get("exo_det_steady_state", np.zeros((0, 0))), self.options_, dataset, info], 1, sc)
+                return value(out)
             sol = first_order(self.model, params=np.asarray(ss["params"], float), ys=np.asarray(ss["ys"], float),
                               qz_criterium=est.options["qz_criterium"], loglinear=bool(est.options["loglinear"]))
             dr = self._make_dr(sol, sol.as_dr(), 1, est.options["qz_criterium"], ys=np.asarray(ss["ys"], float))    # dynare_resolve's dr
             out = I.call(name, [M_, dr, oo["steady_state"], oo["exo_steady_state"],
                                 oo.get("exo_det_steady_state", np.zeros((0, 0))), self.options_, dataset, info], 1, sc)
+            return value(out)
+
+        def value(out):
             if not out:
                 raise R.ResultsError(f"{name}: the routine returned no value")
             return float(np.ravel(farr(out[0]))[0])
         est.prior_restrictions = routine
         self.set_options("prior_restrictions.status", _F(1.0))
+
+
+def _reads_argument(path, name, k):
+    """May the function in the m-file ``path`` read its ``k``-th argument (from 0)?  False only when it is certain that it does not: a file with
+    one function, the argument has a plain name (or ``~``) and this name occurs nowhere else in the file (texts, which ``eval`` could run,
+    and comments included), nor anything that reaches variables without naming them."""
+    try:
+        text = Path(path).read_text(errors="replace")
+    except OSError:
+        return True
+    text = re.sub(r"\.\.\.[^\n]*\n", " ", text)
+    code = "\n".join(re.sub(r"^\s*%.*", "", ln) for ln in text.splitlines())                 # whole comment lines only
+    heads = re.findall(r"(?m)^\s*function\b[^\n(]*\(([^)\n]*)\)", code)
+    if len(heads) != 1 or len(re.findall(r"(?m)^\s*function\b", code)) != 1:
+        return True
+    args = [a.strip() for a in heads[0].split(",")]
+    if len(args) <= k or "varargin" in args or not re.fullmatch(r"~|[A-Za-z]\w*", args[k]):
+        return True
+    if re.search(r"\b(who|whos|save|evalin|assignin|dbstack|keyboard|inputname|clear|clearvars|run|source)\b", code):
+        return True
+    return args[k] != "~" and len(re.findall(rf"\b{re.escape(args[k])}\b", code)) != 1
 
 
 def ctx_var_list(sess, est):

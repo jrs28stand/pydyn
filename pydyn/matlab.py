@@ -77,8 +77,10 @@ import re
 import warnings
 from pathlib import Path
 
+from contextlib import contextmanager
+
 import numpy as np
-from scipy import optimize, special
+from scipy import special
 
 __all__ = ["MatlabError", "Unsupported", "Interpreter", "ModSession", "MatlabFunction",
            "SteadyStateFile", "translate_steady_state", "parse", "ISOCTAVE", "TranslationError"]
@@ -153,7 +155,24 @@ _ERRSTATE = dict(invalid="ignore", divide="ignore", over="ignore", under="ignore
 _ERRSTATE_COMPILED = dict(invalid="raise", divide="ignore", over="ignore", under="ignore")
 
 
+#: set by ``complex_as_nan``: the operations that find a complex result go on with the NaN numpy returns there
+_COMPLEX_NAN = [False]
+
+
+@contextmanager
+def complex_as_nan():
+    """Run block functions as Dynare's MEX file sees them: it turns each complex element of their outputs into NaN (cmplxToReal) and
+    keeps the others.  A NaN carries through the later operations as the complex value would."""
+    before, _COMPLEX_NAN[0] = _COMPLEX_NAN[0], True
+    try:
+        yield
+    finally:
+        _COMPLEX_NAN[0] = before
+
+
 def _cplx():
+    if _COMPLEX_NAN[0]:
+        return
     raise Unsupported("the result is a complex number in MATLAB; complex numbers are not supported", "complex")
 
 
@@ -9655,6 +9674,7 @@ def _pwd(I, a, nout):
     return os.path.realpath(I.dir)
 
 
+from ._lazy import optimize
 from . import mlchar as _mlchar  # noqa: E402,F401  (char matrices)
 from . import mlgfx as _mlgfx  # noqa: E402,F401  (graphics calls of .mod code: registers its built-ins)
 def _gfx_lazy(name, fallback):

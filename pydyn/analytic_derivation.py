@@ -43,9 +43,10 @@ import re
 
 import numpy as np
 
-from . import kalman
+from . import _ckernel, kalman
 from .kalman import _forecast_error_inverse
 from .dynare_bugs import dynare_bug
+from .reflapack import regroup as _regroup
 
 
 #: subclasses of Estimation that keep the linear Gaussian likelihood (none yet)
@@ -81,6 +82,10 @@ def check_options(est):
         raise EstimationError("The analytic_derivation and conditional_likelihood are not compatible!")
     if o["dsge_var"] is not None and o["dsge_var"] is not False:
         raise AnalyticDerivationError("analytic_derivation with dsge_var: Dynare's dsge_var_likelihood has no analytic score")
+    if o["lik_init"] == 4:
+        raise AnalyticDerivationError(
+            "analytic_derivation with lik_init=4 is not supported: Dynare 7.2's score takes the initial covariance (the solution of the "
+            "Riccati equation, which depends on the parameters) as constant, so it is wrong; use lik_init=1, or leave analytic_derivation out")
     if o["lik_init"] not in (1, 2):
         raise AnalyticDerivationError(f"analytic_derivation with lik_init={o['lik_init']} is not supported")
 
@@ -314,6 +319,11 @@ def univariate_filter(Y, a, P, T, QQ, H1, Z, Zflag, D, kalman_tol, riccati_tol, 
     pp, smpl = Y.shape
     k = D["k"]
     mm = T.shape[0]
+    if not Zflag and data_index is None and no_more_missing == 0 and _regroup():
+        res = _ckernel.ad_univariate(Y, a, P, T, QQ, H1, Z, D, kalman_tol, riccati_tol, presample,
+                                     lambda: dynare_bug("ad-presample-score", ss_presample_bug), False)
+        if res is not None:
+            return 0.0, res[0], res[1]
     DT, DYss, DOm, DH, DP = D["DT"], D["DYss"], D["DOm"], D["DH"], D["DP"].copy()
     C = Z
     DLIK = np.zeros(k)

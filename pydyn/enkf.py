@@ -39,6 +39,7 @@ from scipy.special import gammaln, ndtri
 from scipy.stats import qmc
 
 from . import obc_options as _op
+from . import reflapack as _rl
 from .obc import OBCError
 
 UPDATES = ("perturbed", "sqrt")
@@ -130,6 +131,20 @@ def _orthogonalise(Z, V):
     if w[0] <= 1e-10 * w[-1]:
         return Z
     return (E / np.sqrt(w)) @ E.T @ Z
+
+
+_kept_draws = {}
+
+
+def _draws_of(s):
+    """``Draws(s)``, kept for the next filter with the same settings (they do not depend on the parameters)."""
+    key = (s["members"], s["draws"], s["moment_matching"], s["seed"])
+    got = _kept_draws.get(key)
+    if got is None:
+        _kept_draws.clear()
+        got = _kept_draws[key] = Draws(dict(s))
+    got.s = dict(s)
+    return got
 
 
 def _normals(dim, N, kind, key, match):
@@ -270,7 +285,18 @@ class SecondOrderTransition:
         x2 = np.repeat(m2s[:, None], N, axis=1)
         root = sym_root(self.Sigma)
         y1 = y2 = None
-        for t in range(max(self.nburn, 1)):
+        last = max(self.nburn, 1) - 1
+        if _rl.regroup() and last:                      # only the state variables matter before the last period
+            G, H, i = self.ghx[self.ist], self.ghu[self.ist], self.ist
+            Q = np.hstack([self._ghxx[i], self.ghuu[i], 2 * self.ghxu[i]])
+            c, a, b, ne = self.ghs2[i][:, None], self._iu, self._ju, self.n_exo
+            for t in range(last):
+                U = root @ draws.burnin(t, ne)
+                z = np.vstack([x1[a] * x1[b], (U[:, None, :] * U[None, :, :]).reshape(ne * ne, N), (x1[:, None, :] * U[None, :, :]).reshape(ns * ne, N)])
+                x1, x2 = G @ x1 + H @ U, G @ x2 + 0.5 * (Q @ z + c)
+        else:
+            last = 0
+        for t in range(last, max(self.nburn, 1)):
             y1, y2 = self._step(x1, x2, root @ draws.burnin(t, self.n_exo))
             x1, x2 = y1[self.ist], y2[self.ist]
         return y1, y2
@@ -305,12 +331,26 @@ class _Batched:
 
     def step(self, X, U):
         N = U.shape[1]
+        eng = getattr(self, "eng", None) if _rl.regroup() else None      # (the products of the parts of a batch round differently)
         try:
+            if eng is not None:                           # the engine names the members without a solution
+                eng.failures, eng.failure_limit = {}, self.max_failed
             Xn, flags = self._advance(X, U)
             self.binding = flags
-            return Xn, None
+            if eng is None or not eng.failures:
+                return Xn, None
+            failed = np.zeros(N, bool)
+            failed[list(eng.failures)] = True
+            for err in eng.failures.values():
+                eng.h.annotate_horizon(err)
+            self.last_error = str(err)
+            Xn[:, failed], flags[failed] = 0.0, False
+            return Xn, failed
         except (OBCError, np.linalg.LinAlgError) as exc:
             self.last_error = str(exc)
+        finally:
+            if eng is not None:
+                eng.failures = None
         Xn, flags, failed = np.zeros((self.dim, N)), np.zeros((N, self.n_c), bool), np.zeros(N, bool)
         budget = self.max_failed
         todo = [np.arange(N)]
@@ -537,7 +577,7 @@ def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample
     Y = np.atleast_2d(np.asarray(Y, float))
     p, T = Y.shape
     H = np.asarray(H, float)
-    draws = draws or Draws(s)
+    draws = draws or _draws_of(s)
     injected = injected or {}
     rows = np.asarray(trans.obs_rows if obs_rows is None else obs_rows, int)
     rootQ, rootH = sym_root(Sigma_e), sym_root(H)
@@ -776,9 +816,18 @@ def _guided(trans, X, y, rows, H, rootQ, rng, defensive, scale, newton, chunk, f
     k = B.shape[1]
     Hi = np.linalg.inv(H)
 
+    fast = _compiled_observables(trans, X, rows, B)
+
     def obs(z):
-        out = np.empty((p, N))
         U = B @ z
+        if fast is not None:
+            out, ok = fast.observe(z)
+            left = np.flatnonzero(~ok)
+            if left.size <= trans.max_failed:
+                if left.size:                                   # the complete solver decides
+                    out[:, left] = trans.step(X[:, left], U[:, left])[0][rows]
+                return out                                      # (with more failures `step` gives up members that have a solution: below)
+        out = np.empty((p, N))
         for a in range(0, N, chunk):
             out[:, a:a + chunk] = trans.step(X[:, a:a + chunk], U[:, a:a + chunk])[0][rows]
         return out
@@ -810,6 +859,21 @@ def _guided(trans, X, y, rows, H, rootQ, rng, defensive, scale, newton, chunk, f
           - 0.5 * (_DOF + k) * np.log1p((e * e).sum(axis=1) / _DOF))
     lq = np.logaddexp(np.log1p(-defensive) + lg, np.log(defensive) + lp) if defensive > 0 else lg
     return B @ z, lp - lq
+
+
+def _compiled_observables(trans, X, rows, B):
+    """The observables of the members ``X`` as functions of the shocks (``obc_kernel.Search``), or None."""
+    h = getattr(trans, "h", None)
+    if not _rl.regroup() or h is None or not isinstance(trans, EngineTransition) or trans.n_c != 1 or h.order > 2 or h.cubature:
+        return None
+    from .obc_pf import _Local
+    kept = trans.__dict__.setdefault("_locals", {})
+    key = (tuple(rows.tolist()), B.tobytes())
+    loc = kept.get(key)
+    if loc is None:
+        loc = kept[key] = _Local(trans, rows, B)
+    loc.prepare(X)
+    return loc.search
 
 
 def _shock_basis(rootQ):

@@ -31,6 +31,9 @@ def _kr(a, b):
     return (a[:, :, None] * b[:, None, :]).reshape(a.shape[0], -1)
 
 
+_THIRD = ("ghxx", "ghxxx", "ghxxu", "ghxuu", "ghuuu", "ghxss", "ghuss")
+
+
 def simulate(dr, shocks, order=None, pruning=None, y0=None) -> np.ndarray:
     """Simulate levels for a (T, n_exo) shock array; returns (T, n_endo) in declaration order.
 
@@ -61,6 +64,16 @@ def simulate_batch(dr, shocks, order=None, pruning=None, y0=None) -> np.ndarray:
     pos = {v: i for i, v in enumerate(ov)}
     ipred = np.array([pos[v] for v in sv], int)       # rows of the states in DR order
 
+    from . import reflapack as _rl
+    # another order of the same sums (folded tensors, blocks of periods). At order 2 the compiled loops below take all the paths
+    # of a period in one product and there is little to fold: only long paths, or many paths with pruning and several states, gain
+    if T > 1 and _rl.regroup() and (order == 3 or (order == 2 and (T >= 500 or (pruning and len(sv) >= 8 and R >= 100)))):
+        from . import _simfold
+        if order == 2 or all(isinstance(dr.get(k), np.ndarray) for k in _THIRD):
+            out_f = _simfold.simulate(dr, order, pruning, ys, ov, ipred, sv, shocks, y0)
+            if out_f is not None:
+                return out_f
+
     if order > 3 or (order == 3 and not pruning):
         ks = _k_order_simul(dr, shocks, order, pruning, y0)
         if ks is not None:
@@ -69,7 +82,6 @@ def simulate_batch(dr, shocks, order=None, pruning=None, y0=None) -> np.ndarray:
             raise ValueError(f"simulation at order {order} needs the folded tensors g_0 ... g_{order} of the k-order solver "
                              "(pydyn.k_order) and the k-order library with Dynare's k_order_simul (korder/build.sh)")
 
-    from . import reflapack as _rl
     if order == 1 and _rl.exact() and dr["ghu"].size and dr["ghx"].size:
         # simult_.m at order 1 with Octave's operators: deviations from the steady state throughout, epsilon = ghu*ex_' (dgemm),
         # y_(order_var,i) = ghx*yhat + epsilon(:,i-1) (dgemv), the steady state added at the end

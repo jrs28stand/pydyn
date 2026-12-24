@@ -4,6 +4,6 @@ include LICENSE NOTICE.md README.md
 recursive-include docs *.md
 recursive-include pydyn/data *.json
 recursive-include examples *.py
-include korder/build.sh korder/korder_capi.cc korder/stub/mex.h
+include korder/build.sh korder/korder_capi.cc korder/blas_switch.c korder/small_alloc.cc korder/stub/mex.h
 recursive-include tools *.py
 global-exclude *.so *.o *.pyc __pycache__

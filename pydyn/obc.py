@@ -338,6 +338,14 @@ def solve_active_set_batch(M, Q, n_s, tol=1e-8, maxit=60, scale=None, cache=None
         scale = float(np.abs(M).max())
     if cache is None:
         cache = {}
+    if tol == 1e-8 and maxit == 60 and k:
+        from . import obc_kernel as _ok
+        kernel = _ok.lcp(M, n_s, scale, cache)
+        if kernel is not None:
+            if info is not None:
+                info["calls"] = info.get("calls", 0) + 1
+                info["cols"] = info.get("cols", 0) + k
+            return kernel.solve(Q)
     qscale = np.maximum(1.0, np.abs(Q).max(axis=0)) if Q.size else np.ones(k)
     S = Q[:n_s] < -tol
     Qext = np.zeros((n_s + 1, k))                                 # extra zero row absorbs the padding of batched solves
@@ -754,6 +762,8 @@ class NewsOBC:
 
     # ----------------------------------------------------------------------------------------- M and Q
     def _build(self, N):
+        self.__dict__.pop("_ck_cache", None)                # compiled solvers of the old matrices
+        self.__dict__.pop("_ck_solver", None)
         """M and the affine map of q.  Everything follows from the rows r_t of ``_functional_rows`` and the news
         vectors G^s F e; the (N+1, n, n_c*T) array of wedge responses is only built if asked for (``Yw``)."""
         ob, n, nx, T, nc = self.ob, self.ob.n, self.ob.n_exo, self.T, self.n_c
@@ -1017,7 +1027,23 @@ class NewsOBC:
         history, wedges, used = [], np.zeros((S, self.n_c * T)), []
         n_spell, fallback = np.full(S, -1), np.zeros(S, bool)
         path, start = None, None
+        fast, todo, active = None, 0, None
+        if method == "news" and not warm_start and selection == "occbin" and type(self) is NewsOBC:
+            from . import obc_kernel as _ok
+            fast, active = _ok.FirstOrder(self, False), np.zeros((S, self.n_c * T), np.uint8)
         for sp in range(S):
+            if fast is not None and fast.solver is not None and sp >= todo:      # compiled; a period it leaves open is done here
+                first, todo = sp, fast.run(sp, sh, y0, piecewise, wedges, active)
+                binds = active[first:todo].any(axis=1).tolist()
+                used += ["active_set" if x else "none" for x in binds]
+                history += [_regime_history(wedges[first + i], T, self.n_c) if x else [([0], [1]) for _ in range(self.n_c)] for i, x in enumerate(binds)]
+                if todo > first:
+                    y0 = piecewise[todo - 1].copy()
+                if todo == S:
+                    path = self._path(piecewise[S - 2] if S > 1 else init_orig, sh[S - 1], wedges[S - 1], upto=n_periods - S + 1)
+                todo += 1
+            if sp < todo - 1:
+                continue
             y_prev = y0
             try:
                 y, y0, info = self._step(y_prev, sh[sp], method=method, omega=omega, start=start, selection=selection)
@@ -1116,6 +1142,8 @@ class RegimeOBC:
         self._build(self.T + self.L)
 
     def _build(self, N):
+        self.__dict__.pop("_ck_cache", None)                # compiled solvers of the old matrices
+        self.__dict__.pop("_ck_solver", None)
         ob, n, nx, T = self.ob, self.ob.n, self.ob.n_exo, self.T
         C0, B0, A0, _J0, _D0 = ob.regime_matrices(tuple([False] * ob.k))
         lu = lu_factor(B0 + A0 @ ob.P)
@@ -1674,7 +1702,27 @@ class RegimeOBC:
         history, used, wedges = [], [], np.zeros((S, len(self.cols) * T))
         n_spell, fallback = np.full(S, -1), np.zeros(S, bool)
         path, z0 = None, None
+        fast, todo, active = None, 0, None
+        if method == "news" and not warm_start and selection == "occbin" and type(self) is RegimeOBC:
+            from . import obc_kernel as _ok
+            fast, active = _ok.FirstOrder(self, True), np.zeros((S, len(self.cols) * T), np.uint8)
         for sp in range(S):
+            if fast is not None and fast.solver is not None and sp >= todo:      # compiled; a period it leaves open is done here
+                first, todo = sp, fast.run(sp, sh, y0, piecewise, wedges, active)
+                for a in active[first:todo]:
+                    binds = bool(a.any())
+                    used.append("guess_verify" if binds else "none")
+                    g = [np.zeros(self.N, np.int64) for _ in range(self.n_c)] if binds else None
+                    for b, (j, _r) in enumerate(self.cols if binds else ()):
+                        g[j][:T] |= a[b * T:(b + 1) * T]
+                    history.append([_map_regime(x) for x in g] if binds else [([0], [1]) for _ in range(self.n_c)])
+                if todo > first:
+                    y0 = piecewise[todo - 1].copy()
+                if todo == S:
+                    path = self._path(piecewise[S - 2] if S > 1 else init_orig, sh[S - 1], wedges[S - 1], upto=n_periods - S + 1)
+                todo += 1
+            if sp < todo - 1:
+                continue
             y_prev = y0
             try:
                 z, w, y0, info = self._step(y_prev, sh[sp], method=method, z0=z0, selection=selection)

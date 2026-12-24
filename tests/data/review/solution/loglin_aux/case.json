@@ -1,0 +1,7 @@
+{
+ "why": "loglinear-flag-not-cleared: exp() of the unlogged auxiliary variable of z(-1), replicate mode",
+ "ignore": [
+  "M_.dname",
+  "M_.fname"
+ ]
+}

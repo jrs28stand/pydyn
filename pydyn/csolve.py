@@ -41,6 +41,11 @@ def _norm(v):
 
 
 def _rcond(A):
+    if sparse.issparse(A):                   # rcond (full (A)), compared with 1e-12
+        if _rl.regroup() and A.shape[0] <= 4000:
+            from .steady import _rcond_sparse
+            return _rcond_sparse(A, 1e-12)
+        A = A.toarray()
     if _rl.exact():
         return float(_rl.rcond(A))
     with np.errstate(all="ignore"):
@@ -90,7 +95,7 @@ def csolve(fun, x, gradfun=None, crit=1e-6, itmax=100, randn=None):
                 if sparse.issparse(grad):
                     # a sparse gradient (the stacked problem of perfect foresight): rcond (full (grad)); sparse + full is full; a sparse
                     # grad is solved by Octave's sparse \\
-                    if _rcond(grad.toarray()) < 1e-12:
+                    if _rcond(grad) < 1e-12:
                         grad = grad.toarray() + tvec
                         dx0 = -_solve(grad, f0)
                     else:

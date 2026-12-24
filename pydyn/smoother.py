@@ -49,6 +49,7 @@ from scipy import linalg
 from .model import ModelError
 from .dynare_bugs import dynare_bug, scoped as _scoped
 from . import _ckernel
+from .reflapack import regroup as _regroup
 
 __all__ = ["smooth", "shock_decomposition", "initial_condition_decomposition", "group_shocks",
            "check", "load_data", "SmootherResult", "ShockDecomposition", "SmootherError",
@@ -454,7 +455,6 @@ def _smoother_multivariate(T, Z, R, Q, H, Pinf1, Pstar1, Y, di_list, nk, kalman_
     aK = np.zeros((nk, mm, smpl + nk))
     PK = np.zeros((nk, mm, mm, smpl + nk)) if want_PK else None
     iF = np.zeros((smpl, pp, pp))
-    L = np.zeros((smpl, mm, mm))
     P = np.zeros((smpl + 1, mm, mm))
     # heteroskedastic_filter: Q is (n_exo, n_exo, smpl + 1); period t (0-based) predicts with Q[:, :, t + 1]
     # and its smoothed shocks use Q[:, :, t] (missing_DiffuseKalmanSmootherH1_Z.m)
@@ -549,6 +549,16 @@ def _smoother_multivariate(T, Z, R, Q, H, Pinf1, Pstar1, Y, di_list, nk, kalman_
     d = t
     P[d] = Pstar[d]
     fast = not qvec and _ckernel.lib() is not None
+    alphahat, etahat, r = np.zeros((smpl, mm)), np.zeros((smpl, Q.shape[0])), np.zeros((smpl + 1, mm))
+    L, done, whole = np.zeros((smpl, mm, mm)) if want_V else None, None, False
+    if fast and t < smpl and _regroup():                  # default mode: the same sums in a faster order (_ckernels/regroup.c)
+        done = _ckernel.smoother_regrouped(T, Z, QQ, H, Y, di_list, kalman_tol, d, nk, a, P, atilde, v, iF, L, aK, PK, QRt, r, alphahat, etahat)
+        if done:
+            return done
+        if done == 0:
+            t, whole = smpl, not want_V
+    if L is None and not whole:
+        L = np.zeros((smpl, mm, mm))
     if fast and t < smpl:
         # compiled stationary phase, bit for bit with the loop below
         st, _ = _ckernel.smoother_forward(T, Z, QQ, H, Y, di_list, kalman_tol, d, nk, a, P, atilde, v, iF, L,
@@ -596,13 +606,10 @@ def _smoother_multivariate(T, Z, R, Q, H, Pinf1, Pstar1, Y, di_list, nk, kalman_
         t += 1
 
     # ---- backward pass
-    alphahat = np.zeros((smpl, mm))
-    etahat = np.zeros((smpl, Q.shape[0]))
-    r = np.zeros((smpl + 1, mm))
     N = np.zeros((smpl + 1, mm, mm)) if want_V else None
     V = np.zeros((smpl, mm, mm)) if want_V else None
     V0 = None
-    if fast and d < smpl:
+    if fast and d < smpl and not whole:
         _ckernel.smoother_backward(Z, di_list, iF, v, L, a, P, QRt, d, r, N, alphahat, etahat, V)
     for t in (range(smpl - 1, d - 1, -1) if not fast else ()):
         di = di_list[t]
@@ -1224,7 +1231,7 @@ _FROM_ESTIMATION = ("datafile", "first_obs", "nobs", "prefilter", "loglinear", "
 
 # --------------------------------------------------------------------------------- public: smoother
 @_scoped
-def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, mcmc=None, _reuse=None, _no_init_states=False,
+def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, mcmc=None, _reuse=None, _no_init_states=False, _loaded=None,
            **options) -> SmootherResult:
     """Kalman filter and smoother (Dynare's ``calib_smoother`` and ``evaluate_smoother``).
 
@@ -1359,8 +1366,17 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
     xls = {}
     for kind in ("estimation", "calib_smoother"):
         xls.update({k: v for k, v in getattr(model, "options", {}).get(kind, {}).items() if k in ("xls_sheet", "xls_range")})
-    loaded = load_data(src, varobs, base_dir=Path(model.json_dir).parents[2] if hasattr(model, "json_dir") else None,
-                       xls_sheet=xls.get("xls_sheet"), xls_range=xls.get("xls_range"))
+    if isinstance(src, (str, Path)):
+        from .dates import data_xls_options
+        xls = data_xls_options(model, src, xls, Path(model.json_dir).parents[2] if hasattr(model, "json_dir") else None)
+    key = (repr(src), tuple(varobs), repr(xls)) if _loaded is not None and isinstance(src, (str, Path)) else None
+    if key is not None and _loaded.get("key") == key:              # (the draws of a posterior analysis: the same file)
+        loaded = _loaded["data"].copy()
+    else:
+        loaded = load_data(src, varobs, base_dir=Path(model.json_dir).parents[2] if hasattr(model, "json_dir") else None,
+                           xls_sheet=xls.get("xls_sheet"), xls_range=xls.get("xls_range"))
+        if key is not None:
+            _loaded.update(key=key, data=loaded.copy())
     raw = loaded
     if loglinear and not opts["logdata"]:
         with np.errstate(invalid="ignore", divide="ignore"):

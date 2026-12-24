@@ -33,6 +33,30 @@ Record of the speed work merged in PRs #25 and #26: what changed, why the result
 
 Acceptance verdicts are identical before and after both PRs (all 846 test ids, details included).
 
+## Round of 24 December 2026: another order of the sums (default mode)
+
+From this round on the default mode may differ from the definition in the last digits; Octave mode may not, and keeps every bit. A path that
+changes digits stands behind `reflapack.regroup()` (`PYDYN_REGROUP=0`: the former order). It must be the same method with the same stopping
+rules, as accurate as before against a higher-precision calculation, and save about 15 % of a realistic run.
+
+| Area | What changed | Example, processor time |
+|---|---|---|
+| Kalman filter, smoother, diffuse start | state columns only, Cholesky inverse, update as W'W; the plain likelihood in two compiled calls | Smets-Wouters 2.1 -> 1.0 ms, fs2000 0.44 -> 0.16 ms, small unit-root model 1.0 -> 0.17 ms per likelihood |
+| Simulations, orders 2 and 3 | symmetric products formed once, blocks of periods | order 3, IRFs with 500 replications 23 -> 1.1 s |
+| Stacked systems (perfect foresight, extended path) | sparse LU with one order for all periods, pivots kept while they pass UMFPACK's test | `ep/hybrid/rs` 37 -> 8 s |
+| Cycle and logarithmic reduction | in C, without the zero columns and rows | `walsh` 20 -> 12 s |
+| OccBin | solver, both filters and the smoother in C | NKM: piecewise Kalman filter 170 -> 2.6 ms |
+| Models with a bound: particle and ensemble filters, news shocks, cubature | in C, all particles or points at once | particle filter, order 2, NKM 5.7 -> 1.2 s |
+| k-order library | OpenBLAS in the default mode | order 3, 36 equations 0.47 -> 0.25 s |
+
+Accuracy, and the runs that end elsewhere because of the last digit:
+- **Optimisers on rough objectives:** `fs2000_3` and `fs2000_10` stop at points that depend on the last bit of the start, in the old order as in
+  the new one (60 and 15 starts: same spread).
+- **OccBin, two constraints (`dynrbc`), piecewise Kalman filter:** in about 65 % of the evaluations another regime history is reported than
+  before. Both pass OccBin's test and have the same likelihood; the old order changed as often when the parameters moved by one unit in the
+  last place. This concerns vulnerable models only: `docs/OCCBIN_REGIMES.md`.
+- **Left alone:** the spectrum loop of `identification` (its rank decisions would hang on the last digits).
+
 ## Principle: bit for bit, or behind an option
 
 Every Dynare-default result is unchanged **bit for bit**: the compiled code reproduces the Python code exactly, and the algorithmic shortcuts that are on by default are exact. The one shortcut that changes results (`heteroskedastic_steady_state_gain`) is opt-in.

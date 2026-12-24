@@ -22,6 +22,7 @@ import numpy as np
 
 from .dynare_bugs import dynare_bug, scoped as _scoped
 from .perturbation import SolverOptionError, dr_ordering
+from .reflapack import regroup
 from .steady import steady_state
 
 _NAMES = ["gy", "gu", "gyy", "gyu", "guu", "gss", "gyyy", "gyyu", "gyuu", "guuu", "gyss", "guss"]
@@ -79,7 +80,50 @@ def check_lead_lag(model):
             raise KOrderOptionError(f"2nd and 3rd order approximation not implemented for purely {kind} models")
 
 
+def _blas_table(lib):
+    """scipy's BLAS and LAPACK (OpenBLAS in its wheels) for the table of ``korder/blas_switch.c``; None where scipy does not give all of
+    the routines with 32-bit integers, or the library was built without the table."""
+    if not hasattr(lib, "pydyn_blas_select"):
+        return None
+    try:
+        from scipy.linalg import cython_blas, cython_lapack
+    except ImportError:
+        return None
+    name, ptr = ctypes.pythonapi.PyCapsule_GetName, ctypes.pythonapi.PyCapsule_GetPointer
+    name.restype, name.argtypes = ctypes.c_char_p, [ctypes.py_object]
+    ptr.restype, ptr.argtypes = ctypes.c_void_p, [ctypes.py_object, ctypes.c_char_p]
+    lib.pydyn_blas_names.restype = ctypes.c_char_p
+    out = []
+    for f in lib.pydyn_blas_names().decode().split():
+        cap = getattr(cython_blas, "__pyx_capi__", {}).get(f) or getattr(cython_lapack, "__pyx_capi__", {}).get(f)
+        sig = name(cap) if cap is not None else b"long"
+        if b"int64" in sig or b"long" in sig:
+            return None
+        out.append(ptr(cap, sig))
+    return (ctypes.c_void_p * len(out))(*out)
+
+
+def _select_blas(lib):
+    """The BLAS that the library's next calls use: the one it is linked with (the reference BLAS and LAPACK, whose bits Octave mode
+    reproduces), or scipy's where other last digits are allowed (``reflapack.regroup()``)."""
+    want = regroup()
+    if lib.__dict__.get("_pydyn_blas", False) != want:
+        table = lib.__dict__.setdefault("_pydyn_blas_table", None) or (_blas_table(lib) if want else None)
+        lib._pydyn_blas_table = table
+        if hasattr(lib, "pydyn_blas_select"):
+            lib.pydyn_blas_select.restype = None
+            lib.pydyn_blas_select.argtypes = [ctypes.c_void_p]
+            lib.pydyn_blas_select(table if want else None)
+        lib._pydyn_blas = want
+    return lib
+
+
 def load_library(path: str | os.PathLike | None = None):
+    """The compiled library, with the BLAS of the present mode (:func:`_select_blas`): to be called before every use."""
+    return _select_blas(_load(path))
+
+
+def _load(path):
     global _lib
     if _lib is not None and path is None:
         return _lib
@@ -351,7 +395,7 @@ def k_order(model, order=None, ys=None, params=None, pruning=None, threads=1, li
     dr = np.ascontiguousarray(order_var, dtype=np.int32)
 
     key = hashlib.blake2b(b"".join(a.tobytes() for a in (ys, sigma, params, dr, nnz, rows, cols, vals)) +
-                          repr((order, cnt, model.n_exo, qz, bool(pruning))).encode(), digest_size=20).digest()
+                          repr((order, cnt, model.n_exo, qz, bool(pruning), regroup())).encode(), digest_size=20).digest()
     with _lock:
         cached = _CACHE.get(key)
     if cached is not None:

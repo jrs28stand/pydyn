@@ -30,8 +30,11 @@ from __future__ import annotations
 import numpy as np
 from scipy import sparse
 
+from . import iter_solve
+from . import matlab as _ml
 from .blocks import BlockComplexError
 from .lbj import back_subst_lbj, _kernels
+from . import stacked_lu as _slu
 
 #: ``stack_solve_algo`` handled here (0 and 4: the stacked and one-boundary Newton with LU; 1 and 6: LBJ; 2 and 3: GMRES and
 #: BiCGStab, scipy's, see pydyn.iter_solve)
@@ -52,7 +55,7 @@ def _spsolve(A, b):
     """Octave's ``A\\b`` for a sparse square ``A`` (see ``perfect_foresight._lu_solve``)."""
     from .perfect_foresight import _lu_solve, _backslash
     from . import reflapack
-    A = sparse.csc_matrix(A)
+    A = _slu.carry(sparse.csc_matrix(A), A)
     b = np.asarray(b, float)
     if reflapack.exact():
         with np.errstate(all="ignore"):
@@ -88,7 +91,8 @@ def _det(A):
                             ln += 1
                         if ln % 2 == 0:
                             sign = -sign
-            return float(sign * np.prod(lu.U.diagonal()))
+            d = lu.U.diagonal()                      # summed as logarithms: the running product overflows before it underflows
+            return float(sign * np.prod(np.sign(d)) * np.exp(np.sum(np.log(np.abs(d)))))
     except RuntimeError:
         return 0.0
 
@@ -96,7 +100,7 @@ def _det(A):
 def lin_solve(A, b, o, force_lu=False):
     """lin_solve.m for ``stack_solve_algo`` 0 (and ``force_lu``): ``A\\b`` of the sparse matrix, non-finite values set to 0."""
     b = np.asarray(b, float)
-    if np.linalg.norm(b) < np.sqrt(np.finfo(float).eps):
+    if iter_solve.zero_step(b, o):
         return 0.0
     algo = int(o["stack_solve_algo"])
     if algo != 0 and not force_lu:
@@ -112,7 +116,6 @@ def lin_solve_iter(A, b, o, first_iter_lu, force_lu, periods):
     (and ``force_lu``) with the exact sparse solve, 2 and 3 with pydyn.iter_solve (scipy's GMRES and BiCGStab)."""
     ssa = int(o["stack_solve_algo"])
     if ssa in (2, 3) and not force_lu:
-        from . import iter_solve
         return iter_solve.lin_solve(A, b, o, first_iter_lu, False, periods=periods)
     return lin_solve(A, b, o, force_lu), first_iter_lu
 
@@ -290,11 +293,10 @@ def block_problem(bm, blk, yy, y0, yT, x, params, ss, T, periods, lag, jac=True)
         y3n = fill_dynamic_endogenous(t, periods, n, y, y0, yT)
         compute = jac and not (linear and G0 is not None)
         try:
-            outs = bm.call(blk, y3n, x[t + lag, :], params, ss, TT[:, t + lag].reshape(-1, 1), 4 if compute else 3)
+            with _ml.complex_as_nan():           # the MEX file: a complex element of the outputs is NaN, the others are kept
+                outs = bm.call(blk, y3n, x[t + lag, :], params, ss, TT[:, t + lag].reshape(-1, 1), 4 if compute else 3)
         except BlockComplexError:
-            # the MEX file turns every complex element of the block function's output into NaN (cmplxToReal); the callers only
-            # test for NaN (isnan (max_res), any (isnan (g1a))), so the whole period is NaN here (the interpreter has no complex
-            # numbers to tell which elements are real)
+            # a complex number from an operation that cannot go on with NaN: the whole period is NaN
             res[t * mfs:(t + 1) * mfs] = np.nan
             nan_jac = True
             continue
@@ -391,8 +393,10 @@ def solve_two_boundaries_stacked(bm, y, x, params, ss, T, blk, cutoff, o, period
     lam = 1.0
     max_res = np.nan
     verbose = bool(o.get("verbosity"))
+    lu = _slu.StackedLU(Blck_size)
     while not (cvg or it_iter > o["simul.maxit"]):
         yy, T, ra, g1a = block_problem(bm, blk, yy, y0, yT, x, params, ss, T, periods, lag)
+        lu.mark(g1a)
         ya = yy[y_index, :].ravel(order="F")
         max_res = _norm_inf(ra)
         if np.isnan(max_res) or np.isnan(g1a.data).any():

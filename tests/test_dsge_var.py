@@ -50,8 +50,9 @@ def test_posterior_kernel_matches_dynare(load, v):
             continue
         # dsge_var=Inf: the likelihood is T * trace(inv(SIGMA_u*) (mYY - mYX PHI - (mYX PHI)' + PHI' mXX PHI)) / 2
         # with sums of cross products of the whole sample, which cancel to about 1e-4 of their size far
-        # from the mode (point 2: 2.3e-12 relative difference), hence 5e-12 there
-        np.testing.assert_allclose(-lp, r["fval"][k], rtol=5e-12 if v == 2 else 1e-12)
+        # from the mode (point 2: 2.3e-12 relative difference); with the prior weight estimated a change of the parameters in their last
+        # bit moves the value by up to 2.3e-12
+        np.testing.assert_allclose(-lp, r["fval"][k], rtol=5e-12)
     mYY, mYX, mXX = est._dvar_moments
     for a, b in ((mYY, r["mYY"]), (mYX, r["mYX"]), (mXX, r["mXX"])):
         np.testing.assert_allclose(a, b, rtol=1e-13, atol=1e-12)

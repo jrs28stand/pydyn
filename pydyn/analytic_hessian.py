@@ -29,6 +29,7 @@ from itertools import permutations
 import numpy as np
 
 from . import analytic_derivation_octave as _ado
+from . import _ckernel
 from . import reflapack as _rl
 from .analytic_derivation_octave import NotPorted, _mt, _sq, _inv, _spsolve, _lyap, _legacy_g1
 
@@ -884,6 +885,11 @@ def univariate_filter_full(Y, a, P, T, QQ, H1, Z, Zflag, D, kalman_tol, riccati_
     """``univariate_kalman_filter.m`` (and ``_ss``) with ``analytic_Hessian='full'``.  ``D["DH"]``: ``(pp, k)``,
     ``D["D2H"]``: ``(pp, k, k)``.  Returns ``(nan_flag, DLIK, Hess)`` (``LIK{3}``)."""
     from .dynare_bugs import dynare_bug
+    if not Zflag and _rl.regroup():
+        res = _ckernel.ad_univariate(Y, a, P, T, QQ, H1, Z, D, kalman_tol, riccati_tol, presample,
+                                     lambda: dynare_bug("ad-presample-score", ss_presample_bug), True)
+        if res is not None:
+            return 0.0, res[0], res[1]
     pp, smpl = Y.shape
     k = D["k"]
     mm = T.shape[0]

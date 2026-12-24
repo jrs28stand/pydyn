@@ -29,6 +29,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from . import _ckernel
 from . import refblas as _rb
 from .lapack_ref import _dlarfg
 
@@ -243,6 +244,9 @@ def _null_rows_ref(A):
     ``n >= int (1.6 m)``, path 9t; ``dgebrd`` + ``dorgbr('P')``, path 10t, otherwise), not from the singular value
     iteration, so they can be reproduced bit for bit."""
     m, n = A.shape
+    rows = _ckernel.rl_null_rows(A)                         # the steps below in C, bit for bit
+    if rows is not None:
+        return rows
     mnthr = int(1.6 * m)
     a = np.array(A, float)
     if n >= mnthr:
@@ -376,7 +380,11 @@ def _potrf2_upper(a):
 def _chol_upper(A):
     """``[R, p] = chol (A)`` as Octave (reference ``dpotrf``; the upper triangle of ``A`` is read), ``p`` 0 if positive
     definite, else the order of the leading minor that is not."""
-    a = np.triu(np.array(A, float))
+    A = np.array(A, float)
+    r = _ckernel.rl_chol_upper(A)                           # dpotrf2 in C, bit for bit
+    if r is not None:
+        return r
+    a = np.triu(A)
     info = _potrf2_upper(a)
     if info:
         return np.triu(a), info
@@ -386,7 +394,11 @@ def _chol_upper(A):
 def _chol2inv(R):
     """``chol2inv (R)``: inverse of ``R' * R`` by reference ``dpotri`` (``dtrti2`` then ``dlauu2``, upper), the lower triangle
     filled from the upper as liboctave does."""
-    a = np.triu(np.array(R, float))
+    R = np.array(R, float)
+    a = _ckernel.rl_chol2inv(R)                             # the loops below in C, bit for bit
+    if a is not None:
+        return a
+    a = np.triu(R)
     n = a.shape[0]
     # DTRTI2 ('U', 'N')
     for j in range(n):

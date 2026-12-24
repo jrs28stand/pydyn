@@ -5,6 +5,18 @@ The geometric-mean speed-up is **9.3x** on a cold first call and **10.6x** warm 
 `match` verdicts were obtained on, it is **8.7x** cold and **9.4x** warm. The smallest gains are in the extended path (1.4-1.6x),
 the block/bytecode solver (1.9x) and global sensitivity analysis (3.6x); those are the performance round's first targets.
 
+## Update, 24 December 2026, afternoon
+
+After the round that may change last digits (`docs/PERFORMANCE.md`), default path, same 40 files, before and after timed in the same hour:
+
+| | Before (b0d228b) | After |
+|---|---|---|
+| Repeat calls, sum of the 40 files | 154 s | 71 s |
+| Geometric mean over Octave | 19.5x | 36.3x |
+
+1.9 times faster on average; one file is slower (`lola_solve_one_boundary`, 3.5 to 14 s), because it now follows Dynare's solver path. The
+Octave times are those of 16 December from another machine. Data: `bench/results/tier2-2026-12-24b/`.
+
 ## Update, 24 December 2026
 
 After the performance rounds of 23 and 24 December (main 2385f29), default path, same 40 files, repeat calls in one process:

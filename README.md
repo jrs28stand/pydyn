@@ -100,6 +100,14 @@ pydyn computes on one of two paths. The results are the same up to rounding; the
   functions (`exp`, `log`, `sin`, `cos`, `tan`, `atan`, `tanh`, `erf`, `gamma`, ...) are the C library's, as in Octave (numpy's
   own float64 loops differ from them in the last bit for 0.1% to 25% of the arguments), `normcdf`/`normpdf` follow Octave's
   statistics package, and `x.^2`, `x.^3`, `x.^-1` of an array are Octave's products (`tests/test_libm_octave.py`).
+  Compiled kernels also change the order of sums and products here where that saves time (Kalman filters and smoothers, simulations at
+  orders 2 and 3, stacked perfect foresight systems, cycle reduction, OccBin; the extended path's trees also use numpy's `exp`, `log`
+  and power). The methods, tolerances and random draws stay Dynare's; the
+  last digits differ from Dynare's, by about 1e-13 in a well-conditioned problem. `PYDYN_REGROUP=0` goes back to the former order of the
+  sums. Consequences: an optimiser on a flat or rough objective can stop elsewhere, as it does when its start is moved by the last
+  digit, and an MCMC chain that starts from there differs; where two OccBin regime sequences are both valid, the other one can be
+  reported (likelihood unchanged). See `docs/PERFORMANCE.md` and, for
+  OccBin, `docs/OCCBIN_REGIMES.md`.
 - **Octave mode** (`PYDYN_OCTAVE_EXACT=1`, `pydyn.dynare(..., octave_exact=True)`, `pydyn.reflapack.set_exact(True)` or
   `with pydyn.reflapack.octave_exact(): ...`). Octave 8.4's arithmetic, operation for operation: the netlib reference
   BLAS/LAPACK that Octave links (loaded by `pydyn/reflapack.py`; refused if the system library is OpenBLAS/MKL/BLIS/ATLAS),
@@ -478,6 +486,9 @@ does; `replicate_dynare_bugs=True` reproduces Dynare's rules.
 levels in `oo_.steady_state`. The next `stoch_simul` "undoes" the logs of levels: `oo_.steady_state` becomes `exp(28.3)` for a capital stock of 28.3, which is also the
 starting point of the next steady state. pydyn clears the flag; `replicate_dynare_bugs=True` reproduces Dynare.
 
+The undoing itself takes `exp` of every variable, although the auxiliary variables of exogenous leads and lags are never logged: after two `loglinear` commands the one
+of a lagged `z` with steady state 1 is 2.718. pydyn takes `exp` of the logged variables only; `replicate_dynare_bugs=True` reproduces Dynare.
+
 <a id="dynare-bug-stale-sigma-e-diagonal"></a>
 #### Conditional variance decomposition after a change of `M_.Sigma_e` (`stale-sigma-e-diagonal`)
 
@@ -522,6 +533,61 @@ posterior and prior moments use the same function. pydyn computes every period, 
 
 `steady` never resets `options_.homotopy_mode`, so every later `steady;` walks the homotopy again and overwrites a parameter or exogenous value set in between with the
 final value of `homotopy_setup`. In pydyn a plain `steady;` uses the present values; `replicate_dynare_bugs=True` repeats the homotopy as Dynare does.
+
+<a id="dynare-bug-change-type-parameter-value"></a>
+#### A parameter's value given before `change_type` (`change-type-parameter-value`)
+
+In `parameters r t q; t=0.4; change_type(var) t;` the driver writes `M_.params(k) = 0.4` with `k` the number of `t` among its new type, here the second endogenous
+variable: the second parameter is overwritten, silently. pydyn only defines the workspace variable `t`; `replicate_dynare_bugs=True` overwrites the parameter too.
+No warning where the parameter is set again before anything reads it.
+Where the variable's new number exceeds the number of parameters, Dynare lengthens `M_.params`; pydyn does not.
+
+<a id="dynare-bug-ivf-shock-mapping-names"></a>
+#### Smoothed shocks of OccBin's inversion filter with a permuted mapping (`ivf-shock-mapping-names`)
+
+The filtered shocks are in the order of `IVF_shock_observable_mapping`; `IVF_posterior.m` stores them in declaration order, so with `[3 2]` shocks 2 and 3 appear under
+each other's names in `oo_.SmoothedShocks`. pydyn gives each shock its own series; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-ep-lmmcp-equation-order"></a>
+#### Stochastic extended path with LMMCP and the full tree (`ep-lmmcp-equation-order`)
+
+With `options_.ep.solve_algo=10` each `mcp` condition belongs to one equation, and the equations have to be put in the order of the variables. `ep_problem_1.m` (sparse
+tree) does this, `ep_problem_0.m` (full tree, `options_.ep.stochastic.algo=0`, the default) does not: LMMCP bounds the wrong equations, and the path is wrong where a
+bound binds. pydyn reorders them; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-lin-solve-zero-step"></a>
+#### A tight `dynatol.f` in perfect foresight (`lin-solve-zero-step`)
+
+`lin_solve.m` takes zero as the Newton step once the norm of the residual is below `sqrt(eps)` = 1.5e-8. With `options_.dynatol.f` below that the solver can then stand
+still until `maxit` and report a failure (homotopy follows). pydyn goes on with Newton's method, whatever the `stack_solve_algo`; `replicate_dynare_bugs=True`
+reproduces Dynare.
+
+<a id="dynare-bug-xls-options-ignored"></a>
+#### `xls_sheet` and `xls_range` of the `data` command (`xls-options-ignored`)
+
+The preprocessor writes them to `options_.dataset`, and `load_data.m` reads `options_.xls_sheet` and `options_.xls_range`, which only the estimation options set: the
+first sheet is read, whole. pydyn honours them (and stops if the estimation command gives different ones); `replicate_dynare_bugs=True` ignores them as Dynare does.
+
+<a id="dynare-bug-analytic-derivation-lik-init-4"></a>
+#### `analytic_derivation` with `lik_init=4` (`analytic-derivation-lik-init-4`) - noted, not supported
+
+The initial covariance solves a Riccati equation and depends on the parameters, but Dynare's score takes it as constant. On a three-parameter model with
+measurement errors Dynare's score for a shock standard deviation is 107.5 where its own likelihood has the slope 116.7 (with `lik_init=1` the two agree). pydyn refuses the combination in both modes:
+use `lik_init=1`, or leave `analytic_derivation` out.
+
+<a id="dynare-bug-allow-nonfinite-after-failed-step"></a>
+#### A failed step with `allow_nonfinite_values` (`allow-nonfinite-after-failed-step`) - noted, not corrected
+
+When a simulation with `allow_nonfinite_values` fails, `display_critical_variables.m` indexes past the endogenous variables and Dynare stops. pydyn reports the failed
+simulation and goes on, in both modes.
+
+<a id="dynare-bug-tune-jscale-student"></a>
+#### `mh_tune_jscale` with a Student proposal (`tune-jscale-student`) - noted, not supported
+
+`calibrate_mh_scale_parameter.m` compares the name of the proposal with `==`, which stops for two names of different length. It reads
+`options_.posterior_sampler_options.rwmh.proposal_distribution`: with that set to `'rand_multivariate_student'` by a MATLAB line, Dynare stops, and pydyn refuses in
+both modes. With `posterior_sampler_options=('proposal_distribution','rand_multivariate_student')` Dynare runs: it tunes the scale with the Gaussian proposal and
+samples with the Student one. pydyn does the same, and warns.
 
 <a id="dynare-bug-check-after-order3"></a>
 #### `check` after an order-3 `stoch_simul` (`check-after-order3`) - noted, not corrected
@@ -1230,6 +1296,13 @@ Other Dynare behaviour that pydyn reproduces on purpose, without a switch (so wi
 `pydyn/posterior_moments.py`). One more: the pruned theoretical moments of `stoch_simul` assign into `oo_.gamma_y` cell by cell
 (`disp_th_moments_pruned_state_space.m`), so cells a previous `stoch_simul` left beyond the ones they set survive (`pydyn/results_oo.py`).
 
+### Two traps pydyn copies, with a warning
+
+* `extended_path(order>0, lmmcp)` ignores `lmmcp`: the stochastic extended path reads `options_.ep.solve_algo` only. To impose the `mcp` conditions write
+  `options_.ep.solve_algo = 10;` before the command (`lmmcp` alone works at order 0).
+* `occbin.irf` returns nothing unless `'pos'` is among `options_.occbin.irf.shocksigns`: `irf.m` tests for `'pos'` before it stores any response. For negative shocks
+  write `options_.occbin.irf.shocksigns = {'pos','neg'};` and use the fields that end in `_neg`.
+
 ## Dynare's shipped examples
 
 `tests/test_examples.py` loads Dynare 7.2's example `.mod` files unedited and compares with Dynare's
@@ -1298,12 +1371,15 @@ bit for bit in Octave mode, `PYDYN_OCTAVE_EXACT=1`):
   dropped the option before). `steady_markowitz` on an rbc_det5 endval: no change in Octave, pydyn equal.
 
 Not equal to Octave bit for bit: models whose initial steady state differs from Octave's at about 1e-12 (the lola models in the block
-tests), because the block iterates then diverge from the first evaluation; complex numbers inside a block (Octave goes through them,
-pydyn's interpreter does not: the period is set to NaN, as the MEX file does for `cmplxToReal`, and a warning is given); the CHOLMOD
+tests), because the block iterates then diverge from the first evaluation; complex numbers inside a block (in the stacked solver each
+complex element is NaN, as the MEX file's `cmplxToReal` makes it; NaN stands for the complex value in the operations that follow, which
+can differ where one of them would give a real number, as `abs` or a product with 0 does; elsewhere Octave goes through them and
+pydyn's interpreter does not); the CHOLMOD
 path of Octave's sparse `\` for hermitian matrices, and the choice between banded and full storage near the density threshold
 (`reflapack.sparse_type`). Non-bytecode `block` with `stack_solve_algo` 2, 3 and 7 runs the block problem as Dynare does (2 and 3 through `lin_solve.m`
-with the scipy notice below; 8 to 10 are refused as without `block`), and `oo_.deterministic_simulation.block` (per-block status)
-is not set.
+with the scipy notice below; 8 to 10 are refused as without `block`). `oo_.deterministic_simulation.block` (per-block status) is
+written as Dynare writes it: `success`, `error`, an empty `iterations` and the count in `iter`; not with the bytecode option except
+`stack_solve_algo` 1 and 6.
 
 Refused, with an error that names the reason (pydyn never substitutes its own solver for the bytecode option): `stack_solve_algo=2, 3`
 and `solve_algo=7, 8` (the MEX file calls MATLAB's `ilu`, `gmres`, `bicgstab`), `solve_algo` values pydyn's `dynare_solve` does not
@@ -1340,6 +1416,11 @@ not seen while the MEX file runs (`OCTAVE_QUIT` is empty).
   paths we never call);
 - `korder/korder_capi.cc`: replaces the MEX gateway. Dynare's gateway calls back into MATLAB for
   the model derivatives; this one receives them precomputed from Python.
+
+Two more make it faster without a change to its sources: `korder/small_alloc.cc` serves its many arrays of a few integers from lists
+instead of `malloc` (same bits), and `korder/blas_switch.c` puts its BLAS and LAPACK calls behind a table: Octave mode uses the
+reference library linked in, the default mode scipy's OpenBLAS (last digits; `PYDYN_REGROUP=0` switches it off). A library built
+before these files goes on working as it did.
 
 The same library also holds the three kernels of Dynare's default second-order solver
 (`dyn_second_order_solver.m`), used by `pydyn/second_order.py`: `gensylv` (the library's
@@ -1396,6 +1477,10 @@ Dynare path (the library cannot start from a reduction-based first-order solutio
 reasons for the default: `docs/SECOND_ORDER_NOTES.md`.
 
 ## Options from the .mod file
+
+A MATLAB line `options_.posterior_sampler_options.<sampler>.<field> = ...;` counts as in Dynare: each estimation command takes the fields of its sampler, and
+`posterior_sampler_options=(...)` overrides them. A field that has no effect gives a warning, and one that pydyn cannot honour stops the run. This holds under
+`pydyn.dynare()`; the plain `Model` / `Estimation` interface warns that it does not act on these lines.
 
 Loading a model does not run its commands; the Python functions do the work and take their
 defaults from the `.mod` file where that is meaningful: `order`, `pruning`, `qz_criterium` and

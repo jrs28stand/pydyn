@@ -130,6 +130,26 @@ def available():
 EXACT = os.environ.get("PYDYN_OCTAVE_EXACT", "0").strip().lower() not in ("", "0", "false", "no", "off")
 
 
+def regroup() -> bool:
+    """True where a faster order of the same sums and products may be used although it can change the last digits of a result: in the default
+    mode, unless ``PYDYN_REGROUP=0`` (which gives the order of the code it replaces; the tests compare the two).  Never in Octave mode."""
+    return not _UNGROUPED[0] and os.environ.get("PYDYN_REGROUP", "1") != "0" and not exact()
+
+
+_UNGROUPED = [0]
+
+
+class ungrouped:
+    """``with ungrouped(): ...``: :func:`regroup` is False inside (an evaluation whose outcome rounding decides is made with the definition)."""
+
+    def __enter__(self):
+        _UNGROUPED[0] += 1
+
+    def __exit__(self, *exc):
+        _UNGROUPED[0] -= 1
+        return False
+
+
 def exact():
     """Whether callers should take their Octave-exact path (``EXACT`` and the libraries are available)."""
     return EXACT and available()
