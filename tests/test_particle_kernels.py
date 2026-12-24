@@ -252,7 +252,7 @@ def test_other_filters(octave, name, kw):
         a, b = result(f), python(f, octave)
         assert same(a[0], b[0]) and same(a[1], b[1]), (trial, a, b)
         good += not isinstance(a[0], str)
-        used += ck._gaussian_kept[1] is not None and ck._gaussian_kept[0][0][0] is rf.ghx
+        used += any(ck._gaussian_kept[1].values()) and ck._gaussian_kept[0][0] is rf.ghx
     assert good and (used > 10 or octave or name not in ("gf", "gmf"))
 
 

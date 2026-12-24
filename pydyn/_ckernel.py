@@ -1143,15 +1143,16 @@ class GaussianStep:
         return lw, top.value, X
 
 
-_gaussian_kept = [None, None]
+_gaussian_kept = [None, {}]
 
 
 def gaussian_step(rf, Lq, K):
-    """The :class:`GaussianStep` of the model ``rf`` for ``K`` nodes (the last one is kept: the periods of a filter), or None."""
-    old, out = _gaussian_kept
+    """The :class:`GaussianStep` of the model ``rf`` for ``K`` nodes (those of the last model are kept: the periods of a filter), or None."""
     args = (rf.ghx, rf.ghu, rf.ghxx, rf.ghuu, rf.ghxu, rf.constant, rf.state_variables_steady_state, rf.mf0, Lq)
-    if _lib is not None and old is not None and old[1] == (K, rf.order, rf.use_k_order_solver) and all(map(_is, old[0], args)):
-        return out
+    old, kept = _gaussian_kept
+    key = K, rf.order, rf.use_k_order_solver
+    if _lib is not None and old is not None and key in kept and all(map(_is, old, args)):
+        return kept[key]
     L = _lib if _tried else lib()
     if L is None or not (_scipy_ready[0] or _scipy_lapack(L)):
         return None
@@ -1165,7 +1166,10 @@ def gaussian_step(rf, Lq, K):
                 out = GaussianStep(L, rf, Lq, K, context)
                 if out.keep[1][1] is not rf.constant or out.ssv is not rf.state_variables_steady_state:
                     return out                  # (made from a copy: not kept)
-    _gaussian_kept[:] = (args, (K, rf.order, rf.use_k_order_solver)), out
+    if old is None or not all(map(_is, old, args)):
+        kept = {}
+        _gaussian_kept[:] = args, kept
+    kept[key] = out
     return out
 
 
