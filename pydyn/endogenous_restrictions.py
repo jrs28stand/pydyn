@@ -61,19 +61,15 @@ class EndogenousRestrictions:
                         raise ValueError("One of the variable specified does not exist")
                     self.names.append(v)
         self._ivar = np.array([ie[v] for v in self.names], int)
-        self._rules = self._options = None
+        self._irf_entries, self._moment_entries = _Entries(self.irf, 1), _Entries(self.moment)
+        e = self._moment_entries
+        if self.moment:
+            i1, i2 = (np.array([self.names.index(r[m]) for r in self.moment], int)[e.row] for m in (0, 1))
+            e.i, e.k = np.where(e.t > 0, i2, i1), np.where(e.t > 0, i1, i2)
+            e.ar = int(max(abs(e.t).max(), 0)) if e.t.size else 0
 
     def __bool__(self):
         return bool(self.irf or self.moment)
-
-    @staticmethod
-    def _check(value, lo, hi, info_row):
-        if lo < value < hi:
-            info_row *= 0.0
-            return
-        d = value - lo if value < lo else value - hi
-        info_row[0] *= INFO
-        info_row[1] *= d * d
 
     # ------------------------------------------------------------------ impulse responses
     def _responses(self, G, H, Sigma_e, restrict):
@@ -98,7 +94,7 @@ class EndogenousRestrictions:
             power, shocks = _Powers(T), np.unique(cols)
             col = np.searchsorted(shocks, cols)
             R, scale = np.asfortranarray(R[:, shocks]), 100.0 if self.relative_irf else sd[shocks][None]
-            for t in sorted({int(v) for _, _, p, _ in self.irf for v in p if v >= 1 and v == math.floor(v)}):
+            for t in np.unique(self._irf_entries.t).tolist():
                 out[t - 1] = (_rl.mtimes(power(t - 1), R) * scale)[pos[rows], col]
             return out
         shocks, where = np.unique(cols, return_inverse=True)
@@ -130,41 +126,62 @@ class EndogenousRestrictions:
         info_irf = info_moment = data_irf = data_moment = None
         if self.irf:
             RR = self._responses(G, H, Sigma_e, restrict)
-            info_irf = np.ones((len(self.irf), 2))
-            data_irf = []
-            for j, (_, _, periods, (lo, hi)) in enumerate(self.irf):
-                rows = []
-                for t in sorted(set(periods[periods == np.floor(periods)].astype(int))):
-                    if t >= 1:
-                        v = float(RR[t - 1, j])
-                        rows.append((float(t), v))
-                        self._check(v, lo, hi, info_irf[j])
-                data_irf.append(np.array(rows, float).reshape(-1, 2))
+            e = self._irf_entries
+            v = RR[e.t - 1, e.row]
+            info_irf = e.check(v)
+            if data:
+                data_irf = e.data(v)
             if _violated(info_irf):
                 info = [float(INFO), float(np.sum(info_irf[:, 1]))]
         if self.moment:
             gamma = self._autocorrelations(dr, Sigma_e, options)
-            n = len(self.names)
-            info_moment = np.ones((len(self.moment), 2))
-            data_moment = []
+            e, n = self._moment_entries, len(self.names)
             g0 = np.asarray(gamma[0], float)
             with np.errstate(all="ignore"):
                 s = np.sqrt(np.diag(g0))
                 first = g0 / np.outer(s, s) - np.eye(n) + np.diag(np.diag(g0))
-            for j, (a, b, lags, (lo, hi)) in enumerate(self.moment):
-                i1, i2 = self.names.index(a), self.names.index(b)
-                rows = []
-                for t in sorted(set(lags[lags == np.floor(lags)].astype(int))):
-                    M = first if t == 0 else np.asarray(gamma[abs(t)], float)
-                    v = float(M[i2, i1] if t > 0 else M[i1, i2])
-                    rows.append((float(t), v))
-                    self._check(v, lo, hi, info_moment[j])
-                data_moment.append(np.array(rows, float).reshape(-1, 2))
+            stack = np.array([first] + [gamma[k] for k in range(1, e.ar + 1)], float)
+            v = stack[np.abs(e.t), e.i, e.k]
+            info_moment = e.check(v)
+            if data:
+                data_moment = e.data(v)
             if _violated(info_moment):
                 info = [float(INFO), info[1] + float(np.sum(info_moment[:, 1]))]
         if not data:
             return info
         return info, info_irf, info_moment, data_irf, data_moment
+
+
+class _Entries:
+    """The single periods (or lags) of the restrictions ``rows``: arrays of the period ``t`` and the restriction ``row``, in the order in
+    which the m-file meets them within a restriction (rising ``t``)."""
+
+    def __init__(self, rows, least=None):
+        t, row, self.n = [], [], len(rows)
+        for j, r in enumerate(rows):
+            whole = sorted({int(v) for v in r[2] if v == math.floor(v) and (least is None or v >= least)})
+            t += whole
+            row += [j] * len(whole)
+        self.t, self.row = np.array(t, int), np.array(row, int)
+        self.lo, self.hi = (np.array([r[3][m] for r in rows], float)[self.row] for m in (0, 1))
+        self.used = np.unique(self.row)
+        self.first = np.searchsorted(self.row, self.used)
+
+    def check(self, v):
+        """``info_irf`` or ``info_moment``: per restriction the products over its periods of (0, 0) inside the bounds, else (49, squared
+        distance)."""
+        out = np.ones((self.n, 2))
+        if v.size:
+            inside = (v > self.lo) & (v < self.hi)
+            with np.errstate(all="ignore"):
+                d = np.where(v < self.lo, v - self.lo, v - self.hi)
+                out[self.used, 0] = np.multiply.reduceat(np.where(inside, 0.0, float(INFO)), self.first)
+                out[self.used, 1] = np.multiply.reduceat(np.where(inside, 0.0, d * d), self.first)
+        return out
+
+    def data(self, v):
+        """``data_irf`` or ``data_moment``: per restriction the matrix [t value]."""
+        return [np.column_stack([self.t[m], v[m]]).astype(float).reshape(-1, 2) for m in (self.row == j for j in range(self.n))]
 
 
 class _Powers:
