@@ -136,25 +136,15 @@ class PriorMixin:
     def _prior_base(self):
         from .mh_files import MHStore
         s = MHStore(self)
-        return s, s.base / self.name / "prior"
+        return s, self.dname_dir() / "prior"                # M_.dname (the dirname option), like set_prior.m
 
     def _write_prior_definition(self, est):
         """``set_prior.m``: ``<fname>/prior/definition.mat`` (``bayestopt_``), written when it is absent or the prior has changed
         (``any(bayestopt_.p1 - old.p1)`` ...; Octave's ``any`` does not count a NaN difference, as for the mode of a uniform prior).  A
         file that pydyn did not write is left alone."""
-        from .smoother import prior_mode
         store, d = self._prior_base()
-        p = est.prior
         path = d / "definition.mat"
-        mode = np.asarray(prior_mode(p), float).copy()
-        mode[np.asarray(p.shape) == 0] = 0.0
-        col = lambda v: np.asarray(v, float).reshape(-1, 1)                    # noqa: E731
-        names = np.empty((len(est.names), 1), dtype=object)
-        for i, nm in enumerate(est.names):
-            names[i, 0] = nm
-        js = np.asarray(getattr(est, "jscale_individual", np.full(len(est.names), np.nan)), float)
-        bayes = {"pshape": col(p.shape), "p1": col(p.p1), "p2": col(p.p2), "p3": col(p.p3), "p4": col(p.p4), "p5": col(mode),
-                 "p6": col(p.p6), "p7": col(p.p7), "jscale": col(js), "name": names}
+        bayes = self._bayestopt_dict(est)
         if path.exists():
             if not store.ledger.may_write(path):
                 return
@@ -173,6 +163,22 @@ class PriorMixin:
                     return
             store.delete(path)
         store.save(path, {"bayestopt_": bayes})
+
+    @staticmethod
+    def _bayestopt_dict(est):
+        """The prior fields of ``bayestopt_`` as ``set_prior.m`` builds them, for a MAT-file."""
+        from .smoother import prior_mode
+        p = est.prior
+        mode = np.asarray(prior_mode(p), float).copy()
+        mode[np.asarray(p.shape) == 0] = 0.0
+        col = lambda v: np.asarray(v, float).reshape(-1, 1)                    # noqa: E731
+        names = np.empty((len(est.names), 1), dtype=object)
+        for i, nm in enumerate(est.names):
+            names[i, 0] = nm
+        js = np.asarray(getattr(est, "jscale_individual", np.full(len(est.names), np.nan)), float)
+        bayes = {"pshape": col(p.shape), "p1": col(p.p1), "p2": col(p.p2), "p3": col(p.p3), "p4": col(p.p4), "p5": col(mode),
+                 "p6": col(p.p6), "p7": col(p.p7), "jscale": col(js), "name": names}
+        return bayes
 
     # ------------------------------------------------------------------ the sampler
     @staticmethod

@@ -100,6 +100,17 @@ def simulate_batch(dr, shocks, order=None, pruning=None, y0=None) -> np.ndarray:
             out[r] = (yd + ys[:, None])[:, 1:].T
         return out
 
+    if (order == 2 or (order == 3 and pruning)) and _rl.exact() and dr["ghu"].size and dr["ghx"].size:
+        from . import _ckernel
+        if _ckernel.lib() is not None and T > 0:                          # simult_.m with Octave's operators
+            half = 0.5 if order == 2 else 1.0
+            rules = [dr["ghx"], dr["ghu"], half * dr["ghxx"], half * dr["ghuu"], dr["ghxu"], dr["ghs2"]]
+            if order == 3:
+                rules += [dr[k] for k in ("ghxxx", "ghxxu", "ghxuu", "ghuuu", "ghxss", "ghuss")]
+            for r in range(R):
+                out[r] = _ckernel.simult23_ref(order, pruning, rules, shocks[r], ov, sv, ipred, y0[r], ys)
+            return out
+
     from . import _ckernel
     if order in (1, 2) and T > 1 and _ckernel.lib() is not None:     # compiled recursion, bit for bit with the loops below
         mats = [ghxT, ghuT] if order == 1 else [ghxT, ghuT, dr["ghxx"].T, dr["ghuu"].T, dr["ghxu"].T,

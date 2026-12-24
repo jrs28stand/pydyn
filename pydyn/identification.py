@@ -8,7 +8,7 @@
 # GNU General Public License as published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version. It is distributed WITHOUT ANY WARRANTY; see the
 # GNU General Public License (file LICENSE) for details.
-"""The numerical core of Dynare's ``identification`` statement at first order (:mod:`pydyn.params_derivs` supplies the
+"""The numerical core of Dynare's ``identification`` statement at orders 1 to 3 (:mod:`pydyn.params_derivs` supplies the
 derivatives of the perturbation solution with respect to the parameters).
 
 For one parameter point :func:`analysis` computes the Jacobians of the moments (Iskrev), of the spectrum (Qu and
@@ -503,9 +503,90 @@ class IdentificationWarning(UserWarning):
     pass
 
 
+def pruned_higher_order(dr, Sigma, indy, nlags, useautocorr, nstatic, nspred, order, derivs=None, nsc=0, replicate_dynare_bugs=False):
+    """``pruned_SS.pruned_state_space_system`` at order 2 or 3 (:mod:`pydyn.pruned_octave`) in the form of :func:`pruned_first_order`."""
+    from .pruned_octave import pruned_system
+    indx = nstatic + np.arange(nspred)
+    o = {"qz_criterium": 1 + 1e-6, "lyapunov_complex_threshold": 1e-15, "lyapunov_doubling_tol": 1e-16, "schur_vec_tol": 1e-11}
+    if derivs is not None:
+        derivs = dict(derivs, dYss=np.hstack([np.zeros((derivs["dYss"].shape[0], nsc)), derivs["dYss"]]), n_shock_params=nsc)
+    r = pruned_system(dr, Sigma, indx, np.asarray(indy, int), order, nlags, o, derivs=derivs, replicate_dynare_bugs=replicate_dynare_bugs,
+                      system=True)
+    out = {**r, "indx": indx, "indy": indy}
+    out["Var_yi"] = np.stack(r["Var_yi"], axis=2) if nlags else np.zeros((*r["Var_y"].shape, 0))
+    sd = np.sqrt(np.diag(r["Var_y"]))
+    sy = np.outer(sd, sd)
+    if useautocorr:
+        out["Corr_yi"] = out["Var_yi"] / sy[:, :, None]
+    if derivs is not None:
+        out["dVar_yi"] = np.stack(r["dVar_yi"], axis=2)
+        if useautocorr:
+            dsd = 0.5 / sd[:, None] * np.einsum("iij->ij", r["dVar_y"])
+            dsy = dsd[:, None, :] * sd[None, :, None] + sd[:, None, None] * dsd[None, :, :]
+            out["dCorr_yi"] = (out["dVar_yi"] * sy[:, :, None, None] - dsy[:, :, None, :] * out["Var_yi"][:, :, :, None]) / (sy * sy)[:, :, None, None]
+    return out
+
+
+def _legacy_second_derivatives(model_derivatives, cols, n, nm):
+    """``vec(g2)`` and ``dg2`` (one column per model parameter) in Dynare's old layout: ``n x nz^2``, every symmetric entry."""
+    g, dvals = model_derivatives
+    rows, c, v = g[1]
+    nz = len(cols)
+    pos = np.full(max(cols) + 1, -1)
+    pos[cols] = np.arange(nz)
+    a, b = pos[c[:, 0]], pos[c[:, 1]]
+    out = []
+    for vals in [v] + [d[1] for d in dvals]:
+        m = np.zeros(n * nz * nz)
+        m[rows + n * (a * nz + b)] = vals
+        m[rows + n * (b * nz + a)] = vals
+        out.append(m)
+    return out[0], np.stack(out[1:], axis=1) if nm else np.zeros((n * nz * nz, 0))
+
+
+def _legacy_third_derivatives(model_derivatives, cols, n, derivatives=False):
+    """``vec(g3)`` of ``legacy_dynamic_g3.m``: ``n x nz^3``, each symmetric entry once; with ``derivatives`` one column per model parameter."""
+    g, dvals = model_derivatives
+    rows, c, v = g[2]
+    nz = len(cols)
+    pos = np.full(max(cols) + 1, -1)
+    pos[cols] = np.arange(nz)
+    at = rows + n * ((pos[c[:, 0]] * nz + pos[c[:, 1]]) * nz + pos[c[:, 2]])
+    m = np.zeros((n * nz**3, len(dvals) if derivatives else 1))
+    for j, vals in enumerate([d[2] for d in dvals] if derivatives else [v]):
+        m[at, j] = vals
+    return m if derivatives else m[:, 0]
+
+
+def _spectrum_gram(pr, nsc, grid_nbr, all_moves):
+    """``dSPECTRUM_NO_MEAN`` of get_jacobians.m for the pruned state space of order 2 or 3: the sum over the frequencies of
+    ``dOmega'*dOmega``.  With ``analytic_derivation_mode`` 0 and -2 Dynare lets the standard deviations and correlations move the covariance
+    of the innovations only; at order 3 the rules move as well (``ghxss``, ``ghuss``, ``ghs2``), which mode 1 (``all_moves``) and -1 have."""
+    A, B, C, D, Sig = (pr[k] for k in ("A", "B", "C", "D", "Varinov"))
+    dA, dB, dC, dD, dS = (np.moveaxis(pr[k], -1, 0) for k in ("dA", "dB", "dC", "dD", "dVarinov"))
+    tot, ny, nx = len(dS), C.shape[0], A.shape[0]
+    nf = grid_nbr // 2 + 1
+    first = 0 if all_moves else nsc
+    IA = np.eye(nx)
+    S = np.zeros((tot, tot), complex)
+    for ig in range(nf):
+        z = np.exp(1j * (ig * (np.pi / (grid_nbr / 2))))
+        inv = np.linalg.solve(z * IA - A, IA)
+        CI, IB = C @ inv, inv @ B
+        T = D + CI @ B
+        Th = T.conj().T
+        t = T @ (dS @ Th)
+        dT = dD[first:] + dC[first:] @ IB + (CI @ dA[first:]) @ IB + CI @ dB[first:]
+        m = dT @ (Sig @ Th)
+        t[first:] += m + T @ Sig @ np.conj(np.swapaxes(dT, 1, 2))
+        dO = np.swapaxes(t, 1, 2).reshape(tot, ny * ny).T / (2 * np.pi)
+        S += (1.0 if ig == 0 else 2.0) * (dO.conj().T @ dO)
+    return np.real(2 * np.pi * S / (2 * nf - 1))
+
+
 def get_jacobians(model, ghx, ghu, ys, pp, Sigma, derivs, indvobs, nstatic, nspred, nsc, opts, fd=None):
-    """``identification.get_jacobians`` at order 1.  ``derivs`` is :func:`pydyn.params_derivs.perturbation_params_derivs`'s
-    result; ``indvobs`` the 0-based positions of the observables in decision-rule order.  Returns a dict."""
+    """``identification.get_jacobians``.  ``derivs`` is the result of :func:`pydyn.params_derivs.perturbation_params_derivs` (order 1) or
+    :func:`pydyn.perturbation_params_derivs.solution_derivatives` (orders 2 and 3, with the rules ``dr``); ``indvobs`` the 0-based positions of the observables in decision-rule order.  Returns a dict."""
     from .perturbation import dr_ordering
     order_var = derivs["order_var"]
     n, nexo = model.n_endo, model.n_exo
@@ -516,20 +597,40 @@ def get_jacobians(model, ghx, ghu, ys, pp, Sigma, derivs, indvobs, nstatic, nspr
     Yss = ys[order_var]
     lli = model.lead_lag_incidence
     cols = [p * n + i for p in range(3) for i in range(n) if lli[i, p]] + list(3 * n + np.arange(nexo))
+    order = int(opts.get("order", 1))
     J = model.dynamic_jac(np.tile(ys, 3), model.exo_steady(), pp, ys)
     g1 = J[:, cols]
     dg1 = derivs["dg1"][:, cols, :]
     r = {}
-    r["DYNAMIC"] = np.concatenate([Yss, vec(g1)])
-    r["dDYNAMIC"] = np.vstack([derivs["dYss"], dg1.reshape(dg1.shape[0] * dg1.shape[1], nm, order="F")])
+    dyn, ddyn = [Yss, vec(g1)], [derivs["dYss"], dg1.reshape(dg1.shape[0] * dg1.shape[1], nm, order="F")]
     ghxx = derivs["ghx"]
-    r["REDUCEDFORM"] = np.concatenate([Yss, vec(ghxx), vech_dyn(ghu @ Sigma @ ghu.T)])
-    dRF = np.zeros((n * nspred + n * (n + 1) // 2, totparam))
+    red, dred = [vec(ghxx), vech_dyn(ghu @ Sigma @ ghu.T)], [("dghx", vec), ("dOm", vech_dyn)]
+    if order > 1:
+        from .perturbation_params_derivs import RULES, as_dynare
+        dr = derivs["dr"]
+        g2, dg2 = _legacy_second_derivatives(derivs["model_derivatives"], cols, n, nm)
+        dyn.append(g2)
+        ddyn.append(dg2)
+        if order == 3:
+            dyn.append(_legacy_third_derivatives(derivs["model_derivatives"], cols, n))
+            replicate = bool(getattr(model, "_replicate_dynare_bugs", False))
+            ddyn.append(dg2 if as_dynare("order3-dynamic-model-dg3", replicate) else
+                        _legacy_third_derivatives(derivs["model_derivatives"], cols, n, derivatives=True))
+        for k in [k for q in range(2, order + 1) for k in RULES[q]]:
+            red.append(np.asarray(dr[k], float).ravel(order="F"))
+            dred.append(("d" + k, vec))
+    r["DYNAMIC"], r["dDYNAMIC"] = np.concatenate(dyn), np.vstack(ddyn)
+    r["REDUCEDFORM"] = np.concatenate([Yss] + red)
+    dRF = np.zeros((len(r["REDUCEDFORM"]) - n, totparam))
     for j in range(totparam):
-        dRF[:, j] = np.concatenate([vec(derivs["dghx"][:, :, j]), vech_dyn(derivs["dOm"][:, :, j])])
+        dRF[:, j] = np.concatenate([f(np.asarray(derivs[k][..., j])) for k, f in dred])
     r["dREDUCEDFORM"] = np.vstack([np.hstack([np.zeros((n, nsc)), derivs["dYss"]]), dRF])
-    pr = pruned_first_order(ghxx, ghu, Sigma, Yss, indvobs, nlags, useautocorr, nstatic, nspred,
-                            dict(derivs, nsc=nsc))
+    if order == 1:
+        pr = pruned_first_order(ghxx, ghu, Sigma, Yss, indvobs, nlags, useautocorr, nstatic, nspred,
+                                dict(derivs, nsc=nsc))
+    else:
+        pr = pruned_higher_order(derivs["dr"], Sigma, indvobs, nlags, useautocorr, nstatic, nspred, order, derivs, nsc,
+                                 bool(getattr(model, "_replicate_dynare_bugs", False)))
     r["pruned"] = pr
     r["MEAN"], r["dMEAN"] = pr["E_y"], pr["dE_y"]
     if not opts["no_identification_moments"]:
@@ -558,6 +659,11 @@ def get_jacobians(model, ghx, ghu, ys, pp, Sigma, derivs, indvobs, nstatic, nspr
             dO = dOm_all[ig * obs_nbr ** 2:(ig + 1) * obs_nbr ** 2, :]
             S += (1.0 if ig == 0 else 2.0) * (dO.conj().T @ dO)
         S = np.real(2 * np.pi * S / (2 * nf - 1))
+        r["dSPECTRUM_NO_MEAN"] = S
+        r["dSPECTRUM"] = S + pr["dE_y"].T @ pr["dE_y"]
+    elif not opts["no_identification_spectrum"] and order > 1:
+        S = _spectrum_gram(pr, nsc, grid_nbr, all_moves=opts["analytic_derivation_mode"] == 1 or not as_dynare(
+            "order3-spectrum-shock-parameters", getattr(model, "_replicate_dynare_bugs", False)))
         r["dSPECTRUM_NO_MEAN"] = S
         r["dSPECTRUM"] = S + pr["dE_y"].T @ pr["dE_y"]
     elif not opts["no_identification_spectrum"] and opts["analytic_derivation_mode"] == 1 and \
@@ -912,6 +1018,8 @@ def identification_options(raw, totparam_nbr, prior_exist, default_mode=0):
     o.setdefault("analytic_derivation", 1)
     o.setdefault("order", 1)
     o["order"] = int(o["order"])
+    if o["order"] > 1:
+        o["analytic_derivation"] = 0               # run.m: not compatible with the analytic derivatives of the likelihood
     o.setdefault("analytic_derivation_mode", default_mode)
     o["analytic_derivation_mode"] = int(o["analytic_derivation_mode"])
     if not prior_exist:
@@ -1081,8 +1189,8 @@ class Identification:
                 "identification.run: discretionary_policy and ramsey_policy require analytic_derivation_mode=-1. Resetting the option."]
         if self.prior_exist and not self.est.prior.is_bayesian:
             self.opts["prior_mc"] = 1                 # only bounds in estimated_params: one single point
-        if self.opts["order"] != 1:
-            raise NotImplementedError("identification: orders 2 and 3 are not ported (order=1 only)")
+        if self.opts["order"] not in (1, 2, 3):
+            raise NotImplementedError("identification: order must be 1, 2 or 3 (Dynare's pruned state space goes up to order 3)")
         if self.opts["analytic_derivation_mode"] not in (0, 1, -1, -2):
             raise NotImplementedError("identification: analytic_derivation_mode must be 0, 1, -1 or -2")
 
@@ -1199,9 +1307,16 @@ class Identification:
                     raise NotImplementedError("identification: the steady-state file changes parameter values although "
                                               "analytic_derivation_mode is 0 or 1 (Dynare's analytic derivatives are then "
                                               "wrong); use analytic_derivation_mode=-2")
-                d = perturbation_params_derivs(m, self.indpmodel, self.indpstderr, self.indpcorr, ys=ys, params=pp,
-                                               numerical=numerical,
-                                               kron=self.opts["analytic_derivation_mode"] == 1)
+                if self.opts["order"] > 1:
+                    from .perturbation_params_derivs import solution_derivatives
+                    dr = self._higher_rules(ys, pp, Sigma)
+                    d = solution_derivatives(m, dr, Sigma, self.indpmodel, self.indpstderr, self.indpcorr, order=self.opts["order"], params=pp,
+                                             mode=-2 if numerical else 0, replicate_dynare_bugs=bool(getattr(m, "_replicate_dynare_bugs", False)))
+                    d["dr"], d["ghx"], d["ghu"] = dr, np.asarray(dr["ghx"], float), np.asarray(dr["ghu"], float)
+                else:
+                    d = perturbation_params_derivs(m, self.indpmodel, self.indpstderr, self.indpcorr, ys=ys, params=pp,
+                                                   numerical=numerical,
+                                                   kron=self.opts["analytic_derivation_mode"] == 1)
             except (SteadyStateError, BlanchardKahnError) as exc:
                 from .dynare_errors import info_from_exception
                 stop = IdentificationStop(str(exc))
@@ -1212,6 +1327,21 @@ class Identification:
         finally:
             m.Sigma_e = old_sigma
         return {"ys": ys, "pp": pp, "Sigma": Sigma, "derivs": d}
+
+    def _higher_rules(self, ys, pp, Sigma):
+        """``compute_decision_rules`` at order 2 (dyn_second_order_solver.m) or 3 (the k-order library)."""
+        from .korder import KOrderError, k_order
+        from .perturbation import BlanchardKahnError
+        kw = dict(ys=np.asarray(ys, float), params=np.asarray(pp, float), pruning=True, loglinear=False, Sigma_e=Sigma)
+        if self.opts["order"] == 2 and not self.model.options.get("stoch_simul", {}).get("k_order_solver"):
+            from .second_order import second_order
+            return second_order(self.model, **kw)
+        try:
+            return k_order(self.model, order=self.opts["order"], **kw)
+        except KOrderError as exc:
+            err = BlanchardKahnError(str(exc))
+            err.info = getattr(exc, "info", None) or (9,)
+            raise err from None
 
     # ---------------------------------------------------------------------------------------- analytic_derivation_mode = -1
     def _fd_point(self, theta):
@@ -1245,6 +1375,10 @@ class Identification:
                 ys, pp = np.asarray(ys, float), np.asarray(pp, float)
                 if not (np.all(np.isfinite(ys)) and np.all(np.isfinite(pp))):
                     raise SteadyStateError("steady state or parameters are not finite")
+                if self.opts["order"] > 1:
+                    dr = self._higher_rules(ys, pp, Sigma)
+                    return {"ys": ys, "pp": pp, "Sigma": np.asarray(Sigma, float), "ghx": np.asarray(dr["ghx"], float),
+                            "ghu": np.asarray(dr["ghu"], float), "dr": dr}
                 sol = first_order(m, ys=ys, params=pp, loglinear=False)
             except (SteadyStateError, BlanchardKahnError) as exc:
                 raise _FDFailure(str(exc)) from None
@@ -1292,14 +1426,23 @@ class Identification:
         ghx, ghu = base["ghx"], base["ghu"]
         Sigma = base["Sigma"]
 
+        order = self.opts["order"]
+        higher = []
+        if order > 1:
+            from .perturbation_params_derivs import RULES, _finite_differences
+            higher = [k for q in range(2, order + 1) for k in RULES[q]]
+
         def f_sol(x):
             r = self._fd_point(x)
-            return np.concatenate([r["Sigma"].ravel(order="F"), r["ghx"].ravel(order="F"), r["ghu"].ravel(order="F")])
+            return np.concatenate([r["Sigma"].ravel(order="F"), r["ghx"].ravel(order="F"), r["ghu"].ravel(order="F")]
+                                  + [np.asarray(r["dr"][k], float).ravel(order="F") for k in higher])
         dSG = self._fjaco(f_sol, x0)
         a = nexo * nexo
         dSigma = dSG[:a].reshape((nexo, nexo, tot), order="F")
         dghx = dSG[a:a + n * nspred].reshape((n, nspred, tot), order="F")
-        dghu = dSG[a + n * nspred:].reshape((n, nexo, tot), order="F")
+        a += n * nspred
+        dghu = dSG[a:a + n * nexo].reshape((n, nexo, tot), order="F")
+        a += n * nexo
         dOm = np.zeros((n, n, tot))
         dCorr = np.zeros((nexo, nexo, tot))
         for jp in range(ns + nc):
@@ -1317,6 +1460,14 @@ class Identification:
              "dYss": dys[np.ix_(order_var, self.indpmodel)], "dSigma_e": dSigma, "dCorrelation_matrix": dCorr,
              "dghx": dghx, "dghu": dghu, "dOm": dOm, "dg1": np.moveaxis(dJ, 0, 2), "ghx": ghx, "ghu": ghu,
              "order_var": order_var}
+        if order > 1:
+            for k in higher:
+                size = np.asarray(base["dr"][k]).size
+                d["d" + k] = dSG[a:a + size].reshape((n, tot) if k == "ghs2" else (n, size // n, tot), order="F")
+                a += size
+            xs = np.asarray(m.exo_steady(), float)
+            g = [m.dynamic_sparse_derivs(k, np.tile(base["ys"], 3), xs, pp, base["ys"]) for k in range(1, order + 1)]
+            d.update(dr=base["dr"], model_derivatives=(g, _finite_differences(m, self.indpmodel, pp, xs, 1e-5, order)[1]))
         return {"ys": base["ys"], "pp": base["pp"], "Sigma": Sigma, "derivs": d, "x0": x0}
 
     def _fd_for(self, sol):
@@ -1330,8 +1481,11 @@ class Identification:
         def f(x):
             r = self._fd_point(x)
             Yss = r["ys"][self.order_var]
-            pr = pruned_first_order(r["ghx"], r["ghu"], r["Sigma"], Yss, self.indvobs, nlags, useautocorr, self.nstatic,
-                                    self.nspred)
+            if self.opts["order"] > 1:
+                pr = pruned_higher_order(r["dr"], r["Sigma"], self.indvobs, nlags, useautocorr, self.nstatic, self.nspred, self.opts["order"])
+            else:
+                pr = pruned_first_order(r["ghx"], r["ghu"], r["Sigma"], Yss, self.indvobs, nlags, useautocorr, self.nstatic,
+                                        self.nspred)
             if flag == 1:
                 E = pr["Corr_yi"] if useautocorr else pr["Var_yi"]
                 return np.concatenate([vech_dyn(pr["Var_y"])] + [vec(E[:, :, i]) for i in range(nlags)])
@@ -1630,8 +1784,11 @@ class Identification:
             normaliz_prior_std = np.array(self.est.prior.p2, float)
         else:
             normaliz_prior_std = np.full(tot, np.nan)
-        data = self._simulate_data(sol, o["periods"])
-        AHess = self._try_asymptotic_hessian(theta, sol, J, data)
+        if o["order"] > 1:                # analysis.m: the asymptotic Hessian is for order 1 only; the moments' uncertainty is simulated at order 1
+            AHess = None
+        else:
+            data = self._simulate_data(sol, o["periods"])
+            AHess = self._try_asymptotic_hessian(theta, sol, J, data)
         ide_hess = {}
         if AHess is not None and not isinstance(tol_rank, str) and np.min(np.linalg.eigvalsh((AHess + AHess.T) / 2)) < -tol_rank:
             AHess = None                  # error('Analytic Hessian is not positive semi-definite!') -> catch

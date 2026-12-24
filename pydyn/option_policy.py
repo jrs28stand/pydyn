@@ -664,3 +664,70 @@ _promote("estimation", sorted(k for k in SPECS["estimation"]["refused"] if k.sta
 for _name, _k in NO_EFFECT:                    # accepted, with a warning (no_effect)
     if _k in SPECS[_name]["refused"]:
         _promote(_name, [_k])
+
+
+# ------------------------------------------------------------------------------------------------ method_of_moments
+#: manual names of the options of ``method_of_moments`` -> the fields of options_mom_ the preprocessor writes (DynareBison.yy)
+MOM_OPTION_FIELDS = {
+    **{k: k for k in (
+        "add_tiny_number_to_cholesky", "additional_optimizer_steps", "aim_solver", "cova_compute", "datafile", "dirname",
+        "dr_cycle_reduction_maxiter", "dr_cycle_reduction_tol", "dr_logarithmic_reduction_maxiter", "dr_logarithmic_reduction_tol", "drop",
+        "first_obs", "graph_format", "hp_filter", "huge_number", "k_order_solver", "load_mh_file", "load_results_after_load_mh", "logdata",
+        "lyapunov_complex_threshold", "lyapunov_doubling_tol", "lyapunov_fixed_point_tol", "mh_conf_sig", "mh_drop", "mh_init_scale_factor",
+        "mh_jscale", "mh_posterior_mode_estimation", "mh_recover", "mh_replic", "mode_compute", "mode_file", "nobs", "nodiagnostic",
+        "nodisplay", "nograph", "noprint", "one_sided_hp_filter", "order", "plot_priors", "posterior_max_subsample_draws", "prefilter",
+        "prior_trunc", "pruning", "qz_criterium", "qz_zero_threshold", "relative_irf", "replic", "schur_vec_tol", "silent_optimizer",
+        "sub_draws", "xls_range", "xls_sheet")},
+    **{k: "mom." + k for k in ("analytic_jacobian", "analytic_standard_errors", "bartlett_kernel_lag", "bounded_shock_support", "burnin",
+                               "mom_method", "penalized_estimator", "se_tolx", "seed", "simulation_method", "simulation_multiple", "verbose",
+                               "weighting_matrix", "weighting_matrix_scaling_factor")},
+    "irf_matching_file": "mom.irf_matching_file.name", "bandpass_filter": "bandpass.passband",
+    "brooks_gelman_plotrows": "convergence.brooksgelman.plotrows", "geweke_interval": "convergence.geweke.geweke_interval",
+    "taper_steps": "convergence.geweke.taper_steps", "raftery_lewis_diagnostics": "convergence.rafterylewis.indicator",
+    "raftery_lewis_qrs": "convergence.rafterylewis.qrs", "mcmc_jumping_covariance": "MCMC_jumping_covariance",
+    "mh_initialize_from_previous_mcmc": "mh_initialize_from_previous_mcmc.status",
+    "mh_initialize_from_previous_mcmc_directory": "mh_initialize_from_previous_mcmc.directory",
+    "mh_initialize_from_previous_mcmc_prior": "mh_initialize_from_previous_mcmc.prior",
+    "mh_initialize_from_previous_mcmc_record": "mh_initialize_from_previous_mcmc.record", "mh_nblocks": "mh_nblck",
+    "mh_tune_guess": "mh_tune_jscale.guess", "mh_tune_jscale": "mh_tune_jscale.target", "mode_check": "mode_check.status",
+    "mode_check_neighbourhood_size": "mode_check.neighbourhood_size", "mode_check_number_of_points": "mode_check.number_of_points",
+    "mode_check_symmetric_plots": "mode_check.symmetric_plots", "optim": "optim_opt", "posterior_sampler_options":
+    "posterior_sampler_options.sampling_opt", "posterior_sampling_method": "posterior_sampler_options.posterior_sampling_method", "tex": "TeX",
+    "no_posterior_kernel_density": "estimation.moments_posterior_density.indicator",
+    "use_penalized_objective_for_hessian": "hessian.use_penalized_objective",
+}
+SPECS["method_of_moments"] = dict(
+    honoured=frozenset(MOM_OPTION_FIELDS.values()) | {"mh_tune_jscale.status", "bandpass.indicator", "dr_cycle_reduction",
+                                                      "dr_logarithmic_reduction", "lyapunov_db", "lyapunov_fp", "lyapunov_srs"},
+    harmless=frozenset(), refused=frozenset())
+#: lyapunov= / dr= of the command -> the flag set
+_MOM_CHOICES = {"lyapunov": {"doubling": "lyapunov_db", "fixed_point": "lyapunov_fp", "square_root_solver": "lyapunov_srs", "default": None},
+                "dr": {"cycle_reduction": "dr_cycle_reduction", "logarithmic_reduction": "dr_logarithmic_reduction", "default": None}}
+
+
+def mom_option_names(mom_method, options):
+    """The options of ``method_of_moments`` with the manual's names as the preprocessor's JSON holds them (for
+    ``Results.method_of_moments``)."""
+    out = {"mom.mom_method": str(mom_method).upper()}
+    for k, v in options.items():
+        if k in _MOM_CHOICES:
+            if v not in _MOM_CHOICES[k]:
+                raise ValueError(f"method_of_moments: {k}={v!r} (one of {', '.join(_MOM_CHOICES[k])})")
+            if _MOM_CHOICES[k][v]:
+                out[_MOM_CHOICES[k][v]] = True
+            continue
+        field = MOM_OPTION_FIELDS.get(k, k if k in SPECS["method_of_moments"]["honoured"] else None)
+        if field is None:
+            raise ValueError(f"method_of_moments has no option {k!r}")
+        if k == "bandpass_filter":
+            out["bandpass.indicator"] = True
+        if k == "mh_tune_jscale":
+            out["mh_tune_jscale.status"] = bool(v)
+            if v is True or not v:
+                continue
+        if k == "no_posterior_kernel_density":
+            v = not v
+        if k == "weighting_matrix" and isinstance(v, str):
+            v = [v]
+        out[field] = v
+    return out

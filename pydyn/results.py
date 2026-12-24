@@ -71,6 +71,7 @@ from .latex import LatexMixin
 from .pruned_ss import PrunedStateSpaceMixin
 from .results_sp import ShockPathsMixin
 from .results_occ import OccbinMixin
+from .results_mom import MethodOfMomentsMixin
 from .results_pf import DetShocksMixin
 from .gfx import Gfx as _Gfx
 from .figures import FiguresMixin
@@ -1406,6 +1407,7 @@ class _FunctionsMixin:
             **self._functions_mi(),
             **self._functions_ppf(),
             **self._functions_pruned(),
+            **self._functions_mom(),
         }
 
     def fn_command(self, kind):
@@ -1634,7 +1636,7 @@ class _FunctionsMixin:
 
     def fn_save(self, args, nargout):
         """``save file.mat a b`` / ``save('file', 'a', 'b')``: a MAT-file (MATLAB's format) in the .mod file's own
-        folder.  Sandbox: a plain file name (no path), extension .mat, no options; a file that exists is overwritten
+        folder.  Sandbox: a plain file name (no path), extension .mat, options ``-append`` and ``-struct``; a file that exists is overwritten
         only if pydyn.dynare() wrote it (recorded with its SHA-256 in <mod folder>/<name>/pydyn_written_files.json)
         and nobody changed it since.  Numeric, logical and char arrays, cell arrays and scalar structs of them."""
         import hashlib
@@ -1644,9 +1646,11 @@ class _FunctionsMixin:
         if not args or not all(isinstance(a, str) for a in args):
             raise Unsupported("save with computed (non-char) arguments", "file")
         append = "-append" in args
-        if any(a.startswith("-") and a != "-append" for a in args):
-            raise Unsupported(f"save with options {[a for a in args if a.startswith('-') and a != '-append']}", "file")
-        args = [a for a in args if a != "-append"]
+        as_fields = "-struct" in args                     # save('file', '-struct', 's'[, 'a', 'b']): the fields of s as variables
+        plain = ("-append", "-struct", "-v7", "-v6", "-7", "-6", "-mat", "-mat7-binary", "-mat-binary")     # (one file format is written)
+        if any(a.startswith("-") and a not in plain for a in args):
+            raise Unsupported(f"save with options {[a for a in args if a.startswith('-') and a not in plain]}", "file")
+        args = [a for a in args if a not in plain]
         if not args:
             raise Unsupported("save: no file name", "file")
         fname, names = args[0], list(args[1:])
@@ -1664,6 +1668,18 @@ class _FunctionsMixin:
             names = [n for n in sc.vars if n not in _HOST_GLOBALS]
         data = {}
         omitted = []
+        if as_fields:
+            if len(args) < 2:
+                raise MatlabError("save: missing struct name")
+            whole = sc.vars.get(names[0]) if names[0] not in _HOST_GLOBALS else getattr(self, names[0])
+            if not isinstance(whole, Struct):
+                raise MatlabError(f"save: '{names[0]}' is not a scalar structure")
+            fields = names[1:] or list(whole)
+            for n in fields:
+                if n not in whole:
+                    raise MatlabError(f"save: no such field '{names[0]}.{n}'")
+                data[n] = _to_mat_file(whole[n], n)
+            names = []
         for n in names:
             if n in _HOST_GLOBALS:
                 d = self._mat_host_struct(n, getattr(self, n), omitted)
@@ -1837,7 +1853,7 @@ class _FunctionsMixin:
 
 class Results(_Core, _FunctionsMixin, OccbinMixin, DetShocksMixin, EstimationMixin, BackwardMixin, ExtendedPathMixin, VarModelMixin, ConditionalForecastMixin, FiguresMixin,
               NextMixin, IdentificationMixin, MiMixin, PriorMixin, PriorPosteriorFunctionMixin, PrunedStateSpaceMixin, ShockPathsMixin,
-              LatexMixin, PosteriorTablesMixin, IdentificationPlotsMixin, GsaMixin, BvarMixin):
+              MethodOfMomentsMixin, LatexMixin, PosteriorTablesMixin, IdentificationPlotsMixin, GsaMixin, BvarMixin):
     """The workspace of a .mod file run by :func:`dynare` (see the module docstring).
 
     Dynare's commands are methods acting on the live workspace: keyword arguments are written into

@@ -60,6 +60,13 @@ def estimation_objective(est, bounds=None, counter=None):
             fval, code, pen = est.objective(theta)
             return fval, code, pen, None
         return fb
+    if getattr(est, "no_contributions", False):   # method_of_moments (pydyn.mom): mom.objective_function returns df = []
+        def fm(theta):
+            if counter is not None:
+                counter[0] += 1
+            fval, code, pen = est.objective(np.asarray(theta, float), bounds)
+            return fval, code, pen, None
+        return fm
     lb, ub = (est.lb, est.ub) if bounds is None else bounds
     nonlinear = hasattr(est, "run_filter")        # pydyn.nonlinear_estimation (particle filters)
 

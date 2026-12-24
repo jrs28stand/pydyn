@@ -699,6 +699,9 @@ def _load_session(sess, store, est, mode, seed, kw, replic, nblck, MAX_nruns, me
         ac, fe = _write_one_chain(store, npar, j + 1, segs, d[j], dp[j], a[j], nv[j], mc.rng_snapshots[j],
                                   None if old is None else old[j + 1])
         _record_chain_end(record, j, d[j][-1], dp[j][-1], ac, fe, replic, mc.final_states[j])
+    if mc.proposal_chol is not None and np.size(mc.proposal_chol):
+        # posterior_sampler_core.m: record.ProposalCovariance = d, the proposal of this session (use_mh_covariance_matrix changes it)
+        record["ProposalCovariance"], record["ProposalScaleVec"] = np.asarray(mc.proposal_chol, float), _col(mc.jscale_vector)
     _finish(store, record)
     return mc
 
@@ -941,8 +944,10 @@ def _estim_params_struct(sess):
         idx = np.flatnonzero(np.any(A != 0, axis=0)) + 1.0
         return idx.reshape(1, -1) if A.size > 1 else (idx.reshape(1, -1) if idx.size else np.zeros((0, 0)))
 
-    def union(row, col):                          # union(row, col): sorted unique values, a column; both empty: 0x0
+    def union(row, col):                          # union(row, col): sorted unique values, a column; 0x0 when empty
         v = np.union1d(row.ravel(), col.ravel())
+        if col.size == 1 and row.size > 1:        # (one number is a row as well)
+            return v.reshape(1, -1)
         return _col(v) if v.size else np.zeros((0, 0))
 
     h_rows, s_rows = nonzero_rows(H), nonzero_rows(Sg)

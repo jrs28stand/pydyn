@@ -4712,9 +4712,14 @@ def _ismember(I, a, nout):
         return [np.bool_(bool(hit)), _F(hit[0] if hit else 0)][:max(nout, 1)] if nout > 1 else np.bool_(bool(hit))
     if isinstance(x, str) and isinstance(s, str):
         return np.bool_(x == s) if len(x) != 1 else np.bool_(x in s)
+    if isinstance(x, Cell) and isinstance(s, str):           # validsetinputs.m: a char set is the cell {s}
+        s = Cell([s], (1, 1))
     if isinstance(x, Cell) and isinstance(s, Cell):
         if nout > 1:
-            raise Unsupported("ismember with two outputs on cell arrays")
+            if len(set(s.items)) != len(s.items):
+                raise Unsupported("ismember with two outputs and repeated names in the set")
+            ix = np.array([s.items.index(c) + 1.0 if c in s.items else 0.0 for c in x.items]).reshape(x.shape, order="F")
+            return [ret(ix > 0), ret(ix)]
         return ret(np.array([c in s.items for c in x.items], bool).reshape(x.shape, order="F"))
     if is_num(x) and is_num(s):
         if nout > 1:
@@ -9729,6 +9734,11 @@ def _sample_hp_filter(I, a, nout):
         raise MatlabError("sample_hp_filter: y must be a matrix with at least 4 rows")
     T = y.shape[0]
     s = 1600.0 if len(a) < 2 or (isinstance(a[1], np.ndarray) and a[1].size == 0) else scalar(a[1], "s")
+    from . import _ckernel
+    if _ckernel.lib() is not None and np.isrealobj(y) and s > 0 and np.isfinite(y).all():
+        from .moments import hp_filter
+        trend, cycle = hp_filter(y, s)
+        return [ret(trend), ret(cycle)][:max(nout, 1)]
     last = getattr(I, "_hp_factor", None)                 # the factors of the last length and s: a script filters its variables one by one
     if last is None or last[0] != (T, s):
         last = I._hp_factor = ((T, s), splu(hp_matrix(T, s)))

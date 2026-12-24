@@ -788,6 +788,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 if smc:
                     # dynare_estimation_1.m: issmc -> options_.mode_compute = 0 (no optimiser), mh_replic = 0, load_mh_file = false
                     mc_ = 0
+                est.optimizer_options = self.options_
                 if isinstance(mc_, str) and not mc_.strip().lstrip("-").isdigit():
                     # mode_compute=<name of a function>: dynare_minimize_objective.m calls feval(name, objective, start_value)
                     mode = est.mode(mode_compute=self._user_minimizer(est, mc_), rng=self.rng)
@@ -916,6 +917,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if mc is not None and not smc:
             self._mcmc_diagnostics(est, mc)
             self._set_metropolis(est, mc)
+            self.tex_posterior_mean(est)
             self.fig_prior_posterior(est)
         elif mc is not None:
             self._set_metropolis_smc(mc)
@@ -976,7 +978,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self._est_ctx = {"est": est, "mode": mode, "mc": mc, "theta": theta}      # what conditional_forecast's parameter sets read
         self._install_dataset_objects()
 
-    def _load_results_after_load_mh(self):
+    def _load_results_after_load_mh(self, folder="Output", suffix="_results", inside=None):
         """``options_.load_results_after_load_mh`` with ``load_mh_file`` (dynare_estimation_1.m): the fields set by
         mcmc_diagnostics, marginal_density, GetPosteriorParametersStatistics, PlotPosteriorDistributions and
         GetPosteriorMeanVariance are taken from ``<fname>/Output/<fname>_results.mat`` (the ``oo_`` saved by an earlier
@@ -984,11 +986,13 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         replaced, so ``oo_`` ends as Dynare's does (the file is read like Dynare's ``load(..., 'oo_')``)."""
         from scipy.io import loadmat
         R = _R()
-        path = self.dname_dir() / "Output" / f"{self.name}_results.mat"
+        path = self.dname_dir() / folder / f"{self.name}{suffix}.mat"
         try:
             old = R.mat_value(loadmat(str(path), squeeze_me=False, chars_as_strings=True, struct_as_record=True)["oo_"])
         except (OSError, KeyError, ValueError) as exc:
             raise R.ResultsError(f"estimation: load_results_after_load_mh: cannot read oo_ from {path.name} ({exc})") from None
+        if inside is not None and isinstance(old, Struct):              # mom.run: the fields of oo_.mom
+            old = old.get(inside)
         if not isinstance(old, Struct):
             raise R.ResultsError(f"estimation: load_results_after_load_mh: oo_ of {path.name} is not a struct")
         if "convergence" in old:
@@ -1029,7 +1033,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         cova_compute or mode_compute 5 and 6): the file the later ``mode_file=`` of the same or another .mod file reads."""
         R = _R()
         data = {"xparam1": R._to_mat_file(R.col(np.asarray(mode.x, float)), "xparam1"),
-                "parameter_names": R._to_mat_file(R.cellstr(est.dynare_names()), "parameter_names"),
+                "parameter_names": R._to_mat_file(R.cellstr(list(est.names)), "parameter_names"),
                 "fval": float(-mode.log_posterior)}
         if mode.hessian is not None and (est.options.get("cova_compute", True) or int(est.options["mode_compute"] or 0) in (5, 6)):
             data["hh"] = np.asarray(mode.hessian, float)
@@ -1661,7 +1665,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self.fig_priors(est)
         return est
 
-    def _set_prior(self, est):
+    def _set_prior(self, est, definition=True):
         from .smoother import prior_mode
         R = _R()
         p = est.prior
@@ -1676,7 +1680,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         h["second"] = R.col(p.p7)
         s["hyperparameters"] = h
         self.set_oo("prior", s)
-        self._write_prior_definition(est)
+        if definition:                                # set_prior.m
+            self._write_prior_definition(est)
 
     def _add_oo(self, path, tree):
         """``oo_.<path>.<field> = ...`` for every field of ``tree``: Dynare assigns them one by one, so fields that an earlier
