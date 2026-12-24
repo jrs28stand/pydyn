@@ -917,6 +917,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if mc is not None and not smc:
             self._mcmc_diagnostics(est, mc)
             self._set_metropolis(est, mc)
+            self.tex_posterior_mean(est)
             self.fig_prior_posterior(est)
         elif mc is not None:
             self._set_metropolis_smc(mc)

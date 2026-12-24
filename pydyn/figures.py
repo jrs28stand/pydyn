@@ -500,6 +500,7 @@ class FiguresMixin:
                 g.text(0.25, 0.5, "log-post")
                 g.text(0.69, 0.5, "log-dist kernel" if minimum else "log-lik kernel")
             self._fig_save(f"{self.name}/graphs/{self.name}_CheckPlots{plt}")
+        self.tex_check_plots(n, minimum)
 
     def fig_prior_posterior(self, est):
         """``PlotPosteriorDistributions.m``: prior and posterior densities (and the posterior mode), 3 x 3 per figure; fills
@@ -541,6 +542,7 @@ class FiguresMixin:
                 self._fig_save(f"{self.name}/graphs/{self.name}_PriorsAndPosteriors{fig_no}")
                 sub = 0
         self.set_oo("prior_density", prior)
+        self.tex_priors_posteriors(npar)
 
     def fig_posterior_irf(self, mom, shocks, variables, periods):
         """``PosteriorIRF_core2.m``: the posterior IRFs with their HPD bands, 3 x 3 per figure, in ``<dname>/Output``.
@@ -671,6 +673,7 @@ class FiguresMixin:
                 g.xlim([xx[0], xx[-1]])
                 g.title(crit)
             self._fig_save(f"{self.name}/graphs/{self.name}_mdiag")
+        self.tex_brooks_gelman(npar, npardisp, multi is not None)
 
     # ------------------------------------------------------------------ OccBin
     def fig_occbin(self, var_list, steady_state):

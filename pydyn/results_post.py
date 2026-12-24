@@ -409,7 +409,9 @@ class ConvergenceMixin:
         if hasattr(mc, "method") and not hasattr(mc, "particles"):
             # record.InefficiencyFactorsPerBlock of the last <fname>_mh_history_<n>.mat (before the 2000-draws test)
             from . import mh_files
-            mh_files.store_inefficiency_factors(self, est, _post.inefficiency_factors(mc, float(self.opt("mh_drop", 0.5))))
+            ifac = _post.inefficiency_factors(mc, float(self.opt("mh_drop", 0.5)))
+            mh_files.store_inefficiency_factors(self, est, ifac)
+            self.tex_inefficiency_factors(est, ifac)
         if method != "slice" and T <= 2000:
             return                                   # "MCMC convergence diagnostics are not computed ..."
         names = [_dynare_parameter_name(est, n) for n in est.names]
@@ -430,6 +432,8 @@ class ConvergenceMixin:
                 e["prob_chi2_test"] = R.row(gw["prob_chi2_test"][b, j])
                 st[nm] = e
             items.append(st)
+            self.tex_geweke(est, np.column_stack([gw["moments"]["posteriormean"][b], gw["moments"]["posteriorstd"][b], gw["prob_chi2_test"][b]]),
+                            T, gi, ts, drop, b + 1)
         conv = R.rstruct("oo_.convergence")
         conv["geweke"] = StructArray(items, "oo_.convergence.geweke is a struct array")
         if self.opt_flag("convergence.rafterylewis.indicator"):
@@ -448,6 +452,7 @@ class ConvergenceMixin:
                 e["N_min"] = _F(float(r["N_min"]))
                 e["parameter_names"] = R.cellstr(names)
                 ritems.append(e)
+                self.tex_raftery_lewis(est, r, qrs, b + 1)
             conv["raftery_lewis"] = StructArray(ritems, "oo_.convergence.raftery_lewis is a struct array")
         if "raftery_lewis" not in conv:
             # mcmc_diagnostics.m sets oo_.convergence.raftery_lewis(block).parameter_names whatever the indicator says

@@ -27,6 +27,7 @@ The statement ``method_of_moments`` (``mom.run`` with its options, results, file
 """
 from __future__ import annotations
 
+import contextlib
 import math
 
 import numpy as np
@@ -657,17 +658,14 @@ class MomentsEstimation(Estimation):
             held = self._calibrated_cov
         if self.moment_order == 1 and _rl.exact():              # the port of the m-file with Octave's operators
             from . import analytic_derivation_octave as AO
-            if AO.available(self.model):
+            with contextlib.suppress(AO.NotPorted):
                 C = np.array(self._corr0, float)
                 for i, (a, b) in enumerate(corr):
                     C[a, b] = C[b, a] = theta[len(shocks) + i]
-                try:
-                    D = AO.perturbation_params_derivs(self.model, ys, params, dr["ghx"], dr["ghu"], np.asarray(Q, float), C, pars, shocks, corr,
-                                                      numerical=self.mom["analytic_derivation_mode"] == -2)
-                    D["n_shock_params"], D["indpstderr"] = len(shocks) + len(corr), shocks
-                    hold_covariances(D, held)
-                except AO.NotPorted:
-                    D = None
+                D = AO.perturbation_params_derivs(self.model, ys, params, dr["ghx"], dr["ghu"], np.asarray(Q, float), C, pars, shocks, corr,
+                                                  numerical=self.mom["analytic_derivation_mode"] == -2)
+                D["n_shock_params"], D["indpstderr"] = len(shocks) + len(corr), shocks
+                hold_covariances(D, held)
         if D is None:
             D = solution_derivatives(self.model, dr, Q, pars, shocks, corr, order=self.moment_order, params=params,
                                      mode=self.mom["analytic_derivation_mode"], qz_criterium=self.options["qz_criterium"], held_covariances=held)
@@ -710,6 +708,17 @@ class MomentsEstimation(Estimation):
         if code and (self._residuals is None or code not in (177, 178)):
             return np.full(self.mom["mom_nbr"], float(self.options["huge_number"]))
         return self._residuals
+
+
+def sqrt_diag(V):
+    """``sqrt(diag(V))``: complex where a variance is negative, as in Octave."""
+    d = np.diag(np.asarray(V))
+    with np.errstate(all="ignore"):
+        if np.iscomplexobj(d) or np.any(d < 0):
+            s = np.sqrt(d.astype(complex))
+            s[np.isnan(d)] = np.nan
+            return s if np.any(s.imag) else s.real
+        return np.sqrt(d)
 
 
 def standard_errors(est, theta, model_moments, model_moments_params_derivs, log=print, warn=None):
@@ -764,8 +773,7 @@ def standard_errors(est, theta, model_moments, model_moments_params_derivs, log=
         cov = 1 / T * A
         for x in (Dt, WW, S, WW, D, A):
             cov = _mul(cov, x)
-    with np.errstate(all="ignore"):
-        return np.sqrt(np.diag(cov).astype(complex)), cov
+    return sqrt_diag(cov), cov
 
 
 def j_test(est, theta, Q, model_moments):

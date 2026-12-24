@@ -1000,6 +1000,10 @@ class MethodOfMomentsMixin:
             self._mom_log("For analytical standard errors, the parameter-Jacobians of the dynamic model and of the steady-state will be computed "
                           "numerically,\nbecause the steady-state changes estimated parameters. Option 'analytic_derivation_mode' reset to -2.")
             self.set_options("analytic_derivation_mode", _F(-2.0))
+            if bool(getattr(m, "_replicate_dynare_bugs", False)):
+                # fjaco reads options_.dynatol, which default_option_mom_values.m does not hand over to options_mom_
+                self._mom_stop("structure has no member 'dynatol' (Dynare 7.2 stops here: analytic_standard_errors does not run when the "
+                               "steady state changes estimated parameters; pydyn runs it with replicate_dynare_bugs=False)")
             est.mom["analytic_derivation_mode"] = -2
         # test_for_deep_parameters_calibration.m, after the steady state set its parameters (Dynare warns before as well)
         nan = [n for n, v in zip(m.param_names, p1) if v != v]
@@ -1273,7 +1277,7 @@ class MethodOfMomentsMixin:
         self._mom_store_final(est, est.last, False)
         last = dict(est.last)
         se, cov = standard_errors(est, theta, last["model_moments"], last.get("model_moments_params_derivs"), log=self._mom_log, warn=self._mom_warn)
-        mode.stderr = se.real if np.iscomplexobj(se) and not se.imag.any() else se
+        mode.stderr = se
         if cova:
             with np.errstate(all="ignore"):
                 try:
@@ -1303,6 +1307,7 @@ class MethodOfMomentsMixin:
                 self._put_param(tree, nm, _F(float(val.real)) if np.imag(val) == 0 else np.complex128(val))
             out[name] = tree
         self._mom_log(_estimates_text(est, np.asarray(x, float), np.real(stdh), title, field))
+        self.tex_estimation_table(est, x, np.real(stdh), title)
         return out
 
     def _mom_table(self, est, x, stdh, title, field):
@@ -1315,7 +1320,6 @@ class MethodOfMomentsMixin:
             self._mom_warn("Some estimated standard deviations are negative.\n         Dynare internally works with variances so that the sign "
                            "does not matter.\n         Nevertheless, it is recommended to impose either prior restrictions (Bayesian Estimation)\n"
                            "         or a lower bound (ML) to assure positive values.")
-        self.tex_estimation_table(est, x, np.real(stdh), title)
 
     def _mom_check_hessian(self, est, theta, hessian):
         """``check_hessian_at_the_mode.m``."""
@@ -1408,6 +1412,7 @@ class MethodOfMomentsMixin:
             if "posterior_mode" not in self.oo_ or method == "slice":
                 self._set_mh_mode(est, mc)
             self._set_metropolis(est, mc)
+            self.tex_posterior_mean(est)
             self.fig_prior_posterior(est)
             if self.opt_flag("load_mh_file") and self.opt_flag("load_results_after_load_mh"):
                 self._load_results_after_load_mh(folder="method_of_moments", suffix="_mom_results", inside="mom")
@@ -1758,9 +1763,8 @@ def _scaled_inverse(hh):
 
 
 def _stderr(V):
-    with np.errstate(all="ignore"):
-        s = np.sqrt(np.diag(np.asarray(V)).astype(complex))
-    return s.real if not np.any(s.imag) else s
+    from .mom import sqrt_diag
+    return sqrt_diag(V)
 
 
 def _estimates_text(est, x, stdh, title, field):
