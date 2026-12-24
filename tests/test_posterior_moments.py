@@ -460,3 +460,39 @@ def test_plain_api_prior_draws_are_dprior_draw(load, monkeypatch):
     assert seen and np.array_equal(x, y)
     xs, share = pm.prior_draws(est, 5, OctaveRandom(3))
     assert xs.shape == (5, 12) and len(seen) >= 6
+
+
+@pytest.mark.parametrize("octave", [False, True])
+def test_many_series_at_once_equal_one_by_one(octave):
+    """posterior_moments_series and _repeated_draws_corrections give the bits of the functions for one series."""
+    from pydyn import posterior as P
+    from pydyn import reflapack
+    rng = np.random.default_rng(11)
+
+    def same(a, b):
+        assert list(a) == list(b)
+        for k in a:
+            assert type(a[k]) is type(b[k]) and np.shape(a[k]) == np.shape(b[k]), k
+            assert np.asarray(a[k]).tobytes() == np.asarray(b[k]).tobytes(), k
+    with reflapack.octave_exact(octave):
+        for trial in range(120):
+            n, m = int(rng.choice([2, 3, 9, 10, 57, 400, 1501])), int(rng.integers(1, 90 if trial % 9 == 0 else 12))
+            x = rng.normal(size=(n, m)) * 10.0 ** rng.integers(-7, 7, m) + rng.choice([0.0, 1.0, 30.0], m)
+            keep = np.maximum.accumulate(np.where(rng.random(n) < 0.4, np.arange(n), 0))       # repeats of a chain
+            x = x[keep]
+            if trial % 5 == 0:
+                x[:, 0] = 3.0                                                               # no variance
+                x[:, -1] = 1e-9 * np.arange(n) + 2.2e-16 * rng.integers(0, 5, n)            # neighbours within 2 eps
+            if trial % 11 == 0:
+                x[rng.integers(0, n), rng.integers(0, m)] = rng.choice([np.nan, np.inf])
+            ko = None if trial % 3 else {"gridpoints": 256, "bandwidth": 0, "kernel_function": ["triangle", "Gaussian", "quartic"][trial % 9 // 3]}
+            rd = None if trial % 2 else P.RepeatedDraws(x, replicate=trial % 4 == 0)
+            for density in (True, False):
+                with np.errstate(all="ignore"):
+                    want = [P.posterior_moments(x[:, j], 0.9, density, ko, rd) for j in range(m)]
+                    got = P.posterior_moments_series(x, 0.9, density, ko, rd)
+                assert len(got) == m
+                for a, b in zip(want, got):
+                    same(a, b)
+            xs = np.sort(np.ascontiguousarray(x.T), axis=1)
+            assert P._repeated_draws_corrections(xs).tolist() == [P._repeated_draws_correction(v) for v in xs]

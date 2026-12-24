@@ -5751,8 +5751,28 @@ def _err_struct(exc):
 
 
 _PLAIN_NAME = re.compile(r"[A-Za-z]\w*")
-_PARAM_LOOP = re.compile(r"\s*(?P<p>[A-Za-z]\w*)\s*=\s*M_\.param_names\{\s*(?P<i>\w+)\s*\}\s*;\s*\n"
+_PARAM_LOOP = re.compile(r"\s*(?P<p>[A-Za-z]\w*)\s*=\s*(?P<d>deblank\(\s*)?M_\.param_names\{\s*(?P<i>\w+)\s*(?P<c>,\s*:\s*)?\}\s*(?(d)\)\s*);\s*\n"
                          r"\s*eval\(\s*\[\s*(?P<q>\w+)(?:\s*,\s*|\s+)' = M_\.params\('(?:\s*,\s*|\s+)int2str\(\s*(?P<j>\w+)\s*\)(?:\s*,\s*|\s+)'\);'\s*\]\s*\)\s*;\s*")
+
+
+_EVAL_TEXTS: dict = {}
+
+
+def _parse_eval(code):
+    """The statements of the text of an ``eval`` (kept: files that read parameters by name evaluate the same texts at every call; a
+    syntax tree is never changed)."""
+    body = _EVAL_TEXTS.get(code)
+    if body is None:
+        body, _ = parse(code)
+        if len(_EVAL_TEXTS) > 5000:
+            _EVAL_TEXTS.clear()
+        _EVAL_TEXTS[code] = body
+    return body
+
+
+def _loops():
+    from . import matlab_loops
+    return matlab_loops
 
 
 class Interpreter:
@@ -6322,6 +6342,8 @@ class Interpreter:
 
     #: run straight-line functions through pydyn.matlab_compile (opt in: the block functions of the preprocessor)
     compile_straight = False
+    #: run functions that are called again and again through pydyn.matlab_loops
+    compile_loops = True
 
     def call_user(self, f, funcs, args, nargout):
         if self.compile_straight:
@@ -6329,6 +6351,9 @@ class Interpreter:
             r = matlab_compile.try_call(self, f, funcs, args, nargout)
             if r is not None:
                 return r
+        r = _loops().try_function(self, f, funcs, args, nargout) if self.compile_loops else None
+        if r is not None:
+            return r
         varargin = bool(f.ins) and f.ins[-1] == "varargin"
         nfixed = len(f.ins) - (1 if varargin else 0)
         if len(args) > nfixed and not varargin:
@@ -6425,7 +6450,7 @@ class Interpreter:
         if not isinstance(code, str):
             raise Unsupported("eval of a non-string", "eval")
         try:
-            body, funcs = parse(code)
+            body = _parse_eval(code)
         except ParseError as exc:
             raise Unsupported(f"eval: cannot parse {code[:60]!r}: {exc}", "eval") from None
         return self.run_parsed(body, sc, nout)
@@ -6456,7 +6481,15 @@ class Interpreter:
                 self.setvar(sc, s.var, self.empty_loop_value)      # MATLAB: the variable becomes empty
             elif self._parameter_loop(s, sc, values):
                 return None
-            for v in values:
+            again = _loops().for_plan(s, len(values))
+            for k, v in enumerate(values):
+                if k == again:                                    # pydyn.matlab_loops: the rest of the passes in one piece
+                    r = _loops().run_for(self, s, sc, values, k)
+                    if r is not None:
+                        if r:
+                            raise _ReturnSig
+                        return None
+                    again = _loops().next_try(k)
                 self.tick()
                 self.setvar(sc, s.var, v)
                 try:
@@ -6467,7 +6500,18 @@ class Interpreter:
                     continue
             return None
         if t is While:
-            while truth(self.ev(s.cond, sc)):
+            again, k = _loops().while_plan(s), 0
+            while True:
+                if k == again:
+                    r = _loops().run_while(self, s, sc)
+                    if r is not None:
+                        if r:
+                            raise _ReturnSig
+                        return None
+                    again = _loops().next_try(k)
+                if not truth(self.ev(s.cond, sc)):
+                    break
+                k += 1
                 self.tick()
                 try:
                     self.exec_block(s.body, sc)
@@ -6475,6 +6519,7 @@ class Interpreter:
                     break
                 except _ContinueSig:
                     continue
+            _loops().while_done(s, k)
             return None
         if t is Switch:
             body = self.switch_body(s, sc)
@@ -6528,9 +6573,11 @@ class Interpreter:
         n = len(values)
         if [float(v) for v in values] != list(range(1, n + 1)) or n > len(names.items) or n > params.size:
             return False
+        if m["c"] and names.shape[1] != 1:                 # {ii,:} is one name only in a column
+            return False
         names = names.items[:n]
-        taken = {"M_", "eval", "int2str", s.var, m["p"]}
-        for k in ("eval", "int2str"):
+        taken = {"M_", "eval", "int2str", "deblank", s.var, m["p"]}
+        for k in ("eval", "int2str") + (("deblank",) if m["d"] else ()):
             if k in sc.vars or k in sc.funcs or k in self.dir_files():
                 return False
         if sc.global_names or not all(type(v) is str and v not in taken and _PLAIN_NAME.fullmatch(v) and v not in KEYWORDS for v in names):
@@ -7698,7 +7745,15 @@ class ModSession:
                 return self.undecidable(s, u)
             if not values:
                 sc.vars[s.var] = I.empty_loop_value
-            for v in values:
+            again = _loops().for_plan(s, len(values))
+            for k, v in enumerate(values):
+                if k == again:                                    # pydyn.matlab_loops: the rest of the passes in one piece
+                    r = _loops().run_for(I, s, sc, values, k, base=True)
+                    if r is not None:
+                        if r:
+                            raise _ReturnSig
+                        return None
+                    again = _loops().next_try(k)
                 I.tick()
                 sc.vars[s.var] = v
                 try:
@@ -7711,7 +7766,16 @@ class ModSession:
                     return self.undecidable(s, esc.u)
             return None
         if t is While:
+            again, k = _loops().while_plan(s), 0
             while True:
+                if k == again:
+                    r = _loops().run_while(I, s, sc, base=True)
+                    if r is not None:
+                        if r:
+                            raise _ReturnSig
+                        return None
+                    again = _loops().next_try(k)
+                k += 1
                 I.tick()
                 self.current = s
                 try:

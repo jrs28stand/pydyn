@@ -52,8 +52,9 @@ by `pydyn.options.HONOURED_MATLAB_OPTIONS` as before.
 The interpreter runs the MATLAB code people put in `.mod` and steady-state files. It is sandboxed:
 - Python builtins are unreachable.
 - Helper functions from `addpath` folders are interpreted, never run natively.
-- Writes are confined to the model's folder and never overwrite files pydyn did not write, except that `save_params_and_steady_state`
-  replaces the data file it names, as Dynare does (never a link, a model source or a program).
+- Writes are confined to the model's folder and never overwrite files pydyn did not write, with two exceptions, as in Dynare (never a link, a
+  model source or a program): `save_params_and_steady_state` replaces the data file it names, and `save` replaces a `.mat` file and keeps the
+  original as `<name>.mat.orig`. Both give a warning.
 
 It deliberately refuses these:
 - **Data types and objects:** complex numbers, classes, function handles beyond simple ones, N-d cell and char arrays.

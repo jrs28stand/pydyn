@@ -1,7 +1,8 @@
 {
- "why": "P42: corrected; the reference is Dynare's run with the stored draws deleted before the second estimation. optimization_info: the minimiser's run time and counters, which pydyn refuses to give",
+ "why": "P42: corrected; the reference is Dynare's run with the stored draws deleted before the second estimation. optimization_info: the minimiser's run time and counters, which pydyn refuses to give. metropolis.Variance: bug mh-posterior-variance-parts, corrected by default (tests/test_posterior_variance.py)",
  "ignore": [
-  "oo_.posterior.optimization.optimization_info"
+  "oo_.posterior.optimization.optimization_info",
+  "oo_.posterior.metropolis.Variance"
  ],
  "mode": "default"
 }

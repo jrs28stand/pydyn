@@ -102,14 +102,33 @@ def test_save_writes_a_mat_file_in_the_model_folder(tmp_path):
         pydyn.dynare(tmp_path / "sv.mod")
 
 
-def test_save_never_overwrites_other_files_or_leaves_the_folder(tmp_path):
-    (tmp_path / "data_s.mat").write_bytes(b"not pydyn's")
+def test_save_replaces_a_foreign_file_and_keeps_the_original(tmp_path):
+    f, orig = tmp_path / "data_s.mat", tmp_path / "data_s.mat.orig"
+    (tmp_path / "sv.mod").write_text(SAVE_MOD)
+    f.write_bytes(b"not pydyn's")
+    with pytest.warns(UserWarning, match=r"is replaced, as in Dynare; the original is kept as data_s\.mat\.orig"):
+        r = pydyn.dynare(tmp_path / "sv.mod")
+    np.testing.assert_array_equal(loadmat(f)["w"], r.vars["w"])
+    assert orig.read_bytes() == b"not pydyn's"
+    with warnings.catch_warnings(record=True) as w:                  # now the file is pydyn's: no second copy, no warning
+        warnings.simplefilter("always")
+        pydyn.dynare(tmp_path / "sv.mod")
+    assert not any("is replaced" in str(x.message) for x in w) and orig.read_bytes() == b"not pydyn's"
+    f.write_bytes(b"another one")                                   # a different foreign file: the first copy is not lost
+    with pytest.warns(UserWarning, match=r"kept as data_s\.mat\.orig2"):
+        pydyn.dynare(tmp_path / "sv.mod")
+    assert orig.read_bytes() == b"not pydyn's" and (tmp_path / "data_s.mat.orig2").read_bytes() == b"another one"
+
+
+def test_save_never_writes_through_a_link_or_leaves_the_folder(tmp_path):
+    (tmp_path / "real.mat").write_bytes(b"not pydyn's")
+    (tmp_path / "data_s.mat").symlink_to(tmp_path / "real.mat")
     (tmp_path / "sv.mod").write_text(SAVE_MOD)
     with pytest.raises(pydyn.ResultsError, match="not overwritten"):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             pydyn.dynare(tmp_path / "sv.mod")
-    assert (tmp_path / "data_s.mat").read_bytes() == b"not pydyn's"
+    assert (tmp_path / "real.mat").read_bytes() == b"not pydyn's"
     for line in ("save ../x.mat w;", "save('/tmp/x.mat', 'w');", "save x.txt w;", "save -ascii x.mat w;"):
         d = tmp_path / str(abs(hash(line)))
         d.mkdir()
@@ -138,14 +157,14 @@ def test_functions_behind_addpath_run_and_write_next_to_the_mod_file(tmp_path):
     assert (tmp_path / "sub" / "gen_out.mat").exists() and not (tmp_path / "gen_out.mat").exists()
 
 
-def test_addpath_refuses_to_overwrite_a_file_pydyn_did_not_write(tmp_path):
+def test_a_function_that_replaces_a_foreign_file_keeps_the_original(tmp_path):
     (tmp_path / "sub").mkdir()
     (tmp_path / "gen.m").write_text("function gen(n)\nx = n;\nsave('gen_out.mat', 'x');\nend\n")
     (tmp_path / "sub" / "gen_out.mat").write_bytes(b"precious")
     (tmp_path / "sub" / "a.mod").write_text(_TINY + "addpath('..');\ngen(3);\n")
-    with pytest.raises(pydyn.ResultsError):
-        _run_mod(tmp_path / "sub" / "a.mod")
-    assert (tmp_path / "sub" / "gen_out.mat").read_bytes() == b"precious"
+    _run_mod(tmp_path / "sub" / "a.mod")
+    assert loadmat(tmp_path / "sub" / "gen_out.mat")["x"] == 3
+    assert (tmp_path / "sub" / "gen_out.mat.orig").read_bytes() == b"precious"
 
 
 def test_addpath_refuses_a_file_that_shadows_a_builtin(tmp_path):

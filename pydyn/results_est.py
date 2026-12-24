@@ -1452,8 +1452,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 out["HPDsup"][v] = R.col(b["hpd"][:, 1])
                 continue
             rd = getattr(self, "_pm3_repeats", None) if repeats is None else repeats
-            mom = [_post.posterior_moments(draws[:, t, c], mh_conf_sig, density=dens, kernel_options=ko, repeats=rd)
-                   for t in range(T)]
+            mom = _post.posterior_moments_series(draws[:, :, c], mh_conf_sig, density=dens, kernel_options=ko, repeats=rd)
             out["Mean"][v] = R.col([x["mean"] for x in mom])
             out["Median"][v] = R.col([x["median"] for x in mom])
             out["Var"][v] = R.col([x["variance"] for x in mom])
@@ -2512,7 +2511,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         """oo_.posterior.metropolis.{mean, Variance} as GetPosteriorMeanVariance.m computes them: chain after chain and
         file after file (``ceil(MaxNumberOfBytes/(npar+2)/8)`` draws per file), recursively, the demeaned products
         divided by the number of kept draws (not N - 1) and the mean of the first file's kept draws fixed by
-        ``ceil(mh_drop*draws - draws already seen + 1)``."""
+        ``ceil(mh_drop*draws - draws already seen + 1)``.  Dynare demeans every part with the mean of the parts so far; the variance
+        is taken around the mean of all kept draws unless its bugs are reproduced (``mh-posterior-variance-parts``)."""
         R = _R()
         d = np.asarray(mc.draws, float)
         nb, T, npar = d.shape
@@ -2521,6 +2521,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         rep = bool(getattr(self.model, "_replicate_dynare_bugs", False))
         # Dynare starts from the scalar mean 0: with replicate_dynare_bugs the mean stays a scalar while every kept file part is one draw
         mean, var, kept_n = None, np.zeros((npar, npar)), 0
+        parts = []
         thr = drop * T
         for i in range(nb):
             seen = 0
@@ -2543,6 +2544,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 var = (kept_n * var + dm.T @ dm) / (kept_n + k)
                 seen += nf
                 kept_n += k
+                parts.append(x2)
+        if len(parts) > 1 and not dynare_bug("mh-posterior-variance-parts", rep, self.model):
+            dm = np.concatenate(parts) - mean
+            var = dm.T @ dm / kept_n
         if mean is None:                  # no kept part at all: Dynare's scalar 0 (replicate_dynare_bugs) or the zero vector
             mean = 0.0 if rep else np.zeros(npar)
         post = self.oo_.get("posterior")
