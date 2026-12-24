@@ -501,6 +501,13 @@ def _getrf(A):
     return LU, ipiv, info.value
 
 
+def getrs(LU, ipiv, B):
+    """``dgetrs``: the solution for the right-hand sides ``B`` with the factors of ``dgetrf``."""
+    X, n, info = _f(B), LU.shape[0], _c_int(0)
+    _LIBS[1].dgetrs_(_ch("N"), _i(n), _i(X.shape[1]), _ptr(LU), _i(max(1, n)), _iptr(ipiv), _ptr(X), _i(max(1, n)), ctypes.byref(info), _ONE)
+    return X
+
+
 def _gecon(LU, anorm):
     lap = _LIBS[1]
     n = LU.shape[0]

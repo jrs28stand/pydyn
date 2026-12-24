@@ -16,9 +16,9 @@ from pydyn.results import ResultsError
 
 DATA = Path(__file__).parent / "data" / "mom"
 REF = json.loads((DATA / "mom_octave.json").read_text())
-#: relative tolerance where a last-bit difference of a named part is amplified: g2, g4 (analytic derivatives: other order of the sums), g3 (the same), g6d, g6e (matrix reductions, numerical derivatives with
-#: a step of 1e-5), s3, s4 (bits of the k-order library)
-TOL = {"g2": 1e-7, "g4": 1e-4, "g3": 1e-8, "g6d": 1e-7, "g6e": 1e-5, "s3": 1e-3, "s4": 1e-9}
+#: relative tolerance where the results are not Octave's to the last bit: g3 (the pruned system's derivatives at order 3 are summed in another order);
+#: s3, s4: Dynare's k-order library adds in the order of its threads, two runs in Octave differ as much
+TOL = {"g3": 1e-8, "s3": 1e-3, "s4": 1e-9}
 
 
 def run(tmp_path, text, name="case", **kw):

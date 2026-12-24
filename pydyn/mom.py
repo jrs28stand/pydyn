@@ -381,7 +381,7 @@ class MomentsEstimation(Estimation):
                           Sigma_e=Q)
                 if not korder:                     # dyn_second_order_solver.m; the pruning tensors of the k-order library are not needed
                     from .second_order import second_order
-                    return second_order(m, **kw)
+                    return second_order(m, reduction=getattr(m, "_reduction_default", None), **kw)
                 return k_order(m, order=2, **kw)
             return k_order(m, order=self.moment_order, ys=np.asarray(ys, float), params=params, pruning=bool(self.mom.get("pruning")),
                            loglinear=False, qz_criterium=qz, Sigma_e=Q)
@@ -615,9 +615,13 @@ class MomentsEstimation(Estimation):
             fval = fval + self.penalty_or_prior(theta)
         self._residuals = r
         if derivs is not None and o["analytic_jacobian"]:
-            J = _mul(self._scaled_Sw(), -derivs)
+            Sw = self._scaled_Sw()
+            J = np.column_stack([_mul(Sw, -derivs[:, k:k + 1]) for k in range(derivs.shape[1])])
+            # df(jp) = dresiduals'*residuals + residuals'*dresiduals, with the penalty's derivative
+            self._gradient = 2.0 * np.array([_dot(J[:, k], self._residuals[:len(J)]) for k in range(J.shape[1])])
             if o["penalized"]:
                 J = np.vstack([J, np.diag(1.0 / p2)])
+                self._gradient = self._gradient + 1.0 / p2 ** 2 * d + d / p2 ** 2
             self._residuals_jacobian = J
         return fval
 
@@ -658,15 +662,19 @@ class MomentsEstimation(Estimation):
         D, held = None, ()
         if not dynare_bug("ad-calibrated-shock-covariance", _bug(self), self.model):
             held = self._calibrated_cov
-        if self.moment_order == 1 and _rl.exact():              # the port of the m-file with Octave's operators
-            from . import analytic_derivation_octave as AO
+        numerical = self.mom["analytic_derivation_mode"] == -2
+        if _rl.exact() and self.moment_order <= 2 and self.mom["analytic_derivation_mode"] != -1 and not (self.moment_order == 2 and held):
+            from . import analytic_derivation_octave as AO       # the port of the m-file with Octave's operators
             with contextlib.suppress(AO.NotPorted):
                 C = np.array(self._corr0, float)
                 for i, (a, b) in enumerate(corr):
                     C[a, b] = C[b, a] = theta[len(shocks) + i]
                 D = AO.perturbation_params_derivs(self.model, ys, params, dr["ghx"], dr["ghu"], np.asarray(Q, float), C, pars, shocks, corr,
-                                                  numerical=self.mom["analytic_derivation_mode"] == -2)
-                D["n_shock_params"], D["indpstderr"] = len(shocks) + len(corr), shocks
+                                                  numerical=numerical)
+                if self.moment_order == 2:
+                    D = AO.second_order_derivatives(self.model, D, dr, _numerical_dg2(self.model, D["_work"]) if numerical else None)
+                D["n_shock_params"], D["indpstderr"], D["indpcorr"] = len(shocks) + len(corr), shocks, corr
+                D["octave"] = True
                 hold_covariances(D, held)
         if D is None:
             D = solution_derivatives(self.model, dr, Q, pars, shocks, corr, order=self.moment_order, params=params,
@@ -687,7 +695,7 @@ class MomentsEstimation(Estimation):
             self.compute_derivs = False
         if code or self._residuals_jacobian is None:
             return f, code, pen, np.full(self.n, np.nan), None
-        return f, code, pen, 2.0 * (self._residuals_jacobian.T @ self._residuals), None
+        return f, code, pen, self._gradient, None
 
     def residuals_jacobian(self, theta):
         """``df`` with ``vector_output``: the Jacobian of :meth:`residuals`."""
@@ -711,6 +719,15 @@ class MomentsEstimation(Estimation):
         if code and (self._residuals is None or code not in (177, 178)):
             return np.full(self.mom["mom_nbr"], float(self.options["huge_number"]))
         return self._residuals
+
+
+def _numerical_dg2(model, w):
+    """``dg2`` of ``analytic_derivation_mode = -2`` (``fjaco``) for :func:`pydyn.analytic_derivation_octave.second_order_derivatives`."""
+    from .analytic_derivation_octave import legacy_terms
+    from .perturbation_params_derivs import _finite_differences
+    rows, cols, _ = model.dynamic_sparse_derivs(2, w["y3n"], w["x"], w["params"], w["ys"])
+    dg = _finite_differences(model, w["indpmodel"], w["params"], w["x"], 1e-5, 2)[1]
+    return [legacy_terms(w, rows, cols, d[1]) for d in dg]
 
 
 def sqrt_diag(V):
