@@ -381,6 +381,8 @@ def try_call(interp, f, funcs, args, nargout):
     """The outputs of ``f(args)`` as the interpreter's ``call_user`` returns them, or None when the interpreter must run it."""
     ent = _CACHE.get(id(f))
     if ent is None or ent[0] is not f or ent[1] != id(funcs):
+        if len(_CACHE) > 3000:
+            _CACHE.clear()
         ent = _CACHE[id(f)] = (f, id(funcs), {})
     key = (nargout, signature(args))
     fn = ent[2].get(key, False)
