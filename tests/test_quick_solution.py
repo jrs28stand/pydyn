@@ -74,14 +74,11 @@ def test_solution_bit_for_bit(est, monkeypatch):
         for p, q_ in zip((*s1, *c1), (*s0, *c0)):
             assert np.array_equal(p, q_, equal_nan=True)
     assert solved > 60
-    if est.model.steady_state_model is not None:
-        assert used == pytest.approx(solved, abs=8)
+    assert used == pytest.approx(solved, abs=8)
 
 
 def test_changes_are_noticed(est, monkeypatch):
     """a method replaced on the model, another option, another initial value: no stale numbers"""
-    if est.model.steady_state_model is None:
-        pytest.skip("solved numerically")
     est.log_posterior(est.x0)
     assert quick(est) is not None
     calls = []

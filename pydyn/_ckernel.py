@@ -213,6 +213,9 @@ def lib():
     f.argtypes = [_i, _i, _i, _dp, _dp, _dp, _dp, _dp, _dp, _lp, _vp, _i, _d, _d, _dp, _dp, _lp, _ip, _vp, _i]
     L.pydyn_rg_lyap_backsub.restype = _i
     L.pydyn_rg_lyap_backsub.argtypes = [_i, _i, _vp, _q, _q, _vp, _q, _q, _vp, _i, _d]
+    L.pydyn_rg_smoother_fwd.restype = L.pydyn_rg_smoother_bwd.restype = _i
+    L.pydyn_rg_smoother_fwd.argtypes = [_i] * 5 + [_vp] * 6 + [_d] + [_vp] * 8
+    L.pydyn_rg_smoother_bwd.argtypes = [_i] * 5 + [_vp] * 11
     L.pydyn_rg_solution.restype = _i
     L.pydyn_rg_solution.argtypes = [_i, _i, _i, _vp, _vp, _d, _d] + [_vp] * 5
     L.pydyn_rg_lik.restype = _i
@@ -499,6 +502,35 @@ def smoother_forward(T, Z, QQ, H, Y, di_list, kalman_tol, d, nk, a, P, atilde, v
     finally:
         lb.pydyn_set_ref_matmul(0)
     return st, tf.value
+
+
+def smoother_regrouped(T, Z, QQ, H, Y, di_list, kalman_tol, d, nk, a, P, atilde, v, iF, L, aK, PK, QRt, r, alphahat, etahat):
+    """The stationary phase of ``smoother._smoother_multivariate`` in the faster order of ``_ckernels/regroup.c`` (equal up to rounding): 0,
+    422, or None when the other kernels have to run.  With ``L`` None the backward pass runs too (it needs no ``L``, and the smoothed state
+    uncertainty is not wanted); otherwise only the forward pass, which fills ``L``."""
+    _check(a, P, atilde, v, iF, L, aK, PK, r, alphahat, etahat)
+    pp, smpl = Y.shape
+    n = T.shape[0]
+    lb = lib()
+    if lb.pydyn_rg_level(-1) == 0 or n > REGROUP_MAX or Z.shape != (pp, n) or np.count_nonzero(Z) != pp or not pp:
+        return None
+    z = np.argmax(Z, axis=1).astype(np.int64)
+    if not np.all(Z[np.arange(pp), z] == 1.0):
+        return None
+    T, QQ, H, Yt, QRt = [np.ascontiguousarray(x, float) for x in (T, QQ, np.broadcast_to(H, (pp, pp)), np.nan_to_num(Y.T), QRt)]
+    ne = QRt.shape[0]
+    _sizes("smoother_regrouped", T=(T, (n, n)), QQ=(QQ, (n, n)), a=(a, (smpl + 1, n)), P=(P, (smpl + 1, n, n)), atilde=(atilde, (smpl, n)),
+           v=(v, (smpl, pp)), iF=(iF, (smpl, pp, pp)), L=(L, (smpl, n, n)), aK=(aK, (nk, n, smpl + nk)), PK=(PK, (nk, n, n, smpl + nk)),
+           QRt=(QRt, (ne, n)), r=(r, (smpl + 1, n)), alphahat=(alphahat, (smpl, n)), etahat=(etahat, (smpl, ne)))
+    obs = _obs_mask(di_list, smpl, pp)
+    st = lb.pydyn_rg_smoother_fwd(n, pp, smpl, int(d), int(nk), _addr(T), _addr(z), _addr(QQ), _addr(H), _addr(Yt), _addr(obs),
+                                  float(kalman_tol), *[_addr(x) for x in (a, P, atilde, v, iF)], _ptr(L), _addr(aK), _ptr(PK))
+    if st == 3:
+        return None
+    if st == 0 and L is None and lb.pydyn_rg_smoother_bwd(n, pp, ne, smpl, int(d), _addr(T), _addr(z), _addr(obs),
+                                                          *[_addr(x) for x in (iF, v, a, P, QRt, r, alphahat, etahat)]):
+        return None
+    return st
 
 
 def smoother_backward(Z, di_list, iF, v, L, a, P, QRt, d, r, N, alphahat, etahat, V, octave=False):

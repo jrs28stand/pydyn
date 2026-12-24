@@ -7,7 +7,7 @@
 """The solution at one parameter vector for the plain case of an estimation, without the layers of the general functions.
 
 An evaluation of the likelihood of a small model spends most of its time not in arithmetic but between the functions that do it.  For a model with a
-compiled ``steady_state_model`` block, solved with the QZ decomposition at order 1, :class:`QuickSolution` does what
+compiled ``steady_state_model`` block (or a linear one that its initial values solve), solved with the QZ decomposition at order 1, :class:`QuickSolution` does what
 ``steady.steady_state`` and ``Estimation._solve_from_steady_state`` do in the same order with the same numbers (tests/test_quick_solution.py: bit
 for bit), on Python lists and with one call of the compiled code.  It only ever gives a finished solution: whatever else happens (an error, a residual above
 the tolerance, a value that is not finite, Blanchard-Kahn conditions that fail) gives None, and the general functions then run from the start and decide.
@@ -32,6 +32,7 @@ def _tokens(est):
     d = m.__dict__
     return (m, m.steady_state_model, m.steady_state_fn, m._ff, m.jac_rows, m.jac_cols, m._det_view, est._state_var, est._loggable,
             d.get("_reduction_default"), d.get("steady_state"), d.get("static_resid"), d.get("dynamic_jac"), d.get("dynamic_jac_values"),
+            getattr(m, "steady_state_file", None),
             est.__dict__.get("_aim"), o["loglinear"], o["qz_criterium"], o["qz_zero_threshold"], steady.COMPILE_BLOCK, steady.DYNARE_CHECKS,
             steady.steady_state, _model.CODEGEN)
 
@@ -41,7 +42,8 @@ class QuickSolution:
         self.tokens = tokens
         self.ok = False
         m = est.model
-        if (m.steady_state_fn is not None or m.steady_state_model is None or not steady.COMPILE_BLOCK or not steady.DYNARE_CHECKS
+        if (m.steady_state_fn is not None or not steady.COMPILE_BLOCK or not steady.DYNARE_CHECKS or steady.WARM_START
+                or m.steady_state_model is None and getattr(m, "steady_state_file", None) is not None
                 or steady.steady_state is not _STEADY_STATE or _model.CODEGEN != "fast" or m._det_view is not None or m.n_exo_det
                 or getattr(m, "_ext_names", None) or getattr(m, "functions", None) or getattr(m, "matlab_functions", None)
                 or getattr(m, "_reduction_default", None) is not None or getattr(est, "_aim", False)
@@ -50,7 +52,7 @@ class QuickSolution:
                 or not _ckernel.quick_ready()):
             return
         try:
-            self.block = steady._compiled_block(m)[0]
+            self.block = None if m.steady_state_model is None else steady._compiled_block(m)[0]
         except (SyntaxError, NotImplementedError):
             return
         n, k = m.n_endo, m.n_exo
@@ -95,6 +97,11 @@ class QuickSolution:
         p0 = p_in.tolist()
         y, p, x = list(self.y0), list(p0), self.x
         try:
+            if self.block is None:
+                # no steady_state_model: only where the initial values solve the static model exactly (a linear model in deviations):
+                # every algorithm returns them unchanged
+                r = self.resid(y, x, p, None)
+                return (y, p) if not any(r) else None
             self.block(y, x, p)
             if not math.isfinite(sum(y)):                     # (a sum that overflows: the general code)
                 return None

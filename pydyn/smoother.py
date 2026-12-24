@@ -49,6 +49,7 @@ from scipy import linalg
 from .model import ModelError
 from .dynare_bugs import dynare_bug, scoped as _scoped
 from . import _ckernel
+from .reflapack import regroup as _regroup
 
 __all__ = ["smooth", "shock_decomposition", "initial_condition_decomposition", "group_shocks",
            "check", "load_data", "SmootherResult", "ShockDecomposition", "SmootherError",
@@ -454,7 +455,6 @@ def _smoother_multivariate(T, Z, R, Q, H, Pinf1, Pstar1, Y, di_list, nk, kalman_
     aK = np.zeros((nk, mm, smpl + nk))
     PK = np.zeros((nk, mm, mm, smpl + nk)) if want_PK else None
     iF = np.zeros((smpl, pp, pp))
-    L = np.zeros((smpl, mm, mm))
     P = np.zeros((smpl + 1, mm, mm))
     # heteroskedastic_filter: Q is (n_exo, n_exo, smpl + 1); period t (0-based) predicts with Q[:, :, t + 1]
     # and its smoothed shocks use Q[:, :, t] (missing_DiffuseKalmanSmootherH1_Z.m)
@@ -549,6 +549,16 @@ def _smoother_multivariate(T, Z, R, Q, H, Pinf1, Pstar1, Y, di_list, nk, kalman_
     d = t
     P[d] = Pstar[d]
     fast = not qvec and _ckernel.lib() is not None
+    alphahat, etahat, r = np.zeros((smpl, mm)), np.zeros((smpl, Q.shape[0])), np.zeros((smpl + 1, mm))
+    L, done, whole = np.zeros((smpl, mm, mm)) if want_V else None, None, False
+    if fast and t < smpl and _regroup():                  # default mode: the same sums in a faster order (_ckernels/regroup.c)
+        done = _ckernel.smoother_regrouped(T, Z, QQ, H, Y, di_list, kalman_tol, d, nk, a, P, atilde, v, iF, L, aK, PK, QRt, r, alphahat, etahat)
+        if done:
+            return done
+        if done == 0:
+            t, whole = smpl, not want_V
+    if L is None and not whole:
+        L = np.zeros((smpl, mm, mm))
     if fast and t < smpl:
         # compiled stationary phase, bit for bit with the loop below
         st, _ = _ckernel.smoother_forward(T, Z, QQ, H, Y, di_list, kalman_tol, d, nk, a, P, atilde, v, iF, L,
@@ -596,13 +606,10 @@ def _smoother_multivariate(T, Z, R, Q, H, Pinf1, Pstar1, Y, di_list, nk, kalman_
         t += 1
 
     # ---- backward pass
-    alphahat = np.zeros((smpl, mm))
-    etahat = np.zeros((smpl, Q.shape[0]))
-    r = np.zeros((smpl + 1, mm))
     N = np.zeros((smpl + 1, mm, mm)) if want_V else None
     V = np.zeros((smpl, mm, mm)) if want_V else None
     V0 = None
-    if fast and d < smpl:
+    if fast and d < smpl and not whole:
         _ckernel.smoother_backward(Z, di_list, iF, v, L, a, P, QRt, d, r, N, alphahat, etahat, V)
     for t in (range(smpl - 1, d - 1, -1) if not fast else ()):
         di = di_list[t]

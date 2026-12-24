@@ -111,6 +111,26 @@ def test_same_period_of_the_steady_gain_and_same_decisions(monkeypatch):
     assert other <= 3
 
 
+def test_variances_of_very_different_size(monkeypatch):
+    """kalman_filter.m's second attempt on the correlation matrix, in the compiled filter"""
+    rng, ran = np.random.default_rng(13), []
+    real = ck.kalman_filter
+    monkeypatch.setattr(ck, "kalman_filter", lambda *a, **k: (ran.append(real(*a, **k)[0]), real(*a, **k))[1])
+    for i in range(60):
+        n = int(rng.integers(3, 10))
+        T, QQ, H, z, Y = system(rng, n, n, 3, 4, 50)
+        s = np.ones(n)
+        s[z] = 10.0 ** rng.uniform(-4, 4, 3)
+        T, QQ, Y = T * s[:, None] / s, QQ * np.outer(s, s), Y * s[z][:, None]
+        P = K.lyapunov_symm(T, QQ)
+        old, new = both(monkeypatch, lambda: K.kalman_filter(Y, np.zeros(n), P, T, QQ, H, z, return_lik=True))
+        if np.isinf(old[0]):
+            assert np.isinf(new[0])
+            continue
+        assert abs(new[0] - old[0]) <= 1e-8 * abs(old[0])
+    assert ran.count(3) > 10 and ran[1::2].count(0) > 50
+
+
 def ld_inverse(F):
     """(det, inverse) in long double by Gauss-Jordan elimination with pivoting"""
     n = len(F)
