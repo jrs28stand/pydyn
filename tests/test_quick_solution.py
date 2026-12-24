@@ -95,3 +95,39 @@ def test_changes_are_noticed(est, monkeypatch):
     est.options["qz_criterium"] = old
     est._solve_cache.clear()
     assert np.isfinite(est.log_posterior(est.x0))
+
+
+def test_plain_likelihood_against_the_steps_in_python(est, monkeypatch):
+    """the one call after the solution against the same kernels called one after the other: densities, options, a state to start from"""
+    rng = np.random.default_rng(7)
+    real, used = est._plain_likelihood, 0
+    names = {k: est.options[k] for k in ("presample", "lik_init", "riccati_tol")}
+    a0 = 0.01 * rng.normal(size=est.model.n_endo)
+    try:
+        for i in range(60):
+            est.options.update(presample=i % 5, riccati_tol=[1e-6, 1e-12][i % 2])
+            if names["lik_init"] in (1, 2):
+                est.options["lik_init"] = 1 + i % 2
+            if i % 3 == 0:
+                monkeypatch.setattr(est.model.declared, "initial_state", [])
+                monkeypatch.setattr(est, "_filter_initial_state", lambda ys, params: a0)
+            x = est.x0 * (1 + 0.02 * rng.normal(size=est.n))
+            out = []
+            for plain in (real, lambda: None):
+                monkeypatch.setattr(est, "_plain_likelihood", plain)
+                try:
+                    with np.errstate(all="ignore"):
+                        out.append(est._minus_loglik(x, return_lik=True))
+                except estimation._Rejected as exc:
+                    out.append(exc.code)
+            monkeypatch.undo()
+            used += real() is not None
+            if isinstance(out[1], int):
+                assert out[0] == out[1]
+                continue
+            assert abs(out[0][0] - out[1][0]) <= 1e-9 * abs(out[1][0])
+            assert np.allclose(out[0][1], out[1][1], rtol=1e-8, atol=1e-9)
+    finally:
+        est.options.update(names)
+    if est.model.json_dir.parents[1].name.startswith(("est_schorfheide", "smp_schorfheide")):
+        assert used == 60

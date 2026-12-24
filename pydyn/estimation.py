@@ -2085,8 +2085,6 @@ class Estimation:
                 or o.get("lyapunov_srs") or (o["lik_init"] == 2 and not o["Harvey_scale_factor"] > 0) or self._groups["i"]
                 or self._trend_expr is not None or getattr(self, "analytic_derivation", False)):
             return None
-        if self.model.declared.initial_state is not None:          # filter_initial_state
-            return None
         key = (self._restrict, self._mf, self._obs_decl, self.data, self._data_index, self._no_more_missing)
         kept = self.__dict__.get("_plain")
         if kept is None or not all(map(_is, kept.key, key)):
@@ -2478,7 +2476,7 @@ class Estimation:
         if plain is not None:                    # the steps below in one compiled call; None: they decide
             res = plain(ys, G, Hs, Q, Hm, bool(o["loglinear"]), o["kalman_tol"], o["riccati_tol"], 2 - o["qz_criterium"],
                         o["lyapunov_complex_threshold"], float(o["Harvey_scale_factor"]) if o["lik_init"] == 2 else 0.0, int(o["presample"]),
-                        kalman.LOG2PI)
+                        kalman.LOG2PI, None if self.model.declared.initial_state is None else self._filter_initial_state(ys, params))
             if res is not None:
                 self.last_filter = "multivariate"
                 return (res[0], res[1][int(o["presample"]):]) if return_lik else res[0]

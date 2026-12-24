@@ -35,8 +35,15 @@ def _sum_sq(v):
 
 def _per_obs(est):
     """The univariate filter's one density per observation (dsge_likelihood.m's DLIK) where the estimation class offers it."""
-    import inspect
-    return {"per_observation": True} if "per_observation" in inspect.signature(est._minus_loglik).parameters else {}
+    fn = getattr(est._minus_loglik, "__func__", est._minus_loglik)
+    has = _HAS_PER_OBS.get(fn)
+    if has is None:
+        import inspect
+        has = _HAS_PER_OBS[fn] = "per_observation" in inspect.signature(fn).parameters
+    return {"per_observation": True} if has else {}
+
+
+_HAS_PER_OBS: dict = {}
 
 
 def estimation_objective(est, bounds=None, counter=None):

@@ -228,7 +228,7 @@ def lib():
     L.pydyn_rg_solution.restype = _i
     L.pydyn_rg_solution.argtypes = [_i, _i, _i, _vp, _vp, _d, _d] + [_vp] * 5
     L.pydyn_rg_lik.restype = _i
-    L.pydyn_rg_lik.argtypes = [_i] * 5 + [_vp] * 6 + [_i] + [_vp] * 4 + [_i] + [_d] * 5 + [_i, _d] + [_vp] * 3
+    L.pydyn_rg_lik.argtypes = [_i] * 5 + [_vp] * 6 + [_i] + [_vp] * 4 + [_i] + [_d] * 5 + [_i, _d] + [_vp] * 4
     L.pydyn_rg_lyapunov.restype = _i
     L.pydyn_rg_lyapunov.argtypes = [_i, _i, _vp, _vp, _vp, _q, _q, _d, _vp]
     L.pydyn_rg_level.restype = _i
@@ -496,18 +496,23 @@ class PlainLikelihood:
                    and 0 <= min(int(v.min()) for v in (self.r, self.z, self.od)) and int(self.z.max()) < n and lib().pydyn_rg_level(-1) > 0
                    and (_scipy_ready[0] or _scipy_lapack(lib())))
 
-    def __call__(self, ys, G, H, Q, Hm, loglinear, kalman_tol, riccati_tol, threshold, cthr, harvey, presample, log2pi):
-        """``(minus the log likelihood, densities)`` or None when the Python code has to run."""
+    def __call__(self, ys, G, H, Q, Hm, loglinear, kalman_tol, riccati_tol, threshold, cthr, harvey, presample, log2pi, a0=None):
+        """``(minus the log likelihood, densities)`` or None when the Python code has to run.  ``a0``: the state before the first
+        period (all variables), or None: zero."""
         n, k, pp = G.shape[0], H.shape[1], self.pp
         G, H, Q, Hm, ys = [_contiguous(x) for x in (G, H, Q, Hm, ys)]
         if (G.shape != (n, n) or H.shape != (n, k) or Q.shape != (k, k) or Hm.shape != (pp, pp) or ys.shape != (n,) or self.top >= n
                 or not 0 <= presample < self.smpl):
             return None
+        if a0 is not None:
+            if a0.shape != (n,):
+                return None
+            a0 = np.ascontiguousarray(a0[self.r], float)
         out = np.empty(self.smpl + 1)
         p = _addr(out)
         if _lib.pydyn_rg_lik(n, k, self.r.size, pp, self.smpl, _addr(G), _addr(H), *self.fixed, _addr(ys), loglinear, _addr(Q), _addr(Hm),
                              *self.tail, self.nmm, kalman_tol, riccati_tol, threshold, cthr, harvey, presample, log2pi,
-                             _addr(self.keep), p, p + 8 * self.smpl):
+                             _addr(self.keep), p, p + 8 * self.smpl, None if a0 is None else _addr(a0)):
             return None
         return float(out[-1]), out[:-1]
 

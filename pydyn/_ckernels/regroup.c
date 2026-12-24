@@ -517,13 +517,13 @@ int pydyn_kalman_lik(int pp, int smpl, int ts, int start, const double *det, con
 
 /* The plain case of Estimation._minus_loglik (dsge_likelihood.m) after the first-order solution y = G y(-1) + H u (ng variables, nu shocks, C order):
  * T = G(r, r), R = H(r, :), QQ = R Q R', P0 = lyapunov_symm(T, QQ) (harvey > 0: harvey * I, lik_init = 2), the data minus the steady state of the
- * observed variables (od; its log with loglinear), the filter from a = 0, the densities and minus their sum after the presample.
+ * observed variables (od; its log with loglinear), the filter from a = 0 (a0r NULL) or a = T a0r, the densities and minus their sum after the presample.
  * data: smpl x pp.  keep: the Schur step of the last call (2 + 3 n^2 numbers, keep[0] = 0 at first), used again for the same T.
  * Returns 0, or 1 when the Python code has to run (whatever is not finite, a singular variance, ...): nothing is decided here. */
 int pydyn_rg_lik(int ng_, int nu_, int n_, int pp_, int smpl, const double *G, const double *Hs, const int64_t *r, const int64_t *z,
                  const int64_t *od, const double *ys, int loglinear, const double *Q, const double *H, const double *data,
                  const unsigned char *obs, int no_more_missing, double kalman_tol, double riccati_tol, double threshold, double cthr,
-                 double harvey, int presample, double log2pi, double *keep, double *lik, double *LIK)
+                 double harvey, int presample, double log2pi, double *keep, double *lik, double *LIK, const double *a0r)
 {
     const core_t core = rg_core();
     const bint ng = ng_, nu = nu_, n = n_, pp = pp_, nn = n * n;
@@ -563,6 +563,7 @@ int pydyn_rg_lik(int ng_, int nu_, int n_, int pp_, int smpl, const double *G, c
         if (loglinear) { if (!(c > 0)) goto done; c = log(c); }
         for (bint t = 0; t < smpl; t++) Y[i * smpl + t] = data[t * pp + i] - c;
     }
+    if (a0r) for (bint i = 0; i < n; i++) for (bint j = 0; j < n; j++) a[i] += T[i * n + j] * a0r[j];
     if (pydyn_rg_kalman_filter(pp_, smpl, n_, Y, a, P, T, QQ, H, z, obs, no_more_missing, kalman_tol, riccati_tol, det, q, kk, &ts, NULL, 0))
         goto done;
     if (pydyn_kalman_lik(pp_, smpl, ts, presample, det, q, kk, log2pi, lik, LIK)) goto done;
