@@ -1780,8 +1780,44 @@ def _lmmcp_phi(x, F, lb, ub, l1, l2, idx):
     return y
 
 
-def _lmmcp_dphi(x, F, DF, lb, ub, l1, l2, idx):
-    """An element of the C-subdifferential of Phi (subfunction DPhi of lmmcp.m)."""
+class _DPhiPattern:
+    """``[l1 (diag(Db) DF + diag(Da)); l2 (diag(s) DF + diag(e))]`` for Jacobians ``DF`` with the same positions: the same numbers as the sparse
+    products and sums, entries that happen to be zero kept, so that the normal equations of all steps have the same positions, too."""
+
+    def __init__(self, DF):
+        n = DF.shape[0]
+        self.key = DF.indptr, DF.indices
+        k = np.arange(n)
+        cols = np.repeat(k, np.diff(DF.indptr))
+        U = sparse.coo_matrix((np.ones(DF.nnz + n), (np.concatenate([DF.indices, k]), np.concatenate([cols, k]))), shape=DF.shape).tocsc()
+        U.sort_indices()
+        code = np.repeat(k, np.diff(U.indptr)).astype(np.int64) * n + U.indices
+        self.at = np.searchsorted(code, cols.astype(np.int64) * n + DF.indices)              # the places of DF and of the diagonal in U
+        self.diag = np.searchsorted(code, k.astype(np.int64) * n + k)
+        self.nnz, self.rows = U.nnz, DF.indices
+        shift = np.repeat(U.indptr[:-1], np.diff(U.indptr)) + np.arange(U.nnz)
+        self.first, self.second = shift, shift + np.repeat(np.diff(U.indptr), np.diff(U.indptr))
+        ind = np.empty(2 * U.nnz, U.indices.dtype)
+        ind[self.first], ind[self.second] = U.indices, U.indices + n
+        self.indices, self.indptr, self.shape = ind, 2 * U.indptr, (2 * n, n)
+
+    def fits(self, DF):
+        return np.array_equal(self.key[0], DF.indptr) and np.array_equal(self.key[1], DF.indices)
+
+    def __call__(self, DF, Da, Db, s, e, l1, l2):
+        out = np.empty(2 * self.nnz)
+        for place, d, c, w in ((self.first, Da, Db, l1), (self.second, e, s, l2)):
+            v = np.zeros(self.nnz)
+            v[self.at] = c[self.rows] * DF.data
+            v[self.diag] += d
+            out[place] = w * v
+        H = sparse.csc_matrix((out, self.indices, self.indptr), shape=self.shape)
+        H.has_canonical_format = True
+        return H
+
+
+def _lmmcp_dphi(x, F, DF, lb, ub, l1, l2, idx, pattern=None):
+    """An element of the C-subdifferential of Phi (subfunction DPhi of lmmcp.m).  ``pattern``: a list with the last :class:`_DPhiPattern`."""
     n, null = len(x), 1e-8
     with np.errstate(all="ignore"):
         beta_l = (np.abs(x - lb) <= null) & (np.abs(F) <= null)
@@ -1833,6 +1869,10 @@ def _lmmcp_dphi(x, F, DF, lb, ub, l1, l2, idx):
             s[a], e[a] = x[a] - lb[a], F[a]
             a = I3 & ~alpha_l & alpha_u
             s[a], e[a] = x[a] - ub[a], F[a]
+    if pattern is not None and np.isfinite(DF.data).all():
+        if not pattern or not pattern[0].fits(DF):
+            pattern[:] = [_DPhiPattern(DF)]
+        return pattern[0](DF, Da, Db, s, e, l1, l2)
     H1 = sparse.diags(Db) @ DF + sparse.diags(Da)
     H2 = sparse.diags(s) @ DF + sparse.diags(e)
     return sparse.vstack([l1 * H1, l2 * H2]).tocsc()
@@ -1890,7 +1930,7 @@ def lmmcp(fun, x, lb, ub, tolfun=None, maxiter=500, log=None):
         return _lmmcp_phi(x, F, lb, ub, lambda1, lambda2, idx)
 
     def dphi(x, F, DF):
-        return _lmmcp_dphi(x, F, DF, lb, ub, lambda1, lambda2, idx)
+        return _lmmcp_dphi(x, F, DF, lb, ub, lambda1, lambda2, idx, None if slu is None else pattern)
 
     def psi(P):
         v = 0.5 * float(P @ P)
@@ -1907,8 +1947,10 @@ def lmmcp(fun, x, lb, ub, tolfun=None, maxiter=500, log=None):
         return _least_squares(DPhi, -Phi, mu, slu)
 
     Fx, DFx = fun(x, True)
-    slu = getattr(DFx, "stacked_lu", None)                       # a stacked problem: its normal equations have the same periods
-    slu = None if slu is None or small else _slu.StackedLU(slu.n)
+    # a stacked problem in the default mode: its normal equations have the same periods
+    from .reflapack import regroup
+    slu, pattern = getattr(DFx, "stacked_lu", None), []
+    slu = None if slu is None or small or not regroup() else _slu.StackedLU(slu.n)
     Phix = phi(x, Fx)
     normPhix, Psix = float(np.linalg.norm(Phix)), psi(Phix)
     DPhix = dphi(x, Fx, DFx)
