@@ -5,6 +5,19 @@ The geometric-mean speed-up is **9.3x** on a cold first call and **10.6x** warm 
 `match` verdicts were obtained on, it is **8.7x** cold and **9.4x** warm. The smallest gains are in the extended path (1.4-1.6x),
 the block/bytecode solver (1.9x) and global sensitivity analysis (3.6x); those are the performance round's first targets.
 
+## Update, 24 December 2026
+
+After the performance rounds of 23 and 24 December (main 2385f29), default path, same 40 files, repeat calls in one process:
+
+| | Before (ea1d4ec) | After |
+|---|---|---|
+| Sum of the 40 files | 232 s | 146 s |
+| Geometric mean over Octave | 14.7x | 20.9x |
+
+pydyn before and after was timed on one idle machine in the same hour: 1.4 times faster on average, 4.5 times at most. The Octave times are
+those of 16 December from another machine, so the ratios to Octave are rough. Ten files are within 10% of the old time or slower; the one real
+slowdown (`pfwee_homotopy_linearization`, a check added by a bug fix) has been removed since. Data: `bench/results/tier2-2026-12-24/`.
+
 ## Method
 
 This is tier 2 of the protocol in the project tracker (`claude/capabilities-and-profiling.md`, "Timing in two tiers"), run by

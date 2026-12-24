@@ -1222,16 +1222,17 @@ def sparse_type(A):
     n = A.shape[0]
     nnz = A.nnz
     ip, ix = A.indptr, A.indices
-    if nnz == n and all(ip[j + 1] - ip[j] == 1 and ix[ip[j]] == j for j in range(n)):
+    cols = np.repeat(np.arange(n), np.diff(ip))
+    on = ix == cols
+    if nnz == n and on.all():
         return "diagonal", 0, 0
-    ku = kl = 0
-    for j in range(n):
-        lo, hi = ip[j], ip[j + 1]
-        col = ix[lo:hi]
-        if hi == lo or j not in col:
-            return "full", 0, 0                      # a column without a diagonal element: singular pattern
-        ku = max(ku, j - int(col[0]))
-        kl = max(kl, int(col[-1]) - j)
+    has = np.zeros(n, bool)
+    has[cols[on]] = True
+    if not has.all():
+        return "full", 0, 0                          # a column without a diagonal element: singular pattern
+    j = np.arange(n)
+    ku = int((j - ix[ip[:-1]]).max())
+    kl = int((ix[ip[1:] - 1] - j).max())
     if ku == 0:
         return "lower", kl, ku
     if kl == 0:
