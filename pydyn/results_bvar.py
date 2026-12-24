@@ -294,8 +294,8 @@ class BvarMixin:
                     up, down = m["up"][shock, var], m["down"][shock, var]
                     base = min(up.min(), down.min())
                     gfx.subplot(nr, nc, var + 1)
-                    gfx.area(x, up, color=(0.9, 0.9, 0.9), base=base)
-                    gfx.area(x, down, color=(1.0, 1.0, 1.0), base=base)
+                    gfx.area(x, up, FaceColor=[.9, .9, .9], BaseValue=base)
+                    gfx.area(x, down, FaceColor=[1, 1, 1], BaseValue=base)
                     gfx.plot(x, m["middle"][shock, var], "-k", linewidth=2)
         store = _Store(self)
         store.save(store.root / "bvar_irf" / "simulations.mat", {"sampled_irfs": np.moveaxis(sims, 0, 3)})

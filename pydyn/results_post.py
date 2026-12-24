@@ -271,6 +271,7 @@ class PosteriorAnalysisMixin:
             raise R.ResultsError(f"estimation: moments_varendo: {exc}") from None
         self.set_oo("PosteriorTheoreticalMoments", R.struct_set(R.rstruct("oo_.PosteriorTheoreticalMoments"), "dsge",
                                                                  self._moments_struct(res)))
+        self.display_moment_tables(R.struct_get(self.oo_, "PosteriorTheoreticalMoments.dsge"), res.var_names)
 
     def _reloaded_draws(self, est, mc, B):
         """The sub-draws an earlier run stored, when the chain was reloaded and not continued (check_posterior_analysis_data.m), else

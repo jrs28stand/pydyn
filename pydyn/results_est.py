@@ -2417,15 +2417,16 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self.set_oo("MarginalDensity", md)
             return np.asarray(stats.mean, float)
         try:
-            mhm = float(modified_harmonic_mean(mc, drop=est.options.get("mh_drop")).value)
+            weighting = modified_harmonic_mean(mc, drop=est.options.get("mh_drop"))
+            mhm, moments = float(weighting.value), (weighting.mean, weighting.covariance)
         except np.linalg.LinAlgError:
+            from .posterior import pooled_draws, _recursive_moments
+            moments = _recursive_moments(pooled_draws(mc, est.options.get("mh_drop")))
             mhm = np.inf                      # a singular covariance of the draws (a very short chain): Octave's inv gives Inf
         md["ModifiedHarmonicMean"] = _F(mhm)
         self.set_oo("MarginalDensity", md)
-        from .gsa_rmse import store_posterior_mean, wants_posterior_files
-        if wants_posterior_files(self):
-            from .posterior import pooled_draws, _recursive_moments
-            store_posterior_mean(self, est, *_recursive_moments(pooled_draws(mc, est.options.get("mh_drop"))))
+        from .gsa_rmse import store_posterior_mean
+        store_posterior_mean(self, est, *moments)
         return np.asarray(stats.mean, float)
 
     def _set_metropolis_smc(self, mc):

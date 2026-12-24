@@ -115,8 +115,6 @@ def store_posterior_files(res, est, params, logpo, smoothers):
 
 def store_posterior_mean(res, est, mean, covariance):
     """``<dname>/Output/<fname>_mean.mat`` (marginal_density.m)."""
-    if not wants_posterior_files(res):
-        return
     R = _R()
     from . import reflapack as rl
     with np.errstate(all="ignore"), warnings.catch_warnings():
