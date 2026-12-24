@@ -45,7 +45,7 @@ class QuickSolution:
         if (m.steady_state_fn is not None or not steady.COMPILE_BLOCK or not steady.DYNARE_CHECKS or steady.WARM_START
                 or m.steady_state_model is None and getattr(m, "steady_state_file", None) is not None
                 or steady.steady_state is not _STEADY_STATE or _model.CODEGEN != "fast" or m._det_view is not None or m.n_exo_det
-                or getattr(m, "_ext_names", None) or getattr(m, "functions", None) or getattr(m, "matlab_functions", None)
+                or getattr(m, "_ext_names", None) or getattr(m, "functions", None)
                 or getattr(m, "_reduction_default", None) is not None or getattr(est, "_aim", False)
                 or any(tokens[i] is not None for i in range(10, 14))            # methods replaced on the model
                 or optimal_policy.is_ramsey(m) or optimal_policy.is_discretionary(m) or bytecode.uses_bytecode(m)
@@ -87,7 +87,9 @@ class QuickSolution:
         if res is None:                                          # steady_state has not run with these options yet
             return None
         tol, check, _, _, _ = res[0]
-        return min(tol, 1e-8) if check and res[1] else None
+        if not res[1]:
+            return None
+        return min(tol, 1e-8) if check else math.inf             # steady(nocheck), and the estimations with a diffuse filter: no check
 
     def steady(self, m, p_in):
         """``steady_state(m, p_in)`` as lists, or None."""
@@ -110,7 +112,7 @@ class QuickSolution:
                     return None
                 if not max(abs(a - b) for a, b in zip(p, p0)) > 1e-12:
                     p = p0
-            r = self.resid(y, x, p, None)
+            r = self.resid(y, x, p, None) if tol < math.inf else ()
             if len(r) and not (math.isfinite(sum(r)) and max(r) <= tol and -min(r) <= tol):
                 return None
             return [float(v) for v in y], [float(v) for v in p]

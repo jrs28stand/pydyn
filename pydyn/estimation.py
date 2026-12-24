@@ -2080,12 +2080,13 @@ class Estimation:
         """The compiled steps after the solution (:class:`pydyn._ckernel.PlainLikelihood`) when the options ask for nothing but the
         multivariate filter from the stationary distribution (or lik_init = 2) with Dynare's default Lyapunov solver; else None."""
         o = self.options
-        if (o["lik_init"] not in (1, 2) or o["kalman_algo"] not in (0, 1) or o["conditional_likelihood"] or o["heteroskedastic_filter"]
+        if (o["lik_init"] not in (1, 2, 3) or o["kalman_algo"] not in ((0, 3) if o["lik_init"] == 3 else (0, 1)) or o["conditional_likelihood"] or o["heteroskedastic_filter"]
                 or o["fast_kalman_filter"] or o["rescale_prediction_error_covariance"] or o.get("lyapunov_fp") or o.get("lyapunov_db")
                 or o.get("lyapunov_srs") or (o["lik_init"] == 2 and not o["Harvey_scale_factor"] > 0) or self._groups["i"]
                 or self._trend_expr is not None or getattr(self, "analytic_derivation", False)):
             return None
-        key = (self._restrict, self._mf, self._obs_decl, self.data, self._data_index, self._no_more_missing)
+        key = (self._restrict, self._mf, self._obs_decl, self.data, self._data_index, self._no_more_missing,
+               self._restrict_columns)
         kept = self.__dict__.get("_plain")
         if kept is None or not all(map(_is, kept.key, key)):
             kept = self._plain = _ckernel.PlainLikelihood(key, *key)
@@ -2478,9 +2479,13 @@ class Estimation:
         if plain is not None:                    # the steps below in one compiled call; None: they decide
             res = plain(ys, G, Hs, Q, Hm, bool(o["loglinear"]), o["kalman_tol"], o["riccati_tol"], 2 - o["qz_criterium"],
                         o["lyapunov_complex_threshold"], float(o["Harvey_scale_factor"]) if o["lik_init"] == 2 else 0.0, int(o["presample"]),
-                        kalman.LOG2PI, None if self.model.declared.initial_state is None else self._filter_initial_state(ys, params))
-            if res is not None:
-                self.last_filter = "multivariate"
+                        kalman.LOG2PI, None if self.model.declared.initial_state is None else self._filter_initial_state(ys, params),
+                        o["diffuse_kalman_tol"] if o["lik_init"] == 3 else None)
+            if res == 2:
+                if self._can_repeat():
+                    return self._minus_loglik_ungrouped(theta, return_lik, per_observation)
+            elif res is not None:
+                self.last_filter = "multivariate" if o["lik_init"] != 3 else "multivariate (diffuse)"
                 return (res[0], res[1][int(o["presample"]):]) if return_lik else res[0]
         r = self._restrict
         kept = self.__dict__.get("_restrict_ix")
