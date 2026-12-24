@@ -902,7 +902,8 @@ def identification_options(raw, totparam_nbr, prior_exist, default_mode=0):
         o["no_identification_reducedform"] = 0
         o["no_identification_moments"] = 0
     if o["gsa_sample_file"] or o["load_ident_files"]:
-        raise NotImplementedError("identification: gsa_sample_file and load_ident_files are not supported")
+        raise NotImplementedError("identification: load_ident_files is not supported" if o["load_ident_files"] else
+                                  "identification: gsa_sample_file needs a sensitivity command run by pydyn.dynare()")
     if "diffuse_filter" in raw:                    # run.m: options_ident.lik_init = 3 overwrites any other lik_init
         o["lik_init"] = 3
     o.setdefault("lik_init", 1)
@@ -1021,8 +1022,13 @@ class Identification:
     model parameters), the solution and the Jacobians at a point (:meth:`analysis`) and the statement itself
     (:meth:`run_point`)."""
 
-    def __init__(self, model, raw_options, estimation=None, rng=None, no_priors=False, posterior_getter=None):
+    def __init__(self, model, raw_options, estimation=None, rng=None, no_priors=False, posterior_getter=None, sample=None):
         self.rng = rng
+        #: identification.run's argument pdraws0 (the sensitivity analysis) or the sample of gsa_sample_file: the draws of the Monte
+        #: Carlo part, one per row
+        self.sample = None if sample is None else np.atleast_2d(np.asarray(sample, float))
+        if self.sample is not None:
+            raw_options = {**dict(raw_options or {}), "prior_mc": self.sample.shape[0], "load_ident_files": 0, "gsa_sample_file": 0}
         self.posterior_getter = posterior_getter           # get_posterior_parameters(type, est) of the running .mod file
         from .estimation import Estimation
         self.model = model
@@ -1800,8 +1806,6 @@ class Identification:
         if o["no_identification_reducedform"]:
             raise NotImplementedError("identification: prior_mc > 1 with no_identification_reducedform (Dynare's "
                                       "Monte Carlo loop needs the reduced form criterion)")
-        if o["gsa_sample_file"]:
-            raise NotImplementedError("identification: external prior samples are not supported")
         opts_ident = dict(o)
         opts_mc = dict(o, advanced=0)
         no_rf, no_mom = opts_mc["no_identification_reducedform"], opts_mc["no_identification_moments"]
@@ -1822,10 +1826,12 @@ class Identification:
                 if n_attempts > max_attempts:
                     raise ValueError("identification: no admissible parameter draw (the model does not solve) in "
                                      f"{max_attempts} attempts")
-                theta = self.prior_draw()
+                theta = self.prior_draw() if self.sample is None else self.sample[iteration]
                 try:
                     res = self.analysis(theta, init=False)
-                except IdentificationStop:
+                except IdentificationStop as exc:
+                    if self.sample is not None:                  # Dynare 7.2 tries the same row again, for ever
+                        raise ValueError(f"identification: draw {iteration + 1} of the external sample does not solve ({exc})") from None
                     continue
                 ide_dyn, ide_rf, ide_mom = res["ide_dynamic"], res["ide_reducedform"], res["ide_moments"]
                 ide_spec, ide_min, err = res["ide_spectrum"], res["ide_minimal"], res["error_indicator"]

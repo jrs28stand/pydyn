@@ -217,6 +217,9 @@ class Model:
         self._mark_estimated_params_overwrite()
         self._deriv_keys = [k for k in mf if k.startswith("dynamic_g") and k.endswith("_sparse_indices")]
         self.unhandled_statements: list[str] = []
+        #: options_.endogenous_prior_restrictions: the irf_calibration and moment_calibration blocks (``irf``, ``moment``: lists of
+        #: rows) with ``relative_irf`` (:mod:`pydyn.endogenous_restrictions`)
+        self.endogenous_restrictions = None
 
         self._compile()
         self._load_steady_state_model()
@@ -884,6 +887,23 @@ class Model:
             pass                                   # applied above (pydyn.declared)
         elif kind == "heteroskedastic_shocks":
             pass                                   # kept in self.declared (heteroskedastic_filter)
+        elif kind in ("irf_calibration", "moment_calibration"):
+            # Shocks.cc: options_.endogenous_prior_restrictions.irf / .moment = {...} (a second block replaces the first)
+            spec = dict(self.endogenous_restrictions or {"irf": [], "moment": [], "relative_irf": False})
+            span = lambda s: np.arange(*(int(x) + i for i, x in enumerate((s.split(":") * 2)[:2])), dtype=float)          # noqa: E731
+            if kind == "irf_calibration":
+                spec["irf"] = [(d["endogenous"], d["exogenous"], span(d["periods"]), (self._value(d["lower_bound"]), self._value(d["upper_bound"])))
+                               for d in st.get("irf_restrictions", [])]
+                if (st.get("options") or {}).get("relative_irf"):
+                    spec["relative_irf"] = True
+            else:
+                spec["moment"] = [(d["endogenous1"], d["endogenous2"], span(d["lags"]), (self._value(d["lower_bound"]), self._value(d["upper_bound"])))
+                                  for d in st.get("moment_calibration_criteria", [])]
+            self.endogenous_restrictions = spec
+        elif kind == "sensitivity":
+            from .options import warn_once
+            warn_once(self, "sensitivity: the global sensitivity analysis is run by pydyn.dynare(), not by the plain pydyn.Model API (docs/GSA.md)",
+                      stacklevel=2)
         elif kind == "estimation_data":
             self.options[kind] = st.get("options", {})          # the data command: read by pydyn.dates / Estimation
         elif kind == "set_time":

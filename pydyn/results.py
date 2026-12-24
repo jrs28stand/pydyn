@@ -60,6 +60,7 @@ from .results_var import VarModelMixin
 from .results_cf import ConditionalForecastMixin
 from .results_nx import NextMixin
 from .results_ident import IdentificationMixin
+from .results_gsa import GsaMixin
 from .results_mi import MiMixin
 from .results_prior import PriorMixin
 from .results_ppf import PriorPosteriorFunctionMixin
@@ -581,7 +582,7 @@ DECLARATIONS = {"param_init", "initval", "endval", "histval", "shocks", "mshocks
                 "observation_trends", "estimation_data", "planner_objective", "osr_params", "optim_weights",
                 "osr_params_bounds", "homotopy", "load_params_and_steady_state", "heteroskedastic_shocks",
                 "conditional_forecast_paths", "perfect_foresight_controlled_paths", "initval_file", "histval_file",
-                "set_time", "shock_groups", "init2shocks", "filter_initial_state"}
+                "set_time", "shock_groups", "init2shocks", "filter_initial_state", "irf_calibration", "moment_calibration"}
 #: statements that print or write files only: skipped
 IGNORED = {"write_latex_dynamic_model", "write_latex_static_model", "write_latex_original_model",
            "write_latex_steady_state_model", "model_info", "resid", "model_diagnostics",
@@ -807,6 +808,7 @@ class _Core(CommandsMixin):
             m.declared.estimated, m.declared.has_estimated = [], False
         self._pull_steady()
         self._pull_options()
+        self._pull_restrictions()
         m._dynare_solve_algo = int(self.opt("solve_algo", 4))
         m._dynare_stream = self.rng                 # dynare_solve.m's random initial guesses come from the run's Octave stream
         # DsgeSmoother.m and the filters read these options_ fields as they stand when they run, not as the statements of the whole
@@ -1154,6 +1156,8 @@ class _Core(CommandsMixin):
                 self._histval_file_to_M(st)
         elif kind not in _NO_OPTIONS_KINDS:
             self.write_options(st.get("options"))
+        if kind in ("irf_calibration", "moment_calibration"):
+            self._declare_calibration(st)
         if kind == "set_time":
             d = _dates.Date.parse(st["period"])
             self.set_options("initial_period", _ml.DatesV(d.freq, [d.time]))
@@ -1391,6 +1395,7 @@ class _FunctionsMixin:
             **self._functions_var(),
             **self._functions_nx(),
             **self._functions_ident(),
+            **self._functions_gsa(),
             **self._functions_mi(),
             **self._functions_ppf(),
             **self._functions_pruned(),
@@ -1825,7 +1830,7 @@ class _FunctionsMixin:
 
 class Results(_Core, _FunctionsMixin, OccbinMixin, DetShocksMixin, EstimationMixin, BackwardMixin, ExtendedPathMixin, VarModelMixin, ConditionalForecastMixin, FiguresMixin,
               NextMixin, IdentificationMixin, MiMixin, PriorMixin, PriorPosteriorFunctionMixin, PrunedStateSpaceMixin, ShockPathsMixin,
-              LatexMixin):
+              LatexMixin, GsaMixin):
     """The workspace of a .mod file run by :func:`dynare` (see the module docstring).
 
     Dynare's commands are methods acting on the live workspace: keyword arguments are written into

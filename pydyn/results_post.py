@@ -107,6 +107,13 @@ class PosteriorAnalysisMixin:
         except ValueError as exc:
             raise R.ResultsError(f"estimation: {exc}") from None
         params = self._dynare_subsample(mc, B, mc.draws.shape[2], exact_random=True)
+        from .gsa_rmse import wants_posterior_files
+        if wants_posterior_files(self) and not gir and not dvar:          # PosteriorIRF_core1.m: read by sensitivity(ppost=1)
+            from .mh_files import MHStore
+            store = MHStore(self)
+            for p in store.glob("_param_irf*.mat"):
+                store.delete(p)
+            store.save(store.dir / f"{store.model}_param_irf1.mat", {"stock": params})
         stock = np.zeros((params.shape[0], periods, len(variables), len(m.exo_names)))
         try:
             with warnings.catch_warnings():

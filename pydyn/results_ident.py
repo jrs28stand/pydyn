@@ -115,10 +115,32 @@ class IdentificationMixin:
                 s[k] = R.mat(np.atleast_2d(out[k]))
         return [np.bool_(ok), _F(float(minns)) if minns is not None else R.mat(np.zeros((0, 0))), s]
 
-    def st_identification(self, st):
+    def _gsa_sample(self, which):
+        """The stable draws of ``<dname>/gsa/<fname>_prior.mat`` (``gsa_sample_file = 1``), ``_mc.mat`` (2) or of the file named."""
+        R = _R()
+        folder = self.dname_dir() / "gsa"
+        name = {1: f"{self.name}_prior", 2: f"{self.name}_mc"}.get(which, which)
+        path = next((p for p in (folder / f"{name}.mat", folder / str(name)) if p.is_file()), None)
+        if path is None:
+            raise R.ResultsError(f"identification: gsa_sample_file: {folder.name}/{name}.mat does not exist (run sensitivity first)")
+        from scipy.io import loadmat
+        d = loadmat(str(path), variable_names=["lpmat", "lpmat0", "istable"])
+        x = np.asarray(d["lpmat"], float)
+        x0 = np.reshape(np.asarray(d["lpmat0"], float), (x.shape[0], -1)) if np.size(d["lpmat0"]) else np.zeros((x.shape[0], 0))
+        k = np.asarray(d["istable"], float).ravel().astype(int) - 1
+        return np.hstack([x0, x])[k if k.size else slice(None)]
+
+    def _identification_of_draws(self, opts, sample):
+        """``identification.run(M_, oo_, options_, bayestopt_, estim_params_, options_ident, pdraws0)``, called by the sensitivity
+        analysis (``identification=1, morris=2``)."""
+        self.st_identification({"statementName": "identification", "options": opts}, sample)
+
+    def st_identification(self, st, sample=None):
         R = _R()
         from .identification import Identification
         opts = dict(st.get("options") or {})
+        if opts.get("gsa_sample_file") and sample is None:
+            sample = self._gsa_sample(opts["gsa_sample_file"])
         self.write_options({k: opts[k] for k in ("nodisplay", "nograph", "graph_format") if k in opts})
         self.pull()
         try:
@@ -137,7 +159,7 @@ class IdentificationMixin:
                         raise R.ResultsError("identification: estim_params_ was assigned in the .mod file; only [] is "
                                              "supported")
                 ident = Identification(self.model, opts, rng=self.rng, no_priors=no_priors,
-                                       posterior_getter=self._get_posterior_parameters)
+                                       posterior_getter=self._get_posterior_parameters, sample=sample)
                 # run.m: options_.TeX = options_ident.TeX where the statement gives it (tex); else the global option stays
                 tex = bool(opts["tex"]) if "tex" in opts else (bool(opts["TeX"]) if "TeX" in opts else self._tex_on())
                 if tex:

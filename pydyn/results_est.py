@@ -1175,8 +1175,12 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         drop = float(self.opt("mh_drop", 0.5))
         first = int(np.floor(drop * total))                         # 0-based index of FirstDraw
         per_chain = total - first
+        lp = getattr(mc, "log_posterior", None)
+        self._subsample_logpost = None
         if B == per_chain and not exact_random:
             pooled = mc.draws[:, first:, :].reshape(-1, mc.draws.shape[2])
+            if lp is not None:
+                self._subsample_logpost = np.array(np.asarray(lp)[:, first:].ravel()[:B], float)
             return np.array(pooled[:B], float)
         max_runs = int(np.ceil(float(self.opt("MaxNumberOfBytes", 1e8)) / (npar + 2) / 8))
         u = self.rng.u.uniforms(2 * B)
@@ -1186,6 +1190,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         mhfile = -(-absolute // max_runs)
         order = np.lexsort((np.arange(B), chain, mhfile))           # sortrows(SampleAddress, [3 2]) is stable
         chain, absolute = chain[order], absolute[order]
+        if lp is not None:
+            self._subsample_logpost = np.array(np.asarray(lp)[chain - 1, absolute - 1], float)
         return np.array(mc.draws[chain - 1, absolute - 1, :], float)
 
     def _posterior_statistics(self, est, mc, var_list, horizon, prior_params=None):
@@ -1281,6 +1287,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         vl = list(var_list)
         cols = [endo.index(v) for v in vl]
         gend = smoothers[0].nobs
+        if prior_params is None and fsa:                # what a later sensitivity(ppost=1, rmse=1) reads
+            from .gsa_rmse import store_posterior_files
+            store_posterior_files(self, est, params, self._subsample_logpost, smoothers)
 
         # prior_posterior_statistics_core.m adds log(SteadyState) to every variable under loglinear, also to the auxiliary
         # variables of exogenous leads and lags (the smoother of store_smoother_results.m leaves those in levels: for a zero
@@ -2413,6 +2422,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             mhm = np.inf                      # a singular covariance of the draws (a very short chain): Octave's inv gives Inf
         md["ModifiedHarmonicMean"] = _F(mhm)
         self.set_oo("MarginalDensity", md)
+        from .gsa_rmse import store_posterior_mean, wants_posterior_files
+        if wants_posterior_files(self):
+            from .posterior import pooled_draws
+            store_posterior_mean(self, est, stats.mean, np.atleast_2d(np.cov(pooled_draws(mc, est.options.get("mh_drop")), rowvar=False)))
         return np.asarray(stats.mean, float)
 
     def _set_metropolis_smc(self, mc):
