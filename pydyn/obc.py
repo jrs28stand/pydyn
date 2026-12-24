@@ -338,6 +338,11 @@ def solve_active_set_batch(M, Q, n_s, tol=1e-8, maxit=60, scale=None, cache=None
         scale = float(np.abs(M).max())
     if cache is None:
         cache = {}
+    if info is None and tol == 1e-8 and maxit == 60 and k:
+        from . import obc_kernel as _ok
+        kernel = _ok.lcp(M, n_s, scale, cache)
+        if kernel is not None:
+            return kernel.solve(Q)
     qscale = np.maximum(1.0, np.abs(Q).max(axis=0)) if Q.size else np.ones(k)
     S = Q[:n_s] < -tol
     Qext = np.zeros((n_s + 1, k))                                 # extra zero row absorbs the padding of batched solves

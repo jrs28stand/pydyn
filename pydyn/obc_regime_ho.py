@@ -442,6 +442,13 @@ class HigherOrderRegime(HigherOrderNews):
         wants a regime change beyond the horizon, or has a singular block): the caller runs the full search on it."""
         rb, T, N, nc, k = self.rb, self.T, self.N, self.n_c, len(self.rb._cv)
         P = pa.shape[0]
+        if maxit == 60 and P:
+            from . import obc_kernel as _ok
+            kernel = _ok.regime(rb)
+            if kernel is not None:                         # (vb0 is the first step of the same iteration)
+                w, ok = kernel.solve(np.vstack([pa.T, pY.reshape(P, N * k).T]))
+                w[:, ~ok] = 0.0
+                return w.T, ok
         Z = np.zeros((P, N, nc), bool)
         W = np.zeros((P, self.nws))
         state = np.zeros(P, np.int8)                       # 0 active, 1 solved, 2 not settled

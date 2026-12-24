@@ -22,6 +22,7 @@ from scipy.special import gammaln, log_ndtr
 from . import obc_options as _op
 from .enkf import DEFAULTS as _EN_DEFAULTS
 from .enkf import Draws, _shock_basis
+from . import obc_kernel as _ok
 from .obc import OBCError
 
 _LOG2PI = float(np.log(2 * np.pi))
@@ -123,11 +124,15 @@ class _Local:
         y1, y2, _y3, o, prev = tr._unpack(X)
         x1, x2 = y1[h.ist], y2[h.ist]
         N = X.shape[1]
-        self.y1c, self.o_pre, self.prev = h.ghx @ x1, h.ob.P @ o, prev
+        self.y1c, self.o_pre, self.prev, self.x1 = h.ghx @ x1, h.ob.P @ o, prev, x1
         self.vc = h.ghx @ (x1 + x2)
-        self.L = np.repeat(self.gB[:, :, None], N, axis=2)                        # d(y1 + y2)/dz at z = 0
         if h.order == 2:
             self.vc = self.vc + 0.5 * (h.ghxx_s @ (x1[h._iu] * x1[h._ju]) + h.ghs2[:, None])
+        self.search = _ok.search(self) if "search" not in self.__dict__ else self.search
+        if self.search is not None:
+            return
+        self.L = np.repeat(self.gB[:, :, None], N, axis=2)                        # d(y1 + y2)/dz at z = 0
+        if h.order == 2:
             self.L = self.L + np.einsum("nak,aN->nkN", self.xu, x1, optimize=True)
 
     def smooth(self, ix, z, jac=True):
@@ -301,6 +306,8 @@ def _gauss(z, J, r, b, c):
 def _sides(loc, y, Li, iterations, chunk=4000, N=None):
     """For every particle and side: (log evidence (N, 2) up to nothing, mean (N, 2, k), covariance (N, 2, k, k))."""
     k, p = loc.k, y.size
+    if loc.search is not None:                                                    # compiled (_ckernels/obc.c), the same steps
+        return loc.search(y, Li, iterations)
     logZ = np.full((N, 2), -np.inf)
     mean, cov = np.zeros((N, 2, k)), np.tile(np.eye(k), (N, 2, 1, 1))
     const = np.log(np.diag(Li)).sum() - 0.5 * p * _LOG2PI

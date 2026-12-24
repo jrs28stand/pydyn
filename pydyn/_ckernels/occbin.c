@@ -1670,3 +1670,30 @@ int pydyn_occ_ivf(occ_t *o, const ivf_t *c, int t, const double *init, int *at, 
     run_free(&R); free(im); free(mem); free(piv);
     return ret;
 }
+
+/* The conditions of the model at L points for the news-shock methods: z (levels; variable v in z[v * ldz + t]); map: the variable of every
+ * column of the programs.  bind, rel: bit j for constraint j.  eb, er: the errors of the first constraint, or NULL.  Returns whether the first
+ * constraint has its own relax condition. */
+int pydyn_occ_conditions(void *o_, int L, const double *z, int ldz, const int *map, uint8_t *bind, uint8_t *rel, double *eb, double *er)
+{
+    occ_t *o = (occ_t *)o_;
+    grow_x(o, L);
+    for (int j = 0; j < o->ncv; j++) memcpy(o->x + (size_t)j * (size_t)o->capx, z + (size_t)map[j] * (size_t)ldz, sizeof(double) * (size_t)L);
+    memset(bind, 0, (size_t)L); memset(rel, 0, (size_t)L);
+    for (int j = 0; j < o->k; j++) {
+        const con_t *q = o->con + j;
+        const double *a = eval(o, &q->bl, L, 0), *b = eval(o, &q->br, L, 1);
+        compare(q->bop, L, a, b, j, bind);
+        if (eb && !j) for (int i = 0; i < L; i++) er[i] = eb[i] = fabs(a[i] - b[i]);
+        if (q->rop) {
+            a = eval(o, &q->rl, L, 0); b = eval(o, &q->rr, L, 1);
+            compare(q->rop, L, a, b, j, rel);
+            if (eb && !j) for (int i = 0; i < L; i++) er[i] = fabs(a[i] - b[i]);
+        } else for (int i = 0; i < L; i++) rel[i] |= (uint8_t)((~bind[i]) & (1 << j));
+        if (eb && !j) {
+            if (q->eb.nop) { a = eval(o, &q->eb, L, 0); for (int i = 0; i < L; i++) eb[i] = a[i]; }
+            if (q->er.nop) { a = eval(o, &q->er, L, 0); for (int i = 0; i < L; i++) er[i] = a[i]; }
+        }
+    }
+    return o->con[0].rop != 0;
+}

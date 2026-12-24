@@ -1,0 +1,194 @@
+# This file is part of pydyn. Released under the GNU General Public License, version 3 or later; see LICENSE.
+# No warranty.
+"""Python side of ``_ckernels/obc.c``: the news-shock method's problems for many simulated states, and the particle filter's search.
+
+Used in the default mode only (``reflapack.regroup()``): the iterations are those of the Python code, the order of the sums is not.  None
+from any function here means that the Python code has to run."""
+from __future__ import annotations
+
+import ctypes
+import os
+
+import numpy as np
+
+from . import _ckernel as _ck
+from . import reflapack as _rl
+
+_i, _d, _vp, _q = ctypes.c_int, ctypes.c_double, ctypes.c_void_p, ctypes.c_int64
+_ready = [None]
+MAX_WEDGES, MAX_PERIODS, MAX_DIM = 256, 512, 8
+
+
+def library():
+    if not _rl.regroup() or os.environ.get("PYDYN_OBC_KERNEL", "1") == "0":
+        return None
+    if _ready[0] is None:
+        L = _ck.lib()
+        if L is not None:
+            L.pydyn_obc_set.restype = None
+            L.pydyn_obc_set.argtypes = [_vp]
+            L.pydyn_obc_set(ctypes.cast(_ck._numpy_blas().scipy_dgesv_64_, _vp))
+            L.pydyn_obc_new.restype = _vp
+            L.pydyn_obc_new.argtypes = [_i, _i, _vp, _d] + [_i] * 5 + [_vp] * 3 + [_i]
+            L.pydyn_obc_free.restype = None
+            L.pydyn_obc_free.argtypes = [_vp]
+            L.pydyn_obc_solve.restype = _i
+            L.pydyn_obc_solve.argtypes = [_vp, _i, _vp, _vp, _vp, _vp]
+            L.pydyn_obc_sides.restype = _q
+            L.pydyn_obc_sides.argtypes = [_vp] + [_i] * 5 + [_vp] * 10 + [_d] + [_vp] * 3
+        _ready[0] = L or False
+    return _ready[0] or None
+
+
+class Solver:
+    """The factorised blocks of one matrix M (``solve_active_set_batch``) or of the regime formulation ``rb`` (with ``core``, the compiled
+    conditions of :mod:`pydyn.occbin_kernel`)."""
+
+    def __init__(self, L, M, ns, scale, rb=None, core=None, cvmap=None):
+        self.L, self.core, self.jb = L, core, None
+        if rb is None:
+            M = np.ascontiguousarray(M, float)
+            self.h = L.pydyn_obc_new(M.shape[0], ns, M.ctypes.data, float(scale), 0, 0, 0, 0, 0, None, None, None, 0)
+        else:
+            M = np.ascontiguousarray(np.vstack([rb.R, rb._Wcv]))
+            ys = np.ascontiguousarray(rb.ob.ys[rb._cv], float)
+            self.jb = np.ascontiguousarray(rb._jb, np.int32)
+            self.h = L.pydyn_obc_new(M.shape[0], ns, M.ctypes.data, float(scale), 1, rb.T, rb.N, len(rb.cols), len(rb._cv), core.h, cvmap.ctypes.data,
+                                     ys.ctypes.data, len(cvmap))
+        self.nr, self.ns = M.shape[0], ns
+
+    def __del__(self):
+        if getattr(self, "h", None):
+            self.L.pydyn_obc_free(self.h)
+            self.h = None
+
+    def solve(self, Q):
+        """(wedges (ns, R), solved (R,)) for the inputs ``Q`` (nr, R)."""
+        Q = np.ascontiguousarray(Q, float)
+        R = Q.shape[1]
+        W, ok = np.empty((self.ns, R)), np.empty(R, np.uint8)
+        self.L.pydyn_obc_solve(self.h, R, Q.ctypes.data, None if self.jb is None else self.jb.ctypes.data, W.ctypes.data, ok.ctypes.data)
+        return W, ok != 0
+
+
+def lcp(M, ns, scale, cache):
+    """The :class:`Solver` of ``M``, kept in ``cache`` (a dict valid for this matrix only)."""
+    L = library()
+    if L is None or not 1 <= ns <= MAX_WEDGES or M.shape[1] != ns:
+        return None
+    got = cache.get("_kernel")
+    if got is None:
+        got = cache["_kernel"] = Solver(L, M, ns, scale)
+    return got
+
+
+def regime(rb):
+    """The :class:`Solver` of a ``RegimeOBC``, or None."""
+    L = library()
+    if L is None:
+        return None
+    if "_ck_solver" not in rb.__dict__:
+        from . import occbin_kernel as _ok
+        core, nws = _ok.core(rb.ob), len(rb.cols) * rb.T
+        got = None
+        if core is not None and nws <= MAX_WEDGES and rb.N <= MAX_PERIODS and len(rb._cv) <= 60:
+            at = {int(v): i for i, v in enumerate(rb._cv)}
+            cols = _ok._programs(rb.ob.model)[0]
+            if all(int(c) in at for c in cols):
+                if "_rscale" not in rb.__dict__:
+                    rb._rscale = float(np.abs(rb.R).max())
+                got = Solver(L, None, nws, rb._rscale, rb, core, np.array([at[int(c)] for c in cols], np.int32))
+        rb._ck_solver = got
+    return rb._ck_solver
+
+
+class Search:
+    """The inputs of the solver and the observables of ``obc_pf._Local`` as quadratic functions of the standardised shocks z of every
+    particle: ``q(z) = qc + QL z + z' H z / 2`` with ``qc`` and ``QL`` affine in the particle's state and ``H`` the same for all."""
+
+    def __init__(self, loc, L):
+        h, k = loc.h, loc.k
+        self.loc, self.L = loc, L
+        n, ns, G = loc.tr.n, len(h.ist), loc.G
+        self.two = h.order == 2
+        if loc.regime:
+            self.solver = regime(h.rb)
+            if self.solver is None:
+                raise NotImplementedError
+            N, nb, kk = h.N, h.nb, len(h.rb._cv)
+            rows = np.concatenate([loc.rowsA, (nb * N + N * np.arange(kk)[None, :] + np.arange(N)[:, None]).ravel()])
+            const = h._c0all[rows].copy()
+            const[:nb * h.T] += np.repeat(h._a0b, h.T)
+            row0, aC, aJ = np.arange(nb) * h.T, h._aCb, h._aJb
+        else:
+            self.solver = lcp(h.news.Mo, h.nws, h.news._mscale, h._fac_cache)
+            if self.solver is None:
+                raise NotImplementedError
+            rows, const, row0, aC, aJ = slice(None), h._q0, h._row0, h.aC, h.aJ
+        G = G[rows]
+        nr = self.nr = G.shape[0]
+        Gv, Gx = G[:, :n], G[:, n:G.shape[1] - n]
+        self.used = np.flatnonzero((G != 0).any(axis=0))             # columns that are not exactly zero
+        self.Gt = np.ascontiguousarray(G[:, self.used].T)
+        self.const, self.row0, self.aC = const, np.asarray(row0, int), aC
+        lin = (Gv @ loc.gB).T                                        # (k, nr)
+        lin[:, self.row0] += (aJ @ loc.B).T
+        self.lin = lin
+        H = np.zeros((k, k, nr))
+        self.K = None
+        p = loc.obs.size
+        OQ = np.zeros((p, k, k))
+        if self.two:
+            sB, F, iu, ju = loc.sB, h.ghxs, h._iu, h._ju
+            K = np.empty((k, nr, ns))
+            for j in range(k):
+                K[j] = Gv @ loc.xu[:, :, j] + Gx @ (sB[iu, j][:, None] * F[ju] + F[iu] * sB[ju, j][:, None])
+                for m in range(k):
+                    H[j, m] = Gv @ loc.quad[:, j, m] + Gx @ (sB[iu, j] * sB[ju, m] + sB[iu, m] * sB[ju, j])
+            self.K = np.ascontiguousarray(K.reshape(k * nr, ns).T)
+            OQ = np.ascontiguousarray(loc.quad[loc.obs_dr])
+            self.OK = np.ascontiguousarray(loc.xu[loc.obs_dr].transpose(0, 2, 1).reshape(p * k, ns).T)        # (ns, p k)
+        self.H, self.OQ = np.ascontiguousarray(H), OQ
+        self.OL0 = np.ascontiguousarray(loc.gB[loc.obs_dr])
+        self.V0o = np.ascontiguousarray(loc.V0o)
+
+    def __call__(self, y, Li, iterations):
+        """``obc_pf._sides`` for the particles given to ``_Local.prepare``."""
+        loc, h, k, p = self.loc, self.loc.h, self.loc.k, self.loc.obs.size
+        x1p, x1c, N = loc.x1, loc.y1c[h.ist], loc.vc.shape[1]
+        Z = np.vstack([loc.vc] + ([x1c[h._iu] * x1c[h._ju]] if self.two else []) + [loc.o_pre])
+        qc = Z[self.used].T @ self.Gt
+        qc += self.const
+        qc[:, self.row0] += (self.aC @ loc.prev).T
+        QL = np.empty((N, k * self.nr))
+        OL = np.empty((N, p * k))
+        if self.two:
+            x = np.ascontiguousarray(x1p.T)
+            np.dot(x, self.K, out=QL)
+            QL += self.lin.ravel()
+            np.dot(x, self.OK, out=OL)
+            OL += self.OL0.ravel()
+        else:
+            QL[:] = self.lin.ravel()
+            OL[:] = self.OL0.ravel()
+        oc = np.ascontiguousarray((loc.vc[loc.obs_dr] + loc.o_pre[loc.obs]).T)
+        logZ = np.full((N, 2), -np.inf)
+        mean, cov = np.zeros((N, 2, k)), np.tile(np.eye(k), (N, 2, 1, 1))
+        const = np.log(np.diag(Li)).sum() - 0.5 * p * np.log(2 * np.pi)
+        Li, y = np.ascontiguousarray(Li, float), np.ascontiguousarray(y, float)
+        s = self.solver
+        a = [x.ctypes.data for x in (qc, QL, self.H, oc, OL, self.OQ, self.V0o, Li, y)]
+        loc.nsolve += self.L.pydyn_obc_sides(s.h, N, p, k, h.order, int(iterations), *a, None if s.jb is None else s.jb.ctypes.data, float(const),
+                                             logZ.ctypes.data, mean.ctypes.data, cov.ctypes.data)
+        return logZ, mean, cov
+
+
+def search(loc):
+    """The :class:`Search` of an ``obc_pf._Local``, or None."""
+    L = library()
+    if L is None or loc.k > MAX_DIM or loc.obs.size > MAX_DIM or loc.k < 1 or loc.tr.n_c != 1:
+        return None
+    try:
+        return Search(loc, L)
+    except NotImplementedError:
+        return None
