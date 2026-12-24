@@ -61,7 +61,7 @@ import warnings
 from dataclasses import dataclass, field
 
 import numpy as np
-from scipy import optimize, sparse
+from scipy import sparse
 from scipy.sparse.linalg import splu
 
 from . import options as _opt
@@ -71,6 +71,7 @@ from . import bytecode as _bc
 from . import dates as _dates
 from .expr import NAMESPACE
 from . import iter_solve as _iter
+from . import stacked_lu as _slu
 from .steady import (static_residuals, DYNARE_SOLVE_ALGO, DYNARE_TOLF, PORTED_SOLVE_ALGOS, dynare_solve, fill_auxiliary,
                      steady_state)
 
@@ -214,6 +215,7 @@ def _resolve_options(model, pfwee, kw):
     o = dict(_DEFAULTS)
     o.update({k: v for k, v in setup.items() if k in _DEFAULTS})
     o.update({k: v for k, v in solver.items() if k in _DEFAULTS})
+    o["replicate_dynare_bugs"] = bool(getattr(model, "_replicate_dynare_bugs", False))        # for lin_solve.m's steps
     given = set(setup) | set(solver)
     for k, v in kw.items():
         key = _SOLVER_KEYS.get(k) or _SETUP_KEYS.get(k)
@@ -1086,6 +1088,7 @@ class _Stacked:
         self.vector = _vector_functions(model) if self.mode == "vector" else None
         self._patterns = {}
         self.evaluations = 0
+        self.lu = _slu.StackedLU(n)
 
     def _pattern(self, T):
         p = self._patterns.get(T)
@@ -1136,14 +1139,62 @@ class _Stacked:
             return res.ravel(), None
         return res.ravel(), self.assemble(vals, T)
 
+    def part(self, j1, j2, Y, y0, yT, X):
+        """The equations ``j1`` of the stacked system as a function of its unknowns ``j2`` (sorted positions, as many as equations), the others
+        as in ``Y``: ``g(z)`` returns their residuals and Jacobian, from an evaluation of the periods of ``j1`` alone."""
+        n, m = self.n, self.model
+        t0, t1 = int(j1[0]) // n, int(j1[-1]) // n
+        frame = np.concatenate([(y0 if t0 == 0 else Y[t0 - 1])[None, :], Y[t0:t1 + 1], (yT if t1 + 1 == len(Y) else Y[t1 + 1])[None, :]])
+        flat, at = frame.reshape(-1), j2 - (t0 - 1) * n
+        if at[0] < 0 or at[-1] >= flat.size:
+            return None                                     # an unknown that these periods do not contain
+        if len(j1) == 1:                                     # one equation of one period, in floats
+            e = int(j1[0]) - t0 * n
+            k = np.flatnonzero((self.er == e) & (self.ec == at[0]))
+            if k.size != 1:
+                return None
+            e, k, x, c = e if self.eq_index is None else int(self.eq_index[e]), int(np.flatnonzero(self.endo)[k[0]]), X[t0], int(at[0])
+            jac = np.empty((1, 1))
+
+            def one(z):
+                flat[c] = z[0]
+                r = m.dynamic_resid(flat, x, self.params, self.ss)
+                jac[0, 0] = m.dynamic_jac_values(flat, x, self.params, self.ss)[k]
+                return np.array([r[e]]), jac
+            return one
+        T, N = t1 + 1 - t0, len(j1)
+        rmap, cmap = np.full(T * n, -1), np.full(flat.size, -1)
+        rmap[j1 - t0 * n], cmap[at] = np.arange(N), np.arange(N)
+        tt = np.arange(T)[:, None]
+        gr, gc = rmap[(tt * n + self.er[None, :]).ravel()], cmap[(tt * n + self.ec[None, :]).ravel()]
+        keep = np.flatnonzero((gr >= 0) & (gc >= 0))
+        order = keep[np.lexsort((gr[keep], gc[keep]))]
+        if order.size > 1 and not ((np.diff(gc[order]) > 0) | (np.diff(gr[order]) > 0)).all():
+            return None                                     # two entries at one place
+        indices, indptr = gr[order].astype(np.int32), np.concatenate([[0], np.cumsum(np.bincount(gc[order], minlength=N))]).astype(np.int32)
+        rows, Xt = j1 - t0 * n, X[t0:t1 + 1]
+        per = np.bincount(at // n - 1, minlength=T) if at[0] >= n and at[-1] < (T + 1) * n else np.zeros(1)
+        lu = _slu.StackedLU(int(per[0])) if per[0] and (per == per[0]).all() else None
+
+        def g(z):
+            flat[at] = z
+            with np.errstate(all="ignore"):
+                r, vals = self._values(frame, Xt, True)
+            if self.eq_index is not None:
+                r = r[:, self.eq_index]
+            A = sparse.csc_matrix((vals[:, self.endo].ravel()[order], indices, indptr), shape=(N, N))
+            A.has_canonical_format = True
+            return r.ravel()[rows], (A if lu is None else lu.mark(A))
+        return g
+
     def assemble(self, vals, T):
         """Stacked Jacobian from the structural non-zeros ``vals`` (T, nnz) of each period."""
         n = self.n
         keep, indices, indptr, perm, gr, gc = self._pattern(T)
         v = vals[:, self.endo]
         if perm is not None:
-            return sparse.csc_matrix((v[keep][perm], indices, indptr), shape=(T * n, T * n))
-        return sparse.csc_matrix((v[keep], (gr, gc)), shape=(T * n, T * n))
+            return self.lu.mark(sparse.csc_matrix((v[keep][perm], indices, indptr), shape=(T * n, T * n)))
+        return self.lu.mark(sparse.csc_matrix((v[keep], (gr, gc)), shape=(T * n, T * n)))
 
 
 def _solve_peeled(A, b, check=True):
@@ -1227,7 +1278,11 @@ def _checked_splu(A, check=True):
 def _lu_solve(A, b, check=True):
     """A \\ b with a sparse LU factorisation (singletons first, as UMFPACK does: see _solve_peeled).  Where the matrix is singular
     Octave warns and goes on with a least-squares solution: so does _singular_solve. A matrix or right-hand side that is not finite
-    is not handed to SuperLU (it corrupts the heap on NaN input)."""
+    is not handed to SuperLU (it corrupts the heap on NaN input).  The matrix of a stacked problem goes to :mod:`pydyn.stacked_lu`
+    first, where another order of the elimination is allowed."""
+    x = _slu.solve_marked(A, b, check)
+    if x is not None:
+        return x
     if not (np.all(np.isfinite(A.data)) and np.all(np.isfinite(b))):
         from . import reflapack
         x = None
@@ -1337,7 +1392,7 @@ def _pinv(M):
     return np.linalg.pinv(M)
 
 
-def _lin_solve_robust(A, b, allow_nonfinite=False):
+def _lin_solve_robust(A, b, allow_nonfinite=False, o=None):
     """lin_solve_robust of Dynare's sim1.m (option robust_lin_solve), statement for statement: ``A\\b``, BiCGSTAB from it, from zero, GMRES
     from the better of the two, from zero, and finally the pseudo-inverse; the iterative solvers are the ports of Octave 8.4's
     ``bicgstab.m`` and ``gmres.m`` (pydyn.krylov), ``pinv`` is Octave's (reflapack.pinv) and ``A\\b`` Octave's sparse solver (see
@@ -1346,7 +1401,7 @@ def _lin_solve_robust(A, b, allow_nonfinite=False):
     from . import reflapack
     b = np.asarray(b, float).reshape(-1, 1)
     A = sparse.csc_matrix(A)
-    if krylov._norm(b) < np.sqrt(np.finfo(float).eps):       # then x = 0 is a solution
+    if _iter.zero_step(b.ravel(), o or {}):                  # then x = 0 is a solution
         return np.zeros(b.shape[0])
 
     def clean(x):
@@ -1434,7 +1489,7 @@ def _controlled_substitute(model, problem, A, Y, y0, yT, X, cp):
             S_cols.extend([p * n + e] * len(nz))
             S_vals.extend(col[nz])
     S = sparse.csc_matrix((S_vals, (S_rows, S_cols)), shape=A.shape)
-    return (A @ sparse.diags(keep)).tocsc() + S
+    return _slu.carry((A @ sparse.diags(keep)).tocsc() + S, A)
 
 
 def check_jacobian_for_singularity(jacob, endo_names, tol=None, out=print):
@@ -1502,9 +1557,7 @@ def _sim1(model, problem, endo, exo, periods, o, log, cp=None):
     T, tolf, maxit = periods, o["dynatol.f"], o["simul.maxit"]
     it, converged, err = 1, False, np.nan
     first_iter_lu = None
-    # lin_solve.m returns 0 once norm(b) < sqrt(eps): with dynatol.f below that Newton's method stops moving before it has converged.
-    # Reproduced with replicate_dynare_bugs only
-    exact_stop = bool(getattr(model, "_replicate_dynare_bugs", False)) and tolf < _SQRT_EPS
+    problem.lu.restart()
     while not converged and it <= maxit:
         res, A = problem(Y, y0, yT, X[:T])
         if cp is not None:
@@ -1516,7 +1569,7 @@ def _sim1(model, problem, endo, exo, periods, o, log, cp=None):
                 if _norm_inf(res[k * n:(k + 1) * n]) < tolf / 1e7:
                     if k + 1 < T:
                         keep = (k + 1) * n
-                        res, A = res[:keep], A[:keep, :keep]
+                        res, A = res[:keep], _slu.carry(A[:keep, :keep], A)
                         yT = Y[k + 1].copy()
                         endo[lag + k + 1:lag + T] = Y[k + 1:]
                         Y, T = Y[:k + 1], k + 1
@@ -1527,12 +1580,12 @@ def _sim1(model, problem, endo, exo, periods, o, log, cp=None):
             converged = True
         else:
             if o["simul.robust_lin_solve"]:
-                dy = -_lin_solve_robust(A, res, o["simul.allow_nonfinite_values"]).reshape(T, n)
+                dy = -_lin_solve_robust(A, res, o["simul.allow_nonfinite_values"], o).reshape(T, n)
             elif int(o["stack_solve_algo"]) in (2, 3):
                 mdy, first_iter_lu = _iter.lin_solve(A, res, o, first_iter_lu, periods=periods, model=model)
                 dy = -np.asarray(mdy).reshape(T, n)
             else:
-                if exact_stop and np.linalg.norm(res) < _SQRT_EPS:
+                if _iter.zero_step(res, o):
                     dy = np.zeros((T, n))                               # lin_solve.m: "then x = 0 is a solution"
                 else:
                     dy = -_newton_solve(A, res, check=it == 1).reshape(T, n)     # the pivots are compared once per simulation
@@ -1580,6 +1633,7 @@ def _sim1_linear(model, problem, endo, exo, periods, ss, xss, params, o, nocheck
 
     Y = dy[lag:lag + periods].copy()
     res = residuals(Y)
+    problem.lu.restart()
     A = problem.assemble(np.tile(vals, (periods, 1)), periods)
     if cp is not None:
         A = _controlled_substitute(model, problem, A, np.tile(ss, (periods, 1)), ss, ss, np.tile(xss, (periods, 1)), cp)
@@ -1772,8 +1826,44 @@ def _lmmcp_phi(x, F, lb, ub, l1, l2, idx):
     return y
 
 
-def _lmmcp_dphi(x, F, DF, lb, ub, l1, l2, idx):
-    """An element of the C-subdifferential of Phi (subfunction DPhi of lmmcp.m)."""
+class _DPhiPattern:
+    """``[l1 (diag(Db) DF + diag(Da)); l2 (diag(s) DF + diag(e))]`` for Jacobians ``DF`` with the same positions: the same numbers as the sparse
+    products and sums, entries that happen to be zero kept, so that the normal equations of all steps have the same positions, too."""
+
+    def __init__(self, DF):
+        n = DF.shape[0]
+        self.key = DF.indptr, DF.indices
+        k = np.arange(n)
+        cols = np.repeat(k, np.diff(DF.indptr))
+        U = sparse.coo_matrix((np.ones(DF.nnz + n), (np.concatenate([DF.indices, k]), np.concatenate([cols, k]))), shape=DF.shape).tocsc()
+        U.sort_indices()
+        code = np.repeat(k, np.diff(U.indptr)).astype(np.int64) * n + U.indices
+        self.at = np.searchsorted(code, cols.astype(np.int64) * n + DF.indices)              # the places of DF and of the diagonal in U
+        self.diag = np.searchsorted(code, k.astype(np.int64) * n + k)
+        self.nnz, self.rows = U.nnz, DF.indices
+        shift = np.repeat(U.indptr[:-1], np.diff(U.indptr)) + np.arange(U.nnz)
+        self.first, self.second = shift, shift + np.repeat(np.diff(U.indptr), np.diff(U.indptr))
+        ind = np.empty(2 * U.nnz, U.indices.dtype)
+        ind[self.first], ind[self.second] = U.indices, U.indices + n
+        self.indices, self.indptr, self.shape = ind, 2 * U.indptr, (2 * n, n)
+
+    def fits(self, DF):
+        return np.array_equal(self.key[0], DF.indptr) and np.array_equal(self.key[1], DF.indices)
+
+    def __call__(self, DF, Da, Db, s, e, l1, l2):
+        out = np.empty(2 * self.nnz)
+        for place, d, c, w in ((self.first, Da, Db, l1), (self.second, e, s, l2)):
+            v = np.zeros(self.nnz)
+            v[self.at] = c[self.rows] * DF.data
+            v[self.diag] += d
+            out[place] = w * v
+        H = sparse.csc_matrix((out, self.indices, self.indptr), shape=self.shape)
+        H.has_canonical_format = True
+        return H
+
+
+def _lmmcp_dphi(x, F, DF, lb, ub, l1, l2, idx, pattern=None):
+    """An element of the C-subdifferential of Phi (subfunction DPhi of lmmcp.m).  ``pattern``: a list with the last :class:`_DPhiPattern`."""
     n, null = len(x), 1e-8
     with np.errstate(all="ignore"):
         beta_l = (np.abs(x - lb) <= null) & (np.abs(F) <= null)
@@ -1825,14 +1915,18 @@ def _lmmcp_dphi(x, F, DF, lb, ub, l1, l2, idx):
             s[a], e[a] = x[a] - lb[a], F[a]
             a = I3 & ~alpha_l & alpha_u
             s[a], e[a] = x[a] - ub[a], F[a]
+    if pattern is not None and np.isfinite(DF.data).all():
+        if not pattern or not pattern[0].fits(DF):
+            pattern[:] = [_DPhiPattern(DF)]
+        return pattern[0](DF, Da, Db, s, e, l1, l2)
     H1 = sparse.diags(Db) @ DF + sparse.diags(Da)
     H2 = sparse.diags(s) @ DF + sparse.diags(e)
     return sparse.vstack([l1 * H1, l2 * H2]).tocsc()
 
 
-def _least_squares(H, rhs, mu=None):
+def _least_squares(H, rhs, mu=None, slu=None):
     """min |H d - rhs| (H is 2n x n). Small problems (n < 100, as in lmmcp.m) use a dense
-    regularised least-squares solve; large ones the normal equations with one refinement step."""
+    regularised least-squares solve; large ones the normal equations with one refinement step (``slu``: the solver for them)."""
     n = H.shape[1]
     with np.errstate(all="ignore"):
         if mu is not None:
@@ -1841,6 +1935,12 @@ def _least_squares(H, rhs, mu=None):
                 return np.full(n, np.nan)
             return np.linalg.lstsq(M, np.concatenate([rhs, np.zeros(n)]), rcond=None)[0]
         N = (H.T @ H).tocsc()
+        if slu is not None:
+            d = slu.solve(N, H.T @ rhs, check=False)
+            if d is not None:
+                e = slu.more(H.T @ (rhs - H @ d))
+                if e is not None and np.all(np.isfinite(d + e)):
+                    return d + e
         try:
             lu = splu(N)
             d = lu.solve(H.T @ rhs)
@@ -1876,7 +1976,7 @@ def lmmcp(fun, x, lb, ub, tolfun=None, maxiter=500, log=None):
         return _lmmcp_phi(x, F, lb, ub, lambda1, lambda2, idx)
 
     def dphi(x, F, DF):
-        return _lmmcp_dphi(x, F, DF, lb, ub, lambda1, lambda2, idx)
+        return _lmmcp_dphi(x, F, DF, lb, ub, lambda1, lambda2, idx, None if slu is None else pattern)
 
     def psi(P):
         v = 0.5 * float(P @ P)
@@ -1890,9 +1990,13 @@ def lmmcp(fun, x, lb, ub, tolfun=None, maxiter=500, log=None):
                 N = (DPhi.T @ DPhi).toarray()
                 if not np.all(np.isfinite(N)) or np.linalg.cond(N, 1) > 1e25:
                     mu = scale / (k + 1)
-        return _least_squares(DPhi, -Phi, mu)
+        return _least_squares(DPhi, -Phi, mu, slu)
 
     Fx, DFx = fun(x, True)
+    # a stacked problem in the default mode: its normal equations have the same periods
+    from .reflapack import regroup
+    slu, pattern = getattr(DFx, "stacked_lu", None), []
+    slu = None if slu is None or small or not regroup() else _slu.StackedLU(slu.n)
     Phix = phi(x, Fx)
     normPhix, Psix = float(np.linalg.norm(Phix)), psi(Phix)
     DPhix = dphi(x, Fx, DFx)
@@ -2154,7 +2258,7 @@ class _Sim:
         y, ok, err, status = _bd.solve_block_decomposed_problem(
             bm, np.ascontiguousarray(np.asarray(endo, float).T), np.asarray(exo, float), self.params, ss, oo, periods,
             int(info["maximum_lag"]), int(info["maximum_lead"]), model=m, bytecode=bytecode, log=self.log)
-        self.block_status = status
+        self.block_status = status + [None] * (len(bm.blocks) - len(status))     # None: not reached
         return np.ascontiguousarray(y.T), bool(ok), err, None, exo
 
     def _lbj(self, problem, endo, exo, ss, periods, cp, bytecode=False):
@@ -2306,6 +2410,7 @@ class _Sim:
             ok, endo, exo, ss, xss, cp = self.scenario(new_share, shareorig, endoorig, exoorig, endobase, exobase,
                                                        recompute, endo, ss, xss, periods, exo)
             success = False
+            self.block_status = None          # solve_block_decomposed_problem.m's per_block_status: that of the last iteration
             if ok:
                 if completed == 0 and not (iteration == 1 and new_share == shareorig):
                     # guess: the terminal steady state (the base scenario for models without leads)
@@ -2382,7 +2487,7 @@ class _Sim:
         # oo_.exo_simul is left as perfect_foresight_setup built it unless the simulation fails
         out = dict(endo=endo, exo=self.exo, ss=self.ss, xss=self.xss, status=False, linearization=False,
                    marginal=False, share=completed, homotopy_iterations=iteration, iterations=solver_iter,
-                   recompute=recompute)
+                   recompute=recompute, blocks=self.block_status)
         marg = o["simul.homotopy_marginal_linearization_fallback"]
         controlled = self.cp is not None
         if completed == 1:

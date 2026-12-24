@@ -325,6 +325,9 @@ Failure handling at the default level 11, 8 periods:
 | | tolerance 0.7 | 58.2% dropped (11,960 of 20,564) | 3.5 s |
 Cost of tolerance mode is ~2.3-5 ms per failed point (the two LPs; scipy/HiGHS call overhead dominates a 64 x 33 LP): it must classify every failed point, so it is the expensive mode on models that fail often. No MILP was needed in any of these runs.
 
+**24 December 2026** (compiled solver and conditions, default mode; medians of three runs of 50 periods with level 11, all points, before -> after, per period):
+nk 22 -> 10 ms, nkm 21 -> 3.7 ms. Order-3 simulation without cubature, 1,000 periods: nk 0.10 -> 0.03 s, nkm 0.19 -> 0.04 s.
+
 ## State / next step
 Done and pushed (wip/obc-ho-perf): Parts 1-2, Scaling, and "Cubature defaults and failure handling". Tests: 76 pass (tests/test_obc_ho.py 18, test_obc_dynareobc.py, test_obc.py, test_obc_perf.py).
 Open: the LP classification calls scipy `linprog` (~2.3 ms per point); a direct HiGHS call or a batched/dual-warm-started LP would cut tolerance mode several-fold; whether (b) failures are cured by a longer horizon is only

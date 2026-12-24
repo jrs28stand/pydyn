@@ -713,7 +713,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if mh_replic > 0 and self.opt("posterior_sampler_options.posterior_sampling_method", None) == "slice":
             from .samplers import read_key_value_string
             kv = dict(read_key_value_string(self.opt("posterior_sampler_options.sampling_opt", "") or ""))
-            slice_prior = not kv.get("slice_initialize_with_mode", 0)
+            slice_prior = not kv.get("slice_initialize_with_mode",
+                                     self._opt_scalar("posterior_sampler_options.slice.slice_initialize_with_mode") or 0)
         if slice_prior:
             mh_prior_start = True
         if mh_prior_start and not slice_prior and not (particle and mh_replic == 0):
@@ -1138,17 +1139,23 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         with the shared random stream before the chains."""
         from . import posterior as _post
         from . import samplers
+        from .dynare_bugs import warn_outer
         R = _R()
         method = est.options["posterior_sampling_method"]
         est.options["mh_tune_jscale"] = None
         if method != "random_walk_metropolis_hastings":
             self.warnings.append("mh_tune_jscale is only available with Random Walk Metropolis Hastings!")
             return
+        # calibrate_mh_scale_parameter.m goes by options_.posterior_sampler_options.rwmh, which only a MATLAB line changes, not the
+        # proposal_distribution of posterior_sampler_options=(...) (registered bug tune-jscale-student)
+        if str(self.opt("posterior_sampler_options.rwmh.proposal_distribution", "")) == "rand_multivariate_student":
+            raise R.ResultsError("estimation: mh_tune_jscale with options_.posterior_sampler_options.rwmh.proposal_distribution="
+                                 "'rand_multivariate_student': Dynare 7.2 stops there (calibrate_mh_scale_parameter.m compares the two names "
+                                 "with ==, which needs strings of one length)", matlab_message="nonconformant arguments (op1 is 1x25, op2 is 1x24)")
         spec = samplers.sampler_options(method, est.options["posterior_sampler_options"], est, warn=False)
         if spec.get("proposal_distribution", "rand_multivariate_normal") != "rand_multivariate_normal":
-            raise R.ResultsError("estimation: mh_tune_jscale with proposal_distribution=rand_multivariate_student: Dynare 7.2 stops there "
-                                 "(calibrate_mh_scale_parameter.m compares the two names with ==, which needs strings of one length)",
-                                 matlab_message="nonconformant arguments (op1 is 1x25, op2 is 1x24)")
+            warn_outer("mh_tune_jscale tunes the scale with the Gaussian proposal, as in Dynare 7.2, although the chains use the "
+                       "Student proposal of posterior_sampler_options", UserWarning)
         cov = kw.get("cov")
         if cov is None:
             cov = _post.jumping_covariance(est, est.options["mcmc_jumping_covariance"], getattr(mode, "inv_hessian", None))
@@ -1240,7 +1247,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         sm["loglinear"] = np.bool_(self.opt_flag("loglinear"))
         self.set_oo("Smoother", sm)
         mcs = float(self.opt("mh_conf_sig", 0.9))
-        smoothers = []
+        smoothers, loaded = [], {}
         # prior_posterior_statistics_core.m's opts_local (line 205): its qz_criterium is loosened by a draw that fails with info 3/4
         # and stays so for the next draws
         qz_local = [float(est.options["qz_criterium"])]
@@ -1258,7 +1265,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                         cal_ = est.calibration(np.asarray(params[b], float))
                         first_order(m, params=cal_["params"], qz_criterium=qz_local[0],
                                     loglinear=bool(est.options["loglinear"]))
-                    smoothers.append(self._posterior_draw_smoother(smooth, est, params[b], qz_local))
+                    smoothers.append(self._posterior_draw_smoother(smooth, est, params[b], qz_local, loaded))
         except (_BlanchardKahnError, _SteadyStateError) as exc:
             # prior_posterior_statistics_core.m: the draw's message, then DsgeSmoother's print_info(info, options_.noprint)
             from .dynare_errors import get_error_message, info_from_exception
@@ -1281,8 +1288,17 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         pdelta = {id(r): self._posterior_log_delta(r) for r in smoothers}
 
         def stack(get, names, adjust=False):
-            return np.stack([np.column_stack([np.asarray(get(r)[v], float) + (pdelta[id(r)][endo.index(v)] if adjust else 0.0)
-                                              for v in names]) for r in smoothers])
+            ix, out = [endo.index(v) for v in names] if adjust else [], None
+            for b, r in enumerate(smoothers):
+                d = get(r)
+                if out is None:
+                    out = np.empty((len(smoothers), len(d[names[0]]) if names else 0, len(names)))
+                x = out[b].T
+                for j, v in enumerate(names):
+                    x[j] = d[v]
+                if adjust:
+                    x += np.asarray(pdelta[id(r)], float)[ix][:, None]
+            return out
 
         if self.opt_flag("smoother"):
             sm_draws = stack(lambda r: r.SmoothedVariables, endo, True)
@@ -2158,17 +2174,18 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self.set_oo("gui", R.struct_set(self.oo_["gui"], "ran_realtime_shock_decomposition", np.bool_(True)))
 
 
-    def _posterior_draw_smoother(self, smooth, est, theta, qz_local):
+    def _posterior_draw_smoother(self, smooth, est, theta, qz_local, loaded=None):
         """One draw of prior_posterior_statistics_core.m's smoother (lines 229-239 and 338): compute_decision_rules with
         opts_local; on info 3 or 4 opts_local.qz_criterium becomes 1 + (qz_criterium - 1) * 10 (kept for the later draws) and the
         rules are computed again; a remaining failure prints the draw's message and DsgeSmoother's print_info stops the run.
         Dynare's second compute_decision_rules call passes oo_ for dr and no steady state, so under Octave it stops with
-        "'endo_steady_state' undefined" (registered bug posterior-draw-qz-retry, reproduced with replicate_dynare_bugs)."""
+        "'endo_steady_state' undefined" (registered bug posterior-draw-qz-retry, reproduced with replicate_dynare_bugs).  ``loaded``: a dict that keeps the data file's
+        contents from one draw of a loop to the next."""
         from .dynare_bugs import dynare_bug
         from .dynare_errors import get_error_message, info_from_exception
         R = _R()
         m = self.model
-        kw = dict(smoother_redux=bool(self.opt_flag("smoother_redux")), **self._dsge_var_smoother_sample(est))
+        kw = dict(smoother_redux=bool(self.opt_flag("smoother_redux")), _loaded=loaded, **self._dsge_var_smoother_sample(est))
 
         def run():
             return smooth(m, estimation=est, theta=theta, qz_criterium=qz_local[0], **kw)

@@ -919,7 +919,20 @@ class HigherOrderNews(Order3):
         with_b, without_b, wedges = np.empty((S, n)), np.empty((S, n)), np.zeros((S, self.nws))
         dropped, relevant = np.zeros(S, int), np.zeros(S, int)
         dcls = {k_: np.zeros(S, int) for k_ in "abc"}
+        path = None
+        if not (self.cubature and self.R.shape[1]):
+            from . import obc_kernel as _ok
+            path = _ok.Path(self)                                  # compiled (default mode); a period it leaves open is done here
+            shocks, y2 = np.ascontiguousarray(shocks), np.array(y2, float)
+            self._dropped_last = self._relevant_last = 0
+        todo = 0
         for t in range(S):
+            if path is not None and path.solver is not None and t >= todo:
+                todo = path.run(t, shocks, (y1, y2, y3, o, prev_total), (with_b, without_b, wedges))
+                self.stats["lcp"] += todo - t
+                todo += 1
+            if t < todo - 1:
+                continue
             u = shocks[t]
             x1, x2 = y1[self.ist], y2[self.ist]
             if self.order == 3:

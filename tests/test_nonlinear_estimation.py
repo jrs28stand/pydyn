@@ -467,11 +467,12 @@ def test_mode_and_sampler(model, lik_ref):
 
 
 @pytest.mark.parametrize("case", ["gf_300", "sis_300"])
-def test_simplex_mode_compute_8(model, case):
+def test_simplex_mode_compute_8(model, case, monkeypatch):
     """Dynare's simplex (mode_compute=8, dynare_minimize_objective) from the initial values, stopped
     after 300 function calls (optim MaxFunEvals): the same path, hence the same point, value, number of
     calls and of iterations (reference/nl_rbc_simplex.mat; the full run, 14969 calls, also agrees but
-    takes ten minutes)."""
+    takes ten minutes).  With the former order of the sums: a last digit changes which particles are drawn."""
+    monkeypatch.setenv("PYDYN_REGROUP", "0")
     r = ref("nl_rbc_simplex")
     alg, n = {"gf_300": ("gf", 1000), "sis_300": ("sis", 200)}[case]
     with warnings.catch_warnings():

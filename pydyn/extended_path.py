@@ -30,6 +30,8 @@ import numpy as np
 from scipy import sparse
 from scipy.sparse import linalg as spla
 
+from . import reflapack as _rl
+from . import stacked_lu as _slu
 from . import steady as _steady
 
 _pf = importlib.import_module(__package__ + ".perfect_foresight")
@@ -63,8 +65,10 @@ def _sparse_solve(A, b):
     """``A \\ b`` for a sparse square matrix; NaN where the matrix is singular."""
     try:
         with np.errstate(all="ignore"):
-            x = spla.splu(sparse.csc_matrix(A)).solve(b)
-        return x
+            x = _slu.solve_marked(A, b, False)
+            if x is not None:
+                return x
+            return spla.splu(sparse.csc_matrix(A)).solve(b)
     except RuntimeError:
         return np.full(len(b), np.nan)
 
@@ -100,6 +104,20 @@ def _dogleg(r, b, d, delta):
 
 def _finite(*arrays):
     return all(np.all(np.isfinite(a.data if sparse.issparse(a) else a)) for a in arrays)
+
+
+def _column_norms(A):
+    """``np.sqrt(A.multiply(A).sum(axis=0))`` of a csc matrix, bit for bit, without the sparse product (which drops squares that are zero:
+    the sums of a column would then group differently)."""
+    v = A.data * A.data
+    if A.has_canonical_format and v.size and v.all() and (np.diff(A.indptr) > 0).all():
+        return np.sqrt(np.add.reduceat(v, A.indptr[:-1]))
+    if A.has_canonical_format and _rl.regroup():
+        out = np.zeros(A.shape[1])
+        k = np.flatnonzero(np.diff(A.indptr))
+        out[k] = np.add.reduceat(v, A.indptr[k]) if k.size else 0.0
+        return np.sqrt(out)
+    return np.sqrt(np.asarray(A.multiply(A).sum(axis=0)).ravel())
 
 
 class Parts:
@@ -143,7 +161,7 @@ def trust_region(fun, x, tolf, tolx, maxiter, factor=1.0):
         fval, fjac = fun(x)
     except (ArithmeticError, ValueError):
         return x, True
-    fjac = sparse.csc_matrix(fjac)
+    fjac = _slu.carry(sparse.csc_matrix(fjac), fjac)
     fnorm = np.linalg.norm(fval)
     if not _finite(fval, fjac):
         return x, True
@@ -152,7 +170,7 @@ def trust_region(fun, x, tolf, tolx, maxiter, factor=1.0):
     fjacnorm_ = None
     xnorm = 0.0
     while it <= maxiter and not info:
-        fjacnorm = np.sqrt(np.asarray(fjac.multiply(fjac).sum(axis=0)).ravel())
+        fjacnorm = _column_norms(fjac)
         if it == 1:
             fjacnorm_ = fjacnorm.copy()
             fjacnorm_[fjacnorm < eps] = 1.0
@@ -220,7 +238,8 @@ def trust_region(fun, x, tolf, tolx, maxiter, factor=1.0):
             continue
         fjac0 = fjac
         try:
-            fjac = sparse.csc_matrix(jacob(x))
+            fjac = jacob(x)
+            fjac = _slu.carry(sparse.csc_matrix(fjac), fjac)
         except (ArithmeticError, ValueError):
             x, fjac = x0, fjac0
             delta *= radiusfactor

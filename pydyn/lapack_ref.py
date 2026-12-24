@@ -17,6 +17,8 @@ import math
 
 import numpy as np
 
+from . import _ckernel
+
 __all__ = ["eigh_dsyev", "dlartg"]
 
 _EPS = np.finfo(float).eps * 0.5                       # dlamch('E'): relative machine precision, 2**-53
@@ -101,6 +103,9 @@ def _dlarfg(alpha, x):
 def _dsytd2_upper(a):
     """``dsytd2('U')`` on the n x n array ``a`` (modified): returns ``d, e, tau``."""
     n = a.shape[0]
+    r = _ckernel.rl_sytd2(a)                                # the loop below in C, bit for bit
+    if r is not None:
+        return r
     d = np.zeros(n)
     e = np.zeros(max(n - 1, 0))
     tau = np.zeros(max(n - 1, 0))
@@ -221,6 +226,8 @@ def _dlaev2(a, b, c):
 
 def _dlasr_rv(direct, z, col0, c, s):
     """``dlasr('R', 'V', direct, n, len(c)+1, c, s, Z(:, col0:))``."""
+    if _ckernel.rl_lasr(direct == "F", z, col0, c, s):
+        return
     rng = range(len(c)) if direct == "F" else range(len(c) - 1, -1, -1)
     for j in rng:
         ct, st = c[j], s[j]

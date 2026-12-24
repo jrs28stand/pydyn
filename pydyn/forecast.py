@@ -860,6 +860,9 @@ def _get_shock_paths(cL, H, mc, shocks, f0, T, R, mv, mu):
     """``conditional_forecasts.get_shock_paths`` for all draws at once. ``shocks`` is ``(draws, n_exo, H)``, ``f0``
     the initial state ``(n,)``; returns the states ``(draws, n, H + 1)`` and the controlled shocks
     ``(draws, n_controlled, cL)`` (zero where the path is NaN)."""
+    from . import reflapack
+    if reflapack.regroup():
+        return _get_shock_paths_by_period(cL, H, mc, shocks, f0, T, R, mv, mu)
     nd, n = shocks.shape[0], T.shape[0]
     f = np.zeros((nd, n, H + 1))
     f[:, :, 0] = f0
@@ -879,6 +882,31 @@ def _get_shock_paths(cL, H, mc, shocks, f0, T, R, mv, mu):
     for t in range(cL, H):
         f[:, :, t + 1] = f[:, :, t] @ T.T + shocks[:, :, t] @ R.T
     return f, e
+
+
+def _get_shock_paths_by_period(cL, H, mc, shocks, f0, T, R, mv, mu):
+    """:func:`_get_shock_paths` with the states of a period contiguous in memory (there they are one matrix per period with a
+    stride between its columns, which numpy multiplies without BLAS) and without the columns of ``T`` that are zero (the
+    variables that are not states): the same sums in another order (default mode)."""
+    nd, n = shocks.shape[0], T.shape[0]
+    j = np.flatnonzero(np.any(T != 0, axis=0))
+    Tj = T[:, j]
+    S = np.ascontiguousarray(np.moveaxis(shocks[:, :, :H], 2, 0))     # (H, draws, n_exo)
+    f = np.empty((H + 1, nd, n))
+    f[0] = f0
+    e = np.zeros((cL, nd, mc.shape[0]))
+    for t in range(H):
+        ft = f[t][:, j]
+        k = np.nonzero(np.isfinite(mc[:, t]))[0] if t < cL else ()
+        if len(k):
+            mk = mv[k] @ R @ mu[:, k]
+            rhs = mc[k, t][None, :] - ft @ (mv[k] @ Tj).T - S[t] @ (mv[k] @ R).T
+            ek = np.linalg.solve(mk, rhs.T).T
+            e[t][:, k] = ek
+            f[t + 1] = ft @ Tj.T + (ek @ mu[:, k].T + S[t]) @ R.T
+        else:
+            f[t + 1] = ft @ Tj.T + S[t] @ R.T
+    return np.ascontiguousarray(np.moveaxis(f, 0, 2)), np.ascontiguousarray(np.moveaxis(e, 0, 2))
 
 
 def conditional_forecast(model, paths=None, controlled_varexo=None, *, parameter_set=None, periods=None, replic=None,

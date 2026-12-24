@@ -22,7 +22,10 @@ import numpy as np
 from . import dates as _dates
 from . import external, matlab, resid_m
 from .declared import Declared, DeclaredError
+from .dynare_bugs import dynare_bug
 from .preprocessor import RESID_M_FILE
+from . import expr as _expr
+from .reflapack import regroup as _regroup
 from .expr import FAST_ERRORS, FAST_NAMESPACE, NAMESPACE, VNAMESPACE, VArr, Translator, safe_name, temp_name
 from .options import ACCUMULATED_OPTIONS
 
@@ -498,18 +501,14 @@ class Model:
         ``exp``/``log``/``^``; numpy's vectorised ``exp``/``log`` differ from them in the last bit for some arguments);
         default (None): in Octave mode (pydyn.reflapack.exact()), falling back to numpy for non-scalar expressions."""
         s = str(s)
-        if self._LEADING_ZERO.search(s):
-            s = re.sub(r"(?<![\w.])0+(\d+\.?\d*)", r"\1", s)
         ns = self.__dict__.get("_eval_ns")
+        if (ns is None or s not in self._eval_code) and self._LEADING_ZERO.search(s):      # (a known text went through this before)
+            s = re.sub(r"(?<![\w.])0+(\d+\.?\d*)", r"\1", s)
         if ns is None:              # built once: copying NAMESPACE for every expression is the slow part
             ns = self._eval_ns = dict(NAMESPACE)
             ns.update(self.functions)
             self._eval_tr = self._param_translator()
             self._eval_code = {}        # expression -> its compiled translation (which depends on the parameter names only)
-        loc = {safe_name(k): v for k, v in getattr(self, "workspace", {}).items()}
-        loc["params"] = self.params
-        if local:
-            loc.update(local)
         if libm is None:                         # Octave mode: Octave evaluates these expressions on scalars (C library)
             from . import reflapack as _rl
             libm = _rl.exact()
@@ -521,6 +520,16 @@ class Model:
         code = self._eval_code.get(s)
         if code is None:
             code = self._eval_code[s] = compile(self._eval_tr(s).lstrip(" \t"), "<string>", "eval")         # as eval() of the text
+        ws = getattr(self, "workspace", {})
+        if not libm and not any(hasattr(c, "co_names") for c in code.co_consts):        # the variables the expression names are enough
+            loc = {k: ws[k] for k in code.co_names if k in ws}
+            if any(k[-1] == "_" and safe_name(k[:-1]) == k for k in code.co_names if len(k) > 1):
+                loc = {safe_name(k): v for k, v in ws.items()}
+        else:
+            loc = {safe_name(k): v for k, v in ws.items()}
+        loc["params"] = self.params
+        if local:
+            loc.update(local)
         if libm:
             nsf = self.__dict__.get("_eval_ns_libm")
             if nsf is None:
@@ -704,6 +713,26 @@ class Model:
         except Exception:                                   # a vector (or anything the MATLAB interpreter evaluates)
             return np.atleast_1d(np.asarray(self._matlab.eval_value(text, vector=True), float))
 
+    def _write_at_new_number(self, st):
+        """``t=0.4;`` of a parameter that change_type has made a variable: Dynare's driver writes ``M_.params(k) = 0.4`` with k the
+        number of t in its new type, which is the number of another parameter (registered bug change-type-parameter-value)."""
+        name = st["name"]
+        k = next((d[name] for d in (self._ie, self._ix, self._ixd) if name in d), None)
+        if k is None or k >= len(self.params):
+            return
+        value, other = self.workspace[name], self.param_names[k]
+        if np.array_equal(self.params[k], value, equal_nan=True):
+            return
+        uses = re.compile(rf"\b{re.escape(other)}\b")
+        later = next((i for i, s in enumerate(self.statements) if s is st), None)
+        for s in [] if later is None else self.statements[later + 1:]:
+            if s["statementName"] != "param_init" or uses.search(s["value"]):
+                break
+            if s["name"] == other:                    # set again before anything reads it: the two behaviours agree
+                return
+        if dynare_bug("change-type-parameter-value", getattr(self, "_replicate_dynare_bugs", False), self):
+            self.params[k] = value
+
     def _exec_statement(self, st):
         """One Dynare statement of the .mod file."""
         kind = st["statementName"]
@@ -716,6 +745,7 @@ class Model:
                 self.params[self._ip[st["name"]]] = self._value(st["value"])
             else:
                 self.workspace[st["name"]] = self._value(st["value"])
+                self._write_at_new_number(st)
         elif kind == "initval" or (kind == "endval" and "learnt_in" not in st):
             target = self.initval if kind == "initval" else self.endval
             self._endval_seen = self._endval_seen or kind == "endval"
@@ -1108,7 +1138,7 @@ class Model:
     def values_batch(self, fn, Y, X, params, ss):
         """Values of generated function ``fn`` for many periods: ``Y`` (B, 3 n) the stacked ``[y(-1), y, y(+1)]`` of each period,
         ``X`` (B, n_exo) the exogenous variables; returns (B, nvalues), row b being what ``_values`` gives for period b, bit for
-        bit.  The periods go through the generated code at once on arrays whose elementwise functions are the C library's;
+        bit (where ``reflapack.regroup()`` holds: up to the last bit of ``exp``, ``log`` and powers, numpy's loops).  The periods go through the generated code at once on arrays whose elementwise functions are the C library's;
         wherever the per-period evaluation would raise (division by zero, log of a negative number, overflow, a complex power)
         or the model has no batch form, the periods are evaluated one at a time, with the same results as before."""
         Y = np.asarray(Y, float)
@@ -1122,6 +1152,7 @@ class Model:
             pl = params.tolist()
             sl = None if ss is None else np.asarray(ss, float).tolist()
             pieces = []
+            _expr.NUMPY_LOOPS = _regroup()
             try:
                 with np.errstate(divide="raise", over="raise", invalid="raise", under="ignore"):
                     for a in range(0, B, self.VECTOR_CHUNK):
@@ -1136,7 +1167,37 @@ class Model:
                 return pieces[0] if len(pieces) == 1 else np.concatenate(pieces)
             except (ArithmeticError, ValueError, TypeError, NotImplementedError, IndexError):
                 self._vfail += 1
+            finally:
+                _expr.NUMPY_LOOPS = False
         return np.array([self._values(fn, Y[b], X[b], params, ss) for b in range(B)], dtype=float).reshape(B, -1)
+
+    def values_rows(self, fn, take, B, params, ss):
+        """:meth:`values_batch` for a caller that keeps its arguments by variable: ``take(a, e)`` gives the arrays ``(y, x)`` (3 n x (e - a)
+        and n_exo x (e - a), C order; rows the function does not read may hold anything) of the periods ``a .. e - 1`` of ``B``.
+        Returns ``(nvalues, B)``, the transpose of what ``values_batch`` returns, or None where that function would go through the
+        periods one at a time."""
+        fv = self._vector_fns() if B >= self.VECTOR_MIN and not self.n_exo_det else None
+        if fv is None:
+            return None
+        pl = (self.params if params is None else np.asarray(params, float)).tolist()
+        sl = None if ss is None else np.asarray(ss, float).tolist()
+        res = None
+        _expr.NUMPY_LOOPS = _regroup()
+        try:
+            with np.errstate(divide="raise", over="raise", invalid="raise", under="ignore"):
+                for a in range(0, B, self.VECTOR_CHUNK):
+                    e = min(a + self.VECTOR_CHUNK, B)
+                    y, x = take(a, e)
+                    out = fv[fn](y.view(VArr), x.view(VArr), pl, sl)
+                    if res is None:
+                        res = np.empty((len(out), B))
+                    for i, v in enumerate(out):
+                        res[i, a:e] = v
+        except (ArithmeticError, ValueError, TypeError, NotImplementedError, IndexError):
+            return None
+        finally:
+            _expr.NUMPY_LOOPS = False
+        return res
 
     def dynamic_resid_batch(self, Y, X=None, params=None, ss=None):
         """``dynamic_resid`` of many periods: ``Y`` (B, 3 n), ``X`` (B, n_exo) -> (B, n)."""

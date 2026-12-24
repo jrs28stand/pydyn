@@ -31,7 +31,10 @@ import numpy as np
 from scipy import sparse
 
 from . import extended_path as _ep
+from . import reflapack as _rl
+from .dynare_bugs import dynare_bug
 from .extended_path import _pf
+from .stacked_lu import StackedLU
 
 
 class SEPError(Exception):
@@ -135,6 +138,133 @@ def _tail(self, Y, x, res, offc, offr, want_res=True, want_jac=True):
     return rows, cols, vals
 
 
+class _Probe:
+    """Stands for the model while :class:`_Plan` reads the structure of a tree off ``problem``: request ``b`` has the "residuals" 0 and
+    the "derivative" ``1 + b nnz + k`` at the ``k``-th structural non-zero."""
+
+    def __init__(self, model):
+        self.model, self.n_endo, self.count = model, model.n_endo, 0
+        self.jac_dims, self.jac_rows, self.jac_cols = model.jac_dims, model.jac_rows, model.jac_cols
+        self.Z, self.X, self.first = [], [], []
+
+    def dynamic_jac_values_batch(self, Z, X, params, ss):
+        b = self.count + np.arange(len(Z))
+        self.count += len(Z)
+        self.Z.append(np.array(Z))
+        self.X.append(np.array(X))
+        nnz = len(self.jac_rows)
+        return 1.0 + b[:, None] * float(nnz) + np.arange(nnz)
+
+    def dynamic_jac_batch(self, Z, X, params, ss):
+        v = self.dynamic_jac_values_batch(Z, X, params, ss)
+        g = np.zeros((len(v),) + tuple(self.jac_dims))
+        g[:, self.jac_rows, self.jac_cols] = v
+        return g
+
+
+class _Plan:
+    """The stacked problem of a tree as index lists: every evaluation of the model takes its arguments from the unknowns, the initial and
+    the terminal condition, the exogenous path and the nodes; residuals and Jacobian are fixed linear combinations (the weights of the
+    nodes) of the values.  The lists are read off ``problem``, the definition, called once on numbers that stand for positions.
+
+    Against ``problem`` the terms of the weighted sums are the same, added up in another order, and derivatives that happen to be zero
+    stay in the sparse matrix."""
+
+    def __init__(self, tree):
+        m, n, P = tree.model, tree.n, tree.periods
+        dim, nx, nn = tree.dimension, m.n_exo, tree.nnodes
+        self.model, self.n, self.nx, self.dim, self.lu = m, n, nx, dim, StackedLU(n, tree=True)
+        probe = _Probe(m)
+        # positions + 1 in (unknowns, initial condition, terminal condition) and in (exogenous path, nodes); 0: not to be used
+        endo = np.zeros((P + 2, n))
+        endo[0] = dim + 1 + np.arange(n)
+        endo[-1] = dim + n + 1 + np.arange(n)
+        x = 1.0 + np.arange((P + 2) * nx).reshape(P + 2, nx)
+        npos = len(tree.pos)
+        got = {}
+
+        def keep(vals, rows, cols, split, build):
+            rows = np.array(rows)
+            if split:                                       # ep_problem_0.m stacks two matrices, the triplets from ``split`` on are the second's
+                rows[split:] += n * tree.nblocks1
+            got["v"], got["r"], got["c"] = vals, rows, cols
+        saved = tree.model, tree.ss, tree.nodes, tree.weights, tree.hybrid, tree.assembly
+        try:
+            tree.model, tree.ss, tree.hybrid, tree.assembly = probe, endo[-1], None, keep
+            tree.nodes, tree.weights = x.size + 1.0 + np.arange(nn * npos).reshape(nn, npos), np.ones(nn)
+            tree.problem(1.0 + np.arange(dim), endo, x, False, True)
+        finally:
+            tree.model, tree.ss, tree.nodes, tree.weights, tree.hybrid, tree.assembly = saved
+        B = self.B = probe.count
+        used = np.unique(np.asarray(m.jac_cols))
+        self.used = used = used[used < 3 * n]
+        self.zi = np.concatenate(probe.Z)[:, used].T.astype(np.intp) - 1            # (used, B)
+        self.xi = np.concatenate(probe.X).T.astype(np.intp) - 1                     # (nx, B)
+        if self.zi.min() < 0 or self.xi.min() < 0:
+            raise SEPError("the structure of the tree could not be read off its definition")
+        nnz = len(m.jac_rows)
+        b, k = np.divmod(got["v"].astype(np.int64) - 1, nnz)
+        block = np.zeros(B, dtype=np.int64)                                         # the rows of an evaluation in the stacked system
+        block[b] = got["r"] // n
+        w, hyb = self._weights(tree, B)
+        J = sparse.coo_matrix((np.ones(len(b)), (got["r"], got["c"])), shape=(dim, dim)).tocsc()      # duplicates added up
+        J.sort_indices()
+        self.indices, self.indptr = J.indices, J.indptr
+        key = np.repeat(np.arange(dim, dtype=np.int64), np.diff(J.indptr)) * dim + J.indices
+        at = np.searchsorted(key, got["c"].astype(np.int64) * dim + got["r"])
+        self.J = sparse.csr_matrix((w[b], (at, k * B + b)), shape=(J.nnz, nnz * B))
+        rows = (block[None, :] * n + np.arange(n)[:, None]).ravel()
+        self.R = sparse.csr_matrix((np.tile(w, n), (rows, np.arange(n * B))), shape=(dim, n * B))
+        # the hybrid correction is added to the leads of some of the evaluations
+        self.lead = np.flatnonzero(used >= 2 * n)
+        self.hyb = None if tree.hybrid is None else (tree.hybrid[used[self.lead] - 2 * n][:, None], np.flatnonzero(hyb))
+
+    @staticmethod
+    def _weights(tree, B):
+        """The weight of each evaluation and whether the hybrid correction applies to it, in the order of ``_head_requests``."""
+        w, h = np.ones(B), np.zeros(B, bool)
+        b, nn, order, full = 0, tree.nnodes, tree.order, type(tree) is Tree
+        for i in range(1, order + 2):
+            for j in range(1, (nn ** (i - 1) if full else 1 + (nn - 1) * (i - 1)) + 1):
+                if i <= order and (full or j == 1):
+                    w[b:b + nn] = tree.weights
+                    h[b:b + nn] = i == order if full else (np.arange(nn) > 0) | (i == order)
+                    b += nn
+                else:
+                    b += 1
+        return w, h
+
+    def __call__(self, y, endo_first, endo_last, x, nodes, params, ss, want_res, want_jac):
+        """``(residuals, Jacobian)``, None for the one that is not asked for; None where the model has to be evaluated period by period."""
+        m, n = self.model, self.n
+        yb = np.concatenate([y, endo_first, endo_last])
+        xb = np.concatenate([np.asarray(x, float).ravel(), nodes.ravel()])
+
+        def take(a, e):
+            z = np.zeros((3 * n, e - a))
+            v = yb[self.zi[:, a:e]]
+            if self.hyb is not None:
+                at = self.hyb[1][(self.hyb[1] >= a) & (self.hyb[1] < e)] - a
+                if at.size:
+                    v[np.ix_(self.lead, at)] += self.hyb[0]
+            z[self.used] = v
+            return z, xb[self.xi[:, a:e]]
+        r = A = None
+        if want_res:
+            d = m.values_rows("dynamic_resid", take, self.B, params, ss)
+            if d is None:
+                return None
+            r = self.R @ d.ravel()
+        if want_jac:
+            v = m.values_rows("dynamic_jac", take, self.B, params, ss)
+            if v is None:
+                return None
+            A = sparse.csc_matrix((self.J @ v.ravel(), self.indices, self.indptr), shape=(self.dim, self.dim))
+            A.has_canonical_format = True
+            self.lu.mark(A)
+        return r, A
+
+
 def gauss_hermite(n):
     """gauss_hermite_weights_and_nodes.m (probabilists' normalisation: weights sum to one, nodes scaled by sqrt(2))."""
     b = np.sqrt(np.arange(1, n) / 2.0)
@@ -225,7 +355,7 @@ class Tree:
     def __init__(self, model, params, ss, Sigma_e, order, periods, nodes, weights, hybrid=None):
         n = model.n_endo
         self.hybrid = None if hybrid is None else np.asarray(hybrid, float)
-        self.assembly = _Assembly()
+        self.assembly, self.plan = _Assembly(), None
         if int(model.info["maximum_lag"]) != 1 or int(model.info["maximum_lead"]) != 1:
             raise SEPError("the stochastic extended path is implemented for models with maximum lag and lead equal to one")
         lli = np.asarray(model.lead_lag_incidence) > 0                       # n x 3 (lag, current, lead)
@@ -420,6 +550,17 @@ class Tree:
         A = self.assembly(np.concatenate(a1v + vals), np.concatenate(a1r + rows), np.concatenate(a1c + cols), k, build)
         return res.reshape(-1, order="F")[self.i_upd_r], A
 
+    def _parts(self, y, endo_simul, x, want_res, want_jac):
+        """``problem`` through the index lists of :class:`_Plan` where another order of the sums is allowed, else ``problem`` itself."""
+        if _rl.regroup() and not self.model.n_exo_det and self.model._vector_fns() is not None:
+            if self.plan is None:
+                self.plan = _Plan(self)
+            r = self.plan(y, endo_simul[0], endo_simul[-1] if type(self) is Tree else self.ss, x, self.nodes, self.params, self.ss,
+                          want_res, want_jac)
+            if r is not None:
+                return r
+        return self.problem(y, endo_simul, x, want_res, want_jac)
+
     def solve(self, endo_simul, exo_simul, y, o, log=None):
         """solve_stochastic_perfect_foresight_model_0.m (without the first-call bookkeeping done in ``__init__``): returns
         ``(errorflag, endo_simul, y)``."""
@@ -432,7 +573,7 @@ class Tree:
         def fun(v):
             return self.problem(v, endo_simul, exo_simul)
         if BATCH and not self.model._ext_names and not self.model.functions:
-            fun = _ep.Parts(lambda v, res, jac: self.problem(v, endo_simul, exo_simul, res, jac))
+            fun = _ep.Parts(lambda v, res, jac: self._parts(v, endo_simul, exo_simul, res, jac))
 
         with np.errstate(all="ignore"):
             algo = int(o.get("solve_algo", 9))
@@ -456,7 +597,7 @@ class Tree1(Tree):
     def __init__(self, model, params, ss, Sigma_e, order, periods, nodes, weights, hybrid=None):
         n = model.n_endo
         self.hybrid = None if hybrid is None else np.asarray(hybrid, float)
-        self.assembly = _Assembly()
+        self.assembly, self.plan = _Assembly(), None
         if int(model.info["maximum_lag"]) != 1 or int(model.info["maximum_lead"]) != 1:
             raise SEPError("the stochastic extended path is implemented for models with maximum lag and lead equal to one")
         lli = np.asarray(model.lead_lag_incidence) > 0
@@ -670,12 +811,12 @@ def _other_solver(tree, fun, y, algo, o):
     LB, UB = np.tile(lb, blocks), np.tile(ub, blocks)
     if type(tree) is Tree and not np.array_equal(eq, np.arange(n)):
         # ep_problem_0.m does not reorder the equations (pfm.eq_index), so that LMMCP pairs them with the wrong variables;
-        # ep_problem_1.m does
-        if not getattr(tree.model, "_replicate_dynare_bugs", False):
-            raise SEPError("ep.solve_algo = 10 (LMMCP) with the full tree (options_.ep.stochastic.algo = 0): Dynare 7.2's ep_problem_0.m does "
-                           "not pair the equations with the variables of the complementarity conditions, so its results are wrong; use "
-                           "options_.ep.stochastic.algo = 1 (sparse tree), or replicate_dynare_bugs=True for Dynare's numbers")
-        eq = np.arange(n)
+        # ep_problem_1.m does.  Only the pairs of bounded variables matter
+        replicate = getattr(tree.model, "_replicate_dynare_bugs", False)
+        if np.any((np.asarray(eq) != np.arange(n)) & (np.isfinite(lb) | np.isfinite(ub))):
+            replicate = dynare_bug("ep-lmmcp-equation-order", replicate, tree.model)
+        if replicate:
+            eq = np.arange(n)
     order = (np.arange(blocks)[:, None] * n + np.asarray(eq, int)[None, :]).ravel()          # pfm.eq_index in every block
 
     def reordered(z, jac):

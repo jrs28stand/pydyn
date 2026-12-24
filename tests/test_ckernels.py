@@ -12,6 +12,12 @@ sim = importlib.import_module("pydyn.simulate")      # the module (pydyn.simulat
 pytestmark = pytest.mark.skipif(_ckernel.lib() is None, reason="no C compiler: compiled kernels unavailable")
 
 
+@pytest.fixture(autouse=True)
+def _exact_order(monkeypatch):
+    """the kernels that take the sums in the order of the Python code (test_regroup_kalman.py tests the others)"""
+    monkeypatch.setenv("PYDYN_REGROUP", "0")
+
+
 def _python(fun, *args, **kw):
     lib = _ckernel._lib
     _ckernel._lib = None
@@ -120,10 +126,11 @@ def test_missing_observations_kalman_filter_matches_python():
 
 
 @pytest.mark.parametrize("layout", ["C", "F", "slice"])
-def test_simulation_kernel_matches_python(layout):
+def test_simulation_kernel_matches_python(layout, monkeypatch):
     """Orders 1 and 2 (with and without pruning), one or several paths, decision rules stored in C order, Fortran
     order or as non-contiguous views (those run the Python code): the kernel multiplies by the same views numpy does,
     bit for bit."""
+    monkeypatch.setenv("PYDYN_REGROUP", "0")          # the regrouped orders 2 and 3: tests/test_simulate_regroup.py
     rng = np.random.default_rng(5)
 
     def store(a):

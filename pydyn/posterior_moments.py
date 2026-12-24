@@ -680,8 +680,9 @@ def posterior_smoother_statistics(est, mc=None, params=None, var_list=None, sub_
         # expressions (Dynare runs the file)
         from . import estimation as _est
         base = est.model.json_dir.parents[2] if hasattr(est.model, "json_dir") else None
-        data = _est.load_data(est.options["datafile"], est.varobs, base, xls_sheet=est.options.get("xls_sheet"),
-                              xls_range=est.options.get("xls_range"))
+        from .dates import data_xls_options
+        xo = data_xls_options(est.model, est.options["datafile"], est.options, base)
+        data = _est.load_data(est.options["datafile"], est.varobs, base, **xo)
     stores, first = [], None
     from .smoother import posterior_draw_with_qz_retry
     # prior_posterior_statistics_core.m's opts_local.qz_criterium, loosened by a draw that fails with info 3/4
@@ -808,12 +809,13 @@ def prior_theoretical_moments(est, params=None, size=None, rng=None, **kw) -> Po
     return out
 
 
-def prior_moments_distribution(est, params=None, size=None, rng=None, var_list=None) -> dict:
+def prior_moments_distribution(est, params=None, size=None, rng=None, var_list=None, each=None) -> dict:
     """The ``prior moments(distribution)`` command (``matlab/cli/prior.m``): first and second order moments of all
     original endogenous variables over prior draws that solve the model. Returns ``FirstOrderMoments`` (n, draws),
     ``SecondOrderMoments`` (n, n, draws), and the prior expectation (``mean over draws``) and variance (``mean of the
     squared deviations``, divisor = number of draws) of both, ``PriorExpectationOfFirstOrderMoments``, etc. Draws for
-    which a moment is NaN (unit roots) are removed as Dynare does."""
+    which a moment is NaN (unit roots) are removed as Dynare does. ``each(k, sol, cal)`` is called with the solution of every
+    draw that solves (so that a caller wanting more of it does not solve again)."""
     m = est.model
     var_list = list(m.orig_endo_names) if var_list is None else list(var_list)
     if params is None:                     # as prior_sampler.m: every draw is kept, those that do not solve give NaN moments
@@ -831,6 +833,8 @@ def prior_moments_distribution(est, params=None, size=None, rng=None, var_list=N
             sol, cal = _solve_at(est, th)
         except Exception:                                  # noqa: BLE001 - no steady state, Blanchard-Kahn: NaN, as in Dynare
             continue
+        if each is not None:
+            each(k, sol, cal)
         R = _mom._Rules(m, sol.as_dr())
         gamma, stat = _mom._th_autocovariances(R, cal["Sigma_e"], ivar, o, True)
         mean = R.ys[ivar].copy()

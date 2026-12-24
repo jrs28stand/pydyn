@@ -42,7 +42,13 @@ def _ulps(a, b):
 
 
 # ------------------------------------------------------------------------------------------------ the MEX kernels and operators
-def test_kernels_are_bit_for_bit_dynares():
+@pytest.fixture
+def one_order(monkeypatch):
+    """The library with the BLAS it is linked with (Octave's bits): the default mode uses scipy's."""
+    monkeypatch.setenv("PYDYN_REGROUP", "0")
+
+
+def test_kernels_are_bit_for_bit_dynares(one_order):
     k = loadmat(DATA / "kernels.mat", spmatrix=False)
     eq = np.testing.assert_array_equal
     eq(so.gensylv(2, k["sy_A"], k["sy_B"], k["sy_C"], k["sy_D"]), k["sy_X"])
@@ -55,7 +61,7 @@ def test_kernels_are_bit_for_bit_dynares():
     eq(so.sparse_hessian_times_B_kronecker_C(H, k["sh_B"], k["sh_C"], 2), k["sh_BC"])        # threads do not change the bits
 
 
-def test_octave_operators_are_bit_for_bit():
+def test_octave_operators_are_bit_for_bit(one_order):
     k = loadmat(DATA / "kernels.mat", spmatrix=False)
     eq = np.testing.assert_array_equal
     eq(so.mtimes(k["mt_A"], k["mt_B"]), k["mt_AB"])                      # DGEMM
@@ -76,7 +82,7 @@ def test_singular_left_divide_warns_and_falls_back_to_least_squares():
 
 # ------------------------------------------------------------------------------------------------ the solver
 @pytest.mark.parametrize("case", CASES)
-def test_second_order_step_is_bit_for_bit_from_dynares_first_order_rules(case, tmp_path):
+def test_second_order_step_is_bit_for_bit_from_dynares_first_order_rules(case, tmp_path, one_order):
     """Given Dynare's g1, g2, ghx and ghu, dyn_second_order_solver.m's results come out with the same bits."""
     m = _model(case, tmp_path)
     r = _ref(case, "qz")

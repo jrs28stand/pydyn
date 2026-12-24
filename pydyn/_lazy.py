@@ -24,3 +24,4 @@ class LazyModule:
 
 
 stats = LazyModule("scipy.stats")
+optimize = LazyModule("scipy.optimize")      # 0.2-0.3 s; only numerical steady states and some optimisers need it

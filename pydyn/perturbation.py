@@ -735,8 +735,15 @@ def first_order(model, ys=None, params=None, qz_criterium=None, loglinear=None, 
         return FirstOrderSolution(ys=levels, G=Gd, H=dp.G.copy(), order_var=np.asarray(dp.dr["order_var"], int),
                                   state_var=np.asarray(dp.dr["state_var"], int), eigenvalues=np.zeros(0), jacobian=None,
                                   params=np.array(dp.dr["params"], float), loglinear=False, steady_state=levels)
+    J = None
     if ys is None:
-        ys, params = steady_state(model, params)
+        from ._quick_solution import _STEADY_STATE, steady_and_jacobian
+        from .reflapack import regroup
+        quick = steady_and_jacobian(model, params) if params is not None and steady_state is _STEADY_STATE and regroup() else None
+        if quick is not None:
+            ys, params, J = quick
+        else:
+            ys, params = steady_state(model, params)
     params = model.params if params is None else params
     if loglinear:                                        # Dynare checks this before solving (info 26)
         mask = log_mask(model)
@@ -749,7 +756,9 @@ def first_order(model, ys=None, params=None, qz_criterium=None, loglinear=None, 
             raise err
     n = model.n_endo
     from . import bytecode as _bc
-    if _bc.uses_bytecode(model):         # stochastic_solvers.m, order 1, options_.bytecode: the bytecode MEX file's Jacobian
+    if J is not None:
+        pass
+    elif _bc.uses_bytecode(model):         # stochastic_solvers.m, order 1, options_.bytecode: the bytecode MEX file's Jacobian
         J = _bc.dynamic_jacobian(model, ys, params, model.exo_steady())
     else:
         y_ = np.asarray(ys)

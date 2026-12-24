@@ -1,0 +1,9 @@
+{
+ "mode": "default",
+ "why": "xls-options-ignored: default = Dynare with xls_sheet and xls_range given to estimation",
+ "ignore": [
+  "oo_.dr.Gy",
+  "M_.dname",
+  "M_.fname"
+ ]
+}

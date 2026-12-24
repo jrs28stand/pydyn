@@ -477,6 +477,43 @@ def _stationary_mask(nvar, stationary):
 
 
 # ------------------------------------------------------------------------------------ variance decompositions
+def _disclyap_kron3(A, H, V, tol=1e-16, max_iter=2000):
+    """``disclyap_fast`` (numpy path) for ``A = [[Aaa, Aab], [0, kron(H, H, H)]]``, as the order-3 pruned state space is: the
+    same doubling steps and stopping rule, with the products by the Kronecker block taken one factor at a time and its powers
+    formed from the powers of ``H``. Returns ``(x, errorflag)``."""
+    nx = H.shape[0]
+    nb = nx ** 3
+    m = A.shape[0] - nb
+
+    def kron3(H, M):                       # kron(H, H, H) @ M
+        k = M.shape[1]
+        T = H @ M.reshape(nx, nx * nx * k)
+        T = H @ T.reshape(nx, nx, nx * k)
+        T = H @ T.reshape(nx * nx, nx, k)
+        return T.reshape(nb, k)
+
+    Aaa, Aab = A[:m, :m], A[:m, m:]
+    P0, H = np.array(V, float), np.array(H, float)
+    matd, it = 1.0, 1
+    with np.errstate(all="ignore"):
+        while matd > tol and it < max_iter:
+            AP = np.empty_like(P0)
+            AP[:m] = Aaa @ P0[:m] + Aab @ P0[m:]
+            AP[m:] = kron3(H, P0[m:])
+            P1 = np.empty_like(P0)
+            P1[:, :m] = P0[:, :m] + (AP[:, :m] @ Aaa.T + AP[:, m:] @ Aab.T)
+            P1[:, m:] = P0[:, m:] + kron3(H, AP[:, m:].T).T
+            matd = np.max(np.abs(P1 - P0))
+            Aab = Aaa @ Aab + kron3(H.T, Aab.T).T
+            Aaa = Aaa @ Aaa
+            H = H @ H
+            P0 = P1
+            it += 1
+    if it == max_iter or np.isnan(matd):
+        return np.full(P0.shape, np.nan), True
+    return (P0 + P0.T) / 2.0, False
+
+
 def _compute_variance_decomposition(R, Sigma, o, A, aa, ghu_s, stationary, idx_stat, nvars, var_stationary,
                                     warn=True):
     """``compute_variance_decomposition.m``: fractions of the variance due to each (Cholesky-orthogonalised) shock."""
@@ -529,7 +566,19 @@ def conditional_variance_decomposition(m, dr, steps, var_list=None, *, Sigma_e=N
         diag_sigma = dynare_bug("stale-sigma-e-diagonal", getattr(m, "_replicate_dynare_bugs", False), m)
     B = impulse * np.sqrt(np.diag(Sigma))[None, :] if diag_sigma else impulse @ np.linalg.cholesky(Sigma)
     cv = np.zeros((n, len(steps), nexo))
-    for i in range(nexo):
+    from . import reflapack
+    fast = reflapack.regroup() and not in_turn
+    if fast:          # the diagonal of V after h periods is the sum of the squared responses: no n x n products, all shocks at once
+        X, W = np.array(B, float), np.zeros((n, nexo))
+        ist = R.index_states
+        for h in range(1, max(steps) + 1):
+            if h > 1:
+                X = R.ghx @ X[ist]
+            W += X * X
+            for k, s in enumerate(steps):
+                if s == h:
+                    cv[R.order_var, k, :] = W
+    for i in range(0 if fast else nexo):
         BB = np.outer(B[:, i], B[:, i])
         V = np.zeros((n, n))
         j = 0
@@ -1041,9 +1090,17 @@ def _pruned_order3(R, Sigma, ivar, o, out=None):
         return E
 
     E_inovzlag1 = inovzlag(np.eye(x))
-    BinA = B @ E_inovzlag1 @ A.T
+    from . import reflapack
+    regroup = reflapack.regroup()          # default mode: the same sums in a cheaper order
+    if regroup:                            # E_inovzlag is zero outside the rows j6
+        BinA = B[:, j6] @ (E_inovzlag1[j6] @ A.T)
+    else:
+        BinA = B @ E_inovzlag1 @ A.T
     Om_z = B @ Varinov @ B.T + BinA + BinA.T
-    Var_z, err = disclyap_fast(A, Om_z, o["lyapunov_doubling_tol"])
+    if regroup and x > 2:
+        Var_z, err = _disclyap_kron3(A, hx, Om_z, o["lyapunov_doubling_tol"])
+    else:
+        Var_z, err = disclyap_fast(A, Om_z, o["lyapunov_doubling_tol"])
     if err:
         print("PRUNED_STATE_SPACE_SYSTEM: error flag in disclyap_fast at order=3, use lyapunov_symm")
         Var_z, _ = lyapunov_symm(A, Om_z, 1.0, o["lyapunov_complex_threshold"])
@@ -1064,14 +1121,27 @@ def _pruned_order3(R, Sigma, ivar, o, out=None):
         hxi = np.eye(x)
         E_inovzlagi = E_inovzlag1
         Var_zi = Var_z
-        for _ in range(nar):
-            Var_zi = A @ Var_zi + B @ E_inovzlagi
+        # regrouped: only C @ Var_zi is wanted, and C A^i Var_z + sum_j (C A^(i-j) B) E_j needs no product of two large matrices
+        CA, CAB, Ej = [C], [], []          # C A^i, C A^i B, E_inovzlag_j
+        for i in range(nar):
+            if regroup:
+                CA.append(CA[i] @ A)
+                CAB.append(CA[i] @ B)
+                Ej.append(E_inovzlagi[j6])
+                CVz = CA[i + 1] @ Var_z
+                for k in range(i + 1):
+                    CVz = CVz + CAB[i - k][:, j6] @ Ej[k]
+            else:
+                Var_zi = A @ Var_zi + B @ E_inovzlagi
             hxi = hx @ hxi
             E_inovzlagi = inovzlag(hxi)
-            Var_yi = C @ Var_zi @ C.T + C @ Ai @ tmp + D @ E_inovzlagi @ C.T
+            if regroup:
+                Var_yi = CVz @ C.T + CA[i] @ tmp + D @ E_inovzlagi @ C.T
+            else:
+                Var_yi = C @ Var_zi @ C.T + C @ Ai @ tmp + D @ E_inovzlagi @ C.T
+                Ai = Ai @ A
             Var_yi_l.append(Var_yi)
             Corr_yi.append(Var_yi / sy)
-            Ai = Ai @ A
     E_z = np.concatenate([np.zeros(x), E_xs, vE_xfxf, np.zeros(x), np.zeros(x * x), np.zeros(x ** 3)])
     E_y = Yss[indy] + C @ E_z + d
     if out is not None:

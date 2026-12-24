@@ -113,7 +113,7 @@ def test_selection_fallback_is_flagged(zlb, monkeypatch):
     base = ob.simulate(S, periods=20, obc_method="news")
     monkeypatch.setattr(NewsOBC, "single_spells", lambda self, q, l_max=None, tol=1e-8: [])
     r = ob.simulate(S, periods=20, obc_method="news", obc_selection="longest")
-    np.testing.assert_array_equal(r.piecewise, base.piecewise)
+    np.testing.assert_allclose(r.piecewise, base.piecewise, atol=1e-13)
     assert r.news["selection_fallback"][base.news["wedges"].any(axis=1)].all()
     assert (r.news["n_single_spell"][r.news["selection_fallback"]] == 0).all()
 

@@ -139,6 +139,18 @@ already as good for the same time in these runs.** The large gain is on models l
 
 ## Speed
 
+Measured on 24 December 2026, after the search, the draws and the solver were compiled (`_ckernels/obc.c`, default mode; one run each on a busy
+machine). Seconds of processor time per likelihood at order 2, 1% measurement error:
+
+| Particles | 200 | 500 | 1,000 | 1,000 before |
+|---|---|---|---|---|
+| `nk` (150 periods) | 0.29 | 0.48 | 0.74 | 2.2 |
+| NKM, `lcp` (120 periods) | 0.27 | 0.65 | 1.3 | 5.7 |
+| NKM, `regime` (120 periods) | 0.38 | 0.82 | 1.6 | about 11 |
+| `bf` (100 periods) | 0.25 | 0.54 | 1.1 | - |
+
+The same draws give the same likelihood to about 1e-11; `PYDYN_REGROUP=0` runs the Python code. The older figures, with the MCMC run:
+
 Seconds of processor time per likelihood at order 2, with 200 / 500 / 1,000 particles: `nk` (150 periods) about 1.0 / 1.6 /
 2.5; NKM `lcp` (120 periods) 1.5 / 2.6 / 4.6; NKM `regime` 2.6 / 5.9 / not measured; `bf` - / 2.8 / 5.4. The ensemble
 filter takes 0.25 to 1.7 with 400 members. A 200-draw MCMC run on NKM (`lcp`, 200 particles) took 256 s and accepted 16%.
