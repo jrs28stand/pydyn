@@ -480,8 +480,9 @@ class StabilityMixin:
         self.tex_loader(stem, "scatter_plots.m", "0.8", _escape(title), fnam)
 
     def _shaded_cdf(self, x, lo, hi):
-        """The distribution function of ``x`` with the interval (lo, hi) shaded within the axis limits."""
-        a = _g.axis_limits(x)
+        """The distribution function of ``x`` with the interval (lo, hi) shaded within the axis limits. Octave's ``stairs`` creates
+        its line with the default data [0 1], which stay part of the automatic limits."""
+        a = _g.axis_limits(np.concatenate([np.ravel(x), [0.0, 1.0]]))
         x1, x2 = max(lo, a[0]), min(hi, a[1])
         self.gfx.patch([x1, x2, x2, x1], [0, 0, 1, 1], _SHADE)
         self.cumplot(x, "k", 2)

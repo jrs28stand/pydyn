@@ -803,6 +803,77 @@ def _smoother_stationary_exact(T, Z, R, Q, H, Pstar1, Y, di_list, nk, kalman_tol
                 d=0, alphahat0=alphahat0, decomp=None)
 
 
+def _smoother_univariate_exact(T, Z, R, Q, Hd, Pstar1, Y, di_list, nk, kalman_tol, want_V, want_PK, a_pred=None, a_zero=None):
+    """``missing_DiffuseKalmanSmootherH3_Z.m`` without a diffuse phase, OccBin and ``filter_decomposition``, statement for statement
+    with Octave's operators (as :func:`_smoother_stationary_exact`; the same order of the states).  The recursion treats the
+    observables one by one, so with an almost singular forecast-error variance rounding is amplified by many orders of
+    magnitude, and only the same operations in the same order give Dynare's numbers."""
+    from . import reflapack as rl
+    mt = rl.mtimes
+    mm, (pp, smpl) = T.shape[0], Y.shape
+
+    def mv(A, x, ta=False):
+        return mt(A, np.asarray(x, float).reshape(-1, 1), ta=ta).ravel()
+
+    def outer(x, y):
+        return mt(np.asarray(x, float).reshape(-1, 1), np.asarray(y, float).reshape(1, -1))
+    a, a1 = np.zeros((smpl, mm)), np.zeros((smpl + 1, mm))
+    a0 = np.zeros(mm) if a_zero is None else np.asarray(a_zero, float)
+    if a_pred is not None:
+        a1[0] = a_pred
+    v, Fi, Ki = np.zeros((smpl, pp)), np.zeros((smpl, pp)), np.zeros((smpl, pp, mm))
+    aK = np.zeros((nk, mm, smpl + nk))
+    PK = np.zeros((nk, mm, mm, smpl + nk)) if want_PK else None
+    P, P1 = np.zeros((smpl + 1, mm, mm)), np.zeros((smpl + 1, mm, mm))
+    QQ = mt(mt(R, Q), np.ascontiguousarray(R.T))
+    QRt = mt(Q, np.ascontiguousarray(R.T))
+    P[0] = Pstar1
+    for t in range(smpl):
+        x, S = a1[t].copy(), P[t].copy()
+        P1[t] = S
+        for i in di_list[t]:
+            Zi = Z[i:i + 1]
+            v[t, i] = Y[i, t] - mv(Zi, x)[0]
+            Fi[t, i] = mt(mt(Zi, S), Zi, tb=True)[0, 0] + Hd[i]
+            Ki[t, i] = k = mt(S, Zi, tb=True).ravel()
+            if Fi[t, i] > kalman_tol:
+                x = x + k * v[t, i] / Fi[t, i]
+                S = S - outer(k, k) / Fi[t, i]
+                S = (S + S.T) / 2
+        a[t], P[t] = x, S
+        a1[t + 1] = mv(T, x)
+        S = mt(mt(T, S), T, tb=True) + QQ
+        P[t + 1] = Pf = (S + S.T) / 2
+        aK[0, :, t + 1] = a1[t + 1]
+        for j in range(nk):
+            if want_PK:
+                if j > 0:
+                    Pf = mt(mt(T, Pf), T, tb=True) + QQ
+                PK[j, :, :, t + 1 + j] = Pf
+            if j > 0:
+                aK[j, :, t + 1 + j] = mv(T, aK[j - 1, :, t + j])
+    P1[smpl] = P[smpl]
+    alphahat, etahat = np.zeros((smpl, mm)), np.zeros((smpl, Q.shape[0]))
+    V = np.zeros((smpl, mm, mm)) if want_V else None
+    r, N, eye = np.zeros(mm), np.zeros((mm, mm)), np.eye(mm)
+    for t in range(smpl - 1, -1, -1):
+        for i in list(di_list[t])[::-1]:
+            if Fi[t, i] > kalman_tol:
+                Li = eye - outer(Ki[t, i], Z[i]) / Fi[t, i]
+                r = Z[i] / Fi[t, i] * v[t, i] + mv(Li, r, ta=True)
+                if want_V:
+                    N = outer(Z[i] / Fi[t, i], Z[i]) + mt(mt(Li, N, ta=True), Li)
+        alphahat[t] = a1[t] + mv(P1[t], r)
+        etahat[t] = mv(QRt, r)
+        r = mv(T, r, ta=True)
+        if want_V:
+            V[t] = P1[t] - mt(mt(P1[t], N), P1[t])
+            N = mt(mt(T, N, ta=True), T)
+    V0 = Pstar1 - mt(mt(Pstar1, N), Pstar1) if want_V else None
+    return dict(alphahat=alphahat, etahat=etahat, updated=a, P=P, aK=aK, PK=PK, V=V, V0=V0, d=0,
+                alphahat0=a0 + mv(Pstar1, r), decomp=None)
+
+
 # --------------------------------------------------------------------------------- univariate smoother
 def _smoother_univariate(T, Z, R, Q, Hd, Pinf1, Pstar1, Y, di_list, nk, kalman_tol, dk_tol,
                          want_V, want_PK, compat=False, a_pred=None, a_zero=None, want_decomp=False, P0=None):
@@ -1542,13 +1613,13 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
     out = None
     from . import reflapack as _rl
     ov_ = np.asarray(getattr(sol, "order_var", ()), int)
-    if (kalman_algo in (1, 3) and _rl.exact() and Pinf is None and P0_init is None and np.ndim(Qs) == 2 and not want_decomp
-            and ov_.size == n):
-        # Octave mode: Dynare's smoother with Octave's operators, in Dynare's (decision-rule) order, mapped back
+    exact = _rl.exact() and Pinf is None and P0_init is None and np.ndim(Qs) == 2 and not want_decomp and ov_.size == n
+
+    def dynare_order(run, h):
+        """Octave mode: Dynare's smoother with Octave's operators, in Dynare's (decision-rule) order, mapped back."""
         ix = np.ix_(ov_, ov_)
-        out = _smoother_stationary_exact(G[ix], Z[:, ov_], Hs[ov_], Qs, Hme, Pstar[ix], Yd, di_list, nk, ktol, want_V, want_PK,
-                                         None if a_pred is None else np.asarray(a_pred, float)[ov_],
-                                         None if a_zero is None else np.asarray(a_zero, float)[ov_])
+        out = run(G[ix], Z[:, ov_], Hs[ov_], Qs, h, Pstar[ix], Yd, di_list, nk, ktol, want_V, want_PK,
+                  None if a_pred is None else np.asarray(a_pred, float)[ov_], None if a_zero is None else np.asarray(a_zero, float)[ov_])
         if not isinstance(out, int):
             inv_ = np.empty(n, int)
             inv_[ov_] = np.arange(n)
@@ -1562,6 +1633,9 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
             if out["V"] is not None:
                 out["V"] = out["V"][:, inv_][:, :, inv_]
                 out["V0"] = out["V0"][np.ix_(inv_, inv_)]
+        return out
+    if kalman_algo in (1, 3) and exact:
+        out = dynare_order(_smoother_stationary_exact, Hme)
     elif kalman_algo in (1, 3):
         out = _smoother_multivariate(G, Z, Hs, Qs, Hme, Pinf, Pstar, Yd, di_list, nk, ktol, dtol,
                                      want_V, want_PK, compat, a_pred, a_zero, want_decomp, P0=P0_init)
@@ -1604,6 +1678,8 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
             out = _smoother_univariate_augmented(G, Z, Hs, Qs, Hme, Pinf, Pstar, Yd, di_list, nk, ktol, dtol,
                                                  want_V, want_PK, compat, a_pred, a_zero, kalman_algo, recompute_P, want_decomp,
                                                  Q_static=Q, P0=P0_init)
+        elif exact:
+            out = dynare_order(_smoother_univariate_exact, np.diag(Hme).copy())
         else:
             out = _smoother_univariate(G, Z, Hs, Qs, np.diag(Hme).copy(), Pinf, Pstar, Yd, di_list, nk,
                                        ktol, dtol, want_V, want_PK, compat, a_pred, a_zero, want_decomp, P0=P0_init)
