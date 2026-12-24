@@ -547,12 +547,15 @@ class MomentsEstimation(Estimation):
             raise MomError("chol: input matrix must be positive definite")
         return r
 
+    def _lyapunov_options(self):
+        o = self.mom
+        return {"qz_criterium": self.options["qz_criterium"], "lyapunov_complex_threshold": o["lyapunov_complex_threshold"],
+                "lyapunov_doubling_tol": o["lyapunov_doubling_tol"], "schur_vec_tol": o["schur_vec_tol"], "ar": int(o["ar"])}
+
     def pruned_moments(self, ys, dr, Q):
         """``pruned_SS.pruned_state_space_system`` for the observed variables: ``E_y``, ``Var_y`` and ``Var_yi`` (a list by lag)."""
-        o = self.mom
-        opt = {"qz_criterium": self.options["qz_criterium"], "lyapunov_complex_threshold": o["lyapunov_complex_threshold"],
-               "lyapunov_doubling_tol": o["lyapunov_doubling_tol"], "schur_vec_tol": o["schur_vec_tol"], "ar": int(o["ar"])}
-        nlags = int(o["ar"])
+        opt = self._lyapunov_options()
+        nlags = opt["ar"]
         if _rl.exact():
             from .pruned_octave import pruned_system
             r = pruned_system(dr, Q, self._state_rows, self.obs_var, self.moment_order, nlags, opt)
@@ -590,10 +593,14 @@ class MomentsEstimation(Estimation):
             model = self.theoretical_model_moments(ys, dr, Q) if self.method == "GMM" else self.simulated_model_moments(ys, dr, Q, H)
         except np.linalg.LinAlgError as exc:
             raise _Rejected(f"model moments: {exc}", 178, 0.1) from None
+        derivs = None
+        if self.compute_derivs:
+            derivs = self.model_moments_params_derivs(theta, ys, params, dr, Q)
         r = _mul(self._scaled_Sw(), (self.data_moments - model)[:, None]).ravel()
         q = _dot(r, r)
-        self.last = dict(Q=q, model_moments=model, params=params, ys=ys)
+        self.last = dict(Q=q, model_moments=model, params=params, ys=ys, model_moments_params_derivs=derivs)
         self._residuals = np.array([np.inf])
+        self._residuals_jacobian = None
         if np.isinf(q):
             raise _Rejected("method_of_moments: the sum of squared residuals is Inf (info 177)", 177, 0.1)
         if np.isnan(q):
@@ -604,7 +611,90 @@ class MomentsEstimation(Estimation):
             r = np.concatenate([r, d / p2])
             fval = fval + self.penalty_or_prior(theta)
         self._residuals = r
+        if derivs is not None and o["analytic_jacobian"]:
+            J = _mul(self._scaled_Sw(), -derivs)
+            if o["penalized"]:
+                J = np.vstack([J, np.diag(1.0 / p2)])
+            self._residuals_jacobian = J
         return fval
+
+    def model_moments_params_derivs(self, theta, ys, params, dr, Q):
+        """Derivatives of the model moments with respect to the estimated parameters (GMM): the perturbation solution's
+        (:mod:`pydyn.perturbation_params_derivs`) carried through the pruned state space (:mod:`pydyn.pruned_octave`)."""
+        from .analytic_derivation import _bug
+        from .perturbation_params_derivs import ParamsDerivsError
+        from .pruned_octave import pruned_system
+        o = self.mom
+        try:
+            D = self._solution_derivatives(theta, ys, params, dr, Q)
+        except ParamsDerivsError as exc:
+            raise MomError(f"analytic_standard_errors/analytic_jacobian: {exc}") from None
+        r = pruned_system(dr, Q, self._state_rows, self.obs_var, self.moment_order, int(o["ar"]), self._lyapunov_options(), derivs=D,
+                          replicate_dynare_bugs=_bug(self))
+        E, dE, dV, dVi = np.asarray(r["E_y"]).ravel(), np.asarray(r["dE_y"]), r["dVar_y"], r["dVar_yi"]
+        dE = dE.reshape(len(E), -1)
+        pos = {int(v): k for k, v in enumerate(self._obs_decl)}
+        out = np.empty((o["mom_nbr"], dE.shape[1]))
+        for j, (v, lags, powers) in enumerate(o["matched_moments"]):
+            a = pos[int(v[0]) - 1]
+            if powers.sum() == 1:
+                out[j] = dE[a]
+                continue
+            b = pos[int(v[1]) - 1]
+            out[j] = dVi[-int(lags[1]) - 1][a, b] if np.any(lags) else dV[a, b]
+            if not o["prefilter"]:
+                out[j] = out[j] + dE[a] * E[b] + E[a] * dE[b]
+        return out
+
+    def _solution_derivatives(self, theta, ys, params, dr, Q):
+        from .analytic_derivation import _bug
+        from .dynare_bugs import dynare_bug
+        from .perturbation_params_derivs import hold_covariances, solution_derivatives
+        g = self._groups
+        shocks, corr, pars = [k for _, k, _ in g["vx"]], [k for _, k, _ in g["cx"]], [k for _, k, _ in g["p"]]
+        D, held = None, ()
+        if not dynare_bug("ad-calibrated-shock-covariance", _bug(self), self.model):
+            held = self._calibrated_cov
+        if self.moment_order == 1 and _rl.exact():              # the port of the m-file with Octave's operators
+            from . import analytic_derivation_octave as AO
+            if AO.available(self.model):
+                C = np.array(self._corr0, float)
+                for i, (a, b) in enumerate(corr):
+                    C[a, b] = C[b, a] = theta[len(shocks) + i]
+                try:
+                    D = AO.perturbation_params_derivs(self.model, ys, params, dr["ghx"], dr["ghu"], np.asarray(Q, float), C, pars, shocks, corr,
+                                                      numerical=self.mom["analytic_derivation_mode"] == -2)
+                    D["n_shock_params"], D["indpstderr"] = len(shocks) + len(corr), shocks
+                    hold_covariances(D, held)
+                except AO.NotPorted:
+                    D = None
+        if D is None:
+            D = solution_derivatives(self.model, dr, Q, pars, shocks, corr, order=self.moment_order, params=params,
+                                     mode=self.mom["analytic_derivation_mode"], qz_criterium=self.options["qz_criterium"], held_covariances=held)
+        # dYss with the shocks' parameters (zero) in front
+        D["dYss"] = np.hstack([np.zeros((D["dYss"].shape[0], D["n_shock_params"])), D["dYss"]])
+        return D
+
+    def objective_score(self, theta, hessian=""):
+        """``mom.objective_function`` with ``compute_derivs`` and ``analytic_jacobian``: ``(fval, code, penalty, gradient, None)``; the gradient
+        is NaN where the objective is not defined."""
+        self.compute_derivs = True
+        self._residuals_jacobian = None
+        try:
+            f, code, pen = self.objective(theta)
+        finally:
+            self.compute_derivs = False
+        if code or self._residuals_jacobian is None:
+            return f, code, pen, np.full(self.n, np.nan), None
+        return f, code, pen, 2.0 * (self._residuals_jacobian.T @ self._residuals), None
+
+    def residuals_jacobian(self, theta):
+        """``df`` with ``vector_output``: the Jacobian of :meth:`residuals`."""
+        self.objective_score(theta)
+        J = self._residuals_jacobian
+        if J is None:
+            return np.full((self.mom["mom_nbr"] + (self.n if self.mom["penalized"] else 0), self.n), np.nan)
+        return J
 
     def _scaled_Sw(self):
         kept = self.__dict__.get("_Sw_kept")

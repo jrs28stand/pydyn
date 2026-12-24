@@ -613,9 +613,6 @@ class MethodOfMomentsMixin:
         m, o, log, stop = self.model, self.options_, self._mom_log, self._mom_stop
         mm = o["mom"]
         order = int(float(o["order"]))
-        if method == "GMM" and (_true(mm["analytic_standard_errors"]) or _true(mm["analytic_jacobian"])):
-            raise R.ResultsError(_E + "analytic_standard_errors and analytic_jacobian are not implemented yet: leave them out (numerical "
-                                 "derivatives are the default)")
         spec = dict(order=order, pruning=_true(o["pruning"]), k_order_solver=_true(o["k_order_solver"]), qz_criterium=float(o["qz_criterium"]))
         inv = np.asarray(farr(self.oo_["dr"]["inv_order_var"]), float).ravel().astype(int) - 1
         varobs_id = farr(o["varobs_id"]).ravel().astype(int) - 1
@@ -659,9 +656,9 @@ class MethodOfMomentsMixin:
                         **{k: float(mm[k]) for k in ("weighting_matrix_scaling_factor", "se_tolx", "bartlett_kernel_lag")},
                         **{k: float(o[k]) for k in ("lyapunov_complex_threshold", "lyapunov_doubling_tol", "schur_vec_tol")},
                         analytic_standard_errors=method == "GMM" and _true(mm["analytic_standard_errors"]),
-                        analytic_jacobian=method == "GMM" and _true(mm["analytic_jacobian"]),
+                        analytic_jacobian=method == "GMM" and _true(mm["analytic_jacobian"]), analytic_derivation_mode=0,
                         filter=dict(hp_filter=float(o["hp_filter"]), one_sided_hp_filter=float(o["one_sided_hp_filter"]),
-                                    bandpass=_true(bp["indicator"]), bandpass_K=float(bp.get("K", 12.0)),
+                                    bandpass=_true(bp["indicator"]), bandpass_K=int(bp.get("K", 12.0)),
                                     passband=tuple(farr(bp["passband"]).ravel()) if "passband" in bp else (6.0, 32.0)))
         spec["mom_nbr"] = nmom
         self.set_options("mom.mom_nbr", _F(float(nmom)))
@@ -978,6 +975,11 @@ class MethodOfMomentsMixin:
             self._mom_log(f"\nThe steady state file internally changed the values of the following estimated parameters:\n{names}\n"
                           "This will override the parameter values and may lead to wrong results.\nCheck whether this is really intended.")
             self._mom_warn("The steady state file internally changes the values of the estimated parameters.")
+        if changed and est.method == "GMM" and est.mom["analytic_standard_errors"]:
+            self._mom_log("For analytical standard errors, the parameter-Jacobians of the dynamic model and of the steady-state will be computed "
+                          "numerically,\nbecause the steady-state changes estimated parameters. Option 'analytic_derivation_mode' reset to -2.")
+            self.set_options("analytic_derivation_mode", _F(-2.0))
+            est.mom["analytic_derivation_mode"] = -2
         # test_for_deep_parameters_calibration.m, after the steady state set its parameters (Dynare warns before as well)
         nan = [n for n, v in zip(m.param_names, p1) if v != v]
         if nan:
@@ -1055,7 +1057,12 @@ class MethodOfMomentsMixin:
         est.options["additional_optimizer_steps"], est.options["mode_file"] = (), None
         noisy = est.moment_order > 1 and est.method == "IRF_MATCHING"
         est.trace = {} if noisy else None
-        mode = est.mode(mode_compute=fun, x0=np.array(x, float), hessian0=hessian0, compute_hessian=False, rng=self.rng)
+        # analytic_gradient_wrapper: the optimisers of options_mom_.mom.analytic_jacobian_optimizers
+        est.analytic_derivation = bool(est.mom.get("analytic_jacobian")) and fun in (1, 3, 4, 101)
+        try:
+            mode = est.mode(mode_compute=fun, x0=np.array(x, float), hessian0=hessian0, compute_hessian=False, rng=self.rng)
+        finally:
+            est.analytic_derivation = False
         fval = -mode.log_posterior
         hess = mode.hessian
         if not isinstance(step, str) and int(step) == 5:

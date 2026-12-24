@@ -178,6 +178,8 @@ def lib():
     L.pydyn_sq.argtypes = [_q] * 4 + ([_vp] + [_q] * 3) * 2 + [_vp]
     L.pydyn_simult1_ref.restype = None
     L.pydyn_simult1_ref.argtypes = [_i] * 3 + [_vp] * 7
+    L.pydyn_simult23_ref.restype = _i
+    L.pydyn_simult23_ref.argtypes = [_i] * 6 + [_vp] * 8
     L.pydyn_sylvester_doubling.restype = None
     L.pydyn_sylvester_doubling.argtypes = [_i, _i, _vp, _vp, _vp, _d, _i, _vp]
     L.pydyn_univariate_filter.restype = _i
@@ -1542,6 +1544,23 @@ def simult1_ref(ghx, eps, ov, sv, yd0, ys):
     _sizes("simult1_ref", ghx=(ghx, (n, sv.size)), ov=(ov, (n,)), yd0=(yd0, (n,)), ys=(ys, (n,)))
     out = np.empty((T, n))
     lib().pydyn_simult1_ref(n, sv.size, T, *[_addr(x) for x in (ghx, eps, ov, sv, yd0, ys, out)])
+    return out
+
+
+def simult23_ref(order, pruning, rules, ex, ov, sv, ipred, y0, ys):
+    """The recursions of ``simult_.m`` at order 2 and (pruned) order 3 with Octave's operators: the path (T x n) in levels.  ``rules``: at
+    order 2 ghx, ghu, ghxx/2, ghuu/2, ghxu, ghs2, at order 3 ghx, ghu, ghxx, ghuu, ghxu, ghs2, ghxxx, ghxxu, ghxuu, ghuuu, ghxss, ghuss."""
+    T, nu = ex.shape
+    n, nx = len(ys), len(sv)
+    rules = [np.asfortranarray(np.asarray(r, float).reshape(n, -1)) for r in rules]
+    cols = [nx, nu, nx * nx, nu * nu, nx * nu, 1, nx**3, nx * nx * nu, nx * nu * nu, nu**3, nx, nu]
+    ex, y0, ys = (np.ascontiguousarray(x, float) for x in (ex, y0, ys))
+    ov, sv, ipred = (np.ascontiguousarray(x, np.int64) for x in (ov, sv, ipred))
+    _sizes("simult23_ref", ov=(ov, (n,)), ipred=(ipred, (nx,)), y0=(y0, (n,)), **{f"rule{i}": (r, (n, c)) for i, (r, c) in enumerate(zip(rules, cols))})
+    out = np.empty((T, n))
+    ptr = (ctypes.c_void_p * len(rules))(*[_addr(r) for r in rules])
+    if lib().pydyn_simult23_ref(order, int(bool(pruning)), n, nx, nu, T, ptr, *[_addr(x) for x in (ov, sv, ipred, ex, y0, ys, out)]):
+        raise MemoryError("simult23_ref")
     return out
 
 
