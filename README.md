@@ -559,6 +559,12 @@ reproduces Dynare.
 The preprocessor writes them to `options_.dataset`, and `load_data.m` reads `options_.xls_sheet` and `options_.xls_range`, which only the estimation options set: the
 first sheet is read, whole. pydyn honours them (and stops if the estimation command gives different ones); `replicate_dynare_bugs=True` ignores them as Dynare does.
 
+<a id="dynare-bug-analytic-derivation-lik-init-4"></a>
+#### `analytic_derivation` with `lik_init=4` (`analytic-derivation-lik-init-4`) - noted, not supported
+
+The initial covariance solves a Riccati equation and depends on the parameters, but Dynare's score takes it as constant. pydyn refuses the combination in both modes:
+use `lik_init=1`, or leave `analytic_derivation` out.
+
 <a id="dynare-bug-check-after-order3"></a>
 #### `check` after an order-3 `stoch_simul` (`check-after-order3`) - noted, not corrected
 

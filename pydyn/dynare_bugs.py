@@ -386,6 +386,9 @@ _LIST = [
     _b("xls-options-ignored",
        "the xls_sheet and xls_range options of the data command are never read (load_data.m takes those of the estimation command): "
        "the first sheet of the file is used"),
+    _b("analytic-derivation-lik-init-4",
+       "analytic_derivation with lik_init=4: the score leaves out the derivative of the initial covariance; noted only, pydyn refuses "
+       "the combination", noted=True),
 ]
 BUGS = {b.id: b for b in _LIST}
 
