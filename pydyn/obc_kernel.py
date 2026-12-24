@@ -253,7 +253,7 @@ class Path:
 
     def __init__(self, h):
         L = library()
-        self.solver = None if L is None or h.order > 2 or not h.ist.size else regime(h.rb) if h.news is None else \
+        self.solver = None if L is None or h.order > 2 or not h.ist.size or "news_shocks" in h.__dict__ else regime(h.rb) if h.news is None else \
             lcp(h.news.Mo, h.nws, h.news._mscale, h._fac_cache)
         if self.solver is None:
             return

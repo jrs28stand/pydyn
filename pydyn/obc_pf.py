@@ -130,14 +130,21 @@ class _Local:
         if h.order == 2:
             self.vc = self.vc + 0.5 * (h.ghxx_s @ (x1[h._iu] * x1[h._ju]) + h.ghs2[:, None])
         self.search = _ok.search(self) if "search" not in self.__dict__ else self.search
-        if self.search is not None:
-            return
-        self.L = np.repeat(self.gB[:, :, None], N, axis=2)                        # d(y1 + y2)/dz at z = 0
+        self.L = None
+        if self.search is None:
+            self._slopes()
+
+    def _slopes(self):
+        """d(y1 + y2)/dz at z = 0 (n, k, N) for the particles of ``prepare``."""
+        h, x1, N = self.h, self.x1, self.x1.shape[1]
+        self.L = np.repeat(self.gB[:, :, None], N, axis=2)
         if h.order == 2:
             self.L = self.L + np.einsum("nak,aN->nkN", self.xu, x1, optimize=True)
 
     def smooth(self, ix, z, jac=True):
         """(y1 + y2, its derivative (n, k, R)) without the bound."""
+        if self.L is None:
+            self._slopes()
         v = self.vc[:, ix] + np.einsum("nkr,kr->nr", self.L[:, :, ix], z)
         D = self.L[:, :, ix]
         if self.h.order == 2:
