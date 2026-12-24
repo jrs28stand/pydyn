@@ -976,7 +976,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self._est_ctx = {"est": est, "mode": mode, "mc": mc, "theta": theta}      # what conditional_forecast's parameter sets read
         self._install_dataset_objects()
 
-    def _load_results_after_load_mh(self):
+    def _load_results_after_load_mh(self, folder="Output", suffix="_results", inside=None):
         """``options_.load_results_after_load_mh`` with ``load_mh_file`` (dynare_estimation_1.m): the fields set by
         mcmc_diagnostics, marginal_density, GetPosteriorParametersStatistics, PlotPosteriorDistributions and
         GetPosteriorMeanVariance are taken from ``<fname>/Output/<fname>_results.mat`` (the ``oo_`` saved by an earlier
@@ -984,11 +984,13 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         replaced, so ``oo_`` ends as Dynare's does (the file is read like Dynare's ``load(..., 'oo_')``)."""
         from scipy.io import loadmat
         R = _R()
-        path = self.dname_dir() / "Output" / f"{self.name}_results.mat"
+        path = self.dname_dir() / folder / f"{self.name}{suffix}.mat"
         try:
             old = R.mat_value(loadmat(str(path), squeeze_me=False, chars_as_strings=True, struct_as_record=True)["oo_"])
         except (OSError, KeyError, ValueError) as exc:
             raise R.ResultsError(f"estimation: load_results_after_load_mh: cannot read oo_ from {path.name} ({exc})") from None
+        if inside is not None and isinstance(old, Struct):              # mom.run: the fields of oo_.mom
+            old = old.get(inside)
         if not isinstance(old, Struct):
             raise R.ResultsError(f"estimation: load_results_after_load_mh: oo_ of {path.name} is not a struct")
         if "convergence" in old:

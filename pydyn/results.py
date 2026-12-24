@@ -67,6 +67,7 @@ from .latex import LatexMixin
 from .pruned_ss import PrunedStateSpaceMixin
 from .results_sp import ShockPathsMixin
 from .results_occ import OccbinMixin
+from .results_mom import MethodOfMomentsMixin
 from .results_pf import DetShocksMixin
 from .gfx import Gfx as _Gfx
 from .figures import FiguresMixin
@@ -1394,6 +1395,7 @@ class _FunctionsMixin:
             **self._functions_mi(),
             **self._functions_ppf(),
             **self._functions_pruned(),
+            **self._functions_mom(),
         }
 
     def fn_command(self, kind):
@@ -1825,7 +1827,7 @@ class _FunctionsMixin:
 
 class Results(_Core, _FunctionsMixin, OccbinMixin, DetShocksMixin, EstimationMixin, BackwardMixin, ExtendedPathMixin, VarModelMixin, ConditionalForecastMixin, FiguresMixin,
               NextMixin, IdentificationMixin, MiMixin, PriorMixin, PriorPosteriorFunctionMixin, PrunedStateSpaceMixin, ShockPathsMixin,
-              LatexMixin):
+              MethodOfMomentsMixin, LatexMixin):
     """The workspace of a .mod file run by :func:`dynare` (see the module docstring).
 
     Dynare's commands are methods acting on the live workspace: keyword arguments are written into

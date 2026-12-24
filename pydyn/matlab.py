@@ -4712,9 +4712,14 @@ def _ismember(I, a, nout):
         return [np.bool_(bool(hit)), _F(hit[0] if hit else 0)][:max(nout, 1)] if nout > 1 else np.bool_(bool(hit))
     if isinstance(x, str) and isinstance(s, str):
         return np.bool_(x == s) if len(x) != 1 else np.bool_(x in s)
+    if isinstance(x, Cell) and isinstance(s, str):           # validsetinputs.m: a char set is the cell {s}
+        s = Cell([s], (1, 1))
     if isinstance(x, Cell) and isinstance(s, Cell):
         if nout > 1:
-            raise Unsupported("ismember with two outputs on cell arrays")
+            if len(set(s.items)) != len(s.items):
+                raise Unsupported("ismember with two outputs and repeated names in the set")
+            ix = np.array([s.items.index(c) + 1.0 if c in s.items else 0.0 for c in x.items]).reshape(x.shape, order="F")
+            return [ret(ix > 0), ret(ix)]
         return ret(np.array([c in s.items for c in x.items], bool).reshape(x.shape, order="F"))
     if is_num(x) and is_num(s):
         if nout > 1:

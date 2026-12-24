@@ -464,16 +464,16 @@ class FiguresMixin:
             if (i + 1) % nstar == 1 or i == nvar:
                 self._fig_save(f"{self.name}/graphs/{self.name}_RecursiveForecasts_{plot_index}")
 
-    def fig_mode_check(self, items, nolik, mode):
+    def fig_mode_check(self, items, nolik, mode, minimum=False):
         """The plots of ``mode_check.m``: ``items`` is a list of (name, z, y (points x 1 or 2), binding lower, binding upper,
-        bound value)."""
+        bound value).  ``minimum``: method_of_moments' check of a minimum (``isMinimum`` of mode_check.m)."""
         if not self.fig_on():
             return
         g = self.gfx
         n = len(items)
         nbplt, nr, nc, lr, lc, nstar = pltorg(n)
         for plt in range(1, nbplt + 1):
-            g.figure("Mode check plots")
+            g.figure("Minimum check plots" if minimum else "Mode check plots")
             for k in range(1, min(nstar, n - (plt - 1) * nstar) + 1):
                 name, z, y, bl, bu, bound = items[(plt - 1) * nstar + k - 1]
                 g.subplot(nr, nc, k)
@@ -498,7 +498,7 @@ class FiguresMixin:
                 g.plot([0.04, 0.24], [0.5, 0.5], color="b")
                 g.set_xlim([0, 1])
                 g.text(0.25, 0.5, "log-post")
-                g.text(0.69, 0.5, "log-lik kernel")
+                g.text(0.69, 0.5, "log-dist kernel" if minimum else "log-lik kernel")
             self._fig_save(f"{self.name}/graphs/{self.name}_CheckPlots{plt}")
 
     def fig_prior_posterior(self, est):
