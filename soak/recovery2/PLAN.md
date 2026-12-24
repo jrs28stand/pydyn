@@ -1,17 +1,20 @@
 # Recovery study 2: do the filters recover known parameters on three models with an occasionally binding bound?
 
-## State / next step (24 December 2026, evening)
+## State / next step (24 December 2026, 21:15)
 
-Set-up and pilot are finished.  **The full run has NOT started.**
+**The full run is going**: started about 19:50 with two workers (logs `/home/claude/obc/work/full1.log`, `full2.log`).  Do not
+start more than two.
 
-- Start it with `python3 jobs_full.py` (writes `jobs_full.txt`, 1,869 jobs) and then, twice, `setsid nohup bash queue.sh
-  jobs_full.txt &`.  After a reboot, start it again: finished jobs are skipped, locks are dropped, likelihoods are replayed
-  from `cache/`, MCMC chains carry on.
-- Full run in pydyn only (main 5022b1f or later).  JDyn only for a small cross-check.
-- Results: `data/fits.jsonl` (`python summary.py`), `data/collapses.jsonl`, `data/mcmc_*.jsonl`; impulse responses
-  `python irf2.py data/fits.jsonl` then `python irfsum.py data/irf.csv`.
+- Check: `pgrep -af "queue.sh|fit2.py|mcmc.py"`.  After a reboot, in this folder: `setsid nohup bash queue.sh jobs_full.txt
+  > /home/claude/obc/work/full1.log 2>&1 &`, and the same with `full2.log`.  Finished jobs are skipped.
+- Every 45 minutes or so: `bash /home/claude/obc/work/snap.sh` (impulse responses for new fits, `report2.py`, commit, push).
+  Outside this machine: run `python irf2.py`, then `python report2.py`, and commit `data/`.
+- `jobs_full.py` differs from the table below: the main case (me1-1) runs first for all datasets, nkbase has 20 datasets in
+  it, and method d also starts from the default start and the truth (borrow 1-5, nkbase 1-2).  The hours below leave out
+  those extra fits.
+- Report when the main case is complete for datasets 1-10 on all models, and at the end.
+- Write-up in progress: `docs/OBC_RECOVERY2.md`.
 - Set-up: `. /home/claude/obc/env.sh; export PYTHONPATH=$PYTHONPATH:$PWD/soak/recovery2 PYDYN_CKERNEL=1`.
-- To write before reading the full run: an MCMC summary (means, intervals, chain diagnostics).
 
 ## Proposed full run (hours of one core; 2 workers)
 
