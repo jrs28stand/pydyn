@@ -23,6 +23,8 @@ from . import dates as _dates
 from . import external, matlab, resid_m
 from .declared import Declared, DeclaredError
 from .preprocessor import RESID_M_FILE
+from . import expr as _expr
+from .reflapack import regroup as _regroup
 from .expr import FAST_ERRORS, FAST_NAMESPACE, NAMESPACE, VNAMESPACE, VArr, Translator, safe_name, temp_name
 from .options import ACCUMULATED_OPTIONS
 
@@ -506,10 +508,6 @@ class Model:
             ns.update(self.functions)
             self._eval_tr = self._param_translator()
             self._eval_code = {}        # expression -> its compiled translation (which depends on the parameter names only)
-        loc = {safe_name(k): v for k, v in getattr(self, "workspace", {}).items()}
-        loc["params"] = self.params
-        if local:
-            loc.update(local)
         if libm is None:                         # Octave mode: Octave evaluates these expressions on scalars (C library)
             from . import reflapack as _rl
             libm = _rl.exact()
@@ -521,6 +519,16 @@ class Model:
         code = self._eval_code.get(s)
         if code is None:
             code = self._eval_code[s] = compile(self._eval_tr(s).lstrip(" \t"), "<string>", "eval")         # as eval() of the text
+        ws = getattr(self, "workspace", {})
+        if not libm and not any(hasattr(c, "co_names") for c in code.co_consts):        # the variables the expression names are enough
+            loc = {k: ws[k] for k in code.co_names if k in ws}
+            if any(k[-1] == "_" and safe_name(k[:-1]) == k for k in code.co_names if len(k) > 1):
+                loc = {safe_name(k): v for k, v in ws.items()}
+        else:
+            loc = {safe_name(k): v for k, v in ws.items()}
+        loc["params"] = self.params
+        if local:
+            loc.update(local)
         if libm:
             nsf = self.__dict__.get("_eval_ns_libm")
             if nsf is None:
@@ -1108,7 +1116,7 @@ class Model:
     def values_batch(self, fn, Y, X, params, ss):
         """Values of generated function ``fn`` for many periods: ``Y`` (B, 3 n) the stacked ``[y(-1), y, y(+1)]`` of each period,
         ``X`` (B, n_exo) the exogenous variables; returns (B, nvalues), row b being what ``_values`` gives for period b, bit for
-        bit.  The periods go through the generated code at once on arrays whose elementwise functions are the C library's;
+        bit (where ``reflapack.regroup()`` holds: up to the last bit of ``exp``, ``log`` and powers, numpy's loops).  The periods go through the generated code at once on arrays whose elementwise functions are the C library's;
         wherever the per-period evaluation would raise (division by zero, log of a negative number, overflow, a complex power)
         or the model has no batch form, the periods are evaluated one at a time, with the same results as before."""
         Y = np.asarray(Y, float)
@@ -1122,6 +1130,7 @@ class Model:
             pl = params.tolist()
             sl = None if ss is None else np.asarray(ss, float).tolist()
             pieces = []
+            _expr.NUMPY_LOOPS = _regroup()
             try:
                 with np.errstate(divide="raise", over="raise", invalid="raise", under="ignore"):
                     for a in range(0, B, self.VECTOR_CHUNK):
@@ -1136,7 +1145,37 @@ class Model:
                 return pieces[0] if len(pieces) == 1 else np.concatenate(pieces)
             except (ArithmeticError, ValueError, TypeError, NotImplementedError, IndexError):
                 self._vfail += 1
+            finally:
+                _expr.NUMPY_LOOPS = False
         return np.array([self._values(fn, Y[b], X[b], params, ss) for b in range(B)], dtype=float).reshape(B, -1)
+
+    def values_rows(self, fn, take, B, params, ss):
+        """:meth:`values_batch` for a caller that keeps its arguments by variable: ``take(a, e)`` gives the arrays ``(y, x)`` (3 n x (e - a)
+        and n_exo x (e - a), C order; rows the function does not read may hold anything) of the periods ``a .. e - 1`` of ``B``.
+        Returns ``(nvalues, B)``, the transpose of what ``values_batch`` returns, or None where that function would go through the
+        periods one at a time."""
+        fv = self._vector_fns() if B >= self.VECTOR_MIN and not self.n_exo_det else None
+        if fv is None:
+            return None
+        pl = (self.params if params is None else np.asarray(params, float)).tolist()
+        sl = None if ss is None else np.asarray(ss, float).tolist()
+        res = None
+        _expr.NUMPY_LOOPS = _regroup()
+        try:
+            with np.errstate(divide="raise", over="raise", invalid="raise", under="ignore"):
+                for a in range(0, B, self.VECTOR_CHUNK):
+                    e = min(a + self.VECTOR_CHUNK, B)
+                    y, x = take(a, e)
+                    out = fv[fn](y.view(VArr), x.view(VArr), pl, sl)
+                    if res is None:
+                        res = np.empty((len(out), B))
+                    for i, v in enumerate(out):
+                        res[i, a:e] = v
+        except (ArithmeticError, ValueError, TypeError, NotImplementedError, IndexError):
+            return None
+        finally:
+            _expr.NUMPY_LOOPS = False
+        return res
 
     def dynamic_resid_batch(self, Y, X=None, params=None, ss=None):
         """``dynamic_resid`` of many periods: ``Y`` (B, 3 n), ``X`` (B, n_exo) -> (B, n)."""

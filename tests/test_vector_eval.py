@@ -102,6 +102,58 @@ def test_elementwise_functions_are_the_c_library_ones():
             bad()
 
 
+@pytest.fixture(autouse=True)
+def _one_order(monkeypatch):
+    """The equality of the bits holds without the regrouped paths of the default mode; the tests of those set the variable themselves."""
+    monkeypatch.setenv("PYDYN_REGROUP", "0")
+
+
+@pytest.mark.parametrize("case", ["ep_sep2", "ep_sep3"])
+def test_index_lists_of_the_tree(ep_runs, case, monkeypatch):
+    """The tree problem through ``_Plan`` (index lists, numpy's exp/log/pow, terms in another order) against ``problem``: residuals and
+    Jacobian to rounding at every evaluation of the runs, the simulated paths to the solver's accuracy."""
+    a = ep_runs(case, True, False)
+    monkeypatch.setenv("PYDYN_REGROUP", "1")
+    real, seen = S.Tree._parts, []
+
+    def checked(self, y, endo_simul, x, want_res, want_jac):
+        r, A = real(self, y, endo_simul, x, want_res, want_jac)
+        r0, A0 = self.problem(y, endo_simul, x, want_res, want_jac)
+        assert self.plan is not None
+        if want_res:
+            size = np.abs(y).max() + 1.0
+            assert np.abs(r - r0).max() <= 1e-13 * size
+        if want_jac:
+            assert abs(A - A0).max() <= 1e-13 * abs(A0).max()
+            assert np.abs(A - A0).sum(axis=0).max() <= 1e-12 * abs(A0).max()
+        seen.append((type(self).__name__, self.hybrid is not None))
+        return r, A
+    monkeypatch.setattr(S.Tree, "_parts", checked)
+    b = ep_runs(case, True, False)
+    assert {k for k, _ in seen} == ({"Tree1"} if case == "ep_sep2" else {"Tree", "Tree1"}) and (True in {h for _, h in seen})
+    x, z = np.asarray(a.oo_["endo_simul"], float), np.asarray(b.oo_["endo_simul"], float)
+    assert np.abs(x - z).max() <= 1e-10 * np.abs(x).max()
+
+
+def test_numpy_loops(tmp_path, monkeypatch):
+    """The batch evaluation with numpy's loops: last-bit differences only, the same fall-back, and the flag does not outlive the call."""
+    from pydyn import expr
+    m = _model(tmp_path, SUPPORTED, "loops")
+    rng, ss = np.random.RandomState(0), np.ones(m.n_endo)
+    Y, X = rng.uniform(0.5, 1.5, (50, 3 * m.n_endo)), rng.uniform(-0.1, 0.1, (50, m.n_exo))
+    for fn in (m.dynamic_resid_batch, m.dynamic_jac_values_batch):
+        a = fn(Y, X, m.params, ss)
+        monkeypatch.setenv("PYDYN_REGROUP", "1")
+        b = fn(Y, X, m.params, ss)
+        monkeypatch.setenv("PYDYN_REGROUP", "0")
+        assert np.abs(a - b).max() <= 1e-14 * np.abs(a).max() and not expr.NUMPY_LOOPS
+    Y[3, 2] = -1.0                                           # outside the domain: period by period
+    a = m.dynamic_resid_batch(Y, X, m.params, ss)
+    monkeypatch.setenv("PYDYN_REGROUP", "1")
+    b = m.dynamic_resid_batch(Y, X, m.params, ss)
+    assert np.array_equal(np.isnan(a), np.isnan(b)) and not expr.NUMPY_LOOPS
+
+
 @pytest.fixture
 def ep_runs(tmp_path_factory):
     def run(case, batch, octave):

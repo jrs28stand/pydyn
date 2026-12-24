@@ -33,7 +33,7 @@ import numpy as np
 
 _DIR = Path(__file__).resolve().parent / "_ckernels"
 _SOURCES = ["kalman.c", "perturbation.c", "analytic_derivation.c", "octave_la.c", "octave_cplx.c", "libm_vec.c", "particle.c",
-            "simfold.c", "regroup.c", "reflapack_small.c"]
+            "simfold.c", "regroup.c", "reflapack_small.c", "stacked_lu.c", "reduction.c"]
 _FLAGS = ["-O2", "-ffp-contract=off", "-std=c99", "-shared", "-fPIC"]
 _lib = None
 _tried = False
@@ -262,6 +262,25 @@ def lib():
     f = L.pydyn_simulate
     f.restype = None
     f.argtypes = [_i] * 7 + [_dp] * 3 + [_lp] * 3 + [_vp, ctypes.c_int64, ctypes.c_int64] * 5 + [_dp, _dp, _dp]
+    L.pydyn_red_set_blas.restype = None
+    L.pydyn_red_set_blas.argtypes = [_vp] * 2
+    L.pydyn_red_set_blas(ctypes.cast(B.scipy_cblas_dgemm64_, _vp), ctypes.cast(B.scipy_dgesv_64_, _vp))
+    for f in (L.pydyn_cycle_reduction, L.pydyn_logarithmic_reduction):
+        f.restype = _i
+        f.argtypes = [_q] * 5 + [_vp] * 3 + [_d, _q, _vp, _vp]
+    L.pydyn_cs_augment.restype = L.pydyn_cs_scc.restype = ctypes.c_int32
+    L.pydyn_cs_augment.argtypes = [ctypes.c_int32] * 2 + [_vp] * 3
+    L.pydyn_cs_scc.argtypes = [ctypes.c_int32] + [_vp] * 6
+    L.pydyn_slu_peel.restype = ctypes.c_int32
+    L.pydyn_slu_peel.argtypes = [ctypes.c_int32] + [_vp] * 5
+    L.pydyn_slu_factor.restype = _vp
+    L.pydyn_slu_factor.argtypes = [ctypes.c_int32] + [_vp] * 3 + [ctypes.c_int32] + [_vp] * 4
+    L.pydyn_slu_refactor.restype = ctypes.c_int32
+    L.pydyn_slu_refactor.argtypes = [_vp] * 4 + [_d]
+    L.pydyn_slu_solve.restype = L.pydyn_slu_info.restype = L.pydyn_slu_free.restype = None
+    L.pydyn_slu_solve.argtypes = [_vp] * 6
+    L.pydyn_slu_info.argtypes = [_vp] * 3
+    L.pydyn_slu_free.argtypes = [_vp]
     _lib = L
     return _lib
 
@@ -1660,6 +1679,43 @@ def univariate_filter(Y, a, P, T, QQ, Hdiag, Z, kalman_tol, riccati_tol, data_in
                                    *[_ptr(x) for x in arrs[1]], int(no_more_missing), float(kalman_tol), float(riccati_tol),
                                    float(log2pi), _p(lik))
     return bool(st), lik
+
+
+def reduction(kind, A0, A1, A2, S, F, tol, max_it):
+    """``reduction._cycle_reduction_columns`` (``kind`` "cycle") or ``_logarithmic_reduction_columns`` in C (``_ckernels/reduction.c``) for the
+    column ranges ``S`` and ``F``: ``(X, iterations)``, None where the iteration does not simply converge, False without the kernels."""
+    L = lib()
+    if L is None:
+        return False
+    n = A0.shape[0]
+    A0, A1, A2 = (np.asfortranarray(a, float) for a in (A0, A1, A2))
+    X, its = np.zeros((n, n), order="F"), ctypes.c_int64()
+    f = L.pydyn_cycle_reduction if kind == "cycle" else L.pydyn_logarithmic_reduction
+    st = f(n, S.start, S.stop - S.start, F.start, F.stop - F.start, A0.ctypes.data, A1.ctypes.data, A2.ctypes.data, tol, max_it, X.ctypes.data + 8 * n * S.start,
+           _addressof(its))
+    return None if st else (X, its.value)
+
+
+def cs_augment(cm, cn, Cp, Ci):
+    """The matching of ``steady._cs_maxtrans`` (a list), None without the kernels."""
+    L = lib()
+    if L is None:
+        return None
+    Cp, Ci, jm = np.array(Cp, np.int32), np.array(Ci, np.int32), np.empty(cm + 1, np.int32)
+    if L.pydyn_cs_augment(cm, cn, Cp.ctypes.data, Ci.ctypes.data, jm.ctypes.data):
+        return None
+    return jm[:cm].tolist()
+
+
+def cs_scc(n, Ap, Ai, ATp, ATi):
+    """``steady._cs_scc``: ``(p, r, number of blocks)``, None without the kernels."""
+    L = lib()
+    if L is None:
+        return None
+    a = [np.array(v, np.int32) for v in (Ap, Ai, ATp, ATi)]
+    p, r = np.empty(n + 1, np.int32), np.empty(n + 2, np.int32)
+    nb = L.pydyn_cs_scc(n, *(v.ctypes.data for v in a), p.ctypes.data, r.ctypes.data)
+    return None if nb < 0 else (p[:n].tolist(), r[:nb + 1].tolist(), nb)
 
 
 def sylvester_doubling(d, g, h, tol, maxit):

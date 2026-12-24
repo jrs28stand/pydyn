@@ -32,6 +32,7 @@ from scipy import sparse
 
 from .blocks import BlockComplexError
 from .lbj import back_subst_lbj, _kernels
+from . import stacked_lu as _slu
 
 #: ``stack_solve_algo`` handled here (0 and 4: the stacked and one-boundary Newton with LU; 1 and 6: LBJ; 2 and 3: GMRES and
 #: BiCGStab, scipy's, see pydyn.iter_solve)
@@ -52,7 +53,7 @@ def _spsolve(A, b):
     """Octave's ``A\\b`` for a sparse square ``A`` (see ``perfect_foresight._lu_solve``)."""
     from .perfect_foresight import _lu_solve, _backslash
     from . import reflapack
-    A = sparse.csc_matrix(A)
+    A = _slu.carry(sparse.csc_matrix(A), A)
     b = np.asarray(b, float)
     if reflapack.exact():
         with np.errstate(all="ignore"):
@@ -391,8 +392,10 @@ def solve_two_boundaries_stacked(bm, y, x, params, ss, T, blk, cutoff, o, period
     lam = 1.0
     max_res = np.nan
     verbose = bool(o.get("verbosity"))
+    lu = _slu.StackedLU(Blck_size)
     while not (cvg or it_iter > o["simul.maxit"]):
         yy, T, ra, g1a = block_problem(bm, blk, yy, y0, yT, x, params, ss, T, periods, lag)
+        lu.mark(g1a)
         ya = yy[y_index, :].ravel(order="F")
         max_res = _norm_inf(ra)
         if np.isnan(max_res) or np.isnan(g1a.data).any():

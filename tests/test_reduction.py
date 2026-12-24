@@ -240,3 +240,49 @@ def test_estimation_with_a_reduction_at_order_2_is_refused(tmp_path):
     (tmp_path / "e2.mod").write_text(text)
     with pytest.raises(ResultsError, match="order >= 2"):
         pydyn.dynare(str(tmp_path / "e2.mod"))
+
+
+# ------------------------------------------------------------------------------------------ the iterations without zero columns (default mode)
+def _random_problem(rng, n):
+    """A quadratic matrix equation with a stable solution, lags in the first and leads in the last columns, some rows without them."""
+    s, f = int(rng.integers(0, n + 1)), int(rng.integers(0, n + 1))
+    A0, A2 = np.zeros((n, n)), np.zeros((n, n))
+    A0[:, :s] = rng.standard_normal((n, s)) * (rng.random((n, 1)) < 0.7)
+    A2[:, n - f:] = rng.standard_normal((n, f)) * (rng.random((n, 1)) < 0.6)
+    A1 = rng.standard_normal((n, n)) + np.diag(rng.choice([-1, 1], n) * (2.0 + 2 * np.sqrt(n)))
+    return A0, A1, A2
+
+
+@pytest.mark.parametrize("compiled", [True, False])
+def test_zero_columns_left_out(monkeypatch, compiled):
+    """The same iterates to rounding, the same number of iterations and the same info codes as the full matrices give."""
+    from pydyn import _ckernel
+    if not compiled:
+        monkeypatch.setattr(_ckernel, "reduction", lambda *a: False)
+    elif _ckernel.lib() is None:
+        pytest.skip("compiled kernels not available")
+    rng = np.random.default_rng(12)
+    solved = 0
+    for trial in range(400):
+        A0, A1, A2 = _random_problem(rng, int(rng.integers(1, 16)))
+        if trial % 10 == 0:
+            A1 = A1 / 8                                                   # no solution, or slow convergence
+        if trial % 57 == 0:
+            A0[0, 0] = np.nan
+        if trial % 58 == 0:
+            A1[:, 0] = 0.0
+        tol, maxit, check = [1e-12, 1e-7, 1e-2][trial % 3], [100, 3][trial % 7 == 0], bool(trial % 2)
+        out = {}
+        for on in "01":
+            monkeypatch.setenv("PYDYN_REGROUP", on)
+            for kind, args in ((cycle_reduction, (A0, A1, A2)), (logarithmic_reduction, (A2, A1, A0))):
+                st = {}
+                X, info = kind(*args, tol, maxit, check, st)
+                out[on, kind] = X, info, st.get("iterations")
+        for kind in (cycle_reduction, logarithmic_reduction):
+            (X, i, k), (Y, j, m) = out["0", kind], out["1", kind]
+            assert (i == 0) == (j == 0) and (i == 0 or i[0] == j[0]) and k == m
+            if i == 0:
+                solved += 1
+                assert np.abs(X - Y).max() <= 1e-12 * max(1.0, np.abs(X).max())
+    assert solved > 500
