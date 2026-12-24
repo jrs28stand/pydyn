@@ -80,15 +80,6 @@
    "expect": "svar_identification|markov_switching|ms_"
   },
   {
-   "feature": "Bayesian VAR a la Sims (bvar toolbox: bvar_density, bvar_forecast; bvar_and_dsge is blocked first by its data-file script, then by these commands)",
-   "reason": "toolbox not ported (yet)",
-   "ids": [
-    "bvar_a_la_sims/bvar_and_dsge",
-    "bvar_a_la_sims/bvar_standalone"
-   ],
-   "expect": "bvar_density|bvar_forecast|near 'clear'"
-  },
-  {
    "feature": "partial information solution (stoch_simul(partial_information) and the partial-information dr: Dynare's PCL / dr1_PI solver)",
    "reason": "toolbox not ported (yet)",
    "ids": [

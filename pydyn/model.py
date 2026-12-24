@@ -690,10 +690,12 @@ class Model:
         """Facts of the macro-expanded source that the 7.2 JSON drops (pydyn.preprocessor writes them next to modfile.json):
         ``homotopy_setup(from_initval_to_endval)`` is put on the ``homotopy`` statements as ``from_initval_to_endval`` (None where
         the source was not available or its homotopy_setup blocks cannot be matched with the JSON's), and the ``overwrite`` option
-        of ``shocks(surprise)`` blocks as ``overwrite`` on those statements (left out where it cannot be read)."""
+        of ``shocks(surprise)`` blocks as ``overwrite`` on those statements (left out where it cannot be read), and the number of lags
+        and the identification of the ``bvar_*`` statements as ``nlags`` and ``identification``."""
         homs = [st for st in mf.get("statements", []) if st.get("statementName") == "homotopy"]
         sups = [st for st in mf.get("statements", []) if st.get("statementName") == "shocks" and st.get("surprise")]
-        if not homs and not sups:
+        bvars = [st for st in mf.get("statements", []) if st.get("statementName") in ("bvar_density", "bvar_forecast", "bvar_irf")]
+        if not homs and not sups and not bvars:
             return
         facts = {}
         f = Path(json_dir) / "pydyn_macro_facts.json"
@@ -702,6 +704,12 @@ class Model:
                 facts = json.loads(f.read_text())
             except ValueError:
                 facts = {}
+        given = facts.get("bvar")
+        if given is not None and [g[0] for g in given] == [st["statementName"] for st in bvars]:
+            for st, g in zip(bvars, given):
+                st["nlags"] = g[1]
+                if len(g) > 2 and g[2] is not None:
+                    st["identification"] = g[2]
         flags = facts.get("homotopy_setup")
         if flags is None or len(flags) != len(homs):
             flags = [None] * len(homs)
@@ -906,6 +914,9 @@ class Model:
                 spec["moment"] = [(d["endogenous1"], d["endogenous2"], span(d["lags"]), (self._value(d["lower_bound"]), self._value(d["upper_bound"])))
                                   for d in st.get("moment_calibration_criteria", [])]
             self.endogenous_restrictions = spec
+        elif kind in ("bvar_density", "bvar_forecast", "bvar_irf"):
+            from .options import warn_once
+            warn_once(self, f"{kind}: the Bayesian VARs are run by pydyn.dynare(), not by the plain pydyn.Model API (docs/BVAR.md)", stacklevel=2)
         elif kind == "sensitivity":
             from .options import warn_once
             warn_once(self, "sensitivity: the global sensitivity analysis is run by pydyn.dynare(), not by the plain pydyn.Model API (docs/GSA.md)",

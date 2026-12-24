@@ -1120,6 +1120,59 @@ def schur(A):
     return U, S
 
 
+def sqrtm(A):
+    """Octave's ``sqrtm (A)`` of a real square matrix (sqrtm.cc): in real arithmetic for a triangular matrix with a non-negative diagonal,
+    else by the complex Schur form (``zgeesx``), the imaginary part dropped where it is rounding."""
+    A = np.asarray(A, float)
+    n = A.shape[0]
+    kind = matrix_type(A)
+    if kind in ("upper", "lower") and not (np.diag(A) < 0).any():
+        T = np.array(A.T if kind == "lower" else A, complex)
+        _sqrtm_utri(T)
+        return (T.T if kind == "lower" else T).real.copy()
+    T = np.array(A, complex, order="F")
+    U = np.zeros((n, n), complex, order="F")
+    w, work = np.zeros(n, complex), np.zeros(max(1, 8 * n), complex)
+    rwork, bwork = np.zeros(max(1, n)), np.zeros(max(1, n), dtype=np.int32)
+    sdim, info = _c_int(0), _c_int(0)
+    rce, rcv = _c_double(0.0), _c_double(0.0)
+    addr = lambda z: z.ctypes.data_as(ctypes.c_void_p)                                               # noqa: E731
+    _LIBS[1].zgeesx_(_ch("V"), _ch("N"), None, _ch("N"), _i(n), addr(T), _i(max(1, n)), ctypes.byref(sdim), addr(w), addr(U), _i(max(1, n)),
+                     ctypes.byref(rce), ctypes.byref(rcv), addr(work), _i(len(work)), addr(rwork), addr(bwork), ctypes.byref(info),
+                     _ONE, _ONE, _ONE)
+    if info.value != 0:
+        raise np.linalg.LinAlgError(f"sqrtm: zgeesx failed (info {info.value})")
+    _sqrtm_utri(T)
+    X = _zgemm(_zgemm(U, T), np.conj(U.T))
+    cutoff = 10 * n * np.finfo(float).eps * norm1(A)
+    return X.real.copy() if np.abs(X.imag).sum(axis=0).max(initial=0.0) <= cutoff else X
+
+
+def _sqrtm_utri(T):
+    """``sqrtm_utri_inplace``: the square root of an upper triangular matrix, in place."""
+    for j in range(T.shape[0]):
+        if T[j, j] != 0:
+            T[j, j] = np.sqrt(T[j, j])
+        for i in range(j - 1, -1, -1):
+            if T[i, j] != 0:
+                d = T[i, i] + T[j, j]
+                q, z = d.real * d.real + d.imag * d.imag, T[i, j]
+                T[i, j] = complex((z.real * d.real + z.imag * d.imag) / q, (z.imag * d.real - z.real * d.imag) / q)
+            for k in range(i):
+                a, b = T[k, i], T[i, j]
+                T[k, j] -= complex(a.real * b.real - a.imag * b.imag, a.real * b.imag + a.imag * b.real)
+
+
+def _zgemm(A, B):
+    """The complex product as reference ``zgemm`` adds it up, on real and imaginary parts (numpy's product may use fused operations)."""
+    ar, ai, br, bi = A.real, A.imag, B.real, B.imag
+    cr, ci = np.zeros((A.shape[0], B.shape[1])), np.zeros((A.shape[0], B.shape[1]))
+    for l in range(A.shape[1]):
+        cr = cr + (ar[:, l:l + 1] * br[l] - ai[:, l:l + 1] * bi[l])
+        ci = ci + (ar[:, l:l + 1] * bi[l] + ai[:, l:l + 1] * br[l])
+    return cr + 1j * ci
+
+
 def ordschur(U, S, select):
     """``[UR, SR] = ordschur (U, S, select)`` (``dtrsen`` with job 'N', compq 'V')."""
     lap = _LIBS[1]

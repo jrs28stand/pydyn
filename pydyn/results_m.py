@@ -94,7 +94,7 @@ def build_M(model, mod_name: str) -> Struct:
     M["Skew_e"] = np.zeros((0, 4))
     M["H"] = _F(0.0)
     M["sigma_e_is_diagonal"] = np.bool_(True)
-    M["eq_nbr"] = _F(len(raw.get("model", [])) or n)
+    M["eq_nbr"] = _F(len(raw["model"]) if "model" in raw else n)      # 0 without a model block
     if model.max_deriv_order >= 2:         # the preprocessor output has the Hessian (Dynare sets the field then)
         hess = model._meta.get("dynamic_hess")
         rows = np.unique(np.asarray(hess[0], int)) + 1 if hess is not None else np.zeros(0, int)

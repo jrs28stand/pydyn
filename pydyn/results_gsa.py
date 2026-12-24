@@ -211,6 +211,8 @@ class _Store(MHStore):
     """The folders of the toolbox under the sandbox rule of every file pydyn.dynare() writes; MAT-files stay in memory while the command
     runs, so ``save -append`` and the later ``load`` of the same file cost nothing."""
 
+    who = "sensitivity"                                          # the command named in the messages
+
     def __init__(self, sess):
         super().__init__(sess)
         self.root = self.dir.parent                             # M_.dname
@@ -218,7 +220,7 @@ class _Store(MHStore):
 
     def _check(self, path, what):
         if not self.ledger.may_write(path):
-            raise _R().ResultsError(f"sensitivity: {what}: {path.relative_to(self.base).as_posix()} exists and was not written by "
+            raise _R().ResultsError(f"{self.who}: {what}: {path.relative_to(self.base).as_posix()} exists and was not written by "
                                     "pydyn.dynare() (or was changed since); pydyn does not overwrite or delete it. Move it away, or run "
                                     "the .mod file in a folder where Dynare's old output is not present.")
 
@@ -233,13 +235,12 @@ class _Store(MHStore):
         self.ledger.record(path)
         self.kept[path] = dict(variables)
 
-    @staticmethod
-    def _read(f, path):
+    def _read(self, f, path):
         from scipy.io import loadmat
         try:
             return loadmat(f, squeeze_me=False, chars_as_strings=True, struct_as_record=True)
         except Exception as exc:                                  # noqa: BLE001 - whatever scipy says about the file
-            raise _R().ResultsError(f"sensitivity: {path.name} cannot be read as a MAT-file ({exc})") from None
+            raise _R().ResultsError(f"{self.who}: {path.name} cannot be read as a MAT-file ({exc})") from None
 
     def append(self, path, variables):
         self.save(path, {**self.load(path), **variables})

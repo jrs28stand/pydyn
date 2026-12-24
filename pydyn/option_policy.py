@@ -339,6 +339,23 @@ SPECS = {
             'skewed_kalman.prune_tol', 'skewed_kalman.rank_deficiency_transform', 'updated_covariance'
         }),
     ),
+    'bvar_density': dict(                     # pydyn/results_bvar.py
+        honoured=frozenset({
+            'bvar_prior_decay', 'bvar_prior_flat', 'bvar_prior_lambda', 'bvar_prior_mu', 'bvar_prior_omega', 'bvar_prior_tau', 'bvar_prior_train',
+            'datafile', 'first_obs', 'nobs', 'noconstant', 'prefilter', 'presample', 'xls_range', 'xls_sheet'
+        }),
+        harmless=frozenset(),
+        refused=frozenset(),
+    ),
+    'bvar_forecast': dict(
+        honoured=frozenset({
+            'bvar.conf_sig', 'bvar_prior_decay', 'bvar_prior_flat', 'bvar_prior_lambda', 'bvar_prior_mu', 'bvar_prior_omega', 'bvar_prior_tau',
+            'bvar_prior_train', 'bvar_replic', 'datafile', 'first_obs', 'forecast', 'nobs', 'noconstant', 'prefilter', 'presample', 'xls_range',
+            'xls_sheet'
+        }),
+        harmless=frozenset(),
+        refused=frozenset(),
+    ),
     'irf_calibration': dict(
         honoured=frozenset({
             'relative_irf'

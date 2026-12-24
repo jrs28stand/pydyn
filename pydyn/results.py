@@ -60,6 +60,7 @@ from .results_var import VarModelMixin
 from .results_cf import ConditionalForecastMixin
 from .results_nx import NextMixin
 from .results_ident import IdentificationMixin
+from .results_bvar import BvarMixin
 from .results_gsa import GsaMixin
 from .results_mi import MiMixin
 from .results_prior import PriorMixin
@@ -769,7 +770,8 @@ class _Core(CommandsMixin):
         oo["gui"] = Struct(ran_estimation=np.bool_(False), ran_stoch_simul=np.bool_(False),
                            ran_calib_smoother=np.bool_(False), ran_perfect_foresight=np.bool_(False),
                            ran_shock_decomposition=np.bool_(False), ran_realtime_shock_decomposition=np.bool_(False))
-        oo["steady_state"] = col(np.zeros(m.n_endo))
+        if m.raw.get("model", True):                     # DynamicModel::writeDriverOutput, not called without equations
+            oo["steady_state"] = col(np.zeros(m.n_endo))
         return oo
 
     # ------------------------------------------------------------------ MATLAB <-> model
@@ -825,7 +827,7 @@ class _Core(CommandsMixin):
     def _pull_steady(self):
         """oo_.steady_state / oo_.exo_steady_state into the model's initval (guess) and its record of oo_."""
         m, oo = self.model, self.oo_
-        ys_raw = np.asarray(farr(oo["steady_state"]), float).ravel(order="F")
+        ys_raw = np.asarray(farr(oo["steady_state"]) if "steady_state" in oo else np.zeros(m.n_endo), float).ravel(order="F")
         xs = np.asarray(farr(oo["exo_steady_state"]), float).ravel(order="F") if m.n_exo else np.zeros(0)
         if m.n_exo_det:
             xd = np.asarray(farr(oo["exo_det_steady_state"]), float).ravel(order="F")
@@ -954,7 +956,8 @@ class _Core(CommandsMixin):
         m = self.model
         ys = np.array([m._oo.get(v, 0.0) for v in m.endo_names], float)
         xs = np.array([m._oo.get(v, 0.0) for v in m.exo_names], float)
-        self.set_oo("steady_state", col(ys))
+        if m.raw.get("model", True):
+            self.set_oo("steady_state", col(ys))
         if m.n_exo:
             self.set_oo("exo_steady_state", col(xs))
         if m.n_exo_det:
@@ -1396,6 +1399,7 @@ class _FunctionsMixin:
             **self._functions_nx(),
             **self._functions_ident(),
             **self._functions_gsa(),
+            **self._functions_bvar(),
             **self._functions_mi(),
             **self._functions_ppf(),
             **self._functions_pruned(),
@@ -1830,7 +1834,7 @@ class _FunctionsMixin:
 
 class Results(_Core, _FunctionsMixin, OccbinMixin, DetShocksMixin, EstimationMixin, BackwardMixin, ExtendedPathMixin, VarModelMixin, ConditionalForecastMixin, FiguresMixin,
               NextMixin, IdentificationMixin, MiMixin, PriorMixin, PriorPosteriorFunctionMixin, PrunedStateSpaceMixin, ShockPathsMixin,
-              LatexMixin, GsaMixin):
+              LatexMixin, GsaMixin, BvarMixin):
     """The workspace of a .mod file run by :func:`dynare` (see the module docstring).
 
     Dynare's commands are methods acting on the live workspace: keyword arguments are written into
