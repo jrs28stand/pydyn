@@ -374,9 +374,12 @@ class MomentsEstimation(Estimation):
         korder = bool(self.mom.get("k_order_solver")) or self.moment_order > 2
         try:
             if self.moment_order == 2:
-                from .second_order import order2_rules
-                return order2_rules(m, solver="korder" if korder else None, ys=np.asarray(ys, float), params=params,
-                                    pruning=bool(self.mom.get("pruning")), loglinear=False, qz_criterium=qz, Sigma_e=Q)
+                kw = dict(ys=np.asarray(ys, float), params=params, pruning=bool(self.mom.get("pruning")), loglinear=False, qz_criterium=qz,
+                          Sigma_e=Q)
+                if not korder:                     # dyn_second_order_solver.m; the pruning tensors of the k-order library are not needed
+                    from .second_order import second_order
+                    return second_order(m, **kw)
+                return k_order(m, order=2, **kw)
             return k_order(m, order=self.moment_order, ys=np.asarray(ys, float), params=params, pruning=bool(self.mom.get("pruning")),
                            loglinear=False, qz_criterium=qz, Sigma_e=Q)
         except SolverOptionError:
