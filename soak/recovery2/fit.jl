@@ -8,7 +8,7 @@ const UNIT = Set(["RHO", "RHOM", "h", "thetap", "thetaw", "chi", "gammmaR", "rho
 const ABOVE1 = Set(["gammmaPI", "crpi"])
 const TOP = 0.999
 const BHHH = get(ENV, "BHHH", "1") == "1"      # curvature from the outer product at every step, no BFGS update
-const FIXED = Dict("borrow" => String[], "nkbase" => String[], "sw" => String[])       # as models.py
+const FIXED = Dict("borrow" => String[], "nkbase" => ["sigma_mu"], "sw" => ["csigl"])       # as models.py
 
 to_x(nm, th) = [n in UNIT ? log(t / (TOP - t)) : n in ABOVE1 ? log(t - 1) : log(t) for (n, t) in zip(nm, th)]
 function to_th(nm, x)

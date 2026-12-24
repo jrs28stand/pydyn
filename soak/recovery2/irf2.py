@@ -86,8 +86,9 @@ def peak(x):
     return x[np.abs(x).argmax()]
 
 
-def main(path=DATA / "fits.jsonl"):
-    fits = [r for r in Store(path).rows.values() if "estimate" in r]
+def main(*paths):
+    paths = paths or (DATA / "fits.jsonl", DATA / "fits_jl.jsonl")
+    fits = [r for p in paths for r in Store(p).rows.values() if "estimate" in r]
     models, ref, res = {}, {}, []
     for r in fits:
         name = r["model"]

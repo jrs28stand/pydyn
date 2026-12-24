@@ -107,7 +107,7 @@ UNIT = {"RHO", "RHOM", "h", "thetap", "thetaw", "chi", "gammmaR", "rhod", "rhoph
 ABOVE1 = {"gammmaPI", "crpi"}
 TOP = 0.999
 #: parameters held at the truth (weakly identified: identify.py)
-FIXED = dict(borrow=(), nkbase=(), sw=())
+FIXED = dict(borrow=(), nkbase=("sigma_mu",), sw=("csigl",))          # weakly identified (identify.py): held at the truth
 #: not identified when the bound is ignored: GAMMAC only moves the point at which borrow's limit stops binding
 FIXED_A = dict(borrow=("GAMMAC",), nkbase=(), sw=())
 

@@ -4,7 +4,9 @@ import sys
 import numpy as np
 from pathlib import Path
 H = Path(__file__).resolve().parent / "data"
-for f in ("fits.jsonl", "fits_jl.jsonl"):
+for f in ("pilot_fits.jsonl", "pilot_fits_jl.jsonl", "fits.jsonl", "fits_jl.jsonl"):
+    if not (H / f).exists():
+        continue
     rows = {}
     for line in (H / f).read_text().splitlines():
         r = json.loads(line.replace("-Infinity", "null"))
