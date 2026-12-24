@@ -1460,6 +1460,10 @@ reasons for the default: `docs/SECOND_ORDER_NOTES.md`.
 
 ## Options from the .mod file
 
+A MATLAB line `options_.posterior_sampler_options.<sampler>.<field> = ...;` counts as in Dynare: each estimation command takes the fields of its sampler, and
+`posterior_sampler_options=(...)` overrides them. A field that has no effect gives a warning, and one that pydyn cannot honour stops the run. This holds under
+`pydyn.dynare()`; the plain `Model` / `Estimation` interface warns that it does not act on these lines.
+
 Loading a model does not run its commands; the Python functions do the work and take their
 defaults from the `.mod` file where that is meaningful: `order`, `pruning`, `qz_criterium` and
 `loglinear` (`k_order`, `first_order`, `simulate`, `irf`), `steady(tolf, nocheck)`, the `stoch_simul` options

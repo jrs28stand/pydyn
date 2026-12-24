@@ -713,7 +713,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if mh_replic > 0 and self.opt("posterior_sampler_options.posterior_sampling_method", None) == "slice":
             from .samplers import read_key_value_string
             kv = dict(read_key_value_string(self.opt("posterior_sampler_options.sampling_opt", "") or ""))
-            slice_prior = not kv.get("slice_initialize_with_mode", 0)
+            slice_prior = not kv.get("slice_initialize_with_mode",
+                                     self._opt_scalar("posterior_sampler_options.slice.slice_initialize_with_mode") or 0)
         if slice_prior:
             mh_prior_start = True
         if mh_prior_start and not slice_prior and not (particle and mh_replic == 0):

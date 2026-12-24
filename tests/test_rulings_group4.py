@@ -102,3 +102,21 @@ def test_tune_jscale_with_a_student_proposal(tmp_path):
     with pytest.raises(pydyn.ResultsError, match="rwmh.proposal_distribution"):
         run(tmp_path, "estimation/data_xls", lambda s: tune(s).replace(
             "data(", "options_.posterior_sampler_options.rwmh.proposal_distribution='rand_multivariate_student';\ndata("))
+
+
+def _with_line(line, method=""):
+    opt = f",posterior_sampling_method='{method}'" if method else ""
+    return lambda s: s.replace("data(", line + "\ndata(").replace(
+        "estimation(mode_compute=0,mh_replic=0,nograph,smoother", f"estimation(mode_compute=4,mh_replic=20,mh_nblocks=1,nodiagnostic,nograph{opt}")
+
+
+def test_posterior_sampler_fields_without_effect_or_not_supported(tmp_path):
+    """The fields that change the draws are compared with Dynare in tests/data/review/sampler_fields."""
+    P = "options_.posterior_sampler_options."
+    _, msgs, _ = run(tmp_path, "estimation/data_xls", _with_line(P + "slice.initial_step_size=0.3; " + P + "rwmh.typo=1;"))
+    assert sum("has no effect: the sampler is random_walk_metropolis_hastings" in m for m in msgs) == 1
+    assert sum("rwmh.typo has no effect: Dynare 7.2 does not read it" in m for m in msgs) == 1
+    with pytest.raises(Exception, match="mh_blck"):
+        run(tmp_path, "estimation/data_xls", _with_line(P + "slice.use_prior_draws.status=true;", "slice"))
+    with pytest.raises(Exception, match="not supported"):
+        run(tmp_path, "estimation/data_xls", _with_line(P + "slice.WR=[1;1];", "slice"))

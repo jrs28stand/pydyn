@@ -97,7 +97,7 @@ from . import kalman
 from . import refblas as _rb
 from . import reflapack as _rl
 from . import _parallel
-from .dynare_bugs import dynare_bug, scoped as _scoped
+from .dynare_bugs import dynare_bug, scoped as _scoped, warn_outer
 from .model import ModelError
 from .perturbation import (BlanchardKahnError, SolverOptionError, aim_solve, aim_solver_set, dr_ordering, first_order,
                            solve_first_order_octave, solve_linear_re)
@@ -1669,6 +1669,12 @@ class Estimation:
         av = raw.get("analytic_derivation", False)
         self.analytic_derivation = bool(av[0] if isinstance(av, (list, tuple)) and len(av) == 1 else av)
         tune_status = bool(raw.pop("mh_tune_jscale.status", False))
+        # MATLAB lines: options_.posterior_sampler_options.<sampler>.<field> (pydyn.samplers.matlab_fields)
+        written = {}
+        for k in [k for k in raw if k.startswith("posterior_sampler_options.")]:
+            struct, _, field = k.partition(".")[2].partition(".")
+            if field:
+                written[struct, field] = raw.pop(k)
         for k, v in raw.items():
             k = _ALIASES.get(k, k)
             if isinstance(v, dict) and "symbol_list" in v:
@@ -1706,6 +1712,22 @@ class Estimation:
         else:
             # (est: only its options are read, estimate_initial_states_endogenous_prior among them)
             from types import SimpleNamespace
+            current = [f for s, f in written if s == "current_options"]
+            for f in current:
+                del written["current_options", f]
+            method = opts["posterior_sampling_method"]
+            use_mh = _as_flag(raw.get("use_mh_covariance_matrix", False))
+            fields, said = _samplers.matlab_fields(written, method, use_mh)
+            if use_mh and _as_flag(raw.get("load_mh_file", False)) and not fields.get("use_mh_covariance_matrix") \
+                    and not _samplers._has_key(opts["posterior_sampler_options"], "use_mh_covariance_matrix"):
+                said.append("options_.use_mh_covariance_matrix set by a MATLAB line has no effect in pydyn: load_mh_file takes the proposal "
+                            "of the earlier chain (Dynare 7.2 would take the one of this run's mode); set the sampler's "
+                            "use_mh_covariance_matrix as well")
+            if current:
+                said.append("options_.posterior_sampler_options.current_options has no effect: each estimation command fills it anew")
+            for text in said:
+                warn_outer(text, UserWarning)
+            opts["posterior_sampler_fields"] = dict(fields, method=method) if fields else None
             _samplers.sampler_options(opts["posterior_sampling_method"], opts["posterior_sampler_options"],
                                       SimpleNamespace(options=dict(opts, estimate_initial_states_endogenous_prior=_as_flag(
                                           opts["estimate_initial_states_endogenous_prior"]))))
