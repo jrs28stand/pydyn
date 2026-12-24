@@ -42,6 +42,7 @@ def kalman(tr, rows, Y, R, Q):
     return np.array(out)
 
 
+FILTERS = dict(borrow=1, nkbase=4, sw=4)   # independent particle filters averaged (methods c, d)
 COLLAPSE = 50.0          # log points below the ensemble filter at which a particle likelihood counts as a collapse
 
 class Problem:
@@ -72,7 +73,7 @@ class Problem:
             self.names += ["me " + v for v in d["obs"]]
             share = float(data_me) / 100 or 0.001
             self.truth = np.concatenate([self.truth, np.sqrt(share * var)])
-        self.var = var
+        self.var, self.name = var, name
         self.key, self.unchecked = f"{name}|{k}|{method}|{case}", 0
 
     def split(self, x):
@@ -98,6 +99,33 @@ class Problem:
             f.write(json.dumps(dict(key=self.key, x=np.asarray(x, float).tolist(), particle=ll, ensemble=ref)) + "\n")
         return True
 
+    def particle(self, x, tr, Y, R, Q, rows):
+        """Per-period log of the MEAN likelihood of FILTERS[name] independent particle filters (fixed seeds): period t is
+        log mean_j L_j(1..t) - log mean_j L_j(1..t-1), so each filter counts by its likelihood so far and the periods add up
+        to the log mean likelihood.  A filter that fails (5% rule, or an error) has likelihood zero; None if all fail."""
+        m = FILTERS[self.name]
+        cum = []
+        for j in range(m):
+            try:
+                r = regime_particle_filter(tr, Y, R, Q, self.particles, self.seed + 1000000 * j, obs_rows=rows)
+                if max((n for _, n in r.failed_periods), default=0) > 0.05 * self.particles:
+                    continue
+                l = np.asarray(r.lik, float)
+                if np.isfinite(l).all():
+                    cum.append(np.cumsum(l))
+            except (KeyboardInterrupt, MemoryError):
+                raise
+            except Exception:
+                pass
+        if not cum:
+            return None
+        cum = np.array(cum)
+        top = cum.max(axis=0)
+        total = top + np.log(np.exp(cum - top).sum(axis=0)) - np.log(m)
+        if self.collapsed(x, tr, Y, R, Q, rows, float(total[-1])):
+            return None
+        return np.diff(total, prepend=0.0)
+
     def __call__(self, x):
         th, R = self.split(x)
         try:
@@ -112,12 +140,7 @@ class Problem:
             if self.method == "e":
                 r = en.enkf_filter(tr, Y, R, Q, en.settings(dict(members=MEMBERS, seed=self.seed), ""), obs_rows=rows)
                 return -np.asarray(r.lik, float)
-            r = regime_particle_filter(tr, Y, R, Q, self.particles, self.seed, obs_rows=rows)
-            if max((n for _, n in r.failed_periods), default=0) > 0.05 * self.particles:
-                return None
-            if self.collapsed(x, tr, Y, R, Q, rows, float(np.sum(r.lik))):
-                return None
-            return np.asarray(r.lik, float)
+            return self.particle(x, tr, Y, R, Q, rows)
         except (KeyboardInterrupt, MemoryError):
             raise
         except Exception:                                    # solution or filter failure: no likelihood here

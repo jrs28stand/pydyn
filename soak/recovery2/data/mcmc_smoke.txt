@@ -1,0 +1,3 @@
+mcmc|borrow|1|e|me1-1: 1000 draws, acceptance 0.23, 0.169 s per new draw, collapses checked against the ensemble filter, unchecked 0
+mcmc|borrow|1|d|me1-1: 200 draws, acceptance 0.01, 1.528 s per new draw, collapses checked against the ensemble filter, unchecked 0
+mcmc|borrow|1|d|me1-1: 200 draws, acceptance 0.14, 1.266 s per new draw, collapses checked against the ensemble filter, unchecked 0
