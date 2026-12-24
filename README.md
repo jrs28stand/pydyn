@@ -1318,6 +1318,20 @@ Other Dynare behaviour that pydyn reproduces on purpose, without a switch (so wi
 * `occbin.irf` returns nothing unless `'pos'` is among `options_.occbin.irf.shocksigns`: `irf.m` tests for `'pos'` before it stores any response. For negative shocks
   write `options_.occbin.irf.shocksigns = {'pos','neg'};` and use the fields that end in `_neg`.
 
+### Printing and helper functions in MATLAB lines
+
+While `pydyn.dynare()` runs a file, `disp`, `fprintf`, `printf`, `fdisp`, `dprintf`, `skipline` and `warning` print, in file order,
+as Octave 8.4 prints them (`format short` and `format long`; `warning` goes to the error stream and obeys `warning off/on`).
+`disp` handles real matrices, logicals, text and cell arrays of text; other values, `display` and other formats are refused.
+Nothing is printed by `pydyn.Model()` or by steady-state files and helper functions that the solvers call, and an assignment
+without a semicolon does not show its value.
+
+Callable after a run: `get_irf`, `irf`, `get_mean`, `get_param_by_name`, `set_param_value`, `get_shock_stderr_by_name`,
+`set_shock_stderr_value`, `get_shock_skew_by_name`, `get_smooth`, `get_update`; `nanmean`, `nansum`, `nanmax`, `nanmin`,
+`demean`, `ndim`, `isint`, `skewness`, `kurtosis`. Each behaves as the function Dynare calls under Octave. So `nanmean` of a row
+vector returns the vector unchanged, as dseries' `nanmean.m` does. Not available: `set_shock_skew_value`, `get_posterior_irf`,
+`get_posterior_covariance`, `get_posterior_timeseries`.
+
 ## Dynare's shipped examples
 
 `tests/test_examples.py` loads Dynare 7.2's example `.mod` files unedited and compares with Dynare's
