@@ -131,6 +131,7 @@ e ( 1)          8.4        5.9
   b sw     me1-1      0 of 2
   d borrow me1-1    ds  1 polish        ll    +0.18   max |diff|/s.e.    0.4  median  0.27
   d borrow me1-1    ds  1 truth-polish  ll    +0.37   max |diff|/s.e.    0.4  median  0.25
+  d borrow me1-1    ds  2 polish        ll    +0.89   max |diff|/s.e.    0.9  median  0.22
 
 5. IMPULSE RESPONSES: median whole-path error relative to the true response (%), shocks of one true s.d., median over
    datasets and variables.  other = at the bound (nkbase, sw); for borrow, whose limit binds normally, the slack regime.
