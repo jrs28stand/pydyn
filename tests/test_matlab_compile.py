@@ -33,13 +33,16 @@ needs = pytest.mark.skipif(EXE is None or not (TESTS / "block_bytecode").exists(
 
 
 def _same(a, b):
+    """Equal bits, any NaN counting as equal to any NaN (its sign bit is the machine code's choice)."""
     if type(a) is not type(b):
         return False
-    if isinstance(a, np.ndarray):
-        return a.shape == b.shape and a.dtype == b.dtype and a.tobytes() == b.tobytes() if a.flags.c_contiguous and b.flags.c_contiguous \
-            else a.shape == b.shape and a.dtype == b.dtype and np.array_equal(a, b, equal_nan=True)
-    if isinstance(a, np.float64):
-        return a.tobytes() == b.tobytes()
+    if isinstance(a, (np.ndarray, np.float64)):
+        if a.shape != b.shape or a.dtype != b.dtype:
+            return False
+        if a.dtype.kind != "f":
+            return np.array_equal(a, b)
+        nan = np.isnan(a)
+        return np.array_equal(nan, np.isnan(b)) and np.where(nan, 0.0, a).tobytes() == np.where(nan, 0.0, b).tobytes()
     return a == b
 
 
@@ -208,3 +211,16 @@ def test_signature_change_and_one_by_one():
     assert cur.call_user(f, fs, [np.array([[1.0, 5.0]]), np.array([[1.0], [2.0]])], 1)[0] == 3.0
     with pytest.raises(ml.MatlabError):                                        # out of range: the interpreter's own error
         cur.call_user(f, fs, [np.array([[1.0]]), np.array([[1.0]])], 1)
+
+
+def test_results_with_nan_are_not_computed_twice(monkeypatch):
+    """A Newton step out of the domain of a power gives NaN: the compiled function's result stands."""
+    f, fs = _fn(SRC)
+    I = ml.Interpreter(None)                                      # noqa: E741
+    I.compile_straight = True
+    y, p, T = np.array([[np.nan], [0.7], [0.4]]), np.array([[0.4]]), np.full((2, 2), np.nan)
+    out = mc.try_call(I, f, fs, [y, p, T], 2)
+    assert out is not None and np.isnan(out[0]).tolist() == [[True], [True], [True]]
+    assert _both(SRC, [y, p, T], 2)
+    neg = np.array([[-8.0], [1.0], [1.5]])                        # complex in MATLAB: the interpreter's error, or NaN as in Dynare's MEX file
+    assert mc.try_call(I, f, fs, [neg, p, T], 2) is None
