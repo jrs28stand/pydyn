@@ -130,6 +130,12 @@ def available():
 EXACT = os.environ.get("PYDYN_OCTAVE_EXACT", "0").strip().lower() not in ("", "0", "false", "no", "off")
 
 
+def regroup() -> bool:
+    """True where a faster order of the same sums and products may be used although it can change the last digits of a result: in the default
+    mode, unless ``PYDYN_REGROUP=0`` (which gives the order of the code it replaces; the tests compare the two).  Never in Octave mode."""
+    return os.environ.get("PYDYN_REGROUP", "1") != "0" and not exact()
+
+
 def exact():
     """Whether callers should take their Octave-exact path (``EXACT`` and the libraries are available)."""
     return EXACT and available()
