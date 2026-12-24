@@ -389,6 +389,9 @@ _LIST = [
     _b("analytic-derivation-lik-init-4",
        "analytic_derivation with lik_init=4: the score leaves out the derivative of the initial covariance; noted only, pydyn refuses "
        "the combination", noted=True),
+    _b("allow-nonfinite-after-failed-step",
+       "perfect_foresight_solver with allow_nonfinite_values stops in display_critical_variables after a failed step; noted only, "
+       "pydyn goes on", noted=True),
 ]
 BUGS = {b.id: b for b in _LIST}
 

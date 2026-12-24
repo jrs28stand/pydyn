@@ -565,6 +565,12 @@ first sheet is read, whole. pydyn honours them (and stops if the estimation comm
 The initial covariance solves a Riccati equation and depends on the parameters, but Dynare's score takes it as constant. pydyn refuses the combination in both modes:
 use `lik_init=1`, or leave `analytic_derivation` out.
 
+<a id="dynare-bug-allow-nonfinite-after-failed-step"></a>
+#### A failed step with `allow_nonfinite_values` (`allow-nonfinite-after-failed-step`) - noted, not corrected
+
+When a simulation with `allow_nonfinite_values` fails, `display_critical_variables.m` indexes past the endogenous variables and Dynare stops. pydyn reports the failed
+simulation and goes on, in both modes.
+
 <a id="dynare-bug-check-after-order3"></a>
 #### `check` after an order-3 `stoch_simul` (`check-after-order3`) - noted, not corrected
 
