@@ -153,7 +153,7 @@ def lib():
     L.pydyn_lyap_set_lapack.restype = None
     L.pydyn_lyap_set_lapack.argtypes = [_vp] * 5
     L.pydyn_oct_set_lapack.restype = None
-    L.pydyn_oct_set_lapack.argtypes = [_vp] * 3
+    L.pydyn_oct_set_lapack.argtypes = [_vp] * 4
     L.pydyn_oct_solve.restype = _i
     L.pydyn_oct_solve.argtypes = [_i, _i, _vp, ctypes.c_int64, ctypes.c_int64, _i, _i, _vp, _vp]
     L.pydyn_np_solve.restype = _i
@@ -859,7 +859,7 @@ def _set_lapack(L, lap):
     """Hand the routines of the reference LAPACK (``lap``) to the kernels."""
     f = lambda *names: [ctypes.cast(getattr(lap, s_), _vp) for s_ in names]           # noqa: E731
     L.pydyn_lyap_set_lapack(*f("dtrtrs_", "dgetrf_", "dgetrs_", "dpotrf_", "dpotrs_"))
-    L.pydyn_oct_set_lapack(*f("dgecon_", "dpocon_", "dtrcon_"))
+    L.pydyn_oct_set_lapack(*f("dgecon_", "dpocon_", "dtrcon_"), *(f("dgetrf2_") if hasattr(lap, "dgetrf2_") else [None]))
     _lyap_ready[0] = True
 
 
