@@ -631,3 +631,29 @@ void pydyn_obc_draw(int N, int k, const int64_t *anc, const int64_t *comp, const
         lq[i] = mx + log(s);
     }
 }
+
+/* The observables (p x N, by rows) of N members at the shocks z (k x N, by rows): enkf._guided's obs.  ok: 0 where the solver found nothing */
+void pydyn_obc_observe(lcp_t *o, int N, int p, int k, int order, const double *qc, const double *QL, const double *H, const double *oc, const double *OL,
+                       const double *OQ, const double *V0o, const int *jb, const double *z, double *out, uint8_t *ok)
+{
+    const int nr = o->nr, ns = o->ns;
+    srch_t s;
+    memset(&s, 0, sizeof s);
+    s.p = p; s.k = k; s.order = order; s.nr = nr; s.H = H; s.OQ = OQ; s.V0o = V0o; s.jb = jb;
+    s.q = (double *)xmalloc(sizeof(double) * (size_t)(nr + ns)); s.w = s.q + nr;
+    for (int i = 0; i < N; i++) {
+        double x[KM], h[PM], J[PM * KM];
+        const fac_t *f = NULL;
+        for (int j = 0; j < k; j++) x[j] = z[j * N + i];
+        s.qc = qc + (size_t)i * (size_t)nr; s.QL = QL + (size_t)i * (size_t)(k * nr); s.oc = oc + (size_t)i * (size_t)p; s.OL = OL + (size_t)i * (size_t)(p * k);
+        inputs(&s, x);
+        ok[i] = (uint8_t)(o->regime ? regime_solve(o, jb, s.q, 60, s.w, &f) : lcp_solve(o, s.q, 60, s.w, &f));
+        smooth(&s, x, h, J);
+        for (int l = 0; l < p; l++) {
+            double t = h[l];
+            if (f) for (int j = 0; j < f->n; j++) t += V0o[l * ns + f->ix[j]] * s.w[f->ix[j]];
+            out[l * N + i] = t;
+        }
+    }
+    free(s.q);
+}

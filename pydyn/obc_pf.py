@@ -124,6 +124,7 @@ class _Local:
         y1, y2, _y3, o, prev = tr._unpack(X)
         x1, x2 = y1[h.ist], y2[h.ist]
         N = X.shape[1]
+        self.inputs = None                                                        # (of obc_kernel.Search.observe)
         self.y1c, self.o_pre, self.prev, self.x1 = h.ghx @ x1, h.ob.P @ o, prev, x1
         self.vc = h.ghx @ (x1 + x2)
         if h.order == 2:

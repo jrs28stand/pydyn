@@ -807,9 +807,17 @@ def _guided(trans, X, y, rows, H, rootQ, rng, defensive, scale, newton, chunk, f
     k = B.shape[1]
     Hi = np.linalg.inv(H)
 
+    fast = _compiled_observables(trans, X, rows, B)
+
     def obs(z):
-        out = np.empty((p, N))
         U = B @ z
+        if fast is not None:
+            out, ok = fast.observe(z)
+            left = np.flatnonzero(~ok)
+            if left.size:                                       # the complete solver decides
+                out[:, left] = trans.step(X[:, left], U[:, left])[0][rows]
+            return out
+        out = np.empty((p, N))
         for a in range(0, N, chunk):
             out[:, a:a + chunk] = trans.step(X[:, a:a + chunk], U[:, a:a + chunk])[0][rows]
         return out
@@ -841,6 +849,21 @@ def _guided(trans, X, y, rows, H, rootQ, rng, defensive, scale, newton, chunk, f
           - 0.5 * (_DOF + k) * np.log1p((e * e).sum(axis=1) / _DOF))
     lq = np.logaddexp(np.log1p(-defensive) + lg, np.log(defensive) + lp) if defensive > 0 else lg
     return B @ z, lp - lq
+
+
+def _compiled_observables(trans, X, rows, B):
+    """The observables of the members ``X`` as functions of the shocks (``obc_kernel.Search``), or None."""
+    h = getattr(trans, "h", None)
+    if not _rl.regroup() or h is None or not isinstance(trans, EngineTransition) or trans.n_c != 1 or h.order > 2 or h.cubature:
+        return None
+    from .obc_pf import _Local
+    kept = trans.__dict__.setdefault("_locals", {})
+    key = (tuple(rows.tolist()), B.tobytes())
+    loc = kept.get(key)
+    if loc is None:
+        loc = kept[key] = _Local(trans, rows, B)
+    loc.prepare(X)
+    return loc.search
 
 
 def _shock_basis(rootQ):

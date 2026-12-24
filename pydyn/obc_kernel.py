@@ -36,6 +36,8 @@ def library():
             L.pydyn_obc_solve.argtypes = [_vp, _i, _vp, _vp, _vp, _vp]
             L.pydyn_obc_sides.restype = _q
             L.pydyn_obc_sides.argtypes = [_vp] + [_i] * 5 + [_vp] * 10 + [_d] + [_vp] * 3
+            L.pydyn_obc_observe.restype = None
+            L.pydyn_obc_observe.argtypes = [_vp] + [_i] * 4 + [_vp] * 11
             L.pydyn_obc_draw.restype = None
             L.pydyn_obc_draw.argtypes = [_i, _i] + [_vp] * 5 + [_d] * 3 + [_vp] * 5
         _ready[0] = L or False
@@ -154,8 +156,8 @@ class Search:
         self.OL0 = np.ascontiguousarray(loc.gB[loc.obs_dr])
         self.V0o = np.ascontiguousarray(loc.V0o)
 
-    def __call__(self, y, Li, iterations):
-        """``obc_pf._sides`` for the particles given to ``_Local.prepare``."""
+    def _particles(self):
+        """(qc, QL, oc, OL) of the particles given to ``_Local.prepare``."""
         loc, h, k, p = self.loc, self.loc.h, self.loc.k, self.loc.obs.size
         x1p, x1c, N = loc.x1, loc.y1c[h.ist], loc.vc.shape[1]
         Z = np.vstack([loc.vc] + ([x1c[h._iu] * x1c[h._ju]] if self.two else []) + [loc.o_pre])
@@ -173,7 +175,26 @@ class Search:
         else:
             QL[:] = self.lin.ravel()
             OL[:] = self.OL0.ravel()
-        oc = np.ascontiguousarray((loc.vc[loc.obs_dr] + loc.o_pre[loc.obs]).T)
+        return qc, QL, np.ascontiguousarray((loc.vc[loc.obs_dr] + loc.o_pre[loc.obs]).T), OL
+
+    def observe(self, z):
+        """The observables (p, N) at the shocks ``z`` (k, N), and where the solver found a solution without its complete search."""
+        loc, s = self.loc, self.solver
+        k, N = z.shape
+        if loc.inputs is None:
+            loc.inputs = self._particles()
+        qc, QL, oc, OL = loc.inputs
+        p = loc.obs.size
+        z, out, ok = np.ascontiguousarray(z, float), np.empty((p, N)), np.empty(N, np.uint8)
+        self.L.pydyn_obc_observe(s.h, N, p, k, loc.h.order, *[x.ctypes.data for x in (qc, QL, self.H, oc, OL, self.OQ, self.V0o)],
+                                 None if s.jb is None else s.jb.ctypes.data, z.ctypes.data, out.ctypes.data, ok.ctypes.data)
+        return out, ok != 0
+
+    def __call__(self, y, Li, iterations):
+        """``obc_pf._sides`` for the particles given to ``_Local.prepare``."""
+        loc, h, k, p = self.loc, self.loc.h, self.loc.k, self.loc.obs.size
+        qc, QL, oc, OL = self._particles()
+        N = qc.shape[0]
         logZ = np.full((N, 2), -np.inf)
         mean, cov = np.zeros((N, 2, k)), np.tile(np.eye(k), (N, 2, 1, 1))
         const = np.log(np.diag(Li)).sum() - 0.5 * p * np.log(2 * np.pi)
