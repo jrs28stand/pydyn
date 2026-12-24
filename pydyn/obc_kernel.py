@@ -37,7 +37,9 @@ def library():
             L.pydyn_obc_sides.restype = _q
             L.pydyn_obc_sides.argtypes = [_vp] + [_i] * 5 + [_vp] * 10 + [_d] + [_vp] * 3
             L.pydyn_obc_simulate.restype = _i
-            L.pydyn_obc_simulate.argtypes = [_vp, _vp, _i, _i] + [_vp] * 10
+            L.pydyn_obc_simulate.argtypes = [_vp, _vp, _i, _i] + [_vp] * 11
+            L.pydyn_obc_first_order.restype = _i
+            L.pydyn_obc_first_order.argtypes = [_vp] + [_i] * 3 + [_vp] * 6 + [_i, _i] + [_vp] * 5
             L.pydyn_obc_observe.restype = None
             L.pydyn_obc_observe.argtypes = [_vp] + [_i] * 4 + [_vp] * 11
             L.pydyn_obc_draw.restype = None
@@ -244,16 +246,16 @@ def draw(anc, comp, mean, cov, mix, scale, dof, eta, chi):
 
 
 class _Ho(ctypes.Structure):
-    _fields_ = [(k, _i) for k in ("n", "ns", "nx", "order", "np", "ng", "nc", "ni")] + [
-        (k, _vp) for k in ("ghx", "ghu", "quad", "ghs2", "P", "G", "q0", "aC", "aJ", "V0", "ys", "ist", "ov", "pc", "gc", "row0")]
+    _fields_ = [(k, _i) for k in ("n", "ns", "nx", "order", "np", "ng", "nc", "ni", "n3", "n3c")] + [
+        (k, _vp) for k in ("cub", "ghx", "ghu", "quad", "ghs2", "P", "G", "q0", "aC", "aJ", "V0", "ys", "ist", "ov", "pc", "gc", "row0")]
 
 
 class Path:
-    """The periods of ``HigherOrderNews.simulate`` at orders 1 and 2 without cubature (one simulation)."""
+    """The periods of ``HigherOrderNews.simulate`` without cubature (one simulation)."""
 
     def __init__(self, h):
         L = library()
-        self.solver = None if L is None or h.order > 2 or not h.ist.size or "news_shocks" in h.__dict__ else regime(h.rb) if h.news is None else \
+        self.solver = None if L is None or not h.ist.size or "news_shocks" in h.__dict__ else regime(h.rb) if h.news is None else \
             lcp(h.news.Mo, h.nws, h.news._mscale, h._fac_cache)
         if self.solver is None:
             return
@@ -261,19 +263,46 @@ class Path:
         col = lambda A: np.ascontiguousarray(np.asarray(A, float).T)                    # noqa: E731 - by columns
         G, q0, row0, aC, aJ = _inputs(h)
         pc, gc = np.flatnonzero((h.ob.P != 0).any(axis=0)), np.flatnonzero((G != 0).any(axis=0))
-        ni = h._iu.size if h.order == 2 else 0
-        quad = col(np.hstack([h.ghxx_s, h.ghuu, 2 * h.ghxu])) if h.order == 2 else np.zeros((1, 1))
-        dbl = [col(h.ghx), col(h.ghu), quad, np.ascontiguousarray(h.ghs2 if h.order == 2 else np.zeros(n), float), col(h.ob.P[:, pc]), col(G[:, gc]),
+        ni = h._iu.size if h.order >= 2 else 0
+        quad = col(np.hstack([h.ghxx_s, h.ghuu, 2 * h.ghxu])) if h.order >= 2 else np.zeros((1, 1))
+        n3 = h._m3.size if h.order == 3 else 0
+        cub = col(np.hstack([h.ghxx, h.ghxu, h.ghxxx_s / 6.0, h.ghuuu / 6.0, 0.5 * h.ghxxu, 0.5 * h.ghxuu, 0.5 * h.ghxss, 0.5 * h.ghuss])) if n3 else np.zeros((1, 1))
+        dbl = [cub, col(h.ghx), col(h.ghu), quad, np.ascontiguousarray(h.ghs2 if h.order >= 2 else np.zeros(n), float), col(h.ob.P[:, pc]), col(G[:, gc]),
                np.ascontiguousarray(q0, float), np.ascontiguousarray(aC, float), np.ascontiguousarray(aJ, float),
                col((h.rb if h.news is None else h.news)._V0),
                np.ascontiguousarray(h.ob.ys, float)]
         ints = [np.ascontiguousarray(x, np.int32) for x in (h.ist, h.ov, pc, gc, row0)]
         self.keep = dbl, ints
-        self.c = _Ho(n, ns, nx, h.order, pc.size, gc.size, len(row0), ni, *[x.ctypes.data for x in dbl + ints])
+        self.c = _Ho(n, ns, nx, h.order, pc.size, gc.size, len(row0), ni, n3, cub.shape[0] if n3 else 0, *[x.ctypes.data for x in dbl + ints])
 
     def run(self, t, shocks, state, out, active=None):
-        """Periods from ``t`` on; ``state`` (y1, y2, o, total) and ``out`` (with, without the bound, wedges) are written in place.  The period
+        """Periods from ``t`` on; ``state`` (y1, y2, y3, o, total) and ``out`` (with, without the bound, wedges) are written in place.  The period
         that the active-set iteration leaves open, or the number of periods."""
         return self.solver.L.pydyn_obc_simulate(self.solver.h, ctypes.byref(self.c), t, len(shocks), shocks.ctypes.data,
                                                 *[x.ctypes.data for x in (*state, *out)], None if self.solver.jb is None else self.solver.jb.ctypes.data,
                                                 None if active is None else active.ctypes.data)
+
+
+class FirstOrder:
+    """The shock periods of ``NewsOBC.simulate`` / ``RegimeOBC.simulate``; ``solver`` is None when the Python code has to run."""
+
+    def __init__(self, nb, regimes):
+        L = library()
+        self.solver = None
+        if L is None or "_step" in nb.__dict__:
+            return
+        self.solver = regime(nb) if regimes else lcp(nb.Mo, nb.n_c * nb.T, nb._mscale, nb.__dict__.setdefault("_ck_cache", {}))
+        if self.solver is None:
+            return
+        ob = nb.ob
+        Qx = np.vstack([nb._Ax, nb._Bx]) if regimes else nb._Qx
+        q0 = np.concatenate([nb.a0, np.zeros(len(nb._Bx))]) if regimes else nb.q0
+        self.keep = [np.ascontiguousarray(nb._st, np.int32)] + [np.ascontiguousarray(x, float) for x in (np.hstack([nb._Ps, ob.Q]).T, Qx.T, q0, nb._V0.T)]
+        self.dims = ob.n, len(nb._st), ob.n_exo
+
+    def run(self, t, shocks, y0, Y, wedges, active):
+        """Periods from ``t`` on after the state ``y0``: the period left open, or their number.  ``Y``, ``wedges``, ``active`` are written."""
+        s = self.solver
+        y0 = np.ascontiguousarray(y0, float)
+        return s.L.pydyn_obc_first_order(s.h, *self.dims, *[x.ctypes.data for x in self.keep], None if s.jb is None else s.jb.ctypes.data, t, len(shocks),
+                                         *[x.ctypes.data for x in (shocks, y0, Y, wedges, active)])

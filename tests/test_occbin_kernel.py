@@ -172,6 +172,19 @@ def test_filters(models, mode, name, n, kind, gaps):
     assert finite >= n // 2
 
 
+def test_rescaled_forecast_errors(models, mode):
+    e, x0 = _estimation(models["occest_nkm"], "occest_nkm", True, rescale_prediction_error_covariance=True)
+    rng = np.random.default_rng(3)
+    for _ in range(5):
+        x = x0 * (1 + .04 * rng.standard_normal(x0.size))
+        got = []
+        for args in ((False, False), (True, False), (True, True)):
+            mode(*args)
+            got.append((e.log_posterior(x), e.last_result))
+        assert got[0][0] == got[1][0] and np.array_equal(got[0][1].lik, got[1][1].lik)
+        assert abs(got[0][0] - got[2][0]) < 1e-7
+
+
 def test_filter_options(models, mode):
     """Options that the kernel leaves to Python, and those that it takes."""
     e, x0 = _estimation(models["occest_nkm"], "occest_nkm", False)

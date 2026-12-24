@@ -743,7 +743,7 @@ void pydyn_occ_linear(const occ_t *o, int S, const double *shocks, const double 
 #define EPS 2.220446049250313e-16
 
 typedef struct {
-    int mm, pp, last, periods, maxiter, first_binding, n_extra, brute, brute_extra, periodic, uni, check_inf;
+    int mm, pp, last, periods, maxiter, first_binding, n_extra, brute, brute_extra, periodic, uni, check_inf, rescale, pad;
     opt_t sim;
     const int *r, *z, *nd, *di;                          /* states, state of every series, number and list (last x pp) of observed series */
     const double *Z, *H, *Q, *Y, *T0, *R0, *ainit, *Pinit;
@@ -855,9 +855,21 @@ static int update_exact(const occ_t *o, const pkf_t *c, const step_t *s, int i, 
         MUL(k, mm, mm, ZZ, mm, 1, u->P1, mm, 1, W);
         MUL(k, mm, k, W, mm, 1, ZZ, 1, mm, F);
         for (int a = 0; a < k; a++) for (int b = 0; b < k; b++) { F[a * k + b] += c->H[s->d2[a] * pp + s->d2[b]]; if (isnan(F[a * k + b])) return 1; }
-        double x[2] = {det(k, F, ww, piv), 0.0};
-        if (inv(k, F, iF, ww, piv) || !full_rank(k, F, iF) || !(x[0] > 0.0)) return 1;
+        double sg[64], sl = 0.0, *G = K;                 /* rescale_prediction_error_covariance: det and inverse of the correlations */
+        if (c->rescale) {
+            if (k > 7 || k > mm) return 1;               /* (np.sum of 8 terms is not sequential) */
+            for (int j = 0; j < k; j++) sg[j] = sqrt(F[j * k + j]);
+            for (int a = 0; a < k; a++) for (int b = 0; b < k; b++) G[a * k + b] = F[a * k + b] / (sg[a] * sg[b]);
+        } else G = F;
+        double x[2] = {det(k, G, ww, piv), 0.0};
+        if (inv(k, G, iF, ww, piv)) return 1;
+        if (c->rescale) for (int a = 0; a < k; a++) for (int b = 0; b < k; b++) iF[a * k + b] /= sg[a] * sg[b];
+        if (!full_rank(k, F, iF) || !(x[0] > 0.0)) return 1;
         o->cb(0, x);
+        if (c->rescale) {
+            for (int j = 0; j < k; j++) { double y[2] = {sg[j], 0.0}; o->cb(0, y); sl = j ? sl + y[0] : y[0]; }
+            x[0] = x[0] + 2 * sl;
+        }
         double q;
         MUL(1, k, k, v, 0, 1, iF, k, 1, t);
         MUL(1, k, 1, t, 0, 1, v, 1, 0, &q);
