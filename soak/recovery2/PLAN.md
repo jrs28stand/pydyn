@@ -12,6 +12,11 @@ start more than two.
 - `jobs_full.py` differs from the table below: the main case (me1-1) runs first for all datasets, nkbase has 20 datasets in
   it, and method d also starts from the default start and the truth (borrow 1-5, nkbase 1-2).  The hours below leave out
   those extra fits.
+- **Deferred (21:55):** `nkbase 1` and `nkbase 2`, `d me1-1 truth-polish`.  These start-point checks use `polish`'s default
+  (100 evaluations per parameter, up to 5 rounds: 1,500 to 7,500 evaluations at about 9 s, so 4 to 19 hours each),
+  against 40 and one round for the main d fits.  The first was stopped (587 evaluations kept in `cache/`); the second is
+  held by `flock cache/lock_nkbase_2_d_me1-1_truth-polish sleep 108000`.  The queue's second pass takes both up.  After a
+  reboot hold both locks the same way before starting `queue.sh`, or they run first again.
 - Report when the main case is complete for datasets 1-10 on all models, and at the end.
 - Write-up in progress: `docs/OBC_RECOVERY2.md`.
 - Set-up: `. /home/claude/obc/env.sh; export PYTHONPATH=$PYTHONPATH:$PWD/soak/recovery2 PYDYN_CKERNEL=1`.
