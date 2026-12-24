@@ -43,7 +43,7 @@ void pydyn_c_matmul(bint m, bint n, bint p, const double *A, bint am, bint an, c
 
 typedef void (*gesv_t)(bint *, bint *, double *, bint *, bint *, double *, bint *, bint *);
 typedef void (*getrf_t)(bint *, bint *, double *, bint *, bint *, bint *);
-typedef void (*call_t)(int what, double *x);             /* numpy's log (what = 0, x[0]) and _engine's combination of two likelihoods (1) */
+typedef void (*call_t)(int what, double *x);             /* numpy's log (what = 0, x[0]) and _engine's combination of `what` likelihoods */
 static gesv_t f_gesv;
 static getrf_t f_getrf;
 void pydyn_occ_set(void *gesv, void *getrf) { f_gesv = (gesv_t)gesv; f_getrf = (getrf_t)getrf; }
@@ -727,7 +727,7 @@ void pydyn_occ_linear(const occ_t *o, int S, const double *shocks, const double 
 #define EPS 2.220446049250313e-16
 
 typedef struct {
-    int mm, pp, last, periods, maxiter, first_binding, n_extra, pad;
+    int mm, pp, last, periods, maxiter, first_binding, n_extra, brute, brute_extra, periodic;
     opt_t sim;
     const int *r, *z, *nd, *di;                          /* states, state of every series, number and list (last x pp) of observed series */
     const double *Z, *H, *Q, *Y, *T0, *R0, *ainit, *Pinit;
@@ -1032,60 +1032,195 @@ static void restricted_fast(const occ_t *o, const pkf_t *c, int node, double *Tc
     for (int i = 0; i < mm; i++) { for (int l = 0; l < nx; l++) R[l * mm + i] = v->R[c->r[i] * nx + l]; C[i] = v->c[c->r[i]]; }
 }
 
-/* one solution of the piecewise-linear model from the state `alpha` (filter states) and the shock `eta`, regimes of the three periods */
-static int solve_from(occ_t *o, const pkf_t *c, run_t *r, const double *alpha, const double *eta, int guess, int periods, double *y0, algo_t *q)
+enum { PYTHON = 1 };
+
+/* One solution of the piecewise-linear model from the state `alpha` (filter states) and the shock `eta`; g: init_regime (ng nodes, one per
+ * period; ng = 0: none).  Regimes of the three periods in q->regs (a given regime of a period without shock is kept as it is), the rule's
+ * node in q->node.  0, Dynare's error code, PYTHON or a negative status. */
+static int solve_from(occ_t *o, const pkf_t *c, run_t *r, const double *alpha, const double *eta, int ng, const int *g, int periods, int maxit,
+                      double *y0, algo_t *q)
 {
     int n0 = c->sim.check_ahead > periods - 3 ? c->sim.check_ahead : periods - 3;
+    opt_t op = c->sim;
+    op.maxit = maxit;
     for (int j = 0; j < o->n; j++) y0[j] = 0.0;
-    for (int j = 0; j < c->mm; j++) { if (!isfinite(alpha[j])) return GIVE_UP; y0[c->r[j]] = alpha[j]; }
-    for (int j = 0; j < o->nx; j++) if (!isfinite(eta[j])) return GIVE_UP;
+    for (int j = 0; j < c->mm; j++) { if (!isfinite(alpha[j])) return PYTHON; y0[c->r[j]] = alpha[j]; }
+    for (int j = 0; j < o->nx; j++) if (!isfinite(eta[j])) return PYTHON;
     run_grow(r, n0 + c->sim.maxit + 8);
     memset(r->bi, 0, (size_t)n0 + 1); r->L = n0 + 1; r->n0 = n0;
-    int st = solve_period(o, r, &c->sim, guess, n0, y0, eta, 1);
+    int st = solve_period(o, r, &op, ng ? g[0] : -1, n0, y0, eta, 1);
     if (st) return st;
-    if (r->chosen) {                                     /* periodic_solution: the regimes of the guess that was kept */
-        int us = r->hL[r->maxit];
-        st = find(o, HIST(r, us), r->hL[us]);
-        if (st < 0) return st;
-        if (st != r->node) return GIVE_UP;
+    int us = r->hL[r->maxit];
+    q->regs[0] = find(o, HIST(r, us), r->hL[us]);
+    if (q->regs[0] < 0) return q->regs[0];
+    /* the regime of the next period is that of the updated guess */
+    if (r->chosen) { q->regs[1] = o->nd[q->regs[0]].parent; if (q->regs[1] < 0) q->regs[1] = 0; }
+    else {
+        if (r->bi[r->L - 1]) return PYTHON;
+        q->regs[1] = find(o, r->bi + 1, r->L - 1);
+        if (q->regs[1] < 0) return q->regs[1];
     }
-    q->node = q->regs[0] = r->node;
-    for (int i = 1; i < 3; i++) { int p = o->nd[q->regs[i - 1]].parent; q->regs[i] = p < 0 ? 0 : p; }
+    if (ng > 1) q->regs[1] = g[1];
+    q->regs[2] = ng > 2 ? g[2] : o->nd[q->regs[1]].parent < 0 ? 0 : o->nd[q->regs[1]].parent;
+    q->node = r->node;
     return 0;
 }
 
-enum { PYTHON = 1 };
+typedef struct { occ_t *o; const pkf_t *c; run_t *r; step_t s; fast_t f; int i; double *y0, *Tw, *Rw, *Cw, *w, *lh; int *hist; } alg_t;
 
-/* kalman_update_algo_1.m (occbin_filter._algo without guess_regime): from the linear model (guess < 0) or from the matrices T2, R2, C2 with
- * the regime `guess`.  0: q filled; PYTHON or a negative status otherwise */
-static int algo(occ_t *o, const pkf_t *c, run_t *r, const step_t *s, const fast_t *f, int i, int guess, const double *T2, const double *R2,
-                const double *C2, algo_t *q, double *y0, int *hist, double *Tw, double *Rw, double *Cw, double *w)
+static int upd(const alg_t *z, const double *T, const double *R, const double *C, upd_t *u)
 {
-    int st, periods = c->periods, niter = 1;
-#define UPDATE(T_, R_, C_) (o->exact ? update_exact(o, c, s, i, T_, R_, C_, &q->up, w, o->piv) : update_fast(o, c, f, s, i, T_, R_, C_, &q->up))
-    if (UPDATE(T2, R2, C2)) return PYTHON;
-    st = solve_from(o, c, r, q->up.alpha, q->up.eta, -1, periods, y0, q);
-    if (st) return st < 0 ? st : PYTHON;
-    int was = guess < 0 ? 0 : guess;
-    hist[0] = was;
+    return z->o->exact ? update_exact(z->o, z->c, &z->s, z->i, T, R, C, u, z->w, z->o->piv) : update_fast(z->o, z->c, &z->f, &z->s, z->i, T, R, C, u);
+}
+static int upd_rule(const alg_t *z, int node, upd_t *u)
+{
+    if (z->o->exact) restricted(z->o, z->c, node, z->Tw, z->Rw, z->Cw); else restricted_fast(z->o, z->c, node, z->Tw, z->Rw, z->Cw);
+    return upd(z, z->Tw, z->Rw, z->Cw, u);
+}
+static int next_node(const occ_t *o, int node) { return o->nd[node].parent < 0 ? 0 : o->nd[node].parent; }
+
+/* kalman_update_algo_1.m (occbin_filter._algo): ng = 0: from the linear model (T2 = NULL).  Otherwise regimes0 = g: from the matrices T2, R2,
+ * C2, or (T2 = NULL, guess_regime) from the rule of g[0].  0: q filled; Dynare's error code; PYTHON or a negative status */
+static int algo(const alg_t *z, int ng, const int *g, const double *T2, const double *R2, const double *C2, algo_t *q)
+{
+    occ_t *o = z->o; const pkf_t *c = z->c; run_t *r = z->r;
+    const int M = c->sim.maxit;
+    int st, periods = c->periods, niter = 1, was, gg[3] = {0, 0, 0};
+    double *y0 = z->y0;
+    q->lik = INFINITY;
+    if (ng && !T2) {
+        gg[0] = g[0]; gg[1] = next_node(o, gg[0]); gg[2] = next_node(o, gg[1]);
+        if (upd_rule(z, gg[0], &q->up)) return PYTHON;
+        st = solve_from(o, c, r, q->up.alpha, q->up.eta, 3, gg, periods, M, y0, q);
+        if (st > PYTHON) st = solve_from(o, c, r, q->up.alpha, q->up.eta, 0, NULL, periods, M, y0, q);
+    } else {
+        if (ng) { gg[0] = g[0]; gg[1] = g[1]; }
+        if (upd(z, T2, R2, C2, &q->up)) return PYTHON;
+        st = solve_from(o, c, r, q->up.alpha, q->up.eta, 0, NULL, periods, M, y0, q);
+        if (st > PYTHON) st = solve_from(o, c, r, q->up.alpha, q->up.eta, ng ? 2 : 3, gg, periods, M, y0, q);
+    }
+    if (st) return st;
+    was = gg[0];
+    z->hist[0] = was; z->lh[0] = q->up.lik;
+    int again = 0;
     while (q->regs[0] != was && niter <= c->maxiter) {
         niter++;
-        if (o->exact) restricted(o, c, q->node, Tw, Rw, Cw); else restricted_fast(o, c, q->node, Tw, Rw, Cw);
-        hist[niter - 1] = q->regs[0];
-        if (UPDATE(Tw, Rw, Cw)) return PYTHON;
-        int len = o->nd[q->regs[0]].len + 1;             /* _max_start of the three regimes */
-        if (len > periods) periods = len;
-        was = q->regs[0];
-        st = solve_from(o, c, r, q->up.alpha, q->up.eta, was, periods, y0, q);
-        if (st) return st < 0 ? st : PYTHON;
-        for (int h = 0; h < niter - 1; h++) if (hist[h] == q->regs[0]) return PYTHON;       /* is_periodic */
+        z->hist[niter - 1] = q->regs[0];
+        if (upd_rule(z, q->node, &q->up)) return PYTHON;
+        z->lh[niter - 1] = q->up.lik;
+        for (int j = 0; j < 3; j++) if (o->nd[q->regs[j]].len + 1 > periods) periods = o->nd[q->regs[j]].len + 1;         /* _max_start */
+        int before[3] = {q->regs[0], q->regs[1], q->regs[2]};
+        st = solve_from(o, c, r, q->up.alpha, q->up.eta, 1, before, periods, M, y0, q);
+        if (st > PYTHON) st = solve_from(o, c, r, q->up.alpha, q->up.eta, 0, NULL, periods, M, y0, q);
+        if (st) return st;
+        was = before[0];
+        int hit = -1;
+        for (int h = 0; h < niter - 1 && hit < 0; h++) if (z->hist[h] == q->regs[0]) hit = h;
+        if (hit >= 0) {                                  /* is_periodic: the regime with the best likelihood in the cycle */
+            if (!c->periodic) return 330;
+            int im = hit;
+            for (int h = hit; h < niter; h++) { if (isnan(z->lh[h])) return PYTHON; if (z->lh[h] < z->lh[im]) im = h; }
+            for (int j = 0; j < 3; j++) if (o->nd[before[j]].len + 1 > periods) periods = o->nd[before[j]].len + 1;
+            st = solve_from(o, c, r, q->up.alpha, q->up.eta, 1, z->hist + im, periods, 1, y0, q);
+            if (st) return st;
+            again = 1;
+            break;
+        }
     }
-    if (niter > c->maxiter && q->regs[0] != was) return PYTHON;                               /* 331 */
-    q->lik = q->up.lik;
     first_period(o, o->nd + q->node, y0, q->up.eta, q->y1);
-    first_period(o, o->nd + q->regs[1], q->y1, NULL, q->y2);
+    first_period(o, o->nd + next_node(o, q->node), q->y1, NULL, q->y2);
+    if (again && upd_rule(z, q->node, &q->up)) return PYTHON;
+    if (niter > c->maxiter && q->regs[0] != was) return 331;
+    q->lik = q->up.lik;
     return 0;
-#undef UPDATE
+}
+
+/* the node of the regime (0 1 0 / 1 5 5+4k) (kind 1) or (1 0 / 1 1+4k) of constraint j, beside those already in b */
+static void mark(uint8_t *b, int kind, int k, int j)
+{
+    for (int i = kind == 1 ? 4 : 0; i < (kind == 1 ? 4 : 0) + 4 * k; i++) b[i] |= (uint8_t)(1 << j);
+}
+
+typedef struct { int n; double lik[4]; int reg[4]; } found_t;
+static void add(found_t *f, double lik, int reg) { if (f->n < 4) { f->lik[f->n] = lik; f->reg[f->n++] = reg; } }
+static int same_regs(const algo_t *a, const algo_t *b) { return !memcmp(a->regs, b->regs, sizeof a->regs); }
+
+/* kalman_update_engine.m (occbin_filter._engine) without relaxation and loss function; b: 4 records.  0: *best_ and *lik; Dynare's error
+ * code, PYTHON or a negative status */
+static int engine(const alg_t *z, int t, const double *T0, const double *R0, const double *C0, const double *T2, const double *R2,
+                  const double *C2, algo_t **b, algo_t **best_, double *lik)
+{
+    occ_t *o = z->o; const pkf_t *c = z->c;
+    const int g[2] = {c->reg[z->i], c->reg[z->i + 1]}, base = !g[0] && !g[1];
+    algo_t *best = b[0], *alt = b[1], *use = NULL, *w;
+    found_t f = {0, {0.0}, {0}};
+    int info0, info1, info2 = 1;
+#define TRY(call_) do { st = (call_); if (st < 0 || st == PYTHON) return st; } while (0)
+    int st;
+    TRY(algo(z, 0, NULL, T0, R0, C0, best));
+    int flag = info0 = info1 = st;
+    if (!st) add(&f, best->lik, best->regs[0]);
+    if (info0) {
+        if (!base) { TRY(algo(z, 2, g, T2, R2, C2, best)); flag = info1 = st; if (!st) add(&f, best->lik, best->regs[0]); }
+    } else if (!base) {
+        TRY(algo(z, 2, g, T2, R2, C2, alt));
+        info1 = st;
+        if (!st && !same_regs(alt, best)) add(&f, alt->lik, alt->regs[0]);
+        if (!st && alt->lik < best->lik) { w = best; best = alt; alt = w; }
+    } else if (t <= c->n_extra) return PYTHON;
+    if (t >= c->first_binding) {
+        if ((c->brute && info0 && info1) || (c->brute_extra && (info0 || info1))) {
+            uint8_t buf[32];
+            algo_t *q = b[2], *q2 = b[3];
+#define GUESS(q_) do { int nd_ = find(o, buf, 32); if (nd_ < 0) return nd_; TRY(algo(z, 1, &nd_, NULL, NULL, NULL, q_)); info2 = st; } while (0)
+            if (o->k == 1) {
+                for (int kk = 1; kk < 6; kk++) {
+                    memset(buf, 0, 32); mark(buf, 1, kk, 0);
+                    GUESS(q);
+                    if (!info2) { use = q; w = q; q = q2; q2 = w; if (!(!flag && same_regs(use, best))) break; }
+                    memset(buf, 0, 32); mark(buf, 2, kk, 0);
+                    GUESS(q);
+                    if (!info2) use = q;
+                    if (use) { info2 = 0; break; }
+                }
+            } else {
+                for (int jk = 0; jk < 2 && !use; jk++) for (int kk = 1; kk < 6 && !use; kk++) {
+                    int out = 0;
+                    for (int jr = 0; jr < 2 && !out; jr++) for (int kind = 1; kind < 3 && !out; kind++) {
+                        for (int kj = 1; kj < 2 + (jk > 0); kj++) {
+                            memset(buf, 0, 32); mark(buf, kind, kk, jr);
+                            if (jk) mark(buf, kj == 1 ? 2 : 1, jk, 1 - jr);
+                            GUESS(q);
+                            if (!info2) { use = q; w = q; q = q2; q2 = w; if (!(!flag && same_regs(use, best))) { out = 1; break; } }
+                        }
+                    }
+                    if (use) info2 = 0;
+                }
+            }
+            if (!info2 && use) {
+                int known = 0;
+                for (int j = 0; j < f.n; j++) known |= f.reg[j] == use->regs[0];
+                if (!known) add(&f, use->lik, use->regs[0]);
+                if (use->lik < (flag ? INFINITY : best->lik)) { best = use; flag = 0; }
+            }
+        }
+    }
+    *best_ = best;
+    if (flag) return flag;
+    *lik = best->lik;
+    if (t >= c->first_binding && f.n > 1) {
+        for (int j = 0; j < f.n; j++) if (isnan(f.lik[j])) return PYTHON;
+        if (o->exact) { o->cb(f.n, f.lik); *lik = f.lik[0]; }
+        else {
+            double mn = f.lik[0], sum = 0.0;
+            for (int j = 1; j < f.n; j++) if (f.lik[j] < mn) mn = f.lik[j];
+            for (int j = 0; j < f.n; j++) sum += exp(-(f.lik[j] - mn) / 2.0);
+            *lik = -2.0 * log(sum) + mn;
+        }
+    }
+    return 0;
+#undef TRY
+#undef GUESS
 }
 
 static void algo_mem(algo_t *q, int n, int mm, int pp, int nx, double **p)
@@ -1096,19 +1231,22 @@ static void algo_mem(algo_t *q, int n, int mm, int pp, int nx, double **p)
 }
 
 /* The loop of _pkf_forward from period t (1-based) on.  Returns the period that needs Python (last + 1: none left), or a negative status (*at:
- * the period to resume from). */
-int pydyn_occ_pkf(occ_t *o, const pkf_t *c, int t, int *at)
+ * the period to resume from), or the period that failed with its error code in *code. */
+int pydyn_occ_pkf(occ_t *o, const pkf_t *c, int t, int *at, int *code)
 {
     const int mm = c->mm, pp = c->pp, last = c->last, nx = o->nx, n = o->n, m = o->m;
     if (!o->exact && (pp > 8 || nx > 64)) return GIVE_UP;
     size_t A = (size_t)mm * (size_t)mm, B = 2 * (size_t)n + 2 * A + 2 * (size_t)mm + (size_t)pp + (size_t)nx;
     size_t W = 4 * A + 8 * (size_t)(mm + nx) * (size_t)(pp + nx + 8) + 8 * (size_t)pp * (size_t)pp + 64;
-    double *mem = (double *)xmalloc(sizeof(double) * (2 * B + 6 * A + (size_t)(4 * mm * nx + 6 * mm + n) + 2 * (size_t)(pp * pp) + (size_t)pp + W)), *p = mem;
+    double *mem = (double *)xmalloc(sizeof(double) * (4 * B + 6 * A + (size_t)(4 * mm * nx + 6 * mm + n) + 2 * (size_t)(pp * pp) + (size_t)(pp + c->maxiter + 2) + W)), *p = mem;
     int *hist = (int *)xmalloc(sizeof(int) * (size_t)(c->maxiter + 2 + m)), *rs = hist + c->maxiter + 2, ret = 0;
-    algo_t X, Y;
-    algo_mem(&X, n, mm, pp, nx, &p); algo_mem(&Y, n, mm, pp, nx, &p);
+    algo_t X[4], *xs[4], *best = NULL;
+    for (int j = 0; j < 4; j++) { algo_mem(X + j, n, mm, pp, nx, &p); xs[j] = X + j; }
+    alg_t z;
     step_t s;
+    memset(&z, 0, sizeof z);
     memset(&s, 0, sizeof s);
+    *code = 0;
     s.L1 = p; p += A; s.iF1 = p; p += pp * pp; s.b1 = p; p += pp;
     double *Tw = p; p += A;
     double *Rw = p; p += mm * nx;
@@ -1119,8 +1257,8 @@ int pydyn_occ_pkf(occ_t *o, const pkf_t *c, int t, int *at)
     double *Tg = p; p += A;
     double *Rg = p; p += mm * nx;
     double *y0 = p; p += n;
+    z.lh = p; p += c->maxiter + 2;
     double *w = p;
-    fast_t f = {w, rs};
     if (!o->exact) for (int j = 0; j < m; j++) {
         rs[j] = -1;
         for (int i = 0; i < mm; i++) if (c->r[i] == o->s[j]) rs[j] = i;
@@ -1131,6 +1269,7 @@ int pydyn_occ_pkf(occ_t *o, const pkf_t *c, int t, int *at)
     if (!o->exact) { restricted_fast(o, c, 0, Tb, Rb, Cb); T0 = Tb; R0 = Rb; }
     run_t R, *r = &R;
     run_init(r, c->sim.maxit, c->sim.check_ahead + c->sim.maxit + 64);
+    z.o = o; z.c = c; z.r = r; z.f.w = w; z.f.rs = rs; z.y0 = y0; z.Tw = Tw; z.Rw = Rw; z.Cw = Cw; z.w = w; z.hist = hist;
     for (; t <= last; t++) {
         const int i = t - 1;
         *at = t;
@@ -1143,35 +1282,20 @@ int pydyn_occ_pkf(occ_t *o, const pkf_t *c, int t, int *at)
             s.P11 = c->P1 + (size_t)(i - 1) * A; s.n1 = c->nd[i - 1]; s.d1 = di - pp; s.v1 = c->vv + i - 1; s.sv = last;
         }
         if (o->exact ? step_exact(o, c, &s, w, o->piv) : step_fast(c, &s)) { ret = t; break; }
-        /* kalman_update_engine.m */
-        ret = algo(o, c, r, &s, &f, i, -1, T0, R0, Cb, &X, y0, hist, Tw, Rw, Cw, w);
-        if (ret) { ret = ret == PYTHON ? t : ret; break; }
-        algo_t *best = &X;
-        double lik = X.lik;
-        const int g0 = c->reg[i], g1 = c->reg[i + 1];
-        if (g0 || g1) {
-            if (g0 < 0) { ret = t; break; }
-            const double *T2 = c->TT + (size_t)i * A, *R2 = c->RR + i * mm * nx, *C2 = c->CC + i * mm;
-            if (!o->exact) {
-                for (int l = 0; l < m; l++) for (int j = 0; j < mm; j++) Tg[l * mm + j] = T2[j * mm + rs[l]];
-                for (int l = 0; l < nx; l++) for (int j = 0; j < mm; j++) Rg[l * mm + j] = R2[j * nx + l];
-                T2 = Tg; R2 = Rg;
-            }
-            ret = algo(o, c, r, &s, &f, i, g0, T2, R2, C2, &Y, y0, hist, Tw, Rw, Cw, w);
-            if (ret) { ret = ret == PYTHON ? t : ret; break; }
-            const int other = memcmp(X.regs, Y.regs, sizeof X.regs) != 0;
-            const double l1 = X.lik, l2 = Y.lik;
-            if (Y.lik < X.lik) best = &Y;
-            lik = best->lik;
-            if (other && t >= c->first_binding) {
-                if (isnan(l1) || isnan(l2)) { ret = t; break; }
-                double x[2] = {l1, l2};
-                if (o->exact) o->cb(1, x);
-                else { const double mn = l1 < l2 ? l1 : l2; x[0] = -2.0 * log(exp(-(l1 - mn) / 2.0) + exp(-(l2 - mn) / 2.0)) + mn; }
-                lik = x[0];
-            }
-        } else if (t <= c->n_extra && t >= c->first_binding) { ret = t; break; }
-        if (!isfinite(lik) || (t < c->first_binding && best->regs[0])) { ret = t; break; }
+        const double *T2 = c->TT + (size_t)i * A, *R2 = c->RR + i * mm * nx, *C2 = c->CC + i * mm;
+        double lik = 0.0;
+        if (!o->exact && (c->reg[i] || c->reg[i + 1])) {
+            for (int l = 0; l < m; l++) for (int j = 0; j < mm; j++) Tg[l * mm + j] = T2[j * mm + rs[l]];
+            for (int l = 0; l < nx; l++) for (int j = 0; j < mm; j++) Rg[l * mm + j] = R2[j * nx + l];
+            T2 = Tg; R2 = Rg;
+        }
+        z.i = i; z.s = s;
+        ret = engine(&z, t, T0, R0, Cb, T2, R2, C2, xs, &best, &lik);
+        if (ret < 0) break;
+        if (ret == PYTHON) { ret = t; break; }
+        if (ret) { *code = ret; ret = t; break; }
+        if (isnan(lik)) { ret = t; break; }
+        if (isinf(lik) || (t < c->first_binding && best->regs[0])) { *code = 320; ret = t; break; }
         int bad = 0;
         const int up = i + 1;
         for (int j = 0; j < mm; j++) {
@@ -1186,7 +1310,7 @@ int pydyn_occ_pkf(occ_t *o, const pkf_t *c, int t, int *at)
         for (int j = 0; j < 3; j++) c->reg[i + j] = best->regs[j];
         for (int j = 0; j < s.n2; j++) c->vv[di[j] * last + i] = best->up.v[j];
         restricted(o, c, best->node, c->TT + (size_t)i * A, c->RR + i * mm * nx, c->CC + i * mm);
-        restricted(o, c, best->regs[1], c->TT + (size_t)up * A, c->RR + up * mm * nx, c->CC + up * mm);
+        restricted(o, c, next_node(o, best->node), c->TT + (size_t)up * A, c->RR + up * mm * nx, c->CC + up * mm);
         memcpy(c->P0 + (size_t)i * A, best->up.P, sizeof(double) * A);
         memcpy(c->P1 + (size_t)i * A, best->up.P1, sizeof(double) * A);
     }

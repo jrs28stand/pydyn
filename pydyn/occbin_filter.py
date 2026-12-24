@@ -1217,6 +1217,9 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
             if nxt > t:                       # the prediction for the period the kernel leaves to this code
                 a = a1[:, nxt - 1].copy()
                 P = TT[nxt - 1] @ P0[nxt - 2] @ TT[nxt - 1].T + RR[nxt - 1] @ Q @ RR[nxt - 1].T
+            if compiled is not None and compiled.code:
+                a1[:, nxt - 1], P1[nxt - 1] = a, P
+                return fail(compiled.code, nxt)
             todo = nxt
         if t < todo:
             continue

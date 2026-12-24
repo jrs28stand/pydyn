@@ -28,11 +28,11 @@ _ready = [None]
 
 @CALLBACK
 def _numpy_scalar(what, x):
-    """numpy's ``log`` of a scalar (not the C library's), and ``_engine``'s value of two likelihoods."""
+    """numpy's ``log`` of a scalar (not the C library's), and ``_engine``'s value of several likelihoods."""
     if what == 0:
         x[0] = float(np.log(np.float64(x[0])))
     else:
-        lv = np.array([x[0], x[1]])
+        lv = np.array([x[i] for i in range(what)])
         mn = lv.min()
         x[0] = float(-2 * np.log(np.sum(np.exp(-(lv - mn) / 2))) + mn)
 
@@ -64,7 +64,7 @@ def _library():
             L.pydyn_occ_simulate.restype = _i
             L.pydyn_occ_simulate.argtypes = [_vp, _vp, _i, _vp, _vp, _i, _i, _vp, _vp, _i] + [_vp] * 10
             L.pydyn_occ_pkf.restype = L.pydyn_occ_ivf.restype = _i
-            L.pydyn_occ_pkf.argtypes = [_vp, _vp, _i, _vp]
+            L.pydyn_occ_pkf.argtypes = [_vp, _vp, _i, _vp, _vp]
             L.pydyn_occ_ivf.argtypes = [_vp, _vp, _i, _vp, _vp, _vp]
             L.pydyn_occ_linear.restype = None
             L.pydyn_occ_linear.argtypes = [_vp, _i, _vp, _vp, _i, _vp]
@@ -329,7 +329,7 @@ def _options(sim):
 
 
 class _Pkf(ctypes.Structure):
-    _fields_ = ([(k, _i) for k in ("mm", "pp", "last", "periods", "maxiter", "first_binding", "n_extra", "pad")] + [("sim", _Opt)]
+    _fields_ = ([(k, _i) for k in ("mm", "pp", "last", "periods", "maxiter", "first_binding", "n_extra", "brute", "brute_extra", "periodic")] + [("sim", _Opt)]
                 + [(k, _vp) for k in ("r", "z", "nd", "di", "Z", "H", "Q", "Y", "T0", "R0", "ainit", "Pinit", "lik", "a0", "a1", "aK", "P0", "P1",
                                       "vv", "TT", "RR", "CC", "reg")] + [("log2pi", _d)])
 
@@ -367,18 +367,20 @@ class Pkf:
         self.keep = (ints, mats, out)
         self.c = _Pkf(ctx.mm, pp, last, int(ctx.sim["periods"]), int(o["likelihood.max_number_of_iterations"]),
                       int(o["likelihood.first_period_binding_regime_allowed"]),
-                      int(o["likelihood.number_of_initial_periods_with_extra_regime_guess"]), 0, _options(ctx.sim),
+                      int(o["likelihood.number_of_initial_periods_with_extra_regime_guess"]), int(bool(o["likelihood.brute_force_regime_guess"])),
+                      int(bool(o["likelihood.brute_force_extra_regime_guess"])), int(bool(o["filter.periodic_solution"])), _options(ctx.sim),
                       *[x.ctypes.data for x in (*ints, *mats, *out, self.reg)], float(LOG2PI))
         self.next = 1
 
     def run(self, t):
-        """Periods from ``t`` (1-based) on; the period Python has to do (last + 1: none).  ``regimes`` is brought up to date."""
-        at = _i(t)
+        """Periods from ``t`` (1-based) on; the period Python has to do (last + 1: none).  ``regimes`` is brought up to date.  ``code``: the
+        error code of that period, which is then final."""
+        at, code = _i(t), _i(0)
         self.start = self.next = t
-        while (st := self.core.L.pydyn_occ_pkf(self.core.h, ctypes.byref(self.c), t, ctypes.byref(at))) < 0:
+        while (st := self.core.L.pydyn_occ_pkf(self.core.h, ctypes.byref(self.c), t, ctypes.byref(at), ctypes.byref(code))) < 0:
             t = self.next = at.value
             self.core.need(st)
-        self.next = st
+        self.next, self.code = st, code.value
         return self.stop()
 
     def stop(self):
