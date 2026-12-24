@@ -312,7 +312,11 @@ class CommandsMixin:
                 self.set_options("logged_steady_state", _F(0.0))
             return
         # Dynare takes the exponential of every variable, the auxiliary variables of exogenous leads and lags (never logged) included
-        k = np.ones(self.model.n_endo, bool) if rep else self.log_variable_mask()
+        k = self.log_variable_mask()
+        if not k.all():
+            from .dynare_bugs import dynare_bug
+            if dynare_bug("loglinear-flag-not-cleared", rep, self.model):
+                k = np.ones(self.model.n_endo, bool)
         self._exp_steady(k)
         self._flag_kept = True
         self._clear_logged_flag()

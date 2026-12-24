@@ -478,6 +478,9 @@ does; `replicate_dynare_bugs=True` reproduces Dynare's rules.
 levels in `oo_.steady_state`. The next `stoch_simul` "undoes" the logs of levels: `oo_.steady_state` becomes `exp(28.3)` for a capital stock of 28.3, which is also the
 starting point of the next steady state. pydyn clears the flag; `replicate_dynare_bugs=True` reproduces Dynare.
 
+The undoing itself takes `exp` of every variable, although the auxiliary variables of exogenous leads and lags are never logged: after two `loglinear` commands the one
+of a lagged `z` with steady state 1 is 2.718. pydyn takes `exp` of the logged variables only; `replicate_dynare_bugs=True` reproduces Dynare.
+
 <a id="dynare-bug-stale-sigma-e-diagonal"></a>
 #### Conditional variance decomposition after a change of `M_.Sigma_e` (`stale-sigma-e-diagonal`)
 

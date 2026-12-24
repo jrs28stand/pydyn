@@ -257,7 +257,8 @@ _LIST = [
        "although they are not logged: NaN or Inf where that is zero, wrong numbers where it is not one"),
     _b("loglinear-flag-not-cleared",
        "options_.logged_steady_state stays 1 after stoch_simul(loglinear), although later commands put levels in oo_.steady_state and "
-       "oo_.dr.ys: the next stoch_simul takes their exponential"),
+       "oo_.dr.ys: the next stoch_simul takes their exponential, and the undoing of the logs takes it also of the auxiliary variables "
+       "of exogenous leads and lags, which were never logged"),
     _b("stale-sigma-e-diagonal",
        "M_.sigma_e_is_diagonal is not updated when M_.Sigma_e is changed by a MATLAB line: the conditional variance decomposition then "
        "ignores the covariances of the shocks"),
