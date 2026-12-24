@@ -934,7 +934,8 @@ class _Gen:
             name, args = e.base.name, e.args
         else:
             raise _Ineligible("expression statement")
-        if self.variable(name) or _ml.LAZY.get(name) is not _ml._noop or not self.free(name):
+        if self.variable(name) or _ml.LAZY.get(name) is not _ml._noop or not self.free(name) \
+                or self.I.printing and name in _ml.PRINT_FUNCS:
             raise _Ineligible("expression statement")
         for a in args:
             if type(a) in (_ml.Str, _ml.Num, _ml.ColonAll):

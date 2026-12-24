@@ -1,0 +1,13 @@
+warning: plain message
+warning: has 3 format x
+warning: with id 2
+warning: 100%% sure
+warning: call to warning with message identifier 'a:b' requires message
+warning: single %d
+warning: trail\n
+warning: dq newline
+warning: shown
+warning: back
+warning: back2
+warning: back3
+to err

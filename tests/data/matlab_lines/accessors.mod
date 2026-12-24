@@ -1,0 +1,30 @@
+var y c k;
+varexo e eta_long;
+parameters rho beta;
+rho=0.8; beta=0.5;
+model;
+y=rho*y(-1)+e+0.3*eta_long+0.02*c(-1)^2;
+c=beta*y+eta_long+1+0.1*y(+1);
+k=0.9*k(-1)+c+y^2;
+end;
+initval; y=0; c=1; k=10; end;
+steady;
+shocks;
+var e; stderr 0.1;
+var eta_long; stderr 0.2;
+end;
+stoch_simul(order=2,irf=5,nograph,noprint,pruning,replic=7,drop=20);
+v=get_irf('e','y','c'); fprintf('%.15g ', v); fprintf('| %d %d\n', size(v));
+v=get_irf('e','k'); fprintf('%.15g ', v); fprintf('| %d %d\n', size(v));
+v=get_irf('eta_long','y','k'); fprintf('%.15g ', v); fprintf('| %d %d\n', size(v));
+v=get_irf('e'); fprintf('%.15g ', v); fprintf('| %d %d\n', size(v));
+try, v=get_irf('eta_long'); fprintf('%.15g ', v); fprintf('| %d %d\n', size(v)); catch err, disp(err.message); end
+try, get_irf('zz'), catch err, disp(err.message); end
+v=get_mean('y','c'); fprintf('%.15g ', v); fprintf('| %d %d\n', size(v));
+v=get_mean('k','y','2'); fprintf('%.15g ', v); fprintf('| %d %d\n', size(v));
+v=get_shock_stderr_by_name('eta_long'); fprintf('%.15g ', v); fprintf('| %d %d\n', size(v));
+v=get_shock_skew_by_name('e'); fprintf('%.15g ', v); fprintf('| %d %d\n', size(v));
+e1 = [0.1;0];
+v=irf(M_,options_,oo_.dr,e1,4,0,1,1); fprintf('%.15g ', v); fprintf('| %d %d\n', size(v));
+v=irf(M_,options_,oo_.dr,e1,4,10,3,2); fprintf('%.15g ', v); fprintf('| %d %d\n', size(v));
+disp(irf(M_,options_,oo_.dr,[0;0.2],4,10,3,2));

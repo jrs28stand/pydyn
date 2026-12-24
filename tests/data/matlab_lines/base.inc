@@ -1,0 +1,15 @@
+var y c;
+varexo e u;
+parameters rho beta;
+rho=0.8; beta=0.5;
+model;
+y=rho*y(-1)+e+0.3*u;
+c=beta*y+u;
+end;
+steady_state_model;
+y=0; c=0;
+end;
+shocks;
+var e; stderr 0.1;
+var u; stderr 0.2;
+end;

@@ -10,6 +10,8 @@
 """Small commands of the results layer: ``send_*_to_workspace`` and ``smoother2histval``."""
 from __future__ import annotations
 
+import re
+
 import numpy as np
 
 from .matlab import Cell, MatlabError, Struct, Unsupported, farr, _F
@@ -40,6 +42,9 @@ class NextMixin(PacEstimateMixin, ForecastDecompMixin):
                 "write_latex_parameter_table": self.fn_write_latex_parameter_table,
                 "write_latex_definitions": self.fn_write_latex_definitions,
                 "get_smooth": self.fn_get_smooth, "evaluate_prior": self.fn_evaluate_prior,
+                "get_update": self.fn_get_update, "get_irf": self.fn_get_irf, "irf": self.fn_irf,
+                "get_mean": self.fn_get_mean, "get_shock_stderr_by_name": self.fn_get_shock_stderr_by_name,
+                "get_shock_skew_by_name": self.fn_get_shock_skew_by_name,
                 "generate_trace_plots": self.fn_generate_trace_plots, "system": self.fn_system}
 
     # ------------------------------------------------------------------ <fname>/Output/<fname>_results.mat
@@ -171,6 +176,156 @@ class NextMixin(PacEstimateMixin, ForecastDecompMixin):
             cols.append(found)
         if len({c.size for c in cols}) > 1:
             raise MatlabError("get_smooth: nonconformant arguments")
+        return [_R().mat(np.column_stack(cols))]
+
+    # ------------------------------------------------------------------ matlab/accessors and stochastic_solver/irf.m
+    def fn_get_irf(self, args, nargout):
+        """matlab/accessors/get_irf.m, ``x = get_irf('shock', 'var', ...)``: the IRFs of oo_.irfs with the steady state added,
+        a zero deviation in the first row.  As written: without a list of variables the names are cut from the FIRST
+        ``numel(matches)`` fields of oo_.irfs, not from the fields of this shock."""
+        if not args or not all(isinstance(a, str) for a in args):
+            raise Unsupported("get_irf with other than names", "function")
+        exo, want = args[0], list(args[1:])
+        irfs = self.oo_.get("irfs")
+        if irfs is None:
+            raise MatlabError("get_irf: No IRFs detected in oo_")
+        fields = list(irfs)
+        matches = [f for f in fields if f.endswith("_" + exo)]
+        if not matches:
+            raise MatlabError(f"get_irf: No IRFs for shock {exo} detected in oo_")
+        endo = [str(x) for x in self.M_["endo_names"].items]
+        if want:
+            names, i_var = want, [endo.index(v) for v in want if v in endo]
+        else:
+            names, i_var = [], []
+            for k in range(len(matches)):
+                cut = fields[k][:max(len(fields[k]) - len(exo) - 1, 0)]
+                if cut:                                  # [endo_cell, ''] adds nothing to the cell
+                    names.append(cut)
+                if not names:
+                    raise MatlabError("endo_cell(0): subscripts must be either integers 1 to (2^63)-1 or logicals")
+                i_var += [endo.index(names[-1])] if names[-1] in endo else []
+
+        def series(v):
+            if v + "_" + exo not in irfs:
+                raise MatlabError(f"invalid use of undefined value (oo_.irfs.{v}_{exo})")
+            return np.asarray(farr(irfs[v + "_" + exo]), float).ravel(order="F")
+        ys = np.asarray(farr(self.oo_["steady_state"]), float).ravel(order="F")
+        y0 = np.zeros((series(names[0]).size + 1, len(names)))
+        for j, v in enumerate(names):
+            x = np.concatenate([[0.0], series(v)])
+            if j >= len(i_var):
+                raise MatlabError(f"get_irf: index ({j + 1}): out of bound; value {j + 1} out of bound {len(i_var)}")
+            if x.size != y0.shape[0]:
+                raise MatlabError("get_irf: nonconformant arguments")
+            y0[:, j] = x + ys[i_var[j]]
+        return [_R().mat(y0)]
+
+    def fn_irf(self, args, nargout):
+        """matlab/stochastic_solver/irf.m: ``y = irf(M_, options_, dr, e1, long, drop, replic, iorder)`` (deviations from the
+        steady state, one row per variable); above order 1 it draws from the random stream, as Dynare does."""
+        R = _R()
+        if len(args) != 8 or not all(isinstance(args[k], Struct) for k in (0, 1, 2)):
+            raise Unsupported("irf(M_, options_, dr, e1, long, drop, replic, iorder) needs the structs M_, options_ and dr",
+                              "function")
+        M, o, dr, e1 = args[0], Struct(args[1]), Struct(args[2]), np.asarray(farr(args[3]), float).ravel(order="F")
+        long, drop, replic, order = (int(np.asarray(farr(x)).ravel()[0]) for x in args[4:])
+
+        def flag(name):
+            return bool(np.asarray(farr(o.get(name, 0.0))).all())
+        ys = np.asarray(farr(dr["ys"]), float).ravel(order="F")
+        if flag("loglinear") and not flag("logged_steady_state"):
+            from .perturbation import log_mask
+            k = log_mask(self.model)
+            ys = ys.copy()
+            ys[k] = np.log(ys[k])
+            dr["ys"], o["logged_steady_state"] = R.mat(ys.reshape(-1, 1)), _F(1.0)
+        ml, nexo, n = int(np.asarray(farr(M["maximum_lag"])).ravel()[0]), e1.size, ys.size
+        temps = R.mat(np.tile(ys.reshape(-1, 1), (1, ml)) if ml >= 1 else np.zeros((n, 1)))
+        if order != 1 and bool(np.asarray(farr(M.get("hessian_eq_zero", 0.0))).all()):
+            order = 1
+
+        def simult(ex):
+            return np.asarray(farr(self.fn_simult_([M, o, temps, dr, R.mat(ex), _F(order)], 1)[0]), float)
+        if order == 1:
+            ex = np.zeros((long, nexo))
+            ex[0] = e1
+            return [R.mat(simult(ex)[:, ml:] - ys.reshape(-1, 1))]
+        S = np.asarray(farr(M["Sigma_e"]), float)
+        ix = np.flatnonzero(np.diag(S) != 0)
+        chol = np.linalg.cholesky(S[np.ix_(ix, ix)]).T
+        ex1 = np.zeros((long + drop, nexo))
+        y = 0.0
+        for _ in range(replic):
+            z = np.asarray(farr(self.I.call("randn", [_F(long + drop), _F(ix.size)], 1, self.I.base)[0]), float)
+            ex1[:, ix] = z @ chol
+            ex2 = ex1.copy()
+            ex2[drop] += e1
+            y = y + (simult(ex2)[:, ml + drop:] - simult(ex1)[:, ml + drop:])
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return [R.mat(np.atleast_2d(np.divide(y, replic)))]
+
+    def fn_get_mean(self, args, nargout):
+        """matlab/accessors/get_mean_no_globals.m: ``y = get_mean('a', 'b', ... [, '2'])``: the steady state (order 1) or the
+        steady state plus ghs2/2 (order 2), in declaration order of the requested names, as a column."""
+        if not args or not all(isinstance(a, str) for a in args):
+            raise Unsupported("get_mean with other than names (the order is given as text, e.g. '2')", "function")
+        names, order = list(args), 1
+        if re.fullmatch(r"\d+", names[-1]):
+            order, names = int(names[-1]), names[:-1]
+        if order not in (1, 2):
+            raise MatlabError("get_mean: order>2 not implemented")
+        dr = self.oo_.get("dr")
+        if not (isinstance(dr, Struct) and "ys" in dr):
+            if order == 2:
+                raise MatlabError("get_mean: decision rules need to be present in oo_ to compute mean")
+            raise Unsupported("get_mean before the decision rules are computed", "results")
+        ys = np.array(farr(dr["ys"]), float).ravel(order="F")
+        if order == 2:
+            if "ghs2" not in dr:
+                raise MatlabError("get_mean: ghs2 needs to be present in oo_ to compute mean at order=2")
+            ov = np.asarray(farr(dr["order_var"]), float).ravel(order="F").astype(int) - 1
+            ys[ov] = ys[ov] + np.asarray(farr(dr["ghs2"]), float).ravel(order="F") / 2
+        endo = [str(x) for x in self.M_["endo_names"].items]
+        for v in names:
+            if v not in endo:
+                raise MatlabError(f"get_mean: unknown variables {v} requested")
+        return [_R().mat(ys[[endo.index(v) for v in names]].reshape(-1, 1))]
+
+    def fn_get_shock_stderr_by_name(self, args, nargout):
+        """matlab/accessors/get_shock_stderr_by_name.m."""
+        if len(args) != 1 or not isinstance(args[0], str):
+            raise Unsupported("get_shock_stderr_by_name needs one name", "function")
+        i = self._shock_index(args[0])
+        return [_F(np.sqrt(np.asarray(farr(self.M_["Sigma_e"]), float)[i, i]))]
+
+    def _shock_index(self, name):
+        exo = [str(x) for x in self.M_["exo_names"].items]
+        if name not in exo:
+            raise MatlabError(f"Can't find shock {name}")
+        return exo.index(name)
+
+    def fn_get_shock_skew_by_name(self, args, nargout):
+        """matlab/accessors/get_shock_skew_by_name.m: ``(shock)`` or ``(shock1, shock2, shock3)``, from the sparse M_.Skew_e."""
+        if len(args) not in (1, 3) or not all(isinstance(a, str) for a in args):
+            raise MatlabError("get_shock_skew_by_name must be called with (exoname) or (exoname1, exoname2, exoname3)")
+        idx = sorted(self._shock_index(a) + 1 for a in (args if len(args) == 3 else args * 3))
+        table = np.asarray(farr(self.M_["Skew_e"]), float).reshape(-1, 4)
+        hit = table[np.all(table[:, :3] == idx, axis=1), 3]
+        return [_F(hit[0]) if hit.size else _F(0.0)]
+
+    def fn_get_update(self, args, nargout):
+        """matlab/accessors/get_update.m: ``y = get_update('a', ...)``, columns of oo_.UpdatedVariables."""
+        if not args or not all(isinstance(a, str) for a in args):
+            raise Unsupported("get_update with other than variable names", "function")
+        t = self.oo_.get("UpdatedVariables")
+        cols = []
+        for name in args:
+            if not (isinstance(t, Struct) and name in t) or isinstance(t[name], Struct):
+                raise Unsupported(f"get_update('{name}'): oo_.UpdatedVariables has no series of this name", "results")
+            cols.append(np.asarray(farr(t[name]), float).ravel(order="F"))
+        if len({c.size for c in cols}) > 1:
+            raise MatlabError("get_update: nonconformant arguments")
         return [_R().mat(np.column_stack(cols))]
 
     def fn_evaluate_prior(self, args, nargout):

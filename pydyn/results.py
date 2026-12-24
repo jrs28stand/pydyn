@@ -403,6 +403,8 @@ class LiveInterp(Interpreter):
     isoctave = True
     #: graphics calls run (pydyn/mlgfx.py): the figures show results that exist here
     graphics_enabled = True
+    #: disp, fprintf, warning ... print while the file runs (pydyn.matlab.print_call)
+    printing = True
     #: m-file functions of the reference Octave 8.4 installation (core ``scripts/optimization`` and the optim package, which
     #: REFERENCE_OCTAVE_PACKAGES lists) that pydyn implements and Dynare's tests look for with ``exist(name[, 'file'])``
     #: (answer 2); the Dynare optimiser m-files are on the path of a Dynare run
@@ -466,7 +468,36 @@ class LiveInterp(Interpreter):
             f = self.res.var_refusal(path)
         return f
 
+    def _prints(self, name, sc):
+        return name in _ml.PRINT_FUNCS and name not in sc.funcs and name not in self.dir_files()
+
+    def _print(self, name, args, nargout):
+        if nargout > 0:
+            raise Unsupported(f"output of {name}", "display")
+        _ml.print_call(self, name, args)
+        return []
+
     def call_node(self, name, argnodes, nargout, sc):
+        if self._prints(name, sc):
+            args = []
+            try:
+                for a in argnodes:
+                    if type(a) is _ml.ColonAll:
+                        args.append(":")
+                        continue
+                    cs = self._cs_items(a, sc) if type(a) is _ml.Field or type(a) is _ml.Index and a.brace else None
+                    if type(a) is _ml.Str and a.dq:
+                        args.append(_ml.dq_value(a.v))
+                    elif cs is None:
+                        args.append(self.ev(a, sc))
+                    else:
+                        args.extend(cs)
+            except Unsupported as u:
+                if getattr(u, "kind", None) != "clock":
+                    raise
+                warnings.warn(f"MATLAB code in the .mod file: {name} of an elapsed time (toc) is not printed by pydyn")
+                return []
+            return self._print(name, args, nargout)
         if self._live(name, sc) is not None:
             args = []
             for a in argnodes:
@@ -489,6 +520,8 @@ class LiveInterp(Interpreter):
         return super().call_node(name, argnodes, nargout, sc)
 
     def call(self, name, args, nargout, sc):
+        if self._prints(name, sc):                  # feval, cellfun ... of a printing function
+            return self._print(name, args, nargout)
         f = self._live(name, sc)
         if f is not None:
             self.scope_stack.append(sc)
@@ -501,6 +534,8 @@ class LiveInterp(Interpreter):
 
     def command(self, s, sc):
         name = s.name
+        if self._prints(name, sc):                  # command syntax: warning off, format long, disp hello
+            return self._print(name, [a.strip("'\"") for a in s.args.split()], 0)
         if name in self.res.functions and name not in sc.funcs and name not in self.dir_files():
             words = [a.strip("'\"") for a in s.args.split()]
             return self.call(name, words, 0, sc)
