@@ -102,6 +102,7 @@ from .model import ModelError
 from .perturbation import (BlanchardKahnError, SolverOptionError, aim_solve, aim_solver_set, dr_ordering, first_order,
                            solve_first_order_octave, solve_linear_re)
 from .priors import Prior, PriorError
+from ._quick_solution import _STEADY_STATE, quick as _quick
 from .steady import SteadyStateError, steady_state
 
 __all__ = ["Estimation", "BlockEstimation", "EstimationError", "ModeResult", "MCMCResult", "load_data", "read_m_data",
@@ -1955,6 +1956,9 @@ class Estimation:
     def _covariances(self, theta):
         """``(Sigma_e, H, Correlation_matrix_ME)`` implied by ``theta`` (the last as ``set_all_parameters`` stores it)."""
         g = self._groups
+        Q = self._diagonal_Q(theta)
+        if Q is not None:
+            return Q, self._H0.copy(), self._corrME0.copy()
         Q, C = self._Sigma_e0.copy(), self._corr0.copy()
         H, CH = self._H0.copy(), self._corrME0.copy()
         o = 0
@@ -1981,13 +1985,32 @@ class Estimation:
                 H[k1, k2] = H[k2, k1] = self._H0[k1, k2]
         return Q, H, CH
 
+    def _diagonal_Q(self, theta):
+        """Sigma_e at ``theta`` when only standard deviations of uncorrelated shocks are estimated: the same operations as in
+        :meth:`_covariances` without those on zeros; else None."""
+        g, S, C = self._groups, self._Sigma_e0, self._corr0
+        kept = self.__dict__.get("_diag_kept")
+        if kept is None or kept[0] is not S or kept[1] is not C or kept[2] is not g:
+            sd = np.sqrt(np.diag(S))
+            plain = (g["vx"] and not (g["cx"] or g["vn"] or g["cn"] or self._calibrated_cov) and np.array_equal(C, np.eye(len(sd)))
+                     and np.isfinite(sd).all())
+            kept = self._diag_kept = (S, C, g, np.diag(sd * sd) if plain else None, [k for _, k, _ in g["vx"]])
+        if kept[3] is None:
+            return None
+        Q = kept[3].copy()
+        for k, v in zip(kept[4], theta[:len(kept[4])].tolist()):
+            sd = math.sqrt(math.pow(v, 2.0))
+            if not math.isfinite(sd):
+                return None
+            Q[k, k] = sd * sd
+        return Q
+
     def model_params(self, theta):
         """Copy of the model's parameter vector with the estimated structural parameters set."""
         p = np.array(self.model.params, float)
         g = self._groups
         o = self.n - len(g["p"])
-        for i, (_, k, _) in enumerate(g["p"]):
-            p[k] = theta[o + i]
+        p[[k for _, k, _ in g["p"]]] = theta[o:o + len(g["p"])]
         return p
 
     def calibration(self, theta, correlation_me=False) -> dict:
@@ -2102,6 +2125,18 @@ class Estimation:
                 params[written] = hit2[1][written]
             else:
                 self.solve_cache_stats["computed"] += 1
+                q = _quick(self) if steady_state is _STEADY_STATE and _rl.regroup() else None       # the plain case without the layers of the general functions
+                sy = None if q is None else q.steady(m, p_in)
+                out = None if sy is None else q.solution(*sy)
+                if out is not None:
+                    if k2 is not None:
+                        self._ss_cache[k2] = (out[0], out[3])
+                        if len(self._ss_cache) > _SOLVE_CACHE_SIZE:
+                            self._ss_cache.popitem(last=False)
+                    self._solve_cache[k1] = out
+                    if len(self._solve_cache) > _SOLVE_CACHE_SIZE:
+                        self._solve_cache.popitem(last=False)
+                    return out
                 ys, params = steady_state(m, p_in)
                 if k2 is not None:
                     self._ss_cache[k2] = (np.array(ys, float, order="K"), np.array(params, float, order="K"))

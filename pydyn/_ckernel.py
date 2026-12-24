@@ -213,6 +213,8 @@ def lib():
     f.argtypes = [_i, _i, _i, _dp, _dp, _dp, _dp, _dp, _dp, _lp, _vp, _i, _d, _d, _dp, _dp, _lp, _ip, _vp, _i]
     L.pydyn_rg_lyap_backsub.restype = _i
     L.pydyn_rg_lyap_backsub.argtypes = [_i, _i, _vp, _q, _q, _vp, _q, _q, _vp, _i, _d]
+    L.pydyn_rg_solution.restype = _i
+    L.pydyn_rg_solution.argtypes = [_i, _i, _i, _vp, _vp, _d, _d] + [_vp] * 5
     L.pydyn_rg_lik.restype = _i
     L.pydyn_rg_lik.argtypes = [_i] * 5 + [_vp] * 6 + [_i] + [_vp] * 4 + [_i] + [_d] * 5 + [_i, _d] + [_vp] * 3
     L.pydyn_rg_lyapunov.restype = _i
@@ -357,6 +359,24 @@ def kalman_lik(pp, det, q, kk, ts, start, log2pi):
     if _lib.pydyn_kalman_lik(pp, smpl, ts, start, _addr(det), _addr(q), _addr(kk), log2pi, p, p + 8 * smpl):
         return None
     return float(out[smpl]), out[:smpl]
+
+
+def quick_ready():
+    """Can :func:`quick_solution` run?"""
+    L = lib()
+    return L is not None and bool(_scipy_ready[0] or _scipy_lapack(L))
+
+
+def quick_solution(n, k, vals, pos, qz_criterium, zero_threshold, is_state, ys, loggable):
+    """``pydyn_rg_solution`` (``_ckernels/regroup.c``): ``(G, H)`` from the non-zeros of the Jacobian, or None.  The caller has checked ``pos``;
+    ``is_state``, ``loggable``: n bytes; ``ys``: n numbers (loglinear) or None."""
+    if vals.shape != pos.shape:
+        return None
+    G, H = np.empty((n, n)), np.empty((n, k))
+    if _lib.pydyn_rg_solution(n, k, vals.size, _addr(vals), _addr(pos), qz_criterium, zero_threshold, _addr(is_state),
+                              None if ys is None else _addr(ys), _addr(loggable), _addr(G), _addr(H)):
+        return None
+    return G, H
 
 
 class PlainLikelihood:

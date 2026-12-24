@@ -25,8 +25,6 @@
 
 typedef int64_t bint;
 
-int pydyn_forecast_error_inverse(bint k, const double *F, double tol, double *det, double *iF);        /* kalman.c */
-
 /* ---------------------------------------------------------------------------------------------------------------------
  * C = S + s * A * B for s = 1 or -1 (S = NULL: zero): C, S m x p with rows ldc, lds apart; A m x n, element (i, k) at A[i * am + k * an];
  * B n x p with rows ldb apart.  Every element is one running sum over k.  upper: only the elements on and above the diagonal are wanted
@@ -179,7 +177,7 @@ void pydyn_rg_matmul(bint m, bint n, bint p, double s, const double *A, bint am,
 }
 
 /* The inverse (both triangles, rows ld apart) and the determinant of a positive definite F (k x k, C order, lower triangle read) by Cholesky's method;
- * L: work, k x k.  1 when the reciprocal condition number (1-norm, from the inverse itself, hence at most LAPACK's estimate) is at
+ * L: the inverse of the lower triangular factor, rows ld apart, zeros above the diagonal.  1 when the reciprocal condition number (1-norm, from the inverse itself, hence at most LAPACK's estimate) is at
  * least tol; 0 otherwise, and for anything that is not positive definite, finite and of moderate determinant: the caller then decides as
  * Dynare does. */
 static int chol_inverse(bint k, const double *F, double tol, double *det, double *iF, bint ld, double *L)
@@ -187,30 +185,31 @@ static int chol_inverse(bint k, const double *F, double tol, double *det, double
     double d = 1.0, na = 0.0, nb = 0.0;
     for (bint j = 0; j < k; j++) {
         double s = F[j * k + j];
-        for (bint q = 0; q < j; q++) s -= L[j * k + q] * L[j * k + q];
+        for (bint q = 0; q < j; q++) s -= L[j * ld + q] * L[j * ld + q];
         if (!(s > 0 && s < INFINITY)) return 0;
         d *= s;
         const double c = sqrt(s);
-        L[j * k + j] = c;
+        L[j * ld + j] = c;
+        for (bint i = j + 1; i < k; i++) L[j * ld + i] = 0.0;
         for (bint i = j + 1; i < k; i++) {
             double t = F[i * k + j];
-            for (bint q = 0; q < j; q++) t -= L[i * k + q] * L[j * k + q];
-            L[i * k + j] = t / c;
+            for (bint q = 0; q < j; q++) t -= L[i * ld + q] * L[j * ld + q];
+            L[i * ld + j] = t / c;
         }
     }
     if (!(d > 1e-290 && d < 1e290)) return 0;
     for (bint j = 0; j < k; j++) {                          /* L = inv(L) */
-        L[j * k + j] = 1.0 / L[j * k + j];
+        L[j * ld + j] = 1.0 / L[j * ld + j];
         for (bint i = j + 1; i < k; i++) {
             double t = 0.0;
-            for (bint q = j; q < i; q++) t -= L[i * k + q] * L[q * k + j];
-            L[i * k + j] = t / L[i * k + i];
+            for (bint q = j; q < i; q++) t -= L[i * ld + q] * L[q * ld + j];
+            L[i * ld + j] = t / L[i * ld + i];
         }
     }
     for (bint i = 0; i < k; i++)                            /* L' L */
         for (bint j = i; j < k; j++) {
             double t = 0.0;
-            for (bint q = j; q < k; q++) t += L[q * k + i] * L[q * k + j];
+            for (bint q = j; q < k; q++) t += L[q * ld + i] * L[q * ld + j];
             iF[i * ld + j] = iF[j * ld + i] = t;
         }
     for (bint j = 0; j < k; j++) {
@@ -223,10 +222,26 @@ static int chol_inverse(bint k, const double *F, double tol, double *det, double
     return 1.0 / (na * nb) >= tol;
 }
 
+/* u = L v (L lower triangular); u' u */
+static double whiten(bint k, const double *L, bint ld, const double *v, double *u)
+{
+    double q = 0.0;
+    for (bint i = 0; i < k; i++) {
+        double t = 0.0;
+        for (bint j = 0; j <= i; j++) t += L[i * ld + j] * v[j];
+        u[i] = t;
+        q += t * t;
+    }
+    return q;
+}
+
 /* kalman.py kalman_filter without rescale: the arguments, the outputs and the return values 0 and 2 of pydyn_kalman_filter (kalman.c)
  * except that a forecast-error variance that needs the Python code gives 3 without more: the caller runs pydyn_kalman_filter.
- * The state vector is reordered: first the ns variables with a non-zero column in T, then the others.  With Ts these columns,
- *   P(t+1) = Ts (P - K P(z, :))(s, s) Ts' + QQ,   a(t+1) = Ts (a + K v)(s);
+ * The state vector is reordered: first the ns variables with a non-zero column in T, then the others.  With Ts these columns of T, L L' = F,
+ * W = inv(L) P(z, :), u = inv(L) v, the products K P(z, :) = W' W, K v = W' u and v' inv(F) v = u' u:
+ *   P(t+1) = Ts (P - W' W)(s, s) Ts' + QQ,   a(t+1) = Ts (a + W' u)(s);
+ * the gain K itself is needed for the riccati_tol test only.  (One triangle of P - K P(z, :) alone would be two to three times less accurate than
+ * the full product when F is badly conditioned; W' W is ten times more accurate.)
  * P holds its upper triangle only (F, K and the block (s, s) are read from it). */
 int pydyn_rg_kalman_filter(int pp, int smpl, int n_, const double *Y, const double *a0, const double *P0, const double *T, const double *QQ0,
                            const double *H, const int64_t *z, const unsigned char *obs, int no_more_missing, double kalman_tol,
@@ -234,14 +249,14 @@ int pydyn_rg_kalman_filter(int pp, int smpl, int n_, const double *Y, const doub
 {
     const core_t core = rg_core();
     const bint n = n_, nn = n * n, pq = pp > 0 ? pp : 1, ld = (n + 7) & ~(bint)7, lp = (pq + 7) & ~(bint)7;
-    char *mem = (char *)malloc(sizeof(double) * (size_t)(6 * n * ld + 3 * pq * ld + 3 * pq * pq + pq * lp + 2 * n + 2 * pq + 16)
+    char *mem = (char *)malloc(sizeof(double) * (size_t)(6 * n * ld + 4 * pq * ld + pq * pq + 2 * pq * lp + 2 * n + 2 * pq + 16)
                                + sizeof(bint) * (size_t)(2 * n + 3 * pq + 4) + 64);
     if (!mem) return 3;
     double *P = (double *)(((uintptr_t)mem + 63) & ~(uintptr_t)63), *X = P + n * ld, *Ts = X + n * ld, *TsT = Ts + n * ld;
-    double *Y1 = TsT + n * ld, *Q = Y1 + n * ld, *Pr = Q + n * ld, *Kt = Pr + pq * ld, *oldK = Kt + pq * ld;
-    double *iF = oldK + pq * ld, *F = iF + pq * lp, *L = F + pq * pq, *iFc = L + pq * pq;
-    double *a = iFc + pq * pq, *as = a + n, *v = as + n, *w = v + pq;
-    bint *pos = (bint *)(w + pq), *ord = pos + n, *zo = ord + n, *di = zo + pq, *zt = di + pq;
+    double *Y1 = TsT + n * ld, *Q = Y1 + n * ld, *Pr = Q + n * ld, *Wm = Pr + pq * ld, *Kt = Wm + pq * ld, *oldK = Kt + pq * ld;
+    double *iF = oldK + pq * ld, *L = iF + pq * lp, *F = L + pq * lp;
+    double *a = F + pq * pq, *as = a + n, *v = as + n, *u = v + pq;
+    bint *pos = (bint *)(u + pq), *ord = pos + n, *zo = ord + n, *di = zo + pq, *zt = di + pq;
     int notsteady = 1, F_singular = 1, first = 1, status = 0, t = 0;
     bint ns = 0, k = pp;
     for (bint j = 0; j < n; j++) {
@@ -284,23 +299,13 @@ int pydyn_rg_kalman_filter(int pp, int smpl, int n_, const double *Y, const doub
                 v[i] = Y[di[i] * smpl + t] - a[c];
                 for (bint j = 0; j <= i; j++) F[i * k + j] = r[zt[j]] + H[di[i] * pp + di[j]];
             }
-            if (!chol_inverse(k, F, kalman_tol, &det[t], iF, lp, L)) {
-                for (bint i = 0; i < k; i++) for (bint j = 0; j < k; j++) F[i * k + j] = Pr[i * ld + zt[j]] + H[di[i] * pp + di[j]];
-                if (pydyn_forecast_error_inverse(k, F, kalman_tol, &det[t], iFc) != 1) { status = 3; goto done; }
-                for (bint i = 0; i < k; i++) for (bint j = 0; j < k; j++) iF[i * lp + j] = iFc[i * k + j];
-            }
+            if (!chol_inverse(k, F, kalman_tol, &det[t], iF, lp, L)) { status = 3; goto done; }
             F_singular = 0;
             kk[t] = k;
-            double qt = 0.0;
-            for (bint j = 0; j < k; j++) {
-                double s = 0.0;
-                for (bint i = 0; i < k; i++) s += v[i] * iF[i * lp + j];
-                qt += s * v[j];
-            }
-            q[t] = qt;
-            core(k, k, n, 1.0, iF, lp, 1, Pr, ld, NULL, 0, Kt, ld, 0);                    /* K' = iF P(z, :) */
-            core(ns, k, ns, -1.0, Kt, 1, ld, Pr, ld, P, ld, X, ld, 1);                    /* (P - K P(z, :))(s, s) */
-            core(1, k, ns, 1.0, v, 0, 1, Kt, ld, as, 0, as, 0, 0);
+            q[t] = whiten(k, L, lp, v, u);
+            core(k, k, n, 1.0, L, lp, 1, Pr, ld, NULL, 0, Wm, ld, 0);                     /* W = inv(L) P(z, :) */
+            core(ns, k, ns, -1.0, Wm, 1, ld, Wm, ld, P, ld, X, ld, 1);                    /* (P - W' W)(s, s) */
+            core(1, k, ns, 1.0, u, 0, 1, Wm, ld, as, 0, as, 0, 0);
         } else
             for (bint i = 0; i < ns; i++) for (bint j = i; j < ns; j++) X[i * ld + j] = P[i * ld + j];
         for (bint i = 1; i < ns; i++) for (bint j = 0; j < i; j++) X[i * ld + j] = X[j * ld + i];
@@ -308,6 +313,7 @@ int pydyn_rg_kalman_filter(int pp, int smpl, int n_, const double *Y, const doub
         core(n, ns, n, 1.0, Y1, ld, 1, TsT, ld, Q, ld, P, ld, 1);
         core(1, ns, n, 1.0, as, 0, 1, TsT, ld, NULL, 0, a, 0, 0);
         if (k && (!obs || t >= no_more_missing) && t >= steady_from) {      /* notsteady = max |K - oldK| > riccati_tol */
+            core(k, k, n, 1.0, iF, lp, 1, Pr, ld, NULL, 0, Kt, ld, 0);                    /* K' = inv(F) P(z, :) */
             if (!first) {
                 double mx = 0.0;
                 int nan = 0;
@@ -325,16 +331,10 @@ int pydyn_rg_kalman_filter(int pp, int smpl, int n_, const double *Y, const doub
     }
     if (F_singular) { status = 2; goto done; }
     *t_steady = t;
-    for (int s = t; s < smpl; s++) {                                        /* steady-state gain (in oldK) */
-        double qt = 0.0;
+    for (int s = t; s < smpl; s++) {                                        /* steady-state gain */
         for (bint i = 0; i < pp; i++) v[i] = Y[i * smpl + s] - a[zo[i]];
-        for (bint j = 0; j < pp; j++) {
-            double x = 0.0;
-            for (bint i = 0; i < pp; i++) x += v[i] * iF[i * lp + j];
-            qt += x * v[j];
-        }
-        q[s] = qt;
-        core(1, pp, ns, 1.0, v, 0, 1, oldK, ld, a, 0, as, 0, 0);
+        q[s] = whiten(pp, L, lp, v, u);
+        core(1, pp, ns, 1.0, u, 0, 1, Wm, ld, a, 0, as, 0, 0);
         core(1, ns, n, 1.0, as, 0, 1, TsT, ld, NULL, 0, a, 0, 0);
     }
 done:
@@ -866,4 +866,37 @@ int pydyn_rg_reorder(int n_, double *S, double *T, double *Z, double c2, double 
 #undef SEL
 done:
     return ok;
+}
+
+/* perturbation.c */
+int pydyn_first_order(int n, int k, const double *fm, int64_t m0, int64_t m1, const double *f0, int64_t c0, int64_t c1, const double *fp,
+                      int64_t p0, int64_t p1, const double *fu, int64_t u0, int64_t u1, const unsigned char *lag, const unsigned char *lead,
+                      double qz, double zt, double *G, double *H, double *gx, double *eig, int *cnt, double *rcond, int regroup);
+
+/* Estimation._solve_from_steady_state in one call: the dynamic Jacobian from its nnz non-zeros (positions pos in the n x (3 n + k) matrix), the
+ * first-order solution, the columns of G that are no states (ist) set to zero, and with loglinear (ys not NULL) the scaling by ys (1 where logd is
+ * 0): the same operations in the same order.  0: G, H are set; 1: the Python code has to run. */
+int pydyn_rg_solution(int n_, int k_, int nnz, const double *vals, const int64_t *pos, double qz, double zt, const unsigned char *ist,
+                      const double *ys, const unsigned char *logd, double *G, double *H)
+{
+    const bint n = n_, k = k_, nc = 3 * n + k;
+    double *J = (double *)malloc(sizeof(double) * (size_t)(n * nc + n * n + 6 * n + 1)), rc = 0.0;
+    int cnt[6], st;
+    if (!J) return 1;
+    double *gx = J + n * nc, *eig = gx + n * n, *sc = eig + 4 * n, *inv = sc + n;
+    memset(J, 0, sizeof(double) * (size_t)(n * nc));
+    for (int i = 0; i < nnz; i++) J[pos[i]] = vals[i];
+    st = pydyn_first_order(n_, k_, J, nc, 1, J + n, nc, 1, J + 2 * n, nc, 1, J + 3 * n, nc, 1, NULL, NULL, qz, zt, G, H, gx, eig, cnt, &rc, 1);
+    if (!st) {
+        for (bint i = 0; i < n; i++) for (bint j = 0; j < n; j++) if (!ist[j]) G[i * n + j] = 0.0;
+        if (ys) {
+            for (bint i = 0; i < n; i++) { sc[i] = logd[i] ? ys[i] : 1.0; inv[i] = 1.0 / sc[i]; }
+            for (bint i = 0; i < n; i++) {
+                for (bint j = 0; j < n; j++) G[i * n + j] = (inv[i] * G[i * n + j]) * sc[j];
+                for (bint j = 0; j < k; j++) H[i * k + j] = inv[i] * H[i * k + j];
+            }
+        }
+    }
+    free(J);
+    return st != 0;
 }
