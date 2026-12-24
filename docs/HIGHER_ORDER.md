@@ -104,14 +104,17 @@ Not bugs, but easy to trip over (pydyn does as Dynare):
 
 ## Rounding
 
-The k-order library's results are not reproducible bit for bit from one call to the next in the same process (about 1e-16
-relative on `g_2`, more on the higher tensors: `ho_rbc` at order 4, the same inputs give `g_4` 1e-15 apart), with the -O2 build
-and with Dynare's own -O3 flags alike (tested). Small models (Burnside) come out bit for bit. The inputs (the derivatives of
-every order) are Octave's bit for bit. Simulated moments (`disp_moments.m`: means and products of the simulated series): in Octave mode the moment formulas follow Octave's
-order of operations (`tests/test_sim_moments_octave.py`, one stored series, bit for bit); on the default numpy path they do not
-(the earlier measurement, <= 2e-12 relative on `ho_burnside`'s skewness, was made before that change and is not re-measured). Whether the
-simulated series themselves, and so the moments of a whole higher-order run, are bit-identical to Octave's is not claimed above order 2: the
-k-order library is not call-to-call reproducible (first paragraph of this section).
+With one thread (the default of `pydyn.k_order`) the k-order library gives the same bits in every run and process
+(`korder/build.sh` runs the jobs of Dynare's thread pool in the order they were made; `tests/test_korder_repeatable.py`). With
+`threads=2` or more the last bits vary from call to call (checked 24 December: 12 solutions of a four-variable model at order 4
+were all different). A library built before this change, and Dynare itself, vary in the last bits whatever the number of
+threads, because the pool orders its jobs by address (about 1e-16 relative on `g_2`, more on the higher tensors: `ho_rbc` at
+order 4, the same inputs give `g_4` 1e-15 apart). The inputs (the derivatives of every order) are Octave's bit for bit.
+Simulated moments (`disp_moments.m`: means and products of the simulated series): in Octave mode the moment formulas follow
+Octave's order of operations (`tests/test_sim_moments_octave.py`, one stored series, bit for bit); on the default numpy path they
+do not (the earlier measurement, <= 2e-12 relative on `ho_burnside`'s skewness, was made before that change and is not
+re-measured). Bit-identity with Octave of the simulated series, and so of the moments of a whole higher-order run, is not claimed
+above order 2.
 
 ## Speed
 
