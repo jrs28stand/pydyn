@@ -231,6 +231,8 @@ def lib():
     L.pydyn_rg_solution.argtypes = [_i, _i, _i, _vp, _vp, _d, _d] + [_vp] * 8
     L.pydyn_rg_lik.restype = _i
     L.pydyn_rg_lik.argtypes = [_i] * 5 + [_vp] * 6 + [_i] + [_vp] * 4 + [_i] + [_d] * 5 + [_i, _d] + [_vp] * 4 + [_vp, _i, _vp, _d]
+    L.pydyn_rg_ad_univariate.restype = _i
+    L.pydyn_rg_ad_univariate.argtypes = [_i] * 7 + [_d, _d] + [_vp] * 20
     L.pydyn_rg_pinf_pstar.restype = L.pydyn_rg_diffuse_stage.restype = _i
     L.pydyn_rg_pinf_pstar.argtypes = [_i] * 4 + [_vp] * 5 + [_d, _vp, _vp]
     L.pydyn_rg_diffuse_stage.argtypes = [_i] * 4 + [_vp] * 9 + [_d, _d, _d, _vp, _vp]
@@ -1600,6 +1602,38 @@ def ad_filter_np(Y, a, P, T, QQ, H, z, D, kalman_tol, riccati_tol, presample, ss
         if st == 4:
             st = f(*order, k, mm, pp, smpl, int(presample), -1 if undecided else int(bool(ss_all())), float(kalman_tol), float(riccati_tol),
                    *[_ptr(x) for x in arrs], _p(DLIK), _p(out))
+    return None if st else (DLIK, out)
+
+
+def ad_univariate(Y, a, P, T, QQ, Hd, z, D, kalman_tol, riccati_tol, presample, ss_all, full):
+    """The univariate filter with analytic derivatives, equal up to rounding (``_ckernels/regroup.c``): ``analytic_hessian.univariate_filter_full``
+    (``full``: ``(DLIK, Hess)``, parameter on the last axis of the arrays of ``D``) or ``analytic_derivation.univariate_filter`` (``(DLIK, dlik)``,
+    parameter first).  None when the Python code has to run (a variance not above ``kalman_tol``, no kernels).  ``ss_all``: as for :func:`ad_filter`."""
+    L = _lib if _tried else lib()
+    pp, smpl = Y.shape
+    n, k = T.shape[0], int(D["k"])
+    if L is None or not (pp and smpl and k) or n > REGROUP_MAX or not L.pydyn_rg_level(-1):
+        return None
+    c = lambda x: np.ascontiguousarray(x, float)                                      # noqa: E731
+    front = (lambda x: c(np.moveaxis(np.asarray(x, float), -1, 0))) if full else c      # parameter first
+    z = np.ascontiguousarray(z, np.int64)
+    arrs = [c(Y), c(a), c(P), c(T), c(QQ), c(Hd), z, front(D["DT"]), front(D["DYss"]), front(D["DOm"]), c(D["DH"]) if full else c(np.asarray(D["DH"]).T),
+            front(D["DP"])]
+    shapes = [(pp, smpl), (n,), (n, n), (n, n), (n, n), (pp,), (pp,), (k, n, n), (k, n), (k, n, n), (pp, k), (k, n, n)]
+    if full:
+        nc = k * (k + 1) // 2
+        arrs += [c(np.asarray(D["D2T"], float).T.reshape(nc, n, n).transpose(0, 2, 1)), c(D["D2Yss"]), _unvech_pages(D["D2Om"], n), c(D["D2H"]),
+                 _unvech_pages(D["D2P"], n)]
+        shapes += [(nc, n, n), (n, k, k), (nc, n, n), (pp, k, k), (nc, n, n)]
+    if any(x.shape != s for x, s in zip(arrs, shapes)) or not 0 <= z.min() <= z.max() < n:
+        return None
+    DLIK, out = np.empty(k), np.empty((k, k) if full else (smpl, k))
+    ptrs = [_addr(x) for x in arrs] + ([] if full else [None] * 5) + [_addr(DLIK)] + ([_addr(out), None] if full else [None, _addr(out)])
+    st = 4
+    for undecided in (True, False):
+        if st == 4:
+            st = L.pydyn_rg_ad_univariate(int(full), k, n, pp, smpl, int(presample), -1 if undecided else int(bool(ss_all())), float(kalman_tol),
+                                          float(riccati_tol), *ptrs)
     return None if st else (DLIK, out)
 
 

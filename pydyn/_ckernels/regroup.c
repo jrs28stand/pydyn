@@ -1563,3 +1563,179 @@ done:
     free(w);
     return st;
 }
+
+/* ---------------------------------------------------------------------------------------------------------------------
+ * The univariate filter with analytic derivatives for Z = I(z, :) and no missing data: analytic_hessian.univariate_filter_full (full: DLIK, Hess) and
+ * analytic_derivation.univariate_filter (DLIK, dlik: smpl x k, halved), i.e. univariate_kalman_filter.m, univariate_kalman_filter_ss.m,
+ * univariate_computeDLIK.m and univariate_computeDstate.m.  Parameters first: DT, DOm, DP0 k x n x n; DYss k x n; DH pp x k; second derivatives by pair c =
+ * (i <= j), j outer: D2T, D2Om, D2P0 nc x n x n; D2Yss n x k x k; D2H pp x k x k.  The formulas are those of the Python code; T X T' + ... of a pair of terms
+ * that are transposes of each other is formed once.
+ * 0; 2: a variance not above kalman_tol (the Python code decides); 3: no memory; 4: ss_all is -1 and matters (steady-state periods before the end
+ * of the presample). */
+static void add_outer(bint n, double s, const double *x, const double *y, double *M)          /* M += s x y' */
+{
+    for (bint i = 0; i < n; i++) { const double t = s * x[i]; if (t != 0) for (bint j = 0; j < n; j++) M[i * n + j] += t * y[j]; }
+}
+
+int pydyn_rg_ad_univariate(int full, int k_, int n_, int pp_, int smpl, int presample, int ss_all, double kalman_tol, double riccati_tol,
+                           const double *Y, const double *a0, const double *P0, const double *T, const double *QQ, const double *Hd,
+                           const int64_t *z, const double *DT, const double *DYss, const double *DOm, const double *DH, const double *DP0,
+                           const double *D2T, const double *D2Yss, const double *D2Om, const double *D2H, const double *D2P0, double *DLIK,
+                           double *Hess, double *dlik)
+{
+    const core_t core = rg_core();
+    const bint k = k_, n = n_, pp = pp_, nn = n * n, nc = full ? k * (k + 1) / 2 : 0;
+    double *buf = (double *)malloc(sizeof(double) * (size_t)(n + 9 * nn + k * (2 * n + nn) + pp * k * (n + 1) + nc * (2 * n + nn) + pp * nc * (n + 1)
+                                                             + 2 * n * pp + 3 * n + 3 * k + k * k + 8 + nn * (3 * k + 1)));
+    if (!buf) return 3;
+    double *a = buf, *P = a + n, *PP = P + nn, *Tt = PP + nn, *W = Tt + nn, *X = W + nn, *S = X + nn, *V = S + nn, *PT = V + nn;     /* + 1 nn spare */
+    double *Da = PT + 2 * nn, *Dn = Da + k * n, *DP = Dn + k * n, *DDK = DP + k * nn, *DDF = DDK + pp * k * n, *D2a = DDF + pp * k;
+    double *D2n = D2a + nc * n, *D2P = D2n + nc * n, *DD2K = D2P + nc * nn, *DD2F = DD2K + pp * nc * n, *K = DD2F + pp * nc, *oldK = K + n * pp;
+    double *PZ = oldK + n * pp, *Ki = PZ + n, *an = Ki + n, *Dv = an + n, *D2v = Dv + 3 * k, *TDP = D2v + k * k;      /* TDP: k matrices DP_j T' */
+    double *DTt = TDP + k * nn, *DTP = DTt + k * nn;                                                     /* DT_j' and DT_j P */
+    int notsteady = 1, first = 1, st = 0, t = 0;
+    memcpy(a, a0, sizeof(double) * (size_t)n);
+    memcpy(P, P0, sizeof(double) * (size_t)nn);
+    memcpy(DP, DP0, sizeof(double) * (size_t)(k * nn));
+    if (full) memcpy(D2P, D2P0, sizeof(double) * (size_t)(nc * nn));
+    for (bint i = 0; i < k * n; i++) Da[i] = 0.0;
+    for (bint i = 0; i < nc * n; i++) D2a[i] = 0.0;
+    for (bint i = 0; i < n * pp; i++) K[i] = NAN;
+    for (bint i = 0; i < k; i++) DLIK[i] = 0.0;
+    for (bint i = 0; full && i < k * k; i++) Hess[i] = 0.0;
+    transpose(n, n, T, Tt);
+    for (bint j = 0; j < k; j++) transpose(n, n, DT + j * nn, DTt + j * nn);
+    for (; t < smpl; t++) {
+        const int ss = !notsteady, count = t >= presample || (ss && ss_all);
+        if (ss && t < presample && ss_all < 0) { st = 4; goto done; }
+        double *M = P;
+        if (ss) { memcpy(PP, P, sizeof(double) * (size_t)nn); M = PP; }
+        else for (bint i = 0; i < n; i++) for (bint j = 0; j < i; j++) P[i * n + j] = P[j * n + i] = (P[i * n + j] + P[j * n + i]) / 2;
+        if (dlik) for (bint j = 0; j < k; j++) dlik[(bint)t * k + j] = 0.0;
+        for (bint i = 0; i < pp; i++) {
+            const bint c = z[i];
+            const double v = Y[i * smpl + t] - a[c], F = M[c * n + c] + Hd[i];
+            if (!(F > kalman_tol)) { st = 2; goto done; }
+            for (bint r = 0; r < n; r++) { PZ[r] = M[r * n + c]; Ki[r] = PZ[r] / F; }
+            double *DK = DDK + i * k * n, *DF = DDF + i * k, *D2K = DD2K + i * nc * n, *D2F = DD2F + i * nc;
+            for (bint j = 0; j < k; j++) Dv[j] = -Da[j * n + c] - DYss[j * n + c];
+            if (!ss) {
+                for (bint r = 0; r < n; r++) K[i * n + r] = Ki[r];
+                for (bint j = 0; j < k; j++) {
+                    const double *D = DP + j * nn;
+                    DF[j] = D[c * n + c] + DH[i * k + j];
+                    for (bint r = 0; r < n; r++) DK[j * n + r] = D[r * n + c] / F - PZ[r] * DF[j] / (F * F);
+                }
+            }
+            for (bint j = 0, q = 0; full && j < k; j++) for (bint l = 0; l <= j; l++, q++) {
+                if (!ss) {
+                    const double *U = D2P + q * nn, *Dj = DP + j * nn, *Dl = DP + l * nn;
+                    const double f = U[c * n + c] + D2H[(i * k + j) * k + l];
+                    D2F[q] = f;
+                    for (bint r = 0; r < n; r++)
+                        D2K[q * n + r] = U[r * n + c] / F - PZ[r] * f / (F * F) - Dl[r * n + c] * DF[j] / (F * F) - Dj[r * n + c] * DF[l] / (F * F)
+                                         + 2 / (F * F * F) * PZ[r] * DF[l] * DF[j];
+                }
+                D2v[j * k + l] = -D2a[q * n + c] - D2Yss[(c * k + j) * k + l];
+                D2v[l * k + j] = -D2a[q * n + c] - D2Yss[(c * k + l) * k + j];
+            }
+            for (bint j = 0; j < k; j++) {
+                const double x = DF[j] / F + 2 * Dv[j] / F * v - v * v / (F * F) * DF[j];
+                if (dlik) dlik[(bint)t * k + j] += x;
+                if (count) DLIK[j] += x;
+            }
+            if (full && count)
+                for (bint j = 0, q = 0; j < k; j++) for (bint l = 0; l <= j; l++, q++) for (int s = 0; s < (l == j ? 1 : 2); s++) {
+                    const bint r = s ? l : j, m = s ? j : l;                     /* both (j, l) and (l, j) */
+                    Hess[r * k + m] += D2F[q] / F - DF[r] * DF[m] / (F * F) + 2 * D2v[r * k + m] / F * v + 2 * Dv[r] * Dv[m] / F
+                                       - 2 * DF[r] * Dv[m] * v / (F * F) - v * v / (F * F) * D2F[q] - 2 * v / (F * F) * Dv[r] * DF[m]
+                                       + 2 * v * v / (F * F * F) * DF[r] * DF[m];
+                }
+            for (bint j = 0, q = 0; full && j < k; j++) for (bint l = 0; l <= j; l++, q++)
+                for (bint r = 0; r < n; r++)
+                    D2a[q * n + r] += D2K[q * n + r] * v + DK[l * n + r] * Dv[j] + DK[j * n + r] * Dv[l] + Ki[r] * D2v[j * k + l];
+            for (bint j = 0; j < k; j++) for (bint r = 0; r < n; r++) Da[j * n + r] += DK[j * n + r] * v + Ki[r] * Dv[j];
+            if (!ss) {
+                for (bint j = 0, q = 0; full && j < k; j++) for (bint l = 0; l <= j; l++, q++) {
+                    double *U = D2P + q * nn;
+                    const double *Dj = DP + j * nn, *Dl = DP + l * nn;
+                    for (bint r = 0; r < n; r++) {                              /* the upper triangle; row r with column c of the symmetric matrices */
+                        const double u = r <= c ? U[r * n + c] : W[r];
+                        if (r <= c) W[r] = u;
+                        if (r == c) for (bint e = c + 1; e < n; e++) W[e] = U[c * n + e];
+                        for (bint e = r; e < n; e++)
+                            U[r * n + e] = U[r * n + e] - u * Ki[e] - Dj[r * n + c] * DK[l * n + e] - Dl[r * n + c] * DK[j * n + e] - PZ[r] * D2K[q * n + e];
+                    }
+                    for (bint r = 1; r < n; r++) for (bint e = 0; e < r; e++) U[r * n + e] = U[e * n + r];
+                }
+                for (bint j = 0; j < k; j++) {
+                    double *D = DP + j * nn;
+                    for (bint r = 0; r < n; r++) W[r] = D[r * n + c];
+                    add_outer(n, -1.0, W, Ki, D);
+                    add_outer(n, -1.0, PZ, DK + j * n, D);
+                }
+            }
+            for (bint r = 0; r < n; r++) a[r] += Ki[r] * v;
+            for (bint r = 0; r < n; r++) for (bint e = r; e < n; e++) M[r * n + e] -= PZ[r] * Ki[e];
+            for (bint r = 1; r < n; r++) for (bint e = 0; e < r; e++) M[r * n + e] = M[e * n + r];
+        }
+        /* univariate_computeDstate */
+        if (!ss) {
+            core(n, n, n, 1.0, P, n, 1, Tt, n, NULL, 0, PT, n, 0);                                 /* P T' */
+            for (bint j = 0; j < k; j++) {
+                core(n, n, n, 1.0, DP + j * nn, n, 1, Tt, n, NULL, 0, TDP + j * nn, n, 0);          /* DP_j T' */
+                core(n, n, n, 1.0, DT + j * nn, n, 1, P, n, NULL, 0, DTP + j * nn, n, 0);           /* DT_j P */
+            }
+        }
+        for (bint j = 0, q = 0; full && j < k; j++) for (bint l = 0; l <= j; l++, q++) {
+            double *d = D2n + q * n;
+            core(1, n, n, 1.0, Da + j * n, 0, 1, DTt + l * nn, n, NULL, 0, d, 0, 0);
+            core(1, n, n, 1.0, Da + l * n, 0, 1, DTt + j * nn, n, d, 0, d, 0, 0);
+            core(1, n, n, 1.0, D2a + q * n, 0, 1, Tt, n, d, 0, d, 0, 0);
+            for (bint r = 0; r < n; r++) { double s = 0.0; const double *x = D2T + q * nn + r * n; for (bint e = 0; e < n; e++) s += x[e] * a[e]; d[r] += s; }
+            if (!ss) {
+                double *U = D2P + q * nn;
+                /* S = DT_l DP_j T' + DT_j DP_l T' + D2T P T' + DT_j P DT_l'; the new U = T U T' + S + S' + D2Om */
+                core(n, n, n, 1.0, DT + l * nn, n, 1, TDP + j * nn, n, NULL, 0, S, n, 0);
+                core(n, n, n, 1.0, DT + j * nn, n, 1, TDP + l * nn, n, S, n, S, n, 0);
+                core(n, n, n, 1.0, D2T + q * nn, n, 1, PT, n, S, n, S, n, 0);
+                core(n, n, n, 1.0, DTP + j * nn, n, 1, DTt + l * nn, n, S, n, S, n, 0);
+                sandwich(core, n, n, T, Tt, U, D2Om + q * nn, X, V);
+                for (bint r = 0; r < n; r++) for (bint e = r; e < n; e++) U[r * n + e] = U[e * n + r] = X[r * n + e] + (S[r * n + e] + S[e * n + r]);
+            }
+        }
+        for (bint j = 0; j < k; j++) {
+            double *d = Dn + j * n;
+            core(1, n, n, 1.0, Da + j * n, 0, 1, Tt, n, NULL, 0, d, 0, 0);
+            core(1, n, n, 1.0, a, 0, 1, DTt + j * nn, n, d, 0, d, 0, 0);
+            if (!ss) {                                                                             /* T DP T' + DT P T' + (DT P T')' + DOm */
+                core(n, n, n, 1.0, DT + j * nn, n, 1, PT, n, NULL, 0, S, n, 0);
+                core(n, n, n, 1.0, T, n, 1, TDP + j * nn, n, DOm + j * nn, n, X, n, 0);
+                for (bint r = 0; r < n; r++) for (bint e = 0; e < n; e++) DP[j * nn + r * n + e] = X[r * n + e] + (S[r * n + e] + S[e * n + r]);
+            }
+        }
+        memcpy(Da, Dn, sizeof(double) * (size_t)(k * n));
+        if (full) memcpy(D2a, D2n, sizeof(double) * (size_t)(nc * n));
+        core(1, n, n, 1.0, a, 0, 1, Tt, n, NULL, 0, an, 0, 0);
+        memcpy(a, an, sizeof(double) * (size_t)n);
+        if (!ss) {
+            sandwich(core, n, n, T, Tt, P, QQ, X, V);
+            memcpy(P, X, sizeof(double) * (size_t)nn);
+            double mx = -INFINITY;
+            int any = 0;
+            for (bint i = 0; i < n * pp; i++) {
+                const double d = first ? fabs(K[i] - INFINITY) : fabs(K[i] - oldK[i]);
+                if (!isnan(d)) { any = 1; if (d > mx) mx = d; }
+            }
+            notsteady = any && mx > riccati_tol;
+            memcpy(oldK, K, sizeof(double) * (size_t)(n * pp));
+            first = 0;
+        }
+    }
+    for (bint j = 0; j < k; j++) DLIK[j] /= 2;
+    for (bint j = 0; full && j < k * k; j++) Hess[j] = -Hess[j] / 2;
+    for (bint j = 0; dlik && j < k * (bint)smpl; j++) dlik[j] /= 2;
+done:
+    free(buf);
+    return st;
+}

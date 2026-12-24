@@ -43,9 +43,10 @@ import re
 
 import numpy as np
 
-from . import kalman
+from . import _ckernel, kalman
 from .kalman import _forecast_error_inverse
 from .dynare_bugs import dynare_bug
+from .reflapack import regroup as _regroup
 
 
 #: subclasses of Estimation that keep the linear Gaussian likelihood (none yet)
@@ -314,6 +315,11 @@ def univariate_filter(Y, a, P, T, QQ, H1, Z, Zflag, D, kalman_tol, riccati_tol, 
     pp, smpl = Y.shape
     k = D["k"]
     mm = T.shape[0]
+    if not Zflag and data_index is None and no_more_missing == 0 and _regroup():
+        res = _ckernel.ad_univariate(Y, a, P, T, QQ, H1, Z, D, kalman_tol, riccati_tol, presample,
+                                     lambda: dynare_bug("ad-presample-score", ss_presample_bug), False)
+        if res is not None:
+            return 0.0, res[0], res[1]
     DT, DYss, DOm, DH, DP = D["DT"], D["DYss"], D["DOm"], D["DH"], D["DP"].copy()
     C = Z
     DLIK = np.zeros(k)
