@@ -2,15 +2,6 @@
  "_comment": "pydyn's scope: Dynare features pydyn has decided not to implement (for now). A test listed here that pydyn REFUSES is `excluded` in the comparison report (feature and reason shown); one pydyn runs is compared normally and flagged. Format and rules: docs/ACCEPTANCE.md, rule 6. To park another feature add an entry {feature, reason, ids (test ids or fnmatch patterns such as 'method_of_moments/*'), expect (optional regex of the refusal message)}. Per-port: another port keeps its own file.",
  "entries": [
   {
-   "feature": "parameter derivatives of the order-2/3 solution and the pruned state space (identification at order > 1, get_perturbation_params_derivs at order > 1)",
-   "reason": "parked by decision: low priority, identification at order 1 covers the usual use",
-   "ids": [
-    "analytic_derivatives/BrockMirman_PertParamsDerivs",
-    "analytic_derivatives/burnside_3_order_PertParamsDerivs"
-   ],
-   "expect": "orders 2 and 3 are not ported"
-  },
-  {
    "feature": "semi-structural model tools: equation-by-equation estimation (dyn_ols, sur, pooled_ols, pooled_fgls, olsgibbs, surgibbs), cherrypick and the equation.* package, which share Dynare's JSON equation parser (matlab/ols, about 1,800 lines, plus cherrypick.m, 525 lines) (a test counts here also when it first needs a dseries csv reader or the dseries firstdate method, since the equation tools would follow)",
    "reason": "for semi-structural models: parked by decision, not used in the DSGE workflow pydyn targets",
    "ids": [
@@ -101,6 +92,15 @@
     "particle/dsge_base_Liu_West"
    ],
    "expect": "online"
+  },
+  {
+   "feature": "Dynare's unit tests of internal functions of the identification toolbox, called from MATLAB lines (set_prior, identification.get_perturbation_params_derivs with d2flag, identification.legacy_dynamic_g1 ...)",
+   "reason": "the numbers are tested directly: tests/test_mom.py compares pydyn.perturbation_params_derivs with the true derivatives of BrockMirman_PertParamsDerivs.mod",
+   "ids": [
+    "analytic_derivatives/BrockMirman_PertParamsDerivs",
+    "analytic_derivatives/burnside_3_order_PertParamsDerivs"
+   ],
+   "expect": "find with several outputs|set_prior|get_perturbation_params_derivs"
   }
  ]
 }
