@@ -1032,7 +1032,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         cova_compute or mode_compute 5 and 6): the file the later ``mode_file=`` of the same or another .mod file reads."""
         R = _R()
         data = {"xparam1": R._to_mat_file(R.col(np.asarray(mode.x, float)), "xparam1"),
-                "parameter_names": R._to_mat_file(R.cellstr(est.dynare_names()), "parameter_names"),
+                "parameter_names": R._to_mat_file(R.cellstr(list(est.names)), "parameter_names"),
                 "fval": float(-mode.log_posterior)}
         if mode.hessian is not None and (est.options.get("cova_compute", True) or int(est.options["mode_compute"] or 0) in (5, 6)):
             data["hh"] = np.asarray(mode.hessian, float)

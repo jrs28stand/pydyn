@@ -702,10 +702,10 @@ class MethodOfMomentsMixin:
         if np.isnan(est.x0).any():
             stop(f"Frequentist {method} requires all estimated parameters to be initialized, either in an estimated_params or estimated_params_init-block!")
         self._mom_check_bounds(est)
-        if bayesian:
+        if bayesian and not penalised:          # (Laplace-type priors: finite wherever the standard deviation is, flat where it is not)
             with np.errstate(all="ignore"):
                 each = est.prior.logpdf_each(est.x0)
-            bad = [n for n, v in zip(est.dynare_names(), each) if not np.isfinite(v)]
+            bad = [n for n, v in zip(est.names, each) if not np.isfinite(v)]
             if bad:
                 raise R.ResultsError("method_of_moments: The initial value of the prior is -Inf! (the prior density at the initial values is "
                                      f"zero or infinite for {', '.join(bad)})", matlab_message="The initial value of the prior is -Inf!")
@@ -785,6 +785,9 @@ class MethodOfMomentsMixin:
         o = self.options_
         mm = o["mom"]
         est.global_rng = self.rng
+        if self._mom_prior_restrictions_file():
+            self._mom_warn(f"{self.name}_prior_restrictions.m is not used by method_of_moments (Dynare 7.2 registers the file, its objective "
+                           "function never calls it).")
         self._H_matrix = getattr(self, "_H_matrix", False) or bool(est._groups["vn"] or est._groups["cn"])
         if bayesian:
             if self.fig_on() and self.opt_flag("plot_priors"):
@@ -805,6 +808,10 @@ class MethodOfMomentsMixin:
         if not irfm:
             self._mom_data(est, method)
         self._mom_steady(est)
+        if bool(getattr(m, "_replicate_dynare_bugs", False)) and (est.moment_order > 2 or est.mom.get("k_order_solver")):
+            # k_order_perturbation reads options_.verbosity, which default_option_mom_values.m does not hand over to options_mom_
+            self._mom_stop("structure has no member 'verbosity' (Dynare 7.2 stops here: method_of_moments with order=3 or k_order_solver does not "
+                           "run; pydyn runs it with replicate_dynare_bugs=False)")
         fval = self._mom_initial_value(est, irfm)
         est._dynare_start_check = {"x": np.array(est.x0, float), "code": 0}
         self._mom_info(est, method, bayesian)
@@ -874,9 +881,23 @@ class MethodOfMomentsMixin:
             if self.fig_on():
                 self._mom_graph_irfs(est, last)
         self._mom_comparison(est, last, method)
+        replicate = bool(getattr(m, "_replicate_dynare_bugs", False))
+        if self._mom_prior_restrictions_file() and replicate:
+            # run.m clears the function handle after the save(), so that Octave stops here
+            self._mom_stop("save: error while writing '' to MAT file (Dynare 7.2 in Octave with a prior restrictions file; the estimation "
+                           "itself does not use the file)")
         self._mom_save_results(est)
         log(f"\n==== Method of Moments Estimation ({method}) Completed ====\n\n")
         self._mom_est = est
+        path = self.options_["mom"].get("irf_matching_file")
+        if irfm and replicate and path is not None and str(path.get("path") or ".") != ".":
+            # rmpath(options_mom_.irf_matching_file.path) looks for the field in the wrong place
+            self._mom_stop("structure has no member 'irf_matching_file' (Dynare 7.2 stops after the estimation when the irf_matching_file is in "
+                           "another folder; all results are there)")
+
+    def _mom_prior_restrictions_file(self):
+        """``isfile([M_.fname '_prior_restrictions.m'])``"""
+        return (self.model.json_dir.parents[2] / f"{self.name}_prior_restrictions.m").is_file()
 
     # -- pieces of run.m
     def _mom_set_parameters(self, est, theta):
@@ -1106,7 +1127,7 @@ class MethodOfMomentsMixin:
         self.set_oo("mom.verbose", tree)
         mode = ModeResult(x=x, names=list(est.names), log_posterior=-float(fval), success=True, message="", nfev=0)
         mode.hessian = None if hh is None or not np.size(hh) else np.asarray(hh, float)
-        data = {"xparam1": R._to_mat_file(R.col(x), "xparam1"), "parameter_names": R._to_mat_file(R.cellstr(est.dynare_names()), "parameter_names"),
+        data = {"xparam1": R._to_mat_file(R.col(x), "xparam1"), "parameter_names": R._to_mat_file(R.cellstr(list(est.names)), "parameter_names"),
                 "fval": float(fval)}
         mc = self.options_["mode_compute"]
         if cova or not isinstance(mc, str) and int(mc) in (5, 6):
@@ -1409,7 +1430,7 @@ class MethodOfMomentsMixin:
                 hh = np.linalg.inv(cov)
             except np.linalg.LinAlgError:
                 hh = np.full(cov.shape, np.inf)
-        names = R._to_mat_file(R.cellstr(est.dynare_names()), "parameter_names")
+        names = R._to_mat_file(R.cellstr(list(est.names)), "parameter_names")
         self._mom_write_mat(f"{self.name}_mh_mode.mat", {"xparam1": d.reshape(-1, est.n)[k][:, None], "hh": hh, "fval": float(lp.ravel()[k]),
                                                          "parameter_names": names})
         self._mom_write_mat(f"{self.name}_mean.mat", {"xparam1": np.asarray(mean, float).reshape(-1, 1), "hh": hh, "parameter_names": names,
@@ -1452,6 +1473,10 @@ class MethodOfMomentsMixin:
                 labels.append(a), tex.append(b)
         if not last:
             return
+        if method == "IRF_MATCHING" and labels != self._mom_irf_labels(est):
+            self._mom_warn("the row names of the table that compares the matched IRFs are Dynare 7.2's and are in another order than the numbers "
+                           "(names: matched_irfs, sorted; numbers: by shock, observed variable and period). The figures and oo_.mom are right; "
+                           "Results.matched_irfs_table() gives the table with the right names.")
         data = farr(self.oo_["mom"]["data_moments"]).ravel(order="F")
         values = np.column_stack([data, last["model_moments"]])
         w = max(map(len, labels)) + 2
@@ -1462,6 +1487,30 @@ class MethodOfMomentsMixin:
                 pass
             self.dyn_latex_table(title, "comparison_moments_" + method, headers, tex, values, w, 10, 7,
                                  caller="display_comparison_moments_irfs", headers_row=True)
+
+    def _mom_irf_labels(self, est):
+        """The names of the elements of ``oo_.mom.data_moments`` in their order."""
+        T, ids, m = int(est.mom["irf"]), est.mom["varobs_id"], self.model
+        out = []
+        for k in est.mom["irf_index"]:
+            t, rest = int(k) % T, int(k) // T
+            out.append(f"{m.endo_names[int(ids[rest % len(ids)])]} {m.exo_names[rest // len(ids)]} ({t + 1})")
+        return out
+
+    def matched_irfs_table(self):
+        """The matched impulse responses after ``method_of_moments(mom_method=irf_matching)``: a list of dicts with ``endogenous``, ``shock``,
+        ``period``, ``data`` and ``model``, one per matched number, in the order of ``oo_.mom.data_moments``.  (The table that Dynare prints has
+        its row names in another order than the numbers as soon as there are two shocks or the names are not in alphabetical order.)"""
+        est = self.__dict__.get("_mom_est")
+        if est is None or est.method != "IRF_MATCHING":
+            raise _R().ResultsError("matched_irfs_table: no method_of_moments(mom_method=irf_matching) has run")
+        mom = self.oo_["mom"]
+        data, model = (farr(mom[k]).ravel(order="F") for k in ("data_moments", "model_moments"))
+        out = []
+        for name, d, v in zip(self._mom_irf_labels(est), data, model):
+            endo, exo, t = name.split(" ")
+            out.append(dict(endogenous=endo, shock=exo, period=int(t[1:-1]), data=float(d), model=float(v)))
+        return out
 
     def _mom_graph_irfs(self, est, last):
         """``mom.graph_comparison_irfs``: data points and model responses, one figure (or more) per shock."""

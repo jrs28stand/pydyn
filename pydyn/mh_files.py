@@ -944,8 +944,10 @@ def _estim_params_struct(sess):
         idx = np.flatnonzero(np.any(A != 0, axis=0)) + 1.0
         return idx.reshape(1, -1) if A.size > 1 else (idx.reshape(1, -1) if idx.size else np.zeros((0, 0)))
 
-    def union(row, col):                          # union(row, col): sorted unique values, a column; both empty: 0x0
+    def union(row, col):                          # union(row, col): sorted unique values, a column; 0x0 when empty
         v = np.union1d(row.ravel(), col.ravel())
+        if col.size == 1 and row.size > 1:        # (one number is a row as well)
+            return v.reshape(1, -1)
         return _col(v) if v.size else np.zeros((0, 0))
 
     h_rows, s_rows = nonzero_rows(H), nonzero_rows(Sg)

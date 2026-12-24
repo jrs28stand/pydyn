@@ -3834,7 +3834,7 @@ class Estimation:
         return mode
 
     def dynare_names(self):
-        """``bayestopt_.name`` (get_the_name.m): ``SE_<shock>``, ``SE_EOBS_<variable>``, ``CC_<a>_<b>``, ``CC_EOBS_<a>_<b>``
+        """The names of get_the_name.m (and of older Dynare versions' mode files; ``bayestopt_.name`` is :attr:`names`): ``SE_<shock>``, ``SE_EOBS_<variable>``, ``CC_<a>_<b>``, ``CC_EOBS_<a>_<b>``
         and the parameter names."""
         m, out = self.model, []
         for name in self.names:
@@ -3904,7 +3904,7 @@ class Estimation:
             raise EstimationError(f"mode_file {found}: {x.size} parameters in the file, {self.n} are estimated")
         mine = self.names
         if names is not None and names != mine and sorted(names) == sorted(self.dynare_names()):
-            mine = self.dynare_names()                      # Dynare's names (bayestopt_.name: SE_e_a, CC_e_a_e_m, ...)
+            mine = self.dynare_names()                      # get_the_name.m's (SE_e_a, CC_e_a_e_m, ...)
         if names is not None and names != mine:
             if sorted(names) != sorted(mine):
                 raise EstimationError(f"mode_file {found}: the parameter names do not match the estimated parameters")

@@ -144,7 +144,7 @@ def test_estimation_writes_the_mode_file_and_reads_it_back(tmp_path):
     mf = tmp_path / "a" / "Output" / "a_mode.mat"
     d = loadmat(mf, squeeze_me=True)
     names = [str(x) for x in np.atleast_1d(d["parameter_names"])]
-    assert names == ["SE_e", "rho"]
+    assert names == ["stderr e", "rho"]          # bayestopt_.name of Dynare 7.2
     np.testing.assert_allclose(d["xparam1"], np.asarray(r.oo_["posterior"]["optimization"]["mode"]).ravel(), rtol=1e-12)
     assert d["hh"].shape == (2, 2) and np.isfinite(float(d["fval"]))
     (tmp_path / "b.mod").write_text(DATA_AR + "estimation(datafile=data, mode_compute=0, mode_file='a/Output/a_mode', nograph, order=1);\n")
