@@ -39,6 +39,7 @@ from scipy.special import gammaln, ndtri
 from scipy.stats import qmc
 
 from . import obc_options as _op
+from . import reflapack as _rl
 from .obc import OBCError
 
 UPDATES = ("perturbed", "sqrt")
@@ -270,7 +271,18 @@ class SecondOrderTransition:
         x2 = np.repeat(m2s[:, None], N, axis=1)
         root = sym_root(self.Sigma)
         y1 = y2 = None
-        for t in range(max(self.nburn, 1)):
+        last = max(self.nburn, 1) - 1
+        if _rl.regroup() and last:                      # only the state variables matter before the last period
+            G, H, i = self.ghx[self.ist], self.ghu[self.ist], self.ist
+            Q = np.hstack([self._ghxx[i], self.ghuu[i], 2 * self.ghxu[i]])
+            c, a, b, ne = self.ghs2[i][:, None], self._iu, self._ju, self.n_exo
+            for t in range(last):
+                U = root @ draws.burnin(t, ne)
+                z = np.vstack([x1[a] * x1[b], (U[:, None, :] * U[None, :, :]).reshape(ne * ne, N), (x1[:, None, :] * U[None, :, :]).reshape(ns * ne, N)])
+                x1, x2 = G @ x1 + H @ U, G @ x2 + 0.5 * (Q @ z + c)
+        else:
+            last = 0
+        for t in range(last, max(self.nburn, 1)):
             y1, y2 = self._step(x1, x2, root @ draws.burnin(t, self.n_exo))
             x1, x2 = y1[self.ist], y2[self.ist]
         return y1, y2
@@ -305,12 +317,31 @@ class _Batched:
 
     def step(self, X, U):
         N = U.shape[1]
+        eng = getattr(self, "eng", None) if _rl.regroup() else None      # (the products of the parts of a batch round differently)
         try:
+            if eng is not None:                           # the engine names the members without a solution
+                eng.failures, eng.failure_limit = {}, self.max_failed
             Xn, flags = self._advance(X, U)
             self.binding = flags
-            return Xn, None
+            if eng is None or not eng.failures:
+                return Xn, None
+            failed = np.zeros(N, bool)
+            failed[list(eng.failures)] = True
+            for err in eng.failures.values():
+                eng.h.annotate_horizon(err)
+            self.last_error = str(err)
+            Xn[:, failed], flags[failed] = 0.0, False
+            return Xn, failed
         except (OBCError, np.linalg.LinAlgError) as exc:
             self.last_error = str(exc)
+            if eng is not None and len(eng.failures) > self.max_failed:      # the point is rejected anyway
+                failed = np.zeros(N, bool)
+                failed[list(eng.failures)] = True
+                self.binding = np.zeros((N, self.n_c), bool)
+                return np.zeros((self.dim, N)), failed
+        finally:
+            if eng is not None:
+                eng.failures = None
         Xn, flags, failed = np.zeros((self.dim, N)), np.zeros((N, self.n_c), bool), np.zeros(N, bool)
         budget = self.max_failed
         todo = [np.arange(N)]

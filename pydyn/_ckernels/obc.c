@@ -585,3 +585,49 @@ int64_t pydyn_obc_sides(lcp_t *o, int N, int p, int k, int order, int iterations
     free(s.q);
     return s.solves;
 }
+
+/* The draws of one period of obc_pf.regime_particle_filter from the mixture of the two sides (Student, `dof`; infinite: Gaussian) and the shocks'
+ * own law: for particle i with ancestor anc[i] and component comp[i] the shocks z (k x N, by rows), their log density lp and the log density of
+ * the mixture lq.  mix: N x 3 probabilities (of the ancestors, before the choice); eta: k x N; cst: the constant of the component's density. */
+void pydyn_obc_draw(int N, int k, const int64_t *anc, const int64_t *comp, const double *mean, const double *cov, const double *mix, double scale,
+                    double dof, double cst, const double *eta, const double *chi, double *z, double *lp, double *lq)
+{
+    const double l2pi = 0.5 * k * 1.8378770664093454836;
+    for (int i = 0; i < N; i++) {
+        const int64_t a = anc[i];
+        double L[2][KM * KM], ld[2], x[KM], v[3], zz = 0.0, mx = -INFINITY, s = 0.0;
+        for (int c = 0; c < 2; c++) {
+            const double *C = cov + (size_t)(2 * a + c) * (size_t)(k * k);
+            double *l = L[c];
+            ld[c] = 0.0;
+            for (int j = 0; j < k; j++) {
+                double d = C[j * k + j] * scale * scale;
+                for (int q = 0; q < j; q++) d -= l[j * k + q] * l[j * k + q];
+                d = sqrt(d); l[j * k + j] = d; ld[c] += log(d);
+                for (int h = j + 1; h < k; h++) {
+                    double t = C[h * k + j] * scale * scale;
+                    for (int q = 0; q < j; q++) t -= l[h * k + q] * l[j * k + q];
+                    l[h * k + j] = t / d;
+                }
+            }
+        }
+        const int c = (int)comp[i];
+        if (c == 2) for (int j = 0; j < k; j++) x[j] = eta[j * N + i];
+        else {
+            const double *m = mean + (size_t)(2 * a + c) * (size_t)k, r = 1.0 / sqrt(chi[i]);
+            for (int j = 0; j < k; j++) { double t = 0.0; for (int q = 0; q <= j; q++) t += L[c][j * k + q] * (eta[q * N + i] * r); x[j] = m[j] + t; }
+        }
+        for (int j = 0; j < k; j++) { z[j * N + i] = x[j]; zz += x[j] * x[j]; }
+        lp[i] = -0.5 * zz - l2pi;
+        v[2] = log(mix[3 * a + 2]) + lp[i];
+        for (int q = 0; q < 2; q++) {
+            const double *m = mean + (size_t)(2 * a + q) * (size_t)k;
+            double e[KM], e2 = 0.0;
+            for (int j = 0; j < k; j++) { double t = x[j] - m[j]; for (int h = 0; h < j; h++) t -= L[q][j * k + h] * e[h]; e[j] = t / L[q][j * k + j]; e2 += e[j] * e[j]; }
+            v[q] = log(mix[3 * a + q]) + cst - ld[q] - (isfinite(dof) ? 0.5 * (dof + k) * log1p(e2 / dof) : 0.5 * e2);
+        }
+        for (int q = 0; q < 3; q++) if (v[q] > mx) mx = v[q];
+        for (int q = 0; q < 3; q++) s += exp(v[q] - mx);
+        lq[i] = mx + log(s);
+    }
+}

@@ -36,6 +36,8 @@ def library():
             L.pydyn_obc_solve.argtypes = [_vp, _i, _vp, _vp, _vp, _vp]
             L.pydyn_obc_sides.restype = _q
             L.pydyn_obc_sides.argtypes = [_vp] + [_i] * 5 + [_vp] * 10 + [_d] + [_vp] * 3
+            L.pydyn_obc_draw.restype = None
+            L.pydyn_obc_draw.argtypes = [_i, _i] + [_vp] * 5 + [_d] * 3 + [_vp] * 5
         _ready[0] = L or False
     return _ready[0] or None
 
@@ -192,3 +194,20 @@ def search(loc):
         return Search(loc, L)
     except NotImplementedError:
         return None
+
+
+def draw(anc, comp, mean, cov, mix, scale, dof, eta, chi):
+    """The shocks of one period of the particle filter and their densities: ``(z (k, N), log prior density, log mixture density)``, or None."""
+    from scipy.special import gammaln
+    L = library()
+    k, N = eta.shape
+    if L is None or not 1 <= k <= MAX_DIM:
+        return None
+    cst = -0.5 * k * np.log(2 * np.pi)
+    if np.isfinite(dof):
+        cst = gammaln(0.5 * (dof + k)) - gammaln(0.5 * dof) - 0.5 * k * np.log(dof * np.pi)
+    a = [np.ascontiguousarray(x, t) for x, t in ((anc, np.int64), (comp, np.int64), (mean, float), (cov, float), (mix, float), (eta, float), (chi, float))]
+    z, lp, lq = np.empty((k, N)), np.empty(N), np.empty(N)
+    p = [x.ctypes.data for x in a]
+    L.pydyn_obc_draw(N, k, *p[:5], float(scale), float(dof), float(cst), p[5], p[6], z.ctypes.data, lp.ctypes.data, lq.ctypes.data)
+    return z, lp, lq
