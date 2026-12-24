@@ -500,7 +500,7 @@ class StabilityMixin:
         er = est.endogenous_restrictions
         if er is None:
             raise MatlabError("sensitivity: moment_calibration and irf_calibration given in options_gsa need the blocks of the same name")
-        path = self.out / f"{self.name}_{kind}_restrictions.mat"
+        path = self.out / f"{self.name}_{kind}_restrictions"     # the m-file gives no extension
         if not og["load_stab"]:
             mats = {"irf": [np.full((N, r[2].size), np.nan) for r in er.irf], "moment": [np.full((N, r[2].size), np.nan) for r in er.moment]}
             codes = {k: np.zeros((N, len(mats[k]))) for k in mats}

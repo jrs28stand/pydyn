@@ -212,17 +212,35 @@ class _Store(MHStore):
                                     "the .mod file in a folder where Dynare's old output is not present.")
 
     def save(self, path, variables):
-        super().save(path, variables)
+        from .matio import savemat
+        from .mh_files import _to_mat
+        self._check(path, "save")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # appendmat=False: some m-files give save a name without extension, which Octave keeps as it is (MATLAB adds .mat)
+        savemat(str(path), {k: _to_mat(v) for k, v in variables.items()}, appendmat=False, do_compression=False, oned_as="column",
+                long_field_names=True)
+        self.ledger.record(path)
         self.kept[path] = dict(variables)
+
+    @staticmethod
+    def _read(f, path):
+        from scipy.io import loadmat
+        try:
+            return loadmat(f, squeeze_me=False, chars_as_strings=True, struct_as_record=True)
+        except Exception as exc:                                  # noqa: BLE001 - whatever scipy says about the file
+            raise _R().ResultsError(f"sensitivity: {path.name} cannot be read as a MAT-file ({exc})") from None
 
     def append(self, path, variables):
         self.save(path, {**self.load(path), **variables})
 
     def load(self, path, names=None):
         if path not in self.kept:
-            if not path.is_file():
+            found = next((p for p in (path, path.with_name(path.name + ".mat")) if p.is_file()), None)
+            if found is None:
                 raise MatlabError(f"load: unable to find file {path.relative_to(self.base).as_posix()}")
-            self.kept[path] = super().load(path)
+            from .mh_files import _to_py
+            with open(found, "rb") as f:                         # by handle: scipy would add .mat to the name
+                self.kept[path] = {k: _to_py(v) for k, v in self._read(f, path).items() if not k.startswith("__")}
         d = self.kept[path]
         return dict(d) if names is None else {k: d[k] for k in names if k in d}
 

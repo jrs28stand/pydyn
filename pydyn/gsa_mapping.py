@@ -241,7 +241,7 @@ class MappingMixin:
             found = self.mcf_analysis(x0, iy, iyc, o)
             col = lambda a: np.asarray(a, float).reshape(-1, 1)         # noqa: E731
             shocks = xx0.shape[1] > 0
-            store.save(folder / f"{self.name}_{kind}_{v}_vs_{w}_threshold.mat", {
+            store.save(folder / f"{self.name}_{kind}_{v}_vs_{w}_threshold", {      # no extension in the m-file
                 "lpmat": x0[iy], "lpmat0": xx0[iy] if shocks else np.zeros((0, 0)), "istable": np.arange(1.0, iy.size + 1).reshape(1, -1),
                 "y0": col(y0), "x0": x0, "xx0": xx0 if shocks else np.zeros((0, 0)), "iy": col(iy + 1), "iyc": col(iyc + 1)})
             if iy.size <= 10 or iyc.size <= 10:

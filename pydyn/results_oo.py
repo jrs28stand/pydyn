@@ -1015,7 +1015,7 @@ class CommandsMixin:
                                         rng=self.rng, **kw)
         oo = self.oo_
         theoretical = periods == 0
-        self.tex_moments(mom, names, ivar)           # disp_th_moments.m / disp_moments.m: the TeX tables (options_.TeX)
+        self.tex_moments(mom, names, ivar, order)    # disp_th_moments.m / disp_moments.m: the TeX tables (options_.TeX)
         self.set_oo("mean", R.col(mom.mean))
         self.set_oo("var", R.mat(mom.var))
         if theoretical:

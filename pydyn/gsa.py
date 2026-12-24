@@ -284,11 +284,15 @@ class _OctaveCdf:
     def norminv(self, r, a, b):
         return self._each("norminv", r, a, b)
 
-    def gaminv(self, r, a, b):
-        return self._each("gaminv", r, a, b)
+    @staticmethod
+    def gaminv(r, a, b):
+        from . import octave_specfun as sf
+        return np.array(sf.gaminv_vector(r, a, b))
 
-    def betainv(self, r, a, b):
-        return self._each("betainv", r, a, b)
+    @staticmethod
+    def betainv(r, a, b):
+        from . import octave_specfun as sf
+        return np.array(sf.betainv_vector(r, a, b))
 
     def wblinv(self, r, a, b):
         return self._each("wblinv", r, a, b)
@@ -450,13 +454,13 @@ def _tick_separation(lo, hi):
         return 0.0
     n = math.floor(math.log10(abs(ticks)))
     a = ticks / 10.0 ** n
-    a = 1.0 if a < 1.5 else 2.0 if a < 3.5 else 5.0 if a < 7.5 else 10.0
+    a = 1.0 if a < math.sqrt(2) else 2.0 if a < math.sqrt(10) else 5.0 if a < math.sqrt(50) else 10.0
     return a * 10.0 ** n
 
 
 def axis_limits(values):
-    """The automatic limits of an axis that shows ``values`` (``axes::properties::get_axis_limits``, linear axis; infinite and
-    missing values are left out)."""
+    """The automatic limits of an axis that shows ``values`` (linear axis; infinite and missing values are left out). Octave
+    rounds twice: ``get_axis_limits`` rounds the range of the data, and ``calc_ticks_and_lims`` rounds the result once more."""
     v = np.ravel(np.asarray(values, float))
     v = v[np.isfinite(v)]
     if v.size == 0:
@@ -468,5 +472,7 @@ def axis_limits(values):
     elif abs(lo - hi) < root:                                    # one point only
         lo -= 0.1 * abs(lo)
         hi += 0.1 * abs(hi)
-    sep = _tick_separation(lo, hi)
-    return min(lo, sep * math.floor(lo / sep)), max(hi, sep * math.ceil(hi / sep))
+    for _ in range(2):
+        sep = _tick_separation(lo, hi)
+        lo, hi = min(sep * math.floor(lo / sep), lo), max(sep * math.ceil(hi / sep), hi)
+    return lo, hi
