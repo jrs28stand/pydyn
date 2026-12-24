@@ -9,6 +9,7 @@ variants base; truth (start at the truth); from-e (start at the e estimate of th
          outer-product matrix as the curvature: the cheap route for c and d); seed2 (other filter seed).
 One JSON line per fit in data/fits.jsonl; likelihoods cached in cache/."""
 import fcntl
+import json
 import sys
 from models import *
 from optim2 import Cache, hessian, maximise, polish, scores
@@ -41,6 +42,8 @@ def kalman(tr, rows, Y, R, Q):
     return np.array(out)
 
 
+COLLAPSE = 50.0          # log points below the ensemble filter at which a particle likelihood counts as a collapse
+
 class Problem:
     """One model, dataset, method and case: x (transformed free parameters) -> per-period log densities."""
 
@@ -70,6 +73,7 @@ class Problem:
             share = float(data_me) / 100 or 0.001
             self.truth = np.concatenate([self.truth, np.sqrt(share * var)])
         self.var = var
+        self.key, self.unchecked = f"{name}|{k}|{method}|{case}", 0
 
     def split(self, x):
         th, dth = to_th(self.names, x)
@@ -77,6 +81,22 @@ class Problem:
         full[self.free] = th[:len(self.free)]
         R = np.diag(th[len(self.free):] ** 2) if self.estimate_me else self.R
         return full, R
+
+    def collapsed(self, x, tr, Y, R, Q, rows, ll):
+        """A particle log likelihood more than COLLAPSE below the ensemble filter's at the same parameters and order is a
+        collapse of the particle filter: it is written to data/collapses.jsonl and not given to the optimiser."""
+        try:
+            ref = float(en.enkf_filter(tr, Y, R, Q, en.settings(dict(members=MEMBERS, seed=0), ""), obs_rows=rows).log_likelihood)
+        except (KeyboardInterrupt, MemoryError):
+            raise
+        except Exception:
+            self.unchecked += 1                               # no ensemble likelihood there: cannot be checked
+            return False
+        if ll >= ref - COLLAPSE:
+            return False
+        with open(DATA / "collapses.jsonl", "a") as f:
+            f.write(json.dumps(dict(key=self.key, x=np.asarray(x, float).tolist(), particle=ll, ensemble=ref)) + "\n")
+        return True
 
     def __call__(self, x):
         th, R = self.split(x)
@@ -94,6 +114,8 @@ class Problem:
                 return -np.asarray(r.lik, float)
             r = regime_particle_filter(tr, Y, R, Q, self.particles, self.seed, obs_rows=rows)
             if max((n for _, n in r.failed_periods), default=0) > 0.05 * self.particles:
+                return None
+            if self.collapsed(x, tr, Y, R, Q, rows, float(np.sum(r.lik))):
                 return None
             return np.asarray(r.lik, float)
         except (KeyboardInterrupt, MemoryError):
@@ -120,6 +142,7 @@ def fit(store, name, k, method, case, variant="base"):
     if store.done(key):
         return
     P = Problem(name, k, method, case, seed2=variant == "seed2")
+    P.key = key
     CACHE.mkdir(exist_ok=True)
     ev = Cache(P, CACHE / (key.replace("|", "_") + ".jsonl"))
     n = len(P.names)
@@ -165,6 +188,10 @@ def fit(store, name, k, method, case, variant="base"):
                 rec.update(se_hess=(dth * np.sqrt(np.diag(V))).tolist(),
                            se_sandwich=(dth * np.sqrt(np.diag(V @ G @ V))).tolist())
             rec["hessian_negdef"] = None if H is None else bool(np.linalg.eigvalsh(H).max() < 0)
+    if method in "cd":
+        f = DATA / "collapses.jsonl"
+        lines = f.read_text().splitlines() if f.exists() else []
+        rec.update(collapses=len({str(c["x"]) for c in map(json.loads, lines) if c["key"] == key}), unchecked=P.unchecked)
     store.add(key, **rec, evals=ev.n, failed_evals=ev.fail, seconds=ev.seconds, wall=time.time() - wall)
     log("%s ll-truth %s evals %d s %.0f" % (r["status"], None if lt is None or "ll" not in r else round(r["ll"] - lt.sum(), 2),
                                             ev.n, ev.seconds))
