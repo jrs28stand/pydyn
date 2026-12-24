@@ -1082,3 +1082,127 @@ int pydyn_rg_smoother_bwd(int n_, int pp_, int ne_, int smpl, int d, const doubl
     free(w);
     return 0;
 }
+
+/* ---------------------------------------------------------------------------------------------------------------------
+ * kalman.py univariate_kalman_filter: the arguments and results of pydyn_univariate_filter (kalman.c; T in C order).  The updates
+ * P - (P Z') (P Z')' / F run over the upper triangle, the prediction T P T' + QQ over the states with a non-zero column in T, products with a row of
+ * Z over its non-zeros.  0, or 2 where pydyn_univariate_filter has to run: a variance that is not above
+ * kalman_tol.  (In a stochastically singular model it is zero but for rounding, and its sign, which is chance, decides between leaving the
+ * observation out and info code 45: the decision stays with the definition.) */
+int pydyn_rg_univariate_filter(int pp_, int smpl_, int n_, const double *Y, const double *a0, const double *P0, const double *T,
+                               const double *QQ0, const double *QQpath, const double *Hd, const double *Z, const unsigned char *obs,
+                               int no_more_missing, double kalman_tol, double riccati_tol, double log2pi, double *lik)
+{
+    const core_t core = rg_core();
+    const bint pp = pp_, smpl = smpl_, n = n_, nn = n * n, ld = (n + 7) & ~(bint)7;
+    char *mem = (char *)malloc(sizeof(double) * (size_t)(6 * n * ld + 3 * n * (pp + 1) + 4 * n + 2 * pp + pp * n + 8)
+                               + sizeof(bint) * (size_t)(2 * n + pp * (n + 1) + 1) + (size_t)pp + 64);
+    if (!mem) return 2;
+    double *P = (double *)(((uintptr_t)mem + 63) & ~(uintptr_t)63), *X = P + n * ld, *Ts = X + n * ld, *TsT = Ts + n * ld, *Y1 = TsT + n * ld;
+    double *Q = Y1 + n * ld, *K = Q + n * ld, *oldK = K + n * (pp + 1), *Kss = oldK + n * (pp + 1), *a = Kss + n * (pp + 1), *PZ = a + n;
+    double *g = PZ + n, *Fss = g + 2 * n, *lss = Fss + pp, *zv = lss + pp;                 /* zv: values of the non-zeros of the rows of Z */
+    bint *pos = (bint *)(zv + pp * n), *ord = pos + n, *zp = ord + n;                      /* zp: their number, then their positions */
+    unsigned char *use = (unsigned char *)(zp + pp * (n + 1) + 1);
+    int notsteady = 1, first = 1, status = 0;
+    bint ns = 0, t = 0;
+    for (bint j = 0; j < n; j++) {
+        int nz = 0;
+        for (bint i = 0; i < n && !nz; i++) nz = T[i * n + j] != 0.0;
+        pos[j] = nz ? ns : -1;
+        if (nz) ord[ns++] = j;
+    }
+    for (bint j = 0, e = ns; j < n; j++) if (pos[j] < 0) { pos[j] = e; ord[e++] = j; }
+    for (bint i = 0; i < pp; i++) {
+        bint c = 0;
+        for (bint j = 0; j < n; j++) if (Z[i * n + j] != 0.0) { zv[i * n + c] = Z[i * n + j]; zp[i * (n + 1) + ++c] = pos[j]; }
+        zp[i * (n + 1)] = c;
+    }
+    for (bint i = 0; i < n; i++) {
+        a[i] = a0[ord[i]];
+        for (bint j = 0; j < n; j++) P[i * ld + j] = 0.5 * (P0[ord[i] * n + ord[j]] + P0[ord[j] * n + ord[i]]);
+        for (bint j = 0; j < ns; j++) TsT[j * ld + i] = Ts[i * ld + j] = T[ord[i] * n + ord[j]];
+    }
+    for (bint i = 0; i < n * pp; i++) K[i] = NAN;
+/* PZ = P Z(i, :)' from the upper triangle; za = Z(i, :) a; F = Z(i, :) PZ + Hd */
+#define OBSERVE(i_) \
+    const bint nz = zp[(i_) * (n + 1)], *zi = zp + (i_) * (n + 1) + 1; \
+    const double *zz = zv + (i_) * n; \
+    double za = 0.0, F = Hd[i_]; \
+    for (bint r = 0; r < n; r++) PZ[r] = 0.0; \
+    for (bint q = 0; q < nz; q++) { \
+        const bint c = zi[q]; \
+        const double x = zz[q], *R = P + c * ld; \
+        za += x * a[c]; \
+        for (bint r = 0; r < c; r++) PZ[r] += x * P[r * ld + c]; \
+        for (bint r = c; r < n; r++) PZ[r] += x * R[r]; \
+    } \
+    for (bint q = 0; q < nz; q++) F += zz[q] * PZ[zi[q]]
+    while (notsteady && t < smpl) {
+        if (t == 0 || QQpath) {
+            const double *QQ = QQpath ? QQpath + (size_t)(t + 1) * nn : QQ0;
+            for (bint i = 0; i < n; i++) for (bint j = 0; j < n; j++) Q[i * ld + j] = 0.5 * (QQ[ord[i] * n + ord[j]] + QQ[ord[j] * n + ord[i]]);
+        }
+        for (bint di = 0, i = -1; di < pp; di++) {
+            if (obs && !obs[t * pp + di]) continue;
+            i++;
+            OBSERVE(di);
+            const double err = Y[di * smpl + t] - za;
+            if (F > kalman_tol) {
+                double *k = K + i * n;
+                if (t < no_more_missing) k = g;
+                for (bint r = 0; r < n; r++) k[r] = PZ[r] / F;
+                lik[t * pp + i] = (log(F) + err * err / F) + log2pi;
+                for (bint r = 0; r < n; r++) a[r] = a[r] + k[r] * err;
+                core(n, 1, n, -1.0, PZ, 1, 0, k, 0, P, ld, P, ld, 1);
+            } else { status = 2; goto done; }
+        }
+        for (bint i = 0; i < ns; i++) for (bint j = i; j < ns; j++) X[i * ld + j] = X[j * ld + i] = P[i * ld + j];
+        core(n, ns, ns, 1.0, Ts, ld, 1, X, ld, NULL, 0, Y1, ld, 0);
+        core(n, ns, n, 1.0, Y1, ld, 1, TsT, ld, Q, ld, P, ld, 1);
+        core(1, ns, n, 1.0, a, 0, 1, TsT, ld, NULL, 0, g + n, 0, 0);
+        memcpy(a, g + n, sizeof(double) * (size_t)n);
+        if (t >= no_more_missing && !QQpath) {
+            double mx = -INFINITY;
+            int any = 0;                                                                   /* nanmax |K - oldK|; all NaN: steady */
+            for (bint i = 0; i < n * pp; i++) {
+                const double d = first ? fabs(K[i] - INFINITY) : fabs(K[i] - oldK[i]);
+                if (!isnan(d)) { any = 1; if (d > mx) mx = d; }
+            }
+            notsteady = any && mx > riccati_tol;
+            memcpy(oldK, K, sizeof(double) * (size_t)(n * pp));
+            first = 0;
+        }
+        t++;
+    }
+    if (t < smpl) {
+        for (bint i = 0; i < pp; i++) {
+            OBSERVE(i);
+            (void)za;
+            Fss[i] = F;
+            use[i] = F > kalman_tol;
+            if (!use[i]) { status = 2; goto done; }
+            {
+                double *k = Kss + i * n;
+                lss[i] = log(F);
+                for (bint r = 0; r < n; r++) k[r] = PZ[r] / F;
+                core(n, 1, n, -1.0, PZ, 1, 0, k, 0, P, ld, P, ld, 1);
+            }
+        }
+        for (; t < smpl; t++) {
+            for (bint i = 0; i < pp; i++) if (use[i]) {
+                const bint nz = zp[i * (n + 1)], *zi = zp + i * (n + 1) + 1;
+                double za = 0.0;
+                for (bint q = 0; q < nz; q++) za += zv[i * n + q] * a[zi[q]];
+                const double err = Y[i * smpl + t] - za, *k = Kss + i * n;
+                for (bint r = 0; r < n; r++) a[r] = a[r] + k[r] * err;
+                lik[t * pp + i] = (lss[i] + err * err / Fss[i]) + log2pi;
+            }
+            core(1, ns, n, 1.0, a, 0, 1, TsT, ld, NULL, 0, g + n, 0, 0);
+            memcpy(a, g + n, sizeof(double) * (size_t)n);
+        }
+    }
+#undef OBSERVE
+done:
+    free(mem);
+    return status;
+}

@@ -2459,6 +2459,8 @@ class Estimation:
             pos = [(i, j) for i, j in self._calibrated_cov_ME]
             raise _Rejected("the calibrated covariances of the measurement errors are inconsistent with their variances "
                             "(info 72)", 72, float(sum(Hm[i, j] ** 2 for i, j in pos) * 2))
+        if (np.count_nonzero(Q.diagonal()) + np.count_nonzero(Hm.diagonal()) < len(self._mf) and self._can_repeat()):
+            return self._minus_loglik_ungrouped(theta, return_lik, per_observation)       # stochastically singular: see there
         try:
             ys, G, Hs, params = self._solve_kept(theta)
         except SteadyStateError as exc:
@@ -2672,6 +2674,8 @@ class Estimation:
                                        rescale=bool(o["rescale_prediction_error_covariance"]),
                                        zflag=o["lik_init"] == 3, **kw)
             LIK, lik = out
+            if np.isinf(LIK) and self._can_repeat():
+                return self._minus_loglik_ungrouped(theta, return_lik, per_observation)
             if np.isinf(LIK):
                 if not o["use_univariate_filters_if_singularity_is_detected"]:
                     raise _Rejected("the forecast-error covariance is singular (info 50)", 50)
@@ -2681,9 +2685,12 @@ class Estimation:
             Tu, QQu = aug_sys(T, QQ)
             if P.shape[0] == mm and is_correlated():      # augment the state of the stationary (or large-variance) start
                 P, a = aug_P(P, Hm), aug_a(a)
+            _ckernel.singular_variance[0] = False
             LIK, lik = kalman.univariate_kalman_filter(Y[:, dp:], a, P, Tu, QQu, Hd, Zm, diffuse_periods=dp,
                                                        data_index=di, no_more_missing=nmm, return_lik=True,
                                                        lik_matrix=per_observation, **kw)
+            if _ckernel.singular_variance[0] and self._can_repeat():
+                return self._minus_loglik_ungrouped(theta, return_lik, per_observation)
         self.last_filter = {1: "multivariate", 2: "univariate", 3: "multivariate (diffuse)",
                             4: "univariate (diffuse)"}[algo]
         if np.isinf(LIK):
@@ -2908,6 +2915,23 @@ class Estimation:
             raise _Rejected(f"DSGE-VAR likelihood not defined (info {code})", code, pen)
         self.last_filter = "DSGE-VAR"
         return lik
+
+    def _can_repeat(self):
+        """May this evaluation be made again without regrouping?  Not when it leaves something for the next one (as :meth:`_parallel_blocker`)."""
+        from . import optimal_policy
+        return _rl.regroup() and not self.options.get("lyapunov_fp") and not optimal_policy.is_discretionary(self.model)
+
+    def _minus_loglik_ungrouped(self, theta, return_lik, per_observation):
+        """The evaluation again without :func:`pydyn.reflapack.regroup`, from the solution on.  For a forecast-error variance that is
+        singular: in a stochastically singular model variances are zero but for rounding, and their signs decide between leaving an
+        observation out and an info code, so these decisions are those of the definition, whatever the order of the sums elsewhere."""
+        kept = self._solve_cache, self._ss_cache
+        self._solve_cache, self._ss_cache = OrderedDict(), OrderedDict()
+        try:
+            with _rl.ungrouped():
+                return self._minus_loglik(theta, return_lik, per_observation)
+        finally:
+            self._solve_cache, self._ss_cache = kept
 
     def _heteroskedastic_QQ(self, R, Q, QQ=None):
         """``R Q R'`` (``QQ`` when given) or, with the heteroskedastic_filter option, its path over the sample

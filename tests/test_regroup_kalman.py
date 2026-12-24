@@ -173,6 +173,37 @@ def test_accuracy_filter(monkeypatch):
     assert new < 1e-12 and new < 5 * old + 1e-15
 
 
+@pytest.mark.parametrize("missing", [False, True])
+def test_univariate_filter(level, missing, monkeypatch):
+    rng, seen = np.random.default_rng(17 + missing), {"singular": 0, "nan": 0}
+    for i in range(200):
+        n = int(rng.integers(1, 14))
+        ns, p = int(rng.integers(1, n + 1)), int(rng.integers(1, min(n, 6) + 1))
+        few = i % 4 == 0 and p > 1                                    # fewer shocks than observed variables
+        T, QQ, H, z, Y = system(rng, n, ns, p, p - 1 if few else p, 40, me=i % 3 == 0 and not few)
+        Z = np.eye(n)[z]
+        if i % 5 == 0:
+            Z = Z + 0.3 * rng.normal(size=Z.shape) * (rng.random(Z.shape) < 0.3)
+        P = K.lyapunov_symm(T, QQ)
+        kw = dict(return_lik=True, presample=int(rng.integers(0, 4)), lik_matrix=i % 2 == 0)
+        if missing:
+            nan = rng.random((40, p)) < 0.15
+            nan[7] = True
+            nan[30:] = False
+            kw.update(data_index=[np.flatnonzero(~r) for r in nan], no_more_missing=int(np.flatnonzero(nan.any(1))[-1]) + 1)
+        if i % 7 == 0:
+            QQ = QQ[:, :, None] * rng.uniform(0.5, 2, 41)
+        a = rng.normal(size=n)
+        old, new = both(monkeypatch, lambda: K.univariate_kalman_filter(Y, a, P, T, QQ, np.diag(H).copy(), Z, **kw))
+        if few:                                                       # variances that are zero but for rounding: the definition decides
+            seen["nan" if np.isnan(old[0]) else "singular"] += 1
+            assert np.isnan(old[0]) == np.isnan(new[0])
+            continue
+        assert abs(new[0] - old[0]) <= 1e-7 * (1 + abs(old[0]))
+        assert np.allclose(old[1], new[1], rtol=1e-6, atol=1e-7)
+    assert min(seen.values()) > 3
+
+
 def ld_lyapunov(A, b):
     A, X = A.astype(LD), b.astype(LD)
     for _ in range(40):

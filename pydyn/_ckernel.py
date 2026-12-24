@@ -225,6 +225,8 @@ def lib():
     L.pydyn_rl_chol2inv.argtypes = [_q, _vp, _vp]
     L.pydyn_rl_null_rows.argtypes = [_q, _q, _vp, _vp, _vp]
     L.pydyn_rl_sytd2.argtypes = [_q] + [_vp] * 5
+    L.pydyn_rg_univariate_filter.restype = _i
+    L.pydyn_rg_univariate_filter.argtypes = [_i] * 3 + [_vp] * 9 + [_i, _d, _d, _d, _vp]
     L.pydyn_rg_solution.restype = _i
     L.pydyn_rg_solution.argtypes = [_i, _i, _i, _vp, _vp, _d, _d] + [_vp] * 5
     L.pydyn_rg_lik.restype = _i
@@ -1606,6 +1608,10 @@ def sq(A, B):
     return C
 
 
+#: set when the regrouped univariate filter met a variance that is not above kalman_tol (Estimation._minus_loglik resets and reads it)
+singular_variance = [False]
+
+
 def univariate_filter(Y, a, P, T, QQ, Hdiag, Z, kalman_tol, riccati_tol, data_index, no_more_missing, octave, log2pi):
     """The recursion of ``kalman.univariate_kalman_filter``: ``(negative variance?, lik)`` with the terms of the likelihood before the
     division by two, or None when the Python code has to run (no kernels, an array whose layout makes numpy multiply differently)."""
@@ -1640,6 +1646,13 @@ def univariate_filter(Y, a, P, T, QQ, Hdiag, Z, kalman_tol, riccati_tol, data_in
         obs = None
     arrs = [c(Y), a, c(P)], [None if qvec else c(QQ), qpath, c(Hdiag), Z, obs]
     lik = np.zeros((smpl, pp))
+    if not octave and mm <= REGROUP_MAX and L.pydyn_rg_level(-1) and _regroup():         # equal up to rounding (_ckernels/regroup.c)
+        Tc = c(T)
+        if not L.pydyn_rg_univariate_filter(pp, smpl, mm, *[_ptr(x) for x in arrs[0]], _addr(Tc), *[_ptr(x) for x in arrs[1]],
+                                            int(no_more_missing), float(kalman_tol), float(riccati_tol), float(log2pi), _p(lik)):
+            return False, lik
+        lik[:] = 0.0
+        singular_variance[0] = True
     st = L.pydyn_univariate_filter(pp, smpl, mm, int(bool(octave)), int(f_order), *[_ptr(x) for x in arrs[0]], *Tv,
                                    *[_ptr(x) for x in arrs[1]], int(no_more_missing), float(kalman_tol), float(riccati_tol),
                                    float(log2pi), _p(lik))
