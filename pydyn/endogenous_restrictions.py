@@ -52,7 +52,8 @@ class EndogenousRestrictions:
                              for a, b, p, q in rows]
         self.irf, self.moment, self.relative_irf = norm(irf), norm(moment), bool(relative_irf)
         ie, ix = {v: i for i, v in enumerate(model.endo_names)}, {v: i for i, v in enumerate(model.exo_names)}
-        self._irf_ix = [(ie.get(a, -1), ix.get(b, -1)) for a, b, _, _ in self.irf]
+        self._rows, self._cols = np.array([ie.get(r[0], -1) for r in self.irf], int), np.array([ix.get(r[1], -1) for r in self.irf], int)
+        self._shocks = np.unique(self._cols, return_inverse=True)
         self.names = []                                            # var_list_: in the order of first appearance
         for a, b, _, _ in self.moment:
             for v in (a, b):
@@ -63,6 +64,7 @@ class EndogenousRestrictions:
         self._ivar = np.array([ie[v] for v in self.names], int)
         self._irf_entries, self._moment_entries = _Entries(self.irf, 1), _Entries(self.moment)
         e = self._moment_entries
+        self._last = int(max(self._irf_entries.t, default=1))
         if self.moment:
             i1, i2 = (np.array([self.names.index(r[m]) for r in self.moment], int)[e.row] for m in (0, 1))
             e.i, e.k = np.where(e.t > 0, i2, i1), np.where(e.t > 0, i1, i2)
@@ -74,13 +76,9 @@ class EndogenousRestrictions:
     # ------------------------------------------------------------------ impulse responses
     def _responses(self, G, H, Sigma_e, restrict):
         """The responses at periods 1..NT of the pairs (variable, shock) of the restrictions: a matrix NT x pairs."""
-        NT = max([1] + [int(np.max(p)) for _, _, p, _ in self.irf if p.size])
+        m, NT, rows, cols = self.model, self._last, self._rows, self._cols
         sd = np.sqrt(np.diag(Sigma_e))
-        k = len(self.irf)
-        out = np.full((NT, k), np.nan)
-        m = self.model
-        rows = np.array([a for a, _ in self._irf_ix])
-        cols = np.array([b for _, b in self._irf_ix])
+        out = np.full((NT, len(rows)), np.nan)
         if _rl.exact():
             # RR = T^(t-1)*R*diag(sqrt(diag(M_.Sigma_e))) on the matrices dynare_resolve returns: those of the restricted state
             # space when every variable of the restrictions belongs to it, else those of all the variables (decision-rule order)
@@ -97,7 +95,7 @@ class EndogenousRestrictions:
             for t in np.unique(self._irf_entries.t).tolist():
                 out[t - 1] = (_rl.mtimes(power(t - 1), R) * scale)[pos[rows], col]
             return out
-        shocks, where = np.unique(cols, return_inverse=True)
+        shocks, where = self._shocks
         X = H[:, shocks] * (100.0 if self.relative_irf else sd[shocks])
         states = np.flatnonzero(G.any(axis=0))
         Gs = G[:, states]
