@@ -562,7 +562,8 @@ first sheet is read, whole. pydyn honours them (and stops if the estimation comm
 <a id="dynare-bug-analytic-derivation-lik-init-4"></a>
 #### `analytic_derivation` with `lik_init=4` (`analytic-derivation-lik-init-4`) - noted, not supported
 
-The initial covariance solves a Riccati equation and depends on the parameters, but Dynare's score takes it as constant. pydyn refuses the combination in both modes:
+The initial covariance solves a Riccati equation and depends on the parameters, but Dynare's score takes it as constant. On a three-parameter model with
+measurement errors Dynare's score for a shock standard deviation is 107.5 where its own likelihood has the slope 116.7 (with `lik_init=1` the two agree). pydyn refuses the combination in both modes:
 use `lik_init=1`, or leave `analytic_derivation` out.
 
 <a id="dynare-bug-allow-nonfinite-after-failed-step"></a>
