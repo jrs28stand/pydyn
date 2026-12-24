@@ -713,7 +713,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if mh_replic > 0 and self.opt("posterior_sampler_options.posterior_sampling_method", None) == "slice":
             from .samplers import read_key_value_string
             kv = dict(read_key_value_string(self.opt("posterior_sampler_options.sampling_opt", "") or ""))
-            slice_prior = not kv.get("slice_initialize_with_mode", 0)
+            slice_prior = not kv.get("slice_initialize_with_mode",
+                                     self._opt_scalar("posterior_sampler_options.slice.slice_initialize_with_mode") or 0)
         if slice_prior:
             mh_prior_start = True
         if mh_prior_start and not slice_prior and not (particle and mh_replic == 0):
@@ -1138,17 +1139,23 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         with the shared random stream before the chains."""
         from . import posterior as _post
         from . import samplers
+        from .dynare_bugs import warn_outer
         R = _R()
         method = est.options["posterior_sampling_method"]
         est.options["mh_tune_jscale"] = None
         if method != "random_walk_metropolis_hastings":
             self.warnings.append("mh_tune_jscale is only available with Random Walk Metropolis Hastings!")
             return
+        # calibrate_mh_scale_parameter.m goes by options_.posterior_sampler_options.rwmh, which only a MATLAB line changes, not the
+        # proposal_distribution of posterior_sampler_options=(...) (registered bug tune-jscale-student)
+        if str(self.opt("posterior_sampler_options.rwmh.proposal_distribution", "")) == "rand_multivariate_student":
+            raise R.ResultsError("estimation: mh_tune_jscale with options_.posterior_sampler_options.rwmh.proposal_distribution="
+                                 "'rand_multivariate_student': Dynare 7.2 stops there (calibrate_mh_scale_parameter.m compares the two names "
+                                 "with ==, which needs strings of one length)", matlab_message="nonconformant arguments (op1 is 1x25, op2 is 1x24)")
         spec = samplers.sampler_options(method, est.options["posterior_sampler_options"], est, warn=False)
         if spec.get("proposal_distribution", "rand_multivariate_normal") != "rand_multivariate_normal":
-            raise R.ResultsError("estimation: mh_tune_jscale with proposal_distribution=rand_multivariate_student: Dynare 7.2 stops there "
-                                 "(calibrate_mh_scale_parameter.m compares the two names with ==, which needs strings of one length)",
-                                 matlab_message="nonconformant arguments (op1 is 1x25, op2 is 1x24)")
+            warn_outer("mh_tune_jscale tunes the scale with the Gaussian proposal, as in Dynare 7.2, although the chains use the "
+                       "Student proposal of posterior_sampler_options", UserWarning)
         cov = kw.get("cov")
         if cov is None:
             cov = _post.jumping_covariance(est, est.options["mcmc_jumping_covariance"], getattr(mode, "inv_hessian", None))

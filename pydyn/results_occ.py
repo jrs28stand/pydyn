@@ -518,6 +518,9 @@ class OccbinMixin:
         if size.size < len(idx):
             raise MatlabError(f"index ({size.size + 1}): out of bound {size.size}")
         irfs = {"linear": Struct(), "piecewise": Struct()}
+        if "pos" not in signs:
+            warnings.warn("occbin.irf returns nothing without 'pos' among options_.occbin.irf.shocksigns, as in Dynare 7.2: write "
+                          "shocksigns={'pos','neg'} and use the fields that end in _neg")
         for sign in signs:
             for j, sz in zip(idx, size):
                 sh = base.copy()

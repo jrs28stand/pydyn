@@ -1,0 +1,7 @@
+{
+ "why": "ep-lmmcp-equation-order at order 2: replicate mode",
+ "ignore": [
+  "M_.dname",
+  "M_.fname"
+ ]
+}

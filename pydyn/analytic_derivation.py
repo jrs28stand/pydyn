@@ -81,6 +81,10 @@ def check_options(est):
         raise EstimationError("The analytic_derivation and conditional_likelihood are not compatible!")
     if o["dsge_var"] is not None and o["dsge_var"] is not False:
         raise AnalyticDerivationError("analytic_derivation with dsge_var: Dynare's dsge_var_likelihood has no analytic score")
+    if o["lik_init"] == 4:
+        raise AnalyticDerivationError(
+            "analytic_derivation with lik_init=4 is not supported: Dynare 7.2's score takes the initial covariance (the solution of the "
+            "Riccati equation, which depends on the parameters) as constant, so it is wrong; use lik_init=1, or leave analytic_derivation out")
     if o["lik_init"] not in (1, 2):
         raise AnalyticDerivationError(f"analytic_derivation with lik_init={o['lik_init']} is not supported")
 

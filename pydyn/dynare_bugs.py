@@ -257,7 +257,8 @@ _LIST = [
        "although they are not logged: NaN or Inf where that is zero, wrong numbers where it is not one"),
     _b("loglinear-flag-not-cleared",
        "options_.logged_steady_state stays 1 after stoch_simul(loglinear), although later commands put levels in oo_.steady_state and "
-       "oo_.dr.ys: the next stoch_simul takes their exponential"),
+       "oo_.dr.ys: the next stoch_simul takes their exponential, and the undoing of the logs takes it also of the auxiliary variables "
+       "of exogenous leads and lags, which were never logged"),
     _b("stale-sigma-e-diagonal",
        "M_.sigma_e_is_diagonal is not updated when M_.Sigma_e is changed by a MATLAB line: the conditional variance decomposition then "
        "ignores the covariances of the shocks"),
@@ -370,6 +371,30 @@ _LIST = [
     _b("homotopy-mode-persists",
        "options_.homotopy_mode, set by steady(homotopy_mode=...), is never reset: a later plain steady runs the homotopy again, "
        "which puts the parameters and exogenous variables of homotopy_setup back to their final values"),
+    _b("change-type-parameter-value",
+       "a parameter's value given before change_type makes it a variable (t = 0.4;) is written to M_.params at the number of t in its "
+       "new type: it silently overwrites another parameter"),
+    _b("ivf-shock-mapping-names",
+       "OccBin's inversion filter with an IVF_shock_observable_mapping out of declaration order: IVF_posterior.m stores the smoothed "
+       "shocks under each other's names"),
+    _b("ep-lmmcp-equation-order",
+       "stochastic extended path with the full tree and ep.solve_algo=10: ep_problem_0.m ignores the reordering of the equations, so "
+       "that LMMCP pairs the complementarity conditions with the wrong variables"),
+    _b("lin-solve-zero-step",
+       "lin_solve.m returns a zero step once the norm of the residual is below 1.5e-8: with a tighter dynatol.f the Newton iterations "
+       "stand still and the perfect foresight simulation fails"),
+    _b("xls-options-ignored",
+       "the xls_sheet and xls_range options of the data command are never read (load_data.m takes those of the estimation command): "
+       "the first sheet of the file is used"),
+    _b("analytic-derivation-lik-init-4",
+       "analytic_derivation with lik_init=4: the score leaves out the derivative of the initial covariance; noted only, pydyn refuses "
+       "the combination", noted=True),
+    _b("allow-nonfinite-after-failed-step",
+       "perfect_foresight_solver with allow_nonfinite_values stops in display_critical_variables after a failed step; noted only, "
+       "pydyn goes on", noted=True),
+    _b("tune-jscale-student",
+       "mh_tune_jscale with options_.posterior_sampler_options.rwmh.proposal_distribution='rand_multivariate_student' stops in "
+       "calibrate_mh_scale_parameter.m; noted only, pydyn refuses the combination", noted=True),
 ]
 BUGS = {b.id: b for b in _LIST}
 

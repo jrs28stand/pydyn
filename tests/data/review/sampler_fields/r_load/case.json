@@ -1,0 +1,7 @@
+{
+ "why": "options_.posterior_sampler_options.<sampler>.<field> set by a MATLAB line: Dynare's draws",
+ "ignore": [
+  "oo_.posterior.optimization.optimization_info",
+  "M_."
+ ]
+}

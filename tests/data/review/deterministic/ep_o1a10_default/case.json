@@ -1,0 +1,7 @@
+{
+ "mode": "default",
+ "why": "ep-lmmcp-equation-order: default = Dynare on the model with the equations already in the variables' order (where ep_problem_0.m is right)",
+ "ignore": [
+  "M_."
+ ]
+}

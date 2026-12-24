@@ -25,6 +25,10 @@ import datetime as _dt
 import re
 from functools import total_ordering
 
+import numpy as np
+
+from .dynare_bugs import dynare_bug
+
 FREQ_LETTER = {1: "Y", 2: "S", 4: "Q", 12: "M", 52: "W"}
 _PATTERNS = [
     (1, re.compile(r"^\s*(-?\d+)\s*[YyAa]\s*$")),
@@ -267,6 +271,41 @@ def _initial_period_of_dataset(model, file_start, file_default, what="the databa
     return file_start
 
 
+def data_xls_options(model, path, given, base_dir=None):
+    """The ``xls_sheet`` and ``xls_range`` with which the data file ``path`` is read, ``given`` being those of the estimation (or
+    calib_smoother) command.  Where ``path`` is the file of a ``data`` command with its own, these count: Dynare 7.2 writes them to
+    options_.dataset and load_data.m reads options_.xls_sheet / xls_range (registered bug xls-options-ignored)."""
+    given = {k: v for k, v in given.items() if k in ("xls_sheet", "xls_range")}
+    d = model.declared.dataset
+    own = {k: d[k] for k in ("xls_sheet", "xls_range") if d.get(k)}
+    if not own or str(path) != d.get("file"):
+        return given
+    p = _resolve(path, base_dir)
+    if p.exists() and p.suffix.lower() not in (".xlsx", ".xls"):
+        from .options import warn_once
+        warn_once(model, f"data(xls_sheet=..., xls_range=...): {p.name} is not an Excel file: the options have no effect")
+        return given
+    merged = {**given, **own}
+    if not p.exists() or _same_xls(p, given, merged):
+        return given
+    if dynare_bug("xls-options-ignored", getattr(model, "_replicate_dynare_bugs", False), model):
+        return given
+    clash = [k for k, v in own.items() if given.get(k) not in (None, "", 1, v)]
+    if clash:
+        raise ValueError(f"data({clash[0]}={own[clash[0]]}) and the command's {clash[0]}={given[clash[0]]} differ")
+    return merged
+
+
+def _same_xls(path, a, b):
+    """Whether the Excel file read with the options ``a`` and with ``b`` gives the same data."""
+    from .xlsread import read_xlsx, XlsError
+    try:
+        x, y = (read_xlsx(path, o.get("xls_sheet") or None, o.get("xls_range") or None) for o in (a, b))
+    except XlsError:
+        return False
+    return x[0] == y[0] and np.array_equal(x[1], y[1], equal_nan=True) and x[2] == y[2]
+
+
 def apply_data_command(model, opts, base_dir=None):
     """The ``data`` command (``estimation_data`` statement; Dynare's options_.dataset): ``file``,
     ``first_obs`` / ``last_obs`` (dates, or observation numbers), ``nobs``. Rewrites ``datafile``,
@@ -281,20 +320,13 @@ def apply_data_command(model, opts, base_dir=None):
         if start is not None:
             return start + (int(opts["first_obs"]) - 1)
         return None
-    if d.get("xls_sheet") or d.get("xls_range"):
-        # EstimationDataStatement writes options_.dataset.xls_sheet / xls_range; load_data.m reads options_.xls_sheet / xls_range
-        why = "Dynare 7.2 does not read the xls_sheet and xls_range options of the data command (load_data.m takes those of the " \
-              "estimation command: options_.xls_sheet, options_.xls_range)"
-        if not getattr(model, "_replicate_dynare_bugs", False):
-            raise NotImplementedError(f"data(xls_sheet=..., xls_range=...): {why}; give them to the estimation or calib_smoother command")
-        from .options import warn_once
-        warn_once(model, f"data command: {why}: the first sheet is read")
     if opts.get("datafile") and opts["datafile"] != d.get("file"):
         raise ValueError("You cannot simultaneously use the data command and the datafile option")
     if "file" not in d:
         raise ValueError("data command without a file")
     opts["datafile"] = d["file"]
-    start = data_start_date(d["file"], base_dir)
+    xls = data_xls_options(model, d["file"], opts, base_dir)
+    start = data_start_date(d["file"], base_dir, (xls.get("xls_sheet"), xls.get("xls_range")))
     default = _dseries_default_start(d["file"], base_dir)
     start = _initial_period_of_dataset(model, start, default)
     dstart = start if start is not None else default

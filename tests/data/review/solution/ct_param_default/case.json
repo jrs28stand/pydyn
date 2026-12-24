@@ -1,0 +1,9 @@
+{
+ "mode": "default",
+ "why": "change-type-parameter-value: default = Dynare on the model without change_type",
+ "ignore": [
+  "oo_.dr.Gy",
+  "M_.dname",
+  "M_.fname"
+ ]
+}

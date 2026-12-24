@@ -1,0 +1,8 @@
+{
+ "mode": "default",
+ "why": "ivf-shock-mapping-names: default with [3 2] = Dynare with [2 3]",
+ "ignore": [
+  "M_.",
+  "oo_.initval_series"
+ ]
+}

@@ -32,8 +32,9 @@ from scipy import sparse
 
 from . import extended_path as _ep
 from . import reflapack as _rl
-from .stacked_lu import StackedLU
+from .dynare_bugs import dynare_bug
 from .extended_path import _pf
+from .stacked_lu import StackedLU
 
 
 class SEPError(Exception):
@@ -810,12 +811,12 @@ def _other_solver(tree, fun, y, algo, o):
     LB, UB = np.tile(lb, blocks), np.tile(ub, blocks)
     if type(tree) is Tree and not np.array_equal(eq, np.arange(n)):
         # ep_problem_0.m does not reorder the equations (pfm.eq_index), so that LMMCP pairs them with the wrong variables;
-        # ep_problem_1.m does
-        if not getattr(tree.model, "_replicate_dynare_bugs", False):
-            raise SEPError("ep.solve_algo = 10 (LMMCP) with the full tree (options_.ep.stochastic.algo = 0): Dynare 7.2's ep_problem_0.m does "
-                           "not pair the equations with the variables of the complementarity conditions, so its results are wrong; use "
-                           "options_.ep.stochastic.algo = 1 (sparse tree), or replicate_dynare_bugs=True for Dynare's numbers")
-        eq = np.arange(n)
+        # ep_problem_1.m does.  Only the pairs of bounded variables matter
+        replicate = getattr(tree.model, "_replicate_dynare_bugs", False)
+        if np.any((np.asarray(eq) != np.arange(n)) & (np.isfinite(lb) | np.isfinite(ub))):
+            replicate = dynare_bug("ep-lmmcp-equation-order", replicate, tree.model)
+        if replicate:
+            eq = np.arange(n)
     order = (np.arange(blocks)[:, None] * n + np.asarray(eq, int)[None, :]).ravel()          # pfm.eq_index in every block
 
     def reordered(z, jac):

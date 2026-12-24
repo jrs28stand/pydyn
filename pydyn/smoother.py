@@ -1366,6 +1366,9 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
     xls = {}
     for kind in ("estimation", "calib_smoother"):
         xls.update({k: v for k, v in getattr(model, "options", {}).get(kind, {}).items() if k in ("xls_sheet", "xls_range")})
+    if isinstance(src, (str, Path)):
+        from .dates import data_xls_options
+        xls = data_xls_options(model, src, xls, Path(model.json_dir).parents[2] if hasattr(model, "json_dir") else None)
     loaded = load_data(src, varobs, base_dir=Path(model.json_dir).parents[2] if hasattr(model, "json_dir") else None,
                        xls_sheet=xls.get("xls_sheet"), xls_range=xls.get("xls_range"))
     raw = loaded
