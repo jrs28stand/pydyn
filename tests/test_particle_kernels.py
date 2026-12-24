@@ -55,7 +55,7 @@ def python(f, octave=False):
 
 
 #: compiled functions with a Python definition in both modes
-OFF = ("particle_step", "pf_weigh", "kitagawa", "libm_array", "trtrs_stack", "gm_quad", "qr_factor")
+OFF = ("particle_step", "pf_weigh", "kitagawa", "libm_array", "trtrs_stack", "gm_quad", "qr_factor", "joint_update", "gaussian_step", "gs_moments")
 
 
 @pytest.fixture(params=MODES, ids=lambda o: "octave" if o else "default")
@@ -236,9 +236,9 @@ FILTERS = [("apf", {}), ("apf", {"pruning": True}), ("cpf", {}), ("cpf", {"cpf_w
 @pytest.mark.parametrize("name, kw", FILTERS, ids=lambda x: x if isinstance(x, str) else "-".join(map(str, x.values())))
 def test_other_filters(octave, name, kw):
     rng = np.random.default_rng(7)
-    good = 0
-    for trial in range(16):
-        m, n, q, p = dims(rng, 5)
+    good = used = 0
+    for trial in range(60 if name in ("gf", "gmf", "nlkf") else 16):
+        m, n, q, p = dims(rng, 9 if name in ("gf", "gmf", "nlkf") else 5)
         rf = model(rng, m, n, q, min(p, 3) if trial % 3 else p)
         p = len(rf.mf1)
         if name in ("gf", "gmf"):
@@ -252,7 +252,8 @@ def test_other_filters(octave, name, kw):
         a, b = result(f), python(f, octave)
         assert same(a[0], b[0]) and same(a[1], b[1]), (trial, a, b)
         good += not isinstance(a[0], str)
-    assert good
+        used += ck._gaussian_kept[1] is not None and ck._gaussian_kept[0][0][0] is rf.ghx
+    assert good and (used > 10 or octave or name not in ("gf", "gmf"))
 
 
 def test_triangular_solves_and_square_roots():

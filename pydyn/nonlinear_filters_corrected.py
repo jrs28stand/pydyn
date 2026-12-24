@@ -122,6 +122,10 @@ def _moments(X, w, wc=None):
     """Mean and lower triangular square root of the covariance of the nodes ``X`` (n x K) with weights ``w`` (``wc`` for the
     covariance); None as root if the covariance is not positive semi-definite (only possible with a negative weight)."""
     wc = w if wc is None else wc
+    if wc is w:
+        out = _ckernel.gs_moments(X, w)                        # the lines below, compiled
+        if out is not None:
+            return out
     m = X @ w
     D = X - m[:, None]
     if not np.all(np.isfinite(D)):
@@ -159,6 +163,10 @@ def _joint_update(dO, dZ, wc, L, Hi, err):
     Returns the correction of the mean, the lower triangular square root of the updated covariance and the log predictive density
     of the prediction error ``err``, or None if a covariance is not positive definite."""
     p, r = dO.shape[0], dZ.shape[0]
+    out = _ckernel.joint_update(dO, dZ, wc, L, err)            # the square-root form below, compiled
+    if out is not None:
+        cu, Rq, uu = out
+        return cu, Rq[p:, p:].T, -0.5 * (p * _LOG2PI + uu) - float(np.sum(np.log(np.diag(Rq)[:p])))
     if not (np.all(np.isfinite(dO)) and np.all(np.isfinite(err)) and np.all(np.isfinite(dZ))):
         return None
     if np.all(wc >= 0):                                        # square-root form: no cancellation with small measurement errors
@@ -209,23 +217,40 @@ def _gaussian_step(rf, y, obs, mean, S, Lq, opts, rng, N, cloud=None, collapse=N
     i, Hi, L, const = obs
     n = len(rf.mf0)
     r = n + Lq.shape[0]
-    mu, R, lw = np.zeros(r), None, None
+    mu, R, lw, X = np.zeros(r), None, None, None
+    from . import reflapack
+    compiled = i is not None and not reflapack.exact()
     if i is not None:
         x, w, wc = _nodes(opts.proposal_approximation, r, opts, rng, N, "proposal")
-        O = _law(rf, mean[:, None] + S @ x[:n], Lq @ x[n:])[rf.mf1[i], :]
-        zm, om = x @ w, O @ w                                  # the moments of z are those of the nodes (Monte Carlo draws)
-        up = _joint_update(O - om[:, None], x - zm[:, None], wc, L, Hi, y[i] - om)
-        if up is None or np.any(np.diag(up[1]) <= 0):
-            return None
-        mu, R = zm + up[0], up[1]
+        step = _ckernel.gaussian_step(rf, Lq, x.shape[1]) if compiled else None
+        out = None if step is None else step.propose(mean, S, x, w, wc, y[i], rf.mf1[i], L)
+        if out is not None:                                    # the lines below, compiled
+            mu, Rq = out
+            R = Rq[len(i):, len(i):].T
+        else:
+            O = _law(rf, mean[:, None] + S @ x[:n], Lq @ x[n:])[rf.mf1[i], :]
+            zm, om = x @ w, O @ w                              # the moments of z are those of the nodes (Monte Carlo draws)
+            up = _joint_update(O - om[:, None], x - zm[:, None], wc, L, Hi, y[i] - om)
+            if up is None or np.any(np.diag(up[1]) <= 0):
+                return None
+            mu, R = zm + up[0], up[1]
+            compiled = False
     x, w, _ = _nodes(opts.distribution_approximation, r, opts, rng, N, "distribution")
-    z = x if R is None else mu[:, None] + R @ x
-    tmp = _law(rf, mean[:, None] + S @ z[:n] if R is not None or cloud is None else cloud, Lq @ z[n:])
+    ld = None if R is None else float(np.sum(np.log(np.diag(R))))
+    if compiled:
+        step = _ckernel.gaussian_step(rf, Lq, x.shape[1])
+        out = None if step is None else step.weigh(mean, S, x, mu, Rq, y[i], rf.mf1[i], L, const, ld)
+        if out is not None:                                    # the lines below, compiled
+            lw, _, X = out
+    if X is None:
+        z = x if R is None else mu[:, None] + R @ x
+        tmp = _law(rf, mean[:, None] + S @ z[:n] if R is not None or cloud is None else cloud, Lq @ z[n:])
+        X = tmp[rf.mf0, :]
     ll = 0.0
     if R is not None:
-        u = _solve_lower(L, y[i][:, None] - tmp[rf.mf1[i], :])
-        lw = (-0.5 * (np.sum(u * u, axis=0) + np.sum(z * z, axis=0) - np.sum(x * x, axis=0) + const)
-              + float(np.sum(np.log(np.diag(R)))))
+        if lw is None:
+            u = _solve_lower(L, y[i][:, None] - tmp[rf.mf1[i], :])
+            lw = -0.5 * (np.sum(u * u, axis=0) + np.sum(z * z, axis=0) - np.sum(x * x, axis=0) + const) + ld
         top = np.max(lw)
         if not np.isfinite(top):
             return None
@@ -237,8 +262,8 @@ def _gaussian_step(rf, y, obs, mean, S, Lq, opts, rng, N, cloud=None, collapse=N
         w = w / s
         if collapse is not None and np.max(np.abs(w)) > 0.95 and opts.distribution_approximation != "montecarlo":
             collapse.append(1)
-    mean, S = _moments(tmp[rf.mf0, :], w)
-    cloud = tmp[rf.mf0, :] if R is None and opts.distribution_approximation == "montecarlo" else None
+    mean, S = _moments(X, w)
+    cloud = X if R is None and opts.distribution_approximation == "montecarlo" else None
     return None if S is None else (ll, mean, S, cloud)
 
 

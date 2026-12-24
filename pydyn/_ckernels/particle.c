@@ -440,3 +440,139 @@ int pydyn_np_qr_factor(bint k, bint m, const double *A, bint a0, bint a1, double
     free(a);
     return info != 0;
 }
+
+/* ------------------------------------------------------------------------------------------------ Gaussian filters (default mode) */
+static int finite_all(bint k, const double *x) { for (bint i = 0; i < k; i++) if (!isfinite(x[i])) return 0; return 1; }
+
+/* nonlinear_filters_corrected._joint_update for wc >= 0, r + p <= K + p: dO (p x K) and dZ (K x r or r x K, strides z0 along the
+ * components, z1 along the nodes), L lower triangular with L L' = Hi.  Rq ((p + r) x (p + r), by rows): the triangular factor, whose
+ * transpose holds F, C and S; cu (r) = C @ u; *uu = u @ u.  1: Python repeats the step.  work: (K + p)(p + r) + p p + p */
+static int joint_update(bint p, bint r, bint K, const double *dO, const double *dZ, bint z0, bint z1, const double *wc, const double *L,
+                        bint l0, bint l1, const double *err, double *Rq, double *cu, double *uu, double *work)
+{
+    bint c = p + r;
+    double *big = work, *a = big + (K + p) * c, *u = a + p * p;
+    if (K < r || !finite_all(p * K, dO) || !finite_all(p, err)) return 1;
+    for (bint k = 0; k < K; k++) {
+        if (!(wc[k] >= 0)) return 1;
+        const double sw = sqrt(wc[k]);
+        for (bint i = 0; i < p; i++) big[k * c + i] = dO[i * K + k] * sw;
+        for (bint i = 0; i < r; i++) {
+            const double z = dZ[i * z0 + k * z1];
+            if (!isfinite(z)) return 1;
+            big[k * c + p + i] = z * sw;
+        }
+    }
+    for (bint i = 0; i < p; i++) for (bint j = 0; j < c; j++) big[(K + i) * c + j] = j < p ? L[j * l0 + i * l1] : 0.0;
+    if (pydyn_np_qr_factor(K + p, c, big, c, 1, Rq) || !finite_all(c * c, Rq)) return 1;
+    for (bint i = 0; i < p; i++) if (!(Rq[i * c + i] > 0)) return 1;
+    memcpy(u, err, sizeof(double) * (size_t)p);
+    if (sp_trtrs((int)p, 1, Rq, 1, c, p == 1, 1, u, a)) return 1;                    /* F = Rq[:p, :p]' */
+    pydyn_c_matmul(r, p, 1, Rq + p, 1, c, u, 1, 0, cu);
+    pydyn_c_matmul(1, p, 1, u, 0, 1, u, 1, 0, uu);
+    return 0;
+}
+
+int pydyn_joint_update(bint p, bint r, bint K, const double *dO, const double *dZ, bint z0, bint z1, const double *wc, const double *L,
+                       bint l0, bint l1, const double *err, double *Rq, double *cu, double *uu)
+{
+    double *w = (double *)malloc(sizeof(double) * (size_t)((K + p) * (p + r) + p * p + p));
+    int st = w ? joint_update(p, r, K, dO, dZ, z0, z1, wc, L, l0, l1, err, Rq, cu, uu, w) : 1;
+    free(w);
+    return st;
+}
+
+/* what one period of _gaussian_step takes (_ckernel.py, GaussianStep) */
+typedef struct {
+    const ctx_t *c;                                     /* N = K nodes; the layouts are those of arrays by rows */
+    const double *ssv, *Lq; bint q0, q1;
+    const int64_t *mf0;
+} gs_t;
+
+/* y (m x K) = the law of motion at the states mean + S @ z[:n] and the shocks Lq @ z[n:] (z: r x K, strides z0, z1).  t: (n + q) K */
+static void gs_law(const gs_t *g, const double *mean, const double *S, bint s0, bint s1, const double *z, bint z0, bint z1, double *y, double *t)
+{
+    bint n = g->c->n, q = g->c->q, K = g->c->N;
+    double *e = t + n * K;
+    pydyn_c_matmul(n, n, K, S, s0, s1, z, z0, z1, t);
+    for (bint i = 0; i < n; i++) for (bint k = 0; k < K; k++) t[i * K + k] = (mean[i] + t[i * K + k]) - g->ssv[i];
+    pydyn_c_matmul(q, q, K, g->Lq, g->q0, g->q1, z + n * z0, z0, z1, e);
+    pydyn_lssi2_np(g->c, t, K, 1, NULL, 0, 0, e, K, 1, y, NULL);
+}
+
+/* The proposal: x (r x K) the nodes, w, wc their weights; Y (p) and rows (p) the observed series.  mu (r); Rq as in joint_update */
+int pydyn_gs_propose(const gs_t *g, const double *mean, const double *S, bint s0, bint s1, const double *x, bint x0, bint x1,
+                     const double *w, const double *wc, bint p, const double *Y, const int64_t *rows, const double *L, bint l0, bint l1,
+                     double *mu, double *Rq)
+{
+    bint n = g->c->n, q = g->c->q, K = g->c->N, m = g->c->m, r = n + q;
+    double *b = (double *)malloc(sizeof(double) * (size_t)((m + r + p + r) * K + 2 * p + 2 * r + (K + p) * (p + r) + p * p + p));
+    if (!b) return 1;
+    double *y = b, *t = y + m * K, *O = t + r * K, *dZ = O + p * K, *om = dZ + r * K, *err = om + p, *zm = err + p, *cu = zm + r, *work = cu + r, uu;
+    gs_law(g, mean, S, s0, s1, x, x0, x1, y, t);
+    for (bint i = 0; i < p; i++) memcpy(O + i * K, y + rows[i] * K, sizeof(double) * (size_t)K);
+    pydyn_c_matmul(r, K, 1, x, x0, x1, w, 1, 0, zm);
+    pydyn_c_matmul(p, K, 1, O, K, 1, w, 1, 0, om);
+    for (bint i = 0; i < p; i++) { err[i] = Y[i] - om[i]; for (bint k = 0; k < K; k++) O[i * K + k] -= om[i]; }
+    for (bint i = 0; i < r; i++) for (bint k = 0; k < K; k++) dZ[i * K + k] = x[i * x0 + k * x1] - zm[i];
+    int st = joint_update(p, r, K, O, dZ, K, 1, wc, L, l0, l1, err, Rq, cu, &uu, work);
+    for (bint i = 0; i < r && !st; i++) {
+        mu[i] = zm[i] + cu[i];
+        if (!(Rq[(p + i) * (p + r) + p + i] > 0)) st = 1;
+    }
+    free(b);
+    return st;
+}
+
+/* The weights: z = mu + R @ x with R = Rq[p:, p:]'; lw = -0.5 (sum(u u) + sum(z z) - sum(x x) + cst) + ld with u = L \ (Y - y[rows]),
+ * *top its largest element; X (n x K) = the states */
+int pydyn_gs_weigh(const gs_t *g, const double *mean, const double *S, bint s0, bint s1, const double *x, bint x0, bint x1,
+                   const double *mu, const double *Rq, bint p, const double *Y, const int64_t *rows, const double *L, bint l0, bint l1, int lf,
+                   double cst, double ld, double *lw, double *top, double *X)
+{
+    bint n = g->c->n, q = g->c->q, K = g->c->N, m = g->c->m, r = n + q;
+    double *b = (double *)malloc(sizeof(double) * (size_t)((m + 2 * r + p) * K + p * p + r));
+    if (!b) return 1;
+    double *y = b, *t = y + m * K, *z = t + r * K, *u = z + r * K, *a = u + p * K, *c = a + p * p;
+    pydyn_c_matmul(r, r, K, Rq + p * (p + r) + p, 1, p + r, x, x0, x1, z);
+    for (bint i = 0; i < r; i++) for (bint k = 0; k < K; k++) z[i * K + k] = mu[i] + z[i * K + k];
+    gs_law(g, mean, S, s0, s1, z, K, 1, y, t);
+    for (bint k = 0; k < K; k++) for (bint i = 0; i < p; i++) u[k * p + i] = Y[i] - y[rows[i] * K + k];
+    int st = sp_trtrs((int)p, (int)K, L, l0, l1, lf, 1, u, a) != 0;
+    for (bint k = 0; k < K && !st; k++) {
+        double zz = 0.0, uu, xx;
+        for (bint i = 0; i < r; i++) zz += z[i * K + k] * z[i * K + k];
+        for (bint i = 0; i < p; i++) u[k * p + i] *= u[k * p + i];
+        uu = 0.0 + np_pairwise(p, u + k * p);
+        for (bint i = 0; i < r; i++) c[i] = x[i * x0 + k * x1] * x[i * x0 + k * x1];
+        xx = 0.0 + np_pairwise(r, c);
+        lw[k] = -0.5 * (((uu + zz) - xx) + cst) + ld;
+        if (lw[k] != lw[k]) st = 1;
+        *top = k == 0 || lw[k] > *top ? lw[k] : *top;
+    }
+    if (!st && !isfinite(*top)) st = 1;
+    for (bint i = 0; i < n && !st; i++) memcpy(X + i * K, y + g->mf0[i] * K, sizeof(double) * (size_t)K);
+    free(b);
+    return st;
+}
+
+/* _moments of X (n x K by rows) with weights w >= 0: mean (n) and the transposed root Rq (n x n by rows) */
+int pydyn_gs_moments(bint n, bint K, const double *X, const double *w, double *mean, double *Rq)
+{
+    double *b = K < n ? NULL : (double *)malloc(sizeof(double) * (size_t)(n * K));
+    if (!b) return 1;
+    int st = 0;
+    pydyn_c_matmul(n, K, 1, X, K, 1, w, 1, 0, mean);
+    for (bint k = 0; k < K && !st; k++) {
+        const double s = sqrt(w[k]);
+        if (!(w[k] >= 0)) st = 1;
+        for (bint i = 0; i < n; i++) {
+            const double d = X[i * K + k] - mean[i];
+            if (!isfinite(d)) st = 1;
+            b[k * n + i] = d * s;
+        }
+    }
+    if (!st) st = pydyn_np_qr_factor(K, n, b, n, 1, Rq);
+    free(b);
+    return st;
+}

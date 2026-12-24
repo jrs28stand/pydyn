@@ -133,6 +133,16 @@ def lib():
     L.pydyn_set_geqrf(ctypes.cast(B.scipy_dgeqrf_64_, _vp))
     L.pydyn_np_qr_factor.restype = _i
     L.pydyn_np_qr_factor.argtypes = [ctypes.c_int64, ctypes.c_int64, _vp, ctypes.c_int64, ctypes.c_int64, _vp]
+    _q = ctypes.c_int64
+    _st = [_vp, _q, _q]
+    L.pydyn_joint_update.restype = _i
+    L.pydyn_joint_update.argtypes = [_q] * 3 + [_vp] + _st + [_vp] + _st + [_vp] * 4
+    L.pydyn_gs_propose.restype = _i
+    L.pydyn_gs_propose.argtypes = [_vp, _vp] + _st + _st + [_vp, _vp, _q, _vp, _vp] + _st + [_vp, _vp]
+    L.pydyn_gs_weigh.restype = _i
+    L.pydyn_gs_weigh.argtypes = [_vp, _vp] + _st + _st + [_vp, _vp, _q, _vp, _vp] + _st + [_i, _d, _d] + [_vp] * 3
+    L.pydyn_gs_moments.restype = _i
+    L.pydyn_gs_moments.argtypes = [_q, _q] + [_vp] * 4
     L.pydyn_mt_words.restype = None
     L.pydyn_mt_words.argtypes = [_vp, _vp, ctypes.c_int64, _vp]
     L.pydyn_pf_gather.restype = None
@@ -1065,6 +1075,108 @@ def qr_factor(A):
     R = np.empty((A.shape[1], A.shape[1]))
     p, a0, a1 = A.__array_interface__["data"][0], A.strides[0] >> 3, A.strides[1] >> 3
     return None if L.pydyn_np_qr_factor(*A.shape, p, a0, a1, _addr(R)) else R
+
+
+def joint_update(dO, dZ, wc, Lh, err):
+    """``nonlinear_filters_corrected._joint_update`` with weights ``wc >= 0`` (``Lh``: the lower factor of Hi): ``(C @ u, triangular factor of
+    order p + r, u @ u)``, or None when the Python code has to run."""
+    L = _lib if _tried else lib()
+    if L is None or not (_scipy_ready[0] or _scipy_lapack(L)):
+        return None
+    p, K = dO.shape
+    r = dZ.shape[0]
+    vz, vl = _addr_strides(dZ), _addr_strides(Lh)
+    if vz is None or vl is None or Lh.shape != (p, p) or dZ.shape[1] != K or not p or not r or not K:
+        return None
+    dO, wc, err = _contiguous(dO), _contiguous(wc), _contiguous(err)
+    Rq, cu, uu = np.empty((p + r, p + r)), np.empty(r), _c_double()
+    if L.pydyn_joint_update(p, r, K, _addr(dO), *vz, _addr(wc), *vl, _addr(err), _addr(Rq), _addr(cu), _byref(uu)):
+        return None
+    return cu, Rq, uu.value
+
+
+class GaussianStep:
+    """The compiled parts of ``nonlinear_filters_corrected._gaussian_step`` at order 2 in the default mode, for one model and ``K`` nodes.
+    Made by :func:`gaussian_step`.  Every method returns None when the Python code has to run."""
+
+    def __init__(self, L, rf, Lq, K, context):
+        c, keep, nw = context
+        n, q = int(c[1]), int(c[2])
+        self.L, self.n, self.q, self.K = L, n, q, K
+        self.work = np.empty(nw)
+        self.ssv, self.mf0 = _contiguous(rf.state_variables_steady_state), np.ascontiguousarray(rf.mf0, np.int64)
+        c[21:24], c[24] = [_kron_layout(a, False, b, False) for a, b in (((n, K),) * 2, ((q, K),) * 2, ((n, K), (q, K)))], _addr(self.work)
+        self.g = np.array([_addr(c), _addr(self.ssv), *_view(Lq), _addr(self.mf0)], np.int64)
+        self.keep = c, keep, Lq
+        self.head = _addr(self.g)
+
+    def _args(self, mean, S, x):
+        vS, vx = _view(S), _view(x)
+        n = self.n
+        if vS is None or vx is None or mean.shape != (n,) or S.shape != (n, n) or x.shape != (n + self.q, self.K) or mean.dtype != np.float64:
+            return None
+        return vS, vx
+
+    def propose(self, mean, S, x, w, wc, y, rows, Lh):
+        """``(mu, triangular factor)``: R of ``_gaussian_step`` is the transposed lower right block of the factor."""
+        v, vl = self._args(mean, S, x), _addr_strides(Lh)
+        p, r = len(rows), self.n + self.q
+        if v is None or vl is None or Lh.shape != (p, p) or not len(w) == len(wc) == self.K or len(y) != p:
+            return None
+        mean, w, wc, y, rows = _contiguous(mean), _contiguous(w), _contiguous(wc), _contiguous(y), np.ascontiguousarray(rows, np.int64)
+        mu, Rq = np.empty(r), np.empty((p + r, p + r))
+        if self.L.pydyn_gs_propose(self.head, _addr(mean), *v[0], *v[1], _addr(w), _addr(wc), p, _addr(y), _addr(rows), *vl, _addr(mu), _addr(Rq)):
+            return None
+        return mu, Rq
+
+    def weigh(self, mean, S, x, mu, Rq, y, rows, Lh, cst, logdet):
+        """``(lw, max(lw), states)``."""
+        v, vl = self._args(mean, S, x), _addr_strides(Lh)
+        p, r = len(rows), self.n + self.q
+        if v is None or vl is None or Rq.shape != (p + r, p + r) or mu.shape != (r,) or Lh.shape != (p, p) or len(y) != p:
+            return None
+        mean, y, rows = _contiguous(mean), _contiguous(y), np.ascontiguousarray(rows, np.int64)
+        lw, X, top = np.empty(self.K), np.empty((self.n, self.K)), _c_double()
+        if self.L.pydyn_gs_weigh(self.head, _addr(mean), *v[0], *v[1], _addr(mu), _addr(Rq), p, _addr(y), _addr(rows), *vl,
+                                 int(Lh.flags.f_contiguous), cst, logdet, _addr(lw), _byref(top), _addr(X)):
+            return None
+        return lw, top.value, X
+
+
+_gaussian_kept = [None, None]
+
+
+def gaussian_step(rf, Lq, K):
+    """The :class:`GaussianStep` of the model ``rf`` for ``K`` nodes (the last one is kept: the periods of a filter), or None."""
+    old, out = _gaussian_kept
+    args = (rf.ghx, rf.ghu, rf.ghxx, rf.ghuu, rf.ghxu, rf.constant, rf.state_variables_steady_state, rf.mf0, Lq)
+    if _lib is not None and old is not None and old[1] == (K, rf.order, rf.use_k_order_solver) and all(map(_is, old[0], args)):
+        return out
+    L = _lib if _tried else lib()
+    if L is None or not (_scipy_ready[0] or _scipy_lapack(L)):
+        return None
+    out = None
+    if rf.order == 2 and not rf.use_k_order_solver and K > 1 and type(Lq) is np.ndarray:
+        context = _new_lssi2_context(args[:5], rf.constant, None, K)
+        if context is not None and _view(Lq) is not None and Lq.shape == (context[0][2],) * 2 and len(rf.mf0) == context[0][1]:
+            n, q = int(context[0][1]), int(context[0][2])
+            if None not in (_kron_layout((n, K), False, (n, K), False), _kron_layout((q, K), False, (q, K), False),
+                            _kron_layout((n, K), False, (q, K), False)):
+                out = GaussianStep(L, rf, Lq, K, context)
+                if out.keep[1][1] is not rf.constant or out.ssv is not rf.state_variables_steady_state:
+                    return out                  # (made from a copy: not kept)
+    _gaussian_kept[:] = (args, (K, rf.order, rf.use_k_order_solver)), out
+    return out
+
+
+def gs_moments(X, w):
+    """``nonlinear_filters_corrected._moments(X, w)`` for weights >= 0 and finite deviations, or None."""
+    L = _lib if _tried else lib()
+    n, K = X.shape
+    if L is None or K < n or not n or K < 2 or X.dtype != np.float64 or not X.flags.c_contiguous or w.shape != (K,):
+        return None
+    w, mean, Rq = _contiguous(w), np.empty(n), np.empty((n, n))
+    return None if L.pydyn_gs_moments(n, K, _addr(X), _addr(w), _addr(mean), _addr(Rq)) else (mean, Rq.T)
 
 
 def pf_gather(y, rows, idx):
