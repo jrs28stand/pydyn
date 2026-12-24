@@ -23,6 +23,8 @@ from . import dates as _dates
 from . import external, matlab, resid_m
 from .declared import Declared, DeclaredError
 from .preprocessor import RESID_M_FILE
+from . import expr as _expr
+from .reflapack import regroup as _regroup
 from .expr import FAST_ERRORS, FAST_NAMESPACE, NAMESPACE, VNAMESPACE, VArr, Translator, safe_name, temp_name
 from .options import ACCUMULATED_OPTIONS
 
@@ -1108,7 +1110,7 @@ class Model:
     def values_batch(self, fn, Y, X, params, ss):
         """Values of generated function ``fn`` for many periods: ``Y`` (B, 3 n) the stacked ``[y(-1), y, y(+1)]`` of each period,
         ``X`` (B, n_exo) the exogenous variables; returns (B, nvalues), row b being what ``_values`` gives for period b, bit for
-        bit.  The periods go through the generated code at once on arrays whose elementwise functions are the C library's;
+        bit (where ``reflapack.regroup()`` holds: up to the last bit of ``exp``, ``log`` and powers, numpy's loops).  The periods go through the generated code at once on arrays whose elementwise functions are the C library's;
         wherever the per-period evaluation would raise (division by zero, log of a negative number, overflow, a complex power)
         or the model has no batch form, the periods are evaluated one at a time, with the same results as before."""
         Y = np.asarray(Y, float)
@@ -1122,6 +1124,7 @@ class Model:
             pl = params.tolist()
             sl = None if ss is None else np.asarray(ss, float).tolist()
             pieces = []
+            _expr.NUMPY_LOOPS = _regroup()
             try:
                 with np.errstate(divide="raise", over="raise", invalid="raise", under="ignore"):
                     for a in range(0, B, self.VECTOR_CHUNK):
@@ -1136,6 +1139,8 @@ class Model:
                 return pieces[0] if len(pieces) == 1 else np.concatenate(pieces)
             except (ArithmeticError, ValueError, TypeError, NotImplementedError, IndexError):
                 self._vfail += 1
+            finally:
+                _expr.NUMPY_LOOPS = False
         return np.array([self._values(fn, Y[b], X[b], params, ss) for b in range(B)], dtype=float).reshape(B, -1)
 
     def values_rows(self, fn, take, B, params, ss):
@@ -1149,6 +1154,7 @@ class Model:
         pl = (self.params if params is None else np.asarray(params, float)).tolist()
         sl = None if ss is None else np.asarray(ss, float).tolist()
         res = None
+        _expr.NUMPY_LOOPS = _regroup()
         try:
             with np.errstate(divide="raise", over="raise", invalid="raise", under="ignore"):
                 for a in range(0, B, self.VECTOR_CHUNK):
@@ -1161,6 +1167,8 @@ class Model:
                         res[i, a:e] = v
         except (ArithmeticError, ValueError, TypeError, NotImplementedError, IndexError):
             return None
+        finally:
+            _expr.NUMPY_LOOPS = False
         return res
 
     def dynamic_resid_batch(self, Y, X=None, params=None, ss=None):

@@ -295,6 +295,12 @@ FAST_NAMESPACE = {
 # arguments), so VArr evaluates them element by element with the C library's functions, which are the ones ``math`` and
 # Python's float ``**`` call in the scalar (FAST) evaluation.  Anything the scalar evaluation would raise on raises here too (see
 # Model.values_batch), after which the caller re-evaluates period by period.
+#: set by Model's batch evaluations before they run the generated functions (under ``np.errstate`` with "raise"): True where the last bit
+#: may differ (``reflapack.regroup()``), and ``exp``, ``log`` and ``**`` are numpy's vectorised loops then (0.7 units in the last place at
+#: most, against 0.51 of the C library; 4 to 7 times faster where the processor has them)
+NUMPY_LOOPS = False
+
+
 class VArr(np.ndarray):
     """ndarray whose ``**`` is the C library's ``pow`` (as Python's float ``**``), element by element."""
     __slots__ = ()
@@ -321,6 +327,8 @@ def _pow_array(x, y):
 
 
 def _vpow(b, e):
+    if NUMPY_LOOPS:
+        return np.power(np.asarray(b, float), e if type(e) is float else np.asarray(e, float)).view(VArr)
     # the compiled loop of ``_ckernels/libm_vec.c`` (the same C library pow per element); a pair ``math.pow`` raises on runs the
     # loops below, which raise it
     if isinstance(e, np.ndarray):
@@ -345,9 +353,12 @@ def _vmap1(f):
     # the functions of ``math`` that ``_ckernels/libm_vec.c`` evaluates on a float64 array: the same result per element, and when
     # ``math`` would raise for an element the loop below runs and raises it
     cname = getattr(f, "__name__", "g") if getattr(f, "__module__", None) == "math" else None
+    loop = {"exp": np.exp, "log": np.log}.get(cname)
 
     def g(a):
         if isinstance(a, np.ndarray):
+            if NUMPY_LOOPS and loop is not None:
+                return loop(a)
             if cname is not None and a.size > _LIBM_MIN and a.dtype == np.float64:
                 r = _libm_array(cname, a)
                 if r is not None and not r[1]:
@@ -386,6 +397,8 @@ def _vget_power_deriv(x, p, k):
         # the exponent is one number (the usual case): the compiled loop of the same pow; the rule for x near 0 applies only to an
         # exponent of 0 (within 1e-12) and to points where |x| < 1e-12
         if not (0 <= p < 1 and abs(p - round(p)) < 1e-12) or not (np.abs(np.asarray(x)) < 1e-12).any():
+            if NUMPY_LOOPS:
+                return (np.power(np.asarray(x), p - 1) * p).view(VArr)
             r = _pow_array(np.asarray(x, float), p - 1)
             if r is not None and not r[1]:
                 return (r[0] * p).view(VArr)
