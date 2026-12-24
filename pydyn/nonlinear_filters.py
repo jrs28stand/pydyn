@@ -170,12 +170,14 @@ def _kron_cols(a, b):
 def local_state_space_iteration_2(yhat, epsilon, ghx, ghu, constant, ghxx, ghuu, ghxu, yhat_=None, ss=None):
     """Second-order transition (Dynare's local_state_space_iteration_2): with ``yhat_`` and ``ss`` the
     pruned version, returning ``(y, y_)`` where ``y_`` is the first-order (pruned) state plus ``ss``."""
-    from . import reflapack as _rl
-    if _rl.exact() and (yhat_ is None or ghx.shape[1] >= epsilon.shape[0]):
-        from . import _ckernel
-        out = _ckernel.lssi2(yhat, epsilon, ghx, ghu, constant, ghxx, ghuu, ghxu, yhat_, ss)
-        if out is not None:                      # the MEX's loops, in its order (Octave mode)
-            return out
+    from . import _ckernel, reflapack as _rl
+    out = None
+    if not _rl.exact():
+        out = _ckernel.lssi2_np(yhat, epsilon, ghx, ghu, constant, ghxx, ghuu, ghxu, yhat_, ss)      # the lines below, compiled
+    elif yhat_ is None or ghx.shape[1] >= epsilon.shape[0]:
+        out = _ckernel.lssi2(yhat, epsilon, ghx, ghu, constant, ghxx, ghuu, ghxu, yhat_, ss)         # the MEX's loops, in its order
+    if out is not None:
+        return out
     yq = yhat if yhat_ is None else yhat_
     y = (constant[:, None] + ghx @ yhat + ghu @ epsilon + 0.5 * (ghxx @ _kron_cols(yq, yq))
          + 0.5 * (ghuu @ _kron_cols(epsilon, epsilon)) + ghxu @ _kron_cols(yq, epsilon))
@@ -362,6 +364,11 @@ def traditional_resampling(particles, weights, noise, replicate_bugs=False):
     weights = np.asarray(weights, float).ravel()
     noise = np.asarray(noise, float).ravel()
     N = len(weights)
+    if noise.size == 1:
+        from . import _ckernel
+        indx = _ckernel.kitagawa(weights, noise[0])           # the lines below, compiled
+        if indx is not None:
+            return indx if particles is None else particles[indx, :]
     c = np.cumsum(weights)
     if noise.size == 1:
         randvec = (np.arange(N) + noise[0]) / N
@@ -529,12 +536,17 @@ def sequential_importance_particle_filter(rf: ReducedForm, Y, start, opts: Parti
     pruning = bool(opts.pruning)
     StateVectors, StateVectors_ = initial_particles(rf, S0, N, rng, pruning, opts.replicate_bugs, mm)
     mf0_ = rf.pruned_state_rows()
+    from . import _ckernel
+    compiled = _ckernel.lib() is not None and N > 1
+    step = _ckernel.particle_step(rf, N, Qc, octave, pruning) if compiled else None
+    work = np.empty(2 * p * N)
+    uniform = weights
     for t in range(T):
-        eps = mm(Qc, rng.randn(q, N))
-        tmp, tmp_ = iterate_law_of_motion(StateVectors, eps, rf, pruning, StateVectors_)
-        if patterns is None:
-            PE = Y[:, t:t + 1] - tmp[mf1, :]
-        else:
+        z = rng.randn(q, N)
+        out = None if step is None else step.move(z, StateVectors, StateVectors_)
+        tmp, tmp_ = iterate_law_of_motion(StateVectors, mm(Qc, z), rf, pruning, StateVectors_) if out is None else out
+        rows = allobs
+        if patterns is not None:
             key = missing[:, t].tobytes()
             if key not in patterns:
                 i = np.flatnonzero(~missing[:, t])
@@ -546,8 +558,14 @@ def sequential_importance_particle_filter(rf: ReducedForm, Y, start, opts: Parti
                 if pruning:
                     StateVectors_ = tmp_[mf0_, :]
                 continue
-            PE = Y[i, t:t + 1] - tmp[allobs[i], :]
-        if octave:
+            rows = allobs[i]
+        out = _ckernel.pf_weigh(tmp, Y[:, t] if patterns is None else Y[i, t], rows, H, const_lik, octave, work) if compiled else None
+        if out is None:
+            PE = (Y[:, t:t + 1] if patterns is None else Y[i, t:t + 1]) - tmp[rows, :]
+        if octave and out is not None:
+            sw, weights = _ckernel.pf_weights(weights, *out)
+            lik[t] = (math.log(sw) if sw > 0 else float(np.log(sw))) + out[1]
+        elif octave:
             lnw = -0.5 * (const_lik + np.cumsum(PE * _rl.mldivide(H, PE), axis=0)[-1])
             dfac = np.max(lnw)
             wtilde = weights * _rl.exp(lnw - dfac)
@@ -555,18 +573,30 @@ def sequential_importance_particle_filter(rf: ReducedForm, Y, start, opts: Parti
             lik[t] = (math.log(sw) if sw > 0 else float(np.log(sw))) + dfac      # log(0) = -Inf as Octave's
             weights = wtilde / sw
         else:
-            lnw = -0.5 * (const_lik + np.sum(PE * _solve(H, PE), axis=0))
-            dfac = np.max(lnw)
+            if out is not None:
+                lnw, dfac = out
+            else:
+                lnw = -0.5 * (const_lik + np.sum(PE * _solve(H, PE), axis=0))
+                dfac = np.max(lnw)
             wtilde = weights * np.exp(lnw - dfac)
-            lik[t] = np.log(np.sum(wtilde)) + dfac
-            weights = wtilde / np.sum(wtilde)
+            sw = np.sum(wtilde)
+            lik[t] = np.log(sw) + dfac
+            weights = wtilde / sw
         if opts.must_resample(weights, T):
-            if pruning:
+            if compiled and opts.resampling_method == "kitagawa":
+                u = rng.rand(1, 1)
+                indx = _ckernel.kitagawa(weights, u[0, 0])
+                if indx is None:                 # (gives the error)
+                    indx = traditional_resampling(None, weights, u)
+                StateVectors = _ckernel.pf_gather(tmp, mf0, indx)
+                if pruning:
+                    StateVectors_ = _ckernel.pf_gather(tmp_, mf0_, indx)
+            elif pruning:
                 temp = resample(np.hstack([tmp[mf0, :].T, tmp_[mf0_, :].T]), weights, opts, rng)
                 StateVectors, StateVectors_ = temp[:, :n].T, temp[:, n:].T
             else:
                 StateVectors = resample(tmp[mf0, :].T, weights, opts, rng).T
-            weights = np.ones(N) / N
+            weights = uniform
         elif opts.resampling == "none" or (opts.resampling == "generic" and
                                            not dynare_bug("particle-sis-generic-no-resampling", opts.replicate_bugs)):
             # sequential_importance_particle_filter.m moves the particles only when ``resampling.status.none``: with ``generic`` and no

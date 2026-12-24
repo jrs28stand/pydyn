@@ -365,6 +365,9 @@ def lgamma(x):
 def exp(x):
     """Octave's elementwise ``exp`` (the C library's; numpy's differs in the last bit for about 5% of the arguments)."""
     x = np.asarray(x, float)
+    out = _ckernel.libm_array("exp", x)        # the same C-library exp in a compiled loop (an overflow gives Inf)
+    if out is not None:
+        return out[0]
     out = np.empty_like(x)
     of = out.reshape(-1)
     for i, v in enumerate(x.ravel().tolist()):

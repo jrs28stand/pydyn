@@ -32,7 +32,7 @@ from pathlib import Path
 import numpy as np
 
 _DIR = Path(__file__).resolve().parent / "_ckernels"
-_SOURCES = ["kalman.c", "perturbation.c", "analytic_derivation.c", "octave_la.c", "octave_cplx.c", "libm_vec.c"]
+_SOURCES = ["kalman.c", "perturbation.c", "analytic_derivation.c", "octave_la.c", "octave_cplx.c", "libm_vec.c", "particle.c"]
 _FLAGS = ["-O2", "-ffp-contract=off", "-std=c99", "-shared", "-fPIC"]
 _lib = None
 _tried = False
@@ -110,6 +110,23 @@ def lib():
     L.pydyn_simult2_cov.argtypes = [_i] * 4 + [_vp] * 9 + [_i, _i, _vp, _vp]
     L.pydyn_lssi2.restype = None
     L.pydyn_lssi2.argtypes = [_i] * 4 + [_vp] * 12
+    L.pydyn_lssi2_vec.restype = None
+    L.pydyn_lssi2_vec.argtypes = [_i] * 4 + [_vp] * 12
+    L.pydyn_lssi2_np.restype = None
+    L.pydyn_lssi2_np.argtypes = [_vp] + [_vp, ctypes.c_int64, ctypes.c_int64] * 3 + [_vp, _vp]
+    L.pydyn_pf_move.restype = None
+    L.pydyn_pf_move.argtypes = [_vp, _i] + [_vp, ctypes.c_int64, ctypes.c_int64] * 2 + [_vp, _vp, _vp, _i, _vp, _vp]
+    L.pydyn_pf_weigh.restype = _i
+    L.pydyn_pf_weigh.argtypes = [_i, ctypes.c_int64, ctypes.c_int64, _vp, _vp, ctypes.c_int64, ctypes.c_int64, _vp, _vp, ctypes.c_int64,
+                                 ctypes.c_int64, _d, _vp, _vp, _vp]
+    L.pydyn_pf_weights.restype = _d
+    L.pydyn_pf_weights.argtypes = [ctypes.c_int64, _vp, _vp, _d, _vp]
+    L.pydyn_pf_kitagawa.restype = _i
+    L.pydyn_pf_kitagawa.argtypes = [ctypes.c_int64, _vp, _d, _vp]
+    L.pydyn_mt_words.restype = None
+    L.pydyn_mt_words.argtypes = [_vp, _vp, ctypes.c_int64, _vp]
+    L.pydyn_pf_gather.restype = None
+    L.pydyn_pf_gather.argtypes = [ctypes.c_int64, ctypes.c_int64, _vp, ctypes.c_int64, ctypes.c_int64, _vp, _vp, _vp]
     L.pydyn_lyap_loop.restype = _i
     L.pydyn_lyap_loop.argtypes = [_i, _vp, _vp, _vp, _d]
     L.pydyn_lyap_set_lapack.restype = None
@@ -774,8 +791,9 @@ def lyap_backsub_np(ST, B, nk, exact_zero, cthr):
 
 
 def lssi2(yhat, epsilon, ghx, ghu, constant, ghxx, ghuu, ghxu, yhat_=None, ss=None):
-    """Dynare's local_state_space_iteration_2 MEX, loop for loop (``_ckernels/kalman.c``): ``y`` or ``(y, y_)``; None
-    without the compiled kernels."""
+    """Dynare's local_state_space_iteration_2 MEX in its order of operations: ``y`` or ``(y, y_)``; None without the compiled kernels.
+    ``pydyn_lssi2`` (``_ckernels/kalman.c``) has the MEX file's loops, ``pydyn_lssi2_vec`` (``_ckernels/particle.c``) treats several
+    particles at a time."""
     L = lib()
     if L is None:
         return None
@@ -785,20 +803,212 @@ def lssi2(yhat, epsilon, ghx, ghu, constant, ghxx, ghuu, ghxu, yhat_=None, ss=No
     m, n = ghx.shape
     q, s = epsilon.shape
     if yhat.shape != (n, s) or ghu.shape != (m, q) or ghxx.shape != (m, n * n) or ghuu.shape != (m, q * q) \
-            or ghxu.shape != (m, n * q):
+            or ghxu.shape != (m, n * q) or constant.size != m:
         return None
     y = np.empty((m, s), order="F")
-    if yhat_ is None:
-        L.pydyn_lssi2(m, n, q, s, yhat.ctypes.data, None, epsilon.ctypes.data, ghx.ctypes.data, ghu.ctypes.data,
-                      constant.ctypes.data, ghxx.ctypes.data, ghuu.ctypes.data, ghxu.ctypes.data, None, y.ctypes.data, None)
-        return y
-    yhat_ = F(yhat_)
-    ss = np.ascontiguousarray(np.asarray(ss, float).ravel())
-    y_ = np.empty((m, s), order="F")
-    L.pydyn_lssi2(m, n, q, s, yhat.ctypes.data, yhat_.ctypes.data, epsilon.ctypes.data, ghx.ctypes.data, ghu.ctypes.data,
-                  constant.ctypes.data, ghxx.ctypes.data, ghuu.ctypes.data, ghxu.ctypes.data, ss.ctypes.data, y.ctypes.data,
-                  y_.ctypes.data)
-    return y, y_
+    y_ = None
+    if yhat_ is not None:
+        yhat_ = F(yhat_)
+        ss = np.ascontiguousarray(np.asarray(ss, float).ravel())
+        if yhat_.shape != (n, s) or ss.size != m or n < q:
+            return None
+        y_ = np.empty((m, s), order="F")
+    pr = yhat_ is not None
+    L.pydyn_lssi2_vec(m, n, q, s, _addr(yhat), _addr(yhat_) if pr else None, _addr(epsilon), _addr(ghx), _addr(ghu), _addr(constant),
+                      _addr(ghxx), _addr(ghuu), _addr(ghxu), _addr(ss) if pr else None, _addr(y), _addr(y_) if pr else None)
+    return (y, y_) if pr else y
+
+
+_kron_layouts: dict = {}
+
+
+def _kron_layout(a_shape, a_f, b_shape, b_f):
+    """The memory layout numpy gives ``nonlinear_filters._kron_cols(a, b)`` of two contiguous arrays (``_f``: by columns): 1 by columns, 0 by
+    rows, None neither.  numpy is asked, once per combination: the layout decides which BLAS call the product with it becomes."""
+    key = a_shape, a_f, b_shape, b_f
+    if key not in _kron_layouts:
+        from .nonlinear_filters import _kron_cols
+        if len(_kron_layouts) > 1000:
+            _kron_layouts.clear()
+        f = _kron_cols(np.zeros(a_shape, order="F" if a_f else "C"), np.zeros(b_shape, order="F" if b_f else "C")).flags
+        _kron_layouts[key] = 0 if f.c_contiguous else 1 if f.f_contiguous else None
+    return _kron_layouts[key]
+
+
+def _lssi2_context(mats, constant, ss, N):
+    """``(context, arrays to keep alive, doubles of work space used by pydyn_lssi2_np)`` of ``_ckernels/particle.c`` without the layouts of
+    the Kronecker products (``context[21:24]``) and the work space (``context[24]``), or None."""
+    m, n = mats[0].shape
+    q = mats[1].shape[1]
+    views = [_view(M) if type(M) is np.ndarray else None for M in mats]
+    if None in views or not (m and n and q and N) or N * max(n * n, q * q) >= 2 ** 31:
+        return None
+    if [M.shape for M in mats] != [(m, n), (m, q), (m, n * n), (m, q * q), (m, n * q)]:
+        return None
+    constant = _contiguous(constant)
+    ss = None if ss is None else _contiguous(ss)
+    if constant.shape != (m,) or (ss is not None and ss.shape != (m,)):
+        return None
+    c = np.array([m, n, q, N] + [v[0] for v in views] + [v[1] for v in views] + [v[2] for v in views]
+                 + [_addr(constant), 0 if ss is None else _addr(ss), 0, 0, 0, 0], np.int64)
+    return c, (mats, constant, ss), (max(n * n, q * q) + m + 2 * max(n, q) + 1) * N
+
+
+def lssi2_np(yhat, epsilon, ghx, ghu, constant, ghxx, ghuu, ghxu, yhat_=None, ss=None):
+    """``nonlinear_filters.local_state_space_iteration_2`` in numpy's arithmetic (``_ckernels/particle.c``): ``y`` or ``(y, y_)``, or None when
+    the Python code has to run (no kernels, arrays of another type or layout)."""
+    L = _lib if _tried else lib()
+    if L is None:
+        return None
+    arrs = (yhat, epsilon) if yhat_ is None else (yhat, epsilon, yhat_)
+    for x in arrs:
+        if type(x) is not np.ndarray or x.dtype != np.float64 or x.ndim != 2 or not x.flags.forc:
+            return None
+    n, N = yhat.shape
+    q = epsilon.shape[0]
+    if (n, q) != (ghx.shape[1], ghu.shape[1]) or epsilon.shape[1] != N or (yhat_ is not None and yhat_.shape != (n, N)):
+        return None
+    out = _lssi2_context((ghx, ghu, ghxx, ghuu, ghxu), constant, None if yhat_ is None else ss, N)
+    if out is None:
+        return None
+    c, keep, nw = out
+    yf, ef = not (yhat if yhat_ is None else yhat_).flags.c_contiguous, not epsilon.flags.c_contiguous
+    k = _kron_layout((n, N), yf, (n, N), yf), _kron_layout((q, N), ef, (q, N), ef), _kron_layout((n, N), yf, (q, N), ef)
+    if None in k:
+        return None
+    work = np.empty(nw)
+    c[21:24], c[24] = k, _addr(work)
+    m = ghx.shape[0]
+    y, y_ = np.empty((m, N)), None if yhat_ is None else np.empty((m, N))
+    L.pydyn_lssi2_np(_addr(c), *_view(yhat), *(_view(yhat_) if yhat_ is not None else (None, 1, 1)), *_view(epsilon), _addr(y),
+                     None if yhat_ is None else _addr(y_))
+    return y if yhat_ is None else (y, y_)
+
+
+class ParticleStep:
+    """The steps of a particle filter at order 2 (``_ckernels/particle.c``) for one model and number of particles; the arrays that do not
+    change are looked at once.  Made by :func:`particle_step`."""
+
+    def __init__(self, L, rf, N, Qc, octave, pruning, context):
+        self.L, self.N, self.octave, self.pruning = L, N, int(octave), pruning
+        self.c, self.keep, nw = context
+        self.m, self.n, self.q = (int(x) for x in self.c[:3])
+        self.work = np.empty(nw + (2 * self.n + self.q) * N)
+        self.c[24] = _addr(self.work)
+        self.ssv = _contiguous(rf.state_variables_steady_state)
+        self.Qc = Qc
+        self.head = _addr(self.c), self.octave, *_view(Qc)
+        n, q = self.n, self.q
+        # eps = Qc @ z is by rows; the states by rows or by columns
+        self.kf = [(_kron_layout((n, N), f, (n, N), f), _kron_layout((q, N), False, (q, N), False), _kron_layout((n, N), f, (q, N), False))
+                   for f in (False, True)]
+
+    def move(self, z, X, X1):
+        """``iterate_law_of_motion(X, Qc @ z, rf, pruning, X1)``, or None."""
+        n, N = self.n, self.N
+        f = X.flags
+        byrow = f.c_contiguous
+        k = self.kf[0 if byrow else 1]
+        if (z.shape != (self.q, N) or z.dtype != np.float64 or X.shape != (n, N) or X.dtype != np.float64 or not f.forc or None in k
+                or (X1 is not None) != self.pruning):
+            return None
+        vz = _view(z)
+        if vz is None:
+            return None
+        if X1 is not None and (X1.shape != (n, N) or X1.dtype != np.float64 or not X1.flags.forc or X1.flags.c_contiguous != byrow):
+            return None
+        self.c[21:24] = k
+        order = "F" if self.octave else "C"
+        y = np.empty((self.m, N), order=order)
+        y1 = None if X1 is None else np.empty((self.m, N), order=order)
+        self.L.pydyn_pf_move(*self.head, *vz, _addr(self.ssv), _addr(X), None if X1 is None else _addr(X1), int(byrow), _addr(y),
+                             None if y1 is None else _addr(y1))
+        return y, y1
+
+
+def particle_step(rf, N, Qc, octave, pruning):
+    """A :class:`ParticleStep`, or None when the Python code has to run."""
+    L = _lib if _tried else lib()
+    if L is None or rf.order != 2 or rf.use_k_order_solver or N < 2 or N >= 2 ** 31:
+        return None
+    mats = rf.ghx, rf.ghu, rf.ghxx, rf.ghuu, rf.ghxu
+    if any(type(M) is not np.ndarray or M.dtype != np.float64 or M.ndim != 2 for M in mats):
+        return None
+    q, n = rf.ghu.shape[1], rf.ghx.shape[1]
+    if octave:
+        if pruning and n < q:
+            return None
+        mats = tuple(np.asfortranarray(M) for M in mats)
+    if type(Qc) is not np.ndarray or Qc.shape != (q, q) or _view(Qc) is None or rf.state_variables_steady_state.shape != (n,):
+        return None
+    context = _lssi2_context(mats, rf.constant, rf.steadystate, N)
+    return None if context is None else ParticleStep(L, rf, N, Qc, octave, pruning, context)
+
+
+def pf_weigh(y, Yt, mf1, H, cst, octave, work):
+    """``lnw, max(lnw)`` of the prediction errors ``Yt - y[mf1]`` (H: their covariance, ``cst`` its constant), or None when the Python code
+    has to run.  ``work``: room for 2 p N."""
+    L = _lib if _tried else lib()
+    if L is None or y.dtype != np.float64 or y.ndim != 2 or Yt.dtype != np.float64 or H.dtype != np.float64:
+        return None
+    p, N = len(mf1), y.shape[1]
+    vy, vH = _addr_strides(y), _addr_strides(H)
+    if vy is None or vH is None or Yt.shape != (p,) or H.shape != (p, p) or not p or not N:
+        return None
+    if p > 7 and not y.flags.c_contiguous:
+        return None                             # numpy may add up the errors of a particle in pairs
+    mf1 = np.ascontiguousarray(mf1, np.int64)
+    if octave and p > 1 and not _lyap_ready[0]:
+        from . import reflapack as _rl
+        _set_lapack(L, _rl._LIBS[1])
+    Yt = _contiguous(Yt)
+    lnw = np.empty(N)
+    d = _c_double()
+    if L.pydyn_pf_weigh(int(octave), p, N, _addr(Yt), *vy, _addr(mf1), *vH, float(cst), _addr(work), _addr(lnw), _byref(d)):
+        return None
+    return lnw, d.value
+
+
+def pf_weights(w, lnw, dfac):
+    """``(sum, w * exp(lnw - dfac) / sum)`` in Octave's arithmetic (contiguous arrays of one length, kernels available)."""
+    out = np.empty(len(w))
+    return _lib.pydyn_pf_weights(len(w), _addr(w), _addr(lnw), dfac, _addr(out)), out
+
+
+def kitagawa(weights, u):
+    """The indices of ``nonlinear_filters.traditional_resampling`` with one uniform number, or None when the Python code has to run."""
+    L = _lib if _tried else lib()
+    if L is None or weights.dtype != np.float64 or not len(weights):
+        return None
+    weights = _contiguous(weights)
+    idx = np.empty(len(weights), np.int64)
+    return None if L.pydyn_pf_kitagawa(len(weights), _addr(weights), float(u), _addr(idx)) else idx
+
+
+def mt_words(state, skip, n):
+    """``n`` words of ``numpy.random.MT19937`` (``random_raw``) after the first ``skip`` of them from its state ``{"key": .., "pos": ..}``:
+    ``(words, state at the first of them)``; None without the kernels."""
+    L = _lib if _tried else lib()
+    if L is None:
+        return None
+    key, pos = np.array(state["key"], np.uint32), ctypes.c_int64(int(state["pos"]))
+    if key.shape != (624,) or not 0 <= pos.value <= 624:
+        return None
+    out = np.empty(n, np.uint64)
+    if skip:
+        L.pydyn_mt_words(_addr(key), _byref(pos), skip, None)
+    first = {"key": key.copy(), "pos": pos.value}
+    L.pydyn_mt_words(_addr(key), _byref(pos), n, _addr(out))
+    return out, first
+
+
+def pf_gather(y, rows, idx):
+    """``y[rows][:, idx]`` by columns for a float64 array ``y`` with N columns and indices ``idx`` of :func:`kitagawa` (kernels available)."""
+    out = np.empty((len(rows), len(idx)), order="F")
+    s0, s1 = y.strides
+    rows = np.ascontiguousarray(rows, np.int64)
+    _lib.pydyn_pf_gather(len(rows), len(idx), _addr(y), s0 >> 3, s1 >> 3, _addr(rows), _addr(idx), _addr(out))
+    return out
 
 
 def simult2_cov(ghx, ghu, ghxx, ghuu, ghxu, cst, ys, y0, ex, pruning, first, last):

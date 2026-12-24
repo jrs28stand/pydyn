@@ -190,16 +190,25 @@ class MTStream:
         self._origin = self._bg.state             # generator state at self._buf[0]
         self._buf = np.empty(0, np.uint64)
         self._p = 0
+        self._behind = False                      # True: self._bg is not at the end of self._buf (the words came from the compiled loop)
 
     # -- raw words
     def _refill(self, need):
         """Make at least ``need`` unread words available: rewind to the first unread word and draw a new block."""
-        if self._p < len(self._buf):              # unread words: put the generator back at the first of them
+        n = max(int(need), self._BLOCK)
+        out = _ckernel.mt_words(self._origin["state"], self._p, n)      # the lines below, compiled
+        if out is not None:
+            self._buf, first = out
+            self._origin = {**self._origin, "state": first}
+            self._p, self._behind = 0, True
+            return
+        if self._p < len(self._buf) or self._behind:     # unread words: put the generator back at the first of them
             self._bg.state = self._origin
             if self._p:
                 self._bg.random_raw(self._p)
+            self._behind = False
         self._origin = self._bg.state
-        self._buf = self._bg.random_raw(max(int(need), self._BLOCK))
+        self._buf = self._bg.random_raw(n)
         self._p = 0
 
     def _take(self, k):
