@@ -1,0 +1,8 @@
+nkbase pydyn as is -549.112517812052
+nkbase pydyn zeroed -549.112517812052
+nkbase JDyn as is -548.8338885476279
+nkbase JDyn zeroed -549.1125178118366
+borrow pydyn as is -972.0463377174947
+borrow pydyn zeroed -972.0463377213732
+borrow JDyn as is -972.0196702319383
+borrow JDyn zeroed -972.0196702319383

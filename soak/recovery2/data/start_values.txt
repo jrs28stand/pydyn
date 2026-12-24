@@ -1,0 +1,10 @@
+nkbase rules: ghx 7.8e-11 ghu 1.3e-12
+   pydyn total - (rule x1 + ghu u): 0.0e+00;  pydyn rules vs JDyn rules on the same x1, u: 3.9e-11;  JDyn total - JDyn rules on pydyn's x1: 2.2e-06
+   state difference implied by JDyn's totals, by eigen-direction of P0 (smallest first): [5.5e-09 5.2e-13 2.0e-13 4.6e-13 3.8e-13 2.9e-12 9.6e-13 4.8e-12 2.5e-13
+ 5.0e-12 6.2e-11]
+   eigenvalues of P0: [-6.6e-18  7.0e-09  1.8e-06  2.5e-06  3.0e-05  3.7e-04  9.9e-04  2.7e-03
+  2.3e-02  6.4e-02  1.7e+00]
+borrow rules: ghx 5.7e-14 ghu 8.9e-16
+   pydyn total - (rule x1 + ghu u): 0.0e+00;  pydyn rules vs JDyn rules on the same x1, u: 7.1e-15;  JDyn total - JDyn rules on pydyn's x1: 6.7e-07
+   state difference implied by JDyn's totals, by eigen-direction of P0 (smallest first): [3.1e-09 2.5e-16 5.0e-16]
+   eigenvalues of P0: [9.7e-19 1.1e-03 9.9e-03]

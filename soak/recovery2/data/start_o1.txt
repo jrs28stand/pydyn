@@ -1,0 +1,8 @@
+nkbase: states 11, eigenvalues of P0 below 1e-12 of the largest: 1; smallest/largest -2.5e-17
+  difference between ports: transition 9.4e-13, shock covariance 7.3e-16, P0 2.1e-11 (largest element 1.7e+00), square root 8.2e-12
+  Lyapunov residual: pydyn 2.2e-16, JDyn 2.2e-16
+  JDyn's inputs in scipy's solver: root differs from pydyn's by 8.2e-12, from JDyn's by 6.0e-14
+borrow: states 3, eigenvalues of P0 below 1e-12 of the largest: 1; smallest/largest 1.1e-16
+  difference between ports: transition 1.1e-16, shock covariance 0.0e+00, P0 5.2e-18 (largest element 5.5e-03), square root 9.2e-11
+  Lyapunov residual: pydyn 8.7e-19, JDyn 8.7e-19
+  JDyn's inputs in scipy's solver: root differs from pydyn's by 1.0e-10, from JDyn's by 2.0e-10

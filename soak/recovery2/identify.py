@@ -107,8 +107,11 @@ def report():
         n, p = len(d["truth"]), len(d["obs"])
         print(f"\n######## {name}: binding {d['binding']:.3f}, draws without a solution {d['redrawn']}/{d['draws']}")
         for share in SHARES:
-            rows = [r for k, r in store.rows.items() if k.startswith(f"{name}|{share}|") and k.endswith(dict(borrow="|0.001", nkbase="|mm1e-07", sw="|mm1e-05")[name])]
+            rows = [r for k, r in store.rows.items() if k.startswith(f"{name}|{share}|") and k.endswith(dict(borrow="|0.001", nkbase="|mm1e-07", sw="|1e-05")[name])]
             good = [r for r in rows if "info" in r]
+            if not good:
+                print(f"== ME {share:.0%}; not computed at the step used for this model")
+                continue
             L = linear(name, share)
             E = sum(np.array(r["info"]) for r in good) / len(good)
             score = np.array([r["score"] for r in good])
