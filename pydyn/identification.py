@@ -109,17 +109,31 @@ def cosn(H):
     """Multiple cosine of the first column of ``H`` with the span of the others (``cosn.m``)."""
     H = np.asarray(H, float)
     y, X = H[:, 0], H[:, 1:]
-    if X.shape[1] == 0:
-        b = np.zeros(0)
-    else:
-        b = _lstsq_vec(X, y)
-        if not np.isfinite(b).all():
-            b = np.zeros_like(b)
+    return _cosine(y, X, _lstsq_vec(X, y) if X.shape[1] else np.zeros(0))
+
+
+def _cosine(y, X, b):
+    """:func:`cosn` once the least-squares coefficients ``b`` of ``y`` on the columns of ``X`` are known."""
+    if X.shape[1] and not np.isfinite(b).all():
+        b = np.zeros_like(b)
     yhat = X @ b if X.shape[1] else np.zeros_like(y)
     big = np.abs(yhat).max() if yhat.size else 0.0
     if 1e-290 < big < 1e290 or rank(yhat.reshape(-1, 1)):            # the rank of one column is 1 unless it is zero
         return float(abs(y @ yhat / np.sqrt((y @ y) * (yhat @ yhat))))
     return 0.0
+
+
+def cosn_many(Hs):
+    """``[cosn(H) for H in Hs]`` for matrices of one shape, with all the least-squares problems given to LAPACK in one call (the same
+    ``dgelsd`` of each, without the argument handling per problem)."""
+    if _FAST_LSTSQ is not None and len(Hs) > 1 and Hs[0].shape[0] and Hs[0].shape[1] > 1:
+        A, rhs = np.stack([H[:, 1:] for H in Hs]), np.stack([H[:, :1] for H in Hs])
+        if np.isfinite(A).all() and np.isfinite(rhs).all():
+            x, _, _, err = _FAST_LSTSQ(A, rhs, EPS / 2, "gelsd", False, False)
+            if not err:
+                n = A.shape[2]
+                return [_cosine(H[:, 0], H[:, 1:], x[k, :n, 0].copy()) for k, H in enumerate(Hs)]
+    return [cosn(H) for H in Hs]
 
 
 def mldivide(A, B):
@@ -226,9 +240,9 @@ def checks(X, test_flag, tol_rank, tol_sv, param_nbr=None):
     else:
         Mco = np.full(param_nbr, np.nan)
         cols = list(range(Xn.shape[1]))
-        for ii in cols:
-            others = [k for k in cols if k != ii]
-            Mco[ind1[ii]] = cosn(np.hstack([Xn[:, [ii]], Xn[:, others]] + ([Xrest] if Xrest.shape[1] else [])))
+        rest = [Xrest] if Xrest.shape[1] else []
+        if cols:
+            Mco[ind1[cols]] = cosn_many([np.hstack([Xn[:, [ii]], Xn[:, [k for k in cols if k != ii]]] + rest) for ii in cols])
     ixno = 0
     with np.errstate(invalid="ignore"):
         low = np.nanmin(1 - Mco) if np.any(~np.isnan(Mco)) else np.inf
@@ -253,12 +267,14 @@ def checks(X, test_flag, tol_rank, tol_sv, param_nbr=None):
     if test_flag != 0:
         Pco = np.full((param_nbr, param_nbr), np.nan)
         cols = list(range(Xn.shape[1]))
+        rest = [Xrest] if Xrest.shape[1] else []
+        pairs = [(ii, jj) for ii in cols for jj in range(ii + 1, len(cols))]
         for ii in cols:
             Pco[ind1[ii], ind1[ii]] = 1
-            for jj in range(ii + 1, len(cols)):
-                v = cosn(np.hstack([Xn[:, [ii]], Xn[:, [jj]]] + ([Xrest] if Xrest.shape[1] else [])))
-                Pco[ind1[ii], ind1[jj]] = v
-                Pco[ind1[jj], ind1[ii]] = v
+        values = cosn_many([np.hstack([Xn[:, [ii]], Xn[:, [jj]]] + rest) for ii, jj in pairs]) if pairs else []
+        for (ii, jj), v in zip(pairs, values):
+            Pco[ind1[ii], ind1[jj]] = v
+            Pco[ind1[jj], ind1[ii]] = v
         for j in range(param_nbr):
             if Mco[j] > 1 - tol_rank:
                 jweak[j] = 1
@@ -971,7 +987,7 @@ def bruteforce(J, max_dim_cova_group, tol_deriv):
         for ii in range(tot):
             tmp = [k for k in range(tot) if k != ii]
             combos = list(itertools.combinations(tmp, ll))
-            c2 = np.array([cosn(np.hstack([J[:, [ii]], J[:, list(cm)]])) for cm in combos])
+            c2 = np.array(cosn_many([np.hstack([J[:, [ii]], J[:, list(cm)]]) for cm in combos]))
             cosnJ[ii, ll - 1] = np.max(c2)
             if cosnJ[ii, ll - 1] > tol_deriv:
                 if ll > 1 and (cosnJ[ii, ll - 1] - cosnJ[ii, ll - 2]) < tol_deriv:
