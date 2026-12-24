@@ -571,6 +571,14 @@ use `lik_init=1`, or leave `analytic_derivation` out.
 When a simulation with `allow_nonfinite_values` fails, `display_critical_variables.m` indexes past the endogenous variables and Dynare stops. pydyn reports the failed
 simulation and goes on, in both modes.
 
+<a id="dynare-bug-tune-jscale-student"></a>
+#### `mh_tune_jscale` with a Student proposal (`tune-jscale-student`) - noted, not supported
+
+`calibrate_mh_scale_parameter.m` compares the name of the proposal with `==`, which stops for two names of different length. It reads
+`options_.posterior_sampler_options.rwmh.proposal_distribution`: with that set to `'rand_multivariate_student'` by a MATLAB line, Dynare stops, and pydyn refuses in
+both modes. With `posterior_sampler_options=('proposal_distribution','rand_multivariate_student')` Dynare runs: it tunes the scale with the Gaussian proposal and
+samples with the Student one. pydyn does the same, and warns.
+
 <a id="dynare-bug-check-after-order3"></a>
 #### `check` after an order-3 `stoch_simul` (`check-after-order3`) - noted, not corrected
 

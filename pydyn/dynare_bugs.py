@@ -392,6 +392,9 @@ _LIST = [
     _b("allow-nonfinite-after-failed-step",
        "perfect_foresight_solver with allow_nonfinite_values stops in display_critical_variables after a failed step; noted only, "
        "pydyn goes on", noted=True),
+    _b("tune-jscale-student",
+       "mh_tune_jscale with options_.posterior_sampler_options.rwmh.proposal_distribution='rand_multivariate_student' stops in "
+       "calibrate_mh_scale_parameter.m; noted only, pydyn refuses the combination", noted=True),
 ]
 BUGS = {b.id: b for b in _LIST}
 
