@@ -179,7 +179,14 @@ class Engine:
     def _solve_regime(self, z, prev, U, cub):
         h, rb = self.h, self.h.rb
         N, T, nb, k, R = self.N, self.T, h.nb, len(rb._cv), z.shape[1]
-        v = h._Gall @ z + h._c0all[:, None]
+        if _rl.regroup() and not cub:                             # without the columns that are exactly zero and the rows of the cubature
+            if "_Gall_used" not in h.__dict__:
+                h._Gall_used = np.flatnonzero((h._Gall != 0).any(axis=0))
+                h._Gall_part = np.ascontiguousarray(h._Gall[:(nb + k) * N, h._Gall_used])
+            v = h._Gall_part @ z[h._Gall_used]
+            v += h._c0all[:(nb + k) * N, None]
+        else:
+            v = h._Gall @ z + h._c0all[:, None]
         A = v[:nb * N].reshape(nb, N, R).copy()
         A[:, 0] += h._aCb @ prev + h._aJb @ U
         A += h._a0b[:, None, None]

@@ -133,6 +133,20 @@ def _orthogonalise(Z, V):
     return (E / np.sqrt(w)) @ E.T @ Z
 
 
+_kept_draws = {}
+
+
+def _draws_of(s):
+    """``Draws(s)``, kept for the next filter with the same settings (they do not depend on the parameters)."""
+    key = (s["members"], s["draws"], s["moment_matching"], s["seed"])
+    got = _kept_draws.get(key)
+    if got is None:
+        _kept_draws.clear()
+        got = _kept_draws[key] = Draws(dict(s))
+    got.s = dict(s)
+    return got
+
+
 def _normals(dim, N, kind, key, match):
     """(dim, N) standard normals of the stream ``key`` (a tuple of non-negative integers)."""
     if dim == 0:
@@ -334,11 +348,6 @@ class _Batched:
             return Xn, failed
         except (OBCError, np.linalg.LinAlgError) as exc:
             self.last_error = str(exc)
-            if eng is not None and len(eng.failures) > self.max_failed:      # the point is rejected anyway
-                failed = np.zeros(N, bool)
-                failed[list(eng.failures)] = True
-                self.binding = np.zeros((N, self.n_c), bool)
-                return np.zeros((self.dim, N)), failed
         finally:
             if eng is not None:
                 eng.failures = None
@@ -568,7 +577,7 @@ def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample
     Y = np.atleast_2d(np.asarray(Y, float))
     p, T = Y.shape
     H = np.asarray(H, float)
-    draws = draws or Draws(s)
+    draws = draws or _draws_of(s)
     injected = injected or {}
     rows = np.asarray(trans.obs_rows if obs_rows is None else obs_rows, int)
     rootQ, rootH = sym_root(Sigma_e), sym_root(H)
@@ -814,9 +823,10 @@ def _guided(trans, X, y, rows, H, rootQ, rng, defensive, scale, newton, chunk, f
         if fast is not None:
             out, ok = fast.observe(z)
             left = np.flatnonzero(~ok)
-            if left.size:                                       # the complete solver decides
-                out[:, left] = trans.step(X[:, left], U[:, left])[0][rows]
-            return out
+            if left.size <= trans.max_failed:
+                if left.size:                                   # the complete solver decides
+                    out[:, left] = trans.step(X[:, left], U[:, left])[0][rows]
+                return out                                      # (with more failures `step` gives up members that have a solution: below)
         out = np.empty((p, N))
         for a in range(0, N, chunk):
             out[:, a:a + chunk] = trans.step(X[:, a:a + chunk], U[:, a:a + chunk])[0][rows]
