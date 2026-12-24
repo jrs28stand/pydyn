@@ -645,6 +645,10 @@ def compute_Pinf_Pstar(mf, T, R, Q, qz_criterium=1 + 1e-6, restrict_columns=None
         indx = np.asarray(restrict_columns, int)
     else:
         indx = np.flatnonzero(np.max(np.abs(T), axis=0) >= 1e-10)
+    if _rl.regroup():                          # the steps below in C (_ckernels/regroup.c), equal up to rounding
+        res = _ckernel.pinf_pstar(mf, T, R, Q, indx, 2 - qz_criterium)
+        if res is not None:
+            return res
     indx0 = _not_in(npf, indx)
     np0 = len(indx0)
     T0 = T[np.ix_(indx0, indx)]

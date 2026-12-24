@@ -229,9 +229,14 @@ def lib():
     L.pydyn_rg_univariate_filter.restype = _i
     L.pydyn_rg_univariate_filter.argtypes = [_i] * 3 + [_vp] * 9 + [_i, _d, _d, _d, _vp]
     L.pydyn_rg_solution.restype = _i
-    L.pydyn_rg_solution.argtypes = [_i, _i, _i, _vp, _vp, _d, _d] + [_vp] * 5
+    L.pydyn_rg_solution.argtypes = [_i, _i, _i, _vp, _vp, _d, _d] + [_vp] * 8
     L.pydyn_rg_lik.restype = _i
-    L.pydyn_rg_lik.argtypes = [_i] * 5 + [_vp] * 6 + [_i] + [_vp] * 4 + [_i] + [_d] * 5 + [_i, _d] + [_vp] * 4
+    L.pydyn_rg_lik.argtypes = [_i] * 5 + [_vp] * 6 + [_i] + [_vp] * 4 + [_i] + [_d] * 5 + [_i, _d] + [_vp] * 4 + [_vp, _i, _vp, _d]
+    L.pydyn_rg_ad_univariate.restype = _i
+    L.pydyn_rg_ad_univariate.argtypes = [_i] * 7 + [_d, _d] + [_vp] * 20
+    L.pydyn_rg_pinf_pstar.restype = L.pydyn_rg_diffuse_stage.restype = _i
+    L.pydyn_rg_pinf_pstar.argtypes = [_i] * 4 + [_vp] * 5 + [_d, _vp, _vp]
+    L.pydyn_rg_diffuse_stage.argtypes = [_i] * 4 + [_vp] * 9 + [_d, _d, _d, _vp, _vp]
     L.pydyn_rg_lyapunov.restype = _i
     L.pydyn_rg_lyapunov.argtypes = [_i, _i, _vp, _vp, _vp, _q, _q, _d, _vp]
     L.pydyn_rg_level.restype = _i
@@ -482,6 +487,41 @@ def rl_lasr(forward, z, col0, c, s):
     return True
 
 
+def pinf_pstar(mf, T, R, Q, col, threshold):
+    """``kalman.compute_Pinf_Pstar`` (``_ckernels/regroup.c``, equal up to rounding): ``(Pstar, Pinf)`` or None."""
+    L = _lib if _tried else lib()
+    n = T.shape[0]
+    if L is None or n > REGROUP_MAX or not L.pydyn_rg_level(-1) or not quick_ready():
+        return None
+    mf, col = np.ascontiguousarray(mf, np.int64), np.ascontiguousarray(col, np.int64)
+    T, R, Q = [_contiguous(np.asarray(x, float)) for x in (T, R, Q)]
+    k = Q.shape[0]
+    if (T.shape != (n, n) or R.shape != (n, k) or Q.shape != (k, k) or mf.ndim != 1 or not mf.size or not 0 <= mf.min() <= mf.max() < n
+            or not col.size or col.min() < 0 or col.max() >= n or np.any(np.diff(col) <= 0) or not all(np.isfinite(x).all() for x in (T, R, Q))):
+        return None
+    Ps, Pi = np.empty((n, n)), np.empty((n, n))
+    if L.pydyn_rg_pinf_pstar(n, k, mf.size, col.size, _addr(mf), _addr(T), _addr(R), _addr(Q), _addr(col), threshold, _addr(Ps), _addr(Pi)):
+        return None
+    return Ps, Pi
+
+
+def diffuse_stage(uni, Y, a, Pinf, Pstar, T, QQ, H, z, data_index, kalman_tol, diffuse_tol, log2pi):
+    """``kalman.kalman_filter_d`` / ``univariate_kalman_filter_d`` with ``Z`` = rows ``z`` of the identity: ``(dlik, a, Pstar)``, or the
+    status (1: singular, 2: a variance that is zero but for rounding, 3: the Python code has to run).  For the tests: an estimation calls
+    ``pydyn_rg_lik``."""
+    pp, smpl = Y.shape
+    n = T.shape[0]
+    Y, T, QQ, H = [np.ascontiguousarray(x, float) for x in (Y, T, QQ, H)]
+    a, Pinf, Pstar, z = np.array(a, float), np.array(Pinf, float, order="C"), np.array(Pstar, float, order="C"), np.ascontiguousarray(z, np.int64)
+    _sizes("diffuse_stage", a=(a, (n,)), Pinf=(Pinf, (n, n)), Pstar=(Pstar, (n, n)), T=(T, (n, n)), QQ=(QQ, (n, n)), H=(H, (pp, pp)), z=(z, (pp,)))
+    if pp and not 0 <= z.min() <= z.max() < n:
+        raise ValueError("diffuse_stage: an element of z is not the index of a state")
+    obs, dlik, s = None if data_index is None else _obs_mask(data_index, smpl, pp), np.zeros(smpl), ctypes.c_int(0)
+    st = lib().pydyn_rg_diffuse_stage(int(uni), n, pp, smpl, *[_addr(x) for x in (Y, a, Pinf, Pstar, T, QQ, H, z)], _ptr(obs), kalman_tol,
+                                      diffuse_tol, log2pi, _addr(dlik), _byref(s))
+    return st if st else (dlik[:s.value], a, Pstar)
+
+
 def quick_ready():
     """Can :func:`quick_solution` run?"""
     L = lib()
@@ -489,22 +529,30 @@ def quick_ready():
 
 
 def quick_solution(n, k, vals, pos, qz_criterium, zero_threshold, is_state, ys, loggable):
-    """``pydyn_rg_solution`` (``_ckernels/regroup.c``): ``(G, H)`` from the non-zeros of the Jacobian, or None.  The caller has checked ``pos``;
+    """``pydyn_rg_solution`` (``_ckernels/regroup.c``): ``(G, H)`` from the non-zeros of the Jacobian, ``(status, eig, counts,
+    rcond)`` as :func:`first_order` when there is no solution, or None.  The caller has checked ``pos``;
     ``is_state``, ``loggable``: n bytes; ``ys``: n numbers (loglinear) or None."""
     if vals.shape != pos.shape:
         return None
     G, H = np.empty((n, n)), np.empty((n, k))
-    if _lib.pydyn_rg_solution(n, k, vals.size, _addr(vals), _addr(pos), qz_criterium, zero_threshold, _addr(is_state),
-                              None if ys is None else _addr(ys), _addr(loggable), _addr(G), _addr(H)):
+    eig, cnt = np.empty(4 * n + 1), (ctypes.c_int * 6)()
+    p = _addr(eig)
+    st = _lib.pydyn_rg_solution(n, k, vals.size, _addr(vals), _addr(pos), qz_criterium, zero_threshold, _addr(is_state),
+                              None if ys is None else _addr(ys), _addr(loggable), _addr(G), _addr(H), p, cnt, p + 32 * n)
+    if st == 0:
+        return G, H
+    if st == 1:
         return None
-    return G, H
+    ns, npred, nboth, nfwrd, sdim, cplx = cnt
+    nd = npred + 2 * nboth + nfwrd
+    return st, eig[:2 * nd].view(np.complex128).copy() if cplx else eig[:nd].copy(), (ns, npred, nboth, nfwrd, sdim), eig[4 * n]
 
 
 class PlainLikelihood:
     """The steps of ``Estimation._minus_loglik`` after the first-order solution in one call, for the plain case (``pydyn_rg_lik`` in
     ``_ckernels/regroup.c``; the caller decides what is plain).  Holds what does not change between evaluations; ``key``: what it was made from."""
 
-    def __init__(self, key, restrict, z, obs_decl, data, data_index, no_more_missing):
+    def __init__(self, key, restrict, z, obs_decl, data, data_index, no_more_missing, restrict_columns):
         self.key = key
         i64 = lambda v: np.array(v, np.int64)             # noqa: E731 - copies: the compiled code trusts these sizes and positions
         self.r, self.z, self.od, self.data = i64(restrict), i64(z), i64(obs_decl), np.ascontiguousarray(data, float)
@@ -513,6 +561,9 @@ class PlainLikelihood:
         self.nmm = int(no_more_missing)
         n = self.r.size
         self.keep = np.zeros(2 + 3 * n * n)
+        self.col = i64(restrict_columns)
+        self.dp = ctypes.c_int(0)
+        self.col_ok = self.col.size > 0 and self.col.min() >= 0 and self.col.max() < n and bool(np.all(np.diff(self.col) > 0))
         self.fixed = [_addr(x) for x in (self.r, self.z, self.od)]
         self.tail = _addr(self.data), None if self.obs is None else _addr(self.obs)
         self.top = max((int(v.max()) for v in (self.r, self.od) if v.size), default=0)
@@ -520,9 +571,11 @@ class PlainLikelihood:
                    and 0 <= min(int(v.min()) for v in (self.r, self.z, self.od)) and int(self.z.max()) < n and lib().pydyn_rg_level(-1) > 0
                    and (_scipy_ready[0] or _scipy_lapack(lib())))
 
-    def __call__(self, ys, G, H, Q, Hm, loglinear, kalman_tol, riccati_tol, threshold, cthr, harvey, presample, log2pi, a0=None):
+    def __call__(self, ys, G, H, Q, Hm, loglinear, kalman_tol, riccati_tol, threshold, cthr, harvey, presample, log2pi, a0=None,
+                 diffuse_tol=None):
         """``(minus the log likelihood, densities)`` or None when the Python code has to run.  ``a0``: the state before the first
-        period (all variables), or None: zero."""
+        period (all variables), or None: zero.  ``diffuse_tol``: lik_init = 3 with this diffuse_kalman_tol; ``dp.value`` is then the number of
+        diffuse periods.  2: a variance that is zero but for rounding decides (Estimation._minus_loglik_ungrouped)."""
         n, k, pp = G.shape[0], H.shape[1], self.pp
         G, H, Q, Hm, ys = [_contiguous(x) for x in (G, H, Q, Hm, ys)]
         if (G.shape != (n, n) or H.shape != (n, k) or Q.shape != (k, k) or Hm.shape != (pp, pp) or ys.shape != (n,) or self.top >= n
@@ -532,12 +585,17 @@ class PlainLikelihood:
             if a0.shape != (n,):
                 return None
             a0 = np.ascontiguousarray(a0[self.r], float)
+        if diffuse_tol is not None and not self.col_ok:
+            return None
         out = np.empty(self.smpl + 1)
         p = _addr(out)
-        if _lib.pydyn_rg_lik(n, k, self.r.size, pp, self.smpl, _addr(G), _addr(H), *self.fixed, _addr(ys), loglinear, _addr(Q), _addr(Hm),
+        self.dp.value = 0
+        st = _lib.pydyn_rg_lik(n, k, self.r.size, pp, self.smpl, _addr(G), _addr(H), *self.fixed, _addr(ys), loglinear, _addr(Q), _addr(Hm),
                              *self.tail, self.nmm, kalman_tol, riccati_tol, threshold, cthr, harvey, presample, log2pi,
-                             _addr(self.keep), p, p + 8 * self.smpl, None if a0 is None else _addr(a0)):
-            return None
+                             _addr(self.keep), p, p + 8 * self.smpl, None if a0 is None else _addr(a0),
+                             *((None, 0, None, 0.0) if diffuse_tol is None else (_byref(self.dp), self.col.size, _addr(self.col), diffuse_tol)))
+        if st:
+            return 2 if st == 2 else None
         return float(out[-1]), out[:-1]
 
 
@@ -1564,6 +1622,38 @@ def ad_filter_np(Y, a, P, T, QQ, H, z, D, kalman_tol, riccati_tol, presample, ss
         if st == 4:
             st = f(*order, k, mm, pp, smpl, int(presample), -1 if undecided else int(bool(ss_all())), float(kalman_tol), float(riccati_tol),
                    *[_ptr(x) for x in arrs], _p(DLIK), _p(out))
+    return None if st else (DLIK, out)
+
+
+def ad_univariate(Y, a, P, T, QQ, Hd, z, D, kalman_tol, riccati_tol, presample, ss_all, full):
+    """The univariate filter with analytic derivatives, equal up to rounding (``_ckernels/regroup.c``): ``analytic_hessian.univariate_filter_full``
+    (``full``: ``(DLIK, Hess)``, parameter on the last axis of the arrays of ``D``) or ``analytic_derivation.univariate_filter`` (``(DLIK, dlik)``,
+    parameter first).  None when the Python code has to run (a variance not above ``kalman_tol``, no kernels).  ``ss_all``: as for :func:`ad_filter`."""
+    L = _lib if _tried else lib()
+    pp, smpl = Y.shape
+    n, k = T.shape[0], int(D["k"])
+    if L is None or not (pp and smpl and k) or n > REGROUP_MAX or not L.pydyn_rg_level(-1):
+        return None
+    c = lambda x: np.ascontiguousarray(x, float)                                      # noqa: E731
+    front = (lambda x: c(np.moveaxis(np.asarray(x, float), -1, 0))) if full else c      # parameter first
+    z = np.ascontiguousarray(z, np.int64)
+    arrs = [c(Y), c(a), c(P), c(T), c(QQ), c(Hd), z, front(D["DT"]), front(D["DYss"]), front(D["DOm"]), c(D["DH"]) if full else c(np.asarray(D["DH"]).T),
+            front(D["DP"])]
+    shapes = [(pp, smpl), (n,), (n, n), (n, n), (n, n), (pp,), (pp,), (k, n, n), (k, n), (k, n, n), (pp, k), (k, n, n)]
+    if full:
+        nc = k * (k + 1) // 2
+        arrs += [c(np.asarray(D["D2T"], float).T.reshape(nc, n, n).transpose(0, 2, 1)), c(D["D2Yss"]), _unvech_pages(D["D2Om"], n), c(D["D2H"]),
+                 _unvech_pages(D["D2P"], n)]
+        shapes += [(nc, n, n), (n, k, k), (nc, n, n), (pp, k, k), (nc, n, n)]
+    if any(x.shape != s for x, s in zip(arrs, shapes)) or not 0 <= z.min() <= z.max() < n:
+        return None
+    DLIK, out = np.empty(k), np.empty((k, k) if full else (smpl, k))
+    ptrs = [_addr(x) for x in arrs] + ([] if full else [None] * 5) + [_addr(DLIK)] + ([_addr(out), None] if full else [None, _addr(out)])
+    st = 4
+    for undecided in (True, False):
+        if st == 4:
+            st = L.pydyn_rg_ad_univariate(int(full), k, n, pp, smpl, int(presample), -1 if undecided else int(bool(ss_all())), float(kalman_tol),
+                                          float(riccati_tol), *ptrs)
     return None if st else (DLIK, out)
 
 

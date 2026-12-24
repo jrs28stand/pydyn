@@ -98,3 +98,18 @@ h1 = mh_optimal_bandwidth(x, length(x), -1, 'gaussian');
     f = np.ravel(r.vars["f"])
     assert f[[0, 5, 15]] == pytest.approx([0.18353041228873238, 1.0672142284348518, 0.16075686278623802], rel=1e-12)
     assert np.ravel(r.vars["a"])[[0, 15]] == pytest.approx([-1 / 6, 7 / 6], rel=1e-14)
+
+
+def test_reads_argument(tmp_path):
+    """prior_restrictions: the model is solved again for ``dr`` only when the routine can read it"""
+    from pydyn.results_ppf import _reads_argument
+    f = tmp_path / "r.m"
+    head = "function v = r(M_, dr, ss, varargin_)\n"
+    for body, reads in (("v = M_.params(1);\n", False), ("% dr is not used\nv = 1;\n", False), ("v = dr.ghx(1);\n", True), ("eval('x = dr;');\nv = 1;\n", True),
+                        ("whos\nv = 1;\n", True), ("v = 1;\nend\nfunction w = h(dr)\nw = 1;\n", True), ("v = 1; % dr\n", True), ("v = xdr + dr_;\n", False)):
+        f.write_text(head + body)
+        assert _reads_argument(f, "r", 1) is reads, body
+    f.write_text("function v = r(M_, ...\n   ~, ss)\nv = 1;\n")
+    assert _reads_argument(f, "r", 1) is False
+    f.write_text("function v = r(varargin)\nv = 1;\n")
+    assert _reads_argument(f, "r", 1) is True

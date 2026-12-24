@@ -9,12 +9,14 @@
 An evaluation of the likelihood of a small model spends most of its time not in arithmetic but between the functions that do it.  For a model with a
 compiled ``steady_state_model`` block (or a linear one that its initial values solve), solved with the QZ decomposition at order 1, :class:`QuickSolution` does what
 ``steady.steady_state`` and ``Estimation._solve_from_steady_state`` do in the same order with the same numbers (tests/test_quick_solution.py: bit
-for bit), on Python lists and with one call of the compiled code.  It only ever gives a finished solution: whatever else happens (an error, a residual above
-the tolerance, a value that is not finite, Blanchard-Kahn conditions that fail) gives None, and the general functions then run from the start and decide.
+for bit), on Python lists and with one call of the compiled code.  It gives a finished solution or, where the Blanchard-Kahn or the rank condition
+fails, the error of the general solver; whatever else happens (an error, a residual above the tolerance, a value that is not finite) gives None, and the
+general functions then run from the start and decide.
 """
 from __future__ import annotations
 
 import math
+import weakref
 from operator import is_ as _is
 
 import numpy as np
@@ -22,6 +24,7 @@ import numpy as np
 from . import _ckernel, bytecode, optimal_policy, steady
 from . import model as _model
 from . import options as _opt
+from . import perturbation as _pt
 
 _STEADY_STATE = steady.steady_state
 
@@ -45,7 +48,7 @@ class QuickSolution:
         if (m.steady_state_fn is not None or not steady.COMPILE_BLOCK or not steady.DYNARE_CHECKS or steady.WARM_START
                 or m.steady_state_model is None and getattr(m, "steady_state_file", None) is not None
                 or steady.steady_state is not _STEADY_STATE or _model.CODEGEN != "fast" or m._det_view is not None or m.n_exo_det
-                or getattr(m, "_ext_names", None) or getattr(m, "functions", None) or getattr(m, "matlab_functions", None)
+                or getattr(m, "_ext_names", None) or getattr(m, "functions", None)
                 or getattr(m, "_reduction_default", None) is not None or getattr(est, "_aim", False)
                 or any(tokens[i] is not None for i in range(10, 14))            # methods replaced on the model
                 or optimal_policy.is_ramsey(m) or optimal_policy.is_discretionary(m) or bytecode.uses_bytecode(m)
@@ -87,7 +90,9 @@ class QuickSolution:
         if res is None:                                          # steady_state has not run with these options yet
             return None
         tol, check, _, _, _ = res[0]
-        return min(tol, 1e-8) if check and res[1] else None
+        if not res[1]:
+            return None
+        return min(tol, 1e-8) if check else math.inf             # steady(nocheck), and the estimations with a diffuse filter: no check
 
     def steady(self, m, p_in):
         """``steady_state(m, p_in)`` as lists, or None."""
@@ -110,7 +115,7 @@ class QuickSolution:
                     return None
                 if not max(abs(a - b) for a, b in zip(p, p0)) > 1e-12:
                     p = p0
-            r = self.resid(y, x, p, None)
+            r = self.resid(y, x, p, None) if tol < math.inf else ()
             if len(r) and not (math.isfinite(sum(r)) and max(r) <= tol and -min(r) <= tol):
                 return None
             return [float(v) for v in y], [float(v) for v in p]
@@ -128,7 +133,55 @@ class QuickSolution:
             return None
         ys = np.array(y)
         r = _ckernel.quick_solution(self.n, self.k, v, self.pos, self.qz, self.zt, self.is_state, ys if self.log_at else None, self.loggable)
-        return None if r is None else (ys, *r, np.array(p))
+        if r is None:
+            return None
+        if len(r) == 4:                          # no solution: the errors of perturbation._solve_compiled, without a second decomposition
+            st, eig, (_, npred, nboth, nfwrd, sdim), rc = r
+            if st == 2:
+                raise _pt._zero_eigenvalue_error(eig)
+            if st == 3:
+                raise _pt._bk_error(eig, sdim, npred + nboth, nboth + nfwrd, self.qz)
+            raise _pt._rank_error(eig, sdim, rc)
+        return (ys, *r, np.array(p))
+
+
+    def jacobian(self, y, p):
+        """``model.dynamic_jac`` at the steady state from lists (dense), or None."""
+        try:
+            v = np.array(self.jac(y * 3, self.x, p, y), dtype=float)
+        except _model.FAST_ERRORS:
+            return None
+        if v.shape != self.pos.shape:
+            return None
+        g = np.zeros(self.n * (3 * self.n + self.k))
+        g[self.pos] = v
+        return g.reshape(self.n, 3 * self.n + self.k)
+
+
+class _OfModel:
+    """What :class:`QuickSolution` reads of an estimation, for a model alone (the steady state and the Jacobian only)."""
+
+    options = {"loglinear": False, "qz_criterium": 1.0, "qz_zero_threshold": None}
+    _state_var = np.zeros(0, int)
+
+    def __init__(self, model):
+        self.model, self._loggable = model, np.zeros(model.n_endo, bool)
+
+
+_MODELS = weakref.WeakKeyDictionary()
+
+
+def steady_and_jacobian(model, params):
+    """``(ys, params, J)`` for ``perturbation.first_order``: ``steady_state`` and ``dynamic_jac`` without their layers, bit for bit; or None."""
+    e = _MODELS.get(model)
+    if e is None:
+        e = _MODELS[model] = _OfModel(model)
+    q = quick(e)
+    if q is None:
+        return None
+    s = q.steady(model, np.asarray(params, float))
+    J = None if s is None else q.jacobian(*s)
+    return None if J is None else (np.array(s[0]), np.array(s[1]), J)
 
 
 def quick(est):

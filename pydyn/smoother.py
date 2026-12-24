@@ -1231,7 +1231,7 @@ _FROM_ESTIMATION = ("datafile", "first_obs", "nobs", "prefilter", "loglinear", "
 
 # --------------------------------------------------------------------------------- public: smoother
 @_scoped
-def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, mcmc=None, _reuse=None, _no_init_states=False,
+def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, mcmc=None, _reuse=None, _no_init_states=False, _loaded=None,
            **options) -> SmootherResult:
     """Kalman filter and smoother (Dynare's ``calib_smoother`` and ``evaluate_smoother``).
 
@@ -1369,8 +1369,14 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
     if isinstance(src, (str, Path)):
         from .dates import data_xls_options
         xls = data_xls_options(model, src, xls, Path(model.json_dir).parents[2] if hasattr(model, "json_dir") else None)
-    loaded = load_data(src, varobs, base_dir=Path(model.json_dir).parents[2] if hasattr(model, "json_dir") else None,
-                       xls_sheet=xls.get("xls_sheet"), xls_range=xls.get("xls_range"))
+    key = (repr(src), tuple(varobs), repr(xls)) if _loaded is not None and isinstance(src, (str, Path)) else None
+    if key is not None and _loaded.get("key") == key:              # (the draws of a posterior analysis: the same file)
+        loaded = _loaded["data"].copy()
+    else:
+        loaded = load_data(src, varobs, base_dir=Path(model.json_dir).parents[2] if hasattr(model, "json_dir") else None,
+                           xls_sheet=xls.get("xls_sheet"), xls_range=xls.get("xls_range"))
+        if key is not None:
+            _loaded.update(key=key, data=loaded.copy())
     raw = loaded
     if loglinear and not opts["logdata"]:
         with np.errstate(invalid="ignore", divide="ignore"):
