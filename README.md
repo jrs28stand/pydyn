@@ -532,6 +532,7 @@ final value of `homotopy_setup`. In pydyn a plain `steady;` uses the present val
 In `parameters r t q; t=0.4; change_type(var) t;` the driver writes `M_.params(k) = 0.4` with `k` the number of `t` among its new type, here the second endogenous
 variable: the second parameter is overwritten, silently. pydyn only defines the workspace variable `t`; `replicate_dynare_bugs=True` overwrites the parameter too.
 No warning where the parameter is set again before anything reads it.
+Where the variable's new number exceeds the number of parameters, Dynare lengthens `M_.params`; pydyn does not.
 
 <a id="dynare-bug-ivf-shock-mapping-names"></a>
 #### Smoothed shocks of OccBin's inversion filter with a permuted mapping (`ivf-shock-mapping-names`)
