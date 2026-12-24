@@ -530,6 +530,12 @@ In `parameters r t q; t=0.4; change_type(var) t;` the driver writes `M_.params(k
 variable: the second parameter is overwritten, silently. pydyn only defines the workspace variable `t`; `replicate_dynare_bugs=True` overwrites the parameter too.
 No warning where the parameter is set again before anything reads it.
 
+<a id="dynare-bug-ivf-shock-mapping-names"></a>
+#### Smoothed shocks of OccBin's inversion filter with a permuted mapping (`ivf-shock-mapping-names`)
+
+The filtered shocks are in the order of `IVF_shock_observable_mapping`; `IVF_posterior.m` stores them in declaration order, so with `[3 2]` shocks 2 and 3 appear under
+each other's names in `oo_.SmoothedShocks`. pydyn gives each shock its own series; `replicate_dynare_bugs=True` reproduces Dynare.
+
 <a id="dynare-bug-check-after-order3"></a>
 #### `check` after an order-3 `stoch_simul` (`check-after-order3`) - noted, not corrected
 

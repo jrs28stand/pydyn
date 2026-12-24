@@ -373,6 +373,9 @@ _LIST = [
     _b("change-type-parameter-value",
        "a parameter's value given before change_type makes it a variable (t = 0.4;) is written to M_.params at the number of t in its "
        "new type: it silently overwrites another parameter"),
+    _b("ivf-shock-mapping-names",
+       "OccBin's inversion filter with an IVF_shock_observable_mapping out of declaration order: IVF_posterior.m stores the smoothed "
+       "shocks under each other's names"),
 ]
 BUGS = {b.id: b for b in _LIST}
 
