@@ -55,7 +55,7 @@ def python(f, octave=False):
 
 
 #: compiled functions with a Python definition in both modes
-OFF = ("particle_step", "pf_weigh", "kitagawa", "libm_array")
+OFF = ("particle_step", "pf_weigh", "kitagawa", "libm_array", "trtrs_stack", "gm_quad", "qr_factor")
 
 
 @pytest.fixture(params=MODES, ids=lambda o: "octave" if o else "default")
@@ -223,3 +223,75 @@ def test_generator_words():
         x = python(lambda: getattr(a, f)(k)) if t % 3 == 0 else getattr(a, f)(k)
         assert same(x, python(lambda: getattr(b, f)(k)))
         assert np.array_equal(a.get_state(), python(b.get_state))
+
+
+FILTERS = [("apf", {}), ("apf", {"pruning": True}), ("cpf", {}), ("cpf", {"cpf_weights": "murrayjonesparslow"}),
+           ("cpf", {"proposal_approximation": "montecarlo"}), ("cpf", {"proposal_approximation": "cubature"}), ("gf", {}),
+           ("gf", {"proposal_approximation": "cubature", "distribution_approximation": "cubature"}),
+           ("gf", {"proposal_approximation": "montecarlo", "distribution_approximation": "montecarlo"}), ("gmf", {}),
+           ("gmf", {"proposal_approximation": "cubature", "distribution_approximation": "cubature"}), ("nlkf", {}),
+           ("nlkf", {"proposal_approximation": "cubature"}), ("nlkf", {"unscented_alpha": 0.3}), ("gf", {"unscented_alpha": 0.3})]
+
+
+@pytest.mark.parametrize("name, kw", FILTERS, ids=lambda x: x if isinstance(x, str) else "-".join(map(str, x.values())))
+def test_other_filters(octave, name, kw):
+    rng = np.random.default_rng(7)
+    good = 0
+    for trial in range(16):
+        m, n, q, p = dims(rng, 5)
+        rf = model(rng, m, n, q, min(p, 3) if trial % 3 else p)
+        p = len(rf.mf1)
+        if name in ("gf", "gmf"):
+            rf.H = 0.3 * np.eye(p)
+        Y = rf.steadystate[rf.mf1][:, None] + 0.4 * rng.normal(size=(p, 5))
+        if trial % 4 == 0:
+            Y[rng.random(Y.shape) < 0.3] = np.nan
+        o = nf.ParticleOptions(number_of_particles=int(rng.choice([1, 10, 60])), resampling=str(rng.choice(["systematic", "generic"])),
+                               replicate_bugs=bool(trial % 2), **kw)
+        f = lambda: nf.FILTERS[name](rf, Y, 1, o, octave_rng.OctaveRandomStream(trial))        # noqa: E731
+        a, b = result(f), python(f, octave)
+        assert same(a[0], b[0]) and same(a[1], b[1]), (trial, a, b)
+        good += not isinstance(a[0], str)
+    assert good
+
+
+def test_triangular_solves_and_square_roots():
+    rng = np.random.default_rng(8)
+    used = [0, 0, 0]
+    from pydyn import nonlinear_filters_corrected as nlc
+    from scipy import linalg
+    for _ in range(800):
+        n, K, N = int(rng.integers(1, 22)), int(rng.choice([1, 2, 5, 30])), int(rng.choice([1, 2, 7, 60]))
+        S = np.tril(rng.normal(size=(K, n, n))) + 2 * np.eye(n)
+        if rng.random() < 0.1:
+            S[int(rng.integers(K)), 0, 0] = 0.0
+        S = spoil(rng, S)
+        if rng.random() < 0.5:                               # pages with contiguous columns
+            S = np.ascontiguousarray(S.transpose(0, 2, 1)).transpose(0, 2, 1)
+        E = spoil(rng, rng.normal(size=(K, n)))
+        a = ck.trtrs_stack(S, E)
+        b = result(lambda: np.stack([linalg.solve_triangular(S[i], E[i], lower=True, check_finite=False) for i in range(K)]))
+        if a is not None:
+            used[0] += 1
+            assert same(a, b)
+        else:
+            assert isinstance(b, tuple)
+        P = np.asarray(np.moveaxis(S, 0, 2), order="CF"[int(rng.integers(2))])
+        if rng.random() < 0.3:
+            P = P.transpose(1, 0, 2)
+        mu, X = rng.normal(size=(n, K)), np.asarray(spoil(rng, rng.normal(size=(n, N))), order="CF"[int(rng.integers(2))])
+        used[1] += result(lambda: ck.gm_quad(mu, P, X)) is not None
+        f = lambda: nf._gm_likelihood(mu, P, X)                                                 # noqa: E731
+        a, b = result(f), python(f)
+        assert same(a, b) if not isinstance(b, tuple) else a == b
+        for lower in (True, False):
+            L = np.asarray(S[0] if lower else S[0].T, order="CF"[int(rng.integers(2))])
+            for B in (X, E[0]):
+                a = result(lambda: nf.solve_triangular(L, B, lower))
+                b = result(lambda: linalg.solve_triangular(L, B, lower=lower, check_finite=False))
+                assert same(a, b) if not isinstance(b, tuple) else a == b
+        A = np.asarray(spoil(rng, rng.normal(size=(int(rng.integers(1, 90)), int(rng.integers(1, 70))))), order="CF"[int(rng.integers(2))])
+        used[2] += ck.qr_factor(A) is not None
+        a, b = result(lambda: nlc._triangular_factor(A)), python(lambda: nlc._triangular_factor(A))
+        assert same(a, b), A.shape
+    assert min(used) > 300, used

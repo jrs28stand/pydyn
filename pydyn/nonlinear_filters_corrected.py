@@ -34,6 +34,8 @@ import numpy as np
 from scipy import linalg
 from scipy.special import gammaln
 
+from . import _ckernel
+
 _LOG2PI = math.log(2 * math.pi)
 _BLOCK = 200_000                      # most columns passed to the law of motion at once by the conditional particle filter
 
@@ -70,11 +72,19 @@ def _regular(H):
 
 
 # ====================================================================== square roots
+def _solve_lower(L, B, check_finite=False):
+    from .nonlinear_filters import solve_triangular
+    return solve_triangular(L, B, True, check_finite)
+
+
 def _triangular_factor(A):
     """Upper triangular ``R`` with a non-negative diagonal and ``R'R = A'A`` (stacks allowed); as many rows as columns."""
     k, m = A.shape[-2:]
     if k < m:
         A = np.concatenate([A, np.zeros(A.shape[:-2] + (m - k, m))], axis=-2)
+    out = _ckernel.qr_factor(A) if A.ndim == 2 else None      # the lines below, compiled
+    if out is not None:
+        return out
     R = np.linalg.qr(A, mode="r")
     d = np.diagonal(R, axis1=-2, axis2=-1)
     return R * np.where(d < 0, -1.0, 1.0)[..., :, None]
@@ -163,13 +173,13 @@ def _joint_update(dO, dZ, wc, L, Hi, err):
         F = semidefinite_root((dO * wc) @ dO.T + Hi)
         if F is None or np.any(np.diag(F) <= 0):
             return None
-        C = linalg.solve_triangular(F, (dO * wc) @ dZ.T, lower=True).T
+        C = _solve_lower(F, (dO * wc) @ dZ.T, True).T
         V = (dZ * wc) @ dZ.T - C @ C.T
         S = semidefinite_root(0.5 * (V + V.T))
         if S is None:
             return None
         d = np.diag(F)
-    u = linalg.solve_triangular(F, err, lower=True)
+    u = _solve_lower(F, err, True)
     return C @ u, S, -0.5 * (p * _LOG2PI + float(u @ u)) - float(np.sum(np.log(d)))
 
 
@@ -213,7 +223,7 @@ def _gaussian_step(rf, y, obs, mean, S, Lq, opts, rng, N, cloud=None, collapse=N
     tmp = _law(rf, mean[:, None] + S @ z[:n] if R is not None or cloud is None else cloud, Lq @ z[n:])
     ll = 0.0
     if R is not None:
-        u = linalg.solve_triangular(L, y[i][:, None] - tmp[rf.mf1[i], :], lower=True, check_finite=False)
+        u = _solve_lower(L, y[i][:, None] - tmp[rf.mf1[i], :])
         lw = (-0.5 * (np.sum(u * u, axis=0) + np.sum(z * z, axis=0) - np.sum(x * x, axis=0) + const)
               + float(np.sum(np.log(np.diag(R)))))
         top = np.max(lw)
@@ -433,7 +443,7 @@ def conditional_particle_filter(rf, Y, start, opts, rng):
         z = mu + np.einsum("nab,bn->an", R, xi)
         tmp = _law(rf, X, Lq @ z)
         if opts.cpf_weights == "murrayjonesparslow":
-            u = linalg.solve_triangular(L, Y[i, t][:, None] - tmp[rf.mf1[i], :], lower=True, check_finite=False)
+            u = _solve_lower(L, Y[i, t][:, None] - tmp[rf.mf1[i], :])
             inc = (-0.5 * (np.sum(u * u, axis=0) + np.sum(z * z, axis=0) - np.sum(xi * xi, axis=0) + const)
                    + np.sum(np.log(np.diagonal(R, axis1=1, axis2=2)), axis=1))
         else:
@@ -460,7 +470,7 @@ def student_log_density(E, V, nu):
     """Log density of the multivariate Student distribution (scale ``V``, ``nu`` degrees of freedom) at the columns of ``E``."""
     p = E.shape[0]
     L = linalg.cholesky(V, lower=True)
-    u = linalg.solve_triangular(L, E, lower=True, check_finite=False)
+    u = _solve_lower(L, E)
     return (gammaln((nu + p) / 2) - gammaln(nu / 2) - 0.5 * p * math.log(nu * math.pi) - np.sum(np.log(np.diag(L)))
             - 0.5 * (nu + p) * np.log1p(np.sum(u * u, axis=0) / nu))
 
@@ -507,7 +517,7 @@ def auxiliary_particle_filter(rf, Y, start, opts, rng):
         if i is None:
             lik[t] = 0.0
             continue
-        u = linalg.solve_triangular(L, Y[i, t][:, None] - tmp[rf.mf1[i], :], lower=True, check_finite=False)
+        u = _solve_lower(L, Y[i, t][:, None] - tmp[rf.mf1[i], :])
         lw = lw - 0.5 * (const + np.sum(u * u, axis=0))
         top = np.max(lw)
         if not np.isfinite(top):

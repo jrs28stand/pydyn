@@ -28,6 +28,9 @@ int pydyn_np_solve(int n, int nrhs, const double *A, int64_t sa0, int64_t sa1, c
 void pydyn_mtimes(int64_t m, int64_t n, int64_t p, const double *A, int64_t a0, int64_t a1, const double *B, int64_t b0, int64_t b1, double *C);
 int pydyn_oct_solve(int n, int nrhs, const char *A, int64_t a0, int64_t a1, int trans, int typ, double *X, double *rc);
 
+/* perturbation.c */
+void pydyn_scipy_trtrs(char *uplo, char *trans, int n, int nrhs, double *A, double *B, int *info);
+
 #if defined(__GNUC__) && !defined(__clang__) && defined(__x86_64__) && defined(__linux__)
 #define CLONES __attribute__((target_clones("avx512f", "avx2", "default")))
 #else
@@ -337,4 +340,103 @@ void pydyn_mt_words(uint32_t *key, int64_t *pos, int64_t n, uint64_t *out)
         if (out) { mt_temper(k, key + *pos, out); out += k; }
         *pos += k; n -= k;
     }
+}
+
+/* ------------------------------------------------------------------------------------------------ triangular systems and square roots */
+/* scipy.linalg.solve_triangular(A, B, lower=..) for A n x n with strides in elements, f: A.flags.f_contiguous (scipy then hands A itself to
+ * dtrtrs, else its transpose).  B: n x nrhs by columns, overwritten.  a: room for n n.  Returns dtrtrs's info */
+static int sp_trtrs(int n, int nrhs, const double *A, bint a0, bint a1, int f, int lower, double *B, double *a)
+{
+    int info = 0;
+    for (int i = 0; i < n; i++) for (int j = 0; j < n; j++) a[f ? j * n + i : i * n + j] = A[i * a0 + j * a1];
+    pydyn_scipy_trtrs(lower == f ? "L" : "U", f ? "N" : "T", n, nrhs, a, B, &info);
+    return info;
+}
+
+/* The solutions of S[k] x = B[k] (S: K x n x n with strides in elements, lower triangles; B, X: K x n by rows), one dtrtrs each.
+ * 1: a singular matrix (Python repeats the step and gives the error) */
+int pydyn_trtrs_stack(bint K, int n, const double *S, bint sk, bint s0, bint s1, int f, const double *B, double *X)
+{
+    double *a = (double *)malloc(sizeof(double) * (size_t)(n * n + 1));
+    int bad = !a;
+    memcpy(X, B, sizeof(double) * (size_t)(K * n));
+    for (bint k = 0; k < K && !bad; k++) bad = sp_trtrs(n, 1, S + k * sk, s0, s1, f, 1, X + k * n, a) != 0;
+    free(a);
+    return bad;
+}
+
+/* numpy's pairwise sum of n contiguous numbers */
+static double np_pairwise(bint n, const double *a)
+{
+    if (n < 8) {
+        double r = -0.0;
+        for (bint i = 0; i < n; i++) r += a[i];
+        return r;
+    }
+    if (n <= 128) {
+        double r[8];
+        bint i;
+        for (i = 0; i < 8; i++) r[i] = a[i];
+        for (i = 8; i < n - (n % 8); i += 8) for (int j = 0; j < 8; j++) r[j] += a[i + j];
+        double s = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
+        for (; i < n; i++) s += a[i];
+        return s;
+    }
+    bint n2 = n / 2;
+    n2 -= n2 % 8;
+    return np_pairwise(n2, a) + np_pairwise(n - n2, a + n2);
+}
+
+/* nonlinear_filters._gm_likelihood: out[k, j] = sum(foo ** 2) with foo = S[:, :, k] \ (X[:, j] - mu[:, k]) (_mldivide) for the M components
+ * and the nov columns of X; n > 1.  Strides in elements.  1: a matrix that is not triangular (or has a NaN) or is singular */
+int pydyn_gm_quad(bint M, int n, bint nov, const double *S, bint s0, bint s1, bint sk, int f, const double *mu, bint m0, bint mk,
+                  const double *X, bint x0, bint x1, double *out)
+{
+    double *a = (double *)malloc(sizeof(double) * ((size_t)n * (size_t)n + (size_t)n * (size_t)nov + 1)), *B = a + (size_t)n * n;
+    int bad = !a;
+    for (bint k = 0; k < M && !bad; k++) {
+        const double *s = S + k * sk;
+        int lo = 1, up = 1;
+        for (int i = 0; i < n; i++)
+            for (int j = 0; j < n; j++) {
+                const double v = s[i * s0 + j * s1];
+                if (v != v) bad = 1;
+                if (v != 0.0) { if (j > i) lo = 0; else if (j < i) up = 0; }
+            }
+        if (bad || !(lo || up)) { bad = 1; break; }
+        for (bint j = 0; j < nov; j++) for (int i = 0; i < n; i++) B[j * n + i] = X[i * x0 + j * x1] - mu[i * m0 + k * mk];
+        if (sp_trtrs(n, (int)nov, s, s0, s1, f, lo, B, a)) { bad = 1; break; }
+        for (bint j = 0; j < nov; j++) {
+            double *b = B + j * n;
+            for (int i = 0; i < n; i++) b[i] = b[i] * b[i];
+            out[k * nov + j] = 0.0 + np_pairwise(n, b);
+        }
+    }
+    free(a);
+    return bad;
+}
+
+/* nonlinear_filters_corrected._triangular_factor of one matrix A (k x m, k >= m): R = numpy.linalg.qr(A, mode="r") (dgeqrf of the
+ * column-major copy, the work space LAPACK asks for), R * where(diag(R) < 0, -1, 1)[:, None].  R: m x m by rows. */
+typedef void (*geqrf_t)(bint *, bint *, double *, bint *, double *, double *, bint *, bint *);
+static geqrf_t f_geqrf;
+void pydyn_set_geqrf(void *f) { f_geqrf = (geqrf_t)f; }
+
+int pydyn_np_qr_factor(bint k, bint m, const double *A, bint a0, bint a1, double *R)
+{
+    if (k < m || m < 1) return 1;
+    double q, *a = NULL, *w;
+    bint lw = -1, info = 0;
+    f_geqrf(&k, &m, &q, &k, &q, &q, &lw, &info);
+    lw = (bint)q > m ? (bint)q : m;
+    if (info || !(a = (double *)malloc(sizeof(double) * (size_t)(k * m + m + lw)))) return 1;
+    w = a + k * m;
+    for (bint j = 0; j < m; j++) for (bint i = 0; i < k; i++) a[j * k + i] = A[i * a0 + j * a1];
+    f_geqrf(&k, &m, a, &k, w, w + m, &lw, &info);
+    for (bint i = 0; i < m && !info; i++) {
+        const double s = a[i * k + i] < 0 ? -1.0 : 1.0;
+        for (bint j = 0; j < m; j++) R[i * m + j] = (j < i ? 0.0 : a[j * k + i]) * s;
+    }
+    free(a);
+    return info != 0;
 }

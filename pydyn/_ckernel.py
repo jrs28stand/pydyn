@@ -44,6 +44,7 @@ _addressof, _c_double, _c_char, _byref = ctypes.addressof, ctypes.c_double, ctyp
 
 #: symbols of numpy's OpenBLAS (scipy-openblas64, ILP64) in the order pydyn_set_blas takes them
 _BLAS = ["scipy_cblas_dgemm64_", "scipy_cblas_dgemv64_", "scipy_cblas_ddot64_", "scipy_dgetrf_64_", "scipy_dgesv_64_"]
+_NEEDED = _BLAS + ["scipy_dgeqrf_64_"]
 
 
 def library_path() -> Path:
@@ -79,7 +80,7 @@ def _numpy_blas():
     libs = Path(np.__file__).resolve().parent.parent / "numpy.libs"
     for path in sorted(glob.glob(str(libs / "libscipy_openblas64_*.so*"))):
         L = ctypes.CDLL(path)
-        if all(hasattr(L, s) for s in _BLAS):
+        if all(hasattr(L, s) for s in _NEEDED):
             return L
     raise OSError("numpy's OpenBLAS (scipy-openblas64) not found")
 
@@ -123,6 +124,15 @@ def lib():
     L.pydyn_pf_weights.argtypes = [ctypes.c_int64, _vp, _vp, _d, _vp]
     L.pydyn_pf_kitagawa.restype = _i
     L.pydyn_pf_kitagawa.argtypes = [ctypes.c_int64, _vp, _d, _vp]
+    L.pydyn_trtrs_stack.restype = _i
+    L.pydyn_trtrs_stack.argtypes = [ctypes.c_int64, _i, _vp] + [ctypes.c_int64] * 3 + [_i, _vp, _vp]
+    L.pydyn_gm_quad.restype = _i
+    L.pydyn_gm_quad.argtypes = [ctypes.c_int64, _i, ctypes.c_int64, _vp] + [ctypes.c_int64] * 3 + [_i] + [_vp, ctypes.c_int64, ctypes.c_int64] * 2 + [_vp]
+    L.pydyn_set_geqrf.restype = None
+    L.pydyn_set_geqrf.argtypes = [_vp]
+    L.pydyn_set_geqrf(ctypes.cast(B.scipy_dgeqrf_64_, _vp))
+    L.pydyn_np_qr_factor.restype = _i
+    L.pydyn_np_qr_factor.argtypes = [ctypes.c_int64, ctypes.c_int64, _vp, ctypes.c_int64, ctypes.c_int64, _vp]
     L.pydyn_mt_words.restype = None
     L.pydyn_mt_words.argtypes = [_vp, _vp, ctypes.c_int64, _vp]
     L.pydyn_pf_gather.restype = None
@@ -835,7 +845,23 @@ def _kron_layout(a_shape, a_f, b_shape, b_f):
     return _kron_layouts[key]
 
 
+_context_kept = [None, None]
+
+
 def _lssi2_context(mats, constant, ss, N):
+    """:func:`_new_lssi2_context`, kept for the next call with the same arrays (the periods of a filter); the caller gets its own copy of the
+    numbers."""
+    args = (*mats, constant, ss)
+    old, out = _context_kept
+    if old is None or old[1] != N or not all(map(_is, old[0], args)):
+        out = _new_lssi2_context(mats, constant, ss, N)
+        if out is None or out[1][1] is not constant or out[1][2] is not ss:         # (a copy would not follow a change of the original)
+            return out
+        _context_kept[:] = (args, N), out
+    return out[0].copy(), out[1], out[2]
+
+
+def _new_lssi2_context(mats, constant, ss, N):
     """``(context, arrays to keep alive, doubles of work space used by pydyn_lssi2_np)`` of ``_ckernels/particle.c`` without the layouts of
     the Kronecker products (``context[21:24]``) and the work space (``context[24]``), or None."""
     m, n = mats[0].shape
@@ -1000,6 +1026,45 @@ def mt_words(state, skip, n):
     first = {"key": key.copy(), "pos": pos.value}
     L.pydyn_mt_words(_addr(key), _byref(pos), n, _addr(out))
     return out, first
+
+
+def trtrs_stack(S, B):
+    """``scipy.linalg.solve_triangular(S[i], B[i], lower=True, check_finite=False)`` for a stack ``S`` (K x n x n) and the rows of ``B``
+    (K x n), one call of scipy's dtrtrs each; None when the Python code has to run (no kernels, a singular matrix)."""
+    L = _lib if _tried else lib()
+    if L is None or not (_scipy_ready[0] or _scipy_lapack(L)):
+        return None
+    K, n = B.shape
+    if S.shape != (K, n, n) or not S.size or S.dtype != np.float64 or B.dtype != np.float64 or any(x & 7 for x in S.strides):
+        return None
+    B, X = _contiguous(B), np.empty((K, n))
+    if L.pydyn_trtrs_stack(K, n, S.__array_interface__["data"][0], *(x >> 3 for x in S.strides), int(S[0].flags.f_contiguous), _addr(B), _addr(X)):
+        return None
+    return X
+
+
+def gm_quad(mu, sqrtP, X):
+    """The sums of squares of ``nonlinear_filters._gm_likelihood`` (components x columns of ``X``), or None when the Python code has to run."""
+    L = _lib if _tried else lib()
+    if L is None or not (_scipy_ready[0] or _scipy_lapack(L)):
+        return None
+    n, nov = X.shape
+    M = mu.shape[1]
+    if n < 2 or not nov or not M or sqrtP.shape != (n, n, M) or any(a.dtype != np.float64 or any(x & 7 for x in a.strides) for a in (mu, sqrtP, X)):
+        return None
+    out = np.empty((M, nov))
+    p = lambda a: (a.__array_interface__["data"][0], *(x >> 3 for x in a.strides))               # noqa: E731
+    return None if L.pydyn_gm_quad(M, n, nov, *p(sqrtP), int(sqrtP[:, :, 0].flags.f_contiguous), *p(mu), *p(X), _addr(out)) else out
+
+
+def qr_factor(A):
+    """``nonlinear_filters_corrected._triangular_factor`` of one matrix with at least as many rows as columns, or None."""
+    L = _lib if _tried else lib()
+    if L is None or A.ndim != 2 or A.dtype != np.float64 or A.shape[0] < A.shape[1] or not A.size or (A.strides[0] | A.strides[1]) & 7:
+        return None
+    R = np.empty((A.shape[1], A.shape[1]))
+    p, a0, a1 = A.__array_interface__["data"][0], A.strides[0] >> 3, A.strides[1] >> 3
+    return None if L.pydyn_np_qr_factor(*A.shape, p, a0, a1, _addr(R)) else R
 
 
 def pf_gather(y, rows, idx):

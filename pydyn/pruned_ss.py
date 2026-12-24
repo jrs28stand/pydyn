@@ -30,6 +30,11 @@ def _num(x):
     return float(np.asarray(farr(x), float).ravel()[0])
 
 
+#: the fields the MEX file reads of its struct arguments (position: names); the others (most of M_, options_ and dr) are not converted
+_MEX_READS = {"local_state_space_iteration_k": {2: ("order_var", "ys", "restrict_var_list"),
+                                                3: ("nstatic", "npred", "nboth", "nfwrd", "exo_nbr"), 4: ("order", "threads")}}
+
+
 class PrunedStateSpaceMixin:
     def _functions_pruned(self):
         return {"pruned_SS.pruned_state_space_system": self.fn_pruned_state_space_system,
@@ -235,6 +240,8 @@ class PrunedStateSpaceMixin:
         from . import korder
         if not korder.have_mex(name):
             return None
+        reads = _MEX_READS.get(name, {})
+        args = [Struct({k: a[k] for k in reads[i] if k in a}) if i in reads and isinstance(a, Struct) else a for i, a in enumerate(args)]
         try:
             conv = [korder.from_matlab(a) for a in args]
         except TypeError:

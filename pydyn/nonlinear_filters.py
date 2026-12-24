@@ -46,6 +46,7 @@ reason.
 """
 from __future__ import annotations
 
+import functools
 import warnings
 from dataclasses import dataclass
 
@@ -208,7 +209,8 @@ def iterate_law_of_motion(StateVectors, epsilon, rf: ReducedForm, pruning=False,
         yhat = np.repeat(yhat, epsilon.shape[1], axis=1)
     if rf.use_k_order_solver:
         eps = np.zeros((epsilon.shape[0], 1)) if dynare_bug("particle-iterate-law-of-motion", rf.replicate_bugs) else epsilon
-        x = _mex("local_state_space_iteration_k", 1, yhat, eps, rf.k_dr, rf.k_M, rf.k_options, rf.k_udr)[0]
+        dr = {k: v for k, v in rf.k_dr.items() if k[:2] != "g_"}         # (the MEX file reads the tensors from k_udr)
+        x = _mex("local_state_space_iteration_k", 1, yhat, eps, dr, rf.k_M, rf.k_options, rf.k_udr)[0]
         return x, None
     if rf.order == 3:
         args = (rf.ghx, rf.ghu, rf.ghxx, rf.ghuu, rf.ghxu, rf.ghs2.reshape(-1, 1), rf.ghxxx, rf.ghuuu, rf.ghxxu,
@@ -244,13 +246,20 @@ def measurement_equations(StateVectors, rf: ReducedForm):
 
 # ====================================================================== numerical helpers
 def unscented_sigma_points(n, alpha=1.0, beta=2.0, kappa=1.0):
-    """Nodes ((2n+1) x n) and the weights W_m, W_c of the unscented transform."""
+    """Nodes ((2n+1) x n) and the weights W_m, W_c of the unscented transform (kept between calls: read-only arrays)."""
+    return _unscented_sigma_points(n, float(alpha), float(beta), float(kappa))
+
+
+@functools.lru_cache(maxsize=64)
+def _unscented_sigma_points(n, alpha, beta, kappa):
     lam = alpha ** 2 * (n + kappa) - n
     nodes = np.hstack([np.zeros((n, 1)), np.sqrt(n + lam) * np.hstack([np.eye(n), -np.eye(n)])]).T
     w0 = lam / (n + lam)
     temp = np.ones(2 * n) / (2 * (n + lam))
     W_m = np.concatenate([[w0], temp])
     W_c = np.concatenate([[w0 + (1 - alpha ** 2 + beta)], temp])
+    for a in (nodes, W_m, W_c):
+        a.flags.writeable = False
     return nodes, W_m, W_c
 
 
@@ -317,14 +326,34 @@ def _is_triangular(S):
     return np.array_equal(S, np.tril(S)) or np.array_equal(S, np.triu(S))
 
 
+_dtrtrs = linalg.get_lapack_funcs(("trtrs",), dtype=np.float64)[0]
+
+
+def solve_triangular(S, B, lower, check_finite=False):
+    """``scipy.linalg.solve_triangular(S, B, lower=lower, check_finite=check_finite)`` of float64 arrays: the same call of dtrtrs without
+    scipy's checks of the arguments."""
+    if check_finite and not (np.isfinite(S).all() and np.isfinite(B).all()):
+        return linalg.solve_triangular(S, B, lower=lower)                            # (gives the error)
+    if type(S) is not np.ndarray or type(B) is not np.ndarray or S.dtype != np.float64 or B.dtype != np.float64 or S.ndim != 2 \
+            or not B.size or S.shape != (B.shape[0],) * 2 or B.ndim > 2:
+        return linalg.solve_triangular(S, B, lower=lower, check_finite=False)
+    if S.flags.f_contiguous:
+        x, info = _dtrtrs(S, B, lower=lower, trans=0)
+    else:
+        x, info = _dtrtrs(S.T, B, lower=not lower, trans=1)
+    if info:
+        return linalg.solve_triangular(S, B, lower=lower, check_finite=False)         # (gives the error)
+    return x
+
+
 def _mldivide(S, B):
     S = np.atleast_2d(S)
     if S.shape == (1, 1):
         return B / S[0, 0]
     if np.array_equal(S, np.tril(S)):
-        return linalg.solve_triangular(S, B, lower=True, check_finite=False)
+        return solve_triangular(S, B, True)
     if np.array_equal(S, np.triu(S)):
-        return linalg.solve_triangular(S, B, lower=False, check_finite=False)
+        return solve_triangular(S, B, False)
     return np.linalg.solve(S, B)
 
 
@@ -703,9 +732,12 @@ def _batched_lower_chol(A):
 def _batched_probability2_zero_mean(S, E):
     """probability2(0, S_i, E_i) for stacks S (N x p x p, lower triangular) and E (N x p)."""
     p = E.shape[1]
-    foo = linalg.solve_triangular(S, E[:, :, None], lower=True, check_finite=False)[:, :, 0] \
-        if S.ndim == 2 else np.stack([linalg.solve_triangular(S[i], E[i], lower=True, check_finite=False)
-                                      for i in range(S.shape[0])])
+    from . import _ckernel
+    foo = _ckernel.trtrs_stack(S, E) if S.ndim == 3 else None
+    if foo is None:
+        foo = linalg.solve_triangular(S, E[:, :, None], lower=True, check_finite=False)[:, :, 0] \
+            if S.ndim == 2 else np.stack([linalg.solve_triangular(S[i], E[i], lower=True, check_finite=False)
+                                          for i in range(S.shape[0])])
     with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
         return np.exp(-0.5 * np.sum(foo * foo, axis=1)) / np.abs((2 * np.pi) ** (p / 2) *
                                                                   np.prod(np.diagonal(S, axis1=-2, axis2=-1), axis=-1)) + 1e-99
@@ -1076,6 +1108,12 @@ def _gm_likelihood(mu, sqrtP, X):
     M = mu.shape[1]
     lik = np.zeros((M, nov))
     normfact = (2 * np.pi) ** (dim / 2)
+    from . import _ckernel
+    quad = _ckernel.gm_quad(mu, sqrtP, X)                  # foo and the sums of its squares, compiled
+    if quad is not None:
+        with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
+            scale = np.abs(normfact * np.prod(np.diagonal(sqrtP), axis=1))
+            return np.exp(-0.5 * quad) / scale[:, None] + 1e-99
     for k in range(M):
         S = sqrtP[:, :, k]
         foo = _mldivide(S, X - mu[:, [k]])
