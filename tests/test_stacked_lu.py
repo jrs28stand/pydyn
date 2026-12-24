@@ -245,7 +245,7 @@ def test_perfect_foresight_paths(tmp_path, monkeypatch, opt):
         r = pydyn.dynare(str(tmp_path / "m.mod"))
         assert r.oo_["deterministic_simulation"]["status"]
         out[on] = np.asarray(r.oo_["endo_simul"], float)
-        assert (on == "1" and "solve_algo=2" not in opt) == any(calls)          # solve_algo=2: blocks through the general code
+        assert (on == "1") == any(calls)
     assert np.abs(out["0"] - out["1"]).max() < 1e-10 * np.abs(out["0"]).max()
 
 
@@ -277,6 +277,31 @@ def test_a_block_evaluates_its_own_periods(tmp_path):
         assert np.abs(f - r0[j1]).max() < 1e-13
         J = J.toarray() if sparse.issparse(J) else J
         assert np.abs(J - D[np.ix_(j1, near)]).max() < 1e-13 * np.abs(D).max()
+
+
+@needs
+def test_line_search_on_a_block_is_the_whole_evaluation(tmp_path, monkeypatch):
+    """solve_algo=2: solve1 on a block with its own periods against solve1 with the whole system, block by block (the step limit included)."""
+    import pydyn
+    from pydyn import steady
+    (tmp_path / "m.mod").write_text(RBC.replace("OPT", "stack_solve_algo=7, solve_algo=2"))
+    real, seen = steady._own_periods, []
+
+    def both(part, tolf, tolx, maxit, factor, line_search=False):
+        f = real(part, tolf, tolx, maxit, factor, line_search)
+
+        def g(j1, j2, x):
+            r = f(j1, j2, x)
+            if r is not None:
+                assert line_search
+                y, err, _ = steady._solve1(part.__self__, x, tolf, tolx, maxit, j1, j2)
+                assert err == r[1] and np.abs(y - r[0]).max() <= 1e-10 * np.abs(y).max()
+                seen.append(len(j1))
+            return r
+        return g
+    monkeypatch.setattr(steady, "_own_periods", both)
+    pydyn.dynare(str(tmp_path / "m.mod"))
+    assert len(seen) > 30 and max(seen) > 60
 
 
 @needs

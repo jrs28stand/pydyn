@@ -2161,9 +2161,9 @@ def _rcond_sparse(A, limit=None):
     return 1.0 / (anorm * inv_norm) if anorm * inv_norm > 0 else 0.0
 
 
-def _solve1(fun, x, tolf, tolx, maxit, j1=None, j2=None):
+def _solve1(fun, x, tolf, tolx, maxit, j1=None, j2=None, size=None):
     """matlab/optimization/solve1.m (``solve_algo`` 1, 2 and 12) with the analytic Jacobian (``j1``, ``j2``: the equations and
-    unknowns of the block, 0-based; default all): Newton's
+    unknowns of the block, 0-based; default all; ``size``: ``x' * x`` where ``x`` is only a part of the unknowns): Newton's
     method with the line search of lnsrch1 (a Levenberg-Marquardt direction when the Jacobian is nearly singular).
     ``fun(x)`` returns the residuals and the Jacobian. Returns ``(x, errorflag, errorcode)``. The reciprocal condition number
     of the Jacobian is the exact 1-norm one (Octave: ``rcond`` for a full, ``1/condest`` for a sparse matrix, estimates of it;
@@ -2182,7 +2182,7 @@ def _solve1(fun, x, tolf, tolx, maxit, j1=None, j2=None):
     f = 0.5 * _dot(fvec, fvec)
     if np.max(np.abs(fvec), initial=0.0) < tolf * tolf:
         return x, False, -1
-    stpmax = stpmx * max(np.sqrt(_dot(x, x)), nn)
+    stpmax = stpmx * max(np.sqrt(_dot(x, x) if size is None else size), nn)
     errorflag = False
     for _ in range(int(maxit)):
         fvec, fjac = fun(x)
@@ -2300,8 +2300,8 @@ def _not_found(model, ys, x, params, message):
     return err
 
 
-def _own_periods(part, tolf, tolx, maxit, factor):
-    """``f(j1, j2, x)``: :func:`_trust_region` on the block of the equations ``j1`` and the unknowns ``j2`` of a stacked problem, with a function
+def _own_periods(part, tolf, tolx, maxit, factor, line_search=False):
+    """``f(j1, j2, x)``: :func:`_trust_region` (``line_search``: :func:`_solve1`) on the block of the equations ``j1`` and the unknowns ``j2`` of a stacked problem, with a function
     that evaluates the periods of ``j1`` only (``part``: see ``stacked_solve._Problem.part``).  The equations and unknowns go in the order
     of the periods, which the algorithm does not depend on but for rounding.  Returns ``(x, errorflag)``, None where ``part`` does not
     take the block."""
@@ -2311,7 +2311,9 @@ def _own_periods(part, tolf, tolx, maxit, factor):
         if g is None:
             return None
         k = np.arange(len(j1))
-        if len(k) == 1:
+        if line_search:
+            z, err, _ = _solve1(g, x[j2], tolf, tolx, maxit, k, k, size=_dot(x, x))        # the step limit takes the norm of all unknowns
+        elif len(k) == 1:
             try:
                 z, err, _ = _trust_region_1(g, x[j2], 0, 0, tolf, tolx, maxit, factor)
             except (_General, ZeroDivisionError, OverflowError):
@@ -2409,9 +2411,9 @@ def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=
             # columns shifted by the difference. pydyn selects the block's own columns; ``replicate_dynare_bugs`` runs Dynare's.
             j1, j2, r, s = dmperm(fjac != 0)
             err = False
-            part = getattr(fun, "part", None) if solve_algo == 4 else None
+            part = getattr(fun, "part", None)
             if part is not None:                         # a stacked problem: a block evaluates its own periods only
-                part = _own_periods(part, tolf, tolx, maxit, factor)
+                part = _own_periods(part, tolf, tolx, maxit, factor, solve_algo == 2)
             for i in range(len(r) - 2, -1, -1):
                 j = np.arange(r[i], r[i + 1])
                 blocklength, blockcolumns = r[i + 1] - r[i], s[i + 1] - s[i]
