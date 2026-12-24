@@ -1371,8 +1371,10 @@ bit for bit in Octave mode, `PYDYN_OCTAVE_EXACT=1`):
   dropped the option before). `steady_markowitz` on an rbc_det5 endval: no change in Octave, pydyn equal.
 
 Not equal to Octave bit for bit: models whose initial steady state differs from Octave's at about 1e-12 (the lola models in the block
-tests), because the block iterates then diverge from the first evaluation; complex numbers inside a block (Octave goes through them,
-pydyn's interpreter does not: the period is set to NaN, as the MEX file does for `cmplxToReal`, and a warning is given); the CHOLMOD
+tests), because the block iterates then diverge from the first evaluation; complex numbers inside a block (in the stacked solver each
+complex element is NaN, as the MEX file's `cmplxToReal` makes it; NaN stands for the complex value in the operations that follow, which
+can differ where one of them would give a real number, as `abs` or a product with 0 does; elsewhere Octave goes through them and
+pydyn's interpreter does not); the CHOLMOD
 path of Octave's sparse `\` for hermitian matrices, and the choice between banded and full storage near the density threshold
 (`reflapack.sparse_type`). Non-bytecode `block` with `stack_solve_algo` 2, 3 and 7 runs the block problem as Dynare does (2 and 3 through `lin_solve.m`
 with the scipy notice below; 8 to 10 are refused as without `block`). `oo_.deterministic_simulation.block` (per-block status) is

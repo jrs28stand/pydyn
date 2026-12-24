@@ -6,6 +6,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 REF = Path(os.environ.get("PYDYN_ACCEPT_REF", "/home/claude/accept_ref"))
@@ -66,6 +67,21 @@ def test_cmp_timing_is_bookkeeping(tmp_path):
     r = _run(tmp_path, "t/a", {"steady_state": [1.0, 2.0], "posterior": {"optimization": {"optimization_info": {"runtime": 3.0, "iterations": 5.0}}}},
              {"steady_state": [1.0, 2.0], "posterior": {"optimization": {"optimization_info": {"runtime": 99.0, "iterations": 7.0}}}})
     assert r["verdict"] == "match", r
+
+
+def test_cmp_block_status(tmp_path):
+    def oo(it, error, success=1.0):
+        b = np.empty((1, 2), dtype=[("success", object), ("error", object), ("iter", object)])
+        b[0, 0], b[0, 1] = (1.0, 0.0, np.zeros((0, 0))), (success, error, it)
+        return {"steady_state": [1.0], "deterministic_simulation": {"status": 1.0, "block": b}}
+    r = _run(tmp_path, "t/a", oo(5.0, 1e-8), oo(5.0, 2e-8))
+    rows = {a: b for a, b, _ in r["rows"]}
+    assert r["verdict"] == "match" and rows["deterministic_simulation.block{2}.iter"] == "match", r
+    assert rows["deterministic_simulation.block{2}.error"] == "ignored"
+    for i, port in enumerate((oo(7.0, 1e-8), oo(5.0, 1e-8, 0.0), oo(np.zeros((0, 0)), 1e-8))):
+        assert _run(tmp_path / str(i), "t/a", oo(5.0, 1e-8), port)["verdict"] == "wrong"
+    r = _run(tmp_path / "n", "t/a", oo(5.0, 1e-8), {"steady_state": [1.0]})
+    assert r["verdict"] == "partial", r
 
 
 def test_cmp_heterogeneity_excluded(tmp_path):

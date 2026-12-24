@@ -77,6 +77,8 @@ import re
 import warnings
 from pathlib import Path
 
+from contextlib import contextmanager
+
 import numpy as np
 from scipy import special
 
@@ -153,7 +155,24 @@ _ERRSTATE = dict(invalid="ignore", divide="ignore", over="ignore", under="ignore
 _ERRSTATE_COMPILED = dict(invalid="raise", divide="ignore", over="ignore", under="ignore")
 
 
+#: set by ``complex_as_nan``: the operations that find a complex result go on with the NaN numpy returns there
+_COMPLEX_NAN = [False]
+
+
+@contextmanager
+def complex_as_nan():
+    """Run block functions as Dynare's MEX file sees them: it turns each complex element of their outputs into NaN (cmplxToReal) and
+    keeps the others.  A NaN carries through the later operations as the complex value would."""
+    before, _COMPLEX_NAN[0] = _COMPLEX_NAN[0], True
+    try:
+        yield
+    finally:
+        _COMPLEX_NAN[0] = before
+
+
 def _cplx():
+    if _COMPLEX_NAN[0]:
+        return
     raise Unsupported("the result is a complex number in MATLAB; complex numbers are not supported", "complex")
 
 

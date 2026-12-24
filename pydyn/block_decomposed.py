@@ -31,6 +31,7 @@ import numpy as np
 from scipy import sparse
 
 from . import iter_solve
+from . import matlab as _ml
 from .blocks import BlockComplexError
 from .lbj import back_subst_lbj, _kernels
 from . import stacked_lu as _slu
@@ -90,7 +91,8 @@ def _det(A):
                             ln += 1
                         if ln % 2 == 0:
                             sign = -sign
-            return float(sign * np.prod(lu.U.diagonal()))
+            d = lu.U.diagonal()                      # summed as logarithms: the running product overflows before it underflows
+            return float(sign * np.prod(np.sign(d)) * np.exp(np.sum(np.log(np.abs(d)))))
     except RuntimeError:
         return 0.0
 
@@ -291,11 +293,10 @@ def block_problem(bm, blk, yy, y0, yT, x, params, ss, T, periods, lag, jac=True)
         y3n = fill_dynamic_endogenous(t, periods, n, y, y0, yT)
         compute = jac and not (linear and G0 is not None)
         try:
-            outs = bm.call(blk, y3n, x[t + lag, :], params, ss, TT[:, t + lag].reshape(-1, 1), 4 if compute else 3)
+            with _ml.complex_as_nan():           # the MEX file: a complex element of the outputs is NaN, the others are kept
+                outs = bm.call(blk, y3n, x[t + lag, :], params, ss, TT[:, t + lag].reshape(-1, 1), 4 if compute else 3)
         except BlockComplexError:
-            # the MEX file turns every complex element of the block function's output into NaN (cmplxToReal); the callers only
-            # test for NaN (isnan (max_res), any (isnan (g1a))), so the whole period is NaN here (the interpreter has no complex
-            # numbers to tell which elements are real)
+            # a complex number from an operation that cannot go on with NaN: the whole period is NaN
             res[t * mfs:(t + 1) * mfs] = np.nan
             nan_jac = True
             continue
