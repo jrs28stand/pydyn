@@ -1,0 +1,176 @@
+"""Maximum likelihood on the simulated datasets of the three models.
+
+fit2.py MODELS DATASETS METHODS [CASES] [variant]     e.g.  fit2.py borrow,nkbase 1-3 abe me1-1,me5-1,me1-est
+methods  a Kalman filter, bound ignored (order 1)   b piecewise Kalman filter   c particle filter order 1
+         d particle filter order 2                  e ensemble filter order 2, gaussian
+cases    me{data}-{told}: measurement error in the data (0, 1, 5 % of each observable's variance) and what the filter is
+         told (0, 1, 5, tiny = 0.1 %, est = its standard deviations are estimated).  c and d cannot be told 0.
+variants base; truth (start at the truth); from-e (start at the e estimate of the same dataset and case, and use its
+         outer-product matrix as the curvature: the cheap route for c and d); seed2 (other filter seed).
+One JSON line per fit in data/fits.jsonl; likelihoods cached in cache/."""
+import sys
+from models import *
+from optim2 import Cache, hessian, maximise, scores
+
+PARTICLES, MEMBERS = 1000, 400
+CACHE = HERE2 / "cache"
+
+
+def datasets(spec):
+    out = []
+    for part in spec.split(","):
+        a, _, b = part.partition("-")
+        out += list(range(int(a), int(b or a) + 1))
+    return out
+
+
+def kalman(tr, rows, Y, R, Q):
+    """Per-period log densities of the unconstrained first-order model of the news transition (as study1.kalman)."""
+    h = tr.h
+    od = np.argsort(h.ov)[np.asarray(rows) - (tr.blocks - 1) * tr.n]
+    F, G, Z, Zu, P = h.ghxs, h.ghus, h.ghx[od], h.ghu[od], tr.P0s
+    a, out = np.zeros(F.shape[0]), []
+    for y in Y.T:
+        S = Z @ P @ Z.T + Zu @ Q @ Zu.T + R
+        C = F @ P @ Z.T + G @ Q @ Zu.T
+        v = y - Z @ a
+        K = np.linalg.solve(S, C.T).T
+        out.append(-.5 * (v @ np.linalg.solve(S, v) + np.linalg.slogdet(2 * np.pi * S)[1]))
+        a, P = F @ a + K @ v, F @ P @ F.T + G @ Q @ G.T - K @ C.T
+    return np.array(out)
+
+
+class Problem:
+    """One model, dataset, method and case: x (transformed free parameters) -> per-period log densities."""
+
+    def __init__(self, name, k, method, case, seed2=False, particles=PARTICLES):
+        data_me, told = case[2:].split("-")
+        self.name, self.method, self.particles = name, method, particles
+        d = design(name)
+        var = np.array(d["var"])
+        self.levels, _ = observed(name, k, float(data_me) / 100)
+        self.estimate_me = told == "est"
+        self.R = None if self.estimate_me else np.diag((0.001 if told == "tiny" else float(told) / 100) * var)
+        if method in "cd" and told == "0":
+            raise ValueError("the particle filter needs measurement error")
+        self.seed = (0 if method == "e" else 5000 + k) + (100000 if seed2 else 0)
+        if method == "b":
+            self.e = est(name, data=self.levels, obc_filter="piecewise_kalman")
+        else:
+            self.e = enkf_est(name, 1 if method in "ac" else 2)
+        all_names, th0 = d["names"], np.array(d["truth"])
+        self.free = [i for i, n in enumerate(all_names) if n not in FIXED[name]]
+        self.full = th0
+        self.names = [all_names[i] for i in self.free]
+        self.truth = th0[self.free]
+        if self.estimate_me:
+            p = len(var)
+            self.names += ["me " + v for v in d["obs"]]
+            share = float(data_me) / 100 or 0.001
+            self.truth = np.concatenate([self.truth, np.sqrt(share * var)])
+        self.var = var
+
+    def split(self, x):
+        th, dth = to_th(self.names, x)
+        full = self.full.copy()
+        full[self.free] = th[:len(self.free)]
+        R = np.diag(th[len(self.free):] ** 2) if self.estimate_me else self.R
+        return full, R
+
+    def __call__(self, x):
+        th, R = self.split(x)
+        try:
+            if self.method == "b":
+                self.e._H0 = R.copy()
+                l = self.e.log_likelihood_contributions(th)
+                return None if l is None or len(l) != T else l
+            tr, Q, rows, ys = problem(self.e, th)
+            Y = (self.levels - ys).T
+            if self.method == "a":
+                return kalman(tr, rows, Y, R, Q)
+            if self.method == "e":
+                r = en.enkf_filter(tr, Y, R, Q, en.settings(dict(members=MEMBERS, seed=self.seed), ""), obs_rows=rows)
+                return -np.asarray(r.lik, float)
+            r = regime_particle_filter(tr, Y, R, Q, self.particles, self.seed, obs_rows=rows)
+            if max((n for _, n in r.failed_periods), default=0) > 0.05 * self.particles:
+                return None
+            return np.asarray(r.lik, float)
+        except (KeyboardInterrupt, MemoryError):
+            raise
+        except Exception:                                    # solution or filter failure: no likelihood here
+            return None
+
+
+def start(P, k, variant):
+    x_true = to_x(P.names, P.truth)
+    if variant == "truth":
+        return x_true
+    d = np.random.default_rng([11, k]).standard_normal(len(x_true))
+    step = np.array([0.4 if n in UNIT else 0.25 for n in P.names])
+    if P.estimate_me:
+        n = len(P.free)
+        x_true[n:] = to_x(P.names[n:], np.sqrt(0.02 * P.var))
+        step[n:] = 0.0
+    return x_true + step * d
+
+
+def fit(store, name, k, method, case, variant="base"):
+    key = f"{name}|{k}|{method}|{case}|{variant}"
+    if store.done(key):
+        return
+    P = Problem(name, k, method, case, seed2=variant == "seed2")
+    CACHE.mkdir(exist_ok=True)
+    ev = Cache(P, CACHE / (key.replace("|", "_") + ".jsonl"))
+    n = len(P.names)
+    log = lambda s: print(key, s, flush=True)
+    B0, h = None, np.full(n, 1e-4)
+    if variant == "from-e":
+        src = store.rows[f"{name}|{k}|e|{case if not case.endswith('-0') else case[:-1] + 'tiny'}|base"]
+        x0, B0 = np.array(src["x"]), np.array(src["opg_x"])
+        se = np.sqrt(np.diag(np.linalg.pinv(B0, hermitian=True)))
+        h = np.clip(0.5 * se, 1e-3, 0.2)                     # wide differences: the particle likelihood is rough
+    else:
+        x0 = start(P, k, variant)
+        for shrink in range(5):                              # back towards the truth until there is a likelihood
+            if ev(x0) is not None:
+                break
+            x0 = (x0 + to_x(P.names, P.truth)) / 2
+        if method in "cd":
+            h = np.full(n, 0.02)
+    wall = time.time()
+    r = maximise(ev, x0, h=h, B0=B0, tol=0.01 if method in "abe" else 0.2, log=log)
+    rec = dict(model=name, dataset=k, method=method, case=case, variant=variant, names=P.names, truth=P.truth.tolist(),
+               binding=float(dataset(name, k)[1].mean()), status=r["status"])
+    lt = ev(to_x(P.names, P.truth))
+    rec["ll_truth"] = None if lt is None else float(lt.sum())
+    if "x" in r:
+        x = r["x"]
+        th, dth = to_th(P.names, x)
+        search = dict(evals=ev.n, seconds=ev.seconds, iterations=r["iterations"])
+        S = scores(ev, x, r["l"], h, central=True)
+        G = S @ S.T
+        rec.update(estimate=th.tolist(), x=x.tolist(), ll=r["ll"], opg_x=G.tolist(), score=S.sum(axis=1).tolist(),
+                   search=search, se_opg=(dth * np.sqrt(np.abs(np.diag(np.linalg.pinv(G, hermitian=True))))).tolist())
+        if method in "abe":
+            H = hessian(ev, x, np.clip(0.3 * rec["se_opg"] / np.maximum(dth, 1e-12), 2e-3, 0.05))
+            if H is not None and np.linalg.eigvalsh(H).max() < 0:
+                V = np.linalg.inv(-H)
+                rec.update(se_hess=(dth * np.sqrt(np.diag(V))).tolist(),
+                           se_sandwich=(dth * np.sqrt(np.diag(V @ G @ V))).tolist())
+            rec["hessian_negdef"] = None if H is None else bool(np.linalg.eigvalsh(H).max() < 0)
+    store.add(key, **rec, evals=ev.n, failed_evals=ev.fail, seconds=ev.seconds, wall=time.time() - wall)
+    log("%s ll-truth %s evals %d s %.0f" % (r["status"], None if lt is None or "ll" not in r else round(r["ll"] - lt.sum(), 2),
+                                            ev.n, ev.seconds))
+
+
+def main(names, ks, methods, cases="me1-1", variant="base"):
+    store = Store(DATA / "fits.jsonl")
+    for k in datasets(ks):
+        for name in names.split(","):
+            for case in cases.split(","):
+                for method in methods:
+                    fit(store, name, k, method, case, variant)
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])
