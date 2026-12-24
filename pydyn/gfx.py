@@ -370,6 +370,8 @@ class Gfx:
                             open_ends.append((ax, "left", x[first], (y[first - 1], y[first]), st))
                         if last < len(x) - 1:
                             open_ends.append((ax, "right", x[last], (y[last], y[last]), st))
+                    else:                                  # nothing to draw, but the legend counts the line
+                        ax.plot([], [], **st)
                 elif kind == "patch":
                     ax.fill(a[0], a[1], facecolor=a[2], edgecolor="k", linewidth=0.5)
                 elif kind == "title":

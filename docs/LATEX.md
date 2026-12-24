@@ -22,7 +22,7 @@ The TeX names of the parameters in the tables follow `get_the_name.m` (`$ \sigma
 
 Not written (and therefore not claimed): the trace plot loaders of `generate_trace_plots` (Dynare writes
 `<name>/graphs/<name>_TracePlot_*.tex`; the acceptance report lists them as `not-produced`), the tables of `GetPosteriorParametersStatistics`
-(`_Posterior_Mean_<k>.tex`), and the loaders of the other graphics (convergence, forecasts, GSA, OccBin).  A figure loader refers to
+(`_Posterior_Mean_<k>.tex`), and the loaders of the other graphics (convergence, forecasts, OccBin; the sensitivity toolbox writes its tables and loaders, docs/GSA.md).  A figure loader refers to
 an eps/pdf figure; pydyn writes the loader only where it writes the figure.
 
 ## `system('pdflatex ...')`

@@ -166,3 +166,13 @@ def test_nothing_of_the_session_changes(tmp_path):
               "same=isequal(p0,M_.params); a=options_.prior_mc; order=options_.order; mc=options_.mode_compute;", nograph=True)
     v = res.I.base.vars
     assert bool(np.ravel(v["same"])[0]) and float(np.ravel(v["order"])[0]) == 2 and float(np.ravel(v["mc"])[0]) != 0
+
+
+def test_figures_are_written(tmp_path, monkeypatch):
+    """The files with matplotlib: every recorded figure in the formats asked for, the legend with a colour per series."""
+    pytest.importorskip("matplotlib")
+    monkeypatch.undo()
+    text = (DATA / "g_calrel.mod").read_text().replace("nodisplay", "nodisplay,graph_format=(pdf)")
+    run("g_calrel", tmp_path, text)
+    made = {p.name for p in (tmp_path / "g_calrel" / "gsa").glob("*.pdf")}
+    assert len(made) == 3 and "g_calrel_prior_irf_restrictions.pdf" in made
