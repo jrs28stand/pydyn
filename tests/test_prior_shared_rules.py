@@ -194,3 +194,15 @@ def test_the_kept_solutions_are_bounded(tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(results_prior, "SHARED_RULES_BYTES", 40_000)
     b = run(tmp_path / "b", text, capsys, True, monkeypatch)
     assert a[0] == b[0] and a[4] < b[4]
+
+
+def test_bounds_follow_the_hyperparameters(est):
+    import copy
+    p = copy.copy(est.prior)
+    for trunc in (1e-10, 0.0, 0.1):
+        a = p.bounds(trunc)
+        assert [v.tobytes() for v in a] == [v.tobytes() for v in p._bounds(trunc)]
+        a[0][:] = 7                                             # the caller's own arrays
+        assert [v.tobytes() for v in p.bounds(trunc)] == [v.tobytes() for v in p._bounds(trunc)]
+    p.shape = np.full(len(p.shape), 5, int)
+    assert [v.tobytes() for v in p.bounds(0.1)] == [v.tobytes() for v in p._bounds(0.1)]
