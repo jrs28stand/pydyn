@@ -543,6 +543,13 @@ With `options_.ep.solve_algo=10` each `mcp` condition belongs to one equation, a
 tree) does this, `ep_problem_0.m` (full tree, `options_.ep.stochastic.algo=0`, the default) does not: LMMCP bounds the wrong equations, and the path is wrong where a
 bound binds. pydyn reorders them; `replicate_dynare_bugs=True` reproduces Dynare.
 
+<a id="dynare-bug-lin-solve-zero-step"></a>
+#### A tight `dynatol.f` in perfect foresight (`lin-solve-zero-step`)
+
+`lin_solve.m` takes zero as the Newton step once the norm of the residual is below `sqrt(eps)` = 1.5e-8. With `options_.dynatol.f` below that the solver can then stand
+still until `maxit` and report a failure (homotopy follows). pydyn goes on with Newton's method, whatever the `stack_solve_algo`; `replicate_dynare_bugs=True`
+reproduces Dynare.
+
 <a id="dynare-bug-check-after-order3"></a>
 #### `check` after an order-3 `stoch_simul` (`check-after-order3`) - noted, not corrected
 

@@ -214,6 +214,7 @@ def _resolve_options(model, pfwee, kw):
     o = dict(_DEFAULTS)
     o.update({k: v for k, v in setup.items() if k in _DEFAULTS})
     o.update({k: v for k, v in solver.items() if k in _DEFAULTS})
+    o["replicate_dynare_bugs"] = bool(getattr(model, "_replicate_dynare_bugs", False))        # for lin_solve.m's steps
     given = set(setup) | set(solver)
     for k, v in kw.items():
         key = _SOLVER_KEYS.get(k) or _SETUP_KEYS.get(k)
@@ -1337,7 +1338,7 @@ def _pinv(M):
     return np.linalg.pinv(M)
 
 
-def _lin_solve_robust(A, b, allow_nonfinite=False):
+def _lin_solve_robust(A, b, allow_nonfinite=False, o=None):
     """lin_solve_robust of Dynare's sim1.m (option robust_lin_solve), statement for statement: ``A\\b``, BiCGSTAB from it, from zero, GMRES
     from the better of the two, from zero, and finally the pseudo-inverse; the iterative solvers are the ports of Octave 8.4's
     ``bicgstab.m`` and ``gmres.m`` (pydyn.krylov), ``pinv`` is Octave's (reflapack.pinv) and ``A\\b`` Octave's sparse solver (see
@@ -1346,7 +1347,7 @@ def _lin_solve_robust(A, b, allow_nonfinite=False):
     from . import reflapack
     b = np.asarray(b, float).reshape(-1, 1)
     A = sparse.csc_matrix(A)
-    if krylov._norm(b) < np.sqrt(np.finfo(float).eps):       # then x = 0 is a solution
+    if _iter.zero_step(b.ravel(), o or {}):                  # then x = 0 is a solution
         return np.zeros(b.shape[0])
 
     def clean(x):
@@ -1502,9 +1503,6 @@ def _sim1(model, problem, endo, exo, periods, o, log, cp=None):
     T, tolf, maxit = periods, o["dynatol.f"], o["simul.maxit"]
     it, converged, err = 1, False, np.nan
     first_iter_lu = None
-    # lin_solve.m returns 0 once norm(b) < sqrt(eps): with dynatol.f below that Newton's method stops moving before it has converged.
-    # Reproduced with replicate_dynare_bugs only
-    exact_stop = bool(getattr(model, "_replicate_dynare_bugs", False)) and tolf < _SQRT_EPS
     while not converged and it <= maxit:
         res, A = problem(Y, y0, yT, X[:T])
         if cp is not None:
@@ -1527,12 +1525,12 @@ def _sim1(model, problem, endo, exo, periods, o, log, cp=None):
             converged = True
         else:
             if o["simul.robust_lin_solve"]:
-                dy = -_lin_solve_robust(A, res, o["simul.allow_nonfinite_values"]).reshape(T, n)
+                dy = -_lin_solve_robust(A, res, o["simul.allow_nonfinite_values"], o).reshape(T, n)
             elif int(o["stack_solve_algo"]) in (2, 3):
                 mdy, first_iter_lu = _iter.lin_solve(A, res, o, first_iter_lu, periods=periods, model=model)
                 dy = -np.asarray(mdy).reshape(T, n)
             else:
-                if exact_stop and np.linalg.norm(res) < _SQRT_EPS:
+                if _iter.zero_step(res, o):
                     dy = np.zeros((T, n))                               # lin_solve.m: "then x = 0 is a solution"
                 else:
                     dy = -_newton_solve(A, res, check=it == 1).reshape(T, n)     # the pivots are compared once per simulation

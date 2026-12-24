@@ -23,6 +23,8 @@ import numpy as np
 from scipy import sparse
 from scipy.sparse import linalg as spla
 
+from .dynare_bugs import dynare_bug
+
 _EPS = np.finfo(float).eps
 
 NOTICE = ("stack_solve_algo={algo} ({name}) is Octave's {name} (ported) but its preconditioner factors (lu, ilu) are SuperLU's, not "
@@ -233,11 +235,22 @@ SIMUL_ILU = {"type": "ilutp", "droptol": 1e-12, "udiag": True}
 STEADY_ILU = {"type": "ilutp", "droptol": 1e-10, "udiag": True}
 
 
+def zero_step(b, o):
+    """lin_solve.m's ``if norm(b) < sqrt(eps), x = 0``: True where the step is zero.  With ``dynatol.f`` below that and a residual that
+    has not met it, Newton's method would stand still (registered bug lin-solve-zero-step)."""
+    if not np.linalg.norm(b) < np.sqrt(_EPS):
+        return False
+    tolf = o.get("dynatol.f")
+    if tolf is not None and np.max(np.abs(b), initial=0.0) >= tolf:
+        return dynare_bug("lin-solve-zero-step", o.get("replicate_dynare_bugs", False))
+    return True
+
+
 def lin_solve(A, b, o, first_iter_lu=None, force_lu=False, periods=None, model=None):
     """``[x, first_iter_lu] = lin_solve (A, b, options_, first_iter_lu, force_lu)``."""
     from .perfect_foresight import _lu_solve
     b = np.asarray(b, float)
-    if np.linalg.norm(b) < np.sqrt(_EPS):                      # then x = 0 is a solution
+    if zero_step(b, o):                                        # then x = 0 is a solution
         return np.zeros_like(b), first_iter_lu
     algo = int(o["stack_solve_algo"])
     if algo == 0 or force_lu:

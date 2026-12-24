@@ -379,6 +379,9 @@ _LIST = [
     _b("ep-lmmcp-equation-order",
        "stochastic extended path with the full tree and ep.solve_algo=10: ep_problem_0.m ignores the reordering of the equations, so "
        "that LMMCP pairs the complementarity conditions with the wrong variables"),
+    _b("lin-solve-zero-step",
+       "lin_solve.m returns a zero step once the norm of the residual is below 1.5e-8: with a tighter dynatol.f the Newton iterations "
+       "stand still and the perfect foresight simulation fails"),
 ]
 BUGS = {b.id: b for b in _LIST}
 

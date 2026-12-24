@@ -30,6 +30,7 @@ from __future__ import annotations
 import numpy as np
 from scipy import sparse
 
+from . import iter_solve
 from .blocks import BlockComplexError
 from .lbj import back_subst_lbj, _kernels
 
@@ -96,7 +97,7 @@ def _det(A):
 def lin_solve(A, b, o, force_lu=False):
     """lin_solve.m for ``stack_solve_algo`` 0 (and ``force_lu``): ``A\\b`` of the sparse matrix, non-finite values set to 0."""
     b = np.asarray(b, float)
-    if np.linalg.norm(b) < np.sqrt(np.finfo(float).eps):
+    if iter_solve.zero_step(b, o):
         return 0.0
     algo = int(o["stack_solve_algo"])
     if algo != 0 and not force_lu:
@@ -112,7 +113,6 @@ def lin_solve_iter(A, b, o, first_iter_lu, force_lu, periods):
     (and ``force_lu``) with the exact sparse solve, 2 and 3 with pydyn.iter_solve (scipy's GMRES and BiCGStab)."""
     ssa = int(o["stack_solve_algo"])
     if ssa in (2, 3) and not force_lu:
-        from . import iter_solve
         return iter_solve.lin_solve(A, b, o, first_iter_lu, False, periods=periods)
     return lin_solve(A, b, o, force_lu), first_iter_lu
 
