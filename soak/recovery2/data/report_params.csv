@@ -1,0 +1,344 @@
+model,case,panel,method,datasets,parameter,truth,rel_bias,mcse,rel_rmse,cover_opg,cover_sandwich
+borrow,me0-none,ab,a,1,RHO,0.9,-0.0387112,nan,0.0387112,1,1
+borrow,me0-none,ab,a,1,RHOM,0.7,-0.0465891,nan,0.0465891,1,1
+borrow,me0-none,ab,a,1,M,1,-0.0679349,nan,0.0679349,0,0
+borrow,me0-none,ab,a,1,su,0.03,0.110122,nan,0.110122,1,0
+borrow,me0-none,ab,a,1,sv,0.01,0.0450761,nan,0.0450761,1,1
+borrow,me0-none,ab,a,1,sm,0.02,0.0668963,nan,0.0668963,1,1
+borrow,me0-none,ab,b,1,GAMMAC,2,-0.453676,nan,0.453676,0,nan
+borrow,me0-none,ab,b,1,RHO,0.9,0.063169,nan,0.063169,0,nan
+borrow,me0-none,ab,b,1,RHOM,0.7,0.190878,nan,0.190878,0,nan
+borrow,me0-none,ab,b,1,M,1,-0.0614193,nan,0.0614193,0,nan
+borrow,me0-none,ab,b,1,su,0.03,0.128824,nan,0.128824,1,nan
+borrow,me0-none,ab,b,1,sv,0.01,0.0405906,nan,0.0405906,1,nan
+borrow,me0-none,ab,b,1,sm,0.02,0.104291,nan,0.104291,1,nan
+borrow,me1-1,abed,a,1,RHO,0.9,-0.0286599,nan,0.0286599,1,1
+borrow,me1-1,abed,a,1,RHOM,0.7,-0.00280969,nan,0.00280969,1,1
+borrow,me1-1,abed,a,1,M,1,-0.100411,nan,0.100411,0,0
+borrow,me1-1,abed,a,1,su,0.03,0.075525,nan,0.075525,1,1
+borrow,me1-1,abed,a,1,sv,0.01,-0.0308036,nan,0.0308036,1,1
+borrow,me1-1,abed,a,1,sm,0.02,-0.0291512,nan,0.0291512,1,1
+borrow,me1-1,abed,b,1,GAMMAC,2,0.0326963,nan,0.0326963,1,nan
+borrow,me1-1,abed,b,1,RHO,0.9,0.0379795,nan,0.0379795,0,nan
+borrow,me1-1,abed,b,1,RHOM,0.7,0.10762,nan,0.10762,1,nan
+borrow,me1-1,abed,b,1,M,1,-0.0665973,nan,0.0665973,1,nan
+borrow,me1-1,abed,b,1,su,0.03,0.102847,nan,0.102847,1,nan
+borrow,me1-1,abed,b,1,sv,0.01,-0.0802478,nan,0.0802478,1,nan
+borrow,me1-1,abed,b,1,sm,0.02,-0.199035,nan,0.199035,0,nan
+borrow,me1-1,abed,e,1,GAMMAC,2,-0.0716287,nan,0.0716287,1,1
+borrow,me1-1,abed,e,1,RHO,0.9,0.0446783,nan,0.0446783,1,1
+borrow,me1-1,abed,e,1,RHOM,0.7,0.0789402,nan,0.0789402,1,1
+borrow,me1-1,abed,e,1,M,1,-0.0564133,nan,0.0564133,1,1
+borrow,me1-1,abed,e,1,su,0.03,0.125114,nan,0.125114,1,1
+borrow,me1-1,abed,e,1,sv,0.01,-0.161464,nan,0.161464,1,1
+borrow,me1-1,abed,e,1,sm,0.02,0.0688768,nan,0.0688768,1,1
+borrow,me1-1,abed,d,1,GAMMAC,2,-0.0667869,nan,0.0667869,1,nan
+borrow,me1-1,abed,d,1,RHO,0.9,0.00754769,nan,0.00754769,1,nan
+borrow,me1-1,abed,d,1,RHOM,0.7,0.030539,nan,0.030539,1,nan
+borrow,me1-1,abed,d,1,M,1,-0.0686064,nan,0.0686064,1,nan
+borrow,me1-1,abed,d,1,su,0.03,0.120118,nan,0.120118,1,nan
+borrow,me1-1,abed,d,1,sv,0.01,-0.205063,nan,0.205063,1,nan
+borrow,me1-1,abed,d,1,sm,0.02,0.0214353,nan,0.0214353,1,nan
+borrow,me1-1,abe,a,1,RHO,0.9,-0.0286599,nan,0.0286599,1,1
+borrow,me1-1,abe,a,1,RHOM,0.7,-0.00280969,nan,0.00280969,1,1
+borrow,me1-1,abe,a,1,M,1,-0.100411,nan,0.100411,0,0
+borrow,me1-1,abe,a,1,su,0.03,0.075525,nan,0.075525,1,1
+borrow,me1-1,abe,a,1,sv,0.01,-0.0308036,nan,0.0308036,1,1
+borrow,me1-1,abe,a,1,sm,0.02,-0.0291512,nan,0.0291512,1,1
+borrow,me1-1,abe,b,1,GAMMAC,2,0.0326963,nan,0.0326963,1,nan
+borrow,me1-1,abe,b,1,RHO,0.9,0.0379795,nan,0.0379795,0,nan
+borrow,me1-1,abe,b,1,RHOM,0.7,0.10762,nan,0.10762,1,nan
+borrow,me1-1,abe,b,1,M,1,-0.0665973,nan,0.0665973,1,nan
+borrow,me1-1,abe,b,1,su,0.03,0.102847,nan,0.102847,1,nan
+borrow,me1-1,abe,b,1,sv,0.01,-0.0802478,nan,0.0802478,1,nan
+borrow,me1-1,abe,b,1,sm,0.02,-0.199035,nan,0.199035,0,nan
+borrow,me1-1,abe,e,1,GAMMAC,2,-0.0716287,nan,0.0716287,1,1
+borrow,me1-1,abe,e,1,RHO,0.9,0.0446783,nan,0.0446783,1,1
+borrow,me1-1,abe,e,1,RHOM,0.7,0.0789402,nan,0.0789402,1,1
+borrow,me1-1,abe,e,1,M,1,-0.0564133,nan,0.0564133,1,1
+borrow,me1-1,abe,e,1,su,0.03,0.125114,nan,0.125114,1,1
+borrow,me1-1,abe,e,1,sv,0.01,-0.161464,nan,0.161464,1,1
+borrow,me1-1,abe,e,1,sm,0.02,0.0688768,nan,0.0688768,1,1
+borrow,me1-est,abe,a,1,RHO,0.9,-0.0130944,nan,0.0130944,1,nan
+borrow,me1-est,abe,a,1,RHOM,0.7,0.0987242,nan,0.0987242,1,nan
+borrow,me1-est,abe,a,1,M,1,-0.0627314,nan,0.0627314,1,nan
+borrow,me1-est,abe,a,1,su,0.03,0.0049126,nan,0.0049126,1,nan
+borrow,me1-est,abe,a,1,sv,0.01,-0.350647,nan,0.350647,0,nan
+borrow,me1-est,abe,a,1,sm,0.02,-0.188965,nan,0.188965,0,nan
+borrow,me1-est,abe,a,1,me co,0.788953,-0.102531,nan,0.102531,1,nan
+borrow,me1-est,abe,a,1,me bo,0.581806,0.299994,nan,0.299994,1,nan
+borrow,me1-est,abe,a,1,me yo,0.668965,0.558194,nan,0.558194,0,nan
+borrow,me1-est,abe,b,1,GAMMAC,2,-0.271981,nan,0.271981,0,nan
+borrow,me1-est,abe,b,1,RHO,0.9,0.0112822,nan,0.0112822,1,nan
+borrow,me1-est,abe,b,1,RHOM,0.7,0.141672,nan,0.141672,1,nan
+borrow,me1-est,abe,b,1,M,1,-0.0758502,nan,0.0758502,1,nan
+borrow,me1-est,abe,b,1,su,0.03,0.0757926,nan,0.0757926,1,nan
+borrow,me1-est,abe,b,1,sv,0.01,0.212276,nan,0.212276,1,nan
+borrow,me1-est,abe,b,1,sm,0.02,-0.232891,nan,0.232891,0,nan
+borrow,me1-est,abe,b,1,me co,0.788953,-0.999872,nan,0.999872,nan,nan
+borrow,me1-est,abe,b,1,me bo,0.581806,-0.0694034,nan,0.0694034,1,nan
+borrow,me1-est,abe,b,1,me yo,0.668965,0.274078,nan,0.274078,1,nan
+borrow,me1-est,abe,e,1,GAMMAC,2,-0.221997,nan,0.221997,1,1
+borrow,me1-est,abe,e,1,RHO,0.9,-0.0411153,nan,0.0411153,1,1
+borrow,me1-est,abe,e,1,RHOM,0.7,0.00785484,nan,0.00785484,1,1
+borrow,me1-est,abe,e,1,M,1,-0.0508382,nan,0.0508382,1,1
+borrow,me1-est,abe,e,1,su,0.03,0.085954,nan,0.085954,1,1
+borrow,me1-est,abe,e,1,sv,0.01,0.0855357,nan,0.0855357,1,1
+borrow,me1-est,abe,e,1,sm,0.02,-0.250476,nan,0.250476,0,1
+borrow,me1-est,abe,e,1,me co,0.788953,-0.999879,nan,0.999879,0,0
+borrow,me1-est,abe,e,1,me bo,0.581806,-0.0286887,nan,0.0286887,1,1
+borrow,me1-est,abe,e,1,me yo,0.668965,0.316969,nan,0.316969,1,1
+borrow,me5-1,abe,a,1,RHO,0.9,-0.0643389,nan,0.0643389,1,1
+borrow,me5-1,abe,a,1,RHOM,0.7,-0.295254,nan,0.295254,0,0
+borrow,me5-1,abe,a,1,M,1,-0.310435,nan,0.310435,0,0
+borrow,me5-1,abe,a,1,su,0.03,0.232489,nan,0.232489,0,0
+borrow,me5-1,abe,a,1,sv,0.01,1.40486,nan,1.40486,0,0
+borrow,me5-1,abe,a,1,sm,0.02,0.400294,nan,0.400294,0,0
+borrow,me5-1,abe,b,1,GAMMAC,2,-0.688854,nan,0.688854,0,nan
+borrow,me5-1,abe,b,1,RHO,0.9,-0.157298,nan,0.157298,0,nan
+borrow,me5-1,abe,b,1,RHOM,0.7,-0.309609,nan,0.309609,0,nan
+borrow,me5-1,abe,b,1,M,1,-0.254205,nan,0.254205,0,nan
+borrow,me5-1,abe,b,1,su,0.03,0.260235,nan,0.260235,0,nan
+borrow,me5-1,abe,b,1,sv,0.01,1.33411,nan,1.33411,0,nan
+borrow,me5-1,abe,b,1,sm,0.02,0.415937,nan,0.415937,0,nan
+borrow,me5-1,abe,e,1,GAMMAC,2,-0.352254,nan,0.352254,0,1
+borrow,me5-1,abe,e,1,RHO,0.9,-0.0546824,nan,0.0546824,1,1
+borrow,me5-1,abe,e,1,RHOM,0.7,-0.119702,nan,0.119702,1,1
+borrow,me5-1,abe,e,1,M,1,-0.141476,nan,0.141476,0,0
+borrow,me5-1,abe,e,1,su,0.03,0.274432,nan,0.274432,0,0
+borrow,me5-1,abe,e,1,sv,0.01,1.27554,nan,1.27554,0,0
+borrow,me5-1,abe,e,1,sm,0.02,0.556825,nan,0.556825,0,0
+nkbase,me1-1,abed,a,1,h,0.97,-0.0507107,nan,0.0507107,0,nan
+nkbase,me1-1,abed,a,1,gammma,1.17,0.507525,nan,0.507525,1,nan
+nkbase,me1-1,abed,a,1,kappa,9.51,-0.572739,nan,0.572739,0,nan
+nkbase,me1-1,abed,a,1,thetap,0.82,-0.0138312,nan,0.0138312,1,nan
+nkbase,me1-1,abed,a,1,thetaw,0.68,-0.10926,nan,0.10926,1,nan
+nkbase,me1-1,abed,a,1,chi,0.63,0.0316475,nan,0.0316475,1,nan
+nkbase,me1-1,abed,a,1,gammmaR,0.77,-0.00618329,nan,0.00618329,1,nan
+nkbase,me1-1,abed,a,1,gammmay,0.19,0.16794,nan,0.16794,1,nan
+nkbase,me1-1,abed,a,1,gammmaPI,1.29,-0.148446,nan,0.148446,0,nan
+nkbase,me1-1,abed,a,1,rhod,0.6,0.0892937,nan,0.0892937,1,nan
+nkbase,me1-1,abed,a,1,rhophi,0.93,0.0278754,nan,0.0278754,1,nan
+nkbase,me1-1,abed,a,1,sigma_d,0.12,-0.562999,nan,0.562999,0,nan
+nkbase,me1-1,abed,a,1,sigma_phi,0.0944202,0.130638,nan,0.130638,1,nan
+nkbase,me1-1,abed,a,1,sigma_A,0.0188734,0.0147113,nan,0.0147113,1,nan
+nkbase,me1-1,abed,a,1,sigma_m,0.0028799,0.00133624,nan,0.00133624,1,nan
+nkbase,me1-1,abed,b,1,h,0.97,0.00499789,nan,0.00499789,1,nan
+nkbase,me1-1,abed,b,1,gammma,1.17,0.544283,nan,0.544283,1,nan
+nkbase,me1-1,abed,b,1,kappa,9.51,-0.571167,nan,0.571167,0,nan
+nkbase,me1-1,abed,b,1,thetap,0.82,-0.0104458,nan,0.0104458,1,nan
+nkbase,me1-1,abed,b,1,thetaw,0.68,-0.0730352,nan,0.0730352,1,nan
+nkbase,me1-1,abed,b,1,chi,0.63,-0.0237475,nan,0.0237475,1,nan
+nkbase,me1-1,abed,b,1,gammmaR,0.77,0.00647707,nan,0.00647707,1,nan
+nkbase,me1-1,abed,b,1,gammmay,0.19,-0.0357285,nan,0.0357285,1,nan
+nkbase,me1-1,abed,b,1,gammmaPI,1.29,-0.0125486,nan,0.0125486,1,nan
+nkbase,me1-1,abed,b,1,rhod,0.6,0.0196769,nan,0.0196769,1,nan
+nkbase,me1-1,abed,b,1,rhophi,0.93,0.0279197,nan,0.0279197,1,nan
+nkbase,me1-1,abed,b,1,sigma_d,0.12,0.214728,nan,0.214728,1,nan
+nkbase,me1-1,abed,b,1,sigma_phi,0.0944202,0.307848,nan,0.307848,1,nan
+nkbase,me1-1,abed,b,1,sigma_A,0.0188734,0.00837875,nan,0.00837875,1,nan
+nkbase,me1-1,abed,b,1,sigma_m,0.0028799,-0.140192,nan,0.140192,0,nan
+nkbase,me1-1,abed,e,1,h,0.97,-0.0463588,nan,0.0463588,1,nan
+nkbase,me1-1,abed,e,1,gammma,1.17,0.169933,nan,0.169933,1,nan
+nkbase,me1-1,abed,e,1,kappa,9.51,-0.164343,nan,0.164343,1,nan
+nkbase,me1-1,abed,e,1,thetap,0.82,0.000721829,nan,0.000721829,1,nan
+nkbase,me1-1,abed,e,1,thetaw,0.68,-0.059111,nan,0.059111,1,nan
+nkbase,me1-1,abed,e,1,chi,0.63,-0.0473271,nan,0.0473271,1,nan
+nkbase,me1-1,abed,e,1,gammmaR,0.77,-0.0315597,nan,0.0315597,1,nan
+nkbase,me1-1,abed,e,1,gammmay,0.19,-0.124011,nan,0.124011,1,nan
+nkbase,me1-1,abed,e,1,gammmaPI,1.29,-0.0916454,nan,0.0916454,0,nan
+nkbase,me1-1,abed,e,1,rhod,0.6,0.0839956,nan,0.0839956,1,nan
+nkbase,me1-1,abed,e,1,rhophi,0.93,-0.0010125,nan,0.0010125,1,nan
+nkbase,me1-1,abed,e,1,sigma_d,0.12,-0.615938,nan,0.615938,0,nan
+nkbase,me1-1,abed,e,1,sigma_phi,0.0944202,0.135771,nan,0.135771,1,nan
+nkbase,me1-1,abed,e,1,sigma_A,0.0188734,0.0317898,nan,0.0317898,1,nan
+nkbase,me1-1,abed,e,1,sigma_m,0.0028799,-0.141165,nan,0.141165,0,nan
+nkbase,me1-1,abed,d,1,h,0.97,-0.0462019,nan,0.0462019,0,nan
+nkbase,me1-1,abed,d,1,gammma,1.17,0.173704,nan,0.173704,1,nan
+nkbase,me1-1,abed,d,1,kappa,9.51,-0.149644,nan,0.149644,1,nan
+nkbase,me1-1,abed,d,1,thetap,0.82,-0.000805075,nan,0.000805075,1,nan
+nkbase,me1-1,abed,d,1,thetaw,0.68,-0.0561631,nan,0.0561631,1,nan
+nkbase,me1-1,abed,d,1,chi,0.63,-0.0405872,nan,0.0405872,1,nan
+nkbase,me1-1,abed,d,1,gammmaR,0.77,-0.0273072,nan,0.0273072,1,nan
+nkbase,me1-1,abed,d,1,gammmay,0.19,-0.136541,nan,0.136541,1,nan
+nkbase,me1-1,abed,d,1,gammmaPI,1.29,-0.0920025,nan,0.0920025,0,nan
+nkbase,me1-1,abed,d,1,rhod,0.6,0.0689401,nan,0.0689401,1,nan
+nkbase,me1-1,abed,d,1,rhophi,0.93,-0.000932836,nan,0.000932836,1,nan
+nkbase,me1-1,abed,d,1,sigma_d,0.12,-0.609359,nan,0.609359,0,nan
+nkbase,me1-1,abed,d,1,sigma_phi,0.0944202,0.125154,nan,0.125154,1,nan
+nkbase,me1-1,abed,d,1,sigma_A,0.0188734,0.0435427,nan,0.0435427,1,nan
+nkbase,me1-1,abed,d,1,sigma_m,0.0028799,-0.14421,nan,0.14421,0,nan
+nkbase,me1-1,abe,a,1,h,0.97,-0.0507107,nan,0.0507107,0,nan
+nkbase,me1-1,abe,a,1,gammma,1.17,0.507525,nan,0.507525,1,nan
+nkbase,me1-1,abe,a,1,kappa,9.51,-0.572739,nan,0.572739,0,nan
+nkbase,me1-1,abe,a,1,thetap,0.82,-0.0138312,nan,0.0138312,1,nan
+nkbase,me1-1,abe,a,1,thetaw,0.68,-0.10926,nan,0.10926,1,nan
+nkbase,me1-1,abe,a,1,chi,0.63,0.0316475,nan,0.0316475,1,nan
+nkbase,me1-1,abe,a,1,gammmaR,0.77,-0.00618329,nan,0.00618329,1,nan
+nkbase,me1-1,abe,a,1,gammmay,0.19,0.16794,nan,0.16794,1,nan
+nkbase,me1-1,abe,a,1,gammmaPI,1.29,-0.148446,nan,0.148446,0,nan
+nkbase,me1-1,abe,a,1,rhod,0.6,0.0892937,nan,0.0892937,1,nan
+nkbase,me1-1,abe,a,1,rhophi,0.93,0.0278754,nan,0.0278754,1,nan
+nkbase,me1-1,abe,a,1,sigma_d,0.12,-0.562999,nan,0.562999,0,nan
+nkbase,me1-1,abe,a,1,sigma_phi,0.0944202,0.130638,nan,0.130638,1,nan
+nkbase,me1-1,abe,a,1,sigma_A,0.0188734,0.0147113,nan,0.0147113,1,nan
+nkbase,me1-1,abe,a,1,sigma_m,0.0028799,0.00133624,nan,0.00133624,1,nan
+nkbase,me1-1,abe,b,1,h,0.97,0.00499789,nan,0.00499789,1,nan
+nkbase,me1-1,abe,b,1,gammma,1.17,0.544283,nan,0.544283,1,nan
+nkbase,me1-1,abe,b,1,kappa,9.51,-0.571167,nan,0.571167,0,nan
+nkbase,me1-1,abe,b,1,thetap,0.82,-0.0104458,nan,0.0104458,1,nan
+nkbase,me1-1,abe,b,1,thetaw,0.68,-0.0730352,nan,0.0730352,1,nan
+nkbase,me1-1,abe,b,1,chi,0.63,-0.0237475,nan,0.0237475,1,nan
+nkbase,me1-1,abe,b,1,gammmaR,0.77,0.00647707,nan,0.00647707,1,nan
+nkbase,me1-1,abe,b,1,gammmay,0.19,-0.0357285,nan,0.0357285,1,nan
+nkbase,me1-1,abe,b,1,gammmaPI,1.29,-0.0125486,nan,0.0125486,1,nan
+nkbase,me1-1,abe,b,1,rhod,0.6,0.0196769,nan,0.0196769,1,nan
+nkbase,me1-1,abe,b,1,rhophi,0.93,0.0279197,nan,0.0279197,1,nan
+nkbase,me1-1,abe,b,1,sigma_d,0.12,0.214728,nan,0.214728,1,nan
+nkbase,me1-1,abe,b,1,sigma_phi,0.0944202,0.307848,nan,0.307848,1,nan
+nkbase,me1-1,abe,b,1,sigma_A,0.0188734,0.00837875,nan,0.00837875,1,nan
+nkbase,me1-1,abe,b,1,sigma_m,0.0028799,-0.140192,nan,0.140192,0,nan
+nkbase,me1-1,abe,e,1,h,0.97,-0.0463588,nan,0.0463588,1,nan
+nkbase,me1-1,abe,e,1,gammma,1.17,0.169933,nan,0.169933,1,nan
+nkbase,me1-1,abe,e,1,kappa,9.51,-0.164343,nan,0.164343,1,nan
+nkbase,me1-1,abe,e,1,thetap,0.82,0.000721829,nan,0.000721829,1,nan
+nkbase,me1-1,abe,e,1,thetaw,0.68,-0.059111,nan,0.059111,1,nan
+nkbase,me1-1,abe,e,1,chi,0.63,-0.0473271,nan,0.0473271,1,nan
+nkbase,me1-1,abe,e,1,gammmaR,0.77,-0.0315597,nan,0.0315597,1,nan
+nkbase,me1-1,abe,e,1,gammmay,0.19,-0.124011,nan,0.124011,1,nan
+nkbase,me1-1,abe,e,1,gammmaPI,1.29,-0.0916454,nan,0.0916454,0,nan
+nkbase,me1-1,abe,e,1,rhod,0.6,0.0839956,nan,0.0839956,1,nan
+nkbase,me1-1,abe,e,1,rhophi,0.93,-0.0010125,nan,0.0010125,1,nan
+nkbase,me1-1,abe,e,1,sigma_d,0.12,-0.615938,nan,0.615938,0,nan
+nkbase,me1-1,abe,e,1,sigma_phi,0.0944202,0.135771,nan,0.135771,1,nan
+nkbase,me1-1,abe,e,1,sigma_A,0.0188734,0.0317898,nan,0.0317898,1,nan
+nkbase,me1-1,abe,e,1,sigma_m,0.0028799,-0.141165,nan,0.141165,0,nan
+nkbase,me1-est,abe,a,1,h,0.97,-0.00606323,nan,0.00606323,1,nan
+nkbase,me1-est,abe,a,1,gammma,1.17,0.4218,nan,0.4218,1,nan
+nkbase,me1-est,abe,a,1,kappa,9.51,-0.598802,nan,0.598802,0,nan
+nkbase,me1-est,abe,a,1,thetap,0.82,0.00831165,nan,0.00831165,1,nan
+nkbase,me1-est,abe,a,1,thetaw,0.68,-0.0588716,nan,0.0588716,1,nan
+nkbase,me1-est,abe,a,1,chi,0.63,-0.0510743,nan,0.0510743,1,nan
+nkbase,me1-est,abe,a,1,gammmaR,0.77,-0.0574399,nan,0.0574399,0,nan
+nkbase,me1-est,abe,a,1,gammmay,0.19,0.0121795,nan,0.0121795,1,nan
+nkbase,me1-est,abe,a,1,gammmaPI,1.29,-0.0794969,nan,0.0794969,0,nan
+nkbase,me1-est,abe,a,1,rhod,0.6,-0.0287218,nan,0.0287218,1,nan
+nkbase,me1-est,abe,a,1,rhophi,0.93,0.0165441,nan,0.0165441,1,nan
+nkbase,me1-est,abe,a,1,sigma_d,0.12,-0.0615157,nan,0.0615157,1,nan
+nkbase,me1-est,abe,a,1,sigma_phi,0.0944202,0.231734,nan,0.231734,1,nan
+nkbase,me1-est,abe,a,1,sigma_A,0.0188734,-0.0144825,nan,0.0144825,1,nan
+nkbase,me1-est,abe,a,1,sigma_m,0.0028799,-0.105968,nan,0.105968,1,nan
+nkbase,me1-est,abe,a,1,me dy,0.103236,-0.999358,nan,0.999358,nan,nan
+nkbase,me1-est,abe,a,1,me pio,0.115239,0.102441,nan,0.102441,1,nan
+nkbase,me1-est,abe,a,1,me Ro,0.0938541,-0.997517,nan,0.997517,nan,nan
+nkbase,me1-est,abe,a,1,me dwo,0.086766,0.507345,nan,0.507345,1,nan
+nkbase,me1-est,abe,a,1,me lo,0.848281,-0.00514186,nan,0.00514186,1,nan
+nkbase,me1-est,abe,b,1,h,0.97,-0.0226865,nan,0.0226865,1,nan
+nkbase,me1-est,abe,b,1,gammma,1.17,0.263988,nan,0.263988,1,nan
+nkbase,me1-est,abe,b,1,kappa,9.51,-0.495507,nan,0.495507,0,nan
+nkbase,me1-est,abe,b,1,thetap,0.82,-0.00662563,nan,0.00662563,1,nan
+nkbase,me1-est,abe,b,1,thetaw,0.68,-0.0655241,nan,0.0655241,1,nan
+nkbase,me1-est,abe,b,1,chi,0.63,-0.0140114,nan,0.0140114,1,nan
+nkbase,me1-est,abe,b,1,gammmaR,0.77,0.00368562,nan,0.00368562,1,nan
+nkbase,me1-est,abe,b,1,gammmay,0.19,-0.0783738,nan,0.0783738,1,nan
+nkbase,me1-est,abe,b,1,gammmaPI,1.29,-0.0384241,nan,0.0384241,1,nan
+nkbase,me1-est,abe,b,1,rhod,0.6,0.0532046,nan,0.0532046,1,nan
+nkbase,me1-est,abe,b,1,rhophi,0.93,0.0462531,nan,0.0462531,0,nan
+nkbase,me1-est,abe,b,1,sigma_d,0.12,-0.378347,nan,0.378347,1,nan
+nkbase,me1-est,abe,b,1,sigma_phi,0.0944202,-0.0185991,nan,0.0185991,1,nan
+nkbase,me1-est,abe,b,1,sigma_A,0.0188734,-0.00200337,nan,0.00200337,1,nan
+nkbase,me1-est,abe,b,1,sigma_m,0.0028799,-0.0887738,nan,0.0887738,1,nan
+nkbase,me1-est,abe,b,1,me dy,0.103236,-0.503026,nan,0.503026,1,nan
+nkbase,me1-est,abe,b,1,me pio,0.115239,-0.00881999,nan,0.00881999,1,nan
+nkbase,me1-est,abe,b,1,me Ro,0.0938541,-0.999963,nan,0.999963,nan,nan
+nkbase,me1-est,abe,b,1,me dwo,0.086766,1.53574,nan,1.53574,0,nan
+nkbase,me1-est,abe,b,1,me lo,0.848281,-0.120213,nan,0.120213,1,nan
+nkbase,me1-est,abe,e,1,h,0.97,-0.035874,nan,0.035874,1,nan
+nkbase,me1-est,abe,e,1,gammma,1.17,0.12199,nan,0.12199,1,nan
+nkbase,me1-est,abe,e,1,kappa,9.51,-0.199724,nan,0.199724,1,nan
+nkbase,me1-est,abe,e,1,thetap,0.82,-0.000102424,nan,0.000102424,1,nan
+nkbase,me1-est,abe,e,1,thetaw,0.68,-0.057469,nan,0.057469,1,nan
+nkbase,me1-est,abe,e,1,chi,0.63,-0.0585587,nan,0.0585587,1,nan
+nkbase,me1-est,abe,e,1,gammmaR,0.77,-0.0321963,nan,0.0321963,1,nan
+nkbase,me1-est,abe,e,1,gammmay,0.19,-0.123503,nan,0.123503,1,nan
+nkbase,me1-est,abe,e,1,gammmaPI,1.29,-0.0858608,nan,0.0858608,0,nan
+nkbase,me1-est,abe,e,1,rhod,0.6,0.0439705,nan,0.0439705,1,nan
+nkbase,me1-est,abe,e,1,rhophi,0.93,-0.00348627,nan,0.00348627,1,nan
+nkbase,me1-est,abe,e,1,sigma_d,0.12,-0.542482,nan,0.542482,0,nan
+nkbase,me1-est,abe,e,1,sigma_phi,0.0944202,0.119926,nan,0.119926,1,nan
+nkbase,me1-est,abe,e,1,sigma_A,0.0188734,0.0428391,nan,0.0428391,1,nan
+nkbase,me1-est,abe,e,1,sigma_m,0.0028799,-0.0901861,nan,0.0901861,1,nan
+nkbase,me1-est,abe,e,1,me dy,0.103236,-0.999933,nan,0.999933,nan,nan
+nkbase,me1-est,abe,e,1,me pio,0.115239,-0.0756441,nan,0.0756441,1,nan
+nkbase,me1-est,abe,e,1,me Ro,0.0938541,-0.537918,nan,0.537918,1,nan
+nkbase,me1-est,abe,e,1,me dwo,0.086766,-0.138353,nan,0.138353,1,nan
+nkbase,me1-est,abe,e,1,me lo,0.848281,-0.101878,nan,0.101878,1,nan
+sw,me1-1,abe,a,1,stderr ea,0.4618,0.0977138,nan,0.0977138,1,1
+sw,me1-1,abe,a,1,stderr eb,0.35,-0.10012,nan,0.10012,1,1
+sw,me1-1,abe,a,1,stderr eg,0.609,-0.105678,nan,0.105678,1,1
+sw,me1-1,abe,a,1,stderr eqs,0.6017,-0.0661548,nan,0.0661548,1,1
+sw,me1-1,abe,a,1,stderr em,0.2397,0.144132,nan,0.144132,1,1
+sw,me1-1,abe,a,1,stderr epinf,0.1455,-0.0227477,nan,0.0227477,1,1
+sw,me1-1,abe,a,1,stderr ew,0.2089,0.0447072,nan,0.0447072,1,1
+sw,me1-1,abe,a,1,csadjcost,6.0144,0.0184894,nan,0.0184894,1,1
+sw,me1-1,abe,a,1,csigma,1.5,0.107777,nan,0.107777,1,1
+sw,me1-1,abe,a,1,chabb,0.6361,-0.0711228,nan,0.0711228,1,1
+sw,me1-1,abe,a,1,cprobw,0.85,-0.00447563,nan,0.00447563,1,1
+sw,me1-1,abe,a,1,cprobp,0.8,-0.0550719,nan,0.0550719,1,1
+sw,me1-1,abe,a,1,cindw,0.3243,0.270776,nan,0.270776,1,1
+sw,me1-1,abe,a,1,cindp,0.47,-0.265913,nan,0.265913,1,1
+sw,me1-1,abe,a,1,czcap,0.2696,0.309057,nan,0.309057,1,1
+sw,me1-1,abe,a,1,crpi,2,0.182935,nan,0.182935,1,1
+sw,me1-1,abe,a,1,crr,0.8,0.0244695,nan,0.0244695,1,1
+sw,me1-1,abe,a,1,cry,0.0593,-0.273387,nan,0.273387,1,1
+sw,me1-1,abe,a,1,crdy,0.2347,-0.00989819,nan,0.00989819,1,1
+sw,me1-1,abe,a,1,crhoa,0.95,0.0185371,nan,0.0185371,1,1
+sw,me1-1,abe,a,1,crhob,0.5799,-0.0702989,nan,0.0702989,1,1
+sw,me1-1,abe,a,1,crhog,0.95,-0.106391,nan,0.106391,1,1
+sw,me1-1,abe,a,1,crhoqs,0.7165,0.036537,nan,0.036537,1,1
+sw,me1-1,abe,b,1,stderr ea,0.4618,0.0843191,nan,0.0843191,1,nan
+sw,me1-1,abe,b,1,stderr eb,0.35,-0.118643,nan,0.118643,1,nan
+sw,me1-1,abe,b,1,stderr eg,0.609,-0.103746,nan,0.103746,1,nan
+sw,me1-1,abe,b,1,stderr eqs,0.6017,-0.0749725,nan,0.0749725,1,nan
+sw,me1-1,abe,b,1,stderr em,0.2397,0.146671,nan,0.146671,1,nan
+sw,me1-1,abe,b,1,stderr epinf,0.1455,-0.0265576,nan,0.0265576,1,nan
+sw,me1-1,abe,b,1,stderr ew,0.2089,0.0418367,nan,0.0418367,1,nan
+sw,me1-1,abe,b,1,csadjcost,6.0144,0.081499,nan,0.081499,1,nan
+sw,me1-1,abe,b,1,csigma,1.5,0.112134,nan,0.112134,1,nan
+sw,me1-1,abe,b,1,chabb,0.6361,-0.0710544,nan,0.0710544,1,nan
+sw,me1-1,abe,b,1,cprobw,0.85,-0.00234666,nan,0.00234666,1,nan
+sw,me1-1,abe,b,1,cprobp,0.8,-0.0507807,nan,0.0507807,1,nan
+sw,me1-1,abe,b,1,cindw,0.3243,0.258623,nan,0.258623,1,nan
+sw,me1-1,abe,b,1,cindp,0.47,-0.252943,nan,0.252943,1,nan
+sw,me1-1,abe,b,1,czcap,0.2696,0.308398,nan,0.308398,1,nan
+sw,me1-1,abe,b,1,crpi,2,0.151398,nan,0.151398,1,nan
+sw,me1-1,abe,b,1,crr,0.8,0.023389,nan,0.023389,1,nan
+sw,me1-1,abe,b,1,cry,0.0593,-0.215867,nan,0.215867,1,nan
+sw,me1-1,abe,b,1,crdy,0.2347,-0.00749574,nan,0.00749574,1,nan
+sw,me1-1,abe,b,1,crhoa,0.95,0.019451,nan,0.019451,1,nan
+sw,me1-1,abe,b,1,crhob,0.5799,-0.0560249,nan,0.0560249,1,nan
+sw,me1-1,abe,b,1,crhog,0.95,-0.10585,nan,0.10585,1,nan
+sw,me1-1,abe,b,1,crhoqs,0.7165,0.0346003,nan,0.0346003,1,nan
+sw,me1-1,abe,e,1,stderr ea,0.4618,0.0943393,nan,0.0943393,1,nan
+sw,me1-1,abe,e,1,stderr eb,0.35,-0.0589599,nan,0.0589599,1,nan
+sw,me1-1,abe,e,1,stderr eg,0.609,-0.106904,nan,0.106904,1,nan
+sw,me1-1,abe,e,1,stderr eqs,0.6017,-0.0434776,nan,0.0434776,1,nan
+sw,me1-1,abe,e,1,stderr em,0.2397,0.140699,nan,0.140699,1,nan
+sw,me1-1,abe,e,1,stderr epinf,0.1455,-0.0258566,nan,0.0258566,1,nan
+sw,me1-1,abe,e,1,stderr ew,0.2089,0.0398354,nan,0.0398354,1,nan
+sw,me1-1,abe,e,1,csadjcost,6.0144,0.138589,nan,0.138589,1,nan
+sw,me1-1,abe,e,1,csigma,1.5,0.137842,nan,0.137842,1,nan
+sw,me1-1,abe,e,1,chabb,0.6361,-0.0658892,nan,0.0658892,1,nan
+sw,me1-1,abe,e,1,cprobw,0.85,0.00161839,nan,0.00161839,1,nan
+sw,me1-1,abe,e,1,cprobp,0.8,-0.0429437,nan,0.0429437,1,nan
+sw,me1-1,abe,e,1,cindw,0.3243,0.23875,nan,0.23875,1,nan
+sw,me1-1,abe,e,1,cindp,0.47,-0.257588,nan,0.257588,1,nan
+sw,me1-1,abe,e,1,czcap,0.2696,0.231216,nan,0.231216,1,nan
+sw,me1-1,abe,e,1,crpi,2,0.076554,nan,0.076554,1,nan
+sw,me1-1,abe,e,1,crr,0.8,-0.000111538,nan,0.000111538,1,nan
+sw,me1-1,abe,e,1,cry,0.0593,-0.329124,nan,0.329124,1,nan
+sw,me1-1,abe,e,1,crdy,0.2347,-0.0272876,nan,0.0272876,1,nan
+sw,me1-1,abe,e,1,crhoa,0.95,0.020569,nan,0.020569,1,nan
+sw,me1-1,abe,e,1,crhob,0.5799,-0.15681,nan,0.15681,1,nan
+sw,me1-1,abe,e,1,crhog,0.95,-0.0895589,nan,0.0895589,1,nan
+sw,me1-1,abe,e,1,crhoqs,0.7165,-0.0170378,nan,0.0170378,1,nan
