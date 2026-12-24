@@ -508,10 +508,6 @@ class Model:
             ns.update(self.functions)
             self._eval_tr = self._param_translator()
             self._eval_code = {}        # expression -> its compiled translation (which depends on the parameter names only)
-        loc = {safe_name(k): v for k, v in getattr(self, "workspace", {}).items()}
-        loc["params"] = self.params
-        if local:
-            loc.update(local)
         if libm is None:                         # Octave mode: Octave evaluates these expressions on scalars (C library)
             from . import reflapack as _rl
             libm = _rl.exact()
@@ -523,6 +519,16 @@ class Model:
         code = self._eval_code.get(s)
         if code is None:
             code = self._eval_code[s] = compile(self._eval_tr(s).lstrip(" \t"), "<string>", "eval")         # as eval() of the text
+        ws = getattr(self, "workspace", {})
+        if not libm and not any(hasattr(c, "co_names") for c in code.co_consts):        # the variables the expression names are enough
+            loc = {k: ws[k] for k in code.co_names if k in ws}
+            if any(k[-1] == "_" and safe_name(k[:-1]) == k for k in code.co_names if len(k) > 1):
+                loc = {safe_name(k): v for k, v in ws.items()}
+        else:
+            loc = {safe_name(k): v for k, v in ws.items()}
+        loc["params"] = self.params
+        if local:
+            loc.update(local)
         if libm:
             nsf = self.__dict__.get("_eval_ns_libm")
             if nsf is None:
