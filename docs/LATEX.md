@@ -17,12 +17,15 @@ pydyn did not write is never overwritten (SHA-256 record `<name>/pydyn_written_f
 | IRFs with `TeX` | `<name>/graphs/<name>_IRF.tex` (header and footer also under `nograph`; the `\begin{figure}` entries only when the figures are made) | `tex_irf_*` |
 | `estimation` with `TeX` | `<name>/latex/<name>_Posterior_Mode_<k>.tex` / `_Maximum_Likelihood_Mode_<k>.tex` | `tex_estimation_results` |
 | `identification` with `TeX` | `<name>/identification/<name>_collin_patterns_<title>_<k>.tex` | `tex_bruteforce` (`Identification.tex_sink`) |
+| figures of `identification` with `TeX` | `<name>/identification/<name>_{ident_strength,sensitivity,ident_collinearity,ident_pattern}_<title>.tex`, `_MC_sensitivity.tex`, `_MC_ident_pattern_<k>.tex` | `pydyn.identification_plots` (port of `+identification/plot.m`), only with the figures |
+| `estimation` with `TeX` and `moments_varendo` | `<name>/latex/<name>_dsge_{post,prior}_mean_var_decomp_*.tex` (unconditional and conditional, with and without measurement errors) | `pydyn.latex_posterior.display_moment_tables`, which also prints the tables |
+| `estimation` with `TeX`: posterior figures | `<name>/Output/<name>_BayesianIRF.tex`, `<name>/graphs/<name>_<smoothed, filtered, forecast field>.tex`, trace plots | `pydyn.latex_posterior` (`tex_bayesian_irf`, `tex_pm3`) and `pydyn.figures` |
 
 The TeX names of the parameters in the tables follow `get_the_name.m` (`$ \sigma_{e} $`, `$ \rho_{a,b} $`, `$ \sigma^{ME}_{y} $`, ...).
 
-Not written (and therefore not claimed): the trace plot loaders of `generate_trace_plots` (Dynare writes
-`<name>/graphs/<name>_TracePlot_*.tex`; the acceptance report lists them as `not-produced`), the tables of `GetPosteriorParametersStatistics`
-(`_Posterior_Mean_<k>.tex`), and the loaders of the other graphics (convergence, forecasts, OccBin; the sensitivity toolbox writes its tables and loaders, docs/GSA.md).  A figure loader refers to
+Not written (and therefore not claimed): the tables of `GetPosteriorParametersStatistics` (`_Posterior_Mean_<k>.tex`) and of the
+convergence diagnostics, and the loaders of the figures of the convergence diagnostics and OccBin.  The sensitivity toolbox writes its
+own tables and loaders (docs/GSA.md).  A figure loader refers to
 an eps/pdf figure; pydyn writes the loader only where it writes the figure.
 
 ## `system('pdflatex ...')`

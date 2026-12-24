@@ -52,7 +52,6 @@ nk_est 203 and 16; cod_ML_morris 42 and 2.3; ls2003scr 15 and 0.6.
 - The impulse responses at the draws that Dynare writes to `gsa/<type>/<fname>_IRF_DSGEs*.mat` and `_irf_dsge*.mat` when an estimation has left
   `bayesian_irf` on are not computed (a warning says so): no command reads these files.
 - The smoother's draws in `metropolis/` are written by an estimation only if the .mod file has a `sensitivity` command.
-- The figures of `identification.plot` (identification strength, MC sensitivities) are not drawn, as for the `identification` command.
 
 ## Refused, or without effect
 
