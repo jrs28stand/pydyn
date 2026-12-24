@@ -41,7 +41,9 @@ from __future__ import annotations
 import numpy as np
 from scipy.linalg import lapack
 
+from . import _ckernel
 from .dynare_bugs import dynare_bug
+from .reflapack import regroup
 
 __all__ = ["cycle_reduction", "logarithmic_reduction", "REDUCTION_MESSAGES"]
 
@@ -84,6 +86,95 @@ def _log(x):
         return float(np.log(x))
 
 
+def _span(a):
+    """The slice from the first to the last non-zero column of ``a``."""
+    k = np.flatnonzero(a.any(axis=0))
+    return slice(int(k[0]), int(k[-1]) + 1) if k.size else slice(0, 0)
+
+
+def _left_divide_f(a, b):
+    """``a\\b`` in place (both in Fortran order and not needed any more), or None where LAPACK finds ``a`` singular."""
+    _, _, x, info = lapack.dgesv(a, b, overwrite_a=1, overwrite_b=1)
+    return x if info == 0 else None
+
+
+def _cycle_reduction_columns(A0, A1, A2, tol, max_it, compiled=True):
+    """The iteration of :func:`cycle_reduction` without the columns and rows of ``A0`` and ``A2`` that are zero (they are zero in every
+    iterate): the lagged part of the matrix has non-zeros in the columns of the states only, the led part in those of the jumpers.
+    Returns ``(X, iterations)``, or None where the iteration does not simply converge (the full version then says what Dynare reports).
+    ``_ckernels/reduction.c`` runs these statements in C (``compiled=False``: here)."""
+    n = A0.shape[0]
+    S, F = _span(A0), _span(A2)
+    r = _ckernel.reduction("cycle", A0, A1, A2, S, F, tol, max_it) if compiled else False
+    if r is not False:
+        return r
+    r0, r2 = np.flatnonzero(A0.any(axis=1)), np.flatnonzero(A2.any(axis=1))
+    s, m = S.stop - S.start, S.stop - S.start + F.stop - F.start
+    a0, a2 = np.asfortranarray(A0[r0][:, S]), np.asfortranarray(A2[r2][:, F])
+    A1i, Ahat = np.array(A1, order="F"), np.array(A1, order="F")
+    for it in range(max_it + 1):
+        x = np.zeros((n, m), order="F")
+        x[r0, :s], x[r2, s:] = a0, a2
+        x = _left_divide_f(A1i.copy(order="F"), x)
+        if x is None:
+            return None
+        Q0, Q2 = a0 @ x[S], a2 @ x[F]
+        A1i[r0, F] -= Q0[:, s:]
+        A1i[r2, S] -= Q2[:, :s]
+        Ahat[r2, S] -= Q2[:, :s]
+        a0, a2 = np.asfortranarray(-Q0[:, :s]), np.asfortranarray(-Q2[:, s:])
+        crit, crit2 = _norm1(a0), _norm1(a2)
+        if not np.isfinite(crit + crit2):
+            return None
+        if crit < tol and crit2 < tol:
+            x = _left_divide_f(Ahat, np.asfortranarray(-A0[:, S]))
+            if x is None or not np.isfinite(x).all():
+                return None
+            X = np.zeros((n, n), order="F")
+            X[:, S] = x
+            return X, it + 1
+    return None
+
+
+def _logarithmic_reduction_columns(A0, A1, A2, tol, max_it, compiled=True):
+    """The iteration of :func:`logarithmic_reduction` without the zero columns, as :func:`_cycle_reduction_columns`: ``(G, iterations)`` or
+    None."""
+    n = A0.shape[0]
+    S, F = _span(A0), _span(A2)
+    r = _ckernel.reduction("log", A0, A1, A2, S, F, tol, max_it) if compiled else False
+    if r is not False:
+        return r
+    s = S.stop - S.start
+    d = np.empty((n, s + F.stop - F.start), order="F")
+    d[:, :s], d[:, s:] = A0[:, S], A2[:, F]
+    d = _left_divide_f(np.asfortranarray(-A1), d)
+    if d is None:
+        return None
+    G, P = d[:, :s].copy(order="F"), d[:, s:].copy(order="F")
+    for it in range(max_it + 1):
+        D0, D2 = d[:, :s], d[:, s:]
+        M = np.zeros((n, n), order="F")
+        M[np.arange(n), np.arange(n)] = 1.0
+        M[:, F] -= D0 @ D2[S]
+        M[:, S] -= D2 @ D0[F]
+        t = np.empty_like(d)
+        t[:, :s], t[:, s:] = D0 @ D0[S], D2 @ D2[F]
+        t = _left_divide_f(M, t)
+        if t is None:
+            return None
+        step = P @ t[F, :s]
+        Gn = G + step
+        crit = _norm1(Gn - G)
+        if not np.isfinite(crit):
+            return None
+        if crit < tol:
+            X = np.zeros((n, n), order="F")
+            X[:, S] = G
+            return X, it + 1
+        G, P, d = Gn, P @ t[F, s:], t
+    return None
+
+
 def cycle_reduction(A0, A1, A2, tol, max_it, check=False, stats=None, dynare_call=False):
     """``[X, info] = cycle_reduction(A0, A1, A2, tol, max_it[, ch])``: solves ``A0 + A1 X + A2 X^2 = 0``.
 
@@ -98,6 +189,13 @@ def cycle_reduction(A0, A1, A2, tol, max_it, check=False, stats=None, dynare_cal
     n = A0.shape[0]
     max_it = int(max_it)
     info = 0
+    if regroup() and n:
+        with np.errstate(all="ignore"):
+            r = _cycle_reduction_columns(A0, A1, A2, tol, max_it)
+            if r is not None and not ((check or dynare_call) and _norm1(A0 + (A1 + A2 @ r[0]) @ r[0]) > tol):
+                if stats is not None:
+                    stats["iterations"] = r[1]
+                return r[0], 0
     A02 = np.empty((n, 2 * n))
     A02[:, :n], A02[:, n:] = A0, A2
     Ahat = A1.copy()
@@ -147,6 +245,13 @@ def logarithmic_reduction(A, B, C, tol, max_it, check=False, stats=None):
     max_it = int(max_it)
     Id = np.eye(n)
     info = 0
+    if regroup() and n:
+        with np.errstate(all="ignore"):
+            r = _logarithmic_reduction_columns(A0, A1, A2, tol, max_it)
+            if r is not None and not (check and _norm1(A0 + (A1 + A2 @ r[0]) @ r[0]) > tol):
+                if stats is not None:
+                    stats["iterations"] = r[1]
+                return r[0], 0
     with np.errstate(all="ignore"):
         D02 = np.concatenate([A0, A2], axis=1)
         D02, _ = _left_divide(-A1, D02)
