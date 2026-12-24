@@ -4,9 +4,10 @@
 # GNU General Public License as published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version. It is distributed WITHOUT ANY WARRANTY; see the
 # GNU General Public License (file LICENSE) for details.
-"""One period of the law of motion at order 3 and above for many particles, in another order of the same sums
+"""One period of the law of motion at order 2 and above for many particles, in another order of the same sums
 (``_ckernels/pfold.c``).  Used by the nonlinear filters where ``reflapack.regroup()`` is true; Dynare's Fortran routines
-``local_state_space_iteration_3`` and ``local_state_space_iteration_k`` stay as the definition and the fall-back.
+``local_state_space_iteration_3`` and ``local_state_space_iteration_k``, and at order 2 ``_ckernels/particle.c``, stay as the definition and
+the fall-back.
 
 * The Fortran routines take one particle, one variable and one term after the other; here the products of states and shocks are formed
   once for a block of particles and each block takes one matrix product.
@@ -27,6 +28,7 @@ import operator
 import numpy as np
 
 _BLOCK = 64              # particles per matrix product
+_ORDER2_MIN = 200_000    # particles times (states + shocks) squared from which the blocks are faster at order 2 (measured)
 _ready = {}
 
 
@@ -122,22 +124,27 @@ class Rule:
         return (y, out) if self.pruned else out
 
 
-def _joint3(n, q, ghxx, ghuu, ghxu, ghxxx, ghuuu, ghxxu, ghxuu, shocks):
-    """The coefficients of the folded products of two and three of ``(x, u)`` (without ``shocks``: of x only)."""
-    nv = n + q if shocks else n
-    (_, _, _), (i2, _, p2), (i3, _, p3) = _folded(nv, 3)
-    m = ghxx.shape[0]
-    G2, G3 = np.empty((m, len(i2))), np.empty((m, len(i3)))
+def _joint2(n, q, ghxx, ghuu, ghxu, shocks):
+    """The coefficients of the folded products of two of ``(x, u)`` (without ``shocks``: of x only)."""
+    i2, _, p2 = _folded(n + q if shocks else n, 2)[1]
+    G2 = np.empty((ghxx.shape[0], len(i2)))
     i, j = i2.T
     for s, G, col, f in ((j < n, ghxx, i * n + j, 0.5), ((i < n) & (j >= n), ghxu, i * q + (j - n), 0.5),
                          (i >= n, ghuu, (i - n) * q + (j - n), 0.5)):
         G2[:, s] = G[:, col[s]] * (f * p2[s])            # (x, u) counts twice among the permutations, ghxu once in the rule
+    return G2
+
+
+def _joint3(n, q, ghxxx, ghuuu, ghxxu, ghxuu, shocks):
+    """The same for the products of three."""
+    i3, _, p3 = _folded(n + q if shocks else n, 3)[2]
+    G3 = np.empty((ghxxx.shape[0], len(i3)))
     i, j, k = i3.T
     a, b, c = i - n, j - n, k - n
     for s, G, col in ((k < n, ghxxx, (i * n + j) * n + k), ((j < n) & (k >= n), ghxxu, (i * n + j) * q + c),
                       ((i < n) & (j >= n), ghxuu, (i * q + b) * q + c), (i >= n, ghuuu, (a * q + b) * q + c)):
         G3[:, s] = G[:, col[s]] * (p3[s] / 6)
-    return G2, G3
+    return G3
 
 
 def order3(ghx, ghu, ghxx, ghuu, ghxu, ghs2, ghxxx, ghuuu, ghxxu, ghxuu, ghxss, ghuss, ss, pruning, shocks=True):
@@ -151,7 +158,7 @@ def order3(ghx, ghu, ghxx, ghuu, ghxu, ghs2, ghxxx, ghuuu, ghxxu, ghxuu, ghxss, 
             or ghs2.shape != (m,) or ss.shape != (m,) or not (m and n and q) \
             or not all(np.isfinite(a).all() for a in (*mats, ghs2, ss)):
         return None
-    G2, G3 = _joint3(n, q, ghxx, ghuu, ghxu, ghxxx, ghuuu, ghxxu, ghxuu, shocks)
+    G2, G3 = _joint2(n, q, ghxx, ghuu, ghxu, shocks), _joint3(n, q, ghxxx, ghuuu, ghxxu, ghxuu, shocks)
     nu = q if shocks else 0
     nv = n + nu
     _, (i2, _, _), (i3, par3, _) = _folded(nv, 3)
@@ -179,6 +186,29 @@ def order3(ghx, ghu, ghxx, ghuu, ghxu, ghs2, ghxxx, ghuuu, ghxxu, ghxuu, ghxss, 
     d3 = np.hstack([lin3[:, :n], z(n), ghx, lin3[:, n:], z(k2), ghxx[:, i * n + j], ghxu.reshape(m, n, q)[:, :, :nu].reshape(m, -1), G3])
     zero = np.zeros(m)
     return Rule(nin, terms, [d1, d2, d3], np.concatenate([zero, 0.5 * ghs2, zero]), ss, True)
+
+
+def order2(ghx, ghu, ghxx, ghuu, ghxu, constant, ss, pruning, shocks=True):
+    """The :class:`Rule` of ``local_state_space_iteration_2``, or None.  With pruning the states are ``(x; x1)``, x1 the first-order one, and
+    the result ``(y; y1)``."""
+    mats = [np.asarray(a, float) for a in (ghx, ghu, ghxx, ghuu, ghxu)]
+    ghx, ghu, ghxx, ghuu, ghxu = mats
+    constant, ss = np.asarray(constant, float).ravel(), np.asarray(ss, float).ravel()
+    m, n = ghx.shape
+    q = ghu.shape[1]
+    if [a.shape for a in mats] != [(m, k) for k in (n, q, n * n, q * q, n * q)] or constant.shape != (m,) or ss.shape != (m,) \
+            or not (m and n and q) or not all(np.isfinite(a).all() for a in (*mats, constant, ss)):
+        return None
+    nu = q if shocks else 0
+    G2, i2 = _joint2(n, q, ghxx, ghuu, ghxu, shocks), _folded(n + nu, 2)[1][0]
+    first = n if pruning else 0                                                 # (x1, u) follow x
+    no = np.full(len(i2), -1)
+    terms = np.column_stack([first + i2[:, 0], first + i2[:, 1], no, no])
+    if not pruning:
+        return Rule(n + nu, terms, [np.hstack([ghx, ghu[:, :nu], G2])], constant, ss, False)
+    z = lambda k: np.zeros((m, k))                                               # noqa: E731
+    return Rule(2 * n + nu, terms, [np.hstack([ghx, z(n), ghu[:, :nu], G2]), np.hstack([z(n), ghx, ghu[:, :nu], z(len(i2))])],
+                np.concatenate([constant, ss]), ss, False)
 
 
 def order_k(g, ys, shocks=True, n=None):
@@ -219,6 +249,27 @@ def _usable(X, E):
     from . import reflapack
     return reflapack.regroup() and _plain(X) and _plain(E) and X.shape[1] == E.shape[1] and X.shape[1] > 0 and X.size > 0 and E.size > 0 \
         and _lib() is not None
+
+
+def worthwhile_2(rf, N):
+    """Whether the blocks are faster at order 2, where the products of ``_ckernels/particle.c`` are the alternative."""
+    return N * (rf.ghx.shape[1] + rf.ghu.shape[1]) ** 2 >= _ORDER2_MIN
+
+
+def iterate_2(rf, X, epsilon, X_):
+    """``local_state_space_iteration_2`` for a ``ReducedForm`` and states in levels (``X_``: the first-order ones, with pruning, or None):
+    ``(y, y_)``, or None where the present code has to run."""
+    n, N = X.shape
+    if not _usable(X, epsilon) or n != rf.ghx.shape[1] or epsilon.shape[0] != rf.ghu.shape[1] or (X_ is not None and X_.shape != X.shape):
+        return None
+    shocks, pruning = bool(epsilon.any()), X_ is not None
+    a = (rf.ghx, rf.ghu, rf.ghxx, rf.ghuu, rf.ghxu, rf.constant, rf.steadystate)
+    rule = _kept_rule(rf, (2, pruning, shocks), a, lambda: order2(*a, pruning, shocks))
+    ssv = rf.state_variables_steady_state
+    y = None if rule is None else rule(np.concatenate([X, X_]) if pruning else X, epsilon if shocks else None, np.tile(ssv, 2) if pruning else ssv)
+    if y is None:
+        return None
+    return (y[:rule.m], y[rule.m:]) if pruning else (y, None)
 
 
 def iterate_3(rf, X, epsilon, pruning):

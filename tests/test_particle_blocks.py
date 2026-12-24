@@ -1,4 +1,4 @@
-"""The law of motion at order 3 and above in blocks of particles (pydyn/_pfold.py, _ckernels/pfold.c) against Dynare's Fortran routines
+"""The law of motion at orders 2, 3 and above in blocks of particles (pydyn/_pfold.py, _ckernels/pfold.c) against Dynare's Fortran routines
 (PYDYN_REGROUP=0) and against the formula in long double."""
 import copy
 import math
@@ -116,6 +116,37 @@ def test_order_3(monkeypatch, pruning):
     assert worst[1] <= worst[0]                          # not less accurate than what it replaces
 
 
+@pytest.mark.parametrize("pruning", [False, True])
+def test_order_2(monkeypatch, pruning):
+    rng = np.random.default_rng(2)
+    monkeypatch.setattr(_pfold, "_ORDER2_MIN", 0)
+    worst = [0.0, 0.0]
+    L = lambda a: np.asarray(a, np.longdouble)                                                                       # noqa: E731
+    kr = lambda a, b: (a[:, None] * b[None]).reshape(-1, a.shape[1])                                                  # noqa: E731
+    for k in range(100):
+        m, n, q, p = dims(rng)
+        rf = model(rng, m, n, q, p, zeros=k % 2 == 1)
+        rf.order = 2
+        N = int([1, 2, 63, 64, 65, 200][k % 6])
+        lay = lambda a: np.asarray(a, order="CF"[int(rng.integers(2))])                                               # noqa: E731
+        ssv = rf.state_variables_steady_state[:, None]
+        X = lay(ssv + 0.5 * rng.normal(size=(n, N)))
+        X_ = lay(ssv + 0.5 * rng.normal(size=(n, N))) if pruning else None
+        E = lay(0.5 * rng.normal(size=(q, N)) if k % 5 else np.zeros((q, N)))
+        assert _pfold.iterate_2(rf, X, E, X_) is not None
+        old, new = both(monkeypatch, X, E, rf, pruning, X_)
+        x, u = L(X) - ssv, L(E)
+        x1 = x if X_ is None else L(X_) - ssv
+        ref = [L(rf.constant)[:, None] + L(rf.ghx) @ x + L(rf.ghu) @ u + (L(rf.ghxx) @ kr(x1, x1) + L(rf.ghuu) @ kr(u, u)) / 2
+               + L(rf.ghxu) @ kr(x1, u), L(rf.steadystate)[:, None] + L(rf.ghx) @ x1 + L(rf.ghu) @ u]
+        s = size(rf, X, E)
+        for j in range(2 if pruning else 1):
+            for i, y in enumerate((old[j], new[j])):
+                worst[i] = max(worst[i], float(np.max(np.abs(y - ref[j])) / s))
+        assert pruning or new[1] is None
+    assert worst[1] <= 1.5 * worst[0] and worst[1] < 1e-15
+
+
 @pytest.mark.parametrize("order", [2, 3, 4, 5])
 def test_order_k(order):
     """``mex_k`` against Dynare's Horner scheme on random symmetric tensors."""
@@ -205,9 +236,11 @@ FILTERS = [("sis", {}), ("sis", dict(pruning=True)), ("sis", dict(resampling="no
 @pytest.mark.parametrize("name,kw", FILTERS, ids=[f + "".join("-" + str(v) for v in k.values()) for f, k in FILTERS])
 def test_filters_same_draws_same_likelihood(monkeypatch, name, kw):
     rng = np.random.default_rng(6)
-    for k in range(3):
+    monkeypatch.setattr(_pfold, "_ORDER2_MIN", 0)
+    for k in range(4):
         rf = model(rng, 6, 3, 2, 2, zeros=k == 1, scale=0.02)
         rf.ghx *= 0.5
+        rf.order = 3 if k < 3 else 2
         Y = rf.steadystate[rf.mf1][:, None] + 0.4 * rng.normal(size=(2, 15))
         if k == 2:
             Y[0, 3], Y[:, 7] = np.nan, np.nan

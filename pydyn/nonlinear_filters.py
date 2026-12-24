@@ -196,7 +196,7 @@ def _mex(name, nlhs, *args):
 
 
 def _in_blocks(X, epsilon, rf, pruning, X_):
-    """:func:`iterate_law_of_motion` at order 3 and above by :mod:`pydyn._pfold`, or None."""
+    """:func:`iterate_law_of_motion` by :mod:`pydyn._pfold`, or None."""
     from . import _pfold, reflapack
     if not reflapack.regroup() or X.shape[1] != epsilon.shape[1]:
         return None
@@ -205,6 +205,8 @@ def _in_blocks(X, epsilon, rf, pruning, X_):
             return None
         y = _pfold.iterate_k(rf, X, epsilon)
         return None if y is None else (y, None)
+    if rf.order == 2:
+        return _pfold.iterate_2(rf, X, epsilon, X_) if _pfold.worthwhile_2(rf, X.shape[1]) and pruning == (X_ is not None) else None
     if not pruning:
         y = _pfold.iterate_3(rf, X, epsilon, False)
         return None if y is None else (y, None)
@@ -220,12 +222,11 @@ def iterate_law_of_motion(StateVectors, epsilon, rf: ReducedForm, pruning=False,
     file (pruned: on the three-block state), above 3 (``use_k_order_solver``) local_state_space_iteration_k. Dynare 7.2
     passes ``zeros(exo_nbr, 1)`` as the shocks there, so that the MEX file stops ("epsilon and yhat don't have the same
     number of columns") with more than one particle and ignores the shocks with one: pydyn passes the shocks
-    (``replicate_dynare_bugs`` reproduces Dynare's call). At order 3 and above the default mode takes the particles in blocks
-    (:mod:`pydyn._pfold`)."""
-    if rf.order == 3 or rf.use_k_order_solver:                           # equal up to rounding; None: the MEX files
-        out = _in_blocks(StateVectors, epsilon, rf, pruning, StateVectors_)
-        if out is not None:
-            return out
+    (``replicate_dynare_bugs`` reproduces Dynare's call). The default mode takes the particles in blocks (:mod:`pydyn._pfold`; at order
+    2 where that is faster)."""
+    out = _in_blocks(StateVectors, epsilon, rf, pruning, StateVectors_)     # equal up to rounding
+    if out is not None:
+        return out
     ssv = rf.state_variables_steady_state[:, None]
     yhat = StateVectors - ssv
     if yhat.shape[1] == 1 and epsilon.shape[1] > 1:
@@ -590,7 +591,9 @@ def sequential_importance_particle_filter(rf: ReducedForm, Y, start, opts: Parti
     mf0_ = rf.pruned_state_rows()
     from . import _ckernel
     compiled = _ckernel.lib() is not None and N > 1
-    step = _ckernel.particle_step(rf, N, Qc, octave, pruning) if compiled else None
+    from . import _pfold
+    blocks = rf.order == 2 and _rl.regroup() and _pfold.worthwhile_2(rf, N)             # iterate_law_of_motion then takes them in blocks
+    step = _ckernel.particle_step(rf, N, Qc, octave, pruning) if compiled and not blocks else None
     work = np.empty(2 * p * N)
     uniform = weights
     for t in range(T):
