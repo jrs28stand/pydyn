@@ -195,6 +195,24 @@ def _mex(name, nlhs, *args):
         raise NonlinearFilterError(f"{name}: {exc}") from None
 
 
+def _in_blocks(X, epsilon, rf, pruning, X_):
+    """:func:`iterate_law_of_motion` at order 3 and above by :mod:`pydyn._pfold`, or None."""
+    from . import _pfold, reflapack
+    if not reflapack.regroup() or X.shape[1] != epsilon.shape[1]:
+        return None
+    if rf.use_k_order_solver:
+        if dynare_bug("particle-iterate-law-of-motion", rf.replicate_bugs):
+            return None
+        y = _pfold.iterate_k(rf, X, epsilon)
+        return None if y is None else (y, None)
+    if not pruning:
+        y = _pfold.iterate_3(rf, X, epsilon, False)
+        return None if y is None else (y, None)
+    if X_ is None or X_.shape[1] != epsilon.shape[1]:
+        return None
+    return _pfold.iterate_3(rf, X_, epsilon, True)
+
+
 def iterate_law_of_motion(StateVectors, epsilon, rf: ReducedForm, pruning=False, StateVectors_=None):
     """Particles at t+1 (all restricted variables, levels); with ``pruning`` also the pruned states.
 
@@ -202,7 +220,12 @@ def iterate_law_of_motion(StateVectors, epsilon, rf: ReducedForm, pruning=False,
     file (pruned: on the three-block state), above 3 (``use_k_order_solver``) local_state_space_iteration_k. Dynare 7.2
     passes ``zeros(exo_nbr, 1)`` as the shocks there, so that the MEX file stops ("epsilon and yhat don't have the same
     number of columns") with more than one particle and ignores the shocks with one: pydyn passes the shocks
-    (``replicate_dynare_bugs`` reproduces Dynare's call)."""
+    (``replicate_dynare_bugs`` reproduces Dynare's call). At order 3 and above the default mode takes the particles in blocks
+    (:mod:`pydyn._pfold`)."""
+    if rf.order == 3 or rf.use_k_order_solver:                           # equal up to rounding; None: the MEX files
+        out = _in_blocks(StateVectors, epsilon, rf, pruning, StateVectors_)
+        if out is not None:
+            return out
     ssv = rf.state_variables_steady_state[:, None]
     yhat = StateVectors - ssv
     if yhat.shape[1] == 1 and epsilon.shape[1] > 1:
