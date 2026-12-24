@@ -871,7 +871,7 @@ def _smoother_univariate_exact(T, Z, R, Q, Hd, Pstar1, Y, di_list, nk, kalman_to
             V[t] = P1[t] - mt(mt(P1[t], N), P1[t])
             N = mt(mt(T, N, ta=True), T)
     V0 = Pstar1 - mt(mt(Pstar1, N), Pstar1) if want_V else None
-    return dict(alphahat=alphahat, etahat=etahat, updated=a, P=P, aK=aK, PK=PK, V=V, V0=V0, d=0,
+    return dict(alphahat=alphahat, etahat=etahat, updated=a, P=P1, aK=aK, PK=PK, V=V, V0=V0, d=0,
                 alphahat0=a0 + mv(Pstar1, r), decomp=None)
 
 

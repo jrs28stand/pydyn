@@ -19,6 +19,8 @@ FLAG_NAMES = {"replicate_dynare_bugs", "_replicate_dynare_bugs", "replicate_bugs
 COND = {"if", "and", "or", "not", "else"}
 #: flag lines that only move the flag around or give it a default, never choose between the paths
 PLUMBING = {
+    # sensitivity toolbox: behaviours without a ruling yet, listed in AS_DYNARE and docs/GSA.md; registered once ruled
+    ("results_gsa.py", 'return key in AS_DYNARE or bool(getattr(self.m, "_replicate_dynare_bugs", False))'),
     ("nonlinear_estimation.py", 'if getattr(model, "_replicate_dynare_bugs", False):'),      # refusals of Dynare (_refuse_as_dynare)
     ("korder.py", "if replicate_bugs is None:"),
     # corrected without a warning (owner's ruling): stale cells of oo_.autocorr, noprint left on by prior irfs
