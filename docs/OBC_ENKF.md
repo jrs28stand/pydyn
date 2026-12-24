@@ -57,12 +57,12 @@ likelihood. The defaults of existing runs are unchanged.
 | `rotation` | off | Random rotation of the square-root update. No clear gain. |
 | `unbiased` | off | Ghurye–Olkin density. No gain found. |
 | `burnin` | 0 | Extra constrained periods before the sample. |
-| `density` | `gaussian` | `importance` needs ME on every series. Needs a proposal search of four steps (since 23 December; with the earlier two it was badly wrong near a bound). On the small NK model at order 2 with the bound, 6 data sets against exact values: rms error of likelihood differences 0.7 to 0.9 against 5.4 to 5.6 for `gaussian`; level within 5.1 against 24 to 56. Its NKM and bf figures below were measured with two steps and have not been rerun. For final results use the particle filter (docs/OBC_PARTICLE.md). |
+| `density` | `gaussian` | `importance` needs ME on every series. Needs a proposal search of four steps (since 23 December; with the earlier two it was badly wrong near a bound). On the small NK model at order 2 with the bound, 6 data sets against exact values: rms error of likelihood differences 0.7 to 0.9 against 5.4 to 5.6 for `gaussian`; level within 5.1 against 24 to 56. The NKM and bf figures with four steps are in docs/OBC_RECOVERY.md (study 1); the `importance` column of the first-order table below is older, measured with two. For final results use the particle filter (docs/OBC_PARTICLE.md). |
 
 **Why `gaussian` is the default (settled 23 December 2026).** Near a bound `importance` is usually more accurate. Rms error of
 likelihood differences, three data sets each, 1% measurement error (measured in pydyn, `gaussian` against `importance`): nk 1.7-2.2
-against 0.5-0.7, NKM 0.6-3.1 against 0.15-1.15, bf 9.4 against 5.1. But it was twice as bad on one bf data set (8.2 against 3.8,
-cause unknown), costs 3 to 8 times more, needs measurement error on every series, and adds noise where the bound never binds.
+against 0.5-0.7, NKM 0.6-3.1 against 0.15-1.15, bf 9.4 against 5.1. But it was twice as bad on one bf data set (8.2 against 3.8;
+the sampler is not the cause, the ensemble after its Gaussian updates is wrong, and `gaussian`'s errors happen to cancel there), costs 3 to 8 times more, needs measurement error on every series, and adds noise where the bound never binds.
 
 ## Design notes
 
@@ -114,7 +114,7 @@ N = 20 to 10,000; both updates): log likelihood within 2.4e-8 of the Kalman filt
 
 **First order with the bound**, against a guided particle filter (4000 particles):
 
-| Model, ME (share of variance) | EnKF 400: level error / rms error of differences | with `importance` |
+| Model, ME (share of variance) | EnKF 400: level error / rms error of differences | with `importance` (two search steps; four: docs/OBC_RECOVERY.md) |
 |---|---|---|
 | NKM 1% | −10.2 / 2.9 | −0.3 / 0.65 |
 | NKM 5% | −9.2 / 2.2 | −0.3 / 0.61 |
@@ -152,6 +152,10 @@ csminwel from the truth, 200 members): root mean square relative error of the mo
 11% for the piecewise Kalman filter and 10% for the inversion filter. Mean relative errors are below 3% for the EnKF.
 Four earlier datasets where the bound hardly binds gave the same picture. With 4 datasets this only rules out gross bias,
 and `varphip` is not identified (it stays at its start).
+
+A larger study (4 estimated parameters, order 2, bound binding in 5% and 25-30% of periods, 20 simulated data sets, both
+densities) found the ensemble filter's estimates as good as the particle filter's to within about 1% of the true values:
+`docs/OBC_RECOVERY.md`.
 
 ## Speed
 
