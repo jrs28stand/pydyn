@@ -1,0 +1,12 @@
+period 20: guide minus brute force of log p(y|particle): mean -0.012 sd 0.027 min -0.045 max 0.030; modes max 1; bound share brute 1.00 guide 1.00; |best mode - nearest guide mean| median 0.000 max 0.000; IS ess min 1050
+     lev over all particles: sd 2.12, best minus median 1.02
+period 32: guide minus brute force of log p(y|particle): mean -0.024 sd 0.020 min -0.057 max 0.019; modes max 1; bound share brute 0.02 guide 0.02; |best mode - nearest guide mean| median 0.000 max 0.101; IS ess min 1090
+     lev over all particles: sd 1.45, best minus median 0.96
+period 33: guide minus brute force of log p(y|particle): mean -0.017 sd 0.016 min -0.038 max 0.009; modes max 1; bound share brute 0.98 guide 0.98; |best mode - nearest guide mean| median 0.001 max 0.115; IS ess min 1067
+     lev over all particles: sd 1.40, best minus median 1.54
+period 34: guide minus brute force of log p(y|particle): mean -0.005 sd 0.028 min -0.063 max 0.033; modes max 1; bound share brute 1.00 guide 1.00; |best mode - nearest guide mean| median 0.000 max 0.001; IS ess min 1048
+     lev over all particles: sd 3.13, best minus median 4.05
+period 36: guide minus brute force of log p(y|particle): mean -0.011 sd 0.025 min -0.054 max 0.027; modes max 1; bound share brute 1.00 guide 1.00; |best mode - nearest guide mean| median 0.000 max 0.000; IS ess min 1072
+     lev over all particles: sd 1.05, best minus median 0.72
+period 60: guide minus brute force of log p(y|particle): mean -0.011 sd 0.025 min -0.052 max 0.028; modes max 1; bound share brute 0.00 guide 0.00; |best mode - nearest guide mean| median 0.000 max 0.000; IS ess min 1065
+     lev over all particles: sd 1.51, best minus median 2.20

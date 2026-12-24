@@ -6,7 +6,7 @@ using LinearAlgebra, Logging, Printf, JSON, MAT, DelimitedFiles
 
 const HERE = @__DIR__
 const WORK = get(ENV, "PORT_WORK", "/home/claude/obc/jwork")
-const FILES = Dict("borrow" => "borrow.mod", "nkbase" => "nkbase.mod", "sw" => "swzlb.mod")
+const FILES = Dict("borrow" => "borrow.mod", "nkbase" => "nkbase.mod", "sw" => "swzlb.mod", "swlev" => "swzlb_levels.mod", "nklev" => "nkbase_levels.mod")
 
 function load_copy(name)
     d = mktempdir()

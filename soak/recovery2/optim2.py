@@ -55,7 +55,10 @@ def scores(ev, x, l, h, central=False):
         up = ev(x + d)
         dn = ev(x - d) if central or up is None else None
         if up is not None and dn is not None:
-            S[i] = (up - dn) / (2 * h[i])
+            # the smaller of the two one-sided differences, period by period: a jump in the likelihood (a solver or regime
+            # switch) lies on one side only, and in a central difference it swamps the outer product of the scores
+            f, g = (up - l) / h[i], (l - dn) / h[i]
+            S[i] = np.where(np.abs(f) < np.abs(g), f, g)
         elif up is not None:
             S[i] = (up - l) / h[i]
         elif dn is not None:
@@ -63,8 +66,9 @@ def scores(ev, x, l, h, central=False):
     return S
 
 
-def maximise(ev, x0, h=1e-4, B0=None, tol=0.01, cap=0.5, max_iter=80, log=None):
-    """``ev``: a :class:`Cache`.  ``B0``: a curvature matrix to start from and keep resetting to (for noisy likelihoods).
+def maximise(ev, x0, h=1e-4, B0=None, tol=0.01, cap=0.5, max_iter=80, log=None, bhhh=True):
+    """``bhhh``: the curvature is the outer product at every step (the BFGS update broke down on sharp likelihoods with
+    failed evaluations: nkbase, 16 parameters).  ``ev``: a :class:`Cache`.  ``B0``: a curvature matrix to start from and keep resetting to (for noisy likelihoods).
     Stops when the predicted gain g'B^-1 g / 2 is below ``tol`` log points with both curvature matrices."""
     x = np.asarray(x0, float)
     h = np.broadcast_to(h, x.shape).astype(float)
@@ -95,10 +99,12 @@ def maximise(ev, x0, h=1e-4, B0=None, tol=0.01, cap=0.5, max_iter=80, log=None):
             Sn = scores(ev, x + d, ln, h)
             y = g - Sn.sum(axis=1)
             sBs, sy = d @ B @ d, d @ y
-            if sy > 1e-10 and sBs > 0:
+            if sy > 1e-10 and sBs > 0 and not bhhh:
                 B = B - np.outer(B @ d, B @ d) / sBs + np.outer(y, y) / sy
                 new = False
             x, l, S = x + d, ln, Sn
+            if bhhh:
+                B, new = fresh(S), True
             lam = max(lam / 4, 1e-4)
         else:
             lam *= 10

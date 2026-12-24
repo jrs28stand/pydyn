@@ -32,123 +32,61 @@
 ######## nkbase: binding 0.210, draws without a solution 30/20130
 == ME 1%; 8 datasets (4 failed)
    relative s.e. at T=150 (%):   others free, ME known | ME estimated too | this one alone;  score t at truth
-   h                        0.97 | linear      1.7      1.7     0.3 | enkf      0.3      0.3     0.2 | t  -1.4
-   gammma                   1.17 | linear     78.0     78.4     8.8 | enkf      2.7      2.7     2.5 | t   1.1
-   kappa                    9.51 | linear     19.0     19.5    11.0 | enkf      2.5      2.6     2.3 | t  -0.3
-   thetap                   0.82 | linear      0.7      0.7     0.5 | enkf      0.6      0.6     0.5 | t   0.2
-   thetaw                   0.68 | linear      6.5      6.6     1.5 | enkf      1.2      1.2     1.1 | t  -1.2
-   chi                      0.63 | linear      4.0      4.1     3.6 | enkf      2.1      2.1     1.9 | t  -0.8
-   gammmaR                  0.77 | linear      1.8      1.8     1.5 | enkf      1.4      1.4     1.2 | t   0.6
-   gammmay                  0.19 | linear     29.1     29.7    15.9 | enkf      2.3      2.3     2.2 | t   0.1
-   gammmaPI                 1.29 | linear      4.5      4.6     2.3 | enkf      1.9      1.9     1.7 | t   0.3
-   rhod                      0.6 | linear     15.2     15.3     9.0 | enkf      2.7      2.8     2.5 | t  -1.5
-   rhophi                   0.93 | linear      2.5      2.5     1.0 | enkf      1.0      1.0     0.8 | t  -2.6
-   sigma_d                  0.12 | linear     54.6     54.8     6.7 | enkf      2.2      2.2     1.9 | t   2.7
-   sigma_phi             0.09442 | linear     47.3     47.6     7.7 | enkf      2.8      2.8     2.5 | t  -0.0
-   sigma_mu            0.0043831 | linear    216.6    239.1    94.1 | enkf      2.9      3.1     2.6 | t  -0.7
-   sigma_A              0.018873 | linear      6.6      6.6     6.2 | enkf      2.5      2.5     2.3 | t  -0.1
-   sigma_m             0.0028799 | linear      6.5    231.7     6.5 | enkf      2.8      3.1     2.7 | t  -1.3
-   me dy                 0.10324 | linear        -     73.5    40.8 | enkf        -      3.5     3.0 | t   0.6
-   me pio                0.11524 | linear        -     11.2    10.4 | enkf        -      2.8     2.6 | t   0.0
-   me Ro                0.093854 | linear        -   2180.3    61.5 | enkf        -      3.7     3.2 | t  -0.5
-   me dwo               0.086766 | linear        -     87.8    47.9 | enkf        -      3.8     3.2 | t  -0.9
-   me lo                 0.84828 | linear        -      8.5     7.6 | enkf        -      2.5     2.3 | t  -4.2
+   h                        0.97 | linear      1.7      1.7     0.3 | enkf      0.0      0.0     0.0 | t  -0.9
+   gammma                   1.17 | linear     78.0     78.4     8.8 | enkf      0.1      0.1     0.0 | t  -1.0
+   kappa                    9.51 | linear     19.0     19.5    11.0 | enkf      0.1      0.1     0.0 | t   1.0
+   thetap                   0.82 | linear      0.7      0.7     0.5 | enkf      0.0      0.0     0.0 | t  -1.4
+   thetaw                   0.68 | linear      6.5      6.6     1.5 | enkf      0.0      0.0     0.0 | t  -0.1
+   chi                      0.63 | linear      4.0      4.1     3.6 | enkf      0.1      0.1     0.0 | t  -0.7
+   gammmaR                  0.77 | linear      1.8      1.8     1.5 | enkf      0.0      0.0     0.0 | t   1.7
+   gammmay                  0.19 | linear     29.1     29.7    15.9 | enkf     19.6     19.6    19.0 | t  -0.4
+   gammmaPI                 1.29 | linear      4.5      4.6     2.3 | enkf      0.0      0.0     0.0 | t  -0.6
+   rhod                      0.6 | linear     15.2     15.3     9.0 | enkf      0.1      0.1     0.0 | t   1.0
+   rhophi                   0.93 | linear      2.5      2.5     1.0 | enkf      0.0      0.0     0.0 | t  -0.9
+   sigma_d                  0.12 | linear     54.6     54.8     6.7 | enkf      0.1      0.1     0.1 | t  -1.0
+   sigma_phi             0.09442 | linear     47.3     47.6     7.7 | enkf      0.1      0.1     0.1 | t  -0.4
+   sigma_mu            0.0043831 | linear    216.6    239.1    94.1 | enkf     70.5     80.0    69.4 | t  -0.6
+   sigma_A              0.018873 | linear      6.6      6.6     6.2 | enkf      0.1      0.1     0.1 | t   1.4
+   sigma_m             0.0028799 | linear      6.5    231.7     6.5 | enkf      6.9     80.6     6.8 | t  -2.3
+   me dy                 0.10324 | linear        -     73.5    40.8 | enkf        -     56.5    42.7 | t   0.4
+   me pio                0.11524 | linear        -     11.2    10.4 | enkf        -     11.0    10.7 | t  -0.6
+   me Ro                0.093854 | linear        -   2180.3    61.5 | enkf        -    752.2    63.4 | t  -2.0
+   me dwo               0.086766 | linear        -     87.8    47.9 | enkf        -     58.2    48.2 | t   1.6
+   me lo                 0.84828 | linear        -      8.5     7.6 | enkf        -      9.5     8.9 | t  -2.4
    linear correlations above 0.9: [('sigma_d', 'h', 0.954)]
    enkf correlations above 0.9: []
 == ME 5%; 7 datasets (5 failed)
    relative s.e. at T=150 (%):   others free, ME known | ME estimated too | this one alone;  score t at truth
-   h                        0.97 | linear      1.9      1.9     0.3 | enkf      0.4      0.4     0.3 | t   0.1
-   gammma                   1.17 | linear    108.7    109.0    11.5 | enkf      3.0      3.1     2.7 | t   0.1
-   kappa                    9.51 | linear     24.0     24.5    13.2 | enkf      3.9      3.9     3.5 | t   0.8
-   thetap                   0.82 | linear      1.3      1.4     1.0 | enkf      1.0      1.1     0.9 | t   0.6
-   thetaw                   0.68 | linear     10.0     10.5     2.1 | enkf      1.7      1.7     1.6 | t  -0.7
-   chi                      0.63 | linear      8.3      8.5     7.3 | enkf      2.5      2.6     2.4 | t   0.1
-   gammmaR                  0.77 | linear      2.5      2.5     1.9 | enkf      1.6      1.7     1.5 | t  -0.4
-   gammmay                  0.19 | linear     41.1     42.1    21.8 | enkf      3.1      3.1     2.9 | t   0.3
-   gammmaPI                 1.29 | linear      6.5      6.6     3.2 | enkf      2.3      2.3     2.1 | t  -0.4
-   rhod                      0.6 | linear     19.0     19.1    10.7 | enkf      3.1      3.2     2.9 | t   0.3
-   rhophi                   0.93 | linear      3.5      3.5     1.2 | enkf      1.0      1.0     0.9 | t  -2.5
-   sigma_d                  0.12 | linear     62.6     62.7     8.6 | enkf      2.6      2.6     2.4 | t   0.8
-   sigma_phi             0.09442 | linear     62.2     63.0     9.8 | enkf      3.2      3.3     3.0 | t   0.1
-   sigma_mu            0.0043831 | linear    327.4    420.0   141.6 | enkf      3.8      3.9     3.4 | t  -0.7
-   sigma_A              0.018873 | linear      8.0      8.0     7.1 | enkf      3.0      3.0     2.8 | t  -0.7
-   sigma_m             0.0028799 | linear      9.4    325.6     9.3 | enkf      3.0      3.0     2.7 | t  -0.4
-   me dy                 0.23084 | linear        -     43.7    20.7 | enkf        -      3.0     2.7 | t  -0.6
-   me pio                0.25768 | linear        -      8.2     7.8 | enkf        -      3.2     3.1 | t  -0.8
-   me Ro                 0.20986 | linear        -    612.5    17.6 | enkf        -      3.5     3.2 | t  -1.5
-   me dwo                0.19401 | linear        -     32.1    22.1 | enkf        -      3.3     3.0 | t   0.9
-   me lo                  1.8968 | linear        -      7.2     6.9 | enkf        -      4.0     3.9 | t  -1.3
+   h                        0.97 | linear      1.9      1.9     0.3 | enkf      0.0      0.0     0.0 | t  -1.1
+   gammma                   1.17 | linear    108.7    109.0    11.5 | enkf      0.1      0.1     0.1 | t  -0.5
+   kappa                    9.51 | linear     24.0     24.5    13.2 | enkf      0.2      0.2     0.1 | t  -0.2
+   thetap                   0.82 | linear      1.3      1.4     1.0 | enkf      0.0      0.0     0.0 | t   0.2
+   thetaw                   0.68 | linear     10.0     10.5     2.1 | enkf      0.1      0.1     0.0 | t  -2.1
+   chi                      0.63 | linear      8.3      8.5     7.3 | enkf      0.1      0.1     0.1 | t   0.3
+   gammmaR                  0.77 | linear      2.5      2.5     1.9 | enkf      0.0      0.0     0.0 | t  -0.2
+   gammmay                  0.19 | linear     41.1     42.1    21.8 | enkf      0.1      0.1     0.1 | t  -1.0
+   gammmaPI                 1.29 | linear      6.5      6.6     3.2 | enkf      0.1      0.1     0.1 | t   0.6
+   rhod                      0.6 | linear     19.0     19.1    10.7 | enkf      0.2      0.2     0.1 | t   0.7
+   rhophi                   0.93 | linear      3.5      3.5     1.2 | enkf      0.0      0.0     0.0 | t  -0.2
+   sigma_d                  0.12 | linear     62.6     62.7     8.6 | enkf      0.2      1.0     0.1 | t   1.0
+   sigma_phi             0.09442 | linear     62.2     63.0     9.8 | enkf      0.1      0.1     0.1 | t   2.0
+   sigma_mu            0.0043831 | linear    327.4    420.0   141.6 | enkf     99.3    127.9    98.1 | t  -0.8
+   sigma_A              0.018873 | linear      8.0      8.0     7.1 | enkf      0.1      0.1     0.1 | t   0.6
+   sigma_m             0.0028799 | linear      9.4    325.6     9.3 | enkf      9.7    204.7     9.5 | t  -1.9
+   me dy                 0.23084 | linear        -     43.7    20.7 | enkf        -     28.6    21.7 | t   0.5
+   me pio                0.25768 | linear        -      8.2     7.8 | enkf        -      1.0     0.1 | t  -1.0
+   me Ro                 0.20986 | linear        -    612.5    17.6 | enkf        -    383.0    17.8 | t  -1.7
+   me dwo                0.19401 | linear        -     32.1    22.1 | enkf        -     20.6    20.1 | t   1.7
+   me lo                  1.8968 | linear        -      7.2     6.9 | enkf        -      8.2     8.0 | t  -2.7
    linear correlations above 0.9: [('sigma_d', 'h', 0.937)]
    enkf correlations above 0.9: []
 
 ######## sw: binding 0.139, draws without a solution 106/20206
-== ME 1%; 2 datasets (2 failed)
-   relative s.e. at T=150 (%):   others free, ME known | ME estimated too | this one alone;  score t at truth
-   stderr ea              0.4618 | linear      9.4     10.8     9.2 | enkf      3.8      5.4     0.8 | t   0.3
-   stderr eb                0.35 | linear     16.3     16.4     5.9 | enkf      1.3      1.4     0.7 | t  -1.3
-   stderr eg               0.609 | linear      6.4      7.2     6.3 | enkf      1.1      1.2     0.5 | t  -0.2
-   stderr eqs             0.6017 | linear     10.4     10.8     5.9 | enkf      1.7      2.0     0.7 | t   1.6
-   stderr em              0.2397 | linear      8.3     13.0     8.1 | enkf      3.8      4.5     1.1 | t  -0.7
-   stderr epinf           0.1455 | linear      7.8     12.5     6.2 | enkf      3.8      4.6     0.9 | t  -1.5
-   stderr ew              0.2089 | linear      6.2      6.7     6.0 | enkf      5.9      6.3     1.3 | t  -0.8
-   csadjcost              6.0144 | linear     33.1     33.3    14.2 | enkf     14.5     17.9     0.9 | t  -0.8
-   csigma                    1.5 | linear     11.5     11.6     6.0 | enkf      4.4      5.5     0.8 | t  -1.4
-   chabb                  0.6361 | linear     16.1     16.1     4.9 | enkf      1.3      1.3     0.6 | t   0.5
-   cprobw                   0.85 | linear      5.3      5.4     1.2 | enkf      0.9      1.1     0.5 | t   0.2
-   csigl                  1.9423 | linear     84.5     85.5    18.8 | enkf     14.4     30.3     1.3 | t   1.1
-   cprobp                    0.8 | linear      3.2      3.3     2.5 | enkf      0.9      1.1     0.6 | t  -2.1
-   cindw                  0.3243 | linear     40.7     41.9    37.5 | enkf      2.0      2.1     1.0 | t   1.0
-   cindp                    0.47 | linear     15.2     17.2    11.9 | enkf      1.6      1.9     1.0 | t   0.8
-   czcap                  0.2696 | linear     34.1     34.4    23.6 | enkf     14.9     19.2     0.9 | t  -0.9
-   crpi                        2 | linear     12.2     12.4     6.7 | enkf      1.1      1.2     0.8 | t  -0.8
-   crr                       0.8 | linear      3.8      4.1     3.0 | enkf      0.9      0.9     0.7 | t   0.5
-   cry                    0.0593 | linear     25.9     26.1    17.7 | enkf      4.2      4.6     0.7 | t   1.2
-   crdy                   0.2347 | linear      6.7      6.9     5.2 | enkf      1.1      1.2     0.6 | t   0.9
-   crhoa                    0.95 | linear      2.2      2.2     2.1 | enkf      0.9      1.1     0.7 | t  -2.1
-   crhob                  0.5799 | linear     18.3     18.3     4.7 | enkf      0.8      0.9     0.5 | t  -0.4
-   crhog                    0.95 | linear      2.4      2.4     2.1 | enkf      0.9      0.9     0.5 | t  -0.6
-   crhoqs                 0.7165 | linear      7.9      8.0     3.8 | enkf      0.8      0.9     0.6 | t  -1.0
-   me dy                 0.16798 | linear        -     61.6    52.5 | enkf        -      4.8     0.8 | t   1.0
-   me dc                 0.14936 | linear        -     90.5    81.3 | enkf        -    116.1     1.3 | t   1.0
-   me dinve              0.32959 | linear        -     82.5    76.3 | enkf        -    159.2   135.9 | t -1245.1
-   me labobs             0.40084 | linear        -     10.4     9.7 | enkf        -      1.8     0.9 | t   1.0
-   me pinfobs           0.045289 | linear        -    126.2    76.5 | enkf        -     78.8    63.5 | t   0.6
-   me dw                 0.04798 | linear        -    133.9   124.4 | enkf        -    118.6     1.3 | t   1.0
-   me robs              0.094396 | linear        -     51.7    31.9 | enkf        -      3.5     0.8 | t  -0.8
-   linear correlations above 0.9: [('csigl', 'cprobw', 0.94)]
-   enkf correlations above 0.9: [('czcap', 'csadjcost', 0.934)]
-== ME 5%; 1 datasets (2 failed)
-   relative s.e. at T=150 (%):   others free, ME known | ME estimated too | this one alone;  score t at truth
-   stderr ea              0.4618 | linear     15.6     18.5    14.7 | enkf      4.5     15.9     1.5 | t   nan
-   stderr eb                0.35 | linear     17.6     17.9     6.2 | enkf      2.7      3.0     0.9 | t   nan
-   stderr eg               0.609 | linear      8.3     11.5     8.2 | enkf      2.2      2.2     1.1 | t   nan
-   stderr eqs             0.6017 | linear     11.5     13.4     6.5 | enkf      2.7      2.8     1.1 | t   nan
-   stderr em              0.2397 | linear     12.6     17.2    11.7 | enkf     10.8     12.3     9.1 | t   nan
-   stderr epinf           0.1455 | linear      9.8     14.5     7.5 | enkf     10.1     13.8     1.2 | t   nan
-   stderr ew              0.2089 | linear      6.8      9.5     6.6 | enkf      7.0      8.0     1.3 | t   nan
-   csadjcost              6.0144 | linear     36.1     36.5    15.6 | enkf      1.6      1.8     0.8 | t   nan
-   csigma                    1.5 | linear     12.3     12.5     6.5 | enkf      1.4      1.5     0.9 | t   nan
-   chabb                  0.6361 | linear     17.5     17.6     5.3 | enkf      3.7      4.1     1.1 | t   nan
-   cprobw                   0.85 | linear      6.2      6.3     1.3 | enkf      3.6      4.7     1.1 | t   nan
-   csigl                  1.9423 | linear     98.1    100.2    21.0 | enkf     55.2     75.6     1.3 | t   nan
-   cprobp                    0.8 | linear      3.9      4.1     3.1 | enkf      1.8      1.9     0.8 | t   nan
-   cindw                  0.3243 | linear     45.7     46.7    42.0 | enkf     52.0     53.0     1.3 | t   nan
-   cindp                    0.47 | linear     17.9     20.0    13.4 | enkf     20.9     23.2     1.3 | t   nan
-   czcap                  0.2696 | linear     43.3     44.2    28.2 | enkf     48.9     54.0     1.3 | t   nan
-   crpi                        2 | linear     14.7     14.9     7.7 | enkf      4.0      6.2     1.0 | t   nan
-   crr                       0.8 | linear      4.7      5.1     3.6 | enkf      1.8      2.1     1.1 | t   nan
-   cry                    0.0593 | linear     31.8     32.2    20.8 | enkf     22.9     32.0     1.2 | t   nan
-   crdy                   0.2347 | linear      8.0      8.2     6.3 | enkf      1.5      1.6     0.9 | t   nan
-   crhoa                    0.95 | linear      2.7      2.8     2.6 | enkf      1.7      1.7     1.2 | t   nan
-   crhob                  0.5799 | linear     19.7     19.8     5.0 | enkf      3.5      3.9     1.0 | t   nan
-   crhog                    0.95 | linear      3.0      3.2     2.7 | enkf      1.6      1.7     0.7 | t   nan
-   crhoqs                 0.7165 | linear      8.6      8.9     4.0 | enkf      2.0      2.0     1.1 | t   nan
-   me dy                 0.37562 | linear        -     30.2    22.1 | enkf        -     29.6    18.9 | t   nan
-   me dc                 0.33397 | linear        -     46.3    34.3 | enkf        -     43.7     1.2 | t   nan
-   me dinve              0.73698 | linear        -     41.6    32.4 | enkf        -     18.0     1.1 | t   nan
-   me labobs              0.8963 | linear        -      7.4     7.2 | enkf        -      7.9     7.0 | t   nan
-   me pinfobs            0.10127 | linear        -     32.3    21.3 | enkf        -     34.8     1.3 | t   nan
-   me dw                 0.10729 | linear        -     86.1    60.8 | enkf        -     51.3     1.2 | t   nan
-   me robs               0.21107 | linear        -     18.1    12.8 | enkf        -      5.8     1.0 | t   nan
-   linear correlations above 0.9: [('csigl', 'cprobw', 0.949)]
-   enkf correlations above 0.9: []
+Traceback (most recent call last):
+  File "/home/claude/obc/pydyn/soak/recovery2/identify.py", line 136, in <module>
+    report()
+    ~~~~~~^^
+  File "/home/claude/obc/pydyn/soak/recovery2/identify.py", line 113, in report
+    E = sum(np.array(r["info"]) for r in good) / len(good)
+        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~
+ZeroDivisionError: division by zero

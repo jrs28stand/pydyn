@@ -1,0 +1,10 @@
+borrow no bound: largest roots of M [0. 0. 0.]
+borrow in a spell (limit slack): largest roots [0.9 0.7 0.  0. ] found
+nkbase no bound: largest roots of M [1.    0.98  0.937 0.835]
+nkbase in a spell (at the bound): largest roots [1.    0.986 0.98  0.968] found
+sw no bound: largest roots of M [1. 1. 1. 1.]
+sw in a spell (at the bound): largest roots [1. 1. 1. 1.] found
+swlev no bound: largest roots of M [0.975 0.    0.    0.   ]
+swlev in a spell (at the bound): largest roots [0.98  0.975 0.95  0.95 ] found
+nklev no bound: largest roots of M [0.976 0.976 0.835 0.771]
+nklev in a spell (at the bound): largest roots [0.986 0.976 0.976 0.968] found

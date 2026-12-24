@@ -1,0 +1,6 @@
+borrow ME 1%: first-stage ESS of 1000: median 774, 10th percentile 518, periods under 100: 0 of 150; sd over particles of log p(y|particle): median 1.49
+borrow ME 5%: first-stage ESS of 1000: median 762, 10th percentile 458, periods under 100: 0 of 150; sd over particles of log p(y|particle): median 1.04
+nkbase ME 1%: first-stage ESS of 1000: median 618, 10th percentile 335, periods under 100: 3 of 150; sd over particles of log p(y|particle): median 1.44
+nkbase ME 5%: first-stage ESS of 1000: median 522, 10th percentile 276, periods under 100: 4 of 150; sd over particles of log p(y|particle): median 1.68
+sw ME 1%: first-stage ESS of 1000: median 687, 10th percentile 281, periods under 100: 4 of 150; sd over particles of log p(y|particle): median 1.42
+sw ME 5%: first-stage ESS of 1000: median 592, 10th percentile 269, periods under 100: 4 of 150; sd over particles of log p(y|particle): median 1.22

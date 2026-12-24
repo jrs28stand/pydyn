@@ -123,7 +123,7 @@ def fit(store, name, k, method, case, variant="base"):
     ev = Cache(P, CACHE / (key.replace("|", "_") + ".jsonl"))
     n = len(P.names)
     log = lambda s: print(key, s, flush=True)
-    B0, h = None, np.full(n, 1e-5)
+    B0, h = None, np.full(n, 1e-7)
     if variant == "from-e":
         src = store.rows[f"{name}|{k}|e|{case if not case.endswith('-0') else case[:-1] + 'tiny'}|base"]
         x0, B0 = np.array(src["x"]), np.array(src["opg_x"])

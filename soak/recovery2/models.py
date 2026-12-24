@@ -10,6 +10,8 @@ from common import *          # noqa: E402,F403  (model, simulate, ee, en, ...)
 HERE2 = Path(__file__).resolve().parent
 DATA = HERE2 / "data"
 FILES = dict(borrow=HERE2 / "borrow.mod", nkbase=HERE2 / "nkbase.mod", sw=HERE2 / "swzlb.mod")
+#: diagnostic variants (levels observed): not part of the study
+LEVELS = dict(swlev=HERE2 / "swzlb_levels.mod", nklev=HERE2 / "nkbase_levels.mod")
 T = 150
 
 

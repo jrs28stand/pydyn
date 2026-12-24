@@ -7,6 +7,7 @@ const UNIT = Set(["RHO", "RHOM", "h", "thetap", "thetaw", "chi", "gammmaR", "rho
                   "cindw", "cindp", "czcap", "crr", "crhoa", "crhob", "crhog", "crhoqs"])
 const ABOVE1 = Set(["gammmaPI", "crpi"])
 const TOP = 0.999
+const BHHH = get(ENV, "BHHH", "1") == "1"      # curvature from the outer product at every step, no BFGS update
 const FIXED = Dict("borrow" => String[], "nkbase" => String[], "sw" => String[])       # as models.py
 
 to_x(nm, th) = [n in UNIT ? log(t / (TOP - t)) : n in ABOVE1 ? log(t - 1) : log(t) for (n, t) in zip(nm, th)]
@@ -63,8 +64,9 @@ function scores(ev, x, l, h; central=false)
         d = zeros(length(x)); d[i] = h[i]
         up = ev(x .+ d)
         dn = central || up === nothing ? ev(x .- d) : nothing
-        if up !== nothing && dn !== nothing
-            S[i, :] = (up .- dn) ./ 2h[i]
+        if up !== nothing && dn !== nothing      # as optim2.scores: the smaller one-sided difference (likelihood jumps)
+            f, g = (up .- l) ./ h[i], (l .- dn) ./ h[i]
+            S[i, :] = ifelse.(abs.(f) .< abs.(g), f, g)
         elseif up !== nothing
             S[i, :] = (up .- l) ./ h[i]
         elseif dn !== nothing
@@ -101,11 +103,12 @@ function maximise(ev, x0, h; B0=nothing, tol=0.01, cap=0.5, max_iter=80, log=s -
             y = g .- vec(sum(Sn, dims=2))
             Bd = B * d
             sBs, sy = dot(d, Bd), dot(d, y)
-            if sy > 1e-10 && sBs > 0
+            if sy > 1e-10 && sBs > 0 && !BHHH
                 B = B .- Bd * Bd' ./ sBs .+ y * y' ./ sy
                 new = false
             end
             x, l, S = x .+ d, ln, Sn
+            BHHH && (B = fresh(S))
             lam = max(lam / 4, 1e-4)
         else
             lam *= 10
@@ -116,6 +119,55 @@ function maximise(ev, x0, h; B0=nothing, tol=0.01, cap=0.5, max_iter=80, log=s -
         end
     end
     (status=status, x=x, ll=sum(l), l=l, iterations=it)
+end
+
+# optim2.polish: restarted Nelder-Mead for likelihoods with jumps (the piecewise filter)
+function nelder_mead(f, x, width, maxfev)
+    n = length(x)
+    S = [copy(x)]
+    for i in 1:n
+        v = copy(x); v[i] += width; push!(S, v)
+    end
+    F = f.(S)
+    used = n + 1
+    while used < maxfev
+        o = sortperm(F); S, F = S[o], F[o]
+        (F[end] - F[1] < 0.01 && maximum(maximum(abs, s .- S[1]) for s in S) < 1e-4) && break
+        c = sum(S[1:n]) / n
+        r = 2c .- S[end]; fr = f(r); used += 1
+        if fr < F[1]
+            ex = 3c .- 2S[end]; fe = f(ex); used += 1
+            S[end], F[end] = fe < fr ? (ex, fe) : (r, fr)
+        elseif fr < F[n]
+            S[end], F[end] = r, fr
+        else
+            k = fr < F[end] ? (c .+ 0.5 .* (r .- c)) : (c .+ 0.5 .* (S[end] .- c))
+            fk = f(k); used += 1
+            if fk < min(fr, F[end])
+                S[end], F[end] = k, fk
+            else
+                for i in 2:n+1
+                    S[i] = S[1] .+ 0.5 .* (S[i] .- S[1]); F[i] = f(S[i])
+                end
+                used += n
+            end
+        end
+    end
+    i = argmin(F)
+    S[i], F[i]
+end
+
+function polish(ev, x; width=0.3, rounds=5, maxfev=100, tol=0.1, log=s -> nothing)
+    f(z) = (l = ev(z); l === nothing ? 1e10 : -sum(l))
+    best, gain = -f(x), 0.0
+    for r in 1:rounds
+        xn, fn = nelder_mead(f, x, width / r, maxfev * length(x))
+        gain = -fn - best
+        x, best = xn, -fn
+        log(@sprintf("polish round %d ll %.3f gain %.3f evals %d", r, best, gain, ev.n))
+        gain < tol && break
+    end
+    x, best, ev(x), gain
 end
 
 struct Prob
@@ -194,7 +246,7 @@ function fit(done, out, name, k, method, case, variant)
     ev = Cache(P, joinpath(cache, "jl_" * replace(key, "|" => "_") * ".jsonl"))
     n = length(P.names)
     say(s) = (println(key, " ", s); flush(stdout))
-    B0, h = nothing, fill(1e-5, n)
+    B0, h = nothing, fill(1e-7, n)
     if variant == "from-e"
         src = done["$name|$k|e|$case|base"]
         x0 = Float64.(src["x"])
@@ -211,7 +263,13 @@ function fit(done, out, name, k, method, case, variant)
     end
     t = time()
     r = maximise(ev, x0, h; B0=B0, tol=method in ("c", "d") ? 0.2 : 0.01, log=say)
-    rec = Dict{String,Any}("key" => key, "model" => name, "dataset" => k, "method" => method, "case" => case, "variant" => variant,
+    gradient_ll, polish_gain = nothing, nothing
+    if haskey(r, :x) && (method == "b" || variant == "polish")
+        gradient_ll = r.ll
+        x, ll, l, polish_gain = polish(ev, r.x; log=say)
+        r = merge(r, (x=x, ll=ll, l=l))
+    end
+    rec = Dict{String,Any}("gradient_ll" => gradient_ll, "polish_gain" => polish_gain, "key" => key, "model" => name, "dataset" => k, "method" => method, "case" => case, "variant" => variant,
                            "port" => "jdyn", "commit" => COMMIT, "names" => P.names, "truth" => P.truth, "status" => r.status)
     lt = ev(to_x(P.names, P.truth))
     rec["ll_truth"] = lt === nothing ? nothing : sum(lt)
