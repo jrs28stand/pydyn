@@ -146,7 +146,8 @@ filter takes 0.25 to 1.7 with 400 members. A 200-draw MCMC run on NKM (`lcp`, 20
 ## Not established
 
 - Models with many more states or shocks (tested: at most 7 states and 3 shocks), and spells much longer than these.
-- Parameter recovery and long MCMC chains. The likelihood is noisy but fixed for a given seed, so it has small jumps in the
+- Parameter recovery and long MCMC chains beyond one model: `docs/OBC_RECOVERY.md` tests recovery on NKM (4 parameters,
+  10 simulated data sets per design) and runs one chain of 4,000 draws. The likelihood is noisy but fixed for a given seed, so it has small jumps in the
   parameters: use a sampler or a derivative-free optimiser.
 - Whether a smoother built on these particles would work.
 - NKM has no exact reference: the agreement is between two particle filters on the same model solution.
