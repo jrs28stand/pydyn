@@ -87,13 +87,40 @@ the point (more than 5% of members without a solution; the integer programme rea
   better in level wherever the bound binds often.
 - **bf is the exception**: on one of its three datasets (20% binding) `importance` is about twice as bad in differences as
   `gaussian` (8.2 against 3.8 with 1% ME, 3.5 against 2.0 with 5%), with arbiter seeds agreeing. The Gaussian error there
-  is large but nearly the same at every vector, so it cancels; the `importance` error is not. Cause not established.
+  is large but nearly the same at every vector, so it cancels; the `importance` error is not (see below).
 - It is 3 to 8 times slower everywhere, adds noise where the bound never binds (and breaks exactness on linear models), and
   is refused without measurement error.
 - It remains wrong by 1 to 5 log points where the bound matters: the ensemble's update is still linear. For accuracy use
   `obc_filter='particle'`.
 
 A default must hold on every model, and this one does not. `importance` stays a documented option.
+
+### Why `importance` is worse on that bf data set
+
+bf, order 1, ME 1%, dataset 1 (the bound binds in 20 of 100 periods). Three parameter vectors: the truth (0) and the two
+where the difference is worst (2 and 5). The fourth column, "long search", replaces the one draw per member of `importance`
+at every period by the average of 12 independent searches of 8 steps, a quarter of the draws from the shock law, over the
+same members (`bf_check.py`). It separates the sampler's error from the error of the ensemble it samples from.
+
+| Vector | Particle (4,000) | `gaussian` | `importance` | long search |
+|---|---|---|---|---|
+| 0 | 548.18 | 524.41 | 542.70 | 542.75 |
+| 2 | 508.57 | 490.07 | 490.02 | 489.52 |
+| 5 | 497.13 | 479.16 | 477.28 | 476.76 |
+
+- **The sampler is not the cause** (measured): the long search agrees with `importance` within 0.54.
+- **The error is in the ensemble itself** (what is left once the sampler is excluded). `importance` is short by 5.5, 18.6 and
+  19.9 at the three vectors. More members do not help (400 to 1,600: -5.5 to -6.0 at vector 0, -19.9 to -21.3 at vector 5).
+- **`gaussian` looks better in differences through cancellation** (measured): short by 23.8, 18.5 and 18.0. In the 10 periods
+  that fit worst it is too **high** by 8.3 and 10.9 at vectors 2 and 5 (too low by 12.1 at vector 0), which offsets a
+  shortfall of 27 to 29 in the other 90 periods.
+- Much of the `importance` error is in periods where the bound does not bind, shortly after a spell (the largest in
+  periods 8 and 39; also 7, 51, 83, 18). The ensemble's notional policy rate (not observed while the bound binds) differs
+  from the particle filter's during spells and at the exit, for instance -0.0380 against -0.0406 in period 4 at vector 5,
+  and 0.0056 against 0.0004 in period 7.
+- **Explanation (inferred, not proven):** the linear (Gaussian) update of the members puts the latent notional rate in the
+  wrong place during a spell, so the forecasts after the exit start from the wrong state. It does not account for every
+  period: 51, 83 and 18 are not right after a spell.
 
 ## Study 2: parameter recovery
 
@@ -191,12 +218,61 @@ In the low design c - b, d - c, e - d and f - d are all within 0.7% and within a
   differs from the correct method by about half a standard error in `rhos` and `phipi` at most.
 - The second-order terms of this calibration are small. **This says nothing about models with more curvature.**
 
+### Missing data
+
+Inflation every period, output growth and the policy rate only every fourth period, and periods 61 to 66 empty. Methods d
+and f, datasets 1 to 5 of both designs (mean binding 6% and 31%). Bias (its Monte Carlo s.e.), rmse, coverage:
+
+| | phipi | rhos | sigs | sigi |
+|---|---|---|---|---|
+| d, low | -0.5 (2.5), 5.0, 5/5 | -3.3 (1.4), 4.3, 4/5 | 20 (9.5), 28, 3/5 | -2.8 (3.8), 8.0, 4/5 |
+| f, low | -0.8 (2.7), 5.4, 5/5 | -2.9 (1.1), 3.6, 5/5 | 16 (7.6), 22, 4/5 | -2.8 (3.7), 8.0, 4/5 |
+| d, high | 1.1 (2.0), 4.1, 5/5 | -1.7 (0.8), 2.3, 4/5 | 10 (6.3), 16, 4/5 | -5.1 (5.4), 12, 4/5 |
+| f, high | -0.3 (2.0), 3.9, 5/5 | -2.4 (0.8), 2.8, 4/5 | 12 (6.3), 18, 4/5 | -4.9 (5.1), 11, 4/5 |
+
+- Both filters work with gaps and all 20 fits converged.
+- The reported standard errors grow by about 1.7 to 2 times for `rhos` and `sigs`, 1.2 for `phipi`, hardly for `sigi`.
+- Against the complete data of the same datasets, `sigs` is estimated higher (d: +17 (8.7) low, +8.5 (2.2) high) and `rhos`
+  a little lower (1 to 2%). With 5 datasets, which also share their random numbers across designs, this **does not
+  establish a bias**.
+- `f` and `d` differ by at most 1.4% in `phipi` and `rhos` on average, and by 2 to 5% (s.e. 0.5 to 4) in `sigs`.
+
 ### Checks
 
-- **Optimiser:** no estimate has a likelihood more than 0.5 below that at the truth. Fits started at the truth agree with
-  the others (numbers under "Checks of the fits" below).
-- **Guide:** in all 51 particle fits, over every point the optimiser tried, the weight without a guide was 0. The refits
+- **Optimiser:** no estimate has a likelihood more than 0.5 below that at the truth.
+- **Start:** 24 fits (every method, datasets 1 and 2 of both designs) were repeated from the truth. The estimates move by at
+  most 0.58 standard errors (median below 0.1 for every method) and the log likelihood by at most 0.32.
+- **Filter seed:** methods c and d, datasets 1 to 3 of both designs, with another particle seed: at most 0.26 standard errors
+  (median below 0.03), log likelihood within 0.63.
+- **Guide:** in all 70 particle fits, over every point the optimiser tried, the weight without a guide was 0. The refits
   after the search was corrected differ from the earlier ones by at most 0.06 standard errors.
+
+### A short Bayesian run
+
+(pending)
+
+### What this means for users
+
+- **Put the bound in the model** if it binds more than occasionally. A Kalman filter that ignores it was badly biased with
+  25-30% binding, and already slightly off (`phipi` -4%, `rhos` -0.7%) with about 5%.
+- **The piecewise Kalman filter is a good choice for estimating parameters like these** on a model like this one: it
+  recovered them as well as the particle filter at a small fraction of the cost (seconds per fit: a 2, b 20-30, e 50,
+  f 230-340, c 300-500, d 400-700, on a loaded two-core machine, about 90 likelihoods each).
+- This is about estimates from likelihood **differences**. The level of the likelihood (model comparison) is another
+  matter: the ensemble filter was off by up to 15 log points on NKM (study 1).
+- To report final results under the bound, or with more curvature than here, use `obc_filter='particle'` and check
+  `unguided`.
+
+### Limits: what is not established
+
+- One model (NKM) and one calibration with little second-order curvature. The equivalence of b, c, d, e and f need not carry
+  over. `bf` shows the ensemble filter can do worse elsewhere (study 1).
+- Four parameters, with the other five held at the truth. `h`, `phiy` and `varphip` were not estimated.
+- Only the `lcp` formulation.
+- The particle filters have 10 datasets per design, not 20; coverage out of 10 or 20 cannot tell 90% from 95%.
+- The data satisfy the model exactly, with a known, small measurement error (1%).
+- The computing budget of about 12 hours was exceeded: the fits took about 17 processor hours (14 for those
+  reported, 2.5 for fits replaced after the guide fix) and the Bayesian run about 3 more; study 1 took about 9.
 
 ## Finding: the particle filter's guide can give up silently
 
@@ -252,6 +328,8 @@ without a guide over every point the optimiser tried.
 export PYTHONPATH=<repository>:<repository>/soak/recovery OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 soak/recovery/queue.sh            # everything; start one copy per free core; every driver skips what is already done
 python soak/recovery/report.py    # tables and CSV files
+python soak/recovery/bf_check.py  # the bf question of study 1
+python soak/recovery/mcmc.py high 1 4000   # the Bayesian run (in queue.sh too)
 ```
 
 `RECOVERY_SCRATCH` is where model files are preprocessed, `DYNARE_SRC` holds `bf.mod`. Raw results are JSON lines beside
@@ -259,12 +337,4 @@ the drivers (not tracked); `report.py` writes `study1.csv`, `study1_cells.csv` a
 
 ## State / next step
 
-Running (23 Dec 2026): two copies of `queue.sh` (it locks each item, so they never do the same work), in this order:
-recovery datasets 1-5, study 1, datasets 6-10, datasets 11-20 without the particle filters, gaps variant, starts from the
-truth, second seeds, MCMC, datasets 11-20 with the particle filters. After a restart, start `queue.sh` again, once per core.
-
-Timings: from dataset 4 of the low design onwards the two copies run side by side on a two-core machine, so seconds per
-fit and per likelihood measured then may be somewhat higher than on an idle core.
-
-Dataset k uses the same random numbers in the low and the high design (only the size of the risk-premium shock differs),
-so the two designs are **not independent evidence**.
+(pending)
