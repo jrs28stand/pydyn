@@ -48,6 +48,15 @@ def stocks(res, est, smoothers):
     wide = lambda get: np.stack([np.vstack([np.asarray(get(r)[v], float) for v in endo]) + d for r, d in zip(smoothers, delta)], axis=2)  # noqa: E731
     ks = [np.asarray(r.FilteredVariablesKStepAhead, float) + d[None] for r, d in zip(smoothers, delta)]
     io = [endo.index(v) for v in obs]
+    for r, a in zip(smoothers, ks):
+        # columns that hold no k-step forecast (aK = 0 there): Dynare adds the prefilter's correction and the trend to them too
+        steps, last = list(r.filter_step_ahead), a.shape[2]
+        for i, v in zip(io, obs):
+            t = np.asarray(r.Trend[v], float)
+            line = float(r.Constant[v][0]) + np.concatenate([t, t[-1] + r.TrendCoeffs[i] * np.arange(1.0, last - gend + 1)])
+            for j, k in enumerate(steps):
+                hi = last - (max(steps) - k)
+                a[j, i, :k], a[j, i, hi:] = line[:k], line[hi:]
     trend = np.full((n, gend, B), np.nan)
     init, tc = np.zeros((n, B)), np.zeros((n, B))
     for b, r in enumerate(smoothers):

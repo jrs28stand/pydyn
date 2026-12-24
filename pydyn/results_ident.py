@@ -161,6 +161,7 @@ class IdentificationMixin:
                                              "supported")
                 ident = Identification(self.model, opts, rng=self.rng, no_priors=no_priors,
                                        posterior_getter=self._get_posterior_parameters, sample=sample)
+                ident.max_bytes = float(self.opt("MaxNumberOfBytes", 1e8))
                 # run.m: options_.TeX = options_ident.TeX where the statement gives it (tex); else the global option stays
                 tex = bool(opts["tex"]) if "tex" in opts else (bool(opts["TeX"]) if "TeX" in opts else self._tex_on())
                 if tex:

@@ -829,6 +829,8 @@ def prior_moments_distribution(est, params=None, size=None, rng=None, var_list=N
     F = np.full((n, len(params)), np.nan)
     S = np.full((n, n, len(params)), np.nan)
     for k, th in enumerate(params):
+        if np.isnan(th).any():                             # a draw that prior_sampler.m has marked as not usable
+            continue
         try:
             sol, cal = _solve_at(est, th)
         except Exception:                                  # noqa: BLE001 - no steady state, Blanchard-Kahn: NaN, as in Dynare

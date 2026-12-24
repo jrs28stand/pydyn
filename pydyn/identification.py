@@ -1029,6 +1029,7 @@ class Identification:
         self.sample = None if sample is None else np.atleast_2d(np.asarray(sample, float))
         if self.sample is not None:
             raw_options = {**dict(raw_options or {}), "prior_mc": self.sample.shape[0], "load_ident_files": 0, "gsa_sample_file": 0}
+        self.max_bytes = 1e8                               # options_.MaxNumberOfBytes
         self.posterior_getter = posterior_getter           # get_posterior_parameters(type, est) of the running .mod file
         from .estimation import Estimation
         self.model = model
@@ -1838,7 +1839,7 @@ class Identification:
                 if iteration == 0:
                     out["clear_sto"] = True
                     rows_rf = ide_rf["si_dREDUCEDFORM"].shape[0]
-                    max_runs = min(S, int(np.ceil(1e7 / (rows_rf * tot) / 8)))
+                    max_runs = min(S, int(np.ceil(self.max_bytes / (rows_rf * tot) / 8)))
                     sto["si_dDYNAMIC"] = np.zeros((ide_dyn["si_dDYNAMIC"].shape[0], modn, max_runs))
                     sto["DYNAMIC"] = np.zeros((len(ide_dyn["DYNAMIC"]), S))
                     sto["IDE_DYNAMIC"] = self._ide_store(ide_dyn, S, modn, ind="ind_dDYNAMIC")

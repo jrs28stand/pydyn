@@ -95,10 +95,11 @@ class EndogenousRestrictions:
             pos = np.full(m.n_endo, -1)
             pos[r] = np.arange(len(r))
             T, R = np.asfortranarray(G[np.ix_(r, r)]), np.asfortranarray(H[r])
-            for t in range(1, NT + 1):
-                P = _rl.mtimes(_power(T, t - 1), R)
-                RR = P * 100.0 if self.relative_irf else _rl.mtimes(P, np.diag(sd))
-                out[t - 1] = RR[pos[rows], cols]
+            power, shocks = _Powers(T), np.unique(cols)
+            col = np.searchsorted(shocks, cols)
+            R, scale = np.asfortranarray(R[:, shocks]), 100.0 if self.relative_irf else sd[shocks][None]
+            for t in sorted({int(v) for _, _, p, _ in self.irf for v in p if v >= 1 and v == math.floor(v)}):
+                out[t - 1] = (_rl.mtimes(power(t - 1), R) * scale)[pos[rows], col]
             return out
         shocks, where = np.unique(cols, return_inverse=True)
         X = H[:, shocks] * (100.0 if self.relative_irf else sd[shocks])
@@ -166,18 +167,21 @@ class EndogenousRestrictions:
         return info, info_irf, info_moment, data_irf, data_moment
 
 
-def _power(A, n):
-    """Octave's ``A^n`` for an integer ``n >= 0`` (xpow.cc: repeated squaring)."""
-    if n == 0:
-        return np.eye(A.shape[0])
-    out, n = A, n - 1
-    while n > 0:
-        if n & 1:
-            out = _rl.mtimes(out, A)
-        n >>= 1
-        if n > 0:
-            A = _rl.mtimes(A, A)
-    return out
+class _Powers:
+    """Octave's ``A^n`` for integers ``n >= 0`` (xpow.cc: repeated squaring, the next square times the product so far); the squares and
+    the products are kept from one exponent to the next."""
+
+    def __init__(self, A):
+        self.squares, self.kept = [A], {0: np.eye(A.shape[0]), 1: A}
+
+    def __call__(self, n):
+        done = self.kept.get(n)
+        if done is None:
+            top = (n - 1).bit_length() - 1                        # the highest bit of n - 1 is applied last
+            while len(self.squares) <= top:
+                self.squares.append(_rl.mtimes(self.squares[-1], self.squares[-1]))
+            done = self.kept[n] = _rl.mtimes(self.squares[top], self(n - (1 << top)))
+        return done
 
 
 def penalty(info):
