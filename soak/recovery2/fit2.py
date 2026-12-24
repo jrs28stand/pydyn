@@ -8,6 +8,7 @@ cases    me{data}-{told}: measurement error in the data (0, 1, 5 % of each obser
 variants base; truth (start at the truth); from-e (start at the e estimate of the same dataset and case, and use its
          outer-product matrix as the curvature: the cheap route for c and d); seed2 (other filter seed).
 One JSON line per fit in data/fits.jsonl; likelihoods cached in cache/."""
+import fcntl
 import sys
 from models import *
 from optim2 import Cache, hessian, maximise, polish, scores
@@ -124,7 +125,7 @@ def fit(store, name, k, method, case, variant="base"):
     n = len(P.names)
     log = lambda s: print(key, s, flush=True)
     B0, h = None, np.full(n, 1e-7)
-    if variant == "from-e":
+    if variant.startswith("from-e"):
         src = store.rows[f"{name}|{k}|e|{case if not case.endswith('-0') else case[:-1] + 'tiny'}|base"]
         x0, B0 = np.array(src["x"]), np.array(src["opg_x"])
         se = np.sqrt(np.diag(np.linalg.pinv(B0, hermitian=True)))
@@ -142,6 +143,9 @@ def fit(store, name, k, method, case, variant="base"):
     if "x" in r and (method == "b" or variant == "polish"):   # jumps: the gradient search stalls, so go on without it
         r.update(gradient_ll=r["ll"])
         r["x"], r["ll"], r["l"], r["polish_gain"] = polish(ev, r["x"], log=log)
+    elif "x" in r and variant == "from-e-polish":             # methods c, d: one Nelder-Mead round, same draws
+        r.update(gradient_ll=r["ll"])
+        r["x"], r["ll"], r["l"], r["polish_gain"] = polish(ev, r["x"], width=0.1, rounds=1, maxfev=40, log=log)
     rec = dict(polish_gain=r.get("polish_gain"), gradient_ll=r.get("gradient_ll"), pydyn=PYDYN, model=name, dataset=k, method=method, case=case, variant=variant, names=P.names, truth=P.truth.tolist(),
                binding=float(dataset(name, k)[1].mean()), status=r["status"])
     lt = ev(to_x(P.names, P.truth))
@@ -167,12 +171,18 @@ def fit(store, name, k, method, case, variant="base"):
 
 
 def main(names, ks, methods, cases="me1-1", variant="base"):
-    store = Store(DATA / "fits.jsonl")
+    """Every job takes a lock first, so several workers can be given the same or overlapping lists."""
+    CACHE.mkdir(exist_ok=True)
     for k in datasets(ks):
         for name in names.split(","):
             for case in cases.split(","):
                 for method in methods:
-                    fit(store, name, k, method, case, variant)
+                    with open(CACHE / f"lock_{name}_{k}_{method}_{case}_{variant}", "w") as lock:
+                        try:
+                            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except BlockingIOError:
+                            continue                          # another worker has it
+                        fit(Store(DATA / "fits.jsonl"), name, k, method, case, variant)     # re-read: done meanwhile?
 
 
 if __name__ == "__main__":

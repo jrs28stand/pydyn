@@ -1,0 +1,10 @@
+#!/bin/bash
+# Full-run (or pilot) queue: bash queue.sh JOBFILE, start it twice for two workers.  Each line of JOBFILE is the arguments of
+# fit2.py (MODEL DATASETS METHODS [CASES] [variant]).  Finished jobs are skipped and locked ones left to the other worker,
+# so after a reboot just start it again.  A job cut off keeps its likelihoods in cache/ and replays them.
+. /home/claude/obc/env.sh
+cd "$(dirname "$(readlink -f "$0")")"; export PYTHONPATH=$PYTHONPATH:$PWD PYDYN_CKERNEL=1
+while read -r job; do
+  case "$job" in ""|\#*) continue;; esac
+  python -u fit2.py $job < /dev/null
+done < "$1"

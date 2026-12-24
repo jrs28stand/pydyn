@@ -1,0 +1,6 @@
+borrow 1 b me1-1 from-e
+nkbase 1 b me1-1 from-e
+sw 1 b me1-1 from-e
+borrow 1 b me1-1 truth
+nkbase 1 b me1-1 truth
+sw 1 b me1-1 truth

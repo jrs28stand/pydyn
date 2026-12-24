@@ -1,0 +1,4 @@
+borrow 1 e
+borrow 1 d me1-1 from-e-polish
+nkbase 1 e
+nkbase 1 d me1-1 from-e-polish
