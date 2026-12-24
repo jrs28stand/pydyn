@@ -95,14 +95,16 @@ class MappingMixin:
     # ================================================================== reduced_form_screening.m
     def reduced_form_screening(self):
         og, gfx, m, ns = self.og, self.gfx, self.m, self.nshock
-        path = self.out / f"{self.name}_prior.mat"               # the m-file reads the prior sample, also after neighborhood_width
+        # the m-file reads the prior sample, also after neighborhood_width
+        path = self.out / f"{self.name}_prior.mat" if self.as_dynare("screening_reads_prior_file") else self.sample_file()
         lpmat, lpmat0, istable, T = self._sample_with_T(path)
         kn, npar = lpmat.shape
         params = self.est.names[ns:]
         if self.tex:
             # reduced_form_screening.m gives get_the_name the number of the parameter in M_.params instead of its position among the
             # estimated parameters
-            pos = [int(k) for _, k, _ in self.est._groups["p"]]
+            pos = ([int(k) for _, k, _ in self.est._groups["p"]] if self.as_dynare("screening_tex_names")
+                   else list(range(ns, len(self.tex_names))))
             if any(k >= len(self.tex_names) for k in pos):
                 raise MatlabError("index (_,_): out of bound; value out of bound " + str(len(self.np_rows())))
             names = [self.tex_names[k] for k in pos]
@@ -126,6 +128,7 @@ class MappingMixin:
             self._bars(SA[-1], names, title)
         base = f"{self.rel(self.out)}/{self.name}"
         for v in og["namendo"]:
+            self._needs_tex("anamendo_tex(1,_): out of bound 0 (dimensions are 0x0)")
             i = endo_dr.index(v)
             for what, others, col, sep, word, stem, tstem in (
                     ("exo", og["namexo"], lambda w: nspred + m.exo_names.index(w) if w in m.exo_names else None, "", "shocks", "vs_shocks",
@@ -166,6 +169,12 @@ class MappingMixin:
         self.saveas(f"{base}_redform_screen")
         self.tex_loader(f"{base}_redform_screen", "reduced_form_screening.m", 1, "Reduced form screening", "redform_screen:1")
 
+    def _needs_tex(self, message):
+        """run.m fills the TeX names of namendo, namexo and namlagendo only with ``options_.TeX``; both analyses read them always."""
+        if not self.tex and self.as_dynare("reduced_form_needs_tex"):
+            print("pydyn: Dynare 7.2 needs options_.TeX=1 for the reduced-form analyses of the sensitivity command")
+            raise MatlabError(message)
+
     def np_rows(self):
         return self.tex_names
 
@@ -199,6 +208,7 @@ class MappingMixin:
                  tex=self.tex_names[ns:] if self.tex else None, beha="inside threshold", nobeha="outside threshold")
         bracket = f" - threshold [{_num2str(lo)} {_num2str(hi)}]"
         for v in og["namendo"]:
+            self._needs_tex("anamendo_tex(1): out of bound 0 (dimensions are 0x0)")
             i = endo_dr.index(v) if v in endo_dr else None
             for what, others in (("exo", og["namexo"]), ("lag", og["namlagendo"])):
                 lag = "lagged " if what == "lag" else ""

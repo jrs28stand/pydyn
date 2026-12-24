@@ -125,11 +125,15 @@ def _R():
     return results
 
 
-def _mean(a):
-    """``mean`` of the columns (the sum runs from the first row to the last in Octave)."""
+def _sum(a):
+    """``sum`` of the columns (from the first row to the last in Octave)."""
     from . import reflapack as rl
-    n = a.shape[0]
-    return np.cumsum(a, axis=0)[-1] / n if rl.exact() and n else a.sum(axis=0) / n
+    return np.cumsum(a, axis=0)[-1] if rl.exact() and a.shape[0] else a.sum(axis=0)
+
+
+def _mean(a):
+    """``mean`` of the columns."""
+    return _sum(a) / a.shape[0]
 
 
 class RmseMixin:
@@ -191,9 +195,9 @@ class RmseMixin:
 
     def _kernel_estimation(self):
         """evaluate_likelihood.m keeps the first data set it has read (``persistent dataset_``) for the rest of the run, whatever data a
-        later command names: reproduced with ``replicate_dynare_bugs`` only."""
+        later command names."""
         res = self.res
-        if not getattr(self.m, "_replicate_dynare_bugs", False):
+        if not self.as_dynare("first_likelihood_data"):
             return self.est
         first = res.__dict__.setdefault("_evaluate_likelihood_data", {k: getattr(self.est, k) for k in _DATA_FIELDS if hasattr(self.est, k)})
         import copy
@@ -281,11 +285,24 @@ class RmseMixin:
         obs_tex = [self._tex_of("endo")[v] for v in obs] if self.tex else None
         if "MC" not in rmse:
             # gsa.scatter_analysis(r2_MC, ...) is called whatever lik_only is, and r2_MC exists only without it
-            raise MatlabError("'r2_MC' undefined")
+            if self.as_dynare("likelihood_only_stops"):
+                print("pydyn: Dynare 7.2 stops with rmse and lik_only=1 (it plots an R2 that it has not computed)")
+                raise MatlabError("'r2_MC' undefined")
+            return self._likelihood_mapping(x, logpo2, likelihood, nfilt, kind, lead, alpha, pvalue)
         if self.fig:
             print()
             self.scatter_plots(rmse["MC"][1], obs_tex or obs, f"{self.name}_r2_{kind}", self.out, f"R2 Scatter plot: {lead}")
         self._rmse_mapping(obs, obs_tex, x, logpo2, likelihood, lnprior, rmse, nfilt, kind, lead, pfilt, alpha, pvalue, xparam1)
+
+    def _likelihood_mapping(self, x, logpo2, likelihood, nfilt, kind, lead, alpha, pvalue):
+        """The branch ``lik_only`` (prior or neighborhood sample): the draws with the best posterior kernel, then with the best likelihood,
+        against the others."""
+        title = "RMSE prior: " if kind == "prior" else "RMSE MC: "
+        for v, stem, what, good in ((logpo2, "post", "Log Posterior Kernel", "posterior kernel"), (likelihood, "lik", "Log Likelihood Kernel", "likelihood")):
+            order = np.argsort(-v, kind="stable")
+            self.mcf_analysis(x, order[:nfilt], order[nfilt:], dict(
+                name=f"rmse_{kind}_{stem}", figtitle=title + what, title=title + what, beha=f"better {good}", nobeha=f"worse {good}",
+                pvalue_ks=alpha, pvalue_corr=pvalue, alpha2=0, names=self.plain, tex=self.tex_names if self.tex else None, folder=self.out))
 
     def _read_draws(self, kind, want):
         """The files of prior_posterior_statistics: ``x``, ``logpo2``, the steady states, and for the observed variables of the analysis the
@@ -334,8 +351,7 @@ class RmseMixin:
         return out
 
     def _rmse_at(self, theta, js, gend, istart, ratio_of_sums):
-        """The fit at one parameter vector: Dynare compares the SMOOTHED variables with the one-step-ahead forecasts here (the
-        Monte Carlo sample uses the updated variables)."""
+        """The fit at one parameter vector (updated variables against one-step-ahead forecasts, as at the draws)."""
         from .smoother import smooth, SmootherError
         est, res = self.est, self.res
         with warnings.catch_warnings():
@@ -344,19 +360,15 @@ class RmseMixin:
                 r = smooth(self.m, estimation=est, theta=np.asarray(theta, float), smoother_redux=bool(res.opt_flag("smoother_redux")))
             except SmootherError as exc:
                 raise _R().ResultsError(f"sensitivity: smoother: {exc}") from None
-        shift = np.zeros((len(js), gend))
-        for k, i in enumerate(js):
-            v = r.endo_names[i]
-            shift[k] = np.asarray(r.Constant[v], float) + (np.asarray(r.Trend[v], float) if v in r.varobs else 0.0)
-        y0 = (np.asarray(r.FilteredVariablesKStepAhead, float)[0][js][:, :gend] - shift).T
-        y = np.asarray(r.smoothed, float)[:, js]
+        y0, y = r.filtered[:gend, js], np.asarray(r.updated, float)[:, js]
+        if self.as_dynare("fit_at_mode_mixes_series"):
+            # reshape(squeeze(aK(1,jxj,1:gend)), [gend length(jxj)]): the matrix (series, time) is not transposed, so with two or
+            # more series the forecasts are attributed to the wrong series and dates
+            y0 = np.reshape(np.ravel(y0), y0.shape, order="F")
         e, y = (y - y0)[istart - 1:], y[istart - 1:]
         with np.errstate(all="ignore"):
             mse, my = _mean(e * e), _mean(y * y)
-            if ratio_of_sums:
-                n = e.shape[0]
-                return np.sqrt(mse), 1 - (mse * n) / (my * n)
-            return np.sqrt(mse), 1 - mse / my
+            return np.sqrt(mse), 1 - (_sum(e * e) / _sum(y * y) if ratio_of_sums else mse / my)
 
     def _rmse_mapping(self, obs, obs_tex, x, logpo2, likelihood, lnprior, rmse, nfilt, kind, lead, pfilt, alpha, pvalue, xparam1):
         gfx, og, npar = self.gfx, self.og, x.shape[1]

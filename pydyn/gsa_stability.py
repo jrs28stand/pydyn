@@ -115,7 +115,10 @@ class StabilityMixin:
         hh = np.asarray(hh, float)
         try:
             if rl.exact():
-                return np.asarray(rl.chol(rl.inv(hh)), float)
+                R, p = rl.chol(rl.inv(hh))
+                if p:
+                    raise np.linalg.LinAlgError
+                return R
             return np.linalg.cholesky(np.linalg.inv(hh)).T
         except np.linalg.LinAlgError:
             raise MatlabError("chol: input matrix must be positive definite") from None
