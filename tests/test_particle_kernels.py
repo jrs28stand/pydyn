@@ -58,6 +58,12 @@ def python(f, octave=False):
 OFF = ("particle_step", "pf_weigh", "kitagawa", "libm_array", "trtrs_stack", "gm_quad", "qr_factor", "joint_update", "gaussian_step", "gs_moments")
 
 
+@pytest.fixture(autouse=True)
+def former_order(monkeypatch):
+    """The kernels that are equal up to rounding only (tests/test_particle_blocks.py) off."""
+    monkeypatch.setenv("PYDYN_REGROUP", "0")
+
+
 @pytest.fixture(params=MODES, ids=lambda o: "octave" if o else "default")
 def octave(request):
     old = reflapack.exact()

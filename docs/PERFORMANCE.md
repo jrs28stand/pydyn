@@ -47,6 +47,7 @@ rules, as accurate as before against a higher-precision calculation, and save ab
 | Cycle and logarithmic reduction | in C, without the zero columns and rows | `walsh` 20 -> 12 s |
 | OccBin | solver, both filters and the smoother in C | NKM: piecewise Kalman filter 170 -> 2.6 ms |
 | Models with a bound: particle and ensemble filters, news shocks, cubature | in C, all particles or points at once | particle filter, order 2, NKM 5.7 -> 1.2 s |
+| Nonlinear filters, orders 2, 3 and above (`_pfold.py`) | symmetric products formed once, zero columns left out, one matrix product per block of particles; the conditional filter's proposal in C | 14 equations, 8 states, 5 shocks, 100 periods, 5,000 particles, `sis`: order 3 4.7 -> 0.28 s, order 2 0.25 -> 0.13 s |
 | k-order library | OpenBLAS in the default mode | order 3, 36 equations 0.47 -> 0.25 s |
 
 Accuracy, and the runs that end elsewhere because of the last digit:

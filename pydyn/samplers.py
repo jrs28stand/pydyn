@@ -1706,8 +1706,13 @@ def _smc_setup(est, rng, random, seed, n, name):
     trunc = est.options["prior_trunc"]
     lb, ub = est.prior.bounds(trunc)
 
+    def posterior(x, bounds=(lb, ub)):
+        return est.log_posterior(x, bounds=bounds)
+
     def tempered(x, lam):
-        lpk = _safe(lambda y: est.log_posterior(y, bounds=(lb, ub)), x)
+        lpk = _safe(posterior, x)
+        if lpk == -np.inf:                     # (a rejection whatever the prior is: the callers ask for a finite likelihood first)
+            return lpk, lpk
         lprior = est.prior.density(x)          # tempered_likelihood.m: Prior.density(xparam) (dprior), not priordens.m
         ll = lpk - lprior
         return lam * ll + lprior, ll
@@ -1810,11 +1815,17 @@ def hssmc(est, opts=None, seed=0, rng=None, random=None, initial=None, verbose=F
         for j in range(N):
             step = _rb.gemv_n(RR, r.randn(est.n)) if ex else RR @ np.atleast_1d(r.randn(est.n))
             cand = P[j] + scale * step
-            if np.all(cand >= lb) and np.all(cand <= ub):
+            if (cand >= lb).all() and (cand <= ub).all():
                 tl, lk = tempered(cand, phi[i])
                 if np.isfinite(lk):
-                    with np.errstate(over="ignore", invalid="ignore"):
-                        ok = r.rand() < (float(_rl.exp(np.array([tl - tlp[j]]))[0]) if ex else np.exp(tl - tlp[j]))
+                    d = tl - tlp[j]
+                    if ex:
+                        ok = r.rand() < float(_rl.exp(np.array([d]))[0])
+                    elif d < 700:                          # no overflow, no NaN
+                        ok = r.rand() < np.exp(d)
+                    else:
+                        with np.errstate(over="ignore", invalid="ignore"):
+                            ok = r.rand() < np.exp(d)
                     if ok:
                         accepted[j] = True
                         P[j], ll[j], tlp[j] = cand, lk, tl

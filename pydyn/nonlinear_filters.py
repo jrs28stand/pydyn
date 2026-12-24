@@ -142,7 +142,7 @@ class ReducedForm:
     ghuss: np.ndarray = None
     use_k_order_solver: bool = False
     k_dr: dict = None              # the fields of dr local_state_space_iteration_k reads (order_var, ys, restrict_var_list)
-    k_udr: dict = None             # folded_to_unfolded_dr(dr, M_, options_)
+    k_udr: dict = None             # folded_to_unfolded_dr(dr, M_, options_), or None: made when it is needed
     k_M: dict = None               # nstatic, npred, nboth, nfwrd, exo_nbr
     k_options: dict = None         # order, threads.local_state_space_iteration_k
     replicate_bugs: bool = False   # replicate_dynare_bugs: iterate_law_of_motion's shocks at order > 3
@@ -195,6 +195,31 @@ def _mex(name, nlhs, *args):
         raise NonlinearFilterError(f"{name}: {exc}") from None
 
 
+def unfolded_dr(k_dr, k_M, k_options):
+    """``folded_to_unfolded_dr(dr, M_, options_)``."""
+    return _mex("folded_to_unfolded_dr", 1, k_dr, k_M, k_options)[0]
+
+
+def _in_blocks(X, epsilon, rf, pruning, X_):
+    """:func:`iterate_law_of_motion` by :mod:`pydyn._pfold`, or None."""
+    from . import _pfold, reflapack
+    if not reflapack.regroup() or X.shape[1] != epsilon.shape[1]:
+        return None
+    if rf.use_k_order_solver:
+        if dynare_bug("particle-iterate-law-of-motion", rf.replicate_bugs):
+            return None
+        y = _pfold.iterate_k(rf, X, epsilon)
+        return None if y is None else (y, None)
+    if rf.order == 2:
+        return _pfold.iterate_2(rf, X, epsilon, X_) if _pfold.worthwhile_2(rf, X.shape[1]) and pruning == (X_ is not None) else None
+    if not pruning:
+        y = _pfold.iterate_3(rf, X, epsilon, False)
+        return None if y is None else (y, None)
+    if X_ is None or X_.shape[1] != epsilon.shape[1]:
+        return None
+    return _pfold.iterate_3(rf, X_, epsilon, True)
+
+
 def iterate_law_of_motion(StateVectors, epsilon, rf: ReducedForm, pruning=False, StateVectors_=None):
     """Particles at t+1 (all restricted variables, levels); with ``pruning`` also the pruned states.
 
@@ -202,13 +227,19 @@ def iterate_law_of_motion(StateVectors, epsilon, rf: ReducedForm, pruning=False,
     file (pruned: on the three-block state), above 3 (``use_k_order_solver``) local_state_space_iteration_k. Dynare 7.2
     passes ``zeros(exo_nbr, 1)`` as the shocks there, so that the MEX file stops ("epsilon and yhat don't have the same
     number of columns") with more than one particle and ignores the shocks with one: pydyn passes the shocks
-    (``replicate_dynare_bugs`` reproduces Dynare's call)."""
+    (``replicate_dynare_bugs`` reproduces Dynare's call). The default mode takes the particles in blocks (:mod:`pydyn._pfold`; at order
+    2 where that is faster)."""
+    out = _in_blocks(StateVectors, epsilon, rf, pruning, StateVectors_)     # equal up to rounding
+    if out is not None:
+        return out
     ssv = rf.state_variables_steady_state[:, None]
     yhat = StateVectors - ssv
     if yhat.shape[1] == 1 and epsilon.shape[1] > 1:
         yhat = np.repeat(yhat, epsilon.shape[1], axis=1)
     if rf.use_k_order_solver:
         eps = np.zeros((epsilon.shape[0], 1)) if dynare_bug("particle-iterate-law-of-motion", rf.replicate_bugs) else epsilon
+        if rf.k_udr is None:
+            rf.k_udr = unfolded_dr(rf.k_dr, rf.k_M, rf.k_options)
         dr = {k: v for k, v in rf.k_dr.items() if k[:2] != "g_"}         # (the MEX file reads the tensors from k_udr)
         x = _mex("local_state_space_iteration_k", 1, yhat, eps, dr, rf.k_M, rf.k_options, rf.k_udr)[0]
         return x, None
@@ -567,7 +598,9 @@ def sequential_importance_particle_filter(rf: ReducedForm, Y, start, opts: Parti
     mf0_ = rf.pruned_state_rows()
     from . import _ckernel
     compiled = _ckernel.lib() is not None and N > 1
-    step = _ckernel.particle_step(rf, N, Qc, octave, pruning) if compiled else None
+    from . import _pfold
+    blocks = rf.order == 2 and _rl.regroup() and _pfold.worthwhile_2(rf, N)             # iterate_law_of_motion then takes them in blocks
+    step = _ckernel.particle_step(rf, N, Qc, octave, pruning) if compiled and not blocks else None
     work = np.empty(2 * p * N)
     uniform = weights
     for t in range(T):

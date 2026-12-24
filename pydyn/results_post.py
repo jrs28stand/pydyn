@@ -285,7 +285,6 @@ class PosteriorAnalysisMixin:
         at the parameters of the draw, as pydyn builds ``oo_.dr`` (the live model, ``oo_`` and ``M_`` are left as they are)."""
         from .perturbation import first_order
         from .steady import steady_state
-        R = _R()
         m = self.model
         dr0 = self.oo_.get("dr")
         qz = self._qz()
@@ -298,17 +297,21 @@ class PosteriorAnalysisMixin:
             # dsge_simulated_theoretical_covariance.m & co. read these stored rules (no new solution): the moments use them
             from .posterior_moments import _StoredRules
             stored.append(_StoredRules(sol.as_dr()))
-            dr = self._make_dr(sol, sol.as_dr(), 1, qz, ys=np.asarray(ys, float))
-            if isinstance(dr0, Struct):               # compute_decision_rules updates the fields of the dr it is given in place
-                for k in dr:
-                    dr0 = R.struct_set(dr0, k, dr[k])
-                dr = dr0
-            # dynare_estimation_init's set_state_space creates inv_order_var, order_var, restrict_var_list and restrict_columns
-            # before the solution fills ys, ghx ...: the order of the fields of a dr that no earlier command created
-            head = [k for k in ("inv_order_var", "order_var", "restrict_var_list", "restrict_columns") if k in dr]
-            dr = {**{k: dr[k] for k in head}, **{k: v for k, v in dr.items() if k not in head}}
-            out.append(dr)
+            out.append(self._draw_dr(sol, ys, qz, dr0))
         return out
+
+    def _draw_dr(self, sol, ys, qz, dr0):
+        """The struct of :meth:`_posterior_draw_rules` for one solution (``ys``: the steady state in levels; ``dr0``: ``oo_.dr``)."""
+        dr = self._make_dr(sol, sol.as_dr(), 1, qz, ys=np.asarray(ys, float))
+        if isinstance(dr0, Struct):                   # compute_decision_rules updates the fields of the dr it is given in place
+            dr0 = dr0.clone()
+            for k in dr:
+                dr0[k] = dr[k]
+            dr = dr0
+        # dynare_estimation_init's set_state_space creates inv_order_var, order_var, restrict_var_list and restrict_columns
+        # before the solution fills ys, ghx ...: the order of the fields of a dr that no earlier command created
+        head = [k for k in ("inv_order_var", "order_var", "restrict_var_list", "restrict_columns") if k in dr]
+        return {**{k: dr[k] for k in head}, **{k: v for k, v in dr.items() if k not in head}}
 
     def _write_posterior_draws(self, est, params):
         """posterior_analysis.m / select_posterior_draws: ``<fname>/metropolis/<fname>_posterior_draws<k>.mat`` (``pdraws``: one row

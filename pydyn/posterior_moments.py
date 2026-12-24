@@ -809,13 +809,14 @@ def prior_theoretical_moments(est, params=None, size=None, rng=None, **kw) -> Po
     return out
 
 
-def prior_moments_distribution(est, params=None, size=None, rng=None, var_list=None, each=None) -> dict:
+def prior_moments_distribution(est, params=None, size=None, rng=None, var_list=None, each=None, rules=None) -> dict:
     """The ``prior moments(distribution)`` command (``matlab/cli/prior.m``): first and second order moments of all
     original endogenous variables over prior draws that solve the model. Returns ``FirstOrderMoments`` (n, draws),
     ``SecondOrderMoments`` (n, n, draws), and the prior expectation (``mean over draws``) and variance (``mean of the
     squared deviations``, divisor = number of draws) of both, ``PriorExpectationOfFirstOrderMoments``, etc. Draws for
     which a moment is NaN (unit roots) are removed as Dynare does. ``each(k, sol, cal)`` is called with the solution of every
-    draw that solves (so that a caller wanting more of it does not solve again)."""
+    draw that solves (so that a caller wanting more of it does not solve again).  ``rules(theta)``: a solution the caller already has
+    for a draw, the one :func:`_solve_at` would give, or None."""
     m = est.model
     var_list = list(m.orig_endo_names) if var_list is None else list(var_list)
     if params is None:                     # as prior_sampler.m: every draw is kept, those that do not solve give NaN moments
@@ -830,7 +831,8 @@ def prior_moments_distribution(est, params=None, size=None, rng=None, var_list=N
     S = np.full((n, n, len(params)), np.nan)
     for k, th in enumerate(params):
         try:
-            sol, cal = _solve_at(est, th)
+            sol = None if rules is None else rules(th)
+            sol, cal = _solve_at(est, th) if sol is None else (sol, est.calibration(th))
         except Exception:                                  # noqa: BLE001 - no steady state, Blanchard-Kahn: NaN, as in Dynare
             continue
         if each is not None:
@@ -838,7 +840,8 @@ def prior_moments_distribution(est, params=None, size=None, rng=None, var_list=N
         R = _mom._Rules(m, sol.as_dr())
         gamma, stat = _mom._th_autocovariances(R, cal["Sigma_e"], ivar, o, True)
         mean = R.ys[ivar].copy()
-        mean[np.setdiff1d(np.arange(n), stat)] = np.nan
+        if len(stat) < n:                                  # (stat: distinct positions)
+            mean[np.setdiff1d(np.arange(n), stat)] = np.nan
         F[:, k] = mean
         S[:, :, k] = gamma[0]
     keepF = ~np.any(np.isnan(F), axis=0)
