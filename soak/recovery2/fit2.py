@@ -5,7 +5,8 @@ methods  a Kalman filter, bound ignored (order 1)   b piecewise Kalman filter   
          d particle filter order 2                  e ensemble filter order 2, gaussian
 cases    me{data}-{told}: measurement error in the data (0, 1, 5 % of each observable's variance) and what the filter is
          told (0, 1, 5, tiny = 0.1 %, est = its standard deviations are estimated).  c and d cannot be told 0.
-variants base; truth (start at the truth); from-e (start at the e estimate of the same dataset and case, and use its
+variants base; truth (start at the truth); polish, truth-polish (c, d: gradient search from the default start or the truth, then
+         Nelder-Mead rounds: the check that d does not just stay at e's estimate); from-e (start at the e estimate of the same dataset and case, and use its
          outer-product matrix as the curvature: the cheap route for c and d); seed2 (other filter seed).
 One JSON line per fit in data/fits.jsonl; likelihoods cached in cache/."""
 import fcntl
@@ -149,7 +150,7 @@ class Problem:
 
 def start(P, k, variant):
     x_true = to_x(P.names, P.truth)
-    if variant == "truth":
+    if variant.startswith("truth"):
         return x_true
     d = np.random.default_rng([11, k]).standard_normal(len(x_true))
     step = np.array([0.4 if n in UNIT else 0.25 for n in P.names])
@@ -164,6 +165,10 @@ def fit(store, name, k, method, case, variant="base"):
     key = f"{name}|{k}|{method}|{case}|{variant}"
     if store.done(key):
         return
+    src_key = f"{name}|{k}|e|{case if not case.endswith('-0') else case[:-1] + 'tiny'}|base"
+    if variant.startswith("from-e") and src_key not in store.rows:
+        print(key, "WAITS for", src_key, flush=True)            # the other worker has it: queue.sh passes over the list again
+        return
     P = Problem(name, k, method, case, seed2=variant == "seed2")
     P.key = key
     CACHE.mkdir(exist_ok=True)
@@ -171,13 +176,12 @@ def fit(store, name, k, method, case, variant="base"):
     n = len(P.names)
     log = lambda s: print(key, s, flush=True)
     B0, h = None, np.full(n, 1e-7)
-    if variant.startswith("from-e") and "opg_x" not in store.rows.get(
-            f"{name}|{k}|e|{case if not case.endswith('-0') else case[:-1] + 'tiny'}|base", {}):
+    if variant.startswith("from-e") and "opg_x" not in store.rows[src_key]:
         src_variant, variant_used = None, "polish" if method in "cd" else "base"    # no e fit (the filter has no likelihood)
     else:
         variant_used = variant
     if variant_used.startswith("from-e"):
-        src = store.rows[f"{name}|{k}|e|{case if not case.endswith('-0') else case[:-1] + 'tiny'}|base"]
+        src = store.rows[src_key]
         x0, B0 = np.array(src["x"]), np.array(src["opg_x"])
         se = np.sqrt(np.diag(np.linalg.pinv(B0, hermitian=True)))
         h = np.clip(0.5 * se, 1e-3, 0.2)                     # wide differences: the particle likelihood is rough
@@ -191,7 +195,7 @@ def fit(store, name, k, method, case, variant="base"):
             h = np.full(n, 0.02)
     wall = time.time()
     r = maximise(ev, x0, h=h, B0=B0, tol=0.01 if method in "abe" else 0.2, log=log)
-    if "x" in r and (method == "b" or variant_used == "polish"):   # jumps: the gradient search stalls, so go on without it
+    if "x" in r and (method == "b" or variant_used in ("polish", "truth-polish")):   # jumps: the gradient search stalls, so go on without it
         r.update(gradient_ll=r["ll"])
         r["x"], r["ll"], r["l"], r["polish_gain"] = polish(ev, r["x"], log=log)
     elif "x" in r and variant_used == "from-e-polish":             # methods c, d: one Nelder-Mead round, same draws

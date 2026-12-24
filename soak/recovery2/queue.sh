@@ -4,6 +4,7 @@
 # so after a reboot just start it again.  A job cut off keeps its likelihoods in cache/ and replays them.
 . /home/claude/obc/env.sh
 cd "$(dirname "$(readlink -f "$0")")"; export PYTHONPATH=$PYTHONPATH:$PWD PYDYN_CKERNEL=1
+for pass in 1 2 3; do                             # later passes take the jobs that waited for an e fit of the other worker
 while read -r job; do
   case "$job" in ""|\#*) continue;; esac
   set -- $job
@@ -13,3 +14,5 @@ while read -r job; do
     python -u fit2.py $job < /dev/null
   fi
 done < "$1"
+done
+echo "queue finished $(date -u +%H:%M)"
