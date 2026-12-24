@@ -32,7 +32,7 @@ from pathlib import Path
 import numpy as np
 
 _DIR = Path(__file__).resolve().parent / "_ckernels"
-_SOURCES = ["kalman.c", "perturbation.c", "analytic_derivation.c", "octave_la.c", "octave_cplx.c", "libm_vec.c", "particle.c", "regroup.c"]
+_SOURCES = ["kalman.c", "perturbation.c", "analytic_derivation.c", "octave_la.c", "octave_cplx.c", "libm_vec.c", "particle.c", "regroup.c", "reflapack_small.c"]
 _FLAGS = ["-O2", "-ffp-contract=off", "-std=c99", "-shared", "-fPIC"]
 _lib = None
 _tried = False
@@ -216,6 +216,15 @@ def lib():
     L.pydyn_rg_smoother_fwd.restype = L.pydyn_rg_smoother_bwd.restype = _i
     L.pydyn_rg_smoother_fwd.argtypes = [_i] * 5 + [_vp] * 6 + [_d] + [_vp] * 8
     L.pydyn_rg_smoother_bwd.argtypes = [_i] * 5 + [_vp] * 11
+    L.pydyn_rb_gemm.restype = L.pydyn_rb_gemv.restype = L.pydyn_rl_lasr.restype = None
+    L.pydyn_rb_gemm.argtypes = [_q] * 3 + [_vp, _q, _q] * 2 + [_vp]
+    L.pydyn_rb_gemv.argtypes = [_q, _q, _vp, _q, _q, _vp, _i, _vp]
+    L.pydyn_rl_lasr.argtypes = [_i, _q, _q, _vp, _q, _q, _q, _vp, _vp]
+    L.pydyn_rl_potrf2.restype = L.pydyn_rl_chol2inv.restype = L.pydyn_rl_null_rows.restype = L.pydyn_rl_sytd2.restype = _i
+    L.pydyn_rl_potrf2.argtypes = [_q, _vp, _q]
+    L.pydyn_rl_chol2inv.argtypes = [_q, _vp, _vp]
+    L.pydyn_rl_null_rows.argtypes = [_q, _q, _vp, _vp, _vp]
+    L.pydyn_rl_sytd2.argtypes = [_q] + [_vp] * 5
     L.pydyn_rg_solution.restype = _i
     L.pydyn_rg_solution.argtypes = [_i, _i, _i, _vp, _vp, _d, _d] + [_vp] * 5
     L.pydyn_rg_lik.restype = _i
@@ -362,6 +371,91 @@ def kalman_lik(pp, det, q, kk, ts, start, log2pi):
     if _lib.pydyn_kalman_lik(pp, smpl, ts, start, _addr(det), _addr(q), _addr(kk), log2pi, p, p + 8 * smpl):
         return None
     return float(out[smpl]), out[:smpl]
+
+
+# ------------------------------------------------------------ small matrices in the reference BLAS's and LAPACK's order (reflapack_small.c)
+def _any_view(a):
+    """(address, row stride, column stride) of a non-empty 2-D float64 array of any layout, strides in elements; or None."""
+    if type(a) is not np.ndarray or a.dtype != np.float64 or a.ndim != 2 or not a.size:
+        return None
+    s0, s1 = a.strides
+    return None if (s0 | s1) & 7 or s0 < 0 or s1 < 0 else (_addr(a), s0 >> 3, s1 >> 3)
+
+
+def rb_gemm(A, B):
+    """``refblas.gemm`` or None."""
+    L = _lib if _tried else lib()
+    v, w = (None, None) if L is None else (_any_view(A), _any_view(B))
+    if v is None or w is None or A.shape[1] != B.shape[0]:
+        return None
+    C = np.empty((A.shape[0], B.shape[1]))
+    L.pydyn_rb_gemm(A.shape[0], A.shape[1], B.shape[1], *v, *w, _addr(C))
+    return C
+
+
+def rb_gemv(A, x, zero):
+    """``refblas.gemv_n`` (``zero``: the sums start from 0) or ``gemv_t`` of ``A'`` (they start from the first product); or None."""
+    L = _lib if _tried else lib()
+    v = None if L is None else _any_view(A)
+    if v is None or x.shape != (A.shape[1],):
+        return None
+    x, y = _contiguous(x), np.empty(A.shape[0])
+    L.pydyn_rb_gemv(A.shape[0], A.shape[1], *v, _addr(x), int(zero), _addr(y))
+    return y
+
+
+def rl_chol_upper(A):
+    """``fmincon._chol_upper``: ``(R, info)`` or None."""
+    L = _lib if _tried else lib()
+    if L is None or A.ndim != 2 or A.shape[0] != A.shape[1] or not A.size:
+        return None
+    a = np.array(np.triu(A), float, order="F")
+    info = L.pydyn_rl_potrf2(a.shape[0], _addr(a), a.shape[0])
+    return np.triu(a), info
+
+
+def rl_chol2inv(R):
+    """``fmincon._chol2inv`` or None."""
+    L = _lib if _tried else lib()
+    if L is None or R.ndim != 2 or R.shape[0] != R.shape[1] or not R.size:
+        return None
+    a, w = np.array(np.triu(R), float, order="F"), np.empty(R.shape[0])
+    return None if L.pydyn_rl_chol2inv(a.shape[0], _addr(a), _addr(w)) else np.ascontiguousarray(a)
+
+
+def rl_null_rows(A):
+    """``fmincon._null_rows_ref`` or None."""
+    L = _lib if _tried else lib()
+    m, n = A.shape
+    if L is None or not 0 < m < n:
+        return None
+    a, vt, w = np.array(A, float, order="F"), np.empty((n, n), order="F"), np.empty(3 * n + 3 * m + 2)
+    return None if L.pydyn_rl_null_rows(m, n, _addr(a), _addr(vt), _addr(w)) else np.ascontiguousarray(vt[m:, :])
+
+
+def rl_sytd2(a):
+    """``lapack_ref._dsytd2_upper``: ``(d, e, tau)`` with ``a`` overwritten, or None (``a`` unchanged)."""
+    L = _lib if _tried else lib()
+    n = a.shape[0]
+    if L is None or n < 2:
+        return None
+    f, w = np.array(a, float, order="F"), np.empty(5 * n)
+    p = _addr(w)
+    if L.pydyn_rl_sytd2(n, _addr(f), p, p + 8 * n, p + 16 * n, p + 24 * n):
+        return None
+    a[:] = f
+    return w[:n].copy(), w[n:2 * n - 1].copy(), w[2 * n:3 * n - 1].copy()
+
+
+def rl_lasr(forward, z, col0, c, s):
+    """``lapack_ref._dlasr_rv``: True when done."""
+    L = _lib if _tried else lib()
+    v, k = None if L is None else _any_view(z), len(c)
+    if v is None or not 0 <= col0 <= z.shape[1] - k - 1 or not z.flags.writeable:
+        return False
+    c, s = _contiguous(c), _contiguous(s)
+    L.pydyn_rl_lasr(int(forward), z.shape[0], k, *v, col0, _addr(c), _addr(s))
+    return True
 
 
 def quick_ready():
