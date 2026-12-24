@@ -40,6 +40,8 @@ def _lib():
         vp, i64 = ctypes.c_void_p, ctypes.c_int64
         L.pydyn_pfold.restype = ctypes.c_int
         L.pydyn_pfold.argtypes = [vp] + [i64] * 4 + [vp, i64, i64, vp, i64, vp] + [i64] * 4 + [vp, i64, vp, vp, i64] + [vp] * 4
+        L.pydyn_cpf_propose.restype = ctypes.c_int
+        L.pydyn_cpf_propose.argtypes = [i64] * 4 + [vp, i64, i64, vp] + [i64] * 4 + [vp] * 4 + [ctypes.c_double] + [vp] * 3
         _ready["gemm"] = ctypes.cast(_ckernel._numpy_blas().scipy_cblas_dgemm64_, vp)
         _ready["lib"] = L
     return L
@@ -277,3 +279,24 @@ def mex_k(X, epsilon, udr, ys, rows):
     g = [udr[0][rows]] + [G[rows][:, f[0] @ nv ** np.arange(d, -1, -1)] for d, (G, f) in enumerate(zip(udr[1:], _folded(nv, len(udr) - 1)))]
     rule = order_k(g, ys[rows])
     return None if rule is None else rule(X, epsilon)
+
+
+# ====================================================================== the conditional particle filter
+def propose(tmp, rows, nodes, w, wc, y, Hi):
+    """``nonlinear_filters_corrected._propose`` after the law of motion: ``tmp`` (m x N K) its result, ``rows`` the observed variables, ``y``
+    their data.  ``(means q x N, roots N x q x q, log densities)``, equal up to rounding (triangular solves in place of LU, sums in order), or
+    None: a particle needs the care of the Python code, or no kernels."""
+    L = _lib()
+    q, K = nodes.shape[:2]
+    N, p = tmp.shape[1] // K, len(rows)
+    nd = nodes.reshape(q, K, -1) if nodes.ndim == 2 else nodes
+    if L is None or not _plain(tmp) or nd.dtype != np.float64 or not N or nd.shape[2] not in (1, N):
+        return None
+    O = np.ascontiguousarray(tmp[rows, :])
+    w, wc, y, Hi = (np.ascontiguousarray(a, float) for a in (w, wc, y, Hi))
+    mu, R, ld = np.empty((q, N)), np.empty((N, q, q)), np.empty(N)
+    if L.pydyn_cpf_propose(p, q, K, N, O.ctypes.data, N * K, 1, nd.ctypes.data, *(s // 8 for s in nd.strides), nd.shape[2], w.ctypes.data,
+                           wc.ctypes.data, y.ctypes.data, Hi.ctypes.data, p * math.log(2 * math.pi), mu.ctypes.data, R.ctypes.data,
+                           ld.ctypes.data):
+        return None
+    return mu, R, ld

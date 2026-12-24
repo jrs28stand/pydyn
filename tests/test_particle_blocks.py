@@ -218,3 +218,40 @@ def test_filters_same_draws_same_likelihood(monkeypatch, name, kw):
             out.append(nf.FILTERS[name](copy.deepcopy(rf), Y, 1, opts, NumpyRandomStream(1))[1])
         assert np.isfinite(out[0]).all()
         assert np.max(np.abs(out[0] - out[1])) < 1e-9
+
+
+@pytest.mark.parametrize("kind", ["unscented", "cubature", "montecarlo"])
+def test_conditional_proposal(monkeypatch, kind):
+    """The proposal of the conditional particle filter in C against the Python lines, also with small measurement errors."""
+    from pydyn import nonlinear_filters_corrected as nlc
+    rng = np.random.default_rng(8)
+    used = []
+    f = _pfold.propose
+    monkeypatch.setattr(_pfold, "propose", lambda *a: used.append(f(*a)) or used[-1])
+    for k in range(40):
+        m, n, q, p = dims(rng)
+        rf = model(rng, m, n, q, p, zeros=k % 2 == 1)
+        N = int(rng.integers(1, 40))
+        B = rng.normal(size=(p, p))
+        Hi = B @ B.T * 0.1 + 0.1 * np.eye(p) if k % 4 else 1e-4 * np.eye(p)
+        L = np.linalg.cholesky(Hi)
+        if kind == "montecarlo":
+            K = 12
+            nodes, w = np.asfortranarray(rng.normal(size=(q, K, N))), np.full(K, 1 / K)
+            wc = w
+        else:
+            nodes, w, wc = nlc._nodes(kind, q, nf.ParticleOptions(), None, 0, "proposal")
+        M = rf.state_variables_steady_state[:, None] + 0.3 * rng.normal(size=(n, N))
+        y = rng.normal(size=m)[:p]
+        out = []
+        for flag in ("0", "1"):
+            monkeypatch.setenv("PYDYN_REGROUP", flag)
+            out.append(nlc._propose(rf, M, 0.3 * np.eye(q), nodes, w, wc, y, (np.arange(p), Hi, L, 0.0)))
+        if not out[0][3].all():
+            continue
+        cond = 1e-14 * (1 + np.abs(M).max()) ** 3 * (1e4 if k % 4 else 1e8)
+        for a, b in zip(*out):
+            assert np.max(np.abs(a - np.asarray(b, float))) < cond * (1 + np.max(np.abs(a)))
+    assert sum(u is not None for u in used) >= 25
+    X = np.full((4, 10), np.nan)
+    assert f(X, np.arange(2), np.ones((2, 5)), np.ones(5) / 5, np.ones(5) / 5, np.zeros(2), np.eye(2)) is None
