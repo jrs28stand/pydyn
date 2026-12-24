@@ -10,6 +10,7 @@ import pytest
 from scipy.io import loadmat
 
 import pydyn
+from pydyn import _ckernel as _ck
 from pydyn import enkf as en
 from pydyn import enkf_estimation as ee
 from pydyn import obc_kernel as ok
@@ -20,6 +21,7 @@ from pydyn.occbin import Occbin
 from pydyn.occbin_estimation import OccbinEstimation
 
 REF = Path(__file__).resolve().parent.parent / "reference"
+pytestmark = pytest.mark.skipif(_ck.lib() is None, reason="no compiled kernels")
 
 
 @pytest.fixture

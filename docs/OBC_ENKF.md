@@ -159,6 +159,8 @@ densities) found the ensemble filter's estimates as good as the particle filter'
 
 ## Speed
 
+Since 24 December 2026 (compiled solver, default mode) NKM at order 2 with 400 members takes 0.3 s instead of 0.9, with `density='importance'` 1.5 instead of 12 (busy machine, same likelihoods to 1e-10). The figures below are from before.
+
 Seconds per likelihood, one core, order 1 unless stated:
 
 | | N=100 | N=400 | N=1000 |

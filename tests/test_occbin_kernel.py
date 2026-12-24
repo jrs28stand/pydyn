@@ -21,6 +21,7 @@ from pydyn.occbin import Occbin, OccbinError
 from pydyn.occbin_estimation import OccbinEstimation
 
 REF = Path(__file__).resolve().parent.parent / "reference"
+pytestmark = pytest.mark.skipif(ok._library() is None, reason="no compiled kernels")
 
 
 @pytest.fixture(scope="module")
