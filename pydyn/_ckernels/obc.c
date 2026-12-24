@@ -187,6 +187,9 @@ static double absmax(int n, const double *x) { double m = 0.0; for (int i = 0; i
 CLONES
 static double lowest(int n, const double *x) { double m = 1e300; for (int i = 0; i < n; i++) m = x[i] < m ? x[i] : m; return m; }
 
+CLONES
+static int has_nan(int n, const double *x) { int k = 0; for (int i = 0; i < n; i++) k |= x[i] != x[i]; return k; }
+
 /* obc.solve_active_set for one column: 1 if solved, w (ns) the wedges; *f_ the factor of the final set (NULL: no wedges) */
 CLONES
 static int lcp_solve(lcp_t *o, const double *q, int maxit, double *w, const fac_t **f_)
@@ -196,6 +199,7 @@ static int lcp_solve(lcp_t *o, const double *q, int maxit, double *w, const fac_
     const double sc = (1.0 > absmax(nr, q) ? 1.0 : absmax(nr, q)) * tol;
     *f_ = NULL;
     for (int i = 0; i < ns; i++) w[i] = 0.0;
+    if (has_nan(nr, q)) return 0;
     if (lowest(nr, q) >= -sc) return 1;
     key_t_ seen[SEEN], K = {{0}};
     int ix[64 * WORDS], n;
