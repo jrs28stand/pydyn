@@ -54,7 +54,7 @@ Accuracy, and the runs that end elsewhere because of the last digit:
   the new one (60 and 15 starts: same spread).
 - **OccBin, two constraints (`dynrbc`), piecewise Kalman filter:** in about 65 % of the evaluations another regime history is reported than
   before. Both pass OccBin's test and have the same likelihood; the old order changed as often when the parameters moved by one unit in the
-  last place.
+  last place. This concerns vulnerable models only: `docs/OCCBIN_REGIMES.md`.
 - **Left alone:** the spectrum loop of `identification` (its rank decisions would hang on the last digits).
 
 ## Principle: bit for bit, or behind an option

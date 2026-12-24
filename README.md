@@ -106,7 +106,8 @@ pydyn computes on one of two paths. The results are the same up to rounding; the
   last digits differ from Dynare's, by about 1e-13 in a well-conditioned problem. `PYDYN_REGROUP=0` goes back to the former order of the
   sums. Consequences: an optimiser on a flat or rough objective can stop elsewhere, as it does when its start is moved by the last
   digit, and an MCMC chain that starts from there differs; where two OccBin regime sequences are both valid, the other one can be
-  reported (likelihood unchanged). See `docs/PERFORMANCE.md`.
+  reported (likelihood unchanged). See `docs/PERFORMANCE.md` and, for
+  OccBin, `docs/OCCBIN_REGIMES.md`.
 - **Octave mode** (`PYDYN_OCTAVE_EXACT=1`, `pydyn.dynare(..., octave_exact=True)`, `pydyn.reflapack.set_exact(True)` or
   `with pydyn.reflapack.octave_exact(): ...`). Octave 8.4's arithmetic, operation for operation: the netlib reference
   BLAS/LAPACK that Octave links (loaded by `pydyn/reflapack.py`; refused if the system library is OpenBLAS/MKL/BLIS/ATLAS),
