@@ -159,7 +159,20 @@ densities) found the ensemble filter's estimates as good as the particle filter'
 
 ## Speed
 
-Since 24 December 2026 (compiled solver, default mode) NKM at order 2 with 400 members takes 0.3 s instead of 0.9, with `density='importance'` 1.5 instead of 12 (busy machine, same likelihoods to 1e-10). The figures below are from before.
+Seconds of processor time per likelihood on 24 December 2026, with the compiled solver (default mode; one run each on a busy machine, so the
+smallest gains are within the noise):
+
+| | N=100 | N=400 | N=1000 |
+|---|---|---|---|
+| NKM, `regime` | 0.09 | 0.20 | 0.40 |
+| NKM, `lcp` | 0.05 | 0.16 | 0.40 |
+| NKM order 2, `regime` | 0.17 | 0.30 | 0.67 |
+| NKM order 2, `lcp` | 0.09 | 0.25 | 0.56 |
+| bf, `regime` | 0.12 | 0.39 | 0.74 |
+
+With `density='importance'` NKM at order 2 and N=400 takes 1.5 (before: 12). NKM piecewise Kalman 0.003, inversion 0.003.
+
+The figures before that:
 
 Seconds per likelihood, one core, order 1 unless stated:
 
@@ -172,7 +185,7 @@ Seconds per likelihood, one core, order 1 unless stated:
 | bf, `regime` | 0.54 | 1.7 | 5.7 |
 
 For comparison: NKM piecewise Kalman 0.21, inversion 0.16; bf 0.09 and 0.14. The smoother at N=400 takes about 1.5 to 2.5
-times a likelihood. bf is slow partly because a batch with a failing member is split and solved again to find it.
+times a likelihood. bf was slow partly because a batch with a failing member was split and solved again to find it (no longer in the default mode).
 
 ## Known limits
 
