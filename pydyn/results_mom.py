@@ -334,6 +334,13 @@ _OPTIMISERS = {0: "no minimization", 1: "fmincon", 2: "continuous simulated anne
                13: "lsqnonlin", 101: "SolveOpt", 102: "simulannealbnd"}
 
 
+#: numeric options (a value with a Fortran exponent, ``1D-6``, comes as a string)
+_NUMBERS = {"mom.se_tolx", "mom.weighting_matrix_scaling_factor", "add_tiny_number_to_cholesky", "huge_number", "prior_trunc", "qz_criterium",
+            "qz_zero_threshold", "schur_vec_tol", "lyapunov_complex_threshold", "lyapunov_doubling_tol", "lyapunov_fixed_point_tol",
+            "dr_cycle_reduction_tol", "dr_logarithmic_reduction_tol", "mh_jscale", "mh_drop", "mh_conf_sig", "mh_init_scale_factor",
+            "mh_tune_jscale.target", "mh_tune_jscale.guess", "hp_filter", "one_sided_hp_filter", "mode_check.neighbourhood_size"}
+
+
 class MethodOfMomentsMixin:
     #: what ``mom.run`` printed in this run (the last ``method_of_moments`` last)
     _mom_text = ()
@@ -398,6 +405,9 @@ class MethodOfMomentsMixin:
         R = _R()
         o = Struct()
         for key, val in (st.get("options") or {}).items():
+            if isinstance(val, str) and key in _NUMBERS:                          # 1D-6: a number the JSON quotes
+                with contextlib.suppress(ValueError):
+                    val = float(val.lower().replace("d", "e"))
             o = R.struct_set(o, key, R.option_value(val, key))
         self.pull()
         self.vars["options_mom_"] = self._mom_run(o)
@@ -603,6 +613,9 @@ class MethodOfMomentsMixin:
         m, o, log, stop = self.model, self.options_, self._mom_log, self._mom_stop
         mm = o["mom"]
         order = int(float(o["order"]))
+        if method == "GMM" and (_true(mm["analytic_standard_errors"]) or _true(mm["analytic_jacobian"])):
+            raise R.ResultsError(_E + "analytic_standard_errors and analytic_jacobian are not implemented yet: leave them out (numerical "
+                                 "derivatives are the default)")
         spec = dict(order=order, pruning=_true(o["pruning"]), k_order_solver=_true(o["k_order_solver"]), qz_criterium=float(o["qz_criterium"]))
         inv = np.asarray(farr(self.oo_["dr"]["inv_order_var"]), float).ravel().astype(int) - 1
         varobs_id = farr(o["varobs_id"]).ravel().astype(int) - 1
@@ -641,7 +654,15 @@ class MethodOfMomentsMixin:
                 if v not in set(inv[varobs_id]):
                     name = m.endo_names[int(np.flatnonzero(inv == v)[0])]
                     stop(f"You specified moments involving {name}, but it is not a varobs!")
-            spec.update(matched_moments=moments, ar=int(lags.max() - lags.min()), prefilter=_true(o["prefilter"]))
+            bp = o["bandpass"]
+            spec.update(matched_moments=moments, ar=int(lags.max() - lags.min()), prefilter=_true(o["prefilter"]),
+                        **{k: float(mm[k]) for k in ("weighting_matrix_scaling_factor", "se_tolx", "bartlett_kernel_lag")},
+                        **{k: float(o[k]) for k in ("lyapunov_complex_threshold", "lyapunov_doubling_tol", "schur_vec_tol")},
+                        analytic_standard_errors=method == "GMM" and _true(mm["analytic_standard_errors"]),
+                        analytic_jacobian=method == "GMM" and _true(mm["analytic_jacobian"]),
+                        filter=dict(hp_filter=float(o["hp_filter"]), one_sided_hp_filter=float(o["one_sided_hp_filter"]),
+                                    bandpass=_true(bp["indicator"]), bandpass_K=float(bp.get("K", 12.0)),
+                                    passband=tuple(farr(bp["passband"]).ravel()) if "passband" in bp else (6.0, 32.0)))
         spec["mom_nbr"] = nmom
         self.set_options("mom.mom_nbr", _F(float(nmom)))
         self.pull()
@@ -1088,6 +1109,160 @@ class MethodOfMomentsMixin:
     def _mom_write_mat(self, name, data):
         """A MAT-file in ``<dirname>/method_of_moments/`` (an existing file that pydyn did not write is left alone, with a warning)."""
         self.gfx.write_mat(str(self._mom_folder() / "method_of_moments" / name), data)
+
+    # -- GMM and SMM
+    def _mom_data(self, est, method):
+        """"datafile: checks and transformations" and "SMM: Get shock series" of run.m."""
+        R = _R()
+        o, mm, stop, log = self.options_, self.options_["mom"], self._mom_stop, self._mom_log
+        if Path(str(o.get("datafile", ""))).stem == self.name:
+            stop("'datafile' and mod file are not allowed to have the same name; change the name of the 'datafile'!")
+        self.set_options("nobs", _F(float(est.nobs)))
+        if est.mom["ar"] > est.nobs + 1:
+            stop("Dataset is too short to compute higher than first moments!")
+        flt = est.mom["filter"]
+        if est.missing and (flt["hp_filter"] or flt["one_sided_hp_filter"] or flt["bandpass"]):
+            stop("missing data is incompatible with filtering data!")
+        log("Computing data moments. Note that NaN values in the moments (due to leads and lags or missing data) are replaced by the mean of the "
+            "corresponding moment.")
+        d, md = est.set_data_moments()
+        self.set_oo("mom.data_moments", R.col(d))
+        self.set_oo("mom.m_data", R.mat(md))
+        if method != "SMM":
+            return
+        from .octave_rng import OctaveRandom
+        tau = float(mm["simulation_multiple"])
+        n = int(np.floor(tau * est.nobs + 0.5))
+        burnin = int(float(mm["burnin"]))
+        factor = 1 + 1 / tau
+        rng = OctaveRandom(float(mm["seed"]))                 # set_dynare_random_generator_state(seed, seed)
+        shocks = rng.randn((n + burnin, self.model.n_exo))
+        n_me = len(self.model.varobs) if est._groups["vn"] or est._groups["cn"] else max(np.shape(np.atleast_2d(farr(self.M_["H"]))))
+        me = rng.randn((n, n_me))
+        if _true(mm["bounded_shock_support"]):
+            shocks = np.where(shocks > 2, 2.0, np.where(shocks < -2, -2.0, shocks))
+            me = np.where(me < -2, -2.0, me)                 # Dynare 7.2 writes the lower cut twice: values above 2 stay
+        self.set_options("mom.long", _F(float(n)))
+        self.set_options("mom.variance_correction_factor", _F(factor))
+        self.set_options("mom.shock_series", R.mat(shocks))
+        self.set_options("mom.ME_shock_series", R.mat(me))
+        if _true(o["k_order_solver"]) and not _true(o["pruning"]):
+            self.set_options("DynareRandomStreams.seed", mm["seed"])
+        est.mom.update(long=n, shock_series=shocks, ME_shock_series=me, variance_correction_factor=factor)
+
+    def _mom_weighting(self, est, name, stage, moments, log):
+        """The weighting matrix of one stage; returns ``(matrix, Woptflag)``."""
+        from .mom import optimal_weighting_matrix
+        n, q = est.mom["mom_nbr"], int(est.mom["bartlett_kernel_lag"])
+        kind = name.lower()
+        if kind == "identity_matrix":
+            log("  - identity weighting matrix")
+            return np.eye(n), False
+        if kind in ("diagonal", "optimal"):
+            log(f"  - {'diagonal of ' if kind == 'diagonal' else ''}optimal weighting matrix (Bartlett kernel with {q} lags)")
+            log(f"    and using {'data-moments as initial' if stage == 1 else 'previous stage'} estimate of model-moments")
+            W = optimal_weighting_matrix(est.m_data, est.data_moments if stage == 1 else moments, q)
+            return (np.diag(np.diag(W)), False) if kind == "diagonal" else (W, stage > 1)
+        log("  - user-specified weighting matrix")
+        try:
+            W = np.atleast_2d(farr(self.fn_load([name, "weighting_matrix"], 1)["weighting_matrix"]))
+        except (MatlabError, KeyError):
+            self._mom_stop(f"No matrix named 'weighting_matrix' could be found in {name}.mat !")
+        if W.shape != (n, n):
+            self._mom_stop(f"'weighting_matrix' must be square and have {n} rows and columns!")
+        return W, False
+
+    def _mom_mode_gmm_smm(self, est, method):
+        """``mom.mode_compute_gmm_smm``: the stages (weighting matrices) and the optimisers of each."""
+        from .estimation import ModeResult
+        from .mom import chol_upper
+        R = _R()
+        log = self._mom_log
+        x = np.asarray(est.x0, float)
+        names = [str(v) for v in (self.options_["mom"]["weighting_matrix"].items if isinstance(self.options_["mom"]["weighting_matrix"], Cell)
+                                  else [self.options_["mom"]["weighting_matrix"]])]
+        if len(names) > 1 and not {"diagonal", "optimal"} & {v.lower() for v in names}:
+            log("\nYou did not specify the use of an optimal or diagonal weighting matrix. There is no point in running an iterated method of moments.")
+        verbose = self.opt_flag("mom.verbose")
+        tree, moments = R.empty(), None
+        for stage, name in enumerate(names, 1):
+            log(f"Estimation stage {stage}")
+            W, est.Woptflag = self._mom_weighting(est, name, stage, moments, log)
+            est.Sw = chol_upper(W)
+            if est.Sw is None:
+                self._mom_stop("Specified 'weighting_matrix' is not positive definite. Check whether your model implies stochastic singularity!")
+            for it, step in enumerate(self.options_["optimizer_vec"].items, 1):
+                info = R.empty()
+                if not isinstance(step, str) and int(step) == 0:
+                    fval = est.objective(x)[0]
+                elif not isinstance(step, str) and int(step) == 13:
+                    x, fval, info = self._mom_lsqnonlin(est, x)
+                else:
+                    x, fval, _hh, info = self._mom_minimise(est, step, x, None)
+                log(f"\nStage {stage} Iteration {it}: Value of minimized moment distance objective function: {fval:12.10f}.")
+                if verbose:
+                    field = f"{method.lower()}_stage_{stage}_iter_{it}"
+                    tree = tree if isinstance(tree, Struct) else R.rstruct("oo_.mom.verbose")
+                    tree[field] = self._mom_table_struct(est, x, np.full(est.n, np.nan), f"FREQUENTIST {method} (STAGE {stage} ITERATION {it}) VERBOSE",
+                                                         field, "oo_.mom.verbose." + field)
+                    tree[field]["optimization_info"] = info
+            est.last = {}
+            est.objective(x)
+            moments = est.last.get("model_moments")
+            if moments is None:
+                self._mom_stop("the model has no solution at the end point of the optimiser")
+        self.set_oo("mom.weighting_info", Struct(Woptflag=np.bool_(est.Woptflag), Sw=R.mat(est.Sw)))
+        self.set_oo("mom.verbose", tree)
+        return x, ModeResult(x=x, names=list(est.names), log_posterior=np.nan, success=True, message="", nfev=0)
+
+    def _mom_lsqnonlin(self, est, x):
+        """``case 13`` of dynare_minimize_objective.m (Octave: the optim package's lsqnonlin)."""
+        from .estimation import EstimationError, _parse_optim, _use_parallel_flag
+        from .lsqnonlin import LsqnonlinError, dynare_lsqnonlin_options, lsqnonlin
+        opt = _parse_optim(est.options["optim"])
+        for k in [k for k in opt if str(k).lower() == "useparallel"]:
+            if _use_parallel_flag(opt.pop(k)):
+                self._mom_warn("optim=('UseParallel', true) with mode_compute=13: Octave's lsqnonlin does not know the option (optimset: unrecognized "
+                               "option) and the run is serial; the numbers are the same")
+        analytic = bool(est.mom["analytic_jacobian"])
+        try:
+            p, resid, flag, out = lsqnonlin(est.residuals, x, est.lb, est.ub, dynare_lsqnonlin_options(opt, self.opt_flag("silent_optimizer"), analytic),
+                                            jacobian=est.residuals_jacobian if analytic else None)
+        except LsqnonlinError as exc:
+            raise EstimationError(str(exc)) from None
+        fval = float(np.dot(resid, resid))
+        return p, fval, Struct(exitflag=_F(float(flag)), funcCount=_F(float(out.nobjf)))
+
+    def _mom_covariance(self, est, theta, mode, cova):
+        """"compute standard errors at mode" of run.m (GMM, SMM): sets ``mode.stderr`` and ``mode.hessian``, returns the covariance matrix."""
+        from .mom import standard_errors
+        self._mom_set_parameters(est, theta)
+        est.last = {}
+        est.compute_derivs = bool(est.mom["analytic_standard_errors"])
+        est.objective(theta)
+        est.compute_derivs = False
+        self._mom_store_final(est, est.last, False)
+        last = dict(est.last)
+        se, cov = standard_errors(est, theta, last["model_moments"], last.get("model_moments_params_derivs"), log=self._mom_log, warn=self._mom_warn)
+        mode.stderr = se.real if np.iscomplexobj(se) and not se.imag.any() else se
+        if cova:
+            with np.errstate(all="ignore"):
+                try:
+                    from . import reflapack as _rl
+                    mode.hessian = np.asarray(_rl.inv(cov) if _rl.exact() else np.linalg.inv(cov), float)
+                except np.linalg.LinAlgError:
+                    mode.hessian = np.full(cov.shape, np.inf)
+        return cov
+
+    def _mom_jtest(self, est, theta, last):
+        from .mom import j_test
+        R = _R()
+        res = j_test(est, theta, last["Q"], last["model_moments"]) if last else None
+        if res is None:
+            self.set_oo("mom.J_test", R.empty())
+            return
+        self.set_oo("mom.J_test", Struct({k: _F(v) for k, v in res.items()}))
+        self._mom_log(f"\nValue of J-test statistic: {res['j_stat']:f}\np-value of J-test statistic: {res['p_val']:f}")
 
     # -- tables (display_estimation_results_table.m)
     def _mom_table_struct(self, est, x, stdh, title, field, tag, tex=False):

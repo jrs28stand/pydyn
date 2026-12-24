@@ -112,10 +112,11 @@ def _lapack_eigh(M):
 
 # ------------------------------------------------------------------------------------------------------ __dfdp__ (Jacobian)
 class _Dfdp:
-    """``private/__dfdp__.m`` for a scalar function (one row of the Jacobian), without the parallel branches (the options
-    ``parallel_local`` / ``parallel_net`` are not exposed by Dynare)."""
+    """``private/__dfdp__.m`` for a scalar function (one row of the Jacobian; ``vector=True``: a function with several values,
+    the matrix), without the parallel branches (the options ``parallel_local`` / ``parallel_net`` are not exposed by Dynare)."""
 
-    def __init__(self, diffp, typical_x, onesided, lbound, ubound, batch=None):
+    def __init__(self, diffp, typical_x, onesided, lbound, ubound, batch=None, vector=False):
+        self.vector = vector
         self.batch = batch                # ``batch(points) -> values``: all the evaluations of one gradient at once, in order
         self.diffp = np.where(np.isnan(diffp), 0.001, diffp)
         self.typical_x = np.where(np.isnan(typical_x), 0.0001, np.abs(typical_x))
@@ -177,23 +178,27 @@ class _Dfdp:
                     points.append(ps)
         if self.batch is not None:
             vals = [float(v) for v in self.batch(points)]
+        elif self.vector:
+            vals = [np.asarray(func(q), float).ravel() for q in points]
         else:
             vals = [float(np.asarray(func(q)).ravel()[0]) for q in points]
         k = 0
         if f is None:
             f = vals[0]
             k = 1
+        if self.vector:
+            prt = np.zeros((np.size(f), n))
         for j in range(n):
             if not fixed[j]:
                 if idxs[j]:
                     tp1 = vals[k]
                     k += 1
-                    prt[j] = (tp1 - f) / del_[j]
+                    prt[..., j] = (tp1 - f) / del_[j]
                 else:
                     tp1 = vals[k]
                     tp2 = vals[k + 1]
                     k += 2
-                    prt[j] = (tp1 - tp2) / del_[j]
+                    prt[..., j] = (tp1 - tp2) / del_[j]
         return prt
 
 

@@ -1418,8 +1418,10 @@ def _parse_optim(spec) -> dict:
             quoted = val.strip()[:1] in ("'", '"')
             v = val.strip().strip("'\"")
             try:
+                if not quoted:                      # 1D-6: MATLAB's other exponent letter
+                    v = re.sub(r"(?<=[\d.])[dD](?=[+-]?\d)", "e", v)
                 val = float(v)
-                val = int(val) if val == int(val) and "." not in v and "e" not in v.lower() else val
+                val = int(val) if np.isfinite(val) and val == int(val) and "." not in v and "e" not in v.lower() else val
             except ValueError:
                 val = v
             if quoted and name.lower() == "useparallel":

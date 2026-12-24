@@ -176,9 +176,10 @@ def matched_moments_block(moments, method, log=print):
     for power in np.unique(powers):
         idx = np.flatnonzero(powers == power)
         rows = np.array([np.concatenate(new[i]) for i in idx])
-        # Octave's unique(A, 'rows'): the last of several equal rows
-        last = {tuple(r): i for r, i in zip(rows.tolist(), idx)}
-        keep += list(last.values())
+        first = {}                                # unique(A, 'rows'): the index of the first of several equal rows
+        for r, i in zip(rows.tolist(), idx):
+            first.setdefault(tuple(r), i)
+        keep += list(first.values())
     dup = np.setdiff1d(np.arange(len(orig)), keep)
     if dup.size:
         log("Duplicate declared moments found and removed in 'matched_moments' block in rows:\n %s." % "  ".join(str(d + 1) for d in dup))
@@ -318,6 +319,11 @@ class MomentsEstimation(Estimation):
 
     # ------------------------------------------------------------------ data: none of the likelihood's
     def _setup_data(self, data):
+        if self.method != "IRF_MATCHING":                          # makedataset.m
+            self.options["prefilter"] = bool(self.mom.get("prefilter"))
+            super()._setup_data(data)
+            self.options["prefilter"] = False                       # (the likelihood's test of the steady state does not apply)
+            return
         self.options_first_obs = self.options["first_obs"]
         self.first_date = None
         n = len(self.varobs)
@@ -479,6 +485,215 @@ class MomentsEstimation(Estimation):
         if np.isnan(lnlik):
             raise _Rejected("the likelihood is NaN (info 45)", 45, 0.1)
         return -float(lnlik)
+
+    # -- GMM and SMM
+    def _filter(self, y):
+        """``get_filtered_time_series(y, zeros(1, n), options_mom_)``, the band-pass filter's lost rows as NaN."""
+        from .moments import get_filtered_time_series
+        o = self.mom["filter"]
+        y = get_filtered_time_series(y, 0.0, o)
+        if o["bandpass"]:
+            pad = np.full((int(o["bandpass_K"]), y.shape[1]), np.nan)
+            y = np.vstack([pad, y, pad])
+        return y
+
+    def set_data_moments(self):
+        """``oo_.mom.data_moments`` and ``oo_.mom.m_data`` of run.m: first moments of the raw data, the others of the filtered (or
+        demeaned) data."""
+        mom = self.mom["matched_moments"]
+        first = self.mom["first"] = np.array([np.abs(p).sum() == 1 for _, _, p in mom], bool)
+        d, md = np.full(len(mom), np.nan), np.full((self.nobs, len(mom)), np.nan)
+        groups = self.mom["groups"] = [[m for m, f in zip(mom, first) if f], [m for m, f in zip(mom, first) if not f]]
+        for k, data, rows in ((first, self.rawdata, groups[0]), (~first, self._filter(self.data), groups[1])):
+            d[k], md[:, k] = get_data_moments(data, self.obs_var, self.inv_order_var, rows)
+        self.data_moments, self.m_data = d, md
+        return d, md
+
+    def simulated_model_moments(self, ys, dr, Q, H):
+        """The SMM part of ``mom.objective_function``: the moments of one long simulation."""
+        from .simulate import simulate
+        o = self.mom
+        shocks = o["shock_series"]
+        active = np.flatnonzero(np.diag(Q) != 0)
+        ex = np.zeros_like(shocks)
+        ex[:, active] = _mul(shocks[:, active], self._chol_or_stop(Q[np.ix_(active, active)]))
+        y = simulate(dr, ex, order=self.moment_order, pruning=bool(o["pruning"]))
+        if not np.isfinite(y).all():
+            raise _Rejected("simulated moments: the simulation contains NaN or Inf (info 180)", 180, 0.1)
+        y = y[-o["long"]:, self._obs_decl]
+        h = np.diag(H)
+        if h.size and np.any(h != 0):
+            k = np.flatnonzero(h != 0)
+            me = np.zeros((o["long"], h.size))
+            me[:, k] = _mul(o["ME_shock_series"][:, k], self._chol_or_stop(H[np.ix_(k, k)]))
+            y = y + me
+        out = np.full(o["mom_nbr"], np.nan)
+        first, groups = o["first"], o["groups"]
+        out[first] = get_data_moments(y, self.obs_var, self.inv_order_var, groups[0], full=False)[0]
+        if o["prefilter"]:
+            from .moments import _mean
+            y = y - _mean(y)
+        out[~first] = get_data_moments(self._filter(y), self.obs_var, self.inv_order_var, groups[1], full=False)[0]
+        return out
+
+    @staticmethod
+    def _chol_or_stop(a):
+        r = chol_upper(a)
+        if r is None:
+            raise MomError("chol: input matrix must be positive definite")
+        return r
+
+    def pruned_moments(self, ys, dr, Q):
+        """``pruned_SS.pruned_state_space_system`` for the observed variables: ``E_y``, ``Var_y`` and ``Var_yi`` (a list by lag)."""
+        from . import moments as MO
+        from .pruned_ss import PrunedStateSpaceMixin
+        o = self.mom
+        R = MO._Rules(self.model, dr)
+        opt = {"qz_criterium": self.options["qz_criterium"], "lyapunov_complex_threshold": o["lyapunov_complex_threshold"],
+               "lyapunov_doubling_tol": o["lyapunov_doubling_tol"], "schur_vec_tol": o["schur_vec_tol"], "ar": int(o["ar"])}
+        if self.moment_order == 1:
+            r = PrunedStateSpaceMixin._pruned_first_order(R, Q, self.obs_var, opt, int(o["ar"]), False)
+            return r["E_y"], r["Var_y"], [r["Var_yi"][:, :, i] for i in range(int(o["ar"]))]
+        out = {}
+        (MO._pruned_order3 if self.moment_order == 3 else MO._pruned_order2)(R, Q, self._obs_decl, opt, out)
+        return out["E_y"], out["Var_y"], out["Var_yi"]
+
+    def theoretical_model_moments(self, ys, dr, Q):
+        """The GMM part of ``mom.objective_function``: the matched moments from the (pruned) state space."""
+        E, V, Vi = self.pruned_moments(ys, dr, Q)
+        o = self.mom
+        pos = {int(v): k for k, v in enumerate(self._obs_decl)}
+        out = np.empty(o["mom_nbr"])
+        for j, (v, lags, powers) in enumerate(o["matched_moments"]):
+            i1 = pos[int(v[0]) - 1]
+            if powers.sum() == 1:
+                out[j] = E[i1]
+                continue
+            i2 = pos[int(v[1]) - 1]
+            lag = -int(lags[1])
+            c = V[i1, i2] if not np.any(lags) else Vi[lag - 1][i1, i2]
+            out[j] = c if o["prefilter"] else c + E[i1] * E[i2]
+        return out
+
+    def _moment_distance(self, theta, ys, params, dr, Q, H):
+        o = self.mom
+        try:
+            model = self.theoretical_model_moments(ys, dr, Q) if self.method == "GMM" else self.simulated_model_moments(ys, dr, Q, H)
+        except np.linalg.LinAlgError as exc:
+            raise _Rejected(f"model moments: {exc}", 178, 0.1) from None
+        r = _mul(self._scaled_Sw(), (self.data_moments - model)[:, None]).ravel()
+        q = _dot(r, r)
+        self.last = dict(Q=q, model_moments=model, params=params, ys=ys)
+        self._residuals = np.array([np.inf])
+        if np.isinf(q):
+            raise _Rejected("method_of_moments: the sum of squared residuals is Inf (info 177)", 177, 0.1)
+        if np.isnan(q):
+            raise _Rejected("method_of_moments: the sum of squared residuals is NaN (info 178)", 178, 0.1)
+        fval = q
+        if o["penalized"]:
+            d, p2 = theta - self.prior.p1, np.asarray(self.prior.p2, float)
+            r = np.concatenate([r, d / p2])
+            fval = fval + self.penalty_or_prior(theta)
+        self._residuals = r
+        return fval
+
+    def _scaled_Sw(self):
+        kept = self.__dict__.get("_Sw_kept")
+        if kept is None or kept[0] is not self.Sw:
+            kept = self._Sw_kept = (self.Sw, math.sqrt(self.mom["weighting_matrix_scaling_factor"]) * self.Sw)
+        return kept[1]
+
+    def residuals(self, theta):
+        """``fval`` with ``options_mom_.mom.vector_output`` (lsqnonlin): the weighted moment differences, with the penalised estimator
+        followed by the scaled deviations from the prior mean; ``huge_number`` in ``mom_nbr`` elements where the objective is not defined."""
+        self._residuals = None
+        _f, code, _p = self.objective(theta)
+        if code and (self._residuals is None or code not in (177, 178)):
+            return np.full(self.mom["mom_nbr"], float(self.options["huge_number"]))
+        return self._residuals
+
+
+def standard_errors(est, theta, model_moments, model_moments_params_derivs, log=print, warn=None):
+    """``[stderr_values, asympt_cov_mat] = mom.standard_errors(...)`` at ``theta``."""
+    o = est.mom
+    n = est.n
+    nan = np.full(n, np.nan), np.full((n, n), np.nan)
+    if o.get("analytic_standard_errors"):
+        log("\nComputing standard errors using analytical derivatives of moments")
+        D = model_moments_params_derivs
+        bad = np.flatnonzero(np.isnan(D).any(axis=0))
+        if bad.size:
+            for i in bad:
+                log(f"No standard errors available for parameter {est.dynare_names()[i]}")
+            warn("There are NaN in the analytical Jacobian of Moments. Check your bounds and/or priors, or use a different optimizer.")
+            return nan
+    else:
+        log("\nComputing standard errors using numerical derivatives of moments")
+        eps = float(o["se_tolx"])
+        D = np.empty((len(model_moments), n))
+        for i in range(n):
+            val, info = [], []
+            for step in (eps, -eps):
+                x = np.array(theta, float)
+                x[i] = x[i] + step
+                est.last = {}
+                code = est.objective(x)[1]
+                info.append(code)
+                val.append(est.last.get("model_moments"))
+            if any(info):
+                from .dynare_errors import get_error_message
+                name = est.dynare_names()[i]
+                head = f"method_of_moments: Cannot compute the Jacobian using finite differences for parameter {name}"
+                if info[0] == 42:
+                    warn(head + " due to hitting the upper bound - no standard errors available.")
+                if info[1] == 41:
+                    warn(head + " due to hitting the lower bound - no standard errors available.")
+                if info[0] != 42 and info[1] != 41:
+                    text = " ".join(get_error_message((c,), {}, []) if c else "" for c in info)
+                    warn(f"{head} - no standard errors available\n {text}\nCheck your priors or use a different optimizer.")
+                return nan
+            D[:, i] = (val[0] - val[1]) / (2 * eps)
+    est.moments_jacobian = D
+    T = float(est.nobs)
+    Dt, Sw = D.T, est.Sw
+    WW = _rl.mtimes(Sw, Sw, ta=True, same=True) if _rl.exact() else Sw.T @ Sw
+    A = _mldivide_eye(_mul(_mul(Dt, WW), D))
+    if est.Woptflag:
+        cov = 1 / T * A
+    else:
+        S = _mldivide_eye(optimal_weighting_matrix(est.m_data, model_moments, o["bartlett_kernel_lag"]))
+        cov = 1 / T * A
+        for x in (Dt, WW, S, WW, D, A):
+            cov = _mul(cov, x)
+    with np.errstate(all="ignore"):
+        return np.sqrt(np.diag(cov).astype(complex)), cov
+
+
+def j_test(est, theta, Q, model_moments):
+    """``J_test = mom.Jtest(...)``: Hansen's test of the overidentifying restrictions (None when there are none)."""
+    from scipy.special import gammaincc
+    o = est.mom
+    n = o["mom_nbr"] - est.n
+    if n <= 0:
+        return None
+    fval = Q
+    if not est.Woptflag:
+        keep = est.Sw
+        U = chol_upper(optimal_weighting_matrix(est.m_data, model_moments, o["bartlett_kernel_lag"]))
+        if U is None:
+            raise MomError("chol: input matrix must be positive definite")
+        est.Sw = U
+        try:
+            fval = est.objective(theta)[0]
+        finally:
+            est.Sw = keep
+    j = est.nobs * o.get("variance_correction_factor", 1.0) * fval / o["weighting_matrix_scaling_factor"]
+    if _rl.exact():
+        from .octave_specfun import gammainc
+        p = 1 - float(np.ravel(gammainc(j / 2, n / 2))[0])          # 1-chi2cdf(j_stat, n)
+    else:
+        p = float(gammaincc(n / 2, j / 2))
+    return dict(j_stat=float(j), degrees_freedom=float(n), p_val=p)
 
 
 _SAMPLER_FIELDS = tuple(f"posterior_sampler_options.{k}." for k in ("rwmh", "tarb", "slice", "imh", "current_options"))
