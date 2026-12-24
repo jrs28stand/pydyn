@@ -16,10 +16,9 @@ from pydyn.results import ResultsError
 
 DATA = Path(__file__).parent / "data" / "mom"
 REF = json.loads((DATA / "mom_octave.json").read_text())
-#: relative tolerance where a last-bit difference of a named part is amplified: g2, g4 (analytic derivatives: other order of the sums), g3 (Dynare's
-#: derivative of the last shock parameter is wrong, see test_order3_last_shock_parameter), g6d, g6e (matrix reductions, numerical derivatives with
+#: relative tolerance where a last-bit difference of a named part is amplified: g2, g4 (analytic derivatives: other order of the sums), g3 (the same), g6d, g6e (matrix reductions, numerical derivatives with
 #: a step of 1e-5), s3, s4 (bits of the k-order library)
-TOL = {"g2": 1e-7, "g4": 1e-4, "g3": 1e-4, "g6d": 1e-7, "g6e": 1e-5, "s3": 1e-3, "s4": 1e-9}
+TOL = {"g2": 1e-7, "g4": 1e-4, "g3": 1e-8, "g6d": 1e-7, "g6e": 1e-5, "s3": 1e-3, "s4": 1e-9}
 
 
 def run(tmp_path, text, name="case", **kw):
@@ -160,9 +159,11 @@ def test_pruned_state_space_derivatives(brock_mirman, order):
             np.testing.assert_allclose(mine, num, atol=2e-6 * max(1.0, np.abs(num).max()))
 
 
-def test_order3_last_shock_parameter(tmp_path):
-    """Dynare's analytic standard errors at order 3 are wrong for the last standard deviation or correlation (pruned_state_space_system.m,
-    ``jp2 < (stderrparam_nbr+corrparam_nbr)``); pydyn's agree with the numerical ones."""
+def test_order3_corrected_derivatives(tmp_path, monkeypatch):
+    """Dynare's analytic standard errors at order 3 are a little wrong (perturbation_params_derivs.AS_DYNARE); without the keys pydyn's agree with
+    the numerical ones."""
+    from pydyn import perturbation_params_derivs
+    monkeypatch.setattr(perturbation_params_derivs, "AS_DYNARE", set())
     a = run(tmp_path, (DATA / "g3.mod").read_text(), "g3", octave_exact=True).oo_["mom"]["gmm_std_at_mode"]
     n = REF["g3n"]
     for k, v in flat(a).items():

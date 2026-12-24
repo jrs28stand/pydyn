@@ -36,7 +36,22 @@ from .params_derivs import H_STEP, ParamsDerivsError, _check_analytic, _complex_
 from .model import _deriv_fn
 from .perturbation import dr_ordering
 
-__all__ = ["solution_derivatives", "RULES", "ParamsDerivsError"]
+__all__ = ["solution_derivatives", "RULES", "ParamsDerivsError", "AS_DYNARE", "as_dynare"]
+
+#: Believed Dynare 7.2 bugs in the parameter derivatives at order 3 that wait for a ruling: both modes follow Dynare as long as the key is
+#: in the set.  Take a key out (and register the bug) to have the default mode use the corrected branch.
+AS_DYNARE = {
+    "order3-ghuss-permutation",                  # get_perturbation_params_derivs.m: P_uu_u turns three indices round instead of swapping two
+    "order3-last-shock-fourth-moment",           # pruned_state_space_system.m: jp2 < (stderrparam_nbr+corrparam_nbr), should be <=
+    "order3-autocovariance-derivative",          # pruned_state_space_system.m: Var_zi is updated before dVar_zi uses it
+    "order3-spectrum-shock-parameters",          # get_jacobians.m: the rules do not move with the standard deviations and correlations
+    "order3-dynamic-model-dg3",                  # get_jacobians.m: dg2 in the place of dg3
+}
+
+
+def as_dynare(key, replicate_dynare_bugs=False):
+    """Whether to do as Dynare 7.2 does for the believed bug ``key``."""
+    return bool(replicate_dynare_bugs) or key in AS_DYNARE
 
 #: the decision rules by order, with the kinds of their columns
 RULES = {1: ("ghx", "ghu"), 2: ("ghxx", "ghxu", "ghuu", "ghs2"), 3: ("ghxxx", "ghxxu", "ghxuu", "ghuuu", "ghxss", "ghuss")}
@@ -104,7 +119,8 @@ def _mul(X, *f):
 class _System:
     """The equations of the decision rules, in declaration order (rows and variables), columns of the states in ``state_var``."""
 
-    def __init__(self, model, state_var, order):
+    def __init__(self, model, state_var, order, replicate_dynare_bugs=False):
+        self.replicate = replicate_dynare_bugs
         self.n, self.nu, self.s, self.ns = model.n_endo, model.n_exo, np.asarray(state_var, int), len(state_var)
         self.nz = 3 * self.n + self.nu
         self.order = order
@@ -185,7 +201,9 @@ class _System:
             t = t + _mul(Bxx, f[a], ss[s])[:, :, 0] + g2(zz[a], zss)[:, :, 0]
             F = g3(zz[a], up, up)
             q = g2(flat(zup), up).reshape(self.n, m, self.nu, self.nu)
-            F = F + q + np.swapaxes(q, 2, 3) + g2(zz[a], flat(upup)).reshape(self.n, m, self.nu, self.nu)
+            # the second order of the two shocks; Dynare's permutation P_uu_u shifts all three indices round instead
+            other = np.transpose(q, (0, 2, 3, 1)) if name == "ghuss" and as_dynare("order3-ghuss-permutation", self.replicate) else np.swapaxes(q, 2, 3)
+            F = F + q + other + g2(zz[a], flat(upup)).reshape(self.n, m, self.nu, self.nu)
             F = F + np.tensordot(B, _mul(r["ghxuu"], f[a], I, I), 1)
             out[name] = t + np.tensordot(F, Sigma, ([2, 3], [0, 1]))
         return out
@@ -235,12 +253,12 @@ def hold_covariances(D, pairs):
 
 
 def solution_derivatives(model, dr, Sigma_e, indpmodel, indpstderr=(), indpcorr=(), order=1, params=None, mode=0,
-                         qz_criterium=1 + 1e-6, dynatol_x=1e-5, rules=None, held_covariances=()):
+                         qz_criterium=1 + 1e-6, dynatol_x=1e-5, rules=None, held_covariances=(), replicate_dynare_bugs=False):
     """``DERIVS`` of ``get_perturbation_params_derivs.m`` (without ``d2flag``) at the solution ``dr`` (Dynare's layout, decision-rule
     order) computed at ``params``.  ``indpmodel``: 0-based model parameters; ``indpstderr``: shocks; ``indpcorr``: pairs of shocks.
 
     ``held_covariances``: pairs of shocks whose covariance is calibrated and stays where it is when a standard deviation moves (Dynare moves
-    it as if the correlation were fixed).  ``rules(params, Sigma_e) -> dr`` solves the model (steady state included); only ``mode=-1`` calls it.  Raises
+    it as if the correlation were fixed).  ``replicate_dynare_bugs``: ``dghuss`` with Dynare's wrong permutation of the shocks (modes 0, -2).  ``rules(params, Sigma_e) -> dr`` solves the model (steady state included); only ``mode=-1`` calls it.  Raises
     :class:`~pydyn.params_derivs.ParamsDerivsError` where a function of the model has no complex-step derivative (modes -1 and -2 need none)."""
     if model.n_exo_det:
         raise ParamsDerivsError("'get_perturbation_params_derivs': not compatible with deterministic exogenous variables, please declare "
@@ -263,7 +281,7 @@ def solution_derivatives(model, dr, Sigma_e, indpmodel, indpstderr=(), indpcorr=
         return base
     if order == 1:
         return base
-    _higher(base, model, dr, np.asarray(Sigma_e, float), indpmodel, order, params, ys, mode, dynatol_x)
+    _higher(base, model, dr, np.asarray(Sigma_e, float), indpmodel, order, params, ys, mode, dynatol_x, replicate_dynare_bugs)
     return base
 
 
@@ -308,7 +326,7 @@ def _all_numerical(out, model, dr, Sigma_e, indpmodel, order, params, dynatol_x,
             out["dOm"][:, :, j] = t + t.T
 
 
-def _higher(out, model, dr, Sigma, indpmodel, order, params, ys, mode, dynatol_x):
+def _higher(out, model, dr, Sigma, indpmodel, order, params, ys, mode, dynatol_x, replicate_dynare_bugs=False):
     n, nu = model.n_endo, model.n_exo
     ov, st, _ = dr_ordering(model.lead_lag_incidence)
     ov, st = np.asarray(ov, int), np.asarray(st, int)
@@ -316,7 +334,7 @@ def _higher(out, model, dr, Sigma, indpmodel, order, params, ys, mode, dynatol_x
     size = {"x": ns, "u": nu}
     inv = np.empty(n, int)
     inv[ov] = np.arange(n)
-    sy = _System(model, st, order)
+    sy = _System(model, st, order, replicate_dynare_bugs)
     x = np.asarray(model.exo_steady(), float)
     y3 = np.tile(ys, 3)
     names = [k for o in range(1, order + 1) for k in RULES[o]]
@@ -343,6 +361,8 @@ def _higher(out, model, dr, Sigma, indpmodel, order, params, ys, mode, dynatol_x
                 v = _complex_eval(model, fn, y3 + 1j * H_STEP * np.tile(d, 3), x.astype(complex), pc, ys + 1j * H_STEP * d)
                 row.append(v.imag / H_STEP)
             dvals.append(row)
+    #: entries (rows, columns in the order y(-1), y, y(+1), shocks) and values of g1, g2[, g3], and the values' total derivatives by parameter
+    out["model_derivatives"] = g, dvals
     A, B = sy.matrices(g1, r["ghx"])
     lu = {"A": linalg.lu_factor(A), "AB": linalg.lu_factor(A + B)}
     f = r["ghx"][st]

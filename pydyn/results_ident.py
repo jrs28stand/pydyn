@@ -7,7 +7,7 @@
 # GNU General Public License as published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version. It is distributed WITHOUT ANY WARRANTY; see the
 # GNU General Public License (file LICENSE) for details.
-"""The ``identification`` statement of :func:`pydyn.dynare` (first order: :mod:`pydyn.identification`).
+"""The ``identification`` statement of :func:`pydyn.dynare` (orders 1 to 3: :mod:`pydyn.identification`).
 
 Dynare's ``identification.run`` changes none of ``M_``, ``oo_`` and ``options_`` (except ``options_.nodisplay`` and
 ``options_.nograph`` when the statement gives them) and writes its results to ``<name>/identification/<name>_identif.mat``

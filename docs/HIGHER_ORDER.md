@@ -60,7 +60,7 @@ nothing and pydyn does the same; **parked** = left refused by decision; **gap** 
 | 23 | Posterior IRFs at order > 1 (`PosteriorIRF_core1.m`) | GIRFs through `irf.m` | particle estimation at order 2 (rf4) | **done** at the estimation's order (not validated against Octave above 2: no reference MCMC run) |
 | 24 | `moments_varendo` at order > 1 (`compute_moments_varendo.m`) | needs pruning: `pruned_state_space_system` (order-3 system above 3); else "Skipping computations" | order 2 | **done** (same remark as 23) |
 | 25 | `dynare_estimation_1.m` | no smoother at order > 1; no forecast at order > 2 with `varexo_det` | as Dynare at 2 | as Dynare |
-| 26 | Identification (`+identification`) | orders 1-3 | refused above 1 | **parked** (decision) |
+| 26 | Identification (`+identification`) | orders 1-3 | orders 1-3 | **done** (`tests/test_identification_order.py`; mistakes of Dynare's derivatives at order 3: `docs/METHOD_OF_MOMENTS.md`) |
 | 27 | Method of moments (`+mom`): GMM orders 1-3 (pruning forced), SMM any order | `method_of_moments` | not implemented at any order | **done** (`docs/METHOD_OF_MOMENTS.md`; Dynare 7.2 itself stops at order 3, see there) |
 | 28 | `get_mean` | order > 2: error | not ported (any order) | unchanged |
 | 29 | `simult_varexo_det.m`; `varexo_det` with the k-order solver | order > 2: error; `k_order_perturbation` cannot evaluate a model with `varexo_det` (**Dynare bug**, below) | refused at 3 | as Dynare for the forecasts; the rule is computed (bug fixed, `replicate_dynare_bugs` reproduces it) |

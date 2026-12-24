@@ -242,7 +242,7 @@ Dynare: `dynare_minimize_objective.m`. pydyn: `Estimation.mode` (`estimation.py`
 |---|---|---|---|---|---|---|---|
 | 122 | identification order 1 (`analytic_derivation_mode` 0, 1, -1, -2; `advanced`, `checks_via_subsets`, `prior_mc`) | `+identification` | `pydyn/identification.py` ports (code) | EXACT | 1 | `identification/*` | none |
 | 123 | Lyapunov solves inside identification (`pruned_state_space_system.m` and the asymptotic Hessian: `lyapunov_symm`, method 1 then 2 reusing the Schur form) | Schur-based | `identification._lyap` = `kalman.lyapunov_symm` (`lyapunov_symm_octave` in Octave mode); the derivatives of Pstar reuse one Schur factor (`kalman.lyapunov_symm_reuse`) (test) | EXACT | 1 | `identification/*`=match (to tolerance) | Done on `methods-fixes-1`. |
-| 124 | identification orders 2-3 | | refused (parked by decision) | REFUSED | 3 (decided) | | none |
+| 124 | identification orders 2-3 | pruned state space, `get_perturbation_params_derivs.m` | `perturbation_params_derivs.py` (complex-step right-hand sides), `pruned_octave.pruned_system`, `identification.get_jacobians` | SAME METHOD, other rounding (1e-8 relative) | 1 | `identification/as2007/as2007_order_1_2_3`, `as2007_order3_no_stoch_simul`; `tests/test_identification_order.py` | five believed bugs at order 3 wait for a ruling (`AS_DYNARE`) |
 
 ## 13b. Method of moments (`+mom`)
 

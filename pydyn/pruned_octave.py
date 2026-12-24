@@ -26,6 +26,7 @@ import math
 import numpy as np
 
 from . import reflapack as _rl
+from .perturbation_params_derivs import as_dynare
 
 __all__ = ["pruned_system", "prodmom"]
 
@@ -275,15 +276,15 @@ def _lyap(A, Om, o, order):
 
 
 # ------------------------------------------------------------------------------------------------ the system
-def pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=None, replicate_dynare_bugs=False):
+def pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=None, replicate_dynare_bugs=False, system=False):
     """``pruned_state_space = pruned_SS.pruned_state_space_system(M_, options_, dr, indy, nlags, 0, compute_derivs)``.
 
     ``dr``: the decision rules in Dynare's layout (``ys`` in declaration order, ``order_var``); ``indx``: the rows of the states, ``indy``:
     those of the variables wanted (0-based, decision-rule order); ``o``: ``qz_criterium``, ``lyapunov_complex_threshold``,
     ``lyapunov_doubling_tol``, ``schur_vec_tol``.  ``derivs``: a dict with ``dYss`` (rows in decision-rule order), ``dSigma_e`` and
     ``dghx`` ... ``dghuss`` with the parameters on the last axis (standard deviations, correlations, model parameters: ``dYss`` too), and
-    ``n_shock_params``.  Returns a dict: ``E_y``, ``Var_y``, ``Var_yi`` (list by lag) and with ``derivs`` ``dE_y``, ``dVar_y``, ``dVar_yi``
-    (parameters on the last axis)."""
+    ``n_shock_params``.  ``replicate_dynare_bugs``: with Dynare's two mistakes in the derivatives at order 3.  Returns a dict: ``E_y``, ``Var_y``, ``Var_yi`` (list by lag) and with ``derivs`` ``dE_y``, ``dVar_y``, ``dVar_yi``
+    (parameters on the last axis); with ``system`` also ``A``, ``B``, ``C``, ``D``, ``Varinov`` (and ``dA`` ...)."""
     npar = 0 if derivs is None else derivs["dghx"].shape[-1]
 
     def rule(name, rows):
@@ -362,7 +363,7 @@ def pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=None, replicate
         inv2 = _D(inv2, None if hx.d is None else inv2 @ hx_hx.d @ inv2)
         Kxxx, _ = _commutation_rows(x * x, x)
         m4_here = m4
-        if npar and replicate_dynare_bugs and derivs["n_shock_params"] > 0:
+        if npar and as_dynare("order3-last-shock-fourth-moment", replicate_dynare_bugs) and derivs["n_shock_params"] > 0:
             # `if jp2 < (stderrparam_nbr+corrparam_nbr)`: the derivative of the fourth moments is left out for the last of them
             keep = np.array(m4.d)
             keep[derivs["n_shock_params"] - 1] = 0.0
@@ -446,6 +447,11 @@ def pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=None, replicate
         out[np.ix_(st, st)] = m
         return out
     res = {"Var_y": full(V.v), "Var_yi": []}
+    if system:
+        for k, m in (("A", A), ("B", B), ("C", C), ("D", D), ("Varinov", Vi)):
+            res[k] = m.v
+            if npar:
+                res["d" + k] = np.zeros((*m.v.shape, npar)) if m.d is None else np.moveaxis(m.d, 0, -1)
     if npar:
         res["dVar_y"] = np.stack([full(m) for m in V.d], axis=-1)
         res["dVar_yi"] = []
@@ -455,7 +461,11 @@ def pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=None, replicate
         for lag in range(nlags):
             part = (Cs @ Ai) @ tmp
             if cross is not None:
-                Vzi = A @ Vzi + B @ ei
+                new = A @ Vzi + B @ ei
+                if new.d is not None and A.d is not None and as_dynare("order3-autocovariance-derivative", replicate_dynare_bugs):
+                    # the m-file updates Var_zi before it differentiates the update: dA is multiplied with the covariance of the next lag
+                    new.d = new.d + A.d @ (new.v - Vzi.v)
+                Vzi = new
                 hi = hx if hi is None else hx @ hi
                 ei = cross_cov(hi)
                 part = (Cs @ Vzi).mt(Cs) + part + (Ds @ ei).mt(Cs)

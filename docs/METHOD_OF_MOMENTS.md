@@ -128,8 +128,13 @@ In the example 2 x 5000 draws take about 3 seconds; most of the rest is drawing 
 
 - `order = 3` and `k_order_solver` stop in Dynare 7.2 (`options_mom_` has no `verbosity`), and so does `analytic_standard_errors` when the steady state changes
   estimated parameters (no `dynatol`). pydyn runs both in the default mode and stops with Dynare's message under `replicate_dynare_bugs`.
-- The analytic standard error of the last shock parameter at order 3 is wrong in Dynare (`pruned_state_space_system.m`, `jp2 <`); reproduced under
-  `replicate_dynare_bugs`.
+- The analytic derivatives at order 3 (`analytic_standard_errors`, `analytic_jacobian`, `identification(order=3)`) have mistakes in Dynare 7.2; numerical
+  derivatives are right. pydyn follows Dynare in both modes until the owner has ruled (`AS_DYNARE` in `pydyn/perturbation_params_derivs.py`; the corrected
+  branches are there and agree with the numerical derivatives):
+  `ghuss` moves with a wrong permutation of the shocks (`get_perturbation_params_derivs.m`, `P_uu_u`); the fourth moments of the last shock parameter do not
+  move (`pruned_state_space_system.m`, `jp2 <`); the derivative of the autocovariances uses the covariance of the wrong lag (same file, `Var_zi` updated
+  before `dVar_zi`). In identification only: the spectrum ignores that the rules move with the shocks' parameters, and the rank test of the dynamic
+  model takes `dg2` in the place of `dg3` (`get_jacobians.m`).
 - `oo_.mom.verbose.*.optimization_info` has the message and the number of evaluations, not the run time.
 
 ## Refused

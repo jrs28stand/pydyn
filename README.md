@@ -1617,5 +1617,4 @@ their upstream terms. This project is not affiliated with the Dynare Team.
 - Fixed along the way (all orders): `evaluate_planner_objective` now writes its options (`ramsey.periods`, `ramsey.drop`) into
   `options_` and reads `M_.endo_histval` as it stands; the particle checks evaluate the likelihood once (a second evaluation
   drew a second `nonlinear_filter_initialization=2` simulation); `options_.ramsey_policy` is set as the preprocessor sets it.
-- Known gaps: the online (Liu-West) sampler (`particle/dsge_base_Liu_West`), identification above
-  order 1 (parked).
+- Known gaps: the online (Liu-West) sampler (`particle/dsge_base_Liu_West`).

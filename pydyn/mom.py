@@ -670,7 +670,8 @@ class MomentsEstimation(Estimation):
                 hold_covariances(D, held)
         if D is None:
             D = solution_derivatives(self.model, dr, Q, pars, shocks, corr, order=self.moment_order, params=params,
-                                     mode=self.mom["analytic_derivation_mode"], qz_criterium=self.options["qz_criterium"], held_covariances=held)
+                                     mode=self.mom["analytic_derivation_mode"], qz_criterium=self.options["qz_criterium"], held_covariances=held,
+                                     replicate_dynare_bugs=_bug(self))
         # dYss with the shocks' parameters (zero) in front
         D["dYss"] = np.hstack([np.zeros((D["dYss"].shape[0], D["n_shock_params"])), D["dYss"]])
         return D
