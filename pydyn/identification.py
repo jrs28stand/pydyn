@@ -614,26 +614,17 @@ def get_jacobians(model, ghx, ghu, ys, pp, Sigma, derivs, indvobs, nstatic, nspr
                 inv = np.array([mldivide_c(Mz[k], IA) for k in range(len(z))])
             T = D + C @ inv @ B                                           # transfer function (F, obs, nexo)
             Th = np.conj(np.swapaxes(T, 1, 2))
-            # all the parameters at once: dT = dD + dC inv B + C inv dA inv B + C inv dB  (F, tot, obs, nexo)
-            F, nx, nu = len(z), A.shape[0], B.shape[1]
-            left, right = C @ inv, inv @ B                                # (F, obs, nx), (F, nx, nexo)
-            def times(dX, Y):                                             # dX[:, :, j] @ Y[f] as (F, rows, tot, columns)
-                r0, k0 = dX.shape[0], Y.shape[2]
-                X = np.moveaxis(dX, 2, 1).reshape(r0 * totparam, dX.shape[1])
-                Y2 = np.moveaxis(Y, 0, 1).reshape(Y.shape[1], F * k0)
-                return np.moveaxis((X @ Y2).reshape(r0, totparam, F, k0), 2, 0)
-            inner = times(pr["dA"], right) + np.moveaxis(pr["dB"], 2, 1)[None]
-            dT = (left @ inner.reshape(F, nx, totparam * nu)).reshape(F, obs_nbr, totparam, nu)
-            dT = np.moveaxis(dT + times(pr["dC"], right) + np.moveaxis(pr["dD"], 2, 1)[None], 2, 1)
-            t = dT @ (Sig @ Th)[:, None]
-            t = t + np.conj(np.swapaxes(t, 2, 3))                         # Sig is symmetric
-            has = np.flatnonzero(np.any(dSig != 0, axis=(0, 1)))
-            if has.size:
-                t[:, has] += T[:, None] @ np.moveaxis(dSig[:, :, has], 2, 0)[None] @ Th[:, None]
-            dOm = (1 / (2 * np.pi)) * np.swapaxes(t, 2, 3).reshape(F, totparam, obs_nbr ** 2)          # vec(), column-major
-            dOm = np.moveaxis(dOm, 1, 2).reshape(F * obs_nbr ** 2, totparam)
-            wc = np.repeat(w[a:a + chunk], obs_nbr ** 2)
-            S += (np.conj(dOm) * wc[:, None]).T @ dOm
+            dOm = np.zeros((len(z), obs_nbr ** 2, totparam), complex)
+            for j in range(totparam):
+                if j < nsc:
+                    t = T @ dSig[:, :, j] @ Th
+                else:
+                    dinv = -inv @ (-pr["dA"][:, :, j]) @ inv
+                    dT = pr["dD"][:, :, j] + pr["dC"][:, :, j] @ inv @ B + C @ dinv @ B + C @ inv @ pr["dB"][:, :, j]
+                    t = dT @ Sig @ Th + T @ dSig[:, :, j] @ Th + T @ Sig @ np.conj(np.swapaxes(dT, 1, 2))
+                dOm[:, :, j] = (1 / (2 * np.pi)) * np.swapaxes(t, 1, 2).reshape(len(z), -1)   # vec(), column-major
+            wc = w[a:a + chunk]
+            S += np.einsum("f,fpi,fpj->ij", wc, np.conj(dOm), dOm)
         S = np.real(2 * np.pi * S / (2 * nf - 1))
         r["dSPECTRUM_NO_MEAN"] = S
         r["dSPECTRUM"] = S + pr["dE_y"].T @ pr["dE_y"]
