@@ -324,6 +324,12 @@ class MomentsEstimation(Estimation):
         self.data = self.rawdata = self._alldata = np.zeros((0, n))
         self.nobs, self.missing, self._data_index, self._no_more_missing = 0, False, None, 0
 
+    def jscale(self, mh_jscale=None):
+        js, base = super().jscale(mh_jscale)
+        if self.options["posterior_sampling_method"] == "slice":      # run.m sets bayestopt_.jscale for the other samplers only
+            js = self.jscale_individual.copy()
+        return js, base
+
     def _parallel_blocker(self):
         if self.method == "IRF_MATCHING" and (self.moment_order > 1 or self.mom.get("transform") is not None):
             return "the impulse responses use random numbers or a user's irf_matching_file"
