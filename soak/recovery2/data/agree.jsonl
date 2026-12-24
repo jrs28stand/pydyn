@@ -1,0 +1,78 @@
+{"model": "borrow", "method": "b", "before": -975.5237996888109, "now": -975.523799688811, "pydyn": "5039337"}
+{"model": "borrow", "method": "e", "before": -998.4586855069495, "now": -998.4586855069495, "pydyn": "5039337"}
+{"model": "borrow", "method": "c", "before": -972.0463377174947, "now": -972.0463377174947, "pydyn": "5039337"}
+{"model": "borrow", "method": "d", "before": -954.2506020975452, "now": -954.2506020975452, "pydyn": "5039337"}
+{"model": "nkbase", "method": "b", "before": -548.7385545799116, "now": -548.7385545798252, "pydyn": "5039337"}
+{"model": "nkbase", "method": "e", "before": -488.92847809143683, "now": -488.928478091437, "pydyn": "5039337"}
+{"model": "nkbase", "method": "c", "before": -549.112517812052, "now": -549.1125178120494, "pydyn": "5039337"}
+{"model": "nkbase", "method": "d", "before": -493.9521903168784, "now": -493.95219031685735, "pydyn": "5039337"}
+{"model": "sw", "method": "b", "before": -991.6815980730037, "now": -991.6815980730036, "pydyn": "5039337"}
+{"model": "sw", "method": "e", "before": -995.3667874376783, "now": -995.3667874376783, "pydyn": "5039337"}
+{"model": "sw", "method": "c", "before": -992.7701236406065, "now": -992.7701236406065, "pydyn": "5039337"}
+{"model": "sw", "method": "d", "before": -993.3166470891688, "now": -993.3166470891688, "pydyn": "5039337"}
+{"model": "borrow", "method": "e at base estimate", "before": -991.8242634138633, "now": -991.8242634138634, "pydyn": "5039337"}
+{"model": "borrow", "method": "b at base estimate", "before": -957.3812471516583, "now": -957.3812471516585, "pydyn": "5039337"}
+{"model": "borrow", "method": "e at polish estimate", "before": -991.8205259588935, "now": -991.8205259588931, "pydyn": "5039337"}
+{"model": "nkbase", "method": "a at base estimate", "before": -535.2179440091064, "now": -535.2179440091064, "pydyn": "5039337"}
+{"model": "sw", "method": "a at base estimate", "before": -977.1077869693291, "now": -977.1077869693291, "pydyn": "5039337"}
+{"model": "nkbase", "method": "e truth me0.01 ds1", "before": -488.92847809199895, "now": -488.9284780919985, "pydyn": "5039337"}
+{"model": "nkbase", "method": "e truth me0.01 ds2", "before": -518.8204618549526, "now": -518.8204618549521, "pydyn": "5039337"}
+{"model": "nkbase", "method": "e truth me0.01 ds3", "before": -510.94632068162264, "now": -510.9463206816226, "pydyn": "5039337"}
+{"model": "nkbase", "method": "e truth me0.01 ds4", "before": null, "now": null, "pydyn": "5039337"}
+{"model": "nkbase", "method": "e truth me0.01 ds5", "before": null, "now": null, "pydyn": "5039337"}
+{"model": "nkbase", "method": "e truth me0.01 ds6", "before": -506.98880587843973, "now": -506.98880587843917, "pydyn": "5039337"}
+{"model": "nkbase", "method": "e truth me0.01 ds7", "before": -510.13618224750707, "now": -510.13618224750735, "pydyn": "5039337"}
+{"model": "nkbase", "method": "e truth me0.01 ds8", "before": null, "now": null, "pydyn": "5039337"}
+{"model": "nkbase", "method": "e truth me0.01 ds9", "before": null, "now": null, "pydyn": "5039337"}
+{"model": "nkbase", "method": "e truth me0.01 ds10", "before": -483.6043166508706, "now": -483.60431665086855, "pydyn": "5039337"}
+{"model": "nkbase", "method": "e truth me0.01 ds11", "before": -550.6414993074371, "now": -550.6414993074366, "pydyn": "5039337"}
+{"model": "nkbase", "method": "e truth me0.01 ds12", "before": -502.82223905993624, "now": -502.8222390599364, "pydyn": "5039337"}
+{"model": "nkbase", "method": "e truth me0.05 ds1", "before": -723.2803923278374, "now": -723.2803923278374, "pydyn": "5039337"}
+{"model": "nkbase", "method": "e truth me0.05 ds2", "before": -747.7547425825901, "now": -747.7547425825901, "pydyn": "5039337"}
+{"model": "nkbase", "method": "e truth me0.05 ds3", "before": -734.5988600266809, "now": -734.598860026681, "pydyn": "5039337"}
+{"model": "nkbase", "method": "e truth me0.05 ds4", "before": null, "now": null, "pydyn": "5039337"}
+{"model": "nkbase", "method": "e truth me0.05 ds5", "before": null, "now": null, "pydyn": "5039337"}
+{"model": "nkbase", "method": "e truth me0.05 ds6", "before": -721.3323307710689, "now": -721.3323307710689, "pydyn": "5039337"}
+{"model": "nkbase", "method": "e truth me0.05 ds7", "before": -739.6142408695716, "now": -739.6142408695719, "pydyn": "5039337"}
+{"model": "nkbase", "method": "e truth me0.05 ds8", "before": -755.4889599960803, "now": -755.4889599960818, "pydyn": "5039337"}
+{"model": "nkbase", "method": "e truth me0.05 ds9", "before": null, "now": null, "pydyn": "5039337"}
+{"model": "nkbase", "method": "e truth me0.05 ds10", "before": -702.3540624445717, "now": -702.3540624445716, "pydyn": "5039337"}
+{"model": "nkbase", "method": "e truth me0.05 ds11", "before": -766.8574759829679, "now": -766.8574759829676, "pydyn": "5039337"}
+{"model": "nkbase", "method": "e truth me0.05 ds12", "before": -730.9232477728249, "now": -730.9232477728256, "pydyn": "5039337"}
+{"model": "sw", "method": "e truth me0.01 ds1", "before": -995.3667874376804, "now": -995.3667874376803, "pydyn": "5039337"}
+{"model": "sw", "method": "e truth me0.01 ds2", "before": null, "now": null, "pydyn": "5039337"}
+{"model": "sw", "method": "e truth me0.01 ds3", "before": -1005.4488833867746, "now": -1005.4488833867745, "pydyn": "5039337"}
+{"model": "sw", "method": "e truth me0.01 ds4", "before": -1023.83715710283, "now": -1023.8371571028299, "pydyn": "5039337"}
+{"model": "sw", "method": "e truth me0.01 ds5", "before": -977.7693106611565, "now": -977.7693106611566, "pydyn": "5039337"}
+{"model": "sw", "method": "e truth me0.01 ds6", "before": -1000.1678715243062, "now": -1000.1678715243061, "pydyn": "5039337"}
+{"model": "sw", "method": "e truth me0.05 ds1", "before": -1170.9242062423891, "now": -1170.9242062423891, "pydyn": "5039337"}
+{"model": "sw", "method": "e truth me0.05 ds2", "before": null, "now": null, "pydyn": "5039337"}
+{"model": "sw", "method": "e truth me0.05 ds3", "before": -1180.6389828497154, "now": -1180.6389828497154, "pydyn": "5039337"}
+{"model": "sw", "method": "e truth me0.05 ds4", "before": -1192.9242462257253, "now": -1192.9242462257253, "pydyn": "5039337"}
+{"model": "sw", "method": "e truth me0.05 ds5", "before": -1155.8291782291067, "now": -1155.8291782291067, "pydyn": "5039337"}
+{"model": "sw", "method": "e truth me0.05 ds6", "before": -1176.2791309339418, "now": -1176.2791309339416, "pydyn": "5039337"}
+{"model": "borrow", "method": "e truth me0.01 ds1", "before": -998.4586855069495, "now": -998.4586855069497, "pydyn": "5039337"}
+{"model": "borrow", "method": "e truth me0.01 ds2", "before": -958.9341838681576, "now": -958.9341838681576, "pydyn": "5039337"}
+{"model": "borrow", "method": "e truth me0.01 ds3", "before": -960.5550456199628, "now": -960.5550456199627, "pydyn": "5039337"}
+{"model": "borrow", "method": "e truth me0.01 ds4", "before": -967.5331260430964, "now": -967.5331260430961, "pydyn": "5039337"}
+{"model": "borrow", "method": "e truth me0.01 ds5", "before": -986.6309419199974, "now": -986.6309419199974, "pydyn": "5039337"}
+{"model": "borrow", "method": "e truth me0.01 ds6", "before": -966.0378828306013, "now": -966.0378828306013, "pydyn": "5039337"}
+{"model": "borrow", "method": "e truth me0.01 ds7", "before": -937.9325452314666, "now": -937.9325452314667, "pydyn": "5039337"}
+{"model": "borrow", "method": "e truth me0.01 ds8", "before": -938.6129016717496, "now": -938.6129016717493, "pydyn": "5039337"}
+{"model": "borrow", "method": "e truth me0.01 ds9", "before": -961.326644489432, "now": -961.3266444894322, "pydyn": "5039337"}
+{"model": "borrow", "method": "e truth me0.01 ds10", "before": -947.0488773575378, "now": -947.0488773575377, "pydyn": "5039337"}
+{"model": "borrow", "method": "e truth me0.01 ds11", "before": -979.4752052922362, "now": -979.4752052922363, "pydyn": "5039337"}
+{"model": "borrow", "method": "e truth me0.01 ds12", "before": -927.1246806344593, "now": -927.1246806344591, "pydyn": "5039337"}
+{"model": "borrow", "method": "e truth me0.05 ds1", "before": -1130.6178229285538, "now": -1130.6178229285538, "pydyn": "5039337"}
+{"model": "borrow", "method": "e truth me0.05 ds2", "before": -1104.259215210334, "now": -1104.259215210334, "pydyn": "5039337"}
+{"model": "borrow", "method": "e truth me0.05 ds3", "before": -1113.7263256057174, "now": -1113.7263256057174, "pydyn": "5039337"}
+{"model": "borrow", "method": "e truth me0.05 ds4", "before": -1107.9498863075196, "now": -1107.9498863075194, "pydyn": "5039337"}
+{"model": "borrow", "method": "e truth me0.05 ds5", "before": -1131.944485188912, "now": -1131.944485188912, "pydyn": "5039337"}
+{"model": "borrow", "method": "e truth me0.05 ds6", "before": -1106.0204957998235, "now": -1106.0204957998235, "pydyn": "5039337"}
+{"model": "borrow", "method": "e truth me0.05 ds7", "before": -1080.0421846325296, "now": -1080.0421846325296, "pydyn": "5039337"}
+{"model": "borrow", "method": "e truth me0.05 ds8", "before": -1095.0536268077435, "now": -1095.0536268077435, "pydyn": "5039337"}
+{"model": "borrow", "method": "e truth me0.05 ds9", "before": -1114.9150401380791, "now": -1114.9150401380791, "pydyn": "5039337"}
+{"model": "borrow", "method": "e truth me0.05 ds10", "before": -1091.1116183882757, "now": -1091.1116183882757, "pydyn": "5039337"}
+{"model": "borrow", "method": "e truth me0.05 ds11", "before": -1126.1432858920439, "now": -1126.1432858920439, "pydyn": "5039337"}
+{"model": "borrow", "method": "e truth me0.05 ds12", "before": -1079.7314651901338, "now": -1079.7314651901338, "pydyn": "5039337"}
+{"model": "borrow", "method": "a at base estimate", "before": -1019.5959734761916, "now": -1019.5959734761916, "pydyn": "5039337"}

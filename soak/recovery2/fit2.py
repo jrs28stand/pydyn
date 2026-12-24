@@ -142,7 +142,7 @@ def fit(store, name, k, method, case, variant="base"):
     if "x" in r and (method == "b" or variant == "polish"):   # jumps: the gradient search stalls, so go on without it
         r.update(gradient_ll=r["ll"])
         r["x"], r["ll"], r["l"], r["polish_gain"] = polish(ev, r["x"], log=log)
-    rec = dict(polish_gain=r.get("polish_gain"), gradient_ll=r.get("gradient_ll"), pydyn="b0d228b", model=name, dataset=k, method=method, case=case, variant=variant, names=P.names, truth=P.truth.tolist(),
+    rec = dict(polish_gain=r.get("polish_gain"), gradient_ll=r.get("gradient_ll"), pydyn=PYDYN, model=name, dataset=k, method=method, case=case, variant=variant, names=P.names, truth=P.truth.tolist(),
                binding=float(dataset(name, k)[1].mean()), status=r["status"])
     lt = ev(to_x(P.names, P.truth))
     rec["ll_truth"] = None if lt is None else float(lt.sum())

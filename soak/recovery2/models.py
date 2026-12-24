@@ -131,3 +131,13 @@ def to_th(nm, x):
             e = np.exp(v)
             th[i], dth[i] = (1 + e if n in ABOVE1 else e), e
     return th, dth
+
+
+def _commit():
+    import subprocess
+    r = subprocess.run(["git", "-C", str(Path(__file__).resolve().parents[2]), "log", "-1", "--format=%h", "--", "pydyn"],
+                       capture_output=True, text=True)
+    return r.stdout.strip() or "?"
+
+
+PYDYN = _commit()          # recorded with every result

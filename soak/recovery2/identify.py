@@ -84,11 +84,11 @@ def enkf(name, K, step=1e-7, only=None):
                     f, g = (per(hi, vh) - l0) / step, (l0 - per(lo, vl)) / step        # smaller one-sided difference:
                     S.append(np.where(np.abs(f) < np.abs(g), f, g))                     # robust to jumps (optim2.scores)
                 S = np.array(S)
-                store.add(key, pydyn="b0d228b", ll=float(l0.sum()), info=(S @ S.T).tolist(), score=S.sum(axis=1).tolist(),
+                store.add(key, pydyn=PYDYN, ll=float(l0.sum()), info=(S @ S.T).tolist(), score=S.sum(axis=1).tolist(),
                           seconds=time.time() - t)
                 print(key, "%.0f s" % (time.time() - t), flush=True)
             except Exception as x:
-                store.add(key, pydyn="b0d228b", failed=f"{type(x).__name__}: {x}"[:200])
+                store.add(key, pydyn=PYDYN, failed=f"{type(x).__name__}: {x}"[:200])
                 print(key, "failed", str(x)[:150], flush=True)
 
 

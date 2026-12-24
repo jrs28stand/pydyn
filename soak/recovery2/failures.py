@@ -12,7 +12,7 @@ for share in (0.01, 0.05):
         if store.done(key):
             continue
         levels, var = observed(name, k, share)
-        rec = dict(pydyn="b0d228b")
+        rec = dict(pydyn=PYDYN)
 
         def go(extra, **settings):
             e = est(name, obc_filter="enkf", obc_method="news", obc_order=2, **extra)
