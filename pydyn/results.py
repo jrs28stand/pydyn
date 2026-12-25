@@ -538,6 +538,9 @@ class LiveInterp(Interpreter):
             _opt.check_matlab_option_writes(self.res.model, changed)
         except _opt.UnhonouredOption as exc:
             raise Unsupported(str(exc), "option") from None
+        for k, _, v in changed:
+            if k == "DynareRandomStreams.seed":   # the chains and SMC samplers seed from it; the generators are not reseeded
+                self.res.seed = float(np.asarray(v, float).ravel()[0]) if np.size(v) == 1 else v
         return None
 
     def _exec_shown(self, s, sc):

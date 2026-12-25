@@ -182,6 +182,7 @@ PF_MATLAB_FLAGS = ("linear_approximation", "endogenous_terminal_period", "no_hom
                    "simul.homotopy_linearization_fallback", "simul.homotopy_marginal_linearization_fallback", "simul.steady_tolf",
                    "simul.steady_tolx", "simul.steady_maxit", "simul.steady_solve_algo", "pfwee.constant_simulation_length", "periods")
 HONOURED_MATLAB_OPTIONS = {
+    "DynareRandomStreams.seed": "results",          # the seed of the chains and samplers (results.py)
     **{f: "perfect_foresight" for f in PF_MATLAB_FLAGS if f != "periods"},
     # OBC methods behind the OccBin commands (pydyn/occbin.py, occbin_estimation.py read these native lines)
     **{f"occbin.{f}": ("occbin_estimation" if f == "obc_horizon_max" else "occbin")
@@ -243,8 +244,9 @@ UNREAD_OPTIONS = (
      "irf_opt.stderr_multiples lcppath.A lcppath.b lcppath.mu0 lcppath.t minimal_solving_period nonlinear_filter "
      "number_of_grid_points_for_kde one_step one_step.gradient one_step.hessian one_step.outer_product "
      "risky_steadystate rwgmh.init_scale rwgmh.scale_chain rwgmh.scale_shock timeless vector_output"),
+    ('noeffect', 'under Octave Dynare leaves it empty and nothing reads it', "DynareRandomStreams.global_stream"),
     ('refused', 'Dynare acts on it and pydyn does not read it',
-     "DynareRandomStreams.algo DynareRandomStreams.global_stream DynareRandomStreams.seed ep.accuracy "
+     "DynareRandomStreams.algo ep.accuracy "
      "ep.accuracy.stochastic.order likelihood_base_value mcppath mcppath.A mcppath.b mcppath.lb mcppath.mu0 "
      "mcppath.t mcppath.ub occbin.write_regimes.filename plot_shock_decomp.q2a plot_shock_decomp.q2a.qname "
      "prior_restrictions prior_restrictions.routine prior_restrictions.status "

@@ -58,6 +58,8 @@ The other A rows are still refused.
   `plot_regimes` used to be skipped without a word. `occbin.make_chart` still draws nothing.
 
 - `options_.occbin.likelihood.status = false` (linear likelihood): done. It was silently ignored before.
+- **`options_.DynareRandomStreams.seed` written by a MATLAB line** seeds the chains and samplers, as in Dynare (equal to
+  Octave). `global_stream` has no effect. `algo` stays refused: it would switch Octave to other generators.
 - **`prefilter` with the online sampler at order 1**: equal to Octave.
 - **`nonlinear_filter_initialization=2` with the online sampler** (orders 1 to 3): equal to Octave. At order 1 the online
   sampler also ignored `nonlinear_filter_initialization=3` and `resampling_threshold` without saying so; both are honoured now.
@@ -90,7 +92,6 @@ The other A rows are still refused.
 | `options_.analytic_Hessian` | How the Hessian is built with analytic derivatives | no effect on estimates (R: '', full, opg, asymptotic give identical mode and std with mode_compute 5; bad value: error) | yes | small, 0.5 h |
 | `options_.conditional_likelihood.order` | Order of the conditional likelihood | works, oddly: any value but 1 gives the ordinary likelihood (R) | yes | small, 0.3 h |
 | `options_.smc_posterior_mode_estimation` | After SMC, report the mode from the particles and stop | works (S) | mostly | small, 1 h |
-| `options_.DynareRandomStreams.seed` / `.algo` / `.global_stream` | Seed written directly instead of `set_dynare_seed` | works for the SMC samplers' seed (S) | yes | small, 1 h |
 | `options_.simpsa.*` (8 settings) | Settings of the simpsa optimiser (mode_compute=10) | works (S) | yes (port takes them through `optim=`) | small, 1 h |
 | `options_.cmaes.LogModulo`, `.LogTime`, `.SaveVariables`, `.WarnOnEqualFunctionValues` | Logging, saving and warnings of cmaes | no effect on numbers (S) | nothing to do | small, 0.3 h |
 | `mode_file` with `online`, `dime_mcmc`, `hssmc`, `dsmh` | Starting values from a saved mode | works (S; check each sampler) | yes | small, 1.5 h |
