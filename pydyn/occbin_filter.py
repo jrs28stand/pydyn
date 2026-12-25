@@ -460,7 +460,7 @@ def inversion_filter(ob: Occbin, data, obs_idx, err_index, options=None, solver=
     T, nobs = data.shape
     obs_idx = np.asarray(obs_idx, int)
     err_index = np.asarray(err_index, int)
-    if check:
+    if check and getattr(ob, "model", None) is not None:
         variance = np.diag(np.asarray(ob.model.Sigma_e, float)) != 0
         ivf_shocks(ob.model, variance, err_index, [ob.model.endo_names[i] for i in obs_idx])
     n = ob.n
