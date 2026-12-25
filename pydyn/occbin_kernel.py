@@ -345,7 +345,7 @@ def _options(sim):
 class _Pkf(ctypes.Structure):
     _fields_ = ([(k, _i) for k in ("mm", "pp", "last", "periods", "maxiter", "first_binding", "n_extra", "brute", "brute_extra", "periodic", "uni", "check_inf", "rescale", "pad")] + [("sim", _Opt)]
                 + [(k, _vp) for k in ("r", "z", "nd", "di", "Z", "H", "Q", "Y", "T0", "R0", "ainit", "Pinit", "lik", "a0", "a1", "aK", "P0", "P1",
-                                      "vv", "TT", "RR", "CC", "Fi", "Ki", "reg")] + [("log2pi", _d), ("tol", _d)])
+                                      "vv", "TT", "RR", "CC", "Fi", "Ki", "reg", "trip")] + [("log2pi", _d), ("tol", _d)])
 
 
 def _observed(data_index, last, pp):
@@ -360,7 +360,7 @@ def _observed(data_index, last, pp):
 class Pkf:
     """The periods of ``occbin_filter._pkf_forward`` (occbin from the first period on)."""
 
-    def __init__(self, ctx, Y, data_index, ainit, Pinit, regimes, out, univariate, check_inf):
+    def __init__(self, ctx, Y, data_index, ainit, Pinit, regimes, out, univariate, check_inf, trace=None):
         from .occbin_filter import LOG2PI
         o = ctx.o
         self.core = core(ctx.ob)
@@ -386,6 +386,7 @@ class Pkf:
         out = [out[k] for k in ("lik", "a0", "a1", "aK", "P0", "P1", "vv", "TT", "RR", "CC", "Fi", "Ki")]
         self.last, self.regimes = last, regimes
         self.reg = np.zeros(last + 3, np.int32)
+        self.trace, self.trip = trace, np.zeros((last, 4), np.int32)        # trace: what the particle filter needs (occbin_filter._Trace)
         for i, g in enumerate(regimes):
             if g is not ctx.base:
                 self.reg[i] = self.core.node(g)
@@ -396,7 +397,8 @@ class Pkf:
                       int(o["likelihood.number_of_initial_periods_with_extra_regime_guess"]), int(bool(o["likelihood.brute_force_regime_guess"])),
                       int(bool(o["likelihood.brute_force_extra_regime_guess"])), int(bool(o["filter.periodic_solution"])), int(univariate),
                       int(check_inf), int(bool(o.get("rescale_prediction_error_covariance", False))), 0, _options(ctx.sim),
-                      *[x.ctypes.data for x in (*ints, *mats, *out, self.reg)], float(LOG2PI), float(ctx.kalman_tol))
+                      *[x.ctypes.data for x in (*ints, *mats, *out, self.reg)],
+                      None if trace is None else self.trip.ctypes.data, float(LOG2PI), float(ctx.kalman_tol))
         self.next = 1
 
     def run(self, t):
@@ -415,6 +417,10 @@ class Pkf:
         t, start = self.next, self.start
         if t > start:
             self.regimes[start - 1:t + 1] = [self.core.regime(i) for i in self.reg[start - 1:t + 1].tolist()]
+            if self.trace is not None:
+                for i in range(start - 1, t - 1):
+                    a, b, c, node = self.trip[i].tolist()
+                    self.trace[i] = (tuple(self.core.regime(j) for j in (a, b, c)), self.core.rule(node))
         return t
 
     def done(self, t):

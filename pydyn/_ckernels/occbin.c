@@ -851,7 +851,7 @@ typedef struct {
     const double *Z, *H, *Q, *Y, *T0, *R0, *ainit, *Pinit;
     double *lik, *a0, *a1, *aK, *P0, *P1, *vv, *TT, *RR, *CC;       /* as in _pkf_forward */
     double *Fi, *Ki;                                     /* uni: pp x last, last x mm x pp */
-    int *reg;
+    int *reg, *trip;                                     /* trip (or NULL): last x 4, the regimes of t, t+1, t+2 after the update and the rule of t+1 */
     double log2pi, tol;
 } pkf_t;
 
@@ -1586,6 +1586,7 @@ int pydyn_occ_pkf(occ_t *o, const pkf_t *c, int t, int *at, int *code)
         if (bad) { ret = t; break; }
         c->lik[i] = lik;
         for (int j = 0; j < 3; j++) c->reg[i + j] = best->regs[j];
+        if (c->trip) { for (int j = 0; j < 3; j++) c->trip[4 * i + j] = best->regs[j]; c->trip[4 * i + 3] = next_node(o, best->node); }
         for (int j = 0; j < s.n2; j++) c->vv[di[j] * last + i] = best->up.v[j];
         if (c->uni) for (int j = 0; j < s.n2; j++) {
             c->Fi[di[j] * last + i] = best->up.F[j];

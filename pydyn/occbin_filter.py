@@ -1181,10 +1181,12 @@ def _max_data_density(ctx, P0, data_index, fpou, lik_init, harvey, riccati_tol, 
 
 def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univariate=False, regimes_init=None,
                  first_period_occbin_update=None, check_inf=True, base_value=None, lik_init=1, harvey=10.0, riccati_tol=1e-6,
-                 no_more_missing=1) -> PKFResult:
+                 no_more_missing=1, trace=None) -> PKFResult:
     """Forward pass of the piecewise Kalman filter: missing_observations_kalman_filter.m with
     ``occbin_.status`` (multivariate, likelihood) or the forward loop of
-    missing_DiffuseKalmanSmootherH3_Z.m with OccBin (univariate, smoother)."""
+    missing_DiffuseKalmanSmootherH3_Z.m with OccBin (univariate, smoother).  ``trace`` (a list of ``last`` entries): entry i
+    becomes the regimes of the periods t, t+1, t+2 after the update of period t = i + 1 and the rule (T, R, C) of period t+1
+    (all variables), for the particle filter (occbin_ppf.py)."""
     o = ctx.o
     Z, H = ctx.Z, ctx.H
     pp, last = Y.shape
@@ -1234,7 +1236,7 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
         from . import occbin_kernel as _ok
         try:
             compiled = _ok.Pkf(ctx, Y, data_index, a, P, regimes_, dict(lik=lik, a0=a0, a1=a1, aK=aK, P0=P0, P1=P1, vv=vv, TT=TT, RR=RR, CC=CC,
-                                                                       Fi=Fi, Ki=Ki), univariate, check_inf)
+                                                                       Fi=Fi, Ki=Ki), univariate, check_inf, trace)
         except _ok.GiveUp:
             pass
     for t in range(1, last + 1):              # 1-based as in Dynare
@@ -1340,6 +1342,8 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
             if use_updated:
                 lik[i] = likx
             regimes_[i:i + 3] = list(res.regimes)
+            if trace is not None:
+                trace[i] = (tuple(res.regimes), res.T[1], res.R[1], res.C[1])
             a0[:, i] = res.a[:, 0]
             a1[:, i] = res.a1[:, 1]
             a = res.a[:, 1].copy()
