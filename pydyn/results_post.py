@@ -107,6 +107,13 @@ class PosteriorAnalysisMixin:
         except ValueError as exc:
             raise R.ResultsError(f"estimation: {exc}") from None
         params = self._dynare_subsample(mc, B, mc.draws.shape[2], exact_random=True)
+        from .gsa_rmse import wants_posterior_files
+        if wants_posterior_files(self) and not gir and not dvar:          # PosteriorIRF_core1.m: read by sensitivity(ppost=1)
+            from .mh_files import MHStore
+            store = MHStore(self)
+            for p in store.glob("_param_irf*.mat"):
+                store.delete(p)
+            store.save(store.dir / f"{store.model}_param_irf1.mat", {"stock": params})
         stock = np.zeros((params.shape[0], periods, len(variables), len(m.exo_names)))
         try:
             with warnings.catch_warnings():
@@ -264,6 +271,7 @@ class PosteriorAnalysisMixin:
             raise R.ResultsError(f"estimation: moments_varendo: {exc}") from None
         self.set_oo("PosteriorTheoreticalMoments", R.struct_set(R.rstruct("oo_.PosteriorTheoreticalMoments"), "dsge",
                                                                  self._moments_struct(res)))
+        self.display_moment_tables(R.struct_get(self.oo_, "PosteriorTheoreticalMoments.dsge"), res.var_names)
 
     def _reloaded_draws(self, est, mc, B):
         """The sub-draws an earlier run stored, when the chain was reloaded and not continued (check_posterior_analysis_data.m), else
@@ -412,7 +420,9 @@ class ConvergenceMixin:
         if hasattr(mc, "method") and not hasattr(mc, "particles"):
             # record.InefficiencyFactorsPerBlock of the last <fname>_mh_history_<n>.mat (before the 2000-draws test)
             from . import mh_files
-            mh_files.store_inefficiency_factors(self, est, _post.inefficiency_factors(mc, float(self.opt("mh_drop", 0.5))))
+            ifac = _post.inefficiency_factors(mc, float(self.opt("mh_drop", 0.5)))
+            mh_files.store_inefficiency_factors(self, est, ifac)
+            self.tex_inefficiency_factors(est, ifac)
         if method != "slice" and T <= 2000:
             return                                   # "MCMC convergence diagnostics are not computed ..."
         names = [_dynare_parameter_name(est, n) for n in est.names]
@@ -433,6 +443,8 @@ class ConvergenceMixin:
                 e["prob_chi2_test"] = R.row(gw["prob_chi2_test"][b, j])
                 st[nm] = e
             items.append(st)
+            self.tex_geweke(est, np.column_stack([gw["moments"]["posteriormean"][b], gw["moments"]["posteriorstd"][b], gw["prob_chi2_test"][b]]),
+                            T, gi, ts, drop, b + 1)
         conv = R.rstruct("oo_.convergence")
         conv["geweke"] = StructArray(items, "oo_.convergence.geweke is a struct array")
         if self.opt_flag("convergence.rafterylewis.indicator"):
@@ -451,6 +463,7 @@ class ConvergenceMixin:
                 e["N_min"] = _F(float(r["N_min"]))
                 e["parameter_names"] = R.cellstr(names)
                 ritems.append(e)
+                self.tex_raftery_lewis(est, r, qrs, b + 1)
             conv["raftery_lewis"] = StructArray(ritems, "oo_.convergence.raftery_lewis is a struct array")
         if "raftery_lewis" not in conv:
             # mcmc_diagnostics.m sets oo_.convergence.raftery_lewis(block).parameter_names whatever the indicator says

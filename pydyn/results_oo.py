@@ -375,7 +375,7 @@ class CommandsMixin:
         from .steady import SteadyStateError, steady_state
         R = _R()
         m = self.model
-        raw = np.asarray(farr(self.oo_["steady_state"]), float).ravel(order="F")
+        raw = np.asarray(farr(self.oo_.get("steady_state", np.zeros((self.model.n_endo, 1)))), float).ravel(order="F")
         xs = np.array([m._oo.get(v, 0.0) for v in m.exo_names], float)
         try:
             with warnings.catch_warnings():
@@ -1015,7 +1015,7 @@ class CommandsMixin:
                                         rng=self.rng, **kw)
         oo = self.oo_
         theoretical = periods == 0
-        self.tex_moments(mom, names, ivar)           # disp_th_moments.m / disp_moments.m: the TeX tables (options_.TeX)
+        self.tex_moments(mom, names, ivar, order)    # disp_th_moments.m / disp_moments.m: the TeX tables (options_.TeX)
         self.set_oo("mean", R.col(mom.mean))
         self.set_oo("var", R.mat(mom.var))
         if theoretical:

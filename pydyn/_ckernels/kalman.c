@@ -781,6 +781,59 @@ void pydyn_bk_filter(int T_, int nv_, int K_, const double *w, const double *y, 
         np_matmul(1, L, nv, w, 0, 1, y + (t - K) * nv, nv, 1, out + (t - K) * nv);
 }
 
+/* moments.py hp_filter in Octave mode: trend = D \ y (sample_hp_filter.m).  Octave takes the sparse matrix as banded and symmetric positive
+ * definite: DPBTRF('L') with two subdiagonals (unblocked: DPBTF2) and DPBTRS.  d: the lower band of D, d[3*j + k] = D(j+k, j), overwritten;
+ * y: T x n, C order, overwritten with the trend.  Returns 0, or 1 when a pivot is not positive. */
+int pydyn_hp_ref(int T_, int n_, double *d, double *y)
+{
+    bint T = T_, n = n_;
+    for (bint j = 0; j < T; j++) {
+        double a = d[3 * j];
+        if (!(a > 0.0)) return 1;
+        a = sqrt(a);
+        d[3 * j] = a;
+        bint kn = T - 1 - j < 2 ? T - 1 - j : 2;
+        double r = 1.0 / a;
+        for (bint k = 1; k <= kn; k++) d[3 * j + k] = r * d[3 * j + k];
+        for (bint c = 1; c <= kn; c++) {                    /* DSYR, lower */
+            double x = d[3 * j + c];
+            if (x == 0.0) continue;
+            double t = -1.0 * x;
+            for (bint i = c; i <= kn; i++) d[3 * (j + c) + i - c] = d[3 * (j + c) + i - c] + d[3 * j + i] * t;
+        }
+    }
+    for (bint c = 0; c < n; c++) {
+        double *x = y + c;
+        for (bint j = 0; j < T; j++) {                      /* DTBSV, lower */
+            if (x[j * n] == 0.0) continue;
+            double t = x[j * n] = x[j * n] / d[3 * j];
+            for (bint i = 1; i <= 2 && j + i < T; i++) x[(j + i) * n] = x[(j + i) * n] - t * d[3 * j + i];
+        }
+        for (bint j = T - 1; j >= 0; j--) {                 /* DTBSV, lower, transposed */
+            double t = x[j * n];
+            for (bint i = T - 1 - j < 2 ? T - 1 - j : 2; i >= 1; i--) t = t - d[3 * j + i] * x[(j + i) * n];
+            x[j * n] = t / d[3 * j];
+        }
+    }
+    return 0;
+}
+
+/* moments.py one_sided_hp_filter: the state recursions with the gains K (T x 2).  y: T x n, C order;
+ * trend: T x n. */
+void pydyn_hp1_filter(int T_, int n_, const double *K, const double *y, double *trend)
+{
+    bint T = T_, n = n_;
+    for (bint c = 0; c < n; c++) {
+        double a = 2 * y[c] - y[n + c], b = 3 * y[c] - 2 * y[n + c];
+        for (bint t = 0; t < T; t++) {
+            double e = y[t * n + c] - a, u = 2 * a + -1 * b, v = a;
+            a = u + K[2 * t] * e;
+            b = v + K[2 * t + 1] * e;
+            trend[t * n + c] = b;
+        }
+    }
+}
+
 /* estimation.py _conditional_minus_loglik (dsge_conditional_likelihood_1.m), the loop over periods:
  *   eps = Ytild[:, t] - Ttild @ S;  S = T @ S + R @ eps;  if t >= pre: u = iQc @ eps; llik[t] = cst - 0.5 * (u @ u)
  * Ytild: pp x smpl; Ttild: pp x n; T: n x n; R: n x pp; Lq: rr x rr C-contiguous with iQc = Lq.T (rr = pp);
@@ -1166,6 +1219,98 @@ void pydyn_simult1_ref(int n_, int nx_, int T_, const double *ghx, const double 
         for (bint i = 0; i < n; i++) out[t * n + i] = d[i] + ys[i];
     }
     free(d);
+}
+
+/* A_times_B_kronecker_C.mex with vectors b (nb), c (nc): d = A (b (x) c), A n x nb*nc column-major: for every i a DGEMM call
+ * with alpha = b(i) (reference BLAS: d = d + (alpha*c(l)) * A(:, l), column by column). */
+static void ref_kronvec(bint n, const double *A, bint nb, const double *b, bint nc, const double *c, double *d)
+{
+    for (bint i = 0; i < n; i++) d[i] = 0.0;
+    for (bint i = 0; i < nb; i++) {
+        double alpha = b[i];
+        if (alpha == 0.0) { A += n * nc; continue; }
+        for (bint l = 0; l < nc; l++, A += n) {
+            double t = alpha * c[l];
+            for (bint k = 0; k < n; k++) d[k] += t * A[k];
+        }
+    }
+}
+
+/* simulate.py simulate_batch in Octave mode, one path: simult_.m at order 2 (with and without pruning) and at order 3 with pruning,
+ * statement for statement.  R: the rules, column-major with n rows (ghx, ghu, ghxx, ghuu, ghxu, ghs2 and at order 3 ghxxx, ghxxu, ghxuu,
+ * ghuuu, ghxss, ghuss), decision-rule order; at order 2 ghxx and ghuu already halved.  ex: T x nu, C order; ipred: the rows of the states;
+ * y0, ys: levels in declaration order; out: T x n.  Returns 1 without memory. */
+int pydyn_simult23_ref(int order, int pruning, int n_, int nx_, int nu_, int T_, const double **R, const int64_t *ov, const int64_t *sv,
+                       const int64_t *ipred, const double *ex, const double *y0, const double *ys, double *out)
+{
+    bint n = n_, nx = nx_, nu = nu_, T = T_, m = nx > nu ? nx : nu;
+    double *w = (double *)malloc(sizeof(double) * (size_t)(18 * n + 3 * nx + 3 * m * m + 1));
+    if (!w) return 1;
+    double *a = w, *b = a + n, *k1 = b + n, *k2 = k1 + n, *k3 = k2 + n, *c = k3 + n, *Y1 = c + n, *Y2 = Y1 + n, *Y3 = Y2 + n, *g = Y3 + n;
+    double *x1 = g + 8 * n, *x2 = x1 + nx, *x3 = x2 + nx, *xx = x3 + nx, *uu = xx + m * m, *xu = uu + m * m;
+#define MV(A, p, v, r) ref_matmul(1, p, n, v, 0, 1, A, n, 1, r)
+    if (order == 2) {
+        const double *y = y0;
+        for (bint i = 0; i < n; i++) c[i] = ys[ov[i]] + .5 * R[5][i];
+        for (bint i = 0; i < nx; i++) x1[i] = y0[sv[i]] - ys[sv[i]];
+        for (bint t = 0; t < T; t++) {
+            const double *u = ex + t * nu;
+            for (bint i = 0; i < nx; i++) x2[i] = y[sv[i]] - ys[sv[i]];
+            if (!pruning) memcpy(x1, x2, sizeof(double) * nx);
+            ref_kronvec(n, R[2], nx, x1, nx, x1, k1);
+            ref_kronvec(n, R[3], nu, u, nu, u, k2);
+            ref_kronvec(n, R[4], nx, x1, nu, u, k3);
+            MV(R[0], nx, x2, a);
+            MV(R[1], nu, u, b);
+            for (bint i = 0; i < n; i++) out[ov[i]] = c[i] + a[i] + b[i] + k1[i] + k2[i] + k3[i];
+            if (pruning) {
+                MV(R[0], nx, x1, a);
+                /* y__ is kept in levels: the state is (ys + ...) - ys */
+                for (bint i = 0; i < nx; i++) {
+                    bint r = ipred[i];
+                    double s = ys[sv[i]];
+                    x1[i] = (s + a[r] + b[r]) - s;
+                }
+            }
+            y = out;
+            out += n;
+        }
+    } else {
+        for (bint i = 0; i < nx; i++) { x1[i] = y0[sv[i]] - ys[sv[i]]; x2[i] = x3[i] = 0.0; }
+        double *gyy = g, *guu = g + n, *gyu = g + 2 * n, *gyy12 = g + 3 * n, *gy2u = g + 4 * n, *gyyy = g + 5 * n, *guuu = g + 6 * n,
+               *gyyu = g + 7 * n, *gyuu = k1;
+        for (bint t = 0; t < T; t++) {
+            const double *u = ex + t * nu;
+            ref_kronvec(n, R[2], nx, x1, nx, x1, gyy);
+            ref_kronvec(n, R[3], nu, u, nu, u, guu);
+            ref_kronvec(n, R[4], nx, x1, nu, u, gyu);
+            ref_kronvec(n, R[2], nx, x1, nx, x2, gyy12);
+            ref_kronvec(n, R[4], nx, x2, nu, u, gy2u);
+            for (bint i = 0; i < nx; i++) for (bint j = 0; j < nx; j++) xx[i * nx + j] = x1[i] * x1[j];
+            for (bint i = 0; i < nu; i++) for (bint j = 0; j < nu; j++) uu[i * nu + j] = u[i] * u[j];
+            for (bint i = 0; i < nx; i++) for (bint j = 0; j < nu; j++) xu[i * nu + j] = x1[i] * u[j];
+            ref_kronvec(n, R[6], nx * nx, xx, nx, x1, gyyy);
+            ref_kronvec(n, R[9], nu * nu, uu, nu, u, guuu);
+            ref_kronvec(n, R[7], nx, x1, nx * nu, xu, gyyu);
+            ref_kronvec(n, R[8], nx * nu, xu, nu, u, gyuu);
+            MV(R[0], nx, x3, a);
+            MV(R[10], nx, x1, b);
+            MV(R[11], nu, u, k2);
+            for (bint i = 0; i < n; i++)
+                Y3[i] = a[i] + gyy12[i] + gy2u[i] + 1. / 6. * (gyyy[i] + guuu[i] + 3 * (gyyu[i] + gyuu[i] + b[i] + k2[i]));
+            MV(R[0], nx, x2, a);
+            for (bint i = 0; i < n; i++) Y2[i] = a[i] + .5 * (gyy[i] + guu[i] + 2 * gyu[i] + R[5][i]);
+            MV(R[0], nx, x1, a);
+            MV(R[1], nu, u, b);
+            for (bint i = 0; i < n; i++) Y1[i] = a[i] + b[i];
+            for (bint i = 0; i < n; i++) out[ov[i]] = ys[ov[i]] + Y1[i] + Y2[i] + Y3[i];
+            for (bint i = 0; i < nx; i++) { x1[i] = Y1[ipred[i]]; x2[i] = Y2[ipred[i]]; x3[i] = Y3[ipred[i]]; }
+            out += n;
+        }
+    }
+#undef MV
+    free(w);
+    return 0;
 }
 
 /* ---------------------------------------------------------------------------------------------------------------------

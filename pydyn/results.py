@@ -45,6 +45,7 @@ from pathlib import Path
 import numpy as np
 
 from . import option_policy as _opt_policy
+from . import options as _opt
 from . import dates as _dates
 from .blocks import BlockError as _BlockError
 from .dynare_bugs import run_scope
@@ -60,6 +61,10 @@ from .results_var import VarModelMixin
 from .results_cf import ConditionalForecastMixin
 from .results_nx import NextMixin
 from .results_ident import IdentificationMixin
+from .identification_plots import IdentificationPlotsMixin
+from .latex_posterior import PosteriorTablesMixin
+from .results_bvar import BvarMixin
+from .results_gsa import GsaMixin
 from .results_mi import MiMixin
 from .results_prior import PriorMixin
 from .results_ppf import PriorPosteriorFunctionMixin
@@ -67,6 +72,7 @@ from .latex import LatexMixin
 from .pruned_ss import PrunedStateSpaceMixin
 from .results_sp import ShockPathsMixin
 from .results_occ import OccbinMixin
+from .results_mom import MethodOfMomentsMixin
 from .results_pf import DetShocksMixin
 from .gfx import Gfx as _Gfx
 from .figures import FiguresMixin
@@ -398,6 +404,9 @@ class LiveInterp(Interpreter):
     isoctave = True
     #: graphics calls run (pydyn/mlgfx.py): the figures show results that exist here
     graphics_enabled = True
+    #: disp, fprintf, warning ... print while the file runs (pydyn.matlab.print_call)
+    printing = True
+    echo_warned = False
     #: m-file functions of the reference Octave 8.4 installation (core ``scripts/optimization`` and the optim package, which
     #: REFERENCE_OCTAVE_PACKAGES lists) that pydyn implements and Dynare's tests look for with ``exist(name[, 'file'])``
     #: (answer 2); the Dynare optimiser m-files are on the path of a Dynare run
@@ -461,7 +470,112 @@ class LiveInterp(Interpreter):
             f = self.res.var_refusal(path)
         return f
 
+    def _prints(self, name, sc):
+        return name in _ml.PRINT_FUNCS and name not in sc.funcs and name not in self.dir_files()
+
+    def _print(self, name, args, nargout):
+        if nargout > 0:
+            if name == "fprintf" and args and not isinstance(args[0], str):
+                return self.res.fn_fprintf(args, nargout)       # the number of characters written to a file
+            raise Unsupported(f"output of {name}", "display")
+        _ml.print_call(self, name, args)
+        return []
+
+    def exec_simple(self, s, sc):
+        if type(s) is not _ml.Assign or not _ml.assigns_options(s):
+            return self._exec_shown(s, sc)
+        before = self.res._flat_options()
+        self._exec_shown(s, sc)
+        after = self.res._flat_options()
+        if after is before:
+            return None
+        theirs = set()
+        if any(type(x) is _ml.Id and x.name == "options_" for x in s.targets):
+            e = s.rhs.base if type(s.rhs) is _ml.Index else s.rhs
+            if type(e) is _ml.Id and e.name != "options_" and e.name not in sc.vars and e.name not in sc.global_names \
+                    and e.name not in sc.funcs and e.name not in self.dir_files():
+                return None          # [..., options_] = <a function of Dynare>(...): what it writes is its own
+            # "options_ = saved_copy" puts back what Dynare's commands have written since: those fields are theirs
+            theirs = set(self.res._json_opts) | self.res._command_fields
+        changed = [(k, k in before, v) for k, v in after.items()
+                   if not (k in before and (v is before[k] or same_value(v, before[k])))
+                   and not (theirs and any(k == t or k.startswith(t + ".") for t in theirs))]
+        try:
+            _opt.check_matlab_option_writes(self.res.model, changed)
+        except _opt.UnhonouredOption as exc:
+            raise Unsupported(str(exc), "option") from None
+        return None
+
+    def _exec_shown(self, s, sc):
+        """The statement, and its value shown if it has no semicolon."""
+        if not s.echo or type(s) not in (_ml.Assign, _ml.ExprStmt):
+            return super().exec_simple(s, sc)
+        if type(s) is _ml.Assign:
+            super().exec_simple(s, sc)
+            if type(s.rhs) is _ml.Range and len(s.targets) == 1 and type(s.targets[0]) is _ml.Id:
+                v = np.asarray(sc.vars.get(s.targets[0].name, 0), float)
+                if not np.all(v == np.floor(v)):    # Octave keeps a range and prints a non-integer one with wider columns
+                    self._not_shown(s.targets[0].name)
+                    return None
+            targets = [x for x in (self._expand_cs_targets(s.targets, sc) if s.brk else s.targets) if x is not None]
+            for x in targets:
+                e = x
+                while type(e) is not _ml.Id and hasattr(e, "base"):
+                    e = e.base
+                self._echo(getattr(e, "name", None), sc)
+            return None
+        e = s.e
+        if type(e) is _ml.Id and e.name in sc.vars:
+            self._echo(e.name, sc)
+            return None
+        vals = self.ev_multi(e, sc, 0)
+        if vals:
+            if type(e) is not _ml.Id:
+                sc.vars["ans"] = vals[0]
+            self._show("ans", vals[0])
+        return None
+
+    def _echo(self, name, sc):
+        if name in sc.vars:
+            self._show(name, sc.vars[name])
+        else:                                       # a global, or a target that is not a plain variable
+            self._not_shown(name)
+
+    def _show(self, name, value):
+        text = _ml.echo_text(self, name, value)
+        if text is None:
+            self._not_shown(name)
+        else:
+            _ml._emit(text)
+
+    def _not_shown(self, name):
+        if not self.echo_warned:
+            self.echo_warned = True
+            warnings.warn("MATLAB code in the .mod file: a statement with no semicolon shows its value in MATLAB; pydyn shows real "
+                          f"numbers, logicals and one-row text only, so {name or 'a value'} (and any other such value of this run) "
+                          "is not shown")
+
     def call_node(self, name, argnodes, nargout, sc):
+        if self._prints(name, sc):
+            args = []
+            try:
+                for a in argnodes:
+                    if type(a) is _ml.ColonAll:
+                        args.append(":")
+                        continue
+                    cs = self._cs_items(a, sc) if type(a) is _ml.Field or type(a) is _ml.Index and a.brace else None
+                    if type(a) is _ml.Str and a.dq:
+                        args.append(_ml.dq_value(a.v))
+                    elif cs is None:
+                        args.append(self.ev(a, sc))
+                    else:
+                        args.extend(cs)
+            except Unsupported as u:
+                if getattr(u, "kind", None) != "clock":
+                    raise
+                warnings.warn(f"MATLAB code in the .mod file: {name} of an elapsed time (toc) is not printed by pydyn")
+                return []
+            return self._print(name, args, nargout)
         if self._live(name, sc) is not None:
             args = []
             for a in argnodes:
@@ -484,6 +598,8 @@ class LiveInterp(Interpreter):
         return super().call_node(name, argnodes, nargout, sc)
 
     def call(self, name, args, nargout, sc):
+        if self._prints(name, sc):                  # feval, cellfun ... of a printing function
+            return self._print(name, args, nargout)
         f = self._live(name, sc)
         if f is not None:
             self.scope_stack.append(sc)
@@ -496,6 +612,8 @@ class LiveInterp(Interpreter):
 
     def command(self, s, sc):
         name = s.name
+        if self._prints(name, sc):                  # command syntax: warning off, format long, disp hello
+            return self._print(name, [a.strip("'\"") for a in s.args.split()], 0)
         if name in self.res.functions and name not in sc.funcs and name not in self.dir_files():
             words = [a.strip("'\"") for a in s.args.split()]
             return self.call(name, words, 0, sc)
@@ -581,7 +699,7 @@ DECLARATIONS = {"param_init", "initval", "endval", "histval", "shocks", "mshocks
                 "observation_trends", "estimation_data", "planner_objective", "osr_params", "optim_weights",
                 "osr_params_bounds", "homotopy", "load_params_and_steady_state", "heteroskedastic_shocks",
                 "conditional_forecast_paths", "perfect_foresight_controlled_paths", "initval_file", "histval_file",
-                "set_time", "shock_groups", "init2shocks", "filter_initial_state"}
+                "set_time", "shock_groups", "init2shocks", "filter_initial_state", "irf_calibration", "moment_calibration"}
 #: statements that print or write files only: skipped
 IGNORED = {"write_latex_dynamic_model", "write_latex_static_model", "write_latex_original_model",
            "write_latex_steady_state_model", "model_info", "resid", "model_diagnostics",
@@ -639,6 +757,7 @@ class _Core(CommandsMixin):
         self._json_opts: dict = {}
         self._flat: dict = {}
         self._left_options: dict = {}               # see leave_options
+        self._command_fields: set = set()           # fields of options_ that commands have written
         self.shocks = dict(shocks or {})            # {k: exo path}: shocks reused by the k-th stoch_simul with periods > 0
         self._n_simul = 0
         self.seed = 0 if seed is None else seed
@@ -729,7 +848,8 @@ class _Core(CommandsMixin):
 
     def oo_steady_levels(self, key="steady_state"):
         """oo_.steady_state (or another vector of oo_) in levels: the undo of the logging that stoch_simul.m does."""
-        ys = np.asarray(farr(self.oo_[key]), float).ravel(order="F")
+        # without a model block Dynare's driver does not create oo_.steady_state
+        ys = np.asarray(farr(self.oo_.get(key, np.zeros((self.model.n_endo, 1)))), float).ravel(order="F")
         if key == "steady_state" and self.ss_is_logged() and ys.size == self.model.n_endo:
             ys = ys.copy()
             k = self.log_variable_mask()
@@ -738,6 +858,7 @@ class _Core(CommandsMixin):
 
     def set_options(self, path, value):
         self.I.globals["options_"] = struct_set(self.options_, path, value)
+        self._command_fields.add(path)
 
     def leave_options(self, path, value):
         """A field of options_ that Dynare's own code sets as a by-product (not an option of the .mod file): it can be read, and it is
@@ -768,7 +889,8 @@ class _Core(CommandsMixin):
         oo["gui"] = Struct(ran_estimation=np.bool_(False), ran_stoch_simul=np.bool_(False),
                            ran_calib_smoother=np.bool_(False), ran_perfect_foresight=np.bool_(False),
                            ran_shock_decomposition=np.bool_(False), ran_realtime_shock_decomposition=np.bool_(False))
-        oo["steady_state"] = col(np.zeros(m.n_endo))
+        if m.raw.get("model", True):                     # DynamicModel::writeDriverOutput, not called without equations
+            oo["steady_state"] = col(np.zeros(m.n_endo))
         return oo
 
     # ------------------------------------------------------------------ MATLAB <-> model
@@ -807,6 +929,7 @@ class _Core(CommandsMixin):
             m.declared.estimated, m.declared.has_estimated = [], False
         self._pull_steady()
         self._pull_options()
+        self._pull_restrictions()
         m._dynare_solve_algo = int(self.opt("solve_algo", 4))
         m._dynare_stream = self.rng                 # dynare_solve.m's random initial guesses come from the run's Octave stream
         # DsgeSmoother.m and the filters read these options_ fields as they stand when they run, not as the statements of the whole
@@ -823,7 +946,7 @@ class _Core(CommandsMixin):
     def _pull_steady(self):
         """oo_.steady_state / oo_.exo_steady_state into the model's initval (guess) and its record of oo_."""
         m, oo = self.model, self.oo_
-        ys_raw = np.asarray(farr(oo["steady_state"]), float).ravel(order="F")
+        ys_raw = np.asarray(farr(oo["steady_state"]) if "steady_state" in oo else np.zeros(m.n_endo), float).ravel(order="F")
         xs = np.asarray(farr(oo["exo_steady_state"]), float).ravel(order="F") if m.n_exo else np.zeros(0)
         if m.n_exo_det:
             xd = np.asarray(farr(oo["exo_det_steady_state"]), float).ravel(order="F")
@@ -952,7 +1075,8 @@ class _Core(CommandsMixin):
         m = self.model
         ys = np.array([m._oo.get(v, 0.0) for v in m.endo_names], float)
         xs = np.array([m._oo.get(v, 0.0) for v in m.exo_names], float)
-        self.set_oo("steady_state", col(ys))
+        if m.raw.get("model", True):
+            self.set_oo("steady_state", col(ys))
         if m.n_exo:
             self.set_oo("exo_steady_state", col(xs))
         if m.n_exo_det:
@@ -1154,6 +1278,8 @@ class _Core(CommandsMixin):
                 self._histval_file_to_M(st)
         elif kind not in _NO_OPTIONS_KINDS:
             self.write_options(st.get("options"))
+        if kind in ("irf_calibration", "moment_calibration"):
+            self._declare_calibration(st)
         if kind == "set_time":
             d = _dates.Date.parse(st["period"])
             self.set_options("initial_period", _ml.DatesV(d.freq, [d.time]))
@@ -1391,9 +1517,12 @@ class _FunctionsMixin:
             **self._functions_var(),
             **self._functions_nx(),
             **self._functions_ident(),
+            **self._functions_gsa(),
+            **self._functions_bvar(),
             **self._functions_mi(),
             **self._functions_ppf(),
             **self._functions_pruned(),
+            **self._functions_mom(),
         }
 
     def fn_command(self, kind):
@@ -1622,7 +1751,7 @@ class _FunctionsMixin:
 
     def fn_save(self, args, nargout):
         """``save file.mat a b`` / ``save('file', 'a', 'b')``: a MAT-file (MATLAB's format) in the .mod file's own
-        folder.  Sandbox: a plain file name (no path), extension .mat, no options; a file that exists is overwritten
+        folder.  Sandbox: a plain file name (no path), extension .mat, options ``-append`` and ``-struct``; a file that exists is overwritten
         only if pydyn.dynare() wrote it (recorded with its SHA-256 in <mod folder>/<name>/pydyn_written_files.json)
         and nobody changed it since.  Numeric, logical and char arrays, cell arrays and scalar structs of them."""
         import hashlib
@@ -1632,9 +1761,11 @@ class _FunctionsMixin:
         if not args or not all(isinstance(a, str) for a in args):
             raise Unsupported("save with computed (non-char) arguments", "file")
         append = "-append" in args
-        if any(a.startswith("-") and a != "-append" for a in args):
-            raise Unsupported(f"save with options {[a for a in args if a.startswith('-') and a != '-append']}", "file")
-        args = [a for a in args if a != "-append"]
+        as_fields = "-struct" in args                     # save('file', '-struct', 's'[, 'a', 'b']): the fields of s as variables
+        plain = ("-append", "-struct", "-v7", "-v6", "-7", "-6", "-mat", "-mat7-binary", "-mat-binary")     # (one file format is written)
+        if any(a.startswith("-") and a not in plain for a in args):
+            raise Unsupported(f"save with options {[a for a in args if a.startswith('-') and a not in plain]}", "file")
+        args = [a for a in args if a not in plain]
         if not args:
             raise Unsupported("save: no file name", "file")
         fname, names = args[0], list(args[1:])
@@ -1652,6 +1783,18 @@ class _FunctionsMixin:
             names = [n for n in sc.vars if n not in _HOST_GLOBALS]
         data = {}
         omitted = []
+        if as_fields:
+            if len(args) < 2:
+                raise MatlabError("save: missing struct name")
+            whole = sc.vars.get(names[0]) if names[0] not in _HOST_GLOBALS else getattr(self, names[0])
+            if not isinstance(whole, Struct):
+                raise MatlabError(f"save: '{names[0]}' is not a scalar structure")
+            fields = names[1:] or list(whole)
+            for n in fields:
+                if n not in whole:
+                    raise MatlabError(f"save: no such field '{names[0]}.{n}'")
+                data[n] = _to_mat_file(whole[n], n)
+            names = []
         for n in names:
             if n in _HOST_GLOBALS:
                 d = self._mat_host_struct(n, getattr(self, n), omitted)
@@ -1825,7 +1968,7 @@ class _FunctionsMixin:
 
 class Results(_Core, _FunctionsMixin, OccbinMixin, DetShocksMixin, EstimationMixin, BackwardMixin, ExtendedPathMixin, VarModelMixin, ConditionalForecastMixin, FiguresMixin,
               NextMixin, IdentificationMixin, MiMixin, PriorMixin, PriorPosteriorFunctionMixin, PrunedStateSpaceMixin, ShockPathsMixin,
-              LatexMixin):
+              MethodOfMomentsMixin, LatexMixin, PosteriorTablesMixin, IdentificationPlotsMixin, GsaMixin, BvarMixin):
     """The workspace of a .mod file run by :func:`dynare` (see the module docstring).
 
     Dynare's commands are methods acting on the live workspace: keyword arguments are written into

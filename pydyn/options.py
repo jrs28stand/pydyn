@@ -8,8 +8,11 @@
 that a pydyn function does not act on (so that nothing that would change results is dropped silently)."""
 from __future__ import annotations
 
+import functools
+import json
 import warnings
 from operator import is_ as _is
+from pathlib import Path
 
 import numpy as np
 
@@ -191,9 +194,167 @@ HONOURED_MATLAB_OPTIONS = {
     "dynatol.x": "perfect_foresight", "simul.maxit": "perfect_foresight", "lmmcp.TolFun": "perfect_foresight",
     "load_results_after_load_mh": "estimation", "solve_tolf": "steady_state", "solve_tolx": "steady_state",
     "qz_criterium": "first_order, moments", "qz_zero_threshold": "first_order", "forecast_replic": "forecast", "instruments": "steady-state files, ramsey",
+    "jacobian_flag": "dynare_solve",
 }
 #: fields that only select what is printed, plotted or saved, or that the .mod file's own MATLAB code reads back
 MATLAB_COSMETIC = COSMETIC | {"nograph", "nodisplay", "console_mode", "TeX", "tex", "dirname"}
+
+
+class UnhonouredOption(Exception):
+    """A field of options_ that pydyn would have to ignore."""
+
+
+#: (class, reason, fields of options_): the fields Dynare 7.2 knows (pydyn/data/dynare_option_fields.json) that pydyn does not
+#: act on.  Every other field of that file is one pydyn reads.  ``display``: only what is shown, drawn or how fast;
+#: ``noeffect``: Dynare has no use for it either; ``refused``: it can change results or saved files.
+UNREAD_OPTIONS = (
+    ('display', "the first date shown by plot_shock_decomposition; the decomposition commands overwrite it",
+     "initial_date initial_date.freq initial_date.time"),
+    ('display', 'figures and graph files only',
+     "SpectralDensity.plot XTick XTickLabel figures graph_format graph_save_formats graph_save_formats.eps "
+     "graph_save_formats.fig graph_save_formats.pdf graphics.line_types graphics.line_width "
+     "initial_condition_decomp.colormap initial_condition_decomp.detail_plot initial_condition_decomp.graph_format "
+     "initial_condition_decomp.max_nrows initial_condition_decomp.nodisplay initial_condition_decomp.type "
+     "irf_opt.irf_shock_graphtitles occbin.filter.particle.diagnostics.nograph plot_shock_decomp.colormap "
+     "plot_shock_decomp.max_nrows plot_shock_decomp.nodisplay plot_shock_decomp.screen_shocks shock_decomp.colormap "
+     "trace_plot_ma"),
+    ('display', 'printing only',
+     "cmaes.DispFinal cmaes.DispModulo console_mode debug dr_display_tol ep.debug ep.verbosity "
+     "gmhmaxlik.console_mode gmhmaxlik.silent heterogeneity.calibration.verbosity "
+     "heterogeneity.check.no_warning_d_grids heterogeneity.check.no_warning_redundant "
+     "heterogeneity.forward.verbosity heterogeneity.time_iteration.verbosity nofunctions nointeractive "
+     "particleswarm.Display particleswarm.DisplayInterval simpsa.DISPLAY timing warning_for_steadystate"),
+    ('display', 'speed and memory only',
+     "ep.parallel ep.use_bytecode kalman_filter_mex parallel parallel_info parallel_info.RemoteTmpFolder "
+     "parallel_info.isHybridMatlabOctave parallel_info.leaveSlaveOpen parallel_info.parallel_recover "
+     "parallel_info.use_pct.estimation.dime parallel_info.use_pct.estimation.sampler "
+     "parallel_info.use_pct.estimation.smc_initialization parallel_info.use_psexec particleswarm.UseParallel "
+     "particleswarm.UseVectorized threads.k_order_perturbation threads.kronecker.sparse_hessian_times_B_kronecker_C "
+     "threads.local_state_space_iteration_2 threads.local_state_space_iteration_3 "
+     "threads.local_state_space_iteration_k threads.pardiso threads.perfect_foresight_block_problem "
+     "threads.perfect_foresight_problem use_dll"),
+    ('noeffect', 'Dynare 7.2 lists it in its defaults or writes it, and reads it nowhere',
+     "ParamSubSet SpectralDensity.cutoff SpectralDensity.sdl bayesian_th_moments "
+     "conditional_variance_decomposition_dates current_optimizer "
+     "identification_check_endogenous_params_with_no_prior irf_opt.diagonal_only irf_opt.irf_shocks "
+     "irf_opt.stderr_multiples lcppath.A lcppath.b lcppath.mu0 lcppath.t minimal_solving_period nonlinear_filter "
+     "number_of_grid_points_for_kde one_step one_step.gradient one_step.hessian one_step.outer_product "
+     "risky_steadystate rwgmh.init_scale rwgmh.scale_chain rwgmh.scale_shock timeless vector_output"),
+    ('refused', 'Dynare acts on it and pydyn does not read it',
+     "DynareRandomStreams.algo DynareRandomStreams.global_stream DynareRandomStreams.seed analytic_Hessian "
+     "conditional_likelihood.order ep.accuracy ep.accuracy.stochastic.order ep.replic_nbr ep.stochastic.method "
+     "global_init_file "
+     "initialize_estimated_parameters_with_the_prior_mode irf_matching_file.path likelihood_base_value lmmcp.lb "
+     "lmmcp.ub marginal_data_density marginal_data_density.harmonic_mean.tolerance mc_marginal_density mcppath "
+     "mcppath.A mcppath.b mcppath.lb mcppath.mu0 mcppath.t mcppath.ub mh_autocorrelation_function_size "
+     "number_of_observed_variables obs_nbr occbin.shock_decomp.i_var occbin.simul.irfshock "
+     "occbin.write_regimes.filename plot_shock_decomp.endo_names plot_shock_decomp.endo_names_tex "
+     "plot_shock_decomp.expand plot_shock_decomp.filepath plot_shock_decomp.init_cond_decomp "
+     "plot_shock_decomp.initval plot_shock_decomp.orig_varlist plot_shock_decomp.q2a plot_shock_decomp.q2a.qname "
+     "plot_shock_decomp.steady_state plot_shock_decomp.zfull prior_restrictions prior_restrictions.routine "
+     "prior_restrictions.status shock_decomp.forecast_params simul.first_simulation_period.freq "
+     "simul.first_simulation_period.time simul.incomplete_lu.droptol simul.incomplete_lu.type "
+     "simul.incomplete_lu.udiag simul.last_simulation_period.freq simul.last_simulation_period.time "
+     "smc_posterior_mode_estimation solve_randomize_initial_guess steadystate_flag trunc"),
+    ('refused', 'Markov-switching SBVAR is not ported',
+     "ms.Qi ms.Ri ms.VAR_parameters_file ms.adaptive_mh_draws ms.alpha ms.banact ms.bayesian_prior ms.beta ms.cms "
+     "ms.coefficients_prior_hyperparameters ms.constants_exclusion ms.contemp_reduced_form "
+     "ms.convergence_ending_value ms.convergence_increment_value ms.convergence_starting_value ms.create_init "
+     "ms.cross_restrictions ms.drop ms.dummy_obs ms.eq_cms ms.eq_ms ms.error_bands ms.file_tag "
+     "ms.filtered_probabilities ms.final_subperiod ms.final_year ms.forecast_data_obs ms.free_param_file ms.freq "
+     "ms.function_convergence_criterion ms.gsig2_lmdm ms.horizon ms.indxestima ms.indxgdls ms.indxgforhat "
+     "ms.indxgimfhat ms.initial_subperiod ms.initial_year ms.log_var ms.lower_cholesky ms.max_block_iterations "
+     "ms.max_iterations_increment_value ms.max_iterations_starting_value ms.max_number_of_stages "
+     "ms.max_repeated_optimization_runs ms.median ms.mh_file ms.mh_replic ms.ms_chain ms.ncms ms.ncsk ms.nlags "
+     "ms.noptions_.ms.nlags ms.number_of_large_perturbations ms.number_of_posterior_draws_after_perturbation "
+     "ms.number_of_small_perturbations ms.output_file_tag ms.parameter_convergence_criterion "
+     "ms.parameter_uncertainty ms.percent_var ms.percentiles ms.proposal_draws ms.proposal_lower_bound "
+     "ms.proposal_type ms.proposal_upper_bound ms.random_function_convergence_criterion "
+     "ms.random_parameter_convergence_criterion ms.real_pseudo_forecast ms.real_time_smoothed_probabilities "
+     "ms.regime ms.regimes ms.restriction_fname ms.save_draws ms.shock_draws ms.shocks_per_parameter "
+     "ms.simulation_file_tag ms.specification ms.thinning_factor ms.tlindx ms.tlnumber ms.upper_cholesky "
+     "ms.use_mean_center ms.varlist ms.vlist ms.vlistlog"),
+    ('refused', 'a setting of the heterogeneity solvers that pydyn does not read',
+     "heterogeneity.calibration.max_iter heterogeneity.calibration.target_equations heterogeneity.calibration.tolf "
+     "heterogeneity.check.tol_check_sum heterogeneity.check.tolf heterogeneity.forward.check_every "
+     "heterogeneity.forward.max_iter heterogeneity.forward.tol heterogeneity.rouwenhorst.grid_size "
+     "heterogeneity.rouwenhorst.max_iter heterogeneity.solve.truncation_horizon heterogeneity.steady_state_file_name "
+     "heterogeneity.steady_state_variable_name heterogeneity.time_iteration.early_stopping "
+     "heterogeneity.time_iteration.learning_rate heterogeneity.time_iteration.max_iter "
+     "heterogeneity.time_iteration.solver_factor heterogeneity.time_iteration.solver_max_iter "
+     "heterogeneity.time_iteration.solver_stop_on_error heterogeneity.time_iteration.solver_tolf "
+     "heterogeneity.time_iteration.solver_tolx heterogeneity.time_iteration.tol"),
+    ('refused', "an optimiser setting that pydyn's port does not read",
+     "cmaes.LogModulo cmaes.LogTime cmaes.Resume cmaes.SaveVariables cmaes.WarnOnEqualFunctionValues "
+     "saopt.maximizer_indicator simpsa.COOL_RATE simpsa.INITIAL_ACCEPTANCE_RATIO "
+     "simpsa.MAX_ITER_TEMP simpsa.MAX_ITER_TEMP_FIRST simpsa.MAX_ITER_TEMP_LAST simpsa.MAX_TIME "
+     "simpsa.MIN_COOLING_FACTOR solveopt.minimizer_indicator"),
+    ('refused', "pydyn takes it from the model block's options only",
+     "block bytecode"),
+    ('refused', "sensitivity and identification take their settings from the command's options",
+     "opt_gsa opt_gsa.alpha2_stab opt_gsa.identification opt_gsa.lik_only opt_gsa.load_stab opt_gsa.morris "
+     "opt_gsa.ppost opt_gsa.pprior opt_gsa.pvalue_corr opt_gsa.pvalue_ks opt_gsa.useautocorr options_ident "
+     "options_ident.ar options_ident.load_ident_files options_ident.useautocorr"),
+    ('refused', 'the OccBin particle filter is not implemented',
+     "occbin.filter.init_periods_using_particles occbin.filter.particle.diagnostics.graph_periods "
+     "occbin.filter.particle.diagnostics.status occbin.filter.particle.draw_states_from_empirical_density "
+     "occbin.filter.particle.empirical_data_density.status occbin.filter.particle.ensemble_kalman_filter "
+     "occbin.filter.particle.number_of_particles "
+     "occbin.filter.particle.state_importance_sampling.logpost_crit_threshold "
+     "occbin.filter.particle.state_importance_sampling.pkf_init "
+     "occbin.filter.particle.state_importance_sampling.slice_burnin "
+     "occbin.filter.particle.state_importance_sampling.slice_override_iteration occbin.filter.particle.status "
+     "occbin.filter.particle.tobit occbin.filter.particle.use_pkf_updated_state_threshold"),
+    ('refused', 'the particle swarm optimiser is not ported',
+     "particleswarm.FunValCheck particleswarm.FunctionTolerance particleswarm.HybridFcn particleswarm.InertiaRange "
+     "particleswarm.MaxIterations particleswarm.MaxStallIterations particleswarm.MaxStallTime particleswarm.MaxTime "
+     "particleswarm.MinNeighborsFraction particleswarm.ObjectiveLimit"),
+    ('refused', 'the pruned skewed Kalman filter is not implemented',
+     "skewed_kalman.mvnlogcdf skewed_kalman.prune_tol skewed_kalman.rank_deficiency_transform"),
+)
+
+
+@functools.lru_cache(maxsize=None)
+def _option_tables():
+    """``(fields Dynare knows, {field pydyn does not act on: (class, reason)})``."""
+    known = frozenset(json.loads((Path(__file__).parent / "data" / "dynare_option_fields.json").read_text()))
+    return known, {f: (cls, reason) for cls, reason, fields in UNREAD_OPTIONS for f in fields.split()}
+
+
+def classify_matlab_option(path):
+    """What becomes of ``options_.<path> = value;`` written by a MATLAB line: None when pydyn acts on the field, else
+    ``(class, reason)`` with the classes of :data:`UNREAD_OPTIONS` or ``unknown`` (neither Dynare nor pydyn knows it)."""
+    if path in HONOURED_MATLAB_OPTIONS or path.startswith("particle.") \
+            or any(path.startswith(h + ".") for h in HONOURED_MATLAB_OPTIONS):
+        return None
+    known, unread = _option_tables()
+    if path in unread:
+        return unread[path]
+    if path in known or any(f.startswith(path + ".") for f in known):
+        return None
+    return "unknown", "neither Dynare 7.2 nor pydyn knows this field"
+
+
+def check_matlab_option_writes(model, changed) -> None:
+    """pydyn.dynare(): ``changed`` holds ``(path, was_there, new value)`` for the fields of options_ that a MATLAB line has just
+    given another value.  A field that could change results is refused; the others that pydyn does not act on are said once."""
+    for path, was_there, value in changed:
+        found = classify_matlab_option(path)
+        if found is None:
+            continue
+        cls, reason = found
+        if cls == "refused":
+            if not was_there and (value is False or getattr(value, "size", 1) == 0):
+                continue                                    # an absent field is off, or empty, to begin with
+            raise UnhonouredOption(f"options_.{path} is set by a MATLAB line, and pydyn does not act on it: {reason}. It "
+                                   "could change results or saved files, so pydyn stops instead of ignoring it (remove the line)")
+        if cls == "unknown":
+            text = f"options_.{path}: {reason}; the value is kept for MATLAB code that reads it back"
+        elif cls == "noeffect":
+            text = f"options_.{path} is ignored: {reason}"
+        else:
+            text = f"options_.{path} is ignored by pydyn: it affects {reason}"
+        warn_once(model, f"MATLAB code in the .mod file: {text}", stacklevel=5)
 
 
 def _leaves(prefix, value):
@@ -251,8 +412,13 @@ def warn_unhonoured_matlab_options(model) -> list:
                 continue
             bad.add(leaf)
     bad = sorted(bad)
-    if bad:
-        warn_once(model, "MATLAB code in the .mod file sets " + ", ".join("options_." + b for b in bad) + ": pydyn does "
+    unknown = [b for b in bad if (classify_matlab_option(b) or ("",))[0] == "unknown"]
+    if unknown:
+        warn_once(model, "MATLAB code in the .mod file sets " + ", ".join("options_." + b for b in unknown) + ": neither Dynare "
+                  "nor pydyn knows these fields (the values are kept for MATLAB code that reads them back)", stacklevel=6)
+    if set(bad) - set(unknown):
+        warn_once(model, "MATLAB code in the .mod file sets " + ", ".join("options_." + b for b in bad if b not in unknown)
+                  + ": pydyn does "
                   "not act on these fields (it keeps the values for MATLAB code that reads them back), so Dynare commands "
                   "that would use them run with their defaults or their own options", stacklevel=6)
     return bad

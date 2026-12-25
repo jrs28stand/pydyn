@@ -427,6 +427,11 @@ def k_order(model, order=None, ys=None, params=None, pruning=None, threads=1, li
     return res
 
 
+#: the inputs (a digest of all that goes to the library) and the result of the last k_order_welfare: evaluate_planner_objective and a line
+#: ``W = k_order_welfare(oo_.dr, M_, options_)`` behind it ask for the same solution
+_last_welfare = [None, None]
+
+
 @_scoped
 def k_order_welfare(model, order=None, ys=None, params=None, pruning=None, qz_criterium=None, Sigma_e=None,
                     threads=1, replicate_bugs=None) -> dict:
@@ -498,9 +503,20 @@ def k_order_welfare(model, order=None, ys=None, params=None, pruning=None, qz_cr
                                             D(vals_a), qz, int(bool(pruning)), int(threads), float(beta), float(U),
                                             I(onnz_a), I(ocols_a), D(ovals_a), sort_keys)
 
+    from . import reflapack
+    head = (order, *(cnt[k] for k in ("nstatic", "npred", "nboth", "nfwrd")), model.n_exo, qz, bool(pruning), float(beta), float(U),
+            reflapack.exact(), reflapack.regroup(), id(lib))
+    digest = hashlib.sha256(repr(head).encode())
+    for a in (ys, Sigma_e, params, dr, nnz_a, rows_a, cols_a, vals_a, onnz_a, ocols_a, ovals_a):
+        digest.update(repr((a.shape, a.dtype.str)).encode())
+        digest.update(a.tobytes(order="A"))
+    key = digest.digest() if int(threads) == 1 else None              # (with more threads the last digits vary from call to call)
+    if key is not None and _last_welfare[0] == key:
+        return {k: v.copy(order="K") for k, v in _last_welfare[1].items()}
+
     # strict first (Dynare's objective_m.cc asserts that every mapped derivative index is sorted); only a model that
     # reaches the assertion is a case of the Dynare bug, and then the index is sorted unless the bug is replicated
-    h = call(0)
+    h, sorted_keys = call(0), False
     if "isSorted" in lib.pydyn_korder_error(h).decode():
         if dynare_bug("korder-welfare-index-order", replicate_bugs):
             try:
@@ -508,7 +524,7 @@ def k_order_welfare(model, order=None, ys=None, params=None, pruning=None, qz_cr
             finally:
                 lib.pydyn_korder_free(h)
         lib.pydyn_korder_free(h)
-        h = call(1)
+        h, sorted_keys = call(1), True
     try:
         err = lib.pydyn_korder_error(h).decode()
         if err:
@@ -520,6 +536,8 @@ def k_order_welfare(model, order=None, ys=None, params=None, pruning=None, qz_cr
             a = np.empty(nr.value * nc.value)
             lib.pydyn_korder_copy(h, f"W_{i}".encode(), D(a))
             out[f"W_{i}"] = a.reshape((nr.value, nc.value), order="F")
+        if key is not None and not sorted_keys:                       # (a model of the bug above is solved, and warned about, each time)
+            _last_welfare[:] = key, {k: v.copy(order="K") for k, v in out.items()}
         return out
     finally:
         lib.pydyn_korder_free(h)

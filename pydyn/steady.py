@@ -764,6 +764,8 @@ def _numerical(model, y0, x, params, tol, maxit, solve_algo=None, tolx=None):
             raise _not_found(model, ys, x, params, "steady state not found (bytecode, solve_algo="
                                                      f"{4 if solve_algo is None else int(solve_algo)})")
         return ys
+    if solve_algo is None and not model.linear and not user_jacobian_flag(model):
+        solve_algo = DYNARE_SOLVE_ALGO               # pydyn's own search would use the analytic Jacobian
     if solve_algo is not None:
         _validate_solve_algo(model, int(solve_algo))
     if getattr(model, "_dynare_solve_algo", None) is not None and _live_linear(model) and \
@@ -2238,6 +2240,8 @@ def _incomplete_lu(model):
     from . import options as _opt
     from .iter_solve import STEADY_ILU
     v = _opt.matlab_option(model, "steady.incomplete_lu") if model is not None else None
+    if v is None:                              # pydyn.dynare(): options_ as it stands
+        v = (getattr(model, "matlab_options", None) or {}).get("steady", {}).get("incomplete_lu")
     return {**STEADY_ILU, **v} if isinstance(v, dict) else dict(STEADY_ILU)
 
 
@@ -2354,6 +2358,51 @@ class _Remember:
         return getattr(self.fun, name)
 
 
+def user_jacobian_flag(model):
+    """options_.jacobian_flag as the .mod file left it (dynare_solve.m reads it: ``false`` makes every solver take forward
+    differences).  True without ``model``, when never set, and inside method_of_moments (default_option_mom_values.m sets it)."""
+    if model is None or getattr(model, "_jacobian_flag_forced", False):
+        return True
+    v = getattr(model, "matlab_options", {}).get("jacobian_flag")
+    return True if v is None else bool(np.all(np.asarray(v)))
+
+
+def refuse_numerical_jacobian(model, where):
+    """A port of dynare_solve that has the analytic Jacobian only must not run where Dynare would take forward differences."""
+    if not user_jacobian_flag(model):
+        raise NotImplementedError(f"options_.jacobian_flag = false with {where}: Dynare computes this Jacobian by finite "
+                                  "differences, which pydyn has not ported there (remove the line, or set it to true)")
+
+
+def _gstep(model):
+    """options_.gstep(1), the smallest step of the forward differences (default_option_values.m: 1e-2)."""
+    v = getattr(model, "matlab_options", {}).get("gstep")
+    return 1e-2 if v is None else float(np.asarray(v, float).reshape(-1)[0])
+
+
+class _ForwardDifference:
+    """The residuals of ``fun`` with the Jacobian that solve1.m, trust_region.m, newton_solve.m and dynare_solve.m compute when
+    ``jacobian_flag`` is false: forward differences with steps ``max(|x|, gstep(1))*eps^(1/3)``."""
+
+    def __init__(self, fun, gstep):
+        self.fun = getattr(fun, "residuals", None) or (lambda y: fun(y)[0])
+        self.gstep = gstep
+
+    def residuals(self, y):
+        return np.asarray(self.fun(y), float).ravel()
+
+    def __call__(self, y):
+        y = np.array(y, float)
+        f = self.residuals(y).copy()
+        dh = np.maximum(np.abs(y), self.gstep) * _EPS ** (1 / 3)
+        J = np.zeros((len(f), len(y)))
+        for j in range(len(y)):
+            z = y.copy()
+            z[j] += dh[j]
+            J[:, j] = (self.residuals(z) - f) / dh[j]
+        return f, J
+
+
 def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=True, stream=None, replicate_dynare_bugs=False,
                  run=None, fsolve_options=None, jacobian_flag=True):
     """matlab/optimization/dynare_solve.m for ``solve_algo`` 1 and 12 (solve1.m: Newton with a line search), 4 (Dulmage-Mendelsohn blocks, then the
@@ -2368,33 +2417,52 @@ def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=
     structurally singular Jacobian. solve_algo 13 solves such a Jacobian without the block
     decomposition.
 
+    With ``run`` (the model), ``options_.jacobian_flag = false`` written in the .mod file makes the Jacobian of every solver the
+    forward-difference one (13 and 14 are then an error, as in Dynare).
+
     ``jacobian_flag=False`` (options_.jacobian_flag as dyn_ramsey_static sets it): ``fun.residuals`` (required) is the residual function;
     solve_algo 0 and 3 then use fsolve's finite-difference Jacobian and csolve's numerical gradient, as Dynare does; for the
     other algorithms ``fun(x)`` must return Dynare's forward-difference Jacobian (``max(|x|, gstep)*eps^(1/3)``), which is the
     one that solve1, trust_region and newton_solve compute themselves."""
     x = np.array(x, float)
     n = len(x)
+    forced_off = jacobian_flag and not user_jacobian_flag(run)      # the .mod file's own options_.jacobian_flag = false
+    if forced_off:
+        if solve_algo in (13, 14):
+            raise ValueError("DYNARE_SOLVE: option solve_algo=13 needs computed Jacobian")     # its text for 14 too
+        fun, jacobian_flag = _ForwardDifference(fun, _gstep(run)), False
+    residuals = None if jacobian_flag else fun.residuals
     if REMEMBER and solve_algo in (2, 4, 9):
         fun = _Remember(fun)
+    # dynare_solve.m evaluates the Jacobian here only when it has one (jacobian_flag): the two tests below look at it only then
     with np.errstate(all="ignore"):
-        fvec, fjac = fun(x)
+        fvec, fjac = fun(x) if jacobian_flag else (residuals(x), None)
     restarted = False
     if _finite(fvec) and np.max(np.abs(fvec), initial=0.0) < tolf:
         return x, False, False
-    if not _finite(fvec, fjac):
+
+    def usable(y):
+        return _finite(*fun(y)) if jacobian_flag else _finite(residuals(y))
+    if not (_finite(fvec, fjac) if jacobian_flag else _finite(fvec)):
         if not randomize:
             return x, True, False
-        start = next(_random_draws(lambda y: _finite(*fun(y)), x, stream, replicate_dynare_bugs, run), None)
+        start = next(_random_draws(usable, x, stream, replicate_dynare_bugs, run), None)
         if start is None:
             return x, True, False
         x, restarted = start, True
+        if jacobian_flag:
+            with np.errstate(all="ignore"):
+                fvec, fjac = fun(x)
+    if not jacobian_flag and solve_algo in (2, 4):
         with np.errstate(all="ignore"):
-            fvec, fjac = fun(x)
+            fjac = fun(x)[1]                                  # dynare_solve.m, for dmperm
     allidx = np.arange(n)
     with np.errstate(all="ignore"):
         if solve_algo == 9:
             x, err, _ = _trust_region(fun, x, allidx, allidx, tolf, tolx, maxit, factor)
             return x, err, restarted
+        if solve_algo in (7, 8) and forced_off:
+            raise ValueError("ilu: A must be a sparse square matrix")   # newton_solve.m: the forward differences are a full matrix
         if solve_algo in (6, 7, 8):                  # newton_solve.m: sparse LU (6), ilu-preconditioned GMRES (7) / BiCGStab (8) inner solver
             x, err, _ = _newton_solve(fun, x, tolf, maxit, solve_algo, run)
             return x, err, restarted

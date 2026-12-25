@@ -2,7 +2,8 @@
 # Build Dynare's k-order perturbation library as a standalone shared library (no MATLAB/Octave).
 # Usage: korder/build.sh /path/to/dynare-7.2   (needs g++ >= 13, gfortran >= 13, BLAS and LAPACK)
 #
-# The library holds, unchanged from Dynare 7.2's sources:
+# The library holds, from Dynare 7.2's sources (two changes, neither of the algorithms: the order of the jobs in thread_pool.cc and the
+# freeing of memory in the Fortran files, both explained where they are made below):
 #  - the C++ k-order library (mex/sources/libkorder) behind korder_capi.cc (k_order_perturbation's gateway) and the
 #    welfare classes of mex/sources/k_order_welfare (k_order_welfare's gateway is korder_capi.cc too; objective_m.cc
 #    is replaced by objective_precomputed.cc);
@@ -40,9 +41,38 @@ ls $L/kord/*.cc $L/sylv/*.cc $L/tl/*.cc $(ls $L/utils/*.cc | grep -v /thread_poo
   | xargs -P "$(nproc)" -I{} sh -c "g++ $FLAGS -c {} -o $OBJ/\$(basename {} .cc).o"
 # Fortran: modules first, in dependency order (one directory for the .mod files)
 F="$OBJ/fortran"
+# Dynare's five Fortran MEX files put their tensors in pointers and never free them: every call loses their memory.  In the copies compiled
+# here each routine frees, just before it returns, what it has allocated itself (never what points to an array of the caller).
+# gfortran 13 loses two more small pieces: the results of index(...) in an array constructor ([index(n,1)]), written out here with the same
+# integers, and the allocatable components of a pointer array when the array is deallocated, freed one by one in local_state_space_iteration_3.
+#   edit FILE LINE before|instead STATEMENTS: puts STATEMENTS before, or in place of, LINE, which must be in FILE exactly once
+edit() {
+  if [ "$(grep -c -x -F "$2" "$1")" != 1 ]; then
+    echo "$1 is not the one of Dynare 7.2 (line '$2'): its memory leak was not mended" >&2; exit 1
+  fi
+  awk -v at="$2" -v how="$3" -v new="$4" '$0 == at { print "! pydyn: memory leak"; print new; if (how == "instead") next } { print }' \
+    "$1" > "$1.new"
+  mv "$1.new" "$1"
+}
+cp "$S/libkordersim/partitions.f08" "$F/partitions.f08"
+edit "$F/partitions.f08" "      parts(1,1)%partition = [index(1,1)]" instead "      allocate(parts(1,1)%partition(1))
+      parts(1,1)%partition(1)%coor = [1]"
+edit "$F/partitions.f08" "         parts(n,n)%partition = [index(n,1)]" instead "         allocate(parts(n,n)%partition(1))
+         allocate(parts(n,n)%partition(1)%coor(n))
+         parts(n,n)%partition(1)%coor = 1"
+edit "$F/partitions.f08" "         parts(1,n)%partition = [index(1,n)]" instead "         allocate(parts(1,n)%partition(1))
+         parts(1,n)%partition(1)%coor = [n]"
+cp "$S/libkordersim/simulation.f08" "$F/simulation.f08"
+edit "$F/simulation.f08" "   end subroutine simulate_pruning" before "      do l=1,order
+         deallocate(psim(l)%m)
+      end do"
+edit "$F/simulation.f08" "   end subroutine simulate" before "      do d=0,order
+         deallocate(h(d)%m)
+         if (d > 1) deallocate(ug(d)%m)
+      end do"
 for f in $S/matlab_mex.F08 $S/blas.F08 $S/pthread.F08 $S/libkordersim/pascal.f08 $S/libkordersim/sort.f08 \
-         $S/libkordersim/partitions.f08 $S/libkordersim/tensors.f08 $S/libkordersim/struct.f08 \
-         $S/libkordersim/simulation.f08; do
+         "$F/partitions.f08" $S/libkordersim/tensors.f08 $S/libkordersim/struct.f08 \
+         "$F/simulation.f08"; do
   gfortran $FFLAGS -J"$F" -I"$F" -c "$f" -o "$F/$(basename "$f").o"
 done
 for m in k_order_simul/mexFunction.f08:k_order_simul k_order_mean/mexFunction.f08:k_order_mean \
@@ -51,6 +81,38 @@ for m in k_order_simul/mexFunction.f08:k_order_simul k_order_mean/mexFunction.f0
          local_state_space_iterations/local_state_space_iteration_3.f08:local_state_space_iteration_3; do
   src=${m%%:*}; name=${m##*:}
   sed "s/name='mexFunction'/name='pydyn_mex_$name'/" "$S/$src" > "$F/$name.f08"
+  END="end subroutine mexFunction"
+  case $name in
+    k_order_mean) edit "$F/$name.f08" "$END" before "   do i=0,order
+      deallocate(fdr(i)%m, udr(i)%m, h(i)%m)
+   end do" ;;
+    folded_to_unfolded_dr) edit "$F/$name.f08" "$END" before "   do d=0,order
+      deallocate(fdr(d)%m)
+   end do" ;;
+    local_state_space_iteration_k)
+      edit "$F/$name.f08" "   end subroutine thread_eval" before "      do i=0,thread_data%order
+         deallocate(h(i)%m)
+      end do"
+      edit "$F/$name.f08" "$END" before "   do i=0,order
+      deallocate(udr(i)%m)
+   end do
+   deallocate(thread_data%udr)" ;;
+    local_state_space_iteration_3) edit "$F/$name.f08" "$END" before "   do i=1,size(td3%xx_idcs)
+      deallocate(td3%xx_idcs(i)%coor)
+   end do
+   do i=1,size(td3%uu_idcs)
+      deallocate(td3%uu_idcs(i)%coor)
+   end do
+   do i=1,size(td3%xxx_idcs)
+      deallocate(td3%xxx_idcs(i)%coor)
+   end do
+   do i=1,size(td3%uuu_idcs)
+      deallocate(td3%uuu_idcs(i)%coor)
+   end do
+   deallocate(td3%xx_idcs, td3%uu_idcs, td3%xxx_idcs, td3%uuu_idcs, &
+             &td3%ghx, td3%ghu, td3%ghuu, td3%ghxu, td3%ghxx, td3%ghxxx, td3%ghuuu, &
+             &td3%ghxxu, td3%ghxuu, td3%ghxss, td3%ghuss)" ;;
+  esac
   gfortran $FFLAGS -J"$F" -I"$F" -c "$F/$name.f08" -o "$F/$name.o"
 done
 UMF=""

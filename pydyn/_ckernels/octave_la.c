@@ -704,8 +704,12 @@ typedef void (*trcon_r)(const char *, const char *, const char *, const int *, c
                         int *, size_t, size_t, size_t);
 static gecon_r r_gecon; static pocon_r r_pocon; static trcon_r r_trcon;
 
-void pydyn_oct_set_lapack(void *gecon, void *pocon, void *trcon)
+#define LU_NB 64                          /* ilaenv's block size for dgetrf */
+static getrf_r r_getrf2;
+
+void pydyn_oct_set_lapack(void *gecon, void *pocon, void *trcon, void *getrf2_)
 {
+    r_getrf2 = (getrf_r)getrf2_;
     r_gecon = (gecon_r)gecon; r_pocon = (pocon_r)pocon; r_trcon = (trcon_r)trcon;
 }
 
@@ -739,6 +743,81 @@ static double oct_norm1(int n, const double *A)             /* the first non-fin
     return r;
 }
 
+/* C -= A B as the reference dgemm: every element takes its products in the order of the inner index.  A: m x k, B: k x n, column-major.
+ * Tiles of 8 rows and 6 columns stay in registers while the inner index runs; the order for one element does not change. */
+typedef double gv8 __attribute__((vector_size(64), aligned(8)));
+
+#if defined(__GNUC__) && !defined(__clang__) && defined(__x86_64__) && defined(__linux__)
+__attribute__((target_clones("avx512f", "avx2", "default")))
+#endif
+static void gemm_minus(int m, int n, int k, const double *A, size_t lda, const double *B, size_t ldb, double *C, size_t ldc)
+{
+    double pack[8 * LU_NB], bp[6 * LU_NB], c[6][8];
+    for (int j0 = 0; j0 < n; j0 += 6) {
+        int nb = n - j0 < 6 ? n - j0 : 6;
+        for (int l = 0; l < k; l++)
+            for (int j = 0; j < 6; j++) bp[6 * l + j] = j < nb ? -B[l + (j0 + j) * ldb] : 0.0;
+        for (int i0 = 0; i0 < m; i0 += 8) {
+            int mb = m - i0 < 8 ? m - i0 : 8;
+            const double *a = A + i0;
+            size_t la = lda;
+            if (mb < 8) {
+                for (int l = 0; l < k; l++)
+                    for (int i = 0; i < 8; i++) pack[8 * l + i] = i < mb ? A[i0 + i + l * lda] : 0.0;
+                a = pack;
+                la = 8;
+            }
+            for (int j = 0; j < 6; j++)
+                for (int i = 0; i < 8; i++) c[j][i] = j < nb && i < mb ? C[i0 + i + (j0 + j) * ldc] : 0.0;
+            gv8 c0 = *(gv8 *)c[0], c1 = *(gv8 *)c[1], c2 = *(gv8 *)c[2], c3 = *(gv8 *)c[3], c4 = *(gv8 *)c[4], c5 = *(gv8 *)c[5];
+            for (int l = 0; l < k; l++) {
+                const gv8 v = *(const gv8 *)(a + l * la);
+                const double *t = bp + 6 * l;
+                c0 += t[0] * v; c1 += t[1] * v; c2 += t[2] * v;
+                c3 += t[3] * v; c4 += t[4] * v; c5 += t[5] * v;
+            }
+            *(gv8 *)c[0] = c0; *(gv8 *)c[1] = c1; *(gv8 *)c[2] = c2; *(gv8 *)c[3] = c3; *(gv8 *)c[4] = c4; *(gv8 *)c[5] = c5;
+            for (int j = 0; j < nb; j++)
+                for (int i = 0; i < mb; i++) C[i0 + i + (j0 + j) * ldc] = c[j][i];
+        }
+    }
+}
+
+/* The reference dgetrf (blocks of 64 columns, dgetrf2 for the panels) with the operations on every element in the same order. */
+static void getrf_blocked(int n, double *A, int *ip, int *info)
+{
+    size_t ld = (size_t)n;
+    *info = 0;
+    for (int j = 0; j < n; j += LU_NB) {
+        int jb = n - j < LU_NB ? n - j : LU_NB, m = n - j, st = 0;
+        r_getrf2(&m, &jb, A + j + j * ld, &n, ip + j, &st);
+        if (*info == 0 && st > 0) *info = st + j;
+        for (int i = j; i < j + jb; i++) {
+            ip[i] += j;
+            int p = ip[i] - 1;
+            if (p != i)
+                for (int c = 0; c < n; c++) {
+                    if (c == j) c = j + jb;                                       /* dgetrf2 has swapped its own columns */
+                    if (c >= n) break;
+                    double t = A[i + c * ld];
+                    A[i + c * ld] = A[p + c * ld];
+                    A[p + c * ld] = t;
+                }
+        }
+        int r = j + jb;
+        if (r >= n) break;
+        for (int c = r; c < n; c++) {                                             /* dtrsm, left, lower, unit */
+            double *b = A + j + c * ld;
+            for (int k = 0; k < jb; k++)
+                if (b[k] != 0.0) {
+                    const double *a = A + j + (j + k) * ld;
+                    for (int i = k + 1; i < jb; i++) b[i] -= b[k] * a[i];
+                }
+        }
+        gemm_minus(n - r, n - r, jb, A + r + j * ld, ld, A + j + r * ld, ld, A + r + r * ld, ld);
+    }
+}
+
 int pydyn_oct_solve(int n, int nrhs, const char *A, int64_t a0, int64_t a1, int trans, int typ, double *X, double *rc)
 {
     double st[8 * 24 * 2 + 4 * 24], *F = n <= 13 ? st : (double *)malloc(sizeof(double) * (size_t)n * (2 * (size_t)n + 4));
@@ -767,7 +846,8 @@ int pydyn_oct_solve(int n, int nrhs, const char *A, int64_t a0, int64_t a1, int 
             else { r_potrs("L", &n, &nrhs, W, &n, X, &n, &i2, 1); goto done; }
         }
     }
-    r_getrf(&n, &n, F, &n, iw + n, &info);
+    if (n > 2 * LU_NB && r_getrf2) getrf_blocked(n, F, iw + n, &info);
+    else r_getrf(&n, &n, F, &n, iw + n, &info);
     if (info != 0) { ret = -1; goto done; }
     r_gecon("1", &n, F, &n, &anorm, &r, work, iw, &i2, 1);
     if (!X) { rc[0] = r; ret = 1; goto done; }
@@ -777,4 +857,13 @@ done:
     if (F != st) free(F);
     if (iw != ist) free(iw);
     return ret;
+}
+
+/* the factorisation alone (tests): 0 the reference dgetrf, 1 the one above; returns info */
+int pydyn_oct_getrf(int n, double *A, int *ip, int blocked)
+{
+    int info = 0;
+    if (blocked) getrf_blocked(n, A, ip, &info);
+    else r_getrf(&n, &n, A, &n, ip, &info);
+    return info;
 }

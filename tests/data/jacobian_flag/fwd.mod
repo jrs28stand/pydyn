@@ -1,0 +1,13 @@
+var y c;
+varexo e;
+model;
+exp(y) = 3 + 0.1*c + 0.1*y(-1) + e;
+c = 0.5*y^3 + 0.2*c(+1);
+end;
+initval; y=1.2; c=1; e=0; end;
+steady;
+options_.jacobian_flag = false;
+shocks; var e; periods 1; values 0.5; end;
+perfect_foresight_setup(periods=5);
+perfect_foresight_solver(stack_solve_algo=7, tolf=1e-3, tolx=1e-10);
+fprintf('%.17g\n', oo_.endo_simul);

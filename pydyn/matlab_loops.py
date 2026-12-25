@@ -864,6 +864,10 @@ class _Gen:
 
     def stmt(self, s):
         t = type(s)
+        if t is _ml.Assign and self.I.printing and _ml.assigns_options(s):
+            raise _Ineligible("a write into options_, which the interpreter checks")
+        if s.echo and self.I.printing and (t is _ml.Assign or t is _ml.ExprStmt):
+            raise _Ineligible("a statement that shows its value")
         if t is _ml.Assign:
             return self.assign(s)
         if t is _ml.If:
@@ -934,7 +938,8 @@ class _Gen:
             name, args = e.base.name, e.args
         else:
             raise _Ineligible("expression statement")
-        if self.variable(name) or _ml.LAZY.get(name) is not _ml._noop or not self.free(name):
+        if self.variable(name) or _ml.LAZY.get(name) is not _ml._noop or not self.free(name) \
+                or self.I.printing and name in _ml.PRINT_FUNCS:
             raise _Ineligible("expression statement")
         for a in args:
             if type(a) in (_ml.Str, _ml.Num, _ml.ColonAll):

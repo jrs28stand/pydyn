@@ -583,6 +583,8 @@ class Tree:
             elif np.all(np.isfinite(f0)) and np.max(np.abs(f0)) < tolf:
                 err, ynew = False, np.asarray(y, float)
             else:
+                from .steady import refuse_numerical_jacobian
+                refuse_numerical_jacobian(self.model, "the stochastic extended path (ep.solve_algo=9)")
                 ynew, err = _ep.trust_region(fun, y, tolf, tolx, int(o["simul.maxit"]),
                                              o.get("trust_region_initial_step_bound_factor", 1.0))
         out = endo_simul.copy()
@@ -803,7 +805,8 @@ def _other_solver(tree, fun, y, algo, o):
     complementarity conditions in every block, else pydyn's port of dynare_solve on the sparse system.  Returns ``(y, errorflag)``."""
     if algo != 10:
         from . import stacked_solve as _ss
-        ynew, err, _ = _ss._solve(_ss._Problem(lambda z, jac: fun(z)), np.asarray(y, float), o, getattr(tree.model, "_dynare_stream", None))
+        ynew, err, _ = _ss._solve(_ss._Problem(lambda z, jac: fun(z)), np.asarray(y, float), o, getattr(tree.model, "_dynare_stream", None),
+                                  tree.model)
         return ynew, bool(err)
     lb, ub, eq = _pf.complementarity_conditions(tree.model, tree.params)
     n = tree.n

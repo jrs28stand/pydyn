@@ -45,6 +45,7 @@ from __future__ import annotations
 import warnings
 from dataclasses import dataclass, field
 
+import functools
 import math
 import numpy as np
 from scipy import linalg, sparse
@@ -175,12 +176,21 @@ def get_lower_cholesky_covariance(Sigma_e, add_tiny_number_to_cholesky=1e-14):
     nz = np.nonzero(sd != 0)[0]
     out = np.zeros_like(S)
     sub = S[np.ix_(nz, nz)]
+
+    def factor(A):
+        from . import reflapack as _rl
+        if not (_rl.exact() and A.size and np.isfinite(A).all()):
+            return np.linalg.cholesky(A)
+        L, info = _rl._potrf_lower(A)                       # chol(A, 'lower') of Octave
+        if info:
+            raise np.linalg.LinAlgError
+        return np.tril(L)
     try:
-        out[np.ix_(nz, nz)] = np.linalg.cholesky(sub)
+        out[np.ix_(nz, nz)] = factor(sub)
     except np.linalg.LinAlgError:
         print("Non-positive definite covariance matrix encountered. "
               "Using add_tiny_number_to_cholesky one the diagonal.")
-        out[np.ix_(nz, nz)] = np.linalg.cholesky(sub + add_tiny_number_to_cholesky * np.eye(len(nz)))
+        out[np.ix_(nz, nz)] = factor(sub + add_tiny_number_to_cholesky * np.eye(len(nz)))
     return out
 
 
@@ -234,12 +244,27 @@ def hp_matrix(T, s):
     return D.tocsc()
 
 
+@functools.lru_cache(maxsize=8)
+def _hp_band(T, s):
+    """The lower band of :func:`hp_matrix` (T x 3: the diagonal and the two below it)."""
+    D, d = hp_matrix(T, s), np.zeros((T, 3))
+    for k in range(3):
+        d[:max(T - k, 0), k] = D.diagonal(-k)
+    d.setflags(write=False)
+    return d
+
+
 def hp_filter(y, lamb=1600.0):
     """``sample_hp_filter.m``: returns ``(trend, cycle)`` for a (T, n) array."""
     y = np.asarray(y, float)
     y2 = y.reshape(len(y), -1)
     T = y2.shape[0]
     s = float(lamb)
+    from . import _ckernel
+    if _ckernel.lib() is not None and np.isfinite(y2).all() and s > 0:
+        # Octave's D\\y for this matrix (banded Cholesky, DPBTRF and DPBTRS), bit for bit; also the fastest way
+        trend = _ckernel.hp_ref(_hp_band(T, s), y2)
+        return trend.reshape(y.shape), (y2 - trend).reshape(y.shape)
     D = hp_matrix(T, s)
     trend = np.column_stack([spsolve(D, y2[:, j]) for j in range(y2.shape[1])])
     return trend.reshape(y.shape), (y2 - trend).reshape(y.shape)
@@ -272,6 +297,10 @@ def one_sided_hp_filter(y, lamb=1600.0):
         P = Tm @ P @ Tm.T + Q + R * np.outer(K, K)
         Ks.append(K)
     last[0] = P
+    from . import _ckernel
+    if _ckernel.lib() is not None and T > 1:              # the loop below, compiled
+        trend = _ckernel.hp1_filter(np.array(Ks[:T]), y2)
+        return trend.reshape(y.shape), (y2 - trend).reshape(y.shape)
     for k in range(n):
         x = np.array([2 * y2[0, k] - y2[1, k], 3 * y2[0, k] - 2 * y2[1, k]])
         yk = y2[:, k].tolist()
@@ -288,12 +317,20 @@ def baxter_king_filter(y, high_frequency=6, low_frequency=32, K=12):
     hf, lf = 2.0 * np.pi / high_frequency, 2.0 * np.pi / low_frequency
     lp = np.arange(1, K + 1)
     w = np.zeros(K + 1)
-    w[1:] = (np.sin(lp * hf) - np.sin(lp * lf)) / (lp * np.pi)
+    from . import reflapack
+    exact = reflapack.exact()
+    w[1:] = (np.sin(lp * hf) - np.sin(lp * lf)) / (lp * np.pi) if not exact else [
+        (math.sin(j * hf) - math.sin(j * lf)) / (j * np.pi) for j in range(1, K + 1)]
     w[0] = (hf - lf) / np.pi
     target = 1.0 if low_frequency > 1000 else 0.0
-    w = w + (target - (w[0] + 2 * w[1:].sum())) / (2 * K + 1)
+    w = w + (target - (w[0] + 2 * (np.cumsum(w[1:])[-1] if exact else w[1:].sum()))) / (2 * K + 1)
     w = np.concatenate([w[:0:-1], w])
     T = y2.shape[0]
+    if exact and T > 2 * K:                           # weights'*data(t-K:t+K,:), summed in sequence as DGEMV does
+        out = np.zeros((T - 2 * K, y2.shape[1]))
+        for k in range(2 * K + 1):
+            out += w[k] * y2[k:k + T - 2 * K]
+        return out.reshape((T - 2 * K,) + y.shape[1:])
     from . import _ckernel
     if _ckernel.lib() is not None and T > 2 * K:      # compiled loop, bit for bit with the one below
         return _ckernel.bk_filter(w, y2, K).reshape((T - 2 * K,) + y.shape[1:])
@@ -526,13 +563,14 @@ def _compute_variance_decomposition(R, Sigma, o, A, aa, ghu_s, stationary, idx_s
     if R.nexo == 1:
         return np.ones((nvars, 1))
     cs = get_lower_cholesky_covariance(Sigma, o["add_tiny_number_to_cholesky"])
-    b1 = ghu_s @ cs
-    b2 = R.ghu[idx_stat] @ cs
+    mul, lyap = _products()
+    b1 = mul(ghu_s, cs)
+    b2 = mul(R.ghu[idx_stat], cs)
     out = np.full((nvars, R.nexo), np.nan)
     total = 0.0
     for i in range(R.nexo):
-        Vx, _ = lyapunov_symm(A, np.outer(b1[:, i], b1[:, i]), o["qz_criterium"], o["lyapunov_complex_threshold"])
-        vx2 = np.diag(aa @ Vx @ aa.T + np.outer(b2[:, i], b2[:, i]))
+        Vx, _ = lyap(A, np.outer(b1[:, i], b1[:, i]), o["qz_criterium"], o["lyapunov_complex_threshold"])
+        vx2 = np.diag(mul(aa, Vx, aa, t=True) + np.outer(b2[:, i], b2[:, i]))
         out[stationary, i] = vx2
         total = total + vx2
     if warn and not o["pruning"]:
@@ -634,6 +672,33 @@ def _left_divide(A, b):
     return x if rcond > np.finfo(float).eps else np.linalg.lstsq(A, b, rcond=None)[0]
 
 
+def _products():
+    """``(product, lyapunov_symm)``: Octave's operators in Octave mode (:mod:`pydyn.reflapack`), numpy's otherwise.  ``product(a, b,
+    ..., t=True)`` multiplies from the left, the last factor transposed with ``t``."""
+    from . import reflapack as _rl
+    if _rl.exact():
+        from .kalman import lyapunov_symm_octave
+
+        def product(*f, t=False):
+            x = f[0]
+            for i, y in enumerate(f[1:], 2):
+                x = _rl.mtimes(x, y, tb=t and i == len(f))
+            return x
+
+        def lyap(a, b, qz, threshold):
+            if a.shape[0] == 0:
+                return lyapunov_symm(a, b, qz, threshold)
+            return lyapunov_symm_octave(a, b, qz, threshold, return_u=True)
+        return product, lyap
+
+    def product(*f, t=False):
+        x = f[0]
+        for i, y in enumerate(f[1:], 2):
+            x = x @ (y.T if t and i == len(f) else y)
+        return x
+    return product, lyapunov_symm
+
+
 def _th_autocovariances(R, Sigma, ivar, o, nodecomposition):
     """``th_autocovariances.m`` for orders 1 and 2 (order 2 only adds the mean correction).
 
@@ -651,17 +716,18 @@ def _th_autocovariances(R, Sigma, ivar, o, nodecomposition):
     inv = R.inv_order_var
     ghu_s = ghu[R.index_states]
     A = ghx[R.index_states, :]
+    mul, lyap = _products()
     gamma = [None] * (nar + 2)
     Vx = None
     if filtered:
         idx_stat = inv[ivar]
         stationary = np.arange(nvar)
     else:
-        Vx, u = lyapunov_symm(A, ghu_s @ Sigma @ ghu_s.T, o["qz_criterium"], o["lyapunov_complex_threshold"])
+        Vx, u = lyap(A, mul(ghu_s, Sigma, ghu_s, t=True), o["qz_criterium"], o["lyapunov_complex_threshold"])
         idx_stat = inv[ivar]
         stationary = np.arange(nvar)
         if u.shape[1] > 0:
-            x = np.abs(ghx @ u)
+            x = np.abs(mul(ghx, u))
             stationary = np.nonzero(np.all(x[inv[ivar]] < o["schur_vec_tol"], axis=1))[0]
             idx_stat = inv[ivar[stationary]]
     mean_corr = None
@@ -682,19 +748,19 @@ def _th_autocovariances(R, Sigma, ivar, o, nodecomposition):
     bb = ghu[idx_stat]
     if not filtered:
         v = np.full((nvar, nvar), np.nan)
-        v[np.ix_(stationary, stationary)] = aa @ Vx @ aa.T + bb @ Sigma @ bb.T
+        v[np.ix_(stationary, stationary)] = mul(aa, Vx, aa, t=True) + mul(bb, Sigma, bb, t=True)
         v = np.where(np.abs(v) < 1e-12, 0.0, v)
         gamma[0] = v
         if nar > 0:
-            vxy = A @ Vx @ aa.T + ghu_s @ Sigma @ bb.T
+            vxy = mul(A, Vx, aa, t=True) + mul(ghu_s, Sigma, bb, t=True)
             sy = np.sqrt(np.diag(v))[stationary]
             sy = np.outer(sy, sy)
             with np.errstate(all="ignore"):
                 for i in range(1, nar + 1):
                     g = np.full((nvar, nvar), np.nan)
-                    g[np.ix_(stationary, stationary)] = (aa @ vxy) / sy
+                    g[np.ix_(stationary, stationary)] = mul(aa, vxy) / sy
                     gamma[i] = g
-                    vxy = A @ vxy
+                    vxy = mul(A, vxy)
         if not nodecomposition and R.nexo > 0 and len(stationary) > 0:
             vd = _compute_variance_decomposition(R, Sigma, o, A, aa, ghu_s, stationary, idx_stat, nvar,
                                                  np.diag(v[np.ix_(stationary, stationary)]))

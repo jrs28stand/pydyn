@@ -321,6 +321,48 @@ SPECS = {
             'skewed_kalman.mvnlogcdf', 'skewed_kalman.prune_tol', 'skewed_kalman.rank_deficiency_transform'
         }),
     ),
+    'sensitivity': dict(                      # pydyn/results_gsa.py
+        honoured=frozenset({
+            'Nsam', 'alpha2_redform', 'alpha2_rmse', 'alpha2_stab', 'alpha_rmse', 'ar', 'datafile', 'diffuse_filter', 'diffuse_kalman_tol',
+            'filter_covariance', 'filter_decomposition', 'first_obs', 'heteroskedastic_filter', 'identification', 'ilptau', 'istart_rmse',
+            'kalman_algo', 'kalman_tol', 'ksstat_redform', 'lik_init', 'lik_only', 'load_ident_files', 'load_redform', 'load_rmse', 'load_stab',
+            'loglinear', 'logtrans_redform', 'mode_file', 'morris', 'morris_nliv', 'morris_ntra', 'namendo', 'namexo', 'namlagendo',
+            'neighborhood_width', 'nobs', 'pfilt_rmse', 'ppost', 'pprior', 'prefilter', 'presample', 'prior_range', 'pvalue_corr', 'pvalue_ks',
+            'redform', 'rmse', 'smoothed_state_uncertainty', 'smoother_redux', 'stab', 'threshold_redform',
+            'use_univariate_filters_if_singularity_is_detected', 'use_univariate_smoother_if_singularity_is_detected', 'useautocorr', 'var_rmse'
+        }),
+        harmless=frozenset({
+            'graph_format', 'nodisplay', 'nograph'
+        }),
+        refused=frozenset({
+            'analytic_derivation', 'analytic_derivation_mode', 'forecasts.conf_sig', 'mh_conf_sig', 'skewed_kalman.mvnlogcdf',
+            'skewed_kalman.prune_tol', 'skewed_kalman.rank_deficiency_transform', 'updated_covariance'
+        }),
+    ),
+    'bvar_density': dict(                     # pydyn/results_bvar.py
+        honoured=frozenset({
+            'bvar_prior_decay', 'bvar_prior_flat', 'bvar_prior_lambda', 'bvar_prior_mu', 'bvar_prior_omega', 'bvar_prior_tau', 'bvar_prior_train',
+            'datafile', 'first_obs', 'nobs', 'noconstant', 'prefilter', 'presample', 'xls_range', 'xls_sheet'
+        }),
+        harmless=frozenset(),
+        refused=frozenset(),
+    ),
+    'bvar_forecast': dict(
+        honoured=frozenset({
+            'bvar.conf_sig', 'bvar_prior_decay', 'bvar_prior_flat', 'bvar_prior_lambda', 'bvar_prior_mu', 'bvar_prior_omega', 'bvar_prior_tau',
+            'bvar_prior_train', 'bvar_replic', 'datafile', 'first_obs', 'forecast', 'nobs', 'noconstant', 'prefilter', 'presample', 'xls_range',
+            'xls_sheet'
+        }),
+        harmless=frozenset(),
+        refused=frozenset(),
+    ),
+    'irf_calibration': dict(
+        honoured=frozenset({
+            'relative_irf'
+        }),
+        harmless=frozenset(),
+        refused=frozenset(),
+    ),
     'smoother_2_histval': dict(
         honoured=frozenset({
             'invars', 'outfile', 'outvars', 'period'
@@ -565,6 +607,11 @@ def refused_options(statement, options):
 NO_EFFECT = {
     ("calib_smoother", "updated_covariance"): "none of its filters and smoothers reads options_.updated_covariance",
     ("estimation", "noconstant"): "dynare_estimation_init.m sets options_.noconstant = 0 on every path",
+    ("sensitivity", "updated_covariance"): "none of its filters and smoothers reads options_.updated_covariance",
+    ("sensitivity", "forecasts.conf_sig"): "no code of matlab/+gsa reads options_gsa.forecasts.conf_sig",
+    ("sensitivity", "mh_conf_sig"): "map_calibration.m reads options_.mh_conf_sig, not the option of the command",
+    ("sensitivity", "analytic_derivation"): "no code of matlab/+gsa reads it",
+    ("sensitivity", "analytic_derivation_mode"): "no code of matlab/+gsa reads it",
 }
 
 
@@ -617,3 +664,70 @@ _promote("estimation", sorted(k for k in SPECS["estimation"]["refused"] if k.sta
 for _name, _k in NO_EFFECT:                    # accepted, with a warning (no_effect)
     if _k in SPECS[_name]["refused"]:
         _promote(_name, [_k])
+
+
+# ------------------------------------------------------------------------------------------------ method_of_moments
+#: manual names of the options of ``method_of_moments`` -> the fields of options_mom_ the preprocessor writes (DynareBison.yy)
+MOM_OPTION_FIELDS = {
+    **{k: k for k in (
+        "add_tiny_number_to_cholesky", "additional_optimizer_steps", "aim_solver", "cova_compute", "datafile", "dirname",
+        "dr_cycle_reduction_maxiter", "dr_cycle_reduction_tol", "dr_logarithmic_reduction_maxiter", "dr_logarithmic_reduction_tol", "drop",
+        "first_obs", "graph_format", "hp_filter", "huge_number", "k_order_solver", "load_mh_file", "load_results_after_load_mh", "logdata",
+        "lyapunov_complex_threshold", "lyapunov_doubling_tol", "lyapunov_fixed_point_tol", "mh_conf_sig", "mh_drop", "mh_init_scale_factor",
+        "mh_jscale", "mh_posterior_mode_estimation", "mh_recover", "mh_replic", "mode_compute", "mode_file", "nobs", "nodiagnostic",
+        "nodisplay", "nograph", "noprint", "one_sided_hp_filter", "order", "plot_priors", "posterior_max_subsample_draws", "prefilter",
+        "prior_trunc", "pruning", "qz_criterium", "qz_zero_threshold", "relative_irf", "replic", "schur_vec_tol", "silent_optimizer",
+        "sub_draws", "xls_range", "xls_sheet")},
+    **{k: "mom." + k for k in ("analytic_jacobian", "analytic_standard_errors", "bartlett_kernel_lag", "bounded_shock_support", "burnin",
+                               "mom_method", "penalized_estimator", "se_tolx", "seed", "simulation_method", "simulation_multiple", "verbose",
+                               "weighting_matrix", "weighting_matrix_scaling_factor")},
+    "irf_matching_file": "mom.irf_matching_file.name", "bandpass_filter": "bandpass.passband",
+    "brooks_gelman_plotrows": "convergence.brooksgelman.plotrows", "geweke_interval": "convergence.geweke.geweke_interval",
+    "taper_steps": "convergence.geweke.taper_steps", "raftery_lewis_diagnostics": "convergence.rafterylewis.indicator",
+    "raftery_lewis_qrs": "convergence.rafterylewis.qrs", "mcmc_jumping_covariance": "MCMC_jumping_covariance",
+    "mh_initialize_from_previous_mcmc": "mh_initialize_from_previous_mcmc.status",
+    "mh_initialize_from_previous_mcmc_directory": "mh_initialize_from_previous_mcmc.directory",
+    "mh_initialize_from_previous_mcmc_prior": "mh_initialize_from_previous_mcmc.prior",
+    "mh_initialize_from_previous_mcmc_record": "mh_initialize_from_previous_mcmc.record", "mh_nblocks": "mh_nblck",
+    "mh_tune_guess": "mh_tune_jscale.guess", "mh_tune_jscale": "mh_tune_jscale.target", "mode_check": "mode_check.status",
+    "mode_check_neighbourhood_size": "mode_check.neighbourhood_size", "mode_check_number_of_points": "mode_check.number_of_points",
+    "mode_check_symmetric_plots": "mode_check.symmetric_plots", "optim": "optim_opt", "posterior_sampler_options":
+    "posterior_sampler_options.sampling_opt", "posterior_sampling_method": "posterior_sampler_options.posterior_sampling_method", "tex": "TeX",
+    "no_posterior_kernel_density": "estimation.moments_posterior_density.indicator",
+    "use_penalized_objective_for_hessian": "hessian.use_penalized_objective",
+}
+SPECS["method_of_moments"] = dict(
+    honoured=frozenset(MOM_OPTION_FIELDS.values()) | {"mh_tune_jscale.status", "bandpass.indicator", "dr_cycle_reduction",
+                                                      "dr_logarithmic_reduction", "lyapunov_db", "lyapunov_fp", "lyapunov_srs"},
+    harmless=frozenset(), refused=frozenset())
+#: lyapunov= / dr= of the command -> the flag set
+_MOM_CHOICES = {"lyapunov": {"doubling": "lyapunov_db", "fixed_point": "lyapunov_fp", "square_root_solver": "lyapunov_srs", "default": None},
+                "dr": {"cycle_reduction": "dr_cycle_reduction", "logarithmic_reduction": "dr_logarithmic_reduction", "default": None}}
+
+
+def mom_option_names(mom_method, options):
+    """The options of ``method_of_moments`` with the manual's names as the preprocessor's JSON holds them (for
+    ``Results.method_of_moments``)."""
+    out = {"mom.mom_method": str(mom_method).upper()}
+    for k, v in options.items():
+        if k in _MOM_CHOICES:
+            if v not in _MOM_CHOICES[k]:
+                raise ValueError(f"method_of_moments: {k}={v!r} (one of {', '.join(_MOM_CHOICES[k])})")
+            if _MOM_CHOICES[k][v]:
+                out[_MOM_CHOICES[k][v]] = True
+            continue
+        field = MOM_OPTION_FIELDS.get(k, k if k in SPECS["method_of_moments"]["honoured"] else None)
+        if field is None:
+            raise ValueError(f"method_of_moments has no option {k!r}")
+        if k == "bandpass_filter":
+            out["bandpass.indicator"] = True
+        if k == "mh_tune_jscale":
+            out["mh_tune_jscale.status"] = bool(v)
+            if v is True or not v:
+                continue
+        if k == "no_posterior_kernel_density":
+            v = not v
+        if k == "weighting_matrix" and isinstance(v, str):
+            v = [v]
+        out[field] = v
+    return out

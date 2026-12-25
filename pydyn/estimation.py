@@ -533,7 +533,7 @@ def _self_contained_names(text):
         if k < len(ln) and ("'" in ln[:k] or '"' in ln[:k]):
             return None
         lines.append(ln[:k])
-    code = "\n".join(lines)
+    code = re.sub(r"(?m)^([ \t]*)clear((?:[ \t]+[A-Za-z_]\w*)+[ \t]*;?[ \t]*)$", r"\1\2", "\n".join(lines))      # clear <own variables>;
     names = set(re.findall(r"(?<![\w.])[A-Za-z_]\w*", code))
     own = set(re.findall(r"(?:^|[;\n])[ \t]*([A-Za-z_]\w*)[ \t]*=(?!=)", code))
     return names if names <= (own | _PURE_FUNCS) else None
@@ -1399,6 +1399,40 @@ def refuse_use_parallel(opt, command, error=None):
                     "it to false")
 
 
+#: options_.<structure> of the optimisers and the ``optim`` names of their fields (dynare_minimize_objective.m)
+_OPTIMIZER_STRUCTS = {
+    2: ("saopt", {k: k for k in ("neps", "rt", "MaxIter", "TolFun", "verbosity", "initial_temperature", "ns", "nt", "step_length_c",
+                                 "initial_step_length")}),
+    4: ("csminwel", {"tolerance.f": "TolFun", "maxiter": "MaxIter", "verbosity": "verbosity", "Save_files": "SaveFiles"}),
+    5: ("newrat", {"tolerance.f": "TolFun", "tolerance.gstep": "TolGstep", "tolerance.gstep_rel": "TolGstepRel", "hess": "Hessian",
+                   "maxiter": "MaxIter", "robust": "robust", "verbosity": "verbosity", "Save_files": "SaveFiles"}),
+    6: ("gmhmaxlik", {"iterations": "NumberOfMh", "number": "ncov-mh", "nscale": "nscale-mh", "nclimb": "nclimb-mh",
+                      "target": "AcceptanceRateTarget"}),
+    8: ("simplex", {"tolerance.f": "TolFun", "tolerance.x": "TolX", "maxiter": "MaxIter", "maxfcall": "MaxFunEvals",
+                    "maxfcallfactor": "MaxFunEvalFactor", "delta_factor": "InitialSimplexSize", "verbosity": "verbosity"}),
+    9: ("cmaes", {"TolFun": "TolFun", "TolX": "TolX", "MaxIter": "MaxIter", "MaxFunEvals": "MaxFunEvals"}),
+    10: ("simpsa", {"TOLFUN": "TolFun", "TOLX": "TolX", "TEMP_END": "EndTemperature", "MAX_ITER_TOTAL": "MaxIter",
+                    "MAX_FUN_EVALS": "MaxFunEvals"}),
+    101: ("solveopt", {k: k for k in ("TolX", "TolFun", "MaxIter", "verbosity", "TolXConstraint", "SpaceDilation", "LBGradientStep")}),
+}
+
+
+@functools.lru_cache(maxsize=None)
+def _struct_defaults(name):
+    """``((field, default), ...)`` of ``options_.<name>`` (default_option_values.m); nested fields with a dot."""
+    from .results import default_options
+    out = []
+
+    def walk(o, prefix):
+        for k, v in o.items():
+            if hasattr(v, "items"):
+                walk(v, prefix + k + ".")
+            else:
+                out.append((prefix + k, v))
+    walk(default_options()[name], "")
+    return tuple(out)
+
+
 def _parse_optim(spec) -> dict:
     """The ``optim`` option: Dynare's ``('NAME', VALUE, ...)`` string from the JSON, a dict, or a
     sequence of names and values."""
@@ -1419,8 +1453,10 @@ def _parse_optim(spec) -> dict:
             quoted = val.strip()[:1] in ("'", '"')
             v = val.strip().strip("'\"")
             try:
+                if not quoted:                      # 1D-6: MATLAB's other exponent letter
+                    v = re.sub(r"(?<=[\d.])[dD](?=[+-]?\d)", "e", v)
                 val = float(v)
-                val = int(val) if val == int(val) and "." not in v and "e" not in v.lower() else val
+                val = int(val) if np.isfinite(val) and val == int(val) and "." not in v and "e" not in v.lower() else val
             except ValueError:
                 val = v
             if quoted and name.lower() == "useparallel":
@@ -1569,9 +1605,8 @@ def nanmean0(a):
     not numpy's pairwise blocks), divided by their count."""
     a = np.asarray(a, float)
     ok = ~np.isnan(a)
-    acc = np.zeros(a.shape[1:])
-    for i in range(a.shape[0]):
-        acc = acc + np.where(ok[i], a[i], 0.0)
+    # (cumsum adds one row after the other; + 0.0: the running sum starts at 0, so that it is never -0)
+    acc = np.cumsum(np.where(ok, a, 0.0), axis=0)[-1] + 0.0 if a.shape[0] else np.zeros(a.shape[1:])
     cnt = ok.sum(axis=0)
     with np.errstate(invalid="ignore", divide="ignore"):
         return np.where(cnt > 0, acc / np.maximum(cnt, 1), np.nan)
@@ -1796,6 +1831,7 @@ class Estimation:
         self._setup_state_space()
         self._setup_trends()
         self._setup_data(data)
+        self._setup_restrictions()
         self.last_info, self.last_code, self.last_penalty = "", 0, 0.0
         self.last_filter = ""
         if self.analytic_derivation:
@@ -1812,6 +1848,39 @@ class Estimation:
             if not centred:
                 raise EstimationError('the option "prefilter" is inconsistent with the non-zero mean '
                                       "measurement equations in the model")
+
+    # ------------------------------------------------------------------ irf_calibration, moment_calibration
+    #: :class:`pydyn.endogenous_restrictions.EndogenousRestrictions` of the model's calibration blocks (None without them)
+    endogenous_restrictions = None
+
+    def _setup_restrictions(self):
+        spec = getattr(self.model, "endogenous_restrictions", None) or {}
+        if not (spec.get("irf") or spec.get("moment")):
+            return
+        name = type(self).__name__
+        if name == "OccbinEstimation":
+            raise NotImplementedError("irf_calibration / moment_calibration in an estimation with OccBin constraints are not supported")
+        if name != "Estimation" or self.options.get("dsge_var"):
+            from .options import warn_once
+            warn_once(self.model, "the irf_calibration and moment_calibration blocks have no effect in this estimation: Dynare 7.2 applies "
+                      "them only in the likelihoods of the linear model (dsge_likelihood.m, dsge_conditional_likelihood_1.m)")
+            return
+        from .endogenous_restrictions import EndogenousRestrictions
+        self.endogenous_restrictions = EndogenousRestrictions(self.model, **spec)
+
+    def restrictions_info(self, ys, G, H, Sigma_e, data=False, restrict=True):
+        """``endogenous_prior_restrictions.m`` at a solution of this estimation problem (see
+        :meth:`pydyn.endogenous_restrictions.EndogenousRestrictions.evaluate`)."""
+        er = self.endogenous_restrictions
+        dr = o = None
+        if er.moment:
+            from .posterior_moments import _moment_options
+            order_var, state_var, _ = dr_ordering(self.model.lead_lag_incidence)
+            dr = {"ys": ys, "ghx": G[np.ix_(order_var, state_var)], "ghu": H[order_var], "order_var": order_var, "state_var": state_var}
+            o = self.__dict__.get("_restrictions_options")
+            if o is None:
+                o = self._restrictions_options = _moment_options(self, 1)
+        return er.evaluate(G, H, Sigma_e, dr=dr, options=o, restrict=self._restrict if restrict else None, data=data)
 
     # ------------------------------------------------------------------ parameters and priors
     def _num(self, s):
@@ -2550,6 +2619,11 @@ class Estimation:
             else:
                 code, pen = self._bk_penalty(theta)
             raise _Rejected(f"solution: {exc}", code, pen, info=tuple(info) if info is not None else (code, pen)) from None
+        if self.endogenous_restrictions is not None:            # dsge_likelihood.m: irf_calibration, moment_calibration
+            info = self.restrictions_info(ys, G, Hs, Q)
+            if info[0]:
+                from .endogenous_restrictions import penalty
+                raise _Rejected("the endogenous prior restrictions are violated (info 49)", 49, penalty(info), info=tuple(info))
         plain = self._plain_likelihood() if _rl.regroup() else None
         if plain is not None:                    # the steps below in one compiled call; None: they decide
             res = plain(ys, G, Hs, Q, Hm, bool(o["loglinear"]), o["kalman_tol"], o["riccati_tol"], 2 - o["qz_criterium"],
@@ -3152,7 +3226,7 @@ class Estimation:
         theta = np.asarray(theta, float)
         fval, code, pen = self.objective(theta)
         if code:
-            solve_codes = (3, 4, 5, 6, 19, 20, 21, 23, 26, 81, 84, 85, 86, 401, 402, 403, 411, 412, 413)
+            solve_codes = (3, 4, 5, 6, 19, 20, 21, 23, 26, 49, 81, 84, 85, 86, 401, 402, 403, 411, 412, 413)
             g = np.ones(self.n) if code in solve_codes else np.full(self.n, np.nan)
             return fval, code, pen, g, None
         try:
@@ -3248,6 +3322,49 @@ class Estimation:
             return np.nan
         logdet = np.log(np.linalg.det(inv_hessian / np.outer(stdh, stdh))) + 2 * np.sum(np.log(stdh))
         return 0.5 * self.n * np.log(2 * np.pi) + 0.5 * logdet + self.log_posterior(theta)
+
+    #: ``options_`` of a session: what MATLAB lines have set in ``options_.csminwel``, ``options_.solveopt`` ... (:meth:`_struct_options`)
+    optimizer_options = None
+
+    def _struct_options(self, step):
+        """The fields of the optimiser's structure in ``options_`` (``options_.csminwel.maxiter = 50;``) that differ from Dynare's defaults, under
+        the names of the ``optim`` option, which overrides them (dynare_minimize_objective.m)."""
+        try:
+            name, names = _OPTIMIZER_STRUCTS[int(step)]
+        except (KeyError, TypeError, ValueError):
+            return {}
+        given = None if self.optimizer_options is None else self.optimizer_options.get(name)
+        if given is None:
+            return {}
+        unread = ()
+        if name == "newrat":          # the tolerance is tolerance.f_analytic under analytic_derivation, tolerance.f otherwise
+            read, unread = ("tolerance.f_analytic", "tolerance.f") if self.analytic_derivation else ("tolerance.f", "tolerance.f_analytic")
+            names = {**names, read: "TolFun"}
+            names.pop(unread, None)
+            unread = (unread,)
+        out = {}
+        for field, default in _struct_defaults(name):
+            if field in unread:
+                continue
+            v = given
+            for part in field.split("."):
+                v = v.get(part) if hasattr(v, "get") else None
+            if v is None or isinstance(v, str) and v == default:
+                continue
+            if not isinstance(v, str):
+                try:
+                    v = np.asarray(v, float).ravel()
+                except (TypeError, ValueError):
+                    raise EstimationError(f"options_.{name}.{field} is not a number") from None
+                d = np.asarray([] if default is None else default, float).ravel()
+                if np.array_equal(v, d, equal_nan=True) or not v.size:
+                    continue
+                v = float(v[0]) if v.size == 1 else v
+            if field in names:
+                out[names[field]] = v
+            elif field not in ("silent", "DisplayInterval", "Display", "DISPLAY", "DispFinal", "DispModulo"):
+                _opt.warn_once(self.model, f"options_.{name}.{field} is not honoured by pydyn (mode_compute={int(step)})")
+        return out
 
     def mode(self, x0=None, method=None, compute_hessian=None, tol=1e-9, maxiter=5000, polish=False,
              mode_compute=None, mode_file=None, optim=None, additional_optimizer_steps=None, rand=None,
@@ -3364,7 +3481,9 @@ class Estimation:
         niter = 0
         hh_cur = None if hessian0 is None or not np.size(hessian0) else np.asarray(hessian0, float)   # dynare's ``hh``
         mc6 = None                                                   # (Hessian, Scale) of the last gmhmaxlik step
+        optim_given = opt
         for istep, step in enumerate(steps):
+            opt = {**self._struct_options(step), **optim_given}
             if isinstance(step, (float, np.floating, np.integer)) or (isinstance(step, str) and step.lstrip("-").isdigit()):
                 step = int(step)
             if step is None:
@@ -3627,7 +3746,7 @@ class Estimation:
                 from .solvopt import solvopt as _solvopt, SOLVEOPT_DEFAULTS
                 so_ = dict(SOLVEOPT_DEFAULTS)
                 for k_, v_ in opt.items():
-                    if k_ in ("TolX", "TolFun", "MaxIter", "verbosity", "SpaceDilation", "LBGradientStep"):
+                    if k_ in ("TolX", "TolFun", "MaxIter", "verbosity", "SpaceDilation", "LBGradientStep", "TolXConstraint"):
                         so_[k_] = v_ if isinstance(v_, (int, float)) else float(np.asarray(v_).ravel()[0])
                     else:
                         warnings.warn(f"solveopt: Unknown option ({k_})!")        # Dynare's own warning
@@ -3810,7 +3929,7 @@ class Estimation:
         return mode
 
     def dynare_names(self):
-        """``bayestopt_.name`` (get_the_name.m): ``SE_<shock>``, ``SE_EOBS_<variable>``, ``CC_<a>_<b>``, ``CC_EOBS_<a>_<b>``
+        """The names of get_the_name.m (and of older Dynare versions' mode files; ``bayestopt_.name`` is :attr:`names`): ``SE_<shock>``, ``SE_EOBS_<variable>``, ``CC_<a>_<b>``, ``CC_EOBS_<a>_<b>``
         and the parameter names."""
         m, out = self.model, []
         for name in self.names:
@@ -3880,7 +3999,7 @@ class Estimation:
             raise EstimationError(f"mode_file {found}: {x.size} parameters in the file, {self.n} are estimated")
         mine = self.names
         if names is not None and names != mine and sorted(names) == sorted(self.dynare_names()):
-            mine = self.dynare_names()                      # Dynare's names (bayestopt_.name: SE_e_a, CC_e_a_e_m, ...)
+            mine = self.dynare_names()                      # get_the_name.m's (SE_e_a, CC_e_a_e_m, ...)
         if names is not None and names != mine:
             if sorted(names) != sorted(mine):
                 raise EstimationError(f"mode_file {found}: the parameter names do not match the estimated parameters")

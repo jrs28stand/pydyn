@@ -119,7 +119,7 @@ def test_against_octave(case, tmp_path):
 
 
 REFUSE = [
-    ("identification(no_identification_strength,order=2);", "order"),
+    ("identification(no_identification_strength,order=4);", "order"),
     ("identification(no_identification_strength,prior_mc=5,checks_via_subsets=1);", "checks_via_subsets"),
 ]
 

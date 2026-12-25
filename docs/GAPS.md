@@ -22,7 +22,7 @@ Some are value-aware: `fsolve_options` is harmless only for Display/AutoScaling-
 disagree; `tools/options_probe.py` runs a statement with and without an option and reports options whose results do not change
 (the check used to confirm "honoured").  The plain API (`pydyn.Model`, the functions of the package) warns at load time about the
 refused options of the statements in the file instead of raising.  Options written by MATLAB code (`options_.x = ...`) are covered
-by `pydyn.options.HONOURED_MATLAB_OPTIONS` as before.
+by `pydyn.options.UNREAD_OPTIONS` (README, "`options_` fields set by MATLAB lines": refused, warned or honoured).
 
 ## 1. Features not implemented
 
@@ -42,8 +42,8 @@ by `pydyn.options.HONOURED_MATLAB_OPTIONS` as before.
 | Perfect foresight | `varexo_det` | |
 | Backward models | `histval` with `maximum_lag` > 1 (no evidence either way) | `model_inversion` with leads is implemented (acceptance `model-inversion`: 25 of 25 match) |
 | Semi-structural | `pac.estimate` with `particleswarm` (a MATLAB toolbox function; Dynare fails under Octave), PAC lags other than 1 and non-additive residuals (Dynare fails on both); the equation-by-equation tools (`dyn_ols`, `sur`, `pooled_ols`, `pooled_fgls`, `olsgibbs`, `surgibbs`), `cherrypick` and `equation.*`: parked by decision (excluded in the acceptance sweep, see `tools/accept_scope_pydyn.json`) | `pac.estimate.nls`/`iterative_ols` (incl. `annealing`), `var_model`, trend-component models, `var_expectation`, the PAC updates and calls to the model's own generated functions (`example1.dynamic_resid`, `set_auxiliary_variables`, ...) work |
-| Toolboxes | `identification` at orders 2–3 (parked by decision; order 1 works, incl. prior Monte Carlo and `advanced`), `dynare_sensitivity` (GSA), `method_of_moments`, `irf_calibration`/`moment_calibration`, Markov-switching SBVAR, BVAR, heterogeneous-agent models | Not started |
-| Output | Reporting; LaTeX tables of occbin, forecast, GSA and method of moments, `_Posterior_Mean_` tables, trace-plot loaders and convergence tables | The other LaTeX output is implemented (`docs/LATEX.md`, `tests/test_latex_output.py`) |
+| Toolboxes | Markov-switching SBVAR, heterogeneous-agent models, skewed shocks, `partial_information`, `bgp`, identification above order 3 | Not started |
+| Output | Reporting; LaTeX tables of occbin and forecast; the figures (not the loaders) of `generate_trace_plots` | The other LaTeX output is implemented (`docs/LATEX.md`, `tests/test_latex_output.py`) |
 | Data | Full `dseries` (transformations, tags, non-MAT formats): partial | `dseries` covers names, dates, arithmetic, lags/leads, field/brace/paren assignment (Dynare's merge rules) and MAT files |
 
 ## 2. The MATLAB interpreter and `pydyn.dynare()`

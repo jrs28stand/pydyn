@@ -242,7 +242,36 @@ Dynare: `dynare_minimize_objective.m`. pydyn: `Estimation.mode` (`estimation.py`
 |---|---|---|---|---|---|---|---|
 | 122 | identification order 1 (`analytic_derivation_mode` 0, 1, -1, -2; `advanced`, `checks_via_subsets`, `prior_mc`) | `+identification` | `pydyn/identification.py` ports (code) | EXACT | 1 | `identification/*` | none |
 | 123 | Lyapunov solves inside identification (`pruned_state_space_system.m` and the asymptotic Hessian: `lyapunov_symm`, method 1 then 2 reusing the Schur form) | Schur-based | `identification._lyap` = `kalman.lyapunov_symm` (`lyapunov_symm_octave` in Octave mode); the derivatives of Pstar reuse one Schur factor (`kalman.lyapunov_symm_reuse`) (test) | EXACT | 1 | `identification/*`=match (to tolerance) | Done on `methods-fixes-1`. |
-| 124 | identification orders 2-3 | | refused (parked by decision) | REFUSED | 3 (decided) | | none |
+| 124 | identification orders 2-3 | pruned state space, `get_perturbation_params_derivs.m` | `perturbation_params_derivs.py` (complex-step right-hand sides), `pruned_octave.pruned_system`, `identification.get_jacobians` | SAME METHOD, other rounding (1e-8 relative) | 1 | `identification/as2007/as2007_order_1_2_3`, `as2007_order3_no_stoch_simul`; `tests/test_identification_order.py` | five believed bugs at order 3 wait for a ruling (`AS_DYNARE`) |
+
+## 13b. Method of moments (`+mom`)
+
+| # | Dynare | Dynare's method | pydyn now | Current | Target | Evidence | Action |
+|---|---|---|---|---|---|---|---|
+| 124a | `mom_method=gmm`, orders 1-3 | `pruned_state_space_system.m` | `pruned_octave.pruned_system`, statement for statement (Octave mode); `moments._pruned_order2/3` (default mode, same numbers to 1e-15) | EXACT | 1 | `AFVRR/*`, `AnScho/*`, `RBC/*`; `tests/test_mom.py` | none |
+| 124b | `analytic_standard_errors`, `analytic_jacobian` | `get_perturbation_params_derivs.m` (Sylvester equations, preprocessor's derivative files) | `perturbation_params_derivs.py`: the same equations, right-hand sides and total derivatives of the model by complex step; orders 1 and 2 in Octave mode: the port of the m-files (`analytic_derivation_octave`, `pruned_octave._derivatives_octave`) | EXACT (orders 1, 2); order 3 SAME METHOD, other rounding | 1 | `RBC_MoM_GMM_gradient_optim`, `AnScho_GMM_*` bit-identical, `tests/test_mom_exact.py`; true derivatives of `BrockMirman_PertParamsDerivs.mod` to 1e-14 | none |
+| 124c | `mom_method=smm` | `simult_.m`, chol, Octave's `randn`; HP, one-sided HP, Baxter-King filters | the same, Octave's operators in Octave mode (`_ckernel.simult23_ref`, `hp_ref`) | EXACT | 1 | `AnScho_SMM_*`, `RBC_MoM_SMM_ME*` bit-identical | none |
+| 124d | `mom_method=irf_matching` | `irf.m`, `mom.matched_irfs_blocks`, Gaussian quasi-likelihood | the same | EXACT | 1 | `CET/*`, `rbc_irf_matching` | none |
+| 124e | `mode_compute=13` | Octave optim package's `lsqnonlin` (`lm_svd_feasible`) | `pydyn/lsqnonlin.py` (port) | EXACT | 1 | `RBC_MoM_optimizer`, `RBC_MoM_prefilter` | none |
+
+## 13b. Global sensitivity analysis (rows added 24 December 2026)
+
+| # | Option / place | Dynare | pydyn now | Current | Target | Evidence | Action |
+|---|---|---|---|---|---|---|---|
+| G1 | `ilptau`, `morris` sampling | `qmc_sequence` MEX (Sobol), `randperm`, Latin hypercube, `Sampling_Function_2.m` | `pydyn/gsa_stability.py`, `gsa.sampling_function`: the same points and order of random numbers (test) | EXACT | 1 | `tests/test_gsa.py` g_lhs, g_scr2, g_scr3t | none |
+| G2 | draws from the priors | `prior_draw.m` of `+gsa`: `betainv`, `gaminv`, `norminv`, `wblinv` of the statistics package | Octave mode: `octave_specfun` (vector versions); default: scipy's quantiles | EXACT / EQUIV-U | 1 | g_lhs, g_cal | none |
+| G3 | Smirnov test | `smirnov_test.m` | `gsa.smirnov_test` (port) | EXACT | 1 | all cases | none |
+| G4 | reduced-form mapping without `threshold_redform` | external SS-ANOVA-R toolbox | stops with Dynare's error | REFUSED | 3 | `test_errors` | none |
+| G5 | moments and responses at the draws | `th_autocovariances.m`, `T^(t-1)*R` | `moments._th_autocovariances` (Octave's operators in Octave mode), `endogenous_restrictions` | EXACT | 1 | g_cal, g_ide, g_pri | none |
+| G6 | smoother at the draws (`rmse`) | `DsgeSmoother.m` | `pydyn/smoother.py`: multivariate and univariate stationary filters statement for statement in Octave mode; diffuse, heteroskedastic and `smoother_redux` with numpy's products | EXACT / EQUIV-U | 1 | g_two, g_opt, g_dif | none |
+
+## 13c. Bayesian VARs a la Sims (rows added 24 December 2026)
+
+| # | Option / place | Dynare | pydyn now | Current | Target | Evidence | Action |
+|---|---|---|---|---|---|---|---|
+| V1 | OLS with dummy observations, `inv(X'X)` | `rfvar3`: `svd(X,0)` | `bvar.regression`: dgesvd (Octave mode: reference LAPACK) | EXACT | 1 | `tests/test_bvar.py` | none |
+| V2 | inverse Wishart and matrix normal draws | `randn`, `svd`, `kron` | `bvar.rand_inverse_wishart`, `rand_matrix_normal`; default mode: all draws at once, same random numbers in the same order | EXACT | 1 | same | none |
+| V3 | `bvar_irf(.., 'SquareRoot')` | Octave's `sqrtm` (complex Schur form) | Octave mode: `reflapack.sqrtm` (port); default: symmetric eigenvalues | EXACT / EQUIV-U | 1 | b_csv, `test_sqrtm_is_octaves` | none |
 
 ## 14. Implicit choices: Octave built-ins and toolbox routines
 
@@ -264,7 +293,7 @@ Dynare: `dynare_minimize_objective.m`. pydyn: `Estimation.mode` (`estimation.py`
 | 138 | Octave `fsolve` (`solve_algo=0`) | fsolve.m | `pydyn/fsolve.py` port, reached through `stack_solve_algo=7`, not through `steady` (row 1) (code) | EXACT where reached | 1 | | row 1 |
 | 139 | `fminsearch`, `fminunc`, `fmincon` | Octave / optim 1.6.2 | ports (rows 79, 81, 85) | EXACT | 1 | | none |
 | 140 | `fsolve` called by MATLAB code of the .mod file, steady-state files and helpers (interpreter) | Octave fsolve.m | `matlab._fsolve` (interpreter and `rt.multi('fsolve', ...)` of compiled helpers) runs `pydyn/fsolve.py`: `optimset` names TolX, TolFun, MaxIter, MaxFunEvals, Jacobian ('on': the function's second output, interpreter only), FinDiffType, TypicalX, AutoScaling, FunValCheck; outputs `[x, fval, info, output, fjac]`. Non-square systems, `Updating`/`ComplexEqn` on, `OutputFcn`, the MATLAB option names (`FunctionTolerance`...) and complex values are refused (test against Octave 8.4) | EXACT / REFUSED | 1 | `bgp/solow-1/solow`=match; `conditional_variance_decomposition/example3`=match | Done on `methods-fixes-1`. |
-| 141 | `fzero` called by MATLAB code (interpreter and compiled helpers) | Octave fzero.m (Alefeld-Potra-Shi) | `matlab._fzero` runs `pydyn/fzero.py`, a statement-by-statement port of Octave 8.4's `fzero.m`, for the interpreter and `rt.multi('fzero', ...)`: the bracketing search from a scalar start, two-point and longer `x0`, `[x, fval, info, output]` with the flags 1, 0, -1, -5, options `TolX`, `MaxIter`, `MaxFunEvals`, `FunValCheck`, `OutputFcn` (a handle) as `optimget` reads them (exact names; `optimset` completes prefixes in any case), `Display` accepted and nothing printed (the interpreter prints no `disp`/`printf`); refused: a non-scalar function value without `FunValCheck`, a complex or undefined value the interpreter cannot represent (test) | EXACT | 1 | `tests/test_fzero.py`: 31 calls against Octave 8.4, bit for bit, evaluation counts and final bracket equal; no sweep file calls `fzero` from MATLAB code | Done on `ports-fzero-mc6-tarb`. `priors.octave_fzero` is the same port. |
+| 141 | `fzero` called by MATLAB code (interpreter and compiled helpers) | Octave fzero.m (Alefeld-Potra-Shi) | `matlab._fzero` runs `pydyn/fzero.py`, a statement-by-statement port of Octave 8.4's `fzero.m`, for the interpreter and `rt.multi('fzero', ...)`: the bracketing search from a scalar start, two-point and longer `x0`, `[x, fval, info, output]` with the flags 1, 0, -1, -5, options `TolX`, `MaxIter`, `MaxFunEvals`, `FunValCheck`, `OutputFcn` (a handle) as `optimget` reads them (exact names; `optimset` completes prefixes in any case), `Display` accepted and nothing printed (`fzero` itself prints nothing); refused: a non-scalar function value without `FunValCheck`, a complex or undefined value the interpreter cannot represent (test) | EXACT | 1 | `tests/test_fzero.py`: 31 calls against Octave 8.4, bit for bit, evaluation counts and final bracket equal; no sweep file calls `fzero` from MATLAB code | Done on `ports-fzero-mc6-tarb`. `priors.octave_fzero` is the same port. |
 | 142 | `csolve` called by MATLAB code | Dynare csolve.m | `pydyn/csolve.py` with the interpreter's randn stream (code) | EXACT | 1 | | none |
 | 143 | other numerical toolbox calls in MATLAB code (`interp1`, `quadgk`, `integral`, `lsqnonlin`, `gamrnd`, ...) | | not provided by the interpreter: unknown functions and the random generators of row 126 stop with `Unsupported` (code) | REFUSED | 3 | | none |
 

@@ -28,7 +28,8 @@ module follows Dynare statement for statement with Octave's operators, so that t
 * the Kalman filter recursions of ``kalman_filter.m``/``computeDLIK.m`` (and ``kalman_filter_ss.m``: Dynare halves the score
   of the time-varying part before adding that of the steady-state part) and of the univariate filters.
 
-Only order 1 with ``analytic_derivation_mode = 0`` is ported; :func:`available` says whether a model qualifies (the caller
+Order 1 with ``analytic_derivation_mode = 0`` or -2, and for method_of_moments the first derivatives at order 2
+(:func:`second_order_derivatives`), are ported; :func:`available` says whether a model qualifies (the caller
 uses the general routines otherwise).
 """
 from __future__ import annotations
@@ -144,8 +145,26 @@ def _compile(model, block, tr, name, groups):
     if any(k.startswith("external_functions") and v for k, v in block):
         raise NotPorted("external functions in the parameter derivatives")
     temps = [d for k, v in block if k.startswith("temporary_terms") for d in v]
-    tr.temps = {dict(d)["temporary_term"] for d in temps} | external.term_names(dict(block))
-    lines = [f"def {name}(y, x, params, ss):"]
+    # ss_param_deriv(i,j): derivative of a steady-state value that STEADY_STATE() brings in.  Terms with ss_param_2nd_deriv belong to
+    # the second derivatives with respect to the parameters only
+    ssd = set()
+
+    def text(e):
+        def name(m):
+            ssd.add((int(m[1]), int(m[2])))
+            return f"ssd_{m[1]}_{m[2]}"
+        return re.sub(r"ss_param_deriv\((\d+),(\d+)\)", name, e)
+    second = set()
+    kept = []
+    for d in temps:
+        e = dict(d)
+        if "ss_param_2nd_deriv" in e["value"] or second & set(re.findall(r"\w+", e["value"])):
+            second.add(e["temporary_term"])
+        else:
+            kept.append(d)
+    temps = [[(k, text(v) if k == "value" else v) for k, v in d] for d in kept]
+    tr.temps = {dict(d)["temporary_term"] for d in temps} | external.term_names(dict(block)) | {f"ssd_{i}_{j}" for i, j in ssd}
+    lines = [f"def {name}(y, x, params, ss, dys=None):", ""]
     for k, v in block:
         if k == "model_local_variables":
             for d in v:
@@ -159,10 +178,15 @@ def _compile(model, block, tr, name, groups):
     blk = dict(block)
     for g in groups:
         entries = [dict(e) for e in dict(blk[g])["entries"]] if g in keys else []
-        vals = [tr(e["val"]) for e in entries]
+        exprs = [text(e["val"]) for e in entries]
+        if any("ss_param_2nd_deriv" in e or second & set(re.findall(r"\w+", e)) for e in exprs):
+            raise NotPorted("second derivatives of STEADY_STATE() with respect to the parameters")
+        tr.temps |= {f"ssd_{i}_{j}" for i, j in ssd}
+        vals = [tr(e) for e in exprs]
         lines.append(f"    _g_{g} = [" + ", ".join(vals) + "]")
         out.append(f"_g_{g}")
         meta[g] = entries
+    lines[1] = "    " + ("; ".join(f"{temp_name(f'ssd_{i}_{j}')} = dys[{i - 1}][{j - 1}]" for i, j in sorted(ssd)) or "pass")
     lines.append("    return [" + ", ".join(out) + "]\n")
     return "\n".join(lines), meta
 
@@ -178,9 +202,6 @@ def _fns(model):
         jd = model.json_dir
         sta = _read_json(jd / "static_params_derivs.json")
         dyn = _read_json(jd / "params_derivs.json")
-        text = json.dumps(sta) + json.dumps(dyn)
-        if re.search(r"(?i)steady_state\(", text):
-            raise NotPorted("the model uses STEADY_STATE(): the parameter derivatives need ss_param_deriv")
         src_s, meta_s = _compile(model, sta, model._tr_static(), "static_params_derivs", ["deriv_wrt_params"])
         src_d, meta_d = _compile(model, dyn, model._tr_dynamic(), "dynamic_params_derivs", ["deriv_jacobian_wrt_params"])
         ns = dict(model._ff)
@@ -208,6 +229,8 @@ def _fns2(model):
         jd = model.json_dir
         sta = _read_json(jd / "static_params_derivs.json")
         dyn = _read_json(jd / "params_derivs.json")
+        if re.search(r"(?i)ss_param_deriv", json.dumps(dyn)):
+            raise NotPorted("the model uses STEADY_STATE(): the second derivatives of dys are not ported")
         src_s, meta_s = _compile(model, sta, model._tr_static(), "static_params_derivs2",
                                  ["deriv_jacobian_wrt_params", "second_deriv_residuals_wrt_params"])
         src_d, meta_d = _compile(model, dyn, model._tr_dynamic(), "dynamic_params_derivs2",
@@ -226,11 +249,26 @@ def _fns2(model):
     return res
 
 
-def _scalar_values(fn, y, x, params, ss):
+def _fn_g2p(model):
+    """``g2p`` of ``dynamic_params_derivs`` (order 2), compiled on first use: ``(function, entries)``."""
+    kept = model.__dict__.get("_octave_g2p")
+    if kept is None:
+        try:
+            src, meta = _compile(model, _read_json(model.json_dir / "params_derivs.json"), model._tr_dynamic(), "dynamic_g2p",
+                                 ["derivative_hessian_wrt_params"])
+        except (OSError, ValueError, KeyError, IndexError) as exc:
+            raise NotPorted(f"parameter derivatives of the preprocessor unreadable ({exc})") from None
+        ns = dict(model._ff)
+        exec(compile(src, f"<pydyn-params-derivs-g2p:{model.json_dir}>", "exec"), ns)  # noqa: S102 - generated from the model
+        kept = model.__dict__["_octave_g2p"] = ns["dynamic_g2p"], meta["derivative_hessian_wrt_params"]
+    return kept
+
+
+def _scalar_values(fn, y, x, params, ss, dys=None):
     """Values of a generated function on Python floats (Octave's scalar arithmetic: the C library's functions)."""
     with np.errstate(all="ignore"):
         return fn(np.asarray(y, float).tolist(), np.asarray(x, float).tolist(), np.asarray(params, float).tolist(),
-                  None if ss is None else np.asarray(ss, float).tolist())
+                  None if ss is None else np.asarray(ss, float).tolist(), None if dys is None else np.asarray(dys, float).tolist())
 
 
 def available(model):
@@ -433,7 +471,7 @@ def perturbation_params_derivs(model, ys, params, ghx, ghu, Sigma_e, Correlation
     J = model.dynamic_jac(y3n, x, params, ys)
     g1 = _legacy_g1(J, flat, n, nexo)
     rows2, cols2, vals2 = model.dynamic_sparse_derivs(2, y3n, x, params, ys)
-    g1p_vals = _scalar_values(F["dynamic"], y3n, x, params, ys)[0]
+    g1p_vals = _scalar_values(F["dynamic"], y3n, x, params, ys, dys)[0]
     g1p = np.zeros((n, yy0ex0_nbr, param_nbr))
     for e, v in zip(F["g1p_entries"], g1p_vals):
         g1p[e["eq"] - 1, legacy[e["var_col"] - 1], e["param_col"] - 1] = v
@@ -523,11 +561,162 @@ def perturbation_params_derivs(model, ys, params, ghx, ghu, Sigma_e, Correlation
             "dghu": np.concatenate([np.zeros((n, nexo, off)), dghu], axis=2), "dOm": dOm, "dg1": dg1, "dys": dys,
             "nstatic": nstatic, "nspred": nspred, "order_var": order_var,
             # what the second derivatives (pydyn.analytic_hessian) start from
-            "_work": dict(x=x, y3n=y3n, g1_static=g1_static, g1=g1, terms=terms, legacy=legacy, flat=flat, I=I_, dyy0=dyy0,
+            "_work": dict(x=x, y3n=y3n, g1_static=g1_static, g1=g1, terms=terms, legacy=legacy, flat=flat, I=I_, dyy0=dyy0, dys=dys,
                           dg1=dg1, A=A, ghx=ghx, ghu=ghu, dghx=dghx, dghu=dghu, dSigma_e=dSigma_e, Sigma_e=Sigma_e,
                           Correlation_matrix=Correlation_matrix, klag=klag, kcurr=kcurr, klead=klead, idx_states=idx_states,
                           yy0_nbr=yy0_nbr, yy0ex0_nbr=yy0ex0_nbr, param_nbr=param_nbr, indpmodel=indpmodel,
                           indpstderr=indpstderr, indpcorr=indpcorr, n=n, nexo=nexo, ys=ys, params=params)}
+
+
+# ---------------------------------------------------------------------------------------------------- order 2
+def _legacy_hessian(terms, order, nz):
+    """``H(:, k2yy0ex0(order, order))`` as a sparse matrix; ``terms``: ``{(equation, var1, var2): value}`` with both triangles, 0-based
+    legacy columns.  ``order``: the wanted legacy columns."""
+    from scipy import sparse
+    K = len(order)
+    pos = np.full(nz, -1)
+    pos[order] = np.arange(K)
+    r, c, v = [], [], []
+    for (e, a, b), w in terms.items():
+        if pos[a] >= 0 and pos[b] >= 0 and w != 0:
+            r.append(e)
+            c.append(pos[a] + K * pos[b])
+            v.append(w)
+    return r, c, v, K, sparse
+
+
+def second_order_derivatives(model, D, dr, dg2=None):
+    """The part of ``get_perturbation_params_derivs.m`` for order 2 (modes 0 and -2), statement by statement.  ``D``: the result of
+    :func:`perturbation_params_derivs`; ``dr``: ``ghxx``, ``ghxu``, ``ghuu``, ``ghs2``.  ``dg2`` (mode -2): one dict of finite differences
+    ``{(equation, var1, var2): value}`` in legacy columns per model parameter.  Adds ``dghxx``, ``dghxu``, ``dghuu`` [endo x ... x totparam]
+    and ``dghs2`` [endo x totparam] to ``D``."""
+    from .second_order import A_times_B_kronecker_C, sparse_hessian_times_B_kronecker_C
+    w = D["_work"]
+    n, nexo, ghx, ghu, g1, dg1 = w["n"], w["nexo"], w["ghx"], w["ghu"], w["g1"], w["dg1"]
+    klag, kcurr, klead, st, A = w["klag"], w["kcurr"], w["klead"], w["idx_states"], w["A"]
+    dghx, dghu, dSigma_e, Sigma_e = w["dghx"], w["dghu"], w["dSigma_e"], w["Sigma_e"]
+    yy0, nz, indp = w["yy0_nbr"], w["yy0ex0_nbr"], w["indpmodel"]
+    nm, nshock = len(indp), len(w["indpstderr"]) + len(w["indpcorr"])
+    ns = len(st)
+    ghxx, ghxu, ghuu = (np.asarray(dr[k], float).reshape(n, -1) for k in ("ghxx", "ghxu", "ghuu"))
+    ghs2 = np.asarray(dr["ghs2"], float).reshape(n, 1)
+    if dg2 is None:
+        dg2 = _model_dg2(model, w)
+    cur, lead = kcurr != 0, klead != 0
+    jlead = klead[lead] - 1
+    kyy0 = np.concatenate([klag[klag != 0], kcurr[cur], klead[lead]]) - 1
+    kall = np.concatenate([kyy0, yy0 + np.arange(nexo)])
+
+    def cut(terms, order):
+        r, c, v, K, sparse = _legacy_hessian(terms, order, nz)
+        m = sparse.csc_matrix((v, (r, c)), shape=(n, K * K))
+        m.sort_indices()
+        return m
+    H = {k: (cut(w["terms"], o), [cut(d, o) for d in dg2]) for k, o in (("yy", kyy0), ("all", kall), ("lead", jlead))}
+    shbk, abk = sparse_hessian_times_B_kronecker_C, A_times_B_kronecker_C
+    ghx_, ghu_, ghxp, ghup, g1p = ghx[st], ghu[st], ghx[lead], ghu[lead], g1[:, jlead]
+    invA = _inv(A)
+    B = np.zeros((n, n))
+    fwd = np.arange(n - len(jlead), n)
+    B[:, fwd] = g1p
+    zx = np.vstack([np.eye(ns), ghx[cur], _mt(ghxp, ghx_), np.zeros((nexo, ns))])
+    zu = np.vstack([np.zeros((ns, nexo)), ghu[cur], _mt(ghxp, ghu_), np.eye(nexo)])
+    dA, dB = np.zeros((n, n, nm)), np.zeros((n, n, nm))
+    dB[:, fwd, :] = dg1[:, jlead, :]
+    dA[:, cur, :] = dg1[:, kcurr[cur] - 1, :]
+    for jp in range(nm):
+        dA[:, st, jp] = dA[:, st, jp] + _mt(dg1[:, jlead, jp], ghxp) + _mt(g1p, dghx[lead, :, jp])
+    S = A + B
+    dS = dA + dB
+    invS = _inv(S)
+    G_x_x = np.kron(ghx_, ghx_)
+    dzx = np.zeros((*zx.shape, nm))
+    dRHS = np.zeros((n, ns * ns, nm))
+    for jp in range(nm):
+        dx = dghx[:, :, jp]
+        dzx[:, :, jp] = np.vstack([np.zeros((ns, ns)), dx[cur], _mt(dx[lead], ghx_) + _mt(ghxp, dx[st]), np.zeros((nexo, ns))])
+        H0, dH = H["yy"][0], H["yy"][1][jp]
+        r = shbk(dH, zx[:yy0]) + shbk(H0, dzx[:yy0, :, jp], zx[:yy0]) + shbk(H0, zx[:yy0], dzx[:yy0, :, jp])
+        dG = np.kron(dx[st], ghx_) + np.kron(ghx_, dx[st])
+        dRHS[:, :, jp] = -(r + _mt(dA[:, :, jp], ghxx) + _mt(_mt(dB[:, :, jp], ghxx), G_x_x) + _mt(_mt(B, ghxx), dG))
+    dghxx = sylvester3(A, B, G_x_x, dRHS)
+    flag, icount = 1, 0
+    while flag and icount < 4:
+        dghxx, flag = sylvester3a(dghxx, A, B, G_x_x, dRHS)
+        icount += 1
+    abc_xu, abc_uu = abk(ghxx, ghx_, ghu_), abk(ghxx, ghu_)
+    RHSs2 = shbk(H["lead"][0], ghup)
+    RHSs2 = RHSs2 + _mt(g1p, ghuu[lead])
+    dghxu, dghuu, dghs2 = np.zeros((n, ns * nexo, nm)), np.zeros((n, nexo * nexo, nm)), np.zeros((n, nshock + nm))
+    vS = np.asarray(Sigma_e, float).ravel(order="F")[:, None]
+    for jp in range(nm):
+        dx, du, dxx = dghx[:, :, jp], dghu[:, :, jp], dghxx[:, :, jp]
+        dzu = np.vstack([np.zeros((ns, nexo)), du[cur], _mt(dx[lead], ghu_) + _mt(ghxp, du[st]), np.zeros((nexo, nexo))])
+        H0, dH = H["all"][0], H["all"][1][jp]
+        r = shbk(dH, zx, zu) + shbk(H0, dzx[:, :, jp], zu) + shbk(H0, zx, dzu)
+        a = abk(dxx, ghx_, ghu_) + abk(ghxx, dx[st], ghu_) + abk(ghxx, ghx_, du[st])
+        dghxu[:, :, jp] = _mt(-invA, _mt(dA[:, :, jp], ghxu) + r + _mt(dB[:, :, jp], abc_xu) + _mt(B, a))
+        r = shbk(dH, zu) + shbk(H0, dzu, zu) + shbk(H0, zu, dzu)
+        a = abk(dxx, ghu_) + abk(ghxx, du[st], ghu_) + abk(ghxx, ghu_, du[st])
+        dghuu[:, :, jp] = _mt(-invA, _mt(dA[:, :, jp], ghuu) + r + _mt(dB[:, :, jp], abc_uu) + _mt(B, a))
+        H0, dH = H["lead"][0], H["lead"][1][jp]
+        r = shbk(dH, ghup) + shbk(H0, du[lead], ghup) + shbk(H0, ghup, du[lead])
+        r = r + _mt(dg1[:, jlead, jp], ghuu[lead]) + _mt(g1p, dghuu[lead, :, jp])
+        dghs2[:, nshock + jp] = _mt(-invS, _mt(dS[:, :, jp], ghs2) + _mt(r, vS)).ravel()
+    for jp in range(nshock):
+        dghs2[:, jp] = _mt(_mt(-invS, RHSs2), dSigma_e[:, :, jp].ravel(order="F")[:, None]).ravel()
+    for k, v in (("dghxx", dghxx), ("dghxu", dghxu), ("dghuu", dghuu)):
+        D[k] = np.concatenate([np.zeros((*v.shape[:2], nshock)), v], axis=2)
+    D["dghs2"] = dghs2
+    return D
+
+
+def _model_dg2(model, w):
+    """``dg2 = reshape(g3, ...)*dyy0ex0(:, indpmodel)`` (Octave's sparse product: the variables in ascending order) plus ``g2p``, as one
+    dict ``{(equation, var1, var2): value}`` per selected parameter."""
+    import itertools
+    g2p_fn, g2p_entries = _fn_g2p(model)
+    legacy, dyy0, yy0 = w["legacy"], w["dyy0"], w["yy0_nbr"]
+    rows, cols, vals = model.dynamic_sparse_derivs(3, w["y3n"], w["x"], w["params"], w["ys"])
+    g3 = {}
+    for e, c, v in zip(rows, cols, vals):
+        if v == 0:
+            continue
+        for a, b, k in set(itertools.permutations([int(legacy[q]) for q in c])):
+            if k < yy0:
+                g3.setdefault((int(e), a, b), []).append((k, float(v)))
+    for t in g3.values():
+        t.sort()
+    g2p = _scalar_values(g2p_fn, w["y3n"], w["x"], w["params"], w["ys"], w["dys"])[0]
+    out = []
+    for p in w["indpmodel"]:
+        d = {}
+        col = dyy0[:, p].tolist()
+        for key, lst in g3.items():
+            s = 0.0
+            for k, v in lst:
+                if col[k] != 0.0:
+                    s = s + v * col[k]
+            if s != 0.0:
+                d[key] = s
+        for e, v in zip(g2p_entries, g2p):
+            if e["param_col"] - 1 != p:
+                continue
+            a, b = int(legacy[e["var1_col"] - 1]), int(legacy[e["var2_col"] - 1])
+            for key in {(e["eq"] - 1, a, b), (e["eq"] - 1, b, a)}:
+                d[key] = d.get(key, 0.0) + v
+        out.append(d)
+    return out
+
+
+def legacy_terms(w, rows, cols, vals):
+    """Entries of a second derivative (columns y(-1), y, y(+1), exogenous) as ``{(equation, var1, var2): value}``, both triangles, legacy
+    columns."""
+    legacy, out = w["legacy"], {}
+    for e, (a, b), v in zip(rows, cols, vals):
+        a, b = int(legacy[a]), int(legacy[b])
+        out[int(e), a, b] = out[int(e), b, a] = float(v)
+    return out
 
 
 def _legacy_g1(J, flat, n, nexo):

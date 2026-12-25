@@ -20,6 +20,23 @@ DATA_CALLS = ("subplot", "plot", "bar", "barh", "area", "fill", "title", "legend
               "ylabel", "errorbar", "hline")
 
 
+def _text(s):
+    """A label as matplotlib can draw it: TeX that its math parser does not know is shown as it is written."""
+    if s.count("$") < 2:
+        return s.replace("$", r"\$")
+    try:
+        from matplotlib.mathtext import MathTextParser
+        MathTextParser("agg").parse(s)
+        return s
+    except Exception:                       # noqa: BLE001 - the parser's own exceptions
+        return s.replace("$", r"\$")
+
+
+def _place(kw):
+    """rotation, ha and va of a text, where the call gave them."""
+    return {k: kw[k] for k in ("rotation", "ha", "va") if k in kw}
+
+
 class Ledger:
     """The record of the files pydyn.dynare() wrote (SHA-256 by path relative to the .mod file's folder, the same JSON file
     ``save`` keeps): a file that exists is overwritten only if pydyn wrote it and nobody changed it since."""
@@ -109,11 +126,23 @@ class Gfx:
     def bar(self, x, y, **kw):
         self._rec("bar", np.array(x, float, ndmin=1), np.array(y, float), **kw)
 
+    def image(self, z, clim):
+        """``imagesc(z, clim)`` with the colormap ``jet``; NaN and the lowest colour are grey."""
+        self._rec("image", np.array(z, float, ndmin=2), tuple(float(c) for c in clim))
+
     def area(self, x, y, **kw):
         self._rec("area", np.array(x, float, ndmin=1), np.array(y, float), **kw)
 
     def fill(self, x, y, color, **kw):
         self._rec("fill", np.array(x, float, ndmin=1), np.array(y, float, ndmin=1), color, **kw)
+
+    def stairs(self, x, y, **kw):
+        """``stairs(x, y)``: a step function; infinite end points reach to the edges of the axes."""
+        self._rec("stairs", np.array(x, float, ndmin=1), np.array(y, float, ndmin=1), **kw)
+
+    def patch(self, x, y, color, **kw):
+        """``patch(x, y, 'b')`` with its ``FaceColor`` set to ``color``."""
+        self._rec("patch", np.array(x, float, ndmin=1), np.array(y, float, ndmin=1), color, **kw)
 
     def title(self, s, **kw):
         self._rec("title", str(s), **kw)
@@ -147,6 +176,10 @@ class Gfx:
     def axes(self, position):
         """``axes('Position', pos)``: a new set of axes at ``pos`` (normalised figure units)."""
         self._rec("axes", np.array(position, float, ndmin=1))
+
+    def no_ticks(self, which="xy"):
+        """``set(gca, 'XTickLabel', [], 'XTick', [])`` (and the same for y)."""
+        self._rec("no_ticks", which)
 
     def axis_off(self, limits=(0, 1, 0, 1)):
         self._rec("axis_off", np.array(limits, float))
@@ -267,6 +300,7 @@ class Gfx:
             mf.suptitle(fig.name, fontsize=9)
         ax = None
         legend_pending = None
+        open_ends = []                      # (axes, x, y, style): the parts of the step functions that go to infinity
         for kind, a, kw in fig.calls:
             if kind == "subplot":
                 nr, nc, k = a
@@ -317,7 +351,9 @@ class Gfx:
                             bottom_pos = bottom_pos + np.where(col >= 0, col, 0)
                             bottom_neg = bottom_neg + np.where(col < 0, col, 0)
                     elif kind == "bar":
-                        ax.bar(x, yy)
+                        k, n = kw.get("group", (0, 1))               # series k of n, side by side
+                        w = kw.get("width", 0.8) * (float(np.min(np.diff(x))) if len(x) > 1 else 1.0) / n
+                        ax.bar(np.asarray(x) + (k - (n - 1) / 2) * w, np.where(np.isfinite(yy), yy, np.nan), width=w)
                     else:
                         ax.stackplot(x, yy.T) if yy.ndim == 2 else ax.fill_between(x, yy)
                 elif kind == "fill":
@@ -328,12 +364,39 @@ class Gfx:
                         ax.fill(x, y, color=c, linewidth=0)
                     except (ValueError, TypeError):
                         ax.fill(x, y, linewidth=0)
+                elif kind == "stairs":
+                    x, y = a
+                    st = self._style(None, kw)
+                    ok = np.isfinite(x)
+                    if ok.any() and np.isfinite(y).any():
+                        ln, = ax.step(x[ok], y[ok], where="post", **st)
+                        st["color"] = ln.get_color()
+                        first, last = np.flatnonzero(ok)[[0, -1]]
+                        if first > 0:
+                            open_ends.append((ax, "left", x[first], (y[first - 1], y[first]), st))
+                        if last < len(x) - 1:
+                            open_ends.append((ax, "right", x[last], (y[last], y[last]), st))
+                    else:                                  # nothing to draw, but the legend counts the line
+                        ax.plot([], [], **st)
+                elif kind == "image":
+                    cmap = plt.get_cmap("jet").copy()
+                    cmap.set_bad((0.9, 0.9, 0.9))
+                    im = ax.imshow(a[0], cmap=cmap, vmin=a[1][0], vmax=a[1][1], aspect="auto",
+                                   extent=(0.5, a[0].shape[1] + 0.5, a[0].shape[0] + 0.5, 0.5))
+                    mf.colorbar(im, ax=ax)
+                elif kind == "patch":
+                    ax.fill(a[0], a[1], facecolor=a[2], edgecolor="k", linewidth=0.5)
                 elif kind == "title":
-                    ax.set_title(a[0], fontsize=8)
+                    ax.set_title(_text(a[0]), fontsize=8, **_place(kw))
                 elif kind == "xlabel":
-                    ax.set_xlabel(a[0], fontsize=8)
+                    ax.set_xlabel(_text(a[0]), fontsize=8)
                 elif kind == "ylabel":
-                    ax.set_ylabel(a[0], fontsize=8)
+                    ax.set_ylabel(_text(a[0]), fontsize=8, **_place(kw))
+                elif kind == "no_ticks":
+                    if "x" in a[0]:
+                        ax.set_xticks([])
+                    if "y" in a[0]:
+                        ax.set_yticks([])
                 elif kind == "legend":
                     legend_pending = a[0]
                     try:
@@ -349,7 +412,11 @@ class Gfx:
                     if lim.size == 2 and np.all(np.isfinite(lim)) and lim[0] < lim[1]:
                         ax.set_ylim(lim)
                 elif kind == "text":
-                    ax.text(a[0], a[1], a[2], fontsize=7)
+                    ax.text(a[0], a[1], _text(a[2]), fontsize=7, **_place(kw))
+        for ax, side, x, y, st in open_ends:
+            lo, hi = ax.get_xlim()
+            ax.plot([lo, x, x] if side == "left" else [x, hi], [y[0], y[0], y[1]] if side == "left" else list(y), **st)
+            ax.set_xlim(lo, hi)
         if not any(c[0] == "axes" for c in fig.calls):
             mf.tight_layout(rect=(0, 0, 1, 0.95) if fig.name else None)
         return mf

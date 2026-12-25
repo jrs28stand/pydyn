@@ -153,7 +153,7 @@ def lib():
     L.pydyn_lyap_set_lapack.restype = None
     L.pydyn_lyap_set_lapack.argtypes = [_vp] * 5
     L.pydyn_oct_set_lapack.restype = None
-    L.pydyn_oct_set_lapack.argtypes = [_vp] * 3
+    L.pydyn_oct_set_lapack.argtypes = [_vp] * 4
     L.pydyn_oct_solve.restype = _i
     L.pydyn_oct_solve.argtypes = [_i, _i, _vp, ctypes.c_int64, ctypes.c_int64, _i, _i, _vp, _vp]
     L.pydyn_np_solve.restype = _i
@@ -178,6 +178,12 @@ def lib():
     L.pydyn_sq.argtypes = [_q] * 4 + ([_vp] + [_q] * 3) * 2 + [_vp]
     L.pydyn_simult1_ref.restype = None
     L.pydyn_simult1_ref.argtypes = [_i] * 3 + [_vp] * 7
+    L.pydyn_hp_ref.restype = _i
+    L.pydyn_hp_ref.argtypes = [_i, _i, _vp, _vp]
+    L.pydyn_hp1_filter.restype = None
+    L.pydyn_hp1_filter.argtypes = [_i, _i, _vp, _vp, _vp]
+    L.pydyn_simult23_ref.restype = _i
+    L.pydyn_simult23_ref.argtypes = [_i] * 6 + [_vp] * 8
     L.pydyn_sylvester_doubling.restype = None
     L.pydyn_sylvester_doubling.argtypes = [_i, _i, _vp, _vp, _vp, _d, _i, _vp]
     L.pydyn_univariate_filter.restype = _i
@@ -859,7 +865,7 @@ def _set_lapack(L, lap):
     """Hand the routines of the reference LAPACK (``lap``) to the kernels."""
     f = lambda *names: [ctypes.cast(getattr(lap, s_), _vp) for s_ in names]           # noqa: E731
     L.pydyn_lyap_set_lapack(*f("dtrtrs_", "dgetrf_", "dgetrs_", "dpotrf_", "dpotrs_"))
-    L.pydyn_oct_set_lapack(*f("dgecon_", "dpocon_", "dtrcon_"))
+    L.pydyn_oct_set_lapack(*f("dgecon_", "dpocon_", "dtrcon_"), *(f("dgetrf2_") if hasattr(lap, "dgetrf2_") else [None]))
     _lyap_ready[0] = True
 
 
@@ -1543,6 +1549,42 @@ def simult1_ref(ghx, eps, ov, sv, yd0, ys):
     _sizes("simult1_ref", ghx=(ghx, (n, sv.size)), ov=(ov, (n,)), yd0=(yd0, (n,)), ys=(ys, (n,)))
     out = np.empty((T, n))
     lib().pydyn_simult1_ref(n, sv.size, T, *[_addr(x) for x in (ghx, eps, ov, sv, yd0, ys, out)])
+    return out
+
+
+def hp_ref(band, y):
+    """The trend of ``sample_hp_filter.m`` as Octave's ``D \\ y`` computes it; ``band``: the lower band of ``D`` (T x 3), ``y`` (T x n)."""
+    T, n = y.shape
+    d, out = np.array(band, float, order="C"), np.array(y, float, order="C")
+    _sizes("hp_ref", band=(d, (T, 3)))
+    if lib().pydyn_hp_ref(T, n, _addr(d), _addr(out)):
+        raise np.linalg.LinAlgError("sample_hp_filter: the matrix is not positive definite")
+    return out
+
+
+def hp1_filter(K, y):
+    """The trend of ``one_sided_hp_filter.m`` with the gains ``K`` (T x 2)."""
+    y, K = np.ascontiguousarray(y, float), np.ascontiguousarray(K, float)
+    _sizes("hp1_filter", K=(K, (len(y), 2)))
+    out = np.empty_like(y)
+    lib().pydyn_hp1_filter(y.shape[0], y.shape[1], _addr(K), _addr(y), _addr(out))
+    return out
+
+
+def simult23_ref(order, pruning, rules, ex, ov, sv, ipred, y0, ys):
+    """The recursions of ``simult_.m`` at order 2 and (pruned) order 3 with Octave's operators: the path (T x n) in levels.  ``rules``: at
+    order 2 ghx, ghu, ghxx/2, ghuu/2, ghxu, ghs2, at order 3 ghx, ghu, ghxx, ghuu, ghxu, ghs2, ghxxx, ghxxu, ghxuu, ghuuu, ghxss, ghuss."""
+    T, nu = ex.shape
+    n, nx = len(ys), len(sv)
+    rules = [np.asfortranarray(np.asarray(r, float).reshape(n, -1)) for r in rules]
+    cols = [nx, nu, nx * nx, nu * nu, nx * nu, 1, nx**3, nx * nx * nu, nx * nu * nu, nu**3, nx, nu]
+    ex, y0, ys = (np.ascontiguousarray(x, float) for x in (ex, y0, ys))
+    ov, sv, ipred = (np.ascontiguousarray(x, np.int64) for x in (ov, sv, ipred))
+    _sizes("simult23_ref", ov=(ov, (n,)), ipred=(ipred, (nx,)), y0=(y0, (n,)), **{f"rule{i}": (r, (n, c)) for i, (r, c) in enumerate(zip(rules, cols))})
+    out = np.empty((T, n))
+    ptr = (ctypes.c_void_p * len(rules))(*[_addr(r) for r in rules])
+    if lib().pydyn_simult23_ref(order, int(bool(pruning)), n, nx, nu, T, ptr, *[_addr(x) for x in (ov, sv, ipred, ex, y0, ys, out)]):
+        raise MemoryError("simult23_ref")
     return out
 
 

@@ -171,6 +171,8 @@ class Model:
             text = re.sub(r'("[\w.]*colormap":\s*)([A-Za-z_]\w*)(?=\s*[,}])', r'\1"\2"', text)
             # ... an unquoted Inf as a numeric option value (estimation(dsge_var=Inf)) ...
             text = re.sub(r'(":\s*)(-?Inf)(?=\s*[,}\]])', r'\1"\2"', text)
+            # ... and as an element of a numeric option (sensitivity(threshold_redform=[0.05 Inf])) ...
+            text = re.sub(r'([\[,]\s*-?)Inf(?=\s*[,\]])', r'\1Infinity', text)
             # ... evaluate_planner_objective(options) written with its options before the statement ...
             text = re.sub(r'\n\s*,\s*"options":\s*(\{[^{}]*\})\s*\{"statementName":\s*"evaluate_planner_objective"\}',
                           r'\n{"statementName": "evaluate_planner_objective", "options": \1}', text)
@@ -217,6 +219,9 @@ class Model:
         self._mark_estimated_params_overwrite()
         self._deriv_keys = [k for k in mf if k.startswith("dynamic_g") and k.endswith("_sparse_indices")]
         self.unhandled_statements: list[str] = []
+        #: options_.endogenous_prior_restrictions: the irf_calibration and moment_calibration blocks (``irf``, ``moment``: lists of
+        #: rows) with ``relative_irf`` (:mod:`pydyn.endogenous_restrictions`)
+        self.endogenous_restrictions = None
 
         self._compile()
         self._load_steady_state_model()
@@ -685,10 +690,12 @@ class Model:
         """Facts of the macro-expanded source that the 7.2 JSON drops (pydyn.preprocessor writes them next to modfile.json):
         ``homotopy_setup(from_initval_to_endval)`` is put on the ``homotopy`` statements as ``from_initval_to_endval`` (None where
         the source was not available or its homotopy_setup blocks cannot be matched with the JSON's), and the ``overwrite`` option
-        of ``shocks(surprise)`` blocks as ``overwrite`` on those statements (left out where it cannot be read)."""
+        of ``shocks(surprise)`` blocks as ``overwrite`` on those statements (left out where it cannot be read), and the number of lags
+        and the identification of the ``bvar_*`` statements as ``nlags`` and ``identification``."""
         homs = [st for st in mf.get("statements", []) if st.get("statementName") == "homotopy"]
         sups = [st for st in mf.get("statements", []) if st.get("statementName") == "shocks" and st.get("surprise")]
-        if not homs and not sups:
+        bvars = [st for st in mf.get("statements", []) if st.get("statementName") in ("bvar_density", "bvar_forecast", "bvar_irf")]
+        if not homs and not sups and not bvars:
             return
         facts = {}
         f = Path(json_dir) / "pydyn_macro_facts.json"
@@ -697,6 +704,12 @@ class Model:
                 facts = json.loads(f.read_text())
             except ValueError:
                 facts = {}
+        given = facts.get("bvar")
+        if given is not None and [g[0] for g in given] == [st["statementName"] for st in bvars]:
+            for st, g in zip(bvars, given):
+                st["nlags"] = g[1]
+                if len(g) > 2 and g[2] is not None:
+                    st["identification"] = g[2]
         flags = facts.get("homotopy_setup")
         if flags is None or len(flags) != len(homs):
             flags = [None] * len(homs)
@@ -884,6 +897,30 @@ class Model:
             pass                                   # applied above (pydyn.declared)
         elif kind == "heteroskedastic_shocks":
             pass                                   # kept in self.declared (heteroskedastic_filter)
+        elif kind in ("irf_calibration", "moment_calibration"):
+            # Shocks.cc: options_.endogenous_prior_restrictions.irf / .moment = {...} (a second block replaces the first)
+            spec = dict(self.endogenous_restrictions or {"irf": [], "moment": [], "relative_irf": False})
+
+            def span(s):                                   # 3, -2:2 or -(1:4)
+                sign, s = (-1.0, s.strip()[2:-1]) if s.strip().startswith("-(") else (1.0, s.strip().strip("()"))
+                ends = [int(x) for x in s.split(":")]
+                return sign * np.arange(ends[0], ends[-1] + 1, dtype=float)
+            if kind == "irf_calibration":
+                spec["irf"] = [(d["endogenous"], d["exogenous"], span(d["periods"]), (self._value(d["lower_bound"]), self._value(d["upper_bound"])))
+                               for d in st.get("irf_restrictions", [])]
+                if (st.get("options") or {}).get("relative_irf"):
+                    spec["relative_irf"] = True
+            else:
+                spec["moment"] = [(d["endogenous1"], d["endogenous2"], span(d["lags"]), (self._value(d["lower_bound"]), self._value(d["upper_bound"])))
+                                  for d in st.get("moment_calibration_criteria", [])]
+            self.endogenous_restrictions = spec
+        elif kind in ("bvar_density", "bvar_forecast", "bvar_irf"):
+            from .options import warn_once
+            warn_once(self, f"{kind}: the Bayesian VARs are run by pydyn.dynare(), not by the plain pydyn.Model API (docs/BVAR.md)", stacklevel=2)
+        elif kind == "sensitivity":
+            from .options import warn_once
+            warn_once(self, "sensitivity: the global sensitivity analysis is run by pydyn.dynare(), not by the plain pydyn.Model API (docs/GSA.md)",
+                      stacklevel=2)
         elif kind == "estimation_data":
             self.options[kind] = st.get("options", {})          # the data command: read by pydyn.dates / Estimation
         elif kind == "set_time":

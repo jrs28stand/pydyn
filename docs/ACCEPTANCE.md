@@ -19,20 +19,20 @@ How to read the counts. `match` means every field Dynare stored was compared and
 
 | verdict | files |
 |---|---|
-| match | 634 |
-| &nbsp;&nbsp;of which bit-identical (every compared value exactly equal) | 249 |
-| &nbsp;&nbsp;of which within the tolerance class only | 385 |
+| match | 666 |
+| &nbsp;&nbsp;of which bit-identical (every compared value exactly equal) | 319 |
+| &nbsp;&nbsp;of which within the tolerance class only | 347 |
 | partial | 0 |
 | accepted | 0 |
-| refused | 0 |
+| refused | 55 |
 | wrong | 0 |
 | port-error | 0 |
 | compare-error | 0 |
 | dynare-failed | 60 |
 | xfail | 28 |
 | no-comparison | 12 |
-| **total (compared set)** | 734 |
-| excluded (out of scope for this port, not in the total) | 113 |
+| **total (compared set)** | 821 |
+| excluded (out of scope for this port, not in the total) | 26 |
 
 ## By test folder
 
@@ -41,11 +41,12 @@ How to read the counts. `match` means every field Dynare stored was compared and
 | (root) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 9 | 9 |
 | AIM | 10 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 10 |
 | TeX | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 1 |
-| analytic_derivatives | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 3 |
+| analytic_derivatives | 2 | 0 | 0 | 2 | 0 | 0 | 0 | 1 | 0 | 0 | 5 |
 | arima | 8 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 8 |
 | auxiliary_variables | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
-| bgp | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
+| bgp | 1 | 0 | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 3 |
 | block_bytecode | 5 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 5 |
+| bvar_a_la_sims | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 2 |
 | conditional_forecasts | 6 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 6 |
 | conditional_variance_decomposition | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 2 |
 | data | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
@@ -54,15 +55,15 @@ How to read the counts. `match` means every field Dynare stored was compared and
 | deprecated | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 2 |
 | deterministic_simulations | 72 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 2 | 0 | 76 |
 | differentiate_forward_vars | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
-| discretionary_policy | 6 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 6 |
+| discretionary_policy | 7 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 7 |
 | dsge-var | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 |
 | dynare-command-options | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
-| ecb | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 3 |
+| ecb | 2 | 0 | 0 | 12 | 0 | 0 | 0 | 1 | 0 | 0 | 15 |
 | ep | 13 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 3 | 0 | 17 |
 | epilogue | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 | equation_tags | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 |
-| estimation | 32 | 0 | 0 | 0 | 0 | 0 | 0 | 11 | 10 | 1 | 54 |
-| examples | 13 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 15 |
+| estimation | 54 | 0 | 0 | 8 | 0 | 0 | 0 | 11 | 10 | 1 | 84 |
+| examples | 14 | 0 | 0 | 1 | 0 | 0 | 0 | 2 | 0 | 0 | 17 |
 | exogenous-observed-variables | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 | expectations | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 4 |
 | external_function | 10 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 10 |
@@ -70,14 +71,14 @@ How to read the counts. `match` means every field Dynare stored was compared and
 | forecast | 10 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 11 |
 | fs2000 | 7 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 8 |
 | gradient | 5 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 5 |
-| gsa | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 3 |
+| gsa | 5 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 7 |
 | histval_initval_file | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 1 | 7 |
-| identification | 13 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 15 |
+| identification | 15 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 17 |
 | irfs | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 | kalman | 19 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 20 |
 | kalman_filter_smoother | 27 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 28 |
 | kalman_initial_state | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 5 |
-| kalman_skewed | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 1 |
+| kalman_skewed | 0 | 0 | 0 | 4 | 0 | 0 | 0 | 1 | 0 | 0 | 5 |
 | lmmcp | 8 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 8 |
 | log_transform | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 4 |
 | loglinear | 6 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 6 |
@@ -89,14 +90,17 @@ How to read the counts. `match` means every field Dynare stored was compared and
 | model_diagnostics | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 | model_info | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 |
 | moments | 7 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 8 |
+| ms-dsge | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
+| ms-sbvar | 0 | 0 | 0 | 10 | 0 | 0 | 0 | 0 | 0 | 0 | 10 |
 | observation_trends_and_prefiltering | 20 | 0 | 0 | 0 | 0 | 0 | 0 | 5 | 0 | 0 | 25 |
 | occbin | 7 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 1 | 0 | 10 |
 | on-the-fly | 6 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 6 |
 | optimal_policy | 32 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 34 |
 | optimizers | 14 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 15 |
-| pac | 46 | 0 | 0 | 0 | 0 | 0 | 0 | 17 | 0 | 0 | 63 |
+| pac | 46 | 0 | 0 | 10 | 0 | 0 | 0 | 17 | 0 | 0 | 73 |
 | parallel | 6 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 6 |
-| particle | 12 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 2 | 0 | 15 |
+| partial_information | 0 | 0 | 0 | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 4 |
+| particle | 12 | 0 | 0 | 1 | 0 | 0 | 0 | 1 | 2 | 0 | 16 |
 | partitioning | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 | preprocessor_checks | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 | 0 | 6 |
 | prior_posterior_function | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
@@ -115,42 +119,9 @@ How to read the counts. `match` means every field Dynare stored was compared and
 | var-expectations | 22 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 23 |
 | write | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 
-## Excluded: out of scope for this port (113 files)
+## Excluded: out of scope for this port (26 files)
 
 Left out of the totals, folder table and timing.  A scope entry excludes a test only when the port refuses it; heterogeneous-agent tests are a built-in entry (excluded whatever the port reported).  Dynare's own status in brackets.
-
-### semi-structural model tools: equation-by-equation estimation (dyn_ols, sur, pooled_ols, pooled_fgls, olsgibbs, surgibbs), cherrypick and the equation.* package, which share Dynare's JSON equation parser (matlab/ols, about 1,800 lines, plus cherrypick.m, 525 lines) (a test counts here also when it first needs a dseries csv reader or the dseries firstdate method, since the equation tools would follow) (28 files)
-
-Reason: for semi-structural models: parked by decision, not used in the DSGE workflow pydyn targets
-
-- ecb/SUR/panel_var_diff_NB_simulation_test [ok]
-- ecb/SUR/panel_var_diff_NB_simulation_zero_eq [ok]
-- ecb/SUR/sur_noniterative [ok]
-- ecb/SUR/sur_params_noniterative [ok]
-- ecb/SURGibbs/fulton_fish [ok]
-- ecb/cherrypick/test1 [ok]
-- ecb/cherrypick/test2 [ok]
-- ecb/pooled_fgls/test_param_names [ok]
-- ecb/pooled_ols/panel_var_diff_NB_simulation_test [ok]
-- ecb/pooled_ols/test_param_names [ok]
-- estimation/univariate/bayesian [ok]
-- estimation/univariate/bayesian_param_names [ok]
-- estimation/univariate/ols/ols_base [ok]
-- estimation/univariate/ols/ols_date_range [ok]
-- estimation/univariate/ols/ols_param_names [ok]
-- estimation/univariate/ols/ols_wc_1 [ok]
-- estimation/univariate/ols/ols_wc_2 [ok]
-- estimation/univariate/ols/ols_wc_3 [ok]
-- pac/trend-component-27/example1 [ok]
-- pac/trend-component-28/example1 [ok]
-- pac/trend-component-28/example2 [ok]
-- pac/trend-component-28/example3 [ok]
-- pac/trend-component-28/example4 [ok]
-- pac/trend-component-28/example5 [ok]
-- pac/trend-component-28/example6 [ok]
-- pac/trend-component-29/example1 [ok]
-- pac/trend-component-29/example2 [ok]
-- pac/var-12/example5 [ok]
 
 ### heterogeneous-agent models (heterogeneity_dimension / heterogeneity blocks, heterogeneity_solve, ...) (26 files)
 
@@ -182,125 +153,6 @@ Reason: no port supports them yet; excluded whatever the port reported (built-in
 - heterogeneity/large_file_download/hank_2a_ssj [dynare-error]
 - heterogeneity/large_file_download/ks_ssj [dynare-error]
 - heterogeneity/nonseparable_het_lead_lag_xfail [xfail]
-
-### method of moments estimation (Dynare's method_of_moments toolbox: method_of_moments command with matched_moments and matched_irfs blocks; GMM, SMM, IRF matching; estimated_params blocks for it) (24 files)
-
-Reason: toolbox not ported (yet)
-
-- discretionary_policy/dennis_1_estim_MoM [ok]
-- estimation/method_of_moments/AFVRR/AFVRR_M0 [ok]
-- estimation/method_of_moments/AFVRR/AFVRR_MFB [ok]
-- estimation/method_of_moments/AFVRR/AFVRR_MFB_RRA [ok]
-- estimation/method_of_moments/AnScho/AnScho_GMM_estimParams0 [ok]
-- estimation/method_of_moments/AnScho/AnScho_GMM_estimParams1 [ok]
-- estimation/method_of_moments/AnScho/AnScho_GMM_estimParams2 [ok]
-- estimation/method_of_moments/AnScho/AnScho_SMM_estimParams0 [ok]
-- estimation/method_of_moments/AnScho/AnScho_SMM_estimParams1 [ok]
-- estimation/method_of_moments/AnScho/AnScho_SMM_estimParams2 [ok]
-- estimation/method_of_moments/AnScho/AnScho_matched_moments [ok]
-- estimation/method_of_moments/CET/cet_imh [ok]
-- estimation/method_of_moments/CET/cet_interface [ok]
-- estimation/method_of_moments/CET/cet_mh_posterior_mode [ok]
-- estimation/method_of_moments/CET/cet_mle [ok]
-- estimation/method_of_moments/CET/cet_slice [ok]
-- estimation/method_of_moments/CET/cet_tarb [ok]
-- estimation/method_of_moments/RBC/RBC_MoM_Andreasen [ok]
-- estimation/method_of_moments/RBC/RBC_MoM_GMM_gradient_optim [ok]
-- estimation/method_of_moments/RBC/RBC_MoM_SMM_ME [ok]
-- estimation/method_of_moments/RBC/RBC_MoM_SMM_ME_filter [ok]
-- estimation/method_of_moments/RBC/RBC_MoM_optimizer [ok]
-- estimation/method_of_moments/RBC/RBC_MoM_prefilter [ok]
-- examples/estimation/rbc_irf_matching [ok]
-
-### Markov-switching SBVAR and DSGE (ms-sbvar toolbox: svar_identification, ms_estimation, ms_simulation, ms_compute_mdd, ms_irf, ms_forecast, ms_variance_decomposition; markov_switching/ms-dsge) (11 files)
-
-Reason: toolbox not ported (yet)
-
-- ms-dsge/test_ms_dsge [ok]
-- ms-sbvar/BVAR_contemp_reduced_form [ok]
-- ms-sbvar/test_exclusions [ok]
-- ms-sbvar/test_exclusions_nc [ok]
-- ms-sbvar/test_lower_cholesky [ok]
-- ms-sbvar/test_lower_cholesky_a [ok]
-- ms-sbvar/test_lower_cholesky_nc [ok]
-- ms-sbvar/test_ms_variances [ok]
-- ms-sbvar/test_ms_variances_repeated_runs [ok]
-- ms-sbvar/test_upper_cholesky [ok]
-- ms-sbvar/test_upper_cholesky_nc [ok]
-
-### parameter derivatives of the order-2/3 solution and the pruned state space (identification at order > 1, get_perturbation_params_derivs at order > 1) (4 files)
-
-Reason: parked by decision: low priority, identification at order 1 covers the usual use
-
-- analytic_derivatives/BrockMirman_PertParamsDerivs [ok]
-- analytic_derivatives/burnside_3_order_PertParamsDerivs [ok]
-- identification/as2007/as2007_order3_no_stoch_simul [ok]
-- identification/as2007/as2007_order_1_2_3 [ok]
-
-### skewed shocks and the skewed Kalman filter (shocks block skewness, set_shock_skew_value, estimated_params skew_exo, skew-normal likelihood in estimation) (4 files)
-
-Reason: toolbox not ported (yet)
-
-- kalman_skewed/ireland2004_bayes [ok]
-- kalman_skewed/ireland2004_stoch_simul [ok]
-- kalman_skewed/skew_in_estimated_params [ok]
-- kalman_skewed/skew_in_shocks_block [ok]
-
-### partial information solution (stoch_simul(partial_information) and the partial-information dr: Dynare's PCL / dr1_PI solver) (4 files)
-
-Reason: toolbox not ported (yet)
-
-- partial_information/PItest3aHc0PCLsimModPiYrVarobsAll [ok]
-- partial_information/PItest3aHc0PCLsimModPiYrVarobsCNR [ok]
-- partial_information/Partial_ramsey [ok]
-- partial_information/Partial_steady_state_model [ok]
-
-### global sensitivity analysis (Dynare's gsa toolbox: dynare_sensitivity command, Morris screening, Monte Carlo filtering, Saltelli/stability mapping) (3 files)
-
-Reason: toolbox not ported (yet)
-
-- gsa/cod_ML_morris/cod_ML_morris [ok]
-- gsa/ls2003scr [ok]
-- gsa/morris/nk_est [ok]
-
-### balanced growth path package (bgp.write(M_) and the generated bgpfun, +bgp in matlab/) (2 files)
-
-Reason: toolbox not ported (yet)
-
-- bgp/nk-1/nk [ok]
-- bgp/ramsey-1/ramsey [ok]
-
-### Bayesian VAR a la Sims (bvar toolbox: bvar_density, bvar_forecast; bvar_and_dsge is blocked first by its data-file script, then by these commands) (2 files)
-
-Reason: toolbox not ported (yet)
-
-- bvar_a_la_sims/bvar_and_dsge [ok]
-- bvar_a_la_sims/bvar_standalone [ok]
-
-### contribution plots of an equation (plot_contributions statement, equation package: decomposition of an equation into the contributions of its right-hand side) (2 files)
-
-Reason: toolbox not ported (yet)
-
-- ecb/contribution-plots/contrib1 [ok]
-- ecb/contribution-plots/contrib2 [ok]
-
-### reporting package (Dynare's report class: r = report(...); addPage, addGraph, addTable, addSeries, write, compile; LaTeX output) (1 files)
-
-Reason: toolbox not ported (yet)
-
-- examples/reporting/collard_2001_reporting [ok]
-
-### prior/posterior calibration (irf_calibration and moment_calibration blocks, Monte Carlo filtering of prior draws against IRF/moment restrictions, part of the gsa toolbox) (1 files)
-
-Reason: toolbox not ported (yet)
-
-- gsa/ls2003a [ok]
-
-### online (Liu-West) sampler (1 files)
-
-Reason: Dynare's online particle estimation (posterior_sampling_method='online', Liu & West 2001): niche and fragile as an estimator; not ported by decision (Jacob, 2 Dec 2026)
-
-- particle/dsge_base_Liu_West [ok]
 
 
 ## Accepted differences (0 files)
@@ -340,14 +192,37 @@ One row per file and class; `rtol used` is the largest tolerance applied in that
 
 ## Commonest refusal / not-produced reasons
 
+- 10 files: the Dynare statement <svar_identification> is not supported by pydyn.dynare()
+- 6 files: cannot run the .mod file (after the statement <shocks> number N): dyn_ols: Dynare's dyn_ols (matlab/ols, about N,N lines with the equation p
+- 6 files: cannot run the .mod file (after the statement <shocks> number N): equation.evaluate: the equation package (equation.evaluate, equation.cherr
+- 5 files: cannot run the .mod file (after the statement <shocks> number N): cherrypick: Dynare'..'s JSON, rewrites them and writes a new .mod file) is
+- 4 files: stoch_simul with partial_information is not supported
+- 3 files: cannot run the .mod file (after the statement <shocks> number N): sur: Dynare's sur (matlab/ols/sur.m, N lines, on top of the equation parse
+- 2 files: cannot run the .mod file (after the statement <param_init> number N): unknown variable, package or object '..'
+- 2 files: cannot run the .mod file (after the statement <param_init> number N): dseries('..'): only MAT-files ('..') and scripts ('..') can be read
+- 2 files: cannot run the .mod file (after the statement <shocks> number N): pooled_ols: Dynare's pooled_ols (matlab/ols/pooled_ols.m, N lines, on top 
+- 2 files: the Dynare statement <shocks> is not supported by pydyn.dynare() (shocks: skewness)
+- 1 files: cannot run the .mod file (after the statement <identification> number N): find with several outputs
+- 1 files: cannot run the .mod file (after the statement <identification> number N): unknown function or variable '..'
+- 1 files: cannot run the .mod file (after the statement <shocks> number N): dseries: the method '..' is not supported by pydyn's dseries (only data, n
+- 1 files: cannot run the .mod file (after the statement <param_init> number N): cannot parse: unexpected '..'
+- 1 files: cannot run the .mod file (after the statement <param_init> number N): dseries: the method '..' is not supported by pydyn's dseries (only dat
+- 1 files: cannot run the .mod file (after the statement <shocks> number N): pooled_fgls: Dynare's pooled_fgls (matlab/ols/pooled_fgls.m, N lines, on t
+- 1 files: cannot run the .mod file: dseries('..'): only MAT-files ('..') and scripts ('..') can be read
+- 1 files: MATLAB error in the .mod file (after the statement <stoch_simul> number N): dseries: Cannot combine series of different frequencies!
+- 1 files: cannot run the .mod file (after the statement <param_init> number N): unknown function or variable '..'
+- 1 files: <estimated_params>: estimated_params: skew eta_a (estim_params_.skew_exo, the skewness of a shock estimated with the skewed Kalman filter) i
+- 1 files: the Dynare statement <markov_switching> is not supported by pydyn.dynare()
+- 1 files: cannot run the .mod file (after the statement <param_init> number N): cherrypick: Dynare'..'s JSON, rewrites them and writes a new .mod file
+- 1 files: estimation: posterior_sampling_method='..' (the Liu & West filter of online_auxiliary_filter.m) is not implemented by pydyn.dynare()
 
 ## Timing (seconds, per test file; heterogeneous-agent tests excluded)
 
 | quantity | tests | median | mean | max |
 |---|---|---|---|---|
-| process start + import (once per worker) | 634 | 1.06 | 1.03 | 1.06 |
-| first dynare call incl. preprocessor | 634 | 0.12 | 1.54 | 75.75 |
-| same call again in the same worker | 621 | 0.11 | 1.38 | 40.96 |
+| process start + import (once per worker) | 721 | 2.13 | 1.90 | 2.13 |
+| first dynare call incl. preprocessor | 666 | 0.11 | 1.38 | 76.14 |
+| same call again in the same worker | 653 | 0.10 | 1.25 | 38.13 |
 
 ## Changes to the comparison rules
 

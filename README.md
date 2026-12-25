@@ -38,11 +38,14 @@ preprocessor (C++) on a `.mod` file, reads the JSON it writes, and does the nume
 | The `prior` command (state-space fields of `oo_.dr`, `oo_.prior`, `options_.varlist`) | oo_ and M_ validated; the sub-commands' displays and files are reported as not produced |
 | Posterior analysis (`pydyn.posterior`, `pydyn.posterior_plots`): posterior statistics and HPD intervals, modified harmonic mean, model comparison, convergence diagnostics (inefficiency factors, Geweke, Brooks-Gelman, Raftery-Lewis), jscale tuning, jumping covariances, posterior IRFs, mode_check, prior and posterior densities; csminwel ported (default optimiser when the .mod file gives no `mode_compute`); newrat (`mode_compute=5`, Dynare's default) ported with `Hessian=0`, `1` and `2`; `mode_compute` may be a user function (interpreted m-file in the .mod folder or a Python callable), `InitialInverseHessian` may be a matrix expression; the slice sampler without `slice_initialize_with_mode` runs no optimiser and takes `posterior_mode` from the chain, as Dynare | done, validated (sampler reproduces Dynare's chains exactly given Dynare's random numbers) |
 | Posterior (and prior) distributions of endogenous statistics (`pydyn.posterior_moments`, `Estimation.posterior_moments` / `.posterior_smoother`): `moments_varendo` (covariances, correlations, autocorrelations, variance decompositions incl. conditional and measurement-error variants), smoothed/updated/filtered variables, shocks and measurement errors, `filter_step_ahead` | done, validated with Dynare's own sub-draws (1e-12 to 1e-15) |
+| Method of moments (`method_of_moments`): GMM at orders 1-3, SMM, matching of impulse responses (frequentist and Bayesian), weighting matrices, optimiser lists, analytic standard errors and Jacobian, figures and TeX tables; guide and worked example in `docs/METHOD_OF_MOMENTS.md`, `examples/irf_matching/` | done, validated on Dynare's 24 test files: bit for bit in Octave mode except for traced rounding (`tests/test_mom.py`) |
 | OccBin likelihood (piecewise Kalman filter, inversion filter), OccBin smoother and shock decomposition, estimation (`OccbinEstimation`: mode, Laplace, MH) | done, validated on Dynare's OccBin filter tests |
 | External functions in the model block (Python callables or `.m` files via the interpreter; Dynare's numerical derivatives when none are supplied) | done, validated on Dynare's tests/external_function |
 | `varexo_det` in stochastic models (decision-rule terms at orders 1-2, `simult_varexo_det` simulation) | forecast numbers and the oo_ fields of the rule terms (`dr.ghud`, `dr.ghxud`, `dr.ghudud`, `dr.ghuud`, also with `exo_det_length = 0`) validated (`tests/test_varexo_det.py`; acceptance `forecast/*varexo_det*`: 5 `match`) (perfect foresight refused; at order 3 and above, where Dynare 7.2's k-order solver cannot evaluate the model, pydyn computes the stochastic rule and refuses the forecasts as Dynare: `docs/HIGHER_ORDER.md`) |
 | Estimation extras: `heteroskedastic_shocks`/`heteroskedastic_filter` (likelihood and multivariate smoother), `endogenous_prior`, DSGE-VAR (`dsge_var`, `dsge_varlag`, estimated weight) | heteroskedastic shocks and endogenous prior: done, validated (`tests/test_heteroskedastic.py`, `tests/test_endogenous_prior.py`). DSGE-VAR: likelihood and posterior validated in `tests/test_dsge_var.py` and acceptance `dsge-var` (`simul_hybrid` and the two forward-looking `dsgevar_forward_*` files: 3 `match`) |
 | Dynare dates (yearly to daily, Dynare's arithmetic): dated shocks and `first/last_simulation_period` in perfect foresight, the `data(file=, first_obs=1992Q3, ...)` command in estimation | done, validated (dates only; `dseries` is partial: names, dates, arithmetic, MAT files, see `docs/GAPS.md`) |
+| Global sensitivity analysis (`sensitivity`: stability mapping, reduced-form mapping with thresholds, Morris screening, RMSE filtering, identification; [docs/GSA.md](docs/GSA.md)) and the blocks `irf_calibration`, `moment_calibration` (also in the likelihood and the `prior` command) | done, validated on Dynare's test files (Octave mode: files and figures bit-identical) |
+| Bayesian VARs a la Sims (`bvar_density`, `bvar_forecast`, `bvar_irf`; [docs/BVAR.md](docs/BVAR.md)) | done, validated on Dynare's test files (Octave mode: bit-identical) |
 | `epilogue` block (`pydyn.epilogue`, applied to simulated or smoothed paths on request, as in Dynare) | done, validated |
 | Optimal policy (`pydyn.optimal_policy`): Ramsey (`ramsey_model`, old `ramsey_policy`, `planner_objective`, `planner_discount`, `instruments`, `ramsey_constraints` with perfect foresight), its steady state as `dyn_ramsey_static.m` (with or without a steady-state block/file conditional on the instruments), `evaluate_planner_objective` at orders 1 and 2 (Ramsey, discretion, simple rules, perfect foresight) and above 2 (Ramsey: Dynare's `k_order_welfare` and `k_order_mean`), `k_order_welfare` from .mod files, `discretionary_policy`, `osr` with `optim_weights` or a planner objective, with `opt_algo` 1, 3, 4, 7, 8, 9 | done, validated on Dynare's tests/optimal_policy, tests/discretionary_policy and examples/optimal_policy (see below) |
 
@@ -226,7 +229,7 @@ control flow around parameter assignments (`if`, `for`, `switch`, ...) behaves a
 - A Python `steady_state_fn` or `functions={...}` entry passed to `Model` takes precedence.
 - Display, plotting and post-processing lines are skipped with one summarised warning
   (`model.matlab_skipped` lists them); `options_.x = ...` assignments are stored in
-  `model.matlab_options` and not acted on.
+  `model.matlab_options`; see "`options_` fields set by MATLAB lines" below for what becomes of them.
 - Code that could change the calibration in a way the interpreter cannot follow raises
   `ModelError` naming the line. It is deliberately strict: refusing is preferred to guessing.
 - MATLAB text is parsed and evaluated by the interpreter itself and never passed to Python's
@@ -637,6 +640,17 @@ the order of summation, and the last bits of `g_k` (up to about 3e-15), depend o
 run in the order they were made, so pydyn gives the same bits in every run with one thread (the default; `tests/test_korder_repeatable.py`). With
 `threads=2` or more the jobs finish in any order and the last bits still vary. There is no `replicate_dynare_bugs` switch and no warning. Bit-identity
 with Octave of the higher-order decision rules holds to about 3e-15 only, because Dynare's own results vary.
+
+<a id="dynare-bug-korder-fortran-memory-leak"></a>
+#### Fortran MEX files that never free their memory (`korder-fortran-memory-leak`) - noted, results not affected
+
+`k_order_simul`, `k_order_mean`, `folded_to_unfolded_dr`, `local_state_space_iteration_3` and `local_state_space_iteration_k` keep the memory of
+their working arrays after every call. The results are right, but a long run at order 3 or above grows until the machine has no memory left.
+Measured with a model of 14 equations, 8 states and 5 shocks (`FV2011`, 100 periods of data): 7 MB per likelihood at order 3 with the `sis` or
+`nlkf` filter, 70 MB with `gmf`, 670 MB at order 4. In the sources the arrays belong to pointers that are never deallocated
+(`type(tensor)%m`, `td3%ghx`, ...). pydyn compiles the same files with the missing `deallocate` statements (`korder/build.sh`): memory stays
+level and every bit of the results is the same. There is no `replicate_dynare_bugs` switch and no warning. A library built before 24 December
+2026 has to be rebuilt; `tests/test_korder_memory.py` shows whether it was.
 
 <a id="dynare-bug-pac-evaluate-growth-sign"></a>
 #### PAC evaluator: sign of growth terms (`pac-evaluate-growth-sign`) - noted, not applicable
@@ -1304,6 +1318,46 @@ Other Dynare behaviour that pydyn reproduces on purpose, without a switch (so wi
 * `occbin.irf` returns nothing unless `'pos'` is among `options_.occbin.irf.shocksigns`: `irf.m` tests for `'pos'` before it stores any response. For negative shocks
   write `options_.occbin.irf.shocksigns = {'pos','neg'};` and use the fields that end in `_neg`.
 
+### Printing and helper functions in MATLAB lines
+
+While `pydyn.dynare()` runs a file, `disp`, `fprintf`, `printf`, `fdisp`, `dprintf`, `skipline` and `warning` print, in file order,
+as Octave 8.4 prints them (`format short` and `format long`; `warning` goes to the error stream and obeys `warning off/on`).
+`disp` handles real matrices, logicals, text and cell arrays of text; other values, `display` and other formats are refused.
+A statement of the .mod file (or of a helper function it calls) without a semicolon shows its value as Octave does, for real
+numbers, logicals and one-row text; other values, and a non-integer range such as `x = 0:0.5:2`, give one warning per run that
+they are not shown.
+
+Nothing is printed by `pydyn.Model()`, nor by steady-state files and the functions that the solvers call; one warning says so
+when such a file has a display call or a statement without a semicolon.
+
+`options_.jacobian_flag = false` is honoured as in Dynare: every `dynare_solve` algorithm then takes forward differences with
+steps `max(|x|, options_.gstep(1))*eps^(1/3)` (`solve_algo` 13 and 14, and 7 and 8, are errors, as in Dynare). The bytecode
+solvers (`solve_algo` 5 to 8 with `bytecode`), perfect foresight's own Newton and `model(linear)` steady states do not read it,
+as in Dynare. The extended path with `ep.solve_algo = 9` refuses it (Dynare's numerical Jacobian is not ported there).
+
+#### `options_` fields set by MATLAB lines
+
+Under `pydyn.dynare()`, a line that gives a field of `options_` (nested ones too) another value has one of these effects:
+
+- pydyn acts on the field: nothing is said.
+- Dynare 7.2 acts on it, pydyn does not, and it can change results or saved files: the run stops with a `ResultsError`.
+- It only affects printing, figures, speed or memory, or Dynare itself never reads it: one warning, and the line is ignored.
+- Neither Dynare nor pydyn knows the field (a typo, or your own storage): one warning; the value can be read back.
+
+The classes, with a reason each, are `pydyn.options.UNREAD_OPTIONS`; the fields of Dynare 7.2 (its `options_` after a run and
+what its MATLAB sources read) are in `pydyn/data/dynare_option_fields.json`. A field not in `UNREAD_OPTIONS` is one pydyn reads
+for at least one command. Assigning a saved copy back (`options_ = saved;`) does not count for the fields that Dynare commands
+wrote in between. `pydyn.Model()` runs no commands: it only warns.
+
+With `ramsey_model` and `options_.solve_algo` 7 or 8, pydyn solves the steady state while Octave stops with an `ilu` error
+(Dynare computes that Jacobian by finite differences, a full matrix).
+
+Callable after a run: `get_irf`, `irf`, `get_mean`, `get_param_by_name`, `set_param_value`, `get_shock_stderr_by_name`,
+`set_shock_stderr_value`, `get_shock_skew_by_name`, `get_smooth`, `get_update`; `nanmean`, `nansum`, `nanmax`, `nanmin`,
+`demean`, `ndim`, `isint`, `skewness`, `kurtosis`. Each behaves as the function Dynare calls under Octave. So `nanmean` of a row
+vector returns the vector unchanged, as dseries' `nanmean.m` does. Not available: `set_shock_skew_value`, `get_posterior_irf`,
+`get_posterior_covariance`, `get_posterior_timeseries`.
+
 ## Dynare's shipped examples
 
 `tests/test_examples.py` loads Dynare 7.2's example `.mod` files unedited and compares with Dynare's
@@ -1616,5 +1670,4 @@ their upstream terms. This project is not affiliated with the Dynare Team.
 - Fixed along the way (all orders): `evaluate_planner_objective` now writes its options (`ramsey.periods`, `ramsey.drop`) into
   `options_` and reads `M_.endo_histval` as it stands; the particle checks evaluate the likelihood once (a second evaluation
   drew a second `nonlinear_filter_initialization=2` simulation); `options_.ramsey_policy` is set as the preprocessor sets it.
-- Known gaps: the online (Liu-West) sampler (`particle/dsge_base_Liu_West`), `method_of_moments`, identification above
-  order 1 (parked).
+- Known gaps: the online (Liu-West) sampler (`particle/dsge_base_Liu_West`).

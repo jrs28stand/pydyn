@@ -136,25 +136,15 @@ class PriorMixin:
     def _prior_base(self):
         from .mh_files import MHStore
         s = MHStore(self)
-        return s, s.base / self.name / "prior"
+        return s, self.dname_dir() / "prior"                # M_.dname (the dirname option), like set_prior.m
 
     def _write_prior_definition(self, est):
         """``set_prior.m``: ``<fname>/prior/definition.mat`` (``bayestopt_``), written when it is absent or the prior has changed
         (``any(bayestopt_.p1 - old.p1)`` ...; Octave's ``any`` does not count a NaN difference, as for the mode of a uniform prior).  A
         file that pydyn did not write is left alone."""
-        from .smoother import prior_mode
         store, d = self._prior_base()
-        p = est.prior
         path = d / "definition.mat"
-        mode = np.asarray(prior_mode(p), float).copy()
-        mode[np.asarray(p.shape) == 0] = 0.0
-        col = lambda v: np.asarray(v, float).reshape(-1, 1)                    # noqa: E731
-        names = np.empty((len(est.names), 1), dtype=object)
-        for i, nm in enumerate(est.names):
-            names[i, 0] = nm
-        js = np.asarray(getattr(est, "jscale_individual", np.full(len(est.names), np.nan)), float)
-        bayes = {"pshape": col(p.shape), "p1": col(p.p1), "p2": col(p.p2), "p3": col(p.p3), "p4": col(p.p4), "p5": col(mode),
-                 "p6": col(p.p6), "p7": col(p.p7), "jscale": col(js), "name": names}
+        bayes = self._bayestopt_dict(est)
         if path.exists():
             if not store.ledger.may_write(path):
                 return
@@ -173,6 +163,22 @@ class PriorMixin:
                     return
             store.delete(path)
         store.save(path, {"bayestopt_": bayes})
+
+    @staticmethod
+    def _bayestopt_dict(est):
+        """The prior fields of ``bayestopt_`` as ``set_prior.m`` builds them, for a MAT-file."""
+        from .smoother import prior_mode
+        p = est.prior
+        mode = np.asarray(prior_mode(p), float).copy()
+        mode[np.asarray(p.shape) == 0] = 0.0
+        col = lambda v: np.asarray(v, float).reshape(-1, 1)                    # noqa: E731
+        names = np.empty((len(est.names), 1), dtype=object)
+        for i, nm in enumerate(est.names):
+            names[i, 0] = nm
+        js = np.asarray(getattr(est, "jscale_individual", np.full(len(est.names), np.nan)), float)
+        bayes = {"pshape": col(p.shape), "p1": col(p.p1), "p2": col(p.p2), "p3": col(p.p3), "p4": col(p.p4), "p5": col(mode),
+                 "p6": col(p.p6), "p7": col(p.p7), "jscale": col(js), "name": names}
+        return bayes
 
     # ------------------------------------------------------------------ the sampler
     @staticmethod
@@ -196,13 +202,19 @@ class PriorMixin:
                 return 3
         return 20
 
-    def _prior_solve_info(self, est, theta, solve=None):
+    def _prior_solve_info(self, est, theta, solve=None, restrictions=False):
+        """``info(1)`` of dynare_resolve at ``theta``; with ``restrictions`` then of endogenous_prior_restrictions.m (49)."""
         from .perturbation import BlanchardKahnError
         from .steady import SteadyStateError
         try:
-            (solve or est.solve)(theta)
+            if solve is not None:
+                solve(theta)
+                return 0
+            ys, G, H, _ = est.solve(theta)
         except (SteadyStateError, BlanchardKahnError, ArithmeticError, np.linalg.LinAlgError, ValueError, FloatingPointError) as exc:
             return self._prior_info_code(est, theta, exc)
+        if restrictions and est.endogenous_restrictions is not None:
+            return int(est.restrictions_info(ys, G, H, est.covariances(theta)[0])[0])
         return 0
 
     def _prior_sampler(self, est, drsave, nsim=None):
@@ -243,7 +255,8 @@ class PriorMixin:
             return np.full((n, npar + 1), np.nan)
 
         shared = SharedRules(est, self._qz(), self.opt_flag("loglinear")) if drsave else None
-        self._prior_shared = shared if shared is not None and shared.usable else None
+        # (the calibration blocks are checked with the solution of est.solve: no sharing then)
+        self._prior_shared = shared if shared is not None and shared.usable and est.endogenous_restrictions is None else None
         found = [None]
 
         def solve(theta):
@@ -257,7 +270,7 @@ class PriorMixin:
             theta = ps.draw(pr, lb, ub, self.rng)
             sharing = self._prior_shared is not None
             found[0] = None
-            info = self._prior_solve_info(est, theta, solve if sharing else None)
+            info = self._prior_solve_info(est, theta, solve if sharing else None, restrictions=True)
             it += 1
             params_all[it - 1] = theta
             info_all[it - 1] = info
@@ -303,7 +316,8 @@ class PriorMixin:
         return sorted(p for p in draws.iterdir() if p.is_file() and p.name.startswith("prior_draws"))
 
     def _prior_draws_from_files(self, store, npar, only_solved=True):
-        """The parameter draws (``info == 0``) of the files, in file and row order, and the number of draws read."""
+        """The parameter draws (``info == 0``) of the files, in file and row order, and the number of draws read.  Without
+        ``only_solved`` the other draws are rows of NaN."""
         out = []
         total = 0
         for p in self._prior_draw_files():
@@ -311,13 +325,14 @@ class PriorMixin:
             if pd.dtype == object:
                 for j in range(pd.shape[0]):
                     total += 1
-                    if float(np.ravel(pd[j, 1])[0]) == 0 or not only_solved:
-                        out.append(np.ravel(np.asarray(pd[j, 0], float)))
+                    ok = float(np.ravel(pd[j, 1])[0]) == 0
+                    if ok or not only_solved:
+                        out.append(np.ravel(np.asarray(pd[j, 0], float)) * (1.0 if ok else np.nan))
             else:
                 for j in range(pd.shape[0]):
                     total += 1
                     if pd[j, -1] == 0 or not only_solved:
-                        out.append(pd[j, :-1].copy())
+                        out.append(pd[j, :-1] * (1.0 if pd[j, -1] == 0 else np.nan))
         return (np.array(out) if out else np.zeros((0, npar))), total
 
     # ------------------------------------------------------------------ the estimation object of the prior command
@@ -439,7 +454,15 @@ class PriorMixin:
             if dynare_bug("prior-order-not-restored", bool(getattr(self.model, "_replicate_dynare_bugs", False)), self.model):
                 self.set_options("order", 1.0)
             return None
-        mom = _mom.theoretical_moments(self.model, sol.as_dr(), None, Sigma_e=cal["Sigma_e"], H=cal.get("H"), order=1,
+        if est.endogenous_restrictions is not None:                 # irf_calibration, moment_calibration
+            vec = tuple(est.restrictions_info(np.asarray(sol.ys, float), sol.G, sol.H, cal["Sigma_e"]))
+            if vec[0]:
+                from .dynare_errors import get_error_message
+                print(f"\nCannot solve the model on the prior mode (info = {int(vec[0])}, {get_error_message(vec, self._error_options())})\n")
+                if dynare_bug("prior-order-not-restored", bool(getattr(self.model, "_replicate_dynare_bugs", False)), self.model):
+                    self.set_options("order", 1.0)
+                return None
+        mom = _mom.theoretical_moments(self.model, sol.as_dr(), None, Sigma_e=cal["Sigma_e"], H=np.diag(cal["H"]), order=1,
                                        ar=int(self.opt("ar", 5)))
         if not self.opt_flag("noprint"):
             print("\n" + _mom.format_moments(mom))
@@ -517,6 +540,8 @@ class PriorMixin:
                                      "(Dynare 7.2's irfs(distribution) stores the responses of all the endogenous variables, "
                                      "auxiliary ones included, in arrays of the original ones)", "=: nonconformant arguments")
             for it, th in enumerate(params[solved:], solved):
+                if np.isnan(th).any():                              # the draw did not solve or violates the calibration blocks
+                    continue
                 try:
                     sol = None if rules is None else rules(th)
                     sol, cal = _solve_at(est, th) if sol is None else (sol, est.calibration(th))

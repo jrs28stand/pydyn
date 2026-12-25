@@ -464,16 +464,16 @@ class FiguresMixin:
             if (i + 1) % nstar == 1 or i == nvar:
                 self._fig_save(f"{self.name}/graphs/{self.name}_RecursiveForecasts_{plot_index}")
 
-    def fig_mode_check(self, items, nolik, mode):
+    def fig_mode_check(self, items, nolik, mode, minimum=False):
         """The plots of ``mode_check.m``: ``items`` is a list of (name, z, y (points x 1 or 2), binding lower, binding upper,
-        bound value)."""
+        bound value).  ``minimum``: method_of_moments' check of a minimum (``isMinimum`` of mode_check.m)."""
         if not self.fig_on():
             return
         g = self.gfx
         n = len(items)
         nbplt, nr, nc, lr, lc, nstar = pltorg(n)
         for plt in range(1, nbplt + 1):
-            g.figure("Mode check plots")
+            g.figure("Minimum check plots" if minimum else "Mode check plots")
             for k in range(1, min(nstar, n - (plt - 1) * nstar) + 1):
                 name, z, y, bl, bu, bound = items[(plt - 1) * nstar + k - 1]
                 g.subplot(nr, nc, k)
@@ -498,8 +498,9 @@ class FiguresMixin:
                 g.plot([0.04, 0.24], [0.5, 0.5], color="b")
                 g.set_xlim([0, 1])
                 g.text(0.25, 0.5, "log-post")
-                g.text(0.69, 0.5, "log-lik kernel")
+                g.text(0.69, 0.5, "log-dist kernel" if minimum else "log-lik kernel")
             self._fig_save(f"{self.name}/graphs/{self.name}_CheckPlots{plt}")
+        self.tex_check_plots(n, minimum)
 
     def fig_prior_posterior(self, est):
         """``PlotPosteriorDistributions.m``: prior and posterior densities (and the posterior mode), 3 x 3 per figure; fills
@@ -541,6 +542,7 @@ class FiguresMixin:
                 self._fig_save(f"{self.name}/graphs/{self.name}_PriorsAndPosteriors{fig_no}")
                 sub = 0
         self.set_oo("prior_density", prior)
+        self.tex_priors_posteriors(npar)
 
     def fig_posterior_irf(self, mom, shocks, variables, periods):
         """``PosteriorIRF_core2.m``: the posterior IRFs with their HPD bands, 3 x 3 per figure, in ``<dname>/Output``.
@@ -555,6 +557,10 @@ class FiguresMixin:
         nvar = len(variables)
         x = np.arange(1, periods + 1)
         subplotnum = 0
+        shown = [(m.exo_names[i], [np.max(np.abs(mom["mean"][:, j, a])) >= thr for j in range(nvar)]) for i, a in sorted(sel.items())]
+        endo, endo_tex = self._tex_names("endo")
+        titles = [f"${endo_tex[endo.index(v)]}$" for v in variables] if self._tex_on() else list(variables)
+        self.tex_bayesian_irf(shown)
         for i in range(len(m.exo_names)):
             figunumber = 0
             for j in range(nvar):
@@ -574,7 +580,7 @@ class FiguresMixin:
                     g.plot(x, mean, "-k", linewidth=3)
                     g.xlim([1, periods])
                     g.hold()
-                    g.title(variables[j])
+                    g.title(titles[j])
                 if subplotnum == 9 or (j == nvar - 1 and subplotnum > 0):
                     figunumber += 1
                     self._fig_save(f"{self.name}/Output/{self.name}_Bayesian_IRF_{m.exo_names[i]}_{figunumber}")
@@ -600,6 +606,7 @@ class FiguresMixin:
         if all(np.all(np.isnan(mu)) for mu in means):
             return
         n2 = means[0].size
+        self.tex_pm3(name, tit1, list(names), [not np.all(np.isnan(mu)) for mu in means])
         figunumber = subplotnum = 0
         g.figure(f"{tit1} {figunumber + 1}")
         for i, v in enumerate(names):
@@ -671,6 +678,7 @@ class FiguresMixin:
                 g.xlim([xx[0], xx[-1]])
                 g.title(crit)
             self._fig_save(f"{self.name}/graphs/{self.name}_mdiag")
+        self.tex_brooks_gelman(npar, npardisp, multi is not None)
 
     # ------------------------------------------------------------------ OccBin
     def fig_occbin(self, var_list, steady_state):

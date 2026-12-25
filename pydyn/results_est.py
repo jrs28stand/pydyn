@@ -788,6 +788,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 if smc:
                     # dynare_estimation_1.m: issmc -> options_.mode_compute = 0 (no optimiser), mh_replic = 0, load_mh_file = false
                     mc_ = 0
+                est.optimizer_options = self.options_
                 if isinstance(mc_, str) and not mc_.strip().lstrip("-").isdigit():
                     # mode_compute=<name of a function>: dynare_minimize_objective.m calls feval(name, objective, start_value)
                     mode = est.mode(mode_compute=self._user_minimizer(est, mc_), rng=self.rng)
@@ -916,6 +917,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if mc is not None and not smc:
             self._mcmc_diagnostics(est, mc)
             self._set_metropolis(est, mc)
+            self.tex_posterior_mean(est)
             self.fig_prior_posterior(est)
         elif mc is not None:
             self._set_metropolis_smc(mc)
@@ -976,7 +978,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self._est_ctx = {"est": est, "mode": mode, "mc": mc, "theta": theta}      # what conditional_forecast's parameter sets read
         self._install_dataset_objects()
 
-    def _load_results_after_load_mh(self):
+    def _load_results_after_load_mh(self, folder="Output", suffix="_results", inside=None):
         """``options_.load_results_after_load_mh`` with ``load_mh_file`` (dynare_estimation_1.m): the fields set by
         mcmc_diagnostics, marginal_density, GetPosteriorParametersStatistics, PlotPosteriorDistributions and
         GetPosteriorMeanVariance are taken from ``<fname>/Output/<fname>_results.mat`` (the ``oo_`` saved by an earlier
@@ -984,11 +986,13 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         replaced, so ``oo_`` ends as Dynare's does (the file is read like Dynare's ``load(..., 'oo_')``)."""
         from scipy.io import loadmat
         R = _R()
-        path = self.dname_dir() / "Output" / f"{self.name}_results.mat"
+        path = self.dname_dir() / folder / f"{self.name}{suffix}.mat"
         try:
             old = R.mat_value(loadmat(str(path), squeeze_me=False, chars_as_strings=True, struct_as_record=True)["oo_"])
         except (OSError, KeyError, ValueError) as exc:
             raise R.ResultsError(f"estimation: load_results_after_load_mh: cannot read oo_ from {path.name} ({exc})") from None
+        if inside is not None and isinstance(old, Struct):              # mom.run: the fields of oo_.mom
+            old = old.get(inside)
         if not isinstance(old, Struct):
             raise R.ResultsError(f"estimation: load_results_after_load_mh: oo_ of {path.name} is not a struct")
         if "convergence" in old:
@@ -1029,7 +1033,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         cova_compute or mode_compute 5 and 6): the file the later ``mode_file=`` of the same or another .mod file reads."""
         R = _R()
         data = {"xparam1": R._to_mat_file(R.col(np.asarray(mode.x, float)), "xparam1"),
-                "parameter_names": R._to_mat_file(R.cellstr(est.dynare_names()), "parameter_names"),
+                "parameter_names": R._to_mat_file(R.cellstr(list(est.names)), "parameter_names"),
                 "fval": float(-mode.log_posterior)}
         if mode.hessian is not None and (est.options.get("cova_compute", True) or int(est.options["mode_compute"] or 0) in (5, 6)):
             data["hh"] = np.asarray(mode.hessian, float)
@@ -1175,8 +1179,12 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         drop = float(self.opt("mh_drop", 0.5))
         first = int(np.floor(drop * total))                         # 0-based index of FirstDraw
         per_chain = total - first
+        lp = getattr(mc, "log_posterior", None)
+        self._subsample_logpost = None
         if B == per_chain and not exact_random:
             pooled = mc.draws[:, first:, :].reshape(-1, mc.draws.shape[2])
+            if lp is not None:
+                self._subsample_logpost = np.array(np.asarray(lp)[:, first:].ravel()[:B], float)
             return np.array(pooled[:B], float)
         max_runs = int(np.ceil(float(self.opt("MaxNumberOfBytes", 1e8)) / (npar + 2) / 8))
         u = self.rng.u.uniforms(2 * B)
@@ -1186,6 +1194,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         mhfile = -(-absolute // max_runs)
         order = np.lexsort((np.arange(B), chain, mhfile))           # sortrows(SampleAddress, [3 2]) is stable
         chain, absolute = chain[order], absolute[order]
+        if lp is not None:
+            self._subsample_logpost = np.array(np.asarray(lp)[chain - 1, absolute - 1], float)
         return np.array(mc.draws[chain - 1, absolute - 1, :], float)
 
     def _posterior_statistics(self, est, mc, var_list, horizon, prior_params=None):
@@ -1281,6 +1291,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         vl = list(var_list)
         cols = [endo.index(v) for v in vl]
         gend = smoothers[0].nobs
+        if prior_params is None and fsa:                # what a later sensitivity(ppost=1, rmse=1) reads
+            from .gsa_rmse import store_posterior_files
+            store_posterior_files(self, est, params, self._subsample_logpost, smoothers)
 
         # prior_posterior_statistics_core.m adds log(SteadyState) to every variable under loglinear, also to the auxiliary
         # variables of exogenous leads and lags (the smoother of store_smoother_results.m leaves those in levels: for a zero
@@ -1652,7 +1665,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self.fig_priors(est)
         return est
 
-    def _set_prior(self, est):
+    def _set_prior(self, est, definition=True):
         from .smoother import prior_mode
         R = _R()
         p = est.prior
@@ -1667,7 +1680,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         h["second"] = R.col(p.p7)
         s["hyperparameters"] = h
         self.set_oo("prior", s)
-        self._write_prior_definition(est)
+        if definition:                                # set_prior.m
+            self._write_prior_definition(est)
 
     def _add_oo(self, path, tree):
         """``oo_.<path>.<field> = ...`` for every field of ``tree``: Dynare assigns them one by one, so fields that an earlier
@@ -2408,11 +2422,16 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self.set_oo("MarginalDensity", md)
             return np.asarray(stats.mean, float)
         try:
-            mhm = float(modified_harmonic_mean(mc, drop=est.options.get("mh_drop")).value)
+            weighting = modified_harmonic_mean(mc, drop=est.options.get("mh_drop"))
+            mhm, moments = float(weighting.value), (weighting.mean, weighting.covariance)
         except np.linalg.LinAlgError:
+            from .posterior import pooled_draws, _recursive_moments
+            moments = _recursive_moments(pooled_draws(mc, est.options.get("mh_drop")))
             mhm = np.inf                      # a singular covariance of the draws (a very short chain): Octave's inv gives Inf
         md["ModifiedHarmonicMean"] = _F(mhm)
         self.set_oo("MarginalDensity", md)
+        from .gsa_rmse import store_posterior_mean
+        store_posterior_mean(self, est, *moments)
         return np.asarray(stats.mean, float)
 
     def _set_metropolis_smc(self, mc):

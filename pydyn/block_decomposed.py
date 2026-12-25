@@ -394,6 +394,7 @@ def solve_two_boundaries_stacked(bm, y, x, params, ss, T, blk, cutoff, o, period
     max_res = np.nan
     verbose = bool(o.get("verbosity"))
     lu = _slu.StackedLU(Blck_size)
+    det_of = detJ = None
     while not (cvg or it_iter > o["simul.maxit"]):
         yy, T, ra, g1a = block_problem(bm, blk, yy, y0, yT, x, params, ss, T, periods, lag)
         lu.mark(g1a)
@@ -408,7 +409,8 @@ def solve_two_boundaries_stacked(bm, y, x, params, ss, T, blk, cutoff, o, period
         if not cvg:
             if it_iter > 0:
                 if np.isnan(max_res) or np.isnan(g1a.data).any():
-                    detJ = _det(g1aa)
+                    if det_of is not g1aa:                     # the step is halved from the same matrix again and again
+                        det_of, detJ = g1aa, _det(g1aa)
                     if abs(detJ) < 1e-7:
                         max_factor = float(np.abs(g1aa).max())
                         if correcting_factor < max_factor:

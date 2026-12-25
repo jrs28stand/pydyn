@@ -11,6 +11,7 @@
   "estimation/fs2000_init_from_previous",
   "estimation/slice/fs2000_slice_use_prior",
   "identification/as2007/as2007",
-  "identification/correlated_errors/fs2000_corr"
+  "identification/correlated_errors/fs2000_corr",
+  "examples/estimation/rbc_irf_matching"
  ]
 }
