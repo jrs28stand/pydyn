@@ -40,7 +40,7 @@ def run(case, folder, **kw):
     with contextlib.redirect_stdout(out), warnings.catch_warnings(), \
             replay.using(record) if record.exists() else contextlib.nullcontext():
         warnings.simplefilter("ignore")
-        res = pydyn.dynare(folder / f"{case}.mod", **kw)
+        res = pydyn.dynare(folder / f"{case}.mod", replicate_dynare_bugs=True, **kw)       # the references are Dynare's
     res.printed = out.getvalue()
     return res
 

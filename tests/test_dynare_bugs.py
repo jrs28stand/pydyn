@@ -39,8 +39,6 @@ PLUMBING = {
     ("results_oo.py", 'if not getattr(self.model, "_replicate_dynare_bugs", False):                  # bookkeeping of the flag only'),
     ("results_est.py", "mean = 0.0 if rep else np.zeros(npar)"),
     ("results_oo.py", 'spec["check"] = bool(kind == "cycle" and getattr(self.model, "_replicate_dynare_bugs", False))'),
-    # GMM and SMM above order 1 on a linear model: Dynare stops, no ruling yet (docs/METHOD_OF_MOMENTS.md)
-    ("results_mom.py", 'if est.linear and not irfm and bool(getattr(m, "_replicate_dynare_bugs", False)):'),
     # hands the flag to the derivatives of the decision rules, which call dynare_bug
     ("identification.py", 'mode=-2 if numerical else 0, replicate_dynare_bugs=bool(getattr(m, "_replicate_dynare_bugs", False)))'),
 }
@@ -49,7 +47,7 @@ PLUMBING = {
 def _calls():
     """(file, bug id) of every ``dynare_bug("<id>", ...)`` call in the package."""
     out = []
-    for f in sorted(PKG.glob("*.py")):
+    for f in sorted(PKG.rglob("*.py")):
         if f.name == "dynare_bugs.py":
             continue
         for n in ast.walk(ast.parse(f.read_text())):
@@ -77,7 +75,7 @@ def test_every_registered_bug_has_a_call_site_and_every_call_site_is_registered(
 
 def test_every_replicate_branch_point_goes_through_the_helper():
     bad = []
-    for f in sorted(PKG.glob("*.py")):
+    for f in sorted(PKG.rglob("*.py")):
         if f.name == "dynare_bugs.py":
             continue
         src = f.read_text()

@@ -20,6 +20,7 @@ import numpy as np
 from . import partial_info as _pi
 from .dynare_bugs import dynare_bug
 from .matlab import Cell, Struct, farr, _F
+from .options import warn_once
 from .results_gsa import _Store as _FileStore
 
 
@@ -167,7 +168,6 @@ class PartialInformationMixin:
 
     def _pinfo_unused_options(self):
         """Dynare accepts these options and does nothing with them here: say so."""
-        from .options import warn_once
         used = []
         for k, default in _UNUSED.items():
             v = self.opt(k, default)
@@ -210,7 +210,19 @@ class PartialInformationMixin:
             ordinary = all_observed and not declared and (added is None or not np.any(added))
             if not dynare_bug("pinfo-singular-block", replicate, m) and not ordinary:
                 raise _pi.PartialInfoError(_pi.A22_MESSAGE)
-        return _pi.agents_filter(sol, obs, Sigma, H, for_irf, dynare=dynare, added=added, H_as_is=as_is)
+        flt = _pi.agents_filter(sol, obs, Sigma, H, for_irf, dynare=dynare, added=added, H_as_is=as_is)
+        self._pinfo_warn_zeroed(flt, obs)
+        return flt
+
+    def _pinfo_warn_zeroed(self, flt, obs):
+        """Nothing given is ignored silently: say which measurement errors are too small for the filter and count as zero."""
+        names = [str(self.model.endo_names[k]) for k in obs]
+        for (i, j), value in flt.zeroed:
+            what = f"variance of the measurement error of {names[i]}" if i == j else \
+                f"covariance of the measurement errors of {names[i]} and {names[j]}"
+            warn_once(self.model, f"stoch_simul(partial_information): the {what} ({value:g}) is treated as zero. It is below "
+                      f"{_pi.NEGLIGIBLE_ERROR:g} of the largest variance of a shock ({flt.scale:g}), which the filter cannot resolve "
+                      "unless every observed variable has a larger measurement error (docs/PARTIAL_INFORMATION.md)")
 
     # ------------------------------------------------------------------ PCL_Part_info_moments.m
     def _pinfo_moments(self, sol, obs, Sigma, added, ivar, store):

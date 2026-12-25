@@ -13,7 +13,7 @@ Series are :class:`pydyn.dseries.DSeries` (arithmetic aligns dates, NaN outside 
 series merges as Dynare does, which sorts the names: a parameter met twice moves the columns into alphabetical order).
 
 A term of the right-hand side that is a transformed variable (``diff(z)``, ``x/2``) is moved to the left-hand side.
-Dynare drops the term's minus sign there; ``keep_sign`` (``"term_sign_dropped"`` not reproduced) corrects it."""
+Dynare drops the term's minus sign there (bug ``ols-term-sign-dropped``)."""
 from __future__ import annotations
 
 import json
@@ -22,6 +22,7 @@ import warnings
 import numpy as np
 
 from .. import dseries as _ds
+from ..dynare_bugs import dynare_bug
 from ..dates import Date, DateError
 from ..matlab import MatlabError, _num2str
 from . import numerics as num
@@ -192,8 +193,9 @@ def print_node(node):
 class Parser:
     """parse_ols_style_equation.m for the series ``ds``; ``param_names`` / ``params`` are M_'s."""
 
-    def __init__(self, ds, param_names, params, keep_sign=False):
-        self.ds, self.param_names, self.params, self.keep_sign = ds, param_names, params, keep_sign
+    def __init__(self, ds, param_names, params, replicate_bugs=False, run=None):
+        self.ds, self.param_names, self.params = ds, param_names, params
+        self.replicate_bugs, self.run = replicate_bugs, run        # for dynare_bug()
 
     def fail(self, msg, line, node=None):
         if node is not None:
@@ -231,8 +233,6 @@ class Parser:
             if node["type"] == "parameter":
                 # Dynare: every parameter whose name contains this one (strfind)
                 hits = [i for i, p in enumerate(self.param_names) if name in p]
-                if len(hits) > 1 and self.keep_sign:
-                    hits = [self.param_names.index(name)]
                 v = np.asarray(self.params, float)[hits]
                 if not np.all(np.isfinite(v)):
                     self.fail(f"Value incorrectly set for parameter: {name}", line)
@@ -365,7 +365,7 @@ class Parser:
                 if t == "BinaryOpNode" and self.contains_parameter(node, line):
                     self.fail("unexpected node found", line, node)
                 term = self.eval_node(node, line)
-                if self.keep_sign and sign < 0:
+                if sign < 0 and not dynare_bug("ols-term-sign-dropped", self.replicate_bugs, self.run):
                     term = scale(-1, term)
                 lhssub = add(lhssub, term)
             elif t == "BinaryOpNode" and node["op"] == "*":
@@ -430,7 +430,7 @@ def _is_number(s):
 
 
 # ------------------------------------------------------------------------------------------------- several equations
-def common_parsing(parser, ast, overlapping_dates, param_names, every_nested=False):
+def common_parsing(parser, ast, overlapping_dates, param_names):
     """common_parsing.m.  ``param_names`` is None/empty, a list of names, or a list of lists (one per equation).
     Returns ``Y, lhssub, X, fp, lp, residnames`` (lists, one entry per equation)."""
     neqs = len(ast)
@@ -472,7 +472,10 @@ def common_parsing(parser, ast, overlapping_dates, param_names, every_nested=Fal
             lhssub[i] = add(lhssub[i], newlhssub)
             if nested:
                 # Dynare: pn_found_cellstr_i(:) is set to the scalar true as soon as one name is found
-                if pn and (not all(found_i) if every_nested else not any(found_i)):
+                stop = bool(pn) and not any(found_i)
+                if not stop and not all(found_i):                   # Dynare lets this pass
+                    stop = not dynare_bug("ols-param-names-unchecked", parser.replicate_bugs, parser.run)
+                if stop:
                     missing = [p for p, f in zip(pn, found_i) if not f]
                     error(f"parameters specified in param_names ({', '.join(missing)}) were not found in eq {i + 1} to be estimated")
         if not nested and not all(found):
