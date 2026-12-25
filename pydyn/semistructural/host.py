@@ -204,16 +204,16 @@ def fn_surgibbs(ws, args, nargout):
     return [out]
 
 
+def fn_create_sur_report(ws, args, nargout):
+    raise Unsupported("create_sur_report: it writes its LaTeX table with Dynare's reporting toolbox, which pydyn does not "
+                      "have; the estimates are in oo_.sur and M_.params", "create_sur_report")
+
+
 FUNCTIONS = {"dyn_ols": fn_dyn_ols, "sur": fn_sur, "pooled_ols": fn_pooled_ols, "pooled_fgls": fn_pooled_fgls,
              "olsgibbs": fn_olsgibbs, "surgibbs": fn_surgibbs, "create_sur_report": fn_create_sur_report,
     "cherrypick": cp.matlab_cherrypick,
              "aggregate": cp.matlab_aggregate, "equation.evaluate": equation.matlab_evaluate,
              "plot_contributions": contributions.matlab_plot_contributions}
-
-
-def fn_create_sur_report(ws, args, nargout):
-    raise Unsupported("create_sur_report: it writes its LaTeX table with Dynare's reporting toolbox, which pydyn does not "
-                      "have; the estimates are in oo_.sur and M_.params", "create_sur_report")
 
 
 def call(ws, name, args, nargout):
