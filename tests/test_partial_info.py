@@ -233,6 +233,16 @@ def test_observed_variables_without_information(extra, tmp_path):
     assert max(np.max(np.abs(got[k] - v)) for k, v in want.items()) < 1e-12
 
 
+@pytest.mark.parametrize("value", ["1e-14", "1e-9", "1e-6"])
+def test_an_error_on_dependent_observed_variables(value, tmp_path):
+    """A small error where observed variables are linear combinations of each other: the doubling algorithm or the generalised inverse, both
+    near the solution without error."""
+    text = source().replace("var y z s a w;", "var y z s a w s2;").replace("a = y - y(-1);", "a = y - y(-1); s2 = s + 2*w;")
+    want = irfs(run("hand", tmp_path))
+    got = irfs(run("hand", tmp_path, setting(text.replace("varobs s w;", "varobs s w s2;"), value)))
+    assert max(np.max(np.abs(got[k] - v)) for k, v in want.items()) < max(1e-9, 10 * float(value))
+
+
 def test_small_and_large_shocks_together(tmp_path):
     """Two copies of the hand-solved model side by side, the shocks of the second a hundred thousand times smaller: each to its own accuracy."""
     text = """var y z s a w y2 z2 s2 w2; varexo e n v e2 n2 v2;

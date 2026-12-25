@@ -318,13 +318,13 @@ def gensys(a0, a1, a2, PSI, nx, invert_near_singular=False):
 
 
 # ------------------------------------------------------------------------------------------ disc_riccati_fast.m
-def disc_riccati_fast(F, D, R, H):
+def disc_riccati_fast(F, D, R, H, tol=1e-10):
     """``Z = F Z F' - F Z D' inv (D Z D' + R) D Z F' + H`` by the doubling algorithm."""
     P0, X0 = H, F
     Y0 = np.zeros_like(R) if not R.any(axis=0).any() else _mt(_rdiv(np.array(D.T), R), D)
     I = np.eye(P0.shape[0])
     matd, count = 1.0, 0
-    while matd > 1e-10 and count < 100:
+    while matd > tol and count < 100:
         iPY = _inv(I + _mt(P0, Y0))
         XI = _mt(X0, iPY)
         P1 = _mtt(_mt(XI, P0), X0) + P0
@@ -404,6 +404,8 @@ def a22_size(sol: Solution):
 #: in the correlation matrix of the innovations is below the second number (rounding errors give about 1e-15)
 ROW_TOL, EIG_TOL = 1e-10, 1e-13
 MAX_ITERATIONS = 100000
+#: where the measurement errors cannot be used by the doubling algorithm: variances below this fraction of the largest shock variance are zero
+NEGLIGIBLE_ERROR = 1e-10
 
 
 def _pinv_covariance(S, ref):
@@ -456,6 +458,31 @@ def _riccati_singular(A, D, Q, R, ref):
                                "observed variables do not reveal, or observed variables that reveal the shocks only in the limit. A "
                                "measurement error (options_.partial_information_measurement_error) may help")
     return P, P @ D.T @ _pinv_covariance(D @ P @ D.T + R, ref) @ D
+
+
+def _riccati_doubling(A, D, Q, R):
+    """The equation of :func:`_riccati_singular` by the doubling algorithm, as Dynare writes it (``Z = P - Q``), where ``D Q D' + R`` is
+    well enough conditioned to be inverted: ``(P, P D' S^-1 D)``, else None.  It needs a measurement error on every observed variable; it
+    converges fast also where the plain iteration crawls (a unit root that only noisy observations inform about)."""
+    rr = D @ Q @ D.T + R
+    d = np.sqrt(np.maximum(np.diag(rr), 0.0))
+    if not d.size or not np.all(d > 0):
+        return None
+    w = np.linalg.eigvalsh(rr / np.outer(d, d))
+    if not w[0] > 1e-12 * w[-1]:
+        return None
+    AQD = A @ Q @ D.T
+    G = np.linalg.solve(rr, AQD.T).T
+    H = A @ Q @ A.T - G @ AQD.T
+    for tol in (1e-14, 1e-10):
+        try:
+            with np.errstate(all="ignore"):
+                P = disc_riccati_fast(A - G @ D, D, rr, (H + H.T) / 2, tol) + Q
+        except (PartialInfoError, np.linalg.LinAlgError):
+            continue
+        if np.isfinite(P).all():
+            return P, P @ D.T @ np.linalg.solve(D @ P @ D.T + R, D)
+    return None
 
 
 def _reachable(C, Q):
@@ -512,12 +539,17 @@ def agents_filter(sol: Solution, obs, Sigma, H, for_irf, dynare=False, added=Non
     DD = K1 - _mt(FF, A21)
     VV = np.hstack([sol.TT1, sol.TT2])
     if not dynare:
-        D = DD[:nobs]
+        D, R = DD[:nobs], RR[:nobs, :nobs]
         scale = float(np.max(np.diag(QQ), initial=0.0)) or 1.0
         QQ = QQ / scale
-        terms = (np.abs(K1) + np.abs(FF) @ np.abs(A21))[:nobs]
-        ref = terms @ np.sqrt(np.abs(_reachable(C, QQ)))
-        PP, PDPD = _riccati_singular(AA, D, QQ, RR[:nobs, :nobs] / scale, ref)
+        solved = _riccati_doubling(AA, D, QQ, R / scale) if np.all(np.diag(R) > 0) else None
+        if solved is None:
+            terms = (np.abs(K1) + np.abs(FF) @ np.abs(A21))[:nobs]
+            ref = terms @ np.sqrt(np.abs(_reachable(C, QQ)))
+            V = R / scale
+            V = np.where(np.abs(V) < NEGLIGIBLE_ERROR, 0.0, V)          # beyond what the generalised inverse resolves
+            solved = _riccati_singular(AA, D, QQ, V, ref)
+        PP, PDPD = solved
         return Filter(AA, C, PP, PDPD, VV, sd, scale)
     if added is None and not RR.any():
         RR = np.eye(ny) * 1.0e-6

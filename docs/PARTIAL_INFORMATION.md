@@ -58,7 +58,8 @@ Variances are measured in units of the largest variance of a shock. The covarian
 informative part only (a row whose innovation is below 1e-10 of the size of the terms it is made of is left out, then eigenvalues of the correlation matrix below 1e-13;
 rounding errors give about 1e-15, so two observed variables that differ by less than about 3e-7 of their size count as one). The Riccati equation is iterated, in Joseph's form,
 until it moves by rounding errors only (at most 150 iterations on the test cases). Where it does not converge (a unit root that the observed variables do not reveal, say)
-the run stops. With `replicate_dynare_bugs=True` Dynare's doubling algorithm is used.
+the run stops. Where every observed variable has a measurement error, and the innovation covariance is well enough conditioned, the doubling algorithm is used instead
+(an error of 1e-6 then gives Dynare's numbers); otherwise error variances below 1e-10 of the largest shock variance count as zero. With `replicate_dynare_bugs=True` Dynare's doubling algorithm is used.
 
 ## Accuracy
 
