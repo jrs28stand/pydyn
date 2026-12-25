@@ -97,3 +97,43 @@ def test_an_installed_pydyn_finds_the_builds_in_the_users_folder(tmp_path, monke
     root = Path(__file__).resolve().parent.parent
     for script in ("korder/build.sh", "msbvar/build.sh"):
         assert "${PYDYN_LIB_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/pydyn}" in (root / script).read_text()
+
+
+def _all_structs(value, path, out):
+    from pydyn.matlab import Struct, StructArray
+    if isinstance(value, Struct):
+        out.append((path, value))
+        for k, v in dict.items(value):
+            _all_structs(v, f"{path}.{k}", out)
+    elif isinstance(value, StructArray):
+        for v in value.elems:
+            _all_structs(v, path + "()", out)
+    elif isinstance(value, np.ndarray) and value.dtype == object:
+        for v in value.flat:
+            _all_structs(v, path + "{}", out)
+    return out
+
+
+def test_every_struct_of_the_results_allows_attribute_access(tmp_path):
+    _ar1_data(tmp_path / "d.csv")
+    (tmp_path / "s.mod").write_text("""
+var y; varexo e; parameters rho; rho=0.5;
+model(linear); y=rho*y(-1)+e; end;
+shocks; var e; stderr 1; end;
+estimated_params; rho, 0.5, beta_pdf, 0.5, 0.2; end;
+varobs y;
+stoch_simul(order=1, irf=5, noprint);
+estimation(datafile=d, mode_compute=4, mh_replic=0, nodisplay, smoother) y;
+oo_.mine.a.b = 1;
+oo_.cells = {struct('x', 2)};
+""")
+    r = pydyn.dynare(str(tmp_path / "s.mod"))
+    assert np.asarray(r.oo_.irfs.y_e).shape == (1, 5)
+    assert r.oo_.mine.a.b == 1
+    for tree in ("M_", "options_", "oo_"):
+        structs = _all_structs(getattr(r, tree), tree, [])
+        assert structs
+        for path, s in structs:
+            for k in s:
+                if k.isidentifier() and not hasattr(dict, k):
+                    assert getattr(s, k) is s[k], f"{path}.{k}"

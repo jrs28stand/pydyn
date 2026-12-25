@@ -365,6 +365,26 @@ def tag_tree(s, tag):
     return s
 
 
+def attribute_access(value):
+    """``value`` with every struct in it (also in struct arrays and cells) readable by attribute (``oo_.irfs.y_e``): the plain
+    :class:`Struct` values become :class:`RStruct`, without a tag (the interpreter treats them as before).  In place below the top."""
+    if type(value) is Struct:
+        r = RStruct(value)
+        r.__dict__.update(value.__dict__)
+        value = r
+    if isinstance(value, Struct):
+        for k, v in list(dict.items(value)):
+            new = attribute_access(v)
+            if new is not v:
+                dict.__setitem__(value, k, new)
+    elif isinstance(value, _ml.StructArray):
+        value.elems[:] = [attribute_access(v) for v in value.elems]
+    elif isinstance(value, np.ndarray) and value.dtype == object:
+        for i, v in enumerate(value.flat):
+            value.flat[i] = attribute_access(v)
+    return value
+
+
 # ======================================================================================= interpreter
 class _LiveHost:
     """What ``set_param_value`` & co. see in the interpreter (see pydyn.matlab.Host)."""
@@ -1143,6 +1163,8 @@ class _Core(CommandsMixin):
             self._guard(lambda: self.I.exec_block(body, self.I.base), top=True)
         self.set_oo("time", _F(_time.perf_counter() - t0))           # the driver's last lines: oo_.time = toc(tic0)
         self._save_results()
+        for name in ("M_", "options_", "oo_"):                       # what the caller reads, at any depth
+            self.I.globals[name] = attribute_access(self.I.globals[name])
         return self
 
     def _guard(self, fn, top=False, what=""):
