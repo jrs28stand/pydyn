@@ -157,3 +157,20 @@ def test_printing_leaves_the_saved_results_unchanged(tmp_path, capsys):
     for k in a:
         if not k.startswith("__"):
             _same(a[k], b[k], k)
+
+
+def test_printing_to_an_opened_file_goes_to_the_file(tmp_path, capfd):
+    """fprintf, fdisp and skipline with the number of a file opened by fopen; a number that is not open is an error."""
+    import pydyn
+    head = ("var y; varexo e; parameters r; r=0.9; model; y=r*y(-1)+e; end;\ninitval; y=0; end;\nsteady;\n")
+    f = tmp_path / "ff.mod"
+    f.write_text(head + "fh = fopen('o.txt', 'w');\nfprintf(fh, '%d-', [1 2]);\nskipline(1, fh);\nfdisp(fh, 'text');\n"
+                 "n = fprintf(fh, 'abc');\nfprintf('screen %d\\n', n);\nfclose(fh);\n")
+    pydyn.dynare(str(f))
+    assert (tmp_path / "o.txt").read_text() == "1-2-\ntext\nabc"
+    out = capfd.readouterr().out
+    assert "screen 3\n" in out and "1-2-" not in out
+    g = tmp_path / "fg.mod"
+    g.write_text(head + "fprintf(7, 'x');\n")
+    with pytest.raises(Exception, match="invalid stream number = 7"):
+        pydyn.dynare(str(g))

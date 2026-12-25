@@ -5097,8 +5097,12 @@ def _deal(I, a, nout):
 PRINT_FUNCS = frozenset(("disp", "display", "fprintf", "printf", "fdisp", "dprintf", "skipline", "warning", "format"))
 
 
-def _emit(text, fid=1):
-    if fid == 2:
+def _emit(text, fid=1, I=None):
+    if fid > 2:                          # a file of the .mod file's fopen
+        ent = I.res._open_files()[fid]
+        ent["text"] += text
+        I.res._flush_file(ent)
+    elif fid == 2:
         sys.stdout.flush()
         sys.stderr.write(text)
         sys.stderr.flush()
@@ -5106,9 +5110,9 @@ def _emit(text, fid=1):
         sys.stdout.write(text)
 
 
-def _stream(v, who):
+def _stream(I, v, who):
     n = scalar(v, "stream number")
-    if n not in (1, 2):
+    if n not in (1, 2) and n not in getattr(getattr(I, "res", None), "_open_files", dict)():
         raise MatlabError(f"{who}: invalid stream number = {n:g}")
     return int(n)
 
@@ -5206,16 +5210,16 @@ def print_call(I, name, vals):
         _emit(_disp_text(I, vals[0]))
     elif name == "fdisp":
         _nargs(vals, 2, 2, "fdisp")
-        _emit(_disp_text(I, vals[1]), _stream(vals[0], "fdisp"))
+        _emit(_disp_text(I, vals[1]), _stream(I, vals[0], "fdisp"), I)
     elif name in ("fprintf", "printf"):
         fid = 1
         if name == "fprintf" and vals and not isinstance(vals[0], str):
             if len(vals) == 1:
                 raise MatlabError("Invalid call to fprintf")
-            fid, vals = _stream(vals[0], "fprintf"), vals[1:]
+            fid, vals = _stream(I, vals[0], "fprintf"), vals[1:]
         if not vals or not isinstance(vals[0], str):
             raise MatlabError(f"{name}: format TEMPLATE must be a string")
-        _emit(_sprintf(vals[0], vals[1:], True), fid)
+        _emit(_sprintf(vals[0], vals[1:], True), fid, I)
     elif name == "dprintf":
         if not vals or not isinstance(vals[0], str):
             raise MatlabError("dprintf: the format must be a string")
@@ -5223,7 +5227,7 @@ def print_call(I, name, vals):
     elif name == "skipline":
         _nargs(vals, 0, 2, "skipline")
         n = int(scalar(vals[0])) if vals else 1
-        _emit("\n" * max(n, 0), _stream(vals[1], "skipline") if len(vals) > 1 else 1)
+        _emit("\n" * max(n, 0), _stream(I, vals[1], "skipline") if len(vals) > 1 else 1, I)
     elif name == "warning":
         _warning(I, vals)
     elif name == "format":

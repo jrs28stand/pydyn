@@ -475,6 +475,8 @@ class LiveInterp(Interpreter):
 
     def _print(self, name, args, nargout):
         if nargout > 0:
+            if name == "fprintf" and args and not isinstance(args[0], str):
+                return self.res.fn_fprintf(args, nargout)       # the number of characters written to a file
             raise Unsupported(f"output of {name}", "display")
         _ml.print_call(self, name, args)
         return []
