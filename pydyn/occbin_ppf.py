@@ -624,8 +624,8 @@ class _Period:
             cases = [indx[~bind], indx[bind]]
         else:
             if self.ctx.k > 2 or as_dynare("ppf_two_constraints_stop", self.ctx):
-                raise ParticleFilterError("the particle filter stops with two constraints: state_importance_sampling.m calls ismember with "
-                                          "a third argument that is not 'rows'. options_.occbin.filter.particle.state_importance_sampling.pkf_init=false "
+                raise ParticleFilterError("the particle filter stops with two constraints: state_importance_sampling.m sorts the "
+                                          "particles by regime with misplaced arguments of find and ismember. options_.occbin.filter.particle.state_importance_sampling.pkf_init=false "
                                           "takes the other algorithm, which does work")
             a, b = on[:, 0], on[:, 1]
             cases = [indx[~a & ~b], indx[a & ~b], indx[b & ~a], indx[a & b]]

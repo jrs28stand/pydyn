@@ -1218,7 +1218,9 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
     a = np.asarray(a, float).copy()
 
     def fail(code, t):
-        return PKFResult(np.inf, lik, a0, a1, P0, P1, regimes_[:last], code, t, TT, RR, CC, vv, Fi, Ki)
+        out = PKFResult(np.inf, lik, a0, a1, P0, P1, regimes_[:last], code, t, TT, RR, CC, vv, Fi, Ki)
+        out.ainit, out.Pinit = ainit, Pinit
+        return out
 
     ainit = Pinit = None
     todo = 1                                  # the period this code does next (compiled: the kernel did those before it)
