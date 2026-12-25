@@ -40,6 +40,8 @@ The other A rows are still refused.
 - **Posterior distributions of `filter_covariance` and `smoothed_state_uncertainty`** are ported and match Octave
   (`tests/test_smoother_bands.py`). Still refused with OccBin: its smoother draws the initial state at random.
 
+- **`dsge_var` with `prefilter` and with `mode_compute=5`** work and match Octave (`tests/test_dsge_var_options.py`).
+
 ## B: the owner decides
 
 | # | What | The choice | Recommendation |
@@ -70,8 +72,6 @@ The other A rows are still refused.
 | `options_.simpsa.*` (8 settings) | Settings of the simpsa optimiser (mode_compute=10) | works (S) | yes (port takes them through `optim=`) | small, 1 h |
 | `options_.cmaes.LogModulo`, `.LogTime`, `.SaveVariables`, `.WarnOnEqualFunctionValues` | Logging, saving and warnings of cmaes | no effect on numbers (S) | nothing to do | small, 0.3 h |
 | `mode_file` with `online`, `dime_mcmc`, `hssmc`, `dsmh` | Starting values from a saved mode | works (S; check each sampler) | yes | small, 1.5 h |
-| `dsge_var` with `prefilter` | DSGE-VAR on demeaned data | works (R) | partly | small, 1.5 h |
-| `dsge_var` with `mode_compute=5` | newrat on the DSGE-VAR likelihood | works (R) | partly | small, 1.5 h |
 | `nonlinear_filter_initialization=2` with the online sampler | Initial variance from a simulation | works (S) | yes (other filters) | small, 1 h |
 | Estimated initial states with: slice options, heteroskedastic or diffuse filter, prior restrictions, newrat's outer product | Rare combinations | works or unknown (S, not run) | partly | medium, 4 h |
 

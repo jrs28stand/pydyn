@@ -253,7 +253,5 @@ def check_model(est):
         raise ValueError("DSGE-VAR does not support the presample option.")
     if est.missing:
         raise ValueError("Estimation::DsgeVarLikelihood: I cannot estimate a DSGE-VAR model with missing observations!")
-    if o["prefilter"]:
-        raise NotImplementedError("DSGE-VAR with prefilter is not supported")
     if int(o["lik_init"]) != 1:
         raise NotImplementedError("DSGE-VAR needs a stationary model (lik_init=1)")
