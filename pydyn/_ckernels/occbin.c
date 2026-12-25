@@ -1318,6 +1318,8 @@ static int solve_from(occ_t *o, const pkf_t *c, run_t *r, const double *alpha, c
     int n0 = c->sim.check_ahead > periods - 3 ? c->sim.check_ahead : periods - 3;
     opt_t op = c->sim;
     op.maxit = maxit;
+    /* max_check_ahead_periods: no guess of its own reaches beyond it, so the next period's regime is the shifted one; a given regime may */
+    if (op.has_max) for (int j = 0; j < ng; j++) if (o->nd[g[j]].len >= op.max_check) return PYTHON;
     for (int j = 0; j < o->n; j++) y0[j] = 0.0;
     for (int j = 0; j < c->mm; j++) { if (!isfinite(alpha[j])) return PYTHON; y0[c->r[j]] = alpha[j]; }
     for (int j = 0; j < o->nx; j++) if (!isfinite(eta[j])) return PYTHON;

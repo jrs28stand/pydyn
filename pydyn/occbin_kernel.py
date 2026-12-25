@@ -339,9 +339,9 @@ def _options(sim):
     """``occbin_filter._sim_kwargs`` as the kernel's options."""
     mx = sim["max_check_ahead_periods"]
     has_max = bool(np.isfinite(mx))
-    if sim["maxit"] < 2 or has_max or sim["reset_regime_in_new_period"]:
+    if sim["maxit"] < 2 or has_max and mx < 1 or sim["reset_regime_in_new_period"]:
         raise GiveUp                                     # (options under which the regime one period later is not the shifted one)
-    return _Opt(int(sim["maxit"]), int(sim["check_ahead_periods"]), 0, 0, int(sim["curb_retrench"]), int(sim["periodic_solution"]),
+    return _Opt(int(sim["maxit"]), int(sim["check_ahead_periods"]), int(has_max), int(mx) if has_max else 0, int(sim["curb_retrench"]), int(sim["periodic_solution"]),
                 int(sim["periodic_solution_threshold"]), int(sim["periodic_solution_strict"]), 0, 0, 1, 0)
 
 
