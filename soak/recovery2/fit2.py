@@ -197,7 +197,10 @@ def fit(store, name, k, method, case, variant="base"):
     r = maximise(ev, x0, h=h, B0=B0, tol=0.01 if method in "abe" else 0.2, log=log)
     if "x" in r and (method == "b" or variant_used in ("polish", "truth-polish")):   # jumps: the gradient search stalls, so go on without it
         r.update(gradient_ll=r["ll"])
-        r["x"], r["ll"], r["l"], r["polish_gain"] = polish(ev, r["x"], log=log)
+        # the particle filters of the larger models cost 9 s and more per likelihood: 40 evaluations per parameter and round, one
+        # round from the truth, two from the default start (on datasets 1 and 2 nothing was gained after 600 evaluations)
+        cap = dict(rounds=1 if variant_used == "truth-polish" else 2, maxfev=40) if method in "cd" and name != "borrow" else {}
+        r["x"], r["ll"], r["l"], r["polish_gain"] = polish(ev, r["x"], log=log, **cap)
     elif "x" in r and variant_used == "from-e-polish":             # methods c, d: one Nelder-Mead round, same draws
         r.update(gradient_ll=r["ll"])
         r["x"], r["ll"], r["l"], r["polish_gain"] = polish(ev, r["x"], width=0.1, rounds=1, maxfev=40, log=log)
