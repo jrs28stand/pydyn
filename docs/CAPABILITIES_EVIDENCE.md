@@ -6,7 +6,7 @@ What pydyn (Python port of Dynare 7.2) does, per capability, with the test files
 caveats. Wording is deliberately conservative: a capability is `done` only if a test or an acceptance file compares it with
 Dynare/Octave numbers (for the OBC extensions, which Dynare does not have: with DynareOBC or another independent reference); where only the main options are tested this says so.
 
-- Test suite: 6,470 passed, 9 skipped.
+- Test suite: 6,982 passed, 10 skipped.
 - Acceptance sweep, in the standard Octave mode with Dynare bugs reproduced: 704 match, of which 378 bit-identical and 326 within their tolerance class / 0 partial / 0 accepted / 0 refused / 0 wrong / 60 dynare-failed / 28 xfail / 12 no-comparison = 804 compared; 43 excluded; 847 files, including the pydyn-specific Smets-Wouters 2007 entry of `tools/accept_extra_entries.json`. `docs/ACCEPTANCE.md` is the report of this sweep.
 - Dynare bug registry (`pydyn/dynare_bugs.py`): 153 entries, 18 of them noted only (no corrected path or switch).
 - Timings against Octave are in `bench/results/` (tier 2, 40 files; latest run `tier2-2026-12-24b`: repeat calls on the default path, geometric mean 36.3x; the Octave times are from 9 December on another machine, `docs/BENCHMARKS_TIER2.md`).
