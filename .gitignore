@@ -14,3 +14,7 @@ venv/
 korder/obj/
 korder/*.so
 *.o
+# MS-SBVAR programs (msbvar/build.sh)
+msbvar/obj/
+msbvar/ms_sbvar_create_init_file
+msbvar/ms_sbvar_command_line
