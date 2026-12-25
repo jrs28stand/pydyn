@@ -238,6 +238,7 @@ class OccbinMixin:
         <dname>/Output/<filename>.xlsx, sheet Regimes."""
         from .xlswrite import write_sheet, XlsWriteError
         from .occbin_filter import regime_table
+        from .dynare_bugs import dynare_bug
         R = _R()
         for k, v in (st.get("options") or {}).items():
             self.set_options("occbin." + k, R.option_value(v, k))
@@ -268,7 +269,7 @@ class OccbinMixin:
         replicate = bool(getattr(self.model, "_replicate_dynare_bugs", False))
         labels = [int(p) for p in periods]
         if not all(1 <= t <= len(history) for t in labels):
-            if not replicate:
+            if not dynare_bug("occbin-write-regimes-rows", replicate, self.model):
                 raise R.ResultsError(f"write_regimes_to_xls: periods must lie in 1..{len(history)} (the regime history has one entry "
                                      "per period with shocks); replicate_dynare_bugs=True labels the first regimes with them, as Dynare does")
             table = regime_table(rh[:len(labels)], dynare_indexing=True)
