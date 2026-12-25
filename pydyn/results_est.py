@@ -1327,9 +1327,6 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         fsa = [int(k) for k in fsa if k]
         m = self.model
         bands = [k for k in ("smoothed_state_uncertainty", "filter_covariance") if self.opt_flag(k)]
-        if bands and getattr(m, "occbin_constraints", None):
-            raise R.ResultsError(f"estimation: the posterior distribution of the {bands[0]} with OccBin is not implemented in "
-                                 "pydyn.dynare() (the OccBin smoother draws the initial state at random)")
         if prior_params is not None:
             npar, params = prior_params.shape[1], np.array(prior_params, float)
         else:
@@ -1351,6 +1348,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         # prior_posterior_statistics_core.m's opts_local (line 205): its qz_criterium is loosened by a draw that fails with info 3/4
         # and stays so for the next draws
         qz_local = [float(est.options["qz_criterium"])]
+        occ = self._occbin_run_options("estimation") if getattr(m, "occbin_constraints", None) else None
+        if occ is not None and horizon:
+            raise R.ResultsError("estimation: posterior forecasts of an OccBin model are not supported by pydyn.dynare()")
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
@@ -1365,7 +1365,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                         cal_ = est.calibration(np.asarray(params[b], float))
                         first_order(m, params=cal_["params"], qz_criterium=qz_local[0],
                                     loglinear=bool(est.options["loglinear"]))
-                    smoothers.append(self._posterior_draw_smoother(smooth, est, params[b], qz_local, loaded))
+                    r_ = self._posterior_draw_smoother(smooth, est, params[b], qz_local, loaded, occ)
+                    if r_ is not None:
+                        smoothers.append(r_)
         except (_BlanchardKahnError, _SteadyStateError) as exc:
             # prior_posterior_statistics_core.m: the draw's message, then DsgeSmoother's print_info(info, options_.noprint)
             from .dynare_errors import get_error_message, info_from_exception
@@ -1377,6 +1379,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             raise self._smoother_info_error("estimation", exc) from None
         except (SmootherError, NotImplementedError, ValueError) as exc:
             raise R.ResultsError(f"estimation: posterior smoother: {exc}") from None
+        if not smoothers:
+            raise R.ResultsError("estimation: the OccBin smoother failed for every draw")
         endo, exo, obs = list(m.endo_names), list(m.exo_names), list(m.varobs)
         vl = list(var_list)
         cols = [endo.index(v) for v in vl]
@@ -1432,6 +1436,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 self._store_covariance_bands("State_uncertainty", [r.State_uncertainty for r in smoothers], mcs, "Smoother")
                 self._store_covariance_bands("Init_State_uncertainty", [r.Init_State_uncertainty for r in smoothers], mcs,
                                              "Smoother")
+        if occ is not None and self.opt_flag("smoother"):
+            self._store_occbin_regimes(smoothers, mcs)
         if "filter_covariance" in bands:
             self._store_covariance_bands("FilterCovariance", [r.Variance for r in smoothers], mcs)
         if self.opt_flag("filtered_vars") or fsa:
@@ -2484,7 +2490,94 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self.set_oo("gui", R.struct_set(self.oo_["gui"], "ran_realtime_shock_decomposition", np.bool_(True)))
 
 
-    def _posterior_draw_smoother(self, smooth, est, theta, qz_local, loaded=None):
+    def _posterior_occbin_draw(self, run, est):
+        """prior_posterior_statistics_core.m's OccBin smoother of one draw.  With smoothed_state_uncertainty the initial state is
+        drawn from its smoothed distribution and the smoother run again from that known state (lines 273-325).  None for a draw
+        whose smoother fails (Dynare prints the reason and leaves the draw out)."""
+        res = run()
+        sm = res.occbin
+        o = est.options
+        known = int(o["lik_init"]) == 2 and float(o["Harvey_scale_factor"]) == 0
+        if not res.occbin_ivf and sm.error_flag == 0 and self.opt_flag("smoothed_state_uncertainty") and not known:
+            from . import reflapack as _rl
+            from .perturbation import dr_ordering
+            ov, _sv, cnt = dr_ordering(self.model.lead_lag_incidence)
+            state = np.asarray(ov, int)[cnt["nstatic"]:cnt["nstatic"] + cnt["npred"] + cnt["nboth"]]      # dr.state_var
+            ys = np.asarray(sm.ys, float)
+            mean = np.asarray(sm.smoothed0, float)[state]
+            V = np.asarray(res.Init_State_uncertainty, float)[np.ix_(state, state)]
+            V = 0.5 * (V + V.T)
+            if _rl.exact():
+                U, s, _ = _rl.svd_full(V)
+            else:
+                U, s, _ = np.linalg.svd(V)
+            keep = np.flatnonzero(np.asarray(s, float) > float(o["kalman_tol"]))
+            root = U[:, keep] * np.sqrt(np.asarray(s, float)[keep])[None, :]
+
+            def draw():
+                return root @ np.asarray(self.rng.randn(keep.size), float).ravel() + mean
+
+            def from_state(x):
+                dev = -ys.copy()           # M_local.endo_initial_state.values is zero but for the states
+                dev[state] = x
+                return run(_occbin_initial_state=dev, lik_init=2, Harvey_scale_factor=0.0)
+
+            x = draw() if keep.size else mean
+            niter, failed = 0, True
+            while failed and niter < 10:
+                niter += 1
+                r2 = from_state(x)
+                flag = r2.occbin.error_flag
+                if flag:
+                    if keep.size and niter == 1:
+                        r2 = from_state(mean)
+                        flag = r2.occbin.error_flag
+                    if flag and niter in (1, 10):
+                        r2 = run()
+                        flag = r2.occbin.error_flag
+                    elif flag:
+                        x = draw()
+                        flag = 1
+                failed = bool(flag)
+            res = r2
+            sm = res.occbin
+        if sm.error_flag != 0:
+            from .dynare_errors import get_error_message
+            print("\nprior_posterior_statistics: One of the draws failed with the error:\n"
+                  f"{get_error_message([sm.error_flag, 0, 0, 0], self._error_options(), list(self.model.param_names))}")
+            return None
+        return res
+
+    def _store_occbin_regimes(self, smoothers, mcs):
+        """pm3.m for ``_occbin_regime`` and ``_occbin_realtime_regime``: per period, the duration and the start of the binding
+        regime over the draws.  With two constraints pm3.m's third column (duration2) is computed as a start (``j==1`` picks the
+        duration, any other column the start): as Dynare."""
+        R = _R()
+        k = smoothers[0].occbin_model.k
+        gend = smoothers[0].nobs
+        names = ["duration", "start"] if k == 1 else ["duration1", "start1", "duration2", "start2"]
+        for field, attr in (("Occbin_Regime", "regime_history"), ("Occbin_Realtime_Regime", "realtime_regime_history")):
+            X = np.zeros((len(smoothers), gend, len(names)))
+            for b, r in enumerate(smoothers):
+                hist = getattr(r.occbin, attr)
+                # prior_posterior_statistics_core.m calls DSGE_smoother without dataset_, so the step back to the regimes of the
+                # iteration before (periodic solutions) is skipped: the last regimes are kept
+                if attr == "regime_history" and r.occbin.warning_flag == 321:
+                    hist = r.occbin.regime_history_iter[-1]
+                for t in range(gend):
+                    for j in range(len(names)):
+                        reg, start = hist[t][j // 2]
+                        if j == 0:
+                            X[b, t, j] = start[-1] - 1
+                        else:
+                            on = [i for i, v in enumerate(reg) if v == 1]
+                            X[b, t, j] = start[on[0]] - 1 if on else 0
+            s = self._pm3_struct(f"Smoother.{field}", X, names, list(range(len(names))), mcs, None)
+            s.pop("density", None)
+            self.set_oo("Smoother", R.struct_set(self.oo_["Smoother"], field, s))
+            self.fig_pm3(field, s, names)
+
+    def _posterior_draw_smoother(self, smooth, est, theta, qz_local, loaded=None, occbin=None):
         """One draw of prior_posterior_statistics_core.m's smoother (lines 229-239 and 338): compute_decision_rules with
         opts_local; on info 3 or 4 opts_local.qz_criterium becomes 1 + (qz_criterium - 1) * 10 (kept for the later draws) and the
         rules are computed again; a remaining failure prints the draw's message and DsgeSmoother's print_info stops the run.
@@ -2497,8 +2590,14 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         m = self.model
         kw = dict(smoother_redux=bool(self.opt_flag("smoother_redux")), _loaded=loaded, **self._dsge_var_smoother_sample(est))
 
+        if occbin is not None:
+            kw["occbin"] = occbin
+
+        def plain(**more):
+            return smooth(m, estimation=est, theta=theta, qz_criterium=qz_local[0], **{**kw, **more})
+
         def run():
-            return smooth(m, estimation=est, theta=theta, qz_criterium=qz_local[0], **kw)
+            return plain() if occbin is None else self._posterior_occbin_draw(plain, est)
         try:
             return run()
         except _BlanchardKahnError as exc:

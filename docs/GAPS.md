@@ -38,11 +38,11 @@ Every row below was checked on 2026-12-25 by running a small case. The last colu
 | Solution | With `partial_information`: spectral density, `varexo_det`, `discretionary_policy`, `forecast` and welfare after it (`docs/PARTIAL_INFORMATION.md`) | (a) |
 | Solution | Identification above order 3 (the preprocessor takes orders 1 to 3) | (a) |
 | Estimation | `mode_compute` 11 (Dynare only warns that it is gone), 12 and 102 (MATLAB toolbox functions Octave does not have), 13 outside `method_of_moments` (13 works there) | (a) |
-| Estimation | Posterior distributions of `smoothed_state_uncertainty` and `filter_covariance` with OccBin (its smoother draws the initial state at random; without OccBin both are done) | (c) 2 h |
 | Estimation | `analytic_derivation` with `lik_init=4`, or with trends that depend on parameters: Dynare runs these and its score is wrong | owner |
 | Estimation | `analytic_derivation` with missing observations unless `kalman_algo=2` | (a) |
 | Estimation | Pruning with `cpf`, `gf`, `gmf`, `nlkf`; a smoother for the nonlinear filters other than pydyn's ensemble smoother (`filter_algorithm='enkf'`; `docs/NONLINEAR_FILTERS.md`) | (a) |
 | Estimation | `prefilter` with the nonlinear filters (order 2 and above); `smoother`, `forecast`, filtered variables there are ignored with a warning, as Dynare ignores them | (a) |
+| OccBin | Posterior forecasts (`forecast` with estimation by MCMC) of an OccBin model are refused | (c), not sized |
 | OccBin | The particle filter with `heteroskedastic_filter` (pydyn draws its particles with constant shock variances) | (c) 3 h |
 | OccBin | `filtered_vars` and the covariances with the inversion filter (Dynare switches them off), `loglinear` (Dynare's results are incoherent) | (a) |
 | OccBin | Particle filter: the six diagnostic figures that Dynare draws only under MATLAB (`docs/OCCBIN_PPF.md`) | (a), not verifiable under Octave |
@@ -143,6 +143,18 @@ Octave (`tests/test_occbin_smoother_fsa.py`).
   (which runs that one univariate) returns results.
 - When the smoother is close to singular (for example two observed variables driven by one shock while the constraint binds),
   rounding decides the smoothed values of weakly identified variables: agreement with Dynare is then about 1e-4, not 1e-7.
+
+## OccBin posterior bands (25 Dec 2026)
+
+`filter_covariance`, `filter_step_ahead`, `smoothed_state_uncertainty` and the bands of the binding regimes (with their figures)
+work after MCMC, checked against Octave (`tests/test_occbin_posterior_bands.py`). With `smoothed_state_uncertainty` the initial
+state of each draw is drawn at random, with Dynare's random numbers.
+
+Kept as Dynare, for the owner's ruling:
+
+- With two constraints the band called `duration2` holds the start of the second regime, not its duration (`pm3.m`).
+- A draw whose regimes are periodic keeps the last regimes of the search, where the classical smoother steps back one iteration
+  (`prior_posterior_statistics_core.m` calls `DSGE_smoother` without the data).
 
 ## OccBin's piecewise Kalman filter is not bit for bit in Octave mode
 

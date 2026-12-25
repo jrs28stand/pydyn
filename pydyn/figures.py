@@ -738,7 +738,8 @@ class FiguresMixin:
                    "SmoothedMeasurementErrors": "Smoothed measurement errors",
                    "FilteredVariables": "One step ahead forecast (filtered variables)",
                    "MeanForecast": "Forecasted variables (mean)", "PointForecast": "Forecasted variables (point)",
-                   "PointForecastME": "Forecasted variables (point) with ME"}
+                   "PointForecastME": "Forecasted variables (point) with ME",
+                   "Occbin_Regime": "OccBin regime", "Occbin_Realtime_Regime": "OccBin realtime regime"}
 
     def fig_pm3(self, name, s, names):
         """``pm3_core.m``: the posterior mean and deciles of a smoothed or forecast object, 3 x 3 per figure."""
@@ -752,13 +753,18 @@ class FiguresMixin:
         if all(np.all(np.isnan(mu)) for mu in means):
             return
         n2 = means[0].size
-        self.tex_pm3(name, tit1, list(names), [not np.all(np.isnan(mu)) for mu in means])
+        # OccBin regimes (duration, start of each constraint): 2 per figure on a 2 x 2 grid, and every figure has the same
+        # file name, <name>_Occbin_Regime_ (prior_posterior_statistics.m passes empty names), so the last one stays: as Dynare
+        regime = name.startswith("Occbin_")
+        per, nn = (2, 2) if regime else (9, 3)
+        self.tex_pm3(name, tit1, list(names), [not np.all(np.isnan(mu)) for mu in means], per_figure=per, across=nn,
+                     suffixes=[""] * nvar if regime else None)
         figunumber = subplotnum = 0
         g.figure(f"{tit1} {figunumber + 1}")
         for i, v in enumerate(names):
             if not np.all(np.isnan(means[i])):
                 subplotnum += 1
-                g.subplot(3, 3, subplotnum)
+                g.subplot(nn, nn, subplotnum)
                 g.hold()
                 dec = np.asarray(farr(s["deciles"][v]), float).reshape(9, -1)
                 for k in range(9):
@@ -766,8 +772,8 @@ class FiguresMixin:
                 g.plot(np.arange(1, n2 + 1), means[i], "-k", linewidth=1)
                 g.xlim([1, n2])
                 g.title(v)
-            if subplotnum == 9 or i == nvar - 1:
-                self._fig_save(f"{self.name}/graphs/{self.name}_{name}_{v}")
+            if subplotnum == per or i == nvar - 1:
+                self._fig_save(f"{self.name}/graphs/{self.name}_{name}_{'' if regime else v}")
                 subplotnum = 0
                 figunumber += 1
                 if i != nvar - 1:

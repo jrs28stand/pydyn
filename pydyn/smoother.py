@@ -1389,6 +1389,7 @@ _FROM_ESTIMATION = ("datafile", "first_obs", "nobs", "prefilter", "loglinear", "
 # --------------------------------------------------------------------------------- public: smoother
 @_scoped
 def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, mcmc=None, _reuse=None, _no_init_states=False, _loaded=None,
+           _occbin_initial_state=None,
            **options) -> SmootherResult:
     """Kalman filter and smoother (Dynare's ``calib_smoother`` and ``evaluate_smoother``).
 
@@ -1572,7 +1573,7 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
     if occ is not None:
         return _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys, params, loglinear, obs_const,
                               trend, trend_coeff, with_trend, sol, loaded, first, pset, theta, estimation,
-                              time_varying_q() if opts["heteroskedastic_filter"] else None)
+                              time_varying_q() if opts["heteroskedastic_filter"] else None, _occbin_initial_state)
 
     # ---- state space
     Z = np.zeros((pp, n))
@@ -1837,7 +1838,7 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
 
 
 def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys, params, loglinear, obs_const, trend,
-                   trend_coeff, with_trend, sol, loaded, first, pset, theta, estimation, Qvec=None):
+                   trend_coeff, with_trend, sol, loaded, first, pset, theta, estimation, Qvec=None, initial_state=None):
     """The OccBin smoother (``occbin.DSGE_smoother`` as dynare_estimation_1.m calls it), as a :class:`SmootherResult`; the
     :class:`pydyn.occbin_filter.OccbinSmootherResult` is ``res.occbin``.  ``occ``: the OccBin options (``occbin_filter.occbin_options``)."""
     from . import occbin_filter as _of
@@ -1916,7 +1917,9 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
         res.occbin, res.occbin_model, res.occbin_ivf = sm, ob, True
         return res
     a0 = None
-    if estimation is not None and theta is not None and getattr(estimation, "_groups", {}).get("i"):
+    if initial_state is not None:     # prior_posterior_statistics_core.m's drawn initial state: deviations, declaration order
+        a0 = np.asarray(initial_state, float)
+    elif estimation is not None and theta is not None and getattr(estimation, "_groups", {}).get("i"):
         # estimate_initial_states_endogenous_prior: the period-0 state is the 'init' entries of theta (DsgeSmoother.m, lik_init = 2)
         a0 = estimation._init_state_deviation(np.asarray(theta, float), ob.ys)
     try:

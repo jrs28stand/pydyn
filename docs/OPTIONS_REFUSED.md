@@ -37,7 +37,8 @@ the `occbin_setup` particle-filter sub-settings.
   below the number of particles; `posterior_function` after `hssmc`, `dsmh` or `online`.
 
 - **Posterior distributions of `filter_covariance` and `smoothed_state_uncertainty`** are ported and match Octave
-  (`tests/test_smoother_bands.py`). Still refused with OccBin: its smoother draws the initial state at random.
+  (`tests/test_smoother_bands.py`). They work with OccBin too
+  (`tests/test_occbin_posterior_bands.py`).
 
 - **`dsge_var` with `prefilter` and with `mode_compute=5`** work and match Octave (`tests/test_dsge_var_options.py`).
 
