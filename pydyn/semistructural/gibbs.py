@@ -24,7 +24,7 @@ import numpy as np
 from scipy.linalg import lapack
 
 from .. import replay
-from ..matlab import MatlabError
+from ..matlab import Cell, MatlabError
 from ..posterior import kernel_density_estimate
 from . import numerics as num
 from . import ols as _ols
@@ -332,7 +332,7 @@ def surgibbs(ws, ds, param_names, beta0, A, ndraws, discarddraws=None, thin=None
             positions[i] = j + 1
             ctx.set_params([j], [mean_beta[i, 0]])
     ctx.set_oo(o + "param_idxs", positions.reshape(-1, 1))
-    ctx.set_oo(o + "pnames", param_names)
+    ctx.set_oo(o + "pnames", Cell(param_names, (1, len(param_names))))
     ctx.set_oo(o + "neqs", m)
     s2 = num.dot(resid, None) / nobs
     ctx.set_oo(o + "s2", s2)

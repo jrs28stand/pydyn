@@ -162,9 +162,9 @@ class DSeries:
             return Cell(list(self.names), (len(self.names), 1))
         if name == "dates":
             return _dv(self.init.freq, [self.init.time + k for k in range(self.nobs)])
-        if name == "init":
+        if name in ("init", "firstdate"):
             return _dv(self.init.freq, [self.init.time])
-        if name == "last":
+        if name in ("last", "lastdate"):
             return _dv(self.init.freq, [self.init.time + self.nobs - 1])
         if name == "nobs":
             return _F(self.nobs)
