@@ -40,6 +40,10 @@ with csminwel, so earlier mode results are unchanged.
   `options_.occbin.obc_selection = '...';` when not given, and plain attributes (`est.obc_method = 'news'` still works; they are properties
   that validate). Default `'occbin'` / 40 / `'occbin'`; the results of the default are bit for bit what they were (test compares
   `log_posterior` with `==`). Unknown values raise `ValueError`.
+- The inversion filter needs exactly one shock with a non-zero variance (declared or estimated) for each observed variable: any other number is an
+  error in both modes, also when `IVF_shock_observable_mapping` leaves out a shock that has a variance (Dynare only prints a message and stops with an
+  unclear error later). Observe another variable, or set the variance of the extra shock to zero. A period with a missing observation drops the
+  matching shock in that period.
 - `obc_method='news'` is for the inversion filter only. With the piecewise Kalman filter (Dynare's default for an OccBin model) it raises
   `EstimationError("obc_method='news' is implemented for the inversion filter only ...")` at construction, at assignment, in `run_filter` and in the
   piecewise smoother; the inversion-filter smoother uses the news solver.

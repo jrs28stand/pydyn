@@ -83,6 +83,7 @@ from contextlib import contextmanager
 import numpy as np
 from scipy import special
 
+from .dynare_bugs import dynare_bug
 from . import mldisp
 
 __all__ = ["MatlabError", "Unsupported", "Interpreter", "ModSession", "MatlabFunction",
@@ -3313,14 +3314,18 @@ def _mean_seq(v):
 
 @bi("nanmean")
 def _nanmean(I, a, nout):
-    """matlab/dseries/src/utilities/missing/nanmean/nanmean.m, as written: without ``dim`` it takes dim = 1 for every
-    non-scalar, so a row vector comes back unchanged; any ``dim`` other than 1 means along the rows."""
+    """matlab/dseries/src/utilities/missing/nanmean/nanmean.m.  As written, without ``dim`` it takes dim = 1 for every
+    non-scalar, so a row vector comes back unchanged (``nanmean-row-vector``); any ``dim`` other than 1 means along the rows."""
     _nargs(a, 1, 2, "nanmean")
     if isinstance(a[0], str):
         raise Unsupported("nanmean of text")
     x = farrn(a[0])
     if len(a) < 2:
         dim1 = True if any(n > 1 for n in x.shape) else None
+        if x.ndim == 2 and x.shape[0] == 1 and x.shape[1] > 1:            # a row vector: along it, unless Dynare's fault is asked for
+            model = getattr(I.host, "model", None)
+            if not dynare_bug("nanmean-row-vector", getattr(model, "_replicate_dynare_bugs", False), model):
+                dim1 = False
     else:
         d = farrn(a[1])
         dim1 = None if d.size == 1 and np.isnan(d).all() else bool(d.size == 1 and d.flat[0] == 1)

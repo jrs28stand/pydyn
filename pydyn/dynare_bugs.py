@@ -406,6 +406,12 @@ _LIST = [
        "stoch_simul(partial_information, noprint) stops ('PCL_varobs' undefined)"),
     _b("pinfo-nocorr",
        "stoch_simul(partial_information, nocorr) stops unless ar=0 ('DELTA' undefined)"),
+    _b("nanmean-row-vector",
+       "nanmean without a dimension averages down the columns of a row vector too and returns it unchanged (nanmean([1 NaN 3]) is "
+       "not 2)"),
+    _b("get-irf-without-list",
+       "get_irf without a list of variables takes their names from the first fields of oo_.irfs, not from those of the shock asked "
+       "for: it stops, or takes other variables, unless the shock is the first"),
     _b("homotopy-mode-persists",
        "options_.homotopy_mode, set by steady(homotopy_mode=...), is never reset: a later plain steady runs the homotopy again, "
        "which puts the parameters and exogenous variables of homotopy_setup back to their final values"),
@@ -428,8 +434,8 @@ _LIST = [
        "analytic_derivation with lik_init=4: the score leaves out the derivative of the initial covariance; noted only, pydyn refuses "
        "the combination", noted=True),
     _b("allow-nonfinite-after-failed-step",
-       "perfect_foresight_solver with allow_nonfinite_values stops in display_critical_variables after a failed step; noted only, "
-       "pydyn goes on", noted=True),
+       "perfect_foresight_solver with allow_nonfinite_values stops in display_critical_variables after a failed step, or prints "
+       "wrong names (sim1.m passes the matrix transposed); noted only, pydyn goes on", noted=True),
     _b("tune-jscale-student",
        "mh_tune_jscale with options_.posterior_sampler_options.rwmh.proposal_distribution='rand_multivariate_student' stops in "
        "calibrate_mh_scale_parameter.m; noted only, pydyn refuses the combination", noted=True),

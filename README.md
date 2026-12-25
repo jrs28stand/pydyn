@@ -641,6 +641,18 @@ Dynare stops (`'PCL_varobs' undefined`). pydyn runs; `replicate_dynare_bugs=True
 
 Dynare stops unless `ar = 0` (`'DELTA' undefined`). pydyn runs; `replicate_dynare_bugs=True` stops.
 
+<a id="dynare-bug-nanmean-row-vector"></a>
+#### `nanmean` of a row vector (`nanmean-row-vector`)
+
+Under Octave Dynare's `nanmean` without a dimension always averages down the columns, so a row vector comes back unchanged (`nanmean([1 NaN 3])` gives `[1 NaN 3]`;
+`demean` of a row gives zeros). pydyn averages along a row vector (2); `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-get-irf-without-list"></a>
+#### `get_irf` without a list of variables (`get-irf-without-list`)
+
+`get_irf('eps_b')` cuts the variables' names from the first fields of `oo_.irfs`, which belong to the first shock: for another shock it stops, or takes the wrong
+variables. pydyn returns the variables that have a response to the shock asked for; `replicate_dynare_bugs=True` does as Dynare.
+
 <a id="dynare-bug-ep-lmmcp-equation-order"></a>
 #### Stochastic extended path with LMMCP and the full tree (`ep-lmmcp-equation-order`)
 
@@ -673,8 +685,9 @@ use `lik_init=1`, or leave `analytic_derivation` out.
 <a id="dynare-bug-allow-nonfinite-after-failed-step"></a>
 #### A failed step with `allow_nonfinite_values` (`allow-nonfinite-after-failed-step`) - noted, not corrected
 
-When a simulation with `allow_nonfinite_values` fails, `display_critical_variables.m` indexes past the endogenous variables and Dynare stops. pydyn reports the failed
-simulation and goes on, in both modes.
+When a simulation with `allow_nonfinite_values` fails, `sim1.m` passes `display_critical_variables.m` a matrix of periods by variables where it expects variables by
+periods: period numbers are read as variable numbers. Dynare stops (more periods than variables), or prints wrong names (no more periods than variables). pydyn reports
+the failed simulation and goes on, in both modes.
 
 <a id="dynare-bug-tune-jscale-student"></a>
 #### `mh_tune_jscale` with a Student proposal (`tune-jscale-student`) - noted, not supported

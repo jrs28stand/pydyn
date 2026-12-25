@@ -192,17 +192,10 @@ class OccbinEstimation(Estimation):
         S = np.array(model.Sigma_e, float)
         if self.inversion_filter:
             mapping = ob["likelihood.IVF_shock_observable_mapping"]
-            if mapping is None or np.size(mapping) == 0:
-                mapping = np.flatnonzero(np.diag(S) != 0)
-            else:
-                mapping = _of.ivf_mapping(model, mapping)
-                if np.any(np.diag(S)[mapping] == 0):
-                    raise EstimationError("IVF-filter: an observable is mapped to a zero variance shock.")
+            mapping = None if mapping is None or np.size(mapping) == 0 else _of.ivf_mapping(model, mapping)
             if np.any(self._H0 != 0) or self._groups["vn"]:
                 raise EstimationError("IVF-filter: Measurement errors are not allowed with the inversion filter.")
-            if len(mapping) != len(self.varobs):
-                raise EstimationError("The IVF requires exactly as many shocks as observables.")
-            self.ivf_mapping = np.asarray(mapping, int)
+            self.ivf_mapping = self._ivf_shocks(mapping)
         self.last_filter = "inversion filter" if self.inversion_filter else "piecewise Kalman filter"
         if self.obc_filter in SIMULATED:
             self.last_filter = "ensemble Kalman filter" if self.obc_filter == "enkf" else "particle filter"
@@ -355,7 +348,7 @@ class OccbinEstimation(Estimation):
             ob = self.occbin_at(theta)
             solver = self._news_solver(ob)
             ivf = _of.inversion_filter(ob, self.data, self._obs_decl, self.ivf_mapping, self.occbin_options,
-                                       solver=solver, **self._rng_kw())
+                                       solver=solver, check=False, **self._rng_kw())
             ivf.occbin = ob
             if ivf.error_code:
                 self.last_failure = ivf.failure_info
@@ -498,6 +491,20 @@ def _ispd(A):
         return False
 
 
+def _occbin_ivf_shocks(self, mapping):
+    """:func:`pydyn.occbin_filter.ivf_shocks` for this estimation: a shock has a variance if the model gives it one or it is estimated."""
+    variance = np.diag(np.array(self.model.Sigma_e, float)) != 0
+    for _, k, _ in self._groups["vx"]:
+        variance[k] = True
+    try:
+        return _of.ivf_shocks(self.model, variance, mapping, list(self.varobs))
+    except _of.OccbinError as exc:
+        raise EstimationError(str(exc)) from None
+
+
+OccbinEstimation._ivf_shocks = _occbin_ivf_shocks
+
+
 def _occbin_smoother_method(self, theta, inversion_filter=None, _no_init_states=False, want_V=False):
     """OccBin smoother at ``theta`` (Dynare's ``calib_smoother``/``estimation(smoother)`` with
     OccBin): the piecewise Kalman smoother (``occbin.DSGE_smoother``), or the inversion filter when
@@ -518,9 +525,9 @@ def _occbin_smoother_method(self, theta, inversion_filter=None, _no_init_states=
     if ivf:
         mapping = getattr(self, "ivf_mapping", None)
         if mapping is None:
-            mapping = np.flatnonzero(np.diag(np.array(self.model.Sigma_e, float)) != 0)
+            mapping = self._ivf_shocks(None)
         res = _of.inversion_filter(ob, self.data, self._obs_decl, mapping, self.occbin_options,
-                                   solver=self._news_solver(ob), **self._rng_kw())
+                                   solver=self._news_solver(ob), check=False, **self._rng_kw())
         return _of.inversion_filter_smoother(res, ob.ys, _of.smoothed_shock_columns(self.model, mapping), ob.n_exo)
     if self._obc_method != "occbin":
         raise EstimationError(_PKF_NEWS_MSG)

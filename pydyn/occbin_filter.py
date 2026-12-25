@@ -191,6 +191,39 @@ def ivf_mapping(model, mapping):
     return out
 
 
+def ivf_shocks(model, variance, mapping, observed):
+    """The inversion filter's shocks (0-based): ``mapping`` if given, else every shock with a variance.  ``variance``: which shocks have
+    one; ``observed``: the observed variables' names.  The method needs exactly one shock with a variance for each observed variable
+    (Dynare 7.2 only prints a message and stops with an unclear error later): anything else is an :class:`OccbinError`."""
+    names = list(model.exo_names)
+    have = [int(i) for i in np.flatnonzero(variance)]
+    mapped = None if mapping is None else [int(i) for i in np.ravel(mapping)]
+    nobs = len(observed)
+
+    def count(k, what):
+        return f"{k} {what}{'' if k == 1 else 's'}"
+
+    def listed(ii):
+        return ", ".join(names[i] for i in ii) or "none"
+    head = (f"IVF-filter: the inversion filter needs exactly as many shocks with a non-zero variance as there are observed variables. Here: "
+            f"{count(len(have), 'shock')} with a variance ({listed(have)}) and {count(nobs, 'observed variable')} ({', '.join(observed)})")
+    if len(have) > nobs:
+        extra = [] if mapped is None else [i for i in have if i not in mapped]
+        which = (f"; IVF_shock_observable_mapping leaves out {listed(extra)}" if extra
+                 else f"; {len(have) - nobs} of these shocks {'is' if len(have) - nobs == 1 else 'are'} in excess")
+        raise OccbinError(f"{head}{which}. Observe another variable, or set the variance of the extra shock to zero.")
+    if len(have) < nobs:
+        raise OccbinError(f"{head}. Observe fewer variables, or give another shock a variance.")
+    if mapped is None:
+        return np.array(have, int)
+    zero = [i for i in mapped if i not in have]
+    if zero:
+        raise OccbinError(f"IVF-filter: an observable is mapped to a zero variance shock ({listed(zero)}).")
+    if sorted(mapped) != have:
+        raise OccbinError(f"{head}; IVF_shock_observable_mapping must name each of these shocks once, one for each observed variable.")
+    return np.array(mapped, int)
+
+
 def smoothed_shock_columns(model, mapping):
     """The columns of the exogenous variables that receive the inversion filter's shocks.  IVF_posterior.m writes them with
     ``innov(diag(M_.Sigma_e)~=0,:)``, i.e. in declaration order, whatever the order of the mapping; pydyn gives each to its own shock."""
@@ -408,11 +441,12 @@ def _compiled_ivf(solver, *args):
 
 
 def inversion_filter(ob: Occbin, data, obs_idx, err_index, options=None, solver=None, replicate_dynare_bugs=False, stream=None,
-                     run=None) -> InversionFilterResult:
+                     run=None, check=True) -> InversionFilterResult:
     """IVF_core.m: shocks that reproduce ``data`` (T x n_obs, levels, NaN = missing) period by
     period through the piecewise-linear solution. ``obs_idx``: declaration indices of the observed
     variables; ``err_index``: exogenous indices of the shocks mapped to them (Dynare's
-    ``IVF_shock_observable_mapping``, default the shocks with non-zero variance). The solution in
+    ``IVF_shock_observable_mapping``, default the shocks with non-zero variance). There must be exactly one shock with a variance in
+    ``ob.model.Sigma_e`` for each column of ``data`` (:func:`ivf_shocks`; ``check=False``: the caller has checked). The solution in
     each period is found with ``csolve`` (``solver.maxit`` iterations, tolerance ``solver.solve_tolf``
     on sum(|residual|)) from zero shocks, as Dynare's ``dynare_solve`` with ``solve_algo = 3``.
 
@@ -426,6 +460,9 @@ def inversion_filter(ob: Occbin, data, obs_idx, err_index, options=None, solver=
     T, nobs = data.shape
     obs_idx = np.asarray(obs_idx, int)
     err_index = np.asarray(err_index, int)
+    if check:
+        variance = np.diag(np.asarray(ob.model.Sigma_e, float)) != 0
+        ivf_shocks(ob.model, variance, err_index, [ob.model.endo_names[i] for i in obs_idx])
     n = ob.n
     sim = _sim_kwargs(o, "likelihood")
     solver = _Solver(ob) if solver is None else solver      # e.g. pydyn.obc_filter.NewsFilterSolver(ob)
