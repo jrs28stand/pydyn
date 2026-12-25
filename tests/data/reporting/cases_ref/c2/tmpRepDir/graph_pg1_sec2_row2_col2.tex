@@ -1,0 +1,73 @@
+% Graph Object written DATE
+\begin{tikzpicture}[baseline]\begin{axis}[%
+xminorticks=true,
+yminorticks=true,
+xticklabels={2001q1,2002q4,},
+xtick={1,8},
+y tick label style={
+/pgf/number format/.cd,
+fixed,
+zerofill,
+precision=0,
+/tikz/.cd
+},
+x tick label style={rotate=0.000000},
+width=6.000000in,
+height=4.500000in,
+scale only axis,
+unbounded coords=jump,
+axis lines=box,
+title style={align=center},
+title=Fan,
+enlarge x limits=false,
+enlarge y limits=true,
+xmin = 1,
+xmax = 8,
+tick label style={font=\normalsize},
+xmajorgrids=true,
+ymajorgrids=true,
+]
+\pgfplotsset{every axis title/.append style={}}=[font=\normalsize]
+\addplot[fill=red!40, draw=none, forget plot] coordinates {(4, 4.000000) (5, 5.000000) (6, 6.000000) (7, 7.000000) (8, 8.000000) (8, 12.000000) (7, 10.000000) (6, 8.000000) (5, 6.000000) (4, 4.000000) } \closedcycle;
+\addplot[fill=red!50, draw=none, forget plot] coordinates {(4, 4.000000) (5, 6.000000) (6, 8.000000) (7, 10.000000) (8, 12.000000) (8, 16.000000) (7, 13.000000) (6, 10.000000) (5, 7.000000) (4, 4.000000) } \closedcycle;
+%series 1
+\addplot[color=black,solid,line width=0.500000pt,line join=round]
+table[row sep=crcr]{
+x y\\
+1 1.000000\\
+2 2.000000\\
+3 3.000000\\
+4 4.000000\\
+5 5.000000\\
+6 6.000000\\
+7 7.000000\\
+8 8.000000\\
+};
+%series 2
+\addplot[color=black,solid,line width=0.500000pt,line join=round]
+table[row sep=crcr]{
+x y\\
+1 1.000000\\
+2 2.000000\\
+3 3.000000\\
+4 4.000000\\
+5 6.000000\\
+6 8.000000\\
+7 10.000000\\
+8 12.000000\\
+};
+%series 3
+\addplot[color=black,solid,line width=0.500000pt,line join=round]
+table[row sep=crcr]{
+x y\\
+1 1.000000\\
+2 2.000000\\
+3 3.000000\\
+4 4.000000\\
+5 7.000000\\
+6 10.000000\\
+7 13.000000\\
+8 16.000000\\
+};
+\end{axis}
+\end{tikzpicture}%

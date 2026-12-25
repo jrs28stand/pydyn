@@ -20,14 +20,6 @@
    "expect": "svar_identification|markov_switching|ms_"
   },
   {
-   "feature": "reporting package (Dynare's report class: r = report(...); addPage, addGraph, addTable, addSeries, write, compile; LaTeX output)",
-   "reason": "toolbox not ported (yet)",
-   "ids": [
-    "examples/reporting/collard_2001_reporting"
-   ],
-   "expect": "different frequencies|report"
-  },
-  {
    "feature": "Dynare's unit test of internal functions of the identification toolbox BrockMirman_PertParamsDerivs (get_perturbation_params_derivs with d2flag=1, identification.legacy_dynamic_g1, the generated dynamic_g2/g3 package functions)",
    "reason": "the numbers are tested directly: tests/test_mom.py compares pydyn.perturbation_params_derivs with the true derivatives of BrockMirman_PertParamsDerivs.mod",
    "ids": [

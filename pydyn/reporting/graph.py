@@ -248,6 +248,8 @@ class Graph(Options):
 
     def __init__(self, *pairs, **kw):
         self._set_options(pairs, kw)
+        # report_graph.m returns early without arguments, leaving title a char array that writeGraphFile.m indexes with {}
+        self.no_options = not pairs and not kw
         p = "@report_graph.report_graph"
         title = cellstr(self.title)
         check(title is not None, f"{p}: title must be a cell array of string(s)")
@@ -376,6 +378,9 @@ class Graph(Options):
             out.append(f",anchor={self.xTickLabelAnchor}")
         out.append(f"}},\nwidth={fmt('%f', self.width)}in,\nheight={fmt('%f', self.height)}in,\n"
                    "scale only axis,\nunbounded coords=jump,\n")
+        if self.no_options and as_dynare("report_graph_without_options"):
+            fail("'{' undefined for arguments of type 'char' (Dynare 7.2 cannot write a graph that was added without any "
+                 "option; give one, e.g. addGraph('showGrid', true))")
         out.append("axis lines=box,\n" if self.axisShape.lower() == "box" else "axis x line=bottom,\naxis y line=left,\n")
         title = self.title[0] if self.title else ""
         if title:

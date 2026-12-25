@@ -54,7 +54,7 @@ Every row below was checked on 2026-12-25 by running a small case. The last colu
 | Identification | Dynare's unit test `BrockMirman_PertParamsDerivs.mod` calls internal functions pydyn does not offer from MATLAB lines (`dynamic_g2`, `dynamic_g3`, `identification.legacy_dynamic_g1`, `d2flag = 1`). The numbers are tested directly in `tests/test_mom.py`. (The other unit test, `burnside_3_order_PertParamsDerivs.mod`, runs) | (c) 2 h |
 | Toolboxes | Markov-switching SBVAR and MS-DSGE (`svar_identification`, `ms_*`, `markov_switching`) | (c) 40 h or more: Dynare's part is mostly a C++ library |
 | Toolboxes | Heterogeneous-agent models | excluded by the owner |
-| Output | The reporting package (`report()`, and `create_sur_report`, which needs it) | (c) 10 h |
+| Output | Reports: the function form `write(r)` (use `r.write()`); a `compiler` other than a TeX engine from a .mod file (docs/REPORTING.md) | (a) |
 | Data | `dseries`: the transformations, tags and non-MAT file formats that are not listed below | (c) 6 h |
 
 Supported, although older versions of this file said otherwise: the balanced growth path tools (`docs/BGP.md`), `osr` with

@@ -19,6 +19,7 @@ AS_DYNARE = {
     "report_data_table_title_dropped",    # a table filled with addData does not print its title
     "report_latex_page_path",             # a latex page is \input with the directory prefixed, which fails when compiling
     "create_sur_report_column_names",     # create_sur_report passes column_names to addTable and stops
+    "report_graph_without_options",       # a graph added without any option cannot be written
     "report_fan_chart_renames_series",    # a fan chart renames the series it draws (the caller's dseries) to 1, 2, ...
 }
 
@@ -39,7 +40,7 @@ def check(cond, msg):
 
 def fmt(spec, *args):
     """sprintf of numbers and strings as Octave prints them (%d of a non-integer switches format, NaN, Inf)."""
-    return _sprintf(spec, [np.float64(a) if isinstance(a, (int, float)) and not isinstance(a, bool) else a for a in args])
+    return _sprintf(spec, [np.float64(a) if isinstance(a, (int, float)) and not isinstance(a, bool) else a for a in args], True)
 
 
 def empty(v):
@@ -158,7 +159,7 @@ def max_range(series):
     """getMaxRange.m: from the first date of any series to the last."""
     lo = hi = freq = None
     for s in series:
-        if s.data is None or s.data.nobs == 0:
+        if not isinstance(s.data, DSeries) or s.data.nobs == 0:
             continue
         f, a = s.data.init.freq, s.data.init.time
         b = a + s.data.nobs - 1

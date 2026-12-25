@@ -1,0 +1,15 @@
+\title{\huge\bfseries A Title: 100\% of it\vspace{-1em}}
+\author{}
+\date{}
+\maketitle
+\tableofcontents
+\clearpage
+\pgfdeclarelayer{axis background}
+\pgfdeclarelayer{axis lines}
+\pgfsetlayers{axis background,axis lines,main}
+\pgfplotsset{tick scale binop={\times},
+trim axis left}
+\centering
+\input{parts/mine_pg1.tex}
+\input{parts/mine_pg2.tex}
+\input{parts/mine_pg3.tex}

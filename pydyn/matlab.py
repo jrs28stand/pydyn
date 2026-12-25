@@ -6630,7 +6630,9 @@ class Interpreter:
             self.scope_stack.pop()
         return r if type(r) is list else ([] if r is None else [r])
 
-    def _index(self, n, sc):
+    def _index(self, n, sc, evaluated=_MISSING):
+        """``evaluated``: the value of the base when the caller has it already (a base such as ``r.addPage().addSection``
+        must not be evaluated twice: it runs ``addPage``)."""
         base = n.base
         if type(base) is Field and not n.brace:
             r = self.package_call(n, sc, 1)
@@ -6650,7 +6652,7 @@ class Interpreter:
             if type(v) is Tainted:
                 raise Unsupported(f"'{base.name}' is unknown: {v.why}", "tainted")
         else:
-            v = self.ev(base, sc)
+            v = self.ev(base, sc) if evaluated is _MISSING else evaluated
         if isinstance(v, Handle) and not n.brace:
             r = self.call_handle(v, [self.ev(a, sc) for a in n.args], 1)
             if not r:
@@ -6742,6 +6744,8 @@ class Interpreter:
                 v = self.ev(base, sc)
                 if isinstance(v, Handle):
                     return self.call_handle(v, [self.ev(a, sc) for a in n.args], nargout)
+                if type(base) is not Id:
+                    return [self._index(n, sc, v)]
         elif t is Id and self.getvar(sc, n.name) is _MISSING and n.name not in ("nargin", "nargout"):
             return self.call(n.name, [], nargout, sc)
         elif t is Field or (t is Index and n.brace):

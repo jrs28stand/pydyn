@@ -1,0 +1,17 @@
+CASE 1: @report.report: foo is not a recognized option.
+CASE 2: @report.report: margin must be a float > 0.
+CASE 3: @report.report: paper must be one of a4, letter
+CASE 4: @report.addSection: Before adding a section, you must add a page.
+CASE 5: @page.page: colour is not a recognized option.
+CASE 6: @page.addGraph: Before adding a graph, you must add a section.
+CASE 7: @section.section: cols must be an integer
+CASE 8: @section.addSeries: Before adding a series, you must add either a graph or a table
+CASE 9: @report_graph.report_graph: shade is specified as a dates range, e.g. 'dates('1999q1'):dates('1999q3')'.
+CASE 10: @report_graph.report_graph: legendLocation must be one of south west, south east, north west, north east, outer north east
+CASE 11: @report_graph.report_graph: if you set xTicks, you must set xTickLabels
+CASE 12: @report_graph.report_graph: yrange is specified an array with two float entries, the lower bound and upper bound.
+CASE 13: bogus is not a recognized option to the Report_Table constructor.
+CASE 14: @report_table.report_table: range is specified as a dates range, e.g. 'dates('1999q1'):dates('1999q3')'.
+CASE 15: @section.addSeries: A section that contains a paragraph cannot contain a graph or a table
+CASE 16: @addParagraph: you can only add a paragraph to a Section that contains one column
+CASE 17: @report_table.addData: You can only use addData once per table
