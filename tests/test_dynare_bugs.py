@@ -19,6 +19,8 @@ FLAG_NAMES = {"replicate_dynare_bugs", "_replicate_dynare_bugs", "replicate_bugs
 COND = {"if", "and", "or", "not", "else"}
 #: flag lines that only move the flag around or give it a default, never choose between the paths
 PLUMBING = {
+    # Markov-switching VARs: behaviours without a ruling yet, listed in AS_DYNARE and docs/MS_SBVAR.md; registered once ruled
+    ("bugs.py", 'return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))'),
     # behaviours of Dynare awaiting a ruling: kept in both modes behind a module's AS_DYNARE set, not registered bugs
     ("bgp.py", 'return f"{v:.17g}" if exact else f"{v:16.12f}"'),
     ("bgp.py", 'exact = not ("bgp_params_12_decimals" in AS_DYNARE or getattr(self.model, "_replicate_dynare_bugs", False))'),
