@@ -757,8 +757,6 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self.set_options("mh_replic", _F(0.0))
             left.update({"load_mh_file": np.bool_(False), "mode_compute": _F(0.0), "cova_compute": _F(0.0),
                          "mh_replic": _F(0.0)})
-            if self.opt("mode_file", None):
-                raise R.ResultsError("estimation: mode_file with the online sampler is not supported by pydyn.dynare()")
         if method_ == "dime_mcmc":                                    # dynare_estimation_1.m: issmc, no mode search and no load_mh_file
             mh_replic = 0                           # (issmc: options_.mh_replic = 0, so the classical smoother runs too)
             self.set_options("mh_replic", _F(0.0))
@@ -767,14 +765,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 print("estimation: DIME requires no prior truncation. Resetting options_.prior_trunc=0.")
                 self.set_options("prior_trunc", _F(0.0))
                 left.update({"prior_trunc": _F(0.0)})
-            if self.opt("mode_file", None):
-                raise R.ResultsError("estimation: mode_file with the dime_mcmc sampler is not supported by pydyn.dynare()")
         if smc or slice_prior:                      # check_posterior_sampler_options.m, dynare_estimation_1.m
             left.update({"mode_compute": _F(0.0), "cova_compute": _F(0.0)})
         if smc:
             left.update({"mh_replic": _F(0.0), "load_mh_file": np.bool_(False)})
-        if smc and self.opt("mode_file", None):
-            raise R.ResultsError("estimation: mode_file with an SMC sampler is not supported by pydyn.dynare()")
         if smc and self.opt_flag("dsge_var"):
             raise R.ResultsError("estimation: dsge_var with an SMC sampler (hssmc, dsmh) is not supported by pydyn.dynare()")
         if self.opt("posterior_sampler_options.posterior_sampling_method", None) == "dsmh" and self.opt_flag("moments_varendo"):
@@ -803,6 +797,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     est.online_particle = (float(self.opt("particle.resampling.threshold", 0.5)),
                                            (int(self.opt("particle.initialization", 1)),
                                             float(self.opt("particle.initial_state_prior_std", 0.1))))
+                if (smc or dime) and est.options["mode_file"]:
+                    # check_mode_file.m: xparam1 is the file's; these samplers compute no mode, so oo_ gets none
+                    est.x0 = np.asarray(est.load_mode(est.options["mode_file"], partial=True)[0], float)
                 self._refuse_selected_variables(est, mh_replic)
                 self._attach_prior_restrictions(est)
                 self._initial_estimation_checks(est)
@@ -838,7 +835,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     # mode_compute=<name of a function>: dynare_minimize_objective.m calls feval(name, objective, start_value)
                     mode = est.mode(mode_compute=self._user_minimizer(est, mc_), rng=self.rng)
                     theta = mode.x
-                elif int(mc_) != 0 or mode_file:
+                elif int(mc_) != 0 or (mode_file and not (smc or dime)):
                     # dynare_estimation_init.m: check_mode_file sets xparam1 (the optimiser's start) from the mode file
                     x_start = est.load_mode(mode_file, partial=True)[0] if (mode_file and int(mc_) != 0) else None
                     h_start = None

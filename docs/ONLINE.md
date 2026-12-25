@@ -44,8 +44,8 @@ estimation(..., posterior_sampling_method='online', posterior_sampler_options=('
 
 Also honoured: `order`, the `particle_filter_options` for pruning, `nonlinear_filter_initialization` (1, 2 and 3),
 `resampling_threshold`, `prior_trunc`, `prefilter` at order 1, and the three extensions of `docs/NONLINEAR_FILTERS.md`.
-`filter_algorithm` is ignored, as in Dynare: the sampler has its own filter. There is no mode search, `mh_replic` is 0 and
-`mode_file` is refused. The classical smoother and forecast run at the posterior mean. The files are
+`filter_algorithm` is ignored, as in Dynare: the sampler has its own filter. There is no mode search and `mh_replic` is 0;
+a `mode_file` gives the starting values. The classical smoother and forecast run at the posterior mean. The files are
 `<dname>/online/parameters_particles-<t>.mat` and `parameters_particles_final.mat`; with figures on, the trajectories of
 the parameters are plotted.
 
