@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import numpy as np
 
+from .declared import is_skew
 from .matlab import MatlabError, Struct, Unsupported, farr
+from .model import with_skewness
 
 
 def _R():
@@ -96,6 +98,8 @@ class EstimParams(DynareObject):
             tail = [float(e["prior_distribution"])] + [e[k] for k in ("mean", "std", "p3", "p4", "jscale")]
             if "param" in e:
                 rows["param_vals"].append([m._ip[e["param"]] + 1] + vals + tail)
+            elif is_skew(e):
+                rows["skew_exo"].append([m._ix[e["var"]] + 1] + vals + tail)
             elif "var" in e:
                 v = e["var"]
                 if v in m._ix:
@@ -137,7 +141,7 @@ class EstimParams(DynareObject):
             raise Unsupported(f"estim_params_.{name}: an assignment that changes its size, the index of a variable or the prior shape",
                               "results")
         m.estimated_entries()                                    # builds the list where the statements have not run one by one
-        kind = {"param_vals": lambda e: "param" in e, "var_exo": lambda e: e.get("var") in m._ix,
+        kind = {"param_vals": lambda e: "param" in e, "skew_exo": is_skew, "var_exo": lambda e: e.get("var") in m._ix and not is_skew(e),
                 "var_endo": lambda e: "var" in e and e["var"] not in m._ix,
                 "corrx": lambda e: e.get("var1") in m._ix, "corrn": lambda e: "var1" in e and e["var1"] not in m._ix}[name]
         rows = [k for k, e in enumerate(m.declared.estimated) if kind(e)]
@@ -313,8 +317,6 @@ class MiMixin:
         x = np.asarray(R.farr(args[1]), float).ravel(order="F")
         f = {k: np.asarray(R.farr(ep.get_field(k)), float) for k in EstimParams.FIELDS}
         nvx, nvn, ncx, ncn, nsx, npar = (f[k].shape[0] for k in ("var_exo", "var_endo", "corrx", "corrn", "skew_exo", "param_vals"))
-        if nsx:
-            raise Unsupported("set_parameters_locally with estimated skewness (M_.Skew_e, M_.csn)")
         if x.size != nvx + nvn + ncx + ncn + nsx + npar:
             raise MatlabError("Index exceeds the number of array elements")
         Sigma = np.array(R.farr(M["Sigma_e"]), float)
@@ -331,7 +333,11 @@ class MiMixin:
             k1, k2 = int(f["corrx"][i, 0]) - 1, int(f["corrx"][i, 1]) - 1
             Corr[k1, k2] = x[i + o]
             Corr[k2, k1] = Corr[k1, k2]
-        o = nvx + nvn + ncx + ncn + nsx
+        o = nvx + nvn + ncx + ncn
+        table = np.array(R.farr(M["Skew_e"]), float).reshape(-1, 4)
+        for i in range(nsx):
+            table = with_skewness(table, (int(f["skew_exo"][i, 0]),) * 3, float(x[o + i]))
+        o += nsx
         params = np.array(R.farr(M["params"]), float).ravel(order="F")
         if npar:
             params[(f["param_vals"][:, 0] - 1).astype(int)] = x[o:]
@@ -340,7 +346,7 @@ class MiMixin:
         out = R.struct_set(out, "Correlation_matrix", R.mat(Corr))
         shape = np.asarray(R.farr(M["params"])).shape
         out = R.struct_set(out, "params", R.col(params) if shape[1:] == (1,) or shape[0] != 1 else R.row(params))
-        return [out]
+        return [self._with_csn(R.struct_set(out, "Skew_e", table))]
 
     def fn_dynare_estimation_init(self, args, nargout):
         """``[dataset_, dataset_info, xparam1, hh, M_, options_, oo_, estim_params_, bayestopt_, bounds] =

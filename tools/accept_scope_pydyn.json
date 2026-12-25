@@ -20,17 +20,6 @@
    "expect": "svar_identification|markov_switching|ms_"
   },
   {
-   "feature": "skewed shocks and the skewed Kalman filter (shocks block skewness, set_shock_skew_value, estimated_params skew_exo, skew-normal likelihood in estimation)",
-   "reason": "toolbox not ported (yet)",
-   "ids": [
-    "kalman_skewed/ireland2004_bayes",
-    "kalman_skewed/ireland2004_stoch_simul",
-    "kalman_skewed/skew_in_estimated_params",
-    "kalman_skewed/skew_in_shocks_block"
-   ],
-   "expect": "skewness|set_shock_skew_value|skew_exo"
-  },
-  {
    "feature": "reporting package (Dynare's report class: r = report(...); addPage, addGraph, addTable, addSeries, write, compile; LaTeX output)",
    "reason": "toolbox not ported (yet)",
    "ids": [

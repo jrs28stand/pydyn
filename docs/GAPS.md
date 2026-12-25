@@ -42,8 +42,8 @@ by `pydyn.options.UNREAD_OPTIONS` (README, "`options_` fields set by MATLAB line
 | Perfect foresight | `varexo_det` | |
 | Backward models | `histval` with `maximum_lag` > 1 (no evidence either way) | `model_inversion` with leads is implemented (acceptance `model-inversion`: 25 of 25 match) |
 | Semi-structural | `pac.estimate` with `particleswarm` (a MATLAB toolbox function; Dynare fails under Octave), PAC lags other than 1 and non-additive residuals (Dynare fails on both); `create_sur_report` (needs the reporting toolbox) | `pac.estimate.nls`/`iterative_ols` (incl. `annealing`), `var_model`, trend-component models, `var_expectation`, the PAC updates, the equation-by-equation tools ([SEMI_STRUCTURAL.md](SEMI_STRUCTURAL.md)) and calls to the model's own generated functions (`example1.dynamic_resid`, `set_auxiliary_variables`, ...) work |
-| Toolboxes | Markov-switching SBVAR, heterogeneous-agent models, skewed shocks, `bgp`, identification above order 3 | Not started |
-| Output | Reporting; LaTeX tables of occbin and forecast; the figures (not the loaders) of `generate_trace_plots` | The other LaTeX output is implemented (`docs/LATEX.md`, `tests/test_latex_output.py`) |
+| Toolboxes | Markov-switching SBVAR, heterogeneous-agent models, `bgp`, identification above order 3 | Not started |
+| Output | Reporting; LaTeX tables of occbin and forecast | The other LaTeX output is implemented (`docs/LATEX.md`, `tests/test_latex_output.py`) |
 | Data | Full `dseries` (transformations, tags, non-MAT formats): partial | `dseries` covers names, dates, arithmetic, lags/leads, field/brace/paren assignment (Dynare's merge rules) and MAT files |
 
 ## 2. The MATLAB interpreter and `pydyn.dynare()`

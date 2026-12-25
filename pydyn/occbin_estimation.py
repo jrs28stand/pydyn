@@ -176,6 +176,9 @@ class OccbinEstimation(Estimation):
         if o["kalman_algo"] in (2, 4) and not self._ivf_requested(occbin):
             raise EstimationError("the piecewise Kalman filter is incompatible with univariate filters "
                                   "(kalman_algo = 2, 4)")
+        if o["kalman_algo"] == 5:
+            raise EstimationError("the pruned skewed Kalman filter (kalman_algo = 5) is not available with OccBin (Dynare 7.2 runs the piecewise "
+                                  "Kalman filter for normal shocks)")
         if self.obc_filter in ("inversion", "piecewise_kalman") + SIMULATED:
             occbin = {k: v for k, v in dict(occbin or {}).items()
                       if k not in ("likelihood_inversion_filter", "likelihood.inversion_filter")}

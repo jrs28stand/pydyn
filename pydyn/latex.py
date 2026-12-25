@@ -409,65 +409,6 @@ class LatexMixin:
         f.fprintf(r'\\end{center}\n')
         f.close()
 
-    def fn_generate_trace_plots(self, args, nargout):
-        """``generate_trace_plots(chain_number)``: the trace plots are figures (not drawn by pydyn.dynare()); with ``options_.TeX``
-        Dynare also writes one loader per plot, ``<name>/graphs/<name>_TracePlot_<plot>.tex`` (matlab/estimation/trace_plot.m)."""
-        from .matlab import MatlabError, Unsupported
-        if len(args) != 1 or nargout:
-            raise MatlabError("generate_trace_plots: invalid call")
-        chains = [int(v) for v in np.ravel(farr(args[0]))]
-        ctx = getattr(self, "_est_ctx", None)
-        mc = ctx.get("mc") if ctx else None
-        if mc is None or hasattr(mc, "log_marginal_density"):
-            raise Unsupported("generate_trace_plots: needs the draws of a Metropolis-Hastings-type sampler of the last estimation "
-                              "(pydyn does not read them from files, nor does it handle the SMC samplers here)", "function")
-        if max(chains) > mc.draws.shape[0]:
-            raise MatlabError("generate_trace_plots:: chain number is bigger than existing number of chains")
-        if not self.opt_flag("TeX"):
-            return []                                  # only the figures: not drawn
-        est = ctx["est"]
-        m = self.model
-        exo, endo, par = (self._tex_cells(k) for k in ("exo_names_tex", "endo_names_tex", "param_names_tex"))
-        nb = mc.draws.shape[0]
-        suffix_name = "_".join(str(c) for c in chains)
-        suffix_tex = ", ".join(str(c) for c in chains)
-
-        def write(plot, caption):
-            if len(chains) == 1:
-                plot = f"{plot}_blck_{chains[0]}"
-                if nb > 1:
-                    caption += f" (block number {chains[0]})."
-            else:
-                plot = f"{plot}_blck_{suffix_name}"
-                caption += f" (blocks {suffix_tex})."
-            f = self.tex_open(f"{self.name}/graphs/{self.name}_TracePlot_{plot}.tex")
-            f.write("\\begin{figure}[H]\n\\centering\n")
-            f.write(f"  \\includegraphics[width=0.8\\textwidth]{{{self.name}/graphs/TracePlot_{plot}}}\\\\\n")
-            f.write(f"    \\caption{{{caption}}}\n\\end{{figure}}\n")
-            f.close()
-
-        write("Posterior", "Trace plot for the posterior density")
-        names = list(est.names)
-        stderr_x = [n[7:].strip() for n in names if n.startswith("stderr ") and n[7:].strip() in m.exo_names]
-        stderr_n = [n[7:].strip() for n in names if n.startswith("stderr ") and n[7:].strip() not in m.exo_names]
-        corr = [tuple(x.strip() for x in n[5:].split(",")) for n in names if n.startswith("corr ")]
-        corr_x = [c for c in corr if c[0] in m.exo_names]
-        corr_n = [c for c in corr if c[0] not in m.exo_names]
-        for n in names:
-            if not (n.startswith("stderr ") or n.startswith("corr ")):
-                write(n, f"Trace plot for parameter ${par[m.param_names.index(n)]}$")
-        for v in stderr_x:
-            write(f"SE_{v}", f"Trace plot for the standard deviation of structural shock ${exo[m.exo_names.index(v)]}$")
-        for v in stderr_n:
-            write(f"SE_EOBS_{v}", f"Trace plot for the standard deviation of measurement error ${endo[m.endo_names.index(v)]}$")
-        for a, b in corr_n:
-            write(f"CC_EOBS_{a}_{b}", "Trace plot for the correlation between measurement errors "
-                  f"${endo[m.endo_names.index(a)]}$ and ${endo[m.endo_names.index(b)]}$")
-        for a, b in corr_x:
-            write(f"CC_{a}_{b}", "Trace plot for the correlation between structural shocks "
-                  f"${exo[m.exo_names.index(a)]}$ and ${exo[m.exo_names.index(b)]}$")
-        return []
-
     def _tex_names_of_estimated(self, est):
         """``get_the_name(i, 1, ...)``: the TeX names of the estimated parameters, in the order of ``est.names``."""
         exo, endo, par = (self._tex_cells(k) for k in ("exo_names_tex", "endo_names_tex", "param_names_tex"))
@@ -484,6 +425,8 @@ class LatexMixin:
                     out.append(f"$ \\rho_{{{exo[m.exo_names.index(a)]},{exo[m.exo_names.index(b)]}}} $")
                 else:
                     out.append(f"$ \\rho^{{ME}}_{{{endo[m.endo_names.index(a)]},{endo[m.endo_names.index(b)]}}} $")
+            elif name.startswith("skew "):
+                out.append(f"$ skew({{{exo[m.exo_names.index(name[5:])]}}}) $")
             else:
                 out.append(f"$ {par[m.param_names.index(name)]} $")
         return out
@@ -781,10 +724,12 @@ class LatexMixin:
         exo, endo, par = (self._tex_names(k) for k in ("exo", "endo", "param"))
         tex = lambda names, v: names[1][names[0].index(v)]                                               # noqa: E731
         g, rows, ip = est._groups, {}, 0
-        for key, num in (("vx", 2), ("vn", 3), ("cx", 4), ("cn", 5), ("p", 1)):
+        for key, num in (("vx", 2), ("vn", 3), ("cx", 4), ("cn", 5), ("sx", 6), ("p", 1)):
             for _, _, name in g[key]:
                 if key == "p":
                     t = tex(par, name)
+                elif key == "sx":
+                    t = tex(exo, name[len("skew "):])
                 elif key in ("vx", "vn"):
                     t = tex(exo if key == "vx" else endo, name[len("stderr "):])
                 else:
@@ -795,7 +740,8 @@ class LatexMixin:
             rows.setdefault(7, []).append((tex(endo, name[len("init "):]), name, ip))
             ip += 1
         titles = {1: "parameters", 2: "standard deviation of structural shocks", 3: "standard deviation of measurement errors",
-                  4: "correlation of structural shocks", 5: "correlation of measurement errors", 7: "initial state variables"}
+                  4: "correlation of structural shocks", 5: "correlation of measurement errors",
+                  6: "skewness of structural shocks", 7: "initial state variables"}
         get = lambda field, name: float(np.ravel(farr(self._get_param(self.oo_[field], name)))[0])        # noqa: E731
         pr = est.prior
         head = (r'  & \\multicolumn{3}{c}{Prior}  &  \\multicolumn{4}{c}{Posterior} \\\\\n',
@@ -839,7 +785,7 @@ class LatexMixin:
     def tex_estimation_table(self, est, x, stdh, table_title):
         """The TeX tables of ``display_estimation_results_table.m`` (``<name>_Posterior_Mode_<k>.tex``, or without priors
         ``<name>_<title>_Mode_<k>.tex``): parameters, standard deviations and correlations of the shocks and of the
-        measurement errors (the skewness tables need ``M_.Skew_e``, which pydyn does not estimate)."""
+        measurement errors, skewness of the shocks."""
         if not self._tex_on():
             return
         x = np.asarray(x, float)
@@ -852,7 +798,7 @@ class LatexMixin:
         par, par_tex = self._tex_names("param")
         g = est._groups
 
-        rows = {1: [], 2: [], 3: [], 4: [], 5: []}
+        rows = {1: [], 2: [], 3: [], 4: [], 5: [], 6: []}
         ip = 0
         for _, _, name in g["vx"]:
             rows[2].append((exo_tex[exo.index(name[len("stderr "):])], ip))
@@ -868,14 +814,18 @@ class LatexMixin:
             a, b = [t.strip() for t in name[len("corr "):].split(",")]
             rows[5].append((endo_tex[endo.index(a)] + "," + endo_tex[endo.index(b)], ip))
             ip += 1
+        for _, _, name in g["sx"]:
+            rows[6].append((exo_tex[exo.index(name[len("skew "):])], ip))
+            ip += 1
         for _, _, name in g["p"]:
             rows[1].append((par_tex[par.index(name)], ip))
             ip += 1
         titles = {1: "parameters", 2: "standard deviation of structural shocks", 3: "standard deviation of measurement errors",
-                  4: "correlation of structural shocks", 5: "correlation of measurement errors"}
+                  4: "correlation of structural shocks", 5: "correlation of measurement errors",
+                  6: ("skeweness" if bayes else "skewness") + " of structural shocks"}         # (Dynare's spelling)
         p1, p2 = np.asarray(est.prior.p1, float), np.asarray(est.prior.p2, float)
         tstath = np.abs(x) / stdh
-        for fnum in (1, 2, 3, 4, 5):
+        for fnum in (1, 2, 3, 4, 5, 6):
             if not rows[fnum]:
                 continue
             f = self.tex_open(f"{self.name}/latex/{self.name}_" + (f"Posterior_Mode_{fnum}.tex" if bayes else
@@ -930,7 +880,7 @@ class LatexMixin:
                 f.fprintf(r'\\bottomrule \\endlastfoot \n')
                 fmt = {1: r'$%s$ & %8.4f & %7.4f & %7.4f\\\\ \n', 2: r'$%s$ & %8.4f & %7.4f & %7.4f\\\\ \n',
                        3: r'$%s$ & %8.4f & %7.4f & %7.4f \\\\ \n', 4: r'$%s$  & %8.4f & %7.4f & %7.4f \\\\ \n',
-                       5: r'$%s$  & %8.4f & %7.4f & %7.4f \\\\ \n'}[fnum]
+                       5: r'$%s$  & %8.4f & %7.4f & %7.4f \\\\ \n', 6: r'$%s$  & %8.4f & %7.4f & %7.4f \\\\ \n'}[fnum]
                 for tex_name, k in rows[fnum]:
                     f.fprintf(fmt, tex_name, x[k], stdh[k], tstath[k])
             f.fprintf(r'\\end{longtable}\n ')

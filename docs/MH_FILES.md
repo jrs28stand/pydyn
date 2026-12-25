@@ -29,7 +29,7 @@ the files are those Dynare's own continuation gives.
 * `mh_recover`: `posterior_sampler_initialization.m`'s recovery: finds the chains that stopped, restores the generator states
   (`LastSeeds` of the last file that exists) and writes what is missing.
 * The `_posterior_draws` file and the interpreter function `set_parameters_locally(M_, xparam1)` (returns a copy of `M_` with the
-  estimated parameters, shock standard deviations and correlations replaced; skewness, initial endogenous states and calibrated
+  estimated parameters, shock standard deviations, correlations and skewness replaced; initial endogenous states and calibrated
   covariances of the shocks are refused) which the test files use on its `pdraws{i,1}`.
 
 ## Sandbox
