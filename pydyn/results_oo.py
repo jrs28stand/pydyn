@@ -589,8 +589,10 @@ class CommandsMixin:
             replic = 1
         pruning = self.opt_flag("pruning")
         loglinear = self.opt_flag("loglinear")
-        if self.opt_flag("partial_information"):
-            raise R.ResultsError("stoch_simul with partial_information is not supported")
+        partial = self.opt_flag("partial_information")           # stoch_simul.m: PI_PCL_solver
+        if partial and order != 1:
+            warnings.warn("stoch_simul:: forcing order=1 since you are using partial_information")
+            order = 1
         disc = self.opt_flag("discretionary_policy")
         qz = self._qz()
         names = list(var_list) if var_list else list(m.orig_endo_names)
@@ -610,6 +612,9 @@ class CommandsMixin:
         xs = np.asarray(farr(self.oo_["exo_steady_state"]), float).ravel(order="F")
         self.set_oo("exo_simul", R.mat(np.ones((max(periods, 1) + lag + lead, 1)) @ xs.reshape(1, -1)))
         self._check_model()
+        if partial:
+            self._stoch_simul_partial(names, ivar)               # results_pinfo.py
+            return
         # --- the decision rules
         old_dr = self.oo_.get("dr")
         new_dr, dr, sol, exc = self._resol(order)

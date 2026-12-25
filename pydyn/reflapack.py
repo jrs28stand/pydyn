@@ -1180,6 +1180,87 @@ def _zgemm(A, B):
     return cr + 1j * ci
 
 
+def zgemm(A, B, ta="N", tb="N"):
+    """The product of two complex matrices by the reference ``zgemm`` (``ta``/``tb``: 'N', 'T' or 'C')."""
+    blas = _LIBS[0]
+    A = np.array(A, dtype=complex, order="F", ndmin=2)
+    B = np.array(B, dtype=complex, order="F", ndmin=2)
+    m, k = A.shape if ta == "N" else A.shape[::-1]
+    k2, n = B.shape if tb == "N" else B.shape[::-1]
+    if k != k2:
+        raise ValueError(f"operator *: nonconformant arguments (op1 is {m}x{k}, op2 is {k2}x{n})")
+    C = np.zeros((m, n), dtype=complex, order="F")
+    if m and n and k:
+        one, zero = np.ones(1, complex), np.zeros(1, complex)
+        blas.zgemm_(_ch(ta), _ch(tb), _i(m), _i(n), _i(k), _ptr(one), _ptr(A), _i(A.shape[0]), _ptr(B), _i(B.shape[0]), _ptr(zero),
+                    _ptr(C), _i(m), _ONE, _ONE)
+    return C
+
+
+def zinv(A):
+    """Octave's ``inv (A)`` of a complex square matrix (``ComplexMatrix::inverse``): ``1 / a`` for a scalar, ``ztrtri`` for a triangular
+    matrix, ``zgetrf`` and ``zgetri`` otherwise (Inf where the factorisation meets a zero pivot).  A hermitian matrix with positive
+    diagonal, for which Octave takes ``zpotrf``, goes the LU way here."""
+    lap = _LIBS[1]
+    X = np.array(A, dtype=complex, order="F", ndmin=2)
+    n = X.shape[0]
+    if n == 0:
+        return X
+    if n == 1:
+        z = X[0, 0]
+        return np.array([[np.inf + 0j if z == 0 else _cdiv(1.0, 0.0, z.real, z.imag)]])
+    info = _c_int(0)
+    d = X.diagonal()
+    upper, lower = not np.tril(X, -1).any(), not np.triu(X, 1).any()
+    if (d != 0).all() and (upper or lower):
+        lap.ztrtri_(_ch("U" if upper else "L"), _ch("N"), _i(n), _ptr(X), _i(n), ctypes.byref(info), _ONE, _ONE)
+        return np.array(X)
+    ipiv = np.zeros(n, dtype=np.int32)
+    lap.zgetrf_(_i(n), _i(n), _ptr(X), _i(n), _iptr(ipiv), ctypes.byref(info))
+    if info.value:
+        return np.full((n, n), np.inf + 0j)
+    wq = np.zeros(1, complex)
+    lap.zgetri_(_i(n), _ptr(X), _i(n), _iptr(ipiv), _ptr(wq), _i(-1), ctypes.byref(info))
+    lwork = max(int(wq[0].real), 2 * n)
+    work = np.zeros(lwork, complex)
+    lap.zgetri_(_i(n), _ptr(X), _i(n), _iptr(ipiv), _ptr(work), _i(lwork), ctypes.byref(info))
+    return np.array(X)
+
+
+def qz_complex(A, B):
+    """``[AA, BB, Q, Z] = qz (complex (A), complex (B))`` of Octave 8.4 (qz.cc: ``zggbal`` 'P', the QR factorisation of ``B``, ``zgghrd``,
+    ``zhgeqz``, ``zggbak``): ``AA = Q * A * Z`` and ``BB = Q * B * Z`` upper triangular, eigenvalues not reordered."""
+    lap = _LIBS[1]
+    a = np.array(A, dtype=complex, order="F", ndmin=2)
+    b = np.array(B, dtype=complex, order="F", ndmin=2)
+    n = a.shape[0]
+    if n == 0:
+        return a, b, a.copy(), b.copy()
+    ilo, ihi, info = _c_int(0), _c_int(0), _c_int(0)
+    lo, hi, inf = ctypes.byref(ilo), ctypes.byref(ihi), ctypes.byref(info)
+    ls, rs, rwork, nn = np.zeros(n), np.zeros(n), np.zeros(6 * n), _i(n)          # (named: a pointer does not keep its array alive)
+    lap.zggbal_(_ch("P"), nn, _ptr(a), nn, _ptr(b), nn, lo, hi, _ptr(ls), _ptr(rs), _ptr(rwork), inf, _ONE)
+    tau, wq = np.zeros(n, complex), np.zeros(1, complex)
+    f = b.copy(order="F")
+    lap.zgeqrf_(nn, nn, _ptr(f), nn, _ptr(tau), _ptr(wq), _i(-1), inf)
+    work = np.zeros(max(1, int(wq[0].real)), complex)
+    lap.zgeqrf_(nn, nn, _ptr(f), nn, _ptr(tau), _ptr(work), _i(work.size), inf)
+    b = np.asfortranarray(np.triu(f))
+    lap.zungqr_(nn, nn, nn, _ptr(f), nn, _ptr(tau), _ptr(wq), _i(-1), inf)
+    work = np.zeros(max(1, int(wq[0].real)), complex)
+    lap.zungqr_(nn, nn, nn, _ptr(f), nn, _ptr(tau), _ptr(work), _i(work.size), inf)
+    a = np.asfortranarray(zgemm(np.asfortranarray(f.conj().T), a))
+    Q = np.asfortranarray(zgemm(np.eye(n, dtype=complex), f))
+    Z = np.eye(n, dtype=complex, order="F")
+    lap.zgghrd_(_ch("V"), _ch("V"), nn, lo, hi, _ptr(a), nn, _ptr(b), nn, _ptr(Q), nn, _ptr(Z), nn, inf, _ONE, _ONE)
+    al, be, work = np.zeros(n, complex), np.zeros(n, complex), np.zeros(n, complex)
+    lap.zhgeqz_(_ch("S"), _ch("V"), _ch("V"), nn, lo, hi, _ptr(a), nn, _ptr(b), nn, _ptr(al), _ptr(be), _ptr(Q), nn, _ptr(Z), nn,
+                _ptr(work), nn, _ptr(rwork), inf, _ONE, _ONE, _ONE)
+    lap.zggbak_(_ch("P"), _ch("L"), nn, lo, hi, _ptr(ls), _ptr(rs), nn, _ptr(Q), nn, inf, _ONE, _ONE)
+    lap.zggbak_(_ch("P"), _ch("R"), nn, lo, hi, _ptr(ls), _ptr(rs), nn, _ptr(Z), nn, inf, _ONE, _ONE)
+    return np.array(a), np.array(b), np.array(Q.conj().T), np.array(Z)
+
+
 def ordschur(U, S, select):
     """``[UR, SR] = ordschur (U, S, select)`` (``dtrsen`` with job 'N', compq 'V')."""
     lap = _LIBS[1]
