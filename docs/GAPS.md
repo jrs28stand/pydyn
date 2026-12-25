@@ -147,3 +147,7 @@ Traced on 25 December 2026, term by term, at the parameter vectors Octave evalua
 To close the gap the OccBin solver, its rules and both filters, compiled kernels included, need Octave's operation order (about a day).
 Changing the filter alone (step 2) moves the search's end point on the small model from 2.5e-4 to 2.7e-5 of Octave's (relative,
 largest parameter difference), not to zero; it is not applied, as it also switches the compiled filter off in Octave mode.
+
+**A last digit in Octave mode.** The OccBin Kalman filter now takes its first covariance with exactly Octave's operations; the later
+steps still use numpy's. In `occbin/filter/NKM_non_restrict_state_space` the Laplace approximation therefore differs from Octave's
+by 1.4e-15 relative. It was equal before, by coincidence of the rounding (checked by undoing this one change).
