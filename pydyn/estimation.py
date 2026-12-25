@@ -3877,9 +3877,13 @@ class Estimation:
                     return self.objective_score(v)[3]
                 # optim=('UseParallel', true): the finite-difference gradient's evaluations run in worker processes (there is
                 # none to distribute with analytic_derivation, whose gradient is the analytic score)
+                from .fmincon import FminconError
                 with _ParallelGradient(self, use_parallel and not self.analytic_derivation, nfev) as pg:
-                    xs, fs, flag, out_ = _fmincon(fm1, x, self.lb, self.ub, fopt, grad=gm1 if self.analytic_derivation else None,
-                                                  batch=pg.batch)
+                    try:
+                        xs, fs, flag, out_ = _fmincon(fm1, x, self.lb, self.ub, fopt,
+                                                      grad=gm1 if self.analytic_derivation else None, batch=pg.batch)
+                    except FminconError as exc:
+                        raise EstimationError(f"mode_compute=1: {exc}") from None
                 x = xs
                 niter += out_.niter
                 ok = ok and flag > 0

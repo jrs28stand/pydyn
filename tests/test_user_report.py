@@ -185,3 +185,22 @@ def test_numerical_integration_is_refused_by_name():
     from pydyn import matlab as ml
     with pytest.raises(ml.Unsupported, match="not ported.*quadcc"):
         ml.BUILTINS["integral"](None, [], 1)
+
+
+def test_sqp_failing_as_octaves_says_why():
+    """Octave 8.4: ``operator *: nonconformant arguments (op1 is 2x4, op2 is 0x0)`` for this objective and these bounds."""
+    from pydyn import fmincon
+
+    def phi(x):
+        return 0.5 * (1e18 * (x[0] - 0.3) ** 2 + (x[1] - 0.5) ** 2)
+
+    def grad(x):
+        d = np.finfo(float).eps ** (1 / 3) * np.maximum(np.abs(x), 1)
+        e = np.eye(2)
+        return np.array([(phi(x + e[i] * d[i]) - phi(x - e[i] * d[i])) / (2 * d[i]) for i in range(2)])
+    lo, hi = np.array([-1.0, -1.0]), np.array([1.0, 1.0])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(fmincon.FminconError, match=r"op1 is 2x4, op2 is 0x0.*mode_compute=5"):
+            fmincon.sqp(np.array([0.9, 0.9]), phi, grad, ci_fcn=lambda x: np.concatenate([x - lo, hi - x]),
+                        ci_grd=lambda x: np.vstack([np.eye(2), -np.eye(2)]))
