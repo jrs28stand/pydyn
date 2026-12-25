@@ -79,15 +79,63 @@ def density(W, Tinv, b, fss, const, lg, l2pi):
     return const - lo(det) - 0.5 * (b.size - 1) * l2pi - 0.5 * (fss + 1) * lo(2.0) - lg + fss * lo(beta[0]) - _dot(0.5 * fss * b, x)
 
 
+class _Feed:
+    """The random numbers of a block that was drawn ahead, then those of the generator: what the Python loop goes on with after the kernel."""
+
+    def __init__(self, normals, uniforms, rng):
+        self.z, self.u, self.rng = normals, uniforms, rng
+
+    def randn(self, n):
+        if not self.z.size:
+            return self.rng.randn(n)
+        out, self.z = self.z[:n], self.z[n:]
+        return out
+
+    def rand(self):
+        if not self.u.size:
+            return self.rng.rand()
+        out, self.u = float(self.u[0]), self.u[1:]
+        return out
+
+
+def _compiled(A0, UT, Tinv, b, k, fss, burn, total, rng, consts, out, tick):
+    """The sweeps through the kernel, in blocks: ``(A0, sweeps done, generator for the rest)``."""
+    from .. import _ckernel
+    if not _rl.available():
+        return A0, 0, rng
+    q = np.array([u.shape[1] for u in UT], dtype=np.int32)
+    flat = np.concatenate([np.asarray(u, float).ravel(order="F") for u in UT])
+    A, T, b = np.array(A0, order="F"), np.array(Tinv, order="F"), np.array(b, float)
+    per = int(sum(int(v) + int(fss) for v in q[k:]))
+    done, block = 0, max(1, min(BUFFER, 4_000_000 // per))
+    while done < total:
+        m = min(block, total - done, burn - done if done < burn else total)
+        z, u = rng.randn(m * per), rng.rand(m * (len(UT) - k))
+        at = max(done - burn, 0)
+        ran = _ckernel.ms_gibbs(_rl._LIBS[1], k, int(fss), q, flat, T, b, A, m, m if done < burn else 0, z, u, out[at:], consts)
+        if ran is None or ran < m:
+            ran = ran or 0
+            tick(done, done + ran)
+            return np.array(A), done + ran, _Feed(z[ran * per:], u[ran * (len(UT) - k):], rng)
+        tick(done, done + m)
+        done += m
+    return np.array(A), done, rng
+
+
 def densities(A0, UT, Tinv, b, k, fss, burn, draws, rng, const, lg, l2pi, log):
     """Column ``k`` of ``ms_mardd.m``: ``burn`` draws thrown away, then the density at ``b`` after each of ``draws`` more."""
-    out = np.zeros(draws)
-    for i in range(burn + draws):
-        A0, W = sweep(A0, UT, fss, k, rng)
-        if i >= burn:
-            out[i - burn] = density(W, Tinv, b, fss, const, lg, l2pi)
-        if burn:
+    out, total = np.zeros(draws), burn + draws
+
+    def tick(a, z):
+        for i in range(a, z) if burn else ():
             j, what = (i + 1, "1st tossed-away") if i < burn else (i + 1 - burn, "usable")
             if j % BUFFER == 0:
                 log(f"\nThe {k + 1}th column or equation in A0 with {j} {what} draws in Gibbs")
+    lo2 = float(_log(np.array([2.0]))[0])
+    A0, i, rng = _compiled(A0, UT, Tinv, b, k, fss, burn, total, rng, np.array([const, lo2, lg, l2pi]), out, tick)
+    for i in range(i, total):                                    # without the kernel, or what it left
+        A0, W = sweep(A0, UT, fss, k, rng)
+        if i >= burn:
+            out[i - burn] = density(W, Tinv, b, fss, const, lg, l2pi)
+        tick(i, i + 1)
     return out
