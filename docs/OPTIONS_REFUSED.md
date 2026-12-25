@@ -12,11 +12,11 @@ Left out: the `ms.*` and `heterogeneity.*` fields.
 
 ## Summary
 
-| Class | Rows | Hours if all done |
-|---|---|---|
-| A (clear-cut) | 31 | about 45 (of which the OccBin smoother, OccBin figures and dseries are 15) |
-| B (judgement) | 8 | see below |
-| C (keep refusing) | 23 | 0 |
+| Class | Rows |
+|---|---|
+| A (clear-cut), still open | 5 |
+| B (judgement), still open | 3 (B2, B5, B7; B4 in part) |
+| C (keep refusing) | 23 |
 
 A row can cover a family of names (for example all `simpsa.*` settings).
 
@@ -26,8 +26,7 @@ A row can cover a family of names (for example all `simpsa.*` settings).
 `updated_covariance`; `analytic_Hessian`; `conditional_likelihood.order`; `simpsa.*`; the cmaes log settings;
 `forecast` with `varexo_det` and `loglinear` (a pydyn bug: it returned NaN); `solve_randomize_initial_guess`;
 `simul.incomplete_lu.*`; `check_jacobian_singularity` with expectation errors; the MATLAB-line fields without effect;
-the `occbin_setup` particle-filter sub-settings. Their rows below describe the state before this work.
-The other A rows are still refused.
+the `occbin_setup` particle-filter sub-settings.
 
 ## Done on branch options-2
 
@@ -83,47 +82,19 @@ The other A rows are still refused.
 | B7 | `cmaes.Resume` (MATLAB line) | Needs cmaes to save its state file and read it back (about 4 h), or keep refusing. | Keep refusing. |
 | B8 | Whole-chain validation of TaRB | **Done**: `fs2000_tarb`, `fs2000_recover_tarb` and `cet_tarb` match in the acceptance sweep, every compared field. | Nothing to decide. |
 
-## A: clear-cut
+## A: clear-cut, still open
 
-### Estimation
+The other rows of this table are done (see the two "Done" sections).
 
 | Name | What it does | Dynare | pydyn has the method? | Effort |
 |---|---|---|---|---|
-| `model_comparison` command (and `options_.mc_marginal_density`) | Posterior odds of several estimated models | works (S, Dynare's test fs2000_model_comparison) | yes (`posterior.model_comparison`) | small, 2 h |
-| `options_.initialize_estimated_parameters_with_the_prior_mode` | Start the mode search at the prior mode | works (S, set_prior.m) | yes | small, 0.5 h |
-| `options_.marginal_data_density.harmonic_mean.tolerance` | Tolerance of the harmonic-mean marginal density | works (S) | yes (an argument) | small, 0.3 h |
-| `updated_covariance` (estimation, calib_smoother, shock_decomposition) | Asks for the covariance of updated variables | no effect (R: identical; no filter reads it) | nothing to do | small, 0.3 h |
-| `options_.analytic_Hessian` | How the Hessian is built with analytic derivatives | no effect on estimates (R: '', full, opg, asymptotic give identical mode and std with mode_compute 5; bad value: error) | yes | small, 0.5 h |
-| `options_.conditional_likelihood.order` | Order of the conditional likelihood | works, oddly: any value but 1 gives the ordinary likelihood (R) | yes | small, 0.3 h |
-| `options_.simpsa.*` (8 settings) | Settings of the simpsa optimiser (mode_compute=10) | works (S) | yes (port takes them through `optim=`) | small, 1 h |
-| `options_.cmaes.LogModulo`, `.LogTime`, `.SaveVariables`, `.WarnOnEqualFunctionValues` | Logging, saving and warnings of cmaes | no effect on numbers (S) | nothing to do | small, 0.3 h |
 | Estimated initial states with: the slice sampler's `maximize` and multimodal rotated options, prior restrictions | Rare combinations. (With the heteroskedastic or the diffuse filter Dynare stops, and so does pydyn; newrat cannot occur: the option is for the slice sampler only) | works or unknown (S, not run) | partly | left refused: more than two hours |
-
-### Solution, forecasts, smoother
-
-| Name | What it does | Dynare | pydyn has the method? | Effort |
-|---|---|---|---|---|
-| `varexo_det` with `loglinear`: forecast | Forecast with known future shocks, log-linear model | works (R) | yes. **pydyn returns NaN silently for `forecast` after `stoch_simul(loglinear)`: a pydyn bug** | small, 1 h |
-| `options_.solve_randomize_initial_guess = false` | Do not redraw a bad starting point of the steady state | works (R: stops where the default redraws) | yes | small, 0.5 h |
 | `options_.plot_shock_decomp.q2a` | Annual squeeze of a quarterly realtime decomposition | works (S) | no: needs `annualized_shock_decomposition.m` (340 lines), `quarterly2annual` and the `aoa` plot, which only act on a realtime decomposition. Left refused: more than two hours | large, 4 h |
-
-### OccBin
-
-| Name | What it does | Dynare | pydyn has the method? | Effort |
-|---|---|---|---|---|
 | OccBin smoother with `filter_step_ahead` > 1, `filter_covariance`, diffuse filter | Smoother outputs under occasionally binding constraints | works (S; GAPS) | linear versions only | large, 6 h |
-| `occbin.posterior_importance_sampling` with `filter='pkf'` or `'ppf'` | Weight an earlier chain again with an OccBin likelihood | works (R); its `occbin_setup` options do nothing | **done** (`docs/OCCBIN_PPF.md`) | - |
-| `occbin_setup(filter_particle_...)` | Settings of the OccBin particle filter | no effect (R): `occbin.setup` does not copy them, not even `particle_filtering` | accepted with a message that names the line to write | - |
 | `occbin.make_chart` | Free-form chart helper | works (S) | draws nothing | medium, 3 h |
-
-### Perfect foresight, other
-
-| Name | What it does | Dynare | pydyn has the method? | Effort |
-|---|---|---|---|---|
-| `options_.simul.incomplete_lu.*` (MATLAB line) | Preconditioner settings of the iterative solvers | works (S) | yes, already read; only the refusal blocks it | small, 0.3 h |
-| `check_jacobian_singularity` with expectation errors | Diagnostic of a singular Jacobian | works (S) | yes (ordinary solver) | small, 0.5 h |
-| Settings read nowhere or overwritten before use: `trunc`, `ep.replic_nbr`, `ep.stochastic.method`, `lmmcp.lb/ub`, `global_init_file`, `irf_matching_file.path`, `occbin.shock_decomp.i_var`, `occbin.simul.irfshock`, `plot_shock_decomp.` `endo_names`, `endo_names_tex`, `init_cond_decomp`, `initval`, `orig_varlist`, `steady_state`, `zfull`, `expand`, `filepath`, `opt_gsa.*` (except `.identification`), `options_ident.*`, `number_of_observed_variables`, `obs_nbr` | A MATLAB line writes a field that Dynare never uses from there | no effect (S) | nothing to do: say "no effect" instead of refusing | small, 1 h |
 | The rest of `dseries` (`chain`, `backcast`, `insert`, other filters, tags, spreadsheets) | Rare transformations and formats | works | the common ones are done | large, 4 h; left refused |
+
+`occbin.make_chart` draws nothing and says so.
 
 ## C: keep refusing
 
