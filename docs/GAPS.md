@@ -208,3 +208,56 @@ largest parameter difference), not to zero; it is not applied, as it also switch
 **A last digit in Octave mode.** The OccBin Kalman filter now takes its first covariance with exactly Octave's operations; the later
 steps still use numpy's. In `occbin/filter/NKM_non_restrict_state_space` the Laplace approximation therefore differs from Octave's
 by 1.4e-15 relative. It was equal before, by coincidence of the rounding (checked by undoing this one change).
+
+## The piecewise Kalman filter after a regime search that cycles
+
+**No ruling yet. Both modes do as Dynare 7.2.** The key is `pkf_cycle_two_states` in `pydyn.occbin_filter.AS_DYNARE`.
+
+**What a user sees.** The bound binds and little or nothing is observed for some quarters. The expected spell at the bound should then fall by one
+per quarter. Instead it jumps, for example 6, 7, 3, 5, 1, 3, 0, 1. Later quarters can lose many log points.
+
+**Where it starts.** In each period the filter searches for a regime that fits the data and the state. Sometimes the search returns to a regime it
+has already left: it cycles. This happens most often when only the policy rate is observed at the bound. It can also happen with all series observed,
+and with measurement error.
+
+**The fault** (`+occbin/kalman_update_algo_1.m`; `kalman_update_algo_3.m`, lines 258-271, for the smoother):
+
+- Lines 291-293 run the solver once more, with the shocks and the state of the update *before*.
+- Line 305 then repeats the update under the chosen regime. This gives new shocks and a new state.
+- Line 330 still takes the filtered state from the solver run, so from the old shocks.
+- The next period predicts from this old state (line 374). It smooths from the new one (line 448).
+- Without data nothing brings the two together. They change places every period, so the spell follows one state in even quarters and the other in odd ones.
+
+**The correction.** The filtered state is that of the last update, and the next prediction starts from it. If no search cycles, every number stays the
+same to the last bit. If one cycles, results change, also with complete data. To try it:
+
+```python
+from pydyn import occbin_filter
+occbin_filter.AS_DYNARE.discard("pkf_cycle_two_states")
+```
+
+**When the spell must fall by exactly one.** Nothing is observed in the quarter; the quarter before ended with a regime that fits its own state (no
+cycle); and the solver picks the same solution again if there are several. After a cycle the first quarter without data may move by another number,
+because the last regime with data did not fit its state. From the second quarter on it falls by one.
+
+**Size.** Measured against a particle filter (`obc_filter='particle'`, order 1, 1,000 particles, 3 seeds) on data simulated from Dynare's NKM test model, 120
+periods, small measurement error. Errors of the log likelihood, samples with a cycle only:
+
+| Data | Samples | Dynare: median size of the error (largest) | Corrected |
+|---|---|---|---|
+| Only the policy rate observed in 7 quarters at the bound | 38 | 19.1 (189) | 2.7 (44) |
+| One such quarter, then 6 without data | 57 of 1,422 | 1.8 (34) | 1.4 (34) |
+| Complete | 20 of 1,498 | 0.5 (5.7) | 0.5 (5.6) |
+
+The errors that remain are the filter's own approximation; samples without a cycle have them too.
+
+**What to do today.**
+
+- Find out whether a sample is affected: `OccbinEstimation(model, occbin={"filter.periodic_solution": False})`. The filter then stops in the first period whose
+  search cycles. In all 38 samples above it stopped.
+- This setting is a check, not a cure: it rejects the parameter vector. Relaxation and more iterations did not help.
+- Measurement error does not remove the fault. It may only happen that no search cycles.
+- Compare with `obc_filter='particle'`, or with a sample that ends before the quarters without data.
+
+The smoother's real-time pass has the same fault, so `oo_.UpdatedVariables` is affected. Dynare's OccBin particle filter uses the same update for each particle; the
+key changes it there too, which has not been measured. Tests: `tests/test_pkf_gaps.py`.
