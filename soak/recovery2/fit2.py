@@ -218,11 +218,14 @@ def fit(store, name, k, method, case, variant="base"):
                    search=search, se_opg=np.where(np.diag(G) > 1e-10 * np.diag(G).max(), dth * np.sqrt(np.abs(np.diag(np.linalg.pinv(G, hermitian=True)))), np.inf).tolist())
         if method in "abe":
             H = hessian(ev, x, np.clip(0.3 * np.array(rec["se_opg"]) / np.maximum(dth, 1e-12), 2e-3, 0.05))
-            if H is not None and np.linalg.eigvalsh(H).max() < 0:
+            # a parameter on which the likelihood does not depend at the optimum gives a zero row: no curvature-based errors
+            w = None if H is None else np.linalg.eigvalsh(H)
+            negdef = w is not None and bool(w.max() < -1e-13 * abs(w.min()))
+            if negdef:
                 V = np.linalg.inv(-H)
                 rec.update(se_hess=(dth * np.sqrt(np.diag(V))).tolist(),
                            se_sandwich=(dth * np.sqrt(np.diag(V @ G @ V))).tolist())
-            rec["hessian_negdef"] = None if H is None else bool(np.linalg.eigvalsh(H).max() < 0)
+            rec["hessian_negdef"] = None if H is None else negdef
     if method in "cd":
         f = DATA / "collapses.jsonl"
         lines = f.read_text().splitlines() if f.exists() else []
