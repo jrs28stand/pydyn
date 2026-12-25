@@ -48,6 +48,20 @@ from .occbin import Occbin, OccbinError
 
 LOG2PI = np.log(2 * np.pi)
 
+#: Places where Dynare 7.2 looks wrong and no ruling has been given yet: pydyn does as Dynare in both modes.  A key taken out of this set
+#: gives the default mode the corrected behaviour; with ``replicate_dynare_bugs`` Dynare's behaviour stays.
+AS_DYNARE = {
+    # kalman_update_algo_1.m / _3.m, a regime search that cycles: the solver is run once more with the shocks and the state of the update
+    # before, then the update is repeated, but the filtered state stays that of the solver run.  The next period predicts from the one and
+    # smooths from the other, and without data the two change places every period (docs/OCCBIN_FILTER_GAPS.md)
+    "pkf_cycle_two_states",
+}
+
+
+def as_dynare(key, model):
+    return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))
+
+
 # ====================================================================== options
 #: set_default_options.m, flags 'likelihood', 'filter', 'smoother', 'simul' (the fields used here)
 DEFAULTS = {
@@ -632,6 +646,7 @@ class _PKFContext:
         self.mm = len(self.r)
         self.nexo = ob.n_exo
         self.n = ob.n
+        self.one_state = not as_dynare("pkf_cycle_two_states", ob.model)
         self.kalman_tol = float(options.get("kalman_tol", 1e-10))
 
     def rule(self, trc):
@@ -911,6 +926,9 @@ def _algo(ctx: _PKFContext, step: _Step, regimes0=None, guess_regime=False) -> _
     a = (out.piecewise[0:2, r] - ctx.ob.ys[r]).T
     T1, R1, C1 = ctx.rule(out.ss[0])
     T2n, R2n, C2n = ctx.rule(out.ss[1])
+    if is_periodic and ctx.one_state:             # the filtered state of the last update, and its path under the accepted regimes
+        a[:, 0] = T1 @ up["alphahat"][:, 0] + R1 @ up["etahat2"] + C1
+        a[:, 1] = T2n @ a[:, 0] + C2n
     P_t = up["P_upd"]
     P_next = T2n @ P_t @ T2n.T + R2n @ ctx.Q @ R2n.T
     return _Update(error_flag=error_flag, lik=float(lik), regimes=tuple(regs[:3]), a=a, a1=up["a1"],
