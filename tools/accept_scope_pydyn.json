@@ -38,17 +38,6 @@
    "expect": "svar_identification|markov_switching|ms_"
   },
   {
-   "feature": "partial information solution (stoch_simul(partial_information) and the partial-information dr: Dynare's PCL / dr1_PI solver)",
-   "reason": "toolbox not ported (yet)",
-   "ids": [
-    "partial_information/PItest3aHc0PCLsimModPiYrVarobsAll",
-    "partial_information/PItest3aHc0PCLsimModPiYrVarobsCNR",
-    "partial_information/Partial_ramsey",
-    "partial_information/Partial_steady_state_model"
-   ],
-   "expect": "partial_information"
-  },
-  {
    "feature": "skewed shocks and the skewed Kalman filter (shocks block skewness, set_shock_skew_value, estimated_params skew_exo, skew-normal likelihood in estimation)",
    "reason": "toolbox not ported (yet)",
    "ids": [

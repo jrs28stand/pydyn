@@ -6064,7 +6064,7 @@ def _dotted(n):
         return None
     return ".".join([n.name] + parts[::-1])
 #: Dynare functions whose M_/M_.params output only reflects what the steady-state file changed
-SOLVE_FUNCS = {"resol", "evaluate_steady_state", "dynare_resolve", "stoch_simul", "steady_", "resid", "check",
+SOLVE_FUNCS = {"resol", "PCL_resol", "evaluate_steady_state", "dynare_resolve", "stoch_simul", "steady_", "resid", "check",
                "evaluate_steady_state_file", "dyn_first_order_solver", "stochastic_solvers", "compute_decision_rules"}
 
 

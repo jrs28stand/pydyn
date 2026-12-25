@@ -615,9 +615,19 @@ NO_EFFECT = {
 }
 
 
+#: options that do less in Dynare 7.2 (and in pydyn) than their name says: {(statement, option): message}
+LITTLE_EFFECT = {
+    ("estimation", "partial_information"): "estimation(partial_information): Dynare 7.2 computes the likelihood of the model under full information; "
+                                           "the option only turns the classical smoother off.  pydyn does the same",
+    ("osr", "partial_information"): "osr(partial_information): Dynare 7.2 computes the loss of the model under full information; only the stoch_simul "
+                                    "at the end uses partial information.  pydyn does the same",
+}
+
+
 def no_effect(statement, options):
-    """Messages about the options of the statement that have no effect in Dynare 7.2 (nor in pydyn)."""
-    return [f"{statement}({k}): the option has no effect in Dynare 7.2 ({NO_EFFECT[statement, k]}), nor in pydyn"
+    """Messages about the options of the statement that have no effect in Dynare 7.2 (nor in pydyn), or less than their name says."""
+    on = {k for k, v in (options or {}).items() if str(v).lower() not in ("false", "0")}
+    return [LITTLE_EFFECT[statement, k] for k in sorted(on) if (statement, k) in LITTLE_EFFECT] + [f"{statement}({k}): the option has no effect in Dynare 7.2 ({NO_EFFECT[statement, k]}), nor in pydyn"
             for k, v in (options or {}).items() if (statement, k) in NO_EFFECT and str(v).lower() not in ("false", "0")]
 
 

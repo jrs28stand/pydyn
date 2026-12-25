@@ -946,7 +946,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             # before estimation left, plus the state-space ordering of dynare_estimation_init
             self._partial_dr(old_dr)
         else:                         # options_.frequentist_smoother is true by default: classical smoother at the estimates
-            if not self.opt_flag("frequentist_smoother"):
+            if not self.opt_flag("frequentist_smoother") or self.opt_flag("partial_information"):        # (dynare_estimation_1.m)
                 if h_fc > 0 and mc is None:
                     raise R.ResultsError("estimation: forecast without the classical smoother (frequentist_smoother=0)")
                 # dynare_estimation_1.m: without the classical smoother nothing recomputes oo_.dr either

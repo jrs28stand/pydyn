@@ -19,6 +19,9 @@ FLAG_NAMES = {"replicate_dynare_bugs", "_replicate_dynare_bugs", "replicate_bugs
 COND = {"if", "and", "or", "not", "else"}
 #: flag lines that only move the flag around or give it a default, never choose between the paths
 PLUMBING = {
+    # partial information: behaviours without a ruling yet, listed in AS_DYNARE and docs/PARTIAL_INFORMATION.md; registered once ruled
+    ("results_pinfo.py", 'return key in AS_DYNARE or bool(getattr(self.model, "_replicate_dynare_bugs", False))'),
+    ("results_pinfo.py", 'old = self.oo_.get("autocorr") if getattr(m, "_replicate_dynare_bugs", False) else None'),     # as in results_oo.py
     # Bayesian VARs: behaviours without a ruling yet, listed in AS_DYNARE and docs/BVAR.md; registered once ruled
     ("results_bvar.py", 'return key in AS_DYNARE or bool(getattr(self.model, "_replicate_dynare_bugs", False))'),
     # sensitivity toolbox: behaviours without a ruling yet, listed in AS_DYNARE and docs/GSA.md; registered once ruled

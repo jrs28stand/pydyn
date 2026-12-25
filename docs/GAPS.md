@@ -29,7 +29,7 @@ by `pydyn.options.UNREAD_OPTIONS` (README, "`options_` fields set by MATLAB line
 | Area | Missing | Notes |
 |---|---|---|
 | Solution | (none: orders above 3 and `k_order_welfare` are implemented, `docs/HIGHER_ORDER.md`, `tests/test_higher_order.py`) | The k-order library gives the same bits in every run with one thread, not with more (`docs/HIGHER_ORDER.md`, "Rounding") |
-| Solution | `partial_information` | Spectral density (`SpectralDensity.trigger`) works at order 1 |
+| Solution | With `partial_information`: spectral density, `varexo_det`, `discretionary_policy`, `forecast` and welfare after it (Dynare stops too, `docs/PARTIAL_INFORMATION.md`) | Spectral density (`SpectralDensity.trigger`) works at order 1 with the ordinary solution |
 | Estimation | The online (Liu-West) sampler (excluded by decision); pruning with `cpf`, `gf`, `gmf`, `nlkf` (refused, as Dynare); a smoother for nonlinear filters (Dynare has none). See `docs/NONLINEAR_FILTERS.md` | Order-2 and order-3+ estimation with `sis`, `apf`, `cpf`, `gf`, `nlkf`, `gmf` are implemented (acceptance `particle/`: 12 match, 2 xfail, 1 Dynare failure, 1 excluded) |
 | Estimation | `mode_compute` 11, 12, 13 and 102 (refused) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 101 are ports (`docs/OPTIMISERS_NOTES.md`); in the acceptance sweep `optimizers/` has 14 match and 1 Dynare failure |
 | Estimation | Samplers `dime_mcmc` and `online`; TaRB whole-chain validation | TaRB matches block by block only |
@@ -42,7 +42,7 @@ by `pydyn.options.UNREAD_OPTIONS` (README, "`options_` fields set by MATLAB line
 | Perfect foresight | `varexo_det` | |
 | Backward models | `histval` with `maximum_lag` > 1 (no evidence either way) | `model_inversion` with leads is implemented (acceptance `model-inversion`: 25 of 25 match) |
 | Semi-structural | `pac.estimate` with `particleswarm` (a MATLAB toolbox function; Dynare fails under Octave), PAC lags other than 1 and non-additive residuals (Dynare fails on both); the equation-by-equation tools (`dyn_ols`, `sur`, `pooled_ols`, `pooled_fgls`, `olsgibbs`, `surgibbs`), `cherrypick` and `equation.*`: parked by decision (excluded in the acceptance sweep, see `tools/accept_scope_pydyn.json`) | `pac.estimate.nls`/`iterative_ols` (incl. `annealing`), `var_model`, trend-component models, `var_expectation`, the PAC updates and calls to the model's own generated functions (`example1.dynamic_resid`, `set_auxiliary_variables`, ...) work |
-| Toolboxes | Markov-switching SBVAR, heterogeneous-agent models, skewed shocks, `partial_information`, `bgp`, identification above order 3 | Not started |
+| Toolboxes | Markov-switching SBVAR, heterogeneous-agent models, skewed shocks, `bgp`, identification above order 3 | Not started |
 | Output | Reporting; LaTeX tables of occbin and forecast; the figures (not the loaders) of `generate_trace_plots` | The other LaTeX output is implemented (`docs/LATEX.md`, `tests/test_latex_output.py`) |
 | Data | Full `dseries` (transformations, tags, non-MAT formats): partial | `dseries` covers names, dates, arithmetic, lags/leads, field/brace/paren assignment (Dynare's merge rules) and MAT files |
 

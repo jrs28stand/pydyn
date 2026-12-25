@@ -22,6 +22,28 @@ from .matlab import Cell, Struct, farr, _F
 from .results_gsa import _Store as _FileStore
 
 
+#: Places where Dynare 7.2 looks wrong and no ruling has been given yet: pydyn does as Dynare in both modes.  A key taken out of
+#: this set gives the default mode the corrected behaviour; with ``replicate_dynare_bugs`` Dynare's behaviour stays.  See
+#: docs/PARTIAL_INFORMATION.md.
+AS_DYNARE = {
+    "added_measurement_error",             # a measurement error of variance 1e-6 on every variable, whatever the size of the shocks
+    "measurement_error_size",              # M_.H is added to a matrix of another size: stops, or goes to all its elements
+    "responses_without_measurement_error",  # the responses ignore M_.H, which the moments use
+    "responses_correlated_shocks",         # the impulse is the diagonal of Sigma_e^0.5, not a column of the Cholesky factor
+    "loglinear_not_applied",               # loglinear logs the steady state and leaves the solution in levels
+    "unit_roots_finite_moments",           # non-stationary variables get finite moments
+    "explosive_called_indeterminacy",      # every failure of the Blanchard-Kahn conditions is reported as indeterminacy
+    "steady_state_params_lost",            # parameters set by the steady-state file do not reach M_.params
+    "noprint_stops",                       # noprint: 'PCL_varobs' undefined
+    "nocorr_stops",                        # nocorr with ar > 0: 'DELTA' undefined
+}
+
+#: options of stoch_simul that stoch_simul.m does not use with partial_information: name -> (default, what happens)
+_UNUSED = {"periods": 0, "simul_replic": 1, "hp_filter": 0, "one_sided_hp_filter": 0, "bandpass.indicator": False,
+           "conditional_variance_decomposition": None, "pruning": False, "k_order_solver": False, "dr_cycle_reduction": False,
+           "dr_logarithmic_reduction": False}
+
+
 def _R():
     from . import results
     return results
@@ -34,6 +56,25 @@ class _Store(_FileStore):
 class PartialInformationMixin:
     """The partial information branch of ``stoch_simul``."""
 
+    def _pinfo_as_dynare(self, key):
+        """Whether the doubtful behaviour ``key`` of Dynare is reproduced (:data:`AS_DYNARE`)."""
+        return key in AS_DYNARE or bool(getattr(self.model, "_replicate_dynare_bugs", False))
+
+    def fn_pcl_resol(self, args, nargout):
+        """``[dr, info] = PCL_resol(M_, options_, oo_)`` in MATLAB lines."""
+        from .dynare_errors import info_vector
+        from .matlab import MatlabError
+        if len(args) != 3 or nargout > 2 or not all(isinstance(a, Struct) for a in args):
+            raise MatlabError("Invalid call to PCL_resol")
+        with self._with_structs(M_=args[0], options_=args[1]):
+            self.set_global("oo_", args[2])
+            self.pull()
+            try:
+                dr, _, exc = self._pcl_resol()
+            except _R().ResultsError as err:
+                raise MatlabError(err.matlab_message or str(err)) from None
+        return [dr, _F(0.0) if exc is None else _R().row(info_vector(exc) or (9.0,))][:max(nargout, 1)]
+
     def _pinfo_error(self, message):
         return _R().ResultsError(f"stoch_simul(partial_information): {message}", matlab_message=message)
 
@@ -42,8 +83,12 @@ class PartialInformationMixin:
         R, m = _R(), self.model
         from .steady import SteadyStateError
         dr = R.rstruct("oo_.dr")
+        if self.opt_flag("discretionary_policy"):
+            raise self._pinfo_error("discretionary_policy has no solution under partial information (Dynare 7.2 stops: it gives the solver the "
+                                    "model without an equation for the policy instrument)")
         try:
-            ys, params = self._evaluate_ss(self._ss_start(), m.exo_steady(), not self.opt_flag("steadystate.nocheck"))
+            start = farr(self.oo_["steady_state"]).ravel(order="F") if self.ss_is_logged() else self._ss_start()       # (logs as Dynare leaves them)
+            ys, params = self._evaluate_ss(start, m.exo_steady(), not self.opt_flag("steadystate.nocheck"))
         except SteadyStateError as exc:
             if getattr(exc, "ys", None) is not None:
                 dr["ys"] = R.col(np.asarray(exc.ys, float))
@@ -53,12 +98,23 @@ class PartialInformationMixin:
         if self.opt_flag("aim_solver"):
             raise self._pinfo_error("Anderson and Moore AIM solver is not compatible with Partial Information models")
         n, nx = m.n_endo, m.n_exo
-        J = np.asarray(m.dynamic_jac(np.concatenate((ys, ys, ys)), m.exo_steady(), params, ys), float)
+        J = np.array(m.dynamic_jac(np.concatenate((ys, ys, ys)), m.exo_steady(), params, ys), float)
         if any(str(v).startswith("AUX_EXPECT_LEAD_0_") for v in m.endo_names[len(m.orig_endo_names):]):
             raise self._pinfo_error("Partial Information does not support EXPECTATION(0) operators")
-        if J.shape[1] > 3 * n + nx:
+        if m.n_exo_det:
             raise self._pinfo_error("the model has deterministic exogenous variables (varexo_det), which the solver does not know "
                                     "(Dynare stops here too: vertical dimensions mismatch)")
+        if self.opt_flag("loglinear") and not self._pinfo_as_dynare("loglinear_not_applied"):
+            from .perturbation import LoglinearError, log_mask
+            k = log_mask(m)
+            if np.any(~(ys[k] > 0)):
+                exc = LoglinearError("The loglinearization of the model cannot be performed, because the steady state is not strictly positive")
+                exc.info = (26, float(np.sum(ys[ys < 1e-16] ** 2)))
+                return dr, None, exc
+            J[:, :3 * n] *= np.tile(np.where(k, ys, 1.0), 3)
+        if not self._pinfo_as_dynare("steady_state_params_lost"):
+            m.params[:] = params
+            self.push()
         try:
             sol = _pi.gensys(J[:, 2 * n:3 * n], J[:, n:2 * n], -J[:, :n], -J[:, 3 * n:], nx)
         except _pi.PartialInfoError as exc:
@@ -73,15 +129,20 @@ class PartialInformationMixin:
         if sol.nmat is None:
             print(f"Number of unstable variables {sol.nunstab}\ndoes not match number of expectational equations {sol.FL_RANK}")
             exc = R.ResultsError("Blanchard & Kahn conditions are not satisfied")
-            exc.info = (4.0, 1.0e8)
+            many = sol.nunstab > sol.FL_RANK and not self._pinfo_as_dynare("explosive_called_indeterminacy")
+            exc.info = (3.0 if many else 4.0, 1.0e8)
             return dr, sol, exc
         return dr, sol, None
 
     def _stoch_simul_partial(self, names, ivar):
         """``stoch_simul.m`` with ``options_.partial_information``, after its checks."""
         R, m = _R(), self.model
+        self._pinfo_unused_options()
         dr, sol, exc = self._pcl_resol()
         self.set_oo("dr", dr)
+        if self.opt_flag("loglinear") and "ys" in dr and not self.ss_flag():
+            with np.errstate(all="ignore"):
+                self._log_steady()
         if exc is not None:
             from .dynare_errors import info_vector
             self._info = info_vector(exc) or (9.0,)
@@ -90,6 +151,8 @@ class PartialInformationMixin:
             raise self._info_error("stoch_simul", exc) from None
         self._info = (0.0,)
         self.tex_model_summary()
+        if self.opt_flag("noprint") and self._pinfo_as_dynare("noprint_stops") and (not self.opt_flag("nomoments") or int(self.opt("irf", 40)) > 0):
+            raise self._pinfo_error("'PCL_varobs' undefined (Dynare 7.2 stops with the option noprint; take it out)")
         endo = [str(v) for v in m.endo_names]
         observed = [str(v) for v in (self.opt("varobs") or [])] or endo
         obs = [endo.index(v) for v in observed]
@@ -102,8 +165,32 @@ class PartialInformationMixin:
                 self._pinfo_irfs(sol, obs, Sigma, names, ivar, store)
         except _pi.PartialInfoError as err:
             raise self._pinfo_error(str(err)) from None
+        if self.opt_flag("SpectralDensity.trigger"):
+            raise self._pinfo_error("structure has no member 'order_var' (spectral_density needs decision rules that the partial information "
+                                    "solver does not give; Dynare 7.2 stops here too)")
         self.set_options("partial_information", _F(0.0))
         self.set_oo("gui.ran_stoch_simul", np.bool_(True))
+
+    def _pinfo_unused_options(self):
+        """Dynare accepts these options and does nothing with them here: say so."""
+        from .options import warn_once
+        used = []
+        for k, default in _UNUSED.items():
+            v = self.opt(k, default)
+            if v is None or (isinstance(v, list) and not v) or np.size(v) == 0 or (not isinstance(v, (list, str)) and v == (default or 0)):
+                continue
+            used.append(k)
+        if used:
+            warn_once(self.model, "stoch_simul(partial_information): Dynare 7.2 does not use the options " + ", ".join(used) + " with "
+                      "partial_information, nor does pydyn: moments are theoretical and unfiltered, there is no simulation and no variance "
+                      "decomposition")
+
+    def _pinfo_filter(self, sol, obs, Sigma, for_irf):
+        H = np.atleast_2d(farr(self.M_["H"]))
+        if for_irf and self._pinfo_as_dynare("responses_without_measurement_error"):
+            H = 0.0
+        return _pi.agents_filter(sol, obs, Sigma, H, for_irf, own_scale=not self._pinfo_as_dynare("added_measurement_error"),
+                                 H_as_is=self._pinfo_as_dynare("measurement_error_size"))
 
     # ------------------------------------------------------------------ PCL_Part_info_moments.m
     def _pinfo_moments(self, sol, obs, Sigma, ivar, store):
@@ -115,28 +202,29 @@ class PartialInformationMixin:
                                             ("lyapunov_doubling_tol", 1e-16))}
         o["qz_criterium"] = self._qz()
         nocorr, ar = self.opt_flag("nocorr"), int(self.opt("ar", 5))
-        if nocorr and ar > 0:
+        if nocorr and ar > 0 and self._pinfo_as_dynare("nocorr_stops"):
             raise self._pinfo_error("'DELTA' undefined (Dynare 7.2 stops with the option nocorr unless ar = 0)")
-        flt = _pi.agents_filter(sol, obs, Sigma, farr(self.M_["H"]), False)
-        C0, d, Ck = _pi.moments(sol, flt, ar, lambda T, B, Q: lyapunov_solver(m, T, B, Q, o))
+        flt = self._pinfo_filter(sol, obs, Sigma, False)
+        C0, d, Ck = _pi.moments(sol, flt, ar, lambda T, B, Q: lyapunov_solver(m, T, B, Q, o),
+                                None if self._pinfo_as_dynare("unit_roots_finite_moments") else 2 - o["qz_criterium"])
         corr, auto = np.zeros((0, 0)), np.zeros((0, 0))
         ivar = np.asarray(ivar, int)
         tex = []
         endo_tex = self._tex_names("endo")[1]
-        if not nocorr:
-            sd = np.sqrt(d)
-            some = sd > 1e-10
-            D = np.zeros(len(d))
-            D[some] = 1.0 / sd[some]
-            i1 = np.intersect1d(np.flatnonzero(some), ivar)
+        sd = np.sqrt(d)
+        some = ~(sd <= 1e-10)
+        D = np.zeros(len(d))
+        D[some] = 1.0 / sd[some]
+        i1 = np.intersect1d(np.flatnonzero(some), ivar)
+        labels = get_labels_transformed_vars(endo_tex, [int(i) for i in i1], self.opt_flag("loglinear"), True) if self._tex_on() else []
+        lh = cellofchararraymaxlength(labels) + 2 if labels else 0
 
-            def scaled(C):
-                return (D[:, None] * C) * D
+        def scaled(C):
+            return (D[:, None] * C) * D
+        if not nocorr:
             corr = scaled(C0)
             if self.opt_flag("contemporaneous_correlation"):
                 self.set_oo("contemporaneous_correlation", R.mat(corr[np.ix_(ivar, ivar)]))
-            labels = get_labels_transformed_vars(endo_tex, [int(i) for i in i1], self.opt_flag("loglinear"), True) if self._tex_on() else []
-            lh = cellofchararraymaxlength(labels) + 2 if labels else 0
             tex.append(("MATRIX OF CORRELATIONS", "th_corr_matrix", ["Variables"] + labels, labels, corr[np.ix_(i1, i1)], lh))
         if ar > 0:
             with np.errstate(all="ignore"):
@@ -172,8 +260,8 @@ class PartialInformationMixin:
             if not cs[i, i] > 5e-7:
                 continue
             if flt is None:
-                flt = _pi.agents_filter(sol, obs, Sigma, 0.0, True)
-            irfmat, irfst = _pi.irf(sol, flt, i, irf)
+                flt = self._pinfo_filter(sol, obs, Sigma, True)
+            irfmat, irfst = _pi.irf(sol, flt, i, irf, None if self._pinfo_as_dynare("responses_correlated_shocks") else cs[:, i])
             store.save(store.base / f"{self.name}_PCL_PtInfoIRFs_{i + 1}_{m.exo_names[i]}", {"irfmat": irfmat, "irfst": irfst})
             y = irfmat[:, :irf]
             if relative:

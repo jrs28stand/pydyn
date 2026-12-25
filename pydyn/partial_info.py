@@ -257,7 +257,10 @@ def gensys(a0, a1, a2, PSI, nx):
     F5 = _mt(SU, PSI)
     singular, UAV = _is_singular(C2)
     if singular:
-        C1, C3, C4, C5, F1, F2, F3, F4, F5, UAV, r, V01, V02 = _singular_c(C1, C2, C3, C4, C5, F1, F2, F3, F4, F5, V01, V02, 0)
+        try:
+            C1, C3, C4, C5, F1, F2, F3, F4, F5, UAV, r, V01, V02 = _singular_c(C1, C2, C3, C4, C5, F1, F2, F3, F4, F5, V01, V02, 0)
+        except (ValueError, IndexError):                         # any error of PI_gensys_singularC.m ends in this one
+            raise PartialInfoError("'UAVinv' undefined (the equations do not determine all variables)") from None
     if np.isinf(UAV).any() or np.isnan(UAV).any():
         raise PartialInfoError("PI_gensys: Evading inversion of zero matrix UAVinv=inv(U02'*a1*V02)!")
     G11, G12, G13 = _mt(UAV, C4), _mt(UAV, C3), _mt(-UAV, C1)
@@ -346,12 +349,32 @@ class Filter(NamedTuple):
     PDPD: np.ndarray                                             # PP*DD'*inv(DD*PP*DD'+RR)*DD
     VV: np.ndarray
     sd: np.ndarray                                               # Sigma_e^0.5
+    scale: float                                                 # the variances are in this unit (1 in Dynare)
 
 
-def agents_filter(sol: Solution, obs, Sigma, H, for_irf, dummy=1e-6):
+def _measurement(H, ny, nobs, as_is):
+    """``M_.H`` (in the order of ``varobs``) in the space of the ``ny`` rows of the measurement equation, of which the first ``nobs`` are in
+    use.  ``as_is``: Dynare adds it to a ``ny`` x ``ny`` matrix as it stands, which works for ``ny`` observed variables only; with one
+    observed variable its variance goes to all elements of the matrix."""
+    H = np.atleast_2d(np.asarray(H, float))
+    if as_is:
+        if H.size > 1 and H.shape != (ny, ny):
+            raise PartialInfoError(f"operator +: nonconformant arguments (op1 is {ny}x{ny}, op2 is {H.shape[0]}x{H.shape[1]}): Dynare 7.2 "
+                                   "takes measurement errors only if every endogenous variable is observed")
+        return np.zeros((ny, ny)) + H
+    out = np.zeros((ny, ny))
+    if H.size > 1 or nobs == 1:
+        out[:nobs, :nobs] = H
+    return out
+
+
+def agents_filter(sol: Solution, obs, Sigma, H, for_irf, own_scale=False, H_as_is=True):
     """The part the two m-files share.  ``obs``: observed variables (from 0); ``H``: ``M_.H`` for the moments, 0 for the responses
-    (stoch_simul.m); ``for_irf``: PCL_Part_info_irf.m multiplies by inverses where PCL_Part_info_moments.m divides.  ``dummy``: the
-    variance of the measurement error put on every variable when there is none."""
+    (stoch_simul.m); ``for_irf``: PCL_Part_info_irf.m multiplies by inverses where PCL_Part_info_moments.m divides.
+
+    Without measurement errors every row gets one of variance 1e-6, whatever the size of the shocks, and the Riccati iterations stop at an
+    absolute 1e-10.  ``own_scale`` (not Dynare): variances are first divided by the largest variance of an observed variable given the past, and
+    the added error is 1e-10 of each variable's own variance.  ``H_as_is``: see :func:`_measurement`."""
     G1, impact, nmat, r = sol.G1pi, sol.impact, sol.nmat, sol.FL_RANK
     nx, ny, ss = impact.shape[1], sol.TT1.shape[0], G1.shape[0]
     pd = ss - r
@@ -372,12 +395,16 @@ def agents_filter(sol: Solution, obs, Sigma, H, for_irf, dummy=1e-6):
     AA = A11 - _mt(BB, A21)
     C = A11 - _mt(A12, nmat)
     DD = K1 - _mt(FF, A21)
-    H = np.atleast_2d(np.asarray(H, float))
-    if H.size > 1 and H.shape != (ny, ny):
-        raise PartialInfoError(f"operator +: nonconformant arguments (op1 is {ny}x{ny}, op2 is {H.shape[0]}x{H.shape[1]})")
-    RR = np.zeros((ny, ny)) + H
-    if not RR.any():
-        RR = np.eye(ny) * dummy
+    RR = _measurement(H, ny, len(obs), H_as_is)
+    scale = 1.0
+    if own_scale:
+        v = np.diag(_mtt(_mt(DD, QQ), DD))
+        scale = float(np.max(v)) or 1.0
+        QQ, RR, v = QQ / scale, RR / scale, v / scale
+        none = np.diag(RR) == 0
+        RR = RR + np.diag(np.where(none, 1e-10 * np.where(v > 1e-10, v, 1.0), 0.0))
+    elif not RR.any():
+        RR = np.eye(ny) * 1.0e-6
     AQDS = _mtt(_mt(AA, QQ), DD)
     rr = _mtt(_mt(DD, QQ), DD) + RR
     AQDQ = div(AQDS, rr)
@@ -385,27 +412,29 @@ def agents_filter(sol: Solution, obs, Sigma, H, for_irf, dummy=1e-6):
     hh = _mtt(_mt(AA, QQ), AA) - _mtt(AQDQ, AQDS)
     PP = disc_riccati_fast(ff, DD, rr, hh) + QQ
     PDPD = _mt(div(_mtt(PP, DD), _mtt(_mt(DD, PP), DD) + RR), DD)
-    return Filter(AA, C, PP, PDPD, np.hstack([sol.TT1, sol.TT2]), sd)
+    return Filter(AA, C, PP, PDPD, np.hstack([sol.TT1, sol.TT2]), sd, scale)
 
 
-def irf(sol, flt: Filter, shock, periods):
-    """``PCL_Part_info_irf.m``: ``(irfmat, irfst)``, the responses of all variables (ny x periods+1, the last column zero) and of the state."""
+def irf(sol, flt: Filter, shock, periods, impulse=None):
+    """``PCL_Part_info_irf.m``: ``(irfmat, irfst)``, the responses of all variables (ny x periods+1, the last column zero) and of the state.
+    The impulse is the diagonal element of ``Sigma_e^0.5`` for ``shock``; ``impulse`` (not Dynare): the values of all shocks instead."""
     nx, r, ss = sol.impact.shape[1], sol.FL_RANK, sol.G1pi.shape[0]
     pd = ss - r
     I_PD = np.eye(pd) - flt.PDPD
     GG = np.vstack([np.hstack([flt.C, _mt(flt.AA - flt.C, I_PD)]), np.hstack([np.zeros((pd, pd)), _mt(flt.AA, I_PD)])])
     imp = np.vstack([sol.impact[:pd], sol.impact[:pd]])
     irfmat, irfst = np.zeros((sol.TT1.shape[0], periods + 1)), np.zeros((2 * pd, periods + 1))
-    irfst[:, 0] = flt.sd[shock, shock] * imp[:, shock]
+    irfst[:, 0] = flt.sd[shock, shock] * imp[:, shock] if impulse is None else imp @ impulse
     for j in range(1, periods + 1):
         irfst[:, j] = _mt(GG, irfst[:, j - 1:j])[:, 0]
         irfmat[:, j - 1] = _mt(flt.VV, irfst[nx:pd, j:j + 1])[:, 0]
     return irfmat, irfst
 
 
-def moments(sol, flt: Filter, ar, lyapunov):
+def moments(sol, flt: Filter, ar, lyapunov, unit_root_nan=None):
     """``PCL_Part_info_moments.m``: ``(COV_YR0, diagCovYR0, [COV_YRk, k = 1..ar])`` of all variables.  ``lyapunov(T, R, Q)``: Dynare's
-    ``lyapunov_solver``."""
+    ``lyapunov_solver``, which leaves unit roots out.  ``unit_root_nan`` (not Dynare's m-file): the modulus from which an eigenvalue counts as a
+    unit root; the moments of the variables that load on one are then NaN, as in ``disp_th_moments.m``."""
     pd, nn = flt.C.shape[0], flt.VV.shape[0]
     MSIG = lyapunov(flt.C, flt.C, _mt(flt.PDPD, flt.PP))
     P = np.vstack([np.hstack([flt.PP, flt.PP]), np.hstack([flt.PP, flt.PP + MSIG])])
@@ -421,5 +450,14 @@ def moments(sol, flt: Filter, ar, lyapunov):
     out = []
     for _ in range(ar):
         P = _mt(GAM, P)
-        out.append(cov())
+        out.append(cov() * flt.scale if flt.scale != 1 else cov())
+    if flt.scale != 1:
+        C0, d = C0 * flt.scale, d * flt.scale
+    if unit_root_nan is not None:
+        from .kalman import _schur_kept
+        U, _, k = _schur_kept(flt.C, unit_root_nan)
+        bad = (np.abs(flt.VV @ U[-nn:, :k]) > 1e-11).any(axis=1)
+        for C in (C0, *out):
+            C[bad, :] = C[:, bad] = np.nan
+        d[bad] = np.nan
     return C0, d, out

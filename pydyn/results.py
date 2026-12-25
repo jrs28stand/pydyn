@@ -1496,7 +1496,7 @@ class _FunctionsMixin:
             "occbin_unpack_simulations": self.fn_unpack_simulations,
             "occbin_forecast": self.fn_occbin_forecast,
             "occbin.solver": self.fn_occbin_solver, "occbin.setup": self.fn_occbin_setup, "occbin.irf": self.fn_occbin_irf,
-            "resol": self.fn_resol, "set_state_space": self.fn_set_state_space,
+            "resol": self.fn_resol, "PCL_resol": self.fn_pcl_resol, "set_state_space": self.fn_set_state_space,
             # dynare() reproduces Dynare run under Octave (Octave's random streams, the reference outputs of the tests):
             # the Octave branch of `if isoctave` is the one whose tolerances Dynare's own tests were tuned to there
             "isoctave": lambda args, nargout: [np.bool_(True)],

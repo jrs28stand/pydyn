@@ -725,7 +725,10 @@ def first_order(model, ys=None, params=None, qz_criterium=None, loglinear=None, 
         loglinear = bool(so.get("loglinear", False))
     if aim is None:
         aim = _aim_flag(so.get("aim_solver"))
-    for key in ("partial_information", "dr", "dr_cycle_reduction_tol", "sylvester"):
+    if so.get("partial_information") and "_replicate_dynare_bugs" not in model.__dict__:                 # (set by pydyn.dynare())
+        _opt.warn_once(model, "the .mod file sets partial_information: this function solves the model under full information; "
+                              "pydyn.dynare() solves it under partial information (docs/PARTIAL_INFORMATION.md)")
+    for key in ("dr", "dr_cycle_reduction_tol", "sylvester"):
         if key in so and reduction is None and not aim:
             _opt.warn_once(model, f"the .mod file sets {key}: pydyn always uses its QZ-based solver")
 
