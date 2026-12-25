@@ -51,7 +51,7 @@ PLUMBING = {
 def _calls():
     """(file, bug id) of every ``dynare_bug("<id>", ...)`` call in the package."""
     out = []
-    for f in sorted(PKG.glob("*.py")):
+    for f in sorted(PKG.rglob("*.py")):
         if f.name == "dynare_bugs.py":
             continue
         for n in ast.walk(ast.parse(f.read_text())):
@@ -79,7 +79,7 @@ def test_every_registered_bug_has_a_call_site_and_every_call_site_is_registered(
 
 def test_every_replicate_branch_point_goes_through_the_helper():
     bad = []
-    for f in sorted(PKG.glob("*.py")):
+    for f in sorted(PKG.rglob("*.py")):
         if f.name == "dynare_bugs.py":
             continue
         src = f.read_text()
