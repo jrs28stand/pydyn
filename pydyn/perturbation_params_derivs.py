@@ -33,25 +33,11 @@ import numpy as np
 from scipy import linalg, sparse
 
 from .params_derivs import H_STEP, ParamsDerivsError, _check_analytic, _complex_eval, perturbation_params_derivs
+from .dynare_bugs import dynare_bug
 from .model import _deriv_fn
 from .perturbation import dr_ordering
 
-__all__ = ["solution_derivatives", "RULES", "ParamsDerivsError", "AS_DYNARE", "as_dynare"]
-
-#: Believed Dynare 7.2 bugs in the parameter derivatives at order 3 that wait for a ruling: both modes follow Dynare as long as the key is
-#: in the set.  Take a key out (and register the bug) to have the default mode use the corrected branch.
-AS_DYNARE = {
-    "order3-ghuss-permutation",                  # get_perturbation_params_derivs.m: P_uu_u turns three indices round instead of swapping two
-    "order3-last-shock-fourth-moment",           # pruned_state_space_system.m: jp2 < (stderrparam_nbr+corrparam_nbr), should be <=
-    "order3-autocovariance-derivative",          # pruned_state_space_system.m: Var_zi is updated before dVar_zi uses it
-    "order3-spectrum-shock-parameters",          # get_jacobians.m: the rules do not move with the standard deviations and correlations
-    "order3-dynamic-model-dg3",                  # get_jacobians.m: dg2 in the place of dg3
-}
-
-
-def as_dynare(key, replicate_dynare_bugs=False):
-    """Whether to do as Dynare 7.2 does for the believed bug ``key``."""
-    return bool(replicate_dynare_bugs) or key in AS_DYNARE
+__all__ = ["solution_derivatives", "RULES", "ParamsDerivsError"]
 
 #: the decision rules by order, with the kinds of their columns
 RULES = {1: ("ghx", "ghu"), 2: ("ghxx", "ghxu", "ghuu", "ghs2"), 3: ("ghxxx", "ghxxu", "ghxuu", "ghuuu", "ghxss", "ghuss")}
@@ -208,7 +194,7 @@ class _System:
             F = g3(zz[a], up, up)
             q = g2(flat(zup), up).reshape(self.n, m, self.nu, self.nu)
             # the second order of the two shocks; Dynare's permutation P_uu_u shifts all three indices round instead
-            other = np.transpose(q, (0, 2, 3, 1)) if name == "ghuss" and as_dynare("order3-ghuss-permutation", self.replicate) else np.swapaxes(q, 2, 3)
+            other = np.transpose(q, (0, 2, 3, 1)) if name == "ghuss" and self.nu > 1 and dynare_bug("ident-ghuss-derivative-permutation", self.replicate) else np.swapaxes(q, 2, 3)
             F = F + q + other + g2(zz[a], flat(upup)).reshape(self.n, m, self.nu, self.nu)
             F = F + np.tensordot(B, _mul(r["ghxuu"], f[a], I, I), 1)
             out[name] = t + np.tensordot(F, Sigma, ([2, 3], [0, 1]))

@@ -25,10 +25,6 @@ PLUMBING = {
     ("results_pinfo.py", 'old = self.oo_.get("autocorr") if getattr(m, "_replicate_dynare_bugs", False) else None'),     # as in results_oo.py
     # skewed shocks: behaviours without a ruling yet, listed in AS_DYNARE and docs/SKEWED_SHOCKS.md; registered once ruled
     ("skewed_kalman.py", 'return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))'),
-    # Bayesian VARs: behaviours without a ruling yet, listed in AS_DYNARE and docs/BVAR.md; registered once ruled
-    ("results_bvar.py", 'return key in AS_DYNARE or bool(getattr(self.model, "_replicate_dynare_bugs", False))'),
-    # sensitivity toolbox: behaviours without a ruling yet, listed in AS_DYNARE and docs/GSA.md; registered once ruled
-    ("results_gsa.py", 'return key in AS_DYNARE or bool(getattr(self.m, "_replicate_dynare_bugs", False))'),
     ("nonlinear_estimation.py", 'if getattr(model, "_replicate_dynare_bugs", False):'),      # refusals of Dynare (_refuse_as_dynare)
     ("korder.py", "if replicate_bugs is None:"),
     # corrected without a warning (owner's ruling): stale cells of oo_.autocorr, noprint left on by prior irfs
@@ -42,17 +38,10 @@ PLUMBING = {
     ("results_oo.py", 'if not getattr(self.model, "_replicate_dynare_bugs", False):                  # bookkeeping of the flag only'),
     ("results_est.py", "mean = 0.0 if rep else np.zeros(npar)"),
     ("results_oo.py", 'spec["check"] = bool(kind == "cycle" and getattr(self.model, "_replicate_dynare_bugs", False))'),
-    # believed bugs that wait for a ruling, not registered yet: as_dynare() of perturbation_params_derivs.py is their switch
-    ("identification.py", 'ddyn.append(dg2 if as_dynare("order3-dynamic-model-dg3", replicate) else'),
+    # GMM and SMM above order 1 on a linear model: Dynare stops, no ruling yet (docs/METHOD_OF_MOMENTS.md)
+    ("results_mom.py", 'if est.linear and not irfm and bool(getattr(m, "_replicate_dynare_bugs", False)):'),
+    # hands the flag to the derivatives of the decision rules, which call dynare_bug
     ("identification.py", 'mode=-2 if numerical else 0, replicate_dynare_bugs=bool(getattr(m, "_replicate_dynare_bugs", False)))'),
-    ("perturbation_params_derivs.py", "return bool(replicate_dynare_bugs) or key in AS_DYNARE"),
-    ("pruned_octave.py", 'if npar and as_dynare("order3-last-shock-fourth-moment", replicate_dynare_bugs) and derivs["n_shock_params"] > 0:'),
-    ("pruned_octave.py", 'if new.d is not None and A.d is not None and as_dynare("order3-autocovariance-derivative", replicate_dynare_bugs):'),
-    # method_of_moments: places where Dynare 7.2 stops with an error of its own (same status; docs/METHOD_OF_MOMENTS.md)
-    ("results_mom.py", 'if bool(getattr(m, "_replicate_dynare_bugs", False)) and (est.moment_order > 2 or est.mom.get("k_order_solver")):'),
-    ("results_mom.py", "if self._mom_prior_restrictions_file() and replicate:"),
-    ("results_mom.py", 'if irfm and replicate and path is not None and str(path.get("path") or ".") != ".":'),
-    ("results_mom.py", 'if bool(getattr(m, "_replicate_dynare_bugs", False)):'),
 }
 
 

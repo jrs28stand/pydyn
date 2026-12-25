@@ -30,10 +30,12 @@ from __future__ import annotations
 import collections
 import contextlib
 import math
+import warnings
 
 import numpy as np
 
 from . import reflapack as _rl
+from .dynare_bugs import dynare_bug
 from .estimation import (Estimation, EstimationError, _Rejected, _consistent_covariances, _info_penalty, _ispd, _pd_penalty,
                          nanmean0, steady_state_introduced_nan)
 from .perturbation import BlanchardKahnError, SolverOptionError, dr_ordering
@@ -123,6 +125,9 @@ def matched_irfs_blocks(matched_irfs, matched_irfs_weights, varobs_id, exo_nbr, 
                 raise MomError(head + "the length of 'periods' does not match the length of 'weights'!")
             allp.append(p), allv.append(v), allw.append(w)
         allp, allv, allw = (np.concatenate(x) for x in (allp, allv, allw))
+        # the m-file's "overall check" looks at the last row of periods only
+        if len(np.unique(allp)) < len(allp) and not dynare_bug("mom-duplicate-irf-periods", replicate_dynare_bugs):
+            raise MomError(head + "there were duplicate 'periods' in the specification!")
         for p, v, w in zip(allp, allv, allw):
             k = position(p, io, ishock)
             data[int(p) - 1, io, ishock] = v
@@ -303,6 +308,8 @@ class MomentsEstimation(Estimation):
 
     def __init__(self, model, method, mom, **options):
         self.method, self.mom = method, mom
+        self.replicate = bool(getattr(model, "_replicate_dynare_bugs", False))     # for dynare_bug()
+        self._irf_draws = {}
         self.moment_order = int(mom.get("order", 1))
         qz = mom.get("qz_criterium", 1 - 1e-6)
         # the samplers' fields that default_option_mom_values.m fills with their defaults: no request of the user
@@ -317,6 +324,13 @@ class MomentsEstimation(Estimation):
         self.options["qz_criterium"] = float(qz)
         order_var, state_var, cnt = dr_ordering(model.lead_lag_incidence)
         self.order_var, self.state_var = np.asarray(order_var, int), np.asarray(state_var, int)
+        # stochastic_solvers.m and irf.m: the rules of a linear model are those of order 1, whatever the order asked for
+        from .optimal_policy import _hessian_eq_zero
+        self.linear = self.moment_order > 1 and _hessian_eq_zero(model)
+        if self.linear:
+            warnings.warn("method_of_moments: using order = 1 because Hessian is equal to zero", stacklevel=2)
+            if method != "IRF_MATCHING":             # IRF matching keeps the shock sizes of the higher orders (objective_function.m)
+                self.moment_order = 1
         self.inv_order_var = np.empty(model.n_endo, int)
         self.inv_order_var[self.order_var] = np.arange(model.n_endo)
         self._state_rows = cnt["nstatic"] + np.arange(cnt["npred"] + cnt["nboth"])
@@ -356,7 +370,7 @@ class MomentsEstimation(Estimation):
         """``compute_decision_rules``: ``(ys, params, dr)`` with ``dr`` in Dynare's layout; raises :class:`_Rejected` with the codes and
         penalties of ``mom.objective_function``."""
         try:
-            if self.moment_order == 1:
+            if self.moment_order == 1 or self.linear:
                 ys, G, H, params = self._solve_kept(theta)
                 ov = self.order_var
                 return ys, params, {"ys": ys, "ghx": G[np.ix_(ov, self.state_var)], "ghu": H[ov], "order_var": ov,
@@ -476,17 +490,42 @@ class MomentsEstimation(Estimation):
                 for r, i in enumerate(shocks):
                     out[:, :, i] = 100 * y[r] / cs[i, i] if relative else y[r]
                 return out
+            if self.linear:                          # irf.m at local_order 1: one deterministic response per shock
+                ex = np.zeros((len(shocks), T, m.n_exo))
+                for r, i in enumerate(shocks):
+                    ex[r, 0] = cs[:, i] / cs[i, i] / 100 if relative else cs[:, i]
+                y = simulate_batch(dr, ex, order=1) - ys
+                for r, i in enumerate(shocks):
+                    out[:, :, i] = y[r]
+                return out
             drop, replic = int(o["drop"]), int(o["replic"])
             active = np.flatnonzero(np.diag(Q) != 0)
+            # irf.m draws from the global stream at every call, so that two evaluations at the same parameters differ; the corrected
+            # objective uses one set of draws, taken as SMM takes its own (run.m: a generator seeded with options_mom_.mom.seed)
+            common = not dynare_bug("mom-irf-new-shocks-each-evaluation", self.replicate)
+            kept = self._common_draws(T + drop, replic) if common else None
             for i in shocks:
                 e1 = cs[:, i] / cs[i, i] / 100 if relative else cs[:, i]
-                # irf.m: replic draws randn(long+drop, nxs) from the global stream, one after the other
-                draws = np.stack([o["rng"].randn((T + drop, len(active))) for _ in range(replic)], axis=2)
+                if common:
+                    draws = kept[i][:, active, :]
+                else:
+                    # irf.m: replic draws randn(long+drop, nxs), one after the other
+                    draws = np.stack([o["rng"].randn((T + drop, len(active))) for _ in range(replic)], axis=2)
                 y = irf(dr, e1, Sigma_e=Q, periods=T, order=order, pruning=bool(o["pruning"]), drop=drop, replic=replic, draws=draws)
                 if np.isnan(y).any() and not o["pruning"]:
                     raise _Rejected("simulations of the IRFs explode (info 181)", 181, 0.1)
                 out[:, :, i] = y
         return out
+
+    def _common_draws(self, periods, replic):
+        """The shocks of every evaluation: for each shock of the model ``replic`` draws (periods, shocks), in the order in which the
+        first evaluation would draw them.  A shock without variance keeps its column, so the draws of the others do not depend on it."""
+        key = periods, replic
+        if key not in self._irf_draws:
+            from .octave_rng import OctaveRandom
+            rng, n = OctaveRandom(float(self.mom["seed"])), self.model.n_exo
+            self._irf_draws[key] = [np.stack([rng.randn((periods, n)) for _ in range(replic)], axis=2) for _ in range(n)]
+        return self._irf_draws[key]
 
     def _irf_distance(self, theta, ys, params, dr, Q):
         o = self.mom
@@ -680,7 +719,6 @@ class MomentsEstimation(Estimation):
 
     def _solution_derivatives(self, theta, ys, params, dr, Q):
         from .analytic_derivation import _bug
-        from .dynare_bugs import dynare_bug
         from .perturbation_params_derivs import hold_covariances, solution_derivatives
         g = self._groups
         shocks, corr, pars = [k for _, k, _ in g["vx"]], [k for _, k, _ in g["cx"]], [k for _, k, _ in g["p"]]
@@ -741,8 +779,12 @@ class MomentsEstimation(Estimation):
         followed by the scaled deviations from the prior mean; ``huge_number`` in ``mom_nbr`` elements where the objective is not defined."""
         self._residuals = None
         _f, code, _p = self.objective(theta)
+        huge = float(self.options["huge_number"])
+        # objective_function.m gives mom_nbr numbers where the model cannot be solved, without those of the penalty
+        if code and self.mom["penalized"] and not dynare_bug("mom-simplex-penalized", self.replicate):
+            return np.full(self.mom["mom_nbr"] + self.n, huge)
         if code and (self._residuals is None or code not in (177, 178)):
-            return np.full(self.mom["mom_nbr"], float(self.options["huge_number"]))
+            return np.full(self.mom["mom_nbr"], huge)
         return self._residuals
 
 
@@ -808,6 +850,9 @@ def standard_errors(est, theta, model_moments, model_moments_params_derivs, log=
             D[:, i] = (val[0] - val[1]) / (2 * eps)
     est.moments_jacobian = D
     T = float(est.nobs)
+    # run.m stores SMM's factor 1+1/tau in options_mom_.mom, standard_errors.m looks for it in options_mom_ (and would multiply T by it)
+    if est.method == "SMM" and not dynare_bug("mom-smm-variance-factor", est.replicate):
+        T = T / o["variance_correction_factor"]
     Dt, Sw = D.T, est.Sw
     WW = _rl.mtimes(Sw, Sw, ta=True, same=True) if _rl.exact() else Sw.T @ Sw
     A = _mldivide_eye(_mul(_mul(Dt, WW), D))
@@ -836,10 +881,17 @@ def j_test(est, theta, Q, model_moments):
             raise MomError("chol: input matrix must be positive definite")
         est.Sw = U
         try:
-            fval = est.objective(theta)[0]
+            est.last = {}
+            fval, code = est.objective(theta)[:2]
+            # fval is the minimised function: with a penalised estimator the distance of the parameters from the prior is in it
+            if o["penalized"] and not code and not dynare_bug("mom-j-test-includes-penalty", est.replicate):
+                fval = est.last["Q"]
         finally:
             est.Sw = keep
-    j = est.nobs * o.get("variance_correction_factor", 1.0) * fval / o["weighting_matrix_scaling_factor"]
+    factor = o.get("variance_correction_factor", 1.0)
+    if est.method == "SMM" and not dynare_bug("mom-smm-variance-factor", est.replicate):
+        factor = 1 / factor                  # the simulated moments add variance: the statistic is divided by 1+1/tau
+    j = est.nobs * factor * fval / o["weighting_matrix_scaling_factor"]
     if _rl.exact():
         from .octave_specfun import gammainc
         p = 1 - float(np.ravel(gammainc(j / 2, n / 2))[0])          # 1-chi2cdf(j_stat, n)

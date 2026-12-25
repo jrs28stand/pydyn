@@ -1316,6 +1316,229 @@ Other Dynare behaviour that pydyn reproduces on purpose, without a switch (so wi
 `pydyn/posterior_moments.py`). One more: the pruned theoretical moments of `stoch_simul` assign into `oo_.gamma_y` cell by cell
 (`disp_th_moments_pruned_state_space.m`), so cells a previous `stoch_simul` left beyond the ones they set survive (`pydyn/results_oo.py`).
 
+<a id="dynare-bug-gsa-fit-at-mode-mixes-series"></a>
+#### The fit of the observed series at the mode (`gsa-fit-at-mode-mixes-series`)
+
+`sensitivity(rmse=1)` also computes the fit (RMSE and R2) at the posterior mode and mean. The forecasts come as a matrix (series, time) that is reshaped to
+(time, series) without being transposed, so with two or more series the forecasts are attributed to the wrong series and dates. pydyn transposes;
+`replicate_dynare_bugs=True` gives Dynare's numbers.
+
+<a id="dynare-bug-gsa-first-likelihood-data"></a>
+#### A second sensitivity command with other data (`gsa-first-likelihood-data`)
+
+`evaluate_likelihood.m` keeps the first data set it reads (`persistent dataset_`), so the posterior kernel at the draws of a later command is that of the
+first data. pydyn uses the data of the command; `replicate_dynare_bugs=True` keeps the first.
+
+<a id="dynare-bug-gsa-loglinear-r2-levels"></a>
+#### R2 with `loglinear` in the sensitivity analysis (`gsa-loglinear-r2-levels`)
+
+The series are in logs and the steady state they are centred with is in levels, so the R2 is too high. pydyn centres with the logged steady state; `replicate_dynare_bugs=True` does as Dynare.
+
+<a id="dynare-bug-gsa-screening-tex-names"></a>
+#### TeX names in the screening charts (`gsa-screening-tex-names`)
+
+`reduced_form_screening.m` looks up the TeX name of an estimated parameter by its number in `M_.params`, not by its position among the estimated ones: the bars
+of the Morris charts carry other parameters' names. pydyn labels each bar with its own parameter; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-gsa-single-series-first-parameter"></a>
+#### Trade-off figure with one observed series (`gsa-single-series-first-parameter`)
+
+With one series `squeeze` returns a column, and the figure always shows the first parameter instead of the ones that matter for the fit. pydyn shows the
+significant parameters; `replicate_dynare_bugs=True` shows Dynare's.
+
+<a id="dynare-bug-gsa-reduced-form-needs-tex"></a>
+#### Reduced-form analyses without `options_.TeX` (`gsa-reduced-form-needs-tex`)
+
+Reduced-form mapping with `threshold_redform` and screening of reduced-form coefficients read TeX names that are only filled with `options_.TeX=1`, and stop
+without it. pydyn runs them with plain names; `replicate_dynare_bugs=True` stops as Dynare.
+
+<a id="dynare-bug-gsa-likelihood-only-stops"></a>
+#### `rmse=1, lik_only=1` (`gsa-likelihood-only-stops`)
+
+Dynare always stops: it plots an R2 that it has not computed (`'r2_MC' undefined`). pydyn runs, without that plot; `replicate_dynare_bugs=True` stops.
+
+<a id="dynare-bug-gsa-screening-prior-file"></a>
+#### `morris=1` with `neighborhood_width` (`gsa-screening-prior-file`)
+
+The screening reads `<fname>_prior.mat`, and the sample of this run is in `<fname>_mc.mat`: Dynare stops (or reads the file of an earlier run). pydyn reads
+the sample of the run; `replicate_dynare_bugs=True` reads `_prior.mat`.
+
+<a id="dynare-bug-mom-j-test-includes-penalty"></a>
+#### J test with a penalised estimator (`mom-j-test-includes-penalty`)
+
+When the last weighting matrix is not the optimal one, `Jtest.m` evaluates the objective again with the optimal matrix and takes the value that was minimised,
+which with `penalized_estimator` includes the distance of the parameters from their priors. pydyn takes the distance of the moments only; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-mom-smm-variance-factor"></a>
+#### SMM's correction for simulation noise (`mom-smm-variance-factor`)
+
+SMM compares data moments with moments of a simulation that is `tau = simulation_multiple` times as long as the data. Theory (Duffie and Singleton 1993;
+Ruge-Murcia 2012, *Journal of Economic Dynamics and Control* 36): with `g_T = m_T - (1/(tau T)) sum m(theta)` the difference of the data and the simulated
+moments, the two averages are independent, each with long-run covariance `S` per observation, so
+
+<!-- derivation: the standard errors and the J statistic of SMM -->
+    T Var(g_T) -> S + S/tau = (1 + 1/tau) S
+    sqrt(T) (theta_hat - theta) -> N(0, (1 + 1/tau) (D'WD)^-1 D'W S W D (D'WD)^-1)
+    W = S^-1:  J = T/(1 + 1/tau) g_T' S^-1 g_T -> chi2(moments - parameters)
+
+(the minimisation removes `k = parameters` directions of `g_T`, whose covariance is `(1 + 1/tau) S / T`, so the quadratic form in `S^-1` has to be divided
+by `1 + 1/tau`). So the variances carry the factor `1 + 1/tau` and the J statistic is divided by it. Dynare 7.2 stores the factor in
+`options_mom_.mom.variance_correction_factor` and `standard_errors.m` looks for it in `options_mom_`: the standard errors are too small by
+`sqrt(1 + 1/tau)`; had it been found, the line `T = T*factor` would have shrunk them further. `Jtest.m` multiplies by the factor, so the statistic is too
+large by `(1 + 1/tau)^2`. A Monte Carlo of 300 data sets (`tests/test_rulings_mom.py` has the model) gives the corrected statistic the mean of its
+degrees of freedom. pydyn applies the theory; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-mom-bounded-support-measurement-errors"></a>
+#### `bounded_shock_support` and measurement errors (`mom-bounded-support-measurement-errors`)
+
+`run.m` writes the lower cut twice for the measurement errors, so values above 2 stay. pydyn cuts both sides; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-mom-duplicate-irf-periods"></a>
+#### A period given twice in `matched_irfs` (`mom-duplicate-irf-periods`)
+
+`matched_irfs_blocks.m` means to check all the periods of a variable and shock, and checks the last entry only: `periods 1:2, 2:3` is accepted, and the later
+value of period 2 silently replaces the earlier one. pydyn stops with Dynare's message; `replicate_dynare_bugs=True` accepts it.
+
+<a id="dynare-bug-mom-irf-new-shocks-each-evaluation"></a>
+#### IRF matching above order 1 (`mom-irf-new-shocks-each-evaluation`)
+
+`irf.m` draws new shocks at every call, so the objective differs between two evaluations at the same parameters (order 2: 0.02337 and 0.02351), and the
+optimiser and the sampler work on a noisy function. pydyn draws the shocks once, from a generator seeded with `options_.mom.seed` (as SMM does its own), and
+uses them in every evaluation, for the final responses too. The estimates then differ from Dynare's, and no longer depend on rounding.
+`replicate_dynare_bugs=True` draws anew as Dynare does.
+
+<a id="dynare-bug-mom-irf-table-row-names"></a>
+#### Row names of the table of matched responses (`mom-irf-table-row-names`)
+
+The rows are named in the order of the `matched_irfs` entries, the numbers come by shock, observed variable and period. pydyn names each number;
+`replicate_dynare_bugs=True` prints Dynare's table and warns. `oo_.mom` and `Results.matched_irfs_table()` are right in both.
+
+<a id="dynare-bug-mom-jacobian-numerical-switch"></a>
+#### `analytic_jacobian` when the steady state file changes estimated parameters (`mom-jacobian-numerical-switch`)
+
+The analytic derivatives are then wrong, and `run.m` switches to numerical ones (`analytic_derivation_mode=-2`) only with `analytic_standard_errors`.
+pydyn switches for `analytic_jacobian` too; `replicate_dynare_bugs=True` does not.
+
+<a id="dynare-bug-mom-prior-restriction-warning"></a>
+#### Warning about endogenous prior restrictions (`mom-prior-restriction-warning`)
+
+The warning that they are ignored is meant for either kind and needs both (`&&`). pydyn warns for either; no numbers change.
+
+<a id="dynare-bug-mom-order-3-stops"></a>
+#### `method_of_moments` at order 3 (`mom-order-3-stops`)
+
+`order=3` or `k_order_solver` always stops in Dynare (`options_mom_` has no field `verbosity`). pydyn runs; `replicate_dynare_bugs=True` stops with Dynare's message.
+
+<a id="dynare-bug-mom-analytic-standard-errors-stop"></a>
+#### `analytic_standard_errors` with a steady state file that changes parameters (`mom-analytic-standard-errors-stop`)
+
+Dynare stops (`options_mom_` has no field `dynatol`). pydyn runs with numerical derivatives of the solution; `replicate_dynare_bugs=True` stops.
+
+<a id="dynare-bug-mom-irf-file-other-folder"></a>
+#### `irf_matching_file` in another folder (`mom-irf-file-other-folder`)
+
+Dynare stops after the estimation, at `rmpath`. pydyn runs to the end; `replicate_dynare_bugs=True` stops there.
+
+<a id="dynare-bug-mom-prior-restrictions-file"></a>
+#### `<fname>_prior_restrictions.m` (`mom-prior-restrictions-file`)
+
+The file is registered and never called, and under Octave its presence breaks the saving of the results. pydyn warns that it is not used and saves;
+`replicate_dynare_bugs=True` stops at the save.
+
+<a id="dynare-bug-mom-simplex-penalized"></a>
+#### `mode_compute=13` with a penalised estimator (`mom-simplex-penalized`)
+
+`lsqnonlin` wants the same number of residuals at every point, and where the model cannot be solved `objective_function.m` returns those of the moments without
+those of the penalty: Dynare stops ("nonconformant arguments"). pydyn returns all of them at the penalty value; `replicate_dynare_bugs=True` stops.
+
+<a id="dynare-bug-ident-autocovariance-derivative-lag"></a>
+#### Derivatives of autocovariances at order 3 (`ident-autocovariance-derivative-lag`)
+
+`pruned_state_space_system.m` updates the covariance of the extended state before it differentiates the update, so its derivative is multiplied with the
+covariance of the next lag (up to 54% off in `as2007`). Identification and the analytic derivatives of GMM. pydyn agrees with numerical derivatives;
+`replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-ident-ghuss-derivative-permutation"></a>
+#### Derivative of `ghuss` (`ident-ghuss-derivative-permutation`)
+
+`get_perturbation_params_derivs.m` turns three indices of one term round instead of swapping two. pydyn agrees with numerical derivatives; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-ident-fourth-moments-last-shock"></a>
+#### Fourth moments and the last shock parameter (`ident-fourth-moments-last-shock`)
+
+At order 3 the derivative of the fourth moments of the shocks is taken for all shock parameters but the last (`<` for `<=`). `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-ident-spectrum-shock-parameters"></a>
+#### Spectrum and the shock parameters at order 3 (`ident-spectrum-shock-parameters`)
+
+With `analytic_derivation_mode` 0 and -2 the spectrum criterion lets the standard deviations and correlations move the covariance of the innovations only; at
+order 3 the decision rules move as well. `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-ident-dynamic-rank-third-derivatives"></a>
+#### Rank test on the dynamic model at order 3 (`ident-dynamic-rank-third-derivatives`)
+
+`get_jacobians.m` puts the derivatives of the second derivatives where those of the third belong. `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-ident-spectrum-rank-rounding"></a>
+#### Rank of the spectrum criterion (`ident-spectrum-rank-rounding`)
+
+The criterion is the sum over the frequencies of `dOmega'*dOmega`, and its rank is taken with a tolerance that ignores the rounding of that sum: rounding error
+counts as identified parameters (a model that identifies 1 parameter gives 3 with `grid_nbr=5000`, 1 with 100). All orders. pydyn takes the rank from the
+derivatives at all the frequencies stacked (`K'K` is the same matrix, and the rounding in `K` is that of the derivatives), with the tolerance Dynare uses for a
+Jacobian (`max(size)*eps(norm)`, or `tol_rank` if set). Only where the two ranks differ does anything change, and `dSPECTRUM` itself is Dynare's. With
+numerical derivatives (`analytic_derivation_mode` -1, -2) Dynare's test stands, since their rounding error is far above the tolerance of a stacked matrix.
+`replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-ident-prior-mc-one-observable"></a>
+#### `prior_mc` with one observed variable (`ident-prior-mc-one-observable`)
+
+Dynare stops ("MOMENTS(4): out of bound 3"). pydyn runs; `replicate_dynare_bugs=True` stops.
+
+<a id="dynare-bug-bvar-irf-impact-not-transposed"></a>
+#### BVAR impulse responses with Cholesky identification (`bvar-irf-impact-not-transposed`)
+
+`irf.m` carries the rows of its first response forward, so a row must be the response of all the variables to one shock: a column of the lower Cholesky factor.
+It starts from the factor itself, and all responses after the first period are wrong. pydyn starts from the transpose, so that the responses are the powers of the
+companion matrix applied to the impact matrix. `SquareRoot` is symmetric and not affected. The figures and `sampled_irfs` are then indexed (shock, variable,
+period). `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-bvar-irf-fields-swapped"></a>
+#### Names of the BVAR impulse responses (`bvar-irf-fields-swapped`)
+
+`oo_.bvar.irf.<stat>.<variable>.<shock>` holds the response of the second name to the first. pydyn stores the response of `<variable>` to `<shock>`;
+`replicate_dynare_bugs=True` reproduces Dynare. (At the impact period Dynare's two mistakes cancel, so correct this one together with the previous one.)
+
+<a id="dynare-bug-bvar-prefilter-realized-values"></a>
+#### `bvar_forecast` with `prefilter` (`bvar-prefilter-realized-values`)
+
+The forecasts are of demeaned series and the data after the sample are left in levels, so the RMSE is wrong. pydyn takes the same mean off both (also in
+`forecast_data.realized_val` of `bvar.toolbox`); `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-bvar-one-draw-too-many"></a>
+#### Number of draws of `bvar_forecast` (`bvar-one-draw-too-many`)
+
+It makes `bvar_replic + 1` draws and picks the bounds as if there were `bvar_replic`. pydyn makes `bvar_replic`; `replicate_dynare_bugs=True` one more.
+
+<a id="dynare-bug-bvar-explosive-share-percent"></a>
+#### Share of explosive draws (`bvar-explosive-share-percent`)
+
+A fraction is printed and called percent. pydyn prints the percentage; `replicate_dynare_bugs=True` the fraction.
+
+<a id="dynare-bug-bvar-one-period-forecast"></a>
+#### `bvar_forecast` with `forecast=1` (`bvar-one-period-forecast`)
+
+Mean, median and variance are not taken over the draws: every draw is returned. pydyn takes them; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-bvar-first-obs-needed"></a>
+#### BVAR without `first_obs` (`bvar-first-obs-needed`)
+
+Every command stops, since the default of `options_.first_obs` is NaN. pydyn starts at the first observation; `replicate_dynare_bugs=True` stops.
+
+<a id="dynare-bug-bvar-one-dummy-block"></a>
+#### One variable, one lag, `bvar_prior_omega=0` (`bvar-one-dummy-block`)
+
+`varprior` stops on the size of its single block of dummy observations. pydyn runs; `replicate_dynare_bugs=True` stops.
+
 ### Two traps pydyn copies, with a warning
 
 * `extended_path(order>0, lmmcp)` ignores `lmmcp`: the stochastic extended path reads `options_.ep.solve_algo` only. To impose the `mcp` conditions write

@@ -78,6 +78,25 @@ def _dense(x):
     return x.toarray() if hasattr(x, "toarray") else np.asarray(x)
 
 
+@pytest.mark.parametrize("case", ["fl1", "forward_looking_varobs_x"])
+def test_spectrum_rank_without_the_rounding_of_the_sum(case, tmp_path):
+    """One observed variable that is white noise: one parameter is identified (by hand: only the variance of x matters).  Dynare sums
+    5001 frequencies and counts the rounding of the sum, so that it says 3 (ident-spectrum-rank-rounding)."""
+    for f in list(REF.glob("*.inc")) + list(REF.glob("*_QT.mat")):
+        shutil.copy(f, tmp_path / f.name)
+    shutil.copy(REF / f"{case}.mod", tmp_path / f"{case}.mod")
+    ranks = {}
+    for bugs in (False, True):
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            pydyn.dynare(tmp_path / f"{case}.mod", replicate_dynare_bugs=bugs)
+        assert any("ident-spectrum-rank-rounding" in str(x.message) for x in w)
+        m = loadmat(tmp_path / case / "identification" / f"{case}_identif.mat", struct_as_record=False)
+        ranks[bugs] = [int(np.ravel(m[k][0, 0].rank)[0]) for k in ("ide_spectrum_point", "ide_moments_point") if np.size(m[k])
+                       and hasattr(m[k][0, 0], "rank")]
+    assert ranks[False][0] == 1 and ranks[True][0] == 3, ranks
+
+
 @pytest.mark.parametrize("case", CASES)
 def test_against_octave(case, tmp_path):
     for f in list(REF.glob("*.inc")) + list(REF.glob("*_QT.mat")):
@@ -85,7 +104,7 @@ def test_against_octave(case, tmp_path):
     shutil.copy(REF / f"{case}.mod", tmp_path / f"{case}.mod")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        pydyn.dynare(tmp_path / f"{case}.mod")
+        pydyn.dynare(tmp_path / f"{case}.mod", replicate_dynare_bugs=True)
     out = tmp_path / case / "identification"
     skip = BASIS_PATHS.get(case, ()) + SINGULAR_PATHS.get(case, ())
     stems = [f"{case}_identif"] + [p.stem for p in sorted(REF.glob(f"{case}_identif_*.mat"))]

@@ -9,7 +9,6 @@ import scipy.sparse as sp
 from scipy.io import loadmat
 
 import pydyn
-from pydyn import perturbation_params_derivs as PD
 
 DATA = Path(__file__).parent / "data" / "identification_order"
 
@@ -38,7 +37,7 @@ def run(tmp_path, case, text=None, **kw):
 @pytest.mark.parametrize("case", ["id3", "id2k0", "id2m2", "id3ac"])
 def test_against_octave(tmp_path, case, exact):
     f = np.load(DATA / "octave.npz")
-    r = run(tmp_path, case, octave_exact=exact, replicate_dynare_bugs=exact)
+    r = run(tmp_path, case, octave_exact=exact, replicate_dynare_bugs=True)
     for k, v in r.items():
         ref = f[f"{case}_{k}"]
         assert v.shape == ref.shape, k
@@ -49,15 +48,14 @@ def test_against_octave(tmp_path, case, exact):
         assert np.max(np.abs(v - ref) / scale) < 2e-6, k
 
 
-def test_corrected_branches_agree_with_numerical_derivatives(tmp_path, monkeypatch):
-    """With the keys taken out of AS_DYNARE the analytic Jacobians at order 3 equal the numerical ones (analytic_derivation_mode=-1, which is right in
-    Dynare too); with them the reduced form and the moments are off, as in Dynare."""
+def test_corrected_branches_agree_with_numerical_derivatives(tmp_path):
+    """In the default mode the analytic Jacobians at order 3 equal the numerical ones (analytic_derivation_mode=-1, which is right in
+    Dynare too); with Dynare's bugs reproduced the reduced form and the moments are off."""
     text = (DATA / "id3.mod").read_text()
     num = run(tmp_path, "id3", text.replace("grid_nbr=10", "grid_nbr=10, analytic_derivation_mode=-1"))
     gap = {}
-    for name, keys in (("dynare", PD.AS_DYNARE), ("corrected", set())):
-        monkeypatch.setattr(PD, "AS_DYNARE", keys)
-        r = run(tmp_path, "id3", text)
+    for name, bugs in (("dynare", True), ("corrected", False)):
+        r = run(tmp_path, "id3", text, replicate_dynare_bugs=bugs)
         gap[name] = {k: np.max(np.abs(r[k] - num[k]) / np.maximum(np.max(np.abs(num[k]), axis=0), 1e-6 * np.max(np.abs(num[k]))))
                      for k in ("dMOMENTS", "dSPECTRUM_NO_MEAN", "dREDUCEDFORM")}
     assert max(gap["corrected"].values()) < 1e-3, gap
