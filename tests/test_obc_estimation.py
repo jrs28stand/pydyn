@@ -171,8 +171,10 @@ def test_inversion_filter_news_equals_occbin_several_equations(tmp_path, rel):
     values and 7 perturbed by about 5%, seeded); log likelihood equal to 1e-9 (measured: 3.4e-13, rounding of the
     sums); shocks 1e-12 (measured 5e-16); one of the vectors makes the filter fail in both."""
     m, data, kw = _bf(tmp_path, rel)
-    e_occ = _est(m, data, IVF, **kw)
-    e_news = _est(m, data, IVF, obc_method="news", **kw)
+    # the files set options_.occbin.likelihood.periodic_solution = true; the news solver has no such mode
+    off = {**IVF, "likelihood.periodic_solution": False}
+    e_occ = _est(m, data, off, **kw)
+    e_news = _est(m, data, off, obc_method="news", **kw)
     rng = np.random.default_rng(1)
     x0 = np.array(e_occ.x0)
     nfail = 0
