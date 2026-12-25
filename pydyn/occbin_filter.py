@@ -633,6 +633,14 @@ class _PKFContext:
         self.nexo = ob.n_exo
         self.n = ob.n
         self.kalman_tol = float(options.get("kalman_tol", 1e-10))
+        #: (n_exo, n_exo, T + 1) with heteroskedastic_filter: period t (0-based) is predicted with Qv[:, :, t]
+        self.Qv = None
+        #: smoother: the forecast steps of each update (options_.nk) and whether their covariances are kept
+        self.nk = 1
+
+    def Qt(self, t):
+        """The covariance matrix of the shocks of period ``t`` (0-based)."""
+        return self.Q if self.Qv is None else self.Qv[:, :, t]
 
     def rule(self, trc):
         T, R, C = trc
@@ -651,13 +659,15 @@ class _Step:
     kalman_update_algo_1 (multivariate) or kalman_update_algo_3 (univariate)."""
 
     def __init__(self, ctx, a_prev, a1_1, P_prev, P1_1, di1, di2, y2, TT2, RR2, CC2, v1,
-                 Fi1=None, Ki1=None, univariate=False):
+                 Fi1=None, Ki1=None, univariate=False, t=1):
         self.ctx = ctx
         self.a_prev, self.a1_1, self.P_prev, self.P1_1 = a_prev, a1_1, P_prev, P1_1
         self.di1, self.di2, self.y2, self.v1 = np.asarray(di1, int), np.asarray(di2, int), y2, v1
         self.TT2, self.RR2, self.CC2 = TT2, RR2, CC2
         self.Fi1, self.Ki1 = Fi1, Ki1
         self.univariate = univariate
+        #: the shock covariances of the periods t (this one) and t + 1 (kalman_update_engine.m: Qt = Qvec(:,:,t-1:t+1))
+        self.Q2, self.Q3 = ctx.Qt(t - 1), ctx.Qt(t)
         self.pre_error = 0
         if not univariate:
             Z, H, mm = ctx.Z, ctx.H, ctx.mm
@@ -682,7 +692,7 @@ class _Step:
     def _update_multi(self, T2, R2, C2):
         """occbin_kalman_update0 of kalman_update_algo_1.m."""
         ctx = self.ctx
-        Z, H, Q, mm = ctx.Z, ctx.H, ctx.Q, ctx.mm
+        Z, H, Q, mm = ctx.Z, ctx.H, self.Q2, ctx.mm
         o = ctx.o
         rescale = bool(o.get("rescale_prediction_error_covariance", False))
         IFl = bool(o["likelihood.IF_likelihood"])
@@ -745,7 +755,7 @@ class _Step:
     def _update_uni(self, T2, R2, C2):
         """occbin_kalman_update of kalman_update_algo_3.m (observations processed one by one)."""
         ctx = self.ctx
-        Z, H, Q, mm = ctx.Z, ctx.H, ctx.Q, ctx.mm
+        Z, H, Q, mm = ctx.Z, ctx.H, self.Q2, ctx.mm
         tol = ctx.kalman_tol
         Hd = np.diag(H)
         di2 = self.di2
@@ -838,7 +848,8 @@ def _algo(ctx: _PKFContext, step: _Step, regimes0=None, guess_regime=False) -> _
         return fail
     r = ctx.r
     sim = dict(ctx.sim)
-    shocks = np.zeros((3, ctx.nexo))
+    nk = ctx.nk if uni else 1          # kalman_update_algo_3.m simulates max(3, 1 + nk) periods; algo_1 has no nk
+    shocks = np.zeros((max(3, 1 + nk), ctx.nexo))
     shocks[0] = up["etahat2"]
 
     def init_of(alpha1):
@@ -908,13 +919,18 @@ def _algo(ctx: _PKFContext, step: _Step, regimes0=None, guess_regime=False) -> _
     if niter > maxiter and regs[0] != regimes0[0]:
         error_flag = 331
     lik = np.inf if error_flag else up["lik"]
-    a = (out.piecewise[0:2, r] - ctx.ob.ys[r]).T
+    a = (out.piecewise[0:nk + 1, r] - ctx.ob.ys[r]).T
     T1, R1, C1 = ctx.rule(out.ss[0])
     T2n, R2n, C2n = ctx.rule(out.ss[1])
     P_t = up["P_upd"]
-    P_next = T2n @ P_t @ T2n.T + R2n @ ctx.Q @ R2n.T
+    QQ = R2n @ step.Q3 @ R2n.T
+    P_next = T2n @ P_t @ T2n.T + QQ
+    Pk = [P_t, P_next]
+    for j in range(2, nk + 1):       # k steps ahead: the regimes' transitions, the shocks of period t + 1 throughout (as Dynare)
+        Tj = ctx.rule(out.ss[j])[0]
+        Pk.append(Tj @ Pk[-1] @ Tj.T + QQ)
     return _Update(error_flag=error_flag, lik=float(lik), regimes=tuple(regs[:3]), a=a, a1=up["a1"],
-                   P=(P_t, P_next), P1_2=up["P1_2"], v2=up["v2"], Fi2=up.get("Fi2"), Ki2=up.get("Ki2"),
+                   P=tuple(Pk), P1_2=up["P1_2"], v2=up["v2"], Fi2=up.get("Fi2"), Ki2=up.get("Ki2"),
                    T=(T1, T2n), R=(R1, R2n), C=(C1, C2n), etahat=up["etahat2"], alphahat=up["alphahat"])
 
 
@@ -1207,7 +1223,7 @@ def _max_data_density(ctx, P0, data_index, fpou, lik_init, harvey, riccati_tol, 
 
 def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univariate=False, regimes_init=None,
                  first_period_occbin_update=None, check_inf=True, base_value=None, lik_init=1, harvey=10.0, riccati_tol=1e-6,
-                 no_more_missing=1, trace=None) -> PKFResult:
+                 no_more_missing=1, trace=None, want_PK=False, diffuse=None) -> PKFResult:
     """Forward pass of the piecewise Kalman filter: missing_observations_kalman_filter.m with
     ``occbin_.status`` (multivariate, likelihood) or the forward loop of
     missing_DiffuseKalmanSmootherH3_Z.m with OccBin (univariate, smoother).  ``trace`` (a list of ``last`` entries): entry i
@@ -1239,8 +1255,10 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
     Fi = np.zeros((pp, last))
     Ki = np.zeros((last, mm, pp))
     lik = np.zeros(last)
-    Q = ctx.Q
     P = np.tril(P) + np.tril(P, -1).T
+    nk = ctx.nk
+    aKk = np.zeros((nk, mm, last + nk)) if univariate else None      # Dynare's aK and PK of the smoother's forward pass
+    PKk = np.zeros((nk, mm, mm, last + nk)) if univariate and want_PK else None
     a = np.asarray(a, float).copy()
 
     def fail(code, t):
@@ -1249,6 +1267,15 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
         return out
 
     ainit = Pinit = None
+    d = 0
+    if diffuse is not None:      # smoother, diffuse filter: the first d periods are done; the Kalman update is not used before d + 2
+        d = diffuse["d"]
+        fpou = max(d + 2, fpou)
+        a1[:, :d] = np.array(diffuse["a1"]).T
+        a0[:, :d] = np.array(diffuse["a"]).T
+        aK[:, 1:d + 1] = np.array(diffuse["a1"][1:] + [diffuse["next_a"]]).T
+        ainit, Pinit = diffuse["ainit"], diffuse["Pstar_init"]
+        a, P = diffuse["next_a"].copy(), diffuse["next_P"].copy()
     todo = 1                                  # the period this code does next (compiled: the kernel did those before it)
     # options_.likelihood_base_value (rejection_objective_function.m): an upper bound of the likelihood, updated with each period's
     # term, stops the filter once it falls below the base value
@@ -1260,14 +1287,14 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
         out.ainit, out.Pinit, out.aK, out.rejected_at = ainit, Pinit, aK, upto
         return out
     compiled = None
-    if fpou == 1 and use_updated and likUB is None:
+    if fpou == 1 and use_updated and likUB is None and ctx.Qv is None and nk == 1 and not want_PK:
         from . import occbin_kernel as _ok
         try:
             compiled = _ok.Pkf(ctx, Y, data_index, a, P, regimes_, dict(lik=lik, a0=a0, a1=a1, aK=aK, P0=P0, P1=P1, vv=vv, TT=TT, RR=RR, CC=CC,
                                                                        Fi=Fi, Ki=Ki), univariate, check_inf, trace)
         except _ok.GiveUp:
             pass
-    for t in range(1, last + 1):              # 1-based as in Dynare
+    for t in range(d + 1, last + 1):          # 1-based as in Dynare
         i = t - 1
         if compiled is not None and t >= compiled.next:
             if t == 1:
@@ -1283,7 +1310,7 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
                 break
             if nxt > t:                       # the prediction for the period the kernel leaves to this code
                 a = a1[:, nxt - 1].copy()
-                P = TT[nxt - 1] @ P0[nxt - 2] @ TT[nxt - 1].T + RR[nxt - 1] @ Q @ RR[nxt - 1].T
+                P = TT[nxt - 1] @ P0[nxt - 2] @ TT[nxt - 1].T + RR[nxt - 1] @ ctx.Q @ RR[nxt - 1].T
             if compiled is not None and compiled.code:
                 a1[:, nxt - 1], P1[nxt - 1] = a, P
                 return fail(compiled.code, nxt)
@@ -1297,7 +1324,7 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
         a1[:, i] = a
         P1[i] = P
         C, R, T = CC[t], RR[t], TT[t]
-        QQ = R @ Q @ R.T
+        QQ = R @ ctx.Qt(i) @ R.T
         if t == 1:
             Pinit, ainit = P1[0].copy(), a1[:, 0].copy()
         di = data_index[i]
@@ -1320,11 +1347,21 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
                     Pt = Pt - np.outer(Ki[i][:, ii], Ki[i][:, ii]) / Fi[ii, i]
                     Pt = (Pt + Pt.T) / 2
             a0[:, i], P0[i] = at, Pt
-            Tn, Cn = TT[t + 1], CC[t + 1]
+            Tn, Cn = TT[t], CC[t]
             a = Tn @ at + Cn
-            P = Tn @ Pt @ Tn.T + RR[t + 1] @ Q @ RR[t + 1].T
+            QQn = RR[t] @ ctx.Qt(t) @ RR[t].T
+            P = Tn @ Pt @ Tn.T + QQn
             P = (P + P.T) / 2
             aK[:, i + 1] = a
+            aKk[0, :, t] = a                          # k steps ahead before first_period_occbin_update: the linear recursion
+            for j in range(1, nk):
+                aKk[j, :, t + j] = Tn @ aKk[j - 1, :, t + j - 1]
+            if PKk is not None:
+                Pf = P
+                for j in range(nk):
+                    if j:
+                        Pf = Tn @ Pf @ Tn.T + QQn
+                    PKk[j, :, :, t + j] = Pf
             continue
         if t < fpou or not use_updated:
             # the linear branch (Dynare uses it before first_period_occbin_update)
@@ -1353,10 +1390,10 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
         if t >= fpou:
             if t == 1:
                 step = _Step(ctx, ainit, ainit, Pinit, Pinit, np.zeros(0, int), data_index[0], Y[:, 0],
-                             TT[0], RR[0], CC[0], np.zeros(pp), np.zeros(pp), np.zeros((mm, pp)), univariate)
+                             TT[0], RR[0], CC[0], np.zeros(pp), np.zeros(pp), np.zeros((mm, pp)), univariate, t=t)
             else:
                 step = _Step(ctx, a0[:, i - 1], a1[:, i - 1], P0[i - 1], P1[i - 1], data_index[i - 1], di,
-                             Y[:, i], TT[i], RR[i], CC[i], vv[:, i - 1], Fi[:, i - 1], Ki[i - 1], univariate)
+                             Y[:, i], TT[i], RR[i], CC[i], vv[:, i - 1], Fi[:, i - 1], Ki[i - 1], univariate, t=t)
             step.P1_t = P
             res = _engine(ctx, t, step, (regimes_[i], regimes_[i + 1]))
             likx = res.lik
@@ -1376,6 +1413,11 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
             a1[:, i] = res.a1[:, 1]
             a = res.a[:, 1].copy()
             aK[:, i + 1] = a
+            if aKk is not None:
+                for j in range(nk):
+                    aKk[j, :, t + j] = res.a[:, 1 + j]
+                    if PKk is not None:
+                        PKk[j, :, :, t + j] = res.P[1 + j]
             vv[di, i] = res.v2[di]
             if univariate:
                 Fi[di, i] = res.Fi2[di]
@@ -1401,6 +1443,9 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
     LIK = float(np.sum(lik[presample:]))
     out = PKFResult(LIK, lik, a0, a1, P0, P1, regimes_[:last + 1], 0, 0, TT, RR, CC, vv, Fi, Ki)
     out.ainit, out.Pinit, out.aK = ainit, Pinit, aK
+    if aKk is not None and nk == 1:          # the one-step forecasts (also the compiled periods)
+        aKk = aK[None].copy()
+    out.aKk, out.PKk, out.Pnext = aKk, PKk, P
     return out
 
 
@@ -1417,16 +1462,117 @@ def piecewise_kalman_filter(ctx: _PKFContext, Y, a, P, data_index=None, presampl
 
 
 # ====================================================================== OccBin smoother
-def _univariate_backward(ctx, a1, P1, v, Fi, Ki, TT, RR, data_index, ainit, Pinit, want_V=False):
+def _diffuse_forward(ctx, Y, a_init, Pstar, Pinf, data_index, TT, RR, CC, aK=None):
+    """The exact diffuse periods of missing_DiffuseKalmanSmootherH3_Z.m (univariate).  ``Pstar``, ``Pinf``: compute_Pinf_Pstar's.
+    ``aK`` (nk, mm, T + nk) receives their k-step forecasts.  None if the observed variables carry no diffuse variance."""
+    Z, tol, dtol = ctx.Z, ctx.kalman_tol, ctx.diffuse_kalman_tol
+    Hd = np.diag(ctx.H)
+    pp, T = Y.shape
+    mm = ctx.mm
+    rank = lambda P: _rank(Z @ P @ Z.T, dtol)
+    newRank = rank(Pinf)
+    if not newRank:
+        return None
+    a1 = TT[0] @ np.asarray(a_init, float) + CC[0]
+    d_ = dict(ainit=np.asarray(a_init, float).copy(), Pstar_init=np.array(Pstar, float), Pinf_init=np.array(Pinf, float),
+              a=[], a1=[], Ps=[], Pi=[], v=[], Fstar=[], Finf=[], Kstar=[], Kinf=[])
+    Ps = TT[0] @ Pstar @ TT[0].T + RR[0] @ ctx.Qt(0) @ RR[0].T
+    Pi = np.array(Pinf, float)
+    t = 0
+    while newRank and t < T:
+        a = a1.copy()
+        d_["a1"].append(a1.copy())
+        d_["Ps"].append(Ps.copy())
+        d_["Pi"].append(Pi.copy())
+        v, Fs, Fi = np.zeros(pp), np.zeros(pp), np.zeros(pp)
+        Ks, Ki = np.zeros((mm, pp)), np.zeros((mm, pp))
+        for i in np.asarray(data_index[t], int):
+            Zi = Z[i]
+            v[i] = Y[i, t] - Zi @ a
+            Fs[i] = Zi @ Ps @ Zi + Hd[i]
+            Fi[i] = Zi @ Pi @ Zi
+            Ks[:, i] = Ps @ Zi
+            if Fi[i] > dtol and newRank:
+                Ki[:, i] = Pi @ Zi
+                KF = Ki[:, i] / Fi[i]
+                a = a + KF * v[i]
+                Ps = Ps + np.outer(Ki[:, i], KF) * (Fs[i] / Fi[i]) - np.outer(Ks[:, i], KF) - np.outer(KF, Ks[:, i])
+                Pi = Pi - np.outer(Ki[:, i], Ki[:, i]) / Fi[i]
+            elif Fs[i] > tol:
+                a = a + Ks[:, i] * v[i] / Fs[i]
+                Ps = Ps - np.outer(Ks[:, i], Ks[:, i]) / Fs[i]
+        for k, x in zip(("a", "v", "Fstar", "Finf", "Kstar", "Kinf"), (a, v, Fs, Fi, Ks, Ki)):
+            d_[k].append(x)
+        Tn = TT[t + 1]
+        a1 = Tn @ a + CC[t + 1]
+        if aK is not None:
+            aK[0, :, t + 1] = a1
+            for j in range(1, aK.shape[0]):
+                aK[j, :, t + 1 + j] = Tn @ aK[j - 1, :, t + j]
+        Ps = Tn @ Ps @ Tn.T + RR[t + 1] @ ctx.Qt(t + 1) @ RR[t + 1].T
+        Pi = Tn @ Pi @ Tn.T
+        newRank = rank(Pi)
+        t += 1
+    d_.update(d=t, next_a=a1, next_P=Ps)
+    return d_
+
+
+def _diffuse_backward(ctx, df, r0, TT, RR, data_index, alphahat, etahat, want_V, N0, V):
+    """The backward recursions of the diffuse periods (Koopman and Durbin, 2000): fills ``alphahat``, ``etahat`` (and ``V``)
+    for periods 1..d; returns ``alphahat0`` (and ``V0``).  ``r0``, ``N0``: from the non-diffuse periods."""
+    Z, tol, dtol = ctx.Z, ctx.kalman_tol, ctx.diffuse_kalman_tol
+    mm, d = ctx.mm, df["d"]
+    eye = np.eye(mm)
+    r1 = np.zeros(mm)
+    if want_V:
+        N1, N2 = np.zeros((mm, mm)), np.zeros((mm, mm))
+    for t in range(d - 1, -1, -1):
+        v, Fs, Fi, Ks, Ki = (df[k][t] for k in ("v", "Fstar", "Finf", "Kstar", "Kinf"))
+        for i in np.asarray(data_index[t], int)[::-1]:
+            Zi = Z[i]
+            if Fi[i] > dtol:
+                Linf = eye - np.outer(Ki[:, i], Zi) / Fi[i]
+                L0 = np.outer(Ki[:, i] * (Fs[i] / Fi[i]) - Ks[:, i], Zi) / Fi[i]
+                r1 = Zi * v[i] / Fi[i] + L0.T @ r0 + Linf.T @ r1
+                r0 = Linf.T @ r0
+                if want_V:
+                    N2 = (-np.outer(Zi, Zi) / Fi[i] ** 2 * Fs[i] + Linf.T @ N2 @ Linf + Linf.T @ N1 @ L0 + L0.T @ N1.T @ Linf
+                          + L0.T @ N0 @ L0)
+                    N1 = np.outer(Zi, Zi) / Fi[i] + Linf.T @ N1 @ Linf + L0.T @ N0 @ Linf
+                    N0 = Linf.T @ N0 @ Linf
+            elif Fs[i] > tol:
+                Li = eye - np.outer(Ks[:, i], Zi) / Fs[i]
+                r0 = Zi * v[i] / Fs[i] + Li.T @ r0
+                if want_V:
+                    N0 = np.outer(Zi, Zi) / Fs[i] + Li.T @ N0 @ Li
+        Ps, Pi = df["Ps"][t], df["Pi"][t]
+        alphahat[:, t] = df["a1"][t] + Ps @ r0 + Pi @ r1
+        etahat[:, t] = ctx.Qt(t) @ RR[t].T @ r0
+        T = TT[t]
+        if want_V:
+            X = Pi @ N1 @ Ps
+            V[t] = Ps - Ps @ N0 @ Ps - X.T - X - Pi @ N2 @ Pi
+            N0, N1, N2 = T.T @ N0 @ T, T.T @ N1 @ T, T.T @ N2 @ T
+        r0, r1 = T.T @ r0, T.T @ r1
+    Ps, Pi = df["Pstar_init"], df["Pinf_init"]
+    a0 = df["ainit"] + Ps @ r0 + Pi @ r1
+    if not want_V:
+        return a0, None
+    X = Pi @ N1 @ Ps
+    return a0, Ps - Ps @ N0 @ Ps - X.T - X - Pi @ N2 @ Pi
+
+
+def _univariate_backward(ctx, a1, P1, v, Fi, Ki, TT, RR, data_index, ainit, Pinit, want_V=False, diffuse=None):
     """Backward pass of missing_DiffuseKalmanSmootherH3_Z.m (non-diffuse part) with time-varying
     ``TT``/``RR`` (0-based: ``TT[t]`` is the transition into period t + 1).  With ``want_V`` it also returns the smoothed state
     uncertainty ``V[t] = P1[t] - P1[t] N[t] P1[t]`` (T, mm, mm) and that of period 0 (``state_uncertainty_flag``)."""
-    Z, Q, tol = ctx.Z, ctx.Q, ctx.kalman_tol
+    Z, tol = ctx.Z, ctx.kalman_tol
     mm, T = a1.shape[0], len(data_index)
     alphahat = np.zeros((mm, T))
     etahat = np.zeros((ctx.nexo, T))
     ri = np.zeros(mm)
-    if not want_V:
+    d = 0 if diffuse is None else diffuse["d"]
+    if not want_V and ctx.Qv is None and not d:
         from . import occbin_kernel as _ok
         out = _ok.univariate_backward(ctx, a1, P1, v, Fi, Ki, TT, RR, data_index)
         if out is not None:
@@ -1435,7 +1581,7 @@ def _univariate_backward(ctx, a1, P1, v, Fi, Ki, TT, RR, data_index, ainit, Pini
         Ni = np.zeros((mm, mm))
         V = np.zeros((T, mm, mm))
         eye = np.eye(mm)
-    for t in range(T - 1, -1, -1):
+    for t in range(T - 1, d - 1, -1):
         for i in np.asarray(data_index[t], int)[::-1]:
             if Fi[i, t] > tol:
                 if want_V:
@@ -1443,22 +1589,26 @@ def _univariate_backward(ctx, a1, P1, v, Fi, Ki, TT, RR, data_index, ainit, Pini
                     Ni = np.outer(Z[i], Z[i]) / Fi[i, t] + Li.T @ Ni @ Li
                 ri = Z[i] * v[i, t] / Fi[i, t] + ri - Z[i] * (Ki[t][:, i] @ ri) / Fi[i, t]
         alphahat[:, t] = a1[:, t] + P1[t] @ ri
-        etahat[:, t] = Q @ RR[t].T @ ri
+        etahat[:, t] = ctx.Qt(t) @ RR[t].T @ ri
         ri = TT[t].T @ ri
         if want_V:
             V[t] = P1[t] - P1[t] @ Ni @ P1[t]
             Ni = TT[t].T @ Ni @ TT[t]
+    if d:
+        alphahat0, V0 = _diffuse_backward(ctx, diffuse, ri, TT, RR, data_index, alphahat, etahat, want_V,
+                                          Ni if want_V else None, V if want_V else None)
+        return (alphahat, etahat, alphahat0, V, V0) if want_V else (alphahat, etahat, alphahat0)
     alphahat0 = ainit + Pinit @ ri
     if want_V:
         return alphahat, etahat, alphahat0, V, Pinit - Pinit @ Ni @ Pinit
     return alphahat, etahat, alphahat0
 
 
-def _tv_forward(ctx, Y, a_init, P_init, data_index, TT, RR, CC, prediction=False):
+def _tv_forward(ctx, Y, a_init, P_init, data_index, TT, RR, CC, prediction=False, diffuse=None):
     """Forward univariate filter of missing_DiffuseKalmanSmootherH3_Z.m with given time-varying
     matrices (DSGE_smoother iterations, ``first_period_occbin_update = inf``).  ``prediction``: ``P_init`` is the covariance of the
     prediction for period 1, not of the state of period 0 (DsgeSmoother.m without OccBin)."""
-    Z, Q, tol = ctx.Z, ctx.Q, ctx.kalman_tol
+    Z, tol = ctx.Z, ctx.kalman_tol
     Hd = np.diag(ctx.H)
     pp, T = Y.shape
     mm = ctx.mm
@@ -1468,13 +1618,19 @@ def _tv_forward(ctx, Y, a_init, P_init, data_index, TT, RR, CC, prediction=False
     v, Fi, Ki = np.zeros((pp, T)), np.zeros((pp, T)), np.zeros((T, mm, pp))
     Pn = np.array(P_init, float)
     an = np.asarray(a_init, float).copy()
-    for t in range(T):
+    d = 0
+    if diffuse is not None:               # the exact diffuse periods first; a, P1 and Fi of those are not used (P1 is zero there)
+        d = diffuse["d"]
+        a1[:, :d] = np.array(diffuse["a1"]).T
+        a[:, :d] = np.array(diffuse["a"]).T
+        an, Pn = diffuse["next_a"], diffuse["next_P"]
+    for t in range(d, T):
         if t == 0:
             an = TT[0] @ an + CC[0]
             if not prediction:
-                Pn = TT[0] @ Pn @ TT[0].T + RR[0] @ Q @ RR[0].T
+                Pn = TT[0] @ Pn @ TT[0].T + RR[0] @ ctx.Qt(0) @ RR[0].T
             from . import occbin_kernel as _ok
-            out = _ok.univariate_forward(ctx, Y, an, Pn, data_index, TT, RR, CC)
+            out = None if ctx.Qv is not None else _ok.univariate_forward(ctx, Y, an, Pn, data_index, TT, RR, CC)
             if out is not None:
                 return out
         a1[:, t] = an
@@ -1492,7 +1648,7 @@ def _tv_forward(ctx, Y, a_init, P_init, data_index, TT, RR, CC, prediction=False
         a[:, t] = at
         Tn, Cn = TT[t + 1], CC[t + 1]
         an = Tn @ at + Cn
-        Pn = Tn @ Pt @ Tn.T + RR[t + 1] @ Q @ RR[t + 1].T
+        Pn = Tn @ Pt @ Tn.T + RR[t + 1] @ ctx.Qt(t + 1) @ RR[t + 1].T
         Pn = (Pn + Pn.T) / 2
     a1[:, T] = an
     return a, a1, P1, v, Fi, Ki
@@ -1528,7 +1684,8 @@ class OccbinSmootherResult:
 
 
 def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None, lik_init=1, qz_criterium=1 - 1e-6,
-                    Harvey_scale_factor=10.0, kalman_tol=1e-10, want_V=False, initial_state=None) -> OccbinSmootherResult:
+                    Harvey_scale_factor=10.0, kalman_tol=1e-10, want_V=False, initial_state=None, Qvec=None, nk=1,
+                    want_PK=False, redux=False) -> OccbinSmootherResult:
     """OccBin smoother: Dynare's ``occbin.DSGE_smoother`` (with the default ``smoother_redux = false``:
     all endogenous variables are filter states). ``Y`` (pp x T) observations minus their steady
     state, ``Q`` covariance of the shocks, ``H`` of the measurement errors, ``obs_idx`` declaration
@@ -1541,6 +1698,14 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
        the simulation differ from those used by the smoother, a smoother with the matrices of the
        new regimes (at most ``smoother.max_number_of_iterations`` passes), including Dynare's
        "conditional smoother" attempt.
+
+    ``redux`` (``smoother_redux``): the filter is the same (all variables are states); the k-step forecasts are those of
+    DsgeSmoother.m's reconstruction.
+
+    ``nk`` (``options_.nk``, the largest ``filter_step_ahead``) and ``want_PK`` (``filter_covariance``): as Dynare, the k-step
+    forecasts ``dr['aK']`` (nk, mm, T + nk) and their covariances ``dr['PK']`` are those of the real-time pass, and ``dr['P']``
+    (mm, mm, T + 1: the one-step-ahead covariances) is that of the last pass.  ``Qvec`` (n_exo, n_exo, T + 1):
+    heteroskedastic_filter.
     """
     from .perturbation import dr_ordering
     o = dict(DEFAULTS) if options is None else dict(options)
@@ -1555,6 +1720,8 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
     Z = np.zeros((pp, n))
     Z[np.arange(pp), inv[obs_idx]] = 1.0
     ctx = _PKFContext(ob, order_var, Z, np.asarray(H, float), np.asarray(Q, float), o, prefix="smoother")
+    ctx.nk = nk = max(int(nk), 1)
+    ctx.Qv = None if Qvec is None else np.asarray(Qvec, float)
     if data_index is None:
         data_index = [np.flatnonzero(~np.isnan(Y[:, t])) for t in range(T)]
     state_dr = np.arange(counts["nstatic"], counts["nstatic"] + counts["npred"] + counts["nboth"])
@@ -1591,9 +1758,37 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
     V = V0 = None
     if want_V:
         lin_V, lin_V0 = lin_V
+    linK = np.zeros((nk, n, T + nk))
+    linK[0, :, 1:T + 1] = la1[:, 1:T + 1]
+    for t in range(T):
+        for j in range(1, nk):
+            linK[j, :, t + j + 1] = T0 @ linK[j - 1, :, t + j]
+
+    def variance(pa, TT_, RR_):
+        """Dynare's P of a smoother with given matrices: its P1, the one-step-ahead covariances for the periods 1..T + 1."""
+        out = np.zeros((n, n, T + 1))
+        out[:, :, :T] = np.moveaxis(pa[2], 0, -1)
+        Pt = pa[2][T - 1].copy()
+        for i in np.asarray(data_index[T - 1], int):
+            if pa[4][i, T - 1] > ctx.kalman_tol:
+                Pt = Pt - np.outer(pa[5][T - 1][:, i], pa[5][T - 1][:, i]) / pa[4][i, T - 1]
+                Pt = (Pt + Pt.T) / 2
+        Pn = TT_[T] @ Pt @ TT_[T].T + RR_[T] @ ctx.Qt(T) @ RR_[T].T
+        out[:, :, T] = (Pn + Pn.T) / 2
+        return out
+
+    def forecasts_solve(a, TT_):
+        """missing_DiffuseKalmanSmootherH3_Z.m with nk > 1 also simulates from every updated state of a smoother with given
+        matrices (the results are not kept) and stops if the solver does not converge."""
+        if nk == 1:
+            return
+        for t in range(T):
+            flag, _ = ctx.solver.solve(np.zeros((nk, ctx.nexo)), to_decl(a[:, t]), sim)
+            if flag:
+                raise OccbinError(f"missing_DiffuseKalmanSmootherH3_Z:: OccBin solver did not solve the model in period {t + 1}.")
     # --- 2. real-time smoother
     rt = _pkf_forward(ctx, Y, a_init, P_init, data_index, univariate=True, check_inf=False,
-                      first_period_occbin_update=fpou_s)
+                      first_period_occbin_update=fpou_s, want_PK=want_PK)
     rt_ok = rt.error_code == 0
     if rt_ok:
         alphahat, etahat, alphahat0, *vv = _univariate_backward(ctx, rt.a1, rt.P1, rt.v, rt.Fi, rt.Ki, rt.TT, rt.RR,
@@ -1601,14 +1796,32 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
         if want_V:
             V, V0 = vv
         regime_history = list(rt.regimes[:T + 1])
-        ahat, aK = rt.a0, rt.aK
+        ahat, aK = rt.a0, rt.aKk
+        PK = rt.PKk
+        if want_PK:
+            P_out = np.concatenate([np.moveaxis(rt.P1, 0, -1), rt.Pnext[:, :, None]], axis=2)   # Dynare returns P1
+        if redux:
+            # DsgeSmoother.m, smoother_redux: aK is simulated anew from each updated state, with the regimes of its period moved one
+            # period ahead and one iteration of the solver
+            aK = np.zeros((nk, n, T + nk))
+            for t in range(T):
+                reg = tuple(_shift_regime(rt.regimes[t]))
+                flag, o_ = ctx.solver.solve(np.zeros((nk, ctx.nexo)), to_decl(rt.a0[:, t]), dict(_sim_kwargs(o, "smoother"), maxit=1), init_regime=[reg])
+                if flag:
+                    raise OccbinError(f"DsgeSmoother (smoother_redux): the simulation from the updated state of period {t + 1} failed.")
+                for j in range(nk):
+                    aK[j, :, t + j + 1] = o_.piecewise[j, order_var] - ys[order_var]
     else:
         alphahat, etahat, alphahat0 = lin_alpha, lin_eta, lin_alpha0
         if want_V:
             V, V0 = lin_V, lin_V0
         regime_history = [base] * (T + 1)
-        ahat, aK = la, la1
+        ahat, aK = la, linK
+        PK = None
+        if want_PK:
+            P_out = variance((la, la1, lP1, lv, lFi, lKi), TTl, RRl)
     realtime_regimes = list(regime_history)
+    P_rt = P_out if want_PK else None
     regime_history0 = [list(regime_history)]
     sim = _sim_kwargs(o, "smoother")
     init_regime = list(regime_history)
@@ -1672,9 +1885,13 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
                 cond_converged = True
                 TT, RR, CC = matrices(outc)
                 alphahat, etahat, alphahat0 = c_alpha, c_eta, c_alpha0
-                if want_V:           # DsgeSmoother again with the conditional smoother's regime matrices and the original initial state
+                if want_V or want_PK or nk > 1:   # DsgeSmoother again with the conditional smoother's regime matrices
                     pa = _tv_forward(ctx, Y, a_init, P_init, data_index, TT, RR, CC)
-                    V, V0 = _univariate_backward(ctx, pa[1], pa[2], pa[3], pa[4], pa[5], TT, RR, data_index, a_init, P_init, True)[3:]
+                    forecasts_solve(pa[0], TT)
+                    if want_PK:
+                        P_out = variance(pa, TT, RR)
+                    if want_V:
+                        V, V0 = _univariate_backward(ctx, pa[1], pa[2], pa[3], pa[4], pa[5], TT, RR, data_index, a_init, P_init, True)[3:]
                 regime_history = c_regimes
     maxiter = int(o["smoother.max_number_of_iterations"])
     it, is_periodic = 1, False
@@ -1689,6 +1906,9 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
             TT, RR, CC = cur_TT
         it += 1
         a_, a1_, P1_, v_, Fi_, Ki_ = _tv_forward(ctx, Y, a_init, P_init, data_index, TT, RR, CC)
+        forecasts_solve(a_, TT)
+        if want_PK:
+            P_out = variance((a_, a1_, P1_, v_, Fi_, Ki_), TT, RR)
         alphahat, etahat, alphahat0, *vv = _univariate_backward(ctx, a1_, P1_, v_, Fi_, Ki_, TT, RR, data_index,
                                                                 a_init, P_init, want_V)
         if want_V:
@@ -1732,6 +1952,7 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
         warning_flag, error_flag = 322, 0
         alphahat, etahat, alphahat0 = sto["alphahat"], sto["etahat"], sto["alphahat0"]
         V, V0 = sto["V"], sto["V0"]
+        P_out = P_rt if want_PK else None
         final_regimes = realtime_regimes
         out = simulate(etahat, alphahat0, maxit=1)[1]       # None if it fails: oo_.occbin.smoother.simul is not written then
         is_changed = False
@@ -1739,12 +1960,12 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
         TT, RR, CC = sto_TT
         final_regimes = regime_history0[-2]
     res = OccbinSmootherResult(
-        smoothed=to_decl(alphahat).T, shocks=etahat.T, updated=to_decl(ahat).T, filtered=to_decl(aK[:, 1:T + 1]).T,
+        smoothed=to_decl(alphahat).T, shocks=etahat.T, updated=to_decl(ahat).T, filtered=to_decl(aK[0][:, 1:T + 1]).T,
         smoothed0=to_decl(alphahat0), regime_history=final_regimes, realtime_regime_history=realtime_regimes,
         linear_smoothed=to_decl(lin_alpha).T, linear_shocks=lin_eta.T, linear_updated=to_decl(la).T, error_flag=error_flag,
         warning_flag=warning_flag, iterations=it, regime_history_iter=regime_history0, ys=ys, converged=converged)
-    res.dr = dict(alphahat=alphahat, etahat=etahat, alphahat0=alphahat0, ahat=ahat, aK=aK, T0=T0, R0=R0,
-                  lin_alphahat=lin_alpha, lin_etahat=lin_eta, lin_alphahat0=lin_alpha0, lin_ahat=la, lin_aK=la1,
+    res.dr = dict(alphahat=alphahat, etahat=etahat, alphahat0=alphahat0, ahat=ahat, aK=aK, PK=PK, P=P_out if want_PK else None, T0=T0, R0=R0,
+                  lin_alphahat=lin_alpha, lin_etahat=lin_eta, lin_alphahat0=lin_alpha0, lin_ahat=la, lin_aK=linK,
                   V=V, V0=V0, lin_V=lin_V if want_V else None, lin_V0=lin_V0 if want_V else None,
                   TT=None if TT is None else np.asarray(TT), RR=None if RR is None else np.asarray(RR),
                   CC=None if CC is None else np.asarray(CC), order_var=order_var)

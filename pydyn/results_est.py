@@ -459,7 +459,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         lin["ahat"] = R.mat(d["lin_ahat"])
         lin["SteadyState"] = R.col(ys)
         lin["trend_coeff"] = R.col(res.TrendCoeffs[res.obs_index])
-        lin["aK"] = d["lin_aK"][None]                        # nk x endo_nbr x (T + nk) with nk = 1
+        lin["aK"] = d["lin_aK"]                              # nk x endo_nbr x (T + nk)
         lin["T0"] = R.mat(d["T0"])
         lin["R0"] = R.mat(d["R0"])
         lin["decomp"] = R.empty()
@@ -489,7 +489,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             sm_["ahat"] = R.mat(d["ahat"])
             sm_["SteadyState"] = R.col(ys)
             sm_["trend_coeff"] = R.col(res.TrendCoeffs[res.obs_index])
-            sm_["aK"] = d["aK"][None]
+            sm_["aK"] = d["aK"]
             if d["TT"] is not None:
                 sm_["T0"] = R.mat(np.moveaxis(d["TT"], 0, -1))
                 sm_["R0"] = R.mat(np.moveaxis(d["RR"], 0, -1))
