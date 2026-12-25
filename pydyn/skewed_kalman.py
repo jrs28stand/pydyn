@@ -86,6 +86,9 @@ def filter_options(o):
     """``options_.skewed_kalman`` as arguments of :func:`kalman_filter`."""
     o = o or {}
     f = str(o.get("mvnlogcdf", _sn.MENDELL))
+    if f not in (_sn.MENDELL, _sn.MVNCDF):
+        raise SkewedFilterError(f"skewed_kalman_mvnlogcdf = '{f}': the possible values are '{_sn.MENDELL}' and '{_sn.MVNCDF}' (Dynare 7.2 stops with an "
+                                "undefined variable)")
     return dict(prune_tol=float(o.get("prune_tol", 0.01)), mvnlogcdf=f, transform=_set(o.get("rank_deficiency_transform", False)))
 
 
@@ -180,8 +183,9 @@ def kalman_filter(Y, a, P, T, R, z, csn, H, *, presample=0, kalman_tol=1e-10, re
     else:
         GS_e = al.mul(G_e, S_e)
         D22 = D_e + al.mul(GS_e, G_e.T)
-    if not transform and mvnlogcdf == _sn.MENDELL:
-        out = _ckernel.skewed_filter(Y, a, P, T, z, H, mu_e, S_e, GS_e, D22, nu_e, kalman_tol, rescale, prune_tol, _rl.regroup())
+    if not transform and mvnlogcdf in (_sn.MENDELL, _sn.MVNCDF):
+        cdf = 0 if mvnlogcdf == _sn.MENDELL else 1 if al.exact or "mvncdf_filter_columns" in _sn.AS_DYNARE else 2
+        out = _ckernel.skewed_filter(Y, a, P, T, z, H, mu_e, S_e, GS_e, D22, nu_e, kalman_tol, rescale, prune_tol, cdf, _rl.regroup())
         if out is not None:
             return (math.inf, None) if out is False else (-1 * float(_sn._seq(out[presample:])), -1 * out)
     mu, Sigma, Gamma, nu, Delta = np.asarray(a, float), P, np.zeros((n, n)), np.zeros(n), np.eye(n)

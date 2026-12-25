@@ -113,7 +113,7 @@ def lib():
     L.pydyn_csn_gradient.restype = _i
     L.pydyn_csn_gradient.argtypes = [ctypes.c_int64, _vp, _vp, _i, _vp]
     L.pydyn_skewed_filter.restype = _i
-    L.pydyn_skewed_filter.argtypes = [_i] * 4 + [_vp] * 11 + [_d, _i, _d, _i, _vp, _i, _i, _vp, _vp]
+    L.pydyn_skewed_filter.argtypes = [_i] * 4 + [_vp] * 11 + [_d, _i, _d, _i, _i, _vp, _i, _i, _vp, _vp]
     L.pydyn_simult2_cov.restype = None
     L.pydyn_simult2_cov.argtypes = [_i] * 4 + [_vp] * 9 + [_i, _i, _vp, _vp]
     L.pydyn_lssi2.restype = None
@@ -1934,7 +1934,7 @@ def _svd_work(fn, n):
     return k
 
 
-def skewed_filter(Y, a, P, T, z, H, mu_e, S_e, GS_e, D22, nu_e, kalman_tol, rescale, prune_tol, fast):
+def skewed_filter(Y, a, P, T, z, H, mu_e, S_e, GS_e, D22, nu_e, kalman_tol, rescale, prune_tol, cdf, fast):
     """The pruned skewed Kalman filter (``_ckernels/csn.c``, pydyn.skewed_kalman.kalman_filter): the log densities, ``False`` where Dynare
     leaves the filter, or None when the Python code has to run."""
     L = _lib if _tried else lib()
@@ -1952,7 +1952,7 @@ def skewed_filter(Y, a, P, T, z, H, mu_e, S_e, GS_e, D22, nu_e, kalman_tol, resc
     q = max(_gesvd[2], n + 8 * ne)
     lwork = _svd_work(fn, n)
     while True:
-        st = L.pydyn_skewed_filter(pp, smpl, n, ne, *map(_addr, F), _addr(z), *map(_addr, F2), kalman_tol, int(bool(rescale)), prune_tol,
+        st = L.pydyn_skewed_filter(pp, smpl, n, ne, *map(_addr, F), _addr(z), *map(_addr, F2), kalman_tol, int(bool(rescale)), prune_tol, cdf,
                                    int(fast), fn, lwork, q, _addr(lik), ctypes.addressof(top))
         if st != 3 or q > n + ne * smpl:
             break

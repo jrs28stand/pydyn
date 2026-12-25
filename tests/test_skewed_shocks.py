@@ -246,6 +246,7 @@ def test_other_refusals(tmp_path):
     # Octave's mvncdf stops on the filter's column vectors, so that every draw is rejected
     assert "became singular" in message(HEAD + EST + CALL.format(",kalman_algo=5,skewed_kalman_mvnlogcdf='mvncdf'"), tmp_path,
                                         octave_exact=rl.available(), replicate_dynare_bugs=True)
+    assert "the possible values are" in message(HEAD + EST + CALL.format(",kalman_algo=5,skewed_kalman_mvnlogcdf='foo'"), tmp_path)
     assert "doesn't exist" in message(HEAD + "set_shock_skew_value('nope', 0.1);", tmp_path)
 
 

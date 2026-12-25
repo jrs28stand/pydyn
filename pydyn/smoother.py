@@ -1286,7 +1286,7 @@ def _smooth_skewed(model, opts, estimation, theta, sol, G, Hs, Q, Hme, Yd, mf, y
         alphahat, _, etahat, alphahat0 = _sk.kalman_smoother(Yd, a, P, T, R, z, csn, Hme, kalman_tol=float(opts["kalman_tol"]),
                                                              rng=getattr(model, "_dynare_stream", None),
                                                              as_written=_sk.as_dynare("smoother_rounding", model), **o)
-    except (CSNError, LyapunovError, KalmanSteadyStateError) as exc:
+    except (CSNError, LyapunovError, KalmanSteadyStateError, _sk.SkewedFilterError) as exc:
         err = SmootherError(str(exc))
         err.matlab_message = str(exc)
         raise err from None

@@ -1818,8 +1818,10 @@ class Estimation:
         if opts["kalman_algo"] not in (0, 1, 2, 3, 4, 5):
             raise NotImplementedError(f"kalman_algo={opts['kalman_algo']} is not implemented")
         if type(self).checks_skewness:                    # dynare_estimation_init.m
-            from .skewed_kalman import check_options, SkewedFilterError
+            from .skewed_kalman import check_options, filter_options, SkewedFilterError
             try:
+                if opts["kalman_algo"] == 5:
+                    filter_options(opts["skewed_kalman"])
                 check_options(lambda k, d=None: opts.get(k, raw.get(k, d)), len(getattr(model, "Skew_e", ())) > 0,
                               any(is_skew(e) for e in model.estimated_entries()))
             except SkewedFilterError as exc:

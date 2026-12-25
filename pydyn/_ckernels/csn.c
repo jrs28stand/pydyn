@@ -205,6 +205,18 @@ CLONES static int log_cdf(I n, double *cov, double *x, int fast, double *w, doub
     return pydyn_mendell_elston(n, x, cov, 6.0, 38.0, fast, w, out);
 }
 
+/* log (mvncdf (x, nu, cov)) as the filter calls it, x holding x - nu: 0 without a dimension, the normal distribution function for one;
+ * 1 where Octave's package stops (two and more dimensions given as columns, a variance that is not positive); 2: left to Python */
+static int log_mvncdf(I n, const double *cov, const double *x, int kind, double *out)
+{
+    if (n == 0) { *out = 0.0; return 0; }
+    if (n > 1) return kind;
+    if (!(cov[0] > 0)) return 1;
+    const double p = 0.5 * erfc(-(x[0] / sqrt(cov[0])) / sqrt(2.0));
+    *out = log(p);
+    return 0;
+}
+
 /* The gradient of the distribution function of N(0, D1) at -nu, as csn_mean.m takes it: der[j] = density of variable j times the
  * distribution function of the others given j.  D1 (q x q).  Returns 0, 1 (Octave's erfc stops) or 4 (no memory). */
 int pydyn_csn_gradient(int64_t q, const double *D1, const double *nu, int fast, double *der)
@@ -256,12 +268,12 @@ static int pinv(gesvd_t gesvd, I n, double *A, double *X, double *work, int lwor
 }
 
 /* The filter.  Y (pp x smpl), a (n), P, T (n x n), z (pp positions, 0-based), H (pp x pp), mu_e (n), S_e (n x n), GS_e (ne x n), D22 (ne x ne),
- * nu_e (ne): column-major; lik (smpl) the log densities.  lwork: dgesvd's workspace.  qmax: the largest number of skewness dimensions the
+ * nu_e (ne): column-major; cdf: 0 the approximation of Mendell and Elston, 1 or 2 mvncdf (see log_mvncdf); lik (smpl) the log densities.  lwork: dgesvd's workspace.  qmax: the largest number of skewness dimensions the
  * work space allows.  Returns 0; 1: Dynare leaves the filter (minus log likelihood = Inf); 2: the Python code has to run (a matrix that is
  * not finite, a routine that failed); 3: qmax is too small; 4: no memory. */
 int pydyn_skewed_filter(int pp_, int smpl, int n_, int ne_, const double *Y, const double *a, const double *P0, const double *T, const int *z,
                         const double *H, const double *mu_e, const double *S_e, const double *GS_e, const double *D22, const double *nu_e,
-                        double kalman_tol, int rescale, double prune_tol, int fast, void *gesvd_, int lwork, int qmax_, double *lik, int *qtop)
+                        double kalman_tol, int rescale, double prune_tol, int cdf, int fast, void *gesvd_, int lwork, int qmax_, double *lik, int *qtop)
 {
     const I pp = pp_, n = n_, ne = ne_, Q = qmax_;
     gesvd_t gesvd = (gesvd_t)gesvd_;
@@ -432,9 +444,9 @@ int pydyn_skewed_filter(int pp_, int smpl, int n_, int ne_, const double *Y, con
         mul(q2, pp, 1, Ks, e, Ke);
         double top, bottom;
         for (I i = 0; i < q2; i++) x[i] = 0.0 - v[i];
-        if (log_cdf(q2, Db, x, fast, w, &bottom)) { ret = 1; goto end; }
+        if ((ret = cdf ? log_mvncdf(q2, Db, x, cdf, &bottom) : log_cdf(q2, Db, x, fast, w, &bottom))) goto end;
         for (I i = 0; i < q2; i++) x[i] = Ke[i] - v[i];
-        if (log_cdf(q2, Dy, x, fast, w, &top)) { ret = 1; goto end; }
+        if ((ret = cdf ? log_mvncdf(q2, Dy, x, cdf, &top) : log_cdf(q2, Dy, x, fast, w, &top))) goto end;
         double quad = 0.0;
         for (I i = 0; i < pp; i++) he[i] = 0.5 * e[i];
         for (I j = 0; j < pp; j++) {
