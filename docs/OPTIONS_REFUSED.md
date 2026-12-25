@@ -87,7 +87,7 @@ The other rows of this table are done (see the two "Done" sections).
 
 | Name | What it does | Dynare | pydyn has the method? | Effort |
 |---|---|---|---|---|
-| Estimated initial states with: the slice sampler's `maximize` and multimodal rotated options, prior restrictions | Rare combinations. (With the heteroskedastic or the diffuse filter Dynare stops, and so does pydyn; newrat cannot occur: the option is for the slice sampler only) | works or unknown (S, not run) | partly | left refused: more than two hours |
+| Estimated initial states with: the slice sampler's `maximize` at `mode_compute=5`, and `draw_init_state_with_rotated_slice` with modes | The multimodal directions, `maximize` with other optimisers and prior restrictions are done (`tests/test_initial_states_rare.py`) | `maximize` 5: did not finish in 10 minutes on a small model, so unverified. Rotated draws with modes: Dynare stops (suspected bug) | no | left refused: newrat with estimated initial states needs the per-period likelihood (about 2 h), and cannot be checked against Octave in reasonable time |
 | The rest of `dseries` (`chain`, `backcast`, `insert`, other filters, tags, spreadsheets) | Rare transformations and formats | works | the common ones are done | large, 4 h; left refused |
 
 

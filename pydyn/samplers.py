@@ -29,13 +29,13 @@ MCMC samplers (``posterior_sampler_iteration.m``)
 Sequential Monte Carlo (``matlab/estimation/smc``): :func:`hssmc` (Herbst and Schorfheide) and :func:`dsmh`
     (dynamic striated Metropolis-Hastings); :meth:`Estimation.sample` returns an :class:`SMCResult` for them.
 Estimated initial states (``estimate_initial_states_endogenous_prior``, slice sampler only): ``draw_init_state_from_smoother`` (the
-    default with the option; :mod:`pydyn.init_states`), for one new chain started at the prior mode, without ``rotated``,
-    ``use_prior_draws``, ``slice_initialize_with_mode``, ``fast_likelihood_evaluation_for_rejection``.
+    default with the option) or ``draw_init_state_with_rotated_slice`` (:mod:`pydyn.init_states`), with the coordinate, rotated,
+    multimodal and ``maximize`` variants.
 ``'dime_mcmc'`` is in :mod:`pydyn.dime`.
 ``'online'`` (Liu and West) is in :mod:`pydyn.online`.
-Refused: ``draw_init_state_with_rotated_slice`` (rotated_slice_sampler.m with
-    estimated initial states), ``draw_init_state_from_smoother`` without estimated initial states, and ``maximize`` /
-    ``maximize_using_mh_bounds``.
+Refused: ``use_prior_draws`` with estimated initial states (Dynare does not finish), the rotated state draws together with
+    modes and ``draw_init_state_from_smoother`` without estimated initial states (Dynare stops), ``maximize`` with
+    ``mode_compute=5`` and estimated initial states.
 
 Bounds, as Dynare 7.2 does it (verified against Dynare's chains): the posterior kernel is evaluated with the prior
 support (``prior_trunc`` applied) as bounds, but the samplers check their proposals against the bounds of the mode
@@ -296,13 +296,17 @@ def sampler_options(method, spec=None, est=None, nblocks=None, warn=True) -> dic
                 raise NotImplementedError("slice: use_prior_draws with estimate_initial_states_endogenous_prior is refused: Dynare 7.2 "
                                           "never finds a valid prior draw (slice_sampler.m fixes the bounds of the initial states at "
                                           "their current values) and does not finish")
-            if opts.get("maximize") or opts.get("maximize_using_mh_bounds"):
-                raise NotImplementedError("slice: the maximize options with estimated initial states are not ported")
-            if opts.get("mode") or opts.get("mode_files") is not None:
-                raise NotImplementedError("slice: the multimodal rotated slice with estimated initial states is not ported")
-        if opts["maximize"] or opts["maximize_using_mh_bounds"]:
-            raise NotImplementedError("slice: the maximize options (an optimiser in place of the slice draws) are not "
-                                      "ported")
+            if (opts.get("mode") or opts.get("mode_files") is not None) and opts["draw_init_state_with_rotated_slice"] \
+                    and not opts["draw_init_state_from_smoother"]:
+                # slice_sampler.m draws the states with rotated_slice_sampler and keeps sampler_options.mode, so the
+                # directions are those between the modes and not the states' own: Octave stops
+                raise NotImplementedError("slice: draw_init_state_with_rotated_slice with modes is refused: Dynare 7.2 moves "
+                                          "along the differences between the modes there and stops")
+            if opts["maximize"] and opts["mode_compute"] == 5:
+                raise NotImplementedError("slice: maximize with mode_compute=5 (its default) and estimated initial states is not "
+                                          "supported: give 'mode_compute',4 among the posterior_sampler_options")
+        if opts["maximize_using_mh_bounds"] and not opts["maximize"]:
+            raise SamplerError("check_posterior_sampler_options:: the maximize_using_mh_bounds requires the maximize option.")
         if opts["use_prior_draws"]:
             opts["use_prior_draws"] = True
     if method == "dsmh" and (opts["N"] * opts["G"]) % opts["M"] != 0:
@@ -1505,6 +1509,19 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
     # TaRB optimiser
     if method == TARB:
         optimizer = optimizer or _tarb_optimizer(est, opts)
+    maximize = None
+    if method == SLICE and opts["maximize"]:
+        # posterior_sampler_iteration.m: each "draw" is a full mode search from the last one by mode_compute, with the
+        # estimation's optim options and the sampler's bounds
+        maximize = _tarb_block_minimizer(est, {}, opts["mode_compute"])
+    if method == SLICE and opts["maximize_using_mh_bounds"]:
+        if previous is None:
+            raise SamplerError("check_posterior_sampler_options:: the maximize_using_mh_bounds requires the load_mh_file option.")
+        # check_posterior_sampler_options.m: the search stays near the range of the stored draws
+        stored = np.asarray(previous.draws, float).reshape(-1, est.n)
+        lo, hi = stored.min(axis=0), stored.max(axis=0)
+        slb, sub = (np.maximum(np.minimum(lo * 0.99, lo - 1e-6), 0.5 * (lo + slb)),
+                    np.minimum(np.maximum(hi * 1.01, hi + 1e-6), 0.5 * (hi + sub)))
     chol_prop = None if d is None else d * js[None, :]
     student = opts.get("proposal_distribution") == "rand_multivariate_student"
     if method == IMH and student and "student_degrees_of_freedom" not in opts:
@@ -1530,15 +1547,26 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
         def pdraw(r=r):
             return prior_draw(est.prior, mlb, mub, r, gen)
         for t in range(replic):
-            if method == SLICE:
+            if method == SLICE and maximize is not None:
+                x = maximize(lambda v: est.objective(v, bounds=(mlb, mub)), np.array(x, float), np.arange(est.n), r, [0],
+                                   bounds=(slb, sub), assemble=lambda v: v, kernel_bounds=(mlb, mub))[0]
+                lp = logpost(x)                     # -fval of the optimiser
+                a, ne = True, 1.0
+            elif method == SLICE:
                 rep_bugs = bool(getattr(est.model, "_replicate_dynare_bugs", False))
                 if opts["rotated"]:
                     if opts.get("mode"):
                         Vm = multimodal_directions(x, opts["mode"], r)
                         x, lp, nev = rotated_slice_iteration(logpost, x, slb, sub, Vm, None, r, rejection=rejpost,
-                                                             rejection_penalty=rej_pen)
+                                                             rejection_penalty=rej_pen, init_states=istates)
+                        if istates is not None:
+                            # slice_sampler.m: the states are drawn after the rotated part, and the coordinate part draws
+                            # them again at its end
+                            x, lp, nev_i = istates.draw((False, 5), x, lp, r)
+                            nev[istates.index[0]] += nev_i
                         x, lp, nev2, prior_flags[j] = slice_iteration(logpost, x, slb, sub, W1, r, pdraw,
-                                                                      prior_flags[j], lp, log, replicate_bugs=rep_bugs,
+                                                                      prior_flags[j], lp, log, init_states=istates,
+                                                                      replicate_bugs=rep_bugs,
                                                                       rejection=rejpost, rejection_penalty=rej_pen)
                         nev = np.sum(nev) + np.sum(nev2)
                     else:

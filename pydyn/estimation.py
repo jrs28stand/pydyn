@@ -3320,13 +3320,14 @@ class Estimation:
         if self.options["endogenous_prior"]:
             lp = lp + self._endogenous_prior(theta)
         if self._groups["i"] and not getattr(self, "_unconditional", False):
-            if self.prior_restrictions is not None:
-                raise NotImplementedError("prior_restrictions with estimated initial states")
             # dsge_likelihood.m: fval = likelihood - lnpriorendoinitstate - (lnprior - lnpriorinitstate): the declared prior of the
             # 'init' parameters is replaced by the endogenous prior
             ip = self._init_prior()
             lninit = ip.logpdf(theta[self._i_offset:self._i_offset + len(self._groups["i"])])
-            return -((-ll) - self._lnprior_endo_init - (lp - lninit))
+            value = -((-ll) - self._lnprior_endo_init - (lp - lninit))
+            if self.prior_restrictions is not None:
+                value = value + float(self.prior_restrictions(theta))    # dsge_likelihood.m: fval = fval - tmp
+            return value
         if self.prior_restrictions is not None:
             lp = lp + float(self.prior_restrictions(theta))      # dsge_likelihood.m: fval = fval - tmp
         return ll + lp
