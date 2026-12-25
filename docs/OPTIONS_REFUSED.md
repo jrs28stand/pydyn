@@ -88,7 +88,6 @@ The other rows of this table are done (see the two "Done" sections).
 | Name | What it does | Dynare | pydyn has the method? | Effort |
 |---|---|---|---|---|
 | Estimated initial states with: the slice sampler's `maximize` and multimodal rotated options, prior restrictions | Rare combinations. (With the heteroskedastic or the diffuse filter Dynare stops, and so does pydyn; newrat cannot occur: the option is for the slice sampler only) | works or unknown (S, not run) | partly | left refused: more than two hours |
-| `options_.plot_shock_decomp.q2a` | Annual squeeze of a quarterly realtime decomposition | works (S) | no: needs `annualized_shock_decomposition.m` (340 lines), `quarterly2annual` and the `aoa` plot, which only act on a realtime decomposition. Left refused: more than two hours | large, 4 h |
 | `occbin.make_chart` | Free-form chart helper | works (S) | draws nothing | medium, 3 h |
 | The rest of `dseries` (`chain`, `backcast`, `insert`, other filters, tags, spreadsheets) | Rare transformations and formats | works | the common ones are done | large, 4 h; left refused |
 

@@ -2303,6 +2303,16 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             my += [int(x) for x in np.asarray(farr(iv), float).ravel()]
         if isinstance(info, Struct) and "i_var" in info:
             my += [int(x) for x in np.asarray(farr(info["i_var"]), float).ravel()]
+        from .q2a import q2a_of
+        chosen = [str(allnames_[i - 1]) for i in my]
+        for e in [e for e in q2a_of(self) or [] if str(e.get("qname", "")) in chosen]:
+            # the auxiliary variable of a kept variable's annual squeeze is kept too
+            if "aux" not in e:
+                raise R.ResultsError("squeeze_shock_decomposition: options_.plot_shock_decomp.q2a has no field aux (Dynare "
+                                     "stops: give aux=0 where there is none)")
+            if isinstance(e["aux"], Struct):
+                iv = BUILTINS["varlist_indices"](self.I, [Cell([str(e["aux"]["y"])], (1, 1)), endo_names], 1)
+                my += [int(x) for x in np.asarray(farr(iv), float).ravel()]
         if not my:
             print("Nothing has been squeezed: there is no list of variables for it!")
             return

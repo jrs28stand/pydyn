@@ -156,6 +156,24 @@ Kept as Dynare, for the owner's ruling:
 - A draw whose regimes are periodic keeps the last regimes of the search, where the classical smoother steps back one iteration
   (`prior_posterior_statistics_core.m` calls `DSGE_smoother` without the data).
 
+## Shock decomposition figures: type, realtime, dates, the annual squeeze (25 Dec 2026)
+
+`pydyn.dynare()` now draws `plot_shock_decomposition` with `type` (qoq, yoy, aoa), `realtime`, `vintage`, `plot_init_date`,
+`plot_end_date` and `options_.plot_shock_decomp.q2a`, and writes the matching spreadsheets. The annual numbers match Octave to
+1e-10 (`tests/test_q2a.py`). Still refused in these figures: `use_shock_groups`, `detail_plot`, `init2shocks`, `interactive`
+(`pydyn.plotting` has the first three).
+
+Refused because Dynare stops or gives nonsense. Suspected bugs, for the owner's ruling:
+
+- q2a without `name` stops (`gtxt` undefined); with `type=0` it also needs `gname` and `tex_gname`.
+- q2a with `aux` and no realtime stops: `plot_shock_decomposition.m` asks for the auxiliary decomposition without
+  `get_decomp_only` and gets the whole `oo_`.
+- `plot_init_date` or `plot_end_date` outside the sample stops in the warning meant to report it.
+- q2a type 4 of a series that changes sign gives complex numbers.
+- `squeeze_shock_decomposition` stops when a q2a entry has no `aux` field.
+
+Kept as Dynare: with `flip`, q2a and a realtime decomposition the sign is flipped twice.
+
 ## OccBin's piecewise Kalman filter is not bit for bit in Octave mode
 
 Likelihoods agree with Dynare 7.2 under Octave to about 1e-14, not exactly. With `mode_compute=5` the finite differences of the search

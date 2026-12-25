@@ -294,14 +294,17 @@ class FiguresMixin:
         from .matlab import farr, arrn
         xls = self.opt_flag("plot_shock_decomp.write_xls")            # written whatever nograph says
         draw = self.fig_on() and not self.opt_flag("no_graph.plot_shock_decomposition")
-        if not (draw or xls):
+        from .q2a import plot_data, q2a_of
+        # the annual squeeze is computed even when nothing is drawn: Dynare stops on a bad q2a under nograph too
+        squeeze = self.opt("plot_shock_decomp.type", None) == "aoa" and q2a_of(self) is not None \
+            and not self.opt("plot_shock_decomp.use_shock_groups", "")
+        if not (draw or xls or squeeze):
             return
         R = _R_()
-        refuse = {"plot_shock_decomp.use_shock_groups": "use_shock_groups", "plot_shock_decomp.type": "type",
-                  "plot_shock_decomp.detail_plot": "detail_plot", "plot_shock_decomp.plot_init_date": "plot_init_date",
-                  "plot_shock_decomp.plot_end_date": "plot_end_date",
+        refuse = {"plot_shock_decomp.use_shock_groups": "use_shock_groups",
+                  "plot_shock_decomp.detail_plot": "detail_plot",
                   "plot_shock_decomp.interactive": "interactive", "plot_shock_decomp.forecast_length": "forecast_length",
-                  "plot_shock_decomp.realtime": "realtime", "plot_shock_decomp.init2shocks": "init2shocks"}
+                  "plot_shock_decomp.init2shocks": "init2shocks"}
         for key, nm in refuse.items():
             v = self.opt(key, None)
             if v is not None and not (isinstance(v, np.ndarray) and v.size == 0) and v is not False and v != "" \
@@ -318,19 +321,33 @@ class FiguresMixin:
         steadystate = self.opt_flag("plot_shock_decomp.steadystate")
         fig_name = str(self.opt("plot_shock_decomp.fig_name", "") or "")
         fig_name = (" " + fig_name) if fig_name else ""
+        # type, realtime and the plot dates: pydyn/q2a.py prepares the numbers (the plain case below is unchanged)
+        timed = bool(self.opt("plot_shock_decomp.type", "")) or bool(int(self.opt("plot_shock_decomp.realtime", 0) or 0))
+        for key in ("plot_init_date", "plot_end_date"):
+            v = self.options_["plot_shock_decomp"].get(key) if "plot_shock_decomp" in self.options_ else None
+            timed = timed or not (v is None or getattr(v, "size", None) == 0 or getattr(v, "ndat", None) == 0
+                                  or (isinstance(v, str) and not v))
         if ft:
             fig_name += f" {ft} forecast"
-        if flip:
-            fig_name += " flip"
-        if diff:
-            fig_name += " diff"
-        z = np.array(arrn(self.oo_["forecast_shock_decomposition"][ft] if ft else
-                          self.oo_["initval_decomposition" if init_cond else "shock_decomposition"]), float)
+        realtime = int(self.opt("plot_shock_decomp.realtime", 0) or 0)
+        if not realtime:
+            if flip:
+                fig_name += " flip"
+            if diff:
+                fig_name += " diff"
+        stored = ("forecast_shock_decomposition" if ft else "initval_decomposition" if init_cond else
+                  "realtime_shock_decomposition" if realtime else "shock_decomposition")
+        z = np.array(arrn(self.oo_[stored][ft] if ft else self.oo_[stored]["pool"] if realtime else self.oo_[stored]), float)
         if z.ndim == 2:
             z = z[:, :, None]
         info = self.oo_["shock_decomposition_info"]
-        parameter_set = str(info["forecast"][ft]["parameter_set"] if ft else
-                            info["initval_decomposition"]["parameter_set"] if init_cond else info["parameter_set"])
+        if realtime:
+            name = {1: "realtime_shock_decomposition", 2: "realtime_conditional_shock_decomposition",
+                    3: "realtime_forecast_shock_decomposition"}.get(realtime, "realtime_shock_decomposition")
+            parameter_set = str(info.get(name, info["realtime_shock_decomposition"])["parameter_set"])
+        else:
+            parameter_set = str(info["forecast"][ft]["parameter_set"] if ft else
+                                info["initval_decomposition"]["parameter_set"] if init_cond else info["parameter_set"])
         dr = self.oo_.get("dr")
         ss = dr["ys"] if hasattr(dr, "keys") and "ys" in dr else self.oo_["steady_state"]
         ss = np.asarray(farr(ss), float).ravel()
@@ -347,13 +364,25 @@ class FiguresMixin:
         elif max(np.asarray(i_var, int).ravel(), default=0) > len(endo_names):        # epilogue variables
             endo_names += [str(s) for s in self.M_["epilogue_names"].items]
             ss = np.asarray(farr(self.oo_["shock_decomposition_info"]["epilogue_steady_state"]), float).ravel()
-        if diff:
-            z[:, :, 1:] = z[:, :, 1:] - z[:, :, :-1]
-            z[:, :, 0] = np.nan
-            ss = ss * 0
-        if flip:
-            z = -z
-            ss = -ss
+        data = None
+        if timed or squeeze:
+            data = plot_data(self, [int(j) for j in np.asarray(i_var, int).ravel()], endo_names, ss, init_cond, ft)
+            z, ss, endo_names = data["z"], data["ss"], data["names"]
+            i_var = np.arange(1, len(endo_names) + 1)
+            fig_name += data["suffix"]
+            if realtime:
+                if flip:
+                    fig_name += " flip"
+                if diff:
+                    fig_name += " diff"
+        else:
+            if diff:
+                z[:, :, 1:] = z[:, :, 1:] - z[:, :, :-1]
+                z[:, :, 0] = np.nan
+                ss = ss * 0
+            if flip:
+                z = -z
+                ss = -ss
         shock_names = orig_endo_names if init_cond else [str(s) for s in self.M_["exo_names"].items]
         comp_nbr = z.shape[1] - 1
         if init_cond and comp_nbr > 18:
@@ -371,7 +400,7 @@ class FiguresMixin:
         preamble_fig = "_initval_decomposition_" if init_cond else "_shock_decomposition_"
         gend = z.shape[2]
         from .dates import Date
-        d0 = getattr(self, "_sd_initial_date", None) or Date(1, 1)
+        d0 = data["first"] if data is not None else getattr(self, "_sd_initial_date", None) or Date(1, 1)
         if d0.freq not in (1, 2, 4, 12):
             raise R.ResultsError("plot_shock_decomposition: the date axis of a weekly or daily sample is not supported")
         freq = d0.freq
