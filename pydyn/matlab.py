@@ -3551,8 +3551,23 @@ _anyall("all", np.all)
 @bi("find")
 def _find(I, a, nout):
     _nargs(a, 1, 3, "find")
-    if nout > 1:
-        raise Unsupported("find with several outputs")
+    if nout > 1:                                     # [i, j] and [i, j, v]: column-major subscripts, shapes as Octave's find.m
+        if len(a) > 1 or nout > 3:
+            raise Unsupported("find with several outputs and a limit, or more than three outputs")
+        x = arrn(a[0])
+        if x.ndim > 2:
+            raise Unsupported("find with several outputs of an array with more than two dimensions")
+        x = np.atleast_2d(x)
+        nz = (x != 0) | (np.isnan(x) if x.dtype.kind == "f" else False)
+        j, i = np.nonzero(nz.T)
+        row_ = x.shape[0] == 1 and x.shape[1] != 1
+
+        def out(v):
+            return v.reshape(1, -1) if row_ else v.reshape(-1, 1)
+        res = [ret(out((i + 1).astype(float))), ret(out((j + 1).astype(float)))]
+        if nout == 3:
+            res.append(ret(out(x[i, j])))
+        return res
     x = arrn(a[0])
     if x.dtype != bool and np.isnan(x).any():
         x = np.where(np.isnan(x), 1.0, x)               # NaN is non-zero

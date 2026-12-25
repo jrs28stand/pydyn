@@ -36,13 +36,12 @@
    "expect": "online"
   },
   {
-   "feature": "Dynare's unit tests of internal functions of the identification toolbox, called from MATLAB lines (set_prior, identification.get_perturbation_params_derivs with d2flag, identification.legacy_dynamic_g1 ...)",
+   "feature": "Dynare's unit test of internal functions of the identification toolbox BrockMirman_PertParamsDerivs (get_perturbation_params_derivs with d2flag=1, identification.legacy_dynamic_g1, the generated dynamic_g2/g3 package functions)",
    "reason": "the numbers are tested directly: tests/test_mom.py compares pydyn.perturbation_params_derivs with the true derivatives of BrockMirman_PertParamsDerivs.mod",
    "ids": [
-    "analytic_derivatives/BrockMirman_PertParamsDerivs",
-    "analytic_derivatives/burnside_3_order_PertParamsDerivs"
+    "analytic_derivatives/BrockMirman_PertParamsDerivs"
    ],
-   "expect": "find with several outputs|set_prior|get_perturbation_params_derivs"
+   "expect": "d2flag|legacy_dynamic|dynamic_g[23]|unfold_g3|not supported|unknown function"
   }
  ]
 }

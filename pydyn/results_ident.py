@@ -69,7 +69,9 @@ def _mat(v, key=None):
 class IdentificationMixin:
     def _functions_ident(self):
         return {"rank": self.fn_rank, "lyapunov_symm": self.fn_lyapunov_symm,
-                "identification_get_minimal_state_representation": self.fn_identification_get_minimal_state_representation}
+                "identification_get_minimal_state_representation": self.fn_identification_get_minimal_state_representation,
+                "identification.get_perturbation_params_derivs": self.fn_identification_get_perturbation_params_derivs,
+                "set_prior": self.fn_set_prior}
 
     # ------------------------------------------------------------------ MATLAB functions of .mod files
     def fn_rank(self, args, nargout):
@@ -98,6 +100,75 @@ class IdentificationMixin:
             kw["complex_threshold"] = float(np.asarray(farr(args[4]), float).ravel()[0])
         x, u = lyapunov_symm(np.asarray(farr(args[0]), float), np.asarray(farr(args[1]), float), **kw)
         return [R.mat(x), R.mat(u)] if u.size else [R.mat(x), np.zeros((0, 0))]
+
+    def fn_set_prior(self, args, nargout):
+        """``[xparam1, estim_params_] = set_prior(estim_params_, M_, options_)``: the initial values of the estimated parameters,
+        the prior mean where none is given (the prior mode with ``initialize_estimated_parameters_with_the_prior_mode``)."""
+        from .matlab import truth
+        from .results_mi import EstimParams
+        R = _R()
+        if len(args) != 3 or not isinstance(args[0], EstimParams) or nargout > 2:
+            raise _unsupported("set_prior: only [xparam1, estim_params_] = set_prior(estim_params_, M_, options_)", "function")
+        est = self._ppf_estimation()
+        if est is None:
+            raise _unsupported("set_prior: no estimated parameters", "function")
+        x = np.array(est.x0, float)
+        if "initialize_estimated_parameters_with_the_prior_mode" in args[2] \
+                and truth(args[2]["initialize_estimated_parameters_with_the_prior_mode"]):
+            from .smoother import prior_mode
+            x = np.where(np.isnan(prior_mode(est.prior)), est.prior.p1, prior_mode(est.prior))
+        return [R.col(x), args[0]][:max(nargout, 1)]
+
+    def fn_identification_get_perturbation_params_derivs(self, args, nargout):
+        """``DERIVS = identification.get_perturbation_params_derivs(M_, options_, estim_params_, dr, ys, exo_steady_state,
+        exo_det_steady_state, indpmodel, indpstderr, indpcorr, d2flag)``, without ``d2flag``."""
+        from .matlab import farr, truth, Struct
+        from .perturbation_params_derivs import solution_derivatives
+        R = _R()
+        if len(args) != 11 or nargout > 1 or not all(isinstance(a, Struct) for a in (args[0], args[1], args[3])):
+            raise _unsupported("identification.get_perturbation_params_derivs: unsupported argument list", "function")
+        M, options, dr = args[0], args[1], args[3]
+        if truth(args[10]):
+            raise _unsupported("identification.get_perturbation_params_derivs with d2flag (second derivatives)", "function")
+
+        def index(v):
+            return np.asarray(farr(v), float).ravel(order="F").astype(int) - 1
+        corr = np.asarray(farr(args[9]), float)
+        corr = corr.reshape(-1, 2).astype(int) - 1 if corr.size else np.zeros((0, 2), int)
+        order = int(np.asarray(farr(options["order"])).ravel()[0])
+        mode = int(np.asarray(farr(options["analytic_derivation_mode"])).ravel()[0]) if "analytic_derivation_mode" in options else 0
+        self.pull()
+        params = np.asarray(farr(M["params"]), float).ravel()
+        Sigma = np.asarray(farr(M["Sigma_e"]), float)
+        sol = {k: np.asarray(farr(dr[k]), float) for k in dr if k.startswith("g") and not k.startswith("g_")}
+        sol["ys"] = np.asarray(farr(dr["ys"]), float).ravel()
+        dynatol = float(np.asarray(farr(options["dynatol"]["x"])).ravel()[0])
+
+        m = self.model
+
+        def rules(p, S):                                  # analytic_derivation_mode=-1 solves the model again
+            from .korder import k_order
+            from .second_order import second_order
+            from .steady import steady_state
+            from .perturbation import first_order
+            ys = np.asarray(steady_state(m, params=np.asarray(p, float).copy())[0], float)
+            kw = dict(ys=ys, params=np.asarray(p, float), Sigma_e=S)
+            if order == 1:
+                sol_ = first_order(m, params=kw["params"]).as_dr()
+            elif order == 2:
+                sol_ = second_order(m, pruning=False, loglinear=False, **kw)
+            else:
+                sol_ = k_order(m, order=order, pruning=False, loglinear=False, **kw)
+            return dict(sol_, ys=ys)
+        d = solution_derivatives(self.model, sol, Sigma, index(args[7]), index(args[8]), [tuple(c) for c in corr], order=order,
+                                 params=params, mode=mode, dynatol_x=dynatol, rules=rules,
+                                 replicate_dynare_bugs=bool(getattr(self.model, "_replicate_dynare_bugs", False)))
+        out = R.rstruct("DERIVS")
+        for k, v in d.items():
+            if k.startswith("d"):
+                v = v.toarray() if hasattr(v, "toarray") else np.asarray(v, float)
+                out[k] = R.mat(v)
+        return [out]
 
     def fn_identification_get_minimal_state_representation(self, args, nargout):
         """``[CheckCO, minns, minSYS] = identification.get_minimal_state_representation(SYS, derivs_flag)``."""
