@@ -422,7 +422,7 @@ _LIST = [
     _b("mom-bounded-support-measurement-errors",
        'bounded_shock_support does not limit the measurement errors of SMM from above'),
     _b("mom-duplicate-irf-periods",
-       'matched_irfs accepts a period that two entries of one variable and shock give, and counts it twice'),
+       'matched_irfs accepts a period that two entries of one variable and shock give, and the later value silently replaces the earlier'),
     _b("mom-irf-new-shocks-each-evaluation",
        'IRF matching above order 1 draws new shocks at every evaluation, so the objective moves by itself'),
     _b("mom-irf-table-row-names",

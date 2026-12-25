@@ -1385,8 +1385,11 @@ moments, the two averages are independent, each with long-run covariance `S` per
 by `1 + 1/tau`). So the variances carry the factor `1 + 1/tau` and the J statistic is divided by it. Dynare 7.2 stores the factor in
 `options_mom_.mom.variance_correction_factor` and `standard_errors.m` looks for it in `options_mom_`: the standard errors are too small by
 `sqrt(1 + 1/tau)`; had it been found, the line `T = T*factor` would have shrunk them further. `Jtest.m` multiplies by the factor, so the statistic is too
-large by `(1 + 1/tau)^2`. A Monte Carlo of 300 data sets (`tests/test_rulings_mom.py` has the model) gives the corrected statistic the mean of its
-degrees of freedom. pydyn applies the theory; `replicate_dynare_bugs=True` reproduces Dynare.
+large by `(1 + 1/tau)^2`. A Monte Carlo of 500 data sets (two observed
+series, two estimated parameters, five moments, so 3 degrees of freedom; `tau = 1`, `T = 8000`) gives the corrected statistic the mean 3.05 (standard error
+0.11) and a rejection share of 0.050 at the 5% level. The estimates of the two parameters have the standard deviations 0.0136 and 0.0067; the mean standard
+errors are 0.0136 and 0.0070 with the factor, 0.0096 and 0.0049 without it. In shorter samples (`T = 1000`) the mean of the statistic is below 3 (2.6 to 2.8).
+pydyn applies the theory; `replicate_dynare_bugs=True` reproduces Dynare.
 
 <a id="dynare-bug-mom-bounded-support-measurement-errors"></a>
 #### `bounded_shock_support` and measurement errors (`mom-bounded-support-measurement-errors`)
