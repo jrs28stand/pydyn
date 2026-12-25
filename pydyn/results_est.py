@@ -17,12 +17,14 @@ from pathlib import Path
 import numpy as np
 
 from . import matlab as _ml
+from . import options as _opt
 from .dynare_bugs import dynare_bug
 from .perturbation import BlanchardKahnError as _BlanchardKahnError, dr_ordering
 from .steady import SteadyStateError as _SteadyStateError
 from .samplers import SamplerError as _SamplerError
 from .matlab import Cell, MatlabError, Struct, Tainted, Unsupported, farr, truth, _F
-from .results_post import PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMixin, ModeCheckMixin, FileOutputMixin, EstimationChecksMixin
+from .results_post import PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMixin, ModeCheckMixin, FileOutputMixin, EstimationChecksMixin, \
+    ModelComparisonMixin
 
 
 def _R():
@@ -45,7 +47,8 @@ def _num2str_value(x):
     return float("%.*g" % (d, x))
 
 
-class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMixin, ModeCheckMixin, FileOutputMixin, EstimationChecksMixin):
+class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMixin, ModeCheckMixin, FileOutputMixin, EstimationChecksMixin,
+                      ModelComparisonMixin):
     # ------------------------------------------------------------------ smoother results
     def _store_smoother(self, res, nk_filtered):
         """oo_.SmoothedVariables, ... as matlab/kalman/store_smoother_results.m writes them (columns, T x 1)."""
@@ -2593,7 +2596,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self.set_oo("MarginalDensity", md)
             return np.asarray(stats.mean, float)
         try:
-            weighting = modified_harmonic_mean(mc, drop=est.options.get("mh_drop"))
+            tol = _opt.matlab_option(self.model, "marginal_data_density.harmonic_mean.tolerance", default=0.01)
+            weighting = modified_harmonic_mean(mc, drop=est.options.get("mh_drop"), tolerance=float(np.asarray(tol).ravel()[0]))
             mhm, moments = float(weighting.value), (weighting.mean, weighting.covariance)
         except np.linalg.LinAlgError:
             from .posterior import pooled_draws, _recursive_moments

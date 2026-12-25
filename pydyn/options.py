@@ -195,6 +195,9 @@ HONOURED_MATLAB_OPTIONS = {
     "load_results_after_load_mh": "estimation", "solve_tolf": "steady_state", "solve_tolx": "steady_state",
     "qz_criterium": "first_order, moments", "qz_zero_threshold": "first_order", "forecast_replic": "forecast", "instruments": "steady-state files, ramsey",
     "jacobian_flag": "dynare_solve",
+    "solve_randomize_initial_guess": "dynare_solve", "analytic_Hessian": "estimation", "conditional_likelihood.order": "estimation",
+    "initialize_estimated_parameters_with_the_prior_mode": "estimation", "marginal_data_density.harmonic_mean.tolerance": "estimation",
+    "mc_marginal_density": "model_comparison", "simul.incomplete_lu": "perfect_foresight",
     "partial_information_measurement_error": "stoch_simul(partial_information)",       # pydyn's own
 }
 #: fields that only select what is printed, plotted or saved, or that the .mod file's own MATLAB code reads back
@@ -241,21 +244,22 @@ UNREAD_OPTIONS = (
      "number_of_grid_points_for_kde one_step one_step.gradient one_step.hessian one_step.outer_product "
      "risky_steadystate rwgmh.init_scale rwgmh.scale_chain rwgmh.scale_shock timeless vector_output"),
     ('refused', 'Dynare acts on it and pydyn does not read it',
-     "DynareRandomStreams.algo DynareRandomStreams.global_stream DynareRandomStreams.seed analytic_Hessian "
-     "conditional_likelihood.order ep.accuracy ep.accuracy.stochastic.order ep.replic_nbr ep.stochastic.method "
-     "global_init_file "
-     "initialize_estimated_parameters_with_the_prior_mode irf_matching_file.path likelihood_base_value lmmcp.lb "
-     "lmmcp.ub marginal_data_density marginal_data_density.harmonic_mean.tolerance mc_marginal_density mcppath "
-     "mcppath.A mcppath.b mcppath.lb mcppath.mu0 mcppath.t mcppath.ub "
-     "number_of_observed_variables obs_nbr occbin.shock_decomp.i_var occbin.simul.irfshock "
-     "occbin.write_regimes.filename plot_shock_decomp.endo_names plot_shock_decomp.endo_names_tex "
-     "plot_shock_decomp.expand plot_shock_decomp.filepath plot_shock_decomp.init_cond_decomp "
-     "plot_shock_decomp.initval plot_shock_decomp.orig_varlist plot_shock_decomp.q2a plot_shock_decomp.q2a.qname "
-     "plot_shock_decomp.steady_state plot_shock_decomp.zfull prior_restrictions prior_restrictions.routine "
-     "prior_restrictions.status shock_decomp.forecast_params simul.first_simulation_period.freq "
-     "simul.first_simulation_period.time simul.incomplete_lu.droptol simul.incomplete_lu.type "
-     "simul.incomplete_lu.udiag simul.last_simulation_period.freq simul.last_simulation_period.time "
-     "smc_posterior_mode_estimation solve_randomize_initial_guess steadystate_flag trunc"),
+     "DynareRandomStreams.algo DynareRandomStreams.global_stream DynareRandomStreams.seed ep.accuracy "
+     "ep.accuracy.stochastic.order likelihood_base_value mcppath mcppath.A mcppath.b mcppath.lb mcppath.mu0 "
+     "mcppath.t mcppath.ub occbin.write_regimes.filename plot_shock_decomp.q2a plot_shock_decomp.q2a.qname "
+     "prior_restrictions prior_restrictions.routine prior_restrictions.status "
+     "simul.first_simulation_period.freq simul.first_simulation_period.time simul.last_simulation_period.freq "
+     "simul.last_simulation_period.time smc_posterior_mode_estimation steadystate_flag"),
+    ('noeffect', 'Dynare 7.2 never uses what a MATLAB line writes there: it reads it nowhere or sets it itself first',
+     "ep.replic_nbr ep.stochastic.method global_init_file irf_matching_file.path lmmcp.lb lmmcp.ub "
+     "marginal_data_density number_of_observed_variables obs_nbr occbin.shock_decomp.i_var occbin.simul.irfshock "
+     "plot_shock_decomp.endo_names plot_shock_decomp.endo_names_tex plot_shock_decomp.expand "
+     "plot_shock_decomp.filepath plot_shock_decomp.init_cond_decomp plot_shock_decomp.initval "
+     "plot_shock_decomp.orig_varlist plot_shock_decomp.steady_state plot_shock_decomp.zfull trunc opt_gsa "
+     "opt_gsa.alpha2_stab opt_gsa.lik_only opt_gsa.load_stab opt_gsa.morris opt_gsa.ppost opt_gsa.pprior "
+     "opt_gsa.pvalue_corr opt_gsa.pvalue_ks opt_gsa.useautocorr options_ident options_ident.ar "
+     "options_ident.load_ident_files options_ident.useautocorr "
+     ""),
     ('noeffect', "Dynare's MS-SBVAR toolbox sets it itself before it reads it, or reads it nowhere (docs/MS_SBVAR.md)",
      "ms.VAR_parameters_file ms.banact ms.eq_cms ms.eq_ms ms.free_param_file ms.indxgdls ms.log_var ms.mh_file ms.ncms "
      "ms.noptions_.ms.nlags ms.percent_var ms.tlindx ms.tlnumber ms.varlist ms.vlist"),
@@ -269,17 +273,17 @@ UNREAD_OPTIONS = (
      "heterogeneity.time_iteration.solver_factor heterogeneity.time_iteration.solver_max_iter "
      "heterogeneity.time_iteration.solver_stop_on_error heterogeneity.time_iteration.solver_tolf "
      "heterogeneity.time_iteration.solver_tolx heterogeneity.time_iteration.tol"),
+    ('refused', 'Dynare 7.2 stops with it too: realtime_shock_decomposition.m takes the parameter vector that dynare_resolve returns '
+     'sixth for the decision rules',
+     "shock_decomp.forecast_params"),
     ('refused', "an optimiser setting that pydyn's port does not read",
-     "cmaes.LogModulo cmaes.LogTime cmaes.Resume cmaes.SaveVariables cmaes.WarnOnEqualFunctionValues "
-     "saopt.maximizer_indicator simpsa.COOL_RATE simpsa.INITIAL_ACCEPTANCE_RATIO "
-     "simpsa.MAX_ITER_TEMP simpsa.MAX_ITER_TEMP_FIRST simpsa.MAX_ITER_TEMP_LAST simpsa.MAX_TIME "
-     "simpsa.MIN_COOLING_FACTOR solveopt.minimizer_indicator"),
+     "cmaes.Resume "
+     "saopt.maximizer_indicator "
+     "solveopt.minimizer_indicator"),
     ('refused', "pydyn takes it from the model block's options only",
      "block bytecode"),
-    ('refused', "sensitivity and identification take their settings from the command's options",
-     "opt_gsa opt_gsa.alpha2_stab opt_gsa.identification opt_gsa.lik_only opt_gsa.load_stab opt_gsa.morris "
-     "opt_gsa.ppost opt_gsa.pprior opt_gsa.pvalue_corr opt_gsa.pvalue_ks opt_gsa.useautocorr options_ident "
-     "options_ident.ar options_ident.load_ident_files options_ident.useautocorr"),
+    ('refused', "identification reads it if a MATLAB line sets it before the command",
+     "opt_gsa.identification"),
     ('refused', 'the OccBin particle filter is not implemented',
      "occbin.filter.init_periods_using_particles occbin.filter.particle.diagnostics.graph_periods "
      "occbin.filter.particle.diagnostics.status occbin.filter.particle.draw_states_from_empirical_density "
@@ -318,10 +322,28 @@ def classify_matlab_option(path):
     return "unknown", "neither Dynare 7.2 nor pydyn knows this field"
 
 
+#: fields read through :func:`matlab_option` by code that has only the model: what a command line of pydyn.dynare() writes to the live
+#: options_ is copied to model.matlab_options_log for these
+MIRRORED = ("solve_randomize_initial_guess", "analytic_Hessian", "conditional_likelihood.order",
+            "initialize_estimated_parameters_with_the_prior_mode", "marginal_data_density.harmonic_mean.tolerance")
+
+
+def _mirror(model, path, value):
+    log = getattr(model, "matlab_options_log", None)
+    if log is None:
+        return
+    head, *rest = path.split(".")
+    for r in reversed(rest):
+        value = {r: value}
+    log.append((-1, head, value))
+
+
 def check_matlab_option_writes(model, changed) -> None:
     """pydyn.dynare(): ``changed`` holds ``(path, was_there, new value)`` for the fields of options_ that a MATLAB line has just
     given another value.  A field that could change results is refused; the others that pydyn does not act on are said once."""
     for path, was_there, value in changed:
+        if path in MIRRORED:
+            _mirror(model, path, value)
         found = classify_matlab_option(path)
         if found is None:
             continue

@@ -959,7 +959,7 @@ class CommandsMixin:
             self.refuse("oo_.dr", [f"g_{i}" for i in range(order + 1) if f"g_{i}" not in gk]
                         + ([] if "pruning" in D or not self.opt_flag("pruning") else ["pruning"]),
                         "k_order_perturbation's derivative tensors and pruned state space")
-        if m.n_exo_det and not self.opt_flag("k_order_solver") and order <= 2 and not loglin:
+        if m.n_exo_det and not self.opt_flag("k_order_solver") and order <= 2:
             D.update(self._exo_det_rules(dr, order))
         return D
 

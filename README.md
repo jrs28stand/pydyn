@@ -2111,7 +2111,8 @@ Time for one `set_param` + steady state + first-order solve (CPU, one thread): a
   forked child process after the parent used the library raises an error: use the `spawn` start
   method for multiprocessing.
 - The 7.2 preprocessor writes invalid JSON for some statements. The loader repairs `matched_irfs`
-  and `estimated_params_bounds`; files using `model_comparison` or `colormap=` still fail to load.
+  `estimated_params_bounds` and `model_comparison`; files using `colormap=` still fail to load.
+  `model_comparison` runs as `model_comparison.m` does and stores `oo_.Model_Comparison`.
   `shock_paths` blocks with `exogenize`/`endogenize` run as the controlled-paths block; the
   expression form (`values self.x(-1) + 0.01`, `prev.x`, `learnt_in(...)`) runs through
   `perfect_foresight_with_expectation_errors_setup` by calling the `shock_paths_N.m` functions
