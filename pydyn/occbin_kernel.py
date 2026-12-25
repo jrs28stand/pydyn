@@ -445,9 +445,14 @@ class _Slice(ctypes.Structure):
 class Particles:
     """The update of many known states in one period (``occbin_ppf._Updater``): conditional_data_density.m."""
 
-    def __init__(self, ctx, i, Y, data_index, regime, regimes0, rule2):
+    @staticmethod
+    def shared(ctx, Y, data_index):
+        """What all periods of a run share."""
         zero = dict.fromkeys(("lik", "a0", "a1", "aK", "P0", "P1", "vv", "TT", "RR", "CC", "Fi", "Ki"), np.zeros(max(Y.shape)))
-        self.pkf = Pkf(ctx, Y, data_index, np.zeros(ctx.mm), np.zeros((ctx.mm, ctx.mm)), [], zero, False, False)
+        return Pkf(ctx, Y, data_index, np.zeros(ctx.mm), np.zeros((ctx.mm, ctx.mm)), [], zero, False, False)
+
+    def __init__(self, shared, ctx, i, regime, regimes0, rule2):
+        self.pkf = shared
         self.core = self.pkf.core
         self.nexo = ctx.nexo
         self.mats = [np.ascontiguousarray(x, float) for x in rule2]
@@ -484,13 +489,13 @@ class Particles:
         last = a[8]
         size = 64 * ns * 8
         while done < n:
-            state = rng.u.get_state()
+            state = rng.u.mark()
             u = rng.u.uniforms(size)
             s = _Slice(ns, UN.shape[1], n, size, *[v.ctypes.data for v in a[:8]], u.ctypes.data, float(ld), float(tol), x.ctypes.data, f.ctypes.data)
             used.value = 0
             k = L.pydyn_occ_slice(core.h, ctypes.byref(self.pkf.c), ctypes.byref(self.part), ctypes.byref(s), last.ctypes.data, done, ctypes.byref(used),
                                   ctypes.byref(need))
-            rng.u.set_state(state)
+            rng.u.rewind(state)
             if used.value:
                 rng.u.uniforms(used.value)
             moved, done = k > done, k

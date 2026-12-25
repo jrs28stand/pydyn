@@ -83,10 +83,15 @@ def _svd(P):
         raise ParticleFilterError("svd: cannot take SVD of matrix containing Inf or NaN values")
     if _rl.available():
         U, s, _ = _rl.svd_full(P)
-        return U, s
-    from scipy.linalg import svd
-    U, s, _ = svd(P, lapack_driver="gesvd")
-    return U, s
+    else:
+        from scipy.linalg import svd
+        U, s, _ = svd(P, lapack_driver="gesvd")
+    return (U, s) if SIGNS is None else (SIGNS(U, s), s)
+
+
+#: tests only: a function (U, s) -> U that gives the singular vectors the signs of a recorded Octave run.  Rounding decides these signs when the state
+#: has variables without variance, and with a sign the draws change (docs/OCCBIN_PPF.md)
+SIGNS = None
 
 
 def _log(x):
@@ -305,17 +310,17 @@ class _Updater:
     """conditional_data_density.m for many particles of one period: the update from a known state (no covariance), starting at the
     PKF's regime, and with kalman_update_engine.m where that fails."""
 
-    def __init__(self, ctx, table, i, Y, data_index, regimesy, regimes0, rule2, exact_python=False):
+    def __init__(self, ctx, table, i, Y, data_index, regimesy, regimes0, rule2, shared=None):
         self.ctx, self.i, self.di, self.y2 = ctx, i, data_index[i], Y[:, i]
         self.regimesy, self.regimes0, self.rule2 = regimesy, regimes0, rule2
         self.table = table                                   # regime -> number, over the whole run
         mm = ctx.mm
         self.zero = np.zeros((mm, mm))
         self.kernel = None
-        if not exact_python:
+        if shared is not None:
             from . import occbin_kernel as _ok
             try:
-                self.kernel = _ok.Particles(ctx, i, Y, data_index, regimesy[0], regimes0, rule2)
+                self.kernel = _ok.Particles(shared, ctx, i, regimesy[0], regimes0, rule2)
             except _ok.GiveUp:
                 pass
 
@@ -696,12 +701,12 @@ class _Period:
         periods = np.ravel(np.asarray(self.opt("diagnostics.graph_periods"), float)) if np.size(self.opt("diagnostics.graph_periods")) else []
         self.graphs = (bool(self.opt("diagnostics.status")) and not bool(self.opt("diagnostics.nograph"))
                        and (len(periods) == 0 or self.t in periods))
-        start = self.rng.get_state()
+        start = self.rng.u.mark(), self.rng.n.mark()
         crit = float(self.opt("state_importance_sampling.logpost_crit_threshold"))
 
         def rewind():
-            self.rng.u.set_state(start[0])
-            self.rng.n.set_state(start[1])
+            self.rng.u.rewind(start[0])
+            self.rng.n.rewind(start[1])
         if self.opt("state_importance_sampling.pkf_init") and (S0.use_pkf_distribution or not self.opt("draw_states_from_empirical_density")):
             res = self.importance(S0)
             liky = res[1]
@@ -910,6 +915,14 @@ def particle_filter(ctx, Y, a, P, data_index=None, presample=0, kalman_tol=1e-10
     S = None
     base = ctx.base
 
+    shared = None
+    if not python and (status or init):
+        from . import occbin_kernel as _ok
+        try:
+            shared = _ok.Particles.shared(ctx, Y, data_index)
+        except _ok.GiveUp:                       # numpy does the same
+            pass
+
     def fail(t):
         out = _of.PKFResult(np.inf, 0.5 * lik, res.a0, res.a1, res.P0, res.P1, res.regimes, 320, t, res.TT, res.RR, res.CC, res.v)
         out.particles, out.use_pkf, out.figures = run.history, use_pkf, run.figures
@@ -917,7 +930,7 @@ def particle_filter(ctx, Y, a, P, data_index=None, presample=0, kalman_tol=1e-10
     for i in range(last):
         t = i + 1
         if t == stop:
-            return fail(t) if res.error_code else fail(t)
+            return fail(t)
         if t >= fpou:
             regy = trace[i][0]
             likx = np.inf if t < first_binding and regy[0] != base else raw[i]
@@ -929,7 +942,7 @@ def particle_filter(ctx, Y, a, P, data_index=None, presample=0, kalman_tol=1e-10
                     reg0 = prev[0][1:3] if prev is not None else (base, base)
                     rule2 = ((ctx.T0, ctx.R0, np.zeros(ctx.mm)) if prev is None else ctx.rule(prev[1]) if len(prev) == 2 else prev[1:])
                 step, up, V1 = _smoothed(ctx, res, i, Y, data_index)
-                updater = _Updater(ctx, run.table, i, Y, data_index, regy, reg0, rule2, exact_python=python)
+                updater = _Updater(ctx, run.table, i, Y, data_index, regy, reg0, rule2, shared)
                 period = _Period(run, i, updater, (likx, step.a_prev, step.P_prev, res.P0[i], up["alphahat"], V1))
                 run.a1y, run.P1y = up["a1"][:, 1], up["P1_2"]
                 with np.errstate(all="ignore"):
