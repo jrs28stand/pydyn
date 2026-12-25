@@ -2083,6 +2083,13 @@ class Results(_Core, _FunctionsMixin, PrintingMixin, OccbinMixin, DetShocksMixin
     ``options_`` first (``ws.stoch_simul(order=1, irf=20)`` is ``options_.order = 1; options_.irf = 20;
     stoch_simul``) and stay there, as in Dynare."""
 
+    def __repr__(self):
+        m = self.model
+        fields = [str(k) for k in self.oo_.keys()]
+        shown = ", ".join(fields[:12]) + (", ..." if len(fields) > 12 else "")
+        return (f"<pydyn results of {self.name}.mod: {len(m.orig_endo_names)} endogenous variables, {m.n_exo} shocks, "
+                f"{len(m.param_names)} parameters\n oo_: {shown}\n M_, options_, oo_ as in Dynare>")
+
     def _command(self, kind, opts, **extra):
         st = {"statementName": kind, "options": dict(opts), **extra}
         self.write_options(st["options"])

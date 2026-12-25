@@ -261,3 +261,18 @@ def test_refusing_dynares_occbin_particle_filter_names_pydyns_own(tmp_path):
                                     "estimated_params; stderr e, 1, inv_gamma_pdf, 1, 2; end; varobs y; calib_smoother(datafile=d) y;\n")
     with pytest.raises(Exception, match="not ported.*obc_filter = 'particle'"):
         pydyn.dynare(str(tmp_path / "p.mod"))
+
+
+def test_irf_by_shock_name_and_short_repr(tmp_path):
+    mod = tmp_path / "m.mod"
+    mod.write_text("var y c; varexo e u; parameters r; r=0.7; model; y=r*y(-1)+e; c=0.5*c(+1)+y+u; end;\n"
+                   "shocks; var e; stderr 0.2; var u; stderr 0.1; var e,u=0.01; end; stoch_simul(order=1, irf=8);\n")
+    res = pydyn.dynare(mod, quiet=True)
+    sol = pydyn.first_order(pydyn.Model(pydyn.run_preprocessor(mod)))
+    y = pydyn.irf(sol, "e", periods=8)
+    np.testing.assert_allclose(y[:, 0], res.oo_.irfs.y_e.ravel(), atol=1e-15)
+    np.testing.assert_allclose(y[:, 1], res.oo_.irfs.c_e.ravel(), atol=1e-15)
+    with pytest.raises(ValueError, match="not a shock of the model"):
+        pydyn.irf(sol, "zz")
+    text = repr(res)
+    assert "m.mod" in text and "2 endogenous" in text and len(text) < 500
