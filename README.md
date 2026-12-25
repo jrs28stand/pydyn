@@ -53,6 +53,7 @@ preprocessor (C++) on a `.mod` file, reads the JSON it writes, and does the nume
 | Semi-structural tools (`dyn_ols`, `sur`, `pooled_ols`, `pooled_fgls`, `olsgibbs`, `surgibbs`, `cherrypick`, `aggregate`, `equation.evaluate`, `plot_contributions`; optional part; [docs/SEMI_STRUCTURAL.md](docs/SEMI_STRUCTURAL.md)) | done, validated on Dynare's test files; 16 bugs of Dynare 7.2 corrected (`replicate_dynare_bugs=True` reproduces them) |
 | Reports (`report`, `create_sur_report`): LaTeX/PDF with graphs and tables; optional part; [docs/REPORTING.md](docs/REPORTING.md) | done: the `.tex` files equal Dynare's on its example, its reporting test and option cases; 8 doubtful behaviours of Dynare kept, with corrected versions |
 | Markov-switching SBVARs (`svar_identification`, `markov_switching`, `svar`, `ms_estimation`, `ms_simulation`, `ms_compute_mdd`, `ms_compute_probabilities`, `ms_irf`, `ms_forecast`, `ms_variance_decomposition`) and `sbvar`; optional part; the `ms_*` commands need Dynare's C programs, built with `msbvar/build.sh`; [docs/MS_SBVAR.md](docs/MS_SBVAR.md) | done, validated on Dynare's test files (files and figures bit-identical in both modes) |
+| Heterogeneous agents (HANK models: `heterogeneity_dimension`, `heterogeneity_load_steady_state`, `heterogeneity_compute_steady_state`, `heterogeneity_solve`, `heterogeneity_simulate`; sequence-space Jacobians); optional part; [docs/HETEROGENEITY.md](docs/HETEROGENEITY.md) | done, validated on Dynare's test files and four of its six examples (Octave mode: bit-identical) and against the toolbox of Auclert et al. (2021); the default mode takes under a second where Dynare takes 20 to 80; 10 doubtful behaviours of Dynare kept, with corrected versions |
 | Solution when agents observe only the variables in `varobs` (`stoch_simul(partial_information)`, Pearlman, Currie and Levine 1986; [docs/PARTIAL_INFORMATION.md](docs/PARTIAL_INFORMATION.md)) | done, validated on Dynare's test files (Octave mode, bugs reproduced: bit-identical) and on models with a known solution; unlike Dynare, [no measurement error is added](#dynare-bug-pinfo-added-measurement-error) unless you ask |
 | `epilogue` block (`pydyn.epilogue`, applied to simulated or smoothed paths on request, as in Dynare) | done, validated |
 | Optimal policy (`pydyn.optimal_policy`): Ramsey (`ramsey_model`, old `ramsey_policy`, `planner_objective`, `planner_discount`, `instruments`, `ramsey_constraints` with perfect foresight), its steady state as `dyn_ramsey_static.m` (with or without a steady-state block/file conditional on the instruments), `evaluate_planner_objective` at orders 1 and 2 (Ramsey, discretion, simple rules, perfect foresight) and above 2 (Ramsey: Dynare's `k_order_welfare` and `k_order_mean`), `k_order_welfare` from .mod files, `discretionary_policy`, `osr` with `optim_weights` or a planner objective, with `opt_algo` 1, 3, 4, 7, 8, 9 | done, validated on Dynare's tests/optimal_policy, tests/discretionary_policy and examples/optimal_policy (see below) |
@@ -1882,7 +1883,7 @@ vector returns the vector unchanged, as dseries' `nanmean.m` does. Not available
 own results (stored in `reference/examples`). Fifteen match (decision rules, second order where the
 example asks for it, the perfect-foresight path, and the welfare of the two Ramsey examples);
 `rbc_irf_matching` loads and solves but has no reference; the expectation-errors example matches
-too; seven are outside the scope of this package: the six heterogeneous-agent examples and the PAC model. `nk_baseline`
+too. This sweep uses the class `Model`, which does not solve the six heterogeneous-agent examples (`pydyn.dynare` runs them, `docs/HETEROGENEITY.md`) and the PAC model. `nk_baseline`
 and `collard_2001_analytical_steady_state` use their MATLAB steady-state code directly.
 
 ## Installation
@@ -2089,8 +2090,7 @@ Time for one `set_param` + steady state + first-order solve (CPU, one thread): a
   sandboxed `save`, `fopen`/`fprintf`/`fclose` (writing), `delete`, `copyfile` are not supported; see the section above. N-d numeric and logical arrays follow
   MATLAB/Octave (indexing, growth, deletion, `end`, reductions along dimensions, `permute`, `reshape`,
   `cat`, `repmat`, implicit expansion); functions that handle matrices only refuse them.
-- Not handled: heterogeneous-agent models,
-  dates in `initval_file`/`histval_file`/`learnt_in`/controlled paths, `varexo_det` in perfect foresight.
+- Not handled: dates in `initval_file`/`histval_file`/`learnt_in`/controlled paths, `varexo_det` in perfect foresight.
 - LaTeX output (`pydyn.dynare()`): the files of `write_latex_*` (from the Dynare preprocessor itself), the tables of the `TeX`
   option, `collect_latex_files`, `write_latex_prior_table`, the eps-loaders of the graphics pydyn draws, and
   `system('pdflatex ...')` on a file pydyn wrote (`-no-shell-escape`); every other `system()` call is refused.  `docs/LATEX.md`.

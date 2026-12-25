@@ -154,6 +154,9 @@ class Builder:
                 r = self.op("normpdf", x)
                 return r if s is None else self.op("/", r, s)
             raise MatlabError(f"the function {f} in an equation of a model with heterogeneous agents is not supported by pydyn")
+        name = getattr(getattr(e, "base", e), "name", "")
+        if str(name).startswith("TEF"):                 # the preprocessor's variables for the values of external functions
+            raise MatlabError("external functions in the equations of a model with heterogeneous agents are not supported by pydyn")
         raise MatlabError("an equation of the model with heterogeneous agents holds an expression that pydyn does not know")
 
     # ------------------------------------------------------------------ functions

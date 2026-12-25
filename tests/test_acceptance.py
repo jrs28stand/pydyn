@@ -85,10 +85,15 @@ def test_cmp_block_status(tmp_path):
 
 
 def test_cmp_heterogeneity_excluded(tmp_path):
-    r = _run(tmp_path, "heterogeneity/ks", {"steady_state": [1.0]}, None, ref_status="ok")
+    ref, port = _mk(tmp_path, "heterogeneity/ks", {"steady_state": [1.0]}, None)
+    (port / "heterogeneity/ks.json").write_text('{"status": "refused"}')
+    import accept_compare as ac
+    r = ac.compare_one("heterogeneity/ks", port, ref)
     assert r["verdict"] == "excluded"
-    r = _run(tmp_path / "b", "examples/heterogeneity/ks", {"steady_state": [1.0]}, {"steady_state": [1.0]}, ref_status="timeout")
-    assert r["verdict"] == "excluded"
+    r = _run(tmp_path / "b", "examples/heterogeneity/ks", {"steady_state": [1.0]}, {"steady_state": [1.0]}, ref_status="ok")
+    assert r["verdict"] == "match"                              # a port that runs them is compared
+    r = _run(tmp_path / "c", "examples/heterogeneity/ks", {"steady_state": [1.0]}, {"steady_state": [2.0]}, ref_status="ok")
+    assert r["verdict"] == "wrong"
 
 
 def test_cmp_simulated_moments_need_rng(tmp_path):

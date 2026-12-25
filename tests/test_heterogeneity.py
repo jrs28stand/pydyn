@@ -333,8 +333,17 @@ def test_other_commands_stop(tmp_path):
         pydyn.dynare(_file(tmp_path, text))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        m = pydyn.Model(pydyn.run_preprocessor(hc.write("plain", tmp_path)))
+        m = pydyn.Model(pydyn.run_preprocessor(_file(tmp_path, hc.CASES["plain"].split("load '")[0])))
     assert m.heterogeneous
+
+
+def test_agents_parameters_and_external_functions_stop(tmp_path):
+    plain = hc.CASES["plain"]
+    text = plain.replace("var Y r w K", "parameters(heterogeneity=households) q;\nvar Y r w K").replace("+w*e-c-a", "+w*e*q-c-a")
+    assert "no values for parameters declared with parameters(heterogeneity" in run("plain", tmp_path, text=text)[2]
+    (tmp_path / "myf.m").write_text("function y=myf(x)\ny=x;\nend\n")
+    text = "external_function(name=myf,nargs=1);\n" + plain.replace("Va = (1+r)", "Va = myf(1+r)")
+    assert "external functions" in run("plain", tmp_path, text=text)[2]
 
 
 def _file(folder, text):
