@@ -295,7 +295,7 @@ class MomentsEstimation(Estimation):
       error flag)`` with ``irfs`` of shape (horizon, endogenous, shocks));
     * GMM and SMM ``matched_moments``, ``prefilter``, ``ar`` and the weighting matrix's factor (:attr:`Sw`)."""
     checks_skewness = False           # mom/run.m does not call dynare_estimation_init.m
-
+    ignores_skewness = "method_of_moments"
 
     handles_occbin = False
     #: the objective has no per-period contributions: newrat's outer product of gradients does as with ``df = []``

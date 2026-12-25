@@ -699,6 +699,13 @@ class MethodOfMomentsMixin:
         if bayesian:
             plb, pub = est.prior.bounds(float(o["prior_trunc"]))
             est.lb, est.ub = np.fmax(plb, est.user_lb), np.fmin(pub, est.user_ub)
+        nsx = len(est._groups["sx"])
+        if nsx and len(est.names) - nsx != 1:
+            # set_correct_bounds_for_stderr_corr.m counts the parameters without the skewness coefficients (with one other parameter Octave
+            # expands the comparison, and the coefficient has no effect on the moments)
+            text = f"mx_el_and: nonconformant arguments (op1 is {len(est.names)}x1, op2 is {len(est.names) - nsx}x1)"
+            raise _R().ResultsError(_E + "an estimated skewness of a shock is not supported (Dynare 7.2 stops with '" + text + "', and its "
+                                    "simulated and theoretical moments are those of normal shocks)", matlab_message=text)
         nstd = len(est._groups["vx"]) + len(est._groups["vn"])
         est.lb = np.array(est.lb, float)                       # set_correct_bounds_for_stderr_corr.m
         k = est.lb[:nstd] < 0

@@ -635,6 +635,14 @@ class CommandsMixin:
         if loglinear and not disc:
             self._log_steady()
         self.tex_model_summary()                    # stoch_simul.m: the TeX tables of the shocks' covariance (options_.TeX)
+        if len(m.Skew_e) and order > 1:
+            from .skewed_kalman import warn_ignored
+            if order > 2:
+                warn_ignored(m, "stoch_simul: the constant of the decision rules at order 3 and above")
+            if periods == 0 and not self.opt_flag("nomoments"):
+                warn_ignored(m, f"stoch_simul: theoretical moments at order {order}")
+            if int(self.opt("irf", 40)) > 0:
+                warn_ignored(m, "stoch_simul: the draws of the impulse responses at order > 1")
         # --- simulation
         Sigma = np.array(m.Sigma_e, float)
         ys = np.asarray(dr["ys"], float)

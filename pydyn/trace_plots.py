@@ -190,7 +190,7 @@ def sample_autocorrelation(x, q):
     """``sample_autocovariance.m``: autocovariances of orders 0 to ``q`` over the observations after the ``q``-th, as shares of the first."""
     d = x - np.cumsum(x)[-1] / x.size
     n = x.size - q
-    if n < 1:
-        raise MatlabError("mh_autocorrelation_function: fewer draws than mh_autocorrelation_function_size")
+    if n < 1:                                # no period to average over: 0/0
+        return np.full(q + 1, np.nan)
     acov = np.array([np.cumsum(d[q:] * d[q - k:x.size - k])[-1] for k in range(q + 1)]) / n
     return acov / acov[0]

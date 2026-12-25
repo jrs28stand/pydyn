@@ -1206,6 +1206,9 @@ class Identification:
             raise ValueError(str(exc)) from None
         if int(np.ravel(algo)[0] or 0) == 5 and self.opts["analytic_derivation"]:
             raise ValueError("analytic derivation is incompatible with pruned skewed Kalman filter")
+        if self.opts["order"] > 1:
+            from .skewed_kalman import warn_ignored
+            warn_ignored(self.model, "identification at order > 1")
         if estimated:
             raise NotImplementedError("the skewness of a shock is not among the parameters that can be analysed (Dynare 7.2 stops with "
                                       "nonconformant arguments): take the skew lines out of estimated_params")

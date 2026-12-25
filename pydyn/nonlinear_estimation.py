@@ -274,6 +274,7 @@ class NonlinearEstimation(Estimation):
     ...)``, ``k >= 2``, in Dynare). Parameters are those of :class:`pydyn.estimation.Estimation`, the particle
     options (see the module docstring), ``rng`` ('octave', 'numpy', a stream factory or stream) and
     ``particle_seed`` (default 0, Dynare's)."""
+    ignores_skewness = "estimation at order > 1 (particle filters)"
 
     def __init__(self, model, data=None, rng="octave", particle_seed=0, **options):
         if getattr(model, "occbin_constraints", None):

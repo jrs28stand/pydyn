@@ -42,6 +42,14 @@ def as_dynare(key, model=None):
     return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))
 
 
+def warn_ignored(model, what, estimated=False):
+    """A warning where Dynare 7.2 (and so pydyn) takes no account of the skewness of the shocks, without a word in Dynare."""
+    if estimated or len(getattr(model, "Skew_e", ())):
+        from .dynare_bugs import warn_outer
+        warn_outer(f"{what}: the skewness of the shocks (M_.Skew_e) is not taken into account, as in Dynare 7.2; the results are those for "
+                   "normal shocks", UserWarning, stacklevel=3)
+
+
 class SkewedFilterError(ValueError):
     """An error of dynare_estimation_init.m."""
 

@@ -1855,6 +1855,7 @@ class Estimation:
         self._setup_restrictions()
         self.last_info, self.last_code, self.last_penalty = "", 0, 0.0
         self.last_filter = ""
+        self._warn_ignored_skewness()
         if self.analytic_derivation:
             from . import analytic_derivation as _ad
             if type(self).__name__ != "Estimation" and not isinstance(self, _ad.SUPPORTED_CLASSES):
@@ -1869,6 +1870,19 @@ class Estimation:
             if not centred:
                 raise EstimationError('the option "prefilter" is inconsistent with the non-zero mean '
                                       "measurement equations in the model")
+
+    #: the likelihood of a subclass that takes no account of the skewness of the shocks (Dynare says nothing)
+    ignores_skewness = None
+
+    def _warn_ignored_skewness(self):
+        from .skewed_kalman import warn_ignored
+        o = self.options
+        what = self.ignores_skewness
+        if what is None and type(self).checks_skewness:
+            what = "dsge_var" if o["dsge_var"] not in (None, False) else "conditional_likelihood" if o["conditional_likelihood"] else \
+                "estimation with missing observations" if self._data_index is not None else None
+        if what:
+            warn_ignored(self.model, what, bool(self._groups["sx"]))
 
     # ------------------------------------------------------------------ irf_calibration, moment_calibration
     #: :class:`pydyn.endogenous_restrictions.EndogenousRestrictions` of the model's calibration blocks (None without them)

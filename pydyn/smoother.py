@@ -1290,6 +1290,10 @@ def _smooth_skewed(model, opts, estimation, theta, sol, G, Hs, Q, Hme, Yd, mf, y
         err.matlab_message = str(exc)
         raise err from None
     smpl = Yd.shape[1]
+    if np.isnan(Yd).any():
+        from .dynare_bugs import warn_outer
+        warn_outer("the pruned skewed Kalman smoother (kalman_algo=5) does not work with missing observations: the smoothed variables and shocks "
+                   "are NaN, as in Dynare 7.2", UserWarning)
     return dict(alphahat=alphahat[inv].T, etahat=etahat.T, alphahat0=alphahat0[inv], updated=np.full((smpl, n), np.nan),
                 aK=np.full((1, n, smpl + 1), np.nan), P=None, PK=None, V=None, V0=None, d=0)
 
@@ -1571,6 +1575,9 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
             qz = None
     algo4_asked = False
     skewed_out = None
+    if kalman_algo == 5 and lik_init == 3:
+        from .skewed_kalman import warn_ignored
+        warn_ignored(model, "calib_smoother with diffuse_filter")
     if kalman_algo == 5 and lik_init != 3:            # (with lik_init = 3 DsgeSmoother.m runs the Gaussian diffuse smoother)
         Pstar = Pinf = None
         skewed_out = _smooth_skewed(model, opts, estimation, theta, sol, G, Hs, Q, Hme, Yd, mf, ys, params, loglinear, names, lik_init,
