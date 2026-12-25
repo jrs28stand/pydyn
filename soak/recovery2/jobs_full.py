@@ -32,3 +32,10 @@ for k in (1, 2, 3):                                             # part 4: MCMC
         out.append(f"mcmc borrow {k} {meth} 10000")
 open("jobs_full.txt", "w").write("\n".join(out) + "\n")
 print(len(out), "jobs")
+
+# 25 December: two faults were found in the particle filter (claude/jdyn-notes-for-pydyn-25dec-evening.md).  Its jobs (c, d and their
+# MCMC) wait for the corrected code; a, b and e do not use it and go on.
+pf = [j for j in out if j.split()[2] in ("c", "d") or (j.startswith("mcmc") and j.split()[3] == "d")]
+open("jobs_later_pf.txt", "w").write("\n".join(pf) + "\n")
+open("jobs_full.txt", "w").write("\n".join(j for j in out if j not in set(pf)) + "\n")
+print(len(pf), "of them wait in jobs_later_pf.txt")
