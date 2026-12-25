@@ -59,7 +59,7 @@ informative part only (a row whose innovation is below 1e-10 of the size of the 
 rounding errors give about 1e-15, so two observed variables that differ by less than about 3e-7 of their size count as one). The Riccati equation is iterated, in Joseph's form,
 until it moves by rounding errors only (at most 150 iterations on the test cases). Where it does not converge (a unit root that the observed variables do not reveal, say)
 the run stops. Where every observed variable has a measurement error, and the innovation covariance is well enough conditioned, the doubling algorithm is used instead
-(an error of 1e-6 then gives Dynare's numbers); otherwise error variances below 1e-10 of the largest shock variance count as zero. With `replicate_dynare_bugs=True` Dynare's doubling algorithm is used.
+(an error of 1e-6 then gives Dynare's numbers); otherwise error variances (and covariances) below 1e-10 of the largest shock variance count as zero, and a warning names the variable (once per run). With `replicate_dynare_bugs=True` Dynare's doubling algorithm is used.
 
 ## Accuracy
 

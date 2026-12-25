@@ -365,6 +365,7 @@ class Filter(NamedTuple):
     VV: np.ndarray
     sd: np.ndarray                                               # Sigma_e^0.5
     scale: float                                                 # the variances are in this unit (1 in Dynare)
+    zeroed: tuple = ()                                           # ((i, j), value): measurement (co)variances given and treated as zero
 
 
 def _measurement(H, ny, nobs, as_is):
@@ -543,14 +544,17 @@ def agents_filter(sol: Solution, obs, Sigma, H, for_irf, dynare=False, added=Non
         scale = float(np.max(np.diag(QQ), initial=0.0)) or 1.0
         QQ = QQ / scale
         solved = _riccati_doubling(AA, D, QQ, R / scale) if np.all(np.diag(R) > 0) else None
+        zeroed = ()
         if solved is None:
             terms = (np.abs(K1) + np.abs(FF) @ np.abs(A21))[:nobs]
             ref = terms @ np.sqrt(np.abs(_reachable(C, QQ)))
             V = R / scale
-            V = np.where(np.abs(V) < NEGLIGIBLE_ERROR, 0.0, V)          # beyond what the generalised inverse resolves
+            small = np.abs(V) < NEGLIGIBLE_ERROR                        # beyond what the generalised inverse resolves
+            zeroed = tuple(((int(i), int(j)), float(R[i, j])) for i, j in zip(*np.nonzero(np.triu(small & (V != 0)))))
+            V = np.where(small, 0.0, V)
             solved = _riccati_singular(AA, D, QQ, V, ref)
         PP, PDPD = solved
-        return Filter(AA, C, PP, PDPD, VV, sd, scale)
+        return Filter(AA, C, PP, PDPD, VV, sd, scale, zeroed)
     if added is None and not RR.any():
         RR = np.eye(ny) * 1.0e-6
     AQDS = _mtt(_mt(AA, QQ), DD)
