@@ -880,7 +880,7 @@ class LatexMixin:
                 f.fprintf(r'\\bottomrule \\endlastfoot \n')
                 fmt = {1: r'$%s$ & %8.4f & %7.4f & %7.4f\\\\ \n', 2: r'$%s$ & %8.4f & %7.4f & %7.4f\\\\ \n',
                        3: r'$%s$ & %8.4f & %7.4f & %7.4f \\\\ \n', 4: r'$%s$  & %8.4f & %7.4f & %7.4f \\\\ \n',
-                       5: r'$%s$  & %8.4f & %7.4f & %7.4f \\\\ \n'}[fnum]
+                       5: r'$%s$  & %8.4f & %7.4f & %7.4f \\\\ \n', 6: r'$%s$  & %8.4f & %7.4f & %7.4f \\\\ \n'}[fnum]
                 for tex_name, k in rows[fnum]:
                     f.fprintf(fmt, tex_name, x[k], stdh[k], tstath[k])
             f.fprintf(r'\\end{longtable}\n ')

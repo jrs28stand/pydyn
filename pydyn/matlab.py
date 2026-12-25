@@ -4316,6 +4316,22 @@ def _normcdf(I, a, nout):
     return ret(0.5 * special.erfc(-farr(z) / math.sqrt(2)))
 
 
+@bi("chi2cdf")
+def _chi2cdf(I, a, nout):
+    """``chi2cdf(x, df)`` of Octave's statistics package: ``gammainc(x/2, df/2)``."""
+    if len(a) == 3:
+        raise Unsupported("chi2cdf with 'upper' (Octave's statistics package 1.6.3 ignores it)")
+    _nargs(a, 2, 2, "chi2cdf")
+    from .octave_specfun import gammainc
+    x, df = _bcast(farrn(a[0]), farrn(a[1]))
+
+    def one(v, d):
+        if math.isnan(v) or not 0 < d < math.inf:
+            return math.nan
+        return float(v == math.inf) if v <= 0 or v == math.inf else gammainc(v / 2, d / 2)
+    return ret(np.array([one(float(v), float(d)) for v, d in zip(np.ravel(x), np.ravel(df))]).reshape(x.shape))
+
+
 @bi("logncdf")
 def _logncdf(I, a, nout):
     """logncdf(x[, mu[, sigma]]) of Octave's statistics package (no confidence bounds, no 'upper')."""
