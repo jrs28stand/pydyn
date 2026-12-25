@@ -46,7 +46,7 @@ Every row below was checked on 2026-12-25 by running a small case. The last colu
 | OccBin | The OccBin smoother with `filter_step_ahead` beyond 1, `filter_covariance`, `observation_trends`, `heteroskedastic_filter` or the diffuse filter. Dynare runs all five | (c) 6 h together |
 | OccBin | `filtered_vars` and the covariances with the inversion filter (Dynare switches them off), `loglinear` (Dynare's results are incoherent) | (a) |
 | OccBin | Particle-filter options (`filter_particle_*`) | (c) 4 h |
-| OccBin | The figures of `occbin.plot.*` other than `occbin_graph` (IRFs, regimes, smoother), and their LaTeX files | (c) 3 h |
+| OccBin | `occbin.make_chart` (the free-form chart helper) draws nothing; `occbin_graph`, `occbin.plot_regimes` and `occbin.plot_irfs` are drawn | (c) 3 h |
 | Forecasts | `varexo_det` forecasts at order 3 or with pruning; `estimation(forecast=)` above order 1 | (a) |
 | Extended path, perfect foresight | `solve_algo = 11` / `ep.solve_algo = 11` (the PATH solver, a MATLAB add-on) | (a) |
 | Perfect foresight | `varexo_det` (the preprocessor refuses it) | (a) |

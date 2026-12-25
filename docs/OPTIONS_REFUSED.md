@@ -54,6 +54,9 @@ The other A rows are still refused.
   included: about a day's work for two rarely used outputs) and the diffuse filter (pydyn has no diffuse piecewise
   Kalman smoother).
 
+- **`occbin.plot_irfs` and `occbin.plot_regimes`** draw their figures and LaTeX files (`tests/test_occbin_plots.py`).
+  `plot_regimes` used to be skipped without a word. `occbin.make_chart` still draws nothing.
+
 ## B: the owner decides
 
 | # | What | The choice | Recommendation |
@@ -102,7 +105,6 @@ The other A rows are still refused.
 |---|---|---|---|---|
 | `posterior_importance_sampling` with `filter='pkf'` (occbin_setup settings, `occbin.posterior_importance_sampling`) | Reweight a linear posterior by the OccBin likelihood | works (S). The setup options alone do nothing; the function call does the work | yes (likelihood, subdraws, resampling) | medium, 3 h |
 | `occbin_setup(filter_particle_...)` sub-settings when the particle filter is not switched on | Settings of a filter that is off | no effect (S) | nothing to do | small, 0.3 h |
-| `occbin.plot.*` figures other than `occbin_graph` (GAPS) | IRF, regime and smoother figures | works (S) | figure layer yes | medium, 3 h |
 
 ### Perfect foresight, other
 
