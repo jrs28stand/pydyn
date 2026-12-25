@@ -1,0 +1,12 @@
+var y x pi r; varexo e u; parameters rho beta kappa phi g;
+rho=0.8; beta=0.99; kappa=0.1; phi=1.5; g=2;
+model; y = y(+1) - (r - pi(+1)) + x; pi = beta*pi(+1) + kappa*y; r = phi*pi + u; x = rho*x(-1) + e; end;
+steady_state_model; y=0; pi=0; r=0; x=0; end;
+shocks; var e; stderr 0.5; var u; stderr 0.2; end;
+varobs y pi;
+options_.nograph=1; options_.no_graph.plot_shock_decomposition=1; options_.no_graph.shock_decomposition=1;
+calib_smoother(datafile='dat.csv');
+shock_decomposition(nograph) y r pi;
+squeeze_shock_decomposition y pi;
+plot_shock_decomposition y pi;
+plot_shock_decomposition;

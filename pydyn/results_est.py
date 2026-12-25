@@ -2156,9 +2156,6 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self.set_options("plot_shock_decomp." + key, val)
         self.set_options("shock_decomp.forecast_type", empty)
         self._refresh_options(st)
-        info_ = self.oo_.get("shock_decomposition_info")
-        if isinstance(info_, Struct) and "i_var" in info_ and self.fig_on():
-            raise R.ResultsError("plot_shock_decomposition: figures after squeeze_shock_decomposition are not supported by pydyn.dynare()")
         realtime = int(self.opt("plot_shock_decomp.realtime", 0) or 0)
         if realtime and "realtime_shock_decomposition" not in self.oo_:
             raise R.ResultsError("plot_shock_decomposition: realtime: run realtime_shock_decomposition first")
@@ -2166,9 +2163,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             raise R.ResultsError("plot_shock_decomposition: oo_.shock_decomposition is missing: run shock_decomposition first")
         names = list(st.get("symbol_list") or [])
         m = self.model
-        allnames = names or list(m.endo_names[:int(self.M_["orig_endo_nbr"])])
-        i_var = BUILTINS["varlist_indices"](self.I, [Cell(allnames, (len(allnames), 1)), self._decomp_names(allnames)[0]], 1)
-        i_var = np.asarray(farr(i_var), float).reshape(-1, 1)
+        i_var = np.asarray(self._plot_decomp_indices(names), float).reshape(-1, 1)
         info0 = self.oo_.get("shock_decomposition_info")
         if names and not (isinstance(info0, Struct) and "i_var" in info0):
             info = self.oo_.get("plot_shock_decomposition_info")
@@ -2179,6 +2174,45 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self.set_oo("plot_shock_decomposition_info", R.struct_set(info, "i_var", R.mat(iv)))
         if not self.opt_flag("no_graph.plot_shock_decomposition"):
             self.fig_shock_decomposition(i_var.ravel())
+
+    def _plot_decomp_indices(self, names):
+        """The variables plot_shock_decomposition.m draws, as 1-based rows of the decomposition.  After
+        squeeze_shock_decomposition the rows are those of oo_.shock_decomposition_info.i_var."""
+        from .matlab import BUILTINS
+        allnames = names or list(self.model.endo_names[:int(self.M_["orig_endo_nbr"])])
+        kept = self.squeezed_names()
+        if kept is not None and any(n not in kept for n in allnames):
+            self._recompute_squeezed()
+            kept = None
+        among = self._decomp_names(allnames)[0] if kept is None else Cell(kept, (len(kept), 1))
+        iv = BUILTINS["varlist_indices"](self.I, [Cell(allnames, (len(allnames), 1)), among], 1)
+        return np.asarray(farr(iv), float).ravel()
+
+    def _recompute_squeezed(self):
+        """plot_shock_decomposition.m, a variable whose results squeeze_shock_decomposition removed: the decompositions
+        are computed again, without figures (the initial-condition one is kept as it is, squeezed, as Dynare's is)."""
+        warnings.warn("shock decomp results for some input variable was not stored: I recompute all decompositions",
+                      stacklevel=2)
+        info = self.oo_["shock_decomposition_info"].clone()
+        del info["i_var"]
+        self.set_oo("shock_decomposition_info", info)
+        self.set_options("no_graph.shock_decomposition", np.bool_(True))
+        realtime = "realtime_shock_decomposition" in self.oo_ or \
+            bool(int(self.opt("plot_shock_decomp.realtime", 0) or 0))
+        self.st_shock_decomposition({"symbol_list": []})
+        if realtime:
+            self.st_realtime_shock_decomposition({"symbol_list": []})
+
+    def squeezed_names(self):
+        """M_.endo_names(oo_.shock_decomposition_info.i_var) (with the epilogue's names where i_var reaches them)."""
+        info = self.oo_.get("shock_decomposition_info")
+        if not (isinstance(info, Struct) and "i_var" in info):
+            return None
+        iv = np.asarray(farr(info["i_var"]), int).ravel()
+        allnames = [str(x) for x in self.M_["endo_names"].items]
+        if iv.max() > int(self.M_["orig_endo_nbr"]) and "epilogue_names" in self.M_:
+            allnames += [str(x) for x in self.M_["epilogue_names"].items]
+        return [allnames[i - 1] for i in iv]
 
     def st_initial_condition_decomposition(self, st):
         """initial_condition_decomposition.m: oo_.initval_decomposition (endo_nbr x endo_nbr + 2 x T)."""
@@ -2223,9 +2257,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self.set_options("plot_shock_decomp.realtime", np.float64(0))
         self.set_options("plot_shock_decomp.use_shock_groups", "")
         names = list(st.get("symbol_list") or [])
-        allnames = names or list(self.model.endo_names[:int(self.M_["orig_endo_nbr"])])
-        i_var = BUILTINS["varlist_indices"](self.I, [Cell(allnames, (len(allnames), 1)), self._decomp_names(allnames)[0]], 1)
-        self.fig_shock_decomposition(np.asarray(farr(i_var), float).ravel(), init_cond=True)
+        self.fig_shock_decomposition(self._plot_decomp_indices(names), init_cond=True)
 
     def st_realtime_shock_decomposition(self, st):
         """realtime_shock_decomposition.m: oo_.realtime_shock_decomposition, .conditional_shock_decomposition,

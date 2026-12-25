@@ -268,7 +268,15 @@ class FiguresMixin:
         ss = np.asarray(farr(ss), float).ravel()
         endo_names = [str(s) for s in self.M_["endo_names"].items]
         orig_endo_names = list(endo_names)
-        if max(np.asarray(i_var, int).ravel(), default=0) > len(endo_names):          # epilogue variables
+        kept = self.squeezed_names()
+        if kept is not None:                                       # after squeeze_shock_decomposition
+            iv = np.asarray(farr(info["i_var"]), int).ravel()
+            if iv.max() > int(self.M_["orig_endo_nbr"]) and "epilogue_steady_state" in info:
+                ss = np.asarray(farr(info["epilogue_steady_state"]), float).ravel()
+            else:
+                ss = ss[iv - 1]
+            endo_names = kept
+        elif max(np.asarray(i_var, int).ravel(), default=0) > len(endo_names):        # epilogue variables
             endo_names += [str(s) for s in self.M_["epilogue_names"].items]
             ss = np.asarray(farr(self.oo_["shock_decomposition_info"]["epilogue_steady_state"]), float).ravel()
         if diff:
