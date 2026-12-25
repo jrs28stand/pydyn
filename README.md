@@ -55,9 +55,14 @@ res.oo_.dr.ghx                    # decision rules, laid out as in MATLAB
 res.oo_.irfs.y_e                  # response of y to the shock e
 ```
 
-`pydyn.dynare(..., quiet=True)` prints nothing. `noprint`, `nomoments`, `nocorr`, `nofunctions` and `options_.noprint` work as in Dynare.
-Not printed: the lines of the optimisers and samplers as they run, the iterations of the perfect-foresight solver, the table of MCMC
-inefficiency factors, the output of `model_diagnostics` (the checks are not run) and of `identification`.
+`pydyn.dynare(..., quiet=True)` prints nothing. `noprint`, `nomoments`, `nocorr`, `nofunctions` and `options_.noprint` work as in Dynare
+(as in Dynare, the estimation results are printed even with `noprint`).
+Results are printed as Dynare prints them: the tables of `stoch_simul`, estimation (mode, MCMC diagnostics, posterior), moments,
+`method_of_moments`, `identification`, `sensitivity`, `model_diagnostics`, `model_comparison`, the BVAR commands and the OLS, SUR,
+Gibbs and PAC estimators.
+Progress lines are left out: iterations of the optimisers, samplers, particle samplers and the perfect-foresight solver, and timings.
+In the default mode the printed t-statistics of maximum likelihood can differ from Octave's in the 4th digit: the optimiser stops at a
+point that differs within its tolerance. With `octave_exact=True` they are the same.
 The response to a shock of one standard deviation, by its name, from Python alone:
 
 ```python
