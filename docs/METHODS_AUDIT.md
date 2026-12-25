@@ -236,7 +236,8 @@ Dynare: `dynare_minimize_objective.m`. pydyn: `Estimation.mode` (`estimation.py`
 | # | Dynare | Dynare's method | pydyn now | Current | Target | Evidence | Action |
 |---|---|---|---|---|---|---|---|
 | 120 | `occbin_solver` (`occbin.solver`: one/two constraints, `simul.maxit`, `check_ahead_periods`, `periodic_solution`, ...) | guess-and-verify regime sequences | `pydyn/occbin.py` follows `solve_one_constraint`/`solve_two_constraints` (code, docstring). Options not examined one by one | EXACT (shallow) | 1 | `occbin/*`, `tests/test_occbin_bitwise.py` | none |
-| 121 | `occbin_setup` smoother / likelihood (IVF/PKF) | | `occbin_filter.py`, `occbin_estimation.py` (code); `filter.particle.*` and `posterior_importance_sampling.*` refused | EXACT / REFUSED | 1 / 3 | `occbin/*` | none |
+| 121 | `occbin_setup` smoother / likelihood (IVF/PKF) | | `occbin_filter.py`, `occbin_estimation.py` (code); `filter.particle.*` and `posterior_importance_sampling`: `occbin_ppf.py`, `results_occis.py` | EXACT | 1 | `occbin/*`, `tests/test_occbin_ppf.py` | none |
+| 121b | OccBin particle filter: singular vectors (`dgesvd`), Sobol normals (`qmc_scrambled`, `norminv`), Kitagawa resampling, slice sampler, harmonic mean | | the same routines in both modes; the particle update and the slice sampler compiled | EXACT up to the sign of singular vectors that rounding decides | 1 | `tests/test_occbin_ppf.py`, `docs/OCCBIN_PPF.md` | none |
 
 ## 13. Identification
 
