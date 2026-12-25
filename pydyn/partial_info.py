@@ -217,8 +217,9 @@ class Solution(NamedTuple):
 
 def _is_singular(C2, invert):
     """``(singular, inv (C2))`` as both functions decide it: ``rcond (C2) < 1e-8``.  ``invert`` (not Dynare): a matrix that ``rank`` finds
-    regular is inverted all the same, because :func:`_singular_c`, which goes by ``rank``, would return it unchanged."""
-    if _rcond(C2) < 1e-8 and not (invert and _rank(C2) == C2.shape[0]):
+    regular is inverted all the same, because :func:`_singular_c`, which goes by ``rank``, would return it unchanged.  It is a flag, or a
+    function that gives it, called only for such a matrix."""
+    if _rcond(C2) < 1e-8 and not (_rank(C2) == C2.shape[0] and (invert() if callable(invert) else invert)):
         return True, None
     iC = _inv(C2)
     return bool(np.isinf(iC).any()), iC
@@ -317,13 +318,13 @@ def gensys(a0, a1, a2, PSI, nx, invert_near_singular=False):
 
 
 # ------------------------------------------------------------------------------------------ disc_riccati_fast.m
-def disc_riccati_fast(F, D, R, H):
+def disc_riccati_fast(F, D, R, H, tol=1e-10):
     """``Z = F Z F' - F Z D' inv (D Z D' + R) D Z F' + H`` by the doubling algorithm."""
     P0, X0 = H, F
     Y0 = np.zeros_like(R) if not R.any(axis=0).any() else _mt(_rdiv(np.array(D.T), R), D)
     I = np.eye(P0.shape[0])
     matd, count = 1.0, 0
-    while matd > 1e-10 and count < 100:
+    while matd > tol and count < 100:
         iPY = _inv(I + _mt(P0, Y0))
         XI = _mt(X0, iPY)
         P1 = _mtt(_mt(XI, P0), X0) + P0
@@ -398,48 +399,159 @@ def a22_size(sol: Solution):
     return float(np.linalg.svd(rows[:, -sol.FL_RANK:], compute_uv=False)[-1] / big) if big else 0.0
 
 
-def agents_filter(sol: Solution, obs, Sigma, H, for_irf, own_scale=False, H_as_is=True):
-    """The part the two m-files share.  ``obs``: observed variables (from 0); ``H``: ``M_.H`` for the moments, 0 for the responses
-    (stoch_simul.m); ``for_irf``: PCL_Part_info_irf.m multiplies by inverses where PCL_Part_info_moments.m divides.
+#: the filter without added measurement error (:func:`_riccati_singular`): a row of the measurement equation is left out if the standard
+#: deviation of its innovation is below this fraction of the size of the terms it is made of, and a combination of rows if its eigenvalue
+#: in the correlation matrix of the innovations is below the second number (rounding errors give about 1e-15)
+ROW_TOL, EIG_TOL = 1e-10, 1e-13
+MAX_ITERATIONS = 100000
+#: where the measurement errors cannot be used by the doubling algorithm: variances below this fraction of the largest shock variance are zero
+NEGLIGIBLE_ERROR = 1e-10
 
-    Without measurement errors every row gets one of variance 1e-6, whatever the size of the shocks, and the Riccati iterations stop at an
-    absolute 1e-10.  ``own_scale`` (not Dynare): variances are first divided by the largest variance of an observed variable given the past, and
-    the added error is 1e-10 of each variable's own variance; and where everything is observed without error there is nothing to filter.
-    ``H_as_is``: see :func:`_measurement`."""
+
+def _pinv_covariance(S, ref):
+    """A generalised inverse of the innovation covariance ``S`` on its informative part: rows with a standard deviation above ``ROW_TOL *
+    ref`` (``ref``: the size of the terms of each row), and of their correlation matrix the eigenvalues above ``EIG_TOL``."""
+    out = np.zeros_like(S)
+    d = np.sqrt(np.maximum(np.diag(S), 0.0))
+    ok = (d > ROW_TOL * ref) & (ref > 0)
+    if ok.any():
+        scaling = np.outer(d[ok], d[ok])
+        C = S[np.ix_(ok, ok)] / scaling
+        w, V = np.linalg.eigh((C + C.T) / 2)
+        keep = w > EIG_TOL
+        out[np.ix_(ok, ok)] = (V[:, keep] / w[keep]) @ V[:, keep].T / scaling
+    return out
+
+
+def _riccati_singular(A, D, Q, R, ref):
+    """``P = A (P - P D' S^+ D P) A' + Q`` with ``S = D P D' + R``, which may be singular, iterated from ``Q`` until it changes by rounding
+    errors only: ``(P, P D' S^+ D)``.  The update is written in Joseph's form, which keeps ``P`` positive semi-definite.  (The doubling
+    algorithm needs an invertible ``R`` or ``D Q D'``; an observed predetermined variable has neither.)"""
+    ident = np.eye(len(Q))
+
+    def step(P):
+        K = P @ D.T @ _pinv_covariance(D @ P @ D.T + R, ref)
+        L = ident - K @ D
+        N = A @ (L @ P @ L.T + K @ R @ K.T) @ A.T + Q
+        return (N + N.T) / 2
+
+    P, best, since, extra = Q.copy(), np.inf, 0, None
+    for n in range(MAX_ITERATIONS):
+        with np.errstate(all="ignore"):
+            N = step(P)
+        if not np.isfinite(N).all():
+            break
+        big = np.max(np.abs(N), initial=0.0)
+        change = np.max(np.abs(N - P), initial=0.0) / big if big else 0.0
+        P = N
+        if extra is not None:
+            extra -= 1
+            if extra <= 0:
+                break
+            continue
+        since = 0 if change < 0.5 * best else since + 1
+        best = min(best, change)
+        if change == 0 or (best < 1e-12 and since >= 20):
+            extra = n + 1                       # as many again: parts with small variances, which the norm hides, may converge more slowly
+    if extra is None and not best < 1e-11 or not np.isfinite(N).all():
+        raise PartialInfoError("the Riccati equation of the agents' Kalman filter did not converge: a unit or explosive root that the "
+                               "observed variables do not reveal, or observed variables that reveal the shocks only in the limit. A "
+                               "measurement error (options_.partial_information_measurement_error) may help")
+    return P, P @ D.T @ _pinv_covariance(D @ P @ D.T + R, ref) @ D
+
+
+def _riccati_doubling(A, D, Q, R):
+    """The equation of :func:`_riccati_singular` by the doubling algorithm, as Dynare writes it (``Z = P - Q``), where ``D Q D' + R`` is
+    well enough conditioned to be inverted: ``(P, P D' S^-1 D)``, else None.  It needs a measurement error on every observed variable; it
+    converges fast also where the plain iteration crawls (a unit root that only noisy observations inform about)."""
+    rr = D @ Q @ D.T + R
+    d = np.sqrt(np.maximum(np.diag(rr), 0.0))
+    if not d.size or not np.all(d > 0):
+        return None
+    w = np.linalg.eigvalsh(rr / np.outer(d, d))
+    if not w[0] > 1e-12 * w[-1]:
+        return None
+    AQD = A @ Q @ D.T
+    G = np.linalg.solve(rr, AQD.T).T
+    H = A @ Q @ A.T - G @ AQD.T
+    for tol in (1e-14, 1e-10):
+        try:
+            with np.errstate(all="ignore"):
+                P = disc_riccati_fast(A - G @ D, D, rr, (H + H.T) / 2, tol) + Q
+        except (PartialInfoError, np.linalg.LinAlgError):
+            continue
+        if np.isfinite(P).all():
+            return P, P @ D.T @ np.linalg.solve(D @ P @ D.T + R, D)
+    return None
+
+
+def _reachable(C, Q):
+    """The variances of the state after 1000 periods of ``z = C z(-1) + u``, ``var u = Q``."""
+    V, X = Q, C
+    with np.errstate(all="ignore"):
+        for _ in range(10):
+            V, X = V + X @ V @ X.T, X @ X
+    return np.nan_to_num(np.diag(V))
+
+
+def agents_filter(sol: Solution, obs, Sigma, H, for_irf, dynare=False, added=None, H_as_is=False):
+    """The part the two m-files share.  ``obs``: observed variables (from 0); ``H``: ``M_.H`` (0 for Dynare's responses, stoch_simul.m).
+    ``added``: variances of a measurement error to add, one for each observed variable, for those that have none in ``H``; None: nothing is
+    given.  ``H_as_is``: see :func:`_measurement`.
+
+    ``dynare`` (Dynare 7.2's algorithm): without measurement errors and without ``added`` every row gets one of variance 1e-6, whatever
+    the size of the shocks; the doubling algorithm stops at an absolute 1e-10; ``for_irf``: PCL_Part_info_irf.m multiplies by inverses where
+    PCL_Part_info_moments.m divides.  All entries of ``added`` must then be positive.
+
+    Otherwise: variances are measured in units of the largest variance of a shock, nothing is added that was not asked for, observed
+    variables that carry no information of their own are left out (:func:`_riccati_singular`), and where everything is observed without error
+    there is nothing to filter."""
     G1, impact, nmat, r = sol.G1pi, sol.impact, sol.nmat, sol.FL_RANK
     nx, ny, ss = impact.shape[1], sol.TT1.shape[0], G1.shape[0]
-    pd = ss - r
+    pd, nobs = ss - r, len(obs)
     sd = sqrt_covariance(Sigma)
     L1, L2 = np.zeros_like(sol.TT1), np.zeros_like(sol.TT2)
-    L1[:len(obs)], L2[:len(obs)] = sol.TT1[obs], sol.TT2[obs]
+    L1[:nobs], L2[:nobs] = sol.TT1[obs], sol.TT2[obs]
     MM1 = _mt(impact, sd)[:pd]
     U11 = _mtt(MM1, MM1)
     KK1 = _mt(L1, G1[nx:ss - 2 * r]) if ny > r else np.zeros((ny, ss))
     K1, K2 = KK1[:, :pd], KK1[:, pd:] + L2
     A11, A22, A12, A21 = G1[:pd, :pd], G1[pd:, pd:], G1[:pd, pd:], G1[pd:, :pd]
-    if own_scale and len(set(obs)) == ny and not np.any(H):
-        C = A11 - _mt(A12, nmat)
+    C = A11 - _mt(A12, nmat)
+    RR = _measurement(H, ny, nobs, H_as_is)
+    if added is not None:
+        full = np.zeros(ny)
+        full[:nobs] = added
+        if dynare:
+            full[nobs:] = full[0]                              # rows that are zero: any variance does
+        RR = RR + np.diag(np.where(np.diag(RR) == 0, full, 0.0))
+    if not dynare and len(set(obs)) == ny and not np.any(RR):
         return Filter(C, C, U11, np.eye(pd), np.hstack([sol.TT1, sol.TT2]), sd, 1.0)
     if a22_size(sol) == 0:
         raise PartialInfoError(A22_MESSAGE)                      # Dynare: Inf and NaN, then "nonconformant arguments"
-    if for_irf:
+    if for_irf and dynare:
         BB, FF = _mt(A12, _inv(A22)), _mt(K2, _inv(A22))
         div = lambda X, Y: _mt(X, _inv(Y))                       # noqa: E731
     else:
         BB, FF, div = _rdiv(A12, A22), _rdiv(K2, A22), _rdiv
     QQ = U11
     AA = A11 - _mt(BB, A21)
-    C = A11 - _mt(A12, nmat)
     DD = K1 - _mt(FF, A21)
-    RR = _measurement(H, ny, len(obs), H_as_is)
-    scale = 1.0
-    if own_scale:
-        v = np.diag(_mtt(_mt(DD, QQ), DD))
-        scale = float(np.max(v)) or 1.0
-        QQ, RR, v = QQ / scale, RR / scale, v / scale
-        none = np.diag(RR) == 0
-        RR = RR + np.diag(np.where(none, 1e-10 * np.where(v > 1e-10, v, 1.0), 0.0))
-    elif not RR.any():
+    VV = np.hstack([sol.TT1, sol.TT2])
+    if not dynare:
+        D, R = DD[:nobs], RR[:nobs, :nobs]
+        scale = float(np.max(np.diag(QQ), initial=0.0)) or 1.0
+        QQ = QQ / scale
+        solved = _riccati_doubling(AA, D, QQ, R / scale) if np.all(np.diag(R) > 0) else None
+        if solved is None:
+            terms = (np.abs(K1) + np.abs(FF) @ np.abs(A21))[:nobs]
+            ref = terms @ np.sqrt(np.abs(_reachable(C, QQ)))
+            V = R / scale
+            V = np.where(np.abs(V) < NEGLIGIBLE_ERROR, 0.0, V)          # beyond what the generalised inverse resolves
+            solved = _riccati_singular(AA, D, QQ, V, ref)
+        PP, PDPD = solved
+        return Filter(AA, C, PP, PDPD, VV, sd, scale)
+    if added is None and not RR.any():
         RR = np.eye(ny) * 1.0e-6
     AQDS = _mtt(_mt(AA, QQ), DD)
     rr = _mtt(_mt(DD, QQ), DD) + RR
@@ -448,7 +560,7 @@ def agents_filter(sol: Solution, obs, Sigma, H, for_irf, own_scale=False, H_as_i
     hh = _mtt(_mt(AA, QQ), AA) - _mtt(AQDQ, AQDS)
     PP = disc_riccati_fast(ff, DD, rr, hh) + QQ
     PDPD = _mt(div(_mtt(PP, DD), _mtt(_mt(DD, PP), DD) + RR), DD)
-    return Filter(AA, C, PP, PDPD, np.hstack([sol.TT1, sol.TT2]), sd, scale)
+    return Filter(AA, C, PP, PDPD, VV, sd, 1.0)
 
 
 def irf(sol, flt: Filter, shock, periods, impulse=None):
@@ -467,10 +579,16 @@ def irf(sol, flt: Filter, shock, periods, impulse=None):
     return irfmat, irfst
 
 
-def moments(sol, flt: Filter, ar, lyapunov, unit_root_nan=None):
+def unit_root_rows(flt: Filter, modulus):
+    """The variables that load on a root of the law of motion of at least ``modulus``, a unit root (``disp_th_moments.m``)."""
+    from .kalman import _schur_kept
+    U, _, k = _schur_kept(flt.C, modulus)
+    return (np.abs(flt.VV @ U[-flt.VV.shape[0]:, :k]) > 1e-11).any(axis=1)
+
+
+def moments(sol, flt: Filter, ar, lyapunov, bad=None):
     """``PCL_Part_info_moments.m``: ``(COV_YR0, diagCovYR0, [COV_YRk, k = 1..ar])`` of all variables.  ``lyapunov(T, R, Q)``: Dynare's
-    ``lyapunov_solver``, which leaves unit roots out.  ``unit_root_nan`` (not Dynare's m-file): the modulus from which an eigenvalue counts as a
-    unit root; the moments of the variables that load on one are then NaN, as in ``disp_th_moments.m``."""
+    ``lyapunov_solver``, which leaves unit roots out.  ``bad`` (not Dynare's m-file): variables whose moments are NaN (:func:`unit_root_rows`)."""
     pd, nn = flt.C.shape[0], flt.VV.shape[0]
     MSIG = lyapunov(flt.C, flt.C, _mt(flt.PDPD, flt.PP))
     P = np.vstack([np.hstack([flt.PP, flt.PP]), np.hstack([flt.PP, flt.PP + MSIG])])
@@ -489,10 +607,7 @@ def moments(sol, flt: Filter, ar, lyapunov, unit_root_nan=None):
         out.append(cov() * flt.scale if flt.scale != 1 else cov())
     if flt.scale != 1:
         C0, d = C0 * flt.scale, d * flt.scale
-    if unit_root_nan is not None:
-        from .kalman import _schur_kept
-        U, _, k = _schur_kept(flt.C, unit_root_nan)
-        bad = (np.abs(flt.VV @ U[-nn:, :k]) > 1e-11).any(axis=1)
+    if bad is not None:
         for C in (C0, *out):
             C[bad, :] = C[:, bad] = np.nan
         d[bad] = np.nan

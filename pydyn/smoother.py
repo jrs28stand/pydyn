@@ -1864,18 +1864,14 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
                 sm = estimation.occbin_smoother(np.asarray(theta, float), inversion_filter=True)
             else:                      # calib_smoother: the calibrated model (dynare_estimation_init.m checks first)
                 mapping = occ.get("likelihood.IVF_shock_observable_mapping")
-                zero_var = np.flatnonzero(np.diag(np.asarray(Q, float)) == 0)
-                if mapping is None or np.size(mapping) == 0:
-                    mapping = np.flatnonzero(np.diag(np.asarray(Q, float)) != 0)
-                else:
-                    mapping = _of.ivf_mapping(model, mapping)
-                    if np.any(np.isin(mapping, zero_var)):
-                        raise SmootherError("IVF-filter: an observable is mapped to a zero variance shock.")
+                mapping = None if mapping is None or np.size(mapping) == 0 else _of.ivf_mapping(model, mapping)
+                mapping = _of.ivf_shocks(model, np.diag(np.asarray(Q, float)) != 0, mapping, list(varobs))
                 if np.any(np.asarray(Hme) != 0):
                     raise SmootherError("IVF-filter: Measurement errors are not allowed with the inversion filter.")
                 data_lev = Yd.T + obs_const[None, :]
                 ivf_res = _of.inversion_filter(ob, data_lev, np.asarray(mf, int), mapping, occ,
-                                               replicate_dynare_bugs=bool(opts.get("replicate_dynare_bugs", False)), run=model)
+                                               replicate_dynare_bugs=bool(opts.get("replicate_dynare_bugs", False)), run=model,
+                                               check=False)
                 sm = _of.inversion_filter_smoother(ivf_res, ob.ys, _of.smoothed_shock_columns(model, mapping), ob.n_exo)
         except (OccbinError, NotImplementedError) as exc:
             raise SmootherError(str(exc)) from None

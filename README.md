@@ -48,7 +48,7 @@ preprocessor (C++) on a `.mod` file, reads the JSON it writes, and does the nume
 | Skewed shocks: `skew` in `shocks` and `estimated_params`, simulations, pruned skewed Kalman filter and smoother (`kalman_algo=5`; [docs/SKEWED_SHOCKS.md](docs/SKEWED_SHOCKS.md)) | done, validated on Dynare's test files (Octave mode: bit-identical but for posterior densities) |
 | Bayesian VARs a la Sims (`bvar_density`, `bvar_forecast`, `bvar_irf`; [docs/BVAR.md](docs/BVAR.md)) | done, validated on Dynare's test files (Octave mode: bit-identical) |
 | Semi-structural tools (`dyn_ols`, `sur`, `pooled_ols`, `pooled_fgls`, `olsgibbs`, `surgibbs`, `cherrypick`, `aggregate`, `equation.evaluate`, `plot_contributions`; optional part; [docs/SEMI_STRUCTURAL.md](docs/SEMI_STRUCTURAL.md)) | done, validated on Dynare's test files |
-| Solution when agents observe only the variables in `varobs` (`stoch_simul(partial_information)`, Pearlman, Currie and Levine 1986; [docs/PARTIAL_INFORMATION.md](docs/PARTIAL_INFORMATION.md)) | done, validated on Dynare's test files (Octave mode: bit-identical) and on models with a known solution |
+| Solution when agents observe only the variables in `varobs` (`stoch_simul(partial_information)`, Pearlman, Currie and Levine 1986; [docs/PARTIAL_INFORMATION.md](docs/PARTIAL_INFORMATION.md)) | done, validated on Dynare's test files (Octave mode, bugs reproduced: bit-identical) and on models with a known solution; unlike Dynare, [no measurement error is added](#dynare-bug-pinfo-added-measurement-error) unless you ask |
 | `epilogue` block (`pydyn.epilogue`, applied to simulated or smoothed paths on request, as in Dynare) | done, validated |
 | Optimal policy (`pydyn.optimal_policy`): Ramsey (`ramsey_model`, old `ramsey_policy`, `planner_objective`, `planner_discount`, `instruments`, `ramsey_constraints` with perfect foresight), its steady state as `dyn_ramsey_static.m` (with or without a steady-state block/file conditional on the instruments), `evaluate_planner_objective` at orders 1 and 2 (Ramsey, discretion, simple rules, perfect foresight) and above 2 (Ramsey: Dynare's `k_order_welfare` and `k_order_mean`), `k_order_welfare` from .mod files, `discretionary_policy`, `osr` with `optim_weights` or a planner objective, with `opt_algo` 1, 3, 4, 7, 8, 9 | done, validated on Dynare's tests/optimal_policy, tests/discretionary_policy and examples/optimal_policy (see below) |
 
@@ -554,6 +554,105 @@ Where the variable's new number exceeds the number of parameters, Dynare lengthe
 The filtered shocks are in the order of `IVF_shock_observable_mapping`; `IVF_posterior.m` stores them in declaration order, so with `[3 2]` shocks 2 and 3 appear under
 each other's names in `oo_.SmoothedShocks`. pydyn gives each shock its own series; `replicate_dynare_bugs=True` reproduces Dynare.
 
+<a id="dynare-bug-pinfo-added-measurement-error"></a>
+#### The added measurement error under partial information (`pinfo-added-measurement-error`)
+
+When a model declares no measurement error, Dynare adds one of variance 1e-6 to every variable, whatever the size of the shocks. With shocks of 0.1% the responses
+of a model solved by hand are 20 to 40% off; in Dynare's own test `Partial_steady_state_model` the output gap is 11% off. pydyn adds **none** and says so once
+per run. Observed variables that carry no information of their own (copies, combinations, constants, what is already known) are left out of the inversion.
+
+To add one, give its **variance** (default 0): `partial_information_measurement_error` is pydyn's own option, a scalar or one number for each name of `varobs`,
+added to the observed variables that declare no measurement error.
+
+```
+options_.partial_information_measurement_error = 1e-6;            // in the .mod file, a line before stoch_simul
+```
+```python
+res.stoch_simul(["pi"], partial_information=True, partial_information_measurement_error=1e-6)
+```
+
+Like any field of `options_` it keeps its value for later commands. `replicate_dynare_bugs=True` adds Dynare's 1e-6 to every variable where the model has no measurement
+error; a value you set is used in both modes.
+
+<a id="dynare-bug-pinfo-singular-block"></a>
+#### A singular block in the partial information filter (`pinfo-singular-block`)
+
+The filter divides by the block `A22` of the reduced form (how expectations of the forward-looking variables depend on those variables today). It is singular in some ordinary
+models, and Dynare then returns rounding errors of any size (responses of 1e21 where the true ones are 1). pydyn stops with a clear error, or gives the ordinary solution
+where every variable is observed without error. `replicate_dynare_bugs=True` divides.
+
+<a id="dynare-bug-pinfo-responses-correlated-shocks"></a>
+#### Correlated shocks under partial information (`pinfo-responses-correlated-shocks`)
+
+The impulse is the diagonal of `Sigma_e^0.5` with the other shocks at zero: neither one standard deviation nor the Cholesky impulse of `stoch_simul` (0.989 for 1 in a test).
+pydyn takes the column of the Cholesky factor; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-pinfo-loglinear"></a>
+#### `loglinear` under partial information (`pinfo-loglinear`)
+
+Dynare logs `oo_.steady_state` and leaves responses and moments in levels (the response of capital in a test is off by a factor of 28). pydyn gives log deviations;
+`replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-pinfo-measurement-error-rows"></a>
+#### Measurement errors in the wrong places (`pinfo-measurement-error-rows`)
+
+`M_.H` has one row for each observed variable and is added to a matrix with one row for each endogenous variable: `nonconformant arguments` unless every variable is observed,
+and with one observed variable its variance goes to every element. pydyn puts it in the observed variables' rows; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-pinfo-responses-no-measurement-error"></a>
+#### Responses without the measurement errors (`pinfo-responses-no-measurement-error`)
+
+The moments use the measurement errors, the responses do not. pydyn uses them in both; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-pinfo-unit-root-moments"></a>
+#### Moments of unit root variables under partial information (`pinfo-unit-root-moments`)
+
+Variables with a unit root get finite variances and correlations. pydyn gives NaN, as `stoch_simul` does; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-pinfo-explosive-info"></a>
+#### No stable solution reported as indeterminacy (`pinfo-explosive-info`)
+
+Every failure of the Blanchard-Kahn conditions is reported as indeterminacy (info 4). With too many unstable roots pydyn reports info 3, no stable equilibrium;
+`replicate_dynare_bugs=True` reports 4.
+
+<a id="dynare-bug-pinfo-steady-state-parameters"></a>
+#### Parameters of the steady state file under partial information (`pinfo-steady-state-parameters`)
+
+Parameters that the steady state file sets are used in the solution but not stored in `M_.params`. pydyn stores them; `replicate_dynare_bugs=True` does not.
+
+<a id="dynare-bug-pinfo-varobs-row"></a>
+#### `options_.varobs` set as a row (`pinfo-varobs-row`)
+
+After a MATLAB line `options_.varobs = {'s','w'};` only `s` counts as observed, although the printed table lists both. pydyn uses every name; `replicate_dynare_bugs=True` uses the first.
+
+<a id="dynare-bug-pinfo-near-singular"></a>
+#### A badly conditioned but regular matrix (`pinfo-near-singular`)
+
+A matrix with `rcond` below 1e-8 that has full rank is "reduced" 100 times without change, and Dynare stops (`'UAVinv' undefined`) on a model that has a solution. pydyn inverts it;
+`replicate_dynare_bugs=True` stops.
+
+<a id="dynare-bug-pinfo-noprint"></a>
+#### `noprint` under partial information (`pinfo-noprint`)
+
+Dynare stops (`'PCL_varobs' undefined`). pydyn runs; `replicate_dynare_bugs=True` stops.
+
+<a id="dynare-bug-pinfo-nocorr"></a>
+#### `nocorr` under partial information (`pinfo-nocorr`)
+
+Dynare stops unless `ar = 0` (`'DELTA' undefined`). pydyn runs; `replicate_dynare_bugs=True` stops.
+
+<a id="dynare-bug-nanmean-row-vector"></a>
+#### `nanmean` of a row vector (`nanmean-row-vector`)
+
+Under Octave Dynare's `nanmean` without a dimension always averages down the columns, so a row vector comes back unchanged (`nanmean([1 NaN 3])` gives `[1 NaN 3]`;
+`demean` of a row gives zeros). pydyn averages along a row vector (2); `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-get-irf-without-list"></a>
+#### `get_irf` without a list of variables (`get-irf-without-list`)
+
+`get_irf('eps_b')` cuts the variables' names from the first fields of `oo_.irfs`, which belong to the first shock: for another shock it stops, or takes the wrong
+variables. pydyn returns the variables that have a response to the shock asked for; `replicate_dynare_bugs=True` does as Dynare.
+
 <a id="dynare-bug-ep-lmmcp-equation-order"></a>
 #### Stochastic extended path with LMMCP and the full tree (`ep-lmmcp-equation-order`)
 
@@ -586,8 +685,9 @@ use `lik_init=1`, or leave `analytic_derivation` out.
 <a id="dynare-bug-allow-nonfinite-after-failed-step"></a>
 #### A failed step with `allow_nonfinite_values` (`allow-nonfinite-after-failed-step`) - noted, not corrected
 
-When a simulation with `allow_nonfinite_values` fails, `display_critical_variables.m` indexes past the endogenous variables and Dynare stops. pydyn reports the failed
-simulation and goes on, in both modes.
+When a simulation with `allow_nonfinite_values` fails, `sim1.m` passes `display_critical_variables.m` a matrix of periods by variables where it expects variables by
+periods: period numbers are read as variable numbers. Dynare stops (more periods than variables), or prints wrong names (no more periods than variables). pydyn reports
+the failed simulation and goes on, in both modes.
 
 <a id="dynare-bug-tune-jscale-student"></a>
 #### `mh_tune_jscale` with a Student proposal (`tune-jscale-student`) - noted, not supported

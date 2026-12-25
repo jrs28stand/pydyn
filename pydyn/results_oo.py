@@ -563,7 +563,7 @@ class CommandsMixin:
 
     def stoch_simul_run(self, var_list):
         R = _R()
-        if not (self.opt_flag("partial_information") and self._pinfo_as_dynare("loglinear_not_applied")):    # (that branch of stoch_simul.m skips it)
+        if not (self.opt_flag("partial_information") and getattr(self.model, "_replicate_dynare_bugs", False)):   # (stoch_simul.m skips it there)
             self._undo_logged_steady()
         from .korder import KOrderError, k_order
         from .second_order import second_order
