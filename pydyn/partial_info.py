@@ -17,7 +17,8 @@ The model ``A0 E_t y(t+1) + A1 y(t) = A2 y(t-1) + PSI eps(t)`` is written in the
 ``y(t) = TT1 s(t) + TT2 x(t)``: ``x`` are the ``FL_RANK`` combinations of ``y`` whose expectations matter.  ``nmat`` is the saddle path
 ``E_t x(t+1) = -nmat z(t)``.  A Kalman filter on the observed variables then gives what agents know.
 
-In Octave mode (:func:`pydyn.reflapack.exact`) every step uses Octave's operations; otherwise numpy and scipy do the same steps."""
+In Octave mode (:func:`pydyn.reflapack.exact`) every step uses Octave's operations; otherwise numpy and scipy do the same steps, with the
+SVD of the reference LAPACK where it is installed (:func:`_reference_svd`)."""
 from __future__ import annotations
 
 from typing import NamedTuple
@@ -92,11 +93,22 @@ def _rcond(A):
         return 0.0
 
 
+def _reference_svd():
+    """The reference LAPACK also serves the default mode where it is installed: the null space of ``A0`` has no unique basis, and with the
+    same routine the matrices of ``oo_.dr.PI_*`` come out in Dynare's."""
+    if _rl.exact():
+        return True
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return _rl.available()
+
+
 def _svd(A):
     """``[U, S, V] = svd (A)``: ``(U, s, V)``."""
     if A.size == 0:
         return np.eye(A.shape[0]), np.zeros(0), np.eye(A.shape[1])
-    U, s, Vt = _rl.svd_full(A) if _rl.exact() else np.linalg.svd(A)
+    U, s, Vt = _rl.svd_full(A) if _reference_svd() else np.linalg.svd(A)
     return U, s, Vt.T
 
 
@@ -113,7 +125,7 @@ def _null(A):
     if A.size == 0:
         return np.eye(n)
     if A.shape[0] > n:                                                     # svd (A, 0): the economy form only for more rows than columns
-        s, Vt = (_rl.svd_econ(A) if _rl.exact() else np.linalg.svd(A, full_matrices=False))[1:]
+        s, Vt = (_rl.svd_econ(A) if _reference_svd() else np.linalg.svd(A, full_matrices=False))[1:]
         V = Vt.T
     else:
         _, s, V = _svd(A)

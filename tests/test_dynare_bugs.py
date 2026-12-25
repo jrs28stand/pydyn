@@ -21,6 +21,7 @@ COND = {"if", "and", "or", "not", "else"}
 PLUMBING = {
     # partial information: behaviours without a ruling yet, listed in AS_DYNARE and docs/PARTIAL_INFORMATION.md; registered once ruled
     ("results_pinfo.py", 'return key in AS_DYNARE or bool(getattr(self.model, "_replicate_dynare_bugs", False))'),
+    ("perturbation.py", 'if so.get("partial_information") and "_replicate_dynare_bugs" not in model.__dict__:                 # (set by pydyn.dynare())'),
     ("results_pinfo.py", 'old = self.oo_.get("autocorr") if getattr(m, "_replicate_dynare_bugs", False) else None'),     # as in results_oo.py
     # Bayesian VARs: behaviours without a ruling yet, listed in AS_DYNARE and docs/BVAR.md; registered once ruled
     ("results_bvar.py", 'return key in AS_DYNARE or bool(getattr(self.model, "_replicate_dynare_bugs", False))'),

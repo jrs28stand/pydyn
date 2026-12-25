@@ -100,11 +100,15 @@ def test_octave_mode_is_bit_identical(name, tmp_path, expected):
 
 @pytest.mark.parametrize("name", [c for c in CASES if c not in ("osrpi", "unstablenp")])
 def test_default_mode(name, tmp_path, expected):
+    from pydyn import reflapack
     got = result(run(name, tmp_path), tmp_path)
     for k, w in expected[name].items():
         if k.startswith(("dr.", "keep.")) and not k.endswith((".ys", "rank", "PI_FL_RANK", "PI_eu")):
-            continue                                          # the basis of the state (singular vectors) is another one
-        assert got[k].shape == w.shape and np.allclose(got[k], w, rtol=1e-6, atol=1e-8 * max(1.0, np.nanmax(np.abs(w))), equal_nan=True), k
+            if k.endswith(("eigval", "PI_gev")) or not reflapack.available():
+                continue                                      # order, complex phase, or (without the reference LAPACK) basis of the state differ
+            if name == "ramseyq":
+                continue                                      # (C2 has the condition number 1e7)
+        assert got[k].shape == w.shape and np.allclose(got[k], w, rtol=1e-6, atol=1e-8 * max(1.0, np.max(np.abs(w), initial=0, where=np.isfinite(w))), equal_nan=True), k
 
 
 # ------------------------------------------------------------------------------------------ against solutions known otherwise

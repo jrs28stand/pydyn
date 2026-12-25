@@ -43,8 +43,10 @@ hence `ramsey_policy`) stop afterwards, in Dynare and in pydyn.
 ## Accuracy
 
 In Octave mode everything in `oo_` and in the two MAT-files is bit-identical with Dynare under Octave 8.4, on Dynare's four test files and on
-the cases of `tests/test_partial_info.py`. In the default mode responses and moments agree to about 1e-8. The matrices `PI_ghx`, `PI_TT1`,
-`PI_nmat` and so on can be entirely different there: they are written in a basis of singular vectors, which is not unique.
+the cases of `tests/test_partial_info.py`. In the default mode responses and moments agree to about 1e-8 relative to the size
+of the largest response. The matrices `PI_ghx`, `PI_TT1`, `PI_nmat` are written in a basis of singular vectors, which is not unique: they agree
+with Dynare's where the reference LAPACK is installed and may be entirely different elsewhere. `PI_gev` has arbitrary signs or phases, and only the
+ratio of its columns means something.
 
 The algorithm is right where it can be checked: a model solved by hand with the scalar Kalman filter, and models with everything observed
 against the ordinary solution, agree to 1e-10 and 1e-6 once the added measurement error below is out of the way.
