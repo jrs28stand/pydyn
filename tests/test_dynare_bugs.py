@@ -118,7 +118,7 @@ def test_every_replicate_branch_point_goes_through_the_helper():
 
 def test_the_plumbing_allowlist_has_no_stale_entry():
     for fname, text in PLUMBING:
-        assert any(l.strip() == text for l in (PKG / fname).read_text().splitlines()), (fname, text)
+        assert any(l.strip() == text for f in PKG.rglob(fname) for l in f.read_text().splitlines()), (fname, text)
 
 
 def test_warning_is_exported_and_filterable():
