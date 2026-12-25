@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import warnings
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 
 import numpy as np
 from scipy.special import gammaln, ndtri
@@ -48,7 +49,8 @@ DENSITIES = ("gaussian", "importance")
 
 #: name -> default of the filter's options (``obc_enkf_<name>`` for OBC models, ``enkf_<name>`` for smooth ones)
 DEFAULTS = dict(members=400, update="sqrt", draws="lhs", moment_matching=True, orthogonal=True, seed=0, unbiased=False,
-                rotation=False, burnin=0, max_failures=0.05, density="gaussian", clip=0.0, initial_scale=1.0)
+                rotation=False, burnin=0, max_failures=0.05, density="gaussian", clip=0.0, initial_scale=1.0,
+                guided_start=True)
 
 
 class EnKFError(Exception):
@@ -79,12 +81,16 @@ def settings(given: dict, prefix: str = "obc_enkf_") -> dict:
             out[name] = _op.parse_int(v, key, 0)
         elif name == "initial_scale":
             out[name] = _op.parse_float(v, key, 0.0, 1.0)
+        elif name == "guided_start":
+            out[name] = _op.parse_flag(v, key)
         elif name == "clip":
             out[name] = _op.parse_float(v, key)
         elif name == "max_failures":
             out[name] = _op.parse_float(v, key, 0.0, 1.0, open_hi=True)
         else:
             out[name] = _op.parse_flag(v, key)
+    if out["density"] != "importance" and any(k in given for k in ("guided_start", prefix + "guided_start")):
+        warnings.warn(f"{prefix}guided_start is used with {prefix}density = 'importance' only", UserWarning, stacklevel=3)
     return out
 
 
@@ -267,6 +273,22 @@ class SecondOrderTransition:
         F[:, self._iu == self._ju] *= 0.5
         self._ghxx = F
 
+    # what ``obc_pf._guided_start`` needs, as in EngineTransition
+    order, blocks, nburn_obc, initial_scale = 2, 3, 0, 1.0
+
+    def start_model(self):
+        gu = self.ghu[self.ist]
+        return SimpleNamespace(ghx=self.ghx, ghu=self.ghu, ghxs=self.ghx[self.ist], ghus=gu, ist=self.ist, ov=self.ov, Sigma=self.Sigma,
+                               SigS=gu @ self.Sigma @ gu.T, order=2)
+
+    def first_periods(self):
+        return max(self.nburn, 1)
+
+    def start_mean(self):
+        m = np.zeros(self.n)
+        m[self.ov] = self.mean2()[1]
+        return m
+
     def _step(self, x1, x2, U):
         R = U.shape[1]
         quad = self._ghxx @ (x1[self._iu] * x1[self._ju])
@@ -401,6 +423,10 @@ class EngineTransition(_Batched):
         self.P0s = (P0_states + P0_states.T) / 2
         self.nburn, self.nburn_obc, self.initial_scale = int(burnin), int(constrained_burnin), float(initial_scale)
         self.binding = None
+
+    def start_model(self):
+        """The model's first-order rule and what goes with it, for ``obc_pf._guided_start``."""
+        return self.h
 
     def first_periods(self):
         """Number of unconstrained periods that ``initial`` simulates."""
@@ -619,6 +645,9 @@ def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample
     share = np.zeros((T, getattr(trans, "n_c", 0)))
     st = dict(initial=X.copy(), prior=np.empty((T, dim, N)), post=np.empty((T, dim, N)),
               shocks_prior=np.empty((T, n_exo, N)), shocks=np.empty((T, n_exo, N))) if store else None
+    guide = own = None                               # density='importance': the members whose mean is the first period's density
+    if s["density"] == "importance" and s.get("guided_start", True) and "initial" not in injected:
+        guide, own = _density_start(trans, draws, Y, H, rows)
     Ut = np.zeros((n_exo, N))                          # last period's shocks (updated), for the orthogonal draws
     current = None
     for t in range(T):
@@ -640,8 +669,13 @@ def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample
             except np.linalg.LinAlgError:
                 raise EnKFError("obc_enkf_density = 'importance' needs measurement error on every observed series",
                                 "density", t + 1) from None
-            lp_is = _importance_logpdf(trans, X, Y[o, t], rows[o], Ho, rootQ,
-                                       draws.proposal(t, _shock_basis(rootQ).shape[1]))
+            Xd, lwd, total = (X, None, 0.0) if guide is None else guide
+            lp_is = total + _importance_logpdf(trans, Xd, Y[o, t], rows[o], Ho, rootQ,
+                                               draws.proposal(t, _shock_basis(rootQ).shape[1]), logw=lwd)
+            guide = None
+        elif guide is not None:                           # nothing observed yet
+            Xd, lost = trans.step(guide[0], rootQ @ own.period(t, n_exo, 0)[0])
+            guide = Xd, guide[1] if lost is None else np.where(lost, -np.inf, guide[1]), guide[2]
         X, failed = trans.step(X, U)
         if failed is not None and failed.any():
             nf = int(failed.sum())
@@ -773,12 +807,14 @@ def enkf_smoother(res: EnKFResult, rcond=1e-9):
 
 # ------------------------------------------------------------------------------------------------ particle filter
 def particle_filter(trans, Y, H, Sigma_e, particles=20000, seed=0, presample=0, chunk=5000, obs_rows=None,
-                    initial_settings=None, proposal="bootstrap", defensive=0.1, scale=1.2, newton=4, return_lik=False):
+                    initial_settings=None, proposal="bootstrap", defensive=0.1, scale=1.2, newton=4, return_lik=False,
+                    guided_start=True):
     """Particle filter (systematic resampling) on the same transition: the reference of the checks and a
     diagnostic for the ensemble filter.  Needs measurement error on every observed series.  Returns (log likelihood,
     filtered means (T, dim), smallest effective sample size).
 
     ``proposal='bootstrap'``: shocks from their distribution (collapses when the measurement error is small).
+    ``guided_start`` (with ``'guided'``): the start of ``obc_pf._guided_start``, chosen with the first data in view.
     ``'guided'``: for each particle, ``newton`` Gauss-Newton steps (finite-difference Jacobian of the observables with
     respect to the shocks) find the shocks that explain the period's data, and shocks are drawn around them, mixed with
     a share ``defensive`` of draws from the shock distribution; the weights correct for the proposal exactly, so the
@@ -792,7 +828,11 @@ def particle_filter(trans, Y, H, Sigma_e, particles=20000, seed=0, presample=0, 
     rootQ = sym_root(Sigma_e)
     s = dict(DEFAULTS, members=particles, draws="random", moment_matching=False, seed=seed, **(initial_settings or {}))
     draws = Draws(s)
-    X = trans.initial(draws)
+    start = None
+    if proposal == "guided" and guided_start:
+        from .obc_pf import _guided_start
+        start = _guided_start(trans, draws, Y, H, rows, defensive)
+    X = trans.initial(draws) if start is None else start[0]
     draws._cache.clear()
     N = particles
     if hasattr(trans, "max_failed"):
@@ -823,6 +863,13 @@ def particle_filter(trans, Y, H, Sigma_e, particles=20000, seed=0, presample=0, 
             e = np.linalg.solve(L, Y[o, t][:, None] - X[rows[o]])
             lw = -0.5 * ((e * e).sum(axis=0) + o.size * _LOG2PI) - np.log(np.diag(L)).sum() + lq
         lw[~alive] = -np.inf
+        if start is not None:                              # the weights of the start: kept, without resampling, until there are data
+            lw = lw + start[1] + np.log(N)
+            if not o.size:
+                w = np.exp(start[1])
+                means[t], start = X @ w, (None, lw - np.log(N), start[2])
+                continue
+            lw, start = lw + start[2], None
         mx = lw.max()
         if not np.isfinite(mx):
             return -np.inf, means, 0.0
@@ -912,7 +959,19 @@ def _shock_basis(rootQ):
     return V[:, -k:] * np.sqrt(w[-k:])
 
 
-def _importance_logpdf(trans, X, y, rows, H, rootQ, fixed, chunk=5000):
+def _density_start(trans, draws, Y, H, rows):
+    """((members, log weights, log of their sum), their draws) for the first period's density, or (None, None).
+    They are drawn with these data in view (``obc_pf._guided_start``), independently of the ensemble, which stays a sample from the
+    unconditional distribution: the Gaussian update needs that, a mean over its few members near the data does not work."""
+    from .obc_pf import _guided_start
+    own = draws.__dict__.get("_density_draws")
+    if own is None:
+        own = draws._density_draws = Draws(dict(draws.s, draws="random", moment_matching=False, seed=draws.s["seed"] + 7919))
+    got = _guided_start(trans, own, Y, H, rows, 0.1)
+    return (None, None) if got is None else (got, own)
+
+
+def _importance_logpdf(trans, X, y, rows, H, rootQ, fixed, chunk=5000, logw=None):
     """log of the period's predictive density given the members ``X`` of the previous period, by importance sampling of
     the shocks (one draw per member): mean over members of N(y; h(x_i, u_i), H) p(u_i) / q_i(u_i)."""
     U, lq = _guided(trans, X, y, rows, H, rootQ, None, 0.1, 1.2, 4, chunk, fixed=fixed)
@@ -922,6 +981,8 @@ def _importance_logpdf(trans, X, y, rows, H, rootQ, fixed, chunk=5000):
     lw = -0.5 * ((e * e).sum(axis=0) + y.size * _LOG2PI) - np.log(np.diag(L)).sum() + lq
     if failed is not None:
         lw[failed] = -np.inf
+    if logw is not None:                                       # normalised log weights of the members
+        lw = lw + logw + np.log(lw.size)
     mx = lw.max()
     if not np.isfinite(mx):
         raise EnKFError("the importance-sampling density is zero", "density")

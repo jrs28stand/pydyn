@@ -503,9 +503,10 @@ def _start_rules(trans, r, cov, m):
     """First-order rules of the observables ``r`` (declaration order) in the first period with data, as functions of the variables of the
     period before (DR order, deviations from their mean ``m``) and of the shocks: ``[(c, Zy (p, n), Zu (p, n_exo), effect of the bound)]``.
     The first is the model without the bound; the k-th has the bound binding from this period on for k periods, where the model is linear
-    too: the wedges of those periods solve q_S + M_SS w_S = 0 and the others are zero.  ``effect``: ``(a, Ay, Au)``, the bound's part of the
+    too: the wedges of those periods solve q_S + M_SS w_S = 0 and the others are zero.  Several constraints: each of them alone, and every
+    pair for the lengths ``_PAIRS``.  ``effect``: ``(a, Ay, Au)``, the bound's part of the
     rule.  ``cov``: covariance of the state variables (for the products of the states at order 2)."""
-    h, n = trans.h, trans.n
+    h, n = trans.start_model(), trans.n
     inv = np.empty(n, int)
     inv[h.ov] = np.arange(n)
     ns = h.ist
@@ -513,10 +514,14 @@ def _start_rules(trans, r, cov, m):
     Fy[:, ns] = h.ghx
     c, Zy, Zu = m[inv[r]], Fy[inv[r]], h.ghu[inv[r]]
     out = [(c, Zy, Zu, (np.zeros(r.size), np.zeros_like(Zy), np.zeros_like(Zu)))]
+    if not getattr(trans, "n_c", 0):                                              # a model without constraints
+        return out
     G, const, row0, aC, aJ = _ok._inputs(h)
     regime = trans.eng.regime
     M, V0 = (h.rb.R if regime else h.news.Mo), trans.eng.V0[r]
-    nb, T = (h.nb, h.T) if regime else (1, h.nws)
+    of = np.asarray(h.rb._jb) if regime else np.arange(trans.n_c)                 # the constraint of each block of wedges
+    nb = of.size
+    T = h.T if regime else h.nws // nb
     wedges = nb * T
     Gy = G[:wedges, :n]
     q0 = const[:wedges] + Gy @ m
@@ -526,8 +531,11 @@ def _start_rules(trans, r, cov, m):
     q0[row0] += aC[:, h.ov] @ m
     Qy[row0] += aC[:, h.ov]
     Qu[row0] += aJ
-    for length in range(1, min(T, _SPELLS) + 1):
-        S = (np.arange(nb)[:, None] * T + np.arange(length)).ravel()
+    top = min(T, _SPELLS)
+    spells = [{c: k} for c in range(trans.n_c) for k in range(1, top + 1)]
+    spells += [{a: j, b: k} for a in range(trans.n_c) for b in range(a + 1, trans.n_c) for j in _PAIRS for k in _PAIRS if max(j, k) <= top]
+    for spell in spells:
+        S = np.concatenate([b * T + np.arange(spell[c]) for b, c in enumerate(of) if c in spell])
         try:
             K = -np.linalg.solve(M[S[:, None], S].T, V0[:, S].T).T                 # effect of the inputs on the observables
         except np.linalg.LinAlgError:
@@ -540,6 +548,7 @@ def _start_rules(trans, r, cov, m):
 
 #: longest spell at the bound and largest number of spells in the proposal of the start; components with a smaller share are left out
 _SPELLS, _STARTS, _SMALL = 60, 8, 0.002
+_PAIRS = (1, 2, 3, 4, 6, 8, 12, 16, 24, 32)
 
 
 def _guided_start(trans, draws, Y, H, rows, defensive):
@@ -557,9 +566,11 @@ def _guided_start(trans, draws, Y, H, rows, defensive):
     spell in that period (``_start_rules``).  Their shares are the evidence of each, times a penalty where the solution at the
     model's best point is not the one with that spell.  A share ``defensive`` comes from p(xi) itself, and the weights are p(xi)
     over the density of the whole mixture (at most 1 / share): exact whatever the shares and the quality of the linear models."""
-    h, n, N = trans.h, trans.n, draws.N
     seen = np.flatnonzero(np.isfinite(Y).any(axis=0))
-    if trans.nburn_obc or not seen.size or not h.ist.size:
+    if not hasattr(trans, "start_model") or trans.nburn_obc or not seen.size:
+        return None
+    h, n, N = trans.start_model(), trans.n, draws.N
+    if not h.ist.size:
         return None
     gap = int(seen[0])                                                            # periods without data before the first observation
     o = np.flatnonzero(np.isfinite(Y[:, gap]))
@@ -586,9 +597,13 @@ def _guided_start(trans, draws, Y, H, rows, defensive):
         X.append(np.concatenate([dy, m, np.zeros(n), prev] if trans.order == 2 else [dy, np.zeros(n), prev]))
         U.append(u)
     # is the bound's effect at the best point the one of this spell?
-    trans.max_failed = np.inf
-    Xn, failed = trans.step(np.array(X).T, np.array(U).T)
-    bound = Xn[-2 * n:-n][r]
+    if len(comps) > 1:
+        kept, trans.max_failed = trans.max_failed, np.inf
+        Xn, failed = trans.step(np.array(X).T, np.array(U).T)
+        trans.max_failed = kept
+        bound = Xn[-2 * n:-n][r]
+    else:
+        failed, bound = None, np.zeros((p, 1))
     ev = np.empty(len(comps))
     for i, k in enumerate(comps):
         d = bound[:, i] - k["bound"]

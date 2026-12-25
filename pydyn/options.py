@@ -209,7 +209,7 @@ HONOURED_MATLAB_OPTIONS = {
     # the ensemble Kalman filter of a smooth second-order model (pydyn/nonlinear_estimation.py)
     **{f"particle.{f}": "nonlinear_estimation" for f in ("enkf", "enkf_members", "enkf_update", "enkf_draws", "enkf_moment_matching",
                                                         "enkf_orthogonal", "enkf_seed", "enkf_unbiased", "enkf_rotation", "enkf_max_failures",
-                                                        "enkf_density", "enkf_clip")},
+                                                        "enkf_density", "enkf_clip", "enkf_guided_start")},
     # observation_trends, heteroskedastic_filter and endogenous_prior at order > 1 (pydyn/nonlinear_options.py)
     "particle.heteroskedastic_expectations": "nonlinear_estimation", "particle.endogenous_prior_variances": "nonlinear_estimation",
     "stack_solve_algo": "perfect_foresight", "solve_algo": "perfect_foresight", "dynatol.f": "perfect_foresight",
