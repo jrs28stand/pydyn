@@ -428,6 +428,8 @@ def test_initial_scale_of_the_ensemble_filter(nkm):
 
 # ------------------------------------------------------------------------------------------------ options_ lines without pydyn.dynare()
 def test_matlab_lines_reach_the_estimation_classes(nkm, tmp_path):
+    from pydyn.options import UnsupportedOptionWarning
+
     def load(lines):
         (tmp_path / "l.mod").write_text((REF / "occest_nkm.mod").read_text().replace("estimation(datafile", lines + "\nestimation(datafile"))
         with warnings.catch_warnings(record=True) as w:
@@ -437,10 +439,16 @@ def test_matlab_lines_reach_the_estimation_classes(nkm, tmp_path):
             _est(nkm, model=m, me=0.05)
         return e, th, [str(x.message) for x in w]
     base, th, w0 = load("")
-    e, _, w = load("options_.occbin.likelihood.maxit = 7;\noptions_.presample = 5;\noptions_.qz_criterium = 0.99;")
-    assert e.options["qz_criterium"] == 0.99                                       # read; the others are named in a warning
-    assert e.occbin_options["likelihood.maxit"] == 30 and e.options["presample"] == base.options["presample"]
-    assert any("options_.presample" in x and "options_.occbin.likelihood.maxit" in x for x in w)
-    e, _, w = load("occbin_setup(likelihood_periodic_solution);")
-    assert e.occbin_options["likelihood.periodic_solution"] and sum("likelihood_periodic_solution = true" in x for x in w) == 1
+    e, _, w = load("options_.occbin.likelihood.maxit = 7;\noptions_.occbin.likelihood.periodic_solution = true;")
+    assert e.occbin_options["likelihood.maxit"] == 7 and e.occbin_options["likelihood.periodic_solution"]
+    assert sum("likelihood_periodic_solution" in x for x in w) == 1 and not any("does not act on these fields" in x and "maxit" in x for x in w)
     assert not any("likelihood_periodic_solution" in x for x in w0)
+    e, _, w = load("options_.presample = 5;\noptions_.qz_criterium = 0.99;")
+    assert e.options["qz_criterium"] == 0.99 and e.options["presample"] == base.options["presample"]
+    assert any("options_.presample" in x for x in w)
+    # in the order of the file: a later occbin_setup wins
+    e, _, _ = load("options_.occbin.likelihood.check_ahead_periods = 50;\noccbin_setup(likelihood_check_ahead_periods = 90);")
+    assert e.occbin_options["likelihood.check_ahead_periods"] == 90
+    e, _, _ = load("occbin_setup(likelihood_check_ahead_periods = 90);\noptions_.occbin.likelihood.check_ahead_periods = 50;")
+    assert e.occbin_options["likelihood.check_ahead_periods"] == 50
+    assert issubclass(UnsupportedOptionWarning, UserWarning)
