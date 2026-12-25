@@ -766,7 +766,7 @@ def chol(A):
 
 
 def _inv_nonfinite(A):
-    """``Matrix::inverse`` of liboctave on a square matrix with NaN or Inf entries (``force`` and ``calc_cond`` true, as ``inv`` calls it):
+    """``Matrix::inverse`` of liboctave on a square matrix with NaN or Inf entries or of order above 64 (``force`` and ``calc_cond`` true, as ``inv`` calls it):
     the matrix type probe; ``dtrtri`` + ``dtrcon`` for a triangular matrix; the upper Cholesky factor, ``dpocon``, ``dpotri`` for a
     hermitian one (LU where the factorisation fails); ``dgetrf``, ``dgecon`` (not asked when ``dgetrf`` reports a zero pivot: rcond 0),
     ``dgetri`` otherwise; an Inf matrix where rcond is exactly 0 (NaN is not 0)."""
@@ -817,7 +817,7 @@ def _inv_nonfinite(A):
 def inv(A, warn=True):
     """Octave's ``inv (A)`` (matrix-type probe; ``dtrtri`` for a triangular matrix, the upper Cholesky factor and
     ``dpotri`` for a symmetric one with positive diagonal, ``dgetrf``/``dgetri`` otherwise: :mod:`pydyn.octave_la`, ports
-    of those routines in their operation order; the matrices with NaN or Inf entries through the same LAPACK routines,
+    of those routines in their operation order; the matrices with NaN or Inf entries or of order above 64 through LAPACK itself,
     ``Matrix::inverse``).  A singular matrix gives a matrix of Inf, as Octave, and the warning ``matrix singular to machine
     precision`` (with ``rcond = ...`` where it is neither 0 nor ... as ``warn_singular_matrix``; NaN rcond too)."""
     from . import octave_la as _ola
@@ -825,7 +825,7 @@ def inv(A, warn=True):
     if A.size == 1:
         with np.errstate(all="ignore"):
             return np.array([[1.0 / A.ravel()[0]]]) if A.ndim == 2 else 1.0 / A          # (inv (0) = Inf, inv (Inf) = 0)
-    if not np.all(np.isfinite(A)):
+    if A.shape[0] > 64 or not np.all(np.isfinite(A)):            # above order 64 LAPACK's blocked algorithms, which octave_la has not
         iA, rc = _inv_nonfinite(A)
     else:
         with np.errstate(all="ignore"), warnings.catch_warnings():
