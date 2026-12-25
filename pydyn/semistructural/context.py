@@ -32,6 +32,10 @@ AS_DYNARE = {
     "nested_param_names_unchecked", # common_parsing: with one list per equation a missing parameter goes unnoticed
     "contribution_params_clobbered",  # plot_contributions: parameters named b, e, i, j are overwritten by its own variables
     "gibbs_density_unsorted",       # olsgibbs / surgibbs: the bandwidth's repeated-draw correction is applied to unsorted draws
+    "evaluate_lags_in_range",       # equation.evaluate: lags and leads are cut at the ends of the requested range
+    "residual_removal_text",        # cherrypick / evaluate: an estimation-only residual is removed as plain text
+    "contributions_lead_message",   # plot_contributions: with a lead, the error message itself fails ('lineno' undefined)
+    "aggregate_tags_dropped",       # aggregate: a tag line whose name has a ':' (or none) is replaced, losing its other tags
 }
 
 

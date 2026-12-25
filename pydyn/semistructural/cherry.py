@@ -23,6 +23,7 @@ from .. import pac as _pac
 from .. import reflapack
 from ..matlab import Cell, MatlabError, Struct, farr
 from ..submodels import StructArray
+from .context import Context
 
 _FUNCTIONS = {"log", "log10", "ln", "exp", "sqrt", "abs", "sign", "sin", "cos", "tan", "asin", "acos", "atan", "min",
               "max", "normcdf", "normpdf", "erf", "diff", "adl"}
@@ -57,6 +58,16 @@ def _in_equation(model, lhs, rhs):
 
 def _word_replace(text, old, new):
     return re.sub(rf"\b{re.escape(old)}\b", lambda _: new, text)
+
+
+def _drop_residual(rhs, name):
+    """``rhs`` without the residual ``name`` (the corrected removal): the whole word only, with its sign where it is a term
+    of a sum, and 0 where it is a factor or an argument."""
+    word = rf"\b{re.escape(name)}\b"
+    end = r"(?=\s*(?:[-+)]|$))"                                          # what may follow a complete term
+    rhs = re.sub(rf"(?<=[\w)])\s*[-+]\s*{word}{end}", "", rhs)        # ... + res
+    rhs = re.sub(rf"^\s*\+?\s*{word}\s*(?:\+\s*|(?=-))", "", rhs)     # res + ...
+    return re.sub(word, "0", rhs)
 
 
 def _num(v):
@@ -178,8 +189,11 @@ class _Cherry:
             if len(drop) > 1:
                 raise _Stop(f"Cannot remove more than one exogenous variable in an equation ({tag}).")
             if drop:
-                RHS = re.sub(rf" *\+ *{drop[0]}", "", RHS)     # as Dynare: no word boundaries
-                RHS = RHS.replace(drop[0], "")
+                if Context(self.ws).bug("residual_removal_text"):
+                    RHS = re.sub(rf" *\+ *{drop[0]}", "", RHS)     # as Dynare: no word boundaries
+                    RHS = RHS.replace(drop[0], "")
+                else:
+                    RHS = _drop_residual(RHS, drop[0])
                 xnames = sorted(set(xnames) - set(drop))
         found = {}
         for key, word in (("var", "var_expectation"), ("pac", "pac_expectation"), ("tar", "pac_target_nonstationary")):
@@ -476,6 +490,7 @@ def aggregate(ws, ofile, dynopt=None, rootfolder=None, *folders):
         raise MatlabError("Second argument has to be a cell array (list of options for Dynare preprocessor).")
     firstline = " ".join(["// --+ options:", *dynopt, "+--"]) if dynopt else ""
     at = [(_path(ws, f), f) for f in folders]
+    keep_tags = not Context(ws).bug("aggregate_tags_dropped")
 
     plist = None
     for folder, _ in at:
@@ -498,10 +513,10 @@ def aggregate(ws, ofile, dynopt=None, rootfolder=None, *folders):
                     raise MatlabError("An equation tag must be followed by an equation.")
                 if j + 1 >= len(model):
                     raise MatlabError("index (_,_): out of bound; an equation tag without equation")
-                found = re.search(r"name='(\w*)'", line)
+                found = re.search(r"name='([^']*)'" if keep_tags else r"name='(\w*)'", line)
                 wanted = f"name='{_variable_of(_equation(model[j + 1])[0])}'"
                 if not found:
-                    line = f"[{wanted}]"
+                    line = f"[{wanted}, {line[line.index('[') + 1:]}" if keep_tags else f"[{wanted}]"
                 elif found.group(0) != wanted:
                     line = line.replace(found.group(0), wanted)
                 if rootfolder:

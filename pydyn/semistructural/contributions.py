@@ -75,8 +75,8 @@ def plot_contributions(ws, equationname, ds1, ds0):
     pnames = sorted(words & set(model.param_names))
     vnames = sorted(words - set(model.param_names))
     if vnames and re.search("|".join(rf"({re.escape(v)}\(\d+\))" for v in vnames), rhs):
-        raise MatlabError(f"plot_contributions: you cannot have leads in equation {lhs} = {rhs} (Dynare stops here with "
-                          "''lineno' undefined')")
+        dynare = " (Dynare stops here with ''lineno' undefined')" if ws_bug(ws, "contributions_lead_message") else ""
+        raise MatlabError(f"plot_contributions: you cannot have leads in equation {lhs} = {rhs}{dynare}")
     values = np.asarray(farr(ws.M_["params"]), float).ravel()
     params = {p: float(values[list(model.param_names).index(p)]) for p in pnames}
     found = {"b": [], "e": []}

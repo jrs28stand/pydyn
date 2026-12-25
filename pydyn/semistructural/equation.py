@@ -23,7 +23,8 @@ from scipy import special
 from ..dseries import DSeries, dates_of
 from ..matlab import Cell, MatlabError, Struct, farr
 from . import numerics
-from .cherry import _in_equation, _num, _plain, _strings, _struct
+from .cherry import _drop_residual, _in_equation, _num, _plain, _strings, _struct
+from .context import Context
 from .parse import assign, get_equations_by_tags, period
 
 _TOKENS = re.compile(r"(\d+\.?\d*(?:[eE][-+]?\d+)?|\.\d+(?:[eE][-+]?\d+)?)|([A-Za-z_]\w*)|(.)", re.S)
@@ -229,6 +230,7 @@ def evaluate(ws, ds, eqtags, firstperiod=None, lastperiod=None, json=None):
         raise MatlabError("equation.evaluate: the first argument must be a dseries")
     firstperiod, lastperiod = (None if d is None else dates_of(d)[0] for d in (firstperiod, lastperiod))
     ws.pull()
+    context = Context(ws)
     M = ws.load_partitions()
     model = ws.model
     first = ds.init if firstperiod is None else firstperiod
@@ -270,15 +272,26 @@ def evaluate(ws, ds, eqtags, firstperiod=None, lastperiod=None, json=None):
         for n in xnames:
             if n in simulation:
                 RHS = re.sub(rf"\b{n}\b", f"ds(range).{n}" if n in ds.names else "0", RHS)
-            else:
+            elif context.bug("residual_removal_text"):
                 RHS = re.sub(rf" *\+ *{n}", "", RHS)      # as Dynare: no word boundaries
+            else:
+                RHS = _drop_residual(RHS, n)
         sub = period(ds, first, last)
-        data = _Data({n: np.asarray(sub.data[:, i], float) for i, n in enumerate(sub.names)})
+        start = 0
+        if not context.bug("evaluate_lags_in_range"):        # evaluate on enough of ds around the range, then cut
+            lags = [int(k) for k in re.findall(r"\(\s*-\s*(\d+)\s*\)", RHS)]
+            leads = [int(k) for k in re.findall(r"\)\.?\w*\(\s*\+?\s*(\d+)\s*\)", RHS)]
+            before = sum(lags) + len(re.findall(r"\bdiff\(", RHS))
+            begin = max(ds.init, first - before)
+            start = first - begin
+            wide = period(ds, begin, min(ds.init + (ds.nobs - 1), last + sum(leads)))
+        data = _Data({n: np.asarray(v, float) for n, v in zip(sub.names, (sub if context.bug("evaluate_lags_in_range")
+                                                                         else wide).data.T)})
         data.params = {p: float(_num(values[list(model.param_names).index(p)]).replace("Inf", "inf")) for p in pnames}
         tmp = _Expression(RHS, data).value()
         if not isinstance(tmp, _Series):
             raise MatlabError(f"dseries::subsasgn: the right-hand side of {tag} is not a time series")
-        r = tmp.data
+        r = tmp.data[start:start + sub.nobs]
         n = len(r)
         if transform == ["exp"]:
             r = np.asarray(numerics.exp(r), float)

@@ -13,7 +13,7 @@
   "identification/as2007/as2007",
   "identification/correlated_errors/fs2000_corr",
   "examples/estimation/rbc_irf_matching",
-    "estimation/univariate/bayesian",
-    "estimation/univariate/bayesian_param_names"
+  "estimation/univariate/bayesian",
+  "estimation/univariate/bayesian_param_names"
  ]
 }

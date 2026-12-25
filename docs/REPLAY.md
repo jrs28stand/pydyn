@@ -18,7 +18,7 @@ generators:
 * **pydyn side.**  The code that draws calls `replay.randg(a, sz, cls)` and `replay.rande(sz, cls)` with the arguments Octave's own
   code uses (`pydyn.prior_sampler.gamrnd` is `theta * randg(k, [1 1], "double")` for scalars, `theta(valid) .* randg(k(valid),
   "double")` for vectors, as the statistics package; `betarnd` makes the call for `a`, then the one for `b`; `wblrnd` is
-  `lambda .* rande(sz) .^ (1 ./ k)`).  Normally these return numbers of a numpy generator (`replay.seed(s)` reseeds it).
+  `lambda .* rande(sz) .^ (1 ./ k)`; the sampler of `olsgibbs`, `pydyn/semistructural/gibbs.py`, calls `randg` once per draw).  Normally these return numbers of a numpy generator (`replay.seed(s)` reseeds it).
 * **The switch.**  Replay is never on by default.  Turn it on explicitly: `with replay.using("recording.txt"):` (tests),
   `replay.activate(path)` / `replay.deactivate()`, or the environment variable `PYDYN_REPLAY_FILE` (read when a generator is first
   called; the acceptance runner sets it per test from `PYDYN_ACCEPT_REPLAY_DIR`).  While a recording is active the calls return
@@ -43,6 +43,7 @@ support), so a recording is used up exactly when Dynare's run is.
 
 `/home/claude/accept_ref` was made without recording.  The tests whose Dynare run draws from those priors were run again with
 `PYDYN_ACCEPT_RECORD_DIR=/home/claude/accept_ref_replay` (and `PYDYN_ACCEPT_TEX_DIR=/home/claude/accept_ref_replay/_tex`) and
+(The two `estimation/univariate/bayesian*` files draw through `olsgibbs` and are recorded in the same way.)  The references
 live in the **override folder** `/home/claude/accept_ref_replay` (same layout as `accept_ref`: `<test>.json/.mat/.log`,
 `<test>.replay.txt`, `_tex/<test>/...`).  `tools/accept_ref_overrides.json` lists the test ids; for those `accept_compare.py`
 reads the reference (and the .tex files) from the override folder and `accept_pydyn.py` replays `<test>.replay.txt` (set

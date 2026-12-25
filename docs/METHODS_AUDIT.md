@@ -275,7 +275,7 @@ Dynare: `dynare_minimize_objective.m`. pydyn: `Estimation.mode` (`estimation.py`
 | SS1 | OLS (`dyn_ols`, `pooled_ols`) | `qr(X,0)`, `r\(q'*y)`, `(r'*r)\eye` | `semistructural.ols`: LAPACK dgeqrf/dorgqr, Octave's solves (both modes) | EXACT | 1 | `tests/test_semistructural.py` | none |
 | SS2 | FGLS (`sur`, `pooled_fgls`) | `kron(inv(chol(V))', eye(T))*X`, QR | Octave mode: the same sums block by block in BLAS order; default: `kron_left` without the large matrix | EXACT / EQUIV-U | 1 | same | none |
 | SS3 | Gibbs draws (`olsgibbs`, `surgibbs`) | `chol(inv(.))`, `randn`, `randg` | Octave mode: same operations and order; default: factorisations reused, same random numbers | EXACT / EQUIV-U | 1 | same | none |
-| SS4 | kernel density of the draws | FFT (FFTW) | `posterior.kernel_density_estimate` (numpy FFT) | EQUIV-U (rounding) | 1 | same | none |
+| SS4 | kernel density of the draws | FFT (FFTW) | `semistructural.kde` in Octave mode (FFTW); `posterior.kernel_density_estimate` otherwise | same bits in Octave mode; EQUIV-U (rounding) otherwise | 1 | same | none |
 | SS5 | `equation.evaluate`, `plot_contributions` | `eval` of dseries expressions | own evaluator of the same string | EXACT | 1 | same | none |
 
 ## 14. Implicit choices: Octave built-ins and toolbox routines

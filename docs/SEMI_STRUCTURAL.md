@@ -52,12 +52,13 @@ ss.cherrypick(ws, "model", "part", ["eq1"]); ss.aggregate(ws, "new.mod", None, "
 ## Accuracy and speed
 
 `octave_exact=True` follows Dynare's operations in its order.  On `tests/test_semistructural.py` it gives the same bits as
-Dynare 7.2 under Octave 8.4 for the estimators, the samplers and `equation.evaluate`, with these exceptions:
+Dynare 7.2 under Octave 8.4: the estimators, the samplers and their kernel densities, `equation.evaluate`,
+`simul_backward_model`, and the text of the files of `cherrypick` / `aggregate`.  Three things this needs:
 
-- kernel densities of the samplers go through an FFT, and differ at rounding level;
-- the files of `cherrypick` / `aggregate` are the same text, but some PAC parameters differ in the last digit or two (they come from
-  `pydyn/pac.py`), and Octave reads `0.7` back one bit high in `aggregate`;
-- data simulated with `simul_backward_model` already differ by about 4e-16 before any of these functions.
+- the densities use Octave's `linspace`, the C library's `exp`, sequential sums and FFTW (through `ctypes`, the system's
+  `libfftw3`); without FFTW they fall back to numpy and agree to rounding;
+- `aggregate` reads numbers as Octave's `textscan` does, which is not correct rounding (`0.7` reads as `0.7000000000000001`);
+- sparse products are accumulated column by column.
 
 The default mode uses other factorisations, avoids the large Kronecker products, and agrees to rounding.
 
@@ -67,8 +68,9 @@ Octave's `randg` numbers are replayed (`PYDYN_REPLAY_FILE`, see `pydyn/replay.py
 Seconds for the whole file (Octave; pydyn default; pydyn Octave mode): `estimation/univariate/bayesian` (300,000 draws) 117, 2.6,
 42; `ecb/SURGibbs/fulton_fish` 10, 2.1, 5.7.
 
-On Dynare's 31 test files of this area: 28 match; the two `bayesian` files differ only in the unseeded `olsgibbs` draws;
-`pooled_fgls/panel_var_diff_NB_simulation_test` fails under Octave on its own tolerance, so there is nothing to compare.
+On Dynare's 31 test files of this area: 30 match (the two `bayesian` files with Octave's `randg` numbers recorded and
+replayed, `docs/REPLAY.md`); `pooled_fgls/panel_var_diff_NB_simulation_test` fails under Octave on its own tolerance, so
+there is nothing to compare.
 
 ## Differences and refusals
 
@@ -81,36 +83,42 @@ On Dynare's 31 test files of this area: 28 match; the two `bayesian` files diffe
 
 ## Places where Dynare 7.2 looks wrong
 
-No ruling has been given on these.  **Both modes do as Dynare.**  Each was reproduced under Octave 8.4, except as noted.
+No ruling has been given on these.  **Both modes do as Dynare.**  All were reproduced under Octave 8.4.
 
 The keys below are in `AS_DYNARE` in `pydyn/semistructural/context.py`.  A key taken out of that set gives the corrected
-behaviour when `replicate_dynare_bugs` is off.  The corrected paths are not tested against anything yet.
+behaviour when `replicate_dynare_bugs` is off.  `tests/test_semistructural_fixes.py` runs every corrected path against values
+that do not come from pydyn (textbook formulas, hand values, a second Gibbs sampler).
 
-| Key | Dynare 7.2 | Evidence | Proposal |
-|---|---|---|---|
-| `contribution_params_clobbered` | `plot_contributions`: a parameter named `b`, `e`, `i` or `j` is overwritten by the function's own variables, so the figure is wrong with no error | `b*unrate(-2)`, b = -0.3: the contribution of `unrate` is 13.8 instead of -0.26 (b holds a character position) | correct (pydyn warns meanwhile) |
-| `surgibbs_wishart_scale` | the inverse-Wishart scale is `inv(resid'*resid/nobs)` where `inv(resid'*resid)` is needed | posterior standard deviations 9.8 to 10.0 times smaller than GLS standard errors at nobs = 100 (sqrt(nobs) = 10) | correct |
-| `term_sign_dropped` | a subtracted term without parameter such as `- diff(z)` moves to the left-hand side without its sign | `v = g*x - diff(z)`, true g = 2: estimate 2.028, correct regression 1.9999 | correct |
-| `sur_stderr_ols` | `sur` standard errors are `s2*inv(X'X)` of the unweighted system | stderr .0397 .0307 .0306; GLS .0117 .0232 .0200 | correct |
-| `sur_dw_first_equation` | Durbin-Watson takes differences of the first equation's residuals only, over the sum of all | 1.71; per equation 2.98 and 3.06 | correct |
-| `surgibbs_eqtags_ignored` | with a model name, the equation tags are ignored | a tag that does not exist runs without error | correct |
-| `surgibbs_sigma_not_set` | `M_.Sigma_e` is computed and not stored | `M_.Sigma_e` unchanged by the call | correct |
-| `surgibbs_five_arguments` | the call with five arguments stops: `'thin' undefined` | the message | correct |
-| `update_params_ignored` | `dyn_ols(..., false)` still updates `M_.params` | parameter 0.5 becomes 1.197 | correct |
-| `pooled_ols_without_common` | `pooled_ols` with no common parameter stops inside `dyn_ols` | `The second argument must be a cellstr` | correct |
-| `nested_param_names_unchecked` | with one list of names per equation, an unknown name passes if another name of the list is found | `{{'c','nope'}}` runs | correct |
-| `gibbs_density_unsorted` | the bandwidth correction for repeated draws is applied to unsorted draws | bandwidth .444 unsorted, .305 sorted, same draws | correct |
+| No. | Key | Dynare 7.2 | Evidence | Proposal |
+|---|---|---|---|---|
+| 1 | `contribution_params_clobbered` | `plot_contributions`: a parameter named `b`, `e`, `i` or `j` is overwritten by the function's own variables, so the figure is wrong with no error | `b*unrate(-2)`, b = -0.3: the contribution of `unrate` is 13.8 instead of -0.26 (b holds a character position) | correct (pydyn warns meanwhile) |
+| 2 | `surgibbs_wishart_scale` | the inverse-Wishart scale is `inv(resid'*resid/nobs)` where `inv(resid'*resid)` is needed | posterior standard deviations up to sqrt(nobs) times too small: 9.8 to 10.0 times smaller than GLS standard errors at nobs = 100 in one system, 5.6 to 9.2 times in another | correct |
+| 3 | `term_sign_dropped` | a subtracted term without parameter such as `- diff(z)` moves to the left-hand side without its sign | `v = g*x - diff(z)`, true g = 2: estimate 2.028, correct regression 1.9999 | correct |
+| 4 | `sur_stderr_ols` | `sur` standard errors are `s2*inv(X'X)` of the unweighted system | stderr .0397 .0307 .0306; GLS .0117 .0232 .0200 | correct |
+| 5 | `sur_dw_first_equation` | Durbin-Watson takes differences of the first equation's residuals only, over the sum of all | 1.71; per equation 2.98 and 3.06 | correct |
+| 6 | `surgibbs_eqtags_ignored` | with a model name, the equation tags are ignored | a tag that does not exist runs without error | correct |
+| 7 | `surgibbs_sigma_not_set` | `M_.Sigma_e` is computed and not stored | `M_.Sigma_e` unchanged by the call | correct |
+| 8 | `surgibbs_five_arguments` | the call with five arguments stops: `'thin' undefined` | the message | correct |
+| 9 | `update_params_ignored` | `dyn_ols(..., false)` still updates `M_.params` | parameter 0.5 becomes 1.197 | correct |
+| 10 | `pooled_ols_without_common` | `pooled_ols` with no common parameter stops inside `dyn_ols` | `The second argument must be a cellstr` | correct |
+| 11 | `nested_param_names_unchecked` | with one list of names per equation, an unknown name passes if another name of the list is found | `{{'c','nope'}}` runs | correct |
+| 12 | `gibbs_density_unsorted` | the bandwidth correction for repeated draws is applied to unsorted draws | bandwidth .444 unsorted, .305 sorted, same draws | correct |
+| 13 | `evaluate_lags_in_range` | `equation.evaluate` takes lags and leads inside the requested range, so its ends are NaN although the data has them | `g*x - diff(z)` from 2000Q3: first value NaN | correct |
+| 15 | `residual_removal_text` | `cherrypick` and `equation.evaluate` remove an estimation-only residual as plain text, also inside longer names | removing `ex` from `b*ex1+u+ex` leaves `b*1+u+` | correct |
+| 16a | `contributions_lead_message` | `plot_contributions` on an equation with a lead: the error message itself fails | `'lineno' undefined near line 114` | give the intended message |
+| 16b | `aggregate_tags_dropped` | `aggregate` replaces the whole tag line by the name tag when the old name has `:` (or another non-word character), or there is no name, losing the other tags | `[name='eq:x', foo='bar']` becomes `[name='x']` | keep the other tags |
 
-Also followed, with no switch:
-
-| Dynare 7.2 | Evidence | Proposal |
-|---|---|---|
-| `equation.evaluate` takes lags inside the requested range, so the first periods are NaN although the data has them | `g*x - diff(z)` from 2000Q3: first value NaN | correct |
-| `equation.evaluate` cumulates `diff(x)` over the range, but `diff(log(x))` and second differences restart from the data each period | `diff(log(aa))`: 9.72, 3.13, 2.27; cumulated: 9.72, 20.4, 43.7 | ask which is meant; make all cumulate |
-| `cherrypick` and `equation.evaluate` remove an estimation-only residual by plain text, also inside longer names, and only with a `+` before it | removing `ex` from `b*ex1+u+ex` leaves `b*1+u+` | correct |
-| `plot_contributions` on an equation with a lead stops with `'lineno' undefined` | from the source | give a proper message |
-| `aggregate` replaces the whole tag line by the name tag when the old name has `:` or another non-word character, losing other tags | from the source | keep the other tags |
+**14, followed with no switch.**  `equation.evaluate` treats the left-hand sides in two ways.  `diff(x)` is cumulated over the
+range from the one value of `x` before it (a dynamic evaluation).  `diff(log(x))`, `diff(diff(x))` and `diff(diff(log(x)))`
+start each period from the data (one step ahead): on inconsistent data `diff(log(aa))` gives 9.72, 3.13, 2.27 where
+cumulation would give 9.72, 20.4, 43.7.  The evidently meant behaviour is one step ahead, and `diff(x)` the odd one out:
+the right-hand side always takes its lags from the data, never from values just computed; three of the four difference forms
+do the same for the left-hand side; and `evaluate.m` keeps a commented-out cumulated version of the `diff(log(x))` branch,
+with the remark that it was dropped because it departs much more from simulated data (the `cumsum` line has the shape of
+that dropped version).  Neither the manual nor a header documents the function; its callers in Dynare's tests
+(`pac/trend-component-28`) have no differenced left-hand side.  On data that satisfy the equation the two agree.
 
 Smaller points, also followed: parameters are looked up by substring in equations (pydyn stops if that is ambiguous); `pooled_ols`
 matches its parameter patterns unanchored and its `varcovar.eqN` is an nobs by nobs outer product; `sur` adds the stacked fitted
-values to the dseries as one long series; only leading and trailing missing values are dropped, not interior ones.
+values to the dseries as one long series; only leading and trailing missing values are dropped, not interior ones; the
+`M_.Sigma_e` of `surgibbs` (7) averages the residuals of the draw before each kept one.
