@@ -54,7 +54,8 @@ def settings(raw, native):
     """The settings: taken out of the keywords ``raw``, else from ``options_.particle`` (``native``), else the defaults."""
     out = {}
     for name, values in SETTINGS.items():
-        v = raw.pop(name) if name in raw else native.get(name)
+        left = raw.pop("particle." + name, None)               # pydyn.dynare: options_ as the lines before the command left it
+        v = raw.pop(name) if name in raw else left if left is not None else native.get(name)
         v = v[0] if isinstance(v, (list, tuple)) and len(v) == 1 else v
         v = values[0] if v is None else str(v).strip("'\"").strip().lower()
         if v not in values:
@@ -90,7 +91,7 @@ class Extensions:
             does = f"stops with this option (\"{stop}\")" if stop else "ignores this option without a message"
             warn_outer(f"{name} with {where}: Dynare 7.2 {does}. " + (
                 "It is ignored here too (replicate_dynare_bugs)." if replicate else
-                f"{_WHAT_PYDYN_DOES[name][0].upper()}{_WHAT_PYDYN_DOES[name][1:]}: an extension, see docs/NONLINEAR_FILTERS.md."),
+                f"Here {_WHAT_PYDYN_DOES[name]}: an extension, see docs/NONLINEAR_FILTERS.md."),
                 NonlinearExtensionWarning, stacklevel=4)
             on[name] = not replicate
         self.names = [k for k in on if on[k]]
