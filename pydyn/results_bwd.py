@@ -532,8 +532,11 @@ class BackwardMixin:
             return self._dseries_read_m(fname, init)
         if ".." in fname or "/" in fname:
             raise Unsupported("dseries('file') with a path", "file")
+        if fname.endswith(".csv"):
+            from .semistructural.csvfile import read_csv
+            return read_csv(self.model.json_dir.parents[2] / fname, init)
         if not fname.endswith(".mat"):
-            raise Unsupported(f"dseries('{fname}'): only MAT-files ('.mat') and scripts ('.m') can be read", "file")
+            raise Unsupported(f"dseries('{fname}'): only MAT-files ('.mat'), '.csv' files and scripts ('.m') can be read", "file")
         path = self.model.json_dir.parents[2] / fname
         if not path.is_file():
             raise MatlabError(f"dseries: file {fname} does not exist!")

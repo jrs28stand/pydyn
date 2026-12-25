@@ -1377,6 +1377,11 @@ class _Core(CommandsMixin):
 _MISSING = object()
 _PARTITION_FIELDS = ("exo_partitions", "endo_partitions", "param_partitions", "observed_exo_names")
 #: statements before which Dynare 7.2's driver sets ``var_list_`` (ComputingTasks.cc: symbol_list.writeOutput("var_list_"))
+#: the functions of the optional package pydyn.semistructural (loaded when one is called)
+_SEMISTRUCTURAL = ("dyn_ols", "sur", "pooled_ols", "pooled_fgls", "olsgibbs", "surgibbs", "cherrypick", "aggregate",
+                   "equation.evaluate", "plot_contributions")
+
+
 _VAR_LIST_STATEMENTS = {"stoch_simul", "forecast", "ramsey_policy", "discretionary_policy", "occbin_graph", "estimation", "rplot", "osr",
                         "dynasave", "dynatype", "ms_irf", "shock_decomposition", "realtime_shock_decomposition",
                         "plot_shock_decomposition", "initial_condition_decomposition", "squeeze_shock_decomposition",
@@ -1524,7 +1529,15 @@ class _FunctionsMixin:
             **self._functions_ppf(),
             **self._functions_pruned(),
             **self._functions_mom(),
+            **{n: self.fn_semistructural(n) for n in _SEMISTRUCTURAL},
         }
+
+    def fn_semistructural(self, name):
+        """The semi-structural tools (an optional part, loaded at their first call)."""
+        def run(args, nargout):
+            from .semistructural import host
+            return host.call(self, name, args, nargout)
+        return run
 
     def fn_command(self, kind):
         def run(args, nargout):

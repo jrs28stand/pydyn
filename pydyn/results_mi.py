@@ -43,22 +43,6 @@ class DynareObject:
 _WHY_ESTIM = ("it can only be passed to dynare_estimation_init and initial_estimation_checks")
 
 
-#: Dynare routines and globals that pydyn does not have, with the missing piece (sizes: Dynare 7.2's matlab/ files)
-_MISSING = {
-    "cherrypick": "Dynare's cherrypick.m (525 lines: it cuts equations out of the model's JSON, rewrites them and writes a "
-                  "new .mod file) is not ported",
-    "dyn_ols": "Dynare's dyn_ols (matlab/ols, about 1,800 lines with the equation parser of the JSON model and the "
-               "dseries transformations, writing M_.params) is not ported",
-    "sur": "Dynare's sur (matlab/ols/sur.m, 258 lines, on top of the equation parser of dyn_ols, about 1,800 lines) is not ported",
-    "pooled_ols": "Dynare's pooled_ols (matlab/ols/pooled_ols.m, 236 lines, on top of the equation parser of dyn_ols, "
-                  "about 1,800 lines) is not ported",
-    "pooled_fgls": "Dynare's pooled_fgls (matlab/ols/pooled_fgls.m, 131 lines, on top of the equation parser of dyn_ols, "
-                   "about 1,800 lines) is not ported",
-    "surgibbs": "Dynare's surgibbs (235 lines, on top of the equation parser of dyn_ols) is not ported",
-    "olsgibbs": "Dynare's olsgibbs (278 lines, on top of the equation parser of dyn_ols) is not ported",
-}
-
-
 class BayesTopt(DynareObject):
     """``bayestopt_`` as ``set_prior.m`` and ``dynare_estimation_init.m`` build it from the estimated_params block and the
     varobs declaration: the prior (``pshape``, ``p1``..``p7``, ``jscale``, ``name``), ``with_trend`` and the restricted state
@@ -260,9 +244,6 @@ class MiMixin:
         return refuse
 
     def _functions_mi(self):
-        return {**{n: self._missing(n, w) for n, w in _MISSING.items()}, **self._functions_mi_()}
-
-    def _functions_mi_(self):
         return {f"{self.name}.epilogue_dynamic": self.fn_epilogue_dynamic,
                 "dynare_estimation_init": self.fn_dynare_estimation_init,
                 "initial_estimation_checks": self.fn_initial_estimation_checks,
