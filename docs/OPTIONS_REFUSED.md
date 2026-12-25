@@ -42,6 +42,12 @@ The other A rows are still refused.
 
 - **`dsge_var` with `prefilter` and with `mode_compute=5`** work and match Octave (`tests/test_dsge_var_options.py`).
 
+- **`smoother_redux` after a diffuse phase and with correlated measurement errors** works and matches Octave
+  (`tests/test_smoother_redux2.py`). Still refused: with `heteroskedastic_filter`, where Dynare 7.2 is wrong in three
+  places (the updated static variables and their smoothed uncertainty use the first period's shock covariance, their
+  k-step variances are zero; shown against its own smoother without `smoother_redux`), so it is not worth reproducing;
+  with `filter_decomposition`; and a diffuse phase together with correlated measurement errors.
+
 ## B: the owner decides
 
 | # | What | The choice | Recommendation |
@@ -82,7 +88,6 @@ The other A rows are still refused.
 | `varexo_det` with `loglinear`: forecast | Forecast with known future shocks, log-linear model | works (R) | yes. **pydyn returns NaN silently for `forecast` after `stoch_simul(loglinear)`: a pydyn bug** | small, 1 h |
 | `options_.solve_randomize_initial_guess = false` | Do not redraw a bad starting point of the steady state | works (R: stops where the default redraws) | yes | small, 0.5 h |
 | `kalman_algo=4` with correlated measurement errors | Diffuse univariate smoother | works (S) | partly | medium, 2 h |
-| `smoother_redux` with a diffuse phase, heteroskedastic filter or correlated errors (some models) | Smoother on the small state space | works (S) | partly | medium, 3 h |
 | `options_.plot_shock_decomp.q2a` | Quarterly-to-annual squeeze of a decomposition | works (S) | partly | medium, 2 h |
 
 ### OccBin

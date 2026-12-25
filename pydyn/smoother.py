@@ -2037,21 +2037,25 @@ def _apply_redux(model, res, sol, mf, opts, out):
     * the variables that depend on the lagged state beyond the restricted one (``ilagged``: ``|C T - Tstar| > 1e-12``) get no
       rows or columns in the covariances (``Variance``, ``State_uncertainty``, ``Init_State_uncertainty``, the k-step variances).
 
-    Other cases (a diffuse phase with static variables, ``filter_decomposition``, ``heteroskedastic_filter``, a measurement-error
-    matrix that is not diagonal) leave other fields to Dynare's reconstruction, which is
-    not reproduced: they raise an error."""
+    After a diffuse phase two more things differ, and are reproduced too:
+
+    * in the diffuse periods the updated shocks are not computed, so the updated static variables are ``C a(t|t)`` alone (zero,
+      in deviations, for the lagged ones, one period longer);
+    * the covariances of the static variables are rebuilt from the restricted block, ``C P C' + D Q D' + ...``, also in the
+      periods where the smoother over all variables holds something else.
+
+    ``filter_decomposition``, ``heteroskedastic_filter`` and a diffuse phase with correlated measurement errors raise an error."""
     ov, iv, static = _redux_partition(model, mf)
     if static.size == 0:
         return                                       # the restricted state space is the whole state vector
     why = None
-    if res.diffuse_periods:
-        why = "a diffuse phase (the reconstruction of the diffuse periods)"
-    elif opts.get("filter_decomposition"):
+    correlated = np.any(np.abs(res.me_cov - np.diag(np.diag(res.me_cov))) >= 1e-14)
+    if opts.get("filter_decomposition"):
         why = "filter_decomposition"
     elif opts.get("heteroskedastic_filter"):
         why = "heteroskedastic_filter"
-    elif np.any(np.abs(res.me_cov - np.diag(np.diag(res.me_cov))) >= 1e-14):
-        why = "correlated measurement errors"
+    elif res.diffuse_periods and correlated:
+        why = "a diffuse phase and correlated measurement errors"
     if why:
         raise SmootherError(f"smoother_redux with {why} and static variables outside the restricted state space is not supported "
                             "(Dynare's reconstruction of that case is not ported)")
@@ -2088,6 +2092,41 @@ def _apply_redux(model, res, sol, mf, opts, out):
             kv[:, lag, :, :] = 0.0
             kv[:, :, lag, :] = 0.0
             res.FilteredVariablesKStepAheadVariances = kv
+    if res.diffuse_periods:
+        _redux_after_diffuse(res, ov[iv], nonlag=ov[static[~ilagged]], lag=lag, C=C[~ilagged], R=Hd[iv], Rstar=Hd[static[~ilagged]])
+
+
+def _redux_after_diffuse(res, rest, nonlag, lag, C, R, Rstar):
+    """The fields of DsgeSmoother.m's reconstruction that differ from the full smoother's after a diffuse phase (positions in
+    declaration order; ``C``, ``Rstar``: the rows of the static variables that the current states and shocks determine)."""
+    names, d, T = res.endo_names, res.diffuse_periods, res.updated.shape[0]
+    new = res.updated.copy()
+    new[:d, nonlag] = new[:d, rest] @ C.T
+    new[:d + 1, lag] = 0.0
+    for i in np.concatenate([nonlag, lag]):
+        res.UpdatedVariables[names[i]] = res.UpdatedVariables[names[i]] + (new[:, i] - res.updated[:, i])
+    res.updated = new
+    D, Q = Rstar - C @ R, res.Sigma_e
+    CRQD = C @ R @ Q @ D.T
+    DQD, DQR = D @ Q @ D.T + CRQD + CRQD.T, D @ Q @ R.T
+
+    def rebuild(P):                                  # P: (n, n) of one period, restricted block in place
+        Prr = P[np.ix_(rest, rest)]
+        P[np.ix_(nonlag, nonlag)] = C @ Prr @ C.T + DQD
+        P[np.ix_(nonlag, rest)] = C @ Prr + DQR
+        P[np.ix_(rest, nonlag)] = P[np.ix_(nonlag, rest)].T
+
+    if res.Variance is not None:
+        V = res.Variance.copy()
+        for t in range(V.shape[2]):
+            rebuild(V[:, :, t])
+        res.Variance = V
+    if res.FilteredVariablesKStepAheadVariances is not None:
+        kv = res.FilteredVariablesKStepAheadVariances.copy()
+        for j, k in enumerate(res.filter_step_ahead):
+            for t in range(k, T + k):
+                rebuild(kv[j, :, :, t])
+        res.FilteredVariablesKStepAheadVariances = kv
 
 
 def _octave_pinv(A):
