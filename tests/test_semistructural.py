@@ -71,10 +71,10 @@ def differences(folder, case, rtol):
                 bad.append((name, a, b))
         elif a.shape != b.shape:
             bad.append((name, a.shape, b.shape))
-        elif rtol == 0 and "density" not in name:
+        elif rtol == 0:
             if not np.array_equal(a, b, equal_nan=True):
                 bad.append((name, float(np.nanmax(np.abs(a.astype(float) - b)))))
-        else:       # kernel densities go through an FFT (FFTW in Octave, numpy's here): rounding in both modes
+        else:
             a, b = a.astype(float), b.astype(float)
             scale = max(1.0, float(np.nanmax(np.abs(a[np.isfinite(a)]), initial=0)))
             if not np.allclose(a, b, rtol=max(rtol, 1e-12), atol=max(rtol, 1e-12) * scale, equal_nan=True):

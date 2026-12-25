@@ -26,6 +26,7 @@ from scipy.linalg import lapack
 from .. import replay
 from ..matlab import Cell, MatlabError
 from ..posterior import kernel_density_estimate
+from . import kde
 from . import numerics as num
 from . import ols as _ols
 from . import parse as P
@@ -64,7 +65,8 @@ def density(ctx, xx):
     """``[abscissa f]`` of a column of draws (512 points)."""
     h = _bandwidth(xx if ctx.bug("gibbs_density_unsorted") else np.sort(xx))
     with np.errstate(all="ignore"):
-        x, f = kernel_density_estimate(xx, h, 512, "gaussian")
+        found = kde.kernel_density_estimate(xx, h) if num._rl.exact() else None
+        x, f = found if found is not None else kernel_density_estimate(xx, h, 512, "gaussian")
     return np.column_stack([x, f])
 
 
