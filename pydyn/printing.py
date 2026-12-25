@@ -389,6 +389,7 @@ class PrintingMixin:
                   "in small samples and ii) nonlinearity", "")
 
     # ------------------------------------------------------------------ estimation
+    # Dynare prints these whatever options_.noprint says: only quiet silences them
     def _estimated_groups(self, est):
         """``(heading, [(label, position)])`` in the order of Dynare's tables."""
         groups, ip = {}, 0
@@ -413,21 +414,25 @@ class PrintingMixin:
 
     def print_mode_table(self, est, x, stdh, title, value=None):
         """``display_estimation_results_table.m``."""
-        if not self._printing():
+        if self.quiet:
             return
+        if value is not None:
+            self._say("", f"Final value of minus the log posterior (or likelihood):{_g(value, '%f')} ")
+        self._say(self.mode_table_text(est, x, stdh, title))
+
+    def mode_table_text(self, est, x, stdh, title, field=None):
+        """The text of ``display_estimation_results_table.m`` (also the tables of ``method_of_moments``)."""
         x, stdh = np.asarray(x, float), np.asarray(stdh, float)
         width, groups = self._estimated_groups(est)
         pr = est.prior
-        bayes = title == "Posterior"
-        if value is not None:
-            self._say("", f"Final value of minus the log posterior (or likelihood):{_g(value, '%f')} ")
-        self._say("", f"RESULTS FROM {title.upper()} ESTIMATION")
+        bayes = "posterior" in (field or title).lower()          # contains(field_name, 'posterior')
+        out = ["", f"RESULTS FROM {title.upper()} ESTIMATION"]
         if bayes:
             head = f"{'':<{width}} {'prior mean':>10} {'mode':>8} {'s.d.':>7} {'prior':>6} {'pstdev':>6}"
         else:
             head = f"{'':<{width}} {'Estimate':>10} {'s.d.':>7} {'t-stat':>6}"
         for _, heading, rows in groups:
-            out = [heading, head, ""]
+            out += [heading, head, ""]
             for label, i in rows:
                 if bayes:
                     out.append(f"{label:<{width}} {_g(pr.p1[i], '%10.4f')} {_g(x[i], '%8.4f')} {_g(stdh[i], '%7.4f')} "
@@ -436,15 +441,16 @@ class PrintingMixin:
                     with np.errstate(all="ignore"):
                         t = abs(x[i]) / stdh[i]
                     out.append(f"{label:<{width}} {_g(x[i], '%10.4f')} {_g(stdh[i], '%7.4f')} {_g(t, '%7.4f')} ")
-            self._say(*out, "")
+            out.append("")
+        return "\n".join(out)
 
     def print_laplace(self, value):
-        if self._printing():
+        if not self.quiet:
             self._say("", f"Log data density [Laplace approximation] is {_g(value, '%f')}.", "")
 
     def print_posterior_table(self, est, stats, acceptance=None):
         """``GetPosteriorParametersStatistics.m``; ``stats`` are pydyn's posterior statistics of the draws."""
-        if not self._printing():
+        if self.quiet:
             return
         if acceptance is not None:
             acc = np.ravel(np.asarray(acceptance, float))

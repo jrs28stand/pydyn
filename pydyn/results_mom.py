@@ -358,6 +358,8 @@ class MethodOfMomentsMixin:
 
     def _mom_log(self, text=""):
         self._mom_text = [*self._mom_text, str(text)]
+        if not self.quiet:                     # Dynare's own noprint tests are at the callers, as in mom.run
+            _ml._emit(str(text) + "\n")
 
     # ------------------------------------------------------------------------------------------ the blocks
     def _mom_eval(self, text):
@@ -1343,7 +1345,7 @@ class MethodOfMomentsMixin:
             for nm, val in zip(est.names, v):
                 self._put_param(tree, nm, _F(float(val.real)) if np.imag(val) == 0 else np.complex128(val))
             out[name] = tree
-        self._mom_log(_estimates_text(est, np.asarray(x, float), np.real(stdh), title, field))
+        self._mom_log(self.mode_table_text(est, np.asarray(x, float), np.real(stdh), title, field))
         self.tex_estimation_table(est, x, np.real(stdh), title)
         return out
 
@@ -1805,34 +1807,3 @@ def _scaled_inverse(hh):
 def _stderr(V):
     from .mom import sqrt_diag
     return sqrt_diag(V)
-
-
-def _estimates_text(est, x, stdh, title, field):
-    """The table of ``display_estimation_results_table.m`` as text."""
-    p = est.prior
-    post = "posterior" in field
-    pn = ["    ", "beta", "gamm", "norm", "invg", "unif", "invg2", "", "weibl"]
-    names = [n.split(" ", 1)[1] if n.startswith(("stderr ", "corr ", "skew ")) else n for n in est.names]
-    w = max([len(n) for n in names] + [15]) + 1
-    head = (f"{' ':<{w}} {'prior mean':>10} {'mode':>8} {'s.d.':>7} {'prior':>6} {'pstdev':>6}" if post
-            else f"{' ':<{w}} {'Estimate':>10} {'s.d.':>7} {'t-stat':>6}")
-    out = ["", f"RESULTS FROM {title.upper()} ESTIMATION"]
-    g = est._groups
-    k = 0
-    parts = []
-    for key, what in (("vx", "standard deviation of shocks"), ("vn", "standard deviation of measurement errors"), ("cx", "correlation of shocks"),
-                      ("cn", "correlation of measurement errors"), ("sx", "skewness of shocks"), ("p", "parameters")):
-        idx = list(range(k, k + len(g[key])))
-        k += len(idx)
-        if idx:
-            parts.append((what, idx))
-    parts = parts[-1:] + parts[:-1] if g["p"] else parts
-    with np.errstate(all="ignore"):
-        t = np.abs(x) / stdh
-    for what, idx in parts:
-        out += [what, head]
-        for i in idx:
-            out.append(f"{names[i]:<{w}} {p.p1[i]:10.4f} {x[i]:8.4f} {stdh[i]:7.4f} {pn[int(p.shape[i])]:>6} {p.p2[i]:6.4f} " if post
-                       else f"{names[i]:<{w}} {x[i]:10.4f} {stdh[i]:7.4f} {t[i]:7.4f} ")
-        out.append("")
-    return "\n".join(out)

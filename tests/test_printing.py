@@ -43,7 +43,7 @@ def run(tmp_path, name, capsys, text=None, **kw):
     return res, capsys.readouterr().out
 
 
-@pytest.mark.parametrize("name", ["a", "b2", "l", "c", "e", "f", "ml"])
+@pytest.mark.parametrize("name", ["a", "b2", "l", "c", "e", "f", "ml", "mlnp", "mom"])
 def test_tables_as_under_octave(name, tmp_path, capsys):
     _, out = run(tmp_path, name, capsys)
     ref = lines((DATA / f"{name}.octave.txt").read_text())
