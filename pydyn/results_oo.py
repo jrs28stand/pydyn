@@ -1184,6 +1184,7 @@ class CommandsMixin:
         return dict(ss=ss, xss=xss, ss0=ss0, xss0=xss0)
 
     def st_perfect_foresight_setup(self, st):
+        self._datafile_initval_series(st)
         self._stmt_keys.setdefault("perfect_foresight", set()).update(st.get("options", {}) or {})
         self._refresh_options(st)
         self._pf_options()
@@ -1366,6 +1367,8 @@ class CommandsMixin:
         R = _R()
         m = self.model
         init = self.oo_.get("initval_series")
+        if isinstance(init, _ds.DSeries) and not init.nobs:
+            init = None
         if init is not None and not (isinstance(init, np.ndarray) and init.size == 0):
             raise R.ResultsError("perfect_foresight_with_expectation_errors_setup: cannot be used in conjunction with "
                                  "initval_file")
@@ -1530,6 +1533,8 @@ class CommandsMixin:
         result is then merged with oo_.initval_series, whose values fill the dates before and after the simulation)."""
         m = self.model
         init_series = self.oo_.get("initval_series")
+        if isinstance(init_series, _ds.DSeries) and not init_series.nobs:
+            init_series = None
         if init_series is not None and not isinstance(init_series, _ds.DSeries) and not (
                 isinstance(init_series, np.ndarray) and init_series.size == 0):
             self.I.base.vars["Simulated_time_series"] = _ml.Tainted("oo_.initval_series is not a dseries of pydyn")

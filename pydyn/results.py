@@ -39,6 +39,7 @@ import copy
 import json
 import operator
 import re
+import time as _time
 import warnings
 from pathlib import Path
 
@@ -890,6 +891,7 @@ class _Core(CommandsMixin):
         oo["exo_det_simul"] = empty()
         oo["initial_steady_state"] = empty()
         oo["initial_exo_steady_state"] = empty()
+        oo["initval_series"] = _ds_empty()              # global_initialization.m
         oo["gui"] = Struct(ran_estimation=np.bool_(False), ran_stoch_simul=np.bool_(False),
                            ran_calib_smoother=np.bool_(False), ran_perfect_foresight=np.bool_(False),
                            ran_shock_decomposition=np.bool_(False), ran_realtime_shock_decomposition=np.bool_(False))
@@ -1132,7 +1134,9 @@ class _Core(CommandsMixin):
             body, funcs = [_ml.Dyn(k, None) for k in range(len(sts))], {}
         self.I.base.funcs = funcs
         with np.errstate(**_ml._ERRSTATE):
+            t0 = _time.perf_counter()
             self._guard(lambda: self.I.exec_block(body, self.I.base), top=True)
+        self.set_oo("time", _F(_time.perf_counter() - t0))           # the driver's last lines: oo_.time = toc(tic0)
         self._save_results()
         return self
 
@@ -1299,7 +1303,7 @@ class _Core(CommandsMixin):
         if kind in ("initval", "endval", "load_params_and_steady_state", "homotopy") or \
                 (kind == "steady" and st.get("options", {}).get("homotopy_mode")):
             self.push_steady()
-        if kind == "initval_file" and "_series" in st:
+        if kind == "initval_file":
             self._set_initval_series(st)
         if kind == "homotopy":                         # HomotopySetupStatement::writeOutput
             rows = [[*((4.0, m._ip[d["name"]]) if d["name"] in m._ip else (1.0, m._ix[d["name"]]) if d["name"] in m._ix
@@ -1377,13 +1381,40 @@ class _Core(CommandsMixin):
         from . import dseries as _ds
         import importlib
         pf = importlib.import_module(__package__ + ".perfect_foresight")       # the package attribute is the function
+        series, init = st.get("_series"), st.get("_series_init")
         try:
-            sub, _p, first = pf._histvalf_initvalf(self.model, "INITVAL", st["options"], st["_series"])
-        except (ValueError, NotImplementedError) as exc:
+            sub, _p, first = pf._histvalf_initvalf(self.model, "INITVAL", st.get("options", {}), series)
+        except (ValueError, NotImplementedError, OSError) as exc:
+            if series is None:
+                return                                  # the simulation that needs the file reports the error
             raise ResultsError(f"initval_file: {exc}") from None
+        if init is None:                                # a data file: its first date as dseries reads it (1Y without dates)
+            init = self._datafile_init(st["options"].get("datafile") or st["options"].get("filename"))
         names = list(sub)
-        self.set_oo("initval_series", _ds.DSeries(np.column_stack([sub[n] for n in names]), names,
-                                                  st["_series_init"] + (first - 1)))
+        self.set_oo("initval_series", _ds.DSeries(np.column_stack([sub[n] for n in names]), names, init + (first - 1)))
+
+    def _datafile_initval_series(self, st):
+        """The driver line of ``simul(datafile=)`` / ``perfect_foresight_setup(datafile=)``:
+        ``oo_.initval_series = histvalf_initvalf('INITVALF', M_, struct('datafile', ...))``."""
+        f = (st.get("options") or {}).get("datafile")
+        if f:
+            self._set_initval_series({"options": {"datafile": f}})
+
+    def _datafile_init(self, name):
+        base, name = self.model.json_dir.parents[2], str(name).strip("'\"")
+        if not (base / name).suffix:
+            name = next((name + e for e in (".m", ".mat", ".csv") if (base / (name + e)).is_file()), name)
+        if name.endswith((".csv", ".mat")):
+            try:
+                return self.dseries_read(name).init
+            except (Unsupported, _ml.MatlabError):      # a MAT-file of plain vectors
+                pass
+        return _dates.Date(1, 1)
+
+
+def _ds_empty():
+    from . import dseries as _ds
+    return _ds.make([])
 
 
 _MISSING = object()
