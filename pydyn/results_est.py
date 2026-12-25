@@ -1847,6 +1847,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if not ml and self.opt_flag("dsge_var") and not self.opt_flag("mh_posterior_mode_estimation"):
             self._dsge_var_at_mode(est, mode.x)
         self.tex_estimation_results(est, mode)           # display_estimation_results_table.m: the TeX tables (options_.TeX)
+        self._print_mode(est, mode, no_density)
 
     def _dsge_var_at_mode(self, est, theta):
         """dynare_estimation_1.m (``if options_.dsge_var``, after the posterior mode results): the objective is evaluated once more
@@ -1972,6 +1973,27 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 out[key] = s
         self.set_oo("forecast", out)
         self.fig_forecast(fc)
+
+    def _print_mode(self, est, mode, no_density):
+        """The tables dynare_estimation_1.m prints after the mode (not for the samplers without a mode stage)."""
+        if self.opt_flag("mh_posterior_mode_estimation") or \
+                self.opt("posterior_sampler_options.posterior_sampling_method", None) in ("hssmc", "dsmh"):
+            return
+        shape = np.asarray(est.prior.shape, int)
+        ml = bool(np.all(shape == 0))
+        if not ml and not np.any(shape > 0):
+            return
+        inv = mode.inv_hessian if mode.inv_hessian is not None else getattr(mode, "inv_hessian_complex", None)
+        if inv is None:
+            stdh = np.full(len(est.names), np.nan)
+        else:
+            with np.errstate(all="ignore"):
+                stdh = np.sqrt(np.diag(np.asarray(inv)).astype(complex)).real
+        computed = not (no_density or self._mode_compute_is_zero(self.opt("mode_compute", 4)))
+        self.print_mode_table(est, mode.x, stdh, "Maximum Likelihood" if ml else "Posterior",
+                              -float(mode.log_posterior) if computed else None)
+        if not ml and inv is not None:
+            self.print_laplace(float("nan") if mode.inv_hessian is None else float(mode.laplace))
 
     # ------------------------------------------------------------------ shock decompositions
     def _parameter_set(self, ps, what):
@@ -2470,6 +2492,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             out["conditional"] = _F(float(pv.conditional))
         out["unconditional"] = _F(float(pv.unconditional))
         self.set_oo("planner_objective_value", out)
+        self.print_welfare(out)
 
     def _planner_objective_perfect_foresight(self):
         """The deterministic case of evaluate_planner_objective.m: the objective summed along oo_.endo_simul."""
@@ -2538,6 +2561,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 maxit_, tolf_ = self.opt("osr.maxit"), self.opt("osr.tolf")
                 maxit_ = None if maxit_ is None else int(float(np.ravel(maxit_)[0]))
                 tolf_ = None if tolf_ is None else _num2str_value(float(np.ravel(tolf_)[0]))
+                if self._printing():
+                    self._say("", "OPTIMAL SIMPLE RULE")
                 res = osr(m, order=int(self.opt("order", 1)) if st.get("options", {}).get("order") is not None else None,
                           rng=self.rng, maxit=maxit_, tolf=tolf_)
         except (OptimalPolicyError, NotImplementedError, ValueError) as exc:
@@ -2552,6 +2577,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         o["optim_params"] = p
         self.set_oo("osr", o)
         self.refuse("oo_.osr", ["optimization_info"], "optimizer run time and counters")
+        self.print_osr(res.optim_params, res.objective_function)
         self.st_stoch_simul(st)
         if self.opt("qz_criterium") is None:
             self.set_options("qz_criterium", _F(1 + 1e-6))      # +osr/run.m sets it in the options_ it returns
@@ -2585,6 +2611,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self._set_dime_mode(est, dime)
             return np.asarray(stats.mean, float)
         if online is not None:          # no marginal density, no mode
+            self.print_posterior_table(est, stats)
             return np.asarray(stats.mean, float)
         md = self.oo_.get("MarginalDensity")
         new = R.rstruct("oo_.MarginalDensity")
@@ -2594,6 +2621,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if smc:         # dynare_estimation_1.m: oo_.MarginalDensity.hssmc / .dsmh; marginal_density.m is not called
             md[mc_smc.method] = _F(float(mc_smc.log_marginal_density))
             self.set_oo("MarginalDensity", md)
+            self.print_posterior_table(est, stats)
             return np.asarray(stats.mean, float)
         try:
             tol = _opt.matlab_option(self.model, "marginal_data_density.harmonic_mean.tolerance", default=0.01)
@@ -2607,6 +2635,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self.set_oo("MarginalDensity", md)
         from .gsa_rmse import store_posterior_mean
         store_posterior_mean(self, est, *moments)
+        self.print_posterior_table(est, stats, getattr(mc, "acceptance_rate", None))
         return np.asarray(stats.mean, float)
 
     def _set_metropolis_smc(self, mc):

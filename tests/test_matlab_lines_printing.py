@@ -149,7 +149,7 @@ def test_printing_leaves_the_saved_results_unchanged(tmp_path, capsys):
     for name in ("saved_quiet", "saved_prints"):
         (tmp_path / name).mkdir()
         shutil.copy(DATA / f"{name}.mod", tmp_path / name / "m.mod")
-        pydyn.dynare(tmp_path / name / "m.mod")
+        pydyn.dynare(tmp_path / name / "m.mod", quiet=name == "saved_quiet")
         printed = capsys.readouterr().out
         assert bool(printed) == (name == "saved_prints")
         saved.append(scipy.io.loadmat(tmp_path / name / "m" / "Output" / "m_results.mat"))

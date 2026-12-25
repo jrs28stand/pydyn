@@ -38,6 +38,7 @@ import contextlib
 import copy
 import json
 import operator
+import io
 import re
 import time as _time
 import warnings
@@ -72,6 +73,7 @@ from .results_gsa import GsaMixin
 from .results_mi import MiMixin
 from .results_prior import PriorMixin
 from .results_ppf import PriorPosteriorFunctionMixin
+from .printing import PrintingMixin
 from .latex import LatexMixin
 from .pruned_ss import PrunedStateSpaceMixin
 from .results_skew import SkewMixin
@@ -1288,8 +1290,14 @@ class _Core(CommandsMixin):
     def _ignored_statement_options(self, st):
         """What the statements that only print leave in options_."""
         kind = st["statementName"]
-        if kind == "resid" and st.get("options"):
-            self.write_options(st["options"])
+        if kind == "resid":
+            if st.get("options"):
+                self.write_options(st["options"])
+            self.print_resid()
+        elif kind == "model_info":
+            self.print_model_info()
+        elif kind == "model_diagnostics" and self._printing():
+            _ml._emit("model_diagnostics: pydyn does not run these checks.\n")
         elif kind == "dsample":                         # dsample.m
             self.set_options("smpl", col([float(st["value1"]), float(st["value2"])]))
 
@@ -2065,7 +2073,7 @@ class _FunctionsMixin:
 
 
 
-class Results(_Core, _FunctionsMixin, OccbinMixin, DetShocksMixin, EstimationMixin, BackwardMixin, ExtendedPathMixin, VarModelMixin, ConditionalForecastMixin, FiguresMixin,
+class Results(_Core, _FunctionsMixin, PrintingMixin, OccbinMixin, DetShocksMixin, EstimationMixin, BackwardMixin, ExtendedPathMixin, VarModelMixin, ConditionalForecastMixin, FiguresMixin,
               NextMixin, IdentificationMixin, MiMixin, PriorMixin, PriorPosteriorFunctionMixin, PrunedStateSpaceMixin, ShockPathsMixin,
               MethodOfMomentsMixin, LatexMixin, PosteriorTablesMixin, IdentificationPlotsMixin, GsaMixin, BvarMixin, MsSbvarMixin,
               PartialInformationMixin, SkewMixin, TracePlotsMixin, BgpMixin):
@@ -2115,8 +2123,12 @@ class Results(_Core, _FunctionsMixin, OccbinMixin, DetShocksMixin, EstimationMix
 def dynare(mod_file, *options, shocks=None, seed=None, preprocessor=None, functions=None, steady_state_fn=None,
            run=True, nograph=True, nosave=False, steady_state_reuse=True, parallel_workers=None,
            heteroskedastic_steady_state_gain=False, replicate_dynare_bugs=False, order2_solver=None,
-           octave_exact=None) -> Results:
+           octave_exact=None, quiet=False) -> Results:
     """Run a .mod file as Dynare does and return its workspace (:class:`Results`: ``M_``, ``options_``, ``oo_``).
+
+    Dynare's results tables (steady state, model summary, decision rules, moments, estimation results ...) are printed as
+    Dynare prints them; ``noprint``, ``nomoments``, ``nocorr``, ``nofunctions`` and the like are honoured. ``quiet=True``
+    prints nothing at all, the ``disp`` and ``fprintf`` lines of the .mod file included (warnings are still issued).
 
     ``mod_file`` is a path (the preprocessor runs on it, as ``pydyn.run_preprocessor`` does) or the folder of
     JSON files of an earlier run. ``options`` are Dynare's command-line macro options, passed to the preprocessor as ``dynare``
@@ -2180,9 +2192,11 @@ def dynare(mod_file, *options, shocks=None, seed=None, preprocessor=None, functi
     model.order2_solver = resolve_order2_solver(model, order2_solver if order2_solver is not None else DYNARE_DEFAULT_ORDER2_SOLVER)
     res = Results(model, mod_path, shocks=shocks, seed=seed, nograph=nograph)
     res.nosave = nosave
+    res.quiet = bool(quiet)
     if not run:
         return res
-    with run_scope(model):
+    shown = contextlib.redirect_stdout(io.StringIO()) if quiet else contextlib.nullcontext()
+    with run_scope(model), shown:
         if octave_exact is None:
             return res.run()
         from . import reflapack

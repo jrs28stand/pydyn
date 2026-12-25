@@ -1,0 +1,112 @@
+Residuals of the static equations:
+Equation number 1: 1 :      -0.000055
+Equation number 2: y :      -0.003047
+Equation number 3: 3 :       0.000000
+Equation number 4: z :       0.000000
+
+
+
+Information about a (dynamic model)
+
+The following variables appear with a lag and are therefore states:
+k(-1)
+z(-1)
+
+The following variables appear with a lead and are therefore forward-looking variables:
+c(1)
+z(1)
+
+The following variables do not appear with a lead or lag and are therefore purely static variables:
+y
+
+DYNARE_SOLVE (solve_algo=2|4): number of blocks = 2
+MODEL_DIAGNOSTICS:  No obvious problems with this mod-file were detected.
+
+STEADY-STATE RESULTS:
+
+c 		 2.30662
+k 		 28.3484
+z 		 0
+y 		 3.01533
+
+EIGENVALUES:
+         Modulus             Real        Imaginary
+            0.95             0.95                0
+          0.9743           0.9743                0
+           1.037            1.037                0
+             Inf             -Inf                0
+
+There are 2 eigenvalue(s) larger than 1 in modulus for 2 forward-looking variable(s).
+The order and rank conditions are verified.
+
+
+MODEL SUMMARY
+
+  Number of variables:         4
+  Number of stochastic shocks: 2
+  Number of state variables:   2
+  Number of jumpers:           2
+  Number of static variables:  1
+
+
+MATRIX OF COVARIANCE OF EXOGENOUS SHOCKS
+Variables           e         u
+e            0.000049  0.000010
+u            0.000010  0.000100
+
+POLICY AND TRANSITION FUNCTIONS
+                                   c               k               z               y
+Constant                    2.306617       28.348418               0        3.015328
+k(-1)                       0.035846        0.974256               0        0.035101
+z(-1)                       0.797591        2.066970        0.950000        2.864561
+e                           0.839569        2.175758        1.000000        3.015328
+u                           0.035487        0.964513               0        1.000000
+
+
+THEORETICAL MOMENTS
+VARIABLE         MEAN  STD. DEV.   VARIANCE
+c              2.3066     0.0527     0.0028
+k             28.3484     1.1061     1.2234
+z              0.0000     0.0224     0.0005
+y              3.0153     0.0960     0.0092
+
+
+
+VARIANCE DECOMPOSITION (in percent)
+          e       u
+c     99.91    0.09
+k     99.85    0.15
+z    100.00    0.00
+y     98.91    1.09
+
+CONDITIONAL VARIANCE DECOMPOSITION (in percent)
+Period 1:
+          e       u
+c     99.65    0.35
+k     75.17   24.83
+z    100.00    0.00
+y     83.83   16.17
+Period 4:
+          e       u
+c     99.71    0.29
+k     94.84    5.16
+z    100.00    0.00
+y     94.61    5.39
+
+
+
+MATRIX OF CORRELATIONS
+Variables         c       k       z       y
+c            1.0000  0.9658  0.7849  0.9415
+k            0.9658  1.0000  0.5975  0.8259
+z            0.7849  0.5975  1.0000  0.9383
+y            0.9415  0.8259  0.9383  1.0000
+
+
+
+COEFFICIENTS OF AUTOCORRELATION
+Order          1       2       3       4       5
+c         0.9935  0.9862  0.9782  0.9695  0.9603
+k         0.9993  0.9973  0.9943  0.9901  0.9850
+z         0.9500  0.9025  0.8574  0.8145  0.7738
+y         0.9617  0.9376  0.9141  0.8912  0.8688
