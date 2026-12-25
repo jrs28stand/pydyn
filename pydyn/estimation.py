@@ -2982,12 +2982,10 @@ class Estimation:
             # filter with the variances of the shocks
             if not _sk.as_dynare("missing_data_gaussian", self.model) and len(self.skewness(theta)):
                 raise EstimationError("the pruned skewed Kalman filter (kalman_algo=5) does not work with missing observations")
-            Z = np.zeros((len(z), n))
-            Z[np.arange(len(z)), z] = 1.0
-            LIK, lik = kalman.kalman_filter_general_z(
-                Y, _rl.mtimes(T, a[:, None]).ravel() if exact else T @ a, P, T, QQ, Hm, Z, kalman_tol=o["kalman_tol"], riccati_tol=o["riccati_tol"],
+            LIK, lik = kalman.kalman_filter(
+                Y, _rl.mtimes(T, a[:, None]).ravel() if exact else T @ a, P, T, QQ, Hm, z, kalman_tol=o["kalman_tol"], riccati_tol=o["riccati_tol"],
                 presample=pre, rescale=bool(o["rescale_prediction_error_covariance"]), data_index=self._data_index,
-                no_more_missing=self._no_more_missing)
+                no_more_missing=self._no_more_missing, return_lik=True, zflag=True)
         else:
             LIK, lik = _sk.kalman_filter(Y, a, P, T, R, z, csn, Hm, presample=pre, kalman_tol=o["kalman_tol"],
                                          rescale=bool(o["rescale_prediction_error_covariance"]), rng=getattr(self.model, "_dynare_stream", None),
