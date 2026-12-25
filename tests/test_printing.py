@@ -86,3 +86,15 @@ def test_nomoments_nocorr_nofunctions(tmp_path, capsys):
     assert "POLICY AND TRANSITION" in out and "THEORETICAL MOMENTS" not in out
     _, out = run(tmp_path, "a", capsys, head + "stoch_simul(order=1, irf=0, nocorr, nofunctions);\n")
     assert "THEORETICAL MOMENTS" in out and "POLICY AND TRANSITION" not in out and "CORRELATIONS" not in out
+
+
+def test_dyn_table_as_under_octave(capsys):
+    """The tables of dyn_ols, sur, the Gibbs samplers and pac.estimate.nls (dyn_table.m), character by character."""
+    from pydyn.semistructural.context import table
+    table("OLS Estimation of equation 'eq'", ["Dependent Variable: y", "No. Independent Variables: 2",
+                                               "Observations: 10 from 1Y to 10Y\n"], ["R^2: 0.5", "s^2: 1"],
+          ["a", "beta_long"], ["Estimates", "t-statistic", "Std. Error"], 4,
+          np.array([[1.234567, -0.000012345, 123456.7], [np.nan, np.inf, 3]]))
+    table("Bayesian estimation (with Gibbs sampling) of equation 'a very long tag of an equation that is wider than the column row'",
+          ["x"], ["y"], ["p"], ["Posterior mean", "Posterior std."], 4, np.array([[1.0, 2.0]]))
+    assert capsys.readouterr().out == (DATA / "dyn_table.octave.txt").read_text()
