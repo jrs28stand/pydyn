@@ -22,10 +22,13 @@ pydyn did not write is never overwritten (SHA-256 record `<name>/pydyn_written_f
 | figures of `identification` with `TeX` | `<name>/identification/<name>_{ident_strength,sensitivity,ident_collinearity,ident_pattern}_<title>.tex`, `_MC_sensitivity.tex`, `_MC_ident_pattern_<k>.tex` | `pydyn.identification_plots` (port of `+identification/plot.m`), only with the figures |
 | `estimation` with `TeX` and `moments_varendo` | `<name>/latex/<name>_dsge_{post,prior}_mean_var_decomp_*.tex` (unconditional and conditional, with and without measurement errors) | `pydyn.latex_posterior.display_moment_tables`, which also prints the tables |
 | `estimation` with `TeX`: posterior figures | `<name>/Output/<name>_BayesianIRF.tex`, `<name>/graphs/<name>_<smoothed, filtered, forecast field>.tex`, trace plots | `pydyn.latex_posterior` (`tex_bayesian_irf`, `tex_pm3`) and `pydyn.figures` |
+| `forecast` with `TeX` (figures) | `<name>/graphs/<name>_forcst.tex`, `_forcst_ME.tex` | `pydyn.figures.fig_forecast` (`+forecasts/graph.m`) |
+| `occbin_graph` with `TeX` | `<name>/graphs/<name>_occbin.tex` | `fig_occbin` (`+occbin/graph.m`) |
 
 The TeX names of the parameters in the tables follow `get_the_name.m` (`$ \sigma_{e} $`, `$ \rho_{a,b} $`, `$ \sigma^{ME}_{y} $`, ...).
 
-Not written (and therefore not claimed): the loaders of the OccBin figures.  The sensitivity toolbox writes its own tables and loaders
+Not written: the loaders of the OccBin figures that pydyn does not draw (impulse responses, regimes, smoothed shocks,
+predictive densities; docs/GAPS.md).  The sensitivity toolbox writes its own tables and loaders
 (docs/GSA.md).  A figure loader refers to
 an eps/pdf figure; pydyn writes the loader only where it writes the figure.
 
