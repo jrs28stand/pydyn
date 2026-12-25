@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -80,3 +81,19 @@ def test_preprocessor_errors_name_the_users_file_and_line(tmp_path):
     with pytest.raises(RuntimeError, match=r"bad\.mod: line 4"):
         pydyn.run_preprocessor(tmp_path / "bad.mod")
     assert not list(tmp_path.glob(".pydyn_*"))
+
+
+def test_an_installed_pydyn_finds_the_builds_in_the_users_folder(tmp_path, monkeypatch):
+    """korder/build.sh and msbvar/build.sh copy what they build to the user's folder, which the package searches."""
+    from pydyn import korder
+    from pydyn.ms_sbvar import programs
+    monkeypatch.setenv("PYDYN_LIB_DIR", str(tmp_path))
+    assert korder.library_candidates()[-1] == tmp_path / "libpydyn_korder.so"
+    (tmp_path / "msbvar").mkdir()
+    f = tmp_path / "msbvar" / "a_program_nowhere_else"
+    f.write_text("#!/bin/sh\n")
+    f.chmod(0o755)
+    assert programs.find("a_program_nowhere_else") == f
+    root = Path(__file__).resolve().parent.parent
+    for script in ("korder/build.sh", "msbvar/build.sh"):
+        assert "${PYDYN_LIB_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/pydyn}" in (root / script).read_text()
