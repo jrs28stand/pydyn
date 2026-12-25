@@ -1,6 +1,6 @@
 # pydyn vs Dynare 7.2: what is still missing
 
-Status: corrected against the code and the acceptance verdicts on 2026-12-03 (earlier text dated 2026-11-25 listed several features as missing that were done in later passes). Acceptance counts and the entries they bear on were updated on 2026-12-24 (main 5022b1f). The per-capability evidence is in `docs/CAPABILITIES_EVIDENCE.md`; where this file and that one differ, that one was written later and checked against the tests. This replaces the option-by-option audit of
+Status: the tables were checked row by row by running small cases on 2026-12-25. Before that: corrected against the code and the acceptance verdicts on 2026-12-03 (earlier text dated 2026-11-25 listed several features as missing that were done in later passes). Acceptance counts and the entries they bear on were updated on 2026-12-24 (main 5022b1f). The per-capability evidence is in `docs/CAPABILITIES_EVIDENCE.md`; where this file and that one differ, that one was written later and checked against the tests. This replaces the option-by-option audit of
 2026-11-20, which is in git history: `git show 723a94a:docs/GAPS.md`.
 
 Where to look for the rest:
@@ -26,25 +26,43 @@ by `pydyn.options.UNREAD_OPTIONS` (README, "`options_` fields set by MATLAB line
 
 ## 1. Features not implemented
 
-| Area | Missing | Notes |
+Every row below was checked on 2026-12-25 by running a small case. The last column says what kind of gap it is:
+
+- **(a)** Dynare 7.2 (under Octave 8.4) stops too. Nothing to port.
+- **(c)** real and large. The number is an estimate of the work, in hours of one coding agent, to reach the same standard as the
+  rest of pydyn (port, tests against Octave, documentation).
+- **owner** a choice, not an amount of work.
+
+| Area | What pydyn refuses | Kind |
 |---|---|---|
-| Solution | (none: orders above 3 and `k_order_welfare` are implemented, `docs/HIGHER_ORDER.md`, `tests/test_higher_order.py`) | The k-order library gives the same bits in every run with one thread, not with more (`docs/HIGHER_ORDER.md`, "Rounding") |
-| Solution | With `partial_information`: spectral density, `varexo_det`, `discretionary_policy`, `forecast` and welfare after it (Dynare stops too, `docs/PARTIAL_INFORMATION.md`) | Spectral density (`SpectralDensity.trigger`) works at order 1 with the ordinary solution |
-| Estimation | The online (Liu-West) sampler (excluded by decision); pruning with `cpf`, `gf`, `gmf`, `nlkf` (refused, as Dynare); a smoother for nonlinear filters (Dynare has none). See `docs/NONLINEAR_FILTERS.md` | Order-2 and order-3+ estimation with `sis`, `apf`, `cpf`, `gf`, `nlkf`, `gmf` are implemented (acceptance `particle/`: 12 match, 2 xfail, 1 Dynare failure, 1 excluded) |
-| Estimation | `mode_compute` 11, 12, 13 and 102 (refused) | 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 101 are ports (`docs/OPTIMISERS_NOTES.md`); in the acceptance sweep `optimizers/` has 14 match and 1 Dynare failure |
-| Estimation | Samplers `dime_mcmc` and `online`; TaRB whole-chain validation | TaRB matches block by block only |
-| Estimation | Posterior distribution of `smoothed_state_uncertainty` (refused, `tests/test_posterior_moments.py`) | `filter_covariance` is available for the selected-variables case only; the posterior forms of the rest are in the README |
-| Estimation | `analytic_derivation` with `lik_init=4`, with missing observations unless `kalman_algo=2` (Dynare stops), or with trends that depend on parameters (Dynare's score ignores it); `with_epilogue` in `shock_decomposition`, `realtime_shock_decomposition` and `initial_condition_decomposition`; figures after `squeeze_shock_decomposition` | |
-| OccBin | Particle-filter options (`filter_particle_*`); `filter_step_ahead` beyond 1, `filtered_vars` with the inversion filter, `filter_covariance`, `observation_trends`, `heteroskedastic_filter`, `loglinear` and the diffuse filter with the OccBin smoother | OccBin forecasts are implemented (`pydyn/occbin_forecast.py`, `tests/test_occbin_gaps.py`; random or Sobol bands) |
-| Forecasts | `varexo_det` forecasts at order 3 or with pruning (Dynare's own error); `estimation(forecast=)` at order > 1 is as Dynare (no smoother above order 1, `docs/HIGHER_ORDER.md` row 25; not separately tested here) | `forecast` after `stoch_simul` works at orders 1–3 |
-| Optimal policy | `osr` with `opt_algo=101`; Dynare's `evaluate_planner_objective` shock ordering is unconfirmed | `osr` `opt_algo` 1, 3, 4, 7, 8, 9, `osr_params_bounds`, `analytic_derivation` and `mult_elimination` are implemented; acceptance `optimal_policy/OSR`: 12 match |
-| Extended path | `ep.solve_algo = 11` (PATH) | Every other `ep.stack_solve_algo` / `ep.solve_algo` runs; sparse-tree, hybrid, Stroud cubature and `extended_path_mc` are implemented; acceptance `ep/`: 13 match, 3 xfail, 1 Dynare failure |
-| Perfect foresight | `varexo_det` | |
-| Backward models | `histval` with `maximum_lag` > 1 (no evidence either way) | `model_inversion` with leads is implemented (acceptance `model-inversion`: 25 of 25 match) |
-| Semi-structural | `pac.estimate` with `particleswarm` (a MATLAB toolbox function; Dynare fails under Octave), PAC lags other than 1 and non-additive residuals (Dynare fails on both); `create_sur_report` (needs the reporting toolbox) | `pac.estimate.nls`/`iterative_ols` (incl. `annealing`), `var_model`, trend-component models, `var_expectation`, the PAC updates, the equation-by-equation tools ([SEMI_STRUCTURAL.md](SEMI_STRUCTURAL.md)) and calls to the model's own generated functions (`example1.dynamic_resid`, `set_auxiliary_variables`, ...) work |
-| Toolboxes | Markov-switching SBVAR, heterogeneous-agent models, `bgp`, identification above order 3 | Not started |
-| Output | Reporting; LaTeX tables of occbin and forecast | The other LaTeX output is implemented (`docs/LATEX.md`, `tests/test_latex_output.py`) |
-| Data | Full `dseries` (transformations, tags, non-MAT formats): partial | `dseries` covers names, dates, arithmetic, lags/leads, field/brace/paren assignment (Dynare's merge rules) and MAT files |
+| Solution | With `partial_information`: spectral density, `varexo_det`, `discretionary_policy`, `forecast` and welfare after it (`docs/PARTIAL_INFORMATION.md`) | (a) |
+| Solution | Identification above order 3 (the preprocessor takes orders 1 to 3) | (a) |
+| Estimation | The online (Liu-West) sampler | being ported |
+| Estimation | The `dime_mcmc` sampler | being ported |
+| Estimation | TaRB: whole chains are not validated, only block by block | (c) 3 h |
+| Estimation | `mode_compute` 11 (Dynare only warns that it is gone), 12 and 102 (MATLAB toolbox functions Octave does not have), 13 outside `method_of_moments` (13 works there) | (a) |
+| Estimation | Posterior distributions of `smoothed_state_uncertainty` and `filter_covariance` (`prior_posterior_statistics`; `tests/test_posterior_moments.py`) | (c) 2 h |
+| Estimation | `analytic_derivation` with `lik_init=4`, or with trends that depend on parameters: Dynare runs these and its score is wrong | owner |
+| Estimation | `analytic_derivation` with missing observations unless `kalman_algo=2` | (a) |
+| Estimation | Pruning with `cpf`, `gf`, `gmf`, `nlkf`; a smoother for the nonlinear filters (`docs/NONLINEAR_FILTERS.md`) | (a) |
+| OccBin | The OccBin smoother with `filter_step_ahead` beyond 1, `filter_covariance`, `observation_trends`, `heteroskedastic_filter` or the diffuse filter. Dynare runs all five | (c) 6 h together |
+| OccBin | `filtered_vars` and the covariances with the inversion filter (Dynare switches them off), `loglinear` (Dynare's results are incoherent) | (a) |
+| OccBin | Particle-filter options (`filter_particle_*`) | (c) 4 h |
+| OccBin | The figures of `occbin.plot.*` other than `occbin_graph` (IRFs, regimes, smoother), and their LaTeX files | (c) 3 h |
+| Forecasts | `varexo_det` forecasts at order 3 or with pruning; `estimation(forecast=)` above order 1 | (a) |
+| Extended path, perfect foresight | `solve_algo = 11` / `ep.solve_algo = 11` (the PATH solver, a MATLAB add-on) | (a) |
+| Perfect foresight | `varexo_det` (the preprocessor refuses it) | (a) |
+| Semi-structural | `pac.estimate` with `particleswarm`; PAC lags other than 1 and non-additive residuals | (a) |
+| Identification | Dynare's unit test `BrockMirman_PertParamsDerivs.mod` calls internal functions pydyn does not offer from MATLAB lines (`dynamic_g2`, `dynamic_g3`, `identification.legacy_dynamic_g1`, `d2flag = 1`). The numbers are tested directly in `tests/test_mom.py`. (The other unit test, `burnside_3_order_PertParamsDerivs.mod`, runs) | (c) 2 h |
+| Toolboxes | Markov-switching SBVAR and MS-DSGE (`svar_identification`, `ms_*`, `markov_switching`) | (c) 40 h or more: Dynare's part is mostly a C++ library |
+| Toolboxes | Heterogeneous-agent models | excluded by the owner |
+| Output | The reporting package (`report()`, and `create_sur_report`, which needs it) | (c) 10 h |
+| Data | `dseries`: the transformations, tags and non-MAT file formats that are not listed below | (c) 6 h |
+
+Supported, although older versions of this file said otherwise: the balanced growth path tools (`docs/BGP.md`), `osr` with
+`opt_algo = 101`, `with_epilogue` in the three decompositions, figures after `squeeze_shock_decomposition`, the LaTeX files of
+forecast and `occbin_graph` figures, `oo_.initval_series`, `oo_.time`, and backward models with `histval` and `maximum_lag > 1`.
+`dseries` covers names, dates, arithmetic, lags and leads, field, brace and paren assignment (Dynare's merge rules) and MAT files.
 
 ## 2. The MATLAB interpreter and `pydyn.dynare()`
 
@@ -55,16 +73,14 @@ The interpreter runs the MATLAB code people put in `.mod` and steady-state files
   model source or a program): `save_params_and_steady_state` replaces the data file it names, and `save` replaces a `.mat` file and keeps the
   original as `<name>.mat.orig`. Both give a warning.
 
-It deliberately refuses these:
-- **Data types and objects:** complex numbers, classes, function handles beyond simple ones, N-d cell and char arrays.
-- **Environment and time:** file I/O other than the sandboxed operations (`save`, `delete`, `copyfile`, `mkdir` in the model folder, read-only `isfile`/`isfolder`/`exist`), shell commands, and clock-dependent code (`tic`/`toc`).
+It deliberately refuses these (checked 2026-12-25; kind (c), each on demand, a few hours for any one of them):
+- **Data types and objects:** complex numbers, classes, `containers.Map`, function handles beyond simple ones, N-d cell and char arrays.
+- **Environment and time:** file I/O other than the sandboxed operations (`save`, `delete`, `copyfile`, `mkdir` in the model folder, read-only `isfile`/`isfolder`/`exist`), `fileread`, shell commands, and results that depend on the clock (`clock`, `datestr(now)`; `tic`/`toc` run).
 - **Random numbers:** generators other than Octave's Mersenne Twister. `rand`/`randn`/`randi`/`randperm` are bit-exact with Octave 8.4, not with MATLAB.
 - **Places where Octave and MATLAB disagree or are undocumented:** certain deletions; `sprintf` of negative values with `%u`/`%o`/`%x`; `all(X,dim)` with NaN above the first dimension; `unique` of non-0x0 empties.
 
-These still stop `pydyn.dynare()` (each raises `ResultsError` naming the item):
-- **Fields listed here at 2026-11-25; several have been implemented since (struct arrays and `dr.g_0..g_k` exist: README, "Known limits") and the list was not re-tested field by field, so treat it as unverified:**
-  - `oo_.dr.fuu` with `k_order_solver` (Dynare's k-order solver does not store it; the default order-2 path does, and pydyn fills it)
-- **Unfilled fields:** `oo_.initval_series` and `oo_.time`.
+`oo_.dr.fuu` does not exist with `k_order_solver`, as in Dynare.
+
 - **Statements formerly refused, now implemented:** `load_results_after_load_mh` (`results_est.py`, `docs/MH_FILES.md`), `shock_paths` (with both perfect foresight commands, `overwrite` and `exogenize`/`endogenize` included: `tests/test_shock_paths_rf4.py`, `tests/data/review/deterministic/s2_paths*`), `simul(...)`, `filter_decomposition` (`tests/test_refusals_rf2.py`); `smoother_redux` stays refused with a diffuse phase, `heteroskedastic_filter` or correlated measurement errors.
 
 ## 3. Numerical differences that are expected
