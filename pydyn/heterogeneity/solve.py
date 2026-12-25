@@ -63,7 +63,8 @@ def agents(H, A, T):
     inputs = np.unique(H.g1_col[(H.g1_col > n) & (H.g1_col <= n + 3 * H.n_agg + H.n_exo)]) - 1
     ny, st = len(inputs), H.state_var
     ix = np.array([a[2] - 1 if a[0] == "sum" else -1 for a in H.aggregates], int)
-    Ex = K.expected_dx(A["x_bar"], A["pol_ind"], A["pol_w"], A["pol_inv_h"], Mu, A["pol_dims"])
+    top = not as_dynare("het_top_of_grid_derivative", H.model)
+    Ex = K.expected_dx(A["x_bar"], A["pol_ind"], A["pol_w"], A["pol_inv_h"], Mu, A["pol_dims"], top)
     lead = dF[:, 2 * nh:3 * nh]
     f = dF[:, nh:2 * nh].copy(order="F")
     f[:, st] += _page_product(lead, Ex)
@@ -79,7 +80,7 @@ def agents(H, A, T):
     if ny:
         K.backward(exact, T, [at[v] for v in leads], Z[keep, :len(leads)], Z[keep, len(leads):], pol, Mu, A["Phi_e"],
                    None if A["same_grid"] else A["Phi"], [at[v] for v in st], [at[v] for v in ix], A["hist"],
-                   (A["d_ind"], A["d_w"], A["d_inv_h"]), A["d_dims"], cD, cY)
+                   (A["d_ind"], A["d_w"], A["d_inv_h"]), A["d_dims"], cD, cY, top)
     F = np.empty((T, T, ny, len(ix)), order="F")
     idx, beta = K.corners(A["d_ind"], A["d_w"], A["d_dims"])
     E = np.empty((Nom, T - 1, len(ix)), order="F")

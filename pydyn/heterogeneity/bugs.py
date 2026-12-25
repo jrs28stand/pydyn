@@ -17,6 +17,7 @@ AS_DYNARE = {
     "het_news_last_shock_lost",         # simulate_news_shocks: a model with leads loses the last period of the shocks
     "het_irf_shocks_in_simulation",     # simulate: irf_shocks also removes shocks from the random path
     "het_dr_j_overwritten",             # solve.m: oo_.heterogeneity.dr.J keeps one entry where a variable has several dates
+    "het_top_of_grid_derivative",       # compute_expected_dx, compute_curlyDs: two states or more: no derivative where a choice is at the last grid point
     "het_steady_state_operator",        # load_steady_state: STEADY_STATE() stops with an index error
     "het_d_grid_row",                   # check_steady_state_input: a grid taken from pol.grids stays a row and stops the run
 }

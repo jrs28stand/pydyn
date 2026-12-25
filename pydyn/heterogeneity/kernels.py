@@ -39,10 +39,10 @@ def lib():
                 ("corners", None, [_q, _i, _vp, _vp, _vp, _vp, _vp]),
                 ("phi_e", _q, [_q, _i, _vp, _vp, _vp, _i, _vp, _vp, _vp, _vp]),
                 ("csc_apply", None, [_i, _q] + [_vp] * 5),
-                ("expected_dx", None, [_i, _q, _i, _i] + [_vp] * 7),
+                ("expected_dx", None, [_i, _q, _i, _i] + [_vp] * 7 + [_i]),
                 ("expected_y", None, [_q, _i, _i, _i] + [_vp] * 5),
-                ("curly_d", None, [_q, _i, _i, _i] + [_vp] * 8),
-                ("backward", None, [_i] * 5 + [_q, _i] + [_vp] * 3 + [_i] + [_vp] * 6 + [_q] + [_vp] * 3 + [_i, _vp, _i] + [_vp] * 8),
+                ("curly_d", None, [_q, _i, _i, _i] + [_vp] * 8 + [_i]),
+                ("backward", None, [_i] * 5 + [_q, _i] + [_vp] * 3 + [_i] + [_vp] * 6 + [_q] + [_vp] * 3 + [_i, _vp, _i] + [_vp] * 8 + [_i]),
                 ("seq_product", None, [_q, _i, _q, _vp, _i, _vp, _vp]),
                 ("interpolate", None, [_i, _q, _i] + [_vp] * 4),
                 ("forward", _d, [_q, _i, _i, _vp, _vp, _vp, _i, _vp]),
@@ -214,8 +214,9 @@ def _shock_mean(x, Mu, axis):
     return np.moveaxis(np.tensordot(x, Mu, axes=(axis, 1)), -1, axis)
 
 
-def expected_dx(x, ind, w, inv_h, Mu, dims):
-    """``compute_expected_dx``: the expected derivatives of the policies ``x`` (nx x N_sp) with respect to the n states, nx x n x N_sp."""
+def expected_dx(x, ind, w, inv_h, Mu, dims, top=False):
+    """``compute_expected_dx``: the expected derivatives of the policies ``x`` (nx x N_sp) with respect to the n states, nx x n x N_sp.
+    ``top`` False, as Dynare: with two states or more the derivative with respect to a state chosen at the end of its grid is lost."""
     nx, N = x.shape
     n, Ne = w.shape[1], Mu.shape[0]
     dims = np.array(dims, np.int32)
@@ -223,7 +224,7 @@ def expected_dx(x, ind, w, inv_h, Mu, dims):
     if L is not None:
         E = np.empty((nx, n, N), order="F")
         a = [_f(x), _f(ind, np.int32), _f(w), _f(inv_h), _f(Mu), dims, E]
-        L.pydyn_hk_expected_dx(nx, N, Ne, n, *[_p(v) for v in a])
+        L.pydyn_hk_expected_dx(nx, N, Ne, n, *[_p(v) for v in a], int(top))
         return E
     Na = N // Ne
     Y = _shock_mean(np.reshape(x, (nx, Ne, Na), order="F"), Mu, 1).reshape(nx, N, order="F")
@@ -232,7 +233,7 @@ def expected_dx(x, ind, w, inv_h, Mu, dims):
     e = np.arange(N) % Ne
     for k in range(n):
         for t in range(1 << n):
-            lin, c = (ind * stride).sum(1), (1.0 if t >> k & 1 else -1.0) * inv_h[:, k]
+            lin, c = (ind * stride).sum(1), (1.0 if t >> k & 1 else -1.0) * inv_h[:, k] * (top or n == 1 or w[:, k] != 0)
             for f in range(n):
                 hi = t >> f & 1
                 lin = lin + hi * stride[f]
@@ -259,7 +260,7 @@ def expected_y(idx, beta, y, Mu):
     return E
 
 
-def curly_d(ind, w, inv_h, a_hat, om, Mu, dims):
+def curly_d(ind, w, inv_h, a_hat, om, Mu, dims, top=False):
     """``compute_curlyDs``: N_om x S, the change of the distribution for the changes ``a_hat`` (N_om x S x n) of the policies of the states."""
     N, n = w.shape
     S, Ne = a_hat.shape[1], Mu.shape[0]
@@ -268,13 +269,13 @@ def curly_d(ind, w, inv_h, a_hat, om, Mu, dims):
     if L is not None:
         D = np.empty((N, S), order="F")
         a = [_f(ind, np.int32), _f(w), _f(inv_h), _f(a_hat), _f(om).ravel(order="F"), _f(Mu), dims, D]
-        L.pydyn_hk_curly_d(N, Ne, n, S, *[_p(v) for v in a])
+        L.pydyn_hk_curly_d(N, Ne, n, S, *[_p(v) for v in a], int(top))
         return D
     stride = np.concatenate([[1], np.cumprod(dims[:-1])]).astype(int)
-    acc, e = np.zeros((N, S)), np.arange(N) % Ne
+    acc, e, om = np.zeros((N, S)), np.arange(N) % Ne, np.ravel(om, order="F")
     for k in range(n):
         for t in range(1 << n):
-            lin, c = (ind * stride).sum(1), (1.0 if t >> k & 1 else -1.0) * inv_h[:, k] * om
+            lin, c = (ind * stride).sum(1), (1.0 if t >> k & 1 else -1.0) * inv_h[:, k] * om * (top or n == 1 or w[:, k] != 0)
             for f in range(n):
                 hi = t >> f & 1
                 lin = lin + hi * stride[f]
@@ -286,7 +287,7 @@ def curly_d(ind, w, inv_h, a_hat, om, Mu, dims):
     return np.asfortranarray(D.reshape(N, S, order="F"))
 
 
-def backward(exact, T, lead, cF, x, pol, Mu, Phi_e, Phi_d, st, ix, hist, dist, dims, curlyD, curlyY):
+def backward(exact, T, lead, cF, x, pol, Mu, Phi_e, Phi_d, st, ix, hist, dist, dims, curlyD, curlyY, top=False):
     """The loop of ``solve.m`` over the news about the inputs (see hank.c): fills ``curlyD`` (T x N_om x N_Y) and ``curlyY`` (T x N_Y x N_Ix).
     ``pol = (idx, beta)`` the corners of the policy grid, ``dist = (ind, w, inv_h)`` of the distribution."""
     no, ny, N = x.shape
@@ -300,7 +301,7 @@ def backward(exact, T, lead, cF, x, pol, Mu, Phi_e, Phi_d, st, ix, hist, dist, d
         ind, w, inv_h = _f(ind, np.int32), _f(w), _f(inv_h)
         L.pydyn_hk_backward(1 if exact else 0, T, no, nl, ny, N, Ne, _p(lead), _p(cF), _p(x), len(pol[0]) // N, _p(pol[0]), _p(pol[1]), _p(Mu),
                             *[_p(v) for v in Phi_e], Nom, *([_p(v) for v in Phi_d] if Phi_d else [None] * 3), len(st), _p(st), len(ix), _p(ix),
-                            _p(hist), _p(ind), _p(w), _p(inv_h), _p(dims), _p(curlyD), _p(curlyY))
+                            _p(hist), _p(ind), _p(w), _p(inv_h), _p(dims), _p(curlyD), _p(curlyY), int(top))
         return
     from scipy import sparse
     Pd = sparse.csc_array((Phi_d[2], Phi_d[1], Phi_d[0]), shape=(N, Nom)).T if Phi_d else None
@@ -314,7 +315,7 @@ def backward(exact, T, lead, cF, x, pol, Mu, Phi_e, Phi_d, st, ix, hist, dist, d
         for y in range(ny):
             X = x[:, y].T if Pd is None else Pd @ x[:, y].T                 # N_om x no
             curlyY[s, y] = hist @ X[:, ix]
-            curlyD[s, :, y] = curly_d(ind, w, inv_h, X[:, None, st], hist, Mu, dims)[:, 0]
+            curlyD[s, :, y] = curly_d(ind, w, inv_h, X[:, None, st], hist, Mu, dims, top)[:, 0]
 
 
 def expectation_products(exact, E, D):

@@ -245,6 +245,7 @@ def show(H, fields, A, out):
         marg = h.sum(axis=tuple(k for k in range(h.ndim) if k != i))
         g = number(ss["d"]["grids"][v])
         if g.shape[0] == 1 and g.size > 1:
+            out("\n".join(lines) + "\n")
             raise MatlabError(f"operator *: nonconformant arguments (op1 is 1x{marg.size}, op2 is 1x{g.size})")
         g = g.ravel()
         mean = float(marg @ g)

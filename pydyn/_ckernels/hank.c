@@ -254,9 +254,11 @@ static void gemm_nt(int m, int n, int k, const double *A, const double *M, doubl
     }
 }
 
-/* expectations.f08: compute_expected_dx_1d and compute_expected_dx_nd, E (nx x n x Nsp) */
+/* expectations.f08: compute_expected_dx_1d and compute_expected_dx_nd, E (nx x n x Nsp).  top = 0, as Dynare: with two states or more, the derivative
+ * with respect to a state whose choice is at the last grid point (weight 0) is lost, since the weight that the derivative replaces is still
+ * counted among the zeros; top = 1 keeps it, as with one state.  The same in curly_d. */
 void pydyn_hk_expected_dx(int nx, int64_t Nsp, int Ne, int n, const double *x, const int *ind, const double *w, const double *inv_h, const double *mu,
-                          const int *dims, double *E)
+                          const int *dims, double *E, int top)
 {
     int64_t Na = Nsp / Ne;
     if (n == 1) {
@@ -291,7 +293,7 @@ void pydyn_hk_expected_dx(int nx, int64_t Nsp, int Ne, int n, const double *x, c
         const double *y = Y + m * (size_t)(j % Ne);
         for (int k = 0; k < n; k++) {
             double wk = w[j + Nsp * k], b = wk != 0.0 ? b0 / wk : b0, *e = E + nx * (k + n * j);
-            int up[NMAX] = {0}, z = z0, a = low;
+            int up[NMAX] = {0}, z = z0 - (top && wk == 0.0), a = low;
             b = -inv_h[j + Nsp * k] * b;
             for (int i = 0; i < nx; i++) e[i] = z == 0 ? b * y[(size_t)a * nx + i] : 0.0;
             for (int t = 1; t < K; t++) {
@@ -332,7 +334,7 @@ void pydyn_hk_expected_y(int64_t Nom, int Ne, int S, int K, const int *idx, cons
 
 /* curlyDs.f08, one column: the change of the distribution when the policies of the states change by a (Nom x n); out[inc * i] */
 static void curly_d(int64_t Nom, int Ne, int n, const int *ind, const double *w, const double *inv_h, const double *a, const double *om, const double *mu,
-                    const int *dims, double *acc, double *out, int64_t inc)
+                    const int *dims, double *acc, double *out, int64_t inc, int top)
 {
     int64_t Na = Nom / Ne;
     memset(acc, 0, sizeof(double) * (size_t)Nom);
@@ -350,7 +352,7 @@ static void curly_d(int64_t Nom, int Ne, int n, const int *ind, const double *w,
         for (int k = 1; k < n; k++) stride[k] = stride[k - 1] * dims[k - 1];
         for (int k = 0; k < n; k++)
             for (int64_t q = 0; q < Nom; q++) {
-                int up[NMAX] = {0}, z = 0;
+                int up[NMAX] = {0}, z = -(top && w[q + Nom * k] == 0.0);
                 int64_t m = q % Ne;
                 double b0 = 1.0;
                 for (int d = 0; d < n; d++) {
@@ -386,12 +388,12 @@ static void curly_d(int64_t Nom, int Ne, int n, const int *ind, const double *w,
 }
 
 void pydyn_hk_curly_d(int64_t Nom, int Ne, int n, int S, const int *ind, const double *w, const double *inv_h, const double *a, const double *om,
-                      const double *mu, const int *dims, double *D)
+                      const double *mu, const int *dims, double *D, int top)
 {
     double *acc = (double *)malloc(sizeof(double) * (size_t)Nom), *h = (double *)malloc(sizeof(double) * (size_t)Nom * n);
     for (int s = 0; s < S; s++) {
         for (int k = 0; k < n; k++) memcpy(h + Nom * k, a + Nom * (s + (int64_t)S * k), sizeof(double) * (size_t)Nom);
-        curly_d(Nom, Ne, n, ind, w, inv_h, h, om, mu, dims, acc, D + Nom * s, 1);
+        curly_d(Nom, Ne, n, ind, w, inv_h, h, om, mu, dims, acc, D + Nom * s, 1, top);
     }
     free(acc); free(h);
 }
@@ -404,7 +406,7 @@ void pydyn_hk_curly_d(int64_t Nom, int Ne, int n, int S, const int *ind, const d
 void pydyn_hk_backward(int exact, int T, int no, int nl, int ny, int64_t Nsp, int Ne, const int *lead, const double *cF, double *x,
                        int K, const int *idx, const double *beta, const double *mu, const int64_t *ecp, const int *eri, const double *eva,
                        int64_t Nom, const int64_t *dcp, const int *dri, const double *dva, int ns, const int *st, int nix, const int *ix,
-                       const double *hist, const int *ind, const double *w, const double *inv_h, const int *dims, double *curlyD, double *curlyY)
+                       const double *hist, const int *ind, const double *w, const double *inv_h, const int *dims, double *curlyD, double *curlyY, int top)
 {
     int m = nl * ny;
     size_t ms = m ? (size_t)m : 1;
@@ -448,7 +450,7 @@ void pydyn_hk_backward(int exact, int T, int no, int nl, int ny, int64_t Nsp, in
                 for (int64_t j = 0; j < Nom; j++) c += g[j] * hist[j];
                 curlyY[s + T * (y + (int64_t)ny * (k - ns))] = c;
             }
-            curly_d(Nom, Ne, ns, ind, w, inv_h, h, hist, mu, dims, acc, curlyD + s + (int64_t)T * Nom * y, T);
+            curly_d(Nom, Ne, ns, ind, w, inv_h, h, hist, mu, dims, acc, curlyD + s + (int64_t)T * Nom * y, T, top);
         }
     }
     free(L); free(M); free(E); free(acc); free(h);

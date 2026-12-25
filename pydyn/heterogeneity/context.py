@@ -131,7 +131,7 @@ class Context:
                        and 0 <= i - tape.b.first["steady_state"] < tape.b.sizes["steady_state"]})
         if used and as_dynare("het_steady_state_operator", self.model):
             i = used[0] - tape.b.first["steady_state"] + 1
-            raise MatlabError(f"index ({i}): out of bound; value {i} out of bound 0 (Dynare evaluates the equations of a model with heterogeneous "
+            raise MatlabError(f"steady_state({i}): out of bound 0 (dimensions are 0x0) (Dynare evaluates the equations of a model with heterogeneous "
                               "agents without the steady state, so STEADY_STATE() stops)")
         return np.zeros(0) if yy is None else yy
 
