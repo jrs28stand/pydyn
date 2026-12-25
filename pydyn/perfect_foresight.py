@@ -2760,6 +2760,8 @@ def perfect_foresight(model, periods=None, params=None, exo=None, y_init=None, y
             if opts is not None:
                 raise ValueError(f"{caller.lower()}_options given without {caller.lower()}_series")
             continue
+        _opt.check_names(opts or (), ("datafile", "filename", "series", "nobs", "first_obs", "last_obs", "first_simulation_period",
+                                      "last_simulation_period"), f"{caller.lower()}_options")
         opts = dict(opts or {})
         if isinstance(data, dict):
             src = data

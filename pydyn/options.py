@@ -142,6 +142,22 @@ def qz_zero_threshold(model, default=None, opts=None):
     return None if v is None else float(v)
 
 
+def check_names(given, known, what: str, error=TypeError, hint: str = "") -> None:
+    """``error`` for the names of ``given`` that are not in ``known``, with the known names that look like them.  For the
+    options a Python caller passes: a misspelt name must not pass silently."""
+    known = list(known)
+    have = set(known)
+    wrong = [k for k in given if k not in have]
+    if not wrong:
+        return
+    import difflib
+    said = []
+    for k in wrong:
+        near = difflib.get_close_matches(str(k), [str(x) for x in known], n=3, cutoff=0.6)
+        said.append(f"'{k}'" + (" (did you mean " + " or ".join(f"'{x}'" for x in near) + "?)" if near else ""))
+    raise error(f"{what}: unknown option{'s' if len(said) > 1 else ''} {', '.join(said)}" + (f". {hint}" if hint else ""))
+
+
 def warn_once(model, message: str, stacklevel: int = 3) -> None:
     seen = model.__dict__.setdefault("_warned", set())
     if message not in seen:

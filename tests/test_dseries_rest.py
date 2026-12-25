@@ -99,6 +99,13 @@ save('out.mat', 'xls_data', 'xls_names', 'xls_tex', 'xls_init', 'xls_forced', 'n
 """
 
 
+def test_octave_text_file_is_refused_with_the_reason(tmp_path):
+    (tmp_path / "t.mat").write_text("# Created by Octave 8.4.0\n# name: INIT__\n# type: sq_string\n")
+    (tmp_path / "m.mod").write_text("var y; varexo e; parameters r; r=0.5; model; y=r*y(-1)+e; end; o = dseries('t.mat');")
+    with pytest.raises(pydyn.ResultsError, match="Octave's text format"):
+        pydyn.dynare(str(tmp_path / "m.mod"), quiet=True)
+
+
 def test_spreadsheets_and_saved_tags(tmp_path):
     pytest.importorskip("openpyxl")
     for f in ("tables.xlsx", "nodates.xlsx", "tagged.mat"):

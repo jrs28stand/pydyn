@@ -59,9 +59,10 @@ MS-DSGE estimation), heterogeneous-agent models (`docs/HETEROGENEITY.md`), whole
 `fs2000_tarb`, `fs2000_recover_tarb`, `cet_tarb`), the online sampler (`docs/ONLINE.md`), the balanced growth path tools (`docs/BGP.md`), `osr` with
 `opt_algo = 101`, `with_epilogue` in the three decompositions, figures after `squeeze_shock_decomposition`, the LaTeX files of
 forecast and `occbin_graph` figures, `oo_.initval_series`, `oo_.time`, and backward models with `histval` and `maximum_lag > 1`.
-`dseries` covers names, dates, arithmetic, lags and leads, the common transformations (cumulation, differences, growth rates,
-centring, detrending, HP filter, rounding), summary statistics, renaming and removing, field, brace and paren assignment
-(Dynare's merge rules), and MAT, `.csv` and `.m` files.
+`dseries` covers names, dates, arithmetic, lags and leads, the common transformations (cumulation, differences, growth rates
+also weekly and daily, centring, detrending, HP and one-sided HP filters, Baxter-King, rounding), `chain`, `backcast`,
+`insert`, tags, summary statistics, renaming and removing, field, brace and paren assignment (Dynare's merge rules), and MAT,
+`.csv`, `.m` and `.xlsx` files.
 
 ## 2. The MATLAB interpreter and `pydyn.dynare()`
 
@@ -123,6 +124,10 @@ Reproduced by default, without a switch, because they are intended or the owner 
   Dynare mixes the values of different tags.
 - Refused: `insert` that puts a variable after the last one. Dynare stops unless the variable has an operation history,
   which pydyn does not keep. `onesidedhptrend(..., 'hpfilter')` stops as in Dynare.
+- pydyn accepts `./`, `.*` and `.^` between two series. Dynare's class has no such method, so Dynare stops there.
+- A `.mat` file in Octave's text format (what `ts.save` writes under Octave by default) is refused; save it with `-v7`.
+- Sums and differences of series with different numbers of variables name the result differently from Dynare (`a - t` gives
+  the names of `t`; Dynare repeats `a`'s).
 
 **Behaviour of Dynare that pydyn follows, or leaves out without a warning** (owner's decisions, 23 Dec 2026)
 - *`sub_draws` carries over (as Dynare, both modes).* A `sub_draws` that is not set is worked out from the draws of the first estimation that needs it and stored in

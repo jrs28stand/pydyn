@@ -545,6 +545,11 @@ class BackwardMixin:
         path = self.model.json_dir.parents[2] / fname
         if not path.is_file():
             raise MatlabError(f"dseries: file {fname} does not exist!")
+        with open(path, "rb") as f:
+            if f.read(1) == b"#":
+                raise Unsupported(f"dseries('{fname}'): the file is in Octave's text format (what ts.save writes under Octave by "
+                                  "default), which pydyn does not read: save it as a MAT-file (save_default_options('-v7') in "
+                                  "Octave before ts.save) or as .csv", "file")
         try:
             d = loadmat(str(path), squeeze_me=False, chars_as_strings=True, struct_as_record=True)
             init0 = str(d["INIT__"].ravel()[0]) if d["INIT__"].dtype.kind in "US" else str(d["INIT__"])

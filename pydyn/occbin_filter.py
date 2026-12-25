@@ -167,6 +167,26 @@ def _key(name: str) -> str:
     raise KeyError(f"unknown OccBin option {name!r}")
 
 
+def _known_keys(model) -> set:
+    """The keys an ``occbin=`` dictionary may hold."""
+    from .occbin_ppf import DEFAULTS as _P
+    return set(DEFAULTS) | setup_copied(model) | {"filter.particle." + k for k in _P} | {"filter.init_periods_using_particles"} \
+        | {"posterior_importance_sampling." + k for k in ("status", "filter", "orig_dname", "orig_fname", "orig_filter", "sub_draws")}
+
+
+def _override_key(model, name, what) -> str:
+    from .options import check_names
+    known = _known_keys(model)
+    try:
+        key = _key(name)
+    except KeyError:
+        key = None
+    if key not in known:
+        pool = known | {k for k, v in MANUAL_NAMES.items() if v} if "." not in str(name) else known
+        check_names([name], pool - {name}, f"{what}: occbin=", KeyError, "The keys are those of pydyn.occbin_filter.DEFAULTS")
+    return key
+
+
 def occbin_options(model, overrides=None, what="OccBin filtering", statements=None) -> dict:
     """OccBin filter/smoother/likelihood options as Dynare 7.2 has them after the .mod file's
     ``occbin_setup`` statements: ``set_default_options.m`` defaults, then, for each ``occbin_setup``
@@ -201,7 +221,7 @@ def occbin_options(model, overrides=None, what="OccBin filtering", statements=No
         if k in ("likelihood_piecewise_kalman_filter", "smoother_piecewise_kalman_filter"):
             o[k.split("_")[0] + ".inversion_filter"] = not v
             continue
-        o[_key(k)] = v
+        o[_override_key(model, k, what)] = v
     for k in ("likelihood.max_check_ahead_periods", "smoother.max_check_ahead_periods"):
         if o[k] is None:
             o[k] = np.inf
@@ -1159,6 +1179,49 @@ class PKFResult:
     Fi: np.ndarray = None
     Ki: np.ndarray = None
     rejected_at: int = 0             # likelihood_base_value: the period after which the upper bound fell below it (0: not stopped)
+
+    def quarters_at_bound(self) -> np.ndarray:
+        """``(periods, constraints)``: in how many periods, from each period on, the constraint is expected to bind (the
+        regime the filter settled on for that period; 0: not expected to bind)."""
+        out = np.zeros((len(self.regimes), len(self.regimes[0]) if self.regimes else 0), int)
+        for t, reg in enumerate(self.regimes):
+            for c, (flags, starts) in enumerate(reg):
+                out[t, c] = sum(starts[i + 1] - starts[i] for i in range(len(starts) - 1) if flags[i])
+        return out
+
+    def period_table(self, names=None, dates=None) -> "PeriodTable":
+        """One row per period: ``period`` (from 1, or ``dates``), ``log_likelihood`` (the period's contribution, the
+        presample included) and for every constraint ``binding`` (it binds in this period), ``quarters`` (see
+        :meth:`quarters_at_bound`) and ``starts_in`` (periods until the first of them; -1: none).  ``names``: the
+        constraints' names.  A dict of columns (``pandas.DataFrame(table)`` takes it); printing gives the table."""
+        T = len(self.regimes)
+        q = self.quarters_at_bound()
+        names = list(names) if names is not None else [str(c + 1) for c in range(q.shape[1])]
+        if len(names) != q.shape[1]:
+            raise ValueError(f"period_table: {q.shape[1]} constraints, {len(names)} names")
+        out = PeriodTable(period=list(dates) if dates is not None else list(range(1, T + 1)),
+                          log_likelihood=[-float(x) for x in np.asarray(self.lik)[:T]])
+        if len(out["period"]) != T:
+            raise ValueError(f"period_table: {T} periods, {len(out['period'])} dates")
+        for c, n in enumerate(names):
+            first = [next((s[i] - 1 for i in range(len(f)) if f[i]), -1) for f, s in (reg[c] for reg in self.regimes)]
+            out[f"binding_{n}"] = [s == 0 for s in first]
+            out[f"quarters_{n}"] = [int(v) for v in q[:, c]]
+            out[f"starts_in_{n}"] = first
+        return out
+
+
+class PeriodTable(dict):
+    """A dict of equally long columns that prints as a table (:meth:`PKFResult.period_table`)."""
+
+    def __str__(self):
+        def text(v):
+            return ("yes" if v else "no") if isinstance(v, bool) else f"{v:.4f}" if isinstance(v, float) else str(v)
+        cols = [[k] + [text(v) for v in col] for k, col in self.items()]
+        widths = [max(map(len, c)) for c in cols]
+        return "\n".join("  ".join(c[i].rjust(w) for c, w in zip(cols, widths)) for i in range(len(cols[0])))
+
+    __repr__ = __str__
 
 
 def _seqsum_half(x, presample):

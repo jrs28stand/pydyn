@@ -1621,6 +1621,10 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
                     x, lp = par, lpp
                 ne = 1.0
             dj[t], lj[t], aj[t], nj[t] = x, lp, a, ne
+            every = getattr(est, "_progress", None)
+            if every is not None and ((t + 1) % every == 0 or t + 1 == replic):
+                from .estimation import progress_line
+                progress_line(j, t + 1, replic, aj[:t + 1], lp)
             if t + 1 in want[j]:
                 snap[t + 1] = r.get_state()
         return dj, lj, aj, nj, r, prior_flags[j], snap

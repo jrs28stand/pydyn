@@ -60,8 +60,9 @@ the `occbin_setup` particle-filter sub-settings.
   Octave). `global_stream` has no effect. `algo` stays refused: it would switch Octave to other generators.
 - **`mode_file` with `online`, `dime_mcmc`, `hssmc`, `dsmh`** gives the starting values, as in Dynare (equal to Octave).
 - **`options_.smc_posterior_mode_estimation`** (`hssmc`, `dime_mcmc`): equal to Octave. With `dsmh` and `online` Dynare stops.
-- **`dseries`**: the common transformations and statistics (cumulation, differences, growth rates, `center`, `detrend`, HP
-  filter, `round`, `mean`, `std`, `rename`, `pop`, `remove`) match Octave.
+- **`dseries`**: the transformations and statistics (cumulation, differences, growth rates, `center`, `detrend`, HP and
+  one-sided HP filters, Baxter-King, `round`, `mean`, `std`, `rename`, `pop`, `remove`, `chain`, `backcast`, `insert`, tags,
+  `.xlsx` files) match Octave.
 - **`prefilter` with the online sampler at order 1**: equal to Octave.
 - **`nonlinear_filter_initialization=2` with the online sampler** (orders 1 to 3): equal to Octave. At order 1 the online
   sampler also ignored `nonlinear_filter_initialization=3` and `resampling_threshold` without saying so; both are honoured now.
