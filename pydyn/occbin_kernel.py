@@ -367,6 +367,13 @@ class Pkf:
         if (self.core is None or (o["likelihood.IF_likelihood"] and not univariate) or o["filter.use_relaxation"] or o["likelihood.loss_function_regime_guess"]):
             raise GiveUp
         pp, last = Y.shape
+        too_large = pp > 7 if univariate else not self.core.exact and (pp > 32 or ctx.nexo > 64)
+        if too_large:                        # occbin.c: OBS and the shocks of the fast update; 7 for the univariate one
+            from .dynare_bugs import warn_outer
+            warn_outer(f"the compiled OccBin filter does not take a model of this size ({pp} observed series, {ctx.nexo} "
+                       f"shocks; its limits are {'7 series in the univariate filter' if univariate else '32 series and 64 shocks'}), "
+                       "so the filter runs in Python: the same results, much more slowly.", UserWarning)
+            raise GiveUp
         nd, di = _observed(data_index, last, pp)
         z = np.argmax(ctx.Z != 0, axis=1).astype(np.int32)
         sel = np.zeros_like(ctx.Z)
