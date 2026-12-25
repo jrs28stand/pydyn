@@ -283,3 +283,14 @@ def test_model_of_a_mod_file_says_what_to_pass(tmp_path):
     f.write_text("var y;")
     with pytest.raises(pydyn.ModelError, match="run_preprocessor"):
         pydyn.Model(str(f))
+
+
+def test_sigma_point_variances_stated_in_the_filter_guide():
+    from pydyn.nonlinear_filters import unscented_sigma_points
+    from pydyn.nonlinear_estimation import particle_options
+    for n, kappa, beta, square in ((30, 1.0, 2.0, 32.0), (30, -27.0, 2.0, 4.0), (30, -27.0, 0.0, 2.0)):
+        x, w, wc = unscented_sigma_points(n, 1.0, beta, kappa)
+        x = np.asarray(x) if len(x) == len(w) else np.asarray(x).T
+        for f, v in ((x[:, 0] ** 2, square), (x[:, 0] * x[:, 1], 0.0)):
+            assert np.isclose(wc @ (f - w @ f) ** 2, v)
+    assert particle_options({"particle.unscented.kappa": -27.0})[0].unscented_kappa == -27.0
