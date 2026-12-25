@@ -544,11 +544,6 @@ SPECS = {
 #: why a refused option is refused (first matching prefix; the default says it is not implemented)
 REFUSAL_REASONS = (
     ('ms.free_parameters', 'no code of Dynare 7.2 reads it: Dynare goes on with the estimated parameters without a word'),
-    ("filter.particle.", "Dynare's OccBin particle filter is not ported"
-     "; pydyn's own particle filter for models with occbin constraints is options_.occbin.obc_filter = 'particle'; (docs/OBC_PARTICLE.md: one constraint, measurement error on every observable)"),
-    ("filter.init_periods_using_particles", "Dynare's OccBin particle filter is not ported"
-     "; pydyn's own particle filter for models with occbin constraints is options_.occbin.obc_filter = 'particle'; (docs/OBC_PARTICLE.md: one constraint, measurement error on every observable)"),
-    ("posterior_importance_sampling.", "importance sampling of the posterior is not implemented"),
     ("irf_opt.", "generalised impulse responses (EM / analytical GIRF) are not implemented"),
     ("shock_decomp.", "this realtime shock decomposition option is not implemented"),
 )
@@ -710,7 +705,14 @@ def no_effect(statement, options):
     """Messages about the options of the statement that have no effect in Dynare 7.2 (nor in pydyn), or less than their name says."""
     on = {k for k, v in (options or {}).items() if str(v).lower() not in ("false", "0")}
     return [LITTLE_EFFECT[statement, k] for k in sorted(on) if (statement, k) in LITTLE_EFFECT] + [f"{statement}({k}): the option has no effect in Dynare 7.2 ({NO_EFFECT[statement, k]}), nor in pydyn"
-            for k, v in (options or {}).items() if (statement, k) in NO_EFFECT and str(v).lower() not in ("false", "0")]
+            for k, v in (options or {}).items() if (statement, k) in NO_EFFECT and str(v).lower() not in ("false", "0")
+            and not (statement == "occbin_setup" and _setup_copies())]
+
+
+def _setup_copies():
+    """The corrected behaviour of ``ppf_setup_not_copied`` is in force."""
+    from .occbin_ppf import AS_DYNARE
+    return "ppf_setup_not_copied" not in AS_DYNARE
 
 
 def check_statement(statement, options):
@@ -754,11 +756,11 @@ _promote("estimation", ["selected_variables_only", "fast_kalman_filter", "condit
 _promote("perfect_foresight_with_expectation_errors_solver", ["simul.check_jacobian_singularity"])
 #: the options of the nonlinear filters (pydyn.nonlinear_estimation acts on them or refuses the value with its reason)
 _promote("estimation", sorted(k for k in SPECS["estimation"]["refused"] if k.startswith("particle.")))
-# the sub-settings of the OccBin particle filter: read only when that filter runs, and pydyn refuses to switch it on
-# (filter_particle_status, filter_init_periods_using_particles)
-NO_EFFECT.update({("occbin_setup", k): "only Dynare's OccBin particle filter reads it, which is not ported (pydyn's own particle filter is "
-                  "options_.occbin.obc_filter = 'particle';)"
-                  for k in SPECS["occbin_setup"]["refused"] if k.startswith("filter.particle.")})
+# the OccBin particle filter's options and those of the posterior importance sampling: occbin.setup.m does not copy them into options_.occbin
+# (occbin_ppf.AS_DYNARE, key ppf_setup_not_copied), so the statement changes nothing; lines options_.occbin.<option> = value; do
+_NOT_COPIED = [k for k in SPECS["occbin_setup"]["refused"]] + ["filter.particle.status", "filter.init_periods_using_particles"]
+NO_EFFECT.update({("occbin_setup", k): "occbin.setup does not copy it into options_.occbin; write the MATLAB line "
+                  f"options_.occbin.{k} = ...; instead" for k in _NOT_COPIED})
 for _name, _k in NO_EFFECT:                    # accepted, with a warning (no_effect)
     if _k in SPECS[_name]["refused"]:
         _promote(_name, [_k])

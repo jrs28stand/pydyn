@@ -55,7 +55,7 @@ class OccbinEstimation(Estimation):
     its cheap checks did not decide (default 0: none; the trial point has failed, as in OccBin).
 
     Not supported (raise): ``loglinear``, the diffuse filter (``lik_init = 3``), univariate filters
-    (``kalman_algo = 2, 4``), particle filtering options.
+    (``kalman_algo = 2, 4``).  Dynare's particle filter (``occbin={'filter.particle.status': True, ...}``) is :mod:`pydyn.occbin_ppf`.
     """
 
     handles_occbin = True
@@ -187,6 +187,18 @@ class OccbinEstimation(Estimation):
         self.occbin_options = _of.occbin_options(model, occbin, "OccbinEstimation")
         ob = self.occbin_options
         self.inversion_filter = bool(ob["likelihood.inversion_filter"])
+        #: Dynare's particle filter (occbin_ppf.py): the data of its figures, the latest of every kind and period
+        self.ppf_figures = {}
+        if _ppf.requested(ob):
+            if self.obc_filter in SIMULATED:
+                raise EstimationError(f"options_.occbin.filter.particle.status (Dynare's particle filter) and obc_filter='{self.obc_filter}' "
+                                      "(pydyn's own) exclude each other")
+            if self.inversion_filter:
+                warnings.warn("Dynare's OccBin particle filter has no effect with the inversion filter", UserWarning, stacklevel=2)
+            elif any(ob.get("filter.particle." + k) for k in ("empirical_data_density.status", "diagnostics.status")):
+                warnings.warn("the particle filter's diagnostics: Dynare 7.2 computes densities and particle statistics and throws them away; "
+                              "what remains are its QQ plots (diagnostics.nograph=false). pydyn keeps, per period, est.last_result.particles",
+                              UserWarning, stacklevel=2)
         S = np.array(model.Sigma_e, float)
         if self.inversion_filter:
             mapping = ob["likelihood.IVF_shock_observable_mapping"]
@@ -391,10 +403,10 @@ class OccbinEstimation(Estimation):
         filt = _of.piecewise_kalman_filter
         if _ppf.requested(self.occbin_options):
             filt = _ppf.particle_filter
-        res = filt(ctx, Y, a, P, self._data_index, int(o["presample"]), o["kalman_tol"],
-                                          base_value=base_value, lik_init=lik_init, harvey=float(o["Harvey_scale_factor"]),
+        res = filt(ctx, Y, a, P, self._data_index, int(o["presample"]), o["kalman_tol"], base_value=base_value, lik_init=lik_init, harvey=float(o["Harvey_scale_factor"]),
                                           riccati_tol=float(o["riccati_tol"]), no_more_missing=int(self._no_more_missing))
         res.occbin, res.context = ctx.ob, ctx
+        self.ppf_figures.update(getattr(res, "figures", None) or {})
         if res.error_code:
             raise _Rejected(f"piecewise Kalman filter failed in period {res.error_period} "
                             f"(occbin error {res.error_code}; info 320)", 320, 0.1)

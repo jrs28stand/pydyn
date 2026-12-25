@@ -72,6 +72,7 @@ from .results_pinfo import PartialInformationMixin
 from .results_gsa import GsaMixin
 from .results_mi import MiMixin
 from .results_prior import PriorMixin
+from .results_occis import OccbinImportanceMixin
 from .results_ppf import PriorPosteriorFunctionMixin
 from .printing import PrintingMixin
 from .latex import LatexMixin
@@ -1620,6 +1621,7 @@ class _FunctionsMixin:
             **self._functions_ms(),
             **self._functions_mi(),
             **self._functions_ppf(),
+            **self._functions_occis(),
             **self._functions_pruned(),
             **self._functions_mom(),
             **{n: self.fn_semistructural(n) for n in _SEMISTRUCTURAL},
@@ -2074,7 +2076,7 @@ class _FunctionsMixin:
 
 
 class Results(_Core, _FunctionsMixin, PrintingMixin, OccbinMixin, DetShocksMixin, EstimationMixin, BackwardMixin, ExtendedPathMixin, VarModelMixin, ConditionalForecastMixin, FiguresMixin,
-              NextMixin, IdentificationMixin, MiMixin, PriorMixin, PriorPosteriorFunctionMixin, PrunedStateSpaceMixin, ShockPathsMixin,
+              NextMixin, IdentificationMixin, MiMixin, PriorMixin, PriorPosteriorFunctionMixin, OccbinImportanceMixin, PrunedStateSpaceMixin, ShockPathsMixin,
               MethodOfMomentsMixin, LatexMixin, PosteriorTablesMixin, IdentificationPlotsMixin, GsaMixin, BvarMixin, MsSbvarMixin,
               PartialInformationMixin, SkewMixin, TracePlotsMixin, BgpMixin):
     """The workspace of a .mod file run by :func:`dynare` (see the module docstring).

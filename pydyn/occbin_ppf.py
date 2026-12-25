@@ -30,6 +30,7 @@ import numpy as np
 
 from . import occbin_filter as _of
 from . import reflapack as _rl
+from .estimation import EstimationError
 from .octave_rng import OctaveRandom
 
 LOG2PI = math.log(2 * math.pi)
@@ -52,18 +53,23 @@ AS_DYNARE = {
     "ppf_no_state_uncertainty_stops",  # qmc_scrambled(0, ..) when the state is known exactly but the particles were not switched off
     "ppf_diagnostics_never_stop",     # diagnostics.status: the particles are not switched off when the state is known exactly
     "ppf_first_period_update",        # first_period_occbin_update > 1: 'StateVector' undefined
+    "ppf_setup_not_copied",           # occbin.setup does not copy the particle filter's options: occbin_setup(particle_filtering) does nothing
 }
 
 #: a guard that Dynare does not have: its loops have no limit
 MAX_ITERATIONS = 20000
 
 
-class ParticleFilterError(Exception):
+class ParticleFilterError(EstimationError):
     """Dynare's filter stops here with an error (a stop of the run, not a rejected parameter vector)."""
 
 
 def as_dynare(key, ctx):
-    return key in AS_DYNARE or bool(getattr(ctx.ob.model, "_replicate_dynare_bugs", False))
+    return as_dynare_model(key, ctx.ob.model)
+
+
+def as_dynare_model(key, model):
+    return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))
 
 
 def requested(o) -> bool:

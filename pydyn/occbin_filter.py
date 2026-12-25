@@ -74,8 +74,22 @@ DEFAULTS = {
     "filter.periodic_solution": True,
     "filter.use_relaxation": False,
     "filter.use_relaxation_tol_period": 1,
-    "filter.particle.status": False,
+    # Dynare's particle filter (occbin_ppf.py)
     "filter.init_periods_using_particles": False,
+    "filter.particle.status": False,
+    "filter.particle.number_of_particles": 127,
+    "filter.particle.draw_states_from_empirical_density": True,
+    "filter.particle.use_pkf_updated_state_threshold": 1,
+    "filter.particle.state_importance_sampling.pkf_init": True,
+    "filter.particle.state_importance_sampling.logpost_crit_threshold": 5,
+    "filter.particle.state_importance_sampling.slice_override_iteration": 100,
+    "filter.particle.state_importance_sampling.slice_burnin": 10,
+    "filter.particle.diagnostics.status": False,
+    "filter.particle.diagnostics.graph_periods": None,
+    "filter.particle.diagnostics.nograph": True,
+    "filter.particle.empirical_data_density.status": False,
+    "filter.particle.ensemble_kalman_filter": False,
+    "filter.particle.tobit": False,
     "filter.state_covariance": False,
     # smoother
     "smoother.curb_retrench": False,
@@ -113,6 +127,17 @@ SETUP_COPIED = {
     "likelihood.periodic_solution", "likelihood.max_number_of_iterations", "filter.use_relaxation",
     "likelihood.inversion_filter",
 }
+
+
+
+def setup_copied(model):
+    """``SETUP_COPIED``, and the particle filter's options where the corrected behaviour is in force (``ppf_setup_not_copied``)."""
+    from .occbin_ppf import DEFAULTS as _P, as_dynare_model
+    if as_dynare_model("ppf_setup_not_copied", model):
+        return SETUP_COPIED
+    return SETUP_COPIED | {"filter.particle." + k for k in _P} | {"filter.init_periods_using_particles"} | {
+        "posterior_importance_sampling." + k for k in ("status", "filter", "orig_dname", "orig_fname", "orig_filter", "sub_draws")}
+
 
 #: names of the manual (occbin_setup) -> keys used here
 MANUAL_NAMES = {
@@ -153,11 +178,12 @@ def occbin_options(model, overrides=None, what="OccBin filtering", statements=No
     o = dict(DEFAULTS)
     dropped = set()
     stmts = getattr(model, "statements", []) if statements is None else statements   # ``statements``: those run so far
+    copied = setup_copied(model)
     for st in stmts:
         if st.get("statementName") != "occbin_setup":
             continue
         for k, v in st.get("options", {}).items():
-            if k in SETUP_COPIED:
+            if k in copied:
                 o[k] = v
             elif not k.startswith("simul."):
                 dropped.add(k)
@@ -170,7 +196,7 @@ def occbin_options(model, overrides=None, what="OccBin filtering", statements=No
     if dropped:
         _opt.warn_once(model, f"{what}: these occbin_setup options have no effect (Dynare 7.2's occbin.setup "
                               f"does not copy them into options_.occbin, so they are ignored here too; pass them "
-                              f"as overrides to use them): {', '.join(sorted(dropped))}")
+                              f"as overrides, or write options_.occbin.<name> = value; in the .mod file, to use them): {', '.join(sorted(dropped))}")
     for k, v in (overrides or {}).items():
         if k in ("likelihood_piecewise_kalman_filter", "smoother_piecewise_kalman_filter"):
             o[k.split("_")[0] + ".inversion_filter"] = not v
