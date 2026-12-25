@@ -58,12 +58,14 @@ def simulate(mod, T, rng, pruning=False, burn=200):
     return np.array(Y).T
 
 
-def kalman(mod, Y):
-    """Exact per-period log densities of the linear model; NaN = missing."""
+def kalman(mod, Y, Qs=None):
+    """Exact per-period log densities of the linear model; NaN = missing.  ``Qs``: the covariance matrix of the shocks of every
+    period, the first one included (the initial state has the distribution with ``mod.Q``)."""
     A, B, C, D = mod.gx[:mod.n], mod.gu[:mod.n], mod.gx[mod.n:], mod.gu[mod.n:]
     m, P, lik = np.zeros(mod.n), mod.P0.copy(), []
-    BQB, DQD, BQD = B @ mod.Q @ B.T, D @ mod.Q @ D.T, B @ mod.Q @ D.T
-    for y in Y.T:
+    for t, y in enumerate(Y.T):
+        Q = mod.Q if Qs is None else Qs[t]
+        BQB, DQD, BQD = B @ Q @ B.T, D @ Q @ D.T, B @ Q @ D.T
         i = np.flatnonzero(~np.isnan(y))
         ms, Ps = A @ m, A @ P @ A.T + BQB
         if i.size == 0:
@@ -80,15 +82,17 @@ def kalman(mod, Y):
     return np.array(lik)
 
 
-def particle(mod, Y, N, seed, pruning=False):
-    """Bootstrap particle filter (systematic resampling every period with an observation): per-period log densities."""
+def particle(mod, Y, N, seed, pruning=False, by_period=None):
+    """Bootstrap particle filter (systematic resampling every period with an observation): per-period log densities.
+    ``by_period``: the model of every period (the initial state is that of ``mod``)."""
     rng = np.random.default_rng(seed)
     dev = root(mod.P0) @ rng.standard_normal((mod.n, N))
     s = dev + mod.c[:mod.n, None]
     f = dev.copy() if pruning else None
-    Lq, lik = root(mod.Q), []
-    for y in Y.T:
-        out, f = mod.step(s, Lq @ rng.standard_normal((mod.q, N)), f)
+    lik = []
+    for t, y in enumerate(Y.T):
+        mod = mod if by_period is None else by_period[t]
+        out, f = mod.step(s, root(mod.Q) @ rng.standard_normal((mod.q, N)), f)
         s = out[:mod.n]
         i = np.flatnonzero(~np.isnan(y))
         if i.size == 0:

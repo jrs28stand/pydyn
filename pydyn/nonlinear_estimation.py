@@ -44,11 +44,13 @@ Metropolis-Hastings sampler of :class:`~pydyn.estimation.Estimation` work unchan
 ``rng='numpy'`` uses numpy's generator; ``particle_seed`` changes the seed of either.
 
 Refused (``NotImplementedError``): ``particle.pruning`` above order 3 (an error in Dynare), OccBin constraints, ``loglinear`` (Dynare
-refuses it too), ``dsge_var``, ``heteroskedastic_filter`` and ``endogenous_prior`` (which Dynare's
-nonlinear likelihood ignores or bypasses), ``prefilter`` and ``observation_trends`` (Dynare's nonlinear filters do not handle
-them), with ``replicate_dynare_bugs`` also missing observations and what Dynare 7.2 does not implement,
+refuses it too), ``dsge_var`` (Dynare's likelihood is then the linear one) and ``prefilter`` (Dynare refuses it too), with
+``replicate_dynare_bugs`` also missing observations, ``observation_trends``, ``heteroskedastic_filter`` and what Dynare 7.2 does not implement,
 ``resampling_method`` residual/multinomial (Dynare stops: "Unknown sampling method!"), and the
 combinations of options with which Dynare's code stops with an error.
+
+Extensions of pydyn (:mod:`pydyn.nonlinear_options`): ``observation_trends``, ``heteroskedastic_filter`` (with the setting
+``heteroskedastic_expectations``) and ``endogenous_prior`` (with ``endogenous_prior_variances``), which Dynare 7.2 has at order 1 only.
 """
 from __future__ import annotations
 
@@ -59,6 +61,7 @@ import numpy as np
 from . import kalman
 from . import obc_options as _op
 from . import nonlinear_filters as nlf
+from . import nonlinear_options as nlo
 from .estimation import Estimation, EstimationError, _Rejected, _ispd, _pd_penalty, steady_state_introduced_nan
 from .korder import KOrderError, k_order
 from .nonlinear_filters_corrected import semidefinite_root
@@ -319,7 +322,9 @@ class NonlinearEstimation(Estimation):
             raise EstimationError(f"estimation at order {order}: the preprocessor output only has derivatives up to order "
                                   f"{model.max_deriv_order}")
         native = (getattr(model, "matlab_options", None) or {}).get("particle", {})
-        native = native if hasattr(native, "get") else {}
+        native = dict(native) if hasattr(native, "get") else {}
+        # pydyn.dynare merges the MATLAB lines before the command into its options
+        native.update({k[len("particle."):]: raw.pop(k) for k in list(raw) if k.startswith("particle.enkf")})
         # the keyword wins, then options_.particle.enkf = true, then the estimation line (particle.filter_algorithm)
         chosen = raw.get("filter_algorithm", raw.get("particle.filter_algorithm", ""))
         chosen = chosen[0] if isinstance(chosen, (list, tuple)) and len(chosen) == 1 else chosen
@@ -336,6 +341,7 @@ class NonlinearEstimation(Estimation):
                 raise NotImplementedError("filter_algorithm='enkf' is available at order 2 only")
         elif given or any(k.startswith("enkf_") for k in native):
             raise ValueError("enkf_* are options of filter_algorithm='enkf'")
+        chosen_settings = nlo.settings(raw, native)
         po, rest = particle_options(raw, getattr(model, "_replicate_dynare_bugs", False))
         if use_enkf:
             po.filter_algorithm = "enkf"
@@ -353,12 +359,7 @@ class NonlinearEstimation(Estimation):
         if dv is not None and dv is not False:
             raise NotImplementedError("dsge_var with order=2: Dynare 7.2 then evaluates the linear DSGE-VAR likelihood "
                                       "(dsge_var_likelihood takes precedence over the nonlinear filters); not supported")
-        if rest.get("heteroskedastic_filter"):
-            raise NotImplementedError("heteroskedastic_filter with a nonlinear filter: Dynare 7.2's "
-                                      "non_linear_dsge_likelihood ignores the heteroskedastic shocks; not supported")
-        if rest.get("endogenous_prior"):
-            raise NotImplementedError("endogenous_prior with a nonlinear filter: Dynare 7.2's non_linear_dsge_likelihood "
-                                      "does not add the endogenous prior; not supported")
+        nlo.check_settings_used(options, rest)
         if rest.get("prefilter"):
             raise NotImplementedError("prefilter with a nonlinear filter: Dynare's nonlinear filters compare the "
                                       "demeaned data with the levels of the model; not supported")
@@ -376,9 +377,9 @@ class NonlinearEstimation(Estimation):
         self.order = order
         self.particle = po
         self.rng, self.particle_seed = rng, particle_seed
-        if self._trend_expr is not None:
-            raise NotImplementedError("observation_trends with a nonlinear filter: Dynare's "
-                                      "non_linear_dsge_likelihood ignores them; not supported")
+        #: observation_trends, heteroskedastic_filter and endogenous_prior as this estimation honours them
+        self.extensions = nlo.Extensions(self, order, chosen_settings)
+        self._solved = None               # (theta, dr, Q, params) of the last solution, for the endogenous prior and the trends
         if getattr(model, "_replicate_dynare_bugs", False):
             _refuse_as_dynare(po, self.missing)
         elif self.missing:
@@ -426,22 +427,20 @@ class NonlinearEstimation(Estimation):
         if steady_state_introduced_nan(m, self.model_params(theta), params):
             raise _Rejected("the steady-state computation made a parameter NaN", 24)
         dr = self._rules(theta, ys, params, Q)
-        k2, mf0 = self._k2, self._mf0
-        order = self.order
-        names = ("ghx", "ghu", "ghxx", "ghuu", "ghxu") + (("ghxxx", "ghuuu", "ghxxu", "ghxuu", "ghxss", "ghuss")
-                                                         if order == 3 else ())
-        g = {k: np.asarray(dr[k], float)[k2] for k in names}
-        if not all(np.all(np.isfinite(v)) for v in g.values()):
-            raise _Rejected("the decision rule contains NaN or Inf", 6)
-        ghs2 = np.asarray(dr["ghs2"], float).ravel()[k2]
-        yss = np.asarray(ys, float)[self._order_var[k2]]
-        rf = nlf.ReducedForm(**g, ghs2=ghs2, steadystate=yss, constant=yss + 0.5 * ghs2,
-                             state_variables_steady_state=yss[mf0], mf0=mf0, mf1=self._mf1, Q=Q, H=Hm, order=order)
-        rf.replicate_bugs = bool(getattr(self.model, "_replicate_dynare_bugs", False))
-        if order > 3:
-            self._k_order_reduced_form(rf, dr)
+        self._solved = (theta.tobytes(), dr, Q, params)
+        rf = self._restricted_rules(dr, ys, Q, Hm)
+        rf.params = params
+        mf0, k2 = self._mf0, self._k2
+        g = {"ghx": rf.ghx, "ghu": rf.ghu}
         po = self.particle
         po.replicate_bugs = rf.replicate_bugs
+        shocks = self.extensions.shocks
+        if shocks is not None:
+            solve = None
+            if self.extensions.permanent:         # the agents expect the variances of the period for ever: same steady state
+                solve = lambda Qt: self._restricted_rules(self._rules(theta, ys, params, Qt), ys, Qt, Hm)   # noqa: E731
+            path = nlo.reduced_forms(rf, shocks, solve)
+            rf.path = path if any(r.Q is not path[0].Q for r in path) or not np.array_equal(path[0].Q, Q) else None
         rf.StateVectorMean = rf.constant[mf0].copy()
         if po.initialization == 1:
             # kalman_transition_matrix(dr, restrict_var_list, restrict_columns); lyapunov_symm
@@ -465,6 +464,24 @@ class NonlinearEstimation(Estimation):
         if not np.all(np.isfinite(V)) or not _chol_ok(V) and (
                 semidefinite_root(V) is None or dynare_bug("nonlinear-singular-initial-covariance", rf.replicate_bugs)):
             raise _Rejected("the initial state covariance matrix is not positive definite (info 201)", 201)
+        return rf
+
+    def _restricted_rules(self, dr, ys, Q, Hm) -> nlf.ReducedForm:
+        """The rows of the decision rule ``dr`` the filters need, without the initial distribution."""
+        order, k2 = self.order, self._k2
+        names = ("ghx", "ghu", "ghxx", "ghuu", "ghxu") + (("ghxxx", "ghuuu", "ghxxu", "ghxuu", "ghxss", "ghuss")
+                                                         if order == 3 else ())
+        g = {k: np.asarray(dr[k], float)[k2] for k in names}
+        if not all(np.all(np.isfinite(v)) for v in g.values()):
+            raise _Rejected("the decision rule contains NaN or Inf", 6)
+        ghs2 = np.asarray(dr["ghs2"], float).ravel()[k2]
+        mf0 = self._mf0
+        yss = np.asarray(ys, float)[self._order_var[k2]]
+        rf = nlf.ReducedForm(**g, ghs2=ghs2, steadystate=yss, constant=yss + 0.5 * ghs2,
+                             state_variables_steady_state=yss[mf0], mf0=mf0, mf1=self._mf1, Q=Q, H=Hm, order=order)
+        rf.replicate_bugs = bool(getattr(self.model, "_replicate_dynare_bugs", False))
+        if order > 3:
+            self._k_order_reduced_form(rf, dr)
         return rf
 
     def _rules(self, theta, ys, params, Q):
@@ -534,7 +551,43 @@ class NonlinearEstimation(Estimation):
         if steady_state_introduced_nan(m, self.model_params(theta), params):
             raise _Rejected("the steady-state computation made a parameter NaN", 24)
         dr = self._rules(theta, ys, params, Q)
+        self._solved = (theta.tobytes(), dr, Q, params)
         return dr, Q
+
+    def period_rules(self, theta, dr, Q):
+        """``[(dr, Q)]`` of every period with ``heteroskedastic_filter`` (``dr``, ``Q``: the normal ones, of :meth:`full_order2_rules`), or
+        None.  Used by the ensemble filter; the other filters read :attr:`~pydyn.nonlinear_filters.ReducedForm.path`."""
+        ex = self.extensions
+        if ex.shocks is None:
+            return None
+        params = self._solution_at(theta)[2]
+
+        def rules(Qt):
+            if not ex.permanent or np.array_equal(Qt, Q):
+                return dr, Qt
+            return self._rules(theta, np.asarray(dr["ys"], float).ravel(), params, Qt), Qt
+        return nlo.by_period(nlo.shock_path(np.asarray(Q, float), ex.shocks), rules)
+
+    def _solution_at(self, theta):
+        """``(dr, Q, params)`` at ``theta``: those of the likelihood just evaluated there, or a new solution."""
+        theta = np.asarray(theta, float)
+        if self._solved is None or self._solved[0] != theta.tobytes():
+            self.full_order2_rules(theta)
+        return self._solved[1:]
+
+    def _data_without_trend(self, params):
+        """The data (observables x periods), less the ``observation_trends`` at these parameters."""
+        return self.data.T - self._trend(params, self.nobs) if self.extensions.trends else self.data.T
+
+    def _endogenous_prior(self, theta):
+        """The log density :meth:`log_posterior` adds with ``endogenous_prior`` (pydyn.nonlinear_options)."""
+        ex = self.extensions
+        if not ex.endogenous_prior:                  # replicate_dynare_bugs: ignored, as non_linear_dsge_likelihood.m does
+            return 0.0
+        dr, Q, params = self._solution_at(theta)
+        self._solved = None                          # (the calibration may change before the next call at the same theta)
+        _, H = self.covariances(np.asarray(theta, float))
+        return nlo.endogenous_log_prior(self, dr, Q, H, self._data_without_trend(params), self.order, ex.variances)
 
     def _start_state_steady(self, rf):
         """The state variables' steady state at the initial values of the estimated parameters (what Dynare's
@@ -643,7 +696,7 @@ class NonlinearEstimation(Estimation):
             raise _Rejected("covariance matrix of the measurement errors is not positive definite (info 44)",
                             44, _pd_penalty(Hm[np.ix_(self._H_check, self._H_check)]))
         rf = self.reduced_form(theta)
-        Y = self.data.T
+        Y = self._data_without_trend(rf.params)
         start = int(self.options["presample"]) + 1
         stream = self.new_stream() if rng is None else rng
         kw = {"model_pruning": self.model_pruning} if self.particle.filter_algorithm == "cpf" else {}

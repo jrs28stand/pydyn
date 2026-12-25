@@ -790,6 +790,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     est = NonlinearEstimation(m)
                     est.global_rng = self.rng             # nonlinear_filter_initialization=2 draws from the run's stream
                     est.k_order_solver = self.opt_flag("k_order_solver")   # e.g. left by an earlier stoch_simul(order=3)
+                    self._refuse_outputs_without_extensions(est, h_fc)
                 elif getattr(m, "occbin_constraints", None):
                     from .occbin_estimation import OccbinEstimation
                     self._occbin_estimation_checks()
@@ -1656,6 +1657,21 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self.set_oo(parent, R.struct_set(self.oo_[parent], name, s))
         if parent is None or name == "Trend":
             self.fig_pm3(name, s, names)
+
+    def _refuse_outputs_without_extensions(self, est, h_fc):
+        """Smoothed variables and forecasts do not exist for the nonlinear filters: Dynare returns without them after the mode, or stops
+        after the chains.  With observation_trends, heteroskedastic_filter or endogenous_prior (pydyn's extensions) that is said
+        before the run starts."""
+        ext = est.extensions
+        if not ext:
+            return
+        asked = [k for k, on in (("smoother", self.opt_flag("smoother") and est.particle.filter_algorithm != "enkf"),
+                                 ("filtered_vars", self.opt_flag("filtered_vars")), ("filter_step_ahead", bool(self.opt("filter_step_ahead"))),
+                                 ("forecast", h_fc > 0)) if on]
+        if asked:
+            raise _R().ResultsError(f"estimation: {', '.join(asked)} with {', '.join(ext.names)} at order {est.order}: the nonlinear filters "
+                                    "have no smoother and no forecast (nor has Dynare); leave the option out. The ensemble filter "
+                                    "(options_.particle.enkf = true) has a smoother: NonlinearEstimation.smoother(theta)")
 
     def _particle_check_likelihood(self, est):
         """initial_estimation_checks.m evaluates the likelihood at the initial values (order > 1, mode_compute ~= 11).

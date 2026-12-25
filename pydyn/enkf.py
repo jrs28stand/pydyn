@@ -568,12 +568,13 @@ def _unbiased_logpdf(v, W, N):
 
 
 def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample=0, store=False, injected=None,
-                obs_rows=None, singular_tol=1e-13):
+                obs_rows=None, singular_tol=1e-13, path=None):
     """The ensemble Kalman filter.
 
     ``Y`` (p, T): data in deviations, NaN = missing.  ``H`` (p, p): measurement-error covariance (may be zero).
     ``s``: :func:`settings`.  ``presample``: periods left out of the likelihood.  ``injected``: dict ``initial``
-    (dim, N), ``shocks`` (T, n_exo, N), ``perturbations`` (T, p, N), used instead of the filter's own draws (tests)."""
+    (dim, N), ``shocks`` (T, n_exo, N), ``perturbations`` (T, p, N), used instead of the filter's own draws (tests).  ``path``:
+    ``[(trans, Sigma_e)]`` of every period (heteroskedastic_filter); the initial ensemble is that of ``trans``."""
     Y = np.atleast_2d(np.asarray(Y, float))
     p, T = Y.shape
     H = np.asarray(H, float)
@@ -594,7 +595,11 @@ def enkf_filter(trans, Y, H, Sigma_e, s: dict, *, draws: Draws = None, presample
     st = dict(initial=X.copy(), prior=np.empty((T, dim, N)), post=np.empty((T, dim, N)),
               shocks_prior=np.empty((T, n_exo, N)), shocks=np.empty((T, n_exo, N))) if store else None
     Ut = np.zeros((n_exo, N))                          # last period's shocks (updated), for the orthogonal draws
+    current = None
     for t in range(T):
+        if path is not None and path[t] is not current:
+            current = path[t]
+            trans, rootQ = current[0], sym_root(current[1])
         zu, ze = draws.period(t, n_exo, p)
         if s["orthogonal"] and "shocks" not in injected:
             A = trans.state_of(X) if hasattr(trans, "state_of") else X
