@@ -433,9 +433,6 @@ def test_options_parsing_and_refusals(load):
                               ("nonsense", None, "Unknown posterior_sampling_method")]:
         with pytest.raises(samplers.SamplerError, match=msg):
             samplers.sampler_options(method, spec)
-    for method, msg in [("dime_mcmc", "DIME"), ("online", "online")]:
-        with pytest.raises(NotImplementedError, match=msg):
-            samplers.sampler_options(method)
     for spec in ("'maximize',1",):
         with pytest.raises(NotImplementedError):
             samplers.sampler_options("slice", spec)

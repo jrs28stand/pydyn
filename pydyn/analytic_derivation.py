@@ -78,6 +78,11 @@ def check_options(est):
     if o.get("estimate_initial_states_endogenous_prior"):
         raise EstimationError("estimation option conflict: estimate_initial_states_endogenous_prior isn't available "
                               "for analytic_derivation")
+    from . import options as _opt
+    hess = _opt.matlab_option(est.model, "analytic_Hessian", default="")
+    if not (isinstance(hess, str) and hess in ("", "full", "opg", "asymptotic")) and np.size(hess):
+        # the four values give the same estimates in Dynare 7.2; only an unknown one matters
+        raise EstimationError("options_.analytic_Hessian must be one of: '', 'full', 'opg', 'asymptotic'")
     if o["conditional_likelihood"]:
         raise EstimationError("The analytic_derivation and conditional_likelihood are not compatible!")
     if o["dsge_var"] is not None and o["dsge_var"] is not False:

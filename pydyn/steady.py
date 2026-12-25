@@ -24,6 +24,7 @@ from .dynare_bugs import dynare_bug
 from scipy import sparse
 
 from . import matlab
+from . import options as _opt
 from .expr import FAST_ERRORS, FAST_NAMESPACE, NAMESPACE, Translator, safe_name
 from . import _ckernel
 from .stacked_lu import carry
@@ -603,6 +604,14 @@ def _redraw_index(y0, replicate=False, run=None):
     return dyn if dynare_bug("backward-initial-guess-redraw", replicate, run) else fix
 
 
+def _randomize_on(model):
+    """``options_.solve_randomize_initial_guess`` (true unless a MATLAB line of the .mod file sets it to false)."""
+    if not hasattr(model, "matlab_options_log"):
+        return True
+    v = _opt.matlab_option(model, "solve_randomize_initial_guess", default=True)
+    return bool(np.all(np.asarray(v)))
+
+
 def _random_draws(ok, y0, stream=None, replicate=False, run=None):
     """The randomised initial guesses of Dynare's dynare_solve.m (options_.solve_randomize_initial_guess,
     on by default): the entries ``idx`` are redrawn, first as rand*10, then randn*10, then -rand*10,
@@ -829,6 +838,9 @@ def _numerical(model, y0, x, params, tol, maxit, solve_algo=None, tolx=None):
             raise SteadyStateError("steady state not found: non-finite values during the search")
         return ys
     solves, last = 0, None
+    if not _randomize_on(model):
+        raise SteadyStateError("steady state not found: the residuals or the Jacobian are not finite at the initial guess "
+                               "(options_.solve_randomize_initial_guess = false)")
     for start in _random_starts(model, y0, x, params):
         if solves == 0:
             _warn_once(model, "steady state: the residuals or the Jacobian are not finite at the initial guess, so the "
@@ -2443,6 +2455,7 @@ def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=
 
     def usable(y):
         return _finite(*fun(y)) if jacobian_flag else _finite(residuals(y))
+    randomize = randomize and _randomize_on(run)
     if not (_finite(fvec, fjac) if jacobian_flag else _finite(fvec)):
         if not randomize:
             return x, True, False

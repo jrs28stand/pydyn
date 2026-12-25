@@ -23,12 +23,11 @@ def run(tmp_path, lines):
     return out, [str(w.message) for w in seen if "MATLAB code in the .mod file" in str(w.message)]
 
 
-@pytest.mark.parametrize("line", ["options_.bytecode = true;", "options_.block = true;", "options_.ms.nlags = 7;",
-                                  
+@pytest.mark.parametrize("line", ["options_.bytecode = true;", "options_.block = true;", "options_.cmaes.Resume = 1;",
                                   "options_.occbin.filter.particle.status = true;",
-                                  "for k = 1:2\n  options_.conditional_likelihood.order = 2;\nend",
-                                  "o = options_; o.trunc = 3; options_ = o;",
-                                  "try\n  options_.trunc = 3;\ncatch\nend"])
+                                  "for k = 1:2\n  options_.ep.accuracy.stochastic.order = 2;\nend",
+                                  "o = options_; o.steadystate_flag = 3; options_ = o;",
+                                  "try\n  options_.likelihood_base_value = 3;\ncatch\nend"])
 def test_a_field_that_could_change_results_is_refused(tmp_path, line):
     with pytest.raises(pydyn.ResultsError, match="pydyn does not act on it"):
         run(tmp_path, line)

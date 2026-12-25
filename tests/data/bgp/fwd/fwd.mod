@@ -1,0 +1,18 @@
+var p m c;
+parameters b mu;
+b = 0.95; mu = 1.03;
+model;
+m(+1) = mu*m;
+p = b*p(+1) + 0.1*m;
+c(+1) = c*p(+1)/p;
+end;
+verbatim;
+bgp.write(M_);
+n = M_.endo_nbr;
+z = [linspace(0.8,1.3,n)'; linspace(0.99,1.02,n)'];
+[F, J] = fwd.bgpfun(z);
+oo_.bgp.F = F; oo_.bgp.J = J;
+options = optimset('Jacobian','on','TolFun',1e-8,'TolX',1e-8,'MaxIter',1000,'MaxFunEvals',100000);
+[x, fval, exitflag, output] = fsolve(@fwd.bgpfun, z, options);
+oo_.bgp.x = x; oo_.bgp.fval = fval; oo_.bgp.exitflag = exitflag; oo_.bgp.iter = output.iterations;
+end;

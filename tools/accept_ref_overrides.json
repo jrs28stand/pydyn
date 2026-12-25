@@ -1,5 +1,5 @@
 {
- "_doc": "Tests whose Octave reference was regenerated with the record-and-replay of randg/rande (docs/REPLAY.md). For these ids accept_compare reads <ref_dir>/<id>.json/.mat/.log and <ref_dir>/_tex/<id>, and accept_pydyn replays <ref_dir>/<id>.replay.txt. Every other test keeps /home/claude/accept_ref. Override the folder with PYDYN_ACCEPT_REF_REPLAY. particle/dsge_base_HSSMC and estimation/hssmc/dsge_base_hssmc were run with recording too: no randg call is made (their priors are uniform/normal), the Octave result is the same, so they stay on accept_ref and keep their accept_known entry (libm pow quirk).",
+ "_doc": "Tests whose Octave reference was regenerated with the record-and-replay of randg/rande (docs/REPLAY.md). For these ids accept_compare reads <ref_dir>/<id>.json/.mat/.log and <ref_dir>/_tex/<id>, and accept_pydyn replays <ref_dir>/<id>.replay.txt. Every other test keeps /home/claude/accept_ref. Override the folder with PYDYN_ACCEPT_REF_REPLAY. particle/dsge_base_HSSMC and estimation/hssmc/dsge_base_hssmc were run with recording too: no randg call is made (their priors are uniform/normal), the Octave result is the same, so they stay on accept_ref and keep their accept_known entry (libm pow quirk). particle/dsge_base_Liu_West is a second kind: stock Dynare does not repeat itself on it (its k-order library adds the jobs in the order of their memory addresses, and particle resampling amplifies the last digits), so its reference was made with PYDYN_ACCEPT_MEX_DIR holding the k_order_perturbation of tools/fixed_order_korder_mex.sh.",
  "ref_dir": "/home/claude/accept_ref_replay",
  "ids": [
   "estimation/system_prior_restriction/Gali_2015",
@@ -14,6 +14,7 @@
   "identification/correlated_errors/fs2000_corr",
   "examples/estimation/rbc_irf_matching",
   "estimation/univariate/bayesian",
-  "estimation/univariate/bayesian_param_names"
+  "estimation/univariate/bayesian_param_names",
+  "particle/dsge_base_Liu_West"
  ]
 }

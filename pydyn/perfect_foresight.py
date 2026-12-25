@@ -1044,8 +1044,10 @@ def exo_path(model, periods):
 def _get_power_deriv_vec(x, p, k):
     """get_power_deriv for arrays (one element per period)."""
     dxp = x ** (p - k)
-    for i in range(int(k)):
-        dxp = dxp * (p - i)
+    q = p
+    for _ in range(int(k)):                    # getPowerDeriv.m lowers the exponent one at a time (expr._get_power_deriv)
+        dxp = dxp * q
+        q = q - 1
     special = (np.abs(x) < 1e-12) & (p >= 0) & (k > p) & (np.abs(p - np.round(p)) < 1e-12)
     return np.where(special, 0.0, dxp) if np.any(special) else dxp
 

@@ -1,0 +1,12 @@
+var x y;
+parameters theta g;
+theta = 1e-13; g = 1.02;
+model;
+x = g*x(-1);
+y = theta*x/1e-13;
+end;
+verbatim;
+bgp.write(M_);
+[F, J] = bp.bgpfun([1;1;1.02;1.02]);
+oo_.bgp.F = F; oo_.bgp.J = J;
+end;

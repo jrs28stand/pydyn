@@ -33,7 +33,7 @@ import numpy as np
 
 _DIR = Path(__file__).resolve().parent / "_ckernels"
 _SOURCES = ["kalman.c", "perturbation.c", "analytic_derivation.c", "octave_la.c", "octave_cplx.c", "libm_vec.c", "particle.c",
-            "simfold.c", "pfold.c", "regroup.c", "reflapack_small.c", "stacked_lu.c", "reduction.c", "occbin.c", "obc.c", "csn.c"]
+            "simfold.c", "pfold.c", "regroup.c", "reflapack_small.c", "stacked_lu.c", "reduction.c", "occbin.c", "obc.c", "csn.c", "ms_gibbs.c"]
 _FLAGS = ["-O2", "-ffp-contract=off", "-std=c99", "-shared", "-fPIC"]
 _lib = None
 _tried = False
@@ -162,6 +162,8 @@ def lib():
     L.pydyn_oct_set_lapack.argtypes = [_vp] * 4
     L.pydyn_oct_solve.restype = _i
     L.pydyn_oct_solve.argtypes = [_i, _i, _vp, ctypes.c_int64, ctypes.c_int64, _i, _i, _vp, _vp]
+    L.pydyn_ms_gibbs.restype = ctypes.c_int64
+    L.pydyn_ms_gibbs.argtypes = [_i] * 3 + [_vp] * 5 + [ctypes.c_int64] * 2 + [_vp] * 7
     L.pydyn_np_solve.restype = _i
     L.pydyn_np_solve.argtypes = [_i, _i, _vp, ctypes.c_int64, ctypes.c_int64, _vp, ctypes.c_int64, ctypes.c_int64, _vp]
     L.pydyn_mt_init_by_array.restype = None
@@ -894,6 +896,19 @@ def oct_solve(lap, A, trans, typ, X=None):
     k = L.pydyn_oct_solve(A.shape[0], 0 if X is None else X.shape[1], _addr(A), a0, a1, 1 if trans else 0, _OCT_TYPE[typ],
                           None if X is None else _addr(X), _addr(rc))
     return None if k < 0 else rc[:k].tolist()
+
+
+def ms_gibbs(lap, k, fss, q, UT, Tinv, b, A0, iters, skip, normals, uniforms, out, const):
+    """``pydyn.ms_sbvar._gibbs``: ``iters`` sweeps of the Gibbs sampler (``_ckernels/ms_gibbs.c``; matrices column-major, ``A0`` and ``out``
+    are written).  Returns how many were done; None without kernels."""
+    L = _lib if _tried else lib()
+    if L is None:
+        return None
+    if not _lyap_ready[0]:
+        _set_lapack(L, lap)
+    f = [ctypes.cast(getattr(lap, s_), _vp) for s_ in ("dgetrf_", "dgeqrf_", "dorgqr_")]
+    return L.pydyn_ms_gibbs(A0.shape[0], k, fss, q.ctypes.data, UT.ctypes.data, Tinv.ctypes.data, b.ctypes.data, A0.ctypes.data, iters, skip,
+                            normals.ctypes.data, uniforms.ctypes.data, out.ctypes.data, const.ctypes.data, *f)
 
 
 def lyap_loop(T, B, cthr):

@@ -1,0 +1,14 @@
+\title{\huge\bfseries Dated\vspace{-1em}}
+\author{}
+\date{\reportdatelong\today}
+\maketitle
+\tableofcontents
+\clearpage
+\pgfdeclarelayer{axis background}
+\pgfdeclarelayer{axis lines}
+\pgfsetlayers{axis background,axis lines,main}
+\pgfplotsset{tick scale binop={\times},
+trim axis left}
+\centering
+\input{tmpRepDir/report_pg1.tex}
+\input{tmpRepDir/report_pg2.tex}

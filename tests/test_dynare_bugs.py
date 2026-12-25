@@ -19,6 +19,14 @@ FLAG_NAMES = {"replicate_dynare_bugs", "_replicate_dynare_bugs", "replicate_bugs
 COND = {"if", "and", "or", "not", "else"}
 #: flag lines that only move the flag around or give it a default, never choose between the paths
 PLUMBING = {
+    # Markov-switching VARs: behaviours without a ruling yet, listed in AS_DYNARE and docs/MS_SBVAR.md; registered once ruled
+    ("bugs.py", 'return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))'),
+    # behaviours of Dynare awaiting a ruling: kept in both modes behind a module's AS_DYNARE set, not registered bugs
+    ("bgp.py", 'return f"{v:.17g}" if exact else f"{v:16.12f}"'),
+    ("bgp.py", 'exact = not ("bgp_params_12_decimals" in AS_DYNARE or getattr(self.model, "_replicate_dynare_bugs", False))'),
+    ("bgp.py", 'if "bgp_params_12_decimals" in AS_DYNARE or getattr(m, "_replicate_dynare_bugs", False):'),
+    ("dime.py", 'return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))'),
+    ("online.py", 'return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))'),
     # partial information: Dynare's filter algorithm goes with the flag, the cases where results differ call dynare_bug; the warning about
     # loglinear is given by _pcl_resol
     ("results_pinfo.py", "dynare = replicate and (added is None or bool(np.all(added > 0)))"),
@@ -110,7 +118,7 @@ def test_every_replicate_branch_point_goes_through_the_helper():
 
 def test_the_plumbing_allowlist_has_no_stale_entry():
     for fname, text in PLUMBING:
-        assert any(l.strip() == text for l in (PKG / fname).read_text().splitlines()), (fname, text)
+        assert any(l.strip() == text for f in PKG.rglob(fname) for l in f.read_text().splitlines()), (fname, text)
 
 
 def test_warning_is_exported_and_filterable():

@@ -825,7 +825,8 @@ def inv(A, warn=True):
     if A.size == 1:
         with np.errstate(all="ignore"):
             return np.array([[1.0 / A.ravel()[0]]]) if A.ndim == 2 else 1.0 / A          # (inv (0) = Inf, inv (Inf) = 0)
-    if A.shape[0] > 64 or not np.all(np.isfinite(A)):            # above order 64 LAPACK's blocked algorithms, which octave_la has not
+    # above order 64 LAPACK's blocked algorithms, which octave_la has not; it has no lower triangular matrices either (dtrtri 'L')
+    if A.shape[0] > 64 or not np.all(np.isfinite(A)) or (A[0, -1] == 0 and matrix_type(A) == "lower"):
         iA, rc = _inv_nonfinite(A)
     else:
         with np.errstate(all="ignore"), warnings.catch_warnings():

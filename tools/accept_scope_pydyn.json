@@ -2,56 +2,12 @@
  "_comment": "pydyn's scope: Dynare features pydyn has decided not to implement (for now). A test listed here that pydyn REFUSES is `excluded` in the comparison report (feature and reason shown); one pydyn runs is compared normally and flagged. Format and rules: docs/ACCEPTANCE.md, rule 6. To park another feature add an entry {feature, reason, ids (test ids or fnmatch patterns such as 'method_of_moments/*'), expect (optional regex of the refusal message)}. Per-port: another port keeps its own file.",
  "entries": [
   {
-   "feature": "Markov-switching SBVAR and DSGE (ms-sbvar toolbox: svar_identification, ms_estimation, ms_simulation, ms_compute_mdd, ms_irf, ms_forecast, ms_variance_decomposition; markov_switching/ms-dsge)",
-   "reason": "toolbox not ported (yet)",
-   "ids": [
-    "ms-dsge/test_ms_dsge",
-    "ms-sbvar/BVAR_contemp_reduced_form",
-    "ms-sbvar/test_exclusions",
-    "ms-sbvar/test_exclusions_nc",
-    "ms-sbvar/test_lower_cholesky",
-    "ms-sbvar/test_lower_cholesky_a",
-    "ms-sbvar/test_lower_cholesky_nc",
-    "ms-sbvar/test_ms_variances",
-    "ms-sbvar/test_ms_variances_repeated_runs",
-    "ms-sbvar/test_upper_cholesky",
-    "ms-sbvar/test_upper_cholesky_nc"
-   ],
-   "expect": "svar_identification|markov_switching|ms_"
-  },
-  {
-   "feature": "reporting package (Dynare's report class: r = report(...); addPage, addGraph, addTable, addSeries, write, compile; LaTeX output)",
-   "reason": "toolbox not ported (yet)",
-   "ids": [
-    "examples/reporting/collard_2001_reporting"
-   ],
-   "expect": "different frequencies|report"
-  },
-  {
-   "feature": "balanced growth path package (bgp.write(M_) and the generated bgpfun, +bgp in matlab/)",
-   "reason": "toolbox not ported (yet)",
-   "ids": [
-    "bgp/nk-1/nk",
-    "bgp/ramsey-1/ramsey"
-   ],
-   "expect": "bgp"
-  },
-  {
-   "feature": "online (Liu-West) sampler",
-   "reason": "Dynare's online particle estimation (posterior_sampling_method='online', Liu & West 2001): niche and fragile as an estimator; not ported by decision (Jacob, 2 Dec 2026)",
-   "ids": [
-    "particle/dsge_base_Liu_West"
-   ],
-   "expect": "online"
-  },
-  {
-   "feature": "Dynare's unit tests of internal functions of the identification toolbox, called from MATLAB lines (set_prior, identification.get_perturbation_params_derivs with d2flag, identification.legacy_dynamic_g1 ...)",
+   "feature": "Dynare's unit test of internal functions of the identification toolbox BrockMirman_PertParamsDerivs (get_perturbation_params_derivs with d2flag=1, identification.legacy_dynamic_g1, the generated dynamic_g2/g3 package functions)",
    "reason": "the numbers are tested directly: tests/test_mom.py compares pydyn.perturbation_params_derivs with the true derivatives of BrockMirman_PertParamsDerivs.mod",
    "ids": [
-    "analytic_derivatives/BrockMirman_PertParamsDerivs",
-    "analytic_derivatives/burnside_3_order_PertParamsDerivs"
+    "analytic_derivatives/BrockMirman_PertParamsDerivs"
    ],
-   "expect": "find with several outputs|set_prior|get_perturbation_params_derivs"
+   "expect": "d2flag|legacy_dynamic|dynamic_g[23]|unfold_g3|not supported|unknown function"
   }
  ]
 }

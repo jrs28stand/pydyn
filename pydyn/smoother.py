@@ -2406,7 +2406,7 @@ class RealtimeDecomposition:
 
 
 def realtime_shock_decomposition(model, data=None, forecast=None, presample=None, save_realtime=None,
-                                 fast_realtime=None, **options) -> RealtimeDecomposition:
+                                 fast_realtime=None, epilogue=None, **options) -> RealtimeDecomposition:
     """Dynare's ``realtime_shock_decomposition``: the smoother is re-run on the samples
     ``1..j`` for ``j = presample + 1, ..., nobs`` and each period is decomposed with the data
     available then. ``forecast`` (periods ahead, shocks set to zero), ``presample``,
@@ -2448,9 +2448,19 @@ def realtime_shock_decomposition(model, data=None, forecast=None, presample=None
         return full if j == nobs else smooth(model, full.raw, _reuse=full, estimation=merged.get("estimation"),
                                              nobs=j, **{**again, "first_obs": full.first_obs})
 
-    zreal = np.zeros((n, nx + 2, nobs + forecast))
-    zcond = np.zeros((n, nx + 2, nobs))
-    zfrcst = np.zeros((n, nx + 2, nobs + 1))
+    # with_epilogue: ``epilogue(z)`` appends the rows of the epilogue variables to a decomposition
+    na = n if epilogue is None else epilogue(np.zeros((n, nx + 2, 1))).shape[0]
+    zreal = np.zeros((na, nx + 2, nobs + forecast))
+    zcond = np.zeros((na, nx + 2, nobs))
+    zfrcst = np.zeros((na, nx + 2, nobs + 1))
+
+    def after(history, block):
+        """The epilogue of a conditional decomposition: it follows the smoothed series ``history`` (in the last two columns),
+        whose lags the definitions use."""
+        h = np.zeros((n, nx + 2, history.shape[1]))
+        h[:, nx, :] = history
+        h[:, nx + 1, :] = history
+        return epilogue(np.concatenate([h, block], axis=2))[:, :, history.shape[1]:]
     rt, cond, fc, rtc, fc_all = {}, {}, {}, {}, {}
     init, gend0, res0 = True, 0, None
     for j in range(pres + 1, nobs + 1):
@@ -2478,11 +2488,15 @@ def realtime_shock_decomposition(model, data=None, forecast=None, presample=None
                     z[:, -1, i] = G @ z[:, -1, i - 1]
                 z[:, :nx, i] = G @ z[:, :nx, i - 1] + H * eps[:, i][None, :]
             z[:, nx, i] = z[:, -1, i] - z[:, :nx, i].sum(axis=1)
+        if epilogue is not None:
+            z = epilogue(z)
         # conditional decomposition one step ahead
         z1 = np.zeros((n, nx + 2))
         z1[:, -1] = sm[:, gend - 1]
         z1[:, :nx] = H * eps[:, gend - 1][None, :]
         z1[:, nx] = z1[:, -1] - z1[:, :nx].sum(axis=1)
+        if epilogue is not None:
+            z1 = after(sm[:, :gend - 1], z1[:, :, None])[:, :, -1]
         # conditional decomposition k steps ahead
         if forecast and forecast < j:
             zn = np.zeros((n, nx + 2, forecast + 1))
@@ -2491,6 +2505,8 @@ def realtime_shock_decomposition(model, data=None, forecast=None, presample=None
                 if i > 0:
                     zn[:, :nx, i] = G @ zn[:, :nx, i - 1] + H * eps[:, i + gend - forecast - 1][None, :]
                 zn[:, nx, i] = zn[:, -1, i] - zn[:, :nx, i].sum(axis=1)
+            if epilogue is not None:
+                zn = after(sm[:, :gend - forecast - 1], zn)
             if j - forecast in save:
                 cond[f"time_{j - forecast}"] = zn
         if init:

@@ -74,7 +74,8 @@ there is nothing to compare.
 
 ## Differences and refusals
 
-- `create_sur_report` is refused: it needs Dynare's reporting toolbox.  The numbers are in `oo_.sur`.
+- `create_sur_report` stops as Dynare 7.2's does (`column_names is not a recognized option`); see docs/REPORTING.md for
+  the corrected version.  The numbers are in `oo_.sur`.
 - `surgibbs` draws no histogram figure.
 - `cherrypick` deletes its output folder first, as Dynare does; pydyn refuses if that folder is the model's folder or contains it.
 - `equation.evaluate` refuses results that would be complex numbers.

@@ -208,7 +208,7 @@ Dynare: `dynare_minimize_objective.m`. pydyn: `Estimation.mode` (`estimation.py`
 | 105 | `independent_metropolis_hastings` | IMH | ported (code) | EXACT | 1 | `estimation/independent_mh/fs2000_independent_mh`=match | none |
 | 106 | `slice` (rotated, `slice_initialize_with_mode`, `mode_files`) | slice sampler | ported; `draw_init_state_with_rotated_slice` refused (code) | EXACT / REFUSED | 1 / 3 | `estimation/MH_recover/fs2000_slice_recover`=match | none |
 | 107 | `hssmc`, `dsmh` | SMC samplers | `samplers.hssmc`, `samplers.dsmh` (code) | EXACT | 1 | `estimation/hssmc/dsge_base_hssmc`=match | none |
-| 108 | `dime_mcmc`; `online` | DIME; Liu-West | refused (`samplers._NOT_PORTED`; online excluded by decision) | REFUSED | 3 | | none |
+| 108 | `dime_mcmc`; `online` | DIME; Liu-West | ported (sections 13e, 13f) | EXACT | 1 | `tests/test_dime.py`, `tests/test_online.py` | |
 | 109 | `mh_tune_jscale` | `tune_mcmc_mh_jscale.m` | `posterior.tune_jscale` port (code) | EXACT | 1 | `tests/test_posterior.py::test_tune_jscale_matches_dynare` | none |
 | 110 | `mh_initialize_from_previous_mcmc`, `load_mh_file`, `mh_recover` | | ported (code) | EXACT | 1 | `estimation/fs2000_init_from_previous`=match, `estimation/MH_recover/*` | none |
 | 111 | `MCMC_jumping_covariance` | hessian / prior_variance / identity / file | `posterior.jumping_covariance` (bug correction documented) (code) | EXACT | 1 | | none |
@@ -279,6 +279,27 @@ Dynare: `dynare_minimize_objective.m`. pydyn: `Estimation.mode` (`estimation.py`
 | SS3 | Gibbs draws (`olsgibbs`, `surgibbs`) | `chol(inv(.))`, `randn`, `randg` | Octave mode: same operations and order; default: factorisations reused, same random numbers | EXACT / EQUIV-U | 1 | same | none |
 | SS4 | kernel density of the draws | FFT (FFTW) | `semistructural.kde` in Octave mode (FFTW); `posterior.kernel_density_estimate` otherwise | same bits in Octave mode; EQUIV-U (rounding) otherwise | 1 | same | none |
 | SS5 | `equation.evaluate`, `plot_contributions` | `eval` of dseries expressions | own evaluator of the same string | EXACT | 1 | same | none |
+
+## 13c2. Markov-switching SBVARs (rows added 25 December 2026)
+
+| # | Option / place | Dynare | pydyn now | Current | Target | Evidence | Action |
+|---|---|---|---|---|---|---|---|
+| MS1 | estimation, simulation, densities, responses (`ms_*`) | C programs of Waggoner and Zha as MEX files | the same sources as separate programs (`msbvar/build.sh`), same flags, seeds and libraries | EXACT | 1 | `tests/test_ms_sbvar.py`: every file the same bytes | none |
+| MS2 | mode of the constant-parameter SBVAR (`ms_estimation`'s start, `sbvar`) | `TZcode/csminwel.m` with analytic gradient (not `csminwel1.m`) | `ms_sbvar.numerics.csminwel`, Octave's arithmetic in both modes | EXACT | 1 | same | none |
+| MS3 | restrictions | `null` (`svd`) | `numerics.null`: dgesvd, Octave's tolerance | EXACT | 1 | same | none |
+| MS4 | marginal data density of `sbvar` | Gibbs sampler `fn_gibbsrvar.m` (`lu`, `qr`), Chib's identity | `_ckernels/ms_gibbs.c`, the same operations with the reference LAPACK; Python without it | EXACT | 1 | same; closed form for one variable | none |
+
+## 13d. Balanced growth path (row added 25 December 2026)
+
+| # | Option / place | Dynare | pydyn now | Current | Target | Evidence | Action |
+|---|---|---|---|---|---|---|---|
+| BG1 | `bgp.write`, the generated `bgpfun` | the text of `+<fname>/bgpfun.m`, run by MATLAB | the same text, interpreted (the model's `dynamic_resid`/`dynamic_g1` from the preprocessor); `pydyn.bgp.bgpfun` for Python (compiled residuals and Jacobian) | EXACT | 1 | `tests/test_bgp.py` | none |
+
+## 13e. DIME sampler
+
+| # | Option / place | Dynare | pydyn now | Current | Target | Evidence | Action |
+|---|---|---|---|---|---|---|---|
+| D1 | `posterior_sampling_method='dime_mcmc'` | `smc/dime.m`, `logsumexp.m`, `randi`, `chol`, `cov` | `pydyn/dime.py`, statement for statement; Octave's generators and `randi` algorithm | EXACT | 1 | `tests/test_dime.py` | 4 behaviours of Dynare kept and keyed (`dime.AS_DYNARE`) |
 
 ## 14. Implicit choices: Octave built-ins and toolbox routines
 
@@ -441,3 +462,10 @@ Each entry gives the row, what happens, the fix and its size (S under a day, M o
 11. **`dr=cycle/logarithmic_reduction` in `estimation`/`osr`/`ramsey_policy`/`discretionary_policy` (row 49).** Port, by
     running the reduction there as `stoch_simul` does? Or approve QZ as category 2 with a warning? Looser tolerances are
     refused already.
+
+## 13f. Online sampler (Liu and West)
+
+| # | Method or option | Dynare | pydyn | Class | Octave mode | Evidence | Note |
+|---|---|---|---|---|---|---|---|
+| O1 | `posterior_sampling_method='online'`, orders 1-2 | `online/online_auxiliary_filter.m`, `solve_model_for_online_filter.m` | `pydyn/online.py`, statement for statement | EXACT | 1 | `tests/test_online.py` | 5 behaviours of Dynare kept and keyed (`online.AS_DYNARE`) |
+| O2 | the same at order 3 | the same, k-order solver | the same | EXACT up to the solver's rounding | 1 | `tests/test_online.py` (1.2e-14) | last bits of the order-3 solver; resampling amplifies them on larger models (`docs/ONLINE.md`) |

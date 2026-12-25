@@ -103,12 +103,14 @@ def _normpdf(x, mu=0.0, sigma=1.0):
 
 
 def _get_power_deriv(x, p, k):
-    """k-th derivative of x**p, as Dynare's get_power_deriv helper defines it."""
+    """k-th derivative of x**p, as Dynare's get_power_deriv helper defines it (getPowerDeriv.m: the exponent is lowered one at a
+    time, and ``(p - 1) - 1`` is not always ``p - 2`` in the last bit)."""
     if abs(x) < 1e-12 and p >= 0 and k > p and abs(p - round(p)) < 1e-12:
         return 0.0
     dxp = x ** (p - k)
-    for i in range(int(k)):
-        dxp *= p - i
+    for _ in range(int(k)):
+        dxp *= p
+        p = p - 1
     return dxp
 
 

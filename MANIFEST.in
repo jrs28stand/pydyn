@@ -7,3 +7,4 @@ recursive-include examples *.py
 include korder/build.sh korder/korder_capi.cc korder/blas_switch.c korder/small_alloc.cc korder/stub/mex.h
 recursive-include tools *.py
 global-exclude *.so *.o *.pyc __pycache__
+include msbvar/build.sh msbvar/host.cc msbvar/stub/modify_for_mex.h

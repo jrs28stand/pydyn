@@ -82,6 +82,20 @@ def vnorm_matlab(A):
     return vnorm(A)
 
 
+def prior_mc_norm(A, replicate, run=None):
+    """The ``identification.vnorm(A)`` of the Monte Carlo part of ``identification/run.m`` (norms of the columns of the standardised
+    derivatives).  Where only one derivative row is non-zero, Dynare's norm runs along the row (bug ident-prior-mc-one-row-norm), and with
+    one parameter too it stops (ident-prior-mc-one-row-stop)."""
+    A = np.asarray(A, float)
+    if A.shape == (1, 1):
+        if dynare_bug("ident-prior-mc-one-row-stop", replicate, run):
+            raise ValueError("idx(1): out of bound 0 (dimensions are 1x0)")
+    elif A.shape[0] == 1 and A.shape[1] > 1:
+        if dynare_bug("ident-prior-mc-one-row-norm", replicate, run):
+            return vnorm_matlab(A)
+    return vnorm(A)
+
+
 def _fast_lstsq_fn():
     """The LAPACK call behind ``scipy.linalg.lstsq`` of scipy 1.18, without the argument handling around it (several times the cost of
     a small problem); None for any other scipy."""
@@ -2163,6 +2177,7 @@ class Identification:
         nsc = self.nsc
         iter_ = 0
         res_dyn = res_rf = res_mom = None
+        replicate = bool(getattr(self.model, "_replicate_dynare_bugs", False))
         with np.errstate(all="ignore"):
             for f in files:
                 runs = [f["STO_si_dDYNAMIC"].shape[2], f["STO_si_dREDUCEDFORM"].shape[2]]
@@ -2183,13 +2198,13 @@ class Identification:
                     res_rf = _grow(res_rf, iter_)
                     A = f["STO_si_dDYNAMIC"][:, :, irun] if irun < runs[0] else None
                     if A is not None:
-                        res_dyn[iter_ - 1, :] = vnorm_matlab(A / norm_dyn[:, None]) * normaliz1[nsc:]
+                        res_dyn[iter_ - 1, :] = prior_mc_norm(A / norm_dyn[:, None], replicate, self.model) * normaliz1[nsc:]
                     if irun < runs[1]:
-                        res_rf[iter_ - 1, :] = vnorm_matlab(f["STO_si_dREDUCEDFORM"][:, :, irun] / norm_rf[:, None]) * normaliz1
+                        res_rf[iter_ - 1, :] = prior_mc_norm(f["STO_si_dREDUCEDFORM"][:, :, irun] / norm_rf[:, None], replicate, self.model) * normaliz1
                     if not no_mom:
                         res_mom = _grow(res_mom, iter_)
                         if irun < f["STO_si_dMOMENTS"].shape[2]:
-                            res_mom[iter_ - 1, :] = vnorm_matlab(f["STO_si_dMOMENTS"][:, :, irun] / norm_mom[:, None]) * normaliz1
+                            res_mom[iter_ - 1, :] = prior_mc_norm(f["STO_si_dMOMENTS"][:, :, irun] / norm_mom[:, None], replicate, self.model) * normaliz1
         sto["IDE_DYNAMIC"]["si_dDYNAMICnorm"] = res_dyn
         extra = {"pdraws": pdraws, "IDE_DYNAMIC": sto["IDE_DYNAMIC"], "STO_DYNAMIC": sto["DYNAMIC"]}
         sto["IDE_REDUCEDFORM"]["si_dREDUCEDFORMnorm"] = res_rf

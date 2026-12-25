@@ -86,7 +86,8 @@ def macro_expanded_text(mod_file, defines=(), preprocessor=None) -> str:
         res = subprocess.run([exe, mod_file.name, "onlymacro", f"savemacro={tmp}", *defines], cwd=mod_file.parent,
                              capture_output=True, text=True)
         if res.returncode != 0:
-            raise RuntimeError(f"preprocessor failed:\n{res.stdout}\n{res.stderr}")
+            from .preprocessor import failure_message
+            raise RuntimeError(failure_message(mod_file, res))
         return Path(tmp).read_text(errors="replace")
     finally:
         os.unlink(tmp)

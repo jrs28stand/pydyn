@@ -39,6 +39,7 @@ import copy
 import json
 import operator
 import re
+import time as _time
 import warnings
 from pathlib import Path
 
@@ -57,6 +58,7 @@ from .results_oo import CommandsMixin
 from .results_est import EstimationMixin
 from .results_bwd import BackwardMixin
 from .results_ep import ExtendedPathMixin
+from .bgp import BgpMixin
 from .results_var import VarModelMixin
 from .results_cf import ConditionalForecastMixin
 from .results_nx import NextMixin
@@ -64,6 +66,7 @@ from .results_ident import IdentificationMixin
 from .identification_plots import IdentificationPlotsMixin
 from .latex_posterior import PosteriorTablesMixin
 from .results_bvar import BvarMixin
+from .results_ms import MsSbvarMixin
 from .results_pinfo import PartialInformationMixin
 from .results_gsa import GsaMixin
 from .results_mi import MiMixin
@@ -231,6 +234,8 @@ def same_value(a, b):
         return a.shape == b.shape and len(a.items) == len(b.items) and all(same_value(x, y) for x, y in zip(a.items, b.items))
     if isinstance(a, Struct) and isinstance(b, Struct):
         return list(a) == list(b) and all(same_value(a[k], b[k]) for k in a)
+    if getattr(a, "obj_kind", None) == "dseries" and getattr(b, "obj_kind", None) == "dseries":
+        return list(a.names) == list(b.names) and (a.nobs == 0 or a.init == b.init) and same_value(a.data, b.data)
     try:
         if isinstance(a, (np.floating, float)) and isinstance(b, (np.floating, float)):
             return bool(a == b) or (a != a and b != b)
@@ -794,7 +799,9 @@ class _Core(CommandsMixin):
         opts["steadystate_flag"] = _F(self._steadystate_flag())
         from .optimal_policy import is_ramsey
         opts["ramsey_policy"] = np.bool_(is_ramsey(model))      # ModFile.cc: options_.ramsey_policy = ramsey_model_present
-        self.I.globals["M_"] = tag_tree(build_M(model, self.name), "M_")
+        M = build_M(model, self.name)
+        _set_epilogue_names(M, model, self.mod_file)
+        self.I.globals["M_"] = tag_tree(M, "M_")
         self.I.globals["options_"] = tag_tree(opts, "options_")
         self.I.globals["oo_"] = tag_tree(self._initial_oo(), "oo_")
         self._flat = flatten(self.options_)
@@ -889,6 +896,7 @@ class _Core(CommandsMixin):
         oo["exo_det_simul"] = empty()
         oo["initial_steady_state"] = empty()
         oo["initial_exo_steady_state"] = empty()
+        oo["initval_series"] = _ds_empty()              # global_initialization.m
         oo["gui"] = Struct(ran_estimation=np.bool_(False), ran_stoch_simul=np.bool_(False),
                            ran_calib_smoother=np.bool_(False), ran_perfect_foresight=np.bool_(False),
                            ran_shock_decomposition=np.bool_(False), ran_realtime_shock_decomposition=np.bool_(False))
@@ -1131,7 +1139,9 @@ class _Core(CommandsMixin):
             body, funcs = [_ml.Dyn(k, None) for k in range(len(sts))], {}
         self.I.base.funcs = funcs
         with np.errstate(**_ml._ERRSTATE):
+            t0 = _time.perf_counter()
             self._guard(lambda: self.I.exec_block(body, self.I.base), top=True)
+        self.set_oo("time", _F(_time.perf_counter() - t0))           # the driver's last lines: oo_.time = toc(tic0)
         self._save_results()
         return self
 
@@ -1298,7 +1308,7 @@ class _Core(CommandsMixin):
         if kind in ("initval", "endval", "load_params_and_steady_state", "homotopy") or \
                 (kind == "steady" and st.get("options", {}).get("homotopy_mode")):
             self.push_steady()
-        if kind == "initval_file" and "_series" in st:
+        if kind == "initval_file":
             self._set_initval_series(st)
         if kind == "homotopy":                         # HomotopySetupStatement::writeOutput
             rows = [[*((4.0, m._ip[d["name"]]) if d["name"] in m._ip else (1.0, m._ix[d["name"]]) if d["name"] in m._ix
@@ -1376,13 +1386,53 @@ class _Core(CommandsMixin):
         from . import dseries as _ds
         import importlib
         pf = importlib.import_module(__package__ + ".perfect_foresight")       # the package attribute is the function
+        series, init = st.get("_series"), st.get("_series_init")
         try:
-            sub, _p, first = pf._histvalf_initvalf(self.model, "INITVAL", st["options"], st["_series"])
-        except (ValueError, NotImplementedError) as exc:
+            sub, _p, first = pf._histvalf_initvalf(self.model, "INITVAL", st.get("options", {}), series)
+        except (ValueError, NotImplementedError, OSError) as exc:
+            if series is None:
+                return                                  # the simulation that needs the file reports the error
             raise ResultsError(f"initval_file: {exc}") from None
+        if init is None:                                # a data file: its first date as dseries reads it (1Y without dates)
+            init = self._datafile_init(st["options"].get("datafile") or st["options"].get("filename"))
         names = list(sub)
-        self.set_oo("initval_series", _ds.DSeries(np.column_stack([sub[n] for n in names]), names,
-                                                  st["_series_init"] + (first - 1)))
+        self.set_oo("initval_series", _ds.DSeries(np.column_stack([sub[n] for n in names]), names, init + (first - 1)))
+
+    def _datafile_initval_series(self, st):
+        """The driver line of ``simul(datafile=)`` / ``perfect_foresight_setup(datafile=)``:
+        ``oo_.initval_series = histvalf_initvalf('INITVALF', M_, struct('datafile', ...))``."""
+        f = (st.get("options") or {}).get("datafile")
+        if f:
+            self._set_initval_series({"options": {"datafile": f}})
+
+    def _datafile_init(self, name):
+        base, name = self.model.json_dir.parents[2], str(name).strip("'\"")
+        if not (base / name).suffix:
+            name = next((name + e for e in (".m", ".mat", ".csv") if (base / (name + e)).is_file()), name)
+        if name.endswith((".csv", ".mat")):
+            try:
+                return self.dseries_read(name).init
+            except (Unsupported, _ml.MatlabError):      # a MAT-file of plain vectors
+                pass
+        return _dates.Date(1, 1)
+
+
+def _set_epilogue_names(M, model, mod_file):
+    """``M_.epilogue_names`` and ``M_.epilogue_var_list_`` (Epilogue::writeOutput): the variables of the epilogue block and the
+    endogenous variables they use, in the order of declaration."""
+    from .epilogue import Epilogue
+    try:
+        epi = Epilogue(model, mod_file=mod_file)
+    except Exception:                        # no .mod file next to the JSON, or a block that cannot be read (reported when used)
+        return
+    used = set().union(*epi._uses) if epi.names else set()
+    for field, names in (("epilogue_names", epi.names), ("epilogue_var_list_", [v for v in model.endo_names if v in used])):
+        M[field] = Cell(list(names), (len(names), 1) if names else (0, 0))
+
+
+def _ds_empty():
+    from . import dseries as _ds
+    return _ds.make([])
 
 
 _MISSING = object()
@@ -1394,7 +1444,7 @@ _SEMISTRUCTURAL = ("dyn_ols", "sur", "pooled_ols", "pooled_fgls", "olsgibbs", "s
 
 
 _VAR_LIST_STATEMENTS = {"stoch_simul", "forecast", "ramsey_policy", "discretionary_policy", "occbin_graph", "estimation", "rplot", "osr",
-                        "dynasave", "dynatype", "ms_irf", "shock_decomposition", "realtime_shock_decomposition",
+                        "dynasave", "dynatype", "ms_sbvar_irf", "shock_decomposition", "realtime_shock_decomposition",
                         "plot_shock_decomposition", "initial_condition_decomposition", "squeeze_shock_decomposition",
                         "plot_conditional_forecast", "calib_smoother", "heterogeneity_simulate"}
 _NOOP_NAMES = (set(_ml.PLOT_FUNCS) | {"fclose", "dyn_figure", "search"}) - set(_ml.BUILTINS)    # graphics built-ins: pydyn/mlgfx.py
@@ -1532,11 +1582,13 @@ class _FunctionsMixin:
             "k_order_welfare": self.fn_k_order_welfare,
             **self._functions_backward(),
             **self._functions_var(),
+            **self._functions_bgp(),
             **self._functions_nx(),
             **self._functions_skew(),
             **self._functions_ident(),
             **self._functions_gsa(),
             **self._functions_bvar(),
+            **self._functions_ms(),
             **self._functions_mi(),
             **self._functions_ppf(),
             **self._functions_pruned(),
@@ -1994,8 +2046,8 @@ class _FunctionsMixin:
 
 class Results(_Core, _FunctionsMixin, OccbinMixin, DetShocksMixin, EstimationMixin, BackwardMixin, ExtendedPathMixin, VarModelMixin, ConditionalForecastMixin, FiguresMixin,
               NextMixin, IdentificationMixin, MiMixin, PriorMixin, PriorPosteriorFunctionMixin, PrunedStateSpaceMixin, ShockPathsMixin,
-              MethodOfMomentsMixin, LatexMixin, PosteriorTablesMixin, IdentificationPlotsMixin, GsaMixin, BvarMixin,
-              PartialInformationMixin, SkewMixin, TracePlotsMixin):
+              MethodOfMomentsMixin, LatexMixin, PosteriorTablesMixin, IdentificationPlotsMixin, GsaMixin, BvarMixin, MsSbvarMixin,
+              PartialInformationMixin, SkewMixin, TracePlotsMixin, BgpMixin):
     """The workspace of a .mod file run by :func:`dynare` (see the module docstring).
 
     Dynare's commands are methods acting on the live workspace: keyword arguments are written into

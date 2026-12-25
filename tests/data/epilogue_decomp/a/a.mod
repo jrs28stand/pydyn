@@ -1,0 +1,17 @@
+var y x pi r; varexo e u; parameters rho beta kappa phi g;
+rho=0.8; beta=0.99; kappa=0.1; phi=1.5; g=2;
+model; y = y(+1) - (r - pi(+1)) + x; pi = beta*pi(+1) + kappa*y; r = phi*pi + u; x = rho*x(-1) + e; end;
+steady_state_model; y=0; pi=0; r=0; x=0; end;
+shocks; var e; stderr 0.5; var u; stderr 0.2; end;
+varobs y pi;
+epilogue;
+ya = g*y + y(-1) + y(-2);
+z = exp(ya/10) + pi*r;
+end;
+calib_smoother(datafile='dat.csv');
+shock_decomposition(with_epilogue, nograph) y r;
+initial_condition_decomposition(with_epilogue) y;
+realtime_shock_decomposition(with_epilogue, forecast=3, presample=20, save_realtime=[20, 25]) y;
+verbatim;
+oo_.zz_names = M_.epilogue_var_list_;
+end;

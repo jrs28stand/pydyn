@@ -47,7 +47,12 @@ preprocessor (C++) on a `.mod` file, reads the JSON it writes, and does the nume
 | Global sensitivity analysis (`sensitivity`: stability mapping, reduced-form mapping with thresholds, Morris screening, RMSE filtering, identification; [docs/GSA.md](docs/GSA.md)) and the blocks `irf_calibration`, `moment_calibration` (also in the likelihood and the `prior` command) | done, validated on Dynare's test files (Octave mode: files and figures bit-identical) |
 | Skewed shocks: `skew` in `shocks` and `estimated_params`, simulations, pruned skewed Kalman filter and smoother (`kalman_algo=5`; [docs/SKEWED_SHOCKS.md](docs/SKEWED_SHOCKS.md)) | done, validated on Dynare's test files (Octave mode: bit-identical but for posterior densities); missing data too, unlike Dynare. `options_.debug=true` stops Dynare's skewed filter (`Gamma_t_t` undefined); pydyn runs |
 | Bayesian VARs a la Sims (`bvar_density`, `bvar_forecast`, `bvar_irf`; [docs/BVAR.md](docs/BVAR.md)) | done, validated on Dynare's test files (Octave mode: bit-identical) |
+| Balanced growth path package (`bgp.write`, the generated `bgpfun`; [docs/BGP.md](docs/BGP.md)) | done (Octave mode: bit-identical on Dynare's test models) |
+| DIME ensemble sampler (`posterior_sampling_method='dime_mcmc'`; [docs/DIME.md](docs/DIME.md)) | done (Octave mode: bit-identical chains) |
+| Online particle sampler of Liu and West (`posterior_sampling_method='online'`; read [docs/ONLINE.md](docs/ONLINE.md) before using it) | done (Octave mode: bit-identical at orders 1 and 2; order 3 is close, then diverges with resampling) |
 | Semi-structural tools (`dyn_ols`, `sur`, `pooled_ols`, `pooled_fgls`, `olsgibbs`, `surgibbs`, `cherrypick`, `aggregate`, `equation.evaluate`, `plot_contributions`; optional part; [docs/SEMI_STRUCTURAL.md](docs/SEMI_STRUCTURAL.md)) | done, validated on Dynare's test files; 16 bugs of Dynare 7.2 corrected (`replicate_dynare_bugs=True` reproduces them) |
+| Reports (`report`, `create_sur_report`): LaTeX/PDF with graphs and tables; optional part; [docs/REPORTING.md](docs/REPORTING.md) | done: the `.tex` files equal Dynare's on its example, its reporting test and option cases; 8 doubtful behaviours of Dynare kept, with corrected versions |
+| Markov-switching SBVARs (`svar_identification`, `markov_switching`, `svar`, `ms_estimation`, `ms_simulation`, `ms_compute_mdd`, `ms_compute_probabilities`, `ms_irf`, `ms_forecast`, `ms_variance_decomposition`) and `sbvar`; optional part; the `ms_*` commands need Dynare's C programs, built with `msbvar/build.sh`; [docs/MS_SBVAR.md](docs/MS_SBVAR.md) | done, validated on Dynare's test files (files and figures bit-identical in both modes) |
 | Solution when agents observe only the variables in `varobs` (`stoch_simul(partial_information)`, Pearlman, Currie and Levine 1986; [docs/PARTIAL_INFORMATION.md](docs/PARTIAL_INFORMATION.md)) | done, validated on Dynare's test files (Octave mode, bugs reproduced: bit-identical) and on models with a known solution; unlike Dynare, [no measurement error is added](#dynare-bug-pinfo-added-measurement-error) unless you ask |
 | `epilogue` block (`pydyn.epilogue`, applied to simulated or smoothed paths on request, as in Dynare) | done, validated |
 | Optimal policy (`pydyn.optimal_policy`): Ramsey (`ramsey_model`, old `ramsey_policy`, `planner_objective`, `planner_discount`, `instruments`, `ramsey_constraints` with perfect foresight), its steady state as `dyn_ramsey_static.m` (with or without a steady-state block/file conditional on the instruments), `evaluate_planner_objective` at orders 1 and 2 (Ramsey, discretion, simple rules, perfect foresight) and above 2 (Ramsey: Dynare's `k_order_welfare` and `k_order_mean`), `k_order_welfare` from .mod files, `discretionary_policy`, `osr` with `optim_weights` or a planner objective, with `opt_algo` 1, 3, 4, 7, 8, 9 | done, validated on Dynare's tests/optimal_policy, tests/discretionary_policy and examples/optimal_policy (see below) |
@@ -1660,6 +1665,25 @@ numerical derivatives (`analytic_derivation_mode` -1, -2) Dynare's test stands, 
 
 Dynare stops ("MOMENTS(4): out of bound 3"). pydyn runs; `replicate_dynare_bugs=True` stops.
 
+<a id="dynare-bug-ident-one-endogenous"></a>
+#### Analytic derivatives with one endogenous variable (`ident-one-endogenous`)
+
+`legacy_dynamic_g1.m` puts `find(M_.lead_lag_incidence')'` next to the columns of the shocks. With one endogenous variable it is a column and Dynare stops
+("horizontal dimensions mismatch"): `identification`, `estimation(analytic_derivation)`, `method_of_moments(analytic_standard_errors)` and the other users of the
+analytic derivatives. pydyn runs; `replicate_dynare_bugs=True` stops.
+
+<a id="dynare-bug-ident-prior-mc-one-row-stop"></a>
+#### `prior_mc` with one derivative (`ident-prior-mc-one-row-stop`)
+
+Where one row of derivatives is non-zero and there is one parameter to differentiate, `vnorm` of the 1x1 block stops ("idx(1): out of bound 0"). pydyn runs;
+`replicate_dynare_bugs=True` stops.
+
+<a id="dynare-bug-ident-prior-mc-one-row-norm"></a>
+#### `prior_mc` with one non-zero row of derivatives (`ident-prior-mc-one-row-norm`)
+
+With one row and several parameters, `vnorm` runs along the row: `si_dDYNAMICnorm`, `si_dREDUCEDFORMnorm` (and `si_dMOMENTSnorm`) give each parameter the norm over
+all of them. pydyn takes the norm of each column, as `analysis.m` does at a single point; `replicate_dynare_bugs=True` reproduces Dynare.
+
 <a id="dynare-bug-bvar-irf-impact-not-transposed"></a>
 #### BVAR impulse responses with Cholesky identification (`bvar-irf-impact-not-transposed`)
 
@@ -1868,6 +1892,7 @@ Python 3.11 or newer, numpy 2.0+, scipy 1.13+ (matplotlib 3.8+ optional, for fig
 ```sh
 pip install .                                  # or: pip install -e .
 korder/build.sh /path/to/dynare-7.2           # optional: orders 2 and above (Dynare's C++ and Fortran k-order code; g++, gfortran)
+msbvar/build.sh /path/to/dynare-7.2           # optional: the ms_* commands (Dynare's MS-SBVAR programs; gcc, g++, Boost headers)
 tools/build_ckernels.sh                        # optional: the compiled kernels (otherwise built on first use)
 export DYNARE_PREPROCESSOR=/path/to/dynare-preprocessor
 ```
@@ -2086,7 +2111,8 @@ Time for one `set_param` + steady state + first-order solve (CPU, one thread): a
   forked child process after the parent used the library raises an error: use the `spawn` start
   method for multiprocessing.
 - The 7.2 preprocessor writes invalid JSON for some statements. The loader repairs `matched_irfs`
-  and `estimated_params_bounds`; files using `model_comparison` or `colormap=` still fail to load.
+  `estimated_params_bounds` and `model_comparison`; files using `colormap=` still fail to load.
+  `model_comparison` runs as `model_comparison.m` does and stores `oo_.Model_Comparison`.
   `shock_paths` blocks with `exogenize`/`endogenize` run as the controlled-paths block; the
   expression form (`values self.x(-1) + 0.01`, `prev.x`, `learnt_in(...)`) runs through
   `perfect_foresight_with_expectation_errors_setup` by calling the `shock_paths_N.m` functions
@@ -2164,4 +2190,4 @@ their upstream terms. This project is not affiliated with the Dynare Team.
 - Fixed along the way (all orders): `evaluate_planner_objective` now writes its options (`ramsey.periods`, `ramsey.drop`) into
   `options_` and reads `M_.endo_histval` as it stands; the particle checks evaluate the likelihood once (a second evaluation
   drew a second `nonlinear_filter_initialization=2` simulation); `options_.ramsey_policy` is set as the preprocessor sets it.
-- Known gaps: the online (Liu-West) sampler (`particle/dsge_base_Liu_West`).
+- The online (Liu-West) sampler (`particle/dsge_base_Liu_West`) was added later (docs/ONLINE.md).

@@ -3551,8 +3551,23 @@ _anyall("all", np.all)
 @bi("find")
 def _find(I, a, nout):
     _nargs(a, 1, 3, "find")
-    if nout > 1:
-        raise Unsupported("find with several outputs")
+    if nout > 1:                                     # [i, j] and [i, j, v]: column-major subscripts, shapes as Octave's find.m
+        if len(a) > 1 or nout > 3:
+            raise Unsupported("find with several outputs and a limit, or more than three outputs")
+        x = arrn(a[0])
+        if x.ndim > 2:
+            raise Unsupported("find with several outputs of an array with more than two dimensions")
+        x = np.atleast_2d(x)
+        nz = (x != 0) | (np.isnan(x) if x.dtype.kind == "f" else False)
+        j, i = np.nonzero(nz.T)
+        row_ = x.shape[0] == 1 and x.shape[1] != 1
+
+        def out(v):
+            return v.reshape(1, -1) if row_ else v.reshape(-1, 1)
+        res = [ret(out((i + 1).astype(float))), ret(out((j + 1).astype(float)))]
+        if nout == 3:
+            res.append(ret(out(x[i, j])))
+        return res
     x = arrn(a[0])
     if x.dtype != bool and np.isnan(x).any():
         x = np.where(np.isnan(x), 1.0, x)               # NaN is non-zero
@@ -4049,6 +4064,9 @@ def _isequal_core(a, who, nan_equal):
                 all(same(p[k], q[k]) for p, q in zip(px[1], py[1]) for k in px[2])
         if isinstance(x, Struct) or isinstance(y, Struct):
             return isinstance(x, Struct) and isinstance(y, Struct) and set(x) == set(y) and all(same(x[k], y[k]) for k in x)
+        if getattr(x, "obj_kind", None) == "dseries" or getattr(y, "obj_kind", None) == "dseries":   # oo_.initval_series
+            return getattr(x, "obj_kind", None) == getattr(y, "obj_kind", None) and list(x.names) == list(y.names) \
+                and (x.nobs == 0 or x.init == y.init) and same(x.data, y.data)
         if not (is_num(x) and is_num(y)):
             raise Unsupported(f"{who} on this kind of value")
         p, q = arrn(x), arrn(y)
@@ -4068,8 +4086,16 @@ def _linspace(I, a, nout):
     lo, hi = scalar(a[0]), scalar(a[1])
     if n < 2:
         return ret(np.array([[hi]])) if n == 1 else np.zeros((1, 0))
-    out = lo + (hi - lo) * np.arange(n) / (n - 1)
-    out[-1] = hi
+    # liboctave's linspace (Octave 8.4): from both ends towards the middle
+    delta = (hi - lo) / (n - 1)
+    out = np.empty(n)
+    half = n // 2
+    i = np.arange(1, half)
+    out[i] = lo + i * delta
+    out[n - 1 - i] = hi - i * delta
+    if n % 2 and n > 2:
+        out[half] = 0.0 if lo == -hi else (lo + hi) / 2
+    out[0], out[-1] = lo, hi
     return out.reshape(1, n)
 
 
@@ -4077,6 +4103,18 @@ def _linspace(I, a, nout):
 def _logspace(I, a, nout):
     n = as_index_int(a[2]) if len(a) == 3 else 50
     return ret(10.0 ** farr(_linspace(I, [a[0], a[1], _F(n)], 1)))
+
+
+@bi("num2cell")
+def _num2cell(I, a, nout):
+    if len(a) != 1:
+        raise Unsupported("num2cell with a dimension argument", "function")
+    if isinstance(a[0], Cell):
+        return a[0]
+    if isinstance(a[0], str):
+        return Cell(list(a[0]), (1, len(a[0])))
+    v = farr(a[0]) if not isinstance(a[0], np.ndarray) else a[0]
+    return Cell([x for x in v.ravel(order="F")], v.shape)
 
 
 @bi("repmat")
@@ -4089,7 +4127,14 @@ def _repmat(I, a, nout):
             raise Unsupported("char matrices")
         return a[0] * reps[1]
     if isinstance(a[0], Cell):
-        raise Unsupported("repmat of a cell array")
+        if len(reps) != 2 or len(a[0].shape) != 2:
+            raise Unsupported("repmat of a cell array with more than two dimensions")
+        items = np.empty(len(a[0].items), dtype=object)
+        items[:] = a[0].items
+        if reps[0] * reps[1] * items.size > MAX_ELEMENTS:
+            raise Unsupported(f"repmat of a cell array with more than {MAX_ELEMENTS} elements")
+        out = np.tile(items.reshape(a[0].shape, order="F"), (int(reps[0]), int(reps[1])))
+        return Cell(list(out.ravel(order="F")), out.shape)
     if type(a[0]) in (Struct, StructArray):
         if len(reps) > 2:
             raise Unsupported("repmat of a struct with more than two dimensions")
@@ -5793,6 +5838,10 @@ def _fsolve(I, a, nout):
             raise Unsupported("fsolve: the function returned a complex or undefined value") from None
         except Unsupported as exc:
             if exc.kind == "complex":
+                norm = getattr(getattr(I.host, "res", None), "complex_trial_norm", None) if I is not None and not jac else None
+                out = norm(a[0], v) if norm is not None else None
+                if out is not None:
+                    return out
                 raise Unsupported("fsolve: the function returned a complex value (ComplexEqn is not supported)") from None
             raise
         ref.setdefault("fshape", out.shape)
@@ -6532,6 +6581,8 @@ class Interpreter:
         return Handle(self, params=n.params, body=n.body, env=env, files=sc.funcs)
 
     def _fhandle(self, n, sc):
+        if "." in n.name and self.package_function(n.name, sc) is not None:      # @nk.bgpfun: a function of a package
+            return Handle(self, name=n.name, files=sc.funcs)
         if not re.fullmatch(r"[A-Za-z_]\w*", n.name):
             raise Unsupported(f"handle to {n.name}", "function")
         return Handle(self, name=n.name, files=sc.funcs)
@@ -6579,7 +6630,9 @@ class Interpreter:
             self.scope_stack.pop()
         return r if type(r) is list else ([] if r is None else [r])
 
-    def _index(self, n, sc):
+    def _index(self, n, sc, evaluated=_MISSING):
+        """``evaluated``: the value of the base when the caller has it already (a base such as ``r.addPage().addSection``
+        must not be evaluated twice: it runs ``addPage``)."""
         base = n.base
         if type(base) is Field and not n.brace:
             r = self.package_call(n, sc, 1)
@@ -6599,7 +6652,7 @@ class Interpreter:
             if type(v) is Tainted:
                 raise Unsupported(f"'{base.name}' is unknown: {v.why}", "tainted")
         else:
-            v = self.ev(base, sc)
+            v = self.ev(base, sc) if evaluated is _MISSING else evaluated
         if isinstance(v, Handle) and not n.brace:
             r = self.call_handle(v, [self.ev(a, sc) for a in n.args], 1)
             if not r:
@@ -6691,6 +6744,8 @@ class Interpreter:
                 v = self.ev(base, sc)
                 if isinstance(v, Handle):
                     return self.call_handle(v, [self.ev(a, sc) for a in n.args], nargout)
+                if type(base) is not Id:
+                    return [self._index(n, sc, v)]
         elif t is Id and self.getvar(sc, n.name) is _MISSING and n.name not in ("nargin", "nargout"):
             return self.call(n.name, [], nargout, sc)
         elif t is Field or (t is Index and n.brace):
@@ -6733,6 +6788,9 @@ class Interpreter:
             raise err from exc
 
     def call(self, name, args, nargout, sc):
+        if "." in name:                                  # a handle to a function of a package (_fhandle)
+            r = self.package_function(name, sc)(args, nargout)
+            return r if type(r) is list else ([] if r is None else [r])
         f = sc.funcs.get(name)
         if f is not None:
             return self.call_user(f, sc.funcs, args, nargout)
@@ -7083,6 +7141,8 @@ class Interpreter:
         if t is ExprStmt:
             e = s.e
             vals = self.ev_multi(e, sc, 0)
+            if vals and getattr(vals[0], "ml_autocall", False):       # ``r.write;``: a method called without parentheses
+                vals = [vals[0].ml_index([])]
             if vals and type(e) is not Id:
                 sc.vars["ans"] = vals[0]
             return None
@@ -7311,7 +7371,7 @@ def _obj_builtins():
             if len(a) == 1 and getattr(a[0], "obj_kind", None) == "dseries":
                 from .dseries import DSeries
                 with np.errstate(all="ignore"):
-                    return DSeries(f(a[0].data), a[0].names, a[0].init)
+                    return DSeries(f(a[0].data), a[0].names, a[0].init, a[0].tex)
             raise Unsupported(f"{nm} of this object", "function")
         wrap(nm, g)
     for nm, f in (("abs", np.abs), ("exp", _libm(np.exp, math.exp)), ("log", _libm(np.log, math.log)), ("sqrt", np.sqrt)):
@@ -7328,6 +7388,11 @@ def _obj_builtins():
         from . import dseries as _d
         return _d.make(a)
     BUILTINS["dseries"] = dseries
+
+    def report(I, a, nout):
+        from .reporting.mod import ml_report                 # the report builder, an optional part
+        return ml_report(getattr(I.host, "res", I.host), a)                   # the workspace of the run
+    BUILTINS["report"] = report
 
 
 _obj_builtins()

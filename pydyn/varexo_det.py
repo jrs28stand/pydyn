@@ -76,6 +76,13 @@ def decision_rules(model, dr, length=None):
     ys = np.asarray(dr["ys"], float)
     ghx = np.asarray(dr["ghx"], float)
     ghu = np.asarray(dr["ghu"], float)
+    from . import options as _opt
+    if order == 1 and _opt.stoch_options(model).get("loglinear", False):
+        # stochastic_solvers.m computes ghud from the derivatives in levels, before any log transformation, and nothing transforms
+        # it afterwards (suspected Dynare bug: the effect of a deterministic shock stays in levels while the rest is in logs)
+        from .perturbation import first_order
+        level = first_order(model, loglinear=False).as_dr()
+        ys, ghx, ghu = (np.asarray(level[k], float) for k in ("ys", "ghx", "ghu"))
     gx = ghx[nstatic + npred:, :]                       # dr.gx: rows of the forward-looking variables
     Gy = ghx[nstatic:nstatic + nspred, :]               # dr.Gy (hx)
     g1 = _dense_derivs(model, 1, ys)
