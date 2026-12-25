@@ -23,6 +23,7 @@ import math
 
 import numpy as np
 
+from . import _ckernel
 from . import reflapack as _rl
 from . import skew_normal as _sn
 
@@ -169,6 +170,10 @@ def kalman_filter(Y, a, P, T, R, z, csn, H, *, presample=0, kalman_tol=1e-10, re
     else:
         GS_e = al.mul(G_e, S_e)
         D22 = D_e + al.mul(GS_e, G_e.T)
+    if not transform and mvnlogcdf == _sn.MENDELL:
+        out = _ckernel.skewed_filter(Y, a, P, T, z, H, mu_e, S_e, GS_e, D22, nu_e, kalman_tol, rescale, prune_tol, _rl.regroup())
+        if out is not None:
+            return (math.inf, None) if out is False else (-1 * float(_sn._seq(out[presample:])), -1 * out)
     mu, Sigma, Gamma, nu, Delta = np.asarray(a, float), P, np.zeros((n, n)), np.zeros(n), np.eye(n)
     lik = np.zeros(smpl)
     for t in range(smpl):

@@ -30,6 +30,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from . import _ckernel
 from . import reflapack as _rl
 
 __all__ = ["BOUND", "CSN", "CSNError", "update_specification", "log_mvncdf_mendell_elston", "mvncdf", "bvncdf", "prune", "mean", "variance",
@@ -197,6 +198,12 @@ def log_mvncdf_mendell_elston(Z, R, cutoff=(6.0, 38.0)):
     correlation matrix ``R`` at ``Z``, by the approximation of Mendell and Elston (1974)."""
     Z = np.array(Z, float).ravel()
     R = np.asarray(R, float)
+    if Z.size > 2 and np.array_equal(R, R.T):                # the loop below in C (_ckernels/csn.c)
+        res = _ckernel.mendell_elston(Z, R, cutoff, _rl.regroup())
+        if res is not None:
+            if res[1]:
+                raise CSNError("erfc: not defined for complex matrix")
+            return res[0]
     with np.errstate(all="ignore"):
         Z[Z > cutoff[0]] = cutoff[0]
         Z[Z < -cutoff[0]] = -cutoff[0]
