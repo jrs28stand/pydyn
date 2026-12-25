@@ -48,8 +48,12 @@ of the largest response. The matrices `PI_ghx`, `PI_TT1`, `PI_nmat` are written 
 with Dynare's where the reference LAPACK is installed and may be entirely different elsewhere. `PI_gev` has arbitrary signs or phases, and only the
 ratio of its columns means something.
 
-The algorithm is right where it can be checked: a model solved by hand with the scalar Kalman filter, and models with everything observed
-against the ordinary solution, agree to 1e-10 and 1e-6 once the added measurement error below is out of the way (with it corrected and everything observed the two are equal to rounding).
+The algorithm is right where it can be checked. Once the added measurement error below is out of the way, a model solved by hand with the scalar
+Kalman filter agrees to 1e-10, and models with everything observed equal the ordinary solution to rounding. With Dynare's added error the
+differences are about 1e-6 for shocks of size 1 and grow as shocks get smaller. The moments equal those computed from 1500 responses.
+
+`options_.debug = true` in a MATLAB line stops Dynare here (it saves a variable that no longer exists); pydyn ignores the option with its usual
+warning.
 
 ## Places where Dynare 7.2 looks wrong
 
