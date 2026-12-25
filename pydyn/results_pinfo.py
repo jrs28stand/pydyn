@@ -34,6 +34,9 @@ AS_DYNARE = {
     "unit_roots_finite_moments",           # non-stationary variables get finite moments
     "explosive_called_indeterminacy",      # every failure of the Blanchard-Kahn conditions is reported as indeterminacy
     "steady_state_params_lost",            # parameters set by the steady-state file do not reach M_.params
+    "near_singular_loops",                 # a badly conditioned but regular matrix is reduced again and again until Dynare stops
+    "singular_A22_goes_on",                # a division by a singular matrix gives responses and moments that are rounding errors
+    "row_of_names_first_only",             # options_.varobs set as a row cell array in a MATLAB line: only its first name counts
     "noprint_stops",                       # noprint: 'PCL_varobs' undefined
     "nocorr_stops",                        # nocorr with ar > 0: 'DELTA' undefined
 }
@@ -116,7 +119,8 @@ class PartialInformationMixin:
             m.params[:] = params
             self.push()
         try:
-            sol = _pi.gensys(J[:, 2 * n:3 * n], J[:, n:2 * n], -J[:, :n], -J[:, 3 * n:], nx)
+            sol = _pi.gensys(J[:, 2 * n:3 * n], J[:, n:2 * n], -J[:, :n], -J[:, 3 * n:], nx,
+                             not self._pinfo_as_dynare("near_singular_loops"))
         except _pi.PartialInfoError as exc:
             raise self._pinfo_error(str(exc)) from None
         from . import reflapack as _rl
@@ -155,6 +159,9 @@ class PartialInformationMixin:
             raise self._pinfo_error("'PCL_varobs' undefined (Dynare 7.2 stops with the option noprint; take it out)")
         endo = [str(v) for v in m.endo_names]
         observed = [str(v) for v in (self.opt("varobs") or [])] or endo
+        cell = self.options_.get("varobs")
+        if isinstance(cell, Cell) and cell.items and self._pinfo_as_dynare("row_of_names_first_only"):
+            observed = observed[:cell.shape[0]]                    # for i=1:rows(varobs)
         obs = [endo.index(v) for v in observed]
         Sigma = np.array(m.Sigma_e, float)
         store = _Store(self)
@@ -189,6 +196,13 @@ class PartialInformationMixin:
         H = np.atleast_2d(farr(self.M_["H"]))
         if for_irf and self._pinfo_as_dynare("responses_without_measurement_error"):
             H = 0.0
+        bad = _pi.a22_size(sol) < _pi.A22_SMALL
+        if bad and self._pinfo_as_dynare("singular_A22_goes_on"):
+            from .options import warn_once
+            warn_once(self.model, "stoch_simul(partial_information): " + _pi.A22_MESSAGE + " or nearly so: the responses and moments "
+                      "have large rounding errors or are meaningless, as in Dynare 7.2")
+        elif bad and len(set(obs)) < self.model.n_endo:
+            raise _pi.PartialInfoError(_pi.A22_MESSAGE)
         return _pi.agents_filter(sol, obs, Sigma, H, for_irf, own_scale=not self._pinfo_as_dynare("added_measurement_error"),
                                  H_as_is=self._pinfo_as_dynare("measurement_error_size"))
 
@@ -274,4 +288,5 @@ class PartialInformationMixin:
             self.fig_irf(m.exo_names[i], rows)
             self.tex_irf_shock(m.exo_names[i], len(rows), relative)
         self.tex_irf_close()
-        self.set_oo("irfs", irfs)
+        if irfs:
+            self.set_oo("irfs", irfs)

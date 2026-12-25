@@ -201,6 +201,40 @@ def test_measurement_errors(tmp_path, monkeypatch):
     assert off(irfs(run("hand", tmp_path, one)), want) < 1e-6
 
 
+A22 = """var y k u s; varexo e v; model(linear); k = 1.5*k(-1) - y + e; y(+1) = %s0.4*k(-1) + 0.3*u(-1); u = 0.7*u(-1) + v; s = k + 0.5*u; end;
+shocks; var e; stderr 1; var v; stderr 0.5; end; %s
+stoch_simul(order=1,partial_information,irf=8,contemporaneous_correlation,nograph);"""
+
+
+def test_singular_block(tmp_path, monkeypatch):
+    """The ordinary solution exists; the partial information solver divides by zero (Dynare 7.2: 'nonconformant arguments')."""
+    from pydyn import results_pinfo as rp
+    from pydyn.results import ResultsError
+    with pytest.raises(ResultsError, match="A22"):
+        run("m", tmp_path, A22 % ("", ""))
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        run("m", tmp_path, A22 % ("1e-14*y + ", ""))
+    assert any("meaningless" in str(x.message) for x in w)
+    monkeypatch.setattr(rp, "AS_DYNARE", set())
+    with pytest.raises(ResultsError, match="A22"):
+        run("m", tmp_path, A22 % ("1e-14*y + ", "varobs s;"))
+    (a, ca, _), (b, cb, _) = full_and_ordinary(tmp_path, A22 % ("", ""))
+    assert off(a, {k: v for k, v in b.items() if np.max(np.abs(v)) > 1e-10}) < 1e-12 and np.allclose(ca, cb, atol=1e-10)
+
+
+def test_near_singular_matrix(monkeypatch):
+    """rcond below 1e-8 but full rank: PI_gensys_singularC.m returns the matrix unchanged until it gives up."""
+    from pydyn import partial_info as pi
+    a0, a1, a2 = np.diag([0.0, 0.0, 0.5]), np.array([[1.0, 0, .2], [0, 3e-9, 1e-9], [.1, 0, 1.0]]), np.diag([.5, 1e-9, 0])
+    PSI = np.array([[1.0], [0], [0]])
+    with pytest.raises(pi.PartialInfoError, match="UAVinv"):
+        pi.gensys(a0, a1, a2, PSI, 1)
+    sol = pi.gensys(a0, a1, a2, PSI, 1, invert_near_singular=True)
+    scaled = pi.gensys(a0, a1 * np.array([[1], [1e9], [1]]), a2 * np.array([[1], [1e9], [1]]), PSI, 1)          # the same equations
+    assert sol.nmat is not None and np.allclose(sol.G1pi, scaled.G1pi) and np.allclose(sol.nmat, scaled.nmat)
+
+
 def test_dynare_stops(tmp_path, monkeypatch):
     from pydyn import results_pinfo as rp
     from pydyn.results import ResultsError

@@ -215,15 +215,16 @@ class Solution(NamedTuple):
     nunstab: int
 
 
-def _is_singular(C2):
-    """``(singular, inv (C2))`` as both functions decide it."""
-    if _rcond(C2) < 1e-8:
+def _is_singular(C2, invert):
+    """``(singular, inv (C2))`` as both functions decide it: ``rcond (C2) < 1e-8``.  ``invert`` (not Dynare): a matrix that ``rank`` finds
+    regular is inverted all the same, because :func:`_singular_c`, which goes by ``rank``, would return it unchanged."""
+    if _rcond(C2) < 1e-8 and not (invert and _rank(C2) == C2.shape[0]):
         return True, None
     iC = _inv(C2)
     return bool(np.isinf(iC).any()), iC
 
 
-def _singular_c(C1in, C2in, C3in, C4in, C5in, F1, F2, F3, F4, F5, V01, V02, level):
+def _singular_c(C1in, C2in, C3in, C4in, C5in, F1, F2, F3, F4, F5, V01, V02, level, invert):
     """``PI_gensys_singularC.m``: replaces the contemporaneous equations that do not determine ``s(t)`` by their expected lead."""
     level += 1
     if level > 100:
@@ -250,13 +251,13 @@ def _singular_c(C1in, C2in, C3in, C4in, C5in, F1, F2, F3, F4, F5, V01, V02, leve
     F1 = _mt(M, F1, M1)
     V02 = np.hstack([V02, _mt(V01, M2)])
     V01 = _mt(V01, M1)
-    singular, iC = _is_singular(C2)
+    singular, iC = _is_singular(C2, invert)
     if singular:
-        return _singular_c(C1, C2, C3, C4, C5, F1, F2, F3, F4, F5, V01, V02, level)
+        return _singular_c(C1, C2, C3, C4, C5, F1, F2, F3, F4, F5, V01, V02, level, invert)
     return C1, C3, C4, C5, F1, F2, F3, F4, F5, iC, rank, V01, V02
 
 
-def gensys(a0, a1, a2, PSI, nx):
+def gensys(a0, a1, a2, PSI, nx, invert_near_singular=False):
     """``PI_gensys.m``: the reduced form of ``a0 E_t y(t+1) + a1 y(t) = a2 y(t-1) + PSI eps(t)``."""
     n = a0.shape[0]
     U0, s0, V0 = _svd(a0)
@@ -267,10 +268,11 @@ def gensys(a0, a1, a2, PSI, nx):
     SU = _mtt(np.diag(1.0 / s0[:r]), U01)
     F1, F2, F3, F4 = (_mt(SU, a, V) for a, V in ((a1, V01), (a1, V02), (a2, V01), (a2, V02)))
     F5 = _mt(SU, PSI)
-    singular, UAV = _is_singular(C2)
+    singular, UAV = _is_singular(C2, invert_near_singular)
     if singular:
         try:
-            C1, C3, C4, C5, F1, F2, F3, F4, F5, UAV, r, V01, V02 = _singular_c(C1, C2, C3, C4, C5, F1, F2, F3, F4, F5, V01, V02, 0)
+            C1, C3, C4, C5, F1, F2, F3, F4, F5, UAV, r, V01, V02 = _singular_c(C1, C2, C3, C4, C5, F1, F2, F3, F4, F5, V01, V02, 0,
+                                                                                      invert_near_singular)
         except (ValueError, IndexError):                         # any error of PI_gensys_singularC.m ends in this one
             raise PartialInfoError("'UAVinv' undefined (the equations do not determine all variables)") from None
     if np.isinf(UAV).any() or np.isnan(UAV).any():
@@ -380,13 +382,30 @@ def _measurement(H, ny, nobs, as_is):
     return out
 
 
+#: below this relative size of the smallest singular value of the block A22 rounding errors are visible in the results: their size is about
+#: 1e-16 divided by its square
+A22_SMALL = 1e-6
+A22_MESSAGE = ("the method divides by the block A22 of the reduced form (how expectations of the forward-looking variables depend on these "
+               "variables today), which is singular in this model")
+
+
+def a22_size(sol: Solution):
+    """The smallest singular value of A22 relative to the largest element of the rows ``[A21 A22]``."""
+    if not sol.FL_RANK:
+        return np.inf
+    rows = sol.G1pi[-sol.FL_RANK:]
+    big = np.max(np.abs(rows))
+    return float(np.linalg.svd(rows[:, -sol.FL_RANK:], compute_uv=False)[-1] / big) if big else 0.0
+
+
 def agents_filter(sol: Solution, obs, Sigma, H, for_irf, own_scale=False, H_as_is=True):
     """The part the two m-files share.  ``obs``: observed variables (from 0); ``H``: ``M_.H`` for the moments, 0 for the responses
     (stoch_simul.m); ``for_irf``: PCL_Part_info_irf.m multiplies by inverses where PCL_Part_info_moments.m divides.
 
     Without measurement errors every row gets one of variance 1e-6, whatever the size of the shocks, and the Riccati iterations stop at an
     absolute 1e-10.  ``own_scale`` (not Dynare): variances are first divided by the largest variance of an observed variable given the past, and
-    the added error is 1e-10 of each variable's own variance.  ``H_as_is``: see :func:`_measurement`."""
+    the added error is 1e-10 of each variable's own variance; and where everything is observed without error there is nothing to filter.
+    ``H_as_is``: see :func:`_measurement`."""
     G1, impact, nmat, r = sol.G1pi, sol.impact, sol.nmat, sol.FL_RANK
     nx, ny, ss = impact.shape[1], sol.TT1.shape[0], G1.shape[0]
     pd = ss - r
@@ -398,6 +417,11 @@ def agents_filter(sol: Solution, obs, Sigma, H, for_irf, own_scale=False, H_as_i
     KK1 = _mt(L1, G1[nx:ss - 2 * r]) if ny > r else np.zeros((ny, ss))
     K1, K2 = KK1[:, :pd], KK1[:, pd:] + L2
     A11, A22, A12, A21 = G1[:pd, :pd], G1[pd:, pd:], G1[:pd, pd:], G1[pd:, :pd]
+    if own_scale and len(set(obs)) == ny and not np.any(H):
+        C = A11 - _mt(A12, nmat)
+        return Filter(C, C, U11, np.eye(pd), np.hstack([sol.TT1, sol.TT2]), sd, 1.0)
+    if a22_size(sol) == 0:
+        raise PartialInfoError(A22_MESSAGE)                      # Dynare: Inf and NaN, then "nonconformant arguments"
     if for_irf:
         BB, FF = _mt(A12, _inv(A22)), _mt(K2, _inv(A22))
         div = lambda X, Y: _mt(X, _inv(Y))                       # noqa: E731

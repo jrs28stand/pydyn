@@ -49,7 +49,7 @@ with Dynare's where the reference LAPACK is installed and may be entirely differ
 ratio of its columns means something.
 
 The algorithm is right where it can be checked: a model solved by hand with the scalar Kalman filter, and models with everything observed
-against the ordinary solution, agree to 1e-10 and 1e-6 once the added measurement error below is out of the way.
+against the ordinary solution, agree to 1e-10 and 1e-6 once the added measurement error below is out of the way (with it corrected and everything observed the two are equal to rounding).
 
 ## Places where Dynare 7.2 looks wrong
 
@@ -66,5 +66,8 @@ of that set gives the default mode the corrected behaviour, `replicate_dynare_bu
 | `unit_roots_finite_moments` | variables with a unit root get finite variances and correlations | NaN, as in `stoch_simul` |
 | `explosive_called_indeterminacy` | too many unstable roots are reported as indeterminacy (info 4) | info 3, no stable equilibrium |
 | `steady_state_params_lost` | parameters that the steady-state file sets are used in the solution but do not reach `M_.params` | they do |
+| `singular_A22_goes_on` | the filter divides by the block `A22` of the reduced form. In some ordinary models it is singular (an equation gives the expectation of a forward-looking variable without any forward-looking variable of today, or many leads: `AIM/fs2000x10L9_L`). Dynare then returns rounding errors, of any size, with at most the warning `matrix singular to machine precision`, or stops with `nonconformant arguments` | an error; the ordinary solution if everything is observed. pydyn warns already |
+| `near_singular_loops` | a badly conditioned matrix (`rcond` below 1e-8) that `rank` calls regular is reduced 100 times without change, then `'UAVinv' undefined`, though the model has a solution | it is inverted |
+| `row_of_names_first_only` | after a MATLAB line `options_.varobs = {'s','w'}` (a row) only the first name counts as observed; the table printed lists both | all names count |
 | `noprint_stops` | `noprint` stops: `'PCL_varobs' undefined` | goes on |
 | `nocorr_stops` | `nocorr` stops unless `ar = 0`: `'DELTA' undefined` | goes on |
