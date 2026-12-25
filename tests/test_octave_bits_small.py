@@ -3,7 +3,8 @@ import math
 
 import numpy as np
 
-from pydyn import expr, perfect_foresight, reflapack
+from pydyn import expr, reflapack
+from pydyn.perfect_foresight import _get_power_deriv_vec
 
 
 def test_get_power_deriv_lowers_the_exponent_one_step_at_a_time():
@@ -11,7 +12,7 @@ def test_get_power_deriv_lowers_the_exponent_one_step_at_a_time():
     assert (p - 1) - 1 != p - 2
     want = x ** (p - 3) * p * (p - 1) * ((p - 1) - 1)
     assert expr._get_power_deriv(x, p, 3) == want
-    assert perfect_foresight._get_power_deriv_vec(np.array([x]), p, 3)[0] == want
+    assert _get_power_deriv_vec(np.array([x]), p, 3)[0] == want
 
 
 def test_lgamma_is_the_c_library_s():
