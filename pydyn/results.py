@@ -66,6 +66,7 @@ from .results_ident import IdentificationMixin
 from .identification_plots import IdentificationPlotsMixin
 from .latex_posterior import PosteriorTablesMixin
 from .results_bvar import BvarMixin
+from .results_ms import MsSbvarMixin
 from .results_pinfo import PartialInformationMixin
 from .results_gsa import GsaMixin
 from .results_mi import MiMixin
@@ -1443,7 +1444,7 @@ _SEMISTRUCTURAL = ("dyn_ols", "sur", "pooled_ols", "pooled_fgls", "olsgibbs", "s
 
 
 _VAR_LIST_STATEMENTS = {"stoch_simul", "forecast", "ramsey_policy", "discretionary_policy", "occbin_graph", "estimation", "rplot", "osr",
-                        "dynasave", "dynatype", "ms_irf", "shock_decomposition", "realtime_shock_decomposition",
+                        "dynasave", "dynatype", "ms_sbvar_irf", "shock_decomposition", "realtime_shock_decomposition",
                         "plot_shock_decomposition", "initial_condition_decomposition", "squeeze_shock_decomposition",
                         "plot_conditional_forecast", "calib_smoother", "heterogeneity_simulate"}
 _NOOP_NAMES = (set(_ml.PLOT_FUNCS) | {"fclose", "dyn_figure", "search"}) - set(_ml.BUILTINS)    # graphics built-ins: pydyn/mlgfx.py
@@ -1587,6 +1588,7 @@ class _FunctionsMixin:
             **self._functions_ident(),
             **self._functions_gsa(),
             **self._functions_bvar(),
+            **self._functions_ms(),
             **self._functions_mi(),
             **self._functions_ppf(),
             **self._functions_pruned(),
@@ -2044,7 +2046,7 @@ class _FunctionsMixin:
 
 class Results(_Core, _FunctionsMixin, OccbinMixin, DetShocksMixin, EstimationMixin, BackwardMixin, ExtendedPathMixin, VarModelMixin, ConditionalForecastMixin, FiguresMixin,
               NextMixin, IdentificationMixin, MiMixin, PriorMixin, PriorPosteriorFunctionMixin, PrunedStateSpaceMixin, ShockPathsMixin,
-              MethodOfMomentsMixin, LatexMixin, PosteriorTablesMixin, IdentificationPlotsMixin, GsaMixin, BvarMixin,
+              MethodOfMomentsMixin, LatexMixin, PosteriorTablesMixin, IdentificationPlotsMixin, GsaMixin, BvarMixin, MsSbvarMixin,
               PartialInformationMixin, SkewMixin, TracePlotsMixin, BgpMixin):
     """The workspace of a .mod file run by :func:`dynare` (see the module docstring).
 

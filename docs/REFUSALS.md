@@ -453,7 +453,7 @@ Scope entries in `tools/accept_scope_pydyn.json` (feature, ids and an `expect` r
 | method of moments (`method_of_moments`, `matched_moments`, `matched_irfs`) | 24, ported since: `docs/METHOD_OF_MOMENTS.md` |
 | global sensitivity analysis (`dynare_sensitivity`) | 3 |
 | `irf_calibration` / `moment_calibration` | 1 |
-| Markov-switching SBVAR / DSGE (`svar_identification`, `markov_switching`) | 11 |
+| Markov-switching SBVAR / DSGE (`svar_identification`, `markov_switching`): ported on 25 December 2026, `docs/MS_SBVAR.md` | 0 |
 | BVAR (`bvar_density`, `bvar_forecast`; `bvar_and_dsge` first meets a data-file `clear`) | 2 |
 | partial information solution | 4 |
 | skewed shocks, skewed Kalman filter (ported 25 Dec 2026) | 4 |

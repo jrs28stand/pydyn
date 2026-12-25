@@ -356,6 +356,72 @@ SPECS = {
         harmless=frozenset(),
         refused=frozenset(),
     ),
+    # the Markov-switching SBVARs: pydyn/ms_sbvar, docs/MS_SBVAR.md.  In SPECS each option is honoured, or without effect as in Dynare (NO_EFFECT)
+    'markov_switching': dict(
+        honoured=frozenset({'ms.chain', 'ms.duration', 'ms.number_of_lags', 'ms.number_of_regimes', 'ms.parameters', 'ms.restrictions'}),
+        harmless=frozenset(), refused=frozenset(),
+    ),
+    'svar': dict(honoured=frozenset({'ms.chain', 'ms.coefficients', 'ms.equations', 'ms.variances'}), harmless=frozenset(), refused=frozenset()),
+    'sbvar': dict(
+        honoured=frozenset({
+            'datafile', 'forecast', 'ms.aband', 'ms.alpha', 'ms.apband', 'ms.bayesian_prior', 'ms.beta', 'ms.cms', 'ms.cnum',
+            'ms.coefficients_prior_hyperparameters', 'ms.contemp_reduced_form', 'ms.cross_restrictions', 'ms.data', 'ms.dummy_obs', 'ms.eq_cms',
+            'ms.eq_ms', 'ms.final_subperiod', 'ms.final_year', 'ms.flat_prior', 'ms.foreband', 'ms.freq', 'ms.gsig2_lmdm', 'ms.indxap',
+            'ms.indxestima', 'ms.indxfore', 'ms.indxgdls', 'ms.indxgforehat', 'ms.indxgimfhat', 'ms.indximf', 'ms.indxovr', 'ms.indxparr',
+            'ms.indxscalesstates', 'ms.initial_subperiod', 'ms.initial_year', 'ms.ncms', 'ms.ncsk', 'ms.ninv', 'ms.nlags', 'ms.nstates', 'ms.nstd',
+            'ms.q_diag', 'ms.real_pseudo_forecast', 'ms.restriction_fname', 'ms.tlindx', 'ms.tlnumber', 'ms.vlist', 'ms.vlistlog', 'ms.vlistper'
+        }),
+        harmless=frozenset(), refused=frozenset(),
+    ),
+    'ms_sbvar_estimation': dict(
+        honoured=frozenset({
+            'datafile', 'ms.alpha', 'ms.bayesian_prior', 'ms.beta', 'ms.coefficients_prior_hyperparameters', 'ms.contemp_reduced_form',
+            'ms.convergence_ending_value', 'ms.convergence_increment_value', 'ms.convergence_starting_value', 'ms.create_init',
+            'ms.cross_restrictions', 'ms.file_tag', 'ms.final_subperiod', 'ms.final_year', 'ms.freq', 'ms.function_convergence_criterion',
+            'ms.gsig2_lmdm', 'ms.initial_subperiod', 'ms.initial_year', 'ms.max_block_iterations', 'ms.max_iterations_increment_value',
+            'ms.max_iterations_starting_value', 'ms.max_number_of_stages', 'ms.max_repeated_optimization_runs', 'ms.nlags',
+            'ms.number_of_large_perturbations', 'ms.number_of_posterior_draws_after_perturbation', 'ms.number_of_small_perturbations',
+            'ms.output_file_tag', 'ms.parameter_convergence_criterion', 'ms.random_function_convergence_criterion',
+            'ms.random_parameter_convergence_criterion', 'ms.specification', 'xls_range', 'xls_sheet'
+        }),
+        harmless=frozenset(), refused=frozenset(),
+    ),
+    'ms_sbvar_simulation': dict(
+        honoured=frozenset({'ms.adaptive_mh_draws', 'ms.drop', 'ms.file_tag', 'ms.mh_replic', 'ms.output_file_tag', 'ms.save_draws', 'ms.thinning_factor'}),
+        harmless=frozenset(), refused=frozenset(),
+    ),
+    'ms_sbvar_compute_mdd': dict(
+        honoured=frozenset({
+            'ms.file_tag', 'ms.output_file_tag', 'ms.proposal_draws', 'ms.proposal_lower_bound', 'ms.proposal_type', 'ms.proposal_upper_bound',
+            'ms.simulation_file_tag', 'ms.use_mean_center'
+        }),
+        harmless=frozenset(), refused=frozenset(),
+    ),
+    'ms_sbvar_compute_probabilities': dict(
+        honoured=frozenset({'ms.file_tag', 'ms.filtered_probabilities', 'ms.output_file_tag', 'ms.real_time_smoothed_probabilities'}),
+        harmless=frozenset(), refused=frozenset(),
+    ),
+    'ms_sbvar_irf': dict(
+        honoured=frozenset({
+            'median', 'ms.file_tag', 'ms.filtered_probabilities', 'ms.horizon', 'ms.median', 'ms.output_file_tag', 'ms.parameter_uncertainty',
+            'ms.percentiles', 'ms.regime', 'ms.regimes', 'ms.shock_draws', 'ms.shocks_per_parameter', 'ms.simulation_file_tag', 'ms.thinning_factor'
+        }),
+        harmless=frozenset(), refused=frozenset({'ms.free_parameters'}),
+    ),
+    'ms_sbvar_forecast': dict(
+        honoured=frozenset({
+            'median', 'ms.file_tag', 'ms.forecast_data_obs', 'ms.horizon', 'ms.median', 'ms.output_file_tag', 'ms.parameter_uncertainty',
+            'ms.percentiles', 'ms.regime', 'ms.regimes', 'ms.shock_draws', 'ms.shocks_per_parameter', 'ms.simulation_file_tag', 'ms.thinning_factor'
+        }),
+        harmless=frozenset(), refused=frozenset({'ms.free_parameters'}),
+    ),
+    'ms_sbvar_variance_decomposition': dict(
+        honoured=frozenset({
+            'ms.error_bands', 'ms.file_tag', 'ms.filtered_probabilities', 'ms.horizon', 'ms.output_file_tag', 'ms.parameter_uncertainty',
+            'ms.percentiles', 'ms.regime', 'ms.regimes', 'ms.shock_draws', 'ms.shocks_per_parameter', 'ms.simulation_file_tag', 'ms.thinning_factor'
+        }),
+        harmless=frozenset(), refused=frozenset({'ms.free_parameters'}),
+    ),
     'irf_calibration': dict(
         honoured=frozenset({
             'relative_irf'
@@ -477,6 +543,7 @@ SPECS = {
 
 #: why a refused option is refused (first matching prefix; the default says it is not implemented)
 REFUSAL_REASONS = (
+    ('ms.free_parameters', 'no code of Dynare 7.2 reads it: Dynare goes on with the estimated parameters without a word'),
     ("filter.particle.", "the OccBin particle filter is not implemented"),
     ("posterior_importance_sampling.", "importance sampling of the posterior is not implemented"),
     ("irf_opt.", "generalised impulse responses (EM / analytical GIRF) are not implemented"),
@@ -610,6 +677,18 @@ NO_EFFECT = {
     ("sensitivity", "mh_conf_sig"): "map_calibration.m reads options_.mh_conf_sig, not the option of the command",
     ("sensitivity", "analytic_derivation"): "no code of matlab/+gsa reads it",
     ("sensitivity", "analytic_derivation_mode"): "no code of matlab/+gsa reads it",
+    ("markov_switching", "ms.parameters"): "Dynare has no estimation of Markov-switching DSGE models; the preprocessor reads the option and "
+                                           "writes nothing",
+    ("markov_switching", "ms.number_of_lags"): "Dynare has no estimation of Markov-switching DSGE models; the preprocessor reads the option and "
+                                               "writes nothing",
+    ("ms_sbvar_irf", "median"): "median=number goes to options_.median, which no code of matlab/ms-sbvar reads; write median without a value",
+    ("ms_sbvar_forecast", "median"): "median=number goes to options_.median, which no code of matlab/ms-sbvar reads; write median without a value",
+    **{("sbvar", "ms." + k): "no code of matlab/ms-sbvar reads it for this command" for k in (
+        "aband", "alpha", "apband", "beta", "cnum", "data", "flat_prior", "foreband", "gsig2_lmdm", "indxap", "indxfore", "indximf", "indxovr",
+        "indxparr", "indxscalesstates", "ninv", "nstates", "nstd", "q_diag", "vlistper")},
+    ("sbvar", "ms.vlist"): "msstart_setup.m sets it to all observed variables",
+    **{("sbvar", "ms." + k): "msstart2.m sets the number of conditions on the forecasts to 0" for k in ("eq_cms", "eq_ms", "indxgdls", "ncms", "tlindx",
+                                                                                                       "tlnumber")},
 }
 
 

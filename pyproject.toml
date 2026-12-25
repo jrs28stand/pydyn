@@ -29,7 +29,7 @@ test = ["pytest>=8", "matplotlib>=3.8"]
 Repository = "https://github.com/jrs28stand/pydyn"
 
 [tool.setuptools]
-packages = ["pydyn", "pydyn.reporting", "pydyn.semistructural"]
+packages = ["pydyn", "pydyn.ms_sbvar", "pydyn.reporting", "pydyn.semistructural"]
 
 [tool.setuptools.package-data]
 pydyn = ["data/*.json", "_ckernels/*.c"]

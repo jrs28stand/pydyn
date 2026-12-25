@@ -110,7 +110,29 @@ LATEX_DIR = "pydyn_latex"
 
 RESID_M_FILE = "pydyn_resid_m.json"
 #: the generated MATLAB functions whose text fixes the order in which Dynare evaluates the residuals (see :func:`model_files`)
+SVAR_LINES = "svar_identification"                 # key of model_files for the driver lines of that block
 RESID_M_NAMES = ("static_resid_tt", "static_resid", "dynamic_resid_tt", "dynamic_resid")
+
+
+def failure_message(mod_file, res) -> str:
+    """What to say about a failed run ``res`` of the preprocessor: its own output, or the known reason of a crash."""
+    if "bad_variant_access" in (res.stderr or "") + (res.stdout or ""):
+        txt = _blank_comments_and_strings(Path(mod_file).read_text(errors="replace"))
+        if re.search(r"\bmarkov_switching\b[^;]*\bduration\s*=\s*\[", txt):
+            return ("the preprocessor of Dynare 7.2 crashes on markov_switching(duration = [vector]) (std::bad_variant_access). Give one number and "
+                    "set the others in MATLAB lines after the statement: options_.ms.ms_chain(1).regime(2).duration = 4;")
+    return f"preprocessor failed:\n{res.stdout}\n{res.stderr}"
+
+
+def svar_identification_lines(driver: str) -> list | None:
+    """The lines the driver has for the ``svar_identification`` block (one per file): the JSON leaves out the lags of the restrictions."""
+    at = driver.find("% SVAR IDENTIFICATION\n")
+    if at < 0:
+        return None
+    lines = driver[at:].split("\n")[2:]
+    n = next((i for i, line in enumerate(lines) if not re.match(r"options_\.ms\.(?:upper_cholesky|lower_cholesky|constants_exclusion|Qi|Ri|nlags)\b", line)),
+             len(lines))
+    return lines[:n]
 
 
 def model_files(exe, expanded: str, stem: str, mod_dir: Path, extra_args=()) -> tuple[dict, dict]:
@@ -137,6 +159,8 @@ def model_files(exe, expanded: str, stem: str, mod_dir: Path, extra_args=()) -> 
         tex = {p.name: p.read_text() for p in sorted(out.glob("*.tex"))} if want_tex and out.is_dir() else {}
         mdir = scratch / f"+{stem}"
         mfiles = {n: (mdir / f"{n}.m").read_text() for n in RESID_M_NAMES if (mdir / f"{n}.m").is_file()}
+        if "svar_identification" in expanded and (mdir / "driver.m").is_file():
+            mfiles[SVAR_LINES] = svar_identification_lines((mdir / "driver.m").read_text(errors="replace"))
         return tex, mfiles
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
@@ -172,7 +196,7 @@ def run_preprocessor(mod_file: str | os.PathLike, preprocessor: str | None = Non
                                "equation has a number outside the range of a single-precision float (above about 3.4e38, or non-zero and below "
                                "1.2e-38 in absolute value, e.g. 1e-300; NumConstNode::writeJsonAST calls std::stof). Dynare itself accepts "
                                "the file. Give the number to a parameter (tiny = 1e-300;) and use the parameter in the equation")
-        raise RuntimeError(f"preprocessor failed:\n{res.stdout}\n{res.stderr}")
+        raise RuntimeError(failure_message(mod_file, res))
     out = mod_file.parent / mod_file.stem / "model" / "json"
     if not (out / "modfile.json").exists():
         raise RuntimeError(f"no JSON output in {out}")
@@ -180,8 +204,9 @@ def run_preprocessor(mod_file: str | os.PathLike, preprocessor: str | None = Non
              "shocks_surprise": shocks_surprise_flags(expanded) if expanded is not None else None,
              "bvar": bvar_arguments(expanded) if expanded is not None else None,
              "macro_options": list(extra_args)}           # -D/-I: later macro passes (pydyn.epilogue.macro_expanded_text) reuse them
-    (out / MACRO_FACTS_FILE).write_text(json.dumps(facts))
     tex, mfiles = model_files(exe, expanded, mod_file.stem, mod_file.parent, extra_args) if expanded is not None else ({}, {})
+    facts[SVAR_LINES] = mfiles.pop(SVAR_LINES, None)
+    (out / MACRO_FACTS_FILE).write_text(json.dumps(facts))
     rm = out / RESID_M_FILE
     rm.unlink(missing_ok=True)
     if len(mfiles) == len(RESID_M_NAMES):
