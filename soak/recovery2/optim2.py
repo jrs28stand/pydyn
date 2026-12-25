@@ -136,7 +136,7 @@ def polish(ev, x, width=0.3, rounds=5, maxfev=100, tol=0.1, log=None):
     gain of the last round)."""
     from scipy.optimize import minimize
     n = len(x)
-    f = lambda z: 1e10 if (l := ev(z)) is None else -float(l.sum())
+    f = lambda z: 1e300 if (l := ev(z)) is None else -float(l.sum())
     best = -f(x)
     for r in range(rounds):
         sim = np.vstack([x, x + np.diag(np.full(n, width / (r + 1)))])
