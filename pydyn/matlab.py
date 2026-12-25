@@ -7603,7 +7603,7 @@ def _obj_builtins():
             if len(a) == 1 and getattr(a[0], "obj_kind", None) == "dseries":
                 from .dseries import DSeries
                 with np.errstate(all="ignore"):
-                    return DSeries(f(a[0].data), a[0].names, a[0].init, a[0].tex)
+                    return a[0]._with(f(a[0].data))
             raise Unsupported(f"{nm} of this object", "function")
         wrap(nm, g)
     for nm, f in (("abs", np.abs), ("exp", _libm(np.exp, math.exp)), ("log", _libm(np.log, math.log)), ("sqrt", np.sqrt)):
@@ -7617,6 +7617,7 @@ def _obj_builtins():
             with np.errstate(all="ignore"):
                 return _Method(a[0], nm).ml_index(a[1:])
         wrap(nm, g)
+    _ds_method("tag")
     from .dseries import _NATIVE as _ds_new, _STATS as _ds_stats
     for nm in [*_ds_new, *(n + "_" for n in _ds_new), *_ds_stats]:
         if nm not in ("log", "exp", "abs", "isempty", "exist"):

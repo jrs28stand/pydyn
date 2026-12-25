@@ -52,7 +52,7 @@ Every row below was checked on 2026-12-25 by running a small case. The last colu
 | Semi-structural | `pac.estimate` with `particleswarm`; PAC lags other than 1 and non-additive residuals | (a) |
 | Identification | Dynare's unit test `BrockMirman_PertParamsDerivs.mod` calls internal functions pydyn does not offer from MATLAB lines (`dynamic_g2`, `dynamic_g3`, `identification.legacy_dynamic_g1`, `d2flag = 1`). The numbers are tested directly in `tests/test_mom.py`. (The other unit test, `burnside_3_order_PertParamsDerivs.mod`, runs) | (c) 2 h |
 | Output | Reports: the function form `write(r)` (use `r.write()`); a `compiler` other than a TeX engine from a .mod file (docs/REPORTING.md) | (a) |
-| Data | `dseries`: `chain`, `backcast`, `insert`, `baxter_king_filter`, the one-sided HP filters, weekly and daily growth rates, tags, spreadsheet files (rarely used in a .mod file) | (c) 4 h |
+| Data | `dseries`: the operation history (`ops`), saving as `.m` or `.csv`, `.xls` files, `flip`, `vertcat`, `projection` and other rarer methods | (c) |
 
 Supported, although older versions of this file said otherwise: Markov-switching SBVARs (`docs/MS_SBVAR.md`; Dynare 7.2 has no
 MS-DSGE estimation), heterogeneous-agent models (`docs/HETEROGENEITY.md`), whole TaRB chains (checked in the acceptance sweep:
@@ -114,6 +114,15 @@ Reproduced by default, without a switch, because they are intended or the owner 
 - `estimated_params` bounds apply during MCMC although the manual says they only help the optimiser.
 - `gf` and `nlkf` with sigma points use no resampling options (intended: the nodes are deterministic).
 - `merge` of two dseries sorts the variable names (`unique(..., 'last')`).
+- `dseries` now has `chain`, `backcast`, `insert`, `baxter_king_filter`, the one-sided HP filters, weekly and daily `ydiff`,
+  `ygrowth` and `dgrowth`, tags and `.xlsx` files (`tests/test_dseries_rest.py`).
+- Kept as Dynare in both modes (`pydyn.dseries.AS_DYNARE`, `backcast_first_value`): `backcast` starts every variable from the
+  first value of the first variable.
+- Refused: `[a, b]` of two series that both have a tag with different values, because Dynare gives `b` the values of `a`.
+- Refused: a `merge` (`ds.x = series`) where a tag of the same name sits at a different place in the two series, because
+  Dynare mixes the values of different tags.
+- Refused: `insert` that puts a variable after the last one. Dynare stops unless the variable has an operation history,
+  which pydyn does not keep. `onesidedhptrend(..., 'hpfilter')` stops as in Dynare.
 
 **Behaviour of Dynare that pydyn follows, or leaves out without a warning** (owner's decisions, 23 Dec 2026)
 - *`sub_draws` carries over (as Dynare, both modes).* A `sub_draws` that is not set is worked out from the draws of the first estimation that needs it and stored in
