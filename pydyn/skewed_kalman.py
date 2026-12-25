@@ -1,0 +1,253 @@
+# This file is part of pydyn.
+#
+# The algorithms are ports of Dynare 7.2's matlab/kalman/likelihood/kalman_filter_pruned_skewed.m and
+# matlab/kalman/kalman_smoother_pruned_skewed.m, Copyright (C) 2024-2025 Gaygysyz Guljanov, Willi Mutschler, Mark Trede,
+# 2025 Dynare Team; GPL-3.0-or-later.
+#
+# This program is free software: you can redistribute it and/or modify it under the terms of the
+# GNU General Public License as published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version. It is distributed WITHOUT ANY WARRANTY; see the
+# GNU General Public License (file LICENSE) for details.
+"""The pruned skewed Kalman filter and smoother of Dynare 7.2 (``kalman_algo = 5``; Guljanov, Mutschler and Trede).
+
+``x(t) = T x(t-1) + R eta(t)``, ``y(t) = Z x(t) + eps(t)`` with closed skew normal ``eta`` (:mod:`pydyn.skew_normal`) and normal
+``eps``.  The state vector holds ALL endogenous variables in decision-rule order (``dynare_resolve`` without 'restrict'), not the
+restricted vector of the Gaussian filters.
+
+* :func:`kalman_filter`: ``kalman_filter_pruned_skewed.m``, minus the log likelihood and the densities by period;
+* :func:`kalman_smoother`: ``kalman_smoother_pruned_skewed.m``.
+"""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+from . import reflapack as _rl
+from . import skew_normal as _sn
+
+LOG2PI = math.log(2 * math.pi)
+
+
+def _finite_rcond(al, A):
+    return al.rcond(A) if np.isfinite(A).all() else math.nan
+
+
+def _innovation(al, Omega, kalman_tol, rescale):
+    """``(log(det(Omega)), inv(Omega))`` as steps 2/6 of the filter take them, or None for a badly conditioned matrix."""
+    d = np.diag(Omega)
+    with np.errstate(all="ignore"):
+        plain = not rescale and not _finite_rcond(al, Omega) < kalman_tol
+        if plain:
+            det = _det(al, Omega)
+            return _sn._log(det), _inv(al, Omega)
+        s = np.sqrt(d)
+        ss = s[:, None] * s
+        C = Omega / ss
+        if (d < kalman_tol).any() or _finite_rcond(al, C) < kalman_tol:
+            return None
+        return _sn._log(_det(al, C)) + 2 * float(_sn._seq(_rl.log(s))), _inv(al, C) / ss
+
+
+def _det(al, A):
+    if not al.exact:
+        return float(np.linalg.det(A))
+    if A.size == 1:
+        return float(A[0, 0])
+    from . import octave_la as _ola
+    return float(_ola.inv_det_rcond(A, False)[1]) if np.isfinite(A).all() else math.nan
+
+
+def _inv(al, A):
+    if A.size == 1:
+        return 1.0 / A
+    return _rl.inv(A, warn=False) if al.exact else np.linalg.inv(A)
+
+
+def _log_cdf(cov, x, nu, mvnlogcdf, rng):
+    """``log(P(N(nu, cov) <= x))``, 0 without skewness dimensions."""
+    if mvnlogcdf == _sn.MENDELL:
+        return _sn.log_mvncdf_mendell_elston(*_sn.standardised(cov, x - nu)) if len(nu) else 0.0
+    return _sn._log(_sn.mvncdf_column(x, nu, cov, rng))
+
+
+def shock_parameters(al, R, csn, transform):
+    """The parameters of ``R * eta``."""
+    mu, S, G, nu, D = csn
+    if transform:
+        return mu, S, G, nu, D
+    S_ = al.mul(R, S, R.T)
+    G_ = al.mul(al.rdiv(G, al.mul(R.T, R)), R.T)
+    return al.mul(R, mu[:, None]).ravel(), S_, G_, nu, D
+
+
+def _predict(al, T, mu, Sigma, Gamma, nu, Delta, eta, GS_eta, D22, pinv):
+    """The state prediction without the rank deficiency transform."""
+    mu_eta, S_eta, _, nu_eta, _ = eta
+    GS = al.mul(Gamma, Sigma)
+    GST = al.mul(GS, T.T)
+    m = al.mul(T, mu[:, None]).ravel() + mu_eta
+    P = al.mul(T, Sigma, T.T) + S_eta
+    P = 0.5 * (P + P.T)
+    iP = pinv(P)
+    q = len(nu)
+    G = al.mul(np.vstack([GST, GS_eta]), iP)
+    D = np.empty((q + len(nu_eta),) * 2)
+    A = al.mul(GST, iP)
+    D[:q, :q] = Delta + al.mul(GS, Gamma.T) - al.mul(A, GST.T)
+    D[q:, q:] = D22 - al.mul(GS_eta, iP, GS_eta.T)
+    D[:q, q:] = al.mul(-GST, iP, GS_eta.T)
+    D[q:, :q] = D[:q, q:].T
+    return m, P, G, np.concatenate([nu, nu_eta]), 0.5 * (D + D.T)
+
+
+def kalman_filter(Y, a, P, T, R, z, csn, H, *, presample=0, kalman_tol=1e-10, rescale=False, prune_tol=0.01, mvnlogcdf=_sn.MENDELL,
+                  transform=False, rng=None):
+    """``[LIK, LIKK]`` of ``kalman_filter_pruned_skewed.m`` started from a normal state at ``(a, P)`` in period 0: minus the log
+    likelihood without the first ``presample`` periods, and minus the log density of each period; ``(inf, None)`` where Dynare leaves
+    the filter.  ``z``: positions of the observed variables in the state vector; ``H`` the covariance matrix of the measurement errors
+    (0 or a matrix); ``transform``: ``rank_deficiency_transform``."""
+    al = _sn.algebra()
+    pp, smpl = Y.shape
+    n = T.shape[0]
+    Z = np.zeros((pp, n))
+    Z[np.arange(pp), z] = 1.0
+    const = -0.5 * pp * LOG2PI
+    eta = shock_parameters(al, R, csn, transform)
+    mu_e, S_e, G_e, nu_e, D_e = eta
+    if transform:
+        Tb = np.hstack([T, R])
+    else:
+        GS_e = al.mul(G_e, S_e)
+        D22 = D_e + al.mul(GS_e, G_e.T)
+    mu, Sigma, Gamma, nu, Delta = np.asarray(a, float), P, np.zeros((n, n)), np.zeros(n), np.eye(n)
+    lik = np.zeros(smpl)
+    for t in range(smpl):
+        if transform:
+            q = len(nu)
+            Sb, Db = _blkdiag(Sigma, S_e), _blkdiag(Delta, D_e)
+            Gb = np.zeros((q + len(nu_e), n + len(mu_e)))
+            Gb[:q, :n], Gb[q:, n:] = Gamma, G_e
+            m, P_, G, v, D = _sn.statespace_linear_transform(Tb, np.concatenate([mu, mu_e]), Sb, Gb, np.concatenate([nu, nu_e]), Db)
+        else:
+            m, P_, G, v, D = _predict(al, T, mu, Sigma, Gamma, nu, Delta, eta, GS_e, D22, al.pinv)
+        if prune_tol > 0:
+            P_, G, v, D = _sn.prune(P_, G, v, D, prune_tol)
+        # Gaussian part
+        e = Y[:, t] - al.mul(Z, m[:, None]).ravel()
+        Omega = al.mul(Z, P_, Z.T) + H
+        inn = _innovation(al, Omega, kalman_tol, rescale)
+        if inn is None:
+            return math.inf, None
+        logdet, iO = inn
+        K = al.mul(P_, Z.T, iO)
+        Ks = al.mul(G, K)
+        # the two distribution functions
+        tmp = al.mul(G, P_)
+        Dy = D + al.mul(tmp, G.T) - al.mul(Ks, Z, tmp.T)
+        Dy = 0.5 * (Dy + Dy.T)
+        Db_ = Dy + al.mul(Ks, Omega, Ks.T)
+        Db_ = 0.5 * (Db_ + Db_.T)
+        Ke = al.mul(Ks, e[:, None]).ravel()
+        try:
+            bottom = _log_cdf(Db_, np.zeros(len(v)), v, mvnlogcdf, rng)
+            top = _log_cdf(Dy, Ke, v, mvnlogcdf, rng)
+        except _sn.CSNError:
+            return math.inf, None
+        lik[t] = top - bottom + (const - 0.5 * logdet - float(al.mul((0.5 * e)[None, :], iO, e[:, None])[0, 0]))
+        # update
+        mu = m + al.mul(K, e[:, None]).ravel()
+        Sigma = P_ - al.mul(K, Z, P_)
+        Sigma = 0.5 * (Sigma + Sigma.T)
+        Gamma, nu, Delta = G, v - Ke, 0.5 * (D + D.T)
+    return -1 * float(_sn._seq(lik[presample:])), -1 * lik
+
+
+def _blkdiag(A, B):
+    out = np.zeros((A.shape[0] + B.shape[0], A.shape[1] + B.shape[1]))
+    out[:A.shape[0], :A.shape[1]] = A
+    out[A.shape[0]:, A.shape[1]:] = B
+    return out
+
+
+def kalman_smoother(Y, a, P, T, R, z, csn, H, *, kalman_tol=1e-10, prune_tol=0.01, mvnlogcdf=_sn.MENDELL, rng=None):
+    """``kalman_smoother_pruned_skewed.m``: ``(alphahat, epsilonhat, etahat, alphahat0)``, the expectations of the smoothed states (all
+    endogenous variables, decision-rule order), measurement errors, shocks, and of the initial state.  ``prune_tol`` prunes the
+    distributions only where their expectations are taken."""
+    al = _sn.algebra()
+    pp, smpl = Y.shape
+    n = T.shape[0]
+    Z = np.zeros((pp, n))
+    Z[np.arange(pp), z] = 1.0
+    if smpl < 2:
+        raise _sn.CSNError("kalman_smoother_pruned_skewed needs two observations or more")
+    inverse = al.pinv if al.rcond(T) < kalman_tol else (lambda A: _rl.inv(A, warn=False) if al.exact else np.linalg.inv(A))
+    eta = shock_parameters(al, R, csn, False)
+    _, S_e, G_e, nu_e, D_e = eta
+    ne = G_e.shape[0]
+    GS_e = al.mul(G_e, S_e)
+    D22 = D_e + al.mul(GS_e, G_e.T)
+    iRR = _inv(al, al.mul(R.T, R))
+    A = np.hstack([al.mul(-iRR, R.T, T), al.mul(iRR, R.T)])
+    mu0, S0, G0, n0, D0 = np.asarray(a, float), np.asarray(P, float), np.zeros((n, n)), np.zeros(n), np.eye(n)
+    m_p, S_p, m_f, S_f, G_f, D_f = [], [], [], [], [], []
+    mu, Sigma, Gamma, nu, Delta = mu0, S0, G0, n0, D0
+    for t in range(smpl):                                  # (Dynare makes one more prediction, which nothing uses)
+        m, S, G, v, D = _predict(al, T, mu, Sigma, Gamma, nu, Delta, eta, GS_e, D22, inverse)
+        m_p.append(m)
+        S_p.append(S)
+        K = al.mul(S, Z.T, _inv(al, al.mul(Z, S, Z.T) + H))
+        Ks = al.mul(G, K)
+        e = Y[:, t] - al.mul(Z, m[:, None]).ravel()
+        mu = m + al.mul(K, e[:, None]).ravel()
+        Sigma = S - al.mul(K, Z, S)
+        Sigma = 0.5 * (Sigma + Sigma.T)
+        Gamma, nu, Delta = G, v - al.mul(Ks, e[:, None]).ravel(), 0.5 * (D + D.T)
+        m_f.append(mu)
+        S_f.append(Sigma)
+        G_f.append(Gamma)
+        D_f.append(Delta)
+
+    def expect(m, S, G, v, D):
+        return _sn.mean(m, *_sn.prune(S, G, v, D, prune_tol), mvnlogcdf, rng)
+    alphahat, etahat = np.empty((n, smpl)), np.empty((len(csn.mu), smpl))
+    nu_T = nu
+    m1, S1 = m_f[-1], S_f[-1]                              # smoothed, period t + 1
+    alphahat[:, -1] = expect(m1, S1, G_f[-1], nu_T, D_f[-1])
+    O = np.zeros((0, n))                                   # O_t{t+1} and Delta_tilde_t{t+1}
+    Dt = np.zeros((0, 0))
+    alphahat0 = None
+    for t in range(smpl - 2, -2, -1):                      # t = -1: the initial state and the first shocks
+        mf, Sf, Gf, Df = (m_f[t], S_f[t], G_f[t], D_f[t]) if t >= 0 else (mu0, S0, G0, D0)
+        J = al.mul(Sf, T.T, al.pinv(S_p[t + 1]))
+        ms = mf + al.mul(J, (m1 - m_p[t + 1])[:, None]).ravel()
+        S = Sf + al.mul(J, S1 - S_p[t + 1], J.T)
+        JS, SJ = al.mul(J, S1), al.mul(S1, J.T)
+        Sj = np.block([[S, JS], [SJ, S1]])
+        M = al.mul(SJ, al.pinv(S))
+        N = al.mul(-G_e, T) + al.mul(G_e, M)
+        W = S1 - al.mul(M, S, M.T)
+        X = np.vstack([G_e, O]) if len(O) else G_e
+        Dtn = (_blkdiag(D_e, Dt) if len(O) else D_e) + al.mul(X, W, X.T)
+        q = Gf.shape[0]
+        Gj = np.zeros((q + ne + len(O), 2 * n))
+        Gj[:q, :n] = Gf
+        Gj[q:q + ne, :n], Gj[q:q + ne, n:] = al.mul(-G_e, T), G_e
+        Gj[q + ne:, n:] = O
+        Dj = _blkdiag(_blkdiag(Df, D_e), Dt)
+        On = np.vstack([N, al.mul(O, M)]) if len(O) else N
+        Gs, Ds = np.vstack([Gf, On]), _blkdiag(Df, Dtn)
+        my = al.mul(A, np.concatenate([ms, m1])[:, None]).ravel()
+        Sy = al.mul(A, Sj, A.T)
+        GSA = al.mul(Gj, Sj, A.T)
+        iSy = al.pinv(Sy)
+        Gy = al.mul(GSA, iSy)
+        Dy = Dj + al.mul(Gj, Sj, Gj.T) - al.mul(GSA, iSy, GSA.T)
+        state = expect(ms, S, Gs, nu_T, Ds)
+        if t >= 0:
+            alphahat[:, t] = state
+        else:
+            alphahat0 = state
+        etahat[:, t + 1] = expect(my, Sy, Gy, nu_T, Dy)
+        m1, S1, O, Dt = ms, S, On, Dtn
+    return alphahat, Y - al.mul(Z, alphahat), etahat, alphahat0

@@ -44,7 +44,6 @@ class NextMixin(PacEstimateMixin, ForecastDecompMixin):
                 "get_smooth": self.fn_get_smooth, "evaluate_prior": self.fn_evaluate_prior,
                 "get_update": self.fn_get_update, "get_irf": self.fn_get_irf, "irf": self.fn_irf,
                 "get_mean": self.fn_get_mean, "get_shock_stderr_by_name": self.fn_get_shock_stderr_by_name,
-                "get_shock_skew_by_name": self.fn_get_shock_skew_by_name,
                 "generate_trace_plots": self.fn_generate_trace_plots, "system": self.fn_system}
 
     # ------------------------------------------------------------------ <fname>/Output/<fname>_results.mat
@@ -304,15 +303,6 @@ class NextMixin(PacEstimateMixin, ForecastDecompMixin):
         if name not in exo:
             raise MatlabError(f"Can't find shock {name}")
         return exo.index(name)
-
-    def fn_get_shock_skew_by_name(self, args, nargout):
-        """matlab/accessors/get_shock_skew_by_name.m: ``(shock)`` or ``(shock1, shock2, shock3)``, from the sparse M_.Skew_e."""
-        if len(args) not in (1, 3) or not all(isinstance(a, str) for a in args):
-            raise MatlabError("get_shock_skew_by_name must be called with (exoname) or (exoname1, exoname2, exoname3)")
-        idx = sorted(self._shock_index(a) + 1 for a in (args if len(args) == 3 else args * 3))
-        table = np.asarray(farr(self.M_["Skew_e"]), float).reshape(-1, 4)
-        hit = table[np.all(table[:, :3] == idx, axis=1), 3]
-        return [_F(hit[0]) if hit.size else _F(0.0)]
 
     def fn_get_update(self, args, nargout):
         """matlab/accessors/get_update.m: ``y = get_update('a', ...)``, columns of oo_.UpdatedVariables."""

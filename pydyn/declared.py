@@ -35,9 +35,16 @@ _KEPT = {"shock_groups", "init2shocks", "observation_trends", "filter_initial_st
 _NUMBERS = ("init_val", "lower_bound", "upper_bound", "mean", "std", "p3", "p4", "jscale")
 
 
+def is_skew(e):
+    """Whether the entry of an estimated_params block is a ``skew <shock>`` line (estim_params_.skew_exo)."""
+    return e.get("type") == "skewness"
+
+
 def _key(e):
     if "param" in e:
         return ("param", e["param"])
+    if is_skew(e):
+        return ("skew", e["var"])
     if "var" in e:
         return ("var", e["var"])
     return ("corr", frozenset((e["var1"], e["var2"])))
@@ -46,6 +53,8 @@ def _key(e):
 def _label(e):
     if "param" in e:
         return f"parameter {e['param']}"
+    if is_skew(e):
+        return f"skewness of {e['var']}"
     if "var" in e:
         return f"standard deviation of {e['var']}"
     return f"correlation between {e['var1']} and {e['var2']}"
@@ -116,11 +125,6 @@ class Declared:
 
     def _estimated_params(self, st):
         """``estim_params_.<group> = [estim_params_.<group>; ...]``, with the driver's error for a repeated entry."""
-        for e in st.get("params", []):
-            if e.get("type") == "skewness":      # `skew <shock>, ...;`: estim_params_.skew_exo (the skewed Kalman filter)
-                raise NotImplementedError(
-                    f"estimated_params: skew {e.get('var')} (estim_params_.skew_exo, the skewness of a shock estimated with the "
-                    "skewed Kalman filter) is not supported; pydyn would otherwise read it as a standard deviation")
         if st.get("overwrite"):
             self.estimated = []
         self.has_estimated = True

@@ -508,7 +508,7 @@ class GsaRun(StabilityMixin, MappingMixin, RmseMixin):
         g = est._groups
         if g["i"]:
             raise EstimationError("the sensitivity analysis with estimated initial states is not supported")
-        self.nshock = len(g["vx"]) + len(g["vn"]) + len(g["cx"]) + len(g["cn"])
+        self.nshock = len(g["vx"]) + len(g["vn"]) + len(g["cx"]) + len(g["cn"]) + len(g["sx"])
         self.np = len(g["p"])
         from .results_post import _dynare_parameter_name
         self.plain = [_dynare_parameter_name(est, n) for n in est.names]

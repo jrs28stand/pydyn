@@ -484,6 +484,10 @@ class CommandsMixin:
             else:
                 continue
             raise _R().ResultsError(f"stoch_simul: {msg}", matlab_message=msg)
+        from .skew_normal import BOUND
+        if (np.abs(self.model.Skew_e[:, 3]) > BOUND).any():
+            msg = f"Skewness parameters are larger than theoretical bound of skew normal distribution of ±{BOUND:f}."
+            raise _R().ResultsError(f"stoch_simul: {msg}", matlab_message=msg)
 
     @staticmethod
     def _k_order_failure(exc, ys):
@@ -644,6 +648,7 @@ class CommandsMixin:
             replic_sim = int(self.opt("simul_replic", 1))
             if replic_sim > 1 and self.shocks.get(self._n_simul + 1) is not None:
                 raise R.ResultsError("stoch_simul: simul_replic > 1 with shocks given to pydyn.dynare()")
+            self.update_csn("stoch_simul")
             draws = self._draw_shocks(periods, replic_sim)
             shocks_used = draws[0]
             y0 = ys
@@ -748,6 +753,15 @@ class CommandsMixin:
         Sigma = np.array(m.Sigma_e, float)
         active = np.nonzero(np.diag(Sigma) != 0)[0]
         out = []
+        if len(m.Skew_e) and len(active):                # simult.m: draws from the skew normal distribution
+            from . import skew_normal as _sn
+            csn = _sn.update_specification(Sigma, m.Skew_e)
+            k = np.ix_(active, active)
+            for _ in range(replic):
+                shocks = np.zeros((periods, m.n_exo))
+                shocks[:, active] = _sn.rand(periods, csn.mu[active], csn.Sigma[k], csn.Gamma[k], csn.nu[active], csn.Delta[k], self.rng).T
+                out.append(shocks)
+            return out
         for _ in range(replic):
             shocks = np.zeros((periods, m.n_exo))
             if len(active):

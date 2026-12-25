@@ -99,11 +99,13 @@ from . import refblas as _rb
 from . import reflapack as _rl
 from . import _parallel
 from .dynare_bugs import dynare_bug, scoped as _scoped, warn_outer
-from .model import ModelError
+from .declared import is_skew
+from .model import ModelError, with_skewness
 from .perturbation import _solution as _pt_solution
 from .perturbation import (BlanchardKahnError, SolverOptionError, aim_solve, aim_solver_set, dr_ordering, first_order,
                            solve_first_order_octave, solve_linear_re)
 from .priors import Prior, PriorError
+from .skew_normal import BOUND as SKEW_BOUND
 from ._quick_solution import _STEADY_STATE, quick as _quick
 from .steady import SteadyStateError, steady_state
 
@@ -1808,7 +1810,7 @@ class Estimation:
                                       "receives the 3-D Qvec of the heteroskedastic_filter)")
         if opts["fast_kalman_filter"] and opts["kalman_algo"] not in (0, 1, 3):
             raise EstimationError("estimation option conflict: fast_kalman_filter is only available with kalman_algo = 0, 1 or 3")
-        if opts["kalman_algo"] not in (0, 1, 2, 3, 4):
+        if opts["kalman_algo"] not in (0, 1, 2, 3, 4, 5):
             raise NotImplementedError(f"kalman_algo={opts['kalman_algo']} is not implemented")
         if opts["kalman_algo"] in (1, 2) and opts["lik_init"] == 3:
             raise EstimationError("the diffuse filter needs kalman_algo 0, 3 or 4")
@@ -1899,12 +1901,14 @@ class Estimation:
             raise EstimationError("the model has no estimated_params block")
         if not entries:
             raise EstimationError("the estimated_params block is empty")
-        groups = {"vx": [], "vn": [], "cx": [], "cn": [], "i": [], "p": []}
+        groups = {"vx": [], "vn": [], "cx": [], "cn": [], "sx": [], "i": [], "p": []}
         for e in entries:
             if "param" in e:
                 if e["param"] not in m._ip:
                     raise EstimationError(f"estimated_params: unknown parameter {e['param']}")
                 groups["p"].append((e, m._ip[e["param"]], e["param"]))
+            elif is_skew(e):                              # estim_params_.skew_exo
+                groups["sx"].append((e, m._ix[e["var"]], f"skew {e['var']}"))
             elif "var" in e:
                 v = e["var"]
                 if v in m._ix:
@@ -1933,8 +1937,8 @@ class Estimation:
                                      "prior_distribution": 5, "mean": np.nan, "std": np.nan, "p3": -1e8, "p4": 1e8,
                                      "jscale": np.nan}, int(k), f"init {m.endo_names[k]}"))
         self._groups = groups
-        self._i_offset = len(groups["vx"]) + len(groups["vn"]) + len(groups["cx"]) + len(groups["cn"])
-        ordered = groups["vx"] + groups["vn"] + groups["cx"] + groups["cn"] + groups["i"] + groups["p"]
+        self._i_offset = len(groups["vx"]) + len(groups["vn"]) + len(groups["cx"]) + len(groups["cn"]) + len(groups["sx"])
+        ordered = groups["vx"] + groups["vn"] + groups["cx"] + groups["cn"] + groups["sx"] + groups["i"] + groups["p"]
         self.names = [name for _, _, name in ordered]
         get = lambda key: np.array([self._num(e[key]) for e, _, _ in ordered])  # noqa: E731
         init, lb, ub = get("init_val"), get("lower_bound"), get("upper_bound")
@@ -1942,6 +1946,10 @@ class Estimation:
         ncorr1 = ncorr0 + len(groups["cx"]) + len(groups["cn"])
         ub[ncorr0:ncorr1] = np.clip(ub[ncorr0:ncorr1], -1, 1)
         lb[ncorr0:ncorr1] = np.clip(lb[ncorr0:ncorr1], -1, 1)
+        if groups["sx"]:                                  # set_prior.m: the bound of a skew normal variable (min and max drop a NaN)
+            k = slice(ncorr1, ncorr1 + len(groups["sx"]))
+            ub[k] = np.fmax(np.fmin(ub[k], SKEW_BOUND), -SKEW_BOUND)
+            lb[k] = np.fmin(np.fmax(lb[k], -SKEW_BOUND), SKEW_BOUND)
         shape = np.array([int(e["prior_distribution"]) for e, _, _ in ordered])
         if np.any(shape == 0) and np.any(shape != 0):
             raise EstimationError("estimation must be either fully ML or fully Bayesian")
@@ -1977,6 +1985,7 @@ class Estimation:
             np.fill_diagonal(C, 1.0)
         C = np.array(C, float)
         self._Sigma_e0, self._corr0 = S, C
+        self._Skew_e0 = np.array(getattr(m, "Skew_e", np.zeros((0, 4))), float)
         estimated_corr = {frozenset(k) for _, k, _ in groups["cx"]}
         calibrated = [(i, j) for i in range(len(S)) for j in range(i)
                       if S[i, j] != 0 and frozenset((i, j)) not in estimated_corr]
@@ -2029,6 +2038,9 @@ class Estimation:
                 calib.append(C[k1, k2] if C is not None and np.shape(C) == Q.shape else np.nan)
             for _, (k1, k2), _ in g["cn"]:
                 calib.append(CH[k1, k2])
+            for _, k, _ in g["sx"]:                                    # get_all_parameters.m: NaN without a calibrated value
+                hit = self._skewness_row(m.Skew_e, k)
+                calib.append(m.Skew_e[hit, 3][0] if hit.any() else np.nan)
             for _, k, _ in g["p"]:
                 calib.append(m.params[k])
             calib = np.array(calib, float)
@@ -2077,6 +2089,19 @@ class Estimation:
             for k1, k2 in self._calibrated_cov_ME:             # estim_params_.calibrated_covariances_ME
                 H[k1, k2] = H[k2, k1] = self._H0[k1, k2]
         return Q, H, CH
+
+    @staticmethod
+    def _skewness_row(table, k):
+        """The row of ``M_.Skew_e`` with the skewness of shock ``k`` (0-based), as a mask."""
+        return np.all(table[:, :3] == k + 1, axis=1)
+
+    def skewness(self, theta):
+        """``M_.Skew_e`` implied by ``theta`` (``set_all_parameters.m``): the rows of the estimated coefficients go to the end."""
+        table = self._Skew_e0
+        o = self._i_offset - len(self._groups["sx"])
+        for i, (_, k, _) in enumerate(self._groups["sx"]):
+            table = with_skewness(table, (k + 1, k + 1, k + 1), float(theta[o + i]))
+        return table
 
     def _diagonal_QH(self, theta):
         """``(Sigma_e, H)`` at ``theta`` when only standard deviations of uncorrelated shocks and measurement errors are estimated: the same
@@ -2131,6 +2156,8 @@ class Estimation:
             raise EstimationError(f"theta must have {self.n} elements (ordered as Estimation.names)")
         Q, H, CH = self._covariances(theta)
         out = {"params": self.model_params(theta), "Sigma_e": Q, "H": H}
+        if len(self._Skew_e0) or self._groups["sx"]:
+            out["Skew_e"] = self.skewness(theta)
         if correlation_me:
             out["Correlation_matrix_ME"] = CH
         return out
@@ -3939,6 +3966,8 @@ class Estimation:
             elif name.startswith("corr "):
                 a, b = [x.strip() for x in name[5:].split(",")]
                 out.append(f"CC_{a}_{b}" if a in m.exo_names else f"CC_EOBS_{a}_{b}")
+            elif name.startswith("skew "):
+                out.append("SKEW_" + name[5:])
             else:
                 out.append(name)
         return out

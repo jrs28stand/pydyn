@@ -70,6 +70,7 @@ from .results_prior import PriorMixin
 from .results_ppf import PriorPosteriorFunctionMixin
 from .latex import LatexMixin
 from .pruned_ss import PrunedStateSpaceMixin
+from .results_skew import SkewMixin
 from .results_sp import ShockPathsMixin
 from .results_occ import OccbinMixin
 from .results_mom import MethodOfMomentsMixin
@@ -916,6 +917,10 @@ class _Core(CommandsMixin):
             C = np.asarray(farr(M["Correlation_matrix"]), float)
             if C.shape == (m.n_exo, m.n_exo):
                 m.Correlation_matrix = C.copy()
+            K = np.asarray(farr(M["Skew_e"]), float) if "Skew_e" in M else np.zeros((0, 4))
+            if K.size and (K.ndim != 2 or K.shape[1] != 4):
+                raise ResultsError("M_.Skew_e must have four columns (three indices of shocks and a value)")
+            m.Skew_e = K.reshape(-1, 4).copy()
             H = np.asarray(farr(M["H"]), float)
             if m.varobs and H.shape == (len(m.varobs), len(m.varobs)):
                 C = np.asarray(farr(M["Correlation_matrix_ME"]), float) if "Correlation_matrix_ME" in M else None
@@ -1049,6 +1054,7 @@ class _Core(CommandsMixin):
         S = mat(m.Sigma_e)
         self.set_M("Sigma_e", S)
         self.set_M("Correlation_matrix", mat(m.Correlation_matrix))
+        self.set_M("Skew_e", np.array(m.Skew_e, float).reshape(-1, 4))
         diagonal = not np.any(m.Sigma_e - np.diag(np.diag(m.Sigma_e)))
         self.set_M("sigma_e_is_diagonal", np.bool_(m._sigma_e_flag if getattr(m, "_replicate_dynare_bugs", False) else diagonal))
         if m.varobs:
@@ -1516,6 +1522,7 @@ class _FunctionsMixin:
             **self._functions_backward(),
             **self._functions_var(),
             **self._functions_nx(),
+            **self._functions_skew(),
             **self._functions_ident(),
             **self._functions_gsa(),
             **self._functions_bvar(),
@@ -1968,7 +1975,8 @@ class _FunctionsMixin:
 
 class Results(_Core, _FunctionsMixin, OccbinMixin, DetShocksMixin, EstimationMixin, BackwardMixin, ExtendedPathMixin, VarModelMixin, ConditionalForecastMixin, FiguresMixin,
               NextMixin, IdentificationMixin, MiMixin, PriorMixin, PriorPosteriorFunctionMixin, PrunedStateSpaceMixin, ShockPathsMixin,
-              MethodOfMomentsMixin, LatexMixin, PosteriorTablesMixin, IdentificationPlotsMixin, GsaMixin, BvarMixin):
+              MethodOfMomentsMixin, LatexMixin, PosteriorTablesMixin, IdentificationPlotsMixin, GsaMixin, BvarMixin,
+              SkewMixin):
     """The workspace of a .mod file run by :func:`dynare` (see the module docstring).
 
     Dynare's commands are methods acting on the live workspace: keyword arguments are written into

@@ -129,7 +129,8 @@ class StabilityMixin:
         Q = np.asarray(m.Sigma_e, float)
         H, C, CH = np.asarray(m.me_H(self.est.varobs), float), self.est._corr0, np.asarray(m.me_corr_matrix(self.est.varobs), float)
         return np.array([math.sqrt(Q[k, k]) for _, k, _ in g["vx"]] + [math.sqrt(H[k, k]) for _, k, _ in g["vn"]]
-                        + [C[k] for _, k, _ in g["cx"]] + [CH[k] for _, k, _ in g["cn"]] + [m.params[k] for _, k, _ in g["p"]], float)
+                        + [C[k] for _, k, _ in g["cx"]] + [CH[k] for _, k, _ in g["cn"]]
+                        + [next(iter(m.Skew_e[self.est._skewness_row(m.Skew_e, k), 3]), np.nan) for _, k, _ in g["sx"]] + [m.params[k] for _, k, _ in g["p"]], float)
 
     def _load_mode(self, mode_file, hessian=True):
         """``load([options_.mode_file '.mat'], 'hh', 'xparam1')``."""
