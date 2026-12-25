@@ -114,6 +114,8 @@ class FirstOrderSolution:
     loglinear: bool = False                 # rules and ys are in logs (log deviations) for logged variables
     steady_state: np.ndarray = None         # the steady state in levels
     gx: np.ndarray = None                   # Dynare's dr.gx (levels) when the solver reports it (solve_linear_re's extras)
+    exo_names: list = None                  # with Sigma_e: what pydyn.irf needs to take a shock by name
+    Sigma_e: np.ndarray = None
 
     def as_dr(self) -> dict:
         """Decision rule in the dict form used by ``pydyn.simulate`` / ``pydyn.irf``."""
@@ -753,7 +755,8 @@ def first_order(model, ys=None, params=None, qz_criterium=None, loglinear=None, 
         levels = np.asarray(dp.dr["ys"], float)
         return FirstOrderSolution(ys=levels, G=Gd, H=dp.G.copy(), order_var=np.asarray(dp.dr["order_var"], int),
                                   state_var=np.asarray(dp.dr["state_var"], int), eigenvalues=np.zeros(0), jacobian=None,
-                                  params=np.array(dp.dr["params"], float), loglinear=False, steady_state=levels)
+                                  params=np.array(dp.dr["params"], float), loglinear=False, steady_state=levels,
+                                  exo_names=list(model.exo_names), Sigma_e=np.array(model.Sigma_e, float))
     J = None
     if ys is None:
         from ._quick_solution import _STEADY_STATE, steady_and_jacobian
@@ -818,4 +821,5 @@ def _solution(model, ys, params, J, G, H, eig, gx, loglinear, order_var, state_v
         ys, G, H = loglinearize(levels, G, H, log_mask(model))
     return FirstOrderSolution(ys=ys, G=G, H=H, order_var=order_var, state_var=state_var,
                               eigenvalues=eig, jacobian=J, params=np.array(params, float),
-                              loglinear=bool(loglinear), steady_state=levels, gx=gx)
+                              loglinear=bool(loglinear), steady_state=levels, gx=gx,
+                              exo_names=list(model.exo_names), Sigma_e=np.array(model.Sigma_e, float))

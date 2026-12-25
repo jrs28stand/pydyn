@@ -50,7 +50,7 @@ options_.partial_information_measurement_error = 1e-6;            // variance; a
 
 (from Python: `res.stoch_simul([...], partial_information=True, partial_information_measurement_error=1e-6)`). A scalar, or one number for each name of `varobs`;
 it goes to the observed variables that declare no error of their own. Negative or non-finite values are errors. Dynare always adds 1e-6 when the model has no measurement
-error; pydyn adds nothing and warns once ([why](../README.md#dynare-bug-pinfo-added-measurement-error)).
+error; pydyn adds nothing and warns once ([why](DYNARE_BUGS.md#dynare-bug-pinfo-added-measurement-error)).
 
 ## How the default filter works
 
@@ -75,20 +75,20 @@ rounding. The moments equal those computed from 1500 responses.
 
 ## Places where Dynare 7.2 looks wrong
 
-Corrected by default, with a warning once per run; `replicate_dynare_bugs=True` does as Dynare. Each has a section in the README under "Dynare bugs pydyn corrects".
+Corrected by default, with a warning once per run; `replicate_dynare_bugs=True` does as Dynare. Each has a section in `docs/DYNARE_BUGS.md`.
 
 | Id | |
 |---|---|
-| [`pinfo-added-measurement-error`](../README.md#dynare-bug-pinfo-added-measurement-error) | 1e-6 added to every variable |
-| [`pinfo-singular-block`](../README.md#dynare-bug-pinfo-singular-block) | division by a singular matrix |
-| [`pinfo-responses-correlated-shocks`](../README.md#dynare-bug-pinfo-responses-correlated-shocks) | impulse with correlated shocks |
-| [`pinfo-loglinear`](../README.md#dynare-bug-pinfo-loglinear) | `loglinear` leaves levels |
-| [`pinfo-measurement-error-rows`](../README.md#dynare-bug-pinfo-measurement-error-rows) | measurement errors in the wrong places |
-| [`pinfo-responses-no-measurement-error`](../README.md#dynare-bug-pinfo-responses-no-measurement-error) | responses ignore them |
-| [`pinfo-unit-root-moments`](../README.md#dynare-bug-pinfo-unit-root-moments) | finite variances of unit roots |
-| [`pinfo-explosive-info`](../README.md#dynare-bug-pinfo-explosive-info) | info 4 for info 3 |
-| [`pinfo-steady-state-parameters`](../README.md#dynare-bug-pinfo-steady-state-parameters) | `M_.params` not updated |
-| [`pinfo-varobs-row`](../README.md#dynare-bug-pinfo-varobs-row) | only the first observed name |
-| [`pinfo-near-singular`](../README.md#dynare-bug-pinfo-near-singular) | Dynare stops: badly conditioned matrix |
-| [`pinfo-noprint`](../README.md#dynare-bug-pinfo-noprint) | Dynare stops: `noprint` |
-| [`pinfo-nocorr`](../README.md#dynare-bug-pinfo-nocorr) | Dynare stops: `nocorr` |
+| [`pinfo-added-measurement-error`](DYNARE_BUGS.md#dynare-bug-pinfo-added-measurement-error) | 1e-6 added to every variable |
+| [`pinfo-singular-block`](DYNARE_BUGS.md#dynare-bug-pinfo-singular-block) | division by a singular matrix |
+| [`pinfo-responses-correlated-shocks`](DYNARE_BUGS.md#dynare-bug-pinfo-responses-correlated-shocks) | impulse with correlated shocks |
+| [`pinfo-loglinear`](DYNARE_BUGS.md#dynare-bug-pinfo-loglinear) | `loglinear` leaves levels |
+| [`pinfo-measurement-error-rows`](DYNARE_BUGS.md#dynare-bug-pinfo-measurement-error-rows) | measurement errors in the wrong places |
+| [`pinfo-responses-no-measurement-error`](DYNARE_BUGS.md#dynare-bug-pinfo-responses-no-measurement-error) | responses ignore them |
+| [`pinfo-unit-root-moments`](DYNARE_BUGS.md#dynare-bug-pinfo-unit-root-moments) | finite variances of unit roots |
+| [`pinfo-explosive-info`](DYNARE_BUGS.md#dynare-bug-pinfo-explosive-info) | info 4 for info 3 |
+| [`pinfo-steady-state-parameters`](DYNARE_BUGS.md#dynare-bug-pinfo-steady-state-parameters) | `M_.params` not updated |
+| [`pinfo-varobs-row`](DYNARE_BUGS.md#dynare-bug-pinfo-varobs-row) | only the first observed name |
+| [`pinfo-near-singular`](DYNARE_BUGS.md#dynare-bug-pinfo-near-singular) | Dynare stops: badly conditioned matrix |
+| [`pinfo-noprint`](DYNARE_BUGS.md#dynare-bug-pinfo-noprint) | Dynare stops: `noprint` |
+| [`pinfo-nocorr`](DYNARE_BUGS.md#dynare-bug-pinfo-nocorr) | Dynare stops: `nocorr` |

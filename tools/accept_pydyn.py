@@ -219,7 +219,7 @@ def run_mod(mod, scratch, out, timeout, args=()):
             warnings.simplefilter("ignore")
             t = time.time()
             with _replay_for(rel):
-                res = pydyn.dynare(path, *args, replicate_dynare_bugs=_replicate_bugs(),
+                res = pydyn.dynare(path, *args, replicate_dynare_bugs=_replicate_bugs(), quiet=True,
                                     order2_solver=os.environ.get("PYDYN_ACCEPT_ORDER2_SOLVER") or None)
             info["first_s"] = round(time.time() - t, 3)
             keep_tex(path.parent, Path(out) / "_tex" / rel, tex_before)          # the LaTeX files of the first run (docs/LATEX.md)

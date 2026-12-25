@@ -835,6 +835,13 @@ def sqp(x0, obj_fcn, obj_grd, ce_fcn=None, ce_grd=None, ci_fcn=None, ci_grd=None
         A_new = np.vstack([F_new, C_new])
         y = c_new - c
         if A.size:
+            if lam.size != A.shape[0]:
+                # qp.m returns lambda = [] where it finds the subproblem non-convex (info 2); sqp.m restores the old lambda only
+                # for info 6, so its next product fails.  Octave stops here with the first words of this message.
+                raise FminconError(f"operator *: nonconformant arguments (op1 is {n}x{A.shape[0]}, op2 is {lam.size}x{min(lam.size, 1)}). "
+                                   "Octave's sqp fails here: its BFGS approximation of the Hessian is no longer positive definite "
+                                   "(\"QP subproblem is non-convex\"), often because the objective is very steep or undefined near "
+                                   "the point reached. Use another optimiser (mode_compute=5 or 4) or other starting values")
             t = _mtv(A_new - A, lam)
             y = y - t
         delxt_B = _mtv(B, delx)                       # delx' * B

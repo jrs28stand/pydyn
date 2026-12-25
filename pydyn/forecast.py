@@ -529,7 +529,7 @@ def forecast_at(model, estimation=None, theta=None, *, parameter_set=None, mode=
     measurement error, ``HPDinf_ME``/``HPDsup_ME``). Observed variables get their ``observation_trends`` trend
     (moved to the forecast periods) and, with ``prefilter``, the data mean instead of the steady state in the mean
     forecast, and the bands are shifted by the same amount. Dynare 7.2 adds them to the mean only, so its bands stay
-    around the untrended forecast (a believed bug, ``forecast-hpd-bands-trend`` in the README): ``replicate_dynare_bugs=True``
+    around the untrended forecast (a believed bug, ``forecast-hpd-bands-trend`` in docs/DYNARE_BUGS.md): ``replicate_dynare_bugs=True``
     (or ``pydyn.dynare(..., replicate_dynare_bugs=True)``) reproduces that, with a :class:`pydyn.DynareBugWarning`.
     ``shift_bands=True``/``False`` chooses explicitly, without the warning.
     With ``varexo_det`` variables the path follows ``simult_varexo_det.m`` (not with ``loglinear``)."""
@@ -567,8 +567,6 @@ def forecast_at(model, estimation=None, theta=None, *, parameter_set=None, mode=
     obs_in_list = [(int(np.nonzero(ivar == mf[k])[0][0]), k) for k in range(len(varobs)) if mf[k] in ivar]
     ex_det = exo_dr = None
     if model.n_exo_det:
-        if res.loglinear:
-            raise NotImplementedError("forecast with varexo_det and loglinear is not supported")
         from . import varexo_det as xd
         X, _ = exo_det_paths(model, 0, horizon)
         ex_det = X

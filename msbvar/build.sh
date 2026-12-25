@@ -46,3 +46,12 @@ $CXX -std=gnu++20 $FLAGS -c "$HERE/host.cc" -o "$OBJ/host.cc.o"
 $CXX $(objects $COMMON $INIT) "$OBJ/dw_rand.cc.o" "$OBJ/host.cc.o" $LIBS -lm -o "$HERE/ms_sbvar_create_init_file"
 $CXX $(objects $COMMON $LINE) "$OBJ/dw_rand.cc.o" "$OBJ/host.cc.o" $LIBS -lm -o "$HERE/ms_sbvar_command_line"
 echo "built $HERE/ms_sbvar_create_init_file and $HERE/ms_sbvar_command_line"
+# A copy in the user's folder, where an installed pydyn (pip install .) looks: $PYDYN_LIB_DIR, else $XDG_DATA_HOME/pydyn,
+# else ~/.local/share/pydyn (pydyn.korder.user_lib_dir).  Copied under another name and renamed: a running pydyn keeps its own.
+USERLIB=${PYDYN_LIB_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/pydyn}
+mkdir -p "$USERLIB/msbvar"
+for p in ms_sbvar_create_init_file ms_sbvar_command_line; do
+  cp "$HERE/$p" "$USERLIB/msbvar/$p.$$"
+  mv "$USERLIB/msbvar/$p.$$" "$USERLIB/msbvar/$p"
+done
+echo "copied to $USERLIB/msbvar (where an installed pydyn finds them)"

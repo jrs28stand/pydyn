@@ -159,6 +159,9 @@ class Model:
                     mangled = "__".join(parts)
                     self.package_names[dotted] = mangled
                     self.matlab_functions[mangled] = self.functions[mangled] = matlab.MatlabFunction(f)
+        if str(json_dir).lower().endswith((".mod", ".dyn")) and Path(json_dir).is_file():
+            raise ModelError(f"Model() takes the folder of the preprocessor's JSON output, not {str(json_dir)!r}: use "
+                             "Model(pydyn.run_preprocessor('file.mod'))")
         text = (json_dir / "modfile.json").read_text()
         try:
             mf = json.loads(text)
@@ -173,8 +176,12 @@ class Model:
             text = re.sub(r'("period2"\s*:\s*"[^"\n]*")"', r"\1", text)
             # ... the same after a number in shock_paths blocks: "period2" :1", "value": ...
             text = re.sub(r'("period2"\s*:\s*-?\d+)"(?=\s*,\s*"value")', r"\1", text)
-            # ... a missing comma in model_comparison lists, a missing quote in matched_irfs_weights ...
-            text = re.sub(r'("name":\s*"[^"\n]*")("prior":)', r"\1, \2", text)
+            # ... model_comparison lists: no comma before "prior", and one object with a repeated "name" for all the models ...
+            pair = r'"name":\s*"[^"\n]*",?\s*"prior":\s*"[^"\n]*"'
+            text = re.sub(r'"filename_list":\s*\{((?:' + pair + r'(?:,\s*)?)+)\}', lambda mo: '"filename_list": [' + ", ".join(
+                '{"name": "%s", "prior": "%s"}' % m for m in re.findall(r'"name":\s*"([^"\n]*)",?\s*"prior":\s*"([^"\n]*)"', mo.group(1)))
+                + "]", text)
+            # ... a missing quote in matched_irfs_weights ...
             text = re.sub(r'("exo\d":\s*)([A-Za-z_]\w*")', r'\1"\2', text)
             # ... the restrictions of markov_switching, repeated as an object without a name after the options: }, {{...}, {...}} ...
             text = re.sub(r'("statementName": "markov_switching", "options": \{[^{}]*\}), \{\{.*\}\}\}', r"\1}", text)

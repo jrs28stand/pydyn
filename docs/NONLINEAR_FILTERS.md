@@ -12,7 +12,7 @@ statement about every model.
 
 | Situation | Use | Why |
 |---|---|---|
-| Mild curvature, many evaluations (mode finding, first look) | `nlkf` | about 0.02 s per likelihood; no random numbers |
+| Mild curvature, many evaluations (mode finding, first look) | `nlkf` | about 0.02 s per likelihood; no random numbers. With many states and shocks see [the warning below](#nlkf-large-models) |
 | Any curvature, moderate cost | `gf` with `distribution_approximation=montecarlo` | within 1.1 log points of the reference in every case measured (differences between parameter vectors: 1.6) |
 | Final results, strong curvature, checks of the two above | `sis` or `apf`, 20,000 particles or more | consistent: the error vanishes with the number of particles |
 | Small measurement errors (10% of the standard deviation or less) | `apf`, or `cpf` with `cpf_weights=murrayjonesparslow` | `sis` needs very many particles |
@@ -55,6 +55,29 @@ four curved models, gives errors of -0.4, -9.6, -38.7 and -74.6 for `gf` where `
 **`nlkf` uses a normal density.** It ignores the skewness of the observables, so its error in one sample is proportional to the curvature, with
 either sign. Over 12 data sets with 3 states and curvature 0.05 the mean error was -0.44 (standard error 0.24) complete and -0.21 (0.12) with gaps; the Monte Carlo
 `gf` had -0.03 (0.08) and -0.02 (0.03).
+
+<a id="nlkf-large-models"></a>
+**The default `nlkf` can be far off in large models.** One user's model with 10 observed series gave a log likelihood of -985.1 with the
+default sigma points and -916.4 with exact second moments, at order 2. `unscented_kappa = 3 - (states + shocks)` gave -918.2.
+
+The reason is the unscented rule with Dynare's defaults (`alpha` 1, `beta` 2, `kappa` 1). Take `n` = states + shocks and a unit normal `x`.
+The rule's variance of `x(i)^2` is `n + 2`; the true value is 2. Its variance of `x(i)*x(j)` is 0; the true value is 1. So squared terms are
+overstated more the larger the model, and cross terms are lost. How much this matters depends on which of the two dominates.
+The random models in the table above have many cross terms, which hides the problem.
+With `kappa = 3 - n` the variance of a square is 4 (2 with `unscented_beta = 0`). Cross terms stay lost. The central weight is then negative,
+so the filtered covariance need not be positive definite.
+
+To check a large model, compare with `sis`, `apf` or `gf` with `distribution_approximation=montecarlo`, or run `nlkf` again with another `kappa`:
+
+```
+options_.particle.unscented.kappa = -27;    // in the .mod file, before estimation: 30 states and shocks
+```
+
+```python
+NonlinearEstimation(model, filter_algorithm="nlkf", unscented_kappa=-27)
+```
+
+`particle_filter_options=('unscented_kappa', ...)` refuses negative values, as Dynare does. The default is Dynare's and is unchanged.
 
 **Sigma points get the variance of quadratic terms wrong (a property of the rules, not a Dynare bug).** With 2n+1 or 2n nodes the mean of a
 quadratic function of a normal vector is exact, but its variance is not. Share of the true variance of the quadratic part captured in one step

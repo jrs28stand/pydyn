@@ -1992,6 +1992,98 @@ Dyn = _node("Dyn", "k text")
 Unparsed = _node("Unparsed", "text why")
 FuncDef = _node("FuncDef", "name ins outs body text")
 
+
+class HostFunc(FuncDef):
+    """A function with nested functions.  It and they run in the interpreter only: the translators take plain FuncDef."""
+    __slots__ = ()
+
+
+class NestedFunc(HostFunc):
+    """A function written inside another: ``parent``, and ``shared``, the variables that are the parent's (those the parent's
+    own code or header names, but for the nested function's inputs and outputs)."""
+    __slots__ = ("parent", "shared")
+
+
+class _SharedVars(dict):
+    """The workspace of a nested function: the names in ``shared`` are read and written in the parent's ``outer``."""
+
+    def __init__(self, outer, shared):
+        super().__init__()
+        self.outer, self.shared = outer, shared
+
+    def __getitem__(self, k):
+        return self.outer[k] if k in self.shared else dict.__getitem__(self, k)
+
+    def __setitem__(self, k, v):
+        if k in self.shared:
+            self.outer[k] = v
+        else:
+            dict.__setitem__(self, k, v)
+
+    def __delitem__(self, k):
+        if k in self.shared:
+            del self.outer[k]
+        else:
+            dict.__delitem__(self, k)
+
+    def __contains__(self, k):
+        return k in self.outer if k in self.shared else dict.__contains__(self, k)
+
+    def __iter__(self):
+        yield from dict.__iter__(self)
+        yield from (k for k in self.shared if k in self.outer)
+
+    def __len__(self):
+        return sum(1 for _ in self)
+
+    def get(self, k, default=None):
+        return self[k] if k in self else default
+
+    def pop(self, k, *default):
+        if k in self:
+            v = self[k]
+            del self[k]
+            return v
+        return dict.pop(self, k, *default)
+
+    def setdefault(self, k, v=None):
+        if k not in self:
+            self[k] = v
+        return self[k]
+
+    def update(self, *a, **kw):
+        for k, v in dict(*a, **kw).items():
+            self[k] = v
+
+    def keys(self):
+        return list(self)
+
+    def items(self):
+        return [(k, self[k]) for k in self]
+
+    def values(self):
+        return [self[k] for k in self]
+
+    def copy(self):
+        return dict(self.items())
+
+    def clear(self):
+        for k in list(self):
+            del self[k]
+
+
+def _own_names(f):
+    """The variables a function's header and own code name (nested functions are not in ``f.body``)."""
+    names = set(f.ins) | set(f.outs)
+    for n in walk(f.body):
+        if isinstance(n, Id):
+            names.add(n.name)
+        elif isinstance(n, For):
+            names.add(n.var)
+        elif isinstance(n, Global):
+            names.update(n.names)
+    return names
+
 _BLOCK_END = {"end", "else", "elseif", "case", "otherwise", "catch", "function"}
 
 
@@ -2003,7 +2095,7 @@ class Parser:
         self.idx_depth = 0
         self.in_mat = [False]
         self.end_functions = self._functions_use_end()
-        self.nested = []                         # functions defined inside another one
+        self.nested = []             # the nested functions found, in file order
 
     # ---- helpers
     @property
@@ -2313,7 +2405,8 @@ class Parser:
         while self.t.k != "eof":
             if self.is_kw("function"):
                 f = self.funcdef()
-                for g in (f, *self.nested):
+                funcs.setdefault(f.name, f)
+                for g in self.nested:
                     funcs.setdefault(g.name, g)
                 self.nested = []
                 continue
@@ -2637,7 +2730,7 @@ class Parser:
                 continue
             raise ParseError("invalid target of an assignment")
 
-    def funcdef(self):
+    def funcdef(self, nested=False):
         line0 = self.t.line
         self.i += 1
         outs, ins = [], []
@@ -2670,13 +2763,15 @@ class Parser:
                     raise ParseError("bad function declaration")
                 self.i += 1
             self.i += 1
-        body, nested = [], []
+        body, children = [], []
         while True:
             t = self.t
-            if t.k == "kw" and t.v == "function" and self.end_functions:       # a function nested in this one
-                nested.append(self.funcdef())
+            if t.k == "kw" and t.v == "function" and self.end_functions:
+                children.append(self.funcdef(nested=True))           # its own ``end`` closes it
                 continue
             if t.k == "eof" or (t.k == "kw" and t.v == "function"):
+                if nested:
+                    raise ParseError(f"nested function '{name}' without 'end'")
                 break
             if t.k == "kw" and t.v == "end":
                 if not self.end_functions:
@@ -2688,31 +2783,13 @@ class Parser:
             s = self.statement()
             if s is not None:
                 body.append(s)
-        if nested:
-            mine = set(ins) | set(outs) | _assigned_names(body)
-            for f in nested:
-                shared = ({n.name for st in f.body for n in walk(st) if type(n) is Id} | _assigned_names(f.body)) & mine - set(f.ins) - set(f.outs)
-                if shared:
-                    raise ParseError(f"the nested function {f.name} shares the variable {sorted(shared)[0]} with {name} (not supported)")
-            self.nested += nested
-        return FuncDef(name, ins, outs, body, self.src(line0))
-
-
-def _assigned_names(body):
-    """The variables that the statements assign (also in blocks inside them)."""
-    out = set()
-    for st in body:
-        for n in walk(st):
-            if type(n) is Assign:
-                for x in n.targets:
-                    while x is not None and type(x) is not Id:
-                        x = getattr(x, "base", None)
-                    if x is not None:
-                        out.add(x.name)
-            elif type(n) is For:
-                x = n.var
-                out.add(x if isinstance(x, str) else getattr(x, "name", ""))
-    return out
+        cls = NestedFunc if nested else HostFunc if children else FuncDef
+        f = cls(name, ins, outs, body, self.src(line0))
+        for g in children:
+            g.parent = f
+            g.shared = frozenset(_own_names(f) - set(g.ins) - set(g.outs))
+            self.nested.append(g)
+        return f
 
 
 def parse(text_or_lines):
@@ -5771,6 +5848,82 @@ def _optget(o, name, default=None):
     return v
 
 
+@bi("conv")
+def _conv(I, a, nout):
+    """``conv (a, b, shape)`` of Octave 8.4 (conv.m over conv2): the sum runs over the second vector, adding the first times one
+    element of the second at a time, which gives Octave's bits."""
+    _nargs(a, 2, 3, "conv")
+    shape = _str(a[2], "conv").lower() if len(a) > 2 else "full"
+    u, v = farr(a[0]), farr(a[1])
+    if not all(x.ndim == 2 and min(x.shape) == 1 for x in (u, v)):
+        raise MatlabError("conv: both arguments A and B must be vectors")
+    if shape not in ("full", "same", "valid"):
+        raise MatlabError('conv: SHAPE argument must be "full", "same", or "valid"')
+    if np.iscomplexobj(u) or np.iscomplexobj(v):
+        raise Unsupported("conv of complex vectors", "function")
+    row_u, row_v = u.shape[0] == 1, v.shape[0] == 1
+    u, v = u.ravel(order="F").astype(float), v.ravel(order="F").astype(float)
+    n, m = u.size, v.size
+    y = np.zeros(n + m - 1)
+    for j in range(m):
+        y[j:j + n] += u * v[j]
+    if shape == "full":
+        as_row = (n > m and row_u) or (n <= m and row_v)
+    else:
+        as_row = row_u
+        start = (m - 1 + 1) // 2 if shape == "same" else m - 1
+        y = y[start:start + (n if shape == "same" else max(n - m + 1, 0))]
+    return [ret(y.reshape((1, -1) if as_row else (-1, 1)))]
+
+
+@bi("fminsearch")
+def _fminsearch(I, a, nout):
+    """``[x, fval, exitflag, output] = fminsearch (fcn, x0, options, ...)`` of Octave 8.4 (:func:`pydyn.fminsearch.fminsearch`,
+    the port mode_compute=7 uses).  Options ``TolX``, ``TolFun``, ``MaxIter``, ``MaxFunEvals``; ``Display`` is accepted and
+    nothing is printed; ``FunValCheck`` on and ``OutputFcn`` are refused; other fields are not read, as Octave."""
+    from .fminsearch import fminsearch
+    if len(a) < 2:
+        raise Unsupported("fminsearch with a problem structure", "function")
+    f = _callable(I, a[0])
+    o = a[2] if len(a) > 2 else Struct()
+    if isinstance(o, np.ndarray) and o.size == 0:
+        o = Struct()
+    if not isinstance(o, Struct):
+        raise MatlabError("Invalid call to optimget", "Octave:invalid-fun-call")
+    o = Struct((_opt_key(k), v) for k, v in o.items())
+    if str(_optget(o, "FunValCheck", "off")).lower() == "on":
+        raise Unsupported("fminsearch: FunValCheck = 'on'", "function")
+    if _optget(o, "OutputFcn") is not None:
+        raise Unsupported("fminsearch: OutputFcn", "function")
+
+    def num(name, default):
+        v = _optget(o, name, default)
+        return None if v is None else float(scalar(v))
+    x0 = farr(a[1])
+    shape, extra = x0.shape, list(a[3:])
+    if extra and nout > 1:                   # fminsearch.m: fval = feval (fcn, x), without the extra arguments
+        raise MatlabError("fminsearch: Octave's fminsearch does not pass the extra arguments to fcn when it computes fval "
+                          "(its second output); put them into an anonymous function")
+
+    def fcn(x):
+        v = arr(f(ret(np.asarray(x, float).reshape(shape, order="F")), *extra))
+        if v.size != 1:
+            raise Unsupported("fminsearch of a function whose value is not a scalar", "function")
+        return np.real(v.ravel()[0])
+    x, fval, flag, out = fminsearch(fcn, x0.ravel(order="F"), tol_x=num("TolX", 1e-4), tol_f=num("TolFun", 1e-4),
+                                    max_fun_evals=num("MaxFunEvals", None), max_iter=num("MaxIter", None))
+    output = Struct(iterations=_F(out["iterations"]), funcCount=_F(out["funcCount"]), algorithm=out["algorithm"],
+                    message=out["message"])
+    return [ret(x.reshape(shape, order="F")), _F(fval), _F(flag), output][:max(nout, 1)]
+
+
+@bi("integral", "quadcc", "quad", "quadgk", "quadl", "quadv")
+def _integral(I, a, nout):
+    raise Unsupported("numerical integration (integral, quad*) is not ported: Octave's integral runs its adaptive rule quadcc. "
+                      "For a steady state, write the file's function in Python (steady_state_fn=..., with scipy.integrate)",
+                      "function")
+
+
 @bi("fzero")
 def _fzero(I, a, nout):
     """``[x, fval, info, output] = fzero (fcn, x0, options)`` of Octave 8.4: :func:`pydyn.fzero.fzero`, the port of its
@@ -6267,7 +6420,7 @@ _HOST_GLOBALS = ("M_", "options_", "oo_")
 
 
 class Scope:
-    __slots__ = ("vars", "global_names", "funcs", "is_base", "nargin", "nargout")
+    __slots__ = ("vars", "global_names", "funcs", "is_base", "nargin", "nargout", "func")
 
     def __init__(self, vars=None, funcs=None, is_base=False):
         self.vars = {} if vars is None else vars
@@ -6275,6 +6428,7 @@ class Scope:
         self.funcs = funcs or {}
         self.is_base = is_base
         self.nargin = self.nargout = None
+        self.func = None                 # the FuncDef that runs in this scope
 
 
 class Unit:
@@ -6920,12 +7074,13 @@ class Interpreter:
     compile_loops = True
 
     def call_user(self, f, funcs, args, nargout):
-        if self.compile_straight:
+        plain = type(f) is FuncDef               # no nested functions: the translators may take it
+        if plain and self.compile_straight:
             from . import matlab_compile
             r = matlab_compile.try_call(self, f, funcs, args, nargout)
             if r is not None:
                 return r
-        r = _loops().try_function(self, f, funcs, args, nargout) if self.compile_loops else None
+        r = _loops().try_function(self, f, funcs, args, nargout) if plain and self.compile_loops else None
         if r is not None:
             return r
         varargin = bool(f.ins) and f.ins[-1] == "varargin"
@@ -6937,6 +7092,14 @@ class Interpreter:
         if f.outs and f.outs[-1] == "varargout":
             raise Unsupported("varargout")
         sc = Scope(funcs=funcs)
+        sc.func = f
+        if type(f) is NestedFunc:
+            outer = next((s for s in reversed(self.scope_stack) if s.func is f.parent), None)
+            if outer is None:
+                raise Unsupported(f"the nested function {f.name} called after {f.parent.name}, which holds its variables, "
+                                  "has returned", "function")
+            sc.vars = _SharedVars(outer.vars, f.shared)
+            sc.global_names |= outer.global_names & f.shared
         for nm, v in zip(f.ins[:nfixed], args):
             if nm != "~":
                 sc.vars[nm] = v
@@ -9124,6 +9287,8 @@ class _Translator:
         self.funcs = unit.funcs
         if unit.is_script or unit.body:
             raise TranslationError("not a pure function file")
+        if any(type(x) is not FuncDef for x in self.funcs.values()):
+            raise TranslationError("nested functions")
         for f in self.funcs:
             _pyname(f)
 

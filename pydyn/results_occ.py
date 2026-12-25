@@ -233,6 +233,58 @@ class OccbinMixin:
         for k, v in self._occbin_setup_options(self.M_, self.options_, given)[1].items():
             self.leave_options("occbin." + k, v)
 
+    def st_occbin_write_regimes_xls(self, st):
+        """``+occbin/write_regimes_to_xls.m``: the regimes of oo_.occbin.<type>.regime_history in
+        <dname>/Output/<filename>.xlsx, sheet Regimes."""
+        from .xlswrite import write_sheet, XlsWriteError
+        from .occbin_filter import regime_table
+        from .dynare_bugs import dynare_bug
+        R = _R()
+        for k, v in (st.get("options") or {}).items():
+            self.set_options("occbin." + k, R.option_value(v, k))
+        kind = self.opt_raw("occbin.write_regimes.type")
+        kind = "simul" if kind is None else str(kind)
+        if kind.lower() not in ("simul", "smoother"):
+            raise R.ResultsError("write_regimes_to_xls: output type can only be simul or smoother.")
+        occ = self.oo_.get("occbin")
+        part = occ.get(kind) if isinstance(occ, Struct) else None
+        if not (isinstance(part, Struct) and "regime_history" in part):
+            raise R.ResultsError("write_regimes_to_xls: the required field does not exist")
+        history = part["regime_history"]
+        history = [history] if isinstance(history, Struct) else list(history.elems)
+        periods = self.opt_raw("occbin.write_regimes.periods")
+        periods = [] if periods is None else [float(v) for v in np.asarray(farr(periods), float).ravel(order="F")]
+        periods = periods or [float(i + 1) for i in range(len(history))]
+        if len(periods) > len(history):
+            raise R.ResultsError(f"write_regimes_to_xls: {len(periods)} periods asked, the regime history has {len(history)}")
+        sufs = [""] if "regime" in history[0] else ["1", "2"]
+        head = ["time"]
+        for s in sufs:
+            head += ["regime_sequence" + ("_" + s if s else ""), "starting_period_of_regime" + ("_" + s if s else "")]
+
+        rh = [[tuple(np.asarray(farr(h[k + s]), float).ravel().tolist() for k in ("regime", "regimestart")) for s in sufs]
+              for h in history]
+        # write_regimes_to_xls.m labels the rows with ``periods`` but reads regime_history(tp), the tp-th period
+        # (occbin-write-regimes-rows)
+        replicate = bool(getattr(self.model, "_replicate_dynare_bugs", False))
+        labels = [int(p) for p in periods]
+        if not all(1 <= t <= len(history) for t in labels):
+            if not dynare_bug("occbin-write-regimes-rows", replicate, self.model):
+                raise R.ResultsError(f"write_regimes_to_xls: periods must lie in 1..{len(history)} (the regime history has one entry "
+                                     "per period with shocks); replicate_dynare_bugs=True labels the first regimes with them, as Dynare does")
+            table = regime_table(rh[:len(labels)], dynare_indexing=True)
+        else:
+            table = regime_table(rh, labels, replicate_dynare_bugs=replicate, run=self.model)
+        rows = [head] + [[time] + [row[k] for k in list(row)[1:]] for time, row in zip(periods, table)]
+        name = self.opt_raw("occbin.write_regimes.filename")
+        name = f"{self.name}_occbin_regimes" if name is None else str(name)
+        path = self.dname_dir() / "Output" / f"{name}.xlsx"
+        try:
+            path.unlink(missing_ok=True)
+            write_sheet(path, "Regimes", rows)
+        except XlsWriteError as exc:
+            raise R.ResultsError(f"occbin_write_regimes_xls: {exc}") from None
+
     def st_occbin_solver(self, st):
         """``[oo_.dr, oo_.occbin.simul] = occbin.solver(M_, options_, oo_.dr, ...)``."""
         R = _R()

@@ -12,6 +12,8 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
+import time
 import uuid
 from pathlib import Path
 
@@ -166,8 +168,6 @@ def model_files(exe, expanded: str, stem: str, mod_dir: Path, extra_args=()) -> 
     which decides a steady-state check at ``solve_tolf`` when the equation is a difference of numbers of order 1e13
     (estimation/hssmc/dsge_base_hssmc).  Run the preprocessor once more, in a scratch folder next to the .mod file, on the
     macro-expanded source, and keep the files; the scratch folder is removed.  Empty dicts if the second run fails."""
-    import shutil
-    import tempfile
     want_tex = bool(_LATEX_MODEL_STATEMENT.search(_blank_comments_and_strings(expanded)))
     scratch = Path(tempfile.mkdtemp(prefix=".pydyn_latex_", dir=mod_dir))
     try:
@@ -204,46 +204,94 @@ def run_preprocessor(mod_file: str | os.PathLike, preprocessor: str | None = Non
     """Run the preprocessor on ``mod_file`` and return the directory holding the JSON files."""
     mod_file = Path(mod_file).resolve()
     exe = find_preprocessor(preprocessor)
-    # ``savemacro=<file>`` makes the same preprocessor run also write the macro-expanded source (no second run: about 0.3 ms and one
-    # temporary file in the .mod folder, removed at once): the JSON drops ``homotopy_setup(from_initval_to_endval)``
+    mod_dir = mod_file.parent
+    # Several processes may load one .mod file at once, and the preprocessor writes <name>/model/json in place.  So it never
+    # runs there: the macro pass writes only the expanded source (``onlymacro``; the JSON drops
+    # ``homotopy_setup(from_initval_to_endval)``), the run that writes the JSON works on that source in a folder of this run's
+    # own, and the finished files replace the shared ones, one rename each.
     macro = mod_file.parent / f".pydyn_macro_{os.getpid()}_{uuid.uuid4().hex[:8]}.mod"
-    cmd = [exe, mod_file.name, "json=compute", "onlyjson", f"savemacro={macro.name}", *extra_args]
+    scratch = Path(tempfile.mkdtemp(prefix=".pydyn_pre_", dir=mod_dir))
     try:
-        res = subprocess.run(cmd, cwd=mod_file.parent, capture_output=True, text=True)
-        expanded = macro.read_text(errors="replace") if macro.is_file() else None
+        res = subprocess.run([exe, mod_file.name, f"savemacro={macro.name}", "onlymacro", *extra_args], cwd=mod_dir,
+                             capture_output=True, text=True)
+        expanded = macro.read_text(errors="replace") if res.returncode == 0 and macro.is_file() else None
+        if expanded is not None:
+            shutil.copyfile(macro, scratch / mod_file.name)
+            res = subprocess.run([exe, mod_file.name, "json=compute", "onlyjson", *extra_args], cwd=scratch,
+                                 capture_output=True, text=True)
+        if res.returncode != 0 or expanded is None:
+            # the messages must give the user's own file and line numbers: what a run on the file itself says
+            own = subprocess.run([exe, mod_file.name, "json=compute", "onlyjson", *extra_args], cwd=mod_dir,
+                                 capture_output=True, text=True)
+            res = own if own.returncode != 0 else res
+            _stop(mod_file, res)
+        made = scratch / mod_file.stem / "model" / "json"
+        if not (made / "modfile.json").exists():
+            raise RuntimeError(f"no JSON output of the preprocessor for {mod_file}:\n{res.stdout}\n{res.stderr}")
+        _publish(mod_file, exe, expanded, made, extra_args)
     finally:
-        if macro.is_file():
-            macro.unlink()
-    if res.returncode != 0:
-        if "stof" in (res.stderr or "") + (res.stdout or ""):
-            raise RuntimeError("the preprocessor of Dynare 7.2 cannot write the model as JSON, which pydyn needs: a model "
-                               "equation has a number outside the range of a single-precision float (above about 3.4e38, or non-zero and below "
-                               "1.2e-38 in absolute value, e.g. 1e-300; NumConstNode::writeJsonAST calls std::stof). Dynare itself accepts "
-                               "the file. Give the number to a parameter (tiny = 1e-300;) and use the parameter in the equation")
-        raise RuntimeError(failure_message(mod_file, res))
-    out = mod_file.parent / mod_file.stem / "model" / "json"
-    if not (out / "modfile.json").exists():
-        raise RuntimeError(f"no JSON output in {out}")
-    facts = {"homotopy_setup": homotopy_setup_flags(expanded) if expanded is not None else None,
-             "shocks_surprise": shocks_surprise_flags(expanded) if expanded is not None else None,
-             "bvar": bvar_arguments(expanded) if expanded is not None else None,
+        macro.unlink(missing_ok=True)
+        shutil.rmtree(scratch, ignore_errors=True)
+    return mod_dir / mod_file.stem / "model" / "json"
+
+
+def _stop(mod_file, res):
+    if "stof" in (res.stderr or "") + (res.stdout or ""):
+        raise RuntimeError("the preprocessor of Dynare 7.2 cannot write the model as JSON, which pydyn needs: a model "
+                           "equation has a number outside the range of a single-precision float (above about 3.4e38, or non-zero and below "
+                           "1.2e-38 in absolute value, e.g. 1e-300; NumConstNode::writeJsonAST calls std::stof). Dynare itself accepts "
+                           "the file. Give the number to a parameter (tiny = 1e-300;) and use the parameter in the equation")
+    raise RuntimeError(failure_message(mod_file, res))
+
+
+def _replace(src: Path, dst: Path):
+    """``os.replace``, again for a moment where the system refuses it while another process reads ``dst`` (Windows)."""
+    for attempt in range(50):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == 49:
+                raise
+            time.sleep(0.02)
+
+
+def _publish(mod_file: Path, exe: str, expanded: str, made: Path, extra_args):
+    """Add pydyn's own files to the JSON of this run (in ``made``) and move everything into <name>/model/json."""
+    facts = {"homotopy_setup": homotopy_setup_flags(expanded),
+             "shocks_surprise": shocks_surprise_flags(expanded),
+             "bvar": bvar_arguments(expanded),
              "macro_options": list(extra_args)}           # -D/-I: later macro passes (pydyn.epilogue.macro_expanded_text) reuse them
-    tex, mfiles = model_files(exe, expanded, mod_file.stem, mod_file.parent, extra_args) if expanded is not None else ({}, {})
+    tex, mfiles = model_files(exe, expanded, mod_file.stem, mod_file.parent, extra_args)
     facts[SVAR_LINES] = mfiles.pop(SVAR_LINES, None)
     het = mfiles.pop(HET_FILES, None)
-    (out / HET_M_FILE).unlink(missing_ok=True)
     if het:
-        (out / HET_M_FILE).write_text(json.dumps(het))
-    (out / MACRO_FACTS_FILE).write_text(json.dumps(facts))
-    rm = out / RESID_M_FILE
-    rm.unlink(missing_ok=True)
+        (made / HET_M_FILE).write_text(json.dumps(het))
+    (made / MACRO_FACTS_FILE).write_text(json.dumps(facts))
     if len(mfiles) == len(RESID_M_NAMES):
-        rm.write_text(json.dumps(mfiles))
-    lat = out / LATEX_DIR
-    if lat.is_dir():
-        shutil.rmtree(lat, ignore_errors=True)
+        (made / RESID_M_FILE).write_text(json.dumps(mfiles))
     if tex:
-        lat.mkdir()
+        (made / LATEX_DIR).mkdir()
         for k, v in tex.items():
-            (lat / k).write_text(v)
-    return out
+            (made / LATEX_DIR / k).write_text(v)
+    out = mod_file.parent / mod_file.stem / "model" / "json"
+    out.mkdir(parents=True, exist_ok=True)
+    names = {p.name for p in made.iterdir() if p.is_file()}
+    for name in sorted(names):
+        _replace(made / name, out / name)
+    for name in ("steady_state_model.json", "params_derivs.json", "static_params_derivs.json", RESID_M_FILE, HET_M_FILE):
+        if name not in names:                     # left by an earlier version of the file
+            (out / name).unlink(missing_ok=True)
+    lat = out / LATEX_DIR
+    if tex:
+        lat.mkdir(exist_ok=True)
+        for k in tex:
+            _replace(made / LATEX_DIR / k, lat / k)
+    for p in list(lat.glob("*")) if lat.is_dir() else []:
+        if p.name not in tex:
+            p.unlink(missing_ok=True)
+    if not tex:
+        try:
+            lat.rmdir()
+        except OSError:
+            pass

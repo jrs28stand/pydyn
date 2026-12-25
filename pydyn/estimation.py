@@ -97,6 +97,7 @@ from . import _ckernel, kalman
 from . import refblas as _rb
 from . import reflapack as _rl
 from . import _parallel
+from . import options as _opt
 from .dynare_bugs import dynare_bug, scoped as _scoped, warn_outer
 from .declared import is_skew
 from .model import ModelError, with_skewness
@@ -1413,7 +1414,9 @@ _OPTIMIZER_STRUCTS = {
                     "maxfcallfactor": "MaxFunEvalFactor", "delta_factor": "InitialSimplexSize", "verbosity": "verbosity"}),
     9: ("cmaes", {"TolFun": "TolFun", "TolX": "TolX", "MaxIter": "MaxIter", "MaxFunEvals": "MaxFunEvals"}),
     10: ("simpsa", {"TOLFUN": "TolFun", "TOLX": "TolX", "TEMP_END": "EndTemperature", "MAX_ITER_TOTAL": "MaxIter",
-                    "MAX_FUN_EVALS": "MaxFunEvals"}),
+                    "MAX_FUN_EVALS": "MaxFunEvals",
+                    **{k: "@" + k for k in ("COOL_RATE", "INITIAL_ACCEPTANCE_RATIO", "MIN_COOLING_FACTOR", "MAX_ITER_TEMP",
+                                            "MAX_ITER_TEMP_FIRST", "MAX_ITER_TEMP_LAST", "MAX_TIME")}}),
     101: ("solveopt", {k: k for k in ("TolX", "TolFun", "MaxIter", "verbosity", "TolXConstraint", "SpaceDilation", "LBGradientStep")}),
 }
 
@@ -1784,6 +1787,12 @@ class Estimation:
                            + ("; " + "; ".join(notes) if notes else "") + ")")
         if int(opts["order"]) != 1:
             raise NotImplementedError("estimation is implemented for order=1 only")
+        order_cl = _opt.matlab_option(model, "conditional_likelihood.order", default=1)
+        if opts["conditional_likelihood"] and float(np.asarray(order_cl).ravel()[0]) != 1:
+            # dynare_estimation_1.m takes dsge_conditional_likelihood_1 for order 1 only; any other value gives dsge_likelihood
+            warnings.warn("options_.conditional_likelihood.order is not 1: as Dynare 7.2, the estimation uses the ordinary "
+                          "(unconditional) likelihood", _opt.UnsupportedOptionWarning, stacklevel=2)
+            opts["conditional_likelihood"] = False
         opts["estimate_initial_states_endogenous_prior"] = _as_flag(opts["estimate_initial_states_endogenous_prior"])
         if opts["estimate_initial_states_endogenous_prior"]:
             # dynare_estimation_init.m lines 95-107
@@ -1989,6 +1998,11 @@ class Estimation:
         self.prior = Prior(shape, get("mean"), get("std"), get("p3"), get("p4"), names=self.names,
                            replicate_dynare_bugs=getattr(m, "_replicate_dynare_bugs", False))
         self.jscale_individual = get("jscale")
+        if np.any(np.asarray(_opt.matlab_option(m, "initialize_estimated_parameters_with_the_prior_mode", default=False)).ravel()):
+            # set_prior.m: every starting value is replaced by the prior mode (the prior mean for a uniform, which has none)
+            from .samplers import prior_mode
+            init = np.array(prior_mode(self.prior), float)
+            init = np.where(np.isnan(init), self.prior.p1, init)
         self._apply_calibration(init)
         k = np.isnan(init)
         if np.any(k) and not self.prior.is_bayesian:
@@ -3461,7 +3475,8 @@ class Estimation:
 
     def laplace(self, theta, inv_hessian) -> float:
         """Laplace approximation of the log marginal data density."""
-        stdh = np.sqrt(np.diag(inv_hessian))
+        with np.errstate(invalid="ignore"):                  # a negative variance: NaN, said by _check_hessian
+            stdh = np.sqrt(np.diag(inv_hessian))
         if np.any(~np.isfinite(stdh)) or not _ispd(inv_hessian):
             return np.nan
         logdet = np.log(np.linalg.det(inv_hessian / np.outer(stdh, stdh))) + 2 * np.sum(np.log(stdh))
@@ -3506,7 +3521,8 @@ class Estimation:
                 v = float(v[0]) if v.size == 1 else v
             if field in names:
                 out[names[field]] = v
-            elif field not in ("silent", "DisplayInterval", "Display", "DISPLAY", "DispFinal", "DispModulo"):
+            elif field not in ("silent", "DisplayInterval", "Display", "DISPLAY", "DispFinal", "DispModulo", "LogModulo", "LogTime",
+                               "SaveVariables", "WarnOnEqualFunctionValues"):     # these write logs and state files only
                 _opt.warn_once(self.model, f"options_.{name}.{field} is not honoured by pydyn (mode_compute={int(step)})")
         return out
 
@@ -3861,9 +3877,13 @@ class Estimation:
                     return self.objective_score(v)[3]
                 # optim=('UseParallel', true): the finite-difference gradient's evaluations run in worker processes (there is
                 # none to distribute with analytic_derivation, whose gradient is the analytic score)
+                from .fmincon import FminconError
                 with _ParallelGradient(self, use_parallel and not self.analytic_derivation, nfev) as pg:
-                    xs, fs, flag, out_ = _fmincon(fm1, x, self.lb, self.ub, fopt, grad=gm1 if self.analytic_derivation else None,
-                                                  batch=pg.batch)
+                    try:
+                        xs, fs, flag, out_ = _fmincon(fm1, x, self.lb, self.ub, fopt,
+                                                      grad=gm1 if self.analytic_derivation else None, batch=pg.batch)
+                    except FminconError as exc:
+                        raise EstimationError(f"mode_compute=1: {exc}") from None
                 x = xs
                 niter += out_.niter
                 ok = ok and flag > 0
@@ -4032,7 +4052,29 @@ class Estimation:
                 mode.hessian = self.hessian(mode.x)
         return mode
 
+    #: what to do about a Hessian at the mode that is not positive definite (the warning and the samplers' error)
+    NOT_PD_REMEDY = ("Try mode_compute=5 (or another optimiser, or other starting values in estimated_params_init). To sample "
+                     "anyway, give the proposal covariance with the estimation option mcmc_jumping_covariance "
+                     "(prior_variance, identity_matrix or a file; cov= from Python).")
+
+    def _check_hessian(self, mode: ModeResult):
+        """check_hessian_at_the_mode.m: ``chol(hh)``.  Where it fails the search has not found a maximum: a warning, and
+        ``success=False``.  As Dynare, the run goes on."""
+        hh = np.asarray(mode.hessian, float)
+        try:
+            if not np.isfinite(hh).all():
+                raise np.linalg.LinAlgError
+            np.linalg.cholesky(hh)
+        except np.linalg.LinAlgError:
+            text = ("the mode search has not succeeded: (minus) the Hessian at the mode is not positive definite, so the "
+                    "standard deviations and the Laplace approximation are not valid")
+            mode.success = False
+            mode.message = "; ".join(m for m in (mode.message, text) if m)
+            from .dynare_bugs import warn_outer           # said even where a caller silences warnings (pydyn.dynare)
+            warn_outer(f"estimation: {text}. {self.NOT_PD_REMEDY}", UserWarning, stacklevel=3)
+
     def _finish_hessian(self, mode: ModeResult):
+        self._check_hessian(mode)
         if np.isfinite(mode.hessian).all() and np.all(np.diag(mode.hessian) > 0):
             mode.inv_hessian = self.inverse_hessian(mode.hessian)
             if self.prior.is_bayesian:
@@ -4279,7 +4321,12 @@ class Estimation:
                 kind = o["mcmc_jumping_covariance"] if jumping_covariance is None else jumping_covariance
                 inv_h = mode.inv_hessian if isinstance(mode, ModeResult) else None
                 cov = _post.jumping_covariance(self, kind, inv_h)
-            d = np.linalg.cholesky(np.asarray(cov, float)).T          # upper factor, d' d = cov
+            try:
+                d = np.linalg.cholesky(np.asarray(cov, float)).T      # upper factor, d' d = cov
+            except np.linalg.LinAlgError:
+                raise EstimationError("chol: input matrix must be positive definite: the proposal covariance (by default the "
+                                      "inverse of the Hessian at the mode) is not positive definite. "
+                                      + self.NOT_PD_REMEDY) from None
             if np.any(xmode < lb) or np.any(xmode > ub):
                 raise EstimationError("the mode is outside the prior bounds")
             target = o["mh_tune_jscale"] if tune_jscale is None else tune_jscale

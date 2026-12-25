@@ -135,6 +135,7 @@ class CommandsMixin:
             self.push_steady()
             self.pull()
         self.compute_steady(command=True)
+        self.print_steady_state()
 
     def _homotopy_plan(self):
         """``hv`` of steady.m: the rows of options_.homotopy_values, with ``from_initval_to_endval`` a row for every other exogenous
@@ -252,7 +253,8 @@ class CommandsMixin:
         """The driver's ``oo_.dr.eigval = check(M_, options_, oo_);``"""
         self._refresh_options(st)
         self.pull()
-        eig, _, _ = self.compute_check()
+        eig, _, info = self.compute_check()
+        self.print_check(eig, info)
         R = _R()
         dr = self.oo_.get("dr")
         self.set_oo("dr", R.struct_set(dr if isinstance(dr, Struct) else Struct(), "eigval", R.col(eig, True)))
@@ -641,6 +643,9 @@ class CommandsMixin:
         if loglinear and not disc:
             self._log_steady()
         self.tex_model_summary()                    # stoch_simul.m: the TeX tables of the shocks' covariance (options_.TeX)
+        self.print_model_summary()
+        if order <= 2:
+            self.print_decision_rules(names)
         if len(m.Skew_e) and order > 1:
             from .skewed_kalman import warn_ignored
             if order > 2:
@@ -959,7 +964,7 @@ class CommandsMixin:
             self.refuse("oo_.dr", [f"g_{i}" for i in range(order + 1) if f"g_{i}" not in gk]
                         + ([] if "pruning" in D or not self.opt_flag("pruning") else ["pruning"]),
                         "k_order_perturbation's derivative tensors and pruned state space")
-        if m.n_exo_det and not self.opt_flag("k_order_solver") and order <= 2 and not loglin:
+        if m.n_exo_det and not self.opt_flag("k_order_solver") and order <= 2:
             D.update(self._exo_det_rules(dr, order))
         return D
 
@@ -1044,6 +1049,7 @@ class CommandsMixin:
         oo = self.oo_
         theoretical = periods == 0
         self.tex_moments(mom, names, ivar, order)    # disp_th_moments.m / disp_moments.m: the TeX tables (options_.TeX)
+        self.print_moments(mom, names, ivar, order)
         self.set_oo("mean", R.col(mom.mean))
         self.set_oo("var", R.mat(mom.var))
         if theoretical:
@@ -1305,6 +1311,7 @@ class CommandsMixin:
         self._homotopy_fallback_fields(ds, out)
         self.set_oo("deterministic_simulation", ds)
         self.set_oo("gui.ran_perfect_foresight", np.bool_(bool(out["status"])))
+        self.print_perfect_foresight(out["status"])
         if set_series:              # only the statement asks for [oo_, Simulated_time_series]
             self._set_simulated_time_series(first_date)
         return out
@@ -1454,6 +1461,7 @@ class CommandsMixin:
         self._homotopy_fallback_fields(ds, out)
         self.set_oo("deterministic_simulation", ds)
         self.set_oo("gui.ran_perfect_foresight", np.bool_(bool(out["status"])))
+        self.print_perfect_foresight(out["status"])
         self._set_simulated_time_series(first_date)
 
     @staticmethod

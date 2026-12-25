@@ -29,7 +29,7 @@ warnings.simplefilter("ignore")
 import pydyn
 t = time.time()
 try:
-    ws = pydyn.dynare(%(path)r)
+    ws = pydyn.dynare(%(path)r, quiet=True)
     print(json.dumps({"status": "ok", "time": time.time() - t}))
 except pydyn.ResultsError as exc:
     print(json.dumps({"status": "refused" if exc.matlab_message is None else "matlab_error", "msg": str(exc)[:400], "time": time.time() - t}))

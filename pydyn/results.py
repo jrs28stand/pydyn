@@ -38,6 +38,7 @@ import contextlib
 import copy
 import json
 import operator
+import io
 import re
 import time as _time
 import warnings
@@ -73,6 +74,7 @@ from .results_gsa import GsaMixin
 from .results_mi import MiMixin
 from .results_prior import PriorMixin
 from .results_ppf import PriorPosteriorFunctionMixin
+from .printing import PrintingMixin
 from .latex import LatexMixin
 from .pruned_ss import PrunedStateSpaceMixin
 from .results_skew import SkewMixin
@@ -366,6 +368,26 @@ def tag_tree(s, tag):
         if isinstance(v, Struct):
             s[k] = tag_tree(v, f"{tag}.{k}")
     return s
+
+
+def attribute_access(value):
+    """``value`` with every struct in it (also in struct arrays and cells) readable by attribute (``oo_.irfs.y_e``): the plain
+    :class:`Struct` values become :class:`RStruct`, without a tag (the interpreter treats them as before).  In place below the top."""
+    if type(value) is Struct:
+        r = RStruct(value)
+        r.__dict__.update(value.__dict__)
+        value = r
+    if isinstance(value, Struct):
+        for k, v in list(dict.items(value)):
+            new = attribute_access(v)
+            if new is not v:
+                dict.__setitem__(value, k, new)
+    elif isinstance(value, _ml.StructArray):
+        value.elems[:] = [attribute_access(v) for v in value.elems]
+    elif isinstance(value, np.ndarray) and value.dtype == object:
+        for i, v in enumerate(value.flat):
+            value.flat[i] = attribute_access(v)
+    return value
 
 
 # ======================================================================================= interpreter
@@ -716,8 +738,7 @@ DECLARATIONS = {"param_init", "initval", "endval", "histval", "shocks", "mshocks
 #: statements that print or write files only: skipped
 IGNORED = {"write_latex_dynamic_model", "write_latex_static_model", "write_latex_original_model",
            "write_latex_steady_state_model", "model_info", "resid", "model_diagnostics",
-           "dsample", "dynatype", "dynasave",
-           "occbin_write_regimes_xls"}
+           "dsample", "dynatype", "dynasave"}
 #: statements whose options Dynare's driver writes into options_ (the rest declare)
 _NO_OPTIONS_KINDS = {"param_init", "initval", "endval", "histval", "shocks", "mshocks", "estimated_params",
                      "estimated_params_init", "estimated_params_bounds", "varobs"}
@@ -1150,6 +1171,8 @@ class _Core(CommandsMixin):
             self._guard(lambda: self.I.exec_block(body, self.I.base), top=True)
         self.set_oo("time", _F(_time.perf_counter() - t0))           # the driver's last lines: oo_.time = toc(tic0)
         self._save_results()
+        for name in ("M_", "options_", "oo_"):                       # what the caller reads, at any depth
+            self.I.globals[name] = attribute_access(self.I.globals[name])
         return self
 
     def _guard(self, fn, top=False, what=""):
@@ -1274,8 +1297,14 @@ class _Core(CommandsMixin):
     def _ignored_statement_options(self, st):
         """What the statements that only print leave in options_."""
         kind = st["statementName"]
-        if kind == "resid" and st.get("options"):
-            self.write_options(st["options"])
+        if kind == "resid":
+            if st.get("options"):
+                self.write_options(st["options"])
+            self.print_resid()
+        elif kind == "model_info":
+            self.print_model_info()
+        elif kind == "model_diagnostics" and self._printing():
+            _ml._emit("model_diagnostics: pydyn does not run these checks.\n")
         elif kind == "dsample":                         # dsample.m
             self.set_options("smpl", col([float(st["value1"]), float(st["value2"])]))
 
@@ -2055,7 +2084,7 @@ class _FunctionsMixin:
 
 
 
-class Results(_Core, _FunctionsMixin, OccbinMixin, DetShocksMixin, EstimationMixin, BackwardMixin, ExtendedPathMixin, VarModelMixin, ConditionalForecastMixin, FiguresMixin,
+class Results(_Core, _FunctionsMixin, PrintingMixin, OccbinMixin, DetShocksMixin, EstimationMixin, BackwardMixin, ExtendedPathMixin, VarModelMixin, ConditionalForecastMixin, FiguresMixin,
               NextMixin, IdentificationMixin, MiMixin, PriorMixin, PriorPosteriorFunctionMixin, PrunedStateSpaceMixin, ShockPathsMixin,
               MethodOfMomentsMixin, LatexMixin, PosteriorTablesMixin, IdentificationPlotsMixin, GsaMixin, BvarMixin, MsSbvarMixin, HeterogeneityMixin,
               PartialInformationMixin, SkewMixin, TracePlotsMixin, BgpMixin):
@@ -2064,6 +2093,13 @@ class Results(_Core, _FunctionsMixin, OccbinMixin, DetShocksMixin, EstimationMix
     Dynare's commands are methods acting on the live workspace: keyword arguments are written into
     ``options_`` first (``ws.stoch_simul(order=1, irf=20)`` is ``options_.order = 1; options_.irf = 20;
     stoch_simul``) and stay there, as in Dynare."""
+
+    def __repr__(self):
+        m = self.model
+        fields = [str(k) for k in self.oo_.keys()]
+        shown = ", ".join(fields[:12]) + (", ..." if len(fields) > 12 else "")
+        return (f"<pydyn results of {self.name}.mod: {len(m.orig_endo_names)} endogenous variables, {m.n_exo} shocks, "
+                f"{len(m.param_names)} parameters\n oo_: {shown}\n M_, options_, oo_ as in Dynare>")
 
     def _command(self, kind, opts, **extra):
         st = {"statementName": kind, "options": dict(opts), **extra}
@@ -2105,8 +2141,12 @@ class Results(_Core, _FunctionsMixin, OccbinMixin, DetShocksMixin, EstimationMix
 def dynare(mod_file, *options, shocks=None, seed=None, preprocessor=None, functions=None, steady_state_fn=None,
            run=True, nograph=True, nosave=False, steady_state_reuse=True, parallel_workers=None,
            heteroskedastic_steady_state_gain=False, replicate_dynare_bugs=False, order2_solver=None,
-           octave_exact=None) -> Results:
+           octave_exact=None, quiet=False) -> Results:
     """Run a .mod file as Dynare does and return its workspace (:class:`Results`: ``M_``, ``options_``, ``oo_``).
+
+    Dynare's results tables (steady state, model summary, decision rules, moments, estimation results ...) are printed as
+    Dynare prints them; ``noprint``, ``nomoments``, ``nocorr``, ``nofunctions`` and the like are honoured. ``quiet=True``
+    prints nothing at all, the ``disp`` and ``fprintf`` lines of the .mod file included (warnings are still issued).
 
     ``mod_file`` is a path (the preprocessor runs on it, as ``pydyn.run_preprocessor`` does) or the folder of
     JSON files of an earlier run. ``options`` are Dynare's command-line macro options, passed to the preprocessor as ``dynare``
@@ -2128,7 +2168,7 @@ def dynare(mod_file, *options, shocks=None, seed=None, preprocessor=None, functi
     let the Kalman filter switch to its steady-state gain once the shock variances stay constant to the end of the
     sample; faster, and the likelihood moves by the ``riccati_tol`` approximation.
     ``replicate_dynare_bugs`` (pydyn extension, default false): where pydyn corrects a known bug of Dynare 7.2, reproduce
-    Dynare's output instead (the list is in README, "Dynare bugs pydyn corrects"): the smoother's ``kalman_algo=3`` diffuse
+    Dynare's output instead (the list is in docs/DYNARE_BUGS.md): the smoother's ``kalman_algo=3`` diffuse
     recursion and ``filter_initial_state`` period 0, and the date labels of ``plot`` of a ``dseries``.
     ``order2_solver`` (pydyn extension, ``'korder'`` or ``'dynare'``; default ``'dynare'``, ``pydyn.second_order.DYNARE_DEFAULT_ORDER2_SOLVER``): the
     algorithm for order-2 decision rules when the .mod file does not set ``k_order_solver``. ``'dynare'`` is what Dynare 7.2 does
@@ -2170,9 +2210,11 @@ def dynare(mod_file, *options, shocks=None, seed=None, preprocessor=None, functi
     model.order2_solver = resolve_order2_solver(model, order2_solver if order2_solver is not None else DYNARE_DEFAULT_ORDER2_SOLVER)
     res = Results(model, mod_path, shocks=shocks, seed=seed, nograph=nograph)
     res.nosave = nosave
+    res.quiet = bool(quiet)
     if not run:
         return res
-    with run_scope(model):
+    shown = contextlib.redirect_stdout(io.StringIO()) if quiet else contextlib.nullcontext()
+    with run_scope(model), shown:
         if octave_exact is None:
             return res.run()
         from . import reflapack

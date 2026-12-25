@@ -1846,6 +1846,8 @@ def run_while(I, s, sc, base=False):
 
 def run_function(I, f, funcs, args, nout, rt=None, depth=0):
     """The outputs of ``f(args)`` or None (the interpreter has to call it)."""
+    if any(type(x) is not _ml.FuncDef for x in funcs.values()):          # nested functions: the interpreter's scopes
+        return None
     if "varargin" in f.ins or "varargout" in f.outs or len(args) > len(f.ins) or nout > len(f.outs) or not f.outs:
         return None
     sc = _ml.Scope(funcs=funcs)

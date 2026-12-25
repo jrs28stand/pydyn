@@ -452,7 +452,7 @@ def inversion_filter(ob: Occbin, data, obs_idx, err_index, options=None, solver=
 
     The random search of ``csolve`` (when Newton makes no progress) draws from a fresh generator in each period, so the likelihood
     is a function of the parameters. Dynare draws from its global stream, so that the same parameters can give a likelihood on
-    one call and code 304 on the next (``occbin-inversion-filter-rng`` in the README, section "Dynare bugs pydyn corrects"):
+    one call and code 304 on the next (``occbin-inversion-filter-rng`` in docs/DYNARE_BUGS.md):
     ``replicate_dynare_bugs=True`` draws from ``stream`` (an :class:`pydyn.octave_rng.OctaveRandom`, the run's; a new one seeded 0
     if none is given), with a ``DynareBugWarning`` when the search is reached."""
     o = dict(DEFAULTS) if options is None else options
@@ -1850,7 +1850,7 @@ def regime_table(regime_history, periods=None, dynare_indexing=None, replicate_d
 
     ``periods`` (1-based, default all) selects the rows. Dynare 7.2 labels the rows with ``periods``
     but fills them with the first ``len(periods)`` regimes (it indexes ``regime_history(tp)`` with
-    the row number; ``occbin-write-regimes-rows`` in the README, section "Dynare bugs pydyn corrects"):
+    the row number; ``occbin-write-regimes-rows`` in docs/DYNARE_BUGS.md):
     ``replicate_dynare_bugs=True`` reproduces that, with a ``DynareBugWarning`` when it changes a row; by default
     row ``t`` holds the regime of period ``t``. ``dynare_indexing=True/False`` is an explicit override that never warns."""
     rh = list(regime_history)

@@ -187,7 +187,9 @@ class OccbinEstimation(Estimation):
         ob = self.occbin_options
         for k in ("filter.particle.status", "filter.init_periods_using_particles"):
             if ob.get(k):
-                raise NotImplementedError("particle filtering for OccBin models is not implemented")
+                raise NotImplementedError("Dynare's OccBin particle filter is not ported"
+                                          "; pydyn's own particle filter for models with "
+                                          "occbin constraints is obc_filter='particle' (docs/OBC_PARTICLE.md)")
         self.inversion_filter = bool(ob["likelihood.inversion_filter"])
         S = np.array(model.Sigma_e, float)
         if self.inversion_filter:

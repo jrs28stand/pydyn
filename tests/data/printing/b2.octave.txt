@@ -1,0 +1,278 @@
+MODEL SUMMARY
+
+  Number of variables:         4
+  Number of stochastic shocks: 2
+  Number of state variables:   2
+  Number of jumpers:           2
+  Number of static variables:  1
+
+
+MATRIX OF COVARIANCE OF EXOGENOUS SHOCKS
+Variables           e         u
+e            0.000049  0.000000
+u            0.000000  0.000100
+
+POLICY AND TRANSITION FUNCTIONS
+                                   c               k               z               y
+Constant                    2.306354       28.348681               0        3.015328
+(correction)               -0.000263        0.000263               0               0
+k(-1)                       0.035846        0.974256               0        0.035101
+z(-1)                       0.797591        2.066970        0.950000        2.864561
+e                           0.839569        2.175758        1.000000        3.015328
+u                           0.035487        0.964513               0        1.000000
+k(-1),k(-1)                -0.000311       -0.000104               0       -0.000415
+z(-1),k(-1)                 0.004225        0.029121               0        0.033346
+z(-1),z(-1)                 0.229210        1.131457               0        1.360667
+e,e                         0.253972        1.253691               0        1.507664
+u,e                         0.003170       -0.003170               0               0
+u,u                        -0.000290        0.000290               0               0
+k(-1),e                     0.004447        0.030654               0        0.035101
+k(-1),u                    -0.000586        0.000586               0               0
+z(-1),e                     0.482547        2.382014               0        2.864561
+z(-1),u                     0.003011       -0.003011               0               0
+
+
+APPROXIMATED THEORETICAL MOMENTS
+VARIABLE         MEAN  STD. DEV.   VARIANCE
+c              2.3078     0.0525     0.0028
+k             28.3948     1.1011     1.2123
+z              0.0000     0.0224     0.0005
+y              3.0177     0.0955     0.0091
+
+
+
+APPROXIMATED VARIANCE DECOMPOSITION (in percent)
+          e       u
+c     99.91    0.09
+k     99.85    0.15
+z    100.00    0.00
+y     98.88    1.12
+
+
+
+APPROXIMATED MATRIX OF CORRELATIONS
+Variables         c       k       z       y
+c            1.0000  0.9654  0.7840  0.9424
+k            0.9654  1.0000  0.5950  0.8266
+z            0.7840  0.5950  1.0000  0.9368
+y            0.9424  0.8266  0.9368  1.0000
+
+
+
+APPROXIMATED COEFFICIENTS OF AUTOCORRELATION
+Order          1       2       3       4       5
+c         0.9936  0.9863  0.9784  0.9697  0.9605
+k         0.9993  0.9974  0.9943  0.9901  0.9850
+z         0.9500  0.9025  0.8574  0.8145  0.7738
+y         0.9647  0.9405  0.9169  0.8939  0.8715
+
+MODEL SUMMARY
+
+  Number of variables:         4
+  Number of stochastic shocks: 2
+  Number of state variables:   2
+  Number of jumpers:           2
+  Number of static variables:  1
+
+
+MATRIX OF COVARIANCE OF EXOGENOUS SHOCKS
+Variables           e         u
+e            0.000049  0.000000
+u            0.000000  0.000100
+
+POLICY AND TRANSITION FUNCTIONS
+                                   y               c
+Constant                    3.015328        2.306354
+(correction)                       0       -0.000263
+k(-1)                       0.035101        0.035846
+z(-1)                       2.864561        0.797591
+e                           3.015328        0.839569
+u                           1.000000        0.035487
+k(-1),k(-1)                -0.000415       -0.000311
+z(-1),k(-1)                 0.033346        0.004225
+z(-1),z(-1)                 1.360667        0.229210
+e,e                         1.507664        0.253972
+u,e                                0        0.003170
+u,u                                0       -0.000290
+k(-1),e                     0.035101        0.004447
+k(-1),u                            0       -0.000586
+z(-1),e                     2.864561        0.482547
+z(-1),u                            0        0.003011
+
+
+THEORETICAL MOMENTS BASED ON PRUNED STATE SPACE
+VARIABLE         MEAN  STD. DEV.   VARIANCE
+y              3.0177     0.0955     0.0091
+c              2.3078     0.0525     0.0028
+
+
+
+MATRIX OF CORRELATIONS BASED ON PRUNED STATE SPACE
+Variables         y       c
+y            1.0000  0.9424
+c            0.9424  1.0000
+
+
+
+COEFFICIENTS OF AUTOCORRELATION BASED ON PRUNED STATE SPACE
+Order          1       2       3       4       5
+y         0.9646  0.9405  0.9169  0.8939  0.8714
+c         0.9936  0.9863  0.9784  0.9697  0.9605
+
+
+
+APPROXIMATED VARIANCE DECOMPOSITION (in percent)
+          e       u
+y     98.88    1.12
+c     99.91    0.09
+
+MODEL SUMMARY
+
+  Number of variables:         4
+  Number of stochastic shocks: 2
+  Number of state variables:   2
+  Number of jumpers:           2
+  Number of static variables:  1
+
+
+MATRIX OF COVARIANCE OF EXOGENOUS SHOCKS
+Variables           e         u
+e            0.000049  0.000000
+u            0.000000  0.000100
+
+POLICY AND TRANSITION FUNCTIONS
+                                   c               k               z               y
+Constant                    2.306617       28.348418               0        3.015328
+k(-1)                       0.035846        0.974256               0        0.035101
+z(-1)                       0.797591        2.066970        0.950000        2.864561
+e                           0.839569        2.175758        1.000000        3.015328
+u                           0.035487        0.964513               0        1.000000
+
+
+MOMENTS OF SIMULATED VARIABLES
+VARIABLE              MEAN       STD. DEV.        VARIANCE        SKEWNESS        KURTOSIS
+c                 2.312254        0.030315        0.000919       -0.312039       -1.521319
+k                28.607909        0.591939        0.350391       -0.443940       -1.445606
+z                -0.005148        0.016738        0.000280       -0.467162       -0.093342
+y                 3.009015        0.062842        0.003949       -0.334676       -0.772409
+
+
+CORRELATION OF SIMULATED VARIABLES
+VARIABLE         c       k       z       y
+c           1.0000  0.9328  0.7866  0.9245
+k           0.9328  1.0000  0.5111  0.7348
+z           0.7866  0.5111  1.0000  0.9457
+y           0.9245  0.7348  0.9457  1.0000
+
+
+AUTOCORRELATION OF SIMULATED VARIABLES
+VARIABLE         1       2       3       4       5
+c           0.9719  0.9509  0.9272  0.8964  0.8613
+k           0.9905  0.9839  0.9748  0.9634  0.9499
+z           0.9011  0.8235  0.7391  0.6273  0.5028
+y           0.9157  0.8648  0.8159  0.7490  0.6593
+
+
+
+VARIANCE DECOMPOSITION SIMULATING ONE SHOCK AT A TIME (in percent)
+                    e                 u  Tot. lin. contr.
+c              105.04              0.08            105.12
+k              106.48              0.15            106.64
+z              101.01              0.00            101.01
+y              102.55              2.15            104.71
+Note: numbers do not add up to 100 due to non-zero correlation of simulated shocks in small samples
+
+
+MODEL SUMMARY
+
+  Number of variables:         4
+  Number of stochastic shocks: 2
+  Number of state variables:   2
+  Number of jumpers:           2
+  Number of static variables:  1
+
+
+MATRIX OF COVARIANCE OF EXOGENOUS SHOCKS
+Variables           e         u
+e            0.000049  0.000000
+u            0.000000  0.000100
+
+POLICY AND TRANSITION FUNCTIONS
+                                   c               k               z               y
+Constant                    2.306617       28.348418               0        3.015328
+k(-1)                       0.035846        0.974256               0        0.035101
+z(-1)                       0.797591        2.066970        0.950000        2.864561
+e                           0.839569        2.175758        1.000000        3.015328
+u                           0.035487        0.964513               0        1.000000
+
+
+THEORETICAL MOMENTS (HP filter, lambda = 1600)
+VARIABLE         MEAN  STD. DEV.   VARIANCE
+c              2.3066     0.0080     0.0001
+k             28.3484     0.0721     0.0052
+z              0.0000     0.0091     0.0001
+y              3.0153     0.0291     0.0008
+
+
+
+VARIANCE DECOMPOSITION (in percent) (HP filter, lambda = 1600)
+          e       u
+c     99.66    0.34
+k     96.97    3.03
+z    100.00    0.00
+y     89.34   10.66
+
+
+
+MATRIX OF CORRELATIONS (HP filter, lambda = 1600)
+Variables         c       k       z       y
+c            1.0000  0.5309  0.9459  0.9261
+k            0.5309  1.0000  0.2271  0.3211
+z            0.9459  0.2271  1.0000  0.9413
+y            0.9261  0.3211  0.9413  1.0000
+
+
+
+COEFFICIENTS OF AUTOCORRELATION (HP filter, lambda = 1600)
+Order           1        2        3        4        5
+c          0.7527   0.5339   0.3445   0.1843   0.0522
+k          0.9529   0.8524   0.7169   0.5621   0.4001
+z          0.7133   0.4711   0.2711   0.1098  -0.0163
+y          0.6353   0.4225   0.2457   0.1023  -0.0107
+
+MODEL SUMMARY
+
+  Number of variables:         4
+  Number of stochastic shocks: 2
+  Number of state variables:   2
+  Number of jumpers:           2
+  Number of static variables:  1
+
+
+MATRIX OF COVARIANCE OF EXOGENOUS SHOCKS
+Variables           e         u
+e            0.000049  0.000000
+u            0.000000  0.000100
+
+POLICY AND TRANSITION FUNCTIONS
+                                   c               k               z               y
+Constant                    2.306617       28.348418               0        3.015328
+k(-1)                       0.035846        0.974256               0        0.035101
+z(-1)                       0.797591        2.066970        0.950000        2.864561
+e                           0.839569        2.175758        1.000000        3.015328
+u                           0.035487        0.964513               0        1.000000
+
+MODEL SUMMARY
+
+  Number of variables:         4
+  Number of stochastic shocks: 2
+  Number of state variables:   2
+  Number of jumpers:           2
+  Number of static variables:  1
+
+
+MATRIX OF COVARIANCE OF EXOGENOUS SHOCKS
+Variables           e         u
+e            0.000049  0.000000
+u            0.000000  0.000100
+

@@ -1,0 +1,52 @@
+MODEL SUMMARY
+
+  Number of variables:         7
+  Number of stochastic shocks: 1
+  Number of state variables:   3
+  Number of jumpers:           3
+  Number of static variables:  1
+
+
+MATRIX OF COVARIANCE OF EXOGENOUS SHOCKS
+Variables         e_u
+e_u          0.000100
+
+POLICY AND TRANSITION FUNCTIONS
+                                   y              pi               r               u
+u(-1)                      -0.171990        1.719902        0.942819        0.700000
+MULT_1(-1)                  0.045455        0.045455        0.037190               0
+MULT_2(-1)                  0.546373        0.091827       -0.471241               0
+e_u                        -0.245700        2.457002        1.346884        1.000000
+
+
+THEORETICAL MOMENTS
+VARIABLE         MEAN  STD. DEV.   VARIANCE
+y              0.0000     0.0175     0.0003
+pi             0.0000     0.0320     0.0010
+r              0.0000     0.0184     0.0003
+u              0.0000     0.0140     0.0002
+
+
+
+MATRIX OF CORRELATIONS
+Variables          y       pi        r        u
+y             1.0000  -0.0913   0.1426  -0.5401
+pi           -0.0913   1.0000   0.9726   0.8874
+r             0.1426   0.9726   1.0000   0.7560
+u            -0.5401   0.8874   0.7560   1.0000
+
+
+
+COEFFICIENTS OF AUTOCORRELATION
+Order          1       2       3       4       5
+y         0.9833  0.9459  0.8963  0.8403  0.7817
+pi        0.6227  0.3657  0.1921  0.0764  0.0007
+r         0.6424  0.3972  0.2304  0.1180  0.0432
+u         0.7000  0.4900  0.3430  0.2401  0.1681
+
+Approximated value of unconditional welfare:  0.00000000
+
+Approximated value of conditional welfare:
+    - with initial Lagrange multipliers set to 0: 0.00000000
+    - with initial Lagrange multipliers set to steady state: 0.00000000
+
