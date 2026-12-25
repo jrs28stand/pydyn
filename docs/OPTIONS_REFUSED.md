@@ -62,6 +62,8 @@ The other A rows are still refused.
   Octave). `global_stream` has no effect. `algo` stays refused: it would switch Octave to other generators.
 - **`mode_file` with `online`, `dime_mcmc`, `hssmc`, `dsmh`** gives the starting values, as in Dynare (equal to Octave).
 - **`options_.smc_posterior_mode_estimation`** (`hssmc`, `dime_mcmc`): equal to Octave. With `dsmh` and `online` Dynare stops.
+- **`dseries`**: the common transformations and statistics (cumulation, differences, growth rates, `center`, `detrend`, HP
+  filter, `round`, `mean`, `std`, `rename`, `pop`, `remove`) match Octave.
 - **`prefilter` with the online sampler at order 1**: equal to Octave.
 - **`nonlinear_filter_initialization=2` with the online sampler** (orders 1 to 3): equal to Octave. At order 1 the online
   sampler also ignored `nonlinear_filter_initialization=3` and `resampling_threshold` without saying so; both are honoured now.
@@ -95,7 +97,7 @@ The other A rows are still refused.
 | `options_.conditional_likelihood.order` | Order of the conditional likelihood | works, oddly: any value but 1 gives the ordinary likelihood (R) | yes | small, 0.3 h |
 | `options_.simpsa.*` (8 settings) | Settings of the simpsa optimiser (mode_compute=10) | works (S) | yes (port takes them through `optim=`) | small, 1 h |
 | `options_.cmaes.LogModulo`, `.LogTime`, `.SaveVariables`, `.WarnOnEqualFunctionValues` | Logging, saving and warnings of cmaes | no effect on numbers (S) | nothing to do | small, 0.3 h |
-| Estimated initial states with: slice options, heteroskedastic or diffuse filter, prior restrictions, newrat's outer product | Rare combinations | works or unknown (S, not run) | partly | medium, 4 h |
+| Estimated initial states with: the slice sampler's `maximize` and multimodal rotated options, prior restrictions | Rare combinations. (With the heteroskedastic or the diffuse filter Dynare stops, and so does pydyn; newrat cannot occur: the option is for the slice sampler only) | works or unknown (S, not run) | partly | left refused: more than two hours |
 
 ### Solution, forecasts, smoother
 
@@ -121,7 +123,7 @@ The other A rows are still refused.
 | `options_.simul.incomplete_lu.*` (MATLAB line) | Preconditioner settings of the iterative solvers | works (S) | yes, already read; only the refusal blocks it | small, 0.3 h |
 | `check_jacobian_singularity` with expectation errors | Diagnostic of a singular Jacobian | works (S) | yes (ordinary solver) | small, 0.5 h |
 | Settings read nowhere or overwritten before use: `trunc`, `ep.replic_nbr`, `ep.stochastic.method`, `lmmcp.lb/ub`, `global_init_file`, `irf_matching_file.path`, `occbin.shock_decomp.i_var`, `occbin.simul.irfshock`, `plot_shock_decomp.` `endo_names`, `endo_names_tex`, `init_cond_decomp`, `initval`, `orig_varlist`, `steady_state`, `zfull`, `expand`, `filepath`, `opt_gsa.*` (except `.identification`), `options_ident.*`, `number_of_observed_variables`, `obs_nbr` | A MATLAB line writes a field that Dynare never uses from there | no effect (S) | nothing to do: say "no effect" instead of refusing | small, 1 h |
-| The rest of `dseries` (GAPS) | Series transformations, tags, file formats | works | partly | large, 6 h |
+| The rest of `dseries` (`chain`, `backcast`, `insert`, other filters, tags, spreadsheets) | Rare transformations and formats | works | the common ones are done | large, 4 h; left refused |
 
 ## C: keep refusing
 

@@ -53,14 +53,16 @@ Every row below was checked on 2026-12-25 by running a small case. The last colu
 | Semi-structural | `pac.estimate` with `particleswarm`; PAC lags other than 1 and non-additive residuals | (a) |
 | Identification | Dynare's unit test `BrockMirman_PertParamsDerivs.mod` calls internal functions pydyn does not offer from MATLAB lines (`dynamic_g2`, `dynamic_g3`, `identification.legacy_dynamic_g1`, `d2flag = 1`). The numbers are tested directly in `tests/test_mom.py`. (The other unit test, `burnside_3_order_PertParamsDerivs.mod`, runs) | (c) 2 h |
 | Output | Reports: the function form `write(r)` (use `r.write()`); a `compiler` other than a TeX engine from a .mod file (docs/REPORTING.md) | (a) |
-| Data | `dseries`: the transformations, tags and non-MAT file formats that are not listed below | (c) 6 h |
+| Data | `dseries`: `chain`, `backcast`, `insert`, `baxter_king_filter`, the one-sided HP filters, weekly and daily growth rates, tags, spreadsheet files (rarely used in a .mod file) | (c) 4 h |
 
 Supported, although older versions of this file said otherwise: Markov-switching SBVARs (`docs/MS_SBVAR.md`; Dynare 7.2 has no
 MS-DSGE estimation), heterogeneous-agent models (`docs/HETEROGENEITY.md`), whole TaRB chains (checked in the acceptance sweep:
 `fs2000_tarb`, `fs2000_recover_tarb`, `cet_tarb`), the online sampler (`docs/ONLINE.md`), the balanced growth path tools (`docs/BGP.md`), `osr` with
 `opt_algo = 101`, `with_epilogue` in the three decompositions, figures after `squeeze_shock_decomposition`, the LaTeX files of
 forecast and `occbin_graph` figures, `oo_.initval_series`, `oo_.time`, and backward models with `histval` and `maximum_lag > 1`.
-`dseries` covers names, dates, arithmetic, lags and leads, field, brace and paren assignment (Dynare's merge rules) and MAT files.
+`dseries` covers names, dates, arithmetic, lags and leads, the common transformations (cumulation, differences, growth rates,
+centring, detrending, HP filter, rounding), summary statistics, renaming and removing, field, brace and paren assignment
+(Dynare's merge rules), and MAT, `.csv` and `.m` files.
 
 ## 2. The MATLAB interpreter and `pydyn.dynare()`
 

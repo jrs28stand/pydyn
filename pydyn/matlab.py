@@ -7367,6 +7367,8 @@ class Interpreter:
                 vals = self.ev_multi(rhs, sc, 1)
                 if not vals:
                     raise MatlabError("the right-hand side of the assignment returns no value")
+                if getattr(vals[0], "ml_property", False):          # ``x = ts.cumsum``: a method without parentheses
+                    vals = [vals[0].ml_index([])]
                 return self.assign_to(tg[0], vals[0], sc)
             vals = self.ev_multi(s.rhs, sc, len(tg))
             last = max((i for i, x in enumerate(tg) if x is not None), default=-1)
@@ -7614,6 +7616,19 @@ def _obj_builtins():
         wrap(nm, g)
     for nm, f in (("abs", np.abs), ("exp", _libm(np.exp, math.exp)), ("log", _libm(np.log, math.log)), ("sqrt", np.sqrt)):
         _ds_math(nm, f)
+
+    def _ds_method(nm):
+        def g(I, a, nout):
+            if getattr(a[0], "obj_kind", None) != "dseries":
+                raise Unsupported(f"{nm} of this object", "function")
+            from .dseries import _Method
+            with np.errstate(all="ignore"):
+                return _Method(a[0], nm).ml_index(a[1:])
+        wrap(nm, g)
+    from .dseries import _NATIVE as _ds_new, _STATS as _ds_stats
+    for nm in [*_ds_new, *(n + "_" for n in _ds_new), *_ds_stats]:
+        if nm not in ("log", "exp", "abs", "isempty", "exist"):
+            _ds_method(nm)
 
     for nm, fn in (("length", length), ("isempty", isempty), ("isequal", isequal), ("char", char),
                    ("strings", strings), ("min", mn), ("max", mx)):
