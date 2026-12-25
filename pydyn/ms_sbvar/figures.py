@@ -57,8 +57,7 @@ def probabilities(box, p, sizes, tag):
     for i, chain in enumerate(marginal_probabilities(p, sizes), 1):
         name = f"MS-Probabilities, Chain {i}"
         gfx.figure(name)
-        for j in range(chain.shape[1]):
-            gfx.plot(np.arange(1.0, len(chain) + 1), chain[:, j], LineWidth=1.2)
+        gfx.plot(None, chain, LineWidth=1.2)
         gfx.legend([f"Regime {j + 1}" for j in range(chain.shape[1])])
         gfx.title(f"Chain {i}")
         gfx.ylim([0, 1.0])
@@ -68,7 +67,7 @@ def probabilities(box, p, sizes, tag):
 def _panels(box, data, title, tag, folder, word, only=()):
     """One figure per block of ``nvar`` columns, one panel per column, one line per percentile."""
     s, gfx, names = box.s, box.s.gfx, box.labels()
-    n, x = len(names), np.arange(1.0, data.shape[-2] + 1)
+    n = len(names)
     bands = data if data.ndim == 3 else data[None]
     side = math.ceil(math.sqrt(n))
     tex = _tex_names(box)
@@ -82,7 +81,7 @@ def _panels(box, data, title, tag, folder, word, only=()):
         for k in show:
             gfx.subplot(side, side, k + 1)
             for b in bands:
-                gfx.plot(x, b[:, j * n + k])
+                gfx.plot(None, b[:, j * n + k])
             gfx.title(f"{names[k]} {word} {shock}")
         _save(box, tag, folder, f"{title} {shock}", f"{title} {shock}", tex)
 
@@ -96,7 +95,7 @@ def forecast(box, data, title, tag, regime=None):
     if not s.fig_on():
         return
     bands = data if data.ndim == 3 else data[None]
-    x, tex, wide = np.arange(1.0, data.shape[-2] + 1), _tex_names(box, False), data.ndim == 3
+    tex, wide = _tex_names(box, False), data.ndim == 3
     middle = math.ceil(len(bands) / 2) - 1
     end = "" if regime is None or box.bug("regime_figures_overwritten") else f"-regime-{int(regime) + 1}"
     label = f"MS (1) {title}" if len(names) > 4 else title
@@ -110,7 +109,7 @@ def forecast(box, data, title, tag, regime=None):
             gfx.figure(label)
         gfx.subplot(2, 2, j % 4 + 1)
         for i, b in enumerate(bands):
-            gfx.plot(x, b[:, j], **(dict(LineWidth=1.5 if i == middle else 1.1) if wide else {}))
+            gfx.plot(None, b[:, j], **(dict(LineWidth=1.5 if i == middle else 1.1) if wide else {}))
         gfx.title(v)
     _save(box, tag, "Forecast", f"MS-forecast-{page}{end}", label, tex)
 
