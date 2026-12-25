@@ -58,6 +58,8 @@ The other A rows are still refused.
   `plot_regimes` used to be skipped without a word. `occbin.make_chart` still draws nothing.
 
 - `options_.occbin.likelihood.status = false` (linear likelihood): done. It was silently ignored before.
+- **`kalman_algo=4` with correlated measurement errors** already worked, also with `heteroskedastic_filter` (equal to Octave,
+  `tests/test_more_options.py`); the row was out of date. With `filter_covariance` or `smoothed_state_uncertainty` Dynare stops there.
 
 ## B: the owner decides
 
@@ -98,7 +100,6 @@ The other A rows are still refused.
 |---|---|---|---|---|
 | `varexo_det` with `loglinear`: forecast | Forecast with known future shocks, log-linear model | works (R) | yes. **pydyn returns NaN silently for `forecast` after `stoch_simul(loglinear)`: a pydyn bug** | small, 1 h |
 | `options_.solve_randomize_initial_guess = false` | Do not redraw a bad starting point of the steady state | works (R: stops where the default redraws) | yes | small, 0.5 h |
-| `kalman_algo=4` with correlated measurement errors | Diffuse univariate smoother | works (S) | partly | medium, 2 h |
 | `options_.plot_shock_decomp.q2a` | Quarterly-to-annual squeeze of a decomposition | works (S) | partly | medium, 2 h |
 
 ### OccBin
