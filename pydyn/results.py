@@ -2144,10 +2144,11 @@ class Results(_Core, _FunctionsMixin, PrintingMixin, OccbinMixin, DetShocksMixin
         return self._guard_command("occbin_solver", opts)
 
     def _guard_command(self, kind, opts, **extra):
-        from .options import check_names
+        from .options import HONOURED_MATLAB_OPTIONS, MATLAB_COSMETIC, check_names
         from .option_policy import SPECS
         known = set(self.options_.keys()) | {k for s in SPECS.values() for part in ("honoured", "harmless", "refused")
                                              for k in s[part]}
+        known |= set(HONOURED_MATLAB_OPTIONS) | MATLAB_COSMETIC          # pydyn's own options and those of MATLAB lines
         check_names(opts, sorted(known), kind)
         return self._guard(lambda: self._command(kind, opts, **extra))
 

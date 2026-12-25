@@ -27,6 +27,8 @@ PLUMBING = {
     ("bgp.py", 'return f"{v:.17g}" if exact else f"{v:16.12f}"'),
     ("bgp.py", 'exact = not ("bgp_params_12_decimals" in AS_DYNARE or getattr(self.model, "_replicate_dynare_bugs", False))'),
     ("bgp.py", 'if "bgp_params_12_decimals" in AS_DYNARE or getattr(m, "_replicate_dynare_bugs", False):'),
+    # dseries: the model in the workspace carries the flag
+    ("dseries.py", 'return key in AS_DYNARE or bool(getattr(getattr(HOST, "model", None), "_replicate_dynare_bugs", False))'),
     ("dime.py", 'return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))'),
     ("online.py", 'return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))'),
     ("occbin_ppf.py", 'return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))'),
