@@ -313,8 +313,8 @@ def online_filter(est, theta0, opts=None, rng=None, pruning=False, threshold=0.5
     rf = solve(theta0)
     if rf is None:
         raise OnlineError(f"online: the model cannot be solved at the initial parameters: {solve.last_error}")
-    if est.options["prefilter"]:
-        raise OnlineError("online: prefilter is not supported by pydyn with this sampler")
+    if est.options["prefilter"] and order > 1:          # initial_estimation_checks.m
+        raise OnlineError("initial_estimation_checks:: particle filtering does not support the prefilter option")
     Y = np.asarray(est.data, float)
     T = Y.shape[0]
     if np.isnan(Y).any():

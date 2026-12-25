@@ -361,8 +361,8 @@ class NonlinearEstimation(Estimation):
                                       "(dsge_var_likelihood takes precedence over the nonlinear filters); not supported")
         nlo.check_settings_used(options, rest)
         if rest.get("prefilter"):
-            raise NotImplementedError("prefilter with a nonlinear filter: Dynare's nonlinear filters compare the "
-                                      "demeaned data with the levels of the model; not supported")
+            raise NotImplementedError("initial_estimation_checks:: particle filtering does not support the prefilter option "
+                                      "(Dynare 7.2 stops here)")
         user_qz = rest.get("qz_criterium")
         saved = model.options.get("estimation")
         model.options["estimation"] = {}
