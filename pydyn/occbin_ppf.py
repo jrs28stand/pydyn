@@ -162,8 +162,8 @@ def qmc_normals(dim, n, scramble, rng):
                                   "uncertainty)")
     x = _sobol_normals(int(dim), int(n))
     if scramble == 1:
-        rows = np.asarray(rng.randperm(n)).ravel().astype(int) - 1
-        cols = np.asarray(rng.randperm(dim)).ravel().astype(int) - 1
+        rows = np.asarray(rng.randperm(n), int)
+        cols = np.asarray(rng.randperm(dim), int)
         x = x[:, cols][rows]
     return x
 
@@ -305,8 +305,8 @@ class _Updater:
     """conditional_data_density.m for many particles of one period: the update from a known state (no covariance), starting at the
     PKF's regime, and with kalman_update_engine.m where that fails."""
 
-    def __init__(self, ctx, table, i, Y, di, regimesy, regimes0, rule2, exact_python=False):
-        self.ctx, self.i, self.di, self.y2 = ctx, i, di, Y[:, i]
+    def __init__(self, ctx, table, i, Y, data_index, regimesy, regimes0, rule2, exact_python=False):
+        self.ctx, self.i, self.di, self.y2 = ctx, i, data_index[i], Y[:, i]
         self.regimesy, self.regimes0, self.rule2 = regimesy, regimes0, rule2
         self.table = table                                   # regime -> number, over the whole run
         mm = ctx.mm
@@ -315,7 +315,7 @@ class _Updater:
         if not exact_python:
             from . import occbin_kernel as _ok
             try:
-                self.kernel = _ok.Particles(ctx, i, Y, di, regimesy[0], regimes0, rule2)
+                self.kernel = _ok.Particles(ctx, i, Y, data_index, regimesy[0], regimes0, rule2)
             except _ok.GiveUp:
                 pass
 
@@ -660,13 +660,18 @@ class _Period:
                 if np.all((p >= L) & (p <= H)):
                     return p
         X, F = np.empty((ns, n)), np.empty(n)
-        done = 0
-        if self.update.kernel is not None:
-            done = self.update.kernel.slices(x, n, L, H, W, B, mean[:, 0], prior, self.rng, X, F)
-        x = X[:, done - 1].copy() if done else x
-        for k in range(done, n):
+        kernel, (_, UN, _) = self.update.kernel, prior.parts[0]
+        k, tried = 0, -1
+        while k < n:
+            if kernel is not None and not _rl.exact() and k > tried:
+                done = kernel.slices(x, n, L, H, W, B, mean[:, 0], prior.log_det(0), 1.0 / s, UR, UN, self.tol, self.rng, X, F, k)
+                if done > k:
+                    x, k = X[:, done - 1].copy(), done
+                    continue
+                tried = k                        # this iteration in Python, then the kernel again
             x, f, _, _ = slice_iteration(density, x, L, H, W, self.rng, draw)
             X[:, k], F[k] = x, f
+            k += 1
         return X[:, burn:], F[burn:]
 
     # -------------------------------------------------------------- engine.m
@@ -754,7 +759,13 @@ def harmonic_mean(x2, logpo2, tolerance):
     S = _cov(x2.T)
     with np.errstate(all="ignore"):
         try:
-            logdet = 2 * float(_sum(_log(np.diag(_rl.chol(S) if _rl.exact() else np.linalg.cholesky(S)))))
+            if _rl.exact():
+                R, fail = _rl.chol(S)
+                if fail:
+                    raise np.linalg.LinAlgError
+            else:
+                R = np.linalg.cholesky(S)
+            logdet = 2 * float(_sum(_log(np.diag(R))))
         except np.linalg.LinAlgError:
             logdet = np.nan
         iS = np.asarray(_rl.inv(S)) if _rl.exact() else (np.linalg.inv(S) if np.linalg.matrix_rank(S) == npar else np.full(S.shape, np.inf))
@@ -918,7 +929,7 @@ def particle_filter(ctx, Y, a, P, data_index=None, presample=0, kalman_tol=1e-10
                     reg0 = prev[0][1:3] if prev is not None else (base, base)
                     rule2 = ((ctx.T0, ctx.R0, np.zeros(ctx.mm)) if prev is None else ctx.rule(prev[1]) if len(prev) == 2 else prev[1:])
                 step, up, V1 = _smoothed(ctx, res, i, Y, data_index)
-                updater = _Updater(ctx, run.table, i, Y, data_index[i], regy, reg0, rule2, exact_python=python)
+                updater = _Updater(ctx, run.table, i, Y, data_index, regy, reg0, rule2, exact_python=python)
                 period = _Period(run, i, updater, (likx, step.a_prev, step.P_prev, res.P0[i], up["alphahat"], V1))
                 run.a1y, run.P1y = up["a1"][:, 1], up["P1_2"]
                 with np.errstate(all="ignore"):

@@ -20,6 +20,7 @@ from . import kalman
 from . import reflapack as _rl
 from . import obc_options as _op
 from . import occbin_filter as _of
+from . import occbin_ppf as _ppf
 from .estimation import Estimation, EstimationError, _Rejected
 from .occbin import OBC_SELECTIONS, Occbin, OccbinError, canonical_obc
 from .perturbation import BlanchardKahnError
@@ -185,11 +186,6 @@ class OccbinEstimation(Estimation):
             occbin["likelihood_inversion_filter"] = self.obc_filter == "inversion"
         self.occbin_options = _of.occbin_options(model, occbin, "OccbinEstimation")
         ob = self.occbin_options
-        for k in ("filter.particle.status", "filter.init_periods_using_particles"):
-            if ob.get(k):
-                raise NotImplementedError("Dynare's OccBin particle filter is not ported"
-                                          "; pydyn's own particle filter for models with "
-                                          "occbin constraints is obc_filter='particle' (docs/OBC_PARTICLE.md)")
         self.inversion_filter = bool(ob["likelihood.inversion_filter"])
         S = np.array(model.Sigma_e, float)
         if self.inversion_filter:
@@ -392,7 +388,10 @@ class OccbinEstimation(Estimation):
                 lninit = self._init_prior().logpdf(theta[self._i_offset:self._i_offset + len(self._groups["i"])])
                 base_value = base_value - lnendo + lninit
         Y = self._observations(ctx.ob)
-        res = _of.piecewise_kalman_filter(ctx, Y, a, P, self._data_index, int(o["presample"]), o["kalman_tol"],
+        filt = _of.piecewise_kalman_filter
+        if _ppf.requested(self.occbin_options):
+            filt = _ppf.particle_filter
+        res = filt(ctx, Y, a, P, self._data_index, int(o["presample"]), o["kalman_tol"],
                                           base_value=base_value, lik_init=lik_init, harvey=float(o["Harvey_scale_factor"]),
                                           riccati_tol=float(o["riccati_tol"]), no_more_missing=int(self._no_more_missing))
         res.occbin, res.context = ctx.ob, ctx

@@ -67,6 +67,9 @@ def _library():
             L.pydyn_occ_pkf.restype = L.pydyn_occ_ivf.restype = _i
             L.pydyn_occ_pkf.argtypes = [_vp, _vp, _i, _vp, _vp]
             L.pydyn_occ_ivf.argtypes = [_vp, _vp, _i, _vp, _vp, _vp]
+            L.pydyn_occ_particles.restype = L.pydyn_occ_slice.restype = _i
+            L.pydyn_occ_particles.argtypes = [_vp, _vp, _vp, _i] + [_vp] * 7
+            L.pydyn_occ_slice.argtypes = [_vp, _vp, _vp, _vp, _vp, _i, _vp, _vp]
             L.pydyn_occ_uni_fwd.restype = L.pydyn_occ_uni_bwd.restype = None
             L.pydyn_occ_uni_fwd.argtypes = [_i] * 4 + [_vp] * 4 + [_d] + [_vp] * 13
             L.pydyn_occ_uni_bwd.argtypes = [_i] * 4 + [_vp] * 2 + [_d] + [_vp] * 3 + [_i] + [_vp] * 9
@@ -428,6 +431,80 @@ class Pkf:
         for i in range(t - 1, t + 2):
             self.reg[i] = self.core.node(self.regimes[i])
         self.next = t + 1
+
+
+class _Part(ctypes.Structure):
+    _fields_ = [(k, _i) for k in ("guess", "g0", "g1", "i")] + [(k, _vp) for k in ("T2", "R2", "C2")]
+
+
+class _Slice(ctypes.Structure):
+    _fields_ = ([(k, _i) for k in ("ns", "nn", "n", "nu")] + [(k, _vp) for k in ("B", "mean", "iS", "UR", "UN", "lb", "ub", "W", "u")]
+                + [("ld", _d), ("tol", _d), ("x", _vp), ("f", _vp)])
+
+
+class Particles:
+    """The update of many known states in one period (``occbin_ppf._Updater``): conditional_data_density.m."""
+
+    def __init__(self, ctx, i, Y, data_index, regime, regimes0, rule2):
+        zero = dict.fromkeys(("lik", "a0", "a1", "aK", "P0", "P1", "vv", "TT", "RR", "CC", "Fi", "Ki"), np.zeros(max(Y.shape)))
+        self.pkf = Pkf(ctx, Y, data_index, np.zeros(ctx.mm), np.zeros((ctx.mm, ctx.mm)), [], zero, False, False)
+        self.core = self.pkf.core
+        self.nexo = ctx.nexo
+        self.mats = [np.ascontiguousarray(x, float) for x in rule2]
+        node = self.core.node
+        self.part = _Part(node(regime), node(regimes0[0]), node(regimes0[1]), i, *[x.ctypes.data for x in self.mats])
+
+    def run(self, yhat, out, number):
+        """Fills ``out`` (a Sample); the particles that Python has to do."""
+        L, core = self.core.L, self.core
+        N, mm = yhat.shape[1], yhat.shape[0]
+        y = np.ascontiguousarray(yhat.T)
+        lik, reg, y11, eta = np.full(N, np.nan), np.zeros(N, np.int32), np.zeros((N, mm)), np.zeros((N, self.nexo))
+        info, at = np.full(N, -1, np.int32), _i(0)
+        while (st := L.pydyn_occ_particles(core.h, ctypes.byref(self.pkf.c), ctypes.byref(self.part), N, y.ctypes.data, lik.ctypes.data, reg.ctypes.data,
+                                           y11.ctypes.data, eta.ctypes.data, info.ctypes.data, ctypes.byref(at))) < 0:
+            try:
+                core.need(st)
+            except GiveUp:
+                info[at.value:] = -1
+                break
+        ok = info == 0
+        out.lik[ok], out.ok[ok], out.y11[:, ok], out.eta[:, ok] = lik[ok], True, y11[ok].T, eta[ok].T
+        nodes, inv = np.unique(reg[ok], return_inverse=True)
+        out.gid[ok] = np.array([number(core.regime(int(j))) for j in nodes], int)[inv] if len(nodes) else 0
+        return np.flatnonzero(info == -1).tolist()
+
+    def slices(self, x0, n, lb, ub, W, B, mean, ld, iS, UR, UN, tol, rng, X, F, start=0):
+        """``n`` iterations of the slice sampler from iteration ``start``; the number done.  ``rng`` moves on by the numbers used."""
+        core, L = self.core, self.core.L
+        ns = len(x0)
+        x, f = np.empty((n, ns)), np.empty(n)
+        a = [np.ascontiguousarray(v, float) for v in (B, mean, iS, UR, UN, lb, ub, W, x0)]
+        done, need, used = start, _i(0), _i(0)
+        last = a[8]
+        size = 64 * ns * 8
+        while done < n:
+            state = rng.u.get_state()
+            u = rng.u.uniforms(size)
+            s = _Slice(ns, UN.shape[1], n, size, *[v.ctypes.data for v in a[:8]], u.ctypes.data, float(ld), float(tol), x.ctypes.data, f.ctypes.data)
+            used.value = 0
+            k = L.pydyn_occ_slice(core.h, ctypes.byref(self.pkf.c), ctypes.byref(self.part), ctypes.byref(s), last.ctypes.data, done, ctypes.byref(used),
+                                  ctypes.byref(need))
+            rng.u.set_state(state)
+            if used.value:
+                rng.u.uniforms(used.value)
+            moved, done = k > done, k
+            if k:
+                last = np.ascontiguousarray(x[k - 1]) if moved or k > start else last
+            if need.value:
+                try:
+                    core.need(need.value)
+                except GiveUp:
+                    break
+            elif not moved:
+                break
+        X[:, start:done], F[start:done] = x[start:done].T, f[start:done]
+        return done
 
 
 class _Ivf(ctypes.Structure):
