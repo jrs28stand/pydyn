@@ -67,16 +67,16 @@ nk_est 203 and 16; cod_ML_morris 42 and 2.3; ls2003scr 15 and 0.6.
 
 ## Places where Dynare 7.2 looks wrong
 
-No ruling has been given on these, so **both modes do as Dynare**.  They are listed in `AS_DYNARE` in `pydyn/results_gsa.py`; a key taken out of
-that set gives the default mode the corrected behaviour.
+These are registered bugs (ruled on 24 December 2026): pydyn corrects them by default and reproduces Dynare with
+`replicate_dynare_bugs=True`. Each warns once per run, and has a section in the README.
 
-| Key | Dynare 7.2 |
+| Id | Dynare 7.2 |
 |---|---|
-| `reduced_form_needs_tex` | the reduced-form analyses stop unless `options_.TeX=1` |
-| `likelihood_only_stops` | `rmse=1, lik_only=1` stops: `'r2_MC' undefined` |
-| `screening_reads_prior_file` | `morris=1` with `neighborhood_width` stops: the screening reads `_prior.mat`, the sample is in `_mc.mat` |
-| `screening_tex_names` | TeX names of the screening figures belong to other parameters |
-| `fit_at_mode_mixes_series` | `rmse_mode`, `rmse_pmean` and the R2 there are wrong with two or more series (a missing transpose) |
-| `single_series_first_parameter` | with one series the trade-off figure shows the first parameter, not the significant ones |
-| `loglinear_r2_in_levels` | R2 with `loglinear` is too high: the logged series are centred with the steady state in levels |
-| `first_likelihood_data` | the posterior kernel at the draws uses the first data set of the run, also after a command with other data |
+| [`gsa-reduced-form-needs-tex`](../README.md#dynare-bug-gsa-reduced-form-needs-tex) | the reduced-form analyses stop unless `options_.TeX=1` |
+| [`gsa-likelihood-only-stops`](../README.md#dynare-bug-gsa-likelihood-only-stops) | `rmse=1, lik_only=1` stops: `'r2_MC' undefined` |
+| [`gsa-screening-prior-file`](../README.md#dynare-bug-gsa-screening-prior-file) | `morris=1` with `neighborhood_width` stops: the screening reads `_prior.mat`, the sample is in `_mc.mat` |
+| [`gsa-screening-tex-names`](../README.md#dynare-bug-gsa-screening-tex-names) | TeX names of the screening figures belong to other parameters |
+| [`gsa-fit-at-mode-mixes-series`](../README.md#dynare-bug-gsa-fit-at-mode-mixes-series) | `rmse_mode`, `rmse_pmean` and the R2 there are wrong with two or more series (a missing transpose) |
+| [`gsa-single-series-first-parameter`](../README.md#dynare-bug-gsa-single-series-first-parameter) | with one series the trade-off figure shows the first parameter, not the significant ones |
+| [`gsa-loglinear-r2-levels`](../README.md#dynare-bug-gsa-loglinear-r2-levels) | R2 with `loglinear` is too high: the logged series are centred with the steady state in levels |
+| [`gsa-first-likelihood-data`](../README.md#dynare-bug-gsa-first-likelihood-data) | the posterior kernel at the draws uses the first data set of the run, also after a command with other data |
