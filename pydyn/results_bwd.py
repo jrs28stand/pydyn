@@ -216,9 +216,11 @@ class BackwardMixin:
         if fmt != "mat":
             raise Unsupported(f"dseries save in the format '{fmt}' (only 'mat' is written)", "file")
         from .matlab import Cell
+        n = len(ds.names)
+        tags = Struct(**{k: Cell([np.zeros((0, 0)) if x is None else x for x in v], (n, 1)) for k, v in ds.tags.items()})
         tmp = {"INIT__": str(ds.init), "FREQ__": _F(ds.init.freq), "NAMES__": Cell(list(ds.names), (len(ds.names), 1)),
                "TEX__": Cell(list(ds.tex), (len(ds.names), 1)),
-               "OPS__": Cell([np.zeros((0, 0)) for _ in ds.names], (len(ds.names), 1)), "TAGS__": Struct(),
+               "OPS__": Cell([np.zeros((0, 0)) for _ in ds.names], (len(ds.names), 1)), "TAGS__": tags,
                "DATA__": ds.data.copy()}
         sc = self.I.scope_stack[-1]
         old = {k: sc.vars.get(k) for k in tmp}
@@ -535,11 +537,19 @@ class BackwardMixin:
         if fname.endswith(".csv"):
             from .semistructural.csvfile import read_csv
             return read_csv(self.model.json_dir.parents[2] / fname, init)
+        if fname.endswith((".xlsx", ".xls")):
+            return self._dseries_read_xls(fname, init)
         if not fname.endswith(".mat"):
-            raise Unsupported(f"dseries('{fname}'): only MAT-files ('.mat'), '.csv' files and scripts ('.m') can be read", "file")
+            raise Unsupported(f"dseries('{fname}'): only MAT-files ('.mat'), '.csv' and '.xlsx' files and scripts ('.m') can be "
+                              "read", "file")
         path = self.model.json_dir.parents[2] / fname
         if not path.is_file():
             raise MatlabError(f"dseries: file {fname} does not exist!")
+        with open(path, "rb") as f:
+            if f.read(1) == b"#":
+                raise Unsupported(f"dseries('{fname}'): the file is in Octave's text format (what ts.save writes under Octave by "
+                                  "default), which pydyn does not read: save it as a MAT-file (save_default_options('-v7') in "
+                                  "Octave before ts.save) or as .csv", "file")
         try:
             d = loadmat(str(path), squeeze_me=False, chars_as_strings=True, struct_as_record=True)
             init0 = str(d["INIT__"].ravel()[0]) if d["INIT__"].dtype.kind in "US" else str(d["INIT__"])
@@ -548,8 +558,33 @@ class BackwardMixin:
             tex = [str(x.ravel()[0]) if isinstance(x, np.ndarray) else str(x) for x in d["TEX__"].ravel()] if "TEX__" in d else None
         except Exception as exc:  # noqa: BLE001
             raise Unsupported(f"dseries('{fname}'): the file is not a MAT-file written by dseries.save ({exc})", "file") from None
+        tags = {}
+        t = d.get("TAGS__")
+        if t is not None and t.dtype.names:
+            for k in t.dtype.names:
+                cells = t[0, 0][k].ravel(order="F")
+                if len(cells) != len(names):
+                    raise Unsupported(f"dseries('{fname}'): the tag {k} does not have one value per variable", "file")
+                tags[k] = [None if np.size(x) == 0 else str(x.ravel()[0]) if x.dtype.kind in "US" else np.array(x, float)
+                           for x in cells]
         return _ds.DSeries(data, names, init if init is not None else Date.parse(init0),
-                           tex if tex and len(tex) == len(names) else None)
+                           tex if tex and len(tex) == len(names) else None, tags)
+
+    def _dseries_read_xls(self, fname, init):
+        """load_data.m for a spreadsheet: ``load_xls_file_data`` with ``options_.xls_sheet`` and ``options_.xls_range``."""
+        from .dates import Date
+        from .xlsread import read_xlsx, XlsError
+        path = self.model.json_dir.parents[2] / fname
+        if not path.is_file():
+            raise Unsupported(f"dseries('{fname}'): the file does not exist", "file")
+        opts = self.options_
+        sheet, rng = (opts.get(k) for k in ("xls_sheet", "xls_range"))
+        sheet = None if sheet is None or np.size(sheet) == 0 else sheet if isinstance(sheet, str) else float(np.ravel(sheet)[0])
+        try:
+            names, data, first = read_xlsx(path, sheet, rng if isinstance(rng, str) and rng else None)
+        except XlsError as exc:
+            raise Unsupported(f"dseries('{fname}'): {exc}", "file") from None
+        return _ds.DSeries(data, names, init if init is not None else first if first is not None else Date(1, 1))
 
     def _dseries_read_m(self, fname, init):
         """load_m_file_data.m for a script that only assigns numeric vectors (pydyn's data-file evaluator): the variables are

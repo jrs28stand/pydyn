@@ -433,9 +433,8 @@ def test_options_parsing_and_refusals(load):
                               ("nonsense", None, "Unknown posterior_sampling_method")]:
         with pytest.raises(samplers.SamplerError, match=msg):
             samplers.sampler_options(method, spec)
-    for spec in ("'maximize',1",):
-        with pytest.raises(NotImplementedError):
-            samplers.sampler_options("slice", spec)
+    with pytest.raises(samplers.SamplerError, match="requires the maximize option"):
+        samplers.sampler_options("slice", "'maximize_using_mh_bounds',1")
     with pytest.raises(samplers.SamplerError, match="needs priors|Rotated slice cannot start"):
         load(1).sample(replic=2, nblocks=1, sampler_options="'rotated',1", rng="octave")
     est = load(7)

@@ -346,7 +346,7 @@ def _options(sim):
 
 
 class _Pkf(ctypes.Structure):
-    _fields_ = ([(k, _i) for k in ("mm", "pp", "last", "periods", "maxiter", "first_binding", "n_extra", "brute", "brute_extra", "periodic", "uni", "check_inf", "rescale", "pad")] + [("sim", _Opt)]
+    _fields_ = ([(k, _i) for k in ("mm", "pp", "last", "periods", "maxiter", "first_binding", "n_extra", "brute", "brute_extra", "periodic", "uni", "check_inf", "rescale", "one_state")] + [("sim", _Opt)]
                 + [(k, _vp) for k in ("r", "z", "nd", "di", "Z", "H", "Q", "Y", "T0", "R0", "ainit", "Pinit", "lik", "a0", "a1", "aK", "P0", "P1",
                                       "vv", "TT", "RR", "CC", "Fi", "Ki", "reg", "trip")] + [("log2pi", _d), ("tol", _d)])
 
@@ -399,7 +399,7 @@ class Pkf:
                       int(o["likelihood.first_period_binding_regime_allowed"]),
                       int(o["likelihood.number_of_initial_periods_with_extra_regime_guess"]), int(bool(o["likelihood.brute_force_regime_guess"])),
                       int(bool(o["likelihood.brute_force_extra_regime_guess"])), int(bool(o["filter.periodic_solution"])), int(univariate),
-                      int(check_inf), int(bool(o.get("rescale_prediction_error_covariance", False))), 0, _options(ctx.sim),
+                      int(check_inf), int(bool(o.get("rescale_prediction_error_covariance", False))), int(ctx.one_state), _options(ctx.sim),
                       *[x.ctypes.data for x in (*ints, *mats, *out, self.reg)],
                       None if trace is None else self.trip.ctypes.data, float(LOG2PI), float(ctx.kalman_tol))
         self.next = 1

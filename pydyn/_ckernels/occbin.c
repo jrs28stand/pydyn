@@ -845,7 +845,7 @@ void pydyn_occ_linear(const occ_t *o, int S, const double *shocks, const double 
 #define EPS 2.220446049250313e-16
 
 typedef struct {
-    int mm, pp, last, periods, maxiter, first_binding, n_extra, brute, brute_extra, periodic, uni, check_inf, rescale, pad;
+    int mm, pp, last, periods, maxiter, first_binding, n_extra, brute, brute_extra, periodic, uni, check_inf, rescale, one_state;
     opt_t sim;
     const int *r, *z, *nd, *di;                          /* states, state of every series, number and list (last x pp) of observed series */
     const double *Z, *H, *Q, *Y, *T0, *R0, *ainit, *Pinit;
@@ -1468,7 +1468,14 @@ static int algo(const alg_t *z, int ng, const int *g, const double *T2, const do
     }
     first_period(o, o->nd + q->node, y0, q->up.eta, q->y1);
     first_period(o, o->nd + next_node(o, q->node), q->y1, NULL, q->y2);
-    if (again && upd_rule(z, q->node, &q->up)) return PYTHON;
+    if (again) {
+        if (upd_rule(z, q->node, &q->up)) return PYTHON;
+        if (c->one_state) {                              /* (occbin_filter.AS_DYNARE, pkf_cycle_two_states) */
+            for (int j = 0; j < c->mm; j++) y0[c->r[j]] = q->up.alpha[j];
+            first_period(o, o->nd + q->node, y0, q->up.eta, q->y1);
+            first_period(o, o->nd + next_node(o, q->node), q->y1, NULL, q->y2);
+        }
+    }
     if (niter > c->maxiter && q->regs[0] != was) return 331;
     q->lik = q->up.lik;
     return 0;

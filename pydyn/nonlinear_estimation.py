@@ -368,6 +368,7 @@ class NonlinearEstimation(Estimation):
             from .options import matlab_option
             user_qz = matlab_option(model, "qz_criterium")
         saved = model.options.get("estimation")
+        self._mod_option_names = set(saved or ())
         model.options["estimation"] = {}
         try:
             super().__init__(model, data, order=1, **rest)

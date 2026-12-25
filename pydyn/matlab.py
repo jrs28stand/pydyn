@@ -5519,14 +5519,6 @@ def _noop(I, argnodes, sc, nout):
     return []
 
 
-@lazy("occbin_make_chart")
-def _make_chart(I, argnodes, sc, nout):
-    from .dynare_bugs import warn_outer
-    warn_outer("occbin.make_chart: pydyn draws no figure for it (the numbers it would show are unchanged); plot the series "
-               "with subplot/plot, or use occbin.plot_irfs / occbin.plot_regimes", UserWarning)
-    return _noop(I, argnodes, sc, nout)
-
-
 PLOT_FUNCS = ("figure plot subplot title legend xlabel ylabel zlabel axis print saveas line bar histogram hist grid box "
               "plot3 surf mesh colorbar suptitle sgtitle xlim ylim annotation text orient hgsave savefig fill area "
               "scatter stairs semilogy semilogx loglog clf set get gca gcf colormap shading dyn_saveas dyn_figure "
@@ -7611,7 +7603,7 @@ def _obj_builtins():
             if len(a) == 1 and getattr(a[0], "obj_kind", None) == "dseries":
                 from .dseries import DSeries
                 with np.errstate(all="ignore"):
-                    return DSeries(f(a[0].data), a[0].names, a[0].init, a[0].tex)
+                    return a[0]._with(f(a[0].data))
             raise Unsupported(f"{nm} of this object", "function")
         wrap(nm, g)
     for nm, f in (("abs", np.abs), ("exp", _libm(np.exp, math.exp)), ("log", _libm(np.log, math.log)), ("sqrt", np.sqrt)):
@@ -7625,6 +7617,7 @@ def _obj_builtins():
             with np.errstate(all="ignore"):
                 return _Method(a[0], nm).ml_index(a[1:])
         wrap(nm, g)
+    _ds_method("tag")
     from .dseries import _NATIVE as _ds_new, _STATS as _ds_stats
     for nm in [*_ds_new, *(n + "_" for n in _ds_new), *_ds_stats]:
         if nm not in ("log", "exp", "abs", "isempty", "exist"):

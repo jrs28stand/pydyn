@@ -14,7 +14,7 @@ Left out: the `ms.*` and `heterogeneity.*` fields.
 
 | Class | Rows |
 |---|---|
-| A (clear-cut), still open | 5 |
+| A (clear-cut), still open | 4 |
 | B (judgement), still open | 3 (B2, B5, B7; B4 in part) |
 | C (keep refusing) | 23 |
 
@@ -37,7 +37,8 @@ the `occbin_setup` particle-filter sub-settings.
   below the number of particles; `posterior_function` after `hssmc`, `dsmh` or `online`.
 
 - **Posterior distributions of `filter_covariance` and `smoothed_state_uncertainty`** are ported and match Octave
-  (`tests/test_smoother_bands.py`). Still refused with OccBin: its smoother draws the initial state at random.
+  (`tests/test_smoother_bands.py`). They work with OccBin too
+  (`tests/test_occbin_posterior_bands.py`).
 
 - **`dsge_var` with `prefilter` and with `mode_compute=5`** work and match Octave (`tests/test_dsge_var_options.py`).
 
@@ -48,21 +49,20 @@ the `occbin_setup` particle-filter sub-settings.
   with `filter_decomposition`; and a diffuse phase together with correlated measurement errors.
 
 - **OccBin smoother with `heteroskedastic_filter` and with `observation_trends`** works and matches Octave
-  (`tests/test_occbin_smoother_opts.py`). Still refused: `filter_step_ahead` beyond 1 and `filter_covariance` (they need
-  the k-step forecasts and covariances of every regime update inside the piecewise Kalman filter, its compiled part
-  included: about a day's work for two rarely used outputs) and the diffuse filter (pydyn has no diffuse piecewise
-  Kalman smoother).
+  (`tests/test_occbin_smoother_opts.py`). `filter_step_ahead`, `filter_covariance` and
+  the diffuse filter are done too (`tests/test_occbin_smoother_fsa.py`, docs/GAPS.md).
 
 - **`occbin.plot_irfs` and `occbin.plot_regimes`** draw their figures and LaTeX files (`tests/test_occbin_plots.py`).
-  `plot_regimes` used to be skipped without a word. `occbin.make_chart` still draws nothing.
+  `plot_regimes` used to be skipped without a word. `occbin.make_chart` draws its figures too (`res.figures()`).
 
 - `options_.occbin.likelihood.status = false` (linear likelihood): done. It was silently ignored before.
 - **`options_.DynareRandomStreams.seed` written by a MATLAB line** seeds the chains and samplers, as in Dynare (equal to
   Octave). `global_stream` has no effect. `algo` stays refused: it would switch Octave to other generators.
 - **`mode_file` with `online`, `dime_mcmc`, `hssmc`, `dsmh`** gives the starting values, as in Dynare (equal to Octave).
 - **`options_.smc_posterior_mode_estimation`** (`hssmc`, `dime_mcmc`): equal to Octave. With `dsmh` and `online` Dynare stops.
-- **`dseries`**: the common transformations and statistics (cumulation, differences, growth rates, `center`, `detrend`, HP
-  filter, `round`, `mean`, `std`, `rename`, `pop`, `remove`) match Octave.
+- **`dseries`**: the transformations and statistics (cumulation, differences, growth rates, `center`, `detrend`, HP and
+  one-sided HP filters, Baxter-King, `round`, `mean`, `std`, `rename`, `pop`, `remove`, `chain`, `backcast`, `insert`, tags,
+  `.xlsx` files) match Octave.
 - **`prefilter` with the online sampler at order 1**: equal to Octave.
 - **`nonlinear_filter_initialization=2` with the online sampler** (orders 1 to 3): equal to Octave. At order 1 the online
   sampler also ignored `nonlinear_filter_initialization=3` and `resampling_threshold` without saying so; both are honoured now.
@@ -88,13 +88,9 @@ The other rows of this table are done (see the two "Done" sections).
 
 | Name | What it does | Dynare | pydyn has the method? | Effort |
 |---|---|---|---|---|
-| Estimated initial states with: the slice sampler's `maximize` and multimodal rotated options, prior restrictions | Rare combinations. (With the heteroskedastic or the diffuse filter Dynare stops, and so does pydyn; newrat cannot occur: the option is for the slice sampler only) | works or unknown (S, not run) | partly | left refused: more than two hours |
-| `options_.plot_shock_decomp.q2a` | Annual squeeze of a quarterly realtime decomposition | works (S) | no: needs `annualized_shock_decomposition.m` (340 lines), `quarterly2annual` and the `aoa` plot, which only act on a realtime decomposition. Left refused: more than two hours | large, 4 h |
-| OccBin smoother with `filter_step_ahead` > 1, `filter_covariance`, diffuse filter | Smoother outputs under occasionally binding constraints | works (S; GAPS) | linear versions only | large, 6 h |
-| `occbin.make_chart` | Free-form chart helper | works (S) | draws nothing | medium, 3 h |
-| The rest of `dseries` (`chain`, `backcast`, `insert`, other filters, tags, spreadsheets) | Rare transformations and formats | works | the common ones are done | large, 4 h; left refused |
+| Estimated initial states with: the slice sampler's `maximize` at `mode_compute=5`, and `draw_init_state_with_rotated_slice` with modes | The multimodal directions, `maximize` with other optimisers and prior restrictions are done (`tests/test_initial_states_rare.py`) | `maximize` 5: did not finish in 10 minutes on a small model, so unverified. Rotated draws with modes: Dynare stops (suspected bug) | no | left refused: newrat with estimated initial states needs the per-period likelihood (about 2 h), and cannot be checked against Octave in reasonable time |
+| The rest of `dseries` (`ops`, saving as `.m` or `.csv`, `.xls` files, `flip`, `vertcat`, `projection`) | Rare methods and formats | works, except `.xls` | not asked for | left refused |
 
-`occbin.make_chart` draws nothing and says so.
 
 ## C: keep refusing
 

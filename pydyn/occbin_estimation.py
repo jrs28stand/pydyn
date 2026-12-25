@@ -266,7 +266,24 @@ class OccbinEstimation(Estimation):
         Z[np.arange(len(self.varobs)), self._mf] = 1.0
         ctx = _of._PKFContext(ob, r, Z, Hm, Q, dict(self.occbin_options,
                               rescale_prediction_error_covariance=self.options["rescale_prediction_error_covariance"]))
+        ctx.Qv = self._qvec(Q)
+        if ctx.Qv is not None and _ppf.requested(self.occbin_options):
+            raise NotImplementedError("the OccBin particle filter with heteroskedastic_filter is not supported by pydyn (its "
+                                      "particles are drawn with constant shock variances)")
+        if ctx.Qv is not None and self._base_value is not None:
+            self._base_value = None             # the bound of likelihood_base_value is for constant shock variances: no early stop
         return ctx, Q, Hm
+
+    def _qvec(self, Q):
+        """heteroskedastic_filter: the shock covariances by period (get_Qvec_heteroskedastic_filter.m), else None."""
+        if not self.options["heteroskedastic_filter"]:
+            return None
+        from . import heteroskedastic
+        key = (self.nobs, int(self.options_first_obs), getattr(self, "first_date", None))
+        if getattr(self, "_het_key", None) != key:
+            self._het_arrays = heteroskedastic.q_arrays(self.model, *key)
+            self._het_key = key
+        return heteroskedastic.qvec(Q, *self._het_arrays)
 
     def _observations(self, ob):
         """Data minus the steady state (and trends) of the observed variables, (pp x T)."""
@@ -571,7 +588,8 @@ def _occbin_smoother_method(self, theta, inversion_filter=None, _no_init_states=
         a0 = self._init_state_deviation(theta, ob.ys)
     return _of.occbin_smoother(ob, Y, Q, Hm, self._obs_decl, self.occbin_options, self._data_index,
                                lik_init=int(o["lik_init"]), qz_criterium=o["qz_criterium"],
-                               Harvey_scale_factor=o["Harvey_scale_factor"], kalman_tol=o["kalman_tol"], initial_state=a0, want_V=want_V)
+                               Harvey_scale_factor=o["Harvey_scale_factor"], kalman_tol=o["kalman_tol"], initial_state=a0, want_V=want_V,
+                               Qvec=self._qvec(Q))
 
 
 def _occbin_shock_decomposition_method(self, theta, smoother_result=None, tinit=1):
@@ -593,7 +611,7 @@ def _occbin_smoother_unconditional(self, theta):
     Y = self._observations(ob)
     return _of.occbin_smoother(ob, Y, Q, Hm, self._obs_decl, self.occbin_options, self._data_index, lik_init=1,
                                qz_criterium=o["qz_criterium"], Harvey_scale_factor=o["Harvey_scale_factor"], kalman_tol=o["kalman_tol"],
-                               want_V=True)
+                               want_V=True, Qvec=self._qvec(Q))
 
 
 OccbinEstimation._occbin_smoother_unconditional = _occbin_smoother_unconditional

@@ -118,7 +118,7 @@ class PosteriorTablesMixin:
         f.close()
 
     # ------------------------------------------------------------------ pm3.m
-    def tex_pm3(self, field, title, names, shown, per_figure=9, across=3):
+    def tex_pm3(self, field, title, names, shown, per_figure=9, across=3, suffixes=None):
         """``<name>/graphs/<name>_<field>.tex``: the figures of :meth:`fig_pm3`; ``shown``: whether each variable is plotted."""
         if not (self._tex_on() and self._tex_graph_eps()):
             return
@@ -134,8 +134,8 @@ class PosteriorTablesMixin:
                 f.fprintf(r'\\begin{figure}[H]\n')
                 f.fprintf(r'\\centering \n')
                 f.fprintf(r'\\includegraphics[width=%2.2f\\textwidth]{%s/graphs/%s_' + field + r'_%s}\n', width * min(n / across, 1), self.name,
-                          self.name, v)
-                f.fprintf(r'\\label{Fig:%s:%s}\n', field, v)
+                          self.name, v if suffixes is None else suffixes[i])
+                f.fprintf(r'\\label{Fig:%s:%s}\n', field, v if suffixes is None else suffixes[i])
                 f.fprintf(r'\\caption{%s}\n', title)
                 f.fprintf(r'\\end{figure}\n')
                 f.fprintf(r' \n')

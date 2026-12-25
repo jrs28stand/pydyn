@@ -16,6 +16,7 @@ from .perfect_foresight import (perfect_foresight, PerfectForesightError, Perfec
                                 unanticipated_shocks)
 from .occbin import Occbin, OccbinResult, OccbinError
 from . import occbin_filter
+from .estimation import Estimation
 from .occbin_estimation import OccbinEstimation
 from .nonlinear_estimation import NonlinearEstimation
 from .results import dynare, Results, ResultsError
@@ -28,7 +29,7 @@ from . import (dates, dsge_var, endogenous_prior, epilogue, external, heterosked
 
 __all__ = ["run_preprocessor", "Model", "ModelError", "steady_state", "first_order", "FirstOrderSolution",
            "k_order", "simulate", "irf", "SteadyStateError", "perfect_foresight", "PerfectForesightError",
-           "PerfectForesightResult", "unanticipated_shocks", "Occbin", "OccbinResult", "OccbinError", "OccbinEstimation",
+           "PerfectForesightResult", "unanticipated_shocks", "Occbin", "OccbinResult", "OccbinError", "OccbinEstimation", "Estimation",
            "NonlinearEstimation", "dynare", "Results", "ResultsError", "DynareBugWarning", "InterpretedCodeWarning",
            # modules
            "dates", "dsge_var", "endogenous_prior", "epilogue", "estimation", "external", "forecast", "heteroskedastic", "kalman",

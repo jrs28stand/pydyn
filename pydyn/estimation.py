@@ -80,6 +80,7 @@ from __future__ import annotations
 
 import csv
 import functools
+import inspect
 import math
 import os
 import re
@@ -1063,8 +1064,39 @@ class MCMCResult:
         cols = np.arange(d.shape[1])
         return np.column_stack([d[j, cols], d[j + m, cols]])
 
+    def _table(self, drop):
+        """(column names, chain and draw numbers from 1, values) with one row per draw, chain after chain."""
+        chains, T, n = self.draws.shape
+        first = int(np.floor(drop * T))
+        ids = [(j + 1, t + 1) for j in range(chains) for t in range(first, T)]
+        values = np.column_stack([self.log_posterior[:, first:].reshape(-1), self.draws[:, first:, :].reshape(-1, n)])
+        return ["chain", "draw", "log_posterior", *self.names], ids, values
 
-def metropolis_hastings(log_post, x0, logpost0, chol_upper, lb, ub, innovations, uniforms, uniform_stream=False):
+    def to_csv(self, path, drop=0.0) -> None:
+        """Write the draws to ``path``: one row per draw with the chain and draw numbers (from 1), the log posterior and
+        the parameters under their names. ``drop``: share of every chain left out at the start (default: none)."""
+        names, ids, values = self._table(drop)
+        with open(path, "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(names)
+            for (j, t), row in zip(ids, values):
+                w.writerow([j, t, *(format(v, ".17g") for v in row)])
+
+    def to_dataframe(self, drop=0.0):
+        """The table of :meth:`to_csv` as a pandas ``DataFrame`` (needs pandas)."""
+        try:
+            import pandas
+        except ImportError:
+            raise ImportError("to_dataframe needs pandas (pip install pandas); to_csv does not") from None
+        names, ids, values = self._table(drop)
+        out = pandas.DataFrame(values, columns=names[2:])
+        out.insert(0, "draw", [t for _, t in ids])
+        out.insert(0, "chain", [j for j, _ in ids])
+        return out
+
+
+def metropolis_hastings(log_post, x0, logpost0, chol_upper, lb, ub, innovations, uniforms, uniform_stream=False,
+                        progress=None):
     """One random-walk Metropolis-Hastings chain driven by given random numbers.
 
     ``chol_upper`` is the upper Cholesky factor of the proposal covariance (already scaled);
@@ -1101,6 +1133,8 @@ def metropolis_hastings(log_post, x0, logpost0, chol_upper, lb, ub, innovations,
                 acc[i] = True
         draws[i] = last
         logpo[i] = last_lp
+        if progress is not None and ((i + 1) % progress[0] == 0 or i + 1 == n_draws):
+            progress_line(progress[1], i + 1, n_draws, acc[:i + 1], last_lp)
     return draws, logpo, acc
 
 
@@ -1168,8 +1202,32 @@ def _steady_state_reuse_plan(model):
 
 
 def _mh_chain(job):
-    log_post, x0, lp0, chol_prop, lb, ub, eps, u, uniform_stream = job
-    return metropolis_hastings(log_post, x0, lp0, chol_prop, lb, ub, eps, u, uniform_stream=uniform_stream)
+    log_post, x0, lp0, chol_prop, lb, ub, eps, u, uniform_stream, progress = job
+    return metropolis_hastings(log_post, x0, lp0, chol_prop, lb, ub, eps, u, uniform_stream=uniform_stream,
+                               progress=progress)
+
+
+def _sample_extras(sample):
+    """``parallel_workers`` and ``progress`` of :meth:`Estimation.sample`, set for the one call."""
+    @functools.wraps(sample)
+    def wrapper(self, *args, parallel_workers=None, progress=False, **kw):
+        workers, before = self.parallel_workers, getattr(self, "_progress", None)
+        if parallel_workers is not None:
+            self.parallel_workers = parallel_workers
+        self._progress = (1000 if progress is True else int(progress)) if progress else None
+        try:
+            return sample(self, *args, **kw)
+        finally:
+            self.parallel_workers, self._progress = workers, before
+    sig = inspect.signature(sample)
+    old = list(sig.parameters.values())
+    new = [inspect.Parameter(n, inspect.Parameter.KEYWORD_ONLY, default=d) for n, d in (("parallel_workers", None), ("progress", False))]
+    wrapper.__signature__ = sig.replace(parameters=old[:-1] + new + old[-1:])
+    return wrapper
+
+
+def progress_line(chain: int, done: int, total: int, accepted, log_post) -> None:
+    print(f"chain {chain + 1}: {done}/{total} draws, acceptance {np.mean(accepted):.3f}, log posterior {log_post:.4f}", flush=True)
 
 
 class _persistent_state_kept:
@@ -1324,6 +1382,23 @@ _DEFAULTS = dict(
     dsge_var=None, dsge_varlag=4,
 )
 #: names used in the preprocessor's JSON (or old names) -> option names of the manual used here
+def _check_keywords(est, model, options) -> None:
+    """A keyword of an estimation class that is no option at all is an error (the options of the .mod file were checked by
+    the preprocessor; an option of Dynare that pydyn does not act on is reported further down)."""
+    from .options import check_names, COSMETIC
+    from .option_policy import SPECS
+    spec = SPECS["estimation"]
+    known = set(_DEFAULTS) | set(_ALIASES) | set(_ALIASES.values()) | set(spec["honoured"]) | set(spec["harmless"]) \
+        | set(spec["refused"]) | COSMETIC | {"analytic_derivation", "mh_tune_jscale.status", "steady_state_reuse",
+                                             "heteroskedastic_steady_state_gain", "parallel_workers", "order"}
+    own = {n for c in type(est).__mro__ if "__init__" in vars(c) for n, p in inspect.signature(c.__init__).parameters.items()
+           if p.kind not in (p.VAR_KEYWORD, p.VAR_POSITIONAL) and n not in ("self", "model", "data", "method", "mom")}
+    given = [k for k in options if k not in known and k not in model.options.get("estimation", {})
+             and k not in getattr(est, "_mod_option_names", ())
+             and not k.startswith(("posterior_sampler_options.", "skewed_kalman.", "particle.", "irf_opt."))]
+    check_names(given, sorted(known | own), type(est).__name__)
+
+
 _ALIASES = {"conditional_likelihood.status": "conditional_likelihood", "mh_nblocks": "mh_nblck", "harvey_scale_factor": "Harvey_scale_factor",
             "MCMC_jumping_covariance": "mcmc_jumping_covariance", "optim_opt": "optim",
             "hessian.use_penalized_objective": "use_penalized_objective_for_hessian",
@@ -1688,6 +1763,7 @@ class Estimation:
         from . import options as _opt
         if not getattr(type(self), "handles_occbin", False):
             _opt.refuse_occbin(model, "Estimation")
+        _check_keywords(self, model, options)
         self.model = model
         #: options_.aim_solver: the first-order solutions come from AIM (stochastic_solvers.m tries it first)
         self._aim = aim_solver_set(model)
@@ -2298,7 +2374,7 @@ class Estimation:
         if plan is not None:
             ctx = self._ss_context_key()
             k1 = (ctx, p_in.tobytes())
-            hit = self._solve_cache.get(k1)
+            hit = None if sink is not None else self._solve_cache.get(k1)   # a sink wants the parts, which are not kept
             if hit is not None:                          # only shock / measurement-error parameters moved
                 self._solve_cache.move_to_end(k1)
                 self.solve_cache_stats["solution"] += 1
@@ -2346,12 +2422,14 @@ class Estimation:
                 self._solve_cache.popitem(last=False)
             return out
         ys, params = steady_state(m, p_in)
-        return self._solve_from_steady_state(ys, params, p_in)
+        return self._solve_from_steady_state(ys, params, p_in, sink)
 
     def solution_and_rules(self, theta):
         """:meth:`solve` for its errors, and the :class:`~pydyn.perturbation.FirstOrderSolution` that ``perturbation.first_order``
         gives at these parameters with the solver options of this estimation, from the same decomposition; None in its place where the
-        two are not the same computation (the caller then calls ``first_order``).  Bit for bit: tests/test_prior_shared_rules.py."""
+        two are not the same computation (the caller then calls ``first_order``): AIM, ``dr=cycle_reduction`` or
+        ``logarithmic_reduction``, discretionary policy, or a Jacobian that has a zero column for a variable with a lag or a lead.
+        The result's ``jacobian`` is the dynamic Jacobian at the steady state.  Bit for bit: tests/test_prior_shared_rules.py."""
         sink = {}
         self._solve_kept(theta, sink)
         if "G" not in sink:
@@ -3329,13 +3407,14 @@ class Estimation:
         if self.options["endogenous_prior"]:
             lp = lp + self._endogenous_prior(theta)
         if self._groups["i"] and not getattr(self, "_unconditional", False):
-            if self.prior_restrictions is not None:
-                raise NotImplementedError("prior_restrictions with estimated initial states")
             # dsge_likelihood.m: fval = likelihood - lnpriorendoinitstate - (lnprior - lnpriorinitstate): the declared prior of the
             # 'init' parameters is replaced by the endogenous prior
             ip = self._init_prior()
             lninit = ip.logpdf(theta[self._i_offset:self._i_offset + len(self._groups["i"])])
-            return -((-ll) - self._lnprior_endo_init - (lp - lninit))
+            value = -((-ll) - self._lnprior_endo_init - (lp - lninit))
+            if self.prior_restrictions is not None:
+                value = value + float(self.prior_restrictions(theta))    # dsge_likelihood.m: fval = fval - tmp
+            return value
         if self.prior_restrictions is not None:
             lp = lp + float(self.prior_restrictions(theta))      # dsge_likelihood.m: fval = fval - tmp
         return ll + lp
@@ -4246,6 +4325,7 @@ class Estimation:
         js[np.isnan(js)] = base
         return js, float(base)
 
+    @_sample_extras
     def sample(self, replic=None, nblocks=None, mode=None, cov=None, jscale=None, seed=0, x0=None,
                drop=None, init_scale_factor=None, innovations=None, uniforms=None, uniform_stream=False,
                init_innovations=None, jumping_covariance=None, tune_jscale=None, tune_guess=None,
@@ -4284,6 +4364,10 @@ class Estimation:
         the chains are continued from their last draws with the stored proposal (Dynare's
         ``load_mh_file``) and the result holds the old and the new draws. ``replic=0`` with ``load``
         just returns the stored chains.
+
+        ``parallel_workers`` (this call only; default: that of the object): processes for independent chains, 1 runs
+        them one after the other. ``progress`` (default off): ``True`` prints a line per chain every 1,000 draws, an
+        integer every that many draws (draws done, acceptance rate so far, log posterior of the current draw).
 
         Random numbers: ``seed`` seeds a numpy ``Generator``; every chain gets its own stream
         (a continued run derives new streams from the seed and the number of draws already made).
@@ -4402,7 +4486,9 @@ class Estimation:
         u_all = [rngs[j].random(replic) if uniforms is None else np.asarray(uniforms)[j] for j in range(nblocks)]
         # proposals are checked against the sampler's bounds, the kernel against the prior support: posterior_sampler_iteration.m
         mh_lb, mh_ub = self.mcmc_sampler_bounds()
-        jobs = [(log_post, starts[j], lp0[j], chol_prop, mh_lb, mh_ub, eps_all[j], u_all[j], uniform_stream)
+        every = getattr(self, "_progress", None)
+        jobs = [(log_post, starts[j], lp0[j], chol_prop, mh_lb, mh_ub, eps_all[j], u_all[j], uniform_stream,
+                 None if every is None else (every, j))
                 for j in range(nblocks)]
         for j, res in enumerate(_parallel.map_forked(_mh_chain, jobs, self._parallel_workers(nblocks, replic))):
             draws[j], logpo[j], acc[j] = res
@@ -4445,6 +4531,11 @@ class Estimation:
         """Log marginal data density from the draws (:func:`pydyn.posterior.modified_harmonic_mean`)."""
         from . import posterior as _post
         return _post.modified_harmonic_mean(mc, **kw)
+
+    def convergence_table(self, mc, **kw):
+        """:func:`pydyn.posterior.convergence_table`: R-hat, effective sample size and inefficiency per parameter."""
+        from . import posterior as _post
+        return _post.convergence_table(mc, self, **kw)
 
     def convergence_diagnostics(self, mc, **kw):
         """:func:`pydyn.posterior.convergence_diagnostics` with the options of the ``estimation`` command."""

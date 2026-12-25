@@ -37,6 +37,7 @@ from scipy.optimize import linprog
 from .obc import cut_short, NewsOBC, OBCError, m_diagnostics, solve_active_set, solve_active_set_batch, solve_news
 from .obc_ho3 import Order3
 from .occbin import Occbin
+from .perturbation import dr_ordering
 
 __all__ = ["HigherOrderNews", "CubatureFailure"]
 
@@ -145,6 +146,19 @@ class CubatureFailure(OBCError):
         return self
 
 
+def reference_rules(model, ob, order, Sigma):
+    """The decision rules of the reference regime at ``order``, from the k-order library.  At order 1 the library is not
+    needed: without it they are those ``ob`` was built with (the same solution up to rounding)."""
+    from .korder import k_order
+    try:
+        return k_order(model, order=max(order, 1), ys=ob.ys, params=ob.params, pruning=True, Sigma_e=Sigma)
+    except FileNotFoundError:
+        if order > 1:
+            raise
+        order_var, state_var, _ = dr_ordering(model.lead_lag_incidence)
+        return {"order_var": order_var, "state_var": state_var, "ghx": ob.P[np.ix_(order_var, state_var)], "ghu": ob.Q[order_var]}
+
+
 class HigherOrderNews(Order3):
     def __new__(cls, model=None, *args, obc_formulation="auto", params=None, **kw):
         """``obc_formulation`` as in ``Occbin.simulate``: ``'auto'`` (default: the LCP when every constraint is one exactly complementary pair,
@@ -203,7 +217,6 @@ class HigherOrderNews(Order3):
         restores the strict rule (any failed point raises).  A larger ``cubature_failure_tolerance`` covers all three kinds.  The search stops as soon
         as the outcome of a period is decided.  See docs/OBC_CUBATURE_FAILURES.md (user guide) and docs/OBC_HO_PERF.md.
         ``m_diagnostic`` ("s": S-matrix test of M, "full": also the P-matrix tests, False: skip)."""
-        from .korder import k_order
         self.model = model
         self.order = int(order)
         if self.order not in (1, 2, 3):
@@ -214,7 +227,7 @@ class HigherOrderNews(Order3):
         self.T, self.N, self.n = nb.T, nb.N, ob.n
         self.Sigma = np.array(model.Sigma_e if Sigma_e is None else Sigma_e, float)
         if dr is None:
-            dr = k_order(model, order=max(self.order, 1), ys=ob.ys, params=ob.params, pruning=True, Sigma_e=self.Sigma)
+            dr = reference_rules(model, ob, self.order, self.Sigma)
         self.dr = dr
         self.ov, self.sv = np.asarray(dr["order_var"]), np.asarray(dr["state_var"])
         pos = {v: i for i, v in enumerate(self.ov)}
