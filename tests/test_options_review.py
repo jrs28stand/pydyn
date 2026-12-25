@@ -65,10 +65,10 @@ def test_analytic_hessian_value_is_checked(tmp_path):
         pydyn.dynare(tmp_path / "bad.mod")
 
 
-def test_occbin_particle_sub_settings_without_the_filter():
-    """occbin_setup: the particle filter's sub-settings are read only when that filter runs (pydyn refuses to switch it on)."""
+def test_occbin_particle_settings_of_occbin_setup():
+    """occbin_setup: Dynare does not copy the particle filter's options into options_.occbin, so the statement changes nothing."""
     from pydyn import option_policy as p
     o = {"filter.particle.number_of_particles": "500"}
     assert p.check_statement("occbin_setup", o) is None
     (msg,) = p.no_effect("occbin_setup", o)
-    assert "particle filter" in msg
+    assert "options_.occbin.filter.particle.number_of_particles = " in msg

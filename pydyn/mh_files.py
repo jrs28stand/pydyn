@@ -638,6 +638,9 @@ def _load_session(sess, store, est, mode, seed, kw, replic, nblck, MAX_nruns, me
     npar = est.n
     warn = sess.warnings.append
     record = store.load_last_record()
+    if "LastSeeds" not in record:
+        raise _R().ResultsError("estimation: load_mh_file: the state of the random numbers in the last history file cannot be read (a file of "
+                                "MATLAB's version 7.3): MATLAB's generator cannot be continued here, and Dynare under Octave stops with such a file too")
     conc = record["MCMCConcludedSuccessfully"]
     if not _isnan(conc) and not _int(conc):
         raise MHError(f"{disp}: You are trying to load an MCMC that did not finish successfully. Please use mh_recover.")

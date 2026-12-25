@@ -24,7 +24,6 @@ def run(tmp_path, lines):
 
 
 @pytest.mark.parametrize("line", ["options_.bytecode = true;", "options_.block = true;", "options_.cmaes.Resume = 1;",
-                                  "options_.occbin.filter.particle.status = true;",
                                   "for k = 1:2\n  options_.ep.accuracy.stochastic.order = 2;\nend",
                                   "o = options_; o.steadystate_flag = 3; options_ = o;",
                                   "try\n  options_.likelihood_base_value = 3;\ncatch\nend"])
