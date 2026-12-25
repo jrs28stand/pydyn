@@ -4068,8 +4068,16 @@ def _linspace(I, a, nout):
     lo, hi = scalar(a[0]), scalar(a[1])
     if n < 2:
         return ret(np.array([[hi]])) if n == 1 else np.zeros((1, 0))
-    out = lo + (hi - lo) * np.arange(n) / (n - 1)
-    out[-1] = hi
+    # liboctave's linspace (Octave 8.4): from both ends towards the middle
+    delta = (hi - lo) / (n - 1)
+    out = np.empty(n)
+    half = n // 2
+    i = np.arange(1, half)
+    out[i] = lo + i * delta
+    out[n - 1 - i] = hi - i * delta
+    if n % 2 and n > 2:
+        out[half] = 0.0 if lo == -hi else (lo + hi) / 2
+    out[0], out[-1] = lo, hi
     return out.reshape(1, n)
 
 
@@ -5793,6 +5801,10 @@ def _fsolve(I, a, nout):
             raise Unsupported("fsolve: the function returned a complex or undefined value") from None
         except Unsupported as exc:
             if exc.kind == "complex":
+                norm = getattr(getattr(I.host, "res", None), "complex_trial_norm", None) if I is not None and not jac else None
+                out = norm(a[0], v) if norm is not None else None
+                if out is not None:
+                    return out
                 raise Unsupported("fsolve: the function returned a complex value (ComplexEqn is not supported)") from None
             raise
         ref.setdefault("fshape", out.shape)
@@ -6532,6 +6544,8 @@ class Interpreter:
         return Handle(self, params=n.params, body=n.body, env=env, files=sc.funcs)
 
     def _fhandle(self, n, sc):
+        if "." in n.name and self.package_function(n.name, sc) is not None:      # @nk.bgpfun: a function of a package
+            return Handle(self, name=n.name, files=sc.funcs)
         if not re.fullmatch(r"[A-Za-z_]\w*", n.name):
             raise Unsupported(f"handle to {n.name}", "function")
         return Handle(self, name=n.name, files=sc.funcs)
@@ -6733,6 +6747,9 @@ class Interpreter:
             raise err from exc
 
     def call(self, name, args, nargout, sc):
+        if "." in name:                                  # a handle to a function of a package (_fhandle)
+            r = self.package_function(name, sc)(args, nargout)
+            return r if type(r) is list else ([] if r is None else [r])
         f = sc.funcs.get(name)
         if f is not None:
             return self.call_user(f, sc.funcs, args, nargout)

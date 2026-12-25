@@ -57,6 +57,7 @@ from .results_oo import CommandsMixin
 from .results_est import EstimationMixin
 from .results_bwd import BackwardMixin
 from .results_ep import ExtendedPathMixin
+from .bgp import BgpMixin
 from .results_var import VarModelMixin
 from .results_cf import ConditionalForecastMixin
 from .results_nx import NextMixin
@@ -1532,6 +1533,7 @@ class _FunctionsMixin:
             "k_order_welfare": self.fn_k_order_welfare,
             **self._functions_backward(),
             **self._functions_var(),
+            **self._functions_bgp(),
             **self._functions_nx(),
             **self._functions_skew(),
             **self._functions_ident(),
@@ -1995,7 +1997,7 @@ class _FunctionsMixin:
 class Results(_Core, _FunctionsMixin, OccbinMixin, DetShocksMixin, EstimationMixin, BackwardMixin, ExtendedPathMixin, VarModelMixin, ConditionalForecastMixin, FiguresMixin,
               NextMixin, IdentificationMixin, MiMixin, PriorMixin, PriorPosteriorFunctionMixin, PrunedStateSpaceMixin, ShockPathsMixin,
               MethodOfMomentsMixin, LatexMixin, PosteriorTablesMixin, IdentificationPlotsMixin, GsaMixin, BvarMixin,
-              PartialInformationMixin, SkewMixin, TracePlotsMixin):
+              PartialInformationMixin, SkewMixin, TracePlotsMixin, BgpMixin):
     """The workspace of a .mod file run by :func:`dynare` (see the module docstring).
 
     Dynare's commands are methods acting on the live workspace: keyword arguments are written into

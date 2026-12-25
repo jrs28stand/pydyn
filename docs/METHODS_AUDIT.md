@@ -280,6 +280,12 @@ Dynare: `dynare_minimize_objective.m`. pydyn: `Estimation.mode` (`estimation.py`
 | SS4 | kernel density of the draws | FFT (FFTW) | `semistructural.kde` in Octave mode (FFTW); `posterior.kernel_density_estimate` otherwise | same bits in Octave mode; EQUIV-U (rounding) otherwise | 1 | same | none |
 | SS5 | `equation.evaluate`, `plot_contributions` | `eval` of dseries expressions | own evaluator of the same string | EXACT | 1 | same | none |
 
+## 13d. Balanced growth path (row added 25 December 2026)
+
+| # | Option / place | Dynare | pydyn now | Current | Target | Evidence | Action |
+|---|---|---|---|---|---|---|---|
+| BG1 | `bgp.write`, the generated `bgpfun` | the text of `+<fname>/bgpfun.m`, run by MATLAB | the same text, interpreted (the model's `dynamic_resid`/`dynamic_g1` from the preprocessor); `pydyn.bgp.bgpfun` for Python (compiled residuals and Jacobian) | EXACT | 1 | `tests/test_bgp.py` | none |
+
 ## 14. Implicit choices: Octave built-ins and toolbox routines
 
 | # | Routine Dynare calls (where) | Octave's method | pydyn now | Current | Target | Evidence | Action |

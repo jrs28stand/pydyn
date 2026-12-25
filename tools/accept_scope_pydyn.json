@@ -28,15 +28,6 @@
    "expect": "different frequencies|report"
   },
   {
-   "feature": "balanced growth path package (bgp.write(M_) and the generated bgpfun, +bgp in matlab/)",
-   "reason": "toolbox not ported (yet)",
-   "ids": [
-    "bgp/nk-1/nk",
-    "bgp/ramsey-1/ramsey"
-   ],
-   "expect": "bgp"
-  },
-  {
    "feature": "online (Liu-West) sampler",
    "reason": "Dynare's online particle estimation (posterior_sampling_method='online', Liu & West 2001): niche and fragile as an estimator; not ported by decision (Jacob, 2 Dec 2026)",
    "ids": [
