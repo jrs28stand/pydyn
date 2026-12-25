@@ -215,7 +215,7 @@ class Model:
         #: a model with heterogeneous agents (heterogeneity_dimension): its equations are evaluated by pydyn.heterogeneity
         self.heterogeneous = bool(mf.get("heterogeneous_symbols"))
         info = mf["model_info"]
-        lli = np.array(info["lead_lag_incidence"], dtype=int).reshape(self.n_endo, -1)
+        lli = np.array(info["lead_lag_incidence"], dtype=int).reshape(self.n_endo, -1 if self.n_endo else 3)
         # the preprocessor omits the lag (lead) column for models without lags (leads)
         cols = [lli[:, 0] if info["maximum_endo_lag"] > 0 else np.zeros(self.n_endo, int)]
         cols.append(lli[:, 1 if info["maximum_endo_lag"] > 0 else 0])

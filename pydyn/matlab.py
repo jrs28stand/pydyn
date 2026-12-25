@@ -2003,6 +2003,7 @@ class Parser:
         self.idx_depth = 0
         self.in_mat = [False]
         self.end_functions = self._functions_use_end()
+        self.nested = []                         # functions defined inside another one
 
     # ---- helpers
     @property
@@ -2312,7 +2313,9 @@ class Parser:
         while self.t.k != "eof":
             if self.is_kw("function"):
                 f = self.funcdef()
-                funcs.setdefault(f.name, f)
+                for g in (f, *self.nested):
+                    funcs.setdefault(g.name, g)
+                self.nested = []
                 continue
             if self.is_kw("end", "else", "elseif", "case", "otherwise", "catch"):
                 raise ParseError(f"'{self.t.v}' without a matching block opener (line: {self.src(self.t.line)!r})")
@@ -2667,9 +2670,12 @@ class Parser:
                     raise ParseError("bad function declaration")
                 self.i += 1
             self.i += 1
-        body = []
+        body, nested = [], []
         while True:
             t = self.t
+            if t.k == "kw" and t.v == "function" and self.end_functions:       # a function nested in this one
+                nested.append(self.funcdef())
+                continue
             if t.k == "eof" or (t.k == "kw" and t.v == "function"):
                 break
             if t.k == "kw" and t.v == "end":
@@ -2682,7 +2688,31 @@ class Parser:
             s = self.statement()
             if s is not None:
                 body.append(s)
+        if nested:
+            mine = set(ins) | set(outs) | _assigned_names(body)
+            for f in nested:
+                shared = ({n.name for st in f.body for n in walk(st) if type(n) is Id} | _assigned_names(f.body)) & mine - set(f.ins) - set(f.outs)
+                if shared:
+                    raise ParseError(f"the nested function {f.name} shares the variable {sorted(shared)[0]} with {name} (not supported)")
+            self.nested += nested
         return FuncDef(name, ins, outs, body, self.src(line0))
+
+
+def _assigned_names(body):
+    """The variables that the statements assign (also in blocks inside them)."""
+    out = set()
+    for st in body:
+        for n in walk(st):
+            if type(n) is Assign:
+                for x in n.targets:
+                    while x is not None and type(x) is not Id:
+                        x = getattr(x, "base", None)
+                    if x is not None:
+                        out.add(x.name)
+            elif type(n) is For:
+                x = n.var
+                out.add(x if isinstance(x, str) else getattr(x, "name", ""))
+    return out
 
 
 def parse(text_or_lines):
