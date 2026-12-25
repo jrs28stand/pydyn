@@ -49,6 +49,7 @@ static getrf_t f_getrf;
 void pydyn_occ_set(void *gesv, void *getrf) { f_gesv = (gesv_t)gesv; f_getrf = (getrf_t)getrf; }
 
 enum { NEED_REG = -1, NEED_RULE = -2, GIVE_UP = -3 };
+#define OBS 32                                   /* observed series that the fast update takes; more: Python */
 enum { KMAX = 3 };
 
 /* a regime's matrices; exact = 0: also Bc (B by columns), Ac (the nf non-zero columns f of A), Cc (columns s of C) */
@@ -1046,7 +1047,7 @@ void pydyn_occ_uni_bwd(int mm_, int pp, int nx, int T, const double *Z, const do
 /* exact = 0: Cholesky factor of F (lower, C order) and its inverse; 1: not safely positive definite, Python decides */
 static int chol_inv(int k, const double *F, double *Li, double *logdet)
 {
-    double L[64];
+    double L[OBS * OBS];
     *logdet = 0.0;
     for (int j = 0; j < k; j++) {
         double d = F[j * k + j];
@@ -1078,7 +1079,7 @@ static int chol_inv(int k, const double *F, double *Li, double *logdet)
 /* x = Li' Li y */
 static void chol_solve(int k, const double *Li, const double *y, double *x)
 {
-    double t[8];
+    double t[OBS];
     for (int i = 0; i < k; i++) { t[i] = 0.0; for (int j = 0; j <= i; j++) t[i] += Li[i * k + j] * y[j]; }
     for (int i = 0; i < k; i++) { x[i] = 0.0; for (int j = i; j < k; j++) x[i] += Li[j * k + i] * t[j]; }
 }
@@ -1099,7 +1100,7 @@ static void mirror(int n, double *S) { for (int j = 0; j < n; j++) for (int i = 
 static int step_fast(const pkf_t *c, step_t *s)
 {
     const int k = s->n1, mm = c->mm, pp = c->pp;
-    double F[64], y[8], ld;
+    double F[OBS * OBS], y[OBS], ld;
     if (!k) return 0;
     for (int i = 0; i < k; i++) {
         const int zi = c->z[s->d1[i]];
@@ -1118,7 +1119,7 @@ static int update_fast(const occ_t *o, const pkf_t *c, const fast_t *f, const st
 {
     const int mm = c->mm, m = o->m, k = s->n2, k1 = s->n1, pp = c->pp, nx = o->nx;
     const int *rs = f->rs;
-    double *U = f->w, *V = U + mm * m, *x = V + mm * (nx > 8 ? nx : 8), *g = x + mm + m;
+    double *U = f->w, *V = U + mm * m, *x = V + mm * (nx > pp ? nx > 8 ? nx : 8 : pp > 8 ? pp : 8), *g = x + mm + m;
     for (int j = 0; j < mm; j++) u->a1[j] = C[j];
     for (int l = 0; l < m; l++) { const double b = s->ap[rs[l] * s->sp], *t = Tc + l * mm; for (int j = 0; j < mm; j++) u->a1[j] += t[j] * b; }
     for (int l = 0; l < m; l++) {                        /* U = T P_prev(s, s) */
@@ -1137,14 +1138,14 @@ static int update_fast(const occ_t *o, const pkf_t *c, const fast_t *f, const st
         for (int h = j; h < mm; h++) q[h] += a[h] * b;
     }
     mirror(mm, u->P1);
-    double y[8] = {0.0}, b2[8];
+    double y[OBS] = {0.0}, b2[OBS];
     for (int l = 0; l < m; l++) g[l] = 0.0;
     for (int l = 0; l < nx; l++) u->eta[l] = 0.0;
     memcpy(u->P, u->P1, sizeof(double) * (size_t)(mm * mm));
     if (!k) u->lik = 0.0;
     else {
-        double F[64] = {0.0}, Li[64], ld, q = 0.0;
-        int zz[8];
+        double F[OBS * OBS], Li[OBS * OBS], ld, q = 0.0;
+        int zz[OBS];
         for (int a = 0; a < k; a++) { zz[a] = c->z[s->d2[a]]; y[a] = c->Y[s->d2[a] * c->last + i] - u->a1[zz[a]]; u->v[a] = y[a]; }
         for (int a = 0; a < k; a++) for (int b = 0; b < k; b++) F[a * k + b] = u->P1[zz[a] * mm + zz[b]] + c->H[s->d2[a] * pp + s->d2[b]];
         if (chol_inv(k, F, Li, &ld)) return 1;
@@ -1174,7 +1175,7 @@ static int update_fast(const occ_t *o, const pkf_t *c, const fast_t *f, const st
     for (int j = 0; j < mm; j++) x[j] = 0.0;
     for (int l = 0; l < m; l++) { const double b = g[l], *p = s->P11 + rs[l] * mm; for (int j = 0; j < mm; j++) x[j] += p[j] * b; }
     if (k1) {
-        double h[8];
+        double h[OBS];
         for (int a = 0; a < k1; a++) y[a] = x[c->z[s->d1[a]]];
         chol_solve(k1, s->iF1, y, h);
         for (int a = 0; a < k1; a++) { const double b = s->b1[a] - h[a], *p = s->P11 + c->z[s->d1[a]] * mm; for (int j = 0; j < mm; j++) x[j] += p[j] * b; }
@@ -1410,7 +1411,7 @@ int pydyn_occ_pkf(occ_t *o, const pkf_t *c, int t, int *at, int *code)
 {
     const int mm = c->mm, pp = c->pp, last = c->last, nx = o->nx, n = o->n, m = o->m;
     const int fast = !o->exact && !c->uni;
-    if ((fast && (pp > 8 || nx > 64)) || (c->uni && pp > 7)) return GIVE_UP;       /* (np.sum of 8 terms is not sequential) */
+    if ((fast && (pp > OBS || nx > 64)) || (c->uni && pp > 7)) return GIVE_UP;       /* (np.sum of 8 terms is not sequential) */
     size_t A = (size_t)mm * (size_t)mm, B = 2 * (size_t)n + 2 * A + 2 * (size_t)mm + 2 * (size_t)pp + (size_t)nx + (size_t)(mm * pp);
     size_t W = 4 * A + 8 * (size_t)(mm + nx) * (size_t)(pp + nx + 8) + 8 * (size_t)pp * (size_t)pp + 64;
     double *mem = (double *)xmalloc(sizeof(double) * (4 * B + 6 * A + (size_t)(4 * mm * nx + 6 * mm + n) + 2 * (size_t)(pp * pp) + (size_t)(pp + c->maxiter + 2) + W)), *p = mem;
