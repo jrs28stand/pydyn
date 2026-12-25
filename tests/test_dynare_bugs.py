@@ -50,6 +50,10 @@ PLUMBING = {
     ("results_oo.py", 'spec["check"] = bool(kind == "cycle" and getattr(self.model, "_replicate_dynare_bugs", False))'),
     # hands the flag to the derivatives of the decision rules, which call dynare_bug
     ("identification.py", 'mode=-2 if numerical else 0, replicate_dynare_bugs=bool(getattr(m, "_replicate_dynare_bugs", False)))'),
+    # not bugs with a corrected version: options Dynare has at order 1 only (pydyn.nonlinear_options warns with a message of its own)
+    ("nonlinear_options.py", "if replicate and stop:"),
+    ("nonlinear_options.py", '"It is ignored here too (replicate_dynare_bugs)." if replicate else'),
+    ("nonlinear_options.py", "on[name] = not replicate"),
 }
 
 
