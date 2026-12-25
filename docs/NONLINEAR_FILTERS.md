@@ -146,6 +146,87 @@ refuses missing observations at order > 1 ("particle filtering does not support 
 In models without that mechanism the loss was small (0.89 to 1.13 of the true variance at curvature 0.3). `gf` with Monte Carlo draws is protected in
 empty periods, not in periods where only an uninformative series is observed.
 
+<a id="options-of-the-linear-case"></a>
+## Trends, changing shock variances and the endogenous prior (extensions of pydyn)
+
+Dynare has these three options for the Kalman filter only. At order 2 and above Dynare 7.2 stops with `observation_trends` ("particle filtering does not
+support trends") and with `heteroskedastic_filter` ("heteroskedastic shocks are only supported with the Kalman filter/smoother"). It ignores
+`endogenous_prior` without a message. (All three were run under Octave.) pydyn honours all three with `sis`, `apf`, `cpf`, `gf`, `gmf`, `nlkf`, the ensemble filter `enkf`
+and the online sampler. The online sampler honours them at order 1 too, where Dynare ignores all three.
+
+A run says so once, with a `NonlinearExtensionWarning`. With `replicate_dynare_bugs=True` pydyn does as Dynare: it stops with Dynare's message for the
+first two, and it ignores the third, with a warning. Code: `pydyn/nonlinear_options.py`. Tests: `tests/test_nonlinear_options.py`.
+
+### `observation_trends`
+
+The linear trend is taken out of the data before the filter runs. This is what the Kalman filter does. When a slope depends on an estimated parameter, it is done again
+for every parameter vector. Periods count from `first_obs`, as in the linear case. The `prefilter` option stays refused.
+
+### `heteroskedastic_filter`
+
+Each period has its own covariance matrix of the shocks, from the `heteroskedastic_shocks` block.
+
+- `scales` multiplies the standard deviation of a shock. `values` replaces it. With correlated shocks the correlations are kept. A value of 0 switches a shock off.
+- The same shock cannot have a scale and a value in the same period. pydyn stops, as Dynare does.
+- Measurement errors keep one covariance matrix. The block accepts structural shocks only, in Dynare too.
+- The first period counts. Dynare's Kalman filter ignores a changed variance in the very first period: its first prediction uses the normal variances.
+  So a linear model with a change in the first period gives another likelihood here than with the Kalman filter.
+- The state before the first period always has the distribution that belongs to the normal variances.
+- IRFs, theoretical moments and the endogenous prior use the normal variances, as in the linear case.
+
+**What do the agents know?** At order 1 this question has no effect, because the decision rules do not depend on the variances. At order 2 and above they do: people save more when
+shocks are larger. The setting `heteroskedastic_expectations` has two values.
+
+| Value | Meaning |
+|---|---|
+| `normal` (default) | The shocks are larger or smaller, but the agents do not know it. They go on with the decision rules of the normal variances. |
+| `permanent` | In every period the agents know the variances of that period and expect them to last for good. The decision rules are solved again for each different set of variances. The steady state is the same; the correction for risk is new. |
+
+With `permanent` the agents are surprised each time the variances change. They never expect a return to normal. Neither value describes agents who know that the change is temporary: that would need the variances to be
+part of the model.
+
+```
+heteroskedastic_shocks; var e; periods 21:40; scales 3; end;
+options_.particle.heteroskedastic_expectations = 'permanent';     // before estimation; leave it out for 'normal'
+estimation(order=2, filter_algorithm=apf, heteroskedastic_filter, ...);
+```
+
+```python
+NonlinearEstimation(model, filter_algorithm="apf", heteroskedastic_filter=True, heteroskedastic_expectations="permanent")
+```
+
+### `endogenous_prior`
+
+The prior of Christiano, Trabandt and Walentin compares the variances of the observed series with those of the model. The setting `endogenous_prior_variances` says which variances the model has.
+
+| Value | Meaning |
+|---|---|
+| `solution` (default) | The variances at the order of the solution, from the pruned state space (the formulas of the method of moments). Orders 2 and 3. |
+| `first_order` | The variances of the linear solution, as in Dynare at order 1. Any order. |
+
+- Above order 3 there is no formula. pydyn then refuses `solution`.
+- The variances are those of the pruned model, also when the filter itself does not prune.
+- Models with a unit root are refused, as in the linear case.
+- With missing data the sample variances use the periods after the last gap, as in the linear case. At least 10 complete periods are needed.
+- Order 3 needs large matrices: about 0.3 s per evaluation with 8 states and 4 shocks, and memory grows with the sixth power of the number of states. Use `first_order` in larger models.
+- Online sampler: the first cloud of parameters comes from the declared prior and is weighted by the endogenous one.
+
+### Forecasts and smoothing
+
+The nonlinear filters have no smoother and no forecast. When one of the three options is on and `smoother`, `filtered_vars`, `filter_step_ahead` or `forecast` is asked for, the run stops
+before the mode search. The ensemble filter has a smoother, which honours the options: `NonlinearEstimation(..., filter_algorithm="enkf").smoother(theta)`. Its variables are without the
+trend; the trend is in `.trend`.
+
+### Checks
+
+- Linear models with a different covariance matrix in each period, one of them singular, with and without gaps: `nlkf`, `gf` and `gmf` with one component equal the exact Kalman filter to 1e-8. The likelihoods of `sis`, `apf` and `cpf` are
+  unbiased within Monte Carlo error.
+- A growth model with a spell of three times larger shocks and a trend, 60 periods. With the curvature set to zero, exact value 271.320: `nlkf`, `gf`, `gmf` 271.320; `cpf` 271.33 (standard deviation of a run 0.04), `sis` 271.34 (0.16), `apf` 271.24 (0.18).
+  At order 2, an independent particle filter 272.01 (0.08): `sis` 271.88 (0.09), `apf` 271.85 (0.10), `cpf` 271.84 (0.05), `gf` with draws 271.96 (0.04), `nlkf` 271.70, `gf` and `gmf` with sigma points 272.85.
+- `permanent` with changed variances in the whole sample equals the estimation of the model with these variances (orders 2, 3, 4; same initial distribution imposed).
+- The endogenous prior at order 2 equals the linear one in a linear model. In a curved model the variances agree with a long pruned simulation.
+- Cost: with two sets of variances the time per likelihood does not change measurably with `normal`; `permanent` adds one solution of the model per different set. Without the options nothing changes, bit for bit.
+
 ## Temporal aggregates (mixed frequencies)
 
 **Dropping rows is not enough for a quarterly average of a monthly variable.** NaN says "this variable was not observed this month". A published

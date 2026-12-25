@@ -420,8 +420,6 @@ def test_particle_options_parsing():
      NotImplementedError),
     ({"prefilter": 1}, NotImplementedError),
     ({"dsge_var": 0.5}, NotImplementedError),
-    ({"heteroskedastic_filter": True}, NotImplementedError),
-    ({"endogenous_prior": True}, NotImplementedError),
 ])
 def test_refusals(model, lik_ref, opts, exc):
     with warnings.catch_warnings():

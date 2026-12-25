@@ -533,9 +533,12 @@ class NonlinearEstimation(Estimation):
         if ex.shocks is None:
             return None
         params = self._solution_at(theta)[2]
-        solve = (lambda Qt: (dr, Qt)) if not ex.permanent else (
-            lambda Qt: (self._rules(theta, np.asarray(dr["ys"], float).ravel(), params, Qt), Qt))
-        return nlo.by_period(nlo.shock_path(np.asarray(Q, float), ex.shocks), solve)
+
+        def rules(Qt):
+            if not ex.permanent or np.array_equal(Qt, Q):
+                return dr, Qt
+            return self._rules(theta, np.asarray(dr["ys"], float).ravel(), params, Qt), Qt
+        return nlo.by_period(nlo.shock_path(np.asarray(Q, float), ex.shocks), rules)
 
     def _solution_at(self, theta):
         """``(dr, Q, params)`` at ``theta``: those of the likelihood just evaluated there, or a new solution."""
