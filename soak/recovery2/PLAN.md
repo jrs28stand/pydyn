@@ -15,8 +15,12 @@ start more than two.
 - **Deferred (21:55):** `nkbase 1` and `nkbase 2`, `d me1-1 truth-polish`.  These start-point checks use `polish`'s default
   (100 evaluations per parameter, up to 5 rounds: 1,500 to 7,500 evaluations at about 9 s, so 4 to 19 hours each),
   against 40 and one round for the main d fits.  The first was stopped (587 evaluations kept in `cache/`); the second is
-  held by `flock cache/lock_nkbase_2_d_me1-1_truth-polish sleep 108000`.  The queue's second pass takes both up.  After a
+  held by `flock cache/lock_nkbase_2_d_me1-1_truth-polish sleep 180000`.  The queue's second pass takes both up.  After a
   reboot hold both locks the same way before starting `queue.sh`, or they run first again.
+- The machine rebooted about 23:35 (24th); workers restarted 03:27 (25th) on the same pydyn (main not merged); both locks
+  taken again.  If pass 1 ends while the sleeps still run, run the two deferred jobs afterwards.
+- Two particle collapses so far (borrow, method c, datasets 2 and 3; about 66 log points below the ensemble value): recorded
+  in `data/collapses.jsonl` and kept from the optimiser.
 - Report when the main case is complete for datasets 1-10 on all models, and at the end.
 - Write-up in progress: `docs/OBC_RECOVERY2.md`.
 - Set-up: `. /home/claude/obc/env.sh; export PYTHONPATH=$PYTHONPATH:$PWD/soak/recovery2 PYDYN_CKERNEL=1`.
