@@ -420,3 +420,13 @@ def test_whole_run(whole, model):
 def test_no_forecast_and_no_smoother(whole, option):
     with pytest.raises(pydyn.results.ResultsError, match="no smoother and no forecast"):
         whole(COMMAND % (0, ", heteroskedastic_filter, " + option))
+
+
+def test_ensemble_filter_selected_in_the_mod_file(whole, model):
+    """options_.particle.enkf = true in a run of pydyn.dynare, with the three options."""
+    r, said = whole("options_.debug = 1;\noptions_.particle.enkf = true;\noptions_.particle.enkf_members = 150;\n"
+                    + (COMMAND % (0, ", heteroskedastic_filter, endogenous_prior")).replace("mode_compute=4", "mode_compute=0, cova_compute=0"))
+    e = nonlinear(model(GROWTH + HET + TREND), growth_data(trend=(0.004, 0.003)), filter_algorithm="enkf", enkf_members=150,
+                  heteroskedastic_filter=True, endogenous_prior=True)
+    assert float(r.oo_["likelihood_at_initial_parameters"]) == pytest.approx(-e.log_posterior(e.x0), abs=1e-6)
+    assert len(said) == 3

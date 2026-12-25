@@ -297,7 +297,9 @@ class NonlinearEstimation(Estimation):
             raise EstimationError(f"estimation at order {order}: the preprocessor output only has derivatives up to order "
                                   f"{model.max_deriv_order}")
         native = (getattr(model, "matlab_options", None) or {}).get("particle", {})
-        native = native if hasattr(native, "get") else {}
+        native = dict(native) if hasattr(native, "get") else {}
+        # pydyn.dynare merges the MATLAB lines before the command into its options
+        native.update({k[len("particle."):]: raw.pop(k) for k in list(raw) if k.startswith("particle.enkf")})
         # the keyword wins, then options_.particle.enkf = true, then the estimation line (particle.filter_algorithm)
         chosen = raw.get("filter_algorithm", raw.get("particle.filter_algorithm", ""))
         chosen = chosen[0] if isinstance(chosen, (list, tuple)) and len(chosen) == 1 else chosen
