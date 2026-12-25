@@ -48,6 +48,7 @@ DEFAULTS = {
 #: gives the default mode the corrected behaviour; with ``replicate_dynare_bugs`` Dynare's behaviour stays.
 AS_DYNARE = {
     "ppf_harmonic_mean_jacobian",     # slice branch: the marginal likelihood misses the determinant of the change of variables
+    "ppf_updated_state_is_a_mean",    # a particle's updated state is its conditional mean: the uncertainty about the period's shocks is lost
     "ppf_redraw_keeps_weights",       # a particle drawn again after a failed update keeps the weight terms of the first draw
     "ppf_two_constraints_stop",       # state_importance_sampling.m stops with two constraints (ismember(.., .., 2))
     "ppf_no_state_uncertainty_stops",  # qmc_scrambled(0, ..) when the state is known exactly but the particles were not switched off
@@ -404,6 +405,29 @@ class _Period:
         vv = np.asarray(_mt(U, X - self.alphahat[:, [1]], ta=True))
         return _sum(vv * (1.0 / s)[:, None] * vv, 0)
 
+    def _updated(self, sample, indx):
+        """``StateVectorsPPF``: the updated states of the drawn particles.  Dynare takes the mean of each given its state of the period before and
+        the data; corrected, a draw from that normal distribution (the regime's covariance matrix of the state given the data)."""
+        X = sample.y11[:, indx]
+        if as_dynare("ppf_updated_state_is_a_mean", self.ctx):
+            return X
+        ctx, di = self.ctx, self.update.di
+        Z = ctx.Z[di]
+        names = list(self.update.table)
+        X = X.copy()
+        z = np.asarray(self.rng.randn((ctx.mm, X.shape[1])), float)
+        for g in np.unique(sample.gid[indx]):
+            _, R, _ = ctx.rule(ctx.solver.regime_rule(names[g], ctx.sim))
+            V = R @ ctx.Q @ R.T
+            if len(di):
+                K = np.linalg.solve(Z @ V @ Z.T + ctx.H[np.ix_(di, di)], Z @ V).T
+                V = V - K @ Z @ V
+            U, s = _svd(0.5 * (V + V.T))
+            s = np.where(s > 1.0e-12 * max(s[0], 1e-300), s, 0.0)
+            on = sample.gid[indx] == g
+            X[:, on] += (U * np.sqrt(s)) @ z[:, on]
+        return X
+
     def _pkf_share(self, sample, indx):
         """``any(is_pkf_regime) && share of the drawn particles in the PKF's regime >= threshold``"""
         on = sample.ok & (sample.gid == self.pkf_id)
@@ -419,7 +443,7 @@ class _Period:
         lik = sample.lik[sample.ok]
         w, ess = compute_weights(-lik / 2, 1, N, sample.ok)
         indx = _resample(w, self.rng)
-        X = sample.y11[:, indx]
+        X = self._updated(sample, indx)
         PKF, U, s = self._pkf_draws(1)
         mn = np.min(lik)
         liky = float(-_log(np.array([_sum(_exp(-lik / 2 + mn / 2)) / len(lik)]))[0] * 2 + mn)
@@ -542,7 +566,8 @@ class _Period:
                     qmc_sample = True
                     if cases:
                         p = np.array([len(c) for c in cases], float) / N
-                        info = (np.column_stack([_mean(yhat[:, c]) for c in cases]), [_cov(yhat[:, c]) for c in cases], p / _sum(p))
+                        Y = yhat[:, indx]
+                        info = (np.column_stack([_mean(Y[:, c]) for c in cases]), [_cov(Y[:, c]) for c in cases], p / _sum(p))
                     else:
                         info = (_mean(yhat[:, indx])[:, None], [_cov(yhat[:, indx])], np.ones(1))
                 if known:
@@ -562,7 +587,7 @@ class _Period:
                         override = np.inf
         # updated state
         PKF, U, s = self._pkf_draws(-1)
-        X = sample.y11[:, indx]
+        X = self._updated(sample, indx)
         if mhm:
             liky = -log_ml * 2
             if not as_dynare("ppf_harmonic_mean_jacobian", self.ctx):
@@ -584,7 +609,7 @@ class _Period:
             S = States(PKF, self.alphahat[:, [1]], [self.Py], use_pkf_distribution=True)
         else:
             if cases:
-                parts = [sample.y11[:, c] for c in cases]
+                parts = [X[:, c] for c in cases]
                 p = np.array([len(c) for c in cases], float) / N
                 S = States(X, np.column_stack([_mean(c) for c in parts]), [_cov(c) for c in parts], p / _sum(p), use_pkf_distribution=False)
             else:
@@ -622,19 +647,19 @@ class _Period:
         return yhat, lpost, lprior
 
     def _cases(self, sample, indx, ns):
-        """The drawn particles by regime of the period, when a mixture can be fitted (else None)."""
+        """The drawn particles (positions in ``indx``) by regime of the period, when a mixture can be fitted (else None)."""
         names = list(self.update.table)
         on = np.array([[bool(r[0]) for r, _ in names[g]] for g in sample.gid[indx]]) if self.ctx.k > 1 else None
         if self.ctx.k == 1:
             bind = np.array([bool(r[0][0][0]) for r in names])[sample.gid[indx]]
-            cases = [indx[~bind], indx[bind]]
+            cases = [np.flatnonzero(~bind), np.flatnonzero(bind)]
         else:
             if self.ctx.k > 2 or as_dynare("ppf_two_constraints_stop", self.ctx):
                 raise ParticleFilterError("the particle filter stops with two constraints: state_importance_sampling.m sorts the "
                                           "particles by regime with misplaced arguments of find and ismember. options_.occbin.filter.particle.state_importance_sampling.pkf_init=false "
                                           "takes the other algorithm, which does work")
             a, b = on[:, 0], on[:, 1]
-            cases = [indx[~a & ~b], indx[a & ~b], indx[b & ~a], indx[a & b]]
+            cases = [np.flatnonzero(c) for c in (~a & ~b, a & ~b, b & ~a, a & b)]
         n = np.array([len(c) for c in cases])
         half = ns * (ns + 1) / 2
         use = (n < min(self.N - half, 0.9 * self.N)) & (n > max(half, 0.1 * self.N))
