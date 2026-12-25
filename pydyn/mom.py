@@ -30,7 +30,6 @@ from __future__ import annotations
 import collections
 import contextlib
 import math
-import warnings
 
 import numpy as np
 
@@ -328,7 +327,6 @@ class MomentsEstimation(Estimation):
         from .optimal_policy import _hessian_eq_zero
         self.linear = self.moment_order > 1 and _hessian_eq_zero(model)
         if self.linear:
-            warnings.warn("method_of_moments: using order = 1 because Hessian is equal to zero", stacklevel=2)
             if method != "IRF_MATCHING":             # IRF matching keeps the shock sizes of the higher orders (objective_function.m)
                 self.moment_order = 1
         self.inv_order_var = np.empty(model.n_endo, int)

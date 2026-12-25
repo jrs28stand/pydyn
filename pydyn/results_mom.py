@@ -684,6 +684,8 @@ class MethodOfMomentsMixin:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             est = MomentsEstimation(m, method, spec)
+        if est.linear:
+            self._mom_warn("method_of_moments: using order = 1 because Hessian is equal to zero")
         if nmom < est.n:
             stop(f"There must be at least as many moments as parameters for a {method} estimation!")
         mh_mode = bayesian and _true(o["mh_posterior_mode_estimation"])
