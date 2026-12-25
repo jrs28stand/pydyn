@@ -162,9 +162,9 @@ class MHStore:
 
     def load(self, path, names=None):
         """``load(path)``: dict of python values (struct -> dict)."""
-        from scipy.io import loadmat
+        from .mat73 import loadmat_any
         try:
-            d = loadmat(str(path), squeeze_me=False, chars_as_strings=True, struct_as_record=True)
+            d = loadmat_any(str(path), squeeze_me=False, structs=True, chars_as_strings=True, struct_as_record=True)
         except Exception as exc:  # noqa: BLE001
             raise _R().ResultsError(f"estimation: {Path(path).name} cannot be read as a MAT-file ({exc})") from None
         return {k: _to_py(v) for k, v in d.items() if not k.startswith("__") and (names is None or k in names)}
