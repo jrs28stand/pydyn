@@ -38,31 +38,31 @@ Every row below was checked on 2026-12-25 by running a small case. The last colu
 | Solution | With `partial_information`: spectral density, `varexo_det`, `discretionary_policy`, `forecast` and welfare after it (`docs/PARTIAL_INFORMATION.md`) | (a) |
 | Solution | Identification above order 3 (the preprocessor takes orders 1 to 3) | (a) |
 | Estimation | `mode_compute` 11 (Dynare only warns that it is gone), 12 and 102 (MATLAB toolbox functions Octave does not have), 13 outside `method_of_moments` (13 works there) | (a) |
-| Estimation | Posterior distributions of `smoothed_state_uncertainty` and `filter_covariance` with OccBin (its smoother draws the initial state at random; without OccBin both are done) | (c) 2 h |
 | Estimation | `analytic_derivation` with `lik_init=4`, or with trends that depend on parameters: Dynare runs these and its score is wrong | owner |
 | Estimation | `analytic_derivation` with missing observations unless `kalman_algo=2` | (a) |
 | Estimation | Pruning with `cpf`, `gf`, `gmf`, `nlkf`; a smoother for the nonlinear filters other than pydyn's ensemble smoother (`filter_algorithm='enkf'`; `docs/NONLINEAR_FILTERS.md`) | (a) |
 | Estimation | `prefilter` with the nonlinear filters (order 2 and above); `smoother`, `forecast`, filtered variables there are ignored with a warning, as Dynare ignores them | (a) |
-| OccBin | The OccBin smoother with `filter_step_ahead` beyond 1, `filter_covariance` or the diffuse filter. Dynare runs all three | (c) 6 h together |
+| OccBin | Posterior forecasts (`forecast` with estimation by MCMC) of an OccBin model are refused | (c), not sized |
+| OccBin | The particle filter with `heteroskedastic_filter` (pydyn draws its particles with constant shock variances) | (c) 3 h |
 | OccBin | `filtered_vars` and the covariances with the inversion filter (Dynare switches them off), `loglinear` (Dynare's results are incoherent) | (a) |
 | OccBin | Particle filter: the six diagnostic figures that Dynare draws only under MATLAB (`docs/OCCBIN_PPF.md`) | (a), not verifiable under Octave |
-| OccBin | `occbin.make_chart` (the free-form chart helper) draws nothing and warns; `occbin_graph`, `occbin.plot_regimes` and `occbin.plot_irfs` are drawn | (c) 3 h |
 | Forecasts | `varexo_det` forecasts at order 3 or with pruning | (a) |
 | Extended path, perfect foresight | `solve_algo = 11` / `ep.solve_algo = 11` (the PATH solver, a MATLAB add-on) | (a) |
 | Perfect foresight | `varexo_det` (the preprocessor refuses it) | (a) |
 | Semi-structural | `pac.estimate` with `particleswarm`; PAC lags other than 1 and non-additive residuals | (a) |
 | Identification | Dynare's unit test `BrockMirman_PertParamsDerivs.mod` calls internal functions pydyn does not offer from MATLAB lines (`dynamic_g2`, `dynamic_g3`, `identification.legacy_dynamic_g1`, `d2flag = 1`). The numbers are tested directly in `tests/test_mom.py`. (The other unit test, `burnside_3_order_PertParamsDerivs.mod`, runs) | (c) 2 h |
 | Output | Reports: the function form `write(r)` (use `r.write()`); a `compiler` other than a TeX engine from a .mod file (docs/REPORTING.md) | (a) |
-| Data | `dseries`: `chain`, `backcast`, `insert`, `baxter_king_filter`, the one-sided HP filters, weekly and daily growth rates, tags, spreadsheet files (rarely used in a .mod file) | (c) 4 h |
+| Data | `dseries`: the operation history (`ops`), saving as `.m` or `.csv`, `.xls` files, `flip`, `vertcat`, `projection` and other rarer methods | (c) |
 
 Supported, although older versions of this file said otherwise: Markov-switching SBVARs (`docs/MS_SBVAR.md`; Dynare 7.2 has no
 MS-DSGE estimation), heterogeneous-agent models (`docs/HETEROGENEITY.md`), whole TaRB chains (checked in the acceptance sweep:
 `fs2000_tarb`, `fs2000_recover_tarb`, `cet_tarb`), the online sampler (`docs/ONLINE.md`), the balanced growth path tools (`docs/BGP.md`), `osr` with
 `opt_algo = 101`, `with_epilogue` in the three decompositions, figures after `squeeze_shock_decomposition`, the LaTeX files of
 forecast and `occbin_graph` figures, `oo_.initval_series`, `oo_.time`, and backward models with `histval` and `maximum_lag > 1`.
-`dseries` covers names, dates, arithmetic, lags and leads, the common transformations (cumulation, differences, growth rates,
-centring, detrending, HP filter, rounding), summary statistics, renaming and removing, field, brace and paren assignment
-(Dynare's merge rules), and MAT, `.csv` and `.m` files.
+`dseries` covers names, dates, arithmetic, lags and leads, the common transformations (cumulation, differences, growth rates
+also weekly and daily, centring, detrending, HP and one-sided HP filters, Baxter-King, rounding), `chain`, `backcast`,
+`insert`, tags, summary statistics, renaming and removing, field, brace and paren assignment (Dynare's merge rules), and MAT,
+`.csv`, `.m` and `.xlsx` files.
 
 ## 2. The MATLAB interpreter and `pydyn.dynare()`
 
@@ -115,6 +115,19 @@ Reproduced by default, without a switch, because they are intended or the owner 
 - `estimated_params` bounds apply during MCMC although the manual says they only help the optimiser.
 - `gf` and `nlkf` with sigma points use no resampling options (intended: the nodes are deterministic).
 - `merge` of two dseries sorts the variable names (`unique(..., 'last')`).
+- `dseries` now has `chain`, `backcast`, `insert`, `baxter_king_filter`, the one-sided HP filters, weekly and daily `ydiff`,
+  `ygrowth` and `dgrowth`, tags and `.xlsx` files (`tests/test_dseries_rest.py`).
+- Kept as Dynare in both modes (`pydyn.dseries.AS_DYNARE`, `backcast_first_value`): `backcast` starts every variable from the
+  first value of the first variable.
+- Refused: `[a, b]` of two series that both have a tag with different values, because Dynare gives `b` the values of `a`.
+- Refused: a `merge` (`ds.x = series`) where a tag of the same name sits at a different place in the two series, because
+  Dynare mixes the values of different tags.
+- Refused: `insert` that puts a variable after the last one. Dynare stops unless the variable has an operation history,
+  which pydyn does not keep. `onesidedhptrend(..., 'hpfilter')` stops as in Dynare.
+- pydyn accepts `./`, `.*` and `.^` between two series. Dynare's class has no such method, so Dynare stops there.
+- A `.mat` file in Octave's text format (what `ts.save` writes under Octave by default) is refused; save it with `-v7`.
+- Sums and differences of series with different numbers of variables name the result differently from Dynare (`a - t` gives
+  the names of `t`; Dynare repeats `a`'s).
 
 **Behaviour of Dynare that pydyn follows, or leaves out without a warning** (owner's decisions, 23 Dec 2026)
 - *`sub_draws` carries over (as Dynare, both modes).* A `sub_draws` that is not set is worked out from the draws of the first estimation that needs it and stored in
@@ -129,6 +142,50 @@ Reproduced by default, without a switch, because they are intended or the owner 
 **Dynare's own test suite**
 - Several test files call functions absent from 7.2.
 - Some files are missing from `meson.build`.
+
+## OccBin smoother: forecasts, covariances, diffuse filter (25 Dec 2026)
+
+`filter_step_ahead`, `filter_covariance`, `smoother_redux` and the diffuse filter work with the OccBin smoother, checked against
+Octave (`tests/test_occbin_smoother_fsa.py`).
+
+- Until 25 December 2026 the OccBin likelihood and smoother ignored `heteroskedastic_filter` without saying so (constant shock
+  variances). Fixed.
+- As Dynare, the k-step covariances beyond one step use the shock impact matrix and the shock covariance of the next period at
+  every step (`kalman_update_algo_3.m`). It looks wrong when the regime or the variances change. For the owner's ruling.
+- With `smoother_redux` and the diffuse filter Dynare can stop with a singular-F error from its linear smoother where pydyn
+  (which runs that one univariate) returns results.
+- When the smoother is close to singular (for example two observed variables driven by one shock while the constraint binds),
+  rounding decides the smoothed values of weakly identified variables: agreement with Dynare is then about 1e-4, not 1e-7.
+
+## OccBin posterior bands (25 Dec 2026)
+
+`filter_covariance`, `filter_step_ahead`, `smoothed_state_uncertainty` and the bands of the binding regimes (with their figures)
+work after MCMC, checked against Octave (`tests/test_occbin_posterior_bands.py`). With `smoothed_state_uncertainty` the initial
+state of each draw is drawn at random, with Dynare's random numbers.
+
+Kept as Dynare, for the owner's ruling:
+
+- With two constraints the band called `duration2` holds the start of the second regime, not its duration (`pm3.m`).
+- A draw whose regimes are periodic keeps the last regimes of the search, where the classical smoother steps back one iteration
+  (`prior_posterior_statistics_core.m` calls `DSGE_smoother` without the data).
+
+## Shock decomposition figures: type, realtime, dates, the annual squeeze (25 Dec 2026)
+
+`pydyn.dynare()` now draws `plot_shock_decomposition` with `type` (qoq, yoy, aoa), `realtime`, `vintage`, `plot_init_date`,
+`plot_end_date` and `options_.plot_shock_decomp.q2a`, and writes the matching spreadsheets. The annual numbers match Octave to
+1e-10 (`tests/test_q2a.py`). Still refused in these figures: `use_shock_groups`, `detail_plot`, `init2shocks`, `interactive`
+(`pydyn.plotting` has the first three).
+
+Refused because Dynare stops or gives nonsense. Suspected bugs, for the owner's ruling:
+
+- q2a without `name` stops (`gtxt` undefined); with `type=0` it also needs `gname` and `tex_gname`.
+- q2a with `aux` and no realtime stops: `plot_shock_decomposition.m` asks for the auxiliary decomposition without
+  `get_decomp_only` and gets the whole `oo_`.
+- `plot_init_date` or `plot_end_date` outside the sample stops in the warning meant to report it.
+- q2a type 4 of a series that changes sign gives complex numbers.
+- `squeeze_shock_decomposition` stops when a q2a entry has no `aux` field.
+
+Kept as Dynare: with `flip`, q2a and a realtime decomposition the sign is flipped twice.
 
 ## OccBin's piecewise Kalman filter is not bit for bit in Octave mode
 

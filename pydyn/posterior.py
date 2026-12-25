@@ -54,6 +54,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import numpy as np
+from .options import check_names
 from ._lazy import stats
 from .dynare_bugs import dynare_bug
 from . import reflapack as _rl
@@ -62,7 +63,7 @@ __all__ = ["kept_draws", "pooled_draws", "posterior_moments", "posterior_statist
            "kernel_density_estimate", "optimal_bandwidth", "RepeatedDraws", "repeated_draws",
            "repeated_draws_correction_groups", "mh_mode", "modified_harmonic_mean", "MarginalDensity",
            "model_comparison", "inefficiency_factors", "mcmc_ifac", "geweke_moments", "geweke", "raftery_lewis",
-           "raftery_lewis_diagnostics", "brooks_gelman", "convergence_diagnostics", "jumping_covariance",
+           "raftery_lewis_diagnostics", "brooks_gelman", "convergence_diagnostics", "convergence_table", "ConvergenceTable", "jumping_covariance",
            "tune_jscale", "save_chains", "load_chains", "posterior_subsample", "number_of_subdraws", "irf_shocks",
            "irf_at", "posterior_irf", "PosteriorIRF", "moments_along_draws", "lower_cholesky_covariance",
            "mode_check", "mode_check_grid", "prior_density"]
@@ -357,6 +358,7 @@ def posterior_moments(draws, mh_conf_sig=0.9, density=False, kernel_options=None
         out["deciles"] = xx[np.array([_iround(q * n) for q in (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9)]) - 1]
     else:
         out["deciles"] = np.full(9, np.nan)
+    check_names(kernel_options or (), ("gridpoints", "bandwidth", "kernel_function"), "kernel_options")
     if density:
         ko = {"gridpoints": 2 ** 9, "bandwidth": 0, "kernel_function": "gaussian"}
         ko.update(kernel_options or {})
@@ -443,6 +445,7 @@ def posterior_moments_series(draws, mh_conf_sig=0.9, density=False, kernel_optio
     x = np.asarray(draws, float)
     n, m = x.shape
     ko = {"gridpoints": 2 ** 9, "bandwidth": 0, "kernel_function": "gaussian"}
+    check_names(kernel_options or (), ("gridpoints", "bandwidth", "kernel_function"), "kernel_options")
     ko.update(kernel_options or {})
     kern, ng = str(ko["kernel_function"]).lower(), int(ko["gridpoints"])
     if m < 4 or n < 2 or not density or ko["bandwidth"] != 0 or kern not in _KERNELS or ng < 2 or ng & (ng - 1) or not np.isfinite(x).all() \
@@ -909,6 +912,70 @@ def brooks_gelman(mc, log_posterior=None, drop=None) -> dict:
         uni.append(s)
     multi = None if lp is None else _bg_series(lp, nb, origin, step, drop)[1]
     return {"x": x, "univariate": np.stack(uni, axis=2), "multivariate": multi}
+
+
+def _split_rhat(k):
+    """Gelman and Rubin's potential scale reduction with every chain cut into two halves (kept draws (chains, T, n))."""
+    half = k.shape[1] // 2
+    s = np.concatenate([k[:, :half], k[:, k.shape[1] - half:]], axis=0)
+    W = s.var(axis=1, ddof=1).mean(axis=0)
+    B = half * s.mean(axis=1).var(axis=0, ddof=1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.sqrt(((half - 1) / half * W + B / half) / W)
+
+
+def _effective_size(k):
+    """Effective number of independent draws of every parameter: each chain's autocorrelations summed in pairs while
+    they stay positive and do not rise (Geyer's initial monotone sequence), the chains' sizes added."""
+    out = np.zeros(k.shape[2])
+    T = k.shape[1]
+    size = 1 << int(np.ceil(np.log2(2 * T)))
+    for chain in k:
+        x = chain - chain.mean(axis=0)
+        f = np.fft.rfft(x, size, axis=0)
+        acov = np.fft.irfft(f * np.conj(f), size, axis=0)[:T]
+        for j in range(k.shape[2]):
+            if not acov[0, j] > 0:
+                continue                                        # a chain that never moved counts for nothing
+            rho = acov[:, j] / acov[0, j]
+            pairs = rho[0:T - 1:2] + rho[1:T:2]
+            stop = np.flatnonzero(pairs <= 0)
+            pairs = np.minimum.accumulate(pairs[:stop[0] if stop.size else pairs.size])
+            tau = -1 + 2 * pairs.sum()
+            out[j] += T / max(tau, 1.0)
+    return out
+
+
+class ConvergenceTable(dict):
+    """Per parameter name: ``rhat``, ``ess``, ``inefficiency``, ``dynare_inefficiency``.  Printing gives the table."""
+
+    def __str__(self):
+        width = max([len(n) for n in self] + [9])
+        lines = [f"{'parameter':<{width}}  {'R-hat':>7}  {'ESS':>9}  {'ineff.':>8}  {'ineff. (Dynare)':>15}"]
+        lines += [f"{n:<{width}}  {v['rhat']:7.3f}  {v['ess']:9.0f}  {v['inefficiency']:8.1f}  {v['dynare_inefficiency']:15.1f}"
+                  for n, v in self.items()]
+        return "\n".join(lines)
+
+    __repr__ = __str__
+
+
+def convergence_table(mc, est=None, drop=None, names=None) -> ConvergenceTable:
+    """One line per parameter from the kept draws (a pydyn extension; Dynare prints nothing like it).
+
+    ``rhat``: the potential scale reduction of the chains, each cut in two halves (near 1 when they agree).  ``ess``:
+    the effective number of independent draws, all chains together.  ``inefficiency``: kept draws over ``ess``.
+    ``dynare_inefficiency``: the mean over the chains of :func:`inefficiency_factors`, Dynare's measure, which is about
+    3 for independent draws."""
+    k = kept_draws(mc, drop)
+    if k.shape[1] < 4:
+        raise ValueError("convergence_table needs at least four kept draws per chain")
+    if names is None:
+        names = getattr(mc, "names", None) or getattr(est, "names", None) or [f"parameter {j + 1}" for j in range(k.shape[2])]
+    r, ess, dyn = _split_rhat(k), _effective_size(k), inefficiency_factors(mc, drop).mean(axis=0)
+    total = k.shape[0] * k.shape[1]
+    return ConvergenceTable({n: {"rhat": float(r[j]), "ess": float(ess[j]),
+                                 "inefficiency": float(total / ess[j]) if ess[j] > 0 else float("inf"),
+                                 "dynare_inefficiency": float(dyn[j])} for j, n in enumerate(names)})
 
 
 def convergence_diagnostics(mc, est=None, drop=None, geweke_interval=None, taper_steps=None,
