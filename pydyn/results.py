@@ -313,6 +313,8 @@ def option_value(v, name=None):
             return cellstr(v["symbol_list"], column=False) if len(v["symbol_list"]) <= 1 else cellstr(v["symbol_list"])
         return Struct({k: option_value(x) for k, x in v.items()})
     if isinstance(v, (list, tuple)):
+        if name == "heterogeneity.calibration.target_equations":       # names and numbers: {'capital_market_clearing', 3}
+            return Cell([option_value(x) for x in v], (1, len(v)))
         if not v:
             return empty()
         if all(isinstance(x, str) for x in v):

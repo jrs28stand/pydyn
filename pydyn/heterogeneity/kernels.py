@@ -34,6 +34,7 @@ def lib():
     if L is not None and not _ready:
         for name, res, args in (
                 ("eval", None, [_i, _vp, _vp, _q, _i, _vp, _vp, _i, _vp, _vp]),
+                ("vexp", None, [_vp, _i, _vp]),
                 ("bracket", None, [_i, _vp, _q, _vp, _vp, _vp]),
                 ("corners", None, [_q, _i, _vp, _vp, _vp, _vp, _vp]),
                 ("phi_e", _q, [_q, _i, _vp, _vp, _vp, _i, _vp, _vp, _vp, _vp]),
@@ -92,6 +93,22 @@ def stationary(P, tol, maxiter):
     return p, False
 
 
+def _exp(x):
+    """exp; in Octave mode with the C library's vector function where the MEX file, compiled by gfortran on x86-64, calls it."""
+    from .. import reflapack
+    L = lib() if reflapack.exact() else None
+    if L is None:
+        return np.array([math.exp(v) for v in x])
+    f = None
+    try:
+        f = ctypes.cast(ctypes.CDLL("libmvec.so.1")._ZGVbN2v_exp, _vp)
+    except (OSError, AttributeError):
+        pass
+    y = np.array(x, float)
+    L.pydyn_hk_vexp(f, y.size, _p(y))
+    return y
+
+
 def rouwenhorst(rho, sigma, N, tol, maxiter):
     """``[y, p_vec, P_mat] = rouwenhorst(rho, sigma, N, tol, maxiter)``: the N-state Markov chain of a process whose log is an AR(1) with
     persistence ``rho`` and unconditional standard deviation ``sigma``; the grid ``y`` has stationary mean one."""
@@ -109,7 +126,7 @@ def rouwenhorst(rho, sigma, N, tol, maxiter):
     s = -1.0 + np.arange(N) * (2.0 / (N - 1))
     mean = _seq(s * pv)
     s = s * (sigma / math.sqrt(_seq(pv * ((s - mean) * (s - mean)))))
-    y = np.array([math.exp(v) for v in s])
+    y = _exp(s)
     return y / _seq(pv * y), pv, P
 
 

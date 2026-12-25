@@ -90,6 +90,20 @@ void pydyn_hk_eval(int n, const int *q, double *r, int64_t npts, int nin, const 
     }
 }
 
+/* exp of n numbers as gfortran compiles a loop: pairs through libmvec's _ZGVbN2v_exp (f), the last one of an odd number through exp */
+typedef double v2 __attribute__((vector_size(16)));
+void pydyn_hk_vexp(void *f, int n, double *x)
+{
+    int i = 0;
+#ifdef __SSE2__
+    v2 (*g)(v2) = (v2 (*)(v2))f;
+    if (g) for (; i + 1 < n; i += 2) { v2 v; memcpy(&v, x + i, 16); v = g(v); memcpy(x + i, &v, 16); }
+#else
+    (void)f;
+#endif
+    for (; i < n; i++) x[i] = exp(x[i]);
+}
+
 /* ------------------------------------------------------------------------------------------------ interpolation */
 /* interpolation.f08, bracket_linear_weight: the interval of each query point and the weight of its lower end */
 static inline void bracket1(int n, const double *x, double q, int *ind, double *w)
@@ -442,7 +456,6 @@ void pydyn_hk_backward(int exact, int T, int no, int nl, int ny, int64_t Nsp, in
 
 /* F (me x T) = E' * D' with every element summed from the first row to the last, as the reference dgemm does: E (Nom x me, step einc between the
  * columns), D (T x Nom).  Blocks of 8 x 4 sums side by side. */
-typedef double v2 __attribute__((vector_size(16)));
 void pydyn_hk_seq_product(int64_t Nom, int me, int64_t einc, const double *E, int T, const double *D, double *F)
 {
     double *pe = (double *)malloc(sizeof(double) * 8 * (size_t)Nom), *pd = (double *)malloc(sizeof(double) * 4 * (size_t)Nom * (size_t)((T + 3) / 4));

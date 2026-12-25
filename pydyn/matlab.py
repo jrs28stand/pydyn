@@ -4184,7 +4184,7 @@ def _linspace(I, a, nout):
 @bi("logspace")
 def _logspace(I, a, nout):
     n = as_index_int(a[2]) if len(a) == 3 else 50
-    return ret(10.0 ** farr(_linspace(I, [a[0], a[1], _F(n)], 1)))
+    return ret(_libm_pow(_F(10.0), farr(_linspace(I, [a[0], a[1], _F(n)], 1))))
 
 
 @bi("num2cell")
