@@ -292,6 +292,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             raise R.ResultsError("estimation without an estimated_params block: forecast is not supported")
         m = self.model
         occ = self._occbin_run_options("estimation")
+        if not len(m.Skew_e) or self._opt_scalar("kalman_algo") == 5:      # (dynare_estimation_init.m stops otherwise)
+            m._csn = self.update_csn("estimation")                         # dynare_estimation_1.m: set_all_parameters
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")

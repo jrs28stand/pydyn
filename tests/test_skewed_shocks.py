@@ -293,6 +293,12 @@ shocks; var e; stderr 0.8; skew e=0.9; end; stoch_simul(order=2,pruning,irf=0); 
         pydyn.dynare(tmp_path / "w.mod")
 
 
+def test_estimation_without_estimated_parameters(tmp_path):
+    """The smoother at the calibration: dynare_estimation_1.m computes M_.csn, unlike calib_smoother (case noest, bit for bit in Octave mode)."""
+    r = run(HEAD + CALL.format(",kalman_algo=5,smoother"), tmp_path)
+    assert np.isfinite(np.asarray(r.oo_["SmoothedShocks"]["eta_a"], float)).all() and "csn" in r.M_
+
+
 def test_trace_plots(tmp_path):
     r = run((DATA / "mc1.mod").read_text().replace(",nograph", "") + "\ngenerate_trace_plots(1:2);\n"
             "trace_plot(options_,M_,estim_params_,'StructuralShock',1,'eta_a','eta_a','eta_a');\n"
@@ -373,3 +379,53 @@ def test_corrected_mvncdf_filter(monkeypatch):
     finally:
         rl.set_exact(prev)
     assert b == pytest.approx(a, abs=0.05) and a != b
+
+
+def test_corrected_mvncdf(monkeypatch):
+    """AS_DYNARE without "mvncdf_trace_scaling": right probabilities in three and four dimensions (the package gives 0.165 and 0.912)."""
+    prev = rl.set_exact(False)
+    try:
+        S3, S4 = 0.5 * np.eye(3) + 0.5, np.eye(4) + 1e-12 * (1 - np.eye(4))
+        phi4 = (0.5 * math.erfc(-1 / math.sqrt(2))) ** 4
+        assert sn.mvncdf(np.zeros(3), np.zeros(3), S3) == pytest.approx(0.164975, abs=1e-6)
+        monkeypatch.setattr(sn, "AS_DYNARE", sn.AS_DYNARE - {"mvncdf_trace_scaling"})
+        assert sn.mvncdf(np.zeros(3), np.zeros(3), S3) == pytest.approx(0.25, abs=1e-8)
+        assert sn.mvncdf(np.ones(4), np.zeros(4), S4, OctaveRandom(0)) == pytest.approx(phi4, abs=1e-4)
+    finally:
+        rl.set_exact(prev)
+
+
+def test_corrected_initial_state(monkeypatch, tmp_path):
+    """AS_DYNARE without "filter_initial_state_positions": with normal shocks kalman_algo 5 and 1 give the same likelihood."""
+    gauss = "\n".join(ln for ln in HEAD.splitlines() if not ln.startswith("skew"))
+    text = (gauss + "\nfilter_initial_state; rhat(0)=0.01; yhat(0)=0.02; end;\nestimated_params; OMEGA, 0.15356, 0, 1; end;\n"
+            "estimation(datafile='ireland2004_post1980.csv',mode_compute=0,nobs=20,cova_compute=0,consider_all_endogenous);")
+    r = run(text, tmp_path)
+
+    def lik(algo):
+        e = pydyn.estimation.Estimation(r.model, data=str(tmp_path / "ireland2004_post1980.csv"), nobs=20, kalman_algo=algo)
+        return e.log_likelihood([0.15356])
+    assert abs(lik(5) - lik(1)) > 1
+    monkeypatch.setattr(sk, "AS_DYNARE", sk.AS_DYNARE - {"filter_initial_state_positions"})
+    assert lik(5) == pytest.approx(lik(1), abs=1e-5)
+
+
+def test_corrected_calib_smoother(monkeypatch, tmp_path):
+    """AS_DYNARE without "calib_smoother_csn_not_updated": calib_smoother uses the skewness of the calibration, as estimation without
+    parameters does."""
+    monkeypatch.setattr(sk, "AS_DYNARE", sk.AS_DYNARE - {"calib_smoother_csn_not_updated"})
+    a = run(HEAD + "calib_smoother(datafile='ireland2004_post1980.csv',kalman_algo=5,nobs=15);", tmp_path).oo_["SmoothedShocks"]
+    b = run(HEAD + CALL.format(",kalman_algo=5,smoother"), tmp_path, "other").oo_["SmoothedShocks"]
+    for k in a:
+        np.testing.assert_allclose(np.asarray(a[k], float), np.asarray(b[k], float), atol=1e-12)
+
+
+def test_corrected_missing_data(monkeypatch, tmp_path):
+    """AS_DYNARE without "missing_data_gaussian": an error instead of the likelihood of normal shocks."""
+    text = (HEAD + EST + CALL.format(",kalman_algo=5")).replace("post1980.csv", "miss.csv")
+    r = run(text, tmp_path)
+    e = pydyn.estimation.Estimation(r.model, data=str(tmp_path / "ireland2004_miss.csv"), nobs=15, kalman_algo=5)
+    assert np.isfinite(e.log_likelihood(e.x0))
+    monkeypatch.setattr(sk, "AS_DYNARE", sk.AS_DYNARE - {"missing_data_gaussian"})
+    with pytest.raises(pydyn.estimation.EstimationError, match="missing observations"):
+        e.log_likelihood(e.x0)
