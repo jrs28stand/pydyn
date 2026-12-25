@@ -39,7 +39,7 @@ def test_matches_dynare(tmp_path, capsys):
 
 def test_refusals(tmp_path):
     source = (DATA / "is.mod").read_text().replace("mh_replic=100", "mh_replic=0").replace("mode_compute=5", "mode_compute=4")
-    with pytest.raises(Exception, match="draws of a Metropolis-Hastings"):
+    with pytest.raises(Exception, match="cannot find any mh-history file"):
         run(tmp_path, source)
     with pytest.raises(Exception, match="smoother.status is not supported"):
         run(tmp_path, (DATA / "is.mod").read_text().replace("likelihood.status=false", "smoother.status=false"))
