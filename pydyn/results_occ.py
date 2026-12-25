@@ -535,6 +535,110 @@ class OccbinMixin:
         self.fig_occbin_irfs(irfs, options, names)
         return []
 
+    def fn_occbin_posterior_importance_sampling(self, args, nargout):
+        """``oo_ = occbin.posterior_importance_sampling(M_, estim_params_, oo_, options_, bayestopt_)``: draws of a previous
+        Metropolis-Hastings run are reweighted by the posterior kernel of OccBin's piecewise Kalman filter."""
+        import copy
+        from .nonlinear_filters import traditional_resampling
+        from .posterior import posterior_moments
+        R = _R()
+        if len(args) != 5 or nargout > 1 or not isinstance(args[3], Struct):
+            raise MatlabError("Invalid call to occbin.posterior_importance_sampling")
+        oo, options = args[2], args[3]
+
+        def o(key, default=None):
+            v = R.struct_get(options, "occbin.posterior_importance_sampling." + key)
+            return default if v is None or np.size(v) == 0 else v
+        this_filter, orig_filter = str(o("filter", "pkf")), str(o("orig_filter", "linear"))
+        what = "occbin.posterior_importance_sampling"
+        if this_filter == "ppf":
+            raise R.ResultsError(f"{what}: filter='ppf' needs Dynare's OccBin particle filter, which is not ported")
+        if this_filter != "pkf":
+            raise R.ResultsError(f"{what}: invalid filter name")
+        if str(o("orig_fname", self.name)) != self.name or str(o("orig_dname", self.M_["dname"])) != str(self.M_["dname"]):
+            raise R.ResultsError(f"{what}: the draws of another .mod file (orig_fname, orig_dname) are not supported")
+        ctx = getattr(self, "_est_ctx", None) or {}
+        mc, est = ctx.get("mc"), ctx.get("est")
+        if mc is None or getattr(est, "linear_likelihood", None) is None or hasattr(mc, "log_marginal_density") \
+                or getattr(mc, "dime", None) is not None or getattr(mc, "online", None) is not None \
+                or getattr(mc, "final_rng", None) is None:
+            raise R.ResultsError(f"{what}: it needs the draws of a Metropolis-Hastings estimation of this run")
+        nb, total = mc.draws.shape[0], mc.draws.shape[1]
+        per_chain = total - int(np.floor(self._mc_drop(mc) * total))
+        B = o("sub_draws", self.opt("sub_draws", None))
+        if B is None or int(B) < 1:
+            raise R.ResultsError(f"{what}: set options_.occbin.posterior_importance_sampling.sub_draws")
+        B = int(B)
+        if B == per_chain * nb:                                  # all the kept draws
+            first = total - per_chain
+            params = np.array(mc.draws[:, first:, :].reshape(B, -1), float)
+            lpost = np.array(np.asarray(mc.log_posterior)[:, first:].ravel(), float)
+        else:
+            params = self._dynare_subsample(mc, B, mc.draws.shape[2], exact_random=True)
+            lpost = self._subsample_logpost
+        pkf = copy.copy(est)
+        pkf.linear_likelihood = False
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            lpk = np.array([pkf.log_prior(x) + pkf.log_likelihood(x) for x in params], float)
+        if not np.isfinite(lpk).any():
+            raise R.ResultsError(f"{what}: the piecewise Kalman filter fails at every draw")
+        lnw = np.where(np.isfinite(lpk), lpk - lpost, -np.inf)
+        w = (1.0 / B) * np.exp(lnw - lnw.max())
+        weights = w / np.sum(w)
+        ess = 1 / np.sum(weights ** 2)
+        oo = R.struct_set(oo, "occbin.ESS", np.float64(ess))
+        self._printing() and self._say(f" The effective sample size (ESS) is {ess:.2f} for {B:.0f} draws")
+        for k in ("kitagawa", "stratified", "smooth"):
+            if k != "kitagawa" and self.opt_flag("particle.resampling.method." + k):
+                raise R.ResultsError(f"{what}: resampling_method={k} is not supported")
+        resampled = traditional_resampling(params, weights, self.rng.u.uniforms(1))
+        folder = self.dname_dir().name
+        col = lambda v: np.asarray(v, float).reshape(-1, 1)          # noqa: E731
+        self.gfx.write_mat(f"{folder}/metropolis/{self.name}_occbin_importance_sampling",
+                           {"params0": params, "resampled_params": resampled, "lpost": col(lpost), "lpk": col(lpk),
+                            "ESS": float(ess), "weights": col(weights).T})
+        im = int(np.nanargmax(lpk))
+        with np.errstate(all="ignore"):
+            try:
+                hh = np.linalg.inv(np.atleast_2d(np.cov(resampled, rowvar=False)))
+            except np.linalg.LinAlgError:
+                hh = np.full((params.shape[1],) * 2, np.inf)
+        self.gfx.write_mat(f"{folder}/Output/{self.name}_mhocc_mode",
+                           {"fval": float(lpk[im]), "hh": hh, "xparam1": col(params[im]),
+                            "parameter_names": np.array(list(est.names), dtype=object).reshape(-1, 1)})
+        conf = float(self.opt("mh_conf_sig", 0.9))
+        stats = [[posterior_moments(x[:, j], conf, density=True) for j in range(x.shape[1])] for x in (params, resampled)]
+        self.print_importance_sampling(est, stats[0], stats[1], this_filter, orig_filter, conf)
+        for field, key in (("posterior_mean", "mean"), ("posterior_hpdinf", 0), ("posterior_hpdsup", 1),
+                           ("posterior_median", "median"), ("posterior_variance", "variance"), ("posterior_std", None),
+                           ("posterior_deciles", "deciles"), ("posterior_density", "density")):
+            trees = []
+            for s in stats:
+                tree = self._param_tree(est, [0.0] * len(est.names), "oo_." + field)
+                for name, m in zip(est.names, s):
+                    value = np.sqrt(m["variance"]) if key is None else m["hpd"][key] if isinstance(key, int) else m[key]
+                    value = R.col(value) if key == "deciles" else R.mat(np.asarray(value, float)) if key == "density" \
+                        else np.float64(value)
+                    self._put_param(tree, name, value)
+                trees.append(tree)
+            old = R.struct_get(oo, field)
+            merged = old.clone() if isinstance(old, Struct) else R.rstruct("oo_." + field)
+            for group, values in trees[0].items():                   # oo_.posterior_*: the draws of the original run
+                sub = merged.get(group)
+                sub = sub.clone() if isinstance(sub, Struct) else R.rstruct(f"oo_.{field}.{group}")
+                sub.update(values)
+                merged[group] = sub
+            new = merged.clone()                                     # oo_.occbin.posterior_*: the resampled draws
+            for group, values in trees[1].items():
+                sub = merged[group].clone()
+                sub.update(values)
+                new[group] = sub
+            oo = R.struct_set(R.struct_set(oo, field, merged), "occbin." + field, new)
+        if not self.opt_flag("nograph"):
+            self.fig_importance_sampling(list(est.names), stats[0], stats[1], orig_filter, this_filter)
+        return [oo]
+
     def fn_occbin_irf(self, args, nargout):
         """``irfs = occbin.irf(M_, oo_, options_)`` (irf.m)."""
         R = _R()

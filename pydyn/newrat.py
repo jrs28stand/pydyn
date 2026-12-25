@@ -70,7 +70,7 @@ def estimation_objective(est, bounds=None, counter=None):
     lb, ub = (est.lb, est.ub) if bounds is None else bounds
     # no contributions from non_linear_dsge_likelihood.m (pydyn.nonlinear_estimation) and dsge_var_likelihood.m: DLIK = []
     d = est.options.get("dsge_var") if hasattr(est, "options") else None
-    nonlinear = hasattr(est, "run_filter") or (d is not None and d is not False)
+    nonlinear = (hasattr(est, "run_filter") and not getattr(est, "linear_likelihood", False)) or (d is not None and d is not False)
 
     def f(theta):
         if counter is not None:

@@ -548,7 +548,6 @@ REFUSAL_REASONS = (
      "; pydyn's own particle filter for models with occbin constraints is options_.occbin.obc_filter = 'particle'; (docs/OBC_PARTICLE.md: one constraint, measurement error on every observable)"),
     ("filter.init_periods_using_particles", "Dynare's OccBin particle filter is not ported"
      "; pydyn's own particle filter for models with occbin constraints is options_.occbin.obc_filter = 'particle'; (docs/OBC_PARTICLE.md: one constraint, measurement error on every observable)"),
-    ("posterior_importance_sampling.", "importance sampling of the posterior is not implemented"),
     ("irf_opt.", "generalised impulse responses (EM / analytical GIRF) are not implemented"),
     ("shock_decomp.", "this realtime shock decomposition option is not implemented"),
 )

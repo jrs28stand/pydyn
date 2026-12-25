@@ -475,6 +475,26 @@ class PrintingMixin:
                            f"{_PRIOR_NAMES[int(pr.shape[i])]:>8} {_g(pr.p2[i], '%12.4f')}")
             self._say(*out)
 
+    def print_importance_sampling(self, est, orig, new, this_filter, orig_filter, level):
+        """The table of ``+occbin/posterior_importance_sampling.m``; ``orig``, ``new``: posterior moments per parameter."""
+        if self.quiet:
+            return
+        self._say("", "", "ESTIMATION RESULTS: OccBin importance sampling from linear MCMC", "")
+        width, groups = self._estimated_groups(est)
+        pr = est.prior
+        hpd = f"{level * 100:g}% HPD interval"
+        head = f"{'':<{width}} {'filter':>8} {'prior mean':>12} {'post. mean':>12} {hpd:>23} {'prior':>8} {'pstdev':>12}"
+
+        def moments(m):
+            return f"{_g(m['mean'], '%12.4f')} {_g(m['hpd'][0], '%11.4f')} {_g(m['hpd'][1], '%11.4f')}"
+        for _, heading, rows in groups:
+            out = ["", heading, head, ""]
+            for label, i in rows:
+                out.append(f"{label:<{width}} {this_filter:<8} {_g(pr.p1[i], '%12.3f')} {moments(new[i])} "
+                           f"{_PRIOR_NAMES[int(pr.shape[i])]:>8} {_g(pr.p2[i], '%12.4f')}")
+                out.append(f"{'':<{width}} {orig_filter:<20}  {moments(orig[i])}")
+            self._say(*out)
+
     # ------------------------------------------------------------------ posterior_sampler.m, CutSample.m, mcmc_diagnostics.m
     def print_sampler_summary(self, record, max_nruns):
         """The diagnostic output at the end of ``posterior_sampler.m``; ``record``: the last mh-history file."""

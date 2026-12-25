@@ -1009,6 +1009,26 @@ class FiguresMixin:
             f.fprintf(r"%% End Of TeX file.")
             f.close()
 
+    def fig_importance_sampling(self, names, orig, new, orig_filter, this_filter):
+        """The figures of ``+occbin/posterior_importance_sampling.m``: the two posterior densities of every parameter, 3 x 3."""
+        g = self.gfx
+        for first in range(0, len(names), 9):
+            g.figure(f"{this_filter} and {orig_filter} posteriors")
+            for k, i in enumerate(range(first, min(first + 9, len(names)))):
+                d1, d2 = np.asarray(new[i]["density"], float), np.asarray(orig[i]["density"], float)
+                g.subplot(3, 3, k + 1)
+                g.plot(d2[:, 0], d2[:, 1], "-b")
+                g.hold()
+                g.plot(d1[:, 0], d1[:, 1], "--r")
+                top = 1.1 * max(np.max(d1[:, 1]), np.max(d2[:, 1]))
+                if np.isfinite(top):
+                    g.xlim([min(d1[0, 0], d2[0, 0]), max(d1[-1, 0], d2[-1, 0])])
+                    g.ylim([0, top])
+                g.title(names[i])
+                if k == 0:
+                    g.legend([orig_filter, this_filter], box="off")
+            self._fig_save(f"{self.name}/graphs/{self.name}_Posteriors_OccBin_IS_{first // 9 + 1}")
+
     def fig_occbin_regimes(self, regimes):
         """``+occbin/plot_regimes.m``: for every period the start of each expected regime (red: binding, blue: slack)."""
         R = _R_()

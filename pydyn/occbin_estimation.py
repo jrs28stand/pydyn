@@ -415,7 +415,12 @@ class OccbinEstimation(Estimation):
                                                  formulation=self.obc_formulation)
         return self.last_news_solver
 
+    #: ``options_.occbin.likelihood.status = false``: the likelihood is the linear filter's, as in Dynare (the smoother stays OccBin's)
+    linear_likelihood = False
+
     def _minus_loglik(self, theta, return_lik=False):
+        if self.linear_likelihood:
+            return super()._minus_loglik(theta, return_lik=return_lik)
         try:
             with np.errstate(all="ignore"):
                 res = self.run_filter(theta)

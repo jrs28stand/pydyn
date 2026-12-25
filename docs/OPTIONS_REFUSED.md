@@ -57,6 +57,9 @@ The other A rows are still refused.
 - **`occbin.plot_irfs` and `occbin.plot_regimes`** draw their figures and LaTeX files (`tests/test_occbin_plots.py`).
   `plot_regimes` used to be skipped without a word. `occbin.make_chart` still draws nothing.
 
+- `occbin.posterior_importance_sampling` with `filter='pkf'`: done (draws of the same .mod file only). `filter='ppf'` stays refused (B1).
+- `options_.occbin.likelihood.status = false` (linear likelihood): done. It was silently ignored before.
+
 ## B: the owner decides
 
 | # | What | The choice | Recommendation |
@@ -103,7 +106,6 @@ The other A rows are still refused.
 
 | Name | What it does | Dynare | pydyn has the method? | Effort |
 |---|---|---|---|---|
-| `posterior_importance_sampling` with `filter='pkf'` (occbin_setup settings, `occbin.posterior_importance_sampling`) | Reweight a linear posterior by the OccBin likelihood | works (S). The setup options alone do nothing; the function call does the work | yes (likelihood, subdraws, resampling) | medium, 3 h |
 | `occbin_setup(filter_particle_...)` sub-settings when the particle filter is not switched on | Settings of a filter that is off | no effect (S) | nothing to do | small, 0.3 h |
 
 ### Perfect foresight, other

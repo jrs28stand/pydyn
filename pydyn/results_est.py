@@ -789,6 +789,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     from .occbin_estimation import OccbinEstimation
                     self._occbin_estimation_checks()
                     est = OccbinEstimation(m, occbin=self._occbin_run_options("estimation"))
+                    status = self.opt("occbin.likelihood.status", None)
+                    est.linear_likelihood = status is not None and not bool(np.all(status))
                     est.global_rng = self.rng             # csolve's random search of the inversion filter (occbin-inversion-filter-rng)
                 else:
                     est = Estimation(m)
