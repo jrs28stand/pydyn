@@ -48,7 +48,7 @@ DENSITIES = ("gaussian", "importance")
 
 #: name -> default of the filter's options (``obc_enkf_<name>`` for OBC models, ``enkf_<name>`` for smooth ones)
 DEFAULTS = dict(members=400, update="sqrt", draws="lhs", moment_matching=True, orthogonal=True, seed=0, unbiased=False,
-                rotation=False, burnin=0, max_failures=0.05, density="gaussian", clip=0.0)
+                rotation=False, burnin=0, max_failures=0.05, density="gaussian", clip=0.0, initial_scale=1.0)
 
 
 class EnKFError(Exception):
@@ -62,10 +62,11 @@ class EnKFError(Exception):
 def settings(given: dict, prefix: str = "obc_enkf_") -> dict:
     """Validated options from ``{prefix + name: value}``; unknown names and values are errors."""
     out = dict(DEFAULTS)
+    known = [k for k in DEFAULTS if k != "initial_scale" or prefix == "obc_enkf_"]            # (models with a bound only)
     for key, v in given.items():
         name = key[len(prefix):] if key.startswith(prefix) else key
-        if name not in DEFAULTS:
-            raise ValueError(f"unknown ensemble Kalman filter option {key!r}: use " + ", ".join(prefix + k for k in DEFAULTS))
+        if name not in known:
+            raise ValueError(f"unknown ensemble Kalman filter option {key!r}: use " + ", ".join(prefix + k for k in known))
         if name == "members":
             out[name] = _op.parse_int(v, key, 2)
         elif name == "update":
@@ -76,6 +77,8 @@ def settings(given: dict, prefix: str = "obc_enkf_") -> dict:
             out[name] = _op.parse_string(v, key, DENSITIES)
         elif name in ("seed", "burnin"):
             out[name] = _op.parse_int(v, key, 0)
+        elif name == "initial_scale":
+            out[name] = _op.parse_float(v, key, 0.0, 1.0)
         elif name == "clip":
             out[name] = _op.parse_float(v, key)
         elif name == "max_failures":
@@ -273,16 +276,19 @@ class SecondOrderTransition:
         y1 = self.ghx @ x1 + self.ghu @ U
         return y1, y2
 
+    def mean2(self):
+        """Unconditional mean of the second-order component (DR order): (states, all variables)."""
+        ns = len(self.ist)
+        c2 = 0.5 * (self.ghxx.reshape(self.n, ns * ns) @ self.P0s.ravel() + self.ghuu @ self.Sigma.ravel() + self.ghs2)
+        m2s = np.linalg.solve(np.eye(ns) - self.ghx[self.ist], c2[self.ist]) if ns else np.zeros(0)
+        return m2s, self.ghx @ m2s + c2
+
     def initial_components(self, draws: Draws):
         """(y1, y2) from the unconditional distribution of the pruned system: the first-order states from the Lyapunov
         equation, the mean second-order states, then ``burnin`` periods of the pruned recursion."""
         N, ns = draws.N, len(self.ist)
         x1 = sym_root(self.P0s) @ draws.initial(ns)
-        V = self.P0s.ravel()
-        A = self.ghxx.reshape(self.n, ns * ns)
-        c2 = 0.5 * (A @ V + self.ghuu @ self.Sigma.ravel() + self.ghs2)
-        m2s = np.linalg.solve(np.eye(ns) - self.ghx[self.ist], c2[self.ist]) if ns else np.zeros(0)
-        x2 = np.repeat(m2s[:, None], N, axis=1)
+        x2 = np.repeat(self.mean2()[0][:, None], N, axis=1)
         root = sym_root(self.Sigma)
         y1 = y2 = None
         last = max(self.nburn, 1) - 1
@@ -379,9 +385,10 @@ class EngineTransition(_Batched):
     """The news-shock method (``obc_method='news'``), orders 1 and 2, through :class:`pydyn.obc_irf.Engine`.
 
     Carried rows: ``y1`` (DR order), ``y2`` (order 2 only, DR order), ``o`` (effect of past news shocks) and ``total``
-    (both declaration order), deviations from the deterministic steady state."""
+    (both declaration order), deviations from the deterministic steady state.  ``initial_scale``: standard deviations of the
+    starting distribution relative to the unconditional one (its mean stays)."""
 
-    def __init__(self, engine, P0_states=None, burnin=200, constrained_burnin=0):
+    def __init__(self, engine, P0_states=None, burnin=200, constrained_burnin=0, initial_scale=1.0):
         self.eng, h = engine, engine.h
         self.h, self.n, self.order, self.n_c, self.n_exo = h, h.n, h.order, engine.n_c, engine.nx
         self.blocks = 4 if h.order == 2 else 3
@@ -392,8 +399,23 @@ class EngineTransition(_Batched):
             from scipy.linalg import solve_discrete_lyapunov
             P0_states = solve_discrete_lyapunov(h.ghxs, h.SigS) if ns else np.zeros((0, 0))
         self.P0s = (P0_states + P0_states.T) / 2
-        self.nburn, self.nburn_obc = int(burnin), int(constrained_burnin)
+        self.nburn, self.nburn_obc, self.initial_scale = int(burnin), int(constrained_burnin), float(initial_scale)
         self.binding = None
+
+    def first_periods(self):
+        """Number of unconstrained periods that ``initial`` simulates."""
+        return max(self.nburn, 1) if self.order == 2 else 1
+
+    def _second_order(self):
+        h = self.h
+        return SecondOrderTransition(h.ghx, h.ghu, h.ghxx, h.ghxu, h.ghuu, h.ghs2, h.ist, h.ov, h.Sigma, [], self.P0s, self.nburn)
+
+    def start_mean(self):
+        """Mean (n,) of the starting distribution, declaration order."""
+        m = np.zeros(self.n)
+        if self.order == 2:
+            m[self.h.ov] = self._second_order().mean2()[1]
+        return m
 
     def obs_rows_of(self, obs_decl):
         return (self.blocks - 1) * self.n + np.asarray(obs_decl, int)
@@ -432,9 +454,10 @@ class EngineTransition(_Batched):
             y1 = h.ghx @ x1 + h.ghu @ (root @ draws.burnin(0, self.n_exo))
             y2 = np.zeros((n, N))
         else:
-            tr = SecondOrderTransition(h.ghx, h.ghu, h.ghxx, h.ghxu, h.ghuu, h.ghs2, h.ist, h.ov, h.Sigma, [], self.P0s,
-                                       self.nburn)
-            y1, y2 = tr.initial_components(draws)
+            y1, y2 = self._second_order().initial_components(draws)
+        if self.initial_scale != 1:                       # (the second-order component is quadratic in the shocks, around its mean)
+            m2 = self._second_order().mean2()[1][:, None] if h.order == 2 else 0.0
+            y1, y2 = self.initial_scale * y1, m2 + self.initial_scale ** 2 * (y2 - m2)
         total = np.empty((n, N))
         total[h.ov] = y1 + y2
         X = self._pack((y1, y2, None, np.zeros((n, N)), total))
@@ -450,7 +473,7 @@ class OccbinTransition(_Batched):
     """OccBin's own solver (``obc_method='occbin'``, order 1), one member at a time.  Carried rows: ``total``
     (declaration order, deviations)."""
 
-    def __init__(self, ob, sim: dict, P0, Sigma_e, state_var, burnin=0):
+    def __init__(self, ob, sim: dict, P0, Sigma_e, state_var, burnin=0, initial_scale=1.0):
         from .occbin_filter import _Solver
         self.ob, self.sim = ob, sim
         self.solver = _Solver(ob)
@@ -460,7 +483,7 @@ class OccbinTransition(_Batched):
         self.Sigma = np.asarray(Sigma_e, float)
         self.sv = np.asarray(state_var, int)
         self._root0 = sym_root(np.asarray(P0)[np.ix_(self.sv, self.sv)])
-        self.nburn_obc = int(burnin)
+        self.nburn_obc, self.initial_scale = int(burnin), float(initial_scale)
         self.binding = None
 
     def obs_rows_of(self, obs_decl):
@@ -486,6 +509,8 @@ class OccbinTransition(_Batched):
     def initial(self, draws: Draws):
         root = sym_root(self.Sigma)          # the same initial ensemble as the news transition at order 1
         X = self.ob.P[:, self.sv] @ (self._root0 @ draws.initial(self.sv.size)) + self.ob.Q @ (root @ draws.burnin(0, self.n_exo))
+        if self.initial_scale != 1:
+            X = self.initial_scale * X
         for t in range(self.nburn_obc):
             Xn, failed = self.step(X, root @ draws.burnin(1 + t, self.n_exo))
             X = _replace_failed(Xn, failed) if failed is not None and failed.any() else Xn
