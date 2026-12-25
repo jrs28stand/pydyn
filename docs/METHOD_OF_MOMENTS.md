@@ -146,7 +146,7 @@ in the README:
 | [`mom-analytic-standard-errors-stop`](../README.md#dynare-bug-mom-analytic-standard-errors-stop) | analytic_standard_errors stops when the steady state file changes estimated parameters: options_mom_ has no field dynatol |
 | [`mom-irf-file-other-folder`](../README.md#dynare-bug-mom-irf-file-other-folder) | IRF matching with an irf_matching_file in another folder stops after the estimation |
 | [`mom-prior-restrictions-file`](../README.md#dynare-bug-mom-prior-restrictions-file) | <fname>_prior_restrictions.m is not used by method_of_moments, and under Octave its presence breaks the saving of the results |
-| [`mom-simplex-penalized`](../README.md#dynare-bug-mom-simplex-penalized) | mode_compute=13 with penalized_estimator stops at a parameter vector where the model cannot be solved: the vector of residuals has another length |
+| [`mom-simplex-penalized`](../README.md#dynare-bug-mom-simplex-penalized) | mode_compute=13 (lsqnonlin) with penalized_estimator stops at a parameter vector where the model cannot be solved: the vector of residuals has another length |
 
 Also:
 

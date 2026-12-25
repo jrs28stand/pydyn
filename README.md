@@ -1551,7 +1551,7 @@ The file is registered and never called, and under Octave its presence breaks th
 <a id="dynare-bug-mom-simplex-penalized"></a>
 #### `mode_compute=13` with a penalised estimator (`mom-simplex-penalized`)
 
-`lsqnonlin` wants the same number of residuals at every point, and where the model cannot be solved `objective_function.m` returns those of the moments without
+`mode_compute=13` is `lsqnonlin`, a least-squares method and not a simplex one, whatever the name of the bug says. It wants the same number of residuals at every point, and where the model cannot be solved `objective_function.m` returns those of the moments without
 those of the penalty: Dynare stops ("nonconformant arguments"). pydyn returns all of them at the penalty value; `replicate_dynare_bugs=True` stops.
 
 <a id="dynare-bug-ident-autocovariance-derivative-lag"></a>

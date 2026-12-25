@@ -480,7 +480,7 @@ _LIST = [
     _b("mom-prior-restrictions-file",
        '<fname>_prior_restrictions.m is not used by method_of_moments, and under Octave its presence breaks the saving of the results'),
     _b("mom-simplex-penalized",
-       'mode_compute=13 with penalized_estimator stops at a parameter vector where the model cannot be solved: the vector of residuals has another length'),
+       'mode_compute=13 (lsqnonlin) with penalized_estimator stops at a parameter vector where the model cannot be solved: the vector of residuals has another length'),
     _b("ident-autocovariance-derivative-lag",
        'the derivatives of the autocovariances at order 3 use the covariance of the wrong lag'),
     _b("ident-ghuss-derivative-permutation",
