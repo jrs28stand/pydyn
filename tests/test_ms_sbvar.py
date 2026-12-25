@@ -93,7 +93,10 @@ def test_sbvar_as_octave(tmp_path, expected, case, exact):
     r = check_case(tmp_path, expected, case, exact, 0.0)
     for k, v in expected[0].items():
         if k.startswith(f"{case}|mardd|"):
-            assert np.array_equal(C.sample(r.sbvar_result[k.split("|")[2]]), v), k
+            a = np.array(r.sbvar_result[k.split("|")[2]], float)
+            if k.endswith("yafyrghate"):
+                a[:, 2:] /= 100                                  # msstart2.m has divided it for its figure
+            assert np.array_equal(C.sample(a), v), k
 
 
 # ================================================================================================ numbers
@@ -309,8 +312,8 @@ def test_restrictions_of_markov_switching_in_options(tmp_path):
     """The preprocessor's JSON of this statement is not JSON; the statement leaves what the driver leaves."""
     r = run(tmp_path, "var y; varexo e; model; y = 0.5*y(-1) + e; end;\nmarkov_switching(chain=1,number_of_regimes=3,duration=2.5,"
             "restrictions=[[1,3,0],[3,1,0.25]]);\nsvar(coefficients, equations=[1,2], chain=1);\nc = options_.ms.ms_chain(1).restrictions{2};\n"
-            "n = numel(options_.ms.ms_chain(1).regime);\ne = options_.ms.ms_chain(1).svar_coefficients.equations;\n")
-    assert np.ravel(r.vars["c"]).tolist() == [3, 1, 0.25] and float(r.vars["n"]) == 3 and np.shape(r.vars["e"]) == (2, 1)
+            "n = numel(options_.ms.ms_chain(1).regime);\nq = options_.ms.ms_chain(1).svar_coefficients.equations;\n")
+    assert np.ravel(r.vars["c"]).tolist() == [3, 1, 0.25] and float(r.vars["n"]) == 3 and np.shape(r.vars["q"]) == (2, 1)
 
 
 # ================================================================================================ places where Dynare looks wrong

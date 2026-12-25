@@ -114,9 +114,14 @@ SVAR_LINES = "svar_identification"                 # key of model_files for the 
 RESID_M_NAMES = ("static_resid_tt", "static_resid", "dynamic_resid_tt", "dynamic_resid")
 
 
-def expanded_has_duration_vector(mod_file) -> bool:
-    txt = _blank_comments_and_strings(Path(mod_file).read_text(errors="replace"))
-    return bool(re.search(r"\bmarkov_switching\b[^;]*\bduration\s*=\s*\[", txt))
+def failure_message(mod_file, res) -> str:
+    """What to say about a failed run ``res`` of the preprocessor: its own output, or the known reason of a crash."""
+    if "bad_variant_access" in (res.stderr or ""):
+        txt = _blank_comments_and_strings(Path(mod_file).read_text(errors="replace"))
+        if re.search(r"\bmarkov_switching\b[^;]*\bduration\s*=\s*\[", txt):
+            return ("the preprocessor of Dynare 7.2 crashes on markov_switching(duration = [vector]) (std::bad_variant_access). Give one number and "
+                    "set the others in MATLAB lines after the statement: options_.ms.ms_chain(1).regime(2).duration = 4;")
+    return f"preprocessor failed:\n{res.stdout}\n{res.stderr}"
 
 
 def svar_identification_lines(driver: str) -> list | None:
@@ -191,10 +196,7 @@ def run_preprocessor(mod_file: str | os.PathLike, preprocessor: str | None = Non
                                "equation has a number outside the range of a single-precision float (above about 3.4e38, or non-zero and below "
                                "1.2e-38 in absolute value, e.g. 1e-300; NumConstNode::writeJsonAST calls std::stof). Dynare itself accepts "
                                "the file. Give the number to a parameter (tiny = 1e-300;) and use the parameter in the equation")
-        if "bad_variant_access" in (res.stderr or "") and expanded_has_duration_vector(mod_file):
-            raise RuntimeError("the preprocessor of Dynare 7.2 crashes on markov_switching(duration = [vector]) (std::bad_variant_access). Give one "
-                               "number and set the others in MATLAB lines after the statement: options_.ms.ms_chain(1).regime(2).duration = 4;")
-        raise RuntimeError(f"preprocessor failed:\n{res.stdout}\n{res.stderr}")
+        raise RuntimeError(failure_message(mod_file, res))
     out = mod_file.parent / mod_file.stem / "model" / "json"
     if not (out / "modfile.json").exists():
         raise RuntimeError(f"no JSON output in {out}")

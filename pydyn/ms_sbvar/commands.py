@@ -223,6 +223,15 @@ class Toolbox:
                 if n not in before or f.stat().st_mtime_ns != before[n]:
                     self.move(f, n)
 
+    @staticmethod
+    def need(*names):
+        """The programs must be there before any file is deleted."""
+        try:
+            for n in (programs.COMMAND, *names):
+                programs.find(n)
+        except programs.ProgramError as exc:
+            raise MatlabError(str(exc)) from None
+
     def program(self, name, words, folder):
         try:
             return programs.run(name, words, folder, None if self.s.opt_flag("noprint") else print)
@@ -366,8 +375,7 @@ class Toolbox:
     def ms_estimation(self):
         self.say("MS-SBVAR Estimation")
         ft, fto = self.set_tags()
-        chosen = [programs.find(p) for p in (programs.COMMAND, programs.INIT)]                       # before anything is deleted
-        assert chosen
+        self.need(programs.INIT)
         if self.flag("create_init"):
             made = self.create_init(ft, fto)
             self.delete(f"init_{ft}.dat", f"matlab_{ft}.prn", f"{ft}_markov_file.dat")
@@ -428,7 +436,7 @@ class Toolbox:
     def ms_simulation(self):
         self.say("MS-SBVAR Simulation")
         ft, fto = self.set_tags()
-        programs.find(programs.COMMAND)
+        self.need()
         self.delete(*(f"{k}_{fto}.out" for k in ("simulation", "simulation_info", "draws_test", "draws_header")))
         self.estimation_file(ft)
         o = [("ndraws", self.number("mh_replic")), ("burnin", self.number("drop")), ("thin", self.number("thinning_factor")),
@@ -441,7 +449,7 @@ class Toolbox:
     def ms_compute_mdd(self):
         self.say("MS-SBVAR Marginal Data Density")
         ft, fto = self.set_tags()
-        programs.find(programs.COMMAND)
+        self.need()
         kind = self.integer("proposal_type")
         if not 1 <= kind <= 6:
             raise MatlabError(f"ms_compute_mdd: unknown proposal_type {kind} (1 to 5)")
@@ -471,7 +479,7 @@ class Toolbox:
     def ms_compute_probabilities(self):
         self.say("MS-SBVAR Compute Regime Probabilities")
         ft, fto = self.set_tags()
-        programs.find(programs.COMMAND)
+        self.need()
         chains = self.chains()
         self.delete(*(f"{k}_{fto}.out" for k in ("smoothed", "filtered", "real_time_smoothed")), f"{fto}/Output/Probabilities")
         self.estimation_file(ft)
@@ -486,7 +494,7 @@ class Toolbox:
         """The common part of the three commands: options, run, and the files of the regimes asked for: ``[(file, what, regime)]``."""
         self.say(title)
         ft, fto = self.set_tags()
-        programs.find(programs.COMMAND)
+        self.need()
         n = len(self.names())
         if n != len(self.s.model.endo_names):
             raise MatlabError(f"the model has {len(self.s.model.endo_names)} endogenous and {n} observed variables: ms_irf, ms_forecast and "
