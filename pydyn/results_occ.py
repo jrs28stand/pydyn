@@ -237,7 +237,7 @@ class OccbinMixin:
         """``+occbin/write_regimes_to_xls.m``: the regimes of oo_.occbin.<type>.regime_history in
         <dname>/Output/<filename>.xlsx, sheet Regimes."""
         from .xlswrite import write_sheet, XlsWriteError
-        from .matlab import BUILTINS
+        from .occbin_filter import regime_table
         R = _R()
         for k, v in (st.get("options") or {}).items():
             self.set_options("occbin." + k, R.option_value(v, k))
@@ -261,15 +261,20 @@ class OccbinMixin:
         for s in sufs:
             head += ["regime_sequence" + ("_" + s if s else ""), "starting_period_of_regime" + ("_" + s if s else "")]
 
-        def text(v):
-            return str(BUILTINS["int2str"](self.I, [np.asarray(farr(v), float)], 1))
-        rows = [head]
-        for t, time in enumerate(periods):
-            # write_regimes_to_xls.m reads regime_history(tp), the tp-th period whatever periods names
-            row = [time]
-            for s in sufs:
-                row += [text(history[t]["regime" + s]), text(history[t]["regimestart" + s])]
-            rows.append(row)
+        rh = [[tuple(np.asarray(farr(h[k + s]), float).ravel().tolist() for k in ("regime", "regimestart")) for s in sufs]
+              for h in history]
+        # write_regimes_to_xls.m labels the rows with ``periods`` but reads regime_history(tp), the tp-th period
+        # (occbin-write-regimes-rows)
+        replicate = bool(getattr(self.model, "_replicate_dynare_bugs", False))
+        labels = [int(p) for p in periods]
+        if not all(1 <= t <= len(history) for t in labels):
+            if not replicate:
+                raise R.ResultsError(f"write_regimes_to_xls: periods must lie in 1..{len(history)} (the regime history has one entry "
+                                     "per period with shocks); replicate_dynare_bugs=True labels the first regimes with them, as Dynare does")
+            table = regime_table(rh[:len(labels)], dynare_indexing=True)
+        else:
+            table = regime_table(rh, labels, replicate_dynare_bugs=replicate, run=self.model)
+        rows = [head] + [[time] + [row[k] for k in list(row)[1:]] for time, row in zip(periods, table)]
         name = self.opt_raw("occbin.write_regimes.filename")
         name = f"{self.name}_occbin_regimes" if name is None else str(name)
         path = self.dname_dir() / "Output" / f"{name}.xlsx"

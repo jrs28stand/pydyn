@@ -212,18 +212,25 @@ def _copy_case(tmp_path, name):
     return str(tmp_path / f"{name}.mod")
 
 
-def test_occbin_write_regimes_writes_dynares_cells(tmp_path):
-    """The cells Dynare 7.2 under Octave hands to xlswrite (the second call: the time column follows ``periods``, the regimes
-    are those of the first periods)."""
+@pytest.mark.parametrize("replicate", [True, False])
+def test_occbin_write_regimes_writes_dynares_cells(tmp_path, replicate):
+    """With replicate_dynare_bugs, the cells Dynare 7.2 under Octave hands to xlswrite (in the second call the time column
+    follows ``periods``, the regimes are those of the first periods).  By default each row holds the regime of its period."""
     openpyxl = pytest.importorskip("openpyxl")
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        pydyn.dynare(_copy_case(tmp_path, "occ_regimes"))
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        r = pydyn.dynare(_copy_case(tmp_path, "occ_regimes"), replicate_dynare_bugs=replicate)
     head = ["time", "regime_sequence", "starting_period_of_regime"]
     body = [["0", "1"], ["1  0", "1  6"], ["1  0", "1  11"], ["1  0", "1  10"]]
-    for name, times, rows in (("occ_regimes_occbin_regimes", [1, 2, 3, 4], body), ("sub", [5, 6, 7], body[:3])):
+    history = r.oo_.occbin.simul.regime_history
+    text = lambda v: "  ".join(str(int(x)) for x in np.ravel(v))      # noqa: E731
+    later = [[text(history[t - 1].regime), text(history[t - 1].regimestart)] for t in (2, 3, 4)]
+    assert later != body[:3]
+    for name, times, rows in (("occ_regimes_occbin_regimes", [1, 2, 3, 4], body),
+                              ("sub", [2, 3, 4], body[:3] if replicate else later)):
         ws = openpyxl.load_workbook(tmp_path / "occ_regimes" / "Output" / f"{name}.xlsx")["Regimes"]
-        assert [[c.value for c in row] for row in ws.iter_rows()] == [head] + [[t] + r for t, r in zip(times, rows)]
+        assert [[c.value for c in row] for row in ws.iter_rows()][:len(rows) + 1] == [head] + [[t] + x for t, x in zip(times, rows)]
+    assert any("occbin-write-regimes-rows" in str(x.message) for x in w)
 
 
 def test_shock_decomposition_write_xls(tmp_path):

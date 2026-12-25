@@ -17,5 +17,5 @@ shocks(surprise); var e; periods 2:4; values -1; end;
 occbin_setup;
 occbin_solver(simul_periods=12);
 occbin_write_regimes;
-occbin_write_regimes(filename='sub', periods=[5 6 7]);
+occbin_write_regimes(filename='sub', periods=[2 3 4]);
 
