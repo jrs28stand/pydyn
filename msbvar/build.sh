@@ -6,7 +6,7 @@
 # Dynare 7.2 no longer uses the GSL here: the random numbers come from the C++ standard library (std::mt19937) and the chi-square
 # distribution from Boost.
 #
-# The sources are Dynare 7.2's own, unchanged: contrib/ms-sbvar (Daniel Waggoner and Tao Zha, dw_csminwel.c also Christopher Sims and
+# The sources are Dynare 7.2's own, unchanged but for the memory error explained at "edit" below: contrib/ms-sbvar (Daniel Waggoner and Tao Zha, dw_csminwel.c also Christopher Sims and
 # Iskander Karibzhanov; GPL-3.0-or-later), with Dynare's flags (meson.build: -O3 -DSTRUCTURED_COLUMN_MAJOR).  Two files stand in for the MEX
 # gateway: stub/modify_for_mex.h and host.cc.  Two executables are written to this directory, which pydyn runs as separate processes:
 #   ms_sbvar_create_init_file   <matlab file> <specification file> <file tag>
@@ -31,6 +31,15 @@ INIT="$V/create_init_file.c $V/VARio_matlab.c"
 LINE="$W/dw_switch_opt.c $W/dw_mdd_switch.c $V/dw_sbvar_command_line.c $V/sbvar_estimate.c $V/sbvar_simulate.c $V/sbvar_probabilities.c
  $V/sbvar_mdd.c $V/sbvar_forecast.c $V/sbvar_variance_decomposition.c $V/sbvar_impulse_responses.c $V/dw_csminwel.c"
 objects() { for f in "$@"; do printf '%s ' "$OBJ/$(basename "$f").o"; done; }
+# Filtered probabilities have nobs+1 entries and Dynare's vector has nobs: the last one is written past its end, which stops Octave with a
+# segmentation fault for every other sample length.  The copy compiled here makes room for it; no number changes.
+edit() { # FILE OLD NEW: a copy of FILE in obj/ with OLD, which must be there exactly once, replaced
+  F="$OBJ/$(basename "$1")"
+  if [ "$(grep -c -F "$2" "$1")" != 1 ]; then echo "$1 is not the one of Dynare 7.2 ('$2'): its memory error was not mended" >&2; exit 1; fi
+  awk -v old="$2" -v new="$3" '{ i = index($0, old); if (i) $0 = substr($0, 1, i - 1) new substr($0, i + length(old)); print }' "$1" > "$F"
+}
+edit "$V/sbvar_probabilities.c" "probabilities[s]=CreateVector(model->nobs);" "probabilities[s]=CreateVector(model->nobs+1);"
+LINE="$(printf '%s ' $LINE | sed "s#$V/sbvar_probabilities.c#$OBJ/sbvar_probabilities.c#")"
 for f in $COMMON $INIT $LINE; do $CC -std=gnu17 $FLAGS -c "$f" -o "$OBJ/$(basename "$f").o"; done
 $CXX -std=gnu++20 $FLAGS -c "$U/stat/dw_rand.cc" -o "$OBJ/dw_rand.cc.o"
 $CXX -std=gnu++20 $FLAGS -c "$HERE/host.cc" -o "$OBJ/host.cc.o"

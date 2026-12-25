@@ -42,7 +42,8 @@ checked(void* p, size_t n)
 void*
 pydyn_malloc(size_t n)
 {
-  return checked(std::malloc(n), n);
+  // zeroed: simulation_info_<tag>.out counts degenerate draws with a cutoff that Dynare's sources never set (no draw depends on it)
+  return checked(std::calloc(n ? n : 1, 1), n);
 }
 
 void*
