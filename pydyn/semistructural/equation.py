@@ -20,7 +20,7 @@ import re
 import numpy as np
 from scipy import special
 
-from ..dseries import DSeries, as_date
+from ..dseries import DSeries, dates_of
 from ..matlab import Cell, MatlabError, Struct, farr
 from . import numerics
 from .cherry import _in_equation, _num, _plain, _strings, _struct
@@ -227,7 +227,7 @@ def evaluate(ws, ds, eqtags, firstperiod=None, lastperiod=None, json=None):
         eqtags = [eqtags]
     if not isinstance(ds, DSeries):
         raise MatlabError("equation.evaluate: the first argument must be a dseries")
-    firstperiod, lastperiod = (as_date(d) if isinstance(d, str) else d for d in (firstperiod, lastperiod))
+    firstperiod, lastperiod = (None if d is None else dates_of(d)[0] for d in (firstperiod, lastperiod))
     ws.pull()
     M = ws.load_partitions()
     model = ws.model
@@ -272,8 +272,6 @@ def evaluate(ws, ds, eqtags, firstperiod=None, lastperiod=None, json=None):
                 RHS = re.sub(rf"\b{n}\b", f"ds(range).{n}" if n in ds.names else "0", RHS)
             else:
                 RHS = re.sub(rf" *\+ *{n}", "", RHS)      # as Dynare: no word boundaries
-        if not isinstance(first, type(ds.init)) or not isinstance(last, type(ds.init)):
-            raise MatlabError("equation.evaluate: the periods must be dates")
         sub = period(ds, first, last)
         data = _Data({n: np.asarray(sub.data[:, i], float) for i, n in enumerate(sub.names)})
         data.params = {p: float(_num(values[list(model.param_names).index(p)]).replace("Inf", "inf")) for p in pnames}

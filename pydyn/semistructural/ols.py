@@ -133,7 +133,7 @@ def dyn_ols(ws, ds, fitted_names_dict=None, eqtags=None, model_name=None, param_
             error("The length of the 4th argument must be a cellstr with length equal to the number of equations estimated")
         if not all(_is_name(x) for x in model_name):
             error("Every entry in the 4th argument must be a valid string")
-    Y, lhssub, X, fp, lp, _ = P.common_parsing(parser_for(ctx, data), ast, True, param_names)
+    Y, lhssub, X, fp, lp, _ = P.common_parsing(parser_for(ctx, data), ast, True, param_names, not ctx.bug("nested_param_names_unchecked"))
 
     for i in range(len(Y)):
         pnames = list(X[i].names)
@@ -203,7 +203,7 @@ def sur_data(ws, ds, param_names, eqtags, ds_range=None):
     data = check_range(ds, ds_range, "6th")
     ast = P.handle_constant_eqs(P.get_ast(ctx.json_dir, eqtags))
     neqs = len(ast)
-    Y, lhssub, X, fp, lp, residnames = P.common_parsing(parser_for(ctx, data), ast, True, param_names)
+    Y, lhssub, X, fp, lp, residnames = P.common_parsing(parser_for(ctx, data), ast, True, param_names, not ctx.bug("nested_param_names_unchecked"))
     nobs = Y[0].nobs
     Yv, lv, Xm, constrained = P.put_in_sur_form(Y, lhssub, X)
     return Yv, lv, Xm, fp[0], lp[0], residnames, constrained, neqs, nobs
@@ -295,7 +295,7 @@ def sur(ws, ds, param_names=None, eqtags=None, model_name=None, noniterative=Non
     R2 = system_r2(res, y, invS, neqs, nobs)
     k = beta.shape[0]
     with np.errstate(all="ignore"):
-        adjR2 = 1 - (1 - R2) * np.float64(neqs * nobs - neqs) / (neqs * nobs - k)
+        adjR2 = 1 - (1 - R2) * (np.float64(neqs * nobs - neqs) / (neqs * nobs - k))
     if ctx.bug("sur_dw_first_equation"):
         ediff = res[1:nobs] - res[:nobs - 1]
         dw = num.dot(ediff, None) / ss_res
@@ -359,7 +359,8 @@ def _pooled_prepare(ctx, ds, param_common, param_regex, overlapping_dates, eqtag
     ast = replace_parameters(ast, country, "(" + "|".join(param_common[1:]) + ")", param_regex)
     param_names = [p.replace("*", country) for p in param_names]
     data = check_range(ds, ds_range, "8th")
-    Y, lhssub, X, _, _, residnames = P.common_parsing(parser_for(ctx, data), ast, overlapping_dates, param_names)
+    Y, lhssub, X, _, _, residnames = P.common_parsing(parser_for(ctx, data), ast, overlapping_dates, param_names,
+                                                     not ctx.bug("nested_param_names_unchecked"))
     nobs = [y.nobs for y in Y]
     Yv, _, Xm, _ = P.put_in_sur_form(Y, lhssub, X)
     if P.is_empty(Xm):

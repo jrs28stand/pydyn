@@ -10,13 +10,15 @@ from __future__ import annotations
 
 import json as _json
 import re
+import warnings
 
 import numpy as np
 
 from ..dseries import DSeries
 from ..matlab import MatlabError, Scope, farr, parse
+from .context import Context
 from .equation import _Data, _Expression, _Series
-from .parse import get_equations_by_tags
+from .parse import DynareWarning, get_equations_by_tags
 
 _SPLIT = re.compile(r"log\(|diff\(|adl\(|exp\(|[-+*/^()]")
 
@@ -41,6 +43,10 @@ title(sprintf('Decomposition of %s', lhs))
 vnames = strrep(vnames,'_','\\_');
 legend([H; line_], [vnames, lhs], 'location', 'northwest');
 """
+
+
+def ws_bug(ws, key):
+    return Context(ws).bug(key)
 
 
 def plot_contributions(ws, equationname, ds1, ds0):
@@ -73,8 +79,11 @@ def plot_contributions(ws, equationname, ds1, ds0):
                           "''lineno' undefined')")
     values = np.asarray(farr(ws.M_["params"]), float).ravel()
     params = {p: float(values[list(model.param_names).index(p)]) for p in pnames}
+    found = {"b": [], "e": []}
     for v in vnames:
         if v in ds1.names and v in ds0.names:
+            spans = [m.span() for m in re.finditer(rf"(?<!\w){re.escape(v)}(?!\w)", rhs)]
+            found = {"b": [a + 1 for a, _ in spans], "e": [b for _, b in spans]}      # Dynare's [b, e] = regexp(...)
             rhs = re.sub(rf"\b{re.escape(v)}\b", f"ds.{v}", rhs)
         elif v in ds1.names:
             raise MatlabError(f"Variable {v} is not available in the second dseries (baseline paths)!")
@@ -87,9 +96,24 @@ def plot_contributions(ws, equationname, ds1, ds0):
     def columns(ds):
         return {n: np.asarray(ds.data[:, i], float) for i, n in enumerate(ds.names)}
 
-    def value(columns_):
+    # Dynare gives its parameters the names of its own workspace, and then uses b, e, i and j itself: a parameter of one
+    # of these names has, when the right-hand side is evaluated, the character positions of the last variable (b, e) or a
+    # loop counter (i, j)
+    clobbered = sorted({"b", "e", "i", "j"} & set(pnames)) if ws_bug(ws, "contribution_params_clobbered") else []
+    if clobbered:
+        warnings.warn(f"plot_contributions: as Dynare, the parameter(s) {', '.join(clobbered)} of equation "
+                      f"{equationname} are overwritten by variables of plot_contributions.m, so the contributions are wrong; "
+                      "rename them (docs/SEMI_STRUCTURAL.md)", DynareWarning, stacklevel=2)
+
+    def value(columns_, i):
         data = _Data(columns_)
-        data.params = params
+        data.params = dict(params)
+        for n in clobbered:
+            v = {"i": [i], "j": [1], **found}[n]
+            if len(v) != 1:
+                raise MatlabError(f"plot_contributions: nonconformant arguments (Dynare's parameter {n} holds {len(v)} "
+                                  "character positions)")
+            data.params[n] = float(v[0])
         out = _Expression(rhs, data).value()
         if not isinstance(out, _Series):
             raise MatlabError("the right-hand side of the equation is not a time series")
@@ -97,10 +121,10 @@ def plot_contributions(ws, equationname, ds1, ds0):
 
     first, base = columns(ds1), columns(ds0)
     contribution = np.zeros((ds1.nobs, ds1.vobs + 1))
-    rhs0 = value(base)
-    contribution[:, 0] = value(first) - rhs0
+    rhs0 = value(base, len(vnames))
+    contribution[:, 0] = value(first, len(vnames)) - rhs0
     for i, v in enumerate(vnames):
-        contribution[:, i + 1] = value({**base, v: first[v]}) - rhs0
+        contribution[:, i + 1] = value({**base, v: first[v]}, i + 1) - rhs0
     _figure(ws, lhs, vnames, contribution, ds1.nobs)
     return contribution, vnames
 

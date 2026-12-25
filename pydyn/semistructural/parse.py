@@ -197,8 +197,8 @@ class Parser:
 
     def fail(self, msg, line, node=None):
         if node is not None:
-            error(f"\nERROR encountered parsing `{print_node(node)}` in equation on line {line}: {msg}\n")
-        error(f"\nERROR encountered parsing of equation on line {line}: {msg}\n")
+            error(f"\nERROR encountered parsing `{print_node(node)}` in equation on line {line}: {msg}")
+        error(f"\nERROR encountered parsing of equation on line {line}: {msg}")
 
     def is_ols_var(self, node):
         if node["node_type"] == "VariableNode":
@@ -430,7 +430,7 @@ def _is_number(s):
 
 
 # ------------------------------------------------------------------------------------------------- several equations
-def common_parsing(parser, ast, overlapping_dates, param_names):
+def common_parsing(parser, ast, overlapping_dates, param_names, every_nested=False):
     """common_parsing.m.  ``param_names`` is None/empty, a list of names, or a list of lists (one per equation).
     Returns ``Y, lhssub, X, fp, lp, residnames`` (lists, one entry per equation)."""
     neqs = len(ast)
@@ -472,8 +472,9 @@ def common_parsing(parser, ast, overlapping_dates, param_names):
             lhssub[i] = add(lhssub[i], newlhssub)
             if nested:
                 # Dynare: pn_found_cellstr_i(:) is set to the scalar true as soon as one name is found
-                if pn and not any(found_i):
-                    error(f"parameters specified in param_names ({', '.join(pn)}) were not found in eq {i + 1} to be estimated")
+                if pn and (not all(found_i) if every_nested else not any(found_i)):
+                    missing = [p for p, f in zip(pn, found_i) if not f]
+                    error(f"parameters specified in param_names ({', '.join(missing)}) were not found in eq {i + 1} to be estimated")
         if not nested and not all(found):
             missing = [p for p, f in zip(pn, found) if not f]
             error(f"parameters specified in param_names ({', '.join(missing)}) were not found in the equation(s) to be estimated")

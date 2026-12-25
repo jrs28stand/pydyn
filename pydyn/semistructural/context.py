@@ -30,6 +30,7 @@ AS_DYNARE = {
     "update_params_ignored",        # dyn_ols: update_params = false still updates M_.params
     "pooled_ols_without_common",    # pooled_ols without param_common: the call of dyn_ols stops with an argument error
     "nested_param_names_unchecked", # common_parsing: with one list per equation a missing parameter goes unnoticed
+    "contribution_params_clobbered",  # plot_contributions: parameters named b, e, i, j are overwritten by its own variables
     "gibbs_density_unsorted",       # olsgibbs / surgibbs: the bandwidth's repeated-draw correction is applied to unsorted draws
 }
 
