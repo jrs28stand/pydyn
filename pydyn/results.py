@@ -1379,7 +1379,7 @@ _PARTITION_FIELDS = ("exo_partitions", "endo_partitions", "param_partitions", "o
 #: statements before which Dynare 7.2's driver sets ``var_list_`` (ComputingTasks.cc: symbol_list.writeOutput("var_list_"))
 #: the functions of the optional package pydyn.semistructural (loaded when one is called)
 _SEMISTRUCTURAL = ("dyn_ols", "sur", "pooled_ols", "pooled_fgls", "olsgibbs", "surgibbs", "cherrypick", "aggregate",
-                   "equation.evaluate", "plot_contributions")
+                   "equation.evaluate", "plot_contributions", "create_sur_report")
 
 
 _VAR_LIST_STATEMENTS = {"stoch_simul", "forecast", "ramsey_policy", "discretionary_policy", "occbin_graph", "estimation", "rplot", "osr",

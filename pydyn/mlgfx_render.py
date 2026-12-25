@@ -313,6 +313,7 @@ def _draw_line(ax, kr, col):
 def _draw_polys(ax, kr, col, Polygon):
     fc = _val(kr, "facecolor")
     ec = _val(kr, "edgecolor")
+    fc, ec = (tuple(np.asarray(c, float).ravel()) if isinstance(c, np.ndarray) else c for c in (fc, ec))   # set(h, 'facecolor', [r g b])
     fc = G_color(fc) if not isinstance(fc, tuple) and fc not in (None, "none") and not (isinstance(fc, str) and fc in ("flat", "auto", "interp")) else fc
     if fc in ("flat", "auto", None):
         fc = kr.get("facecolor")
@@ -333,7 +334,9 @@ def _draw_polys(ax, kr, col, Polygon):
     if kr["polys"]:
         allx = np.concatenate([p[0] for p in kr["polys"]])
         ally = np.concatenate([p[1] for p in kr["polys"]])
-        ax.update_datalim(np.column_stack([allx[np.isfinite(allx)], ally[np.isfinite(ally)]][:2]) if allx.size == ally.size else [])
+        fx, fy = allx[np.isfinite(allx)], ally[np.isfinite(ally)]      # NaN heights leave x and y of different counts
+        if fx.size and fy.size:
+            ax.update_datalim([(fx.min(), fy.min()), (fx.max(), fy.max())])
         ax.autoscale_view()
     return first
 

@@ -123,8 +123,10 @@ class _Expression:
             return v
         if tok[0].isdigit() or (tok[0] == "." and len(tok) > 1):
             return float(tok)
-        if tok == "ds":                                  # ds(range).name
-            self.take("("), self.take("range"), self.take(")"), self.take(".")
+        if tok == "ds":                                  # ds(range).name, or ds.name
+            if self.peek() == "(":
+                self.take("("), self.take("range"), self.take(")")
+            self.take(".")
             return _Series(self.data[self.take()])
         if not (tok[0].isalpha() or tok[0] == "_"):
             raise MatlabError(f"parse error in '{self.text}'")
