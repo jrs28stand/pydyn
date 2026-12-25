@@ -266,6 +266,11 @@ class FiguresMixin:
         dr = self.oo_.get("dr")
         ss = dr["ys"] if hasattr(dr, "keys") and "ys" in dr else self.oo_["steady_state"]
         ss = np.asarray(farr(ss), float).ravel()
+        endo_names = [str(s) for s in self.M_["endo_names"].items]
+        orig_endo_names = list(endo_names)
+        if max(np.asarray(i_var, int).ravel(), default=0) > len(endo_names):          # epilogue variables
+            endo_names += [str(s) for s in self.M_["epilogue_names"].items]
+            ss = np.asarray(farr(self.oo_["shock_decomposition_info"]["epilogue_steady_state"]), float).ravel()
         if diff:
             z[:, :, 1:] = z[:, :, 1:] - z[:, :, :-1]
             z[:, :, 0] = np.nan
@@ -273,8 +278,7 @@ class FiguresMixin:
         if flip:
             z = -z
             ss = -ss
-        endo_names = [str(s) for s in self.M_["endo_names"].items]
-        shock_names = endo_names if init_cond else [str(s) for s in self.M_["exo_names"].items]
+        shock_names = orig_endo_names if init_cond else [str(s) for s in self.M_["exo_names"].items]
         comp_nbr = z.shape[1] - 1
         if init_cond and comp_nbr > 18:
             raise R.ResultsError("initial_condition_decomposition: the screening of more than 18 components (screen_shocks) "

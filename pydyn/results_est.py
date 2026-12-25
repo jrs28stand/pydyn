@@ -1979,6 +1979,64 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         except (SmootherError, NotImplementedError) as exc:
             raise R.ResultsError(f"{kind}: {exc}") from None
 
+    # ------------------------------------------------------------------ with_epilogue
+    def _epilogue_augment(self, params=None, zss=None):
+        """``[zout, zss] = epilogue_shock_decomposition(z, M_, oo_)`` as a function of ``z`` (endo_nbr x terms x periods); and
+        ``zss``, the steady states of the endogenous and epilogue variables.  The components, in levels, go through
+        ``epilogue_dynamic`` one by one; the difference between the epilogue of the smoothed series and the sum of the
+        components is shared out in proportion to their absolute values."""
+        from .epilogue import Epilogue
+        m = self.model
+        epi = Epilogue(m, mod_file=self.mod_file)
+        used = set().union(*epi._uses)
+        ivar = [i for i, v in enumerate(m.endo_names) if v in used]              # M_.epilogue_var_list_
+        names = epi.names
+        if zss is None:
+            dr = self.oo_.get("dr")
+            zss = dr["ys"] if isinstance(dr, Struct) and "ys" in dr else self.oo_["steady_state"]
+        zss = np.asarray(farr(zss), float).ravel()
+        params = np.asarray(farr(self.M_["params"]) if params is None else params, float).ravel()
+        yss = epi.static({m.endo_names[i]: np.array([zss[i]]) for i in ivar}, params)
+        yss = np.array([np.ravel(yss[n])[0] for n in names])
+
+        def augment(z):
+            y = np.full((len(names), z.shape[1], z.shape[2]), np.nan)
+            for k in range(z.shape[1]):
+                out = epi.dynamic({m.endo_names[i]: z[i, k, :] + zss[i] for i in ivar}, params)
+                y[:, k, :] = np.vstack([out[n] for n in names]) - yss[:, None]
+            with np.errstate(all="ignore"):
+                for k in range(len(names)):
+                    t = y[k]
+                    total, size = t[0].copy(), np.abs(t[0])
+                    for r in range(1, t.shape[0] - 1):                   # sum(ytmp(1:end-1,:)), rows in order
+                        total, size = total + t[r], size + np.abs(t[r])
+                    res = t[-1] - total
+                    t[:-1] += res[None, :] * (np.abs(t[:-1]) / size[None, :])
+            return np.concatenate([z, y], axis=0)
+
+        return augment, np.concatenate([zss, yss])
+
+    def _epilogue_info(self, zss, keep=False):
+        info = self.oo_.get("shock_decomposition_info")
+        if not (keep and isinstance(info, Struct) and "epilogue_steady_state" in info):
+            self._decomp_info("epilogue_steady_state", _R().col(zss))
+
+    def _decomp_names(self, varlist):
+        """plot_shock_decomposition.m / squeeze: ``(names, epilogue)``, the variables a list may name: the endogenous variables,
+        followed by the epilogue variables when the list (or what was squeezed) has one of them."""
+        M = self.M_
+        endo = list(M["endo_names"].items)
+        info = self.oo_.get("shock_decomposition_info")
+        epi = []
+        names = M.get("epilogue_names")
+        epi = list(names.items) if isinstance(names, Cell) else []
+        squeezed = isinstance(info, Struct) and "i_var" in info and \
+            np.max(np.asarray(farr(info["i_var"]), float)) > int(M["orig_endo_nbr"])
+        if epi and (squeezed or any(v in epi for v in varlist)):
+            allv = endo + epi
+            return Cell(allv, (len(allv), 1)), True
+        return M["endo_names"], False
+
     def _decomp_info(self, path, value):
         R = _R()
         info = self.oo_.get("shock_decomposition_info")
@@ -1997,8 +2055,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                               "shock_decomposition::squeezed shock decompositions are already stored in oo_")
         ft = self.opt("shock_decomp.forecast_type", None)
         ft = ft if isinstance(ft, str) and ft else None
-        if self.opt_flag("shock_decomp.with_epilogue"):
-            raise R.ResultsError(f"{kind}: with_epilogue is not supported by pydyn.dynare()")
+        epilogue = self.opt_flag("shock_decomp.with_epilogue")
         plot = not self.opt_flag("no_graph.shock_decomposition")
         if plot and (self.opt("plot_shock_decomp.init2shocks", None) or self.opt_flag("plot_shock_decomp.realtime")):
             raise R.ResultsError(f"{kind}: plot_shock_decomposition with init2shocks or realtime writes more to oo_ "
@@ -2014,7 +2071,12 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 sd = shock_decomposition(self.model, res, init_state=int(self.opt("shock_decomp.init_state", 0) or 0))
-            self.set_oo("shock_decomposition", R.mat(sd.z))
+            z = sd.z
+            if epilogue:
+                augment, zss = self._epilogue_augment(zss=res.SteadyState)
+                z = augment(z)
+                self._epilogue_info(zss)
+            self.set_oo("shock_decomposition", R.mat(z))
             self.unrefuse("oo_", ["shock_decomposition"])
             self._decomp_info("parameter_set", ps)
         if plot:
@@ -2022,7 +2084,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             from .matlab import BUILTINS
             m = self.model
             names = list(st.get("symbol_list") or []) or list(m.endo_names[:int(self.M_["orig_endo_nbr"])])
-            i_var = BUILTINS["varlist_indices"](self.I, [Cell(names, (len(names), 1)), self.M_["endo_names"]], 1)
+            i_var = BUILTINS["varlist_indices"](self.I, [Cell(names, (len(names), 1)), self._decomp_names(names)[0]], 1)
             i_var = np.asarray(farr(i_var), float).reshape(-1, 1)
             info = self.oo_.get("plot_shock_decomposition_info")
             info = info if isinstance(info, Struct) else R.rstruct("oo_.plot_shock_decomposition_info")
@@ -2046,16 +2108,23 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         names = [str(x) for x in (st.get("symbol_list") or [])]
         info = self.oo_.get("plot_shock_decomposition_info")
         my = []
+        if self.opt_flag("shock_decomp.with_epilogue"):
+            eps_ = self.M_["epilogue_names"]
+            allnames_ = list(self.M_["endo_names"].items) + list(eps_.items)
+            endo_names = Cell(allnames_, (len(allnames_), 1))
+        else:
+            endo_names = self.M_["endo_names"]
+            allnames_ = list(endo_names.items)
         if names:
-            iv = BUILTINS["varlist_indices"](self.I, [Cell(names, (len(names), 1)), self.M_["endo_names"]], 1)
+            iv = BUILTINS["varlist_indices"](self.I, [Cell(names, (len(names), 1)), endo_names], 1)
             my += [int(x) for x in np.asarray(farr(iv), float).ravel()]
         if isinstance(info, Struct) and "i_var" in info:
             my += [int(x) for x in np.asarray(farr(info["i_var"]), float).ravel()]
         if not my:
             print("Nothing has been squeezed: there is no list of variables for it!")
             return
-        allv = [str(self.model.endo_names[i - 1]) for i in my]
-        iv = BUILTINS["varlist_indices"](self.I, [Cell(allv, (len(allv), 1)), self.M_["endo_names"]], 1)
+        allv = [str(allnames_[i - 1]) for i in my]
+        iv = BUILTINS["varlist_indices"](self.I, [Cell(allv, (len(allv), 1)), endo_names], 1)
         iv = np.asarray(farr(iv), float).reshape(-1, 1)
         k = iv.ravel().astype(int) - 1
         self.set_oo("plot_shock_decomposition_info", R.struct_set(info if isinstance(info, Struct) else
@@ -2098,7 +2167,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         names = list(st.get("symbol_list") or [])
         m = self.model
         allnames = names or list(m.endo_names[:int(self.M_["orig_endo_nbr"])])
-        i_var = BUILTINS["varlist_indices"](self.I, [Cell(allnames, (len(allnames), 1)), self.M_["endo_names"]], 1)
+        i_var = BUILTINS["varlist_indices"](self.I, [Cell(allnames, (len(allnames), 1)), self._decomp_names(allnames)[0]], 1)
         i_var = np.asarray(farr(i_var), float).reshape(-1, 1)
         info0 = self.oo_.get("shock_decomposition_info")
         if names and not (isinstance(info0, Struct) and "i_var" in info0):
@@ -2123,8 +2192,6 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self.set_options("initial_condition_decomp." + key, val)         # set_default_initial_condition_decomposition_options
         self._refresh_options(st)
         kind = "initial_condition_decomposition"
-        if self.opt_flag("initial_condition_decomp.with_epilogue"):
-            raise R.ResultsError(f"{kind}: with_epilogue is not supported by pydyn.dynare()")
         if "initval_decomposition" in self.oo_:
             self._plot_initval_decomposition(st)
             return                  # Dynare keeps the decomposition it has (and only plots it again)
@@ -2132,7 +2199,12 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             icd = initial_condition_decomposition(self.model, res)
-        self.set_oo("initval_decomposition", R.mat(icd.z))
+        z = icd.z
+        if self.opt_flag("initial_condition_decomp.with_epilogue"):
+            augment, zss = self._epilogue_augment()
+            z = augment(z)
+            self._epilogue_info(zss, keep=True)
+        self.set_oo("initval_decomposition", R.mat(z))
         self.unrefuse("oo_", ["initval_decomposition"])
         self._decomp_info("initval_decomposition.parameter_set", self._sd_ps)
         self._plot_initval_decomposition(st)
@@ -2152,7 +2224,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self.set_options("plot_shock_decomp.use_shock_groups", "")
         names = list(st.get("symbol_list") or [])
         allnames = names or list(self.model.endo_names[:int(self.M_["orig_endo_nbr"])])
-        i_var = BUILTINS["varlist_indices"](self.I, [Cell(allnames, (len(allnames), 1)), self.M_["endo_names"]], 1)
+        i_var = BUILTINS["varlist_indices"](self.I, [Cell(allnames, (len(allnames), 1)), self._decomp_names(allnames)[0]], 1)
         self.fig_shock_decomposition(np.asarray(farr(i_var), float).ravel(), init_cond=True)
 
     def st_realtime_shock_decomposition(self, st):
@@ -2167,16 +2239,18 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                                      "realtime_shock_decomposition", "shock_decomposition", "conditional_shock_decomposition",
                                      "initval_decomposition"),
                               "realtime_shock_decomposition::squeezed shock decompositions are already stored in oo_")
-        if self.opt_flag("shock_decomp.with_epilogue"):
-            raise R.ResultsError(f"{kind}: with_epilogue is not supported by pydyn.dynare()")
         nobs = self.opt("nobs", None)
         if nobs is None or nobs != nobs:
             raise R.ResultsError(f"{kind}: the nobs-option must be set.", matlab_message=f"{kind}: the nobs-option must be set.")
         kw = self._decomposition_smoother(kind, run=False)
+        augment = None
+        if self.opt_flag("shock_decomp.with_epilogue"):
+            params = kw["estimation"].calibration(kw["theta"])["params"] if "theta" in kw else None
+            augment, zss = self._epilogue_augment(params=params)
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                rt = realtime_shock_decomposition(self.model, **kw)
+                rt = realtime_shock_decomposition(self.model, epilogue=augment, **kw)
         except (SmootherError, NotImplementedError, ValueError) as exc:
             raise R.ResultsError(f"{kind}: {exc}") from None
 
@@ -2192,6 +2266,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self.unrefuse("oo_", [field])
             if info:
                 self._decomp_info(f"{field}.parameter_set", self._sd_ps)
+        if augment is not None:
+            self._epilogue_info(zss, keep=True)
         put("realtime_conditional_shock_decomposition", rt.realtime_conditional, True)
         put("realtime_shock_decomposition", rt.realtime, True)
         put("conditional_shock_decomposition", rt.conditional, True)

@@ -796,7 +796,9 @@ class _Core(CommandsMixin):
         opts["steadystate_flag"] = _F(self._steadystate_flag())
         from .optimal_policy import is_ramsey
         opts["ramsey_policy"] = np.bool_(is_ramsey(model))      # ModFile.cc: options_.ramsey_policy = ramsey_model_present
-        self.I.globals["M_"] = tag_tree(build_M(model, self.name), "M_")
+        M = build_M(model, self.name)
+        _set_epilogue_names(M, model, self.mod_file)
+        self.I.globals["M_"] = tag_tree(M, "M_")
         self.I.globals["options_"] = tag_tree(opts, "options_")
         self.I.globals["oo_"] = tag_tree(self._initial_oo(), "oo_")
         self._flat = flatten(self.options_)
@@ -1410,6 +1412,19 @@ class _Core(CommandsMixin):
             except (Unsupported, _ml.MatlabError):      # a MAT-file of plain vectors
                 pass
         return _dates.Date(1, 1)
+
+
+def _set_epilogue_names(M, model, mod_file):
+    """``M_.epilogue_names`` and ``M_.epilogue_var_list_`` (Epilogue::writeOutput): the variables of the epilogue block and the
+    endogenous variables they use, in the order of declaration."""
+    from .epilogue import Epilogue
+    try:
+        epi = Epilogue(model, mod_file=mod_file)
+    except Exception:                        # no .mod file next to the JSON, or a block that cannot be read (reported when used)
+        return
+    used = set().union(*epi._uses) if epi.names else set()
+    for field, names in (("epilogue_names", epi.names), ("epilogue_var_list_", [v for v in model.endo_names if v in used])):
+        M[field] = Cell(list(names), (len(names), 1) if names else (0, 0))
 
 
 def _ds_empty():
