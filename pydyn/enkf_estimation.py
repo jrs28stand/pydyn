@@ -42,7 +42,8 @@ def occbin_problem(est, theta):
     from .obc_ho import HigherOrderNews
     from .obc_irf import Engine
     name = est.obc_filter
-    burnin = est.enkf_options["burnin"] if name == "enkf" else est.pf_options["burnin"]
+    given = est.enkf_options if name == "enkf" else est.pf_options
+    burnin, scale0 = given["burnin"], given["initial_scale"]
     Q, H = est.covariances(theta)
     ob = est.occbin_at(theta)
     order = est.obc_order
@@ -59,7 +60,7 @@ def occbin_problem(est, theta):
             ob._set_milp_limit(h, 0.0 if limit is None else limit)          # as the inversion filter: fail fast
             if not _stationary(h.ghxs):
                 raise _Rejected(_NO_UNIT_ROOT, 6)
-            trans = _en.EngineTransition(Engine(h), burnin=BURNIN2, constrained_burnin=burnin)
+            trans = _en.EngineTransition(Engine(h), burnin=BURNIN2, constrained_burnin=burnin, initial_scale=scale0)
         except OBCError as exc:
             raise _Rejected(f"news solver: {exc}", 320, 0.1) from None
         ob_t = h.ob
@@ -71,7 +72,7 @@ def occbin_problem(est, theta):
             raise _Rejected(_NO_UNIT_ROOT, 6)
         P0 = kalman.lyapunov_symm(ob.P, ob.Q @ Q @ ob.Q.T, o["qz_criterium"], o["lyapunov_complex_threshold"])
         trans = _en.OccbinTransition(ob, _of._sim_kwargs(est.occbin_options, "likelihood"), P0, Q,
-                                     dr_ordering(est.model.lead_lag_incidence)[1], burnin=burnin)
+                                     dr_ordering(est.model.lead_lag_incidence)[1], burnin=burnin, initial_scale=scale0)
         ob_t = ob
     Y = est._observations(ob_t)
     return trans, Y, H, Q, ob_t

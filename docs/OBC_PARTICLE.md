@@ -35,6 +35,8 @@ options_.occbin.obc_pf_particles = 1000;
 | `dof`, `scale` | 8, 1.1 | Tails and width of the proposal. |
 | `iterations` | 10 | Largest number of Gauss-Newton steps per side of the bound. |
 | `burnin` | 0 | Constrained periods simulated before the sample. |
+| `guided_start` | on | The starting particles are chosen with the first data in view. See "Start of the sample". |
+| `initial_scale` | 1 | Standard deviations of the starting distribution, relative to the unconditional one (0 to 1). A smaller value changes the model's assumption about the start, and so the likelihood. Use it when many starting points have no solution, and keep one value throughout an estimation. |
 | `max_failures` | 0.05 | Largest share of draws without a solution in one period before the point is rejected. |
 
 Missing data are `NaN`: only observed rows are used, and an empty period adds nothing to the likelihood.
@@ -73,6 +75,44 @@ A filter that ends without a likelihood (too many draws without a solution) coun
 only if all of them do. `r.filters` holds the log likelihood of each filter: if one is far below the others, use more. The default
 stays one filter because averaging multiplies the cost, and smaller models did not need it.
 
+## Start of the sample (changed on 25 December 2026)
+
+**Repeat earlier estimates of models with many persistent states.** Their likelihood was far too low in the first period, and
+`r.ess` did not show it. Small models are not affected: on NKM (7 states) the likelihood is the same within its noise.
+
+**What was wrong.** The starting particles came from the unconditional distribution and ignored the data. With roots near one it
+is many times wider than one period's shocks, so hardly any particle was near the first data. Test model: 21 states with
+roots 0.985 and 0.99, 12 series, 60 periods, no bound in reach, exact value from the Kalman filter:
+
+| Particles | Before: mean error | Now: mean error / sd / largest |
+|---|---|---|
+| 250 | -62 | -0.4 / 1.1 / 2.0 |
+| 500 | -49 | -0.1 / 0.7 / 1.4 |
+| 1,000 | -43 | -0.1 / 0.6 / 1.4 |
+| 2,000 | -38 | -0.1 / 0.4 / 1.0 |
+
+**What the filter does now.** It draws the starting particles from their distribution given the first data. That distribution is
+computed from linear models: one without the bound, and one for each length of a spell at the bound that starts in the first period. Each
+gets a share according to how well it explains the data. A share `defensive` still comes from the unconditional
+distribution. Weights correct for all this, so the likelihood estimate stays unbiased. It works at orders 1 and 2, and also if the
+first periods have no data.
+
+**Why the spells matter.** With the model without the bound alone, samples that start at the bound became much worse: on `nk` with 50
+particles the standard deviation was 3.3, against 0.5 with the old start. With the spells it is 0.1.
+
+**Checks.** Mean likelihood ratio to the exact value: within 2.2 standard errors of 1 in 24 linear set-ups with 10 to 50 particles, and
+1.000 to 1.003 (se 0.003) on `nk` samples that start at the bound. Extra time: about 0.04 s per likelihood on NKM.
+
+**What it does not cover.** With `burnin` the old start is used. A series that begins after the first period of the sample is
+not used for the start: if it says much about a persistent state, the period in which it begins can be too low. If the model
+often has no unique solution at the bound, single draws can dominate a period.
+
+**A second change: the side of the bound has random numbers of its own.** Particles and sides were chosen by one evenly spaced
+sweep. If all particles have exactly the same weight, all take the same side, and in 5% of such periods all draws ignore the data. In a
+constructed case (all particles start at one point) this happened in 6.5% of 400 runs and cost 2 log points. We did not see it in ordinary runs.
+
+`guided_start = false` gives the old start. In Python, `regime_particle_filter(..., guided_start=False, one_sweep=True)` gives the old results exactly.
+
 ## How it works
 
 Each period, for each particle:
@@ -82,7 +122,7 @@ Each period, for each particle:
 2. **Weight of each side.** The linearised problem is a normal distribution cut off at the bound. Its mass estimates the
    probability of the period's data on that side.
 3. **Choice of particles.** Last period's particles are resampled with these masses, so with a look at the current data.
-4. **Draw.** Shocks come from a Student mixture over the two sides plus 5% prior draws.
+4. **Draw.** Shocks come from a Student mixture over the two sides plus 5% prior draws. Which of the three a particle uses is decided by an evenly spread sequence of its own.
 5. **Weights** use the full mixture density and the true model solution. A poor proposal adds noise, not bias.
 
 Draws without a solution get weight zero and are counted (`failed_members`). In the search, points that the fast solver

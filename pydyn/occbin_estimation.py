@@ -187,6 +187,11 @@ class OccbinEstimation(Estimation):
         self.occbin_options = _of.occbin_options(model, occbin, "OccbinEstimation")
         ob = self.occbin_options
         self.inversion_filter = bool(ob["likelihood.inversion_filter"])
+        if ob["likelihood.periodic_solution"] and not self.inversion_filter and self.obc_filter not in SIMULATED:
+            from .dynare_bugs import warn_outer
+            if not model.__dict__.setdefault("_periodic_solution_said", False):
+                model._periodic_solution_said = True
+                warn_outer(_PERIODIC, UserWarning, stacklevel=3)
         #: Dynare's particle filter (occbin_ppf.py): the data of its figures, the latest of every kind and period
         self.ppf_figures = {}
         if _ppf.requested(ob):
@@ -464,6 +469,10 @@ class OccbinEstimation(Estimation):
             return res.LIK, np.asarray(res.lik)[int(self.options["presample"]):]
         return res.LIK
 
+
+_PERIODIC = ("likelihood_periodic_solution = true: where the search for the regimes does not converge, the filter goes on, as Dynare's does, "
+             "with regimes that violate the constraint. The likelihood of such a parameter vector is finite but can be hundreds or thousands "
+             "of log points too low. Without the option such a vector is rejected (docs/OBC_ESTIMATION.md)")
 
 #: filters that move simulated states: any order, news method, unconditional start
 SIMULATED = ("enkf", "particle")

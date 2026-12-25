@@ -21,7 +21,7 @@ from scipy.special import gammaln, log_ndtr
 
 from . import obc_options as _op
 from .enkf import DEFAULTS as _EN_DEFAULTS
-from .enkf import Draws, _shock_basis
+from .enkf import Draws, _shock_basis, sym_root
 from . import obc_kernel as _ok
 from .obc import OBCError
 
@@ -30,7 +30,7 @@ _LOG2PI = float(np.log(2 * np.pi))
 _LOST = (10, 3.0)
 #: name -> default of the options (``obc_pf_<name>``)
 DEFAULTS = dict(particles=1000, filters=1, seed=0, defensive=0.05, blind=0.05, dof=8.0, scale=1.1, iterations=10, burnin=0,
-                max_failures=0.05)
+                max_failures=0.05, guided_start=True, initial_scale=1.0)
 
 
 def settings(given: dict) -> dict:
@@ -46,6 +46,10 @@ def settings(given: dict) -> dict:
             out[name] = _op.parse_int(v, key, 1)
         elif name in ("seed", "burnin"):
             out[name] = _op.parse_int(v, key, 0)
+        elif name == "guided_start":
+            out[name] = _op.parse_flag(v, key)
+        elif name == "initial_scale":
+            out[name] = _op.parse_float(v, key, 0.0, 1.0)
         elif name in ("defensive", "blind", "max_failures"):
             out[name] = _op.parse_float(v, key, 0.0, 1.0, open_hi=True)
         else:
@@ -462,6 +466,193 @@ def _draw(anc, comp, mean, cov, mix, scale, dof, eta, chi):
     return z, lp, lqs
 
 
+def _choose(pi, mix, u0, u1):
+    """Ancestors and components (0, 1: the sides of the bound, 2: the shocks' own law) of the N draws.  The component has uniforms of its
+    own, an evenly spread sequence that starts at ``u1``.  With ``u1`` None one sweep over (particle, component) chooses both, as before
+    25 December 2026: particles of equal weight are then all hit at the same place of their interval and take the same component, so that in a
+    share ``defensive`` of such periods every draw ignores the data."""
+    N = pi.size
+    if u1 is None:
+        pick = _systematic((pi[:, None] * mix).ravel(), u0, N)
+        return pick // 3, pick % 3
+    anc = _systematic(pi, u0, N)
+    x, m = np.mod(u1 + np.arange(1, N + 1) * _GOLDEN, 1.0), mix[anc]
+    comp = (x >= m[:, 0]).astype(np.int64) + (x >= m[:, 0] + m[:, 1])
+    none = (comp == 2) & (m[:, 2] == 0)                                           # (defensive = 0: rounding of the sum)
+    comp[none] = (m[none, 1] > 0).astype(np.int64)
+    return anc, comp
+
+
+_GOLDEN = 0.6180339887498949
+
+
+class _StartDraws:
+    """The normals of ``EngineTransition.initial`` moved to their distribution given the first observations (see ``_guided_start``)."""
+
+    def __init__(self, draws, S0, S, W):
+        self.N, self.draws, self.S0, self.S, self.W = draws.N, draws, S0, S, W
+
+    def initial(self, dim):
+        return self.draws.initial(dim) + self.S0.T @ self.W
+
+    def burnin(self, t, n_exo):
+        return self.draws.burnin(t, n_exo) + self.S[t].T @ self.W
+
+
+def _start_rules(trans, r, cov, m):
+    """First-order rules of the observables ``r`` (declaration order) in the first period with data, as functions of the variables of the
+    period before (DR order, deviations from their mean ``m``) and of the shocks: ``[(c, Zy (p, n), Zu (p, n_exo), effect of the bound)]``.
+    The first is the model without the bound; the k-th has the bound binding from this period on for k periods, where the model is linear
+    too: the wedges of those periods solve q_S + M_SS w_S = 0 and the others are zero.  ``effect``: ``(a, Ay, Au)``, the bound's part of the
+    rule.  ``cov``: covariance of the state variables (for the products of the states at order 2)."""
+    h, n = trans.h, trans.n
+    inv = np.empty(n, int)
+    inv[h.ov] = np.arange(n)
+    ns = h.ist
+    Fy = np.zeros((n, n))
+    Fy[:, ns] = h.ghx
+    c, Zy, Zu = m[inv[r]], Fy[inv[r]], h.ghu[inv[r]]
+    out = [(c, Zy, Zu, (np.zeros(r.size), np.zeros_like(Zy), np.zeros_like(Zu)))]
+    G, const, row0, aC, aJ = _ok._inputs(h)
+    regime = trans.eng.regime
+    M, V0 = (h.rb.R if regime else h.news.Mo), trans.eng.V0[r]
+    nb, T = (h.nb, h.T) if regime else (1, h.nws)
+    wedges = nb * T
+    Gy = G[:wedges, :n]
+    q0 = const[:wedges] + Gy @ m
+    if h.order == 2:
+        q0 = q0 + G[:wedges, n:G.shape[1] - n] @ cov[h._iu, h._ju]
+    Qy, Qu = Gy @ Fy, Gy @ h.ghu
+    q0[row0] += aC[:, h.ov] @ m
+    Qy[row0] += aC[:, h.ov]
+    Qu[row0] += aJ
+    for length in range(1, min(T, _SPELLS) + 1):
+        S = (np.arange(nb)[:, None] * T + np.arange(length)).ravel()
+        try:
+            K = -np.linalg.solve(M[S[:, None], S].T, V0[:, S].T).T                 # effect of the inputs on the observables
+        except np.linalg.LinAlgError:
+            continue
+        e = K @ q0[S], K @ Qy[S], K @ Qu[S]
+        if all(np.isfinite(x).all() for x in e):
+            out.append((c + e[0], Zy + e[1], Zu + e[2], e))
+    return out
+
+
+#: longest spell at the bound and largest number of spells in the proposal of the start; components with a smaller share are left out
+_SPELLS, _STARTS, _SMALL = 60, 8, 0.002
+
+
+def _guided_start(trans, draws, Y, H, rows, defensive):
+    """``(X, log weights, log of their sum)``: particles for the period before the sample, chosen with the first observations in view, or
+    None (a burn-in with the bound, nothing observed, no state variables).
+
+    The unconditional distribution of persistent states is many times wider than one period's shocks.  With several observed series hardly
+    any draw from it is near the data, and the likelihood of the first period, a mean over those few, comes out far too low.
+
+    ``EngineTransition.initial`` makes a particle from independent standard normals xi: the first-order states one or (order 2) ``burnin``
+    periods earlier and the shocks since.  In a linear model of the first period with data, y = c + C xi + noise, noise ~ N(0, V).  So
+    p(xi | y) is normal, and p(xi | y) / p(xi) = N(y; c + C xi, V) / N(y; c, C C' + V) by Bayes' rule: only the p predicted observables
+    matter, however long xi is.  The model without the bound is one such model.  If the sample starts at the bound it points to the wrong
+    states (the data show the rate at the bound, not the one that the rule asks for), so there is one linear model for each length of the
+    spell in that period (``_start_rules``).  Their shares are the evidence of each, times a penalty where the solution at the
+    model's best point is not the one with that spell.  A share ``defensive`` comes from p(xi) itself, and the weights are p(xi)
+    over the density of the whole mixture (at most 1 / share): exact whatever the shares and the quality of the linear models."""
+    h, n, N = trans.h, trans.n, draws.N
+    seen = np.flatnonzero(np.isfinite(Y).any(axis=0))
+    if trans.nburn_obc or not seen.size or not h.ist.size:
+        return None
+    gap = int(seen[0])                                                            # periods without data before the first observation
+    o = np.flatnonzero(np.isfinite(Y[:, gap]))
+    p, y, Ho = o.size, Y[o, gap], H[np.ix_(o, o)]
+    root, first, F, G, scale = sym_root(h.Sigma), trans.first_periods(), h.ghxs, h.ghus, trans.initial_scale
+    m = trans.start_mean()[h.ov]
+    r = rows[o] - (trans.blocks - 1) * n
+    gu = h.ghu @ root
+    # covariance of all variables in the period before the first data, and the part of it that later shocks add (periods without data)
+    cov, late = scale ** 2 * (h.ghx @ trans.P0s @ h.ghx.T + gu @ gu.T), np.zeros((n, n))
+    for _ in range(gap):
+        cov, late = (h.ghx @ x[np.ix_(h.ist, h.ist)] @ h.ghx.T + gu @ gu.T for x in (cov, late))
+    now = h.ghxs @ cov[np.ix_(h.ist, h.ist)] @ h.ghxs.T + h.SigS
+    comps, X, U = [], [], []
+    for c, Zy, Zu, effect in _start_rules(trans, r, now, m):
+        V = Ho + (Zu @ root) @ (Zu @ root).T
+        e, S = y - c, Zy @ cov @ Zy.T + V
+        g = np.linalg.solve(S, e)
+        dy, u = cov @ (Zy.T @ g), h.Sigma @ (Zu.T @ g)                            # best point: last period's variables, shocks
+        comps.append(dict(e=e, Zy=Zy, V=V + Zy @ late @ Zy.T, ev=-0.5 * (e @ g + np.linalg.slogdet(S)[1]),
+                          bound=effect[0] + effect[1] @ dy + effect[2] @ u, noise=V))
+        prev = np.empty(n)
+        prev[h.ov] = m + dy
+        X.append(np.concatenate([dy, m, np.zeros(n), prev] if trans.order == 2 else [dy, np.zeros(n), prev]))
+        U.append(u)
+    # is the bound's effect at the best point the one of this spell?
+    trans.max_failed = np.inf
+    Xn, failed = trans.step(np.array(X).T, np.array(U).T)
+    bound = Xn[-2 * n:-n][r]
+    ev = np.empty(len(comps))
+    for i, k in enumerate(comps):
+        d = bound[:, i] - k["bound"]
+        ev[i] = k["ev"] - 0.5 * d @ np.linalg.solve(k["noise"], d) if failed is None or not failed[i] else -np.inf
+    if not np.isfinite(ev).any():
+        ev[0] = 0.0
+    share = np.exp(np.where(np.isfinite(ev), ev, -np.inf) - ev[np.isfinite(ev)].max())
+    share /= share.sum()
+    keep = np.sort(np.argsort(-share, kind="stable")[:_STARTS])
+    keep = keep[share[keep] > _SMALL]
+    comps, share = [comps[i] for i in keep], share[keep] / share[keep].sum()
+    K = len(comps)
+    # C xi of every component, whitened (V = 1), period by period: S0 for the states at the beginning, S[t] for the shocks of period t
+    D, S, e = np.empty((K * p, n)), [None] * first, np.empty((K, p))
+    for i, k in enumerate(comps):
+        Li = np.linalg.inv(np.linalg.cholesky(k["V"]))
+        D[i * p:(i + 1) * p], e[i] = scale * (Li @ k["Zy"]), Li @ k["e"]
+    for _ in range(gap):
+        D = _back(D, h.ghx, h.ist, n)
+    S[first - 1] = D @ gu
+    D = D @ h.ghx
+    for t in range(first - 2, -1, -1):
+        S[t] = D @ (G @ root)
+        D = D @ F
+    S0 = D @ sym_root(trans.P0s)
+    cross = S0 @ S0.T + sum(s @ s.T for s in S)
+    fit = S0 @ draws.initial(S0.shape[1])
+    for t in range(first):
+        fit += S[t] @ draws.burnin(t, gu.shape[1])
+    # which particle comes from which component: fixed numbers, the unconditional distribution first
+    own = min(max(int(round(defensive * N)), 1), N - 1)
+    ends = own + np.concatenate([[0], np.round(np.cumsum(share) * (N - own)).astype(int)])
+    ends[-1] = N
+    W = np.zeros((K * p, N))
+    half = []                                                                     # log normalising constants of the density ratios
+    for i in range(K):
+        a, j = slice(i * p, (i + 1) * p), slice(ends[i], ends[i + 1])
+        lam, E = np.linalg.eigh(cross[a, a])
+        lam = np.maximum(lam, 0.0)
+        q = 1.0 / np.sqrt(1.0 + lam)
+        # z -> m + (I + S'S)^(-1/2) z = z + S'W, with S of rank p at most
+        W[a, j] = (E * (-q / (1.0 + 1.0 / q))) @ (E.T @ fit[a, j]) + ((E / (1.0 + lam)) @ (E.T @ e[i]))[:, None]
+        g = E.T @ e[i]
+        half.append(0.5 * (np.log1p(lam).sum() + (g * g / (1.0 + lam)).sum()))
+    X = trans.initial(_StartDraws(draws, S0, S, W))
+    fit += cross @ W                                                              # C xi of the particles drawn
+    mix = np.full((K + 1, N), np.log(own / N))
+    for i in range(K):
+        res = e[i][:, None] - fit[i * p:(i + 1) * p]
+        count = ends[i + 1] - ends[i]
+        mix[i + 1] = (np.log(count / N) if count else -np.inf) + half[i] - 0.5 * (res * res).sum(axis=0)
+    top = mix.max(axis=0)
+    lw = -(top + np.log(np.exp(mix - top).sum(axis=0))) - np.log(N)
+    top = lw.max()
+    total = float(top + np.log(np.exp(lw - top).sum()))
+    return X, lw - total, total
+
+
+def _back(D, ghx, ist, n):
+    out = np.zeros((D.shape[0], n))
+    out[:, ist] = D @ ghx
+    return out
+
+
 def _period_draws(seed, t, k, N, dof):
     """The random numbers of period ``t``: the same at every parameter vector, so kept for the next evaluation."""
     key = (seed, t, k, N, dof)
@@ -470,7 +661,8 @@ def _period_draws(seed, t, k, N, dof):
         if len(_DRAWS) * (k + 1) * N * 8 > 64e6:                                  # bytes
             _DRAWS.clear()
         rng = np.random.default_rng(np.random.SeedSequence([seed, 7, t]))
-        got = _DRAWS[key] = (rng.random(), rng.standard_normal((k, N)), rng.chisquare(dof, N) / dof if np.isfinite(dof) else np.ones(N))
+        got = _DRAWS[key] = (rng.random(), rng.standard_normal((k, N)), rng.chisquare(dof, N) / dof if np.isfinite(dof) else np.ones(N),
+                             rng.random())
     return got
 
 
@@ -478,10 +670,13 @@ _DRAWS = {}
 
 
 def regime_particle_filter(trans, Y, H, Sigma_e, particles=1000, seed=0, *, presample=0, obs_rows=None, defensive=0.05,
-                           blind=0.05, dof=8.0, scale=1.1, iterations=10, initial_settings=None, chunk=4000, check=True):
+                           blind=0.05, dof=8.0, scale=1.1, iterations=10, initial_settings=None, chunk=4000, check=True, guided_start=True,
+                           one_sweep=False):
     """The filter of the module's docstring.  ``Y`` (p, T) in deviations, NaN = missing; ``H`` must be positive definite on
     the observed rows.  ``defensive``: share of draws from the shock distribution; ``blind``: share of ancestors chosen without
-    looking at the observation; ``dof``, ``scale``: tails and width of the Student components (``dof=np.inf``: Gaussian)."""
+    looking at the observation; ``dof``, ``scale``: tails and width of the Student components (``dof=np.inf``: Gaussian).
+    ``guided_start``: see ``_guided_start``; ``one_sweep``: see ``_choose`` (with ``guided_start=False, one_sweep=True`` the results are
+    those from before 25 December 2026, for comparisons)."""
     Y = np.atleast_2d(np.asarray(Y, float))
     p, T = Y.shape
     H = np.asarray(H, float)
@@ -494,15 +689,16 @@ def regime_particle_filter(trans, Y, H, Sigma_e, particles=1000, seed=0, *, pres
     locs = {}
     s = dict(_EN_DEFAULTS, members=N, draws="random", moment_matching=False, seed=seed, **(initial_settings or {}))
     draws = Draws(s)
-    X = trans.initial(draws)
+    start = _guided_start(trans, draws, Y, H, rows, defensive) if guided_start else None
+    # normalised log weights; the log of the sum that they had belongs to the likelihood of the first period with data
+    X, lW, log_start = start or (trans.initial(draws), np.full(N, -np.log(N)), 0.0)
     draws._cache.clear()
     trans.max_failed = N
-    lW = np.full(N, -np.log(N))                                                   # normalised log weights
     res = ParticleResult(0.0, np.zeros(T), np.empty((T, X.shape[0])), np.empty(T), np.zeros(T), unguided=np.zeros(T),
                          shock_size=np.zeros(T))
     for t in range(T):
         o = np.flatnonzero(np.isfinite(Y[:, t]))
-        u0, eta, chi = _period_draws(seed, t, k, N, dof)
+        u0, eta, chi, u1 = _period_draws(seed, t, k, N, dof)
         if not o.size:
             z = eta
             X, failed = trans.step(X, B @ eta)
@@ -529,8 +725,7 @@ def regime_particle_filter(trans, Y, H, Sigma_e, particles=1000, seed=0, *, pres
                 pi = (1 - blind) * first / first.sum() + blind * W
             else:
                 pi = W.copy()
-            pick = _systematic((pi[:, None] * mix).ravel(), u0, N)
-            anc, comp = pick // 3, pick % 3
+            anc, comp = _choose(pi, mix, u0, None if one_sweep else u1)
             got = _ok.draw(anc, comp, mean, cov, mix, scale, dof, eta, chi)
             if got is None:
                 z, lp, lqs = _draw(anc, comp, mean, cov, mix, scale, dof, eta, chi)
@@ -552,6 +747,9 @@ def regime_particle_filter(trans, Y, H, Sigma_e, particles=1000, seed=0, *, pres
         tot = mx + np.log(np.exp(lw - mx).sum())
         if o.size or np.any(lw == -np.inf):
             res.lik[t] = tot
+        if o.size:
+            res.lik[t] += log_start
+            log_start = 0.0
         lW = lw - tot
         w = np.exp(lW)
         res.shock_size[t] = float((z * z).sum(axis=0) @ w) / k
@@ -644,7 +842,8 @@ def run(est, theta):
         try:
             r = regime_particle_filter(trans, Y, H, Q, s["particles"], seed, obs_rows=trans.obs_rows_of(est._obs_decl),
                                        presample=int(est.options["presample"]), defensive=s["defensive"], blind=s["blind"],
-                                       dof=s["dof"], scale=s["scale"], iterations=s["iterations"], check=M == 1)
+                                       dof=s["dof"], scale=s["scale"], iterations=s["iterations"], check=M == 1,
+                                       guided_start=s["guided_start"])
         except OBCError as exc:
             raise _Rejected(f"news solver: {exc}", 320, 0.1) from None
         worst = max(r.failed_periods, key=lambda a: a[1], default=(0, 0))

@@ -201,6 +201,34 @@ def _override_key(model, name, what) -> str:
     return key
 
 
+def matlab_lines(model) -> list:
+    """``[(index of the last Dynare statement before the line, {key of DEFAULTS: value})]`` for the ``options_.occbin.* = ...``
+    lines of the .mod file, in their order."""
+    out, last = [], {}
+    for k, name, tree in getattr(model, "matlab_options_log", ()):
+        if name != "occbin" or not hasattr(tree, "get"):
+            continue
+        now = {}
+        for key in DEFAULTS:
+            if key.startswith("simul."):                                          # (options of the simulation: a warning when the file is loaded)
+                continue
+            v = tree
+            for part in key.split("."):
+                v = v.get(part) if hasattr(v, "get") else None
+                if v is None:
+                    break
+            else:
+                if key != "likelihood.IVF_shock_observable_mapping" and not isinstance(v, str):
+                    a = np.asarray(v, dtype=object).ravel()
+                    v = a[0] if a.size == 1 else None if a.size == 0 else v
+                now[key] = v
+        new = {key: v for key, v in now.items() if key not in last or not np.array_equal(last[key], v)}
+        if new:
+            out.append((k, new))
+        last = now
+    return out
+
+
 def occbin_options(model, overrides=None, what="OccBin filtering", statements=None) -> dict:
     """OccBin filter/smoother/likelihood options as Dynare 7.2 has them after the .mod file's
     ``occbin_setup`` statements: ``set_default_options.m`` defaults, then, for each ``occbin_setup``
@@ -208,19 +236,25 @@ def occbin_options(model, overrides=None, what="OccBin filtering", statements=No
     reset earlier ones). The other ``occbin_setup`` options have no effect in Dynare 7.2 and are
     reported once with :func:`pydyn.options.warn_once`. ``overrides`` (dict, keys either dotted,
     ``'likelihood.maxit'``, or the manual's names, ``'likelihood_maxit'``) are applied last and
-    are always honoured."""
+    are always honoured.  Lines ``options_.occbin.<key> = value;`` that ran while the file was loaded count in their place among the
+    statements (:func:`matlab_lines`; pydyn.dynare() has its own live options_ and gives ``overrides``)."""
     o = dict(DEFAULTS)
     dropped = set()
+    lines = matlab_lines(model) if statements is None else []
     stmts = getattr(model, "statements", []) if statements is None else statements   # ``statements``: those run so far
     copied = setup_copied(model)
-    for st in stmts:
+    for i, st in enumerate(stmts):
         if st.get("statementName") != "occbin_setup":
             continue
+        while lines and lines[0][0] < i:                      # written before this statement
+            o.update(lines.pop(0)[1])
         for k, v in st.get("options", {}).items():
             if k in copied:
                 o[k] = v
             elif not k.startswith("simul."):
                 dropped.add(k)
+    for _, given in lines:
+        o.update(given)
     # occbin_solver writes options_.occbin.simul.* directly
     for st in stmts:
         if st.get("statementName") == "occbin_solver":

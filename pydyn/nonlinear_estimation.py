@@ -364,6 +364,9 @@ class NonlinearEstimation(Estimation):
             raise NotImplementedError("initial_estimation_checks:: particle filtering does not support the prefilter option "
                                       "(Dynare 7.2 stops here)")
         user_qz = rest.get("qz_criterium")
+        if user_qz is None:
+            from .options import matlab_option
+            user_qz = matlab_option(model, "qz_criterium")
         saved = model.options.get("estimation")
         self._mod_option_names = set(saved or ())
         model.options["estimation"] = {}
