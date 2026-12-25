@@ -222,7 +222,7 @@ def test_occbin_write_regimes_writes_dynares_cells(tmp_path, replicate):
         r = pydyn.dynare(_copy_case(tmp_path, "occ_regimes"), replicate_dynare_bugs=replicate)
     head = ["time", "regime_sequence", "starting_period_of_regime"]
     body = [["0", "1"], ["1  0", "1  6"], ["1  0", "1  11"], ["1  0", "1  10"]]
-    history = r.oo_.occbin.simul.regime_history
+    history = list(r.oo_.occbin.simul.regime_history.elems)
     text = lambda v: "  ".join(str(int(x)) for x in np.ravel(v))      # noqa: E731
     later = [[text(history[t - 1].regime), text(history[t - 1].regimestart)] for t in (2, 3, 4)]
     assert later != body[:3]
