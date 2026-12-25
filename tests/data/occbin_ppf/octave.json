@@ -1,0 +1,697 @@
+{
+"m1": {
+"particles": 31,
+"xparam1": [
+0.15,
+0.001,
+0.2,
+0.5,
+0.8
+],
+"runs": [
+{
+"name": "pkf",
+"fval": 259.7524610048279,
+"minus_inf": false,
+"error": "",
+"options": {},
+"periods": 0
+},
+{
+"name": "default",
+"fval": 257.2733652836599,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true
+},
+"periods": 2
+},
+{
+"name": "init",
+"fval": 257.2733652836599,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.init_periods_using_particles": true
+},
+"periods": 2
+},
+{
+"name": "nopkfinit",
+"fval": 260.5834558703641,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true,
+"filter.particle.state_importance_sampling.pkf_init": false
+},
+"periods": 2
+},
+{
+"name": "gauss",
+"fval": 257.2395133028286,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true,
+"filter.particle.draw_states_from_empirical_density": false
+},
+"periods": 2
+},
+{
+"name": "gauss_nopkf",
+"fval": 260.6157464695719,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true,
+"filter.particle.draw_states_from_empirical_density": false,
+"filter.particle.state_importance_sampling.pkf_init": false
+},
+"periods": 2
+},
+{
+"name": "thr0",
+"fval": 257.41987278428377,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true,
+"filter.particle.use_pkf_updated_state_threshold": 0
+},
+"periods": 2
+},
+{
+"name": "slice3",
+"fval": 268.9950308536302,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true,
+"filter.particle.state_importance_sampling.slice_override_iteration": 3
+},
+"periods": 2
+},
+{
+"name": "slice2",
+"fval": 268.7796755535307,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true,
+"filter.particle.state_importance_sampling.slice_override_iteration": 2,
+"filter.particle.state_importance_sampling.slice_burnin": 3
+},
+"periods": 2
+},
+{
+"name": "crit",
+"fval": 257.2733652836599,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true,
+"filter.particle.state_importance_sampling.logpost_crit_threshold": 0.05
+},
+"periods": 2
+},
+{
+"name": "enkf",
+"fval": null,
+"minus_inf": false,
+"error": "cov: X and Y must be numeric matrices or vectors",
+"options": {
+"filter.particle.status": true,
+"filter.particle.ensemble_kalman_filter": true
+},
+"periods": 0
+},
+{
+"name": "diag",
+"fval": null,
+"minus_inf": false,
+"error": "qmc_sequence: qmc_sequence:: First input (dimension) has to be a positive integer!",
+"options": {
+"filter.particle.status": true,
+"filter.particle.diagnostics.status": true
+},
+"periods": 2
+},
+{
+"name": "edd",
+"fval": null,
+"minus_inf": false,
+"error": "qmc_sequence: qmc_sequence:: First input (dimension) has to be a positive integer!",
+"options": {
+"filter.particle.status": true,
+"filter.particle.empirical_data_density.status": true
+},
+"periods": 2
+},
+{
+"name": "tobit",
+"fval": null,
+"minus_inf": false,
+"error": "qmc_sequence: qmc_sequence:: First input (dimension) has to be a positive integer!",
+"options": {
+"filter.particle.status": true,
+"filter.particle.diagnostics.status": true,
+"filter.particle.tobit": true
+},
+"periods": 2
+},
+{
+"name": "ergodic",
+"fval": 257.2733652836599,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true,
+"filter.particle.initial_state_ergodic_simul": true,
+"filter.particle.number_of_shocks_per_particle": 3,
+"filter.particle.state_draws": [
+1,
+2
+]
+},
+"periods": 2
+},
+{
+"name": "np127",
+"fval": 258.40232790708706,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true,
+"filter.particle.number_of_particles": 127
+},
+"periods": 2
+}
+]
+},
+"m2": {
+"particles": 25,
+"xparam1": [
+0.18,
+0.1,
+0.05,
+0.05,
+0.05,
+1.6,
+0.85
+],
+"runs": [
+{
+"name": "pkf",
+"fval": 28.311488667840578,
+"minus_inf": false,
+"error": "",
+"options": {},
+"periods": 0
+},
+{
+"name": "default",
+"fval": 27.33879786692985,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true
+},
+"periods": 24
+},
+{
+"name": "init",
+"fval": 28.311488667840578,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.init_periods_using_particles": true
+},
+"periods": 1
+},
+{
+"name": "nopkfinit",
+"fval": 27.40332946227058,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true,
+"filter.particle.state_importance_sampling.pkf_init": false
+},
+"periods": 24
+},
+{
+"name": "gauss",
+"fval": 27.325963102232784,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true,
+"filter.particle.draw_states_from_empirical_density": false
+},
+"periods": 24
+},
+{
+"name": "gauss_nopkf",
+"fval": 27.37082929448797,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true,
+"filter.particle.draw_states_from_empirical_density": false,
+"filter.particle.state_importance_sampling.pkf_init": false
+},
+"periods": 24
+},
+{
+"name": "thr0",
+"fval": 27.641573100319363,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true,
+"filter.particle.use_pkf_updated_state_threshold": 0
+},
+"periods": 24
+},
+{
+"name": "diag",
+"fval": 27.42794415558869,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true,
+"filter.particle.diagnostics.status": true
+},
+"periods": 24
+},
+{
+"name": "edd",
+"fval": 27.42794415558869,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true,
+"filter.particle.empirical_data_density.status": true
+},
+"periods": 24
+},
+{
+"name": "tobit",
+"fval": 27.42794415558869,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true,
+"filter.particle.diagnostics.status": true,
+"filter.particle.tobit": true
+},
+"periods": 24
+}
+]
+},
+"m2b": {
+"particles": 15,
+"xparam1": [
+0.18,
+0.1,
+0.05,
+0.05,
+0.05,
+1.6,
+0.85
+],
+"runs": [
+{
+"name": "pkf",
+"fval": 24.436167035662088,
+"minus_inf": false,
+"error": "",
+"options": {},
+"periods": 0
+},
+{
+"name": "default",
+"fval": 23.538970944689062,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true
+},
+"periods": 20
+},
+{
+"name": "slice3",
+"fval": 23.538970944689062,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true,
+"filter.particle.state_importance_sampling.slice_override_iteration": 3
+},
+"periods": 20
+},
+{
+"name": "slice2",
+"fval": 23.538970944689062,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true,
+"filter.particle.state_importance_sampling.slice_override_iteration": 2,
+"filter.particle.state_importance_sampling.slice_burnin": 3
+},
+"periods": 20
+},
+{
+"name": "crit",
+"fval": 23.547195590731928,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true,
+"filter.particle.state_importance_sampling.logpost_crit_threshold": 0.05
+},
+"periods": 20
+}
+]
+},
+"m3": {
+"particles": 25,
+"xparam1": [
+0.18,
+0.1,
+0.05,
+0.05,
+0.05,
+1.6,
+0.85
+],
+"runs": [
+{
+"name": "pkf",
+"fval": 28.311488667840578,
+"minus_inf": false,
+"error": "",
+"options": {},
+"periods": 0
+},
+{
+"name": "redraw",
+"fval": 27.367321796422164,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true,
+"likelihood.max_number_of_iterations": 1
+},
+"periods": 24
+},
+{
+"name": "redraw_nopkf",
+"fval": 27.342386177579012,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true,
+"likelihood.max_number_of_iterations": 1,
+"filter.particle.state_importance_sampling.pkf_init": false
+},
+"periods": 24
+},
+{
+"name": "fpou2",
+"fval": null,
+"minus_inf": false,
+"error": "'StateVector' undefined near line 329, column 39",
+"options": {
+"filter.particle.status": true,
+"likelihood.first_period_occbin_update": 2
+},
+"periods": 0
+},
+{
+"name": "fpbind",
+"fval": 27.409826891867667,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true,
+"likelihood.first_period_binding_regime_allowed": 18
+},
+"periods": 24
+},
+{
+"name": "pkffail",
+"fval": null,
+"minus_inf": true,
+"error": "",
+"options": {
+"filter.particle.status": true,
+"likelihood.max_number_of_iterations": 0
+},
+"periods": 15
+},
+{
+"name": "pkffail0",
+"fval": null,
+"minus_inf": true,
+"error": "",
+"options": {
+"likelihood.max_number_of_iterations": 0
+},
+"periods": 0
+},
+{
+"name": "noupd",
+"fval": 26.621091004266262,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true,
+"likelihood.use_updated_regime": 0
+},
+"periods": 24
+},
+{
+"name": "gauss",
+"fval": 27.325963102232784,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true,
+"filter.particle.draw_states_from_empirical_density": false
+},
+"periods": 24
+},
+{
+"name": "gauss_nopkf",
+"fval": 27.37082929448797,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true,
+"filter.particle.draw_states_from_empirical_density": false,
+"filter.particle.state_importance_sampling.pkf_init": false
+},
+"periods": 24
+},
+{
+"name": "nopkfinit",
+"fval": 27.40332946227058,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true,
+"filter.particle.state_importance_sampling.pkf_init": false
+},
+"periods": 24
+}
+]
+},
+"m4": {
+"particles": 25,
+"xparam1": [
+0.18,
+0.1,
+0.05,
+0.05,
+0.05,
+1.6,
+0.85
+],
+"runs": [
+{
+"name": "pkf",
+"fval": 24.103968037856298,
+"minus_inf": false,
+"error": "",
+"options": {},
+"periods": 0
+},
+{
+"name": "default",
+"fval": 24.005519679647794,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true
+},
+"periods": 24
+},
+{
+"name": "nopkfinit",
+"fval": 24.10969941795063,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true,
+"filter.particle.state_importance_sampling.pkf_init": false
+},
+"periods": 24
+}
+]
+},
+"m5": {
+"particles": 25,
+"xparam1": [
+0.18,
+0.1,
+0.05,
+0.05,
+0.05,
+1.6,
+0.85
+],
+"runs": [
+{
+"name": "pkf",
+"fval": 35.56041847698448,
+"minus_inf": false,
+"error": "",
+"options": {},
+"periods": 0
+},
+{
+"name": "default",
+"fval": null,
+"minus_inf": false,
+"error": "operator +: nonconformant arguments (op1 is 0x1, op2 is 25x2)",
+"options": {
+"filter.particle.status": true
+},
+"periods": 0
+},
+{
+"name": "nopkfinit",
+"fval": 35.5261462655815,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true,
+"filter.particle.state_importance_sampling.pkf_init": false
+},
+"periods": 40
+},
+{
+"name": "gauss",
+"fval": 35.44705635297861,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true,
+"filter.particle.draw_states_from_empirical_density": false,
+"filter.particle.state_importance_sampling.pkf_init": false
+},
+"periods": 40
+}
+]
+},
+"m7": {
+"particles": 63,
+"xparam1": [
+0.18,
+0.1,
+0.05,
+0.05,
+0.05,
+1.6,
+0.85
+],
+"runs": [
+{
+"name": "pkf",
+"fval": 34.1517882381988,
+"minus_inf": false,
+"error": "",
+"options": {},
+"periods": 0
+},
+{
+"name": "default",
+"fval": 34.15178823819875,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true
+},
+"periods": 40
+},
+{
+"name": "keep",
+"fval": 34.822082515514154,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true,
+"filter.particle.use_pkf_updated_state_threshold": 2
+},
+"periods": 40
+},
+{
+"name": "keep_nopkf",
+"fval": 34.80463171924801,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true,
+"filter.particle.use_pkf_updated_state_threshold": 2,
+"filter.particle.state_importance_sampling.pkf_init": false
+},
+"periods": 40
+}
+]
+},
+"m8": {
+"particles": 25,
+"xparam1": [
+0.18,
+0.1,
+0.05,
+0.05,
+0.05,
+1.6,
+0.85
+],
+"runs": [
+{
+"name": "diag",
+"fval": 27.42794415558869,
+"minus_inf": false,
+"error": "",
+"options": {
+"filter.particle.status": true,
+"filter.particle.diagnostics.status": true,
+"filter.particle.diagnostics.nograph": false,
+"filter.particle.diagnostics.graph_periods": [
+3,
+16,
+20
+]
+},
+"periods": 24
+}
+]
+}
+}

@@ -267,6 +267,21 @@ def _gaussian_step(rf, y, obs, mean, S, Lq, opts, rng, N, cloud=None, collapse=N
     return None if S is None else (ll, mean, S, cloud)
 
 
+def _period_forms(rf):
+    """``[(reduced form, root of the shock covariance matrix)]`` of every period with ``heteroskedastic_filter``, else None."""
+    if rf.path is None:
+        return None
+    from .nonlinear_filters import NonlinearFilterError
+    made = {}
+    for r in rf.path:
+        if id(r) not in made:
+            L = semidefinite_root(r.Q)
+            if L is None:
+                raise NonlinearFilterError("the covariance matrix of the shocks of a period is not positive semi-definite")
+            made[id(r)] = (r, L)
+    return [made[id(r)] for r in rf.path]
+
+
 def _setup(rf, Y, opts):
     from .nonlinear_filters import NonlinearFilterError, _H_or_zero
     H = _H_or_zero(rf)
@@ -285,7 +300,10 @@ def gaussian_filter(rf, Y, start, opts, rng):
         return np.nan, lik
     obs, S, Lq = st
     mean, collapse, cloud = np.asarray(rf.StateVectorMean, float), [], None
+    forms = _period_forms(rf)
     for t in range(Y.shape[1]):
+        if forms is not None:
+            rf, Lq = forms[t]
         out = _gaussian_step(rf, Y[:, t], obs(t), mean, S, Lq, opts, rng, int(opts.number_of_particles), cloud, collapse)
         if out is None:
             _report_collapse("gaussian_filter", len(collapse))
@@ -315,8 +333,11 @@ def gaussian_mixture_filter(rf, Y, start, opts, rng):
     for c in comp:
         c[1] = root
     collapse = []
+    forms = _period_forms(rf)
     for t in range(Y.shape[1]):
         o = obs(t)
+        if forms is not None:
+            rf, Lq = forms[t]
         for g in range(G):
             if lw[g] == -np.inf:
                 continue
@@ -349,8 +370,11 @@ def nonlinear_kalman_filter(rf, Y, start, opts, rng):
     roots = {}
     mean = np.asarray(rf.StateVectorMean, float)
     x, w, wc = _nodes(opts.proposal_approximation, n + Lq.shape[0], opts, rng, int(opts.number_of_particles), "proposal")
+    forms = _period_forms(rf)
     for t in range(T):
         i, Hi, _, _ = obs(t)
+        if forms is not None:
+            rf, Lq = forms[t]
         tmp = _law(rf, mean[:, None] + S @ x[:n], Lq @ x[n:])
         X = tmp[rf.mf0, :]
         if i is None:
@@ -456,8 +480,11 @@ def conditional_particle_filter(rf, Y, start, opts, rng):
     else:
         w = wc = np.full(K, 1.0 / K)
     step = max(1, _BLOCK // K)
+    forms = _period_forms(rf)
     for t in range(T):
         o = obs(t)
+        if forms is not None:
+            rf, Lq = forms[t]
         i, _, L, const = o
         xi = None
         if i is None:
@@ -507,6 +534,12 @@ def student_log_density(E, V, nu):
             - 0.5 * (nu + p) * np.log1p(np.sum(u * u, axis=0) / nu))
 
 
+def _first_stage_scale(rf, H):
+    G = np.asarray(rf.ghu, float)[rf.mf1, :]
+    scale = G @ rf.Q @ G.T + H
+    return 0.5 * (scale + scale.T)
+
+
 def auxiliary_particle_filter(rf, Y, start, opts, rng):
     """Auxiliary particle filter: the first stage selects the particles with a Student density (3 degrees of freedom) of the
     prediction errors at zero innovations, whose scale is the covariance of the observables given the state (first order in the
@@ -525,9 +558,9 @@ def auxiliary_particle_filter(rf, Y, start, opts, rng):
         raise NonlinearFilterError("Pruning is not available for orders > 3")
     X, X_ = initial_particles(rf, S0, N, rng, pruning, opts.replicate_bugs)
     rows_ = rf.pruned_state_rows()
-    G = np.asarray(rf.ghu, float)[rf.mf1, :]
-    scale = G @ rf.Q @ G.T + obs.H
-    scale = 0.5 * (scale + scale.T)
+    forms, current = _period_forms(rf), None
+    if forms is None:
+        scale = _first_stage_scale(rf, obs.H)
     lw = np.full(N, -math.log(N))
     zero = np.zeros((q, N))
     # (at order 2 the memory layout of the states decides which BLAS calls the law of motion makes: left as it is)
@@ -535,6 +568,9 @@ def auxiliary_particle_filter(rf, Y, start, opts, rng):
     every, every_ = np.arange(n), np.arange(3 * n)
     for t in range(T):
         i, _, L, const = obs(t)
+        if forms is not None and forms[t] is not current:
+            current = rf, Lq = forms[t]
+            scale = _first_stage_scale(rf, obs.H)
         eps = None
         if i is not None:
             tmp, _ = iterate_law_of_motion(X, zero, rf, pruning, X_)

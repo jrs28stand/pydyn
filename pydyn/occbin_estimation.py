@@ -20,6 +20,7 @@ from . import kalman
 from . import reflapack as _rl
 from . import obc_options as _op
 from . import occbin_filter as _of
+from . import occbin_ppf as _ppf
 from .estimation import Estimation, EstimationError, _Rejected
 from .occbin import OBC_SELECTIONS, Occbin, OccbinError, canonical_obc
 from .perturbation import BlanchardKahnError
@@ -54,7 +55,7 @@ class OccbinEstimation(Estimation):
     its cheap checks did not decide (default 0: none; the trial point has failed, as in OccBin).
 
     Not supported (raise): ``loglinear``, the diffuse filter (``lik_init = 3``), univariate filters
-    (``kalman_algo = 2, 4``), particle filtering options.
+    (``kalman_algo = 2, 4``).  Dynare's particle filter (``occbin={'filter.particle.status': True, ...}``) is :mod:`pydyn.occbin_ppf`.
     """
 
     handles_occbin = True
@@ -185,12 +186,19 @@ class OccbinEstimation(Estimation):
             occbin["likelihood_inversion_filter"] = self.obc_filter == "inversion"
         self.occbin_options = _of.occbin_options(model, occbin, "OccbinEstimation")
         ob = self.occbin_options
-        for k in ("filter.particle.status", "filter.init_periods_using_particles"):
-            if ob.get(k):
-                raise NotImplementedError("Dynare's OccBin particle filter is not ported"
-                                          "; pydyn's own particle filter for models with "
-                                          "occbin constraints is obc_filter='particle' (docs/OBC_PARTICLE.md)")
         self.inversion_filter = bool(ob["likelihood.inversion_filter"])
+        #: Dynare's particle filter (occbin_ppf.py): the data of its figures, the latest of every kind and period
+        self.ppf_figures = {}
+        if _ppf.requested(ob):
+            if self.obc_filter in SIMULATED:
+                raise EstimationError(f"options_.occbin.filter.particle.status (Dynare's particle filter) and obc_filter='{self.obc_filter}' "
+                                      "(pydyn's own) exclude each other")
+            if self.inversion_filter:
+                warnings.warn("Dynare's OccBin particle filter has no effect with the inversion filter", UserWarning, stacklevel=2)
+            elif any(ob.get("filter.particle." + k) for k in ("empirical_data_density.status", "diagnostics.status")):
+                warnings.warn("the particle filter's diagnostics: Dynare 7.2 computes densities and particle statistics and throws them away; "
+                              "what remains are its QQ plots (diagnostics.nograph=false). pydyn keeps, per period, est.last_result.particles",
+                              UserWarning, stacklevel=2)
         S = np.array(model.Sigma_e, float)
         if self.inversion_filter:
             mapping = ob["likelihood.IVF_shock_observable_mapping"]
@@ -320,7 +328,12 @@ class OccbinEstimation(Estimation):
         mm = ctx.mm
         lik_init = o["lik_init"] if lik_init is None else lik_init
         if lik_init == 1:
-            P = kalman.lyapunov_symm(ctx.T0, ctx.R0 @ ctx.Q @ ctx.R0.T, o["qz_criterium"], o["lyapunov_complex_threshold"])
+            from . import reflapack as _rl
+            if _rl.exact():                      # R*Q*R' and lyapunov_symm.m with Octave's operators
+                RQR = _rl.mtimes(_rl.mtimes(ctx.R0, ctx.Q), ctx.R0, tb=True)
+                P = kalman.lyapunov_symm_octave(ctx.T0, RQR, o["qz_criterium"], o["lyapunov_complex_threshold"])
+            else:
+                P = kalman.lyapunov_symm(ctx.T0, ctx.R0 @ ctx.Q @ ctx.R0.T, o["qz_criterium"], o["lyapunov_complex_threshold"])
         elif lik_init == 2:
             P = o["Harvey_scale_factor"] * np.eye(mm)
             if not int(self.occbin_options["likelihood.first_period_occbin_update"]) == 1:
@@ -392,10 +405,13 @@ class OccbinEstimation(Estimation):
                 lninit = self._init_prior().logpdf(theta[self._i_offset:self._i_offset + len(self._groups["i"])])
                 base_value = base_value - lnendo + lninit
         Y = self._observations(ctx.ob)
-        res = _of.piecewise_kalman_filter(ctx, Y, a, P, self._data_index, int(o["presample"]), o["kalman_tol"],
-                                          base_value=base_value, lik_init=lik_init, harvey=float(o["Harvey_scale_factor"]),
+        filt = _of.piecewise_kalman_filter
+        if _ppf.requested(self.occbin_options):
+            filt = _ppf.particle_filter
+        res = filt(ctx, Y, a, P, self._data_index, int(o["presample"]), o["kalman_tol"], base_value=base_value, lik_init=lik_init, harvey=float(o["Harvey_scale_factor"]),
                                           riccati_tol=float(o["riccati_tol"]), no_more_missing=int(self._no_more_missing))
         res.occbin, res.context = ctx.ob, ctx
+        self.ppf_figures.update(getattr(res, "figures", None) or {})
         if res.error_code:
             raise _Rejected(f"piecewise Kalman filter failed in period {res.error_period} "
                             f"(occbin error {res.error_code}; info 320)", 320, 0.1)
@@ -415,7 +431,12 @@ class OccbinEstimation(Estimation):
                                                  formulation=self.obc_formulation)
         return self.last_news_solver
 
+    #: ``options_.occbin.likelihood.status = false``: the likelihood is the linear filter's, as in Dynare (the smoother stays OccBin's)
+    linear_likelihood = False
+
     def _minus_loglik(self, theta, return_lik=False):
+        if self.linear_likelihood:
+            return super()._minus_loglik(theta, return_lik=return_lik)
         try:
             with np.errstate(all="ignore"):
                 res = self.run_filter(theta)

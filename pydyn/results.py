@@ -73,6 +73,7 @@ from .results_pinfo import PartialInformationMixin
 from .results_gsa import GsaMixin
 from .results_mi import MiMixin
 from .results_prior import PriorMixin
+from .results_occis import OccbinImportanceMixin
 from .results_ppf import PriorPosteriorFunctionMixin
 from .printing import PrintingMixin
 from .latex import LatexMixin
@@ -537,6 +538,9 @@ class LiveInterp(Interpreter):
             _opt.check_matlab_option_writes(self.res.model, changed)
         except _opt.UnhonouredOption as exc:
             raise Unsupported(str(exc), "option") from None
+        for k, _, v in changed:
+            if k == "DynareRandomStreams.seed":   # the chains and SMC samplers seed from it; the generators are not reseeded
+                self.res.seed = float(np.asarray(v, float).ravel()[0]) if np.size(v) == 1 else v
         return None
 
     def _exec_shown(self, s, sc):
@@ -1155,7 +1159,6 @@ class _Core(CommandsMixin):
                      .replace("occbin.unpack_simulations", "occbin_unpack_simulations")
                      .replace("occbin.forecast(", "occbin_forecast(")
                      .replace("occbin.make_chart(", "occbin_make_chart(")
-                     .replace("occbin.plot_regimes(", "occbin_plot_regimes(")
                      .replace("identification.get_minimal_state_representation(", "identification_get_minimal_state_representation(")
                      if st["statementName"] in ("native", "verbatim") else ("dyn", k)
                      for k, st in enumerate(sts)]
@@ -1303,8 +1306,9 @@ class _Core(CommandsMixin):
             self.print_resid()
         elif kind == "model_info":
             self.print_model_info()
-        elif kind == "model_diagnostics" and self._printing():
-            _ml._emit("model_diagnostics: pydyn does not run these checks.\n")
+        elif kind == "model_diagnostics" and not self.quiet:        # it only prints: nothing to do when quiet
+            from . import diagnostics
+            diagnostics.run(self)
         elif kind == "dsample":                         # dsample.m
             self.set_options("smpl", col([float(st["value1"]), float(st["value2"])]))
 
@@ -1601,6 +1605,7 @@ class _FunctionsMixin:
             "occbin_unpack_simulations": self.fn_unpack_simulations,
             "occbin_forecast": self.fn_occbin_forecast,
             "occbin.solver": self.fn_occbin_solver, "occbin.setup": self.fn_occbin_setup, "occbin.irf": self.fn_occbin_irf,
+            "occbin.plot_regimes": self.fn_occbin_plot_regimes, "occbin.plot_irfs": self.fn_occbin_plot_irfs,
             "resol": self.fn_resol, "PCL_resol": self.fn_pcl_resol, "set_state_space": self.fn_set_state_space,
             # dynare() reproduces Dynare run under Octave (Octave's random streams, the reference outputs of the tests):
             # the Octave branch of `if isoctave` is the one whose tolerances Dynare's own tests were tuned to there
@@ -1631,6 +1636,7 @@ class _FunctionsMixin:
             **self._functions_het(),
             **self._functions_mi(),
             **self._functions_ppf(),
+            **self._functions_occis(),
             **self._functions_pruned(),
             **self._functions_mom(),
             **{n: self.fn_semistructural(n) for n in _SEMISTRUCTURAL},
@@ -2085,7 +2091,7 @@ class _FunctionsMixin:
 
 
 class Results(_Core, _FunctionsMixin, PrintingMixin, OccbinMixin, DetShocksMixin, EstimationMixin, BackwardMixin, ExtendedPathMixin, VarModelMixin, ConditionalForecastMixin, FiguresMixin,
-              NextMixin, IdentificationMixin, MiMixin, PriorMixin, PriorPosteriorFunctionMixin, PrunedStateSpaceMixin, ShockPathsMixin,
+              NextMixin, IdentificationMixin, MiMixin, PriorMixin, PriorPosteriorFunctionMixin, OccbinImportanceMixin, PrunedStateSpaceMixin, ShockPathsMixin,
               MethodOfMomentsMixin, LatexMixin, PosteriorTablesMixin, IdentificationPlotsMixin, GsaMixin, BvarMixin, MsSbvarMixin, HeterogeneityMixin,
               PartialInformationMixin, SkewMixin, TracePlotsMixin, BgpMixin):
     """The workspace of a .mod file run by :func:`dynare` (see the module docstring).

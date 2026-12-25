@@ -14,8 +14,7 @@ DATA = Path(__file__).parent / "data" / "printing"
 NOISE = re.compile(r"^(-+|f at .*|Predicted improvement.*|lambda .*|Norm of dx.*|Improvement on .*|improvement < .*|normal step|"
                    r"warning: possible .*|back and forth .*|Cliff.*|RW Metropolis.*|Taking posterior.*|"
                    r"Estimation::mcmc: (?!Current acceptance).*|marginal density:.*|Initial value of the log posterior.*|"
-                   r"MCMC Inefficiency.*|Parameter +Block.*|(SE_\w+|rho|kap) +[\d.]+ +[\d.]+|DYNARE_SOLVE .*|"
-                   r"MODEL_DIAGNOSTICS.*|model_diagnostics: .*)$")
+                   r"DYNARE_SOLVE .*)$")
 NUMBER = re.compile(r"-?\d+\.\d+(?:e[+-]\d+)?")
 
 
@@ -43,9 +42,10 @@ def run(tmp_path, name, capsys, text=None, **kw):
     return res, capsys.readouterr().out
 
 
-@pytest.mark.parametrize("name", ["a", "b2", "l", "c", "e", "f", "ml"])
+@pytest.mark.parametrize("name", ["a", "b2", "l", "c", "e", "f", "ml", "mlnp", "mom", "diag_a", "diag_c", "mcmc", "ident"])
 def test_tables_as_under_octave(name, tmp_path, capsys):
-    _, out = run(tmp_path, name, capsys)
+    # the draws of the sampler are Octave's only in Octave mode
+    _, out = run(tmp_path, name, capsys, **(dict(octave_exact=True, replicate_dynare_bugs=True) if name == "mcmc" else {}))
     ref = lines((DATA / f"{name}.octave.txt").read_text())
     got = lines(out)
     start = got.index(ref[0])
@@ -86,3 +86,15 @@ def test_nomoments_nocorr_nofunctions(tmp_path, capsys):
     assert "POLICY AND TRANSITION" in out and "THEORETICAL MOMENTS" not in out
     _, out = run(tmp_path, "a", capsys, head + "stoch_simul(order=1, irf=0, nocorr, nofunctions);\n")
     assert "THEORETICAL MOMENTS" in out and "POLICY AND TRANSITION" not in out and "CORRELATIONS" not in out
+
+
+def test_dyn_table_as_under_octave(capsys):
+    """The tables of dyn_ols, sur, the Gibbs samplers and pac.estimate.nls (dyn_table.m), character by character."""
+    from pydyn.semistructural.context import table
+    table("OLS Estimation of equation 'eq'", ["Dependent Variable: y", "No. Independent Variables: 2",
+                                               "Observations: 10 from 1Y to 10Y\n"], ["R^2: 0.5", "s^2: 1"],
+          ["a", "beta_long"], ["Estimates", "t-statistic", "Std. Error"], 4,
+          np.array([[1.234567, -0.000012345, 123456.7], [np.nan, np.inf, 3]]))
+    table("Bayesian estimation (with Gibbs sampling) of equation 'a very long tag of an equation that is wider than the column row'",
+          ["x"], ["y"], ["p"], ["Posterior mean", "Posterior std."], 4, np.array([[1.0, 2.0]]))
+    assert capsys.readouterr().out == (DATA / "dyn_table.octave.txt").read_text()

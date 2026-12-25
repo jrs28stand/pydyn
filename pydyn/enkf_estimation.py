@@ -108,6 +108,7 @@ class EnKFSmootherResult(_of.OccbinSmootherResult):
     binding_share: np.ndarray = None         # (T, n_c) share of the smoothed members' periods at the bound (filter forecast)
     replay_gap: np.ndarray = None            # (n,) root mean square of (simulation with the smoothed shocks - smoothed)
     filter: object = None                    # the EnKFResult
+    trend: np.ndarray = None                 # (T, p) the observation_trends removed from the data (None: no trend)
 
 
 def _majority_regimes(share):
@@ -127,7 +128,7 @@ def smoother(est, theta) -> EnKFSmootherResult:
     return _smooth(est, res, res.transition, res.occbin.ys, res.data)
 
 
-def _smooth(est, res, trans, ys, Y) -> EnKFSmootherResult:
+def _smooth(est, res, trans, ys, Y, path=None) -> EnKFSmootherResult:
     Xs, Us, X0 = _en.enkf_smoother(res)
     T = Xs.shape[0]
     total = np.array([trans.total(Xs[t]) for t in range(T)])                  # (T, n, N)
@@ -142,6 +143,8 @@ def _smooth(est, res, trans, ys, Y) -> EnKFSmootherResult:
     x = X0.mean(axis=1)[:, None]
     try:
         for t in range(T):
+            if path is not None:
+                trans = path[t][0]
             x, failed = trans.step(x, shocks[t][:, None])
             if failed is not None and failed.any():
                 break
@@ -182,21 +185,43 @@ def smooth_problem(est, theta):
     if not all(np.all(np.isfinite(a)) for a in [ghx, ghu] + arrays):
         raise _Rejected("the decision rule contains NaN or Inf", 6)
     trans = _en.SecondOrderTransition(ghx, ghu, *arrays, ist, ov, Q, est._obs_decl, (P0 + P0.T) / 2, burnin=BURNIN2)
-    Y = est.data.T - ys[est._obs_decl][:, None]
+    Y = est._data_without_trend(est._solution_at(theta)[2]) - ys[est._obs_decl][:, None]
     return trans, Y, H, Q, ys
+
+
+def _period_transitions(est, theta, trans, Q):
+    """``[(transition, Q)]`` of every period with ``heteroskedastic_filter``, or None: the same objects for equal variances."""
+    dr = est._solution_at(theta)[0]
+    rules = est.period_rules(theta, dr, Q)
+    if rules is None:
+        return None
+    made = {}
+    for rule in rules:
+        if id(rule) not in made:
+            d, Qt = rule
+            tr = trans
+            if d is not dr:
+                tr = _en.SecondOrderTransition(*(np.asarray(d[k], float) for k in ("ghx", "ghu", "ghxx", "ghxu", "ghuu", "ghs2")),
+                                               trans.ist, trans.ov, Qt, est._obs_decl, trans.P0s, burnin=BURNIN2)
+            made[id(rule)] = (tr, Qt)
+    return [made[id(r)] for r in rules]
 
 
 def run_smooth(est, theta, store=False):
     trans, Y, H, Q, ys = smooth_problem(est, theta)
+    path = _period_transitions(est, theta, trans, Q)
     try:
         res = _en.enkf_filter(trans, Y, H, Q, est.enkf_options, draws=draws_for(est),
-                              presample=int(est.options["presample"]), store=store)
+                              presample=int(est.options["presample"]), store=store, path=path)
     except _en.EnKFError as exc:
         raise _Rejected(f"ensemble Kalman filter: {exc}", 320, 0.1) from None
-    res.transition, res.ys, res.data = trans, ys, Y
+    res.transition, res.ys, res.data, res.path = trans, ys, Y, path
     return res
 
 
 def smoother_smooth(est, theta) -> EnKFSmootherResult:
     res = run_smooth(est, theta, store=True)
-    return _smooth(est, res, res.transition, res.ys, res.data)
+    out = _smooth(est, res, res.transition, res.ys, res.data, res.path)
+    if est.extensions.trends:
+        out.trend = est._trend(est._solution_at(theta)[2], est.nobs).T
+    return out

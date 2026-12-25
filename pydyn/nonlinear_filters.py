@@ -145,6 +145,10 @@ class ReducedForm:
     k_M: dict = None               # nstatic, npred, nboth, nfwrd, exo_nbr
     k_options: dict = None         # order, threads.local_state_space_iteration_k
     replicate_bugs: bool = False   # replicate_dynare_bugs: iterate_law_of_motion's shocks at order > 3
+    params: np.ndarray = None      # the parameters after the steady state (observation trends)
+    #: heteroskedastic_filter (pydyn.nonlinear_options): the reduced form of every period, one object per different covariance matrix
+    #: of the shocks; None: this one in all periods.  The initial distribution is always that of this one.
+    path: list = None
 
     def pruned_state_rows(self):
         """``mf0_`` of the particle filters: the rows of the pruned output that hold the state variables (order 3: the three
@@ -527,6 +531,18 @@ def _lower_chol(X, what):
         raise NonlinearFilterError(f"chol: {what} is not positive definite (Dynare stops with an error)") from None
 
 
+def _period_root(Q):
+    """The factor of the shock covariance matrix of a period, which may be singular (a shock switched off)."""
+    try:
+        return _chol_upper(Q).T
+    except np.linalg.LinAlgError:
+        from .nonlinear_filters_corrected import semidefinite_root
+        L = semidefinite_root(Q)
+        if L is None:
+            raise NonlinearFilterError("the covariance matrix of the shocks of a period is not positive semi-definite") from None
+        return L
+
+
 def _refuse_missing(Y, replicate):
     if replicate and np.isnan(Y).any():
         raise NonlinearFilterError("initial_estimation_checks:: particle filtering does not support missing observations "
@@ -589,7 +605,8 @@ def sequential_importance_particle_filter(rf: ReducedForm, Y, start, opts: Parti
             return np.log(2 * np.pi) * p + np.log(np.linalg.det(H))
     const_lik, allobs, Hfull = constant(H, p), np.asarray(mf1), H
     S0 = _initial_root(rf, opts.replicate_bugs)
-    Qc = _lower_chol(rf.Q, "Q")
+    path, current = rf.path, None
+    Qc = _lower_chol(rf.Q, "Q") if path is None else None
     mm = _rl.mtimes if octave else (lambda a, b: a @ b)
     weights = np.ones(N) / N
     pruning = bool(opts.pruning)
@@ -599,10 +616,14 @@ def sequential_importance_particle_filter(rf: ReducedForm, Y, start, opts: Parti
     compiled = _ckernel.lib() is not None and N > 1
     from . import _pfold
     blocks = rf.order == 2 and _rl.regroup() and _pfold.worthwhile_2(rf, N)             # iterate_law_of_motion then takes them in blocks
-    step = _ckernel.particle_step(rf, N, Qc, octave, pruning) if compiled and not blocks else None
+    step = _ckernel.particle_step(rf, N, Qc, octave, pruning) if compiled and not blocks and path is None else None
     work = np.empty(2 * p * N)
     uniform = weights
     for t in range(T):
+        if path is not None and path[t] is not current:
+            current = rf = path[t]             # the model of period t (heteroskedastic_filter)
+            Qc = _period_root(rf.Q)
+            step = _ckernel.particle_step(rf, N, Qc, octave, pruning) if compiled and not blocks else None
         z = rng.randn(q, N)
         out = None if step is None else step.move(z, StateVectors, StateVectors_)
         tmp, tmp_ = iterate_law_of_motion(StateVectors, mm(Qc, z), rf, pruning, StateVectors_) if out is None else out

@@ -182,6 +182,8 @@ PF_MATLAB_FLAGS = ("linear_approximation", "endogenous_terminal_period", "no_hom
                    "simul.homotopy_linearization_fallback", "simul.homotopy_marginal_linearization_fallback", "simul.steady_tolf",
                    "simul.steady_tolx", "simul.steady_maxit", "simul.steady_solve_algo", "pfwee.constant_simulation_length", "periods")
 HONOURED_MATLAB_OPTIONS = {
+    "smc_posterior_mode_estimation": "results_est",
+    "DynareRandomStreams.seed": "results",          # the seed of the chains and samplers (results.py)
     **{f: "perfect_foresight" for f in PF_MATLAB_FLAGS if f != "periods"},
     # OBC methods behind the OccBin commands (pydyn/occbin.py, occbin_estimation.py read these native lines)
     **{f"occbin.{f}": ("occbin_estimation" if f == "obc_horizon_max" else "occbin")
@@ -190,6 +192,8 @@ HONOURED_MATLAB_OPTIONS = {
     **{f"particle.{f}": "nonlinear_estimation" for f in ("enkf", "enkf_members", "enkf_update", "enkf_draws", "enkf_moment_matching",
                                                         "enkf_orthogonal", "enkf_seed", "enkf_unbiased", "enkf_rotation", "enkf_max_failures",
                                                         "enkf_density", "enkf_clip")},
+    # observation_trends, heteroskedastic_filter and endogenous_prior at order > 1 (pydyn/nonlinear_options.py)
+    "particle.heteroskedastic_expectations": "nonlinear_estimation", "particle.endogenous_prior_variances": "nonlinear_estimation",
     "stack_solve_algo": "perfect_foresight", "solve_algo": "perfect_foresight", "dynatol.f": "perfect_foresight",
     "dynatol.x": "perfect_foresight", "simul.maxit": "perfect_foresight", "lmmcp.TolFun": "perfect_foresight",
     "load_results_after_load_mh": "estimation", "solve_tolf": "steady_state", "solve_tolx": "steady_state",
@@ -219,7 +223,7 @@ UNREAD_OPTIONS = (
      "graph_save_formats.fig graph_save_formats.pdf graphics.line_types graphics.line_width "
      "initial_condition_decomp.colormap initial_condition_decomp.detail_plot initial_condition_decomp.graph_format "
      "initial_condition_decomp.max_nrows initial_condition_decomp.nodisplay initial_condition_decomp.type "
-     "irf_opt.irf_shock_graphtitles occbin.filter.particle.diagnostics.nograph plot_shock_decomp.colormap "
+     "irf_opt.irf_shock_graphtitles plot_shock_decomp.colormap "
      "plot_shock_decomp.max_nrows plot_shock_decomp.nodisplay plot_shock_decomp.screen_shocks shock_decomp.colormap"),
     ('display', 'printing only',
      "cmaes.DispFinal cmaes.DispModulo console_mode debug dr_display_tol ep.debug ep.verbosity "
@@ -241,13 +245,14 @@ UNREAD_OPTIONS = (
      "irf_opt.stderr_multiples lcppath.A lcppath.b lcppath.mu0 lcppath.t minimal_solving_period nonlinear_filter "
      "number_of_grid_points_for_kde one_step one_step.gradient one_step.hessian one_step.outer_product "
      "risky_steadystate rwgmh.init_scale rwgmh.scale_chain rwgmh.scale_shock timeless vector_output"),
+    ('noeffect', 'under Octave Dynare leaves it empty and nothing reads it', "DynareRandomStreams.global_stream"),
     ('refused', 'Dynare acts on it and pydyn does not read it',
-     "DynareRandomStreams.algo DynareRandomStreams.global_stream DynareRandomStreams.seed ep.accuracy "
+     "DynareRandomStreams.algo ep.accuracy "
      "ep.accuracy.stochastic.order likelihood_base_value mcppath mcppath.A mcppath.b mcppath.lb mcppath.mu0 "
      "mcppath.t mcppath.ub occbin.write_regimes.filename plot_shock_decomp.q2a plot_shock_decomp.q2a.qname "
      "prior_restrictions prior_restrictions.routine prior_restrictions.status "
      "simul.first_simulation_period.freq simul.first_simulation_period.time simul.last_simulation_period.freq "
-     "simul.last_simulation_period.time smc_posterior_mode_estimation steadystate_flag"),
+     "simul.last_simulation_period.time steadystate_flag"),
     ('noeffect', 'Dynare 7.2 never uses what a MATLAB line writes there: it reads it nowhere or sets it itself first',
      "ep.replic_nbr ep.stochastic.method global_init_file irf_matching_file.path lmmcp.lb lmmcp.ub "
      "marginal_data_density number_of_observed_variables obs_nbr occbin.shock_decomp.i_var occbin.simul.irfshock "
@@ -272,17 +277,10 @@ UNREAD_OPTIONS = (
      "block bytecode"),
     ('refused', "identification reads it if a MATLAB line sets it before the command",
      "opt_gsa.identification"),
-    ('refused', "Dynare's OccBin particle filter is not ported"
-     "; pydyn's own particle filter for models with occbin constraints is options_.occbin.obc_filter = 'particle'; (docs/OBC_PARTICLE.md: one constraint, measurement error on every observable)",
-     "occbin.filter.init_periods_using_particles occbin.filter.particle.diagnostics.graph_periods "
-     "occbin.filter.particle.diagnostics.status occbin.filter.particle.draw_states_from_empirical_density "
-     "occbin.filter.particle.empirical_data_density.status occbin.filter.particle.ensemble_kalman_filter "
-     "occbin.filter.particle.number_of_particles "
-     "occbin.filter.particle.state_importance_sampling.logpost_crit_threshold "
-     "occbin.filter.particle.state_importance_sampling.pkf_init "
-     "occbin.filter.particle.state_importance_sampling.slice_burnin "
-     "occbin.filter.particle.state_importance_sampling.slice_override_iteration occbin.filter.particle.status "
-     "occbin.filter.particle.tobit occbin.filter.particle.use_pkf_updated_state_threshold"),
+    ('noeffect', "Dynare 7.2 sets a default for it and reads it nowhere",
+     "occbin.filter.particle.empirical_data_density.kernel_density occbin.filter.particle.initial_state_ergodic_simul "
+     "occbin.filter.particle.number_of_shocks_per_particle occbin.filter.particle.state_draws "
+     "occbin.posterior_importance_sampling.status"),
     ('refused', 'the particle swarm optimiser is not ported',
      "particleswarm.FunValCheck particleswarm.FunctionTolerance particleswarm.HybridFcn particleswarm.InertiaRange "
      "particleswarm.MaxIterations particleswarm.MaxStallIterations particleswarm.MaxStallTime particleswarm.MaxTime "

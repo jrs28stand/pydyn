@@ -58,14 +58,6 @@ def test_smc_sampler_results(tmp_path, method):
     assert float(np.ravel(res.M_["params"])[0]) == pytest.approx(rho, rel=1e-12)
 
 
-def test_smc_posterior_analyses_are_refused(tmp_path):
-    _data(tmp_path)
-    (tmp_path / "s.mod").write_text(AR_EST + "estimation(datafile='d.m', smoother, posterior_sampling_method='hssmc', "
-                                    "posterior_sampler_options=('steps',4,'particles',200), nograph);\n")
-    with pytest.raises(Exception, match="SMC sampler"):
-        run(tmp_path / "s.mod")
-
-
 TWO = """var y1 y2; varexo e1 e2;
 parameters r1 r2 c;
 r1 = 0.7; r2 = 0.4; c = 0.3;

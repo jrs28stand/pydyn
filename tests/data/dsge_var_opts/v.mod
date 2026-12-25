@@ -1,0 +1,17 @@
+var y pi r u; varexo e_u e_r; parameters bet kap sig phi rho;
+bet=0.99; kap=0.1; sig=1; phi=1.5; rho=0.7;
+model(linear);
+y = y(+1) - (r - pi(+1))/sig;
+pi = bet*pi(+1) + kap*y + u;
+r = phi*pi + e_r;
+u = rho*u(-1) + e_u;
+end;
+shocks; var e_u; stderr 0.01; var e_r; stderr 0.005; end;
+varobs y pi;
+estimated_params;
+stderr e_u, inv_gamma_pdf, 0.01, 2;
+stderr e_r, inv_gamma_pdf, 0.005, 2;
+rho, beta_pdf, 0.6, 0.1;
+dsge_prior_weight, uniform_pdf, , , 0.1, 3;
+end;
+estimation(datafile='simdata', dsge_var, dsge_varlag=2, first_obs=3, mode_compute=5, prefilter=1, mh_replic=300, mh_nblocks=1, mh_jscale=0.1, smoother, forecast=4, bayesian_irf, irf=6, sub_draws=30, nograph, nodiagnostic) y pi;

@@ -5493,22 +5493,6 @@ def print_call(I, name, vals):
 
 
 # ---------------------------------------------------------------------- display, errors, misc
-@lazy("occbin_plot_regimes")
-def _occbin_plot_regimes(I, argnodes, sc, nout):
-    """occbin.plot_regimes(regime_history, M_, options_): a figure, which pydyn does not draw.  The arguments are evaluated; a
-    result field that pydyn does not fill (the regime history is a struct array) is not an error here, since nothing is drawn."""
-    for a in argnodes:
-        if type(a) not in (Str, Num, ColonAll):
-            try:
-                I.ev_multi(a, sc, 1)
-            except Unsupported as e:
-                if getattr(e, "kind", None) not in ("clock", "results"):
-                    raise
-    if nout > 0:
-        raise Unsupported("output of a graphics function", "display")
-    return []
-
-
 @lazy("tic")
 def _tic(I, argnodes, sc, nout):
     """``t = tic`` is a timer id (the value of the clock): like toc, an elapsed time that a reproducible run cannot know."""
@@ -5519,7 +5503,7 @@ def _tic(I, argnodes, sc, nout):
 
 @lazy("disp", "display", "fprintf", "printf", "fdisp", "dprintf", "skipline", "warning", "more", "beep", "fflush",
       "format", "clc", "diary", "echo", "commandwindow", "dbstop", "profile",
-      "close", "hold", "drawnow", "pause", "fclose", "dyntable", "occbin_make_chart")
+      "close", "hold", "drawnow", "pause", "fclose", "dyntable")
 def _noop(I, argnodes, sc, nout):
     # nothing is displayed, but the arguments are evaluated: they may call functions with side
     # effects (disp(f(x))) or fail, exactly as in MATLAB
@@ -5533,6 +5517,14 @@ def _noop(I, argnodes, sc, nout):
     if nout > 0:
         raise Unsupported("output of a display or timing function", "display")
     return []
+
+
+@lazy("occbin_make_chart")
+def _make_chart(I, argnodes, sc, nout):
+    from .dynare_bugs import warn_outer
+    warn_outer("occbin.make_chart: pydyn draws no figure for it (the numbers it would show are unchanged); plot the series "
+               "with subplot/plot, or use occbin.plot_irfs / occbin.plot_regimes", UserWarning)
+    return _noop(I, argnodes, sc, nout)
 
 
 PLOT_FUNCS = ("figure plot subplot title legend xlabel ylabel zlabel axis print saveas line bar histogram hist grid box "
@@ -7375,6 +7367,8 @@ class Interpreter:
                 vals = self.ev_multi(rhs, sc, 1)
                 if not vals:
                     raise MatlabError("the right-hand side of the assignment returns no value")
+                if getattr(vals[0], "ml_property", False):          # ``x = ts.cumsum``: a method without parentheses
+                    vals = [vals[0].ml_index([])]
                 return self.assign_to(tg[0], vals[0], sc)
             vals = self.ev_multi(s.rhs, sc, len(tg))
             last = max((i for i, x in enumerate(tg) if x is not None), default=-1)
@@ -7622,6 +7616,19 @@ def _obj_builtins():
         wrap(nm, g)
     for nm, f in (("abs", np.abs), ("exp", _libm(np.exp, math.exp)), ("log", _libm(np.log, math.log)), ("sqrt", np.sqrt)):
         _ds_math(nm, f)
+
+    def _ds_method(nm):
+        def g(I, a, nout):
+            if getattr(a[0], "obj_kind", None) != "dseries":
+                raise Unsupported(f"{nm} of this object", "function")
+            from .dseries import _Method
+            with np.errstate(all="ignore"):
+                return _Method(a[0], nm).ml_index(a[1:])
+        wrap(nm, g)
+    from .dseries import _NATIVE as _ds_new, _STATS as _ds_stats
+    for nm in [*_ds_new, *(n + "_" for n in _ds_new), *_ds_stats]:
+        if nm not in ("log", "exp", "abs", "isempty", "exist"):
+            _ds_method(nm)
 
     for nm, fn in (("length", length), ("isempty", isempty), ("isequal", isequal), ("char", char),
                    ("strings", strings), ("min", mn), ("max", mx)):

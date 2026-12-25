@@ -259,14 +259,15 @@ def test_write_xls_without_openpyxl_says_what_to_install(tmp_path, monkeypatch):
             pydyn.dynare(_copy_case(tmp_path, "occ_regimes"))
 
 
-def test_refusing_dynares_occbin_particle_filter_names_pydyns_own(tmp_path):
+def test_dynares_occbin_particle_filter_and_pydyns_own_are_not_mixed(tmp_path):
     _ar1_data(tmp_path / "d.csv")
     (tmp_path / "p.mod").write_text("var y; varexo e; model(linear);\n[name='r', bind='a'] y=-1;\n"
                                     "[name='r', relax='a'] y=0.5*y(-1)+e;\nend; shocks; var e; stderr 1; end;\n"
                                     "occbin_constraints; name 'a'; bind y < -1; relax y > -1; end;\n"
-                                    "occbin_setup;\noptions_.occbin.filter.particle.status=true;\n"
-                                    "estimated_params; stderr e, 1, inv_gamma_pdf, 1, 2; end; varobs y; calib_smoother(datafile=d) y;\n")
-    with pytest.raises(Exception, match="not ported.*obc_filter = 'particle'"):
+                                    "options_.occbin.filter.particle.status=true;\noptions_.occbin.obc_filter='particle';\n"
+                                    "options_.occbin.obc_method='news';\n"
+                                    "estimated_params; stderr e, 1, inv_gamma_pdf, 1, 2; end; varobs y; estimation(datafile=d, mode_compute=0);\n")
+    with pytest.raises(Exception, match="exclude each other"):
         pydyn.dynare(str(tmp_path / "p.mod"))
 
 

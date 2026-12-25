@@ -1034,6 +1034,13 @@ class SMCResult:
     scale: np.ndarray
     weights: np.ndarray = None
     stages: list = field(default=None, repr=False)
+    #: the random source after the sampler's last draw: what Dynare's posterior analyses draw from
+    final_rng: object = field(default=None, repr=False)
+
+    @property
+    def draws(self):
+        """The particles as one chain, (1, n, parameters)."""
+        return self.particles[None]
 
     def as_mcmc(self):
         from .estimation import MCMCResult
@@ -1253,10 +1260,12 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
         if load is not None or save is not None:
             raise SamplerError(f"{method}: load and save are not supported for SMC samplers")
         from .online import OnlineError, online_filter
-        po = getattr(est, "particle", None)
+        po = getattr(est, "particle", None)          # None at order 1: results_est then sets est.online_particle
+        threshold, initialization = (getattr(est, "online_particle", (0.5, (1, 0.1))) if po is None else
+                                     (po.resampling_threshold, (po.initialization, po.initial_state_prior_std)))
         try:
             return online_filter(est, est.x0 if mode is None else mode.x, opts, pruning=bool(po is not None and po.pruning),
-                                 threshold=0.5 if po is None else po.resampling_threshold, verbose=verbose)
+                                 threshold=threshold, verbose=verbose, initialization=initialization)
         except OnlineError as exc:
             raise SamplerError(str(exc)) from None
     if method == "dime_mcmc":
@@ -1868,7 +1877,7 @@ def hssmc(est, opts=None, seed=0, rng=None, random=None, initial=None, verbose=F
         resampled = False
     return SMCResult(method="hssmc", particles=P, log_posterior=tlp, log_likelihood=ll, log_marginal_density=mdd,
                      names=list(est.names), tempering=phi, ess=ess, acceptance=acpt_hist, scale=scl, weights=weights,
-                     stages=stages)
+                     stages=stages, final_rng=r)
 
 
 def dsmh(est, opts=None, seed=0, rng=None, random=None, initial=None, verbose=False):
@@ -1961,4 +1970,4 @@ def dsmh(est, opts=None, seed=0, rng=None, random=None, initial=None, verbose=Fa
         stages.append(dict(particles=param.copy(), log_posterior=tlp_prev.copy(), log_likelihood=ll.copy()))
         log(f"{i + 1:4d}  {lam[i]:5.4f}  {ess[i]:9.5E}  {c:5.4f}  {acpt:5.4f}  {zhat:+5.4f}")
     return SMCResult(method="dsmh", particles=param, log_posterior=tlp_prev, log_likelihood=ll, log_marginal_density=zhat,
-                     names=list(est.names), tempering=lam, ess=ess, acceptance=acc_hist, scale=c_hist, stages=stages)
+                     names=list(est.names), tempering=lam, ess=ess, acceptance=acc_hist, scale=c_hist, stages=stages, final_rng=r)

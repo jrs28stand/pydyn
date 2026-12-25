@@ -12,11 +12,11 @@ Left out: the `ms.*` and `heterogeneity.*` fields.
 
 ## Summary
 
-| Class | Rows | Hours if all done |
-|---|---|---|
-| A (clear-cut) | 31 | about 45 (of which the OccBin smoother, OccBin figures and dseries are 15) |
-| B (judgement) | 8 | see below |
-| C (keep refusing) | 23 | 0 |
+| Class | Rows |
+|---|---|
+| A (clear-cut), still open | 5 |
+| B (judgement), still open | 3 (B2, B5, B7; B4 in part) |
+| C (keep refusing) | 23 |
 
 A row can cover a family of names (for example all `simpsa.*` settings).
 
@@ -26,74 +26,75 @@ A row can cover a family of names (for example all `simpsa.*` settings).
 `updated_covariance`; `analytic_Hessian`; `conditional_likelihood.order`; `simpsa.*`; the cmaes log settings;
 `forecast` with `varexo_det` and `loglinear` (a pydyn bug: it returned NaN); `solve_randomize_initial_guess`;
 `simul.incomplete_lu.*`; `check_jacobian_singularity` with expectation errors; the MATLAB-line fields without effect;
-the `occbin_setup` particle-filter sub-settings. Their rows below describe the state before this work.
-The other A rows are still refused.
+the `occbin_setup` particle-filter sub-settings.
+
+## Done on branch options-2
+
+- **Posterior analyses after `hssmc` / `dsmh`** (`smoother`, `filtered_vars`, `filter_step_ahead`, `forecast`,
+  `bayesian_irf`, `moments_varendo`) are ported and match Octave (`tests/test_smc_posterior.py`). As in Dynare, the
+  classical smoother and forecast run afterwards and overwrite `oo_.SmoothedVariables` and the like (SMC leaves
+  `mh_replic=0`). Still refused, because Dynare stops: with `dsmh`, `moments_varendo`, `bayesian_irf`, and `sub_draws`
+  below the number of particles; `posterior_function` after `hssmc`, `dsmh` or `online`.
+
+- **Posterior distributions of `filter_covariance` and `smoothed_state_uncertainty`** are ported and match Octave
+  (`tests/test_smoother_bands.py`). Still refused with OccBin: its smoother draws the initial state at random.
+
+- **`dsge_var` with `prefilter` and with `mode_compute=5`** work and match Octave (`tests/test_dsge_var_options.py`).
+
+- **`smoother_redux` after a diffuse phase and with correlated measurement errors** works and matches Octave
+  (`tests/test_smoother_redux2.py`). Still refused: with `heteroskedastic_filter`, where Dynare 7.2 is wrong in three
+  places (the updated static variables and their smoothed uncertainty use the first period's shock covariance, their
+  k-step variances are zero; shown against its own smoother without `smoother_redux`), so it is not worth reproducing;
+  with `filter_decomposition`; and a diffuse phase together with correlated measurement errors.
+
+- **OccBin smoother with `heteroskedastic_filter` and with `observation_trends`** works and matches Octave
+  (`tests/test_occbin_smoother_opts.py`). Still refused: `filter_step_ahead` beyond 1 and `filter_covariance` (they need
+  the k-step forecasts and covariances of every regime update inside the piecewise Kalman filter, its compiled part
+  included: about a day's work for two rarely used outputs) and the diffuse filter (pydyn has no diffuse piecewise
+  Kalman smoother).
+
+- **`occbin.plot_irfs` and `occbin.plot_regimes`** draw their figures and LaTeX files (`tests/test_occbin_plots.py`).
+  `plot_regimes` used to be skipped without a word. `occbin.make_chart` still draws nothing.
+
+- `options_.occbin.likelihood.status = false` (linear likelihood): done. It was silently ignored before.
+- **`options_.DynareRandomStreams.seed` written by a MATLAB line** seeds the chains and samplers, as in Dynare (equal to
+  Octave). `global_stream` has no effect. `algo` stays refused: it would switch Octave to other generators.
+- **`mode_file` with `online`, `dime_mcmc`, `hssmc`, `dsmh`** gives the starting values, as in Dynare (equal to Octave).
+- **`options_.smc_posterior_mode_estimation`** (`hssmc`, `dime_mcmc`): equal to Octave. With `dsmh` and `online` Dynare stops.
+- **`dseries`**: the common transformations and statistics (cumulation, differences, growth rates, `center`, `detrend`, HP
+  filter, `round`, `mean`, `std`, `rename`, `pop`, `remove`) match Octave.
+- **`prefilter` with the online sampler at order 1**: equal to Octave.
+- **`nonlinear_filter_initialization=2` with the online sampler** (orders 1 to 3): equal to Octave. At order 1 the online
+  sampler also ignored `nonlinear_filter_initialization=3` and `resampling_threshold` without saying so; both are honoured now.
+- **`kalman_algo=4` with correlated measurement errors** already worked, also with `heteroskedastic_filter` (equal to Octave,
+  `tests/test_more_options.py`); the row was out of date. With `filter_covariance` or `smoothed_state_uncertainty` Dynare stops there.
 
 ## B: the owner decides
 
 | # | What | The choice | Recommendation |
 |---|---|---|---|
-| B1 | OccBin particle filter: `occbin_setup(filter_particle_*)`, its `options_.occbin.filter.particle.*` fields, `posterior_importance_sampling(filter='ppf')` | Port Dynare's "piecewise particle filter" (about 2,500 lines of m-code, 12-16 h), or keep refusing and point users to pydyn's own OccBin particle filter (`obc_filter='particle'`), which is a different algorithm with different numbers. | Keep refusing for now; port only if someone must reproduce a Dynare PPF result. Say in the message that `obc_filter='particle'` exists. |
+| B1 | OccBin particle filter: `options_.occbin.filter.particle.*`, `occbin.posterior_importance_sampling` | **Done, 25 December 2026** (`docs/OCCBIN_PPF.md`). `occbin_setup(particle_filtering, filter_particle_*)` is accepted with a message: Dynare does not copy these options, so the statement does nothing. | Still refused: `ensemble_kalman_filter=true` (Dynare stops). |
 | B2 | `analytic_derivation` with `lik_init=4`, or with trends that depend on parameters | Dynare runs and its score is wrong. Reproduce the wrong score in Octave mode and give the right one by default (about 4 h), or keep refusing. | Keep refusing. Dropping `analytic_derivation` gives the same estimate with a numerical gradient. |
-| B3 | `prefilter` with the online sampler and with the nonlinear filters | Dynare compares demeaned data with the levels of the model, so the answer is meaningless unless the steady state is zero. Reproduce it, or keep refusing. | Keep refusing. |
-| B4 | With a nonlinear filter (order 2 or 3): `heteroskedastic_filter`, `endogenous_prior`, `observation_trends`, `dsge_var` | Dynare runs but silently ignores them (dsge_var: it evaluates the linear DSGE-VAR instead). Accept with a warning, as for other options with no effect, or keep refusing. | Keep refusing. The user expects these to change the model; a warning is easy to miss. |
+| B3 | `prefilter` with the nonlinear filters (order 2 or 3) | Settled by running it: Dynare 7.2 stops ("particle filtering does not support the prefilter option"), also for the online sampler. pydyn stops too. The online sampler at order 1 runs in Dynare and now in pydyn (equal to Octave). | Nothing to decide. |
+| B4 | With a nonlinear filter (order 2 and above): `heteroskedastic_filter`, `endogenous_prior`, `observation_trends`, `dsge_var` | **The first three are done, 25 December 2026**, as extensions of pydyn (`docs/NONLINEAR_FILTERS.md`). Correction: Dynare 7.2 does not ignore them all. It stops with `heteroskedastic_filter` and `observation_trends` (R) and ignores only `endogenous_prior` (R). With `replicate_dynare_bugs` pydyn stops and ignores in the same way. | Still refused: `dsge_var` (Dynare evaluates the linear DSGE-VAR instead); `endogenous_prior` above order 3 unless `endogenous_prior_variances = 'first_order'`; `smoother` and `forecast` together with these options. |
 | B5 | `ms_irf`, `ms_forecast`, `ms_variance_decomposition` with `free_parameters` | Dynare reads it nowhere and uses the estimated parameters. Accept with a warning, or keep refusing. | Keep refusing: the user would get different numbers from those they asked for. |
-| B6 | `write_xls` in `plot_shock_decomposition` and `initial_condition_decomposition`; the `occbin_write_regimes_xls` command and `options_.occbin.write_regimes.filename` | **Today pydyn accepts it and writes no file, which breaks the honour-or-refuse rule.** Under Octave Dynare stops (`xlswrite` undefined) unless the .mod loads the io package; under MATLAB it writes a spreadsheet. pydyn also skips the `occbin_write_regimes_xls` command without a word. Write the files (about 2.5 h), or refuse. | Write the files. Until then, refuse. |
+| B6 | `write_xls` in `plot_shock_decomposition` and `initial_condition_decomposition`; `occbin_write_regimes_xls` | **Done**: the spreadsheets are written (`pydyn/xlswrite.py`). | Nothing to decide. |
 | B7 | `cmaes.Resume` (MATLAB line) | Needs cmaes to save its state file and read it back (about 4 h), or keep refusing. | Keep refusing. |
-| B8 | Whole-chain validation of TaRB (a GAPS row, not a refused option) | Spend about 3 h validating whole chains; block-by-block checks exist. | Worth doing when a core is free; low risk. |
+| B8 | Whole-chain validation of TaRB | **Done**: `fs2000_tarb`, `fs2000_recover_tarb` and `cet_tarb` match in the acceptance sweep, every compared field. | Nothing to decide. |
 
-## A: clear-cut
+## A: clear-cut, still open
 
-### Estimation
-
-| Name | What it does | Dynare | pydyn has the method? | Effort |
-|---|---|---|---|---|
-| `model_comparison` command (and `options_.mc_marginal_density`) | Posterior odds of several estimated models | works (S, Dynare's test fs2000_model_comparison) | yes (`posterior.model_comparison`) | small, 2 h |
-| `options_.initialize_estimated_parameters_with_the_prior_mode` | Start the mode search at the prior mode | works (S, set_prior.m) | yes | small, 0.5 h |
-| `options_.marginal_data_density.harmonic_mean.tolerance` | Tolerance of the harmonic-mean marginal density | works (S) | yes (an argument) | small, 0.3 h |
-| `updated_covariance` (estimation, calib_smoother, shock_decomposition) | Asks for the covariance of updated variables | no effect (R: identical; no filter reads it) | nothing to do | small, 0.3 h |
-| `options_.analytic_Hessian` | How the Hessian is built with analytic derivatives | no effect on estimates (R: '', full, opg, asymptotic give identical mode and std with mode_compute 5; bad value: error) | yes | small, 0.5 h |
-| `options_.conditional_likelihood.order` | Order of the conditional likelihood | works, oddly: any value but 1 gives the ordinary likelihood (R) | yes | small, 0.3 h |
-| `options_.smc_posterior_mode_estimation` | After SMC, report the mode from the particles and stop | works (S) | mostly | small, 1 h |
-| `options_.DynareRandomStreams.seed` / `.algo` / `.global_stream` | Seed written directly instead of `set_dynare_seed` | works for the SMC samplers' seed (S) | yes | small, 1 h |
-| `options_.simpsa.*` (8 settings) | Settings of the simpsa optimiser (mode_compute=10) | works (S) | yes (port takes them through `optim=`) | small, 1 h |
-| `options_.cmaes.LogModulo`, `.LogTime`, `.SaveVariables`, `.WarnOnEqualFunctionValues` | Logging, saving and warnings of cmaes | no effect on numbers (S) | nothing to do | small, 0.3 h |
-| `smoother`, `filtered_vars`, `forecast`, `filter_step_ahead`, `bayesian_irf`, `moments_varendo` after `hssmc` / `dsmh` | Posterior analyses from the SMC particles | works (R: smoother, filtered, forecast) | the analyses yes; the particle draws and random state no | medium, 4 h |
-| `posterior_function` after an SMC sampler | User function on posterior draws | works (S) | partly | small, 1 h (with the row above) |
-| `mode_file` with `online`, `dime_mcmc`, `hssmc`, `dsmh` | Starting values from a saved mode | works (S; check each sampler) | yes | small, 1.5 h |
-| Posterior distributions of `smoothed_state_uncertainty`, `filter_covariance` | Bands for the smoother's uncertainty | works (R) | partly | medium, 2-3 h |
-| `dsge_var` with `prefilter` | DSGE-VAR on demeaned data | works (R) | partly | small, 1.5 h |
-| `dsge_var` with `mode_compute=5` | newrat on the DSGE-VAR likelihood | works (R) | partly | small, 1.5 h |
-| `nonlinear_filter_initialization=2` with the online sampler | Initial variance from a simulation | works (S) | yes (other filters) | small, 1 h |
-| Estimated initial states with: slice options, heteroskedastic or diffuse filter, prior restrictions, newrat's outer product | Rare combinations | works or unknown (S, not run) | partly | medium, 4 h |
-
-### Solution, forecasts, smoother
+The other rows of this table are done (see the two "Done" sections).
 
 | Name | What it does | Dynare | pydyn has the method? | Effort |
 |---|---|---|---|---|
-| `varexo_det` with `loglinear`: forecast | Forecast with known future shocks, log-linear model | works (R) | yes. **pydyn returns NaN silently for `forecast` after `stoch_simul(loglinear)`: a pydyn bug** | small, 1 h |
-| `options_.solve_randomize_initial_guess = false` | Do not redraw a bad starting point of the steady state | works (R: stops where the default redraws) | yes | small, 0.5 h |
-| `kalman_algo=4` with correlated measurement errors | Diffuse univariate smoother | works (S) | partly | medium, 2 h |
-| `smoother_redux` with a diffuse phase, heteroskedastic filter or correlated errors (some models) | Smoother on the small state space | works (S) | partly | medium, 3 h |
-| `options_.plot_shock_decomp.q2a` | Quarterly-to-annual squeeze of a decomposition | works (S) | partly | medium, 2 h |
+| Estimated initial states with: the slice sampler's `maximize` and multimodal rotated options, prior restrictions | Rare combinations. (With the heteroskedastic or the diffuse filter Dynare stops, and so does pydyn; newrat cannot occur: the option is for the slice sampler only) | works or unknown (S, not run) | partly | left refused: more than two hours |
+| `options_.plot_shock_decomp.q2a` | Annual squeeze of a quarterly realtime decomposition | works (S) | no: needs `annualized_shock_decomposition.m` (340 lines), `quarterly2annual` and the `aoa` plot, which only act on a realtime decomposition. Left refused: more than two hours | large, 4 h |
+| OccBin smoother with `filter_step_ahead` > 1, `filter_covariance`, diffuse filter | Smoother outputs under occasionally binding constraints | works (S; GAPS) | linear versions only | large, 6 h |
+| `occbin.make_chart` | Free-form chart helper | works (S) | draws nothing | medium, 3 h |
+| The rest of `dseries` (`chain`, `backcast`, `insert`, other filters, tags, spreadsheets) | Rare transformations and formats | works | the common ones are done | large, 4 h; left refused |
 
-### OccBin
-
-| Name | What it does | Dynare | pydyn has the method? | Effort |
-|---|---|---|---|---|
-| OccBin smoother with `filter_step_ahead` > 1, `filter_covariance`, `observation_trends`, `heteroskedastic_filter`, diffuse filter | Smoother outputs under occasionally binding constraints | works (S; GAPS) | linear versions only | large, 6 h |
-| `posterior_importance_sampling` with `filter='pkf'` (occbin_setup settings, `occbin.posterior_importance_sampling`) | Reweight a linear posterior by the OccBin likelihood | works (S). The setup options alone do nothing; the function call does the work | yes (likelihood, subdraws, resampling) | medium, 3 h |
-| `occbin_setup(filter_particle_...)` sub-settings when the particle filter is not switched on | Settings of a filter that is off | no effect (S) | nothing to do | small, 0.3 h |
-| `occbin.plot.*` figures other than `occbin_graph` (GAPS) | IRF, regime and smoother figures | works (S) | figure layer yes | medium, 3 h |
-
-### Perfect foresight, other
-
-| Name | What it does | Dynare | pydyn has the method? | Effort |
-|---|---|---|---|---|
-| `options_.simul.incomplete_lu.*` (MATLAB line) | Preconditioner settings of the iterative solvers | works (S) | yes, already read; only the refusal blocks it | small, 0.3 h |
-| `check_jacobian_singularity` with expectation errors | Diagnostic of a singular Jacobian | works (S) | yes (ordinary solver) | small, 0.5 h |
-| Settings read nowhere or overwritten before use: `trunc`, `ep.replic_nbr`, `ep.stochastic.method`, `lmmcp.lb/ub`, `global_init_file`, `irf_matching_file.path`, `occbin.shock_decomp.i_var`, `occbin.simul.irfshock`, `plot_shock_decomp.` `endo_names`, `endo_names_tex`, `init_cond_decomp`, `initval`, `orig_varlist`, `steady_state`, `zfull`, `expand`, `filepath`, `opt_gsa.*` (except `.identification`), `options_ident.*`, `number_of_observed_variables`, `obs_nbr` | A MATLAB line writes a field that Dynare never uses from there | no effect (S) | nothing to do: say "no effect" instead of refusing | small, 1 h |
-| The rest of `dseries` (GAPS) | Series transformations, tags, file formats | works | partly | large, 6 h |
+`occbin.make_chart` draws nothing and says so.
 
 ## C: keep refusing
 

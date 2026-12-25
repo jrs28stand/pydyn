@@ -19,6 +19,7 @@ FLAG_NAMES = {"replicate_dynare_bugs", "_replicate_dynare_bugs", "replicate_bugs
 COND = {"if", "and", "or", "not", "else"}
 #: flag lines that only move the flag around or give it a default, never choose between the paths
 PLUMBING = {
+    ("results_est.py", 'return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))'),   # unruled bugs
     # Markov-switching VARs and heterogeneous agents: behaviours without a ruling yet, listed in AS_DYNARE, docs/MS_SBVAR.md and
     # docs/HETEROGENEITY.md; registered once ruled
     ("bugs.py", 'return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))'),
@@ -28,6 +29,7 @@ PLUMBING = {
     ("bgp.py", 'if "bgp_params_12_decimals" in AS_DYNARE or getattr(m, "_replicate_dynare_bugs", False):'),
     ("dime.py", 'return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))'),
     ("online.py", 'return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))'),
+    ("occbin_ppf.py", 'return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))'),
     # partial information: Dynare's filter algorithm goes with the flag, the cases where results differ call dynare_bug; the warning about
     # loglinear is given by _pcl_resol
     ("results_pinfo.py", "dynare = replicate and (added is None or bool(np.all(added > 0)))"),
@@ -50,6 +52,10 @@ PLUMBING = {
     ("results_oo.py", 'spec["check"] = bool(kind == "cycle" and getattr(self.model, "_replicate_dynare_bugs", False))'),
     # hands the flag to the derivatives of the decision rules, which call dynare_bug
     ("identification.py", 'mode=-2 if numerical else 0, replicate_dynare_bugs=bool(getattr(m, "_replicate_dynare_bugs", False)))'),
+    # not bugs with a corrected version: options Dynare has at order 1 only (pydyn.nonlinear_options warns with a message of its own)
+    ("nonlinear_options.py", "if replicate and stop:"),
+    ("nonlinear_options.py", '"It is ignored here too (replicate_dynare_bugs)." if replicate else'),
+    ("nonlinear_options.py", "on[name] = not replicate"),
 }
 
 

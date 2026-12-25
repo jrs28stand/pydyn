@@ -3,7 +3,7 @@
 # It is a small Python re-implementation of the part of Dynare 7.2's dseries class (matlab/dseries/src/@dseries:
 # dseries, subsref, plus, minus, mtimes, times, mrdivide, rdivide, mpower, power, uminus, horzcat, extract, copy;
 # Copyright (C) 2011-2025 Dynare Team, https://www.dynare.org, GPL-3.0-or-later) that the backward-model and model-
-# inversion tests use: numeric data, names, a first date; no transformations, no operations history (ops), no tags.
+# inversion tests use: numeric data, names, a first date, the common transformations; no operations history (ops), no tags.
 #
 # This program is free software: you can redistribute it and/or modify it under the terms of the
 # GNU General Public License as published by the Free Software Foundation, either version 3 of the
@@ -16,8 +16,10 @@ What exists: ``dseries(data, firstdate, names)``; the members ``data``, ``name``
 (``ds{1:2}``); selection of periods (``ds(dates)``; periods outside the sample are an error, as in Dynare);
 ``+ - * / ^ .* ./ .^`` and unary minus between series (aligned on their dates, NaN outside the common sample) and between a
 series and a scalar or a vector; ``[a, b]`` (horizontal concatenation of series with distinct names); ``copy``,
-``isdseries``, ``isempty``, ``size``.  Everything else (transformations such as ``log``/``diff``/``lag``, reading and writing
-files, tags, ``ops``) is refused with a message that says so.
+``isdseries``, ``isempty``, ``size``; the transformations ``lag lead log exp diff cumsum cumprod center abs round detrend
+hptrend hpcycle`` and the differences and growth rates ``y/h/q/m(diff|growth)`` (each also in its ``_`` form, which changes
+the series), ``mean std nanmean nanstd exist pop remove rename``.  Everything else (``chain``, ``backcast``, ``insert``, the
+other filters, tags, ``ops``) is refused with a message that says so.
 
 Dates are :class:`pydyn.dates.Date` values; a date given as a string (``'2000Q1'``) is parsed.
 """
@@ -213,7 +215,7 @@ class DSeries:
             return _F(self.vobs)
         if name == "freq":
             return _F(self.init.freq)
-        if name == "save" or name in _NATIVE:
+        if name == "save" or name in _NATIVE or name in _STATS or name.endswith("_") and name[:-1] in _NATIVE:
             return _Method(self, name)
         if name in self.names:
             j = self.names.index(name)
@@ -579,7 +581,175 @@ def _diff(ds):
     return ds._with(d)
 
 
-_NATIVE = {"lag": _lag, "lead": _lead, "log": _log, "exp": _exp, "diff": _diff}
+def _first_full_row(d):
+    """cumsum_.m / cumprod_.m: the first period without NaN (1-based, 0: none) and whether nothing is observed before it."""
+    full = np.flatnonzero(~np.isnan(d).any(axis=1))
+    if not full.size:
+        return 0, bool(np.isnan(d).all())
+    i = int(full[0])
+    return i + 1, bool(np.isnan(d[:i]).all())
+
+
+def _cumulate(ds, op, name, args):
+    if args:
+        _unsupported(f"the method '{name}' with arguments")
+    d = ds.data.copy()
+    idx, common = _first_full_row(d)
+    if idx and common or idx == 1:
+        d[idx - 1:] = op.accumulate(d[idx - 1:], axis=0)
+    else:                                                   # cumsumnan.m / cumprodnan.m: from each first observation on
+        for j in range(d.shape[1]):
+            k = np.flatnonzero(~np.isnan(d[:, j]))
+            if k.size:
+                d[k[0]:, j] = op.accumulate(d[k[0]:, j])
+    return ds._with(d)
+
+
+def _number(v, what):
+    v = np.asarray(v, float)
+    if v.size != 1:
+        _fail(f"dseries::{what}: wrong argument")
+    return float(v.reshape(-1)[0])
+
+
+def _center(ds, geometric=False):
+    m = _mean(ds)                              # center_.m: mean(o.data) also for the geometric form
+    return ds._with(ds.data / m if _number(geometric, "center") else ds.data - m)
+
+
+def _mean(ds, geometric=False):
+    d = ds.data
+    if _number(geometric, "mean"):
+        return np.prod(d, axis=0, keepdims=True) ** (1 / ds.nobs)
+    return (np.add.accumulate(d, axis=0)[-1] / ds.nobs).reshape(1, -1)
+
+
+def _std(ds, geometric=False):
+    if _number(geometric, "std"):
+        return np.exp(np.sqrt(np.sum(np.log(ds.data / _mean(ds, True)) ** 2, axis=0, keepdims=True) / ds.nobs))
+    return np.std(ds.data, axis=0, ddof=1 if ds.nobs > 1 else 0).reshape(1, -1)
+
+
+def _skip_nan(f):
+    def g(ds, geometric=False):
+        return np.concatenate([f(ds._cols(ds.data[~np.isnan(ds.data[:, j]), j:j + 1], [j], ds.init), geometric)
+                               for j in range(ds.vobs)], axis=1)
+    return g
+
+
+def _round(ds, n=0.0):
+    k = 10.0 ** (_number(n, "round") if np.size(n) else 0.0)
+    x = ds.data * k
+    return ds._with(np.copysign(np.floor(np.abs(x) + 0.5), x) / k)          # round_.m under Octave: halves away from zero
+
+
+def _detrend(ds, model=0.0):
+    m = _number(model, "detrend")
+    if m != int(m) or m < 0:
+        _fail("dseries::detrend: Second argument must be a positive integer scalar!")
+    d = ds.data
+    if not m:
+        return ds._with(d - _mean(ds))
+    x = np.ones((ds.nobs, int(m) + 1))
+    x[:, 1:] = np.cumprod(np.tile(np.arange(1.0, ds.nobs + 1)[:, None], (1, int(m))), axis=1)
+    return ds._with(d - x @ np.linalg.lstsq(x, d, rcond=None)[0])
+
+
+def _hptrend_data(ds, lam, what):
+    """matlab/dseries/src/utilities/sample_hp_filter.m."""
+    from scipy.linalg import solve
+    s = 1600.0 if lam is None else _number(lam, what)
+    if lam is not None and s <= 0:
+        _fail(f"dseries::{what}: Lambda must be a positive integer!")
+    n = ds.nobs
+    if n < 4:
+        _unsupported(f"the method '{what}' with fewer than four periods")
+    D = np.zeros((n, n))
+    for k, v in ((-2, s), (-1, -4 * s), (0, 1 + 6 * s), (1, -4 * s), (2, s)):
+        D += np.diag(np.full(n - abs(k), v), k)
+    D[0, 0] = D[-1, -1] = 1 + s
+    D[0, 1] = D[1, 0] = D[-1, -2] = D[-2, -1] = -2 * s
+    D[1, 1] = D[-2, -2] = 1 + 5 * s
+    return solve(D, ds.data, assume_a="pos")
+
+
+def _hptrend(ds, lam=None):
+    return ds._with(_hptrend_data(ds, lam, "hptrend"))
+
+
+def _hpcycle(ds, lam=None):
+    return ds._with(ds.data - _hptrend_data(ds, lam, "hpcycle"))
+
+
+#: periods back of ydiff/hdiff/qdiff/mdiff (and of the growth rates) by the frequency of the series
+_BACK = {"y": {1: 1, 2: 2, 4: 4, 12: 12}, "h": {2: 1, 4: 2, 12: 6}, "q": {4: 1, 12: 3}, "m": {12: 1}, "d": {365: 1}}
+
+
+def _change(kind, growth):
+    name = kind + ("growth" if growth else "diff")
+
+    def f(ds):
+        k = _BACK[kind].get(int(ds.init.freq))
+        if k is None:
+            if ds.init.freq in (52, 365):
+                _unsupported(f"the method '{name}' with weekly or daily data")
+            _fail(f"dseries::{name}: I cannot compute it from data of this frequency!")
+        out = np.full_like(ds.data, np.nan)
+        with np.errstate(all="ignore"):
+            out[k:] = ds.data[k:] / ds.data[:-k] - 1 if growth else ds.data[k:] - ds.data[:-k]
+        return ds._with(out)
+    return f
+
+
+def _without(ds, names):
+    keep = [j for j, n in enumerate(ds.names) if n not in names]
+    return ds._cols(ds.data[:, keep], keep, ds.init)
+
+
+def _pop(ds, name=None):
+    if name is None:
+        return _without(ds, ds.names[-1:])
+    return _without(ds, [name]) if name in ds.names else ds.copy()
+
+
+def _remove(ds, a):
+    from .matlab import Cell
+    names = [a] if isinstance(a, str) else list(a.items) if isinstance(a, Cell) else None
+    if names is None or not all(isinstance(n, str) for n in names):
+        _fail("Unexpected type.")
+    if any(n not in ds.names for n in names):
+        _unsupported("removing a variable that is not in the dseries")
+    return _without(ds, names)
+
+
+def _rename(ds, *args):
+    from .matlab import Cell
+    out = ds.copy()
+    args = [list(a.items) if isinstance(a, Cell) else a for a in args]
+    if len(args) == 1:
+        new = [args[0]] if isinstance(args[0], str) else args[0]
+        if not (isinstance(new, list) and len(new) == ds.vobs and all(isinstance(t, str) for t in new)):
+            _fail("dseries::rename: Cannot rename variables (wrong input types or wrong dimensions).")
+        out.names = list(new)
+    elif len(args) == 2 and all(isinstance(a, str) for a in args):
+        if args[0] not in ds.names:
+            _fail(f"dseries::rename: Variable {args[0]} is unknown in dseries object!")
+        out.names = [args[1] if n == args[0] else n for n in out.names]
+    else:
+        _unsupported("this form of rename")
+    return out
+
+
+#: methods that give a new series (and, with a trailing underscore, change this one)
+_NATIVE = {"lag": _lag, "lead": _lead, "log": _log, "exp": _exp, "diff": _diff,
+           "cumsum": lambda ds, *a: _cumulate(ds, np.add, "cumsum", a),
+           "cumprod": lambda ds, *a: _cumulate(ds, np.multiply, "cumprod", a),
+           "center": _center, "abs": lambda ds: ds._with(np.abs(ds.data)), "round": _round, "detrend": _detrend,
+           "hptrend": _hptrend, "hpcycle": _hpcycle, "pop": _pop, "remove": _remove, "rename": _rename,
+           **{k + ("growth" if g else "diff"): _change(k, g) for k in "yhqmd" for g in (False, True) if k != "d" or g}}
+#: methods that give numbers
+_STATS = {"mean": _mean, "std": _std, "nanmean": _skip_nan(_mean), "nanstd": _skip_nan(_std),
+          "exist": lambda ds, n: np.bool_(n in ds.names), "isempty": lambda ds: np.bool_(ds.data.size == 0)}
 
 
 class _Method:
@@ -587,14 +757,22 @@ class _Method:
 
     def __init__(self, ds, name):
         self.ds, self.name = ds, name
+        self.ml_autocall = self.ml_property = name != "save"
 
     def ml_index(self, args, brace=False):
         if self.name in ("tex_rename", "tex_rename_"):
             return self.ds.tex_rename(*args, inplace=self.name.endswith("_"))
-        if self.name in _NATIVE:
+        base = self.name[:-1] if self.name.endswith("_") else self.name
+        if base in _NATIVE or self.name in _STATS:
             if brace:
                 _unsupported(f"the method '{self.name}' in this form")
-            return _NATIVE[self.name](self.ds, *args)
+            if self.name in _STATS:
+                return _STATS[self.name](self.ds, *args)
+            out = _NATIVE[base](self.ds, *args)
+            if base == self.name:
+                return out
+            self.ds.data, self.ds.names, self.ds.tex, self.ds.init = out.data, out.names, out.tex, out.init
+            return self.ds
         if brace or HOST is None:
             _unsupported(f"the method '{self.name}' in this form")
         return HOST.dseries_method(self.ds, self.name, args)

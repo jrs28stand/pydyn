@@ -1,0 +1,62 @@
+======== Identification Analysis ========
+
+Testing prior mean
+  
+Note that differences in the criteria could be due to numerical settings,
+numerical errors or the method used to find problematic parameter sets.
+Settings:
+    Derivation mode for Jacobians:                         Analytic using sylvester equations
+    Method to find problematic parameters:                 Nullspace and multicorrelation coefficients
+    Normalize Jacobians:                                   Yes
+    Tolerance level for rank computations:                 robust
+    Tolerance level for selecting nonzero columns:         1e-08
+    Tolerance level for selecting nonzero singular values: 0.001
+
+REDUCED-FORM:
+    All parameters are identified in the Jacobian of steady state and reduced-form solution matrices (rank(Tau) is full with tol = robust).
+
+MINIMAL SYSTEM (KOMUNJER AND NG, 2011):
+    !!!WARNING!!!
+    The rank of Deltabar (Jacobian of steady state and minimal system) is deficient!
+
+    [bet,SE_e_u] are PAIRWISE collinear!
+    SE_e_r is collinear w.r.t. all other parameters!
+    sig is collinear w.r.t. all other parameters!
+    phi is collinear w.r.t. all other parameters!
+
+MOMENTS (ISKREV, 2010):
+    !!!WARNING!!!
+    The rank of J (Jacobian of first two moments) is deficient!
+
+    [bet,SE_e_u] are PAIRWISE collinear!
+    SE_e_r is collinear w.r.t. all other parameters!
+    sig is collinear w.r.t. all other parameters!
+    phi is collinear w.r.t. all other parameters!
+
+Monte Carlo Testing
+
+Testing MC sample
+  
+Note that differences in the criteria could be due to numerical settings,
+numerical errors or the method used to find problematic parameter sets.
+Settings:
+    Derivation mode for Jacobians:                         Analytic using sylvester equations
+    Method to find problematic parameters:                 Nullspace and multicorrelation coefficients
+    Normalize Jacobians:                                   Yes
+    Tolerance level for rank computations:                 robust
+    Tolerance level for selecting nonzero columns:         1e-08
+    Tolerance level for selecting nonzero singular values: 0.001
+
+REDUCED-FORM:
+    All parameters are identified in the Jacobian of steady state and reduced-form solution matrices (rank(Tau) is full with tol = robust).
+
+MOMENTS (ISKREV, 2010):
+    !!!WARNING!!!
+    The rank of J (Jacobian of first two moments) is deficient for 4 out of 4 effective MC runs!
+
+    [bet,SE_e_u] are PAIRWISE collinear for 100% of MC runs!
+    SE_e_r is collinear w.r.t. all other parameters for 100% of MC runs!
+    sig is collinear w.r.t. all other parameters for 100% of MC runs!
+    phi is collinear w.r.t. all other parameters for 100% of MC runs!
+
+==== Identification analysis completed ====
