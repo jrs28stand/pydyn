@@ -7,13 +7,5 @@
   "class": "pydyn: kernel-density bandwidth knife-edge (accepted, Jacob 9 Dec)",
   "note": "accepted by Jacob (9 Dec): an Octave-exact posterior smoother is not worth porting for this. traced (8 Dec, docs/reports/2026-12-08-quantiles-dsgevar-dennis.md): three porting differences fixed (the extra solve for oo_.dr changed the persistent Hold; posterior moments reuse the rules stored per draw in draw order; the posterior smoother solves twice per draw); wrong rows 93 -> 10. The last 10 are kernel-density rows: smoothed draws agree to 4e-15, but mh_optimal_bandwidth's correction_for_repeated_draws counts sorted gaps below 2*eps, which depends on the last bits (period 184: 64 gaps in Octave, 55 in pydyn). Closing them needs an Octave-exact posterior smoother. Size: the kernel density estimates of smoothed variables differ by about 0.1% of their peak (SmoothedVariables.density.pi_c 0.61 on a peak of 496); posterior means, HPD intervals and every other field match.",
   "accepted": "Jacob, 9 Dec 2026: an Octave-exact posterior smoother is not worth porting for this"
- },
- "estimation/univariate/bayesian": {
-  "class": "unseeded random draws in Dynare (randg)",
-  "note": "olsgibbs draws the error precision with Octave's randg, which Dynare does not seed: the stored Dynare draws and the statistics built on them differ from run to run of Dynare itself. With Octave's randg draws replayed (PYDYN_REPLAY_FILE) the port's draws are identical (tests/test_semistructural.py)"
- },
- "estimation/univariate/bayesian_param_names": {
-  "class": "unseeded random draws in Dynare (randg)",
-  "note": "olsgibbs draws the error precision with Octave's randg, which Dynare does not seed: the stored Dynare draws and the statistics built on them differ from run to run of Dynare itself. With Octave's randg draws replayed (PYDYN_REPLAY_FILE) the port's draws are identical (tests/test_semistructural.py)"
  }
 }
