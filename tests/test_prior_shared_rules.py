@@ -45,7 +45,8 @@ def bits(a, b, where=""):
     if isinstance(a, dict):
         assert list(a) == list(b), where
         for k in a:
-            bits(a[k], b[k], f"{where}.{k}")
+            if f"{where}.{k}" != "oo_.time":                                     # wall-clock seconds
+                bits(a[k], b[k], f"{where}.{k}")
     elif isinstance(a, np.ndarray) and a.dtype == object:
         assert a.shape == b.shape, where
         for i, (x, y) in enumerate(zip(a.ravel(), b.ravel())):

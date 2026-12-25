@@ -233,6 +233,8 @@ def same_value(a, b):
         return a.shape == b.shape and len(a.items) == len(b.items) and all(same_value(x, y) for x, y in zip(a.items, b.items))
     if isinstance(a, Struct) and isinstance(b, Struct):
         return list(a) == list(b) and all(same_value(a[k], b[k]) for k in a)
+    if getattr(a, "obj_kind", None) == "dseries" and getattr(b, "obj_kind", None) == "dseries":
+        return list(a.names) == list(b.names) and (a.nobs == 0 or a.init == b.init) and same_value(a.data, b.data)
     try:
         if isinstance(a, (np.floating, float)) and isinstance(b, (np.floating, float)):
             return bool(a == b) or (a != a and b != b)

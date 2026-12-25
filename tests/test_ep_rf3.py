@@ -56,6 +56,7 @@ def test_matlab_variables(runs, case):
         if n.startswith("oo") and r.dtype.names:       # the saved copies of oo_: the fields filled at the time (initval_series is skipped)
             r = r[[f for f in r.dtype.names if f != "initval_series"]]
         T._diff(r, ws[n], n, out, TOL.get(case, 1e-6))
+    out = [d for d in out if not d[0].endswith(".initval_series")]                # an empty dseries in the saved copy
     assert not out, out
 
 

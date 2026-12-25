@@ -4064,6 +4064,9 @@ def _isequal_core(a, who, nan_equal):
                 all(same(p[k], q[k]) for p, q in zip(px[1], py[1]) for k in px[2])
         if isinstance(x, Struct) or isinstance(y, Struct):
             return isinstance(x, Struct) and isinstance(y, Struct) and set(x) == set(y) and all(same(x[k], y[k]) for k in x)
+        if getattr(x, "obj_kind", None) == "dseries" or getattr(y, "obj_kind", None) == "dseries":   # oo_.initval_series
+            return getattr(x, "obj_kind", None) == getattr(y, "obj_kind", None) and list(x.names) == list(y.names) \
+                and (x.nobs == 0 or x.init == y.init) and same(x.data, y.data)
         if not (is_num(x) and is_num(y)):
             raise Unsupported(f"{who} on this kind of value")
         p, q = arrn(x), arrn(y)

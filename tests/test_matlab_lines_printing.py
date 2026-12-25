@@ -132,7 +132,8 @@ def _same(x, y, path):
         assert x.dtype.names == y.dtype.names and x.shape == y.shape, path
         for i in np.ndindex(x.shape):
             for name in x.dtype.names:
-                _same(x[i][name], y[i][name], f"{path}.{name}")
+                if f"{path}.{name}" != "oo_.time":                                 # wall-clock seconds
+                    _same(x[i][name], y[i][name], f"{path}.{name}")
     elif isinstance(x, np.ndarray) and x.dtype == object:
         assert x.shape == y.shape, path
         for i in np.ndindex(x.shape):
