@@ -583,6 +583,83 @@ def _g16(x):
     return f"{x:.16g}"
 
 
+class ModelComparisonMixin:
+    """``model_comparison`` (matlab/estimation/model_comparison.m): posterior probabilities of estimated models from their log
+    marginal data densities (``oo_`` of this run, and ``<model>/Output/<model>_results.mat`` of the others)."""
+
+    def st_model_comparison(self, st):
+        from scipy.io import loadmat
+        from .moments import _dyntable
+        R = _R()
+        self._refresh_options(st)
+        self.pull()
+        entries = st.get("filename_list") or []
+        if isinstance(entries, dict):
+            entries = [entries]
+        if not entries:
+            raise R.ResultsError("model_comparison: no model is listed")
+        kind = (st.get("options") or {}).get("mc_marginal_density")
+        if kind is not None:
+            self.set_options("mc_marginal_density", str(kind))          # stays in options_ for a later model_comparison
+        kind = str(self.options_.get("mc_marginal_density", "laplace"))
+        if kind.lower() == "laplace":
+            kind, title = "LaplaceApproximation", "Model Comparison (based on Laplace approximation)"
+        elif kind.lower() == "modifiedharmonicmean":
+            kind, title = "ModifiedHarmonicMean", "Model Comparison (based on Modified Harmonic Mean Estimator)"
+        else:
+            raise R.ResultsError(f"model_comparison: marginal_density={kind} is neither laplace nor modifiedharmonicmean")
+
+        def short(name):
+            name = name[:-4] if name.endswith((".mod", ".dyn")) else name
+            return name.replace("\\", "/").rsplit("/", 1)[-1]
+
+        names = [str(e["name"]) for e in entries]
+        prior = np.array([float(e["prior"]) for e in entries])
+        if abs(prior.sum() - 1) > 1e-6:
+            if not np.all(prior == 1):
+                self.warnings.append("model_comparison:: The user supplied prior distribution over models is improper; it is rescaled")
+            prior = prior / prior.sum()
+        base = self.model.json_dir.parents[2]
+        value = np.zeros(len(names))
+        for i, name in enumerate(names):
+            if short(name) == self.name:
+                oo = self.oo_
+            else:
+                if name.endswith((".mod", ".dyn")):     # Dynare builds '<m>/Output<m>_results.mat' here, without a separator
+                    path = base / name[:-4] / f"Output{name[:-4]}_results.mat"
+                else:
+                    path = base / name / "Output" / f"{name}_results.mat"
+                if not path.is_file():
+                    msg = f"Unable to find file '{path.relative_to(base).as_posix()}'"
+                    raise R.ResultsError(f"model_comparison: {msg}: run the estimation of {name} first", matlab_message=msg)
+                oo = R.mat_value(loadmat(str(path), squeeze_me=False, chars_as_strings=True, struct_as_record=True)["oo_"])
+            md = oo.get("MarginalDensity")
+            if not isinstance(md, Struct) or kind not in md:
+                # Dynare prints why and returns: no oo_.Model_Comparison, the run goes on
+                what = "the Laplace approximation" if kind == "LaplaceApproximation" else "the modified harmonic mean estimate"
+                self.warnings.append("MODEL_COMPARISON: Model comparison is a Bayesian approach and does not support models "
+                                     "estimated with ML" if "mle_mode" in oo else
+                                     f"MODEL_COMPARISON: I can't find {what} associated to model {name}")
+                return
+            value[i] = float(np.asarray(farr(md[kind]), float).ravel()[0])
+        with np.errstate(all="ignore"):
+            lmpd = np.log(prior) + value
+            elmpd = np.exp(lmpd - np.max(lmpd))
+            rows = [prior, value, np.exp(lmpd - lmpd[0]), elmpd / np.sum(elmpd)]
+        fields = ["Prior", "Log_Marginal_Density", "Bayes_Ratio", "Posterior_Model_Probability"]
+        labels = ["Priors", "Log Marginal Density", "Bayes Ratio", "Posterior Model Probability"]
+        shorts = [short(n) for n in names]
+        for i, nm in enumerate(shorts):
+            for j, field in enumerate(fields):
+                self.set_oo(f"Model_Comparison.{nm}.{field}", _F(float(rows[j][i])))
+        if not self.opt_flag("noprint"):
+            print(_dyntable(title, ["Model"] + shorts, labels, np.array(rows), 0, 15, 6))
+        if self.opt_flag("TeX"):
+            self.dyn_latex_table(title, f"model_comparison{kind}", ["Model"] + [n.replace("_", "\\_") for n in shorts],
+                                 [lab.replace(" ", "\\ ") for lab in labels], np.array(rows), 0, 16, 6,
+                                 caller="model_comparison")
+
+
 class FileOutputMixin:
     def fn_save_params_and_steady_state(self, args, nargout):
         """``save_params_and_steady_state(filename)``: the file of ``name value`` lines (parameters, endogenous variables,

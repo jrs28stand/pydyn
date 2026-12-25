@@ -22,7 +22,8 @@ from .perturbation import BlanchardKahnError as _BlanchardKahnError, dr_ordering
 from .steady import SteadyStateError as _SteadyStateError
 from .samplers import SamplerError as _SamplerError
 from .matlab import Cell, MatlabError, Struct, Tainted, Unsupported, farr, truth, _F
-from .results_post import PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMixin, ModeCheckMixin, FileOutputMixin, EstimationChecksMixin
+from .results_post import PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMixin, ModeCheckMixin, FileOutputMixin, EstimationChecksMixin, \
+    ModelComparisonMixin
 
 
 def _R():
@@ -45,7 +46,8 @@ def _num2str_value(x):
     return float("%.*g" % (d, x))
 
 
-class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMixin, ModeCheckMixin, FileOutputMixin, EstimationChecksMixin):
+class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMixin, ModeCheckMixin, FileOutputMixin, EstimationChecksMixin,
+                      ModelComparisonMixin):
     # ------------------------------------------------------------------ smoother results
     def _store_smoother(self, res, nk_filtered):
         """oo_.SmoothedVariables, ... as matlab/kalman/store_smoother_results.m writes them (columns, T x 1)."""
