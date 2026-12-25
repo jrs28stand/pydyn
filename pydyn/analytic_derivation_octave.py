@@ -430,6 +430,8 @@ def perturbation_params_derivs(model, ys, params, ghx, ghu, Sigma_e, Correlation
     changes included), the rest follows as in mode 0."""
     from scipy import sparse as _sp
     from .perturbation import dr_ordering
+    from .params_derivs import one_endogenous_stop
+    one_endogenous_stop(model)
     F = _fns(model)
     n, nexo = model.n_endo, model.n_exo
     params = np.asarray(params, float)

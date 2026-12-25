@@ -1663,6 +1663,25 @@ numerical derivatives (`analytic_derivation_mode` -1, -2) Dynare's test stands, 
 
 Dynare stops ("MOMENTS(4): out of bound 3"). pydyn runs; `replicate_dynare_bugs=True` stops.
 
+<a id="dynare-bug-ident-one-endogenous"></a>
+#### Analytic derivatives with one endogenous variable (`ident-one-endogenous`)
+
+`legacy_dynamic_g1.m` puts `find(M_.lead_lag_incidence')'` next to the columns of the shocks. With one endogenous variable it is a column and Dynare stops
+("horizontal dimensions mismatch"): `identification`, `estimation(analytic_derivation)`, `method_of_moments(analytic_standard_errors)` and the other users of the
+analytic derivatives. pydyn runs; `replicate_dynare_bugs=True` stops.
+
+<a id="dynare-bug-ident-prior-mc-one-row-stop"></a>
+#### `prior_mc` with one derivative (`ident-prior-mc-one-row-stop`)
+
+Where one row of derivatives is non-zero and there is one parameter to differentiate, `vnorm` of the 1x1 block stops ("idx(1): out of bound 0"). pydyn runs;
+`replicate_dynare_bugs=True` stops.
+
+<a id="dynare-bug-ident-prior-mc-one-row-norm"></a>
+#### `prior_mc` with one non-zero row of derivatives (`ident-prior-mc-one-row-norm`)
+
+With one row and several parameters, `vnorm` runs along the row: `si_dDYNAMICnorm`, `si_dREDUCEDFORMnorm` (and `si_dMOMENTSnorm`) give each parameter the norm over
+all of them. pydyn takes the norm of each column, as `analysis.m` does at a single point; `replicate_dynare_bugs=True` reproduces Dynare.
+
 <a id="dynare-bug-bvar-irf-impact-not-transposed"></a>
 #### BVAR impulse responses with Cholesky identification (`bvar-irf-impact-not-transposed`)
 
