@@ -137,3 +137,51 @@ oo_.cells = {struct('x', 2)};
             for k in s:
                 if k.isidentifier() and not hasattr(dict, k):
                     assert getattr(s, k) is s[k], f"{path}.{k}"
+
+
+def _call_file(name):
+    from pydyn import matlab as ml
+    path = Path(__file__).resolve().parent / "data" / "user_report" / f"{name}.m"
+    _, funcs = ml.parse(path.read_text())
+    interp = ml.Interpreter(path.parent)
+    args = [0.0, 0.0, ml.Struct(params=ml._F(1.0)), ml.Struct()]
+    return np.ravel(interp.call_user(funcs[name], funcs, args, 3)[0])
+
+
+def test_nested_functions_share_the_parents_variables():
+    """Octave 8.4's ys of tests/data/user_report/nn_steadystate.m."""
+    assert list(_call_file("nn_steadystate")) == [16, 5, 16, 16, 37, 21, 11]
+
+
+def test_fminsearch_and_conv_give_octaves_numbers():
+    """Octave 8.4's ys of tests/data/user_report/f_steadystate.m."""
+    expected = [1.9683223879877318, -0.63355223192965471, 0.14373915902853518, 1, 68, 132, 112, 0.29998779296875,
+                0.10000000000000001, -0.49999999999999994, -1.0499999999999998, -2.4499999999999997, 1, 4, 3, 6, 9, 7, 1, 1, 1]
+    assert list(_call_file("f_steadystate")) == expected
+
+
+def test_nested_functions_in_a_steady_state_file(tmp_path):
+    (tmp_path / "n.mod").write_text("var y; varexo e; parameters rho c ybar; rho=0.5; c=2; "
+                                    "model; y = rho*y(-1) + (1-rho)*ybar + e; end; shocks; var e; stderr 1; end; steady;")
+    (tmp_path / "n_steadystate.m").write_text("""function [ys, params, check] = n_steadystate(ys, exo, M_, options_)
+  params = M_.params; check = 0;
+  c = params(2);
+  offset = 1;
+  x = fzero(@resid, 0);
+  params(3) = x;
+  ys(1) = x;
+  function r = resid(x)
+    r = x - c - offset;
+  end
+end
+""")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = pydyn.dynare(str(tmp_path / "n.mod"))
+    assert np.ravel(r.oo_.steady_state)[0] == 3.0
+
+
+def test_numerical_integration_is_refused_by_name():
+    from pydyn import matlab as ml
+    with pytest.raises(ml.Unsupported, match="not ported.*quadcc"):
+        ml.BUILTINS["integral"](None, [], 1)
