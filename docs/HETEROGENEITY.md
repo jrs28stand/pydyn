@@ -100,7 +100,7 @@ Seconds for the whole file on one core, Octave and pydyn's default mode:
 | `hank_2a` (two assets, 10,500 points, horizon 300) | out of memory | 3.9, 0.9 GB |
 | `hank_2a_steady_state` | more than 900 | 4.5, 0.7 GB |
 
-Octave mode repeats Dynare's dense solution of the stacked system: `hank_2a` then takes about two minutes and several GB.
+Octave mode repeats Dynare's dense solution of the stacked system: `hank_2a` then takes about two minutes and at least 2 GB.
 
 ## What stops, and what differs
 
