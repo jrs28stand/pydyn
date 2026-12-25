@@ -19,20 +19,20 @@ How to read the counts. `match` means every field Dynare stored was compared and
 
 | verdict | files |
 |---|---|
-| match | 704 |
-| &nbsp;&nbsp;of which bit-identical (every compared value exactly equal) | 378 |
-| &nbsp;&nbsp;of which within the tolerance class only | 326 |
+| match | 712 |
+| &nbsp;&nbsp;of which bit-identical (every compared value exactly equal) | 383 |
+| &nbsp;&nbsp;of which within the tolerance class only | 329 |
 | partial | 0 |
 | accepted | 0 |
-| refused | 17 |
+| refused | 0 |
 | wrong | 0 |
 | port-error | 0 |
 | compare-error | 0 |
 | dynare-failed | 60 |
 | xfail | 28 |
-| no-comparison | 12 |
-| **total (compared set)** | 821 |
-| excluded (out of scope for this port, not in the total) | 26 |
+| no-comparison | 20 |
+| **total (compared set)** | 820 |
+| excluded (out of scope for this port, not in the total) | 27 |
 
 ## By test folder
 
@@ -41,10 +41,10 @@ How to read the counts. `match` means every field Dynare stored was compared and
 | (root) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 9 | 9 |
 | AIM | 10 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 10 |
 | TeX | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 1 |
-| analytic_derivatives | 2 | 0 | 0 | 2 | 0 | 0 | 0 | 1 | 0 | 0 | 5 |
+| analytic_derivatives | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 4 |
 | arima | 8 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 8 |
 | auxiliary_variables | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
-| bgp | 1 | 0 | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 3 |
+| bgp | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 |
 | block_bytecode | 5 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 5 |
 | bvar_a_la_sims | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 2 |
 | conditional_forecasts | 6 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 6 |
@@ -63,7 +63,7 @@ How to read the counts. `match` means every field Dynare stored was compared and
 | epilogue | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 | equation_tags | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 |
 | estimation | 62 | 0 | 0 | 0 | 0 | 0 | 0 | 11 | 10 | 1 | 84 |
-| examples | 14 | 0 | 0 | 1 | 0 | 0 | 0 | 2 | 0 | 0 | 17 |
+| examples | 15 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 0 | 17 |
 | exogenous-observed-variables | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 | expectations | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 4 |
 | external_function | 10 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 10 |
@@ -90,8 +90,8 @@ How to read the counts. `match` means every field Dynare stored was compared and
 | model_diagnostics | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 | model_info | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 |
 | moments | 7 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 8 |
-| ms-dsge | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
-| ms-sbvar | 0 | 0 | 0 | 10 | 0 | 0 | 0 | 0 | 0 | 0 | 10 |
+| ms-dsge | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
+| ms-sbvar | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 8 | 10 |
 | observation_trends_and_prefiltering | 20 | 0 | 0 | 0 | 0 | 0 | 0 | 5 | 0 | 0 | 25 |
 | occbin | 7 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 1 | 0 | 10 |
 | on-the-fly | 6 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 6 |
@@ -100,7 +100,7 @@ How to read the counts. `match` means every field Dynare stored was compared and
 | pac | 56 | 0 | 0 | 0 | 0 | 0 | 0 | 17 | 0 | 0 | 73 |
 | parallel | 6 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 6 |
 | partial_information | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 4 |
-| particle | 12 | 0 | 0 | 1 | 0 | 0 | 0 | 1 | 2 | 0 | 16 |
+| particle | 13 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 2 | 0 | 16 |
 | partitioning | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 | preprocessor_checks | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 | 0 | 6 |
 | prior_posterior_function | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
@@ -119,7 +119,7 @@ How to read the counts. `match` means every field Dynare stored was compared and
 | var-expectations | 22 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 23 |
 | write | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 
-## Excluded: out of scope for this port (26 files)
+## Excluded: out of scope for this port (27 files)
 
 Left out of the totals, folder table and timing.  A scope entry excludes a test only when the port refuses it; heterogeneous-agent tests are a built-in entry (excluded whatever the port reported).  Dynare's own status in brackets.
 
@@ -153,6 +153,12 @@ Reason: no port supports them yet; excluded whatever the port reported (built-in
 - heterogeneity/large_file_download/hank_2a_ssj [dynare-error]
 - heterogeneity/large_file_download/ks_ssj [dynare-error]
 - heterogeneity/nonseparable_het_lead_lag_xfail [xfail]
+
+### Dynare's unit test of internal functions of the identification toolbox BrockMirman_PertParamsDerivs (get_perturbation_params_derivs with d2flag=1, identification.legacy_dynamic_g1, the generated dynamic_g2/g3 package functions) (1 files)
+
+Reason: the numbers are tested directly: tests/test_mom.py compares pydyn.perturbation_params_derivs with the true derivatives of BrockMirman_PertParamsDerivs.mod
+
+- analytic_derivatives/BrockMirman_PertParamsDerivs [ok]
 
 
 ## Accepted differences (0 files)
@@ -192,21 +198,14 @@ One row per file and class; `rtol used` is the largest tolerance applied in that
 
 ## Commonest refusal / not-produced reasons
 
-- 10 files: the Dynare statement <svar_identification> is not supported by pydyn.dynare()
-- 2 files: cannot run the .mod file (after the statement <param_init> number N): unknown variable, package or object '..'
-- 1 files: cannot run the .mod file (after the statement <identification> number N): find with several outputs
-- 1 files: cannot run the .mod file (after the statement <identification> number N): unknown function or variable '..'
-- 1 files: MATLAB error in the .mod file (after the statement <stoch_simul> number N): dseries: Cannot combine series of different frequencies!
-- 1 files: the Dynare statement <markov_switching> is not supported by pydyn.dynare()
-- 1 files: estimation: posterior_sampling_method='..' (the Liu & West filter of online_auxiliary_filter.m) is not implemented by pydyn.dynare()
 
 ## Timing (seconds, per test file; heterogeneous-agent tests excluded)
 
 | quantity | tests | median | mean | max |
 |---|---|---|---|---|
-| process start + import (once per worker) | 721 | 1.08 | 1.08 | 1.08 |
-| first dynare call incl. preprocessor | 704 | 0.21 | 2.34 | 73.66 |
-| same call again in the same worker | 688 | 0.20 | 1.91 | 39.11 |
+| process start + import (once per worker) | 720 | 0.79 | 0.79 | 0.79 |
+| first dynare call incl. preprocessor | 720 | 0.23 | 2.54 | 352.97 |
+| same call again in the same worker | 704 | 0.19 | 1.73 | 46.66 |
 
 ## Changes to the comparison rules
 
