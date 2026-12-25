@@ -418,9 +418,9 @@ def _g(x):
     return x.items if isinstance(x, Cell) else x
 
 
-def write_expectations(ctx, name, kind, iscrlf=True, two_outputs=False):
-    """Dynare's write_expectations(name, kind, iscrlf) with aggregate = true: the unrolled expectation term (text)
-    and the growth neutrality correction."""
+def write_expectations(ctx, name, kind, iscrlf=True, two_outputs=False, aggregate=True):
+    """Dynare's write_expectations(name, kind, iscrlf, aggregate): the unrolled expectation term (text) and the growth
+    neutrality correction.  With ``aggregate=False`` (and no model-level h parameters) both are lists, one per component."""
     M = ctx.M
     field = "var_expectation" if kind == "var" else "pac"
     em = M[field][name]
@@ -439,6 +439,8 @@ def write_expectations(ctx, name, kind, iscrlf=True, two_outputs=False):
     timeindices = np.arange(maxlag) + ts
     comps = em["components"].elems if isinstance(em.get("components"), StructArray) else []
     expression = None
+    if not aggregate and "h_param_indices" not in em and kind == "pac":
+        return _write_components(ctx, em, comps, typ, aux, maxlag, iscrlf, two_outputs)
     if kind == "var" and typ == "var":
         ident += 1
         expression = pn[_i(em["param_indices"])[ident - 1] - 1]
@@ -501,4 +503,83 @@ def write_expectations(ctx, name, kind, iscrlf=True, two_outputs=False):
             growth = body if not growth else f"{growth}+{body}"
     if not two_outputs and growth:
         expression = f"{expression} + {growth}"
+    return expression, growth
+
+
+def _growth_term(ctx, m):
+    gp = ctx.param_names[int(_f(m["growth_neutrality_param_index"])[0]) - 1]
+    n_lc = len(m["growth_linear_comb"].elems) if isinstance(m.get("growth_linear_comb"), StructArray) else 0
+    return f"{gp}*{m['growth_str']}" if n_lc == 1 else f"{gp}*({m['growth_str']})"
+
+
+def _write_components(ctx, em, comps, typ, aux, maxlag, iscrlf, two_outputs):
+    """write_expectations.m with aggregate = false: one expression (and one growth correction) per component."""
+    pn = ctx.param_names
+    h = [_i(c["h_param_indices"]) for c in comps]
+    nl = "\n" if iscrlf else ""
+    ident = 0
+    out = [""] * len(comps)
+    if typ == "var":
+        ident += 1
+        out = [pn[x[0] - 1] for x in h]
+    lst = [str(x) for x in aux["list_of_variables_in_companion_var"].items]
+    for i in range(1, maxlag + 1):
+        for j in range(len(lst)):
+            ident += 1
+            variable, transformations = _aux_chain(ctx, lst[j])
+            variable = f"{variable}(-{i})"
+            for t in reversed(transformations):
+                variable = f"{t}({variable})"
+            for k in range(len(comps)):
+                p = pn[h[k][ident - 1] - 1]
+                out[k] = f"{p}*{variable}{nl}" if ident == 1 else f"{out[k]} + {p}*{variable}{nl}"
+    if "growth_neutrality_param_index" in em:
+        growth = _growth_term(ctx, em)        # one string for all components, as Dynare
+    else:
+        growth = [_growth_term(ctx, c) if c.get("kind") != "ll" and "growth_neutrality_param_index" in c and c.get("growth_str")
+                  else "" for c in comps]
+    if not two_outputs and len(growth):
+        raise PacError("wrong type argument 'cell array'")
+    return out, growth
+
+
+def write_pac_mce_expectations(ctx, name, auxname, component=None):
+    """write_pac_mce_expectations.m: the expectation term of a model-consistent-expectations PAC equation and the growth
+    neutrality correction (component: 1-based)."""
+    em = ctx.M["pac"][name]
+    comp = em["components"].elems[component - 1] if component is not None else None
+    if comp is None:
+        targetid = int(_i(em["ec"]["vars"])[np.asarray(farr(em["ec"]["istarget"])).ravel().astype(bool)][0])
+    else:
+        targetid = int(_i(comp["endo_var"])[0])
+    pn = ctx.param_names
+    alpha = [pn[i - 1] for i in _i(em["mce"]["alpha"])]
+    beta = pn[int(_f(em["discount_index"])[0]) - 1]
+    target, transformations = _aux_chain(ctx, ctx.endo_names[targetid - 1])
+
+    def wrap(v):
+        for t in reversed(transformations):
+            v = f"{t}({v})"
+        return v
+
+    expression, A1 = "", "1"
+    for i, a in enumerate(alpha, 1):
+        expression = f"{expression}-{a}*({beta}^{i})*{auxname}({i})"
+        A1 = f"{A1}+{a}"
+    AB = "1"
+    for i, a in enumerate(alpha, 1):
+        AB = f"{AB}+{a}*{beta}^{i}"
+    expression = f"{expression}+({A1})"
+    if comp is not None and comp.get("kind") == "ll":
+        return f"{expression}*({AB})*{wrap(target)}", ""
+    expression = f"{expression}*(diff({wrap(target)})"
+    n = len(alpha)
+    for i in range(1, n):
+        tmp = f"{alpha[i]}*{beta}^{i + 1}"
+        for j in range(i + 1, n):
+            tmp = f"{tmp}+{alpha[j]}*{beta}^{j + 1}"       # Dynare's alphaid(j+1)*betaid^(j+1)
+        expression = f"{expression}-({tmp})*diff({wrap(f'{target}({i})')})"
+    expression += ")"
+    info = em if comp is None else comp
+    growth = _growth_term(ctx, info) if "growth_neutrality_param_index" in info else ""
     return expression, growth
