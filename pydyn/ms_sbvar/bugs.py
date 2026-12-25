@@ -12,7 +12,7 @@ from __future__ import annotations
 AS_DYNARE = {
     "restrictions_in_var_order",    # svar_identification: the columns of Qi, Ri follow the var statement, the data follow varobs
     "labels_in_var_order",          # figures: series are in varobs order, their names are taken from the var statement
-    "transition_restrictions",      # markov_switching(restrictions=): stored and never handed to the C programs
+    "transition_restrictions",      # markov_switching(restrictions=) never reaches the C programs, which always get "neighbours only"
     "mdd_negative",                 # ms_compute_mdd: a negative log density is not recognised, the result is -1
     "oo_ms_replaced",               # every command replaces oo_.ms by the four matrices: maxparams and the log densities are lost
     "mean_center_ignored",          # ms_compute_mdd(use_mean_center): the flag has another name in the C program

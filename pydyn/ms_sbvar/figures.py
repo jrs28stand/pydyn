@@ -25,7 +25,8 @@ def _save(box, tag, folder, name, caption, tex_names):
     stem = f"{tag}/Output/{folder}/{name.replace(' ', '_')}"
     tex = s.opt_flag("TeX")
     formats = [f for f in ("eps", "pdf") if s.opt_flag("graph_save_formats." + f) or (f == "eps" and tex)]
-    s.gfx.saveas(stem, formats)
+    if formats:
+        s.gfx.saveas(stem, formats)
     if tex:
         text = "" if box.bug("tex_begin_figure") else "\\begin{figure}\n"
         text += "".join("\\psfrag{%s}[1][][0.5][0]{%s}\n" % p for p in tex_names)
@@ -122,7 +123,7 @@ def variance_decomposition(box, data, title, tag, regime=None):
     s, gfx, names = box.s, box.s.gfx, box.labels()
     n = len(names)
     if n > len(COLOURS) and box.bug("variance_colours"):
-        raise MatlabError(f"index (9,_): out of bound; value 9 out of bound 8 (plot_ms_variance_decomposition.m has colours for eight variables, "
+        raise MatlabError(f"colors(9,_): out of bound 8 (dimensions are 8x3) (plot_ms_variance_decomposition.m has colours for eight variables, "
                           f"the model has {n}; the results are in {tag}/Variance_Decomposition)")
     if not s.fig_on():
         return
@@ -150,7 +151,7 @@ def sbvar_data(box, by_period, names, freq):
         return
     gfx, x = box.s.gfx, by_period[0, 0] + (by_period[0, 1] + np.arange(len(by_period)) - 1) / freq
     for i, v in enumerate(names):
-        gfx.figure()
+        gfx.figure("")
         gfx.plot(x, by_period[:, 2 + i] / 100)
         gfx.xlabel(v)
 
@@ -160,7 +161,7 @@ def sbvar_irf(box, imf, names, on):
     if not on or not box.s.fig_on():
         return
     gfx, n, x = box.s.gfx, len(names), np.arange(1.0, len(imf) + 1)
-    gfx.figure()
+    gfx.figure("")
     for i in range(n):
         low, high = min(imf[:, j * n + i].min() for j in range(n)), max(imf[:, j * n + i].max() for j in range(n))
         for j in range(n):
@@ -179,7 +180,7 @@ def sbvar_forecast(box, both, actual, names, freq, label, on):
     if not on or not box.s.fig_on():
         return
     gfx, n = box.s.gfx, len(names)
-    gfx.figure()
+    gfx.figure("")
     for i, v in enumerate(names):
         gfx.subplot(n, 1, i + 1)
         gfx.plot(actual[:, 0] + actual[:, 1] / freq, actual[:, 2 + i] / 100)

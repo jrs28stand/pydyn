@@ -273,14 +273,14 @@ class Toolbox:
             out.append(setup.Chain(durations, *which))
         if not out:
             raise MatlabError("options_.ms.ms_chain is missing: declare a Markov chain with markov_switching")
-        if any(limits):
-            if self.bug("transition_restrictions"):
-                from ..options import warn_once
-                warn_once(self.s.model, "markov_switching(restrictions): Dynare 7.2 stores the restrictions on the transition matrix and does not hand "
-                                        "them to its C programs; they have no effect, here as there", stacklevel=2)
-            else:
-                for c, rows in zip(out, limits):
-                    c.restrict(rows)
+        if not self.bug("transition_restrictions"):
+            for c, rows in zip(out, limits):
+                c.restrict(rows)
+        elif any(limits) or any(len(c.durations) > 2 for c in out):
+            from ..options import warn_once
+            warn_once(self.s.model, "markov_switching: Dynare 7.2 ignores the option restrictions, and with three regimes or more it allows only "
+                                    "moves to a neighbouring regime (from 1 to 2, not from 1 to 3), with equal probabilities up and down; so does pydyn",
+                      stacklevel=2)
         return out
 
     def regimes(self):
@@ -596,7 +596,7 @@ class Toolbox:
             return True
         Q, R, n = self.cells("Qi"), self.cells("Ri"), len(self.names())
         if Q is None or R is None:
-            raise MatlabError("index (1): out of bound; value 1 out of bound 0 (svar_global_identification_check reads the exclusions of the "
+            raise MatlabError("matrix cannot be indexed with { (svar_global_identification_check reads the exclusions of the "
                               "svar_identification block; Dynare 7.2 does not look for upper_cholesky or lower_cholesky there)")
         ok = numerics.globally_identified(n, self.integer("nlags", 1, 0), *self.ordered(Q, R, n), self.s.rng)
         self.say("\nThe sufficient condition for SBVAR identification is met\n" if ok else
