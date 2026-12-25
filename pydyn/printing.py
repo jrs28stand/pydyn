@@ -448,15 +448,10 @@ class PrintingMixin:
         if not self.quiet:
             self._say("", f"Log data density [Laplace approximation] is {_g(value, '%f')}.", "")
 
-    def print_posterior_table(self, est, stats, acceptance=None):
+    def print_posterior_table(self, est, stats):
         """``GetPosteriorParametersStatistics.m``; ``stats`` are pydyn's posterior statistics of the draws."""
         if self.quiet:
             return
-        if acceptance is not None:
-            acc = np.ravel(np.asarray(acceptance, float))
-            if acc.size and np.all(np.isfinite(acc)):
-                self._say("", "Estimation::mcmc: Current acceptance ratio per chain:",
-                          *[f"{'':55}Chain {i + 1:>2}: {100 * a:g}%" for i, a in enumerate(acc)])
         md = self.oo_.get("MarginalDensity")
         md = md if md is not None else {}
         self._say("", "", "ESTIMATION RESULTS", "")
@@ -479,6 +474,67 @@ class PrintingMixin:
                            f"{_g(stats.hpd_inf[i], '%11.4f')} {_g(stats.hpd_sup[i], '%11.4f')} "
                            f"{_PRIOR_NAMES[int(pr.shape[i])]:>8} {_g(pr.p2[i], '%12.4f')}")
             self._say(*out)
+
+    # ------------------------------------------------------------------ posterior_sampler.m, CutSample.m, mcmc_diagnostics.m
+    def print_sampler_summary(self, record, max_nruns):
+        """The diagnostic output at the end of ``posterior_sampler.m``; ``record``: the last mh-history file."""
+        if self.quiet:
+            return
+        md = np.atleast_2d(np.asarray(record["MhDraws"], float))
+        files = int(np.sum(md[:, 1]))
+        chains = lambda v, fmt: [f"{'':55}Chain {i + 1:>2}: {fmt(a)}" for i, a in enumerate(np.ravel(v))]     # noqa: E731
+        tag = "Estimation::mcmc: "
+        acc = np.asarray(record["AcceptanceRatio"], float)
+        self._say("", f"{tag}Number of mh files: {files} per block.",
+                  f"{tag}Total number of generated files: {files * acc.size}.",
+                  f"{tag}Total number of iterations: {(files - 1) * max_nruns + int(md[-1, 2])}.",
+                  f"{tag}Current acceptance ratio per chain:", *chains(acc, lambda a: f"{100 * a:g}%"))
+        evals = record.get("FunctionEvalPerIteration")
+        if evals is not None and np.size(evals) and np.nanmax(np.asarray(evals, float)) > 1:
+            self._say(f"{tag}Current function evaluations per iteration:",
+                      *chains(np.asarray(evals, float), lambda a: f"{a:g}"))
+
+    def print_cut_sample(self, total_draws, total_files, first_file, first_line, first_draw):
+        if self.quiet:
+            return
+        tag = "Estimation::mcmc: "
+        self._say(f"{tag}Total number of MH draws per chain: {total_draws}.",
+                  f"{tag}Total number of generated MH files: {total_files}.",
+                  f"{tag}I'll use mh-files {first_file} to {total_files}.",
+                  f"{tag}In MH-file number {first_file} I'll start at line {first_line}.",
+                  f"{tag}Finally I keep {total_draws - first_draw + 1} draws per chain.", "")
+
+    def print_inefficiency_factors(self, names, ifac):
+        """``ifac``: chains x parameters."""
+        if not self._printing():
+            return
+        ifac = np.atleast_2d(np.asarray(ifac, float))
+        self._table("MCMC Inefficiency factors per block", ["Parameter"] + [f"Block {j + 1}" for j in range(ifac.shape[0])],
+                    names, ifac.T, _width(names) + 2, 12, 3)
+        self._say("")
+
+    def print_geweke(self, names, table, chain, taper_steps, first, last_begin, first_end, draws):
+        """One chain's Geweke table; ``table``: parameters x (mean, std, p-values)."""
+        if self.quiet:
+            return
+        self._say("", "", f"Convergence diagnostics results for chain {chain}.", "",
+                  f"Geweke (1992) Convergence Tests, based on means of draws {first} to {last_begin} vs {first_end} to {draws} "
+                  f"for chain {chain}.", "p-values are for Chi2-test for equality of means.")
+        if not self.opt_flag("noprint"):
+            self._table("", ["Parameter", "Post. Mean", "Post. Std", "p-val No Taper"]
+                        + [f"p-val {t}% Taper" for t in taper_steps], names, table, 3, 12, 3)
+        self._say("", "")
+
+    def print_raftery_lewis(self, names, r, qrs, chain):
+        if not self._printing():
+            return
+        data = np.column_stack([np.ravel(r[k]) for k in ("M_burn", "N_prec", "N_total", "k_thin")]).astype(float)
+        data = np.vstack([data, data.max(axis=0)])
+        labels = list(names) + ["Maximum"]
+        self._table(f"Raftery/Lewis (1992) Convergence Diagnostics, based on quantile q={qrs[0]:4.3f} with precision "
+                    f"r={qrs[1]:4.3f} with probability s={qrs[2]:4.3f} for chain {chain}.",
+                    ["Variables", "M (burn-in)", "N (req. draws)", "N+M (total draws)", "k (thinning)"], labels, data,
+                    _width(labels) + 2, 10, 0)
 
     # ------------------------------------------------------------------ osr
     def print_osr(self, params, value):

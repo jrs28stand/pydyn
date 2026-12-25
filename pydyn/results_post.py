@@ -20,7 +20,9 @@ from __future__ import annotations
 
 import warnings
 
+import math
 import numpy as np
+from . import matlab as _ml
 
 from .dynare_bugs import dynare_bug
 from .matlab import Cell, Struct, Tainted, _F, farr
@@ -425,8 +427,11 @@ class ConvergenceMixin:
             ifac = _post.inefficiency_factors(mc, float(self.opt("mh_drop", 0.5)))
             mh_files.store_inefficiency_factors(self, est, ifac)
             self.tex_inefficiency_factors(est, ifac)
+            self.print_inefficiency_factors([_dynare_parameter_name(est, n) for n in est.names], ifac)
         if method != "slice" and T <= 2000:
-            return                                   # "MCMC convergence diagnostics are not computed ..."
+            warnings.warn("MCMC convergence diagnostics are not computed because the total number of iterations is not bigger "
+                          "than 2000!")
+            return
         names = [_dynare_parameter_name(est, n) for n in est.names]
         gi = self.opt("convergence.geweke.geweke_interval", [0.2, 0.5])
         gi = np.atleast_1d(np.asarray(gi, float))
@@ -434,6 +439,10 @@ class ConvergenceMixin:
         drop = float(self.opt("mh_drop", 0.5))
         gw = _post.geweke(mc, tuple(gi), tuple(ts), drop)
         items = []
+        first = max(1, int(math.ceil(drop * T)))
+        round_ = lambda v: int(math.floor(v + 0.5))                                                     # noqa: E731
+        span = (first, first + round_(gi[0] * T * (1 - drop)), first + round_(gi[1] * T * (1 - drop)), T)
+        printed_rl = []
         for b in range(nb):
             st = R.rstruct("oo_.convergence.geweke")
             for j, nm in enumerate(names):
@@ -445,8 +454,9 @@ class ConvergenceMixin:
                 e["prob_chi2_test"] = R.row(gw["prob_chi2_test"][b, j])
                 st[nm] = e
             items.append(st)
-            self.tex_geweke(est, np.column_stack([gw["moments"]["posteriormean"][b], gw["moments"]["posteriorstd"][b], gw["prob_chi2_test"][b]]),
-                            T, gi, ts, drop, b + 1)
+            table = np.column_stack([gw["moments"]["posteriormean"][b], gw["moments"]["posteriorstd"][b], gw["prob_chi2_test"][b]])
+            self.tex_geweke(est, table, T, gi, ts, drop, b + 1)
+            printed_rl.append(table)
         conv = R.rstruct("oo_.convergence")
         conv["geweke"] = StructArray(items, "oo_.convergence.geweke is a struct array")
         if self.opt_flag("convergence.rafterylewis.indicator"):
@@ -466,13 +476,19 @@ class ConvergenceMixin:
                 e["parameter_names"] = R.cellstr(names)
                 ritems.append(e)
                 self.tex_raftery_lewis(est, r, qrs, b + 1)
+                self.print_geweke(names, printed_rl[b], b + 1, ts, *span)
+                self.print_raftery_lewis(names, r, qrs, b + 1)
             conv["raftery_lewis"] = StructArray(ritems, "oo_.convergence.raftery_lewis is a struct array")
         if "raftery_lewis" not in conv:
+            for b in range(nb):
+                self.print_geweke(names, printed_rl[b], b + 1, ts, *span)
             # mcmc_diagnostics.m sets oo_.convergence.raftery_lewis(block).parameter_names whatever the indicator says
             conv["raftery_lewis"] = StructArray([self._rl_names_only(names) for _ in range(nb)],
                                                 "oo_.convergence.raftery_lewis is a struct array")
         self.set_oo("convergence", conv)
         if nb > 1:
+            if not self.quiet:
+                _ml._emit("Univariate convergence diagnostic, Brooks and Gelman (1998):\n\n")
             self.fig_brooks_gelman(est, mc, names)
 
 

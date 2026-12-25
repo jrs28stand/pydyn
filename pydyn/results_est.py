@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import re
+import math
 import warnings
 from pathlib import Path
 
@@ -955,6 +956,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self.fig_prior_posterior(est)
         elif mc is not None:
             self._set_metropolis_smc(mc)
+        pending, self._pending_table = getattr(self, "_pending_table", None), None
+        if pending is not None:
+            self.print_posterior_table(*pending)
         if mc is not None and not smc and load_mh and self.opt_flag("load_results_after_load_mh"):
             self._load_results_after_load_mh()
         if mc is not None:
@@ -1177,6 +1181,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 self._tune_jscale(est, mode, kw)
             mc = mh_files.run_session(self, est, mode, seed, kw, replic, int(est.options["mh_nblck"]),
                                       bool(self.opt_flag("load_mh_file")), bool(self.opt_flag("mh_recover")), use_mh_cov)
+            self.print_sampler_summary(mh_files.MHStore(self).load_last_record(),
+                                       int(math.ceil(float(self.opt("MaxNumberOfBytes", 1e8)) / (est.n + 2) / 8)))
             mh_files.cut_sample(self, est, float(est.options["mh_drop"]))
         fr = getattr(mc, "final_rng", None)
         if fr is not None:
@@ -2611,7 +2617,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self._set_dime_mode(est, dime)
             return np.asarray(stats.mean, float)
         if online is not None:          # no marginal density, no mode
-            self.print_posterior_table(est, stats)
+            self._pending_table = (est, stats)       # printed after mcmc_diagnostics, as Dynare
             return np.asarray(stats.mean, float)
         md = self.oo_.get("MarginalDensity")
         new = R.rstruct("oo_.MarginalDensity")
@@ -2621,7 +2627,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if smc:         # dynare_estimation_1.m: oo_.MarginalDensity.hssmc / .dsmh; marginal_density.m is not called
             md[mc_smc.method] = _F(float(mc_smc.log_marginal_density))
             self.set_oo("MarginalDensity", md)
-            self.print_posterior_table(est, stats)
+            self._pending_table = (est, stats)       # printed after mcmc_diagnostics, as Dynare
             return np.asarray(stats.mean, float)
         try:
             tol = _opt.matlab_option(self.model, "marginal_data_density.harmonic_mean.tolerance", default=0.01)
@@ -2635,7 +2641,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self.set_oo("MarginalDensity", md)
         from .gsa_rmse import store_posterior_mean
         store_posterior_mean(self, est, *moments)
-        self.print_posterior_table(est, stats, getattr(mc, "acceptance_rate", None))
+        self._pending_table = (est, stats)       # printed after mcmc_diagnostics, as Dynare
         return np.asarray(stats.mean, float)
 
     def _set_metropolis_smc(self, mc):
