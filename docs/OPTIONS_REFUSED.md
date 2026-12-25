@@ -100,7 +100,7 @@ The other A rows are still refused.
 |---|---|---|---|---|
 | `varexo_det` with `loglinear`: forecast | Forecast with known future shocks, log-linear model | works (R) | yes. **pydyn returns NaN silently for `forecast` after `stoch_simul(loglinear)`: a pydyn bug** | small, 1 h |
 | `options_.solve_randomize_initial_guess = false` | Do not redraw a bad starting point of the steady state | works (R: stops where the default redraws) | yes | small, 0.5 h |
-| `options_.plot_shock_decomp.q2a` | Quarterly-to-annual squeeze of a decomposition | works (S) | partly | medium, 2 h |
+| `options_.plot_shock_decomp.q2a` | Annual squeeze of a quarterly realtime decomposition | works (S) | no: needs `annualized_shock_decomposition.m` (340 lines), `quarterly2annual` and the `aoa` plot, which only act on a realtime decomposition. Left refused: more than two hours | large, 4 h |
 
 ### OccBin
 
