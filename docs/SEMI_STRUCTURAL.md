@@ -85,28 +85,28 @@ there is nothing to compare.
 ## Bugs of Dynare 7.2
 
 pydyn corrects these by default, `pydyn.dynare(..., replicate_dynare_bugs=True)` reproduces Dynare, and a run that reaches one says so
-(`DynareBugWarning`, once per run; calls from Python on the workspace of a run belong to that run).  Each has a section in the README.
+(`DynareBugWarning`, once per run; calls from Python on the workspace of a run belong to that run).  Each has a section in `docs/DYNARE_BUGS.md`.
 All were reproduced under Octave 8.4; `tests/test_semistructural_fixes.py` runs both behaviours of each against values that do not
 come from pydyn.
 
 | Bug | Dynare 7.2 |
 |---|---|
-| [`surgibbs-wishart-scale`](../README.md#dynare-bug-surgibbs-wishart-scale) | `surgibbs`: scale of the inverse Wishart draw |
-| [`sur-standard-errors`](../README.md#dynare-bug-sur-standard-errors) | Standard errors of `sur` |
-| [`sur-durbin-watson`](../README.md#dynare-bug-sur-durbin-watson) | Durbin-Watson statistic of `sur` |
-| [`ols-term-sign-dropped`](../README.md#dynare-bug-ols-term-sign-dropped) | A subtracted term without a parameter |
-| [`contributions-parameter-names`](../README.md#dynare-bug-contributions-parameter-names) | `plot_contributions`: parameters called `b`, `e`, `i`, `j` |
-| [`surgibbs-tags-ignored`](../README.md#dynare-bug-surgibbs-tags-ignored) | `surgibbs` with a model name ignores the equation tags |
-| [`surgibbs-sigma-not-stored`](../README.md#dynare-bug-surgibbs-sigma-not-stored) | `surgibbs` does not store `M_.Sigma_e` |
-| [`dyn-ols-update-params`](../README.md#dynare-bug-dyn-ols-update-params) | `dyn_ols` with `update_params = false` |
-| [`gibbs-density-unsorted`](../README.md#dynare-bug-gibbs-density-unsorted) | Bandwidth of the posterior densities of the Gibbs samplers |
-| [`evaluate-lags-cut`](../README.md#dynare-bug-evaluate-lags-cut) | `equation.evaluate` cuts lags and leads at the ends of the range |
-| [`residual-removed-as-text`](../README.md#dynare-bug-residual-removed-as-text) | Removal of a residual by its text |
-| [`aggregate-loses-tags`](../README.md#dynare-bug-aggregate-loses-tags) | `aggregate` loses equation tags |
-| [`ols-param-names-unchecked`](../README.md#dynare-bug-ols-param-names-unchecked) | Unknown parameter names in `param_names` |
-| [`surgibbs-five-arguments`](../README.md#dynare-bug-surgibbs-five-arguments) | `surgibbs` with five arguments |
-| [`pooled-ols-no-common`](../README.md#dynare-bug-pooled-ols-no-common) | `pooled_ols` without common parameters |
-| [`contributions-lead-message`](../README.md#dynare-bug-contributions-lead-message) | `plot_contributions` on an equation with a lead |
+| [`surgibbs-wishart-scale`](DYNARE_BUGS.md#dynare-bug-surgibbs-wishart-scale) | `surgibbs`: scale of the inverse Wishart draw |
+| [`sur-standard-errors`](DYNARE_BUGS.md#dynare-bug-sur-standard-errors) | Standard errors of `sur` |
+| [`sur-durbin-watson`](DYNARE_BUGS.md#dynare-bug-sur-durbin-watson) | Durbin-Watson statistic of `sur` |
+| [`ols-term-sign-dropped`](DYNARE_BUGS.md#dynare-bug-ols-term-sign-dropped) | A subtracted term without a parameter |
+| [`contributions-parameter-names`](DYNARE_BUGS.md#dynare-bug-contributions-parameter-names) | `plot_contributions`: parameters called `b`, `e`, `i`, `j` |
+| [`surgibbs-tags-ignored`](DYNARE_BUGS.md#dynare-bug-surgibbs-tags-ignored) | `surgibbs` with a model name ignores the equation tags |
+| [`surgibbs-sigma-not-stored`](DYNARE_BUGS.md#dynare-bug-surgibbs-sigma-not-stored) | `surgibbs` does not store `M_.Sigma_e` |
+| [`dyn-ols-update-params`](DYNARE_BUGS.md#dynare-bug-dyn-ols-update-params) | `dyn_ols` with `update_params = false` |
+| [`gibbs-density-unsorted`](DYNARE_BUGS.md#dynare-bug-gibbs-density-unsorted) | Bandwidth of the posterior densities of the Gibbs samplers |
+| [`evaluate-lags-cut`](DYNARE_BUGS.md#dynare-bug-evaluate-lags-cut) | `equation.evaluate` cuts lags and leads at the ends of the range |
+| [`residual-removed-as-text`](DYNARE_BUGS.md#dynare-bug-residual-removed-as-text) | Removal of a residual by its text |
+| [`aggregate-loses-tags`](DYNARE_BUGS.md#dynare-bug-aggregate-loses-tags) | `aggregate` loses equation tags |
+| [`ols-param-names-unchecked`](DYNARE_BUGS.md#dynare-bug-ols-param-names-unchecked) | Unknown parameter names in `param_names` |
+| [`surgibbs-five-arguments`](DYNARE_BUGS.md#dynare-bug-surgibbs-five-arguments) | `surgibbs` with five arguments |
+| [`pooled-ols-no-common`](DYNARE_BUGS.md#dynare-bug-pooled-ols-no-common) | `pooled_ols` without common parameters |
+| [`contributions-lead-message`](DYNARE_BUGS.md#dynare-bug-contributions-lead-message) | `plot_contributions` on an equation with a lead |
 
 ## `equation.evaluate` and differences on the left-hand side
 

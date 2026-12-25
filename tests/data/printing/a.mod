@@ -1,0 +1,16 @@
+var c k z y; varexo e u; parameters alpha beta delta rho sigma;
+alpha=0.33; beta=0.99; delta=0.025; rho=0.95; sigma=2;
+model;
+c^(-sigma)=beta*c(+1)^(-sigma)*(alpha*exp(z(+1))*k^(alpha-1)+1-delta);
+y=exp(z)*k(-1)^alpha + u;
+c+k=y+(1-delta)*k(-1);
+z=rho*z(-1)+e;
+end;
+initval; z=0; k=28; c=2.3; y=3; end;
+shocks; var e; stderr 0.007; var u; stderr 0.01; var e,u = 0.00001; end;
+resid;
+model_info;
+model_diagnostics;
+steady;
+check;
+stoch_simul(order=1, irf=10, conditional_variance_decomposition=[1 4]);

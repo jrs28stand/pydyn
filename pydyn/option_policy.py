@@ -356,6 +356,25 @@ SPECS = {
         harmless=frozenset(),
         refused=frozenset(),
     ),
+    # heterogeneous agents: pydyn/heterogeneity, docs/HETEROGENEITY.md (the names of the first two are fields of options_.heterogeneity)
+    'heterogeneity_load_steady_state': dict(
+        honoured=frozenset({'steady_state_file_name', 'steady_state_variable_name', 'check.tolf'}), harmless=frozenset(), refused=frozenset(),
+    ),
+    'heterogeneity_compute_steady_state': dict(
+        honoured=frozenset({
+            'steady_state_file_name', 'steady_state_variable_name', 'forward.max_iter', 'forward.tol', 'forward.check_every', 'forward.verbosity',
+            'time_iteration.max_iter', 'time_iteration.tol', 'time_iteration.learning_rate', 'time_iteration.verbosity',
+            'time_iteration.solver_tolf', 'time_iteration.solver_tolx', 'time_iteration.solver_factor', 'time_iteration.solver_max_iter',
+            'time_iteration.solver_stop_on_error', 'time_iteration.early_stopping', 'calibration.tolf', 'calibration.max_iter',
+            'calibration.verbosity', 'calibration.target_equations'
+        }),
+        harmless=frozenset(), refused=frozenset(),
+    ),
+    'heterogeneity_solve': dict(honoured=frozenset({'truncation_horizon'}), harmless=frozenset(), refused=frozenset()),
+    'heterogeneity_simulate': dict(
+        honoured=frozenset({'irf', 'periods', 'irf_shocks', 'relative_irf', 'drop'}),
+        harmless=frozenset({'nograph', 'nodisplay', 'graph_format', 'TeX', 'impulse_responses.plot_threshold', 'noprint'}), refused=frozenset(),
+    ),
     # the Markov-switching SBVARs: pydyn/ms_sbvar, docs/MS_SBVAR.md.  In SPECS each option is honoured, or without effect as in Dynare (NO_EFFECT)
     'markov_switching': dict(
         honoured=frozenset({'ms.chain', 'ms.duration', 'ms.number_of_lags', 'ms.number_of_regimes', 'ms.parameters', 'ms.restrictions'}),
@@ -544,7 +563,10 @@ SPECS = {
 #: why a refused option is refused (first matching prefix; the default says it is not implemented)
 REFUSAL_REASONS = (
     ('ms.free_parameters', 'no code of Dynare 7.2 reads it: Dynare goes on with the estimated parameters without a word'),
-    ("filter.particle.", "the OccBin particle filter is not implemented"),
+    ("filter.particle.", "Dynare's OccBin particle filter is not ported"
+     "; pydyn's own particle filter for models with occbin constraints is options_.occbin.obc_filter = 'particle'; (docs/OBC_PARTICLE.md: one constraint, measurement error on every observable)"),
+    ("filter.init_periods_using_particles", "Dynare's OccBin particle filter is not ported"
+     "; pydyn's own particle filter for models with occbin constraints is options_.occbin.obc_filter = 'particle'; (docs/OBC_PARTICLE.md: one constraint, measurement error on every observable)"),
     ("posterior_importance_sampling.", "importance sampling of the posterior is not implemented"),
     ("irf_opt.", "generalised impulse responses (EM / analytical GIRF) are not implemented"),
     ("shock_decomp.", "this realtime shock decomposition option is not implemented"),
@@ -670,6 +692,7 @@ def refused_options(statement, options):
 
 #: options that Dynare 7.2's preprocessor writes into options_ and that change nothing there: {(statement, option): reason}
 NO_EFFECT = {
+    ("heterogeneity_simulate", "drop"): "simulate_stochastic_shocks.m starts the path from truncation_horizon - 1 earlier shocks and drops nothing",
     ("calib_smoother", "updated_covariance"): "none of its filters and smoothers reads options_.updated_covariance",
     ("estimation", "updated_covariance"): "only +gsa/run.m names options_.updated_covariance; no filter or smoother reads it",
     ("shock_decomposition", "updated_covariance"): "none of its filters and smoothers reads options_.updated_covariance",
@@ -753,7 +776,8 @@ _promote("perfect_foresight_with_expectation_errors_solver", ["simul.check_jacob
 _promote("estimation", sorted(k for k in SPECS["estimation"]["refused"] if k.startswith("particle.")))
 # the sub-settings of the OccBin particle filter: read only when that filter runs, and pydyn refuses to switch it on
 # (filter_particle_status, filter_init_periods_using_particles)
-NO_EFFECT.update({("occbin_setup", k): "only the OccBin particle filter reads it, and that filter is off"
+NO_EFFECT.update({("occbin_setup", k): "only Dynare's OccBin particle filter reads it, which is not ported (pydyn's own particle filter is "
+                  "options_.occbin.obc_filter = 'particle';)"
                   for k in SPECS["occbin_setup"]["refused"] if k.startswith("filter.particle.")})
 for _name, _k in NO_EFFECT:                    # accepted, with a warning (no_effect)
     if _k in SPECS[_name]["refused"]:

@@ -43,7 +43,7 @@ acceptance runs start without them.
 
 ## Differences from Dynare
 
-Dynare bugs, corrected by default and reproduced with `replicate_dynare_bugs=True` (README, "Dynare bugs pydyn corrects"):
+Dynare bugs, corrected by default and reproduced with `replicate_dynare_bugs=True` (docs/DYNARE_BUGS.md):
 
 * `record.FunctionEvalPerIteration` of the chains `mh_recover` completes or finds complete: Dynare stores the acceptance ratio.
 * `mh_recover` when the crashed run had saved two or more files of a chain: Dynare overwrites the first of them and never writes the last

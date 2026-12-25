@@ -34,6 +34,7 @@ function y = accept_strip(x, depth)
     y = cell(size(x));
     for i = 1:numel(x), y{i} = accept_strip(x{i}, depth + 1); end
   elseif isnumeric(x) || islogical(x)
+    if issparse(x) && numel(x) > 1e6, y = x; return; end   % heterogeneous agents: transition matrices
     if issparse(x), x = full(x); end
     if numel(x) > 5e6, y = []; else, y = x; end
   elseif ischar(x)

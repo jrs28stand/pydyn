@@ -63,7 +63,8 @@ def fminsearch(fcn, x0, tol_x=1e-4, tol_f=1e-4, max_fun_evals=None, max_iter=Non
         with np.errstate(invalid="ignore"):
             step_f = np.max(np.abs(f[0] - f[1:]))
         if size_simplex <= tol_x and step_f <= tol_f:
-            msg = "Algorithm converged.\n"
+            msg = (f"Algorithm converged.  Simplex size {size_simplex:9.4e} <= {tol_x:9.4e} and step in function value "
+                   f"{step_f:9.4e} <= {tol_f:9.4e}\n")
             exitflag = 1
             break
         vbar = np.sum(V[:, :n], axis=1) / n

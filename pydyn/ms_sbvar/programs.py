@@ -30,8 +30,10 @@ class ProgramError(Exception):
 
 
 def find(name):
-    """The path of a program: ``$PYDYN_MSBVAR_DIR``, then ``msbvar/`` next to the package."""
-    places = [os.environ.get("PYDYN_MSBVAR_DIR"), Path(__file__).resolve().parents[2] / "msbvar"]
+    """The path of a program: ``$PYDYN_MSBVAR_DIR``, then ``msbvar/`` next to the package, then the user's folder
+    (:func:`pydyn.korder.user_lib_dir`)."""
+    from ..korder import user_lib_dir
+    places = [os.environ.get("PYDYN_MSBVAR_DIR"), Path(__file__).resolve().parents[2] / "msbvar", user_lib_dir() / "msbvar"]
     for p in places:
         if p:
             f = Path(p) / name

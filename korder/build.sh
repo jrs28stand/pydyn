@@ -140,3 +140,10 @@ gcc -O2 -fPIC -c "$HERE/blas_switch.c" -o "$OBJ/own/blas_switch.o"
 g++ -std=gnu++20 -O2 -fPIC -c "$HERE/small_alloc.cc" -o "$OBJ/own/small_alloc.o"
 g++ -shared -fopenmp -Wl,-Bsymbolic-functions "$OBJ"/*.o "$F"/*.o "$OBJ"/own/*.o $BCLIBS -o "$HERE/libpydyn_korder.so" -lgfortran -llapack -lblas -lpthread
 echo "built $HERE/libpydyn_korder.so"
+# A copy in the user's folder, where an installed pydyn (pip install .) looks: $PYDYN_LIB_DIR, else $XDG_DATA_HOME/pydyn,
+# else ~/.local/share/pydyn (pydyn.korder.user_lib_dir).  Copied under another name and renamed: a running pydyn keeps its own.
+USERLIB=${PYDYN_LIB_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/pydyn}
+mkdir -p "$USERLIB"
+cp "$HERE/libpydyn_korder.so" "$USERLIB/libpydyn_korder.so.$$"
+mv "$USERLIB/libpydyn_korder.so.$$" "$USERLIB/libpydyn_korder.so"
+echo "copied to $USERLIB/libpydyn_korder.so (where an installed pydyn finds it)"

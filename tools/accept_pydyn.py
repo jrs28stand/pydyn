@@ -219,7 +219,7 @@ def run_mod(mod, scratch, out, timeout, args=()):
             warnings.simplefilter("ignore")
             t = time.time()
             with _replay_for(rel):
-                res = pydyn.dynare(path, *args, replicate_dynare_bugs=_replicate_bugs(),
+                res = pydyn.dynare(path, *args, replicate_dynare_bugs=_replicate_bugs(), quiet=True,
                                     order2_solver=os.environ.get("PYDYN_ACCEPT_ORDER2_SOLVER") or None)
             info["first_s"] = round(time.time() - t, 3)
             keep_tex(path.parent, Path(out) / "_tex" / rel, tex_before)          # the LaTeX files of the first run (docs/LATEX.md)
@@ -305,6 +305,9 @@ def main(argv=None):
             from accept_overrides import ref_dir_for
             rj = ref_dir_for(relid(m), ref) / (relid(m) + ".json")
             if not rj.exists() or (not a.all and json.loads(rj.read_text())["status"] != "ok"):
+                continue
+            made = json.loads(rj.read_text()).get("dynare_args")      # a file listed twice: the run with the reference's -D... arguments
+            if made is not None and e.get("dynare_args", []) != made and any(m in f["test"] and f.get("dynare_args", []) == made for f in entries):
                 continue
             if (out / (relid(m) + ".json")).exists() and not a.force:
                 continue

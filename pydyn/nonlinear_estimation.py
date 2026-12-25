@@ -129,6 +129,8 @@ def particle_options(raw: dict) -> tuple[nlf.ParticleOptions, dict]:
                 po.pruning = bool(v)
             elif sub == "particle_filter_options":
                 pfo = v
+            elif sub in ("unscented.alpha", "unscented.beta", "unscented.kappa"):
+                setattr(po, sub.replace(".", "_"), float(v))     # options_.particle.unscented.*, unchecked as in Dynare
             elif sub == "status":
                 pass
             elif sub.split(".")[0] in ("resampling", "proposal_approximation", "distribution_approximation",

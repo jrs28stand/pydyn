@@ -289,6 +289,18 @@ Dynare: `dynare_minimize_objective.m`. pydyn: `Estimation.mode` (`estimation.py`
 | MS3 | restrictions | `null` (`svd`) | `numerics.null`: dgesvd, Octave's tolerance | EXACT | 1 | same | none |
 | MS4 | marginal data density of `sbvar` | Gibbs sampler `fn_gibbsrvar.m` (`lu`, `qr`), Chib's identity | `_ckernels/ms_gibbs.c`, the same operations with the reference LAPACK; Python without it | EXACT | 1 | same; closed form for one variable | none |
 
+## 13c3. Heterogeneous agents (rows added 25 December 2026)
+
+| # | Option / place | Dynare | pydyn now | Current | Target | Evidence | Action |
+|---|---|---|---|---|---|---|---|
+| HA1 | choices at each point (`time_iteration_*`) | Fortran trust region on the Fischer-Burmeister form, all points in turn | `_ckernels/hank.c`, the same steps; the model's equations run from the preprocessor's generated functions | EXACT | 1 | `tests/test_heterogeneity.py` | none |
+| HA2 | calibration (`calibration_*`) | Broyden with bounds, `dgesv` | `heterogeneity.steady.broyden`; Octave mode: reference LAPACK | EXACT | 1 | same | none |
+| HA3 | distribution (`forward_*`) | iteration on the transition matrix | `hank.c` | EXACT | 1 | same | none |
+| HA4 | responses to news (`solve.m`) | all horizons of all variables in memory | horizon by horizon, only the variables needed; default mode: shocks first, then the grid | EXACT / EQUIV-U | 1 | same | none |
+| HA5 | stacked aggregate system | dense `mldivide` | Octave mode: the same; default: substitution of the equations that define one variable, then a smaller dense solve | EXACT / EQUIV-U | 1 | same; `hank_2a` 1e-12 | none |
+| HA6 | random path | double loop | Octave mode: the same order; default: convolution | EXACT / EQUIV-U | 1 | same | none |
+| HA7 | `rouwenhorst` | Fortran with gfortran's `matmul` and vector `exp` | the same operations up to 30 points; beyond, the library's fused products are not copied (1e-15) | EXACT up to 30 points | 1 | same | none |
+
 ## 13d. Balanced growth path (row added 25 December 2026)
 
 | # | Option / place | Dynare | pydyn now | Current | Target | Evidence | Action |

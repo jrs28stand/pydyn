@@ -8,7 +8,7 @@
 
 Every place where pydyn's behaviour depends on ``replicate_dynare_bugs`` is written ``if dynare_bug("<id>", replicate):``.
 :func:`dynare_bug` returns ``replicate`` unchanged and, as a side effect, emits a :class:`DynareBugWarning` that names the
-bug, points to its README section and says which behaviour the run is using and how to get the other one.  The call sits
+bug, points to its section of docs/DYNARE_BUGS.md and says which behaviour the run is using and how to get the other one.  The call sits
 where the buggy and the corrected paths differ for the input at hand, and a bug warns at most once per run (one
 ``pydyn.dynare()`` run, or one top-level call of a function such as ``pydyn.smoother.smooth``).
 
@@ -32,7 +32,7 @@ class DynareBugWarning(UserWarning):
 class Bug(NamedTuple):
     id: str
     title: str          # one line
-    anchor: str         # README anchor (``<a id="...">``)
+    anchor: str         # anchor in docs/DYNARE_BUGS.md (``<a id="...">``)
     api: str = ""       # function-level way to switch, if one exists
     noted: bool = False  # recorded only: no corrected path, no replicate switch, never warns (no call site)
 
@@ -623,7 +623,7 @@ def scoped(fn):
 def message(bug, replicate):
     api = f" (or {bug.api})" if bug.api else ""
     head = f"this run reaches a believed Dynare 7.2 bug: {bug.title}."
-    ref = f' See README, section "Dynare bugs pydyn corrects", #{bug.anchor}.'
+    ref = f' See docs/DYNARE_BUGS.md, #{bug.anchor}.'
     if replicate:
         return (f"{head} replicate_dynare_bugs=True: pydyn is REPRODUCING the bug (Dynare's output). For the corrected behaviour "
                 f"(the default) leave replicate_dynare_bugs out or set it False{api.replace('=True', '=False')}.{ref}")

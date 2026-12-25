@@ -130,24 +130,24 @@ One evaluation of the objective in the default mode takes about 0.2 to 0.3 ms in
 ## Differences from Dynare
 
 pydyn corrects these mistakes of Dynare 7.2 by default and reproduces them with `replicate_dynare_bugs=True`; each warns once per run and has a section
-in the README:
+in `docs/DYNARE_BUGS.md`:
 
 | Id | Dynare 7.2 |
 |---|---|
-| [`mom-j-test-includes-penalty`](../README.md#dynare-bug-mom-j-test-includes-penalty) | the J test of method_of_moments includes the prior penalty (penalized_estimator with a last weighting matrix that is not the optimal one) |
-| [`mom-smm-variance-factor`](../README.md#dynare-bug-mom-smm-variance-factor) | SMM's correction for simulation noise (1+1/tau) is missing from the standard errors, and the J test multiplies by it where the theory divides |
-| [`mom-bounded-support-measurement-errors`](../README.md#dynare-bug-mom-bounded-support-measurement-errors) | bounded_shock_support does not limit the measurement errors of SMM from above |
-| [`mom-duplicate-irf-periods`](../README.md#dynare-bug-mom-duplicate-irf-periods) | matched_irfs accepts a period that two entries of one variable and shock give, and the later value silently replaces the earlier |
-| [`mom-irf-new-shocks-each-evaluation`](../README.md#dynare-bug-mom-irf-new-shocks-each-evaluation) | IRF matching above order 1 draws new shocks at every evaluation, so the objective moves by itself |
-| [`mom-irf-table-row-names`](../README.md#dynare-bug-mom-irf-table-row-names) | the table that compares data and model impulse responses has the row names in another order than the numbers |
-| [`mom-jacobian-numerical-switch`](../README.md#dynare-bug-mom-jacobian-numerical-switch) | analytic_jacobian alone does not switch to numerical derivatives when the steady state file changes estimated parameters |
-| [`mom-prior-restriction-warning`](../README.md#dynare-bug-mom-prior-restriction-warning) | the warning that endogenous prior restrictions are ignored needs both kinds of restriction (&& for //) |
-| [`mom-order-3-stops`](../README.md#dynare-bug-mom-order-3-stops) | method_of_moments with order=3 or k_order_solver stops: options_mom_ has no field verbosity |
-| [`mom-analytic-standard-errors-stop`](../README.md#dynare-bug-mom-analytic-standard-errors-stop) | analytic_standard_errors stops when the steady state file changes estimated parameters: options_mom_ has no field dynatol |
-| [`mom-irf-file-other-folder`](../README.md#dynare-bug-mom-irf-file-other-folder) | IRF matching with an irf_matching_file in another folder stops after the estimation |
-| [`mom-prior-restrictions-file`](../README.md#dynare-bug-mom-prior-restrictions-file) | <fname>_prior_restrictions.m is not used by method_of_moments, and under Octave its presence breaks the saving of the results |
-| [`mom-linear-higher-order-stops`](../README.md#dynare-bug-mom-linear-higher-order-stops) | method_of_moments at order 2 or 3 on a linear model (its Hessian is equal to zero): order 1 is used; Dynare 7.2 stops there for GMM and SMM |
-| [`mom-simplex-penalized`](../README.md#dynare-bug-mom-simplex-penalized) | mode_compute=13 (lsqnonlin) with penalized_estimator stops at a parameter vector where the model cannot be solved: the vector of residuals has another length |
+| [`mom-j-test-includes-penalty`](DYNARE_BUGS.md#dynare-bug-mom-j-test-includes-penalty) | the J test of method_of_moments includes the prior penalty (penalized_estimator with a last weighting matrix that is not the optimal one) |
+| [`mom-smm-variance-factor`](DYNARE_BUGS.md#dynare-bug-mom-smm-variance-factor) | SMM's correction for simulation noise (1+1/tau) is missing from the standard errors, and the J test multiplies by it where the theory divides |
+| [`mom-bounded-support-measurement-errors`](DYNARE_BUGS.md#dynare-bug-mom-bounded-support-measurement-errors) | bounded_shock_support does not limit the measurement errors of SMM from above |
+| [`mom-duplicate-irf-periods`](DYNARE_BUGS.md#dynare-bug-mom-duplicate-irf-periods) | matched_irfs accepts a period that two entries of one variable and shock give, and the later value silently replaces the earlier |
+| [`mom-irf-new-shocks-each-evaluation`](DYNARE_BUGS.md#dynare-bug-mom-irf-new-shocks-each-evaluation) | IRF matching above order 1 draws new shocks at every evaluation, so the objective moves by itself |
+| [`mom-irf-table-row-names`](DYNARE_BUGS.md#dynare-bug-mom-irf-table-row-names) | the table that compares data and model impulse responses has the row names in another order than the numbers |
+| [`mom-jacobian-numerical-switch`](DYNARE_BUGS.md#dynare-bug-mom-jacobian-numerical-switch) | analytic_jacobian alone does not switch to numerical derivatives when the steady state file changes estimated parameters |
+| [`mom-prior-restriction-warning`](DYNARE_BUGS.md#dynare-bug-mom-prior-restriction-warning) | the warning that endogenous prior restrictions are ignored needs both kinds of restriction (&& for //) |
+| [`mom-order-3-stops`](DYNARE_BUGS.md#dynare-bug-mom-order-3-stops) | method_of_moments with order=3 or k_order_solver stops: options_mom_ has no field verbosity |
+| [`mom-analytic-standard-errors-stop`](DYNARE_BUGS.md#dynare-bug-mom-analytic-standard-errors-stop) | analytic_standard_errors stops when the steady state file changes estimated parameters: options_mom_ has no field dynatol |
+| [`mom-irf-file-other-folder`](DYNARE_BUGS.md#dynare-bug-mom-irf-file-other-folder) | IRF matching with an irf_matching_file in another folder stops after the estimation |
+| [`mom-prior-restrictions-file`](DYNARE_BUGS.md#dynare-bug-mom-prior-restrictions-file) | <fname>_prior_restrictions.m is not used by method_of_moments, and under Octave its presence breaks the saving of the results |
+| [`mom-linear-higher-order-stops`](DYNARE_BUGS.md#dynare-bug-mom-linear-higher-order-stops) | method_of_moments at order 2 or 3 on a linear model (its Hessian is equal to zero): order 1 is used; Dynare 7.2 stops there for GMM and SMM |
+| [`mom-simplex-penalized`](DYNARE_BUGS.md#dynare-bug-mom-simplex-penalized) | mode_compute=13 (lsqnonlin) with penalized_estimator stops at a parameter vector where the model cannot be solved: the vector of residuals has another length |
 
 Also:
 
@@ -155,7 +155,7 @@ Also:
   warns once; under `replicate_dynare_bugs` GMM and SMM stop as Dynare does (`ghxx`, `ghs2` missing) and IRF matching runs
   (`mom-linear-higher-order-stops`).  At `order = 3` Dynare stops for every method before that (`mom-order-3-stops`).
 - The analytic derivatives at order 3 (`analytic_standard_errors`, `analytic_jacobian`, `identification(order=3)`) have mistakes in Dynare 7.2
-  (registered bugs `ident-*` in the README). pydyn's corrected derivatives agree with the numerical ones.
+  (registered bugs `ident-*` in `docs/DYNARE_BUGS.md`). pydyn's corrected derivatives agree with the numerical ones.
 - `oo_.mom.verbose.*.optimization_info` has the message and the number of evaluations, not the run time.
 
 ## Refused

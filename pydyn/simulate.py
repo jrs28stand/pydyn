@@ -202,8 +202,12 @@ def _k_order_simul(dr, shocks, order, pruning, y0):
 
 
 def irf(dr, impulse, Sigma_e=None, periods=40, order=None, pruning=None, drop=100, replic=50,
-        rng=None, draws=None) -> np.ndarray:
+        rng=None, draws=None, model=None) -> np.ndarray:
     """Impulse responses, shape (periods, n_endo), deviations as Dynare reports them.
+
+    ``impulse`` is the vector of the shocks of the first period, or the name of one shock: a shock of one standard deviation
+    (with correlated shocks, its column of the Cholesky factor of ``Sigma_e``), as in ``oo_.irfs``.  A solution of
+    ``pydyn.first_order`` knows the names; with a dict of decision rules (``pydyn.k_order``) pass ``model=``.
 
     At order 1 this is the exact linear response. At higher orders it is Dynare's simulation-based
     generalised IRF: the average over ``replic`` random shock paths of the difference between the
@@ -211,6 +215,19 @@ def irf(dr, impulse, Sigma_e=None, periods=40, order=None, pruning=None, drop=10
     (periods + drop, n_shocks_with_variance, replic), standard normal) can be given to make the
     result reproducible; otherwise ``rng`` (a numpy Generator) is used.
     """
+    if isinstance(impulse, str):
+        names = model.exo_names if model is not None else getattr(dr, "exo_names", None)
+        if Sigma_e is None:
+            Sigma_e = model.Sigma_e if model is not None else getattr(dr, "Sigma_e", None)
+        if names is None or Sigma_e is None:
+            raise ValueError("irf: a shock given by name needs the model (model=m) with these decision rules")
+        if impulse not in names:
+            raise ValueError(f"irf: {impulse!r} is not a shock of the model (the shocks: {', '.join(names)})")
+        from .moments import get_lower_cholesky_covariance
+        i = list(names).index(impulse)
+        impulse = get_lower_cholesky_covariance(np.asarray(Sigma_e, float), 1e-14)[:, i]
+        if not impulse[i] > 5e-7:
+            raise ValueError(f"irf: the shock {names[i]} has no variance in the model's shocks block; pass a vector")
     dr = _as_dr(dr)
     order = dr.get("order", 1) if order is None else order
     impulse = np.asarray(impulse, float)

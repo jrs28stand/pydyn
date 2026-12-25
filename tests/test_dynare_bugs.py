@@ -1,4 +1,4 @@
-"""The Dynare-bug registry, its README anchors, and the DynareBugWarning at every ``replicate_dynare_bugs`` branch point."""
+"""The Dynare-bug registry, its anchors in docs/DYNARE_BUGS.md, and the DynareBugWarning at every ``replicate_dynare_bugs`` branch point."""
 import ast
 import io
 import re
@@ -19,7 +19,8 @@ FLAG_NAMES = {"replicate_dynare_bugs", "_replicate_dynare_bugs", "replicate_bugs
 COND = {"if", "and", "or", "not", "else"}
 #: flag lines that only move the flag around or give it a default, never choose between the paths
 PLUMBING = {
-    # Markov-switching VARs: behaviours without a ruling yet, listed in AS_DYNARE and docs/MS_SBVAR.md; registered once ruled
+    # Markov-switching VARs and heterogeneous agents: behaviours without a ruling yet, listed in AS_DYNARE, docs/MS_SBVAR.md and
+    # docs/HETEROGENEITY.md; registered once ruled
     ("bugs.py", 'return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))'),
     # behaviours of Dynare awaiting a ruling: kept in both modes behind a module's AS_DYNARE set, not registered bugs
     ("bgp.py", 'return f"{v:.17g}" if exact else f"{v:16.12f}"'),
@@ -65,7 +66,7 @@ def _calls():
 
 
 def test_registry_has_a_readme_anchor_each():
-    readme = (ROOT / "README.md").read_text()
+    readme = (ROOT / "docs" / "DYNARE_BUGS.md").read_text()
     assert "Dynare bugs pydyn corrects" in readme
     for b in DB.BUGS.values():
         assert b.id in b.anchor and b.title and "\n" not in b.title
@@ -118,7 +119,8 @@ def test_every_replicate_branch_point_goes_through_the_helper():
 
 def test_the_plumbing_allowlist_has_no_stale_entry():
     for fname, text in PLUMBING:
-        assert any(l.strip() == text for f in PKG.rglob(fname) for l in f.read_text().splitlines()), (fname, text)
+        files = list(PKG.rglob(fname))                              # the optional parts have files of the same name (bugs.py)
+        assert files and any(l.strip() == text for f in files for l in f.read_text().splitlines()), (fname, text)
 
 
 def test_warning_is_exported_and_filterable():
@@ -169,7 +171,7 @@ def _bug_warnings(w):
 
 def _check_text(msg, bug_id, replicate):
     b = DB.BUGS[bug_id]
-    assert b.title in msg and f"#{b.anchor}" in msg and "README" in msg and "believed Dynare 7.2 bug" in msg
+    assert b.title in msg and f"#{b.anchor}" in msg and "docs/DYNARE_BUGS.md" in msg and "believed Dynare 7.2 bug" in msg
     if replicate:
         assert "REPRODUCING" in msg and "leave replicate_dynare_bugs out" in msg
     else:

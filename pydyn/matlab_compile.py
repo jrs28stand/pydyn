@@ -360,6 +360,8 @@ class _Gen:
 
 def build(interp, f, funcs, sig, nargout):
     """The compiled function for the argument signature ``sig`` and ``nargout``, or None if the function is outside the subset."""
+    if any(type(x) is not _ml.FuncDef for x in funcs.values()):          # nested functions: the interpreter's scopes
+        return None
     g = _Gen(interp, f, funcs, sig, nargout)
     try:
         src = g.run(sig)

@@ -32,8 +32,7 @@ gradient evaluates exactly the same objective as one without.  The ``full`` anal
 second derivatives of the solution, is replaced by central differences of the analytic score (see
 :meth:`Estimation.analytic_hessian`).
 
-Dynare mistakes corrected here (reproduced with ``replicate_dynare_bugs``): see the README, section "Dynare bugs pydyn
-corrects" (the steady-state part of the filters accumulates the score of the presample periods, the initial covariance of
+Dynare mistakes corrected here (reproduced with ``replicate_dynare_bugs``): see docs/DYNARE_BUGS.md (the steady-state part of the filters accumulates the score of the presample periods, the initial covariance of
 ``lik_init=2`` with ``Harvey_scale_factor=0`` is taken as constant, csminwel and the other optimisers' re-evaluation of the
 gradient is done at the wrong point).
 """

@@ -292,12 +292,14 @@ class FiguresMixin:
     def fig_shock_decomposition(self, i_var, init_cond=False, forecast_type=None):
         """``graph_decomp.m`` for the plain case of ``plot_shock_decomposition`` (one stacked-bar figure per variable)."""
         from .matlab import farr, arrn
-        if not self.fig_on():
+        xls = self.opt_flag("plot_shock_decomp.write_xls")            # written whatever nograph says
+        draw = self.fig_on() and not self.opt_flag("no_graph.plot_shock_decomposition")
+        if not (draw or xls):
             return
         R = _R_()
         refuse = {"plot_shock_decomp.use_shock_groups": "use_shock_groups", "plot_shock_decomp.type": "type",
                   "plot_shock_decomp.detail_plot": "detail_plot", "plot_shock_decomp.plot_init_date": "plot_init_date",
-                  "plot_shock_decomp.plot_end_date": "plot_end_date", "plot_shock_decomp.write_xls": "write_xls",
+                  "plot_shock_decomp.plot_end_date": "plot_end_date",
                   "plot_shock_decomp.interactive": "interactive", "plot_shock_decomp.forecast_length": "forecast_length",
                   "plot_shock_decomp.realtime": "realtime", "plot_shock_decomp.init2shocks": "init2shocks"}
         for key, nm in refuse.items():
@@ -305,7 +307,7 @@ class FiguresMixin:
             if v is not None and not (isinstance(v, np.ndarray) and v.size == 0) and v is not False and v != "" \
                     and not (isinstance(v, (int, float, np.number, np.bool_)) and float(v) == 0):
                 raise R.ResultsError(f"plot_shock_decomposition: the option {nm} is not supported by pydyn.dynare() "
-                                     "(its figures are not written)")
+                                     "(its figures and Excel file are not written)")
         ft = forecast_type
         if ft is None:
             v = self.opt("shock_decomp.forecast_type", None)
@@ -376,6 +378,10 @@ class FiguresMixin:
         initial_period = d0.year + (d0.subperiod - 1) / freq if freq != 1 else float(d0.time)
         x = initial_period - 1 / freq + np.arange(gend + 1) / freq
         labels = shock_names + ["Initial values"]
+        if xls:
+            self._write_shock_xls(z, ss, x[1:], np.asarray(i_var, int).ravel(), endo_names, shock_names, fig_name, init_cond)
+        if not draw:
+            return
         g = self.gfx
         for j in np.asarray(i_var, int).ravel():
             z1 = z[j - 1, :, :]
@@ -416,6 +422,34 @@ class FiguresMixin:
                 y1 += height
             self._fig_save(f"{self.name}/graphs/{self.name}{preamble_fig}{endo_names[j - 1]}{stem_name}",
                            self.opt("plot_shock_decomp.graph_format", "eps"))
+
+    def _write_shock_xls(self, z, ss, x, i_var, endo_names, shock_names, fig_name, init_cond):
+        """``WriteShockDecomp2Excel.m``: one sheet per variable of <dname>/Output/<fname>_shock_decomposition<fig_name>."""
+        from .xlswrite import write_sheet, XlsWriteError
+        R = _R_()
+        steadystate = self.opt_flag("plot_shock_decomp.steadystate")
+        comp_nbr = z.shape[1] - 1
+        screen = comp_nbr > 18 and (init_cond or self.opt_flag("plot_shock_decomp.screen_shocks"))
+        stem = fig_name + ("_screen" if screen else "")
+        stem = stem.replace(" ", "_").replace(".", "")
+        path = self.dname_dir() / "Output" / f"{self.name}_shock_decomposition{stem}.xlsx"
+        for j in i_var:
+            z1 = z[j - 1]
+            labels = shock_names + ["Initial values"]
+            if screen:
+                with np.errstate(invalid="ignore"):
+                    size = np.mean(np.abs(z1[:-2]), axis=1)
+                isort = np.argsort(-np.where(np.isnan(size), np.inf, size), kind="stable")
+                labels = [shock_names[i] for i in isort[:16]] + ["Others", "Initial values"]
+                z1 = np.vstack([z1[isort[:16]], z1[isort[16:]].sum(axis=0), z1[comp_nbr - 1:]])
+            rows = [["Decomposition"] + [s.rstrip() for s in labels] + ["Smoot Var", "Steady State"]]
+            for t in range(z1.shape[1]):
+                first = (float(ss[j - 1]) if steadystate else 0.0) if t == 0 else None
+                rows.append([float(x[t])] + [float(v) for v in z1[:, t]] + [first])
+            try:
+                write_sheet(path, endo_names[j - 1], rows)
+            except XlsWriteError as exc:
+                raise R.ResultsError(f"plot_shock_decomposition: write_xls: {exc}") from None
 
     # ------------------------------------------------------------------ estimation
     def fig_priors(self, est, title="Priors", always=False):

@@ -45,15 +45,15 @@ Seconds for the whole file, Octave and pydyn (default mode): `bvar_standalone` 6
 ## Places where Dynare 7.2 looks wrong
 
 These are registered bugs (ruled on 24 December 2026): pydyn corrects them by default and reproduces Dynare with
-`replicate_dynare_bugs=True`. Each warns once per run, and has a section in the README.
+`replicate_dynare_bugs=True`. Each warns once per run, and has a section in `docs/DYNARE_BUGS.md`.
 
 | Id | Dynare 7.2 |
 |---|---|
-| [`bvar-irf-impact-not-transposed`](../README.md#dynare-bug-bvar-irf-impact-not-transposed) | `bvar_irf` starts the recursion from the lower Cholesky factor, whose columns are the shocks, while the recursion carries on rows. The responses after impact are not those of the identified shocks |
-| [`bvar-irf-fields-swapped`](../README.md#dynare-bug-bvar-irf-fields-swapped) | `oo_.bvar.irf.<stat>.<variable>.<shock>` holds the response of the variable `<shock>` to the shock in equation `<variable>`; the figures have it right |
-| [`bvar-one-draw-too-many`](../README.md#dynare-bug-bvar-one-draw-too-many) | `bvar_forecast` makes `bvar_replic + 1` draws and picks the bounds as if there were `bvar_replic` |
-| [`bvar-explosive-share-percent`](../README.md#dynare-bug-bvar-explosive-share-percent) | the message of `bvar_forecast` prints a share (0.125) and calls it percent |
-| [`bvar-one-period-forecast`](../README.md#dynare-bug-bvar-one-period-forecast) | with `forecast = 1`, `Mean` and `Median` (with shocks) and `Var` hold one number per draw |
-| [`bvar-prefilter-realized-values`](../README.md#dynare-bug-bvar-prefilter-realized-values) | with `prefilter` the RMSE compares forecasts of demeaned series with series in levels |
-| [`bvar-first-obs-needed`](../README.md#dynare-bug-bvar-first-obs-needed) | without `first_obs` every command stops (`dataset(nan,_)`), because its default is NaN |
-| [`bvar-one-dummy-block`](../README.md#dynare-bug-bvar-one-dummy-block) | one variable, one lag and `bvar_prior_omega = 0` stop in `varprior` |
+| [`bvar-irf-impact-not-transposed`](DYNARE_BUGS.md#dynare-bug-bvar-irf-impact-not-transposed) | `bvar_irf` starts the recursion from the lower Cholesky factor, whose columns are the shocks, while the recursion carries on rows. The responses after impact are not those of the identified shocks |
+| [`bvar-irf-fields-swapped`](DYNARE_BUGS.md#dynare-bug-bvar-irf-fields-swapped) | `oo_.bvar.irf.<stat>.<variable>.<shock>` holds the response of the variable `<shock>` to the shock in equation `<variable>`; the figures have it right |
+| [`bvar-one-draw-too-many`](DYNARE_BUGS.md#dynare-bug-bvar-one-draw-too-many) | `bvar_forecast` makes `bvar_replic + 1` draws and picks the bounds as if there were `bvar_replic` |
+| [`bvar-explosive-share-percent`](DYNARE_BUGS.md#dynare-bug-bvar-explosive-share-percent) | the message of `bvar_forecast` prints a share (0.125) and calls it percent |
+| [`bvar-one-period-forecast`](DYNARE_BUGS.md#dynare-bug-bvar-one-period-forecast) | with `forecast = 1`, `Mean` and `Median` (with shocks) and `Var` hold one number per draw |
+| [`bvar-prefilter-realized-values`](DYNARE_BUGS.md#dynare-bug-bvar-prefilter-realized-values) | with `prefilter` the RMSE compares forecasts of demeaned series with series in levels |
+| [`bvar-first-obs-needed`](DYNARE_BUGS.md#dynare-bug-bvar-first-obs-needed) | without `first_obs` every command stops (`dataset(nan,_)`), because its default is NaN |
+| [`bvar-one-dummy-block`](DYNARE_BUGS.md#dynare-bug-bvar-one-dummy-block) | one variable, one lag and `bvar_prior_omega = 0` stop in `varprior` |

@@ -118,6 +118,22 @@ def _select_blas(lib):
     return lib
 
 
+def user_lib_dir() -> Path:
+    """The user's folder of compiled parts, where korder/build.sh and msbvar/build.sh put a copy so that an installed pydyn
+    (``pip install .``) finds them: ``$PYDYN_LIB_DIR``, else ``$XDG_DATA_HOME/pydyn``, else ``~/.local/share/pydyn``."""
+    d = os.environ.get("PYDYN_LIB_DIR")
+    if d:
+        return Path(d)
+    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "pydyn"
+
+
+def library_candidates(path=None) -> list:
+    """Where the k-order library is looked for, in this order."""
+    here = Path(__file__).resolve().parent
+    return [path, os.environ.get("PYDYN_KORDER_LIB"), here / "libpydyn_korder.so",
+            here.parent / "korder" / "libpydyn_korder.so", user_lib_dir() / "libpydyn_korder.so"]
+
+
 def load_library(path: str | os.PathLike | None = None):
     """The compiled library, with the BLAS of the present mode (:func:`_select_blas`): to be called before every use."""
     return _select_blas(_load(path))
@@ -127,16 +143,14 @@ def _load(path):
     global _lib
     if _lib is not None and path is None:
         return _lib
-    cands = [path, os.environ.get("PYDYN_KORDER_LIB"),
-             Path(__file__).resolve().parent / "libpydyn_korder.so",
-             Path(__file__).resolve().parent.parent / "korder" / "libpydyn_korder.so"]
+    cands = library_candidates(path)
     for c in cands:
         if c and Path(c).exists():
             lib = ctypes.CDLL(str(c))
             break
     else:
-        raise FileNotFoundError("libpydyn_korder.so not found; build it with korder/build.sh "
-                                "or set PYDYN_KORDER_LIB")
+        raise FileNotFoundError("libpydyn_korder.so not found; build it with korder/build.sh <Dynare 7.2 source tree> "
+                                "or set PYDYN_KORDER_LIB.  Looked for: " + ", ".join(str(c) for c in cands if c))
     dp, ip = ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_int)
     lib.pydyn_korder_solve.restype = ctypes.c_void_p
     lib.pydyn_korder_solve.argtypes = [ctypes.c_int] * 7 + [dp, dp, dp, ip, ip, ip, ip, dp,

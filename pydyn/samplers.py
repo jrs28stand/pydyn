@@ -1407,10 +1407,16 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
     elif V is not None:
         if _rl.exact():                           # posterior_sampler_initialization.m: d = chol(vv)
             d, neg = _rl.chol(V)
-            if neg:
-                raise np.linalg.LinAlgError("chol: input matrix must be positive definite")
         else:
-            d = np.linalg.cholesky(V).T
+            try:
+                d, neg = np.linalg.cholesky(V).T, 0
+            except np.linalg.LinAlgError:
+                neg = 1
+        if neg:                                   # Dynare stops here too
+            what = ("the inverse of the Hessian at the mode" if cov is None and isinstance(kind, str) and kind == "hessian"
+                    else "the proposal covariance matrix")
+            raise SamplerError(f"chol: input matrix must be positive definite: {what} is not positive definite, so the "
+                               f"sampler has no proposal distribution. {est.NOT_PD_REMEDY}")
     if method == IMH and previous is not None and mode is None:
         if getattr(previous, "proposal_center", None) is None:
             raise SamplerError("load: the independent sampler needs the mode (proposal centre): pass mode=...")

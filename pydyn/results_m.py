@@ -108,6 +108,8 @@ def build_M(model, mod_name: str) -> Struct:
         M["dynamic_g1_sparse_rowval"] = row(rws[order] + 1.0)
         M["dynamic_g1_sparse_colval"] = row(cls[order] + 1.0)
         M["dynamic_g1_sparse_colptr"] = row(1.0 + np.concatenate([[0], np.cumsum(np.bincount(cls, minlength=model.jac_dims[1]))]))
+    if model.heterogeneous:
+        M["dynamic_mcp_equations_reordering"] = col(np.arange(1.0, n + 1)) if n else empty()
     M["set_auxiliary_variables"] = np.bool_(any(a.get("type") != 6 for a in raw.get("aux_vars", [])))   # no file for Ramsey multipliers
     for k in ("orig_maximum_endo_lag", "orig_maximum_endo_lead", "orig_maximum_exo_lag", "orig_maximum_exo_lead",
               "orig_maximum_exo_det_lag", "orig_maximum_exo_det_lead", "orig_maximum_lag", "orig_maximum_lead",

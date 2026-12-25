@@ -45,7 +45,7 @@ def check(mod: Path, ref_file: Path | None = None):
         out["status"], out["detail"] = "not supported", "osr (optimiser paths are not reproduced; see pydyn.optimal_policy.osr)"
         return out
     if any(k.startswith("heterogeneity") for k in kinds) or "heterogeneity" in str(mod.parent):
-        out["status"], out["detail"] = "not supported", "heterogeneous agents"
+        out["status"], out["detail"] = "not supported", "heterogeneous agents: a sequence of commands for pydyn.dynare (tests/test_heterogeneity.py), not for Model"
         return out
     try:
         params = np.asarray(ref["params"], float) if "params" in ref and np.all(np.isfinite(ref["params"])) else None

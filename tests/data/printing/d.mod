@@ -1,0 +1,12 @@
+var c k z; varexo e; parameters alpha beta delta rho;
+alpha=0.33; beta=0.99; delta=0.025; rho=0.95;
+model;
+1/c=beta/c(+1)*(alpha*exp(z(+1))*k^(alpha-1)+1-delta);
+c+k=exp(z)*k(-1)^alpha+(1-delta)*k(-1);
+z=rho*z(-1)+e;
+end;
+initval; z=0; k=28; c=2.3; end;
+steady;
+shocks; var e; periods 1:4; values 0.01; end;
+perfect_foresight_setup(periods=50);
+perfect_foresight_solver;

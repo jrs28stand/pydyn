@@ -18,7 +18,7 @@ with weight ``dsge_prior_weight`` (a model parameter the preprocessor adds; cali
 * the sample moments use ``dsge_varlag`` observations before ``first_obs`` as initial conditions, and
   the sample size ``T`` in the formulas is ``nobs`` (the number of observations the VAR is fitted on). Dynare uses
   ``nobs + dsge_varlag`` (``dataset_.nobs`` after ``makedataset`` added the initial conditions): pydyn does so only with
-  ``replicate_dynare_bugs=True`` (``dsge-var-sample-size`` in the README, section "Dynare bugs pydyn corrects");
+  ``replicate_dynare_bugs=True`` (``dsge-var-sample-size`` in docs/DYNARE_BUGS.md);
 * measurement errors, correlated shocks, observation trends, missing observations and ``presample``
   are refused; the VAR always has a constant (``dynare_estimation_init.m`` sets ``noconstant = 0``).
 """

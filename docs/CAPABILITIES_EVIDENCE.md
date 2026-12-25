@@ -1,13 +1,13 @@
 # Capabilities and their evidence
 
-State of pull request #98 (toolboxes, Markov-switching VARs, report builder, first round of refused options), 25 December 2026.
+State of pull request #99 (heterogeneous agents, a user's trial of pydyn), 25 December 2026.
 
 What pydyn (Python port of Dynare 7.2) does, per capability, with the test files and acceptance ids that support each claim and the
 caveats. Wording is deliberately conservative: a capability is `done` only if a test or an acceptance file compares it with
 Dynare/Octave numbers (for the OBC extensions, which Dynare does not have: with DynareOBC or another independent reference); where only the main options are tested this says so.
 
-- Test suite: 7,217 passed, 10 skipped.
-- Acceptance sweep, in the standard Octave mode with Dynare bugs reproduced: 712 match, of which 383 bit-identical and 329 within their tolerance class / 0 partial / 0 accepted / 0 refused / 0 wrong / 60 dynare-failed / 28 xfail / 20 no-comparison = 820 compared; 27 excluded; 847 files, including the pydyn-specific Smets-Wouters 2007 entry of `tools/accept_extra_entries.json`. `docs/ACCEPTANCE.md` is the report of this sweep.
+- Test suite: 7,341 passed, 10 skipped.
+- Acceptance sweep, in the standard Octave mode with Dynare bugs reproduced: 723 match, of which 394 bit-identical and 329 within their tolerance class / 0 partial / 0 accepted / 0 refused / 0 wrong / 67 dynare-failed / 34 xfail / 22 no-comparison = 846 compared; 1 excluded; 847 files, including the pydyn-specific Smets-Wouters 2007 entry of `tools/accept_extra_entries.json`. `docs/ACCEPTANCE.md` is the report of this sweep.
 - Dynare bug registry (`pydyn/dynare_bugs.py`): 193 entries, 18 of them noted only (no corrected path or switch).
 - Timings against Octave are in `bench/results/` (tier 2, 40 files; latest run `tier2-2026-12-24b`: repeat calls on the default path, geometric mean 36.3x; the Octave times are from 9 December on another machine, `docs/BENCHMARKS_TIER2.md`).
 
@@ -28,10 +28,10 @@ python3 tools/accept_compare.py <dir> --report <file>          # verdicts per fi
 
 - `match` is strict: every stored field compared, none skipped. `partial` would have skipped fields or fields pydyn does not produce in `oo_`,
   and `wrong` has a field that differs; the current sweep has neither.
-- `dynare-failed` (60), `xfail` (28) and `no-comparison` (20) are in the compared set but carry no evidence about pydyn: 712 files have an actual
-  comparison. Of these matches, 383 are bit-identical (every compared value exactly equal) and 329 agree within their tolerance class (operation order in sums and products, and looser classes for perfect-foresight paths 1e-6, numerically solved steady states 1e-5, MCMC and posterior densities). `excluded` (27) files are out of scope and not in the 820: 26 with heterogeneous agents, and one unit test of internal functions.
+- `dynare-failed` (67), `xfail` (34) and `no-comparison` (22) are in the compared set but carry no evidence about pydyn: 723 files have an actual
+  comparison. Of these matches, 394 are bit-identical (every compared value exactly equal) and 329 agree within their tolerance class (operation order in sums and products, and looser classes for perfect-foresight paths 1e-6, numerically solved steady states 1e-5, MCMC and posterior densities). `excluded` (1) is a unit test of internal functions, not in the 846.
 - Tolerances are the comparer's classes (deterministic rtol 1e-8, steady states solved numerically 1e-5, perfect-foresight paths 1e-6; MCMC, noisy-objective and relaxed-pass files use their own classes: see "Relaxed passes" and the rule list in `docs/ACCEPTANCE.md`). A `match` is not "bit for bit".
-- Folder counts below are from the verdicts file of this sweep (`sweep_v22_verdicts.json`, not in the repository). Files not listed as Dynare failures, xfail, no-comparison or excluded are `match`.
+- Folder counts below are from the verdicts file of this sweep (`sweep_v23_verdicts.json`, not in the repository). Files not listed as Dynare failures, xfail, no-comparison or excluded are `match`.
 
 ## 1 Model input and preprocessing
 
@@ -44,7 +44,7 @@ python3 tools/accept_compare.py <dir> --report <file>          # verdicts per fi
 | dseries | partial | `tests/test_dseries_unified.py` | names, dates, arithmetic, lags/leads, assignment, MAT files; no transformations, tags, non-MAT formats |
 | option policy (honoured / harmless / refused / unknown-refused) | done | `pydyn/option_policy.py`; `tests/test_option_policy.py`, `tests/test_ignored_option_refusals.py` (run, pass) | Refused: estimation 2 options (`proposal_distribution`, `updated_covariance`), occbin_setup 19 (particle filter, importance sampling), others (`fsolve_options` except display-type, identification 3, ...). Options that Dynare accepts and never uses warn (`noconstant`). Statements outside SPECS (`dynare_sensitivity`, `method_of_moments`, `ms_*`, `bvar`, heterogeneity) are refused whole; no test asserts this |
 | Command line of `pydyn.dynare()`: `-D`, `-I`, `nostrict`, `stochastic`, `exclude_eqs=`, `include_eqs=` | done | `tests/test_review_interpreter.py`, `tests/test_dynare_macro_options.py` | other command-line options are refused |
-| Heterogeneous-agent models | not started | `pydyn/model.py` raises `ModelError`; 26 files excluded (`heterogeneity` 20, others) | |
+| Heterogeneous-agent models | done | `docs/HETEROGENEITY.md`, section 10 below | the four `heterogeneity_*` commands of `pydyn.dynare`, not the class `Model` |
 
 ## 2 MATLAB code in .mod files (interpreter)
 
@@ -123,7 +123,7 @@ python3 tools/accept_compare.py <dir> --report <file>          # verdicts per fi
 | Shock, initial-condition and real-time decompositions, shock groups, squeeze (`squeeze_shock_decomposition`), plots | done | acceptance `shock_decomposition` 5 match, 2 Dynare failures; `tests/test_shock_decomposition.py`, `tests/test_figures.py`, `tests/test_review_cases.py` | figures after `squeeze_shock_decomposition` are not produced (`docs/GAPS.md`) |
 | `smoother_redux`, `filter_decomposition`, `with_epilogue` | done | `kalman_filter_smoother/fs2000_smoother_redux` match; `tests/test_refusals_rf2.py::test_filter_decomposition` | `smoother_redux` refused with a diffuse phase, `heteroskedastic_filter`, correlated measurement errors |
 | `smoother2histval`, `filter_step_ahead` | done | `smoother2histval` 5/5 match; `filter_step_ahead` 3/3 match | |
-| Skewed shocks and the pruned skewed Kalman filter (`kalman_algo=5`), smoother, MCMC, simulations | done | acceptance `kalman_skewed`: 4 match, and the 5th (`ireland2004_ml`, no reference) bit-identical with a longer Octave run; `tests/test_skewed_shocks.py` (18 files, distribution functions, refusals, corrected behaviours) | `docs/SKEWED_SHOCKS.md`: 8 Dynare bugs corrected by default (`skew-*` in the README); skewness with missing data, which Dynare ignores, checked by numerical integration |
+| Skewed shocks and the pruned skewed Kalman filter (`kalman_algo=5`), smoother, MCMC, simulations | done | acceptance `kalman_skewed`: 4 match, and the 5th (`ireland2004_ml`, no reference) bit-identical with a longer Octave run; `tests/test_skewed_shocks.py` (18 files, distribution functions, refusals, corrected behaviours) | `docs/SKEWED_SHOCKS.md`: 8 Dynare bugs corrected by default (`skew-*` in `docs/DYNARE_BUGS.md`); skewness with missing data, which Dynare ignores, checked by numerical integration |
 
 ## 8 Estimation
 
@@ -174,7 +174,7 @@ python3 tools/accept_compare.py <dir> --report <file>          # verdicts per fi
 | Markov-switching SBVARs (`ms_*`, `svar_identification`, `markov_switching`), `sbvar` | done | acceptance `ms-sbvar`: 2 match, 8 without anything to compare in `oo_` (`sbvar` writes files only; compared with the stored ones, identical), `ms-dsge`: 1 match; `tests/test_ms_sbvar.py` (7 Octave cases that use every option, both modes; error paths; every corrected variant) | `docs/MS_SBVAR.md`: needs Dynare's C programs (`msbvar/build.sh`); 16 behaviours awaiting a ruling; MS-DSGE does not exist in Dynare 7.2 beyond the syntax |
 | PAC, VAR, trend-component, `var_expectation`, `pac.estimate` (nls, iterative_ols) | done | acceptance `pac` 46 match, 17 Dynare failures, 10 excluded; `trend-component-and-var-models` 25/25; `var-expectations` 22 match, 1 xfail; `tests/test_var_models.py`, `tests/test_pac_estimate.py` (4) | 17 `pac` files are Dynare failures: they say nothing about pydyn. `dyn_ols`, `sur`, `pooled_*`, `cherrypick`, `equation.*`: see the semi-structural row |
 | Recursive estimation and rolling-window forecasts (`estimation` with vector `nobs` / `first_obs`: `dynare_estimation.m`'s loop, `M_.dname = <fname>_<value>`, `oo_recursive_`, `oo_.RecursiveForecast`; `.xlsx` data read by `pydyn.xlsread`) | done | acceptance `recursive/ls2003`, `ls2003_bayesian`, `ls2003_bayesian_csv`, `ls2003_bayesian_xls`, `forecast/ls2003_rolling_window_forecast`: 5 match (`RecursiveForecast` and `M_.dname` checked against the Octave files by hand: 6e-14 relative); `tests/test_recursive_estimation.py` | the `<fname>_RecursiveForecasts_<k>` figure is drawn (`nograph=False`) and its calls match Dynare's under Octave (`fig_rec1` without, `fig_rec2` with a posterior sample: `tests/test_figures.py`); a run whose `first_obs` is unset counts as the scalar default |
-| Heterogeneous agents, `bgp`, reporting | not started or refused | excluded in `tools/accept_scope_pydyn.json` | |
+| Heterogeneous agents (`heterogeneity_*`, `pydyn/heterogeneity/`) | done | acceptance `heterogeneity` and `examples/heterogeneity`: 11 match, 5 xfail, 4 that Dynare cannot finish in 8 GB or 15 minutes; `tests/test_heterogeneity.py` (28 small Octave cases bit for bit, the kernels against the MEX files, figures, the numpy version, corrected variants, the toolbox of Auclert et al., Dynare's own checks) | 10 behaviours awaiting a ruling; the two-asset steady states are checked by Dynare's own assertions only |
 | LaTeX | partial | `docs/LATEX.md`; `tests/test_latex_output.py` (20 items), `tests/test_latex.py` (1) | model files, stoch_simul/IRF/estimation/identification TeX tables, prior table done; posterior variance decomposition tables and the loaders of the posterior and identification figures done (`tests/test_posterior_tables.py`, 6 items, against Dynare); posterior mean, convergence and method-of-moments tables done (`docs/LATEX.md`); tables of occbin and forecast not done. The TeX comparison in `tools/accept_tex.py` is not a pytest and is not summarised in `docs/ACCEPTANCE.md`; the one TeX-folder file is a Dynare failure |
 
 ## 11 Output and plotting
