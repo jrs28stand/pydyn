@@ -7,7 +7,7 @@ caveats. Wording is deliberately conservative: a capability is `done` only if a 
 Dynare/Octave numbers (for the OBC extensions, which Dynare does not have: with DynareOBC or another independent reference); where only the main options are tested this says so.
 
 - Test suite: 6,470 passed, 9 skipped.
-- Acceptance sweep, in the standard Octave mode with Dynare bugs reproduced: 666 match, of which 319 bit-identical and 347 within their tolerance class / 0 partial / 0 accepted / 0 refused / 0 wrong / 60 dynare-failed / 28 xfail / 12 no-comparison = 766 compared; 81 excluded; 847 files, including the pydyn-specific Smets-Wouters 2007 entry of `tools/accept_extra_entries.json`. `docs/ACCEPTANCE.md` is the report of this sweep.
+- Acceptance sweep, in the standard Octave mode with Dynare bugs reproduced: 704 match, of which 378 bit-identical and 326 within their tolerance class / 0 partial / 0 accepted / 0 refused / 0 wrong / 60 dynare-failed / 28 xfail / 12 no-comparison = 804 compared; 43 excluded; 847 files, including the pydyn-specific Smets-Wouters 2007 entry of `tools/accept_extra_entries.json`. `docs/ACCEPTANCE.md` is the report of this sweep.
 - Dynare bug registry (`pydyn/dynare_bugs.py`): 117 entries, 18 of them noted only (no corrected path or switch).
 - Timings against Octave are in `bench/results/` (tier 2, 40 files; latest run `tier2-2026-12-24b`: repeat calls on the default path, geometric mean 36.3x; the Octave times are from 9 December on another machine, `docs/BENCHMARKS_TIER2.md`).
 
@@ -28,7 +28,7 @@ python3 tools/accept_compare.py <dir> --report <file>          # verdicts per fi
 
 - `match` is strict: every stored field compared, none skipped. `partial` would have skipped fields or fields pydyn does not produce in `oo_`,
   and `wrong` has a field that differs; the current sweep has neither.
-- `dynare-failed` (60), `xfail` (28) and `no-comparison` (12) are in the compared set but carry no evidence about pydyn: 666 files have an actual
+- `dynare-failed` (60), `xfail` (28) and `no-comparison` (12) are in the compared set but carry no evidence about pydyn: 704 files have an actual
   comparison. Of these matches, 249 are bit-identical (every compared value exactly equal) and 385 agree within their tolerance class (operation order in sums and products, and looser classes for perfect-foresight paths 1e-6, numerically solved steady states 1e-5, MCMC and posterior densities). `excluded` (113) files are out of scope by decision, not refused, and not in the 734.
 - Tolerances are the comparer's classes (deterministic rtol 1e-8, steady states solved numerically 1e-5, perfect-foresight paths 1e-6; MCMC, noisy-objective and relaxed-pass files use their own classes: see "Relaxed passes" and the rule list in `docs/ACCEPTANCE.md`). A `match` is not "bit for bit".
 - Folder counts below are from the verdicts file of this sweep (`sweep_v13_verdicts.json`, not in the repository). Files not listed as Dynare failures, xfail, no-comparison or excluded are `match`.

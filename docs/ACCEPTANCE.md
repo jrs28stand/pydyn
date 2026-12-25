@@ -19,12 +19,12 @@ How to read the counts. `match` means every field Dynare stored was compared and
 
 | verdict | files |
 |---|---|
-| match | 666 |
-| &nbsp;&nbsp;of which bit-identical (every compared value exactly equal) | 319 |
-| &nbsp;&nbsp;of which within the tolerance class only | 347 |
+| match | 704 |
+| &nbsp;&nbsp;of which bit-identical (every compared value exactly equal) | 378 |
+| &nbsp;&nbsp;of which within the tolerance class only | 326 |
 | partial | 0 |
 | accepted | 0 |
-| refused | 55 |
+| refused | 17 |
 | wrong | 0 |
 | port-error | 0 |
 | compare-error | 0 |
@@ -58,11 +58,11 @@ How to read the counts. `match` means every field Dynare stored was compared and
 | discretionary_policy | 7 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 7 |
 | dsge-var | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 |
 | dynare-command-options | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
-| ecb | 2 | 0 | 0 | 12 | 0 | 0 | 0 | 1 | 0 | 0 | 15 |
+| ecb | 14 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 15 |
 | ep | 13 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 3 | 0 | 17 |
 | epilogue | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 | equation_tags | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 |
-| estimation | 54 | 0 | 0 | 8 | 0 | 0 | 0 | 11 | 10 | 1 | 84 |
+| estimation | 62 | 0 | 0 | 0 | 0 | 0 | 0 | 11 | 10 | 1 | 84 |
 | examples | 14 | 0 | 0 | 1 | 0 | 0 | 0 | 2 | 0 | 0 | 17 |
 | exogenous-observed-variables | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 | expectations | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 4 |
@@ -78,7 +78,7 @@ How to read the counts. `match` means every field Dynare stored was compared and
 | kalman | 19 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 20 |
 | kalman_filter_smoother | 27 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 28 |
 | kalman_initial_state | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 5 |
-| kalman_skewed | 0 | 0 | 0 | 4 | 0 | 0 | 0 | 1 | 0 | 0 | 5 |
+| kalman_skewed | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 5 |
 | lmmcp | 8 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 8 |
 | log_transform | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 4 |
 | loglinear | 6 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 6 |
@@ -97,9 +97,9 @@ How to read the counts. `match` means every field Dynare stored was compared and
 | on-the-fly | 6 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 6 |
 | optimal_policy | 32 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 0 | 34 |
 | optimizers | 14 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 | 15 |
-| pac | 46 | 0 | 0 | 10 | 0 | 0 | 0 | 17 | 0 | 0 | 73 |
+| pac | 56 | 0 | 0 | 0 | 0 | 0 | 0 | 17 | 0 | 0 | 73 |
 | parallel | 6 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 6 |
-| partial_information | 0 | 0 | 0 | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 4 |
+| partial_information | 4 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 4 |
 | particle | 12 | 0 | 0 | 1 | 0 | 0 | 0 | 1 | 2 | 0 | 16 |
 | partitioning | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
 | preprocessor_checks | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3 | 0 | 6 |
@@ -193,36 +193,20 @@ One row per file and class; `rtol used` is the largest tolerance applied in that
 ## Commonest refusal / not-produced reasons
 
 - 10 files: the Dynare statement <svar_identification> is not supported by pydyn.dynare()
-- 6 files: cannot run the .mod file (after the statement <shocks> number N): dyn_ols: Dynare's dyn_ols (matlab/ols, about N,N lines with the equation p
-- 6 files: cannot run the .mod file (after the statement <shocks> number N): equation.evaluate: the equation package (equation.evaluate, equation.cherr
-- 5 files: cannot run the .mod file (after the statement <shocks> number N): cherrypick: Dynare'..'s JSON, rewrites them and writes a new .mod file) is
-- 4 files: stoch_simul with partial_information is not supported
-- 3 files: cannot run the .mod file (after the statement <shocks> number N): sur: Dynare's sur (matlab/ols/sur.m, N lines, on top of the equation parse
 - 2 files: cannot run the .mod file (after the statement <param_init> number N): unknown variable, package or object '..'
-- 2 files: cannot run the .mod file (after the statement <param_init> number N): dseries('..'): only MAT-files ('..') and scripts ('..') can be read
-- 2 files: cannot run the .mod file (after the statement <shocks> number N): pooled_ols: Dynare's pooled_ols (matlab/ols/pooled_ols.m, N lines, on top 
-- 2 files: the Dynare statement <shocks> is not supported by pydyn.dynare() (shocks: skewness)
 - 1 files: cannot run the .mod file (after the statement <identification> number N): find with several outputs
 - 1 files: cannot run the .mod file (after the statement <identification> number N): unknown function or variable '..'
-- 1 files: cannot run the .mod file (after the statement <shocks> number N): dseries: the method '..' is not supported by pydyn's dseries (only data, n
-- 1 files: cannot run the .mod file (after the statement <param_init> number N): cannot parse: unexpected '..'
-- 1 files: cannot run the .mod file (after the statement <param_init> number N): dseries: the method '..' is not supported by pydyn's dseries (only dat
-- 1 files: cannot run the .mod file (after the statement <shocks> number N): pooled_fgls: Dynare's pooled_fgls (matlab/ols/pooled_fgls.m, N lines, on t
-- 1 files: cannot run the .mod file: dseries('..'): only MAT-files ('..') and scripts ('..') can be read
 - 1 files: MATLAB error in the .mod file (after the statement <stoch_simul> number N): dseries: Cannot combine series of different frequencies!
-- 1 files: cannot run the .mod file (after the statement <param_init> number N): unknown function or variable '..'
-- 1 files: <estimated_params>: estimated_params: skew eta_a (estim_params_.skew_exo, the skewness of a shock estimated with the skewed Kalman filter) i
 - 1 files: the Dynare statement <markov_switching> is not supported by pydyn.dynare()
-- 1 files: cannot run the .mod file (after the statement <param_init> number N): cherrypick: Dynare'..'s JSON, rewrites them and writes a new .mod file
 - 1 files: estimation: posterior_sampling_method='..' (the Liu & West filter of online_auxiliary_filter.m) is not implemented by pydyn.dynare()
 
 ## Timing (seconds, per test file; heterogeneous-agent tests excluded)
 
 | quantity | tests | median | mean | max |
 |---|---|---|---|---|
-| process start + import (once per worker) | 721 | 2.13 | 1.90 | 2.13 |
-| first dynare call incl. preprocessor | 666 | 0.11 | 1.38 | 76.14 |
-| same call again in the same worker | 653 | 0.10 | 1.25 | 38.13 |
+| process start + import (once per worker) | 721 | 1.32 | 1.28 | 1.32 |
+| first dynare call incl. preprocessor | 704 | 0.12 | 1.54 | 88.39 |
+| same call again in the same worker | 691 | 0.11 | 1.37 | 46.77 |
 
 ## Changes to the comparison rules
 
