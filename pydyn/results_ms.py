@@ -178,6 +178,18 @@ class MsSbvarMixin:
                 "svar_global_identification_check": check, "sbvar": sbvar, "load_flat_file": flat}
 
 
+def _stored(self, st):
+    """The priors and options by statement (``alpha.prior(shape = ...)``, ``std(e).options(init = 3)`` ...), made for an estimation of
+    Markov-switching DSGE models that Dynare 7.2 does not have: its driver writes them to ``estimation_info``, which no command reads."""
+    from .options import warn_once
+    warn_once(self.model, "the statements name.prior(...), name.options(...) and subsamples have no effect in Dynare 7.2 (it stores them in "
+                          "estimation_info, which no command reads), nor in pydyn, which does not fill estimation_info; priors for "
+                          "estimation go into the estimated_params block", stacklevel=2)
+
+
+for _k in ("prior", "std_prior", "corr_prior", "joint_prior", "options", "std_options", "corr_options", "subsamples", "prior_equal", "options_equal",
+           "subsamples_equal"):
+    setattr(MsSbvarMixin, "st_" + _k, _stored)
 for _k in MS_COMMANDS:
     setattr(MsSbvarMixin, "st_" + _k, MsSbvarMixin._st_ms)
 

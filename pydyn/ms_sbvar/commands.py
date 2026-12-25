@@ -608,7 +608,12 @@ class Toolbox:
               "real_pseudo_forecast": "pseudo real time forecasts"}
 
     def sbvar(self):
-        """Returns a dict with everything ``msstart2.m`` and ``ms_mardd.m`` compute (Dynare keeps it in the workspace of the function)."""
+        """Returns a dict with everything ``msstart2.m`` and ``ms_mardd.m`` compute (Dynare keeps it in the workspace of the function).  Both modes
+        use Octave's arithmetic where the reference LAPACK is installed: the matrices are small and the sampler is compiled."""
+        with _rl.octave_exact(_rl.available()):
+            return self._sbvar()
+
+    def _sbvar(self):
         say = self.say
         self.delete("outm.mat", "outactqmygdata.prn", "outdata_a0dp_const.mat", "outyrqm.prn")
         for k, what in self._NEVER.items():

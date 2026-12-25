@@ -2,24 +2,6 @@
  "_comment": "pydyn's scope: Dynare features pydyn has decided not to implement (for now). A test listed here that pydyn REFUSES is `excluded` in the comparison report (feature and reason shown); one pydyn runs is compared normally and flagged. Format and rules: docs/ACCEPTANCE.md, rule 6. To park another feature add an entry {feature, reason, ids (test ids or fnmatch patterns such as 'method_of_moments/*'), expect (optional regex of the refusal message)}. Per-port: another port keeps its own file.",
  "entries": [
   {
-   "feature": "Markov-switching SBVAR and DSGE (ms-sbvar toolbox: svar_identification, ms_estimation, ms_simulation, ms_compute_mdd, ms_irf, ms_forecast, ms_variance_decomposition; markov_switching/ms-dsge)",
-   "reason": "toolbox not ported (yet)",
-   "ids": [
-    "ms-dsge/test_ms_dsge",
-    "ms-sbvar/BVAR_contemp_reduced_form",
-    "ms-sbvar/test_exclusions",
-    "ms-sbvar/test_exclusions_nc",
-    "ms-sbvar/test_lower_cholesky",
-    "ms-sbvar/test_lower_cholesky_a",
-    "ms-sbvar/test_lower_cholesky_nc",
-    "ms-sbvar/test_ms_variances",
-    "ms-sbvar/test_ms_variances_repeated_runs",
-    "ms-sbvar/test_upper_cholesky",
-    "ms-sbvar/test_upper_cholesky_nc"
-   ],
-   "expect": "svar_identification|markov_switching|ms_"
-  },
-  {
    "feature": "reporting package (Dynare's report class: r = report(...); addPage, addGraph, addTable, addSeries, write, compile; LaTeX output)",
    "reason": "toolbox not ported (yet)",
    "ids": [
