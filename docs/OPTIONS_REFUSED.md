@@ -14,11 +14,20 @@ Left out: the `ms.*` and `heterogeneity.*` fields.
 
 | Class | Rows | Hours if all done |
 |---|---|---|
-| A (clear-cut) | 33 | about 45 (of which the OccBin smoother, OccBin figures and dseries are 15) |
+| A (clear-cut) | 31 | about 45 (of which the OccBin smoother, OccBin figures and dseries are 15) |
 | B (judgement) | 8 | see below |
-| C (keep refusing) | 22 | 0 |
+| C (keep refusing) | 23 | 0 |
 
 A row can cover a family of names (for example all `simpsa.*` settings).
+
+## Done so far (step 2)
+
+14 of the A rows are done: `model_comparison`; the start at the prior mode; the harmonic-mean tolerance;
+`updated_covariance`; `analytic_Hessian`; `conditional_likelihood.order`; `simpsa.*`; the cmaes log settings;
+`forecast` with `varexo_det` and `loglinear` (a pydyn bug: it returned NaN); `solve_randomize_initial_guess`;
+`simul.incomplete_lu.*`; `check_jacobian_singularity` with expectation errors; the MATLAB-line fields without effect;
+the `occbin_setup` particle-filter sub-settings. Their rows below describe the state before this work.
+The other A rows are still refused.
 
 ## B: the owner decides
 
@@ -29,7 +38,7 @@ A row can cover a family of names (for example all `simpsa.*` settings).
 | B3 | `prefilter` with the online sampler and with the nonlinear filters | Dynare compares demeaned data with the levels of the model, so the answer is meaningless unless the steady state is zero. Reproduce it, or keep refusing. | Keep refusing. |
 | B4 | With a nonlinear filter (order 2 or 3): `heteroskedastic_filter`, `endogenous_prior`, `observation_trends`, `dsge_var` | Dynare runs but silently ignores them (dsge_var: it evaluates the linear DSGE-VAR instead). Accept with a warning, as for other options with no effect, or keep refusing. | Keep refusing. The user expects these to change the model; a warning is easy to miss. |
 | B5 | `ms_irf`, `ms_forecast`, `ms_variance_decomposition` with `free_parameters` | Dynare reads it nowhere and uses the estimated parameters. Accept with a warning, or keep refusing. | Keep refusing: the user would get different numbers from those they asked for. |
-| B6 | `write_xls` in `plot_shock_decomposition` and `initial_condition_decomposition` | **Today pydyn accepts it and writes no file, which breaks the honour-or-refuse rule.** Under Octave Dynare stops (`xlswrite` undefined) unless the .mod loads the io package; under MATLAB it writes a spreadsheet. Write the file (about 2 h), or refuse. | Write the file. Until then, refuse. |
+| B6 | `write_xls` in `plot_shock_decomposition` and `initial_condition_decomposition`; the `occbin_write_regimes_xls` command and `options_.occbin.write_regimes.filename` | **Today pydyn accepts it and writes no file, which breaks the honour-or-refuse rule.** Under Octave Dynare stops (`xlswrite` undefined) unless the .mod loads the io package; under MATLAB it writes a spreadsheet. pydyn also skips the `occbin_write_regimes_xls` command without a word. Write the files (about 2.5 h), or refuse. | Write the files. Until then, refuse. |
 | B7 | `cmaes.Resume` (MATLAB line) | Needs cmaes to save its state file and read it back (about 4 h), or keep refusing. | Keep refusing. |
 | B8 | Whole-chain validation of TaRB (a GAPS row, not a refused option) | Spend about 3 h validating whole chains; block-by-block checks exist. | Worth doing when a core is free; low risk. |
 
@@ -66,7 +75,6 @@ A row can cover a family of names (for example all `simpsa.*` settings).
 | `options_.solve_randomize_initial_guess = false` | Do not redraw a bad starting point of the steady state | works (R: stops where the default redraws) | yes | small, 0.5 h |
 | `kalman_algo=4` with correlated measurement errors | Diffuse univariate smoother | works (S) | partly | medium, 2 h |
 | `smoother_redux` with a diffuse phase, heteroskedastic filter or correlated errors (some models) | Smoother on the small state space | works (S) | partly | medium, 3 h |
-| `options_.shock_decomp.forecast_params` | Parameters used for the forecasts of the realtime decomposition | works (S) | yes | small, 1 h |
 | `options_.plot_shock_decomp.q2a` | Quarterly-to-annual squeeze of a decomposition | works (S) | partly | medium, 2 h |
 
 ### OccBin
@@ -77,7 +85,6 @@ A row can cover a family of names (for example all `simpsa.*` settings).
 | `posterior_importance_sampling` with `filter='pkf'` (occbin_setup settings, `occbin.posterior_importance_sampling`) | Reweight a linear posterior by the OccBin likelihood | works (S). The setup options alone do nothing; the function call does the work | yes (likelihood, subdraws, resampling) | medium, 3 h |
 | `occbin_setup(filter_particle_...)` sub-settings when the particle filter is not switched on | Settings of a filter that is off | no effect (S) | nothing to do | small, 0.3 h |
 | `occbin.plot.*` figures other than `occbin_graph` (GAPS) | IRF, regime and smoother figures | works (S) | figure layer yes | medium, 3 h |
-| `options_.occbin.write_regimes.filename` | Name of the regimes spreadsheet | works (S) | yes | small, 0.5 h |
 
 ### Perfect foresight, other
 
@@ -107,6 +114,7 @@ A row can cover a family of names (for example all `simpsa.*` settings).
 | Inversion filter's `filtered_vars` and covariances; OccBin with `kalman_algo=5` | | Dynare switches them off / runs a different filter |
 | `varexo_det` forecasts at order 3 or with pruning; `estimation(forecast=)` above order 1; `varexo_det` in perfect foresight | | Dynare stops |
 | `osr` `maxit`/`tolf` with `opt_algo` other than 4 | | Dynare stops |
+| `options_.shock_decomp.forecast_params` | Parameters for the forecasts of the realtime decomposition | Dynare stops: "matrix cannot be indexed with ." (R); `dynare_resolve` returns the parameters where the decision rules are expected |
 | `options_.saopt.maximizer_indicator`, `options_.solveopt.minimizer_indicator` | Internal direction switches of two optimisers | Changing them makes the optimiser maximise the minimand |
 | `options_.block`, `options_.bytecode` set by a MATLAB line | Switch solver code paths after preprocessing | pydyn takes them from the model block; the files Dynare would need are not generated |
 | `options_.steadystate_flag`, `likelihood_base_value`, `prior_restrictions.*`, `simul.first/last_simulation_period.freq/time`, `opt_gsa.identification` | Internal state that Dynare sets itself | Not a user setting (pydyn handles `<model>_prior_restrictions.m` directly) |

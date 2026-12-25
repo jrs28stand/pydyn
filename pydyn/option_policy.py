@@ -751,6 +751,10 @@ _promote("estimation", ["selected_variables_only", "fast_kalman_filter", "condit
 _promote("perfect_foresight_with_expectation_errors_solver", ["simul.check_jacobian_singularity"])
 #: the options of the nonlinear filters (pydyn.nonlinear_estimation acts on them or refuses the value with its reason)
 _promote("estimation", sorted(k for k in SPECS["estimation"]["refused"] if k.startswith("particle.")))
+# the sub-settings of the OccBin particle filter: read only when that filter runs, and pydyn refuses to switch it on
+# (filter_particle_status, filter_init_periods_using_particles)
+NO_EFFECT.update({("occbin_setup", k): "only the OccBin particle filter reads it, and that filter is off"
+                  for k in SPECS["occbin_setup"]["refused"] if k.startswith("filter.particle.")})
 for _name, _k in NO_EFFECT:                    # accepted, with a warning (no_effect)
     if _k in SPECS[_name]["refused"]:
         _promote(_name, [_k])

@@ -247,7 +247,7 @@ UNREAD_OPTIONS = (
      "DynareRandomStreams.algo DynareRandomStreams.global_stream DynareRandomStreams.seed ep.accuracy "
      "ep.accuracy.stochastic.order likelihood_base_value mcppath mcppath.A mcppath.b mcppath.lb mcppath.mu0 "
      "mcppath.t mcppath.ub occbin.write_regimes.filename plot_shock_decomp.q2a plot_shock_decomp.q2a.qname "
-     "prior_restrictions prior_restrictions.routine prior_restrictions.status shock_decomp.forecast_params "
+     "prior_restrictions prior_restrictions.routine prior_restrictions.status "
      "simul.first_simulation_period.freq simul.first_simulation_period.time simul.last_simulation_period.freq "
      "simul.last_simulation_period.time smc_posterior_mode_estimation steadystate_flag"),
     ('noeffect', 'Dynare 7.2 never uses what a MATLAB line writes there: it reads it nowhere or sets it itself first',
@@ -273,6 +273,9 @@ UNREAD_OPTIONS = (
      "heterogeneity.time_iteration.solver_factor heterogeneity.time_iteration.solver_max_iter "
      "heterogeneity.time_iteration.solver_stop_on_error heterogeneity.time_iteration.solver_tolf "
      "heterogeneity.time_iteration.solver_tolx heterogeneity.time_iteration.tol"),
+    ('refused', 'Dynare 7.2 stops with it too: realtime_shock_decomposition.m takes the parameter vector that dynare_resolve returns '
+     'sixth for the decision rules',
+     "shock_decomp.forecast_params"),
     ('refused', "an optimiser setting that pydyn's port does not read",
      "cmaes.Resume "
      "saopt.maximizer_indicator "
