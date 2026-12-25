@@ -176,6 +176,8 @@ def matlab_lines(model) -> list:
             continue
         now = {}
         for key in DEFAULTS:
+            if key.startswith("simul."):                                          # (options of the simulation: a warning when the file is loaded)
+                continue
             v = tree
             for part in key.split("."):
                 v = v.get(part) if hasattr(v, "get") else None

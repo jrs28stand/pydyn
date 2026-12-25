@@ -1708,6 +1708,15 @@ class Estimation:
         opts = dict(_DEFAULTS)
         raw = dict(model.options.get("estimation", {}))
         raw.update(options)
+        # MATLAB lines that were said to be honoured when the file was loaded, because other functions read them
+        if raw.get("qz_criterium") is None:
+            v = _opt.matlab_option(model, "qz_criterium")
+            if v is not None and np.size(v):
+                raw["qz_criterium"] = float(np.ravel(v)[0])
+        if (_opt.matlab_option(model, "solve_algo") is not None and model.steady_state_model is None and model.steady_state_fn is None
+                and not Path(model.steady_state_file).exists()):
+            _opt.warn_once(model, "options_.solve_algo is set by a MATLAB line of the .mod file: the estimation classes do not act on it when they "
+                           "solve for the steady state (pydyn.dynare() does)", stacklevel=3)
         self.ignored_options = []
         #: the ``analytic_derivation`` option (pydyn.analytic_derivation: the analytic score of the likelihood, used by
         #: ``mode_compute`` 1, 3, 4, 5 and 101 as Dynare does)
