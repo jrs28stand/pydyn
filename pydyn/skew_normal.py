@@ -32,18 +32,12 @@ import numpy as np
 
 from . import _ckernel
 from . import reflapack as _rl
+from .dynare_bugs import dynare_bug
 
 __all__ = ["BOUND", "CSN", "CSNError", "update_specification", "log_mvncdf_mendell_elston", "mvncdf", "bvncdf", "prune", "mean", "variance",
            "quantile", "rand", "statespace_linear_transform", "Algebra", "algebra"]
 
 EPS = np.finfo(float).eps
-#: Places where Dynare 7.2 (or the Octave package it calls) looks wrong and no ruling has been given yet: pydyn does as Dynare under Octave
-#: in both modes.  A key taken out of this set gives the default mode the corrected behaviour; with ``replicate_dynare_bugs`` Dynare's
-#: behaviour stays.  See docs/SKEWED_SHOCKS.md.
-AS_DYNARE = {
-    "mvncdf_trace_scaling",             # statistics 1.6.3: Rho = sigma ./ (s * s') with a row s divides by the trace: wrong for 3 and more dimensions
-    "mvncdf_filter_columns",            # skewed_kalman_mvnlogcdf = 'mvncdf': the filter passes columns, the package stops with 2 skewness dimensions
-}
 #: largest skewness coefficient (in absolute value) of a skew normal variable
 BOUND = abs((math.sqrt(2) * (math.pi - 4)) / math.pow(math.pi - 2, 3 / 2))
 MENDELL, MVNCDF = "gaussian_log_mvncdf_mendell_elston", "mvncdf"
@@ -85,13 +79,8 @@ class Algebra:
     def inv(self, A):
         return _rl.inv(A) if self.exact else np.linalg.inv(A)
 
-    def pinv(self, A, rtol=None):
-        """``pinv(A)``: singular values up to ``max(size(A)) * sigma(1) * eps`` are taken as zero; with ``rtol``, those up to ``rtol *
-        sigma(1)``."""
-        if rtol is not None:
-            U, s, Vt = np.linalg.svd(A, full_matrices=False)
-            k = s > rtol * s[0]
-            return (Vt[k].T / s[k]) @ U[:, k].T
+    def pinv(self, A):
+        """``pinv(A)``: singular values up to ``max(size(A)) * sigma(1) * eps`` are taken as zero."""
         if self.exact:
             return _rl.pinv(A)
         U, s, Vt = np.linalg.svd(A, full_matrices=False)
@@ -508,9 +497,10 @@ def _mvtcdfqmc(B, Rho, tol, rng, max_evals=1e7):
     return p
 
 
-def mvncdf(x, mu, Sigma, rng=None):
+def mvncdf(x, mu, Sigma, rng=None, replicate=False):
     """``mvncdf(x, mu, Sigma)`` of the statistics package for one point given as a ROW vector (the package takes a column for a
-    sample of univariate points: the skewed Kalman filter's call, see :func:`mvncdf_column`)."""
+    sample of univariate points: the skewed Kalman filter's call, bug skew-mvncdf-columns).  ``replicate``: with the package's wrong scaling
+    for three and more dimensions (bug skew-mvncdf-scaling)."""
     x, mu, S = np.asarray(x, float).ravel(), np.asarray(mu, float).ravel(), np.atleast_2d(np.asarray(Sigma, float))
     d = x.size
     if d == 0:                              # isempty(sigma): the product over no dimension
@@ -529,7 +519,7 @@ def mvncdf(x, mu, Sigma, rng=None):
         raise CSNError("mvncdf: too many dimensions in data (limit = 25 columns).")
     else:
         # Rho = sigma ./ (s * s') with the ROW s: the scalar sum of the variances
-        Rho = S / (float(_seq(s * s)) if "mvncdf_trace_scaling" in AS_DYNARE or _rl.exact() else np.outer(s, s))
+        Rho = S / (float(_seq(s * s)) if dynare_bug("skew-mvncdf-scaling", replicate) else np.outer(s, s))
         if d == 3:
             p = _tvncdf(tuple(z.tolist()), (float(Rho[1, 0]), float(Rho[2, 0]), float(Rho[2, 1])), 1e-8)
         else:
@@ -537,15 +527,6 @@ def mvncdf(x, mu, Sigma, rng=None):
                 raise CSNError("mvncdf: four and more dimensions need a random stream")
             p = _mvtcdfqmc(z, Rho, 1e-4, rng)
     return 0.0 if p < 0 else 1.0 if p > 1 else p
-
-
-def mvncdf_column(x, mu, Sigma, rng=None):
-    """``mvncdf(x, mu, Sigma)`` with ``x`` and ``mu`` columns, as kalman_filter_pruned_skewed.m calls it: the package reads a column
-    as univariate points and stops when there are two or more."""
-    n = np.size(x)
-    if n > 1 and ("mvncdf_filter_columns" in AS_DYNARE or _rl.exact()):
-        raise CSNError("mvncdf: MU must be a scalar if SIGMA is a vector.")
-    return mvncdf(x, mu, Sigma, rng)
 
 
 # ------------------------------------------------------------------------------------------ closed skew normal distribution
@@ -572,16 +553,16 @@ def prune(Sigma, Gamma, nu, Delta, tol, zero=None):
     return Sigma, Gamma[keep], nu[keep], Delta[np.ix_(keep, keep)]
 
 
-def _probability(x, cov, mvnlogcdf, rng, mean=0.0):
+def _probability(x, cov, mvnlogcdf, rng, mean=0.0, replicate=False):
     """The distribution function of ``N(mean, cov)`` at ``x`` by the function named ``mvnlogcdf``."""
     if mvnlogcdf == MENDELL:
         return _exp(log_mvncdf_mendell_elston(*standardised(cov, x - mean)))
     if mvnlogcdf == MVNCDF:
-        return mvncdf(x, np.broadcast_to(mean, np.shape(x)), cov, rng)
+        return mvncdf(x, np.broadcast_to(mean, np.shape(x)), cov, rng, replicate)
     raise CSNError(f"unknown function to compute the Gaussian cdf: {mvnlogcdf}")
 
 
-def mean(mu, Sigma, Gamma, nu, Delta, mvnlogcdf=MENDELL, rng=None):
+def mean(mu, Sigma, Gamma, nu, Delta, mvnlogcdf=MENDELL, rng=None, replicate=False):
     """``csn_mean.m``: the expectation (Dominguez-Molina, Gonzalez-Farias and Gupta 2003, p. 10)."""
     al = algebra()
     q = Delta.shape[0]
@@ -600,15 +581,15 @@ def mean(mu, Sigma, Gamma, nu, Delta, mvnlogcdf=MENDELL, rng=None):
             cond_mean = (col * nq) / djj
             cond_var = D1[np.ix_(o, o)] - (col / djj)[:, None] * D1[j, o]
             t1 = _normpdf(nq, math.sqrt(djj) if djj >= 0 else math.nan)
-        t2 = 1.0 if q == 1 else _probability(n2, cond_var, mvnlogcdf, rng, cond_mean)
+        t2 = 1.0 if q == 1 else _probability(n2, cond_var, mvnlogcdf, rng, cond_mean, replicate)
         der[j] = t1 * t2
     D1 = 0.5 * (D1 + D1.T)
-    t3 = _probability(0.0 - nu, D1, mvnlogcdf, rng) if mvnlogcdf == MENDELL else mvncdf(np.zeros(q), nu, D1, rng)
+    t3 = _probability(0.0 - nu, D1, mvnlogcdf, rng) if mvnlogcdf == MENDELL else mvncdf(np.zeros(q), nu, D1, rng, replicate)
     with np.errstate(all="ignore"):
         return mu + al.mul(al.mul(Sigma, Gamma.T), (der / t3)[:, None]).ravel()
 
 
-def _cdf_derivative(mu, Sigma, k, mvnlogcdf, rng):
+def _cdf_derivative(mu, Sigma, k, mvnlogcdf, rng, replicate):
     """``gaussian_cdf_derivative.m``."""
     o = np.arange(len(mu)) != k
     x, xk = -mu[o], -float(mu[k])
@@ -618,11 +599,11 @@ def _cdf_derivative(mu, Sigma, k, mvnlogcdf, rng):
     cond_var = Sigma[np.ix_(o, o)] - mult[:, None] * Sigma[k, o]
     t1 = _normpdf(xk - 0.0, math.sqrt(skk))
     t2 = 1.0 if not o.any() else (_probability(x - cond_mean, cond_var, mvnlogcdf, rng) if mvnlogcdf == MENDELL
-                                  else mvncdf(x, cond_mean, cond_var, rng))
+                                  else mvncdf(x, cond_mean, cond_var, rng, replicate))
     return t1, t2, xk, skk, x - cond_mean, cond_var, mult
 
 
-def variance(Sigma, Gamma, nu, Delta, mvnlogcdf=MENDELL, rng=None):
+def variance(Sigma, Gamma, nu, Delta, mvnlogcdf=MENDELL, rng=None, replicate=False):
     """``csn_variance.m``: the covariance matrix."""
     al = algebra()
     q = Delta.shape[0]
@@ -630,18 +611,18 @@ def variance(Sigma, Gamma, nu, Delta, mvnlogcdf=MENDELL, rng=None):
     D2 = 0.5 * (D2 + D2.T)
     first, second = np.zeros(q), np.zeros((q, q))
     for i in range(q):
-        t1, t2, x1, c1, x2, c2, mult = _cdf_derivative(nu, D2, i, mvnlogcdf, rng)
+        t1, t2, x1, c1, x2, c2, mult = _cdf_derivative(nu, D2, i, mvnlogcdf, rng, replicate)
         first[i] = t1 * t2
         for j in range(q):
             if i != j:
-                e1, e2 = _cdf_derivative(-x2, c2, j - (i < j), mvnlogcdf, rng)[:2]
+                e1, e2 = _cdf_derivative(-x2, c2, j - (i < j), mvnlogcdf, rng, replicate)[:2]
                 second[i, j] = t1 * e1 * e2
             else:
                 e3 = -x1 / c1 * t1 * t2
-                e4 = np.array([math.prod(_cdf_derivative(-x2, c2, k, mvnlogcdf, rng)[:2]) for k in range(q - 1)])
+                e4 = np.array([math.prod(_cdf_derivative(-x2, c2, k, mvnlogcdf, rng, replicate)[:2]) for k in range(q - 1)])
                 e5 = float(al.mul((t1 * e4)[None, :], -mult[:, None])[0, 0]) if q > 1 else 0.0
                 second[j, j] = e3 + e5
-    t3 = _probability(0.0 - nu, D2, mvnlogcdf, rng) if mvnlogcdf == MENDELL else mvncdf(np.zeros(q), nu, D2, rng)
+    t3 = _probability(0.0 - nu, D2, mvnlogcdf, rng) if mvnlogcdf == MENDELL else mvncdf(np.zeros(q), nu, D2, rng, replicate)
     psi, Lam = first / t3, second / t3
     Lam = 0.5 * (Lam + Lam.T)
     SG = al.mul(Sigma, Gamma.T)
@@ -649,7 +630,7 @@ def variance(Sigma, Gamma, nu, Delta, mvnlogcdf=MENDELL, rng=None):
     return Sigma + al.mul(SG, Lam, Gamma, Sigma) - al.mul(SG, pp, Gamma, Sigma)
 
 
-def quantile(alph, mu, Sigma, Gamma, nu, Delta, mvnlogcdf=MENDELL, optim_fct="lsqnonlin", rng=None):
+def quantile(alph, mu, Sigma, Gamma, nu, Delta, mvnlogcdf=MENDELL, optim_fct="lsqnonlin", rng=None, replicate=False):
     """``csn_quantile.m``: the quantile of a univariate variable (dependable there only, as Dynare warns)."""
     mu, nu = np.atleast_1d(np.asarray(mu, float)).ravel(), np.atleast_1d(np.asarray(nu, float)).ravel()
     Sigma, Gamma, Delta = (np.atleast_2d(np.asarray(x, float)) for x in (Sigma, Gamma, Delta))
@@ -670,11 +651,11 @@ def quantile(alph, mu, Sigma, Gamma, nu, Delta, mvnlogcdf=MENDELL, optim_fct="ls
         def resid(x):
             return log_mvncdf_mendell_elston(*standardised(V2, np.concatenate([x, np.zeros(q)]) - centre)) - cdf1 - la
     elif mvnlogcdf == MVNCDF:
-        cdf1 = _log(mvncdf(np.zeros(q), nu, V1, rng))
+        cdf1 = _log(mvncdf(np.zeros(q), nu, V1, rng, replicate))
         centre = np.concatenate([mu, nu])
 
         def resid(x):
-            return _log(mvncdf(np.concatenate([x, np.zeros(q)]), centre, V2, rng)) - cdf1 - la
+            return _log(mvncdf(np.concatenate([x, np.zeros(q)]), centre, V2, rng, replicate)) - cdf1 - la
     else:
         raise CSNError(f"unknown function to compute the Gaussian cdf: {mvnlogcdf}")
     if optim_fct == "lsqnonlin":

@@ -45,7 +45,7 @@ preprocessor (C++) on a `.mod` file, reads the JSON it writes, and does the nume
 | Estimation extras: `heteroskedastic_shocks`/`heteroskedastic_filter` (likelihood and multivariate smoother), `endogenous_prior`, DSGE-VAR (`dsge_var`, `dsge_varlag`, estimated weight) | heteroskedastic shocks and endogenous prior: done, validated (`tests/test_heteroskedastic.py`, `tests/test_endogenous_prior.py`). DSGE-VAR: likelihood and posterior validated in `tests/test_dsge_var.py` and acceptance `dsge-var` (`simul_hybrid` and the two forward-looking `dsgevar_forward_*` files: 3 `match`) |
 | Dynare dates (yearly to daily, Dynare's arithmetic): dated shocks and `first/last_simulation_period` in perfect foresight, the `data(file=, first_obs=1992Q3, ...)` command in estimation | done, validated (dates only; `dseries` is partial: names, dates, arithmetic, MAT files, see `docs/GAPS.md`) |
 | Global sensitivity analysis (`sensitivity`: stability mapping, reduced-form mapping with thresholds, Morris screening, RMSE filtering, identification; [docs/GSA.md](docs/GSA.md)) and the blocks `irf_calibration`, `moment_calibration` (also in the likelihood and the `prior` command) | done, validated on Dynare's test files (Octave mode: files and figures bit-identical) |
-| Skewed shocks: `skew` in `shocks` and `estimated_params`, simulations, pruned skewed Kalman filter and smoother (`kalman_algo=5`; [docs/SKEWED_SHOCKS.md](docs/SKEWED_SHOCKS.md)) | done, validated on Dynare's test files (Octave mode: bit-identical but for posterior densities) |
+| Skewed shocks: `skew` in `shocks` and `estimated_params`, simulations, pruned skewed Kalman filter and smoother (`kalman_algo=5`; [docs/SKEWED_SHOCKS.md](docs/SKEWED_SHOCKS.md)) | done, validated on Dynare's test files (Octave mode: bit-identical but for posterior densities); missing data too, unlike Dynare. `options_.debug=true` stops Dynare's skewed filter (`Gamma_t_t` undefined); pydyn runs |
 | Bayesian VARs a la Sims (`bvar_density`, `bvar_forecast`, `bvar_irf`; [docs/BVAR.md](docs/BVAR.md)) | done, validated on Dynare's test files (Octave mode: bit-identical) |
 | Semi-structural tools (`dyn_ols`, `sur`, `pooled_ols`, `pooled_fgls`, `olsgibbs`, `surgibbs`, `cherrypick`, `aggregate`, `equation.evaluate`, `plot_contributions`; optional part; [docs/SEMI_STRUCTURAL.md](docs/SEMI_STRUCTURAL.md)) | done, validated on Dynare's test files |
 | Solution when agents observe only the variables in `varobs` (`stoch_simul(partial_information)`, Pearlman, Currie and Levine 1986; [docs/PARTIAL_INFORMATION.md](docs/PARTIAL_INFORMATION.md)) | done, validated on Dynare's test files (Octave mode, bugs reproduced: bit-identical) and on models with a known solution; unlike Dynare, [no measurement error is added](#dynare-bug-pinfo-added-measurement-error) unless you ask |
@@ -640,6 +640,62 @@ Dynare stops (`'PCL_varobs' undefined`). pydyn runs; `replicate_dynare_bugs=True
 #### `nocorr` under partial information (`pinfo-nocorr`)
 
 Dynare stops unless `ar = 0` (`'DELTA' undefined`). pydyn runs; `replicate_dynare_bugs=True` stops.
+
+<a id="dynare-bug-skew-missing-data"></a>
+#### Skewed shocks and missing observations (`skew-missing-data`)
+
+With missing observations and `kalman_algo=5` Dynare computes the likelihood with the ordinary filter, which ignores the skewness, without a word; its skewed
+smoother returns NaN. **pydyn differs from Dynare here on purpose**, and says so once in each run: its filter and smoother take account of skewness and missing data together. Each
+period uses the variables observed in it (a closed skew normal vector without some of its elements is still closed skew normal, so this adds no approximation), and a
+period without observations is a prediction only. In Ireland's (2004) model with a fifth of the data missing the log likelihood is 945.22 against Dynare's 939.13. Checked against
+numerical integration, against the likelihood of complete data integrated over the missing value and, with normal shocks, against the ordinary filter and smoother.
+`replicate_dynare_bugs=True` gives Dynare's likelihood and NaN. See [docs/SKEWED_SHOCKS.md](docs/SKEWED_SHOCKS.md).
+
+<a id="dynare-bug-skew-filter-initial-state"></a>
+#### `filter_initial_state` with the skewed filter (`skew-filter-initial-state`)
+
+The likelihood puts the initial values at the positions of the restricted state vector, but this filter uses the full one, so other variables get them. With normal shocks
+the two filters must agree: ordinary filter 479.13, skewed filter -189.4, corrected 479.13. `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-skew-lik-init-double-prediction"></a>
+#### `lik_init` 2, 4 and 5 with the skewed filter (`skew-lik-init-double-prediction`)
+
+For these options the initial covariance matrix belongs to the prediction for period 1. The skewed filter and smoother begin with a prediction, so Dynare makes it
+twice, and without any skewness the likelihood is not the ordinary filter's (`lik_init=2`: 183.16 and 187.18; `lik_init=4`: 151.90 and 186.69). pydyn predicts once, and the two agree. With
+`lik_init=4`, and with `lik_init=2` and `options_.Harvey_scale_factor=0`, the shocks of period 1 keep their skewness; with a large initial variance (`lik_init=2`, and `lik_init=5` in a
+model with a unit root) the first state is normal with the covariance matrix of the option. `lik_init=5` without a unit root is not affected. `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-skew-smoother-rounding"></a>
+#### Rounding in the skewed smoother (`skew-smoother-rounding`)
+
+The smoother inverts singular matrices with a tolerance at rounding level, and so inverts rounding errors: the smoothed shocks depend on the computer, by up to 0.02 in 10 of
+93 periods of Ireland's model. pydyn takes singular values and variances below 1e-10 of their scale as zero; two ways of computing then agree to 2e-13, and the smoother is faster.
+`replicate_dynare_bugs=True` reproduces Dynare (in Octave mode bit for bit).
+
+<a id="dynare-bug-skew-calib-smoother-stale"></a>
+#### `calib_smoother` with skewed shocks (`skew-calib-smoother-stale`)
+
+`calib_smoother(kalman_algo=5)` does not compute `M_.csn`, the distribution of the shocks: it uses the one of an earlier command, or stops if there was none. pydyn uses the
+current calibration; `replicate_dynare_bugs=True` reproduces Dynare.
+
+<a id="dynare-bug-skew-overwrite-keeps-skewness"></a>
+#### `shocks(overwrite)` keeps the skewness (`skew-overwrite-keeps-skewness`)
+
+`shocks(overwrite)` resets the variances, correlations and deterministic shocks, but not the skewness coefficients (`M_.Skew_e`). pydyn resets them too;
+`replicate_dynare_bugs=True` keeps them.
+
+<a id="dynare-bug-skew-mvncdf-columns"></a>
+#### `skewed_kalman_mvnlogcdf='mvncdf'` (`skew-mvncdf-columns`)
+
+The filter passes column vectors, which `mvncdf` of Octave's package takes for a sample of univariate points: it stops with two or more skewness dimensions, and every draw is
+rejected. In pydyn the option works; `replicate_dynare_bugs=True` rejects the draws.
+
+<a id="dynare-bug-skew-mvncdf-scaling"></a>
+#### `mvncdf` with three and more dimensions (`skew-mvncdf-scaling`)
+
+A bug of Octave's package statistics 1.6.3, not of Dynare: `mvncdf` divides the covariance matrix by its trace instead of the products of standard deviations. Four independent
+standard normal variables below 1 have the probability 0.501; the package says 0.912. This concerns the `csn_*` functions and the skewed filter with `'mvncdf'`.
+`replicate_dynare_bugs=True` reproduces it.
 
 <a id="dynare-bug-nanmean-row-vector"></a>
 #### `nanmean` of a row vector (`nanmean-row-vector`)

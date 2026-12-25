@@ -406,6 +406,28 @@ _LIST = [
        "stoch_simul(partial_information, noprint) stops ('PCL_varobs' undefined)"),
     _b("pinfo-nocorr",
        "stoch_simul(partial_information, nocorr) stops unless ar=0 ('DELTA' undefined)"),
+    _b("skew-missing-data",
+       "with missing observations kalman_algo=5 silently ignores the skewness of the shocks in the likelihood, and its smoother returns "
+       "NaN; pydyn differs from Dynare here on purpose: its filter and smoother take account of skewness and missing data together"),
+    _b("skew-filter-initial-state",
+       "filter_initial_state in an estimation with kalman_algo=5 puts the initial state at the positions of the restricted state vector, "
+       "while this filter uses the full one: other variables get the values"),
+    _b("skew-lik-init-double-prediction",
+       "with kalman_algo=5 and lik_init=2, 4 or, with unit roots, 5 the initial covariance matrix, which belongs to the first prediction, "
+       "is predicted once more: without any skewness the likelihood is not that of kalman_algo=1"),
+    _b("skew-smoother-rounding",
+       "the pruned skewed Kalman smoother inverts singular values that are rounding errors, so that the smoothed shocks depend on the "
+       "computer (off by up to 0.02 in the Ireland model)"),
+    _b("skew-calib-smoother-stale",
+       "calib_smoother with kalman_algo=5 does not compute M_.csn: it uses the skewness of an earlier command, or stops without one"),
+    _b("skew-overwrite-keeps-skewness",
+       "shocks(overwrite) keeps the skewness coefficients of the earlier shocks blocks (M_.Skew_e)"),
+    _b("skew-mvncdf-columns",
+       "with skewed_kalman_mvnlogcdf='mvncdf' the filter passes columns to mvncdf, which under Octave stops with two and more skewness "
+       "dimensions: every draw is rejected"),
+    _b("skew-mvncdf-scaling",
+       "mvncdf of Octave's package statistics 1.6.3, which Dynare calls, divides the covariance matrix by its trace instead of the "
+       "standard deviations: probabilities with three and more dimensions are wrong"),
     _b("nanmean-row-vector",
        "nanmean without a dimension averages down the columns of a row vector too and returns it unchanged (nanmean([1 NaN 3]) is "
        "not 2)"),

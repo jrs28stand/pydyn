@@ -113,7 +113,7 @@ def lib():
     L.pydyn_csn_gradient.restype = _i
     L.pydyn_csn_gradient.argtypes = [ctypes.c_int64, _vp, _vp, _i, _vp]
     L.pydyn_skewed_filter.restype = _i
-    L.pydyn_skewed_filter.argtypes = [_i] * 4 + [_vp] * 11 + [_d, _i, _d, _i, _i, _vp, _i, _i, _vp, _vp]
+    L.pydyn_skewed_filter.argtypes = [_i] * 4 + [_vp] * 6 + [_i] + [_vp] * 7 + [_d, _i, _d, _i, _i, _vp, _i, _i, _vp, _vp]
     L.pydyn_simult2_cov.restype = None
     L.pydyn_simult2_cov.argtypes = [_i] * 4 + [_vp] * 9 + [_i, _i, _vp, _vp]
     L.pydyn_lssi2.restype = None
@@ -1934,9 +1934,11 @@ def _svd_work(fn, n):
     return k
 
 
-def skewed_filter(Y, a, P, T, z, H, mu_e, S_e, GS_e, D22, nu_e, kalman_tol, rescale, prune_tol, cdf, fast):
+def skewed_filter(Y, a, P, T, z, H, mu_e, S_e, GS_e, D22, nu_e, kalman_tol, rescale, prune_tol, cdf, fast, seen=None, predicted=False):
     """The pruned skewed Kalman filter (``_ckernels/csn.c``, pydyn.skewed_kalman.kalman_filter): the log densities, ``False`` where Dynare
-    leaves the filter, or None when the Python code has to run."""
+    leaves the filter (``"columns"`` where it does because of two skewness dimensions in Octave's mvncdf), or None when the Python code has to run.
+    ``seen`` (as ``Y``): True where there is an observation, None for complete data;
+    ``predicted``: ``(a, P)`` is the prediction for period 1, not the state in period 0."""
     L = _lib if _tried else lib()
     if L is None:
         return None
@@ -1949,15 +1951,20 @@ def skewed_filter(Y, a, P, T, z, H, mu_e, S_e, GS_e, D22, nu_e, kalman_tol, resc
     H = np.asfortranarray(np.broadcast_to(np.asarray(H, float), (pp, pp)))
     F2 = [np.asfortranarray(x, dtype=float) for x in (H, mu_e, S_e, GS_e, D22, nu_e)]
     lik, top = np.empty(smpl), ctypes.c_int()
+    nseen = rows = None
+    if seen is not None:
+        nseen = np.ascontiguousarray(seen.sum(axis=0), dtype=np.int32)
+        rows = np.asfortranarray(np.argsort(~seen, axis=0, kind="stable"), dtype=np.int32)       # the observed ones first
+    seen_at = [None if x is None else _addr(x) for x in (nseen, rows)]
     q = max(_gesvd[2], n + 8 * ne)
     lwork = _svd_work(fn, n)
     while True:
-        st = L.pydyn_skewed_filter(pp, smpl, n, ne, *map(_addr, F), _addr(z), *map(_addr, F2), kalman_tol, int(bool(rescale)), prune_tol, cdf,
-                                   int(fast), fn, lwork, q, _addr(lik), ctypes.addressof(top))
+        st = L.pydyn_skewed_filter(pp, smpl, n, ne, *map(_addr, F), _addr(z), _addr(F2[0]), int(predicted), *seen_at, *map(_addr, F2[1:]),
+                                   kalman_tol, int(bool(rescale)), prune_tol, cdf, int(fast), fn, lwork, q, _addr(lik), ctypes.addressof(top))
         if st != 3 or q > n + ne * smpl:
             break
         q = min(2 * q, n + ne * smpl + 1)
     if st == 0:
         _gesvd[2] = max(_gesvd[2], top.value)
         return lik
-    return False if st == 1 else None
+    return False if st == 1 else "columns" if st == 5 else None

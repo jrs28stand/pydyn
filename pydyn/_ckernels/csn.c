@@ -206,7 +206,8 @@ CLONES static int log_cdf(I n, double *cov, double *x, int fast, double *w, doub
 }
 
 /* log (mvncdf (x, nu, cov)) as the filter calls it, x holding x - nu: 0 without a dimension, the normal distribution function for one;
- * 1 where Octave's package stops (two and more dimensions given as columns, a variance that is not positive); 2: left to Python */
+ * 1 where Octave's package stops (a variance that is not positive); with two and more dimensions, given as columns, kind: 5, where the package
+ * stops as well, or 2, left to Python */
 static int log_mvncdf(I n, const double *cov, const double *x, int kind, double *out)
 {
     if (n == 0) { *out = 0.0; return 0; }
@@ -267,17 +268,31 @@ static int pinv(gesvd_t gesvd, I n, double *A, double *X, double *work, int lwor
     return 0;
 }
 
+/* ord: the numbers of the observed variables in the order of the state vector */
+static void order_rows(int pp, const int *z, int *ord)
+{
+    for (int i = 0; i < pp; i++) {
+        int k = i;
+        while (k > 0 && z[ord[k - 1]] > z[i]) { ord[k] = ord[k - 1]; k--; }
+        ord[k] = i;
+    }
+}
+
 /* The filter.  Y (pp x smpl), a (n), P, T (n x n), z (pp positions, 0-based), H (pp x pp), mu_e (n), S_e (n x n), GS_e (ne x n), D22 (ne x ne),
- * nu_e (ne): column-major; cdf: 0 the approximation of Mendell and Elston, 1 or 2 mvncdf (see log_mvncdf); lik (smpl) the log densities.  lwork: dgesvd's workspace.  qmax: the largest number of skewness dimensions the
- * work space allows.  Returns 0; 1: Dynare leaves the filter (minus log likelihood = Inf); 2: the Python code has to run (a matrix that is
- * not finite, a routine that failed); 3: qmax is too small; 4: no memory. */
-int pydyn_skewed_filter(int pp_, int smpl, int n_, int ne_, const double *Y, const double *a, const double *P0, const double *T, const int *z,
-                        const double *H, const double *mu_e, const double *S_e, const double *GS_e, const double *D22, const double *nu_e,
+ * nu_e (ne): column-major; cdf: 0 the approximation of Mendell and Elston, 5 or 2 mvncdf (see log_mvncdf); lik (smpl) the log densities.  predicted: (a, P0) is the
+ * normal prediction for period 1, else the state in period 0.  nseen (smpl), rows (pp x smpl):
+ * with missing data, the number of variables observed in each period and their numbers (0-based, increasing), else NULL: a period uses its own
+ * rows of Z and H, and one without observations is a prediction only.  lwork: dgesvd's workspace.  qmax: the largest number of skewness
+ * dimensions the work space allows.  Returns 0; 1: Dynare leaves the filter (minus log likelihood = Inf); 2: the Python code has to run (a
+ * matrix that is not finite, a routine that failed); 3: qmax is too small; 4: no memory; 5: as 1, two skewness dimensions in Octave's mvncdf. */
+int pydyn_skewed_filter(int pp_, int smpl, int n_, int ne_, const double *Y, const double *a, const double *P0, const double *T, const int *z_,
+                        const double *H, int predicted, const int *nseen, const int *rows, const double *mu_e, const double *S_e, const double *GS_e, const double *D22, const double *nu_e,
                         double kalman_tol, int rescale, double prune_tol, int cdf, int fast, void *gesvd_, int lwork, int qmax_, double *lik, int *qtop)
 {
-    const I pp = pp_, n = n_, ne = ne_, Q = qmax_;
+    const I PP = pp_, n = n_, ne = ne_, Q = qmax_;
+    I pp = PP;                                                     /* the number of variables observed in the period */
     gesvd_t gesvd = (gesvd_t)gesvd_;
-    const double konst = -0.5 * (double)pp * log(2.0 * PI);
+    double konst = -0.5 * (double)pp * log(2.0 * PI);
     const size_t need = (size_t)(12 * n * n + 6 * n * pp + 4 * pp * pp + 8 * n + 4 * pp + 7 * Q * n + 5 * Q * pp + 6 * Q * Q + Q * n + 12 * Q + lwork + 64);
     double *mem = (double *)malloc(need * sizeof(double)), *p = mem;
     if (!mem) return 4;
@@ -290,13 +305,10 @@ int pydyn_skewed_filter(int pp_, int smpl, int n_, int ne_, const double *Y, con
     TAKE(D, Q * Q); TAKE(Dn, Q * Q); TAKE(X1, Q * (Q > n ? Q : n)); TAKE(X2, Q * Q); TAKE(Dy, Q * Q); TAKE(Db, Q * Q);
     TAKE(nu, Q); TAKE(v, Q); TAKE(Ke, Q); TAKE(x, Q); TAKE(w, 4 * Q); TAKE(f, n);
     int ret = 0;
-    int ord[64];
+    int ord[64], z[64], row[64];
     if (pp > 64) { free(mem); return 2; }
-    for (int i = 0; i < pp; i++) {                                 /* the observed variables in the order of the state vector */
-        int k = i;
-        while (k > 0 && z[ord[k - 1]] > z[i]) { ord[k] = ord[k - 1]; k--; }
-        ord[k] = i;
-    }
+    for (int i = 0; i < pp; i++) { z[i] = z_[i]; row[i] = i; }
+    order_rows((int)pp, z, ord);
     I q = n;
     *qtop = (int)q;
     memcpy(mu, a, sizeof(double) * (size_t)n);
@@ -305,6 +317,12 @@ int pydyn_skewed_filter(int pp_, int smpl, int n_, int ne_, const double *Y, con
     memset(D, 0, sizeof(double) * (size_t)(q * q));
     for (I i = 0; i < n; i++) { nu[i] = 0.0; D[i + i * n] = 1.0; }
     for (int t = 0; t < smpl; t++) {
+        I q2 = 0;
+        if (t == 0 && predicted) {
+            memcpy(m, a, sizeof(double) * (size_t)n);
+            memcpy(Pp, P0, sizeof(double) * (size_t)(n * n));
+            goto observations;
+        }
         /* prediction */
         const I N = q + ne;
         if (N > Q) { ret = 3; goto end; }
@@ -350,7 +368,7 @@ int pydyn_skewed_filter(int pp_, int smpl, int n_, int ne_, const double *Y, con
         memcpy(v, nu, sizeof(double) * (size_t)q);
         memcpy(v + q, nu_e, sizeof(double) * (size_t)ne);
         /* csn_prune_distribution: st = Gamma*Sigma (also tmp of the likelihood step) */
-        I q2 = N;
+        q2 = N;
         mul(N, n, n, Gn, Pp, st);
         if (prune_tol > 0) {
             int keep_all = 1;
@@ -386,11 +404,28 @@ int pydyn_skewed_filter(int pp_, int smpl, int n_, int ne_, const double *Y, con
                 for (I i = 0; i < N; i++) if (x[i] != 0.0) v[c++] = v[i];
             }
         }
+observations:
+        if (nseen && (nseen[t] != pp || pp < PP)) {                /* the rows of this period */
+            pp = nseen[t];
+            konst = -0.5 * (double)pp * log(2.0 * PI);
+            for (I i = 0; i < pp; i++) { row[i] = rows[i + t * PP]; z[i] = z_[row[i]]; }
+            order_rows((int)pp, z, ord);
+        }
+        if (pp == 0) {                                             /* nothing observed: the prediction is the state of knowledge */
+            lik[t] = 0.0;
+            memcpy(mu, m, sizeof(double) * (size_t)n);
+            memcpy(Sig, Pp, sizeof(double) * (size_t)(n * n));
+            q = q2;
+            memcpy(G, Gn, sizeof(double) * (size_t)(q * n));
+            memcpy(D, Dn, sizeof(double) * (size_t)(q * q));
+            memcpy(nu, v, sizeof(double) * (size_t)q);
+            continue;
+        }
         /* the Gaussian part */
         for (I i = 0; i < pp; i++) {
-            e[i] = Y[i + t * pp] - m[z[i]];
+            e[i] = Y[row[i] + t * PP] - m[z[i]];
             for (I j = 0; j < n; j++) { PZ[j + i * n] = Pp[j + z[i] * n]; ZP[i + j * pp] = Pp[z[i] + j * n]; }
-            for (I j = 0; j < pp; j++) Om[j + i * pp] = Pp[z[j] + z[i] * n] + H[j + i * pp];
+            for (I j = 0; j < pp; j++) Om[j + i * pp] = Pp[z[j] + z[i] * n] + H[row[j] + row[i] * PP];
         }
         double rc = 0.0, det = 0.0, logdet;
         int plain = !rescale;
