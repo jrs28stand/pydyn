@@ -26,6 +26,24 @@ class Chain:
     durations: list
     coefficients: object = field(default_factory=list)
     variances: object = field(default_factory=list)
+    #: for each regime of today the regimes it can go to tomorrow (0-based); None: Dynare's rule, only the neighbours
+    targets: list = None
+
+    def restrict(self, rows):
+        """The restrictions ``[today, tomorrow, probability]`` of ``markov_switching`` on the transition matrix.  The C programs can fix a
+        probability at 0 only (a column's free probabilities are a selection of its entries)."""
+        n = len(self.durations)
+        out = [set(range(n)) for _ in range(n)]
+        for today, tomorrow, p in rows:
+            if p == 1:
+                out[int(today) - 1] &= {int(tomorrow) - 1}
+            elif p == 0:
+                out[int(today) - 1] -= {int(tomorrow) - 1}
+            else:
+                raise MatlabError(f"markov_switching: the C programs cannot fix a transition probability at {p:g}, only at 0 or 1")
+        if not all(out):
+            raise MatlabError("markov_switching: the restrictions leave a regime without a transition")
+        self.targets = [sorted(t) for t in out]
 
 
 def sample_dates(nobs, freq, year, subperiod, final_year, final_subperiod):
@@ -112,11 +130,11 @@ def markov_file(chains, nvar, nlags, log=lambda *_: None):
                 p = 1 - 1 / np.float64(duration)
                 Alpha[i, i] = p * (n - 1) / (1 - p)
             out.append("".join("%22.16f" % v for v in Alpha[i]) + "\n")
-        out.append("\n//== Dirichlet dimensions for state_variable[%d] ==//\n" % c + "2 " * n + "\n\n"
+        columns = [column_restrictions(n, i) for i in range(n)] if chain.targets is None else [np.eye(n)[:, t] for t in chain.targets]
+        out.append("\n//== Dirichlet dimensions for state_variable[%d] ==//\n" % c + "".join("%d " % M.shape[1] for M in columns) + "\n\n"
                    "//== Column restrictions for state_variable[%d] ==//\n" % c)
-        for i in range(n):
-            M = column_restrictions(n, i)
-            out.append("".join("%f %f \n" % tuple(r) for r in M) + "\n")
+        for M in columns:
+            out.append("".join("".join("%f " % v for v in r) + "\n" for r in M) + "\n")
     out.append("//== Number Variables ==//\n%d\n\n//== Number Lags ==//\n%d\n\n//== Exogenous Variables ==//\n1\n\n" % (nvar, nlags))
 
     def table(what):

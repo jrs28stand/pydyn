@@ -176,6 +176,8 @@ class Model:
             # ... a missing comma in model_comparison lists, a missing quote in matched_irfs_weights ...
             text = re.sub(r'("name":\s*"[^"\n]*")("prior":)', r"\1, \2", text)
             text = re.sub(r'("exo\d":\s*)([A-Za-z_]\w*")', r'\1"\2', text)
+            # ... the restrictions of markov_switching, repeated as an object without a name after the options: }, {{...}, {...}} ...
+            text = re.sub(r'("statementName": "markov_switching", "options": \{[^{}]*\}), \{\{.*\}\}\}', r"\1}", text)
             # ... an unquoted MATLAB variable as the colormap option of plot_shock_decomposition ...
             text = re.sub(r'("[\w.]*colormap":\s*)([A-Za-z_]\w*)(?=\s*[,}])', r'\1"\2"', text)
             # ... an unquoted Inf as a numeric option value (estimation(dsge_var=Inf)) ...
@@ -702,11 +704,13 @@ class Model:
         ``homotopy_setup(from_initval_to_endval)`` is put on the ``homotopy`` statements as ``from_initval_to_endval`` (None where
         the source was not available or its homotopy_setup blocks cannot be matched with the JSON's), and the ``overwrite`` option
         of ``shocks(surprise)`` blocks as ``overwrite`` on those statements (left out where it cannot be read), and the number of lags
-        and the identification of the ``bvar_*`` statements as ``nlags`` and ``identification``."""
+        and the identification of the ``bvar_*`` statements as ``nlags`` and ``identification``, and the driver's lines of the
+        ``svar_identification`` block as ``driver_lines`` (the JSON has the restrictions without their lags)."""
         homs = [st for st in mf.get("statements", []) if st.get("statementName") == "homotopy"]
         sups = [st for st in mf.get("statements", []) if st.get("statementName") == "shocks" and st.get("surprise")]
         bvars = [st for st in mf.get("statements", []) if st.get("statementName") in ("bvar_density", "bvar_forecast", "bvar_irf")]
-        if not homs and not sups and not bvars:
+        svars = [st for st in mf.get("statements", []) if st.get("statementName") == "svar_identification"]
+        if not homs and not sups and not bvars and not svars:
             return
         facts = {}
         f = Path(json_dir) / "pydyn_macro_facts.json"
@@ -715,6 +719,8 @@ class Model:
                 facts = json.loads(f.read_text())
             except ValueError:
                 facts = {}
+        for st in svars:
+            st["driver_lines"] = facts.get("svar_identification")
         given = facts.get("bvar")
         if given is not None and [g[0] for g in given] == [st["statementName"] for st in bvars]:
             for st, g in zip(bvars, given):
@@ -928,6 +934,9 @@ class Model:
         elif kind in ("bvar_density", "bvar_forecast", "bvar_irf"):
             from .options import warn_once
             warn_once(self, f"{kind}: the Bayesian VARs are run by pydyn.dynare(), not by the plain pydyn.Model API (docs/BVAR.md)", stacklevel=2)
+        elif kind.startswith("ms_sbvar_") or kind in ("sbvar", "svar", "svar_identification", "svar_global_identification", "markov_switching"):
+            from .options import warn_once
+            warn_once(self, "the Markov-switching SBVARs are run by pydyn.dynare(), not by the plain pydyn.Model API (docs/MS_SBVAR.md)", stacklevel=2)
         elif kind == "sensitivity":
             from .options import warn_once
             warn_once(self, "sensitivity: the global sensitivity analysis is run by pydyn.dynare(), not by the plain pydyn.Model API (docs/GSA.md)",

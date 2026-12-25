@@ -256,24 +256,9 @@ UNREAD_OPTIONS = (
      "simul.first_simulation_period.time simul.incomplete_lu.droptol simul.incomplete_lu.type "
      "simul.incomplete_lu.udiag simul.last_simulation_period.freq simul.last_simulation_period.time "
      "smc_posterior_mode_estimation solve_randomize_initial_guess steadystate_flag trunc"),
-    ('refused', 'Markov-switching SBVAR is not ported',
-     "ms.Qi ms.Ri ms.VAR_parameters_file ms.adaptive_mh_draws ms.alpha ms.banact ms.bayesian_prior ms.beta ms.cms "
-     "ms.coefficients_prior_hyperparameters ms.constants_exclusion ms.contemp_reduced_form "
-     "ms.convergence_ending_value ms.convergence_increment_value ms.convergence_starting_value ms.create_init "
-     "ms.cross_restrictions ms.drop ms.dummy_obs ms.eq_cms ms.eq_ms ms.error_bands ms.file_tag "
-     "ms.filtered_probabilities ms.final_subperiod ms.final_year ms.forecast_data_obs ms.free_param_file ms.freq "
-     "ms.function_convergence_criterion ms.gsig2_lmdm ms.horizon ms.indxestima ms.indxgdls ms.indxgforhat "
-     "ms.indxgimfhat ms.initial_subperiod ms.initial_year ms.log_var ms.lower_cholesky ms.max_block_iterations "
-     "ms.max_iterations_increment_value ms.max_iterations_starting_value ms.max_number_of_stages "
-     "ms.max_repeated_optimization_runs ms.median ms.mh_file ms.mh_replic ms.ms_chain ms.ncms ms.ncsk ms.nlags "
-     "ms.noptions_.ms.nlags ms.number_of_large_perturbations ms.number_of_posterior_draws_after_perturbation "
-     "ms.number_of_small_perturbations ms.output_file_tag ms.parameter_convergence_criterion "
-     "ms.parameter_uncertainty ms.percent_var ms.percentiles ms.proposal_draws ms.proposal_lower_bound "
-     "ms.proposal_type ms.proposal_upper_bound ms.random_function_convergence_criterion "
-     "ms.random_parameter_convergence_criterion ms.real_pseudo_forecast ms.real_time_smoothed_probabilities "
-     "ms.regime ms.regimes ms.restriction_fname ms.save_draws ms.shock_draws ms.shocks_per_parameter "
-     "ms.simulation_file_tag ms.specification ms.thinning_factor ms.tlindx ms.tlnumber ms.upper_cholesky "
-     "ms.use_mean_center ms.varlist ms.vlist ms.vlistlog"),
+    ('noeffect', "Dynare's MS-SBVAR toolbox sets it itself before it reads it, or reads it nowhere (docs/MS_SBVAR.md)",
+     "ms.VAR_parameters_file ms.banact ms.eq_cms ms.eq_ms ms.free_param_file ms.indxgdls ms.log_var ms.mh_file ms.ncms "
+     "ms.noptions_.ms.nlags ms.percent_var ms.tlindx ms.tlnumber ms.varlist ms.vlist"),
     ('refused', 'a setting of the heterogeneity solvers that pydyn does not read',
      "heterogeneity.calibration.max_iter heterogeneity.calibration.target_equations heterogeneity.calibration.tolf "
      "heterogeneity.check.tol_check_sum heterogeneity.check.tolf heterogeneity.forward.check_every "
