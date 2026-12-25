@@ -67,8 +67,8 @@ def test_classify(refused_simul_replic):
     assert P.classify("plot_shock_decomposition", "plot_shock_decomp.colormap") == "harmless"
     assert P.classify("sensitivity", "rmse") == "honoured"
     assert P.classify("a_statement_of_no_dynare", "rmse") is None                      # not a statement pydyn runs
-    why = P.check_statement("estimation", {"skewed_kalman.prune_tol": 1, "order": 1})
-    assert "skewed_kalman.prune_tol" in why and "skewed Kalman" in why and "order" not in why.split(";")[0]
+    why = P.check_statement("estimation", {"updated_covariance": 1, "order": 1})
+    assert "updated_covariance" in why and "order" not in why.split(";")[0]
 
 
 def test_refused_option_stops_the_statement(tmp_path, refused_simul_replic):
