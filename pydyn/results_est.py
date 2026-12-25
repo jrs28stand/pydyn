@@ -848,7 +848,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if self.opt_flag("plot_priors") and np.any(np.asarray(est.prior.shape) > 0):
             self.fig_priors(est)
         mc = None
-        if mh_prior_start or smc:       # oo_.posterior.optimization.* stay empty (dynare_estimation_1.m stores the mode only if ~issmc)
+        if mh_prior_start or smc or online:  # oo_.posterior.optimization.* stay empty (dynare_estimation_1.m: mode only if ~issmc)
             post = R.rstruct("oo_.posterior")
             opt = R.rstruct("oo_.posterior.optimization")
             for k_ in ("mode", "Variance", "log_density"):

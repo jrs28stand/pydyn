@@ -67,11 +67,11 @@ Octave mode uses Octave's random numbers. With uniform priors every draw is Dyna
 
 - **Orders 1 and 2 (with or without pruning):** the particles have Dynare's bits.
 - **Order 3, small test model:** the particles agree to 1.2e-14 relative.
-- **Order 3, Dynare's test `particle/dsge_base_Liu_West`:** it runs, and the posteriors differ clearly (for example `tau`
-  76.0 against 54.4). The first operation that differs is the order-3 solver: its decision-rule tensors differ by up to
-  1e-16 at the particles' parameter vectors (`docs/HIGHER_ORDER.md`, "Rounding"). The parameter particles are identical
-  after period 1 and differ by 4e-15 after period 2; resampling then amplifies this. With 100 particles the posterior has
-  no accuracy that would make either figure the right one.
+- **Order 3, Dynare's test `particle/dsge_base_Liu_West`:** stock Dynare does not repeat itself on this file. Its k-order library adds the
+  jobs of its thread pool in the order of their memory addresses, also with one thread (`docs/HIGHER_ORDER.md`, "Rounding"). The last
+  digits of the decision rules then change from run to run, and resampling amplifies them: two identical Octave runs gave `tau` 33.5 and
+  80.7 as posterior mean (25 December 2026). With the jobs in the order they were made (`tools/fixed_order_korder_mex.sh`), two Octave runs
+  are the same and pydyn's particles equal them bit for bit in all 50 periods. That run is the test's reference.
 
 ## Behaviour of Dynare that looks wrong (not yet ruled on)
 

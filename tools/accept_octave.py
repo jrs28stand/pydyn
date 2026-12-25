@@ -98,6 +98,12 @@ def run_one(entry, mod, scratch, src, out, timeout, stubs, force=False):
         rec_file.parent.mkdir(parents=True, exist_ok=True)
         rec_file.unlink(missing_ok=True)
         env["PYDYN_REPLAY_RECORD"] = str(rec_file)
+    # PYDYN_ACCEPT_MEX_DIR: MEX files that replace Dynare's (tools/fixed_order_korder_mex.sh).  dynare puts its own folders in front of the
+    # path when it starts, so the line goes into the scratch copy of the .mod file
+    mex_dir = os.environ.get("PYDYN_ACCEPT_MEX_DIR")
+    if mex_dir:
+        copy = cwd / Path(mod).name
+        copy.write_bytes(f"addpath('{Path(mex_dir).resolve()}', '-begin');\n".encode() + copy.read_bytes())
     before = snapshot(cwd)
     tex_before = tex_snapshot(cwd)
     t = time.time()

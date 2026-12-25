@@ -286,7 +286,7 @@ def online_filter(est, theta0, opts=None, rng=None, pruning=False, threshold=0.5
     mean_t, med_t, std_t, lo_t, up_t = (np.zeros((npar, T)) for _ in range(5))
     history = []
     update, frozen, chol_sigma = True, 0, None
-    cst = math.exp(math.lgamma(2.0) - math.lgamma(1.5))
+    cst = math.exp(_rl.lgamma(2.0) - _rl.lgamma(1.5))                  # gammaln: the C library's, as Octave's
     for t in range(T):
         log(f"Subsample with {t + 1} first observations." if t else "Subsample with only the first observation.")
         m_bar = _mt(xparam, weights.reshape(-1, 1)).ravel()

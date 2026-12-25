@@ -74,3 +74,11 @@ them, `<fname>_endogenous_variables_prior_draws.mat` (first and second order mom
 * Replay is a tool of the reference comparison.  A user's `pydyn.dynare()` run draws gamma, beta, inverse gamma and Weibull priors
   from numpy's generator, because Octave's `randg` is not seeded by Dynare and no number can be reproduced; set
   `PYDYN_REPLAY_FILE` to follow a recording made with `tools/replay_octave`.
+
+## A reference with the k-order jobs in a fixed order
+
+`particle/dsge_base_Liu_West` is in the override list for another reason: stock Dynare does not repeat itself on it (`docs/ONLINE.md`).
+Its reference was made with
+
+    tools/fixed_order_korder_mex.sh /home/claude/dl/src72 /home/claude/accept_ref_replay/_mex
+    PYDYN_ACCEPT_MEX_DIR=/home/claude/accept_ref_replay/_mex python tools/accept_octave.py --out /home/claude/accept_ref_replay --only particle/dsge_base_Liu_West
