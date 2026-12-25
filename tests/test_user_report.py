@@ -1,4 +1,7 @@
 """The findings of a user's trial of pydyn on a real model (25 Dec 2026), one test or a few for each."""
+import os
+import subprocess
+import sys
 import warnings
 
 import numpy as np
@@ -58,3 +61,22 @@ def test_sampling_runs_with_a_given_proposal_after_a_failed_mode_search(tmp_path
         warnings.simplefilter("ignore")
         r = _run(tmp_path, replic=20, extra=", mcmc_jumping_covariance=identity_matrix, mh_jscale=0.01")
     assert "posterior_mean" in r.oo_
+
+
+def test_processes_loading_one_mod_file_at_once(tmp_path):
+    """The preprocessor's JSON is shared by the processes that run one file: none may see it half written or missing."""
+    (tmp_path / "m.mod").write_text("var y; varexo e; parameters rho; rho=0.5; model(linear); y=rho*y(-1)+e; end; "
+                                    "shocks; var e; stderr 1; end; stoch_simul(order=1, irf=10, noprint);")
+    code = f"import pydyn\nfor k in range(3): pydyn.dynare({str(tmp_path / 'm.mod')!r})"
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if p))
+    procs = [subprocess.Popen([sys.executable, "-c", code], env=env, stderr=subprocess.PIPE, text=True) for _ in range(8)]
+    errors = [p.communicate(timeout=600)[1] for p in procs]
+    assert [p.returncode for p in procs] == [0] * 8, "\n".join(e[-600:] for e in errors)
+    assert not list(tmp_path.glob(".pydyn_*"))
+
+
+def test_preprocessor_errors_name_the_users_file_and_line(tmp_path):
+    (tmp_path / "bad.mod").write_text("var y;\nvarexo e;\nmodel;\ny = nothing + e;\nend;\n")
+    with pytest.raises(RuntimeError, match=r"bad\.mod: line 4"):
+        pydyn.run_preprocessor(tmp_path / "bad.mod")
+    assert not list(tmp_path.glob(".pydyn_*"))
