@@ -284,7 +284,8 @@ UNREAD_OPTIONS = (
      "block bytecode"),
     ('refused', "identification reads it if a MATLAB line sets it before the command",
      "opt_gsa.identification"),
-    ('refused', 'the OccBin particle filter is not implemented',
+    ('refused', "Dynare's OccBin particle filter is not ported"
+     "; pydyn's own particle filter for models with occbin constraints is options_.occbin.obc_filter = 'particle'; (docs/OBC_PARTICLE.md: one constraint, measurement error on every observable)",
      "occbin.filter.init_periods_using_particles occbin.filter.particle.diagnostics.graph_periods "
      "occbin.filter.particle.diagnostics.status occbin.filter.particle.draw_states_from_empirical_density "
      "occbin.filter.particle.empirical_data_density.status occbin.filter.particle.ensemble_kalman_filter "

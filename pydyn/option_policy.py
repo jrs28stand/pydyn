@@ -544,7 +544,10 @@ SPECS = {
 #: why a refused option is refused (first matching prefix; the default says it is not implemented)
 REFUSAL_REASONS = (
     ('ms.free_parameters', 'no code of Dynare 7.2 reads it: Dynare goes on with the estimated parameters without a word'),
-    ("filter.particle.", "the OccBin particle filter is not implemented"),
+    ("filter.particle.", "Dynare's OccBin particle filter is not ported"
+     "; pydyn's own particle filter for models with occbin constraints is options_.occbin.obc_filter = 'particle'; (docs/OBC_PARTICLE.md: one constraint, measurement error on every observable)"),
+    ("filter.init_periods_using_particles", "Dynare's OccBin particle filter is not ported"
+     "; pydyn's own particle filter for models with occbin constraints is options_.occbin.obc_filter = 'particle'; (docs/OBC_PARTICLE.md: one constraint, measurement error on every observable)"),
     ("posterior_importance_sampling.", "importance sampling of the posterior is not implemented"),
     ("irf_opt.", "generalised impulse responses (EM / analytical GIRF) are not implemented"),
     ("shock_decomp.", "this realtime shock decomposition option is not implemented"),
@@ -753,7 +756,8 @@ _promote("perfect_foresight_with_expectation_errors_solver", ["simul.check_jacob
 _promote("estimation", sorted(k for k in SPECS["estimation"]["refused"] if k.startswith("particle.")))
 # the sub-settings of the OccBin particle filter: read only when that filter runs, and pydyn refuses to switch it on
 # (filter_particle_status, filter_init_periods_using_particles)
-NO_EFFECT.update({("occbin_setup", k): "only the OccBin particle filter reads it, and that filter is off"
+NO_EFFECT.update({("occbin_setup", k): "only Dynare's OccBin particle filter reads it, which is not ported (pydyn's own particle filter is "
+                  "options_.occbin.obc_filter = 'particle';)"
                   for k in SPECS["occbin_setup"]["refused"] if k.startswith("filter.particle.")})
 for _name, _k in NO_EFFECT:                    # accepted, with a warning (no_effect)
     if _k in SPECS[_name]["refused"]:
