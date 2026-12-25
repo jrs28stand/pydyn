@@ -9,7 +9,7 @@ import numpy as np
 
 from ..dseries import hcat
 from ..matlab import Cell, DatesV
-from .common import (Options, as_dynare, cellstr, check, empty, fail, fmt, islogical, isint, isnumber, max_range, on_dates,
+from .common import (Options, as_dynare, cellstr, check, empty, fmt, islogical, isint, max_range, on_dates,
                      scalar_int, strings, to_dates)
 from .graph import Series, csv_base, series_from_data, write_csv
 

@@ -12,8 +12,8 @@ from .common import AS_DYNARE, date_range
 from .graph import Graph, Series
 from .page import Page, Paragraph, Section, Vspace
 from .report import Report
-from .table import Data, Table
 from .sur import create_sur_report
+from .table import Data, Table
 
 
 def dates(*args):

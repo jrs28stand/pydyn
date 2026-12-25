@@ -59,8 +59,7 @@ class ModFiles(Files):
 
     def run(self, compiler, args, texfile, folder):
         name = os.path.basename(compiler)
-        program = self._resolve(compiler) if os.sep in compiler and os.path.isabs(compiler) else \
-            self._resolve(compiler) if compiler == name else None
+        program = self._resolve(compiler) if compiler == name or os.path.isabs(compiler) else None
         if name.removesuffix(".exe") not in _COMPILERS or program is None:
             raise Unsupported(f"report.compile: from a .mod file the compiler must be {', '.join(_COMPILERS)} (a name on the "
                               f"PATH or a full path outside the .mod folder), not {compiler!r}", "function")

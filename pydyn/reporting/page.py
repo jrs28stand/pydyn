@@ -6,7 +6,7 @@ those classes.
 """
 from __future__ import annotations
 
-from .common import Options, as_dynare, cellstr, check, empty, fail, fmt, islogical, isint, scalar_int
+from .common import Options, as_dynare, cellstr, check, empty, fmt, islogical, isint, scalar_int
 from .graph import Graph
 from .table import Table
 

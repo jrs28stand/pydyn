@@ -8,7 +8,7 @@ import numpy as np
 
 from ..dates import Date
 from ..dseries import DSeries, dates_of
-from ..matlab import Cell, DatesV, MatlabError, Unsupported, _sprintf
+from ..matlab import Cell, DatesV, MatlabError, _sprintf
 
 #: Places where Dynare 7.2's report builder looks wrong and no ruling has been given yet: pydyn does as Dynare in both modes.
 #: A key taken out of this set gives the default mode the corrected behaviour.

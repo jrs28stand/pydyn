@@ -330,7 +330,6 @@ class Graph(Options):
 
     def _body(self, out, ctx, default):
         mac, win = _platform()
-        ne = len(self.series)
         out.append(f"% Graph Object written {ctx.stamp()}\n")
         out.append("\\begin{tikzpicture}[baseline")
         if self.miscTikzPictureOptions:
