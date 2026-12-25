@@ -81,8 +81,9 @@ def lu_abs_diag(A):
     """The absolute values of the diagonal of ``U`` in ``[L, U] = lu(A)``."""
     if _rl.exact():
         return np.abs(np.diag(_rl._getrf(A)[0]))
-    from scipy.linalg import lu_factor
     import warnings
+
+    from scipy.linalg import lu_factor
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         return np.abs(np.diag(lu_factor(A, check_finite=False)[0]))

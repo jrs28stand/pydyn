@@ -21,13 +21,12 @@ from dataclasses import dataclass
 import numpy as np
 
 from .. import octave_la as _ola
-from .. import refblas as _rb
 from .. import reflapack as _rl
 from ..matlab import MatlabError
 from ..octave_specfun import gammaln
-from ..semistructural.numerics import chol_upper, mul, rsolve, solve
+from ..semistructural.numerics import chol_upper, mul, rsolve
 from . import _gibbs
-from .numerics import _dot, _log, _mv, _sum, lu_abs_diag, qr_r
+from .numerics import _dot, _log, _mv, _sum, lu_abs_diag
 
 LOG_2PI = math.log(2 * math.pi)
 

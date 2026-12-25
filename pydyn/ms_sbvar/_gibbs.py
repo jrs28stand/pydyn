@@ -14,9 +14,9 @@ import math
 
 import numpy as np
 
+from .. import octave_la as _ola
 from .. import refblas as _rb
 from .. import reflapack as _rl
-from .. import octave_la as _ola
 from ..semistructural.numerics import mul, solve
 from .numerics import EPS, _dot, _log, _mv, qr_r
 
@@ -132,8 +132,8 @@ def densities(A0, UT, Tinv, b, k, fss, burn, draws, rng, const, lg, l2pi, log):
             if j % BUFFER == 0:
                 log(f"\nThe {k + 1}th column or equation in A0 with {j} {what} draws in Gibbs")
     lo2 = float(_log(np.array([2.0]))[0])
-    A0, i, rng = _compiled(A0, UT, Tinv, b, k, fss, burn, total, rng, np.array([const, lo2, lg, l2pi]), out, tick)
-    for i in range(i, total):                                    # without the kernel, or what it left
+    A0, done, rng = _compiled(A0, UT, Tinv, b, k, fss, burn, total, rng, np.array([const, lo2, lg, l2pi]), out, tick)
+    for i in range(done, total):                                    # without the kernel, or what it left
         A0, W = sweep(A0, UT, fss, k, rng)
         if i >= burn:
             out[i - burn] = density(W, Tinv, b, fss, const, lg, l2pi)

@@ -19,8 +19,8 @@ from scipy.io import loadmat
 
 DATA = Path(__file__).resolve().parent / "data" / "ms_sbvar"
 KEEP = 24
-SKIP = re.compile(r"time stamp|elapsed|degenerate draws", re.I)       # clock times; a count of Dynare's that rests on unset memory
-_NUMBER = re.compile(r"[-+]?(?:\d+\.?\d*(?:e[-+]?\d+)?|inf|nan)", re.I)
+SKIP = re.compile(r"time stamp|elapsed|degenerate draws", re.IGNORECASE)       # clock times; a count of Dynare's that rests on unset memory
+_NUMBER = re.compile(r"[-+]?(?:\d+\.?\d*(?:e[-+]?\d+)?|inf|nan)", re.IGNORECASE)
 
 
 def sample(v):

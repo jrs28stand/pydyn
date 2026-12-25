@@ -280,6 +280,15 @@ Dynare: `dynare_minimize_objective.m`. pydyn: `Estimation.mode` (`estimation.py`
 | SS4 | kernel density of the draws | FFT (FFTW) | `semistructural.kde` in Octave mode (FFTW); `posterior.kernel_density_estimate` otherwise | same bits in Octave mode; EQUIV-U (rounding) otherwise | 1 | same | none |
 | SS5 | `equation.evaluate`, `plot_contributions` | `eval` of dseries expressions | own evaluator of the same string | EXACT | 1 | same | none |
 
+## 13c2. Markov-switching SBVARs (rows added 25 December 2026)
+
+| # | Option / place | Dynare | pydyn now | Current | Target | Evidence | Action |
+|---|---|---|---|---|---|---|---|
+| MS1 | estimation, simulation, densities, responses (`ms_*`) | C programs of Waggoner and Zha as MEX files | the same sources as separate programs (`msbvar/build.sh`), same flags, seeds and libraries | EXACT | 1 | `tests/test_ms_sbvar.py`: every file the same bytes | none |
+| MS2 | mode of the constant-parameter SBVAR (`ms_estimation`'s start, `sbvar`) | `TZcode/csminwel.m` with analytic gradient (not `csminwel1.m`) | `ms_sbvar.numerics.csminwel`, Octave's arithmetic in both modes | EXACT | 1 | same | none |
+| MS3 | restrictions | `null` (`svd`) | `numerics.null`: dgesvd, Octave's tolerance | EXACT | 1 | same | none |
+| MS4 | marginal data density of `sbvar` | Gibbs sampler `fn_gibbsrvar.m` (`lu`, `qr`), Chib's identity | `_ckernels/ms_gibbs.c`, the same operations with the reference LAPACK; Python without it | EXACT | 1 | same; closed form for one variable | none |
+
 ## 13d. Balanced growth path (row added 25 December 2026)
 
 | # | Option / place | Dynare | pydyn now | Current | Target | Evidence | Action |

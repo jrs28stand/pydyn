@@ -50,6 +50,7 @@ preprocessor (C++) on a `.mod` file, reads the JSON it writes, and does the nume
 | Balanced growth path package (`bgp.write`, the generated `bgpfun`; [docs/BGP.md](docs/BGP.md)) | done (Octave mode: bit-identical on Dynare's test models) |
 | DIME ensemble sampler (`posterior_sampling_method='dime_mcmc'`; [docs/DIME.md](docs/DIME.md)) | done (Octave mode: bit-identical chains) |
 | Online particle sampler of Liu and West (`posterior_sampling_method='online'`; read [docs/ONLINE.md](docs/ONLINE.md) before using it) | done (Octave mode: bit-identical at orders 1 and 2; order 3 is close, then diverges with resampling) |
+| Markov-switching SBVARs (`svar_identification`, `markov_switching`, `svar`, `ms_estimation`, `ms_simulation`, `ms_compute_mdd`, `ms_compute_probabilities`, `ms_irf`, `ms_forecast`, `ms_variance_decomposition`) and `sbvar`; optional part; the `ms_*` commands need Dynare's C programs, built with `msbvar/build.sh`; [docs/MS_SBVAR.md](docs/MS_SBVAR.md) | done, validated on Dynare's test files (files and figures bit-identical in both modes) |
 | Semi-structural tools (`dyn_ols`, `sur`, `pooled_ols`, `pooled_fgls`, `olsgibbs`, `surgibbs`, `cherrypick`, `aggregate`, `equation.evaluate`, `plot_contributions`; optional part; [docs/SEMI_STRUCTURAL.md](docs/SEMI_STRUCTURAL.md)) | done, validated on Dynare's test files |
 | Solution when agents observe only the variables in `varobs` (`stoch_simul(partial_information)`, Pearlman, Currie and Levine 1986; [docs/PARTIAL_INFORMATION.md](docs/PARTIAL_INFORMATION.md)) | done, validated on Dynare's test files (Octave mode, bugs reproduced: bit-identical) and on models with a known solution; unlike Dynare, [no measurement error is added](#dynare-bug-pinfo-added-measurement-error) unless you ask |
 | `epilogue` block (`pydyn.epilogue`, applied to simulated or smoothed paths on request, as in Dynare) | done, validated |
@@ -1765,6 +1766,7 @@ Python 3.11 or newer, numpy 2.0+, scipy 1.13+ (matplotlib 3.8+ optional, for fig
 ```sh
 pip install .                                  # or: pip install -e .
 korder/build.sh /path/to/dynare-7.2           # optional: orders 2 and above (Dynare's C++ and Fortran k-order code; g++, gfortran)
+msbvar/build.sh /path/to/dynare-7.2           # optional: the ms_* commands (Dynare's MS-SBVAR programs; gcc, g++, Boost headers)
 tools/build_ckernels.sh                        # optional: the compiled kernels (otherwise built on first use)
 export DYNARE_PREPROCESSOR=/path/to/dynare-preprocessor
 ```

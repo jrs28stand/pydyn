@@ -15,12 +15,12 @@ import pytest
 import pydyn
 from pydyn import ResultsError
 from pydyn import reflapack as rl
-from pydyn.ms_sbvar import _gibbs, bugs, commands, numerics, programs, sbvar, setup
+from pydyn.ms_sbvar import bugs, commands, numerics, programs, sbvar, setup
 from pydyn.octave_rng import OctaveRandom
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import figcompare  # noqa: E402
-import ms_sbvar_compare as C  # noqa: E402
+import figcompare
+import ms_sbvar_compare as C
 
 needs_programs = pytest.mark.skipif(not programs.available(), reason="the MS-SBVAR programs are not built (msbvar/build.sh)")
 needs_lapack = pytest.mark.skipif(not rl.available(), reason="the reference BLAS/LAPACK are not installed")

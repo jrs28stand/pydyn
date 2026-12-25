@@ -52,7 +52,7 @@ Every row below was checked on 2026-12-25 by running a small case. The last colu
 | Perfect foresight | `varexo_det` (the preprocessor refuses it) | (a) |
 | Semi-structural | `pac.estimate` with `particleswarm`; PAC lags other than 1 and non-additive residuals | (a) |
 | Identification | Dynare's unit test `BrockMirman_PertParamsDerivs.mod` calls internal functions pydyn does not offer from MATLAB lines (`dynamic_g2`, `dynamic_g3`, `identification.legacy_dynamic_g1`, `d2flag = 1`). The numbers are tested directly in `tests/test_mom.py`. (The other unit test, `burnside_3_order_PertParamsDerivs.mod`, runs) | (c) 2 h |
-| Toolboxes | Markov-switching SBVAR and MS-DSGE (`svar_identification`, `ms_*`, `markov_switching`) | (c) 40 h or more: Dynare's part is mostly a C++ library |
+| Toolboxes | Markov-switching SBVAR (`svar_identification`, `ms_*`, `markov_switching`, `sbvar`) | done, 25 December 2026: `docs/MS_SBVAR.md` (Dynare 7.2 has no MS-DSGE estimation) |
 | Toolboxes | Heterogeneous-agent models | excluded by the owner |
 | Output | The reporting package (`report()`, and `create_sur_report`, which needs it) | (c) 10 h |
 | Data | `dseries`: the transformations, tags and non-MAT file formats that are not listed below | (c) 6 h |

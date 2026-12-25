@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 
 from .. import reflapack as _rl
-from ..matlab import Cell, MatlabError, Struct, StructArray, Unsupported, farr, ret, _F
+from ..matlab import _F, Cell, MatlabError, Struct, StructArray, Unsupported, farr, ret
 from ..results_gsa import _Store as _FileStore
 from . import figures, numerics, programs, setup
 from . import sbvar as _s
