@@ -565,13 +565,14 @@ class NonlinearEstimation(Estimation):
         return bool(np.any(np.isinf(y))) and not (
             pruning and dynare_bug("particle-initialization-2-finite-check", rf.replicate_bugs))
 
-    def _simulated_state_variance(self, rf, Q, dr=None):
+    def _simulated_state_variance(self, rf, Q, dr=None, start=None, start_full=None):
         """``non_linear_dsge_likelihood.m``, ``nonlinear_filter_initialization=2``: ``simult`` over 5000 periods at order 2
         (pruned if ``particle.pruning``), shocks ``randn(nxs, 5000)' * chol(Sigma_e)`` drawn from the global stream
         (row-wise, column-major fill), ``cov`` of the state variables over periods 2001:5000. The recursion of simult_.m
         for the state variables only (they do not depend on the other variables), on the restricted reduced form.
         The simulation starts at the steady state passed to the likelihood (``endo_steady_state``: that of the initial
-        values of the estimated parameters, not of ``theta``), as Dynare."""
+        values of the estimated parameters, not of ``theta``), as Dynare.  ``start``/``start_full`` replace it (the online
+        filter simulates from the steady state at its own parameters)."""
         from .octave_rng import OctaveRandom
         if self.global_rng is None:
             self.global_rng = OctaveRandom(0)
@@ -596,15 +597,17 @@ class NonlinearEstimation(Estimation):
             # simult(endo_steady_state, dr, M_, options_) with periods = 5000: simult_.m on the full rule (k_order_simul at
             # order 3 without pruning and above 3, the pruned third-order recursion otherwise)
             from .simulate import simulate
-            y = simulate(dr, ex, order=self.order, pruning=pruning, y0=self._start_steady_full())
+            y = simulate(dr, ex, order=self.order, pruning=pruning, y0=self._start_steady_full() if start_full is None else start_full)
             ysim = y[2000:5000][:, self._order_var[self._k2][mf0]].T
             if self._not_finite(ysim, pruning, rf):
                 raise _Rejected("the simulated initial state contains NaN or Inf (info 202)", 202)
             return np.atleast_2d(_octave_cov(ysim) if octave else np.cov(ysim))
+        if start is None:
+            start = self._start_state_steady(rf)
         if octave:
             from . import _ckernel
             out = _ckernel.simult2_cov(rf.ghx[mf0], rf.ghu[mf0], rf.ghxx[mf0], rf.ghuu[mf0], rf.ghxu[mf0],
-                                       rf.constant[mf0], rf.state_variables_steady_state, self._start_state_steady(rf), ex,
+                                       rf.constant[mf0], rf.state_variables_steady_state, start, ex,
                                        pruning, 2001, 5000)
             if out is not None:
                 cov, path = out
@@ -617,7 +620,7 @@ class NonlinearEstimation(Estimation):
         ghx = ghx[mf0]
         yss = rf.state_variables_steady_state
         const = rf.constant[mf0]
-        y = _state_path(ghx, ghu, 0.5 * ghxx, 0.5 * ghuu, ghxu, const, yss, self._start_state_steady(rf), ex, pruning)
+        y = _state_path(ghx, ghu, 0.5 * ghxx, 0.5 * ghuu, ghxu, const, yss, start, ex, pruning)
         ysim = y[:, 2001:5001]
         if self._not_finite(ysim, pruning, rf):
             raise _Rejected("the simulated initial state contains NaN or Inf (info 202)", 202)

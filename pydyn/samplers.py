@@ -1260,10 +1260,12 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
         if load is not None or save is not None:
             raise SamplerError(f"{method}: load and save are not supported for SMC samplers")
         from .online import OnlineError, online_filter
-        po = getattr(est, "particle", None)
+        po = getattr(est, "particle", None)          # None at order 1: results_est then sets est.online_particle
+        threshold, initialization = (getattr(est, "online_particle", (0.5, (1, 0.1))) if po is None else
+                                     (po.resampling_threshold, (po.initialization, po.initial_state_prior_std)))
         try:
             return online_filter(est, est.x0 if mode is None else mode.x, opts, pruning=bool(po is not None and po.pruning),
-                                 threshold=0.5 if po is None else po.resampling_threshold, verbose=verbose)
+                                 threshold=threshold, verbose=verbose, initialization=initialization)
         except OnlineError as exc:
             raise SamplerError(str(exc)) from None
     if method == "dime_mcmc":

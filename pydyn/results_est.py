@@ -798,6 +798,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     est.global_rng = self.rng             # csolve's random search of the inversion filter (occbin-inversion-filter-rng)
                 else:
                     est = Estimation(m)
+                if online and not particle:          # order 1: the filter still reads options_.particle
+                    est.online_particle = (float(self.opt("particle.resampling.threshold", 0.5)),
+                                           (int(self.opt("particle.initialization", 1)),
+                                            float(self.opt("particle.initial_state_prior_std", 0.1))))
                 self._refuse_selected_variables(est, mh_replic)
                 self._attach_prior_restrictions(est)
                 self._initial_estimation_checks(est)

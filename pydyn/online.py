@@ -141,6 +141,7 @@ class _Solver:
                 dr = dict(dr, ys=ys)
             else:
                 dr = est._rules(theta, ys, params, Q)
+            self.dr = dr
         except (_Rejected, SteadyStateError, BlanchardKahnError, KOrderError) as exc:
             self.last_error = str(exc)
             return None
@@ -172,15 +173,17 @@ class _Solver:
             rf.k_dr = {k: v for k, v in rf.k_dr.items() if k[:2] != "g_"}
         return rf
 
-    def initial_variance(self, rf, theta):
-        """``options_.particle.initialization``; the mean is the steady state of the states at every order."""
-        po = getattr(self.est, "particle", None)
-        init = 1 if po is None else po.initialization
+    def initial_variance(self, rf, theta, rng, settings):
+        """``options_.particle.initialization``; the mean is the steady state of the states at every order.  ``settings``:
+        ``(initialization, initial_state_prior_std)``; 2 draws the shocks of a simulation from ``rng``, before the
+        particles are drawn."""
+        init, std = settings
         if init == 3:
-            return po.initial_state_prior_std * np.eye(len(self.mf0))
+            return std * np.eye(len(self.mf0))
+        if init == 2:
+            return self._simulated_variance(rf, rng)
         if init != 1:
-            raise OnlineError("online: nonlinear_filter_initialization=2 (a simulated initial variance) is not supported by "
-                              "pydyn with this sampler")
+            raise OnlineError(f"online: nonlinear_filter_initialization={init} is not 1, 2 or 3")
         from . import kalman
         A = np.zeros((len(self.k2), len(self.k2)))
         A[:, self.mf0] = rf.ghx
@@ -190,6 +193,37 @@ class _Solver:
         else:
             V = kalman.lyapunov_symm(A, rf.ghu @ rf.Q @ rf.ghu.T, qz, lct)
         return V[np.ix_(self.mf0, self.mf0)]
+
+    def _simulated_variance(self, rf, rng):
+        """``simult`` over 5000 periods from the steady state at these parameters and ``cov`` of the states over periods
+        2001:5000."""
+        from .estimation import _Rejected
+        from .nonlinear_estimation import NonlinearEstimation, _octave_cov
+        if self.order > 1:
+            est = self.est
+            est.global_rng = rng
+            try:
+                return NonlinearEstimation._simulated_state_variance(
+                    est, rf, rf.Q, self.dr, start=rf.state_variables_steady_state,
+                    start_full=np.asarray(self.dr["ys"], float) if self.order >= 3 else None)
+            except _Rejected as exc:
+                raise OnlineError(f"online: {exc}") from None
+        # simult_.m at order 1: all the shocks' effects first, then the recursion in deviations from the steady state
+        mf0, Q, periods = rf.mf0, rf.Q, 5000
+        iv = np.flatnonzero(np.diag(Q))
+        ex = np.zeros((periods, Q.shape[0]))
+        if iv.size:
+            L, p = _rl.chol(Q[np.ix_(iv, iv)])
+            if p:
+                raise OnlineError("online: chol: the covariance matrix of the shocks is not positive definite")
+            ex[:, iv] = _mt(np.asarray(rng.randn((iv.size, periods)), float).T, L)
+        shocks = _mt(rf.ghu[mf0], ex, tb=True)
+        ghx = rf.ghx[mf0]
+        y = np.zeros((len(mf0), periods + 1))
+        for t in range(1, periods + 1):
+            y[:, t] = _mt(ghx, y[:, t - 1:t])[:, 0] + shocks[:, t - 1]
+        y = y[:, 2001:] + rf.state_variables_steady_state[:, None]
+        return np.atleast_2d(_octave_cov(y) if _rl.exact() else np.cov(y))
 
 
 def _move(rf, x, x_, eps, pruning):
@@ -229,7 +263,8 @@ def _kitagawa(w, noise):
     return kitagawa(w, noise)
 
 
-def online_filter(est, theta0, opts=None, rng=None, pruning=False, threshold=0.5, verbose=False, on_period=None):
+def online_filter(est, theta0, opts=None, rng=None, pruning=False, threshold=0.5, verbose=False, on_period=None,
+                  initialization=(1, 0.1)):
     """Run the filter on the data of ``est`` (an :class:`~pydyn.estimation.Estimation` at order 1, a
     :class:`~pydyn.nonlinear_estimation.NonlinearEstimation` above).  ``theta0`` sets the distribution of the initial
     states; ``opts`` are the sampler's options; ``rng`` defaults to Octave's generators at seed 0, as Dynare sets them.
@@ -266,7 +301,7 @@ def online_filter(est, theta0, opts=None, rng=None, pruning=False, threshold=0.5
     nobs = len(solve.mf1)
     q = rf.Q.shape[0]
 
-    S = _chol_lower(solve.initial_variance(rf, theta0), "the variance of the initial states")
+    S = _chol_lower(solve.initial_variance(rf, theta0, r, initialization), "the variance of the initial states")
     X = _mt(S, np.asarray(r.randn((S.shape[1], N)), float)) + rf.state_variables_steady_state[:, None]
     X_ = X.copy() if pruning and order == 2 else None
 

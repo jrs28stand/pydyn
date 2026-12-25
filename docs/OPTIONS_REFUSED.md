@@ -58,6 +58,8 @@ The other A rows are still refused.
   `plot_regimes` used to be skipped without a word. `occbin.make_chart` still draws nothing.
 
 - `options_.occbin.likelihood.status = false` (linear likelihood): done. It was silently ignored before.
+- **`nonlinear_filter_initialization=2` with the online sampler** (orders 1 to 3): equal to Octave. At order 1 the online
+  sampler also ignored `nonlinear_filter_initialization=3` and `resampling_threshold` without saying so; both are honoured now.
 - **`kalman_algo=4` with correlated measurement errors** already worked, also with `heteroskedastic_filter` (equal to Octave,
   `tests/test_more_options.py`); the row was out of date. With `filter_covariance` or `smoothed_state_uncertainty` Dynare stops there.
 
@@ -91,7 +93,6 @@ The other A rows are still refused.
 | `options_.simpsa.*` (8 settings) | Settings of the simpsa optimiser (mode_compute=10) | works (S) | yes (port takes them through `optim=`) | small, 1 h |
 | `options_.cmaes.LogModulo`, `.LogTime`, `.SaveVariables`, `.WarnOnEqualFunctionValues` | Logging, saving and warnings of cmaes | no effect on numbers (S) | nothing to do | small, 0.3 h |
 | `mode_file` with `online`, `dime_mcmc`, `hssmc`, `dsmh` | Starting values from a saved mode | works (S; check each sampler) | yes | small, 1.5 h |
-| `nonlinear_filter_initialization=2` with the online sampler | Initial variance from a simulation | works (S) | yes (other filters) | small, 1 h |
 | Estimated initial states with: slice options, heteroskedastic or diffuse filter, prior restrictions, newrat's outer product | Rare combinations | works or unknown (S, not run) | partly | medium, 4 h |
 
 ### Solution, forecasts, smoother
