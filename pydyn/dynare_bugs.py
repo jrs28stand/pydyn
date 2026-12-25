@@ -479,6 +479,8 @@ _LIST = [
        'IRF matching with an irf_matching_file in another folder stops after the estimation'),
     _b("mom-prior-restrictions-file",
        '<fname>_prior_restrictions.m is not used by method_of_moments, and under Octave its presence breaks the saving of the results'),
+    _b("mom-linear-higher-order-stops",
+       'method_of_moments at order 2 or 3 on a linear model (its Hessian is equal to zero): order 1 is used; Dynare 7.2 stops there for GMM and SMM'),
     _b("mom-simplex-penalized",
        'mode_compute=13 (lsqnonlin) with penalized_estimator stops at a parameter vector where the model cannot be solved: the vector of residuals has another length'),
     _b("ident-autocovariance-derivative-lag",

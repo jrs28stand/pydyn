@@ -41,8 +41,6 @@ PLUMBING = {
     ("results_oo.py", 'if not getattr(self.model, "_replicate_dynare_bugs", False):                  # bookkeeping of the flag only'),
     ("results_est.py", "mean = 0.0 if rep else np.zeros(npar)"),
     ("results_oo.py", 'spec["check"] = bool(kind == "cycle" and getattr(self.model, "_replicate_dynare_bugs", False))'),
-    # GMM and SMM above order 1 on a linear model: Dynare stops, no ruling yet (docs/METHOD_OF_MOMENTS.md)
-    ("results_mom.py", 'if est.linear and not irfm and bool(getattr(m, "_replicate_dynare_bugs", False)):'),
     # hands the flag to the derivatives of the decision rules, which call dynare_bug
     ("identification.py", 'mode=-2 if numerical else 0, replicate_dynare_bugs=bool(getattr(m, "_replicate_dynare_bugs", False)))'),
 }

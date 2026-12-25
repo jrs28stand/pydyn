@@ -146,13 +146,14 @@ in the README:
 | [`mom-analytic-standard-errors-stop`](../README.md#dynare-bug-mom-analytic-standard-errors-stop) | analytic_standard_errors stops when the steady state file changes estimated parameters: options_mom_ has no field dynatol |
 | [`mom-irf-file-other-folder`](../README.md#dynare-bug-mom-irf-file-other-folder) | IRF matching with an irf_matching_file in another folder stops after the estimation |
 | [`mom-prior-restrictions-file`](../README.md#dynare-bug-mom-prior-restrictions-file) | <fname>_prior_restrictions.m is not used by method_of_moments, and under Octave its presence breaks the saving of the results |
+| [`mom-linear-higher-order-stops`](../README.md#dynare-bug-mom-linear-higher-order-stops) | method_of_moments at order 2 or 3 on a linear model (its Hessian is equal to zero): order 1 is used; Dynare 7.2 stops there for GMM and SMM |
 | [`mom-simplex-penalized`](../README.md#dynare-bug-mom-simplex-penalized) | mode_compute=13 (lsqnonlin) with penalized_estimator stops at a parameter vector where the model cannot be solved: the vector of residuals has another length |
 
 Also:
 
-- A linear, purely backward model at `order = 2` or 3: Dynare sets the order to 1 when the Hessian is zero and runs IRF matching; GMM and SMM then stop
-  (`ghxx`, `ghs2` missing). pydyn does the same at order 1 for all methods; under `replicate_dynare_bugs` GMM and SMM stop as Dynare does. This stop of
-  Dynare is not registered yet.
+- A linear model at `order = 2` or 3: the Hessian is zero and the rules are those of order 1.  pydyn runs GMM, SMM and IRF matching at order 1 and
+  warns once; under `replicate_dynare_bugs` GMM and SMM stop as Dynare does (`ghxx`, `ghs2` missing) and IRF matching runs
+  (`mom-linear-higher-order-stops`).  At `order = 3` Dynare stops for every method before that (`mom-order-3-stops`).
 - The analytic derivatives at order 3 (`analytic_standard_errors`, `analytic_jacobian`, `identification(order=3)`) have mistakes in Dynare 7.2
   (registered bugs `ident-*` in the README). pydyn's corrected derivatives agree with the numerical ones.
 - `oo_.mom.verbose.*.optimization_info` has the message and the number of evaluations, not the run time.

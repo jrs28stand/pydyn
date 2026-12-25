@@ -1554,6 +1554,13 @@ The file is registered and never called, and under Octave its presence breaks th
 `mode_compute=13` is `lsqnonlin`, a least-squares method and not a simplex one, whatever the name of the bug says. It wants the same number of residuals at every point, and where the model cannot be solved `objective_function.m` returns those of the moments without
 those of the penalty: Dynare stops ("nonconformant arguments"). pydyn returns all of them at the penalty value; `replicate_dynare_bugs=True` stops.
 
+<a id="dynare-bug-mom-linear-higher-order-stops"></a>
+#### A linear model above order 1 (`mom-linear-higher-order-stops`)
+
+`method_of_moments` with `order=2` or 3 on a model whose Hessian is zero: the decision rules are those of order 1, but GMM and SMM go on to read the second-order
+ones (`structure has no member 'ghxx'`, `'ghs2'`). pydyn runs GMM, SMM and IRF matching at order 1 and says so; `replicate_dynare_bugs=True` stops GMM and SMM as Dynare does
+and runs IRF matching. At `order=3` Dynare stops earlier, for every method (`mom-order-3-stops`).
+
 <a id="dynare-bug-ident-autocovariance-derivative-lag"></a>
 #### Derivatives of autocovariances at order 3 (`ident-autocovariance-derivative-lag`)
 

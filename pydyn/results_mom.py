@@ -684,8 +684,6 @@ class MethodOfMomentsMixin:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             est = MomentsEstimation(m, method, spec)
-        if est.linear:
-            self._mom_warn("method_of_moments: using order = 1 because Hessian is equal to zero")
         if nmom < est.n:
             stop(f"There must be at least as many moments as parameters for a {method} estimation!")
         mh_mode = bayesian and _true(o["mh_posterior_mode_estimation"])
@@ -842,8 +840,8 @@ class MethodOfMomentsMixin:
             # k_order_perturbation reads options_.verbosity, which default_option_mom_values.m does not hand over to options_mom_
             self._mom_stop("structure has no member 'verbosity' (Dynare 7.2 stops here: method_of_moments with order=3 or k_order_solver does not "
                            "run; pydyn runs it with replicate_dynare_bugs=False)")
-        if est.linear and not irfm and bool(getattr(m, "_replicate_dynare_bugs", False)):
-            # objective_function.m goes by options_mom_.order although the rules are of order 1; listed for the owner's ruling
+        # the warning says that order 1 is used; objective_function.m goes by options_mom_.order although the rules are of order 1
+        if est.linear and dynare_bug("mom-linear-higher-order-stops", self._mom_rep, m) and not irfm:
             field = "ghxx" if method == "GMM" else "ghs2"
             self._mom_stop(f"structure has no member '{field}' (Dynare 7.2 stops here: GMM and SMM above order 1 do not run for a linear "
                            "model; pydyn runs them at order 1 with replicate_dynare_bugs=False)")
