@@ -1002,6 +1002,10 @@ class Model:
             self.measurement_errors.clear()
             self.me_cov.clear()
             self.me_corr.clear()
+            declared = {tuple(sorted(ix[d[k]] + 1 for k in ("name", "name2", "name3"))) for d in st.get("skewness", [])}
+            if any(tuple(row) not in declared for row in self.Skew_e[:, :3].astype(int).tolist()):       # (the others are replaced below)
+                if not dynare_bug("skew-overwrite-keeps-skewness", getattr(self, "_replicate_dynare_bugs", False), self):
+                    self.Skew_e = np.zeros((0, 4))
         for key, power in (("variance", 1), ("stderr", 2)):
             for d in st.get(key, []):
                 val = self._value(d[key]) ** power

@@ -20,9 +20,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 from scipy.io import loadmat
+from scipy.stats import norm
 
 import pydyn
 from pydyn import _ckernel as ck
+from pydyn import dynare_bugs as DB
 from pydyn import reflapack as rl
 from pydyn import skew_normal as sn
 from pydyn import skewed_kalman as sk
@@ -71,10 +73,10 @@ def test_distribution_functions(exact):
         same(exact, np.r_[a.ravel(), b, c.ravel()], np.r_[s["pG"].ravel(), s["pn"].ravel(), s["pD"].ravel()])
         rng = OctaveRandom(k)
         if q <= 5:                          # one, two, three and more dimensions: four algorithms (the last draws uniforms)
-            same(exact, sn.mvncdf(s["z"].ravel(), nu, D, rng), s["mv"], 1e-5)
-            same(exact, sn.mean(mu, S, G, nu, D, sn.MVNCDF, rng), s["meanmv"], 1e-7)
+            same(exact, sn.mvncdf(s["z"].ravel(), nu, D, rng, True), s["mv"], 1e-5)
+            same(exact, sn.mean(mu, S, G, nu, D, sn.MVNCDF, rng, True), s["meanmv"], 1e-7)
         if q <= 3:
-            same(exact, sn.variance(S, G, nu, D, sn.MVNCDF, rng), s["varmv"])
+            same(exact, sn.variance(S, G, nu, D, sn.MVNCDF, rng, True), s["varmv"])
             rng = OctaveRandom(k)
             same(exact, sn.rand(40, mu, S, G, nu, D, rng), s["draw"])
             same(exact, rng.randn((1, 1)), s["next"])           # as many normals taken as in Dynare
@@ -241,7 +243,7 @@ def test_other_refusals(tmp_path):
     assert "filtered_vars" in message(HEAD + "estimated_params; OMEGA,,,,beta_pdf,0.15,0.05; end; sensitivity(kalman_algo=5,Nsam=16);", tmp_path)
     assert "requires Diffuse filter" in message(HEAD + EST + CALL.format(",kalman_algo=5,diffuse_filter"), tmp_path)
     assert "0.995272" in message(HEAD + "set_shock_skew_value('eta_a', 1.1);\nstoch_simul(order=1,irf=0) xhat;", tmp_path)
-    assert "M_.csn does not exist" in message(HEAD + "calib_smoother(datafile='ireland2004_post1980.csv',kalman_algo=5,nobs=9);", tmp_path)
+    assert "M_.csn does not exist" in message(HEAD + "calib_smoother(datafile='ireland2004_post1980.csv',kalman_algo=5,nobs=9);", tmp_path, replicate_dynare_bugs=True)
     assert "cannot be correlated" in message(HEAD + "shocks; corr eta_a, eta_e = 0.2; end;" + EST + CALL.format(",kalman_algo=5"), tmp_path)
     # Octave's mvncdf stops on the filter's column vectors, so that every draw is rejected
     assert "became singular" in message(HEAD + EST + CALL.format(",kalman_algo=5,skewed_kalman_mvnlogcdf='mvncdf'"), tmp_path,
@@ -257,10 +259,13 @@ def test_initial_value_outside_the_bound(tmp_path):
 
 
 def test_table_of_skewness(tmp_path):
-    """The rows of M_.Skew_e (sorted indices, order of the statements), the accessors, and shocks(overwrite), which keeps the table."""
-    r = run(HEAD + "set_shock_skew_value('eta_r','eta_a','eta_e',0.5); a = get_shock_skew_by_name('eta_e','eta_r','eta_a'); "
-            "b = get_shock_skew_by_name('eta_a'); set_shock_skew_value('eta_z',0);\nshocks(overwrite); var eta_a = 1; skew eta_e = 0.1; end;", tmp_path)
+    """The rows of M_.Skew_e (sorted indices, order of the statements), the accessors, and shocks(overwrite), which keeps the table in Dynare
+    (bug skew-overwrite-keeps-skewness)."""
+    text = (HEAD + "set_shock_skew_value('eta_r','eta_a','eta_e',0.5); a = get_shock_skew_by_name('eta_e','eta_r','eta_a'); "
+            "b = get_shock_skew_by_name('eta_a'); set_shock_skew_value('eta_z',0);\nshocks(overwrite); var eta_a = 1; skew eta_e = 0.1; end;")
+    r = run(text, tmp_path, replicate_dynare_bugs=True)
     np.testing.assert_array_equal(np.asarray(r.M_["Skew_e"]), [[1, 1, 1, -.1948], [4, 4, 4, .8128], [1, 2, 4, .5], [2, 2, 2, .1]])
+    assert np.asarray(run(text, tmp_path).M_["Skew_e"]).tolist() == [[2, 2, 2, .1]]
     assert float(r.I.base.vars["a"]) == 0.5 and float(r.I.base.vars["b"]) == -.1948
 
 
@@ -340,11 +345,9 @@ def test_kernel_as_python(kw, exact, monkeypatch):
             np.testing.assert_allclose(a[1], b[1], rtol=1e-10, atol=1e-10)
 
 
-def test_singular_and_missing(exact):
+def test_singular(exact):
     Y, a, P, T, R, z, csn, H = _system(0)
     assert sk.kalman_filter(Y, a, P * 0, T, R * 0 + 1e-9 * np.eye(6)[:, :3], z, csn, H * 0) == (math.inf, None)
-    Y[0, 3] = np.nan
-    assert np.isnan(sk.kalman_filter(Y, a, P, T, R, z, csn, H)[0])
 
 
 def test_gaussian_limit(exact):
@@ -358,74 +361,397 @@ def test_gaussian_limit(exact):
     assert lik == pytest.approx(kalman.kalman_filter(Y, a, T @ P @ T.T + QQ, T, QQ, H, z), rel=1e-6)
 
 
+# ------------------------------------------------------------------ rulings of 25 December 2026: each corrected and as Dynare
+def warned(fn, *a, **k):
+    """``(result, ids)``: the ids of the Dynare bugs that ``fn`` warns about, each as often as it is said."""
+    getattr(getattr(fn, "__self__", None), "model", DB.Run())._dynare_bug_seen = set()              # a new run
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        with DB.run_scope():
+            out = fn(*a, **k)
+    said = [str(x.message) for x in w if issubclass(x.category, pydyn.DynareBugWarning)]
+    return out, [b.id for t in said for b in DB.BUGS.values() if f"#{b.anchor}." in t]
+
+
+def dynare_warned(text, tmp_path, name="case", **kw):
+    """:func:`run`, with the ids."""
+    for f in DATA.iterdir():
+        if f.suffix in (".inc", ".csv"):
+            shutil.copy(f, tmp_path)
+    (tmp_path / f"{name}.mod").write_text(text)
+    with contextlib.redirect_stdout(io.StringIO()):
+        return warned(pydyn.dynare, tmp_path / f"{name}.mod", **kw)
+
+
+def series(d):
+    return np.array([np.asarray(d[k], float).ravel() for k in d])
+
+
+# --- skew-missing-data
+def grid_posterior(Y, rho, sd, skew, c, h, P0, n=2401, top=16.0):
+    """``x(t) = rho x(t-1) + e(t)``, ``y(t) = c x(t) + noise``, by integration over a grid of values of x: the log likelihood, the posterior
+    means of x(0) .. x(T) and of the shocks.  Nothing of pydyn's filter is used but the parameters of the distribution of e."""
+    u = sn.update_specification([[sd ** 2]], [[1, 1, 1, skew]])
+    x = np.linspace(-top, top, n)
+    d, e = x[1] - x[0], x[:, None] - rho * x
+    w, g = math.sqrt(u.Sigma[0, 0]), u.Gamma[0, 0]
+    K = 2 * norm.pdf(e, u.mu[0], w) * norm.cdf(g * (e - u.mu[0])) * d
+    seen = [np.prod([np.ones(n) if np.isnan(y) else norm.pdf(y, ci * x, math.sqrt(h)) for y, ci in zip(col, c)], axis=0) for col in Y.T]
+    fwd, bwd = [norm.pdf(x, 0, math.sqrt(P0))], [np.ones(n)]
+    for like in seen:
+        fwd.append(like * (K @ fwd[-1]))
+    for like in seen[::-1]:
+        bwd.insert(0, K.T @ (like * bwd[0]))
+    total = fwd[-1].sum() * d
+    return (math.log(total), np.array([(x * a * b).sum() * d / total for a, b in zip(fwd, bwd)]),
+            np.array([((e * K) * (seen[t] * bwd[t + 1])[:, None] * fwd[t]).sum() * d / total for t in range(len(seen))]))
+
+
+GAPS = {"complete": [], "one value": [(1, 1)], "a period": [(0, 1), (1, 1)], "first period": [(0, 0), (1, 0)], "last period": [(0, 2), (1, 2)],
+        "a series": [(1, 0), (1, 1), (1, 2)], "most": [(0, 0), (1, 0), (0, 1), (0, 2), (1, 2)], "everything": [(i, j) for i in (0, 1) for j in range(3)]}
+
+
+@pytest.mark.parametrize("gap", GAPS)
+def test_missing_data_against_integration(gap, exact):
+    """Filter and smoother with skewed shocks and missing data against numerical integration: exact with exact distribution functions
+    (mvncdf), to 0.03 with the approximation of Mendell and Elston."""
+    Y = np.random.default_rng(3).normal(size=(2, 3)) * 1.3
+    for i, j in GAPS[gap]:
+        Y[i, j] = np.nan
+    for skew in (0.9, -0.7):
+        rho, sd, h = 0.8, 1.1, 0.3
+        P0 = sd ** 2 / (1 - rho ** 2)
+        lik, states, shocks = grid_posterior(Y, rho, sd, skew, (1.0, 0.5), h, P0)
+        args = (Y, np.zeros(2), P0 * np.array([[1, .5], [.5, .25]]), np.array([[rho, 0], [.5 * rho, 0]]), np.array([[1.0], [.5]]), np.array([0, 1]),
+                sn.update_specification([[sd ** 2]], [[1, 1, 1, skew]]), h * np.eye(2))
+        for f, tol in ((sn.MVNCDF, 1e-6), (sn.MENDELL, 0.03)):
+            assert -sk.kalman_filter(*args, prune_tol=1e-9, mvnlogcdf=f)[0] == pytest.approx(lik, abs=tol)
+            assert -sk.kalman_filter(*args, prune_tol=1e-9, mvnlogcdf=f, transform=True)[0] == pytest.approx(lik, abs=tol)
+            a, eps, eta, a0 = sk.kalman_smoother(*args, prune_tol=1e-9, mvnlogcdf=f)
+            np.testing.assert_allclose(np.r_[a0[0], a[0]], states, atol=tol)
+            np.testing.assert_allclose(a[1], 0.5 * a[0], atol=1e-12)
+            np.testing.assert_allclose(eta[0], shocks, atol=tol)
+            np.testing.assert_array_equal(np.isnan(eps), np.isnan(Y))
+            np.testing.assert_allclose(eps, Y - a, atol=1e-14)
+
+
+def test_missing_value_integrated_out():
+    """A larger system: the likelihood of the complete data integrated over the missing value, and the smoothed values of the complete data
+    averaged with it (exact distribution functions; the code for complete data only)."""
+    Y, a, P, T, R, z, csn, H = _system(5, n=4, ne=1, smpl=3)
+    z, rest = np.array([3, 1]), (a, P, T, R, np.array([3, 1]), csn, H)
+    kw = dict(prune_tol=1e-9, mvnlogcdf=sn.MVNCDF)
+    M = Y.copy()
+    M[1, 1] = np.nan
+    sd = 4 * math.sqrt(P[1, 1] + H[1, 1])
+    v = np.linspace(-3 * sd, 3 * sd, 161)
+    dens, means = [], []
+    for value in v:
+        W = Y.copy()
+        W[1, 1] = value
+        dens.append(math.exp(-sk.kalman_filter(W, *rest, **kw)[0]))
+        s = sk.kalman_smoother(W, *rest, **kw)
+        means.append(np.concatenate([s[0].ravel(), s[2].ravel(), s[3]]))
+    dens = np.array(dens) * (v[1] - v[0])
+    assert -sk.kalman_filter(M, *rest, **kw)[0] == pytest.approx(math.log(dens.sum()), abs=1e-8)
+    s = sk.kalman_smoother(M, *rest, **kw)
+    np.testing.assert_allclose(np.concatenate([s[0].ravel(), s[2].ravel(), s[3]]), dens @ np.array(means) / dens.sum(), atol=1e-7)
+
+
+@pytest.mark.skipif(ck.lib() is None, reason="needs the compiled kernels")
+@pytest.mark.parametrize("kw", [{}, {"prune_tol": 0.0}, {"prune_tol": 0.2, "rescale": True}, {"presample": 5}, {"predicted": True}])
+def test_kernel_as_python_with_missing_data(kw, exact, monkeypatch):
+    for seed in range(4):
+        args = _system(seed, pp=2 + seed % 2) if seed % 2 == 0 else _three(seed)
+        Y = args[0]
+        gaps = np.random.default_rng(seed).random(Y.shape) < 0.3
+        gaps[:, [0, 7, 8, -1]] = True
+        if seed == 2:
+            gaps[1] = True
+        Y[gaps] = np.nan
+        a = sk.kalman_filter(*args, **kw)
+        with monkeypatch.context() as mp:
+            mp.setattr(ck, "skewed_filter", lambda *_: None)
+            mp.setattr(ck, "mendell_elston", lambda *_: None)
+            b = sk.kalman_filter(*args, **kw)
+        assert np.isfinite(a[0]) and (a[1][[0, 7, 8, -1]] == 0).all()
+        if exact:
+            assert a[0] == b[0] and np.array_equal(a[1], b[1])
+        else:
+            np.testing.assert_allclose(a[1], b[1], rtol=1e-10, atol=1e-10)
+
+
+def _three(seed):
+    Y, a, P, T, R, _, csn, _ = _system(seed, pp=3)
+    H = 0.1 * np.eye(3)
+    H[0, 2] = H[2, 0] = 0.04
+    return Y, a, P, T, R, np.array([4, 1, 3]), csn, H
+
+
+GAUSS = "\n".join(ln for ln in HEAD.splitlines() if not ln.startswith("skew"))
+RUN1 = "estimated_params; OMEGA, 0.15356, 0, 1; end;\n" + CALL.format("")
+#: a skewness of zero is estimated: the skewed filter runs, with normal shocks
+RUN5 = "estimated_params; OMEGA, 0.15356, 0, 1; skew eta_r, 0; end;\n" + CALL.format(",kalman_algo=5")
+
+
+@pytest.fixture(scope="module")
+def gauss_models(tmp_path_factory):
+    """The Ireland model with normal shocks: the models of a run for each algorithm, and 30 observations."""
+    t = tmp_path_factory.mktemp("gauss")
+    m1, m5 = run(GAUSS + RUN1, t, "one").model, run(GAUSS + RUN5, t, "five").model
+    d = np.genfromtxt(DATA / "ireland2004_post1980.csv", delimiter=",", names=True)
+    return m1, m5, np.column_stack([d[v] for v in m1.varobs])[:30]
+
+
+def _gaps(X, which):
+    X = X.copy()
+    if which == "gaps":
+        X[[0, 9, 10, 11, -1]] = np.nan
+        X[4, 1] = X[15:20, 2] = np.nan
+    elif which == "series":
+        X[:, 1] = np.nan
+    return X
+
+
+INITIAL = [{}, {"lik_init": 2}, {"lik_init": 2, "Harvey_scale_factor": 0.0}, {"lik_init": 4}, {"lik_init": 5}]
+
+
+@pytest.mark.parametrize("init", INITIAL, ids=str)
+@pytest.mark.parametrize("which", ["complete", "gaps", "series"])
+def test_normal_shocks_as_the_ordinary_filter_and_smoother(which, init, gauss_models):
+    """kalman_algo=5 without skewness against kalman_algo=1, for every initial covariance (bug skew-lik-init-double-prediction) and with
+    missing data, NaN where the ordinary smoother has NaN.  With lik_init=2 the variance of 10 costs both filters digits."""
+    m1, m5, X = gauss_models
+    X = _gaps(X, which)
+    e1 = pydyn.estimation.Estimation(m1, data=X, nobs=30, kalman_algo=1, riccati_tol=1e-15, **init)
+    e5 = pydyn.estimation.Estimation(m5, data=X, nobs=30, kalman_algo=5, **init)
+    big = init.get("lik_init") == 2 and "Harvey_scale_factor" not in init
+    assert e5.names[0].startswith("skew")
+    assert e5.log_likelihood([0.0, 0.15356]) == pytest.approx(e1.log_likelihood([0.15356]), abs=1e-4 if big else 1e-10)
+    a, b = (pydyn.smoother.smooth(m1, X, nobs=30, kalman_algo=k, **init) for k in (1, 5))
+    for name in ("SmoothedVariables", "SmoothedShocks", "SmoothedMeasurementErrors", "Init_State"):
+        x, y = getattr(a, name), getattr(b, name)
+        assert list(x) == list(y)
+        if name != "Init_State" or init.get("lik_init") != 4:            # (the ordinary smoother takes the covariance of period 1 for period 0's)
+            for k in x:
+                np.testing.assert_allclose(y[k], x[k], atol=1e-4 if big else 1e-10, err_msg=k)
+
+
+def test_missing_data_with_measurement_errors(gauss_models, tmp_path):
+    """Smoothed measurement errors: NaN for a missing observation, as the ordinary smoother stores them."""
+    text = GAUSS.replace("var eta_r;", "var ghat; stderr 0.002; var pihat; stderr 0.001; var rhat; stderr 0.003; var eta_r;")
+    assert text != GAUSS
+    m, X = run(text + RUN1, tmp_path).model, _gaps(gauss_models[2], "gaps")
+    a, b = (pydyn.smoother.smooth(m, X, nobs=30, kalman_algo=k) for k in (1, 5))
+    assert len(a.SmoothedMeasurementErrors) == 3
+    for k, v in a.SmoothedMeasurementErrors.items():
+        assert np.isnan(v).sum() >= 5
+        np.testing.assert_allclose(b.SmoothedMeasurementErrors[k], v, atol=1e-12)
+
+
+MISS = CALL.replace("post1980", "miss")
+
+
+def test_missing_data_as_dynare_and_corrected(tmp_path):
+    """Dynare: the likelihood of normal shocks and a smoother full of NaN (the stored case estmiss, bit for bit in Octave mode).  The warning
+    comes once in each run, and also in the corrected mode: pydyn differs from Dynare here on purpose."""
+    text = HEAD + EST + MISS.format(",kalman_algo=5,smoother") + "shock_decomposition(nograph,parameter_set=calibration) xhat;\n"
+    (d, ids_d), (c, ids_c) = (dynare_warned(text, tmp_path, n, replicate_dynare_bugs=rep) for n, rep in (("asd", True), ("cor", False)))
+    assert ids_d.count("skew-missing-data") == 1 and ids_c.count("skew-missing-data") == 1
+    assert np.isnan(series(d.oo_["SmoothedShocks"])).all() and np.isfinite(series(c.oo_["SmoothedShocks"])).all()
+    assert np.isfinite(np.asarray(c.oo_["shock_decomposition"], float)).all()
+    e = [pydyn.estimation.Estimation(r.model, data=str(tmp_path / "ireland2004_miss.csv"), nobs=15, kalman_algo=5) for r in (d, c)]
+    ll = [x.log_likelihood(x.x0) for x in e]
+    g = pydyn.estimation.Estimation(run(GAUSS + EST.replace("skew eta_r, 0.8128;", "") + MISS.format(""), tmp_path, "g").model,
+                                    data=str(tmp_path / "ireland2004_miss.csv"), nobs=15, kalman_algo=1)
+    assert ll[0] == pytest.approx(g.log_likelihood([0.021228]), abs=1e-6)
+    assert abs(ll[1] - ll[0]) > 0.1
+    full = pydyn.estimation.Estimation(c.model, data=str(tmp_path / "ireland2004_post1980.csv"), nobs=15, kalman_algo=5)
+    assert abs(ll[1] - full.log_likelihood(full.x0)) < 6                   # one observation less
+
+
+def test_missing_data_without_skewness_does_not_warn(tmp_path):
+    """The likelihood of normal shocks is Dynare's; only the smoother differs."""
+    text = GAUSS + "estimated_params; stderr eta_e, 0.021228, 0, 10; end;\n" + MISS.format(",kalman_algo=5")
+    assert "skew-missing-data" not in dynare_warned(text, tmp_path)[1]
+    r, ids = dynare_warned(text.replace("mode_compute=0", "mode_compute=0,smoother"), tmp_path, "sm")
+    assert "skew-missing-data" in ids and np.isfinite(series(r.oo_["SmoothedShocks"])).all()
+
+
+def test_estimation_with_missing_data(tmp_path):
+    """Maximum likelihood, a chain of the sampler and calib_smoother."""
+    ml = run(HEAD + EST + MISS.format(",kalman_algo=5,mode_check").replace("mode_compute=0", "mode_compute=8").replace("cova_compute=0", "cova_compute=1"),
+             tmp_path, "ml")
+    e = pydyn.estimation.Estimation(ml.model, data=str(tmp_path / "ireland2004_miss.csv"), nobs=15, kalman_algo=5)
+    best = [float(np.ravel(ml.oo_["mle_mode"][k][n])[0]) for k, n in (("shocks_std", "eta_e"), ("shocks_skew", "eta_r"))]
+    assert e.log_likelihood(best) > e.log_likelihood(e.x0)
+    prior = "estimated_params; stderr eta_e, 0.02, , , gamma_pdf, 0.02, 0.01; skew eta_r, 0.5, , , normal_pdf, 0, 0.4; end;\n"
+    mc = run(HEAD + prior + MISS.format(",kalman_algo=5,mode_compute=5,mh_replic=60,mh_nblocks=1,smoother,mh_jscale=0.5").replace(
+        "mode_compute=0,", "").replace("cova_compute=0,", ""), tmp_path, "mc")
+    assert np.isfinite(float(np.ravel(mc.oo_["posterior_mean"]["shocks_skew"]["eta_r"])[0]))
+    cal, ids = dynare_warned(HEAD + "calib_smoother(datafile='ireland2004_miss.csv',kalman_algo=5,nobs=15);", tmp_path, "cal")
+    est = run(HEAD + MISS.format(",kalman_algo=5,smoother"), tmp_path, "est")
+    np.testing.assert_allclose(series(cal.oo_["SmoothedShocks"]), series(est.oo_["SmoothedShocks"]), atol=1e-12)
+    assert ids.count("skew-missing-data") == 1
+
+
+# --- skew-lik-init-double-prediction
+def test_initial_covariance_predicted_twice(tmp_path):
+    """Normal shocks, 20 observations: with replicate_dynare_bugs the numbers of Octave for kalman_algo 1 and 5, else those of kalman_algo 1."""
+    octave = [("1", "", 207.442, 207.442), ("2", "", 183.16, 187.18), ("2", "options_.Harvey_scale_factor=0;\n", 149.79, 186.67), ("4", "", 151.90, 186.69)]
+    for init, line, ordinary, dynare in octave:
+        for algo, rep, value in ((1, True, ordinary), (5, True, dynare), (5, False, ordinary)):
+            r, ids = dynare_warned(GAUSS + line + "estimated_params; OMEGA, 0.15356, 0, 1; end;\n" + CALL.format(f",kalman_algo={algo},lik_init={init}").replace(
+                "mode_compute=0", "mode_compute=8,optim=('MaxFunEvals',1,'MaxIter',1)").replace("nobs=15", "nobs=20"), tmp_path, replicate_dynare_bugs=rep)
+            got = float(np.ravel(r.oo_["posterior"]["optimization"]["log_density"])[0])
+            assert got == pytest.approx(value, abs=0.006)
+            assert ids.count("skew-lik-init-double-prediction") == (algo == 5 and init != "1")
+
+
+def test_first_period_keeps_its_skewness():
+    """lik_init=4 and a known initial state: the covariance of the first prediction is the one asked for, and its shocks are skewed."""
+    Y, _, _, T, R, z, csn, H = _system(1)
+    Q = np.diag([sn.variance(*(x[k:k + 1] if x.ndim == 1 else x[k:k + 1, k:k + 1] for x in csn[1:]))[0, 0] for k in range(3)])
+    QQ = R @ Q @ R.T
+    P = QQ
+    for _ in range(500):
+        F = P[np.ix_(z, z)] + H
+        P = T @ (P - P[:, z] @ np.linalg.solve(F, P[:, z].T)) @ T.T + QQ
+    P = (P + P.T) / 2
+    P0, predicted = sk.first_prediction(4, P, T, QQ, z, H, 10.0, False)
+    assert not predicted and np.linalg.eigvalsh(P0).min() > -1e-12
+    np.testing.assert_allclose(T @ P0 @ T.T + QQ, P, atol=1e-12)
+    P0, predicted = sk.first_prediction(2, QQ, T, QQ, z, H, 0.0, False)
+    assert not predicted and not P0.any()
+    P0, predicted = sk.first_prediction(2, 10 * np.eye(6), T, QQ, z, H, 10.0, False)
+    assert predicted and np.array_equal(P0, 10 * np.eye(6))
+    assert sk.first_prediction(2, 10 * np.eye(6), T, QQ, z, H, 10.0, True)[1] is False
+
+
+def test_unit_root(tmp_path):
+    """lik_init=5 (old diffuse filter for the unit roots only) and the others in a model with a unit root, likelihood and smoother."""
+    head = """var x w y; varexo e u; parameters rho; rho=0.7;
+model; x=rho*x(-1)+e; w=w(-1)+0.3*x+u; y=w+0.5*x; end; steady_state_model; x=0; w=0; y=0; end;
+varobs y x; shocks; var e; stderr 0.8; var u; stderr 0.4; end;\n"""
+    d = np.cumsum(np.random.default_rng(0).normal(size=(20, 2)), axis=0) * .4
+    np.savetxt(tmp_path / "d.csv", d, delimiter=",", header="y,x", comments="")
+    miss = d.copy()
+    miss[0] = miss[5, 1] = np.nan
+    call = "estimation(datafile='d.csv',mode_compute=0,cova_compute=0,nobs=20,kalman_algo=%d,lik_init=5);"
+    m1, m5 = (run(head + "estimated_params; rho,0.7,0,1;" + s + " end; " + call % k, tmp_path, f"u{k}").model for k, s in ((1, ""), (5, " skew e,0;")))
+    for data in (d, miss):
+        for init in INITIAL[1:]:
+            e1 = pydyn.estimation.Estimation(m1, data=data, kalman_algo=1, riccati_tol=1e-15, **init)
+            e5 = pydyn.estimation.Estimation(m5, data=data, kalman_algo=5, **init)
+            got, ids = warned(e5.log_likelihood, [0.0, 0.7])
+            assert got == pytest.approx(e1.log_likelihood([0.7]), abs=1e-10)
+            assert "skew-lik-init-double-prediction" in ids
+            a, b = (pydyn.smoother.smooth(m1, data, nobs=20, kalman_algo=k, **init) for k in (1, 5))
+            np.testing.assert_allclose(series(b.SmoothedShocks), series(a.SmoothedShocks), atol=1e-10)
+
+
+# --- skew-smoother-rounding
 @needs_octave_mode
-def test_corrected_smoother_does_not_depend_on_rounding(monkeypatch, tmp_path):
-    """AS_DYNARE without "smoother_rounding": Octave's arithmetic and numpy's give the same smoothed shocks."""
-    monkeypatch.setattr(sk, "AS_DYNARE", sk.AS_DYNARE - {"smoother_rounding"})
+def test_smoother_does_not_depend_on_rounding(tmp_path):
+    """Octave's arithmetic and numpy's give the same smoothed shocks; as Dynare they are far apart."""
     text = (DATA / "eststd.mod").read_text().replace("nobs=20", "nobs=60")
-    out = [run(text, tmp_path, octave_exact=e).oo_["SmoothedShocks"] for e in (True, False)]
-    for k in out[0]:
-        np.testing.assert_allclose(np.asarray(out[0][k], float), np.asarray(out[1][k], float), atol=1e-9)
+    for rep in (False, True):
+        out, ids = zip(*(dynare_warned(text, tmp_path, octave_exact=e, replicate_dynare_bugs=rep) for e in (True, False)))
+        gap = np.abs(series(out[0].oo_["SmoothedShocks"]) - series(out[1].oo_["SmoothedShocks"])).max()
+        assert gap > 1e-6 if rep else gap < 1e-9
+        assert all(i.count("skew-smoother-rounding") == 1 for i in ids)
 
 
-def test_corrected_mvncdf_filter(monkeypatch):
-    """AS_DYNARE without the two mvncdf keys: skewed_kalman_mvnlogcdf = 'mvncdf' gives nearly the likelihood of the approximation."""
-    monkeypatch.setattr(sn, "AS_DYNARE", set())
+# --- skew-mvncdf-columns, skew-mvncdf-scaling
+def test_mvncdf_filter():
+    """skewed_kalman_mvnlogcdf = 'mvncdf' gives nearly the likelihood of the approximation; as Dynare every draw is rejected."""
     args = _system(2, smpl=6)
     prev = rl.set_exact(False)
     try:
         a = sk.kalman_filter(*args, prune_tol=0.15)[0]
-        b = sk.kalman_filter(*args, prune_tol=0.15, mvnlogcdf=sn.MVNCDF, rng=OctaveRandom(0))[0]
+        b, ids = warned(sk.kalman_filter, *args, prune_tol=0.15, mvnlogcdf=sn.MVNCDF, rng=OctaveRandom(0))
+        assert b[0] == pytest.approx(a, abs=0.05) and a != b[0]
+        assert ids.count("skew-mvncdf-columns") == 1
+        for kernel in (ck.skewed_filter, lambda *_: None):
+            with pytest.MonkeyPatch.context() as mp:
+                mp.setattr(ck, "skewed_filter", kernel)
+                c, ids = warned(sk.kalman_filter, *args, prune_tol=0.15, mvnlogcdf=sn.MVNCDF, replicate=True)
+            assert c == (math.inf, None) and ids == ["skew-mvncdf-columns"]
     finally:
         rl.set_exact(prev)
-    assert b == pytest.approx(a, abs=0.05) and a != b
 
 
-def test_corrected_mvncdf(monkeypatch):
-    """AS_DYNARE without "mvncdf_trace_scaling": right probabilities in three and four dimensions (the package gives 0.165 and 0.912)."""
+def test_mvncdf_scaling():
+    """Right probabilities in three and four dimensions; the package gives 0.165 and 0.912."""
     prev = rl.set_exact(False)
     try:
         S3, S4 = 0.5 * np.eye(3) + 0.5, np.eye(4) + 1e-12 * (1 - np.eye(4))
         phi4 = (0.5 * math.erfc(-1 / math.sqrt(2))) ** 4
-        assert sn.mvncdf(np.zeros(3), np.zeros(3), S3) == pytest.approx(0.164975, abs=1e-6)
-        monkeypatch.setattr(sn, "AS_DYNARE", sn.AS_DYNARE - {"mvncdf_trace_scaling"})
-        assert sn.mvncdf(np.zeros(3), np.zeros(3), S3) == pytest.approx(0.25, abs=1e-8)
-        assert sn.mvncdf(np.ones(4), np.zeros(4), S4, OctaveRandom(0)) == pytest.approx(phi4, abs=1e-4)
+        for rep, three, four in ((True, 0.164975, 0.912), (False, 0.25, phi4)):
+            p, ids = warned(sn.mvncdf, np.zeros(3), np.zeros(3), S3, replicate=rep)
+            assert p == pytest.approx(three, abs=1e-6) and ids == ["skew-mvncdf-scaling"]
+            assert sn.mvncdf(np.ones(4), np.zeros(4), S4, OctaveRandom(0), rep) == pytest.approx(four, abs=1e-3)
+        assert not warned(sn.mvncdf, np.zeros(2), np.zeros(2), np.eye(2))[1]
     finally:
         rl.set_exact(prev)
 
 
-def test_corrected_initial_state(monkeypatch, tmp_path):
-    """AS_DYNARE without "filter_initial_state_positions": with normal shocks kalman_algo 5 and 1 give the same likelihood."""
-    gauss = "\n".join(ln for ln in HEAD.splitlines() if not ln.startswith("skew"))
-    text = (gauss + "\nfilter_initial_state; rhat(0)=0.01; yhat(0)=0.02; end;\nestimated_params; OMEGA, 0.15356, 0, 1; end;\n"
+def test_mvncdf_in_matlab_lines(tmp_path):
+    """csn_mean of three equal variables given that three normal ones are positive: the flag of the run reaches the functions."""
+    line = "m = csn_mean([0;0;0], eye(3), eye(3), [0;0;0], eye(3), 'mvncdf');\n"
+    (d, i), (c, j) = (dynare_warned(HEAD + line, tmp_path, n, replicate_dynare_bugs=rep) for n, rep in (("asd", True), ("cor", False)))
+    d, c = (np.asarray(r.I.base.vars["m"], float).ravel() for r in (d, c))
+    np.testing.assert_allclose(c, 1 / math.sqrt(math.pi), atol=1e-6)       # independent: E[x | x + e > 0] = 1/sqrt(pi)
+    assert "skew-mvncdf-scaling" in i and "skew-mvncdf-scaling" in j
+
+
+# --- skew-filter-initial-state
+def test_filter_initial_state(tmp_path):
+    """With normal shocks kalman_algo 5 and 1 give the same likelihood."""
+    text = (GAUSS + "\nfilter_initial_state; rhat(0)=0.01; yhat(0)=0.02; end;\nestimated_params; OMEGA, 0.15356, 0, 1; end;\n"
             "estimation(datafile='ireland2004_post1980.csv',mode_compute=0,nobs=20,cova_compute=0,consider_all_endogenous);")
-    r = run(text, tmp_path)
-
-    def lik(algo):
-        e = pydyn.estimation.Estimation(r.model, data=str(tmp_path / "ireland2004_post1980.csv"), nobs=20, kalman_algo=algo)
-        return e.log_likelihood([0.15356])
-    assert abs(lik(5) - lik(1)) > 1
-    monkeypatch.setattr(sk, "AS_DYNARE", sk.AS_DYNARE - {"filter_initial_state_positions"})
-    assert lik(5) == pytest.approx(lik(1), abs=1e-5)
-
-
-def test_corrected_calib_smoother(monkeypatch, tmp_path):
-    """AS_DYNARE without "calib_smoother_csn_not_updated": calib_smoother uses the skewness of the calibration, as estimation without
-    parameters does."""
-    monkeypatch.setattr(sk, "AS_DYNARE", sk.AS_DYNARE - {"calib_smoother_csn_not_updated"})
-    a = run(HEAD + "calib_smoother(datafile='ireland2004_post1980.csv',kalman_algo=5,nobs=15);", tmp_path).oo_["SmoothedShocks"]
-    b = run(HEAD + CALL.format(",kalman_algo=5,smoother"), tmp_path, "other").oo_["SmoothedShocks"]
-    for k in a:
-        np.testing.assert_allclose(np.asarray(a[k], float), np.asarray(b[k], float), atol=1e-12)
+    lik = {}
+    for rep in (True, False):
+        r = run(text, tmp_path, replicate_dynare_bugs=rep)
+        for algo in (1, 5):
+            e = pydyn.estimation.Estimation(r.model, data=str(tmp_path / "ireland2004_post1980.csv"), nobs=20, kalman_algo=algo)
+            lik[rep, algo], ids = warned(e.log_likelihood, [0.15356])
+            assert ("skew-filter-initial-state" in ids) == (algo == 5)
+    assert abs(lik[True, 5] - lik[True, 1]) > 1
+    assert lik[False, 5] == pytest.approx(lik[False, 1], abs=1e-5)
 
 
-def test_corrected_missing_data(monkeypatch, tmp_path):
-    """AS_DYNARE without "missing_data_gaussian": an error instead of the likelihood of normal shocks."""
-    text = (HEAD + EST + CALL.format(",kalman_algo=5")).replace("post1980.csv", "miss.csv")
-    r = run(text, tmp_path)
-    e = pydyn.estimation.Estimation(r.model, data=str(tmp_path / "ireland2004_miss.csv"), nobs=15, kalman_algo=5)
-    assert np.isfinite(e.log_likelihood(e.x0))
-    monkeypatch.setattr(sk, "AS_DYNARE", sk.AS_DYNARE - {"missing_data_gaussian"})
-    with pytest.raises(pydyn.estimation.EstimationError, match="missing observations"):
-        e.log_likelihood(e.x0)
+# --- skew-calib-smoother-stale
+def test_calib_smoother_skewness(tmp_path):
+    """calib_smoother uses the skewness of the calibration, as estimation without parameters does; Dynare that of an earlier command (stops
+    without one: test_other_refusals)."""
+    calib = "calib_smoother(datafile='ireland2004_post1980.csv',kalman_algo=5,nobs=15);\n"
+    first = "stoch_simul(order=1,irf=0,periods=120,nomoments,noprint) xhat;\n"
+    change = "set_shock_skew_value('eta_r',-0.5);\n"
+    want = series(run(HEAD + change + CALL.format(",kalman_algo=5,smoother"), tmp_path, "want").oo_["SmoothedShocks"])
+    old = series(run(HEAD + calib, tmp_path, "old").oo_["SmoothedShocks"])
+    new, ids = dynare_warned(HEAD + first + change + calib, tmp_path, "new")
+    np.testing.assert_allclose(series(new.oo_["SmoothedShocks"]), want, atol=1e-12)
+    assert ids.count("skew-calib-smoother-stale") == 1
+    asd, ids = dynare_warned(HEAD + first + change + calib, tmp_path, "asd", replicate_dynare_bugs=True)
+    assert ids.count("skew-calib-smoother-stale") == 1
+    np.testing.assert_allclose(series(asd.oo_["SmoothedShocks"]), old, atol=5e-2)       # (skew-smoother-rounding)
+    assert np.abs(want - old).max() > 0.1
+    assert "skew-calib-smoother-stale" not in dynare_warned(HEAD + first + calib, tmp_path, "same")[1]
+
+
+# --- skew-overwrite-keeps-skewness
+def test_shocks_overwrite(tmp_path):
+    """The simulation after shocks(overwrite) is that of a file with the second block only; no warning when every coefficient is replaced."""
+    over = "shocks(overwrite); var eta_a = 1; var eta_e = 2; %s end;\n"
+    sim = "stoch_simul(order=1,irf=0,periods=120,nomoments,noprint) xhat;\n"
+    c, ids = dynare_warned(HEAD + over % "" + sim, tmp_path)
+    assert np.asarray(c.M_["Skew_e"]).size == 0 and ids.count("skew-overwrite-keeps-skewness") == 1
+    alone = run(GAUSS + over % "" + sim, tmp_path, "alone")
+    np.testing.assert_array_equal(np.asarray(c.oo_["endo_simul"], float), np.asarray(alone.oo_["endo_simul"], float))
+    d, ids = dynare_warned(HEAD + over % "" + sim, tmp_path, "asd", replicate_dynare_bugs=True)
+    assert np.asarray(d.M_["Skew_e"]).tolist() == [[1, 1, 1, -.1948], [2, 2, 2, -.2140], [3, 3, 3, -.9950], [4, 4, 4, .8128]]
+    assert ids.count("skew-overwrite-keeps-skewness") == 1
+    assert np.abs(np.asarray(d.oo_["endo_simul"], float) - np.asarray(c.oo_["endo_simul"], float)).max() > 1e-6
+    ids = dynare_warned(HEAD + over % "skew eta_a = 0.1; skew eta_r = 0.2; skew eta_e = 0.1; skew eta_z = 0;", tmp_path, "all")[1]
+    assert "skew-overwrite-keeps-skewness" not in ids

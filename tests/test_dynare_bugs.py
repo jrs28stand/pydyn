@@ -26,8 +26,6 @@ PLUMBING = {
     ("results_oo.py", 'if not (self.opt_flag("partial_information") and getattr(self.model, "_replicate_dynare_bugs", False)):   # (stoch_simul.m skips it there)'),
     ("perturbation.py", 'if so.get("partial_information") and "_replicate_dynare_bugs" not in model.__dict__:                 # (set by pydyn.dynare())'),
     ("results_pinfo.py", 'old = self.oo_.get("autocorr") if getattr(m, "_replicate_dynare_bugs", False) else None'),     # as in results_oo.py
-    # skewed shocks: behaviours without a ruling yet, listed in AS_DYNARE and docs/SKEWED_SHOCKS.md; registered once ruled
-    ("skewed_kalman.py", 'return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))'),
     # Bayesian VARs: behaviours without a ruling yet, listed in AS_DYNARE and docs/BVAR.md; registered once ruled
     ("results_bvar.py", 'return key in AS_DYNARE or bool(getattr(self.model, "_replicate_dynare_bugs", False))'),
     # sensitivity toolbox: behaviours without a ruling yet, listed in AS_DYNARE and docs/GSA.md; registered once ruled

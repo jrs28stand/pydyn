@@ -32,6 +32,37 @@ estimation(datafile=mydata, kalman_algo=5, smoother);
 - In MATLAB lines: `csn_update_specification`, `csn_mean`, `csn_variance`, `csn_quantile`, `csn_prune_distribution`,
   `csn_statespace_linear_transform`, `rand_multivariate_csn`, `gaussian_log_mvncdf_mendell_elston`.
 
+## Missing observations
+
+Dynare has no skewed filter for them: its likelihood ignores the skewness and its smoother returns NaN. pydyn's filter and smoother handle both, and
+**warn once in each run that the result differs from Dynare's on purpose** (`skew-missing-data`).
+
+- The state is closed skew normal, and so is any subset of the observed variables. A period uses the rows of `Z` and `H` of the variables observed
+  in it; a period without observations is a prediction only and adds nothing to the likelihood. Nothing is approximated beyond what the
+  filter does with complete data: the pruning and the approximation of Mendell and Elston.
+- The smoother's backward pass does not use the observations, so only the forward pass changes. Smoothed variables and shocks exist for every
+  period; the smoothed measurement error of a missing observation is NaN, as in the ordinary smoother.
+- It works in estimation (maximum likelihood and MCMC), `calib_smoother`, `shock_decomposition`, with `skewed_kalman_rank_deficiency_transform`,
+  with a series missing throughout, and with periods missing altogether, the first and the last too.
+- Checks (`tests/test_skewed_shocks.py`): a one-state model by integration over a grid (likelihood, states, shocks and initial state within
+  1e-6 with exact distribution functions; within 0.03 with the approximation, as with complete data); the likelihood and smoother of complete data
+  integrated over the missing value (1e-7); with normal shocks the ordinary filter and smoother (1e-10).
+- Complete data give the same bits as before, and take the same time. With missing data the filter prunes less, because it learns less: with
+  a fifth of 93 observations missing one likelihood takes 8 ms instead of 4 to 5.
+
+## The initial covariance matrix
+
+`lik_init=1`: the stationary covariance in period 0, then a prediction. For `lik_init=2`, `4` and `5` Dynare's matrix belongs to the
+prediction for period 1, but its skewed filter predicts once more (`skew-lik-init-double-prediction`). pydyn:
+
+- `lik_init=4`: starts in period 0 from the covariance of the updated state in the steady state of the filter, whose prediction is Dynare's
+  matrix. The shocks of period 1 keep their skewness. The initial state (`Init_State`) differs from the ordinary smoother's, which takes
+  the matrix of period 1 for period 0 as well.
+- `lik_init=2` with `Harvey_scale_factor=0`: starts from the known state; the shocks of period 1 keep their skewness.
+- `lik_init=2` otherwise, and `lik_init=5` with unit roots: the state in period 1 is normal with that matrix, without a prediction, and the
+  shocks of period 1 count as normal.
+- `lik_init=5` without a unit root is `lik_init=1`.
+
 ## Accuracy and speed
 
 Octave mode is bit-identical with Dynare under Octave 8.4 on Dynare's five test files, but for the posterior density, the chains'
@@ -53,23 +84,17 @@ not compiled.
 - OccBin with `kalman_algo=5`: Dynare runs the piecewise Kalman filter for normal shocks.
 
 pydyn warns, and gives Dynare's numbers, where Dynare takes no account of the skewness: particle filters (`order>1`), `dsge_var`,
-`conditional_likelihood`, missing observations, `calib_smoother(diffuse_filter)`, `method_of_moments`, theoretical moments at
+`conditional_likelihood`, `calib_smoother(diffuse_filter)`, `method_of_moments`, theoretical moments at
 order 2 and 3, the decision rules at order 3, impulse responses above order 1, `extended_path`.
 
-## Places where Dynare 7.2 looks wrong
+## Dynare bugs
 
-No ruling has been given on these, so **both modes do as Dynare**. The first six have a corrected version: a key taken out of `AS_DYNARE`
-in `pydyn/skewed_kalman.py` or `pydyn/skew_normal.py` gives it to the default mode.
+Corrected by default, with a warning once in each run; `replicate_dynare_bugs=True` gives Dynare's results. The README has a section on each: `skew-missing-data`,
+`skew-filter-initial-state`, `skew-lik-init-double-prediction`, `skew-smoother-rounding`, `skew-calib-smoother-stale`,
+`skew-overwrite-keeps-skewness`, `skew-mvncdf-columns`, `skew-mvncdf-scaling`.
 
-| Key | Dynare 7.2 |
-|---|---|
-| `smoother_rounding` | The smoother's `pinv` has a tolerance at rounding level and inverts singular values that are rounding errors; pruning looks at correlations with variables whose variance is zero but for rounding (observed variables). Smoothed shocks are off by up to 0.02 in 10 of 93 periods of the Ireland model. The corrected version (tolerance 1e-10) gives the same values in both arithmetics |
-| `calib_smoother_csn_not_updated` | `calib_smoother` does not compute `M_.csn`: it stops without an earlier estimation or simulation, or uses the distribution of an earlier calibration |
-| `filter_initial_state_positions` | The likelihood puts `filter_initial_state` at the positions of the restricted state vector, but this filter uses the full one |
-| `missing_data_gaussian` | With a missing observation the likelihood is the Gaussian one, without a word; the smoother returns NaN. Corrected: an error |
-| `mvncdf_filter_columns` | With `skewed_kalman_mvnlogcdf='mvncdf'` the filter passes columns, which Octave's package takes for univariate points: every draw with two skewness dimensions is rejected |
-| `mvncdf_trace_scaling` | A bug of Octave's package statistics 1.6.3: `mvncdf` divides by the trace instead of the products of standard deviations, so probabilities with three and more dimensions are wrong |
-| no key | `lik_init=2` and `4`: the initial covariance matrix is a prediction for period 1, but this filter predicts once more. Without any skewness `kalman_algo=5` and `1` then give different likelihoods |
-| no key | `shocks(overwrite)` keeps `M_.Skew_e` |
-| no key | Theoretical moments at order 2 and 3 and the rules at order 3 assume a zero third moment (`E[e^3]`) |
-| no key | `options_.debug=true` stops in the filter (`Gamma_t_t` undefined). pydyn runs |
+Not bugs:
+
+- Theoretical moments at orders 2 and 3 and the decision rules at order 3 assume a zero third moment (`E[e^3]`): a missing feature. pydyn gives
+  Dynare's numbers and warns.
+- `options_.debug=true` stops Dynare's filter (`Gamma_t_t` undefined). pydyn runs.

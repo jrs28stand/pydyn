@@ -37,6 +37,10 @@ def _mat(x):
 
 
 class SkewMixin:
+    @property
+    def _replicate(self):
+        return bool(getattr(self.model, "_replicate_dynare_bugs", False))
+
     def _functions_skew(self):
         def guard(f):
             def run(args, nargout):
@@ -77,6 +81,7 @@ class SkewMixin:
         except _sn.CSNError as exc:
             raise _R().ResultsError(f"{who}: {exc}", matlab_message=str(exc)) from None
         self.set_M("csn", self.csn_struct(csn))
+        m._csn = csn
         return csn
 
     def _with_csn(self, M):
@@ -136,15 +141,15 @@ class SkewMixin:
 
     def fn_csn_mean(self, args, nargout):
         a, _, (f,) = self._csn_args(args, "csn_mean", tail=1)
-        return [_R().col(_sn.mean(*a, str(f), self.I.get_rng()))]
+        return [_R().col(_sn.mean(*a, str(f), self.I.get_rng(), self._replicate))]
 
     def fn_csn_variance(self, args, nargout):
         a, _, (f,) = self._csn_args(args, "csn_variance", tail=1, mu=False)
-        return [_mat(_sn.variance(*a, str(f), self.I.get_rng()))]
+        return [_mat(_sn.variance(*a, str(f), self.I.get_rng(), self._replicate))]
 
     def fn_csn_quantile(self, args, nargout):
         a, (alph,), rest = self._csn_args(args, "csn_quantile", lead=1, tail=2)
-        return [_R().col(_sn.quantile(float(_col(alph)[0]), *a, *map(str, rest), rng=self.I.get_rng()))]
+        return [_R().col(_sn.quantile(float(_col(alph)[0]), *a, *map(str, rest), rng=self.I.get_rng(), replicate=self._replicate))]
 
     def fn_csn_prune_distribution(self, args, nargout):
         a, _, (tol,) = self._csn_args(args, "csn_prune_distribution", tail=1, mu=False)

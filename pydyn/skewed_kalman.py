@@ -26,22 +26,13 @@ import numpy as np
 from . import _ckernel
 from . import reflapack as _rl
 from . import skew_normal as _sn
+from .dynare_bugs import dynare_bug
 
 LOG2PI = math.log(2 * math.pi)
 
-#: Places where Dynare 7.2 looks wrong and no ruling has been given yet: pydyn does as Dynare in both modes.  A key taken out of this set
-#: gives the default mode the corrected behaviour; with ``replicate_dynare_bugs`` Dynare's behaviour stays.  See docs/SKEWED_SHOCKS.md.
-AS_DYNARE = {
-    "missing_data_gaussian",            # with a missing observation the likelihood is the Gaussian one, without a word
-    "calib_smoother_csn_not_updated",   # calib_smoother (parameters as calibrated) uses M_.csn as an earlier command left it, or stops without one
-    "smoother_rounding",                # smoother: pinv's tolerance (rounding level) keeps singular values that are rounding errors, and pruning looks
-                                        # at correlations with variables whose variance is zero but for rounding: smoothed values off by up to 1e-2
-    "filter_initial_state_positions",   # likelihood: filter_initial_state goes to the positions of the restricted state vector, not of the full one
-}
-
-
-def as_dynare(key, model=None):
-    return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))
+def replicates(model):
+    """The run's ``replicate_dynare_bugs``."""
+    return bool(getattr(model, "_replicate_dynare_bugs", False))
 
 
 def warn_ignored(model, what, estimated=False):
@@ -127,11 +118,19 @@ def _inv(al, A):
     return _rl.inv(A, warn=False) if al.exact else np.linalg.inv(A)
 
 
-def _log_cdf(cov, x, nu, mvnlogcdf, rng):
+def _log_cdf(cov, x, nu, mvnlogcdf, rng, replicate=False):
     """``log(P(N(nu, cov) <= x))``, 0 without skewness dimensions."""
     if mvnlogcdf == _sn.MENDELL:
         return _sn.log_mvncdf_mendell_elston(*_sn.standardised(cov, x - nu)) if len(nu) else 0.0
-    return _sn._log(_sn.mvncdf_column(x, nu, cov, rng))
+    if len(nu) > 1:
+        _stop_at_columns(replicate)
+    return _sn._log(_sn.mvncdf(x, nu, cov, rng, replicate))
+
+
+def _stop_at_columns(replicate):
+    """kalman_filter_pruned_skewed.m gives mvncdf the columns x and nu; Octave's package reads a column as univariate points, and stops."""
+    if dynare_bug("skew-mvncdf-columns", replicate):
+        raise _sn.CSNError("mvncdf: MU must be a scalar if SIGMA is a vector.")
 
 
 def shock_parameters(al, R, csn, transform):
@@ -164,18 +163,58 @@ def _predict(al, T, mu, Sigma, Gamma, nu, Delta, eta, GS_eta, D22, pinv):
     return m, P, G, np.concatenate([nu, nu_eta]), 0.5 * (D + D.T)
 
 
+def first_prediction(lik_init, P, T, QQ, z, H, harvey, replicate, run=None, smoother=False):
+    """``(P, predicted)`` for :func:`kalman_filter` and :func:`kalman_smoother`, from the initial covariance matrix ``P`` that Dynare builds
+    for ``lik_init``.  For ``lik_init`` 2, 4 and 5 that matrix belongs to the prediction for period 1, as in the ordinary filter, but
+    this filter starts with a prediction and so makes it twice (bug skew-lik-init-double-prediction).
+
+    ``lik_init=4``: the filter starts in period 0 from the covariance of the steady state's updated state, whose prediction is ``P``;
+    ``lik_init=2`` with ``harvey`` (Harvey_scale_factor) 0: from a known state (the smoother does so in Dynare too); otherwise the state in
+    period 1 is normal with covariance ``P`` (``predicted``), and the shocks of period 1 count as normal."""
+    known = lik_init == 2 and harvey == 0
+    if lik_init == 1 or (known and smoother):
+        return P, False
+    if lik_init == 5:                                      # without a unit root the prediction leaves P as it is
+        s = np.sqrt(np.abs(np.diag(P)))
+        if np.all(np.abs(T @ P @ T.T + QQ - P) <= 1e-8 * np.outer(s, s) + 1e-14 * np.max(s, initial=0.0) ** 2):
+            return P, False
+    if dynare_bug("skew-lik-init-double-prediction", replicate, run):
+        return P, False
+    if known:
+        return np.zeros_like(P), False
+    if lik_init == 4:
+        PZ = P[:, z]
+        Pf = P - PZ @ np.linalg.solve(P[np.ix_(z, z)] + H, PZ.T)
+        return 0.5 * (Pf + Pf.T), False
+    return P, True
+
+
+def _stream(rng, mvnlogcdf):
+    """The random stream of mvncdf with four and more dimensions: that of the run, else a new one."""
+    if rng is None and mvnlogcdf == _sn.MVNCDF:
+        from .octave_rng import OctaveRandom
+        return OctaveRandom(0)
+    return rng
+
+
 def kalman_filter(Y, a, P, T, R, z, csn, H, *, presample=0, kalman_tol=1e-10, rescale=False, prune_tol=0.01, mvnlogcdf=_sn.MENDELL,
-                  transform=False, rng=None):
+                  transform=False, rng=None, predicted=False, replicate=False):
     """``[LIK, LIKK]`` of ``kalman_filter_pruned_skewed.m`` started from a normal state at ``(a, P)`` in period 0: minus the log
     likelihood without the first ``presample`` periods, and minus the log density of each period; ``(inf, None)`` where Dynare leaves
-    the filter.  ``z``: positions of the observed variables in the state vector; ``H`` the covariance matrix of the measurement errors
-    (0 or a matrix); ``transform``: ``rank_deficiency_transform``."""
+    the filter.  With ``predicted``, ``(a, P)`` is instead the normal prediction for period 1.
+
+    NaN in ``Y`` is a missing observation (Dynare has no such filter, bug skew-missing-data).  A closed skew normal vector stays one when some
+    of its elements are left out, so that each period uses the rows of ``Z`` and ``H`` of the variables observed in it; a period without
+    observations is a prediction only, with a density of 1.
+
+    ``z``: positions of the observed variables in the state vector; ``H`` the covariance matrix of the measurement errors
+    (0 or a matrix); ``transform``: ``rank_deficiency_transform``; ``replicate``: Dynare's bugs (``mvnlogcdf='mvncdf'`` only)."""
     al = _sn.algebra()
     pp, smpl = Y.shape
     n = T.shape[0]
-    Z = np.zeros((pp, n))
-    Z[np.arange(pp), z] = 1.0
-    const = -0.5 * pp * LOG2PI
+    seen = ~np.isnan(Y)
+    if seen.all():
+        seen = None
     eta = shock_parameters(al, R, csn, transform)
     mu_e, S_e, G_e, nu_e, D_e = eta
     if transform:
@@ -184,14 +223,26 @@ def kalman_filter(Y, a, P, T, R, z, csn, H, *, presample=0, kalman_tol=1e-10, re
         GS_e = al.mul(G_e, S_e)
         D22 = D_e + al.mul(GS_e, G_e.T)
     if not transform and mvnlogcdf in (_sn.MENDELL, _sn.MVNCDF):
-        cdf = 0 if mvnlogcdf == _sn.MENDELL else 1 if al.exact or "mvncdf_filter_columns" in _sn.AS_DYNARE else 2
-        out = _ckernel.skewed_filter(Y, a, P, T, z, H, mu_e, S_e, GS_e, D22, nu_e, kalman_tol, rescale, prune_tol, cdf, _rl.regroup())
+        cdf = 0 if mvnlogcdf == _sn.MENDELL else 5 if replicate else 2
+        out = _ckernel.skewed_filter(Y, a, P, T, z, H, mu_e, S_e, GS_e, D22, nu_e, kalman_tol, rescale, prune_tol, cdf, _rl.regroup(), seen,
+                                     predicted)
+        if isinstance(out, str):
+            dynare_bug("skew-mvncdf-columns", replicate)
+            out = False
         if out is not None:
             return (math.inf, None) if out is False else (-1 * float(_sn._seq(out[presample:])), -1 * out)
+    rng = _stream(rng, mvnlogcdf)
+    Zall, Hall = np.zeros((pp, n)), np.zeros((pp, pp)) + H
+    Zall[np.arange(pp), z] = 1.0
+    Z, H, const = Zall, Hall, -0.5 * pp * LOG2PI
+    if predicted:
+        Gamma0, nu0, Delta0 = np.zeros((0, n)), np.zeros(0), np.zeros((0, 0))
     mu, Sigma, Gamma, nu, Delta = np.asarray(a, float), P, np.zeros((n, n)), np.zeros(n), np.eye(n)
     lik = np.zeros(smpl)
     for t in range(smpl):
-        if transform:
+        if t == 0 and predicted:
+            m, P_, G, v, D = np.asarray(a, float), P, Gamma0, nu0, Delta0
+        elif transform:
             q = len(nu)
             Sb, Db = _blkdiag(Sigma, S_e), _blkdiag(Delta, D_e)
             Gb = np.zeros((q + len(nu_e), n + len(mu_e)))
@@ -201,8 +252,15 @@ def kalman_filter(Y, a, P, T, R, z, csn, H, *, presample=0, kalman_tol=1e-10, re
             m, P_, G, v, D = _predict(al, T, mu, Sigma, Gamma, nu, Delta, eta, GS_e, D22, al.pinv)
         if prune_tol > 0:
             P_, G, v, D = _sn.prune(P_, G, v, D, prune_tol)
+        y = Y[:, t]
+        if seen is not None:                               # the rows of the variables observed in this period
+            o = seen[:, t]
+            if not o.any():
+                mu, Sigma, Gamma, nu, Delta = m, 0.5 * (P_ + P_.T), G, v, 0.5 * (D + D.T)
+                continue
+            y, Z, H, const = y[o], Zall[o], Hall[np.ix_(o, o)], -0.5 * int(o.sum()) * LOG2PI
         # Gaussian part
-        e = Y[:, t] - al.mul(Z, m[:, None]).ravel()
+        e = y - al.mul(Z, m[:, None]).ravel()
         Omega = al.mul(Z, P_, Z.T) + H
         inn = _innovation(al, Omega, kalman_tol, rescale)
         if inn is None:
@@ -218,8 +276,8 @@ def kalman_filter(Y, a, P, T, R, z, csn, H, *, presample=0, kalman_tol=1e-10, re
         Db_ = 0.5 * (Db_ + Db_.T)
         Ke = al.mul(Ks, e[:, None]).ravel()
         try:
-            bottom = _log_cdf(Db_, np.zeros(len(v)), v, mvnlogcdf, rng)
-            top = _log_cdf(Dy, Ke, v, mvnlogcdf, rng)
+            bottom = _log_cdf(Db_, np.zeros(len(v)), v, mvnlogcdf, rng, replicate)
+            top = _log_cdf(Dy, Ke, v, mvnlogcdf, rng, replicate)
         except _sn.CSNError:
             return math.inf, None
         lik[t] = top - bottom + (const - 0.5 * logdet - float(al.mul((0.5 * e)[None, :], iO, e[:, None])[0, 0]))
@@ -238,11 +296,20 @@ def _blkdiag(A, B):
     return out
 
 
-def kalman_smoother(Y, a, P, T, R, z, csn, H, *, kalman_tol=1e-10, prune_tol=0.01, mvnlogcdf=_sn.MENDELL, rng=None, as_written=True):
+def kalman_smoother(Y, a, P, T, R, z, csn, H, *, kalman_tol=1e-10, prune_tol=0.01, mvnlogcdf=_sn.MENDELL, rng=None, replicate=False,
+                    Q=None):
     """``kalman_smoother_pruned_skewed.m``: ``(alphahat, epsilonhat, etahat, alphahat0)``, the expectations of the smoothed states (all
     endogenous variables, decision-rule order), measurement errors, shocks, and of the initial state.  ``prune_tol`` prunes the
-    distributions only where their expectations are taken.  ``as_written=False``: singular values and variances below 1e-10 of their scale are
-    zero (:data:`AS_DYNARE`, ``smoother_rounding``)."""
+    distributions only where their expectations are taken.
+
+    NaN in ``Y`` is a missing observation: the forward pass is that of :func:`kalman_filter`, and the backward pass does not use the
+    observations; the measurement error of a missing observation is NaN.  With ``replicate`` every result is NaN then, as in Dynare (bug
+    skew-missing-data), and singular values and variances that are rounding errors count (bug skew-smoother-rounding); otherwise those
+    below 1e-10 of their scale are zero.
+
+    ``Q``, the covariance matrix of the shocks: ``(a, P)`` gives the prediction ``(T a, P)`` for period 1, as in
+    :func:`kalman_filter` with ``predicted``, and the shocks of period 1 and the initial state are the projections of the ordinary
+    smoother."""
     al = _sn.algebra()
     pp, smpl = Y.shape
     n = T.shape[0]
@@ -250,8 +317,21 @@ def kalman_smoother(Y, a, P, T, R, z, csn, H, *, kalman_tol=1e-10, prune_tol=0.0
     Z[np.arange(pp), z] = 1.0
     if smpl < 2:
         raise _sn.CSNError("kalman_smoother_pruned_skewed needs two observations or more")
-    def pinv(A):
-        return al.pinv(A) if as_written else al.pinv(A, 1e-10)
+    missing = np.isnan(Y)
+    if missing.any():
+        dynare_bug("skew-missing-data", replicate)
+    seen = ~missing if missing.any() and not replicate else None
+    rng = _stream(rng, mvnlogcdf)
+    if replicate:
+        dynare_bug("skew-smoother-rounding", replicate)
+        pinv = al.pinv
+    else:
+        def pinv(A):
+            U, s, Vt = np.linalg.svd(A, full_matrices=False)
+            k = s > 1e-10 * s[0]
+            if (s[~k] > max(A.shape) * s[0] * _sn.EPS).any():            # those that Dynare inverts
+                dynare_bug("skew-smoother-rounding", replicate)
+            return (Vt[k].T / s[k]) @ U[:, k].T
     inverse = pinv if al.rcond(T) < kalman_tol else (lambda A: _rl.inv(A, warn=False) if al.exact else np.linalg.inv(A))
     eta = shock_parameters(al, R, csn, False)
     _, S_e, G_e, nu_e, D_e = eta
@@ -262,14 +342,28 @@ def kalman_smoother(Y, a, P, T, R, z, csn, H, *, kalman_tol=1e-10, prune_tol=0.0
     A = np.hstack([al.mul(-iRR, R.T, T), al.mul(iRR, R.T)])
     mu0, S0, G0, n0, D0 = np.asarray(a, float), np.asarray(P, float), np.zeros((n, n)), np.zeros(n), np.eye(n)
     m_p, S_p, m_f, S_f, G_f, D_f = [], [], [], [], [], []
+    Zall, Hall = Z, np.zeros((pp, pp)) + H
     mu, Sigma, Gamma, nu, Delta = mu0, S0, G0, n0, D0
     for t in range(smpl):                                  # (Dynare makes one more prediction, which nothing uses)
-        m, S, G, v, D = _predict(al, T, mu, Sigma, Gamma, nu, Delta, eta, GS_e, D22, inverse)
+        if t == 0 and Q is not None:
+            m, S, G, v, D = al.mul(T, mu0[:, None]).ravel(), S0, np.zeros((0, n)), np.zeros(0), np.zeros((0, 0))
+        else:
+            m, S, G, v, D = _predict(al, T, mu, Sigma, Gamma, nu, Delta, eta, GS_e, D22, inverse)
         m_p.append(m)
         S_p.append(S)
+        o = slice(None) if seen is None else seen[:, t]
+        if seen is not None:
+            if not o.any():
+                mu, Sigma, Gamma, nu, Delta = m, S, G, v, D
+                m_f.append(mu)
+                S_f.append(Sigma)
+                G_f.append(Gamma)
+                D_f.append(Delta)
+                continue
+            Z, H = Zall[o], Hall[np.ix_(o, o)]
         K = al.mul(S, Z.T, _inv(al, al.mul(Z, S, Z.T) + H))
         Ks = al.mul(G, K)
-        e = Y[:, t] - al.mul(Z, m[:, None]).ravel()
+        e = Y[o, t] - al.mul(Z, m[:, None]).ravel()
         mu = m + al.mul(K, e[:, None]).ravel()
         Sigma = S - al.mul(K, Z, S)
         Sigma = 0.5 * (Sigma + Sigma.T)
@@ -280,8 +374,8 @@ def kalman_smoother(Y, a, P, T, R, z, csn, H, *, kalman_tol=1e-10, prune_tol=0.0
         D_f.append(Delta)
 
     def expect(m, S, G, v, D, scale):
-        zero = None if as_written else np.diag(S) < 1e-10 * scale
-        return _sn.mean(m, *_sn.prune(S, G, v, D, prune_tol, zero), mvnlogcdf, rng)
+        zero = None if replicate else np.diag(S) < 1e-10 * scale
+        return _sn.mean(m, *_sn.prune(S, G, v, D, prune_tol, zero), mvnlogcdf, rng, replicate)
     scale_x, scale_e = np.maximum(np.diag(S0), np.max([np.diag(S) for S in S_p], axis=0)), np.diag(csn.Sigma)
     alphahat, etahat = np.empty((n, smpl)), np.empty((len(csn.mu), smpl))
     nu_T = nu
@@ -290,7 +384,7 @@ def kalman_smoother(Y, a, P, T, R, z, csn, H, *, kalman_tol=1e-10, prune_tol=0.0
     O = np.zeros((0, n))                                   # O_t{t+1} and Delta_tilde_t{t+1}
     Dt = np.zeros((0, 0))
     alphahat0 = None
-    for t in range(smpl - 2, -2, -1):                      # t = -1: the initial state and the first shocks
+    for t in range(smpl - 2, -2 if Q is None else -1, -1):  # t = -1: the initial state and the first shocks
         mf, Sf, Gf, Df = (m_f[t], S_f[t], G_f[t], D_f[t]) if t >= 0 else (mu0, S0, G0, D0)
         J = al.mul(Sf, T.T, pinv(S_p[t + 1]))
         ms = mf + al.mul(J, (m1 - m_p[t + 1])[:, None]).ravel()
@@ -323,4 +417,7 @@ def kalman_smoother(Y, a, P, T, R, z, csn, H, *, kalman_tol=1e-10, prune_tol=0.0
             alphahat0 = state
         etahat[:, t + 1] = expect(my, Sy, Gy, nu_T, Dy, scale_e)
         m1, S1, O, Dt = ms, S, On, Dtn
-    return alphahat, Y - al.mul(Z, alphahat), etahat, alphahat0
+    if Q is not None:
+        r = pinv(S_p[0]) @ (alphahat[:, 0] - m_p[0])
+        etahat[:, 0], alphahat0 = Q @ (R.T @ r), mu0 + S0 @ (T.T @ r)
+    return alphahat, Y - al.mul(Zall, alphahat), etahat, alphahat0
