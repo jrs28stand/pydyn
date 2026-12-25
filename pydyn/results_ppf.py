@@ -136,8 +136,12 @@ class PriorPosteriorFunctionMixin:
             except mh_files.MHError as exc:
                 raise R.ResultsError(f"posterior_function: no Metropolis-Hastings chains: {exc}") from None
             mc.final_rng = self.rng
-        if hasattr(mc, "log_marginal_density") or not hasattr(mc, "draws"):
-            raise R.ResultsError("posterior_function with an SMC sampler is not supported by pydyn.dynare()")
+        if hasattr(mc, "log_marginal_density") or getattr(mc, "online", None) is not None:
+            # execute_prior_posterior_function.m runs CutSample for every sampler but dime_mcmc: there are no mh files
+            raise R.ResultsError("posterior_function: Dynare 7.2 stops here: CutSample.m reads the Metropolis-Hastings files, "
+                                 "which the SMC and online samplers do not write",
+                                 matlab_message="Estimation::load_mh_file: I cannot find any mh-history file in "
+                                                f"{self.name}/metropolis!")
         if getattr(mc, "final_rng", None) is None:
             raise R.ResultsError("posterior_function draws random numbers from the state the posterior sampler leaves; "
                                  "pydyn reproduces it only for the Metropolis-Hastings-type samplers")

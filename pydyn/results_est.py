@@ -32,6 +32,17 @@ def _R():
     from . import results
     return results
 
+#: Places where Dynare 7.2 looks wrong and no ruling has been given yet: pydyn does as Dynare in both modes.  A key taken out
+#: of this set gives the default mode the corrected behaviour; with ``replicate_dynare_bugs`` Dynare's behaviour stays.
+AS_DYNARE = {
+    "smc_smoother_overwritten",      # after hssmc/dsmh the classical smoother runs too and overwrites the posterior smoother
+    "dsmh_no_subsample",             # get_posterior_subsample.m has no branch for dsmh
+}
+
+
+def _as_dynare(key, model):
+    return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))
+
 
 def R_empty():
     return np.zeros((0, 0))
@@ -758,14 +769,12 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             left.update({"mh_replic": _F(0.0), "load_mh_file": np.bool_(False)})
         if smc and self.opt("mode_file", None):
             raise R.ResultsError("estimation: mode_file with an SMC sampler is not supported by pydyn.dynare()")
-        if smc:
-            for key in ("bayesian_irf", "moments_varendo", "smoother", "filtered_vars", "dsge_var"):
-                if self.opt_flag(key):
-                    raise R.ResultsError(f"estimation: {key} with an SMC sampler (hssmc, dsmh) is not supported by pydyn.dynare() "
-                                         "(the posterior analyses of the particles)")
-            if self.opt("filter_step_ahead", None) or int(self.opt("forecast", 0) or 0) > 0:
-                raise R.ResultsError("estimation: filter_step_ahead / forecast with an SMC sampler (hssmc, dsmh) is not "
-                                     "supported by pydyn.dynare()")
+        if smc and self.opt_flag("dsge_var"):
+            raise R.ResultsError("estimation: dsge_var with an SMC sampler (hssmc, dsmh) is not supported by pydyn.dynare()")
+        if self.opt("posterior_sampler_options.posterior_sampling_method", None) == "dsmh" and self.opt_flag("moments_varendo"):
+            raise R.ResultsError("estimation: Dynare 7.2 stops here: posterior_analysis.m has no branch for dsmh, so "
+                                 "moments_varendo does not work with it",
+                                 matlab_message="check_posterior_analysis_data:: case should not happen. Please contact the developers")
         old_dr = self.oo_.get("dr")                  # what a preceding check / stoch_simul left
         try:
             with warnings.catch_warnings():
@@ -976,7 +985,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             return
         posterior_stats = mc is not None and (self.opt_flag("smoother") or bool(self.opt("filter_step_ahead"))
                                               or self.opt_flag("filtered_vars") or h_fc > 0)
-        bayes_smoother = mc is not None and self.opt_flag("smoother") and not dime
+        # an SMC sampler leaves mh_replic=0, so the classical smoother (and forecasts.run) follow the posterior one and overwrite
+        bayes_smoother = (mc is not None and self.opt_flag("smoother") and not dime
+                          and not (smc and _as_dynare("smc_smoother_overwritten", self.model)))
         if posterior_stats:
             self._posterior_statistics(est, mc, st_vars, h_fc)
         if bayes_smoother or (early and not self.opt_flag("smoother")):
@@ -1010,7 +1021,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     if keep_ss is not None:
                         self.set_oo("steady_state", keep_ss)
                 self.fig_classical_smoother(res, self._estimated_me_count(est))
-                if h_fc > 0 and (mc is None or dime):
+                if h_fc > 0 and (mc is None or dime or smc):
                     self._forecast_at_mode(res, st_vars, h_fc)
         self.set_oo("gui", R.struct_set(self.oo_["gui"], "ran_estimation", np.bool_(True)))
         self._est_ctx = {"est": est, "mode": mode, "mc": mc, "theta": theta}      # what conditional_forecast's parameter sets read
@@ -1235,11 +1246,22 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self._subsample_logpost = None
         if B == per_chain and not exact_random:
             pooled = mc.draws[:, first:, :].reshape(-1, mc.draws.shape[2])
-            if lp is not None:
+            if hasattr(mc, "log_marginal_density"):
+                self._subsample_logpost = np.array(mc.log_posterior[:B], float)
+            elif lp is not None:
                 self._subsample_logpost = np.array(np.asarray(lp)[:, first:].ravel()[:B], float)
             return np.array(pooled[:B], float)
         if getattr(mc, "dime", None) is not None:
             return self._dime_subsample(mc, B)
+        if hasattr(mc, "log_marginal_density"):
+            # get_posterior_subsample.m: hssmc draws particles with replacement, unsorted; it has no branch for dsmh
+            if mc.method == "dsmh" and _as_dynare("dsmh_no_subsample", self.model):
+                raise _R().ResultsError("estimation: Dynare 7.2 stops here: get_posterior_subsample.m has no branch for dsmh "
+                                        "('pdraws' undefined). bayesian_irf does not work with it, and smoother / forecast only "
+                                        "with sub_draws equal to the number of particles")
+            k = np.ceil(self.rng.u.uniforms(B) * per_chain).astype(int) - 1
+            self._subsample_logpost = np.array(mc.log_posterior[k], float)
+            return np.array(mc.particles[k], float)
         if getattr(mc, "online", None) is not None:
             raise _R().ResultsError("estimation: Dynare 7.2 stops here: get_posterior_subsample.m has no branch for the online "
                                     "sampler ('pdraws' undefined). bayesian_irf and moments_varendo do not work with it, and "
@@ -1426,13 +1448,13 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         """After the chains (dynare_estimation_1.m): set_number_of_subdraws, then PosteriorIRF and compute_moments_varendo,
         each drawing its sub-sample from the shared stream before the smoother and forecasts do."""
         R = _R()
-        if hasattr(mc, "log_marginal_density"):         # SMC: set_number_of_subdraws.m counts the particles; the analyses are refused
+        if hasattr(mc, "log_marginal_density"):         # SMC: set_number_of_subdraws.m counts the particles, no error flag
             sub = self.opt("sub_draws", None)
-            n = mc.particles.shape[0]
-            self.set_options("sub_draws", np.float64(min(float(self.opt("posterior_max_subsample_draws", 1200)), n)
-                                                     if sub is None else int(sub)))
-            return
-        B, too_many = self._number_of_subdraws(mc)
+            B = int(min(float(self.opt("posterior_max_subsample_draws", 1200)), mc.particles.shape[0])) if sub is None else int(sub)
+            self.set_options("sub_draws", np.float64(B))
+            too_many = False
+        else:
+            B, too_many = self._number_of_subdraws(mc)
         if B == 0:
             return
         if too_many and (self.opt_flag("bayesian_irf") or self.opt_flag("moments_varendo")):
@@ -2664,8 +2686,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self.set_oo("posterior", post)
 
     def _mc_drop(self, mc):
-        """The share of each chain Dynare discards: none of a DIME run's kept draws."""
-        if getattr(mc, "dime", None) is not None or getattr(mc, "online", None) is not None:
+        """The share of each chain Dynare discards: none of a DIME run's kept draws or of an SMC sampler's particles."""
+        if (getattr(mc, "dime", None) is not None or getattr(mc, "online", None) is not None
+                or hasattr(mc, "log_marginal_density")):
             return 0.0
         return float(self.opt("mh_drop", 0.5))
 

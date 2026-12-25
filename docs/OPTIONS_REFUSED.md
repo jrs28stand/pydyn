@@ -29,6 +29,14 @@ A row can cover a family of names (for example all `simpsa.*` settings).
 the `occbin_setup` particle-filter sub-settings. Their rows below describe the state before this work.
 The other A rows are still refused.
 
+## Done on branch options-2
+
+- **Posterior analyses after `hssmc` / `dsmh`** (`smoother`, `filtered_vars`, `filter_step_ahead`, `forecast`,
+  `bayesian_irf`, `moments_varendo`) are ported and match Octave (`tests/test_smc_posterior.py`). As in Dynare, the
+  classical smoother and forecast run afterwards and overwrite `oo_.SmoothedVariables` and the like (SMC leaves
+  `mh_replic=0`). Still refused, because Dynare stops: with `dsmh`, `moments_varendo`, `bayesian_irf`, and `sub_draws`
+  below the number of particles; `posterior_function` after `hssmc`, `dsmh` or `online`.
+
 ## B: the owner decides
 
 | # | What | The choice | Recommendation |
@@ -58,8 +66,6 @@ The other A rows are still refused.
 | `options_.DynareRandomStreams.seed` / `.algo` / `.global_stream` | Seed written directly instead of `set_dynare_seed` | works for the SMC samplers' seed (S) | yes | small, 1 h |
 | `options_.simpsa.*` (8 settings) | Settings of the simpsa optimiser (mode_compute=10) | works (S) | yes (port takes them through `optim=`) | small, 1 h |
 | `options_.cmaes.LogModulo`, `.LogTime`, `.SaveVariables`, `.WarnOnEqualFunctionValues` | Logging, saving and warnings of cmaes | no effect on numbers (S) | nothing to do | small, 0.3 h |
-| `smoother`, `filtered_vars`, `forecast`, `filter_step_ahead`, `bayesian_irf`, `moments_varendo` after `hssmc` / `dsmh` | Posterior analyses from the SMC particles | works (R: smoother, filtered, forecast) | the analyses yes; the particle draws and random state no | medium, 4 h |
-| `posterior_function` after an SMC sampler | User function on posterior draws | works (S) | partly | small, 1 h (with the row above) |
 | `mode_file` with `online`, `dime_mcmc`, `hssmc`, `dsmh` | Starting values from a saved mode | works (S; check each sampler) | yes | small, 1.5 h |
 | Posterior distributions of `smoothed_state_uncertainty`, `filter_covariance` | Bands for the smoother's uncertainty | works (R) | partly | medium, 2-3 h |
 | `dsge_var` with `prefilter` | DSGE-VAR on demeaned data | works (R) | partly | small, 1.5 h |
