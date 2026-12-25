@@ -68,7 +68,14 @@ def estimation_objective(est, bounds=None, counter=None):
             return fval, code, pen, None
         return fm
     lb, ub = (est.lb, est.ub) if bounds is None else bounds
-    nonlinear = hasattr(est, "run_filter")        # pydyn.nonlinear_estimation (particle filters)
+    # no contributions from non_linear_dsge_likelihood.m (pydyn.nonlinear_estimation) and dsge_var_likelihood.m: DLIK = []
+    d = est.options.get("dsge_var") if hasattr(est, "options") else None
+    # particle filters: DLIK = []. OccBin: dsge_likelihood.m gives the contributions of the piecewise Kalman filter (and of the
+    # linear one); IVF_posterior.m gives DLIK = []
+    occbin_pkf = getattr(est, "linear_likelihood", False) or (
+        getattr(est, "handles_occbin", False) and not getattr(est, "inversion_filter", True)
+        and getattr(est, "obc_filter", None) in ("default", "piecewise_kalman"))
+    nonlinear = (hasattr(est, "run_filter") and not occbin_pkf) or (d is not None and d is not False)
 
     def f(theta):
         if counter is not None:
@@ -82,7 +89,10 @@ def estimation_objective(est, bounds=None, counter=None):
             return np.inf, 42, _sum_sq(theta[k] - ub[k]), None
         try:
             with np.errstate(all="ignore"):
-                LIK, lik = est._minus_loglik(theta, return_lik=True, **_per_obs(est))
+                if d is not None and d is not False:
+                    LIK, lik = est._minus_loglik(theta), None
+                else:
+                    LIK, lik = est._minus_loglik(theta, return_lik=True, **_per_obs(est))
         except (_Rejected, FloatingPointError, np.linalg.LinAlgError) as exc:
             return np.inf, getattr(exc, "code", 45) or 45, getattr(exc, "penalty", 0.1), None
         lp = est.log_prior(theta)
@@ -99,7 +109,7 @@ def estimation_objective(est, bounds=None, counter=None):
                 fval -= float(est.prior_restrictions(theta))
             except Exception as exc:              # noqa: BLE001 - as any other failure of the objective
                 return np.inf, getattr(exc, "code", 45) or 45, getattr(exc, "penalty", 0.1), None
-        if nonlinear:                             # non_linear_dsge_likelihood.m returns DLIK = []
+        if nonlinear:
             return fval, 0, 0.0, None
         return fval, 0, 0.0, np.concatenate([[-lp], np.asarray(lik, float).ravel()])
     return f

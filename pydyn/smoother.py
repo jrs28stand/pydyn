@@ -1844,16 +1844,16 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
     why = None
     if loglinear:
         from .occbin_estimation import _LOGLINEAR_REFUSAL as why
-    elif with_trend:
-        why = "observation_trends"
+    elif with_trend and bool(occ.get("smoother.inversion_filter")):
+        why = "observation_trends with the inversion filter"
     elif list(opts["filter_step_ahead"] or []) not in ([], [1]):
         why = "filter_step_ahead beyond 1"
     elif opts["filtered_vars"] and bool(occ.get("smoother.inversion_filter")):
         why = "filtered_vars with the inversion filter"
     elif opts["filter_covariance"]:
         why = "filter_covariance"
-    elif opts["heteroskedastic_filter"]:
-        why = "heteroskedastic_filter"
+    elif opts["heteroskedastic_filter"] and bool(occ.get("smoother.inversion_filter")):
+        why = "heteroskedastic_filter with the inversion filter"
     elif opts["diffuse_filter"] or int(opts["lik_init"]) not in (1, 2) or int(opts["kalman_algo"]) in (3, 4):
         why = "the diffuse filter (lik_init=3)"
     if why:
@@ -1962,11 +1962,19 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
     const = np.tile(ys, (smpl, 1))
     const[:, mf] = obs_const
     full_trend = np.zeros((smpl, n))
+    full_trend[:, mf] = trend                        # observation_trends: the filter ran on the detrended data
+    step = np.zeros(n)
+    step[mf] = trend_coeff
     eps = Yd.T - sm.smoothed[:, mf]
     ok = sm.error_flag == 0
-    sv, uv = sm.smoothed + const, sm.updated + const
+    sv, uv = sm.smoothed + const + full_trend, sm.updated + const + full_trend
     # store_smoother_results.m line 205: FilteredVariables = aK(1,:,2:end) + constant (the one-step-ahead forecasts)
-    fv = (sm.filtered + const) if opts["filtered_vars"] else None
+    fv = (sm.filtered + const + full_trend + step) if opts["filtered_vars"] else None
+    kstep = None
+    if list(opts["filter_step_ahead"] or []) == [1]:          # store_smoother_results.m: aK(1,:,:) over T+1 periods
+        kstep = np.empty((1, n, smpl + 1))
+        kstep[0, :, 0] = ys
+        kstep[0, :, 1:] = (sm.filtered + const + full_trend + step).T
     res = SmootherResult(
         endo_names=names, exo_names=list(model.exo_names), varobs=varobs,
         SmoothedVariables={v: sv[:, i] for i, v in enumerate(names)},
@@ -1978,10 +1986,11 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
         Init_State={v: sm.smoothed0[i] + ys[i] for i, v in enumerate(names)},
         Init_State_Vector=sm.smoothed0 + ys, SteadyState=ys, loglinear=False,
         State_uncertainty=Vd, Init_State_uncertainty=V0d,
+        FilteredVariablesKStepAhead=kstep, filter_step_ahead=list(opts["filter_step_ahead"] or []),
         smoothed=sm.smoothed, updated=sm.updated, init_state=sm.smoothed0, shocks=sm.shocks, measurement_errors=eps,
         data=Yd.T, obs_constant=obs_const, me_variance=np.diag(Hme).copy(), G=ob.P, H=ob.Q, obs_index=mf,
         kalman_algo=1, diffuse_periods=0, options=opts,
-        Trend={v: full_trend[:, i] for i, v in enumerate(names)}, TrendCoeffs=np.zeros(n),
+        Trend={v: full_trend[:, i] for i, v in enumerate(names)}, TrendCoeffs=step,
         parameter_set=pset, theta=None if theta is None else np.array(theta, float), params=np.asarray(params, float),
         Sigma_e=Q, me_cov=Hme, solution=sol, raw=loaded, first_obs=first)
     res.occbin, res.occbin_model = sm, ob
@@ -2037,21 +2046,25 @@ def _apply_redux(model, res, sol, mf, opts, out):
     * the variables that depend on the lagged state beyond the restricted one (``ilagged``: ``|C T - Tstar| > 1e-12``) get no
       rows or columns in the covariances (``Variance``, ``State_uncertainty``, ``Init_State_uncertainty``, the k-step variances).
 
-    Other cases (a diffuse phase with static variables, ``filter_decomposition``, ``heteroskedastic_filter``, a measurement-error
-    matrix that is not diagonal) leave other fields to Dynare's reconstruction, which is
-    not reproduced: they raise an error."""
+    After a diffuse phase two more things differ, and are reproduced too:
+
+    * in the diffuse periods the updated shocks are not computed, so the updated static variables are ``C a(t|t)`` alone (zero,
+      in deviations, for the lagged ones, one period longer);
+    * the covariances of the static variables are rebuilt from the restricted block, ``C P C' + D Q D' + ...``, also in the
+      periods where the smoother over all variables holds something else.
+
+    ``filter_decomposition``, ``heteroskedastic_filter`` and a diffuse phase with correlated measurement errors raise an error."""
     ov, iv, static = _redux_partition(model, mf)
     if static.size == 0:
         return                                       # the restricted state space is the whole state vector
     why = None
-    if res.diffuse_periods:
-        why = "a diffuse phase (the reconstruction of the diffuse periods)"
-    elif opts.get("filter_decomposition"):
+    correlated = np.any(np.abs(res.me_cov - np.diag(np.diag(res.me_cov))) >= 1e-14)
+    if opts.get("filter_decomposition"):
         why = "filter_decomposition"
     elif opts.get("heteroskedastic_filter"):
         why = "heteroskedastic_filter"
-    elif np.any(np.abs(res.me_cov - np.diag(np.diag(res.me_cov))) >= 1e-14):
-        why = "correlated measurement errors"
+    elif res.diffuse_periods and correlated:
+        why = "a diffuse phase and correlated measurement errors"
     if why:
         raise SmootherError(f"smoother_redux with {why} and static variables outside the restricted state space is not supported "
                             "(Dynare's reconstruction of that case is not ported)")
@@ -2088,6 +2101,41 @@ def _apply_redux(model, res, sol, mf, opts, out):
             kv[:, lag, :, :] = 0.0
             kv[:, :, lag, :] = 0.0
             res.FilteredVariablesKStepAheadVariances = kv
+    if res.diffuse_periods:
+        _redux_after_diffuse(res, ov[iv], nonlag=ov[static[~ilagged]], lag=lag, C=C[~ilagged], R=Hd[iv], Rstar=Hd[static[~ilagged]])
+
+
+def _redux_after_diffuse(res, rest, nonlag, lag, C, R, Rstar):
+    """The fields of DsgeSmoother.m's reconstruction that differ from the full smoother's after a diffuse phase (positions in
+    declaration order; ``C``, ``Rstar``: the rows of the static variables that the current states and shocks determine)."""
+    names, d, T = res.endo_names, res.diffuse_periods, res.updated.shape[0]
+    new = res.updated.copy()
+    new[:d, nonlag] = new[:d, rest] @ C.T
+    new[:d + 1, lag] = 0.0
+    for i in np.concatenate([nonlag, lag]):
+        res.UpdatedVariables[names[i]] = res.UpdatedVariables[names[i]] + (new[:, i] - res.updated[:, i])
+    res.updated = new
+    D, Q = Rstar - C @ R, res.Sigma_e
+    CRQD = C @ R @ Q @ D.T
+    DQD, DQR = D @ Q @ D.T + CRQD + CRQD.T, D @ Q @ R.T
+
+    def rebuild(P):                                  # P: (n, n) of one period, restricted block in place
+        Prr = P[np.ix_(rest, rest)]
+        P[np.ix_(nonlag, nonlag)] = C @ Prr @ C.T + DQD
+        P[np.ix_(nonlag, rest)] = C @ Prr + DQR
+        P[np.ix_(rest, nonlag)] = P[np.ix_(nonlag, rest)].T
+
+    if res.Variance is not None:
+        V = res.Variance.copy()
+        for t in range(V.shape[2]):
+            rebuild(V[:, :, t])
+        res.Variance = V
+    if res.FilteredVariablesKStepAheadVariances is not None:
+        kv = res.FilteredVariablesKStepAheadVariances.copy()
+        for j, k in enumerate(res.filter_step_ahead):
+            for t in range(k, T + k):
+                rebuild(kv[j, :, :, t])
+        res.FilteredVariablesKStepAheadVariances = kv
 
 
 def _octave_pinv(A):

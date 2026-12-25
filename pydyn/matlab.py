@@ -5493,22 +5493,6 @@ def print_call(I, name, vals):
 
 
 # ---------------------------------------------------------------------- display, errors, misc
-@lazy("occbin_plot_regimes")
-def _occbin_plot_regimes(I, argnodes, sc, nout):
-    """occbin.plot_regimes(regime_history, M_, options_): a figure, which pydyn does not draw.  The arguments are evaluated; a
-    result field that pydyn does not fill (the regime history is a struct array) is not an error here, since nothing is drawn."""
-    for a in argnodes:
-        if type(a) not in (Str, Num, ColonAll):
-            try:
-                I.ev_multi(a, sc, 1)
-            except Unsupported as e:
-                if getattr(e, "kind", None) not in ("clock", "results"):
-                    raise
-    if nout > 0:
-        raise Unsupported("output of a graphics function", "display")
-    return []
-
-
 @lazy("tic")
 def _tic(I, argnodes, sc, nout):
     """``t = tic`` is a timer id (the value of the clock): like toc, an elapsed time that a reproducible run cannot know."""

@@ -15,17 +15,28 @@ import numpy as np
 from .. import dseries as _ds
 from ..matlab import Cell, MatlabError, Struct, farr, _F
 
-def table(title, preamble, afterward, row_names, col_names, precision, data):
-    """A table in the layout of Dynare's dyn_table.m."""
+def table(title, preamble, afterward, row_names, col_names, indent, data):
+    """``dyn_table.m``; a preamble string that ends in a newline leaves a blank line, as Dynare's ``sprintf`` strings do."""
     data = np.asarray(data, float)
-    cells = [[f"{v:.{precision}f}" for v in row] for row in data]
-    w = max([len(c) for c in col_names] + [len(c) for r in cells for c in r])
-    lw = max(len(n) for n in row_names) if row_names else 0
-    out = ["", title, *preamble, "", "    " + " " * lw + "".join(f"    {c:^{w}}" for c in col_names),
-           "    " + " " * lw + "".join("    " + "_" * w for _ in col_names), ""]
-    for n, r in zip(row_names, cells):
-        out.append("    " + f"{n:<{lw}}" + "".join(f"    {c:^{w}}" for c in r))
-    out += [""] + list(afterward) + [""]
+    wide = max((len(n) for n in row_names), default=0)
+    head = rule = " " * (2 * indent + wide)
+    widths = []
+    for i, c in enumerate(col_names):
+        w = max(16, len(c))
+        pad = 16 - len(c) if len(c) < 16 else 0
+        head += " " * (pad // 2) + c + " " * (pad - pad // 2)
+        rule += "_" * w
+        widths.append(w)
+        if i + 1 < len(col_names):
+            head += " " * indent
+            rule += " " * indent
+    lead = " " * indent
+    top = title if len(title) >= len(head) else " " * ((len(head) + indent - len(title)) // 2) + title
+    cell = lambda v, w: (("%*.5g" % (w, v)) if np.isfinite(v)                                                   # noqa: E731
+                        else ("NaN" if np.isnan(v) else "Inf" if v > 0 else "-Inf").rjust(w))
+    out = ["", "", top, "", *[lead + p for p in preamble], head, rule, ""]
+    out += ["    " + n.ljust(wide) + "".join(lead + cell(v, w) for v, w in zip(row, widths)) for n, row in zip(row_names, data)]
+    out += ["", *[lead + a for a in afterward], "_" * len(rule), ""]
     print("\n".join(out))
 
 

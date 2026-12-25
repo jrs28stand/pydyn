@@ -29,6 +29,36 @@ A row can cover a family of names (for example all `simpsa.*` settings).
 the `occbin_setup` particle-filter sub-settings. Their rows below describe the state before this work.
 The other A rows are still refused.
 
+## Done on branch options-2
+
+- **Posterior analyses after `hssmc` / `dsmh`** (`smoother`, `filtered_vars`, `filter_step_ahead`, `forecast`,
+  `bayesian_irf`, `moments_varendo`) are ported and match Octave (`tests/test_smc_posterior.py`). As in Dynare, the
+  classical smoother and forecast run afterwards and overwrite `oo_.SmoothedVariables` and the like (SMC leaves
+  `mh_replic=0`). Still refused, because Dynare stops: with `dsmh`, `moments_varendo`, `bayesian_irf`, and `sub_draws`
+  below the number of particles; `posterior_function` after `hssmc`, `dsmh` or `online`.
+
+- **Posterior distributions of `filter_covariance` and `smoothed_state_uncertainty`** are ported and match Octave
+  (`tests/test_smoother_bands.py`). Still refused with OccBin: its smoother draws the initial state at random.
+
+- **`dsge_var` with `prefilter` and with `mode_compute=5`** work and match Octave (`tests/test_dsge_var_options.py`).
+
+- **`smoother_redux` after a diffuse phase and with correlated measurement errors** works and matches Octave
+  (`tests/test_smoother_redux2.py`). Still refused: with `heteroskedastic_filter`, where Dynare 7.2 is wrong in three
+  places (the updated static variables and their smoothed uncertainty use the first period's shock covariance, their
+  k-step variances are zero; shown against its own smoother without `smoother_redux`), so it is not worth reproducing;
+  with `filter_decomposition`; and a diffuse phase together with correlated measurement errors.
+
+- **OccBin smoother with `heteroskedastic_filter` and with `observation_trends`** works and matches Octave
+  (`tests/test_occbin_smoother_opts.py`). Still refused: `filter_step_ahead` beyond 1 and `filter_covariance` (they need
+  the k-step forecasts and covariances of every regime update inside the piecewise Kalman filter, its compiled part
+  included: about a day's work for two rarely used outputs) and the diffuse filter (pydyn has no diffuse piecewise
+  Kalman smoother).
+
+- **`occbin.plot_irfs` and `occbin.plot_regimes`** draw their figures and LaTeX files (`tests/test_occbin_plots.py`).
+  `plot_regimes` used to be skipped without a word. `occbin.make_chart` still draws nothing.
+
+- `options_.occbin.likelihood.status = false` (linear likelihood): done. It was silently ignored before.
+
 ## B: the owner decides
 
 | # | What | The choice | Recommendation |
@@ -58,12 +88,7 @@ The other A rows are still refused.
 | `options_.DynareRandomStreams.seed` / `.algo` / `.global_stream` | Seed written directly instead of `set_dynare_seed` | works for the SMC samplers' seed (S) | yes | small, 1 h |
 | `options_.simpsa.*` (8 settings) | Settings of the simpsa optimiser (mode_compute=10) | works (S) | yes (port takes them through `optim=`) | small, 1 h |
 | `options_.cmaes.LogModulo`, `.LogTime`, `.SaveVariables`, `.WarnOnEqualFunctionValues` | Logging, saving and warnings of cmaes | no effect on numbers (S) | nothing to do | small, 0.3 h |
-| `smoother`, `filtered_vars`, `forecast`, `filter_step_ahead`, `bayesian_irf`, `moments_varendo` after `hssmc` / `dsmh` | Posterior analyses from the SMC particles | works (R: smoother, filtered, forecast) | the analyses yes; the particle draws and random state no | medium, 4 h |
-| `posterior_function` after an SMC sampler | User function on posterior draws | works (S) | partly | small, 1 h (with the row above) |
 | `mode_file` with `online`, `dime_mcmc`, `hssmc`, `dsmh` | Starting values from a saved mode | works (S; check each sampler) | yes | small, 1.5 h |
-| Posterior distributions of `smoothed_state_uncertainty`, `filter_covariance` | Bands for the smoother's uncertainty | works (R) | partly | medium, 2-3 h |
-| `dsge_var` with `prefilter` | DSGE-VAR on demeaned data | works (R) | partly | small, 1.5 h |
-| `dsge_var` with `mode_compute=5` | newrat on the DSGE-VAR likelihood | works (R) | partly | small, 1.5 h |
 | `nonlinear_filter_initialization=2` with the online sampler | Initial variance from a simulation | works (S) | yes (other filters) | small, 1 h |
 | Estimated initial states with: slice options, heteroskedastic or diffuse filter, prior restrictions, newrat's outer product | Rare combinations | works or unknown (S, not run) | partly | medium, 4 h |
 
@@ -74,17 +99,16 @@ The other A rows are still refused.
 | `varexo_det` with `loglinear`: forecast | Forecast with known future shocks, log-linear model | works (R) | yes. **pydyn returns NaN silently for `forecast` after `stoch_simul(loglinear)`: a pydyn bug** | small, 1 h |
 | `options_.solve_randomize_initial_guess = false` | Do not redraw a bad starting point of the steady state | works (R: stops where the default redraws) | yes | small, 0.5 h |
 | `kalman_algo=4` with correlated measurement errors | Diffuse univariate smoother | works (S) | partly | medium, 2 h |
-| `smoother_redux` with a diffuse phase, heteroskedastic filter or correlated errors (some models) | Smoother on the small state space | works (S) | partly | medium, 3 h |
 | `options_.plot_shock_decomp.q2a` | Quarterly-to-annual squeeze of a decomposition | works (S) | partly | medium, 2 h |
 
 ### OccBin
 
 | Name | What it does | Dynare | pydyn has the method? | Effort |
 |---|---|---|---|---|
-| OccBin smoother with `filter_step_ahead` > 1, `filter_covariance`, `observation_trends`, `heteroskedastic_filter`, diffuse filter | Smoother outputs under occasionally binding constraints | works (S; GAPS) | linear versions only | large, 6 h |
+| OccBin smoother with `filter_step_ahead` > 1, `filter_covariance`, diffuse filter | Smoother outputs under occasionally binding constraints | works (S; GAPS) | linear versions only | large, 6 h |
 | `occbin.posterior_importance_sampling` with `filter='pkf'` or `'ppf'` | Weight an earlier chain again with an OccBin likelihood | works (R); its `occbin_setup` options do nothing | **done** (`docs/OCCBIN_PPF.md`) | - |
 | `occbin_setup(filter_particle_...)` | Settings of the OccBin particle filter | no effect (R): `occbin.setup` does not copy them, not even `particle_filtering` | accepted with a message that names the line to write | - |
-| `occbin.plot.*` figures other than `occbin_graph` (GAPS) | IRF, regime and smoother figures | works (S) | figure layer yes | medium, 3 h |
+| `occbin.make_chart` | Free-form chart helper | works (S) | draws nothing | medium, 3 h |
 
 ### Perfect foresight, other
 

@@ -31,7 +31,10 @@ import warnings
 import numpy as np
 from scipy import linalg
 
+from . import identification_display
+from . import matlab as _ml
 from .dynare_bugs import dynare_bug
+from .moments import _dyntable
 
 EPS = np.finfo(float).eps
 
@@ -1201,6 +1204,8 @@ class Identification:
 
     def __init__(self, model, raw_options, estimation=None, rng=None, no_priors=False, posterior_getter=None, sample=None):
         self.rng = rng
+        #: the parameter names of the printed text, or None (nothing is printed); ``noprint`` silences dyntable's tables
+        self.printer, self.noprint = None, False
         #: identification.run's argument pdraws0 (the sensitivity analysis) or the sample of gsa_sample_file: the draws of the Monte
         #: Carlo part, one per row
         self.sample = None if sample is None else np.atleast_2d(np.asarray(sample, float))
@@ -2002,6 +2007,18 @@ class Identification:
         return prior_draw(pr, lb, ub, self.rng, self._gen)
 
     # ---------------------------------------------------------------------------------------- the statement
+    def _say(self, *lines):
+        if self.printer is not None:
+            identification_display.say(*lines)
+
+    def _display(self, sample_size, ides):
+        if self.printer is not None:
+            identification_display.display(sample_size, ides, self.printer, self.opts)
+
+    @staticmethod
+    def _ides(res):
+        return {k: res[f"ide_{k}"] for k in ("reducedform", "moments", "spectrum", "minimal")}
+
     def run(self):
         """``identification.run`` for the statement: the point analysis (with up to 50 prior draws where the model does not
         solve there) and, for ``prior_mc > 1``, the Monte Carlo analysis over prior draws.  Returns None where the model does
@@ -2013,6 +2030,15 @@ class Identification:
         messages = []
         res = None
         self.tittxt = label
+        self._say("", "======== Identification Analysis ========")
+        if o["order"] > 1:
+            self._say(f"Based on Pruned State Space System (order={o['order']})")
+        self._say("")
+        if self.totparam_nbr < 2:
+            self._say("There is only one parameter to study for identitification. The advanced option is re-set to 0.")
+        self._say("Testing " + {"ML_Starting_value": "ML Starting value", "calibration": "calibration",
+                                "Current_params": "all current stderr and model parameter values"}.get(label,
+                                                                                                      label.replace("_", " ")))
         try:
             res = self.analysis(theta, init=True)
         except IdentificationStop as exc:
@@ -2024,7 +2050,9 @@ class Identification:
                                 f"{get_error_message(info, None, list(self.model.param_names))})")
             else:
                 messages.append(f"The model does not solve for {label}: {exc}")
+            self._say("-----------", messages[-1], "-----------")
             if self.prior_exist and self.est.prior.is_bayesian:
+                self._say("Try sampling up to 50 parameter sets from the prior.")
                 self.tittxt = "Random_prior_params"
                 for _ in range(50):
                     theta = self.prior_draw()
@@ -2035,8 +2063,19 @@ class Identification:
                         continue
                 if res is not None:
                     label = "Random_prior_params"
+                    self._say("Found a random draw from the priors that solves the model:")
+                    if self.printer is not None and not self.noprint:
+                        identification_display.say(_dyntable("Feasible draw", ["Name", "Value"], self.printer,
+                                                             np.asarray(theta, float).reshape(-1, 1),
+                                                             max(map(len, self.printer)) + 2, 10, 6))
+                    _ml._emit("Identification now continues for this draw." if self.printer is not None else "")
         if res is None:
+            self._say("", "-----------", "Identification stopped:",
+                      *(["The model did not solve for any of 50 attempts of random samples from the prior"]
+                        if self.prior_exist and self.est.prior.is_bayesian else []), "-----------")
             return None
+        for msg in res["messages"]:
+            self._say(msg)
         messages += res["messages"]
         res["ide_hess"]["params"] = np.asarray(theta, float)
         store = {k: v for k, v in self.opts.items()}
@@ -2045,8 +2084,11 @@ class Identification:
                  "ide_reducedform_point": res["ide_reducedform"], "ide_dynamic_point": res["ide_dynamic"],
                  "store_options_ident": store}
         out = {"label": label, "point": point, "extra": {}, "sto": [], "clear_sto": False, "messages": messages}
+        self._display(1, self._ides(res))
         if o["prior_mc"] > 1:
+            self._say("", "Monte Carlo Testing")
             self._monte_carlo(out, res)
+        self._say("", "==== Identification analysis completed ====", "")
         return out
 
     def run_point(self):
@@ -2075,6 +2117,7 @@ class Identification:
         iteration = run_index = 0
         pdraws = np.zeros((S, tot))
         sto = {}
+        shown = {"spectrum": []}                                   # per draw: what display.m reads
         files = []
         max_runs = None
         n_attempts = 0
@@ -2127,6 +2170,7 @@ class Identification:
                                                         max_runs))
                 iteration += 1
                 run_index += 1
+                shown["spectrum"].append({k: ide_spec[k] for k in ("ino", "ind0", "jweak", "jweak_pair") if k in ide_spec})
                 pdraws[iteration - 1, :] = theta
                 it = iteration - 1
                 sto["DYNAMIC"][:, it] = ide_dyn["DYNAMIC"]
@@ -2213,6 +2257,16 @@ class Identification:
             sto["IDE_MOMENTS"]["si_dMOMENTSnorm"] = res_mom
             extra.update(IDE_MOMENTS=sto["IDE_MOMENTS"], STO_MOMENTS=sto["MOMENTS"])
         out["extra"].update(extra)
+        ides = {"reducedform": sto["IDE_REDUCEDFORM"], "moments": sto.get("IDE_MOMENTS")}
+        # IDE_MINIMAL of the sample has no dMINIMAL field, so display.m says nothing about the minimal system
+        full = [d for d in shown["spectrum"] if "ino" in d]
+        if full:
+            ides["spectrum"] = {k: np.vstack([np.ravel(d[k]) for d in full]) for k in ("ino", "ind0", "jweak", "jweak_pair")}
+        self._say("", "Testing MC sample")
+        advanced, self.opts = self.opts["advanced"], dict(self.opts)
+        self.opts["advanced"] = 0
+        self._display(S, ides)
+        self.opts["advanced"] = advanced
         if getattr(self, "_not_replayed", False):
             out["messages"].append("prior draws of gamma, beta, inverse gamma and Weibull priors come from numpy's generator: "
                                    "Octave's gamrnd/betarnd use randg, which Dynare does not seed, so they cannot be replayed")
@@ -2228,7 +2282,9 @@ class Identification:
                     try:
                         for tag, j in (("max", jmax), ("min", jmin)):
                             self.tittxt = f"Draw with {'HIGHEST' if tag == 'max' else 'SMALLEST'} condition number"
+                            self._say("", f"Testing {self.tittxt}.") if tag == "max" else self._say(f"Testing {self.tittxt}.")
                             r = self.analysis(pdraws[j, :], init=True)
+                            self._display(1, self._ides(r))
                             out["extra"].update({f"ide_hess_{tag}": r["ide_hess"], f"ide_moments_{tag}": r["ide_moments"],
                                                  f"ide_spectrum_{tag}": r["ide_spectrum"],
                                                  f"ide_minimal_{tag}": r["ide_minimal"],

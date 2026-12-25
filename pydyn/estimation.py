@@ -3186,7 +3186,10 @@ class Estimation:
             if first - nlag < 1:
                 raise EstimationError(f"DSGE-VAR: first_obs ({first}) - {nlag} cannot be less than the first "
                                       "observation in the dataset; increase first_obs")
-            self._dvar_moments = dsge_var.sample_moments(self._alldata[first - 1 - nlag:first - 1 + self.nobs], nlag)
+            window = self._alldata[first - 1 - nlag:first - 1 + self.nobs]
+            if o["prefilter"]:       # makedataset.m demeans the sample together with the VAR's initial conditions
+                window = window - nanmean0(window)
+            self._dvar_moments = dsge_var.sample_moments(window, nlag)
         Q, _ = self.covariances(theta)
         if not _ispd(Q):
             raise _Rejected("covariance matrix of the structural shocks is not positive definite (info 43)",

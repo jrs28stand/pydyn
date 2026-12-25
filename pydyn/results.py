@@ -1156,7 +1156,6 @@ class _Core(CommandsMixin):
                      .replace("occbin.unpack_simulations", "occbin_unpack_simulations")
                      .replace("occbin.forecast(", "occbin_forecast(")
                      .replace("occbin.make_chart(", "occbin_make_chart(")
-                     .replace("occbin.plot_regimes(", "occbin_plot_regimes(")
                      .replace("identification.get_minimal_state_representation(", "identification_get_minimal_state_representation(")
                      if st["statementName"] in ("native", "verbatim") else ("dyn", k)
                      for k, st in enumerate(sts)]
@@ -1304,8 +1303,9 @@ class _Core(CommandsMixin):
             self.print_resid()
         elif kind == "model_info":
             self.print_model_info()
-        elif kind == "model_diagnostics" and self._printing():
-            _ml._emit("model_diagnostics: pydyn does not run these checks.\n")
+        elif kind == "model_diagnostics" and not self.quiet:        # it only prints: nothing to do when quiet
+            from . import diagnostics
+            diagnostics.run(self)
         elif kind == "dsample":                         # dsample.m
             self.set_options("smpl", col([float(st["value1"]), float(st["value2"])]))
 
@@ -1602,6 +1602,7 @@ class _FunctionsMixin:
             "occbin_unpack_simulations": self.fn_unpack_simulations,
             "occbin_forecast": self.fn_occbin_forecast,
             "occbin.solver": self.fn_occbin_solver, "occbin.setup": self.fn_occbin_setup, "occbin.irf": self.fn_occbin_irf,
+            "occbin.plot_regimes": self.fn_occbin_plot_regimes, "occbin.plot_irfs": self.fn_occbin_plot_irfs,
             "resol": self.fn_resol, "PCL_resol": self.fn_pcl_resol, "set_state_space": self.fn_set_state_space,
             # dynare() reproduces Dynare run under Octave (Octave's random streams, the reference outputs of the tests):
             # the Octave branch of `if isoctave` is the one whose tolerances Dynare's own tests were tuned to there

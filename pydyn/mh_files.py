@@ -920,6 +920,7 @@ def cut_sample(sess, est, drop):
         kd["Distribution"] = np.array([[MAX_nruns - first_line + 1], [md[-1, 2]]], float)
     record["KeepedDraws"] = kd
     store.update_last_history(record)
+    sess.print_cut_sample(total_draws, total_files, first_file, first_line, first_draw)
 
 
 def store_inefficiency_factors(sess, est, ifac):

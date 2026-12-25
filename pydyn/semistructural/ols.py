@@ -193,7 +193,7 @@ def dyn_ols(ws, ds, fitted_names_dict=None, eqtags=None, model_name=None, param_
         if not ctx.opt_flag("noprint"):
             title = f"OLS Estimation of equation '{tag}'" + (f" [name = '{tag}']" if nargs == 3 else "")
             table(title, [f"Dependent Variable: {', '.join(Yobs.names)}", f"No. Independent Variables: {nvars}",
-                          f"Observations: {nobs} from {fp[i]} to {lp[i]}"],
+                          f"Observations: {nobs} from {fp[i]} to {lp[i]}\n"],
                   [f"R^2: {R2:f}", f"R^2 Adjusted: {adjR2:f}", f"s^2: {s2:f}", f"Durbin-Watson: {dw:f}"], pnames,
                   ["Estimates", "t-statistic", "Std. Error"], 4, np.hstack([beta, tstat, stderr]))
     return ds

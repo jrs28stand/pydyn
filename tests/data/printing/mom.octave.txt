@@ -1,0 +1,53 @@
+==== Method of Moments Estimation (GMM) ====
+
+
+
+Computing data moments. Note that NaN values in the moments (due to leads and lags or missing data) are replaced by the mean of the corresponding moment.
+Initial value of the moment objective function with  1.0 times identity weighting matrix: 0.0000 
+
+
+General method of moments with
+  - uncentered moments (prefilter=0)
+  - optimizer (mode_compute=4): csminwel
+  - stochastic simulations with perturbation order: 1
+  - standard errors: numerical derivatives
+  - number of matched moments: 5
+  - number of parameters: 2
+
+Estimation stage 1
+  - identity weighting matrix
+
+Stage 1 Iteration 1: Value of minimized moment distance objective function: 0.0000000748.
+Estimation stage 2
+  - optimal weighting matrix (Bartlett kernel with 20 lags)
+    and using previous stage estimate of model-moments
+
+Stage 2 Iteration 1: Value of minimized moment distance objective function: 0.0439544673.
+
+Computing standard errors using numerical derivatives of moments
+
+RESULTS FROM GMM ESTIMATION
+parameters
+             Estimate    s.d. t-stat
+
+rho            0.6052  0.0067 90.9952 
+
+standard deviation of shocks
+             Estimate    s.d. t-stat
+
+e_u            0.0117  0.0005 23.8664 
+
+
+Value of J-test statistic: 6.593170
+p-value of J-test statistic: 0.086060
+
+
+Comparison of matched data moments and model moments (GMM)
+Moment                Data       Model
+E[y*y]           0.0030267   0.0028174
+E[pi*pi]         0.0004270   0.0005449
+E[y*pi]         -0.0011321  -0.0012328
+E[y*y(-1)]       0.0018440   0.0016938
+E[pi*pi(-1)]     0.0002586   0.0003297
+
+==== Method of Moments Estimation (GMM) Completed ====

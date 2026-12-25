@@ -185,7 +185,7 @@ def olsgibbs(ws, ds, eqtag, BetaPriorExpectation, BetaPriorVariance, s2, nu, ndr
     if not ctx.opt_flag("noprint"):
         table(f"Bayesian estimation (with Gibbs sampling) of equation '{eqtag}'",
               [f"Dependent Variable: {', '.join(lhsname)}", f"No. Independent Variables: {n}",
-               f"Observations: {N} from {fp} to {lp}"], [f"s^2: {s2m:f}", f"R^2: {R2:f}"], pnames,
+               f"Observations: {N} from {fp} to {lp}\n"], [f"s^2: {s2m:f}", f"R^2: {R2:f}"], pnames,
               ["Posterior mean", "Posterior std."], 4, np.hstack([mean_beta, np.sqrt(np.diag(np.atleast_2d(Vb))).reshape(-1, 1)]))
     return ds
 

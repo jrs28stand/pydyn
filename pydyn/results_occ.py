@@ -520,6 +520,22 @@ class OccbinMixin:
             raise MatlabError("Invalid call to occbin.setup")
         return [args[0], self._occbin_setup_options(args[0], args[1], _R().flatten(args[2]))[0]][:max(nargout, 1)]
 
+    def fn_occbin_plot_regimes(self, args, nargout):
+        """``occbin.plot_regimes(regime_history, M_, options_)``."""
+        if len(args) != 3 or nargout > 0:
+            raise MatlabError("Invalid call to occbin.plot_regimes")
+        self.fig_occbin_regimes(args[0])
+        return []
+
+    def fn_occbin_plot_irfs(self, args, nargout):
+        """``occbin.plot_irfs(M_, irfs, options_, var_list)``."""
+        if len(args) != 4 or nargout > 0:
+            raise MatlabError("Invalid call to occbin.plot_irfs")
+        _M, irfs, options, var_list = args
+        names = [str(x) for x in var_list.items] if isinstance(var_list, Cell) else [str(var_list)] if np.size(var_list) else []
+        self.fig_occbin_irfs(irfs, options, names)
+        return []
+
     def fn_occbin_irf(self, args, nargout):
         """``irfs = occbin.irf(M_, oo_, options_)`` (irf.m)."""
         R = _R()
