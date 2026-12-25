@@ -2219,8 +2219,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             if "i_var" in info:
                 iv = np.unique(np.concatenate([i_var.ravel(), np.asarray(farr(info["i_var"]), float).ravel()])).reshape(-1, 1)
             self.set_oo("plot_shock_decomposition_info", R.struct_set(info, "i_var", R.mat(iv)))
-        if not self.opt_flag("no_graph.plot_shock_decomposition"):
-            self.fig_shock_decomposition(i_var.ravel())
+        self.fig_shock_decomposition(i_var.ravel())
 
     def _plot_decomp_indices(self, names):
         """The variables plot_shock_decomposition.m draws, as 1-based rows of the decomposition.  After
@@ -2277,6 +2276,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self._plot_initval_decomposition(st)
             return                  # Dynare keeps the decomposition it has (and only plots it again)
         res = self._decomposition_smoother(kind)
+        self._sd_initial_date = self._decomp_initial_date(res)       # options_.initial_date: the dates of the figures and xls
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             icd = initial_condition_decomposition(self.model, res)
@@ -2293,7 +2293,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
     def _plot_initval_decomposition(self, st):
         """The plot of initial_condition_decomposition.m: plot_shock_decomposition on the initial-condition decomposition
         with the endogenous variables as the components."""
-        if not self.fig_on():
+        if not (self.fig_on() or self.opt_flag("initial_condition_decomp.write_xls")):
             return
         from .matlab import BUILTINS
         for key in ("colormap", "nodisplay", "graph_format", "fig_name", "detail_plot", "init2shocks", "steadystate", "write_xls",

@@ -204,3 +204,49 @@ def test_sqp_failing_as_octaves_says_why():
         with pytest.raises(fmincon.FminconError, match=r"op1 is 2x4, op2 is 0x0.*mode_compute=5"):
             fmincon.sqp(np.array([0.9, 0.9]), phi, grad, ci_fcn=lambda x: np.concatenate([x - lo, hi - x]),
                         ci_grd=lambda x: np.vstack([np.eye(2), -np.eye(2)]))
+
+
+def _copy_case(tmp_path, name):
+    src = Path(__file__).resolve().parent / "data" / "user_report" / f"{name}.mod"
+    (tmp_path / f"{name}.mod").write_text(src.read_text())
+    return str(tmp_path / f"{name}.mod")
+
+
+def test_occbin_write_regimes_writes_dynares_cells(tmp_path):
+    """The cells Dynare 7.2 under Octave hands to xlswrite (the second call: the time column follows ``periods``, the regimes
+    are those of the first periods)."""
+    openpyxl = pytest.importorskip("openpyxl")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        pydyn.dynare(_copy_case(tmp_path, "occ_regimes"))
+    head = ["time", "regime_sequence", "starting_period_of_regime"]
+    body = [["0", "1"], ["1  0", "1  6"], ["1  0", "1  11"], ["1  0", "1  10"]]
+    for name, times, rows in (("occ_regimes_occbin_regimes", [1, 2, 3, 4], body), ("sub", [5, 6, 7], body[:3])):
+        ws = openpyxl.load_workbook(tmp_path / "occ_regimes" / "Output" / f"{name}.xlsx")["Regimes"]
+        assert [[c.value for c in row] for row in ws.iter_rows()] == [head] + [[t] + r for t, r in zip(times, rows)]
+
+
+def test_shock_decomposition_write_xls(tmp_path):
+    openpyxl = pytest.importorskip("openpyxl")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = pydyn.dynare(_copy_case(tmp_path, "shock_xls"))
+    out = tmp_path / "shock_xls" / "Output"
+    book = openpyxl.load_workbook(out / "shock_xls_shock_decomposition.xlsx")
+    assert book.sheetnames == ["y", "pi", "r"]                  # the initial-condition decomposition adds to the same file
+    ws = book["y"]
+    assert [c.value for c in ws[1]] == ["Decomposition", "e", "u", "v", "Initial values", "Smoot Var", "Steady State"]
+    z = np.asarray(r.oo_.shock_decomposition)[0]
+    got = np.array([[c.value for c in row][1:6] for row in ws.iter_rows(min_row=2)], float)
+    assert np.allclose(got, z.T, rtol=0, atol=1e-12)
+    assert ws["A2"].value == 1.0 and ws["G2"].value == 0.0 and ws["G3"].value is None
+    flipped = openpyxl.load_workbook(out / "shock_xls_shock_decomposition_my_figv2_flip_diff.xlsx")["y"]
+    assert flipped["B2"].value is None and np.isclose(flipped["B3"].value, -(z[0, 1] - z[0, 0]), rtol=0, atol=1e-12)
+
+
+def test_write_xls_without_openpyxl_says_what_to_install(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "openpyxl", None)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(Exception, match="openpyxl"):
+            pydyn.dynare(_copy_case(tmp_path, "occ_regimes"))

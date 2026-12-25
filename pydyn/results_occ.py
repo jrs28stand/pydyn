@@ -233,6 +233,52 @@ class OccbinMixin:
         for k, v in self._occbin_setup_options(self.M_, self.options_, given)[1].items():
             self.leave_options("occbin." + k, v)
 
+    def st_occbin_write_regimes_xls(self, st):
+        """``+occbin/write_regimes_to_xls.m``: the regimes of oo_.occbin.<type>.regime_history in
+        <dname>/Output/<filename>.xlsx, sheet Regimes."""
+        from .xlswrite import write_sheet, XlsWriteError
+        from .matlab import BUILTINS
+        R = _R()
+        for k, v in (st.get("options") or {}).items():
+            self.set_options("occbin." + k, R.option_value(v, k))
+        kind = self.opt_raw("occbin.write_regimes.type")
+        kind = "simul" if kind is None else str(kind)
+        if kind.lower() not in ("simul", "smoother"):
+            raise R.ResultsError("write_regimes_to_xls: output type can only be simul or smoother.")
+        occ = self.oo_.get("occbin")
+        part = occ.get(kind) if isinstance(occ, Struct) else None
+        if not (isinstance(part, Struct) and "regime_history" in part):
+            raise R.ResultsError("write_regimes_to_xls: the required field does not exist")
+        history = part["regime_history"]
+        history = [history] if isinstance(history, Struct) else list(history.elems)
+        periods = self.opt_raw("occbin.write_regimes.periods")
+        periods = [] if periods is None else [float(v) for v in np.asarray(farr(periods), float).ravel(order="F")]
+        periods = periods or [float(i + 1) for i in range(len(history))]
+        if len(periods) > len(history):
+            raise R.ResultsError(f"write_regimes_to_xls: {len(periods)} periods asked, the regime history has {len(history)}")
+        sufs = [""] if "regime" in history[0] else ["1", "2"]
+        head = ["time"]
+        for s in sufs:
+            head += ["regime_sequence" + ("_" + s if s else ""), "starting_period_of_regime" + ("_" + s if s else "")]
+
+        def text(v):
+            return str(BUILTINS["int2str"](self.I, [np.asarray(farr(v), float)], 1))
+        rows = [head]
+        for t, time in enumerate(periods):
+            # write_regimes_to_xls.m reads regime_history(tp), the tp-th period whatever periods names
+            row = [time]
+            for s in sufs:
+                row += [text(history[t]["regime" + s]), text(history[t]["regimestart" + s])]
+            rows.append(row)
+        name = self.opt_raw("occbin.write_regimes.filename")
+        name = f"{self.name}_occbin_regimes" if name is None else str(name)
+        path = self.dname_dir() / "Output" / f"{name}.xlsx"
+        try:
+            path.unlink(missing_ok=True)
+            write_sheet(path, "Regimes", rows)
+        except XlsWriteError as exc:
+            raise R.ResultsError(f"occbin_write_regimes_xls: {exc}") from None
+
     def st_occbin_solver(self, st):
         """``[oo_.dr, oo_.occbin.simul] = occbin.solver(M_, options_, oo_.dr, ...)``."""
         R = _R()
