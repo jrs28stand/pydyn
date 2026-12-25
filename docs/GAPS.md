@@ -127,3 +127,19 @@ Reproduced by default, without a switch, because they are intended or the owner 
 **Dynare's own test suite**
 - Several test files call functions absent from 7.2.
 - Some files are missing from `meson.build`.
+
+## OccBin's piecewise Kalman filter is not bit for bit in Octave mode
+
+Likelihoods agree with Dynare 7.2 under Octave to about 1e-14, not exactly. With `mode_compute=5` the finite differences of the search
+magnify this: on a small model the two paths separate in the first gradient and end at -27.644720 (pydyn) and -27.644723 (Octave).
+
+Traced on 25 December 2026, term by term, at the parameter vectors Octave evaluated:
+
+1. The initial covariance was solved with numpy's operators. Corrected: Octave mode now uses Octave's.
+2. The products, `det` and `inv` of each filter update are numpy's (compiled kernel and Python path). Dynare's intermediates of an update
+   are reproduced bit for bit with Octave's operators, and not with numpy's.
+3. The updated state of an update is the OccBin solver's simulated path minus the steady state (`kalman_update_algo_1.m`). The solver
+   also uses numpy's operators: with 1 and 2 changed, this state still differs by about 1e-16 from the second update on, and the likelihood
+   terms from the eighth period.
+
+To close the gap the OccBin solver, its rules and both filters, compiled kernels included, need Octave's operation order (about a day).

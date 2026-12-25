@@ -328,7 +328,12 @@ class OccbinEstimation(Estimation):
         mm = ctx.mm
         lik_init = o["lik_init"] if lik_init is None else lik_init
         if lik_init == 1:
-            P = kalman.lyapunov_symm(ctx.T0, ctx.R0 @ ctx.Q @ ctx.R0.T, o["qz_criterium"], o["lyapunov_complex_threshold"])
+            from . import reflapack as _rl
+            if _rl.exact():                      # R*Q*R' and lyapunov_symm.m with Octave's operators
+                RQR = _rl.mtimes(_rl.mtimes(ctx.R0, ctx.Q), ctx.R0, tb=True)
+                P = kalman.lyapunov_symm_octave(ctx.T0, RQR, o["qz_criterium"], o["lyapunov_complex_threshold"])
+            else:
+                P = kalman.lyapunov_symm(ctx.T0, ctx.R0 @ ctx.Q @ ctx.R0.T, o["qz_criterium"], o["lyapunov_complex_threshold"])
         elif lik_init == 2:
             P = o["Harvey_scale_factor"] * np.eye(mm)
             if not int(self.occbin_options["likelihood.first_period_occbin_update"]) == 1:
