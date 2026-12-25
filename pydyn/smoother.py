@@ -1265,7 +1265,7 @@ def _smooth_skewed(model, opts, estimation, theta, sol, G, Hs, Q, Hme, Yd, mf, y
             if csn is None:
                 err = SmootherError("M_.csn does not exist: calib_smoother with kalman_algo=5 needs an estimation or a stoch_simul with periods "
                                     "before it (Dynare 7.2 stops too)")
-                err.matlab_message = "invalid use of undefined value"
+                err.matlab_message = "structure has no member 'csn'"
                 raise err
         else:
             csn = update_specification(Q, model.Skew_e)
@@ -1651,7 +1651,7 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
     a_init = _initial_state(model, names, sol.state_var, ys, params, loglinear)
     a_pred = a_zero = None
     known_start = lik_init == 2 and float(opts["Harvey_scale_factor"]) == 0
-    if a_init is not None and np.any(a_init) and not known_start:
+    if a_init is not None and np.any(a_init) and not known_start and skewed_out is None:
         a_pred = G @ a_init
         a_zero = a_pred if dynare_bug("filter-initial-state", compat) else a_init
     P0_init = None

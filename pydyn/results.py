@@ -937,6 +937,7 @@ class _Core(CommandsMixin):
         self._pull_options()
         self._pull_restrictions()
         m._dynare_solve_algo = int(self.opt("solve_algo", 4))
+        m._kalman_algo = self.opt("kalman_algo", 0)
         m._dynare_stream = self.rng                 # dynare_solve.m's random initial guesses come from the run's Octave stream
         # DsgeSmoother.m and the filters read these options_ fields as they stand when they run, not as the statements of the whole
         # file would leave them (pydyn.smoother._resolve_options)

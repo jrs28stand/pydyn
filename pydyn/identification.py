@@ -1177,6 +1177,7 @@ class Identification:
         self.indvobs = inv[[model._ie[v] for v in self.varobs]]
         self.nstatic, self.nspred = cnt["nstatic"], cnt["npred"] + cnt["nboth"]
         self.opts = identification_options(self.raw, self.totparam_nbr, self.prior_exist)
+        self._check_skewed_shocks()
         self.tex_sink = None          # set by pydyn.dynare() when options_.TeX is on: called as tex_sink(ident, pars, cosnJ)
         self.tittxt = ""              # options_ident.tittxt: the title text of the analysis at hand
         self._pers = {}
@@ -1193,6 +1194,21 @@ class Identification:
             raise NotImplementedError("identification: order must be 1, 2 or 3 (Dynare's pruned state space goes up to order 3)")
         if self.opts["analytic_derivation_mode"] not in (0, 1, -1, -2):
             raise NotImplementedError("identification: analytic_derivation_mode must be 0, 1, -1 or -2")
+
+    def _check_skewed_shocks(self):
+        """The checks of ``dynare_estimation_init.m``, which +identification/run.m calls, for skewed shocks."""
+        from .skewed_kalman import SkewedFilterError, check_options
+        algo = self.raw.get("kalman_algo", getattr(self.model, "_kalman_algo", 0))
+        estimated = self.prior_exist and bool(self.est._groups["sx"])
+        try:
+            check_options({"kalman_algo": algo}.get, len(self.model.Skew_e) > 0, estimated)
+        except SkewedFilterError as exc:
+            raise ValueError(str(exc)) from None
+        if int(np.ravel(algo)[0] or 0) == 5 and self.opts["analytic_derivation"]:
+            raise ValueError("analytic derivation is incompatible with pruned skewed Kalman filter")
+        if estimated:
+            raise NotImplementedError("the skewness of a shock is not among the parameters that can be analysed (Dynare 7.2 stops with "
+                                      "nonconformant arguments): take the skew lines out of estimated_params")
 
     def tex_names(self):
         """``options_ident.name_tex`` (run.m, get_the_name.m): the TeX names of the parameters studied."""
@@ -2273,6 +2289,7 @@ from .estimation import Estimation as _Estimation  # noqa: E402
 class _IdentEstimation(_Estimation):
     """The parameter bookkeeping of :class:`pydyn.estimation.Estimation` (estimated_params, priors, calibration) without
     data: ``identification`` needs no datafile."""
+    checks_skewness = False           # Identification._check_skewed_shocks
 
     def _setup_data(self, data):
         self.data = None

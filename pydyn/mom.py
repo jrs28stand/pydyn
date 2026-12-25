@@ -284,7 +284,6 @@ def transform_prior_to_laplace_prior(prior, log=print):
 
 # ====================================================================================== the objective function
 class MomentsEstimation(Estimation):
-    checks_skewness = False
     """The estimation problem of ``method_of_moments``: :class:`~pydyn.estimation.Estimation` with ``mom.objective_function`` as the
     objective.  Its optimisers, samplers and posterior analyses are inherited.
 
@@ -295,6 +294,8 @@ class MomentsEstimation(Estimation):
       ``add_tiny_number_to_cholesky``, ``rng`` and ``transform`` (the ``irf_matching_file``: ``(irfs, params, Sigma_e, ys, theta) -> (irfs,
       error flag)`` with ``irfs`` of shape (horizon, endogenous, shocks));
     * GMM and SMM ``matched_moments``, ``prefilter``, ``ar`` and the weighting matrix's factor (:attr:`Sw`)."""
+    checks_skewness = False           # mom/run.m does not call dynare_estimation_init.m
+
 
     handles_occbin = False
     #: the objective has no per-period contributions: newrat's outer product of gradients does as with ``df = []``
