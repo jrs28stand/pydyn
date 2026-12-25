@@ -64,6 +64,7 @@ import numpy as np
 from scipy import sparse
 from scipy.sparse.linalg import splu
 
+from .dynare_bugs import dynare_bug
 from . import options as _opt
 from . import blocks as _blk
 from . import block_decomposed as _bd
@@ -1637,8 +1638,14 @@ def _sim1_linear(model, problem, endo, exo, periods, ss, xss, params, o, nocheck
     A = problem.assemble(np.tile(vals, (periods, 1)), periods)
     if cp is not None:
         A = _controlled_substitute(model, problem, A, np.tile(ss, (periods, 1)), ss, ss, np.tile(xss, (periods, 1)), cp)
-    if int(o["stack_solve_algo"]) in (2, 3):
+    small = np.linalg.norm(res) < _iter.LIN_SOLVE_ZERO and np.any(res)
+    if small and dynare_bug("lin-solve-zero-step", o.get("replicate_dynare_bugs", False)):
+        step = np.zeros((periods, n))           # lin_solve.m returns x = 0; there is no second iteration, whatever dynatol.f
+    elif int(o["stack_solve_algo"]) in (2, 3) and not small:
         step = -np.asarray(_iter.lin_solve(A, res, o, None, periods=periods, model=model)[0]).reshape(periods, n)
+    elif small and int(o["stack_solve_algo"]) in (2, 3):         # the model is linear: the solution scales with the shocks
+        scale = float(np.max(np.abs(res)))
+        step = -scale * np.asarray(_iter.lin_solve(A, res / scale, o, None, periods=periods, model=model)[0]).reshape(periods, n)
     else:
         step = -_newton_solve(A, res).reshape(periods, n)
         if not o["simul.allow_nonfinite_values"]:

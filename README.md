@@ -564,6 +564,8 @@ bound binds. pydyn reorders them; `replicate_dynare_bugs=True` reproduces Dynare
 `lin_solve.m` takes zero as the Newton step once the norm of the residual is below `sqrt(eps)` = 1.5e-8. With `options_.dynatol.f` below that the solver can then stand
 still until `maxit` and report a failure (homotopy follows). pydyn goes on with Newton's method, whatever the `stack_solve_algo`; `replicate_dynare_bugs=True`
 reproduces Dynare.
+With `linear_approximation` or `model(linear)` there is one solve only: for a tiny shock (1e-9, say) Dynare reports success and returns the path unchanged, whatever
+`dynatol.f`. pydyn solves it.
 
 <a id="dynare-bug-xls-options-ignored"></a>
 #### `xls_sheet` and `xls_range` of the `data` command (`xls-options-ignored`)
