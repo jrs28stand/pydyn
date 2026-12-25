@@ -276,3 +276,10 @@ def test_irf_by_shock_name_and_short_repr(tmp_path):
         pydyn.irf(sol, "zz")
     text = repr(res)
     assert "m.mod" in text and "2 endogenous" in text and len(text) < 500
+
+
+def test_model_of_a_mod_file_says_what_to_pass(tmp_path):
+    f = tmp_path / "m.mod"
+    f.write_text("var y;")
+    with pytest.raises(pydyn.ModelError, match="run_preprocessor"):
+        pydyn.Model(str(f))

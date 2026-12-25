@@ -58,7 +58,12 @@ res.oo_.irfs.y_e                  # response of y to the shock e
 `pydyn.dynare(..., quiet=True)` prints nothing. `noprint`, `nomoments`, `nocorr`, `nofunctions` and `options_.noprint` work as in Dynare.
 Not printed: the lines of the optimisers and samplers as they run, the iterations of the perfect-foresight solver, the table of MCMC
 inefficiency factors, the output of `model_diagnostics` (the checks are not run) and of `identification`.
-`pydyn.irf(pydyn.first_order(model), "e", periods=40)` gives the response to a shock of one standard deviation by its name.
+The response to a shock of one standard deviation, by its name, from Python alone:
+
+```python
+m = pydyn.Model(pydyn.run_preprocessor("model.mod"))
+resp = pydyn.irf(pydyn.first_order(m), "e", periods=40)
+```
 
 ## Where pydyn differs from Dynare 7.2
 
@@ -250,7 +255,7 @@ m = pydyn.Model(pydyn.run_preprocessor("model.mod"))
 for rho in (0.5, 0.7, 0.9):
     m.set_param("rho", rho)                    # like set_param_value
     sol = pydyn.first_order(m)                 # steady state recomputed, then decision rules
-    resp = pydyn.irf(sol, shock, periods=20)
+    resp = pydyn.irf(sol, "e", periods=20)     # or a vector of shock values
 ```
 
 `sol.params` holds the parameters actually used, including any the steady state updated.

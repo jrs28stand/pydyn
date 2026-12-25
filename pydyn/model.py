@@ -159,6 +159,9 @@ class Model:
                     mangled = "__".join(parts)
                     self.package_names[dotted] = mangled
                     self.matlab_functions[mangled] = self.functions[mangled] = matlab.MatlabFunction(f)
+        if str(json_dir).lower().endswith((".mod", ".dyn")) and Path(json_dir).is_file():
+            raise ModelError(f"Model() takes the folder of the preprocessor's JSON output, not {str(json_dir)!r}: use "
+                             "Model(pydyn.run_preprocessor('file.mod'))")
         text = (json_dir / "modfile.json").read_text()
         try:
             mf = json.loads(text)
