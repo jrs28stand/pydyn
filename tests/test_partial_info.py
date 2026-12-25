@@ -259,6 +259,26 @@ stoch_simul(order=1,partial_information,irf=8,nograph,nomoments);"""
     assert off(got, small) < 1e-8
 
 
+def test_a_negligible_measurement_error_is_not_ignored_silently(tmp_path):
+    """Below 1e-10 of the largest shock variance an error counts as zero where the generalised inverse is used: a warning names the
+    variable, once per run (moments and responses both reach it)."""
+    text = (DATA / "hand.mod").read_text()
+    want = irfs(run("hand", tmp_path))
+
+    def zeroed(change):
+        res, _, said = ran("hand", tmp_path, change)
+        return res, [t for t in said if "treated as zero" in t]
+
+    res, said = zeroed(setting(text, "[1e-12 0]"))
+    assert len(said) == 1 and "measurement error of s (1e-12)" in said[0]
+    assert off(irfs(res), want) < 1e-13
+    assert len(zeroed(setting(text, "[1e-12 0]"))[1]) == 1                     # the next run says it again
+    _, said = zeroed(text.replace("varobs s w;", "varobs s w;\nshocks; var w; stderr 1e-7; end;"))   # declared, not the setting
+    assert len(said) == 1 and "measurement error of w (1e-14)" in said[0]
+    for value in ("[1e-6 0]", "0", "1e-9"):                                    # used, none given, small but every variable has one
+        assert zeroed(setting(text, value))[1] == []
+
+
 def test_riccati_not_converging(tmp_path):
     """A random walk that the observed variable does not reveal: its error variance grows for ever."""
     from pydyn import partial_info as pi

@@ -223,8 +223,15 @@ def test_linear_model_above_order_1(tmp_path, method, order, field):
     for k in ("rho", "a"):
         name = f"{method.lower()}_mode"
         assert num(a.oo_["mom"][name]["parameters"][k]) == num(one.oo_["mom"][name]["parameters"][k])
-    with pytest.raises(ResultsError, match=field):
-        run(tmp_path, text.replace("ORDER", str(order)), "dyn", replicate_dynare_bugs=True)
+    bug = "mom-linear-higher-order-stops"
+    assert bug in a.bugs and bug not in one.bugs
+    assert a.said.count("Hessian is equal to zero") == 1 and "Hessian" not in one.said          # one warning, not two
+    with warnings.catch_warnings(record=True) as w, pytest.raises(ResultsError, match=field):
+        warnings.simplefilter("always")
+        pydyn.dynare(str(tmp_path / "cor" / "cor.mod"), nograph=True, replicate_dynare_bugs=True)
+    said = [str(x.message) for x in w if "Hessian is equal to zero" in str(x.message)]
+    # order 3: Dynare stops on 'verbosity' (mom-order-3-stops) before it gets there
+    assert len(said) == (1 if order == 2 else 0) and all("REPRODUCING" in t for t in said)
 
 
 def test_irf_matching_of_a_linear_model_at_order_2(tmp_path):
@@ -234,7 +241,7 @@ def test_irf_matching_of_a_linear_model_at_order_2(tmp_path):
     for name, replicate in (("cor", False), ("dyn", True)):
         r = run(tmp_path, text.replace("ORDER", "2"), name, replicate_dynare_bugs=replicate)
         assert "mom-irf-new-shocks-each-evaluation" not in r.bugs
-        assert "Hessian is equal to zero" in r.said
+        assert "mom-linear-higher-order-stops" in r.bugs and r.said.count("Hessian is equal to zero") == 1
         for k in ("rho", "a"):
             x, y = (num(q.oo_["mom"]["irf_matching_mode"]["parameters"][k]) for q in (r, one))
             assert x == pytest.approx(y, rel=1e-4), k

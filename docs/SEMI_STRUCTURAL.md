@@ -51,7 +51,7 @@ ss.cherrypick(ws, "model", "part", ["eq1"]); ss.aggregate(ws, "new.mod", None, "
 
 ## Accuracy and speed
 
-`octave_exact=True` follows Dynare's operations in its order.  On `tests/test_semistructural.py` it gives the same bits as
+`octave_exact=True` follows Dynare's operations in its order.  With `replicate_dynare_bugs=True`, on `tests/test_semistructural.py` it gives the same bits as
 Dynare 7.2 under Octave 8.4: the estimators, the samplers and their kernel densities, `equation.evaluate`,
 `simul_backward_model`, and the text of the files of `cherrypick` / `aggregate`.  Three things this needs:
 
@@ -81,44 +81,42 @@ there is nothing to compare.
 - `plot_contributions` requires the two dseries to cover the same periods.
 - `json` returned to MATLAB lines holds cell arrays where Octave may hold struct arrays.
 
-## Places where Dynare 7.2 looks wrong
+## Bugs of Dynare 7.2
 
-No ruling has been given on these.  **Both modes do as Dynare.**  All were reproduced under Octave 8.4.
+pydyn corrects these by default, `pydyn.dynare(..., replicate_dynare_bugs=True)` reproduces Dynare, and a run that reaches one says so
+(`DynareBugWarning`, once per run; calls from Python on the workspace of a run belong to that run).  Each has a section in the README.
+All were reproduced under Octave 8.4; `tests/test_semistructural_fixes.py` runs both behaviours of each against values that do not
+come from pydyn.
 
-The keys below are in `AS_DYNARE` in `pydyn/semistructural/context.py`.  A key taken out of that set gives the corrected
-behaviour when `replicate_dynare_bugs` is off.  `tests/test_semistructural_fixes.py` runs every corrected path against values
-that do not come from pydyn (textbook formulas, hand values, a second Gibbs sampler).
+| Bug | Dynare 7.2 |
+|---|---|
+| [`surgibbs-wishart-scale`](../README.md#dynare-bug-surgibbs-wishart-scale) | `surgibbs`: scale of the inverse Wishart draw |
+| [`sur-standard-errors`](../README.md#dynare-bug-sur-standard-errors) | Standard errors of `sur` |
+| [`sur-durbin-watson`](../README.md#dynare-bug-sur-durbin-watson) | Durbin-Watson statistic of `sur` |
+| [`ols-term-sign-dropped`](../README.md#dynare-bug-ols-term-sign-dropped) | A subtracted term without a parameter |
+| [`contributions-parameter-names`](../README.md#dynare-bug-contributions-parameter-names) | `plot_contributions`: parameters called `b`, `e`, `i`, `j` |
+| [`surgibbs-tags-ignored`](../README.md#dynare-bug-surgibbs-tags-ignored) | `surgibbs` with a model name ignores the equation tags |
+| [`surgibbs-sigma-not-stored`](../README.md#dynare-bug-surgibbs-sigma-not-stored) | `surgibbs` does not store `M_.Sigma_e` |
+| [`dyn-ols-update-params`](../README.md#dynare-bug-dyn-ols-update-params) | `dyn_ols` with `update_params = false` |
+| [`gibbs-density-unsorted`](../README.md#dynare-bug-gibbs-density-unsorted) | Bandwidth of the posterior densities of the Gibbs samplers |
+| [`evaluate-lags-cut`](../README.md#dynare-bug-evaluate-lags-cut) | `equation.evaluate` cuts lags and leads at the ends of the range |
+| [`residual-removed-as-text`](../README.md#dynare-bug-residual-removed-as-text) | Removal of a residual by its text |
+| [`aggregate-loses-tags`](../README.md#dynare-bug-aggregate-loses-tags) | `aggregate` loses equation tags |
+| [`ols-param-names-unchecked`](../README.md#dynare-bug-ols-param-names-unchecked) | Unknown parameter names in `param_names` |
+| [`surgibbs-five-arguments`](../README.md#dynare-bug-surgibbs-five-arguments) | `surgibbs` with five arguments |
+| [`pooled-ols-no-common`](../README.md#dynare-bug-pooled-ols-no-common) | `pooled_ols` without common parameters |
+| [`contributions-lead-message`](../README.md#dynare-bug-contributions-lead-message) | `plot_contributions` on an equation with a lead |
 
-| No. | Key | Dynare 7.2 | Evidence | Proposal |
-|---|---|---|---|---|
-| 1 | `contribution_params_clobbered` | `plot_contributions`: a parameter named `b`, `e`, `i` or `j` is overwritten by the function's own variables, so the figure is wrong with no error | `b*unrate(-2)`, b = -0.3: the contribution of `unrate` is 13.8 instead of -0.26 (b holds a character position) | correct (pydyn warns meanwhile) |
-| 2 | `surgibbs_wishart_scale` | the inverse-Wishart scale is `inv(resid'*resid/nobs)` where `inv(resid'*resid)` is needed | posterior standard deviations up to sqrt(nobs) times too small: 9.8 to 10.0 times smaller than GLS standard errors at nobs = 100 in one system, 5.6 to 9.2 times in another | correct |
-| 3 | `term_sign_dropped` | a subtracted term without parameter such as `- diff(z)` moves to the left-hand side without its sign | `v = g*x - diff(z)`, true g = 2: estimate 2.028, correct regression 1.9999 | correct |
-| 4 | `sur_stderr_ols` | `sur` standard errors are `s2*inv(X'X)` of the unweighted system | stderr .0397 .0307 .0306; GLS .0117 .0232 .0200 | correct |
-| 5 | `sur_dw_first_equation` | Durbin-Watson takes differences of the first equation's residuals only, over the sum of all | 1.71; per equation 2.98 and 3.06 | correct |
-| 6 | `surgibbs_eqtags_ignored` | with a model name, the equation tags are ignored | a tag that does not exist runs without error | correct |
-| 7 | `surgibbs_sigma_not_set` | `M_.Sigma_e` is computed and not stored | `M_.Sigma_e` unchanged by the call | correct |
-| 8 | `surgibbs_five_arguments` | the call with five arguments stops: `'thin' undefined` | the message | correct |
-| 9 | `update_params_ignored` | `dyn_ols(..., false)` still updates `M_.params` | parameter 0.5 becomes 1.197 | correct |
-| 10 | `pooled_ols_without_common` | `pooled_ols` with no common parameter stops inside `dyn_ols` | `The second argument must be a cellstr` | correct |
-| 11 | `nested_param_names_unchecked` | with one list of names per equation, an unknown name passes if another name of the list is found | `{{'c','nope'}}` runs | correct |
-| 12 | `gibbs_density_unsorted` | the bandwidth correction for repeated draws is applied to unsorted draws | bandwidth .444 unsorted, .305 sorted, same draws | correct |
-| 13 | `evaluate_lags_in_range` | `equation.evaluate` takes lags and leads inside the requested range, so its ends are NaN although the data has them | `g*x - diff(z)` from 2000Q3: first value NaN | correct |
-| 15 | `residual_removal_text` | `cherrypick` and `equation.evaluate` remove an estimation-only residual as plain text, also inside longer names | removing `ex` from `b*ex1+u+ex` leaves `b*1+u+` | correct |
-| 16a | `contributions_lead_message` | `plot_contributions` on an equation with a lead: the error message itself fails | `'lineno' undefined near line 114` | give the intended message |
-| 16b | `aggregate_tags_dropped` | `aggregate` replaces the whole tag line by the name tag when the old name has `:` (or another non-word character), or there is no name, losing the other tags | `[name='eq:x', foo='bar']` becomes `[name='x']` | keep the other tags |
+## `equation.evaluate` and differences on the left-hand side
 
-**14, followed with no switch.**  `equation.evaluate` treats the left-hand sides in two ways.  `diff(x)` is cumulated over the
-range from the one value of `x` before it (a dynamic evaluation).  `diff(log(x))`, `diff(diff(x))` and `diff(diff(log(x)))`
-start each period from the data (one step ahead): on inconsistent data `diff(log(aa))` gives 9.72, 3.13, 2.27 where
-cumulation would give 9.72, 20.4, 43.7.  The evidently meant behaviour is one step ahead, and `diff(x)` the odd one out:
-the right-hand side always takes its lags from the data, never from values just computed; three of the four difference forms
-do the same for the left-hand side; and `evaluate.m` keeps a commented-out cumulated version of the `diff(log(x))` branch,
-with the remark that it was dropped because it departs much more from simulated data (the `cumsum` line has the shape of
-that dropped version).  Neither the manual nor a header documents the function; its callers in Dynare's tests
-(`pac/trend-component-28`) have no differenced left-hand side.  On data that satisfy the equation the two agree.
+`equation.evaluate` adds up `diff(x)` over the range, from the one value of `x` before it, but **not** `diff(log(x))`: that one, like
+`diff(diff(x))` and `diff(diff(log(x)))`, starts each period from the data (one period ahead).  On data that satisfy the equation the
+two agree; on inconsistent data `diff(log(aa))` gives 9.72, 3.13, 2.27 where adding up would give 9.72, 20.4, 43.7.  The manual is
+silent and a commented-out branch of `evaluate.m` suggests a choice, so pydyn does as Dynare in both modes.
 
-Smaller points, also followed: parameters are looked up by substring in equations (pydyn stops if that is ambiguous); `pooled_ols`
-matches its parameter patterns unanchored and its `varcovar.eqN` is an nobs by nobs outer product; `sur` adds the stacked fitted
-values to the dseries as one long series; only leading and trailing missing values are dropped, not interior ones; the
-`M_.Sigma_e` of `surgibbs` (7) averages the residuals of the draw before each kept one.
+## Followed in both modes
+
+Parameters are looked up by substring in equations (pydyn stops if that is ambiguous); `pooled_ols` matches its parameter patterns
+unanchored and its `varcovar.eqN` is an nobs by nobs outer product; `sur` adds the stacked fitted values to the dseries as one long
+series; only leading and trailing missing values are dropped, not interior ones; the `M_.Sigma_e` of `surgibbs` averages the residuals
+of the draw before each kept one.

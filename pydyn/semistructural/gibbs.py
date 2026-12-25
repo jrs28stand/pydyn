@@ -30,6 +30,7 @@ from . import kde
 from . import numerics as num
 from . import ols as _ols
 from . import parse as P
+from ..dynare_bugs import dynare_bug
 from .context import Context, table
 
 DSeries = P.DSeries
@@ -42,6 +43,16 @@ def _isint(x):
     except (TypeError, ValueError):
         return False
     return v.size == 1 and abs(np.fix(v) - v).max() < 1e-15
+
+
+def _tags_select(ctx, eqtags):
+    """Whether ``eqtags`` asks for something else than all the equations of the model in their order."""
+    if eqtags is None or len(eqtags) == 0:
+        return False
+    try:
+        return P.get_ast(ctx.json_dir, _ols._names(eqtags, "eqtags not passed correctly")) != P.get_ast(ctx.json_dir, None)
+    except MatlabError:                                     # a tag that does not exist
+        return True
 
 
 def _bandwidth(xx):
@@ -63,7 +74,9 @@ def _bandwidth(xx):
 
 def density(ctx, xx):
     """``[abscissa f]`` of a column of draws (512 points)."""
-    h = _bandwidth(xx if ctx.bug("gibbs_density_unsorted") else np.sort(xx))
+    h, given = _bandwidth(np.sort(xx)), _bandwidth(xx)            # Dynare: on the draws as they come
+    if given != h and dynare_bug("gibbs-density-unsorted", ctx.replicate_bugs, ctx.model):
+        h = given
     with np.errstate(all="ignore"):
         found = kde.kernel_density_estimate(xx, h) if num._rl.exact() else None
         x, f = found if found is not None else kernel_density_estimate(xx, h, 512, "gaussian")
@@ -277,7 +290,7 @@ def surgibbs(ws, ds, param_names, beta0, A, ndraws, discarddraws=None, thin=None
     if discarddraws is None:
         discarddraws = 0
         if thin is None and not eqtags and model_name is None:
-            if ctx.bug("surgibbs_five_arguments"):
+            if dynare_bug("surgibbs-five-arguments", ctx.replicate_bugs, ctx.model):
                 error("'thin' undefined")
             thin = 1
     elif not _isint(discarddraws):
@@ -292,7 +305,7 @@ def surgibbs(ws, ds, param_names, beta0, A, ndraws, discarddraws=None, thin=None
     if model_name is not None:
         if not _ols._is_name(model_name):
             error("The 9th argument must be a valid string")
-        if ctx.bug("surgibbs_eqtags_ignored"):
+        if _tags_select(ctx, eqtags) and dynare_bug("surgibbs-tags-ignored", ctx.replicate_bugs, ctx.model):
             eqtags = None
     else:
         model_name = f"surgibbs_model_number_{ctx.oo_count('surgibbs') + 1}"
@@ -310,7 +323,7 @@ def surgibbs(ws, ds, param_names, beta0, A, ndraws, discarddraws=None, thin=None
         print("surgibbs: estimating, please wait...")
     sampler = _sur_draws_exact if num._rl.exact() else _sur_draws_fast
     residsum = sampler(ws.rng, y, X, m, nobs, beta0[:, 0], A, ndraws, discarddraws, thin, betadraws,
-                       ctx.bug("surgibbs_wishart_scale"))
+                       dynare_bug("surgibbs-wishart-scale", ctx.replicate_bugs, ctx.model))
 
     mean_beta = (num.seq_sum(betadraws) / kept).reshape(-1, 1)
     V = num.cov(betadraws)
@@ -340,7 +353,8 @@ def surgibbs(ws, ds, param_names, beta0, A, ndraws, discarddraws=None, thin=None
     ctx.set_oo(o + "s2", s2)
     mr = (residsum / kept).reshape(nobs, m, order="F")
     Sigma = num.mul(mr, mr, ta=True, same=True) / nobs
-    if not ctx.bug("surgibbs_sigma_not_set"):
+    # an equation without residual has no place in Sigma_e
+    if all(r in ctx.exo_names for r in residnames) and not dynare_bug("surgibbs-sigma-not-stored", ctx.replicate_bugs, ctx.model):
         ctx.set_sigma_e(ctx.residual_positions(residnames), Sigma)
     R2 = _ols.system_r2(resid, y, num.inv(Sigma), m, nobs)
     ctx.set_oo(o + "R2", R2)

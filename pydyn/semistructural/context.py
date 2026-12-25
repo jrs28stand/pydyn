@@ -7,37 +7,13 @@
 # GNU General Public License as published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version. It is distributed WITHOUT ANY WARRANTY; see the
 # GNU General Public License (file LICENSE) for details.
-"""What the estimators see of a run (``M_``, ``oo_``, ``options_``, the files of the model) and the places where Dynare
-looks wrong."""
+"""What the estimators see of a run (``M_``, ``oo_``, ``options_``, the files of the model)."""
 from __future__ import annotations
 
 import numpy as np
 
 from .. import dseries as _ds
 from ..matlab import Cell, MatlabError, Struct, farr, _F
-
-#: Places where Dynare 7.2 looks wrong and no ruling has been given yet: pydyn does as Dynare in both modes.  A key taken out
-#: of this set gives the default mode the corrected behaviour; with ``replicate_dynare_bugs`` Dynare's behaviour stays.  See
-#: docs/SEMI_STRUCTURAL.md, "Dynare bugs awaiting a ruling".
-AS_DYNARE = {
-    "surgibbs_wishart_scale",       # surgibbs: the scale of the inverse Wishart draw is the residual cross-product divided by nobs
-    "term_sign_dropped",            # parser: "- diff(z)", "- log(z)", "- z/2" on the right-hand side are subtracted with the sign "+"
-    "sur_stderr_ols",               # sur: standard errors from the unweighted regressors and one pooled s2, not the GLS variance
-    "sur_dw_first_equation",        # sur: Durbin-Watson from the first equation's residuals over all equations' sum of squares
-    "surgibbs_eqtags_ignored",      # surgibbs: eqtags is dropped when model_name is given too
-    "surgibbs_sigma_not_set",       # surgibbs: M_.Sigma_e is computed and never stored
-    "surgibbs_five_arguments",      # surgibbs: with five arguments "thin" is undefined
-    "update_params_ignored",        # dyn_ols: update_params = false still updates M_.params
-    "pooled_ols_without_common",    # pooled_ols without param_common: the call of dyn_ols stops with an argument error
-    "nested_param_names_unchecked", # common_parsing: with one list per equation a missing parameter goes unnoticed
-    "contribution_params_clobbered",  # plot_contributions: parameters named b, e, i, j are overwritten by its own variables
-    "gibbs_density_unsorted",       # olsgibbs / surgibbs: the bandwidth's repeated-draw correction is applied to unsorted draws
-    "evaluate_lags_in_range",       # equation.evaluate: lags and leads are cut at the ends of the requested range
-    "residual_removal_text",        # cherrypick / evaluate: an estimation-only residual is removed as plain text
-    "contributions_lead_message",   # plot_contributions: with a lead, the error message itself fails ('lineno' undefined)
-    "aggregate_tags_dropped",       # aggregate: a tag line whose name has a ':' (or none) is replaced, losing its other tags
-}
-
 
 def table(title, preamble, afterward, row_names, col_names, precision, data):
     """A table in the layout of Dynare's dyn_table.m."""
@@ -77,10 +53,7 @@ class Context:
         self.param_names = list(ws.model.param_names)
         self.exo_names = list(ws.model.exo_names)
         self.json_dir = ws.model.json_dir
-
-    def bug(self, key):
-        """Whether Dynare's behaviour is to be reproduced at this place."""
-        return key in AS_DYNARE or bool(getattr(self.model, "_replicate_dynare_bugs", False))
+        self.replicate_bugs = bool(getattr(ws.model, "_replicate_dynare_bugs", False))   # pass it to dynare_bug()
 
     @property
     def params(self):
