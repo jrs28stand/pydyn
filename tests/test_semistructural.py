@@ -100,22 +100,11 @@ def test_error_messages(exact, tmp_path):
         assert g.replace("\n", "\\n").strip() == r.replace("\n", "\\n").strip()
 
 
-def numbers(text):
-    import re
-    token = re.compile(r"(?<![\w.])-?\d+\.\d+(?:e-?\d+)?")
-    return token.sub("#", text), np.array([float(v) for v in token.findall(text)])
-
-
 @pytest.mark.parametrize("case", ["cherry1", "cherry2"])
 def test_cherrypick_and_aggregate(case, tmp_path):
     run(case, tmp_path, octave_exact=True)
-    reference = json.loads((DATA / f"{case}.files.json").read_text())
-    for name, text in reference.items():
-        got = (tmp_path / name).read_text()
-        (a, x), (b, y) = numbers(text), numbers(got)
-        assert a == b, name
-        # the PAC parameters differ in the last bit or two (pydyn/pac.py), and Octave's textscan reads 0.7 one bit high
-        np.testing.assert_allclose(y, x, rtol=1e-12, atol=0, err_msg=name)
+    for name, text in json.loads((DATA / f"{case}.files.json").read_text()).items():
+        assert (tmp_path / name).read_text() == text, name
 
 
 def test_plot_contributions(tmp_path):

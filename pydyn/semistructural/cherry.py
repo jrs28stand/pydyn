@@ -20,6 +20,7 @@ from pathlib import Path
 import numpy as np
 
 from .. import pac as _pac
+from .. import reflapack
 from ..matlab import Cell, MatlabError, Struct, farr
 from ..submodels import StructArray
 
@@ -394,6 +395,28 @@ def cherrypick(ws, infile, outfold, eqtags, noresids=True, json=None, substitute
 
 
 # ----------------------------------------------------------------------------- aggregate.m
+def textscan_number(text):
+    """The number ``textscan(.., '%f')`` of Octave 8.4 reads (textscan.cc, read_double): the integer digits by
+    ``r = 10 r + d``, each fraction digit added times a repeatedly multiplied 0.1, then the exponent.  It is not the
+    correctly rounded value (0.7 reads as 0.7000000000000001)."""
+    s = text.strip()
+    sign = -1.0 if s[:1] == "-" else 1.0
+    s = s[1:] if s[:1] in ("+", "-") else s
+    m = re.fullmatch(r"(\d*)(?:\.(\d*))?(?:[eE]([-+]?\d+))?", s)
+    if not m or not (m.group(1) or m.group(2)):
+        return float(text)                                      # Inf, NaN
+    r, step = 0.0, 1.0
+    for c in m.group(1):
+        r = r * 10 + int(c)
+    for c in m.group(2) or "":
+        step *= 0.1
+        r += int(c) * step
+    if m.group(3):
+        e = int(m.group(3))
+        r = r / 10.0 ** -e if e < 0 else r * 10.0 ** e
+    return sign * r
+
+
 def _read(path):
     return path.read_text(encoding="utf-8").splitlines() if path.is_file() else None
 
@@ -506,7 +529,8 @@ def aggregate(ws, ofile, dynopt=None, rootfolder=None, *folders):
         for line in _read(folder / "parameter-values.inc") or []:
             words = [w for w in re.split(r"[;= ]+", line) if w]
             if len(words) == 2:
-                rows.append([words[0], float(words[1]), shown])
+                value = textscan_number(words[1]) if reflapack.exact() else float(words[1])
+                rows.append([words[0], value, shown])
     i = 1
     while i < len(rows):
         before = [k for k in range(i) if rows[k][0].lower() == rows[i][0].lower()]

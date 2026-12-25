@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from . import reflapack as _rl
 from .matlab import Cell, Struct, farr
 from .submodels import StructArray
 
@@ -72,12 +73,20 @@ def h_vectors(params, H, auxmodel, kind, idx, want_lrcp=False):
     tmp = np.eye(n * m) - np.kron(G, H.T)
     im = iota(m, m)
     rhs = np.kron(im, iota(n, idx))
+    # hVectors.m's products, inverses and backslash: Octave's (reference BLAS, its choice of solver) in Octave mode
+    if _rl.exact():
+        def mm(x, y):
+            return np.asarray(_rl.mtimes(x, y))
+
+        solve, inverse = _rl.mldivide, _rl.inv
+    else:
+        mm, solve, inverse = np.matmul, np.linalg.solve, np.linalg.inv
+    x = np.asarray(solve(tmp, rhs))
     if kind == "ll":
-        h = A_1 * A_b * (np.kron(im, H).T @ np.linalg.solve(tmp, rhs))
-    elif kind == "dd":
-        h = A_1 * A_b * (np.kron(im.T @ np.linalg.inv(np.eye(m) - G), H.T) @ np.linalg.solve(tmp, rhs))
-    elif kind == "dl":
-        h = A_1 * A_b * (np.kron(im.T @ np.linalg.inv(np.eye(m) - G), H.T - np.eye(H.shape[0])) @ np.linalg.solve(tmp, rhs))
+        h = A_1 * A_b * mm(np.kron(im, H).T, x)
+    elif kind in ("dd", "dl"):
+        row = mm(im.T, np.asarray(inverse(np.eye(m) - G)))
+        h = A_1 * A_b * mm(np.kron(row, H.T if kind == "dd" else H.T - np.eye(H.shape[0])), x)
     else:
         raise PacError("Unknown kind value in PAC model.")
     lrcp = None
@@ -86,8 +95,8 @@ def h_vectors(params, H, auxmodel, kind, idx, want_lrcp=False):
             lrcp = np.nan
         else:
             IG = np.eye(m) - G
-            d = A_1 * A_b * float((im.T @ np.linalg.inv(IG @ IG) @ im).item())
-            lrcp = float(1 - np.sum(np.asarray(params, float).ravel()[1:-1]) - d)
+            d = A_1 * A_b * float(mm(mm(im.T, np.asarray(inverse(mm(IG, IG)))), im).item())
+            lrcp = float(1 - sum(np.asarray(params, float).ravel()[1:-1].tolist()) - d)
     return h.ravel(), lrcp
 
 
