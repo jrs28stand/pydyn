@@ -212,8 +212,8 @@ class Model:
         self.n_exo_det = len(self.exo_det_names)
         self._ixd = {v: i for i, v in enumerate(self.exo_det_names)}
 
-        if self.n_endo == 0 and mf.get("heterogeneous_symbols"):
-            raise ModelError("heterogeneous-agent models (heterogeneity_dimension, heterogeneity= blocks) are not supported")
+        #: a model with heterogeneous agents (heterogeneity_dimension): its equations are evaluated by pydyn.heterogeneity
+        self.heterogeneous = bool(mf.get("heterogeneous_symbols"))
         info = mf["model_info"]
         lli = np.array(info["lead_lag_incidence"], dtype=int).reshape(self.n_endo, -1)
         # the preprocessor omits the lag (lead) column for models without lags (leads)
@@ -393,7 +393,31 @@ class Model:
                                              dtype=np.int32).reshape(len(entries), order - 1))
         return "\n".join(lines), meta
 
+    def _compile_heterogeneous(self):
+        """Dynare's commands for one representative model do not run on a model with heterogeneous agents (the preprocessor stops at them);
+        the functions of this class that evaluate the equations raise."""
+        raw = self.raw
+        self.source, self._ext_names, self._det_view = "", [], None
+        rows, cols = (np.array(raw.get(f"dynamic_g1_sparse_{k}", []), dtype=np.intp) - 1 for k in ("rowval", "colval"))
+        self.jac_dims, self.jac_rows, self.jac_cols = (self.n_endo, 3 * self.n_endo + self.n_exo), rows, cols
+        self._meta = {"dynamic_jac": (self.jac_dims, rows, cols)}
+        if raw.get("dynamic_g2_sparse_indices"):
+            idx = np.array(raw["dynamic_g2_sparse_indices"], dtype=np.int32).reshape(-1, 3) - 1
+            self._meta["dynamic_hess"] = (idx[:, 0], idx[:, 1:])
+        self._jac_entries = list(zip(rows.tolist(), cols.tolist()))
+        self.max_deriv_order = 2 if "dynamic_g2_sparse_indices" in raw else 1
+
+        def stop(*_a, **_k):
+            raise ModelError("this command does not run on a model with heterogeneous agents (in Dynare 7.2 neither); use heterogeneity_solve and "
+                             "heterogeneity_simulate (docs/HETEROGENEITY.md)")
+        names = [f"{b}_{f}" for b in ("static", "dynamic") for f in ("resid", "jac", "hess", "third")]
+        self._fn, self._ff = ({**ns, **dict.fromkeys(names, stop)} for ns in (NAMESPACE, FAST_NAMESPACE))
+        self._code, self._fv, self._vfail, self._vok = None, None, 0, 0
+
     def _compile(self):
+        if self.heterogeneous:
+            self._compile_heterogeneous()
+            return
         dyn_b = (self.json_dir / "dynamic.json").read_bytes()
         sta_b = (self.json_dir / "static.json").read_bytes()
         mfiles = {}
@@ -937,6 +961,10 @@ class Model:
         elif kind.startswith("ms_sbvar_") or kind in ("sbvar", "svar", "svar_identification", "svar_global_identification", "markov_switching"):
             from .options import warn_once
             warn_once(self, "the Markov-switching SBVARs are run by pydyn.dynare(), not by the plain pydyn.Model API (docs/MS_SBVAR.md)", stacklevel=2)
+        elif kind.startswith("heterogeneity_"):
+            from .options import warn_once
+            warn_once(self, "models with heterogeneous agents are run by pydyn.dynare(), not by the plain pydyn.Model API (docs/HETEROGENEITY.md)",
+                      stacklevel=2)
         elif kind == "sensitivity":
             from .options import warn_once
             warn_once(self, "sensitivity: the global sensitivity analysis is run by pydyn.dynare(), not by the plain pydyn.Model API (docs/GSA.md)",

@@ -472,6 +472,8 @@ def arrn(v):
         raise Unsupported("arithmetic or numeric use of a char array")
     if isinstance(v, Tainted):
         raise Unsupported(f"value depends on a statement that was not executed: {v.why}", "clock" if isinstance(v, Clock) else getattr(v, "unsupported_kind", "tainted"))
+    if isinstance(v, SparseMatrix):
+        return v.dense()
     if isinstance(v, _Obj):
         raise Unsupported(f"this operation on a {v.obj_kind} object", "function")
     raise _Lacks(f"a {_class(v)} was used where a number is required")
@@ -1533,6 +1535,39 @@ class _Obj:
 
     def get_field(self, name):
         raise Unsupported(f"{self.obj_kind}: member or method '{name}' is not supported", "function")
+
+
+class SparseMatrix(_Obj):
+    """A sparse matrix that Dynare's functions return or ``speye`` makes (a scipy matrix in compressed columns, ``.value``).  Everything but
+    ``size`` and ``issparse``-like questions works on its full copy, which is refused where it would be very large."""
+    obj_kind = "sparse matrix"
+
+    def __init__(self, value):
+        self.value = value
+
+    def ml_shape(self):
+        return tuple(int(x) for x in self.value.shape)
+
+    def dense(self):
+        n = self.value.shape
+        if n[0] * n[1] > 5e7:
+            raise Unsupported(f"this operation on a sparse {n[0]} x {n[1]} matrix (pydyn works on its full copy, which is too large)")
+        return np.asfortranarray(self.value.toarray())
+
+    def as_mat_array(self, convert):
+        from scipy import sparse
+        return sparse.csc_matrix(self.value)
+
+
+class Int32(_Obj):
+    """``int32(x)``: indices handed to ``sparse``, ``double`` or ``size``; no integer arithmetic."""
+    obj_kind = "int32"
+
+    def __init__(self, value):
+        self.value = value
+
+    def ml_shape(self):
+        return shape_of(self.value)
 
 
 def _int_vector(p, what):
@@ -3958,7 +3993,24 @@ BUILTINS["iscellstr"] = lambda I, a, nout: np.bool_(isinstance(a[0], Cell) and a
 BUILTINS["isstruct"] = lambda I, a, nout: np.bool_(_class(a[0]) == "struct")
 BUILTINS["islogical"] = lambda I, a, nout: np.bool_(_class(a[0]) == "logical")
 BUILTINS["is_function_handle"] = lambda I, a, nout: np.bool_(isinstance(a[0], Handle))
-BUILTINS["full"] = lambda I, a, nout: a[0]
+BUILTINS["full"] = lambda I, a, nout: ret(a[0].dense()) if isinstance(a[0], SparseMatrix) else a[0]
+
+
+@bi("speye")
+def _speye(I, a, nout):
+    from scipy import sparse
+    _nargs(a, 1, 2, "speye")
+    d = [as_index_int(x) for x in a] if len(a) == 2 else ([as_index_int(a[0])] * 2 if np.size(a[0]) == 1 else [int(x) for x in np.ravel(farr(a[0]))])
+    return SparseMatrix(sparse.eye_array(max(d[0], 0), max(d[1], 0), format="csc"))
+
+
+@bi("int32")
+def _int32(I, a, nout):
+    _nargs(a, 1, 1, "int32")
+    if isinstance(a[0], Int32):
+        return a[0]
+    x = np.nan_to_num(farrn(a[0]), nan=0.0, posinf=2.0 ** 31 - 1, neginf=-2.0 ** 31)
+    return Int32(ret(np.clip(np.sign(x) * np.floor(np.abs(x) + 0.5), -2.0 ** 31, 2.0 ** 31 - 1)))
 
 
 @bi("squeeze")
@@ -4298,6 +4350,7 @@ def _sparse(I, a, nout):
         return ret(np.zeros((m, n)))
     if len(a) not in (3, 5, 6):
         raise Unsupported("sparse with this number of arguments")
+    a = [x.value if isinstance(x, Int32) else x for x in a]
     ii, jj, sv = farr(a[0]).ravel(order="F"), farr(a[1]).ravel(order="F"), farr(a[2]).ravel(order="F")
     for nm, v, pos in (("i", ii, "(%s,_)"), ("j", jj, "(_,%s)")):
         bad = v[(v != np.floor(v)) | (v < 1)]

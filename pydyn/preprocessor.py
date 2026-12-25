@@ -112,6 +112,10 @@ RESID_M_FILE = "pydyn_resid_m.json"
 #: the generated MATLAB functions whose text fixes the order in which Dynare evaluates the residuals (see :func:`model_files`)
 SVAR_LINES = "svar_identification"                 # key of model_files for the driver lines of that block
 RESID_M_NAMES = ("static_resid_tt", "static_resid", "dynamic_resid_tt", "dynamic_resid")
+#: heterogeneous agents: every generated function and the driver's ``M_`` lines, read by :mod:`pydyn.heterogeneity` (the JSON has neither the
+#: equations of the agents nor ``M_.heterogeneity``)
+HET_M_FILE = "pydyn_heterogeneity_m.json"
+HET_FILES = "heterogeneity_files"                  # key of model_files for them
 
 
 def failure_message(mod_file, res) -> str:
@@ -133,6 +137,22 @@ def svar_identification_lines(driver: str) -> list | None:
     n = next((i for i, line in enumerate(lines) if not re.match(r"options_\.ms\.(?:upper_cholesky|lower_cholesky|constants_exclusion|Qi|Ri|nlags)\b", line)),
              len(lines))
     return lines[:n]
+
+
+def heterogeneity_lines(driver: str) -> list:
+    """The driver's assignments to ``M_.heterogeneity(1)...`` and ``M_.heterogeneity_aggregates`` (some run over several lines), without
+    the variances of the shocks; ``false`` where the driver looks for a generated file."""
+    out, until = [], None
+    for line in driver.split("\n"):
+        if until is not None:
+            out.append(line)
+            if line.strip() == until:
+                until = None
+        elif re.match(r"M_\.(?:heterogeneity(?:\(\d+\)\.|_aggregates\b)|equations_tags\b)", line) and not re.match(r"M_\.heterogeneity\(\d+\)\.Sigma_e\(", line):
+            out.append(re.sub(r"exist\(.*", "false;", line))
+            text = line.rstrip()
+            until = "};" if text.endswith("{") else "]);" if "int32([" in text and not text.endswith("]);") else None
+    return out
 
 
 def model_files(exe, expanded: str, stem: str, mod_dir: Path, extra_args=()) -> tuple[dict, dict]:
@@ -161,6 +181,10 @@ def model_files(exe, expanded: str, stem: str, mod_dir: Path, extra_args=()) -> 
         mfiles = {n: (mdir / f"{n}.m").read_text() for n in RESID_M_NAMES if (mdir / f"{n}.m").is_file()}
         if "svar_identification" in expanded and (mdir / "driver.m").is_file():
             mfiles[SVAR_LINES] = svar_identification_lines((mdir / "driver.m").read_text(errors="replace"))
+        if "heterogeneity_dimension" in expanded and (mdir / "driver.m").is_file():
+            files = {f.stem: f.read_text(errors="replace") for f in sorted(mdir.glob("*.m")) if f.stem != "driver"}
+            files["driver"] = "\n".join(heterogeneity_lines((mdir / "driver.m").read_text(errors="replace")))
+            mfiles[HET_FILES] = files
         return tex, mfiles
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
@@ -206,6 +230,10 @@ def run_preprocessor(mod_file: str | os.PathLike, preprocessor: str | None = Non
              "macro_options": list(extra_args)}           # -D/-I: later macro passes (pydyn.epilogue.macro_expanded_text) reuse them
     tex, mfiles = model_files(exe, expanded, mod_file.stem, mod_file.parent, extra_args) if expanded is not None else ({}, {})
     facts[SVAR_LINES] = mfiles.pop(SVAR_LINES, None)
+    het = mfiles.pop(HET_FILES, None)
+    (out / HET_M_FILE).unlink(missing_ok=True)
+    if het:
+        (out / HET_M_FILE).write_text(json.dumps(het))
     (out / MACRO_FACTS_FILE).write_text(json.dumps(facts))
     rm = out / RESID_M_FILE
     rm.unlink(missing_ok=True)

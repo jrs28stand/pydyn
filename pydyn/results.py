@@ -67,6 +67,7 @@ from .identification_plots import IdentificationPlotsMixin
 from .latex_posterior import PosteriorTablesMixin
 from .results_bvar import BvarMixin
 from .results_ms import MsSbvarMixin
+from .results_het import HeterogeneityMixin
 from .results_pinfo import PartialInformationMixin
 from .results_gsa import GsaMixin
 from .results_mi import MiMixin
@@ -808,6 +809,7 @@ class _Core(CommandsMixin):
         self.functions = self._build_functions()
         self._mi_install()
         self.noops = _NOOP_NAMES
+        self.het_declare()
         self._last_ss = None
         self._stmt_keys = {}
         self._push_all()
@@ -1275,6 +1277,9 @@ class _Core(CommandsMixin):
     def declare(self, st):
         m = self.model
         kind = st["statementName"]
+        if kind == "shocks" and "heterogeneity" in st:
+            from .heterogeneity.host import shocks_block
+            return shocks_block(self, st)
         n0 = len(m.unhandled_statements)
         if kind == "endval" and "learnt_in" not in st:
             old = self.oo_.get("initial_steady_state")
@@ -1589,6 +1594,7 @@ class _FunctionsMixin:
             **self._functions_gsa(),
             **self._functions_bvar(),
             **self._functions_ms(),
+            **self._functions_het(),
             **self._functions_mi(),
             **self._functions_ppf(),
             **self._functions_pruned(),
@@ -2046,7 +2052,7 @@ class _FunctionsMixin:
 
 class Results(_Core, _FunctionsMixin, OccbinMixin, DetShocksMixin, EstimationMixin, BackwardMixin, ExtendedPathMixin, VarModelMixin, ConditionalForecastMixin, FiguresMixin,
               NextMixin, IdentificationMixin, MiMixin, PriorMixin, PriorPosteriorFunctionMixin, PrunedStateSpaceMixin, ShockPathsMixin,
-              MethodOfMomentsMixin, LatexMixin, PosteriorTablesMixin, IdentificationPlotsMixin, GsaMixin, BvarMixin, MsSbvarMixin,
+              MethodOfMomentsMixin, LatexMixin, PosteriorTablesMixin, IdentificationPlotsMixin, GsaMixin, BvarMixin, MsSbvarMixin, HeterogeneityMixin,
               PartialInformationMixin, SkewMixin, TracePlotsMixin, BgpMixin):
     """The workspace of a .mod file run by :func:`dynare` (see the module docstring).
 

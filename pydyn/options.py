@@ -220,9 +220,7 @@ UNREAD_OPTIONS = (
      "plot_shock_decomp.max_nrows plot_shock_decomp.nodisplay plot_shock_decomp.screen_shocks shock_decomp.colormap"),
     ('display', 'printing only',
      "cmaes.DispFinal cmaes.DispModulo console_mode debug dr_display_tol ep.debug ep.verbosity "
-     "gmhmaxlik.console_mode gmhmaxlik.silent heterogeneity.calibration.verbosity "
-     "heterogeneity.check.no_warning_d_grids heterogeneity.check.no_warning_redundant "
-     "heterogeneity.forward.verbosity heterogeneity.time_iteration.verbosity nofunctions nointeractive "
+     "gmhmaxlik.console_mode gmhmaxlik.silent nofunctions nointeractive "
      "particleswarm.Display particleswarm.DisplayInterval simpsa.DISPLAY timing warning_for_steadystate"),
     ('display', 'speed and memory only',
      "ep.parallel ep.use_bytecode kalman_filter_mex parallel parallel_info parallel_info.RemoteTmpFolder "
@@ -234,7 +232,7 @@ UNREAD_OPTIONS = (
      "threads.local_state_space_iteration_k threads.pardiso threads.perfect_foresight_block_problem "
      "threads.perfect_foresight_problem use_dll"),
     ('noeffect', 'Dynare 7.2 lists it in its defaults or writes it, and reads it nowhere',
-     "ParamSubSet SpectralDensity.cutoff SpectralDensity.sdl bayesian_th_moments "
+     "heterogeneity.rouwenhorst.grid_size heterogeneity.rouwenhorst.max_iter ParamSubSet SpectralDensity.cutoff SpectralDensity.sdl bayesian_th_moments "
      "conditional_variance_decomposition_dates current_optimizer "
      "identification_check_endogenous_params_with_no_prior irf_opt.diagonal_only irf_opt.irf_shocks "
      "irf_opt.stderr_multiples lcppath.A lcppath.b lcppath.mu0 lcppath.t minimal_solving_period nonlinear_filter "
@@ -259,16 +257,6 @@ UNREAD_OPTIONS = (
     ('noeffect', "Dynare's MS-SBVAR toolbox sets it itself before it reads it, or reads it nowhere (docs/MS_SBVAR.md)",
      "ms.VAR_parameters_file ms.banact ms.eq_cms ms.eq_ms ms.free_param_file ms.indxgdls ms.log_var ms.mh_file ms.ncms "
      "ms.noptions_.ms.nlags ms.percent_var ms.tlindx ms.tlnumber ms.varlist ms.vlist"),
-    ('refused', 'a setting of the heterogeneity solvers that pydyn does not read',
-     "heterogeneity.calibration.max_iter heterogeneity.calibration.target_equations heterogeneity.calibration.tolf "
-     "heterogeneity.check.tol_check_sum heterogeneity.check.tolf heterogeneity.forward.check_every "
-     "heterogeneity.forward.max_iter heterogeneity.forward.tol heterogeneity.rouwenhorst.grid_size "
-     "heterogeneity.rouwenhorst.max_iter heterogeneity.solve.truncation_horizon heterogeneity.steady_state_file_name "
-     "heterogeneity.steady_state_variable_name heterogeneity.time_iteration.early_stopping "
-     "heterogeneity.time_iteration.learning_rate heterogeneity.time_iteration.max_iter "
-     "heterogeneity.time_iteration.solver_factor heterogeneity.time_iteration.solver_max_iter "
-     "heterogeneity.time_iteration.solver_stop_on_error heterogeneity.time_iteration.solver_tolf "
-     "heterogeneity.time_iteration.solver_tolx heterogeneity.time_iteration.tol"),
     ('refused', "an optimiser setting that pydyn's port does not read",
      "cmaes.LogModulo cmaes.LogTime cmaes.Resume cmaes.SaveVariables cmaes.WarnOnEqualFunctionValues "
      "saopt.maximizer_indicator simpsa.COOL_RATE simpsa.INITIAL_ACCEPTANCE_RATIO "
