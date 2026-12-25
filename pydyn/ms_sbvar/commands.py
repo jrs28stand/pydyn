@@ -258,8 +258,15 @@ class Toolbox:
 
     def labels(self):
         """The names Dynare writes on the figures for the variables 1, 2, ..."""
-        names = list(self.s.model.endo_names)
-        return names if self.bug("labels_in_var_order") and len(names) == len(self.names()) else self.names()
+        names, obs = list(self.s.model.endo_names), self.names()
+        if not self.bug("labels_in_var_order") or len(names) != len(obs):
+            return obs
+        if names != obs:
+            from ..options import warn_once
+            warn_once(self.s.model, "MS-SBVAR: the figures (and the lines printed for them) give the series, which are in the order of varobs ("
+                      + " ".join(obs) + "), the names in the order of the var statement (" + " ".join(names) + "), as Dynare 7.2 does: the "
+                      "names are wrong. Declare both in the same order", stacklevel=2)
+        return names
 
     def chains(self):
         """``options_.ms.ms_chain``: a list of :class:`pydyn.ms_sbvar.setup.Chain`, with the transition restrictions of each."""

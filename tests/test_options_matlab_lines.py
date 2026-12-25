@@ -23,8 +23,7 @@ def run(tmp_path, lines):
     return out, [str(w.message) for w in seen if "MATLAB code in the .mod file" in str(w.message)]
 
 
-@pytest.mark.parametrize("line", ["options_.bytecode = true;", "options_.block = true;", "options_.ms.nlags = 7;",
-                                  
+@pytest.mark.parametrize("line", ["options_.bytecode = true;", "options_.block = true;", "options_.simpsa.MAX_TIME = 7;",
                                   "options_.occbin.filter.particle.status = true;",
                                   "for k = 1:2\n  options_.conditional_likelihood.order = 2;\nend",
                                   "o = options_; o.trunc = 3; options_ = o;",

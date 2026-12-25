@@ -167,14 +167,14 @@ def test_density_integrates_the_gibbs_kernel():
 
 @needs_lapack
 def test_inverse_of_a_lower_triangular_matrix():
-    """Octave's inv uses dtrtri with 'L' there; the numbers are Octave 8.4's (%.17g) for A' of a starting value in fn_a0freegrad.m."""
-    from scipy.linalg import lapack
-    rng = np.random.default_rng(1)
-    for n in (2, 3, 7):
-        A = np.tril(rng.normal(size=(n, n)))
-        assert np.allclose(rl.inv(A) @ A, np.eye(n))
-        assert not np.triu(rl.inv(A), 1).any()
-        assert np.allclose(rl.inv(A), lapack.dtrtri(A, lower=1)[0], rtol=1e-12)
+    """Octave's inv uses dtrtri with 'L' there, not LU, which differs in the last bit here: num2hex(inv(A)) of Octave 8.4."""
+    from pydyn import octave_la
+    A = np.array([[0.63, 0, 0], [0.52, -2.68, 0], [6.52, 4.74, -3.52]])
+    octave = ("0x1.9659659659659p+0 0x1.3b6020fe3dbd9p-2 0x1.ad6b85177e46ep+1 0x0p+0 -0x1.7e16ece540f48p-2 -0x1.0142583a5b01cp-1 0x0p+0 0x0p+0 "
+              "-0x1.22e8ba2e8ba2fp-2")
+    want = np.array([float.fromhex(v) for v in octave.split()])
+    assert np.array_equal(rl.inv(A).ravel(order="F"), want)
+    assert not np.array_equal(octave_la.inv(A).ravel(order="F"), want)
 
 
 def test_markov_file():
@@ -347,8 +347,12 @@ def test_restrictions_follow_the_names(tmp_path, monkeypatch):
 
 
 @needs_programs
-def test_labels_follow_the_data(tmp_path, corrected):
+def test_labels_follow_the_data(tmp_path, monkeypatch):
     m = MODEL.replace("var Y Pie R;", "var R Pie Y;", 1) + EST + "ms_irf(shock_draws=20,horizon=2,median);\n"
+    with pytest.warns(Warning, match="the names are wrong"):
+        r = run(tmp_path, m, nograph=False)
+    assert [c[1][0] for c in r.gfx.figures[0].calls if c[0] == "title"] == ["R shock from R", "Pie shock from R", "Y shock from R"]
+    monkeypatch.setattr(bugs, "AS_DYNARE", set())
     r = run(tmp_path, m, nograph=False)
     assert [c[1][0] for c in r.gfx.figures[0].calls if c[0] == "title"] == ["Y shock from Y", "Pie shock from Y", "R shock from Y"]
 
