@@ -674,6 +674,8 @@ def mat_value(v):
         elems = [Struct((n, mat_value(cols[n][k])) for n in names) for k in range(v.size)]
         return _ml.struct_array(v.shape, elems, names)
     if isinstance(v, np.ndarray) and v.dtype == object:
+        if v.size == 1 and v.ravel()[0] is None:                    # a struct without fields
+            return Struct()
         if v.ndim > 2:
             return Tainted("an N-dimensional cell array read from a MAT-file")
         return Cell([mat_value(x) for x in v.ravel(order="F")], v.shape if v.ndim == 2 else (1, v.size))

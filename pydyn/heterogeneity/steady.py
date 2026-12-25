@@ -363,7 +363,7 @@ class Solver:
         self.on_grid = K.corners(A["on_policy_ind"], A["on_policy_w"], A["pol_dims"])
         self.p, ok = K.stationary(A["Mu"], float(opt["forward"]["tol"]), int(opt["forward"]["max_iter"]))
         if not ok:
-            raise MatlabError("Stationary distribution of heterogeneous shocks: convergence failed!")
+            raise MatlabError("compute_steady_state_tensor: Stationary distribution of heterogeneous shocks: convergence failed!")
 
     def say(self, level, text):
         if self.out is not None and level:
@@ -384,8 +384,8 @@ class Solver:
         for it in range(1, int(o["max_iter"]) + 1):
             new, at, code = self.house.sweep(old, bool(o["solver_stop_on_error"]))
             if at:
-                self._point(old if new is None else new, at - 1, code)
-                raise MatlabError("Time iteration failed: Household solver did not converge")
+                self._point(new, old, at - 1, code)
+                raise MatlabError("compute_steady_state_tensor: Time iteration failed: Household solver did not converge")
             d = np.abs(new - old)
             diff = float(np.nanmax(d)) if not np.isnan(d).all() else np.nan
             self.say(v, f"  Iter {it:4d}: ||Δpolicy|| = {_es(diff, 12, 4)}, tol = {_es(tol, 12, 4)}")
@@ -416,7 +416,7 @@ class Solver:
                 old[i, self.house.ub[i] - old[i] < np.sqrt(1e-14)] = self.house.ub[i]
         self.old = ti["policies"] = old
 
-    def _point(self, x, j, code):
+    def _point(self, x, old, j, code):
         """What Dynare prints about the point where solver_stop_on_error stops."""
         H, A = self.H, self.A
         say = self.out or (lambda t: None)
@@ -427,6 +427,24 @@ class Solver:
         t += [f"      state({i + 1}) = {_es(sm[H.nx + i, j], 15, 6)}" for i in range(len(H.states))] + ["    Shocks:"]
         t += [f"      shock({i + 1}) = {_es(sm[i, j], 15, 6)}" for i in range(H.nx)] + ["    Bounds:"]
         t += [f"      var {i + 1}: [{_es(self.house.lb[i], 12, 4)}, {_es(self.house.ub[i], 12, 4)}], type={self.house.btype[i]}" for i in range(no)]
+        t += ["    Evaluating residuals at failed point...", "    Full residuals (before extraction):"]
+        Ne, nh = A["Ne"], H.nh
+        yh = np.zeros((3 * nh, 1), order="F")
+        yh[H.state_var, 0], yh[nh:nh + no, 0] = sm[H.nx:, j], x[:no, j]
+        xh = np.asfortranarray(sm[:H.nx, j:j + 1])
+        aux = H.equations.het_aux[0] if H.set_auxiliary and H.equations.het_aux else {}
+        for i, r in aux.items():
+            yh[i - 1] = H._het([r], self.y, A["x"], yh, xh, self.params, self.y)
+        yh[[nh + i for i in H.mult]] = 0.0
+        at = [K.bracket(g, x[k, j:j + 1]) for g, k in zip(A["pgrid"], H.state_var)]
+        idx, beta = K.corners(np.array([a[0] for a in at]).T, np.array([a[1] for a in at]).T, A["pol_dims"])
+        V = old.reshape(nh, Ne, -1, order="F")
+        for i, b in zip(idx, beta):
+            if i >= 0:
+                yh[2 * nh:, 0] += b * (V[:, :, i] @ A["Mu"][j % Ne])
+        R = H.equations.het_resid
+        res = H._het([R[i] for i in sorted(R)], self.y, A["x"], yh, xh, self.params, self.y)[:, 0]
+        t += [f"      resid({i + 1}) = {_es(v, 15, 6)}" for i, v in enumerate(res)]
         say("\n".join(t) + "\n")
 
     # ------------------------------------------------------------------ solve_distribution_tensor and the aggregates

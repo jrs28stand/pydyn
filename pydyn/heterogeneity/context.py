@@ -161,12 +161,13 @@ class Context:
         S.sort_indices()
         return S
 
-    def _het(self, outputs, yy, x, yh, xh):
+    def _het(self, outputs, yy, x, yh, xh, params=None, steady=None):
+        """``params``, ``steady``: the parameters and the steady state as compute_steady_state_tensor hands them to the functions."""
         t = self.equations.het.tape(outputs)
-        if any("paramsh" in t.b.deps[r] for r in outputs):
+        if steady is None and any("paramsh" in t.b.deps[r] for r in outputs):
             raise MatlabError("index (1): out of bound; value 1 out of bound 0 (Dynare 7.2 has no values for parameters declared with "
                               "parameters(heterogeneity=...))")
-        r = t.registers(y=yy, x=x, params=self.params, steady_state=self._steady(t, yy))
+        r = t.registers(y=yy, x=x, params=self.params if params is None else params, steady_state=self._steady(t, yy) if steady is None else steady)
         return t.run(r, ("yh", "xh"), np.vstack([yh, xh]) if self.nx else yh)
 
     def het_aux(self, level, yy, x, yh, xh):

@@ -121,8 +121,11 @@ class Aggregate:
         for i, r in enumerate(row):
             k = 0
             for v in at["lag"]:
-                if v in have or not as_dynare("het_lagged_input_dropped", H.model):
-                    self.dense.append((r, v, -J[:, 1:, k, i], 0))
+                if v not in have and as_dynare("het_lagged_input_stops", H.model):
+                    raise MatlabError(f"index (0,_): subscripts must be either integers 1 to (2^63)-1 or logicals (Dynare stops here because "
+                                      f"{H.agg_names[v]} has a lag in the agents' equations and in no aggregate equation; add the equation "
+                                      f"{H.agg_names[v]}_lag = {H.agg_names[v]}(-1) to the model block and use {H.agg_names[v]}_lag)")
+                self.dense.append((r, v, -J[:, 1:, k, i], 0))
                 k += 1
             for v in at["current"]:
                 self.dense.append((r, v, -J[:, :, k, i], 0))

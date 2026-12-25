@@ -10,7 +10,7 @@ The evidence is in docs/HETEROGENEITY.md, "Places where Dynare 7.2 looks wrong".
 from __future__ import annotations
 
 AS_DYNARE = {
-    "het_lagged_input_dropped",         # solve.m: an aggregate variable with a lag in the agents' equations only has no effect
+    "het_lagged_input_stops",           # solve.m stops with an index error if an aggregate variable has a lag in the agents' equations only
     "het_time_iteration_unconverged",   # compute_steady_state: policies that have not converged are accepted without a word
     "het_nan_residuals_pass",           # load_steady_state: NaN residuals pass the check against tolf
     "het_irf_correlated_shocks",        # simulate_irfs: the shocks correlated with the impulse stay at zero, unlike in stoch_simul
