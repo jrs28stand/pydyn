@@ -241,6 +241,11 @@ class IdentificationMixin:
                 tex = bool(opts["tex"]) if "tex" in opts else (bool(opts["TeX"]) if "TeX" in opts else self._tex_on())
                 if tex:
                     ident.tex_sink = self.tex_bruteforce
+                if not self.quiet:                     # the names as get_the_name.m gives them
+                    from .results_post import _dynare_parameter_name
+                    ident.printer = ([_dynare_parameter_name(ident.est, n) for n in ident.names] if ident.prior_exist
+                                     else list(ident.names))
+                    ident.noprint = self.opt_flag("noprint")
                 out = ident.run()
         except (NotImplementedError, ValueError, np.linalg.LinAlgError) as exc:
             raise R.ResultsError(f"identification: {exc}") from None

@@ -42,7 +42,7 @@ def run(tmp_path, name, capsys, text=None, **kw):
     return res, capsys.readouterr().out
 
 
-@pytest.mark.parametrize("name", ["a", "b2", "l", "c", "e", "f", "ml", "mlnp", "mom", "diag_a", "diag_c", "mcmc"])
+@pytest.mark.parametrize("name", ["a", "b2", "l", "c", "e", "f", "ml", "mlnp", "mom", "diag_a", "diag_c", "mcmc", "ident"])
 def test_tables_as_under_octave(name, tmp_path, capsys):
     # the draws of the sampler are Octave's only in Octave mode
     _, out = run(tmp_path, name, capsys, **(dict(octave_exact=True, replicate_dynare_bugs=True) if name == "mcmc" else {}))
