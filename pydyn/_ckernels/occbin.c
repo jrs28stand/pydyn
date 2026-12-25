@@ -53,7 +53,8 @@ enum { NEED_REG = -1, NEED_RULE = -2, GIVE_UP = -3 };
 enum { KMAX = 3 };
 
 /* a regime's matrices; exact = 0: also Bc (B by columns), Ac (the nf non-zero columns f of A), Cc (columns s of C) */
-typedef struct { const double *C, *B, *A, *J, *D; bint cs[2], bs[2], as[2], js[2]; int known, nf; int *f; double *Bc, *Ac, *Cc; } reg_t;
+typedef struct { const double *C, *B, *A, *J, *D; bint cs[2], bs[2], as[2], js[2]; int known, nf; int *f; double *Bc, *Ac, *Cc;
+                 int qr; double *Rq, *Gq, *Aq, *Cq, *Jq, *Dq; } reg_t;    /* exact = 0: see reduce() */
 /* the rule of a period: T (n x m; by rows if exact, else by columns), R (by rows), c; Tq, cq: rows q of T (by columns) and c */
 typedef struct { double *T, *R, *c, *Tq, *cq; int parent, code, len; int child[1 << KMAX]; } node_t;
 
@@ -74,6 +75,7 @@ typedef struct {
     node_t *nd; int nn, capn;
     int64_t bytes, budget;
     int need_node, need_code;
+    double *red;                             /* exact = 0: work space of solve_reduced() */
     double *work, *x; int capx;              /* x: (ncv + 6 k + 8 + stack) columns of capx rows */
     int depth;
     bint *piv;
@@ -87,13 +89,13 @@ void pydyn_occ_free(occ_t *o)
 {
     if (!o) return;
     for (int i = 0; i < o->nn; i++) free(o->nd[i].T);
-    for (int i = 0; i < 1 << KMAX; i++) { free(o->reg[i].f); free(o->reg[i].Bc); }
+    for (int i = 0; i < 1 << KMAX; i++) { free(o->reg[i].f); free(o->reg[i].Bc); free(o->reg[i].Rq); }
     for (int j = 0; j < o->k; j++) {
         prog_t *p = &o->con[j].bl;
         for (int i = 0; i < 6; i++) { free(p[i].op); free(p[i].a); free(p[i].b); }
     }
     free(o->nd); free(o->s); free(o->sidx); free(o->cv); free(o->q); free(o->ys); free(o->P); free(o->Q); free(o->Pq); free(o->W);
-    free(o->wlast); free(o->work); free(o->x); free(o->piv); free(o);
+    free(o->wlast); free(o->red); free(o->work); free(o->x); free(o->piv); free(o);
 }
 
 static void compact(const occ_t *o, node_t *v)           /* rows q of T (columns s) and of c */
@@ -168,6 +170,7 @@ occ_t *pydyn_occ_new(int n, int nx, int k, int exact, int m, const int *s, int n
     o->depth *= 2;
     size_t N = (size_t)n, X = N + (size_t)nx + 1;
     o->work = (double *)xmalloc(sizeof(double) * (6 * N * N + 4 * N * X + 8 * N + 64));
+    o->red = (double *)xmalloc(sizeof(double) * (2 * N * N + N * X + N));
     o->piv = (bint *)xmalloc(sizeof(bint) * (N + 1));
     node_t *v = new_node(o, -1, 0);
     for (int i = 0; i < n; i++) {
@@ -210,6 +213,62 @@ static void horizon(occ_t *o, int H)
     }
 }
 
+/* exact = 0.  The rule of a period solves (B + A T_next) T = -C, ..., and T_next is non-zero only in the columns s (the states), so the
+ * other n - m columns of the matrix are those of B in every period of the regime.  One QR factorisation of them per regime, Q' B_ns =
+ * [Rq; 0], leaves each rule a system of the size of the states (the lower m rows) and a back substitution.  Kept: Rq, and Q' times
+ * B's columns s (Gq), A's columns f (Aq), C's columns s (Cq), J (Jq) and D (Dq).  qr = 0 (B_ns short of full rank, or no columns to
+ * remove): the rule solves the n x n system */
+static void reduce(occ_t *o, reg_t *r)
+{
+    const int n = o->n, m = o->m, ns = n - m, nx = o->nx, nf = r->nf, nc = m + nf + m + nx + 1;
+    r->qr = 0;
+    free(r->Rq); r->Rq = NULL;
+    /* worth it, and used, only where most variables are not states: small models keep the n x n solve and its rounding, which decides
+     * the regimes of periods far out in a long spell, where a constraint holds with equality to the last digits */
+    if (ns < 20 || ns < m) return;
+    r->Rq = (double *)xmalloc(sizeof(double) * ((size_t)n * (size_t)ns + (size_t)n * (size_t)nc + (size_t)n));
+    double *F = r->Rq, *W = F + (size_t)n * (size_t)ns, *v = W + (size_t)n * (size_t)nc;
+    r->Gq = W; r->Aq = r->Gq + n * m; r->Cq = r->Aq + n * nf; r->Jq = r->Cq + n * m; r->Dq = r->Jq + n * nx;
+    for (int j = 0, k = 0; j < n; j++)
+        if (o->sidx[j] < 0) { memcpy(F + k * n, r->Bc + j * n, sizeof(double) * (size_t)n); k++; }
+    for (int j = 0; j < m; j++) memcpy(r->Gq + j * n, r->Bc + o->s[j] * n, sizeof(double) * (size_t)n);
+    memcpy(r->Aq, r->Ac, sizeof(double) * (size_t)(n * nf));
+    memcpy(r->Cq, r->Cc, sizeof(double) * (size_t)(n * m));
+    for (int j = 0; j < nx; j++) for (int i = 0; i < n; i++) r->Jq[j * n + i] = r->J[i * r->js[0] + j * r->js[1]];
+    memcpy(r->Dq, r->D, sizeof(double) * (size_t)n);
+    double big = 0.0, small = INFINITY;
+    for (int k = 0; k < ns; k++) {                       /* Householder reflections, applied to the rest of F and to W */
+        double *a = F + k * n, norm = 0.0;
+        for (int i = k; i < n; i++) norm += a[i] * a[i];
+        norm = sqrt(norm);
+        if (!(norm > 0.0) || !isfinite(norm)) return;
+        const double alpha = a[k] > 0.0 ? -norm : norm, beta = 1.0 / (norm * (norm + fabs(a[k])));
+        for (int i = k; i < n; i++) v[i] = a[i];
+        v[k] -= alpha;
+        a[k] = alpha;
+        for (int i = k + 1; i < n; i++) a[i] = 0.0;
+        for (int j = k + 1; j < ns + nc; j++) {
+            double *b = F + (size_t)j * n, d = 0.0;      /* (W follows F) */
+            for (int i = k; i < n; i++) d += v[i] * b[i];
+            d *= beta;
+            if (d != 0.0) for (int i = k; i < n; i++) b[i] -= d * v[i];
+        }
+        if (norm > big) big = norm;
+        if (norm < small) small = norm;
+    }
+    r->qr = small > 1e-10 * big;
+}
+
+/* y -= G x for the m columns of G (leading dimension n), the first k rows */
+CLONES
+static void subtract_columns(int k, int n, int m, const double *G, const double *x, double *restrict y)
+{
+    for (int l = 0; l < m; l++) {
+        const double b = x[l], *a = G + l * n;
+        if (b != 0.0) for (int i = 0; i < k; i++) y[i] -= a[i] * b;
+    }
+}
+
 int pydyn_occ_regime(occ_t *o, int code, const void **p, const int64_t *st)
 {
     reg_t *r = o->reg + code;
@@ -234,6 +293,7 @@ int pydyn_occ_regime(occ_t *o, int code, const void **p, const int64_t *st)
             for (int j = 0; j < r->nf; j++) r->Ac[j * n + i] = r->A[i * r->as[0] + r->f[j] * r->as[1]];
             for (int j = 0; j < m; j++) r->Cc[j * n + i] = r->C[i * r->cs[0] + o->s[j] * r->cs[1]];
         }
+        reduce(o, r);
     }
     r->known = 1;
     return 0;
@@ -249,6 +309,40 @@ static void add_columns(int n, int nf, const double *A, const double *x, const i
     }
 }
 
+/* (B + A T_next) X = [C, J, A c_next + D] through reduce()'s factorisation; X (n x (m + nx + 1), by columns) gets the solution,
+ * which the caller takes with the sign changed.  0: the system of the states is singular */
+CLONES
+static int solve_reduced(occ_t *o, const reg_t *g, const node_t *u, double *X)
+{
+    const int n = o->n, nx = o->nx, m = o->m, ns = n - m;
+    bint M = m, nr = m + nx + 1, info = 0;
+    double *G = o->red, *S = G + n * m, *xs = S + m * m, *h = xs + (size_t)m * (size_t)(m + nx + 1);
+    memcpy(G, g->Gq, sizeof(double) * (size_t)(n * m));
+    for (int j = 0; j < m; j++) add_columns(n, g->nf, g->Aq, u->T + j * n, g->f, G + j * n);
+    memcpy(X, g->Cq, sizeof(double) * (size_t)(n * m));
+    memcpy(X + n * m, g->Jq, sizeof(double) * (size_t)(n * nx));
+    double *d = X + n * (m + nx);
+    memcpy(d, g->Dq, sizeof(double) * (size_t)n);
+    add_columns(n, g->nf, g->Aq, u->c, g->f, d);
+    for (int j = 0; j < m; j++) memcpy(S + j * m, G + j * n + ns, sizeof(double) * (size_t)m);      /* the lower rows: m x m */
+    for (int j = 0; j < nr; j++) memcpy(xs + j * m, X + j * n + ns, sizeof(double) * (size_t)m);
+    f_gesv(&M, &nr, S, &M, o->piv, xs, &M, &info);
+    if (info != 0) return 0;
+    for (int j = 0; j < nr; j++) {                       /* Rq x_other = upper rows - G x_states */
+        double *x = X + j * n;
+        const double *z = xs + j * m;
+        memcpy(h, x, sizeof(double) * (size_t)ns);
+        subtract_columns(ns, n, m, G, z, h);
+        for (int k = ns - 1; k >= 0; k--) {
+            const double *col = g->Rq + k * n, b = h[k] / col[k];
+            h[k] = b;
+            if (b != 0.0) for (int i = 0; i < k; i++) h[i] -= col[i] * b;
+        }
+        for (int i = 0, k = 0; i < n; i++) x[i] = o->sidx[i] < 0 ? h[k++] : z[o->sidx[i]];
+    }
+    return 1;
+}
+
 /* the recursion step of Occbin.rules: T = -(B + A T_next) \ C, ... */
 static int make_rule(occ_t *o, int parent, int code)
 {
@@ -261,6 +355,12 @@ static int make_rule(occ_t *o, int parent, int code)
     const node_t *u = o->nd + parent;
     double *M = o->work, *X = M + n * n, *w = X + n * (n + nx + 1), *y = w + n * n;
     bint N = n, nr = m + nx + 1, info = 0;
+    int bad = 0;
+    if (!o->exact && g->qr) {
+        bad = !solve_reduced(o, g, u, X);
+        if (!bad) for (bint i = 0; i < n * nr; i++) X[i] = -X[i];
+        goto solved;
+    }
     /* column-major copies of -(B + A T_next) and of [C, J, A c_next + D] */
     if (o->exact) {
         MUL(n, n, n, g->A, g->as[0], g->as[1], u->T, n, 1, w);
@@ -282,7 +382,8 @@ static int make_rule(occ_t *o, int parent, int code)
         X[(m + nx) * n + i] = y[i] + g->D[i];
     }
     f_gesv(&N, &nr, M, &N, o->piv, X, &N, &info);
-    int bad = info != 0;
+    bad = info != 0;
+solved:
     if (!bad) {
         double mx = 0.0; int nan = 0;
         for (bint i = 0; i < n * nr; i++) { double a = fabs(X[i]); if (a > mx) mx = a; if (isnan(a)) nan = 1; }
