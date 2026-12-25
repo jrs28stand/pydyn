@@ -16,8 +16,7 @@
 # GNU General Public License (file LICENSE) for details.
 """Dynare's nonlinear filters for models approximated at order 2 and above.
 
-``gf``, ``gmf``, ``nlkf``, ``cpf`` and ``apf`` of Dynare 7.2 have defects in their likelihoods (README, section "Dynare bugs pydyn
-corrects"; docs/NONLINEAR_FILTERS.md). By default the corrected filters of :mod:`pydyn.nonlinear_filters_corrected` run; with
+``gf``, ``gmf``, ``nlkf``, ``cpf`` and ``apf`` of Dynare 7.2 have defects in their likelihoods (docs/DYNARE_BUGS.md; docs/NONLINEAR_FILTERS.md). By default the corrected filters of :mod:`pydyn.nonlinear_filters_corrected` run; with
 ``replicate_bugs`` the functions of this file whose names start with ``_dynare_`` reproduce Dynare 7.2. ``sis`` is one function.
 
 Missing observations (``NaN`` in ``Y``) are accepted by all the filters, except with ``replicate_bugs`` (Dynare 7.2 refuses them).
@@ -101,7 +100,7 @@ class ParticleOptions:
     def must_resample(self, weights, sample_size):
         """Resample? ``systematic``: always; ``generic``: when the effective number of particles is below ``resampling_threshold``
         times the number of particles. Dynare multiplies by ``sample_size``, the number of PERIODS (``sequential_importance_particle_filter.m``
-        line 113 and the other filters), against the manual (``particle-resampling-threshold`` in the README): reproduced with
+        line 113 and the other filters), against the manual (``particle-resampling-threshold`` in docs/DYNARE_BUGS.md): reproduced with
         ``replicate_dynare_bugs``."""
         if self.resampling == "systematic":
             return True
@@ -419,7 +418,7 @@ def _rcond(H):
 def traditional_resampling(particles, weights, noise, replicate_bugs=False):
     """Kitagawa's systematic resampling (scalar ``noise``) or the "stratified" variant (one uniform per particle; sorted uniforms by
     the cumulative products of ``noise.^(1./(N:-1:1))``). In Dynare ``noise`` is a column, so that power broadcasts to an N x N matrix and the sorted
-    uniforms are the cumulative products of the uniforms (nearly all particles get index 1; ``particle-stratified-resampling`` in the README):
+    uniforms are the cumulative products of the uniforms (nearly all particles get index 1; ``particle-stratified-resampling`` in docs/DYNARE_BUGS.md):
     ``replicate_bugs`` reproduces that. ``particles=None`` returns the 0-based indices."""
     weights = np.asarray(weights, float).ravel()
     noise = np.asarray(noise, float).ravel()
@@ -472,7 +471,7 @@ def univariate_smooth_resampling(weights, particles, number_of_new_particles, u)
 
 def multivariate_smooth_resampling(particles, weights, rng, symmetric=None):
     """Dynare 7.2's ``multivariate_smooth_resampling.m`` (components paired by rank, uncentred unweighted moments:
-    ``particle-smooth-resampling`` in the README); ``symmetric`` forces the choice of eigensolver (default:
+    ``particle-smooth-resampling`` in docs/DYNARE_BUGS.md); ``symmetric`` forces the choice of eigensolver (default:
     the symmetric one if the product is exactly symmetric, as MATLAB/Octave)."""
     N = len(weights)
     s = particles.shape[1]
@@ -539,7 +538,7 @@ def initial_particles(rf, S0, N, rng, pruning, replicate_bugs=False, mm=np.matmu
 
     The components must add up to the state: first-order part = the Gaussian deviation (mean zero), second-order part = the
     constant ``StateVectorMean - steady state``, third-order part = 0. Dynare 7.2 sets every component to the whole state
-    (``particle-pruned-initial-state`` in the README): at order 3 the pruned system then starts at three times the deviation."""
+    (``particle-pruned-initial-state`` in docs/DYNARE_BUGS.md): at order 3 the pruned system then starts at three times the deviation."""
     dev = mm(S0, rng.randn(S0.shape[1], N))
     X = dev + rf.StateVectorMean[:, None]
     if not pruning:
@@ -1237,7 +1236,7 @@ def gaussian_mixture_filter(rf: ReducedForm, Y, start, opts: ParticleOptions, rn
         return _dynare_gaussian_mixture_filter(rf, Y, start, opts, rng)
     if int(opts.mixture_structural_shocks) > 1:
         raise NonlinearFilterError("gaussian_mixture_filter: mixtures for the structural shocks are not implemented (Dynare 7.2's do "
-                                   "not have the covariance matrix of the shocks: gmf-shock-mixture-variance in the README)")
+                                   "not have the covariance matrix of the shocks: gmf-shock-mixture-variance in docs/DYNARE_BUGS.md)")
     from . import nonlinear_filters_corrected as nlc
     return nlc.gaussian_mixture_filter(rf, Y, start, opts, rng)
 

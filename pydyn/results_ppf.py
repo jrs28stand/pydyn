@@ -314,7 +314,7 @@ class PriorPosteriorFunctionMixin:
         """``optimal_bandwidth = mh_optimal_bandwidth(data, number_of_draws, bandwidth, kernel_function)`` (a scalar bandwidth).
 
         Called from a .mod file it keeps Dynare's correction for repeated draws (values within 2*eps count as repeats; see the
-        README, #dynare-bug-kernel-density-repeated-draws-tolerance): it receives the values only, not the draws behind them."""
+        docs/DYNARE_BUGS.md, #dynare-bug-kernel-density-repeated-draws-tolerance): it receives the values only, not the draws behind them."""
         from . import posterior as P
         from .matlab import MatlabError
         if len(args) != 4:

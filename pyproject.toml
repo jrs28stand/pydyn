@@ -23,6 +23,7 @@ classifiers = [
 
 [project.optional-dependencies]
 plot = ["matplotlib>=3.8"]
+excel = ["openpyxl>=3.1"]
 test = ["pytest>=8", "matplotlib>=3.8"]
 
 [project.urls]

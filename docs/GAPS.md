@@ -90,7 +90,7 @@ It deliberately refuses these (checked 2026-12-25; kind (c), each on demand, a f
 ## 4. Dynare 7.2 defects found
 
 Where Dynare 7.2 has what looks like a defect, pydyn gives the corrected result by default and `pydyn.dynare(..., replicate_dynare_bugs=True)` reproduces Dynare's. The registry
-(`pydyn/dynare_bugs.py`) holds every one with its id; each has a README subsection (`#dynare-bug-<id>`, section "Dynare bugs pydyn corrects"), a `DynareBugWarning` where a run reaches it,
+(`pydyn/dynare_bugs.py`) holds every one with its id; each has a section in `docs/DYNARE_BUGS.md` (`#dynare-bug-<id>`), a `DynareBugWarning` where a run reaches it,
 and a test of both modes. A summary of the ones found in the ports, by area:
 
 - **Steady state**: `dynare-solve-block-columns` (solve_algo 2/4 on structurally singular systems), `backward-initial-guess-redraw`.

@@ -40,5 +40,5 @@
   `fs2000_4_with_optim` (InitialInverseHessian format) are refused for unrelated reasons.
 
 ## Dynare bugs corrected (reproduced with `replicate_dynare_bugs=True`)
-See README "Dynare bugs pydyn corrects". Not reachable from pydyn and not ported: the multivariate `Zflag` `DF = Z*DP*Z'` (occbin/skewed paths).
+See docs/DYNARE_BUGS.md. Not reachable from pydyn and not ported: the multivariate `Zflag` `DF = Z*DP*Z'` (occbin/skewed paths).
 The Weibull derivative returns NaN in a corner of Dynare; pydyn returns the limit.

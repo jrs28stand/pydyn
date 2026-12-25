@@ -2488,7 +2488,7 @@ def dynare_solve(fun, x, tolf, tolx, maxit, solve_algo=4, factor=1.0, randomize=
                       (lambda f_, x_, j1_, j2_: _trust_region(f_, x_, j1_, j2_, tolf, tolx, maxit, factor)))
             # [j1, j2, r, s] = dmperm(fjac), blocks from the last to the first. dynare_solve.m selects the rows j1(j) AND the
             # columns j2(j) with j = r(i):r(i+1)-1, although the columns of block i are j2(s(i):s(i+1)-1)
-            # ('dynare-solve-block-columns' in the README, section "Dynare bugs pydyn corrects"): when the Jacobian is structurally
+            # ('dynare-solve-block-columns' in docs/DYNARE_BUGS.md): when the Jacobian is structurally
             # singular (a continuum of steady states, e.g. a unit root whose static equation is 0 = 0) the leading block has
             # more columns than rows, so Dynare's trust region runs on its first r(2)-1 columns only and the other blocks get
             # columns shifted by the difference. pydyn selects the block's own columns; ``replicate_dynare_bugs`` runs Dynare's.

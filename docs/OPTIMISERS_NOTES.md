@@ -67,7 +67,7 @@ warning). `CMAESResume=1` is refused (it needs files).
 * `fmincon` has a scipy path only behind an explicit option: none; the SLSQP stand-in is gone. `mode_compute='scipy'` (pydyn's own
   routine, not a Dynare algorithm) is the only scipy path of the estimation.
 * `simpsa` corrects Dynare's stale last-vertex cost after a multiple contraction; `replicate_dynare_bugs=True` reproduces it
-  (README, "Dynare bugs pydyn corrects").
+  (docs/DYNARE_BUGS.md).
 * Estimation `analytic_derivation` is implemented (modes 1, 3, 4, 5, 101; docs/ANALYTIC_DERIVATION_NOTES.md).
 * Nothing is written or displayed by CMA-ES (Dynare's `cmaes` writes `variablescmaes.mat`, outcmaes files only when asked, and
   those options are refused).

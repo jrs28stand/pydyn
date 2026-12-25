@@ -1,4 +1,4 @@
-"""The Dynare-bug registry, its README anchors, and the DynareBugWarning at every ``replicate_dynare_bugs`` branch point."""
+"""The Dynare-bug registry, its anchors in docs/DYNARE_BUGS.md, and the DynareBugWarning at every ``replicate_dynare_bugs`` branch point."""
 import ast
 import io
 import re
@@ -65,7 +65,7 @@ def _calls():
 
 
 def test_registry_has_a_readme_anchor_each():
-    readme = (ROOT / "README.md").read_text()
+    readme = (ROOT / "docs" / "DYNARE_BUGS.md").read_text()
     assert "Dynare bugs pydyn corrects" in readme
     for b in DB.BUGS.values():
         assert b.id in b.anchor and b.title and "\n" not in b.title
@@ -169,7 +169,7 @@ def _bug_warnings(w):
 
 def _check_text(msg, bug_id, replicate):
     b = DB.BUGS[bug_id]
-    assert b.title in msg and f"#{b.anchor}" in msg and "README" in msg and "believed Dynare 7.2 bug" in msg
+    assert b.title in msg and f"#{b.anchor}" in msg and "docs/DYNARE_BUGS.md" in msg and "believed Dynare 7.2 bug" in msg
     if replicate:
         assert "REPRODUCING" in msg and "leave replicate_dynare_bugs out" in msg
     else:

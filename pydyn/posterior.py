@@ -215,7 +215,7 @@ def repeated_draws_correction_groups(theta) -> float:
 
 
 class RepeatedDraws:
-    """The repeats of the draws behind a set of kernel densities (see the README, ``#dynare-bug-kernel-density-repeated-draws-
+    """The repeats of the draws behind a set of kernel densities (see docs/DYNARE_BUGS.md, ``#dynare-bug-kernel-density-repeated-draws-
     tolerance``): Dynare's ``mh_optimal_bandwidth.m`` counts as repeats the sorted values of each series that lie within
     ``2*eps`` (an absolute tolerance) of one another; pydyn counts the groups of identical parameter vectors ``theta``
     (draws on axis 0) behind the values, once for every series computed from them. ``replicate`` (Dynare's rule) and ``run``
@@ -944,8 +944,7 @@ def jumping_covariance(est, kind="hessian", inv_hessian=None, as_dynare=None, re
 
     Dynare 7.2 treats a matrix loaded from a file as a *Hessian*: it uses its inverse as the
     covariance, although the manual describes the file as holding the covariance matrix. pydyn
-    follows the manual and uses the matrix as the covariance (``mcmc-jumping-covariance-file`` in the README, section
-    "Dynare bugs pydyn corrects"); ``replicate_dynare_bugs=True`` reproduces Dynare's inversion, with a ``DynareBugWarning`` when
+    follows the manual and uses the matrix as the covariance (``mcmc-jumping-covariance-file`` in docs/DYNARE_BUGS.md); ``replicate_dynare_bugs=True`` reproduces Dynare's inversion, with a ``DynareBugWarning`` when
     the inversion changes the matrix. ``as_dynare=True/False`` is an explicit override that never warns."""
     n = est.n
     if isinstance(kind, str) and kind == "hessian":

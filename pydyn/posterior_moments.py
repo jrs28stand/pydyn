@@ -43,14 +43,14 @@ docstrings for what Dynare 7.2 itself makes reachable.
 Notes on Dynare 7.2 that this module reproduces on purpose (``replicate_dynare_bugs`` of the respective
 functions switches them off where it matters):
 
-* (corrected by default, ``pm3-filtered-variables-step`` and ``pm3-k-step-ahead-variances`` in the README, section "Dynare
-  bugs pydyn corrects"; ``replicate_dynare_bugs=True`` reproduces them) ``oo_.FilteredVariables`` is built by ``pm3`` from
+* (corrected by default, ``pm3-filtered-variables-step`` and ``pm3-k-step-ahead-variances`` in docs/DYNARE_BUGS.md;
+  ``replicate_dynare_bugs=True`` reproduces them) ``oo_.FilteredVariables`` is built by ``pm3`` from
   the *first listed* ``filter_step_ahead`` element shifted by one period (it is only the one-step-ahead forecast when that
   element is 1), and ``oo_.FilteredVariablesKStepAheadVariances`` holds the *means* (the code copies ``Mean_filter_step_ahead``).
-* (corrected by default, ``cvd-me-nodecomposition`` in the README) with ``nodecomposition`` and
+* (corrected by default, ``cvd-me-nodecomposition`` in docs/DYNARE_BUGS.md) with ``nodecomposition`` and
   ``conditional_variance_decomposition`` and a measurement error on a listed observed variable, Dynare 7.2 stops with an
   undefined variable (``observable_name_requested_vars``); pydyn computes the result the other branches define.
-* (corrected by default, ``kernel-density-repeated-draws-tolerance`` in the README) the bandwidth of every density is
+* (corrected by default, ``kernel-density-repeated-draws-tolerance`` in docs/DYNARE_BUGS.md) the bandwidth of every density is
   corrected for the repeats of the parameter draws behind the values (:class:`pydyn.posterior.RepeatedDraws`), not for the
   values within ``2*eps`` of one another as ``mh_optimal_bandwidth.m`` counts them.
 """

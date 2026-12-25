@@ -214,7 +214,7 @@ def test_estimation_without_estimated_params_and_filter_initial_state_with_the_d
     block is the smoother at the calibration, here with filter_initial_state and kalman_algo 1 to 4 (diffuse ones applying T twice
     to the prescribed state in the diffuse phase).  Dynare 7.2 under Octave 8.4 (last statement, kalman_algo=4):
     oo_.Smoother.Init_State.m = 0.008861811422829371, oo_.SmoothedVariables.m(1:3) = [0.00548296 0.00756979 0.0190458].  pydyn gives
-    these with replicate_dynare_bugs=True; by default it corrects the period-0 state (README, Dynare bugs pydyn corrects) and
+    these with replicate_dynare_bugs=True; by default it corrects the period-0 state (docs/DYNARE_BUGS.md) and
     nothing else changes."""
     (tmp_path / "kalman_initial_state").mkdir()
     (tmp_path / "fs2000").mkdir()

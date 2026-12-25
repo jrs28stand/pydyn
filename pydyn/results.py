@@ -2157,7 +2157,7 @@ def dynare(mod_file, *options, shocks=None, seed=None, preprocessor=None, functi
     let the Kalman filter switch to its steady-state gain once the shock variances stay constant to the end of the
     sample; faster, and the likelihood moves by the ``riccati_tol`` approximation.
     ``replicate_dynare_bugs`` (pydyn extension, default false): where pydyn corrects a known bug of Dynare 7.2, reproduce
-    Dynare's output instead (the list is in README, "Dynare bugs pydyn corrects"): the smoother's ``kalman_algo=3`` diffuse
+    Dynare's output instead (the list is in docs/DYNARE_BUGS.md): the smoother's ``kalman_algo=3`` diffuse
     recursion and ``filter_initial_state`` period 0, and the date labels of ``plot`` of a ``dseries``.
     ``order2_solver`` (pydyn extension, ``'korder'`` or ``'dynare'``; default ``'dynare'``, ``pydyn.second_order.DYNARE_DEFAULT_ORDER2_SOLVER``): the
     algorithm for order-2 decision rules when the .mod file does not set ``k_order_solver``. ``'dynare'`` is what Dynare 7.2 does

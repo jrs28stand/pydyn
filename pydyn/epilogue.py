@@ -23,7 +23,7 @@ leaves the series untouched (NaN for a new variable). ``Epilogue.static`` mirror
 Dynare's dseries ``from`` loop writes the assigned series back with ``sprintf('%f')``, which rounds every
 epilogue variable to 6 decimals (and the rounded values feed the later definitions), and, when the
 assigned variable does not appear on the right-hand side, reads a lead as a lag. pydyn corrects this
-(``epilogue-six-decimal-rounding`` in the README, section "Dynare bugs pydyn corrects"):
+(``epilogue-six-decimal-rounding`` in docs/DYNARE_BUGS.md):
 ``pydyn.dynare(..., replicate_dynare_bugs=True)`` reproduces it, with a ``DynareBugWarning`` when the
 rounding or the lead sign changes a value. ``dynare_rounding=True/False`` is an explicit override of the
 model's setting and never warns.
