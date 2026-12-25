@@ -7,7 +7,7 @@ from pydyn import expr, perfect_foresight, reflapack
 
 
 def test_get_power_deriv_lowers_the_exponent_one_step_at_a_time():
-    x, p = 1.7, 0.1                      # (p - 1) - 1 and p - 2 differ in the last bit
+    x, p = 1.7, 0.00411                      # (p - 1) - 1 and p - 2 differ in the last bit here
     assert (p - 1) - 1 != p - 2
     want = x ** (p - 3) * p * (p - 1) * ((p - 1) - 1)
     assert expr._get_power_deriv(x, p, 3) == want
