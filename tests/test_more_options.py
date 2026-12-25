@@ -29,3 +29,13 @@ def test_matches_dynare(case, tmp_path):
         for part in key.split("."):
             value = value[part]
         np.testing.assert_allclose(np.squeeze(np.asarray(value, float)), ref[key], rtol=1e-7, atol=1e-9, err_msg=key)
+
+
+@pytest.mark.parametrize("method", ["dsmh", "online"])
+def test_smc_posterior_mode_estimation_where_dynare_stops(method, tmp_path):
+    case = DATA / "smc_mode_only_hssmc"
+    shutil.copy(case / "dat.csv", tmp_path)
+    text = next(case.glob("*.mod")).read_text().replace("'hssmc', posterior_sampler_options=('steps',5,'particles',60)", f"'{method}'")
+    (tmp_path / "m.mod").write_text(text)
+    with pytest.raises(pydyn.ResultsError, match="cannot find any mh-history file"):
+        pydyn.dynare(str(tmp_path / "m.mod"), quiet=True)

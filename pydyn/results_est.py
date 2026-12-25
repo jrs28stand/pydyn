@@ -909,6 +909,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
                     mc = self._run_chains(est, mode)
+                    if (smc or dime) and self.opt_flag("smc_posterior_mode_estimation"):
+                        self._smc_mode_only(est, mc, old_dr, mc_)
+                        return
                     theta = self._set_posterior(est, mc, mode)
                     if not smc and not dime and ("posterior_mode" not in self.oo_ or mh_replic > 0
                                     and est.options["posterior_sampling_method"] == "slice"):
@@ -2791,6 +2794,44 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self.gfx.write_mat(f"{self.dname_dir().name}/Output/{self.name}_mh_mode",
                            {"xparam1": mode.reshape(-1, 1), "hh": _rl.inv(cov) if _rl.exact() else np.linalg.inv(cov), "fval": float(lp[k]),
                             "parameter_names": names})
+
+    def _smc_mode_only(self, est, mc, old_dr, mc_):
+        """``dynare_estimation_1.m``, ``smc_posterior_mode_estimation``: ``compute_posterior_covariance_matrix`` on the particles
+        (hssmc) or on all iterations of the chains (dime_mcmc), the point with the highest kernel and the standard deviations into
+        ``oo_.posterior_mode`` and ``posterior_std_at_mode``; the function returns there.  With ``dsmh`` and ``online`` it looks for
+        Metropolis-Hastings files, which these samplers do not write, and stops."""
+        R = _R()
+        method = est.options["posterior_sampling_method"]
+        if method not in ("hssmc", "dime_mcmc"):
+            msg = f"Estimation::load_mh_file: I cannot find any mh-history file in {self.name}/metropolis!"
+            raise R.ResultsError(f"estimation: smc_posterior_mode_estimation with {method}: {msg} (Dynare 7.2 stops here)",
+                                 matlab_message=msg)
+        if method == "hssmc":
+            P = np.asarray(mc.particles, float)
+            k = int(np.argmax(np.asarray(mc.log_posterior, float)))
+            mode, dm = P[k], P - P.sum(axis=0) / len(P)
+            std = np.sqrt(np.diag(dm.T @ dm) / len(P))
+        else:
+            res = mc.dime
+            npar = res.chains.shape[2]
+            k = int(np.nanargmax(res.lprobs.ravel(order="F")))
+            niter = res.lprobs.shape[0]
+            mode = res.chains[k % niter, k // niter]
+            std = np.sqrt(np.diag(np.atleast_2d(np.cov(res.chains.reshape(-1, npar, order="F"), rowvar=False))))
+        self._add_oo("posterior_mode", self._param_tree(est, mode, "oo_.posterior_mode"))
+        self._add_oo("posterior_std_at_mode", self._param_tree(est, std, "oo_.posterior_std_at_mode"))
+        if method == "hssmc":
+            md = R.rstruct("oo_.MarginalDensity")
+            md["hssmc"] = _F(float(mc.log_marginal_density))
+            self.set_oo("MarginalDensity", md)
+        try:                                               # set_state_space.m: oo_.dr.order_var, inv_order_var
+            self._solve_dr_at_current()
+        except _BlanchardKahnError:
+            pass
+        self._partial_dr(old_dr)
+        self.set_oo("gui", R.struct_set(self.oo_["gui"], "ran_estimation", np.bool_(True)))
+        self._est_ctx = {"est": est, "mode": None, "mc": mc, "theta": np.asarray(mode, float)}
+        self._install_dataset_objects()
 
     def _set_metropolis_dime(self, est, mc):
         """GetPosteriorMeanVariance.m for isdime.  It divides by size(chains,1), which is the number of parameters after its

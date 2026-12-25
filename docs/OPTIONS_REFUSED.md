@@ -61,6 +61,7 @@ The other A rows are still refused.
 - **`options_.DynareRandomStreams.seed` written by a MATLAB line** seeds the chains and samplers, as in Dynare (equal to
   Octave). `global_stream` has no effect. `algo` stays refused: it would switch Octave to other generators.
 - **`mode_file` with `online`, `dime_mcmc`, `hssmc`, `dsmh`** gives the starting values, as in Dynare (equal to Octave).
+- **`options_.smc_posterior_mode_estimation`** (`hssmc`, `dime_mcmc`): equal to Octave. With `dsmh` and `online` Dynare stops.
 - **`prefilter` with the online sampler at order 1**: equal to Octave.
 - **`nonlinear_filter_initialization=2` with the online sampler** (orders 1 to 3): equal to Octave. At order 1 the online
   sampler also ignored `nonlinear_filter_initialization=3` and `resampling_threshold` without saying so; both are honoured now.
@@ -92,7 +93,6 @@ The other A rows are still refused.
 | `updated_covariance` (estimation, calib_smoother, shock_decomposition) | Asks for the covariance of updated variables | no effect (R: identical; no filter reads it) | nothing to do | small, 0.3 h |
 | `options_.analytic_Hessian` | How the Hessian is built with analytic derivatives | no effect on estimates (R: '', full, opg, asymptotic give identical mode and std with mode_compute 5; bad value: error) | yes | small, 0.5 h |
 | `options_.conditional_likelihood.order` | Order of the conditional likelihood | works, oddly: any value but 1 gives the ordinary likelihood (R) | yes | small, 0.3 h |
-| `options_.smc_posterior_mode_estimation` | After SMC, report the mode from the particles and stop | works (S) | mostly | small, 1 h |
 | `options_.simpsa.*` (8 settings) | Settings of the simpsa optimiser (mode_compute=10) | works (S) | yes (port takes them through `optim=`) | small, 1 h |
 | `options_.cmaes.LogModulo`, `.LogTime`, `.SaveVariables`, `.WarnOnEqualFunctionValues` | Logging, saving and warnings of cmaes | no effect on numbers (S) | nothing to do | small, 0.3 h |
 | Estimated initial states with: slice options, heteroskedastic or diffuse filter, prior restrictions, newrat's outer product | Rare combinations | works or unknown (S, not run) | partly | medium, 4 h |

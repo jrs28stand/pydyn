@@ -182,6 +182,7 @@ PF_MATLAB_FLAGS = ("linear_approximation", "endogenous_terminal_period", "no_hom
                    "simul.homotopy_linearization_fallback", "simul.homotopy_marginal_linearization_fallback", "simul.steady_tolf",
                    "simul.steady_tolx", "simul.steady_maxit", "simul.steady_solve_algo", "pfwee.constant_simulation_length", "periods")
 HONOURED_MATLAB_OPTIONS = {
+    "smc_posterior_mode_estimation": "results_est",
     "DynareRandomStreams.seed": "results",          # the seed of the chains and samplers (results.py)
     **{f: "perfect_foresight" for f in PF_MATLAB_FLAGS if f != "periods"},
     # OBC methods behind the OccBin commands (pydyn/occbin.py, occbin_estimation.py read these native lines)
@@ -251,7 +252,7 @@ UNREAD_OPTIONS = (
      "mcppath.t mcppath.ub occbin.write_regimes.filename plot_shock_decomp.q2a plot_shock_decomp.q2a.qname "
      "prior_restrictions prior_restrictions.routine prior_restrictions.status "
      "simul.first_simulation_period.freq simul.first_simulation_period.time simul.last_simulation_period.freq "
-     "simul.last_simulation_period.time smc_posterior_mode_estimation steadystate_flag"),
+     "simul.last_simulation_period.time steadystate_flag"),
     ('noeffect', 'Dynare 7.2 never uses what a MATLAB line writes there: it reads it nowhere or sets it itself first',
      "ep.replic_nbr ep.stochastic.method global_init_file irf_matching_file.path lmmcp.lb lmmcp.ub "
      "marginal_data_density number_of_observed_variables obs_nbr occbin.shock_decomp.i_var occbin.simul.irfshock "
