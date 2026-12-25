@@ -143,3 +143,5 @@ Traced on 25 December 2026, term by term, at the parameter vectors Octave evalua
    terms from the eighth period.
 
 To close the gap the OccBin solver, its rules and both filters, compiled kernels included, need Octave's operation order (about a day).
+Changing the filter alone (step 2) moves the search's end point on the small model from 2.5e-4 to 2.7e-5 of Octave's (relative,
+largest parameter difference), not to zero; it is not applied, as it also switches the compiled filter off in Octave mode.
