@@ -14,8 +14,7 @@ DATA = Path(__file__).parent / "data" / "printing"
 NOISE = re.compile(r"^(-+|f at .*|Predicted improvement.*|lambda .*|Norm of dx.*|Improvement on .*|improvement < .*|normal step|"
                    r"warning: possible .*|back and forth .*|Cliff.*|RW Metropolis.*|Taking posterior.*|"
                    r"Estimation::mcmc: (?!Current acceptance).*|marginal density:.*|Initial value of the log posterior.*|"
-                   r"MCMC Inefficiency.*|Parameter +Block.*|(SE_\w+|rho|kap) +[\d.]+ +[\d.]+|DYNARE_SOLVE .*|"
-                   r"MODEL_DIAGNOSTICS.*|model_diagnostics: .*)$")
+                   r"MCMC Inefficiency.*|Parameter +Block.*|(SE_\w+|rho|kap) +[\d.]+ +[\d.]+|DYNARE_SOLVE .*)$")
 NUMBER = re.compile(r"-?\d+\.\d+(?:e[+-]\d+)?")
 
 
@@ -43,7 +42,7 @@ def run(tmp_path, name, capsys, text=None, **kw):
     return res, capsys.readouterr().out
 
 
-@pytest.mark.parametrize("name", ["a", "b2", "l", "c", "e", "f", "ml", "mlnp", "mom"])
+@pytest.mark.parametrize("name", ["a", "b2", "l", "c", "e", "f", "ml", "mlnp", "mom", "diag_a", "diag_c"])
 def test_tables_as_under_octave(name, tmp_path, capsys):
     _, out = run(tmp_path, name, capsys)
     ref = lines((DATA / f"{name}.octave.txt").read_text())

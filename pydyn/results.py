@@ -1296,8 +1296,9 @@ class _Core(CommandsMixin):
             self.print_resid()
         elif kind == "model_info":
             self.print_model_info()
-        elif kind == "model_diagnostics" and self._printing():
-            _ml._emit("model_diagnostics: pydyn does not run these checks.\n")
+        elif kind == "model_diagnostics" and not self.quiet:        # it only prints: nothing to do when quiet
+            from . import diagnostics
+            diagnostics.run(self)
         elif kind == "dsample":                         # dsample.m
             self.set_options("smpl", col([float(st["value1"]), float(st["value2"])]))
 
