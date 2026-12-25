@@ -197,3 +197,10 @@ show that the drivers work, **not** how good the methods are.
 `models.py` (truth, datasets `data/{model}_{k}.csv`, ME, parameter sets), `identify.py`, `optim2.py`, `fit2.py`, `queue.sh`,
 `jobs_full.py`, `mcmc.py`, `irf2.py`, `irfsum.py`, `summary.py`, `failures.py`, `overfit.py`, `sw5.py`, `agree.py`; ports
 `port_py.py`, `port.jl`, `portlib.jl`, `fit.jl`; diagnostics `pf*.jl`, `pf*.py`, `invert.py`, `start_o1.*`, `nullroot.*`.
+
+## Told "no measurement error" on nkbase (25 December, 23:15)
+
+The filters without particles have no usable likelihood on nkbase when they are told that the data have no measurement error, in datasets
+1 to 3 even at the true parameters: method a -1e22 (told 1e-6 of the variance: -5e5; 1e-4: -8e3; 0.1%: -1.2e3; the true 1%: -583),
+method b none.  With as many shocks as observables, nothing else can take up what the model misses.  A log likelihood below -1e12 is
+recorded as "no likelihood".  On sw and borrow the same cases have usable optima.

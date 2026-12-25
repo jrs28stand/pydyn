@@ -25,6 +25,9 @@ class Cache:
                 self._count(r["k"], r["l"], r["s"])
 
     def _count(self, k, l, s):
+        # beyond 1e12 the filter has exploded (nkbase told no measurement error: -1e22 at the truth, -1e184 elsewhere): no likelihood
+        if l is not None and not sum(l) > -1e12:
+            l = None
         self.d[k] = None if l is None else np.array(l)
         self.seconds += s
         self.n += 1
