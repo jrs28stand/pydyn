@@ -116,7 +116,7 @@ RESID_M_NAMES = ("static_resid_tt", "static_resid", "dynamic_resid_tt", "dynamic
 
 def failure_message(mod_file, res) -> str:
     """What to say about a failed run ``res`` of the preprocessor: its own output, or the known reason of a crash."""
-    if "bad_variant_access" in (res.stderr or ""):
+    if "bad_variant_access" in (res.stderr or "") + (res.stdout or ""):
         txt = _blank_comments_and_strings(Path(mod_file).read_text(errors="replace"))
         if re.search(r"\bmarkov_switching\b[^;]*\bduration\s*=\s*\[", txt):
             return ("the preprocessor of Dynare 7.2 crashes on markov_switching(duration = [vector]) (std::bad_variant_access). Give one number and "
