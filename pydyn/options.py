@@ -394,15 +394,11 @@ def warn_unhonoured_matlab_options(model) -> list:
     for _, name, v in getattr(model, "matlab_options_log", ()):
         final[name] = v
     bad = set()
-    read = ()
-    if getattr(model, "occbin_constraints", None):                 # OccbinEstimation and its smoother read these (occbin_filter.matlab_lines)
-        from .occbin_filter import DEFAULTS
-        read = {"occbin." + k for k in DEFAULTS if not k.startswith("simul.")}
     for name, v in final.items():
         if name in MATLAB_COSMETIC:
             continue
         for leaf in _leaves(name, v):
-            if leaf in HONOURED_MATLAB_OPTIONS or leaf in MATLAB_COSMETIC or leaf in read:
+            if leaf in HONOURED_MATLAB_OPTIONS or leaf in MATLAB_COSMETIC:
                 continue
             if any(leaf.startswith(h + ".") for h in HONOURED_MATLAB_OPTIONS):
                 continue

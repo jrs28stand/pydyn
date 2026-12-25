@@ -51,9 +51,9 @@ with csminwel, so earlier mode results are unchanged.
   `obc_method='occbin'` is an error.
 - `obc_milp_time_limit` (attribute, default None = the solver's default 0): see 1c.
 
-**Lines `options_.occbin.<name> = value;` in the .mod file.** `OccbinEstimation(model, ...)` reads the lines for the likelihood, the filter, the smoother
-and the solver, in their order among the `occbin_setup` commands (since 25 December 2026; before, only `pydyn.dynare()` did). Arguments of the class win. It also
-reads `options_.qz_criterium`. Other lines that it does not use are named in a warning when the file is loaded.
+**Lines `options_.occbin.<name> = value;` in the .mod file.** `pydyn.dynare()` uses them. If you load the file and call `OccbinEstimation(model, ...)`
+yourself, only the `obc_*` lines and `options_.qz_criterium` count. For all other lines a warning is given when the file is loaded: pass the values
+as an argument instead, for example `occbin={"likelihood.maxit": 50}`.
 
 **`likelihood_periodic_solution`** (off, as in Dynare). Where the search for the regimes does not converge, the filter normally rejects the parameter
 vector. With this option it goes on with regimes that violate the constraint. The likelihood is then finite but can be hundreds or
