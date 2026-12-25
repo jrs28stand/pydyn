@@ -57,6 +57,8 @@ def q_arrays(model, nobs, first_obs=1, first_date=None):
                 periods = periods[(periods >= first_obs) & (periods <= nobs + first_obs)]
                 k = periods - first_obs
             out[i, k] = v ** 2
+    if np.any(~np.isnan(Qvalue) & ~np.isnan(Qscale)):          # dynare_estimation_init.m
+        raise ValueError('Scale and value defined for the same shock in the same period with "heteroskedastic_shocks".')
     return Qvalue, Qscale
 
 

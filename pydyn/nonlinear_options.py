@@ -111,8 +111,6 @@ def _shock_arrays(est):
         values, scales = heteroskedastic.q_arrays(est.model, est.nobs, int(est.options_first_obs), getattr(est, "first_date", None))
     except ValueError as exc:
         raise EstimationError(str(exc)) from None
-    if np.any(~np.isnan(values) & ~np.isnan(scales)):          # dynare_estimation_init.m
-        raise EstimationError('Scale and value defined for the same shock in the same period with "heteroskedastic_shocks".')
     return values[:, :est.nobs], scales[:, :est.nobs]          # (the last column is for the forecast after the sample)
 
 

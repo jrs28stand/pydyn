@@ -814,7 +814,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                         and est.particle.filter_algorithm == "enkf":
                     from .dynare_bugs import warn_outer
                     warn_outer("estimation: the smoother option does nothing with filter_algorithm=enkf: call smoother(theta) of a "
-                               "pydyn.estimation.NonlinearEstimation object for the ensemble smoother", UserWarning)
+                               "pydyn.nonlinear_estimation.NonlinearEstimation object for the ensemble smoother", UserWarning)
                 theta = est.x0
                 mode = None
                 x_start = None
@@ -865,7 +865,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 qv, qs = heteroskedastic.q_arrays(est.model, est.nobs, int(est.options_first_obs),
                                                   getattr(est, "first_date", None))
             except ValueError as exc:
-                raise R.ResultsError(f"estimation: {exc}") from None
+                raise R.ResultsError(f"estimation: {exc}", matlab_message=str(exc)) from None
             self.set_M("heteroskedastic_shocks.Qvalue", R.mat(qv))
             self.set_M("heteroskedastic_shocks.Qscale", R.mat(qs))
         self._set_likelihood_at_initial_parameters(est, mode_file)
@@ -990,6 +990,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             if mc is not None and (self.opt_flag("smoother") or self.opt("filter_step_ahead") or self.opt_flag("filtered_vars")
                                    or h_fc > 0):
                 raise R.ResultsError("estimation: Particle Smoothers are not yet implemented.")
+            if mc is None:
+                self._warn_no_particle_outputs(est, h_fc)
             self._partial_dr(old_dr)
             self.set_oo("gui", R.struct_set(self.oo_["gui"], "ran_estimation", np.bool_(True)))
             self._est_ctx = {"est": est, "mode": mode, "mc": mc, "theta": theta}
@@ -1657,6 +1659,20 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self.set_oo(parent, R.struct_set(self.oo_[parent], name, s))
         if parent is None or name == "Trend":
             self.fig_pm3(name, s, names)
+
+    def _warn_no_particle_outputs(self, est, h_fc):
+        """``dynare_estimation_1.m`` returns after the mode when a nonlinear filter is used: the smoother, the filtered variables and
+        the forecast that were asked for are not computed, and Dynare does not say so."""
+        enkf = est.particle.filter_algorithm == "enkf"                   # (the smoother has its own message then)
+        asked = [k for k, on in (("smoother", self.opt_flag("smoother") and not enkf),
+                                 ("filtered_vars", self.opt_flag("filtered_vars")),
+                                 ("filter_step_ahead", bool(self.opt("filter_step_ahead"))), ("forecast", h_fc > 0)) if on]
+        if asked:
+            from .dynare_bugs import warn_outer
+            warn_outer(f"estimation: {', '.join(asked)} with a nonlinear filter (order={est.order}) is ignored, as in Dynare 7.2, which "
+                       "says nothing: nothing is written to oo_ for it. For these results estimate at order=1; for smoothed states "
+                       "at order 2 use the ensemble smoother (pydyn.nonlinear_estimation.NonlinearEstimation with "
+                       "filter_algorithm='enkf', then .smoother(theta)).", UserWarning)
 
     def _refuse_outputs_without_extensions(self, est, h_fc):
         """Smoothed variables and forecasts do not exist for the nonlinear filters: Dynare returns without them after the mode, or stops
