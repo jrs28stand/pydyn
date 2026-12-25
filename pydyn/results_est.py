@@ -20,6 +20,7 @@ from . import matlab as _ml
 from .dynare_bugs import dynare_bug
 from .perturbation import BlanchardKahnError as _BlanchardKahnError, dr_ordering
 from .steady import SteadyStateError as _SteadyStateError
+from .samplers import SamplerError as _SamplerError
 from .matlab import Cell, MatlabError, Struct, Tainted, Unsupported, farr, truth, _F
 from .results_post import PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMixin, ModeCheckMixin, FileOutputMixin, EstimationChecksMixin
 
@@ -730,6 +731,17 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             raise R.ResultsError("estimation: posterior_sampling_method='online' (the Liu & West filter of "
                                  "online_auxiliary_filter.m) is not implemented by pydyn.dynare()")
         smc = self.opt("posterior_sampler_options.posterior_sampling_method", None) in ("hssmc", "dsmh")
+        dime = self.opt("posterior_sampler_options.posterior_sampling_method", None) == "dime_mcmc"
+        if dime:                                    # dynare_estimation_1.m: issmc, no mode search and no load_mh_file
+            mh_replic = 0                           # (issmc: options_.mh_replic = 0, so the classical smoother runs too)
+            self.set_options("mh_replic", _F(0.0))
+            left.update({"load_mh_file": np.bool_(False), "mode_compute": _F(0.0), "mh_replic": _F(0.0)})
+            if float(self.opt("prior_trunc", 1e-10) or 0):
+                print("estimation: DIME requires no prior truncation. Resetting options_.prior_trunc=0.")
+                self.set_options("prior_trunc", _F(0.0))
+                left.update({"prior_trunc": _F(0.0)})
+            if self.opt("mode_file", None):
+                raise R.ResultsError("estimation: mode_file with the dime_mcmc sampler is not supported by pydyn.dynare()")
         if smc or slice_prior:                      # check_posterior_sampler_options.m, dynare_estimation_1.m
             left.update({"mode_compute": _F(0.0), "cova_compute": _F(0.0)})
         if smc:
@@ -763,7 +775,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 self._refuse_selected_variables(est, mh_replic)
                 self._attach_prior_restrictions(est)
                 self._initial_estimation_checks(est)
-                if particle and not smc and str(est.options["mode_compute"]) != "11":
+                if particle and not smc and not dime and str(est.options["mode_compute"]) != "11":
                     self._particle_check_likelihood(est)
                 mc_ = est.options["mode_compute"]
                 mode_file = est.options["mode_file"]
@@ -787,7 +799,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     out_ = (theta < est.lb) | (theta > est.ub)
                     theta[out_] = est.prior.p1[out_]
                     mc_, mode_file = 0, None
-                if smc:
+                if smc or dime:
                     # dynare_estimation_1.m: issmc -> options_.mode_compute = 0 (no optimiser), mh_replic = 0, load_mh_file = false
                     mc_ = 0
                 est.optimizer_options = self.options_
@@ -861,19 +873,19 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self._add_oo(nm, tree)
         # dynare_estimation_1.m returns right after the smoother when mode_compute=0 and there is no mode file: no MCMC
         # (order 1 only; the nonlinear filters go on)
-        early = mode is None and not smc and not slice_prior and not particle
+        early = mode is None and not smc and not dime and not slice_prior and not particle
         self._est_left["early"] = early or particle
-        load_mh = bool(self.opt_flag("load_mh_file")) and not smc
-        if (mh_replic > 0 or smc or load_mh) and not early and est.prior.is_bayesian:    # any(pshape>0) && (mh_replic || load_mh_file)
+        load_mh = bool(self.opt_flag("load_mh_file")) and not smc and not dime
+        if (mh_replic > 0 or smc or dime or load_mh) and not early and est.prior.is_bayesian:    # any(pshape>0) && (mh_replic || load_mh_file)
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
                     mc = self._run_chains(est, mode)
                     theta = self._set_posterior(est, mc, mode)
-                    if not smc and ("posterior_mode" not in self.oo_ or mh_replic > 0
+                    if not smc and not dime and ("posterior_mode" not in self.oo_ or mh_replic > 0
                                     and est.options["posterior_sampling_method"] == "slice"):
                         self._set_mh_mode(est, mc)
-            except (EstimationError, NotImplementedError, ValueError) as exc:
+            except (EstimationError, NotImplementedError, ValueError, _SamplerError) as exc:
                 raise R.ResultsError(f"estimation: {exc}") from None
         theta_final = theta
         if mh_prior_start:
@@ -919,7 +931,11 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if mh_prior_start:              # set_all_parameters(xparam1) at the prior mode: M_ changes, oo_.dr does not
             _apply_theta(theta_final)
             theta = theta_final
-        if mc is not None and not smc:
+        if dime and mc is not None:
+            self._set_metropolis_dime(est, mc)
+            self.tex_posterior_mean(est)
+            self.fig_prior_posterior(est)
+        elif mc is not None and not smc:
             self._mcmc_diagnostics(est, mc)
             self._set_metropolis(est, mc)
             self.tex_posterior_mean(est)
@@ -943,7 +959,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             return
         posterior_stats = mc is not None and (self.opt_flag("smoother") or bool(self.opt("filter_step_ahead"))
                                               or self.opt_flag("filtered_vars") or h_fc > 0)
-        bayes_smoother = mc is not None and self.opt_flag("smoother")
+        bayes_smoother = mc is not None and self.opt_flag("smoother") and not dime
         if posterior_stats:
             self._posterior_statistics(est, mc, st_vars, h_fc)
         if bayes_smoother or (early and not self.opt_flag("smoother")):
@@ -977,7 +993,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     if keep_ss is not None:
                         self.set_oo("steady_state", keep_ss)
                 self.fig_classical_smoother(res, self._estimated_me_count(est))
-                if h_fc > 0 and mc is None:
+                if h_fc > 0 and (mc is None or dime):
                     self._forecast_at_mode(res, st_vars, h_fc)
         self.set_oo("gui", R.struct_set(self.oo_["gui"], "ran_estimation", np.bool_(True)))
         self._est_ctx = {"est": est, "mode": mode, "mc": mc, "theta": theta}      # what conditional_forecast's parameter sets read
@@ -1125,6 +1141,12 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         smc = est.options["posterior_sampling_method"] in ("hssmc", "dsmh")
         if smc:
             mc = est.sample(mode=mode, rng="octave", seed=int(seed), **kw)
+        elif est.options["posterior_sampling_method"] == "dime_mcmc":
+            from . import dime as _dime
+            res = est.sample(mode=mode, rng="octave", seed=int(seed), **kw)
+            _dime.save(res, self.gfx.write_mat, self.dname_dir().name)
+            mc = res.as_mcmc()
+            mc.dime, mc.final_rng = res, res.final_rng
         else:
             # posterior_sampler.m: the chains and their files <fname>/metropolis/ (pydyn.mh_files), then CutSample.m
             from . import mh_files
@@ -1181,7 +1203,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         ``ceil(MaxNumberOfBytes/(npar+2)/8)``; when B equals the kept draws per chain prior_posterior_statistics
         takes the first B pooled draws instead (GetAllPosteriorDraws)."""
         nb, total = mc.draws.shape[0], mc.draws.shape[1]
-        drop = float(self.opt("mh_drop", 0.5))
+        drop = self._mc_drop(mc)
         first = int(np.floor(drop * total))                         # 0-based index of FirstDraw
         per_chain = total - first
         lp = getattr(mc, "log_posterior", None)
@@ -1191,6 +1213,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             if lp is not None:
                 self._subsample_logpost = np.array(np.asarray(lp)[:, first:].ravel()[:B], float)
             return np.array(pooled[:B], float)
+        if getattr(mc, "dime", None) is not None:
+            return self._dime_subsample(mc, B)
         max_runs = int(np.ceil(float(self.opt("MaxNumberOfBytes", 1e8)) / (npar + 2) / 8))
         u = self.rng.u.uniforms(2 * B)
         chain = np.ceil(u[0::2] * nb).astype(int)                   # 1-based
@@ -1223,7 +1247,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                                          "are not stored)")
         else:
             nb, total = mc.draws.shape[0], mc.draws.shape[1]
-            drop = float(self.opt("mh_drop", 0.5))
+            drop = self._mc_drop(mc)
             per_chain = total - int(np.floor(drop * total))
             sub = self.opt("sub_draws", None)
             B = int(min(float(self.opt("posterior_max_subsample_draws", 1200)), np.ceil(per_chain * nb))) if sub is None else int(sub)
@@ -2516,9 +2540,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         from .posterior import posterior_statistics, modified_harmonic_mean
         R = _R()
         smc = hasattr(mc, "log_marginal_density")
+        dime = getattr(mc, "dime", None)
         if smc:         # GetAllPosteriorDraws.m: all the particles (no burn-in), as one chain
             mc_smc, mc = mc, mc.as_mcmc()
-        stats = posterior_statistics(mc, est, drop=0.0 if smc else est.options.get("mh_drop"))
+        stats = posterior_statistics(mc, est, drop=0.0 if smc or dime is not None else est.options.get("mh_drop"))
         self._posterior_stats = stats
         for field, vals in (("posterior_mean", stats.mean), ("posterior_hpdinf", stats.hpd_inf),
                             ("posterior_hpdsup", stats.hpd_sup), ("posterior_median", stats.median),
@@ -2531,6 +2556,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self._put_param(den, name, R.mat(np.asarray(stats.density[j], float)))
         self._add_oo("posterior_deciles", dec)
         self._add_oo("posterior_density", den)
+        if dime is not None:            # no marginal density; the mode is the best point of all iterations
+            self._set_dime_mode(est, dime)
+            return np.asarray(stats.mean, float)
         md = self.oo_.get("MarginalDensity")
         new = R.rstruct("oo_.MarginalDensity")
         if isinstance(md, Struct):
@@ -2571,6 +2599,63 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         post = new
         post["metropolis"] = met
         self.set_oo("posterior", post)
+
+    def _mc_drop(self, mc):
+        """The share of each chain Dynare discards: none of a DIME run's kept draws."""
+        return 0.0 if getattr(mc, "dime", None) is not None else float(self.opt("mh_drop", 0.5))
+
+    def _set_dime_mode(self, est, res):
+        """dynare_estimation_1.m for isdime: oo_.lprob (trace_plot_dime.m, unless nodiagnostic) and the mode of
+        compute_posterior_covariance_matrix.m: the point with the highest kernel of all iterations."""
+        R = _R()
+        if not self.opt_flag("nodiagnostic"):
+            self.set_oo("lprob", R.mat(res.lprobs[res.first:]))           # trace_plot_dime.m returns the kept rows
+            self.fig_dime_trace(res)
+        lp = res.lprobs.ravel(order="F")
+        k = int(np.nanargmax(lp))
+        niter = res.lprobs.shape[0]
+        mode = res.chains[k % niter, k // niter]
+        npar = res.chains.shape[2]
+        self._add_oo("posterior_mode", self._param_tree(est, mode, "oo_.posterior_mode"))
+        self._add_oo("posterior_std_at_mode", self._param_tree(est, np.full(npar, np.nan), "oo_.posterior_std_at_mode"))
+        allc = res.chains.reshape(-1, npar, order="F")
+        from . import reflapack as _rl
+        from .dime import _mean_cov
+        cov = _mean_cov(allc)[1]
+        names = np.array(list(est.names), dtype=object).reshape(-1, 1)
+        self.gfx.write_mat(f"{self.dname_dir().name}/Output/{self.name}_mh_mode",
+                           {"xparam1": mode.reshape(-1, 1), "hh": _rl.inv(cov) if _rl.exact() else np.linalg.inv(cov), "fval": float(lp[k]),
+                            "parameter_names": names})
+
+    def _set_metropolis_dime(self, est, mc):
+        """GetPosteriorMeanVariance.m for isdime.  It divides by size(chains,1), which is the number of parameters after its
+        transpose, not the number of draws (dime_posterior_mean_divisor)."""
+        from .dime import bug
+        R = _R()
+        P = mc.dime.kept().T
+        n = P.shape[0] if bug("dime_posterior_mean_divisor", self.model) else P.shape[1]
+        mean = np.add.accumulate(P, axis=1)[:, -1] / n
+        dm = P - mean[:, None]
+        post = self.oo_.get("posterior")
+        new = R.rstruct("oo_.posterior")
+        if isinstance(post, Struct):
+            new.update(post)
+        met = R.rstruct("oo_.posterior.metropolis")
+        met["mean"] = R.col(mean)
+        met["Variance"] = R.mat(dm @ dm.T / n)
+        new["metropolis"] = met
+        self.set_oo("posterior", new)
+
+    def _dime_subsample(self, mc, B):
+        """get_posterior_subsample.m for isdime: ``ceil(rand(B,1)*draws)``, with replacement."""
+        from .dime import bug
+        res = mc.dime
+        kept = res.kept()
+        idx = np.ceil(self.rng.u.uniforms(B) * len(kept)).astype(int) - 1
+        # posterior.lprobs(DrawNumbers): an index into all iterations, while DrawNumbers counts the kept ones
+        lp = res.lprobs if bug("dime_logpost_index", self.model) else res.lprobs[res.first:]
+        self._subsample_logpost = np.array(lp.ravel(order="F")[idx], float)
+        return np.array(kept[idx], float)
 
     # ------------------------------------------------------------------ mode_compute = a user function
     _OBJ = "__pydyn_objective__"

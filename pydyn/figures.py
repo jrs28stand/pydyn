@@ -16,6 +16,8 @@ from __future__ import annotations
 
 from .latex import datestr_now
 
+from pathlib import Path
+
 import numpy as np
 
 
@@ -222,6 +224,33 @@ class FiguresMixin:
             d0 = data_start_date(opts["datafile"], self.model.json_dir.parents[2])
         d0 = Date(1, 1) if d0 is None else d0
         return d0 + (int(getattr(res, "first_obs", 1)) - 1)
+
+    # ------------------------------------------------------------------ DIME
+    def fig_dime_trace(self, res):
+        """trace_plot_dime.m: the log posterior kernels of the ensemble over the iterations."""
+        if not self.fig_on():
+            return
+        lp, tune = res.lprobs, res.tune
+        niter, nchain = lp.shape
+        top, low = float(np.max(lp[-1])), float(np.min(lp[-1]))
+        ulim = top * 1.2 if top > 0 else top / 1.2
+        llim = low / 5 if low > 0 else low * 5
+        g = self.gfx
+        g.figure("DIME Convergence Diagnostics")
+        g.axes([0.13, 0.11, 0.775, 0.815])
+        g.hold()
+        cut = max(niter - tune, 0)
+        for i in range(nchain):
+            if cut:
+                g.plot(np.arange(1, cut + 1), lp[:cut, i], color=(0.851, 0.3255, 0.098))
+            g.plot(np.arange(max(cut, 1), niter + 1), lp[max(cut, 1) - 1:, i], color=(0, 0.4471, 0.7412))
+        g.ylim([llim, ulim])
+        stem = f"{self.name}/graphs/{self.name}_trace_lprob"
+        self._fig_save(stem)
+        if self.opt_flag("TeX") and "eps" in [str(f) for f in np.atleast_1d(self.opt("graph_format", "eps"))]:
+            Path(stem + ".tex").write_text(
+                "\\begin{figure}[H]\n\\centering \n" + f"\\includegraphics[width=0.8\\textwidth]{{{stem}}}\n"
+                + "\\caption{Ensemble traces of posterior densities for DIME.}\n\\label{Fig:DIME_trace}\n\\end{figure}\n\n")
 
     def fig_shock_decomposition(self, i_var, init_cond=False, forecast_type=None):
         """``graph_decomp.m`` for the plain case of ``plot_shock_decomposition`` (one stacked-bar figure per variable)."""

@@ -286,6 +286,12 @@ Dynare: `dynare_minimize_objective.m`. pydyn: `Estimation.mode` (`estimation.py`
 |---|---|---|---|---|---|---|---|
 | BG1 | `bgp.write`, the generated `bgpfun` | the text of `+<fname>/bgpfun.m`, run by MATLAB | the same text, interpreted (the model's `dynamic_resid`/`dynamic_g1` from the preprocessor); `pydyn.bgp.bgpfun` for Python (compiled residuals and Jacobian) | EXACT | 1 | `tests/test_bgp.py` | none |
 
+## 13e. DIME sampler
+
+| # | Option / place | Dynare | pydyn now | Current | Target | Evidence | Action |
+|---|---|---|---|---|---|---|---|
+| D1 | `posterior_sampling_method='dime_mcmc'` | `smc/dime.m`, `logsumexp.m`, `randi`, `chol`, `cov` | `pydyn/dime.py`, statement for statement; Octave's generators and `randi` algorithm | EXACT | 1 | `tests/test_dime.py` | 4 behaviours of Dynare kept and keyed (`dime.AS_DYNARE`) |
+
 ## 14. Implicit choices: Octave built-ins and toolbox routines
 
 | # | Routine Dynare calls (where) | Octave's method | pydyn now | Current | Target | Evidence | Action |

@@ -31,7 +31,8 @@ Sequential Monte Carlo (``matlab/estimation/smc``): :func:`hssmc` (Herbst and Sc
 Estimated initial states (``estimate_initial_states_endogenous_prior``, slice sampler only): ``draw_init_state_from_smoother`` (the
     default with the option; :mod:`pydyn.init_states`), for one new chain started at the prior mode, without ``rotated``,
     ``use_prior_draws``, ``slice_initialize_with_mode``, ``fast_likelihood_evaluation_for_rejection``.
-Refused: ``'dime_mcmc'`` and ``'online'`` (not ported), ``draw_init_state_with_rotated_slice`` (rotated_slice_sampler.m with
+``'dime_mcmc'`` is in :mod:`pydyn.dime`.
+Refused: ``'online'`` (not ported), ``draw_init_state_with_rotated_slice`` (rotated_slice_sampler.m with
     estimated initial states), ``draw_init_state_from_smoother`` without estimated initial states, and ``maximize`` /
     ``maximize_using_mh_bounds``.
 
@@ -73,10 +74,9 @@ RWMH = "random_walk_metropolis_hastings"
 SLICE = "slice"
 TARB = "tailored_random_block_metropolis_hastings"
 IMH = "independent_metropolis_hastings"
-IMPLEMENTED = (RWMH, SLICE, TARB, IMH, "hssmc", "dsmh")
+IMPLEMENTED = (RWMH, SLICE, TARB, IMH, "hssmc", "dsmh", "dime_mcmc")
 SMC = ("hssmc", "dsmh")
-_NOT_PORTED = {"dime_mcmc": "the DIME ensemble sampler (dime.m) is not ported",
-               "online": "the online auxiliary particle filter (online_auxiliary_filter.m) needs nonlinear filters, "
+_NOT_PORTED = {"online": "the online auxiliary particle filter (online_auxiliary_filter.m) needs nonlinear filters, "
                          "which pydyn's estimation does not have"}
 
 # default_option_values.m (posterior_sampler_options.*)
@@ -93,6 +93,8 @@ DEFAULTS = {
     IMH: dict(proposal_distribution="rand_multivariate_normal", use_mh_covariance_matrix=0, save_tmp_file=0),
     "hssmc": dict(steps=25, **{"lambda": 2}, particles=20000, scale=0.5, acpt=1.0, target=0.25),
     "dsmh": dict(H=25, M=20, N=200, G=10, K=10, alpha0=0.2, alpha1=0.3, tau=10),
+    # nchain (5 per parameter), tune (ceil(50000/nchain)) and gamma (2.38/sqrt(2 npar)) are worked out by pydyn.dime
+    "dime_mcmc": dict(niter=1500, aimh_prob=0.1, sigma=1e-5, df_proposal_dist=10, rho=0.999, nchain=None, tune=None, gamma=None),
 }
 #: options each sampler accepts (check_posterior_sampler_options.m); others give Dynare's "Unknown option" warning
 _ACCEPTED = {
@@ -107,9 +109,10 @@ _ACCEPTED = {
             "draw_init_state_with_rotated_slice", "maximize", "maximize_using_mh_bounds", "mode_compute"},
     "hssmc": {"target", "steps", "scale", "particles", "lambda"},
     "dsmh": {"H", "M", "N", "G", "K", "tau", "alpha0", "alpha1"},
+    "dime_mcmc": {"nchain", "niter", "tune", "aimh_prob", "sigma", "gamma", "df_proposal_dist", "rho"},
 }
 _WARN_NAME = {RWMH: "rwmh_sampler", TARB: "tarb_sampler", IMH: "imh_sampler", SLICE: "slice_sampler",
-              "hssmc": "hssmc", "dsmh": "dsmh"}
+              "hssmc": "hssmc", "dsmh": "dsmh", "dime_mcmc": "dime"}
 
 
 class SamplerError(Exception):
@@ -117,7 +120,7 @@ class SamplerError(Exception):
 
 
 #: the sampler of each struct options_.posterior_sampler_options.<name> (default_option_values.m)
-_STRUCTS = {"rwmh": RWMH, "tarb": TARB, "slice": SLICE, "imh": IMH, "hssmc": "hssmc", "dsmh": "dsmh"}
+_STRUCTS = {"rwmh": RWMH, "tarb": TARB, "slice": SLICE, "imh": IMH, "hssmc": "hssmc", "dsmh": "dsmh", "dime": "dime_mcmc"}
 
 
 def _whole(v):
@@ -1244,6 +1247,11 @@ def sample(est, method=None, *, replic=None, nblocks=None, mode=None, cov=None, 
             raise NotImplementedError("mh_tune_jscale with a Student proposal or rng='octave' is not implemented")
     spec = o["posterior_sampler_options"] if sampler_options is None else sampler_options
     opts = globals()["sampler_options"](method, spec, est)
+    if method == "dime_mcmc":
+        if load is not None or save is not None:
+            raise SamplerError(f"{method}: load and save are not supported for SMC samplers")
+        from .dime import dime
+        return dime(est, opts, seed=seed, rng=rng, random=random, verbose=verbose)
     if method in SMC:
         if load is not None or save is not None:
             raise SamplerError(f"{method}: load and save are not supported for SMC samplers")

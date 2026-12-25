@@ -70,8 +70,7 @@ corresponding function does, with the settings of the ``.mod`` file as defaults.
 Every other option of the ``estimation`` command is listed in ``unsupported_options`` and reported
 once in an ``UnsupportedOptionWarning`` (display-only options excepted).
 
-Still refused or not available (the maintained list is docs/GAPS.md): ``mode_compute`` 11-13 and 102, the samplers ``dime_mcmc``
-and ``online``, posterior distributions of ``smoothed_state_uncertainty``, and the smoother for non-stationary
+Still refused or not available (the maintained list is docs/GAPS.md): ``mode_compute`` 11-13 and 102, the ``online`` sampler, posterior distributions of ``smoothed_state_uncertainty``, and the smoother for non-stationary
 models.  An earlier version of this paragraph also listed orders above one, endogenous priors,
 prior restrictions, calibrated and correlated measurement-error covariances, ``mh_recover``, ``load_mh_file``, forecasts and
 ``mode_compute`` 2 and 10 as not implemented: those exist (order > 1: ``NonlinearEstimation``; the others here or in

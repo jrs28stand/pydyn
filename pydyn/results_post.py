@@ -36,7 +36,7 @@ class PosteriorAnalysisMixin:
     def _number_of_subdraws(self, mc):
         """set_number_of_subdraws.m: options_.sub_draws (set in options_), ``B`` and the error flag."""
         nb, total = mc.draws.shape[0], mc.draws.shape[1]
-        drop = float(self.opt("mh_drop", 0.5))
+        drop = self._mc_drop(mc)
         per_chain = total - int(np.floor(drop * total))
         sub = self.opt("sub_draws", None)
         B = int(min(float(self.opt("posterior_max_subsample_draws", 1200)), np.ceil(per_chain * nb))) if sub is None else int(sub)
