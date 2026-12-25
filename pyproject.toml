@@ -33,7 +33,7 @@ Repository = "https://github.com/jrs28stand/pydyn"
 packages = ["pydyn", "pydyn.heterogeneity", "pydyn.ms_sbvar", "pydyn.reporting", "pydyn.semistructural"]
 
 [tool.setuptools.package-data]
-pydyn = ["data/*.json", "_ckernels/*.c"]
+pydyn = ["data/*.json", "data/*.m", "_ckernels/*.c"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

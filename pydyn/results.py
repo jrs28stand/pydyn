@@ -1166,6 +1166,9 @@ class _Core(CommandsMixin):
                 body, funcs = _ml.parse(lines)
             except _ml.ParseError as exc:
                 raise ResultsError(f"MATLAB code in the .mod file cannot be parsed: {exc}") from None
+            if "occbin_make_chart" not in funcs and any(isinstance(x, str) and "occbin_make_chart(" in x for x in lines):
+                text = (Path(__file__).parent / "data" / "occbin_make_chart.m").read_text()
+                funcs = {**funcs, **_ml.parse(text)[1]}
         else:
             body, funcs = [_ml.Dyn(k, None) for k in range(len(sts))], {}
         self.I.base.funcs = funcs

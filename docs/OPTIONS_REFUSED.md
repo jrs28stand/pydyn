@@ -53,7 +53,7 @@ the `occbin_setup` particle-filter sub-settings.
   the diffuse filter are done too (`tests/test_occbin_smoother_fsa.py`, docs/GAPS.md).
 
 - **`occbin.plot_irfs` and `occbin.plot_regimes`** draw their figures and LaTeX files (`tests/test_occbin_plots.py`).
-  `plot_regimes` used to be skipped without a word. `occbin.make_chart` still draws nothing.
+  `plot_regimes` used to be skipped without a word. `occbin.make_chart` draws its figures too (`res.figures()`).
 
 - `options_.occbin.likelihood.status = false` (linear likelihood): done. It was silently ignored before.
 - **`options_.DynareRandomStreams.seed` written by a MATLAB line** seeds the chains and samplers, as in Dynare (equal to
@@ -88,10 +88,8 @@ The other rows of this table are done (see the two "Done" sections).
 | Name | What it does | Dynare | pydyn has the method? | Effort |
 |---|---|---|---|---|
 | Estimated initial states with: the slice sampler's `maximize` and multimodal rotated options, prior restrictions | Rare combinations. (With the heteroskedastic or the diffuse filter Dynare stops, and so does pydyn; newrat cannot occur: the option is for the slice sampler only) | works or unknown (S, not run) | partly | left refused: more than two hours |
-| `occbin.make_chart` | Free-form chart helper | works (S) | draws nothing | medium, 3 h |
 | The rest of `dseries` (`chain`, `backcast`, `insert`, other filters, tags, spreadsheets) | Rare transformations and formats | works | the common ones are done | large, 4 h; left refused |
 
-`occbin.make_chart` draws nothing and says so.
 
 ## C: keep refusing
 
