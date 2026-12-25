@@ -49,6 +49,7 @@ preprocessor (C++) on a `.mod` file, reads the JSON it writes, and does the nume
 | Bayesian VARs a la Sims (`bvar_density`, `bvar_forecast`, `bvar_irf`; [docs/BVAR.md](docs/BVAR.md)) | done, validated on Dynare's test files (Octave mode: bit-identical) |
 | Balanced growth path package (`bgp.write`, the generated `bgpfun`; [docs/BGP.md](docs/BGP.md)) | done (Octave mode: bit-identical on Dynare's test models) |
 | DIME ensemble sampler (`posterior_sampling_method='dime_mcmc'`; [docs/DIME.md](docs/DIME.md)) | done (Octave mode: bit-identical chains) |
+| Online particle sampler of Liu and West (`posterior_sampling_method='online'`; read [docs/ONLINE.md](docs/ONLINE.md) before using it) | done (Octave mode: bit-identical at orders 1 and 2; order 3 is close, then diverges with resampling) |
 | Semi-structural tools (`dyn_ols`, `sur`, `pooled_ols`, `pooled_fgls`, `olsgibbs`, `surgibbs`, `cherrypick`, `aggregate`, `equation.evaluate`, `plot_contributions`; optional part; [docs/SEMI_STRUCTURAL.md](docs/SEMI_STRUCTURAL.md)) | done, validated on Dynare's test files |
 | Solution when agents observe only the variables in `varobs` (`stoch_simul(partial_information)`, Pearlman, Currie and Levine 1986; [docs/PARTIAL_INFORMATION.md](docs/PARTIAL_INFORMATION.md)) | done, validated on Dynare's test files (Octave mode, bugs reproduced: bit-identical) and on models with a known solution; unlike Dynare, [no measurement error is added](#dynare-bug-pinfo-added-measurement-error) unless you ask |
 | `epilogue` block (`pydyn.epilogue`, applied to simulated or smoothed paths on request, as in Dynare) | done, validated |
@@ -2060,4 +2061,4 @@ their upstream terms. This project is not affiliated with the Dynare Team.
 - Fixed along the way (all orders): `evaluate_planner_objective` now writes its options (`ramsey.periods`, `ramsey.drop`) into
   `options_` and reads `M_.endo_histval` as it stands; the particle checks evaluate the likelihood once (a second evaluation
   drew a second `nonlinear_filter_initialization=2` simulation); `options_.ramsey_policy` is set as the preprocessor sets it.
-- Known gaps: the online (Liu-West) sampler (`particle/dsge_base_Liu_West`).
+- The online (Liu-West) sampler (`particle/dsge_base_Liu_West`) was added later (docs/ONLINE.md).

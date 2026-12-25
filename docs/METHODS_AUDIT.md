@@ -208,7 +208,7 @@ Dynare: `dynare_minimize_objective.m`. pydyn: `Estimation.mode` (`estimation.py`
 | 105 | `independent_metropolis_hastings` | IMH | ported (code) | EXACT | 1 | `estimation/independent_mh/fs2000_independent_mh`=match | none |
 | 106 | `slice` (rotated, `slice_initialize_with_mode`, `mode_files`) | slice sampler | ported; `draw_init_state_with_rotated_slice` refused (code) | EXACT / REFUSED | 1 / 3 | `estimation/MH_recover/fs2000_slice_recover`=match | none |
 | 107 | `hssmc`, `dsmh` | SMC samplers | `samplers.hssmc`, `samplers.dsmh` (code) | EXACT | 1 | `estimation/hssmc/dsge_base_hssmc`=match | none |
-| 108 | `dime_mcmc`; `online` | DIME; Liu-West | refused (`samplers._NOT_PORTED`; online excluded by decision) | REFUSED | 3 | | none |
+| 108 | `dime_mcmc`; `online` | DIME; Liu-West | ported (sections 13e, 13f) | EXACT | 1 | `tests/test_dime.py`, `tests/test_online.py` | |
 | 109 | `mh_tune_jscale` | `tune_mcmc_mh_jscale.m` | `posterior.tune_jscale` port (code) | EXACT | 1 | `tests/test_posterior.py::test_tune_jscale_matches_dynare` | none |
 | 110 | `mh_initialize_from_previous_mcmc`, `load_mh_file`, `mh_recover` | | ported (code) | EXACT | 1 | `estimation/fs2000_init_from_previous`=match, `estimation/MH_recover/*` | none |
 | 111 | `MCMC_jumping_covariance` | hessian / prior_variance / identity / file | `posterior.jumping_covariance` (bug correction documented) (code) | EXACT | 1 | | none |
@@ -453,3 +453,10 @@ Each entry gives the row, what happens, the fix and its size (S under a day, M o
 11. **`dr=cycle/logarithmic_reduction` in `estimation`/`osr`/`ramsey_policy`/`discretionary_policy` (row 49).** Port, by
     running the reduction there as `stoch_simul` does? Or approve QZ as category 2 with a warning? Looser tolerances are
     refused already.
+
+## 13f. Online sampler (Liu and West)
+
+| # | Method or option | Dynare | pydyn | Class | Octave mode | Evidence | Note |
+|---|---|---|---|---|---|---|---|
+| O1 | `posterior_sampling_method='online'`, orders 1-2 | `online/online_auxiliary_filter.m`, `solve_model_for_online_filter.m` | `pydyn/online.py`, statement for statement | EXACT | 1 | `tests/test_online.py` | 5 behaviours of Dynare kept and keyed (`online.AS_DYNARE`) |
+| O2 | the same at order 3 | the same, k-order solver | the same | EXACT up to the solver's rounding | 1 | `tests/test_online.py` (1.2e-14) | last bits of the order-3 solver; resampling amplifies them on larger models (`docs/ONLINE.md`) |

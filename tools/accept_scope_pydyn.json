@@ -28,14 +28,6 @@
    "expect": "different frequencies|report"
   },
   {
-   "feature": "online (Liu-West) sampler",
-   "reason": "Dynare's online particle estimation (posterior_sampling_method='online', Liu & West 2001): niche and fragile as an estimator; not ported by decision (Jacob, 2 Dec 2026)",
-   "ids": [
-    "particle/dsge_base_Liu_West"
-   ],
-   "expect": "online"
-  },
-  {
    "feature": "Dynare's unit test of internal functions of the identification toolbox BrockMirman_PertParamsDerivs (get_perturbation_params_derivs with d2flag=1, identification.legacy_dynamic_g1, the generated dynamic_g2/g3 package functions)",
    "reason": "the numbers are tested directly: tests/test_mom.py compares pydyn.perturbation_params_derivs with the true derivatives of BrockMirman_PertParamsDerivs.mod",
    "ids": [

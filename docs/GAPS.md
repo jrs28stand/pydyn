@@ -37,7 +37,6 @@ Every row below was checked on 2026-12-25 by running a small case. The last colu
 |---|---|---|
 | Solution | With `partial_information`: spectral density, `varexo_det`, `discretionary_policy`, `forecast` and welfare after it (`docs/PARTIAL_INFORMATION.md`) | (a) |
 | Solution | Identification above order 3 (the preprocessor takes orders 1 to 3) | (a) |
-| Estimation | The online (Liu-West) sampler | being ported |
 | Estimation | TaRB: whole chains are not validated, only block by block | (c) 3 h |
 | Estimation | `mode_compute` 11 (Dynare only warns that it is gone), 12 and 102 (MATLAB toolbox functions Octave does not have), 13 outside `method_of_moments` (13 works there) | (a) |
 | Estimation | Posterior distributions of `smoothed_state_uncertainty` and `filter_covariance` (`prior_posterior_statistics`; `tests/test_posterior_moments.py`) | (c) 2 h |

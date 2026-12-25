@@ -727,12 +727,18 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self._refuse_unfaithful_smoother()
         if not m.estimated_entries():
             return self._estimation_without_parameters(st)
-        if self.opt("posterior_sampler_options.posterior_sampling_method", None) == "online":
-            raise R.ResultsError("estimation: posterior_sampling_method='online' (the Liu & West filter of "
-                                 "online_auxiliary_filter.m) is not implemented by pydyn.dynare()")
         smc = self.opt("posterior_sampler_options.posterior_sampling_method", None) in ("hssmc", "dsmh")
-        dime = self.opt("posterior_sampler_options.posterior_sampling_method", None) == "dime_mcmc"
-        if dime:                                    # dynare_estimation_1.m: issmc, no mode search and no load_mh_file
+        method_ = self.opt("posterior_sampler_options.posterior_sampling_method", None)
+        online = method_ == "online"
+        dime = method_ == "dime_mcmc" or online       # (treated alike below: no mode search, mh_replic = 0)
+        if online:                                    # check_posterior_sampler_options.m
+            mh_replic = 0
+            self.set_options("mh_replic", _F(0.0))
+            left.update({"load_mh_file": np.bool_(False), "mode_compute": _F(0.0), "cova_compute": _F(0.0),
+                         "mh_replic": _F(0.0)})
+            if self.opt("mode_file", None):
+                raise R.ResultsError("estimation: mode_file with the online sampler is not supported by pydyn.dynare()")
+        if method_ == "dime_mcmc":                                    # dynare_estimation_1.m: issmc, no mode search and no load_mh_file
             mh_replic = 0                           # (issmc: options_.mh_replic = 0, so the classical smoother runs too)
             self.set_options("mh_replic", _F(0.0))
             left.update({"load_mh_file": np.bool_(False), "mode_compute": _F(0.0), "mh_replic": _F(0.0)})
@@ -853,7 +859,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self._set_mode(est, mode, mode.x, no_density=bool(mode_file) and self._mode_compute_is_zero(mc_))
             if self.opt_flag("mode_check.status"):
                 self._mode_check(est, mode.x)
-        elif particle and not smc and not mh_prior_start:
+        elif particle and not smc and not dime and not mh_prior_start:
             # dynare_estimation_1.m with a nonlinear filter and mode_compute=0: the smoother branch is for order 1 only, so the
             # function goes on; the mode is the starting value, without density or Hessian (cova_compute must be off)
             if est.options.get("cova_compute", True):
@@ -932,7 +938,11 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             _apply_theta(theta_final)
             theta = theta_final
         if dime and mc is not None:
-            self._set_metropolis_dime(est, mc)
+            if online:
+                self._set_metropolis_smc(mc)             # GetPosteriorMeanVariance.m: sums over the particles / their number
+                self.fig_online(mc.online)
+            else:
+                self._set_metropolis_dime(est, mc)
             self.tex_posterior_mean(est)
             self.fig_prior_posterior(est)
         elif mc is not None and not smc:
@@ -1141,6 +1151,12 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         smc = est.options["posterior_sampling_method"] in ("hssmc", "dsmh")
         if smc:
             mc = est.sample(mode=mode, rng="octave", seed=int(seed), **kw)
+        elif est.options["posterior_sampling_method"] == "online":
+            from . import online as _online
+            res = est.sample(mode=mode, rng="octave", seed=int(seed), **kw)
+            self._save_online(res)
+            mc = res.as_mcmc()
+            mc.online, mc.final_rng, mc.particles = res, res.final_rng, res.particles
         elif est.options["posterior_sampling_method"] == "dime_mcmc":
             from . import dime as _dime
             res = est.sample(mode=mode, rng="octave", seed=int(seed), **kw)
@@ -1215,6 +1231,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             return np.array(pooled[:B], float)
         if getattr(mc, "dime", None) is not None:
             return self._dime_subsample(mc, B)
+        if getattr(mc, "online", None) is not None:
+            raise _R().ResultsError("estimation: Dynare 7.2 stops here: get_posterior_subsample.m has no branch for the online "
+                                    "sampler ('pdraws' undefined). bayesian_irf and moments_varendo do not work with it, and "
+                                    "smoother / forecast only with sub_draws equal to the number of particles")
         max_runs = int(np.ceil(float(self.opt("MaxNumberOfBytes", 1e8)) / (npar + 2) / 8))
         u = self.rng.u.uniforms(2 * B)
         chain = np.ceil(u[0::2] * nb).astype(int)                   # 1-based
@@ -2541,9 +2561,11 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         R = _R()
         smc = hasattr(mc, "log_marginal_density")
         dime = getattr(mc, "dime", None)
+        online = getattr(mc, "online", None)
         if smc:         # GetAllPosteriorDraws.m: all the particles (no burn-in), as one chain
             mc_smc, mc = mc, mc.as_mcmc()
-        stats = posterior_statistics(mc, est, drop=0.0 if smc or dime is not None else est.options.get("mh_drop"))
+        stats = posterior_statistics(mc, est, drop=0.0 if smc or dime is not None or online is not None
+                                     else est.options.get("mh_drop"))
         self._posterior_stats = stats
         for field, vals in (("posterior_mean", stats.mean), ("posterior_hpdinf", stats.hpd_inf),
                             ("posterior_hpdsup", stats.hpd_sup), ("posterior_median", stats.median),
@@ -2558,6 +2580,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         self._add_oo("posterior_density", den)
         if dime is not None:            # no marginal density; the mode is the best point of all iterations
             self._set_dime_mode(est, dime)
+            return np.asarray(stats.mean, float)
+        if online is not None:          # no marginal density, no mode
             return np.asarray(stats.mean, float)
         md = self.oo_.get("MarginalDensity")
         new = R.rstruct("oo_.MarginalDensity")
@@ -2602,7 +2626,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
 
     def _mc_drop(self, mc):
         """The share of each chain Dynare discards: none of a DIME run's kept draws."""
-        return 0.0 if getattr(mc, "dime", None) is not None else float(self.opt("mh_drop", 0.5))
+        if getattr(mc, "dime", None) is not None or getattr(mc, "online", None) is not None:
+            return 0.0
+        return float(self.opt("mh_drop", 0.5))
 
     def _set_dime_mode(self, est, res):
         """dynare_estimation_1.m for isdime: oo_.lprob (trace_plot_dime.m, unless nodiagnostic) and the mode of
@@ -2645,6 +2671,13 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         met["Variance"] = R.mat(dm @ dm.T / n)
         new["metropolis"] = met
         self.set_oo("posterior", new)
+
+    def _save_online(self, res):
+        """``<dname>/online/parameters_particles-<t>.mat`` and ``parameters_particles_final.mat``."""
+        folder = f"{self.dname_dir().name}/online"
+        for t, x in enumerate(res.history):
+            self.gfx.write_mat(f"{folder}/parameters_particles-{t + 1}", {"xparam": x})
+        self.gfx.write_mat(f"{folder}/parameters_particles_final", {"param": res.particles.T})
 
     def _dime_subsample(self, mc, B):
         """get_posterior_subsample.m for isdime: ``ceil(rand(B,1)*draws)``, with replacement."""
