@@ -37,6 +37,9 @@ The other A rows are still refused.
   `mh_replic=0`). Still refused, because Dynare stops: with `dsmh`, `moments_varendo`, `bayesian_irf`, and `sub_draws`
   below the number of particles; `posterior_function` after `hssmc`, `dsmh` or `online`.
 
+- **Posterior distributions of `filter_covariance` and `smoothed_state_uncertainty`** are ported and match Octave
+  (`tests/test_smoother_bands.py`). Still refused with OccBin: its smoother draws the initial state at random.
+
 ## B: the owner decides
 
 | # | What | The choice | Recommendation |
@@ -67,7 +70,6 @@ The other A rows are still refused.
 | `options_.simpsa.*` (8 settings) | Settings of the simpsa optimiser (mode_compute=10) | works (S) | yes (port takes them through `optim=`) | small, 1 h |
 | `options_.cmaes.LogModulo`, `.LogTime`, `.SaveVariables`, `.WarnOnEqualFunctionValues` | Logging, saving and warnings of cmaes | no effect on numbers (S) | nothing to do | small, 0.3 h |
 | `mode_file` with `online`, `dime_mcmc`, `hssmc`, `dsmh` | Starting values from a saved mode | works (S; check each sampler) | yes | small, 1.5 h |
-| Posterior distributions of `smoothed_state_uncertainty`, `filter_covariance` | Bands for the smoother's uncertainty | works (R) | partly | medium, 2-3 h |
 | `dsge_var` with `prefilter` | DSGE-VAR on demeaned data | works (R) | partly | small, 1.5 h |
 | `dsge_var` with `mode_compute=5` | newrat on the DSGE-VAR likelihood | works (R) | partly | small, 1.5 h |
 | `nonlinear_filter_initialization=2` with the online sampler | Initial variance from a simulation | works (S) | yes (other filters) | small, 1 h |

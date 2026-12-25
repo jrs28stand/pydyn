@@ -1291,11 +1291,6 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             B = int(prior_params.shape[0])
             if B == 0:
                 return
-            for key in ("smoothed_state_uncertainty", "filter_covariance"):
-                if self.opt_flag(key):
-                    raise R.ResultsError(f"prior_posterior_statistics: the distribution of the {key} is not implemented in "
-                                         "pydyn.dynare() (smoothed_state_uncertainty draws random numbers; the covariances "
-                                         "are not stored)")
         else:
             nb, total = mc.draws.shape[0], mc.draws.shape[1]
             drop = self._mc_drop(mc)
@@ -1308,11 +1303,6 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             if B > per_chain * nb * nb:
                 raise R.ResultsError("estimation: I cannot compute the posterior statistics! (sub_draws is greater than "
                                      "the number of available draws in the MCMC)")
-            for key in ("smoothed_state_uncertainty", "filter_covariance"):
-                if self.opt_flag(key):
-                    raise R.ResultsError(f"estimation: the posterior distribution of the {key} is not implemented in "
-                                         "pydyn.dynare() (smoothed_state_uncertainty draws random numbers; the covariances "
-                                         "are not stored)")
             if getattr(mc, "final_rng", None) is None:
                 raise R.ResultsError("estimation: the posterior statistics draw random numbers from the state the posterior "
                                      "sampler leaves; pydyn reproduces it only for the Metropolis-Hastings-type samplers")
@@ -1320,6 +1310,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         fsa = [] if fsa is None else (fsa if isinstance(fsa, list) else [fsa])
         fsa = [int(k) for k in fsa if k]
         m = self.model
+        bands = [k for k in ("smoothed_state_uncertainty", "filter_covariance") if self.opt_flag(k)]
+        if bands and getattr(m, "occbin_constraints", None):
+            raise R.ResultsError(f"estimation: the posterior distribution of the {bands[0]} with OccBin is not implemented in "
+                                 "pydyn.dynare() (the OccBin smoother draws the initial state at random)")
         if prior_params is not None:
             npar, params = prior_params.shape[1], np.array(prior_params, float)
         else:
@@ -1418,6 +1412,12 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 me = np.stack([np.column_stack([np.asarray(r.SmoothedMeasurementErrors[v], float) for v in obs])
                                for r in smoothers])
                 self._store_pm3("SmoothedMeasurementErrors", me, names, list(range(len(obs))), mcs)
+            if "smoothed_state_uncertainty" in bands:        # covariances of all variables, whatever the variable list
+                self._store_covariance_bands("State_uncertainty", [r.State_uncertainty for r in smoothers], mcs, "Smoother")
+                self._store_covariance_bands("Init_State_uncertainty", [r.Init_State_uncertainty for r in smoothers], mcs,
+                                             "Smoother")
+        if "filter_covariance" in bands:
+            self._store_covariance_bands("FilterCovariance", [r.Variance for r in smoothers], mcs)
         if self.opt_flag("filtered_vars") or fsa:
             self._store_filtered(smoothers, vl, cols, fsa, mcs, gend)
         if not horizon:
@@ -1443,6 +1443,41 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 raise R.ResultsError("estimation: posterior forecasts with measurement errors that are all zero are "
                                      "not supported")
             self._store_pm3("PointForecastME", pf.me_draws, sel, [obs.index(v) for v in sel], mcs, repeats=own)
+
+    def _store_covariance_bands(self, name, draws, conf, parent=None):
+        """pm3.m for the covariance arrays (FilterCovariance, Smoother.State_uncertainty and Init_State_uncertainty):
+        oo_.<name> = {Mean, Median, var, post_deciles, HPDinf, HPDsup} over the draws, with Octave's sums and quantiles
+        (no HPD interval from fewer than 3 draws, no deciles from fewer than 10)."""
+        R = _R()
+        x = np.stack([np.asarray(d, float) for d in draws], axis=-1)
+        n = x.shape[-1]
+        o = np.sort(x, axis=-1)
+
+        def total(a):
+            return np.add.accumulate(a, axis=-1)[..., -1]
+
+        def quantile(p):                      # Octave's quantile, method 5
+            t = p * n + 0.5
+            k = min(max(int(np.floor(t)), 1), n - 1)
+            f = min(max(t - k, 0.0), 1.0)
+            return (1 - f) * o[..., k - 1] + f * o[..., k]
+
+        mean = total(x) / n
+        dev = x - mean[..., None]
+        none = np.full(x.shape[:-1], np.nan)
+        s = R.rstruct(f"oo_.{name}")
+        s["Mean"] = R.mat(mean)
+        s["Median"] = R.mat((o[..., (n - 1) // 2] + o[..., n // 2]) / 2)
+        s["var"] = R.mat(total(dev * dev) / (n - 1) if n > 1 else np.zeros(x.shape[:-1]))
+        s["post_deciles"] = R.mat(np.stack([quantile(q) if n > 9 else none for q in np.arange(1, 10) * 0.1], axis=-1))
+        s["HPDinf"] = R.mat(quantile((1 - conf) / 2) if n > 2 else none)
+        s["HPDsup"] = R.mat(quantile((1 - conf) / 2 + conf) if n > 2 else none)
+        if parent is None:
+            self.set_oo(name, s)
+        else:
+            old = self.oo_[parent]
+            old.pop(name, None)                        # the classical smoother's array of this name is removed first
+            self.set_oo(parent, R.struct_set(old, name, s))
 
     def _posterior_analysis(self, est, mc, var_list, st):
         """After the chains (dynare_estimation_1.m): set_number_of_subdraws, then PosteriorIRF and compute_moments_varendo,
