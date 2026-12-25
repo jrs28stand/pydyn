@@ -53,7 +53,7 @@ LOG2PI = np.log(2 * np.pi)
 AS_DYNARE = {
     # kalman_update_algo_1.m / _3.m, a regime search that cycles: the solver is run once more with the shocks and the state of the update
     # before, then the update is repeated, but the filtered state stays that of the solver run.  The next period predicts from the one and
-    # smooths from the other, and without data the two change places every period (docs/OCCBIN_FILTER_GAPS.md)
+    # smooths from the other, and without data the two change places every period (docs/GAPS.md, "The piecewise Kalman filter after a regime search that cycles")
     "pkf_cycle_two_states",
 }
 
