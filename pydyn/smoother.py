@@ -1242,14 +1242,40 @@ def _check_skewed_options(model, opts):
         raise err from None
 
 
+def _calibrated_csn(model, Q, replicate):
+    """The distribution of the shocks at the calibration.  calib_smoother in Dynare takes ``M_.csn`` as an earlier command left it and
+    stops without one (bug skew-calib-smoother-stale); ``model._csn``, of a run of a .mod file, is that field."""
+    from .skew_normal import CSNError, update_specification
+    try:
+        csn = update_specification(Q, model.Skew_e)
+    except CSNError:
+        if not replicate or not hasattr(model, "_csn"):
+            raise
+        csn = None
+    if not hasattr(model, "_csn"):
+        return csn
+    old = model._csn
+    if old is not None and csn is not None and all(map(np.array_equal, old, csn)):
+        return csn
+    if not dynare_bug("skew-calib-smoother-stale", replicate, model):
+        return csn
+    if old is None:
+        err = SmootherError("M_.csn does not exist: calib_smoother with kalman_algo=5 needs an estimation or a stoch_simul with periods "
+                            "before it (Dynare 7.2 stops too)")
+        err.matlab_message = "structure has no member 'csn'"
+        raise err
+    return old
+
+
 def _smooth_skewed(model, opts, estimation, theta, sol, G, Hs, Q, Hme, Yd, mf, ys, params, loglinear, names, lik_init, qz):
     """``DsgeSmoother.m`` with ``kalman_algo = 5``: the pruned skewed smoother (:func:`pydyn.skewed_kalman.kalman_smoother`) in
-    decision-rule order, mapped back.  Dynare computes neither updated variables (NaN) nor forecasts."""
+    decision-rule order, mapped back.  Dynare computes neither updated variables (NaN) nor forecasts.  Missing observations: see
+    :func:`pydyn.skewed_kalman.kalman_smoother`."""
     from . import reflapack as _rl
     from . import skewed_kalman as _sk
     from .kalman import (KalmanSteadyStateError, LyapunovError, kalman_steady_state, lyapunov_solver, unit_root_initial_covariance)
     from .skew_normal import CSNError, update_specification
-    n = len(names)
+    n, replicate = len(names), bool(opts["replicate_dynare_bugs"])
     ov = np.asarray(sol.order_var, int)
     inv = np.empty(n, int)
     inv[ov] = np.arange(n)
@@ -1260,21 +1286,14 @@ def _smooth_skewed(model, opts, estimation, theta, sol, G, Hs, Q, Hme, Yd, mf, y
     try:
         if theta is not None:                          # set_all_parameters.m
             csn = update_specification(Q, estimation.skewness(theta))
-        elif hasattr(model, "_csn") and _sk.as_dynare("calib_smoother_csn_not_updated", model):
-            csn = model._csn                           # M_.csn as an earlier command left it
-            if csn is None:
-                err = SmootherError("M_.csn does not exist: calib_smoother with kalman_algo=5 needs an estimation or a stoch_simul with periods "
-                                    "before it (Dynare 7.2 stops too)")
-                err.matlab_message = "structure has no member 'csn'"
-                raise err
         else:
-            csn = update_specification(Q, model.Skew_e)
+            csn = _calibrated_csn(model, Q, replicate)
+        QQ = _rl.mtimes(_rl.mtimes(R, Q), R.T) if _rl.exact() else R @ Q @ R.T
         if lik_init == 1:
             P = lyapunov_solver(model, T, R, Q, lo)
         elif lik_init == 2:
             P = float(opts["Harvey_scale_factor"]) * np.eye(n)
         elif lik_init == 4:
-            QQ = _rl.mtimes(_rl.mtimes(R, Q), R.T) if _rl.exact() else R @ Q @ R.T
             P = kalman_steady_state(T, QQ, z, Hme)
         else:
             P = unit_root_initial_covariance(T, R, Q, float(opts["Harvey_scale_factor"]), lambda Tt, Rt, Qt: lyapunov_solver(model, Tt, Rt, Qt, lo),
@@ -1283,18 +1302,15 @@ def _smooth_skewed(model, opts, estimation, theta, sol, G, Hs, Q, Hme, Yd, mf, y
         a = np.zeros(n) if a is None else np.asarray(a, float)[ov]
         o = _sk.filter_options(opts["skewed_kalman"])
         o.pop("transform")
+        P, predicted = _sk.first_prediction(lik_init, P, T, QQ, z, Hme, float(opts["Harvey_scale_factor"]), replicate, model, smoother=True)
         alphahat, _, etahat, alphahat0 = _sk.kalman_smoother(Yd, a, P, T, R, z, csn, Hme, kalman_tol=float(opts["kalman_tol"]),
                                                              rng=getattr(model, "_dynare_stream", None),
-                                                             as_written=_sk.as_dynare("smoother_rounding", model), **o)
+                                                             replicate=replicate, Q=Q if predicted else None, **o)
     except (CSNError, LyapunovError, KalmanSteadyStateError, _sk.SkewedFilterError) as exc:
         err = SmootherError(str(exc))
         err.matlab_message = str(exc)
         raise err from None
     smpl = Yd.shape[1]
-    if np.isnan(Yd).any():
-        from .dynare_bugs import warn_outer
-        warn_outer("the pruned skewed Kalman smoother (kalman_algo=5) does not work with missing observations: the smoothed variables and shocks "
-                   "are NaN, as in Dynare 7.2", UserWarning)
     return dict(alphahat=alphahat[inv].T, etahat=etahat.T, alphahat0=alphahat0[inv], updated=np.full((smpl, n), np.nan),
                 aK=np.full((1, n, smpl + 1), np.nan), P=None, PK=None, V=None, V0=None, d=0)
 
@@ -1864,18 +1880,14 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
                 sm = estimation.occbin_smoother(np.asarray(theta, float), inversion_filter=True)
             else:                      # calib_smoother: the calibrated model (dynare_estimation_init.m checks first)
                 mapping = occ.get("likelihood.IVF_shock_observable_mapping")
-                zero_var = np.flatnonzero(np.diag(np.asarray(Q, float)) == 0)
-                if mapping is None or np.size(mapping) == 0:
-                    mapping = np.flatnonzero(np.diag(np.asarray(Q, float)) != 0)
-                else:
-                    mapping = _of.ivf_mapping(model, mapping)
-                    if np.any(np.isin(mapping, zero_var)):
-                        raise SmootherError("IVF-filter: an observable is mapped to a zero variance shock.")
+                mapping = None if mapping is None or np.size(mapping) == 0 else _of.ivf_mapping(model, mapping)
+                mapping = _of.ivf_shocks(model, np.diag(np.asarray(Q, float)) != 0, mapping, list(varobs))
                 if np.any(np.asarray(Hme) != 0):
                     raise SmootherError("IVF-filter: Measurement errors are not allowed with the inversion filter.")
                 data_lev = Yd.T + obs_const[None, :]
                 ivf_res = _of.inversion_filter(ob, data_lev, np.asarray(mf, int), mapping, occ,
-                                               replicate_dynare_bugs=bool(opts.get("replicate_dynare_bugs", False)), run=model)
+                                               replicate_dynare_bugs=bool(opts.get("replicate_dynare_bugs", False)), run=model,
+                                               check=False)
                 sm = _of.inversion_filter_smoother(ivf_res, ob.ys, _of.smoothed_shock_columns(model, mapping), ob.n_exo)
         except (OccbinError, NotImplementedError) as exc:
             raise SmootherError(str(exc)) from None

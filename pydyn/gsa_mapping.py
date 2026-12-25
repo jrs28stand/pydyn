@@ -18,6 +18,7 @@ import math
 import numpy as np
 
 from . import gsa as _g
+from .dynare_bugs import dynare_bug
 from .gsa_stability import _num2str
 from .matlab import MatlabError
 
@@ -96,15 +97,19 @@ class MappingMixin:
     def reduced_form_screening(self):
         og, gfx, m, ns = self.og, self.gfx, self.m, self.nshock
         # the m-file reads the prior sample, also after neighborhood_width
-        path = self.out / f"{self.name}_prior.mat" if self.as_dynare("screening_reads_prior_file") else self.sample_file()
+        path, prior = self.sample_file(), self.out / f"{self.name}_prior.mat"
+        if path != prior and dynare_bug("gsa-screening-prior-file", self.replicate, self.m):
+            path = prior
         lpmat, lpmat0, istable, T = self._sample_with_T(path)
         kn, npar = lpmat.shape
         params = self.est.names[ns:]
         if self.tex:
             # reduced_form_screening.m gives get_the_name the number of the parameter in M_.params instead of its position among the
             # estimated parameters
-            pos = ([int(k) for _, k, _ in self.est._groups["p"]] if self.as_dynare("screening_tex_names")
-                   else list(range(ns, len(self.tex_names))))
+            pos = list(range(ns, len(self.tex_names)))
+            numbers = [int(k) for _, k, _ in self.est._groups["p"]]
+            if numbers != pos and dynare_bug("gsa-screening-tex-names", self.replicate, self.m):
+                pos = numbers
             if any(k >= len(self.tex_names) for k in pos):
                 raise MatlabError("index (_,_): out of bound; value out of bound " + str(len(self.np_rows())))
             names = [self.tex_names[k] for k in pos]
@@ -171,7 +176,7 @@ class MappingMixin:
 
     def _needs_tex(self, message):
         """run.m fills the TeX names of namendo, namexo and namlagendo only with ``options_.TeX``; both analyses read them always."""
-        if not self.tex and self.as_dynare("reduced_form_needs_tex"):
+        if not self.tex and dynare_bug("gsa-reduced-form-needs-tex", self.replicate, self.m):
             print("pydyn: Dynare 7.2 needs options_.TeX=1 for the reduced-form analyses of the sensitivity command")
             raise MatlabError(message)
 

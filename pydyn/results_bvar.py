@@ -19,22 +19,9 @@ from pathlib import Path
 import numpy as np
 
 from . import bvar as _b
+from .dynare_bugs import dynare_bug
 from .matlab import Cell, MatlabError, Unsupported, scalar, _F
 from .results_gsa import _Store as _FileStore
-
-#: Places where Dynare 7.2 looks wrong and no ruling has been given yet: pydyn does as Dynare in both modes.  A key taken out of
-#: this set gives the default mode the corrected behaviour; with ``replicate_dynare_bugs`` Dynare's behaviour stays.  See docs/BVAR.md.
-AS_DYNARE = {
-    "impact_factor_not_transposed",     # irf: the rows of the first response are the rows of the lower Cholesky factor, not its columns
-    "irf_fields_swapped",               # irf: oo_.bvar.irf.<stat>.<variable>.<shock> holds the response of <shock> to the shock <variable>
-    "one_draw_too_many",                # forecast: bvar_replic + 1 draws, of which the ordered ones are picked as if there were bvar_replic
-    "explosive_share_called_percent",   # forecast: the message gives a share and calls it percent
-    "one_period_not_averaged",          # forecast = 1: Mean, Median and Var hold one number per draw
-    "first_obs_needed",                 # without first_obs the toolbox stops: the default of options_.first_obs is NaN
-    "one_dummy_block_stops",            # one variable, one lag and bvar_prior_omega = 0: size() of a single dummy block has no third element
-    "prefilter_not_in_realized_values",  # RMSE with prefilter: forecasts of demeaned series against series in levels
-}
-
 
 def _R():
     from . import results
@@ -94,16 +81,17 @@ class BvarMixin:
         out = [_F(float(ny)), _F(float(nx)), self._bvar_struct(post), self._bvar_struct(pri)]
         if nargout == 5:
             d = R.rstruct("bvar.forecast_data", xdata=_matrix(np.ones((int(self.opt("forecast", 0) or 0), nx))), initval=_matrix(future["initval"]))
-            real = future["realized"]
+            real = self._bvar_realized(future)
             d["realized_val"] = R.empty() if real is None else _matrix(real)
             if real is not None:
                 d["realized_xdata"] = _matrix(np.ones((len(real), nx)))
             out.append(d)
         return out[:max(nargout, 1)]
 
-    def _bvar_as_dynare(self, key):
-        """Whether the doubtful behaviour ``key`` of Dynare is reproduced (:data:`AS_DYNARE`)."""
-        return key in AS_DYNARE or bool(getattr(self.model, "_replicate_dynare_bugs", False))
+    @property
+    def _bvar_rep(self):
+        """The flag for :func:`pydyn.dynare_bugs.dynare_bug`."""
+        return bool(getattr(self.model, "_replicate_dynare_bugs", False))
 
     # ------------------------------------------------------------------ read_variables.m, toolbox.m
     def _bvar_data(self):
@@ -152,7 +140,7 @@ class BvarMixin:
         data = self._bvar_data()
         first = self._bvar_number("first_obs", 1)
         if first != first:
-            if self._bvar_as_dynare("first_obs_needed"):
+            if dynare_bug("bvar-first-obs-needed", self._bvar_rep, self.model):
                 print("pydyn: Dynare 7.2 needs the first_obs option for a BVAR (its default is NaN)")
                 raise MatlabError("dataset(nan,_): subscripts must be either integers 1 to (2^63)-1 or logicals")
             first = 1
@@ -174,16 +162,24 @@ class BvarMixin:
                 data = _b._log(data)
         prior = _b.Prior(n("bvar_prior_tau", 3), n("bvar_prior_decay", 0.5), n("bvar_prior_lambda", 5), n("bvar_prior_mu", 2),
                          int(n("bvar_prior_omega", 1)), n("bvar_prior_flat", 0), int(n("bvar_prior_train", 0)))
-        if data.shape[1] == nlags == 1 and prior.omega <= 0 and self._bvar_as_dynare("one_dummy_block_stops"):
+        if data.shape[1] == nlags == 1 and prior.omega <= 0 and dynare_bug("bvar-one-dummy-block", self._bvar_rep, self.model):
             raise MatlabError("dimy(3): out of bound 2 (dimensions are 1x2)")
         prefilter = self.opt_flag("prefilter")
         constant = not self.opt_flag("noconstant")
         post, pri, initval, after = _b.posterior(data, first, nobs, nlags, prior, int(n("presample", 0)), constant, prefilter)
         realized = after[first + nobs - 1:] if first + nobs <= len(data) else None
-        if realized is not None and prefilter and not self._bvar_as_dynare("prefilter_not_in_realized_values"):
+        mean = None                                                  # what prefilter took off the data
+        if realized is not None and prefilter:
             start = first + int(n("presample", 0)) - prior.train - nlags - 1
-            realized = realized - data[start:first + nobs - 1].mean(axis=0)
-        return data.shape[1], int(constant and not prefilter), post, pri, {"initval": initval, "realized": realized}
+            mean = data[start:first + nobs - 1].mean(axis=0)
+        return data.shape[1], int(constant and not prefilter), post, pri, {"initval": initval, "realized": realized, "mean": mean}
+
+    def _bvar_realized(self, future):
+        """The data after the sample as the forecasts see them: demeaned with ``prefilter`` (toolbox.m leaves them in levels)."""
+        real = future["realized"]
+        if future["mean"] is not None and not dynare_bug("bvar-prefilter-realized-values", self._bvar_rep, self.model):
+            return real - future["mean"]
+        return real
 
     @staticmethod
     def _bvar_struct(p):
@@ -214,11 +210,11 @@ class BvarMixin:
             raise MatlabError('bvar.forecast: you must specify "forecast" option')
         ny, nx, post, _, future = self._bvar_toolbox(nlags)
         replic, conf = int(self._bvar_number("bvar_replic", 2000)), self._bvar_number("bvar.conf_sig", 0.6)
-        n = replic + int(self._bvar_as_dynare("one_draw_too_many"))
+        n = replic + int(dynare_bug("bvar-one-draw-too-many", self._bvar_rep, self.model))
         plain, shocked, explosive = _b.forecast_draws(post, future["initval"], h, n, self.rng, bool(nx))
         if explosive:
             share = explosive / replic
-            if not self._bvar_as_dynare("explosive_share_called_percent"):
+            if not dynare_bug("bvar-explosive-share-percent", self._bvar_rep, self.model):
                 share *= 100
             print("\nSome of the VAR models sampled from the posterior distribution")
             print(f"were found to be explosive ({_num2str(share)} percent).\n")
@@ -228,13 +224,13 @@ class BvarMixin:
         self._bvar_forecast_figure(nlags, names, a, b)
         errors = None
         if future["realized"] is not None:
-            errors = _b.rmse(post.PhiHat, future["initval"], future["realized"], bool(nx))
+            errors = _b.rmse(post.PhiHat, future["initval"], self._bvar_realized(future), bool(nx))
             print(f"RMSE of BVAR({nlags}):")
             for v, e in zip(names, errors):
                 print(f"{v}: {e:10.4f}")
         store = _Store(self)
         store.save(store.root / "bvar_forecast" / "simulations.mat", {"sims_no_shock": np.moveaxis(plain, 0, 2), "sims_with_shocks": np.moveaxis(shocked, 0, 2)})
-        flat = h == 1 and self._bvar_as_dynare("one_period_not_averaged")
+        flat = h == 1 and dynare_bug("bvar-one-period-forecast", self._bvar_rep, self.model)
         for i, v in enumerate(names):
             for kind, m, sims in (("with_shocks", b, shocked), ("no_shock", a, plain)):
                 # squeeze(sims(:,i,:)) is a column for one period, so mean, median and var along the second dimension leave the draws
@@ -278,8 +274,10 @@ class BvarMixin:
         replic, conf, h = int(self._bvar_number("bvar_replic", 2000)), self._bvar_number("bvar.conf_sig", 0.6), int(self._bvar_number("irf", 40))
         if h < 1:
             raise MatlabError("bvar.irf: options_.irf must be positive")
-        sims, explosive = _b.irf_draws(post, ny, nlags, h, replic, self.rng, identification,
-                                       by_shock=not self._bvar_as_dynare("impact_factor_not_transposed"))
+        # the matrix of SquareRoot is symmetric; with one variable there is nothing to transpose
+        by_shock = (identification.lower() == "cholesky" and ny > 1
+                    and not dynare_bug("bvar-irf-impact-not-transposed", self._bvar_rep, self.model))
+        sims, explosive = _b.irf_draws(post, ny, nlags, h, replic, self.rng, identification, by_shock=by_shock)
         if explosive:
             print("\nSome of the VAR models sampled from the posterior distribution")
             print(f"were found to be explosive ({explosive} samples).\n")
@@ -300,7 +298,7 @@ class BvarMixin:
         store = _Store(self)
         store.save(store.root / "bvar_irf" / "simulations.mat", {"sampled_irfs": np.moveaxis(sims, 0, 3)})
         names = self._bvar_names()
-        swapped = self._bvar_as_dynare("irf_fields_swapped")
+        swapped = ny > 1 and dynare_bug("bvar-irf-fields-swapped", self._bvar_rep, self.model)
         for i, shock in enumerate(names):
             for j, var in enumerate(names):
                 at = (j, i) if swapped else (i, j)

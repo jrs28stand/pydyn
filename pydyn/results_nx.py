@@ -14,6 +14,7 @@ import re
 
 import numpy as np
 
+from .dynare_bugs import dynare_bug
 from .matlab import Cell, MatlabError, Struct, Unsupported, farr, _F
 
 
@@ -180,8 +181,8 @@ class NextMixin(PacEstimateMixin, ForecastDecompMixin):
     # ------------------------------------------------------------------ matlab/accessors and stochastic_solver/irf.m
     def fn_get_irf(self, args, nargout):
         """matlab/accessors/get_irf.m, ``x = get_irf('shock', 'var', ...)``: the IRFs of oo_.irfs with the steady state added,
-        a zero deviation in the first row.  As written: without a list of variables the names are cut from the FIRST
-        ``numel(matches)`` fields of oo_.irfs, not from the fields of this shock."""
+        a zero deviation in the first row.  As written, without a list of variables the names are cut from the FIRST
+        ``numel(matches)`` fields of oo_.irfs, not from the fields of this shock (``get-irf-without-list``)."""
         if not args or not all(isinstance(a, str) for a in args):
             raise Unsupported("get_irf with other than names", "function")
         exo, want = args[0], list(args[1:])
@@ -196,9 +197,16 @@ class NextMixin(PacEstimateMixin, ForecastDecompMixin):
         if want:
             names, i_var = want, [endo.index(v) for v in want if v in endo]
         else:
+            def cut_name(f):
+                return f[:max(len(f) - len(exo) - 1, 0)]
+            # the variables of this shock's own fields (a field of a shock whose name ends in "_<exo>" is not one)
+            own = [cut_name(f) for f in matches if cut_name(f) in endo]
+            cuts = [cut_name(f) for f in fields[:len(matches)]]
+            if own and cuts != own and not dynare_bug("get-irf-without-list", getattr(self.model, "_replicate_dynare_bugs", False),
+                                                      self.model):
+                cuts = own
             names, i_var = [], []
-            for k in range(len(matches)):
-                cut = fields[k][:max(len(fields[k]) - len(exo) - 1, 0)]
+            for cut in cuts:
                 if cut:                                  # [endo_cell, ''] adds nothing to the cell
                     names.append(cut)
                 if not names:

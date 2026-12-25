@@ -27,7 +27,7 @@ import math
 import numpy as np
 
 from . import reflapack as _rl
-from .perturbation_params_derivs import as_dynare
+from .dynare_bugs import dynare_bug
 
 __all__ = ["pruned_system", "prodmom"]
 
@@ -368,7 +368,7 @@ def pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=None, replicate
         inv2 = _D(inv2, None if hx.d is None else inv2 @ hx_hx.d @ inv2)
         Kxxx, _ = _commutation_rows(x * x, x)
         m4_here = m4
-        if npar and as_dynare("order3-last-shock-fourth-moment", replicate_dynare_bugs) and derivs["n_shock_params"] > 0:
+        if npar and derivs["n_shock_params"] > 0 and dynare_bug("ident-fourth-moments-last-shock", replicate_dynare_bugs):
             # `if jp2 < (stderrparam_nbr+corrparam_nbr)`: the derivative of the fourth moments is left out for the last of them
             keep = np.array(m4.d)
             keep[derivs["n_shock_params"] - 1] = 0.0
@@ -468,7 +468,7 @@ def pruned_system(dr, Sigma, indx, indy, order, nlags, o, derivs=None, replicate
             part = (Cs @ Ai) @ tmp
             if cross is not None:
                 new = A @ Vzi + B @ ei
-                if new.d is not None and A.d is not None and as_dynare("order3-autocovariance-derivative", replicate_dynare_bugs):
+                if new.d is not None and A.d is not None and dynare_bug("ident-autocovariance-derivative-lag", replicate_dynare_bugs):
                     # the m-file updates Var_zi before it differentiates the update: dA is multiplied with the covariance of the next lag
                     new.d = new.d + A.d @ (new.v - Vzi.v)
                 Vzi = new

@@ -72,7 +72,7 @@ def test_against_dynare(name, exact, tmp_path):
     from pydyn.matio import savemat
     from pydyn.results import _to_mat_file
     d = np.load(DATA / "expected.npz")
-    res = run(name, tmp_path, octave_exact=exact, replicate_dynare_bugs=exact)
+    res = run(name, tmp_path, octave_exact=exact, replicate_dynare_bugs=True)
     savemat(str(tmp_path / "oo.mat"), {"oo_": _to_mat_file(res.oo_, "oo_")}, long_field_names=True)
     got = collect(tmp_path / "oo.mat", tmp_path / name)
     want = {k[len(name) + 1:-6]: (d[k], d[k[:-5] + "values"]) for k in d.files if k.startswith(name + "|") and k.endswith("|shape")}
@@ -108,26 +108,22 @@ HEAD = "var aa bb cc;\nvarobs aa bb cc;\n"
 def test_errors(lines, message, tmp_path):
     import pydyn
     with pytest.raises(pydyn.results.ResultsError) as e:
-        run("b_err", tmp_path, HEAD + lines, nograph=True)
+        run("b_err", tmp_path, HEAD + lines, nograph=True, replicate_dynare_bugs=True)
     assert message in str(e.value)
 
 
-def test_one_dummy_block(tmp_path, monkeypatch):
+def test_one_dummy_block(tmp_path):
     import pydyn
-    from pydyn import results_bvar
     text = "var aa;\nvarobs aa;\nbvar_density(datafile=bv3,first_obs=5,bvar_prior_omega=0,bvar_prior_train=3) 1;\n"
     with pytest.raises(pydyn.results.ResultsError, match="dimy"):
-        run("b_dim", tmp_path, text)
-    monkeypatch.setattr(results_bvar, "AS_DYNARE", set())
+        run("b_dim", tmp_path, text, replicate_dynare_bugs=True)
     (tmp_path / "x").mkdir()
     res = run("b_dim", tmp_path / "x", text)
     assert np.isfinite(float(res.oo_["bvar"]["log_marginal_data_density"]))
 
 
-def test_corrected_behaviours(tmp_path, monkeypatch):
-    """The default mode with an empty AS_DYNARE; replicate_dynare_bugs keeps Dynare's behaviour."""
-    from pydyn import results_bvar
-    monkeypatch.setattr(results_bvar, "AS_DYNARE", set())
+def test_corrected_behaviours(tmp_path):
+    """The default mode; replicate_dynare_bugs keeps Dynare's behaviour."""
     dirs = [tmp_path / k for k in ("exp", "rep", "one", "pre", "first")]
     for d in dirs:
         d.mkdir()

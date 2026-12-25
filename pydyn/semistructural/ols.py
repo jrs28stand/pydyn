@@ -20,6 +20,7 @@ import numpy as np
 
 from . import numerics as num
 from . import parse as P
+from ..dynare_bugs import dynare_bug
 from .context import Context, table
 
 DSeries = P.DSeries
@@ -56,7 +57,7 @@ def check_range(ds, ds_range, position):
 
 
 def parser_for(ctx, data):
-    return P.Parser(data, ctx.param_names, ctx.params, keep_sign=not ctx.bug("term_sign_dropped"))
+    return P.Parser(data, ctx.param_names, ctx.params, ctx.replicate_bugs, ctx.model)
 
 
 def _is_name(s):
@@ -114,7 +115,9 @@ def dyn_ols(ws, ds, fitted_names_dict=None, eqtags=None, model_name=None, param_
     ctx = Context(ws)
     check_data(ds, "dyn_ols: the first argument must be a dseries")
     data = check_range(ds, ds_range, "6th")
-    if update_params is None or ctx.bug("update_params_ignored"):
+    if update_params is None:
+        update_params = True
+    elif not update_params and dynare_bug("dyn-ols-update-params", ctx.replicate_bugs, ctx.model):
         update_params = True
     eqtags = _names(eqtags, "eqtags not passed correctly")
     if param_names:
@@ -133,7 +136,7 @@ def dyn_ols(ws, ds, fitted_names_dict=None, eqtags=None, model_name=None, param_
             error("The length of the 4th argument must be a cellstr with length equal to the number of equations estimated")
         if not all(_is_name(x) for x in model_name):
             error("Every entry in the 4th argument must be a valid string")
-    Y, lhssub, X, fp, lp, _ = P.common_parsing(parser_for(ctx, data), ast, True, param_names, not ctx.bug("nested_param_names_unchecked"))
+    Y, lhssub, X, fp, lp, _ = P.common_parsing(parser_for(ctx, data), ast, True, param_names)
 
     for i in range(len(Y)):
         pnames = list(X[i].names)
@@ -203,7 +206,7 @@ def sur_data(ws, ds, param_names, eqtags, ds_range=None):
     data = check_range(ds, ds_range, "6th")
     ast = P.handle_constant_eqs(P.get_ast(ctx.json_dir, eqtags))
     neqs = len(ast)
-    Y, lhssub, X, fp, lp, residnames = P.common_parsing(parser_for(ctx, data), ast, True, param_names, not ctx.bug("nested_param_names_unchecked"))
+    Y, lhssub, X, fp, lp, residnames = P.common_parsing(parser_for(ctx, data), ast, True, param_names)
     nobs = Y[0].nobs
     Yv, lv, Xm, constrained = P.put_in_sur_form(Y, lhssub, X)
     return Yv, lv, Xm, fp[0], lp[0], residnames, constrained, neqs, nobs
@@ -296,13 +299,13 @@ def sur(ws, ds, param_names=None, eqtags=None, model_name=None, noniterative=Non
     k = beta.shape[0]
     with np.errstate(all="ignore"):
         adjR2 = 1 - (1 - R2) * (np.float64(neqs * nobs - neqs) / (neqs * nobs - k))
-    if ctx.bug("sur_dw_first_equation"):
+    if neqs == 1 or dynare_bug("sur-durbin-watson", ctx.replicate_bugs, ctx.model):
         ediff = res[1:nobs] - res[:nobs - 1]
         dw = num.dot(ediff, None) / ss_res
     else:
         E = resid.reshape(nobs, neqs, order="F")
         dw = float(np.sum((E[1:] - E[:-1]) ** 2)) / ss_res
-    if ctx.bug("sur_stderr_ols"):
+    if neqs == 1 or dynare_bug("sur-standard-errors", ctx.replicate_bugs, ctx.model):
         stderr = np.sqrt(s2 * np.diag(xpxi)).reshape(-1, 1)
     else:                                                # (X' (vcv^-1 (x) I) X)^-1 at the vcv of the last iteration
         kX = num.kron_left(whiten(vcv), Xd)
@@ -359,8 +362,7 @@ def _pooled_prepare(ctx, ds, param_common, param_regex, overlapping_dates, eqtag
     ast = replace_parameters(ast, country, "(" + "|".join(param_common[1:]) + ")", param_regex)
     param_names = [p.replace("*", country) for p in param_names]
     data = check_range(ds, ds_range, "8th")
-    Y, lhssub, X, _, _, residnames = P.common_parsing(parser_for(ctx, data), ast, overlapping_dates, param_names,
-                                                     not ctx.bug("nested_param_names_unchecked"))
+    Y, lhssub, X, _, _, residnames = P.common_parsing(parser_for(ctx, data), ast, overlapping_dates, param_names)
     nobs = [y.nobs for y in Y]
     Yv, _, Xm, _ = P.put_in_sur_form(Y, lhssub, X)
     if P.is_empty(Xm):
@@ -408,7 +410,7 @@ def pooled_ols(ws, ds, param_common=None, param_regex=None, overlapping_dates=No
     eqtags = _names(eqtags, "eqtags not passed correctly")
     if not param_common and not param_regex:
         print("Performing OLS instead of Pooled OLS...")
-        if ctx.bug("pooled_ols_without_common"):     # dyn_ols gets a char where it wants a cellstr
+        if dynare_bug("pooled-ols-no-common", ctx.replicate_bugs, ctx.model):     # dyn_ols gets a char where it wants a cellstr
             if param_names:
                 error("every entry of param_names must be a cellstr" if not eqtags or len(param_names) == len(eqtags) else
                       "The 5th argument, if provided, must be a cell of the same length as the eqtags argument")

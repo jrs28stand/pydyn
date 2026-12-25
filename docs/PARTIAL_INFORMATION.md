@@ -40,38 +40,55 @@ hence `ramsey_policy`) stop afterwards, in Dynare and in pydyn.
 | `aim_solver`, `EXPECTATION(0)` | Dynare's error |
 | `spectral_density`, `varexo_det`, `discretionary_policy` | refused; Dynare stops with an error of the interpreter |
 
+## Measurement error
+
+Agents see the variables in `varobs` exactly, unless the model declares measurement errors (`var y; stderr ..;` in `shocks`) or you set
+
+```
+options_.partial_information_measurement_error = 1e-6;            // variance; a line before stoch_simul (pydyn's own option, default 0)
+```
+
+(from Python: `res.stoch_simul([...], partial_information=True, partial_information_measurement_error=1e-6)`). A scalar, or one number for each name of `varobs`;
+it goes to the observed variables that declare no error of their own. Negative or non-finite values are errors. Dynare always adds 1e-6 when the model has no measurement
+error; pydyn adds nothing and warns once ([why](../README.md#dynare-bug-pinfo-added-measurement-error)).
+
+## How the default filter works
+
+Variances are measured in units of the largest variance of a shock. The covariance `S` of the innovations of the observed variables may be singular: it is inverted on its
+informative part only (a row whose innovation is below 1e-10 of the size of the terms it is made of is left out, then eigenvalues of the correlation matrix below 1e-13;
+rounding errors give about 1e-15, so two observed variables that differ by less than about 3e-7 of their size count as one). The Riccati equation is iterated, in Joseph's form,
+until it moves by rounding errors only (at most 150 iterations on the test cases). Where it does not converge (a unit root that the observed variables do not reveal, say)
+the run stops. Where every observed variable has a measurement error, and the innovation covariance is well enough conditioned, the doubling algorithm is used instead
+(an error of 1e-6 then gives Dynare's numbers); otherwise error variances (and covariances) below 1e-10 of the largest shock variance count as zero, and a warning names the variable (once per run). With `replicate_dynare_bugs=True` Dynare's doubling algorithm is used.
+
 ## Accuracy
 
-In Octave mode everything in `oo_` and in the two MAT-files is bit-identical with Dynare under Octave 8.4, on Dynare's four test files and on
-the cases of `tests/test_partial_info.py`. In the default mode responses and moments agree to about 1e-8 relative to the size
-of the largest response. The matrices `PI_ghx`, `PI_TT1`, `PI_nmat` are written in a basis of singular vectors, which is not unique: they agree
-with Dynare's where the reference LAPACK is installed and may be entirely different elsewhere. `PI_gev` has arbitrary signs or phases, and only the
-ratio of its columns means something.
+In Octave mode with `replicate_dynare_bugs=True` everything in `oo_` and in the two MAT-files is bit-identical with Dynare under Octave 8.4, on Dynare's four test files and on
+the cases of `tests/test_partial_info.py`; in the default arithmetic, with the bugs reproduced, responses and moments agree to about 1e-8 relative to the size of the largest
+response. The matrices `PI_ghx`, `PI_TT1`, `PI_nmat` are written in a basis of singular vectors, which is not unique: they agree with Dynare's where the reference LAPACK is
+installed and may be entirely different elsewhere. `PI_gev` has arbitrary signs or phases, and only the ratio of its columns means something.
 
-The algorithm is right where it can be checked. Once the added measurement error below is out of the way, a model solved by hand with the scalar
-Kalman filter agrees to 1e-10, and models with everything observed equal the ordinary solution to rounding. With Dynare's added error the
-differences are about 1e-6 for shocks of size 1 and grow as shocks get smaller. The moments equal those computed from 1500 responses.
+By default a model solved by hand with the scalar Kalman filter agrees to 1e-13, also with shocks of 0.1%, and models with everything observed equal the ordinary solution to
+rounding. The moments equal those computed from 1500 responses.
 
-`options_.debug = true` in a MATLAB line stops Dynare here (it saves a variable that no longer exists); pydyn ignores the option with its usual
-warning.
+`options_.debug = true` in a MATLAB line stops Dynare here (it saves a variable that no longer exists); pydyn ignores the option with its usual warning.
 
 ## Places where Dynare 7.2 looks wrong
 
-No ruling has been given on these, so **both modes do as Dynare**. They are listed in `AS_DYNARE` in `pydyn/results_pinfo.py`; a key taken out
-of that set gives the default mode the corrected behaviour, `replicate_dynare_bugs=True` keeps Dynare's.
+Corrected by default, with a warning once per run; `replicate_dynare_bugs=True` does as Dynare. Each has a section in the README under "Dynare bugs pydyn corrects".
 
-| Key | Dynare 7.2 | Corrected |
-|---|---|---|
-| `added_measurement_error` | without measurement errors, one of variance 1e-6 is added to every variable, whatever the size of the shocks. With shocks of 0.1% (standard deviation 0.001) the responses of the hand-solved model are 20 to 40% wrong; in Dynare's own test `Partial_steady_state_model` (0.01) the output gap is 11% off. Scaling all shocks changes the shape of the responses | variances in units of the model's own, added error 1e-10 of each variable's variance |
-| `measurement_error_size` | `M_.H` (one row per observed variable) is added to a matrix with one row per endogenous variable: `nonconformant arguments` unless all are observed; with one observed variable its variance goes to every element | placed in the rows of the observed variables |
-| `responses_without_measurement_error` | the moments use `M_.H`, the responses do not | both do |
-| `responses_correlated_shocks` | with correlated shocks the impulse is the diagonal of `Sigma_e^0.5` and the other shocks stay at zero, which is neither the Cholesky impulse of `stoch_simul` nor one standard deviation | Cholesky column |
-| `loglinear_not_applied` | `loglinear` logs `oo_.steady_state` and leaves the responses and moments in levels | log deviations |
-| `unit_roots_finite_moments` | variables with a unit root get finite variances and correlations | NaN, as in `stoch_simul` |
-| `explosive_called_indeterminacy` | too many unstable roots are reported as indeterminacy (info 4) | info 3, no stable equilibrium |
-| `steady_state_params_lost` | parameters that the steady-state file sets are used in the solution but do not reach `M_.params` | they do |
-| `singular_A22_goes_on` | the filter divides by the block `A22` of the reduced form. In some ordinary models it is singular (an equation gives the expectation of a forward-looking variable without any forward-looking variable of today, or many leads: `AIM/fs2000x10L9_L`). Dynare then returns rounding errors, of any size, with at most the warning `matrix singular to machine precision`, or stops with `nonconformant arguments` | an error; the ordinary solution if everything is observed. pydyn warns already |
-| `near_singular_loops` | a badly conditioned matrix (`rcond` below 1e-8) that `rank` calls regular is reduced 100 times without change, then `'UAVinv' undefined`, though the model has a solution | it is inverted |
-| `row_of_names_first_only` | after a MATLAB line `options_.varobs = {'s','w'}` (a row) only the first name counts as observed; the table printed lists both | all names count |
-| `noprint_stops` | `noprint` stops: `'PCL_varobs' undefined` | goes on |
-| `nocorr_stops` | `nocorr` stops unless `ar = 0`: `'DELTA' undefined` | goes on |
+| Id | |
+|---|---|
+| [`pinfo-added-measurement-error`](../README.md#dynare-bug-pinfo-added-measurement-error) | 1e-6 added to every variable |
+| [`pinfo-singular-block`](../README.md#dynare-bug-pinfo-singular-block) | division by a singular matrix |
+| [`pinfo-responses-correlated-shocks`](../README.md#dynare-bug-pinfo-responses-correlated-shocks) | impulse with correlated shocks |
+| [`pinfo-loglinear`](../README.md#dynare-bug-pinfo-loglinear) | `loglinear` leaves levels |
+| [`pinfo-measurement-error-rows`](../README.md#dynare-bug-pinfo-measurement-error-rows) | measurement errors in the wrong places |
+| [`pinfo-responses-no-measurement-error`](../README.md#dynare-bug-pinfo-responses-no-measurement-error) | responses ignore them |
+| [`pinfo-unit-root-moments`](../README.md#dynare-bug-pinfo-unit-root-moments) | finite variances of unit roots |
+| [`pinfo-explosive-info`](../README.md#dynare-bug-pinfo-explosive-info) | info 4 for info 3 |
+| [`pinfo-steady-state-parameters`](../README.md#dynare-bug-pinfo-steady-state-parameters) | `M_.params` not updated |
+| [`pinfo-varobs-row`](../README.md#dynare-bug-pinfo-varobs-row) | only the first observed name |
+| [`pinfo-near-singular`](../README.md#dynare-bug-pinfo-near-singular) | Dynare stops: badly conditioned matrix |
+| [`pinfo-noprint`](../README.md#dynare-bug-pinfo-noprint) | Dynare stops: `noprint` |
+| [`pinfo-nocorr`](../README.md#dynare-bug-pinfo-nocorr) | Dynare stops: `nocorr` |

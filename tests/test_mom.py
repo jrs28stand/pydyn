@@ -55,8 +55,12 @@ def compare(r, case, rtol, skip=(), least=4):
 
 
 @pytest.mark.parametrize("case", sorted(REF))
-def test_octave_mode(tmp_path, case):
-    r = run(tmp_path, (DATA / f"{case}.mod").read_text(), case, octave_exact=True)
+def test_octave_mode(tmp_path, case, monkeypatch):
+    if case in ("g3", "g3n", "s3", "s4"):            # order 3: Dynare 7.2 stops; its numbers were recorded with the missing field added
+        from pydyn import results_mom
+        real = results_mom.dynare_bug
+        monkeypatch.setattr(results_mom, "dynare_bug", lambda i, rep, run=None: False if i == "mom-order-3-stops" else real(i, rep, run))
+    r = run(tmp_path, (DATA / f"{case}.mod").read_text(), case, octave_exact=True, replicate_dynare_bugs=True)
     # GetPosteriorMeanVariance is corrected (registered bug mh-posterior-variance-parts)
     compare(r, case, TOL.get(case, 1e-10), skip=("posterior.metropolis.Variance",) + (("weighting_info.Sw",) if case == "s3" else ()))
 
@@ -67,8 +71,12 @@ def test_octave_mode(tmp_path, case):
     ("g3n", 1e-5, ("weighting_info", "Q", "J_test", "gmm_std_at_mode")), ("g7n", 1e-5, ("weighting_info", "Q", "J_test", "gmm_std_at_mode")),
     # flat objective: the value is the same, not the point
     ("i2", 1e-3, ("irf_matching_", "weighting_info", "model_moments")), ("i6", 1e-3, ("irf_matching_", "model_moments"))])
-def test_default_mode(tmp_path, case, rtol, skip):
-    r = run(tmp_path, (DATA / f"{case}.mod").read_text(), case)
+def test_default_mode(tmp_path, case, rtol, skip, monkeypatch):
+    if case == "g3n":
+        from pydyn import results_mom
+        real = results_mom.dynare_bug
+        monkeypatch.setattr(results_mom, "dynare_bug", lambda i, rep, run=None: False if i == "mom-order-3-stops" else real(i, rep, run))
+    r = run(tmp_path, (DATA / f"{case}.mod").read_text(), case, replicate_dynare_bugs=True)          # default arithmetic
     compare(r, case, rtol, skip=skip, least=2)
 
 
@@ -159,11 +167,9 @@ def test_pruned_state_space_derivatives(brock_mirman, order):
             np.testing.assert_allclose(mine, num, atol=2e-6 * max(1.0, np.abs(num).max()))
 
 
-def test_order3_corrected_derivatives(tmp_path, monkeypatch):
-    """Dynare's analytic standard errors at order 3 are a little wrong (perturbation_params_derivs.AS_DYNARE); without the keys pydyn's agree with
-    the numerical ones."""
-    from pydyn import perturbation_params_derivs
-    monkeypatch.setattr(perturbation_params_derivs, "AS_DYNARE", set())
+def test_order3_corrected_derivatives(tmp_path):
+    """Dynare's analytic standard errors at order 3 are a little wrong (bugs ident-*, whose derivatives they use); pydyn's agree with the
+    numerical ones."""
     a = run(tmp_path, (DATA / "g3.mod").read_text(), "g3", octave_exact=True).oo_["mom"]["gmm_std_at_mode"]
     n = REF["g3n"]
     for k, v in flat(a).items():
@@ -245,7 +251,7 @@ def test_mislabelled_table_and_ignored_restrictions_are_reported(tmp_path):
         warnings.simplefilter("always")
         r = pydyn.dynare(str(d / "w.mod"), nograph=True)
     text = " ".join(str(x.message) for x in w)
-    assert "is not used by method_of_moments" in text and "row names of the table" in text
+    assert "is not used by method_of_moments" in text and "mom-irf-table-row-names" in text and "are in another order" not in text
     assert "COMPARISON OF MATCHED DATA IRFS AND MODEL IRFS" in r.mom_report
 
 

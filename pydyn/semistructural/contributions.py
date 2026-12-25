@@ -16,6 +16,7 @@ import numpy as np
 
 from ..dseries import DSeries
 from ..matlab import MatlabError, Scope, farr, parse
+from ..dynare_bugs import dynare_bug
 from .context import Context
 from .equation import _Data, _Expression, _Series
 from .parse import DynareWarning, get_equations_by_tags
@@ -45,10 +46,6 @@ legend([H; line_], [vnames, lhs], 'location', 'northwest');
 """
 
 
-def ws_bug(ws, key):
-    return Context(ws).bug(key)
-
-
 def plot_contributions(ws, equationname, ds1, ds0):
     """Decompose rhs(ds1) - rhs(ds0) of the equation ``equationname`` (ds1: actual paths, ds0: baseline paths) and draw
     the figure.  Returns (contribution, names): an nobs x (ds1.vobs+1) array whose first column is the total difference
@@ -75,7 +72,9 @@ def plot_contributions(ws, equationname, ds1, ds0):
     pnames = sorted(words & set(model.param_names))
     vnames = sorted(words - set(model.param_names))
     if vnames and re.search("|".join(rf"({re.escape(v)}\(\d+\))" for v in vnames), rhs):
-        dynare = " (Dynare stops here with ''lineno' undefined')" if ws_bug(ws, "contributions_lead_message") else ""
+        dynare = ""
+        if dynare_bug("contributions-lead-message", Context(ws).replicate_bugs, model):
+            dynare = " (Dynare stops here with ''lineno' undefined')"
         raise MatlabError(f"plot_contributions: you cannot have leads in equation {lhs} = {rhs}{dynare}")
     values = np.asarray(farr(ws.M_["params"]), float).ravel()
     params = {p: float(values[list(model.param_names).index(p)]) for p in pnames}
@@ -99,7 +98,9 @@ def plot_contributions(ws, equationname, ds1, ds0):
     # Dynare gives its parameters the names of its own workspace, and then uses b, e, i and j itself: a parameter of one
     # of these names has, when the right-hand side is evaluated, the character positions of the last variable (b, e) or a
     # loop counter (i, j)
-    clobbered = sorted({"b", "e", "i", "j"} & set(pnames)) if ws_bug(ws, "contribution_params_clobbered") else []
+    clobbered = sorted({"b", "e", "i", "j"} & set(pnames))
+    if clobbered and not dynare_bug("contributions-parameter-names", Context(ws).replicate_bugs, model):
+        clobbered = []
     if clobbered:
         warnings.warn(f"plot_contributions: as Dynare, the parameter(s) {', '.join(clobbered)} of equation "
                       f"{equationname} are overwritten by variables of plot_contributions.m, so the contributions are wrong; "

@@ -25,10 +25,13 @@ Not ported (refused with NotImplementedError): orders 2 and 3 and the other case
 from __future__ import annotations
 
 import itertools
+import math
 import warnings
 
 import numpy as np
 from scipy import linalg
+
+from .dynare_bugs import dynare_bug
 
 EPS = np.finfo(float).eps
 
@@ -178,12 +181,20 @@ def _find(mask):
 
 
 # ---------------------------------------------------------------------------------------------------- checks.m
-def checks(X, test_flag, tol_rank, tol_sv, param_nbr=None):
+def _right_vectors(M):
+    """The right singular vectors of ``M`` as columns."""
+    return linalg.svd(M, full_matrices=M.shape[0] < M.shape[1], lapack_driver="gesvd")[2].T
+
+
+def checks(X, test_flag, tol_rank, tol_sv, param_nbr=None, stack=None):
     """``identification.checks``: returns a dict with cond, rank, ind0 (1 x p), indno (ixno x p), ino, Mco, Pco, jweak,
     jweak_pair (Dynare's names)."""
     X = np.asarray(X, float)
     if X.size == 0:
         return _empty_checks(param_nbr)
+    K = None
+    if stack is not None:                   # (K, tol): the rank and the null space come from K, the collinearity from the Gram matrix X
+        K, stack_tol = stack
     if tol_rank is None or isinstance(tol_rank, str):
         tol_rank = max(X.shape) * np.spacing(np.linalg.norm(X, 2)) if X.size else 0.0
     if tol_sv is None:
@@ -203,9 +214,9 @@ def checks(X, test_flag, tol_rank, tol_sv, param_nbr=None):
     nonzero = (lambda ind: Xpar[np.ix_(ind, ind)]) if test_flag == 3 else (lambda ind: Xpar[:, ind])
     Xn = nonzero(ind1)
     M = Xn if Xrest.shape[1] == 0 else np.hstack([Xn, Xrest])
-    ee1 = linalg.svd(M, full_matrices=M.shape[0] < M.shape[1], lapack_driver="gesvd")[2].T
+    ee1 = _right_vectors(M if K is None else K[:, ind1])
     condX = cond(M)
-    rankX = rank(X, tol_rank)
+    rankX = rank(X, tol_rank) if K is None else rank(K, stack_tol)
     icheck = False
     if param_nbr > 0 and rankX < rankrequired:
         ee0 = np.arange(rankX, M.shape[1])
@@ -219,9 +230,9 @@ def checks(X, test_flag, tol_rank, tol_sv, param_nbr=None):
     if icheck:
         Xn = nonzero(ind1)
         M = Xn if Xrest.shape[1] == 0 else np.hstack([Xn, Xrest])
-        ee1 = linalg.svd(M, full_matrices=M.shape[0] < M.shape[1], lapack_driver="gesvd")[2].T
+        ee1 = _right_vectors(M if K is None else K[:, ind1])
         condX = cond(M)
-        rankX = rank(X, tol_rank)
+        rankX = rank(X, tol_rank) if K is None else rank(K, stack_tol)
     ind0 = np.zeros(param_nbr)
     ind0[ind1] = 1
     if test_flag in (0, 3):
@@ -558,7 +569,38 @@ def _legacy_third_derivatives(model_derivatives, cols, n, derivatives=False):
     return m if derivatives else m[:, 0]
 
 
-def _spectrum_gram(pr, nsc, grid_nbr, all_moves):
+class _SpectrumStack:
+    """The derivatives of the spectrum at all the frequencies stacked, ``K``, with ``K'K`` equal to Dynare's ``dSPECTRUM``: the rank is
+    taken from ``K``, whose rounding errors are those of the derivatives, not from their summed product (bug
+    ident-spectrum-rank-rounding).  Only the triangular factor of the QR decomposition of ``K`` is kept."""
+
+    def __init__(self, tot, nf):
+        self.nf, self.rows, self.R, self.parts, self.pending = nf, 0, np.zeros((0, tot)), [], 0
+
+    def add(self, dO, ig):
+        """``dOmega`` at frequency ``ig`` of the half grid: (elements, parameters); the other half of the circle is its conjugate."""
+        w = 1.0 if ig == 0 else math.sqrt(2.0)
+        part = np.concatenate([w * np.real(dO), w * np.imag(dO)])
+        self.rows += len(part)
+        self.pending += len(part)
+        self.parts.append(part)
+        if self.pending > 4000:
+            self._fold()
+
+    def _fold(self):
+        self.R = np.linalg.qr(np.vstack([self.R] + self.parts), mode="r")
+        self.parts, self.pending = [], 0
+
+    def result(self, dE_y=None):
+        """``(K, rows)`` of ``dSPECTRUM_NO_MEAN``, or with ``dE_y`` of ``dSPECTRUM`` (the derivatives of the mean added)."""
+        self._fold()
+        K, rows = self.R * math.sqrt(2 * np.pi / (2 * self.nf - 1)), self.rows
+        if dE_y is not None:
+            K, rows = np.linalg.qr(np.vstack([K, dE_y]), mode="r"), rows + len(dE_y)
+        return K, rows
+
+
+def _spectrum_gram(pr, nsc, grid_nbr, all_moves, stack=None):
     """``dSPECTRUM_NO_MEAN`` of get_jacobians.m for the pruned state space of order 2 or 3: the sum over the frequencies of
     ``dOmega'*dOmega``.  With ``analytic_derivation_mode`` 0 and -2 Dynare lets the standard deviations and correlations move the covariance
     of the innovations only; at order 3 the rules move as well (``ghxss``, ``ghuss``, ``ghs2``), which mode 1 (``all_moves``) and -1 have."""
@@ -581,6 +623,8 @@ def _spectrum_gram(pr, nsc, grid_nbr, all_moves):
         t[first:] += m + T @ Sig @ np.conj(np.swapaxes(dT, 1, 2))
         dO = np.swapaxes(t, 1, 2).reshape(tot, ny * ny).T / (2 * np.pi)
         S += (1.0 if ig == 0 else 2.0) * (dO.conj().T @ dO)
+        if stack is not None:
+            stack.add(dO, ig)
     return np.real(2 * np.pi * S / (2 * nf - 1))
 
 
@@ -606,7 +650,7 @@ def get_jacobians(model, ghx, ghu, ys, pp, Sigma, derivs, indvobs, nstatic, nspr
     ghxx = derivs["ghx"]
     red, dred = [vec(ghxx), vech_dyn(ghu @ Sigma @ ghu.T)], [("dghx", vec), ("dOm", vech_dyn)]
     if order > 1:
-        from .perturbation_params_derivs import RULES, as_dynare
+        from .perturbation_params_derivs import RULES
         dr = derivs["dr"]
         g2, dg2 = _legacy_second_derivatives(derivs["model_derivatives"], cols, n, nm)
         dyn.append(g2)
@@ -614,7 +658,7 @@ def get_jacobians(model, ghx, ghu, ys, pp, Sigma, derivs, indvobs, nstatic, nspr
         if order == 3:
             dyn.append(_legacy_third_derivatives(derivs["model_derivatives"], cols, n))
             replicate = bool(getattr(model, "_replicate_dynare_bugs", False))
-            ddyn.append(dg2 if as_dynare("order3-dynamic-model-dg3", replicate) else
+            ddyn.append(dg2 if dynare_bug("ident-dynamic-rank-third-derivatives", replicate) else
                         _legacy_third_derivatives(derivs["model_derivatives"], cols, n, derivatives=True))
         for k in [k for q in range(2, order + 1) for k in RULES[q]]:
             red.append(np.asarray(dr[k], float).ravel(order="F"))
@@ -651,6 +695,8 @@ def get_jacobians(model, ghx, ghu, ys, pp, Sigma, derivs, indvobs, nstatic, nspr
         r["dMOMENTS"] = d
     else:
         r["MOMENTS"], r["dMOMENTS"] = np.zeros(0), np.zeros((0, totparam))
+    # analytic derivatives only: the rounding of numerical ones (modes -1, -2) is far above what a rank test on them tolerates
+    stack = _SpectrumStack(totparam, grid_nbr // 2 + 1) if opts["analytic_derivation_mode"] in (0, 1) else None
     if not opts["no_identification_spectrum"] and opts["analytic_derivation_mode"] == -1:
         nf = grid_nbr // 2 + 1
         dOm_all = fd(2, nlags, useautocorr, grid_nbr)
@@ -662,8 +708,10 @@ def get_jacobians(model, ghx, ghu, ys, pp, Sigma, derivs, indvobs, nstatic, nspr
         r["dSPECTRUM_NO_MEAN"] = S
         r["dSPECTRUM"] = S + pr["dE_y"].T @ pr["dE_y"]
     elif not opts["no_identification_spectrum"] and order > 1:
-        S = _spectrum_gram(pr, nsc, grid_nbr, all_moves=opts["analytic_derivation_mode"] == 1 or not as_dynare(
-            "order3-spectrum-shock-parameters", getattr(model, "_replicate_dynare_bugs", False)))
+        all_moves = opts["analytic_derivation_mode"] == 1
+        if not all_moves and order == 3 and nsc:
+            all_moves = not dynare_bug("ident-spectrum-shock-parameters", bool(getattr(model, "_replicate_dynare_bugs", False)))
+        S = _spectrum_gram(pr, nsc, grid_nbr, all_moves, stack)
         r["dSPECTRUM_NO_MEAN"] = S
         r["dSPECTRUM"] = S + pr["dE_y"].T @ pr["dE_y"]
     elif not opts["no_identification_spectrum"] and opts["analytic_derivation_mode"] == 1 and \
@@ -695,6 +743,7 @@ def get_jacobians(model, ghx, ghu, ys, pp, Sigma, derivs, indvobs, nstatic, nspr
             dTf_conjt = K_obs_exo @ np.conj(dTf)
             dO = (1 / (2 * np.pi)) * deriv_abcd(Tf, dTf, Sig, dVarinov, Tf.conj().T, dTf_conjt)
             S += (1.0 if ig == 0 else 2.0) * (dO.conj().T @ dO)
+            stack.add(dO, ig)
         S = np.real(2 * np.pi * S / (2 * nf - 1))
         r["dSPECTRUM_NO_MEAN"] = S
         r["dSPECTRUM"] = S + pr["dE_y"].T @ pr["dE_y"]
@@ -731,11 +780,17 @@ def get_jacobians(model, ghx, ghu, ys, pp, Sigma, derivs, indvobs, nstatic, nspr
                 dOm[:, :, j] = (1 / (2 * np.pi)) * np.swapaxes(t, 1, 2).reshape(len(z), -1)   # vec(), column-major
             wc = w[a:a + chunk]
             S += np.einsum("f,fpi,fpj->ij", wc, np.conj(dOm), dOm)
+            if stack is not None:
+                for k in range(len(z)):
+                    stack.add(dOm[k], a + k)
         S = np.real(2 * np.pi * S / (2 * nf - 1))
         r["dSPECTRUM_NO_MEAN"] = S
         r["dSPECTRUM"] = S + pr["dE_y"].T @ pr["dE_y"]
     else:
         r["dSPECTRUM_NO_MEAN"] = r["dSPECTRUM"] = np.zeros((0, 0))
+    r["SPECTRUM_STACK"] = None
+    if stack is not None and not opts["no_identification_spectrum"]:
+        r["SPECTRUM_STACK"] = stack.result(pr["dE_y"])
     r["dMINIMAL"] = None
     r["minimal_message"] = ""
     if not opts["no_identification_minimal"]:
@@ -1544,6 +1599,17 @@ class Identification:
                                                             ("moments", "reducedform", "dynamic"))
             if not o["no_identification_moments"] and ind_dMOMENTS is None:
                 raise ValueError("identification: no stored indices of the first analysis")
+            beyond = [] if ind_dMOMENTS is None or o["no_identification_moments"] else ind_dMOMENTS[ind_dMOMENTS >= len(MOMENTS)]
+            if len(beyond):
+                # the first analysis raised ar until there were as many moments as parameters; the draws are computed with the
+                # ar of the options, and the stored indices point beyond their moments
+                if dynare_bug("ident-prior-mc-one-observable", bool(getattr(self.model, "_replicate_dynare_bugs", False)), self.model):
+                    raise ValueError(f"MOMENTS({beyond[0] + 1}): out of bound {len(MOMENTS)} (dimensions are {len(MOMENTS)}x1)")
+                nlags = self._pers["nlags"]
+                Jl = get_jacobians(self.model, ghx, ghu, sol["ys"], sol["pp"], sol["Sigma"], sol["derivs"], self.indvobs, self.nstatic,
+                                   self.nspred, self.nsc, dict(o, ar=nlags, no_identification_minimal=1, no_identification_spectrum=1),
+                                   fd=self._fd_for(sol))
+                MOMENTS, dMOMENTS = Jl["MOMENTS"], Jl["dMOMENTS"]
         if init:
             if not o["no_identification_moments"]:
                 if np.any(np.isnan(MOMENTS)):
@@ -1606,7 +1672,7 @@ class Identification:
                 ide_moments["si_dMOMENTSnorm"] = st["si_dMOMENTSnorm"]
                 ide_reducedform["si_dREDUCEDFORMnorm"] = st["si_dREDUCEDFORMnorm"]
         if init:
-            self._pers = {"moments": ind_dMOMENTS, "reducedform": ind_dREDUCEDFORM, "dynamic": ind_dDYNAMIC}
+            self._pers = {"moments": ind_dMOMENTS, "reducedform": ind_dREDUCEDFORM, "dynamic": ind_dDYNAMIC, "nlags": nlags}
         norm = o["normalize_jacobians"]
         norm_dDYNAMIC = _norm_rows(si_dDYNAMIC) if norm else 1
         ide_dynamic.update(ind_dDYNAMIC=ind_dDYNAMIC + 1, norm_dDYNAMIC=norm_dDYNAMIC, si_dDYNAMIC=si_dDYNAMIC,
@@ -1647,8 +1713,11 @@ class Identification:
             ide_spectrum.update(ind_dSPECTRUM=ind_dSPECTRUM + 1, norm_dSPECTRUM=norm_dSPEC, tilda_dSPECTRUM=tilda,
                                 dSPECTRUM=dSPECTRUM, dSPECTRUM_NO_MEAN=J["dSPECTRUM_NO_MEAN"])
         nd = lambda a: a / norm_dDYNAMIC if norm else a  # noqa: E731
+        stack = None
+        if J["SPECTRUM_STACK"] is not None and ide_spectrum:
+            stack = self._spectrum_stack(J["SPECTRUM_STACK"], ide_spectrum, norm)
         if o["checks_via_subsets"]:
-            self._checks_via_subsets(dDYNAMIC, ide_dynamic, ide_reducedform, ide_moments, ide_spectrum, ide_minimal, err)
+            self._checks_via_subsets(dDYNAMIC, ide_dynamic, ide_reducedform, ide_moments, ide_spectrum, ide_minimal, err, stack)
             ide_minimal["minimal_state_space"] = 0.0 if err["identification_minimal"] else 1.0
         else:
             ide_dynamic.update(checks(nd(dDYNAMIC[ind_dDYNAMIC, :]), 1, tol_rank, tol_sv, modn))
@@ -1665,7 +1734,7 @@ class Identification:
                 else:
                     ide_minimal["minimal_state_space"] = 0.0
             if not o["no_identification_spectrum"] and not err["identification_spectrum"]:
-                ide_spectrum.update(checks(ide_spectrum["tilda_dSPECTRUM"], 3, tol_rank, tol_sv, tot))
+                ide_spectrum.update(checks(ide_spectrum["tilda_dSPECTRUM"], 3, tol_rank, tol_sv, tot, stack=stack))
         return {"ide_moments": ide_moments, "ide_spectrum": ide_spectrum, "ide_minimal": ide_minimal, "ide_hess": ide_hess,
                 "ide_reducedform": ide_reducedform, "ide_dynamic": ide_dynamic, "error_indicator": err,
                 "messages": messages, "ar": nlags}
@@ -2171,7 +2240,27 @@ class Identification:
         store["jweak_pair"][it, :] = np.ravel(ide["jweak_pair"])
         store["Mco"][it, :] = np.ravel(ide["Mco"])
 
-    def _checks_via_subsets(self, dDYNAMIC, ide_dynamic, ide_reducedform, ide_moments, ide_spectrum, ide_minimal, err):
+    def _spectrum_stack(self, stacked, ide_spectrum, norm):
+        """The matrix from which the rank of the spectrum criterion is taken, ``(K, tolerance)``, where that rank differs from
+        Dynare's (bug ident-spectrum-rank-rounding); None where Dynare's test stands."""
+        K, rows = stacked
+        tilda, tol_rank = ide_spectrum["tilda_dSPECTRUM"], self.opts["tol_rank"]
+        if norm:                                                  # columns of unit length, as tilda_dSPECTRUM has
+            ind = ide_spectrum["ind_dSPECTRUM"] - 1
+            scale = np.zeros(K.shape[1])
+            scale[ind] = 1 / np.sqrt(np.diag(ide_spectrum["dSPECTRUM"])[ind])
+            K = K * scale
+        if tol_rank is None or isinstance(tol_rank, str):
+            old = rank(tilda, max(tilda.shape) * np.spacing(np.linalg.norm(tilda, 2)))
+            tol = max(rows, K.shape[1]) * np.spacing(np.linalg.norm(K, 2))
+        else:
+            old, tol = rank(tilda, tol_rank), tol_rank
+        replicate = bool(getattr(self.model, "_replicate_dynare_bugs", False))
+        if rank(K, tol) == old or dynare_bug("ident-spectrum-rank-rounding", replicate, self.model):
+            return None
+        return K, tol
+
+    def _checks_via_subsets(self, dDYNAMIC, ide_dynamic, ide_reducedform, ide_moments, ide_spectrum, ide_minimal, err, stack=None):
         """``identification.checks_via_subsets``: ranks of the Jacobians and, by brute force, the parameter subsets (up to
         ``max_dim_subsets_groups`` elements) whose columns are collinear (``problpars``)."""
         o = self.opts
@@ -2219,7 +2308,7 @@ class Identification:
             probl[k][0] = []
         active, indparam, ranks = {}, {}, {}
         for k, D in mats.items():
-            ranks[k] = rk(D)
+            ranks[k] = rk(D) if k != "spectrum" or stack is None else rank(*stack)
             ides[k]["rank"] = float(ranks[k])
             active[k] = ranks[k] != need[k]
             indparam[k] = list(range(1, tot + 1)) if active[k] else []
@@ -2258,7 +2347,7 @@ class Identification:
                 for r, row in enumerate(idx):
                     cols = [c - 1 for c in row]
                     if k == "spectrum":
-                        rj[r] = rk(D[np.ix_(cols, cols)])
+                        rj[r] = rk(D[np.ix_(cols, cols)]) if stack is None else rank(stack[0][:, cols], stack[1])
                     elif k == "minimal":
                         rj[r] = rk(np.hstack([D[:, :tot][:, cols], D[:, tot:]]))
                     else:

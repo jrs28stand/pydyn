@@ -33,8 +33,10 @@ from pathlib import Path
 
 import numpy as np
 
+from .dynare_bugs import dynare_bug
 from .matlab import Cell, MatlabError, Struct, Unsupported, farr, _F
 from . import matlab as _ml
+from .dynare_bugs import dynare_bug
 
 _E = "method_of_moments: "
 
@@ -68,7 +70,8 @@ def _nan_field(R):
     return R.empty()
 
 
-def default_option_mom_values(o, options_, dname, fname, bayesian, has_optim=True, log=print, warn=warnings.warn, results_file=None):
+def default_option_mom_values(o, options_, dname, fname, bayesian, has_optim=True, log=print, warn=warnings.warn, results_file=None,
+                              replicate=False):
     """``options_mom_ = mom.default_option_mom_values(options_mom_, options_, dname, fname, do_bayesian_estimation)``: ``o``
     (``options_mom_``, a struct) is completed in place."""
     R = _R()
@@ -90,7 +93,9 @@ def default_option_mom_values(o, options_, dname, fname, bayesian, has_optim=Tru
     if "trend_coeffs" in options_:
         stop(f"{method} does not allow for trend in data")
     ep = options_.get("endogenous_prior_restrictions")
-    if isinstance(ep, Struct) and not _empty(ep.get("irf", R.empty())) and not _empty(ep.get("moment", R.empty())):
+    given = [isinstance(ep, Struct) and not _empty(ep.get(k, R.empty())) for k in ("irf", "moment")]
+    # default_option_mom_values.m asks for both kinds (&&)
+    if all(given) or any(given) and not dynare_bug("mom-prior-restriction-warning", replicate):
         warn(_E + "Endogenous prior restrictions are not supported yet and will be skipped.")
     o["endogenous_prior_restrictions"] = Struct(irf=Cell([], (0, 0)), moment=Cell([], (0, 0)))
     if _true(o.get("bayesian_irf")):
@@ -560,7 +565,8 @@ class MethodOfMomentsMixin:
             stop("VAROBS statement is missing!")
         fname = self.name
         default_option_mom_values(o, self.options_, str(self.M_["dname"]), fname, bayesian, log=log, warn=self._mom_warn,
-                                  results_file=lambda d: self._mom_folder(d) / "method_of_moments" / f"{fname}_mom_results.mat")
+                                  results_file=lambda d: self._mom_folder(d) / "method_of_moments" / f"{fname}_mom_results.mat",
+                                  replicate=self._mom_rep)
         self._mom_refuse(o, method)
         dirname = str(o["dirname"])
         if Path(dirname).is_absolute() or ".." in Path(dirname).parts:
@@ -584,6 +590,11 @@ class MethodOfMomentsMixin:
         self._mom_theta = theta
         out = left["options_"]
         return Struct(out)
+
+    @property
+    def _mom_rep(self):
+        """The flag for :func:`pydyn.dynare_bugs.dynare_bug`."""
+        return bool(getattr(self.model, "_replicate_dynare_bugs", False))
 
     def _mom_folder(self, dname=None):
         d = str(self.M_["dname"]) if dname is None else dname
@@ -624,7 +635,8 @@ class MethodOfMomentsMixin:
         weighting = R.rstruct("oo_.mom.weighting_info")
         if method == "IRF_MATCHING":
             data, W, index, T = matched_irfs_blocks(_irf_rows(self.M_["matched_irfs"]), _irf_weight_rows(self.M_.get("matched_irfs_weights")),
-                                                    varobs_id, m.n_exo, m.endo_names, m.exo_names)
+                                                    varobs_id, m.n_exo, m.endo_names, m.exo_names,
+                                                    replicate_dynare_bugs=self._mom_rep)
             diag = np.diag(W) if not np.any(W - np.diag(np.diag(W))) else None
             Winv = _inverse_weights(W, diag)
             if not np.isfinite(Winv).all():
@@ -641,6 +653,7 @@ class MethodOfMomentsMixin:
             self.set_options("irf", _F(float(T)))
             nobs = len(varobs_id)
             spec.update(data_moments=data, W=W, W_diagonal=diag, Winv_logdet=logdet, irf_index=index, irf=T, varobs_id=varobs_id,
+                        seed=float(mm.get("seed", 24051986.0)),         # for the common draws above order 1
                         matched_shocks=sorted({int(k) // (T * nobs) for k in index}), relative_irf=_true(o["relative_irf"]),
                         drop=float(o["drop"]), replic=float(o["replic"]), rng=self.rng,
                         add_tiny_number_to_cholesky=float(o["add_tiny_number_to_cholesky"]), transform=self._mom_transform())
@@ -823,10 +836,15 @@ class MethodOfMomentsMixin:
         if not irfm:
             self._mom_data(est, method)
         self._mom_steady(est)
-        if bool(getattr(m, "_replicate_dynare_bugs", False)) and (est.moment_order > 2 or est.mom.get("k_order_solver")):
+        if (est.moment_order > 2 or est.mom.get("k_order_solver")) and dynare_bug("mom-order-3-stops", self._mom_rep, m):
             # k_order_perturbation reads options_.verbosity, which default_option_mom_values.m does not hand over to options_mom_
             self._mom_stop("structure has no member 'verbosity' (Dynare 7.2 stops here: method_of_moments with order=3 or k_order_solver does not "
                            "run; pydyn runs it with replicate_dynare_bugs=False)")
+        # the warning says that order 1 is used; objective_function.m goes by options_mom_.order although the rules are of order 1
+        if est.linear and dynare_bug("mom-linear-higher-order-stops", self._mom_rep, m) and not irfm:
+            field = "ghxx" if method == "GMM" else "ghs2"
+            self._mom_stop(f"structure has no member '{field}' (Dynare 7.2 stops here: GMM and SMM above order 1 do not run for a linear "
+                           "model; pydyn runs them at order 1 with replicate_dynare_bugs=False)")
         fval = self._mom_initial_value(est, irfm)
         est._dynare_start_check = {"x": np.array(est.x0, float), "code": 0}
         self._mom_info(est, method, bayesian)
@@ -896,8 +914,7 @@ class MethodOfMomentsMixin:
             if self.fig_on():
                 self._mom_graph_irfs(est, last)
         self._mom_comparison(est, last, method)
-        replicate = bool(getattr(m, "_replicate_dynare_bugs", False))
-        if self._mom_prior_restrictions_file() and replicate:
+        if self._mom_prior_restrictions_file() and dynare_bug("mom-prior-restrictions-file", self._mom_rep, m):
             # run.m clears the function handle after the save(), so that Octave stops here
             self._mom_stop("save: error while writing '' to MAT file (Dynare 7.2 in Octave with a prior restrictions file; the estimation "
                            "itself does not use the file)")
@@ -905,7 +922,7 @@ class MethodOfMomentsMixin:
         log(f"\n==== Method of Moments Estimation ({method}) Completed ====\n\n")
         self._mom_est = est
         path = self.options_["mom"].get("irf_matching_file")
-        if irfm and replicate and path is not None and str(path.get("path") or ".") != ".":
+        if irfm and path is not None and str(path.get("path") or ".") != "." and dynare_bug("mom-irf-file-other-folder", self._mom_rep, m):
             # rmpath(options_mom_.irf_matching_file.path) looks for the field in the wrong place
             self._mom_stop("structure has no member 'irf_matching_file' (Dynare 7.2 stops after the estimation when the irf_matching_file is in "
                            "another folder; all results are there)")
@@ -1011,11 +1028,14 @@ class MethodOfMomentsMixin:
             self._mom_log(f"\nThe steady state file internally changed the values of the following estimated parameters:\n{names}\n"
                           "This will override the parameter values and may lead to wrong results.\nCheck whether this is really intended.")
             self._mom_warn("The steady state file internally changes the values of the estimated parameters.")
-        if changed and est.method == "GMM" and est.mom["analytic_standard_errors"]:
+        # run.m switches to numerical derivatives for analytic_standard_errors only; analytic_jacobian needs them as well
+        switch = changed and est.method == "GMM" and (est.mom["analytic_standard_errors"] or est.mom["analytic_jacobian"]
+                                                      and not dynare_bug("mom-jacobian-numerical-switch", self._mom_rep, m))
+        if switch:
             self._mom_log("For analytical standard errors, the parameter-Jacobians of the dynamic model and of the steady-state will be computed "
                           "numerically,\nbecause the steady-state changes estimated parameters. Option 'analytic_derivation_mode' reset to -2.")
             self.set_options("analytic_derivation_mode", _F(-2.0))
-            if bool(getattr(m, "_replicate_dynare_bugs", False)):
+            if est.mom["analytic_standard_errors"] and dynare_bug("mom-analytic-standard-errors-stop", self._mom_rep, m):
                 # fjaco reads options_.dynatol, which default_option_mom_values.m does not hand over to options_mom_
                 self._mom_stop("structure has no member 'dynatol' (Dynare 7.2 stops here: analytic_standard_errors does not run when the "
                                "steady state changes estimated parameters; pydyn runs it with replicate_dynare_bugs=False)")
@@ -1096,8 +1116,6 @@ class MethodOfMomentsMixin:
         est.optimizer_options = o
         est._dynare_start_check = {"x": np.array(x, float), "code": 0}
         est.options["additional_optimizer_steps"], est.options["mode_file"] = (), None
-        noisy = est.moment_order > 1 and est.method == "IRF_MATCHING"
-        est.trace = {} if noisy else None
         # analytic_gradient_wrapper: the optimisers of options_mom_.mom.analytic_jacobian_optimizers
         est.analytic_derivation = bool(est.mom.get("analytic_jacobian")) and fun in (1, 3, 4, 101)
         try:
@@ -1189,7 +1207,11 @@ class MethodOfMomentsMixin:
         me = rng.randn((n, n_me))
         if _true(mm["bounded_shock_support"]):
             shocks = np.where(shocks > 2, 2.0, np.where(shocks < -2, -2.0, shocks))
-            me = np.where(me < -2, -2.0, me)                 # Dynare 7.2 writes the lower cut twice: values above 2 stay
+            me = np.where(me < -2, -2.0, me)
+            # run.m writes the lower cut twice: values above 2 stay.  The draws matter where there are measurement errors
+            used = bool(est._groups["vn"] or est._groups["cn"]) or np.any(farr(self.M_["H"]))
+            if np.any(me > 2) and not (used and dynare_bug("mom-bounded-support-measurement-errors", self._mom_rep, self.model)):
+                me = np.where(me > 2, 2.0, me)
         self.set_options("mom.long", _F(float(n)))
         self.set_options("mom.variance_correction_factor", _F(factor))
         self.set_options("mom.shock_series", R.mat(shocks))
@@ -1493,7 +1515,10 @@ class MethodOfMomentsMixin:
                 labels.append(a), tex.append(b)
         if not last:
             return
-        if method == "IRF_MATCHING" and labels != self._mom_irf_labels(est):
+        right = self._mom_irf_labels(est) if method == "IRF_MATCHING" else labels
+        if labels != right and not dynare_bug("mom-irf-table-row-names", self._mom_rep, m):
+            labels, tex = right, [tex[labels.index(x)] for x in right]
+        if labels != right:
             self._mom_warn("the row names of the table that compares the matched IRFs are Dynare 7.2's and are in another order than the numbers "
                            "(names: matched_irfs, sorted; numbers: by shock, observed variable and period). The figures and oo_.mom are right; "
                            "Results.matched_irfs_table() gives the table with the right names.")

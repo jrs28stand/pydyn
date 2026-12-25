@@ -23,6 +23,7 @@ import warnings
 import numpy as np
 
 from . import gsa as _g
+from .dynare_bugs import dynare_bug
 from .gsa_mapping import _jet
 from .gsa_stability import _num2str
 from .matlab import MatlabError
@@ -205,9 +206,10 @@ class RmseMixin:
         """evaluate_likelihood.m keeps the first data set it has read (``persistent dataset_``) for the rest of the run, whatever data a
         later command names."""
         res = self.res
-        if not self.as_dynare("first_likelihood_data"):
+        now = {k: getattr(self.est, k) for k in _DATA_FIELDS if hasattr(self.est, k)}
+        first = res.__dict__.setdefault("_evaluate_likelihood_data", now)
+        if _same_data(first, now) or not dynare_bug("gsa-first-likelihood-data", self.replicate, self.m):
             return self.est
-        first = res.__dict__.setdefault("_evaluate_likelihood_data", {k: getattr(self.est, k) for k in _DATA_FIELDS if hasattr(self.est, k)})
         import copy
         other = copy.copy(self.est)
         for k, v in first.items():
@@ -293,7 +295,7 @@ class RmseMixin:
         obs_tex = [self._tex_of("endo")[v] for v in obs] if self.tex else None
         if "MC" not in rmse:
             # gsa.scatter_analysis(r2_MC, ...) is called whatever lik_only is, and r2_MC exists only without it
-            if self.as_dynare("likelihood_only_stops"):
+            if dynare_bug("gsa-likelihood-only-stops", self.replicate, self.m):
                 print("pydyn: Dynare 7.2 stops with rmse and lik_only=1 (it plots an R2 that it has not computed)")
                 raise MatlabError("'r2_MC' undefined")
             return self._likelihood_mapping(x, logpo2, likelihood, nfilt, kind, lead, alpha, pvalue)
@@ -346,7 +348,7 @@ class RmseMixin:
         """``{'MC': (rmse_MC, r2_MC), 'mode': ..., 'pmean': ...}``."""
         js = [self.m.endo_names.index(v) for v in obs]
         gend = upd.shape[1]
-        if self.est.options["loglinear"] and not self.as_dynare("loglinear_r2_in_levels"):
+        if self.est.options["loglinear"] and not dynare_bug("gsa-loglinear-r2-levels", self.replicate, self.m):
             sto_ys = np.log(sto_ys)
         ys = sto_ys[:, js].T[:, None, :]
         y0 = -ys + filt[js][:, :gend]
@@ -371,7 +373,7 @@ class RmseMixin:
             except SmootherError as exc:
                 raise _R().ResultsError(f"sensitivity: smoother: {exc}") from None
         y0, y = r.aK[0][js, :gend].T, np.asarray(r.updated, float)[:, js]
-        if self.as_dynare("fit_at_mode_mixes_series"):
+        if y0.shape[1] > 1 and dynare_bug("gsa-fit-at-mode-mixes-series", self.replicate, self.m):
             # reshape(squeeze(aK(1,jxj,1:gend)), [gend length(jxj)]): the matrix (series, time) is not transposed, so with two or
             # more series the forecasts are attributed to the wrong series and dates
             y0 = np.reshape(np.ravel(y0), y0.shape, order="F")
@@ -470,9 +472,11 @@ class RmseMixin:
         for iy, v in enumerate(obs):
             with np.errstate(invalid="ignore"):
                 ipar = np.flatnonzero((PPV[iy] < alpha).any(axis=0))
-            if len(PPV) == 1 and self.as_dynare("single_series_first_parameter"):
-                # squeeze(PPV(iy,:,:)) is a column here, so any() gives one value and find() gives 1
-                ipar = np.arange(1 if ipar.size else 0)
+            if len(PPV) == 1:
+                # squeeze(PPV(iy,:,:)) is a column here, so Dynare's any() gives one value and find() gives 1
+                first = np.arange(1 if ipar.size else 0)
+                if not np.array_equal(first, ipar) and dynare_bug("gsa-single-series-first-parameter", self.replicate, self.m):
+                    ipar = first
             panels(ipar, lambda i, j: PPV[iy, i, j] < alpha or i == iy, lambda f: f"{tradeoff} observed variable {v}", v,
                    lambda f: f"{tradeoff} observed variable {label[iy]}", f"rmse_{kind}_{v}")
         panels(several, lambda i, j: bool(SP[j, i]), lambda f: f"{tradeoff} estimated params and shocks {f}", "params",
@@ -562,6 +566,18 @@ class RmseMixin:
 
 #: the fields of an Estimation that hold its sample
 _DATA_FIELDS = ("data", "rawdata", "nobs", "_data_index", "_no_more_missing", "options_first_obs", "first_date")
+
+
+def _same_data(a, b):
+    """Whether two sets of :data:`_DATA_FIELDS` hold the same data."""
+    def same(x, y):
+        if isinstance(x, list) and isinstance(y, list):          # _data_index: one array per period
+            return len(x) == len(y) and all(map(same, x, y))
+        if isinstance(x, np.ndarray) or isinstance(y, np.ndarray):
+            x, y = np.asarray(x), np.asarray(y)
+            return x.shape == y.shape and bool(np.array_equal(x, y, equal_nan=x.dtype.kind in "fc"))
+        return x is y or bool(x == y)
+    return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
 
 
 def _strings(c):

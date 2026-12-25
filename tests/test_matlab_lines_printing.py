@@ -27,7 +27,7 @@ def run(tmp_path, body, name="m.mod", **kw):
 def run_data(tmp_path, name):
     for f in ("base.inc", name):
         shutil.copy(DATA / f, tmp_path)
-    return pydyn.dynare(tmp_path / name, octave_exact=True)
+    return pydyn.dynare(tmp_path / name, octave_exact=True, replicate_dynare_bugs=True)      # (Octave runs: Dynare's bugs too)
 
 
 def test_disp_formats_as_octave():

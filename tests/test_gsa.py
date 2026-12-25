@@ -102,23 +102,23 @@ def test_against_dynare(name, tmp_path, expected):
     ("g_load", "anamendo_tex(1): out of bound 0"), ("g_scr3", "anamendo_tex(1,_): out of bound 0"),
     ("g_wid2", "unable to find file g_wid2/gsa/screen/g_wid2_prior"), ("g_lik", "'r2_MC' undefined"),
     ("g_rmse", "Stochastic singularity detected")])
-@pytest.mark.parametrize("bugs", [True, False])
-def test_dynare_stops(name, message, bugs, tmp_path):
+def test_dynare_stops(name, message, tmp_path):
     with pytest.raises(pydyn.results.ResultsError) as e:
-        run(name, tmp_path, nograph=True, replicate_dynare_bugs=bugs)
+        run(name, tmp_path, nograph=True, replicate_dynare_bugs=True)
     assert message in str(e.value)
 
 
-def test_corrected_behaviours(tmp_path, monkeypatch):
-    """The default mode once a key has been taken out of AS_DYNARE; Dynare's behaviour stays with replicate_dynare_bugs."""
-    monkeypatch.setattr(results_gsa, "AS_DYNARE", set())
+def test_singular_model_stops_in_both_modes(tmp_path):
+    with pytest.raises(pydyn.results.ResultsError, match="Stochastic singularity detected"):
+        run("g_rmse", tmp_path, nograph=True)
+
+
+def test_corrected_behaviours(tmp_path):
+    """The default mode runs where Dynare stops, and gets the fit at the mode right; replicate_dynare_bugs keeps Dynare's behaviour."""
     for name in ("g_lik", "g_scr3", "g_wid2", "g_load"):
         d = tmp_path / name
         d.mkdir()
         run(name, d)
-    (tmp_path / "rep").mkdir()
-    with pytest.raises(pydyn.results.ResultsError, match="r2_MC"):
-        run("g_lik", tmp_path / "rep", replicate_dynare_bugs=True)
     d = tmp_path / "ml"
     d.mkdir()
     run("g_mcm", d)

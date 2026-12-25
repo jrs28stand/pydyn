@@ -270,25 +270,12 @@ class _Store(MHStore):
 #: fields of options_gsa that the command has no option for; run.m fills or reads them
 _MATLAB_FIELDS = {"glue", "irf_calibration", "moment_calibration", "trans_ident", "varobs_tex", "var_rmse_tex"}
 
-#: Places where Dynare 7.2 looks wrong and no ruling has been given yet: pydyn does as Dynare in both modes.  A key taken out of
-#: this set gives the default mode the corrected behaviour; with ``replicate_dynare_bugs`` Dynare's behaviour stays.  See docs/GSA.md.
-AS_DYNARE = {
-    "reduced_form_needs_tex",      # the reduced-form analyses stop unless options_.TeX = 1 (the TeX names are never filled)
-    "likelihood_only_stops",       # rmse with lik_only = 1 stops: the scatter plot of the R2 is asked for without R2
-    "screening_reads_prior_file",  # screening after neighborhood_width reads <fname>_prior.mat; the sample is in <fname>_mc.mat
-    "screening_tex_names",         # the screening's TeX names are looked up by the parameter's number in M_.params
-    "fit_at_mode_mixes_series",    # rmse_mode, rmse_pmean: a missing transpose mixes series and dates of the forecasts
-    "single_series_first_parameter",  # rmse of one series: the trade-off figure shows the first parameter, not the significant ones
-    "loglinear_r2_in_levels",      # R2 with loglinear: the logged series are centred with the steady state in levels
-    "first_likelihood_data",       # the posterior kernel at the draws uses the first data set read in the run
-}
-
-
 class GsaRun(StabilityMixin, MappingMixin, RmseMixin):
     """One ``gsa.run``: ``res`` is the session, ``og`` the struct ``options_gsa`` as Python values."""
 
     def __init__(self, res, og):
         self.res, self.og, self.m = res, og, res.model
+        self.replicate = bool(getattr(self.m, "_replicate_dynare_bugs", False))     # for dynare_bug()
         self.name = res.name
         self.store = _Store(res)
         self.gfx = res.gfx
@@ -296,10 +283,6 @@ class GsaRun(StabilityMixin, MappingMixin, RmseMixin):
         order_var, state_var, self.counts = dr_ordering(self.m.lead_lag_incidence)
         self.order_var, self.state_var = np.asarray(order_var, int), np.asarray(state_var, int)
         self.has_moments = bool((self.m.endogenous_restrictions or {}).get("moment"))
-
-    def as_dynare(self, key):
-        """Whether the doubtful behaviour ``key`` of Dynare is reproduced (:data:`AS_DYNARE`)."""
-        return key in AS_DYNARE or bool(getattr(self.m, "_replicate_dynare_bugs", False))
 
     # ================================================================== options
     def default(self, **kw):
