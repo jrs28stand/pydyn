@@ -272,6 +272,11 @@ Dynare: `dynare_minimize_objective.m`. pydyn: `Estimation.mode` (`estimation.py`
 | V1 | OLS with dummy observations, `inv(X'X)` | `rfvar3`: `svd(X,0)` | `bvar.regression`: dgesvd (Octave mode: reference LAPACK) | EXACT | 1 | `tests/test_bvar.py` | none |
 | V2 | inverse Wishart and matrix normal draws | `randn`, `svd`, `kron` | `bvar.rand_inverse_wishart`, `rand_matrix_normal`; default mode: all draws at once, same random numbers in the same order | EXACT | 1 | same | none |
 | V3 | `bvar_irf(.., 'SquareRoot')` | Octave's `sqrtm` (complex Schur form) | Octave mode: `reflapack.sqrtm` (port); default: symmetric eigenvalues | EXACT / EQUIV-U | 1 | b_csv, `test_sqrtm_is_octaves` | none |
+| SS1 | OLS (`dyn_ols`, `pooled_ols`) | `qr(X,0)`, `r\(q'*y)`, `(r'*r)\eye` | `semistructural.ols`: LAPACK dgeqrf/dorgqr, Octave's solves (both modes) | EXACT | 1 | `tests/test_semistructural.py` | none |
+| SS2 | FGLS (`sur`, `pooled_fgls`) | `kron(inv(chol(V))', eye(T))*X`, QR | Octave mode: the same sums block by block in BLAS order; default: `kron_left` without the large matrix | EXACT / EQUIV-U | 1 | same | none |
+| SS3 | Gibbs draws (`olsgibbs`, `surgibbs`) | `chol(inv(.))`, `randn`, `randg` | Octave mode: same operations and order; default: factorisations reused, same random numbers | EXACT / EQUIV-U | 1 | same | none |
+| SS4 | kernel density of the draws | FFT (FFTW) | `posterior.kernel_density_estimate` (numpy FFT) | EQUIV-U (rounding) | 1 | same | none |
+| SS5 | `equation.evaluate`, `plot_contributions` | `eval` of dseries expressions | own evaluator of the same string | EXACT | 1 | same | none |
 
 ## 14. Implicit choices: Octave built-ins and toolbox routines
 

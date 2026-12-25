@@ -192,15 +192,15 @@ def test_statsmodels(workspace):
     o = ws.oo_["ols"]["sm1"]
     np.testing.assert_allclose(np.ravel(o["beta"]), fit.params, rtol=1e-10)
     np.testing.assert_allclose(np.ravel(o["resid"].data), fit.resid, rtol=1e-8, atol=1e-12)
-    # Dynare: s2 = SSR / nobs (statsmodels divides by nobs - k); standard errors with nobs - k, as statsmodels
-    np.testing.assert_allclose(o["s2"], fit.ssr / fit.nobs, rtol=1e-10)
+    # s2 = SSR / (nobs - k), standard errors and t statistics: the same convention
+    np.testing.assert_allclose(o["s2"], fit.scale, rtol=1e-10)
     np.testing.assert_allclose(np.ravel(o["stderr"]), fit.bse, rtol=1e-10)
     np.testing.assert_allclose(np.ravel(o["tstat"]), fit.tvalues, rtol=1e-10)
     np.testing.assert_allclose(o["dw"], durbin_watson(fit.resid), rtol=1e-10)
     # Dynare: R^2 is always centred (statsmodels: uncentred without a constant)
     r2 = 1 - fit.ssr / np.sum((y[1:] - y[1:].mean()) ** 2)
     np.testing.assert_allclose(o["R2"], r2, rtol=1e-10)
-    np.testing.assert_allclose(o["adjR2"], 1 - (1 - r2) * (fit.nobs - 1) / (fit.nobs - 2), rtol=1e-10)
+    np.testing.assert_allclose(o["adjR2"], 1 - (1 - r2) * (fit.nobs - 1) / fit.df_resid, rtol=1e-10)
 
     # sur: feasible GLS, iterated to convergence, against statsmodels' GLS with Dynare's final covariance
     ss.sur(ws, ds, eqtags=["e1", "e5"], model_name="sm2")
