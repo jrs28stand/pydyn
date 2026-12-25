@@ -5503,7 +5503,7 @@ def _tic(I, argnodes, sc, nout):
 
 @lazy("disp", "display", "fprintf", "printf", "fdisp", "dprintf", "skipline", "warning", "more", "beep", "fflush",
       "format", "clc", "diary", "echo", "commandwindow", "dbstop", "profile",
-      "close", "hold", "drawnow", "pause", "fclose", "dyntable", "occbin_make_chart")
+      "close", "hold", "drawnow", "pause", "fclose", "dyntable")
 def _noop(I, argnodes, sc, nout):
     # nothing is displayed, but the arguments are evaluated: they may call functions with side
     # effects (disp(f(x))) or fail, exactly as in MATLAB
@@ -5517,6 +5517,14 @@ def _noop(I, argnodes, sc, nout):
     if nout > 0:
         raise Unsupported("output of a display or timing function", "display")
     return []
+
+
+@lazy("occbin_make_chart")
+def _make_chart(I, argnodes, sc, nout):
+    from .dynare_bugs import warn_outer
+    warn_outer("occbin.make_chart: pydyn draws no figure for it (the numbers it would show are unchanged); plot the series "
+               "with subplot/plot, or use occbin.plot_irfs / occbin.plot_regimes", UserWarning)
+    return _noop(I, argnodes, sc, nout)
 
 
 PLOT_FUNCS = ("figure plot subplot title legend xlabel ylabel zlabel axis print saveas line bar histogram hist grid box "

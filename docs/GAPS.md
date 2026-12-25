@@ -37,27 +37,27 @@ Every row below was checked on 2026-12-25 by running a small case. The last colu
 |---|---|---|
 | Solution | With `partial_information`: spectral density, `varexo_det`, `discretionary_policy`, `forecast` and welfare after it (`docs/PARTIAL_INFORMATION.md`) | (a) |
 | Solution | Identification above order 3 (the preprocessor takes orders 1 to 3) | (a) |
-| Estimation | TaRB: whole chains are not validated, only block by block | (c) 3 h |
 | Estimation | `mode_compute` 11 (Dynare only warns that it is gone), 12 and 102 (MATLAB toolbox functions Octave does not have), 13 outside `method_of_moments` (13 works there) | (a) |
-| Estimation | Posterior distributions of `smoothed_state_uncertainty` and `filter_covariance` (`prior_posterior_statistics`; `tests/test_posterior_moments.py`) | (c) 2 h |
+| Estimation | Posterior distributions of `smoothed_state_uncertainty` and `filter_covariance` with OccBin (its smoother draws the initial state at random; without OccBin both are done) | (c) 2 h |
 | Estimation | `analytic_derivation` with `lik_init=4`, or with trends that depend on parameters: Dynare runs these and its score is wrong | owner |
 | Estimation | `analytic_derivation` with missing observations unless `kalman_algo=2` | (a) |
-| Estimation | Pruning with `cpf`, `gf`, `gmf`, `nlkf`; a smoother for the nonlinear filters (`docs/NONLINEAR_FILTERS.md`) | (a) |
+| Estimation | Pruning with `cpf`, `gf`, `gmf`, `nlkf`; a smoother for the nonlinear filters other than pydyn's ensemble smoother (`filter_algorithm='enkf'`; `docs/NONLINEAR_FILTERS.md`) | (a) |
+| Estimation | `prefilter` with the nonlinear filters (order 2 and above); `smoother`, `forecast`, filtered variables there are ignored with a warning, as Dynare ignores them | (a) |
 | OccBin | The OccBin smoother with `filter_step_ahead` beyond 1, `filter_covariance` or the diffuse filter. Dynare runs all three | (c) 6 h together |
 | OccBin | `filtered_vars` and the covariances with the inversion filter (Dynare switches them off), `loglinear` (Dynare's results are incoherent) | (a) |
 | OccBin | Particle filter: the six diagnostic figures that Dynare draws only under MATLAB (`docs/OCCBIN_PPF.md`) | (a), not verifiable under Octave |
-| OccBin | `occbin.make_chart` (the free-form chart helper) draws nothing; `occbin_graph`, `occbin.plot_regimes` and `occbin.plot_irfs` are drawn | (c) 3 h |
-| Forecasts | `varexo_det` forecasts at order 3 or with pruning; `estimation(forecast=)` above order 1 | (a) |
+| OccBin | `occbin.make_chart` (the free-form chart helper) draws nothing and warns; `occbin_graph`, `occbin.plot_regimes` and `occbin.plot_irfs` are drawn | (c) 3 h |
+| Forecasts | `varexo_det` forecasts at order 3 or with pruning | (a) |
 | Extended path, perfect foresight | `solve_algo = 11` / `ep.solve_algo = 11` (the PATH solver, a MATLAB add-on) | (a) |
 | Perfect foresight | `varexo_det` (the preprocessor refuses it) | (a) |
 | Semi-structural | `pac.estimate` with `particleswarm`; PAC lags other than 1 and non-additive residuals | (a) |
 | Identification | Dynare's unit test `BrockMirman_PertParamsDerivs.mod` calls internal functions pydyn does not offer from MATLAB lines (`dynamic_g2`, `dynamic_g3`, `identification.legacy_dynamic_g1`, `d2flag = 1`). The numbers are tested directly in `tests/test_mom.py`. (The other unit test, `burnside_3_order_PertParamsDerivs.mod`, runs) | (c) 2 h |
-| Toolboxes | Markov-switching SBVAR (`svar_identification`, `ms_*`, `markov_switching`, `sbvar`) | done, 25 December 2026: `docs/MS_SBVAR.md` (Dynare 7.2 has no MS-DSGE estimation) |
-| Toolboxes | Heterogeneous-agent models | done, 25 December 2026: `docs/HETEROGENEITY.md` |
 | Output | Reports: the function form `write(r)` (use `r.write()`); a `compiler` other than a TeX engine from a .mod file (docs/REPORTING.md) | (a) |
 | Data | `dseries`: the transformations, tags and non-MAT file formats that are not listed below | (c) 6 h |
 
-Supported, although older versions of this file said otherwise: the balanced growth path tools (`docs/BGP.md`), `osr` with
+Supported, although older versions of this file said otherwise: Markov-switching SBVARs (`docs/MS_SBVAR.md`; Dynare 7.2 has no
+MS-DSGE estimation), heterogeneous-agent models (`docs/HETEROGENEITY.md`), whole TaRB chains (checked in the acceptance sweep:
+`fs2000_tarb`, `fs2000_recover_tarb`, `cet_tarb`), the online sampler (`docs/ONLINE.md`), the balanced growth path tools (`docs/BGP.md`), `osr` with
 `opt_algo = 101`, `with_epilogue` in the three decompositions, figures after `squeeze_shock_decomposition`, the LaTeX files of
 forecast and `occbin_graph` figures, `oo_.initval_series`, `oo_.time`, and backward models with `histval` and `maximum_lag > 1`.
 `dseries` covers names, dates, arithmetic, lags and leads, field, brace and paren assignment (Dynare's merge rules) and MAT files.
@@ -79,7 +79,7 @@ It deliberately refuses these (checked 2026-12-25; kind (c), each on demand, a f
 
 `oo_.dr.fuu` does not exist with `k_order_solver`, as in Dynare.
 
-- **Statements formerly refused, now implemented:** `load_results_after_load_mh` (`results_est.py`, `docs/MH_FILES.md`), `shock_paths` (with both perfect foresight commands, `overwrite` and `exogenize`/`endogenize` included: `tests/test_shock_paths_rf4.py`, `tests/data/review/deterministic/s2_paths*`), `simul(...)`, `filter_decomposition` (`tests/test_refusals_rf2.py`); `smoother_redux` stays refused with a diffuse phase, `heteroskedastic_filter` or correlated measurement errors.
+- **Statements formerly refused, now implemented:** `load_results_after_load_mh` (`results_est.py`, `docs/MH_FILES.md`), `shock_paths` (with both perfect foresight commands, `overwrite` and `exogenize`/`endogenize` included: `tests/test_shock_paths_rf4.py`, `tests/data/review/deterministic/s2_paths*`), `simul(...)`, `filter_decomposition` (`tests/test_refusals_rf2.py`); `smoother_redux` stays refused with `heteroskedastic_filter`, `filter_decomposition`, OccBin, or a diffuse phase together with correlated measurement errors.
 
 ## 3. Numerical differences that are expected
 

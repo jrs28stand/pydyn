@@ -179,7 +179,7 @@ first two, and it ignores the third, with a warning. Code: `pydyn/nonlinear_opti
 ### `observation_trends`
 
 The linear trend is taken out of the data before the filter runs. This is what the Kalman filter does. When a slope depends on an estimated parameter, it is done again
-for every parameter vector. Periods count from `first_obs`, as in the linear case. The `prefilter` option stays refused.
+for every parameter vector. Periods count from `first_obs`, as in the linear case. The `prefilter` option stays refused: Dynare stops with it.
 
 ### `heteroskedastic_filter`
 
@@ -284,7 +284,7 @@ https://git.dynare.org/Dynare/dynare/-/merge_requests/2672 (S. Adjemian, head 29
 | `apf`, order 3, pruning: undefined variable | corrected before | | `particle-auxiliary-pruning` |
 | order > 3: shocks not passed | corrected before | | `particle-iterate-law-of-motion` |
 | initial particles with pruning | yes, differently | see below | `particle-pruned-initial-state` |
-| memory leaks and speed of MEX files, online filter, `seed`, tempered filter, auxiliary `cpf` | not defects of the ported filters, or not ported | | |
+| memory leaks and speed of MEX files, online filter, `seed`, tempered filter, auxiliary `cpf` | not defects of these filters, or features Dynare 7.2 does not have | | |
 
 Where pydyn differs from the merge request:
 

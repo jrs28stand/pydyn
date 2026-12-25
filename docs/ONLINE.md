@@ -42,7 +42,8 @@ estimation(..., posterior_sampling_method='online', posterior_sampler_options=('
 | `liu_west_max_resampling_tries` | 5000 | draws allowed to find a parameter vector at which the model solves |
 | `second_resampling` | false | resample again after weighing |
 
-Also honoured: `order`, the `particle_filter_options` for pruning and initialization (1 and 3), and `prior_trunc`.
+Also honoured: `order`, the `particle_filter_options` for pruning, `nonlinear_filter_initialization` (1, 2 and 3),
+`resampling_threshold`, `prior_trunc`, `prefilter` at order 1, and the three extensions of `docs/NONLINEAR_FILTERS.md`.
 `filter_algorithm` is ignored, as in Dynare: the sampler has its own filter. There is no mode search, `mh_replic` is 0 and
 `mode_file` is refused. The classical smoother and forecast run at the posterior mean. The files are
 `<dname>/online/parameters_particles-<t>.mat` and `parameters_particles_final.mat`; with figures on, the trajectories of
@@ -57,7 +58,7 @@ From Python: `Estimation(model, data=...).sample()` with the sampler chosen retu
 |---|---|
 | `bayesian_irf`, `moments_varendo` and the other analyses of posterior draws | Dynare has no branch for this sampler and stops ("'pdraws' undefined") |
 | Missing observations | Dynare's filter does not handle them |
-| `nonlinear_filter_initialization=2`, `prefilter` | refused by pydyn (not ported for this sampler) |
+| `prefilter` at order 2 and above | Dynare stops too |
 | Pruning above order 3 | Dynare stops too |
 
 ## Closeness to Dynare
