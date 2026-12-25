@@ -34,6 +34,8 @@ LOG2PI = math.log(2 * math.pi)
 AS_DYNARE = {
     "missing_data_gaussian",            # with a missing observation the likelihood is the Gaussian one, without a word
     "calib_smoother_csn_not_updated",   # calib_smoother (parameters as calibrated) uses M_.csn as an earlier command left it, or stops without one
+    "smoother_rounding",                # smoother: pinv's tolerance (rounding level) keeps singular values that are rounding errors, and pruning looks
+                                        # at correlations with variables whose variance is zero but for rounding: smoothed values off by up to 1e-2
     "filter_initial_state_positions",   # likelihood: filter_initial_state goes to the positions of the restricted state vector, not of the full one
 }
 
@@ -232,10 +234,11 @@ def _blkdiag(A, B):
     return out
 
 
-def kalman_smoother(Y, a, P, T, R, z, csn, H, *, kalman_tol=1e-10, prune_tol=0.01, mvnlogcdf=_sn.MENDELL, rng=None):
+def kalman_smoother(Y, a, P, T, R, z, csn, H, *, kalman_tol=1e-10, prune_tol=0.01, mvnlogcdf=_sn.MENDELL, rng=None, as_written=True):
     """``kalman_smoother_pruned_skewed.m``: ``(alphahat, epsilonhat, etahat, alphahat0)``, the expectations of the smoothed states (all
     endogenous variables, decision-rule order), measurement errors, shocks, and of the initial state.  ``prune_tol`` prunes the
-    distributions only where their expectations are taken."""
+    distributions only where their expectations are taken.  ``as_written=False``: singular values and variances below 1e-10 of their scale are
+    zero (:data:`AS_DYNARE`, ``smoother_rounding``)."""
     al = _sn.algebra()
     pp, smpl = Y.shape
     n = T.shape[0]
@@ -243,7 +246,9 @@ def kalman_smoother(Y, a, P, T, R, z, csn, H, *, kalman_tol=1e-10, prune_tol=0.0
     Z[np.arange(pp), z] = 1.0
     if smpl < 2:
         raise _sn.CSNError("kalman_smoother_pruned_skewed needs two observations or more")
-    inverse = al.pinv if al.rcond(T) < kalman_tol else (lambda A: _rl.inv(A, warn=False) if al.exact else np.linalg.inv(A))
+    def pinv(A):
+        return al.pinv(A) if as_written else al.pinv(A, 1e-10)
+    inverse = pinv if al.rcond(T) < kalman_tol else (lambda A: _rl.inv(A, warn=False) if al.exact else np.linalg.inv(A))
     eta = shock_parameters(al, R, csn, False)
     _, S_e, G_e, nu_e, D_e = eta
     ne = G_e.shape[0]
@@ -270,23 +275,25 @@ def kalman_smoother(Y, a, P, T, R, z, csn, H, *, kalman_tol=1e-10, prune_tol=0.0
         G_f.append(Gamma)
         D_f.append(Delta)
 
-    def expect(m, S, G, v, D):
-        return _sn.mean(m, *_sn.prune(S, G, v, D, prune_tol), mvnlogcdf, rng)
+    def expect(m, S, G, v, D, scale):
+        zero = None if as_written else np.diag(S) < 1e-10 * scale
+        return _sn.mean(m, *_sn.prune(S, G, v, D, prune_tol, zero), mvnlogcdf, rng)
+    scale_x, scale_e = np.maximum(np.diag(S0), np.max([np.diag(S) for S in S_p], axis=0)), np.diag(csn.Sigma)
     alphahat, etahat = np.empty((n, smpl)), np.empty((len(csn.mu), smpl))
     nu_T = nu
     m1, S1 = m_f[-1], S_f[-1]                              # smoothed, period t + 1
-    alphahat[:, -1] = expect(m1, S1, G_f[-1], nu_T, D_f[-1])
+    alphahat[:, -1] = expect(m1, S1, G_f[-1], nu_T, D_f[-1], scale_x)
     O = np.zeros((0, n))                                   # O_t{t+1} and Delta_tilde_t{t+1}
     Dt = np.zeros((0, 0))
     alphahat0 = None
     for t in range(smpl - 2, -2, -1):                      # t = -1: the initial state and the first shocks
         mf, Sf, Gf, Df = (m_f[t], S_f[t], G_f[t], D_f[t]) if t >= 0 else (mu0, S0, G0, D0)
-        J = al.mul(Sf, T.T, al.pinv(S_p[t + 1]))
+        J = al.mul(Sf, T.T, pinv(S_p[t + 1]))
         ms = mf + al.mul(J, (m1 - m_p[t + 1])[:, None]).ravel()
         S = Sf + al.mul(J, S1 - S_p[t + 1], J.T)
         JS, SJ = al.mul(J, S1), al.mul(S1, J.T)
         Sj = np.block([[S, JS], [SJ, S1]])
-        M = al.mul(SJ, al.pinv(S))
+        M = al.mul(SJ, pinv(S))
         N = al.mul(-G_e, T) + al.mul(G_e, M)
         W = S1 - al.mul(M, S, M.T)
         X = np.vstack([G_e, O]) if len(O) else G_e
@@ -302,14 +309,14 @@ def kalman_smoother(Y, a, P, T, R, z, csn, H, *, kalman_tol=1e-10, prune_tol=0.0
         my = al.mul(A, np.concatenate([ms, m1])[:, None]).ravel()
         Sy = al.mul(A, Sj, A.T)
         GSA = al.mul(Gj, Sj, A.T)
-        iSy = al.pinv(Sy)
+        iSy = pinv(Sy)
         Gy = al.mul(GSA, iSy)
         Dy = Dj + al.mul(Gj, Sj, Gj.T) - al.mul(GSA, iSy, GSA.T)
-        state = expect(ms, S, Gs, nu_T, Ds)
+        state = expect(ms, S, Gs, nu_T, Ds, scale_x)
         if t >= 0:
             alphahat[:, t] = state
         else:
             alphahat0 = state
-        etahat[:, t + 1] = expect(my, Sy, Gy, nu_T, Dy)
+        etahat[:, t + 1] = expect(my, Sy, Gy, nu_T, Dy, scale_e)
         m1, S1, O, Dt = ms, S, On, Dtn
     return alphahat, Y - al.mul(Z, alphahat), etahat, alphahat0

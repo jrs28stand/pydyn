@@ -110,6 +110,8 @@ def lib():
     L.pydyn_set_blas(*[ctypes.cast(getattr(B, s), _vp) for s in _BLAS])
     L.pydyn_mendell_elston.restype = _i
     L.pydyn_mendell_elston.argtypes = [ctypes.c_int64, _vp, _vp, _d, _d, _i, _vp, _vp]
+    L.pydyn_csn_gradient.restype = _i
+    L.pydyn_csn_gradient.argtypes = [ctypes.c_int64, _vp, _vp, _i, _vp]
     L.pydyn_skewed_filter.restype = _i
     L.pydyn_skewed_filter.argtypes = [_i] * 4 + [_vp] * 11 + [_d, _i, _d, _i, _vp, _i, _i, _vp, _vp]
     L.pydyn_simult2_cov.restype = None
@@ -1878,10 +1880,21 @@ def mendell_elston(Z, R, cutoff, fast):
     if L is None:
         return None
     n = Z.size
-    Z, R, w = np.array(Z, float), np.array(R, float, order="F"), np.empty(3 * n + 1)
+    Z, R, w = np.array(Z, float), np.array(R, float, order="F"), np.empty(4 * n + 1)
     out = ctypes.c_double()
     st = L.pydyn_mendell_elston(n, _addr(Z), _addr(R), cutoff[0], cutoff[1], int(fast), _addr(w), ctypes.addressof(out))
     return out.value, bool(st)
+
+
+def csn_gradient(D1, nu, fast):
+    """The loop of ``skew_normal.mean`` over the skewness dimensions with the approximation of Mendell and Elston (``_ckernels/csn.c``): the
+    gradient, or None when the Python code has to run (no kernels, an error or a number that is not finite)."""
+    L = _lib if _tried else lib()
+    if L is None or not (np.isfinite(D1).all() and np.isfinite(nu).all()):
+        return None
+    q = len(nu)
+    D, v, der = np.asfortranarray(D1, dtype=float), np.ascontiguousarray(nu, dtype=float), np.empty(q)
+    return None if L.pydyn_csn_gradient(q, _addr(D), _addr(v), int(fast), _addr(der)) else der
 
 
 _gesvd = [None, {}, 0]            # the routine, {order: work space}, the largest number of skewness dimensions met

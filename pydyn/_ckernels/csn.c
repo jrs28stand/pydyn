@@ -88,16 +88,17 @@ CLONES static void me_step(I m, I ld, double *restrict R, const double *restrict
     }
 }
 
-/* u[i] -= sum over l < k of c[l]*U[i + l*ld], i = i0 .. n-1 */
-CLONES static void me_column(I i0, I n, I k, I ld, const double *restrict U, const double *restrict c, double *restrict u)
+/* u[i] -= sum over l < k of c[l]*U[i + col[l]*ld], i = i0 .. n-1 */
+CLONES static void me_column(I i0, I n, I k, I ld, const double *restrict U, const I *col, const double *restrict c, double *restrict u)
 {
     I l = 0;
     for (; l + 4 <= k; l += 4) {
-        const double *restrict a = U + l * ld, c0 = c[l], c1 = c[l + 1], c2 = c[l + 2], c3 = c[l + 3];
-        for (I i = i0; i < n; i++) u[i] -= (c0 * a[i] + c1 * a[i + ld]) + (c2 * a[i + 2 * ld] + c3 * a[i + 3 * ld]);
+        const double *restrict a0 = U + col[l] * ld, *restrict a1 = U + col[l + 1] * ld, *restrict a2 = U + col[l + 2] * ld,
+                     *restrict a3 = U + col[l + 3] * ld, c0 = c[l], c1 = c[l + 1], c2 = c[l + 2], c3 = c[l + 3];
+        for (I i = i0; i < n; i++) u[i] -= (c0 * a0[i] + c1 * a1[i]) + (c2 * a2[i] + c3 * a3[i]);
     }
     for (; l < k; l++) {
-        const double *restrict a = U + l * ld, c0 = c[l];
+        const double *restrict a = U + col[l] * ld, c0 = c[l];
         for (I i = i0; i < n; i++) u[i] -= c0 * a[i];
     }
 }
@@ -117,11 +118,13 @@ CLONES static int me_check(I i0, I n, double cut, const double *restrict z, cons
 
 /* The approximation for a matrix that need not be scaled to correlations: S (n x n, lower triangle), x: log P(N(0, S) <= x).  The conditional
  * covariances stay unscaled, S - S(:,1)*S(1,:)*g/S(1,1), and are formed one column at a time when the column is needed (the same sums, as in a
- * left-looking factorisation), so nothing is divided element by element.  w: 3 n doubles; the columns of S are overwritten. */
+ * left-looking factorisation), so nothing is divided element by element.  A step whose density is below 1e-100 changes nothing in double
+ * precision and is left out (its products are denormal numbers, which are slow).  w: 4 n doubles; the columns of S are overwritten. */
 static int me_unscaled(I n, double *S, double *z, double cut1, double cut2, double *w, double *out)
 {
     const double root2 = sqrt(2.0), root2pi = sqrt(2.0 * PI);
     double *d = w, *g = w + n, *c = w + 2 * n, L = 0.0;
+    I *col = (I *)(w + 3 * n), nc = 0;
     for (I i = 0; i < n; i++) {
         d[i] = S[i + i * n];
         if (d[i] < 0) return 1;
@@ -134,11 +137,13 @@ static int me_unscaled(I n, double *S, double *z, double cut1, double cut2, doub
         const double s = sqrt(d[k]), x = z[k] / s, cdf = erfc(-x / root2) / 2, pdf = exp(-x * x / 2) / root2pi;
         L += log(cdf);
         if (k == n - 1) break;
-        for (I l = 0; l < k; l++) c[l] = g[l] * S[k + l * n];
-        me_column(k + 1, n, k, n, S, c, u);
-        const double a = pdf / cdf;
-        g[k] = (a + x) * a / d[k];
-        me_update(k + 1, n, u, a / s, g[k], z, d);
+        if (pdf < 1e-100) continue;
+        for (I l = 0; l < nc; l++) c[l] = g[l] * S[k + col[l] * n];
+        me_column(k + 1, n, nc, n, S, col, c, u);
+        const double a = pdf / cdf, gk = (a + x) * a / d[k];
+        g[nc] = gk;
+        col[nc++] = k;
+        me_update(k + 1, n, u, a / s, gk, z, d);
         for (I i = k + 1; i < n; i++) if (d[i] < 0) return 1;
         if (me_check(k + 1, n, cut2, z, d))
             for (I i = k + 1; i < n; i++) {
@@ -151,7 +156,7 @@ static int me_unscaled(I n, double *S, double *z, double cut1, double cut2, doub
     return 0;
 }
 
-/* log_mvncdf_mendell_elston(Z, R): Z (n) and the lower triangle of the symmetric R (n x n) are overwritten; w: 3 n doubles.  Returns 1 where
+/* log_mvncdf_mendell_elston(Z, R): Z (n) and the lower triangle of the symmetric R (n x n) are overwritten; w: 4 n doubles.  Returns 1 where
  * Octave's erfc stops (a negative variance), else 0. */
 int pydyn_mendell_elston(int64_t n, double *Z, double *R, double cut1, double cut2, int fast, double *w, double *out)
 {
@@ -200,6 +205,36 @@ CLONES static int log_cdf(I n, double *cov, double *x, int fast, double *w, doub
     return pydyn_mendell_elston(n, x, cov, 6.0, 38.0, fast, w, out);
 }
 
+/* The gradient of the distribution function of N(0, D1) at -nu, as csn_mean.m takes it: der[j] = density of variable j times the
+ * distribution function of the others given j.  D1 (q x q).  Returns 0, 1 (Octave's erfc stops) or 4 (no memory). */
+int pydyn_csn_gradient(int64_t q, const double *D1, const double *nu, int fast, double *der)
+{
+    const I n = q - 1;
+    double *V = (double *)malloc(sizeof(double) * (size_t)(q * q + 6 * q + 1)), *x = V + q * q, *w = x + q, L;
+    if (!V) return 4;
+    int ret = 0;
+    for (I j = 0; j < q && !ret; j++) {
+        const double djj = D1[j + j * q], nq = -nu[j], *cj = D1 + j * q, s = sqrt(djj);
+        if (!(s > 0) || !isfinite(s)) { ret = 2; break; }
+        for (I b = 0, c = 0; b < q; b++) {
+            if (b == j) continue;
+            const double *cb = D1 + b * q, dj = D1[j + b * q];
+            double *v = V + c * n;
+            x[c++] = -nu[b] - (cj[b] * nq) / djj;
+            for (I i = 0; i < j; i++) v[i] = cb[i] - (cj[i] / djj) * dj;
+            for (I i = j + 1; i < q; i++) v[i - 1] = cb[i] - (cj[i] / djj) * dj;
+        }
+        const double t1 = pow(2.0 * PI, -1.0 / 2.0) * exp(-sq((nq - 0.0) / s) / 2) / s;
+        if (n == 0) der[j] = t1;
+        else {
+            ret = log_cdf(n, V, x, fast, w, &L);
+            der[j] = t1 * exp(L);
+        }
+    }
+    free(V);
+    return ret;
+}
+
 /* pinv (A) of Octave (Matrix::pseudo_inverse) for a square matrix of order n; A is overwritten.  work: lwork + 2 n*n + n + n*n doubles */
 static int pinv(gesvd_t gesvd, I n, double *A, double *X, double *work, int lwork)
 {
@@ -231,7 +266,7 @@ int pydyn_skewed_filter(int pp_, int smpl, int n_, int ne_, const double *Y, con
     const I pp = pp_, n = n_, ne = ne_, Q = qmax_;
     gesvd_t gesvd = (gesvd_t)gesvd_;
     const double konst = -0.5 * (double)pp * log(2.0 * PI);
-    const size_t need = (size_t)(12 * n * n + 6 * n * pp + 4 * pp * pp + 8 * n + 4 * pp + 7 * Q * n + 5 * Q * pp + 6 * Q * Q + Q * n + 11 * Q + lwork + 64);
+    const size_t need = (size_t)(12 * n * n + 6 * n * pp + 4 * pp * pp + 8 * n + 4 * pp + 7 * Q * n + 5 * Q * pp + 6 * Q * Q + Q * n + 12 * Q + lwork + 64);
     double *mem = (double *)malloc(need * sizeof(double)), *p = mem;
     if (!mem) return 4;
 #define TAKE(name, count) double *name = p; p += (count)
@@ -241,7 +276,7 @@ int pydyn_skewed_filter(int pp_, int smpl, int n_, int ne_, const double *Y, con
     TAKE(G, Q * n); TAKE(GS, Q * n); TAKE(GST, Q * n); TAKE(A, Q * n); TAKE(Gn, Q * n); TAKE(st, Q * n); TAKE(Ks, Q * pp); TAKE(Kso, Q * pp);
     TAKE(KO, Q * pp); TAKE(to, Q * pp);
     TAKE(D, Q * Q); TAKE(Dn, Q * Q); TAKE(X1, Q * (Q > n ? Q : n)); TAKE(X2, Q * Q); TAKE(Dy, Q * Q); TAKE(Db, Q * Q);
-    TAKE(nu, Q); TAKE(v, Q); TAKE(Ke, Q); TAKE(x, Q); TAKE(w, 3 * Q); TAKE(f, n);
+    TAKE(nu, Q); TAKE(v, Q); TAKE(Ke, Q); TAKE(x, Q); TAKE(w, 4 * Q); TAKE(f, n);
     int ret = 0;
     int ord[64];
     if (pp > 64) { free(mem); return 2; }

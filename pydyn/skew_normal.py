@@ -85,8 +85,13 @@ class Algebra:
     def inv(self, A):
         return _rl.inv(A) if self.exact else np.linalg.inv(A)
 
-    def pinv(self, A):
-        """``pinv(A)``: singular values up to ``max(size(A)) * sigma(1) * eps`` are taken as zero."""
+    def pinv(self, A, rtol=None):
+        """``pinv(A)``: singular values up to ``max(size(A)) * sigma(1) * eps`` are taken as zero; with ``rtol``, those up to ``rtol *
+        sigma(1)``."""
+        if rtol is not None:
+            U, s, Vt = np.linalg.svd(A, full_matrices=False)
+            k = s > rtol * s[0]
+            return (Vt[k].T / s[k]) @ U[:, k].T
         if self.exact:
             return _rl.pinv(A)
         U, s, Vt = np.linalg.svd(A, full_matrices=False)
@@ -544,9 +549,10 @@ def mvncdf_column(x, mu, Sigma, rng=None):
 
 
 # ------------------------------------------------------------------------------------------ closed skew normal distribution
-def prune(Sigma, Gamma, nu, Delta, tol):
+def prune(Sigma, Gamma, nu, Delta, tol, zero=None):
     """``csn_prune_distribution.m``: drops the skewness dimensions whose correlations with the normal ones are all below ``tol``.
-    Returns ``(Sigma, Gamma, nu, Delta)``."""
+    Returns ``(Sigma, Gamma, nu, Delta)``.  ``zero`` (not in Dynare): a mask of the normal variables whose variance is zero but for
+    rounding, so that their correlations mean nothing."""
     al = algebra()
     p = Sigma.shape[0]
     if Gamma.shape[0] == 0:
@@ -558,6 +564,8 @@ def prune(Sigma, Gamma, nu, Delta, tol):
         dz = np.diag(Delta + al.mul(GS, Gamma.T))
         s = 1.0 / np.sqrt(np.abs(np.concatenate([np.diag(Sigma), dz])))
         R = np.abs((s[p:, None] * lower) * s[:p])
+        if zero is not None:
+            R[:, zero] = 0.0
         keep = ~(np.fmax.reduce(R, axis=1) < tol) if p else np.ones(len(dz), bool)
     if keep.all():
         return Sigma, Gamma, nu, Delta
@@ -580,9 +588,10 @@ def mean(mu, Sigma, Gamma, nu, Delta, mvnlogcdf=MENDELL, rng=None):
     if q == 0:
         return mu + np.zeros(len(mu))
     D1 = Delta + al.mul(Gamma, Sigma, Gamma.T)
-    der = np.empty(q)
-    ix = np.arange(q)
-    for j in range(q):
+    der = _ckernel.csn_gradient(D1, nu, _rl.regroup()) if mvnlogcdf == MENDELL else None
+    ix = np.arange(q if der is None else 0)
+    der = np.empty(q) if der is None else der
+    for j in ix:
         o = ix != j
         n2, nq = -nu[o], -float(nu[j])
         djj = float(D1[j, j])
