@@ -326,13 +326,13 @@ def test_online_sampler_uses_the_variances_of_the_period(model):
     """Changed in all periods: the sampler of the model with these variances (the initial distribution does not depend on them)."""
     from pydyn.online import online_filter
     Y = growth_data()
-    het = GROWTH + f"heteroskedastic_shocks; var e; periods 1:{T}; scales 3; end;\n"
+    het = GROWTH + f"heteroskedastic_shocks; var e; periods 1:{T}; scales 8; end;\n"
     kw = dict(nonlinear_filter_initialization=3, initial_state_prior_std=1e-4, nobs=12)
     p = {}
     for x in ("permanent", "normal"):
         e = nonlinear(model(het), Y, heteroskedastic_filter=True, heteroskedastic_expectations=x, **kw)
         p[x] = online_filter(e, e.x0, dict(particles=30)).particles
-    e = nonlinear(model(GROWTH.replace("var e; stderr 0.02", "var e; stderr 0.06")), Y, **kw)
+    e = nonlinear(model(GROWTH.replace("var e; stderr 0.02", "var e; stderr 0.16")), Y, **kw)
     np.testing.assert_allclose(p["permanent"], online_filter(e, e.x0, dict(particles=30)).particles, atol=1e-9)
     assert not np.allclose(p["permanent"], p["normal"], atol=1e-9)
 
