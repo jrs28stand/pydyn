@@ -567,8 +567,6 @@ def forecast_at(model, estimation=None, theta=None, *, parameter_set=None, mode=
     obs_in_list = [(int(np.nonzero(ivar == mf[k])[0][0]), k) for k in range(len(varobs)) if mf[k] in ivar]
     ex_det = exo_dr = None
     if model.n_exo_det:
-        if res.loglinear:
-            raise NotImplementedError("forecast with varexo_det and loglinear is not supported")
         from . import varexo_det as xd
         X, _ = exo_det_paths(model, 0, horizon)
         ex_det = X
