@@ -153,7 +153,6 @@ def _numbers_close(a, b, rtol=1e-12):
 @pytest.mark.parametrize("call, text", [
     ("pac.estimate.nls('eq:pac', struct('a', 1), 'csminwel');", "Not enough input arguments"),       # estimation itself: test_pac_estimate.py
     ("pac.estimate.iterative_ols('eq:pac', {'beta'}, 'x');", "Not enough input arguments"),
-    ("equation.evaluate('eq:pac');", "equation package"),
     ("pac.expectations.evaluate(1);", "evaluation functions"),
 ])
 def test_unsupported_functions_are_refused(tmp_path, call, text):

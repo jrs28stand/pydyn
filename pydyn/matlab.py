@@ -1768,7 +1768,8 @@ COMMAND_WORDS = {"close", "clear", "clc", "hold", "format", "warning", "more", "
                  "addpath", "rmpath", "diary", "echo", "pause", "disp", "dbstop", "profile", "delete",
                  "cd", "clearvars", "pkg", "graphics_toolkit", "drawnow", "grid", "box", "axis", "clf",
                  "dynare", "type", "which", "mex", "import", "syms", "tic", "toc", "legend", "colormap",
-                 "shading", "rng", "beep", "commandwindow", "dbclear", "keyboard", "print", "run", "set_historical_values", "prior"}
+                 "shading", "rng", "beep", "commandwindow", "dbclear", "keyboard", "print", "run", "set_historical_values", "prior",
+                 "plot_contributions"}
 _CMD_RE = re.compile(r"^\s*([A-Za-z_]\w*)[ \t]+(?![=(;,]|[-+*/^<>~&|.:]?=|[-+*/^<>&|:](?:\s|$)|\.[*/^\\'])(\S[^;,%]*)(.*)$")
 _NUM_RE = re.compile(r"(?:\d+(?:\.(?![*/^\\'])\d*)?|\.\d+)(?:[eEdD][+-]?\d+)?")
 _ID_RE = re.compile(r"[A-Za-z]\w*")      # MATLAB identifiers start with a letter
@@ -3814,6 +3815,33 @@ def _flip_cell(c, axis):
     return Cell([c.items[k] for k in at.ravel(order="F")], c.shape)
 
 
+@bi("iszero")
+def _iszero(I, a, nout):
+    """Dynare's matlab/utilities: ``all(~A(:))``."""
+    _nargs(a, 1, 1, "iszero")
+    return np.bool_(not np.any(arrn(a[0]) != 0))
+
+
+@bi("sortrows")
+def _sortrows(I, a, nout):
+    """``[s, i] = sortrows(A[, c])``: rows of a numeric matrix sorted by the columns ``c`` (negative: descending), stable, NaN last
+    (first in descending order)."""
+    _nargs(a, 1, 2, "sortrows")
+    if not is_num(a[0]) or np.iscomplexobj(farr(a[0])):
+        raise Unsupported("sortrows of other than a real matrix")
+    A = arrn(a[0])
+    cols = np.arange(1, A.shape[1] + 1) if len(a) == 1 else arr(a[1]).ravel(order="F")
+    if any(c != int(c) or c == 0 or abs(c) > A.shape[1] for c in cols):
+        raise MatlabError("sortrows: index vector C must be a vector of valid column numbers")
+    ix = np.arange(A.shape[0])
+    for c in cols[::-1]:
+        v = np.asarray(A[ix, int(abs(c)) - 1], float)
+        # (descending order: the ascending order of the reversed rows, reversed, keeps ties in place)
+        ix = ix[np.argsort(v, kind="stable")] if c > 0 else ix[::-1][np.argsort(v[::-1], kind="stable")][::-1]
+    out = [ret(A[ix]), ret((ix + 1.0).reshape(-1, 1))]
+    return out[:nout] if nout > 1 else out[0]
+
+
 @bi("fliplr")
 def _fliplr(I, a, nout):
     _nargs(a, 1, 1, "fliplr")
@@ -4287,6 +4315,22 @@ def _normcdf(I, a, nout):
     sg = a[2] if len(a) > 2 else _F(1)
     z = rdivide(minus(a[0], mu), sg)
     return ret(0.5 * special.erfc(-farr(z) / math.sqrt(2)))
+
+
+@bi("chi2cdf")
+def _chi2cdf(I, a, nout):
+    """``chi2cdf(x, df)`` of Octave's statistics package: ``gammainc(x/2, df/2)``."""
+    if len(a) == 3:
+        raise Unsupported("chi2cdf with 'upper' (Octave's statistics package 1.6.3 ignores it)")
+    _nargs(a, 2, 2, "chi2cdf")
+    from .octave_specfun import gammainc
+    x, df = _bcast(farrn(a[0]), farrn(a[1]))
+
+    def one(v, d):
+        if math.isnan(v) or not 0 < d < math.inf:
+            return math.nan
+        return float(v == math.inf) if v <= 0 or v == math.inf else gammainc(v / 2, d / 2)
+    return ret(np.array([one(float(v), float(d)) for v, d in zip(np.ravel(x), np.ravel(df))]).reshape(x.shape))
 
 
 @bi("logncdf")
@@ -6064,7 +6108,7 @@ def _dotted(n):
         return None
     return ".".join([n.name] + parts[::-1])
 #: Dynare functions whose M_/M_.params output only reflects what the steady-state file changed
-SOLVE_FUNCS = {"resol", "evaluate_steady_state", "dynare_resolve", "stoch_simul", "steady_", "resid", "check",
+SOLVE_FUNCS = {"resol", "PCL_resol", "evaluate_steady_state", "dynare_resolve", "stoch_simul", "steady_", "resid", "check",
                "evaluate_steady_state_file", "dyn_first_order_solver", "stochastic_solvers", "compute_decision_rules"}
 
 

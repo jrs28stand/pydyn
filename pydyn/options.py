@@ -216,8 +216,7 @@ UNREAD_OPTIONS = (
      "initial_condition_decomp.colormap initial_condition_decomp.detail_plot initial_condition_decomp.graph_format "
      "initial_condition_decomp.max_nrows initial_condition_decomp.nodisplay initial_condition_decomp.type "
      "irf_opt.irf_shock_graphtitles occbin.filter.particle.diagnostics.nograph plot_shock_decomp.colormap "
-     "plot_shock_decomp.max_nrows plot_shock_decomp.nodisplay plot_shock_decomp.screen_shocks shock_decomp.colormap "
-     "trace_plot_ma"),
+     "plot_shock_decomp.max_nrows plot_shock_decomp.nodisplay plot_shock_decomp.screen_shocks shock_decomp.colormap"),
     ('display', 'printing only',
      "cmaes.DispFinal cmaes.DispModulo console_mode debug dr_display_tol ep.debug ep.verbosity "
      "gmhmaxlik.console_mode gmhmaxlik.silent heterogeneity.calibration.verbosity "
@@ -246,7 +245,7 @@ UNREAD_OPTIONS = (
      "global_init_file "
      "initialize_estimated_parameters_with_the_prior_mode irf_matching_file.path likelihood_base_value lmmcp.lb "
      "lmmcp.ub marginal_data_density marginal_data_density.harmonic_mean.tolerance mc_marginal_density mcppath "
-     "mcppath.A mcppath.b mcppath.lb mcppath.mu0 mcppath.t mcppath.ub mh_autocorrelation_function_size "
+     "mcppath.A mcppath.b mcppath.lb mcppath.mu0 mcppath.t mcppath.ub "
      "number_of_observed_variables obs_nbr occbin.shock_decomp.i_var occbin.simul.irfshock "
      "occbin.write_regimes.filename plot_shock_decomp.endo_names plot_shock_decomp.endo_names_tex "
      "plot_shock_decomp.expand plot_shock_decomp.filepath plot_shock_decomp.init_cond_decomp "
@@ -309,8 +308,6 @@ UNREAD_OPTIONS = (
      "particleswarm.FunValCheck particleswarm.FunctionTolerance particleswarm.HybridFcn particleswarm.InertiaRange "
      "particleswarm.MaxIterations particleswarm.MaxStallIterations particleswarm.MaxStallTime particleswarm.MaxTime "
      "particleswarm.MinNeighborsFraction particleswarm.ObjectiveLimit"),
-    ('refused', 'the pruned skewed Kalman filter is not implemented',
-     "skewed_kalman.mvnlogcdf skewed_kalman.prune_tol skewed_kalman.rank_deficiency_transform"),
 )
 
 

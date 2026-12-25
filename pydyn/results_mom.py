@@ -699,6 +699,13 @@ class MethodOfMomentsMixin:
         if bayesian:
             plb, pub = est.prior.bounds(float(o["prior_trunc"]))
             est.lb, est.ub = np.fmax(plb, est.user_lb), np.fmin(pub, est.user_ub)
+        nsx = len(est._groups["sx"])
+        if nsx and len(est.names) - nsx != 1:
+            # set_correct_bounds_for_stderr_corr.m counts the parameters without the skewness coefficients (with one other parameter Octave
+            # expands the comparison, and the coefficient has no effect on the moments)
+            text = f"mx_el_and: nonconformant arguments (op1 is {len(est.names)}x1, op2 is {len(est.names) - nsx}x1)"
+            raise _R().ResultsError(_E + "an estimated skewness of a shock is not supported (Dynare 7.2 stops with '" + text + "', and its "
+                                    "simulated and theoretical moments are those of normal shocks)", matlab_message=text)
         nstd = len(est._groups["vx"]) + len(est._groups["vn"])
         est.lb = np.array(est.lb, float)                       # set_correct_bounds_for_stderr_corr.m
         k = est.lb[:nstd] < 0
@@ -727,7 +734,10 @@ class MethodOfMomentsMixin:
         if out.any():
             bad = [n for n, k in zip(names, out) if k]
             text = f"Initial value(s) of {', '.join(bad)} are outside parameter bounds.\nPotentially, you should set"
-            text += "\n- correlations to be within theoretical bound of [-1;1]\n- prior_trunc = 0\n" if any("CC_" in n for n in bad) else " prior_trunc = 0. "
+            cc, sk = any("CC_" in n for n in bad), any("SKEW_" in n for n in bad)
+            text += "\n- correlations to be within theoretical bound of [-1;1]" if cc else ""
+            text += "\n- skewness coefficients to be within theoretical bound of [-0.9953;0.9953] of the skew normal distribution" if sk else ""
+            text += "\n- prior_trunc = 0\n" if cc or sk else " prior_trunc = 0. "
             text += "If you used the mode_file-option, check whether your mode-file is consistent with the priors."
             raise _R().ResultsError(_E + text, matlab_message=text)
         ig = (np.asarray(est.prior.shape) == 4) & (est.x0 == 0)
@@ -1777,7 +1787,7 @@ def _estimates_text(est, x, stdh, title, field):
     p = est.prior
     post = "posterior" in field
     pn = ["    ", "beta", "gamm", "norm", "invg", "unif", "invg2", "", "weibl"]
-    names = [n.split(" ", 1)[1] if n.startswith(("stderr ", "corr ")) else n for n in est.names]
+    names = [n.split(" ", 1)[1] if n.startswith(("stderr ", "corr ", "skew ")) else n for n in est.names]
     w = max([len(n) for n in names] + [15]) + 1
     head = (f"{' ':<{w}} {'prior mean':>10} {'mode':>8} {'s.d.':>7} {'prior':>6} {'pstdev':>6}" if post
             else f"{' ':<{w}} {'Estimate':>10} {'s.d.':>7} {'t-stat':>6}")
@@ -1786,7 +1796,7 @@ def _estimates_text(est, x, stdh, title, field):
     k = 0
     parts = []
     for key, what in (("vx", "standard deviation of shocks"), ("vn", "standard deviation of measurement errors"), ("cx", "correlation of shocks"),
-                      ("cn", "correlation of measurement errors"), ("p", "parameters")):
+                      ("cn", "correlation of measurement errors"), ("sx", "skewness of shocks"), ("p", "parameters")):
         idx = list(range(k, k + len(g[key])))
         k += len(idx)
         if idx:

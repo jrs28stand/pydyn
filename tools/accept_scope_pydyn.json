@@ -2,24 +2,6 @@
  "_comment": "pydyn's scope: Dynare features pydyn has decided not to implement (for now). A test listed here that pydyn REFUSES is `excluded` in the comparison report (feature and reason shown); one pydyn runs is compared normally and flagged. Format and rules: docs/ACCEPTANCE.md, rule 6. To park another feature add an entry {feature, reason, ids (test ids or fnmatch patterns such as 'method_of_moments/*'), expect (optional regex of the refusal message)}. Per-port: another port keeps its own file.",
  "entries": [
   {
-   "feature": "semi-structural model tools: equation-by-equation estimation (dyn_ols, sur, pooled_ols, pooled_fgls, olsgibbs, surgibbs), cherrypick and the equation.* package, which share Dynare's JSON equation parser (matlab/ols, about 1,800 lines, plus cherrypick.m, 525 lines) (a test counts here also when it first needs a dseries csv reader or the dseries firstdate method, since the equation tools would follow)",
-   "reason": "for semi-structural models: parked by decision, not used in the DSGE workflow pydyn targets",
-   "ids": [
-    "ecb/SUR/*",
-    "ecb/SURGibbs/*",
-    "ecb/cherrypick/*",
-    "ecb/pooled_ols/*",
-    "ecb/pooled_fgls/*",
-    "estimation/univariate/ols/*",
-    "estimation/univariate/bayesian*",
-    "pac/trend-component-27/*",
-    "pac/trend-component-28/*",
-    "pac/trend-component-29/*",
-    "pac/var-12/example5"
-   ],
-   "expect": "cherrypick|dyn_ols|\\bsur\\b|pooled_ols|pooled_fgls|surgibbs|olsgibbs|equation\\.|write_expectations|equation parser|only MAT-files|method 'firstdate'"
-  },
-  {
    "feature": "Markov-switching SBVAR and DSGE (ms-sbvar toolbox: svar_identification, ms_estimation, ms_simulation, ms_compute_mdd, ms_irf, ms_forecast, ms_variance_decomposition; markov_switching/ms-dsge)",
    "reason": "toolbox not ported (yet)",
    "ids": [
@@ -38,28 +20,6 @@
    "expect": "svar_identification|markov_switching|ms_"
   },
   {
-   "feature": "partial information solution (stoch_simul(partial_information) and the partial-information dr: Dynare's PCL / dr1_PI solver)",
-   "reason": "toolbox not ported (yet)",
-   "ids": [
-    "partial_information/PItest3aHc0PCLsimModPiYrVarobsAll",
-    "partial_information/PItest3aHc0PCLsimModPiYrVarobsCNR",
-    "partial_information/Partial_ramsey",
-    "partial_information/Partial_steady_state_model"
-   ],
-   "expect": "partial_information"
-  },
-  {
-   "feature": "skewed shocks and the skewed Kalman filter (shocks block skewness, set_shock_skew_value, estimated_params skew_exo, skew-normal likelihood in estimation)",
-   "reason": "toolbox not ported (yet)",
-   "ids": [
-    "kalman_skewed/ireland2004_bayes",
-    "kalman_skewed/ireland2004_stoch_simul",
-    "kalman_skewed/skew_in_estimated_params",
-    "kalman_skewed/skew_in_shocks_block"
-   ],
-   "expect": "skewness|set_shock_skew_value|skew_exo"
-  },
-  {
    "feature": "reporting package (Dynare's report class: r = report(...); addPage, addGraph, addTable, addSeries, write, compile; LaTeX output)",
    "reason": "toolbox not ported (yet)",
    "ids": [
@@ -75,15 +35,6 @@
     "bgp/ramsey-1/ramsey"
    ],
    "expect": "bgp"
-  },
-  {
-   "feature": "contribution plots of an equation (plot_contributions statement, equation package: decomposition of an equation into the contributions of its right-hand side)",
-   "reason": "toolbox not ported (yet)",
-   "ids": [
-    "ecb/contribution-plots/contrib1",
-    "ecb/contribution-plots/contrib2"
-   ],
-   "expect": "cannot parse: unexpected 'ffr'|this kind of index|plot_contributions|the method 'firstdate'"
   },
   {
    "feature": "online (Liu-West) sampler",

@@ -45,7 +45,10 @@ preprocessor (C++) on a `.mod` file, reads the JSON it writes, and does the nume
 | Estimation extras: `heteroskedastic_shocks`/`heteroskedastic_filter` (likelihood and multivariate smoother), `endogenous_prior`, DSGE-VAR (`dsge_var`, `dsge_varlag`, estimated weight) | heteroskedastic shocks and endogenous prior: done, validated (`tests/test_heteroskedastic.py`, `tests/test_endogenous_prior.py`). DSGE-VAR: likelihood and posterior validated in `tests/test_dsge_var.py` and acceptance `dsge-var` (`simul_hybrid` and the two forward-looking `dsgevar_forward_*` files: 3 `match`) |
 | Dynare dates (yearly to daily, Dynare's arithmetic): dated shocks and `first/last_simulation_period` in perfect foresight, the `data(file=, first_obs=1992Q3, ...)` command in estimation | done, validated (dates only; `dseries` is partial: names, dates, arithmetic, MAT files, see `docs/GAPS.md`) |
 | Global sensitivity analysis (`sensitivity`: stability mapping, reduced-form mapping with thresholds, Morris screening, RMSE filtering, identification; [docs/GSA.md](docs/GSA.md)) and the blocks `irf_calibration`, `moment_calibration` (also in the likelihood and the `prior` command) | done, validated on Dynare's test files (Octave mode: files and figures bit-identical) |
+| Skewed shocks: `skew` in `shocks` and `estimated_params`, simulations, pruned skewed Kalman filter and smoother (`kalman_algo=5`; [docs/SKEWED_SHOCKS.md](docs/SKEWED_SHOCKS.md)) | done, validated on Dynare's test files (Octave mode: bit-identical but for posterior densities) |
 | Bayesian VARs a la Sims (`bvar_density`, `bvar_forecast`, `bvar_irf`; [docs/BVAR.md](docs/BVAR.md)) | done, validated on Dynare's test files (Octave mode: bit-identical) |
+| Semi-structural tools (`dyn_ols`, `sur`, `pooled_ols`, `pooled_fgls`, `olsgibbs`, `surgibbs`, `cherrypick`, `aggregate`, `equation.evaluate`, `plot_contributions`; optional part; [docs/SEMI_STRUCTURAL.md](docs/SEMI_STRUCTURAL.md)) | done, validated on Dynare's test files |
+| Solution when agents observe only the variables in `varobs` (`stoch_simul(partial_information)`, Pearlman, Currie and Levine 1986; [docs/PARTIAL_INFORMATION.md](docs/PARTIAL_INFORMATION.md)) | done, validated on Dynare's test files (Octave mode: bit-identical) and on models with a known solution |
 | `epilogue` block (`pydyn.epilogue`, applied to simulated or smoothed paths on request, as in Dynare) | done, validated |
 | Optimal policy (`pydyn.optimal_policy`): Ramsey (`ramsey_model`, old `ramsey_policy`, `planner_objective`, `planner_discount`, `instruments`, `ramsey_constraints` with perfect foresight), its steady state as `dyn_ramsey_static.m` (with or without a steady-state block/file conditional on the instruments), `evaluate_planner_objective` at orders 1 and 2 (Ramsey, discretion, simple rules, perfect foresight) and above 2 (Ramsey: Dynare's `k_order_welfare` and `k_order_mean`), `k_order_welfare` from .mod files, `discretionary_policy`, `osr` with `optim_weights` or a planner objective, with `opt_algo` 1, 3, 4, 7, 8, 9 | done, validated on Dynare's tests/optimal_policy, tests/discretionary_policy and examples/optimal_policy (see below) |
 
@@ -564,6 +567,8 @@ bound binds. pydyn reorders them; `replicate_dynare_bugs=True` reproduces Dynare
 `lin_solve.m` takes zero as the Newton step once the norm of the residual is below `sqrt(eps)` = 1.5e-8. With `options_.dynatol.f` below that the solver can then stand
 still until `maxit` and report a failure (homotopy follows). pydyn goes on with Newton's method, whatever the `stack_solve_algo`; `replicate_dynare_bugs=True`
 reproduces Dynare.
+With `linear_approximation` or `model(linear)` there is one solve only: for a tiny shock (1e-9, say) Dynare reports success and returns the path unchanged, whatever
+`dynatol.f`. pydyn solves it.
 
 <a id="dynare-bug-xls-options-ignored"></a>
 #### `xls_sheet` and `xls_range` of the `data` command (`xls-options-ignored`)
@@ -1353,9 +1358,10 @@ With `ramsey_model` and `options_.solve_algo` 7 or 8, pydyn solves the steady st
 (Dynare computes that Jacobian by finite differences, a full matrix).
 
 Callable after a run: `get_irf`, `irf`, `get_mean`, `get_param_by_name`, `set_param_value`, `get_shock_stderr_by_name`,
-`set_shock_stderr_value`, `get_shock_skew_by_name`, `get_smooth`, `get_update`; `nanmean`, `nansum`, `nanmax`, `nanmin`,
+`set_shock_stderr_value`, `get_shock_skew_by_name`, `set_shock_skew_value`, `trace_plot`, `mh_autocorrelation_function`, `sortrows`, `iszero`,
+`chi2cdf`, the `csn_*` functions and `rand_multivariate_csn`, `get_smooth`, `get_update`; `nanmean`, `nansum`, `nanmax`, `nanmin`,
 `demean`, `ndim`, `isint`, `skewness`, `kurtosis`. Each behaves as the function Dynare calls under Octave. So `nanmean` of a row
-vector returns the vector unchanged, as dseries' `nanmean.m` does. Not available: `set_shock_skew_value`, `get_posterior_irf`,
+vector returns the vector unchanged, as dseries' `nanmean.m` does. Not available: `get_posterior_irf`,
 `get_posterior_covariance`, `get_posterior_timeseries`.
 
 ## Dynare's shipped examples

@@ -28,6 +28,7 @@ from pathlib import Path
 import numpy as np
 
 from .matlab import Cell, Struct, Unsupported, farr, _F
+from .model import with_skewness
 
 
 def _R():
@@ -211,6 +212,12 @@ class PriorPosteriorFunctionMixin:
         for i, (_, (k1, k2), _) in enumerate(g["cn"]):
             CME[k1, k2] = CME[k2, k1] = x[o + i]
         o += ncn
+        if g["sx"]:
+            table = np.array(farr(M_["Skew_e"]), float).reshape(-1, 4)
+            for i, (_, k, _) in enumerate(g["sx"]):
+                table = with_skewness(table, (k + 1, k + 1, k + 1), float(x[o + i]))
+            out["Skew_e"] = table
+            o += len(g["sx"])
         if g["p"]:
             p = np.array(farr(M_["params"]), float).ravel(order="F")
             for i, (_, k, _) in enumerate(g["p"]):
@@ -230,7 +237,7 @@ class PriorPosteriorFunctionMixin:
                 Hm[k1, k2] = Hm[k2, k1] = est._H0[k1, k2]
             out["H"] = R.mat(Hm)
             out["Correlation_matrix_ME"] = R.mat(CME)
-        return out
+        return self._with_csn(out)
 
     def _install_dataset_objects(self):
         """``dataset_`` and ``dataset_info``, the globals dynare_estimation_init leaves in the workspace: opaque objects that can

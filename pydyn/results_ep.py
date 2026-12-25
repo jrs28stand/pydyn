@@ -91,6 +91,8 @@ class ExtendedPathMixin:
         if _empty(exogenous):
             if dist != "gaussian":
                 raise Unsupported(f"extended_path: options_.ep.innovation_distribution = '{dist}'", "function")
+            from .skewed_kalman import warn_ignored
+            warn_ignored(m, "extended_path")
             try:
                 shocks = _ep.draw_shocks(self.rng, m.Sigma_e, sample)
             except np.linalg.LinAlgError:

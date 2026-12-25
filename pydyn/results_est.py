@@ -292,6 +292,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             raise R.ResultsError("estimation without an estimated_params block: forecast is not supported")
         m = self.model
         occ = self._occbin_run_options("estimation")
+        if not len(m.Skew_e) or self._opt_scalar("kalman_algo") == 5:      # (dynare_estimation_init.m stops otherwise)
+            m._csn = self.update_csn("estimation")                         # dynare_estimation_1.m: set_all_parameters
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
@@ -887,6 +889,9 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 for i, (_, (k1, k2), _) in enumerate(est._groups["cx"]):
                     C[k1, k2] = C[k2, k1] = np.asarray(theta, float)[o + i]
                 m.Correlation_matrix = C
+            if "Skew_e" in cal:
+                m.Skew_e = np.array(cal["Skew_e"], float)
+            self.update_csn("estimation")                  # set_all_parameters.m, with or without skewed shocks
             Hc = cal.get("H")
             if Hc is not None and (est._groups["vn"] or est._groups["cn"]) and m.varobs:
                 # the estimated measurement-error covariances become the model's (calibrated covariances are kept)
@@ -946,7 +951,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             # before estimation left, plus the state-space ordering of dynare_estimation_init
             self._partial_dr(old_dr)
         else:                         # options_.frequentist_smoother is true by default: classical smoother at the estimates
-            if not self.opt_flag("frequentist_smoother"):
+            if not self.opt_flag("frequentist_smoother") or self.opt_flag("partial_information"):        # (dynare_estimation_1.m)
                 if h_fc > 0 and mc is None:
                     raise R.ResultsError("estimation: forecast without the classical smoother (frequentist_smoother=0)")
                 # dynare_estimation_1.m: without the classical smoother nothing recomputes oo_.dr either
@@ -1707,12 +1712,14 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                 a, b = [x.strip() for x in name[5:].split(",")]
                 key = "shocks_corr" if a in self.model.exo_names else "measurement_errors_corr"
                 groups.setdefault(key, {})[f"{a}_{b}"] = float(v)
+            elif name.startswith("skew "):
+                groups.setdefault("shocks_skew", {})[name[5:]] = float(v)
             elif name.startswith("init "):                 # estimated initial states: oo_.<field>.init_state.<variable>
                 groups.setdefault("init_state", {})[name[5:]] = float(v)
             else:
                 groups.setdefault("parameters", {})[name] = float(v)
         out = R.rstruct(tag)
-        for key in ("parameters", "shocks_std", "measurement_errors_std", "shocks_corr", "measurement_errors_corr", "init_state"):
+        for key in ("parameters", "shocks_std", "measurement_errors_std", "shocks_corr", "measurement_errors_corr", "shocks_skew", "init_state"):
             if key in groups:
                 g = R.rstruct(f"{tag}.{key}")
                 for k, v in groups[key].items():
@@ -1727,6 +1734,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         if name.startswith("corr "):
             a, b = [x.strip() for x in name[5:].split(",")]
             return tree["shocks_corr" if a in m.exo_names else "measurement_errors_corr"][f"{a}_{b}"]
+        if name.startswith("skew "):
+            return tree["shocks_skew"][name[5:]]
         if name.startswith("init "):
             return tree["init_state"][name[5:]]
         return tree["parameters"][name]
@@ -1739,6 +1748,8 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         elif name.startswith("corr "):
             a, b = [x.strip() for x in name[5:].split(",")]
             tree["shocks_corr" if a in m.exo_names else "measurement_errors_corr"][f"{a}_{b}"] = value
+        elif name.startswith("skew "):
+            tree["shocks_skew"][name[5:]] = value
         elif name.startswith("init "):
             tree["init_state"][name[5:]] = value
         else:

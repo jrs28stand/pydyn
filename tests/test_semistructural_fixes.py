@@ -1,0 +1,355 @@
+"""The corrected paths of the places where Dynare 7.2 looks wrong (docs/SEMI_STRUCTURAL.md), each with its key taken out of
+``AS_DYNARE``, against values that do not come from pydyn: textbook formulas written here, hand values, a second Gibbs
+sampler.  Each test also checks that Dynare's behaviour is still what runs with the key in place."""
+import numpy as np
+import pytest
+from scipy import stats
+
+import pydyn
+from pydyn import semistructural as ss
+from pydyn.matlab import MatlabError
+from pydyn.semistructural import cherry, context
+
+NOBS = 100
+
+MODEL = """// --+ options: json=compute, stochastic +--
+var y s v p q r x u z;
+varexo e1 e5 ev ep ex1 ex (used='estimationonly') exx exu exz;
+parameters a b m g h k;
+a = 0.5; b = 0.25; m = 0.9; g = 0.4; h = 0.6; k = 0.7;
+model;
+[name='e1'] y = a*x + b*u(-1) + e1;
+[name='e5'] s = m*x(-1) + e5;
+[name='sign'] v = g*x - diff(z) - log(u) - z/2 + ev;
+[name='lags'] p = h*x(-1) + k*diff(z) + x(+1) + ep;
+[name='res'] q = k*u + ex1 + ex;
+[name='lead'] r = h*x(+1);
+[name='x'] x = 0.5*x(-1) + exx;
+[name='u'] u = 0.5*u(-1) + exu;
+[name='z'] z = 0.5*z(-1) + exz;
+end;
+"""
+
+SYSTEM = """// --+ options: json=compute, stochastic +--
+var y s;
+varexo x u e1 e5;
+parameters a b m;
+a = 0.5; b = 0.25; m = 0.9;
+model;
+[name='e1'] y = a*x + b*u(-1) + e1;
+[name='e5'] s = m*x(-1) + e5;
+end;
+"""
+
+
+def workspace(folder, text, name):
+    (folder / f"{name}.mod").write_text(text)
+    return pydyn.dynare(folder / f"{name}.mod")
+
+
+@pytest.fixture
+def model(tmp_path):
+    return workspace(tmp_path, MODEL, "m")
+
+
+@pytest.fixture
+def system(tmp_path):
+    return workspace(tmp_path, SYSTEM, "sys")
+
+
+@pytest.fixture
+def correct(monkeypatch):
+    def apply(key):
+        assert key in context.AS_DYNARE
+        monkeypatch.setattr(context, "AS_DYNARE", context.AS_DYNARE - {key})
+    return apply
+
+
+def columns():
+    r = np.random.default_rng(7)
+    x, z = 2 + r.standard_normal(NOBS), 3 + 0.3 * r.standard_normal(NOBS)
+    u, ex1 = 2 + 0.4 * r.standard_normal(NOBS), r.standard_normal(NOBS)
+    e = r.multivariate_normal([0, 0], [[1.0, 0.8], [0.8, 1.0]], NOBS)
+    lag = lambda v: np.concatenate([[v[0]], v[:-1]])
+    y = 0.5 * x + 0.25 * lag(u) + e[:, 0]
+    s = 0.9 * lag(x) + 0.5 * e[:, 1]
+    v = np.concatenate([[0.0], 2 * x[1:] - np.diff(z) - np.log(u[1:]) - z[1:] / 2])      # true g = 2, no error
+    return {"y": y, "s": s, "v": v, "x": x, "u": u, "z": z, "ex1": ex1, "p": np.zeros(NOBS), "q": np.zeros(NOBS),
+            "r": np.zeros(NOBS), "e1": np.zeros(NOBS), "ex": np.ones(NOBS)}
+
+
+def series(ws, c, names):
+    return ss.dseries(np.column_stack([c[n] for n in names]), "2000Q1", list(names), workspace=ws)
+
+
+def param(ws, name):
+    return float(np.ravel(ws.M_["params"])[list(ws.model.param_names).index(name)])
+
+
+def system_xy(c):
+    """The stacked system of e1 and e5: (y, X) with the columns a, b, m and T = NOBS - 1."""
+    T = NOBS - 1
+    X = np.zeros((2 * T, 3))
+    X[:T, 0], X[:T, 1], X[T:, 2] = c["x"][1:], c["u"][:-1], c["x"][:-1]
+    return np.concatenate([c["y"][1:], c["s"][1:]]), X, T
+
+
+def fgls(Y, X, T):
+    """Zellner's iterated feasible GLS: (beta, covariance of beta, residuals T x 2)."""
+    beta = np.linalg.lstsq(X, Y, rcond=None)[0]
+    for _ in range(200):
+        E = (Y - X @ beta).reshape(2, T).T
+        W = np.kron(np.linalg.inv(E.T @ E / T), np.eye(T))
+        beta = np.linalg.solve(X.T @ W @ X, X.T @ W @ Y)
+    E = (Y - X @ beta).reshape(2, T).T
+    W = np.kron(np.linalg.inv(E.T @ E / T), np.eye(T))
+    return beta, np.linalg.inv(X.T @ W @ X), E
+
+
+# ----------------------------------------------------------------------------- estimators
+def test_term_sign(model, correct):
+    c = columns()
+    ds = series(model, c, ["v", "x", "z", "u"])
+    ss.dyn_ols(model, ds, eqtags=["sign"])
+    assert abs(param(model, "g") - 2) > 1e-3
+    correct("term_sign_dropped")
+    ss.dyn_ols(model, ds, eqtags=["sign"])
+    assert param(model, "g") == pytest.approx(2, rel=1e-12)
+
+
+@pytest.mark.parametrize("key", ["sur_stderr_ols", "sur_dw_first_equation"])
+def test_sur_statistics(system, correct, key):
+    c = columns()
+    ds = series(system, c, ["y", "s", "x", "u"])
+    beta, cov, E = fgls(*system_xy(c))
+    field, want = (("stderr", np.sqrt(np.diag(cov))) if key == "sur_stderr_ols" else
+                   ("dw", np.sum(np.diff(E, axis=0) ** 2) / np.sum(E ** 2)))
+    ss.sur(system, ds, eqtags=["e1", "e5"], model_name="old")
+    assert not np.allclose(np.ravel(system.oo_["sur"]["old"][field]), want, rtol=0.02)
+    correct(key)
+    ss.sur(system, ds, eqtags=["e1", "e5"], model_name="new")
+    o = system.oo_["sur"]["new"]
+    np.testing.assert_allclose(np.ravel(o["beta"]), beta, rtol=1e-5)
+    np.testing.assert_allclose(np.ravel(o[field]), want, rtol=1e-5)
+
+
+def test_update_params(model, correct):
+    c = columns()
+    ds = series(model, c, ["y", "x", "u"])
+    ss.dyn_ols(model, ds, eqtags=["e1"], update_params=False)
+    assert param(model, "a") != 0.5
+    correct("update_params_ignored")
+    model.set_M("params", np.array([0.5, 0.25, 0.9, 0.4, 0.6, 0.7]).reshape(-1, 1))
+    ss.dyn_ols(model, ds, eqtags=["e1"], update_params=False)
+    assert param(model, "a") == 0.5 and param(model, "b") == 0.25
+    X = np.column_stack([c["x"][1:], c["u"][:-1]])                      # the estimates are still reported
+    np.testing.assert_allclose(np.ravel(model.oo_["ols"]["e1"]["beta"]), np.linalg.lstsq(X, c["y"][1:], rcond=None)[0])
+
+
+def test_pooled_ols_without_common(system, correct):
+    c = columns()
+    ds = series(system, c, ["y", "s", "x", "u"])
+    with pytest.raises(MatlabError, match="cellstr"):
+        ss.pooled_ols(system, ds)
+    correct("pooled_ols_without_common")
+    ss.pooled_ols(system, ds)                                            # plain OLS equation by equation
+    Y, X, T = system_xy(c)
+    np.testing.assert_allclose(np.ravel(system.oo_["ols"]["e1"]["beta"]), np.linalg.lstsq(X[:T, :2], Y[:T], rcond=None)[0])
+    np.testing.assert_allclose(np.ravel(system.oo_["ols"]["e5"]["beta"]), np.linalg.lstsq(X[T:, 2:], Y[T:], rcond=None)[0])
+
+
+def test_nested_param_names(system, correct):
+    ds = series(system, columns(), ["y", "s", "x", "u"])
+    ss.dyn_ols(system, ds, eqtags=["e5"], param_names=[["m", "nope"]])
+    correct("nested_param_names_unchecked")
+    with pytest.raises(MatlabError, match="nope"):
+        ss.dyn_ols(system, ds, eqtags=["e5"], param_names=[["m", "nope"]])
+    ss.dyn_ols(system, ds, eqtags=["e5"], param_names=[["m"]])
+
+
+# ----------------------------------------------------------------------------- samplers
+def gibbs(ws, ds, ndraws=6000, **kw):
+    return ss.surgibbs(ws, ds, ["a", "b", "m"], np.zeros(3), 1e6 * np.eye(3), ndraws, 500, 1, **kw)
+
+
+def own_gibbs(Y, X, T, ndraws=6000, discard=500):
+    """The textbook sampler of Zellner's model, flat prior: Sigma | beta ~ inverse Wishart(E'E, T), beta | Sigma normal."""
+    r = np.random.default_rng(11)
+    beta, out = np.zeros(3), []
+    for i in range(ndraws):
+        E = (Y - X @ beta).reshape(2, T).T
+        Sigma = stats.invwishart.rvs(df=T, scale=E.T @ E, random_state=r)
+        W = np.kron(np.linalg.inv(Sigma), np.eye(T))
+        V = np.linalg.inv(X.T @ W @ X + 1e-6 * np.eye(3))
+        beta = r.multivariate_normal(V @ X.T @ W @ Y, V)
+        if i >= discard:
+            out.append(beta)
+    return np.array(out)
+
+
+def test_surgibbs_posterior(system, correct):
+    c = columns()
+    ds = series(system, c, ["y", "s", "x", "u"])
+    Y, X, T = system_xy(c)
+    draws = own_gibbs(Y, X, T)
+    gibbs(system, ds, model_name="old")
+    old = np.sqrt(np.diag(system.oo_["surgibbs"]["old"]["posterior"]["variance"]["beta"]))
+    assert np.all(draws.std(axis=0) / old > 5)             # too small by up to sqrt(T) = 9.9
+    correct("surgibbs_wishart_scale")
+    gibbs(system, ds, model_name="new")
+    o = system.oo_["surgibbs"]["new"]["posterior"]
+    sd = np.sqrt(np.diag(o["variance"]["beta"]))
+    np.testing.assert_allclose(sd, draws.std(axis=0, ddof=1), rtol=0.05)
+    np.testing.assert_allclose(sd, np.sqrt(np.diag(fgls(Y, X, T)[1])), rtol=0.08)          # and the GLS standard errors
+    assert np.all(np.abs(np.ravel(o["mean"]["beta"]) - draws.mean(axis=0)) < 0.1 * sd)
+
+
+def test_surgibbs_eqtags(system, correct):
+    ds = series(system, columns(), ["y", "s", "x", "u"])
+    gibbs(system, ds, 600, eqtags=["nothere"], model_name="old")
+    assert system.oo_["surgibbs"]["old"]["neqs"] == 2
+    correct("surgibbs_eqtags_ignored")
+    with pytest.raises(MatlabError):
+        gibbs(system, ds, 600, eqtags=["nothere"], model_name="bad")
+    gibbs(system, ds, 600, eqtags=["e1", "e5"][::-1], model_name="new")
+    assert system.oo_["surgibbs"]["new"]["neqs"] == 2
+
+
+def test_surgibbs_sigma(system, correct):
+    c = columns()
+    ds = series(system, c, ["y", "s", "x", "u"])
+    before = np.array(system.M_["Sigma_e"], float)
+    gibbs(system, ds, 600, model_name="old")
+    np.testing.assert_array_equal(np.array(system.M_["Sigma_e"], float), before)
+    correct("surgibbs_sigma_not_set")
+    gibbs(system, ds, 600, model_name="new")
+    Y, X, T = system_xy(c)
+    E = (Y - X @ np.ravel(system.oo_["surgibbs"]["new"]["posterior"]["mean"]["beta"])).reshape(2, T).T
+    idx = [list(system.model.exo_names).index(n) for n in ("e1", "e5")]
+    # Dynare averages the residuals of the draw before each kept one, so this is not exact
+    np.testing.assert_allclose(np.array(system.M_["Sigma_e"], float)[np.ix_(idx, idx)], E.T @ E / T, rtol=1e-3)
+
+
+def test_surgibbs_five_arguments(tmp_path, correct):
+    c = columns()
+
+    def run(folder, *extra):
+        folder.mkdir()
+        ws = workspace(folder, SYSTEM, "sys")
+        ds = series(ws, c, ["y", "s", "x", "u"])
+        ss.surgibbs(ws, ds, ["a", "b", "m"], np.zeros(3), np.eye(3), 50, *extra)
+        return ws.oo_["surgibbs"]["surgibbs_model_number_1"]["betadraws"]
+
+    with pytest.raises(MatlabError, match="thin"):
+        run(tmp_path / "old")
+    correct("surgibbs_five_arguments")
+    five = run(tmp_path / "five")
+    assert five.shape == (50, 3)
+    np.testing.assert_array_equal(five, run(tmp_path / "seven", 0, 1))
+
+
+def test_density_bandwidth(system, correct):
+    ds = series(system, columns(), ["y", "s", "x", "u"])
+
+    def estimate(name):
+        ss.olsgibbs(system, ds, "e5", [0.0], [[100.0]], 1.0, 4, 4000, 0, 1, model_name=name)
+        o = system.oo_["olsgibbs"][name]
+        draws = o["draws"][:, 0]
+        x, f = o["posterior"]["density"]["m"].T
+        h = (4 / (3 * len(draws))) ** 0.2 * draws.std(ddof=1)            # Silverman's rule, no repeated draw
+        return x, f, stats.norm.pdf((x[:, None] - draws[None, :]) / h).mean(axis=1) / h
+
+    x, f, direct = estimate("old")
+    assert np.max(np.abs(f - direct)) > 0.05 * direct.max()
+    correct("gibbs_density_unsorted")
+    x, f, direct = estimate("new")
+    assert np.max(np.abs(f - direct)) < 0.01 * direct.max()
+
+
+# ----------------------------------------------------------------------------- plot_contributions, evaluate, cherrypick
+def test_contribution_params(model, correct):
+    c = columns()
+    one = series(model, c, ["y", "x", "u", "e1"])
+    base = dict(c, x=np.zeros(NOBS), u=np.ones(NOBS))
+    zero = series(model, base, ["y", "x", "u", "e1"])
+    want = np.column_stack([0.5 * c["x"][1:], 0.25 * (c["u"][:-1] - 1)])      # a*x and b*u(-1) against the baseline
+    with pytest.warns(ss.DynareWarning, match="overwritten"):
+        got, names = ss.plot_contributions(model, "e1", one, zero)
+    assert not np.allclose(got[1:, names.index("u") + 1], want[:, 1])
+    correct("contribution_params_clobbered")
+    got, names = ss.plot_contributions(model, "e1", one, zero)
+    np.testing.assert_allclose(got[1:, names.index("x") + 1], want[:, 0], atol=1e-14)
+    np.testing.assert_allclose(got[1:, names.index("u") + 1], want[:, 1], atol=1e-14)
+    np.testing.assert_allclose(got[1:, 0], want.sum(axis=1), atol=1e-14)
+
+
+def test_contribution_lead_message(model, correct):
+    ds = series(model, columns(), ["r", "x"])
+    with pytest.raises(MatlabError, match="lineno"):
+        ss.plot_contributions(model, "lead", ds, ds)
+    correct("contributions_lead_message")
+    with pytest.raises(MatlabError, match="cannot have leads in equation r = ") as err:
+        ss.plot_contributions(model, "lead", ds, ds)
+    assert "lineno" not in str(err.value)
+
+
+def test_evaluate_lags(model, correct):
+    c = columns()
+    ds = series(model, c, ["p", "x", "z"])
+    out = ss.evaluate(model, ds, "lags", ss.dates("2001Q1"), ss.dates("2005Q4"))[0]
+    got = out.data[:, list(out.names).index("p")]
+    assert np.isnan(got[4]) and np.isnan(got[23])                        # the ends of the range (rows 4 and 23)
+    correct("evaluate_lags_in_range")
+    out = ss.evaluate(model, ds, "lags", ss.dates("2001Q1"), ss.dates("2005Q4"))[0]
+    got = out.data[:, list(out.names).index("p")]
+    t = np.arange(4, 24)                                                  # 2001Q1 to 2005Q4
+    want = 0.6 * c["x"][t - 1] + 0.7 * (c["z"][t] - c["z"][t - 1]) + c["x"][t + 1]
+    np.testing.assert_allclose(got[t], want, rtol=1e-14)
+    whole = ss.evaluate(model, ds, "lags")[0]                            # nothing before the data, nothing after
+    got = whole.data[:, list(whole.names).index("p")]
+    assert np.isnan(got[0]) and np.isnan(got[-1]) and not np.isnan(got[1:-1]).any()
+
+
+@pytest.mark.parametrize("rhs, want", [
+    ("k*ex1+u+ex", "k*ex1+u"), ("k*ex1 + ex + u", "k*ex1 + u"), ("u-ex", "u"), ("ex+u", "u"), ("ex-u", "-u"),
+    ("rho*ex+u", "rho*0+u"), ("u+ex*k", "u+0*k"), ("log(ex)+u", "log(0)+u"), ("u+(ex)", "u+(0)"), ("ex1+exa", "ex1+exa"),
+])
+def test_drop_residual(rhs, want):
+    assert cherry._drop_residual(rhs, "ex") == want
+
+
+def test_residual_removal(model, correct, tmp_path):
+    c = columns()
+    ds = series(model, c, ["q", "u", "ex1", "ex"])
+
+    def evaluated():
+        out = ss.evaluate(model, ds, "res")[0]
+        return out.data[:, list(out.names).index("q")]
+
+    def picked():
+        ss.cherrypick(model, "m", "part", ["res"])
+        return (tmp_path / "part" / "model.inc").read_text()
+
+    with pytest.raises(MatlabError, match="k1"):                           # "+ex" also went from "+ex1": u*k1
+        evaluated()
+    assert "q=u*k1;" in picked().replace(" ", "")
+    correct("residual_removal_text")
+    np.testing.assert_allclose(evaluated(), 0.7 * c["u"] + c["ex1"], rtol=1e-14)
+    assert "q=u*k+ex1;" in picked().replace(" ", "")
+
+
+def test_aggregate_tags(model, correct, tmp_path):
+    f = tmp_path / "f1"
+    f.mkdir()
+    (f / "model.inc").write_text("[name='eq:x', foo='bar']\nx = a*x(-1) + e_x;\n\n"
+                                 "[name='eq_y', foo='bar']\ny = a*y(-1) + e_y;\n\n[foo='bar']\nz = a*z(-1);\n")
+    (f / "endogenous.inc").write_text("var\n\tx\n\ty\n\tz;")
+    (f / "exogenous.inc").write_text("varexo\n\te_x\n\te_y;")
+
+    def run():
+        ss.aggregate(model, "out.mod", None, "", "f1")
+        return [ln.strip() for ln in (tmp_path / "out.mod").read_text().splitlines() if ln.strip().startswith("[")]
+
+    assert run() == ["[name='x']", "[name='y', foo='bar']", "[name='z']"]        # what Octave 8.4 writes
+    correct("aggregate_tags_dropped")
+    assert run() == ["[name='x', foo='bar']", "[name='y', foo='bar']", "[name='z', foo='bar']"]

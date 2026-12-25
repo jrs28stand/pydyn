@@ -115,7 +115,7 @@ class VarModelMixin:
     _REFUSED = (("pac.expectations.", "pac.expectations.*: pydyn does not write the evaluation functions of the PAC expectation"),
                 ("pac.", "this function of the pac package is not supported"),
                 ("var_expectation.", "this function of the var_expectation package is not supported"),
-                ("equation.", "the equation package (equation.evaluate, equation.cherrypick, ...) is not supported"))
+                ("equation.", "the equation package of Dynare has only equation.evaluate"))
 
     def var_refusal(self, path):
         """A function that refuses with a clear message for a package function that pydyn does not have, else None."""

@@ -106,6 +106,7 @@ SPECS = {
     ),
     'calib_smoother': dict(
         honoured=frozenset({
+            'skewed_kalman.mvnlogcdf', 'skewed_kalman.prune_tol', 'skewed_kalman.rank_deficiency_transform',
             'datafile', 'diffuse_filter', 'diffuse_kalman_tol', 'filter_covariance', 'filter_decomposition',
             'filter_step_ahead', 'filtered_vars', 'first_obs', 'heteroskedastic_filter', 'kalman_algo',
             'kalman_tol', 'lik_init', 'loglinear', 'nobs', 'parameter_set', 'prefilter',
@@ -115,12 +116,12 @@ SPECS = {
         }),
         harmless=frozenset(),
         refused=frozenset({
-            'skewed_kalman.mvnlogcdf', 'skewed_kalman.prune_tol', 'skewed_kalman.rank_deficiency_transform',
             'updated_covariance'
         }),
     ),
     'estimation': dict(
         honoured=frozenset({
+            'skewed_kalman.mvnlogcdf', 'skewed_kalman.prune_tol', 'skewed_kalman.rank_deficiency_transform',
             'load_results_after_load_mh',
             'MCMC_jumping_covariance', 'additional_optimizer_steps', 'aim_solver', 'analytic_derivation', 'ar', 'bayesian_irf', 'conditional_variance_decomposition', 'contemporaneous_correlation', 'convergence.brooksgelman.plotrows', 'convergence.geweke.geweke_interval', 'convergence.geweke.taper_steps', 'convergence.rafterylewis.indicator', 'convergence.rafterylewis.qrs', 'cova_compute', 'datafile', 'diffuse_filter', 'diffuse_kalman_tol', 'dirname', 'dsge_var', 'dsge_varlag', 'endo_vars_for_moment_computations_in_estimation', 'endogenous_prior', 'estimate_initial_states_endogenous_prior', 'estimation.moments_posterior_density.indicator', 'filter_covariance', 'filter_decomposition', 'filter_step_ahead', 'filtered_vars', 'first_obs', 'forecast', 'forecasts.conf_sig', 'frequentist_smoother', 'hessian.use_penalized_objective', 'heteroskedastic_filter', 'huge_number', 'irf', 'irf_shocks', 'kalman_algo', 'kalman_tol', 'lik_init', 'load_mh_file', 'logdata', 'loglinear', 'lyapunov_doubling_tol', 'mh_conf_sig', 'mh_drop', 'mh_initialize_from_previous_mcmc.directory', 'mh_initialize_from_previous_mcmc.prior', 'mh_initialize_from_previous_mcmc.record', 'mh_initialize_from_previous_mcmc.status', 'mh_init_scale', 'mh_init_scale_factor', 'mh_jscale', 'mh_nblck', 'mh_posterior_mode_estimation', 'mh_recover', 'mh_replic', 'mh_tune_jscale.guess', 'mh_tune_jscale.status', 'mh_tune_jscale.target', 'mode_check.neighbourhood_size', 'mode_check.number_of_points', 'mode_check.status', 'mode_check.symmetric_plots', 'mode_compute', 'mode_file', 'moments_varendo', 'no_init_estimation_check_first_obs', 'nobs', 'noconstant', 'nodecomposition', 'nodiagnostic', 'optim_opt', 'order', 'partial_information', 'posterior_max_subsample_draws', 'posterior_sampler_options.posterior_sampling_method', 'posterior_sampler_options.sampling_opt', 'prefilter', 'presample', 'prior_trunc', 'pruning', 'qz_zero_threshold', 'relative_irf', 'rescale_prediction_error_covariance', 'smoothed_state_uncertainty', 'smoother', 'smoother_redux', 'solve_algo', 'sub_draws', 'use_univariate_filters_if_singularity_is_detected', 'use_univariate_smoother_if_singularity_is_detected', 'xls_range', 'xls_sheet'
         }),
@@ -128,7 +129,7 @@ SPECS = {
             'TeX', 'dr_cycle_reduction', 'dr_cycle_reduction_maxiter', 'dr_cycle_reduction_tol', 'dr_logarithmic_reduction', 'dr_logarithmic_reduction_maxiter', 'dr_logarithmic_reduction_tol', 'graph_format', 'impulse_responses.plot_threshold', 'irf_opt.EM.drop', 'irf_opt.EM.iter', 'irf_opt.EM.tolf', 'irf_opt.analytical_GIRF', 'irf_opt.diagonal_only', 'irf_opt.ergodic_mean_irf', 'irf_opt.percent', 'irf_opt.stderr_multiples', 'lyapunov_db', 'lyapunov_fixed_point_tol', 'lyapunov_fp', 'lyapunov_srs', 'no_graph.posterior', 'nodisplay', 'nograph', 'parallel_info.use_pct.estimation.', 'plot_priors', 'silent_optimizer'
         }),
         refused=frozenset({
-            'conditional_likelihood.status', 'fast_kalman_filter', 'particle.cpf_weights_method.amisanotristani', 'particle.cpf_weights_method.murrayjonesparslow', 'particle.distribution_approximation.cubature', 'particle.distribution_approximation.montecarlo', 'particle.distribution_approximation.unscented', 'particle.filter_algorithm', 'particle.initialization', 'particle.number_of_particles', 'particle.particle_filter_options', 'particle.proposal_approximation.cubature', 'particle.proposal_approximation.montecarlo', 'particle.proposal_approximation.unscented', 'particle.resampling.method.kitagawa', 'particle.resampling.method.multinomial', 'particle.resampling.method.residual', 'particle.resampling.method.smooth', 'particle.resampling.method.stratified', 'particle.resampling.status.generic', 'particle.resampling.status.none', 'particle.resampling.status.systematic', 'particle.resampling.threshold', 'posterior_sampler_options.posterior_sampling_method.proposal_distribution', 'selected_variables_only', 'skewed_kalman.mvnlogcdf', 'skewed_kalman.prune_tol', 'skewed_kalman.rank_deficiency_transform', 'updated_covariance'
+            'conditional_likelihood.status', 'fast_kalman_filter', 'particle.cpf_weights_method.amisanotristani', 'particle.cpf_weights_method.murrayjonesparslow', 'particle.distribution_approximation.cubature', 'particle.distribution_approximation.montecarlo', 'particle.distribution_approximation.unscented', 'particle.filter_algorithm', 'particle.initialization', 'particle.number_of_particles', 'particle.particle_filter_options', 'particle.proposal_approximation.cubature', 'particle.proposal_approximation.montecarlo', 'particle.proposal_approximation.unscented', 'particle.resampling.method.kitagawa', 'particle.resampling.method.multinomial', 'particle.resampling.method.residual', 'particle.resampling.method.smooth', 'particle.resampling.method.stratified', 'particle.resampling.status.generic', 'particle.resampling.status.none', 'particle.resampling.status.systematic', 'particle.resampling.threshold', 'posterior_sampler_options.posterior_sampling_method.proposal_distribution', 'selected_variables_only', 'updated_covariance'
         }),
     ),
     'forecast': dict(
@@ -149,6 +150,7 @@ SPECS = {
     ),
     'shock_decomposition': dict(
         honoured=frozenset({
+            'skewed_kalman.mvnlogcdf', 'skewed_kalman.prune_tol', 'skewed_kalman.rank_deficiency_transform',
             'datafile', 'diffuse_filter', 'diffuse_kalman_tol', 'filter_covariance', 'filter_decomposition',
             'first_obs', 'heteroskedastic_filter', 'kalman_algo', 'kalman_tol', 'lik_init', 'loglinear',
             'nobs', 'parameter_set', 'plot_shock_decomp.use_shock_groups', 'prefilter',
@@ -161,7 +163,6 @@ SPECS = {
             'no_graph.shock_decomposition', 'plot_shock_decomp.colormap'
         }),
         refused=frozenset({
-            'skewed_kalman.mvnlogcdf', 'skewed_kalman.prune_tol', 'skewed_kalman.rank_deficiency_transform',
             'updated_covariance'
         }),
     ),
@@ -305,6 +306,7 @@ SPECS = {
     ),
     'identification': dict(
         honoured=frozenset({
+            'skewed_kalman.mvnlogcdf', 'skewed_kalman.prune_tol', 'skewed_kalman.rank_deficiency_transform',
             'advanced', 'analytic_derivation', 'analytic_derivation_mode', 'ar', 'checks_via_subsets',
             'diffuse_filter', 'diffuse_kalman_tol', 'grid_nbr', 'gsa_sample_file', 'heteroskedastic_filter',
             'kalman_algo', 'kalman_tol', 'lik_init', 'load_ident_files', 'max_dim_cova_group',
@@ -317,12 +319,11 @@ SPECS = {
         harmless=frozenset({
             'TeX', 'graph_format', 'nodisplay', 'nograph'
         }),
-        refused=frozenset({
-            'skewed_kalman.mvnlogcdf', 'skewed_kalman.prune_tol', 'skewed_kalman.rank_deficiency_transform'
-        }),
+        refused=frozenset(),
     ),
     'sensitivity': dict(                      # pydyn/results_gsa.py
         honoured=frozenset({
+            'skewed_kalman.mvnlogcdf', 'skewed_kalman.prune_tol', 'skewed_kalman.rank_deficiency_transform',
             'Nsam', 'alpha2_redform', 'alpha2_rmse', 'alpha2_stab', 'alpha_rmse', 'ar', 'datafile', 'diffuse_filter', 'diffuse_kalman_tol',
             'filter_covariance', 'filter_decomposition', 'first_obs', 'heteroskedastic_filter', 'identification', 'ilptau', 'istart_rmse',
             'kalman_algo', 'kalman_tol', 'ksstat_redform', 'lik_init', 'lik_only', 'load_ident_files', 'load_redform', 'load_rmse', 'load_stab',
@@ -335,8 +336,7 @@ SPECS = {
             'graph_format', 'nodisplay', 'nograph'
         }),
         refused=frozenset({
-            'analytic_derivation', 'analytic_derivation_mode', 'forecasts.conf_sig', 'mh_conf_sig', 'skewed_kalman.mvnlogcdf',
-            'skewed_kalman.prune_tol', 'skewed_kalman.rank_deficiency_transform', 'updated_covariance'
+            'analytic_derivation', 'analytic_derivation_mode', 'forecasts.conf_sig', 'mh_conf_sig', 'updated_covariance'
         }),
     ),
     'bvar_density': dict(                     # pydyn/results_bvar.py
@@ -479,8 +479,6 @@ SPECS = {
 REFUSAL_REASONS = (
     ("filter.particle.", "the OccBin particle filter is not implemented"),
     ("posterior_importance_sampling.", "importance sampling of the posterior is not implemented"),
-    ("skewed_kalman.", "the pruned skewed Kalman filter (kalman_algo=5) needs the closed skew-normal shock distribution of M_.csn "
-                       "(shocks skewness, set_shock_skew_value, skew in estimated_params), none of which pydyn.dynare() has"),
     ("irf_opt.", "generalised impulse responses (EM / analytical GIRF) are not implemented"),
     ("shock_decomp.", "this realtime shock decomposition option is not implemented"),
 )
@@ -615,9 +613,19 @@ NO_EFFECT = {
 }
 
 
+#: options that do less in Dynare 7.2 (and in pydyn) than their name says: {(statement, option): message}
+LITTLE_EFFECT = {
+    ("estimation", "partial_information"): "estimation(partial_information): Dynare 7.2 computes the likelihood of the model under full information; "
+                                           "the option only turns the classical smoother off.  pydyn does the same",
+    ("osr", "partial_information"): "osr(partial_information): Dynare 7.2 computes the loss of the model under full information; only the stoch_simul "
+                                    "at the end uses partial information.  pydyn does the same",
+}
+
+
 def no_effect(statement, options):
-    """Messages about the options of the statement that have no effect in Dynare 7.2 (nor in pydyn)."""
-    return [f"{statement}({k}): the option has no effect in Dynare 7.2 ({NO_EFFECT[statement, k]}), nor in pydyn"
+    """Messages about the options of the statement that have no effect in Dynare 7.2 (nor in pydyn), or less than their name says."""
+    on = {k for k, v in (options or {}).items() if str(v).lower() not in ("false", "0")}
+    return [LITTLE_EFFECT[statement, k] for k in sorted(on) if (statement, k) in LITTLE_EFFECT] + [f"{statement}({k}): the option has no effect in Dynare 7.2 ({NO_EFFECT[statement, k]}), nor in pydyn"
             for k, v in (options or {}).items() if (statement, k) in NO_EFFECT and str(v).lower() not in ("false", "0")]
 
 

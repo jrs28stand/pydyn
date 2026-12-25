@@ -314,12 +314,15 @@ def test_isequaln_treats_nan_as_equal():
     assert [bool(I.base.vars[k]) for k in ("r1", "r2", "r3", "r4", "r5", "r6")] == [False, True, False, True, False, True]
 
 
-def test_skew_entries_in_estimated_params_are_refused_not_read_as_stderr():
-    """`skew eta_a, ...;` in estimated_params has "type": "skewness" in the preprocessor's JSON; pydyn's entry keys would
-    otherwise read it as `stderr eta_a`."""
-    import pytest
+def test_skew_entries_in_estimated_params_are_not_read_as_stderr():
+    """`skew eta_a, ...;` in estimated_params has "type": "skewness" in the preprocessor's JSON, and the keys of `stderr eta_a` otherwise: two
+    different parameters."""
     from pydyn.declared import Declared
-    with pytest.raises(NotImplementedError, match="skew_exo"):
-        Declared(None).execute({"statementName": "estimated_params", "params": [{"var": "eta_a", "type": "skewness", "init_val": "NaN", "lower_bound": "(-Inf)",
-                                "upper_bound": "Inf", "prior_distribution": 3, "mean": "1", "std": "0.10", "p3": "NaN",
-                                "p4": "NaN", "jscale": "NaN"}]})
+    d = Declared(None)
+    e = {"var": "eta_a", "init_val": "NaN", "lower_bound": 0, "upper_bound": 1, "prior_distribution": 3, "mean": 1, "std": 0.1, "p3": "NaN",
+         "p4": "NaN", "jscale": "NaN"}
+    d.execute({"statementName": "estimated_params", "params": [{**e, "type": "skewness"}, e]})
+    d.execute({"statementName": "estimated_params_init", "params": [{"var": "eta_a", "type": "skewness", "init_val": 0.5}]})
+    assert [x["init_val"] for x in d.estimated][0] == 0.5 and d.estimated[1]["init_val"] != 0.5
+    d.execute({"statementName": "estimated_params_remove", "params": [{"var": "eta_a"}]})
+    assert [x.get("type") for x in d.estimated] == ["skewness"]

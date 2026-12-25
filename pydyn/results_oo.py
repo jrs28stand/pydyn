@@ -484,6 +484,10 @@ class CommandsMixin:
             else:
                 continue
             raise _R().ResultsError(f"stoch_simul: {msg}", matlab_message=msg)
+        from .skew_normal import BOUND
+        if (np.abs(self.model.Skew_e[:, 3]) > BOUND).any():
+            msg = f"Skewness parameters are larger than theoretical bound of skew normal distribution of ±{BOUND:f}."
+            raise _R().ResultsError(f"stoch_simul: {msg}", matlab_message=msg)
 
     @staticmethod
     def _k_order_failure(exc, ys):
@@ -559,7 +563,8 @@ class CommandsMixin:
 
     def stoch_simul_run(self, var_list):
         R = _R()
-        self._undo_logged_steady()
+        if not (self.opt_flag("partial_information") and self._pinfo_as_dynare("loglinear_not_applied")):    # (that branch of stoch_simul.m skips it)
+            self._undo_logged_steady()
         from .korder import KOrderError, k_order
         from .second_order import second_order
         from .moments import theoretical_moments, stoch_simul_moments, solve as _solve
@@ -589,8 +594,10 @@ class CommandsMixin:
             replic = 1
         pruning = self.opt_flag("pruning")
         loglinear = self.opt_flag("loglinear")
-        if self.opt_flag("partial_information"):
-            raise R.ResultsError("stoch_simul with partial_information is not supported")
+        partial = self.opt_flag("partial_information")           # stoch_simul.m: PI_PCL_solver
+        if partial and order != 1:
+            warnings.warn("stoch_simul:: forcing order=1 since you are using partial_information")
+            order = 1
         disc = self.opt_flag("discretionary_policy")
         qz = self._qz()
         names = list(var_list) if var_list else list(m.orig_endo_names)
@@ -610,6 +617,9 @@ class CommandsMixin:
         xs = np.asarray(farr(self.oo_["exo_steady_state"]), float).ravel(order="F")
         self.set_oo("exo_simul", R.mat(np.ones((max(periods, 1) + lag + lead, 1)) @ xs.reshape(1, -1)))
         self._check_model()
+        if partial:
+            self._stoch_simul_partial(names, ivar)               # results_pinfo.py
+            return
         # --- the decision rules
         old_dr = self.oo_.get("dr")
         new_dr, dr, sol, exc = self._resol(order)
@@ -631,6 +641,14 @@ class CommandsMixin:
         if loglinear and not disc:
             self._log_steady()
         self.tex_model_summary()                    # stoch_simul.m: the TeX tables of the shocks' covariance (options_.TeX)
+        if len(m.Skew_e) and order > 1:
+            from .skewed_kalman import warn_ignored
+            if order > 2:
+                warn_ignored(m, "stoch_simul: the constant of the decision rules at order 3 and above")
+            if periods == 0 and not self.opt_flag("nomoments"):
+                warn_ignored(m, f"stoch_simul: theoretical moments at order {order}")
+            if int(self.opt("irf", 40)) > 0:
+                warn_ignored(m, "stoch_simul: the draws of the impulse responses at order > 1")
         # --- simulation
         Sigma = np.array(m.Sigma_e, float)
         ys = np.asarray(dr["ys"], float)
@@ -644,6 +662,7 @@ class CommandsMixin:
             replic_sim = int(self.opt("simul_replic", 1))
             if replic_sim > 1 and self.shocks.get(self._n_simul + 1) is not None:
                 raise R.ResultsError("stoch_simul: simul_replic > 1 with shocks given to pydyn.dynare()")
+            self.update_csn("stoch_simul")
             draws = self._draw_shocks(periods, replic_sim)
             shocks_used = draws[0]
             y0 = ys
@@ -748,6 +767,15 @@ class CommandsMixin:
         Sigma = np.array(m.Sigma_e, float)
         active = np.nonzero(np.diag(Sigma) != 0)[0]
         out = []
+        if len(m.Skew_e) and len(active):                # simult.m: draws from the skew normal distribution
+            from . import skew_normal as _sn
+            csn = _sn.update_specification(Sigma, m.Skew_e)
+            k = np.ix_(active, active)
+            for _ in range(replic):
+                shocks = np.zeros((periods, m.n_exo))
+                shocks[:, active] = _sn.rand(periods, csn.mu[active], csn.Sigma[k], csn.Gamma[k], csn.nu[active], csn.Delta[k], self.rng).T
+                out.append(shocks)
+            return out
         for _ in range(replic):
             shocks = np.zeros((periods, m.n_exo))
             if len(active):

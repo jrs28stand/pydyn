@@ -66,6 +66,15 @@ def _pairs(items, key_a, key_b):
 _OSR_STICKY = ("optim_opt", "osr.opt_algo", "osr.maxit", "osr.tolf", "analytic_derivation")
 
 
+def with_skewness(table, triple, value, keep_zero=False):
+    """``M_.Skew_e`` with the coefficient of the shocks ``triple`` (one-based, any order) set to ``value``: the old row is dropped and a
+    new one appended (none for a zero, unless ``keep_zero``)."""
+    ix = sorted(triple)
+    table = np.asarray(table, float).reshape(-1, 4)
+    table = table[~np.all(table[:, :3] == ix, axis=1)]
+    return np.vstack([table, [*ix, value]]) if value != 0 or keep_zero else table
+
+
 class ModelError(Exception):
     pass
 
@@ -598,6 +607,8 @@ class Model:
         #: Dynare's M_.Correlation_matrix: set by 'corr' statements of shocks blocks only (not by
         #: 'var e, u = ...'); estimation rebuilds Sigma_e from it when standard deviations are estimated
         self.Correlation_matrix = np.eye(self.n_exo)
+        #: Dynare's M_.Skew_e: rows (i, j, k, value) of the non-zero (co-)skewness coefficients, one-based i <= j <= k
+        self.Skew_e = np.zeros((0, 4))
         self.measurement_errors: dict[str, float] = {}     # M_.H diagonal: variances by observed variable
         #: M_.H off-diagonal entries and M_.Correlation_matrix_ME (set by 'corr' statements only), keyed by the pair of
         #: observed variables in sorted-name order
@@ -1026,9 +1037,10 @@ class Model:
                     self.det_shocks_exo_det.append((self._ixd[d["var"]], p1, p2, val))
                     continue
                 self.det_shocks.append((ix[d["var"]], p1, p2, val))
-        for key in ("skewness", "coskewness"):
-            if st.get(key):
-                self.unhandled_statements.append(f"shocks: {key}")
+        for d in st.get("skewness", []):            # Shocks.cc writeSkewShocks: the old row goes, the new one is appended
+            self.Skew_e = with_skewness(self.Skew_e, [ix[d[k]] + 1 for k in ("name", "name2", "name3")], self._value(d["skewness"]), True)
+        if st.get("skewness"):
+            self.Skew_e = self.Skew_e[self.Skew_e[:, 3] != 0]
 
     # ------------------------------------------------------------------ measurement errors
     def me_H(self, varobs=None) -> np.ndarray:
@@ -1123,6 +1135,13 @@ class Model:
         only, so the covariances with other shocks are kept (their correlation changes)."""
         i = self._ix[name]
         self.Sigma_e[i, i] = float(value) ** 2
+
+    def set_shock_skew(self, *args) -> None:
+        """Counterpart of Dynare's ``set_shock_skew_value``: ``(shock, value)`` or ``(shock1, shock2, shock3, value)``."""
+        names, value = args[:-1], float(args[-1])
+        if len(names) not in (1, 3):
+            raise ModelError("set_shock_skew: (shock, value) or (shock1, shock2, shock3, value)")
+        self.Skew_e = with_skewness(self.Skew_e, [self._ix[n] + 1 for n in (names if len(names) == 3 else names * 3)], value)
 
     # ------------------------------------------------------------------ evaluation
     def _values(self, fn, y, x, params, ss):

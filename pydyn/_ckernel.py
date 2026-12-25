@@ -33,7 +33,7 @@ import numpy as np
 
 _DIR = Path(__file__).resolve().parent / "_ckernels"
 _SOURCES = ["kalman.c", "perturbation.c", "analytic_derivation.c", "octave_la.c", "octave_cplx.c", "libm_vec.c", "particle.c",
-            "simfold.c", "pfold.c", "regroup.c", "reflapack_small.c", "stacked_lu.c", "reduction.c", "occbin.c", "obc.c"]
+            "simfold.c", "pfold.c", "regroup.c", "reflapack_small.c", "stacked_lu.c", "reduction.c", "occbin.c", "obc.c", "csn.c"]
 _FLAGS = ["-O2", "-ffp-contract=off", "-std=c99", "-shared", "-fPIC"]
 _lib = None
 _tried = False
@@ -108,6 +108,12 @@ def lib():
     L.pydyn_set_blas.restype = None
     L.pydyn_set_blas.argtypes = [_vp] * 5
     L.pydyn_set_blas(*[ctypes.cast(getattr(B, s), _vp) for s in _BLAS])
+    L.pydyn_mendell_elston.restype = _i
+    L.pydyn_mendell_elston.argtypes = [ctypes.c_int64, _vp, _vp, _d, _d, _i, _vp, _vp]
+    L.pydyn_csn_gradient.restype = _i
+    L.pydyn_csn_gradient.argtypes = [ctypes.c_int64, _vp, _vp, _i, _vp]
+    L.pydyn_skewed_filter.restype = _i
+    L.pydyn_skewed_filter.argtypes = [_i] * 4 + [_vp] * 11 + [_d, _i, _d, _i, _i, _vp, _i, _i, _vp, _vp]
     L.pydyn_simult2_cov.restype = None
     L.pydyn_simult2_cov.argtypes = [_i] * 4 + [_vp] * 9 + [_i, _i, _vp, _vp]
     L.pydyn_lssi2.restype = None
@@ -1865,3 +1871,93 @@ def sylvester_doubling(d, g, h, tol, maxit):
     v = np.empty((n, m))
     L.pydyn_sylvester_doubling(n, m, _addr(d), _addr(g), _addr(h), float(tol), int(maxit), _addr(v))
     return v
+
+
+def mendell_elston(Z, R, cutoff, fast):
+    """``skew_normal.log_mvncdf_mendell_elston`` (``_ckernels/csn.c``) for a symmetric finite ``R``: the value, NaN where Octave's ``erfc``
+    stops is told apart by the second item (``(value, stopped)``); None without the kernels."""
+    L = _lib if _tried else lib()
+    if L is None:
+        return None
+    n = Z.size
+    Z, R, w = np.array(Z, float), np.array(R, float, order="F"), np.empty(4 * n + 1)
+    out = ctypes.c_double()
+    st = L.pydyn_mendell_elston(n, _addr(Z), _addr(R), cutoff[0], cutoff[1], int(fast), _addr(w), ctypes.addressof(out))
+    return out.value, bool(st)
+
+
+def csn_gradient(D1, nu, fast):
+    """The loop of ``skew_normal.mean`` over the skewness dimensions with the approximation of Mendell and Elston (``_ckernels/csn.c``): the
+    gradient, or None when the Python code has to run (no kernels, an error or a number that is not finite)."""
+    L = _lib if _tried else lib()
+    if L is None or not (np.isfinite(D1).all() and np.isfinite(nu).all()):
+        return None
+    q = len(nu)
+    D, v, der = np.asfortranarray(D1, dtype=float), np.ascontiguousarray(nu, dtype=float), np.empty(q)
+    return None if L.pydyn_csn_gradient(q, _addr(D), _addr(v), int(fast), _addr(der)) else der
+
+
+_gesvd = [None, {}, 0]            # the routine, {order: work space}, the largest number of skewness dimensions met
+
+
+def _dgesvd():
+    """The address of ``dgesvd``: the reference LAPACK's, else that of scipy."""
+    if _gesvd[0] is None:
+        from . import reflapack as _rl
+        if _rl.available():
+            _gesvd[0] = ctypes.cast(_rl._LIBS[1].dgesvd_, _vp).value
+        else:
+            try:
+                from scipy.linalg import cython_lapack
+                name, ptr = ctypes.pythonapi.PyCapsule_GetName, ctypes.pythonapi.PyCapsule_GetPointer
+                name.restype, name.argtypes, ptr.restype, ptr.argtypes = ctypes.c_char_p, [ctypes.py_object], _vp, [ctypes.py_object, ctypes.c_char_p]
+                cap = cython_lapack.__pyx_capi__["dgesvd"]
+                sig = name(cap)
+                _gesvd[0] = False if b"int64" in sig or b"long" in sig else ptr(cap, sig)
+            except (ImportError, AttributeError, KeyError):
+                _gesvd[0] = False
+    return _gesvd[0]
+
+
+def _svd_work(fn, n):
+    """The workspace ``dgesvd('S', 'S')`` asks for, as Octave's calls query it."""
+    k = _gesvd[1].get(n)
+    if k is None:
+        f = ctypes.CFUNCTYPE(None, *[_vp] * 14, ctypes.c_size_t, ctypes.c_size_t)(fn)
+        a, wq = np.zeros((max(1, n * n), 1)), np.zeros(1)
+        i, m, info = ctypes.c_int(n), ctypes.c_int(-1), ctypes.c_int(0)
+        S, r = ctypes.c_char(b"S"), ctypes.byref
+        ad = lambda x: ctypes.cast(ctypes.byref(x), _vp)                               # noqa: E731
+        del r
+        f(ad(S), ad(S), ad(i), ad(i), _addr(a), ad(i), _addr(a), _addr(a), ad(i), _addr(a), ad(i), _addr(wq), ad(m), ad(info), 1, 1)
+        k = _gesvd[1][n] = max(1, int(wq[0]))
+    return k
+
+
+def skewed_filter(Y, a, P, T, z, H, mu_e, S_e, GS_e, D22, nu_e, kalman_tol, rescale, prune_tol, cdf, fast):
+    """The pruned skewed Kalman filter (``_ckernels/csn.c``, pydyn.skewed_kalman.kalman_filter): the log densities, ``False`` where Dynare
+    leaves the filter, or None when the Python code has to run."""
+    L = _lib if _tried else lib()
+    if L is None:
+        return None
+    fn = _dgesvd()
+    if not fn:
+        return None
+    n, (pp, smpl), ne = len(a), Y.shape, len(nu_e)
+    F = [np.asfortranarray(x, dtype=float) for x in (Y, np.ascontiguousarray(a, dtype=float), P, T)]
+    z = np.ascontiguousarray(z, dtype=np.int32)
+    H = np.asfortranarray(np.broadcast_to(np.asarray(H, float), (pp, pp)))
+    F2 = [np.asfortranarray(x, dtype=float) for x in (H, mu_e, S_e, GS_e, D22, nu_e)]
+    lik, top = np.empty(smpl), ctypes.c_int()
+    q = max(_gesvd[2], n + 8 * ne)
+    lwork = _svd_work(fn, n)
+    while True:
+        st = L.pydyn_skewed_filter(pp, smpl, n, ne, *map(_addr, F), _addr(z), *map(_addr, F2), kalman_tol, int(bool(rescale)), prune_tol, cdf,
+                                   int(fast), fn, lwork, q, _addr(lik), ctypes.addressof(top))
+        if st != 3 or q > n + ne * smpl:
+            break
+        q = min(2 * q, n + ne * smpl + 1)
+    if st == 0:
+        _gesvd[2] = max(_gesvd[2], top.value)
+        return lik
+    return False if st == 1 else None

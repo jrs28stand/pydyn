@@ -64,12 +64,15 @@ from .results_ident import IdentificationMixin
 from .identification_plots import IdentificationPlotsMixin
 from .latex_posterior import PosteriorTablesMixin
 from .results_bvar import BvarMixin
+from .results_pinfo import PartialInformationMixin
 from .results_gsa import GsaMixin
 from .results_mi import MiMixin
 from .results_prior import PriorMixin
 from .results_ppf import PriorPosteriorFunctionMixin
 from .latex import LatexMixin
 from .pruned_ss import PrunedStateSpaceMixin
+from .results_skew import SkewMixin
+from .trace_plots import TracePlotsMixin
 from .results_sp import ShockPathsMixin
 from .results_occ import OccbinMixin
 from .results_mom import MethodOfMomentsMixin
@@ -916,6 +919,11 @@ class _Core(CommandsMixin):
             C = np.asarray(farr(M["Correlation_matrix"]), float)
             if C.shape == (m.n_exo, m.n_exo):
                 m.Correlation_matrix = C.copy()
+            K = np.asarray(farr(M["Skew_e"]), float) if "Skew_e" in M else np.zeros((0, 4))
+            if K.size and (K.ndim != 2 or K.shape[1] != 4):
+                raise ResultsError("M_.Skew_e must have four columns (three indices of shocks and a value)")
+            m.Skew_e = K.reshape(-1, 4).copy()
+            m._csn = self.pull_csn()
             H = np.asarray(farr(M["H"]), float)
             if m.varobs and H.shape == (len(m.varobs), len(m.varobs)):
                 C = np.asarray(farr(M["Correlation_matrix_ME"]), float) if "Correlation_matrix_ME" in M else None
@@ -931,6 +939,7 @@ class _Core(CommandsMixin):
         self._pull_options()
         self._pull_restrictions()
         m._dynare_solve_algo = int(self.opt("solve_algo", 4))
+        m._kalman_algo = self.opt("kalman_algo", 0)
         m._dynare_stream = self.rng                 # dynare_solve.m's random initial guesses come from the run's Octave stream
         # DsgeSmoother.m and the filters read these options_ fields as they stand when they run, not as the statements of the whole
         # file would leave them (pydyn.smoother._resolve_options)
@@ -941,6 +950,8 @@ class _Core(CommandsMixin):
             if k in ("first_obs", "nobs") and (v is None or (np.ndim(v) == 0 and v != v)):
                 v = 1 if k == "first_obs" else None
             live[k] = v if v is None or isinstance(v, (list, str)) else (bool(v) if isinstance(v, (bool, np.bool_)) else float(v))
+        live["skewed_kalman"] = {k: self.opt("skewed_kalman." + k) for k in ("prune_tol", "mvnlogcdf", "rank_deficiency_transform")
+                                 if self.opt("skewed_kalman." + k) is not None}
         m._smoother_live = live
 
     def _pull_steady(self):
@@ -1049,6 +1060,7 @@ class _Core(CommandsMixin):
         S = mat(m.Sigma_e)
         self.set_M("Sigma_e", S)
         self.set_M("Correlation_matrix", mat(m.Correlation_matrix))
+        self.set_M("Skew_e", np.array(m.Skew_e, float).reshape(-1, 4))
         diagonal = not np.any(m.Sigma_e - np.diag(np.diag(m.Sigma_e)))
         self.set_M("sigma_e_is_diagonal", np.bool_(m._sigma_e_flag if getattr(m, "_replicate_dynare_bugs", False) else diagonal))
         if m.varobs:
@@ -1376,6 +1388,11 @@ class _Core(CommandsMixin):
 _MISSING = object()
 _PARTITION_FIELDS = ("exo_partitions", "endo_partitions", "param_partitions", "observed_exo_names")
 #: statements before which Dynare 7.2's driver sets ``var_list_`` (ComputingTasks.cc: symbol_list.writeOutput("var_list_"))
+#: the functions of the optional package pydyn.semistructural (loaded when one is called)
+_SEMISTRUCTURAL = ("dyn_ols", "sur", "pooled_ols", "pooled_fgls", "olsgibbs", "surgibbs", "cherrypick", "aggregate",
+                   "equation.evaluate", "plot_contributions", "create_sur_report")
+
+
 _VAR_LIST_STATEMENTS = {"stoch_simul", "forecast", "ramsey_policy", "discretionary_policy", "occbin_graph", "estimation", "rplot", "osr",
                         "dynasave", "dynatype", "ms_irf", "shock_decomposition", "realtime_shock_decomposition",
                         "plot_shock_decomposition", "initial_condition_decomposition", "squeeze_shock_decomposition",
@@ -1495,7 +1512,7 @@ class _FunctionsMixin:
             "occbin_unpack_simulations": self.fn_unpack_simulations,
             "occbin_forecast": self.fn_occbin_forecast,
             "occbin.solver": self.fn_occbin_solver, "occbin.setup": self.fn_occbin_setup, "occbin.irf": self.fn_occbin_irf,
-            "resol": self.fn_resol, "set_state_space": self.fn_set_state_space,
+            "resol": self.fn_resol, "PCL_resol": self.fn_pcl_resol, "set_state_space": self.fn_set_state_space,
             # dynare() reproduces Dynare run under Octave (Octave's random streams, the reference outputs of the tests):
             # the Octave branch of `if isoctave` is the one whose tolerances Dynare's own tests were tuned to there
             "isoctave": lambda args, nargout: [np.bool_(True)],
@@ -1516,6 +1533,7 @@ class _FunctionsMixin:
             **self._functions_backward(),
             **self._functions_var(),
             **self._functions_nx(),
+            **self._functions_skew(),
             **self._functions_ident(),
             **self._functions_gsa(),
             **self._functions_bvar(),
@@ -1523,7 +1541,15 @@ class _FunctionsMixin:
             **self._functions_ppf(),
             **self._functions_pruned(),
             **self._functions_mom(),
+            **{n: self.fn_semistructural(n) for n in _SEMISTRUCTURAL},
         }
+
+    def fn_semistructural(self, name):
+        """The semi-structural tools (an optional part, loaded at their first call)."""
+        def run(args, nargout):
+            from .semistructural import host
+            return host.call(self, name, args, nargout)
+        return run
 
     def fn_command(self, kind):
         def run(args, nargout):
@@ -1968,7 +1994,8 @@ class _FunctionsMixin:
 
 class Results(_Core, _FunctionsMixin, OccbinMixin, DetShocksMixin, EstimationMixin, BackwardMixin, ExtendedPathMixin, VarModelMixin, ConditionalForecastMixin, FiguresMixin,
               NextMixin, IdentificationMixin, MiMixin, PriorMixin, PriorPosteriorFunctionMixin, PrunedStateSpaceMixin, ShockPathsMixin,
-              MethodOfMomentsMixin, LatexMixin, PosteriorTablesMixin, IdentificationPlotsMixin, GsaMixin, BvarMixin):
+              MethodOfMomentsMixin, LatexMixin, PosteriorTablesMixin, IdentificationPlotsMixin, GsaMixin, BvarMixin,
+              PartialInformationMixin, SkewMixin, TracePlotsMixin):
     """The workspace of a .mod file run by :func:`dynare` (see the module docstring).
 
     Dynare's commands are methods acting on the live workspace: keyword arguments are written into
