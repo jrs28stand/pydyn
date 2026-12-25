@@ -44,7 +44,7 @@ class NextMixin(PacEstimateMixin, ForecastDecompMixin):
                 "get_smooth": self.fn_get_smooth, "evaluate_prior": self.fn_evaluate_prior,
                 "get_update": self.fn_get_update, "get_irf": self.fn_get_irf, "irf": self.fn_irf,
                 "get_mean": self.fn_get_mean, "get_shock_stderr_by_name": self.fn_get_shock_stderr_by_name,
-                "generate_trace_plots": self.fn_generate_trace_plots, "system": self.fn_system}
+                **self._functions_traces(), "system": self.fn_system}
 
     # ------------------------------------------------------------------ <fname>/Output/<fname>_results.mat
     def _save_results(self):

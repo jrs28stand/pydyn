@@ -71,6 +71,7 @@ from .results_ppf import PriorPosteriorFunctionMixin
 from .latex import LatexMixin
 from .pruned_ss import PrunedStateSpaceMixin
 from .results_skew import SkewMixin
+from .trace_plots import TracePlotsMixin
 from .results_sp import ShockPathsMixin
 from .results_occ import OccbinMixin
 from .results_mom import MethodOfMomentsMixin
@@ -1980,7 +1981,7 @@ class _FunctionsMixin:
 class Results(_Core, _FunctionsMixin, OccbinMixin, DetShocksMixin, EstimationMixin, BackwardMixin, ExtendedPathMixin, VarModelMixin, ConditionalForecastMixin, FiguresMixin,
               NextMixin, IdentificationMixin, MiMixin, PriorMixin, PriorPosteriorFunctionMixin, PrunedStateSpaceMixin, ShockPathsMixin,
               MethodOfMomentsMixin, LatexMixin, PosteriorTablesMixin, IdentificationPlotsMixin, GsaMixin, BvarMixin,
-              SkewMixin):
+              SkewMixin, TracePlotsMixin):
     """The workspace of a .mod file run by :func:`dynare` (see the module docstring).
 
     Dynare's commands are methods acting on the live workspace: keyword arguments are written into
