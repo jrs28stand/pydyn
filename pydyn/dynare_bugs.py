@@ -372,6 +372,40 @@ _LIST = [
     _b("cvd-unsorted-periods",
        "conditional_variance_decomposition.m waits for the requested periods in the order given: a period that is not larger than "
        "the one before it, and every period after it, is left unfilled (NaN; 0 with a measurement error)"),
+    _b("pinfo-added-measurement-error",
+       "stoch_simul(partial_information) adds a measurement error of variance 1e-6 to every variable when the model has "
+       "none, whatever the size of the shocks (responses 20 to 40% wrong with shocks of 0.1%); pydyn adds none unless "
+       "options_.partial_information_measurement_error (keyword partial_information_measurement_error=) sets one"),
+    _b("pinfo-singular-block",
+       "the partial information filter divides by the block A22 of the reduced form, which is singular or nearly so in this "
+       "model: Dynare goes on with responses and moments that are meaningless; pydyn stops, or gives the ordinary solution "
+       "where everything is observed without error"),
+    _b("pinfo-responses-correlated-shocks",
+       "with correlated shocks the impulse under partial_information is the diagonal of Sigma_e^0.5, neither one standard "
+       "deviation nor the Cholesky impulse"),
+    _b("pinfo-loglinear",
+       "with partial_information, loglinear takes the log of the steady state only and leaves the responses and moments in "
+       "levels"),
+    _b("pinfo-measurement-error-rows",
+       "under partial_information the measurement errors are added to a matrix with one row for each endogenous variable: "
+       "they go to the wrong places, or the run stops, unless every variable is observed"),
+    _b("pinfo-responses-no-measurement-error",
+       "under partial_information the measurement errors enter the moments but not the responses"),
+    _b("pinfo-unit-root-moments",
+       "under partial_information variables with a unit root get finite variances and correlations"),
+    _b("pinfo-explosive-info",
+       "under partial_information a model without a stable solution is reported as indeterminate (info 4)"),
+    _b("pinfo-steady-state-parameters",
+       "under partial_information the parameters that the steady state file sets are used but not stored in M_.params"),
+    _b("pinfo-varobs-row",
+       "under partial_information only the first name of options_.varobs set as a row cell array counts as observed"),
+    _b("pinfo-near-singular",
+       "the partial information solver takes a badly conditioned but regular matrix for singular, loops 100 times and stops "
+       "('UAVinv' undefined)"),
+    _b("pinfo-noprint",
+       "stoch_simul(partial_information, noprint) stops ('PCL_varobs' undefined)"),
+    _b("pinfo-nocorr",
+       "stoch_simul(partial_information, nocorr) stops unless ar=0 ('DELTA' undefined)"),
     _b("homotopy-mode-persists",
        "options_.homotopy_mode, set by steady(homotopy_mode=...), is never reset: a later plain steady runs the homotopy again, "
        "which puts the parameters and exogenous variables of homotopy_setup back to their final values"),

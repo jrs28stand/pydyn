@@ -195,6 +195,7 @@ HONOURED_MATLAB_OPTIONS = {
     "load_results_after_load_mh": "estimation", "solve_tolf": "steady_state", "solve_tolx": "steady_state",
     "qz_criterium": "first_order, moments", "qz_zero_threshold": "first_order", "forecast_replic": "forecast", "instruments": "steady-state files, ramsey",
     "jacobian_flag": "dynare_solve",
+    "partial_information_measurement_error": "stoch_simul(partial_information)",       # pydyn's own
 }
 #: fields that only select what is printed, plotted or saved, or that the .mod file's own MATLAB code reads back
 MATLAB_COSMETIC = COSMETIC | {"nograph", "nodisplay", "console_mode", "TeX", "tex", "dirname"}

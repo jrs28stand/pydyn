@@ -19,8 +19,11 @@ FLAG_NAMES = {"replicate_dynare_bugs", "_replicate_dynare_bugs", "replicate_bugs
 COND = {"if", "and", "or", "not", "else"}
 #: flag lines that only move the flag around or give it a default, never choose between the paths
 PLUMBING = {
-    # partial information: behaviours without a ruling yet, listed in AS_DYNARE and docs/PARTIAL_INFORMATION.md; registered once ruled
-    ("results_pinfo.py", 'return key in AS_DYNARE or bool(getattr(self.model, "_replicate_dynare_bugs", False))'),
+    # partial information: Dynare's filter algorithm goes with the flag, the cases where results differ call dynare_bug; the warning about
+    # loglinear is given by _pcl_resol
+    ("results_pinfo.py", "dynare = replicate and (added is None or bool(np.all(added > 0)))"),
+    ("results_pinfo.py", "if added is None and not declared and (replicate or not all_observed):"),
+    ("results_oo.py", 'if not (self.opt_flag("partial_information") and getattr(self.model, "_replicate_dynare_bugs", False)):   # (stoch_simul.m skips it there)'),
     ("perturbation.py", 'if so.get("partial_information") and "_replicate_dynare_bugs" not in model.__dict__:                 # (set by pydyn.dynare())'),
     ("results_pinfo.py", 'old = self.oo_.get("autocorr") if getattr(m, "_replicate_dynare_bugs", False) else None'),     # as in results_oo.py
     # skewed shocks: behaviours without a ruling yet, listed in AS_DYNARE and docs/SKEWED_SHOCKS.md; registered once ruled
