@@ -8,6 +8,8 @@ filter (`docs/OBC_ENKF.md`) is faster but biased near a bound, however many memb
 
 Code: `pydyn/obc_pf.py`. Tests: `tests/test_obc_pf.py`.
 
+Dynare's own OccBin particle filter is another algorithm with another answer: `docs/OCCBIN_PPF.md` compares the two.
+
 ## How to use it
 
 ```python

@@ -190,6 +190,14 @@ class MTStream:
         st = bg.state["state"]
         return np.concatenate([np.asarray(st["key"], np.uint32).astype(float), [625 - int(st["pos"])]])
 
+    def mark(self):
+        """The place in the stream, for :meth:`rewind` (cheaper than ``get_state`` and ``set_state``)."""
+        return self._origin, self._buf, self._p, self._block
+
+    def rewind(self, mark):
+        self._origin, self._buf, self._p, self._block = mark
+        self._behind = True
+
     def _set(self, key, pos):
         self._origin = {"bit_generator": "MT19937", "state": {"key": np.array(key, np.uint32), "pos": int(pos)}}      # at self._buf[0]
         self._buf = np.empty(0, np.uint64)

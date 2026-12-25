@@ -331,7 +331,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         over = {}
         for k in _of.DEFAULTS:                     # options_.occbin as it stands: occbin_setup and occbin_solver have written theirs
             v = self.opt(f"occbin.{k}", None)
-            if v is not None and not k.endswith("status"):
+            if v is not None:
                 over[k] = v
         stm = list(getattr(self, "_occ_stmts", []))
         o = _of.occbin_options(m, over, what=what, statements=stm)
@@ -968,6 +968,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             self._partial_dr(old_dr)
             self.set_oo("gui", R.struct_set(self.oo_["gui"], "ran_estimation", np.bool_(True)))
             self._est_ctx = {"est": est, "mode": mode, "mc": mc, "theta": theta}
+            self.fig_occbin_ppf(est)
             self._install_dataset_objects()
             return
         posterior_stats = mc is not None and (self.opt_flag("smoother") or bool(self.opt("filter_step_ahead"))
@@ -1010,6 +1011,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     self._forecast_at_mode(res, st_vars, h_fc)
         self.set_oo("gui", R.struct_set(self.oo_["gui"], "ran_estimation", np.bool_(True)))
         self._est_ctx = {"est": est, "mode": mode, "mc": mc, "theta": theta}      # what conditional_forecast's parameter sets read
+        self.fig_occbin_ppf(est)
         self._install_dataset_objects()
 
     def _load_results_after_load_mh(self, folder="Output", suffix="_results", inside=None):

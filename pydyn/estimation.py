@@ -4170,7 +4170,7 @@ class Estimation:
             with np.load(found, allow_pickle=False) as z:
                 data = {k: z[k] for k in z.files}
         else:
-            from scipy.io import loadmat
+            from .mat73 import loadmat_any as loadmat
             data = loadmat(found, squeeze_me=True)
         if "xparam1" not in data:
             raise EstimationError(f"mode_file {found}: no xparam1 in the file")

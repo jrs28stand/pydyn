@@ -162,9 +162,9 @@ class MHStore:
 
     def load(self, path, names=None):
         """``load(path)``: dict of python values (struct -> dict)."""
-        from scipy.io import loadmat
+        from .mat73 import loadmat_any
         try:
-            d = loadmat(str(path), squeeze_me=False, chars_as_strings=True, struct_as_record=True)
+            d = loadmat_any(str(path), squeeze_me=False, structs=True, chars_as_strings=True, struct_as_record=True)
         except Exception as exc:  # noqa: BLE001
             raise _R().ResultsError(f"estimation: {Path(path).name} cannot be read as a MAT-file ({exc})") from None
         return {k: _to_py(v) for k, v in d.items() if not k.startswith("__") and (names is None or k in names)}
@@ -638,6 +638,9 @@ def _load_session(sess, store, est, mode, seed, kw, replic, nblck, MAX_nruns, me
     npar = est.n
     warn = sess.warnings.append
     record = store.load_last_record()
+    if "LastSeeds" not in record:
+        raise _R().ResultsError("estimation: load_mh_file: the state of the random numbers in the last history file cannot be read (a file of "
+                                "MATLAB's version 7.3): MATLAB's generator cannot be continued here, and Dynare under Octave stops with such a file too")
     conc = record["MCMCConcludedSuccessfully"]
     if not _isnan(conc) and not _int(conc):
         raise MHError(f"{disp}: You are trying to load an MCMC that did not finish successfully. Please use mh_recover.")

@@ -67,6 +67,9 @@ def _library():
             L.pydyn_occ_pkf.restype = L.pydyn_occ_ivf.restype = _i
             L.pydyn_occ_pkf.argtypes = [_vp, _vp, _i, _vp, _vp]
             L.pydyn_occ_ivf.argtypes = [_vp, _vp, _i, _vp, _vp, _vp]
+            L.pydyn_occ_particles.restype = L.pydyn_occ_slice.restype = _i
+            L.pydyn_occ_particles.argtypes = [_vp, _vp, _vp, _i] + [_vp] * 7
+            L.pydyn_occ_slice.argtypes = [_vp, _vp, _vp, _vp, _vp, _i, _vp, _vp]
             L.pydyn_occ_uni_fwd.restype = L.pydyn_occ_uni_bwd.restype = None
             L.pydyn_occ_uni_fwd.argtypes = [_i] * 4 + [_vp] * 4 + [_d] + [_vp] * 13
             L.pydyn_occ_uni_bwd.argtypes = [_i] * 4 + [_vp] * 2 + [_d] + [_vp] * 3 + [_i] + [_vp] * 9
@@ -336,16 +339,16 @@ def _options(sim):
     """``occbin_filter._sim_kwargs`` as the kernel's options."""
     mx = sim["max_check_ahead_periods"]
     has_max = bool(np.isfinite(mx))
-    if sim["maxit"] < 2 or has_max or sim["reset_regime_in_new_period"]:
+    if sim["maxit"] < 2 or has_max and mx < 1 or sim["reset_regime_in_new_period"]:
         raise GiveUp                                     # (options under which the regime one period later is not the shifted one)
-    return _Opt(int(sim["maxit"]), int(sim["check_ahead_periods"]), 0, 0, int(sim["curb_retrench"]), int(sim["periodic_solution"]),
+    return _Opt(int(sim["maxit"]), int(sim["check_ahead_periods"]), int(has_max), int(mx) if has_max else 0, int(sim["curb_retrench"]), int(sim["periodic_solution"]),
                 int(sim["periodic_solution_threshold"]), int(sim["periodic_solution_strict"]), 0, 0, 1, 0)
 
 
 class _Pkf(ctypes.Structure):
     _fields_ = ([(k, _i) for k in ("mm", "pp", "last", "periods", "maxiter", "first_binding", "n_extra", "brute", "brute_extra", "periodic", "uni", "check_inf", "rescale", "pad")] + [("sim", _Opt)]
                 + [(k, _vp) for k in ("r", "z", "nd", "di", "Z", "H", "Q", "Y", "T0", "R0", "ainit", "Pinit", "lik", "a0", "a1", "aK", "P0", "P1",
-                                      "vv", "TT", "RR", "CC", "Fi", "Ki", "reg")] + [("log2pi", _d), ("tol", _d)])
+                                      "vv", "TT", "RR", "CC", "Fi", "Ki", "reg", "trip")] + [("log2pi", _d), ("tol", _d)])
 
 
 def _observed(data_index, last, pp):
@@ -360,7 +363,7 @@ def _observed(data_index, last, pp):
 class Pkf:
     """The periods of ``occbin_filter._pkf_forward`` (occbin from the first period on)."""
 
-    def __init__(self, ctx, Y, data_index, ainit, Pinit, regimes, out, univariate, check_inf):
+    def __init__(self, ctx, Y, data_index, ainit, Pinit, regimes, out, univariate, check_inf, trace=None):
         from .occbin_filter import LOG2PI
         o = ctx.o
         self.core = core(ctx.ob)
@@ -386,6 +389,7 @@ class Pkf:
         out = [out[k] for k in ("lik", "a0", "a1", "aK", "P0", "P1", "vv", "TT", "RR", "CC", "Fi", "Ki")]
         self.last, self.regimes = last, regimes
         self.reg = np.zeros(last + 3, np.int32)
+        self.trace, self.trip = trace, np.zeros((last, 4), np.int32)        # trace: what the particle filter needs (occbin_filter._Trace)
         for i, g in enumerate(regimes):
             if g is not ctx.base:
                 self.reg[i] = self.core.node(g)
@@ -396,7 +400,8 @@ class Pkf:
                       int(o["likelihood.number_of_initial_periods_with_extra_regime_guess"]), int(bool(o["likelihood.brute_force_regime_guess"])),
                       int(bool(o["likelihood.brute_force_extra_regime_guess"])), int(bool(o["filter.periodic_solution"])), int(univariate),
                       int(check_inf), int(bool(o.get("rescale_prediction_error_covariance", False))), 0, _options(ctx.sim),
-                      *[x.ctypes.data for x in (*ints, *mats, *out, self.reg)], float(LOG2PI), float(ctx.kalman_tol))
+                      *[x.ctypes.data for x in (*ints, *mats, *out, self.reg)],
+                      None if trace is None else self.trip.ctypes.data, float(LOG2PI), float(ctx.kalman_tol))
         self.next = 1
 
     def run(self, t):
@@ -415,6 +420,10 @@ class Pkf:
         t, start = self.next, self.start
         if t > start:
             self.regimes[start - 1:t + 1] = [self.core.regime(i) for i in self.reg[start - 1:t + 1].tolist()]
+            if self.trace is not None:
+                for i in range(start - 1, t - 1):
+                    a, b, c, node = self.trip[i].tolist()
+                    self.trace[i] = (tuple(self.core.regime(j) for j in (a, b, c)), self.core.rule(node))
         return t
 
     def done(self, t):
@@ -422,6 +431,85 @@ class Pkf:
         for i in range(t - 1, t + 2):
             self.reg[i] = self.core.node(self.regimes[i])
         self.next = t + 1
+
+
+class _Part(ctypes.Structure):
+    _fields_ = [(k, _i) for k in ("guess", "g0", "g1", "i")] + [(k, _vp) for k in ("T2", "R2", "C2")]
+
+
+class _Slice(ctypes.Structure):
+    _fields_ = ([(k, _i) for k in ("ns", "nn", "n", "nu")] + [(k, _vp) for k in ("B", "mean", "iS", "UR", "UN", "lb", "ub", "W", "u")]
+                + [("ld", _d), ("tol", _d), ("x", _vp), ("f", _vp)])
+
+
+class Particles:
+    """The update of many known states in one period (``occbin_ppf._Updater``): conditional_data_density.m."""
+
+    @staticmethod
+    def shared(ctx, Y, data_index):
+        """What all periods of a run share."""
+        zero = dict.fromkeys(("lik", "a0", "a1", "aK", "P0", "P1", "vv", "TT", "RR", "CC", "Fi", "Ki"), np.zeros(max(Y.shape)))
+        return Pkf(ctx, Y, data_index, np.zeros(ctx.mm), np.zeros((ctx.mm, ctx.mm)), [], zero, False, False)
+
+    def __init__(self, shared, ctx, i, regime, regimes0, rule2):
+        self.pkf = shared
+        self.core = self.pkf.core
+        self.nexo = ctx.nexo
+        self.mats = [np.ascontiguousarray(x, float) for x in rule2]
+        node = self.core.node
+        self.part = _Part(node(regime), node(regimes0[0]), node(regimes0[1]), i, *[x.ctypes.data for x in self.mats])
+
+    def run(self, yhat, out, number):
+        """Fills ``out`` (a Sample); the particles that Python has to do."""
+        L, core = self.core.L, self.core
+        N, mm = yhat.shape[1], yhat.shape[0]
+        y = np.ascontiguousarray(yhat.T)
+        lik, reg, y11, eta = np.full(N, np.nan), np.zeros(N, np.int32), np.zeros((N, mm)), np.zeros((N, self.nexo))
+        info, at = np.full(N, -1, np.int32), _i(0)
+        while (st := L.pydyn_occ_particles(core.h, ctypes.byref(self.pkf.c), ctypes.byref(self.part), N, y.ctypes.data, lik.ctypes.data, reg.ctypes.data,
+                                           y11.ctypes.data, eta.ctypes.data, info.ctypes.data, ctypes.byref(at))) < 0:
+            try:
+                core.need(st)
+            except GiveUp:
+                info[at.value:] = -1
+                break
+        ok = info == 0
+        out.lik[ok], out.ok[ok], out.y11[:, ok], out.eta[:, ok] = lik[ok], True, y11[ok].T, eta[ok].T
+        nodes, inv = np.unique(reg[ok], return_inverse=True)
+        out.gid[ok] = np.array([number(core.regime(int(j))) for j in nodes], int)[inv] if len(nodes) else 0
+        return np.flatnonzero(info == -1).tolist()
+
+    def slices(self, x0, n, lb, ub, W, B, mean, ld, iS, UR, UN, tol, rng, X, F, start=0):
+        """``n`` iterations of the slice sampler from iteration ``start``; the number done.  ``rng`` moves on by the numbers used."""
+        core, L = self.core, self.core.L
+        ns = len(x0)
+        x, f = np.empty((n, ns)), np.empty(n)
+        a = [np.ascontiguousarray(v, float) for v in (B, mean, iS, UR, UN, lb, ub, W, x0)]
+        done, need, used = start, _i(0), _i(0)
+        last = a[8]
+        size = 64 * ns * 8
+        while done < n:
+            state = rng.u.mark()
+            u = rng.u.uniforms(size)
+            s = _Slice(ns, UN.shape[1], n, size, *[v.ctypes.data for v in a[:8]], u.ctypes.data, float(ld), float(tol), x.ctypes.data, f.ctypes.data)
+            used.value = 0
+            k = L.pydyn_occ_slice(core.h, ctypes.byref(self.pkf.c), ctypes.byref(self.part), ctypes.byref(s), last.ctypes.data, done, ctypes.byref(used),
+                                  ctypes.byref(need))
+            rng.u.rewind(state)
+            if used.value:
+                rng.u.uniforms(used.value)
+            moved, done = k > done, k
+            if k:
+                last = np.ascontiguousarray(x[k - 1]) if moved or k > start else last
+            if need.value:
+                try:
+                    core.need(need.value)
+                except GiveUp:
+                    break
+            elif not moved:
+                break
+        X[:, start:done], F[start:done] = x[start:done].T, f[start:done]
+        return done
 
 
 class _Ivf(ctypes.Structure):

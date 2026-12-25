@@ -33,7 +33,7 @@ The other A rows are still refused.
 
 | # | What | The choice | Recommendation |
 |---|---|---|---|
-| B1 | OccBin particle filter: `occbin_setup(filter_particle_*)`, its `options_.occbin.filter.particle.*` fields, `posterior_importance_sampling(filter='ppf')` | Port Dynare's "piecewise particle filter" (about 2,500 lines of m-code, 12-16 h), or keep refusing and point users to pydyn's own OccBin particle filter (`obc_filter='particle'`), which is a different algorithm with different numbers. | Keep refusing for now; port only if someone must reproduce a Dynare PPF result. Say in the message that `obc_filter='particle'` exists. |
+| B1 | OccBin particle filter: `options_.occbin.filter.particle.*`, `occbin.posterior_importance_sampling` | **Done, 25 December 2026** (`docs/OCCBIN_PPF.md`). `occbin_setup(particle_filtering, filter_particle_*)` is accepted with a message: Dynare does not copy these options, so the statement does nothing. | Still refused: `ensemble_kalman_filter=true` (Dynare stops). |
 | B2 | `analytic_derivation` with `lik_init=4`, or with trends that depend on parameters | Dynare runs and its score is wrong. Reproduce the wrong score in Octave mode and give the right one by default (about 4 h), or keep refusing. | Keep refusing. Dropping `analytic_derivation` gives the same estimate with a numerical gradient. |
 | B3 | `prefilter` with the online sampler and with the nonlinear filters | Dynare compares demeaned data with the levels of the model, so the answer is meaningless unless the steady state is zero. Reproduce it, or keep refusing. | Keep refusing. |
 | B4 | With a nonlinear filter (order 2 or 3): `heteroskedastic_filter`, `endogenous_prior`, `observation_trends`, `dsge_var` | Dynare runs but silently ignores them (dsge_var: it evaluates the linear DSGE-VAR instead). Accept with a warning, as for other options with no effect, or keep refusing. | Keep refusing. The user expects these to change the model; a warning is easy to miss. |
@@ -82,8 +82,8 @@ The other A rows are still refused.
 | Name | What it does | Dynare | pydyn has the method? | Effort |
 |---|---|---|---|---|
 | OccBin smoother with `filter_step_ahead` > 1, `filter_covariance`, `observation_trends`, `heteroskedastic_filter`, diffuse filter | Smoother outputs under occasionally binding constraints | works (S; GAPS) | linear versions only | large, 6 h |
-| `posterior_importance_sampling` with `filter='pkf'` (occbin_setup settings, `occbin.posterior_importance_sampling`) | Reweight a linear posterior by the OccBin likelihood | works (S). The setup options alone do nothing; the function call does the work | yes (likelihood, subdraws, resampling) | medium, 3 h |
-| `occbin_setup(filter_particle_...)` sub-settings when the particle filter is not switched on | Settings of a filter that is off | no effect (S) | nothing to do | small, 0.3 h |
+| `occbin.posterior_importance_sampling` with `filter='pkf'` or `'ppf'` | Weight an earlier chain again with an OccBin likelihood | works (R); its `occbin_setup` options do nothing | **done** (`docs/OCCBIN_PPF.md`) | - |
+| `occbin_setup(filter_particle_...)` | Settings of the OccBin particle filter | no effect (R): `occbin.setup` does not copy them, not even `particle_filtering` | accepted with a message that names the line to write | - |
 | `occbin.plot.*` figures other than `occbin_graph` (GAPS) | IRF, regime and smoother figures | works (S) | figure layer yes | medium, 3 h |
 
 ### Perfect foresight, other

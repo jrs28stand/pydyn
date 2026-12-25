@@ -851,7 +851,7 @@ typedef struct {
     const double *Z, *H, *Q, *Y, *T0, *R0, *ainit, *Pinit;
     double *lik, *a0, *a1, *aK, *P0, *P1, *vv, *TT, *RR, *CC;       /* as in _pkf_forward */
     double *Fi, *Ki;                                     /* uni: pp x last, last x mm x pp */
-    int *reg;
+    int *reg, *trip;                                     /* trip (or NULL): last x 4, the regimes of t, t+1, t+2 after the update and the rule of t+1 */
     double log2pi, tol;
 } pkf_t;
 
@@ -1318,6 +1318,8 @@ static int solve_from(occ_t *o, const pkf_t *c, run_t *r, const double *alpha, c
     int n0 = c->sim.check_ahead > periods - 3 ? c->sim.check_ahead : periods - 3;
     opt_t op = c->sim;
     op.maxit = maxit;
+    /* max_check_ahead_periods: no guess of its own reaches beyond it, so the next period's regime is the shifted one; a given regime may */
+    if (op.has_max) for (int j = 0; j < ng; j++) if (o->nd[g[j]].len >= op.max_check) return PYTHON;
     for (int j = 0; j < o->n; j++) y0[j] = 0.0;
     for (int j = 0; j < c->mm; j++) { if (!isfinite(alpha[j])) return PYTHON; y0[c->r[j]] = alpha[j]; }
     for (int j = 0; j < o->nx; j++) if (!isfinite(eta[j])) return PYTHON;
@@ -1341,7 +1343,67 @@ static int solve_from(occ_t *o, const pkf_t *c, run_t *r, const double *alpha, c
     return 0;
 }
 
-typedef struct { occ_t *o; const pkf_t *c; run_t *r; step_t s; fast_t f; int i; double *y0, *Tw, *Rw, *Cw, *w, *lh; int *hist; } alg_t;
+/* the update from a known state (particle filter, exact = 0): everything that depends on the regime only, kept per node */
+typedef struct { int ok; double ld, *Tz, *cz, *Li, *Ge; } point_t;
+typedef struct { int cap; point_t **at; } points_t;
+
+typedef struct { occ_t *o; const pkf_t *c; run_t *r; step_t s; fast_t f; int i; double *y0, *Tw, *Rw, *Cw, *w, *lh; int *hist; points_t *pt; } alg_t;
+
+static const point_t *point_of(const alg_t *z, int node)
+{
+    points_t *pt = z->pt;
+    const occ_t *o = z->o; const pkf_t *c = z->c;
+    const int k = z->s.n2, m = o->m, nx = o->nx, n = o->n, pp = c->pp;
+    if (node >= pt->cap) {
+        int cap = 2 * node + 16;
+        pt->at = (point_t **)realloc(pt->at, sizeof(point_t *) * (size_t)cap);
+        if (!pt->at) abort();
+        for (int i = pt->cap; i < cap; i++) pt->at[i] = NULL;
+        pt->cap = cap;
+    }
+    if (pt->at[node]) return pt->at[node];
+    point_t *q = (point_t *)xmalloc(sizeof(point_t) + sizeof(double) * (size_t)(k * m + k + k * k + nx * k));
+    q->Tz = (double *)(q + 1); q->cz = q->Tz + k * m; q->Li = q->cz + k; q->Ge = q->Li + k * k; q->ld = 0.0;
+    const node_t *v = o->nd + node;
+    double F[OBS * OBS], G[OBS * 64], Rz[OBS * 64], iF[OBS * OBS];
+    for (int a = 0; a < k; a++) {
+        const int row = c->r[c->z[z->s.d2[a]]];
+        for (int l = 0; l < m; l++) q->Tz[a * m + l] = v->T[l * n + row];
+        for (int l = 0; l < nx; l++) Rz[a * nx + l] = v->R[row * nx + l];
+        q->cz[a] = v->c[row];
+    }
+    for (int a = 0; a < k; a++) for (int l = 0; l < nx; l++) { double s = 0.0; for (int h = 0; h < nx; h++) s += Rz[a * nx + h] * c->Q[h * nx + l]; G[a * nx + l] = s; }
+    for (int a = 0; a < k; a++) for (int b = 0; b < k; b++) {
+        double s = c->H[z->s.d2[a] * pp + z->s.d2[b]];
+        for (int l = 0; l < nx; l++) s += G[a * nx + l] * Rz[b * nx + l];
+        F[a * k + b] = s;
+    }
+    q->ok = !k || !chol_inv(k, F, q->Li, &q->ld);
+    if (q->ok) {
+        for (int a = 0; a < k; a++) for (int b = 0; b < k; b++) { double s = 0.0; for (int h = a > b ? a : b; h < k; h++) s += q->Li[h * k + a] * q->Li[h * k + b]; iF[a * k + b] = s; }
+        for (int l = 0; l < nx; l++) for (int b = 0; b < k; b++) { double s = 0.0; for (int a = 0; a < k; a++) s += G[a * nx + l] * iF[a * k + b]; q->Ge[l * k + b] = s; }
+    }
+    return pt->at[node] = q;
+}
+
+static int update_point(const alg_t *z, int node, upd_t *u)
+{
+    const point_t *q = point_of(z, node);
+    const int k = z->s.n2, m = z->o->m, nx = z->o->nx;
+    const double *yhat = z->s.ap;
+    if (!q->ok) return 1;
+    double e2 = 0.0;
+    for (int a = 0; a < k; a++) {
+        double s = q->cz[a];
+        for (int l = 0; l < m; l++) s += q->Tz[a * m + l] * yhat[z->f.rs[l]];
+        u->v[a] = z->c->Y[z->s.d2[a] * z->c->last + z->i] - s;
+    }
+    for (int a = 0; a < k; a++) { double s = 0.0; for (int b = 0; b <= a; b++) s += q->Li[a * k + b] * u->v[b]; e2 += s * s; }
+    u->lik = k ? q->ld + e2 + k * z->c->log2pi : 0.0;
+    for (int l = 0; l < nx; l++) { double s = 0.0; for (int a = 0; a < k; a++) s += q->Ge[l * k + a] * u->v[a]; u->eta[l] = s; }
+    for (int j = 0; j < z->c->mm; j++) u->alpha[j] = yhat[j];
+    return 0;
+}
 
 static int upd(const alg_t *z, const double *T, const double *R, const double *C, upd_t *u)
 {
@@ -1350,6 +1412,7 @@ static int upd(const alg_t *z, const double *T, const double *R, const double *C
 }
 static int upd_rule(const alg_t *z, int node, upd_t *u)
 {
+    if (z->pt) return update_point(z, node, u);
     if (z->o->exact || z->c->uni) restricted(z->o, z->c, node, z->Tw, z->Rw, z->Cw); else restricted_fast(z->o, z->c, node, z->Tw, z->Rw, z->Cw);
     return upd(z, z->Tw, z->Rw, z->Cw, u);
 }
@@ -1573,7 +1636,8 @@ int pydyn_occ_pkf(occ_t *o, const pkf_t *c, int t, int *at, int *code)
         if (ret == PYTHON) { ret = t; break; }
         if (ret) { *code = ret; ret = t; break; }
         if (isnan(lik)) { ret = t; break; }
-        if ((c->check_inf && isinf(lik)) || (!c->uni && t < c->first_binding && best->regs[0])) { *code = 320; ret = t; break; }
+        if (!c->uni && t < c->first_binding && best->regs[0]) lik = INFINITY;
+        if (c->check_inf && isinf(lik)) { *code = 320; ret = t; break; }
         int bad = 0;
         const int up = i + 1;
         for (int j = 0; j < mm; j++) {
@@ -1586,6 +1650,7 @@ int pydyn_occ_pkf(occ_t *o, const pkf_t *c, int t, int *at, int *code)
         if (bad) { ret = t; break; }
         c->lik[i] = lik;
         for (int j = 0; j < 3; j++) c->reg[i + j] = best->regs[j];
+        if (c->trip) { for (int j = 0; j < 3; j++) c->trip[4 * i + j] = best->regs[j]; c->trip[4 * i + 3] = next_node(o, best->node); }
         for (int j = 0; j < s.n2; j++) c->vv[di[j] * last + i] = best->up.v[j];
         if (c->uni) for (int j = 0; j < s.n2; j++) {
             c->Fi[di[j] * last + i] = best->up.F[j];
@@ -1598,6 +1663,197 @@ int pydyn_occ_pkf(occ_t *o, const pkf_t *c, int t, int *at, int *code)
     }
     run_free(r); free(mem); free(hist);
     return ret ? ret : last + 1;
+}
+
+/* ====================================================================================================== particle filter (+occbin/+ppf) */
+typedef struct {
+    int guess, g0, g1, i;                                /* the PKF's regime of the period, the two predicted regimes, the period (0-based) */
+    const double *T2, *R2, *C2;                          /* the predicted rule (filter states, C order) */
+} part_t;
+
+typedef struct {
+    double *mem; int *hist, reg[3];
+    algo_t X[4], *xs[4];
+    alg_t z; run_t R; pkf_t c; points_t pt;
+    double *Tb, *Rb, *Cb, *Tg, *Rg;
+    const double *T0, *R0, *T2, *R2;
+} work_t;
+
+static void work_close(work_t *q)
+{
+    for (int i = 0; i < q->pt.cap; i++) free(q->pt.at[i]);
+    free(q->pt.at); run_free(&q->R); free(q->mem); free(q->hist); free(q);
+}
+
+static work_t *work_open(occ_t *o, const pkf_t *c, const part_t *a)
+{
+    const int mm = c->mm, pp = c->pp, nx = o->nx, n = o->n, m = o->m, fast = !o->exact;
+    if (fast && (pp > OBS || nx > 64)) return NULL;
+    size_t A = (size_t)mm * (size_t)mm, B = 2 * (size_t)n + 2 * A + 2 * (size_t)mm + 2 * (size_t)pp + (size_t)nx + (size_t)(mm * pp);
+    size_t W = 4 * A + 8 * (size_t)(mm + nx) * (size_t)(pp + nx + 8) + 8 * (size_t)pp * (size_t)pp + 64;
+    work_t *q = (work_t *)xmalloc(sizeof(work_t));
+    memset(q, 0, sizeof(work_t));
+    q->mem = (double *)xmalloc(sizeof(double) * (4 * B + 6 * A + (size_t)(4 * mm * nx + 6 * mm + n) + 2 * (size_t)(pp * pp) + (size_t)(pp + c->maxiter + 2) + W));
+    q->hist = (int *)xmalloc(sizeof(int) * (size_t)(c->maxiter + 2 + m));
+    double *p = q->mem;
+    int *rs = q->hist + c->maxiter + 2;
+    for (int j = 0; j < 4; j++) { algo_mem(q->X + j, n, mm, pp, nx, &p); q->xs[j] = q->X + j; }
+    alg_t *z = &q->z;
+    step_t *s = &z->s;
+    s->L1 = p; p += A; s->iF1 = p; p += pp * pp; s->b1 = p; p += pp;
+    z->Tw = p; p += A; z->Rw = p; p += mm * nx; z->Cw = p; p += mm;
+    q->Tb = p; p += A; q->Rb = p; p += mm * nx; q->Cb = p; p += mm;
+    q->Tg = p; p += A; q->Rg = p; p += mm * nx;
+    z->y0 = p; p += n;
+    z->lh = p; p += c->maxiter + 2;
+    double *zero = p; p += A;                            /* the covariance matrix of a known state */
+    for (size_t j = 0; j < A; j++) { zero[j] = 0.0; s->L1[j] = j % (size_t)(mm + 1) == 0; }
+    z->w = p; z->f.w = p; z->f.rs = rs;
+    run_init(&q->R, c->sim.maxit, c->sim.check_ahead + c->sim.maxit + 64);
+    q->c = *c;
+    q->reg[0] = a->g0; q->reg[1] = a->g1;
+    q->c.reg = q->reg - a->i;                            /* engine() reads the predicted regimes at i and i + 1 */
+    z->o = o; z->c = &q->c; z->r = &q->R; z->hist = q->hist; z->i = a->i;
+    if (fast) for (int j = 0; j < m; j++) {
+        rs[j] = -1;
+        for (int i = 0; i < mm; i++) if (c->r[i] == o->s[j]) rs[j] = i;
+        if (rs[j] < 0) { work_close(q); return NULL; }
+    }
+    s->Pp = s->P11 = zero; s->sp = s->s1 = 1; s->n1 = 0; s->n2 = c->nd[a->i]; s->d2 = s->d1 = c->di + a->i * pp; s->v1 = c->vv; s->sv = c->last;
+    for (int j = 0; j < mm; j++) q->Cb[j] = 0.0;
+    q->T0 = c->T0; q->R0 = c->R0; q->T2 = a->T2; q->R2 = a->R2;
+    if (fast) {
+        restricted_fast(o, c, 0, q->Tb, q->Rb, q->Cb); q->T0 = q->Tb; q->R0 = q->Rb;
+        for (int l = 0; l < m; l++) for (int j = 0; j < mm; j++) q->Tg[l * mm + j] = a->T2[j * mm + rs[l]];
+        for (int l = 0; l < nx; l++) for (int j = 0; j < mm; j++) q->Rg[l * mm + j] = a->R2[j * nx + l];
+        q->T2 = q->Tg; q->R2 = q->Rg;
+        z->pt = &q->pt;
+    }
+    return q;
+}
+
+/* conditional_data_density.m: the update of the state yhat.  0, Dynare's error code, PYTHON or a negative status */
+static int particle(work_t *q, const part_t *a, const double *yhat, algo_t **best, double *lik)
+{
+    alg_t *z = &q->z;
+    z->s.ap = z->s.a11 = yhat;
+    int st = algo(z, 1, &a->guess, NULL, NULL, NULL, q->xs[0]);
+    if (!st) { *best = q->xs[0]; *lik = q->xs[0]->lik; }
+    else if (st > PYTHON) st = engine(z, a->i + 1, q->T0, q->R0, q->Cb, q->T2, q->R2, a->C2, q->xs, best, lik);
+    if (!st && isnan(*lik)) return PYTHON;
+    return st;
+}
+
+/* N particles (yhat: N x mm) from *at on: likelihood terms, regime (node) of the period, updated states (N x mm), shocks (N x nx); info: 0, an error
+ * code, or -1 (Python does this one).  0 or a negative status */
+int pydyn_occ_particles(occ_t *o, const pkf_t *c, const part_t *a, int N, const double *yhat, double *lik, int *reg, double *y11, double *eta,
+                        int *info, int *at)
+{
+    work_t *q = work_open(o, c, a);
+    if (!q) return GIVE_UP;
+    const int mm = c->mm, nx = o->nx;
+    int st = 0;
+    for (int k = *at; k < N; k++) {
+        algo_t *b = NULL;
+        *at = k;
+        st = particle(q, a, yhat + (size_t)k * (size_t)mm, &b, lik + k);
+        if (st < 0) break;
+        info[k] = st == PYTHON ? -1 : st;
+        if (st) { st = 0; continue; }
+        reg[k] = b->regs[0];
+        int bad = 0;
+        for (int j = 0; j < mm; j++) {
+            double v = b->y1[c->r[j]];
+            if (o->exact) v = (v + o->ys[c->r[j]]) - o->ys[c->r[j]];
+            y11[(size_t)k * (size_t)mm + (size_t)j] = v; bad |= isnan(v);
+        }
+        memcpy(eta + (size_t)k * (size_t)nx, b->up.eta, sizeof(double) * (size_t)nx);
+        if (bad) info[k] = -1;
+    }
+    work_close(q);
+    return st;
+}
+
+/* what the slice sampler needs besides (mcmc_draws.m, joint_density.m): yhat = B x + mean; the prior density of yhat: ld, iS, UR (mm x ns), UN (mm x nn) */
+typedef struct {
+    int ns, nn, n, nu;
+    const double *B, *mean, *iS, *UR, *UN, *lb, *ub, *W, *u;       /* u: nu uniform numbers */
+    double ld, tol;
+    double *x, *f;                                       /* n x ns, n */
+} slice_t;
+
+static int density(work_t *q, const part_t *a, const slice_t *s, const double *x, double *y, double *out)
+{
+    const int mm = q->z.c->mm, ns = s->ns;
+    for (int i = 0; i < mm; i++) { double v = 0.0; for (int j = 0; j < ns; j++) v += s->B[i * ns + j] * x[j]; y[i] = v + s->mean[i]; }
+    algo_t *b = NULL;
+    double lik = 0.0;
+    int st = particle(q, a, y, &b, &lik);
+    if (st < 0 || st == PYTHON) return st;
+    if (st) { *out = -1.0e8; return 0; }
+    double e = 0.0, p;
+    int off = 0;
+    for (int j = 0; j < ns; j++) { double v = 0.0; for (int i = 0; i < mm; i++) v += s->UR[i * ns + j] * (y[i] - s->mean[i]); e += v * s->iS[j] * v; }
+    for (int j = 0; j < s->nn; j++) { double v = 0.0; for (int i = 0; i < mm; i++) v += s->UN[i * s->nn + j] * (y[i] - s->mean[i]); off |= v * v > 3 * s->tol; }
+    p = s->ld + e + ns * q->z.c->log2pi;
+    if (off) p += 100;
+    *out = -(lik / 2 + p / 2);
+    return 0;
+}
+
+/* slice_sampler.m for every dimension of the state, n iterations from x0 on.  Returns the number of iterations done (all, or up to one that
+ * needs Python or more uniform numbers); *used: the uniform numbers they took; *need: a negative status that stopped it */
+int pydyn_occ_slice(occ_t *o, const pkf_t *c, const part_t *a, const slice_t *s, const double *x0, int from, int *used, int *need)
+{
+    work_t *q = work_open(o, c, a);
+    *need = 0;
+    if (!q) { *need = GIVE_UP; return from; }
+    const int ns = s->ns;
+    double *th = (double *)xmalloc(sizeof(double) * (size_t)(ns + c->mm)), *y = th + ns;
+    int k = from, at = *used, st = 0;
+    memcpy(th, x0, sizeof(double) * (size_t)ns);
+#define DENS(v_) do { st = density(q, a, s, th, y, &(v_)); if (st) goto out; if (!isfinite(v_)) { st = PYTHON; goto out; } } while (0)
+#define UNIF(v_) do { if (at >= s->nu) { st = PYTHON; goto out; } v_ = s->u[at++]; } while (0)
+    for (; k < s->n; k++) {
+        double fx = 0.0;
+        for (int d = 0; d < ns; d++) {
+            const double old = th[d], w = s->W[d], lo = s->lb[d], hi = s->ub[d];
+            double f0, u, Z, L, R, v;
+            int nev = 1, n1;
+            DENS(f0);
+            UNIF(u); Z = f0 + log(u);
+            UNIF(u); L = old - w * u; if (lo > L) L = lo;
+            R = L + w; if (hi < R) R = hi;
+            while (L > lo) {
+                th[d] = L; DENS(v); nev++;
+                if (v <= Z) break;
+                L -= w; if (lo > L) L = lo;
+                if (nev > 30) { st = PYTHON; goto out; }
+            }
+            n1 = nev;
+            while (R < hi) {
+                th[d] = R; DENS(v); nev++;
+                if (v <= Z) break;
+                R += w; if (hi < R) R = hi;
+                if (nev > n1 + 30) { st = PYTHON; goto out; }
+            }
+            for (;;) {
+                UNIF(u);
+                double xs = L + u * (R - L);
+                th[d] = xs; DENS(fx);
+                if (xs > old) R = xs; else L = xs;
+                if (!(fx < Z)) break;
+                if (R - L < 1.0e-6) { st = PYTHON; goto out; }
+            }
+        }
+        memcpy(s->x + (size_t)k * (size_t)ns, th, sizeof(double) * (size_t)ns);
+        s->f[k] = fx;
+        *used = at;
+    }
+out:
+    if (st < 0) *need = st;
+    free(th); work_close(q);
+    return k;
 }
 
 /* ====================================================================================================== inversion filter */

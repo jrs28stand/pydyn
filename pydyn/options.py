@@ -219,7 +219,7 @@ UNREAD_OPTIONS = (
      "graph_save_formats.fig graph_save_formats.pdf graphics.line_types graphics.line_width "
      "initial_condition_decomp.colormap initial_condition_decomp.detail_plot initial_condition_decomp.graph_format "
      "initial_condition_decomp.max_nrows initial_condition_decomp.nodisplay initial_condition_decomp.type "
-     "irf_opt.irf_shock_graphtitles occbin.filter.particle.diagnostics.nograph plot_shock_decomp.colormap "
+     "irf_opt.irf_shock_graphtitles plot_shock_decomp.colormap "
      "plot_shock_decomp.max_nrows plot_shock_decomp.nodisplay plot_shock_decomp.screen_shocks shock_decomp.colormap"),
     ('display', 'printing only',
      "cmaes.DispFinal cmaes.DispModulo console_mode debug dr_display_tol ep.debug ep.verbosity "
@@ -272,17 +272,10 @@ UNREAD_OPTIONS = (
      "block bytecode"),
     ('refused', "identification reads it if a MATLAB line sets it before the command",
      "opt_gsa.identification"),
-    ('refused', "Dynare's OccBin particle filter is not ported"
-     "; pydyn's own particle filter for models with occbin constraints is options_.occbin.obc_filter = 'particle'; (docs/OBC_PARTICLE.md: one constraint, measurement error on every observable)",
-     "occbin.filter.init_periods_using_particles occbin.filter.particle.diagnostics.graph_periods "
-     "occbin.filter.particle.diagnostics.status occbin.filter.particle.draw_states_from_empirical_density "
-     "occbin.filter.particle.empirical_data_density.status occbin.filter.particle.ensemble_kalman_filter "
-     "occbin.filter.particle.number_of_particles "
-     "occbin.filter.particle.state_importance_sampling.logpost_crit_threshold "
-     "occbin.filter.particle.state_importance_sampling.pkf_init "
-     "occbin.filter.particle.state_importance_sampling.slice_burnin "
-     "occbin.filter.particle.state_importance_sampling.slice_override_iteration occbin.filter.particle.status "
-     "occbin.filter.particle.tobit occbin.filter.particle.use_pkf_updated_state_threshold"),
+    ('noeffect', "Dynare 7.2 sets a default for it and reads it nowhere",
+     "occbin.filter.particle.empirical_data_density.kernel_density occbin.filter.particle.initial_state_ergodic_simul "
+     "occbin.filter.particle.number_of_shocks_per_particle occbin.filter.particle.state_draws "
+     "occbin.posterior_importance_sampling.status"),
     ('refused', 'the particle swarm optimiser is not ported',
      "particleswarm.FunValCheck particleswarm.FunctionTolerance particleswarm.HybridFcn particleswarm.InertiaRange "
      "particleswarm.MaxIterations particleswarm.MaxStallIterations particleswarm.MaxStallTime particleswarm.MaxTime "

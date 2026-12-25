@@ -193,9 +193,10 @@ class OccbinMixin:
     def _occbin_setup_options(self, M, options, given):
         """``[M_, options_] = occbin.setup(M_, options_, options_occbin_)``: options_ with the options ``given`` (dotted name: value)
         that setup.m copies, and the shocks of M_.surprise_shocks.  Returns the options_ and the names written."""
-        from .occbin_filter import SETUP_COPIED
+        from .occbin_filter import setup_copied
         R = _R()
-        new = {k: v for k, v in given.items() if k in SETUP_COPIED}
+        copied = setup_copied(self.model)
+        new = {k: v for k, v in given.items() if k in copied}
         parts = _ml.sa_parts(M.get("surprise_shocks")) if "surprise_shocks" in M else None
         if parts and parts[1]:
             nx = self.model.n_exo

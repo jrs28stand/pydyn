@@ -45,7 +45,7 @@ Every row below was checked on 2026-12-25 by running a small case. The last colu
 | Estimation | Pruning with `cpf`, `gf`, `gmf`, `nlkf`; a smoother for the nonlinear filters (`docs/NONLINEAR_FILTERS.md`) | (a) |
 | OccBin | The OccBin smoother with `filter_step_ahead` beyond 1, `filter_covariance`, `observation_trends`, `heteroskedastic_filter` or the diffuse filter. Dynare runs all five | (c) 6 h together |
 | OccBin | `filtered_vars` and the covariances with the inversion filter (Dynare switches them off), `loglinear` (Dynare's results are incoherent) | (a) |
-| OccBin | Particle-filter options (`filter_particle_*`) | (c) 4 h |
+| OccBin | Particle filter: the six diagnostic figures that Dynare draws only under MATLAB (`docs/OCCBIN_PPF.md`) | (a), not verifiable under Octave |
 | OccBin | The figures of `occbin.plot.*` other than `occbin_graph` (IRFs, regimes, smoother), and their LaTeX files | (c) 3 h |
 | Forecasts | `varexo_det` forecasts at order 3 or with pruning; `estimation(forecast=)` above order 1 | (a) |
 | Extended path, perfect foresight | `solve_algo = 11` / `ep.solve_algo = 11` (the PATH solver, a MATLAB add-on) | (a) |
