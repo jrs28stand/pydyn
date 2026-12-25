@@ -4105,6 +4105,18 @@ def _logspace(I, a, nout):
     return ret(10.0 ** farr(_linspace(I, [a[0], a[1], _F(n)], 1)))
 
 
+@bi("num2cell")
+def _num2cell(I, a, nout):
+    if len(a) != 1:
+        raise Unsupported("num2cell with a dimension argument", "function")
+    if isinstance(a[0], Cell):
+        return a[0]
+    if isinstance(a[0], str):
+        return Cell(list(a[0]), (1, len(a[0])))
+    v = farr(a[0]) if not isinstance(a[0], np.ndarray) else a[0]
+    return Cell([x for x in v.ravel(order="F")], v.shape)
+
+
 @bi("repmat")
 def _repmat(I, a, nout):
     if len(a) < 2:
@@ -4115,7 +4127,14 @@ def _repmat(I, a, nout):
             raise Unsupported("char matrices")
         return a[0] * reps[1]
     if isinstance(a[0], Cell):
-        raise Unsupported("repmat of a cell array")
+        if len(reps) != 2 or len(a[0].shape) != 2:
+            raise Unsupported("repmat of a cell array with more than two dimensions")
+        items = np.empty(len(a[0].items), dtype=object)
+        items[:] = a[0].items
+        if reps[0] * reps[1] * items.size > MAX_ELEMENTS:
+            raise Unsupported(f"repmat of a cell array with more than {MAX_ELEMENTS} elements")
+        out = np.tile(items.reshape(a[0].shape, order="F"), (int(reps[0]), int(reps[1])))
+        return Cell(list(out.ravel(order="F")), out.shape)
     if type(a[0]) in (Struct, StructArray):
         if len(reps) > 2:
             raise Unsupported("repmat of a struct with more than two dimensions")
@@ -7118,6 +7137,8 @@ class Interpreter:
         if t is ExprStmt:
             e = s.e
             vals = self.ev_multi(e, sc, 0)
+            if vals and getattr(vals[0], "ml_autocall", False):       # ``r.write;``: a method called without parentheses
+                vals = [vals[0].ml_index([])]
             if vals and type(e) is not Id:
                 sc.vars["ans"] = vals[0]
             return None
@@ -7346,7 +7367,7 @@ def _obj_builtins():
             if len(a) == 1 and getattr(a[0], "obj_kind", None) == "dseries":
                 from .dseries import DSeries
                 with np.errstate(all="ignore"):
-                    return DSeries(f(a[0].data), a[0].names, a[0].init)
+                    return DSeries(f(a[0].data), a[0].names, a[0].init, a[0].tex)
             raise Unsupported(f"{nm} of this object", "function")
         wrap(nm, g)
     for nm, f in (("abs", np.abs), ("exp", _libm(np.exp, math.exp)), ("log", _libm(np.log, math.log)), ("sqrt", np.sqrt)):
@@ -7363,6 +7384,11 @@ def _obj_builtins():
         from . import dseries as _d
         return _d.make(a)
     BUILTINS["dseries"] = dseries
+
+    def report(I, a, nout):
+        from .reporting.mod import ml_report                 # the report builder, an optional part
+        return ml_report(getattr(I.host, "res", I.host), a)                   # the workspace of the run
+    BUILTINS["report"] = report
 
 
 _obj_builtins()

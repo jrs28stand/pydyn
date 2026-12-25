@@ -205,8 +205,14 @@ def fn_surgibbs(ws, args, nargout):
 
 
 def fn_create_sur_report(ws, args, nargout):
-    raise Unsupported("create_sur_report: it writes its LaTeX table with Dynare's reporting toolbox, which pydyn does not "
-                      "have; the estimates are in oo_.sur and M_.params", "create_sur_report")
+    if args or nargout:
+        raise MatlabError("create_sur_report takes no argument and returns nothing")
+    from ..reporting.mod import ModFiles
+    from ..reporting.report import Report
+    from ..reporting.sur import create_sur_report
+    sur = ws.oo_.get("sur")
+    create_sur_report(sur, Report(files=ModFiles(ws)) if sur else None)
+    return []
 
 
 FUNCTIONS = {"dyn_ols": fn_dyn_ols, "sur": fn_sur, "pooled_ols": fn_pooled_ols, "pooled_fgls": fn_pooled_fgls,

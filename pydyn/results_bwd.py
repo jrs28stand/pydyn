@@ -217,7 +217,7 @@ class BackwardMixin:
             raise Unsupported(f"dseries save in the format '{fmt}' (only 'mat' is written)", "file")
         from .matlab import Cell
         tmp = {"INIT__": str(ds.init), "FREQ__": _F(ds.init.freq), "NAMES__": Cell(list(ds.names), (len(ds.names), 1)),
-               "TEX__": Cell([nm.replace("_", "\\_") for nm in ds.names], (len(ds.names), 1)),
+               "TEX__": Cell(list(ds.tex), (len(ds.names), 1)),
                "OPS__": Cell([np.zeros((0, 0)) for _ in ds.names], (len(ds.names), 1)), "TAGS__": Struct(),
                "DATA__": ds.data.copy()}
         sc = self.I.scope_stack[-1]
@@ -545,9 +545,11 @@ class BackwardMixin:
             init0 = str(d["INIT__"].ravel()[0]) if d["INIT__"].dtype.kind in "US" else str(d["INIT__"])
             names = [str(x.ravel()[0]) if isinstance(x, np.ndarray) else str(x) for x in d["NAMES__"].ravel()]
             data = np.asarray(d["DATA__"], float)
+            tex = [str(x.ravel()[0]) if isinstance(x, np.ndarray) else str(x) for x in d["TEX__"].ravel()] if "TEX__" in d else None
         except Exception as exc:  # noqa: BLE001
             raise Unsupported(f"dseries('{fname}'): the file is not a MAT-file written by dseries.save ({exc})", "file") from None
-        return _ds.DSeries(data, names, init if init is not None else Date.parse(init0))
+        return _ds.DSeries(data, names, init if init is not None else Date.parse(init0),
+                           tex if tex and len(tex) == len(names) else None)
 
     def _dseries_read_m(self, fname, init):
         """load_m_file_data.m for a script that only assigns numeric vectors (pydyn's data-file evaluator): the variables are
