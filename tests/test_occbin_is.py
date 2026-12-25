@@ -43,3 +43,17 @@ def test_refusals(tmp_path):
         run(tmp_path, source)
     with pytest.raises(Exception, match="smoother.status is not supported"):
         run(tmp_path, (DATA / "is.mod").read_text().replace("likelihood.status=false", "smoother.status=false"))
+
+
+def test_newrat_uses_the_contributions_of_the_piecewise_filter(tmp_path, capsys):
+    """mode_compute=5 on an OccBin model: the outer-product Hessian as in Dynare (without it the search ended at -27.632).
+    Octave: -27.644723. The paths agree only to the rounding of the filter."""
+    data = DATA.parent / "occbin_newrat"
+    for f in ("m2n.mod", "nkdat.mat"):
+        shutil.copy(data / f, tmp_path)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        pydyn.dynare(str(tmp_path / "m2n.mod"), octave_exact=True, replicate_dynare_bugs=True)
+    out = capsys.readouterr().out
+    value = float(out.split("Final value of minus the log posterior (or likelihood):")[1].split()[0])
+    assert abs(value - (-27.644723)) < 2e-5
