@@ -1844,16 +1844,16 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
     why = None
     if loglinear:
         from .occbin_estimation import _LOGLINEAR_REFUSAL as why
-    elif with_trend:
-        why = "observation_trends"
+    elif with_trend and bool(occ.get("smoother.inversion_filter")):
+        why = "observation_trends with the inversion filter"
     elif list(opts["filter_step_ahead"] or []) not in ([], [1]):
         why = "filter_step_ahead beyond 1"
     elif opts["filtered_vars"] and bool(occ.get("smoother.inversion_filter")):
         why = "filtered_vars with the inversion filter"
     elif opts["filter_covariance"]:
         why = "filter_covariance"
-    elif opts["heteroskedastic_filter"]:
-        why = "heteroskedastic_filter"
+    elif opts["heteroskedastic_filter"] and bool(occ.get("smoother.inversion_filter")):
+        why = "heteroskedastic_filter with the inversion filter"
     elif opts["diffuse_filter"] or int(opts["lik_init"]) not in (1, 2) or int(opts["kalman_algo"]) in (3, 4):
         why = "the diffuse filter (lik_init=3)"
     if why:
@@ -1962,11 +1962,19 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
     const = np.tile(ys, (smpl, 1))
     const[:, mf] = obs_const
     full_trend = np.zeros((smpl, n))
+    full_trend[:, mf] = trend                        # observation_trends: the filter ran on the detrended data
+    step = np.zeros(n)
+    step[mf] = trend_coeff
     eps = Yd.T - sm.smoothed[:, mf]
     ok = sm.error_flag == 0
-    sv, uv = sm.smoothed + const, sm.updated + const
+    sv, uv = sm.smoothed + const + full_trend, sm.updated + const + full_trend
     # store_smoother_results.m line 205: FilteredVariables = aK(1,:,2:end) + constant (the one-step-ahead forecasts)
-    fv = (sm.filtered + const) if opts["filtered_vars"] else None
+    fv = (sm.filtered + const + full_trend + step) if opts["filtered_vars"] else None
+    kstep = None
+    if list(opts["filter_step_ahead"] or []) == [1]:          # store_smoother_results.m: aK(1,:,:) over T+1 periods
+        kstep = np.empty((1, n, smpl + 1))
+        kstep[0, :, 0] = ys
+        kstep[0, :, 1:] = (sm.filtered + const + full_trend + step).T
     res = SmootherResult(
         endo_names=names, exo_names=list(model.exo_names), varobs=varobs,
         SmoothedVariables={v: sv[:, i] for i, v in enumerate(names)},
@@ -1978,10 +1986,11 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
         Init_State={v: sm.smoothed0[i] + ys[i] for i, v in enumerate(names)},
         Init_State_Vector=sm.smoothed0 + ys, SteadyState=ys, loglinear=False,
         State_uncertainty=Vd, Init_State_uncertainty=V0d,
+        FilteredVariablesKStepAhead=kstep, filter_step_ahead=list(opts["filter_step_ahead"] or []),
         smoothed=sm.smoothed, updated=sm.updated, init_state=sm.smoothed0, shocks=sm.shocks, measurement_errors=eps,
         data=Yd.T, obs_constant=obs_const, me_variance=np.diag(Hme).copy(), G=ob.P, H=ob.Q, obs_index=mf,
         kalman_algo=1, diffuse_periods=0, options=opts,
-        Trend={v: full_trend[:, i] for i, v in enumerate(names)}, TrendCoeffs=np.zeros(n),
+        Trend={v: full_trend[:, i] for i, v in enumerate(names)}, TrendCoeffs=step,
         parameter_set=pset, theta=None if theta is None else np.array(theta, float), params=np.asarray(params, float),
         Sigma_e=Q, me_cov=Hme, solution=sol, raw=loaded, first_obs=first)
     res.occbin, res.occbin_model = sm, ob

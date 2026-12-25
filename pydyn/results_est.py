@@ -441,6 +441,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         lin = R.rstruct("oo_.occbin.linear_smoother")
         c0 = np.tile(ys, (T, 1))
         c0[:, res.obs_index] = res.obs_constant
+        c0 = c0 + np.column_stack([res.Trend[v] for v in m.endo_names])       # observation_trends
         lin["SmoothedVariables"] = cols(sm.linear_smoothed + c0, None)
         lin["UpdatedVariables"] = cols(sm.linear_updated + c0, None)
         lsh = R.rstruct("x")
@@ -452,7 +453,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
         lin["epsilonhat"] = R.mat((np.asarray(res.data, float) - sm.linear_smoothed[:, res.obs_index]).T)
         lin["ahat"] = R.mat(d["lin_ahat"])
         lin["SteadyState"] = R.col(ys)
-        lin["trend_coeff"] = R.col(np.zeros(len(res.obs_index)))
+        lin["trend_coeff"] = R.col(res.TrendCoeffs[res.obs_index])
         lin["aK"] = d["lin_aK"][None]                        # nk x endo_nbr x (T + nk) with nk = 1
         lin["T0"] = R.mat(d["T0"])
         lin["R0"] = R.mat(d["R0"])
@@ -482,7 +483,7 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
             sm_["epsilonhat"] = R.mat(np.asarray(res.measurement_errors, float).T)
             sm_["ahat"] = R.mat(d["ahat"])
             sm_["SteadyState"] = R.col(ys)
-            sm_["trend_coeff"] = R.col(np.zeros(len(res.obs_index)))
+            sm_["trend_coeff"] = R.col(res.TrendCoeffs[res.obs_index])
             sm_["aK"] = d["aK"][None]
             if d["TT"] is not None:
                 sm_["T0"] = R.mat(np.moveaxis(d["TT"], 0, -1))
