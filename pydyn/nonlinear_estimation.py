@@ -52,6 +52,8 @@ combinations of options with which Dynare's code stops with an error.
 """
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 from . import kalman
@@ -104,7 +106,7 @@ def _parse_key_values(s):
     return out
 
 
-def particle_options(raw: dict) -> tuple[nlf.ParticleOptions, dict]:
+def particle_options(raw: dict, replicate: bool = False) -> tuple[nlf.ParticleOptions, dict]:
     """Split estimation options into :class:`~pydyn.nonlinear_filters.ParticleOptions` (as
     ``check_particle_filter_options.m``) and the remaining options."""
     po = nlf.ParticleOptions()
@@ -175,7 +177,8 @@ def particle_options(raw: dict) -> tuple[nlf.ParticleOptions, dict]:
                     raise EstimationError("check_particle_filter_options:: the pruning options takes only true or false")
                 po.pruning = v
             elif k in ("unscented_alpha", "unscented_beta", "unscented_kappa", "initial_state_prior_std"):
-                if (k in ("unscented_alpha", "initial_state_prior_std") and v <= 0) or v < 0:
+                negative_kappa = k == "unscented_kappa" and not replicate    # Dynare's check refuses it, pydyn accepts it
+                if (k in ("unscented_alpha", "initial_state_prior_std") and v <= 0) or (v < 0 and not negative_kappa):
                     raise EstimationError(f"check_particle_filter_options:: the {k} option takes a positive argument")
                 setattr(po, k, float(v))
             else:
@@ -227,6 +230,28 @@ def _state_path(ghx, ghu, hxx, huu, ghxu, const, yss, y0, ex, pruning, compiled=
         if pruning:
             y1 = yss + ghx @ yh1 + ghu @ u
     return y
+
+
+class NlkfSpreadAdvice(UserWarning):
+    """Advice, not a fault: Dynare's default sigma points of ``nlkf`` are spread very wide on a large model."""
+
+
+def _check_unscented_spread(po, states, shocks, replicate):
+    """The bound on a negative ``unscented_kappa``, and the advice on ``nlkf`` with Dynare's defaults on a large model
+    (docs/NONLINEAR_FILTERS.md#nlkf-large-models)."""
+    n = states + shocks
+    # nlkf draws its points jointly over states and shocks; the other filters also over either alone
+    smallest, what = (n, "states and shocks") if po.filter_algorithm == "nlkf" else (min(states, shocks), "states or shocks")
+    if po.unscented_kappa < 0 and not po.unscented_kappa > -smallest:
+        raise EstimationError(f"unscented_kappa = {po.unscented_kappa:g} must be greater than -{smallest}, minus the number "
+                              f"of {what} ({states} states, {shocks} shocks): the sigma points do not exist otherwise")
+    if (not replicate and po.filter_algorithm == "nlkf" and po.proposal_approximation == "unscented" and n >= 6
+            and po.unscented_alpha == 1.0 and po.unscented_kappa == 1.0):
+        warn_outer(f"nlkf with {states} states and {shocks} shocks and Dynare's default unscented_kappa = 1: the sigma points "
+                   f"are spread very wide, which can bias the likelihood. unscented_kappa = {3 - n} (that is 3 - {n}) is "
+                   f"usually closer. With values Dynare allows, the same points and weights are unscented_alpha = "
+                   f"sqrt(3/{n + 1}) = {math.sqrt(3 / (n + 1)):.10g}, unscented_beta = 1 + 3/{n + 1} = {1 + 3 / (n + 1):.10g}, "
+                   f"unscented_kappa = 1. See docs/NONLINEAR_FILTERS.md#nlkf-large-models.", NlkfSpreadAdvice)
 
 
 class MissingObservationsNote(UserWarning):
@@ -311,7 +336,7 @@ class NonlinearEstimation(Estimation):
                 raise NotImplementedError("filter_algorithm='enkf' is available at order 2 only")
         elif given or any(k.startswith("enkf_") for k in native):
             raise ValueError("enkf_* are options of filter_algorithm='enkf'")
-        po, rest = particle_options(raw)
+        po, rest = particle_options(raw, getattr(model, "_replicate_dynare_bugs", False))
         if use_enkf:
             po.filter_algorithm = "enkf"
         if order > 3 and po.pruning:
@@ -375,6 +400,7 @@ class NonlinearEstimation(Estimation):
         state_dr = np.arange(counts["nstatic"], counts["nstatic"] + counts["npred"] + counts["nboth"])
         self._k2 = np.union1d(obs_dr, state_dr)                     # dr.restrict_var_list (0-based)
         self._mf0 = np.searchsorted(self._k2, state_dr)              # bayestopt_.mf0
+        _check_unscented_spread(po, len(state_dr), m.n_exo, getattr(model, "_replicate_dynare_bugs", False))
         self._mf1 = np.searchsorted(self._k2, obs_dr)                # bayestopt_.mf1
         self._order_var = order_var
         self.filter = nlf.FILTERS.get(po.filter_algorithm)        # None: the ensemble Kalman filter

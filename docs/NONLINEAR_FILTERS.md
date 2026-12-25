@@ -64,10 +64,14 @@ The reason is the unscented rule with Dynare's defaults (`alpha` 1, `beta` 2, `k
 The rule's variance of `x(i)^2` is `n + 2`; the true value is 2. Its variance of `x(i)*x(j)` is 0; the true value is 1. So squared terms are
 overstated more the larger the model, and cross terms are lost. How much this matters depends on which of the two dominates.
 The random models in the table above have many cross terms, which hides the problem.
-With `kappa = 3 - n` the variance of a square is 4 (2 with `unscented_beta = 0`). Cross terms stay lost. The central weight is then negative,
-so the filtered covariance need not be positive definite.
 
-To check a large model, compare with `sis`, `apf` or `gf` with `distribution_approximation=montecarlo`, or run `nlkf` again with another `kappa`:
+**What to use: `unscented_kappa = 3 - n`.** The points are then `sqrt(3)` standard deviations from the centre however large the model is. The
+variance of a square is 4 instead of `n + 2` (2 with `unscented_beta = 0`). A shock or state that does not matter then leaves the likelihood
+unchanged. With the default it does change it. In one test model the default gave -110.28 alone, -111.01 with 4 irrelevant shocks added and -115.95
+with 16; `3 - n` gave -110.28 each time.
+
+`3 - n` is **not exact** when the added states matter, only closer. Cross terms stay lost. The central weight is negative when `n > 3`, so the
+filtered covariance need not be positive definite (the likelihood is then rejected).
 
 ```
 options_.particle.unscented.kappa = -27;    // in the .mod file, before estimation: 30 states and shocks
@@ -75,9 +79,24 @@ options_.particle.unscented.kappa = -27;    // in the .mod file, before estimati
 
 ```python
 NonlinearEstimation(model, filter_algorithm="nlkf", unscented_kappa=-27)
+NonlinearEstimation(model, filter_algorithm="nlkf", particle_filter_options="'unscented_kappa',-27")
 ```
 
-`particle_filter_options=('unscented_kappa', ...)` refuses negative values, as Dynare does. The default is Dynare's and is unchanged.
+Dynare's `particle_filter_options` refuses a negative value. The same points and weights can be written with values that Dynare allows, so the
+result also carries over to Dynare:
+
+`unscented_alpha = sqrt(3/(n+1))`, `unscented_beta = 1 + 3/(n+1)`, `unscented_kappa = 1`.
+
+What pydyn does:
+
+- The default stays Dynare's (`unscented_kappa = 1`). With `nlkf`, unscented points, `alpha` and `kappa` at 1 and `n >= 6`, a warning
+  (`NlkfSpreadAdvice`) names the value `3 - n` and the equivalent above. `n` counts the state variables and all shocks, also shocks without a variance.
+- A negative `unscented_kappa` is accepted. It must be greater than `-n` for `nlkf`. The other filters also draw points over the states or the shocks
+  alone, so it must be greater than minus the smaller of the two.
+- With `replicate_dynare_bugs=True` there is no warning and `particle_filter_options` refuses a negative value, as Dynare does.
+  `options_.particle.unscented.kappa` is not checked by Dynare and is accepted.
+
+To check a large model, compare with `sis`, `apf` or `gf` with `distribution_approximation=montecarlo`.
 
 **Sigma points get the variance of quadratic terms wrong (a property of the rules, not a Dynare bug).** With 2n+1 or 2n nodes the mean of a
 quadratic function of a normal vector is exact, but its variance is not. Share of the true variance of the quadratic part captured in one step
@@ -101,7 +120,7 @@ Effect on `nlkf`'s log likelihood (80 periods), exact closed-form moments / unsc
 | 8, 4, 3 | -2.3 / -2.3 / -2.1 | not run |
 
 At mild curvature the rules' variance error does not matter next to the normal approximation itself; at strong curvature it added 3 to 4.5 log points
-to an error of 4 to 9. Suggestion, not applied: closed-form moments in `nlkf` at order 2 (they exist and cost little). Changing between the two
+to an error of 4 to 9. Changing between the two
 rules does not solve the problem.
 
 **The conditional and auxiliary filters look one period ahead.** With small measurement errors and a model whose shocks cannot be recovered
