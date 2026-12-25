@@ -755,3 +755,15 @@ def test_shocks_overwrite(tmp_path):
     assert np.abs(np.asarray(d.oo_["endo_simul"], float) - np.asarray(c.oo_["endo_simul"], float)).max() > 1e-6
     ids = dynare_warned(HEAD + over % "skew eta_a = 0.1; skew eta_r = 0.2; skew eta_e = 0.1; skew eta_z = 0;", tmp_path, "all")[1]
     assert "skew-overwrite-keeps-skewness" not in ids
+
+
+def test_large_initial_variance_and_small_shocks():
+    """lik_init=2: the arbitrary variance of 10 does not make the skewness of small shocks count as rounding.  The same model and data in units a
+    hundred thousand times smaller give the same states, once the initial state is forgotten."""
+    Y, a, _, T, R, _, csn, H = _system(3, n=4, ne=2)
+    Q = np.diag([sn.variance(csn.Sigma[k:k + 1, k:k + 1], csn.Gamma[k:k + 1, k:k + 1], csn.nu[k:k + 1], np.eye(1))[0, 0] for k in range(2)])
+    out = []
+    for c in (1.0, 1e-5):
+        small = sn.CSN(csn.mu * c, csn.Sigma * c ** 2, csn.Gamma / c, csn.nu, csn.Delta)
+        out.append(sk.kalman_smoother(Y * c, a, 10 * np.eye(4), T, R, np.array([3, 1]), small, H * c ** 2, Q=Q * c ** 2)[0][:, 8:] / c)
+    np.testing.assert_allclose(out[1], out[0], atol=2e-3)

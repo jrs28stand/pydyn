@@ -30,11 +30,6 @@ from .dynare_bugs import dynare_bug
 
 LOG2PI = math.log(2 * math.pi)
 
-def replicates(model):
-    """The run's ``replicate_dynare_bugs``."""
-    return bool(getattr(model, "_replicate_dynare_bugs", False))
-
-
 def warn_ignored(model, what, estimated=False):
     """A warning where Dynare 7.2 (and so pydyn) takes no account of the skewness of the shocks, without a word in Dynare."""
     if estimated or len(getattr(model, "Skew_e", ())):
@@ -376,7 +371,8 @@ def kalman_smoother(Y, a, P, T, R, z, csn, H, *, kalman_tol=1e-10, prune_tol=0.0
     def expect(m, S, G, v, D, scale):
         zero = None if replicate else np.diag(S) < 1e-10 * scale
         return _sn.mean(m, *_sn.prune(S, G, v, D, prune_tol, zero), mvnlogcdf, rng, replicate)
-    scale_x, scale_e = np.maximum(np.diag(S0), np.max([np.diag(S) for S in S_p], axis=0)), np.diag(csn.Sigma)
+    # the scale of each variable; the arbitrary variances of lik_init=2 and 5 say nothing about it
+    scale_x, scale_e = np.max([np.diag(S) for S in ([S0] + S_p if Q is None else S_p[1:])], axis=0), np.diag(csn.Sigma)
     alphahat, etahat = np.empty((n, smpl)), np.empty((len(csn.mu), smpl))
     nu_T = nu
     m1, S1 = m_f[-1], S_f[-1]                              # smoothed, period t + 1
