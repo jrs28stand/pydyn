@@ -1297,7 +1297,7 @@ _DEFAULTS = dict(
     riccati_tol=1e-6, qz_criterium=None, qz_zero_threshold=None, prior_trunc=0.0, Harvey_scale_factor=10.0,
     lyapunov_complex_threshold=1e-15, rescale_prediction_error_covariance=False, lyapunov_fp=False,
     lyapunov_fixed_point_tol=1e-10, lyapunov_db=False, lyapunov_doubling_tol=1e-16, lyapunov_srs=False,
-    gstep=(1e-2, 1.0), order=1, use_univariate_filters_if_singularity_is_detected=True,
+    skewed_kalman=None, gstep=(1e-2, 1.0), order=1, use_univariate_filters_if_singularity_is_detected=True,
     # posterior mode (Estimation.mode); mode_compute=None means "not given in the .mod file"
     mode_compute=None, mode_file=None, optim=None, additional_optimizer_steps=(), cova_compute=True,
     use_penalized_objective_for_hessian=False, gradient_method=2, gradient_epsilon=1e-6,
@@ -1679,6 +1679,9 @@ class Estimation:
     ``handles_occbin = True``.
     """
 
+    #: dynare_estimation_init.m's checks of skewed shocks against kalman_algo (method_of_moments does not make them)
+    checks_skewness = True
+
     def __init__(self, model, data=None, **options):
         from . import options as _opt
         if not getattr(type(self), "handles_occbin", False):
@@ -1723,7 +1726,9 @@ class Estimation:
                 v = v[0]
             if k in ("nobs", "first_obs") and isinstance(v, (list, tuple)):
                 raise NotImplementedError(f"recursive estimation ({k} given as a vector) is not supported")
-            if k in opts:
+            if k.startswith("skewed_kalman."):
+                opts["skewed_kalman"] = {**(opts["skewed_kalman"] or {}), k[len("skewed_kalman."):]: v}
+            elif k in opts:
                 opts[k] = v
             elif k != "analytic_derivation":                  # honoured through self.analytic_derivation
                 self.ignored_options.append(k)
@@ -1812,6 +1817,20 @@ class Estimation:
             raise EstimationError("estimation option conflict: fast_kalman_filter is only available with kalman_algo = 0, 1 or 3")
         if opts["kalman_algo"] not in (0, 1, 2, 3, 4, 5):
             raise NotImplementedError(f"kalman_algo={opts['kalman_algo']} is not implemented")
+        if type(self).checks_skewness:                    # dynare_estimation_init.m
+            from .skewed_kalman import check_options, SkewedFilterError
+            try:
+                check_options(lambda k, d=None: opts.get(k, raw.get(k, d)), len(getattr(model, "Skew_e", ())) > 0,
+                              any(is_skew(e) for e in model.estimated_entries()))
+            except SkewedFilterError as exc:
+                raise EstimationError(str(exc)) from None
+        if opts["kalman_algo"] == 5:
+            opts["use_univariate_filters_if_singularity_is_detected"] = False
+            if self.analytic_derivation:
+                raise EstimationError("analytic derivation is incompatible with pruned skewed Kalman filter")
+            if opts["lik_init"] == 3:
+                raise EstimationError("The model requires Diffuse filter, but you specified a different Kalman filter. You must set "
+                                      "options_.kalman_algo to 0 (default), 3 or 4")
         if opts["kalman_algo"] in (1, 2) and opts["lik_init"] == 3:
             raise EstimationError("the diffuse filter needs kalman_algo 0, 3 or 4")
         if opts["lik_init"] not in (1, 2, 3, 4, 5):
@@ -2674,6 +2693,8 @@ class Estimation:
         if o["loglinear"]:
             const = _rl.log(const)
         Y = self._observed(const, params)
+        if o["kalman_algo"] == 5 and not o["conditional_likelihood"]:
+            return self._skewed_minus_loglik(theta, G, Hs, Q, Hm, Y, ys, params, return_lik)
         if o["conditional_likelihood"]:
             return self._conditional_minus_loglik(T, R, Q, Hm, z, Y, pre=int(o["presample"]), return_lik=return_lik)
         exact = _rl.exact()
@@ -2901,6 +2922,85 @@ class Estimation:
                 return LIK, lik[pre:].ravel(order="F")
             return LIK, np.concatenate([np.sum(dlik, axis=1) if np.ndim(dlik) == 2 else dlik, lik])[pre:]
         return LIK
+
+    def _skewed_minus_loglik(self, theta, G, Hs, Q, Hm, Y, ys, params, return_lik):
+        """The likelihood of the pruned skewed Kalman filter (``kalman_algo = 5``; dsge_likelihood.m, kalman_filter_pruned_skewed.m):
+        the state vector holds every endogenous variable, in decision-rule order."""
+        from . import skewed_kalman as _sk
+        from .skew_normal import CSNError, update_specification
+        o = self.options
+        ov, _, _ = dr_ordering(self.model.lead_lag_incidence)
+        n = len(ov)
+        T, R = G[np.ix_(ov, ov)], Hs[ov, :]
+        inv = np.empty(n, int)
+        inv[ov] = np.arange(n)
+        z = inv[self._obs_decl]
+        try:
+            csn = update_specification(Q, self.skewness(theta))
+        except CSNError as exc:
+            raise EstimationError(str(exc)) from None
+        exact = _rl.exact()
+        QQ = _rl.mtimes(_rl.mtimes(R, Q), R.T) if exact else R @ Q @ R.T
+        a0 = self._filter_initial_state(ys, params)
+        a = np.zeros(n)
+        if a0 is not None:
+            if _sk.as_dynare("filter_initial_state_positions", self.model):      # set_Kalman_starting_values.m: positions in the restricted vector
+                a[self._restrict_columns] = np.asarray(a0, float)[self._state_var]
+            else:
+                a[:] = np.asarray(a0, float)[ov]
+        try:
+            if o["lik_init"] == 1:
+                P = kalman.lyapunov_solver(self.model, T, R, Q, o, QQ=QQ)
+            elif o["lik_init"] == 2:
+                P = o["Harvey_scale_factor"] * np.eye(n)
+                if o["Harvey_scale_factor"] == 0:
+                    P = (_rl.mtimes(_rl.mtimes(T, P), T.T) if exact else T @ P @ T.T) + QQ
+            elif o["lik_init"] == 4:
+                try:
+                    P = kalman.kalman_steady_state(T, QQ, z, Hm if np.any(Hm != 0) else None)
+                except kalman.KalmanSteadyStateError as exc:
+                    print(exc)
+                    print("dsge_likelihood:: I am not able to solve the Riccati equation, so I switch to lik_init=1!")
+                    P = kalman.lyapunov_solver(self.model, T, R, Q, o, QQ=QQ)
+            else:
+                def uric(smoother):
+                    return kalman.unit_root_initial_covariance(
+                        T, R, Q, o["Harvey_scale_factor"], lambda Tt, Rt, Qt: kalman.lyapunov_solver(self.model, Tt, Rt, Qt, o), smoother=smoother)
+                P = uric(False)
+                if (P.shape != (n, n) or not np.array_equal(P, uric(True))) and not dynare_bug(
+                        "lik-init-5-pstar-nunit", bool(getattr(self.model, "_replicate_dynare_bugs", False)), self.model):
+                    P = uric(True)
+                if P.shape != (n, n):
+                    raise EstimationError(f"lik_init=5: the initial covariance is {P.shape[0]} x {P.shape[1]} where the state vector has {n} elements")
+        except kalman.LyapunovError as exc:
+            raise EstimationError(str(exc)) from None
+        if not np.isfinite(P).all():
+            raise _Rejected("initial state covariance is not finite", 45)
+        pre = int(o["presample"])
+        if self._data_index is not None:
+            # dsge_likelihood.m: with missing data missing_observations_kalman_filter runs whatever kalman_algo says, i.e. the Gaussian
+            # filter with the variances of the shocks
+            if not _sk.as_dynare("missing_data_gaussian", self.model) and len(self.skewness(theta)):
+                raise EstimationError("the pruned skewed Kalman filter (kalman_algo=5) does not work with missing observations")
+            Z = np.zeros((len(z), n))
+            Z[np.arange(len(z)), z] = 1.0
+            LIK, lik = kalman.kalman_filter_general_z(
+                Y, _rl.mtimes(T, a[:, None]).ravel() if exact else T @ a, P, T, QQ, Hm, Z, kalman_tol=o["kalman_tol"], riccati_tol=o["riccati_tol"],
+                presample=pre, rescale=bool(o["rescale_prediction_error_covariance"]), data_index=self._data_index,
+                no_more_missing=self._no_more_missing)
+        else:
+            LIK, lik = _sk.kalman_filter(Y, a, P, T, R, z, csn, Hm, presample=pre, kalman_tol=o["kalman_tol"],
+                                         rescale=bool(o["rescale_prediction_error_covariance"]), rng=getattr(self.model, "_dynare_stream", None),
+                                         **_sk.filter_options(o["skewed_kalman"]))
+        self.last_filter = "pruned skewed"
+        if np.isinf(LIK):
+            raise _Rejected("the forecast-error covariance is singular (info 50)", 50)
+        if np.isnan(LIK):
+            raise _Rejected("the likelihood is NaN (info 45)", 45)
+        if np.iscomplexobj(LIK) and np.imag(LIK) != 0:
+            raise _Rejected("the likelihood is complex (info 46)", 46)
+        LIK = float(np.real(LIK))
+        return (LIK, np.asarray(lik)[pre:]) if return_lik else LIK
 
     def _init_state_deviation(self, theta, ys):
         """``set_Kalman_starting_values.m`` with ``M_.endo_initial_state.status``: the deviation of the estimated initial states

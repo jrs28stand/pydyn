@@ -309,8 +309,6 @@ UNREAD_OPTIONS = (
      "particleswarm.FunValCheck particleswarm.FunctionTolerance particleswarm.HybridFcn particleswarm.InertiaRange "
      "particleswarm.MaxIterations particleswarm.MaxStallIterations particleswarm.MaxStallTime particleswarm.MaxTime "
      "particleswarm.MinNeighborsFraction particleswarm.ObjectiveLimit"),
-    ('refused', 'the pruned skewed Kalman filter is not implemented',
-     "skewed_kalman.mvnlogcdf skewed_kalman.prune_tol skewed_kalman.rank_deficiency_transform"),
 )
 
 

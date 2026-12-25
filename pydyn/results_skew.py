@@ -60,6 +60,15 @@ class SkewMixin:
         return R.rstruct(tag, mu_e=R.col(csn.mu), Sigma_e=_mat(csn.Sigma), Gamma_e=_mat(csn.Gamma), nu_e=R.col(csn.nu),
                          Delta_e=_mat(csn.Delta))
 
+    def pull_csn(self):
+        """``M_.csn`` as it stands (None without the field)."""
+        s = self.M_.get("csn")
+        if not isinstance(s, Struct):
+            return None
+        n = self.model.n_exo
+        return _sn.CSN(_col(s["mu_e"]), _num(s["Sigma_e"]).reshape(n, n), _num(s["Gamma_e"]).reshape(n, n), _col(s["nu_e"]),
+                       _num(s["Delta_e"]).reshape(n, n))
+
     def update_csn(self, who, Sigma=None, Skew=None):
         """``M_.csn = csn_update_specification(M_.Sigma_e, M_.Skew_e)``."""
         m = self.model

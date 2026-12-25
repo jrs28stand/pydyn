@@ -921,6 +921,7 @@ class _Core(CommandsMixin):
             if K.size and (K.ndim != 2 or K.shape[1] != 4):
                 raise ResultsError("M_.Skew_e must have four columns (three indices of shocks and a value)")
             m.Skew_e = K.reshape(-1, 4).copy()
+            m._csn = self.pull_csn()
             H = np.asarray(farr(M["H"]), float)
             if m.varobs and H.shape == (len(m.varobs), len(m.varobs)):
                 C = np.asarray(farr(M["Correlation_matrix_ME"]), float) if "Correlation_matrix_ME" in M else None
@@ -946,6 +947,8 @@ class _Core(CommandsMixin):
             if k in ("first_obs", "nobs") and (v is None or (np.ndim(v) == 0 and v != v)):
                 v = 1 if k == "first_obs" else None
             live[k] = v if v is None or isinstance(v, (list, str)) else (bool(v) if isinstance(v, (bool, np.bool_)) else float(v))
+        live["skewed_kalman"] = {k: self.opt("skewed_kalman." + k) for k in ("prune_tol", "mvnlogcdf", "rank_deficiency_transform")
+                                 if self.opt("skewed_kalman." + k) is not None}
         m._smoother_live = live
 
     def _pull_steady(self):

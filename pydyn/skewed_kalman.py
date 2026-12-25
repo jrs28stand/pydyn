@@ -28,6 +28,55 @@ from . import skew_normal as _sn
 
 LOG2PI = math.log(2 * math.pi)
 
+#: Places where Dynare 7.2 looks wrong and no ruling has been given yet: pydyn does as Dynare in both modes.  A key taken out of this set
+#: gives the default mode the corrected behaviour; with ``replicate_dynare_bugs`` Dynare's behaviour stays.  See docs/SKEWED_SHOCKS.md.
+AS_DYNARE = {
+    "missing_data_gaussian",            # with a missing observation the likelihood is the Gaussian one, without a word
+    "calib_smoother_csn_not_updated",   # calib_smoother (parameters as calibrated) uses M_.csn as an earlier command left it, or stops without one
+    "filter_initial_state_positions",   # likelihood: filter_initial_state goes to the positions of the restricted state vector, not of the full one
+}
+
+
+def as_dynare(key, model=None):
+    return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))
+
+
+class SkewedFilterError(ValueError):
+    """An error of dynare_estimation_init.m."""
+
+
+def _set(v):
+    if isinstance(v, str):
+        return v.strip().lower() not in ("", "false", "0", "[]")
+    v = np.asarray(v if v is not None else False)
+    return bool(v.size and (v != 0).any())
+
+
+def check_options(get, skewed, estimated):
+    """The checks of ``dynare_estimation_init.m``: ``get(name)`` returns an option, ``skewed``: M_.Skew_e is not empty, ``estimated``:
+    estim_params_.skew_exo is not empty."""
+    algo = get("kalman_algo")
+    algo = int(np.ravel(algo)[0]) if algo is not None and np.size(algo) else 0
+    if algo == 5:
+        for name in ("smoother_redux", "smoothed_state_uncertainty", "forecast", "filter_covariance", "filter_decomposition", "filtered_vars",
+                     "filter_step_ahead", "heteroskedastic_filter"):
+            v = get(name)
+            if (v is not None and np.size(v) > 0) if name == "filter_step_ahead" else _set(v):
+                raise SkewedFilterError(f"dynare_estimation_init: pruned skewed Kalman filter is not yet compatible with the {name} option.")
+    elif skewed:
+        raise SkewedFilterError("dynare_estimation_init: Skewed shocks have been declared (M_.Skew_e \u2260 0), but estimation with skewed shocks is "
+                                "only supported with the pruned skewed Kalman filter. You need to set kalman_algo=5.")
+    elif estimated:
+        raise SkewedFilterError("dynare_estimation_init: Skewness parameters have been declared in the estimated_params block, but estimation of "
+                                "skewness parameters is only supported with the pruned skewed Kalman filter. You need to set kalman_algo=5.")
+
+
+def filter_options(o):
+    """``options_.skewed_kalman`` as arguments of :func:`kalman_filter`."""
+    o = o or {}
+    f = str(o.get("mvnlogcdf", _sn.MENDELL))
+    return dict(prune_tol=float(o.get("prune_tol", 0.01)), mvnlogcdf=f, transform=_set(o.get("rank_deficiency_transform", False)))
+
 
 def _finite_rcond(al, A):
     return al.rcond(A) if np.isfinite(A).all() else math.nan

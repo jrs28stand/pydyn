@@ -284,6 +284,7 @@ def transform_prior_to_laplace_prior(prior, log=print):
 
 # ====================================================================================== the objective function
 class MomentsEstimation(Estimation):
+    checks_skewness = False
     """The estimation problem of ``method_of_moments``: :class:`~pydyn.estimation.Estimation` with ``mom.objective_function`` as the
     objective.  Its optimisers, samplers and posterior analyses are inherited.
 

@@ -71,7 +71,7 @@ _DEFAULTS = dict(
     varobs=None, replicate_dynare_bugs=False, Harvey_scale_factor=10.0, heteroskedastic_filter=False,
     use_univariate_smoother_if_singularity_is_detected=False, noprint=False, smoother_redux=False,
     lyapunov_fp=False, lyapunov_fixed_point_tol=1e-10, lyapunov_complex_threshold=1e-15,
-    lyapunov_db=False, lyapunov_doubling_tol=1e-16, lyapunov_srs=False,
+    lyapunov_db=False, lyapunov_doubling_tol=1e-16, lyapunov_srs=False, skewed_kalman=None,
 )
 #: options the smoother takes from the live options_ in a pydyn.dynare run (results.pull), which Dynare's code reads from options_
 #: as they stand when the smoother runs (first_obs and nobs: NaN is dynare_estimation_init.m's "from the start" / "all"; loglinear
@@ -1230,6 +1230,70 @@ def parameter_vector(estimation, parameter_set, mode=None, mcmc=None) -> np.ndar
     raise ValueError(f"unknown parameter_set {parameter_set!r}")
 
 
+def _check_skewed_options(model, opts):
+    """dynare_estimation_init.m's checks of skewed shocks against ``kalman_algo``."""
+    from .declared import is_skew
+    from .skewed_kalman import check_options, SkewedFilterError
+    try:
+        check_options(lambda k: opts.get(k), len(getattr(model, "Skew_e", ())) > 0, any(is_skew(e) for e in model.estimated_entries()))
+    except SkewedFilterError as exc:
+        err = SmootherError(str(exc))
+        err.matlab_message = str(exc)
+        raise err from None
+
+
+def _smooth_skewed(model, opts, estimation, theta, sol, G, Hs, Q, Hme, Yd, mf, ys, params, loglinear, names, lik_init, qz):
+    """``DsgeSmoother.m`` with ``kalman_algo = 5``: the pruned skewed smoother (:func:`pydyn.skewed_kalman.kalman_smoother`) in
+    decision-rule order, mapped back.  Dynare computes neither updated variables (NaN) nor forecasts."""
+    from . import reflapack as _rl
+    from . import skewed_kalman as _sk
+    from .kalman import (KalmanSteadyStateError, LyapunovError, kalman_steady_state, lyapunov_solver, unit_root_initial_covariance)
+    from .skew_normal import CSNError, update_specification
+    n = len(names)
+    ov = np.asarray(sol.order_var, int)
+    inv = np.empty(n, int)
+    inv[ov] = np.arange(n)
+    T, R, z = G[np.ix_(ov, ov)], Hs[ov], inv[mf]
+    lo = {"lyapunov_fp": _flag(opts["lyapunov_fp"]), "lyapunov_db": _flag(opts["lyapunov_db"]), "lyapunov_srs": _flag(opts["lyapunov_srs"]),
+          "lyapunov_fixed_point_tol": float(opts["lyapunov_fixed_point_tol"]), "lyapunov_doubling_tol": float(opts["lyapunov_doubling_tol"]),
+          "qz_criterium": qz, "lyapunov_complex_threshold": float(opts["lyapunov_complex_threshold"])}
+    try:
+        if theta is not None:                          # set_all_parameters.m
+            csn = update_specification(Q, estimation.skewness(theta))
+        elif hasattr(model, "_csn") and _sk.as_dynare("calib_smoother_csn_not_updated", model):
+            csn = model._csn                           # M_.csn as an earlier command left it
+            if csn is None:
+                err = SmootherError("M_.csn does not exist: calib_smoother with kalman_algo=5 needs an estimation or a stoch_simul with periods "
+                                    "before it (Dynare 7.2 stops too)")
+                err.matlab_message = "invalid use of undefined value"
+                raise err
+        else:
+            csn = update_specification(Q, model.Skew_e)
+        if lik_init == 1:
+            P = lyapunov_solver(model, T, R, Q, lo)
+        elif lik_init == 2:
+            P = float(opts["Harvey_scale_factor"]) * np.eye(n)
+        elif lik_init == 4:
+            QQ = _rl.mtimes(_rl.mtimes(R, Q), R.T) if _rl.exact() else R @ Q @ R.T
+            P = kalman_steady_state(T, QQ, z, Hme)
+        else:
+            P = unit_root_initial_covariance(T, R, Q, float(opts["Harvey_scale_factor"]), lambda Tt, Rt, Qt: lyapunov_solver(model, Tt, Rt, Qt, lo),
+                                             smoother=True)
+        a = _initial_state(model, names, sol.state_var, ys, params, loglinear)
+        a = np.zeros(n) if a is None else np.asarray(a, float)[ov]
+        o = _sk.filter_options(opts["skewed_kalman"])
+        o.pop("transform")
+        alphahat, _, etahat, alphahat0 = _sk.kalman_smoother(Yd, a, P, T, R, z, csn, Hme, kalman_tol=float(opts["kalman_tol"]),
+                                                             rng=getattr(model, "_dynare_stream", None), **o)
+    except (CSNError, LyapunovError, KalmanSteadyStateError) as exc:
+        err = SmootherError(str(exc))
+        err.matlab_message = str(exc)
+        raise err from None
+    smpl = Yd.shape[1]
+    return dict(alphahat=alphahat[inv].T, etahat=etahat.T, alphahat0=alphahat0[inv], updated=np.full((smpl, n), np.nan),
+                aK=np.full((1, n, smpl + 1), np.nan), P=None, PK=None, V=None, V0=None, d=0)
+
+
 def _calibration(estimation, theta):
     """Structural parameters, shock covariance and measurement-error covariance at ``theta``,
     through the public interface of ``Estimation``; nothing is written to the model."""
@@ -1298,7 +1362,7 @@ def _initial_state(model, names, state_var, ys, params, loglinear):
 _FROM_ESTIMATION = ("datafile", "first_obs", "nobs", "prefilter", "loglinear", "logdata", "presample", "lik_init",
                     "diffuse_filter", "kalman_algo", "kalman_tol", "diffuse_kalman_tol", "Harvey_scale_factor",
                     "heteroskedastic_filter", "lyapunov_fp", "lyapunov_fixed_point_tol", "lyapunov_complex_threshold",
-                    "lyapunov_db", "lyapunov_doubling_tol", "lyapunov_srs")
+                    "lyapunov_db", "lyapunov_doubling_tol", "lyapunov_srs", "skewed_kalman")
 
 
 # --------------------------------------------------------------------------------- public: smoother
@@ -1493,6 +1557,7 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
     Z[np.arange(pp), mf] = 1.0
     kalman_algo = int(opts["kalman_algo"])
     lik_init = int(opts["lik_init"])
+    _check_skewed_options(model, opts)
     if opts["diffuse_filter"] or kalman_algo in (3, 4):
         if lik_init == 2:
             raise SmootherError("options diffuse_filter, lik_init and/or kalman_algo have contradictory settings")
@@ -1505,7 +1570,12 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
         if lik_init != 1 and qz <= 1:
             qz = None
     algo4_asked = False
-    if lik_init == 1:
+    skewed_out = None
+    if kalman_algo == 5 and lik_init != 3:            # (with lik_init = 3 DsgeSmoother.m runs the Gaussian diffuse smoother)
+        Pstar = Pinf = None
+        skewed_out = _smooth_skewed(model, opts, estimation, theta, sol, G, Hs, Q, Hme, Yd, mf, ys, params, loglinear, names, lik_init,
+                      qz if qz is not None else (1 - 1e-6 if lik_init == 1 else 1 + 1e-6))
+    elif lik_init == 1:
         qz = 1 - 1e-6 if qz is None else qz
         kalman_algo = 2 if kalman_algo == 2 else 1
         # DsgeSmoother.m: lyapunov_solver.m (fixed point with the persistent warm start of the run, doubling, square-root
@@ -1611,7 +1681,7 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
     Qs = Q
     if opts["heteroskedastic_filter"]:                # time-varying Q (pydyn.heteroskedastic)
         Qs = time_varying_q()
-    out = None
+    out = skewed_out
     from . import reflapack as _rl
     ov_ = np.asarray(getattr(sol, "order_var", ()), int)
     exact = _rl.exact() and Pinf is None and P0_init is None and np.ndim(Qs) == 2 and not want_decomp and ov_.size == n
