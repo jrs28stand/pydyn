@@ -1853,15 +1853,19 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
         why = "filter_covariance with the inversion filter"
     elif opts["heteroskedastic_filter"] and bool(occ.get("smoother.inversion_filter")):
         why = "heteroskedastic_filter with the inversion filter"
-    elif opts["diffuse_filter"] or int(opts["lik_init"]) not in (1, 2) or int(opts["kalman_algo"]) in (3, 4):
-        why = "the diffuse filter (lik_init=3)"
+    elif int(opts["lik_init"]) not in (1, 2, 3):
+        why = f"lik_init={int(opts['lik_init'])}"
+    elif int(opts["kalman_algo"]) in (3, 4) and not (opts["diffuse_filter"] or int(opts["lik_init"]) == 3):
+        why = f"kalman_algo={int(opts['kalman_algo'])} without the diffuse filter"
+    elif (opts["diffuse_filter"] or int(opts["lik_init"]) == 3) and bool(occ.get("smoother.inversion_filter")):
+        why = "the diffuse filter with the inversion filter"
     if why:
         raise SmootherError(f"the OccBin smoother with {why} is not supported by pydyn" if not loglinear else why)
     # obc_filter='enkf': the ensemble smoother; its result takes the route of the inversion filter's (smoothed states, shocks and
     # initial state; no piecewise-Kalman fields)
     enkf = getattr(estimation, "obc_filter", None) in ("enkf", "particle") and theta is not None       # 'particle' refuses
     ivf = bool(occ.get("smoother.inversion_filter")) or enkf
-    lik_init = int(opts["lik_init"])
+    lik_init = 3 if opts["diffuse_filter"] else int(opts["lik_init"])
     qz = opts["qz_criterium"]
     qz = (1 - 1e-6 if lik_init == 1 else 1 + 1e-6) if qz is None else qz         # select_qz_criterium_value.m
     try:
@@ -1920,7 +1924,7 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
                                  Harvey_scale_factor=float(opts["Harvey_scale_factor"]), kalman_tol=float(opts["kalman_tol"]),
                                  want_V=bool(opts["smoothed_state_uncertainty"]), initial_state=a0, Qvec=Qvec,
                                  nk=max(opts["filter_step_ahead"] or [1]), want_PK=bool(opts["filter_covariance"]),
-                                 redux=bool(opts["smoother_redux"]))
+                                 redux=bool(opts["smoother_redux"]), diffuse_kalman_tol=float(opts["diffuse_kalman_tol"]))
     except (OccbinError, NotImplementedError) as exc:
         raise SmootherError(str(exc)) from None
     if opts["smoother_redux"]:

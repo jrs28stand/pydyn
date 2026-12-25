@@ -43,7 +43,7 @@ Every row below was checked on 2026-12-25 by running a small case. The last colu
 | Estimation | `analytic_derivation` with missing observations unless `kalman_algo=2` | (a) |
 | Estimation | Pruning with `cpf`, `gf`, `gmf`, `nlkf`; a smoother for the nonlinear filters other than pydyn's ensemble smoother (`filter_algorithm='enkf'`; `docs/NONLINEAR_FILTERS.md`) | (a) |
 | Estimation | `prefilter` with the nonlinear filters (order 2 and above); `smoother`, `forecast`, filtered variables there are ignored with a warning, as Dynare ignores them | (a) |
-| OccBin | The OccBin smoother with `filter_step_ahead` beyond 1, `filter_covariance` or the diffuse filter. Dynare runs all three | (c) 6 h together |
+| OccBin | The particle filter with `heteroskedastic_filter` (pydyn draws its particles with constant shock variances) | (c) 3 h |
 | OccBin | `filtered_vars` and the covariances with the inversion filter (Dynare switches them off), `loglinear` (Dynare's results are incoherent) | (a) |
 | OccBin | Particle filter: the six diagnostic figures that Dynare draws only under MATLAB (`docs/OCCBIN_PPF.md`) | (a), not verifiable under Octave |
 | OccBin | `occbin.make_chart` (the free-form chart helper) draws nothing and warns; `occbin_graph`, `occbin.plot_regimes` and `occbin.plot_irfs` are drawn | (c) 3 h |
@@ -129,6 +129,20 @@ Reproduced by default, without a switch, because they are intended or the owner 
 **Dynare's own test suite**
 - Several test files call functions absent from 7.2.
 - Some files are missing from `meson.build`.
+
+## OccBin smoother: forecasts, covariances, diffuse filter (25 Dec 2026)
+
+`filter_step_ahead`, `filter_covariance`, `smoother_redux` and the diffuse filter work with the OccBin smoother, checked against
+Octave (`tests/test_occbin_smoother_fsa.py`).
+
+- Until 25 December 2026 the OccBin likelihood and smoother ignored `heteroskedastic_filter` without saying so (constant shock
+  variances). Fixed.
+- As Dynare, the k-step covariances beyond one step use the shock impact matrix and the shock covariance of the next period at
+  every step (`kalman_update_algo_3.m`). It looks wrong when the regime or the variances change. For the owner's ruling.
+- With `smoother_redux` and the diffuse filter Dynare can stop with a singular-F error from its linear smoother where pydyn
+  (which runs that one univariate) returns results.
+- When the smoother is close to singular (for example two observed variables driven by one shock while the constraint binds),
+  rounding decides the smoothed values of weakly identified variables: agreement with Dynare is then about 1e-4, not 1e-7.
 
 ## OccBin's piecewise Kalman filter is not bit for bit in Octave mode
 

@@ -1,4 +1,5 @@
 """The OccBin smoother with ``filter_step_ahead``, ``filter_covariance``, ``smoother_redux`` and ``heteroskedastic_filter``, and the
+diffuse filter (d2 to d6), and the
 piecewise Kalman filter likelihood with ``heteroskedastic_filter``, against Dynare 7.2 under Octave 8.4
 (tests/data/occbin_smoother_fsa: a zero lower bound that binds in many periods)."""
 import shutil
@@ -14,9 +15,9 @@ DATA = Path(__file__).resolve().parent / "data" / "occbin_smoother_fsa"
 pytestmark = pytest.mark.filterwarnings("ignore")
 
 
-@pytest.mark.parametrize("case", ["fsa", "v2", "v4d", "het1", "e3"])
+@pytest.mark.parametrize("case", ["fsa", "v2", "v4d", "het1", "e3", "d2", "d3", "d4", "d6"])
 def test_matches_dynare(tmp_path, case):
-    for f in ("simdata.mat", case + ".mod"):
+    for f in ("simdata.mat", "simlp.mat", "simlp3.mat", "simnan.mat", case + ".mod"):
         shutil.copy(DATA / f, tmp_path)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")

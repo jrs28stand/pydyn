@@ -14,7 +14,7 @@ Left out: the `ms.*` and `heterogeneity.*` fields.
 
 | Class | Rows |
 |---|---|
-| A (clear-cut), still open | 5 |
+| A (clear-cut), still open | 4 |
 | B (judgement), still open | 3 (B2, B5, B7; B4 in part) |
 | C (keep refusing) | 23 |
 
@@ -48,10 +48,8 @@ the `occbin_setup` particle-filter sub-settings.
   with `filter_decomposition`; and a diffuse phase together with correlated measurement errors.
 
 - **OccBin smoother with `heteroskedastic_filter` and with `observation_trends`** works and matches Octave
-  (`tests/test_occbin_smoother_opts.py`). Still refused: `filter_step_ahead` beyond 1 and `filter_covariance` (they need
-  the k-step forecasts and covariances of every regime update inside the piecewise Kalman filter, its compiled part
-  included: about a day's work for two rarely used outputs) and the diffuse filter (pydyn has no diffuse piecewise
-  Kalman smoother).
+  (`tests/test_occbin_smoother_opts.py`). `filter_step_ahead`, `filter_covariance` and
+  the diffuse filter are done too (`tests/test_occbin_smoother_fsa.py`, docs/GAPS.md).
 
 - **`occbin.plot_irfs` and `occbin.plot_regimes`** draw their figures and LaTeX files (`tests/test_occbin_plots.py`).
   `plot_regimes` used to be skipped without a word. `occbin.make_chart` still draws nothing.
@@ -90,7 +88,6 @@ The other rows of this table are done (see the two "Done" sections).
 |---|---|---|---|---|
 | Estimated initial states with: the slice sampler's `maximize` and multimodal rotated options, prior restrictions | Rare combinations. (With the heteroskedastic or the diffuse filter Dynare stops, and so does pydyn; newrat cannot occur: the option is for the slice sampler only) | works or unknown (S, not run) | partly | left refused: more than two hours |
 | `options_.plot_shock_decomp.q2a` | Annual squeeze of a quarterly realtime decomposition | works (S) | no: needs `annualized_shock_decomposition.m` (340 lines), `quarterly2annual` and the `aoa` plot, which only act on a realtime decomposition. Left refused: more than two hours | large, 4 h |
-| OccBin smoother with `filter_step_ahead` > 1, `filter_covariance`, diffuse filter | Smoother outputs under occasionally binding constraints | works (S; GAPS) | linear versions only | large, 6 h |
 | `occbin.make_chart` | Free-form chart helper | works (S) | draws nothing | medium, 3 h |
 | The rest of `dseries` (`chain`, `backcast`, `insert`, other filters, tags, spreadsheets) | Rare transformations and formats | works | the common ones are done | large, 4 h; left refused |
 
