@@ -950,8 +950,9 @@ def jumping_covariance(est, kind="hessian", inv_hessian=None, as_dynare=None, re
     n = est.n
     if isinstance(kind, str) and kind == "hessian":
         if inv_hessian is None:
-            raise ValueError("mcmc_jumping_covariance='hessian' needs the inverse Hessian: pass cov=... or a "
-                             "ModeResult with an inverse Hessian")
+            raise ValueError("mcmc_jumping_covariance='hessian' needs the inverse of the Hessian at the mode, and there is "
+                             "none: the Hessian is not positive definite or was not computed (cova_compute=0, or no mode). "
+                             + est.NOT_PD_REMEDY)
         return np.asarray(inv_hessian, float)
     if isinstance(kind, str) and kind == "prior_variance":
         p2 = np.asarray(est.prior.p2, float)

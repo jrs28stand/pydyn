@@ -3475,7 +3475,8 @@ class Estimation:
 
     def laplace(self, theta, inv_hessian) -> float:
         """Laplace approximation of the log marginal data density."""
-        stdh = np.sqrt(np.diag(inv_hessian))
+        with np.errstate(invalid="ignore"):                  # a negative variance: NaN, said by _check_hessian
+            stdh = np.sqrt(np.diag(inv_hessian))
         if np.any(~np.isfinite(stdh)) or not _ispd(inv_hessian):
             return np.nan
         logdet = np.log(np.linalg.det(inv_hessian / np.outer(stdh, stdh))) + 2 * np.sum(np.log(stdh))
@@ -4047,7 +4048,29 @@ class Estimation:
                 mode.hessian = self.hessian(mode.x)
         return mode
 
+    #: what to do about a Hessian at the mode that is not positive definite (the warning and the samplers' error)
+    NOT_PD_REMEDY = ("Try mode_compute=5 (or another optimiser, or other starting values in estimated_params_init). To sample "
+                     "anyway, give the proposal covariance with the estimation option mcmc_jumping_covariance "
+                     "(prior_variance, identity_matrix or a file; cov= from Python).")
+
+    def _check_hessian(self, mode: ModeResult):
+        """check_hessian_at_the_mode.m: ``chol(hh)``.  Where it fails the search has not found a maximum: a warning, and
+        ``success=False``.  As Dynare, the run goes on."""
+        hh = np.asarray(mode.hessian, float)
+        try:
+            if not np.isfinite(hh).all():
+                raise np.linalg.LinAlgError
+            np.linalg.cholesky(hh)
+        except np.linalg.LinAlgError:
+            text = ("the mode search has not succeeded: (minus) the Hessian at the mode is not positive definite, so the "
+                    "standard deviations and the Laplace approximation are not valid")
+            mode.success = False
+            mode.message = "; ".join(m for m in (mode.message, text) if m)
+            from .dynare_bugs import warn_outer           # said even where a caller silences warnings (pydyn.dynare)
+            warn_outer(f"estimation: {text}. {self.NOT_PD_REMEDY}", UserWarning, stacklevel=3)
+
     def _finish_hessian(self, mode: ModeResult):
+        self._check_hessian(mode)
         if np.isfinite(mode.hessian).all() and np.all(np.diag(mode.hessian) > 0):
             mode.inv_hessian = self.inverse_hessian(mode.hessian)
             if self.prior.is_bayesian:
@@ -4294,7 +4317,12 @@ class Estimation:
                 kind = o["mcmc_jumping_covariance"] if jumping_covariance is None else jumping_covariance
                 inv_h = mode.inv_hessian if isinstance(mode, ModeResult) else None
                 cov = _post.jumping_covariance(self, kind, inv_h)
-            d = np.linalg.cholesky(np.asarray(cov, float)).T          # upper factor, d' d = cov
+            try:
+                d = np.linalg.cholesky(np.asarray(cov, float)).T      # upper factor, d' d = cov
+            except np.linalg.LinAlgError:
+                raise EstimationError("chol: input matrix must be positive definite: the proposal covariance (by default the "
+                                      "inverse of the Hessian at the mode) is not positive definite. "
+                                      + self.NOT_PD_REMEDY) from None
             if np.any(xmode < lb) or np.any(xmode > ub):
                 raise EstimationError("the mode is outside the prior bounds")
             target = o["mh_tune_jscale"] if tune_jscale is None else tune_jscale
