@@ -204,3 +204,20 @@ The filters without particles have no usable likelihood on nkbase when they are 
 1 to 3 even at the true parameters: method a -1e22 (told 1e-6 of the variance: -5e5; 1e-4: -8e3; 0.1%: -1.2e3; the true 1%: -583),
 method b none.  With as many shocks as observables, nothing else can take up what the model misses.  A log likelihood below -1e12 is
 recorded as "no likelihood".  On sw and borrow the same cases have usable optima.
+
+## The corrected particle filter (26 December, 02:00)
+
+pydyn main 53557ef corrects two faults of the particle filter (the start did not look at the first data; one uniform number for ancestor
+and component).  Old against new at the truth, order 2, 1,000 particles, 1% ME, standard deviation of the log likelihood across seeds:
+
+| model, dataset | seeds | old | new | log of the mean likelihood, old / new |
+|---|---|---|---|---|
+| borrow 1 | 20 | 0.31 | 0.28 | -954.25 / -954.19 |
+| borrow 2 | 20 | 0.33 | 0.34 | -941.11 / -941.21 |
+| nkbase 1 | 40 | 4.33 (one collapse left out) | 1.06 | -482.29 / -482.40 |
+| nkbase 2 | 40 | 2.57 | 1.01 | -506.16 / -508.08 |
+| sw 1 | 12 | 3.39 | 1.41 | -989.75 / -991.90 |
+
+Methods a, b, e give the same numbers with it: 8 stored fits per model re-evaluated (b: to 1e-9; a: equal when run through the stored
+library, up to 7e6 in one exploded nkbase likelihood told no measurement error otherwise; e: equal).  Methods c and d use it from here on
+(queue.sh), with 2 filters averaged instead of 4 on nkbase; all c and d fits are made again.

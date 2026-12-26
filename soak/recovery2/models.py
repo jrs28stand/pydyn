@@ -135,7 +135,8 @@ def to_th(nm, x):
 
 def _commit():
     import subprocess
-    r = subprocess.run(["git", "-C", str(Path(__file__).resolve().parents[2]), "log", "-1", "--format=%h", "--", "pydyn"],
+    import pydyn
+    r = subprocess.run(["git", "-C", str(Path(pydyn.__file__).resolve().parents[1]), "log", "-1", "--format=%h", "--", "pydyn"],
                        capture_output=True, text=True)
     return r.stdout.strip() or "?"
 

@@ -43,7 +43,7 @@ def kalman(tr, rows, Y, R, Q):
     return np.array(out)
 
 
-FILTERS = dict(borrow=1, nkbase=4, sw=4)   # independent particle filters averaged (methods c, d)
+FILTERS = dict(borrow=1, nkbase=2, sw=2)   # independent particle filters averaged (c, d); 4 before the filter was corrected
 COLLAPSE = 50.0          # log points below the ensemble filter at which a particle likelihood counts as a collapse
 
 class Problem:
