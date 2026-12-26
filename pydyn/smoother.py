@@ -1576,7 +1576,9 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
     if occ is not None:
         return _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys, params, loglinear, obs_const,
                               trend, trend_coeff, with_trend, sol, loaded, first, pset, theta, estimation,
-                              time_varying_q() if opts["heteroskedastic_filter"] else None, _occbin_initial_state)
+                              time_varying_q() if opts["heteroskedastic_filter"] else None, _occbin_initial_state,
+                              first_date=_data_date(src, model, xls, first),
+                              given=estimation is None and _loaded is None)
 
     # ---- state space
     Z = np.zeros((pp, n))
@@ -1843,8 +1845,19 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
     return res
 
 
+def _data_date(src, model, xls, first_obs):
+    """The date of the first smoothed period of a data file, or None."""
+    if not isinstance(src, (str, Path)):
+        return None
+    from .dates import data_start_date
+    base = Path(model.json_dir).parents[2] if hasattr(model, "json_dir") else None
+    start = data_start_date(src, base, (xls.get("xls_sheet"), xls.get("xls_range")))
+    return None if start is None else start + (first_obs - 1)
+
+
 def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys, params, loglinear, obs_const, trend,
-                   trend_coeff, with_trend, sol, loaded, first, pset, theta, estimation, Qvec=None, initial_state=None):
+                   trend_coeff, with_trend, sol, loaded, first, pset, theta, estimation, Qvec=None, initial_state=None,
+                   first_date=None, given=False):
     """The OccBin smoother (``occbin.DSGE_smoother`` as dynare_estimation_1.m calls it), as a :class:`SmootherResult`; the
     :class:`pydyn.occbin_filter.OccbinSmootherResult` is ``res.occbin``.  ``occ``: the OccBin options (``occbin_filter.occbin_options``)."""
     from . import occbin_filter as _of
@@ -1933,7 +1946,10 @@ def _smooth_occbin(model, opts, occ, Q, Hme, Yd, di_list, mf, varobs, names, ys,
                                  Harvey_scale_factor=float(opts["Harvey_scale_factor"]), kalman_tol=float(opts["kalman_tol"]),
                                  want_V=bool(opts["smoothed_state_uncertainty"]), initial_state=a0, Qvec=Qvec,
                                  nk=max(opts["filter_step_ahead"] or [1]), want_PK=bool(opts["filter_covariance"]),
-                                 redux=bool(opts["smoother_redux"]), diffuse_kalman_tol=float(opts["diffuse_kalman_tol"]))
+                                 redux=bool(opts["smoother_redux"]), diffuse_kalman_tol=float(opts["diffuse_kalman_tol"]),
+                                 first_date=first_date if first_date is not None else getattr(estimation, "first_date", None),
+                                 final=given or (theta is not None and getattr(estimation, "periodic_final", None) is not None
+                                                 and np.array_equal(theta, estimation.periodic_final)))
     except (OccbinError, NotImplementedError) as exc:
         raise SmootherError(str(exc)) from None
     if opts["smoother_redux"]:

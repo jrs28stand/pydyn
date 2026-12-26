@@ -1527,9 +1527,14 @@ false` rejects such parameter vectors, which is the way of the paper behind the 
 - once per run and model, when the likelihood, filter or smoother first accepts a period whose search cycled, naming the periods;
 - after the mode search and after the chains (`OccbinEstimation.mode`, `.sample`, and `pydyn.dynare()`), how many of the evaluated parameter vectors had a
   cycle, and whether the mode has one and where (also in `est.periodic_report`);
+- with Dynare's OccBin particle filter, a warning of its own, naming the periods in which its piecewise Kalman filter pass or any particle's update
+  cycled;
+- where the parameter vector is the given one (`calib_smoother`, `smooth()`, and `pydyn.dynare()` with `mode_compute=0` and no chains), that this result
+  has such periods, instead of "the first case";
 - `PKFResult.periodic_periods` and `OccbinSmootherResult.periodic_periods` hold the periods (from 1). `oo_` is as Dynare's.
 
 **The option.** From Python `OccbinEstimation(model, occbin={"filter.periodic_solution_state": "last_update"})`; in a `.mod` file
 `options_.occbin.filter.periodic_solution_state = 'last_update';` (`occbin_setup` has no such option). It is refused with `replicate_dynare_bugs=True`. It acts on
-the piecewise Kalman filter and smoother, compiled and numpy code, and on the updates inside Dynare's OccBin particle filter (not measured there; that
-filter does not warn). It does not concern the inversion filter or `obc_filter='enkf'`/`'particle'`. Without a cycle it changes no bit.
+the piecewise Kalman filter and smoother, compiled and numpy code, and on the updates inside Dynare's OccBin particle filter. There it gains little: on
+44 such samples (1,000 particles, against pydyn's particle filter) it is nearer in 25, further in 5 and within 0.5 in 14, but the median error is 11
+log points without it and 12 with it (the piecewise Kalman filter: 18 and 2.5). It does not concern the inversion filter or `obc_filter='enkf'`/`'particle'`. Without a cycle it changes no bit.

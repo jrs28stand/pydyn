@@ -396,6 +396,7 @@ class Pkf:
                 self.reg[i] = self.core.node(g)
         ints = [ctx.r.astype(np.int32), z, nd, di]
         self.keep = (ints, mats, out, cyc)
+        self.cyc = cyc
         self.c = _Pkf(ctx.mm, pp, last, int(ctx.sim["periods"]), int(o["likelihood.max_number_of_iterations"]),
                       int(o["likelihood.first_period_binding_regime_allowed"]),
                       int(o["likelihood.number_of_initial_periods_with_extra_regime_guess"]), int(bool(o["likelihood.brute_force_regime_guess"])),

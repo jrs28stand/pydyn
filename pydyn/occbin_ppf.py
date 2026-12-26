@@ -324,6 +324,7 @@ class _Updater:
         mm = ctx.mm
         self.zero = np.zeros((mm, mm))
         self.kernel = None
+        self.cycled = None                                   # (periods,): particle updates whose regime search cycled
         if shared is not None:
             from . import occbin_kernel as _ok
             try:
@@ -347,6 +348,8 @@ class _Updater:
             res = _of._engine(ctx, self.t, step, self.regimes0)
         if res.error_flag:
             return np.nan, res.error_flag, None, None, None
+        if res.cycled and self.cycled is not None:
+            self.cycled[self.i] += 1
         return res.lik, 0, res.regimes[0], res.a[:, 0], res.etahat
 
     @property
@@ -915,7 +918,7 @@ def _smoothed(ctx, res, i, Y, data_index):
 
 
 def particle_filter(ctx, Y, a, P, data_index=None, presample=0, kalman_tol=1e-10, base_value=None, lik_init=1, harvey=10.0, riccati_tol=1e-6,
-                    no_more_missing=1, python=False):
+                    no_more_missing=1, python=False, first_date=None, final=False):
     """missing_observations_kalman_filter.m with ``options_.occbin.filter.particle.status`` or ``.init_periods_using_particles``: the piecewise
     Kalman filter's :class:`~pydyn.occbin_filter.PKFResult` with the particle filter's likelihood terms.  Also: ``particles`` (per period: likelihood
     terms, effective sample, iterations, regimes of the particles), ``use_pkf`` and ``figures``."""
@@ -946,6 +949,7 @@ def particle_filter(ctx, Y, a, P, data_index=None, presample=0, kalman_tol=1e-10
     S = None
     base = ctx.base
 
+    cycled = np.zeros(last, int)            # particle updates whose regime search cycled, per period (compiled ones: shared.cyc)
     shared = None
     if not python and (status or init):
         from . import occbin_kernel as _ok
@@ -974,6 +978,7 @@ def particle_filter(ctx, Y, a, P, data_index=None, presample=0, kalman_tol=1e-10
                     rule2 = ((ctx.T0, ctx.R0, np.zeros(ctx.mm)) if prev is None else ctx.rule(prev[1]) if len(prev) == 2 else prev[1:])
                 step, up, V1 = _smoothed(ctx, res, i, Y, data_index)
                 updater = _Updater(ctx, run.table, i, Y, data_index, regy, reg0, rule2, shared)
+                updater.cycled = cycled
                 period = _Period(run, i, updater, (likx, step.a_prev, step.P_prev, res.P0[i], up["alphahat"], V1))
                 run.a1y, run.P1y = up["a1"][:, 1], up["P1_2"]
                 with np.errstate(all="ignore"):
@@ -1001,6 +1006,11 @@ def particle_filter(ctx, Y, a, P, data_index=None, presample=0, kalman_tol=1e-10
     res.LIK = _of._seqsum_half(lik, presample) if _rl.exact() else float(np.sum(res.lik[presample:]))
     res.regimes = res.regimes[:last]
     res.particles, res.use_pkf, res.figures, res.states = run.history, use_pkf, run.figures, S
+    if shared is not None:
+        cycled += shared.cyc
+    res.periodic_periods = np.union1d(res.periodic_periods, np.flatnonzero(cycled) + 1).astype(int)
+    if np.isfinite(res.LIK):
+        _of.periodic_solution_warning(ctx.ob.model, res.periodic_periods, first_date, ctx.o, ppf=True, final=final)
     return res
 
 

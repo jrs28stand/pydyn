@@ -1751,6 +1751,7 @@ static int particle(work_t *q, const part_t *a, const double *yhat, algo_t **bes
     if (!st) { *best = q->xs[0]; *lik = q->xs[0]->lik; }
     else if (st > PYTHON) st = engine(z, a->i + 1, q->T0, q->R0, q->Cb, q->T2, q->R2, a->C2, q->xs, best, lik);
     if (!st && isnan(*lik)) return PYTHON;
+    if (!st && (*best)->cycled) q->c.cyc[a->i]++;        /* (work_open: q->c is a copy, cyc the shared array) */
     return st;
 }
 

@@ -808,6 +808,11 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                     est.x0 = np.asarray(est.load_mode(est.options["mode_file"], partial=True)[0], float)
                 self._refuse_selected_variables(est, mh_replic)
                 self._attach_prior_restrictions(est)
+                if getattr(m, "occbin_constraints", None) and not particle and str(est.options["mode_compute"]) == "0" \
+                        and not ((mh_replic > 0 or smc or dime or self.opt_flag("load_mh_file")) and est.prior.is_bayesian):
+                    # no optimiser and no chain: the evaluation at the given vector is the result (a periodic solution says so)
+                    est.periodic_final = np.array(est.load_mode(est.options["mode_file"], partial=True)[0]
+                                                  if est.options["mode_file"] else est.x0, float)
                 self._initial_estimation_checks(est)
                 if particle and not smc and not dime and str(est.options["mode_compute"]) != "11":
                     self._particle_check_likelihood(est)

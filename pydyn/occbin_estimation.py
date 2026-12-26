@@ -242,6 +242,8 @@ class OccbinEstimation(Estimation):
         self._periodic_counts = _Counts()
         #: the last report of :meth:`mode` or :meth:`sample`: dict(evaluated, cycled, mode_periods)
         self.periodic_report = None
+        #: the parameter vector whose evaluation is the result (pydyn.dynare() with mode_compute=0 and no chains), else None
+        self.periodic_final = None
         if self._obc_method == "news" and not self.inversion_filter and self.obc_filter not in SIMULATED:
             raise EstimationError(_PKF_NEWS_MSG)
 
@@ -450,7 +452,7 @@ class OccbinEstimation(Estimation):
         filt = _of.piecewise_kalman_filter
         if _ppf.requested(self.occbin_options):
             filt = _ppf.particle_filter
-        kw = {} if filt is not _of.piecewise_kalman_filter else {"first_date": getattr(self, "first_date", None)}
+        kw = dict(first_date=getattr(self, "first_date", None), final=self._is_periodic_final(theta))
         res = filt(ctx, Y, a, P, self._data_index, int(o["presample"]), o["kalman_tol"], **kw, base_value=base_value, lik_init=lik_init, harvey=float(o["Harvey_scale_factor"]),
                                           riccati_tol=float(o["riccati_tol"]), no_more_missing=int(self._no_more_missing))
         res.occbin, res.context = ctx.ob, ctx
@@ -549,6 +551,8 @@ def _with_periodic_report(method, what):
 
 def _report_periodic(self, what, evaluated, cycled, x):
     """Warn how many of the vectors evaluated in ``what`` had a cycle, and whether the mode ``x`` has one and where."""
+    if not evaluated or self.periodic_final is not None:      # no piecewise Kalman filter; or the first warning is about the result
+        return
     if getattr(self.model, "_replicate_dynare_bugs", False):
         return
     periods = None
@@ -570,6 +574,11 @@ def _report_periodic(self, what, evaluated, cycled, x):
                f"parameter vectors.{at_mode}", _of.PeriodicSolutionWarning)
 
 
+def _is_periodic_final(self, theta):
+    return self.periodic_final is not None and np.array_equal(theta, self.periodic_final)
+
+
+OccbinEstimation._is_periodic_final = _is_periodic_final
 OccbinEstimation.periodic_reporting = _periodic_reporting
 OccbinEstimation._report_periodic = _report_periodic
 OccbinEstimation.mode = _with_periodic_report(Estimation.mode, "mode search")
@@ -698,7 +707,7 @@ def _occbin_smoother_method(self, theta, inversion_filter=None, _no_init_states=
     return _of.occbin_smoother(ob, Y, Q, Hm, self._obs_decl, self.occbin_options, self._data_index,
                                lik_init=int(o["lik_init"]), qz_criterium=o["qz_criterium"],
                                Harvey_scale_factor=o["Harvey_scale_factor"], kalman_tol=o["kalman_tol"], initial_state=a0, want_V=want_V,
-                               Qvec=self._qvec(Q), first_date=getattr(self, "first_date", None))
+                               Qvec=self._qvec(Q), first_date=getattr(self, "first_date", None), final=self._is_periodic_final(theta))
 
 
 def _occbin_shock_decomposition_method(self, theta, smoother_result=None, tinit=1):

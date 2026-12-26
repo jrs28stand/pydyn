@@ -74,22 +74,34 @@ def period_names(periods, first_date=None, most=10) -> str:
     return ", ".join(shown) + (f" and {len(periods) - most} more" if len(periods) > most else "")
 
 
-def periodic_solution_warning(model, periods, first_date, options):
+def data_date(first_date):
+    """``first_date``, or None where the data have no dates (dseries then counts from 1Y)."""
+    return None if first_date is None or (first_date.freq == 1 and first_date.time < 1000) else first_date
+
+
+def periodic_solution_warning(model, periods, first_date, options, ppf=False, final=False):
     """Say, once per model, that the filter or smoother accepted periods whose regime search cycled.  Nothing under
-    ``replicate_dynare_bugs``."""
-    if not len(periods) or getattr(model, "_replicate_dynare_bugs", False) or model.__dict__.get("_pkf_cycle_said"):
+    ``replicate_dynare_bugs``.  ``ppf``: Dynare's OccBin particle filter.  ``final``: the parameter vector is the given one, so this is
+    the result (else it may be one of the many an estimation tries)."""
+    key = f"_{'ppf' if ppf else 'pkf'}_cycle_said{'_final' if final else ''}"
+    if not len(periods) or getattr(model, "_replicate_dynare_bugs", False) or model.__dict__.get(key):
         return
-    model.__dict__["_pkf_cycle_said"] = True
+    model.__dict__[key] = True
     from .dynare_bugs import warn_outer
+    first_date = data_date(first_date)
     last = periodic_solution_state(options, model) == "last_update"
     state = ("You chose filter.periodic_solution_state = 'last_update': the filtered state there is pydyn's, not Dynare's; this is not "
              "supported by theory and can still be far off." if last else
              "Dynare's result, which is what you have, can be off by many log points in and after these periods, above all with little data.")
+    who = ("Dynare's OccBin particle filter (ppf): the search for the regime cycled (a periodic solution), in its piecewise Kalman filter "
+           "pass or in the updates of particles," if ppf else
+           "piecewise Kalman filter: the search for the regime cycled (a periodic solution)")
+    which = ("This is the result at the given parameter vector: it has such periods. " if final else
+             "(This is the first case: in an estimation it need not be the result, since many parameter vectors are tried"
+             + ("" if ppf else "; pydyn counts them and reports at the end of the mode search and of the chains") + ".) ")
     warn_outer(
-        f"piecewise Kalman filter: the search for the regime cycled (a periodic solution) in period(s) {period_names(periods, first_date)}"
-        f"{'' if first_date is not None else ' (counted from the first observation)'}. No regime there agrees with the data. {state} "
-        "(This is the first case: in an estimation it need not be the result, since many parameter vectors are tried; pydyn counts them "
-        "and reports at the end of the mode search and of the chains.) Best avoid it: look at the parameters, the data in those periods "
+        f"{who} in period(s) {period_names(periods, first_date)}{'' if first_date is not None else ' (counted from the first observation)'}. "
+        f"No regime there agrees with the data. {state} {which}Best avoid it: look at the parameters, the data in those periods "
         "and the sample. filter.periodic_solution = false rejects such parameter vectors, as in the paper behind the filter (Giovannini, "
         "Pfeiffer and Ratto 2021); compare with obc_filter='particle'"
         f"{'' if last else chr(59) + ' or try filter.periodic_solution_state = ' + chr(39) + 'last_update' + chr(39)}. "
@@ -1626,7 +1638,7 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
 
 
 def piecewise_kalman_filter(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, kalman_tol=None, first_date=None,
-                            **kw) -> PKFResult:
+                            final=False, **kw) -> PKFResult:
     """missing_observations_kalman_filter.m with ``occbin_.status`` (the likelihood of
     dsge_likelihood.m): ``Y`` (pp x T) observations minus their steady state (and trends), ``a``/``P``
     the initial prediction and covariance (period 1). ``LIK`` is minus the log likelihood."""
@@ -1636,7 +1648,7 @@ def piecewise_kalman_filter(ctx: _PKFContext, Y, a, P, data_index=None, presampl
     if not res.error_code:
         res.regimes = res.regimes[:Y.shape[1]]
         if not res.rejected_at and np.isfinite(res.LIK):
-            periodic_solution_warning(ctx.ob.model, res.periodic_periods, first_date, ctx.o)
+            periodic_solution_warning(ctx.ob.model, res.periodic_periods, first_date, ctx.o, final=final)
     return res
 
 
@@ -1866,7 +1878,7 @@ class OccbinSmootherResult:
 
 def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None, lik_init=1, qz_criterium=1 - 1e-6,
                     Harvey_scale_factor=10.0, kalman_tol=1e-10, want_V=False, initial_state=None, Qvec=None, nk=1,
-                    want_PK=False, redux=False, diffuse_kalman_tol=1e-6, first_date=None) -> OccbinSmootherResult:
+                    want_PK=False, redux=False, diffuse_kalman_tol=1e-6, first_date=None, final=False) -> OccbinSmootherResult:
     """OccBin smoother: Dynare's ``occbin.DSGE_smoother`` (with the default ``smoother_redux = false``:
     all endogenous variables are filter states). ``Y`` (pp x T) observations minus their steady
     state, ``Q`` covariance of the shocks, ``H`` of the measurement errors, ``obs_idx`` declaration
@@ -2163,7 +2175,7 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
         linear_smoothed=to_decl(lin_alpha).T, linear_shocks=lin_eta.T, linear_updated=to_decl(la).T, error_flag=error_flag,
         warning_flag=warning_flag, iterations=it, regime_history_iter=regime_history0, ys=ys, converged=converged)
     res.periodic_periods = periodic.astype(int)
-    periodic_solution_warning(m, res.periodic_periods, first_date, o)
+    periodic_solution_warning(m, res.periodic_periods, first_date, o, final=final)
     res.dr = dict(alphahat=alphahat, etahat=etahat, alphahat0=alphahat0, ahat=ahat, aK=aK, PK=PK, P=P_out if want_PK else None, T0=T0, R0=R0,
                   lin_alphahat=lin_alpha, lin_etahat=lin_eta, lin_alphahat0=lin_alpha0, lin_ahat=la, lin_aK=linK,
                   V=V, V0=V0, lin_V=lin_V if want_V else None, lin_V0=lin_V0 if want_V else None,

@@ -212,3 +212,71 @@ def test_dynare_run_reports_the_mode_search_and_the_chains(ref, tmp_path):
     assert "in period(s) 2018Q4" in texts[0]
     for text, what in zip(texts[1:], ("mode search", "chains")):
         assert f"{what}: the regime search cycled" in text and "evaluated parameter vectors. The mode itself has one, in period(s) 2018Q4" in text
+
+
+PPF = {"filter.particle.status": True, "filter.particle.number_of_particles": 100}
+
+
+def test_particle_filter_warns_once(model, ref, path):
+    model.__dict__.pop("_ppf_cycle_said", None)
+    est = estimation(model, ref["data"], **PPF)
+    res, texts = recorded(lambda: est.run_filter(THETA))
+    assert len(texts) == 1 and texts[0].startswith("Dynare's OccBin particle filter (ppf)")
+    assert 76 in res.periodic_periods.tolist() and f"in period(s) {of.period_names(res.periodic_periods)}" in texts[0]
+    again, texts = recorded(lambda: est.run_filter(THETA))
+    assert texts == [] and again.LIK == res.LIK
+    model.__dict__.pop("_ppf_cycle_said")
+
+
+def test_particle_updates_that_cycle_are_counted(model, ref, path, monkeypatch):
+    """The periods of the particle updates, apart from those of the filter's own pass (here silenced)."""
+    real = of._pkf_forward
+
+    def no_pkf_periods(*a, **k):
+        res = real(*a, **k)
+        res.periodic_periods = np.zeros(0, int)
+        return res
+    monkeypatch.setattr(of, "_pkf_forward", no_pkf_periods)
+    model.__dict__.pop("_ppf_cycle_said", None)
+    res, texts = recorded(lambda: estimation(model, ref["data"], **PPF).run_filter(THETA))
+    assert len(res.periodic_periods) and len(texts) == 1
+    PARTICLE_PERIODS.setdefault("first", res.periodic_periods.tolist())
+    assert res.periodic_periods.tolist() == PARTICLE_PERIODS["first"]            # compiled and numpy count the same periods
+    model.__dict__.pop("_ppf_cycle_said")
+
+
+PARTICLE_PERIODS = {}
+
+
+def test_undated_data_are_numbered():
+    from pydyn.dates import Date
+    assert of.data_date(Date.parse("1Y") + 3) is None and of.data_date(None) is None
+    assert of.data_date(Date.parse("2009Q1")) == Date.parse("2009Q1")
+
+
+def dated_model(ref, folder, command, dates=True):
+    """occest_nkm with a data file (dated or not) and ``command`` in place of its estimation statement."""
+    head = ["dates"] if dates else []
+    rows = [",".join(head + ["yg", "inom", "pi"])]
+    for i, r in enumerate(ref["data"]):
+        rows.append(",".join(([f"{2000 + i // 4}Q{i % 4 + 1}"] if dates else [])
+                             + ["NaN" if np.isnan(v) else repr(float(v)) for v in r]))
+    (folder / "dataobsfile.csv").write_text("\n".join(rows) + "\n")
+    text = (HERE.parent / "reference" / "occest_nkm.mod").read_text()
+    a = text.index("estimation(datafile")
+    (folder / "t.mod").write_text(text[:a] + command + "\n" + text[text.index("\n", a) + 1:])
+    return folder / "t.mod"
+
+
+@pytest.mark.parametrize("command,dates", [
+    ("calib_smoother(datafile='dataobsfile.csv');", True),
+    ("calib_smoother(datafile='dataobsfile.csv');", False),
+    ("estimation(datafile='dataobsfile.csv', mode_compute=0, mh_replic=0, smoother, nograph, plot_priors=0);", True),
+    ("estimation(datafile='dataobsfile.csv', mode_compute=0, mh_replic=0, nograph, plot_priors=0);", True)])
+def test_dynare_run_at_a_given_vector(ref, tmp_path, command, dates):
+    """The warning speaks of this result, and names the periods by the data's dates where they have them."""
+    _, texts = recorded(lambda: pydyn.dynare(dated_model(ref, tmp_path, command, dates)))
+    assert len(texts) == 1, texts
+    assert "This is the result at the given parameter vector" in texts[0] and "first case" not in texts[0]
+    assert ("in period(s) 20" in texts[0] and "Q" in texts[0].split("period(s)")[1][:12]) == dates
+    assert ("(counted from the first observation)" in texts[0]) == (not dates)
