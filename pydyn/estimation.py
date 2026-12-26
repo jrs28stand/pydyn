@@ -1901,6 +1901,11 @@ class Estimation:
             # initial states
             if opts["endogenous_prior"]:
                 raise EstimationError("Endogenous prior not supported with non-stationary models")
+            if opts["conditional_likelihood"]:
+                from .dynare_bugs import warn_outer       # pydyn.dynare() builds this object with warnings off
+                warn_outer("estimate_initial_states_endogenous_prior: the estimated initial states do not enter this likelihood "
+                           "(conditional_likelihood), and they keep their flat prior; Dynare 7.2 does the same without saying so, and "
+                           "no chain can be run", UserWarning)
             # dsge_likelihood.m (line 845) passes the heteroskedastic Qvec (n_exo x n_exo x nobs+1) to init_state_endogenous_prior.m, whose
             # lyapunov_solver stops on R*Q*R'
             if opts["heteroskedastic_filter"]:
@@ -3057,13 +3062,23 @@ class Estimation:
             raise EstimationError(str(exc)) from None
         exact, lik_init = _rl.exact(), int(o["lik_init"])
         QQ = _rl.mtimes(_rl.mtimes(R, Q), R.T) if exact else R @ Q @ R.T
-        a0 = self._filter_initial_state(ys, params)
+        estimated = bool(self._groups["i"])
+        if estimated and return_lik:
+            raise NotImplementedError("the per-observation likelihood (return_lik) with estimated initial states is not supported")
+        # set_Kalman_starting_values.m: the estimated initial states, else a filter_initial_state block
+        a0 = self._init_state_deviation(theta, ys) if estimated else self._filter_initial_state(ys, params)
         a = np.zeros(n)
+        pos = self._restrict_columns                        # set_Kalman_starting_values.m: positions in the restricted vector
         if a0 is not None:
             a0 = np.asarray(a0, float)
-            a[self._restrict_columns] = a0[self._state_var]                     # set_Kalman_starting_values.m: positions in the restricted vector
-            if not np.array_equal(a, a0[ov]) and not dynare_bug("skew-filter-initial-state", replicate, self.model):
+            a[pos] = a0[self._state_var]
+            # with estimated initial states init_state_endogenous_prior.m also takes the covariance at these positions, so that
+            # they matter whatever the values
+            differs = (not np.array_equal(pos, inv[self._state_var])) if estimated else not np.array_equal(a, a0[ov])
+            if differs and not dynare_bug("skew-filter-initial-state", replicate, self.model):
+                pos = inv[self._state_var]
                 a = a0[ov]
+        a_tm0 = a.copy()                                    # dsge_likelihood.m: a_0_given_tm0
         try:
             if lik_init == 1:
                 P = kalman.lyapunov_solver(self.model, T, R, Q, o, QQ=QQ)
@@ -3118,6 +3133,8 @@ class Estimation:
         if np.iscomplexobj(LIK) and np.imag(LIK) != 0:
             raise _Rejected("the likelihood is complex (info 46)", 46)
         LIK = float(np.real(LIK))
+        if estimated:
+            self._lnprior_endo_init = self._init_state_endogenous_prior(a_tm0, T, R, Q, pos)          # dsge_likelihood.m line 845
         return (LIK, np.asarray(lik)[pre:]) if return_lik else LIK
 
     def _init_state_deviation(self, theta, ys):
@@ -3136,13 +3153,13 @@ class Estimation:
             a0[st] = values[st] - ys[st]
         return a0
 
-    def _init_state_endogenous_prior(self, a_tm0, T, R, Q):
+    def _init_state_endogenous_prior(self, a_tm0, T, R, Q, positions=None):
         """``init_state_endogenous_prior.m``: log density of the initial state under the Gaussian prior with the model's
         unconditional covariance (Lyapunov solution, restricted to the states, directions above ``kalman_tol`` only)."""
         o = self.options
         exact = _rl.exact()
         Pstar = kalman.lyapunov_solver(self.model, T, R, Q, o)
-        mf0 = self._restrict_columns
+        mf0 = self._restrict_columns if positions is None else positions          # bayestopt_.mf0
         P0 = Pstar[np.ix_(mf0, mf0)]
         if exact:
             U, sv, _ = _rl.svd_full(0.5 * (P0 + P0.T))
@@ -3396,6 +3413,7 @@ class Estimation:
             self.last_info, self.last_code = "above the upper bound (info 42)", 42
             self.last_penalty = _rb.sum_sq_indexed(theta[k] - ub[k])
             return -np.inf
+        self._lnprior_endo_init = None                  # set by the likelihoods that use the estimated initial states
         ll = self.log_likelihood(theta)
         if not np.isfinite(ll):
             return -np.inf
@@ -3406,7 +3424,7 @@ class Estimation:
             return -np.inf
         if self.options["endogenous_prior"]:
             lp = lp + self._endogenous_prior(theta)
-        if self._groups["i"] and not getattr(self, "_unconditional", False):
+        if self._groups["i"] and self._lnprior_endo_init is not None and not getattr(self, "_unconditional", False):
             # dsge_likelihood.m: fval = likelihood - lnpriorendoinitstate - (lnprior - lnpriorinitstate): the declared prior of the
             # 'init' parameters is replaced by the endogenous prior
             ip = self._init_prior()

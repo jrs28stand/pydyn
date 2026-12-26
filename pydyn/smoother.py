@@ -1267,7 +1267,8 @@ def _calibrated_csn(model, Q, replicate):
     return old
 
 
-def _smooth_skewed(model, opts, estimation, theta, sol, G, Hs, Q, Hme, Yd, mf, ys, params, loglinear, names, lik_init, qz):
+def _smooth_skewed(model, opts, estimation, theta, sol, G, Hs, Q, Hme, Yd, mf, ys, params, loglinear, names, lik_init, qz,
+                   init_states=False):
     """``DsgeSmoother.m`` with ``kalman_algo = 5``: the pruned skewed smoother (:func:`pydyn.skewed_kalman.kalman_smoother`) in
     decision-rule order, mapped back.  Dynare computes neither updated variables (NaN) nor forecasts.  Missing observations: see
     :func:`pydyn.skewed_kalman.kalman_smoother`."""
@@ -1298,7 +1299,9 @@ def _smooth_skewed(model, opts, estimation, theta, sol, G, Hs, Q, Hme, Yd, mf, y
         else:
             P = unit_root_initial_covariance(T, R, Q, float(opts["Harvey_scale_factor"]), lambda Tt, Rt, Qt: lyapunov_solver(model, Tt, Rt, Qt, lo),
                                              smoother=True)
-        a = _initial_state(model, names, sol.state_var, ys, params, loglinear)
+        # set_Kalman_smoother_starting_values.m: the estimated initial states, else a filter_initial_state block
+        a = (estimation._init_state_deviation(np.asarray(theta, float), ys) if init_states
+             else _initial_state(model, names, sol.state_var, ys, params, loglinear))
         a = np.zeros(n) if a is None else np.asarray(a, float)[ov]
         o = _sk.filter_options(opts["skewed_kalman"])
         o.pop("transform")
@@ -1600,7 +1603,9 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
     if kalman_algo == 5 and lik_init != 3:            # (with lik_init = 3 DsgeSmoother.m runs the Gaussian diffuse smoother)
         Pstar = Pinf = None
         skewed_out = _smooth_skewed(model, opts, estimation, theta, sol, G, Hs, Q, Hme, Yd, mf, ys, params, loglinear, names, lik_init,
-                      qz if qz is not None else (1 - 1e-6 if lik_init == 1 else 1 + 1e-6))
+                      qz if qz is not None else (1 - 1e-6 if lik_init == 1 else 1 + 1e-6),
+                      init_states=bool(estimation is not None and theta is not None and getattr(estimation, "_groups", {}).get("i")
+                                       and not _no_init_states))
     elif lik_init == 1:
         qz = 1 - 1e-6 if qz is None else qz
         kalman_algo = 2 if kalman_algo == 2 else 1
@@ -1689,7 +1694,8 @@ def smooth(model, data=None, sol=None, estimation=None, theta=None, mode=None, m
         Pstar, P0_init = Hs @ q1 @ Hs.T, np.zeros((n, n))
         a_zero = np.zeros(n) if a_init is None else a_init
         a_pred = G @ a_zero
-    if estimation is not None and theta is not None and getattr(estimation, "_groups", {}).get("i") and not _no_init_states:
+    if (estimation is not None and theta is not None and getattr(estimation, "_groups", {}).get("i") and not _no_init_states
+            and skewed_out is None):
         # DsgeSmoother.m, estimated initial states (lik_init = 2, Harvey_scale_factor = 0): the period-0 state is the draw's initial
         # state with no uncertainty (P0 = 0), a_initial = [a_0, T a_0] and Pstar = cat(3, 0, R Q R')
         if lik_init != 2 or float(opts["Harvey_scale_factor"]) != 0 or kalman_algo not in (1, 2):

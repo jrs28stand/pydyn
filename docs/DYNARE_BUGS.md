@@ -306,6 +306,8 @@ numerical integration, against the likelihood of complete data integrated over t
 
 The likelihood puts the initial values at the positions of the restricted state vector, but this filter uses the full one, so other variables get them. With normal shocks
 the two filters must agree: ordinary filter 479.13, skewed filter -189.4, corrected 479.13. `replicate_dynare_bugs=True` reproduces Dynare.
+Estimated initial states (`estimate_initial_states_endogenous_prior`) go the same way, and their endogenous prior then takes the covariance of those other
+variables: log posterior -1188131.0 in a small fs2000 case where `kalman_algo=1` and the corrected filter give -2279.3.
 
 <a id="dynare-bug-skew-lik-init-double-prediction"></a>
 ## `lik_init` 2, 4 and 5 with the skewed filter (`skew-lik-init-double-prediction`)

@@ -411,7 +411,8 @@ _LIST = [
        "NaN; pydyn differs from Dynare here on purpose: its filter and smoother take account of skewness and missing data together"),
     _b("skew-filter-initial-state",
        "filter_initial_state in an estimation with kalman_algo=5 puts the initial state at the positions of the restricted state vector, "
-       "while this filter uses the full one: other variables get the values"),
+       "while this filter uses the full one: other variables get the values (estimated initial states too, whose endogenous prior "
+       "then takes the covariance of those other variables)"),
     _b("skew-lik-init-double-prediction",
        "with kalman_algo=5 and lik_init=2, 4 or, with unit roots, 5 the initial covariance matrix, which belongs to the first prediction, "
        "is predicted once more: without any skewness the likelihood is not that of kalman_algo=1"),
