@@ -30,7 +30,7 @@ ENKF_FIELDS = ("obc_filter", "obc_enkf_members", "obc_enkf_update", "obc_enkf_dr
                "obc_enkf_clip", "obc_enkf_initial_scale", "obc_enkf_guided_start",
                "obc_pf_particles", "obc_pf_filters", "obc_pf_seed", "obc_pf_defensive", "obc_pf_blind", "obc_pf_dof", "obc_pf_scale",
                "obc_pf_iterations", "obc_pf_burnin", "obc_pf_max_failures",
-               "obc_pf_guided_start", "obc_pf_initial_scale")
+               "obc_pf_guided_start", "obc_pf_initial_scale", "obc_pf_look_ahead")
 #: values of ``obc_filter``: 'default' follows ``occbin_setup`` (piecewise Kalman filter unless likelihood_inversion_filter)
 FILTER_CHOICES = ("default", "piecewise_kalman", "inversion", "enkf", "particle")
 #: every honoured field (``pydyn.options.HONOURED_MATLAB_OPTIONS``)

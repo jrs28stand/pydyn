@@ -375,10 +375,11 @@ class OccbinEstimation(Estimation):
         return np.zeros(mm), P
 
     # ------------------------------------------------------------------ filters
-    def run_filter(self, theta):
+    def run_filter(self, theta, periods=True):
         """Run the OccBin filter at ``theta`` and return its result: an
         :class:`pydyn.occbin_filter.InversionFilterResult` or :class:`~pydyn.occbin_filter.PKFResult`
-        (with ``.occbin`` the model at ``theta``). Raises ``_Rejected`` when the filter fails."""
+        (with ``.occbin`` the model at ``theta``). Raises ``_Rejected`` when the filter fails.
+        ``periods=False``: a value for the sum only is enough (``obc_filter='particle'`` with series that begin late: less time)."""
         theta = np.asarray(theta, float)
         self.last_failure = None
         Q, Hm = self.covariances(theta)
@@ -389,7 +390,7 @@ class OccbinEstimation(Estimation):
             return enkf_estimation.run(self, theta)
         if self.obc_filter == "particle" and not self.inversion_filter:
             from . import obc_pf
-            return obc_pf.run(self, theta)
+            return obc_pf.run(self, theta, periods)
         if self.inversion_filter:
             ob = self.occbin_at(theta)
             solver = self._news_solver(ob)
@@ -470,7 +471,7 @@ class OccbinEstimation(Estimation):
             return super()._minus_loglik(theta, return_lik=return_lik)
         try:
             with np.errstate(all="ignore"):
-                res = self.run_filter(theta)
+                res = self.run_filter(theta) if return_lik or self.obc_filter != "particle" else self.run_filter(theta, periods=False)
         except OccbinError as exc:
             raise _Rejected(f"OccBin solver: {exc}", 320, 0.1) from None
         self.last_result = res
