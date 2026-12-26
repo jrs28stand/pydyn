@@ -12,10 +12,12 @@ SHARE = 0.05
 
 
 class Ahead:
-    """psi for every period.  Pending after period t: the series that are missing in t and observed later; before the first period with
-    data (``gap``) those that are missing in that period.  In the linear model without the bound their next values y are, given the state variables x_t (deviations from their mean) and what the OTHER series show until y
-    has arrived, normal with mean C_t x_t (+ a constant, moved to y) and covariance V_t, by a recursion backwards in time.  The other
-    series matter: without them a late value is ascribed to any state that could explain it, also to one that they rule out.
+    """psi for every period.  Pending after period t: the series that are missing in t and observed later.  After a period without any data:
+    those that are missing in the next period with data (when all return at once nothing is pending: psi would then rest on the linear
+    forecast of everything, which is poor at the bound).  In the linear model without the bound their next values y are, given the state
+    variables x_t (deviations from their mean) and what the OTHER series show until y has arrived, normal with mean C_t x_t (+ a constant,
+    moved to y) and covariance V_t, by a recursion backwards in time.  The other series matter: without them a late value is ascribed to
+    any state that could explain it, also to one that they rule out.
 
     psi_t(x) = (1 - eps) N(y; C_t x, V_t) + eps N(y; 0, V_t + C_t P C_t'),  P the unconditional covariance of the states.
 
@@ -35,9 +37,11 @@ class Ahead:
         later = np.zeros(Y.shape, bool)                                           # observed after period t
         later[:, :-1] = np.logical_or.accumulate(seen[:, ::-1], axis=1)[:, ::-1][:, 1:]
         pending = later & ~seen
+        for t in range(int(some[-1]) - 1, -1, -1):
+            if not seen[:, t].any():
+                pending[:, t] = pending[:, t + 1]
         if not pending.any():
             return
-        pending[:, :gap] = pending[:, gap:gap + 1]
         h, n = trans.start_model(), trans.n
         m, ns = trans.start_mean(), h.ist
         self.rows = (trans.blocks - 1) * n + h.ov[ns]                             # the state variables' totals in the carried state

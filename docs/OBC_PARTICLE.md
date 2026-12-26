@@ -36,6 +36,7 @@ options_.occbin.obc_pf_particles = 1000;
 | `iterations` | 10 | Largest number of Gauss-Newton steps per side of the bound. |
 | `burnin` | 0 | Constrained periods simulated before the sample. |
 | `guided_start` | on | The starting particles are chosen with the first data in view. See "Start of the sample". |
+| `look_ahead` | on | The next value of a series that begins late or has a gap guides the particles. See "Series that begin late or have gaps". Needs `guided_start`. |
 | `initial_scale` | 1 | Standard deviations of the starting distribution, relative to the unconditional one (0 to 1). A smaller value changes the model's assumption about the start, and so the likelihood. Use it when many starting points have no solution, and keep one value throughout an estimation. |
 | `max_failures` | 0.05 | Largest share of draws without a solution in one period before the point is rejected. |
 
@@ -103,15 +104,82 @@ particles the standard deviation was 3.3, against 0.5 with the old start. With t
 **Checks.** Mean likelihood ratio to the exact value: within 2.2 standard errors of 1 in 24 linear set-ups with 10 to 50 particles, and
 1.000 to 1.003 (se 0.003) on `nk` samples that start at the bound. Extra time: about 0.04 s per likelihood on NKM.
 
-**What it does not cover.** With `burnin` the old start is used. A series that begins after the first period of the sample is
-not used for the start: if it says much about a persistent state, the period in which it begins can be too low. If the model
-often has no unique solution at the bound, single draws can dominate a period.
+**What it does not cover.** With `burnin` the old start is used. If the model
+often has no unique solution at the bound, single draws can dominate a period. Series that begin later: next section.
 
 **A second change: the side of the bound has random numbers of its own.** Particles and sides were chosen by one evenly spaced
 sweep. If all particles have exactly the same weight, all take the same side, and in 5% of such periods all draws ignore the data. In a
 constructed case (all particles start at one point) this happened in 6.5% of 400 runs and cost 2 log points. We did not see it in ordinary runs.
 
 `guided_start = false` gives the old start. In Python, `regime_particle_filter(..., guided_start=False, one_sweep=True)` gives the old results exactly.
+
+## Series that begin late or have gaps (26 December 2026)
+
+**What was wrong.** The start used the first period with data only. A series that begins later and says much about a persistent state found
+particles that nothing had guided. The likelihood was then far too low in the period in which the series begins. A series that is missing for
+many periods and returns has the same problem.
+
+**What the filter does now.** While a series is missing, its next value already guides the particles. For each period the filter computes the
+density of that next value given the state variables, called psi. It is used in three places:
+
+- the start: the starting particles are drawn given the first data and the first values of the late series;
+- each period: the search for the shocks treats the later value as one more observation, with a large error;
+- the weights: they are multiplied by psi of the new state and divided by psi of the old one. When the value has arrived, psi is 1.
+
+The factors cancel over the sample, so the likelihood estimate stays unbiased, however poor psi is. This is a *twisted particle filter*. The general
+method and the proof are in Guarniero, Johansen and Lee (2017); see also Heng, Bishop, Deligiannidis and Doucet (2020), and Lin, Chen and Liu (2013) on looking ahead
+in general. They learn psi from repeated runs. pydyn takes it from the model's linear solution without the bound.
+
+**Three protections.** At the bound the linear solution is wrong. Each of these was needed or costs nothing:
+
+- psi takes account of what the other series show until the value arrives. Without this the filter blamed the wrong state: in 2 of 8 small data sets the noise was
+  4 to 6 times larger than without the look-ahead.
+- After a period without any data, psi covers only the series that are still missing in the next period with data. With all series in psi, samples at the bound
+  became much worse (`nk`: standard deviation 1.9 instead of 0.5).
+- 5% of psi does not depend on the state. No particle is ruled out by the linear forecast. (30% gave the same noise.)
+
+**Results.** Test model of the previous section: 21 states, 12 series, 60 periods, no bound in reach. Error against the exact value, mean / standard deviation:
+
+@TABLE@
+
+The same model with the bound in reach (order 1, 500 particles, 40 periods, 8 series begin in period 21, 8 seeds; no exact value). Standard deviation without / with the look-ahead:
+8.2 / 0.4 if the sample starts at the bound, 9.8 / 1.4 if the series begin during a spell at the bound. The mean rises by 12 and 15 log points.
+
+**Small models gain little.** On `nk` and NKM (orders 1 and 2, late series, gaps, a series observed every third period, series that begin during a spell at the bound) the noise is the
+same within its uncertainty.
+
+**Terms by period.** Inside such a stretch the particles know later data. The density of a single period and the filtered means must not. They come from a second run without psi through the
+stretch, from the same particles. The period in which the last missing value arrives gets the rest, so the sum is the better estimate. `presample` and
+`r.lik` therefore keep their meaning. `r.ess`, `r.shock_size`, `r.unguided` and `r.failed_periods` describe the run that gives the likelihood.
+In an estimation only the sum is needed, and the second run is left out unless `presample` ends inside a stretch. `e.last_result` then holds `NaN` for the periods of a stretch: use `e.run_filter(theta)`.
+
+**Time.** @TIME@
+
+**When nothing changes.** Without a late series or a gap the results are the same bit for bit. This also holds if all series miss the same periods, or if a series ends early.
+`obc_pf_look_ahead = false` gives the earlier numbers in every case.
+
+**Checks.** @UNB@ The bootstrap filter of the package `particles` (N. Chopin), which shares no code
+with pydyn, agrees on `nk` at the bound and on a linear model (`tests/test_obc_ahead.py`; skipped if the package is not installed).
+
+**What it does not cover.** The ensemble filter and the guided reference filter (`enkf.particle_filter`) do not look ahead. With `burnin` the start still ignores the data; psi only weights it. The filter takes one constraint, as before.
+
+**Tried and left out: looking ahead at all later data.** The same method can use every later observation in every period. Standard deviation of the log likelihood:
+
+| | Without | All later data, weights only | All later data, weights and search |
+|---|---|---|---|
+| 21 states, no bound, 500 particles | 0.83 | 0.55 | 0.27 |
+| `nk`, order 1, two data sets, 200 | 0.21, 0.25 | 0.22, 0.27 | 0.20, 0.24 |
+| NKM, order 1, 300 | 0.42 | 0.38 | 1.10 |
+| NKM, order 2, 300 | 0.48 | 0.39 | 1.32 |
+| NKM, 13 periods in which the bound starts to bind, 200 | 0.13 | 0.15 | 1.04 |
+| NKM, inflation missing in periods 41-70, 300 | 0.47 | 1.37 | - |
+
+It helps a lot in a linear model. Where the bound starts to bind the linear forecast of the coming periods is wrong and the filter becomes much worse. Looking one or four periods ahead brought nothing
+(0.53 and 0.42 on NKM). These figures used an earlier form of psi for the missing values. The medium-scale model of "A filter that loses the state" was not available for this test.
+
+**Sources.** P. Guarniero, A. M. Johansen, A. Lee (2017), The iterated auxiliary particle filter, *Journal of the American Statistical Association* 112 (arXiv 1511.06286).
+J. Heng, A. N. Bishop, G. Deligiannidis, A. Doucet (2020), Controlled sequential Monte Carlo, *Annals of Statistics* 48(5) (arXiv 1708.08396).
+M. Lin, R. Chen, J. S. Liu (2013), Lookahead strategies for sequential Monte Carlo, *Statistical Science* 28(1), 69-94 (arXiv 1302.5206).
 
 ## How it works
 

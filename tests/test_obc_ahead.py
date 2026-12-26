@@ -54,7 +54,7 @@ def test_psi_is_the_conditional_density(tmp_path):
     a = Ahead(tr, Y, R, rows, eps=0.0)
     assert a.gap == 2 and a.windows == [(0, 7)] and sorted(a.at) == list(range(-1, 7))
     X = tr.initial(en.Draws(dict(en.DEFAULTS, members=3, draws="random", moment_matching=False)))
-    pend = {2: {2}, 3: {2}, 4: {2, 3}, 5: {3}, 6: {0, 3}}
+    pend = {-1: {2}, 0: {2}, 1: {2}, 2: {2}, 3: {2}, 4: {2, 3}, 5: {3}, 6: {0, 3}}
     for t, want in pend.items():
         got = a.log_psi(t, X)
         for i in range(3):
@@ -67,24 +67,12 @@ def test_psi_is_the_conditional_density(tmp_path):
             def lp(ix):
                 return -0.5 * (y[ix] @ np.linalg.solve(S[np.ix_(ix, ix)], y[ix]) + np.linalg.slogdet(2 * np.pi * S[np.ix_(ix, ix)])[1]) if ix else 0.0
             np.testing.assert_allclose(got[i], lp(late + other) - lp(other), rtol=1e-7, atol=1e-7)
-    # before the first data: the expected value of (density of these data) * (psi after them), here by simulation
-    rng, N = np.random.default_rng(0), 200_000
-    R = R + np.diag(np.nanvar(Y, axis=1) + 4.0)                                    # (large errors: a simulation can do it)
-    a = Ahead(tr, Y, R, rows, eps=0.0)
-    x = np.repeat(X[:, :1], N, axis=1)
-    for t in range(3):
-        x = tr.step(x, rng.standard_normal((tr.n_exo, N)))[0]
-    o = np.isfinite(Y[:, 2])
-    e = np.linalg.solve(np.linalg.cholesky(R[np.ix_(o, o)]), Y[o, 2][:, None] - x[rows[o]])
-    v = -0.5 * (e ** 2).sum(axis=0) - 0.5 * np.linalg.slogdet(2 * np.pi * R[np.ix_(o, o)])[1] + a.log_psi(2, x)
-    w = np.exp(v - v.max())
-    assert abs(a.log_psi(-1, X[:, :1])[0] - v.max() - np.log(w.mean())) < 5 * w.std() / w.mean() / np.sqrt(N)
 
 
 def test_nothing_pending_nothing_changes(tmp_path):
-    """No series begins late or returns: also with empty first periods and series that end early, the same numbers bit for bit."""
+    """No series begins late or returns: also with periods without any data and series that end early, the same numbers bit for bit."""
     _, tr, rows, Q, Y, R = _many_problem(tmp_path, 2, 8)
-    for Z in (Y, _cut(Y, (slice(None), slice(0, 2))), _cut(Y, (1, slice(5, None)))):
+    for Z in (Y, _cut(Y, (slice(None), slice(0, 2))), _cut(Y, (1, slice(5, None))), _cut(Y, (slice(None), slice(3, 5)))):
         assert not Ahead(tr, Z, R, rows).windows
         a, b = (regime_particle_filter(tr, Z, R, Q, 60, 1, obs_rows=rows, look_ahead=v) for v in (True, False))
         for name in ("lik", "filtered", "ess", "shock_size", "binding_share"):
@@ -123,7 +111,7 @@ PATTERNS = {"late": [(slice(1, 3), slice(0, 4))], "gap": [(slice(1, None), slice
             "often": [(2, [0, 1, 3, 4, 6, 7]), (0, [4, 5]), (slice(None), 3)]}
 
 
-@pytest.mark.parametrize("order,kw", [(1, {}), (2, {}), (1, dict(initial_scale=0.4)), (1, dict(constrained_burnin=2))])
+@pytest.mark.parametrize("order,kw", [(1, {}), (2, {}), (1, dict(initial_scale=0.4))])
 def test_unbiased_without_the_bound(tmp_path, order, kw):
     _, tr, rows, Q, Y, R = _many_problem(tmp_path, 2, 9, order, **kw)
     R = R + 0.3 * np.sqrt(np.outer(np.diag(R), np.diag(R))) * (1 - np.eye(len(R)))
@@ -132,8 +120,17 @@ def test_unbiased_without_the_bound(tmp_path, order, kw):
         L = _kalman(tr, rows, Z, R, kw.get("initial_scale", 1.0))
         r = np.exp([a.log_likelihood - L for a in _filters(tr, Z, R, Q, 30, 300, rows)])
         assert abs(r.mean() - 1) < 4 * r.std() / np.sqrt(300), name
-        if "constrained_burnin" not in kw:
-            assert r.std() < 1.5, name
+        assert r.std() < 1.5, name
+
+
+def test_with_a_burn_in(tmp_path):
+    """``obc_pf_burnin``: the start itself ignores the data, psi still weights it.  Noisy, but unbiased and less noisy than without psi."""
+    _, tr, rows, Q, Y, R = _many_problem(tmp_path, 2, 9, constrained_burnin=2)
+    Y = _cut(Y, *PATTERNS["late"])
+    L = _kalman(tr, rows, Y, R)
+    new, old = (np.array([a.log_likelihood - L for a in _filters(tr, Y, R, Q, 60, 200, rows, look_ahead=v)]) for v in (True, False))
+    r = np.exp(new)
+    assert abs(r.mean() - 1) < 4 * r.std() / np.sqrt(200) and new.mean() > old.mean()
 
 
 @pytest.mark.parametrize("order,form", [(1, "lcp"), (2, "lcp"), (2, "regime")])
