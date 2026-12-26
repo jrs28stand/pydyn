@@ -221,3 +221,7 @@ and component).  Old against new at the truth, order 2, 1,000 particles, 1% ME, 
 Methods a, b, e give the same numbers with it: 8 stored fits per model re-evaluated (b: to 1e-9; a: equal when run through the stored
 library, up to 7e6 in one exploded nkbase likelihood told no measurement error otherwise; e: equal).  Methods c and d use it from here on
 (queue.sh), with 2 filters averaged instead of 4 on nkbase; all c and d fits are made again.
+
+Ruling of 26 December (`pkf-cycle-two-states`): Dynare's behaviour stays the default of the piecewise filter when a regime search cycles, so
+the method b results stand.  For the write-up: count how often a search cycles in borrow (it needs `likelihood.periodic_solution`), since
+Jacob's view is that such solutions are best avoided.
