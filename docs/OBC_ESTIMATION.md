@@ -58,6 +58,7 @@ reads `options_.qz_criterium`. Other lines that it does not use are named in a w
 **`likelihood_periodic_solution`** (off, as in Dynare). Where the search for the regimes does not converge, the filter normally rejects the parameter
 vector. With this option it goes on with regimes that violate the constraint. The likelihood is then finite but can be hundreds or
 thousands of log points too low. Dynare does the same. pydyn warns once.
+With `obc_method = 'news'` the option has no effect: the news solver has no such mode and rejects these parameter vectors. pydyn warns once about that too.
 
 ### 1b. Constraints that switch several equations
 `pydyn/obc_filter.py`: `NewsFilterSolver(ob, horizon, check_ahead, selection, milp_time_limit)` returns an `LCPFilterSolver` (one complementary pair per

@@ -1790,7 +1790,7 @@ class Estimation:
             if v is not None and np.size(v):
                 raw["qz_criterium"] = float(np.ravel(v)[0])
         if (_opt.matlab_option(model, "solve_algo") is not None and model.steady_state_model is None and model.steady_state_fn is None
-                and not Path(model.steady_state_file).exists()):
+                and not (model.steady_state_file and Path(model.steady_state_file).exists())):
             _opt.warn_once(model, "options_.solve_algo is set by a MATLAB line of the .mod file: the estimation classes do not act on it when they "
                            "solve for the steady state (pydyn.dynare() does)", stacklevel=3)
         self.ignored_options = []

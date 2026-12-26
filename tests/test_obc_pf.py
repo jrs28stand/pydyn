@@ -452,3 +452,117 @@ def test_matlab_lines_reach_the_estimation_classes(nkm, tmp_path):
     e, _, _ = load("occbin_setup(likelihood_check_ahead_periods = 90);\noptions_.occbin.likelihood.check_ahead_periods = 50;")
     assert e.occbin_options["likelihood.check_ahead_periods"] == 50
     assert issubclass(UnsupportedOptionWarning, UserWarning)
+
+
+def test_periodic_solution_with_the_news_method(nkm, tmp_path):
+    def said(f):
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            f()
+        return [str(x.message) for x in w if "periodic_solution" in str(x.message)]
+
+    def load(lines):
+        (tmp_path / "p.mod").write_text((REF / "occest_nkm.mod").read_text().replace("estimation(datafile", lines + "\nestimation(datafile"))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return pydyn.Model(pydyn.run_preprocessor(tmp_path / "p.mod"))
+    m, ivf = load("options_.occbin.likelihood.periodic_solution = true;"), {"likelihood_inversion_filter": True}
+    w = said(lambda: [_est(nkm, model=m, me=0.0, obc_method="news", occbin=ivf) for _ in range(2)])
+    assert len(w) == 1 and "not used with obc_method = 'news'" in w[0]
+    m = load("")
+    assert said(lambda: _est(nkm, model=m, me=0.0, obc_method="news", occbin=ivf)) == []
+    w = said(lambda: _est(nkm, model=m, occbin={"likelihood_periodic_solution": True}, **PF))                  # as an argument
+    assert len(w) == 1 and "not used with obc_method = 'news'" in w[0]
+    w = said(lambda: _est(nkm, model=m, occbin={"likelihood_periodic_solution": True}))
+    assert len(w) == 1 and "violate the constraint" in w[0]
+    m = load("")
+    e = _est(nkm, model=m, me=0.0, occbin=dict(ivf, likelihood_periodic_solution=True))[0]
+    assert len(said(lambda: setattr(e, "obc_method", "news"))) == 1                                             # changed later
+
+
+def test_solve_algo_line_is_not_ignored_silently(tmp_path):
+    from pydyn.estimation import Estimation
+    text = """var x y; varexo e; parameters rho; rho = 0.9; model; x = rho*x(-1) + e; y^3 = exp(x); end;
+{ssm} shocks; var e; stderr 0.1; end; varobs y; estimated_params; rho, beta_pdf, 0.9, 0.04; end; {line}"""
+
+    def said(ssm, line):
+        (tmp_path / "s.mod").write_text(text.format(ssm=ssm, line=line))
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            m = pydyn.Model(pydyn.run_preprocessor(tmp_path / "s.mod"))
+            for _ in range(2):
+                Estimation(m, data=np.ones((20, 1)), nobs=20, first_obs=1)
+        return sum("options_.solve_algo" in str(x.message) for x in w)
+    guess, known = "initval; x = 0; y = 0.8; end;", "steady_state_model; x = 0; y = 1; end;"
+    assert said(guess, "options_.solve_algo = 2;") == 1
+    assert said(guess, "") == 0 and said(known, "options_.solve_algo = 2;") == 0
+
+
+# ------------------------------------------------------------------------------------------------ the ensemble filter's importance density
+@pytest.mark.parametrize("order", [1, 2])
+def test_start_of_the_importance_density(tmp_path, order):
+    _, tr, rows, Q, Y, R = _many_problem(tmp_path, 10, 4, order)
+    exact = _kalman(tr, rows, Y, R)
+
+    def run(**kw):
+        return en.enkf_filter(tr, Y, R, Q, en.settings(dict(members=200, density="importance", **kw)), obs_rows=rows)
+    new, old = run(), run(guided_start=False)
+    assert abs(new.log_likelihood - exact) < 1.5 and old.log_likelihood - exact < -15
+    np.testing.assert_array_equal(new.filtered, old.filtered)                      # only the density of the first period changes
+    np.testing.assert_array_equal(new.lik[1:], old.lik[1:])
+    a, b = (en.particle_filter(tr, Y, R, Q, 400, 0, obs_rows=rows, proposal="guided", guided_start=g)[0] - exact for g in (True, False))
+    assert abs(a) < 1.5 and b < -15
+    Y[:, 0] = np.nan
+    exact = _kalman(tr, rows, Y, R)
+    assert abs(run().log_likelihood - exact) < 3
+    assert abs(en.particle_filter(tr, Y, R, Q, 1000, 0, obs_rows=rows, proposal="guided")[0] - exact) < 3
+    with pytest.warns(UserWarning, match="importance"):
+        en.settings({"obc_enkf_guided_start": False})
+
+
+def test_importance_density_is_unbiased_at_the_bound(nk):
+    tr, rows = nk(order=2)
+    Y, R, B = _simulate(tr, rows, 7, 400, 0.01)
+    b = B.astype(int)
+    at = [t for t in range(5, 390) if b[t - 1:t + 3].all()]
+    Y = Y[:, at[len(at) // 2]:][:, :1]
+    L, s = _exact(tr, rows, Y, R, 0.006), dict(members=50, density="importance")
+    x = np.array([en.enkf_filter(tr, Y, R, Q1, en.settings(dict(s, seed=k)), obs_rows=rows).log_likelihood for k in range(300)]) - L
+    assert x.std() < 0.15 and abs(np.exp(x).mean() - 1) < 4 * np.exp(x).std() / np.sqrt(300)
+
+
+def test_rules_of_two_constraints(tmp_path):
+    """The linear rules behind the start are the model's own solution where one constraint or both bind."""
+    from pydyn.obc_pf import _start_rules
+    m = _load(tmp_path, REF / "obc_zlb2.mod")
+    for form in ("lcp", "regime"):
+        tr = en.EngineTransition(build_engine(Occbin(m), dict(obc_method="news", obc_order=1, obc_formulation=form)))
+        rng, n, N = np.random.default_rng(0), tr.n, 200
+        X = tr.initial(en.Draws(dict(en.DEFAULTS, members=N, draws="random", moment_matching=False)))
+        U = 1.5 * en.sym_root(tr.h.Sigma) @ rng.standard_normal((tr.n_exo, N))
+        Xn, failed = tr.step(X, U)
+        r = np.arange(n)
+        ok = np.ones(N, bool) if failed is None else ~failed
+        dist = [np.abs(e[0][:, None] + e[1] @ X[-n:][tr.h.ov] + e[2] @ U - Xn[-2 * n:-n]).max(axis=0)
+                for *_, e in _start_rules(tr, r, tr.P0s, np.zeros(n))]
+        best = np.min(dist, axis=0)
+        for k in (0, 1, 2):
+            c = ok & (tr.binding.sum(axis=1) == k)
+            assert c.sum() >= 5 and np.mean(best[c] < 1e-7) > 0.5, (form, k, c.sum(), np.mean(best[c] < 1e-7))
+
+
+def test_guided_start_without_a_bound(tmp_path):
+    """The same option of a second-order model without constraints (``enkf_guided_start``)."""
+    from pydyn.nonlinear_estimation import NonlinearEstimation
+    _, tr, rows, Q, Y, R = _many_problem(tmp_path, 8, 4)
+    t = _many(8, -1e6).replace("[name='rule', relax='zlb'] r = rn;", "r = rn;").replace("[name='rule', bind='zlb'] r = -1000000.0;\n", "")
+    i = t.index("occbin_constraints;")
+    (tmp_path / "free.mod").write_text(t[:i] + t[t.index("steady_state_model"):])
+    m = pydyn.Model(pydyn.run_preprocessor(tmp_path / "free.mod"))
+    ll = {}
+    for g in (True, False):
+        e = NonlinearEstimation(m, data=Y.T, order=2, nobs=4, first_obs=1, filter_algorithm="enkf", enkf_density="importance",
+                                enkf_members=200, enkf_guided_start=g)
+        e._H0 = R
+        ll[g] = e.log_likelihood(np.array([0.8])) - _kalman(tr, rows, Y, R)
+    assert abs(ll[True]) < 1.5 and ll[False] < -10

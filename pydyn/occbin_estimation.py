@@ -76,6 +76,19 @@ class OccbinEstimation(Estimation):
             self._obc_method = value
         if self._obc_method == "news" and getattr(self, "inversion_filter", True) is False and self.obc_filter not in SIMULATED:
             raise EstimationError(_PKF_NEWS_MSG)
+        self._periodic_note()
+
+    def _periodic_note(self):
+        """What ``likelihood.periodic_solution = true`` does with this method and filter, said once per model."""
+        if "occbin_options" not in self.__dict__ or not self.occbin_options["likelihood.periodic_solution"]:
+            return
+        text = _PERIODIC_NEWS if self._obc_method == "news" else \
+            _PERIODIC if not self.inversion_filter and self.obc_filter not in SIMULATED else None
+        said = self.model.__dict__.setdefault("_periodic_solution_said", set())
+        if text is not None and text not in said:
+            from .dynare_bugs import warn_outer
+            said.add(text)
+            warn_outer(text, UserWarning, stacklevel=4)
 
     @property
     def obc_horizon(self):
@@ -187,11 +200,7 @@ class OccbinEstimation(Estimation):
         self.occbin_options = _of.occbin_options(model, occbin, "OccbinEstimation")
         ob = self.occbin_options
         self.inversion_filter = bool(ob["likelihood.inversion_filter"])
-        if ob["likelihood.periodic_solution"] and not self.inversion_filter and self.obc_filter not in SIMULATED:
-            from .dynare_bugs import warn_outer
-            if not model.__dict__.setdefault("_periodic_solution_said", False):
-                model._periodic_solution_said = True
-                warn_outer(_PERIODIC, UserWarning, stacklevel=3)
+        self._periodic_note()
         #: Dynare's particle filter (occbin_ppf.py): the data of its figures, the latest of every kind and period
         self.ppf_figures = {}
         if _ppf.requested(ob):
@@ -473,6 +482,9 @@ class OccbinEstimation(Estimation):
 _PERIODIC = ("likelihood_periodic_solution = true: where the search for the regimes does not converge, the filter goes on, as Dynare's does, "
              "with regimes that violate the constraint. The likelihood of such a parameter vector is finite but can be hundreds or thousands "
              "of log points too low. Without the option such a vector is rejected (docs/OBC_ESTIMATION.md)")
+
+_PERIODIC_NEWS = ("likelihood_periodic_solution = true is not used with obc_method = 'news': the news solver has no such mode. Parameter vectors for which it "
+                  "finds no solution are rejected, also those that OccBin's solver would accept with this option (docs/OBC_ESTIMATION.md)")
 
 #: filters that move simulated states: any order, news method, unconditional start
 SIMULATED = ("enkf", "particle")
