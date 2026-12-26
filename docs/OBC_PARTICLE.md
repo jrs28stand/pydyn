@@ -140,7 +140,14 @@ in general. They learn psi from repeated runs. pydyn takes it from the model's l
 
 **Results.** Test model of the previous section: 21 states, 12 series, 60 periods, no bound in reach. Error against the exact value, mean / standard deviation:
 
-@TABLE@
+| | 500 particles: before | 500: now | 2,000: before | 2,000: now |
+|---|---|---|---|---|
+| 4 series begin in period 21 | -2.4 / 2.3 | -0.6 / 0.8 | -0.3 / 1.0 | 0.1 / 0.3 |
+| 8 series begin in period 21 | -27.6 / 18.6 | -0.3 / 0.7 | -15.1 / 5.1 | -0.1 / 0.5 |
+| 8 series missing in periods 21-40 | -6.3 / 3.1 | -0.5 / 0.6 | -3.8 / 1.8 | 0.1 / 0.3 |
+| All series from the start (nothing changes) | -0.4 / 0.8 | -0.4 / 0.8 | | |
+
+12 seeds with 500 particles, 6 with 2,000. No single period's term is off by more than 0.3 (root mean square, 500 particles); before, up to 32.
 
 The same model with the bound in reach (order 1, 500 particles, 40 periods, 8 series begin in period 21, 8 seeds; no exact value). Standard deviation without / with the look-ahead:
 8.2 / 0.4 if the sample starts at the bound, 9.8 / 1.4 if the series begin during a spell at the bound. The mean rises by 12 and 15 log points.
@@ -153,12 +160,15 @@ stretch, from the same particles. The period in which the last missing value arr
 `r.lik` therefore keep their meaning. `r.ess`, `r.shock_size`, `r.unguided` and `r.failed_periods` describe the run that gives the likelihood.
 In an estimation only the sum is needed, and the second run is left out unless `presample` ends inside a stretch. `e.last_result` then holds `NaN` for the periods of a stretch: use `e.run_filter(theta)`.
 
-**Time.** @TIME@
+**Time.** In an estimation 0 to 9% more: NKM with 1,000 particles 0.86 s before and now if output begins in period 21, 0.80 and 0.83 s if inflation is seen every third
+period (order 2: 1.20 and 1.23, 1.12 and 1.22). `run_filter` adds the second run: 1.02 and 1.37 s (order 2: 1.44 and 1.96).
 
 **When nothing changes.** Without a late series or a gap the results are the same bit for bit. This also holds if all series miss the same periods, or if a series ends early.
 `obc_pf_look_ahead = false` gives the earlier numbers in every case.
 
-**Checks.** @UNB@ The bootstrap filter of the package `particles` (N. Chopin), which shares no code
+**Checks.** Mean likelihood ratio to the exact value with 20 particles and 2,000 seeds: 30 linear cases (orders 1 and 2; late, gap, empty first periods, often missing; correlated measurement errors;
+`initial_scale` 0.4) and 8 `nk` cases that start at the bound (exact value on a grid). The deviations from 1 are 0.8 standard errors in root mean square and 2.7 at most;
+that case gave 0.992 (se 0.012) with 6,000 new seeds. Compiled and numpy code agree to 1e-7. The bootstrap filter of the package `particles` (N. Chopin), which shares no code
 with pydyn, agrees on `nk` at the bound and on a linear model (`tests/test_obc_ahead.py`; skipped if the package is not installed).
 
 **What it does not cover.** The ensemble filter and the guided reference filter (`enkf.particle_filter`) do not look ahead. With `burnin` the start still ignores the data; psi only weights it. The filter takes one constraint, as before.
