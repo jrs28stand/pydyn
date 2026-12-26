@@ -444,3 +444,28 @@ def test_plot_contributions_returns_only_the_equations_variables(model):
     one = series(model, c, ["y", "x", "u", "e1", "r"])
     got, names = ss.plot_contributions(model, "e1", one, series(model, c, ["y", "x", "u", "e1", "r"]))
     assert got.shape == (NOBS, len(names) + 1) and len(names) < 5
+
+
+@pytest.mark.parametrize("name", ["i", "j", "infi", "INFI", "Infj"])
+def test_parameter_read_as_a_number(tmp_path, bug_warnings, name):
+    """Octave 8.4 + Dynare 7.2 with ``y = i*x + b2*z + e1``: complex estimates without an error."""
+    ws = workspace(tmp_path, f"var y x z; varexo e1 ex ez; parameters {name} b2; {name} = 0.5; b2 = 0.3;\n"
+                             f"model; [name='eq1'] y = {name}*x + b2*z + e1; x = 0.5*x(-1) + ex; z = 0.5*z(-1) + ez; end;\n", "p")
+    k = np.arange(1, NOBS + 1)
+    x, z = np.cos(0.37 * k) + 0.3 * np.sin(1.7 * k), np.sin(0.91 * k)
+    ds = series(ws, {"y": 0.7 * x + 0.3 * z, "x": x, "z": z}, ["y", "x", "z"])
+    mode(ws, False)
+    ss.dyn_ols(ws, ds, eqtags=["eq1"])
+    np.testing.assert_allclose(ws.oo_["ols"]["eq1"]["beta"].ravel(), [0.7, 0.3], rtol=1e-12)
+    assert param(ws, name) == pytest.approx(0.7) and warned(bug_warnings, ws, "ols-parameter-named-i")
+    mode(ws, True)
+    with pytest.raises(MatlabError, match="reads the parameter name"):
+        ss.dyn_ols(ws, ds, eqtags=["eq1"])
+    assert warned(bug_warnings, ws, "ols-parameter-named-i")
+
+
+def test_names_that_str2double_reads():
+    """Octave 8.4: the names among these that str2double turns into a number (the preprocessor refuses Inf itself, in any capitals)."""
+    from pydyn.semistructural.parse import _str2double_reads
+    assert all(map(_str2double_reads, ["i", "j", "Inf", "inf", "iNf", "infi", "Infj"]))
+    assert not any(map(_str2double_reads, ["I", "J", "ii", "e", "pi", "nan", "NaN", "NA", "Infinity", "i1", "iinf"]))

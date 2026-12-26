@@ -1428,6 +1428,15 @@ residual has no place in `Sigma_e`: the matrix is then left as it is in both mod
 
 The parameters of the model change all the same. pydyn leaves them (the estimates are in `oo_.ols`); `replicate_dynare_bugs=True` reproduces Dynare.
 
+<a id="dynare-bug-ols-parameter-named-i"></a>
+## A parameter called `i`, `j` or `Inf` (`ols-parameter-named-i`)
+
+`parse_ols_style_equation.m` tells numbers from names with `str2double`, which also reads `i`, `j` and, in any capitals, `Inf`, `Infi` and `Infj`. (The preprocessor refuses a parameter called `Inf` itself.) A parameter of one of
+these names that multiplies a regressor is taken as that number. In `dyn_ols`, `sur`, `olsgibbs`, `surgibbs`, `pooled_ols` and `pooled_fgls`. With `y = i*x + b2*z + e1`,
+Dynare returns complex estimates (`b2 = 0.3168 - 0.0316i` in a small case where 0.29485 is right) without an error; with `y = i*x + e1` it stops (`operator *:
+nonconformant arguments`). pydyn treats the name as a parameter like any other. `replicate_dynare_bugs=True` does not reproduce Dynare here (its series would have to be
+complex or infinite): the run stops and says so.
+
 <a id="dynare-bug-gibbs-density-unsorted"></a>
 ## Bandwidth of the posterior densities of the Gibbs samplers (`gibbs-density-unsorted`)
 

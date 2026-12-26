@@ -371,6 +371,12 @@ class Parser:
             elif t == "BinaryOpNode" and node["op"] == "*":
                 Xtmp, pterms = self.times_node(node, line)
                 Xtmp = scale(sign, Xtmp)
+                read = [n["name"] for n, _ in pterms if n["node_type"] == "VariableNode" and _str2double_reads(n["name"])]
+                if read and dynare_bug("ols-parameter-named-i", self.replicate_bugs, self.run):
+                    # Dynare goes on with complex or infinite data (or stops); pydyn's series are real: not reproduced
+                    error(f"parse_ols_style_equation: Dynare 7.2 reads the parameter name '{read[0]}' on line {line} as a number "
+                          "(str2double), and then returns complex or infinite estimates without an error, or stops.  pydyn does not "
+                          "reproduce that: rename the parameter, or leave replicate_dynare_bugs out")
                 if Xtmp.vobs > 1 or (Xtmp.vobs == 1 and _is_number(Xtmp.names[0])):
                     for n, psign in pterms:
                         if n["node_type"] == "NumConstNode":
@@ -419,6 +425,12 @@ class Parser:
         if not is_empty(lhssub):
             lhssub = period(lhssub, fp, lp)
         return Y, lhssub, X, residual, fp, lp
+
+
+def _str2double_reads(name):
+    """Whether Octave's ``str2double`` reads this identifier as a number (checked in Octave 8.4): ``i``, ``j``, and, in any
+    capitals, ``Inf``, ``Infi``, ``Infj``."""
+    return name in ("i", "j") or name.lower() in ("inf", "infi", "infj")
 
 
 def _is_number(s):

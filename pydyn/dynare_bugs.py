@@ -558,6 +558,9 @@ _LIST = [
        'surgibbs computes M_.Sigma_e and does not store it'),
     _b("dyn-ols-update-params",
        "dyn_ols changes the model's parameters even with update_params = false"),
+    _b("ols-parameter-named-i",
+       "parse_ols_style_equation.m tests names with str2double: in dyn_ols, sur, the Gibbs samplers and the pooled estimators a parameter "
+       "called i, j or Inf is read as a number, giving complex or infinite estimates without an error, or a stop"),
     _b("gibbs-density-unsorted",
        'olsgibbs and surgibbs compute the bandwidth of the posterior densities, with its correction for repeated draws, on unsorted draws'),
     _b("evaluate-lags-cut",

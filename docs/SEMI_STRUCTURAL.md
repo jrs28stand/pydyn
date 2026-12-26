@@ -99,6 +99,7 @@ come from pydyn.
 | [`surgibbs-tags-ignored`](DYNARE_BUGS.md#dynare-bug-surgibbs-tags-ignored) | `surgibbs` with a model name ignores the equation tags |
 | [`surgibbs-sigma-not-stored`](DYNARE_BUGS.md#dynare-bug-surgibbs-sigma-not-stored) | `surgibbs` does not store `M_.Sigma_e` |
 | [`dyn-ols-update-params`](DYNARE_BUGS.md#dynare-bug-dyn-ols-update-params) | `dyn_ols` with `update_params = false` |
+| [`ols-parameter-named-i`](DYNARE_BUGS.md#dynare-bug-ols-parameter-named-i) | A parameter called `i`, `j` or `Inf` is read as a number |
 | [`gibbs-density-unsorted`](DYNARE_BUGS.md#dynare-bug-gibbs-density-unsorted) | Bandwidth of the posterior densities of the Gibbs samplers |
 | [`evaluate-lags-cut`](DYNARE_BUGS.md#dynare-bug-evaluate-lags-cut) | `equation.evaluate` cuts lags and leads at the ends of the range |
 | [`residual-removed-as-text`](DYNARE_BUGS.md#dynare-bug-residual-removed-as-text) | Removal of a residual by its text |
