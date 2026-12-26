@@ -151,7 +151,7 @@ class Search:
         self.lin = lin
         H = np.zeros((k, k, nr))
         self.K = None
-        p = loc.obs.size
+        p = loc.V0o.shape[0]
         OQ = np.zeros((p, k, k))
         if self.two:
             sB, F, iu, ju = loc.sB, h.ghxs, h._iu, h._ju
@@ -161,15 +161,15 @@ class Search:
                 for m in range(k):
                     H[j, m] = Gv @ loc.quad[:, j, m] + Gx @ (sB[iu, j] * sB[ju, m] + sB[iu, m] * sB[ju, j])
             self.K = np.ascontiguousarray(K.reshape(k * nr, ns).T)
-            OQ = np.ascontiguousarray(loc.quad[loc.obs_dr])
-            self.OK = np.ascontiguousarray(loc.xu[loc.obs_dr].transpose(0, 2, 1).reshape(p * k, ns).T)        # (ns, p k)
+            OQ = np.ascontiguousarray(loc.pick(loc.quad))
+            self.OK = np.ascontiguousarray(loc.pick(loc.xu).transpose(0, 2, 1).reshape(p * k, ns).T)        # (ns, p k)
         self.H, self.OQ = np.ascontiguousarray(H), OQ
-        self.OL0 = np.ascontiguousarray(loc.gB[loc.obs_dr])
+        self.OL0 = np.ascontiguousarray(loc.pick(loc.gB))
         self.V0o = np.ascontiguousarray(loc.V0o)
 
     def _particles(self):
         """(qc, QL, oc, OL) of the particles given to ``_Local.prepare``."""
-        loc, h, k, p = self.loc, self.loc.h, self.loc.k, self.loc.obs.size
+        loc, h, k, p = self.loc, self.loc.h, self.loc.k, self.loc.V0o.shape[0]
         x1p, x1c, N = loc.x1, loc.y1c[h.ist], loc.vc.shape[1]
         Z = np.vstack([loc.vc] + ([x1c[h._iu] * x1c[h._ju]] if self.two else []) + [loc.o_pre])
         qc = Z[self.used].T @ self.Gt
@@ -186,7 +186,7 @@ class Search:
         else:
             QL[:] = self.lin.ravel()
             OL[:] = self.OL0.ravel()
-        return qc, QL, np.ascontiguousarray((loc.vc[loc.obs_dr] + loc.o_pre[loc.obs]).T), OL
+        return qc, QL, np.ascontiguousarray((loc.pick(loc.vc) + (loc.o_pre[loc.obs] if loc.C is None else loc.offset(np.arange(N)))).T), OL
 
     def observe(self, z):
         """The observables (p, N) at the shocks ``z`` (k, N), and where the solver found a solution without its complete search."""
@@ -195,7 +195,7 @@ class Search:
         if loc.inputs is None:
             loc.inputs = self._particles()
         qc, QL, oc, OL = loc.inputs
-        p = loc.obs.size
+        p = loc.V0o.shape[0]
         z, out, ok = np.ascontiguousarray(z, float), np.empty((p, N)), np.empty(N, np.uint8)
         self.L.pydyn_obc_observe(s.h, N, p, k, loc.h.order, *[x.ctypes.data for x in (qc, QL, self.H, oc, OL, self.OQ, self.V0o)],
                                  None if s.jb is None else s.jb.ctypes.data, z.ctypes.data, out.ctypes.data, ok.ctypes.data)
@@ -203,7 +203,7 @@ class Search:
 
     def __call__(self, y, Li, iterations):
         """``obc_pf._sides`` for the particles given to ``_Local.prepare``."""
-        loc, h, k, p = self.loc, self.loc.h, self.loc.k, self.loc.obs.size
+        loc, h, k, p = self.loc, self.loc.h, self.loc.k, self.loc.V0o.shape[0]
         qc, QL, oc, OL = self._particles()
         N = qc.shape[0]
         logZ = np.full((N, 2), -np.inf)
@@ -220,7 +220,7 @@ class Search:
 def search(loc):
     """The :class:`Search` of an ``obc_pf._Local``, or None."""
     L = library()
-    if L is None or loc.k > MAX_DIM or loc.obs.size > MAX_DIM or loc.k < 1 or loc.tr.n_c != 1:
+    if L is None or loc.k > MAX_DIM or loc.V0o.shape[0] > MAX_DIM or loc.k < 1 or loc.tr.n_c != 1:
         return None
     try:
         return Search(loc, L)

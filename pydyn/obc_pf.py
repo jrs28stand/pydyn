@@ -110,6 +110,7 @@ class _Local:
         self.obs_dr = inv[self.obs]
         self.G = h._Gall if self.regime else h._Gz
         self.V0o = trans.eng.V0[self.obs]
+        self.C = None                                                            # further rows: C times the state variables
         self.gB = h.ghu @ B                                                      # (n, k)
         self.sB = h.ghus @ B                                                     # (ns, k)
         if h.order == 2:
@@ -128,6 +129,20 @@ class _Local:
             kk = len(s._cv)
             self.rows_cv = nb * N + N * np.arange(kk)                            # condition variables, current period
             self.Wcv0 = s._Wcv[:kk]                                              # (N k, nws), period-major: period 0
+
+    def extend(self, C, mean):
+        """Observables followed by ``C`` times the state variables' deviations from ``mean``."""
+        ns = self.h.ov[self.h.ist]
+        self.C, self.cmean, self.V0o = C, C @ mean, np.vstack([self.tr.eng.V0[self.obs], C @ self.tr.eng.V0[ns]])
+        self.search = _ok.search(self)
+
+    def pick(self, A):
+        a = A[self.obs_dr]
+        return a if self.C is None else np.concatenate([a, np.tensordot(self.C, A[self.h.ist], axes=1)])
+
+    def offset(self, ix):
+        a = self.o_pre[np.ix_(self.obs, ix)]
+        return a if self.C is None else np.vstack([a, self.C @ self.o_pre[np.ix_(self.h.ov[self.h.ist], ix)] - self.cmean[:, None]])
 
     # ---- the particles of one period
     def prepare(self, X):
@@ -167,7 +182,7 @@ class _Local:
     def base_obs(self, ix, z):
         """Observables without the bound: (h (p, R), J (R, p, k))."""
         v, D = self.smooth(ix, z)
-        return v[self.obs_dr] + self.o_pre[np.ix_(self.obs, ix)], D[self.obs_dr].transpose(2, 0, 1)
+        return self.pick(v) + self.offset(ix), self.pick(D).transpose(2, 0, 1)
 
     def _solve(self, ix, v, y1, U):
         """Wedges and flags; a batch that fails is split until the failing particles are found."""
@@ -225,8 +240,8 @@ class _Local:
         v, D = self.smooth(ix, z)
         y1 = self.y1c[:, ix] + self.gB @ z
         w, fl, ok = self._solve(ix, v, y1, U)
-        obs = v[self.obs_dr] + self.o_pre[np.ix_(self.obs, ix)] + self.V0o @ w
-        J = D[self.obs_dr].transpose(2, 0, 1).copy()
+        obs = self.pick(v) + self.offset(ix) + self.V0o @ w
+        J = self.pick(D).transpose(2, 0, 1).copy()
         # derivative of the solver's inputs: the map's columns are (y1 + y2, distinct x1 x1', o_pre)
         n = self.tr.n
         dz = D.reshape(n, k * R)
@@ -762,8 +777,18 @@ def regime_particle_filter(trans, Y, H, Sigma_e, particles=1000, seed=0, *, pres
             loc = locs.get(tuple(o))
             if loc is None:
                 loc = locs[tuple(o)] = _Local(trans, rows[o], B)
+            jo = joint and ahead is not None and ahead.at.get(t) is not None
+            yy, Ly = Y[o, t], Li
+            if jo:
+                a_ = ahead.at[t]
+                loc = _Local(trans, rows[o], B)
+                loc.extend(a_["D"], ahead.mean)
+                yy = np.concatenate([yy, a_["e"]])
+                Ly = np.eye(yy.size); Ly[:o.size, :o.size] = Li
             loc.prepare(X)
-            logZ, mean, cov = _sides(loc, Y[o, t], Li, iterations, chunk, N)
+            logZ, mean, cov = _sides(loc, yy, Ly, iterations, chunk, N)
+            if jo:
+                logZ = logZ + ahead.at[t]["const"] + 0.5 * a_["e"].size * _LOG2PI
             lev = np.logaddexp(logZ[:, 0], logZ[:, 1])
             none = ~np.isfinite(lev)
             ps = np.exp(logZ - np.where(none, 0.0, lev)[:, None])                 # (N, 2)
@@ -772,7 +797,7 @@ def regime_particle_filter(trans, Y, H, Sigma_e, particles=1000, seed=0, *, pres
             mix[none] = (0.0, 0.0, 1.0)
             W = np.exp(lW)
             res.unguided[t] = W[none].sum()
-            a1 = lW + lev if ahead is None or not anc_mode else lW + lev - before + ahead.log_expected(t, X)
+            a1 = lW + lev if ahead is None or not anc_mode else lW + lev - before + (0.0 if jo else ahead.log_expected(t, X))
             top = a1.max()
             if np.isfinite(top):
                 first = np.exp(a1 - top)
