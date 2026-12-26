@@ -1,0 +1,24 @@
+{"key": "sw|1|a|me1-1|base", "state": "other", "error": "OBCError", "text": "integer programme not attempted (milp_time_limit = 0) (period 4 of the simulation)"}
+{"key": "nkbase|2|a|me1-1|base", "state": "other", "error": "OBCError", "text": "integer programme not attempted (milp_time_limit = 0) (period 4 of the simulation)"}
+{"key": "nkbase|2|b|me1-1|truth", "state": "normal", "error": "OBCError", "text": "a constraint still binds after the news horizon: increase obc_horizon (period 1 of the simulation)"}
+{"key": "nkbase|2|b|me1-1|truth", "state": "other", "error": "OBCError", "text": "a constraint still binds after the news horizon: increase obc_horizon (period 1 of the simulation)"}
+{"key": "nkbase|4|a|me1-1|base", "state": "normal", "error": "OBCError", "text": "a constraint still binds after the news horizon: increase obc_horizon Long-run check: the bound still binds at the end of the expected path ('zlb': gap -0.0109 "}
+{"key": "nkbase|4|a|me1-1|base", "state": "other", "error": "OBCError", "text": "a constraint still binds after the news horizon: increase obc_horizon Long-run check: the bound still binds at the end of the expected path ('zlb': gap -0.0109 "}
+{"key": "nkbase|4|b|me1-1|base", "state": "normal", "error": "OBCError", "text": "a constraint still binds after the news horizon: increase obc_horizon (period 1 of the simulation)"}
+{"key": "nkbase|4|b|me1-1|base", "state": "other", "error": "OBCError", "text": "a constraint still binds after the news horizon: increase obc_horizon (period 1 of the simulation)"}
+{"key": "nkbase|5|a|me1-1|base", "state": "normal", "error": "OBCError", "text": "a constraint still binds after the news horizon: increase obc_horizon (period 1 of the simulation)"}
+{"key": "nkbase|5|a|me1-1|base", "state": "other", "error": "OBCError", "text": "a constraint still binds after the news horizon: increase obc_horizon (period 1 of the simulation)"}
+{"key": "nkbase|6|a|me1-1|base", "state": "normal", "error": "OBCError", "text": "a constraint still binds after the news horizon: increase obc_horizon Long-run check: the bound still binds at the end of the expected path ('zlb': gap -28.2 at"}
+{"key": "nkbase|6|a|me1-1|base", "state": "other", "error": "OBCError", "text": "a constraint still binds after the news horizon: increase obc_horizon Long-run check: the bound still binds at the end of the expected path ('zlb': gap -28.2 at"}
+{"key": "nkbase|8|a|me1-1|base", "state": "normal", "error": "OBCError", "text": "a constraint still binds after the news horizon: increase obc_horizon Long-run check: the bound still binds at the end of the expected path ('zlb': gap -0.00505"}
+{"key": "nkbase|8|a|me1-1|base", "state": "other", "error": "OBCError", "text": "a constraint still binds after the news horizon: increase obc_horizon Long-run check: the bound still binds at the end of the expected path ('zlb': gap -0.00505"}
+{"key": "nkbase|8|b|me1-1|truth", "state": "normal", "error": "OBCError", "text": "a constraint still binds after the news horizon: increase obc_horizon (period 1 of the simulation)"}
+{"key": "nkbase|8|b|me1-1|truth", "state": "other", "error": "OBCError", "text": "a constraint still binds after the news horizon: increase obc_horizon (period 1 of the simulation)"}
+{"key": "nkbase|9|a|me1-1|base", "state": "normal", "error": "OBCError", "text": "a constraint still binds after the news horizon: increase obc_horizon Long-run check: the bound still binds at the end of the expected path ('zlb': gap -33.5 at"}
+{"key": "nkbase|9|a|me1-1|base", "state": "other", "error": "OBCError", "text": "a constraint still binds after the news horizon: increase obc_horizon Long-run check: the bound still binds at the end of the expected path ('zlb': gap -33.5 at"}
+{"key": "nkbase|9|b|me1-1|truth", "state": "normal", "error": "OBCError", "text": "integer programme not attempted (milp_time_limit = 0) (period 1 of the simulation)"}
+{"key": "nkbase|9|b|me1-1|truth", "state": "other", "error": "OBCError", "text": "integer programme not attempted (milp_time_limit = 0) (period 1 of the simulation)"}
+{"key": "nkbase|10|a|me1-1|base", "state": "normal", "error": "OBCError", "text": "a constraint still binds after the news horizon: increase obc_horizon Long-run check: the bound still binds at the end of the expected path ('zlb': gap -0.878 a"}
+{"key": "nkbase|10|a|me1-1|base", "state": "other", "error": "OBCError", "text": "a constraint still binds after the news horizon: increase obc_horizon Long-run check: the bound still binds at the end of the expected path ('zlb': gap -0.878 a"}
+{"key": "nkbase|10|b|me1-1|truth", "state": "normal", "error": "OBCError", "text": "a constraint still binds after the news horizon: increase obc_horizon (period 1 of the simulation)"}
+{"key": "nkbase|10|b|me1-1|truth", "state": "other", "error": "OBCError", "text": "a constraint still binds after the news horizon: increase obc_horizon (period 1 of the simulation)"}

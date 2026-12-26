@@ -66,7 +66,7 @@ class Model:
 
     def responses(self, th):
         """{(state, size, shock): (P, 3)} and the number of periods in the other regime without the shock."""
-        out, spell = {}, None
+        out, spell, self.lost = {}, None, []
         z0, s0 = self.pre
         for state in ("normal", "other"):
             pre = PRE if state == "other" else 0
@@ -76,7 +76,11 @@ class Model:
             for c, (size, z) in enumerate(cols[1:], 1):
                 sd = self.sd(self.truth if size == "fixed" else th, z)
                 U[pre, c, self.exo.index(z)] += self.units(th, z, sd)
-            X, B = self.run(th, U)
+            try:
+                X, B = self.run(th, U)
+            except Exception as x:                          # no solution with the bound at these parameters (or none found)
+                self.lost.append((state, type(x).__name__, str(x)[:160]))
+                continue
             for c, (size, z) in enumerate(cols[1:], 1):
                 out[state, size, z] = X[pre:, c] - X[pre:, 0]
             if state == "other":
@@ -92,12 +96,12 @@ def main(*paths):
     paths = paths or (DATA / "fits.jsonl",)
     fits = [r for p in paths for r in Store(p).rows.values() if "estimate" in r and "single" not in r["key"]]
     have = set()                                          # incremental: fits already in data/irf.csv are not redone
-    out = DATA / "irf.csv"
+    out = Path(os.environ.get("IRF_OUT", DATA / "irf.csv"))
     if out.exists():
         with open(out) as f:
             have = {(x["model"], x["dataset"], x["method"], x["case"], x["variant"]) for x in csv.DictReader(f)}
     fits = [r for r in fits if (r["model"], str(r["dataset"]), r["method"], r["case"], r["variant"]) not in have]
-    models, ref, res, t0 = {}, {}, [], time.time()
+    models, ref, res, lost, t0 = {}, {}, [], [], time.time()
     for r in fits:
         if time.time() - t0 > float(os.environ.get("IRF_SECONDS", 1e9)):
             break
@@ -113,6 +117,8 @@ def main(*paths):
                 th[M.names.index(n)] = v
         try:
             g, _ = M.responses(th)
+            for state, kind, text in M.lost:
+                lost.append(dict(key=r["key"], state=state, error=kind, text=text))
         except Exception as x:
             print("failed", r["key"], type(x).__name__, str(x)[:100])
             continue
@@ -127,7 +133,10 @@ def main(*paths):
         if f.tell() == 0:
             w.writerow("model dataset method case variant state size shock variable peak_true peak_est path_error".split())
         w.writerows(res)
-    print(len(res), "lines")
+    if lost:
+        with open(str(out).replace(".csv", "_failed.jsonl"), "a") as f:
+            f.writelines(json.dumps(x) + "\n" for x in lost)
+    print(len(res), "lines;", len(lost), "states without a solution")
 
 
 if __name__ == "__main__":
