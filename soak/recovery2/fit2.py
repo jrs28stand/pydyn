@@ -75,7 +75,7 @@ class Problem:
             share = float(data_me) / 100 or 0.001
             self.truth = np.concatenate([self.truth, np.sqrt(share * var)])
         self.var, self.name = var, name
-        self.key, self.unchecked = f"{name}|{k}|{method}|{case}", 0
+        self.key, self.unchecked, self.gap = f"{name}|{k}|{method}|{case}", 0, 0.0
 
     def split(self, x):
         th, dth = to_th(self.names, x)
@@ -86,7 +86,9 @@ class Problem:
 
     def collapsed(self, x, tr, Y, R, Q, rows, ll):
         """A particle log likelihood more than COLLAPSE below the ensemble filter's at the same parameters and order is a
-        collapse of the particle filter: it is written to data/collapses.jsonl and not given to the optimiser."""
+        collapse of the particle filter IF filters with two other seeds do better by more than half of that: then it is written to
+        data/collapses.jsonl and not given to the optimiser.  If they agree, the ensemble filter is the one that is off (borrow at
+        order 1: its Gaussian density misses quarters that the model hardly explains), and the gap becomes the new yardstick."""
         try:
             ref = float(en.enkf_filter(tr, Y, R, Q, en.settings(dict(members=MEMBERS, seed=0), ""), obs_rows=rows).log_likelihood)
         except (KeyboardInterrupt, MemoryError):
@@ -94,7 +96,18 @@ class Problem:
         except Exception:
             self.unchecked += 1                               # no ensemble likelihood there: cannot be checked
             return False
-        if ll >= ref - COLLAPSE:
+        if ll >= ref - self.gap - COLLAPSE:
+            return False
+        others = []
+        for j in (1, 2):
+            try:
+                others.append(regime_particle_filter(tr, Y, R, Q, self.particles, self.seed + 500000 + j, obs_rows=rows).log_likelihood)
+            except (KeyboardInterrupt, MemoryError):
+                raise
+            except Exception:
+                pass
+        if others and max(others) <= ll + COLLAPSE / 2:
+            self.gap = ref - ll
             return False
         with open(DATA / "collapses.jsonl", "a") as f:
             f.write(json.dumps(dict(key=self.key, x=np.asarray(x, float).tolist(), particle=ll, ensemble=ref)) + "\n")

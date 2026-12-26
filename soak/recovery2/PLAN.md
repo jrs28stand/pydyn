@@ -225,3 +225,8 @@ library, up to 7e6 in one exploded nkbase likelihood told no measurement error o
 Ruling of 26 December (`pkf-cycle-two-states`): Dynare's behaviour stays the default of the piecewise filter when a regime search cycles, so
 the method b results stand.  For the write-up: count how often a search cycles in borrow (it needs `likelihood.periodic_solution`), since
 Jacob's view is that such solutions are best avoided.
+
+Correction to the collapse check (26 December, 19:20): it compared the particle likelihood with the ensemble filter's and rejected every
+point on borrow datasets 7 and 8 at order 1, where the particle likelihood is right (dataset 7 at the truth: -1059.9 with 1,000 particles,
+-1059.6 with 20,000) and the ensemble's (-973.0) is 87 points too high.  Now two other seeds decide.  The c fits of datasets 2, 3, 7
+and 8 with such rejections are made again.
