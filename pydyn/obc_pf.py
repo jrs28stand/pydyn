@@ -23,6 +23,7 @@ from . import obc_options as _op
 from .enkf import DEFAULTS as _EN_DEFAULTS
 from .enkf import Draws, _shock_basis, sym_root
 from . import obc_kernel as _ok
+from .obc_ahead import Ahead
 from .obc import OBCError
 
 _LOG2PI = float(np.log(2 * np.pi))
@@ -431,6 +432,11 @@ def _put(zc, E, j, zt, Et, sel):
     E[3][j], E[4][j], E[5][j] = Et[3][sel], Et[4][sel], Et[5][sel]
 
 
+def _logsum(a):
+    top = a.max()
+    return float(top + np.log(np.exp(a - top).sum())) if np.isfinite(top) else -np.inf
+
+
 def _systematic(p, u, N):
     c = np.cumsum(p)
     return np.minimum(np.searchsorted(c / c[-1], (u + np.arange(N)) / N, side="right"), p.size - 1)
@@ -551,7 +557,27 @@ _SPELLS, _STARTS, _SMALL = 60, 8, 0.002
 _PAIRS = (1, 2, 3, 4, 6, 8, 12, 16, 24, 32)
 
 
-def _guided_start(trans, draws, Y, H, rows, defensive):
+def _start_models(trans, y, r, now, m, Ho, late, eps):
+    """The linear models behind the start: ``(data, constant, effect of last period's variables, of the shocks, the bound's part of these
+    three, noise, log prior share, M)``, one for each rule of ``_start_rules``.  ``late`` (``obc_ahead.Ahead.at`` of the first period with
+    data): values of other series that arrive later join the data, as functions ``M`` of the period's variables (observed ones, states).
+    They come with the two parts of psi: a second model for each rule leaves them out."""
+    if late is None:
+        for c, Zy, Zu, effect in _start_rules(trans, r, now, m):
+            yield y, c, Zy, Zu, effect, Ho, 0.0, None
+        return
+    h, p, q = trans.start_model(), y.size, late["y"].size
+    M, noise = np.zeros((p + q, p + h.ist.size)), np.zeros((p + q, p + q))
+    M[:p, :p], M[p:, p:] = np.eye(p), late["C"]
+    noise[:p, :p], noise[p:, p:] = Ho, late["V"]
+    both = np.concatenate([y, late["y"] + late["C"] @ m[h.ist]])
+    for c, Zy, Zu, effect in _start_rules(trans, np.concatenate([r, h.ov[h.ist]]), now, m):
+        yield both, M @ c, M @ Zy, M @ Zu, tuple(M @ x for x in effect), noise, np.log1p(-eps), M
+        if eps > 0:
+            yield y, c[:p], Zy[:p], Zu[:p], tuple(x[:p] for x in effect), Ho, np.log(eps) + late["blind"], None
+
+
+def _guided_start(trans, draws, Y, H, rows, defensive, ahead=None):
     """``(X, log weights, log of their sum)``: particles for the period before the sample, chosen with the first observations in view, or
     None (a burn-in with the bound, nothing observed, no state variables).
 
@@ -579,19 +605,20 @@ def _guided_start(trans, draws, Y, H, rows, defensive):
     m = trans.start_mean()[h.ov]
     r = rows[o] - (trans.blocks - 1) * n
     gu = h.ghu @ root
+    late = None if ahead is None else ahead.at.get(gap)                           # values of other series that arrive later
     # covariance of all variables in the period before the first data, and the part of it that later shocks add (periods without data)
-    cov, late = scale ** 2 * (h.ghx @ trans.P0s @ h.ghx.T + gu @ gu.T), np.zeros((n, n))
+    cov, added = scale ** 2 * (h.ghx @ trans.P0s @ h.ghx.T + gu @ gu.T), np.zeros((n, n))
     for _ in range(gap):
-        cov, late = (h.ghx @ x[np.ix_(h.ist, h.ist)] @ h.ghx.T + gu @ gu.T for x in (cov, late))
+        cov, added = (h.ghx @ x[np.ix_(h.ist, h.ist)] @ h.ghx.T + gu @ gu.T for x in (cov, added))
     now = h.ghxs @ cov[np.ix_(h.ist, h.ist)] @ h.ghxs.T + h.SigS
     comps, X, U = [], [], []
-    for c, Zy, Zu, effect in _start_rules(trans, r, now, m):
-        V = Ho + (Zu @ root) @ (Zu @ root).T
-        e, S = y - c, Zy @ cov @ Zy.T + V
+    for yy, c, Zy, Zu, effect, noise, extra, M in _start_models(trans, y, r, now, m, Ho, late, 0.0 if late is None else ahead.eps):
+        V = noise + (Zu @ root) @ (Zu @ root).T
+        e, S = yy - c, Zy @ cov @ Zy.T + V
         g = np.linalg.solve(S, e)
         dy, u = cov @ (Zy.T @ g), h.Sigma @ (Zu.T @ g)                            # best point: last period's variables, shocks
-        comps.append(dict(e=e, Zy=Zy, V=V + Zy @ late @ Zy.T, ev=-0.5 * (e @ g + np.linalg.slogdet(S)[1]),
-                          bound=effect[0] + effect[1] @ dy + effect[2] @ u, noise=V))
+        comps.append(dict(e=e, Zy=Zy, V=V + Zy @ added @ Zy.T, ev=-0.5 * (e @ g + np.linalg.slogdet(S)[1]) + extra,
+                          bound=effect[0] + effect[1] @ dy + effect[2] @ u, noise=V, M=M))
         prev = np.empty(n)
         prev[h.ov] = m + dy
         X.append(np.concatenate([dy, m, np.zeros(n), prev] if trans.order == 2 else [dy, np.zeros(n), prev]))
@@ -601,12 +628,12 @@ def _guided_start(trans, draws, Y, H, rows, defensive):
         kept, trans.max_failed = trans.max_failed, np.inf
         Xn, failed = trans.step(np.array(X).T, np.array(U).T)
         trans.max_failed = kept
-        bound = Xn[-2 * n:-n][r]
+        bound = Xn[-2 * n:-n]
     else:
-        failed, bound = None, np.zeros((p, 1))
+        failed, bound = None, np.zeros((n, 1))
     ev = np.empty(len(comps))
     for i, k in enumerate(comps):
-        d = bound[:, i] - k["bound"]
+        d = (bound[r, i] if k["M"] is None else k["M"] @ bound[np.concatenate([r, h.ov[h.ist]]), i]) - k["bound"]
         ev[i] = k["ev"] - 0.5 * d @ np.linalg.solve(k["noise"], d) if failed is None or not failed[i] else -np.inf
     if not np.isfinite(ev).any():
         ev[0] = 0.0
@@ -617,10 +644,11 @@ def _guided_start(trans, draws, Y, H, rows, defensive):
     comps, share = [comps[i] for i in keep], share[keep] / share[keep].sum()
     K = len(comps)
     # C xi of every component, whitened (V = 1), period by period: S0 for the states at the beginning, S[t] for the shocks of period t
-    D, S, e = np.empty((K * p, n)), [None] * first, np.empty((K, p))
+    at = np.concatenate([[0], np.cumsum([k["e"].size for k in comps])])
+    D, S, e = np.empty((at[-1], n)), [None] * first, [None] * K
     for i, k in enumerate(comps):
         Li = np.linalg.inv(np.linalg.cholesky(k["V"]))
-        D[i * p:(i + 1) * p], e[i] = scale * (Li @ k["Zy"]), Li @ k["e"]
+        D[at[i]:at[i + 1]], e[i] = scale * (Li @ k["Zy"]), Li @ k["e"]
     for _ in range(gap):
         D = _back(D, h.ghx, h.ist, n)
     S[first - 1] = D @ gu
@@ -637,14 +665,14 @@ def _guided_start(trans, draws, Y, H, rows, defensive):
     own = min(max(int(round(defensive * N)), 1), N - 1)
     ends = own + np.concatenate([[0], np.round(np.cumsum(share) * (N - own)).astype(int)])
     ends[-1] = N
-    W = np.zeros((K * p, N))
+    W = np.zeros((at[-1], N))
     half = []                                                                     # log normalising constants of the density ratios
     for i in range(K):
-        a, j = slice(i * p, (i + 1) * p), slice(ends[i], ends[i + 1])
+        a, j = slice(at[i], at[i + 1]), slice(ends[i], ends[i + 1])
         lam, E = np.linalg.eigh(cross[a, a])
         lam = np.maximum(lam, 0.0)
         q = 1.0 / np.sqrt(1.0 + lam)
-        # z -> m + (I + S'S)^(-1/2) z = z + S'W, with S of rank p at most
+        # z -> m + (I + S'S)^(-1/2) z = z + S'W, with S of low rank
         W[a, j] = (E * (-q / (1.0 + 1.0 / q))) @ (E.T @ fit[a, j]) + ((E / (1.0 + lam)) @ (E.T @ e[i]))[:, None]
         g = E.T @ e[i]
         half.append(0.5 * (np.log1p(lam).sum() + (g * g / (1.0 + lam)).sum()))
@@ -652,7 +680,7 @@ def _guided_start(trans, draws, Y, H, rows, defensive):
     fit += cross @ W                                                              # C xi of the particles drawn
     mix = np.full((K + 1, N), np.log(own / N))
     for i in range(K):
-        res = e[i][:, None] - fit[i * p:(i + 1) * p]
+        res = e[i][:, None] - fit[at[i]:at[i + 1]]
         count = ends[i + 1] - ends[i]
         mix[i + 1] = (np.log(count / N) if count else -np.inf) + half[i] - 0.5 * (res * res).sum(axis=0)
     top = mix.max(axis=0)
@@ -686,7 +714,7 @@ _DRAWS = {}
 
 def regime_particle_filter(trans, Y, H, Sigma_e, particles=1000, seed=0, *, presample=0, obs_rows=None, defensive=0.05,
                            blind=0.05, dof=8.0, scale=1.1, iterations=10, initial_settings=None, chunk=4000, check=True, guided_start=True,
-                           one_sweep=False):
+                           one_sweep=False, look_ahead=True, ahead_share=0.05, every=False, widen=0.0, joint=False, anc_mode=1):
     """The filter of the module's docstring.  ``Y`` (p, T) in deviations, NaN = missing; ``H`` must be positive definite on
     the observed rows.  ``defensive``: share of draws from the shock distribution; ``blind``: share of ancestors chosen without
     looking at the observation; ``dof``, ``scale``: tails and width of the Student components (``dof=np.inf``: Gaussian).
@@ -704,10 +732,19 @@ def regime_particle_filter(trans, Y, H, Sigma_e, particles=1000, seed=0, *, pres
     locs = {}
     s = dict(_EN_DEFAULTS, members=N, draws="random", moment_matching=False, seed=seed, **(initial_settings or {}))
     draws = Draws(s)
-    start = _guided_start(trans, draws, Y, H, rows, defensive) if guided_start else None
+    ahead = Ahead(trans, Y, H, rows, ahead_share, every, widen) if look_ahead and guided_start and not trans.nburn_obc else None
+    if ahead is not None and not ahead.active:
+        ahead = None
+    start = _guided_start(trans, draws, Y, H, rows, defensive, ahead) if guided_start else None
     # normalised log weights; the log of the sum that they had belongs to the likelihood of the first period with data
     X, lW, log_start = start or (trans.initial(draws), np.full(N, -np.log(N)), 0.0)
     draws._cache.clear()
+    before, away = 0.0, 0.0                                                       # log psi at the particles; log of the sum of weights / psi
+    if ahead is not None:
+        before = ahead.log_psi(-1, X)
+        lW = lW + before
+        shift = _logsum(lW)
+        lW, log_start = lW - shift, log_start + shift
     trans.max_failed = N
     res = ParticleResult(0.0, np.zeros(T), np.empty((T, X.shape[0])), np.empty(T), np.zeros(T), unguided=np.zeros(T),
                          shock_size=np.zeros(T))
@@ -717,7 +754,9 @@ def regime_particle_filter(trans, Y, H, Sigma_e, particles=1000, seed=0, *, pres
         if not o.size:
             z = eta
             X, failed = trans.step(X, B @ eta)
-            lw = lW.copy()
+            lw = lW - before
+            hold = before = 0.0
+            anc = slice(None)
         else:
             Li = np.linalg.inv(np.linalg.cholesky(H[np.ix_(o, o)]))
             loc = locs.get(tuple(o))
@@ -733,7 +772,7 @@ def regime_particle_filter(trans, Y, H, Sigma_e, particles=1000, seed=0, *, pres
             mix[none] = (0.0, 0.0, 1.0)
             W = np.exp(lW)
             res.unguided[t] = W[none].sum()
-            a1 = lW + lev
+            a1 = lW + lev if ahead is None or not anc_mode else lW + lev - before + ahead.log_expected(t, X)
             top = a1.max()
             if np.isfinite(top):
                 first = np.exp(a1 - top)
@@ -746,10 +785,14 @@ def regime_particle_filter(trans, Y, H, Sigma_e, particles=1000, seed=0, *, pres
                 z, lp, lqs = _draw(anc, comp, mean, cov, mix, scale, dof, eta, chi)
             else:
                 z, lp, lqs = got
+            hold = before[anc] if np.ndim(before) else 0.0
             X, failed = trans.step(X[:, anc], B @ z)
             e = Li @ (Y[o, t][:, None] - X[rows[o]])
             ly = -0.5 * (e * e).sum(axis=0) - 0.5 * o.size * _LOG2PI + np.log(np.diag(Li)).sum()
             lw = lW[anc] - np.log(pi[anc]) + ly + lp - lqs - np.log(N)
+        if ahead is not None:
+            before = ahead.log_psi(t, X)
+            lw = lw - hold + before
         lw[~np.isfinite(lw)] = -np.inf
         if failed is not None and failed.any():
             lw[failed] = -np.inf
@@ -767,6 +810,16 @@ def regime_particle_filter(trans, Y, H, Sigma_e, particles=1000, seed=0, *, pres
             log_start = 0.0
         lW = lw - tot
         w = np.exp(lW)
+        if ahead is not None:                                                     # outputs are those of the model without psi
+            plain = lW - before
+            now = _logsum(plain)
+            if t < ahead.gap:                                                     # nothing observed so far
+                log_start, res.lik[t] = log_start + tot, 0.0
+            else:                                                                 # (0 in a period without data)
+                res.lik[t] = res.lik[t] + now - away if o.size else 0.0 if failed is None or not failed.any() else tot + now - away
+                log_start += 0.0 if o.size else tot + now - away - res.lik[t]
+                away = now
+            w = np.exp(plain - now)
         res.shock_size[t] = float((z * z).sum(axis=0) @ w) / k
         res.filtered[t] = X @ w
         res.ess[t] = 1.0 / (w @ w)
