@@ -199,7 +199,7 @@ def fn_surgibbs(ws, args, nargout):
     ds = series(a[0], "The 1st argument must be a dseries")
     pn = cellstr(a[1], "The 2nd argument must be a cellstr")
     tags = a[7] if isinstance(a[7], str) else _opt(a[7], cellstr, "eqtags not passed correctly")
-    out = gibbs.surgibbs(ws, ds, pn, matrix(a[2]), matrix(a[3]), number(a[4]), _opt(a[5], number), _opt(a[6], number), tags,
+    out = gibbs.surgibbs(ws, ds, a[1] if pn else pn, matrix(a[2]), matrix(a[3]), number(a[4]), _opt(a[5], number), _opt(a[6], number), tags,
                          _opt(a[8], string, "The 9th argument must be a valid string"))
     return [out]
 

@@ -274,6 +274,9 @@ def surgibbs(ws, ds, param_names, beta0, A, ndraws, discarddraws=None, thin=None
     ctx = Context(ws)
     if not isinstance(ds, DSeries):
         error("The 1st argument must be a dseries")
+    shape = None                                       # oo_.surgibbs.<model>.pnames = param_names: the caller's shape, a list is a row
+    if isinstance(param_names, Cell):
+        shape, param_names = param_names.shape, param_names.items
     if not param_names or isinstance(param_names, str) or not all(isinstance(p, str) for p in param_names):
         error("The 2nd argument must be a cellstr")
     param_names = list(param_names)
@@ -347,7 +350,7 @@ def surgibbs(ws, ds, param_names, beta0, A, ndraws, discarddraws=None, thin=None
             positions[i] = j + 1
             ctx.set_params([j], [mean_beta[i, 0]])
     ctx.set_oo(o + "param_idxs", positions.reshape(-1, 1))
-    ctx.set_oo(o + "pnames", Cell(param_names, (1, len(param_names))))
+    ctx.set_oo(o + "pnames", Cell(param_names, shape or (1, len(param_names))))
     ctx.set_oo(o + "neqs", m)
     s2 = num.dot(resid, None) / nobs
     ctx.set_oo(o + "s2", s2)
