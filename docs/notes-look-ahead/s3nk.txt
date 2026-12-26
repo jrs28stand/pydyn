@@ -1,0 +1,12 @@
+nk 1 pi late, starts at bound
+N=100 {'look_ahead': False} log-mean -0.003 (se 0.015) mean -0.024 sd 0.203 worst -0.53 | 0.03s
+share 0.05 N=100 {} log-mean -0.003 (se 0.015) mean -0.024 sd 0.203 worst -0.53 | 0.05s
+nk 1 c late, starts at bound
+N=100 {'look_ahead': False} log-mean -0.009 (se 0.014) mean -0.026 sd 0.188 worst -0.46 | 0.03s
+share 0.05 N=100 {} log-mean -0.008 (se 0.014) mean -0.026 sd 0.188 worst -0.46 | 0.05s
+nk 1 pi gap
+N=100 {'look_ahead': False} log-mean -0.026 (se 0.024) mean -0.081 sd 0.333 worst -0.97 | 0.10s
+share 0.05 N=100 {} log-mean -0.026 (se 0.024) mean -0.081 sd 0.332 worst -0.97 | 0.12s
+nk 1 c gap
+N=100 {'look_ahead': False} log-mean -0.024 (se 0.024) mean -0.077 sd 0.326 worst -1.00 | 0.09s
+share 0.05 

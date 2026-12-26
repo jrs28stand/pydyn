@@ -1,0 +1,69 @@
+...................FF................................................... [ 52%]
+...................................................s............         [100%]
+=================================== FAILURES ===================================
+______________ test_equals_the_exact_likelihood_with_the_bound[1] ______________
+
+nk = <function nk.<locals>.make at 0x7f22fd19f1a0>, order = 1
+
+    @pytest.mark.parametrize("order", [1, 2])
+    def test_equals_the_exact_likelihood_with_the_bound(nk, order):
+        tr, rows = nk(order=order)
+        Y, R, B = _simulate(tr, rows, 4, 80, 0.01)
+        assert 0.1 < B.mean() < 0.6
+        L = _exact(tr, rows, Y, R, 0.006)
+        r = [regime_particle_filter(tr, Y, R, Q1, 500, s, obs_rows=rows) for s in range(4)]
+        assert np.abs(np.mean([a.log_likelihood for a in r]) - L) < 0.4             # sd of one run about 0.2
+        assert min(a.ess.min() for a in r) > 250
+        Z = Y.copy()
+        Z[np.random.default_rng(1).random(Y.shape) < 0.3] = np.nan
+        Z[:, 20:24] = np.nan
+        L = _exact(tr, rows, Z, R, 0.006)
+        r = [regime_particle_filter(tr, Z, R, Q1, 500, s, obs_rows=rows) for s in range(4)]
+        assert np.abs(np.mean([a.log_likelihood for a in r]) - L) < 0.5
+>       assert np.all(r[0].lik[20:24] == 0)
+E       assert np.False_
+E        +  where np.False_ = <function all at 0x7f2311384d30>(array([-9.36915729e-05,  0.00000000e+00,  0.00000000e+00,  0.00000000e+00]) == 0)
+E        +    where <function all at 0x7f2311384d30> = np.all
+
+tests/test_obc_pf.py:117: AssertionError
+______________ test_equals_the_exact_likelihood_with_the_bound[2] ______________
+
+nk = <function nk.<locals>.make at 0x7f22fd19f1a0>, order = 2
+
+    @pytest.mark.parametrize("order", [1, 2])
+    def test_equals_the_exact_likelihood_with_the_bound(nk, order):
+        tr, rows = nk(order=order)
+        Y, R, B = _simulate(tr, rows, 4, 80, 0.01)
+        assert 0.1 < B.mean() < 0.6
+        L = _exact(tr, rows, Y, R, 0.006)
+        r = [regime_particle_filter(tr, Y, R, Q1, 500, s, obs_rows=rows) for s in range(4)]
+        assert np.abs(np.mean([a.log_likelihood for a in r]) - L) < 0.4             # sd of one run about 0.2
+        assert min(a.ess.min() for a in r) > 250
+        Z = Y.copy()
+        Z[np.random.default_rng(1).random(Y.shape) < 0.3] = np.nan
+        Z[:, 20:24] = np.nan
+        L = _exact(tr, rows, Z, R, 0.006)
+        r = [regime_particle_filter(tr, Z, R, Q1, 500, s, obs_rows=rows) for s in range(4)]
+        assert np.abs(np.mean([a.log_likelihood for a in r]) - L) < 0.5
+>       assert np.all(r[0].lik[20:24] == 0)
+E       assert np.False_
+E        +  where np.False_ = <function all at 0x7f2311384d30>(array([-5.9874889e-05,  0.0000000e+00,  0.0000000e+00,  0.0000000e+00]) == 0)
+E        +    where <function all at 0x7f2311384d30> = np.all
+
+tests/test_obc_pf.py:117: AssertionError
+=============================== warnings summary ===============================
+tests/test_obc_estimation.py::test_inversion_filter_news_equals_occbin_several_equations[estimation/slice/bf.mod]
+tests/test_obc_estimation.py::test_inversion_filter_news_equals_occbin_several_equations[occbin/ppf/bf_ppf.mod]
+tests/test_obc_estimation.py::test_selection_in_the_filter
+  /home/claude/wt/twist/pydyn/occbin_filter.py:578: DynareBugWarning: this run reaches a believed Dynare 7.2 bug: the OccBin inversion filter's csolve draws its random search from the global random stream, so the likelihood of one parameter vector depends on how far the stream has advanced. pydyn uses the corrected behaviour (the default). To reproduce Dynare's output use pydyn.dynare(..., replicate_dynare_bugs=True) (or pydyn.occbin_filter.inversion_filter(..., replicate_dynare_bugs=True)). See docs/DYNARE_BUGS.md, #dynare-bug-occbin-inversion-filter-rng.
+    if dynare_bug("occbin-inversion-filter-rng", replicate_dynare_bugs, run):
+
+tests/test_obc_perf.py::test_M_of_the_shift_recursion_matches_stacked_system
+  /home/claude/wt/twist/pydyn/matlab.py:8128: UserWarning: MATLAB code in the .mod file: 9 statement(s) not executed (8 plotting, 1 use of results (oo_, options_ defaults, ...)). In them pydyn found no write to M_ or to a parameter; variables they assign are treated as unknown. First: 'oo0=oo_;' (oo_ (results) is not available while the model is loaded); 'figure,' (plotting); 'subplot(221)' (plotting). Full list: model.matlab_skipped
+    warnings.warn(f"MATLAB code in the .mod file: {sum(kinds.values())} statement(s) not executed ({parts}). In them pydyn "
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_obc_pf.py::test_equals_the_exact_likelihood_with_the_bound[1]
+FAILED tests/test_obc_pf.py::test_equals_the_exact_likelihood_with_the_bound[2]
+2 failed, 133 passed, 1 skipped, 4 warnings in 282.81s (0:04:42)

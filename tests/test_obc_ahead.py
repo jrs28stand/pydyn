@@ -79,6 +79,17 @@ def test_nothing_pending_nothing_changes(tmp_path):
             np.testing.assert_array_equal(getattr(a, name), getattr(b, name))
 
 
+def test_periods_without_data_add_nothing(tmp_path):
+    """A series that is already missing before such periods stays pending through them: their terms are exactly zero."""
+    _, tr, rows, Q, Y, R = _many_problem(tmp_path, 2, 12)
+    for i in ((2, 4), (2, 8)):
+        Z = _cut(Y, (2, slice(*i)), (slice(None), slice(4, 7)))
+        a = Ahead(tr, Z, R, rows)
+        assert a.windows == [(2, max(7, i[1]))] and all(np.isfinite(Z[:, b]).any() for _, b in a.windows)
+        r = regime_particle_filter(tr, Z, R, Q, 200, 0, obs_rows=rows)
+        assert np.all(r.lik[4:7] == 0) and np.isfinite(r.lik).all()
+
+
 @pytest.mark.parametrize("order", [1, 2])
 def test_series_that_begin_late(tmp_path, order):
     """21 states, 8 of 12 series begin in period 11: 10 to 60 log points too low without the look-ahead."""

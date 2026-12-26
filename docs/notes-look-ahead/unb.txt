@@ -1,0 +1,39 @@
+linear K=1 order 1 {} late: ratio 1.0077 se 0.0118 z +0.7 | sd log 0.52
+linear K=1 order 1 {} late correlated ME: ratio 1.0096 se 0.0133 z +0.7 | sd log 0.58
+linear K=1 order 1 {} gap: ratio 0.9997 se 0.0120 z -0.0 | sd log 0.53
+linear K=1 order 1 {} empty: ratio 1.0084 se 0.0173 z +0.5 | sd log 0.69
+linear K=1 order 1 {} empty correlated ME: ratio 1.0029 se 0.0182 z +0.2 | sd log 0.74
+linear K=1 order 1 {} mixed: ratio 0.9975 se 0.0086 z -0.3 | sd log 0.38
+linear K=2 order 1 {} late: ratio 0.9954 se 0.0122 z -0.4 | sd log 0.54
+linear K=2 order 1 {} late correlated ME: ratio 0.9999 se 0.0118 z -0.0 | sd log 0.53
+linear K=2 order 1 {} gap: ratio 1.0094 se 0.0134 z +0.7 | sd log 0.60
+linear K=2 order 1 {} empty: ratio 1.0170 se 0.0207 z +0.8 | sd log 0.86
+linear K=2 order 1 {} empty correlated ME: ratio 1.0167 se 0.0206 z +0.8 | sd log 0.86
+linear K=2 order 1 {} mixed: ratio 0.9983 se 0.0121 z -0.1 | sd log 0.55
+linear K=2 order 2 {} late: ratio 1.0017 se 0.0122 z +0.1 | sd log 0.55
+linear K=2 order 2 {} late correlated ME: ratio 1.0028 se 0.0118 z +0.2 | sd log 0.54
+linear K=2 order 2 {} gap: ratio 0.9997 se 0.0133 z -0.0 | sd log 0.59
+linear K=2 order 2 {} empty: ratio 0.9525 se 0.0179 z -2.7 | sd log 0.82
+linear K=2 order 2 {} empty correlated ME: ratio 0.9527 se 0.0176 z -2.7 | sd log 0.81
+linear K=2 order 2 {} mixed: ratio 0.9896 se 0.0120 z -0.9 | sd log 0.54
+linear K=2 order 1 {'initial_scale': 0.4} late: ratio 1.0005 se 0.0110 z +0.0 | sd log 0.49
+linear K=2 order 1 {'initial_scale': 0.4} late correlated ME: ratio 1.0030 se 0.0108 z +0.3 | sd log 0.48
+linear K=2 order 1 {'initial_scale': 0.4} gap: ratio 1.0065 se 0.0121 z +0.5 | sd log 0.52
+linear K=2 order 1 {'initial_scale': 0.4} empty: ratio 1.0277 se 0.0387 z +0.7 | sd log 1.44
+linear K=2 order 1 {'initial_scale': 0.4} empty correlated ME: ratio 1.0264 se 0.0383 z +0.7 | sd log 1.44
+linear K=2 order 1 {'initial_scale': 0.4} mixed: ratio 0.9978 se 0.0107 z -0.2 | sd log 0.48
+linear K=2 order 1 {'constrained_burnin': 3} late: ratio 1.0274 se 0.1215 z +0.2 | sd log 12.69
+linear K=2 order 1 {'constrained_burnin': 3} late correlated ME: ratio 1.0171 se 0.1183 z +0.1 | sd log 12.53
+linear K=2 order 1 {'constrained_burnin': 3} gap: ratio 1.2662 se 0.2279 z +1.2 | sd log 18.97
+linear K=2 order 1 {'constrained_burnin': 3} empty: ratio 0.9952 se 0.1079 z -0.0 | sd log 10.05
+linear K=2 order 1 {'constrained_burnin': 3} empty correlated ME: ratio 1.0015 se 0.1093 z +0.0 | sd log 10.05
+linear K=2 order 1 {'constrained_burnin': 3} mixed: ratio 1.1348 se 0.1754 z +0.8 | sd log 15.48
+nk order 1 c late, starts at bound binding 1110100100: ratio 1.0020 se 0.0047 z +0.4 | sd log 0.21
+nk order 1 pi late, starts at bound binding 1110100100: ratio 1.0024 se 0.0049 z +0.5 | sd log 0.22
+nk order 1 c gap binding 1110100100: ratio 1.0009 se 0.0048 z +0.2 | sd log 0.21
+nk order 1 empty, pi late binding 1110100100: ratio 1.0047 se 0.0118 z +0.4 | sd log 0.47
+nk order 2 c late, starts at bound binding 1110100100: ratio 1.0032 se 0.0047 z +0.7 | sd log 0.21
+nk order 2 pi late, starts at bound binding 1110100100: ratio 1.0038 se 0.0050 z +0.8 | sd log 0.22
+nk order 2 c gap binding 1110100100: ratio 1.0016 se 0.0048 z +0.3 | sd log 0.21
+nk order 2 empty, pi late binding 1110100100: ratio 0.9984 se 0.0119 z -0.1 | sd log 0.47
+z: rms 0.7873513741451084 largest 2.6801736290113785 38

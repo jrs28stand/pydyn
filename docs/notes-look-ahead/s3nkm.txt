@@ -1,0 +1,33 @@
+NKM 1 output late
+N=300 {'look_ahead': False} log-mean +0.000 (se 0.141) mean -0.422 sd 0.918 worst -2.43 | 0.32s
+share 0.05 N=300 {} log-mean -0.271 (se 0.131) mean -0.569 sd 0.753 worst -2.24 | 0.37s
+share 0.3 N=300 {} log-mean -0.188 (se 0.116) mean -0.526 sd 0.830 worst -2.24 | 0.38s
+NKM 1 rate late, arrives in spell
+N=300 {'look_ahead': False} log-mean +0.000 (se 0.047) mean -0.065 sd 0.368 worst -0.94 | 0.31s
+share 0.05 N=300 {} log-mean +0.003 (se 0.046) mean -0.061 sd 0.364 worst -0.97 | 0.44s
+share 0.3 N=300 {} log-mean -0.025 (se 0.045) mean -0.085 sd 0.353 worst -0.94 | 0.44s
+NKM 1 pi late
+N=300 {'look_ahead': False} log-mean +0.000 (se 0.082) mean -0.171 sd 0.586 worst -1.49 | 0.31s
+share 0.05 N=300 {} log-mean +0.061 (se 0.109) mean -0.131 sd 0.588 worst -1.38 | 0.37s
+share 0.3 N=300 {} log-mean +0.016 (se 0.094) mean -0.192 sd 0.636 worst -1.49 | 0.37s
+NKM 1 output gap 31-60 over the spell
+N=300 {'look_ahead': False} log-mean +0.000 (se 0.075) mean -0.121 sd 0.474 worst -1.11 | 0.32s
+share 0.05 N=300 {} log-mean -0.010 (se 0.073) mean -0.118 sd 0.444 worst -1.08 | 0.42s
+share 0.3 N=300 {} log-mean -0.018 (se 0.073) mean -0.125 sd 0.442 worst -1.13 | 0.42s
+NKM 1 rate gap 38-50
+N=300 {'look_ahead': False} log-mean +0.000 (se 0.063) mean -0.089 sd 0.410 worst -0.93 | 0.31s
+share 0.05 N=300 {} log-mean +0.011 (se 0.067) mean -0.094 sd 0.448 worst -1.08 | 0.37s
+share 0.3 N=300 {} log-mean +0.007 (se 0.059) mean -0.077 sd 0.406 worst -1.10 | 0.38s
+NKM 1 pi gap 41-70
+N=300 {'look_ahead': False} log-mean +0.000 (se 0.074) mean -0.119 sd 0.474 worst -1.35 | 0.30s
+share 0.05 N=300 {} log-mean +0.035 (se 0.075) mean -0.109 sd 0.538 worst -1.41 | 0.42s
+share 0.3 N=300 {} log-mean -0.005 (se 0.083) mean -0.153 sd 0.530 worst -1.24 | 0.42s
+NKM 1 pi every 3rd
+N=300 {'look_ahead': False} log-mean +0.000 (se 0.068) mean -0.135 sd 0.547 worst -1.80 | 0.30s
+share 0.05 N=300 {} log-mean +0.081 (se 0.069) mean -0.073 sd 0.582 worst -1.38 | 0.53s
+share 0.3 N=300 {} log-mean +0.053 (se 0.094) mean -0.121 sd 0.571 worst -1.84 | 0.54s
+NKM 2 output late
+N=300 {'look_ahead': False} log-mean +0.000 (se 0.101) mean -0.263 sd 0.736 worst -1.79 | 0.44s
+share 0.05 N=300 {} log-mean +0.058 (se 0.125) mean -0.294 sd 0.809 worst -1.54 | 0.54s
+share 0.3 N=300 {} log-mean +0.118 (se 0.114) mean -0.187 sd 0.769 worst -1.66 | 0.54s
+NKM 2 rate late, arrives in spell

@@ -1,0 +1,3 @@
+4late  N=2000 {} mean    0.06 sd  0.23 | presample 10:   0.04 sd  0.27 | per-period rms error max 0.12 mean 0.04 | ess min 39 | 16.4s
+8late  N=2000 {} mean   -0.06 sd  0.45 | presample 10:   0.00 sd  0.48 | per-period rms error max 0.24 mean 0.06 | ess min 15 | 16.1s
+8gap   N=2000 {} mean    0.07 sd  0.28 | presample 10:   0.01 sd  0.30 | per-period rms error max 0.18 mean 0.04 | ess min 1089 | 15.9s

@@ -1,0 +1,20 @@
+nk 1 data 7 late 0 and all missing 2 of 3
+N=100 {'look_ahead': False} log-mean -0.019 (se 0.047) mean -0.176 sd 0.577 worst -1.97 | 0.05s
+N=100 {} log-mean -0.063 (se 0.045) mean -0.208 sd 0.549 worst -2.10 | 0.10s
+nk 1 data 8 late 0 and all missing 2 of 3
+N=100 {'look_ahead': False} log-mean -0.036 (se 0.043) mean -0.162 sd 0.504 worst -1.41 | 0.08s
+N=100 {} log-mean -0.038 (se 0.040) mean -0.157 sd 0.495 worst -1.49 | 0.12s
+nk 1 data 9 late 0 and all missing 2 of 3
+N=100 {'look_ahead': False} log-mean +0.023 (se 0.041) mean -0.090 sd 0.477 worst -1.18 | 0.06s
+N=100 {} log-mean +0.010 (se 0.038) mean -0.096 sd 0.470 worst -1.27 | 0.13s
+nk 1 data 7 late 1 and all missing 2 of 3
+N=100 {'look_ahead': False} log-mean -0.021 (se 0.047) mean -0.179 sd 0.579 worst -2.07 | 0.04s
+N=100 {} log-mean -0.030 (se 0.048) mean -0.188 sd 0.572 worst -2.25 | 0.08s
+nk 1 data 8 late 1 and all missing 2 of 3
+N=100 {'look_ahead': False} log-mean -0.040 (se 0.041) mean -0.156 sd 0.488 worst -1.41 | 0.04s
+N=100 {} log-mean -0.031 (se 0.044) mean -0.154 sd 0.497 worst -1.36 | 0.09s
+nk 1 data 9 late 1 and all missing 2 of 3
+N=100 {'look_ahead': False} log-mean +0.030 (se 0.041) mean -0.088 sd 0.487 worst -1.15 | 0.04s
+N=100 {} log-mean +0.006 (se 0.038) mean -0.099 sd 0.463 worst -1.42 | 0.09s
+nk 2 data 7 late 0 and all missing 2 of 3
+N=100 {'look_ahead': False} log-mean -0.018 (se 0.046) mean -0.175 sd 0.581 worst -2.09 | 0.05s

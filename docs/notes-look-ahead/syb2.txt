@@ -1,0 +1,7 @@
+order 1 spells 12 share 0.06066666666666667
+starts in a spell 1110000000001000000000000000000000000000
+N=500 {'look_ahead': False} log-mean +0.000 (se 0.524) mean -5.526 sd 8.231 worst -20.13 | 11.42s
+N=500 {} log-mean +6.399 (se 0.124) mean +6.348 sd 0.339 worst +5.95 | 20.48s
+values arrive in a spell 0000000000000000000111111110000000000000
+N=500 {'look_ahead': False} log-mean +0.000 (se 0.881) mean -10.573 sd 9.828 worst -27.97 | 10.51s
+N=500 {} log-mean +5.237 (se 0.354) mean +4.401 sd 1.687 worst +1.39 | 11.99s

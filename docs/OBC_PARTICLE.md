@@ -134,7 +134,7 @@ in general. They learn psi from repeated runs. pydyn takes it from the model's l
 
 - psi takes account of what the other series show until the value arrives. Without this the filter blamed the wrong state: in 2 of 8 small data sets the noise was
   4 to 6 times larger than without the look-ahead.
-- After a period without any data, psi covers only the series that are still missing in the next period with data. With all series in psi, samples at the bound
+- After a period without any data, psi covers only the series that were already missing before it or are still missing in the next period with data. With all series in psi, samples at the bound
   became much worse (`nk`: standard deviation 1.9 instead of 0.5).
 - 5% of psi does not depend on the state. No particle is ruled out by the linear forecast. (30% gave the same noise.)
 

@@ -1,0 +1,6 @@
+4late  N=500 {} mean   -0.41 sd  0.64 | presample 10:  -0.34 sd  0.67 | per-period rms error max 0.30 mean 0.10 | ess min 13 | 3.6s
+4late  N=500 {'periods': False} mean   -0.41 sd  0.64 | presample 10: -108.02 sd  0.64 | per-period rms error max 193.05 mean 6.51 | ess min 13 | 2.7s
+8late  N=500 {} mean   -0.72 sd  0.56 | presample 10:  -0.66 sd  0.62 | per-period rms error max 0.38 mean 0.11 | ess min 4 | 3.5s
+8late  N=500 {'periods': False} mean   -0.72 sd  0.56 | presample 10: -43.35 sd  0.56 | per-period rms error max 72.41 mean 2.49 | ess min 4 | 2.8s
+8gap   N=500 {} mean   -0.51 sd  0.63 | presample 10:  -0.55 sd  0.49 | per-period rms error max 0.28 mean 0.09 | ess min 256 | 3.6s
+8gap   N=500 {'periods': False} mean   -0.51 sd  0.63 | presample 10:  -0.55 sd  0.49 | per-period rms error max 60.70 mean 2.09 | ess min 256 | 2.6s

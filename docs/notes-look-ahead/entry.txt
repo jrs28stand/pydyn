@@ -1,0 +1,27 @@
+NKM entry, order 1
+N=200 {'look_ahead': False} log-mean +0.000 (se 0.009) mean -0.009 sd 0.133 worst -0.29 | 0.04s
+N=200 {'every': True} log-mean +0.001 (se 0.011) mean -0.011 sd 0.149 worst -0.38 | 0.04s
+N=200 {'every': True, 'joint': True} log-mean -0.200 (se 0.095) mean -0.762 sd 1.038 worst -3.66 | 0.19s
+Traceback (most recent call last):
+  File "/home/claude/audit/twist/entry.py", line 5, in <module>
+    P = nkm(o); tr, rows, Q, Y, H, _, _ = P; print("NKM entry, order", o, flush=True); compare((tr, rows, Q, Y[:, 35:48], H, None, None), 200, 200, V)
+  File "/home/claude/audit/twist/bnd.py", line 23, in nkm
+    e, th = T._est(x, nobs=nobs, me=me, obc_order=order, **dict(T.PF, **kw)); tr, Y, H, Q, _ = occbin_problem(e, th); Y = np.array(Y)
+                                                                                               ~~~~~~~~~~~~~~^^^^^^^
+  File "/home/claude/audit/twist/expt/pydyn/enkf_estimation.py", line 58, in occbin_problem
+    h = HigherOrderNews(est.model, **kw)
+  File "/home/claude/audit/twist/expt/pydyn/obc_regime_ho.py", line 49, in __init__
+    dr = reference_rules(model, ob, self.order, self.Sigma)
+  File "/home/claude/audit/twist/expt/pydyn/obc_ho.py", line 154, in reference_rules
+    return k_order(model, order=max(order, 1), ys=ob.ys, params=ob.params, pruning=True, Sigma_e=Sigma)
+  File "/home/claude/audit/twist/expt/pydyn/dynare_bugs.py", line 619, in inner
+    return fn(*a, **k)
+  File "/home/claude/audit/twist/expt/pydyn/korder.py", line 359, in k_order
+    lib = load_library(library)
+  File "/home/claude/audit/twist/expt/pydyn/korder.py", line 139, in load_library
+    return _select_blas(_load(path))
+                        ~~~~~^^^^^^
+  File "/home/claude/audit/twist/expt/pydyn/korder.py", line 152, in _load
+    raise FileNotFoundError("libpydyn_korder.so not found; build it with korder/build.sh <Dynare 7.2 source tree> "
+                            "or set PYDYN_KORDER_LIB.  Looked for: " + ", ".join(str(c) for c in cands if c))
+FileNotFoundError: libpydyn_korder.so not found; build it with korder/build.sh <Dynare 7.2 source tree> or set PYDYN_KORDER_LIB.  Looked for: /home/claude/audit/twist/expt/pydyn/libpydyn_korder.so, /home/claude/audit/twist/expt/korder/libpydyn_korder.so, /root/.local/share/pydyn/libpydyn_korder.so

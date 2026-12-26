@@ -13,7 +13,7 @@ SHARE = 0.05
 
 class Ahead:
     """psi for every period.  Pending after period t: the series that are missing in t and observed later.  After a period without any data:
-    those that are missing in the next period with data (when all return at once nothing is pending: psi would then rest on the linear
+    those that are missing in the last or in the next period with data (when all return at once nothing is pending: psi would then rest on the linear
     forecast of everything, which is poor at the bound).  In the linear model without the bound their next values y are, given the state
     variables x_t (deviations from their mean) and what the OTHER series show until y has arrived, normal with mean C_t x_t (+ a constant,
     moved to y) and covariance V_t, by a recursion backwards in time.  The other series matter: without them a late value is ascribed to
@@ -40,6 +40,9 @@ class Ahead:
         for t in range(int(some[-1]) - 1, -1, -1):
             if not seen[:, t].any():
                 pending[:, t] = pending[:, t + 1]
+        for t in range(1, Y.shape[1]):
+            if not seen[:, t].any():
+                pending[:, t] |= pending[:, t - 1] & later[:, t]                  # a series leaves only when its value arrives
         if not pending.any():
             return
         h, n = trans.start_model(), trans.n
