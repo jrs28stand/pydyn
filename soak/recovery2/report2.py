@@ -66,10 +66,10 @@ def collect(rows):
         if "single" in r["key"]:
             continue                                           # a pilot record with one particle filter (nkbase)
         m, c, meth, k = r["model"], label(r["case"]), r["method"], r["dataset"]
-        if meth in "cd" and v != "from-e-polish" or meth in "ae" and v != "base":
+        if meth == "c" and v not in ("from-e-polish", "polish") or meth == "d" and v != "from-e-polish" or meth in "ae" and v != "base":
             continue
         old = got[m, c, meth].get(k)
-        if meth == "b" and has(old) and (not has(r) or old["ll"] >= r["ll"]):
+        if meth in "bc" and has(old) and (not has(r) or old["ll"] >= r["ll"]):
             continue
         got[m, c, meth][k] = r
     return got
@@ -225,7 +225,7 @@ def starts(rows):
     for (m, c), (n, w) in sorted(b.items()):
         say(f"  b {m:7s}{c:10s} {w} of {n}")
     for (meth, m, c, k), v in sorted(by.items()):
-        if meth != "d" or "from-e-polish" not in v:
+        if meth not in "cd" or "from-e-polish" not in v:
             continue
         ref = v["from-e-polish"]
         _, _, e0, se = vectors(ref)
@@ -233,7 +233,7 @@ def starts(rows):
             if name in v:
                 _, _, e, _ = vectors(v[name])
                 z = np.abs(e - e0) / se
-                say(f"  d {m:7s}{c:8s} ds{k:3d} {name:13s} ll {v[name]['ll'] - ref['ll']:+8.2f}   max |diff|/s.e. {np.nanmax(z):6.1f}  median {np.nanmedian(z):5.2f}")
+                say(f"  {meth} {m:7s}{c:8s} ds{k:3d} {name:13s} ll {v[name]['ll'] - ref['ll']:+8.2f}   max |diff|/s.e. {np.nanmax(z):6.1f}  median {np.nanmedian(z):5.2f}")
     say()
 
 

@@ -16,6 +16,7 @@ for k in range(1, 21):                                          # first the main
         if k <= N[m] or m == "nkbase":                          # nkbase: 20 datasets in the main case, as for d
             out += abe(m, k, "me1-1")
     out += [f"borrow {k} d me1-1 from-e-polish", f"borrow {k} c me1-1 from-e-polish", f"nkbase {k} d me1-1 from-e-polish"]
+    out.append(f"borrow {k} c me1-1 polish")                    # a second start: from the e fit alone it stopped 4 points short on dataset 2
     if k <= STARTS:
         out += [f"borrow {k} d me1-1 polish", f"borrow {k} d me1-1 truth-polish"]
         if k <= 2:

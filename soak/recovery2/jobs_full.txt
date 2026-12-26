@@ -16,6 +16,7 @@ sw 1 b me1-1 from-e
 borrow 1 d me1-1 from-e-polish
 borrow 1 c me1-1 from-e-polish
 nkbase 1 d me1-1 from-e-polish
+borrow 1 c me1-1 polish
 borrow 1 d me1-1 polish
 borrow 1 d me1-1 truth-polish
 nkbase 1 d me1-1 truth-polish
@@ -37,6 +38,7 @@ sw 2 b me1-1 from-e
 borrow 2 d me1-1 from-e-polish
 borrow 2 c me1-1 from-e-polish
 nkbase 2 d me1-1 from-e-polish
+borrow 2 c me1-1 polish
 borrow 2 d me1-1 polish
 borrow 2 d me1-1 truth-polish
 nkbase 2 d me1-1 truth-polish
@@ -58,6 +60,7 @@ sw 3 b me1-1 from-e
 borrow 3 d me1-1 from-e-polish
 borrow 3 c me1-1 from-e-polish
 nkbase 3 d me1-1 from-e-polish
+borrow 3 c me1-1 polish
 borrow 3 d me1-1 polish
 borrow 3 d me1-1 truth-polish
 borrow 4 a me1-1
@@ -78,6 +81,7 @@ sw 4 b me1-1 from-e
 borrow 4 d me1-1 from-e-polish
 borrow 4 c me1-1 from-e-polish
 nkbase 4 d me1-1 from-e-polish
+borrow 4 c me1-1 polish
 borrow 4 d me1-1 polish
 borrow 4 d me1-1 truth-polish
 borrow 5 a me1-1
@@ -98,6 +102,7 @@ sw 5 b me1-1 from-e
 borrow 5 d me1-1 from-e-polish
 borrow 5 c me1-1 from-e-polish
 nkbase 5 d me1-1 from-e-polish
+borrow 5 c me1-1 polish
 borrow 5 d me1-1 polish
 borrow 5 d me1-1 truth-polish
 borrow 1 a me0-0
@@ -643,6 +648,7 @@ sw 6 b me1-1 from-e
 borrow 6 d me1-1 from-e-polish
 borrow 6 c me1-1 from-e-polish
 nkbase 6 d me1-1 from-e-polish
+borrow 6 c me1-1 polish
 borrow 7 a me1-1
 borrow 7 b me1-1
 borrow 7 b me1-1 truth
@@ -661,6 +667,7 @@ sw 7 b me1-1 from-e
 borrow 7 d me1-1 from-e-polish
 borrow 7 c me1-1 from-e-polish
 nkbase 7 d me1-1 from-e-polish
+borrow 7 c me1-1 polish
 borrow 8 a me1-1
 borrow 8 b me1-1
 borrow 8 b me1-1 truth
@@ -679,6 +686,7 @@ sw 8 b me1-1 from-e
 borrow 8 d me1-1 from-e-polish
 borrow 8 c me1-1 from-e-polish
 nkbase 8 d me1-1 from-e-polish
+borrow 8 c me1-1 polish
 borrow 9 a me1-1
 borrow 9 b me1-1
 borrow 9 b me1-1 truth
@@ -692,6 +700,7 @@ nkbase 9 b me1-1 from-e
 borrow 9 d me1-1 from-e-polish
 borrow 9 c me1-1 from-e-polish
 nkbase 9 d me1-1 from-e-polish
+borrow 9 c me1-1 polish
 borrow 10 a me1-1
 borrow 10 b me1-1
 borrow 10 b me1-1 truth
@@ -705,6 +714,7 @@ nkbase 10 b me1-1 from-e
 borrow 10 d me1-1 from-e-polish
 borrow 10 c me1-1 from-e-polish
 nkbase 10 d me1-1 from-e-polish
+borrow 10 c me1-1 polish
 borrow 11 a me1-1
 borrow 11 b me1-1
 borrow 11 b me1-1 truth
@@ -718,6 +728,7 @@ nkbase 11 b me1-1 from-e
 borrow 11 d me1-1 from-e-polish
 borrow 11 c me1-1 from-e-polish
 nkbase 11 d me1-1 from-e-polish
+borrow 11 c me1-1 polish
 borrow 12 a me1-1
 borrow 12 b me1-1
 borrow 12 b me1-1 truth
@@ -731,6 +742,7 @@ nkbase 12 b me1-1 from-e
 borrow 12 d me1-1 from-e-polish
 borrow 12 c me1-1 from-e-polish
 nkbase 12 d me1-1 from-e-polish
+borrow 12 c me1-1 polish
 borrow 13 a me1-1
 borrow 13 b me1-1
 borrow 13 b me1-1 truth
@@ -744,6 +756,7 @@ nkbase 13 b me1-1 from-e
 borrow 13 d me1-1 from-e-polish
 borrow 13 c me1-1 from-e-polish
 nkbase 13 d me1-1 from-e-polish
+borrow 13 c me1-1 polish
 borrow 14 a me1-1
 borrow 14 b me1-1
 borrow 14 b me1-1 truth
@@ -757,6 +770,7 @@ nkbase 14 b me1-1 from-e
 borrow 14 d me1-1 from-e-polish
 borrow 14 c me1-1 from-e-polish
 nkbase 14 d me1-1 from-e-polish
+borrow 14 c me1-1 polish
 borrow 15 a me1-1
 borrow 15 b me1-1
 borrow 15 b me1-1 truth
@@ -770,6 +784,7 @@ nkbase 15 b me1-1 from-e
 borrow 15 d me1-1 from-e-polish
 borrow 15 c me1-1 from-e-polish
 nkbase 15 d me1-1 from-e-polish
+borrow 15 c me1-1 polish
 borrow 16 a me1-1
 borrow 16 b me1-1
 borrow 16 b me1-1 truth
@@ -783,6 +798,7 @@ nkbase 16 b me1-1 from-e
 borrow 16 d me1-1 from-e-polish
 borrow 16 c me1-1 from-e-polish
 nkbase 16 d me1-1 from-e-polish
+borrow 16 c me1-1 polish
 borrow 17 a me1-1
 borrow 17 b me1-1
 borrow 17 b me1-1 truth
@@ -796,6 +812,7 @@ nkbase 17 b me1-1 from-e
 borrow 17 d me1-1 from-e-polish
 borrow 17 c me1-1 from-e-polish
 nkbase 17 d me1-1 from-e-polish
+borrow 17 c me1-1 polish
 borrow 18 a me1-1
 borrow 18 b me1-1
 borrow 18 b me1-1 truth
@@ -809,6 +826,7 @@ nkbase 18 b me1-1 from-e
 borrow 18 d me1-1 from-e-polish
 borrow 18 c me1-1 from-e-polish
 nkbase 18 d me1-1 from-e-polish
+borrow 18 c me1-1 polish
 borrow 19 a me1-1
 borrow 19 b me1-1
 borrow 19 b me1-1 truth
@@ -822,6 +840,7 @@ nkbase 19 b me1-1 from-e
 borrow 19 d me1-1 from-e-polish
 borrow 19 c me1-1 from-e-polish
 nkbase 19 d me1-1 from-e-polish
+borrow 19 c me1-1 polish
 borrow 20 a me1-1
 borrow 20 b me1-1
 borrow 20 b me1-1 truth
@@ -835,6 +854,7 @@ nkbase 20 b me1-1 from-e
 borrow 20 d me1-1 from-e-polish
 borrow 20 c me1-1 from-e-polish
 nkbase 20 d me1-1 from-e-polish
+borrow 20 c me1-1 polish
 borrow 1 d me5-5 from-e-polish
 borrow 1 d me5-1 from-e-polish
 borrow 2 d me5-5 from-e-polish
