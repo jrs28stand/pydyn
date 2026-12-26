@@ -261,3 +261,6 @@ The errors that remain are the filter's own approximation; samples without a cyc
 
 The smoother's real-time pass has the same fault, so `oo_.UpdatedVariables` is affected. Dynare's OccBin particle filter uses the same update for each particle; the
 key changes it there too, which has not been measured. Tests: `tests/test_pkf_gaps.py`.
+
+Likewise one entry of `oo_.occbin.smoother.aK` in `occbin/filter/NKM_calib_smoother` moved in its last digit (1.8e-15 relative) when the
+smoother learnt to forecast several periods ahead. The array differed from Octave's by up to 2.8e-14 before and does so now.
