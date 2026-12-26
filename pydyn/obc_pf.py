@@ -782,7 +782,7 @@ def regime_particle_filter(trans, Y, H, Sigma_e, particles=1000, seed=0, *, pres
         for t in range(first, last):
             o = np.flatnonzero(np.isfinite(Y[:, t]))
             u0, eta, chi, u1 = _period_draws(seed, t, k, N, dof)
-            later = None if psi is None else psi.at.get(t)
+            later = None if psi is None or t < psi.gap else psi.at.get(t)          # (before the first data nothing is resampled)
             if not o.size and later is None:
                 z = eta
                 X, failed = trans.step(X, B @ eta)

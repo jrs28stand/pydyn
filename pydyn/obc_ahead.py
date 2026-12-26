@@ -13,8 +13,7 @@ SHARE = 0.05
 
 class Ahead:
     """psi for every period.  Pending after period t: the series that are missing in t and observed later; before the first period with
-    data (``gap``) all that are observed at some time, provided that one of them begins after that period.  In the linear model without
-    the bound their next values y are, given the state variables x_t (deviations from their mean) and what the OTHER series show until y
+    data (``gap``) those that are missing in that period.  In the linear model without the bound their next values y are, given the state variables x_t (deviations from their mean) and what the OTHER series show until y
     has arrived, normal with mean C_t x_t (+ a constant, moved to y) and covariance V_t, by a recursion backwards in time.  The other
     series matter: without them a late value is ascribed to any state that could explain it, also to one that they rule out.
 
@@ -38,8 +37,7 @@ class Ahead:
         pending = later & ~seen
         if not pending.any():
             return
-        start = seen.any(axis=1) if pending[:, gap].any() else np.zeros(len(seen), bool)
-        pending[:, :gap] = start[:, None]
+        pending[:, :gap] = pending[:, gap:gap + 1]
         h, n = trans.start_model(), trans.n
         m, ns = trans.start_mean(), h.ist
         self.rows = (trans.blocks - 1) * n + h.ov[ns]                             # the state variables' totals in the carried state
@@ -59,19 +57,8 @@ class Ahead:
             low = t
             while low > gap and np.array_equal(pending[:, low - 1], want):
                 low -= 1
-            self._stretch(D, H, seen, want, low, t, model)
+            self._stretch(D, H, seen, want, low if low > gap else -1, t, model)
             t = low - 1
-        if pending[:, gap].any():                                                 # before the first data: these data and what comes later
-            Z, Zu, F, G, Q = model
-            o = np.flatnonzero(seen[:, gap])
-            C, V, y = (self.at[gap][k] for k in "CVy")
-            for t in range(gap - 1, -2, -1):
-                R, C1 = C @ G, C @ F
-                if t == gap - 1:
-                    R, C1, y = np.vstack([R, Zu[o]]), np.vstack([C1, Z[o]]), np.concatenate([y, D[o, gap]])
-                    V = np.block([[V, np.zeros((len(V), o.size))], [np.zeros((o.size, len(V))), H[np.ix_(o, o)]]])
-                C, V = C1, V + R @ Q @ R.T
-                self.at[t] = self._normal(C, V, y)
         t = -1
         while t < Y.shape[1]:
             if t in self.at:
