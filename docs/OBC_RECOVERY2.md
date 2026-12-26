@@ -88,7 +88,7 @@ disadvantage on borrow and nkbase is that, not the treatment of the bound.
 - **On borrow the ensemble likelihood is 37 to 44 points below the particle filter's** at the same parameters.
 
 ## Not established
-- The final ranking of the methods: the run is half way.
+- The final ranking of the methods: the run is not finished (737 of 1,921 jobs, about 40% of the computing time).
 - How far results from these three models carry to others.
 
 Details, commands and faults found: `soak/recovery2/PLAN.md`.
