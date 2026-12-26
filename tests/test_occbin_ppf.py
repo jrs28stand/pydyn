@@ -244,7 +244,8 @@ def test_figures(models, tmp_path):
 def test_posterior_importance_sampling(tmp_path, exact, capsys):
     """25 draws weighted with the piecewise Kalman filter, 25 and then all 60 with the particle filter; Dynare's files, oo_ and table."""
     ref = np.load(DATA / "importance.npz")
-    r, _ = dynare(tmp_path, (DATA / "m6.mod").read_text(), "m6", octave_exact=exact)
+    r, _ = dynare(tmp_path, (DATA / "m6.mod").read_text(), "m6", octave_exact=exact,
+                  replicate_dynare_bugs=True)                               # Dynare's densities (kernel-density-grid-shift)
     f = loadmat(tmp_path / "m6" / "metropolis" / "m6_occbin_importance_sampling.mat", squeeze_me=True)
     for k in ("params0", "lpost", "lpk", "weights", "resampled_params", "ESS"):
         np.testing.assert_allclose(f[k], ref["all_" + k], rtol=1e-9, err_msg=k)

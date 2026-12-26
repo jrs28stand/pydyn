@@ -86,7 +86,9 @@ def test_replicate_path_is_dynares_rule_bit_for_bit_and_warns():
         for x in series:
             x = x[::4] if ko else x
             t = th[::4] if ko else th
-            before = P.posterior_moments(x, 0.9, density=True, kernel_options=ko)              # the code path before the fix
+            with warnings.catch_warnings():                                                     # the code path before the fix
+                warnings.simplefilter("ignore", pydyn.DynareBugWarning)
+                before = P.posterior_moments(x, 0.9, density=True, kernel_options=ko, replicate_dynare_bugs=True)
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", pydyn.DynareBugWarning)
                 rep = P.posterior_moments(x, 0.9, density=True, kernel_options=ko, repeats=P.RepeatedDraws(t, replicate=True))
@@ -140,10 +142,11 @@ estimation(order = 1, datafile = dennis_simul, mh_replic = 300, silent_optimizer
     return tmp_path / "dkd.mod"
 
 
-def test_estimation_with_posterior_densities_warns_once_per_run(tmp_path):
+def test_estimation_with_posterior_densities_warns_once_per_run(tmp_path, monkeypatch):
     """Under discretion the solution at a draw starts from the previous one, so identical draws give values a few ulps
     apart: Dynare's rule finds no repeats where the chain has them. The default path warns once; means do not change."""
     mod = _dennis(tmp_path)
+    monkeypatch.setattr(P, "_grid_steps", lambda ng, replicate, run=None: ng - 1)      # this bug alone (not kernel-density-grid-shift)
     runs = {}
     for replicate in (False, True):
         with warnings.catch_warnings(record=True) as w:

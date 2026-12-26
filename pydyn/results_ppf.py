@@ -359,7 +359,8 @@ class PriorPosteriorFunctionMixin:
             raise Unsupported("kernel_density_estimate with a number of draws other than the number of data", "function")
         if kern.lower() not in P._KERNELS:
             raise MatlabError("kernel_density_estimate: undefined kernel function")
-        x, f = P.kernel_density_estimate(data.ravel(order="F"), h, int(ng), kern)
+        x, f = P.kernel_density_estimate(data.ravel(order="F"), h, int(ng), kern,
+                                         bool(getattr(self.model, "_replicate_dynare_bugs", False)), self.model)
         return [R.col(x), R.col(f)][:max(nargout, 1)]
 
     # ------------------------------------------------------------------------------------------ <fname>_prior_restrictions.m

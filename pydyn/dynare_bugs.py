@@ -356,6 +356,9 @@ _LIST = [
     _b("dynare-solve-block-columns",
        "dynare_solve with solve_algo 2 or 4 selects the columns of a Dulmage-Mendelsohn block with the row indices of the block "
        "(j2(j) instead of j2(s(i):s(i+1)-1)): on a structurally singular system the blocks after the first get shifted columns"),
+    _b("kernel-density-grid-shift",
+       "kernel_density_estimate.m places the draws on its grid of 512 points as if it had 512 steps, not 511: the posterior densities are "
+       "shifted up by up to one grid step", "pydyn.posterior.kernel_density_estimate(..., replicate_dynare_bugs=True)"),
     _b("kernel-density-repeated-draws-tolerance",
        "mh_optimal_bandwidth.m counts as repeated draws the sorted values within 2*eps of one another, an ABSOLUTE tolerance: the "
        "bandwidth of a posterior density then depends on the scale of the variable and on last-bit platform noise",

@@ -92,7 +92,7 @@ h0 = mh_optimal_bandwidth(x, length(x), 0, 'gaussian');
 h1 = mh_optimal_bandwidth(x, length(x), -1, 'gaussian');
 [a,f] = kernel_density_estimate(x, 16, length(x), h0, 'gaussian');
 """)
-    r = pydyn.dynare(tmp_path / "kd.mod")
+    r = pydyn.dynare(tmp_path / "kd.mod", replicate_dynare_bugs=True)       # kernel-density-grid-shift
     assert float(r.vars["h0"]) == pytest.approx(0.20536411634921559, rel=1e-13)
     assert float(r.vars["h1"]) == pytest.approx(0.27600321290717522, rel=1e-13)
     f = np.ravel(r.vars["f"])

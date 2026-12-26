@@ -25,7 +25,7 @@ from scipy.linalg import lapack
 
 from .. import replay
 from ..matlab import Cell, MatlabError
-from ..posterior import kernel_density_estimate
+from ..posterior import _grid_steps, kernel_density_estimate
 from . import kde
 from . import numerics as num
 from . import ols as _ols
@@ -78,8 +78,11 @@ def density(ctx, xx):
     if given != h and dynare_bug("gibbs-density-unsorted", ctx.replicate_bugs, ctx.model):
         h = given
     with np.errstate(all="ignore"):
-        found = kde.kernel_density_estimate(xx, h) if num._rl.exact() else None
-        x, f = found if found is not None else kernel_density_estimate(xx, h, 512, "gaussian")
+        found = (kde.kernel_density_estimate(xx, h, steps=_grid_steps(512, ctx.replicate_bugs, ctx.model))
+                 if num._rl.exact() else None)
+        if found is None:
+            found = kernel_density_estimate(xx, h, 512, "gaussian", ctx.replicate_bugs, ctx.model)
+        x, f = found
     return np.column_stack([x, f])
 
 

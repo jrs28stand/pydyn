@@ -1483,3 +1483,18 @@ It announces OLS and stops in its call of `dyn_ols`. pydyn estimates equation by
 
 Dynare means to say that leads are not allowed, and the message itself stops with `'lineno' undefined`. pydyn stops with the intended message in both modes; with
 `replicate_dynare_bugs=True` it adds what Dynare shows.
+
+<a id="dynare-bug-kernel-density-grid-shift"></a>
+## Posterior densities shifted on their grid (`kernel-density-grid-shift`)
+
+`kernel_density_estimate.m` labels its `n` grid points (512) with `abscissa = linspace(lower_bound,upper_bound,n)`, so neighbouring points are
+`(upper_bound-lower_bound)/(n-1)` apart, but bins the draws with `xa = (data-lower_bound)/(upper_bound-lower_bound)*number_of_grid_points`,
+as if the step were `(upper_bound-lower_bound)/n`. A draw at `x` is put at `x + (x-lower_bound)/(n-1)`: the density is shifted upwards (and
+stretched by `n/(n-1)`) by nothing at the lower end of the grid, about half a grid step in the middle and one step at the upper end. The grid
+is 5/3 of the range of the draws, so with 512 points a step is 0.33% of that range: the mean of the estimated density is above the mean
+of the draws by about 0.16% of their range.
+
+pydyn bins the draws with `n-1` steps. This changes the `density` values (`oo_.posterior_density`, the `density` fields of the smoothed,
+filtered, forecast and moment posteriors, the posterior plots, the densities of `olsgibbs` and `surgibbs`, and `kernel_density_estimate` called
+from a `.mod` file); the abscissae, means, medians, variances, HPD intervals, deciles and bandwidths do not change.
+`replicate_dynare_bugs=True` (or `pydyn.posterior.kernel_density_estimate(..., replicate_dynare_bugs=True)`) reproduces Dynare.

@@ -101,6 +101,7 @@ come from pydyn.
 | [`dyn-ols-update-params`](DYNARE_BUGS.md#dynare-bug-dyn-ols-update-params) | `dyn_ols` with `update_params = false` |
 | [`ols-parameter-named-i`](DYNARE_BUGS.md#dynare-bug-ols-parameter-named-i) | A parameter called `i`, `j` or `Inf` is read as a number |
 | [`gibbs-density-unsorted`](DYNARE_BUGS.md#dynare-bug-gibbs-density-unsorted) | Bandwidth of the posterior densities of the Gibbs samplers |
+| [`kernel-density-grid-shift`](DYNARE_BUGS.md#dynare-bug-kernel-density-grid-shift) | The posterior densities of the Gibbs samplers are shifted by up to one grid step |
 | [`evaluate-lags-cut`](DYNARE_BUGS.md#dynare-bug-evaluate-lags-cut) | `equation.evaluate` cuts lags and leads at the ends of the range |
 | [`residual-removed-as-text`](DYNARE_BUGS.md#dynare-bug-residual-removed-as-text) | Removal of a residual by its text |
 | [`aggregate-loses-tags`](DYNARE_BUGS.md#dynare-bug-aggregate-loses-tags) | `aggregate` loses equation tags |
