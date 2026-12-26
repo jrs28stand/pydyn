@@ -48,8 +48,9 @@ legend([H; line_], [vnames, lhs], 'location', 'northwest');
 
 def plot_contributions(ws, equationname, ds1, ds0):
     """Decompose rhs(ds1) - rhs(ds0) of the equation ``equationname`` (ds1: actual paths, ds0: baseline paths) and draw
-    the figure.  Returns (contribution, names): an nobs x (ds1.vobs+1) array whose first column is the total difference
-    and whose next len(names) columns are the contributions of ``names`` (Dynare's function returns nothing)."""
+    the figure.  Returns (contribution, names): an nobs x (len(names)+1) array whose first column is the total difference
+    and whose other columns are the contributions of ``names``.  (Dynare's function returns nothing; inside it the array has a
+    column per variable of ``ds1``, those past the equation's variables being zero and not plotted.)"""
     model = ws.model
     jsonfile = model.json_dir / "modfile-original.json"
     if not jsonfile.is_file():
@@ -127,7 +128,7 @@ def plot_contributions(ws, equationname, ds1, ds0):
     for i, v in enumerate(vnames):
         contribution[:, i + 1] = value({**base, v: first[v]}, i + 1) - rhs0
     _figure(ws, lhs, vnames, contribution, ds1.nobs)
-    return contribution, vnames
+    return contribution[:, :len(vnames) + 1], vnames
 
 
 def _figure(ws, lhs, vnames, contribution, nobs):

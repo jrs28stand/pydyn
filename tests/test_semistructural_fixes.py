@@ -435,3 +435,12 @@ def test_from_a_mod_file(tmp_path, bug_warnings, replicate):
     Y, X, T = system_xy(c)
     want = np.sqrt(np.diag(fgls(Y, X, T)[1]))
     assert np.allclose(np.ravel(ws.oo_["sur"]["two"]["stderr"]), want, rtol=1e-5) != replicate
+
+
+def test_plot_contributions_returns_only_the_equations_variables(model):
+    """Data with variables that are not in the equation used to give further columns of zeros."""
+    c = columns()
+    mode(model, False)
+    one = series(model, c, ["y", "x", "u", "e1", "r"])
+    got, names = ss.plot_contributions(model, "e1", one, series(model, c, ["y", "x", "u", "e1", "r"]))
+    assert got.shape == (NOBS, len(names) + 1) and len(names) < 5
