@@ -1498,3 +1498,38 @@ pydyn bins the draws with `n-1` steps. This changes the `density` values (`oo_.p
 filtered, forecast and moment posteriors, the posterior plots, the densities of `olsgibbs` and `surgibbs`, and `kernel_density_estimate` called
 from a `.mod` file); the abscissae, means, medians, variances, HPD intervals, deciles and bandwidths do not change.
 `replicate_dynare_bugs=True` (or `pydyn.posterior.kernel_density_estimate(..., replicate_dynare_bugs=True)`) reproduces Dynare.
+
+<a id="dynare-bug-pkf-cycle-two-states"></a>
+## The piecewise Kalman filter after a regime search that cycles (`pkf-cycle-two-states`) - noted, not corrected
+
+**What Dynare does** (`+occbin/kalman_update_algo_1.m`; `kalman_update_algo_3.m`, lines 258-271, for the smoother). In each period the filter searches
+for a regime that agrees with the data and the state. Where the search returns to a regime it has left (a periodic solution) and
+`filter.periodic_solution = true` (the default), it takes the regime of the cycle with the best likelihood, runs the solver once more with the shocks and
+the state of the update *before* (lines 291-293), repeats the update (line 305: new shocks, a new state), and keeps as filtered state that of the solver
+run (line 330). The next period predicts from this old state (line 374) and smooths from the new one (line 448).
+
+**Why it is wrong.** The filtered state belongs to one round of the search, its covariance and likelihood to the next. Without data nothing brings the two
+together: they change places every period, the expected spell at the bound jumps (for example 6, 7, 3, 5, 1, 3, 0, 1 instead of falling by one), and later
+periods can lose many log points.
+
+**Why the other choice is not the default.** pydyn does as Dynare in both modes. `filter.periodic_solution_state = 'last_update'` (pydyn's option;
+default `'dynare'`) takes state, covariance and likelihood from the last update. No theory covers a search that cycles, and no regime there agrees with the
+data, so this is not a proven correction. Measured against a particle filter on data simulated from Dynare's NKM test model, it is clearly nearer only when
+just the policy rate is observed for many periods (nearer in 32 of 38 samples); with complete data it is nearer in 9 of 20; errors of up to 44 log points
+remain. The evidence is narrow: one model, simulated data.
+
+**What to do.** Best is to have no periodic solution: look at the parameters, the data in the named periods and the sample. `filter.periodic_solution =
+false` rejects such parameter vectors, which is the way of the paper behind the filter (Giovannini, Pfeiffer and Ratto 2021). Compare with
+`obc_filter='particle'`.
+
+**What pydyn says** (default mode, not with `replicate_dynare_bugs=True`; `pydyn.PeriodicSolutionWarning`):
+
+- once per run and model, when the likelihood, filter or smoother first accepts a period whose search cycled, naming the periods;
+- after the mode search and after the chains (`OccbinEstimation.mode`, `.sample`, and `pydyn.dynare()`), how many of the evaluated parameter vectors had a
+  cycle, and whether the mode has one and where (also in `est.periodic_report`);
+- `PKFResult.periodic_periods` and `OccbinSmootherResult.periodic_periods` hold the periods (from 1). `oo_` is as Dynare's.
+
+**The option.** From Python `OccbinEstimation(model, occbin={"filter.periodic_solution_state": "last_update"})`; in a `.mod` file
+`options_.occbin.filter.periodic_solution_state = 'last_update';` (`occbin_setup` has no such option). It is refused with `replicate_dynare_bugs=True`. It acts on
+the piecewise Kalman filter and smoother, compiled and numpy code, and on the updates inside Dynare's OccBin particle filter (not measured there; that
+filter does not warn). It does not concern the inversion filter or `obc_filter='enkf'`/`'particle'`. Without a cycle it changes no bit.

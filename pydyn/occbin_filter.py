@@ -48,18 +48,52 @@ from .occbin import Occbin, OccbinError
 
 LOG2PI = np.log(2 * np.pi)
 
-#: Places where Dynare 7.2 looks wrong and no ruling has been given yet: pydyn does as Dynare in both modes.  A key taken out of this set
-#: gives the default mode the corrected behaviour; with ``replicate_dynare_bugs`` Dynare's behaviour stays.
-AS_DYNARE = {
-    # kalman_update_algo_1.m / _3.m, a regime search that cycles: the solver is run once more with the shocks and the state of the update
-    # before, then the update is repeated, but the filtered state stays that of the solver run.  The next period predicts from the one and
-    # smooths from the other, and without data the two change places every period (docs/GAPS.md, "The piecewise Kalman filter after a regime search that cycles")
-    "pkf_cycle_two_states",
-}
+class PeriodicSolutionWarning(UserWarning):
+    """The piecewise Kalman filter or smoother accepted a period in which the search for the regime cycled (``filter.periodic_solution``)."""
 
 
-def as_dynare(key, model):
-    return key in AS_DYNARE or bool(getattr(model, "_replicate_dynare_bugs", False))
+#: ``filter.periodic_solution_state`` (pydyn's own option), the filtered state of a period whose regime search cycled: 'dynare' as Dynare
+#: 7.2 (kalman_update_algo_1.m / _3.m leave that of the solver run made before the last update), 'last_update' that of the last update
+#: (docs/DYNARE_BUGS.md, pkf-cycle-two-states)
+PERIODIC_SOLUTION_STATES = ("dynare", "last_update")
+
+
+def periodic_solution_state(options, model) -> str:
+    """The checked value of ``filter.periodic_solution_state``."""
+    v = options.get("filter.periodic_solution_state", "dynare")
+    if not isinstance(v, str) or v not in PERIODIC_SOLUTION_STATES:
+        raise ValueError(f"filter.periodic_solution_state must be 'dynare' or 'last_update', not {v!r}")
+    if v != "dynare" and getattr(model, "_replicate_dynare_bugs", False):
+        raise ValueError("filter.periodic_solution_state = 'last_update' is not Dynare's: it cannot be combined with replicate_dynare_bugs=True")
+    return v
+
+
+def period_names(periods, first_date=None, most=10) -> str:
+    """'2009Q1, 2009Q3' (or the periods' numbers), at most ``most`` of them and then "and n more"."""
+    shown = [str(int(t)) if first_date is None else str(first_date + (int(t) - 1)) for t in periods[:most]]
+    return ", ".join(shown) + (f" and {len(periods) - most} more" if len(periods) > most else "")
+
+
+def periodic_solution_warning(model, periods, first_date, options):
+    """Say, once per model, that the filter or smoother accepted periods whose regime search cycled.  Nothing under
+    ``replicate_dynare_bugs``."""
+    if not len(periods) or getattr(model, "_replicate_dynare_bugs", False) or model.__dict__.get("_pkf_cycle_said"):
+        return
+    model.__dict__["_pkf_cycle_said"] = True
+    from .dynare_bugs import warn_outer
+    last = periodic_solution_state(options, model) == "last_update"
+    state = ("You chose filter.periodic_solution_state = 'last_update': the filtered state there is pydyn's, not Dynare's; this is not "
+             "supported by theory and can still be far off." if last else
+             "Dynare's result, which is what you have, can be off by many log points in and after these periods, above all with little data.")
+    warn_outer(
+        f"piecewise Kalman filter: the search for the regime cycled (a periodic solution) in period(s) {period_names(periods, first_date)}"
+        f"{'' if first_date is not None else ' (counted from the first observation)'}. No regime there agrees with the data. {state} "
+        "(This is the first case: in an estimation it need not be the result, since many parameter vectors are tried; pydyn counts them "
+        "and reports at the end of the mode search and of the chains.) Best avoid it: look at the parameters, the data in those periods "
+        "and the sample. filter.periodic_solution = false rejects such parameter vectors, as in the paper behind the filter (Giovannini, "
+        "Pfeiffer and Ratto 2021); compare with obc_filter='particle'"
+        f"{'' if last else chr(59) + ' or try filter.periodic_solution_state = ' + chr(39) + 'last_update' + chr(39)}. "
+        "See docs/DYNARE_BUGS.md, #dynare-bug-pkf-cycle-two-states.", PeriodicSolutionWarning)
 
 
 # ====================================================================== options
@@ -86,6 +120,7 @@ DEFAULTS = {
     "likelihood.use_updated_regime": True,
     # filter
     "filter.periodic_solution": True,
+    "filter.periodic_solution_state": "dynare",
     "filter.use_relaxation": False,
     "filter.use_relaxation_tol_period": 1,
     # Dynare's particle filter (occbin_ppf.py)
@@ -218,7 +253,7 @@ def matlab_lines(model) -> list:
                 if v is None:
                     break
             else:
-                if key != "likelihood.IVF_shock_observable_mapping" and not isinstance(v, str):
+                if key not in ("likelihood.IVF_shock_observable_mapping", "filter.periodic_solution_state") and not isinstance(v, str):
                     a = np.asarray(v, dtype=object).ravel()
                     v = a[0] if a.size == 1 else None if a.size == 0 else v
                 now[key] = v
@@ -273,6 +308,7 @@ def occbin_options(model, overrides=None, what="OccBin filtering", statements=No
     for k in ("likelihood.max_check_ahead_periods", "smoother.max_check_ahead_periods"):
         if o[k] is None:
             o[k] = np.inf
+    periodic_solution_state(o, model)
     return o
 
 
@@ -700,7 +736,7 @@ class _PKFContext:
         self.mm = len(self.r)
         self.nexo = ob.n_exo
         self.n = ob.n
-        self.one_state = not as_dynare("pkf_cycle_two_states", ob.model)
+        self.one_state = periodic_solution_state(options, ob.model) == "last_update"
         self.kalman_tol = float(options.get("kalman_tol", 1e-10))
         #: (n_exo, n_exo, T + 1) with heteroskedastic_filter: period t (0-based) is predicted with Qv[:, :, t]
         self.Qv = None
@@ -902,6 +938,7 @@ class _Update:
     C: tuple = None
     etahat: np.ndarray = None
     alphahat: np.ndarray = None
+    cycled: bool = False            # the regime search cycled (and filter.periodic_solution went on)
 
 
 def _algo(ctx: _PKFContext, step: _Step, regimes0=None, guess_regime=False) -> _Update:
@@ -1005,7 +1042,7 @@ def _algo(ctx: _PKFContext, step: _Step, regimes0=None, guess_regime=False) -> _
     a = (out.piecewise[0:nk + 1, r] - ctx.ob.ys[r]).T
     T1, R1, C1 = ctx.rule(out.ss[0])
     T2n, R2n, C2n = ctx.rule(out.ss[1])
-    if is_periodic and ctx.one_state:             # the filtered state of the last update, and its path under the accepted regimes
+    if is_periodic and ctx.one_state:             # filter.periodic_solution_state = 'last_update': the filtered state of the last update, and its path under the accepted regimes
         a[:, 0] = T1 @ up["alphahat"][:, 0] + R1 @ up["etahat2"] + C1
         a[:, 1] = T2n @ a[:, 0] + C2n
     P_t = up["P_upd"]
@@ -1017,7 +1054,7 @@ def _algo(ctx: _PKFContext, step: _Step, regimes0=None, guess_regime=False) -> _
         Pk.append(Tj @ Pk[-1] @ Tj.T + QQ)
     return _Update(error_flag=error_flag, lik=float(lik), regimes=tuple(regs[:3]), a=a, a1=up["a1"],
                    P=tuple(Pk), P1_2=up["P1_2"], v2=up["v2"], Fi2=up.get("Fi2"), Ki2=up.get("Ki2"),
-                   T=(T1, T2n), R=(R1, R2n), C=(C1, C2n), etahat=up["etahat2"], alphahat=up["alphahat"])
+                   T=(T1, T2n), R=(R1, R2n), C=(C1, C2n), etahat=up["etahat2"], alphahat=up["alphahat"], cycled=is_periodic)
 
 
 def _as_tuple(guess):
@@ -1231,6 +1268,8 @@ class PKFResult:
     Fi: np.ndarray = None
     Ki: np.ndarray = None
     rejected_at: int = 0             # likelihood_base_value: the period after which the upper bound fell below it (0: not stopped)
+    #: the periods (from 1) whose accepted regime search cycled (filter.periodic_solution); not in Dynare's oo_
+    periodic_periods: np.ndarray = field(default_factory=lambda: np.zeros(0, int))
 
     def quarters_at_bound(self) -> np.ndarray:
         """``(periods, constraints)``: in how many periods, from each period on, the constraint is expected to bind (the
@@ -1384,6 +1423,7 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
     Fi = np.zeros((pp, last))
     Ki = np.zeros((last, mm, pp))
     lik = np.zeros(last)
+    cyc = np.zeros(last, np.int32)            # periodic_periods
     P = np.tril(P) + np.tril(P, -1).T
     nk = ctx.nk
     aKk = np.zeros((nk, mm, last + nk)) if univariate else None      # Dynare's aK and PK of the smoother's forward pass
@@ -1425,7 +1465,7 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
         from . import occbin_kernel as _ok
         try:
             compiled = _ok.Pkf(ctx, Y, data_index, a, P, regimes_, dict(lik=lik, a0=a0, a1=a1, aK=aK, P0=P0, P1=P1, vv=vv, TT=TT, RR=RR, CC=CC,
-                                                                       Fi=Fi, Ki=Ki), univariate, check_inf, trace)
+                                                                       Fi=Fi, Ki=Ki, cyc=cyc), univariate, check_inf, trace)
         except _ok.GiveUp:
             pass
     for t in range(d + 1, last + 1):          # 1-based as in Dynare
@@ -1540,6 +1580,7 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
                 return fail(320, t)
             if use_updated:
                 lik[i] = likx
+            cyc[i] = res.cycled
             regimes_[i:i + 3] = list(res.regimes)
             if trace is not None:
                 trace[i] = (tuple(res.regimes), res.T[1], res.R[1], res.C[1])
@@ -1580,10 +1621,12 @@ def _pkf_forward(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, univar
     if aKk is not None and nk == 1:          # the one-step forecasts (also the compiled periods)
         aKk = aK[None].copy()
     out.aKk, out.PKk, out.Pnext = aKk, PKk, P
+    out.periodic_periods = np.flatnonzero(cyc) + 1
     return out
 
 
-def piecewise_kalman_filter(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, kalman_tol=None, **kw) -> PKFResult:
+def piecewise_kalman_filter(ctx: _PKFContext, Y, a, P, data_index=None, presample=0, kalman_tol=None, first_date=None,
+                            **kw) -> PKFResult:
     """missing_observations_kalman_filter.m with ``occbin_.status`` (the likelihood of
     dsge_likelihood.m): ``Y`` (pp x T) observations minus their steady state (and trends), ``a``/``P``
     the initial prediction and covariance (period 1). ``LIK`` is minus the log likelihood."""
@@ -1592,6 +1635,8 @@ def piecewise_kalman_filter(ctx: _PKFContext, Y, a, P, data_index=None, presampl
     res = _pkf_forward(ctx, Y, a, P, data_index, presample, **kw)
     if not res.error_code:
         res.regimes = res.regimes[:Y.shape[1]]
+        if not res.rejected_at and np.isfinite(res.LIK):
+            periodic_solution_warning(ctx.ob.model, res.periodic_periods, first_date, ctx.o)
     return res
 
 
@@ -1815,11 +1860,13 @@ class OccbinSmootherResult:
     converged: bool = True
     dr: dict = field(default_factory=dict)   # the arrays of Dynare's oo_.occbin.{linear_,}smoother in decision-rule order (alphahat, etahat,
                                              # ahat, aK, alphahat0, T0, R0, TT, RR, CC; "lin_*" for the linear smoother)
+    #: the periods (from 1) whose regime search cycled in the real-time or conditional pass; not in Dynare's oo_
+    periodic_periods: np.ndarray = field(default_factory=lambda: np.zeros(0, int))
 
 
 def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None, lik_init=1, qz_criterium=1 - 1e-6,
                     Harvey_scale_factor=10.0, kalman_tol=1e-10, want_V=False, initial_state=None, Qvec=None, nk=1,
-                    want_PK=False, redux=False, diffuse_kalman_tol=1e-6) -> OccbinSmootherResult:
+                    want_PK=False, redux=False, diffuse_kalman_tol=1e-6, first_date=None) -> OccbinSmootherResult:
     """OccBin smoother: Dynare's ``occbin.DSGE_smoother`` (with the default ``smoother_redux = false``:
     all endogenous variables are filter states). ``Y`` (pp x T) observations minus their steady
     state, ``Q`` covariance of the shocks, ``H`` of the measurement errors, ``obs_idx`` declaration
@@ -1937,6 +1984,7 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
     rt = _pkf_forward(ctx, Y, a_init, P_init, data_index, univariate=True, check_inf=False,
                       first_period_occbin_update=fpou_s, want_PK=want_PK, diffuse=rdf)
     rt_ok = rt.error_code == 0
+    periodic = rt.periodic_periods if rt_ok else np.zeros(0, int)
     if rt_ok:
         alphahat, etahat, alphahat0, *vv = _univariate_backward(ctx, rt.a1, rt.P1, rt.v, rt.Fi, rt.Ki, rt.TT, rt.RR,
                                                                 data_index, rt.ainit, rt.Pinit, want_V, rdf)
@@ -2015,6 +2063,7 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
         else:
             c_alpha, c_eta, c_alpha0 = _univariate_backward(ctx, rc.a1, rc.P1, rc.v, rc.Fi, rc.Ki, rc.TT, rc.RR,
                                                             data_index, rc.ainit, rc.Pinit)
+            periodic = np.union1d(periodic, rc.periodic_periods)
             c_regimes = list(rc.regimes[:T + 1])
             regime_history = c_regimes
             flag, outc = simulate(c_eta, alphahat0)
@@ -2113,6 +2162,8 @@ def occbin_smoother(ob: Occbin, Y, Q, H, obs_idx, options=None, data_index=None,
         smoothed0=to_decl(alphahat0), regime_history=final_regimes, realtime_regime_history=realtime_regimes,
         linear_smoothed=to_decl(lin_alpha).T, linear_shocks=lin_eta.T, linear_updated=to_decl(la).T, error_flag=error_flag,
         warning_flag=warning_flag, iterations=it, regime_history_iter=regime_history0, ys=ys, converged=converged)
+    res.periodic_periods = periodic.astype(int)
+    periodic_solution_warning(m, res.periodic_periods, first_date, o)
     res.dr = dict(alphahat=alphahat, etahat=etahat, alphahat0=alphahat0, ahat=ahat, aK=aK, PK=PK, P=P_out if want_PK else None, T0=T0, R0=R0,
                   lin_alphahat=lin_alpha, lin_etahat=lin_eta, lin_alphahat0=lin_alpha0, lin_ahat=la, lin_aK=linK,
                   V=V, V0=V0, lin_V=lin_V if want_V else None, lin_V0=lin_V0 if want_V else None,

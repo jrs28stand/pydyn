@@ -206,6 +206,7 @@ HONOURED_MATLAB_OPTIONS = {
     # OBC methods behind the OccBin commands (pydyn/occbin.py, occbin_estimation.py read these native lines)
     **{f"occbin.{f}": ("occbin_estimation" if f == "obc_horizon_max" else "occbin")
        for f in _OBC_FIELDS},
+    "occbin.filter.periodic_solution_state": "occbin_estimation",       # pydyn's (bug pkf-cycle-two-states)
     # the ensemble Kalman filter of a smooth second-order model (pydyn/nonlinear_estimation.py)
     **{f"particle.{f}": "nonlinear_estimation" for f in ("enkf", "enkf_members", "enkf_update", "enkf_draws", "enkf_moment_matching",
                                                         "enkf_orthogonal", "enkf_seed", "enkf_unbiased", "enkf_rotation", "enkf_max_failures",

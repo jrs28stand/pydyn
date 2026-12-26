@@ -243,6 +243,10 @@ _LIST = [
     _b("occbin-inversion-smoother-ml",
        "calib_smoother with OccBin's inversion filter stops in prior_bounds.m ('unknown distribution shape') when the estimated parameters "
        "have no prior: evaluate_smoother.m computes prior bounds unconditionally; noted only (pydyn runs in both modes)", noted=True),
+    _b("pkf-cycle-two-states",
+       "OccBin's piecewise Kalman filter and smoother after a regime search that cycles: the filtered state is that of the solver run made "
+       "before the last update, the covariance and likelihood those of the last update; noted only (Dynare's behaviour in both modes, "
+       "with a warning; filter.periodic_solution_state = 'last_update' is pydyn's alternative)", noted=True),
     _b("k-order-zero-exogenous",
        "Dynare's k-order solver (order >= 3, or k_order_solver) takes the derivatives of the model at zero exogenous variables, not at "
        "their steady state: the decision rules are wrong where a derivative depends on an exogenous variable with a non-zero steady state"),

@@ -1,5 +1,5 @@
-"""The piecewise Kalman filter in periods without data, after a period whose regime search cycles (occbin_filter.AS_DYNARE,
-``pkf_cycle_two_states``; docs/GAPS.md).
+"""The piecewise Kalman filter in periods without data, after a period whose regime search cycles (``pkf-cycle-two-states``, noted, not
+corrected; ``filter.periodic_solution_state``; docs/DYNARE_BUGS.md), and what pydyn says about periodic solutions.
 
 tests/data/pkf_gap/octave.npz: Dynare 7.2 under Octave 8.4 on the model of its test occbin/filter/NKM.mod (reference/occest_nkm.mod), simulated
 data; only the policy rate is observed in period 76, nothing in periods 77-82.  a0, a1, lik: a copy of missing_observations_kalman_filter.m
@@ -40,9 +40,23 @@ def path(request, monkeypatch):
     monkeypatch.setenv("PYDYN_REGROUP", str(int(request.param == "compiled")))
 
 
-@pytest.fixture
-def corrected(monkeypatch):
-    monkeypatch.setattr(of, "AS_DYNARE", of.AS_DYNARE - {"pkf_cycle_two_states"})
+LAST_UPDATE = {"filter.periodic_solution_state": "last_update"}
+
+
+@pytest.fixture(autouse=True)
+def not_said_yet(model):
+    model.__dict__.pop("_pkf_cycle_said", None)
+
+
+def said(w):
+    return [str(x.message) for x in w if issubclass(x.category, pydyn.PeriodicSolutionWarning)]
+
+
+def recorded(call):
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        out = call()
+    return out, said(w)
 
 
 def estimation(model, data, **occbin):
@@ -73,8 +87,8 @@ def test_default_is_dynare(model, ref, path):
     assert np.abs(res.a0[:, GAP] - without_shocks(res, LAST, 6)[0]).max() > .01      # not the path that the filter's own state implies
 
 
-def test_corrected_gap(model, ref, path, corrected):
-    res = estimation(model, ref["data"]).run_filter(THETA)
+def test_last_update_gap(model, ref, path):
+    res = estimation(model, ref["data"], **LAST_UPDATE).run_filter(THETA)
     assert spells(res.regimes)[74:83] == [6, 7, 3, 2, 1, 0, 0, 0, 0]
     mean, sim = without_shocks(res, LAST, 7)
     assert np.abs(res.a0[:, GAP] - mean[:, :6]).max() < 1e-12
@@ -97,10 +111,62 @@ def sim_indicator(sim, shift):
     return np.append(ind, False)[:, None]
 
 
-def test_flag_keeps_dynare(model, ref, path, corrected, monkeypatch):
+def test_warning_names_the_periods(model, ref, path):
+    est = estimation(model, ref["data"])
+    res, texts = recorded(lambda: est.run_filter(THETA))
+    periods = res.periodic_periods.tolist()
+    assert periods[0] == 76 and len(texts) == 1
+    assert f"in period(s) {of.period_names(periods)} (counted from the first observation)" in texts[0]
+    for part in ("No regime there agrees with the data", "many log points", "first case", "filter.periodic_solution = false",
+                 "Pfeiffer and Ratto 2021", "obc_filter='particle'", "'last_update'"):
+        assert part in texts[0], part
+    assert recorded(lambda: est.run_filter(THETA))[1] == []                       # once per model
+    model.__dict__.pop("_pkf_cycle_said")
+    res2, texts = recorded(lambda: estimation(model, ref["data"], **LAST_UPDATE).run_filter(THETA))
+    assert len(res2.periodic_periods) and len(texts) == 1 and "You chose" in texts[0]
+
+
+def test_period_names():
+    assert of.period_names([3, 5]) == "3, 5"
+    assert of.period_names(list(range(1, 15))) == "1, 2, 3, 4, 5, 6, 7, 8, 9, 10 and 4 more"
+    from pydyn.dates import Date
+    assert of.period_names([1, 6], Date.parse("2009Q1")) == "2009Q1, 2010Q2"
+
+
+def test_without_a_cycle(model, ref, path):
+    res, texts = recorded(lambda: estimation(model, ref["data"][:75]).run_filter(THETA))
+    assert res.periodic_periods.size == 0 and texts == []
+
+
+def test_replicate_keeps_dynare_and_says_nothing(model, ref, path, monkeypatch):
     monkeypatch.setattr(model, "_replicate_dynare_bugs", True, raising=False)
-    res = estimation(model, ref["data"]).run_filter(THETA)
-    assert np.isclose(res.LIK, ref["lik"].sum(), rtol=0, atol=1e-7)
+    res, texts = recorded(lambda: estimation(model, ref["data"]).run_filter(THETA))
+    assert np.isclose(res.LIK, ref["lik"].sum(), rtol=0, atol=1e-7) and res.periodic_periods.size and texts == []
+    with pytest.raises(ValueError, match="replicate_dynare_bugs"):
+        estimation(model, ref["data"], **LAST_UPDATE)
+
+
+def test_unknown_state_option(model, ref):
+    with pytest.raises(ValueError, match="'dynare' or 'last_update'"):
+        estimation(model, ref["data"], **{"filter.periodic_solution_state": "latest"})
+
+
+@pytest.mark.parametrize("cycles", [True, False])
+def test_estimation_report(model, ref, cycles):
+    est = estimation(model, ref["data"] if cycles else ref["data"][:75])
+    _, texts = recorded(lambda: est.mode(x0=np.array(THETA, float), mode_compute=0, compute_hessian=False))
+    report = est.periodic_report
+    assert report["evaluated"] > 100
+    if not cycles:            # one vector on the way had a cycle, the mode has none
+        assert report["cycled"] == 1 and report["mode_periods"].size == 0 and len(texts) == 2
+        assert f"at 1 of {report['evaluated']} evaluated parameter vectors. The mode itself has none." in texts[1]
+        recorded(lambda: est._report_periodic("chains", 10, 0, THETA))
+        assert recorded(lambda: est._report_periodic("chains", 10, 0, THETA))[1] == []        # no cycle: nothing
+        return
+    assert report["cycled"] >= 1 and report["mode_periods"][0] == 76
+    assert len(texts) == 2 and "first case" in texts[0]
+    assert f"mode search: the regime search cycled (a periodic solution) at {report['cycled']} of {report['evaluated']}" in texts[1]
+    assert "The mode itself has one, in period(s) 76" in texts[1]
 
 
 def test_same_bits_without_a_cycle(model, ref, path, monkeypatch):
@@ -108,15 +174,14 @@ def test_same_bits_without_a_cycle(model, ref, path, monkeypatch):
     data[40:43] = np.nan
     data[50:55, [0, 2]] = np.nan
     out = []
-    for keys in (of.AS_DYNARE, set()):
-        monkeypatch.setattr(of, "AS_DYNARE", keys)
-        out.append(estimation(model, data).run_filter(THETA))
+    for options in ({}, LAST_UPDATE):
+        out.append(estimation(model, data, **options).run_filter(THETA))
     a, b = out
     assert a.regimes == b.regimes and all(np.array_equal(getattr(a, k), getattr(b, k)) for k in ("lik", "a0", "a1", "P0", "P1", "v", "TT"))
 
 
-def test_periodic_solution_off_finds_the_period(model, ref):
-    """What a user can do today: with filter.periodic_solution = false the filter stops where a search cycles."""
+def test_periodic_solution_off_rejects(model, ref):
+    """With filter.periodic_solution = false a parameter vector whose search cycles is rejected (330)."""
     with pytest.raises(Exception, match="failed in period 76"):
         estimation(model, ref["data"], **{"filter.periodic_solution": False}).run_filter(THETA)
 
@@ -126,6 +191,24 @@ def test_smoother(model, ref, monkeypatch):
     sm = estimation(model, ref["data"]).smoother(THETA)
     assert np.allclose(sm.updated + sm.ys, ref["updated"][:, order], rtol=0, atol=1e-9)
     assert spells(sm.realtime_regime_history)[:120] == ref["realtime"][:120].tolist()
-    monkeypatch.setattr(of, "AS_DYNARE", of.AS_DYNARE - {"pkf_cycle_two_states"})
-    sm = estimation(model, ref["data"]).smoother(THETA)
+    model.__dict__.pop("_pkf_cycle_said", None)
+    sm, texts = recorded(lambda: estimation(model, ref["data"], **LAST_UPDATE).smoother(THETA))
+    assert sm.periodic_periods[0] == 76 and len(texts) == 1
     assert spells(sm.realtime_regime_history)[74:83] == [6, 7, 3, 2, 1, 0, 0, 0, 0]
+
+
+def test_dynare_run_reports_the_mode_search_and_the_chains(ref, tmp_path):
+    """pydyn.dynare(): the first case, then the counts of the mode search and of the chains, with the dates of the data."""
+    rows = ["dates,yg,inom,pi"] + [f"{2000 + i // 4}Q{i % 4 + 1}," + ",".join("NaN" if np.isnan(v) else repr(float(v)) for v in r)
+                                   for i, r in enumerate(ref["data"])]
+    (tmp_path / "dataobsfile.csv").write_text("\n".join(rows) + "\n")
+    text = (HERE.parent / "reference" / "occest_nkm.mod").read_text()
+    old = "datafile=dataobsfile, mode_compute=0, nobs=120, first_obs=1, mh_replic=0,"
+    assert old in text
+    (tmp_path / "t.mod").write_text(text.replace(old, "datafile='dataobsfile.csv', mode_compute=4, mh_replic=20, mh_nblocks=1, "
+                                                 "mcmc_jumping_covariance=prior_variance, mh_jscale=0.02,"))
+    _, texts = recorded(lambda: pydyn.dynare(tmp_path / "t.mod"))
+    assert len(texts) == 3, texts
+    assert "in period(s) 2018Q4" in texts[0]
+    for text, what in zip(texts[1:], ("mode search", "chains")):
+        assert f"{what}: the regime search cycled" in text and "evaluated parameter vectors. The mode itself has one, in period(s) 2018Q4" in text

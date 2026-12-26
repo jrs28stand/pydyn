@@ -852,6 +852,7 @@ typedef struct {
     double *lik, *a0, *a1, *aK, *P0, *P1, *vv, *TT, *RR, *CC;       /* as in _pkf_forward */
     double *Fi, *Ki;                                     /* uni: pp x last, last x mm x pp */
     int *reg, *trip;                                     /* trip (or NULL): last x 4, the regimes of t, t+1, t+2 after the update and the rule of t+1 */
+    int *cyc;                                            /* 1 in the periods whose accepted regime search cycled */
     double log2pi, tol;
 } pkf_t;
 
@@ -867,7 +868,7 @@ typedef struct {
 /* the result of one update */
 typedef struct { double *a1, *P1, *P, *v, *eta, *alpha, *F, *K, lik; } upd_t;
 
-typedef struct { double *a, *y1, *y2; upd_t up; double *P_hold; int node, regs[3]; double lik; } algo_t;
+typedef struct { double *a, *y1, *y2; upd_t up; double *P_hold; int node, regs[3]; double lik; int cycled; } algo_t;
 
 typedef struct { double *w; int *rs; } fast_t;
 
@@ -1470,7 +1471,7 @@ static int algo(const alg_t *z, int ng, const int *g, const double *T2, const do
     first_period(o, o->nd + next_node(o, q->node), q->y1, NULL, q->y2);
     if (again) {
         if (upd_rule(z, q->node, &q->up)) return PYTHON;
-        if (c->one_state) {                              /* (occbin_filter.AS_DYNARE, pkf_cycle_two_states) */
+        if (c->one_state) {                              /* (occbin_filter: filter.periodic_solution_state = 'last_update') */
             for (int j = 0; j < c->mm; j++) y0[c->r[j]] = q->up.alpha[j];
             first_period(o, o->nd + q->node, y0, q->up.eta, q->y1);
             first_period(o, o->nd + next_node(o, q->node), q->y1, NULL, q->y2);
@@ -1478,6 +1479,7 @@ static int algo(const alg_t *z, int ng, const int *g, const double *T2, const do
     }
     if (niter > c->maxiter && q->regs[0] != was) return 331;
     q->lik = q->up.lik;
+    q->cycled = again;
     return 0;
 }
 
@@ -1656,6 +1658,7 @@ int pydyn_occ_pkf(occ_t *o, const pkf_t *c, int t, int *at, int *code)
         }
         if (bad) { ret = t; break; }
         c->lik[i] = lik;
+        c->cyc[i] = best->cycled;
         for (int j = 0; j < 3; j++) c->reg[i + j] = best->regs[j];
         if (c->trip) { for (int j = 0; j < 3; j++) c->trip[4 * i + j] = best->regs[j]; c->trip[4 * i + 3] = next_node(o, best->node); }
         for (int j = 0; j < s.n2; j++) c->vv[di[j] * last + i] = best->up.v[j];

@@ -60,6 +60,11 @@ vector. With this option it goes on with regimes that violate the constraint. Th
 thousands of log points too low. Dynare does the same. pydyn warns once.
 With `obc_method = 'news'` the option has no effect: the news solver has no such mode and rejects these parameter vectors. pydyn warns once about that too.
 
+**Periodic solutions in the filter (`filter.periodic_solution`, on, as in Dynare).** Where the piecewise Kalman filter's own search for the regime
+cycles, it goes on, and its result can be off by many log points. pydyn warns, naming the periods, and counts the cases over the mode search and the chains.
+Best avoid them; `filter.periodic_solution = false` rejects such parameter vectors. `filter.periodic_solution_state = 'last_update'` is pydyn's
+alternative, off by default. See [`pkf-cycle-two-states`](DYNARE_BUGS.md#dynare-bug-pkf-cycle-two-states).
+
 ### 1b. Constraints that switch several equations
 `pydyn/obc_filter.py`: `NewsFilterSolver(ob, horizon, check_ahead, selection, milp_time_limit)` returns an `LCPFilterSolver` (one complementary pair per
 constraint, as before) or a `RegimeFilterSolver` (`RegimeOBC`; the choice `Occbin.simulate` makes). For a regime sequence the wedges on the binding

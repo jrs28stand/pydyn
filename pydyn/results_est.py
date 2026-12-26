@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import re
+import contextlib
 import math
 import warnings
 from pathlib import Path
@@ -1211,8 +1212,10 @@ class EstimationMixin(PosteriorAnalysisMixin, ConvergenceMixin, DiscretionaryMix
                               .get("use_mh_covariance_matrix", 0))
             if self.opt_flag("mh_tune_jscale.status"):
                 self._tune_jscale(est, mode, kw)
-            mc = mh_files.run_session(self, est, mode, seed, kw, replic, int(est.options["mh_nblck"]),
-                                      bool(self.opt_flag("load_mh_file")), bool(self.opt_flag("mh_recover")), use_mh_cov)
+            report = getattr(est, "periodic_reporting", None)          # OccBin: periodic solutions met by the chains
+            with report("chains", mode if mode is not None else est.x0) if report else contextlib.nullcontext():
+                mc = mh_files.run_session(self, est, mode, seed, kw, replic, int(est.options["mh_nblck"]),
+                                          bool(self.opt_flag("load_mh_file")), bool(self.opt_flag("mh_recover")), use_mh_cov)
             self.print_sampler_summary(mh_files.MHStore(self).load_last_record(),
                                        int(math.ceil(float(self.opt("MaxNumberOfBytes", 1e8)) / (est.n + 2) / 8)))
             mh_files.cut_sample(self, est, float(est.options["mh_drop"]))

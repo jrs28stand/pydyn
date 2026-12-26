@@ -12,7 +12,12 @@ or by the inversion filter (``occbin_setup(likelihood_inversion_filter)``).
 """
 from __future__ import annotations
 
+import contextlib
+import functools
+import os
+import tempfile
 import warnings
+import weakref
 
 import numpy as np
 
@@ -233,6 +238,10 @@ class OccbinEstimation(Estimation):
                 warnings.warn("obc_filter='enkf' with obc_method='occbin' solves every member separately with OccBin's solver: "
                               "set obc_method='news' (much faster)", UserWarning, stacklevel=2)
         self.last_result = None
+        #: how many parameter vectors the piecewise Kalman filter has run at, and at how many the regime search cycled
+        self._periodic_counts = _Counts()
+        #: the last report of :meth:`mode` or :meth:`sample`: dict(evaluated, cycled, mode_periods)
+        self.periodic_report = None
         if self._obc_method == "news" and not self.inversion_filter and self.obc_filter not in SIMULATED:
             raise EstimationError(_PKF_NEWS_MSG)
 
@@ -441,7 +450,8 @@ class OccbinEstimation(Estimation):
         filt = _of.piecewise_kalman_filter
         if _ppf.requested(self.occbin_options):
             filt = _ppf.particle_filter
-        res = filt(ctx, Y, a, P, self._data_index, int(o["presample"]), o["kalman_tol"], base_value=base_value, lik_init=lik_init, harvey=float(o["Harvey_scale_factor"]),
+        kw = {} if filt is not _of.piecewise_kalman_filter else {"first_date": getattr(self, "first_date", None)}
+        res = filt(ctx, Y, a, P, self._data_index, int(o["presample"]), o["kalman_tol"], **kw, base_value=base_value, lik_init=lik_init, harvey=float(o["Harvey_scale_factor"]),
                                           riccati_tol=float(o["riccati_tol"]), no_more_missing=int(self._no_more_missing))
         res.occbin, res.context = ctx.ob, ctx
         self.ppf_figures.update(getattr(res, "figures", None) or {})
@@ -450,6 +460,8 @@ class OccbinEstimation(Estimation):
                             f"(occbin error {res.error_code}; info 320)", 320, 0.1)
         if not np.isfinite(res.LIK):
             raise _Rejected("the likelihood is NaN or Inf (info 320)", 320, 0.1)
+        if filt is _of.piecewise_kalman_filter and not res.rejected_at:
+            self._periodic_counts.add(bool(len(res.periodic_periods)))
         return res
 
     def _news_solver(self, ob):
@@ -479,6 +491,89 @@ class OccbinEstimation(Estimation):
         if return_lik:
             return res.LIK, np.asarray(res.lik)[int(self.options["presample"]):]
         return res.LIK
+
+
+class _Counts:
+    """Evaluations of the filter and those with a cycle, counted also in forked worker processes: a byte per evaluation appended to
+    an unnamed temporary file (atomic)."""
+
+    def __init__(self, evaluated=0, cycled=0):
+        self.files = []
+        for n in (evaluated, cycled):
+            f = tempfile.TemporaryFile("a+b", buffering=0)
+            f.write(b"." * n)
+            weakref.finalize(self, f.close)
+            self.files.append(f)
+
+    def add(self, cycled):
+        self.files[0].write(b".")
+        if cycled:
+            self.files[1].write(b".")
+
+    def read(self):
+        return tuple(os.fstat(f.fileno()).st_size for f in self.files)
+
+    def __reduce__(self):
+        return _Counts, self.read()
+
+
+@contextlib.contextmanager
+def _periodic_reporting(self, what, x=None):
+    """Around a mode search or chains: count the evaluations with a periodic solution and report at the end.  Yields a dict; the mode
+    is its ``"x"``.  Nested uses report once, at the outermost."""
+    found = {"x": x}
+    if self.__dict__.get("_periodic_busy"):
+        yield found
+        return
+    before = self._periodic_counts.read()
+    self._periodic_busy = True
+    try:
+        yield found
+        after = self._periodic_counts.read()
+        self._report_periodic(what, after[0] - before[0], after[1] - before[1], getattr(found["x"], "x", found["x"]))
+    finally:
+        self._periodic_busy = False
+
+
+def _with_periodic_report(method, what):
+    """:meth:`Estimation.mode` / ``sample`` inside :func:`_periodic_reporting`."""
+    @functools.wraps(method)
+    def wrapper(self, *args, **kw):
+        with self.periodic_reporting(what, None if what == "mode search" else kw.get("mode", args[2] if len(args) > 2 else None)) as found:
+            out = method(self, *args, **kw)
+            if what == "mode search":
+                found["x"] = out
+        return out
+    return wrapper
+
+
+def _report_periodic(self, what, evaluated, cycled, x):
+    """Warn how many of the vectors evaluated in ``what`` had a cycle, and whether the mode ``x`` has one and where."""
+    if getattr(self.model, "_replicate_dynare_bugs", False):
+        return
+    periods = None
+    if x is not None:
+        try:
+            with np.errstate(all="ignore"):
+                periods = getattr(self.run_filter(np.asarray(x, float)), "periodic_periods", None)
+        except (_Rejected, OccbinError):
+            pass
+    self.periodic_report = dict(evaluated=evaluated, cycled=cycled, mode_periods=periods)
+    if not cycled and (periods is None or not len(periods)):
+        return
+    first = getattr(self, "first_date", None)
+    at_mode = "" if periods is None else (
+        f" The mode itself has one, in period(s) {_of.period_names(periods, first)}: see docs/DYNARE_BUGS.md, "
+        "#dynare-bug-pkf-cycle-two-states." if len(periods) else " The mode itself has none.")
+    from .dynare_bugs import warn_outer
+    warn_outer(f"piecewise Kalman filter, {what}: the regime search cycled (a periodic solution) at {cycled} of {evaluated} evaluated "
+               f"parameter vectors.{at_mode}", _of.PeriodicSolutionWarning)
+
+
+OccbinEstimation.periodic_reporting = _periodic_reporting
+OccbinEstimation._report_periodic = _report_periodic
+OccbinEstimation.mode = _with_periodic_report(Estimation.mode, "mode search")
+OccbinEstimation.sample = _with_periodic_report(Estimation.sample, "chains")
 
 
 _PERIODIC = ("likelihood_periodic_solution = true: where the search for the regimes does not converge, the filter goes on, as Dynare's does, "
@@ -603,7 +698,7 @@ def _occbin_smoother_method(self, theta, inversion_filter=None, _no_init_states=
     return _of.occbin_smoother(ob, Y, Q, Hm, self._obs_decl, self.occbin_options, self._data_index,
                                lik_init=int(o["lik_init"]), qz_criterium=o["qz_criterium"],
                                Harvey_scale_factor=o["Harvey_scale_factor"], kalman_tol=o["kalman_tol"], initial_state=a0, want_V=want_V,
-                               Qvec=self._qvec(Q))
+                               Qvec=self._qvec(Q), first_date=getattr(self, "first_date", None))
 
 
 def _occbin_shock_decomposition_method(self, theta, smoother_result=None, tinit=1):
@@ -625,7 +720,7 @@ def _occbin_smoother_unconditional(self, theta):
     Y = self._observations(ob)
     return _of.occbin_smoother(ob, Y, Q, Hm, self._obs_decl, self.occbin_options, self._data_index, lik_init=1,
                                qz_criterium=o["qz_criterium"], Harvey_scale_factor=o["Harvey_scale_factor"], kalman_tol=o["kalman_tol"],
-                               want_V=True, Qvec=self._qvec(Q))
+                               want_V=True, Qvec=self._qvec(Q), first_date=getattr(self, "first_date", None))
 
 
 OccbinEstimation._occbin_smoother_unconditional = _occbin_smoother_unconditional

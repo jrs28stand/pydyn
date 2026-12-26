@@ -348,7 +348,7 @@ def _options(sim):
 class _Pkf(ctypes.Structure):
     _fields_ = ([(k, _i) for k in ("mm", "pp", "last", "periods", "maxiter", "first_binding", "n_extra", "brute", "brute_extra", "periodic", "uni", "check_inf", "rescale", "one_state")] + [("sim", _Opt)]
                 + [(k, _vp) for k in ("r", "z", "nd", "di", "Z", "H", "Q", "Y", "T0", "R0", "ainit", "Pinit", "lik", "a0", "a1", "aK", "P0", "P1",
-                                      "vv", "TT", "RR", "CC", "Fi", "Ki", "reg", "trip")] + [("log2pi", _d), ("tol", _d)])
+                                      "vv", "TT", "RR", "CC", "Fi", "Ki", "reg", "trip", "cyc")] + [("log2pi", _d), ("tol", _d)])
 
 
 def _observed(data_index, last, pp):
@@ -386,6 +386,7 @@ class Pkf:
         mats = [_ck._contiguous(x) for x in (ctx.Z, ctx.H, ctx.Q, Y, ctx.T0, ctx.R0, ainit, Pinit)]
         if not (ctx.T0.flags.c_contiguous and ctx.R0.flags.c_contiguous and ctx.Q.flags.c_contiguous):
             raise GiveUp
+        cyc = out["cyc"]                                   # 1 in the periods whose regime search cycled (int32)
         out = [out[k] for k in ("lik", "a0", "a1", "aK", "P0", "P1", "vv", "TT", "RR", "CC", "Fi", "Ki")]
         self.last, self.regimes = last, regimes
         self.reg = np.zeros(last + 3, np.int32)
@@ -394,14 +395,14 @@ class Pkf:
             if g is not ctx.base:
                 self.reg[i] = self.core.node(g)
         ints = [ctx.r.astype(np.int32), z, nd, di]
-        self.keep = (ints, mats, out)
+        self.keep = (ints, mats, out, cyc)
         self.c = _Pkf(ctx.mm, pp, last, int(ctx.sim["periods"]), int(o["likelihood.max_number_of_iterations"]),
                       int(o["likelihood.first_period_binding_regime_allowed"]),
                       int(o["likelihood.number_of_initial_periods_with_extra_regime_guess"]), int(bool(o["likelihood.brute_force_regime_guess"])),
                       int(bool(o["likelihood.brute_force_extra_regime_guess"])), int(bool(o["filter.periodic_solution"])), int(univariate),
                       int(check_inf), int(bool(o.get("rescale_prediction_error_covariance", False))), int(ctx.one_state), _options(ctx.sim),
                       *[x.ctypes.data for x in (*ints, *mats, *out, self.reg)],
-                      None if trace is None else self.trip.ctypes.data, float(LOG2PI), float(ctx.kalman_tol))
+                      None if trace is None else self.trip.ctypes.data, cyc.ctypes.data, float(LOG2PI), float(ctx.kalman_tol))
         self.next = 1
 
     def run(self, t):
@@ -449,6 +450,7 @@ class Particles:
     def shared(ctx, Y, data_index):
         """What all periods of a run share."""
         zero = dict.fromkeys(("lik", "a0", "a1", "aK", "P0", "P1", "vv", "TT", "RR", "CC", "Fi", "Ki"), np.zeros(max(Y.shape)))
+        zero["cyc"] = np.zeros(Y.shape[1], np.int32)
         return Pkf(ctx, Y, data_index, np.zeros(ctx.mm), np.zeros((ctx.mm, ctx.mm)), [], zero, False, False)
 
     def __init__(self, shared, ctx, i, regime, regimes0, rule2):
