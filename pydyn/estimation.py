@@ -1902,8 +1902,8 @@ class Estimation:
             if opts["endogenous_prior"]:
                 raise EstimationError("Endogenous prior not supported with non-stationary models")
             if opts["conditional_likelihood"]:
-                from .dynare_bugs import warn_outer       # pydyn.dynare() builds this object with warnings off
-                warn_outer("estimate_initial_states_endogenous_prior: the estimated initial states do not enter this likelihood "
+                from .dynare_bugs import warn_outer as warn_initial       # pydyn.dynare() builds this object with warnings off
+                warn_initial("estimate_initial_states_endogenous_prior: the estimated initial states do not enter this likelihood "
                            "(conditional_likelihood), and they keep their flat prior; Dynare 7.2 does the same without saying so, and "
                            "no chain can be run", UserWarning)
             # dsge_likelihood.m (line 845) passes the heteroskedastic Qvec (n_exo x n_exo x nobs+1) to init_state_endogenous_prior.m, whose
